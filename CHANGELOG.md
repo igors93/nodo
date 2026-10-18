@@ -6,6 +6,16 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ### Security
 
+- **V1 consensus voting, locking and round rules are formally modeled and
+  model-checked.** [ADR 0015](docs/spec/adr-0015-consensus-formal-model.md),
+  [`NodoConsensusV1.tla`](docs/spec/NodoConsensusV1.tla) and
+  `V1ConsensusFormalModel` model-check single-height `Agreement`, `Validity`,
+  `LockMonotonicity`, `HonestVoteExclusivity`, `PersistedBeforeExposed`,
+  `AccountableConflict` and post-GST finality reachability across weighted and
+  split-stake validator sets, and anchor counterexample regressions for the
+  legacy `nodo/0.7` unlock/re-proposal deadlock (`4.1`) and nil-vote
+  persistence defect (`4.2`). Phase 4 runtime replacement and external BFT
+  review remain open gates.
 - **V1 liveness accountability is specified without downtime slashing.**
   [ADR 0013](docs/spec/adr-0013-liveness-accountability.md) commits
   parent-QC participation counters and bounds reversible inactivity

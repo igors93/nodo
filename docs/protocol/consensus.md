@@ -80,9 +80,21 @@ cannot skip epochs or mint for elapsed wall time. The current development
 runtime still uses independent validator and issuance block constants, so
 runtime migration and annualized economic policy remain open roadmap gates.
 
+## Formal model
+
+[ADR 0015](../spec/adr-0015-consensus-formal-model.md) and
+[`NodoConsensusV1.tla`](../spec/NodoConsensusV1.tla) formalize the single-height
+v1 voting, locking, higher-round PREVOTE-QC unlocking, `validValue` re-proposal
+and persist-before-broadcast rules. `V1ConsensusFormalModel` model-checks
+`Agreement`, `Validity`, `LockMonotonicity`, `HonestVoteExclusivity`,
+`PersistedBeforeExposed`, `AccountableConflict` and post-GST finality
+reachability across weighted validator sets, and reproduces counterexamples for
+the `nodo/0.7` unlock/re-proposal deadlock (`4.1`) and nil-vote persistence gap
+(`4.2`).
+
 ## Remaining consensus work
 
-Before public testnet, implementation and formal checking must establish:
+Before public testnet, runtime implementation must still establish:
 
 - timeout behavior;
 - view-change behavior;

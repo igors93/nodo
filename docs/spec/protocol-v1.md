@@ -651,7 +651,9 @@ final, irreversible and must be durably stored with the QC before height
 advances. Conflicting finalized blocks at one height are a safety fault; a
 node halts signing and preserves both proofs. Fork choice is the greatest
 verified finalized height extending the trusted checkpoint; no longest-chain
-override exists.
+override exists. [ADR 0015](adr-0015-consensus-formal-model.md) and
+[`NodoConsensusV1.tla`](NodoConsensusV1.tla) formalize and model-check this
+single-height voting, locking, re-proposal and crash-recovery state machine.
 
 Block rejection codes, checked in order, are `B_ENCODING`, `B_NETWORK`,
 `B_PARENT`, `B_HEIGHT`, `B_TIME`, `B_PROPOSER`, `B_SET`, `B_QC`, `B_SIZE`,
@@ -762,6 +764,8 @@ describes PREVOTE/PRECOMMIT locks and proof-of-lock changes; the
 [CometBFT proposer selection specification](https://github.com/cometbft/cometbft/blob/main/spec/consensus/proposer-selection.md)
 describes weighted priority rotation; the [CometBFT light-client
 specification](https://github.com/cometbft/cometbft/blob/main/spec/light-client/README.md)
-explains trusted checkpoints and validator-set verification. Nodo's v1 rules
-above are its own design and still require formal modeling and independent
-review; those references are not substitutes for either gate.
+explains trusted checkpoints and validator-set verification. Nodo's v1
+single-height consensus state machine is formalized in
+[ADR 0015](adr-0015-consensus-formal-model.md) and
+[`NodoConsensusV1.tla`](NodoConsensusV1.tla); Phase 4 runtime replacement and
+independent external BFT review remain mandatory before launch.

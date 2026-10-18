@@ -356,12 +356,26 @@ contract is not wire-compatible with the current development runtime.
   consensus integration (4.8), sync proofs (5.3) and suspension/reward
   execution (6.3–6.4) remain mandatory before activation.
 
-- [ ] **1.15 · Medium · No formal model.**
-  *Fix:* write a TLA+ (or Quint/Apalache) model of the voting, locking and round rules decided here, and model-check agreement and validity.
+- [x] **1.15 · Medium · No formal model.**
+  [ADR 0015](spec/adr-0015-consensus-formal-model.md), the TLA+ specification
+  [`NodoConsensusV1.tla`](spec/NodoConsensusV1.tla) with model configuration
+  [`NodoConsensusV1.cfg`](spec/NodoConsensusV1.cfg), and the executable
+  `V1ConsensusFormalModel` finite-state checker formalize the single-height v1
+  voting, locking, higher-round PREVOTE-QC unlocking, `validValue`
+  re-proposal, persist-before-broadcast and crash-recovery rules. Exhaustive
+  model checking verifies `Agreement`, `Validity`, `LockMonotonicity`,
+  `HonestVoteExclusivity`, `PersistedBeforeExposed`, `AccountableConflict` and
+  post-GST finality reachability across weighted and split-stake validator
+  sets, and produces explicit counterexamples for the legacy `nodo/0.7`
+  unlock/re-proposal deadlock (4.1), nil-vote persistence before disk write
+  (4.2), unconditional higher-round unlock, and `3B >= W` fault-bound
+  violations. This closes the Phase 1 formal-model deliverable; replacing the
+  live consensus engine (4.1–4.8) and independent external BFT review remain
+  mandatory gates.
 
 **Exit gate:**
 - Specification v1 is published under `docs/spec/` with test vectors.
-- Decisions 1.2–1.14 are recorded as architecture decision records.
+- Decisions 1.2–1.15 are recorded as architecture decision records.
 - The formal model passes.
 - At least one external reviewer with BFT experience has reviewed the specification.
 
