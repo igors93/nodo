@@ -28,30 +28,27 @@ using Kind = V1EncodingPrimitives::Kind;
 
 // --- Kind 11: PARAMETER_SET ---
 struct ParameterSet {
-  std::uint16_t protocolVersion = 1;
   std::uint64_t epochLengthBlocks = 0;
-  std::uint32_t targetBlockSeconds = 0;
-  std::uint32_t maxFutureSkewSeconds = 0;
-  std::uint16_t maxActiveValidators = 0;
+  std::uint64_t targetBlockSeconds = 0;
   std::uint64_t minValidatorStake = 0;
-  std::uint16_t maxWeightChurnBps = 0;
-  std::uint32_t activationDelayEpochs = 0;
-  std::uint64_t unbondingSeconds = 0;
-  std::uint64_t evidenceMaxAgeSeconds = 0;
-  std::uint64_t jailSeconds = 0;
-  std::uint64_t weakSubjectivitySeconds = 0;
-  std::uint16_t doubleVoteSlashBps = 0;
-  std::uint16_t doubleProposalSlashBps = 0;
-  std::uint64_t feeBase = 0;
-  std::uint64_t feePerUnit = 0;
   std::uint32_t maxTxBytes = 0;
   std::uint32_t maxBlockBytes = 0;
-  std::uint64_t maxTxUnits = 0;
   std::uint64_t maxBlockUnits = 0;
+  std::uint64_t maxTxUnits = 0;
+  std::uint64_t feeBase = 0;
+  std::uint64_t feePerUnit = 0;
   std::uint64_t minProposalDeposit = 0;
-  std::uint32_t votingPeriodEpochs = 0;
-  std::uint32_t treasuryTimelockEpochs = 0;
   std::uint64_t maxTreasurySpendPerEpoch = 0;
+  std::uint64_t treasuryTimelockEpochs = 0;
+  std::uint16_t maxWeightChurnBps = 0;
+  std::uint64_t activationDelayEpochs = 0;
+  std::uint64_t unbondingSeconds = 0;
+  std::uint64_t evidenceMaxAgeSeconds = 0;
+  std::uint64_t weakSubjectivitySeconds = 0;
+  std::uint64_t maxFutureSkewSeconds = 0;
+  std::uint16_t doubleVoteSlashBps = 0;
+  std::uint16_t doubleProposalSlashBps = 0;
+  std::uint64_t jailSeconds = 0;
 
   bool operator==(const ParameterSet &) const = default;
 };
@@ -293,106 +290,11 @@ struct Header {
 };
 
 // --- System Transition Records (Tags 1..10) ---
-struct EpochIssuanceRecord {
-  std::uint64_t epoch = 0;
-  std::uint64_t amount = 0;
-  Digest createdLotId{};
-  bool operator==(const EpochIssuanceRecord &) const = default;
-};
-
-struct ValidatorSetTransitionRecord {
-  std::uint64_t nextEpoch = 0;
-  Digest previousSetRoot{};
-  Digest nextSetRoot{};
-  std::vector<Digest> activated;
-  std::vector<Digest> exited;
-  std::vector<Digest> jailed;
-  bool operator==(const ValidatorSetTransitionRecord &) const = default;
-};
-
-struct ProposalDecisionRecord {
-  Digest proposalId{};
-  std::uint64_t epoch = 0;
-  std::uint8_t status = 0;
-  std::uint64_t yesWeight = 0;
-  std::uint64_t noWeight = 0;
-  std::uint64_t abstainWeight = 0;
-  Digest refundedOrBurnedLotId{};
-  bool operator==(const ProposalDecisionRecord &) const = default;
-};
-
-struct ProposalExpireRecord {
-  Digest proposalId{};
-  std::uint64_t epoch = 0;
-  bool operator==(const ProposalExpireRecord &) const = default;
-};
-
-struct ParameterActivationRecord {
-  std::uint64_t epoch = 0;
-  std::uint8_t parameterTag = 0;
-  std::uint64_t oldValue = 0;
-  std::uint64_t newValue = 0;
-  Digest parameterRoot{};
-  bool operator==(const ParameterActivationRecord &) const = default;
-};
-
-struct ProtocolUpgradeScheduleRecord {
-  Digest proposalId{};
-  std::uint16_t nextVersion = 0;
-  std::uint64_t activationHeight = 0;
-  Digest ruleBundleHash{};
-  Digest vectorsHash{};
-  Digest migrationHash{};
-  bool operator==(const ProtocolUpgradeScheduleRecord &) const = default;
-};
-
-struct ProtocolUpgradeCancelRecord {
-  Digest proposalId{};
-  std::uint64_t cancelledActivationHeight = 0;
-  Digest cancelledRuleSetHash{};
-  bool operator==(const ProtocolUpgradeCancelRecord &) const = default;
-};
-
-struct ProposerPriorityTransitionRecord {
-  std::uint64_t height = 0;
-  std::uint64_t round = 0;
-  Digest scheduledPrimary{};
-  Digest headerProposer{};
-  bool rebased = false;
-  Digest nextScheduleValueHash{};
-  bool operator==(const ProposerPriorityTransitionRecord &) const = default;
-};
-
-struct LivenessWindowTransitionRecord {
-  std::uint64_t height = 0;
-  std::uint64_t parentQcHeight = 0;
-  Digest parentSetRoot{};
-  std::vector<Digest> signedValidators;
-  bool boundaryReset = false;
-  Digest nextLivenessValueHash{};
-  bool operator==(const LivenessWindowTransitionRecord &) const = default;
-};
-
-struct InactivityJailTransitionRecord {
-  std::uint64_t nextEpoch = 0;
-  Digest validatorId{};
-  std::uint32_t signedHeights = 0;
-  std::uint32_t observedHeights = 0;
-  std::int64_t jailUntilTime = 0;
-  bool operator==(const InactivityJailTransitionRecord &) const = default;
-};
-
-using SystemRecordVariant =
-    std::variant<EpochIssuanceRecord, ValidatorSetTransitionRecord,
-                 ProposalDecisionRecord, ProposalExpireRecord,
-                 ParameterActivationRecord, ProtocolUpgradeScheduleRecord,
-                 ProtocolUpgradeCancelRecord, ProposerPriorityTransitionRecord,
-                 LivenessWindowTransitionRecord,
-                 InactivityJailTransitionRecord>;
-
 struct SystemRecord {
   std::uint8_t tag = 0;
-  SystemRecordVariant record;
+  Digest affectedId{};
+  Digest previousValueHash{};
+  std::vector<unsigned char> newValue;
 
   bool operator==(const SystemRecord &) const = default;
 };
@@ -480,124 +382,96 @@ struct FinalizedArtifact {
 
 // --- State Leaf Domains (1..13) ---
 struct AccountStateValue {
-  Digest accountId{};
-  std::optional<PublicKeyBytes> publicKey;
   std::uint64_t nonce = 0;
+  std::uint64_t available = 0;
+  PublicKeyBytes key{};
   bool operator==(const AccountStateValue &) const = default;
 };
 
 struct CoinLotStateValue {
-  Digest lotId{};
   Digest originId{};
   Digest owner{};
   std::uint64_t amount = 0;
   std::uint64_t createdHeight = 0;
   std::uint8_t status = 0;
-  std::optional<Digest> lockRef;
+  std::int64_t unlockTime = 0;
   bool operator==(const CoinLotStateValue &) const = default;
 };
 
-struct StakePositionStateValue {
-  Digest positionId{};
+struct StakeStateValue {
   Digest owner{};
   Digest validatorId{};
-  std::uint64_t lockedAmount = 0;
-  std::uint64_t unbondingAmount = 0;
-  std::optional<std::int64_t> unlockTime;
-  std::vector<Digest> lotIds;
-  bool operator==(const StakePositionStateValue &) const = default;
+  std::vector<Digest> lockedLots;
+  std::vector<Digest> unbondingLots;
+  std::uint64_t eligibleEpoch = 0;
+  bool operator==(const StakeStateValue &) const = default;
 };
 
 struct ValidatorStateValue {
-  Digest validatorId{};
   Digest owner{};
   PublicKeyBytes consensusKey{};
-  std::optional<PublicKeyBytes> pendingKey;
-  std::optional<std::uint64_t> keyActivationEpoch;
-  std::uint64_t weight = 0;
   std::uint8_t status = 0;
   std::uint64_t activationEpoch = 0;
-  std::optional<std::uint64_t> exitEpoch;
-  std::optional<std::int64_t> jailUntilTime;
+  std::uint64_t exitEpoch = 0;
+  std::int64_t jailedUntil = 0;
   bool operator==(const ValidatorStateValue &) const = default;
 };
 
-struct EpochSetStateValue {
-  std::uint64_t epoch = 0;
-  Digest setRoot{};
-  std::uint64_t totalWeight = 0;
-  std::vector<ValidatorEntry> entries;
-  bool operator==(const EpochSetStateValue &) const = default;
-};
-
 struct ProposalStateValue {
-  Digest proposalId{};
-  Digest proposer{};
   std::uint8_t kind = 0;
-  Digest titleHash{};
   std::vector<unsigned char> actionBytes;
   GovernanceAction decodedAction;
-  std::uint64_t deposit = 0;
   Digest depositLotId{};
   std::uint64_t openEpoch = 0;
   std::uint64_t closeEpoch = 0;
   std::uint64_t expiryEpoch = 0;
-  Digest snapshotSetRoot{};
-  std::uint64_t snapshotTotalWeight = 0;
-  std::uint8_t status = 0;
+  std::uint8_t decision = 0;
   bool operator==(const ProposalStateValue &) const = default;
 };
 
 struct GovernanceVoteStateValue {
-  Digest proposalId{};
-  Digest validatorId{};
-  Digest voter{};
   std::uint8_t choice = 0;
-  std::uint64_t weight = 0;
+  std::uint64_t snapshotWeight = 0;
   bool operator==(const GovernanceVoteStateValue &) const = default;
 };
 
-struct StagedParameterChange {
-  std::uint8_t parameterTag = 0;
-  std::uint64_t newValue = 0;
-  std::uint64_t activationEpoch = 0;
-  bool operator==(const StagedParameterChange &) const = default;
+struct TreasuryExecutionStateValue {
+  Digest recipient{};
+  std::uint64_t amount = 0;
+  std::uint64_t executionEpoch = 0;
+  bool operator==(const TreasuryExecutionStateValue &) const = default;
 };
 
-struct ParameterStateValue {
-  ParameterSet active;
-  std::vector<StagedParameterChange> staged;
-  bool operator==(const ParameterStateValue &) const = default;
+struct SupplyStateValue {
+  std::uint64_t genesis = 0;
+  std::uint64_t minted = 0;
+  std::uint64_t burned = 0;
+  std::uint64_t slashedBurned = 0;
+  bool operator==(const SupplyStateValue &) const = default;
 };
 
-struct TreasuryStateValue {
-  std::uint64_t availableBalance = 0;
-  std::uint64_t epochIndex = 0;
-  std::uint64_t spentInEpoch = 0;
-  std::vector<Digest> lotIds;
-  bool operator==(const TreasuryStateValue &) const = default;
+struct ParameterScheduleStateValue {
+  ParameterSet parameters;
+  bool operator==(const ParameterScheduleStateValue &) const = default;
 };
 
-struct EvidenceRecordStateValue {
-  Digest evidenceId{};
-  std::uint8_t kind = 0;
-  Digest offender{};
-  std::uint64_t offenseHeight = 0;
+struct EvidenceStateValue {
   std::uint64_t inclusionHeight = 0;
-  std::uint64_t burnedAmount = 0;
-  std::int64_t jailUntilTime = 0;
-  bool operator==(const EvidenceRecordStateValue &) const = default;
+  Digest offender{};
+  std::uint64_t slash = 0;
+  bool operator==(const EvidenceStateValue &) const = default;
 };
 
-struct SupplySummaryStateValue {
-  std::uint64_t initialSupply = 0;
-  std::uint64_t issuedSupply = 0;
-  std::uint64_t burnedSupply = 0;
-  std::uint64_t circulatingSupply = 0;
-  std::uint64_t stakedSupply = 0;
-  std::uint64_t unbondingSupply = 0;
-  std::uint64_t treasurySupply = 0;
-  bool operator==(const SupplySummaryStateValue &) const = default;
+struct UpgradeScheduleStateValue {
+  std::uint16_t fromVersion = 0;
+  std::uint16_t toVersion = 0;
+  Digest previousRulesHash{};
+  Digest nextRulesHash{};
+  Digest ruleBundleHash{};
+  Digest vectorsHash{};
+  Digest migrationHash{};
+  std::uint8_t status = 0;
+  bool operator==(const UpgradeScheduleStateValue &) const = default;
 };
 
 struct ProposerPriorityEntry {
@@ -608,8 +482,7 @@ struct ProposerPriorityEntry {
 
 struct ProposerScheduleStateValue {
   Digest setRoot{};
-  std::uint64_t epoch = 0;
-  std::uint64_t height = 0;
+  std::uint64_t lastFinalizedHeight = 0;
   std::uint64_t totalWeight = 0;
   std::vector<ProposerPriorityEntry> entries;
   bool operator==(const ProposerScheduleStateValue &) const = default;
@@ -618,32 +491,31 @@ struct ProposerScheduleStateValue {
 struct LivenessCounterEntry {
   Digest validatorId{};
   std::uint64_t weight = 0;
-  std::uint32_t signedHeights = 0;
-  std::uint32_t observedHeights = 0;
+  std::uint64_t signedHeights = 0;
   bool operator==(const LivenessCounterEntry &) const = default;
 };
 
 struct LivenessWindowStateValue {
-  std::uint64_t epoch = 0;
-  std::uint64_t windowStartHeight = 0;
-  std::uint64_t lastObservedHeight = 0;
   Digest setRoot{};
+  std::uint64_t lastFinalizedHeight = 0;
+  std::uint64_t epoch = 0;
+  std::uint64_t observedHeights = 0;
   std::uint64_t totalWeight = 0;
   std::vector<LivenessCounterEntry> entries;
   bool operator==(const LivenessWindowStateValue &) const = default;
 };
 
 using StateValueVariant =
-    std::variant<AccountStateValue, CoinLotStateValue, StakePositionStateValue,
-                 ValidatorStateValue, EpochSetStateValue, ProposalStateValue,
-                 GovernanceVoteStateValue, ParameterStateValue,
-                 TreasuryStateValue, EvidenceRecordStateValue,
-                 SupplySummaryStateValue, ProposerScheduleStateValue,
-                 LivenessWindowStateValue>;
+    std::variant<AccountStateValue, CoinLotStateValue, StakeStateValue,
+                 ValidatorStateValue, ProposalStateValue,
+                 GovernanceVoteStateValue, TreasuryExecutionStateValue,
+                 SupplyStateValue, ParameterScheduleStateValue,
+                 EvidenceStateValue, UpgradeScheduleStateValue,
+                 ProposerScheduleStateValue, LivenessWindowStateValue>;
 
 struct StateLeaf {
   std::uint8_t domain = 0;
-  Digest key{};
+  std::vector<unsigned char> key;
   std::vector<unsigned char> valueBytes;
   StateValueVariant decodedValue;
 
@@ -668,9 +540,8 @@ struct SignedPeerRecord {
   std::string chainId;
   Digest genesisHash{};
   Digest peerId{};
+  std::string endpoint;
   PublicKeyBytes publicKey{};
-  std::vector<std::string> endpoints;
-  std::uint64_t sequence = 0;
   std::int64_t expiresAt = 0;
   SignatureBytes signature{};
 
@@ -680,16 +551,10 @@ struct SignedPeerRecord {
 struct HandshakeTranscript {
   std::string chainId;
   Digest genesisHash{};
+  std::vector<unsigned char> initiatorHello;
+  std::vector<unsigned char> responderChallenge;
+  Digest sessionKeysHash{};
   std::uint8_t role = 0;
-  Digest helloHash{};
-  Digest challengeHash{};
-  Digest initiatorPeerId{};
-  Digest responderPeerId{};
-  PublicKeyBytes initiatorEphemeralKey{};
-  PublicKeyBytes responderEphemeralKey{};
-  Digest initiatorNonce{};
-  Digest responderNonce{};
-  Digest sessionKeyCommitment{};
 
   bool operator==(const HandshakeTranscript &) const = default;
 };
@@ -924,17 +789,6 @@ public:
   using Transaction = v1::Transaction;
 
   using Header = v1::Header;
-  using EpochIssuanceRecord = v1::EpochIssuanceRecord;
-  using ValidatorSetTransitionRecord = v1::ValidatorSetTransitionRecord;
-  using ProposalDecisionRecord = v1::ProposalDecisionRecord;
-  using ProposalExpireRecord = v1::ProposalExpireRecord;
-  using ParameterActivationRecord = v1::ParameterActivationRecord;
-  using ProtocolUpgradeScheduleRecord = v1::ProtocolUpgradeScheduleRecord;
-  using ProtocolUpgradeCancelRecord = v1::ProtocolUpgradeCancelRecord;
-  using ProposerPriorityTransitionRecord = v1::ProposerPriorityTransitionRecord;
-  using LivenessWindowTransitionRecord = v1::LivenessWindowTransitionRecord;
-  using InactivityJailTransitionRecord = v1::InactivityJailTransitionRecord;
-  using SystemRecordVariant = v1::SystemRecordVariant;
   using SystemRecord = v1::SystemRecord;
 
   using Evidence = v1::Evidence;
@@ -947,16 +801,15 @@ public:
 
   using AccountStateValue = v1::AccountStateValue;
   using CoinLotStateValue = v1::CoinLotStateValue;
-  using StakePositionStateValue = v1::StakePositionStateValue;
+  using StakeStateValue = v1::StakeStateValue;
   using ValidatorStateValue = v1::ValidatorStateValue;
-  using EpochSetStateValue = v1::EpochSetStateValue;
   using ProposalStateValue = v1::ProposalStateValue;
   using GovernanceVoteStateValue = v1::GovernanceVoteStateValue;
-  using StagedParameterChange = v1::StagedParameterChange;
-  using ParameterStateValue = v1::ParameterStateValue;
-  using TreasuryStateValue = v1::TreasuryStateValue;
-  using EvidenceRecordStateValue = v1::EvidenceRecordStateValue;
-  using SupplySummaryStateValue = v1::SupplySummaryStateValue;
+  using TreasuryExecutionStateValue = v1::TreasuryExecutionStateValue;
+  using SupplyStateValue = v1::SupplyStateValue;
+  using ParameterScheduleStateValue = v1::ParameterScheduleStateValue;
+  using EvidenceStateValue = v1::EvidenceStateValue;
+  using UpgradeScheduleStateValue = v1::UpgradeScheduleStateValue;
   using ProposerPriorityEntry = v1::ProposerPriorityEntry;
   using ProposerScheduleStateValue = v1::ProposerScheduleStateValue;
   using LivenessCounterEntry = v1::LivenessCounterEntry;
@@ -1068,7 +921,8 @@ public:
   static std::vector<unsigned char>
   encodeStateValue(std::uint8_t domain, const StateValueVariant &value);
   static StateValueVariant
-  decodeStateValue(std::uint8_t domain, const Digest &key,
+  decodeStateValue(std::uint8_t domain,
+                   const std::vector<unsigned char> &key,
                    const std::vector<unsigned char> &bytes);
   static std::vector<unsigned char> encodeStateLeaf(const StateLeaf &leaf);
   static StateLeaf decodeStateLeaf(const std::vector<unsigned char> &bytes);
@@ -1178,7 +1032,8 @@ public:
 
   static bool verifyCanonicalObjectForStage(
       PipelineStage stage, const std::vector<unsigned char> &canonicalBytes,
-      const ValidatorSet &activeValidators);
+      const ValidatorSet &activeValidators,
+      const PublicKeyBytes *authenticatedPeerKey = nullptr);
 };
 
 } // namespace nodo::serialization

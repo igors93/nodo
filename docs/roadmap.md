@@ -287,10 +287,11 @@ contract is not wire-compatible with the current development runtime.
   duplication. [Full-byte fixtures](spec/v1-object-vectors.json) for every
   kind include verifiable Ed25519 transaction, vote, proposal and envelope
   signatures; a generator and C++ primitive tests guard their bytes and
-  hash rules. This is the Phase 1 format decision. `nodo/0.7` still uses
-  development text for consensus hashing/signing; Phase 2.1 must implement
-  strict typed codecs for all kinds and variants and migrate every live,
-  persisted, replay, sync and import path in one incompatible activation.
+  hash rules. This is the Phase 1 format decision. Phase 2.1 now supplies the
+  strict typed codecs and one fail-closed admission gate for production,
+  voting, replay, import, storage and sync. `nodo/0.7` remains a separate
+  development protocol and cannot advertise v1 while later activation gates
+  remain open.
 
 - [x] **1.10 · High · There is no resource or fee model.**
   [ADR 0009](spec/adr-0009-resource-fees.md) fixes v1 resource units for
@@ -300,8 +301,8 @@ contract is not wire-compatible with the current development runtime.
   a parent-derived congestion base fee committed in the header, checked fee
   arithmetic and full fee burn. The `V1ResourceFee` reference and adversarial
   vectors test boundaries and overflow. This closes the Phase 1 **decision**;
-  `nodo/0.7` still uses absolute fees and a 50/30/20 split. Phase 2.1 must
-  encode the expanded v1 header and parameter set; 3.10 and 3.12 must meter
+  `nodo/0.7` still uses absolute fees and a 50/30/20 split. Phase 2.1 encodes
+  the expanded v1 header and parameter set; 3.10 and 3.12 must meter
   and reject identically in production, voting, replay, import and the
   mempool. Phase 6 must reconcile burn and supply accounting before activation.
 
@@ -312,8 +313,8 @@ contract is not wire-compatible with the current development runtime.
   commitment, governed cancellation, advisory client signalling and
   fail-closed historical replay. The `V1UpgradeSchedule` reference and vectors
   test the arithmetic and commitments. This closes the Phase 1 **decision**;
-  `nodo/0.7` has no v1 upgrade runtime. Phase 2.1 must encode the new
-  commitments and actions, 3.15 must make migrations crash recoverable, and
+  `nodo/0.7` has no v1 upgrade runtime. Phase 2.1 encodes the new commitments
+  and actions; 3.15 must make migrations crash recoverable, and
   7.1 must enforce activation and replay on every validation path before v1
   is advertised or launched.
 
@@ -324,8 +325,8 @@ contract is not wire-compatible with the current development runtime.
   arbitrary calldata execution, plugin fallback or user-defined storage at
   launch. The `V1FixedFunctionPolicy` reference rejects unknown types,
   noncanonical action shapes and extra bytes; its tests cover the closed
-  registry. This closes the Phase 1 **decision**. Phase 2.1 must implement
-  strict typed decoding, and Phase 3 must use the same closed dispatch in all
+  registry. This closes the Phase 1 **decision**. Phase 2.1 implements strict
+  typed decoding, and Phase 3 must use the same closed dispatch in all
   live execution paths before v1 activation. Any future VM requires a new
   protocol version under 1.11, with separate metering, storage and review.
 
@@ -336,8 +337,8 @@ contract is not wire-compatible with the current development runtime.
   rounds, signed `i128` priority state and checked rebasing at set changes.
   The `V1WeightedProposerSchedule` reference and adversarial vectors cover
   fairness, split stake, large rounds, wrong signers and churn. This closes
-  the Phase 1 **decision**; `nodo/0.7` still uses the hash lottery. Phase
-  2.1 must encode the new state/record, 4.8 must replace every proposer
+  the Phase 1 **decision**; `nodo/0.7` still uses the hash lottery. Phase 2.1
+  encodes the new state/record; 4.8 must replace every proposer
   path, and 5.3 must prove the schedule state during light sync. A public
   weighted schedule remains predictable; targeted DoS needs operational
   defenses and does not disappear by changing the selector.
@@ -352,8 +353,8 @@ contract is not wire-compatible with the current development runtime.
   The `V1LivenessAccountability` reference and adversarial tests cover
   missing, duplicate, subquorum and wrong-set QCs, boundary resets and set
   transitions.
-  This closes the Phase 1 **decision**. Live v1 state/record codecs (2.1),
-  consensus integration (4.8), sync proofs (5.3) and suspension/reward
+  This closes the Phase 1 **decision**. The v1 state/record codecs are in
+  Phase 2.1; consensus integration (4.8), sync proofs (5.3) and suspension/reward
   execution (6.3–6.4) remain mandatory before activation.
 
 - [x] **1.15 · Medium · No formal model.**
@@ -385,7 +386,7 @@ contract is not wire-compatible with the current development runtime.
 
 **Goal:** implement the byte-level base defined in Phase 1. Every higher layer hashes, signs, and stores these bytes.
 
-- [ ] **2.1 · High · Implement the canonical binary encoding** (1.9) for all
+- [x] **2.1 · High · Implement the canonical binary encoding** (1.9) for all
   14 kinds, all 13 transaction payloads, all five typed governance actions
   and all 21 network message payloads. Enforce the closed 1.12 registry,
   amount classes, nested action lengths and full payload consumption.
@@ -395,6 +396,13 @@ contract is not wire-compatible with the current development runtime.
   Enforce strict decoding and signature preimages on production, voting,
   replay, import, storage and sync together. Remove text serialization from
   every consensus hashing and signing path; keep text for diagnostics only.
+  `V1CanonicalCodec` implements the typed schemas, state leaves, system
+  records, hashes, Ed25519 preimages and framed network payloads. Its unified
+  fail-closed stage gate re-encodes before acceptance and verifies nested
+  signatures against the active validator set and authenticated peer key.
+  The incompatible v1 path has no text fallback; the older `nodo/0.7` runtime
+  stays explicitly outside v1 until the remaining roadmap activation gates
+  are complete.
 
 - [ ] **2.2 · High · Hashes are strings.**
   Hashes travel as 64-character hex `std::string`. `MerkleTree::hashNode` hashes the concatenation of two hex strings, which doubles the input. The magic strings `"GENESIS"` and `"SNAPSHOT"` stand in for hashes.

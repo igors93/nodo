@@ -146,7 +146,9 @@ def make_vectors() -> dict[str, object]:
 
     body = items([transaction], structured=True) + items([]) + items([])
     body_bytes = obj(4, body)
-    state_root = bytes([0x77]) * 32
+    account_value = u64(1) + u64(900) + pubs[0]
+    leaf = u8(1) + blob(owners[0]) + blob(account_value)
+    state_root = merkle("state", [leaf])
     receipt = tx_id + u64(100) + u64(100) + items([]) + state_root
     header = b"".join((
         chain, genesis_hash, u64(1), u16(1), initial_rule_set_hash,
@@ -179,7 +181,6 @@ def make_vectors() -> dict[str, object]:
     evidence = u8(1) + blob(signed_evidence[0]) + blob(signed_evidence[1])
     artifact = (nested(header) + nested(body) + items([receipt], structured=True)
                 + b"\x00" + nested(qc))
-    leaf = u8(1) + blob(owners[0]) + blob(b"fixture")
     snapshot = (u64(1) + block_id + u16(1) + initial_rule_set_hash + state_root
                 + items([leaf], structured=True) + items([qc], structured=True))
     envelope_unsigned = (chain + genesis_hash + u16(9) + peers[0]

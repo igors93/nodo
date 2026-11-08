@@ -25,18 +25,48 @@ constexpr std::size_t TOP_LEVEL_PREFIX_SIZE = 8U;
 constexpr std::size_t MAX_STRING_BYTES = 65536U;
 constexpr std::size_t MAX_TX_INPUT_LOTS = 128U;
 constexpr std::size_t MAX_RECEIPT_EFFECT_IDS = 256U;
+constexpr std::size_t MAX_BLOCK_TRANSACTIONS = 4096U;
+constexpr std::size_t MAX_BLOCK_EVIDENCE = 32U;
+constexpr std::size_t MAX_BLOCK_SYSTEM_RECORDS = 4096U;
 constexpr std::size_t MAX_QC_VOTES = 1024U;
 constexpr std::size_t MAX_VALIDATOR_SET_ENTRIES = 1024U;
 constexpr std::size_t MAX_SUPPORTED_VERSIONS = 32U;
 constexpr std::size_t MAX_TX_INV_IDS = 128U;
 constexpr std::size_t MAX_EVIDENCE_INV_IDS = 64U;
 constexpr std::size_t MAX_PEER_EXCHANGE_RECORDS = 32U;
-constexpr std::size_t MAX_PEER_ENDPOINTS = 16U;
 
 constexpr Digest ZERO_DIGEST{};
 
 bool isZeroDigest(const Digest &digest) noexcept {
   return digest == ZERO_DIGEST;
+}
+
+bool isV1SigningDomain(std::string_view domain) noexcept {
+  return domain == "SIGN/TX" || domain == "SIGN/VOTE" ||
+         domain == "SIGN/PROPOSAL" || domain == "SIGN/ENVELOPE" ||
+         domain == "SIGN/HANDSHAKE" || domain == "SIGN/PEER";
+}
+
+bool validStaticGovernanceParameter(std::uint8_t tag,
+                                    std::uint64_t value) noexcept {
+  switch (tag) {
+  case 1U: // fee_base
+    return true;
+  case 2U: // fee_per_unit
+    return value > 0;
+  case 3U: // max_tx_bytes
+    return value >= 256U && value <= 262144U;
+  case 4U: // max_block_bytes; relation to max_tx_bytes is state-dependent
+    return value >= 272U && value <= 1048576U;
+  case 5U: // max_tx_units
+    return value >= 2048U && value <= 4194304U;
+  case 6U: // max_block_units
+    return value >= 5000000U && value <= 16777216U;
+  case 7U: // max_treasury_spend_per_epoch
+    return true;
+  default:
+    return false;
+  }
 }
 
 std::uint64_t requiredQuorumWeight(std::uint64_t totalWeight) {
@@ -198,12 +228,18 @@ public:
   }
 
   void writeBytes(const std::vector<unsigned char> &bytes) {
+    if (bytes.size() > std::numeric_limits<std::uint32_t>::max()) {
+      throw std::length_error("v1 byte field exceeds u32 length");
+    }
     writeU32(static_cast<std::uint32_t>(bytes.size()));
     writeRaw(bytes);
   }
 
   void writeString(std::string_view text) {
     validateUtf8NoNulNfc(text);
+    if (text.size() > std::numeric_limits<std::uint32_t>::max()) {
+      throw std::length_error("v1 string field exceeds u32 length");
+    }
     writeU32(static_cast<std::uint32_t>(text.size()));
     m_bytes.insert(m_bytes.end(),
                    reinterpret_cast<const unsigned char *>(text.data()),
@@ -231,6 +267,10 @@ class Cursor {
 public:
   explicit Cursor(const std::vector<unsigned char> &bytes)
       : m_data(bytes.data()), m_size(bytes.size()), m_offset(0) {}
+
+  explicit Cursor(std::vector<unsigned char> &&bytes)
+      : m_owned(std::move(bytes)), m_data(m_owned.data()),
+        m_size(m_owned.size()), m_offset(0) {}
 
   Cursor(const unsigned char *data, std::size_t size)
       : m_data(data), m_size(size), m_offset(0) {}
@@ -383,6 +423,9 @@ public:
   }
 
 private:
+  // Nested decoders frequently construct a cursor from readBytes(). Owning
+  // rvalues here keeps the backing storage alive for the cursor's lifetime.
+  std::vector<unsigned char> m_owned;
   const unsigned char *m_data;
   std::size_t m_size;
   std::size_t m_offset;
@@ -430,8 +473,15 @@ unwrapTopLevel(Kind expectedKind, const std::vector<unsigned char> &bytes) {
 }
 
 std::vector<unsigned char>
+completeTopLevel(Kind kind, const std::vector<unsigned char> &nestedBytes) {
+  return V1EncodingPrimitives::topLevel(kind, nestedBytes);
+}
+
+std::vector<unsigned char>
 encodeValidatorEntryPayload(const V1CanonicalCodec::ValidatorEntry &entry) {
-  if (entry.weight == 0) {
+  if (entry.weight == 0 ||
+      V1CanonicalCodec::deriveValidatorId(entry.consensusKey) !=
+          entry.validatorId) {
     throw std::invalid_argument("validator entry weight must be positive");
   }
   if (entry.status < 1U || entry.status > 5U) {
@@ -462,6 +512,11 @@ decodeValidatorEntryPayload(const std::vector<unsigned char> &bytes) {
   if (entry.status < 1U || entry.status > 5U) {
     throw std::invalid_argument("validator entry status out of range 1..5");
   }
+  if (V1CanonicalCodec::deriveValidatorId(entry.consensusKey) !=
+      entry.validatorId) {
+    throw std::invalid_argument(
+        "validator_id does not match its consensus_key");
+  }
   return entry;
 }
 
@@ -490,7 +545,7 @@ Digest V1CanonicalCodec::hashTransaction(const Transaction &tx) {
 }
 
 Digest V1CanonicalCodec::hashHeader(const Header &header) {
-  return V1EncodingPrimitives::hash("HEADER", encodeHeader(header));
+  return V1EncodingPrimitives::hash("BLOCK", encodeHeader(header));
 }
 
 Digest V1CanonicalCodec::hashBlockBody(const BlockBody &body) {
@@ -546,7 +601,7 @@ V1CanonicalCodec::hashHandshakeEnvelope(const NetworkEnvelope &envelope) {
 }
 
 Digest V1CanonicalCodec::hashSystemRecord(const SystemRecord &record) {
-  return V1EncodingPrimitives::hash("SYS-RECORD", encodeSystemRecord(record));
+  return V1EncodingPrimitives::hash("RECORD", encodeSystemRecord(record));
 }
 
 Digest V1CanonicalCodec::hashStateLeaf(const StateLeaf &leaf) {
@@ -581,6 +636,9 @@ SignatureBytes V1CanonicalCodec::signDomainPreimage(
     std::string_view signDomain,
     const std::vector<unsigned char> &unsignedPreimage,
     const PrivateKeyBytes &privateKeySeed) {
+  if (!isV1SigningDomain(signDomain)) {
+    throw std::invalid_argument("unknown v1 signing domain");
+  }
   const Digest digest =
       V1EncodingPrimitives::hash(signDomain, unsignedPreimage);
   EVP_PKEY *key = EVP_PKEY_new_raw_private_key_ex(
@@ -613,6 +671,9 @@ bool V1CanonicalCodec::verifyDomainPreimage(
     std::string_view signDomain,
     const std::vector<unsigned char> &unsignedPreimage,
     const PublicKeyBytes &publicKey, const SignatureBytes &signature) {
+  if (!isV1SigningDomain(signDomain)) {
+    return false;
+  }
   const Digest digest =
       V1EncodingPrimitives::hash(signDomain, unsignedPreimage);
   EVP_PKEY *key = EVP_PKEY_new_raw_public_key_ex(
@@ -704,17 +765,9 @@ V1CanonicalCodec::encodeGovernanceAction(const GovernanceAction &action) {
       throw std::invalid_argument(
           "u32 governance parameter exceeds u32 maximum");
     }
-    if (param.parameterTag == 3U &&
-        (param.newValue == 0 ||
-         param.newValue >
-             V1EncodingPrimitives::maxObjectBytes(Kind::TRANSACTION))) {
-      throw std::invalid_argument("max_tx_bytes parameter out of range");
-    }
-    if (param.parameterTag == 4U &&
-        (param.newValue == 0 ||
-         param.newValue >
-             V1EncodingPrimitives::maxObjectBytes(Kind::BLOCK_BODY))) {
-      throw std::invalid_argument("max_block_bytes parameter out of range");
+    if (param.activationEpoch == 0 ||
+        !validStaticGovernanceParameter(param.parameterTag, param.newValue)) {
+      throw std::invalid_argument("governance parameter value out of range");
     }
   } else if (action.kind == 4U) {
     const auto &upg = std::get<ProtocolUpgradeAction>(action.action);
@@ -755,17 +808,9 @@ V1CanonicalCodec::decodeGovernanceAction(
       throw std::invalid_argument(
           "u32 governance parameter exceeds u32 maximum");
     }
-    if (act.parameterTag == 3U &&
-        (act.newValue == 0 ||
-         act.newValue >
-             V1EncodingPrimitives::maxObjectBytes(Kind::TRANSACTION))) {
-      throw std::invalid_argument("max_tx_bytes parameter out of range");
-    }
-    if (act.parameterTag == 4U &&
-        (act.newValue == 0 ||
-         act.newValue >
-             V1EncodingPrimitives::maxObjectBytes(Kind::BLOCK_BODY))) {
-      throw std::invalid_argument("max_block_bytes parameter out of range");
+    if (act.activationEpoch == 0 ||
+        !validStaticGovernanceParameter(act.parameterTag, act.newValue)) {
+      throw std::invalid_argument("governance parameter value out of range");
     }
     out.action = act;
     break;
@@ -1051,27 +1096,35 @@ V1CanonicalCodec::decodeTransactionPayload(
 
 std::vector<unsigned char>
 V1CanonicalCodec::encodeParameterSetPayload(const ParameterSet &params) {
-  if (params.protocolVersion == 0 || params.epochLengthBlocks == 0 ||
+  if (params.epochLengthBlocks == 0 ||
       params.targetBlockSeconds == 0 || params.targetBlockSeconds > 300U ||
-      params.maxActiveValidators < 4U || params.minValidatorStake == 0 ||
-      params.maxWeightChurnBps == 0 || params.maxWeightChurnBps > 10000U ||
-      params.activationDelayEpochs < 2U || params.unbondingSeconds == 0 ||
+      params.minValidatorStake == 0 || params.maxWeightChurnBps == 0 ||
+      params.maxWeightChurnBps > 3333U ||
+      params.activationDelayEpochs < 2U ||
+      params.unbondingSeconds < 28U * 24U * 60U * 60U ||
       params.evidenceMaxAgeSeconds == 0 ||
+      params.evidenceMaxAgeSeconds > 21U * 24U * 60U * 60U ||
       params.unbondingSeconds <= params.evidenceMaxAgeSeconds ||
       params.jailSeconds < params.unbondingSeconds ||
       params.weakSubjectivitySeconds == 0 ||
-      params.weakSubjectivitySeconds > params.unbondingSeconds ||
+      params.weakSubjectivitySeconds > 14U * 24U * 60U * 60U ||
       params.doubleVoteSlashBps == 0 || params.doubleVoteSlashBps > 10000U ||
       params.doubleProposalSlashBps == 0 ||
-      params.doubleProposalSlashBps > 10000U || params.maxTxBytes == 0 ||
-      params.maxTxBytes >
-          V1EncodingPrimitives::maxObjectBytes(Kind::TRANSACTION) ||
-      params.maxBlockBytes == 0 ||
-      params.maxBlockBytes >
-          V1EncodingPrimitives::maxObjectBytes(Kind::BLOCK_BODY) ||
-      params.maxTxUnits == 0 || params.maxBlockUnits == 0 ||
-      params.maxTxUnits > params.maxBlockUnits ||
-      params.minProposalDeposit == 0 || params.votingPeriodEpochs == 0) {
+      params.doubleProposalSlashBps > 10000U || params.maxTxBytes < 256U ||
+      params.maxTxBytes > 262144U || params.maxBlockBytes > 1048576U ||
+      static_cast<std::uint64_t>(params.maxBlockBytes) <
+          static_cast<std::uint64_t>(params.maxTxBytes) + 16U ||
+      params.maxBlockUnits < 5000000U ||
+      params.maxBlockUnits > 16777216U ||
+      params.maxTxUnits <
+          static_cast<std::uint64_t>(params.maxTxBytes) + 2048U ||
+      params.maxTxUnits > 4194304U ||
+      params.maxTxUnits > params.maxBlockUnits / 2U ||
+      params.feePerUnit == 0 ||
+      params.minProposalDeposit == 0 ||
+      params.maxTreasurySpendPerEpoch == 0 ||
+      params.treasuryTimelockEpochs == 0 ||
+      params.maxFutureSkewSeconds == 0 || params.maxFutureSkewSeconds > 30U) {
     throw std::invalid_argument(
         "parameter set violates v1 admissibility bounds");
   }
@@ -1082,31 +1135,35 @@ V1CanonicalCodec::encodeParameterSetPayload(const ParameterSet &params) {
     throw std::invalid_argument(
         "parameter set epoch duration L*T must be within 86400..604800 seconds");
   }
+  const unsigned __int128 maximumFee =
+      static_cast<unsigned __int128>(params.feeBase) +
+      static_cast<unsigned __int128>(params.feePerUnit) * params.maxTxUnits;
+  if (maximumFee > std::numeric_limits<std::uint64_t>::max()) {
+    throw std::invalid_argument(
+        "parameter set maximum transaction fee overflows u64");
+  }
   Buffer buf;
-  buf.writeU16(params.protocolVersion);
   buf.writeU64(params.epochLengthBlocks);
-  buf.writeU32(params.targetBlockSeconds);
-  buf.writeU32(params.maxFutureSkewSeconds);
-  buf.writeU16(params.maxActiveValidators);
+  buf.writeU64(params.targetBlockSeconds);
   buf.writeU64(params.minValidatorStake);
-  buf.writeU16(params.maxWeightChurnBps);
-  buf.writeU32(params.activationDelayEpochs);
-  buf.writeU64(params.unbondingSeconds);
-  buf.writeU64(params.evidenceMaxAgeSeconds);
-  buf.writeU64(params.jailSeconds);
-  buf.writeU64(params.weakSubjectivitySeconds);
-  buf.writeU16(params.doubleVoteSlashBps);
-  buf.writeU16(params.doubleProposalSlashBps);
-  buf.writeU64(params.feeBase);
-  buf.writeU64(params.feePerUnit);
   buf.writeU32(params.maxTxBytes);
   buf.writeU32(params.maxBlockBytes);
-  buf.writeU64(params.maxTxUnits);
   buf.writeU64(params.maxBlockUnits);
+  buf.writeU64(params.maxTxUnits);
+  buf.writeU64(params.feeBase);
+  buf.writeU64(params.feePerUnit);
   buf.writeU64(params.minProposalDeposit);
-  buf.writeU32(params.votingPeriodEpochs);
-  buf.writeU32(params.treasuryTimelockEpochs);
   buf.writeU64(params.maxTreasurySpendPerEpoch);
+  buf.writeU64(params.treasuryTimelockEpochs);
+  buf.writeU16(params.maxWeightChurnBps);
+  buf.writeU64(params.activationDelayEpochs);
+  buf.writeU64(params.unbondingSeconds);
+  buf.writeU64(params.evidenceMaxAgeSeconds);
+  buf.writeU64(params.weakSubjectivitySeconds);
+  buf.writeU64(params.maxFutureSkewSeconds);
+  buf.writeU16(params.doubleVoteSlashBps);
+  buf.writeU16(params.doubleProposalSlashBps);
+  buf.writeU64(params.jailSeconds);
   return buf.take();
 }
 
@@ -1114,30 +1171,27 @@ V1CanonicalCodec::ParameterSet V1CanonicalCodec::decodeParameterSetPayload(
     const std::vector<unsigned char> &bytes) {
   Cursor cur(bytes);
   ParameterSet p;
-  p.protocolVersion = cur.readU16();
   p.epochLengthBlocks = cur.readU64();
-  p.targetBlockSeconds = cur.readU32();
-  p.maxFutureSkewSeconds = cur.readU32();
-  p.maxActiveValidators = cur.readU16();
+  p.targetBlockSeconds = cur.readU64();
   p.minValidatorStake = cur.readU64();
-  p.maxWeightChurnBps = cur.readU16();
-  p.activationDelayEpochs = cur.readU32();
-  p.unbondingSeconds = cur.readU64();
-  p.evidenceMaxAgeSeconds = cur.readU64();
-  p.jailSeconds = cur.readU64();
-  p.weakSubjectivitySeconds = cur.readU64();
-  p.doubleVoteSlashBps = cur.readU16();
-  p.doubleProposalSlashBps = cur.readU16();
-  p.feeBase = cur.readU64();
-  p.feePerUnit = cur.readU64();
   p.maxTxBytes = cur.readU32();
   p.maxBlockBytes = cur.readU32();
-  p.maxTxUnits = cur.readU64();
   p.maxBlockUnits = cur.readU64();
+  p.maxTxUnits = cur.readU64();
+  p.feeBase = cur.readU64();
+  p.feePerUnit = cur.readU64();
   p.minProposalDeposit = cur.readU64();
-  p.votingPeriodEpochs = cur.readU32();
-  p.treasuryTimelockEpochs = cur.readU32();
   p.maxTreasurySpendPerEpoch = cur.readU64();
+  p.treasuryTimelockEpochs = cur.readU64();
+  p.maxWeightChurnBps = cur.readU16();
+  p.activationDelayEpochs = cur.readU64();
+  p.unbondingSeconds = cur.readU64();
+  p.evidenceMaxAgeSeconds = cur.readU64();
+  p.weakSubjectivitySeconds = cur.readU64();
+  p.maxFutureSkewSeconds = cur.readU64();
+  p.doubleVoteSlashBps = cur.readU16();
+  p.doubleProposalSlashBps = cur.readU16();
+  p.jailSeconds = cur.readU64();
   cur.requireExhausted();
   if (encodeParameterSetPayload(p) != bytes) {
     throw std::invalid_argument("noncanonical parameter set payload");
@@ -1229,8 +1283,18 @@ V1CanonicalCodec::decodeValidatorSet(const std::vector<unsigned char> &bytes) {
 
 std::vector<unsigned char>
 V1CanonicalCodec::encodeGenesis(const Genesis &genesis) {
-  if (genesis.genesisTime <= 0) {
-    throw std::invalid_argument("genesis_time must be positive");
+  if (genesis.genesisTime <= 0 || isZeroDigest(genesis.ruleSetHash)) {
+    throw std::invalid_argument(
+        "genesis_time and rule_set_hash must be nonzero");
+  }
+  if (genesis.validators.entries.size() < 4U) {
+    throw std::invalid_argument("genesis requires at least four validators");
+  }
+  if (genesis.initialAccounts.size() > MAX_LIST_ELEMENTS ||
+      genesis.initialLots.size() > MAX_LIST_ELEMENTS ||
+      genesis.initialStakes.size() > MAX_LIST_ELEMENTS ||
+      genesis.issuanceRanges.size() > MAX_LIST_ELEMENTS) {
+    throw std::invalid_argument("genesis list exceeds the v1 element cap");
   }
   Buffer buf;
   buf.writeChainId(genesis.chainId);
@@ -1241,10 +1305,11 @@ V1CanonicalCodec::encodeGenesis(const Genesis &genesis) {
 
   buf.writeU32(static_cast<std::uint32_t>(genesis.initialAccounts.size()));
   for (std::size_t i = 0; i < genesis.initialAccounts.size(); ++i) {
-    if (i > 0 && !(genesis.initialAccounts[i - 1] <
-                   genesis.initialAccounts[i])) {
+    if (i > 0 &&
+        !(deriveAccountId(genesis.initialAccounts[i - 1]) <
+          deriveAccountId(genesis.initialAccounts[i]))) {
       throw std::invalid_argument("genesis initial_accounts must be strictly "
-                                  "sorted and unique");
+                                  "sorted by derived account ID and unique");
     }
     buf.writeDigest(genesis.initialAccounts[i]);
   }
@@ -1261,7 +1326,8 @@ V1CanonicalCodec::encodeGenesis(const Genesis &genesis) {
     }
     if (i > 0 && !(genesis.initialLots[i - 1].lotId < lot.lotId)) {
       throw std::invalid_argument(
-          "genesis initial_lots must be strictly sorted by lot_id");
+          "genesis initial_lots must be strictly sorted by lot_id at index " +
+          std::to_string(i));
     }
     Buffer lotBuf;
     lotBuf.writeDigest(lot.lotId);
@@ -1275,7 +1341,7 @@ V1CanonicalCodec::encodeGenesis(const Genesis &genesis) {
   buf.writeU32(static_cast<std::uint32_t>(genesis.initialStakes.size()));
   for (std::size_t i = 0; i < genesis.initialStakes.size(); ++i) {
     const auto &stake = genesis.initialStakes[i];
-    if (stake.lotIds.empty()) {
+    if (stake.lotIds.empty() || stake.lotIds.size() > MAX_TX_INPUT_LOTS) {
       throw std::invalid_argument("genesis stake must reference at least one lot");
     }
     if (i > 0 && !(genesis.initialStakes[i - 1].positionId < stake.positionId)) {
@@ -1330,7 +1396,7 @@ V1CanonicalCodec::decodeGenesis(const std::vector<unsigned char> &bytes) {
   gen.parameters = decodeParameterSetPayload(cur.readBytes(1024U));
   gen.validators = decodeValidatorSetPayload(cur.readBytes(262144U));
 
-  gen.initialAccounts = cur.readDigestList(MAX_LIST_ELEMENTS, true, false);
+  gen.initialAccounts = cur.readDigestList(MAX_LIST_ELEMENTS, false, false);
 
   const std::uint32_t lotCount = cur.readListCount(MAX_LIST_ELEMENTS, 4U + 105U);
   gen.initialLots.reserve(lotCount);
@@ -1374,8 +1440,18 @@ V1CanonicalCodec::decodeGenesis(const std::vector<unsigned char> &bytes) {
   }
   cur.requireExhausted();
 
-  if (encodeGenesis(gen) != bytes) {
-    throw std::invalid_argument("noncanonical genesis encoding");
+  const auto canonicalBytes = encodeGenesis(gen);
+  if (canonicalBytes != bytes) {
+    const auto mismatch = std::mismatch(canonicalBytes.begin(),
+                                        canonicalBytes.end(), bytes.begin(),
+                                        bytes.end());
+    const std::size_t offset = static_cast<std::size_t>(
+        std::distance(canonicalBytes.begin(), mismatch.first));
+    throw std::invalid_argument("noncanonical genesis encoding at byte " +
+                                std::to_string(offset) + " (encoded=" +
+                                std::to_string(canonicalBytes[offset]) +
+                                ", input=" + std::to_string(bytes[offset]) +
+                                ")");
   }
   return gen;
 }
@@ -1429,14 +1505,18 @@ V1CanonicalCodec::encodeTransactionUnsignedPreimage(const Transaction &tx) {
     buf.writeDigest(lot);
   }
   buf.writeBytes(expectedPayload);
-  return buf.take();
+  return V1EncodingPrimitives::topLevel(Kind::TRANSACTION, buf.take());
 }
 
 std::vector<unsigned char>
 V1CanonicalCodec::encodeTransaction(const Transaction &tx) {
   auto payload = encodeTransactionUnsignedPreimage(tx);
   payload.insert(payload.end(), tx.signature.begin(), tx.signature.end());
-  return V1EncodingPrimitives::topLevel(Kind::TRANSACTION, payload);
+  if (payload.size() >
+      V1EncodingPrimitives::maxObjectBytes(Kind::TRANSACTION)) {
+    throw std::length_error("transaction exceeds its v1 byte limit");
+  }
+  return payload;
 }
 
 V1CanonicalCodec::Transaction
@@ -1560,328 +1640,35 @@ V1CanonicalCodec::decodeHeader(const std::vector<unsigned char> &bytes) {
 
 std::vector<unsigned char>
 V1CanonicalCodec::encodeSystemRecord(const SystemRecord &record) {
-  Buffer buf;
-  switch (record.tag) {
-  case 1U: {
-    const auto *r = std::get_if<EpochIssuanceRecord>(&record.record);
-    if (r == nullptr || r->epoch == 0 || r->amount == 0) {
-      throw std::invalid_argument("invalid Tag 1 EPOCH_ISSUANCE record");
-    }
-    buf.writeU8(1U);
-    buf.writeU64(r->epoch);
-    buf.writeU64(r->amount);
-    buf.writeDigest(r->createdLotId);
-    break;
-  }
-  case 2U: {
-    const auto *r = std::get_if<ValidatorSetTransitionRecord>(&record.record);
-    if (r == nullptr || r->nextEpoch == 0) {
-      throw std::invalid_argument(
-          "invalid Tag 2 VALIDATOR_SET_TRANSITION record");
-    }
-    buf.writeU8(2U);
-    buf.writeU64(r->nextEpoch);
-    buf.writeDigest(r->previousSetRoot);
-    buf.writeDigest(r->nextSetRoot);
-    auto writeSortedList = [&](const std::vector<Digest> &list) {
-      buf.writeU32(static_cast<std::uint32_t>(list.size()));
-      for (std::size_t i = 0; i < list.size(); ++i) {
-        if (i > 0 && !(list[i - 1] < list[i])) {
-          throw std::invalid_argument(
-              "validator transition list must be strictly sorted");
-        }
-        buf.writeDigest(list[i]);
-      }
-    };
-    writeSortedList(r->activated);
-    writeSortedList(r->exited);
-    writeSortedList(r->jailed);
-    break;
-  }
-  case 3U: {
-    const auto *r = std::get_if<ProposalDecisionRecord>(&record.record);
-    if (r == nullptr ||
-        (r->status != 2U && r->status != 3U && r->status != 5U)) {
-      throw std::invalid_argument("invalid Tag 3 PROPOSAL_DECISION record");
-    }
-    buf.writeU8(3U);
-    buf.writeDigest(r->proposalId);
-    buf.writeU64(r->epoch);
-    buf.writeU8(r->status);
-    buf.writeU64(r->yesWeight);
-    buf.writeU64(r->noWeight);
-    buf.writeU64(r->abstainWeight);
-    buf.writeDigest(r->refundedOrBurnedLotId);
-    break;
-  }
-  case 4U: {
-    const auto *r = std::get_if<ProposalExpireRecord>(&record.record);
-    if (r == nullptr) {
-      throw std::invalid_argument("invalid Tag 4 PROPOSAL_EXPIRE record");
-    }
-    buf.writeU8(4U);
-    buf.writeDigest(r->proposalId);
-    buf.writeU64(r->epoch);
-    break;
-  }
-  case 5U: {
-    const auto *r = std::get_if<ParameterActivationRecord>(&record.record);
-    if (r == nullptr || r->parameterTag < 1U || r->parameterTag > 7U) {
-      throw std::invalid_argument("invalid Tag 5 PARAMETER_ACTIVATION record");
-    }
-    buf.writeU8(5U);
-    buf.writeU64(r->epoch);
-    buf.writeU8(r->parameterTag);
-    buf.writeU64(r->oldValue);
-    buf.writeU64(r->newValue);
-    buf.writeDigest(r->parameterRoot);
-    break;
-  }
-  case 6U: {
-    const auto *r = std::get_if<ProtocolUpgradeScheduleRecord>(&record.record);
-    if (r == nullptr || r->nextVersion <= 1U || r->activationHeight == 0) {
-      throw std::invalid_argument(
-          "invalid Tag 6 PROTOCOL_UPGRADE_SCHEDULE record");
-    }
-    buf.writeU8(6U);
-    buf.writeDigest(r->proposalId);
-    buf.writeU16(r->nextVersion);
-    buf.writeU64(r->activationHeight);
-    buf.writeDigest(r->ruleBundleHash);
-    buf.writeDigest(r->vectorsHash);
-    buf.writeDigest(r->migrationHash);
-    break;
-  }
-  case 7U: {
-    const auto *r = std::get_if<ProtocolUpgradeCancelRecord>(&record.record);
-    if (r == nullptr || r->cancelledActivationHeight == 0) {
-      throw std::invalid_argument(
-          "invalid Tag 7 PROTOCOL_UPGRADE_CANCEL record");
-    }
-    buf.writeU8(7U);
-    buf.writeDigest(r->proposalId);
-    buf.writeU64(r->cancelledActivationHeight);
-    buf.writeDigest(r->cancelledRuleSetHash);
-    break;
-  }
-  case 8U: {
-    const auto *r =
-        std::get_if<ProposerPriorityTransitionRecord>(&record.record);
-    if (r == nullptr || r->height == 0) {
-      throw std::invalid_argument(
-          "invalid Tag 8 PROPOSER_PRIORITY_TRANSITION record");
-    }
-    buf.writeU8(8U);
-    buf.writeU64(r->height);
-    buf.writeU64(r->round);
-    buf.writeDigest(r->scheduledPrimary);
-    buf.writeDigest(r->headerProposer);
-    buf.writeBool(r->rebased);
-    buf.writeDigest(r->nextScheduleValueHash);
-    break;
-  }
-  case 9U: {
-    const auto *r =
-        std::get_if<LivenessWindowTransitionRecord>(&record.record);
-    if (r == nullptr || r->height == 0) {
-      throw std::invalid_argument(
-          "invalid Tag 9 LIVENESS_WINDOW_TRANSITION record");
-    }
-    if (r->height == 1U) {
-      if (r->parentQcHeight != 0 || !r->signedValidators.empty() ||
-          r->boundaryReset) {
-        throw std::invalid_argument(
-            "height 1 Tag 9 LIVENESS_WINDOW_TRANSITION must have empty parent QC");
-      }
-    } else if (r->parentQcHeight != r->height - 1U ||
-               r->signedValidators.empty()) {
-      throw std::invalid_argument(
-          "height > 1 Tag 9 LIVENESS_WINDOW_TRANSITION requires parent_qc_height == height - 1 and signers");
-    }
-    buf.writeU8(9U);
-    buf.writeU64(r->height);
-    buf.writeU64(r->parentQcHeight);
-    buf.writeDigest(r->parentSetRoot);
-    buf.writeU32(static_cast<std::uint32_t>(r->signedValidators.size()));
-    for (std::size_t i = 0; i < r->signedValidators.size(); ++i) {
-      if (i > 0 && !(r->signedValidators[i - 1] < r->signedValidators[i])) {
-        throw std::invalid_argument(
-            "Tag 9 signed_validators must be strictly sorted and unique");
-      }
-      buf.writeDigest(r->signedValidators[i]);
-    }
-    buf.writeBool(r->boundaryReset);
-    buf.writeDigest(r->nextLivenessValueHash);
-    break;
-  }
-  case 10U: {
-    const auto *r =
-        std::get_if<InactivityJailTransitionRecord>(&record.record);
-    if (r == nullptr || r->nextEpoch == 0 || r->observedHeights == 0 ||
-        r->signedHeights > r->observedHeights || r->jailUntilTime <= 0) {
-      throw std::invalid_argument(
-          "invalid Tag 10 INACTIVITY_JAIL_TRANSITION record");
-    }
-    buf.writeU8(10U);
-    buf.writeU64(r->nextEpoch);
-    buf.writeDigest(r->validatorId);
-    buf.writeU32(r->signedHeights);
-    buf.writeU32(r->observedHeights);
-    buf.writeI64(r->jailUntilTime);
-    break;
-  }
-  default:
+  if (record.tag < 1U || record.tag > 10U) {
     throw std::invalid_argument("unknown v1 system transition record tag");
   }
+  if (record.newValue.empty() || record.newValue.size() > 262144U) {
+    throw std::invalid_argument(
+        "system transition new_value must contain 1..262144 bytes");
+  }
+  if ((record.tag == 9U || record.tag == 10U) &&
+      record.newValue.size() != Digest{}.size()) {
+    throw std::invalid_argument(
+        "proposer and liveness records require a 32-byte next-value hash");
+  }
+  Buffer buf;
+  buf.writeU8(record.tag);
+  buf.writeDigest(record.affectedId);
+  buf.writeDigest(record.previousValueHash);
+  buf.writeBytes(record.newValue);
   return buf.take();
 }
 
 V1CanonicalCodec::SystemRecord
 V1CanonicalCodec::decodeSystemRecord(const std::vector<unsigned char> &bytes) {
-  if (bytes.empty()) {
-    throw std::invalid_argument("system transition record cannot be empty");
-  }
-  const std::uint8_t tag = bytes[0];
-  SystemRecord out;
-  out.tag = tag;
   Cursor cur(bytes);
-  (void)cur.readU8();
-
-  switch (tag) {
-  case 1U: {
-    EpochIssuanceRecord r;
-    r.epoch = cur.readU64();
-    r.amount = cur.readU64();
-    r.createdLotId = cur.readDigest();
-    cur.requireExhausted();
-    if (r.epoch == 0 || r.amount == 0) {
-      throw std::invalid_argument("invalid Tag 1 EPOCH_ISSUANCE values");
-    }
-    out.record = r;
-    break;
-  }
-  case 2U: {
-    ValidatorSetTransitionRecord r;
-    r.nextEpoch = cur.readU64();
-    r.previousSetRoot = cur.readDigest();
-    r.nextSetRoot = cur.readDigest();
-    r.activated = cur.readDigestList(MAX_VALIDATOR_SET_ENTRIES, true);
-    r.exited = cur.readDigestList(MAX_VALIDATOR_SET_ENTRIES, true);
-    r.jailed = cur.readDigestList(MAX_VALIDATOR_SET_ENTRIES, true);
-    cur.requireExhausted();
-    if (r.nextEpoch == 0) {
-      throw std::invalid_argument("Tag 2 next_epoch must be positive");
-    }
-    out.record = r;
-    break;
-  }
-  case 3U: {
-    ProposalDecisionRecord r;
-    r.proposalId = cur.readDigest();
-    r.epoch = cur.readU64();
-    r.status = cur.readU8();
-    r.yesWeight = cur.readU64();
-    r.noWeight = cur.readU64();
-    r.abstainWeight = cur.readU64();
-    r.refundedOrBurnedLotId = cur.readDigest();
-    cur.requireExhausted();
-    if (r.status != 2U && r.status != 3U && r.status != 5U) {
-      throw std::invalid_argument("invalid Tag 3 PROPOSAL_DECISION status");
-    }
-    out.record = r;
-    break;
-  }
-  case 4U: {
-    ProposalExpireRecord r;
-    r.proposalId = cur.readDigest();
-    r.epoch = cur.readU64();
-    cur.requireExhausted();
-    out.record = r;
-    break;
-  }
-  case 5U: {
-    ParameterActivationRecord r;
-    r.epoch = cur.readU64();
-    r.parameterTag = cur.readU8();
-    r.oldValue = cur.readU64();
-    r.newValue = cur.readU64();
-    r.parameterRoot = cur.readDigest();
-    cur.requireExhausted();
-    if (r.parameterTag < 1U || r.parameterTag > 7U) {
-      throw std::invalid_argument("invalid Tag 5 parameter_tag");
-    }
-    out.record = r;
-    break;
-  }
-  case 6U: {
-    ProtocolUpgradeScheduleRecord r;
-    r.proposalId = cur.readDigest();
-    r.nextVersion = cur.readU16();
-    r.activationHeight = cur.readU64();
-    r.ruleBundleHash = cur.readDigest();
-    r.vectorsHash = cur.readDigest();
-    r.migrationHash = cur.readDigest();
-    cur.requireExhausted();
-    if (r.nextVersion <= 1U || r.activationHeight == 0) {
-      throw std::invalid_argument("invalid Tag 6 upgrade schedule values");
-    }
-    out.record = r;
-    break;
-  }
-  case 7U: {
-    ProtocolUpgradeCancelRecord r;
-    r.proposalId = cur.readDigest();
-    r.cancelledActivationHeight = cur.readU64();
-    r.cancelledRuleSetHash = cur.readDigest();
-    cur.requireExhausted();
-    if (r.cancelledActivationHeight == 0) {
-      throw std::invalid_argument("invalid Tag 7 upgrade cancel values");
-    }
-    out.record = r;
-    break;
-  }
-  case 8U: {
-    ProposerPriorityTransitionRecord r;
-    r.height = cur.readU64();
-    r.round = cur.readU64();
-    r.scheduledPrimary = cur.readDigest();
-    r.headerProposer = cur.readDigest();
-    r.rebased = cur.readBool();
-    r.nextScheduleValueHash = cur.readDigest();
-    cur.requireExhausted();
-    if (r.height == 0) {
-      throw std::invalid_argument(
-          "invalid Tag 8 PROPOSER_PRIORITY_TRANSITION record");
-    }
-    out.record = r;
-    break;
-  }
-  case 9U: {
-    LivenessWindowTransitionRecord r;
-    r.height = cur.readU64();
-    r.parentQcHeight = cur.readU64();
-    r.parentSetRoot = cur.readDigest();
-    r.signedValidators = cur.readDigestList(MAX_VALIDATOR_SET_ENTRIES, true);
-    r.boundaryReset = cur.readBool();
-    r.nextLivenessValueHash = cur.readDigest();
-    cur.requireExhausted();
-    out.record = r;
-    break;
-  }
-  case 10U: {
-    InactivityJailTransitionRecord r;
-    r.nextEpoch = cur.readU64();
-    r.validatorId = cur.readDigest();
-    r.signedHeights = cur.readU32();
-    r.observedHeights = cur.readU32();
-    r.jailUntilTime = cur.readI64();
-    cur.requireExhausted();
-    out.record = r;
-    break;
-  }
-  default:
-    throw std::invalid_argument("unknown v1 system transition record tag");
-  }
+  SystemRecord out;
+  out.tag = cur.readU8();
+  out.affectedId = cur.readDigest();
+  out.previousValueHash = cur.readDigest();
+  out.newValue = cur.readBytes(262144U);
+  cur.requireExhausted();
   if (encodeSystemRecord(out) != bytes) {
     throw std::invalid_argument("noncanonical system transition record");
   }
@@ -1951,6 +1738,11 @@ V1CanonicalCodec::decodeEvidence(const std::vector<unsigned char> &bytes) {
 
 std::vector<unsigned char>
 V1CanonicalCodec::encodeBlockBodyPayload(const BlockBody &body) {
+  if (body.transactions.size() > MAX_BLOCK_TRANSACTIONS ||
+      body.evidence.size() > MAX_BLOCK_EVIDENCE ||
+      body.systemRecords.size() > MAX_BLOCK_SYSTEM_RECORDS) {
+    throw std::invalid_argument("block body list exceeds its v1 count cap");
+  }
   Buffer buf;
   buf.writeU32(static_cast<std::uint32_t>(body.transactions.size()));
   std::vector<Digest> txIds;
@@ -1962,7 +1754,7 @@ V1CanonicalCodec::encodeBlockBodyPayload(const BlockBody &body) {
       throw std::invalid_argument("duplicate transaction ID in block body");
     }
     txIds.push_back(txId);
-    buf.writeNested(txBytes);
+    buf.writeNested(unwrapTopLevel(Kind::TRANSACTION, txBytes));
   }
 
   buf.writeU32(static_cast<std::uint32_t>(body.evidence.size()));
@@ -1975,11 +1767,19 @@ V1CanonicalCodec::encodeBlockBodyPayload(const BlockBody &body) {
           "block body evidence must be strictly sorted by evidence ID");
     }
     prevEvId = evId;
-    buf.writeNested(evBytes);
+    buf.writeNested(unwrapTopLevel(Kind::EVIDENCE, evBytes));
   }
 
   buf.writeU32(static_cast<std::uint32_t>(body.systemRecords.size()));
-  for (const auto &rec : body.systemRecords) {
+  for (std::size_t i = 0; i < body.systemRecords.size(); ++i) {
+    const auto &rec = body.systemRecords[i];
+    if (i > 0 &&
+        std::tie(body.systemRecords[i - 1].tag,
+                 body.systemRecords[i - 1].affectedId) >=
+            std::tie(rec.tag, rec.affectedId)) {
+      throw std::invalid_argument(
+          "block body system records must be strictly sorted by tag and affected_id");
+    }
     buf.writeNested(encodeSystemRecord(rec));
   }
   return buf.take();
@@ -1989,24 +1789,28 @@ V1CanonicalCodec::BlockBody V1CanonicalCodec::decodeBlockBodyPayload(
     const std::vector<unsigned char> &bytes) {
   Cursor cur(bytes);
   BlockBody body;
-  const std::uint32_t txCount = cur.readListCount(MAX_LIST_ELEMENTS, 4U + 8U);
+  const std::uint32_t txCount =
+      cur.readListCount(MAX_BLOCK_TRANSACTIONS, 4U + 8U);
   body.transactions.reserve(txCount);
   for (std::uint32_t i = 0; i < txCount; ++i) {
     const auto txBytes = cur.readBytes(
         V1EncodingPrimitives::maxObjectBytes(Kind::TRANSACTION));
-    body.transactions.push_back(decodeTransaction(txBytes));
+    body.transactions.push_back(
+        decodeTransaction(completeTopLevel(Kind::TRANSACTION, txBytes)));
   }
 
   const std::uint32_t evCount =
-      cur.readListCount(MAX_EVIDENCE_INV_IDS, 4U + 8U);
+      cur.readListCount(MAX_BLOCK_EVIDENCE, 4U + 8U);
   body.evidence.reserve(evCount);
   for (std::uint32_t i = 0; i < evCount; ++i) {
     const auto evBytes =
         cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::EVIDENCE));
-    body.evidence.push_back(decodeEvidence(evBytes));
+    body.evidence.push_back(
+        decodeEvidence(completeTopLevel(Kind::EVIDENCE, evBytes)));
   }
 
-  const std::uint32_t sysCount = cur.readListCount(MAX_LIST_ELEMENTS, 4U + 1U);
+  const std::uint32_t sysCount =
+      cur.readListCount(MAX_BLOCK_SYSTEM_RECORDS, 4U + 1U);
   body.systemRecords.reserve(sysCount);
   for (std::uint32_t i = 0; i < sysCount; ++i) {
     const auto recBytes = cur.readBytes(65536U);
@@ -2090,13 +1894,16 @@ V1CanonicalCodec::encodeVoteUnsignedPreimage(const Vote &vote) {
   }
   buf.writeDigest(vote.validatorId);
   buf.writeI64(vote.voteTime);
-  return buf.take();
+  return V1EncodingPrimitives::topLevel(Kind::VOTE, buf.take());
 }
 
 std::vector<unsigned char> V1CanonicalCodec::encodeVote(const Vote &vote) {
   auto payload = encodeVoteUnsignedPreimage(vote);
   payload.insert(payload.end(), vote.signature.begin(), vote.signature.end());
-  return V1EncodingPrimitives::topLevel(Kind::VOTE, payload);
+  if (payload.size() > V1EncodingPrimitives::maxObjectBytes(Kind::VOTE)) {
+    throw std::length_error("vote exceeds its v1 byte limit");
+  }
+  return payload;
 }
 
 V1CanonicalCodec::Vote
@@ -2176,7 +1983,7 @@ std::vector<unsigned char> V1CanonicalCodec::encodeQuorumCertificatePayload(
       throw std::invalid_argument(
           "quorum certificate votes must be strictly sorted by validator_id");
     }
-    buf.writeNested(encodeVote(v));
+    buf.writeNested(unwrapTopLevel(Kind::VOTE, encodeVote(v)));
   }
   buf.writeU64(qc.totalWeight);
   buf.writeU64(qc.signedWeight);
@@ -2204,7 +2011,8 @@ V1CanonicalCodec::decodeQuorumCertificatePayload(
   for (std::uint32_t i = 0; i < voteCount; ++i) {
     const auto voteBytes =
         cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::VOTE));
-    qc.votes.push_back(decodeVote(voteBytes));
+    qc.votes.push_back(
+        decodeVote(completeTopLevel(Kind::VOTE, voteBytes)));
   }
   qc.totalWeight = cur.readU64();
   qc.signedWeight = cur.readU64();
@@ -2247,8 +2055,7 @@ void validateHeaderAndBodyCommitments(
   std::vector<std::vector<unsigned char>> txLeaves;
   txLeaves.reserve(body.transactions.size());
   for (const auto &tx : body.transactions) {
-    const Digest d = V1CanonicalCodec::hashTransaction(tx);
-    txLeaves.emplace_back(d.begin(), d.end());
+    txLeaves.push_back(V1CanonicalCodec::encodeTransaction(tx));
   }
   if (header.txRoot != V1EncodingPrimitives::merkleRoot("tx", txLeaves)) {
     throw std::invalid_argument("header.tx_root does not match body transactions");
@@ -2256,8 +2063,7 @@ void validateHeaderAndBodyCommitments(
   std::vector<std::vector<unsigned char>> evLeaves;
   evLeaves.reserve(body.evidence.size());
   for (const auto &ev : body.evidence) {
-    const Digest d = V1CanonicalCodec::hashEvidence(ev);
-    evLeaves.emplace_back(d.begin(), d.end());
+    evLeaves.push_back(V1CanonicalCodec::encodeEvidence(ev));
   }
   if (header.evidenceRoot !=
       V1EncodingPrimitives::merkleRoot("evidence", evLeaves)) {
@@ -2303,7 +2109,7 @@ V1CanonicalCodec::encodeProposalUnsignedPreimage(const Proposal &proposal) {
   } else {
     buf.writeU8(0U);
   }
-  return buf.take();
+  return V1EncodingPrimitives::topLevel(Kind::PROPOSAL, buf.take());
 }
 
 std::vector<unsigned char>
@@ -2311,7 +2117,11 @@ V1CanonicalCodec::encodeProposal(const Proposal &proposal) {
   auto payload = encodeProposalUnsignedPreimage(proposal);
   payload.insert(payload.end(), proposal.signature.begin(),
                  proposal.signature.end());
-  return V1EncodingPrimitives::topLevel(Kind::PROPOSAL, payload);
+  if (payload.size() >
+      V1EncodingPrimitives::maxObjectBytes(Kind::PROPOSAL)) {
+    throw std::length_error("proposal exceeds its v1 byte limit");
+  }
+  return payload;
 }
 
 V1CanonicalCodec::Proposal
@@ -2352,7 +2162,8 @@ bool V1CanonicalCodec::verifyProposalSignature(
 
 std::vector<unsigned char> V1CanonicalCodec::encodeFinalizedArtifact(
     const FinalizedArtifact &artifact) {
-  if (artifact.header.height == 0) {
+  if (artifact.header.height == 0 ||
+      artifact.receipts.size() > MAX_LIST_ELEMENTS) {
     throw std::invalid_argument(
         "finalized artifact header height must be positive");
   }
@@ -2361,8 +2172,7 @@ std::vector<unsigned char> V1CanonicalCodec::encodeFinalizedArtifact(
   std::vector<std::vector<unsigned char>> receiptLeaves;
   receiptLeaves.reserve(artifact.receipts.size());
   for (const auto &rcpt : artifact.receipts) {
-    const Digest d = hashReceipt(rcpt);
-    receiptLeaves.emplace_back(d.begin(), d.end());
+    receiptLeaves.push_back(encodeReceipt(rcpt));
   }
   if (artifact.header.receiptRoot !=
       V1EncodingPrimitives::merkleRoot("receipt", receiptLeaves)) {
@@ -2404,7 +2214,7 @@ std::vector<unsigned char> V1CanonicalCodec::encodeFinalizedArtifact(
   buf.writeNested(encodeBlockBodyPayload(artifact.body));
   buf.writeU32(static_cast<std::uint32_t>(artifact.receipts.size()));
   for (const auto &rcpt : artifact.receipts) {
-    buf.writeNested(encodeReceipt(rcpt));
+    buf.writeNested(unwrapTopLevel(Kind::RECEIPT, encodeReceipt(rcpt)));
   }
   if (artifact.parentQc.has_value()) {
     buf.writeU8(1U);
@@ -2428,8 +2238,9 @@ V1CanonicalCodec::FinalizedArtifact V1CanonicalCodec::decodeFinalizedArtifact(
   const std::uint32_t rcptCount = cur.readListCount(MAX_LIST_ELEMENTS, 4U + 8U);
   art.receipts.reserve(rcptCount);
   for (std::uint32_t i = 0; i < rcptCount; ++i) {
-    art.receipts.push_back(decodeReceipt(
-        cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::RECEIPT))));
+    art.receipts.push_back(decodeReceipt(completeTopLevel(
+        Kind::RECEIPT,
+        cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::RECEIPT)))));
   }
   if (cur.readBool()) {
     art.parentQc = decodeQuorumCertificatePayload(cur.readBytes(
@@ -2446,6 +2257,52 @@ V1CanonicalCodec::FinalizedArtifact V1CanonicalCodec::decodeFinalizedArtifact(
 
 // --- State Leaf Domains (1..13) ---
 
+namespace {
+
+Digest stateDigestKey(const std::vector<unsigned char> &key,
+                      std::string_view domainName) {
+  if (key.size() != Digest{}.size()) {
+    throw std::invalid_argument(std::string(domainName) +
+                                " state key must be exactly 32 bytes");
+  }
+  Digest out{};
+  std::copy(key.begin(), key.end(), out.begin());
+  return out;
+}
+
+std::uint64_t stateU64Key(const std::vector<unsigned char> &key,
+                          std::string_view domainName) {
+  if (key.size() != sizeof(std::uint64_t)) {
+    throw std::invalid_argument(std::string(domainName) +
+                                " state key must be exactly 8 bytes");
+  }
+  std::uint64_t value = 0;
+  for (const unsigned char byte : key) {
+    value = (value << 8U) | static_cast<std::uint64_t>(byte);
+  }
+  return value;
+}
+
+void validateStateLotList(const std::vector<Digest> &lots,
+                          std::string_view fieldName) {
+  if (lots.size() > MAX_LIST_ELEMENTS) {
+    throw std::invalid_argument(std::string(fieldName) +
+                                " exceeds the v1 list cap");
+  }
+  for (std::size_t i = 1; i < lots.size(); ++i) {
+    if (!(lots[i - 1] < lots[i])) {
+      throw std::invalid_argument(std::string(fieldName) +
+                                  " must be strictly sorted and unique");
+    }
+  }
+}
+
+bool isZeroStateKey(const std::vector<unsigned char> &key) {
+  return stateDigestKey(key, "singleton") == ZERO_DIGEST;
+}
+
+} // namespace
+
 std::vector<unsigned char> V1CanonicalCodec::encodeStateValue(
     std::uint8_t domain, const StateValueVariant &value) {
   Buffer buf;
@@ -2455,265 +2312,160 @@ std::vector<unsigned char> V1CanonicalCodec::encodeStateValue(
     if (v == nullptr) {
       throw std::invalid_argument("StateLeaf domain 1 variant mismatch");
     }
-    if (v->publicKey.has_value() &&
-        deriveAccountId(*v->publicKey) != v->accountId) {
-      throw std::invalid_argument(
-          "AccountStateValue public_key does not derive account_id");
-    }
-    buf.writeDigest(v->accountId);
-    if (v->publicKey.has_value()) {
-      buf.writeU8(1U);
-      buf.writeDigest(*v->publicKey);
-    } else {
-      buf.writeU8(0U);
-    }
     buf.writeU64(v->nonce);
+    buf.writeU64(v->available);
+    buf.writeDigest(v->key);
     break;
   }
   case 2U: {
     const auto *v = std::get_if<CoinLotStateValue>(&value);
-    if (v == nullptr || v->amount == 0 || v->status < 1U || v->status > 5U) {
+    if (v == nullptr || v->amount == 0 || v->status < 1U ||
+        v->status > 6U || v->unlockTime < 0) {
       throw std::invalid_argument("invalid StateLeaf domain 2 COIN_LOT value");
     }
-    buf.writeDigest(v->lotId);
     buf.writeDigest(v->originId);
     buf.writeDigest(v->owner);
     buf.writeU64(v->amount);
     buf.writeU64(v->createdHeight);
     buf.writeU8(v->status);
-    if (v->lockRef.has_value()) {
-      buf.writeU8(1U);
-      buf.writeDigest(*v->lockRef);
-    } else {
-      buf.writeU8(0U);
-    }
+    buf.writeI64(v->unlockTime);
     break;
   }
   case 3U: {
-    const auto *v = std::get_if<StakePositionStateValue>(&value);
-    if (v == nullptr ||
-        (v->lockedAmount == 0 && v->unbondingAmount == 0) ||
-        (v->unlockTime.has_value() && *v->unlockTime <= 0)) {
-      throw std::invalid_argument(
-          "invalid StateLeaf domain 3 STAKE_POSITION value");
+    const auto *v = std::get_if<StakeStateValue>(&value);
+    if (v == nullptr) {
+      throw std::invalid_argument("StateLeaf domain 3 variant mismatch");
     }
-    buf.writeDigest(v->positionId);
+    validateStateLotList(v->lockedLots, "STAKE locked_lots");
+    validateStateLotList(v->unbondingLots, "STAKE unbonding_lots");
+    for (const auto &lot : v->lockedLots) {
+      if (std::binary_search(v->unbondingLots.begin(), v->unbondingLots.end(),
+                             lot)) {
+        throw std::invalid_argument(
+            "STAKE locked_lots and unbonding_lots must be disjoint");
+      }
+    }
     buf.writeDigest(v->owner);
     buf.writeDigest(v->validatorId);
-    buf.writeU64(v->lockedAmount);
-    buf.writeU64(v->unbondingAmount);
-    if (v->unlockTime.has_value()) {
-      buf.writeU8(1U);
-      buf.writeI64(*v->unlockTime);
-    } else {
-      buf.writeU8(0U);
+    buf.writeU32(static_cast<std::uint32_t>(v->lockedLots.size()));
+    for (const auto &lot : v->lockedLots) {
+      buf.writeDigest(lot);
     }
-    buf.writeU32(static_cast<std::uint32_t>(v->lotIds.size()));
-    for (std::size_t i = 0; i < v->lotIds.size(); ++i) {
-      if (i > 0 && !(v->lotIds[i - 1] < v->lotIds[i])) {
-        throw std::invalid_argument(
-            "STAKE_POSITION lot_ids must be strictly sorted");
-      }
-      buf.writeDigest(v->lotIds[i]);
+    buf.writeU32(static_cast<std::uint32_t>(v->unbondingLots.size()));
+    for (const auto &lot : v->unbondingLots) {
+      buf.writeDigest(lot);
     }
+    buf.writeU64(v->eligibleEpoch);
     break;
   }
   case 4U: {
     const auto *v = std::get_if<ValidatorStateValue>(&value);
     if (v == nullptr || v->status < 1U || v->status > 5U ||
-        v->pendingKey.has_value() != v->keyActivationEpoch.has_value() ||
-        (v->jailUntilTime.has_value() && *v->jailUntilTime <= 0)) {
+        v->jailedUntil < 0) {
       throw std::invalid_argument("invalid StateLeaf domain 4 VALIDATOR value");
     }
-    buf.writeDigest(v->validatorId);
     buf.writeDigest(v->owner);
     buf.writeDigest(v->consensusKey);
-    if (v->pendingKey.has_value()) {
-      buf.writeU8(1U);
-      buf.writeDigest(*v->pendingKey);
-    } else {
-      buf.writeU8(0U);
-    }
-    if (v->keyActivationEpoch.has_value()) {
-      buf.writeU8(1U);
-      buf.writeU64(*v->keyActivationEpoch);
-    } else {
-      buf.writeU8(0U);
-    }
-    buf.writeU64(v->weight);
     buf.writeU8(v->status);
     buf.writeU64(v->activationEpoch);
-    if (v->exitEpoch.has_value()) {
-      buf.writeU8(1U);
-      buf.writeU64(*v->exitEpoch);
-    } else {
-      buf.writeU8(0U);
-    }
-    if (v->jailUntilTime.has_value()) {
-      buf.writeU8(1U);
-      buf.writeI64(*v->jailUntilTime);
-    } else {
-      buf.writeU8(0U);
-    }
+    buf.writeU64(v->exitEpoch);
+    buf.writeI64(v->jailedUntil);
     break;
   }
   case 5U: {
-    const auto *v = std::get_if<EpochSetStateValue>(&value);
-    if (v == nullptr || v->totalWeight == 0 || v->entries.empty()) {
-      throw std::invalid_argument("invalid StateLeaf domain 5 EPOCH_SET value");
-    }
-    buf.writeU64(v->epoch);
-    buf.writeDigest(v->setRoot);
-    buf.writeU64(v->totalWeight);
-    buf.writeU32(static_cast<std::uint32_t>(v->entries.size()));
-    std::uint64_t sum = 0;
-    for (std::size_t i = 0; i < v->entries.size(); ++i) {
-      if (i > 0 && !(v->entries[i - 1].validatorId < v->entries[i].validatorId)) {
-        throw std::invalid_argument(
-            "EPOCH_SET entries must be strictly sorted by validator_id");
-      }
-      if (std::numeric_limits<std::uint64_t>::max() - sum <
-          v->entries[i].weight) {
-        throw std::invalid_argument("EPOCH_SET weight overflow");
-      }
-      sum += v->entries[i].weight;
-      buf.writeNested(encodeValidatorEntryPayload(v->entries[i]));
-    }
-    if (sum != v->totalWeight) {
-      throw std::invalid_argument(
-          "EPOCH_SET total_weight does not match entry sum");
-    }
-    break;
-  }
-  case 6U: {
     const auto *v = std::get_if<ProposalStateValue>(&value);
-    if (v == nullptr || v->deposit == 0 || v->closeEpoch < v->openEpoch ||
-        v->expiryEpoch < v->closeEpoch || v->snapshotTotalWeight == 0 ||
-        v->status < 1U || v->status > 5U || v->decodedAction.kind != v->kind) {
-      throw std::invalid_argument("invalid StateLeaf domain 6 PROPOSAL value");
+    if (v == nullptr || v->decodedAction.kind != v->kind ||
+        v->closeEpoch < v->openEpoch || v->expiryEpoch < v->closeEpoch ||
+        v->decision < 1U || v->decision > 5U) {
+      throw std::invalid_argument("invalid StateLeaf domain 5 PROPOSAL value");
     }
-    const auto actBytes = encodeGovernanceAction(v->decodedAction);
-    if (!v->actionBytes.empty() && v->actionBytes != actBytes) {
+    const auto action = encodeGovernanceAction(v->decodedAction);
+    if (!v->actionBytes.empty() && v->actionBytes != action) {
       throw std::invalid_argument("PROPOSAL state actionBytes mismatch");
     }
-    buf.writeDigest(v->proposalId);
-    buf.writeDigest(v->proposer);
     buf.writeU8(v->kind);
-    buf.writeDigest(v->titleHash);
-    buf.writeBytes(actBytes);
-    buf.writeU64(v->deposit);
+    buf.writeBytes(action);
     buf.writeDigest(v->depositLotId);
     buf.writeU64(v->openEpoch);
     buf.writeU64(v->closeEpoch);
     buf.writeU64(v->expiryEpoch);
-    buf.writeDigest(v->snapshotSetRoot);
-    buf.writeU64(v->snapshotTotalWeight);
-    buf.writeU8(v->status);
+    buf.writeU8(v->decision);
+    break;
+  }
+  case 6U: {
+    const auto *v = std::get_if<GovernanceVoteStateValue>(&value);
+    if (v == nullptr || v->choice < 1U || v->choice > 3U ||
+        v->snapshotWeight == 0) {
+      throw std::invalid_argument(
+          "invalid StateLeaf domain 6 GOVERNANCE_VOTE value");
+    }
+    buf.writeU8(v->choice);
+    buf.writeU64(v->snapshotWeight);
     break;
   }
   case 7U: {
-    const auto *v = std::get_if<GovernanceVoteStateValue>(&value);
-    if (v == nullptr || v->choice < 1U || v->choice > 3U || v->weight == 0) {
+    const auto *v = std::get_if<TreasuryExecutionStateValue>(&value);
+    if (v == nullptr || v->amount == 0) {
       throw std::invalid_argument(
-          "invalid StateLeaf domain 7 GOVERNANCE_VOTE value");
+          "invalid StateLeaf domain 7 TREASURY_EXECUTION value");
     }
-    buf.writeDigest(v->proposalId);
-    buf.writeDigest(v->validatorId);
-    buf.writeDigest(v->voter);
-    buf.writeU8(v->choice);
-    buf.writeU64(v->weight);
+    buf.writeDigest(v->recipient);
+    buf.writeU64(v->amount);
+    buf.writeU64(v->executionEpoch);
     break;
   }
   case 8U: {
-    const auto *v = std::get_if<ParameterStateValue>(&value);
-    if (v == nullptr) {
-      throw std::invalid_argument(
-          "invalid StateLeaf domain 8 PARAMETER_STATE value");
+    const auto *v = std::get_if<SupplyStateValue>(&value);
+    if (v == nullptr || v->genesis == 0) {
+      throw std::invalid_argument("invalid StateLeaf domain 8 SUPPLY value");
     }
-    buf.writeNested(encodeParameterSetPayload(v->active));
-    buf.writeU32(static_cast<std::uint32_t>(v->staged.size()));
-    for (std::size_t i = 0; i < v->staged.size(); ++i) {
-      const auto &s = v->staged[i];
-      if (s.parameterTag < 1U || s.parameterTag > 7U || s.activationEpoch == 0) {
-        throw std::invalid_argument("invalid staged parameter change");
-      }
-      if (i > 0 &&
-          std::tie(v->staged[i - 1].activationEpoch,
-                   v->staged[i - 1].parameterTag) >=
-              std::tie(s.activationEpoch, s.parameterTag)) {
-        throw std::invalid_argument(
-            "staged parameter changes must be strictly sorted");
-      }
-      Buffer sBuf;
-      sBuf.writeU8(s.parameterTag);
-      sBuf.writeU64(s.newValue);
-      sBuf.writeU64(s.activationEpoch);
-      buf.writeNested(sBuf.take());
+    const unsigned __int128 created =
+        static_cast<unsigned __int128>(v->genesis) + v->minted;
+    const unsigned __int128 destroyed =
+        static_cast<unsigned __int128>(v->burned) + v->slashedBurned;
+    if (destroyed > created) {
+      throw std::invalid_argument("SUPPLY destroyed units exceed created units");
     }
+    buf.writeU64(v->genesis);
+    buf.writeU64(v->minted);
+    buf.writeU64(v->burned);
+    buf.writeU64(v->slashedBurned);
     break;
   }
   case 9U: {
-    const auto *v = std::get_if<TreasuryStateValue>(&value);
+    const auto *v = std::get_if<ParameterScheduleStateValue>(&value);
     if (v == nullptr) {
       throw std::invalid_argument(
-          "invalid StateLeaf domain 9 TREASURY_STATE value");
+          "StateLeaf domain 9 PARAMETER_SCHEDULE variant mismatch");
     }
-    buf.writeU64(v->availableBalance);
-    buf.writeU64(v->epochIndex);
-    buf.writeU64(v->spentInEpoch);
-    buf.writeU32(static_cast<std::uint32_t>(v->lotIds.size()));
-    for (std::size_t i = 0; i < v->lotIds.size(); ++i) {
-      if (i > 0 && !(v->lotIds[i - 1] < v->lotIds[i])) {
-        throw std::invalid_argument(
-            "TREASURY_STATE lot_ids must be strictly sorted");
-      }
-      buf.writeDigest(v->lotIds[i]);
-    }
-    break;
+    return encodeParameterSet(v->parameters);
   }
   case 10U: {
-    const auto *v = std::get_if<EvidenceRecordStateValue>(&value);
-    if (v == nullptr || (v->kind != 1U && v->kind != 2U) ||
-        v->offenseHeight == 0 || v->inclusionHeight < v->offenseHeight ||
-        v->jailUntilTime <= 0) {
-      throw std::invalid_argument(
-          "invalid StateLeaf domain 10 EVIDENCE_RECORD value");
+    const auto *v = std::get_if<EvidenceStateValue>(&value);
+    if (v == nullptr || v->inclusionHeight == 0 || v->slash == 0) {
+      throw std::invalid_argument("invalid StateLeaf domain 10 EVIDENCE value");
     }
-    buf.writeDigest(v->evidenceId);
-    buf.writeU8(v->kind);
-    buf.writeDigest(v->offender);
-    buf.writeU64(v->offenseHeight);
     buf.writeU64(v->inclusionHeight);
-    buf.writeU64(v->burnedAmount);
-    buf.writeI64(v->jailUntilTime);
+    buf.writeDigest(v->offender);
+    buf.writeU64(v->slash);
     break;
   }
   case 11U: {
-    const auto *v = std::get_if<SupplySummaryStateValue>(&value);
-    if (v == nullptr || v->initialSupply == 0) {
+    const auto *v = std::get_if<UpgradeScheduleStateValue>(&value);
+    if (v == nullptr || v->fromVersion == 0 ||
+        v->toVersion != static_cast<std::uint32_t>(v->fromVersion) + 1U ||
+        v->status < 1U || v->status > 3U) {
       throw std::invalid_argument(
-          "invalid StateLeaf domain 11 SUPPLY_SUMMARY value");
+          "invalid StateLeaf domain 11 UPGRADE_SCHEDULE value");
     }
-    const unsigned __int128 totalCreated =
-        static_cast<unsigned __int128>(v->initialSupply) +
-        static_cast<unsigned __int128>(v->issuedSupply);
-    const unsigned __int128 totalLive =
-        static_cast<unsigned __int128>(v->circulatingSupply) +
-        static_cast<unsigned __int128>(v->stakedSupply) +
-        static_cast<unsigned __int128>(v->unbondingSupply) +
-        static_cast<unsigned __int128>(v->treasurySupply);
-    if (totalCreated < v->burnedSupply ||
-        totalCreated - v->burnedSupply != totalLive) {
-      throw std::invalid_argument(
-          "SUPPLY_SUMMARY violates supply conservation invariant");
-    }
-    buf.writeU64(v->initialSupply);
-    buf.writeU64(v->issuedSupply);
-    buf.writeU64(v->burnedSupply);
-    buf.writeU64(v->circulatingSupply);
-    buf.writeU64(v->stakedSupply);
-    buf.writeU64(v->unbondingSupply);
-    buf.writeU64(v->treasurySupply);
+    buf.writeU16(v->fromVersion);
+    buf.writeU16(v->toVersion);
+    buf.writeDigest(v->previousRulesHash);
+    buf.writeDigest(v->nextRulesHash);
+    buf.writeDigest(v->ruleBundleHash);
+    buf.writeDigest(v->vectorsHash);
+    buf.writeDigest(v->migrationHash);
+    buf.writeU8(v->status);
     break;
   }
   case 12U: {
@@ -2724,8 +2476,7 @@ std::vector<unsigned char> V1CanonicalCodec::encodeStateValue(
           "invalid StateLeaf domain 12 PROPOSER_SCHEDULE value");
     }
     buf.writeDigest(v->setRoot);
-    buf.writeU64(v->epoch);
-    buf.writeU64(v->height);
+    buf.writeU64(v->lastFinalizedHeight);
     buf.writeU64(v->totalWeight);
     buf.writeU32(static_cast<std::uint32_t>(v->entries.size()));
     for (std::size_t i = 0; i < v->entries.size(); ++i) {
@@ -2734,47 +2485,49 @@ std::vector<unsigned char> V1CanonicalCodec::encodeStateValue(
         throw std::invalid_argument(
             "PROPOSER_SCHEDULE entries must be strictly sorted by validator_id");
       }
-      Buffer eBuf;
-      eBuf.writeDigest(v->entries[i].validatorId);
-      eBuf.writeI128(v->entries[i].priority);
-      buf.writeNested(eBuf.take());
+      Buffer entry;
+      entry.writeDigest(v->entries[i].validatorId);
+      entry.writeI128(v->entries[i].priority);
+      buf.writeNested(entry.take());
     }
     break;
   }
   case 13U: {
     const auto *v = std::get_if<LivenessWindowStateValue>(&value);
-    if (v == nullptr || v->windowStartHeight == 0 || v->totalWeight == 0 ||
-        v->entries.empty() || v->entries.size() > MAX_VALIDATOR_SET_ENTRIES) {
+    if (v == nullptr || v->totalWeight == 0 || v->entries.empty() ||
+        v->entries.size() > MAX_VALIDATOR_SET_ENTRIES) {
       throw std::invalid_argument(
           "invalid StateLeaf domain 13 LIVENESS_WINDOW value");
     }
-    buf.writeU64(v->epoch);
-    buf.writeU64(v->windowStartHeight);
-    buf.writeU64(v->lastObservedHeight);
     buf.writeDigest(v->setRoot);
+    buf.writeU64(v->lastFinalizedHeight);
+    buf.writeU64(v->epoch);
+    buf.writeU64(v->observedHeights);
     buf.writeU64(v->totalWeight);
     buf.writeU32(static_cast<std::uint32_t>(v->entries.size()));
     std::uint64_t sum = 0;
     for (std::size_t i = 0; i < v->entries.size(); ++i) {
-      const auto &e = v->entries[i];
-      if (e.weight == 0 || e.signedHeights > e.observedHeights) {
+      const auto &entryValue = v->entries[i];
+      if (entryValue.weight == 0 ||
+          entryValue.signedHeights > v->observedHeights) {
         throw std::invalid_argument(
             "invalid LIVENESS_WINDOW counter entry bounds");
       }
-      if (i > 0 && !(v->entries[i - 1].validatorId < e.validatorId)) {
+      if (i > 0 &&
+          !(v->entries[i - 1].validatorId < entryValue.validatorId)) {
         throw std::invalid_argument(
             "LIVENESS_WINDOW entries must be strictly sorted by validator_id");
       }
-      if (std::numeric_limits<std::uint64_t>::max() - sum < e.weight) {
+      if (std::numeric_limits<std::uint64_t>::max() - sum <
+          entryValue.weight) {
         throw std::invalid_argument("LIVENESS_WINDOW weight sum overflow");
       }
-      sum += e.weight;
-      Buffer eBuf;
-      eBuf.writeDigest(e.validatorId);
-      eBuf.writeU64(e.weight);
-      eBuf.writeU32(e.signedHeights);
-      eBuf.writeU32(e.observedHeights);
-      buf.writeNested(eBuf.take());
+      sum += entryValue.weight;
+      Buffer entry;
+      entry.writeDigest(entryValue.validatorId);
+      entry.writeU64(entryValue.weight);
+      entry.writeU64(entryValue.signedHeights);
+      buf.writeNested(entry.take());
     }
     if (sum != v->totalWeight) {
       throw std::invalid_argument(
@@ -2789,280 +2542,222 @@ std::vector<unsigned char> V1CanonicalCodec::encodeStateValue(
 }
 
 V1CanonicalCodec::StateValueVariant V1CanonicalCodec::decodeStateValue(
-    std::uint8_t domain, const Digest &key,
+    std::uint8_t domain, const std::vector<unsigned char> &key,
     const std::vector<unsigned char> &bytes) {
   Cursor cur(bytes);
   switch (domain) {
   case 1U: {
-    AccountStateValue v;
-    v.accountId = cur.readDigest();
-    if (cur.readBool()) {
-      v.publicKey = cur.readDigest();
-    }
-    v.nonce = cur.readU64();
+    const Digest accountId = stateDigestKey(key, "ACCOUNT");
+    AccountStateValue value;
+    value.nonce = cur.readU64();
+    value.available = cur.readU64();
+    value.key = cur.readDigest();
     cur.requireExhausted();
-    if (v.accountId != key) {
-      throw std::invalid_argument("ACCOUNT state leaf key mismatch");
-    }
-    if (v.publicKey.has_value() &&
-        deriveAccountId(*v.publicKey) != v.accountId) {
+    if (deriveAccountId(value.key) != accountId) {
       throw std::invalid_argument(
-          "ACCOUNT state leaf public_key does not match account_id");
+          "ACCOUNT state key does not match its public key");
     }
-    return v;
+    return value;
   }
   case 2U: {
-    CoinLotStateValue v;
-    v.lotId = cur.readDigest();
-    v.originId = cur.readDigest();
-    v.owner = cur.readDigest();
-    v.amount = cur.readU64();
-    v.createdHeight = cur.readU64();
-    v.status = cur.readU8();
-    if (cur.readBool()) {
-      v.lockRef = cur.readDigest();
-    }
+    (void)stateDigestKey(key, "COIN_LOT");
+    CoinLotStateValue value;
+    value.originId = cur.readDigest();
+    value.owner = cur.readDigest();
+    value.amount = cur.readU64();
+    value.createdHeight = cur.readU64();
+    value.status = cur.readU8();
+    value.unlockTime = cur.readI64();
     cur.requireExhausted();
-    if (v.lotId != key || v.amount == 0 || v.status < 1U || v.status > 5U) {
-      throw std::invalid_argument("invalid COIN_LOT state leaf");
+    if (encodeStateValue(domain, value) != bytes) {
+      throw std::invalid_argument("invalid COIN_LOT state value");
     }
-    return v;
+    return value;
   }
   case 3U: {
-    StakePositionStateValue v;
-    v.positionId = cur.readDigest();
-    v.owner = cur.readDigest();
-    v.validatorId = cur.readDigest();
-    v.lockedAmount = cur.readU64();
-    v.unbondingAmount = cur.readU64();
-    if (cur.readBool()) {
-      v.unlockTime = cur.readI64();
-    }
-    v.lotIds = cur.readDigestList(MAX_TX_INPUT_LOTS, true);
+    (void)stateDigestKey(key, "STAKE");
+    StakeStateValue value;
+    value.owner = cur.readDigest();
+    value.validatorId = cur.readDigest();
+    value.lockedLots = cur.readDigestList(MAX_LIST_ELEMENTS, true);
+    value.unbondingLots = cur.readDigestList(MAX_LIST_ELEMENTS, true);
+    value.eligibleEpoch = cur.readU64();
     cur.requireExhausted();
-    if (v.positionId != key ||
-        (v.lockedAmount == 0 && v.unbondingAmount == 0) ||
-        (v.unlockTime.has_value() && *v.unlockTime <= 0)) {
-      throw std::invalid_argument("invalid STAKE_POSITION state leaf");
+    if (encodeStateValue(domain, value) != bytes) {
+      throw std::invalid_argument("invalid STAKE state value");
     }
-    return v;
+    return value;
   }
   case 4U: {
-    ValidatorStateValue v;
-    v.validatorId = cur.readDigest();
-    v.owner = cur.readDigest();
-    v.consensusKey = cur.readDigest();
-    if (cur.readBool()) {
-      v.pendingKey = cur.readDigest();
-    }
-    if (cur.readBool()) {
-      v.keyActivationEpoch = cur.readU64();
-    }
-    v.weight = cur.readU64();
-    v.status = cur.readU8();
-    v.activationEpoch = cur.readU64();
-    if (cur.readBool()) {
-      v.exitEpoch = cur.readU64();
-    }
-    if (cur.readBool()) {
-      v.jailUntilTime = cur.readI64();
-    }
+    const Digest validatorId = stateDigestKey(key, "VALIDATOR");
+    ValidatorStateValue value;
+    value.owner = cur.readDigest();
+    value.consensusKey = cur.readDigest();
+    value.status = cur.readU8();
+    value.activationEpoch = cur.readU64();
+    value.exitEpoch = cur.readU64();
+    value.jailedUntil = cur.readI64();
     cur.requireExhausted();
-    if (v.validatorId != key || v.status < 1U || v.status > 5U ||
-        v.pendingKey.has_value() != v.keyActivationEpoch.has_value() ||
-        (v.jailUntilTime.has_value() && *v.jailUntilTime <= 0)) {
-      throw std::invalid_argument("invalid VALIDATOR state leaf");
+    if (deriveValidatorId(value.consensusKey) != validatorId ||
+        encodeStateValue(domain, value) != bytes) {
+      throw std::invalid_argument("invalid VALIDATOR state value");
     }
-    return v;
+    return value;
   }
   case 5U: {
-    EpochSetStateValue v;
-    v.epoch = cur.readU64();
-    v.setRoot = cur.readDigest();
-    v.totalWeight = cur.readU64();
-    const std::uint32_t count =
-        cur.readListCount(MAX_VALIDATOR_SET_ENTRIES, 4U + 105U);
-    v.entries.reserve(count);
-    for (std::uint32_t i = 0; i < count; ++i) {
-      v.entries.push_back(decodeValidatorEntryPayload(cur.readBytes(105U)));
-    }
+    (void)stateDigestKey(key, "PROPOSAL");
+    ProposalStateValue value;
+    value.kind = cur.readU8();
+    value.actionBytes = cur.readBytes(1024U);
+    value.decodedAction =
+        decodeGovernanceAction(value.kind, value.actionBytes);
+    value.depositLotId = cur.readDigest();
+    value.openEpoch = cur.readU64();
+    value.closeEpoch = cur.readU64();
+    value.expiryEpoch = cur.readU64();
+    value.decision = cur.readU8();
     cur.requireExhausted();
-    if (encodeStateValue(domain, v) != bytes) {
-      throw std::invalid_argument("noncanonical EPOCH_SET state leaf");
+    if (encodeStateValue(domain, value) != bytes) {
+      throw std::invalid_argument("invalid PROPOSAL state value");
     }
-    return v;
+    return value;
   }
   case 6U: {
-    ProposalStateValue v;
-    v.proposalId = cur.readDigest();
-    v.proposer = cur.readDigest();
-    v.kind = cur.readU8();
-    v.titleHash = cur.readDigest();
-    v.actionBytes = cur.readBytes(1024U);
-    v.decodedAction = decodeGovernanceAction(v.kind, v.actionBytes);
-    v.deposit = cur.readU64();
-    v.depositLotId = cur.readDigest();
-    v.openEpoch = cur.readU64();
-    v.closeEpoch = cur.readU64();
-    v.expiryEpoch = cur.readU64();
-    v.snapshotSetRoot = cur.readDigest();
-    v.snapshotTotalWeight = cur.readU64();
-    v.status = cur.readU8();
-    cur.requireExhausted();
-    if (v.proposalId != key || encodeStateValue(domain, v) != bytes) {
-      throw std::invalid_argument("invalid PROPOSAL state leaf");
+    if (key.size() != 64U) {
+      throw std::invalid_argument(
+          "GOVERNANCE_VOTE state key must be proposal_id || validator_id");
     }
-    return v;
+    GovernanceVoteStateValue value;
+    value.choice = cur.readU8();
+    value.snapshotWeight = cur.readU64();
+    cur.requireExhausted();
+    if (encodeStateValue(domain, value) != bytes) {
+      throw std::invalid_argument("invalid GOVERNANCE_VOTE state value");
+    }
+    return value;
   }
   case 7U: {
-    GovernanceVoteStateValue v;
-    v.proposalId = cur.readDigest();
-    v.validatorId = cur.readDigest();
-    v.voter = cur.readDigest();
-    v.choice = cur.readU8();
-    v.weight = cur.readU64();
+    (void)stateDigestKey(key, "TREASURY_EXECUTION");
+    TreasuryExecutionStateValue value;
+    value.recipient = cur.readDigest();
+    value.amount = cur.readU64();
+    value.executionEpoch = cur.readU64();
     cur.requireExhausted();
-    if (encodeStateValue(domain, v) != bytes) {
-      throw std::invalid_argument("invalid GOVERNANCE_VOTE state leaf");
+    if (encodeStateValue(domain, value) != bytes) {
+      throw std::invalid_argument("invalid TREASURY_EXECUTION state value");
     }
-    return v;
+    return value;
   }
   case 8U: {
-    if (!isZeroDigest(key)) {
-      throw std::invalid_argument(
-          "PARAMETER_STATE singleton leaf requires zero key");
+    if (!isZeroStateKey(key)) {
+      throw std::invalid_argument("SUPPLY singleton leaf requires zero key");
     }
-    ParameterStateValue v;
-    v.active = decodeParameterSetPayload(cur.readBytes(1024U));
-    const std::uint32_t count = cur.readListCount(MAX_LIST_ELEMENTS, 4U + 17U);
-    v.staged.reserve(count);
-    for (std::uint32_t i = 0; i < count; ++i) {
-      Cursor sCur(cur.readBytes(17U));
-      StagedParameterChange s;
-      s.parameterTag = sCur.readU8();
-      s.newValue = sCur.readU64();
-      s.activationEpoch = sCur.readU64();
-      sCur.requireExhausted();
-      v.staged.push_back(s);
-    }
+    SupplyStateValue value;
+    value.genesis = cur.readU64();
+    value.minted = cur.readU64();
+    value.burned = cur.readU64();
+    value.slashedBurned = cur.readU64();
     cur.requireExhausted();
-    if (encodeStateValue(domain, v) != bytes) {
-      throw std::invalid_argument("noncanonical PARAMETER_STATE state leaf");
+    if (encodeStateValue(domain, value) != bytes) {
+      throw std::invalid_argument("invalid SUPPLY state value");
     }
-    return v;
+    return value;
   }
   case 9U: {
-    if (!isZeroDigest(key)) {
-      throw std::invalid_argument(
-          "TREASURY_STATE singleton leaf requires zero key");
-    }
-    TreasuryStateValue v;
-    v.availableBalance = cur.readU64();
-    v.epochIndex = cur.readU64();
-    v.spentInEpoch = cur.readU64();
-    v.lotIds = cur.readDigestList(MAX_LIST_ELEMENTS, true);
-    cur.requireExhausted();
-    if (encodeStateValue(domain, v) != bytes) {
-      throw std::invalid_argument("noncanonical TREASURY_STATE state leaf");
-    }
-    return v;
+    (void)stateU64Key(key, "PARAMETER_SCHEDULE");
+    ParameterScheduleStateValue value{decodeParameterSet(bytes)};
+    return value;
   }
   case 10U: {
-    EvidenceRecordStateValue v;
-    v.evidenceId = cur.readDigest();
-    v.kind = cur.readU8();
-    v.offender = cur.readDigest();
-    v.offenseHeight = cur.readU64();
-    v.inclusionHeight = cur.readU64();
-    v.burnedAmount = cur.readU64();
-    v.jailUntilTime = cur.readI64();
+    (void)stateDigestKey(key, "EVIDENCE");
+    EvidenceStateValue value;
+    value.inclusionHeight = cur.readU64();
+    value.offender = cur.readDigest();
+    value.slash = cur.readU64();
     cur.requireExhausted();
-    if (v.evidenceId != key || encodeStateValue(domain, v) != bytes) {
-      throw std::invalid_argument("invalid EVIDENCE_RECORD state leaf");
+    if (encodeStateValue(domain, value) != bytes) {
+      throw std::invalid_argument("invalid EVIDENCE state value");
     }
-    return v;
+    return value;
   }
   case 11U: {
-    if (!isZeroDigest(key)) {
-      throw std::invalid_argument(
-          "SUPPLY_SUMMARY singleton leaf requires zero key");
-    }
-    SupplySummaryStateValue v;
-    v.initialSupply = cur.readU64();
-    v.issuedSupply = cur.readU64();
-    v.burnedSupply = cur.readU64();
-    v.circulatingSupply = cur.readU64();
-    v.stakedSupply = cur.readU64();
-    v.unbondingSupply = cur.readU64();
-    v.treasurySupply = cur.readU64();
+    const std::uint64_t activationHeight =
+        stateU64Key(key, "UPGRADE_SCHEDULE");
+    UpgradeScheduleStateValue value;
+    value.fromVersion = cur.readU16();
+    value.toVersion = cur.readU16();
+    value.previousRulesHash = cur.readDigest();
+    value.nextRulesHash = cur.readDigest();
+    value.ruleBundleHash = cur.readDigest();
+    value.vectorsHash = cur.readDigest();
+    value.migrationHash = cur.readDigest();
+    value.status = cur.readU8();
     cur.requireExhausted();
-    if (encodeStateValue(domain, v) != bytes) {
-      throw std::invalid_argument("invalid SUPPLY_SUMMARY state leaf");
+    if (activationHeight == 0 || encodeStateValue(domain, value) != bytes) {
+      throw std::invalid_argument("invalid UPGRADE_SCHEDULE state value");
     }
-    return v;
+    return value;
   }
   case 12U: {
-    if (!isZeroDigest(key)) {
+    if (!isZeroStateKey(key)) {
       throw std::invalid_argument(
           "PROPOSER_SCHEDULE singleton leaf requires zero key");
     }
-    ProposerScheduleStateValue v;
-    v.setRoot = cur.readDigest();
-    v.epoch = cur.readU64();
-    v.height = cur.readU64();
-    v.totalWeight = cur.readU64();
+    ProposerScheduleStateValue value;
+    value.setRoot = cur.readDigest();
+    value.lastFinalizedHeight = cur.readU64();
+    value.totalWeight = cur.readU64();
     const std::uint32_t count =
         cur.readListCount(MAX_VALIDATOR_SET_ENTRIES, 4U + 48U);
-    v.entries.reserve(count);
+    value.entries.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
-      Cursor eCur(cur.readBytes(48U));
-      ProposerPriorityEntry e;
-      e.validatorId = eCur.readDigest();
-      e.priority = eCur.readI128();
-      eCur.requireExhausted();
-      v.entries.push_back(e);
+      Cursor entry(cur.readBytes(48U));
+      ProposerPriorityEntry item;
+      item.validatorId = entry.readDigest();
+      item.priority = entry.readI128();
+      entry.requireExhausted();
+      value.entries.push_back(item);
     }
     cur.requireExhausted();
-    if (encodeStateValue(domain, v) != bytes) {
-      throw std::invalid_argument("noncanonical PROPOSER_SCHEDULE state leaf");
+    if (encodeStateValue(domain, value) != bytes) {
+      throw std::invalid_argument(
+          "noncanonical PROPOSER_SCHEDULE state value");
     }
-    return v;
+    return value;
   }
   case 13U: {
-    if (!isZeroDigest(key)) {
+    if (!isZeroStateKey(key)) {
       throw std::invalid_argument(
           "LIVENESS_WINDOW singleton leaf requires zero key");
     }
-    LivenessWindowStateValue v;
-    v.epoch = cur.readU64();
-    v.windowStartHeight = cur.readU64();
-    v.lastObservedHeight = cur.readU64();
-    v.setRoot = cur.readDigest();
-    v.totalWeight = cur.readU64();
+    LivenessWindowStateValue value;
+    value.setRoot = cur.readDigest();
+    value.lastFinalizedHeight = cur.readU64();
+    value.epoch = cur.readU64();
+    value.observedHeights = cur.readU64();
+    value.totalWeight = cur.readU64();
     const std::uint32_t count =
         cur.readListCount(MAX_VALIDATOR_SET_ENTRIES, 4U + 48U);
-    v.entries.reserve(count);
+    value.entries.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
-      Cursor eCur(cur.readBytes(48U));
-      LivenessCounterEntry e;
-      e.validatorId = eCur.readDigest();
-      e.weight = eCur.readU64();
-      e.signedHeights = eCur.readU32();
-      e.observedHeights = eCur.readU32();
-      eCur.requireExhausted();
-      v.entries.push_back(e);
+      Cursor entry(cur.readBytes(48U));
+      LivenessCounterEntry item;
+      item.validatorId = entry.readDigest();
+      item.weight = entry.readU64();
+      item.signedHeights = entry.readU64();
+      entry.requireExhausted();
+      value.entries.push_back(item);
     }
     cur.requireExhausted();
-    if (encodeStateValue(domain, v) != bytes) {
-      throw std::invalid_argument("noncanonical LIVENESS_WINDOW state leaf");
+    if (encodeStateValue(domain, value) != bytes) {
+      throw std::invalid_argument("noncanonical LIVENESS_WINDOW state value");
     }
-    return v;
+    return value;
   }
   default:
     throw std::invalid_argument("unknown v1 state leaf domain");
   }
 }
-
 std::vector<unsigned char>
 V1CanonicalCodec::encodeStateLeaf(const StateLeaf &leaf) {
   const auto expectedValue = encodeStateValue(leaf.domain, leaf.decodedValue);
@@ -3073,7 +2768,7 @@ V1CanonicalCodec::encodeStateLeaf(const StateLeaf &leaf) {
   (void)decodeStateValue(leaf.domain, leaf.key, expectedValue);
   Buffer buf;
   buf.writeU8(leaf.domain);
-  buf.writeDigest(leaf.key);
+  buf.writeBytes(leaf.key);
   buf.writeBytes(expectedValue);
   return buf.take();
 }
@@ -3083,7 +2778,7 @@ V1CanonicalCodec::decodeStateLeaf(const std::vector<unsigned char> &bytes) {
   Cursor cur(bytes);
   StateLeaf leaf;
   leaf.domain = cur.readU8();
-  leaf.key = cur.readDigest();
+  leaf.key = cur.readBytes(64U);
   leaf.valueBytes = cur.readBytes(262144U);
   cur.requireExhausted();
   leaf.decodedValue = decodeStateValue(leaf.domain, leaf.key, leaf.valueBytes);
@@ -3098,7 +2793,9 @@ V1CanonicalCodec::decodeStateLeaf(const std::vector<unsigned char> &bytes) {
 std::vector<unsigned char>
 V1CanonicalCodec::encodeStateSnapshot(const StateSnapshot &snapshot) {
   if (snapshot.height == 0 || snapshot.protocolVersion == 0 ||
-      snapshot.finalityPath.empty()) {
+      snapshot.finalityPath.empty() ||
+      snapshot.stateLeaves.size() > MAX_LIST_ELEMENTS ||
+      snapshot.finalityPath.size() > MAX_LIST_ELEMENTS) {
     throw std::invalid_argument(
         "state snapshot requires positive height, version and finality_path");
   }
@@ -3110,8 +2807,8 @@ V1CanonicalCodec::encodeStateSnapshot(const StateSnapshot &snapshot) {
   buf.writeDigest(snapshot.stateRoot);
 
   buf.writeU32(static_cast<std::uint32_t>(snapshot.stateLeaves.size()));
-  std::vector<std::vector<unsigned char>> leafHashes;
-  leafHashes.reserve(snapshot.stateLeaves.size());
+  std::vector<std::vector<unsigned char>> leafBytesForRoot;
+  leafBytesForRoot.reserve(snapshot.stateLeaves.size());
   for (std::size_t i = 0; i < snapshot.stateLeaves.size(); ++i) {
     const auto &leaf = snapshot.stateLeaves[i];
     if (i > 0 &&
@@ -3122,11 +2819,10 @@ V1CanonicalCodec::encodeStateSnapshot(const StateSnapshot &snapshot) {
           "state snapshot leaves must be strictly sorted by (domain, key)");
     }
     const auto leafBytes = encodeStateLeaf(leaf);
-    const Digest d = V1EncodingPrimitives::hash("STATE-LEAF", leafBytes);
-    leafHashes.emplace_back(d.begin(), d.end());
+    leafBytesForRoot.push_back(leafBytes);
     buf.writeNested(leafBytes);
   }
-  if (V1EncodingPrimitives::merkleRoot("state", leafHashes) !=
+  if (V1EncodingPrimitives::merkleRoot("state", leafBytesForRoot) !=
       snapshot.stateRoot) {
     throw std::invalid_argument(
         "state snapshot state_root does not match state_leaves Merkle root");
@@ -3189,31 +2885,33 @@ V1CanonicalCodec::encodeSignedPeerRecordUnsignedPreimage(
     throw std::invalid_argument(
         "SignedPeerRecord peer_id does not match H(\"PEER\", public_key)");
   }
-  if (record.endpoints.empty() ||
-      record.endpoints.size() > MAX_PEER_ENDPOINTS || record.expiresAt <= 0) {
+  if (record.endpoint.empty() || record.endpoint.size() > 256U ||
+      record.expiresAt <= 0) {
     throw std::invalid_argument(
-        "SignedPeerRecord requires 1..16 endpoints and positive expires_at");
+        "SignedPeerRecord requires a 1..256 byte endpoint and positive expires_at");
   }
   Buffer buf;
   buf.writeChainId(record.chainId);
   buf.writeDigest(record.genesisHash);
   buf.writeDigest(record.peerId);
+  buf.writeString(record.endpoint);
   buf.writeDigest(record.publicKey);
-  buf.writeU32(static_cast<std::uint32_t>(record.endpoints.size()));
-  for (const auto &ep : record.endpoints) {
-    if (ep.empty() || ep.size() > 256U) {
-      throw std::invalid_argument("peer endpoint string must be 1..256 bytes");
-    }
-    buf.writeString(ep);
-  }
-  buf.writeU64(record.sequence);
   buf.writeI64(record.expiresAt);
-  return buf.take();
+  constexpr std::string_view prefix = "NODO/V1/PEER";
+  std::vector<unsigned char> preimage;
+  preimage.reserve(prefix.size() + 1U + buf.bytes().size());
+  preimage.insert(preimage.end(), prefix.begin(), prefix.end());
+  preimage.push_back(0U);
+  preimage.insert(preimage.end(), buf.bytes().begin(), buf.bytes().end());
+  return preimage;
 }
 
 std::vector<unsigned char>
 V1CanonicalCodec::encodeSignedPeerRecord(const SignedPeerRecord &record) {
   auto bytes = encodeSignedPeerRecordUnsignedPreimage(record);
+  constexpr std::size_t prefixBytes = sizeof("NODO/V1/PEER");
+  bytes.erase(bytes.begin(),
+              bytes.begin() + static_cast<std::ptrdiff_t>(prefixBytes));
   bytes.insert(bytes.end(), record.signature.begin(), record.signature.end());
   return bytes;
 }
@@ -3225,20 +2923,11 @@ V1CanonicalCodec::SignedPeerRecord V1CanonicalCodec::decodeSignedPeerRecord(
   rec.chainId = cur.readChainId();
   rec.genesisHash = cur.readDigest();
   rec.peerId = cur.readDigest();
+  rec.endpoint = cur.readString(256U);
+  if (rec.endpoint.empty()) {
+    throw std::invalid_argument("SignedPeerRecord endpoint cannot be empty");
+  }
   rec.publicKey = cur.readDigest();
-  const std::uint32_t epCount = cur.readListCount(MAX_PEER_ENDPOINTS, 5U);
-  if (epCount == 0) {
-    throw std::invalid_argument("SignedPeerRecord requires at least one endpoint");
-  }
-  rec.endpoints.reserve(epCount);
-  for (std::uint32_t i = 0; i < epCount; ++i) {
-    const std::string ep = cur.readString(256U);
-    if (ep.empty()) {
-      throw std::invalid_argument("SignedPeerRecord endpoint cannot be empty");
-    }
-    rec.endpoints.push_back(ep);
-  }
-  rec.sequence = cur.readU64();
   rec.expiresAt = cur.readI64();
   rec.signature = cur.readSignature();
   cur.requireExhausted();
@@ -3259,39 +2948,67 @@ std::vector<unsigned char> V1CanonicalCodec::encodeHandshakeTranscript(
   if (transcript.role != 1U && transcript.role != 2U) {
     throw std::invalid_argument("HandshakeTranscript role must be 1 or 2");
   }
+  if (transcript.initiatorHello.size() > MAX_HANDSHAKE_ENVELOPE_BYTES ||
+      transcript.responderChallenge.size() > MAX_HANDSHAKE_ENVELOPE_BYTES) {
+    throw std::invalid_argument(
+        "HandshakeTranscript envelopes cannot exceed 4096 bytes");
+  }
+  const auto hello = decodeNetworkEnvelope(transcript.initiatorHello);
+  const auto challenge =
+      decodeNetworkEnvelope(transcript.responderChallenge);
+  if (hello.type != 1U || challenge.type != 2U ||
+      hello.chainId != transcript.chainId ||
+      challenge.chainId != transcript.chainId ||
+      hello.genesisHash != transcript.genesisHash ||
+      challenge.genesisHash != transcript.genesisHash) {
+    throw std::invalid_argument(
+        "HandshakeTranscript contains wrong-network or wrong-kind envelopes");
+  }
+  const auto &helloPayload = std::get<HelloMessage>(hello.decodedPayload);
+  const auto &challengePayload =
+      std::get<ChallengeMessage>(challenge.decodedPayload);
+  if (hello.senderId != helloPayload.peerId ||
+      challenge.senderId != challengePayload.peerId ||
+      challengePayload.helloHash !=
+          V1EncodingPrimitives::hash("HANDSHAKE-MSG",
+                                     transcript.initiatorHello)) {
+    throw std::invalid_argument(
+        "HandshakeTranscript envelope identities or hello_hash mismatch");
+  }
   Buffer buf;
   buf.writeChainId(transcript.chainId);
   buf.writeDigest(transcript.genesisHash);
+  buf.writeBytes(transcript.initiatorHello);
+  buf.writeBytes(transcript.responderChallenge);
+  buf.writeDigest(transcript.sessionKeysHash);
   buf.writeU8(transcript.role);
-  buf.writeDigest(transcript.helloHash);
-  buf.writeDigest(transcript.challengeHash);
-  buf.writeDigest(transcript.initiatorPeerId);
-  buf.writeDigest(transcript.responderPeerId);
-  buf.writeDigest(transcript.initiatorEphemeralKey);
-  buf.writeDigest(transcript.responderEphemeralKey);
-  buf.writeDigest(transcript.initiatorNonce);
-  buf.writeDigest(transcript.responderNonce);
-  buf.writeDigest(transcript.sessionKeyCommitment);
-  return buf.take();
+  constexpr std::string_view prefix = "NODO/V1/HANDSHAKE";
+  std::vector<unsigned char> preimage;
+  preimage.reserve(prefix.size() + 1U + buf.bytes().size());
+  preimage.insert(preimage.end(), prefix.begin(), prefix.end());
+  preimage.push_back(0U);
+  preimage.insert(preimage.end(), buf.bytes().begin(), buf.bytes().end());
+  return preimage;
 }
 
 V1CanonicalCodec::HandshakeTranscript
 V1CanonicalCodec::decodeHandshakeTranscript(
     const std::vector<unsigned char> &bytes) {
-  Cursor cur(bytes);
+  constexpr std::string_view prefix = "NODO/V1/HANDSHAKE";
+  if (bytes.size() <= prefix.size() ||
+      !std::equal(prefix.begin(), prefix.end(), bytes.begin()) ||
+      bytes[prefix.size()] != 0U) {
+    throw std::invalid_argument("invalid HandshakeTranscript prefix");
+  }
+  Cursor cur(bytes.data() + prefix.size() + 1U,
+             bytes.size() - prefix.size() - 1U);
   HandshakeTranscript t;
   t.chainId = cur.readChainId();
   t.genesisHash = cur.readDigest();
+  t.initiatorHello = cur.readBytes(MAX_HANDSHAKE_ENVELOPE_BYTES);
+  t.responderChallenge = cur.readBytes(MAX_HANDSHAKE_ENVELOPE_BYTES);
+  t.sessionKeysHash = cur.readDigest();
   t.role = cur.readU8();
-  t.helloHash = cur.readDigest();
-  t.challengeHash = cur.readDigest();
-  t.initiatorPeerId = cur.readDigest();
-  t.responderPeerId = cur.readDigest();
-  t.initiatorEphemeralKey = cur.readDigest();
-  t.responderEphemeralKey = cur.readDigest();
-  t.initiatorNonce = cur.readDigest();
-  t.responderNonce = cur.readDigest();
-  t.sessionKeyCommitment = cur.readDigest();
   cur.requireExhausted();
   if (encodeHandshakeTranscript(t) != bytes) {
     throw std::invalid_argument("noncanonical HandshakeTranscript encoding");
@@ -3302,15 +3019,21 @@ V1CanonicalCodec::decodeHandshakeTranscript(
 bool V1CanonicalCodec::verifyHandshakeAuth(
     const HandshakeTranscript &transcript, const AuthMessage &auth,
     const PublicKeyBytes &signerKey) {
-  if (auth.helloHash != transcript.helloHash ||
-      auth.challengeHash != transcript.challengeHash) {
+  const Digest helloHash = V1EncodingPrimitives::hash(
+      "HANDSHAKE-MSG", transcript.initiatorHello);
+  const Digest challengeHash = V1EncodingPrimitives::hash(
+      "HANDSHAKE-MSG", transcript.responderChallenge);
+  if (auth.helloHash != helloHash || auth.challengeHash != challengeHash) {
     return false;
   }
+  const auto hello = decodeNetworkEnvelope(transcript.initiatorHello);
+  const auto challenge =
+      decodeNetworkEnvelope(transcript.responderChallenge);
   const Digest expectedPeerId = derivePeerId(signerKey);
-  if (transcript.role == 1U && expectedPeerId != transcript.initiatorPeerId) {
+  if (transcript.role == 1U && expectedPeerId != hello.senderId) {
     return false;
   }
-  if (transcript.role == 2U && expectedPeerId != transcript.responderPeerId) {
+  if (transcript.role == 2U && expectedPeerId != challenge.senderId) {
     return false;
   }
   const auto preimage = encodeHandshakeTranscript(transcript);
@@ -3421,7 +3144,8 @@ std::vector<unsigned char> V1CanonicalCodec::encodeNetworkPayload(
     buf.writeU64(m->requestId);
     buf.writeU32(static_cast<std::uint32_t>(m->transactions.size()));
     for (const auto &tx : m->transactions) {
-      buf.writeNested(encodeTransaction(tx));
+      buf.writeNested(unwrapTopLevel(Kind::TRANSACTION,
+                                     encodeTransaction(tx)));
     }
     break;
   }
@@ -3474,12 +3198,16 @@ std::vector<unsigned char> V1CanonicalCodec::encodeNetworkPayload(
     buf.writeU32(static_cast<std::uint32_t>(m->artifacts.size()));
     for (std::size_t i = 0; i < m->artifacts.size(); ++i) {
       if (i > 0 &&
-          m->artifacts[i].header.height !=
-              m->artifacts[i - 1].header.height + 1U) {
+          (m->artifacts[i - 1].header.height ==
+               std::numeric_limits<std::uint64_t>::max() ||
+           m->artifacts[i].header.height !=
+               m->artifacts[i - 1].header.height + 1U)) {
         throw std::invalid_argument(
             "BLOCK_RANGE_RESPONSE artifacts must have contiguous heights");
       }
-      buf.writeNested(encodeFinalizedArtifact(m->artifacts[i]));
+      buf.writeNested(unwrapTopLevel(
+          Kind::FINALIZED_ARTIFACT,
+          encodeFinalizedArtifact(m->artifacts[i])));
     }
     break;
   }
@@ -3521,14 +3249,14 @@ std::vector<unsigned char> V1CanonicalCodec::encodeNetworkPayload(
     buf.writeU64(m->requestId);
     buf.writeU32(static_cast<std::uint32_t>(m->evidence.size()));
     for (const auto &ev : m->evidence) {
-      buf.writeNested(encodeEvidence(ev));
+      buf.writeNested(unwrapTopLevel(Kind::EVIDENCE, encodeEvidence(ev)));
     }
     break;
   }
   case 17U: {
     const auto *m = std::get_if<SnapshotManifestMessage>(&payload);
     if (m == nullptr || m->height == 0 || m->protocolVersion == 0 ||
-        m->chunkRoots.empty()) {
+        m->chunkRoots.empty() || m->chunkRoots.size() > MAX_LIST_ELEMENTS) {
       throw std::invalid_argument(
           "invalid network message type 17 SNAPSHOT_MANIFEST");
     }
@@ -3547,7 +3275,7 @@ std::vector<unsigned char> V1CanonicalCodec::encodeNetworkPayload(
   case 18U: {
     const auto *m = std::get_if<SnapshotChunkMessage>(&payload);
     if (m == nullptr || m->bytes.empty() ||
-        m->bytes.size() > MAX_SNAPSHOT_CHUNK_BYTES) {
+        m->bytes.size() > MAX_SNAPSHOT_CHUNK_BYTES || m->proof.size() > 256U) {
       throw std::invalid_argument(
           "invalid network message type 18 SNAPSHOT_CHUNK");
     }
@@ -3669,8 +3397,10 @@ V1CanonicalCodec::NetworkMessageVariant V1CanonicalCodec::decodeNetworkPayload(
     }
     m.transactions.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
-      m.transactions.push_back(decodeTransaction(
-          cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::TRANSACTION))));
+      m.transactions.push_back(decodeTransaction(completeTopLevel(
+          Kind::TRANSACTION,
+          cur.readBytes(
+              V1EncodingPrimitives::maxObjectBytes(Kind::TRANSACTION)))));
     }
     cur.requireExhausted();
     return m;
@@ -3703,8 +3433,10 @@ V1CanonicalCodec::NetworkMessageVariant V1CanonicalCodec::decodeNetworkPayload(
     }
     m.artifacts.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
-      m.artifacts.push_back(decodeFinalizedArtifact(cur.readBytes(
-          V1EncodingPrimitives::maxObjectBytes(Kind::FINALIZED_ARTIFACT))));
+      m.artifacts.push_back(decodeFinalizedArtifact(completeTopLevel(
+          Kind::FINALIZED_ARTIFACT,
+          cur.readBytes(V1EncodingPrimitives::maxObjectBytes(
+              Kind::FINALIZED_ARTIFACT)))));
     }
     cur.requireExhausted();
     if (encodeNetworkPayload(type, m) != bytes) {
@@ -3743,8 +3475,10 @@ V1CanonicalCodec::NetworkMessageVariant V1CanonicalCodec::decodeNetworkPayload(
     }
     m.evidence.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
-      m.evidence.push_back(decodeEvidence(
-          cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::EVIDENCE))));
+      m.evidence.push_back(decodeEvidence(completeTopLevel(
+          Kind::EVIDENCE,
+          cur.readBytes(
+              V1EncodingPrimitives::maxObjectBytes(Kind::EVIDENCE)))));
     }
     cur.requireExhausted();
     return m;
@@ -3839,7 +3573,7 @@ V1CanonicalCodec::encodeNetworkEnvelopeUnsignedPreimage(
   buf.writeU32(envelope.ttlSeconds);
   buf.writeBytes(expectedPayload);
   buf.writeDigest(expectedHash);
-  return buf.take();
+  return V1EncodingPrimitives::topLevel(Kind::NETWORK_ENVELOPE, buf.take());
 }
 
 std::vector<unsigned char>
@@ -3847,7 +3581,11 @@ V1CanonicalCodec::encodeNetworkEnvelope(const NetworkEnvelope &envelope) {
   auto payload = encodeNetworkEnvelopeUnsignedPreimage(envelope);
   payload.insert(payload.end(), envelope.signature.begin(),
                  envelope.signature.end());
-  auto out = V1EncodingPrimitives::topLevel(Kind::NETWORK_ENVELOPE, payload);
+  if (payload.size() >
+      V1EncodingPrimitives::maxObjectBytes(Kind::NETWORK_ENVELOPE)) {
+    throw std::length_error("network envelope exceeds its v1 byte limit");
+  }
+  auto out = std::move(payload);
   if ((envelope.type == 1U || envelope.type == 2U) &&
       out.size() > MAX_HANDSHAKE_ENVELOPE_BYTES) {
     throw std::invalid_argument(
@@ -3896,7 +3634,7 @@ bool V1CanonicalCodec::verifyNetworkEnvelopeSignature(
     return false;
   }
   const auto preimage = encodeNetworkEnvelopeUnsignedPreimage(envelope);
-  return verifyDomainPreimage("SIGN/NET", preimage, peerKey,
+  return verifyDomainPreimage("SIGN/ENVELOPE", preimage, peerKey,
                               envelope.signature);
 }
 
@@ -4028,6 +3766,10 @@ bool verifyQcAgainstSet(const V1CanonicalCodec::QuorumCertificate &qc,
   }
   std::uint64_t totalSetWeight = 0;
   for (const auto &entry : activeValidators.entries) {
+    if (std::numeric_limits<std::uint64_t>::max() - totalSetWeight <
+        entry.weight) {
+      return false;
+    }
     totalSetWeight += entry.weight;
   }
   if (qc.totalWeight != totalSetWeight) {
@@ -4040,15 +3782,29 @@ bool verifyQcAgainstSet(const V1CanonicalCodec::QuorumCertificate &qc,
         !V1CanonicalCodec::verifyVoteSignature(vote, entry->consensusKey)) {
       return false;
     }
+    if (std::numeric_limits<std::uint64_t>::max() - signedSum <
+        entry->weight) {
+      return false;
+    }
     signedSum += entry->weight;
   }
   return signedSum == qc.signedWeight && qc.signedWeight >= qc.requiredWeight;
 }
 
-bool verifyBodySignatures(const V1CanonicalCodec::BlockBody &body,
-                          const V1CanonicalCodec::ValidatorSet &activeValidators) {
+bool verifyBodySignatures(
+    const V1CanonicalCodec::BlockBody &body,
+    const V1CanonicalCodec::ValidatorSet &activeValidators,
+    const std::string *expectedChainId = nullptr,
+    const Digest *expectedGenesisHash = nullptr) {
+  const auto matchesNetwork = [&](std::string_view chainId,
+                                  const Digest &genesisHash) {
+    return expectedChainId == nullptr ||
+           (expectedGenesisHash != nullptr && chainId == *expectedChainId &&
+            genesisHash == *expectedGenesisHash);
+  };
   for (const auto &tx : body.transactions) {
-    if (!V1CanonicalCodec::verifyTransactionSignature(tx)) {
+    if (!matchesNetwork(tx.chainId, tx.genesisHash) ||
+        !V1CanonicalCodec::verifyTransactionSignature(tx)) {
       return false;
     }
   }
@@ -4057,7 +3813,7 @@ bool verifyBodySignatures(const V1CanonicalCodec::BlockBody &body,
       const auto v1 = V1CanonicalCodec::decodeVote(ev.firstSignedObject);
       const auto v2 = V1CanonicalCodec::decodeVote(ev.secondSignedObject);
       const auto *entry = findValidator(activeValidators, v1.validatorId);
-      if (entry == nullptr ||
+      if (!matchesNetwork(v1.chainId, v1.genesisHash) || entry == nullptr ||
           !V1CanonicalCodec::verifyVoteSignature(v1, entry->consensusKey) ||
           !V1CanonicalCodec::verifyVoteSignature(v2, entry->consensusKey)) {
         return false;
@@ -4066,7 +3822,8 @@ bool verifyBodySignatures(const V1CanonicalCodec::BlockBody &body,
       const auto p1 = V1CanonicalCodec::decodeProposal(ev.firstSignedObject);
       const auto p2 = V1CanonicalCodec::decodeProposal(ev.secondSignedObject);
       const auto *entry = findValidator(activeValidators, p1.header.proposer);
-      if (entry == nullptr ||
+      if (!matchesNetwork(p1.header.chainId, p1.header.genesisHash) ||
+          entry == nullptr ||
           !V1CanonicalCodec::verifyProposalSignature(p1, entry->consensusKey) ||
           !V1CanonicalCodec::verifyProposalSignature(p2, entry->consensusKey)) {
         return false;
@@ -4080,7 +3837,8 @@ bool verifyBodySignatures(const V1CanonicalCodec::BlockBody &body,
 
 bool V1CanonicalCodec::verifyCanonicalObjectForStage(
     PipelineStage stage, const std::vector<unsigned char> &canonicalBytes,
-    const ValidatorSet &activeValidators) {
+    const ValidatorSet &activeValidators,
+    const PublicKeyBytes *authenticatedPeerKey) {
   (void)stage;
   try {
     const TopLevelObject decoded = decodeTopLevel(canonicalBytes);
@@ -4123,7 +3881,9 @@ bool V1CanonicalCodec::verifyCanonicalObjectForStage(
           !verifyQcAgainstSet(*prop.validPrevoteQc, activeValidators)) {
         return false;
       }
-      return verifyBodySignatures(prop.body, activeValidators);
+      return verifyBodySignatures(prop.body, activeValidators,
+                                  &prop.header.chainId,
+                                  &prop.header.genesisHash);
     }
     case Kind::EVIDENCE: {
       BlockBody tempBody;
@@ -4132,7 +3892,9 @@ bool V1CanonicalCodec::verifyCanonicalObjectForStage(
     }
     case Kind::FINALIZED_ARTIFACT: {
       const auto &art = std::get<FinalizedArtifact>(decoded.object);
-      if (!verifyBodySignatures(art.body, activeValidators)) {
+      if (!verifyBodySignatures(art.body, activeValidators,
+                                &art.header.chainId,
+                                &art.header.genesisHash)) {
         return false;
       }
       if (art.parentQc.has_value() &&
@@ -4152,22 +3914,91 @@ bool V1CanonicalCodec::verifyCanonicalObjectForStage(
     }
     case Kind::NETWORK_ENVELOPE: {
       const auto &env = std::get<NetworkEnvelope>(decoded.object);
-      if (env.type == 8U || env.type == 9U || env.type == 10U ||
-          env.type == 11U) {
-        return verifyCanonicalObjectForStage(stage, env.payloadBytes,
-                                             activeValidators);
+      if (authenticatedPeerKey == nullptr ||
+          !verifyNetworkEnvelopeSignature(env, *authenticatedPeerKey)) {
+        return false;
+      }
+      const auto sameNetwork = [&](std::string_view chainId,
+                                   const Digest &genesisHash) {
+        return chainId == env.chainId && genesisHash == env.genesisHash;
+      };
+      if (env.type == 1U) {
+        return std::get<HelloMessage>(env.decodedPayload).peerId ==
+               env.senderId;
+      }
+      if (env.type == 2U) {
+        return std::get<ChallengeMessage>(env.decodedPayload).peerId ==
+               env.senderId;
       }
       if (env.type == 7U) {
         const auto &m = std::get<TxBodyMessage>(env.decodedPayload);
         for (const auto &tx : m.transactions) {
-          if (!verifyTransactionSignature(tx)) {
+          if (!sameNetwork(tx.chainId, tx.genesisHash) ||
+              !verifyTransactionSignature(tx)) {
+            return false;
+          }
+        }
+      } else if (env.type == 8U) {
+        const auto &proposal =
+            std::get<ProposalMessage>(env.decodedPayload).proposal;
+        return sameNetwork(proposal.header.chainId,
+                           proposal.header.genesisHash) &&
+               verifyCanonicalObjectForStage(
+                   stage, encodeProposal(proposal), activeValidators,
+                   authenticatedPeerKey);
+      } else if (env.type == 9U) {
+        const auto &vote = std::get<VoteMessage>(env.decodedPayload).vote;
+        return sameNetwork(vote.chainId, vote.genesisHash) &&
+               verifyCanonicalObjectForStage(
+                   stage, encodeVote(vote), activeValidators,
+                   authenticatedPeerKey);
+      } else if (env.type == 10U) {
+        const auto &qc = std::get<QcMessage>(env.decodedPayload).qc;
+        return !qc.votes.empty() &&
+               sameNetwork(qc.votes.front().chainId,
+                           qc.votes.front().genesisHash) &&
+               verifyQcAgainstSet(qc, activeValidators);
+      } else if (env.type == 11U) {
+        const auto &artifact =
+            std::get<FinalizedMessage>(env.decodedPayload).artifact;
+        return sameNetwork(artifact.header.chainId,
+                           artifact.header.genesisHash) &&
+               verifyCanonicalObjectForStage(
+                   stage, encodeFinalizedArtifact(artifact), activeValidators,
+                   authenticatedPeerKey);
+      } else if (env.type == 13U) {
+        const auto &m =
+            std::get<BlockRangeResponseMessage>(env.decodedPayload);
+        for (const auto &artifact : m.artifacts) {
+          if (!sameNetwork(artifact.header.chainId,
+                           artifact.header.genesisHash) ||
+              !verifyCanonicalObjectForStage(
+                  stage, encodeFinalizedArtifact(artifact), activeValidators,
+                  authenticatedPeerKey)) {
+            return false;
+          }
+        }
+      } else if (env.type == 14U) {
+        const auto &m = std::get<CheckpointMessage>(env.decodedPayload);
+        return !m.qc.votes.empty() &&
+               sameNetwork(m.qc.votes.front().chainId,
+                           m.qc.votes.front().genesisHash) &&
+               verifyQcAgainstSet(m.qc, activeValidators);
+      } else if (env.type == 16U) {
+        const auto &m = std::get<EvidenceBodyMessage>(env.decodedPayload);
+        for (const auto &evidence : m.evidence) {
+          BlockBody evidenceBody;
+          evidenceBody.evidence.push_back(evidence);
+          if (!verifyBodySignatures(evidenceBody, activeValidators,
+                                    &env.chainId, &env.genesisHash)) {
             return false;
           }
         }
       } else if (env.type == 19U) {
         const auto &m = std::get<PeerExchangeMessage>(env.decodedPayload);
         for (const auto &peer : m.peers) {
-          if (!verifySignedPeerRecord(peer)) {
+          if (!sameNetwork(peer.chainId, peer.genesisHash) ||
+              !verifySignedPeerRecord(peer)) {
             return false;
           }
         }

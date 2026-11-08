@@ -73,18 +73,18 @@ schema bytes with a `u32` length and without a second eight-byte prefix.
 | ---: | --- | ---: | --- |
 | 1 | genesis | 1907 | `f3a85a24c4adf46dc25c52f7cb3752defde18b7630dd6c5ea81851a0e4546d96` |
 | 2 | transaction | 249 | `83cebde2e915140b0171a11a465a57126bfee3fa8bf5d60ce69db97bbe84871e` |
-| 3 | header | 512 | `fd4b97ec6cc44dcab6112e857a1c64ce73ad0b5a3b6a89195cac1d61cdc59142` |
+| 3 | header | 512 | `7749817372fe2892a35a408ba79af204accc3a1e27b397b95ce8937205c0fd2b` |
 | 4 | block body | 265 | `af8b065d5f6ec46e66e169b63e2b7a0ac22ed8f780aa6e7b32bb43303208a9dc` |
-| 5 | receipt | 92 | `a3fc2b10e923af0dfca8d34e8e018f59a55885a2ee416319d0003015954ee473` |
-| 6 | vote | 202 | `002ba0267a035340b4b8388170b3df0020962ce4af5a7586a20802561fb0310e` |
-| 7 | proposal | 843 | `e1df9bba8f80c44cc2017d0088927fae74acc0bf9c97db67bb5e6a229d867d83` |
-| 8 | quorum certificate | 910 | `9cd98fbf0673798c7e55b00baa09a6bc4da3fb74d589b63fcbc3cfa00bb1f4f0` |
-| 9 | evidence | 421 | `6ee7fe06ce3e5a8efbd40cb050ab014f61c9370affac13871ee3280040e8cc77` |
+| 5 | receipt | 92 | `1e6fdd8115d12573028ac90a47e481351bd6f13a7d25a6f6ff417c674587915e` |
+| 6 | vote | 202 | `81a53194975d3ecd81d11cf678a87547a0f205395e9705ecc1eaca6ed22880f2` |
+| 7 | proposal | 843 | `9c37ab0b11eff67cca8d53e3d956738255f37e0bb91f7bbb77801f96a7533e44` |
+| 8 | quorum certificate | 910 | `48a03beb82aedc7f30eee0c90b2329bd07cfc7be795266ec1427c8003c0d5dc0` |
+| 9 | evidence | 421 | `322a28a6964ccc262d8abb2126063ad142438b68a0348802815e368e9ade6076` |
 | 10 | validator set | 448 | `32ff9166c940091bb17a58c7d203aed81b966b316e1aee3b47d20d12a46fa381` |
 | 11 | parameter set | 150 | `1414a5633f1f08be6dd72080df277b1f4b606380c9216de38f715e85bbd56cee` |
-| 12 | finalized artifact | 1776 | `77417e00a043b5376cc6dbe8abfd37237c336541f091b60d515f2b1e2aad42ea` |
-| 13 | state snapshot | 1080 | `90642292882a97497415e2a72f0c33f97b70fef70bf1b77b8a59fdb5e58b0c6f` |
-| 14 | network envelope | 404 | `f394cfceacb7e0f26fee8c0645a4d10c58f1c87aaf4bd11b416303b8b173edcc` |
+| 12 | finalized artifact | 1776 | `868974e835dedf7185f69f770cdc221077246dc34be4267980aad0a51186991c` |
+| 13 | state snapshot | 1121 | `113bf1df9967097ccf7156da30d0b7f13ea11497b6b61c8dc585c92a0e516ed9` |
+| 14 | network envelope | 404 | `f484b18791a0db43d3ddaf09992a05ac5917e8f4758315d130658831caac87b4` |
 
 ## Protocol upgrade vectors
 

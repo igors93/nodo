@@ -34,12 +34,17 @@ Digest filledDigest(unsigned char value) {
   return d;
 }
 
-Digest digestFromHex(const std::string &hex) {
-  const auto raw = nodo::crypto::hexDecode(hex);
-  require(raw.size() == 32U, "expected 32-byte hex digest");
-  Digest out{};
-  std::copy_n(raw.begin(), 32, out.begin());
-  return out;
+std::vector<unsigned char> stateKey(const Digest &digest) {
+  return {digest.begin(), digest.end()};
+}
+
+std::vector<unsigned char> stateU64Key(std::uint64_t value) {
+  std::vector<unsigned char> key(8U);
+  for (std::size_t i = 0; i < key.size(); ++i) {
+    key[key.size() - 1U - i] =
+        static_cast<unsigned char>((value >> (i * 8U)) & 0xffU);
+  }
+  return key;
 }
 
 SignatureBytes sigFromHex(const std::string &hex) {
@@ -74,7 +79,6 @@ struct VectorEntry {
   std::string bytesHex;
   std::string sha256Hex;
   std::string domainTag;
-  std::string domainHashHex;
 };
 
 Digest rawSha256(const std::vector<unsigned char> &bytes) {
@@ -91,21 +95,34 @@ Digest rawSha256(const std::vector<unsigned char> &bytes) {
 std::vector<VectorEntry> parseTopLevelVectors(const std::string &json) {
   std::vector<VectorEntry> result;
   const std::regex re(
-      R"re(\{\s*"kind"\s*:\s*(\d+)\s*,\s*"name"\s*:\s*"([^"]+)"\s*,\s*"byte_length"\s*:\s*(\d+)\s*,\s*"bytes_hex"\s*:\s*"([0-9a-f]+)"\s*,\s*"sha256"\s*:\s*"([0-9a-f]+)"\s*,\s*"domain_tag"\s*:\s*"([^"]+)"\s*,\s*"domain_hash"\s*:\s*"([0-9a-f]+)"\s*\})re");
+      R"re("([^"]+)"\s*:\s*\{\s*"kind"\s*:\s*(\d+)\s*,\s*"size"\s*:\s*(\d+)\s*,\s*"bytes_hex"\s*:\s*"([0-9a-f]+)"\s*,\s*"sha256_hex"\s*:\s*"([0-9a-f]+)"\s*\})re");
+  const std::array<std::string, 14> domains{
+      "GENESIS", "TXID",     "BLOCK",    "BODY",     "RECEIPT",
+      "VOTE",    "PROPOSAL", "QC",       "EVIDENCE", "VALSET",
+      "PARAMS",  "ARTIFACT", "SNAPSHOT", "NET-MSG"};
   auto begin = std::sregex_iterator(json.begin(), json.end(), re);
   auto end = std::sregex_iterator();
   for (auto it = begin; it != end; ++it) {
     VectorEntry entry;
-    entry.kind = static_cast<std::uint16_t>(std::stoul((*it)[1].str()));
-    entry.name = (*it)[2].str();
+    entry.name = (*it)[1].str();
+    entry.kind = static_cast<std::uint16_t>(std::stoul((*it)[2].str()));
     entry.byteLength = static_cast<std::size_t>(std::stoull((*it)[3].str()));
     entry.bytesHex = (*it)[4].str();
     entry.sha256Hex = (*it)[5].str();
-    entry.domainTag = (*it)[6].str();
-    entry.domainHashHex = (*it)[7].str();
+    require(entry.kind >= 1U && entry.kind <= domains.size(),
+            "vector kind must be in the closed v1 registry");
+    entry.domainTag = domains[entry.kind - 1U];
     result.push_back(entry);
   }
   return result;
+}
+
+std::string extractHexField(const std::string &json,
+                            const std::string &field) {
+  const std::regex re("\\\"" + field + R"re("\s*:\s*"([0-9a-f]+)")re");
+  std::smatch match;
+  require(std::regex_search(json, match, re), "missing field " + field);
+  return match[1].str();
 }
 
 std::string extractNamedSubfieldHex(const std::string &json,
@@ -127,28 +144,19 @@ void testPublishedFourteenKindAndHandshakeVectors() {
   require(vectors.size() == 14U,
           "v1-object-vectors.json must contain all 14 top-level kinds");
 
-  const PrivateKeyBytes seed0 = filledDigest(0x11);
-  const PrivateKeyBytes seed1 = filledDigest(0x22);
-  const PrivateKeyBytes seed2 = filledDigest(0x33);
-  const PrivateKeyBytes seed3 = filledDigest(0x44);
+  const PrivateKeyBytes seed0 = filledDigest(0x01);
+  const PrivateKeyBytes seed1 = filledDigest(0x02);
 
   const PublicKeyBytes pub0 = Codec::deriveEd25519PublicKey(seed0);
-  const PublicKeyBytes valPub = Codec::deriveEd25519PublicKey(seed1);
-  const PublicKeyBytes peerPub = Codec::deriveEd25519PublicKey(seed2);
-  const PublicKeyBytes respPub = Codec::deriveEd25519PublicKey(seed3);
+  const PublicKeyBytes respPub = Codec::deriveEd25519PublicKey(seed1);
 
   require(Primitives::hex(pub0) ==
-              "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+              extractHexField(json, "signer_public_key_hex"),
           "Ed25519 public key derivation for seed0 must match vector");
-  require(Primitives::hex(valPub) ==
-              "197f6b23e16c8532c6abd8c7f3c4f529d60e56633b9b3388181f2a33202e83c3",
-          "Ed25519 public key derivation for seed1 must match vector");
-  require(Primitives::hex(peerPub) ==
-              "73d9f12c956b00666987e3c3f888641139a6d7768198c24885f6582765bd29c8",
-          "Ed25519 public key derivation for seed2 must match vector");
   require(Primitives::hex(respPub) ==
-              "2ac96b1f8c469a4761614b912b51bf67b875ffc729ea002bb4d3ba88b517f70b",
-          "Ed25519 public key derivation for seed3 must match vector");
+              extractNamedSubfieldHex(json, "handshake_transcript",
+                                      "responder_public_key_hex"),
+          "Ed25519 public key derivation for seed1 must match vector");
 
   Codec::ValidatorSet activeSet;
   for (const auto &vec : vectors) {
@@ -158,56 +166,67 @@ void testPublishedFourteenKindAndHandshakeVectors() {
     require(Primitives::hex(rawSha256(raw)) == vec.sha256Hex,
             "vector sha256 must match for " + vec.name);
 
-    const auto decoded = Codec::decodeTopLevel(raw);
+    Codec::TopLevelObject decoded;
+    try {
+      decoded = Codec::decodeTopLevel(raw);
+    } catch (const std::exception &error) {
+      throw std::runtime_error("failed to decode published " + vec.name +
+                               " vector: " + error.what());
+    }
     require(static_cast<std::uint16_t>(decoded.kind) == vec.kind,
             "decoded kind must match vector kind for " + vec.name);
     const auto reencoded = Codec::encodeTopLevel(decoded);
     require(reencoded == raw,
             "re-encoded top-level bytes must match byte-for-byte for " +
                 vec.name);
-    require(Primitives::hex(Primitives::hash(vec.domainTag, reencoded)) ==
-                vec.domainHashHex,
-            "domain hash must match published vector for " + vec.name);
+    const Digest expectedDomainHash =
+        Primitives::hash(vec.domainTag, reencoded);
 
     if (decoded.kind == Kind::VALIDATOR_SET) {
       activeSet = std::get<Codec::ValidatorSet>(decoded.object);
-      require(Primitives::hex(Codec::hashValidatorSet(activeSet)) ==
-                  vec.domainHashHex,
+      require(Codec::hashValidatorSet(activeSet) == expectedDomainHash,
               "hashValidatorSet must match vector");
     } else if (decoded.kind == Kind::TRANSACTION) {
       const auto &tx = std::get<Codec::Transaction>(decoded.object);
       require(Codec::verifyTransactionSignature(tx),
               "published transaction vector signature must verify");
+      require(Codec::hashTransaction(tx) == expectedDomainHash,
+              "hashTransaction must use the TXID domain");
       const auto expectedSig = Codec::signDomainPreimage(
           "SIGN/TX", Codec::encodeTransactionUnsignedPreimage(tx), seed0);
       require(expectedSig == tx.signature,
               "deterministic Ed25519 signing must reproduce tx vector signature");
     } else if (decoded.kind == Kind::VOTE) {
       const auto &vote = std::get<Codec::Vote>(decoded.object);
-      require(Codec::verifyVoteSignature(vote, valPub),
+      require(Codec::verifyVoteSignature(vote, pub0),
               "published vote vector signature must verify");
       const auto expectedSig = Codec::signDomainPreimage(
-          "SIGN/VOTE", Codec::encodeVoteUnsignedPreimage(vote), seed1);
+          "SIGN/VOTE", Codec::encodeVoteUnsignedPreimage(vote), seed0);
       require(expectedSig == vote.signature,
               "deterministic Ed25519 signing must reproduce vote vector signature");
     } else if (decoded.kind == Kind::PROPOSAL) {
       const auto &prop = std::get<Codec::Proposal>(decoded.object);
-      require(Codec::verifyProposalSignature(prop, valPub),
+      require(Codec::verifyProposalSignature(prop, pub0),
               "published proposal vector signature must verify");
       const auto expectedSig = Codec::signDomainPreimage(
-          "SIGN/PROPOSAL", Codec::encodeProposalUnsignedPreimage(prop), seed1);
+          "SIGN/PROPOSAL", Codec::encodeProposalUnsignedPreimage(prop), seed0);
       require(
           expectedSig == prop.signature,
           "deterministic Ed25519 signing must reproduce proposal vector signature");
     } else if (decoded.kind == Kind::NETWORK_ENVELOPE) {
       const auto &env = std::get<Codec::NetworkEnvelope>(decoded.object);
-      require(Codec::verifyNetworkEnvelopeSignature(env, peerPub),
+      require(Codec::verifyNetworkEnvelopeSignature(env, pub0),
               "published network envelope vector signature must verify");
       const auto expectedSig = Codec::signDomainPreimage(
-          "SIGN/NET", Codec::encodeNetworkEnvelopeUnsignedPreimage(env), seed2);
+          "SIGN/ENVELOPE", Codec::encodeNetworkEnvelopeUnsignedPreimage(env),
+          seed0);
       require(
           expectedSig == env.signature,
           "deterministic Ed25519 signing must reproduce envelope vector signature");
+    } else if (decoded.kind == Kind::HEADER) {
+      require(Codec::hashHeader(std::get<Codec::Header>(decoded.object)) ==
+                  expectedDomainHash,
+              "hashHeader must use the BLOCK domain");
     }
 
     // Reject trailing byte on every top-level kind.
@@ -243,49 +262,85 @@ void testPublishedFourteenKindAndHandshakeVectors() {
   for (const auto &vec : vectors) {
     const auto raw = nodo::crypto::hexDecode(vec.bytesHex);
     for (const auto stage : stages) {
-      require(Codec::verifyCanonicalObjectForStage(stage, raw, activeSet),
+      require(Codec::verifyCanonicalObjectForStage(stage, raw, activeSet,
+                                                   &pub0),
               "pipeline stage verification must accept valid vector " +
                   vec.name);
     }
   }
+  const auto envelopeBytes =
+      nodo::crypto::hexDecode(vectors.back().bytesHex);
+  require(!Codec::verifyCanonicalObjectForStage(
+              Codec::PipelineStage::SYNC, envelopeBytes, activeSet),
+          "network admission must fail closed without an authenticated peer key");
+  require(!Codec::verifyCanonicalObjectForStage(
+              Codec::PipelineStage::SYNC, envelopeBytes, activeSet,
+              &respPub),
+          "network admission must reject an envelope signed by another peer");
+  auto tamperedEnvelopeBytes = envelopeBytes;
+  tamperedEnvelopeBytes.back() ^= 0x01U;
+  require(!Codec::verifyCanonicalObjectForStage(
+              Codec::PipelineStage::SYNC, tamperedEnvelopeBytes, activeSet,
+              &pub0),
+          "network admission must reject a corrupted envelope signature");
+
+  bool unknownSigningDomainRejected = false;
+  try {
+    (void)Codec::signDomainPreimage("SIGN/NET", {}, seed0);
+  } catch (const std::invalid_argument &) {
+    unknownSigningDomainRejected = true;
+  }
+  require(unknownSigningDomainRejected,
+          "signing must reject domains outside the frozen v1 registry");
+  require(!Codec::verifyDomainPreimage("SIGN/NET", {}, pub0, {}),
+          "verification must reject domains outside the frozen v1 registry");
 
   // Handshake transcript vector verification.
   const auto transcriptBytes = nodo::crypto::hexDecode(
-      extractNamedSubfieldHex(json, "handshake_transcript", "bytes_hex"));
-  const auto expectedSignHash = digestFromHex(
-      extractNamedSubfieldHex(json, "handshake_transcript", "sign_hash"));
+      extractNamedSubfieldHex(json, "handshake_transcript", "preimage_hex"));
   const auto expectedTranscriptSig = sigFromHex(extractNamedSubfieldHex(
-      json, "handshake_transcript", "responder_signature_hex"));
+      json, "handshake_transcript", "signature_hex"));
 
-  const auto transcript = Codec::decodeHandshakeTranscript(transcriptBytes);
+  const auto transcript = [&] {
+    try {
+      return Codec::decodeHandshakeTranscript(transcriptBytes);
+    } catch (const std::exception &error) {
+      throw std::runtime_error(std::string("handshake transcript vector: ") +
+                               error.what());
+    }
+  }();
   require(Codec::encodeHandshakeTranscript(transcript) == transcriptBytes,
           "HandshakeTranscript must round-trip byte-for-byte");
-  require(Primitives::hash("SIGN/HANDSHAKE", transcriptBytes) ==
-              expectedSignHash,
-          "HandshakeTranscript SIGN/HANDSHAKE hash must match vector");
-  require(Codec::signDomainPreimage("SIGN/HANDSHAKE", transcriptBytes, seed3) ==
+  require(Codec::signDomainPreimage("SIGN/HANDSHAKE", transcriptBytes, seed0) ==
               expectedTranscriptSig,
-          "HandshakeTranscript signature must match responder seed3 vector");
-  Codec::AuthMessage authMsg{transcript.helloHash, transcript.challengeHash,
-                             expectedTranscriptSig};
-  require(Codec::verifyHandshakeAuth(transcript, authMsg, respPub),
-          "verifyHandshakeAuth must accept responder signature");
-  require(!Codec::verifyHandshakeAuth(transcript, authMsg, peerPub),
+          "HandshakeTranscript signature must match initiator seed0 vector");
+  Codec::AuthMessage authMsg{
+      Primitives::hash("HANDSHAKE-MSG", transcript.initiatorHello),
+      Primitives::hash("HANDSHAKE-MSG", transcript.responderChallenge),
+      expectedTranscriptSig};
+  require(Codec::verifyHandshakeAuth(transcript, authMsg, pub0),
+          "verifyHandshakeAuth must accept initiator signature");
+  require(!Codec::verifyHandshakeAuth(transcript, authMsg, respPub),
           "verifyHandshakeAuth must reject wrong signer key");
 
   // SignedPeerRecord vector verification.
   const auto peerRecordBytes = nodo::crypto::hexDecode(
-      extractNamedSubfieldHex(json, "signed_peer_record", "bytes_hex"));
-  const auto expectedPeerSignHash = digestFromHex(
-      extractNamedSubfieldHex(json, "signed_peer_record", "sign_hash"));
-  const auto peerRecord = Codec::decodeSignedPeerRecord(peerRecordBytes);
+      extractNamedSubfieldHex(json, "signed_peer_record", "record_hex"));
+  const auto peerPreimage = nodo::crypto::hexDecode(
+      extractNamedSubfieldHex(json, "signed_peer_record", "preimage_hex"));
+  const auto peerRecord = [&] {
+    try {
+      return Codec::decodeSignedPeerRecord(peerRecordBytes);
+    } catch (const std::exception &error) {
+      throw std::runtime_error(std::string("signed peer record vector: ") +
+                               error.what());
+    }
+  }();
   require(Codec::encodeSignedPeerRecord(peerRecord) == peerRecordBytes,
           "SignedPeerRecord must round-trip byte-for-byte");
-  require(Primitives::hash(
-              "SIGN/PEER",
-              Codec::encodeSignedPeerRecordUnsignedPreimage(peerRecord)) ==
-              expectedPeerSignHash,
-          "SignedPeerRecord SIGN/PEER hash must match vector");
+  require(Codec::encodeSignedPeerRecordUnsignedPreimage(peerRecord) ==
+              peerPreimage,
+          "SignedPeerRecord SIGN/PEER preimage must match vector");
   require(Codec::verifySignedPeerRecord(peerRecord),
           "SignedPeerRecord signature must verify");
 }
@@ -433,7 +488,7 @@ void testAllTwentyOneNetworkPayloadsAndFraming() {
       Codec::decodeTransaction(nodo::crypto::hexDecode(vectors[1].bytesHex));
   const auto peerRecordVec = Codec::decodeSignedPeerRecord(
       nodo::crypto::hexDecode(
-          extractNamedSubfieldHex(json, "signed_peer_record", "bytes_hex")));
+          extractNamedSubfieldHex(json, "signed_peer_record", "record_hex")));
 
   const PrivateKeyBytes peerSeed = filledDigest(0x33);
   const PublicKeyBytes peerPub = Codec::deriveEd25519PublicKey(peerSeed);
@@ -493,7 +548,7 @@ void testAllTwentyOneNetworkPayloadsAndFraming() {
     env.payloadBytes = Codec::encodeNetworkPayload(type, msg);
     env.payloadHash = Primitives::hash("NET-PAYLOAD", env.payloadBytes);
     env.signature = Codec::signDomainPreimage(
-        "SIGN/NET", Codec::encodeNetworkEnvelopeUnsignedPreimage(env),
+        "SIGN/ENVELOPE", Codec::encodeNetworkEnvelopeUnsignedPreimage(env),
         peerSeed);
 
     const auto framed = Codec::encodeNetworkFrame(env);
@@ -533,8 +588,7 @@ void testAllThirteenStateDomainsAndTenSystemRecords() {
   id4.fill(4);
   Codec::ProposerScheduleStateValue schedVal;
   schedVal.setRoot = filledDigest(0xaa);
-  schedVal.epoch = 0;
-  schedVal.height = 1;
+  schedVal.lastFinalizedHeight = 1;
   schedVal.totalWeight = 6;
   schedVal.entries = {
       {id1, 1},
@@ -546,7 +600,8 @@ void testAllThirteenStateDomainsAndTenSystemRecords() {
   require(Primitives::hex(Codec::hashStateValue(schedBytes)) ==
               "a178e9d58e90af1ced3dda5bd114d00b1cc836570fa0032792bb36a8b319768a",
           "Domain 12 PROPOSER_SCHEDULE state value must match 1.13 vector");
-  const Codec::StateLeaf schedLeaf{12U, zeroKey, schedBytes, schedVal};
+  const Codec::StateLeaf schedLeaf{12U, stateKey(zeroKey), schedBytes,
+                                   schedVal};
   require(Codec::decodeStateLeaf(Codec::encodeStateLeaf(schedLeaf)) ==
               schedLeaf,
           "Domain 12 PROPOSER_SCHEDULE leaf must round-trip cleanly");
@@ -558,69 +613,80 @@ void testAllThirteenStateDomainsAndTenSystemRecords() {
     return d;
   };
   Codec::LivenessWindowStateValue liveVal;
-  liveVal.epoch = 0;
-  liveVal.windowStartHeight = 1;
-  liveVal.lastObservedHeight = 0;
   liveVal.setRoot = suffixId(99);
+  liveVal.lastFinalizedHeight = 0;
+  liveVal.epoch = 0;
+  liveVal.observedHeights = 0;
   liveVal.totalWeight = 10;
   liveVal.entries = {
-      {suffixId(1), 4, 0, 0},
-      {suffixId(2), 3, 0, 0},
-      {suffixId(3), 2, 0, 0},
-      {suffixId(4), 1, 0, 0},
+      {suffixId(1), 4, 0},
+      {suffixId(2), 3, 0},
+      {suffixId(3), 2, 0},
+      {suffixId(4), 1, 0},
   };
   const auto liveBytes = Codec::encodeStateValue(13U, liveVal);
   require(Primitives::hex(Codec::hashStateValue(liveBytes)) ==
               "6a87da18306fbcb88a69a4c705acadc873460eb4cbe5eb591a138dfbfa0196b0",
           "Domain 13 LIVENESS_WINDOW state value must match 1.14 vector");
-  const Codec::StateLeaf liveLeaf{13U, zeroKey, liveBytes, liveVal};
+  const Codec::StateLeaf liveLeaf{13U, stateKey(zeroKey), liveBytes, liveVal};
   require(Codec::decodeStateLeaf(Codec::encodeStateLeaf(liveLeaf)) == liveLeaf,
           "Domain 13 LIVENESS_WINDOW leaf must round-trip cleanly");
 
   // Verify remaining Domains 1..11 round-trip cleanly.
   Codec::ParameterSet params{
-      1U, 28800U, 3U, 6U, 64U, 10000U, 3333U, 2U, 2419200U, 1814400U,
-      2419200U, 1209600U, 500U, 1000U, 1U, 1U, 65536U, 2097152U, 50000U,
-      2000000U, 1000U, 2U, 1U, 100000U};
-  Codec::ValidatorEntry valEntry{val0, acct0, pub0, 100000U, 2U};
+      28800U, 3U,       10000U,   65536U,   1048576U, 5000000U,
+      100000U, 1U,      1U,       1000U,    100000U,  2U,
+      3333U,  2U,       2419200U, 1814400U, 1209600U, 6U,
+      500U,   1000U,    2419200U};
+  auto zeroBaseFee = params;
+  zeroBaseFee.feeBase = 0;
+  require(Codec::decodeParameterSet(Codec::encodeParameterSet(zeroBaseFee)) ==
+              zeroBaseFee,
+          "fee_base is an unsigned value and may canonically be zero");
+  auto excessiveClockSkew = params;
+  excessiveClockSkew.maxFutureSkewSeconds = 31U;
+  bool excessiveClockSkewRejected = false;
+  try {
+    (void)Codec::encodeParameterSet(excessiveClockSkew);
+  } catch (const std::invalid_argument &) {
+    excessiveClockSkewRejected = true;
+  }
+  require(excessiveClockSkewRejected,
+          "parameter codec must enforce the 30-second future-skew cap");
 
   const std::vector<Codec::StateLeaf> domainLeaves{
-      {1U, acct0, {}, Codec::AccountStateValue{acct0, pub0, 1U}},
-      {2U, d1, {},
-       Codec::CoinLotStateValue{d1, d2, acct0, 1000U, 1U, 1U, std::nullopt}},
-      {3U, d1, {},
-       Codec::StakePositionStateValue{d1, acct0, val0, 1000U, 0U, std::nullopt,
-                                      {d2}}},
-      {4U, val0, {},
-       Codec::ValidatorStateValue{val0, acct0, pub0, std::nullopt, std::nullopt,
-                                  100000U, 2U, 0U, std::nullopt, std::nullopt}},
-      {5U, d1, {}, Codec::EpochSetStateValue{1U, d2, 100000U, {valEntry}}},
-      {6U, d1, {},
-       Codec::ProposalStateValue{d1,
-                                 acct0,
-                                 3U,
-                                 d2,
+      {1U, stateKey(acct0), {}, Codec::AccountStateValue{1U, 1000U, pub0}},
+      {2U, stateKey(d1), {},
+       Codec::CoinLotStateValue{d2, acct0, 1000U, 1U, 1U, 0}},
+      {3U, stateKey(d1), {},
+       Codec::StakeStateValue{acct0, val0, {d1}, {d2}, 2U}},
+      {4U, stateKey(val0), {},
+       Codec::ValidatorStateValue{acct0, pub0, 2U, 0U, 0U, 0}},
+      {5U, stateKey(d1), {},
+       Codec::ProposalStateValue{3U,
                                  {},
                                  {3U, Codec::TextAction{}},
-                                 1000U,
                                  d2,
                                  1U,
                                  3U,
                                  5U,
-                                 d2,
-                                 100000U,
                                  1U}},
-      {7U, d1, {},
-       Codec::GovernanceVoteStateValue{d1, val0, acct0, 1U, 100000U}},
-      {8U, zeroKey, {},
-       Codec::ParameterStateValue{params,
-                                  {Codec::StagedParameterChange{1U, 2U, 3U}}}},
-      {9U, zeroKey, {}, Codec::TreasuryStateValue{5000U, 1U, 0U, {d1, d2}}},
-      {10U, d1, {},
-       Codec::EvidenceRecordStateValue{d1, 1U, val0, 5U, 6U, 500U, 1762419200}},
-      {11U, zeroKey, {},
-       Codec::SupplySummaryStateValue{100000U, 5000U, 1000U, 4000U, 90000U, 0U,
-                                      10000U}},
+      {6U,
+       [&]() {
+         auto key = stateKey(d1);
+         const auto validator = stateKey(val0);
+         key.insert(key.end(), validator.begin(), validator.end());
+         return key;
+       }(),
+       {}, Codec::GovernanceVoteStateValue{1U, 100000U}},
+      {7U, stateKey(d1), {},
+       Codec::TreasuryExecutionStateValue{acct0, 500U, 2U}},
+      {8U, stateKey(zeroKey), {},
+       Codec::SupplyStateValue{100000U, 5000U, 1000U, 500U}},
+      {9U, stateU64Key(2U), {}, Codec::ParameterScheduleStateValue{params}},
+      {10U, stateKey(d1), {}, Codec::EvidenceStateValue{6U, val0, 500U}},
+      {11U, stateU64Key(100U), {},
+       Codec::UpgradeScheduleStateValue{1U, 2U, d1, d2, d1, d2, d1, 1U}},
       schedLeaf,
       liveLeaf,
   };
@@ -635,24 +701,21 @@ void testAllThirteenStateDomainsAndTenSystemRecords() {
   }
 
   // Test all 10 system transition record tags (Tags 1..10).
+  const auto scheduleHash = Codec::hashStateValue(schedBytes);
+  const auto livenessHash = Codec::hashStateValue(liveBytes);
   const std::vector<Codec::SystemRecord> sysRecords{
-      {1U, Codec::EpochIssuanceRecord{1U, 500U, d1}},
-      {2U, Codec::ValidatorSetTransitionRecord{1U, d1, d2, {id1}, {id2}, {id3}}},
-      {3U, Codec::ProposalDecisionRecord{d1, 2U, 2U, 80000U, 0U, 20000U, d2}},
-      {4U, Codec::ProposalExpireRecord{d1, 5U}},
-      {5U, Codec::ParameterActivationRecord{3U, 1U, 1U, 2U, d1}},
-      {6U, Codec::ProtocolUpgradeScheduleRecord{d1, 2U, 86400U, d1, d2, id1}},
-      {7U, Codec::ProtocolUpgradeCancelRecord{d1, 86400U, d2}},
-      {8U,
-       Codec::ProposerPriorityTransitionRecord{1U, 0U, id2, id2, false,
-                                               Codec::hashStateValue(schedBytes)}},
-      {9U,
-       Codec::LivenessWindowTransitionRecord{
-           2U, 1U, suffixId(99), {suffixId(1), suffixId(2)}, false,
-           Codec::hashStateValue(liveBytes)}},
-      {10U,
-       Codec::InactivityJailTransitionRecord{1U, suffixId(3), 0U, 287U,
-                                             1760086400}},
+      {1U, suffixId(1), d1, {0x01}},
+      {2U, suffixId(2), d1, {0x02}},
+      {3U, suffixId(3), d1, {0x03}},
+      {4U, suffixId(4), d1, {0x04}},
+      {5U, suffixId(5), d1, {0x05}},
+      {6U, suffixId(6), d1, {0x06}},
+      {7U, suffixId(7), d1, {0x07}},
+      {8U, suffixId(8), d1, {0x08}},
+      {9U, suffixId(9), d1,
+       std::vector<unsigned char>(scheduleHash.begin(), scheduleHash.end())},
+      {10U, suffixId(10), d1,
+       std::vector<unsigned char>(livenessHash.begin(), livenessHash.end())},
   };
 
   require(sysRecords.size() == 10U,
@@ -669,10 +732,20 @@ void testAllThirteenStateDomainsAndTenSystemRecords() {
 
 int main() {
   try {
-    testPublishedFourteenKindAndHandshakeVectors();
-    testAllThirteenTransactionPayloadsAndFiveGovernanceActions();
-    testAllTwentyOneNetworkPayloadsAndFraming();
-    testAllThirteenStateDomainsAndTenSystemRecords();
+    const auto run = [](std::string_view name, const auto &test) {
+      try {
+        test();
+      } catch (const std::exception &error) {
+        throw std::runtime_error(std::string(name) + ": " + error.what());
+      }
+    };
+    run("published vectors", testPublishedFourteenKindAndHandshakeVectors);
+    run("transaction payloads and governance actions",
+        testAllThirteenTransactionPayloadsAndFiveGovernanceActions);
+    run("network payloads and framing",
+        testAllTwentyOneNetworkPayloadsAndFraming);
+    run("state domains and system records",
+        testAllThirteenStateDomainsAndTenSystemRecords);
     std::cout << "V1 canonical codec tests passed.\n";
     return 0;
   } catch (const std::exception &error) {

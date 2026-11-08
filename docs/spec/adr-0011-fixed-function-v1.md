@@ -58,8 +58,8 @@ in mempool admission, block production, voting, replay, sync and import.
 
 The checked `V1FixedFunctionPolicy` is a Phase 1 reference for the closed
 payload/action shapes and amount classes. It does not replace signature,
-state, governance, fee or typed-codec validation. Phase 2.1 must make its
-rules part of the canonical transaction decoder, and Phase 3 must remove
+state, governance, fee or typed-codec validation. Phase 2.1 makes its rules
+part of the canonical transaction decoder, and Phase 3 must remove
 every permissive fallback in live execution paths before v1 activation.
 
 ## Future programmable version

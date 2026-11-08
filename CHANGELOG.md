@@ -6,6 +6,17 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ### Security
 
+- **The Phase 2.1 v1 canonical binary codec is implemented.**
+  `V1CanonicalCodec` now provides strict typed encoding and decoding for all
+  14 top-level kinds, 13 transaction payloads, five governance actions, 13
+  state domains, ten system-transition tags and 21 network payloads. Hash and
+  Ed25519 signing domains are closed, nested objects consume their declared
+  bytes, state and Merkle commitments use the normative schemas, and one
+  fail-closed gate validates production, voting, replay, import, storage and
+  sync inputs. Published full-byte fixtures and the C++ suite cover
+  round-trips, signatures, malformed bytes and authenticated network
+  admission. The legacy `nodo/0.7` text runtime remains a separate development
+  protocol and is not a v1 compatibility fallback.
 - **V1 consensus voting, locking and round rules are formally modeled and
   model-checked.** [ADR 0015](docs/spec/adr-0015-consensus-formal-model.md),
   [`NodoConsensusV1.tla`](docs/spec/NodoConsensusV1.tla) and
@@ -33,28 +44,28 @@ Nodo does not yet publish versioned production releases. This changelog starts a
   [ADR 0011](docs/spec/adr-0011-fixed-function-v1.md) closes transaction,
   governance-action and state-domain registries, with no VM, arbitrary code
   execution or contract storage at launch. A checked payload-shape reference
-  rejects unknown types, extra bytes and unlisted actions. The live v1 typed
-  decoder and execution dispatch remain Phase 2.1 and Phase 3 gates.
+  rejects unknown types, extra bytes and unlisted actions. The v1 typed
+  decoder is implemented; live execution dispatch remains a Phase 3 gate.
 - **V1 protocol upgrades have a height-gated design contract and checked
   reference.** [ADR 0010](docs/spec/adr-0010-protocol-upgrades.md) fixes
   governance authorization, sequential rule versions, four full epochs of
   notice, active/next header commitments, governed cancellation, historical
   replay and fail-closed behavior. Canonical object fixtures now carry rule
-  hashes. The development runtime still needs the Phase 2.1 codecs, Phase
-  3.15 migration path and Phase 7.1 activation enforcement before v1 launch.
+  hashes. The v1 codecs carry these commitments; the Phase 3.15 migration
+  path and Phase 7.1 activation enforcement remain required before launch.
 - **V1 resources and fees have one checked consensus schedule.**
   [ADR 0009](docs/spec/adr-0009-resource-fees.md) fixes transaction,
   evidence and system-work units, hard limits, a parent-derived header base
   fee and full fee burn. A C++ reference and overflow/boundary tests anchor
-  the rule. The development runtime still needs the typed-codec, execution,
-  validation, mempool and supply migration before v1 activation.
+  the rule. Execution, validation, mempool and supply migration remain
+  required before v1 activation.
 - **The v1 canonical binary format is specified for all 14 consensus kinds.**
   [ADR 0008](docs/spec/adr-0008-canonical-binary.md) fixes versioned schemas,
   signed preimages, object limits and an ordered, count-committed Merkle tree.
   [Full-byte fixtures](docs/spec/v1-object-vectors.json) include four signed
   top-level objects plus handshake and peer-record signatures. The new C++
-  primitives are references; the development runtime still needs the Phase 2.1
-  typed-codec migration.
+  primitives and typed codec enforce the frozen byte contract; later roadmap
+  phases still gate a complete v1 runtime activation.
 - **The v1 epoch and block cadence is specified and has a checked reference.**
   [ADR 0007](docs/spec/adr-0007-epoch-cadence.md) binds height-based epoch
   length and BFT block target to genesis, rejects impossible bounds, and

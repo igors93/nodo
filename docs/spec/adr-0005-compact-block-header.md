@@ -73,8 +73,8 @@ a fresh development genesis.
 
 The development header does **not** yet contain the v1 chain, proposer,
 validator-set, parameter, parent-QC or evidence commitments. Its text hash
-and BLS-based QC are also not v1. Phase 2.1 must replace the development
-codec and hash domains, Phase 4.8 must bind consensus validation and epoch
+and BLS-based QC are also not v1. Phase 2.1 supplies the separate v1 codec
+and hash domains; Phase 4.8 must bind consensus validation and epoch
 transitions to the new fields, and Phase 5.6 must deliver bounded,
 checkpoint-anchored transition and inclusion proofs. Until then,
 `light_getHeaders` is a diagnostic development endpoint, not an independent

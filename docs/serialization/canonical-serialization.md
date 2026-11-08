@@ -75,6 +75,8 @@ The full v1 header and binary Merkle rules are specified in
 The target [v1 protocol](../spec/protocol-v1.md) and
 [ADR 0008](../spec/adr-0008-canonical-binary.md) fix one versioned binary
 format for every consensus kind. [Object byte vectors](../spec/v1-object-vectors.json)
-and C++ primitive tests anchor its framing, hash and Merkle rules. The
-`nodo/0.7` development runtime remains text-based on consensus paths; typed
-binary codecs and a single incompatible activation are required by Phase 2.1.
+and C++ tests anchor its framing, typed schemas, hash and Merkle rules.
+`V1CanonicalCodec` implements every v1 top-level kind, closed payload/action
+registry, state domain and network payload with strict full-consumption
+decoding. The `nodo/0.7` development runtime remains a separate text-based
+protocol; it is not interpreted as v1 and there is no compatibility fallback.

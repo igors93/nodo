@@ -119,7 +119,7 @@ decode and MUST reject unknown versions without weakening validation.
 
 ## Required implementation and release gate
 
-Phase 2.1 must implement exact codecs for the genesis, header, snapshot,
+Phase 2.1 implements exact codecs for the genesis, header, snapshot,
 governance actions, state leaves, system records and STATUS fields fixed by
 this ADR. Phase 3.15 must make migrations atomic and crash recoverable. Phase
 7.1 must enforce proposal authorization, scheduling, cancellation, the

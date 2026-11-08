@@ -122,7 +122,7 @@ records fit within the reserved system quarter even at maximum membership;
 other already-committed work is reserved before optional transactions. A
 parameter or set transition that cannot reserve all required work is invalid.
 
-Phase 2.1 must encode the tag-13 leaf and tag-10 record. Phase 4.8 must
+Phase 2.1 encodes the tag-13 leaf and tag-10 record. Phase 4.8 must
 derive counters from independently verified parent QCs on production, vote,
 replay, import and snapshot paths. Phase 5.3 must prove the leaf at sync
 checkpoints. Phase 6.3 must apply bounded suspension and unjail; Phase 6.4

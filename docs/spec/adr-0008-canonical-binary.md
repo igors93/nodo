@@ -164,11 +164,12 @@ count in `H("MERKLE-ROOT/"+kind, u32(n)||tree_hash)`. Empty roots use
 confused with a 4-leaf tree formed by repeating its final leaf and supplies a
 stable membership-proof tree shape.
 
-The C++ `V1EncodingPrimitives` deliberately supplies only framing, byte caps,
-domain hashing and Merkle roots. It never treats an opaque payload as a valid
-object. Phase 2.1 must implement typed encoders and strict decoders for **all
-14 kinds**, all 13 transaction payloads, all five closed governance actions
-under [ADR 0011](adr-0011-fixed-function-v1.md), and all 21 message payloads, then
-switch production, voting, hashing, signatures, storage, replay, import and
-sync in one incompatible activation. Until that happens `nodo/0.7` remains a
-development protocol and cannot claim v1 wire or signature compatibility.
+The C++ `V1EncodingPrimitives` supplies framing, byte caps, domain hashing and
+Merkle roots and never treats an opaque payload as valid. `V1CanonicalCodec`
+implements typed encoders and strict decoders for **all 14 kinds**, all 13
+transaction payloads, all five closed governance actions under
+[ADR 0011](adr-0011-fixed-function-v1.md), all 13 state domains and all 21
+message payloads. One fail-closed gate applies re-encoding and signature
+verification to production, voting, storage, replay, import and sync inputs.
+`nodo/0.7` remains a separate development protocol and cannot claim v1 wire
+or signature compatibility; a v1 node must not fall back to its text codecs.
