@@ -2,6 +2,7 @@
 #define NODO_CORE_ACCOUNT_STATE_VIEW_HPP
 
 #include "core/AccountState.hpp"
+#include "core/SparseMerkleTree.hpp"
 
 #include <map>
 #include <string>
@@ -24,6 +25,10 @@ public:
     bool putAccount(
         AccountState account
     );
+    bool eraseAccount(const std::string& address);
+    std::size_t accountCount() const;
+    crypto::Hash256 stateRoot() const;
+    MerkleProof inclusionProof(const std::string& address) const;
 
     std::vector<std::string> knownAddresses() const;
     std::vector<AccountState> accounts() const;
@@ -33,6 +38,7 @@ public:
 
 private:
     std::map<std::string, AccountState> m_accountsByAddress;
+    SparseMerkleTree m_stateTree;
 };
 
 } // namespace nodo::core

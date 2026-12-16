@@ -1,6 +1,7 @@
 #include "utils/HashString.hpp"
 #include "utils/SafeScalar.hpp"
 #include "core/ValidatorRegistry.hpp"
+#include "core/StateRootCalculator.hpp"
 
 #include "consensus/ConsensusWeight.hpp"
 #include "crypto/AddressDerivation.hpp"
@@ -448,7 +449,7 @@ std::string ValidatorRegistryUpdateResult::serialize() const {
   return oss.str();
 }
 
-ValidatorRegistry::ValidatorRegistry() : m_entries() {}
+ValidatorRegistry::ValidatorRegistry() : m_entries(), m_stateTree() {}
 
 bool ValidatorRegistry::restoreEntry(const ValidatorRegistryEntry &entry) {
   if (!entry.isValid()) {
@@ -460,6 +461,9 @@ bool ValidatorRegistry::restoreEntry(const ValidatorRegistryEntry &entry) {
     return false;
   }
 
+  SparseMerkleTree updated = m_stateTree;
+  updated.update(StateRootCalculator::addressKey(address),
+                 StateRootCalculator::validatorLeafHash(entry));
   m_entries.emplace(address, entry);
 
   if (!isValid()) {
@@ -467,6 +471,7 @@ bool ValidatorRegistry::restoreEntry(const ValidatorRegistryEntry &entry) {
     return false;
   }
 
+  m_stateTree = std::move(updated);
   return true;
 }
 
@@ -529,6 +534,9 @@ ValidatorRegistryUpdateResult ValidatorRegistry::registerValidator(
         "Validator registry entry would be invalid.");
   }
 
+  SparseMerkleTree updated = m_stateTree;
+  updated.update(StateRootCalculator::addressKey(address),
+                 StateRootCalculator::validatorLeafHash(entry));
   m_entries.emplace(address, entry);
 
   if (!isValid()) {
@@ -539,6 +547,7 @@ ValidatorRegistryUpdateResult ValidatorRegistry::registerValidator(
         "Validator registry failed post-registration audit.");
   }
 
+  m_stateTree = std::move(updated);
   return ValidatorRegistryUpdateResult::accepted(entry);
 }
 
@@ -566,6 +575,9 @@ ValidatorRegistryUpdateResult ValidatorRegistry::registerPendingValidator(
         ValidatorRegistryUpdateStatus::INVALID_RECORD,
         "Pending validator entry is invalid.");
   }
+  SparseMerkleTree updated = m_stateTree;
+  updated.update(StateRootCalculator::addressKey(address),
+                 StateRootCalculator::validatorLeafHash(entry));
   m_entries.emplace(address, entry);
   if (!isValid()) {
     m_entries.erase(address);
@@ -573,6 +585,7 @@ ValidatorRegistryUpdateResult ValidatorRegistry::registerPendingValidator(
         ValidatorRegistryUpdateStatus::INVALID_REGISTRY,
         "Validator registry failed pending-registration audit.");
   }
+  m_stateTree = std::move(updated);
   return ValidatorRegistryUpdateResult::accepted(entry);
 }
 
@@ -978,6 +991,9 @@ ValidatorRegistry::updateStake(const std::string &validatorAddress,
         "Stake update would produce an invalid validator registry entry.");
   }
 
+  SparseMerkleTree updatedTree = m_stateTree;
+  updatedTree.update(StateRootCalculator::addressKey(validatorAddress),
+                     StateRootCalculator::validatorLeafHash(updated));
   it->second = updated;
   if (!isValid()) {
     it->second = existing;
@@ -985,6 +1001,7 @@ ValidatorRegistry::updateStake(const std::string &validatorAddress,
         ValidatorRegistryUpdateStatus::INVALID_REGISTRY,
         "Stake update would overflow the total consensus voting weight.");
   }
+  m_stateTree = std::move(updatedTree);
   return ValidatorRegistryUpdateResult::accepted(updated);
 }
 
@@ -1047,6 +1064,11 @@ ValidatorRegistryUpdateResult ValidatorRegistry::rotateValidatorKey(
         "Rotated validator registry entry would be invalid.");
   }
 
+  SparseMerkleTree updatedTree = m_stateTree;
+  if (!updatedTree.erase(StateRootCalculator::addressKey(oldValidatorAddress)))
+    throw std::logic_error("Validator state commitment is inconsistent.");
+  updatedTree.update(StateRootCalculator::addressKey(newValidatorAddress),
+                     StateRootCalculator::validatorLeafHash(rotated));
   m_entries.erase(existing);
   m_entries.emplace(newValidatorAddress, rotated);
 
@@ -1058,6 +1080,7 @@ ValidatorRegistryUpdateResult ValidatorRegistry::rotateValidatorKey(
         "Validator registry failed post-rotation audit.");
   }
 
+  m_stateTree = std::move(updatedTree);
   return ValidatorRegistryUpdateResult::keyRotated(rotated);
 }
 
@@ -1096,6 +1119,20 @@ crypto::Hash256 ValidatorRegistry::validatorSetRoot() const {
 }
 
 std::size_t ValidatorRegistry::size() const { return m_entries.size(); }
+
+crypto::Hash256 ValidatorRegistry::stateRoot() const {
+  if (m_stateTree.size() != m_entries.size())
+    throw std::logic_error("Validator state commitment is inconsistent.");
+  return m_stateTree.root();
+}
+
+MerkleProof ValidatorRegistry::inclusionProof(
+    const std::string &validatorAddress) const {
+  (void)stateRoot();
+  if (!hasValidator(validatorAddress)) return {};
+  return m_stateTree.generateProof(
+      StateRootCalculator::addressKey(validatorAddress));
+}
 
 std::size_t ValidatorRegistry::activeCount() const {
   std::size_t count = 0;

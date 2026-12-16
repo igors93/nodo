@@ -1,11 +1,11 @@
 #include "core/StateRootCalculator.hpp"
 
 #include "core/MerkleTree.hpp"
-#include "core/SparseMerkleTree.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "serialization/CanonicalWriter.hpp"
 
 #include <sstream>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
@@ -22,15 +22,6 @@ std::string accountLeafPayload(const AccountState &account) {
   return oss.str();
 }
 
-SparseMerkleTree buildAccountStateTree(const AccountStateView &view) {
-  SparseMerkleTree smt;
-  for (const auto &account : view.accounts()) {
-    smt.update(StateRootCalculator::addressKey(account.address()),
-               MerkleTree::hashLeaf(accountLeafPayload(account)));
-  }
-  return smt;
-}
-
 std::string validatorLeafPayload(const ValidatorRegistryEntry &entry) {
   std::ostringstream oss;
   oss << "NODO_VALIDATOR_STAKE_LEAF_V1{"
@@ -39,31 +30,28 @@ std::string validatorLeafPayload(const ValidatorRegistryEntry &entry) {
   return oss.str();
 }
 
-SparseMerkleTree buildValidatorStateTree(const ValidatorRegistry &registry) {
-  SparseMerkleTree smt;
-  for (const auto &address : registry.validatorAddresses()) {
-    const auto *entry = registry.entryForAddress(address);
-    smt.update(StateRootCalculator::addressKey(address),
-               MerkleTree::hashLeaf(validatorLeafPayload(*entry)));
-  }
-  return smt;
-}
-
 } // namespace
 
 crypto::Hash256 StateRootCalculator::addressKey(const std::string &address) {
-  // Addresses are text identifiers; the key preimage ends at the first NUL
-  // byte as it always has.
-  return crypto::sha256(std::string_view(address.c_str()));
+  // Addresses are text identifiers. Embedded NUL would alias two distinct
+  // map keys under the historical address-key encoding, so reject it.
+  if (address.find('\0') != std::string::npos)
+    throw std::invalid_argument("State address contains NUL.");
+  return crypto::sha256(std::string_view(address));
+}
+
+crypto::Hash256 StateRootCalculator::accountLeafHash(const AccountState &account) {
+  return MerkleTree::hashLeaf(accountLeafPayload(account));
+}
+
+crypto::Hash256 StateRootCalculator::validatorLeafHash(
+    const ValidatorRegistryEntry &entry) {
+  return MerkleTree::hashLeaf(validatorLeafPayload(entry));
 }
 
 std::optional<crypto::Hash256>
 StateRootCalculator::calculateAccountStateRoot(const AccountStateView &view) {
-  if (!view.isValid()) {
-    return std::nullopt;
-  }
-
-  return buildAccountStateTree(view).root();
+  return view.stateRoot();
 }
 
 std::string StateRootCalculator::canonicalAccountStatePayload(
@@ -75,19 +63,14 @@ std::string StateRootCalculator::canonicalAccountStatePayload(
 
   std::ostringstream oss;
   oss << "NODO_ACCOUNT_STATE_ROOT_V2{";
-  const std::vector<AccountState> accounts = view.accounts();
-  oss << "accountCount=" << accounts.size()
+  oss << "accountCount=" << view.accountCount()
       << ";merkleRoot=" << root->toHex() << "}";
   return oss.str();
 }
 
 std::optional<crypto::Hash256> StateRootCalculator::calculateValidatorStateRoot(
     const ValidatorRegistry &registry) {
-  if (!registry.isValid()) {
-    return std::nullopt;
-  }
-
-  return buildValidatorStateTree(registry).root();
+  return registry.stateRoot();
 }
 
 std::optional<crypto::Hash256> StateRootCalculator::calculateProtocolStateRoot(
@@ -128,11 +111,12 @@ std::optional<crypto::Hash256> StateRootCalculator::calculateProtocolStateRoot(
 MerkleProof
 StateRootCalculator::accountInclusionProof(const AccountStateView &view,
                                            const std::string &address) {
-  if (!view.isValid() || !view.hasAccount(address)) {
-    return MerkleProof();
-  }
+  return view.inclusionProof(address);
+}
 
-  return buildAccountStateTree(view).generateProof(addressKey(address));
+MerkleProof StateRootCalculator::validatorInclusionProof(
+    const ValidatorRegistry &registry, const std::string &address) {
+  return registry.inclusionProof(address);
 }
 
 } // namespace nodo::core

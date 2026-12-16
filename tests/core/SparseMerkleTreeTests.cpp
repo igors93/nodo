@@ -1,8 +1,11 @@
 #include "core/SparseMerkleTree.hpp"
 #include "crypto/Hash256.hpp"
+#include <algorithm>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -115,6 +118,173 @@ void testProofVerification() {
     requireCondition(p3.steps().size() == 256, "SMT non-inclusion proof must have exactly 256 steps");
 }
 
+// Independent full-depth reference: reconstruct every binary level from the
+// key/value map, with no Patricia nodes or cached subtree hashes.
+bool bitAt(const Hash256& key, int bit) {
+    return (key.bytes()[bit / 8] & (0x80U >> (bit % 8))) != 0;
+}
+
+Hash256 referenceSubtree(
+    const std::vector<std::pair<Hash256, Hash256>>& entries,
+    int bit, const nodo::core::SparseMerkleTree& tree) {
+    if (entries.empty()) return tree.defaultHash(256 - bit);
+    if (bit == 256) return entries.front().second;
+    std::vector<std::pair<Hash256, Hash256>> left, right;
+    for (const auto& entry : entries)
+        (bitAt(entry.first, bit) ? right : left).push_back(entry);
+    return nodo::core::MerkleTree::hashNode(
+        referenceSubtree(left, bit + 1, tree),
+        referenceSubtree(right, bit + 1, tree));
+}
+
+void testIncrementalEquivalenceAndBounds() {
+    using nodo::core::SparseMerkleTree;
+    SparseMerkleTree tree;
+    std::map<Hash256, Hash256> values;
+    auto check = [&] {
+        const std::vector<std::pair<Hash256, Hash256>> entries(
+            values.begin(), values.end());
+        requireCondition(tree.root() == referenceSubtree(entries, 0, tree),
+                         "Incremental root differs from full-depth rebuild.");
+        requireCondition(tree.size() == values.size(), "Wrong leaf count.");
+        requireCondition(tree.nodeCount() ==
+                             (values.empty() ? 0 : 2 * values.size() - 1),
+                         "Compact SMT retains too many nodes.");
+    };
+    check();
+    for (int i = 0; i < 64; ++i) {
+        const auto key = makeKey("key-" + std::to_string(i));
+        const auto value = hashString("value-" + std::to_string(i));
+        tree.update(key, value);
+        values[key] = value;
+        requireCondition(tree.lastMutationHashCount() <= 1024,
+                         "Insertion rehashed more than a fixed key path.");
+        if (i % 8 == 0) check();
+    }
+    check();
+    SparseMerkleTree fork = tree;
+    const auto forkRoot = fork.root();
+    for (int i = 0; i < 64; i += 3) {
+        const auto key = makeKey("key-" + std::to_string(i));
+        const auto value = hashString("revised-" + std::to_string(i));
+        tree.update(key, value);
+        values[key] = value;
+        requireCondition(tree.lastMutationHashCount() <= 1024,
+                         "Update rehashed more than a fixed key path.");
+    }
+    check();
+    for (int i = 0; i < 64; i += 2) {
+        const auto key = makeKey("key-" + std::to_string(i));
+        requireCondition(tree.erase(key), "Existing key was not erased.");
+        values.erase(key);
+        requireCondition(tree.lastMutationHashCount() <= 1024,
+                         "Deletion rehashed more than a fixed key path.");
+    }
+    check();
+    requireCondition(fork.root() == forkRoot && fork.size() == 64,
+                     "Mutation changed an immutable snapshot.");
+    const auto present = makeKey("key-1");
+    requireCondition(SparseMerkleTree::verifyProof(
+                         present, hashString("value-1"), forkRoot,
+                         fork.generateProof(present)),
+                     "Snapshot proof changed after a fork mutation.");
+    const auto absent = makeKey("key-0");
+    requireCondition(tree.get(present) == values.at(present) &&
+                         !tree.get(absent).has_value(),
+                     "Key lookup disagrees with incremental state.");
+    const auto presentProof = tree.generateProof(present);
+    const auto absentProof = tree.generateProof(absent);
+    requireCondition(SparseMerkleTree::verifyProof(
+                         present, values.at(present), tree.root(), presentProof),
+                     "Bound inclusion proof failed.");
+    requireCondition(SparseMerkleTree::verifyProof(
+                         absent, std::nullopt, tree.root(), absentProof),
+                     "Bound absence proof failed.");
+    requireCondition(!SparseMerkleTree::verifyProof(
+                         absent, values.at(present), tree.root(), presentProof),
+                     "Proof accepted for a different key.");
+    requireCondition(!SparseMerkleTree::verifyProof(
+                         present, hashString("wrong"), tree.root(), presentProof),
+                     "Proof accepted for a different value.");
+    auto badSteps = presentProof.steps();
+    badSteps.front().siblingIsLeft = !badSteps.front().siblingIsLeft;
+    requireCondition(!SparseMerkleTree::verifyProof(
+                         present, values.at(present), tree.root(),
+                         nodo::core::MerkleProof(values.at(present), badSteps)),
+                     "Proof accepted a reversed direction.");
+    badSteps.pop_back();
+    requireCondition(!SparseMerkleTree::verifyProof(
+                         present, values.at(present), tree.root(),
+                         nodo::core::MerkleProof(values.at(present), badSteps)),
+                     "Proof accepted a truncated path.");
+    const auto before = tree.root();
+    requireCondition(!tree.erase(makeKey("missing")) && tree.root() == before,
+                     "Missing deletion changed the tree.");
+    tree.update(present, values.at(present));
+    requireCondition(tree.lastMutationHashCount() == 0 && tree.root() == before,
+                     "No-op update rehashed the tree.");
+    bool rejectedZero = false;
+    try { tree.update(present, Hash256::zero()); }
+    catch (const std::invalid_argument&) { rejectedZero = true; }
+    requireCondition(rejectedZero && tree.root() == before,
+                     "Invalid leaf hash changed the tree.");
+    bool rejectedDefault = false;
+    try { tree.update(present, tree.defaultHash(0)); }
+    catch (const std::invalid_argument&) { rejectedDefault = true; }
+    requireCondition(rejectedDefault && tree.root() == before,
+                     "Empty-leaf value was accepted as a real leaf.");
+}
+
+void testMutationCostAndResidentNodeBound() {
+    using nodo::core::SparseMerkleTree;
+    SparseMerkleTree tree;
+    for (int i = 0; i < 512; ++i)
+        tree.update(makeKey("scale-" + std::to_string(i)),
+                    hashString("payload-" + std::to_string(i)));
+    requireCondition(tree.size() == 512 && tree.nodeCount() == 1023,
+                     "Resident node count must be linear in live leaves.");
+    const auto changed = makeKey("scale-256");
+    tree.update(changed, hashString("revised-payload"));
+    requireCondition(tree.lastMutationHashCount() <= 1024,
+                     "Single-leaf update must not rehash all 512 leaves.");
+    requireCondition(tree.erase(changed) &&
+                         tree.lastMutationHashCount() <= 1024 &&
+                         tree.nodeCount() == 1021,
+                     "Single-leaf deletion must not rebuild the tree.");
+}
+
+void testDeepSharedPrefix() {
+    using nodo::core::SparseMerkleTree;
+    Hash256::Bytes aBytes{}, bBytes{}, cBytes{};
+    bBytes[31] = 1;
+    cBytes[31] = 2;
+    const Hash256 a(aBytes), b(bBytes), c(cBytes);
+    SparseMerkleTree tree;
+    std::vector<std::pair<Hash256, Hash256>> entries;
+    for (const auto& key : {a, b, c}) {
+        const auto value = hashString(key.toHex());
+        tree.update(key, value);
+        entries.emplace_back(key, value);
+        requireCondition(tree.root() == referenceSubtree(entries, 0, tree),
+                         "Deep-prefix insertion differs from reference.");
+        requireCondition(SparseMerkleTree::verifyProof(
+                             key, value, tree.root(), tree.generateProof(key)),
+                         "Deep-prefix proof failed.");
+    }
+    requireCondition(tree.erase(b), "Deep-prefix deletion failed.");
+    entries.erase(std::remove_if(entries.begin(), entries.end(),
+                                 [&](const auto& item) { return item.first == b; }),
+                  entries.end());
+    requireCondition(tree.root() == referenceSubtree(entries, 0, tree),
+                     "Deep-prefix deletion differs from reference.");
+    requireCondition(SparseMerkleTree::verifyProof(
+                         b, std::nullopt, tree.root(), tree.generateProof(b)),
+                     "Deep-prefix absence proof failed.");
+    requireCondition(tree.erase(a) && tree.erase(c) && tree.size() == 0 &&
+                         tree.root() == tree.defaultHash(256),
+                     "Deleting the final leaf did not restore the empty root.");
+}
+
 } // namespace
 
 int main() {
@@ -123,6 +293,9 @@ int main() {
         testOrderIndependence();
         testUpdateValue();
         testProofVerification();
+        testIncrementalEquivalenceAndBounds();
+        testMutationCostAndResidentNodeBound();
+        testDeepSharedPrefix();
 
         std::cout << "SparseMerkleTree tests passed.\n";
         return 0;

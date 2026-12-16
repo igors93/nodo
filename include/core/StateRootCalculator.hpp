@@ -34,6 +34,8 @@ public:
 
   // Sparse-Merkle key of an account or validator address.
   static crypto::Hash256 addressKey(const std::string &address);
+  static crypto::Hash256 accountLeafHash(const AccountState &account);
+  static crypto::Hash256 validatorLeafHash(const ValidatorRegistryEntry &entry);
 
   /*
    * Builds a Merkle inclusion proof for a single address against the
@@ -44,6 +46,8 @@ public:
    */
   static MerkleProof accountInclusionProof(const AccountStateView &view,
                                            const std::string &address);
+  static MerkleProof validatorInclusionProof(const ValidatorRegistry &registry,
+                                             const std::string &address);
 };
 
 } // namespace nodo::core

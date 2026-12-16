@@ -5,6 +5,8 @@
 
 #include "core/Block.hpp"
 #include "core/LedgerRecord.hpp"
+#include "core/SparseMerkleTree.hpp"
+#include "core/StateRootCalculator.hpp"
 #include "crypto/Hash256.hpp"
 #include "serialization/FieldCodec.hpp"
 
@@ -193,13 +195,16 @@ const core::MerkleProof &LightClientAccountProof::proof() const {
 }
 
 bool LightClientAccountProof::isValid() const {
-  return m_header.isValid() && !m_address.empty() && !m_accountJson.empty() &&
+  return m_header.isValid() && !m_address.empty() &&
+         m_address.find('\0') == std::string::npos && !m_accountJson.empty() &&
          !m_accountRoot.isZero() && m_proof.isValid();
 }
 
 bool LightClientAccountProof::verifies() const {
   return isValid() && m_header.headerHashMatches() &&
-         m_proof.verify(m_accountRoot);
+         core::SparseMerkleTree::verifyProof(
+             core::StateRootCalculator::addressKey(m_address),
+             m_proof.leafHash(), m_accountRoot, m_proof);
 }
 
 std::string LightClientAccountProof::serializeJson() const {

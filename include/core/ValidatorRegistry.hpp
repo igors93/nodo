@@ -4,6 +4,7 @@
 #include "crypto/Address.hpp"
 #include "crypto/Hash256.hpp"
 #include "crypto/PublicKey.hpp"
+#include "core/SparseMerkleTree.hpp"
 
 #include <cstdint>
 #include <map>
@@ -274,6 +275,10 @@ public:
 
   std::size_t size() const;
   std::size_t activeCount() const;
+  // Incremental commitment to address and consensus weight only. Lifecycle
+  // status remains in validatorSetRoot(), not this stake-domain commitment.
+  crypto::Hash256 stateRoot() const;
+  MerkleProof inclusionProof(const std::string &validatorAddress) const;
 
   bool isValid() const;
 
@@ -281,6 +286,7 @@ public:
 
 private:
   std::map<std::string, ValidatorRegistryEntry> m_entries;
+  SparseMerkleTree m_stateTree;
 };
 
 /*

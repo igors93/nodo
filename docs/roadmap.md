@@ -450,9 +450,21 @@ contract is not wire-compatible with the current development runtime.
   CVE-2012-2459 class. The full Windows CTest run passed all 350 applicable
   tests; eight preexisting POSIX-only real-TCP tests remain disabled.
 
-- [ ] **2.5 · Medium · The sparse Merkle tree is rebuilt for every root.**
+- [x] **2.5 · Medium · The sparse Merkle tree is rebuilt for every root.**
   `StateRootCalculator` builds a new 256-level pointer tree (`std::vector<bool>` keys) from all accounts and validators on every call.
   *Fix:* use an incremental authenticated structure (compact SMT or JMT). Phase 3 persists it in the storage engine.
+  *Implemented:* a persistent compact binary Patricia SMT keeps one leaf per
+  live 32-byte key and one branch per divergence, with cached sibling hashes
+  and the prior development root and 256-step proof semantics. Account and
+  validator mutations update only affected paths; deletions collapse branches,
+  while immutable snapshots share unaffected nodes. Root calculation is
+  constant-time, and key-bound inclusion and absence proofs reject malformed
+  paths and placeholder leaf hashes. The live tree uses at most `2n - 1`
+  reachable nodes for `n` leaves, and storage remains a separate Phase 3
+  concern. Reference full-depth rebuilding, mutation-cost and node-count tests
+  pass. The normative V1 Merkle vectors remain unchanged. The full Windows
+  CTest run passed all 350 applicable tests; eight preexisting POSIX-only
+  tests remain disabled by the existing configuration.
 
 - [ ] **2.6 · High · Signed objects are malleable.**
   `crypto::Signature` carries `createdAt`, which is serialized with the signature but not signed: both providers sign `bindMessage(message, domain)` only. A relayer can change the bytes of a transaction, vote or QC without invalidating any signature. Byte comparisons of finalized records, as in `PersistentBlockStateSync`, then become unreliable.

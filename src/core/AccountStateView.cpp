@@ -1,6 +1,8 @@
 #include "core/AccountStateView.hpp"
+#include "core/StateRootCalculator.hpp"
 
 #include <sstream>
+#include <stdexcept>
 #include <utility>
 
 namespace nodo::core {
@@ -38,12 +40,45 @@ AccountState AccountStateView::accountOrDefault(
 bool AccountStateView::putAccount(
     AccountState account
 ) {
-    if (!account.isValid()) {
+    if (!account.isValid() ||
+        account.address().find('\0') != std::string::npos) {
         return false;
     }
 
-    m_accountsByAddress[account.address()] = std::move(account);
+    const std::string address = account.address();
+    SparseMerkleTree updated = m_stateTree;
+    updated.update(StateRootCalculator::addressKey(address),
+                   StateRootCalculator::accountLeafHash(account));
+    m_accountsByAddress.insert_or_assign(address, std::move(account));
+    m_stateTree = std::move(updated);
     return true;
+}
+
+bool AccountStateView::eraseAccount(const std::string& address) {
+    const auto found = m_accountsByAddress.find(address);
+    if (found == m_accountsByAddress.end()) return false;
+    SparseMerkleTree updated = m_stateTree;
+    if (!updated.erase(StateRootCalculator::addressKey(address)))
+        throw std::logic_error("Account state commitment is inconsistent.");
+    m_accountsByAddress.erase(found);
+    m_stateTree = std::move(updated);
+    return true;
+}
+
+std::size_t AccountStateView::accountCount() const {
+    return m_accountsByAddress.size();
+}
+
+crypto::Hash256 AccountStateView::stateRoot() const {
+    if (m_stateTree.size() != m_accountsByAddress.size())
+        throw std::logic_error("Account state commitment is inconsistent.");
+    return m_stateTree.root();
+}
+
+MerkleProof AccountStateView::inclusionProof(const std::string& address) const {
+    (void)stateRoot();
+    if (!hasAccount(address)) return {};
+    return m_stateTree.generateProof(StateRootCalculator::addressKey(address));
 }
 
 std::vector<std::string> AccountStateView::knownAddresses() const {
@@ -67,6 +102,7 @@ std::vector<AccountState> AccountStateView::accounts() const {
 }
 
 bool AccountStateView::isValid() const {
+    if (m_stateTree.size() != m_accountsByAddress.size()) return false;
     for (const auto& [address, account] : m_accountsByAddress) {
         if (address.empty() ||
             address != account.address() ||

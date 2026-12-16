@@ -1,4 +1,7 @@
 #include "core/StateRootCalculator.hpp"
+#include "core/SparseMerkleTree.hpp"
+#include "crypto/AddressDerivation.hpp"
+#include "crypto/KeyPair.hpp"
 
 #include "utils/Amount.hpp"
 
@@ -97,6 +100,122 @@ void testEmptyRootIsExplicit() {
     );
 }
 
+void testIncrementalAccountMutations() {
+    using nodo::core::SparseMerkleTree;
+    using nodo::core::StateRootCalculator;
+    nodo::core::AccountStateView view;
+    auto check = [&] {
+        SparseMerkleTree rebuilt;
+        for (const auto& entry : view.accounts())
+            rebuilt.update(StateRootCalculator::addressKey(entry.address()),
+                           StateRootCalculator::accountLeafHash(entry));
+        requireCondition(StateRootCalculator::calculateAccountStateRoot(view) ==
+                             rebuilt.root(),
+                         "Account incremental root differs from full rebuild.");
+    };
+    check();
+    for (int i = 0; i < 40; ++i)
+        requireCondition(view.putAccount(account("account-" + std::to_string(i),
+                                                 i + 1, i)),
+                         "Account insertion failed.");
+    check();
+    const auto snapshot = view;
+    const auto snapshotRoot = snapshot.stateRoot();
+    requireCondition(view.putAccount(account("account-7", 900, 10)),
+                     "Account update failed.");
+    requireCondition(view.eraseAccount("account-8") &&
+                         !view.eraseAccount("account-8"),
+                     "Account deletion did not distinguish absent key.");
+    check();
+    requireCondition(snapshot.stateRoot() == snapshotRoot &&
+                         snapshot.accountCount() == 40,
+                     "Account snapshot changed with later mutations.");
+    const auto proof = StateRootCalculator::accountInclusionProof(
+        view, "account-7");
+    requireCondition(SparseMerkleTree::verifyProof(
+                         StateRootCalculator::addressKey("account-7"),
+                         StateRootCalculator::accountLeafHash(
+                             view.accountOrDefault("account-7")),
+                         view.stateRoot(), proof),
+                     "Incremental account proof did not verify.");
+    requireCondition(!StateRootCalculator::accountInclusionProof(
+                         view, "account-8").isValid(),
+                     "Deleted account still has an inclusion proof.");
+    const std::string malformed("account\0alias", 13);
+    requireCondition(!view.putAccount(account(malformed, 1, 0)),
+                     "Embedded NUL address was accepted.");
+    check();
+}
+
+void testIncrementalValidatorMutations() {
+    using nodo::core::SparseMerkleTree;
+    using nodo::core::StateRootCalculator;
+    using nodo::core::ValidatorRegistrationRecord;
+    using nodo::core::ValidatorRegistry;
+    auto registration = [](const std::string& suffix) {
+        const auto key = nodo::crypto::KeyPair::createDeterministicBls12381KeyPair(
+            "state-root-validator-" + suffix).publicKey();
+        return ValidatorRegistrationRecord(
+            nodo::crypto::AddressDerivation::deriveFromPublicKey(key).value(),
+            key, 1, "metadata-" + suffix, 1900000000);
+    };
+    ValidatorRegistry registry;
+    auto check = [&] {
+        SparseMerkleTree rebuilt;
+        for (const auto& address : registry.validatorAddresses()) {
+            const auto* entry = registry.entryForAddress(address);
+            requireCondition(entry != nullptr, "Validator lookup failed.");
+            rebuilt.update(StateRootCalculator::addressKey(address),
+                           StateRootCalculator::validatorLeafHash(*entry));
+        }
+        requireCondition(StateRootCalculator::calculateValidatorStateRoot(
+                             registry) == rebuilt.root(),
+                         "Validator incremental root differs from full rebuild.");
+    };
+    check();
+    const auto a = registration("a"), b = registration("b"), c = registration("c");
+    requireCondition(registry.registerValidator(a).accepted(),
+                     "Validator A registration failed.");
+    requireCondition(registry.registerPendingValidator(
+                         b, ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS,
+                         b.validatorAddress()).accepted(),
+                     "Validator B registration failed.");
+    check();
+    const auto snapshot = registry;
+    const auto oldRoot = registry.stateRoot();
+    requireCondition(registry.updateStake(
+                         a.validatorAddress(),
+                         2 * ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS,
+                         1900000001).accepted(),
+                     "Validator stake update failed.");
+    check();
+    requireCondition(registry.rotateValidatorKey(
+                         a.validatorAddress(), c, 1900000002).success(),
+                     "Validator key rotation failed.");
+    check();
+    const auto* cEntry = registry.entryForAddress(c.validatorAddress());
+    requireCondition(cEntry && SparseMerkleTree::verifyProof(
+                         StateRootCalculator::addressKey(c.validatorAddress()),
+                         StateRootCalculator::validatorLeafHash(*cEntry),
+                         registry.stateRoot(),
+                         StateRootCalculator::validatorInclusionProof(
+                             registry, c.validatorAddress())),
+                     "Rotated validator proof failed.");
+    requireCondition(!StateRootCalculator::validatorInclusionProof(
+                         registry, a.validatorAddress()).isValid(),
+                     "Old validator key still has an inclusion proof.");
+    const auto stakeRoot = registry.stateRoot();
+    requireCondition(registry.deactivateValidator(
+                         c.validatorAddress(), 1900000003).success(),
+                     "Validator lifecycle update failed.");
+    requireCondition(registry.stateRoot() == stakeRoot,
+                     "Status-only change altered stake-domain commitment.");
+    check();
+    requireCondition(snapshot.stateRoot() == oldRoot &&
+                         registry.stateRoot() != oldRoot,
+                     "Validator snapshot was not independent.");
+}
+
 } // namespace
 
 int main() {
@@ -106,6 +225,8 @@ int main() {
         testNonceChangesRoot();
         testExtraAccountChangesRoot();
         testEmptyRootIsExplicit();
+        testIncrementalAccountMutations();
+        testIncrementalValidatorMutations();
 
         std::cout << "Nodo state root calculator tests passed.\n";
         return 0;
