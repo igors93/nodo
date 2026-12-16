@@ -174,7 +174,7 @@ void testGovernanceProposalAndVoteGossip() {
         /*votingPeriodBlocks=*/10, /*quorumNumerator=*/1,
         /*quorumDenominator=*/2, /*approvalNumerator=*/1,
         /*approvalDenominator=*/2);
-    const std::string proposalId = proposal.id();
+    const std::string proposalId = proposal.id().toHex();
 
     const node::PersistentMempoolWriteResult persisted =
         node::PersistentMempoolStore::persistTransaction(
