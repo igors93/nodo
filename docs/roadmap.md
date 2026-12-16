@@ -175,7 +175,7 @@ contract is not wire-compatible with the current development runtime.
   state machine, all 13 transaction types, ordered rejection codes, block and
   finality rules, canonical binary encoding and authenticated network messages.
   [Primitive and 14-kind byte vectors](spec/vectors-v1.md) anchor the encoding rules.
-  This is an incompatible target protocol, not a claim that `nodo/0.8` already
+  This is an incompatible target protocol, not a claim that `nodo/0.9` already
   implements it. Vectors for all transaction and message variants, formal
   checking and external BFT review remain in the Phase 1 exit gate;
   runtime migration remains in Phases 2–8.
@@ -256,7 +256,7 @@ contract is not wire-compatible with the current development runtime.
   holding, monotonic signing delays and timeout clocks; economic deadlines
   use authenticated BFT header time. An executable `BftTime` reference and
   adversarial median/QC tests anchor the decision. In the incompatible
-  `nodo/0.8` development protocol, PRECOMMIT construction and finalized
+  `nodo/0.9` development protocol, PRECOMMIT construction and finalized
   artifact matching reject votes timestamped before their block. Exact time
   enforcement across production, voting, import and replay remains in 4.8;
   monotonic adaptive timeouts remain in 4.6, and migration of all economic
@@ -271,7 +271,7 @@ contract is not wire-compatible with the current development runtime.
   arithmetic, while seconds-based accountability uses authenticated BFT time.
   There is no independent epoch-duration field or assumed 365 epochs per year
   in v1. The checked `EpochCadence` reference and boundary/overflow tests
-  anchor the rule. The `nodo/0.8` runtime still has an unused
+  anchor the rule. The `nodo/0.9` runtime still has an unused
   `epochDurationSeconds`, 43,200-block validator epochs, 525,600-block
   issuance windows and unenforced target cadence. Genesis parameter wiring,
   exact time enforcement and replay/import parity remain Phase 4 gates;
@@ -289,7 +289,7 @@ contract is not wire-compatible with the current development runtime.
   signatures; a generator and C++ primitive tests guard their bytes and
   hash rules. This is the Phase 1 format decision. Phase 2.1 now supplies the
   strict typed codecs and one fail-closed admission gate for production,
-  voting, replay, import, storage and sync. `nodo/0.8` remains a separate
+  voting, replay, import, storage and sync. `nodo/0.9` remains a separate
   development protocol and cannot advertise v1 while later activation gates
   remain open.
 
@@ -301,7 +301,7 @@ contract is not wire-compatible with the current development runtime.
   a parent-derived congestion base fee committed in the header, checked fee
   arithmetic and full fee burn. The `V1ResourceFee` reference and adversarial
   vectors test boundaries and overflow. This closes the Phase 1 **decision**;
-  `nodo/0.8` still uses absolute fees and a 50/30/20 split. Phase 2.1 encodes
+  `nodo/0.9` still uses absolute fees and a 50/30/20 split. Phase 2.1 encodes
   the expanded v1 header and parameter set; 3.10 and 3.12 must meter
   and reject identically in production, voting, replay, import and the
   mempool. Phase 6 must reconcile burn and supply accounting before activation.
@@ -313,7 +313,7 @@ contract is not wire-compatible with the current development runtime.
   commitment, governed cancellation, advisory client signalling and
   fail-closed historical replay. The `V1UpgradeSchedule` reference and vectors
   test the arithmetic and commitments. This closes the Phase 1 **decision**;
-  `nodo/0.8` has no v1 upgrade runtime. Phase 2.1 encodes the new commitments
+  `nodo/0.9` has no v1 upgrade runtime. Phase 2.1 encodes the new commitments
   and actions; 3.15 must make migrations crash recoverable, and
   7.1 must enforce activation and replay on every validation path before v1
   is advertised or launched.
@@ -337,7 +337,7 @@ contract is not wire-compatible with the current development runtime.
   rounds, signed `i128` priority state and checked rebasing at set changes.
   The `V1WeightedProposerSchedule` reference and adversarial vectors cover
   fairness, split stake, large rounds, wrong signers and churn. This closes
-  the Phase 1 **decision**; `nodo/0.8` still uses the hash lottery. Phase 2.1
+  the Phase 1 **decision**; `nodo/0.9` still uses the hash lottery. Phase 2.1
   encodes the new state/record; 4.8 must replace every proposer
   path, and 5.3 must prove the schedule state during light sync. A public
   weighted schedule remains predictable; targeted DoS needs operational
@@ -400,7 +400,7 @@ contract is not wire-compatible with the current development runtime.
   records, hashes, Ed25519 preimages and framed network payloads. Its unified
   fail-closed stage gate re-encodes before acceptance and verifies nested
   signatures against the active validator set and authenticated peer key.
-  The incompatible v1 path has no text fallback; the older `nodo/0.8` runtime
+  The incompatible v1 path has no text fallback; the `nodo/0.9` runtime
   stays explicitly outside v1 until the remaining roadmap activation gates
   are complete.
 
@@ -433,9 +433,22 @@ contract is not wire-compatible with the current development runtime.
   the full Windows CTest run passed all 349 applicable tests. Eight POSIX-only
   real-TCP tests remain disabled on Windows by the existing test configuration.
 
-- [ ] **2.4 · High · The Merkle tree is mutable.**
+- [x] **2.4 · High · The Merkle tree is mutable.**
   `MerkleTree::buildRoot` sorts leaves, so their order is not committed. It also duplicates the last node on odd levels: `[a,b,c]` and `[a,b,c,c]` produce the same root (the CVE-2012-2459 class). The tree size is not committed either.
   *Fix:* an RFC 6962-style tree with ordered leaves, no duplication, and the size in proofs.
+  *Implemented:* the development tree preserves leaf order, splits every
+  subtree at the largest power of two below its size, uses distinct leaf and
+  interior-node domains over raw 32-byte digests, and commits the nonempty
+  tree size with an eight-byte big-endian count in a separate root domain.
+  Ordinary and block-record inclusion proofs bind the leaf index and tree
+  size and reject malformed paths, directions, placeholder hashes and header
+  count mismatches. Sparse-tree proofs retain their fixed 256-bit key paths;
+  the normative V1 binary Merkle implementation and vectors remain intact.
+  The incompatible development commitments advance the runtime to
+  `nodo/0.9`, rejecting `nodo/0.8` configurations and data. Order, duplicate,
+  structural-ambiguity and invalid-proof regressions pass, including the
+  CVE-2012-2459 class. The full Windows CTest run passed all 350 applicable
+  tests; eight preexisting POSIX-only real-TCP tests remain disabled.
 
 - [ ] **2.5 · Medium · The sparse Merkle tree is rebuilt for every root.**
   `StateRootCalculator` builds a new 256-level pointer tree (`std::vector<bool>` keys) from all accounts and validators on every call.

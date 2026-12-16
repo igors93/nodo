@@ -65,8 +65,8 @@ void testLeafAndEmptyDomainsAreSeparate() {
                        MerkleTree::emptyRoot() ==
                            nodo::crypto::sha256(MerkleTree::EMPTY_PAYLOAD),
                    "The empty root is the hash of EMPTY_PAYLOAD.");
-  requireCondition(MerkleTree::buildRoot({"payload"}) == leaf,
-                   "A single-leaf root is the leaf hash.");
+  requireCondition(MerkleTree::buildRoot({"payload"}) != leaf,
+                   "A single-leaf root must commit the tree size.");
 }
 
 void testOrderedRootAndProofsUseBinaryNodes() {
@@ -77,18 +77,19 @@ void testOrderedRootAndProofsUseBinaryNodes() {
   }
   const Hash256 n01 = MerkleTree::hashNode(leaves[0], leaves[1]);
   const Hash256 n23 = MerkleTree::hashNode(leaves[2], leaves[3]);
-  const Hash256 root = MerkleTree::hashNode(n01, n23);
-  requireCondition(MerkleTree::buildOrderedRoot(payloads) == root,
+  const Hash256 treeHash = MerkleTree::hashNode(n01, n23);
+  const Hash256 root = MerkleTree::buildOrderedRoot(payloads);
+  requireCondition(root != treeHash,
                    "Ordered root must combine binary node hashes.");
 
   const MerkleProof proof(leaves[2], {MerkleProofStep{leaves[3], false},
-                                      MerkleProofStep{n01, true}});
+                                      MerkleProofStep{n01, true}}, 4, 2);
   requireCondition(proof.isValid() && proof.verify(root),
                    "A binary inclusion proof must verify.");
   requireCondition(!proof.verify(label("wrong-root")),
                    "A proof must not verify against another root.");
   requireCondition(!MerkleProof().isValid() &&
-                       !MerkleProof().verify(MerkleProof().reconstructRoot()),
+                       !MerkleProof().verify(root),
                    "An empty proof never verifies.");
 }
 

@@ -6,6 +6,14 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ### Security
 
+- **Ordered, count-committed Merkle trees in development protocol `nodo/0.9`
+  (roadmap 2.4).** The core tree keeps leaf order, uses the RFC 6962 split
+  without odd-node duplication, separates leaf, node and root hash domains,
+  and hashes the leaf count into every nonempty root. Block-record proofs now
+  carry and verify the tree size and leaf index against the header. The V1
+  binary Merkle rules and vectors remain unchanged. The incompatible roots
+  require `nodo/0.9` peers and data directories. Regression tests cover the
+  CVE-2012-2459 ambiguity, order changes and malformed proofs.
 - **Hashes are fixed 32-byte values in development protocol `nodo/0.8`
   (roadmap 2.2).** `crypto::Hash256` replaces 64-character hex strings for
   block IDs, parent links, state, receipt and record roots, transaction and

@@ -12,7 +12,10 @@ namespace nodo::config {
 // nodo/0.7; nodes refuse nodo/0.7 peers, genesis documents and data
 // directories rather than reinterpreting them. There is no in-place
 // migration.
-inline constexpr const char *kProtocolVersion = "nodo/0.8";
+// nodo/0.9 (roadmap 2.4): ordered, count-committed Merkle roots replace
+// sorted leaves and duplicated odd nodes. Block, receipt and state roots,
+// and therefore block IDs, are incompatible with nodo/0.8.
+inline constexpr const char *kProtocolVersion = "nodo/0.9";
 
 } // namespace nodo::config
 

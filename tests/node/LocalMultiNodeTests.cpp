@@ -94,7 +94,7 @@ p2p::PeerInfo peerInfo(const LocalNode& n) {
     return p2p::PeerInfo(
         "peer-" + n.id,
         n.endpoint,
-        "nodo/0.8",
+        "nodo/0.9",
         0,
         kTimestamp
     );

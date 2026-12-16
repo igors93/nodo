@@ -22,9 +22,17 @@ using utils::jsonString;
 std::string merkleProofJson(const core::MerkleProof &proof) {
   std::ostringstream oss;
   oss << "{\"leafHash\":" << jsonString(proof.leafHash().toHex())
-      << ",\"reconstructedRoot\":"
-      << jsonString(proof.reconstructRoot().toHex())
-      << ",\"steps\":[";
+      << ",\"reconstructedRoot\":";
+  if (proof.isValid()) {
+    oss << jsonString(proof.reconstructRoot().toHex());
+  } else {
+    oss << "null";
+  }
+  if (proof.isOrdered()) {
+    oss << ",\"treeSize\":" << proof.treeSize()
+        << ",\"leafIndex\":" << proof.leafIndex();
+  }
+  oss << ",\"steps\":[";
   const auto &steps = proof.steps();
   for (std::size_t i = 0; i < steps.size(); ++i) {
     if (i > 0) {
@@ -243,15 +251,17 @@ bool LightClientTransactionProof::isValid() const {
 
 bool LightClientTransactionProof::verifies() const {
   if (!isValid() || !m_header.headerHashMatches() ||
-      !m_proof.verify(m_recordsRoot)) {
+       !m_proof.isOrdered() || m_proof.leafIndex() != m_recordIndex ||
+       !m_proof.verify(m_recordsRoot)) {
     return false;
   }
   try {
+    const auto recordCount = std::stoull(
+        serialization::FieldCodec::extractField(
+            m_header.headerPayload(), "recordCount"));
     if (crypto::Hash256::fromHex(serialization::FieldCodec::extractField(
             m_header.headerPayload(), "recordsMerkleRoot")) != m_recordsRoot ||
-        m_recordIndex >= std::stoull(
-            serialization::FieldCodec::extractField(
-                m_header.headerPayload(), "recordCount")) ||
+        m_recordIndex >= recordCount || m_proof.treeSize() != recordCount ||
         m_proof.leafHash() !=
             core::MerkleTree::hashOrderedLeaf(m_recordIndex,
                                               m_serializedRecord)) {

@@ -1,6 +1,6 @@
 # Canonical Serialization
 
-This page describes the `nodo/0.8` development format. The future v1 binary
+This page describes the `nodo/0.9` development format. The future v1 binary
 contract and its byte vectors are in [protocol v1](../spec/protocol-v1.md) and
 [v1 vectors](../spec/vectors-v1.md).
 
@@ -76,7 +76,9 @@ header contains height, parent hash, timestamp, record count, an ordered
 record Merkle root, state root and receipt root. It contains no record payload.
 The block ID is SHA-256 of the exact header text. Each ordered record leaf is
 `hashLeaf("NODO_BLOCK_RECORD_0.6:" || decimal_index || ":" || decimal_byte_length || ":" || canonical_record)`;
-the existing node hash and odd-leaf duplication rules apply. The record count
+the node hash uses raw 32-byte children and the RFC 6962 split applies. No
+odd leaf is duplicated. The nonempty root hashes `NODO_MERKLE_ROOT:` followed
+by the eight-byte big-endian leaf count and tree hash. The record count
 is also committed in the header. Decoders reconstruct the block and require
 both the recomputed header and full serialization to match byte for byte.
 Older record-bearing block headers are rejected. This format is incompatible
@@ -89,6 +91,10 @@ directories are rejected and there is no in-place migration.
 The full v1 header and binary Merkle rules are specified in
 [ADR 0005](../spec/adr-0005-compact-block-header.md).
 
+`nodo/0.9` commits leaf order and count in block, receipt and protocol-state
+roots. It rejects `nodo/0.8` peers and persisted data; there is no in-place
+migration. The normative v1 binary Merkle domains and vectors remain separate.
+
 ## V1 binary format
 
 The target [v1 protocol](../spec/protocol-v1.md) and
@@ -97,5 +103,5 @@ format for every consensus kind. [Object byte vectors](../spec/v1-object-vectors
 and C++ tests anchor its framing, typed schemas, hash and Merkle rules.
 `V1CanonicalCodec` implements every v1 top-level kind, closed payload/action
 registry, state domain and network payload with strict full-consumption
-decoding. The `nodo/0.8` development runtime remains a separate text-based
+decoding. The `nodo/0.9` development runtime remains a separate text-based
 protocol; it is not interpreted as v1 and there is no compatibility fallback.

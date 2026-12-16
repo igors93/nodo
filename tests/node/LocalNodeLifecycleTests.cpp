@@ -102,7 +102,7 @@ p2p::PeerInfo localPeer() {
     return p2p::PeerInfo(
         "local-lifecycle-peer",
         "127.0.0.1:19500",
-        "nodo/0.8",
+        "nodo/0.9",
         0,
         kTimestamp
     );

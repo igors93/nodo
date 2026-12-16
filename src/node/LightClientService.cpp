@@ -113,38 +113,7 @@ std::string headersJson(const NodeRuntime &runtime,
 core::MerkleProof
 buildOrderedMerkleProof(const std::vector<std::string> &payloads,
                         std::size_t targetIndex) {
-  if (payloads.empty() || targetIndex >= payloads.size()) {
-    return core::MerkleProof();
-  }
-  std::vector<crypto::Hash256> level;
-  level.reserve(payloads.size());
-  for (std::size_t i = 0; i < payloads.size(); ++i) {
-    level.push_back(core::MerkleTree::hashOrderedLeaf(i, payloads[i]));
-  }
-
-  const crypto::Hash256 leafHash = level[targetIndex];
-  std::vector<core::MerkleProofStep> steps;
-  while (level.size() > 1) {
-    const bool isRightChild = (targetIndex % 2) == 1;
-    std::size_t siblingIndex = isRightChild ? targetIndex - 1 : targetIndex + 1;
-    if (siblingIndex >= level.size()) {
-      siblingIndex = targetIndex;
-    }
-    steps.push_back(core::MerkleProofStep{level[siblingIndex], isRightChild});
-
-    std::vector<crypto::Hash256> next;
-    next.reserve((level.size() + 1) / 2);
-    for (std::size_t i = 0; i < level.size(); i += 2) {
-      const crypto::Hash256 &left = level[i];
-      const crypto::Hash256 &right =
-          (i + 1 < level.size()) ? level[i + 1] : level[i];
-      next.push_back(core::MerkleTree::hashNode(left, right));
-    }
-    targetIndex /= 2;
-    level = std::move(next);
-  }
-
-  return core::MerkleProof(leafHash, steps);
+  return core::MerkleTree::proveOrdered(payloads, targetIndex);
 }
 
 } // namespace

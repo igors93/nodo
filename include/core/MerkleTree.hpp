@@ -10,17 +10,19 @@
 
 namespace nodo::core {
 
+class MerkleProof;
+
 /*
- * MerkleTree builds a binary Merkle tree over a sorted set of leaf payloads
- * and returns the root hash.
+ * MerkleTree builds an ordered, count-committed RFC 6962-style tree.
  *
  * Properties:
- * - Leaves are sorted before hashing for determinism.
+ * - Leaves retain their caller-supplied order.
  * - Each leaf is hashed individually before insertion.
  * - Internal nodes are H(NODE_PREFIX || left || right) over the 32 raw bytes
  *   of each child digest; hash values are never re-encoded as text.
- * - An odd number of nodes at any level duplicates the last node (standard
- *   Bitcoin-style promotion; roadmap 2.4 replaces this shape).
+ * - A subtree splits at the largest power of two strictly below its size;
+ *   no node is duplicated to fill an odd level.
+ * - A nonempty root hashes ROOT_PREFIX || u64be(count) || tree hash.
  * - An empty tree returns the hash of EMPTY_PAYLOAD.
  *
  * Security principle:
@@ -33,18 +35,18 @@ class MerkleTree {
 public:
     static constexpr std::string_view LEAF_PREFIX   = "NODO_MERKLE_LEAF:";
     static constexpr std::string_view NODE_PREFIX   = "NODO_MERKLE_NODE:";
+    static constexpr std::string_view ROOT_PREFIX   = "NODO_MERKLE_ROOT:";
     static constexpr std::string_view EMPTY_PAYLOAD = "NODO_MERKLE_EMPTY";
 
     /*
      * Build a Merkle root from an arbitrary list of byte-string payloads.
-     * Payloads are sorted lexicographically before hashing.
+     * The supplied order is consensus significant.
      */
     static crypto::Hash256 buildRoot(
         std::vector<std::string> leafPayloads
     );
 
-    // Block records are an ordered execution sequence. Their commitment must
-    // bind each record to its position, unlike buildRoot's sorted-set semantics.
+    // Block records additionally bind each leaf to its execution index.
     static crypto::Hash256 buildOrderedRoot(
         const std::vector<std::string>& leafPayloads
     );
@@ -67,15 +69,27 @@ public:
 
     static crypto::Hash256 emptyRoot();
 
+    // Inclusion proofs bind both the leaf position and the total leaf count.
+    static MerkleProof prove(const std::vector<std::string>& leafPayloads,
+                             std::size_t index);
+    static MerkleProof proveOrdered(
+        const std::vector<std::string>& leafPayloads, std::size_t index);
+
 private:
-    static crypto::Hash256 hashLayer(
-        const std::vector<crypto::Hash256>& hashes
-    );
+    friend class MerkleProof;
+    static crypto::Hash256 hashTree(const std::vector<crypto::Hash256>& hashes,
+                                    std::size_t begin, std::size_t end);
+    static crypto::Hash256 countedRoot(std::size_t count,
+                                       const crypto::Hash256& treeHash);
+    static crypto::Hash256 rootFromHashes(
+        const std::vector<crypto::Hash256>& hashes);
+    static MerkleProof proveHashes(
+        const std::vector<crypto::Hash256>& hashes, std::size_t index);
 };
 
 /*
- * MerkleProof holds the sibling hashes needed to reconstruct the root
- * from a single leaf, in order from the leaf to the root.
+ * Ordered proofs carry the tree size and leaf index. Sparse-tree proofs use
+ * the separate fixed-depth key path and retain their existing constructor.
  */
 struct MerkleProofStep {
     crypto::Hash256 siblingHash;
@@ -91,9 +105,15 @@ public:
         crypto::Hash256 leafHash,
         std::vector<MerkleProofStep> steps
     );
+    MerkleProof(crypto::Hash256 leafHash,
+                std::vector<MerkleProofStep> steps,
+                std::size_t treeSize, std::size_t leafIndex);
 
     const crypto::Hash256& leafHash() const;
     const std::vector<MerkleProofStep>& steps() const;
+    bool isOrdered() const;
+    std::size_t treeSize() const;
+    std::size_t leafIndex() const;
 
     crypto::Hash256 reconstructRoot() const;
     bool verify(const crypto::Hash256& expectedRoot) const;
@@ -105,6 +125,9 @@ private:
     bool m_valid = false;
     crypto::Hash256 m_leafHash;
     std::vector<MerkleProofStep> m_steps;
+    bool m_ordered = false;
+    std::size_t m_treeSize = 0;
+    std::size_t m_leafIndex = 0;
 };
 
 } // namespace nodo::core

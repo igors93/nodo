@@ -456,8 +456,8 @@ void testOrderedRecordProofBindsIdentityAndIndex() {
       utils::jsonString(core::ledgerRecordTypeToString(record.type())) +
       ",\"payloadHash\":" + utils::jsonString(record.payloadHash().toHex()) +
       ",\"timestamp\":" + std::to_string(record.timestamp()) + "}";
-  const core::MerkleProof merkle(
-      core::MerkleTree::hashOrderedLeaf(0, serialized), {});
+  const core::MerkleProof merkle =
+      core::MerkleTree::proveOrdered({serialized}, 0);
   const LightClientTransactionProof valid(
       fixture.header1, record.id(), json, fixture.block1.recordsRoot(),
       merkle, 0, serialized);
@@ -471,6 +471,18 @@ void testOrderedRecordProofBindsIdentityAndIndex() {
       fixture.header1, record.id(), json, fixture.block1.recordsRoot(),
       merkle, 1, serialized);
   require(!wrongIndex.verifies(), "proof must bind the record index");
+  const core::MerkleProof wrongTreeSize(
+      merkle.leafHash(), merkle.steps(), 2, 0);
+  const LightClientTransactionProof wrongSize(
+      fixture.header1, record.id(), json, fixture.block1.recordsRoot(),
+      wrongTreeSize, 0, serialized);
+  require(!wrongSize.verifies(), "proof must bind the header record count");
+  const core::MerkleProof legacyProof(merkle.leafHash(), {});
+  const LightClientTransactionProof missingPosition(
+      fixture.header1, record.id(), json, fixture.block1.recordsRoot(),
+      legacyProof, 0, serialized);
+  require(!missingPosition.verifies(),
+          "record proof without size and position must be rejected");
 }
 
 void testChainRejectsMissingValidatorSetForHeight() {
