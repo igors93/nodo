@@ -2,6 +2,7 @@
 #define NODO_STORAGE_ACCOUNT_STATE_SNAPSHOT_STORE_HPP
 
 #include "core/AccountStateView.hpp"
+#include "crypto/Hash256.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -22,13 +23,13 @@ public:
     AccountStateSnapshot(
         std::string genesisConfigId,
         std::uint64_t height,
-        std::string blockHash,
+        crypto::Hash256 blockHash,
         core::AccountStateView view
     );
 
     const std::string& genesisConfigId() const;
     std::uint64_t height() const;
-    const std::string& blockHash() const;
+    const crypto::Hash256& blockHash() const;
     const core::AccountStateView& view() const;
 
     bool isValid() const;
@@ -36,7 +37,7 @@ public:
 private:
     std::string m_genesisConfigId;
     std::uint64_t m_height;
-    std::string m_blockHash;
+    crypto::Hash256 m_blockHash;
     core::AccountStateView m_view;
 };
 

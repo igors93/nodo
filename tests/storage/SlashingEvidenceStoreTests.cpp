@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "consensus/SlashingEvidence.hpp"
 
 #include "crypto/CryptoAlgorithm.hpp"
@@ -28,7 +29,8 @@ nodo::consensus::ValidatorVoteRecord
 makeVote(const std::string &blockHash, const std::string &previousHash,
          nodo::consensus::ValidatorVoteDecision decision) {
   return nodo::consensus::ValidatorVoteRecord(
-      "validator-alpha", testValidatorPublicKey(), 7, blockHash, previousHash,
+      "validator-alpha", testValidatorPublicKey(), 7,
+      nodo::test::testHash(blockHash), nodo::test::testHash(previousHash),
       2, decision, "reason-hash-alpha", 100, testSignatureBundle());
 }
 
@@ -90,7 +92,7 @@ int main() {
       "proposal-hash-a}\nBlock{hash=proposal-hash-a}",
       "SignedBlockProposalMessage{schema=NODO_BLOCK_PROPOSAL_V1;blockHash="
       "proposal-hash-b}\nBlock{hash=proposal-hash-b}",
-      "validator-alpha", 7, 2, "proposal-hash-a", "proposal-hash-b", 300);
+      "validator-alpha", 7, 2, nodo::test::testHash("proposal-hash-a"), nodo::test::testHash("proposal-hash-b"), 300);
   store.persist(proposerEvidence);
   assert(store.contains(proposerEvidence.evidenceId()));
   assert(store.loadAllProposerEquivocation().size() == 1);

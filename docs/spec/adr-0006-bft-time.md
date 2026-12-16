@@ -1,6 +1,6 @@
 # ADR 0006: Authenticated BFT time and local clock boundaries
 
-**Status:** accepted Phase 1 decision. `nodo/0.7` implements the checked
+**Status:** accepted Phase 1 decision. `nodo/0.8` implements the checked
 reference calculation and rejects PRECOMMIT votes timestamped before their
 block. Binding every produced and imported block to the calculated v1 time
 remains an explicit Phase 4 gate.
@@ -68,7 +68,7 @@ untrusted peer headers cannot establish a fresh trust anchor by themselves.
 The `BftTime` reference implementation verifies the parent QC and historical
 set before calculating time; regression tests cover weighted and tied
 medians, the genesis rule, overflow, wrong QCs/sets and votes before their
-block. In `nodo/0.7`, local PRECOMMIT construction and finalized-artifact
+block. In `nodo/0.8`, local PRECOMMIT construction and finalized-artifact
 matching reject votes earlier than the certified block time. This is an
 incompatible development-protocol admission change.
 

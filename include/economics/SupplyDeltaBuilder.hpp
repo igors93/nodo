@@ -6,6 +6,8 @@
 #include "economics/SupplyDelta.hpp"
 #include "utils/Amount.hpp"
 
+#include "crypto/Hash256.hpp"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -38,7 +40,7 @@ public:
      */
     static SupplyDelta build(
         std::uint64_t blockHeight,
-        const std::string& blockHash,
+        const crypto::Hash256& blockHash,
         std::uint64_t epoch,
         utils::Amount supplyBefore,
         const std::vector<MintRecord>& mintRecords,

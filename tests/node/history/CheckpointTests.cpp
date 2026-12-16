@@ -1,3 +1,4 @@
+#include "../../common/HashTestSupport.hpp"
 #include "../../common/HistoryChainFixture.hpp"
 #include "../../common/TestFramework.hpp"
 
@@ -205,7 +206,7 @@ void testValidation(const HistoryChainFixture &chain) {
                 "archive index missing a sealed segment");
   require(!withFields(checkpoint,
                       [](FinalizedStateCheckpointFields &f) {
-                        f.blockHash = std::string(64, 'b');
+                        f.blockHash = nodo::test::repeatedHash('b');
                       })
                .isStructurallyValid(),
           "a QC for a different block makes the checkpoint invalid");
@@ -255,7 +256,7 @@ void testStoreConflictsAreKept(const HistoryChainFixture &chain) {
           "re-saving the same checkpoint is idempotent");
   const FinalizedStateCheckpoint conflicting =
       withFields(checkpoint, [](FinalizedStateCheckpointFields &f) {
-        f.stateRoot = std::string(64, 'd');
+        f.stateRoot = nodo::test::repeatedHash('d');
       });
   require(conflicting.isStructurallyValid(), "conflict fixture must be valid");
   require(store.saveCheckpoint(conflicting).status ==

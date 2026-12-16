@@ -112,7 +112,7 @@ ProposalJustification::deserialize(const std::string &serialized) {
 
 bool ProposalJustification::permitsUnlock(
     const ProposalJustification &justification, std::uint64_t lockedRound,
-    const std::string &candidateBlockHash, std::uint64_t round,
+    const crypto::Hash256 &candidateBlockHash, std::uint64_t round,
     const core::ValidatorRegistry &validators, const crypto::CryptoPolicy &policy,
     const crypto::SignatureProvider &provider, std::string *reason) {
   if (round <= lockedRound) {

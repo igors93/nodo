@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/FinalizedBlockRecordStore.hpp"
 
 #include "consensus/BlockFinalizer.hpp"
@@ -47,11 +48,13 @@ static std::string registerValidator(
 
 static consensus::FinalizedBlockRecord buildRecord(
     std::uint64_t height,
-    const std::string& blockHash,
-    const std::string& previousHash,
+    const std::string& blockLabel,
+    const std::string& previousLabel,
     const crypto::KeyPair& validatorKp,
     const core::ValidatorRegistry& registry
 ) {
+    const crypto::Hash256 blockHash = nodo::test::testHash(blockLabel);
+    const crypto::Hash256 previousHash = nodo::test::testHash(previousLabel);
     constexpr std::int64_t kTimestamp = 1900000000;
     constexpr std::uint64_t kRound = 1;
 
@@ -70,7 +73,7 @@ static consensus::FinalizedBlockRecord buildRecord(
             previousHash,
             kRound,
             consensus::ValidatorVoteDecision::PRECOMMIT,
-            "reason-" + blockHash,
+            "reason-" + blockLabel,
             kTimestamp,
             blsProvider
         );
@@ -130,8 +133,8 @@ static void test_save_and_load_roundtrip() {
     const auto loaded = store.load(42);
     assert(loaded.has_value());
     assert(loaded->blockIndex() == 42);
-    assert(loaded->blockHash() == "block-hash-42");
-    assert(loaded->previousHash() == "block-hash-41");
+    assert(loaded->blockHash() == nodo::test::testHash("block-hash-42"));
+    assert(loaded->previousHash() == nodo::test::testHash("block-hash-41"));
     assert(loaded->isStructurallyValid());
 }
 

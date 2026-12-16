@@ -27,10 +27,10 @@ public:
         std::string validatorAddress,
         std::string validatorPublicKeyFingerprint,
         std::uint64_t blockIndex,
-        std::string blockHash,
-        std::string previousHash,
+        crypto::Hash256 blockHash,
+        crypto::Hash256 previousHash,
         std::uint64_t chainSizeBeforeProposal,
-        std::string expectedPreviousHash,
+        crypto::Hash256 expectedPreviousHash,
         std::int64_t proposedAt,
         std::string signatureDigest
     );
@@ -38,10 +38,10 @@ public:
     const std::string& validatorAddress() const;
     const std::string& validatorPublicKeyFingerprint() const;
     std::uint64_t blockIndex() const;
-    const std::string& blockHash() const;
-    const std::string& previousHash() const;
+    const crypto::Hash256& blockHash() const;
+    const crypto::Hash256& previousHash() const;
     std::uint64_t chainSizeBeforeProposal() const;
-    const std::string& expectedPreviousHash() const;
+    const crypto::Hash256& expectedPreviousHash() const;
     std::int64_t proposedAt() const;
     const std::string& signatureDigest() const;
 
@@ -69,10 +69,10 @@ private:
     std::string m_validatorAddress;
     std::string m_validatorPublicKeyFingerprint;
     std::uint64_t m_blockIndex;
-    std::string m_blockHash;
-    std::string m_previousHash;
+    crypto::Hash256 m_blockHash;
+    crypto::Hash256 m_previousHash;
     std::uint64_t m_chainSizeBeforeProposal;
-    std::string m_expectedPreviousHash;
+    crypto::Hash256 m_expectedPreviousHash;
     std::int64_t m_proposedAt;
     std::string m_signatureDigest;
 };
@@ -178,7 +178,7 @@ public:
     bool hasProposal(
         const std::string& validatorAddress,
         std::uint64_t blockIndex,
-        const std::string& blockHash
+        const crypto::Hash256& blockHash
     ) const;
 
     std::size_t proposalCountForValidator(

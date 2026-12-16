@@ -651,7 +651,7 @@ utils::Amount SupplyDomainCodec::decode(const std::string &encodedHex) {
   return supply;
 }
 
-std::string SupplyDomainCodec::calculateRoot(const utils::Amount &supply) {
+crypto::Hash256 SupplyDomainCodec::calculateRoot(const utils::Amount &supply) {
   serialization::CanonicalWriter writer;
   writeSupply(writer, supply);
   return serialization::CanonicalHash::hashBytes(writer.bytes(),
@@ -659,7 +659,7 @@ std::string SupplyDomainCodec::calculateRoot(const utils::Amount &supply) {
 }
 
 bool SupplyDomainCodec::validateRoot(const utils::Amount &supply,
-                                     const std::string &expectedRoot) {
+                                     const crypto::Hash256 &expectedRoot) {
   return calculateRoot(supply) == expectedRoot;
 }
 
@@ -694,7 +694,7 @@ BurnsDomainCodec::decode(const std::string &encodedHex) {
   return burns;
 }
 
-std::string BurnsDomainCodec::calculateRoot(
+crypto::Hash256 BurnsDomainCodec::calculateRoot(
     const std::vector<economics::BurnRecord> &burns) {
   std::vector<economics::BurnRecord> sorted = burns;
   std::sort(sorted.begin(), sorted.end(),
@@ -710,7 +710,7 @@ std::string BurnsDomainCodec::calculateRoot(
 
 bool BurnsDomainCodec::validateRoot(
     const std::vector<economics::BurnRecord> &burns,
-    const std::string &expectedRoot) {
+    const crypto::Hash256 &expectedRoot) {
   return calculateRoot(burns) == expectedRoot;
 }
 
@@ -737,7 +737,7 @@ StakingRegistry StakingDomainCodec::decode(const std::string &encodedHex) {
   return staking;
 }
 
-std::string StakingDomainCodec::calculateRoot(const StakingRegistry &staking) {
+crypto::Hash256 StakingDomainCodec::calculateRoot(const StakingRegistry &staking) {
   serialization::CanonicalWriter writer;
   writeStaking(writer, staking);
   return serialization::CanonicalHash::hashBytes(
@@ -745,7 +745,7 @@ std::string StakingDomainCodec::calculateRoot(const StakingRegistry &staking) {
 }
 
 bool StakingDomainCodec::validateRoot(const StakingRegistry &staking,
-                                      const std::string &expectedRoot) {
+                                      const crypto::Hash256 &expectedRoot) {
   return calculateRoot(staking) == expectedRoot;
 }
 
@@ -773,7 +773,7 @@ GovernanceExecutor GovernanceDomainCodec::decode(const std::string &encodedHex) 
   return governance;
 }
 
-std::string
+crypto::Hash256
 GovernanceDomainCodec::calculateRoot(const GovernanceExecutor &governance) {
   serialization::CanonicalWriter writer;
   writeGovernance(writer, governance);
@@ -782,7 +782,7 @@ GovernanceDomainCodec::calculateRoot(const GovernanceExecutor &governance) {
 }
 
 bool GovernanceDomainCodec::validateRoot(const GovernanceExecutor &governance,
-                                         const std::string &expectedRoot) {
+                                         const crypto::Hash256 &expectedRoot) {
   return calculateRoot(governance) == expectedRoot;
 }
 
@@ -812,7 +812,7 @@ ValidatorsDomainCodec::decode(const std::string &encodedHex) {
   return validators;
 }
 
-std::string ValidatorsDomainCodec::calculateRoot(
+crypto::Hash256 ValidatorsDomainCodec::calculateRoot(
     const core::ValidatorRegistry &validators) {
   serialization::CanonicalWriter writer;
   writeValidators(writer, validators);
@@ -822,7 +822,7 @@ std::string ValidatorsDomainCodec::calculateRoot(
 
 bool ValidatorsDomainCodec::validateRoot(
     const core::ValidatorRegistry &validators,
-    const std::string &expectedRoot) {
+    const crypto::Hash256 &expectedRoot) {
   return calculateRoot(validators) == expectedRoot;
 }
 
@@ -852,7 +852,7 @@ SlashingDomainCodec::decode(const std::string &encodedHex) {
   return ledger;
 }
 
-std::string SlashingDomainCodec::calculateRoot(
+crypto::Hash256 SlashingDomainCodec::calculateRoot(
     const consensus::ValidatorPenaltyLedger &ledger) {
   serialization::CanonicalWriter writer;
   writeSlashing(writer, ledger);
@@ -862,7 +862,7 @@ std::string SlashingDomainCodec::calculateRoot(
 
 bool SlashingDomainCodec::validateRoot(
     const consensus::ValidatorPenaltyLedger &ledger,
-    const std::string &expectedRoot) {
+    const crypto::Hash256 &expectedRoot) {
   return calculateRoot(ledger) == expectedRoot;
 }
 
@@ -870,14 +870,20 @@ bool SlashingDomainCodec::validateRoot(
 // ValidatorWeightsDomainCodec
 // ---------------------------------------------------------------------------
 
-std::string ValidatorWeightsDomainCodec::calculateRoot(
+crypto::Hash256 ValidatorWeightsDomainCodec::calculateRoot(
     const core::ValidatorRegistry &validators) {
-  return core::StateRootCalculator::calculateValidatorStateRoot(validators);
+  const std::optional<crypto::Hash256> root =
+      core::StateRootCalculator::calculateValidatorStateRoot(validators);
+  if (!root.has_value()) {
+    throw std::invalid_argument(
+        "validator_weights root requires a valid validator registry.");
+  }
+  return *root;
 }
 
 bool ValidatorWeightsDomainCodec::validateRoot(
     const core::ValidatorRegistry &validators,
-    const std::string &expectedRoot) {
+    const crypto::Hash256 &expectedRoot) {
   return calculateRoot(validators) == expectedRoot;
 }
 
@@ -894,7 +900,7 @@ ProtocolDomainCodec::encodeState(const ProtocolExecutionState &state) {
           {"supply", SupplyDomainCodec::encode(state.supply)},
           {"validators", ValidatorsDomainCodec::encode(state.validators)},
           {"validator_weights",
-           ValidatorWeightsDomainCodec::calculateRoot(state.validators)}};
+           ValidatorWeightsDomainCodec::calculateRoot(state.validators).toHex()}};
 }
 
 ProtocolExecutionState ProtocolDomainCodec::decodeState(
@@ -911,8 +917,11 @@ ProtocolExecutionState ProtocolDomainCodec::decodeState(
   ProtocolExecutionState state;
   state.validators = ValidatorsDomainCodec::decode(requireDomain("validators"));
 
-  if (!ValidatorWeightsDomainCodec::validateRoot(
-          state.validators, requireDomain("validator_weights"))) {
+  const std::optional<crypto::Hash256> validatorWeightsRoot =
+      crypto::Hash256::fromHex(requireDomain("validator_weights"));
+  if (!validatorWeightsRoot.has_value() ||
+      !ValidatorWeightsDomainCodec::validateRoot(state.validators,
+                                                 *validatorWeightsRoot)) {
     throw std::runtime_error(
         "validator_weights root does not match the validators domain "
         "payload.");

@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "core/AccountState.hpp"
 #include "core/AccountStateView.hpp"
 #include "core/StateRootCalculator.hpp"
@@ -13,12 +14,12 @@
 
 namespace {
 
-const std::string HASH_A =
-    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const std::string HASH_B =
-    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const std::string HASH_C =
-    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+const nodo::crypto::Hash256 HASH_A =
+    nodo::test::hexHash("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+const nodo::crypto::Hash256 HASH_B =
+    nodo::test::hexHash("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+const nodo::crypto::Hash256 HASH_C =
+    nodo::test::hexHash("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
 
 nodo::core::AccountStateView accounts() {
   nodo::core::AccountStateView view;
@@ -37,15 +38,15 @@ std::filesystem::path tempDir() {
 
 int main() {
   const nodo::core::AccountStateView view = accounts();
-  const std::string accountRoot =
-      nodo::core::StateRootCalculator::calculateAccountStateRoot(view);
+  const nodo::crypto::Hash256 accountRoot =
+      nodo::core::StateRootCalculator::calculateAccountStateRoot(view).value();
 
   nodo::node::FastSyncSnapshot snapshot(
       "genesis-localnet", "localnet-chain", "localnet", 9, HASH_A, HASH_B,
       accountRoot, HASH_C, view.accounts(), 1700000000);
 
   assert(snapshot.isValid());
-  assert(snapshot.digest().size() == 64);
+  assert(!snapshot.digest().isZero());
 
   const std::string serialized = snapshot.serialize();
   const nodo::node::FastSyncSnapshot decoded =

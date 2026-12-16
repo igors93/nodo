@@ -146,7 +146,7 @@ std::string NodeRpcServer::handleStatus() const {
   const std::size_t authenticatedSessionCount =
       encryptedTransport != nullptr ? encryptedTransport->sessionCount() : 0;
   const std::string latestHash =
-      chain.empty() ? "" : chain.latestBlock().hash();
+      chain.empty() ? std::string() : chain.latestBlock().hash().toHex();
 
   std::ostringstream oss;
   oss << "{"
@@ -175,8 +175,8 @@ std::string NodeRpcServer::handleBlock(const std::string &heightStr) const {
   std::ostringstream oss;
   oss << "{"
       << "\"height\":" << block.index()
-      << ",\"hash\":" << jsonString(block.hash())
-      << ",\"previousHash\":" << jsonString(block.previousHash())
+      << ",\"hash\":" << jsonString(block.hash().toHex())
+      << ",\"previousHash\":" << jsonString(block.parent().toText())
       << ",\"timestamp\":" << block.timestamp()
       << ",\"recordCount\":" << block.records().size() << "}";
   return oss.str();
@@ -187,14 +187,19 @@ NodeRpcServer::handleBlockByHash(const std::string &blockHash) const {
   if (blockHash.empty()) {
     return jsonError("Missing block hash");
   }
+  const std::optional<crypto::Hash256> requestedHash =
+      crypto::Hash256::fromHex(blockHash);
+  if (!requestedHash.has_value()) {
+    return jsonError("Block hash must be 64 lowercase hex characters.");
+  }
 
   for (const auto &block : m_runtime.blockchain().blocks()) {
-    if (block.hash() == blockHash) {
+    if (block.hash() == *requestedHash) {
       std::ostringstream oss;
       oss << "{"
           << "\"height\":" << block.index()
-          << ",\"hash\":" << jsonString(block.hash())
-          << ",\"previousHash\":" << jsonString(block.previousHash())
+          << ",\"hash\":" << jsonString(block.hash().toHex())
+          << ",\"previousHash\":" << jsonString(block.parent().toText())
           << ",\"timestamp\":" << block.timestamp()
           << ",\"recordCount\":" << block.records().size() << "}";
       return oss.str();
@@ -204,12 +209,21 @@ NodeRpcServer::handleBlockByHash(const std::string &blockHash) const {
 }
 
 std::string NodeRpcServer::handleTx(const std::string &txId) const {
+  // Records match by their 32-byte record or source-transaction ID; the
+  // textual sourceId reference still matches non-transaction records
+  // (evidence, economic records) by their own identifiers.
+  const std::optional<crypto::Hash256> requestedId =
+      crypto::Hash256::fromHex(txId);
   for (const auto &block : m_runtime.blockchain().blocks()) {
     for (const auto &record : block.records()) {
-      if (record.id() == txId || record.sourceId() == txId) {
+      const bool matchesId =
+          requestedId.has_value() &&
+          (record.id() == *requestedId ||
+           record.sourceTransactionId() == *requestedId);
+      if (matchesId || (!txId.empty() && record.sourceId() == txId)) {
         std::ostringstream oss;
         oss << "{"
-            << "\"id\":" << jsonString(record.id())
+            << "\"id\":" << jsonString(record.id().toHex())
             << ",\"sourceId\":" << jsonString(record.sourceId()) << ",\"type\":"
             << jsonString(core::ledgerRecordTypeToString(record.type()))
             << ",\"blockHeight\":" << block.index()
@@ -264,13 +278,14 @@ NodeRpcServer::handleAccountProof(const std::string &address) const {
   std::ostringstream oss;
   oss << "{"
       << "\"address\":" << jsonString(address)
-      << ",\"accountStateRoot\":" << jsonString(proof.reconstructRoot())
-      << ",\"leafHash\":" << jsonString(proof.leafHash()) << ",\"path\":[";
+      << ",\"accountStateRoot\":" << jsonString(proof.reconstructRoot().toHex())
+      << ",\"leafHash\":" << jsonString(proof.leafHash().toHex())
+      << ",\"path\":[";
   const auto &steps = proof.steps();
   for (std::size_t i = 0; i < steps.size(); ++i) {
     if (i > 0)
       oss << ",";
-    oss << "{\"siblingHash\":" << jsonString(steps[i].siblingHash)
+    oss << "{\"siblingHash\":" << jsonString(steps[i].siblingHash.toHex())
         << ",\"siblingIsLeft\":" << (steps[i].siblingIsLeft ? "true" : "false")
         << "}";
   }
@@ -292,7 +307,7 @@ std::string NodeRpcServer::handleValidators() const {
   oss << "],\"count\":" << addresses.size() << ",\"totalConsensusWeight\":"
       << m_runtime.validatorRegistry().totalConsensusWeight()
       << ",\"validatorSetRoot\":"
-      << jsonString(m_runtime.validatorRegistry().validatorSetRoot())
+      << jsonString(m_runtime.validatorRegistry().validatorSetRoot().toHex())
       << ",\"validatorDetails\":[";
   for (std::size_t i = 0; i < addresses.size(); ++i) {
     if (i > 0)
@@ -468,7 +483,7 @@ std::string NodeRpcServer::handleMempool() const {
       oss << ",";
     const auto &tx = pending[i];
     oss << "{"
-        << "\"id\":" << jsonString(tx.id())
+        << "\"id\":" << jsonString(tx.id().toHex())
         << ",\"from\":" << jsonString(tx.fromAddress())
         << ",\"to\":" << jsonString(tx.toAddress())
         << ",\"amount\":" << tx.amount().rawUnits()
@@ -508,7 +523,7 @@ std::string NodeRpcServer::handleChainInfo() const {
   const auto &chain = m_runtime.blockchain();
   const std::uint64_t height = chain.empty() ? 0 : chain.latestBlock().index();
   const std::string latestHash =
-      chain.empty() ? "" : chain.latestBlock().hash();
+      chain.empty() ? std::string() : chain.latestBlock().hash().toHex();
 
   std::ostringstream oss;
   oss << "{"
@@ -676,7 +691,7 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
   }
 
   const core::Transaction &tx = parsedTx.value();
-  if (tx.id().empty() || !tx.hasSignatureBundle()) {
+  if (!tx.hasSignatureBundle()) {
     return jsonError("Failed to deserialize signed transaction");
   }
 
@@ -761,9 +776,11 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
                             : m_runtime.blockchain().latestBlock().index(),
                         m_runtime.blockchain().empty()
                             ? std::string()
-                            : m_runtime.blockchain().latestBlock().hash(),
+                            : m_runtime.blockchain().latestBlock().hash().toHex(),
                         std::string("{\"txId\":") +
-                            jsonString(result.transactionId()) +
+                            jsonString(result.transactionId().has_value()
+                                           ? result.transactionId()->toHex()
+                                           : std::string()) +
                             ",\"source\":\"json_rpc\"}",
                         now);
   } else if (!result.success()) {
@@ -775,7 +792,10 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
   oss << "{"
       << "\"status\":"
       << jsonString(mempool::mempoolAdmissionStatusToString(result.status()))
-      << ",\"txId\":" << jsonString(result.transactionId())
+      << ",\"txId\":"
+      << jsonString(result.transactionId().has_value()
+                        ? result.transactionId()->toHex()
+                        : std::string())
       << ",\"reason\":" << jsonString(result.reason()) << "}";
   return oss.str();
 }

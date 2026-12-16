@@ -5,6 +5,8 @@
 #include "economics/MintRecord.hpp"
 #include "utils/Amount.hpp"
 
+#include "crypto/Hash256.hpp"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -36,7 +38,7 @@ public:
 
     SupplyDelta(
         std::uint64_t blockHeight,
-        std::string blockHash,
+        crypto::Hash256 blockHash,
         std::uint64_t epoch,
         utils::Amount supplyBefore,
         utils::Amount mintedAmount,
@@ -48,13 +50,13 @@ public:
 
     static SupplyDelta noOp(
         std::uint64_t blockHeight,
-        const std::string& blockHash,
+        const crypto::Hash256& blockHash,
         std::uint64_t epoch,
         utils::Amount currentSupply
     );
 
     std::uint64_t blockHeight() const;
-    const std::string& blockHash() const;
+    const crypto::Hash256& blockHash() const;
     std::uint64_t epoch() const;
     utils::Amount supplyBefore() const;
     utils::Amount mintedAmount() const;
@@ -69,7 +71,7 @@ public:
 
 private:
     std::uint64_t m_blockHeight;
-    std::string m_blockHash;
+    crypto::Hash256 m_blockHash;
     std::uint64_t m_epoch;
     utils::Amount m_supplyBefore;
     utils::Amount m_mintedAmount;

@@ -33,18 +33,20 @@ class PersistentMempoolWriteResult {
 public:
   PersistentMempoolWriteResult();
 
-  static PersistentMempoolWriteResult stored(std::string transactionId,
-                                             std::filesystem::path path);
+  static PersistentMempoolWriteResult
+  stored(const crypto::Hash256 &transactionId, std::filesystem::path path);
 
-  static PersistentMempoolWriteResult alreadyStored(std::string transactionId,
-                                                    std::filesystem::path path);
+  static PersistentMempoolWriteResult
+  alreadyStored(const crypto::Hash256 &transactionId,
+                std::filesystem::path path);
 
   static PersistentMempoolWriteResult
   rejected(PersistentMempoolWriteStatus status, std::string reason);
 
   PersistentMempoolWriteStatus status() const;
   const std::string &reason() const;
-  const std::string &transactionId() const;
+  // Set for stored and already-stored results.
+  const std::optional<crypto::Hash256> &transactionId() const;
   const std::filesystem::path &path() const;
 
   bool stored() const;
@@ -56,7 +58,7 @@ public:
 private:
   PersistentMempoolWriteStatus m_status;
   std::string m_reason;
-  std::string m_transactionId;
+  std::optional<crypto::Hash256> m_transactionId;
   std::filesystem::path m_path;
 };
 
@@ -124,11 +126,11 @@ public:
 
   static std::size_t
   removeTransactions(const NodeDataDirectoryConfig &directoryConfig,
-                     const std::vector<std::string> &transactionIds);
+                     const std::vector<crypto::Hash256> &transactionIds);
 
   static std::filesystem::path
   transactionFilePath(const NodeDataDirectoryConfig &directoryConfig,
-                      const std::string &transactionId);
+                      const crypto::Hash256 &transactionId);
 
   /*
    * Serialize a signed transaction to the gossip wire format (same as the

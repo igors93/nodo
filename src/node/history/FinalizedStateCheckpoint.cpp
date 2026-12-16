@@ -22,12 +22,6 @@ bool isSafeName(const std::string &value) {
   return utils::isSafeIdentifier(value, 128, "_-.:/");
 }
 
-bool isRootHex(const std::string &value) {
-  // Development roots are 64 lowercase hex characters (Block's commitment
-  // rule); new ADR 0014 digests are additionally non-zero.
-  return value.size() == 64 &&
-         value.find_first_not_of("0123456789abcdef") == std::string::npos;
-}
 
 } // namespace
 
@@ -58,10 +52,10 @@ bool FinalizedStateCheckpoint::isStructurallyValid() const {
   if (!isSafeName(f.networkName) || !isSafeName(f.chainId) ||
       !isSafeName(f.genesisConfigId) || !isSafeName(f.protocolVersion) ||
       !archive::isDigestHex(f.historyParametersId) || f.height == 0 ||
-      f.blockTimestamp <= 0 || !isRootHex(f.blockHash) ||
-      f.previousBlockHash.empty() || !isRootHex(f.stateRoot) ||
-      !isRootHex(f.accountsRoot) || !isRootHex(f.validatorSetRoot) ||
-      !isRootHex(f.nextValidatorSetRoot) ||
+      f.blockTimestamp <= 0 || f.blockHash.isZero() ||
+      f.previousBlockHash.isZero() || f.stateRoot.isZero() ||
+      f.accountsRoot.isZero() || f.validatorSetRoot.isZero() ||
+      f.nextValidatorSetRoot.isZero() ||
       !archive::isDigestHex(f.consensusContextDigest) ||
       !archive::isDigestHex(f.snapshotDigest) ||
       !archive::isDigestHex(f.archiveIndexRoot)) {
@@ -97,13 +91,13 @@ std::vector<unsigned char> FinalizedStateCheckpoint::encodeBody() const {
   writer.writeString(f.historyParametersId);
   writer.writeUInt64(f.height);
   writer.writeUInt64(f.epoch);
-  writer.writeString(f.blockHash);
-  writer.writeString(f.previousBlockHash);
+  writer.writeHash(f.blockHash);
+  writer.writeHash(f.previousBlockHash);
   writer.writeInt64(f.blockTimestamp);
-  writer.writeString(f.stateRoot);
-  writer.writeString(f.accountsRoot);
-  writer.writeString(f.validatorSetRoot);
-  writer.writeString(f.nextValidatorSetRoot);
+  writer.writeHash(f.stateRoot);
+  writer.writeHash(f.accountsRoot);
+  writer.writeHash(f.validatorSetRoot);
+  writer.writeHash(f.nextValidatorSetRoot);
   writer.writeString(f.consensusContextDigest);
   writer.writeString(f.snapshotDigest);
   writer.writeUInt64(f.archiveSealedSegmentCount);
@@ -150,13 +144,13 @@ FinalizedStateCheckpoint::decode(const std::vector<unsigned char> &bytes) {
   f.historyParametersId = reader.readString();
   f.height = reader.readUInt64();
   f.epoch = reader.readUInt64();
-  f.blockHash = reader.readString();
-  f.previousBlockHash = reader.readString();
+  f.blockHash = reader.readHash();
+  f.previousBlockHash = reader.readHash();
   f.blockTimestamp = reader.readInt64();
-  f.stateRoot = reader.readString();
-  f.accountsRoot = reader.readString();
-  f.validatorSetRoot = reader.readString();
-  f.nextValidatorSetRoot = reader.readString();
+  f.stateRoot = reader.readHash();
+  f.accountsRoot = reader.readHash();
+  f.validatorSetRoot = reader.readHash();
+  f.nextValidatorSetRoot = reader.readHash();
   f.consensusContextDigest = reader.readString();
   f.snapshotDigest = reader.readString();
   f.archiveSealedSegmentCount = reader.readUInt64();
@@ -187,13 +181,14 @@ std::string FinalizedStateCheckpoint::serializeJson() const {
       << ",\"protocolVersion\":" << jsonString(f.protocolVersion)
       << ",\"historyParametersId\":" << jsonString(f.historyParametersId)
       << ",\"height\":" << f.height << ",\"epoch\":" << f.epoch
-      << ",\"blockHash\":" << jsonString(f.blockHash)
-      << ",\"previousBlockHash\":" << jsonString(f.previousBlockHash)
+      << ",\"blockHash\":" << jsonString(f.blockHash.toHex())
+      << ",\"previousBlockHash\":" << jsonString(f.previousBlockHash.toHex())
       << ",\"blockTimestamp\":" << f.blockTimestamp
-      << ",\"stateRoot\":" << jsonString(f.stateRoot)
-      << ",\"accountsRoot\":" << jsonString(f.accountsRoot)
-      << ",\"validatorSetRoot\":" << jsonString(f.validatorSetRoot)
-      << ",\"nextValidatorSetRoot\":" << jsonString(f.nextValidatorSetRoot)
+      << ",\"stateRoot\":" << jsonString(f.stateRoot.toHex())
+      << ",\"accountsRoot\":" << jsonString(f.accountsRoot.toHex())
+      << ",\"validatorSetRoot\":" << jsonString(f.validatorSetRoot.toHex())
+      << ",\"nextValidatorSetRoot\":"
+      << jsonString(f.nextValidatorSetRoot.toHex())
       << ",\"consensusContextDigest\":" << jsonString(f.consensusContextDigest)
       << ",\"snapshotDigest\":" << jsonString(f.snapshotDigest)
       << ",\"archiveSealedSegmentCount\":" << f.archiveSealedSegmentCount

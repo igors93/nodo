@@ -420,7 +420,7 @@ RuntimeBlockPipelineResult::RuntimeBlockPipelineResult()
     : m_status(RuntimeBlockPipelineStatus::INVALID_CONFIG),
       m_reason("Uninitialized runtime block pipeline result."),
       m_block(std::nullopt), m_certificate(), m_finalizedRecord(),
-      m_finalizedTransactionIds(), m_postStateRoot(""), m_totalFee(),
+      m_finalizedTransactionIds(), m_postStateRoot(), m_totalFee(),
       m_rewardDistributions(), m_lockedStakePositions(),
       m_securityScoreRecords(), m_securityCheckpoints(),
       m_validatorRiskAssessments(), m_validatorContainmentDecisions(),
@@ -451,29 +451,29 @@ RuntimeBlockPipelineResult::RuntimeBlockPipelineResult()
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds,
-    std::string postStateRoot) {
+    std::vector<crypto::Hash256> finalizedTransactionIds,
+    crypto::Hash256 postStateRoot) {
   return finalized(std::move(block), std::move(certificate),
                    std::move(finalizedRecord),
-                   std::move(finalizedTransactionIds), std::move(postStateRoot),
+                   std::move(finalizedTransactionIds), postStateRoot,
                    utils::Amount(), {}, {}, {}, {}, {}, {}, {});
 }
 
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee) {
   return finalized(std::move(block), std::move(certificate),
                    std::move(finalizedRecord),
-                   std::move(finalizedTransactionIds), std::move(postStateRoot),
+                   std::move(finalizedTransactionIds), postStateRoot,
                    totalFee, {}, {}, {}, {}, {}, {}, {});
 }
 
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee,
     std::vector<RewardDistribution> rewardDistributions) {
   std::vector<LockedStakePosition> lockedStakePositions;
@@ -488,14 +488,14 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 
   return finalized(
       std::move(block), std::move(certificate), std::move(finalizedRecord),
-      std::move(finalizedTransactionIds), std::move(postStateRoot), totalFee,
+      std::move(finalizedTransactionIds), postStateRoot, totalFee,
       std::move(rewardDistributions), std::move(lockedStakePositions));
 }
 
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee, std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions) {
   std::vector<SecurityScoreRecord> securityScoreRecords;
@@ -512,7 +512,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 
   return finalized(
       std::move(block), std::move(certificate), std::move(finalizedRecord),
-      std::move(finalizedTransactionIds), std::move(postStateRoot), totalFee,
+      std::move(finalizedTransactionIds), postStateRoot, totalFee,
       std::move(rewardDistributions), std::move(lockedStakePositions),
       std::move(securityScoreRecords));
 }
@@ -520,7 +520,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee, std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions,
     std::vector<SecurityScoreRecord> securityScoreRecords) {
@@ -538,7 +538,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 
   return finalized(
       std::move(block), std::move(certificate), std::move(finalizedRecord),
-      std::move(finalizedTransactionIds), std::move(postStateRoot), totalFee,
+      std::move(finalizedTransactionIds), postStateRoot, totalFee,
       std::move(rewardDistributions), std::move(lockedStakePositions),
       std::move(securityScoreRecords), std::move(securityCheckpoints));
 }
@@ -546,7 +546,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee, std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions,
     std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -563,7 +563,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 
   return finalized(
       std::move(block), std::move(certificate), std::move(finalizedRecord),
-      std::move(finalizedTransactionIds), std::move(postStateRoot), totalFee,
+      std::move(finalizedTransactionIds), postStateRoot, totalFee,
       std::move(rewardDistributions), std::move(lockedStakePositions),
       std::move(securityScoreRecords), std::move(securityCheckpoints),
       std::move(validatorRiskAssessments));
@@ -572,7 +572,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee, std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions,
     std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -590,7 +590,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 
   return finalized(
       std::move(block), std::move(certificate), std::move(finalizedRecord),
-      std::move(finalizedTransactionIds), std::move(postStateRoot), totalFee,
+      std::move(finalizedTransactionIds), postStateRoot, totalFee,
       std::move(rewardDistributions), std::move(lockedStakePositions),
       std::move(securityScoreRecords), std::move(securityCheckpoints),
       std::move(validatorRiskAssessments),
@@ -600,7 +600,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee, std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions,
     std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -619,7 +619,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 
   return finalized(
       std::move(block), std::move(certificate), std::move(finalizedRecord),
-      std::move(finalizedTransactionIds), std::move(postStateRoot), totalFee,
+      std::move(finalizedTransactionIds), postStateRoot, totalFee,
       std::move(rewardDistributions), std::move(lockedStakePositions),
       std::move(securityScoreRecords), std::move(securityCheckpoints),
       std::move(validatorRiskAssessments),
@@ -630,7 +630,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee, std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions,
     std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -640,7 +640,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     std::vector<ValidatorNetworkPolicy> validatorNetworkPolicies) {
   return finalized(
       std::move(block), std::move(certificate), std::move(finalizedRecord),
-      std::move(finalizedTransactionIds), std::move(postStateRoot), totalFee,
+      std::move(finalizedTransactionIds), postStateRoot, totalFee,
       std::move(rewardDistributions), std::move(lockedStakePositions),
       std::move(securityScoreRecords), std::move(securityCheckpoints),
       std::move(validatorRiskAssessments),
@@ -652,7 +652,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee, std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions,
     std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -663,7 +663,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     MonetaryFirewallAudit monetaryFirewallAudit) {
   return finalized(
       std::move(block), std::move(certificate), std::move(finalizedRecord),
-      std::move(finalizedTransactionIds), std::move(postStateRoot), totalFee,
+      std::move(finalizedTransactionIds), postStateRoot, totalFee,
       std::move(rewardDistributions), std::move(lockedStakePositions),
       std::move(securityScoreRecords), std::move(securityCheckpoints),
       std::move(validatorRiskAssessments),
@@ -676,7 +676,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee, std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions,
     std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -690,7 +690,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     std::vector<ProtectionRewardGrant> protectionRewardGrants) {
   return finalized(
       std::move(block), std::move(certificate), std::move(finalizedRecord),
-      std::move(finalizedTransactionIds), std::move(postStateRoot), totalFee,
+      std::move(finalizedTransactionIds), postStateRoot, totalFee,
       std::move(rewardDistributions), std::move(lockedStakePositions),
       std::move(securityScoreRecords), std::move(securityCheckpoints),
       std::move(validatorRiskAssessments),
@@ -704,7 +704,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee, std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions,
     std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -721,7 +721,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     SupplyExpansionRecord supplyExpansionRecord) {
   return finalized(
       std::move(block), std::move(certificate), std::move(finalizedRecord),
-      std::move(finalizedTransactionIds), std::move(postStateRoot), totalFee,
+      std::move(finalizedTransactionIds), postStateRoot, totalFee,
       std::move(rewardDistributions), std::move(lockedStakePositions),
       std::move(securityScoreRecords), std::move(securityCheckpoints),
       std::move(validatorRiskAssessments),
@@ -738,7 +738,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee, std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions,
     std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -760,7 +760,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     TreasuryFeeRecord treasuryFeeRecord) {
   return finalized(
       std::move(block), std::move(certificate), std::move(finalizedRecord),
-      std::move(finalizedTransactionIds), std::move(postStateRoot), totalFee,
+      std::move(finalizedTransactionIds), postStateRoot, totalFee,
       std::move(rewardDistributions), std::move(lockedStakePositions),
       std::move(securityScoreRecords), std::move(securityCheckpoints),
       std::move(validatorRiskAssessments),
@@ -779,7 +779,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee, std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions,
     std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -804,7 +804,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     SlashingEvidenceSummary slashingEvidenceSummary) {
   return finalized(
       std::move(block), std::move(certificate), std::move(finalizedRecord),
-      std::move(finalizedTransactionIds), std::move(postStateRoot), totalFee,
+      std::move(finalizedTransactionIds), postStateRoot, totalFee,
       std::move(rewardDistributions), std::move(lockedStakePositions),
       std::move(securityScoreRecords), std::move(securityCheckpoints),
       std::move(validatorRiskAssessments),
@@ -824,7 +824,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee, std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions,
     std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -872,7 +872,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 
   return finalized(
       std::move(block), std::move(certificate), std::move(finalizedRecord),
-      std::move(finalizedTransactionIds), std::move(postStateRoot), totalFee,
+      std::move(finalizedTransactionIds), postStateRoot, totalFee,
       std::move(rewardDistributions), std::move(lockedStakePositions),
       std::move(securityScoreRecords), std::move(securityCheckpoints),
       std::move(validatorRiskAssessments),
@@ -895,7 +895,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee, std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions,
     std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -927,7 +927,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     GovernanceSummary governanceSummary) {
   return finalized(
       std::move(block), std::move(certificate), std::move(finalizedRecord),
-      std::move(finalizedTransactionIds), std::move(postStateRoot), totalFee,
+      std::move(finalizedTransactionIds), postStateRoot, totalFee,
       std::move(rewardDistributions), std::move(lockedStakePositions),
       std::move(securityScoreRecords), std::move(securityCheckpoints),
       std::move(validatorRiskAssessments),
@@ -956,7 +956,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee, std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions,
     std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -988,7 +988,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     GovernanceSummary governanceSummary, economics::SupplyDelta supplyDelta) {
   return finalized(
       std::move(block), std::move(certificate), std::move(finalizedRecord),
-      std::move(finalizedTransactionIds), std::move(postStateRoot), totalFee,
+      std::move(finalizedTransactionIds), postStateRoot, totalFee,
       std::move(rewardDistributions), std::move(lockedStakePositions),
       std::move(securityScoreRecords), std::move(securityCheckpoints),
       std::move(validatorRiskAssessments),
@@ -1012,7 +1012,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
 RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
     core::Block block, consensus::QuorumCertificate certificate,
     consensus::FinalizedBlockRecord finalizedRecord,
-    std::vector<std::string> finalizedTransactionIds, std::string postStateRoot,
+    std::vector<crypto::Hash256> finalizedTransactionIds, crypto::Hash256 postStateRoot,
     utils::Amount totalFee, std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions,
     std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -1051,7 +1051,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipelineResult::finalized(
   result.m_certificate = std::move(certificate);
   result.m_finalizedRecord = std::move(finalizedRecord);
   result.m_finalizedTransactionIds = std::move(finalizedTransactionIds);
-  result.m_postStateRoot = std::move(postStateRoot);
+  result.m_postStateRoot = postStateRoot;
   result.m_totalFee = totalFee;
   result.m_rewardDistributions = std::move(rewardDistributions);
   result.m_lockedStakePositions = std::move(lockedStakePositions);
@@ -1144,7 +1144,7 @@ bool RuntimeBlockPipelineResult::finalized() const {
          m_finalizedRecord.isStructurallyValid() && m_supplyDelta.isValid() &&
          m_supplyDelta.blockHeight() == m_block->index() &&
          m_supplyDelta.blockHash() == m_block->hash() &&
-         !m_postStateRoot.empty() && !m_totalFee.isNegative() &&
+         !m_postStateRoot.isZero() && !m_totalFee.isNegative() &&
          feeEconomicsPlanIsValid(m_totalFee, m_feeEconomicBalance,
                                  m_feeBurnRecord, m_treasuryFeeRecord) &&
          rewardDistributionsMatchValidatorReward(
@@ -1216,12 +1216,12 @@ RuntimeBlockPipelineResult::finalizedRecord() const {
   return m_finalizedRecord;
 }
 
-const std::vector<std::string> &
+const std::vector<crypto::Hash256> &
 RuntimeBlockPipelineResult::finalizedTransactionIds() const {
   return m_finalizedTransactionIds;
 }
 
-const std::string &RuntimeBlockPipelineResult::postStateRoot() const {
+const crypto::Hash256 &RuntimeBlockPipelineResult::postStateRoot() const {
   return m_postStateRoot;
 }
 
@@ -1395,11 +1395,13 @@ RuntimeBlockPipelineResult::treasuryExecutionEvidence() const {
   return m_treasuryExecutionEvidence;
 }
 
-const std::string &RuntimeBlockPipelineResult::snapshotDigest() const {
+const std::optional<crypto::Hash256> &
+RuntimeBlockPipelineResult::snapshotDigest() const {
   return m_snapshotDigest;
 }
 
-const std::string &RuntimeBlockPipelineResult::receiptsRoot() const {
+const std::optional<crypto::Hash256> &
+RuntimeBlockPipelineResult::receiptsRoot() const {
   return m_receiptsRoot;
 }
 
@@ -1409,9 +1411,10 @@ std::string RuntimeBlockPipelineResult::serialize() const {
   oss << "RuntimeBlockPipelineResult{"
       << "status=" << runtimeBlockPipelineStatusToString(m_status)
       << ";reason=" << m_reason << ";blockHash="
-      << (m_block.has_value() && m_block->isValid() ? m_block->hash() : "NONE")
+      << (m_block.has_value() && m_block->isValid() ? m_block->hash().toHex()
+                                                    : std::string("NONE"))
       << ";finalizedTransactionCount=" << m_finalizedTransactionIds.size()
-      << ";postStateRoot=" << m_postStateRoot
+      << ";postStateRoot=" << m_postStateRoot.toHex()
       << ";totalFeeRawUnits=" << m_totalFee.rawUnits()
       << ";rewardDistributionCount=" << m_rewardDistributions.size()
       << ";lockedStakePositionCount=" << m_lockedStakePositions.size()

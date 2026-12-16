@@ -64,7 +64,7 @@ are defined in [ADR 0004](../spec/adr-0004-accountability-windows.md).
 
 [ADR 0006](../spec/adr-0006-bft-time.md) defines v1 header time from the
 verified parent PRECOMMIT QC's historical-weight lower median, with checked
-genesis and parent-time floors. `nodo/0.7` rejects PRECOMMIT votes whose
+genesis and parent-time floors. `nodo/0.8` rejects PRECOMMIT votes whose
 timestamp precedes the certified block, and `BftTime` implements the checked
 reference calculation. Production, replay and import still need to enforce
 the exact v1 header time. Live future-message holding and round timeouts must
@@ -89,7 +89,7 @@ and persist-before-broadcast rules. `V1ConsensusFormalModel` model-checks
 `Agreement`, `Validity`, `LockMonotonicity`, `HonestVoteExclusivity`,
 `PersistedBeforeExposed`, `AccountableConflict` and post-GST finality
 reachability across weighted validator sets, and reproduces counterexamples for
-the `nodo/0.7` unlock/re-proposal deadlock (`4.1`) and nil-vote persistence gap
+the `nodo/0.8` unlock/re-proposal deadlock (`4.1`) and nil-vote persistence gap
 (`4.2`).
 
 ## Remaining consensus work

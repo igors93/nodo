@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "node/CanonicalSlashingTransition.hpp"
 #include "node/FinalizedSlashingEvidenceAudit.hpp"
@@ -59,7 +60,8 @@ evidenceFor(const crypto::KeyPair &key,
   const auto makeVote = [&](const std::string &blockHash) {
     return consensus::ValidatorVoteRecord::createVote(
         key.address().value(), key.publicKey(), key.privateKeyForSigningOnly(),
-        1, blockHash, "previous-block", 1,
+        1, nodo::test::testHash(blockHash),
+        nodo::test::testHash("previous-block"), 1,
         consensus::ValidatorVoteDecision::PRECOMMIT, "audit-test",
         kTimestamp + 1, provider);
   };
@@ -91,9 +93,9 @@ void testFinalizedEvidenceMustHavePenaltyAndDomainEffects() {
   const core::LedgerRecord record =
       node::CanonicalSlashingTransition::buildEvidenceRecord(evidence,
                                                              kTimestamp + 3);
-  const core::Block block(2, "previous-finalized-block", {record},
-                          kTimestamp + 3, std::string(64, 'a'),
-                          std::string(64, 'b'));
+  const core::Block block(2, nodo::test::testHash("previous-finalized-block"), {record},
+                          kTimestamp + 3, nodo::test::repeatedHash('a'),
+                          nodo::test::repeatedHash('b'));
 
   core::ValidatorRegistry validators;
   node::StakingRegistry staking;
@@ -124,9 +126,9 @@ void testFinalizedEvidenceWithoutPenaltyIsRejected() {
   const core::LedgerRecord record =
       node::CanonicalSlashingTransition::buildEvidenceRecord(evidence,
                                                              kTimestamp + 3);
-  const core::Block block(2, "previous-finalized-block", {record},
-                          kTimestamp + 3, std::string(64, 'a'),
-                          std::string(64, 'b'));
+  const core::Block block(2, nodo::test::testHash("previous-finalized-block"), {record},
+                          kTimestamp + 3, nodo::test::repeatedHash('a'),
+                          nodo::test::repeatedHash('b'));
 
   core::ValidatorRegistry validators;
   node::StakingRegistry staking;

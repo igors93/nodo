@@ -42,8 +42,8 @@ public:
     const std::string& networkName() const;
     const std::string& genesisId() const;
     std::uint64_t latestHeight() const;
-    const std::string& latestBlockHash() const;
-    const std::string& latestStateRoot() const;
+    const crypto::Hash256& latestBlockHash() const;
+    const crypto::Hash256& latestStateRoot() const;
 
     bool isReadable() const;
     const std::string& readError() const;
@@ -57,8 +57,8 @@ private:
     std::string m_networkName;
     std::string m_genesisId;
     std::uint64_t m_latestHeight;
-    std::string m_latestBlockHash;
-    std::string m_latestStateRoot;
+    crypto::Hash256 m_latestBlockHash;
+    crypto::Hash256 m_latestStateRoot;
     bool m_readable;
     std::string m_readError;
 };

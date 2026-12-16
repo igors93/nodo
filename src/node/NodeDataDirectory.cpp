@@ -179,20 +179,21 @@ void requireCanonicalHashField(
     }
 }
 
-std::string latestStateRootForRuntime(
+crypto::Hash256 latestStateRootForRuntime(
     const NodeRuntime& runtime
 ) {
-    std::string stateRoot = runtime.blockchain().latestBlock().stateRoot();
+    std::optional<crypto::Hash256> stateRoot =
+        runtime.blockchain().latestBlock().stateRoot();
 
-    if (stateRoot.empty() && runtime.blockchain().size() == 1 && runtime.blockchain().latestBlock().isGenesisBlock()) {
+    if (!stateRoot.has_value() && runtime.blockchain().size() == 1 && runtime.blockchain().latestBlock().isGenesisBlock()) {
         stateRoot = ProtocolStateTransition::initialReplayState(runtime.config().genesisConfig()).stateRoot;
     }
 
-    if (stateRoot.empty()) {
-        throw std::invalid_argument("Runtime protocol state root is empty.");
+    if (!stateRoot.has_value()) {
+        throw std::invalid_argument("Runtime protocol state root is absent.");
     }
 
-    return stateRoot;
+    return *stateRoot;
 }
 
 } // namespace
@@ -359,8 +360,8 @@ NodeRuntimeManifest::NodeRuntimeManifest()
       m_protocolVersion(""),
       m_genesisConfigId(""),
       m_latestBlockHeight(0),
-      m_latestBlockHash(""),
-      m_latestStateRoot(""),
+      m_latestBlockHash(),
+      m_latestStateRoot(),
       m_validatorCount(0),
       m_peerCount(0),
       m_createdAt(0),
@@ -372,8 +373,8 @@ NodeRuntimeManifest::NodeRuntimeManifest(
     std::string protocolVersion,
     std::string genesisConfigId,
     std::uint64_t latestBlockHeight,
-    std::string latestBlockHash,
-    std::string latestStateRoot,
+    crypto::Hash256 latestBlockHash,
+    crypto::Hash256 latestStateRoot,
     std::size_t validatorCount,
     std::size_t peerCount,
     std::int64_t createdAt,
@@ -384,8 +385,8 @@ NodeRuntimeManifest::NodeRuntimeManifest(
       m_protocolVersion(std::move(protocolVersion)),
       m_genesisConfigId(std::move(genesisConfigId)),
       m_latestBlockHeight(latestBlockHeight),
-      m_latestBlockHash(std::move(latestBlockHash)),
-      m_latestStateRoot(std::move(latestStateRoot)),
+      m_latestBlockHash(latestBlockHash),
+      m_latestStateRoot(latestStateRoot),
       m_validatorCount(validatorCount),
       m_peerCount(peerCount),
       m_createdAt(createdAt),
@@ -411,11 +412,11 @@ std::uint64_t NodeRuntimeManifest::latestBlockHeight() const {
     return m_latestBlockHeight;
 }
 
-const std::string& NodeRuntimeManifest::latestBlockHash() const {
+const crypto::Hash256& NodeRuntimeManifest::latestBlockHash() const {
     return m_latestBlockHash;
 }
 
-const std::string& NodeRuntimeManifest::latestStateRoot() const {
+const crypto::Hash256& NodeRuntimeManifest::latestStateRoot() const {
     return m_latestStateRoot;
 }
 
@@ -440,8 +441,8 @@ bool NodeRuntimeManifest::isValid() const {
            isSafeScalar(m_networkName) &&
            isSafeScalar(m_protocolVersion) &&
            isCanonicalHashString(m_genesisConfigId) &&
-           isCanonicalHashString(m_latestBlockHash) &&
-           isCanonicalHashString(m_latestStateRoot) &&
+           !m_latestBlockHash.isZero() &&
+           !m_latestStateRoot.isZero() &&
            m_validatorCount > 0 &&
            m_createdAt > 0 &&
            m_updatedAt >= m_createdAt;
@@ -456,8 +457,8 @@ std::string NodeRuntimeManifest::serialize() const {
         << ";protocolVersion=" << m_protocolVersion
         << ";genesisConfigId=" << m_genesisConfigId
         << ";latestBlockHeight=" << m_latestBlockHeight
-        << ";latestBlockHash=" << m_latestBlockHash
-        << ";latestStateRoot=" << m_latestStateRoot
+        << ";latestBlockHash=" << m_latestBlockHash.toHex()
+        << ";latestStateRoot=" << m_latestStateRoot.toHex()
         << ";validatorCount=" << m_validatorCount
         << ";peerCount=" << m_peerCount
         << ";createdAt=" << m_createdAt
@@ -476,8 +477,8 @@ std::string NodeRuntimeManifest::toFileContents() const {
             {"protocolVersion", m_protocolVersion},
             {"genesisConfigId", m_genesisConfigId},
             {"latestBlockHeight", std::to_string(m_latestBlockHeight)},
-            {"latestBlockHash", m_latestBlockHash},
-            {"latestStateRoot", m_latestStateRoot},
+            {"latestBlockHash", m_latestBlockHash.toHex()},
+            {"latestStateRoot", m_latestStateRoot.toHex()},
             {"validatorCount", std::to_string(m_validatorCount)},
             {"peerCount", std::to_string(m_peerCount)},
             {"createdAt", std::to_string(m_createdAt)},
@@ -519,8 +520,8 @@ NodeRuntimeManifest NodeRuntimeManifest::fromFileContents(
     const std::string protocolVersion = parseString(fields, "protocolVersion");
     const std::string genesisConfigId = parseString(fields, "genesisConfigId");
     const std::uint64_t latestBlockHeight = parseU64(fields, "latestBlockHeight");
-    const std::string latestBlockHash = parseString(fields, "latestBlockHash");
-    const std::string latestStateRoot = parseString(fields, "latestStateRoot");
+    const std::string latestBlockHashText = parseString(fields, "latestBlockHash");
+    const std::string latestStateRootText = parseString(fields, "latestStateRoot");
     const std::uint64_t validatorCount = parseU64(fields, "validatorCount");
     const std::uint64_t peerCount = parseU64(fields, "peerCount");
     const std::int64_t createdAt = parseI64(fields, "createdAt");
@@ -530,8 +531,12 @@ NodeRuntimeManifest NodeRuntimeManifest::fromFileContents(
     requireSafeScalarField("networkName", networkName);
     requireSafeScalarField("protocolVersion", protocolVersion);
     requireCanonicalHashField("genesisConfigId", genesisConfigId);
-    requireCanonicalHashField("latestBlockHash", latestBlockHash);
-    requireCanonicalHashField("latestStateRoot", latestStateRoot);
+    requireCanonicalHashField("latestBlockHash", latestBlockHashText);
+    requireCanonicalHashField("latestStateRoot", latestStateRootText);
+    const crypto::Hash256 latestBlockHash =
+        crypto::Hash256::parseHex(latestBlockHashText, "latestBlockHash");
+    const crypto::Hash256 latestStateRoot =
+        crypto::Hash256::parseHex(latestStateRootText, "latestStateRoot");
 
     if (validatorCount == 0) {
         throw std::invalid_argument("Manifest numeric field must be positive: validatorCount");

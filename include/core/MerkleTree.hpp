@@ -1,8 +1,11 @@
 #ifndef NODO_CORE_MERKLE_TREE_HPP
 #define NODO_CORE_MERKLE_TREE_HPP
 
+#include "crypto/Hash256.hpp"
+
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::core {
@@ -14,54 +17,59 @@ namespace nodo::core {
  * Properties:
  * - Leaves are sorted before hashing for determinism.
  * - Each leaf is hashed individually before insertion.
- * - Internal nodes are the hash of (left || right).
+ * - Internal nodes are H(NODE_PREFIX || left || right) over the 32 raw bytes
+ *   of each child digest; hash values are never re-encoded as text.
  * - An odd number of nodes at any level duplicates the last node (standard
- *   Bitcoin-style promotion).
- * - An empty tree returns the hash of the empty string.
+ *   Bitcoin-style promotion; roadmap 2.4 replaces this shape).
+ * - An empty tree returns the hash of EMPTY_PAYLOAD.
  *
  * Security principle:
  * Leaf and node hashes use a domain-separation prefix so a leaf value cannot
  * be confused with an internal node hash. This prevents second-preimage
- * attacks on the tree structure.
+ * attacks on the tree structure. A node preimage has the fixed length
+ * NODE_PREFIX + 64 bytes.
  */
 class MerkleTree {
 public:
-    static constexpr const char* LEAF_PREFIX   = "NODO_MERKLE_LEAF:";
-    static constexpr const char* NODE_PREFIX   = "NODO_MERKLE_NODE:";
-    static constexpr const char* EMPTY_PAYLOAD = "NODO_MERKLE_EMPTY";
+    static constexpr std::string_view LEAF_PREFIX   = "NODO_MERKLE_LEAF:";
+    static constexpr std::string_view NODE_PREFIX   = "NODO_MERKLE_NODE:";
+    static constexpr std::string_view EMPTY_PAYLOAD = "NODO_MERKLE_EMPTY";
 
     /*
-     * Build a Merkle root from an arbitrary list of string payloads.
+     * Build a Merkle root from an arbitrary list of byte-string payloads.
      * Payloads are sorted lexicographically before hashing.
      */
-    static std::string buildRoot(
+    static crypto::Hash256 buildRoot(
         std::vector<std::string> leafPayloads
     );
 
     // Block records are an ordered execution sequence. Their commitment must
     // bind each record to its position, unlike buildRoot's sorted-set semantics.
-    static std::string buildOrderedRoot(
+    static crypto::Hash256 buildOrderedRoot(
         const std::vector<std::string>& leafPayloads
     );
-    static std::string hashOrderedLeaf(std::size_t index,
-                                       const std::string& payload);
+    static crypto::Hash256 hashOrderedLeaf(std::size_t index,
+                                           const std::string& payload);
 
     /*
-     * Hash a single leaf with the leaf domain prefix.
+     * Hash a single leaf payload with the leaf domain prefix.
      */
-    static std::string hashLeaf(const std::string& payload);
+    static crypto::Hash256 hashLeaf(std::string_view payload);
 
     /*
-     * Hash two child hashes into a parent node.
+     * Hash two child digests into a parent node:
+     * H(NODE_PREFIX || left[32] || right[32]).
      */
-    static std::string hashNode(
-        const std::string& left,
-        const std::string& right
+    static crypto::Hash256 hashNode(
+        const crypto::Hash256& left,
+        const crypto::Hash256& right
     );
 
+    static crypto::Hash256 emptyRoot();
+
 private:
-    static std::string hashLayer(
-        const std::vector<std::string>& hashes
+    static crypto::Hash256 hashLayer(
+        const std::vector<crypto::Hash256>& hashes
     );
 };
 
@@ -70,30 +78,32 @@ private:
  * from a single leaf, in order from the leaf to the root.
  */
 struct MerkleProofStep {
-    std::string siblingHash;
+    crypto::Hash256 siblingHash;
     bool siblingIsLeft;
 };
 
 class MerkleProof {
 public:
+    // An empty proof; isValid() is false and verify() always fails.
     MerkleProof() = default;
 
-    explicit MerkleProof(
-        std::string leafHash,
+    MerkleProof(
+        crypto::Hash256 leafHash,
         std::vector<MerkleProofStep> steps
     );
 
-    const std::string& leafHash() const;
+    const crypto::Hash256& leafHash() const;
     const std::vector<MerkleProofStep>& steps() const;
 
-    std::string reconstructRoot() const;
-    bool verify(const std::string& expectedRoot) const;
+    crypto::Hash256 reconstructRoot() const;
+    bool verify(const crypto::Hash256& expectedRoot) const;
 
     bool isValid() const;
     std::string serialize() const;
 
 private:
-    std::string m_leafHash;
+    bool m_valid = false;
+    crypto::Hash256 m_leafHash;
     std::vector<MerkleProofStep> m_steps;
 };
 

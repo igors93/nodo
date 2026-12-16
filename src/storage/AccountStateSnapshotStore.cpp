@@ -47,14 +47,14 @@ bool parseInt64Strict(const std::string &value, std::int64_t &out) {
 } // namespace
 
 AccountStateSnapshot::AccountStateSnapshot()
-    : m_genesisConfigId(""), m_height(0), m_blockHash(""), m_view() {}
+    : m_genesisConfigId(""), m_height(0), m_blockHash(), m_view() {}
 
 AccountStateSnapshot::AccountStateSnapshot(std::string genesisConfigId,
                                            std::uint64_t height,
-                                           std::string blockHash,
+                                           crypto::Hash256 blockHash,
                                            core::AccountStateView view)
     : m_genesisConfigId(std::move(genesisConfigId)), m_height(height),
-      m_blockHash(std::move(blockHash)), m_view(std::move(view)) {}
+      m_blockHash(blockHash), m_view(std::move(view)) {}
 
 const std::string &AccountStateSnapshot::genesisConfigId() const {
   return m_genesisConfigId;
@@ -62,7 +62,7 @@ const std::string &AccountStateSnapshot::genesisConfigId() const {
 
 std::uint64_t AccountStateSnapshot::height() const { return m_height; }
 
-const std::string &AccountStateSnapshot::blockHash() const {
+const crypto::Hash256 &AccountStateSnapshot::blockHash() const {
   return m_blockHash;
 }
 
@@ -71,7 +71,7 @@ const core::AccountStateView &AccountStateSnapshot::view() const {
 }
 
 bool AccountStateSnapshot::isValid() const {
-  return !m_genesisConfigId.empty() && !m_blockHash.empty() && m_view.isValid();
+  return !m_genesisConfigId.empty() && !m_blockHash.isZero() && m_view.isValid();
 }
 
 AccountStateSnapshotStore::AccountStateSnapshotStore(
@@ -91,7 +91,7 @@ void AccountStateSnapshotStore::save(
   oss << "NODO_ACCOUNT_SNAPSHOT_V1\n";
   oss << "genesisConfigId=" << snapshot.genesisConfigId() << "\n";
   oss << "height=" << snapshot.height() << "\n";
-  oss << "blockHash=" << snapshot.blockHash() << "\n";
+  oss << "blockHash=" << snapshot.blockHash().toHex() << "\n";
   for (const auto &account : snapshot.view().accounts()) {
     oss << account.address() << "\t" << account.balance().rawUnits() << "\t"
         << account.nonce() << "\n";
@@ -126,7 +126,6 @@ std::optional<AccountStateSnapshot> AccountStateSnapshotStore::load() const {
 
   std::string genesisConfigId;
   std::uint64_t height = 0;
-  std::string blockHash;
 
   auto parseField = [](const std::string &l,
                        const std::string &key) -> std::string {
@@ -149,8 +148,9 @@ std::optional<AccountStateSnapshot> AccountStateSnapshotStore::load() const {
 
   if (!std::getline(iss, line))
     return std::nullopt;
-  blockHash = parseField(line, "blockHash=");
-  if (blockHash.empty())
+  const std::optional<crypto::Hash256> blockHash =
+      crypto::Hash256::fromHex(parseField(line, "blockHash="));
+  if (!blockHash.has_value())
     return std::nullopt;
 
   core::AccountStateView view;
@@ -178,7 +178,7 @@ std::optional<AccountStateSnapshot> AccountStateSnapshotStore::load() const {
     }
   }
 
-  AccountStateSnapshot snapshot(genesisConfigId, height, blockHash,
+  AccountStateSnapshot snapshot(genesisConfigId, height, *blockHash,
                                 std::move(view));
   if (!snapshot.isValid())
     return std::nullopt;

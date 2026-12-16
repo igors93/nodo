@@ -8,21 +8,21 @@ namespace nodo::node {
 NodePruningPlan::NodePruningPlan()
     : m_config(NodePruningConfig::archiveMode()), m_currentHeight(0),
       m_retainFromHeight(0), m_snapshotBoundaryHeight(0),
-      m_snapshotBoundaryDigest(""), m_blockArtifactsToPrune(),
+      m_snapshotBoundaryDigest(), m_blockArtifactsToPrune(),
       m_snapshotsToPrune(), m_safeToApply(false),
       m_reason("Uninitialized pruning plan.") {}
 
 NodePruningPlan::NodePruningPlan(
     NodePruningConfig config, std::uint64_t currentHeight,
     std::uint64_t retainFromHeight, std::uint64_t snapshotBoundaryHeight,
-    std::string snapshotBoundaryDigest,
+    std::optional<crypto::Hash256> snapshotBoundaryDigest,
     std::vector<std::filesystem::path> blockArtifactsToPrune,
     std::vector<std::filesystem::path> snapshotsToPrune, bool safeToApply,
     std::string reason)
     : m_config(std::move(config)), m_currentHeight(currentHeight),
       m_retainFromHeight(retainFromHeight),
       m_snapshotBoundaryHeight(snapshotBoundaryHeight),
-      m_snapshotBoundaryDigest(std::move(snapshotBoundaryDigest)),
+      m_snapshotBoundaryDigest(snapshotBoundaryDigest),
       m_blockArtifactsToPrune(std::move(blockArtifactsToPrune)),
       m_snapshotsToPrune(std::move(snapshotsToPrune)),
       m_safeToApply(safeToApply), m_reason(std::move(reason)) {}
@@ -35,7 +35,8 @@ std::uint64_t NodePruningPlan::retainFromHeight() const {
 std::uint64_t NodePruningPlan::snapshotBoundaryHeight() const {
   return m_snapshotBoundaryHeight;
 }
-const std::string &NodePruningPlan::snapshotBoundaryDigest() const {
+const std::optional<crypto::Hash256> &
+NodePruningPlan::snapshotBoundaryDigest() const {
   return m_snapshotBoundaryDigest;
 }
 const std::vector<std::filesystem::path> &

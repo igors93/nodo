@@ -7,26 +7,26 @@
 namespace nodo::economics {
 
 SupplyDelta::SupplyDelta()
-    : m_blockHeight(0), m_blockHash(""), m_epoch(0),
+    : m_blockHeight(0), m_blockHash(), m_epoch(0),
       m_supplyBefore(utils::Amount::fromRawUnits(0)),
       m_mintedAmount(utils::Amount::fromRawUnits(0)),
       m_burnedAmount(utils::Amount::fromRawUnits(0)),
       m_supplyAfter(utils::Amount::fromRawUnits(0)) {}
 
-SupplyDelta::SupplyDelta(std::uint64_t blockHeight, std::string blockHash,
+SupplyDelta::SupplyDelta(std::uint64_t blockHeight, crypto::Hash256 blockHash,
                          std::uint64_t epoch, utils::Amount supplyBefore,
                          utils::Amount mintedAmount, utils::Amount burnedAmount,
                          utils::Amount supplyAfter,
                          std::vector<MintRecord> mintRecords,
                          std::vector<BurnRecord> burnRecords)
-    : m_blockHeight(blockHeight), m_blockHash(std::move(blockHash)),
+    : m_blockHeight(blockHeight), m_blockHash(blockHash),
       m_epoch(epoch), m_supplyBefore(supplyBefore),
       m_mintedAmount(mintedAmount), m_burnedAmount(burnedAmount),
       m_supplyAfter(supplyAfter), m_mintRecords(std::move(mintRecords)),
       m_burnRecords(std::move(burnRecords)) {}
 
 SupplyDelta SupplyDelta::noOp(std::uint64_t blockHeight,
-                              const std::string &blockHash, std::uint64_t epoch,
+                              const crypto::Hash256 &blockHash, std::uint64_t epoch,
                               utils::Amount currentSupply) {
   return SupplyDelta(blockHeight, blockHash, epoch, currentSupply,
                      utils::Amount::fromRawUnits(0),
@@ -34,7 +34,7 @@ SupplyDelta SupplyDelta::noOp(std::uint64_t blockHeight,
 }
 
 std::uint64_t SupplyDelta::blockHeight() const { return m_blockHeight; }
-const std::string &SupplyDelta::blockHash() const { return m_blockHash; }
+const crypto::Hash256 &SupplyDelta::blockHash() const { return m_blockHash; }
 std::uint64_t SupplyDelta::epoch() const { return m_epoch; }
 utils::Amount SupplyDelta::supplyBefore() const { return m_supplyBefore; }
 utils::Amount SupplyDelta::mintedAmount() const { return m_mintedAmount; }
@@ -50,8 +50,8 @@ const std::vector<BurnRecord> &SupplyDelta::burnRecords() const {
 bool SupplyDelta::isValid() const { return rejectionReason().empty(); }
 
 std::string SupplyDelta::rejectionReason() const {
-  if (m_blockHash.empty()) {
-    return "SupplyDelta rejected: blockHash is empty.";
+  if (m_blockHash.isZero()) {
+    return "SupplyDelta rejected: blockHash is unset.";
   }
   if (m_supplyBefore.isNegative()) {
     return "SupplyDelta rejected: supplyBefore is negative.";
@@ -85,10 +85,12 @@ std::string SupplyDelta::rejectionReason() const {
              " does not match delta blockHeight " +
              std::to_string(m_blockHeight) + ".";
     }
-    if (mint.sourceBlockHash() != m_blockHash) {
+    // MintRecord is a textual monetary record: its source reference is
+    // compared with the canonical text of this delta's block ID.
+    if (mint.sourceBlockHash() != m_blockHash.toHex()) {
       return "SupplyDelta rejected: MintRecord id='" + mint.id() +
              "' sourceBlockHash '" + mint.sourceBlockHash() +
-             "' does not match delta blockHash '" + m_blockHash + "'.";
+             "' does not match delta blockHash '" + m_blockHash.toHex() + "'.";
     }
     // Overflow check: mintSum + mint.amount().rawUnits() must not overflow.
     if (mint.amount().rawUnits() > 0 &&
@@ -177,7 +179,7 @@ std::string SupplyDelta::rejectionReason() const {
 std::string SupplyDelta::serialize() const {
   std::ostringstream oss;
   oss << "SupplyDelta{"
-      << "blockHeight=" << m_blockHeight << ";blockHash=" << m_blockHash
+      << "blockHeight=" << m_blockHeight << ";blockHash=" << m_blockHash.toHex()
       << ";epoch=" << m_epoch
       << ";supplyBeforeRaw=" << m_supplyBefore.rawUnits()
       << ";mintedRaw=" << m_mintedAmount.rawUnits()

@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "consensus/ValidatorPenaltyApplication.hpp"
 #include "core/TransactionPayload.hpp"
@@ -52,8 +53,8 @@ void testSupplyDomainRoundTrip() {
   const utils::Amount decoded = node::SupplyDomainCodec::decode(encoded);
   require(decoded == supply, "supply round-trip must preserve raw units");
 
-  const std::string root = node::SupplyDomainCodec::calculateRoot(supply);
-  require(!root.empty(), "supply root must not be empty");
+  const crypto::Hash256 root = node::SupplyDomainCodec::calculateRoot(supply);
+  require(!root.isZero(), "supply root must not be empty");
   require(node::SupplyDomainCodec::validateRoot(supply, root),
           "supply root must self-validate");
   require(!node::SupplyDomainCodec::validateRoot(
@@ -533,7 +534,8 @@ void testProtocolDomainCodecFullStateRoundTrip() {
   // though every individual domain still decodes fine on its own.
   std::map<std::string, std::string> tampered = domains;
   tampered["validator_weights"] =
-      node::ValidatorWeightsDomainCodec::calculateRoot(core::ValidatorRegistry());
+      node::ValidatorWeightsDomainCodec::calculateRoot(core::ValidatorRegistry())
+          .toHex();
   bool threw = false;
   try {
     node::ProtocolDomainCodec::decodeState(tampered);

@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/PersistentBlockStateSync.hpp"
 
 #include "core/ValidatorRegistry.hpp"
@@ -14,21 +15,21 @@ using namespace nodo::crypto;
 
 int main() {
     const std::int64_t now = 1700000100;
-    const std::string genesisHash(64, '0');
-    const std::string block1Hash(64, '1');
-    const std::string block2Hash(64, '2');
-    const std::string block3Hash(64, '3');
-    const std::string stateRoot1(64, 'a');
-    const std::string stateRoot2(64, 'b');
-    const std::string stateRoot3(64, 'c');
+    const nodo::crypto::Hash256 genesisHash = nodo::test::testHash("genesis-hash");
+    const nodo::crypto::Hash256 block1Hash = nodo::test::repeatedHash('1');
+    const nodo::crypto::Hash256 block2Hash = nodo::test::repeatedHash('2');
+    const nodo::crypto::Hash256 block3Hash = nodo::test::repeatedHash('3');
+    const nodo::crypto::Hash256 stateRoot1 = nodo::test::repeatedHash('a');
+    const nodo::crypto::Hash256 stateRoot2 = nodo::test::repeatedHash('b');
+    const nodo::crypto::Hash256 stateRoot3 = nodo::test::repeatedHash('c');
 
     const ValidatorRegistry registry;
     const CryptoPolicy policy = CryptoPolicy::developmentPolicy();
     const Bls12381SignatureProvider provider;
 
     PersistentSyncCheckpoint checkpoint = PersistentSyncCheckpoint::genesis(
-        "genesis-hash",
-        "state-root-0",
+        nodo::test::testHash("genesis-hash"),
+        nodo::test::testHash("state-root-0"),
         now
     );
 
@@ -102,8 +103,8 @@ int main() {
 
     PersistentBlockSyncItem broken(
         2,
-        std::string(64, '4'),
-        std::string(64, '9'),
+        nodo::test::repeatedHash('4'),
+        nodo::test::repeatedHash('9'),
         "Block{index=2}",
         stateRoot2,
         now + 5,

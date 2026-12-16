@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/RuntimeSupplyState.hpp"
 #include "economics/SupplyDelta.hpp"
 
@@ -29,7 +30,7 @@ nodo::economics::SupplyDelta burnDelta(
     std::int64_t burnRaw
 ) {
     return nodo::economics::SupplyDelta(
-        blockHeight, hash, 0,
+        blockHeight, nodo::test::testHash(hash), 0,
         supplyBefore,
         Amount::fromRawUnits(0),
         Amount::fromRawUnits(burnRaw),
@@ -57,7 +58,7 @@ void testApplyInvalidDeltaThrows() {
     RuntimeSupplyState state(Amount::fromRawUnits(1000));
     const nodo::economics::SupplyDelta invalidDelta(
         1,
-        "",
+        nodo::crypto::Hash256(),
         0,
         Amount::fromRawUnits(1000),
         Amount::fromRawUnits(0),

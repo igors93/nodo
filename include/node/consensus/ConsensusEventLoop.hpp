@@ -49,7 +49,7 @@ struct ConsensusTickResult {
   bool quorumFormed = false;
   bool blockFinalized = false;
   bool roundAdvanced = false;
-  std::string finalizedBlockHash;
+  std::optional<crypto::Hash256> finalizedBlockHash;
   std::uint64_t finalizedHeight = 0;
   std::string errorMessage;
 
@@ -196,7 +196,8 @@ private:
   const crypto::Signer *m_localSigner = nullptr;
 
   // BFT lock/vote state — reset when a new height is confirmed.
-  std::string m_lockedBlock = "";
+  // The block this validator is locked on; std::nullopt when unlocked.
+  std::optional<crypto::Hash256> m_lockedBlock;
   std::uint64_t m_lockedRound = 0;
   bool m_votedPrevote = false;
   bool m_votedPrecommit = false;

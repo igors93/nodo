@@ -1,7 +1,7 @@
 # ADR 0011: Fixed-function v1 without smart-contract execution
 
 **Status:** accepted Phase 1 design decision. It constrains the future v1
-contract; the `nodo/0.7` development runtime is not v1. Phase 2.1 and the
+contract; the `nodo/0.8` development runtime is not v1. Phase 2.1 and the
 execution gates in Phase 3 must implement the whole v1 contract before launch.
 
 ## Decision

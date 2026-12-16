@@ -12,12 +12,6 @@ namespace nodo::consensus {
 
 namespace {
 
-bool isSafeScalar(
-    const std::string& value
-) {
-  return utils::isSafeDelimitedText(value, std::string::npos, ";{}[]\n\r\t");
-}
-
 std::vector<std::string> splitTopLevel(
     const std::string& value,
     char separator
@@ -224,23 +218,23 @@ std::int64_t parseI64Strict(
 
 FinalizedBlockRecord::FinalizedBlockRecord()
     : m_blockIndex(0),
-      m_blockHash(""),
-      m_previousHash(""),
+      m_blockHash(),
+      m_previousHash(),
       m_round(0),
       m_finalizedAt(0),
       m_quorumCertificate() {}
 
 FinalizedBlockRecord::FinalizedBlockRecord(
     std::uint64_t blockIndex,
-    std::string blockHash,
-    std::string previousHash,
+    crypto::Hash256 blockHash,
+    crypto::Hash256 previousHash,
     std::uint64_t round,
     std::int64_t finalizedAt,
     QuorumCertificate quorumCertificate
 )
     : m_blockIndex(blockIndex),
-      m_blockHash(std::move(blockHash)),
-      m_previousHash(std::move(previousHash)),
+      m_blockHash(blockHash),
+      m_previousHash(previousHash),
       m_round(round),
       m_finalizedAt(finalizedAt),
       m_quorumCertificate(std::move(quorumCertificate)) {}
@@ -249,11 +243,11 @@ std::uint64_t FinalizedBlockRecord::blockIndex() const {
     return m_blockIndex;
 }
 
-const std::string& FinalizedBlockRecord::blockHash() const {
+const crypto::Hash256& FinalizedBlockRecord::blockHash() const {
     return m_blockHash;
 }
 
-const std::string& FinalizedBlockRecord::previousHash() const {
+const crypto::Hash256& FinalizedBlockRecord::previousHash() const {
     return m_previousHash;
 }
 
@@ -289,8 +283,8 @@ bool FinalizedBlockRecord::isStructurallyValid() const {
         return false;
     }
 
-    if (!isSafeScalar(m_blockHash) ||
-        !isSafeScalar(m_previousHash)) {
+    if (m_blockHash.isZero() ||
+        m_previousHash.isZero()) {
         return false;
     }
 
@@ -329,8 +323,8 @@ std::string FinalizedBlockRecord::serialize() const {
 
     oss << "FinalizedBlockRecord{"
         << "blockIndex=" << m_blockIndex
-        << ";blockHash=" << m_blockHash
-        << ";previousHash=" << m_previousHash
+        << ";blockHash=" << m_blockHash.toHex()
+        << ";previousHash=" << m_previousHash.toHex()
         << ";round=" << m_round
         << ";finalizedAt=" << m_finalizedAt
         << ";quorumCertificate=" << m_quorumCertificate.serialize()
@@ -366,8 +360,12 @@ FinalizedBlockRecord FinalizedBlockRecord::deserialize(
             requireField(fields, "blockIndex", "FinalizedBlockRecord"),
             "FinalizedBlockRecord.blockIndex"
         ),
-        requireField(fields, "blockHash", "FinalizedBlockRecord"),
-        requireField(fields, "previousHash", "FinalizedBlockRecord"),
+        crypto::Hash256::parseHex(
+            requireField(fields, "blockHash", "FinalizedBlockRecord"),
+            "FinalizedBlockRecord.blockHash"),
+        crypto::Hash256::parseHex(
+            requireField(fields, "previousHash", "FinalizedBlockRecord"),
+            "FinalizedBlockRecord.previousHash"),
         parseU64Strict(
             requireField(fields, "round", "FinalizedBlockRecord"),
             "FinalizedBlockRecord.round"
@@ -561,7 +559,7 @@ bool BlockFinalizationRegistry::hasFinalizedHeight(
 
 bool BlockFinalizationRegistry::isFinalizedBlock(
     std::uint64_t blockIndex,
-    const std::string& blockHash
+    const crypto::Hash256& blockHash
 ) const {
     const auto existing =
         m_recordsByHeight.find(blockIndex);

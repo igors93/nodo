@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "consensus/QuorumCertificate.hpp"
 #include "consensus/ValidatorVoteRecord.hpp"
 #include "core/ValidatorRegistry.hpp"
@@ -85,8 +86,8 @@ ValidatorRegistrationRecord registrationFor(
 ValidatorVoteRecord approveVote(
     const std::string& suffix,
     std::uint64_t blockIndex = 7,
-    const std::string& blockHash = "block-hash-consensus-a",
-    const std::string& previousHash = "previous-hash-consensus",
+    const nodo::crypto::Hash256& blockHash = nodo::test::testHash("block-hash-consensus-a"),
+    const nodo::crypto::Hash256& previousHash = nodo::test::testHash("previous-hash-consensus"),
     std::uint64_t round = 1,
     std::int64_t timestamp = kTimestamp
 ) {
@@ -159,7 +160,7 @@ void testVoteSignsAndVerifies() {
     requireCondition(
         vote.matchesBlock(
             7,
-            "block-hash-consensus-a",
+            nodo::test::testHash("block-hash-consensus-a"),
             1
         ),
         "Vote should match its target block."
@@ -171,14 +172,14 @@ void testQuorumCertificateRequiresMoreThanTwoThirds() {
         registryWithThreeValidators();
 
     const std::vector<ValidatorVoteRecord> twoVotes = {
-        approveVote("a", 7, "block-hash-consensus-qc", "previous-hash-consensus", 1, kTimestamp + 10),
-        approveVote("b", 7, "block-hash-consensus-qc", "previous-hash-consensus", 1, kTimestamp + 11)
+        approveVote("a", 7, nodo::test::testHash("block-hash-consensus-qc"), nodo::test::testHash("previous-hash-consensus"), 1, kTimestamp + 10),
+        approveVote("b", 7, nodo::test::testHash("block-hash-consensus-qc"), nodo::test::testHash("previous-hash-consensus"), 1, kTimestamp + 11)
     };
 
     const Bls12381SignatureProvider provider;
 
     const auto insufficient = QuorumCertificateBuilder::buildFromVotes(
-        7, "block-hash-consensus-qc", "previous-hash-consensus", 1,
+        7, nodo::test::testHash("block-hash-consensus-qc"), nodo::test::testHash("previous-hash-consensus"), 1,
         twoVotes, registry, CryptoPolicy::developmentPolicy(), provider);
     requireCondition(
         insufficient.status() == QuorumCertificateBuildStatus::NOT_ENOUGH_VALID_VOTES,
@@ -186,14 +187,14 @@ void testQuorumCertificateRequiresMoreThanTwoThirds() {
     );
 
     std::vector<ValidatorVoteRecord> votes = twoVotes;
-    votes.push_back(approveVote("c", 7, "block-hash-consensus-qc",
-                                "previous-hash-consensus", 1, kTimestamp + 12));
+    votes.push_back(approveVote("c", 7, nodo::test::testHash("block-hash-consensus-qc"),
+                                nodo::test::testHash("previous-hash-consensus"), 1, kTimestamp + 12));
 
     const auto result =
         QuorumCertificateBuilder::buildFromVotes(
             7,
-            "block-hash-consensus-qc",
-            "previous-hash-consensus",
+            nodo::test::testHash("block-hash-consensus-qc"),
+            nodo::test::testHash("previous-hash-consensus"),
             1,
             votes,
             registry,
@@ -227,7 +228,7 @@ void testQuorumCertificateRequiresMoreThanTwoThirds() {
     );
 
     const nodo::consensus::QuorumCertificate forgedLowThreshold(
-        7, "block-hash-consensus-qc", "previous-hash-consensus", 1,
+        7, nodo::test::testHash("block-hash-consensus-qc"), nodo::test::testHash("previous-hash-consensus"), 1,
         2 * ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS,
         3 * ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS,
         2 * ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS,
@@ -248,14 +249,14 @@ void testQuorumCertificateRejectsNoncanonicalHigherMetadata() {
                      "Fourth validator should register.");
 
     const std::vector<ValidatorVoteRecord> votes = {
-        approveVote("a", 7, "block-hash-consensus-high", "previous-hash-consensus", 1, kTimestamp + 10),
-        approveVote("b", 7, "block-hash-consensus-high", "previous-hash-consensus", 1, kTimestamp + 11),
-        approveVote("c", 7, "block-hash-consensus-high", "previous-hash-consensus", 1, kTimestamp + 12),
-        approveVote("d", 7, "block-hash-consensus-high", "previous-hash-consensus", 1, kTimestamp + 13)
+        approveVote("a", 7, nodo::test::testHash("block-hash-consensus-high"), nodo::test::testHash("previous-hash-consensus"), 1, kTimestamp + 10),
+        approveVote("b", 7, nodo::test::testHash("block-hash-consensus-high"), nodo::test::testHash("previous-hash-consensus"), 1, kTimestamp + 11),
+        approveVote("c", 7, nodo::test::testHash("block-hash-consensus-high"), nodo::test::testHash("previous-hash-consensus"), 1, kTimestamp + 12),
+        approveVote("d", 7, nodo::test::testHash("block-hash-consensus-high"), nodo::test::testHash("previous-hash-consensus"), 1, kTimestamp + 13)
     };
     const Bls12381SignatureProvider provider;
     const auto built = QuorumCertificateBuilder::buildFromVotes(
-        7, "block-hash-consensus-high", "previous-hash-consensus", 1,
+        7, nodo::test::testHash("block-hash-consensus-high"), nodo::test::testHash("previous-hash-consensus"), 1,
         std::vector<ValidatorVoteRecord>(votes.begin(), votes.begin() + 3), registry,
         CryptoPolicy::developmentPolicy(), provider);
     requireCondition(built.certified() &&
@@ -265,7 +266,7 @@ void testQuorumCertificateRejectsNoncanonicalHigherMetadata() {
     constexpr std::uint64_t allWeight =
         4 * ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS;
     const nodo::consensus::QuorumCertificate forgedHighThreshold(
-        7, "block-hash-consensus-high", "previous-hash-consensus", 1,
+        7, nodo::test::testHash("block-hash-consensus-high"), nodo::test::testHash("previous-hash-consensus"), 1,
         allWeight, allWeight, allWeight, registry.validatorSetRoot(), votes);
     requireCondition(!forgedHighThreshold.isStructurallyValid() &&
                          !forgedHighThreshold.verify(
@@ -278,8 +279,8 @@ void testQuorumRejectsDuplicateVoter() {
         registryWithThreeValidators();
 
     const std::vector<ValidatorVoteRecord> votes = {
-        approveVote("a", 7, "block-hash-consensus-dup", "previous-hash-consensus", 1, kTimestamp + 20),
-        approveVote("a", 7, "block-hash-consensus-dup", "previous-hash-consensus", 1, kTimestamp + 21)
+        approveVote("a", 7, nodo::test::testHash("block-hash-consensus-dup"), nodo::test::testHash("previous-hash-consensus"), 1, kTimestamp + 20),
+        approveVote("a", 7, nodo::test::testHash("block-hash-consensus-dup"), nodo::test::testHash("previous-hash-consensus"), 1, kTimestamp + 21)
     };
 
     const Bls12381SignatureProvider provider;
@@ -287,8 +288,8 @@ void testQuorumRejectsDuplicateVoter() {
     const auto result =
         QuorumCertificateBuilder::buildFromVotes(
             7,
-            "block-hash-consensus-dup",
-            "previous-hash-consensus",
+            nodo::test::testHash("block-hash-consensus-dup"),
+            nodo::test::testHash("previous-hash-consensus"),
             1,
             votes,
             registry,
@@ -320,8 +321,8 @@ void testQuorumRejectsUnregisteredVoter() {
     );
 
     const std::vector<ValidatorVoteRecord> votes = {
-        approveVote("a", 7, "block-hash-consensus-unregistered", "previous-hash-consensus", 1, kTimestamp + 32),
-        approveVote("x-unregistered", 7, "block-hash-consensus-unregistered", "previous-hash-consensus", 1, kTimestamp + 33)
+        approveVote("a", 7, nodo::test::testHash("block-hash-consensus-unregistered"), nodo::test::testHash("previous-hash-consensus"), 1, kTimestamp + 32),
+        approveVote("x-unregistered", 7, nodo::test::testHash("block-hash-consensus-unregistered"), nodo::test::testHash("previous-hash-consensus"), 1, kTimestamp + 33)
     };
 
     const Bls12381SignatureProvider provider;
@@ -329,8 +330,8 @@ void testQuorumRejectsUnregisteredVoter() {
     const auto result =
         QuorumCertificateBuilder::buildFromVotes(
             7,
-            "block-hash-consensus-unregistered",
-            "previous-hash-consensus",
+            nodo::test::testHash("block-hash-consensus-unregistered"),
+            nodo::test::testHash("previous-hash-consensus"),
             1,
             votes,
             registry,
@@ -349,8 +350,8 @@ void testQuorumRejectsConflictingBlockVote() {
         registryWithThreeValidators();
 
     const std::vector<ValidatorVoteRecord> votes = {
-        approveVote("a", 7, "block-hash-consensus-target", "previous-hash-consensus", 1, kTimestamp + 40),
-        approveVote("b", 7, "block-hash-consensus-other", "previous-hash-consensus", 1, kTimestamp + 41)
+        approveVote("a", 7, nodo::test::testHash("block-hash-consensus-target"), nodo::test::testHash("previous-hash-consensus"), 1, kTimestamp + 40),
+        approveVote("b", 7, nodo::test::testHash("block-hash-consensus-other"), nodo::test::testHash("previous-hash-consensus"), 1, kTimestamp + 41)
     };
 
     const Bls12381SignatureProvider provider;
@@ -358,8 +359,8 @@ void testQuorumRejectsConflictingBlockVote() {
     const auto result =
         QuorumCertificateBuilder::buildFromVotes(
             7,
-            "block-hash-consensus-target",
-            "previous-hash-consensus",
+            nodo::test::testHash("block-hash-consensus-target"),
+            nodo::test::testHash("previous-hash-consensus"),
             1,
             votes,
             registry,

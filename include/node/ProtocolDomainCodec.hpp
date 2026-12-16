@@ -9,6 +9,8 @@
 #include "node/StakingRegistry.hpp"
 #include "utils/Amount.hpp"
 
+#include "crypto/Hash256.hpp"
+
 #include <map>
 #include <string>
 #include <vector>
@@ -38,9 +40,9 @@ class SupplyDomainCodec {
 public:
   static std::string encode(const utils::Amount &supply);
   static utils::Amount decode(const std::string &encodedHex);
-  static std::string calculateRoot(const utils::Amount &supply);
+  static crypto::Hash256 calculateRoot(const utils::Amount &supply);
   static bool validateRoot(const utils::Amount &supply,
-                           const std::string &expectedRoot);
+                           const crypto::Hash256 &expectedRoot);
 };
 
 class BurnsDomainCodec {
@@ -48,37 +50,37 @@ public:
   static std::string encode(const std::vector<economics::BurnRecord> &burns);
   static std::vector<economics::BurnRecord>
   decode(const std::string &encodedHex);
-  static std::string
+  static crypto::Hash256
   calculateRoot(const std::vector<economics::BurnRecord> &burns);
   static bool validateRoot(const std::vector<economics::BurnRecord> &burns,
-                           const std::string &expectedRoot);
+                           const crypto::Hash256 &expectedRoot);
 };
 
 class StakingDomainCodec {
 public:
   static std::string encode(const StakingRegistry &staking);
   static StakingRegistry decode(const std::string &encodedHex);
-  static std::string calculateRoot(const StakingRegistry &staking);
+  static crypto::Hash256 calculateRoot(const StakingRegistry &staking);
   static bool validateRoot(const StakingRegistry &staking,
-                           const std::string &expectedRoot);
+                           const crypto::Hash256 &expectedRoot);
 };
 
 class GovernanceDomainCodec {
 public:
   static std::string encode(const GovernanceExecutor &governance);
   static GovernanceExecutor decode(const std::string &encodedHex);
-  static std::string calculateRoot(const GovernanceExecutor &governance);
+  static crypto::Hash256 calculateRoot(const GovernanceExecutor &governance);
   static bool validateRoot(const GovernanceExecutor &governance,
-                           const std::string &expectedRoot);
+                           const crypto::Hash256 &expectedRoot);
 };
 
 class ValidatorsDomainCodec {
 public:
   static std::string encode(const core::ValidatorRegistry &validators);
   static core::ValidatorRegistry decode(const std::string &encodedHex);
-  static std::string calculateRoot(const core::ValidatorRegistry &validators);
+  static crypto::Hash256 calculateRoot(const core::ValidatorRegistry &validators);
   static bool validateRoot(const core::ValidatorRegistry &validators,
-                           const std::string &expectedRoot);
+                           const crypto::Hash256 &expectedRoot);
 };
 
 class SlashingDomainCodec {
@@ -86,10 +88,10 @@ public:
   static std::string encode(const consensus::ValidatorPenaltyLedger &ledger);
   static consensus::ValidatorPenaltyLedger
   decode(const std::string &encodedHex);
-  static std::string
+  static crypto::Hash256
   calculateRoot(const consensus::ValidatorPenaltyLedger &ledger);
   static bool validateRoot(const consensus::ValidatorPenaltyLedger &ledger,
-                           const std::string &expectedRoot);
+                           const crypto::Hash256 &expectedRoot);
 };
 
 /*
@@ -97,13 +99,14 @@ public:
  * SMT-based commitment over validator consensus weights
  * (StateRootCalculator::calculateValidatorStateRoot), fully derived from the
  * `validators` domain. Root-only, so decodeState can cross-validate it
- * against the just-decoded validators registry.
+ * against the just-decoded validators registry. In the textual domain map its
+ * payload is the canonical hex text of the root.
  */
 class ValidatorWeightsDomainCodec {
 public:
-  static std::string calculateRoot(const core::ValidatorRegistry &validators);
+  static crypto::Hash256 calculateRoot(const core::ValidatorRegistry &validators);
   static bool validateRoot(const core::ValidatorRegistry &validators,
-                           const std::string &expectedRoot);
+                           const crypto::Hash256 &expectedRoot);
 };
 
 /*

@@ -223,7 +223,7 @@ void testProtectionLedgerRecordsCanEnterBlock() {
 
     const Block block(
         1,
-        "previous-block-hash",
+        nodo::crypto::sha256(std::string_view("previous-block-hash")),
         records,
         kTimestamp + 4
     );

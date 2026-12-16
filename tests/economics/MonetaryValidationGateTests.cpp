@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "economics/MonetaryValidationGate.hpp"
 
 #include <cassert>
@@ -39,13 +40,13 @@ nodo::economics::MintRecord makeMint(
         mintId, authId, "nodo1gate001",
         nodo::utils::Amount::fromRawUnits(rawUnits),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        epoch, blockIndex, blockHash, 1900000001
+        epoch, blockIndex, nodo::test::testHashText(blockHash), 1900000001
     );
 }
 
 void testGateAcceptsValidAuthorizedMintDelta() {
     const nodo::economics::SupplyDelta delta(
-        5, "gate-hash-A", 1,
+        5, nodo::test::testHash("gate-hash-A"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(300),
         nodo::utils::Amount::fromRawUnits(0),
@@ -63,7 +64,7 @@ void testGateAcceptsValidAuthorizedMintDelta() {
 
 void testGateRejectsUnauthorizedMintDelta() {
     const nodo::economics::SupplyDelta delta(
-        5, "gate-hash-B", 1,
+        5, nodo::test::testHash("gate-hash-B"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(0),
@@ -82,7 +83,7 @@ void testGateRejectsUnauthorizedMintDelta() {
 
 void testGateAcceptsBurnOnlyDelta() {
     const nodo::economics::SupplyDelta delta(
-        8, "gate-hash-C", 2,
+        8, nodo::test::testHash("gate-hash-C"), 2,
         nodo::utils::Amount::fromRawUnits(5000),
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(200),
@@ -107,7 +108,7 @@ void testGatePreservesFirewallRejectionReason() {
         nodo::utils::Amount::fromRawUnits(1000), "reason", "approver"
     );
     const nodo::economics::SupplyDelta delta(
-        5, "gate-hash-D", 1,
+        5, nodo::test::testHash("gate-hash-D"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(50),
         nodo::utils::Amount::fromRawUnits(0),
@@ -128,7 +129,7 @@ void testGatePreservesFirewallRejectionReason() {
 void testGateSerializeContainsKeyFields() {
     const nodo::economics::SupplyDelta delta =
         nodo::economics::SupplyDelta::noOp(
-            1, "gate-hash-noop", 1, nodo::utils::Amount::fromRawUnits(100)
+            1, nodo::test::testHash("gate-hash-noop"), 1, nodo::utils::Amount::fromRawUnits(100)
         );
     const auto result = nodo::economics::MonetaryValidationGate::validate(
         testPolicy(), delta, {}
@@ -150,7 +151,7 @@ void testGateStatusToString() {
 
 void testGatePreservesUnauthorizedMintFirewallStatus() {
     const nodo::economics::SupplyDelta delta(
-        5, "gate-hash-B2", 1,
+        5, nodo::test::testHash("gate-hash-B2"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(0),
@@ -168,7 +169,7 @@ void testGatePreservesUnauthorizedMintFirewallStatus() {
 void testGatePreservesInvalidSupplyDeltaFirewallStatus() {
     // Empty blockHash → INVALID_SUPPLY_DELTA
     const nodo::economics::SupplyDelta badDelta(
-        1, "", 1,
+        1, nodo::crypto::Hash256(), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(0),
@@ -186,7 +187,7 @@ void testGatePreservesInvalidSupplyDeltaFirewallStatus() {
 void testGateReturnsAcceptedFirewallStatusOnAccept() {
     const nodo::economics::SupplyDelta delta =
         nodo::economics::SupplyDelta::noOp(
-            1, "gate-hash-ok", 1, nodo::utils::Amount::fromRawUnits(100)
+            1, nodo::test::testHash("gate-hash-ok"), 1, nodo::utils::Amount::fromRawUnits(100)
         );
     const auto result = nodo::economics::MonetaryValidationGate::validate(
         testPolicy(), delta, {}
@@ -198,7 +199,7 @@ void testGateReturnsAcceptedFirewallStatusOnAccept() {
 void testGateSerializeIncludesFirewallStatus() {
     const nodo::economics::SupplyDelta delta =
         nodo::economics::SupplyDelta::noOp(
-            1, "gate-hash-ser", 1, nodo::utils::Amount::fromRawUnits(100)
+            1, nodo::test::testHash("gate-hash-ser"), 1, nodo::utils::Amount::fromRawUnits(100)
         );
     const auto result = nodo::economics::MonetaryValidationGate::validate(
         testPolicy(), delta, {}

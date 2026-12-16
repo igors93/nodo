@@ -24,10 +24,10 @@ std::string jsonError(const std::string &message) {
 std::string recordJson(const core::LedgerRecord &record) {
   std::ostringstream oss;
   oss << "{"
-      << "\"id\":" << jsonString(record.id())
+      << "\"id\":" << jsonString(record.id().toHex())
       << ",\"sourceId\":" << jsonString(record.sourceId()) << ",\"type\":"
       << jsonString(core::ledgerRecordTypeToString(record.type()))
-      << ",\"payloadHash\":" << jsonString(record.payloadHash())
+      << ",\"payloadHash\":" << jsonString(record.payloadHash().toHex())
       << ",\"timestamp\":" << record.timestamp() << "}";
   return oss.str();
 }
@@ -59,8 +59,8 @@ LightClientHeader buildHeader(const NodeRuntime &runtime,
                               const consensus::FinalizedBlockRecord &record) {
   const config::GenesisConfig &genesis = runtime.config().genesisConfig();
   const config::NetworkParameters &network = genesis.networkParameters();
-  const std::string validatorSetRoot =
-      record.quorumCertificate().validatorSetRoot().empty()
+  const crypto::Hash256 validatorSetRoot =
+      record.quorumCertificate().validatorSetRoot().isZero()
           ? runtime.validatorRegistry().validatorSetRoot()
           : record.quorumCertificate().validatorSetRoot();
   return LightClientHeader(
@@ -116,13 +116,13 @@ buildOrderedMerkleProof(const std::vector<std::string> &payloads,
   if (payloads.empty() || targetIndex >= payloads.size()) {
     return core::MerkleProof();
   }
-  std::vector<std::string> level;
+  std::vector<crypto::Hash256> level;
   level.reserve(payloads.size());
   for (std::size_t i = 0; i < payloads.size(); ++i) {
     level.push_back(core::MerkleTree::hashOrderedLeaf(i, payloads[i]));
   }
 
-  const std::string leafHash = level[targetIndex];
+  const crypto::Hash256 leafHash = level[targetIndex];
   std::vector<core::MerkleProofStep> steps;
   while (level.size() > 1) {
     const bool isRightChild = (targetIndex % 2) == 1;
@@ -132,11 +132,11 @@ buildOrderedMerkleProof(const std::vector<std::string> &payloads,
     }
     steps.push_back(core::MerkleProofStep{level[siblingIndex], isRightChild});
 
-    std::vector<std::string> next;
+    std::vector<crypto::Hash256> next;
     next.reserve((level.size() + 1) / 2);
     for (std::size_t i = 0; i < level.size(); i += 2) {
-      const std::string &left = level[i];
-      const std::string &right =
+      const crypto::Hash256 &left = level[i];
+      const crypto::Hash256 &right =
           (i + 1 < level.size()) ? level[i + 1] : level[i];
       next.push_back(core::MerkleTree::hashNode(left, right));
     }
@@ -255,11 +255,14 @@ std::string LightClientService::accountProofJson(const NodeRuntime &runtime,
   if (!proof.isValid()) {
     return jsonError("Failed to build account inclusion proof: " + address);
   }
-  const std::string accountRoot =
+  const std::optional<crypto::Hash256> accountRoot =
       core::StateRootCalculator::calculateAccountStateRoot(view);
+  if (!accountRoot.has_value()) {
+    return jsonError("Account state is invalid; no account root is available.");
+  }
   const LightClientAccountProof bundle(
       *header, address, accountJson(view.accountOrDefault(address)),
-      accountRoot, proof);
+      *accountRoot, proof);
   return bundle.serializeJson();
 }
 
@@ -269,11 +272,17 @@ LightClientService::transactionProofJson(const NodeRuntime &runtime,
   if (transactionId.empty()) {
     return jsonError("Missing transaction id.");
   }
+  const std::optional<crypto::Hash256> requestedId =
+      crypto::Hash256::fromHex(transactionId);
+  if (!requestedId.has_value()) {
+    return jsonError("Transaction id must be 64 lowercase hex characters.");
+  }
   for (const auto &block : runtime.blockchain().blocks()) {
     for (std::size_t recordIndex = 0; recordIndex < block.records().size();
          ++recordIndex) {
       const auto &record = block.records()[recordIndex];
-      if (record.id() != transactionId && record.sourceId() != transactionId) {
+      if (record.id() != *requestedId &&
+          record.sourceTransactionId() != *requestedId) {
         continue;
       }
       const auto header = headerAt(runtime, block.index());
@@ -291,7 +300,7 @@ LightClientService::transactionProofJson(const NodeRuntime &runtime,
         return jsonError("Failed to build transaction inclusion proof.");
       }
       const LightClientTransactionProof bundle(
-          *header, transactionId, recordJson(record),
+          *header, *requestedId, recordJson(record),
           block.recordsRoot(), proof, recordIndex, record.serialize());
       return bundle.serializeJson();
     }

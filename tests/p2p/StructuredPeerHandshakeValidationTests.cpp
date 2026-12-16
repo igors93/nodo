@@ -2,6 +2,7 @@
 // Covers: malformed payload rejected, missing genesis field rejected,
 // wrong genesis rejected via structured parse, self-handshake rejected.
 
+#include "../common/HashTestSupport.hpp"
 #include "node/ChainSyncMessages.hpp"
 #include "crypto/KeyPair.hpp"
 #include "p2p/GossipMesh.hpp"
@@ -42,7 +43,7 @@ PeerMetadata makePeer(
 }
 
 ChainStatusMessage makeStatus() {
-    return ChainStatusMessage("testnet", "chain-1", "1", 5, "hash-5", 5, "hash-5");
+    return ChainStatusMessage("testnet", "chain-1", "1", 5, nodo::test::testHash("hash-5"), 5, nodo::test::testHash("hash-5"));
 }
 
 std::string challengeNonce(char fill = 'a') {
@@ -142,7 +143,7 @@ void testWrongNetworkRejected() {
     );
     const crypto::KeyPair identity = makeIdentity("node-remote");
     const ChainStatusMessage remoteStatus(
-        "different-network", "chain-1", "1", 5, "hash-5", 5, "hash-5"
+        "different-network", "chain-1", "1", 5, nodo::test::testHash("hash-5"), 5, nodo::test::testHash("hash-5")
     );
     const NetworkEnvelope hello =
         PeerHandshakeManager::createHelloEnvelope(

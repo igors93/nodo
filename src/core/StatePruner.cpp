@@ -6,7 +6,7 @@ StatePruner::StatePruner(std::size_t keepRecentStatesCount)
     : m_keepRecentStatesCount(keepRecentStatesCount),
       m_prunedCount(0) {}
 
-void StatePruner::recordStateRoot(std::uint64_t blockHeight, const std::string& stateRoot) {
+void StatePruner::recordStateRoot(std::uint64_t blockHeight, const crypto::Hash256& stateRoot) {
     m_historicalStateRoots[blockHeight] = stateRoot;
 }
 
@@ -26,9 +26,12 @@ bool StatePruner::hasStateRoot(std::uint64_t blockHeight) const {
     return m_historicalStateRoots.find(blockHeight) != m_historicalStateRoots.end();
 }
 
-std::string StatePruner::getStateRoot(std::uint64_t blockHeight) const {
+std::optional<crypto::Hash256> StatePruner::getStateRoot(std::uint64_t blockHeight) const {
     const auto it = m_historicalStateRoots.find(blockHeight);
-    return (it != m_historicalStateRoots.end()) ? it->second : "";
+    if (it == m_historicalStateRoots.end()) {
+        return std::nullopt;
+    }
+    return it->second;
 }
 
 std::size_t StatePruner::prunedCount() const {

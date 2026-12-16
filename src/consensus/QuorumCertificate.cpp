@@ -13,12 +13,6 @@ namespace nodo::consensus {
 
 namespace {
 
-bool isSafeScalar(
-    const std::string& value
-) {
-  return utils::isSafeDelimitedText(value, std::string::npos, ";{}[]\n\r\t");
-}
-
 bool hasDuplicateVoter(
     const std::vector<ValidatorVoteRecord>& votes
 ) {
@@ -257,45 +251,45 @@ std::string quorumCertificateBuildStatusToString(
 
 QuorumCertificate::QuorumCertificate()
     : m_blockIndex(0),
-      m_blockHash(""),
-      m_previousHash(""),
+      m_blockHash(),
+      m_previousHash(),
       m_round(0),
       m_requiredVotingWeight(0),
       m_totalVotingWeight(0),
       m_signedVotingWeight(0),
-      m_validatorSetRoot(""),
+      m_validatorSetRoot(),
       m_votes() {}
 
 QuorumCertificate::QuorumCertificate(
     std::uint64_t blockIndex,
-    std::string blockHash,
-    std::string previousHash,
+    crypto::Hash256 blockHash,
+    crypto::Hash256 previousHash,
     std::uint64_t round,
     std::uint64_t requiredVotingWeight,
     std::uint64_t totalVotingWeight,
     std::uint64_t signedVotingWeight,
-    std::string validatorSetRoot,
+    crypto::Hash256 validatorSetRoot,
     std::vector<ValidatorVoteRecord> votes
 )
     : m_blockIndex(blockIndex),
-      m_blockHash(std::move(blockHash)),
-      m_previousHash(std::move(previousHash)),
+      m_blockHash(blockHash),
+      m_previousHash(previousHash),
       m_round(round),
       m_requiredVotingWeight(requiredVotingWeight),
       m_totalVotingWeight(totalVotingWeight),
       m_signedVotingWeight(signedVotingWeight),
-      m_validatorSetRoot(std::move(validatorSetRoot)),
+      m_validatorSetRoot(validatorSetRoot),
       m_votes(std::move(votes)) {}
 
 std::uint64_t QuorumCertificate::blockIndex() const {
     return m_blockIndex;
 }
 
-const std::string& QuorumCertificate::blockHash() const {
+const crypto::Hash256& QuorumCertificate::blockHash() const {
     return m_blockHash;
 }
 
-const std::string& QuorumCertificate::previousHash() const {
+const crypto::Hash256& QuorumCertificate::previousHash() const {
     return m_previousHash;
 }
 
@@ -315,7 +309,7 @@ std::uint64_t QuorumCertificate::signedVotingWeight() const {
     return m_signedVotingWeight;
 }
 
-const std::string& QuorumCertificate::validatorSetRoot() const {
+const crypto::Hash256& QuorumCertificate::validatorSetRoot() const {
     return m_validatorSetRoot;
 }
 
@@ -349,9 +343,11 @@ bool QuorumCertificate::isStructurallyValid() const {
         return false;
     }
 
-    if (!isSafeScalar(m_blockHash) ||
-        !isSafeScalar(m_previousHash) ||
-        !isSafeScalar(m_validatorSetRoot)) {
+    // A certificate always names a real block, parent and validator set; the
+    // all-zero value only exists in a default-constructed certificate.
+    if (m_blockHash.isZero() ||
+        m_previousHash.isZero() ||
+        m_validatorSetRoot.isZero()) {
         return false;
     }
 
@@ -453,13 +449,13 @@ std::string QuorumCertificate::serialize() const {
 
     oss << "QuorumCertificate{"
         << "blockIndex=" << m_blockIndex
-        << ";blockHash=" << m_blockHash
-        << ";previousHash=" << m_previousHash
+        << ";blockHash=" << m_blockHash.toHex()
+        << ";previousHash=" << m_previousHash.toHex()
         << ";round=" << m_round
         << ";requiredVotingWeight=" << m_requiredVotingWeight
         << ";totalVotingWeight=" << m_totalVotingWeight
         << ";signedVotingWeight=" << m_signedVotingWeight
-        << ";validatorSetRoot=" << m_validatorSetRoot
+        << ";validatorSetRoot=" << m_validatorSetRoot.toHex()
         << ";votes=[";
 
     for (std::size_t index = 0; index < m_votes.size(); ++index) {
@@ -505,8 +501,14 @@ QuorumCertificate QuorumCertificate::deserialize(
             requireField(fields, "blockIndex", "QuorumCertificate"),
             "QuorumCertificate.blockIndex"
         ),
-        requireField(fields, "blockHash", "QuorumCertificate"),
-        requireField(fields, "previousHash", "QuorumCertificate"),
+        crypto::Hash256::parseHex(
+            requireField(fields, "blockHash", "QuorumCertificate"),
+            "QuorumCertificate.blockHash"
+        ),
+        crypto::Hash256::parseHex(
+            requireField(fields, "previousHash", "QuorumCertificate"),
+            "QuorumCertificate.previousHash"
+        ),
         parseU64Strict(
             requireField(fields, "round", "QuorumCertificate"),
             "QuorumCertificate.round"
@@ -523,7 +525,10 @@ QuorumCertificate QuorumCertificate::deserialize(
             requireField(fields, "signedVotingWeight", "QuorumCertificate"),
             "QuorumCertificate.signedVotingWeight"
         ),
-        requireField(fields, "validatorSetRoot", "QuorumCertificate"),
+        crypto::Hash256::parseHex(
+            requireField(fields, "validatorSetRoot", "QuorumCertificate"),
+            "QuorumCertificate.validatorSetRoot"
+        ),
         parseVotes(
             requireField(fields, "votes", "QuorumCertificate")
         )
@@ -621,8 +626,8 @@ std::uint64_t QuorumCertificateBuilder::requiredVotingWeight(
 
 QuorumCertificateBuildResult QuorumCertificateBuilder::buildFromVotes(
     std::uint64_t blockIndex,
-    const std::string& blockHash,
-    const std::string& previousHash,
+    const crypto::Hash256& blockHash,
+    const crypto::Hash256& previousHash,
     std::uint64_t round,
     const std::vector<ValidatorVoteRecord>& candidateVotes,
     const core::ValidatorRegistry& validatorRegistry,
@@ -633,8 +638,8 @@ QuorumCertificateBuildResult QuorumCertificateBuilder::buildFromVotes(
 ) {
     if (blockIndex == 0 ||
         round == 0 ||
-        !isSafeScalar(blockHash) ||
-        !isSafeScalar(previousHash) ||
+        blockHash.isZero() ||
+        previousHash.isZero() ||
         candidateVotes.empty()) {
         return QuorumCertificateBuildResult::rejected(
             QuorumCertificateBuildStatus::INVALID_INPUT,

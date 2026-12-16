@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "core/ProtocolLimits.hpp"
 #include "node/PersistentBlockStateSync.hpp"
 
@@ -10,10 +11,10 @@ int main() {
   const std::int64_t now = 1700000000;
 
   PersistentSyncCheckpoint checkpoint = PersistentSyncCheckpoint::genesis(
-      "genesis-hash", "genesis-state-root", now);
+      nodo::test::testHash("genesis-hash"), nodo::test::testHash("genesis-state-root"), now);
 
   ChainStatusMessage sameHeight("localnet", "chain-a", "proto-v1", 0,
-                                "genesis-hash", 0, "genesis-hash");
+                                nodo::test::testHash("genesis-hash"), 0, nodo::test::testHash("genesis-hash"));
 
   auto noSync = PersistentBlockStateSyncPlanner::planFromRemoteStatus(
       checkpoint, sameHeight, "node-a", "node-b", 32, now + 1);
@@ -21,13 +22,13 @@ int main() {
   assert(noSync.notRequired());
 
   ChainStatusMessage unfinalizedAhead("localnet", "chain-a", "proto-v1", 10,
-                                      "block-10", 0, "genesis-hash");
+                                      nodo::test::testHash("block-10"), 0, nodo::test::testHash("genesis-hash"));
   assert(PersistentBlockStateSyncPlanner::planFromRemoteStatus(
              checkpoint, unfinalizedAhead, "node-a", "node-b", 32, now + 1)
              .notRequired());
 
-  ChainStatusMessage ahead("localnet", "chain-a", "proto-v1", 10, "block-10",
-                           10, "block-10");
+  ChainStatusMessage ahead("localnet", "chain-a", "proto-v1", 10, nodo::test::testHash("block-10"),
+                           10, nodo::test::testHash("block-10"));
 
   auto blockPlan = PersistentBlockStateSyncPlanner::planFromRemoteStatus(
       checkpoint, ahead, "node-a", "node-b", 4, now + 2);
@@ -38,15 +39,15 @@ int main() {
   assert(blockPlan.blockRequest()->locator().fromHeight() == 1);
   assert(blockPlan.blockRequest()->locator().maxBlocks() == 1);
   assert(blockPlan.blockRequest()->locator().knownAncestorHashes().front() ==
-         "genesis-hash");
+         nodo::test::testHash("genesis-hash"));
 
   // All gaps, regardless of size, use incremental block sync.
   // Snapshot sync is rejected at the applier level until runtime hydration
   // from snapshots is fully implemented.
   ChainStatusMessage nearThreshold(
       "localnet", "chain-a", "proto-v1",
-      PersistentSyncPlan::SNAPSHOT_GAP_THRESHOLD - 1, "block-499",
-      PersistentSyncPlan::SNAPSHOT_GAP_THRESHOLD - 1, "block-499");
+      PersistentSyncPlan::SNAPSHOT_GAP_THRESHOLD - 1, nodo::test::testHash("block-499"),
+      PersistentSyncPlan::SNAPSHOT_GAP_THRESHOLD - 1, nodo::test::testHash("block-499"));
 
   auto nearThresholdPlan =
       PersistentBlockStateSyncPlanner::planFromRemoteStatus(
@@ -58,7 +59,7 @@ int main() {
   // Large gaps also use REQUEST_BLOCKS; batch size is capped by
   // maxBlocksPerRequest.
   ChainStatusMessage farAhead("localnet", "chain-a", "proto-v1", 10000,
-                              "block-10000", 10000, "block-10000");
+                              nodo::test::testHash("block-10000"), 10000, nodo::test::testHash("block-10000"));
 
   auto farAheadPlan = PersistentBlockStateSyncPlanner::planFromRemoteStatus(
       checkpoint, farAhead, "node-a", "node-b", 512, now + 4);
@@ -73,8 +74,8 @@ int main() {
 
   // Manifest deserialize round-trip.
   const PersistentSnapshotSyncManifest original(
-      "node-origin", 43200, "epoch1-block-hash", "epoch1-state-root",
-      "epoch1-snapshot-digest", now + 10);
+      "node-origin", 43200, nodo::test::testHash("epoch1-block-hash"), nodo::test::testHash("epoch1-state-root"),
+      nodo::test::testHash("epoch1-snapshot-digest"), now + 10);
   const std::string serialized = original.serialize();
   const PersistentSnapshotSyncManifest roundTrip =
       PersistentSnapshotSyncManifest::deserialize(serialized);

@@ -1,3 +1,4 @@
+#include "crypto/Hash256.hpp"
 #include "core/AccountState.hpp"
 #include "core/AccountStateView.hpp"
 #include "core/StateCommitment.hpp"
@@ -10,8 +11,8 @@
 
 namespace {
 
-const std::string BLOCK_HASH =
-    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const nodo::crypto::Hash256 BLOCK_HASH = nodo::crypto::Hash256::parseHex(
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 
 nodo::core::AccountStateView makeAccountsInOriginalOrder() {
     nodo::core::AccountStateView view;

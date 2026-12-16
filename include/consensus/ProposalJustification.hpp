@@ -58,7 +58,7 @@ public:
    */
   static bool permitsUnlock(const ProposalJustification &justification,
                             std::uint64_t lockedRound,
-                            const std::string &candidateBlockHash,
+                            const crypto::Hash256 &candidateBlockHash,
                             std::uint64_t round,
                             const core::ValidatorRegistry &validators,
                             const crypto::CryptoPolicy &policy,

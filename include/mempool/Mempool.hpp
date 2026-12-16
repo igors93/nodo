@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -91,16 +92,16 @@ public:
     MempoolAdmissionResult();
 
     static MempoolAdmissionResult accepted(
-        std::string transactionId
+        const crypto::Hash256& transactionId
     );
 
     static MempoolAdmissionResult duplicate(
-        std::string transactionId
+        const crypto::Hash256& transactionId
     );
 
     static MempoolAdmissionResult replaced(
-        std::string transactionId,
-        std::string replacedTransactionId
+        const crypto::Hash256& transactionId,
+        const crypto::Hash256& replacedTransactionId
     );
 
     static MempoolAdmissionResult rejected(
@@ -110,8 +111,10 @@ public:
 
     MempoolAdmissionStatus status() const;
     const std::string& reason() const;
-    const std::string& transactionId() const;
-    const std::string& replacedTransactionId() const;
+    // Set for accepted, duplicate and replaced results.
+    const std::optional<crypto::Hash256>& transactionId() const;
+    // Set for replaced results only.
+    const std::optional<crypto::Hash256>& replacedTransactionId() const;
 
     bool accepted() const;
     bool duplicate() const;
@@ -123,8 +126,8 @@ public:
 private:
     MempoolAdmissionStatus m_status;
     std::string m_reason;
-    std::string m_transactionId;
-    std::string m_replacedTransactionId;
+    std::optional<crypto::Hash256> m_transactionId;
+    std::optional<crypto::Hash256> m_replacedTransactionId;
 };
 
 /*
@@ -172,15 +175,15 @@ public:
     );
 
     bool contains(
-        const std::string& transactionId
+        const crypto::Hash256& transactionId
     ) const;
 
     const MempoolEntry* entry(
-        const std::string& transactionId
+        const crypto::Hash256& transactionId
     ) const;
 
     bool removeTransaction(
-        const std::string& transactionId
+        const crypto::Hash256& transactionId
     );
 
     std::size_t removeConflicting(
@@ -239,8 +242,8 @@ public:
 
 private:
     MempoolConfig m_config;
-    std::map<std::string, MempoolEntry> m_entriesById;
-    std::map<std::string, std::string> m_transactionIdBySenderNonce;
+    std::map<crypto::Hash256, MempoolEntry> m_entriesById;
+    std::map<std::string, crypto::Hash256> m_transactionIdBySenderNonce;
     std::size_t m_currentMempoolSizeBytes{0};
 
     static std::string senderNonceKey(

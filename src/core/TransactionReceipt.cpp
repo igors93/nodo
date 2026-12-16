@@ -40,7 +40,7 @@ std::string transactionReceiptStatusToString(
 }
 
 TransactionReceipt::TransactionReceipt()
-    : m_transactionId(""),
+    : m_transactionId(),
       m_transactionType(TransactionType::TRANSFER),
       m_status(TransactionReceiptStatus::REJECTED),
       m_fromAddress(""),
@@ -49,12 +49,12 @@ TransactionReceipt::TransactionReceipt()
       m_fee(),
       m_senderNonceBefore(0),
       m_senderNonceAfter(0),
-      m_stateRootAfter(""),
+      m_stateRootAfter(),
       m_touchedDomains(),
       m_reason("Uninitialized transaction receipt.") {}
 
 TransactionReceipt::TransactionReceipt(
-    std::string transactionId,
+    crypto::Hash256 transactionId,
     TransactionType transactionType,
     TransactionReceiptStatus status,
     std::string fromAddress,
@@ -63,10 +63,10 @@ TransactionReceipt::TransactionReceipt(
     utils::Amount fee,
     std::uint64_t senderNonceBefore,
     std::uint64_t senderNonceAfter,
-    std::string stateRootAfter,
+    crypto::Hash256 stateRootAfter,
     std::vector<std::string> touchedDomains,
     std::string reason
-) : m_transactionId(std::move(transactionId)),
+) : m_transactionId(transactionId),
     m_transactionType(transactionType),
     m_status(status),
     m_fromAddress(std::move(fromAddress)),
@@ -75,12 +75,12 @@ TransactionReceipt::TransactionReceipt(
     m_fee(fee),
     m_senderNonceBefore(senderNonceBefore),
     m_senderNonceAfter(senderNonceAfter),
-    m_stateRootAfter(std::move(stateRootAfter)),
+    m_stateRootAfter(stateRootAfter),
     m_touchedDomains(std::move(touchedDomains)),
     m_reason(std::move(reason)) {}
 
 TransactionReceipt TransactionReceipt::applied(
-    std::string transactionId,
+    crypto::Hash256 transactionId,
     TransactionType transactionType,
     std::string fromAddress,
     std::string toAddress,
@@ -88,7 +88,7 @@ TransactionReceipt TransactionReceipt::applied(
     utils::Amount fee,
     std::uint64_t senderNonceBefore,
     std::uint64_t senderNonceAfter,
-    std::string stateRootAfter,
+    crypto::Hash256 stateRootAfter,
     std::vector<std::string> touchedDomains
 ) {
     return TransactionReceipt(
@@ -108,14 +108,14 @@ TransactionReceipt TransactionReceipt::applied(
 }
 
 TransactionReceipt TransactionReceipt::rejected(
-    std::string transactionId,
+    crypto::Hash256 transactionId,
     TransactionType transactionType,
     std::string fromAddress,
     std::string toAddress,
     utils::Amount amount,
     utils::Amount fee,
     std::uint64_t senderNonceBefore,
-    std::string stateRootAfter,
+    crypto::Hash256 stateRootAfter,
     std::vector<std::string> touchedDomains,
     std::string reason
 ) {
@@ -135,7 +135,7 @@ TransactionReceipt TransactionReceipt::rejected(
     );
 }
 
-const std::string& TransactionReceipt::transactionId() const {
+const crypto::Hash256& TransactionReceipt::transactionId() const {
     return m_transactionId;
 }
 
@@ -169,7 +169,7 @@ std::uint64_t TransactionReceipt::senderNonceAfter() const {
     return m_senderNonceAfter;
 }
 
-const std::string& TransactionReceipt::stateRootAfter() const {
+const crypto::Hash256& TransactionReceipt::stateRootAfter() const {
     return m_stateRootAfter;
 }
 
@@ -186,10 +186,10 @@ bool TransactionReceipt::applied() const {
 }
 
 bool TransactionReceipt::isValid() const {
-    if (!isSafeScalar(m_transactionId, 128) ||
+    if (m_transactionId.isZero() ||
         !isSafeScalar(m_fromAddress, 200) ||
         !isSafeScalar(m_toAddress, 200) ||
-        !isSafeScalar(m_stateRootAfter, 128) ||
+        m_stateRootAfter.isZero() ||
         !TransactionTypePolicyRegistry::hasPolicy(m_transactionType) ||
         m_amount.isNegative() ||
         m_fee.isNegative()) {
@@ -218,7 +218,7 @@ std::string TransactionReceipt::serialize() const {
     std::ostringstream output;
 
     output << "TransactionReceipt{"
-           << "transactionId=" << m_transactionId
+           << "transactionId=" << m_transactionId.toHex()
            << ";transactionType=" << transactionTypeToString(m_transactionType)
            << ";status=" << transactionReceiptStatusToString(m_status)
            << ";fromAddress=" << m_fromAddress
@@ -227,7 +227,7 @@ std::string TransactionReceipt::serialize() const {
            << ";feeRaw=" << m_fee.rawUnits()
            << ";senderNonceBefore=" << m_senderNonceBefore
            << ";senderNonceAfter=" << m_senderNonceAfter
-           << ";stateRootAfter=" << m_stateRootAfter
+           << ";stateRootAfter=" << m_stateRootAfter.toHex()
            << ";touchedDomains=";
     for (std::size_t i = 0; i < m_touchedDomains.size(); ++i) {
         if (i != 0) output << ',';

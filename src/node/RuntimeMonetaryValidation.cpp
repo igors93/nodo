@@ -120,7 +120,7 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
     // Use the explicitly provided supplyBefore (cumulative from supply state).
 
     const std::uint64_t blockHeight = candidateBlock.index();
-    const std::string& blockHash = candidateBlock.hash();
+    const crypto::Hash256& blockHash = candidateBlock.hash();
     std::uint64_t deltaEpoch = blockHeight == 0
         ? 0
         : ValidatorLifecycle::epochIndexForBlock(blockHeight);
@@ -167,7 +167,7 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
             const core::Transaction tx = core::Transaction::deserialize(record.payload());
             if (tx.type() != core::TransactionType::BURN) continue;
             burnRecords.emplace_back(
-                tx.id(), blockHeight, deltaEpoch, tx.fromAddress(), tx.amount(),
+                tx.id().toHex(), blockHeight, deltaEpoch, tx.fromAddress(), tx.amount(),
                 "voluntary burn", economics::BurnType::VOLUNTARY_BURN
             );
         }
@@ -196,7 +196,7 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
                 reward.deterministicId(), authorizationId,
                 reward.validatorAddress(), reward.amount(),
                 economics::MintReason::NETWORK_DEFENSE_REWARD,
-                deltaEpoch, blockHeight, blockHash, reward.timestamp()
+                deltaEpoch, blockHeight, blockHash.toHex(), reward.timestamp()
             );
         }
         authorizations.emplace_back(

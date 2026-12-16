@@ -1,11 +1,10 @@
 #include "serialization/CanonicalHash.hpp"
 
-#include "crypto/hash.h"
 #include "serialization/CanonicalWriter.hpp"
 
 namespace nodo::serialization {
 
-std::string CanonicalHash::hashBytes(
+crypto::Hash256 CanonicalHash::hashBytes(
     const std::vector<unsigned char>& bytes,
     const std::string& domain
 ) {
@@ -13,20 +12,10 @@ std::string CanonicalHash::hashBytes(
     writer.writeString(domain);
     writer.writeBytes(bytes);
 
-    char output[NODO_HASH_BUFFER_SIZE] = {0};
-    const std::vector<unsigned char>& canonical = writer.bytes();
-
-    nodo_hash_bytes(
-        canonical.data(),
-        static_cast<unsigned long long>(canonical.size()),
-        output,
-        sizeof(output)
-    );
-
-    return std::string(output);
+    return crypto::sha256(writer.bytes());
 }
 
-std::string CanonicalHash::hashString(
+crypto::Hash256 CanonicalHash::hashString(
     const std::string& value,
     const std::string& domain
 ) {

@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "node/PersistentBlockStateSync.hpp"
 
@@ -31,8 +32,8 @@ void testCheckpointRoundTrip() {
     const PersistentSyncCheckpoint cp(
         PersistentSyncCheckpoint::SCHEMA_VERSION,
         42,
-        "abc123blockHash",
-        "xyz789stateRoot",
+        nodo::test::testHash("abc123blockHash"),
+        nodo::test::testHash("xyz789stateRoot"),
         PersistentSyncStatus::COMPLETE,
         "peer-node-1",
         kNow
@@ -48,9 +49,9 @@ void testCheckpointRoundTrip() {
     const auto& loaded = readResult.checkpoint();
     require(loaded.finalizedHeight() == 42,
             "Loaded height must match saved height.");
-    require(loaded.finalizedBlockHash() == "abc123blockHash",
+    require(loaded.finalizedBlockHash() == nodo::test::testHash("abc123blockHash"),
             "Loaded block hash must match saved block hash.");
-    require(loaded.finalizedStateRoot() == "xyz789stateRoot",
+    require(loaded.finalizedStateRoot() == nodo::test::testHash("xyz789stateRoot"),
             "Loaded state root must match saved state root.");
     require(loaded.sourcePeerId() == "peer-node-1",
             "Loaded peer ID must match saved peer ID.");
@@ -66,8 +67,8 @@ void testCheckpointAdvancesAcrossMultipleSaves() {
         const PersistentSyncCheckpoint cp(
             PersistentSyncCheckpoint::SCHEMA_VERSION,
             h,
-            "hash-" + std::to_string(h),
-            "root-" + std::to_string(h),
+            nodo::test::testHash("hash-" + std::to_string(h)),
+            nodo::test::testHash("root-" + std::to_string(h)),
             PersistentSyncStatus::COMPLETE,
             "peer",
             kNow
@@ -80,7 +81,7 @@ void testCheckpointAdvancesAcrossMultipleSaves() {
     require(readResult.loaded(), "Checkpoint must be loadable after multiple saves.");
     require(readResult.checkpoint().finalizedHeight() == 5,
             "Final checkpoint height must be 5 (last written).");
-    require(readResult.checkpoint().finalizedBlockHash() == "hash-5",
+    require(readResult.checkpoint().finalizedBlockHash() == nodo::test::testHash("hash-5"),
             "Final checkpoint block hash must correspond to height 5.");
 }
 

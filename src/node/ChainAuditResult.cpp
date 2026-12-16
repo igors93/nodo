@@ -24,8 +24,8 @@ ChainAuditResult::ChainAuditResult()
       m_networkName(""),
       m_cryptoProfile(""),
       m_latestHeight(0),
-      m_latestHash(""),
-      m_latestStateRoot(""),
+      m_latestHash(),
+      m_latestStateRoot(),
       m_loadedBlockCount(0),
       m_loadedMempoolTransactionCount(0),
       m_validatorCount(0) {}
@@ -34,8 +34,8 @@ ChainAuditResult ChainAuditResult::passed(
     std::string networkName,
     std::string cryptoProfile,
     std::uint64_t latestHeight,
-    std::string latestHash,
-    std::string latestStateRoot,
+    crypto::Hash256 latestHash,
+    crypto::Hash256 latestStateRoot,
     std::size_t loadedBlockCount,
     std::size_t loadedMempoolTransactionCount,
     std::size_t validatorCount
@@ -46,8 +46,8 @@ ChainAuditResult ChainAuditResult::passed(
     result.m_networkName = std::move(networkName);
     result.m_cryptoProfile = std::move(cryptoProfile);
     result.m_latestHeight = latestHeight;
-    result.m_latestHash = std::move(latestHash);
-    result.m_latestStateRoot = std::move(latestStateRoot);
+    result.m_latestHash = latestHash;
+    result.m_latestStateRoot = latestStateRoot;
     result.m_loadedBlockCount = loadedBlockCount;
     result.m_loadedMempoolTransactionCount = loadedMempoolTransactionCount;
     result.m_validatorCount = validatorCount;
@@ -75,8 +75,8 @@ bool ChainAuditResult::passed() const {
     return m_status == ChainAuditStatus::PASSED &&
            !m_networkName.empty() &&
            !m_cryptoProfile.empty() &&
-           !m_latestHash.empty() &&
-           !m_latestStateRoot.empty();
+           !m_latestHash.isZero() &&
+           !m_latestStateRoot.isZero();
 }
 
 const std::string& ChainAuditResult::networkName() const {
@@ -91,11 +91,11 @@ std::uint64_t ChainAuditResult::latestHeight() const {
     return m_latestHeight;
 }
 
-const std::string& ChainAuditResult::latestHash() const {
+const crypto::Hash256& ChainAuditResult::latestHash() const {
     return m_latestHash;
 }
 
-const std::string& ChainAuditResult::latestStateRoot() const {
+const crypto::Hash256& ChainAuditResult::latestStateRoot() const {
     return m_latestStateRoot;
 }
 
@@ -128,8 +128,8 @@ std::string ChainAuditResult::serialize() const {
         << ";networkName=" << m_networkName
         << ";cryptoProfile=" << m_cryptoProfile
         << ";latestHeight=" << m_latestHeight
-        << ";latestHash=" << m_latestHash
-        << ";latestStateRoot=" << m_latestStateRoot
+        << ";latestHash=" << m_latestHash.toHex()
+        << ";latestStateRoot=" << m_latestStateRoot.toHex()
         << ";loadedBlockCount=" << m_loadedBlockCount
         << ";loadedMempoolTransactionCount=" << m_loadedMempoolTransactionCount
         << ";validatorCount=" << m_validatorCount
@@ -151,8 +151,8 @@ std::string ChainAuditResult::toHumanReadableString() const {
            << "Network: " << m_networkName << "\n"
            << "Crypto profile: " << m_cryptoProfile << "\n"
            << "Latest height: " << m_latestHeight << "\n"
-           << "Latest hash: " << m_latestHash << "\n"
-           << "Latest state root: " << m_latestStateRoot << "\n"
+           << "Latest hash: " << m_latestHash.toHex() << "\n"
+           << "Latest state root: " << m_latestStateRoot.toHex() << "\n"
            << "Loaded finalized blocks: " << m_loadedBlockCount << "\n"
            << "Loaded mempool transactions: " << m_loadedMempoolTransactionCount << "\n"
            << "Validators: " << m_validatorCount << "\n";

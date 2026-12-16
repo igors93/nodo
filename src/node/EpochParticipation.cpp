@@ -1,7 +1,7 @@
 #include "node/EpochParticipation.hpp"
 
 #include "consensus/ProposerSchedule.hpp"
-#include "crypto/hash.h"
+#include "crypto/Hash256.hpp"
 #include "node/ProtectionRewards.hpp"
 
 #include <algorithm>
@@ -41,10 +41,9 @@ std::uint64_t checkedAdd(
     return left + right;
 }
 
+// Textual digest identifier for the economic evidence documents.
 std::string digest(const std::string& value) {
-    char output[NODO_HASH_BUFFER_SIZE] = {0};
-    nodo_hash_string(value.c_str(), output, sizeof(output));
-    return std::string(output);
+    return crypto::sha256(std::string_view(value.c_str())).toHex();
 }
 
 std::map<std::string, PreviousScore> previousScores(
@@ -213,7 +212,7 @@ EpochParticipationSnapshot EpochParticipation::build(
             proposerCounter.acceptedProposals, 1, "Accepted proposals"
         );
         proposerCounter.proposalEvidence << height << ':' << finalized->round()
-            << ':' << finalized->blockHash() << '|';
+            << ':' << finalized->blockHash().toHex() << '|';
         targetWorkWeight = checkedAdd(targetWorkWeight, 1, "Epoch target work");
 
         std::set<std::string> voters;
@@ -226,12 +225,15 @@ EpochParticipationSnapshot EpochParticipation::build(
             ParticipationCounter& counter = counters[vote.validatorAddress()];
             counter.acceptedVotes = checkedAdd(counter.acceptedVotes, 1, "Accepted votes");
             counter.voteEvidence << height << ':' << finalized->round()
-                << ':' << finalized->blockHash() << '|';
+                << ':' << finalized->blockHash().toHex() << '|';
         }
         if (height == std::numeric_limits<std::uint64_t>::max()) break;
     }
 
-    const std::string evidenceBlockHash = blockchain.blocks().at(endBlock).hash();
+    // Economic work records are text documents that reference the evidence
+    // block by the canonical hex text of its ID.
+    const std::string evidenceBlockHash =
+        blockchain.blocks().at(endBlock).hash().toHex();
     const auto priorScores = previousScores(blockchain, epoch);
     std::vector<economics::ValidationWorkRecord> workRecords;
     std::vector<economics::ValidatorScoreRecord> scoreRecords;

@@ -8,12 +8,6 @@ namespace nodo::consensus {
 
 namespace {
 
-bool isSafeScalar(
-    const std::string& value
-) {
-  return utils::isSafeDelimitedText(value, std::string::npos, ";{}[]\n\r\t");
-}
-
 FinalizedCheckpoint checkpointFromRecord(
     const FinalizedBlockRecord& record
 ) {
@@ -30,21 +24,21 @@ FinalizedCheckpoint checkpointFromRecord(
 
 FinalizedCheckpoint::FinalizedCheckpoint()
     : m_blockIndex(0),
-      m_blockHash(""),
-      m_previousHash(""),
+      m_blockHash(),
+      m_previousHash(),
       m_round(0),
       m_finalizedAt(0) {}
 
 FinalizedCheckpoint::FinalizedCheckpoint(
     std::uint64_t blockIndex,
-    std::string blockHash,
-    std::string previousHash,
+    crypto::Hash256 blockHash,
+    crypto::Hash256 previousHash,
     std::uint64_t round,
     std::int64_t finalizedAt
 )
     : m_blockIndex(blockIndex),
-      m_blockHash(std::move(blockHash)),
-      m_previousHash(std::move(previousHash)),
+      m_blockHash(blockHash),
+      m_previousHash(previousHash),
       m_round(round),
       m_finalizedAt(finalizedAt) {}
 
@@ -52,11 +46,11 @@ std::uint64_t FinalizedCheckpoint::blockIndex() const {
     return m_blockIndex;
 }
 
-const std::string& FinalizedCheckpoint::blockHash() const {
+const crypto::Hash256& FinalizedCheckpoint::blockHash() const {
     return m_blockHash;
 }
 
-const std::string& FinalizedCheckpoint::previousHash() const {
+const crypto::Hash256& FinalizedCheckpoint::previousHash() const {
     return m_previousHash;
 }
 
@@ -72,8 +66,8 @@ bool FinalizedCheckpoint::isValid() const {
     return m_blockIndex > 0 &&
            m_round > 0 &&
            m_finalizedAt > 0 &&
-           isSafeScalar(m_blockHash) &&
-           isSafeScalar(m_previousHash);
+           !m_blockHash.isZero() &&
+           !m_previousHash.isZero();
 }
 
 std::string FinalizedCheckpoint::serialize() const {
@@ -81,8 +75,8 @@ std::string FinalizedCheckpoint::serialize() const {
 
     oss << "FinalizedCheckpoint{"
         << "blockIndex=" << m_blockIndex
-        << ";blockHash=" << m_blockHash
-        << ";previousHash=" << m_previousHash
+        << ";blockHash=" << m_blockHash.toHex()
+        << ";previousHash=" << m_previousHash.toHex()
         << ";round=" << m_round
         << ";finalizedAt=" << m_finalizedAt
         << "}";
@@ -93,30 +87,30 @@ std::string FinalizedCheckpoint::serialize() const {
 ChainForkSummary::ChainForkSummary()
     : m_chainSize(0),
       m_latestBlockIndex(0),
-      m_latestBlockHash(""),
+      m_latestBlockHash(),
       m_hasFinalizedCheckpoint(false),
       m_finalizedCheckpoint() {}
 
 ChainForkSummary::ChainForkSummary(
     std::size_t chainSize,
     std::uint64_t latestBlockIndex,
-    std::string latestBlockHash
+    crypto::Hash256 latestBlockHash
 )
     : m_chainSize(chainSize),
       m_latestBlockIndex(latestBlockIndex),
-      m_latestBlockHash(std::move(latestBlockHash)),
+      m_latestBlockHash(latestBlockHash),
       m_hasFinalizedCheckpoint(false),
       m_finalizedCheckpoint() {}
 
 ChainForkSummary::ChainForkSummary(
     std::size_t chainSize,
     std::uint64_t latestBlockIndex,
-    std::string latestBlockHash,
+    crypto::Hash256 latestBlockHash,
     FinalizedCheckpoint finalizedCheckpoint
 )
     : m_chainSize(chainSize),
       m_latestBlockIndex(latestBlockIndex),
-      m_latestBlockHash(std::move(latestBlockHash)),
+      m_latestBlockHash(latestBlockHash),
       m_hasFinalizedCheckpoint(true),
       m_finalizedCheckpoint(std::move(finalizedCheckpoint)) {}
 
@@ -128,7 +122,7 @@ std::uint64_t ChainForkSummary::latestBlockIndex() const {
     return m_latestBlockIndex;
 }
 
-const std::string& ChainForkSummary::latestBlockHash() const {
+const crypto::Hash256& ChainForkSummary::latestBlockHash() const {
     return m_latestBlockHash;
 }
 
@@ -142,7 +136,7 @@ const FinalizedCheckpoint& ChainForkSummary::finalizedCheckpoint() const {
 
 bool ChainForkSummary::isValid() const {
     if (m_chainSize == 0 ||
-        m_latestBlockHash.empty() ||
+        m_latestBlockHash.isZero() ||
         m_latestBlockIndex + 1 != m_chainSize) {
         return false;
     }
@@ -161,7 +155,7 @@ std::string ChainForkSummary::serialize() const {
     oss << "ChainForkSummary{"
         << "chainSize=" << m_chainSize
         << ";latestBlockIndex=" << m_latestBlockIndex
-        << ";latestBlockHash=" << m_latestBlockHash
+        << ";latestBlockHash=" << m_latestBlockHash.toHex()
         << ";hasFinalizedCheckpoint=" << (m_hasFinalizedCheckpoint ? "true" : "false")
         << ";finalizedCheckpoint="
         << (m_hasFinalizedCheckpoint ? m_finalizedCheckpoint.serialize() : "NONE")

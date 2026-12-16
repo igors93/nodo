@@ -415,12 +415,10 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectory(
             );
         }
 
-        if (!artifact.postStateRoot().empty()) {
-            runtime.mutableStatePruner().recordStateRoot(
-                artifact.block().index(),
-                artifact.postStateRoot()
-            );
-        }
+        runtime.mutableStatePruner().recordStateRoot(
+            artifact.block().index(),
+            artifact.postStateRoot()
+        );
 
         loadedArtifacts.push_back(artifact);
         ++loadedBlockCount;
@@ -473,9 +471,11 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectory(
     // intentionally not used for this protocol commitment because they do not
     // contain governance, staking, validator, supply or slashing domains.
     const core::AccountStateView tipAccountState = replayState.accounts;
-    const std::string computedStateRoot = replayState.stateRoot;
+    const std::optional<crypto::Hash256> computedStateRoot =
+        replayState.stateRoot;
 
-    if (computedStateRoot.empty() || computedStateRoot != manifest.latestStateRoot()) {
+    if (!computedStateRoot.has_value() ||
+        *computedStateRoot != manifest.latestStateRoot()) {
         return RuntimeStateLoadResult::rejected(
             RuntimeStateLoadStatus::MANIFEST_MISMATCH,
             "Manifest latestStateRoot does not match rebuilt protocol state."

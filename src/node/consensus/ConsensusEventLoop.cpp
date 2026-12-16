@@ -130,7 +130,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
       m_runtime.finalizationRegistry().hasFinalizedHeight(
           m_lastProcessedHeight > 0 ? m_lastProcessedHeight : height)) {
     m_lastProcessedHeight = height;
-    m_lockedBlock = "";
+    m_lockedBlock.reset();
     m_lockedRound = 0;
     m_votedPrevote = false;
     m_votedPrecommit = false;
@@ -165,7 +165,8 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
         !m_votedPrevote && m_localSigner &&
         validators.isEligibleForConsensus(m_localSigner->address())) {
       const auto nilVote = m_localSigner->signValidatorVote(
-          height, "nil", "nil", round, ValidatorVoteDecision::REJECT, "nil",
+          height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::REJECT,
+          "nil",
           now);
       m_runtime.submitConsensusVote(nilVote);
       m_persistedPrevote = nilVote;
@@ -179,7 +180,8 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
       if (m_localSigner &&
           validators.isEligibleForConsensus(m_localSigner->address())) {
         const auto nilPrecommit = m_localSigner->signValidatorVote(
-            height, "nil", "nil", round, ValidatorVoteDecision::REJECT, "nil",
+            height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::REJECT,
+          "nil",
             now);
         m_runtime.submitConsensusVote(nilPrecommit);
         m_persistedPrecommit = nilPrecommit;
@@ -193,8 +195,8 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
   }
 
   const core::Block &candidate = m_pendingCandidate->block;
-  const std::string &blockHash = candidate.hash();
-  const std::string &prevHash = candidate.previousHash();
+  const crypto::Hash256 &blockHash = candidate.hash();
+  const crypto::Hash256 &prevHash = candidate.previousHash();
 
   rebroadcastPersistedVotesForCandidate(candidate, round, now, result);
 
@@ -248,7 +250,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
       validators.isEligibleForConsensus(m_localSigner->address())) {
 
     bool safeToVote = false;
-    if (m_lockedBlock.empty() || blockHash == m_lockedBlock) {
+    if (!m_lockedBlock.has_value() || blockHash == *m_lockedBlock) {
       safeToVote = true;
     } else if (round > m_lockedRound) {
       // A locked validator may only switch its vote to a different block if
@@ -298,7 +300,8 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
                  static_cast<std::int64_t>(params.proposalTimeoutMs())) {
     if (validators.isEligibleForConsensus(m_localSigner->address())) {
       const auto nilVote = m_localSigner->signValidatorVote(
-          height, "nil", "nil", round, ValidatorVoteDecision::REJECT, "nil",
+          height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::REJECT,
+          "nil",
           now);
       const VoteCastResult prevoteResult =
           BlockVotingPhase::submitAndBroadcastSignedVote(m_runtime, nilVote,
@@ -321,7 +324,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
       validators.isEligibleForConsensus(m_localSigner->address())) {
 
     if (prevoteWeight >= requiredWeight) {
-      const std::string previousLockedBlock = m_lockedBlock;
+      const std::optional<crypto::Hash256> previousLockedBlock = m_lockedBlock;
       const std::uint64_t previousLockedRound = m_lockedRound;
       m_lockedBlock = blockHash;
       m_lockedRound = round;
@@ -361,7 +364,8 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
                                            params.prevoteTimeoutMs())) {
     if (validators.isEligibleForConsensus(m_localSigner->address())) {
       const auto nilPrecommit = m_localSigner->signValidatorVote(
-          height, "nil", "nil", round, ValidatorVoteDecision::REJECT, "nil",
+          height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::REJECT,
+          "nil",
           now);
       const VoteCastResult precommitResult =
           BlockVotingPhase::submitAndBroadcastSignedVote(
@@ -402,7 +406,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
     const std::uint64_t nextHeight = height + 1;
     // Reset per-height BFT state.
     m_lastProcessedHeight = nextHeight;
-    m_lockedBlock = "";
+    m_lockedBlock.reset();
     m_lockedRound = 0;
     m_votedPrevote = false;
     m_votedPrecommit = false;
@@ -860,14 +864,15 @@ void ConsensusEventLoop::broadcastRoundAdvancement(std::int64_t now) {
   const core::Blockchain &chain = m_runtime.blockchain();
   const std::uint64_t latestHeight =
       chain.empty() ? 0 : chain.latestBlock().index();
-  const std::string latestHash =
-      chain.empty() ? "" : chain.latestBlock().hash();
+  if (chain.empty())
+    return;
+  const crypto::Hash256 latestHash = chain.latestBlock().hash();
 
   const auto &registry = m_runtime.finalizationRegistry();
   const std::uint64_t finalizedHeight = registry.highestFinalizedHeight();
   const FinalizedBlockRecord *finalizedRecord =
       registry.recordForHeight(finalizedHeight);
-  const std::string finalizedHash =
+  const crypto::Hash256 finalizedHash =
       finalizedRecord != nullptr ? finalizedRecord->blockHash() : latestHash;
 
   const auto &network = m_runtime.config().genesisConfig().networkParameters();

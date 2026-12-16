@@ -1,6 +1,6 @@
 # Canonical Serialization
 
-This page describes the `nodo/0.7` development format. The future v1 binary
+This page describes the `nodo/0.8` development format. The future v1 binary
 contract and its byte vectors are in [protocol v1](../spec/protocol-v1.md) and
 [v1 vectors](../spec/vectors-v1.md).
 
@@ -54,6 +54,21 @@ Numeric values should use canonical base-10 representation unless a specific fie
 
 A signed object must serialize exactly the same way on every node. A hash commitment must be computed from canonical serialization only.
 
+## Hash fields in text formats
+
+Hashes are 32-byte values in memory (`crypto::Hash256`). In the development
+text formats a hash field is exactly 64 lowercase hexadecimal digits; any other
+spelling, including upper case, other lengths, placeholder labels and the
+former `GENESIS`/`SNAPSHOT` markers, is rejected while decoding. An absent
+optional root is an empty field, a nil vote's block is `nil`, and an archive
+pruning manifest without a snapshot boundary writes `NONE`; these tokens are
+the textual encoding of an explicitly typed absence, never a hash value.
+
+Since `nodo/0.8` the block header's `previousHash` is the parent block ID, or
+64 zero digits at height 0 (the v1 genesis rule). A zero parent above height 0
+or a non-zero parent at height 0 is rejected. The local fast-sync snapshot
+base has no textual parent and can never be decoded from text.
+
 ## Development block header and body
 
 Since `nodo/0.6`, blocks use `Block{...;payload=BlockHeader{...};records=[...]}`. The
@@ -67,6 +82,10 @@ both the recomputed header and full serialization to match byte for byte.
 Older record-bearing block headers are rejected. This format is incompatible
 with `nodo/0.5` persisted blocks and peers; there is no in-place migration.
 `nodo/0.7` also changes PRECOMMIT time admission and rejects `nodo/0.6` peers.
+`nodo/0.8` hashes Merkle nodes over raw 32-byte children instead of their hex
+spelling and replaces the genesis parent sentinel, so every block ID and state
+root differs from `nodo/0.7`; `nodo/0.7` peers, genesis documents and data
+directories are rejected and there is no in-place migration.
 The full v1 header and binary Merkle rules are specified in
 [ADR 0005](../spec/adr-0005-compact-block-header.md).
 
@@ -78,5 +97,5 @@ format for every consensus kind. [Object byte vectors](../spec/v1-object-vectors
 and C++ tests anchor its framing, typed schemas, hash and Merkle rules.
 `V1CanonicalCodec` implements every v1 top-level kind, closed payload/action
 registry, state domain and network payload with strict full-consumption
-decoding. The `nodo/0.7` development runtime remains a separate text-based
+decoding. The `nodo/0.8` development runtime remains a separate text-based
 protocol; it is not interpreted as v1 and there is no compatibility fallback.

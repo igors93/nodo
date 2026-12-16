@@ -11,28 +11,9 @@ namespace nodo::node {
 
 namespace {
 
+// V2: the canonical digest carries raw 32-byte hashes (roadmap 2.2).
 constexpr const char* STATE_SNAPSHOT_SCHEMA_VERSION =
-    "NODO_STATE_SNAPSHOT_V1";
-
-bool looksLikeHash(
-    const std::string& value
-) {
-    if (value.size() != 64) {
-        return false;
-    }
-
-    for (const char character : value) {
-        const bool allowed =
-            (character >= '0' && character <= '9') ||
-            (character >= 'a' && character <= 'f');
-
-        if (!allowed) {
-            return false;
-        }
-    }
-
-    return true;
-}
+    "NODO_STATE_SNAPSHOT_V2";
 
 std::vector<core::AccountState> sortedAccounts(
     std::vector<core::AccountState> accounts
@@ -53,45 +34,45 @@ std::vector<core::AccountState> sortedAccounts(
 StateSnapshot::StateSnapshot()
     : m_schemaVersion(""),
       m_blockHeight(0),
-      m_blockHash(""),
+      m_blockHash(),
       m_commitment(),
       m_accounts(),
-      m_validatorRegistryDigest(""),
+      m_validatorRegistryDigest(),
       m_createdAt(0) {}
 
 StateSnapshot::StateSnapshot(
     std::string schemaVersion,
     std::uint64_t blockHeight,
-    std::string blockHash,
+    crypto::Hash256 blockHash,
     core::StateCommitment commitment,
     std::vector<core::AccountState> accounts,
-    std::string validatorRegistryDigest,
+    crypto::Hash256 validatorRegistryDigest,
     std::int64_t createdAt
 ) : m_schemaVersion(std::move(schemaVersion)),
     m_blockHeight(blockHeight),
-    m_blockHash(std::move(blockHash)),
+    m_blockHash(blockHash),
     m_commitment(std::move(commitment)),
     m_accounts(sortedAccounts(std::move(accounts))),
-    m_validatorRegistryDigest(std::move(validatorRegistryDigest)),
+    m_validatorRegistryDigest(validatorRegistryDigest),
     m_createdAt(createdAt) {}
 
 const std::string& StateSnapshot::schemaVersion() const { return m_schemaVersion; }
 std::uint64_t StateSnapshot::blockHeight() const { return m_blockHeight; }
-const std::string& StateSnapshot::blockHash() const { return m_blockHash; }
+const crypto::Hash256& StateSnapshot::blockHash() const { return m_blockHash; }
 const core::StateCommitment& StateSnapshot::commitment() const { return m_commitment; }
 const std::vector<core::AccountState>& StateSnapshot::accounts() const { return m_accounts; }
-const std::string& StateSnapshot::validatorRegistryDigest() const { return m_validatorRegistryDigest; }
+const crypto::Hash256& StateSnapshot::validatorRegistryDigest() const { return m_validatorRegistryDigest; }
 std::int64_t StateSnapshot::createdAt() const { return m_createdAt; }
 
 bool StateSnapshot::isValid() const {
     if (m_schemaVersion != STATE_SNAPSHOT_SCHEMA_VERSION ||
         m_blockHeight == 0 ||
-        m_blockHash.empty() ||
+        m_blockHash.isZero() ||
         m_createdAt <= 0 ||
         !m_commitment.isValid() ||
         m_commitment.blockHeight() != m_blockHeight ||
         m_commitment.blockHash() != m_blockHash ||
-        !looksLikeHash(m_validatorRegistryDigest)) {
+        m_validatorRegistryDigest.isZero()) {
         return false;
     }
 
@@ -115,13 +96,13 @@ bool StateSnapshot::isValid() const {
            m_commitment.accountRoot();
 }
 
-std::string StateSnapshot::canonicalDigest() const {
+crypto::Hash256 StateSnapshot::canonicalDigest() const {
     nodo::serialization::CanonicalWriter writer;
     writer.writeString(m_schemaVersion);
     writer.writeUInt64(m_blockHeight);
-    writer.writeString(m_blockHash);
-    writer.writeString(m_commitment.finalizedStateRoot());
-    writer.writeString(m_validatorRegistryDigest);
+    writer.writeHash(m_blockHash);
+    writer.writeHash(m_commitment.finalizedStateRoot());
+    writer.writeHash(m_validatorRegistryDigest);
     writer.writeUInt32(static_cast<std::uint32_t>(m_accounts.size()));
 
     for (const auto& account : m_accounts) {
@@ -130,7 +111,7 @@ std::string StateSnapshot::canonicalDigest() const {
 
     return nodo::serialization::CanonicalHash::hashBytes(
         writer.bytes(),
-        "NODO_STATE_SNAPSHOT_DIGEST_V1"
+        "NODO_STATE_SNAPSHOT_DIGEST_V2"
     );
 }
 
@@ -139,19 +120,19 @@ std::string StateSnapshot::serialize() const {
     output << "StateSnapshot{"
            << "schemaVersion=" << m_schemaVersion
            << ";blockHeight=" << m_blockHeight
-           << ";blockHash=" << m_blockHash
-           << ";stateRoot=" << m_commitment.finalizedStateRoot()
-           << ";validatorRegistryDigest=" << m_validatorRegistryDigest
+           << ";blockHash=" << m_blockHash.toHex()
+           << ";stateRoot=" << m_commitment.finalizedStateRoot().toHex()
+           << ";validatorRegistryDigest=" << m_validatorRegistryDigest.toHex()
            << ";accountCount=" << m_accounts.size()
            << ";createdAt=" << m_createdAt
-           << ";snapshotDigest=" << canonicalDigest()
+           << ";snapshotDigest=" << canonicalDigest().toHex()
            << "}";
     return output.str();
 }
 
 StateSnapshot StateSnapshot::create(
     std::uint64_t blockHeight,
-    const std::string& blockHash,
+    const crypto::Hash256& blockHash,
     const core::AccountStateView& accountStateView,
     const core::ValidatorRegistry& validatorRegistry,
     const std::vector<core::LedgerRecord>& ledgerRecords,

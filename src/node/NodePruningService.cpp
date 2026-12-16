@@ -178,7 +178,7 @@ NodePruningService::buildPlan(const NodeDataDirectoryConfig &directoryConfig,
   if (!directoryConfig.isValid() || !runtimeManifest.isValid() ||
       !pruningConfig.isValid()) {
     return NodePruningPlan(pruningConfig, runtimeManifest.latestBlockHeight(),
-                           0, 0, "", {}, {}, false,
+                           0, 0, std::nullopt, {}, {}, false,
                            "invalid pruning plan input");
   }
 
@@ -188,7 +188,7 @@ NodePruningService::buildPlan(const NodeDataDirectoryConfig &directoryConfig,
 
   if (pruningConfig.mode() == NodePruningMode::ARCHIVE) {
     return NodePruningPlan(
-        pruningConfig, currentHeight, 0, 0, "", {}, {}, true,
+        pruningConfig, currentHeight, 0, 0, std::nullopt, {}, {}, true,
         "archive mode keeps all finalized artifacts and snapshots");
   }
 
@@ -204,7 +204,7 @@ NodePruningService::buildPlan(const NodeDataDirectoryConfig &directoryConfig,
 
   if (!boundarySnapshot.has_value() || !boundarySnapshot->isValid()) {
     return NodePruningPlan(pruningConfig, currentHeight, retainFromHeight,
-                           requiredSnapshotHeight, "", {}, {}, false,
+                           requiredSnapshotHeight, std::nullopt, {}, {}, false,
                            "required fast-sync snapshot boundary is missing or "
                            "invalid at height " +
                                std::to_string(requiredSnapshotHeight));

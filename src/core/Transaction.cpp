@@ -4,7 +4,7 @@
 #include "crypto/Address.hpp"
 #include "crypto/AddressDerivation.hpp"
 #include "crypto/Hex.hpp"
-#include "crypto/hash.h"
+#include "crypto/Hash256.hpp"
 
 #include <set>
 #include <sstream>
@@ -392,7 +392,7 @@ Transaction::Transaction(TransactionType type, std::string fromAddress,
                          utils::Amount fee, std::uint64_t nonce,
                          std::int64_t timestamp,
                          std::vector<std::string> inputCoinLotIds)
-    : m_id(""), m_type(type), m_fromAddress(std::move(fromAddress)),
+    : m_id(), m_type(type), m_fromAddress(std::move(fromAddress)),
       m_toAddress(std::move(toAddress)), m_amount(amount), m_fee(fee),
       m_nonce(nonce), m_timestamp(timestamp),
       m_inputCoinLotIds(std::move(inputCoinLotIds)), m_data(),
@@ -413,7 +413,7 @@ Transaction::Transaction(TransactionType type, std::string fromAddress,
                          std::string toAddress, utils::Amount amount,
                          utils::Amount fee, std::uint64_t nonce,
                          std::int64_t timestamp, std::string data)
-    : m_id(""), m_type(type), m_fromAddress(std::move(fromAddress)),
+    : m_id(), m_type(type), m_fromAddress(std::move(fromAddress)),
       m_toAddress(std::move(toAddress)), m_amount(amount), m_fee(fee),
       m_nonce(nonce), m_timestamp(timestamp), m_inputCoinLotIds(),
       m_data(std::move(data)), m_signatureBundle(),
@@ -424,7 +424,7 @@ Transaction::Transaction(TransactionType type, std::string fromAddress,
   m_id = computeTransactionIdFromPayload(signingPayload());
 }
 
-const std::string &Transaction::id() const { return m_id; }
+const crypto::Hash256 &Transaction::id() const { return m_id; }
 
 TransactionType Transaction::type() const { return m_type; }
 
@@ -530,7 +530,7 @@ std::string Transaction::serialize() const {
   std::ostringstream oss;
 
   oss << "Transaction{"
-      << "id=" << m_id << ";payload=" << signingPayload();
+      << "id=" << m_id.toHex() << ";payload=" << signingPayload();
 
   if (m_hasSignatureBundle) {
     oss << ";signatureBundle=" << m_signatureBundle.serialize();
@@ -545,10 +545,6 @@ std::string Transaction::serialize() const {
 
 bool Transaction::isStructurallyValid(const crypto::CryptoPolicy &policy,
                                       crypto::SecurityContext context) const {
-  if (m_id.empty()) {
-    return false;
-  }
-
   if (m_timestamp <= 0) {
     return false;
   }
@@ -611,12 +607,11 @@ bool Transaction::isStructurallyValid(const crypto::CryptoPolicy &policy,
   return true;
 }
 
-std::string Transaction::computeTransactionIdFromPayload(
+crypto::Hash256 Transaction::computeTransactionIdFromPayload(
     const std::string &signingPayload) {
-  char output[65] = {0};
-  nodo_hash_string(signingPayload.c_str(), output, sizeof(output));
-
-  return std::string(output);
+  // The preimage is the exact canonical signing-payload text, every byte
+  // included.
+  return crypto::sha256(signingPayload);
 }
 
 Transaction Transaction::deserialize(const std::string &serialized) {
@@ -625,7 +620,8 @@ Transaction Transaction::deserialize(const std::string &serialized) {
     throw std::invalid_argument("Serialized data is not a Transaction.");
   }
 
-  const std::string serializedId = extractField(serialized, "id");
+  const crypto::Hash256 serializedId =
+      crypto::Hash256::parseHex(extractField(serialized, "id"), "Transaction.id");
   const std::string payload = extractTransactionPayload(serialized);
 
   if (payload.rfind("TransactionPayload{", 0) != 0) {

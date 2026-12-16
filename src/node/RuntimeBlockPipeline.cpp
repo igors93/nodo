@@ -304,7 +304,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
       std::string rewardEvidenceDigest;
       for (const auto &ledgerRecord : block.records()) {
         if (ledgerRecord.type() == core::LedgerRecordType::PROTECTION_EPOCH) {
-          rewardEvidenceDigest = ledgerRecord.payloadHash();
+          rewardEvidenceDigest = ledgerRecord.payloadHash().toHex();
           break;
         }
       }
@@ -397,17 +397,26 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
                                  : finalization.reason());
   }
 
-  std::vector<std::string> finalizedTransactionIds;
+  // A certified block commits to a post-state root; it is never absent here.
+  if (!transitionValidation.stateRoot().has_value()) {
+    return RuntimeBlockPipelineResult::rejected(
+        RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED,
+        "Certified block state transition produced no state root.");
+  }
+
+  std::vector<crypto::Hash256> finalizedTransactionIds;
   for (const core::LedgerRecord &record : block.records()) {
-    if (record.type() == core::LedgerRecordType::TRANSACTION) {
-      finalizedTransactionIds.push_back(record.sourceId());
+    const std::optional<crypto::Hash256> transactionId =
+        record.sourceTransactionId();
+    if (transactionId.has_value()) {
+      finalizedTransactionIds.push_back(*transactionId);
     }
   }
 
   RuntimeBlockPipelineResult finalResult =
       RuntimeBlockPipelineResult::finalized(
           block, certificate, finalization.record(), finalizedTransactionIds,
-          transitionValidation.stateRoot(), transitionValidation.totalFee(),
+          *transitionValidation.stateRoot(), transitionValidation.totalFee(),
           rewardDistributions, lockedStakePositions, securityScoreRecords,
           securityCheckpoints, validatorRiskAssessments,
           validatorContainmentDecisions, validatorNetworkPolicies,
@@ -455,11 +464,9 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
 
     finalResult.m_receiptsRoot = transitionValidation.receiptsRoot();
 
-    if (!finalResult.postStateRoot().empty()) {
-      runtime.mutableStatePruner().recordStateRoot(block.index(),
-                                                   finalResult.postStateRoot());
-      runtime.mutableStatePruner().pruneHistory(block.index());
-    }
+    runtime.mutableStatePruner().recordStateRoot(block.index(),
+                                                 finalResult.postStateRoot());
+    runtime.mutableStatePruner().pruneHistory(block.index());
 
     if (block.index() > 0 && block.index() % NODO_VALIDATOR_EPOCH_BLOCKS == 0) {
       const std::int64_t boundaryTimestamp = block.timestamp();
@@ -617,8 +624,9 @@ RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
         RuntimeAccountStateBuilder::previewContextAtTip(
             runtime, minimumFeeRawUnitsForRuntime(runtime));
     const core::Block draft(
-        candidateBlock.index(), candidateBlock.previousHash(),
-        candidateBlock.records(), candidateBlock.timestamp(), "", "");
+        candidateBlock.index(), candidateBlock.parent(),
+        candidateBlock.records(), candidateBlock.timestamp(), std::nullopt,
+        std::nullopt);
     const core::StateTransitionPreviewResult committedPreview =
         core::StateTransitionEngine::executeBlock(draft, committedContext);
     if (!committedPreview.accepted()) {
@@ -628,7 +636,7 @@ RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
               committedPreview.reason());
     }
     candidateBlock = core::Block(
-        draft.index(), draft.previousHash(), draft.records(), draft.timestamp(),
+        draft.index(), draft.parent(), draft.records(), draft.timestamp(),
         committedPreview.stateRoot(), committedPreview.receiptsRoot());
     transitionValidation =
         core::BlockStateTransitionValidator::validateCandidateBlock(
@@ -718,8 +726,8 @@ RuntimeBlockPipeline::buildLocalnetPrecommitVotes(
 }
 
 void RuntimeBlockPipeline::removeFinalizedTransactionsFromMempool(
-    NodeRuntime &runtime, const std::vector<std::string> &transactionIds) {
-  for (const std::string &transactionId : transactionIds) {
+    NodeRuntime &runtime, const std::vector<crypto::Hash256> &transactionIds) {
+  for (const crypto::Hash256 &transactionId : transactionIds) {
     runtime.mutableMempool().removeTransaction(transactionId);
   }
 }

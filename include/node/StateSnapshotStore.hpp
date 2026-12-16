@@ -15,7 +15,7 @@ namespace nodo::node {
  * finalized block so that restarts do not need to replay the full chain.
  *
  * File format:
- * NODO_STATE_SNAPSHOT_V2\n<blockHeight>\n<accountStateRoot>\n<fullStateHash>\n<serializedState>
+ * NODO_STATE_SNAPSHOT_V3\n<blockHeight>\n<accountStateRoot>\n<fullStateHash>\n<serializedState>
  *
  * Security: the snapshot is verified by block height, canonical State decoding,
  * account-state-root recomputation, AND a hash of the full serialized state.
@@ -48,7 +48,9 @@ public:
 private:
     std::filesystem::path m_path;
 
-    static constexpr const char* HEADER = "NODO_STATE_SNAPSHOT_V2";
+    // V3: account roots use raw 32-byte Merkle node hashing (roadmap 2.2);
+    // V2 files are rejected rather than reinterpreted.
+    static constexpr const char* HEADER = "NODO_STATE_SNAPSHOT_V3";
 };
 
 } // namespace nodo::node

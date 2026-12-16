@@ -122,14 +122,14 @@ SignedBlockProposalMessage::SignedBlockProposalMessage()
 
 SignedBlockProposalMessage::SignedBlockProposalMessage(
     std::string proposerAddress, crypto::PublicKey proposerPublicKey,
-    std::uint64_t blockIndex, std::uint64_t round, std::string blockHash,
+    std::uint64_t blockIndex, std::uint64_t round, crypto::Hash256 blockHash,
     std::string serializedBlock, std::int64_t proposedAt,
     crypto::SignatureBundle signatureBundle,
     consensus::ProposalJustification justification)
     : m_proposerAddress(std::move(proposerAddress)),
       m_proposerPublicKey(std::move(proposerPublicKey)),
       m_blockIndex(blockIndex), m_round(round),
-      m_blockHash(std::move(blockHash)),
+      m_blockHash(blockHash),
       m_serializedBlock(std::move(serializedBlock)), m_proposedAt(proposedAt),
       m_signatureBundle(std::move(signatureBundle)),
       m_justification(std::move(justification)) {}
@@ -144,7 +144,7 @@ std::uint64_t SignedBlockProposalMessage::blockIndex() const {
   return m_blockIndex;
 }
 std::uint64_t SignedBlockProposalMessage::round() const { return m_round; }
-const std::string &SignedBlockProposalMessage::blockHash() const {
+const crypto::Hash256 &SignedBlockProposalMessage::blockHash() const {
   return m_blockHash;
 }
 const std::string &SignedBlockProposalMessage::serializedBlock() const {
@@ -164,7 +164,7 @@ SignedBlockProposalMessage::justification() const {
 
 bool SignedBlockProposalMessage::isValid() const {
   return isSafeScalar(m_proposerAddress) && m_proposerPublicKey.isValid() &&
-         m_blockIndex > 0 && m_round > 0 && isSafeScalar(m_blockHash) &&
+         m_blockIndex > 0 && m_round > 0 && !m_blockHash.isZero() &&
          !m_serializedBlock.empty() &&
          m_serializedBlock.size() <= kMaxSerializedBlockBytes &&
          m_proposedAt > 0 && !m_signatureBundle.empty();
@@ -173,7 +173,7 @@ bool SignedBlockProposalMessage::isValid() const {
 // static
 std::string SignedBlockProposalMessage::buildSigningPayload(
     const std::string &proposerAddress,
-    const crypto::PublicKey &proposerPublicKey, const std::string &blockHash,
+    const crypto::PublicKey &proposerPublicKey, const crypto::Hash256 &blockHash,
     std::uint64_t blockIndex, std::uint64_t round, std::int64_t proposedAt,
     const consensus::ProposalJustification &justification) {
   std::ostringstream oss;
@@ -181,7 +181,7 @@ std::string SignedBlockProposalMessage::buildSigningPayload(
       << "version=" << kPayloadVersion << ";proposerAddress=" << proposerAddress
       << ";proposerPublicKey=" << proposerPublicKey.serialize()
       << ";proposerPublicKeyFingerprint=" << proposerPublicKey.fingerprint()
-      << ";blockHash=" << blockHash << ";blockIndex=" << blockIndex
+      << ";blockHash=" << blockHash.toHex() << ";blockIndex=" << blockIndex
       << ";round=" << round << ";proposedAt=" << proposedAt
       << ";justification=" << justification.serialize() << "}";
   return oss.str();
@@ -231,7 +231,7 @@ std::string SignedBlockProposalMessage::serialize() const {
       << ";proposerPublicKey=" << m_proposerPublicKey.serialize()
       << ";proposerPublicKeyFingerprint=" << m_proposerPublicKey.fingerprint()
       << ";blockIndex=" << m_blockIndex << ";round=" << m_round
-      << ";blockHash=" << m_blockHash << ";proposedAt=" << m_proposedAt
+      << ";blockHash=" << m_blockHash.toHex() << ";proposedAt=" << m_proposedAt
       << ";justification=" << m_justification.serialize()
       << ";serializedBlockBytes=" << m_serializedBlock.size()
       << ";signatureBundle=" << m_signatureBundle.serialize() << "}\n"
@@ -296,7 +296,8 @@ SignedBlockProposalMessage::deserialize(const std::string &text) {
       requireField(fields, "proposerAddress"), proposerPublicKey,
       parseU64(requireField(fields, "blockIndex")),
       parseU64(requireField(fields, "round")),
-      requireField(fields, "blockHash"), blockPayload,
+      crypto::Hash256::parseHex(requireField(fields, "blockHash"), "blockHash"),
+      blockPayload,
       parseI64(requireField(fields, "proposedAt")), bundle,
       consensus::ProposalJustification::deserialize(
           requireField(fields, "justification")));
@@ -335,7 +336,7 @@ SignedBlockProposalMessage SignedBlockProposalMessage::sign(
   }
 
   const std::string serializedBlock = block.serialize();
-  const std::string blockHash = block.hash();
+  const crypto::Hash256 blockHash = block.hash();
 
   const std::string payload =
       buildSigningPayload(proposerAddress, proposerPublicKey, blockHash,

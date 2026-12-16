@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "config/GenesisRegistry.hpp"
 #include "consensus/BlockFinalizer.hpp"
@@ -108,7 +109,7 @@ std::string admitGovernanceProposal(NodeRuntime &runtime, std::uint64_t nonce,
       nodo::utils::Amount::fromRawUnits(100), nonce, timestamp, userSigner(),
       genesisConfig().networkParameters().chainId());
   admitTransaction(runtime, tx, timestamp);
-  return tx.id();
+  return tx.id().toHex();
 }
 
 void admitGovernanceVote(NodeRuntime &runtime, const std::string &proposalId,
@@ -216,7 +217,8 @@ int main() {
 
     PersistentSyncCheckpoint localCheckpoint(
         PersistentSyncCheckpoint::SCHEMA_VERSION, 0,
-        targetNode.blockchain().latestBlock().hash(), std::string(64, '0'),
+        targetNode.blockchain().latestBlock().hash(),
+        nodo::test::testHash("target-genesis-state-root"),
         PersistentSyncStatus::SYNCING, "local", kTimestamp);
 
     // 4. Planner Test
@@ -302,7 +304,7 @@ int main() {
 
     PersistentBlockSyncItem item(nextBlock.index(), nextBlock.hash(),
                                  nextBlock.previousHash(),
-                                 nextBlock.serialize(), nextBlock.stateRoot(),
+                                 nextBlock.serialize(), nextBlock.stateRoot().value(),
                                  kTimestamp + 7, sourceRecord->serialize());
     PersistentBlockSyncBatch batch("source-peer", 3, 3, {item}, kTimestamp + 7);
 
@@ -353,7 +355,7 @@ int main() {
     // 8. Negative Test: Invalid Manifest Hash
     PersistentSnapshotSyncManifest invalidManifest(
         "source-peer", snapshot.blockHeight(), snapshot.blockHash(),
-        snapshot.stateRoot(), "invalid_digest", snapshot.createdAt());
+        snapshot.stateRoot(), nodo::test::testHash("invalid_digest"), snapshot.createdAt());
     auto negativeResult = PersistentBlockStateSyncApplier::importSnapshot(
         localCheckpoint, invalidManifest, targetNode, targetConfig, nullptr,
         kTimestamp + 9);

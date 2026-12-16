@@ -66,8 +66,8 @@ const std::filesystem::path& LocalNodeStateSummary::dataDirectory() const { retu
 const std::string& LocalNodeStateSummary::networkName() const { return m_networkName; }
 const std::string& LocalNodeStateSummary::genesisId() const { return m_genesisId; }
 std::uint64_t LocalNodeStateSummary::latestHeight() const { return m_latestHeight; }
-const std::string& LocalNodeStateSummary::latestBlockHash() const { return m_latestBlockHash; }
-const std::string& LocalNodeStateSummary::latestStateRoot() const { return m_latestStateRoot; }
+const crypto::Hash256& LocalNodeStateSummary::latestBlockHash() const { return m_latestBlockHash; }
+const crypto::Hash256& LocalNodeStateSummary::latestStateRoot() const { return m_latestStateRoot; }
 bool LocalNodeStateSummary::isReadable() const { return m_readable; }
 const std::string& LocalNodeStateSummary::readError() const { return m_readError; }
 
@@ -79,7 +79,7 @@ std::string LocalNodeStateSummary::serialize() const {
         << ";networkName=" << m_networkName
         << ";genesisId=" << m_genesisId
         << ";latestHeight=" << m_latestHeight
-        << ";latestBlockHash=" << m_latestBlockHash
+        << ";latestBlockHash=" << m_latestBlockHash.toHex()
         << ";readable=" << (m_readable ? "true" : "false");
     if (!m_readable) oss << ";readError=" << m_readError;
     oss << "}";

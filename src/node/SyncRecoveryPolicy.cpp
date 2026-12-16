@@ -26,13 +26,13 @@ SyncServeDecision::SyncServeDecision()
 
 SyncServeDecision
 SyncServeDecision::accepted(std::uint64_t fromHeight, std::uint64_t maxItems,
-                            std::string expectedAncestorHash) {
+                            crypto::Hash256 expectedAncestorHash) {
   SyncServeDecision decision;
   decision.m_status = SyncRecoveryDecisionStatus::ACCEPTED;
   decision.m_reason = "BLOCK_SYNC_REQUEST can be served.";
   decision.m_fromHeight = fromHeight;
   decision.m_maxItems = maxItems;
-  decision.m_expectedAncestorHash = std::move(expectedAncestorHash);
+  decision.m_expectedAncestorHash = expectedAncestorHash;
   return decision;
 }
 
@@ -56,7 +56,7 @@ SyncRecoveryDecisionStatus SyncServeDecision::status() const {
 const std::string &SyncServeDecision::reason() const { return m_reason; }
 std::uint64_t SyncServeDecision::fromHeight() const { return m_fromHeight; }
 std::uint64_t SyncServeDecision::maxItems() const { return m_maxItems; }
-const std::string &SyncServeDecision::expectedAncestorHash() const {
+const crypto::Hash256 &SyncServeDecision::expectedAncestorHash() const {
   return m_expectedAncestorHash;
 }
 bool SyncServeDecision::accepted() const {
@@ -151,7 +151,7 @@ SyncServeDecision SyncRecoveryPolicy::evaluateServeRequest(
 
   const core::Block &ancestor =
       localBlockchain.blocks()[static_cast<std::size_t>(fromHeight - 1)];
-  const std::string &expectedAncestorHash = ancestor.hash();
+  const crypto::Hash256 &expectedAncestorHash = ancestor.hash();
   const auto &knownAncestors = request.locator().knownAncestorHashes();
   if (std::find(knownAncestors.begin(), knownAncestors.end(),
                 expectedAncestorHash) == knownAncestors.end()) {
@@ -263,7 +263,7 @@ SyncBatchDecision SyncRecoveryPolicy::evaluateResponseBatch(
 
 bool SyncRecoveryPolicy::targetReached(const core::Blockchain &localBlockchain,
                                        std::uint64_t targetHeight,
-                                       const std::string &targetBlockHash) {
+                                       const std::optional<crypto::Hash256> &targetBlockHash) {
   if (targetHeight == 0 || localBlockchain.empty()) {
     return true;
   }
@@ -272,7 +272,8 @@ bool SyncRecoveryPolicy::targetReached(const core::Blockchain &localBlockchain,
     return false;
   }
 
-  if (targetBlockHash.empty()) {
+  // No specific block was requested: reaching the height is enough.
+  if (!targetBlockHash.has_value()) {
     return true;
   }
 
@@ -281,7 +282,7 @@ bool SyncRecoveryPolicy::targetReached(const core::Blockchain &localBlockchain,
   }
 
   return localBlockchain.blocks()[static_cast<std::size_t>(targetHeight)]
-             .hash() == targetBlockHash;
+             .hash() == *targetBlockHash;
 }
 
 } // namespace nodo::node

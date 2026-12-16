@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "../common/ConsensusPhaseTestFixtures.hpp"
 #include "config/NetworkParameters.hpp"
@@ -109,7 +110,8 @@ consensus::DoubleVoteEvidence doubleVoteEvidence() {
   const auto makeVote = [&](const std::string &blockHash) {
     return consensus::ValidatorVoteRecord::createVote(
         key.address().value(), key.publicKey(), key.privateKeyForSigningOnly(),
-        1, blockHash, "genesis-parent-hash", 1,
+        1, nodo::test::testHash(blockHash),
+        nodo::test::testHash("genesis-parent-hash"), 1,
         consensus::ValidatorVoteDecision::PRECOMMIT,
         "canonical-slashing-reason", kTimestamp + 10, provider);
   };
@@ -176,7 +178,7 @@ void testEvidenceIsFinalizedByTheNextBlock() {
       node::RuntimeAccountStateBuilder::previewContextAtTip(
           runtime,
           static_cast<std::int64_t>(runtime.effectiveMinimumFeeRawUnits()));
-  const std::string rebuiltRoot =
+  const std::optional<crypto::Hash256> rebuiltRoot =
       core::StateRootCalculator::calculateProtocolStateRoot(
           stateContext.accountStateView(),
           stateContext.deterministicStateDomains());

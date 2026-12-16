@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "config/NetworkParameters.hpp"
 #include "core/TransactionExecutionRouter.hpp"
@@ -134,7 +135,7 @@ void testCanonicalDomainHandlersAndDeterministicReplay() {
       view = result.accounts();
       receiptHashes.push_back(result.receipt().receiptHash());
       if (transaction.type() == core::TransactionType::GOVERNANCE_PROPOSE) {
-        proposalId = transaction.id();
+        proposalId = transaction.id().toHex();
       }
     }
 

@@ -55,7 +55,7 @@ not promise finality during a partition. The `EpochCadence` reference checks
 parameter limits, boundaries, epoch indices, height overflow and the BFT-time
 lower bound. Tests use different `L,T` pairs and boundary/overflow cases.
 
-The current `nodo/0.7` runtime is not v1. Its unused
+The current `nodo/0.8` runtime is not v1. Its unused
 `NetworkParameters::epochDurationSeconds`, 43,200-block validator windows,
 525,600-block issuance windows and 365-epoch emission divisor do not follow
 this decision. Phase 4 must read `L,T` from authenticated genesis, use one

@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "p2p/PeerMessage.hpp"
 #include "consensus/ForkChoice.hpp"
 #include "core/Block.hpp"
@@ -40,7 +41,7 @@ PeerInfo peer(
     return PeerInfo(
         id,
         "127.0.0.1:9000",
-        "nodo/0.7",
+        "nodo/0.8",
         height,
         kTimestamp
     );
@@ -100,7 +101,7 @@ void testChainSummaryMessage() {
     const ChainForkSummary summary(
         2,
         1,
-        "latest-block-hash"
+        nodo::test::testHash("latest-block-hash")
     );
 
     const PeerMessage message =
@@ -137,7 +138,7 @@ void testBlockAnnouncementAllowsSerializedBlockPayload() {
     );
 
     requireCondition(
-        message.payload().find(block.hash()) != std::string::npos,
+        message.payload().find(block.hash().toHex()) != std::string::npos,
         "Block announcement payload should contain block hash."
     );
 }
@@ -169,7 +170,7 @@ void testInvalidPeerRejected() {
             PeerInfo(
                 "bad peer id",
                 "127.0.0.1:9000",
-                "nodo/0.7",
+                "nodo/0.8",
                 0,
                 kTimestamp
             ),

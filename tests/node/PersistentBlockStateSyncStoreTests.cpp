@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/PersistentBlockStateSync.hpp"
 
 #include <cassert>
@@ -28,8 +29,8 @@ static void test_save_and_read_roundtrip() {
     PersistentSyncCheckpointStore store(kTempDir);
 
     PersistentSyncCheckpoint checkpoint = PersistentSyncCheckpoint::genesis(
-        "genesis-hash",
-        "genesis-state-root",
+        nodo::test::testHash("genesis-hash"),
+        nodo::test::testHash("genesis-state-root"),
         1700000200
     );
 
@@ -43,8 +44,8 @@ static void test_save_and_read_roundtrip() {
     assert(readResult.loaded());
     assert(readResult.checkpoint().isValid());
     assert(readResult.checkpoint().finalizedHeight() == 0);
-    assert(readResult.checkpoint().finalizedBlockHash() == "genesis-hash");
-    assert(readResult.checkpoint().finalizedStateRoot() == "genesis-state-root");
+    assert(readResult.checkpoint().finalizedBlockHash() == nodo::test::testHash("genesis-hash"));
+    assert(readResult.checkpoint().finalizedStateRoot() == nodo::test::testHash("genesis-state-root"));
 }
 
 static void test_save_invalid_checkpoint_returns_error() {
@@ -77,8 +78,8 @@ static void test_malformed_file_returns_malformed_status() {
 
 static void test_checkpoint_deserialize_roundtrip() {
     PersistentSyncCheckpoint checkpoint = PersistentSyncCheckpoint::genesis(
-        "block-abc123",
-        "state-root-xyz",
+        nodo::test::testHash("block-abc123"),
+        nodo::test::testHash("state-root-xyz"),
         1700000200
     );
 

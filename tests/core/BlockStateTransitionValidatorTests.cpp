@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "core/Block.hpp"
 #include "core/BlockStateTransitionValidator.hpp"
 #include "core/Blockchain.hpp"
@@ -253,7 +254,7 @@ core::Block authoritativeBlockWithRealRoots(
   const core::Transaction tx = protocolTransaction(1, 1);
   const core::LedgerRecord ledgerRecord = protocolRecord(tx);
   const core::Block draft(1, blockchain.latestBlock().hash(), {ledgerRecord},
-                          kTimestamp + 1, "", "");
+                          kTimestamp + 1, std::nullopt, std::nullopt);
 
   const core::StateTransitionPreviewResult previewResult =
       core::StateTransitionEngine::executeBlock(draft, ctx);
@@ -277,7 +278,7 @@ core::Block blockWithRealRoots(const core::Blockchain &blockchain,
                                const core::Transaction &tx,
                                const core::StateTransitionPreviewContext &ctx) {
   const core::Block draft(1, blockchain.latestBlock().hash(), {record(tx)},
-                          kTimestamp + 1, "", "");
+                          kTimestamp + 1, std::nullopt, std::nullopt);
 
   const core::StateTransitionPreviewResult previewResult =
       core::StateTransitionPreview::previewBlock(draft, ctx);
@@ -327,7 +328,7 @@ void testAcceptsCandidateWithValidEconomicState() {
           core::BlockValidationMode::StructuralOnly);
 
   requireCondition(
-      result.accepted() && !result.stateRoot().empty(),
+      result.accepted() && result.stateRoot().has_value(),
       "Candidate block with valid balance and nonce should pass validation.");
 }
 
@@ -379,7 +380,8 @@ void testRejectsWrongPreviousHash() {
 
   const core::Transaction tx = transaction("2");
 
-  const core::Block block(1, "wrong-previous-hash", {record(tx)},
+  const core::Block block(1, nodo::test::testHash("wrong-previous-hash"),
+                          {record(tx)},
                           kTimestamp + 1);
 
   const core::BlockValidationResult result =
@@ -546,7 +548,8 @@ void testProtocolCommitmentRejectsBlockWithWrongStateRoot() {
       authoritativeBlockWithRealRoots(blockchain, context);
   const core::Block block(
       1, blockchain.latestBlock().hash(), validBlock.records(), kTimestamp + 1,
-      "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+      crypto::Hash256::parseHex(
+          "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"),
       validBlock.receiptsRoot());
 
   const core::BlockValidationResult result =
@@ -585,7 +588,8 @@ void testProtocolCommitmentRejectsBlockWithWrongReceiptsRoot() {
   const core::Block blockWithWrongRoot(
       1, blockchain.latestBlock().hash(), validBlock.records(), kTimestamp + 1,
       validBlock.stateRoot(),
-      "cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe");
+      crypto::Hash256::parseHex(
+          "cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe"));
 
   const core::BlockValidationResult result =
       core::BlockStateTransitionValidator::validateCandidateBlock(
@@ -617,9 +621,12 @@ void testProtocolCommitmentAcceptsBlockWithCorrectReceiptsRoot() {
 
 void testBlockReceiptsRootInHeaderPayload() {
   const core::Transaction tx = transaction("1");
-  const core::Block blockEmpty(0, "GENESIS", {record(tx)}, kTimestamp, "", "");
-  const core::Block blockWithRoot(0, "GENESIS", {record(tx)}, kTimestamp, "",
-                                  "some-receipts-root");
+  const crypto::Hash256 someReceiptsRoot =
+      nodo::test::testHash("some-receipts-root");
+  const core::Block blockEmpty(0, core::BlockParent::genesis(), {record(tx)},
+                               kTimestamp);
+  const core::Block blockWithRoot(0, core::BlockParent::genesis(), {record(tx)},
+                                  kTimestamp, std::nullopt, someReceiptsRoot);
   // Different receiptsRoot → different hash (receiptsRoot is in headerPayload).
   requireCondition(
       blockEmpty.hash() != blockWithRoot.hash(),
@@ -627,7 +634,7 @@ void testBlockReceiptsRootInHeaderPayload() {
   // Round-trip: serialize + deserialize preserves receiptsRoot.
   const auto deserialized = core::Block::deserialize(blockWithRoot.serialize());
   requireCondition(deserialized.has_value() &&
-                       deserialized->receiptsRoot() == "some-receipts-root",
+                       deserialized->receiptsRoot() == someReceiptsRoot,
                    "Block deserialize must preserve receiptsRoot.");
 }
 
@@ -643,7 +650,8 @@ void testProtocolCommitmentRejectsBlockWithEmptyStateRoot() {
 
   // receiptsRoot is non-empty but stateRoot is empty.
   const core::Block block(1, blockchain.latestBlock().hash(), {record(tx)},
-                          kTimestamp + 1, "", "some-receipts-root");
+                          kTimestamp + 1, std::nullopt,
+                          nodo::test::testHash("some-receipts-root"));
 
   const core::BlockValidationResult result =
       core::BlockStateTransitionValidator::validateCandidateBlock(
@@ -662,7 +670,8 @@ void testProtocolCommitmentRejectsBlockWithEmptyReceiptsRoot() {
 
   // stateRoot is non-empty but receiptsRoot is empty.
   const core::Block block(1, blockchain.latestBlock().hash(), {record(tx)},
-                          kTimestamp + 1, "some-state-root", "");
+                          kTimestamp + 1, nodo::test::testHash("some-state-root"),
+                          std::nullopt);
 
   const core::BlockValidationResult result =
       core::BlockStateTransitionValidator::validateCandidateBlock(
@@ -679,17 +688,19 @@ void testProtocolCommitmentRejectsBlockWithPlaceholderStateRoot() {
   const core::Blockchain blockchain = chain();
   const core::Transaction tx = transaction("2");
 
+  // A placeholder root cannot be represented by a Block; it can only arrive
+  // as text, where decoding must reject it.
+  const crypto::Hash256 stateRoot = nodo::test::testHash("some-state-root");
   const core::Block block(1, blockchain.latestBlock().hash(), {record(tx)},
-                          kTimestamp + 1, "DRAFT_STATE_ROOT",
-                          "some-valid-receipts-root");
-
-  const core::BlockValidationResult result =
-      core::BlockStateTransitionValidator::validateCandidateBlock(
-          blockchain, block, core::BlockValidationMode::ProtocolCommitment);
+                          kTimestamp + 1, stateRoot,
+                          nodo::test::testHash("some-valid-receipts-root"));
+  std::string text = block.serialize();
+  text.replace(text.find(";stateRoot=" + stateRoot.toHex()),
+               (";stateRoot=" + stateRoot.toHex()).size(),
+               ";stateRoot=DRAFT_STATE_ROOT");
 
   requireCondition(
-      !result.accepted() &&
-          result.status() == core::BlockValidationStatus::INVALID_BLOCK,
+      !core::Block::deserialize(text).has_value(),
       "Non-genesis block with DRAFT_STATE_ROOT placeholder must be rejected.");
 }
 
@@ -697,17 +708,17 @@ void testProtocolCommitmentRejectsBlockWithPlaceholderReceiptsRoot() {
   const core::Blockchain blockchain = chain();
   const core::Transaction tx = transaction("2");
 
+  const crypto::Hash256 receiptsRoot =
+      nodo::test::testHash("some-valid-receipts-root");
   const core::Block block(1, blockchain.latestBlock().hash(), {record(tx)},
-                          kTimestamp + 1, "some-valid-state-root",
-                          "DRAFT_RECEIPTS_ROOT");
+                          kTimestamp + 1, nodo::test::testHash("some-valid-state-root"),
+                          receiptsRoot);
+  std::string text = block.serialize();
+  text.replace(text.find(";receiptsRoot=" + receiptsRoot.toHex()),
+               (";receiptsRoot=" + receiptsRoot.toHex()).size(),
+               ";receiptsRoot=DRAFT_RECEIPTS_ROOT");
 
-  const core::BlockValidationResult result =
-      core::BlockStateTransitionValidator::validateCandidateBlock(
-          blockchain, block, core::BlockValidationMode::ProtocolCommitment);
-
-  requireCondition(!result.accepted() &&
-                       result.status() ==
-                           core::BlockValidationStatus::INVALID_BLOCK,
+  requireCondition(!core::Block::deserialize(text).has_value(),
                    "Non-genesis block with DRAFT_RECEIPTS_ROOT placeholder "
                    "must be rejected.");
 }
@@ -718,7 +729,7 @@ void testStructuralOnlyModeAcceptsBlockWithoutRoots() {
 
   // Block with no roots at all.
   const core::Block block(1, blockchain.latestBlock().hash(), {record(tx)},
-                          kTimestamp + 1, "", "");
+                          kTimestamp + 1, std::nullopt, std::nullopt);
 
   const core::BlockValidationResult result =
       core::BlockStateTransitionValidator::validateCandidateBlock(

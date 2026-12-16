@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/PersistentMempoolStore.hpp"
 #include "node/SeenTransactionCache.hpp"
 
@@ -103,7 +104,7 @@ void testGossipDeduplicationViaSeenCache() {
   SeenTransactionCache cache;
 
   // Simulate payload hash as cache key (we use tx id as a proxy here).
-  const std::string cacheKey = tx.id();
+  const std::string cacheKey = tx.id().toHex();
 
   const bool firstSeen = cache.markSeen(cacheKey, kTimestamp);
   const bool secondSeen = cache.markSeen(cacheKey, kTimestamp + 1);

@@ -23,14 +23,14 @@ public:
         Block block,
         economics::EpochRewardLedgerBuildResult ledgerBuildResult,
         std::uint64_t chainSizeBeforeProposal,
-        std::string expectedPreviousHash
+        crypto::Hash256 expectedPreviousHash
     );
 
     const Block& block() const;
     const economics::EpochRewardLedgerBuildResult& ledgerBuildResult() const;
 
     std::uint64_t chainSizeBeforeProposal() const;
-    const std::string& expectedPreviousHash() const;
+    const crypto::Hash256& expectedPreviousHash() const;
 
     bool isValidForBlockchain(
         const Blockchain& blockchain
@@ -46,7 +46,7 @@ private:
     Block m_block;
     economics::EpochRewardLedgerBuildResult m_ledgerBuildResult;
     std::uint64_t m_chainSizeBeforeProposal;
-    std::string m_expectedPreviousHash;
+    crypto::Hash256 m_expectedPreviousHash;
 };
 
 /*

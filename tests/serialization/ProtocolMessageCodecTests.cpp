@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "core/Block.hpp"
 #include "core/LedgerRecord.hpp"
 #include "economics/ValidationWorkRecord.hpp"
@@ -11,10 +12,8 @@
 
 namespace {
 
-const std::string HASH_A =
-    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const std::string HASH_B =
-    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const nodo::crypto::Hash256 HASH_A = nodo::test::testHash("codec-hash-a");
+const nodo::crypto::Hash256 HASH_B = nodo::test::testHash("codec-hash-b");
 
 nodo::core::LedgerRecord ledgerRecord(const std::string &suffix,
                                       std::int64_t timestamp) {
@@ -31,7 +30,7 @@ nodo::core::LedgerRecord ledgerRecord(const std::string &suffix,
 
 int main() {
   nodo::node::ChainStatusMessage status("nodo-localnet", "nodo-localnet-1",
-                                        "nodo/0.7", 12, HASH_A, 10, HASH_B);
+                                        "nodo/0.8", 12, HASH_A, 10, HASH_B);
 
   const auto statusBytes =
       nodo::serialization::ProtocolMessageCodec::encodeChainStatusMessage(
@@ -43,6 +42,8 @@ int main() {
   assert(decodedStatus.isValid());
   assert(decodedStatus.latestHeight() == status.latestHeight());
   assert(decodedStatus.finalizedHeight() == status.finalizedHeight());
+  assert(decodedStatus.latestBlockHash() == HASH_A);
+  assert(decodedStatus.finalizedBlockHash() == HASH_B);
   assert(nodo::serialization::ProtocolMessageCodec::hashChainStatusMessage(
              status) ==
          nodo::serialization::ProtocolMessageCodec::hashChainStatusMessage(
@@ -59,6 +60,8 @@ int main() {
   assert(decodedLocator.isValid());
   assert(decodedLocator.fromHeight() == locator.fromHeight());
   assert(decodedLocator.knownAncestorHashes().size() == 2);
+  assert(decodedLocator.knownAncestorHashes()[0] == HASH_A);
+  assert(decodedLocator.knownAncestorHashes()[1] == HASH_B);
 
   nodo::node::NetworkBlockSyncRequest request("node-a", locator, 1700000000);
 
@@ -110,7 +113,7 @@ int main() {
              decodedRoundAdvance));
 
   nodo::p2p::NetworkEnvelope envelope(
-      "nodo-localnet", "nodo-localnet-1", "nodo/0.7",
+      "nodo-localnet", "nodo-localnet-1", "nodo/0.8",
       nodo::p2p::NetworkMessageType::SLASHING_EVIDENCE_RESPONSE, "node-a",
       1700000000, 60, status.serialize());
 

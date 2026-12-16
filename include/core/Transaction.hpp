@@ -3,6 +3,7 @@
 
 #include "core/TransactionType.hpp"
 #include "crypto/CryptoPolicy.hpp"
+#include "crypto/Hash256.hpp"
 #include "crypto/SignatureBundle.hpp"
 #include "crypto/SignatureProvider.hpp"
 #include "utils/Amount.hpp"
@@ -62,7 +63,7 @@ public:
         std::string data
     );
 
-    const std::string& id() const;
+    const crypto::Hash256& id() const;
     TransactionType type() const;
     const std::string& fromAddress() const;
     const std::string& toAddress() const;
@@ -119,7 +120,7 @@ public:
         crypto::SecurityContext context
     ) const;
 
-    static std::string computeTransactionIdFromPayload(
+    static crypto::Hash256 computeTransactionIdFromPayload(
         const std::string& signingPayload
     );
 
@@ -139,7 +140,7 @@ public:
     ) const;
 
 private:
-    std::string m_id;
+    crypto::Hash256 m_id;
     TransactionType m_type;
     std::string m_fromAddress;
     std::string m_toAddress;

@@ -197,8 +197,8 @@ void NodeDaemon::processTransactionGossip(std::int64_t now) {
                 : m_orchestrator.runtime().blockchain().latestBlock().index(),
             m_orchestrator.runtime().blockchain().empty()
                 ? std::string()
-                : m_orchestrator.runtime().blockchain().latestBlock().hash(),
-            std::string("{\"txId\":\"") + decoded->transaction.id() +
+                : m_orchestrator.runtime().blockchain().latestBlock().hash().toHex(),
+            std::string("{\"txId\":\"") + decoded->transaction.id().toHex() +
                 "\",\"source\":\"transaction_gossip\"}",
             now);
       }
@@ -292,8 +292,11 @@ void NodeDaemon::processLocalMempoolSubmissions(std::int64_t now) {
               : runtime.blockchain().latestBlock().index(),
           runtime.blockchain().empty()
               ? std::string()
-              : runtime.blockchain().latestBlock().hash(),
-          std::string("{\"txId\":\"") + admission.transactionId() +
+              : runtime.blockchain().latestBlock().hash().toHex(),
+          std::string("{\"txId\":\"") +
+              (admission.transactionId().has_value()
+                   ? admission.transactionId()->toHex()
+                   : std::string()) +
               "\",\"source\":\"local_mempool\"}",
           now);
       m_orchestrator.gossipBroadcast(

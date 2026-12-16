@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/SlashingEvidenceGossipAdmission.hpp"
 
 #include "core/ProtocolLimits.hpp"
@@ -88,8 +89,8 @@ consensus::DoubleVoteEvidence makeEvidence(
             key.publicKey,
             key.privateKey,
             1,
-            blockHash,
-            "previous-block",
+            nodo::test::testHash(blockHash),
+            nodo::test::testHash("previous-block"),
             1,
             consensus::ValidatorVoteDecision::PRECOMMIT,
             "gossip-admission-test",

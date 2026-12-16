@@ -3,6 +3,7 @@
 
 #include "core/Transaction.hpp"
 #include "crypto/CryptoPolicy.hpp"
+#include "crypto/Hash256.hpp"
 #include "economics/GenesisRewardRecord.hpp"
 #include "economics/MintRecord.hpp"
 #include "economics/ProtectionEpoch.hpp"
@@ -103,19 +104,25 @@ public:
      * the stored id/payloadHash/timestamp still form a valid immutable record.
      */
     static LedgerRecord fromPersistedFields(
-        std::string id,
+        crypto::Hash256 id,
         LedgerRecordType type,
         std::string sourceId,
         std::string payload,
-        std::string payloadHash,
+        crypto::Hash256 payloadHash,
         std::int64_t timestamp
     );
 
-    const std::string& id() const;
+    const crypto::Hash256& id() const;
     LedgerRecordType type() const;
+    // Namespaced textual reference to the record's source object: the
+    // canonical hex transaction ID for TRANSACTION records, the evidence or
+    // economic record identifier otherwise.
     const std::string& sourceId() const;
+    // The source transaction ID of a TRANSACTION record; nullopt for every
+    // other record type.
+    std::optional<crypto::Hash256> sourceTransactionId() const;
     const std::string& payload() const;
-    const std::string& payloadHash() const;
+    const crypto::Hash256& payloadHash() const;
     std::int64_t timestamp() const;
 
     bool isValid() const;
@@ -127,33 +134,33 @@ private:
     friend class nodo::serialization::LedgerRecordCodec;
 
     LedgerRecord(
-        std::string id,
+        crypto::Hash256 id,
         LedgerRecordType type,
         std::string sourceId,
         std::string payload,
-        std::string payloadHash,
+        crypto::Hash256 payloadHash,
         std::int64_t timestamp
     );
 
-    static std::string hashPayload(const std::string& payload);
+    static crypto::Hash256 hashPayload(const std::string& payload);
 
-    static std::string computeRecordId(
+    static crypto::Hash256 computeRecordId(
         LedgerRecordType type,
         const std::string& sourceId,
-        const std::string& payloadHash,
+        const crypto::Hash256& payloadHash,
         std::int64_t timestamp
     );
 
     static std::string computeDerivedSourceId(
         const std::string& sourcePrefix,
-        const std::string& payloadHash
+        const crypto::Hash256& payloadHash
     );
 
-    std::string m_id;
+    crypto::Hash256 m_id;
     LedgerRecordType m_type;
     std::string m_sourceId;
     std::string m_payload;
-    std::string m_payloadHash;
+    crypto::Hash256 m_payloadHash;
     std::int64_t m_timestamp;
 };
 

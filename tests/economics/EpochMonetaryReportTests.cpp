@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "economics/EpochMonetaryReport.hpp"
 #include "economics/SupplyDelta.hpp"
 
@@ -23,7 +24,7 @@ nodo::economics::SupplyDelta noOpDelta(
     std::uint64_t epoch,
     nodo::utils::Amount supply
 ) {
-    return nodo::economics::SupplyDelta::noOp(blockHeight, hash, epoch, supply);
+    return nodo::economics::SupplyDelta::noOp(blockHeight, nodo::test::testHash(hash), epoch, supply);
 }
 
 nodo::economics::MintRecord makeMint(
@@ -37,7 +38,7 @@ nodo::economics::MintRecord makeMint(
         id, "epoch-report-auth", "nodo_epoch_report_recipient",
         nodo::utils::Amount::fromRawUnits(rawUnits),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        epoch, blockHeight, blockHash, 1900000000
+        epoch, blockHeight, nodo::test::testHashText(blockHash), 1900000000
     );
 }
 
@@ -49,7 +50,7 @@ nodo::economics::SupplyDelta mintDelta(
     std::int64_t mintRaw
 ) {
     return nodo::economics::SupplyDelta(
-        blockHeight, hash, epoch,
+        blockHeight, nodo::test::testHash(hash), epoch,
         supplyBefore,
         nodo::utils::Amount::fromRawUnits(mintRaw),
         nodo::utils::Amount::fromRawUnits(0),
@@ -80,7 +81,7 @@ nodo::economics::SupplyDelta burnDelta(
     std::int64_t burnRaw
 ) {
     return nodo::economics::SupplyDelta(
-        blockHeight, hash, epoch,
+        blockHeight, nodo::test::testHash(hash), epoch,
         supplyBefore,
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(burnRaw),

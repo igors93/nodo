@@ -5,8 +5,11 @@
 #include "node/ChainSyncMessages.hpp"
 #include "node/PersistentBlockStateSync.hpp"
 
+#include "crypto/Hash256.hpp"
+
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace nodo::node {
@@ -31,7 +34,7 @@ class SyncServeDecision {
 public:
   static SyncServeDecision accepted(std::uint64_t fromHeight,
                                     std::uint64_t maxItems,
-                                    std::string expectedAncestorHash);
+                                    crypto::Hash256 expectedAncestorHash);
   static SyncServeDecision stale(std::string reason);
   static SyncServeDecision rejected(std::string reason);
 
@@ -39,7 +42,7 @@ public:
   const std::string &reason() const;
   std::uint64_t fromHeight() const;
   std::uint64_t maxItems() const;
-  const std::string &expectedAncestorHash() const;
+  const crypto::Hash256 &expectedAncestorHash() const;
 
   bool accepted() const;
   bool stale() const;
@@ -52,7 +55,7 @@ private:
   std::string m_reason;
   std::uint64_t m_fromHeight;
   std::uint64_t m_maxItems;
-  std::string m_expectedAncestorHash;
+  crypto::Hash256 m_expectedAncestorHash;
 };
 
 /*
@@ -101,7 +104,7 @@ public:
 
   static bool targetReached(const core::Blockchain &localBlockchain,
                             std::uint64_t targetHeight,
-                            const std::string &targetBlockHash);
+                            const std::optional<crypto::Hash256> &targetBlockHash);
 };
 
 } // namespace nodo::node

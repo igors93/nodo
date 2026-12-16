@@ -8,6 +8,7 @@
 #include "utils/Amount.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,11 +35,11 @@ public:
 
   static BlockValidationResult valid();
 
-  static BlockValidationResult valid(std::string stateRoot);
+  static BlockValidationResult valid(std::optional<crypto::Hash256> stateRoot);
 
   static BlockValidationResult
-  valid(std::string stateRoot, utils::Amount totalFee,
-        std::string receiptsRoot = "",
+  valid(std::optional<crypto::Hash256> stateRoot, utils::Amount totalFee,
+        std::optional<crypto::Hash256> receiptsRoot = std::nullopt,
         std::vector<AccountState> resultingAccounts = {});
 
   static BlockValidationResult rejected(BlockValidationStatus status,
@@ -46,9 +47,10 @@ public:
 
   BlockValidationStatus status() const;
   const std::string &reason() const;
-  const std::string &stateRoot() const;
+  // Absent for structural-only acceptance.
+  const std::optional<crypto::Hash256> &stateRoot() const;
   utils::Amount totalFee() const;
-  const std::string &receiptsRoot() const;
+  const std::optional<crypto::Hash256> &receiptsRoot() const;
   const std::vector<AccountState> &resultingAccounts() const;
   bool accepted() const;
 
@@ -57,9 +59,9 @@ public:
 private:
   BlockValidationStatus m_status;
   std::string m_reason;
-  std::string m_stateRoot;
+  std::optional<crypto::Hash256> m_stateRoot;
   utils::Amount m_totalFee;
-  std::string m_receiptsRoot;
+  std::optional<crypto::Hash256> m_receiptsRoot;
   std::vector<AccountState> m_resultingAccounts;
 };
 

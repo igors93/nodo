@@ -99,8 +99,8 @@ public:
                                std::string secondProposal,
                                std::string proposerAddress,
                                std::uint64_t blockIndex, std::uint64_t round,
-                               std::string firstBlockHash,
-                               std::string secondBlockHash,
+                               crypto::Hash256 firstBlockHash,
+                               crypto::Hash256 secondBlockHash,
                                std::int64_t detectedAt);
 
   const std::string &firstProposal() const;
@@ -108,8 +108,8 @@ public:
   const std::string &proposerAddress() const;
   std::uint64_t blockIndex() const;
   std::uint64_t round() const;
-  const std::string &firstBlockHash() const;
-  const std::string &secondBlockHash() const;
+  const crypto::Hash256 &firstBlockHash() const;
+  const crypto::Hash256 &secondBlockHash() const;
   std::int64_t detectedAt() const;
 
   bool isConflictPair() const;
@@ -129,8 +129,8 @@ private:
   std::string m_proposerAddress;
   std::uint64_t m_blockIndex;
   std::uint64_t m_round;
-  std::string m_firstBlockHash;
-  std::string m_secondBlockHash;
+  crypto::Hash256 m_firstBlockHash;
+  crypto::Hash256 m_secondBlockHash;
   std::int64_t m_detectedAt;
 };
 

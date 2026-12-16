@@ -19,40 +19,40 @@ ChainStatusMessage::ChainStatusMessage()
       m_chainId(""),
       m_protocolVersion(""),
       m_latestHeight(0),
-      m_latestBlockHash(""),
+      m_latestBlockHash(),
       m_finalizedHeight(0),
-      m_finalizedBlockHash("") {}
+      m_finalizedBlockHash() {}
 
 ChainStatusMessage::ChainStatusMessage(
     std::string networkId,
     std::string chainId,
     std::string protocolVersion,
     std::uint64_t latestHeight,
-    std::string latestBlockHash,
+    crypto::Hash256 latestBlockHash,
     std::uint64_t finalizedHeight,
-    std::string finalizedBlockHash
+    crypto::Hash256 finalizedBlockHash
 ) : m_networkId(std::move(networkId)),
     m_chainId(std::move(chainId)),
     m_protocolVersion(std::move(protocolVersion)),
     m_latestHeight(latestHeight),
-    m_latestBlockHash(std::move(latestBlockHash)),
+    m_latestBlockHash(latestBlockHash),
     m_finalizedHeight(finalizedHeight),
-    m_finalizedBlockHash(std::move(finalizedBlockHash)) {}
+    m_finalizedBlockHash(finalizedBlockHash) {}
 
 const std::string& ChainStatusMessage::networkId() const { return m_networkId; }
 const std::string& ChainStatusMessage::chainId() const { return m_chainId; }
 const std::string& ChainStatusMessage::protocolVersion() const { return m_protocolVersion; }
 std::uint64_t ChainStatusMessage::latestHeight() const { return m_latestHeight; }
-const std::string& ChainStatusMessage::latestBlockHash() const { return m_latestBlockHash; }
+const crypto::Hash256& ChainStatusMessage::latestBlockHash() const { return m_latestBlockHash; }
 std::uint64_t ChainStatusMessage::finalizedHeight() const { return m_finalizedHeight; }
-const std::string& ChainStatusMessage::finalizedBlockHash() const { return m_finalizedBlockHash; }
+const crypto::Hash256& ChainStatusMessage::finalizedBlockHash() const { return m_finalizedBlockHash; }
 
 bool ChainStatusMessage::isValid() const {
     return isSafeScalar(m_networkId) &&
            isSafeScalar(m_chainId) &&
            isSafeScalar(m_protocolVersion) &&
-           isSafeScalar(m_latestBlockHash) &&
-           isSafeScalar(m_finalizedBlockHash) &&
+           !m_latestBlockHash.isZero() &&
+           !m_finalizedBlockHash.isZero() &&
            m_finalizedHeight <= m_latestHeight;
 }
 
@@ -67,9 +67,9 @@ std::string ChainStatusMessage::serialize() const {
            << ";chainId=" << m_chainId
            << ";protocolVersion=" << m_protocolVersion
            << ";latestHeight=" << m_latestHeight
-           << ";latestBlockHash=" << m_latestBlockHash
+           << ";latestBlockHash=" << m_latestBlockHash.toHex()
            << ";finalizedHeight=" << m_finalizedHeight
-           << ";finalizedBlockHash=" << m_finalizedBlockHash
+           << ";finalizedBlockHash=" << m_finalizedBlockHash.toHex()
            << "}";
     return output.str();
 }
@@ -82,14 +82,14 @@ BlockLocator::BlockLocator()
 BlockLocator::BlockLocator(
     std::uint64_t fromHeight,
     std::uint64_t maxBlocks,
-    std::vector<std::string> knownAncestorHashes
+    std::vector<crypto::Hash256> knownAncestorHashes
 ) : m_fromHeight(fromHeight),
     m_maxBlocks(maxBlocks),
     m_knownAncestorHashes(std::move(knownAncestorHashes)) {}
 
 std::uint64_t BlockLocator::fromHeight() const { return m_fromHeight; }
 std::uint64_t BlockLocator::maxBlocks() const { return m_maxBlocks; }
-const std::vector<std::string>& BlockLocator::knownAncestorHashes() const { return m_knownAncestorHashes; }
+const std::vector<crypto::Hash256>& BlockLocator::knownAncestorHashes() const { return m_knownAncestorHashes; }
 
 bool BlockLocator::isValid() const {
     if (m_maxBlocks == 0 || m_maxBlocks > 1024 ||
@@ -99,7 +99,7 @@ bool BlockLocator::isValid() const {
     }
 
     for (const auto& hash : m_knownAncestorHashes) {
-        if (!isSafeScalar(hash)) {
+        if (hash.isZero()) {
             return false;
         }
     }
@@ -116,7 +116,7 @@ std::string BlockLocator::serialize() const {
         if (index != 0) {
             output << ",";
         }
-        output << m_knownAncestorHashes[index];
+        output << m_knownAncestorHashes[index].toHex();
     }
     output << "]}";
     return output.str();

@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "consensus/SlashingEvidence.hpp"
 
 #include "crypto/CryptoAlgorithm.hpp"
@@ -40,8 +41,8 @@ nodo::consensus::ValidatorVoteRecord makeVote(
         "validator-alpha",
         testValidatorPublicKey(),
         7,
-        blockHash,
-        previousHash,
+        nodo::test::testHash(blockHash),
+        nodo::test::testHash(previousHash),
         2,
         decision,
         "reason-hash-alpha",

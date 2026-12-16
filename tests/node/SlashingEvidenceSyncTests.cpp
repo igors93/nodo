@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/SlashingEvidenceSync.hpp"
 
 #include "crypto/AddressDerivation.hpp"
@@ -88,8 +89,8 @@ consensus::DoubleVoteEvidence evidenceFor(
             key.publicKey,
             key.privateKey,
             1,
-            blockHash,
-            "previous-block",
+            nodo::test::testHash(blockHash),
+            nodo::test::testHash("previous-block"),
             1,
             consensus::ValidatorVoteDecision::PRECOMMIT,
             "offline-sync-test",

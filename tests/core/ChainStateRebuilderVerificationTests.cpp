@@ -197,7 +197,7 @@ core::Block blockWithRealRoots(const core::Blockchain &chain,
                                std::uint64_t height, std::int64_t ts) {
   const core::LedgerRecord ledgerRecord = makeRecord(tx);
   const core::Block draft(height, chain.latestBlock().hash(), {ledgerRecord},
-                          ts, "", "");
+                          ts, std::nullopt, std::nullopt);
 
   const core::StateTransitionPreviewResult preview =
       core::StateTransitionEngine::executeBlock(draft, ctx);
@@ -276,9 +276,10 @@ void testBlockWithTamperedStateRootFails() {
 
   // Replace stateRoot with a garbage value.
   const core::Block tamperedBlock1(
-      block1.index(), block1.previousHash(), block1.records(),
+      block1.index(), block1.parent(), block1.records(),
       block1.timestamp(),
-      "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+      crypto::Hash256::parseHex(
+          "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"),
       block1.receiptsRoot());
 
   core::Blockchain tamperedChain;
@@ -314,9 +315,10 @@ void testBlockWithTamperedReceiptsRootFails() {
   const auto block1 = blockWithRealRoots(chain, tx, ctx, 1, kTimestamp + 1);
 
   const core::Block tamperedBlock1(
-      block1.index(), block1.previousHash(), block1.records(),
+      block1.index(), block1.parent(), block1.records(),
       block1.timestamp(), block1.stateRoot(),
-      "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+      crypto::Hash256::parseHex(
+          "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"));
 
   core::Blockchain tamperedChain;
   tamperedChain.addGenesisBlock(chain.blocks()[0]);

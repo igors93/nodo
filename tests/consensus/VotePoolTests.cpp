@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "consensus/VotePool.hpp"
 
 #include "core/ValidatorRegistry.hpp"
@@ -72,7 +73,7 @@ nodo::crypto::SignatureBundle fakeSignatureBundle(
 
 nodo::consensus::ValidatorVoteRecord makeVote(
     const std::string& validatorSeed,
-    const std::string& blockHash,
+    const nodo::crypto::Hash256& blockHash,
     nodo::consensus::ValidatorVoteDecision decision,
     std::int64_t createdAt = 1000
 ) {
@@ -82,7 +83,7 @@ nodo::consensus::ValidatorVoteRecord makeVote(
         publicKey,
         1,
         blockHash,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         1,
         decision,
         "reason-hash",
@@ -101,23 +102,23 @@ int main() {
     constexpr std::uint64_t stake =
         nodo::core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS;
     const nodo::consensus::VotePoolQuorumProgress forgedProgress(
-        1, "block-hash-A", 1, 2 * stake, 2 * stake, 3 * stake);
+        1, nodo::test::testHash("block-hash-A"), 1, 2 * stake, 2 * stake, 3 * stake);
     assert(!forgedProgress.isValid());
     assert(!forgedProgress.canCertify());
 
     const auto vote = makeVote(
         "A",
-        "block-hash-A",
+        nodo::test::testHash("block-hash-A"),
         nodo::consensus::ValidatorVoteDecision::PRECOMMIT
     );
 
     const auto accepted = pool.submitVote(vote, ctx.policy(), ctx.validatorSignatureProvider());
     assert(accepted.accepted());
     assert(pool.totalVoteCount() == 1);
-    assert(pool.voteCountForBlock(1, "block-hash-A", 1) == 1);
+    assert(pool.voteCountForBlock(1, nodo::test::testHash("block-hash-A"), 1) == 1);
 
     const auto partialProgress =
-        pool.quorumProgressForBlock(1, "block-hash-A", 1, registry, 2, 3);
+        pool.quorumProgressForBlock(1, nodo::test::testHash("block-hash-A"), 1, registry, 2, 3);
 
     assert(partialProgress.isValid());
     assert(partialProgress.acceptedVotingWeight() ==
@@ -131,7 +132,7 @@ int main() {
     const auto secondAccepted = pool.submitVote(
         makeVote(
             "B",
-            "block-hash-A",
+            nodo::test::testHash("block-hash-A"),
             nodo::consensus::ValidatorVoteDecision::PRECOMMIT
         ),
         ctx.policy(), ctx.validatorSignatureProvider()
@@ -141,7 +142,7 @@ int main() {
     assert(pool.totalVoteCount() == 2);
 
     const auto quorumProgress =
-        pool.quorumProgressForBlock(1, "block-hash-A", 1, registry, 2, 3);
+        pool.quorumProgressForBlock(1, nodo::test::testHash("block-hash-A"), 1, registry, 2, 3);
 
     assert(quorumProgress.isValid());
     assert(quorumProgress.acceptedVotingWeight() ==
@@ -151,12 +152,12 @@ int main() {
     assert(!quorumProgress.canCertify());
 
     const auto thirdAccepted = pool.submitVote(
-        makeVote("C", "block-hash-A",
+        makeVote("C", nodo::test::testHash("block-hash-A"),
                  nodo::consensus::ValidatorVoteDecision::PRECOMMIT),
         ctx.policy(), ctx.validatorSignatureProvider());
     assert(thirdAccepted.accepted());
     const auto strictQuorumProgress =
-        pool.quorumProgressForBlock(1, "block-hash-A", 1, registry, 2, 3);
+        pool.quorumProgressForBlock(1, nodo::test::testHash("block-hash-A"), 1, registry, 2, 3);
     assert(strictQuorumProgress.acceptedVotingWeight() ==
            3 * nodo::core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS);
     assert(strictQuorumProgress.canCertify());
@@ -167,7 +168,7 @@ int main() {
     const auto replaySameSlot = pool.submitVote(
         makeVote(
             "A",
-            "block-hash-A",
+            nodo::test::testHash("block-hash-A"),
             nodo::consensus::ValidatorVoteDecision::PRECOMMIT,
             1001
         ),
@@ -180,7 +181,7 @@ int main() {
     const auto conflicting = pool.submitVote(
         makeVote(
             "A",
-            "block-hash-B",
+            nodo::test::testHash("block-hash-B"),
             nodo::consensus::ValidatorVoteDecision::PRECOMMIT
         ),
         ctx.policy(), ctx.validatorSignatureProvider()

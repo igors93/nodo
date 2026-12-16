@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/ChainAuditResult.hpp"
 
 #include <iostream>
@@ -21,8 +22,8 @@ void testPassedAuditHasHumanReadableOutput() {
             "localnet",
             "localnet",
             7,
-            "latest-hash",
-            "latest-state-root",
+            nodo::test::testHash("latest-hash"),
+            nodo::test::testHash("latest-state-root"),
             8,
             2,
             1
@@ -41,7 +42,11 @@ void testPassedAuditHasHumanReadableOutput() {
         output.find("Network: localnet") != std::string::npos &&
         output.find("Crypto profile: localnet") != std::string::npos &&
         output.find("Latest height: 7") != std::string::npos &&
-        output.find("Latest state root: latest-state-root") != std::string::npos,
+        output.find("Latest state root: " +
+                    nodo::test::testHashText("latest-state-root")) !=
+            std::string::npos &&
+        output.find(nodo::test::testHashText("latest-hash")) !=
+            std::string::npos,
         "Passed audit should contain readable network, crypto, height and state-root fields."
     );
 }

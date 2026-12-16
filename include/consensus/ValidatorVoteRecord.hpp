@@ -2,12 +2,14 @@
 #define NODO_CONSENSUS_VALIDATOR_VOTE_RECORD_HPP
 
 #include "crypto/CryptoPolicy.hpp"
+#include "crypto/Hash256.hpp"
 #include "crypto/PrivateKey.hpp"
 #include "crypto/PublicKey.hpp"
 #include "crypto/SignatureBundle.hpp"
 #include "crypto/SignatureProvider.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace nodo::consensus {
@@ -30,6 +32,22 @@ std::string validatorVoteDecisionToString(
 );
 
 /*
+ * The block a vote refers to: a 32-byte block ID, or std::nullopt for a nil
+ * vote (protocol v1 `block_id:optional<hash>`). The development text formats
+ * render the absent value as "nil"; that token is never a hash.
+ */
+using VoteBlockHash = std::optional<crypto::Hash256>;
+
+std::string voteBlockHashToText(const VoteBlockHash& hash);
+
+// "nil" -> std::nullopt; a canonical hash -> that hash; anything else throws
+// std::invalid_argument naming fieldName.
+VoteBlockHash voteBlockHashFromText(
+    const std::string& text,
+    const std::string& fieldName
+);
+
+/*
  * ValidatorVoteRecord is the first consensus vote primitive in Nodo.
  *
  * Security principle:
@@ -45,8 +63,8 @@ public:
         std::string validatorAddress,
         crypto::PublicKey validatorPublicKey,
         std::uint64_t blockIndex,
-        std::string blockHash,
-        std::string previousHash,
+        VoteBlockHash blockHash,
+        VoteBlockHash previousHash,
         std::uint64_t round,
         ValidatorVoteDecision decision,
         std::string reasonHash,
@@ -57,8 +75,9 @@ public:
     const std::string& validatorAddress() const;
     const crypto::PublicKey& validatorPublicKey() const;
     std::uint64_t blockIndex() const;
-    const std::string& blockHash() const;
-    const std::string& previousHash() const;
+    const VoteBlockHash& blockHash() const;
+    const VoteBlockHash& previousHash() const;
+    bool isNil() const;
     std::uint64_t round() const;
     ValidatorVoteDecision decision() const;
     const std::string& reasonHash() const;
@@ -70,7 +89,7 @@ public:
 
     bool matchesBlock(
         std::uint64_t blockIndex,
-        const std::string& blockHash,
+        const crypto::Hash256& blockHash,
         std::uint64_t round
     ) const;
 
@@ -89,8 +108,8 @@ public:
         const std::string& validatorAddress,
         const crypto::PublicKey& validatorPublicKey,
         std::uint64_t blockIndex,
-        const std::string& blockHash,
-        const std::string& previousHash,
+        const VoteBlockHash& blockHash,
+        const VoteBlockHash& previousHash,
         std::uint64_t round,
         ValidatorVoteDecision decision,
         const std::string& reasonHash,
@@ -102,8 +121,8 @@ public:
         const crypto::PublicKey& validatorPublicKey,
         const crypto::PrivateKey& validatorPrivateKey,
         std::uint64_t blockIndex,
-        const std::string& blockHash,
-        const std::string& previousHash,
+        const VoteBlockHash& blockHash,
+        const VoteBlockHash& previousHash,
         std::uint64_t round,
         ValidatorVoteDecision decision,
         const std::string& reasonHash,
@@ -119,8 +138,8 @@ private:
     std::string m_validatorAddress;
     crypto::PublicKey m_validatorPublicKey;
     std::uint64_t m_blockIndex;
-    std::string m_blockHash;
-    std::string m_previousHash;
+    VoteBlockHash m_blockHash;
+    VoteBlockHash m_previousHash;
     std::uint64_t m_round;
     ValidatorVoteDecision m_decision;
     std::string m_reasonHash;

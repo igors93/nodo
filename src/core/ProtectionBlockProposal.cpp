@@ -10,12 +10,12 @@ ProtectionBlockProposal::ProtectionBlockProposal(
     Block block,
     economics::EpochRewardLedgerBuildResult ledgerBuildResult,
     std::uint64_t chainSizeBeforeProposal,
-    std::string expectedPreviousHash
+    crypto::Hash256 expectedPreviousHash
 )
     : m_block(std::move(block)),
       m_ledgerBuildResult(std::move(ledgerBuildResult)),
       m_chainSizeBeforeProposal(chainSizeBeforeProposal),
-      m_expectedPreviousHash(std::move(expectedPreviousHash)) {}
+      m_expectedPreviousHash(expectedPreviousHash) {}
 
 const Block& ProtectionBlockProposal::block() const {
     return m_block;
@@ -29,7 +29,7 @@ std::uint64_t ProtectionBlockProposal::chainSizeBeforeProposal() const {
     return m_chainSizeBeforeProposal;
 }
 
-const std::string& ProtectionBlockProposal::expectedPreviousHash() const {
+const crypto::Hash256& ProtectionBlockProposal::expectedPreviousHash() const {
     return m_expectedPreviousHash;
 }
 
@@ -52,7 +52,7 @@ bool ProtectionBlockProposal::isValidForBlockchain(
         return false;
     }
 
-    if (m_expectedPreviousHash.empty()) {
+    if (m_expectedPreviousHash.isZero()) {
         return false;
     }
 
@@ -101,9 +101,9 @@ std::string ProtectionBlockProposal::serialize() const {
 
     oss << "ProtectionBlockProposal{"
         << "chainSizeBeforeProposal=" << m_chainSizeBeforeProposal
-        << ";expectedPreviousHash=" << m_expectedPreviousHash
+        << ";expectedPreviousHash=" << m_expectedPreviousHash.toHex()
         << ";blockIndex=" << m_block.index()
-        << ";blockHash=" << m_block.hash()
+        << ";blockHash=" << m_block.hash().toHex()
         << ";ledgerBuildResult=" << m_ledgerBuildResult.serialize()
         << "}";
 

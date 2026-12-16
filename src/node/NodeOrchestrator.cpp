@@ -20,6 +20,7 @@
 #include "node/PeerHandshakeAutoRegistrar.hpp"
 #include "node/PersistentBlockStateSync.hpp"
 #include "node/PersistentSlashingEvidencePool.hpp"
+#include "node/ProtocolStateTransition.hpp"
 #include "node/RuntimeAccountStateBuilder.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
 #include "node/RuntimeStateLoader.hpp"
@@ -97,6 +98,26 @@ bool NodeOrchestratorConfig::isValid() const {
 // ---------------------------------------------------------------------------
 
 namespace {
+
+// The committed state root of the local tip. The genesis block carries no
+// state root; its committed state is the deterministic genesis replay root.
+// No placeholder value is ever substituted for a missing root.
+crypto::Hash256 committedTipStateRoot(const NodeRuntime &runtime) {
+  const core::Block &tip = runtime.blockchain().latestBlock();
+  if (tip.stateRoot().has_value()) {
+    return *tip.stateRoot();
+  }
+  if (tip.isGenesisBlock()) {
+    const std::optional<crypto::Hash256> genesisRoot =
+        ProtocolStateTransition::initialReplayState(
+            runtime.config().genesisConfig())
+            .stateRoot;
+    if (genesisRoot.has_value()) {
+      return *genesisRoot;
+    }
+  }
+  throw std::logic_error("Local tip has no committed state root.");
+}
 
 static const std::string kOrchestratorCanonicalPrefix =
     "NODO_CANONICAL_PROTOCOL_HEX_V1:";
@@ -237,12 +258,13 @@ buildSyncResponseBatch(const core::Blockchain &blockchain,
           "Canonical sync artifact does not match runtime chain.");
     }
 
+    if (!block.stateRoot().has_value()) {
+      throw std::runtime_error(
+          "Canonical sync block has no committed state root.");
+    }
     items.emplace_back(block.index(), block.hash(), block.previousHash(),
-                       block.serialize(),
-                       block.hasCanonicalStateRoot()
-                           ? block.stateRoot()
-                           : "height-" + std::to_string(block.index()),
-                       now, artifact.finalizedRecord().serialize());
+                       block.serialize(), *block.stateRoot(), now,
+                       artifact.finalizedRecord().serialize());
   }
   if (items.empty())
     return PersistentBlockSyncBatch{};
@@ -619,9 +641,7 @@ void NodeOrchestrator::tick(std::int64_t now) {
             ? readCp.checkpoint()
             : PersistentSyncCheckpoint(PersistentSyncCheckpoint::SCHEMA_VERSION,
                                        localTip.index(), localTip.hash(),
-                                       localTip.hasCanonicalStateRoot()
-                                           ? localTip.stateRoot()
-                                           : "genesis-state-root",
+                                       committedTipStateRoot(*m_runtime),
                                        PersistentSyncStatus::IDLE,
                                        m_config.localPeer().peerId(), now);
 
@@ -828,8 +848,8 @@ void NodeOrchestrator::triggerSyncIfBehind(
   } else {
     checkpoint = PersistentSyncCheckpoint(
         PersistentSyncCheckpoint::SCHEMA_VERSION, tip.index(), tip.hash(),
-        tip.hasCanonicalStateRoot() ? tip.stateRoot() : "genesis-state-root",
-        PersistentSyncStatus::IDLE, m_config.localPeer().peerId(), now);
+        committedTipStateRoot(*m_runtime), PersistentSyncStatus::IDLE,
+        m_config.localPeer().peerId(), now);
   }
 
   const PersistentSyncPlan plan =
@@ -871,10 +891,10 @@ void NodeOrchestrator::triggerSyncIfBehind(
 }
 
 void NodeOrchestrator::noteFinalityAhead(std::uint64_t height,
-                                         const std::string &blockHash,
+                                         const crypto::Hash256 &blockHash,
                                          const std::string &sourcePeerId,
                                          std::int64_t now) {
-  if (!m_runtime || !m_tcpRuntime || height == 0 || blockHash.empty() ||
+  if (!m_runtime || !m_tcpRuntime || height == 0 || blockHash.isZero() ||
       sourcePeerId.empty()) {
     return;
   }
@@ -917,7 +937,7 @@ void NodeOrchestrator::driveSyncWatchdog(std::int64_t now) {
     // match, targetReached() stays false and the watchdog keeps diagnostics
     // alive instead of silently clearing a fork-like condition.
     m_syncWatchdogTargetHeight = 0;
-    m_syncWatchdogTargetBlockHash.clear();
+    m_syncWatchdogTargetBlockHash.reset();
     m_syncWatchdogSourcePeerId.clear();
     return;
   }
@@ -951,12 +971,15 @@ void NodeOrchestrator::driveSyncWatchdog(std::int64_t now) {
             << ", target height " << m_syncWatchdogTargetHeight << ", peer "
             << peerId << std::endl;
 
+  if (!m_syncWatchdogTargetBlockHash.has_value()) {
+    return;
+  }
   const auto &network = m_config.genesisConfig().networkParameters();
   const ChainStatusMessage syntheticStatus(
       network.networkName(), network.chainId(),
       m_config.localPeer().protocolVersion(), m_syncWatchdogTargetHeight,
-      m_syncWatchdogTargetBlockHash, m_syncWatchdogTargetHeight,
-      m_syncWatchdogTargetBlockHash);
+      *m_syncWatchdogTargetBlockHash, m_syncWatchdogTargetHeight,
+      *m_syncWatchdogTargetBlockHash);
   triggerSyncIfBehind(syntheticStatus, peerId, now);
   m_syncWatchdogLastRequestAt = now;
 }
@@ -1237,16 +1260,18 @@ bool NodeOrchestrator::startConsensus() {
     }
 
     m_eventBus.publish(
-        NodeEventType::BLOCK_FINALIZED, block.index(), block.hash(),
+        NodeEventType::BLOCK_FINALIZED, block.index(), block.hash().toHex(),
         std::string("{\"height\":") + std::to_string(block.index()) +
-            ",\"hash\":" + jsonString(block.hash()) +
+            ",\"hash\":" + jsonString(block.hash().toHex()) +
             ",\"recordCount\":" + std::to_string(block.records().size()) + "}",
         static_cast<std::int64_t>(now));
 
     m_eventBus.publish(
-        NodeEventType::LIGHT_CLIENT_CHECKPOINT, block.index(), block.hash(),
+        NodeEventType::LIGHT_CLIENT_CHECKPOINT, block.index(),
+        block.hash().toHex(),
         std::string("{\"height\":") + std::to_string(block.index()) +
-            ",\"stateRoot\":" + jsonString(block.stateRoot()) + "}",
+            ",\"stateRoot\":" +
+            jsonString(core::optionalRootToText(block.stateRoot())) + "}",
         static_cast<std::int64_t>(now));
 
     BlockAnnounceHandler::broadcastBlock(block, m_tcpRuntime->gossipMesh(),
@@ -1373,12 +1398,14 @@ ChainStatusMessage NodeOrchestrator::currentChainStatus() const {
 
   const auto &chain = m_runtime->blockchain();
   const std::uint64_t height = chain.empty() ? 0 : chain.latestBlock().index();
-  const std::string &latestHash =
-      chain.empty() ? "" : chain.latestBlock().hash();
+  if (chain.empty()) {
+    return ChainStatusMessage{};
+  }
+  const crypto::Hash256 &latestHash = chain.latestBlock().hash();
 
   const auto &finReg = m_runtime->finalizationRegistry();
   const std::uint64_t finalizedHeight = finReg.highestFinalizedHeight();
-  const std::string finalizedHash =
+  const crypto::Hash256 finalizedHash =
       finReg.recordForHeight(finalizedHeight)
           ? finReg.recordForHeight(finalizedHeight)->blockHash()
           : latestHash;

@@ -499,16 +499,16 @@ ProposerEquivocationEvidence::ProposerEquivocationEvidence(
     std::string proposerAddress,
     std::uint64_t blockIndex,
     std::uint64_t round,
-    std::string firstBlockHash,
-    std::string secondBlockHash,
+    crypto::Hash256 firstBlockHash,
+    crypto::Hash256 secondBlockHash,
     std::int64_t detectedAt
 ) : m_firstProposal(std::move(firstProposal)),
     m_secondProposal(std::move(secondProposal)),
     m_proposerAddress(std::move(proposerAddress)),
     m_blockIndex(blockIndex),
     m_round(round),
-    m_firstBlockHash(std::move(firstBlockHash)),
-    m_secondBlockHash(std::move(secondBlockHash)),
+    m_firstBlockHash(firstBlockHash),
+    m_secondBlockHash(secondBlockHash),
     m_detectedAt(detectedAt) {
     if (m_secondBlockHash < m_firstBlockHash) {
         std::swap(m_firstProposal, m_secondProposal);
@@ -536,11 +536,11 @@ std::uint64_t ProposerEquivocationEvidence::round() const {
     return m_round;
 }
 
-const std::string& ProposerEquivocationEvidence::firstBlockHash() const {
+const crypto::Hash256& ProposerEquivocationEvidence::firstBlockHash() const {
     return m_firstBlockHash;
 }
 
-const std::string& ProposerEquivocationEvidence::secondBlockHash() const {
+const crypto::Hash256& ProposerEquivocationEvidence::secondBlockHash() const {
     return m_secondBlockHash;
 }
 
@@ -553,8 +553,8 @@ bool ProposerEquivocationEvidence::isConflictPair() const {
            m_blockIndex > 0 &&
            m_round > 0 &&
            isSafeScalar(m_proposerAddress, 200) &&
-           isSafeScalar(m_firstBlockHash, 160) &&
-           isSafeScalar(m_secondBlockHash, 160) &&
+           !m_firstBlockHash.isZero() &&
+           !m_secondBlockHash.isZero() &&
            m_firstBlockHash != m_secondBlockHash &&
            isSafeProposalBlob(m_firstProposal) &&
            isSafeProposalBlob(m_secondProposal);
@@ -603,8 +603,8 @@ std::string ProposerEquivocationEvidence::serialize() const {
            << ";round=" << m_round
            << ";detectedAt=" << m_detectedAt
            << ";payloadHash=" << payloadHash()
-           << ";firstBlockHash=" << m_firstBlockHash
-           << ";secondBlockHash=" << m_secondBlockHash
+           << ";firstBlockHash=" << m_firstBlockHash.toHex()
+           << ";secondBlockHash=" << m_secondBlockHash.toHex()
            << ";firstProposal=" << m_firstProposal
            << ";secondProposal=" << m_secondProposal
            << "}";
@@ -638,8 +638,8 @@ ProposerEquivocationEvidence ProposerEquivocationEvidence::deserialize(
         fields.at("proposerAddress"),
         parseU64Strict(fields.at("blockIndex"), "blockIndex"),
         parseU64Strict(fields.at("round"), "round"),
-        fields.at("firstBlockHash"),
-        fields.at("secondBlockHash"),
+        crypto::Hash256::parseHex(fields.at("firstBlockHash"), "firstBlockHash"),
+        crypto::Hash256::parseHex(fields.at("secondBlockHash"), "secondBlockHash"),
         parseI64Strict(fields.at("detectedAt"), "detectedAt")
     );
 
@@ -647,8 +647,6 @@ ProposerEquivocationEvidence ProposerEquivocationEvidence::deserialize(
         evidence.evidenceId() != fields.at("evidenceId") ||
         evidence.proposerAddress() != fields.at("proposerAddress") ||
         evidence.payloadHash() != fields.at("payloadHash") ||
-        evidence.firstBlockHash() != fields.at("firstBlockHash") ||
-        evidence.secondBlockHash() != fields.at("secondBlockHash") ||
         evidence.serialize() != serialized) {
         throw std::invalid_argument(
             "Serialized proposer-equivocation evidence is invalid or non-canonical."

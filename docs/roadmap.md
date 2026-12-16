@@ -175,7 +175,7 @@ contract is not wire-compatible with the current development runtime.
   state machine, all 13 transaction types, ordered rejection codes, block and
   finality rules, canonical binary encoding and authenticated network messages.
   [Primitive and 14-kind byte vectors](spec/vectors-v1.md) anchor the encoding rules.
-  This is an incompatible target protocol, not a claim that `nodo/0.7` already
+  This is an incompatible target protocol, not a claim that `nodo/0.8` already
   implements it. Vectors for all transaction and message variants, formal
   checking and external BFT review remain in the Phase 1 exit gate;
   runtime migration remains in Phases 2–8.
@@ -256,7 +256,7 @@ contract is not wire-compatible with the current development runtime.
   holding, monotonic signing delays and timeout clocks; economic deadlines
   use authenticated BFT header time. An executable `BftTime` reference and
   adversarial median/QC tests anchor the decision. In the incompatible
-  `nodo/0.7` development protocol, PRECOMMIT construction and finalized
+  `nodo/0.8` development protocol, PRECOMMIT construction and finalized
   artifact matching reject votes timestamped before their block. Exact time
   enforcement across production, voting, import and replay remains in 4.8;
   monotonic adaptive timeouts remain in 4.6, and migration of all economic
@@ -271,7 +271,7 @@ contract is not wire-compatible with the current development runtime.
   arithmetic, while seconds-based accountability uses authenticated BFT time.
   There is no independent epoch-duration field or assumed 365 epochs per year
   in v1. The checked `EpochCadence` reference and boundary/overflow tests
-  anchor the rule. The `nodo/0.7` runtime still has an unused
+  anchor the rule. The `nodo/0.8` runtime still has an unused
   `epochDurationSeconds`, 43,200-block validator epochs, 525,600-block
   issuance windows and unenforced target cadence. Genesis parameter wiring,
   exact time enforcement and replay/import parity remain Phase 4 gates;
@@ -289,7 +289,7 @@ contract is not wire-compatible with the current development runtime.
   signatures; a generator and C++ primitive tests guard their bytes and
   hash rules. This is the Phase 1 format decision. Phase 2.1 now supplies the
   strict typed codecs and one fail-closed admission gate for production,
-  voting, replay, import, storage and sync. `nodo/0.7` remains a separate
+  voting, replay, import, storage and sync. `nodo/0.8` remains a separate
   development protocol and cannot advertise v1 while later activation gates
   remain open.
 
@@ -301,7 +301,7 @@ contract is not wire-compatible with the current development runtime.
   a parent-derived congestion base fee committed in the header, checked fee
   arithmetic and full fee burn. The `V1ResourceFee` reference and adversarial
   vectors test boundaries and overflow. This closes the Phase 1 **decision**;
-  `nodo/0.7` still uses absolute fees and a 50/30/20 split. Phase 2.1 encodes
+  `nodo/0.8` still uses absolute fees and a 50/30/20 split. Phase 2.1 encodes
   the expanded v1 header and parameter set; 3.10 and 3.12 must meter
   and reject identically in production, voting, replay, import and the
   mempool. Phase 6 must reconcile burn and supply accounting before activation.
@@ -313,7 +313,7 @@ contract is not wire-compatible with the current development runtime.
   commitment, governed cancellation, advisory client signalling and
   fail-closed historical replay. The `V1UpgradeSchedule` reference and vectors
   test the arithmetic and commitments. This closes the Phase 1 **decision**;
-  `nodo/0.7` has no v1 upgrade runtime. Phase 2.1 encodes the new commitments
+  `nodo/0.8` has no v1 upgrade runtime. Phase 2.1 encodes the new commitments
   and actions; 3.15 must make migrations crash recoverable, and
   7.1 must enforce activation and replay on every validation path before v1
   is advertised or launched.
@@ -337,7 +337,7 @@ contract is not wire-compatible with the current development runtime.
   rounds, signed `i128` priority state and checked rebasing at set changes.
   The `V1WeightedProposerSchedule` reference and adversarial vectors cover
   fairness, split stake, large rounds, wrong signers and churn. This closes
-  the Phase 1 **decision**; `nodo/0.7` still uses the hash lottery. Phase 2.1
+  the Phase 1 **decision**; `nodo/0.8` still uses the hash lottery. Phase 2.1
   encodes the new state/record; 4.8 must replace every proposer
   path, and 5.3 must prove the schedule state during light sync. A public
   weighted schedule remains predictable; targeted DoS needs operational
@@ -367,7 +367,7 @@ contract is not wire-compatible with the current development runtime.
   model checking verifies `Agreement`, `Validity`, `LockMonotonicity`,
   `HonestVoteExclusivity`, `PersistedBeforeExposed`, `AccountableConflict` and
   post-GST finality reachability across weighted and split-stake validator
-  sets, and produces explicit counterexamples for the legacy `nodo/0.7`
+  sets, and produces explicit counterexamples for the legacy `nodo/0.8`
   unlock/re-proposal deadlock (4.1), nil-vote persistence before disk write
   (4.2), unconditional higher-round unlock, and `3B >= W` fault-bound
   violations. This closes the Phase 1 formal-model deliverable; replacing the
@@ -400,13 +400,24 @@ contract is not wire-compatible with the current development runtime.
   records, hashes, Ed25519 preimages and framed network payloads. Its unified
   fail-closed stage gate re-encodes before acceptance and verifies nested
   signatures against the active validator set and authenticated peer key.
-  The incompatible v1 path has no text fallback; the older `nodo/0.7` runtime
+  The incompatible v1 path has no text fallback; the older `nodo/0.8` runtime
   stays explicitly outside v1 until the remaining roadmap activation gates
   are complete.
 
-- [ ] **2.2 · High · Hashes are strings.**
+- [x] **2.2 · High · Hashes are strings.**
   Hashes travel as 64-character hex `std::string`. `MerkleTree::hashNode` hashes the concatenation of two hex strings, which doubles the input. The magic strings `"GENESIS"` and `"SNAPSHOT"` stand in for hashes.
   *Fix:* add a fixed 32-byte hash type and remove the string sentinels.
+  *Implemented:* `crypto::Hash256` holds 32 raw bytes, parses only canonical
+  lowercase hex and renders hex only at text boundaries (headers, RPC, CLI,
+  logs, file names). Block, transaction, Merkle, state-root, consensus,
+  storage, snapshot and sync types carry it. Merkle and sparse-Merkle nodes
+  and pruner proofs hash the raw child digests, and binary codecs write fixed
+  32-byte hash fields. `core::BlockParent` replaces `"GENESIS"` (all-zero ID,
+  height 0 only) and `"SNAPSHOT"` (a local snapshot base that no text form
+  can express). Nil votes and absent roots are `std::nullopt`. Roots and IDs
+  change, so the runtime is `nodo/0.8` and refuses `nodo/0.7` peers, genesis
+  documents and data directories. The binary codec and schema versions are
+  bumped. Hash-derived IDs inside text records remain under 2.12.
 
 - [ ] **2.3 · High · Hash failures are silent.**
   `nodo_hash_bytes` ([`hash.c`](../src/crypto/hash.c)) returns `void` and writes an empty string when OpenSSL fails. Callers can compare two empty "hashes" as equal.
@@ -442,6 +453,23 @@ contract is not wire-compatible with the current development runtime.
 
 - [ ] **2.11 · High · No fuzzing or cross-implementation vectors.**
   *Fix:* add fuzz targets for every decoder that reads untrusted input: transactions, blocks, votes, QCs, network envelopes, encrypted frames, genesis documents, snapshots, JSON-RPC. Publish encoding and signing test vectors.
+
+- [ ] **2.12 · Medium · Hash-derived record identifiers are still hex text.**
+  2.2 types every chain commitment, but identifiers that are fields of the
+  development text records stay hex strings: evidence IDs and payload hashes
+  (`DoubleVoteEvidence`, `ProposerEquivocationEvidence`), `LedgerRecord::sourceId`,
+  coin-lot, burn, mint, governance and staking record IDs,
+  vote and validator-registration deterministic IDs, receipt, event-log and
+  penalty-record hashes, genesis-config and network-parameter IDs,
+  `NetworkEnvelope` payload hashes and message IDs,
+  `MintRecord::sourceBlockHash`, `FinalizedBlockArtifact::artifactDigest`,
+  the `validator_weights` and `coin_lots` protocol-domain payloads, and the
+  ADR 0014 archive and checkpoint digests (`archive::hashHex`). The
+  `nodo/0.x` block header, transaction signing payload and record IDs are
+  still hashed as text objects that embed hex hashes.
+  *Fix:* hold these identifiers as `crypto::Hash256` with typed references,
+  render hex only inside their textual formats, and retire text preimages by
+  moving the runtime onto the v1 binary codec (2.1) before the Phase 2 gate.
 
 **Exit gate:**
 - All consensus objects use the specified encoding and pass the published vectors.
@@ -486,7 +514,10 @@ contract is not wire-compatible with the current development runtime.
   *Fix:* index blocks by height in the store.
 
 - [ ] **3.5 · High · The snapshot placeholder block skips validation.**
-  `Block::createSnapshotDummy` sets `previousHash = "SNAPSHOT"`, and `Block::isValid` skips the hash check for it.
+  Since 2.2 the placeholder is a typed `BlockParent::SNAPSHOT_BASE` built only
+  by `Block::createSnapshotBase` and rejected by every text decoder, so a peer
+  can no longer claim it. `Block::isValid` still skips the hash and record
+  checks for it, and fork-choice and storage code special-case it.
   *Fix:* represent the snapshot base as a trusted header obtained by QC-anchored state sync (5.3), not as a fake block.
 
 - [ ] **3.6 · Critical · No storage engine and no atomic multi-file commit.**
@@ -601,6 +632,10 @@ contract is not wire-compatible with the current development runtime.
 
 - [ ] **4.10 · Medium · Nil is a magic string.**
   A nil vote is encoded as decision `REJECT` with `blockHash = "nil"` and `previousHash = "nil"`.
+  Since 2.2 the vote's block references are `std::optional<crypto::Hash256>`
+  in memory (nil is an absent block ID, as in v1 `block_id:optional<hash>`),
+  but the development signing payload still spells it `nil` and couples it to
+  `REJECT`.
   *Fix:* model nil as a typed vote value.
 
 - [ ] **4.11 · High · No deterministic consensus simulation.**

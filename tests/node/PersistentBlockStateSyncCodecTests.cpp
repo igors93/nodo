@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/PersistentBlockStateSync.hpp"
 
 #include <cassert>
@@ -8,20 +9,20 @@ using namespace nodo::node;
 
 int main() {
     const std::int64_t now = 1700000300;
-    const std::string genesisHash(64, '0');
-    const std::string block1Hash(64, '1');
-    const std::string stateRoot1(64, 'a');
+    const nodo::crypto::Hash256 genesisHash = nodo::test::testHash("genesis-hash");
+    const nodo::crypto::Hash256 block1Hash = nodo::test::repeatedHash('1');
+    const nodo::crypto::Hash256 stateRoot1 = nodo::test::repeatedHash('a');
 
     PersistentSyncCheckpoint checkpoint = PersistentSyncCheckpoint::genesis(
-        "genesis-hash",
-        "state-root-0",
+        nodo::test::testHash("genesis-hash"),
+        nodo::test::testHash("state-root-0"),
         now
     );
 
     const auto checkpointBytes = PersistentBlockStateSyncCodec::encodeCheckpoint(checkpoint);
     const auto decodedCheckpoint = PersistentBlockStateSyncCodec::decodeCheckpoint(checkpointBytes);
     assert(decodedCheckpoint.finalizedBlockHash() == checkpoint.finalizedBlockHash());
-    assert(!PersistentBlockStateSyncCodec::hashCheckpoint(checkpoint).empty());
+    assert(!PersistentBlockStateSyncCodec::hashCheckpoint(checkpoint).isZero());
 
     PersistentBlockSyncItem item(
         1,
@@ -46,14 +47,14 @@ int main() {
     assert(decodedBatch.isValid());
     assert(decodedBatch.fromHeight() == 1);
     assert(decodedBatch.items().front().blockHash() == block1Hash);
-    assert(!PersistentBlockStateSyncCodec::hashBlockSyncBatch(batch).empty());
+    assert(!PersistentBlockStateSyncCodec::hashBlockSyncBatch(batch).isZero());
 
     PersistentSnapshotSyncManifest manifest(
         "node-b",
         4096,
-        "block-4096",
-        "state-root-4096",
-        "snapshot-digest-4096",
+        nodo::test::testHash("block-4096"),
+        nodo::test::testHash("state-root-4096"),
+        nodo::test::testHash("snapshot-digest-4096"),
         now + 3
     );
 
@@ -61,7 +62,7 @@ int main() {
     const auto decodedManifest = PersistentBlockStateSyncCodec::decodeSnapshotManifest(manifestBytes);
     assert(decodedManifest.isValid());
     assert(decodedManifest.snapshotHeight() == 4096);
-    assert(!PersistentBlockStateSyncCodec::hashSnapshotManifest(manifest).empty());
+    assert(!PersistentBlockStateSyncCodec::hashSnapshotManifest(manifest).isZero());
 
     std::cout << "persistent block/state sync codec tests passed\n";
     return 0;

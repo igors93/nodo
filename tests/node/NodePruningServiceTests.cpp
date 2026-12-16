@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "core/AccountState.hpp"
 #include "core/AccountStateView.hpp"
 #include "core/StateRootCalculator.hpp"
@@ -17,12 +18,12 @@ namespace {
 
 const std::string HASH_A =
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const std::string HASH_B =
-    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const std::string HASH_C =
-    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
-const std::string HASH_D =
-    "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+const nodo::crypto::Hash256 HASH_B =
+    nodo::test::hexHash("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+const nodo::crypto::Hash256 HASH_C =
+    nodo::test::hexHash("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
+const nodo::crypto::Hash256 HASH_D =
+    nodo::test::hexHash("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd");
 
 std::filesystem::path tempDir(const std::string &name) {
   return std::filesystem::temp_directory_path() /
@@ -38,8 +39,8 @@ nodo::core::AccountStateView accounts() {
 
 nodo::node::FastSyncSnapshot snapshotAt(std::uint64_t height) {
   const auto view = accounts();
-  const std::string accountRoot =
-      nodo::core::StateRootCalculator::calculateAccountStateRoot(view);
+  const nodo::crypto::Hash256 accountRoot =
+      nodo::core::StateRootCalculator::calculateAccountStateRoot(view).value();
   return nodo::node::FastSyncSnapshot(
       HASH_A, "chain-a", "localnet", height, HASH_B, HASH_C, accountRoot,
       HASH_D, view.accounts(), 1900000000 + static_cast<std::int64_t>(height));
@@ -47,7 +48,7 @@ nodo::node::FastSyncSnapshot snapshotAt(std::uint64_t height) {
 
 nodo::node::NodeRuntimeManifest runtimeManifest(std::uint64_t height) {
   return nodo::node::NodeRuntimeManifest(
-      "chain-a", "localnet", "nodo/0.7", HASH_A, height, HASH_B, HASH_C, 1, 0,
+      "chain-a", "localnet", "nodo/0.8", HASH_A, height, HASH_B, HASH_C, 1, 0,
       1900000000, 1900000000 + static_cast<std::int64_t>(height));
 }
 
@@ -91,7 +92,7 @@ void testPruningRequiresTheHistoryLayout() {
   assert(store.save(snapshotAt(1005)));
   // The legacy per-block snapshot cache keeps only the newest snapshot.
   assert(!std::filesystem::exists(store.snapshotPath(100)));
-  touch(config.blocksDirectoryPath() / ("block_1_" + HASH_B + ".nodo"));
+  touch(config.blocksDirectoryPath() / ("block_1_" + HASH_B.toHex() + ".nodo"));
 
   const auto result = nodo::node::NodePruningService::apply(
       config, runtimeManifest(2005), nodo::node::NodePruningConfig::fullMode(1),
@@ -100,7 +101,7 @@ void testPruningRequiresTheHistoryLayout() {
   assert(!result.success());
   assert(std::filesystem::exists(store.snapshotPath(1005)));
   assert(std::filesystem::exists(config.blocksDirectoryPath() /
-                                 ("block_1_" + HASH_B + ".nodo")));
+                                 ("block_1_" + HASH_B.toHex() + ".nodo")));
   clean(dir);
 }
 
@@ -119,7 +120,7 @@ void testLegacyLightManifestNeverDeletesBlocks() {
   assert(store.save(snapshotAt(12)));
 
   const std::filesystem::path oldBlock =
-      config.blocksDirectoryPath() / ("block_1_" + HASH_B + ".nodo");
+      config.blocksDirectoryPath() / ("block_1_" + HASH_B.toHex() + ".nodo");
   touch(oldBlock);
 
   const nodo::node::NodeRuntimeManifest runtime = runtimeManifest(12);

@@ -63,7 +63,8 @@ public:
   static CheckpointArtifacts
   build(const config::GenesisConfig &genesisConfig,
         const config::HistoryParameters &parameters, std::uint64_t height,
-        const std::string &blockHash, const std::string &previousBlockHash,
+        const crypto::Hash256 &blockHash,
+        const crypto::Hash256 &previousBlockHash,
         std::int64_t blockTimestamp, const ProtocolReplayState &replayState,
         const consensus::QuorumCertificate &quorumCertificate,
         const HistoryStore &store,

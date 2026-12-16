@@ -75,6 +75,10 @@ void CanonicalWriter::writeBytes(
     m_bytes.insert(m_bytes.end(), value.begin(), value.end());
 }
 
+void CanonicalWriter::writeHash(const crypto::Hash256& value) {
+    m_bytes.insert(m_bytes.end(), value.bytes().begin(), value.bytes().end());
+}
+
 const std::vector<unsigned char>& CanonicalWriter::bytes() const {
     return m_bytes;
 }

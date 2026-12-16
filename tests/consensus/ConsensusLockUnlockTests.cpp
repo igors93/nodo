@@ -267,7 +267,9 @@ void testPermitsUnlockTable() {
   // Negative: the QC certifies a different block than the one being voted
   // for.
   require(!consensus::ProposalJustification::permitsUnlock(
-              justificationRound2, 1, "some-other-candidate-block-hash", 3,
+              justificationRound2, 1,
+              crypto::sha256(std::string_view("some-other-candidate-block-hash")),
+              3,
               registry, developmentPolicy(), provider, &reason),
           "a QC certifying a different block must never permit unlock");
 
@@ -397,7 +399,7 @@ LockedFixture lockLocalValidatorOnBlockA(
 }
 
 bool persistedPrevoteMatches(const std::filesystem::path &recoveryPath,
-                             const std::string &blockHash) {
+                             const crypto::Hash256 &blockHash) {
   const auto stored = consensus::ConsensusRecoveryStore::load(recoveryPath);
   return stored.has_value() && stored->persistedPrevote().has_value() &&
         stored->persistedPrevote()->blockHash() == blockHash;
@@ -658,7 +660,8 @@ void testNeverFinalizesConflictingBlocksAtSameHeight() {
   // to make unreachable for honest validators. Assert the finalization
   // machinery itself refuses it as defense in depth, using the very same
   // runtime the honest flow just finalized B on.
-  const std::string genesisHash = runtime.blockchain().blockByHeight(0)->hash();
+  const crypto::Hash256 genesisHash =
+      runtime.blockchain().blockByHeight(0)->hash();
   const core::Block blockC(
       1, genesisHash,
       {core::LedgerRecord::fromValidationWorkRecord(

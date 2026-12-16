@@ -123,9 +123,9 @@ ProtocolReplayState ProtocolStateTransition::initialReplayState(
   state.validatorSetHistory = initialValidatorSetHistory(execution.validators);
   state.stateRoot = core::StateRootCalculator::calculateProtocolStateRoot(
       state.accounts, protocolExecutionDomains(state.execution));
-  if (state.stateRoot.empty()) {
+  if (!state.stateRoot.has_value()) {
     throw std::logic_error(
-        "Genesis protocol replay produced an empty state root.");
+        "Genesis protocol replay produced no state root.");
   }
   return state;
 }
@@ -252,7 +252,7 @@ ProtocolReplayState ProtocolStateTransition::replayBlock(
                            std::to_string(block.index()) + ": " +
                            execution.reason());
   }
-  if (execution.stateRoot().empty() || execution.receiptsRoot().empty()) {
+  if (execution.stateRoot().isZero() || execution.receiptsRoot().isZero()) {
     throw std::logic_error(
         "Canonical protocol replay produced empty commitments.");
   }

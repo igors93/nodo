@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "core/Block.hpp"
 #include "core/CoinLot.hpp"
 #include "core/CoinLotRegistry.hpp"
@@ -116,11 +117,11 @@ core::LedgerRecord persistedTransactionRecord(
         );
 
     return core::LedgerRecord::fromPersistedFields(
-        recordId,
+        crypto::Hash256::parseHex(recordId),
         core::LedgerRecordType::TRANSACTION,
         sourceId,
         payload,
-        payloadHash,
+        crypto::Hash256::parseHex(payloadHash),
         kTimestamp
     );
 }
@@ -191,7 +192,7 @@ void testValidPreviewSummarizesTransactions() {
 
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {record(first), record(second)},
         kTimestamp + 10
     );
@@ -215,7 +216,7 @@ void testValidPreviewSummarizesTransactions() {
 void testValidPreviewAppliesEconomicState() {
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {record(transaction(1, 10))},
         kTimestamp + 10
     );
@@ -242,7 +243,7 @@ void testValidPreviewAppliesEconomicState() {
         result.accepted() &&
         result.processedTransactionCount() == 1 &&
         result.totalFee().rawUnits() == 10 &&
-        !result.stateRoot().empty() &&
+        !result.stateRoot().isZero() &&
         result.receipts().size() == 1 &&
         result.receipts()[0].isValid() &&
         result.receipts()[0].applied() &&
@@ -263,7 +264,7 @@ void testValidPreviewAppliesEconomicState() {
 void testRejectsInsufficientBalance() {
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {record(transaction(1, 10))},
         kTimestamp + 10
     );
@@ -284,7 +285,7 @@ void testRejectsInsufficientBalance() {
 void testRejectsLowerNonce() {
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {record(transaction(1, 10))},
         kTimestamp + 10
     );
@@ -305,7 +306,7 @@ void testRejectsLowerNonce() {
 void testRejectsHigherNonce() {
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {record(transaction(3, 10))},
         kTimestamp + 10
     );
@@ -326,7 +327,7 @@ void testRejectsHigherNonce() {
 void testAcceptsCorrectNonce() {
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {record(transaction(2, 10))},
         kTimestamp + 10
     );
@@ -346,7 +347,7 @@ void testAcceptsCorrectNonce() {
 void testAcceptsSequentialTransactionsFromSameAccount() {
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {
             record(transaction(1, 10)),
             record(transaction(2, 10, "preview-sender", "second-recipient"))
@@ -378,7 +379,7 @@ void testAcceptsSequentialTransactionsFromSameAccount() {
 void testRejectsDuplicateNonceFromSameAccount() {
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {
             record(transaction(1, 10)),
             record(transaction(1, 10, "preview-sender", "second-recipient"))
@@ -403,7 +404,7 @@ void testRejectsDuplicateNonceFromSameAccount() {
 void testRejectsTransactionsThatTogetherExceedBalance() {
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {
             record(transaction(1, 10)),
             record(transaction(2, 10, "preview-sender", "second-recipient"))
@@ -434,7 +435,7 @@ void testRejectsDuplicateTransaction() {
 
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {ledgerRecord, ledgerRecord},
         kTimestamp + 10
     );
@@ -456,7 +457,7 @@ void testRejectsDuplicateTransaction() {
 void testRejectsTransactionBelowMinimumFee() {
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {record(transaction(1, 9))},
         kTimestamp + 10
     );
@@ -486,10 +487,10 @@ void testRejectsSenderEqualsRecipient() {
 
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {
             persistedTransactionRecord(
-                tx.id(),
+                tx.id().toHex(),
                 tx.serialize()
             )
         },
@@ -512,7 +513,7 @@ void testRejectsSenderEqualsRecipient() {
 void testRejectsInvalidPayload() {
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {
             persistedTransactionRecord(
                 "invalid-payload-source",
@@ -554,7 +555,7 @@ void testFailureDoesNotMutateInitialState() {
 
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {
             record(transaction(1, 10)),
             record(transaction(3, 10, "preview-sender", "second-recipient"))
@@ -603,7 +604,7 @@ void testCoinLotPreviewRejectsTransferWhenNoLotsAvailable() {
     // coin lot preview is enabled and the registry has no spendable lots.
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {record(transaction(1, 10))},
         kTimestamp + 10
     );
@@ -627,7 +628,7 @@ void testCoinLotPreviewAcceptsTransferWithSufficientLots() {
     // amount=100, fee=10, total debit=110; registry has 1000 raw units.
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {record(transaction(1, 10))},
         kTimestamp + 10
     );
@@ -650,7 +651,7 @@ void testCoinLotPreviewChangesCombinedStateRoot() {
     // is enabled, because the coin_lots domain digest is folded into the root.
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {record(transaction(1, 10))},
         kTimestamp + 10
     );
@@ -668,7 +669,7 @@ void testCoinLotPreviewChangesCombinedStateRoot() {
 
     requireCondition(
         withLots.accepted() && withoutLots.accepted() &&
-        !withLots.stateRoot().empty() &&
+        !withLots.stateRoot().isZero() &&
         withLots.stateRoot() != withoutLots.stateRoot(),
         "CoinLot preview must contribute the registry digest to the stateRoot, "
         "producing a different root than the same block without lot tracking."
@@ -684,7 +685,7 @@ void testCoinLotPreviewPreventsDoubleSpendWithinBlock() {
     // another 110 but only 10 in a change lot remains.
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {
             record(transaction(1, 10, "preview-sender", "preview-recipient")),
             record(transaction(2, 10, "preview-sender", "second-recipient"))
@@ -739,7 +740,7 @@ void testRejectsEmptyProtocolStateCommitment() {
 
     const core::Block block(
         1,
-        "previous-hash",
+        nodo::test::testHash("previous-hash"),
         {record(transaction(1, 10))},
         kTimestamp + 10
     );

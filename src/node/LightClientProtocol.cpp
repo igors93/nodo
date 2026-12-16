@@ -5,7 +5,7 @@
 
 #include "core/Block.hpp"
 #include "core/LedgerRecord.hpp"
-#include "crypto/hash.h"
+#include "crypto/Hash256.hpp"
 #include "serialization/FieldCodec.hpp"
 
 #include <exception>
@@ -21,15 +21,16 @@ using utils::jsonString;
 
 std::string merkleProofJson(const core::MerkleProof &proof) {
   std::ostringstream oss;
-  oss << "{\"leafHash\":" << jsonString(proof.leafHash())
-      << ",\"reconstructedRoot\":" << jsonString(proof.reconstructRoot())
+  oss << "{\"leafHash\":" << jsonString(proof.leafHash().toHex())
+      << ",\"reconstructedRoot\":"
+      << jsonString(proof.reconstructRoot().toHex())
       << ",\"steps\":[";
   const auto &steps = proof.steps();
   for (std::size_t i = 0; i < steps.size(); ++i) {
     if (i > 0) {
       oss << ",";
     }
-    oss << "{\"siblingHash\":" << jsonString(steps[i].siblingHash)
+    oss << "{\"siblingHash\":" << jsonString(steps[i].siblingHash.toHex())
         << ",\"siblingIsLeft\":" << (steps[i].siblingIsLeft ? "true" : "false")
         << "}";
   }
@@ -43,18 +44,17 @@ LightClientHeader::LightClientHeader() : m_height(0), m_timestamp(0) {}
 
 LightClientHeader::LightClientHeader(
     std::string networkName, std::string chainId, std::string genesisConfigId,
-    std::uint64_t height, std::string blockHash, std::string previousHash,
-    std::string stateRoot, std::string receiptsRoot, std::int64_t timestamp,
-    std::string headerPayload, std::string validatorSetRoot,
+    std::uint64_t height, crypto::Hash256 blockHash,
+    crypto::Hash256 previousHash, std::optional<crypto::Hash256> stateRoot,
+    std::optional<crypto::Hash256> receiptsRoot, std::int64_t timestamp,
+    std::string headerPayload, crypto::Hash256 validatorSetRoot,
     std::string finalizedRecord, std::string quorumCertificate)
     : m_networkName(std::move(networkName)), m_chainId(std::move(chainId)),
       m_genesisConfigId(std::move(genesisConfigId)), m_height(height),
-      m_blockHash(std::move(blockHash)),
-      m_previousHash(std::move(previousHash)),
-      m_stateRoot(std::move(stateRoot)),
-      m_receiptsRoot(std::move(receiptsRoot)), m_timestamp(timestamp),
-      m_headerPayload(std::move(headerPayload)),
-      m_validatorSetRoot(std::move(validatorSetRoot)),
+      m_blockHash(blockHash), m_previousHash(previousHash),
+      m_stateRoot(stateRoot), m_receiptsRoot(receiptsRoot),
+      m_timestamp(timestamp), m_headerPayload(std::move(headerPayload)),
+      m_validatorSetRoot(validatorSetRoot),
       m_finalizedRecord(std::move(finalizedRecord)),
       m_quorumCertificate(std::move(quorumCertificate)) {}
 
@@ -66,19 +66,23 @@ const std::string &LightClientHeader::genesisConfigId() const {
   return m_genesisConfigId;
 }
 std::uint64_t LightClientHeader::height() const { return m_height; }
-const std::string &LightClientHeader::blockHash() const { return m_blockHash; }
-const std::string &LightClientHeader::previousHash() const {
+const crypto::Hash256 &LightClientHeader::blockHash() const {
+  return m_blockHash;
+}
+const crypto::Hash256 &LightClientHeader::previousHash() const {
   return m_previousHash;
 }
-const std::string &LightClientHeader::stateRoot() const { return m_stateRoot; }
-const std::string &LightClientHeader::receiptsRoot() const {
+const std::optional<crypto::Hash256> &LightClientHeader::stateRoot() const {
+  return m_stateRoot;
+}
+const std::optional<crypto::Hash256> &LightClientHeader::receiptsRoot() const {
   return m_receiptsRoot;
 }
 std::int64_t LightClientHeader::timestamp() const { return m_timestamp; }
 const std::string &LightClientHeader::headerPayload() const {
   return m_headerPayload;
 }
-const std::string &LightClientHeader::validatorSetRoot() const {
+const crypto::Hash256 &LightClientHeader::validatorSetRoot() const {
   return m_validatorSetRoot;
 }
 const std::string &LightClientHeader::finalizedRecord() const {
@@ -89,16 +93,19 @@ const std::string &LightClientHeader::quorumCertificate() const {
 }
 
 bool LightClientHeader::isValid() const {
+  // The parent ID is all-zero exactly for the genesis header (height 0).
   return !m_networkName.empty() && !m_chainId.empty() &&
-         !m_genesisConfigId.empty() && !m_blockHash.empty() &&
-         !m_previousHash.empty() && !m_headerPayload.empty() &&
-         !m_validatorSetRoot.empty() && !m_finalizedRecord.empty() &&
-         !m_quorumCertificate.empty() && m_timestamp > 0;
+         !m_genesisConfigId.empty() && !m_blockHash.isZero() &&
+         m_previousHash.isZero() == (m_height == 0) &&
+         !m_headerPayload.empty() && !m_validatorSetRoot.isZero() &&
+         !m_finalizedRecord.empty() && !m_quorumCertificate.empty() &&
+         m_timestamp > 0;
 }
 
 bool LightClientHeader::headerHashMatches() const {
   if (m_headerPayload.empty() ||
-      utils::hashBytes(m_headerPayload) != m_blockHash) {
+      m_previousHash.isZero() != (m_height == 0) ||
+      crypto::sha256(m_headerPayload) != m_blockHash) {
     return false;
   }
   try {
@@ -117,11 +124,11 @@ bool LightClientHeader::headerHashMatches() const {
     }
     const std::string expected =
         "BlockHeader{index=" + std::to_string(m_height) +
-        ";previousHash=" + m_previousHash +
+        ";previousHash=" + m_previousHash.toHex() +
         ";timestamp=" + std::to_string(m_timestamp) +
         ";recordCount=" + count + ";recordsMerkleRoot=" + root +
-        ";stateRoot=" + m_stateRoot + ";receiptsRoot=" + m_receiptsRoot +
-        "}";
+        ";stateRoot=" + core::optionalRootToText(m_stateRoot) +
+        ";receiptsRoot=" + core::optionalRootToText(m_receiptsRoot) + "}";
     return expected == m_headerPayload;
   } catch (...) {
     return false;
@@ -135,12 +142,13 @@ std::string LightClientHeader::serializeJson() const {
       << ",\"chainId\":" << jsonString(m_chainId)
       << ",\"genesisConfigId\":" << jsonString(m_genesisConfigId)
       << ",\"height\":" << m_height
-      << ",\"blockHash\":" << jsonString(m_blockHash)
-      << ",\"previousHash\":" << jsonString(m_previousHash)
-      << ",\"stateRoot\":" << jsonString(m_stateRoot)
-      << ",\"receiptsRoot\":" << jsonString(m_receiptsRoot)
+      << ",\"blockHash\":" << jsonString(m_blockHash.toHex())
+      << ",\"previousHash\":" << jsonString(m_previousHash.toHex())
+      << ",\"stateRoot\":" << jsonString(core::optionalRootToText(m_stateRoot))
+      << ",\"receiptsRoot\":"
+      << jsonString(core::optionalRootToText(m_receiptsRoot))
       << ",\"timestamp\":" << m_timestamp
-      << ",\"validatorSetRoot\":" << jsonString(m_validatorSetRoot)
+      << ",\"validatorSetRoot\":" << jsonString(m_validatorSetRoot.toHex())
       << ",\"headerPayload\":" << jsonString(m_headerPayload)
       << ",\"quorumCertificate\":" << jsonString(m_quorumCertificate)
       << ",\"finalizedRecord\":" << jsonString(m_finalizedRecord)
@@ -154,11 +162,11 @@ LightClientAccountProof::LightClientAccountProof() = default;
 LightClientAccountProof::LightClientAccountProof(LightClientHeader header,
                                                  std::string address,
                                                  std::string accountJson,
-                                                 std::string accountRoot,
+                                                 crypto::Hash256 accountRoot,
                                                  core::MerkleProof proof)
     : m_header(std::move(header)), m_address(std::move(address)),
-      m_accountJson(std::move(accountJson)),
-      m_accountRoot(std::move(accountRoot)), m_proof(std::move(proof)) {}
+      m_accountJson(std::move(accountJson)), m_accountRoot(accountRoot),
+      m_proof(std::move(proof)) {}
 
 const LightClientHeader &LightClientAccountProof::header() const {
   return m_header;
@@ -169,7 +177,7 @@ const std::string &LightClientAccountProof::address() const {
 const std::string &LightClientAccountProof::accountJson() const {
   return m_accountJson;
 }
-const std::string &LightClientAccountProof::accountRoot() const {
+const crypto::Hash256 &LightClientAccountProof::accountRoot() const {
   return m_accountRoot;
 }
 const core::MerkleProof &LightClientAccountProof::proof() const {
@@ -178,7 +186,7 @@ const core::MerkleProof &LightClientAccountProof::proof() const {
 
 bool LightClientAccountProof::isValid() const {
   return m_header.isValid() && !m_address.empty() && !m_accountJson.empty() &&
-         !m_accountRoot.empty() && m_proof.isValid();
+         !m_accountRoot.isZero() && m_proof.isValid();
 }
 
 bool LightClientAccountProof::verifies() const {
@@ -191,7 +199,7 @@ std::string LightClientAccountProof::serializeJson() const {
   oss << "{\"header\":" << m_header.serializeJson()
       << ",\"address\":" << jsonString(m_address)
       << ",\"account\":" << m_accountJson
-      << ",\"accountRoot\":" << jsonString(m_accountRoot)
+      << ",\"accountRoot\":" << jsonString(m_accountRoot.toHex())
       << ",\"proof\":" << merkleProofJson(m_proof)
       << ",\"verified\":" << (verifies() ? "true" : "false") << "}";
   return oss.str();
@@ -200,25 +208,26 @@ std::string LightClientAccountProof::serializeJson() const {
 LightClientTransactionProof::LightClientTransactionProof() = default;
 
 LightClientTransactionProof::LightClientTransactionProof(
-    LightClientHeader header, std::string transactionId, std::string recordJson,
-    std::string recordsRoot, core::MerkleProof proof,
-    std::size_t recordIndex, std::string serializedRecord)
-    : m_header(std::move(header)), m_transactionId(std::move(transactionId)),
-      m_recordJson(std::move(recordJson)),
-      m_recordsRoot(std::move(recordsRoot)), m_proof(std::move(proof)),
+    LightClientHeader header, crypto::Hash256 transactionId,
+    std::string recordJson, crypto::Hash256 recordsRoot,
+    core::MerkleProof proof, std::size_t recordIndex,
+    std::string serializedRecord)
+    : m_header(std::move(header)), m_transactionId(transactionId),
+      m_recordJson(std::move(recordJson)), m_recordsRoot(recordsRoot),
+      m_proof(std::move(proof)),
       m_recordIndex(recordIndex),
       m_serializedRecord(std::move(serializedRecord)) {}
 
 const LightClientHeader &LightClientTransactionProof::header() const {
   return m_header;
 }
-const std::string &LightClientTransactionProof::transactionId() const {
+const crypto::Hash256 &LightClientTransactionProof::transactionId() const {
   return m_transactionId;
 }
 const std::string &LightClientTransactionProof::recordJson() const {
   return m_recordJson;
 }
-const std::string &LightClientTransactionProof::recordsRoot() const {
+const crypto::Hash256 &LightClientTransactionProof::recordsRoot() const {
   return m_recordsRoot;
 }
 const core::MerkleProof &LightClientTransactionProof::proof() const {
@@ -226,8 +235,8 @@ const core::MerkleProof &LightClientTransactionProof::proof() const {
 }
 
 bool LightClientTransactionProof::isValid() const {
-  return m_header.isValid() && !m_transactionId.empty() &&
-         !m_recordJson.empty() && !m_recordsRoot.empty() && m_proof.isValid() &&
+  return m_header.isValid() && !m_transactionId.isZero() &&
+         !m_recordJson.empty() && !m_recordsRoot.isZero() && m_proof.isValid() &&
          m_recordIndex < core::Block::MAX_RECORDS &&
          !m_serializedRecord.empty();
 }
@@ -238,8 +247,8 @@ bool LightClientTransactionProof::verifies() const {
     return false;
   }
   try {
-    if (serialization::FieldCodec::extractField(
-            m_header.headerPayload(), "recordsMerkleRoot") != m_recordsRoot ||
+    if (crypto::Hash256::fromHex(serialization::FieldCodec::extractField(
+            m_header.headerPayload(), "recordsMerkleRoot")) != m_recordsRoot ||
         m_recordIndex >= std::stoull(
             serialization::FieldCodec::extractField(
                 m_header.headerPayload(), "recordCount")) ||
@@ -251,15 +260,15 @@ bool LightClientTransactionProof::verifies() const {
     const auto record = core::LedgerRecord::deserialize(m_serializedRecord);
     if (!record ||
         (record->id() != m_transactionId &&
-         record->sourceId() != m_transactionId)) {
+         record->sourceTransactionId() != m_transactionId)) {
       return false;
     }
     const std::string expectedJson =
-        "{\"id\":" + jsonString(record->id()) +
+        "{\"id\":" + jsonString(record->id().toHex()) +
         ",\"sourceId\":" + jsonString(record->sourceId()) +
         ",\"type\":" +
         jsonString(core::ledgerRecordTypeToString(record->type())) +
-        ",\"payloadHash\":" + jsonString(record->payloadHash()) +
+        ",\"payloadHash\":" + jsonString(record->payloadHash().toHex()) +
         ",\"timestamp\":" + std::to_string(record->timestamp()) + "}";
     return expectedJson == m_recordJson;
   } catch (...) {
@@ -270,11 +279,11 @@ bool LightClientTransactionProof::verifies() const {
 std::string LightClientTransactionProof::serializeJson() const {
   std::ostringstream oss;
   oss << "{\"header\":" << m_header.serializeJson()
-      << ",\"transactionId\":" << jsonString(m_transactionId)
+      << ",\"transactionId\":" << jsonString(m_transactionId.toHex())
       << ",\"record\":" << m_recordJson
       << ",\"recordIndex\":" << m_recordIndex
       << ",\"serializedRecord\":" << jsonString(m_serializedRecord)
-      << ",\"recordsRoot\":" << jsonString(m_recordsRoot)
+      << ",\"recordsRoot\":" << jsonString(m_recordsRoot.toHex())
       << ",\"proof\":" << merkleProofJson(m_proof)
       << ",\"verified\":" << (verifies() ? "true" : "false") << "}";
   return oss.str();

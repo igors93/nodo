@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "core/Block.hpp"
 #include "core/LedgerRecord.hpp"
 #include "core/StateTransitionEngine.hpp"
@@ -182,8 +183,8 @@ core::StateTransitionPreviewContext authoritativeContext() {
 }
 
 core::Block testBlock() {
-  return core::Block(1, "previous-hash", {ledgerRecord()}, kTimestamp + 1, "",
-                     "");
+  return core::Block(1, nodo::test::testHash("previous-hash"), {ledgerRecord()},
+                     kTimestamp + 1);
 }
 
 void testEngineRejectsStructuralContext() {
@@ -241,8 +242,8 @@ void testEngineAcceptsAuthoritativeContext() {
       core::StateTransitionEngine::executeBlock(testBlock(),
                                                 authoritativeContext());
 
-  requireCondition(result.accepted() && !result.stateRoot().empty() &&
-                       !result.receiptsRoot().empty(),
+  requireCondition(result.accepted() && !result.stateRoot().isZero() &&
+                       !result.receiptsRoot().isZero(),
                    "StateTransitionEngine must accept a complete authoritative "
                    "protocol context.");
 }

@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "config/GenesisRegistry.hpp"
 #include "node/ChainAuditor.hpp"
 #include "node/NodeRuntime.hpp"
@@ -27,7 +28,7 @@ p2p::PeerInfo localPeer() {
     return p2p::PeerInfo(
         "chain-auditor-test-peer",
         "127.0.0.1:9000",
-        "nodo/0.7",
+        "nodo/0.8",
         0,
         kTimestamp
     );
@@ -141,7 +142,7 @@ void testRejectsManifestStateRootMismatch() {
         validLoad.manifest().genesisConfigId(),
         validLoad.manifest().latestBlockHeight(),
         validLoad.manifest().latestBlockHash(),
-        "1111111111111111111111111111111111111111111111111111111111111111",
+        nodo::test::testHash("1111111111111111111111111111111111111111111111111111111111111111"),
         validLoad.manifest().validatorCount(),
         validLoad.manifest().peerCount(),
         validLoad.manifest().createdAt(),

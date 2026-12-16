@@ -92,7 +92,7 @@ void testEmptyRootIsExplicit() {
     const nodo::core::AccountStateView view;
 
     requireCondition(
-        !nodo::core::StateRootCalculator::calculateAccountStateRoot(view).empty(),
+        nodo::core::StateRootCalculator::calculateAccountStateRoot(view).has_value(),
         "Empty account state should have an explicit deterministic root."
     );
 }

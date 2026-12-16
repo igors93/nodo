@@ -26,8 +26,8 @@ public:
   void addBlock(const Block &block);
 
   // Jump the chain directly to a fast-sync boundary without historical blocks.
-  void resetFromSnapshot(std::uint64_t height, const std::string &hash,
-                         const std::string &stateRoot);
+  void resetFromSnapshot(std::uint64_t height, const crypto::Hash256 &hash,
+                         const crypto::Hash256 &stateRoot);
 
   bool empty() const;
   std::size_t size() const;
@@ -36,7 +36,7 @@ public:
   const Block &latestBlock() const;
   const std::vector<Block> &blocks() const;
 
-  std::optional<Block> blockByHash(const std::string &hash) const;
+  std::optional<Block> blockByHash(const crypto::Hash256 &hash) const;
   std::optional<Block> blockByHeight(std::uint64_t height) const;
 
   bool isValid() const;
@@ -56,7 +56,7 @@ public:
 
 private:
   std::vector<Block> m_blocks;
-  std::map<std::string, std::size_t> m_blockIndicesByHash;
+  std::map<crypto::Hash256, std::size_t> m_blockIndicesByHash;
 
   bool isValidGenesisBlock(const Block &block) const;
 

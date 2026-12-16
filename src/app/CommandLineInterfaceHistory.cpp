@@ -159,7 +159,7 @@ CommandLineResult checkpointList(const CommandLineOptions &options,
     try {
       if (const auto checkpoint = store.loadCheckpoint(height)) {
         id = checkpoint->checkpointId();
-        stateRoot = checkpoint->fields().stateRoot;
+        stateRoot = checkpoint->fields().stateRoot.toHex();
       }
     } catch (const std::exception &) {
     }
@@ -304,8 +304,9 @@ CommandLineResult checkpointVerifyBootstrap(const CommandLineOptions &options) {
     out << "Bootstrap verified from checkpoint " << anchor->height << "\n"
         << "Replayed later blocks: " << result.replayedBlocks << "\n"
         << "Verified tip height: " << result.verifiedHeight << "\n"
-        << "Verified tip hash: " << result.verifiedBlockHash << "\n"
-        << "Verified state root: " << result.verifiedStateRoot << "\n";
+        << "Verified tip hash: " << result.verifiedBlockHash.toHex() << "\n"
+        << "Verified state root: "
+        << core::optionalRootToText(result.verifiedStateRoot) << "\n";
     return CommandLineResult::success(out.str());
   } catch (const std::exception &error) {
     return failure(std::string("Bootstrap rejected: ") + error.what());

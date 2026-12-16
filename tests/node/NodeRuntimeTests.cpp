@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "config/NetworkParameters.hpp"
 #include "consensus/ProposerSchedule.hpp"
 #include "crypto/CryptoAlgorithm.hpp"
@@ -57,13 +58,14 @@ GenesisConfig genesisConfig() {
 
 PeerInfo peer(const std::string &id, std::uint64_t height = 0,
               std::int64_t lastSeen = kTimestamp) {
-  return PeerInfo(id, "127.0.0.1:9000", "nodo/0.7", height, lastSeen);
+  return PeerInfo(id, "127.0.0.1:9000", "nodo/0.8", height, lastSeen);
 }
 
 nodo::consensus::ValidatorVoteRecord
 vote(const std::string &validatorAddress, std::uint64_t height,
      std::uint64_t round,
-     const std::string &blockHash = "node-runtime-block-hash-a") {
+     const std::string &blockLabel = "node-runtime-block-hash-a") {
+  const nodo::crypto::Hash256 blockHash = nodo::test::testHash(blockLabel);
   const nodo::crypto::PublicKey votePublicKey(
       nodo::crypto::CryptoAlgorithm::BLS12_381, std::string(96, 'a'));
 
@@ -76,7 +78,7 @@ vote(const std::string &validatorAddress, std::uint64_t height,
 
   return nodo::consensus::ValidatorVoteRecord(
       validatorAddress, votePublicKey, height, blockHash,
-      "node-runtime-previous-hash", round,
+      nodo::test::testHash("node-runtime-previous-hash"), round,
       nodo::consensus::ValidatorVoteDecision::PRECOMMIT,
       "node-runtime-reason-hash", kTimestamp + 1, bundle);
 }
@@ -253,7 +255,7 @@ void testRuntimeEvaluatesBetterPeerForSync() {
 
   requireCondition(start.started(), "Runtime should start.");
 
-  const ChainForkSummary remoteSummary(3, 2, "remote-latest-hash");
+  const ChainForkSummary remoteSummary(3, 2, nodo::test::testHash("remote-latest-hash"));
 
   const auto plan = start.runtime().evaluatePeerForSync(
       peer("remote-node", 2), remoteSummary, kTimestamp + 20);

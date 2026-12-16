@@ -129,7 +129,7 @@ std::string FullProtocolStateSnapshot::consensusContextDigest() const {
   for (const auto &[height, registry] : changes) {
     writer.writeUInt64(height);
     // The same per-set commitment quorum certificates carry.
-    writer.writeString(registry.validatorSetRoot());
+    writer.writeHash(registry.validatorSetRoot());
   }
   return archive::hashHex("HISTORY/SET-WINDOW", writer.bytes());
 }
@@ -204,7 +204,7 @@ ProtocolReplayState FullProtocolStateSnapshot::toReplayState() const {
 
 FullProtocolStateSnapshot FullProtocolStateSnapshot::fromReplayState(
     const config::GenesisConfig &genesisConfig, std::uint64_t height,
-    const std::string &blockHash, std::int64_t blockTimestamp,
+    const crypto::Hash256 &blockHash, std::int64_t blockTimestamp,
     const ProtocolReplayState &replayState) {
   // createdAt is the block timestamp so every honest node encodes the same
   // bytes and therefore derives the same snapshot digest.

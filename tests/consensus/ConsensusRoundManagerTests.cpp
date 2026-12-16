@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "consensus/ConsensusRoundManager.hpp"
 
 #include "crypto/CryptoAlgorithm.hpp"
@@ -38,8 +39,8 @@ nodo::consensus::ValidatorVoteRecord makeVote(
         validatorAddr,
         pk,
         blockIndex,
-        blockHash,
-        "prev-hash",
+        nodo::test::testHash(blockHash),
+        nodo::test::testHash("prev-hash"),
         round,
         decision,
         "reason-hash",
@@ -202,11 +203,13 @@ void testRoundStateSerializesLockFields() {
     );
     const nodo::consensus::ConsensusRoundState state(
         7, 3, "validator-b", 2000000,
-        "hashofblock", 3, true, true,
+        nodo::test::testHash("hashofblock"), 3, true, true,
         prevote, precommit
     );
     const std::string s = state.serialize();
-    assert(s.find("lockedBlockHash=hashofblock") != std::string::npos);
+    assert(s.find("lockedBlockHash=" +
+                  nodo::test::testHash("hashofblock").toHex()) !=
+           std::string::npos);
     assert(s.find("lockedRound=3") != std::string::npos);
     assert(s.find("votedPrevote=1") != std::string::npos);
     assert(s.find("votedPrecommit=1") != std::string::npos);
@@ -222,7 +225,7 @@ void testRoundStateDeserializeRoundTrip() {
     );
     const nodo::consensus::ConsensusRoundState original(
         12, 4, "validator-c", 3000000,
-        "abcdef123456", 4, true, false,
+        nodo::test::testHash("abcdef123456"), 4, true, false,
         prevote, std::nullopt
     );
     const std::string serialized = original.serialize();
@@ -233,7 +236,7 @@ void testRoundStateDeserializeRoundTrip() {
     assert(recovered.round() == 4);
     assert(recovered.proposerAddress() == "validator-c");
     assert(recovered.roundStartedAt() == 3000000);
-    assert(recovered.lockedBlockHash() == "abcdef123456");
+    assert(recovered.lockedBlockHash() == nodo::test::testHash("abcdef123456"));
     assert(recovered.lockedRound() == 4);
     assert(recovered.votedPrevote() == true);
     assert(recovered.votedPrecommit() == false);
@@ -244,7 +247,7 @@ void testRoundStateDeserializeRoundTrip() {
 
 void testRoundStateDefaultLockFields() {
     const nodo::consensus::ConsensusRoundState state(1, 1, "validator-a", 1000000);
-    assert(state.lockedBlockHash() == "");
+    assert(!state.lockedBlockHash().has_value());
     assert(state.lockedRound() == 0);
     assert(state.votedPrevote() == false);
     assert(state.votedPrecommit() == false);

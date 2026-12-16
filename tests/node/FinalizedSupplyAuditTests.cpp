@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/FinalizedSupplyAudit.hpp"
 
 #include "economics/MintRecord.hpp"
@@ -25,7 +26,7 @@ nodo::economics::SupplyDelta noOpDelta(
 ) {
     return nodo::economics::SupplyDelta::noOp(
         height,
-        "block-hash-" + std::to_string(height),
+        nodo::test::testHash("block-hash-" + std::to_string(height)),
         0,
         supply
     );
@@ -53,7 +54,7 @@ nodo::economics::SupplyDelta burnDelta(
 ) {
     return nodo::economics::SupplyDelta(
         height,
-        "block-hash-" + std::to_string(height),
+        nodo::test::testHash("block-hash-" + std::to_string(height)),
         0,
         supplyBefore,
         Amount::fromRawUnits(0),
@@ -79,7 +80,7 @@ nodo::core::LedgerRecord blockLedgerRecord(
         nodo::economics::MintReason::GENESIS_ALLOCATION,
         0,
         height,
-        blockHash,
+        nodo::test::testHashText(blockHash),
         timestamp
     );
 
@@ -97,7 +98,7 @@ nodo::core::Block testBlock(
 
     return nodo::core::Block(
         height,
-        "previous-hash-" + std::to_string(height),
+        nodo::test::testHash("previous-hash-" + std::to_string(height)),
         {blockLedgerRecord(height, timestamp)},
         timestamp
     );
@@ -112,7 +113,7 @@ nodo::node::FinalizedBlockArtifact artifactWithDelta(
 
     return nodo::node::FinalizedBlockArtifact(
         block,
-        "state-root-" + std::to_string(height),
+        nodo::test::testHash("state-root-" + std::to_string(height)),
         Amount::fromRawUnits(0),
         std::move(delta),
         {},
@@ -202,7 +203,7 @@ void testAuditDeltasRejectsContinuityReset() {
 void testAuditDeltasRejectsInvalidDelta() {
     const nodo::economics::SupplyDelta invalidDelta(
         1,
-        "",
+        nodo::crypto::Hash256(),
         0,
         Amount::fromRawUnits(1000),
         Amount::fromRawUnits(0),
@@ -287,7 +288,7 @@ void testAuditArtifactsRejectsHashMismatch() {
         1,
         nodo::economics::SupplyDelta::noOp(
             1,
-            "wrong-block-hash",
+            nodo::test::testHash("wrong-block-hash"),
             0,
             Amount::fromRawUnits(1000)
         )

@@ -70,10 +70,11 @@ CheckpointService::runtimeBlockSource(const NodeRuntime &runtime) {
   return [&runtime](std::uint64_t height) -> std::optional<archive::ArchivedBlock> {
     const std::optional<core::Block> block =
         runtime.blockchain().blockByHeight(height);
-    if (!block || block->index() != height || block->previousHash() == "SNAPSHOT") {
+    if (!block || block->index() != height || block->isSnapshotBase()) {
       return std::nullopt;
     }
-    return archive::ArchivedBlock{block->hash(), block->serialize()};
+    // Archive documents reference blocks by the canonical hex text of the ID.
+    return archive::ArchivedBlock{block->hash().toHex(), block->serialize()};
   };
 }
 
@@ -90,14 +91,14 @@ CheckpointService::blockFileSource(const NodeDataDirectoryConfig &directory) {
     if (block.index() != height) {
       return std::nullopt;
     }
-    return archive::ArchivedBlock{block.hash(), block.serialize()};
+    return archive::ArchivedBlock{block.hash().toHex(), block.serialize()};
   };
 }
 
 CheckpointArtifacts CheckpointService::build(
     const config::GenesisConfig &genesisConfig,
     const config::HistoryParameters &parameters, std::uint64_t height,
-    const std::string &blockHash, const std::string &previousBlockHash,
+    const crypto::Hash256 &blockHash, const crypto::Hash256 &previousBlockHash,
     std::int64_t blockTimestamp, const ProtocolReplayState &replayState,
     const consensus::QuorumCertificate &quorumCertificate,
     const HistoryStore &store, const archive::ArchivedBlockSource &blockSource) {

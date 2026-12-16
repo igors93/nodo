@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/MonetaryArtifactValidator.hpp"
 #include "economics/MintAuthorization.hpp"
 #include "economics/MonetaryPolicy.hpp"
@@ -44,7 +45,7 @@ nodo::economics::MintRecord makeMint(
         mintId, authId, "nodo1artifact001",
         nodo::utils::Amount::fromRawUnits(rawUnits),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        1, blockHeight, blockHash, 1900000001
+        1, blockHeight, nodo::test::testHashText(blockHash), 1900000001
     );
 }
 
@@ -61,7 +62,7 @@ nodo::economics::SupplyDelta makeBurnDelta() {
 
     return nodo::economics::SupplyDelta(
         10,
-        "artifact-hash-burn",
+        nodo::test::testHash("artifact-hash-burn"),
         0,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(0),
@@ -129,7 +130,7 @@ nodo::node::MonetaryFirewallAudit makeFirewallAudit(
 
 void testValidateSupplyDeltaAcceptsNoOpDelta() {
     const auto delta = nodo::economics::SupplyDelta::noOp(
-        10, "artifact-hash-A", 1, nodo::utils::Amount::fromRawUnits(1000)
+        10, nodo::test::testHash("artifact-hash-A"), 1, nodo::utils::Amount::fromRawUnits(1000)
     );
     const auto result = nodo::node::MonetaryArtifactValidator::validateSupplyDelta(
         testPolicy(), delta, {}
@@ -140,7 +141,7 @@ void testValidateSupplyDeltaAcceptsNoOpDelta() {
 void testValidateSupplyDeltaRejectsInvalidDelta() {
     // Empty blockHash makes SupplyDelta invalid.
     const nodo::economics::SupplyDelta badDelta(
-        1, "", 1,
+        1, nodo::crypto::Hash256(), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(0),
@@ -156,7 +157,7 @@ void testValidateSupplyDeltaRejectsInvalidDelta() {
 
 void testValidateSupplyDeltaRejectsUnauthorizedMint() {
     const nodo::economics::SupplyDelta delta(
-        5, "artifact-hash-B", 1,
+        5, nodo::test::testHash("artifact-hash-B"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(200),
         nodo::utils::Amount::fromRawUnits(0),
@@ -174,7 +175,7 @@ void testValidateSupplyDeltaRejectsUnauthorizedMint() {
 
 void testValidateSupplyDeltaAcceptsAuthorizedMint() {
     const nodo::economics::SupplyDelta delta(
-        5, "artifact-hash-C", 1,
+        5, nodo::test::testHash("artifact-hash-C"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(0),
@@ -191,7 +192,7 @@ void testValidateSupplyDeltaAcceptsAuthorizedMint() {
 void testValidateSupplyDeltaRejectsInvalidPolicy() {
     const nodo::economics::MonetaryPolicy invalidPolicy;  // default, empty
     const auto delta = nodo::economics::SupplyDelta::noOp(
-        1, "artifact-hash-D", 1, nodo::utils::Amount::fromRawUnits(100)
+        1, nodo::test::testHash("artifact-hash-D"), 1, nodo::utils::Amount::fromRawUnits(100)
     );
     const auto result = nodo::node::MonetaryArtifactValidator::validateSupplyDelta(
         invalidPolicy, delta, {}
@@ -228,7 +229,7 @@ void testValidateSupplyDeltaAcceptsFeeBurnMatch() {
 void testValidateSupplyDeltaRejectsSupplyExpansionMismatch() {
     const nodo::economics::SupplyDelta delta(
         10,
-        "artifact-hash-mint",
+        nodo::test::testHash("artifact-hash-mint"),
         1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(5),

@@ -45,27 +45,6 @@ serialization::KeyValueFileDocument parseTransactionDocument(
     return document;
 }
 
-bool isSafeTransactionId(
-    const std::string& transactionId
-) {
-    if (transactionId.empty()) {
-        return false;
-    }
-
-    for (const char current : transactionId) {
-        const bool hex =
-            (current >= '0' && current <= '9') ||
-            (current >= 'a' && current <= 'f') ||
-            (current >= 'A' && current <= 'F');
-
-        if (!hex) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
 bool samePublicKey(
     const crypto::PublicKey& left,
     const crypto::PublicKey& right
@@ -204,29 +183,29 @@ std::string persistentMempoolWriteStatusToString(
 PersistentMempoolWriteResult::PersistentMempoolWriteResult()
     : m_status(PersistentMempoolWriteStatus::IO_ERROR),
       m_reason("Uninitialized persistent mempool write result."),
-      m_transactionId(""),
+      m_transactionId(),
       m_path() {}
 
 PersistentMempoolWriteResult PersistentMempoolWriteResult::stored(
-    std::string transactionId,
+    const crypto::Hash256& transactionId,
     std::filesystem::path path
 ) {
     PersistentMempoolWriteResult result;
     result.m_status = PersistentMempoolWriteStatus::STORED;
     result.m_reason = "";
-    result.m_transactionId = std::move(transactionId);
+    result.m_transactionId = transactionId;
     result.m_path = std::move(path);
     return result;
 }
 
 PersistentMempoolWriteResult PersistentMempoolWriteResult::alreadyStored(
-    std::string transactionId,
+    const crypto::Hash256& transactionId,
     std::filesystem::path path
 ) {
     PersistentMempoolWriteResult result;
     result.m_status = PersistentMempoolWriteStatus::ALREADY_STORED;
     result.m_reason = "Transaction already exists in persistent mempool.";
-    result.m_transactionId = std::move(transactionId);
+    result.m_transactionId = transactionId;
     result.m_path = std::move(path);
     return result;
 }
@@ -249,7 +228,7 @@ const std::string& PersistentMempoolWriteResult::reason() const {
     return m_reason;
 }
 
-const std::string& PersistentMempoolWriteResult::transactionId() const {
+const std::optional<crypto::Hash256>& PersistentMempoolWriteResult::transactionId() const {
     return m_transactionId;
 }
 
@@ -275,7 +254,8 @@ std::string PersistentMempoolWriteResult::serialize() const {
     oss << "PersistentMempoolWriteResult{"
         << "status=" << persistentMempoolWriteStatusToString(m_status)
         << ";reason=" << m_reason
-        << ";transactionId=" << m_transactionId
+        << ";transactionId="
+        << (m_transactionId.has_value() ? m_transactionId->toHex() : "")
         << ";path=" << m_path.string()
         << "}";
 
@@ -683,7 +663,7 @@ PersistentMempoolLoadResult PersistentMempoolStore::loadIntoMempool(
 
 std::size_t PersistentMempoolStore::removeTransactions(
     const NodeDataDirectoryConfig& directoryConfig,
-    const std::vector<std::string>& transactionIds
+    const std::vector<crypto::Hash256>& transactionIds
 ) {
     if (!directoryConfig.isValid()) {
         throw std::invalid_argument(
@@ -693,7 +673,7 @@ std::size_t PersistentMempoolStore::removeTransactions(
 
     std::size_t removed = 0;
 
-    for (const std::string& transactionId : transactionIds) {
+    for (const crypto::Hash256& transactionId : transactionIds) {
         const std::filesystem::path path =
             transactionFilePath(
                 directoryConfig,
@@ -705,7 +685,7 @@ std::size_t PersistentMempoolStore::removeTransactions(
         if (error) {
             throw std::runtime_error(
                 "Failed to remove persistent mempool transaction "
-                + transactionId + ": " + error.message()
+                + transactionId.toHex() + ": " + error.message()
             );
         }
         if (fileRemoved) {
@@ -718,14 +698,11 @@ std::size_t PersistentMempoolStore::removeTransactions(
 
 std::filesystem::path PersistentMempoolStore::transactionFilePath(
     const NodeDataDirectoryConfig& directoryConfig,
-    const std::string& transactionId
+    const crypto::Hash256& transactionId
 ) {
-    if (!isSafeTransactionId(transactionId)) {
-        throw std::invalid_argument("Unsafe transaction id for mempool path.");
-    }
-
+    // File names are an external textual interface: the canonical hex ID.
     return directoryConfig.mempoolDirectoryPath()
-        / ("tx_" + transactionId + ".nodo");
+        / ("tx_" + transactionId.toHex() + ".nodo");
 }
 
 std::string PersistentMempoolStore::transactionFileContents(
@@ -749,7 +726,7 @@ std::string PersistentMempoolStore::transactionFileContents(
     return serialization::KeyValueFileCodec::serialize(
         MEMPOOL_TRANSACTION_SCHEMA_ID,
         {
-            {"transactionId", transaction.id()},
+            {"transactionId", transaction.id().toHex()},
             {"acceptedAt", std::to_string(acceptedAt)},
             {"transaction", transaction.serialize()}
         }
@@ -771,7 +748,8 @@ core::Transaction PersistentMempoolStore::decodeTransactionFile(
         throw std::invalid_argument("Persistent mempool transaction is unsigned.");
     }
 
-    if (transaction.id() != fields.requireField("transactionId")) {
+    if (crypto::Hash256::fromHex(fields.requireField("transactionId")) !=
+        transaction.id()) {
         throw std::invalid_argument("Persistent transaction id does not match transaction payload.");
     }
 

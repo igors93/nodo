@@ -196,7 +196,8 @@ EpochRewardSettlement EpochRewardSettlementService::buildFromFinalizedHistory(
             participation.targetWorkWeight(),
             economics::EpochEmissionPolicy::developmentDefaultPolicy(),
             participation.workRecords(), participation.scoreRecords(),
-            runtime.blockchain().blocks().at(endBlock).hash(), candidateTimestamp
+            runtime.blockchain().blocks().at(endBlock).hash().toHex(),
+            candidateTimestamp
         );
 
     std::vector<core::LedgerRecord> canonical =

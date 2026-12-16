@@ -32,20 +32,20 @@ bool BlockProductionConfig::isValid() const {
 }
 
 BlockProductionPlan::BlockProductionPlan()
-    : m_blockIndex(0), m_previousHash(""), m_transactions(), m_ledgerRecords(),
+    : m_blockIndex(0), m_previousHash(), m_transactions(), m_ledgerRecords(),
       m_timestamp(0) {}
 
 BlockProductionPlan::BlockProductionPlan(
-    std::uint64_t blockIndex, std::string previousHash,
+    std::uint64_t blockIndex, crypto::Hash256 previousHash,
     std::vector<Transaction> transactions,
     std::vector<LedgerRecord> ledgerRecords, std::int64_t timestamp)
-    : m_blockIndex(blockIndex), m_previousHash(std::move(previousHash)),
+    : m_blockIndex(blockIndex), m_previousHash(previousHash),
       m_transactions(std::move(transactions)),
       m_ledgerRecords(std::move(ledgerRecords)), m_timestamp(timestamp) {}
 
 std::uint64_t BlockProductionPlan::blockIndex() const { return m_blockIndex; }
 
-const std::string &BlockProductionPlan::previousHash() const {
+const crypto::Hash256 &BlockProductionPlan::previousHash() const {
   return m_previousHash;
 }
 
@@ -59,8 +59,8 @@ const std::vector<LedgerRecord> &BlockProductionPlan::ledgerRecords() const {
 
 std::int64_t BlockProductionPlan::timestamp() const { return m_timestamp; }
 
-std::vector<std::string> BlockProductionPlan::transactionIds() const {
-  std::vector<std::string> ids;
+std::vector<crypto::Hash256> BlockProductionPlan::transactionIds() const {
+  std::vector<crypto::Hash256> ids;
 
   for (const auto &transaction : m_transactions) {
     ids.push_back(transaction.id());
@@ -70,7 +70,7 @@ std::vector<std::string> BlockProductionPlan::transactionIds() const {
 }
 
 bool BlockProductionPlan::isValid() const {
-  if (m_blockIndex == 0 || m_previousHash.empty() || m_timestamp <= 0) {
+  if (m_blockIndex == 0 || m_previousHash.isZero() || m_timestamp <= 0) {
     return false;
   }
 
@@ -88,7 +88,8 @@ bool BlockProductionPlan::isValid() const {
       return false;
     }
 
-    if (m_ledgerRecords[index].sourceId() != m_transactions[index].id()) {
+    if (m_ledgerRecords[index].sourceTransactionId() !=
+        m_transactions[index].id()) {
       return false;
     }
   }
@@ -100,17 +101,17 @@ std::string BlockProductionPlan::serialize() const {
   std::ostringstream oss;
 
   oss << "BlockProductionPlan{"
-      << "blockIndex=" << m_blockIndex << ";previousHash=" << m_previousHash
+      << "blockIndex=" << m_blockIndex << ";previousHash=" << m_previousHash.toHex()
       << ";timestamp=" << m_timestamp << ";transactionIds=[";
 
-  const std::vector<std::string> ids = transactionIds();
+  const std::vector<crypto::Hash256> ids = transactionIds();
 
   for (std::size_t index = 0; index < ids.size(); ++index) {
     if (index != 0) {
       oss << ",";
     }
 
-    oss << ids[index];
+    oss << ids[index].toHex();
   }
 
   oss << "]}";
@@ -273,12 +274,13 @@ BlockProductionResult produceCandidateBlockImpl(
 
   // Bound selection by the serialized block limit as well as transaction
   // count. Reserve the exact commitment-root widths used by the final block
-  // so a draft that fits cannot overflow after roots are calculated.
+  // so a draft that fits cannot overflow after roots are calculated. Any
+  // present root renders as exactly Hash256::HEX_SIZE characters.
   while (ledgerRecords.size() >= config.minTransactionsPerBlock()) {
     try {
       const Block sizeProbe(blockchain.size(), blockchain.latestBlock().hash(),
-                            ledgerRecords, timestamp, std::string(64, '0'),
-                            std::string(64, '0'));
+                            ledgerRecords, timestamp, crypto::Hash256::zero(),
+                            crypto::Hash256::zero());
       (void)sizeProbe;
       break;
     } catch (const std::invalid_argument &error) {
@@ -322,7 +324,7 @@ BlockProductionResult produceCandidateBlockImpl(
   }
 
   Block draftBlock(plan.blockIndex(), plan.previousHash(), plan.ledgerRecords(),
-                   timestamp, "", "");
+                   timestamp, std::nullopt, std::nullopt);
 
   StateTransitionPreviewContext previewContext;
   if (suppliedPreviewContext != nullptr) {

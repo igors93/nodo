@@ -356,12 +356,12 @@ void testSignaturePayloadCommitsToValidatorAndBlock() {
     );
 
     requireCondition(
-        payloadA.find(proposal.block().hash()) != std::string::npos,
+        payloadA.find(proposal.block().hash().toHex()) != std::string::npos,
         "Signing payload should include block hash."
     );
 
     requireCondition(
-        payloadA.find(proposal.expectedPreviousHash()) != std::string::npos,
+        payloadA.find(proposal.expectedPreviousHash().toHex()) != std::string::npos,
         "Signing payload should include expected previous hash."
     );
 }

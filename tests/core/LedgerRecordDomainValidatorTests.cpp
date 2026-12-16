@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "core/LedgerRecord.hpp"
 #include "core/LedgerRecordDomainValidator.hpp"
@@ -44,11 +45,11 @@ LedgerRecord buildRawRecord(
     nodo_hash_string(idInput.c_str(), idBuf, sizeof(idBuf));
 
     return LedgerRecord::fromPersistedFields(
-        std::string(idBuf),
+        nodo::crypto::Hash256::parseHex(std::string(idBuf)),
         type,
         sourceId,
         payload,
-        payloadHash,
+        nodo::crypto::Hash256::parseHex(payloadHash),
         kTs
     );
 }
@@ -191,8 +192,8 @@ void test_valid_validator_penalty_passes() {
         ValidatorPenaltyReason::DOUBLE_SIGN,
         ValidatorPenaltyAction::SCORE_REDUCTION,
         "evidence-hash",
-        "first-block-hash",
-        "conflicting-block-hash",
+        nodo::test::testHash("first-block-hash"),
+        nodo::test::testHash("conflicting-block-hash"),
         "first-sig-digest",
         "conflicting-sig-digest",
         kTs
@@ -219,8 +220,8 @@ void test_valid_proposer_equivocation_slashing_evidence_passes() {
         "validator-proposer-alpha",
         7,
         2,
-        "block-a",
-        "block-b",
+        nodo::test::testHash("block-a"),
+        nodo::test::testHash("block-b"),
         kTs
     );
     const LedgerRecord record = LedgerRecord::fromSlashingEvidencePayload(

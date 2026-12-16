@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "config/GenesisRegistry.hpp"
 #include "config/NetworkParameters.hpp"
 #include "consensus/BlockFinalizer.hpp"
@@ -49,7 +50,7 @@ void testStakeLifecycleEndToEnd() {
   const std::string validatorAddress =
       genesis.bootstrapValidators().front().validatorAddress();
 
-  p2p::PeerInfo localPeer("test-peer", "127.0.0.1:9000", "nodo/0.7", 0,
+  p2p::PeerInfo localPeer("test-peer", "127.0.0.1:9000", "nodo/0.8", 0,
                           kTimestamp);
   node::NodeRuntimeStartResult start =
       node::NodeRuntimeFactory::startFromGenesis(node::NodeRuntimeConfig(
@@ -111,7 +112,8 @@ void testStakeLifecycleEndToEnd() {
   const auto makeVote = [&](const std::string &blockHash) {
     return consensus::ValidatorVoteRecord::createVote(
         validatorA.address().value(), validatorA.publicKey(),
-        validatorA.privateKeyForSigningOnly(), 2, blockHash, "previous-block",
+        validatorA.privateKeyForSigningOnly(), 2,
+        nodo::test::testHash(blockHash), nodo::test::testHash("previous-block"),
         1, consensus::ValidatorVoteDecision::PRECOMMIT, "stake-lifecycle-test",
         kTimestamp, provider);
   };

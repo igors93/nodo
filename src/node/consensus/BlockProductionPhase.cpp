@@ -195,8 +195,8 @@ BlockCandidateResult BlockProductionPhase::produce(
                     runtime.blockchain().latestBlock().hash(),
                     records,
                     config.timestamp(),
-                    "",
-                    ""
+                    std::nullopt,
+                    std::nullopt
                 );
             } catch (const std::invalid_argument& error) {
                 const bool canTrimTransaction =
@@ -227,7 +227,7 @@ BlockCandidateResult BlockProductionPhase::produce(
 
         core::Block committedBlock(
             draftBlock.index(),
-            draftBlock.previousHash(),
+            draftBlock.parent(),
             draftBlock.records(),
             draftBlock.timestamp(),
             committedPreview.stateRoot(),

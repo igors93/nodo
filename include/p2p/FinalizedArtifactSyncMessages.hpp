@@ -1,6 +1,8 @@
 #ifndef NODO_P2P_FINALIZED_ARTIFACT_SYNC_MESSAGES_HPP
 #define NODO_P2P_FINALIZED_ARTIFACT_SYNC_MESSAGES_HPP
 
+#include "crypto/Hash256.hpp"
+
 #include <cstdint>
 #include <string>
 
@@ -21,8 +23,8 @@ public:
 
   FinalizedArtifactAnnouncement(std::string senderNodeId, std::string networkId,
                                 std::string chainId, std::string genesisId,
-                                std::uint64_t height, std::string blockHash,
-                                std::string previousBlockHash,
+                                std::uint64_t height, crypto::Hash256 blockHash,
+                                crypto::Hash256 previousBlockHash,
                                 std::string artifactDigest,
                                 std::int64_t createdAt);
 
@@ -31,8 +33,8 @@ public:
   const std::string &chainId() const;
   const std::string &genesisId() const;
   std::uint64_t height() const;
-  const std::string &blockHash() const;
-  const std::string &previousBlockHash() const;
+  const crypto::Hash256 &blockHash() const;
+  const crypto::Hash256 &previousBlockHash() const;
   const std::string &artifactDigest() const;
   std::int64_t createdAt() const;
 
@@ -45,8 +47,8 @@ private:
   std::string m_chainId;
   std::string m_genesisId;
   std::uint64_t m_height;
-  std::string m_blockHash;
-  std::string m_previousBlockHash;
+  crypto::Hash256 m_blockHash;
+  crypto::Hash256 m_previousBlockHash;
   std::string m_artifactDigest;
   std::int64_t m_createdAt;
 };
@@ -66,7 +68,7 @@ public:
 
   FinalizedArtifactRequest(std::string requesterNodeId, std::string networkId,
                            std::string chainId, std::string genesisId,
-                           std::uint64_t height, std::string expectedBlockHash,
+                           std::uint64_t height, crypto::Hash256 expectedBlockHash,
                            std::string expectedArtifactDigest,
                            std::int64_t createdAt);
 
@@ -75,7 +77,7 @@ public:
   const std::string &chainId() const;
   const std::string &genesisId() const;
   std::uint64_t height() const;
-  const std::string &expectedBlockHash() const;
+  const crypto::Hash256 &expectedBlockHash() const;
   const std::string &expectedArtifactDigest() const;
   std::int64_t createdAt() const;
 
@@ -88,7 +90,7 @@ private:
   std::string m_chainId;
   std::string m_genesisId;
   std::uint64_t m_height;
-  std::string m_expectedBlockHash;
+  crypto::Hash256 m_expectedBlockHash;
   std::string m_expectedArtifactDigest;
   std::int64_t m_createdAt;
 };
@@ -122,7 +124,7 @@ public:
   static FinalizedArtifactResponse
   withArtifact(std::string responderNodeId, std::string networkId,
                std::string chainId, std::string genesisId, std::uint64_t height,
-               std::string blockHash, std::string artifactDigest,
+               crypto::Hash256 blockHash, std::string artifactDigest,
                std::string rawArtifactContents, std::int64_t createdAt);
 
   static FinalizedArtifactResponse
@@ -135,7 +137,7 @@ public:
   const std::string &chainId() const;
   const std::string &genesisId() const;
   std::uint64_t height() const;
-  const std::string &blockHash() const;
+  const crypto::Hash256 &blockHash() const;
   const std::string &artifactDigest() const;
   const std::string &rawArtifactContents() const;
   FinalizedArtifactResponseStatus status() const;
@@ -149,7 +151,7 @@ private:
   FinalizedArtifactResponse(bool hasArtifact, std::string responderNodeId,
                             std::string networkId, std::string chainId,
                             std::string genesisId, std::uint64_t height,
-                            std::string blockHash, std::string artifactDigest,
+                            crypto::Hash256 blockHash, std::string artifactDigest,
                             std::string rawArtifactContents,
                             FinalizedArtifactResponseStatus status,
                             std::string reason, std::int64_t createdAt);
@@ -160,7 +162,7 @@ private:
   std::string m_chainId;
   std::string m_genesisId;
   std::uint64_t m_height;
-  std::string m_blockHash;
+  crypto::Hash256 m_blockHash;
   std::string m_artifactDigest;
   std::string m_rawArtifactContents;
   FinalizedArtifactResponseStatus m_status;

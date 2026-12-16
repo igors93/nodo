@@ -3,6 +3,7 @@
 // malformed response rejected, genesis mismatch rejected,
 // network mismatch rejected, digest mismatch rejected.
 
+#include "../common/HashTestSupport.hpp"
 #include "p2p/FinalizedArtifactSyncMessages.hpp"
 #include "p2p/FinalizedArtifactSyncService.hpp"
 
@@ -23,7 +24,7 @@ const std::string kSenderNode = "node-sender";
 
 void testValidAnnouncementAccepted() {
   nodo::p2p::FinalizedArtifactAnnouncement ann(
-      kSenderNode, kNetworkId, kChainId, kGenesisId, 5, "hash-5", "hash-4",
+      kSenderNode, kNetworkId, kChainId, kGenesisId, 5, nodo::test::testHash("hash-5"), nodo::test::testHash("hash-4"),
       "digest-5", kTs);
   assert(ann.isValid());
 
@@ -37,8 +38,8 @@ void testValidAnnouncementAccepted() {
 void testMalformedAnnouncementRejected() {
   // Empty sender node id makes it invalid.
   nodo::p2p::FinalizedArtifactAnnouncement ann("", kNetworkId, kChainId,
-                                               kGenesisId, 5, "hash-5",
-                                               "hash-4", "digest-5", kTs);
+                                               kGenesisId, 5, nodo::test::testHash("hash-5"),
+                                               nodo::test::testHash("hash-4"), "digest-5", kTs);
   assert(!ann.isValid());
 
   std::string reason;
@@ -51,7 +52,7 @@ void testMalformedAnnouncementRejected() {
 
 void testAnnouncementNetworkMismatchRejected() {
   nodo::p2p::FinalizedArtifactAnnouncement ann(
-      kSenderNode, "wrong-network", kChainId, kGenesisId, 5, "hash-5", "hash-4",
+      kSenderNode, "wrong-network", kChainId, kGenesisId, 5, nodo::test::testHash("hash-5"), nodo::test::testHash("hash-4"),
       "digest-5", kTs);
 
   std::string reason;
@@ -65,7 +66,7 @@ void testAnnouncementNetworkMismatchRejected() {
 
 void testAnnouncementGenesisMismatchRejected() {
   nodo::p2p::FinalizedArtifactAnnouncement ann(
-      kSenderNode, kNetworkId, kChainId, "wrong-genesis", 5, "hash-5", "hash-4",
+      kSenderNode, kNetworkId, kChainId, "wrong-genesis", 5, nodo::test::testHash("hash-5"), nodo::test::testHash("hash-4"),
       "digest-5", kTs);
 
   std::string reason;
@@ -81,7 +82,7 @@ void testAnnouncementGenesisMismatchRejected() {
 
 void testValidRequestAccepted() {
   nodo::p2p::FinalizedArtifactRequest req("node-requester", kNetworkId,
-                                          kChainId, kGenesisId, 5, "hash-5",
+                                          kChainId, kGenesisId, 5, nodo::test::testHash("hash-5"),
                                           "digest-5", kTs);
   assert(req.isValid());
 
@@ -94,7 +95,7 @@ void testValidRequestAccepted() {
 void testMalformedRequestRejected() {
   // Empty requester node id makes it invalid.
   nodo::p2p::FinalizedArtifactRequest req("", kNetworkId, kChainId, kGenesisId,
-                                          5, "hash-5", "digest-5", kTs);
+                                          5, nodo::test::testHash("hash-5"), "digest-5", kTs);
   assert(!req.isValid());
 
   std::string reason;
@@ -106,7 +107,7 @@ void testMalformedRequestRejected() {
 void testRequestChainMismatchRejected() {
   nodo::p2p::FinalizedArtifactRequest req("node-requester", kNetworkId,
                                           "wrong-chain", kGenesisId, 5,
-                                          "hash-5", "digest-5", kTs);
+                                          nodo::test::testHash("hash-5"), "digest-5", kTs);
 
   std::string reason;
   const bool ok = nodo::p2p::FinalizedArtifactPayloadParser::validateRequest(
@@ -141,7 +142,7 @@ void testMalformedResponseRejected() {
 void testResponseGenesisMismatchRejected() {
   nodo::p2p::FinalizedArtifactResponse resp =
       nodo::p2p::FinalizedArtifactResponse::withArtifact(
-          kSenderNode, kNetworkId, kChainId, "wrong-genesis", 5, "hash-5",
+          kSenderNode, kNetworkId, kChainId, "wrong-genesis", 5, nodo::test::testHash("hash-5"),
           "digest-5", "raw-content-xyz", kTs);
   assert(resp.isValid());
 
@@ -156,7 +157,7 @@ void testResponseGenesisMismatchRejected() {
 void testResponseDigestMismatchRejected() {
   nodo::p2p::FinalizedArtifactResponse resp =
       nodo::p2p::FinalizedArtifactResponse::withArtifact(
-          kSenderNode, kNetworkId, kChainId, kGenesisId, 5, "hash-5",
+          kSenderNode, kNetworkId, kChainId, kGenesisId, 5, nodo::test::testHash("hash-5"),
           "digest-5", "raw-content-xyz", kTs);
   assert(resp.isValid());
 
@@ -172,7 +173,7 @@ void testResponseDigestMismatchRejected() {
 void testResponseNetworkMismatchRejected() {
   nodo::p2p::FinalizedArtifactResponse resp =
       nodo::p2p::FinalizedArtifactResponse::withArtifact(
-          kSenderNode, "wrong-network", kChainId, kGenesisId, 5, "hash-5",
+          kSenderNode, "wrong-network", kChainId, kGenesisId, 5, nodo::test::testHash("hash-5"),
           "digest-5", "raw-content-xyz", kTs);
 
   std::string reason;
@@ -184,7 +185,7 @@ void testResponseNetworkMismatchRejected() {
 void testResponseValidStructurePasses() {
   nodo::p2p::FinalizedArtifactResponse resp =
       nodo::p2p::FinalizedArtifactResponse::withArtifact(
-          kSenderNode, kNetworkId, kChainId, kGenesisId, 5, "hash-5",
+          kSenderNode, kNetworkId, kChainId, kGenesisId, 5, nodo::test::testHash("hash-5"),
           "digest-5", "raw-content-xyz", kTs);
   assert(resp.isValid());
 

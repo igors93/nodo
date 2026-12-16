@@ -235,7 +235,7 @@ FinalizedArtifactImportResult importImpl(
                     ProtocolStateTransition::replayStateFromRuntime(
                         stagedRuntime, minimumFeeRawUnits(genesisConfig)
                     );
-                const std::string currentRoot =
+                const std::optional<crypto::Hash256> currentRoot =
                     core::StateRootCalculator::calculateProtocolStateRoot(
                         current.accounts, protocolExecutionDomains(current.execution)
                     );
@@ -304,12 +304,12 @@ FinalizedArtifactImportResult importImpl(
     }
 
     // Previous hash continuity.
-    const std::string currentHash = runtime.blockchain().latestBlock().hash();
-    if (artifact.block().previousHash() != currentHash) {
+    const crypto::Hash256& currentHash = runtime.blockchain().latestBlock().hash();
+    if (!artifact.block().parent().references(currentHash)) {
         return FinalizedArtifactImportResult::rejected(
             ArtifactImportRejectionReason::PREVIOUS_HASH_MISMATCH,
-            "artifact previousHash '" + artifact.block().previousHash() +
-            "' does not match current tip hash '" + currentHash + "'"
+            "artifact previousHash '" + artifact.block().parent().toText() +
+            "' does not match current tip hash '" + currentHash.toHex() + "'"
         );
     }
 
@@ -444,11 +444,9 @@ FinalizedArtifactImportResult importImpl(
                 stagedRuntime.mutableValidatorSetHistory())) {
             throw std::logic_error("Validator set history conflict after import.");
         }
-        if (!artifact.postStateRoot().empty()) {
-            stagedRuntime.mutableStatePruner().recordStateRoot(
-                artifact.block().index(), artifact.postStateRoot()
-            );
-        }
+        stagedRuntime.mutableStatePruner().recordStateRoot(
+            artifact.block().index(), artifact.postStateRoot()
+        );
         constexpr std::uint64_t nextRound = 1;
         const std::string nextProposer = consensus::ProposerSchedule::selectProposer(
             stagedRuntime.validatorSetHistory().setAt(nextHeight),

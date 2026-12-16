@@ -15,7 +15,7 @@ std::optional<std::int64_t> BftTime::expectedChildTime(
     const crypto::CryptoPolicy &policy,
     const crypto::SignatureProvider &provider) {
   if (!parent.isValid(false) || parent.timestamp() <= 0 ||
-      parent.previousHash() == "SNAPSHOT" ||
+      parent.isSnapshotBase() ||
       parent.index() == std::numeric_limits<std::uint64_t>::max() ||
       targetBlockSeconds == 0 ||
       targetBlockSeconds > EpochCadence::kMaxTargetBlockSeconds ||

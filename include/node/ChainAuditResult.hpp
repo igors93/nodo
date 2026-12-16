@@ -3,6 +3,8 @@
 
 #include "node/AuditAssignment.hpp"
 
+#include "crypto/Hash256.hpp"
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -19,8 +21,8 @@ public:
 
   static ChainAuditResult
   passed(std::string networkName, std::string cryptoProfile,
-         std::uint64_t latestHeight, std::string latestHash,
-         std::string latestStateRoot, std::size_t loadedBlockCount,
+         std::uint64_t latestHeight, crypto::Hash256 latestHash,
+         crypto::Hash256 latestStateRoot, std::size_t loadedBlockCount,
          std::size_t loadedMempoolTransactionCount, std::size_t validatorCount);
 
   static ChainAuditResult failed(std::string reason);
@@ -32,8 +34,8 @@ public:
   const std::string &networkName() const;
   const std::string &cryptoProfile() const;
   std::uint64_t latestHeight() const;
-  const std::string &latestHash() const;
-  const std::string &latestStateRoot() const;
+  const crypto::Hash256 &latestHash() const;
+  const crypto::Hash256 &latestStateRoot() const;
   std::size_t loadedBlockCount() const;
   std::size_t loadedMempoolTransactionCount() const;
   std::size_t validatorCount() const;
@@ -52,8 +54,8 @@ private:
   std::string m_networkName;
   std::string m_cryptoProfile;
   std::uint64_t m_latestHeight;
-  std::string m_latestHash;
-  std::string m_latestStateRoot;
+  crypto::Hash256 m_latestHash;
+  crypto::Hash256 m_latestStateRoot;
   std::size_t m_loadedBlockCount;
   std::size_t m_loadedMempoolTransactionCount;
   std::size_t m_validatorCount;

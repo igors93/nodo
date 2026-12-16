@@ -43,8 +43,8 @@ struct CheckpointBootstrapResult {
   CheckpointVerificationStatus status = CheckpointVerificationStatus::MALFORMED;
   std::string reason;
   std::uint64_t verifiedHeight = 0;
-  std::string verifiedBlockHash;
-  std::string verifiedStateRoot;
+  crypto::Hash256 verifiedBlockHash;
+  std::optional<crypto::Hash256> verifiedStateRoot;
   std::uint64_t replayedBlocks = 0;
   std::optional<ProtocolReplayState> state;
 };

@@ -50,7 +50,7 @@ public:
       if (tx.amount() > m_state.supply)
         throw std::invalid_argument("Voluntary burn exceeds current supply.");
       m_state.supply = m_state.supply - tx.amount();
-      m_burnRecords.emplace_back(tx.id(), height, 0, tx.fromAddress(),
+      m_burnRecords.emplace_back(tx.id().toHex(), height, 0, tx.fromAddress(),
                                  tx.amount(), "voluntary burn",
                                  economics::BurnType::VOLUNTARY_BURN);
     });
@@ -92,7 +92,7 @@ public:
         }
       }
       m_state.staking.requestUnlock(tx.fromAddress(), tx.toAddress(),
-                                    tx.amount(), height, now, tx.id());
+                                    tx.amount(), height, now, tx.id().toHex());
     });
   }
 
@@ -149,7 +149,7 @@ public:
               "Withdrawal would release stake still backing slashable votes.");
       }
       m_state.staking.withdraw(tx.fromAddress(), tx.toAddress(), tx.amount(),
-                               height, now, tx.id());
+                               height, now, tx.id().toHex());
     });
   }
 
@@ -175,7 +175,7 @@ public:
             "Validator target does not match payload public key.");
       }
       m_state.staking.deposit(tx.fromAddress(), validatorAddress, tx.amount(),
-                              height, false, tx.id());
+                              height, false, tx.id().toHex());
       const core::ValidatorRegistrationRecord record(
           validatorAddress, payload.validatorPublicKey(),
           ValidatorSetSchedule::activationEpoch(height),
@@ -203,7 +203,7 @@ public:
       if (!result.success())
         throw std::invalid_argument(result.reason());
       m_state.staking.requestValidatorExit(tx.fromAddress(), tx.toAddress(),
-                                           height, now, tx.id());
+                                           height, now, tx.id().toHex());
     });
   }
 
@@ -273,7 +273,7 @@ public:
 
       m_state.staking.rotateValidatorAddress(tx.toAddress(),
                                              newValidatorAddress,
-                                             tx.fromAddress(), height, tx.id());
+                                             tx.fromAddress(), height, tx.id().toHex());
     });
   }
 
@@ -284,7 +284,7 @@ public:
     return atomically(accounts, [&] {
       std::string reason;
       if (!m_state.governance.submitProposal(
-              tx.id(), tx.fromAddress(), tx.data(), height, now,
+              tx.id().toHex(), tx.fromAddress(), tx.data(), height, now,
               totalEligibleVotingWeight(), reason)) {
         throw std::invalid_argument(reason);
       }
@@ -317,7 +317,7 @@ public:
       std::string reason;
       if (!m_state.governance.castVote(tx.toAddress(), vote.validatorAddress(),
                                        vote.choice(), weight, height, now,
-                                       tx.id(), reason)) {
+                                       tx.id().toHex(), reason)) {
         throw std::invalid_argument(reason);
       }
     });
@@ -481,7 +481,7 @@ private:
             "Cannot add stake to a tombstoned validator.");
       }
       m_state.staking.deposit(tx.fromAddress(), tx.toAddress(), tx.amount(),
-                              height, topUp, tx.id());
+                              height, topUp, tx.id().toHex());
     });
   }
 

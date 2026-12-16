@@ -4,7 +4,15 @@
 namespace nodo::config {
 
 // Wire compatibility is independent of the software release in VERSION.
-inline constexpr const char *kProtocolVersion = "nodo/0.7";
+//
+// nodo/0.8 (roadmap 2.2): hashes are 32-byte values, Merkle and sparse-Merkle
+// nodes hash raw child digests, binary preimages embed raw hashes, and the
+// genesis parent is the all-zero ID instead of the "GENESIS" sentinel. Every
+// block ID, state root and persisted artifact therefore differs from
+// nodo/0.7; nodes refuse nodo/0.7 peers, genesis documents and data
+// directories rather than reinterpreting them. There is no in-place
+// migration.
+inline constexpr const char *kProtocolVersion = "nodo/0.8";
 
 } // namespace nodo::config
 

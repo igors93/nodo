@@ -1,25 +1,33 @@
 #ifndef NODO_UTILS_HASH_STRING_HPP
 #define NODO_UTILS_HASH_STRING_HPP
 
-#include "crypto/hash.h"
+#include "crypto/Hash256.hpp"
 
 #include <string>
 #include <string_view>
 
 namespace nodo::utils {
 
-// Preserve the existing C-string hash semantics for legacy protocol IDs.
+/*
+ * Textual-identifier helpers.
+ *
+ * These return the canonical hex spelling of a SHA-256 digest and exist only
+ * for identifiers that are themselves fields of the development text formats
+ * (record IDs, evidence IDs, configuration IDs). Protocol hashes that are
+ * compared, linked or combined (block IDs, parents, roots, Merkle nodes,
+ * transaction IDs) must use crypto::sha256 and crypto::Hash256 directly.
+ * Both helpers fail closed: a hashing failure throws instead of yielding an
+ * empty identifier.
+ */
+
+// Preserve the existing C-string hash semantics for legacy protocol IDs: the
+// preimage ends at the first NUL byte.
 inline std::string hashCString(const std::string &value) {
-  char output[NODO_HASH_BUFFER_SIZE] = {0};
-  nodo_hash_string(value.c_str(), output, sizeof(output));
-  return std::string(output);
+  return crypto::sha256(std::string_view(value.c_str())).toHex();
 }
 
 inline std::string hashBytes(std::string_view value) {
-  char output[NODO_HASH_BUFFER_SIZE] = {0};
-  nodo_hash_bytes(reinterpret_cast<const unsigned char *>(value.data()),
-                  value.size(), output, sizeof(output));
-  return std::string(output, NODO_HASH_HEX_SIZE);
+  return crypto::sha256(value).toHex();
 }
 
 } // namespace nodo::utils

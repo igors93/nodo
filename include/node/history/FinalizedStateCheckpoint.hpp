@@ -5,6 +5,7 @@
 #include "config/NetworkParameters.hpp"
 #include "consensus/QuorumCertificate.hpp"
 #include "core/ValidatorRegistry.hpp"
+#include "crypto/Hash256.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
 
 #include <cstdint>
@@ -23,21 +24,23 @@ struct FinalizedStateCheckpointFields {
 
   std::uint64_t height = 0;
   std::uint64_t epoch = 0;
-  std::string blockHash;
-  std::string previousBlockHash;
+  // Chain commitments shared with the block, QC and validator registry are
+  // 32-byte values; ADR 0014 archive digests below remain textual IDs.
+  crypto::Hash256 blockHash;
+  crypto::Hash256 previousBlockHash;
   std::int64_t blockTimestamp = 0;
 
   // The canonical protocol state root already commits accounts and every
   // protocol domain (staking, validators, slashing, governance, supply,
   // burns); accountsRoot is its account leaf, kept for light-client proofs.
-  std::string stateRoot;
-  std::string accountsRoot;
+  crypto::Hash256 stateRoot;
+  crypto::Hash256 accountsRoot;
 
   // Frozen consensus set that signed this height and the set selected for
   // the next height, plus the digest of the validator-set history window the
   // snapshot carries for still-admissible evidence.
-  std::string validatorSetRoot;
-  std::string nextValidatorSetRoot;
+  crypto::Hash256 validatorSetRoot;
+  crypto::Hash256 nextValidatorSetRoot;
   std::string consensusContextDigest;
   std::string snapshotDigest;
 
@@ -63,10 +66,11 @@ struct FinalizedStateCheckpointFields {
  */
 class FinalizedStateCheckpoint {
 public:
-  static constexpr const char *SCHEMA = "NODO_FINALIZED_STATE_CHECKPOINT_V1";
+  // V2: chain commitments are encoded as fixed 32-byte fields (roadmap 2.2).
+  static constexpr const char *SCHEMA = "NODO_FINALIZED_STATE_CHECKPOINT_V2";
   static constexpr const char *FILE_SCHEMA =
-      "NODO_FINALIZED_STATE_CHECKPOINT_FILE_V1";
-  static constexpr std::uint16_t VERSION = 1;
+      "NODO_FINALIZED_STATE_CHECKPOINT_FILE_V2";
+  static constexpr std::uint16_t VERSION = 2;
   // A QC carries every vote, so the cap follows the v1 QC object limit.
   static constexpr std::size_t kMaxEncodedBytes = 1024 * 1024 + 4096;
 

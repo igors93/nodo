@@ -7,7 +7,7 @@ namespace nodo::economics {
 
 SupplyDelta
 SupplyDeltaBuilder::build(std::uint64_t blockHeight,
-                          const std::string &blockHash, std::uint64_t epoch,
+                          const crypto::Hash256 &blockHash, std::uint64_t epoch,
                           utils::Amount supplyBefore,
                           const std::vector<MintRecord> &mintRecords,
                           const std::vector<BurnRecord> &burnRecords) {

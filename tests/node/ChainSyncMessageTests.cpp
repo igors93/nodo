@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/ChainSyncMessages.hpp"
 
 #include <cassert>
@@ -8,11 +9,11 @@ int main() {
     nodo::node::ChainStatusMessage status(
         "nodo-localnet",
         "nodo-localnet-1",
-        "nodo/0.7",
+        "nodo/0.8",
         20,
-        "hash-tip",
+        nodo::test::testHash("hash-tip"),
         19,
-        "hash-finalized"
+        nodo::test::testHash("hash-finalized")
     );
 
     assert(status.isValid());
@@ -22,7 +23,8 @@ int main() {
     nodo::node::BlockLocator locator(
         11,
         32,
-        {"hash-10", "hash-5", "hash-0"}
+        {nodo::test::testHash("hash-10"), nodo::test::testHash("hash-5"),
+         nodo::test::testHash("hash-0")}
     );
 
     assert(locator.isValid());

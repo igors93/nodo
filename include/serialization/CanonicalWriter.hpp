@@ -1,6 +1,8 @@
 #ifndef NODO_SERIALIZATION_CANONICAL_WRITER_HPP
 #define NODO_SERIALIZATION_CANONICAL_WRITER_HPP
 
+#include "crypto/Hash256.hpp"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -24,6 +26,8 @@ public:
     void writeInt64(std::int64_t value);
     void writeString(const std::string& value);
     void writeBytes(const std::vector<unsigned char>& value);
+    // Fixed-width field: the 32 raw digest bytes, without a length prefix.
+    void writeHash(const crypto::Hash256& value);
 
     const std::vector<unsigned char>& bytes() const;
     std::string byteString() const;

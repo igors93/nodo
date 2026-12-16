@@ -2,8 +2,11 @@
 #define NODO_NODE_PARALLEL_BLOCK_SYNC_HPP
 
 #include <cstddef>
+#include "crypto/Hash256.hpp"
+
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,7 +40,7 @@ struct SyncProgress {
 
 struct SyncCheckpoint {
     std::uint64_t height;
-    std::string blockHash;
+    crypto::Hash256 blockHash;
     std::int64_t timestamp;
 
     bool isValid() const;
@@ -103,7 +106,7 @@ public:
     SyncProgress progress() const;
 
     // Check if a given height matches a known checkpoint.
-    bool matchesCheckpoint(std::uint64_t height, const std::string& blockHash) const;
+    bool matchesCheckpoint(std::uint64_t height, const crypto::Hash256& blockHash) const;
 
     void reset();
 
@@ -112,8 +115,8 @@ private:
     SyncProgress m_progress;
     std::map<std::uint64_t, std::string> m_pendingHeaders;   // height → serialized header
     std::map<std::uint64_t, std::string> m_pendingBodies;    // height → serialized block
-    std::map<std::uint64_t, std::string> m_verifiedHeaders;  // height → block hash
-    std::string m_lastAppliedHeaderHash;
+    std::map<std::uint64_t, crypto::Hash256> m_verifiedHeaders;  // height → block hash
+    std::optional<crypto::Hash256> m_lastAppliedHeaderHash;
 
     void updatePhase();
 };

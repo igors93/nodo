@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "core/Block.hpp"
 #include "core/LedgerRecord.hpp"
 #include "economics/ValidationWorkRecord.hpp"
@@ -34,7 +35,7 @@ ValidationWorkRecord makeWork(const std::string &id) {
                               "parallel-sync-target-" + id, id, 1, kTimestamp);
 }
 
-Block makeBlock(std::uint64_t index, const std::string &prevHash,
+Block makeBlock(std::uint64_t index, const nodo::crypto::Hash256 &prevHash,
                 const std::string &suffix) {
   return Block(index, prevHash,
                {LedgerRecord::fromValidationWorkRecord(
@@ -78,22 +79,22 @@ void testOnHeadersReceivedAdvancesPhase() {
 void testMatchesCheckpointValidatesKnownCheckpoints() {
   SyncCheckpoint cp;
   cp.height = 100;
-  cp.blockHash = "known-hash-abc";
+  cp.blockHash = nodo::test::testHash("known-hash-abc");
   cp.timestamp = kTimestamp;
 
   ParallelBlockSync sync({cp});
   sync.beginSync(0, 200, kTimestamp);
 
   requireCondition(
-      sync.matchesCheckpoint(100, "known-hash-abc"),
+      sync.matchesCheckpoint(100, nodo::test::testHash("known-hash-abc")),
       "matchesCheckpoint should return true for correct hash at known height.");
 
   requireCondition(
-      !sync.matchesCheckpoint(100, "wrong-hash-xyz"),
+      !sync.matchesCheckpoint(100, nodo::test::testHash("wrong-hash-xyz")),
       "matchesCheckpoint should return false for wrong hash at known height.");
 
   requireCondition(
-      sync.matchesCheckpoint(50, "any-hash-here"),
+      sync.matchesCheckpoint(50, nodo::test::testHash("any-hash-here")),
       "matchesCheckpoint should return true at height without a checkpoint.");
 }
 

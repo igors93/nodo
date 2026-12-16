@@ -48,7 +48,8 @@ Fixture fixture(const std::array<std::uint64_t, 4> &weights,
   const core::Block genesis =
       core::Block::createGenesisBlock({record("genesis")}, 100);
   Fixture result{core::Block(1, genesis.hash(), {record("parent")}, 200,
-                             std::string(64, 'a'), std::string(64, 'b')),
+                             crypto::Hash256::parseHex(std::string(64, 'a')),
+                             crypto::Hash256::parseHex(std::string(64, 'b'))),
                  {}, {}, {}, {}, crypto::CryptoPolicy::developmentPolicy()};
   std::vector<consensus::ValidatorVoteRecord> votes;
   for (std::size_t i = 0; i < weights.size(); ++i) {

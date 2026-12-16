@@ -1,7 +1,7 @@
 #include "serialization/BlockSnapshotHeaderCodec.hpp"
 
-#include "crypto/hash.h"
 #include "core/Block.hpp"
+#include "crypto/Hash256.hpp"
 #include "serialization/FieldCodec.hpp"
 
 #include <limits>
@@ -22,11 +22,18 @@ BlockSnapshotHeaderCodec::deserializeFromSerializedBlock(
   const std::uint64_t blockIndex = parseUnsigned64(
       FieldCodec::extractField(serializedBlock, "index"), "index");
 
-  const std::string previousHash =
-      FieldCodec::extractField(serializedBlock, "previousHash");
+  // The parent must be the canonical text of a typed BlockParent for this
+  // height: the all-zero ID only at height 0, a non-zero ID above it.
+  const std::optional<core::BlockParent> parent = core::BlockParent::fromText(
+      FieldCodec::extractField(serializedBlock, "previousHash"), blockIndex);
+  if (!parent.has_value()) {
+    throw std::invalid_argument(
+        "Serialized Block previousHash is not a canonical parent for its "
+        "height.");
+  }
 
-  const std::string blockHash =
-      FieldCodec::extractField(serializedBlock, "hash");
+  const crypto::Hash256 blockHash = crypto::Hash256::parseHex(
+      FieldCodec::extractField(serializedBlock, "hash"), "hash");
 
   const std::int64_t timestamp = parseSigned64(
       FieldCodec::extractField(serializedBlock, "timestamp"), "timestamp");
@@ -47,12 +54,9 @@ BlockSnapshotHeaderCodec::deserializeFromSerializedBlock(
         "Block snapshot record count does not match payload.");
   }
 
-  assertSafePreviousHash(previousHash, "previousHash");
-  assertSafeHashLikeField(blockHash, "hash");
-
-  storage::BlockSnapshotHeader header(blockIndex, previousHash, blockHash,
+  storage::BlockSnapshotHeader header(blockIndex, *parent, blockHash,
                                       timestamp, recordCount, headerPayload,
-                                      hashString(headerPayload));
+                                      crypto::sha256(headerPayload));
 
   if (!header.isValid()) {
     throw std::logic_error("Parsed BlockSnapshotHeader is invalid.");
@@ -107,7 +111,7 @@ std::size_t BlockSnapshotHeaderCodec::countLedgerRecordsInSerializedBlock(
 
 bool BlockSnapshotHeaderCodec::headerPayloadMatchesMetadata(
     const std::string &headerPayload, std::uint64_t blockIndex,
-    const std::string &previousHash, std::int64_t timestamp,
+    const core::BlockParent &parent, std::int64_t timestamp,
     std::size_t recordCount) {
   try {
     const std::uint64_t payloadIndex = parseUnsigned64(
@@ -133,6 +137,15 @@ bool BlockSnapshotHeaderCodec::headerPayloadMatchesMetadata(
         FieldCodec::extractField(headerPayload, "stateRoot");
     const std::string receiptsRoot =
         FieldCodec::extractField(headerPayload, "receiptsRoot");
+    // Optional commitments are either absent ("") or canonical hashes.
+    if (!core::optionalRootFromText(stateRoot).has_value() ||
+        !core::optionalRootFromText(receiptsRoot).has_value()) {
+      return false;
+    }
+    const std::string previousHash = parent.toText();
+    if (previousHash.empty()) {
+      return false;
+    }
     const std::string expected =
         "BlockHeader{index=" + std::to_string(blockIndex) +
         ";previousHash=" + previousHash +
@@ -232,39 +245,6 @@ BlockSnapshotHeaderCodec::parseSigned64(const std::string &value,
   } catch (const std::exception &) {
     throw std::invalid_argument("Invalid signed integer field: " + fieldName);
   }
-}
-
-void BlockSnapshotHeaderCodec::assertSafeHashLikeField(
-    const std::string &value, const std::string &fieldName) {
-  if (value.empty()) {
-    throw std::invalid_argument("Empty hash-like field: " + fieldName);
-  }
-
-  for (const char current : value) {
-    const bool isDigit = current >= '0' && current <= '9';
-    const bool isLowerHex = current >= 'a' && current <= 'f';
-    const bool isUpperHex = current >= 'A' && current <= 'F';
-
-    if (!isDigit && !isLowerHex && !isUpperHex) {
-      throw std::invalid_argument("Unsafe hash-like field: " + fieldName);
-    }
-  }
-}
-
-void BlockSnapshotHeaderCodec::assertSafePreviousHash(
-    const std::string &value, const std::string &fieldName) {
-  if (value == "GENESIS") {
-    return;
-  }
-
-  assertSafeHashLikeField(value, fieldName);
-}
-
-std::string BlockSnapshotHeaderCodec::hashString(const std::string &value) {
-  char output[65] = {0};
-  nodo_hash_string(value.c_str(), output, sizeof(output));
-
-  return std::string(output);
 }
 
 } // namespace nodo::serialization

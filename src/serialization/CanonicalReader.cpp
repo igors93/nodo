@@ -1,5 +1,7 @@
 #include "serialization/CanonicalReader.hpp"
 
+#include <algorithm>
+
 #include <bit>
 #include <stdexcept>
 #include <utility>
@@ -109,6 +111,20 @@ std::vector<unsigned char> CanonicalReader::readBytes() {
 
     m_position += length;
     return value;
+}
+
+crypto::Hash256 CanonicalReader::readHash() {
+    requireAvailable(crypto::Hash256::SIZE);
+
+    crypto::Hash256::Bytes value{};
+    std::copy(
+        m_bytes.begin() + static_cast<std::ptrdiff_t>(m_position),
+        m_bytes.begin() + static_cast<std::ptrdiff_t>(m_position + crypto::Hash256::SIZE),
+        value.begin()
+    );
+
+    m_position += crypto::Hash256::SIZE;
+    return crypto::Hash256(value);
 }
 
 std::size_t CanonicalReader::position() const {

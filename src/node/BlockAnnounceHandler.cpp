@@ -88,7 +88,7 @@ BlockAnnounceResult BlockAnnounceHandler::processEnvelope(
         return BlockAnnounceResult{
             BlockAnnounceStatus::DECODE_FAILED,
             0,
-            "",
+            std::nullopt,
             "BLOCK_ANNOUNCE payload failed strict block decoding."
         };
     }

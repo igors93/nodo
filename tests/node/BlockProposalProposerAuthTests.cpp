@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/SignedBlockProposalMessage.hpp"
 
 #include "core/Block.hpp"
@@ -92,8 +93,8 @@ core::Block makeTestBlock() {
         genesis.hash(),
         {rec},
         kTimestamp + 1,
-        "",
-        ""
+        nodo::crypto::Hash256(),
+        nodo::crypto::Hash256()
     );
 
     const core::StateTransitionPreviewResult preview =
@@ -331,7 +332,7 @@ void testTamperedProposalRejected() {
         original.proposerPublicKey(),
         original.blockIndex(),
         original.round(),
-        "tampered-block-hash-xyz",
+        nodo::test::testHash("tampered-block-hash-xyz"),
         original.serializedBlock(),
         original.proposedAt(),
         original.signatureBundle()

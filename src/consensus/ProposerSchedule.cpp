@@ -1,6 +1,6 @@
 #include "consensus/ProposerSchedule.hpp"
 
-#include "crypto/hash.h"
+#include "crypto/Hash256.hpp"
 
 #include <limits>
 #include <sstream>
@@ -10,21 +10,14 @@ namespace nodo::consensus {
 
 namespace {
 
-std::uint64_t hexPrefixToUint64(
-    const std::string& hashHex
+// Big-endian value of the digest's first eight bytes. This equals the value
+// of the first sixteen hex digits of its canonical spelling.
+std::uint64_t digestPrefixToUint64(
+    const crypto::Hash256& digest
 ) {
     std::uint64_t value = 0;
-    const std::size_t length = hashHex.size() < 16 ? hashHex.size() : 16;
-    for (std::size_t i = 0; i < length; ++i) {
-        value <<= 4;
-        const char c = hashHex[i];
-        if (c >= '0' && c <= '9') {
-            value |= static_cast<std::uint64_t>(c - '0');
-        } else if (c >= 'a' && c <= 'f') {
-            value |= static_cast<std::uint64_t>(c - 'a' + 10);
-        } else if (c >= 'A' && c <= 'F') {
-            value |= static_cast<std::uint64_t>(c - 'A' + 10);
-        }
+    for (std::size_t i = 0; i < 8; ++i) {
+        value = (value << 8) | static_cast<std::uint64_t>(digest.bytes()[i]);
     }
     return value;
 }
@@ -63,12 +56,11 @@ std::string ProposerSchedule::selectProposer(
 
     const std::string key = buildSelectionKey(chainId, height, round);
 
-    char hashBuf[NODO_HASH_BUFFER_SIZE] = {0};
-    nodo_hash_string(key.c_str(), hashBuf, sizeof(hashBuf));
-    const std::string hashHex(hashBuf);
+    const crypto::Hash256 digest =
+        crypto::sha256(std::string_view(key.c_str()));
 
     const std::uint64_t ticket =
-        hexPrefixToUint64(hashHex) % totalWeight;
+        digestPrefixToUint64(digest) % totalWeight;
 
     std::uint64_t cursor = 0;
     for (const std::string& address : addresses) {

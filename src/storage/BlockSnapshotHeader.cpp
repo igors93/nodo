@@ -42,7 +42,7 @@ bool BlockSnapshotHeader::validateHeaderSequence(
       continue;
     }
 
-    if (headers[i].previousHash() != headers[i - 1].blockHash()) {
+    if (!headers[i].parent().references(headers[i - 1].blockHash())) {
       return false;
     }
   }
@@ -51,21 +51,25 @@ bool BlockSnapshotHeader::validateHeaderSequence(
 }
 
 BlockSnapshotHeader::BlockSnapshotHeader(
-    std::uint64_t blockIndex, std::string previousHash, std::string blockHash,
-    std::int64_t timestamp, std::size_t recordCount, std::string headerPayload,
-    std::string calculatedHash)
-    : m_blockIndex(blockIndex), m_previousHash(std::move(previousHash)),
-      m_blockHash(std::move(blockHash)), m_timestamp(timestamp),
-      m_recordCount(recordCount), m_headerPayload(std::move(headerPayload)),
-      m_calculatedHash(std::move(calculatedHash)) {}
+    std::uint64_t blockIndex, core::BlockParent parent,
+    crypto::Hash256 blockHash, std::int64_t timestamp, std::size_t recordCount,
+    std::string headerPayload, crypto::Hash256 calculatedHash)
+    : m_blockIndex(blockIndex), m_parent(parent), m_blockHash(blockHash),
+      m_timestamp(timestamp), m_recordCount(recordCount),
+      m_headerPayload(std::move(headerPayload)),
+      m_calculatedHash(calculatedHash) {}
 
 std::uint64_t BlockSnapshotHeader::blockIndex() const { return m_blockIndex; }
 
-const std::string &BlockSnapshotHeader::previousHash() const {
-  return m_previousHash;
+const core::BlockParent &BlockSnapshotHeader::parent() const {
+  return m_parent;
 }
 
-const std::string &BlockSnapshotHeader::blockHash() const {
+const crypto::Hash256 &BlockSnapshotHeader::previousHash() const {
+  return m_parent.committedId();
+}
+
+const crypto::Hash256 &BlockSnapshotHeader::blockHash() const {
   return m_blockHash;
 }
 
@@ -77,20 +81,17 @@ const std::string &BlockSnapshotHeader::headerPayload() const {
   return m_headerPayload;
 }
 
-const std::string &BlockSnapshotHeader::calculatedHash() const {
+const crypto::Hash256 &BlockSnapshotHeader::calculatedHash() const {
   return m_calculatedHash;
 }
 
 bool BlockSnapshotHeader::isGenesisHeader() const {
-  return m_blockIndex == 0 && m_previousHash == "GENESIS";
+  return m_blockIndex == 0 && m_parent.isGenesis();
 }
 
 bool BlockSnapshotHeader::isValid() const {
-  if (!isSafePreviousHash(m_previousHash)) {
-    return false;
-  }
-
-  if (!isSafeHash(m_blockHash)) {
+  // A stored block is never a local snapshot base.
+  if (m_parent.isSnapshotBase()) {
     return false;
   }
 
@@ -110,35 +111,31 @@ bool BlockSnapshotHeader::isValid() const {
     return false;
   }
 
-  if (!isSafeHash(m_calculatedHash)) {
-    return false;
-  }
-
   if (m_blockHash != m_calculatedHash) {
     return false;
   }
 
-  if (m_blockIndex == 0 && m_previousHash != "GENESIS") {
+  if (m_blockIndex == 0 && !m_parent.isGenesis()) {
     return false;
   }
 
-  if (m_blockIndex > 0 && m_previousHash == "GENESIS") {
+  if (m_blockIndex > 0 && m_parent.isGenesis()) {
     return false;
   }
 
   return serialization::BlockSnapshotHeaderCodec::headerPayloadMatchesMetadata(
-      m_headerPayload, m_blockIndex, m_previousHash, m_timestamp,
-      m_recordCount);
+      m_headerPayload, m_blockIndex, m_parent, m_timestamp, m_recordCount);
 }
 
 std::string BlockSnapshotHeader::serialize() const {
   std::ostringstream oss;
 
   oss << "BlockSnapshotHeader{"
-      << "blockIndex=" << m_blockIndex << ";previousHash=" << m_previousHash
-      << ";blockHash=" << m_blockHash << ";timestamp=" << m_timestamp
+      << "blockIndex=" << m_blockIndex
+      << ";previousHash=" << m_parent.toText()
+      << ";blockHash=" << m_blockHash.toHex() << ";timestamp=" << m_timestamp
       << ";recordCount=" << m_recordCount
-      << ";calculatedHash=" << m_calculatedHash << "}";
+      << ";calculatedHash=" << m_calculatedHash.toHex() << "}";
 
   return oss.str();
 }
@@ -164,32 +161,6 @@ std::string BlockSnapshotHeader::readFile(const std::string &filePath) {
   }
 
   return buffer.str();
-}
-
-bool BlockSnapshotHeader::isSafeHash(const std::string &hash) {
-  if (hash.empty()) {
-    return false;
-  }
-
-  for (const char current : hash) {
-    const bool isDigit = current >= '0' && current <= '9';
-    const bool isLowerHex = current >= 'a' && current <= 'f';
-    const bool isUpperHex = current >= 'A' && current <= 'F';
-
-    if (!isDigit && !isLowerHex && !isUpperHex) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-bool BlockSnapshotHeader::isSafePreviousHash(const std::string &previousHash) {
-  if (previousHash == "GENESIS") {
-    return true;
-  }
-
-  return isSafeHash(previousHash);
 }
 
 } // namespace nodo::storage

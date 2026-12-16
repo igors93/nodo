@@ -429,6 +429,21 @@ crypto::SignatureBundle parseSignatureBundle(
 
 } // namespace
 
+std::string voteBlockHashToText(const VoteBlockHash& hash) {
+    return hash.has_value() ? hash->toHex() : std::string("nil");
+}
+
+VoteBlockHash voteBlockHashFromText(
+    const std::string& text,
+    const std::string& fieldName
+) {
+    if (text == "nil") {
+        return std::nullopt;
+    }
+
+    return crypto::Hash256::parseHex(text, fieldName);
+}
+
 std::string validatorVoteDecisionToString(
     ValidatorVoteDecision decision
 ) {
@@ -449,8 +464,8 @@ ValidatorVoteRecord::ValidatorVoteRecord()
     : m_validatorAddress(""),
       m_validatorPublicKey(),
       m_blockIndex(0),
-      m_blockHash(""),
-      m_previousHash(""),
+      m_blockHash(std::nullopt),
+      m_previousHash(std::nullopt),
       m_round(0),
       m_decision(ValidatorVoteDecision::UNKNOWN),
       m_reasonHash(""),
@@ -461,8 +476,8 @@ ValidatorVoteRecord::ValidatorVoteRecord(
     std::string validatorAddress,
     crypto::PublicKey validatorPublicKey,
     std::uint64_t blockIndex,
-    std::string blockHash,
-    std::string previousHash,
+    VoteBlockHash blockHash,
+    VoteBlockHash previousHash,
     std::uint64_t round,
     ValidatorVoteDecision decision,
     std::string reasonHash,
@@ -472,8 +487,8 @@ ValidatorVoteRecord::ValidatorVoteRecord(
     : m_validatorAddress(std::move(validatorAddress)),
       m_validatorPublicKey(std::move(validatorPublicKey)),
       m_blockIndex(blockIndex),
-      m_blockHash(std::move(blockHash)),
-      m_previousHash(std::move(previousHash)),
+      m_blockHash(blockHash),
+      m_previousHash(previousHash),
       m_round(round),
       m_decision(decision),
       m_reasonHash(std::move(reasonHash)),
@@ -492,12 +507,16 @@ std::uint64_t ValidatorVoteRecord::blockIndex() const {
     return m_blockIndex;
 }
 
-const std::string& ValidatorVoteRecord::blockHash() const {
+const VoteBlockHash& ValidatorVoteRecord::blockHash() const {
     return m_blockHash;
 }
 
-const std::string& ValidatorVoteRecord::previousHash() const {
+const VoteBlockHash& ValidatorVoteRecord::previousHash() const {
     return m_previousHash;
+}
+
+bool ValidatorVoteRecord::isNil() const {
+    return !m_blockHash.has_value();
 }
 
 std::uint64_t ValidatorVoteRecord::round() const {
@@ -542,7 +561,7 @@ std::string ValidatorVoteRecord::signingPayload() const {
 
 bool ValidatorVoteRecord::matchesBlock(
     std::uint64_t blockIndex,
-    const std::string& blockHash,
+    const crypto::Hash256& blockHash,
     std::uint64_t round
 ) const {
     return m_blockIndex == blockIndex &&
@@ -554,8 +573,6 @@ bool ValidatorVoteRecord::isStructurallyValid(
     const crypto::CryptoPolicy& policy
 ) const {
     if (!isSafeScalar(m_validatorAddress) ||
-        !isSafeScalar(m_blockHash) ||
-        !isSafeScalar(m_previousHash) ||
         !isSafeScalar(m_reasonHash)) {
         return false;
     }
@@ -619,8 +636,8 @@ std::string ValidatorVoteRecord::serialize() const {
         << ";validatorPublicKey=" << m_validatorPublicKey.serialize()
         << ";validatorPublicKeyFingerprint=" << m_validatorPublicKey.fingerprint()
         << ";blockIndex=" << m_blockIndex
-        << ";blockHash=" << m_blockHash
-        << ";previousHash=" << m_previousHash
+        << ";blockHash=" << voteBlockHashToText(m_blockHash)
+        << ";previousHash=" << voteBlockHashToText(m_previousHash)
         << ";round=" << m_round
         << ";decision=" << validatorVoteDecisionToString(m_decision)
         << ";reasonHash=" << m_reasonHash
@@ -635,16 +652,14 @@ std::string ValidatorVoteRecord::buildSigningPayload(
     const std::string& validatorAddress,
     const crypto::PublicKey& validatorPublicKey,
     std::uint64_t blockIndex,
-    const std::string& blockHash,
-    const std::string& previousHash,
+    const VoteBlockHash& blockHash,
+    const VoteBlockHash& previousHash,
     std::uint64_t round,
     ValidatorVoteDecision decision,
     const std::string& reasonHash,
     std::int64_t createdAt
 ) {
     if (!isSafeScalar(validatorAddress) ||
-        !isSafeScalar(blockHash) ||
-        !isSafeScalar(previousHash) ||
         !isSafeScalar(reasonHash)) {
         throw std::invalid_argument("Unsafe scalar rejected by ValidatorVoteRecord.");
     }
@@ -683,8 +698,8 @@ std::string ValidatorVoteRecord::buildSigningPayload(
         << ";validatorPublicKey=" << validatorPublicKey.serialize()
         << ";validatorPublicKeyFingerprint=" << validatorPublicKey.fingerprint()
         << ";blockIndex=" << blockIndex
-        << ";blockHash=" << blockHash
-        << ";previousHash=" << previousHash
+        << ";blockHash=" << voteBlockHashToText(blockHash)
+        << ";previousHash=" << voteBlockHashToText(previousHash)
         << ";round=" << round
         << ";decision=" << validatorVoteDecisionToString(decision)
         << ";reasonHash=" << reasonHash
@@ -699,8 +714,8 @@ ValidatorVoteRecord ValidatorVoteRecord::createVote(
     const crypto::PublicKey& validatorPublicKey,
     const crypto::PrivateKey& validatorPrivateKey,
     std::uint64_t blockIndex,
-    const std::string& blockHash,
-    const std::string& previousHash,
+    const VoteBlockHash& blockHash,
+    const VoteBlockHash& previousHash,
     std::uint64_t round,
     ValidatorVoteDecision decision,
     const std::string& reasonHash,
@@ -788,8 +803,14 @@ ValidatorVoteRecord ValidatorVoteRecord::deserialize(
             requireField(fields, "blockIndex", "ValidatorVoteRecord"),
             "ValidatorVoteRecord.blockIndex"
         ),
-        requireField(fields, "blockHash", "ValidatorVoteRecord"),
-        requireField(fields, "previousHash", "ValidatorVoteRecord"),
+        voteBlockHashFromText(
+            requireField(fields, "blockHash", "ValidatorVoteRecord"),
+            "ValidatorVoteRecord.blockHash"
+        ),
+        voteBlockHashFromText(
+            requireField(fields, "previousHash", "ValidatorVoteRecord"),
+            "ValidatorVoteRecord.previousHash"
+        ),
         parseU64Strict(
             requireField(fields, "round", "ValidatorVoteRecord"),
             "ValidatorVoteRecord.round"

@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "../common/ConsensusPhaseTestFixtures.hpp"
 #include "config/NetworkParameters.hpp"
@@ -224,8 +225,10 @@ makeSignedConsensusVote(const ValidatorFixture &validator,
                         const crypto::Bls12381SignatureProvider &provider) {
   return consensus::ValidatorVoteRecord::createVote(
       validator.keyPair.address().value(), validator.keyPair.publicKey(),
-      validator.keyPair.privateKeyForSigningOnly(), 1, blockHash,
-      "candidate-previous-hash", 1, consensus::ValidatorVoteDecision::PRECOMMIT,
+      validator.keyPair.privateKeyForSigningOnly(), 1,
+      nodo::test::testHash(blockHash),
+      nodo::test::testHash("candidate-previous-hash"), 1,
+      consensus::ValidatorVoteDecision::PRECOMMIT,
       "reason-hash", createdAt, provider);
 }
 
@@ -266,12 +269,14 @@ void testConflictingVoteCreatesEvidenceImmediately() {
       evidencePool.allDoubleVoteEvidence();
   require(
       stored.size() == 1 &&
-          ((stored.front().firstVote().blockHash() == "conflict-block-hash-a" &&
+          ((stored.front().firstVote().blockHash() ==
+                nodo::test::testHash("conflict-block-hash-a") &&
             stored.front().secondVote().blockHash() ==
-                "conflict-block-hash-b") ||
-           (stored.front().firstVote().blockHash() == "conflict-block-hash-b" &&
+                nodo::test::testHash("conflict-block-hash-b")) ||
+           (stored.front().firstVote().blockHash() ==
+                nodo::test::testHash("conflict-block-hash-b") &&
             stored.front().secondVote().blockHash() ==
-                "conflict-block-hash-a")) &&
+                nodo::test::testHash("conflict-block-hash-a"))) &&
           stored.front().detectedAt() == kTimestamp + 5,
       "Stored evidence must bind the original vote, conflicting vote and "
       "detection time.");

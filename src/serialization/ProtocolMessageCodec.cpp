@@ -13,7 +13,8 @@ namespace nodo::serialization {
 
 namespace {
 
-constexpr const char* CODEC_VERSION = "NODO_CANONICAL_PROTOCOL_V1";
+// V2: block hashes are fixed 32-byte binary fields, not hex strings.
+constexpr const char* CODEC_VERSION = "NODO_CANONICAL_PROTOCOL_V2";
 constexpr std::size_t MAX_PROTOCOL_FIELD_BYTES = 16 * 1024 * 1024;
 constexpr std::uint32_t MAX_BLOCK_LIST_COUNT = 1024;
 
@@ -107,7 +108,7 @@ p2p::NetworkEnvelope ProtocolMessageCodec::decodeNetworkEnvelope(
     return envelope;
 }
 
-std::string ProtocolMessageCodec::hashNetworkEnvelope(
+crypto::Hash256 ProtocolMessageCodec::hashNetworkEnvelope(
     const p2p::NetworkEnvelope& envelope
 ) {
     return CanonicalHash::hashBytes(
@@ -125,9 +126,9 @@ std::vector<unsigned char> ProtocolMessageCodec::encodeChainStatusMessage(
     writer.writeString(message.chainId());
     writer.writeString(message.protocolVersion());
     writer.writeUInt64(message.latestHeight());
-    writer.writeString(message.latestBlockHash());
+    writer.writeHash(message.latestBlockHash());
     writer.writeUInt64(message.finalizedHeight());
-    writer.writeString(message.finalizedBlockHash());
+    writer.writeHash(message.finalizedBlockHash());
     return writer.bytes();
 }
 
@@ -141,9 +142,9 @@ node::ChainStatusMessage ProtocolMessageCodec::decodeChainStatusMessage(
     const std::string chainId = reader.readString();
     const std::string protocolVersion = reader.readString();
     const std::uint64_t latestHeight = reader.readUInt64();
-    const std::string latestBlockHash = reader.readString();
+    const crypto::Hash256 latestBlockHash = reader.readHash();
     const std::uint64_t finalizedHeight = reader.readUInt64();
-    const std::string finalizedBlockHash = reader.readString();
+    const crypto::Hash256 finalizedBlockHash = reader.readHash();
 
     node::ChainStatusMessage message(
         networkId,
@@ -159,7 +160,7 @@ node::ChainStatusMessage ProtocolMessageCodec::decodeChainStatusMessage(
     return message;
 }
 
-std::string ProtocolMessageCodec::hashChainStatusMessage(
+crypto::Hash256 ProtocolMessageCodec::hashChainStatusMessage(
     const node::ChainStatusMessage& message
 ) {
     return CanonicalHash::hashBytes(
@@ -182,7 +183,7 @@ std::vector<unsigned char> ProtocolMessageCodec::encodeBlockLocator(
     writer.writeUInt32(static_cast<std::uint32_t>(locator.knownAncestorHashes().size()));
 
     for (const auto& hash : locator.knownAncestorHashes()) {
-        writer.writeString(hash);
+        writer.writeHash(hash);
     }
 
     return writer.bytes();
@@ -203,11 +204,11 @@ node::BlockLocator ProtocolMessageCodec::decodeBlockLocator(
         throw std::length_error("Canonical block locator hash count is invalid.");
     }
 
-    std::vector<std::string> hashes;
+    std::vector<crypto::Hash256> hashes;
     hashes.reserve(hashCount);
 
     for (std::uint32_t index = 0; index < hashCount; ++index) {
-        hashes.push_back(reader.readString());
+        hashes.push_back(reader.readHash());
     }
 
     reader.requireFullyConsumed();
@@ -218,7 +219,7 @@ node::BlockLocator ProtocolMessageCodec::decodeBlockLocator(
     return locator;
 }
 
-std::string ProtocolMessageCodec::hashBlockLocator(
+crypto::Hash256 ProtocolMessageCodec::hashBlockLocator(
     const node::BlockLocator& locator
 ) {
     return CanonicalHash::hashBytes(
@@ -258,7 +259,7 @@ node::NetworkBlockSyncRequest ProtocolMessageCodec::decodeNetworkBlockSyncReques
     return request;
 }
 
-std::string ProtocolMessageCodec::hashNetworkBlockSyncRequest(
+crypto::Hash256 ProtocolMessageCodec::hashNetworkBlockSyncRequest(
     const node::NetworkBlockSyncRequest& request
 ) {
     return CanonicalHash::hashBytes(
@@ -315,7 +316,7 @@ std::vector<core::Block> ProtocolMessageCodec::decodeBlockList(
     return blocks;
 }
 
-std::string ProtocolMessageCodec::hashBlockList(
+crypto::Hash256 ProtocolMessageCodec::hashBlockList(
     const std::vector<core::Block>& blocks
 ) {
     return CanonicalHash::hashBytes(
@@ -366,7 +367,7 @@ node::RoundAdvanceMessage ProtocolMessageCodec::decodeRoundAdvanceMessage(
     return message;
 }
 
-std::string ProtocolMessageCodec::hashRoundAdvanceMessage(
+crypto::Hash256 ProtocolMessageCodec::hashRoundAdvanceMessage(
     const node::RoundAdvanceMessage& message
 ) {
     return CanonicalHash::hashBytes(

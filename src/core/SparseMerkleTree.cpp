@@ -1,17 +1,9 @@
-#include "utils/HashString.hpp"
 #include "core/SparseMerkleTree.hpp"
-#include "crypto/hash.h"
+
 #include <algorithm>
-#include <sstream>
 #include <stdexcept>
 
 namespace nodo::core {
-
-namespace {
-
-
-
-} // namespace
 
 SparseMerkleTree::SparseMerkleTree() {
     precomputeDefaultHashes();
@@ -21,50 +13,40 @@ SparseMerkleTree::SparseMerkleTree() {
 SparseMerkleTree::~SparseMerkleTree() = default;
 
 void SparseMerkleTree::precomputeDefaultHashes() {
-    m_defaultHashes.resize(DEPTH + 1);
-    m_defaultHashes[0] = utils::hashBytes("");
+    m_defaultHashes[0] = crypto::sha256(std::string_view{});
     for (int i = 1; i <= DEPTH; ++i) {
         m_defaultHashes[i] = MerkleTree::hashNode(m_defaultHashes[i - 1], m_defaultHashes[i - 1]);
     }
 }
 
-std::string SparseMerkleTree::getNodeHash(const Node* node, int level) const {
-    if (!node || node->hash.empty()) {
+const crypto::Hash256& SparseMerkleTree::defaultHash(int level) const {
+    if (level < 0 || level > DEPTH) {
+        throw std::out_of_range("Sparse Merkle level is out of range.");
+    }
+    return m_defaultHashes[level];
+}
+
+const crypto::Hash256& SparseMerkleTree::getNodeHash(const Node* node, int level) const {
+    if (!node || !node->hasHash) {
         return m_defaultHashes[level];
     }
     return node->hash;
 }
 
-std::vector<bool> SparseMerkleTree::hexToBits(const std::string& hex) {
-    if (hex.size() != 64) {
-        throw std::invalid_argument("Key hex must be exactly 64 characters (256 bits)");
-    }
-    std::vector<bool> bits;
-    bits.reserve(256);
-    for (char c : hex) {
-        unsigned int val = 0;
-        if (c >= '0' && c <= '9') val = c - '0';
-        else if (c >= 'a' && c <= 'f') val = c - 'a' + 10;
-        else if (c >= 'A' && c <= 'F') val = c - 'A' + 10;
-        else throw std::invalid_argument("Invalid hex character in key");
-
-        for (int i = 3; i >= 0; --i) {
-            bits.push_back((val >> i) & 1);
-        }
-    }
-    return bits;
+bool SparseMerkleTree::keyBit(const crypto::Hash256& key, int position) {
+    const std::uint8_t byte = key.bytes()[static_cast<std::size_t>(position / 8)];
+    return ((byte >> (7 - (position % 8))) & 1U) != 0;
 }
 
-void SparseMerkleTree::update(const std::string& keyHex, const std::string& valueHash) {
-    std::vector<bool> bits = hexToBits(keyHex);
-    updateRecursive(m_root, bits, DEPTH, valueHash);
+void SparseMerkleTree::update(const crypto::Hash256& key, const crypto::Hash256& valueHash) {
+    updateRecursive(m_root, key, DEPTH, valueHash);
 }
 
 void SparseMerkleTree::updateRecursive(
     std::unique_ptr<Node>& node,
-    const std::vector<bool>& bits,
+    const crypto::Hash256& key,
     int level,
-    const std::string& valueHash
+    const crypto::Hash256& valueHash
 ) {
     if (!node) {
         node = std::make_unique<Node>();
@@ -72,44 +54,44 @@ void SparseMerkleTree::updateRecursive(
 
     if (level == 0) {
         node->hash = valueHash;
+        node->hasHash = true;
         return;
     }
 
     // Traverse down
-    bool bit = bits[DEPTH - level];
+    const bool bit = keyBit(key, DEPTH - level);
     if (!bit) {
-        updateRecursive(node->left, bits, level - 1, valueHash);
+        updateRecursive(node->left, key, level - 1, valueHash);
     } else {
-        updateRecursive(node->right, bits, level - 1, valueHash);
+        updateRecursive(node->right, key, level - 1, valueHash);
     }
 
-    std::string leftHash = getNodeHash(node->left.get(), level - 1);
-    std::string rightHash = getNodeHash(node->right.get(), level - 1);
-    node->hash = MerkleTree::hashNode(leftHash, rightHash);
+    node->hash = MerkleTree::hashNode(getNodeHash(node->left.get(), level - 1),
+                                      getNodeHash(node->right.get(), level - 1));
+    node->hasHash = true;
 }
 
-std::string SparseMerkleTree::root() const {
+crypto::Hash256 SparseMerkleTree::root() const {
     return getNodeHash(m_root.get(), DEPTH);
 }
 
-MerkleProof SparseMerkleTree::generateProof(const std::string& keyHex) const {
-    std::vector<bool> bits = hexToBits(keyHex);
+MerkleProof SparseMerkleTree::generateProof(const crypto::Hash256& key) const {
     std::vector<MerkleProofStep> steps;
-    collectProofSteps(m_root.get(), bits, DEPTH, steps);
-    
+    collectProofSteps(m_root.get(), key, DEPTH, steps);
+
     // Reverse the steps so they are from leaf to root
     std::reverse(steps.begin(), steps.end());
 
     // The leaf hash is what we reconstruct the proof from
     // If the leaf is not set, we start reconstruction from the default hash at level 0
-    std::string leafHash = m_defaultHashes[0];
+    crypto::Hash256 leafHash = m_defaultHashes[0];
     const Node* current = m_root.get();
     for (int level = DEPTH; level > 0; --level) {
         if (!current) break;
-        bool bit = bits[DEPTH - level];
+        const bool bit = keyBit(key, DEPTH - level);
         current = bit ? current->right.get() : current->left.get();
     }
-    if (current && !current->hash.empty()) {
+    if (current && current->hasHash) {
         leafHash = current->hash;
     }
 
@@ -118,7 +100,7 @@ MerkleProof SparseMerkleTree::generateProof(const std::string& keyHex) const {
 
 void SparseMerkleTree::collectProofSteps(
     const Node* node,
-    const std::vector<bool>& bits,
+    const crypto::Hash256& key,
     int level,
     std::vector<MerkleProofStep>& steps
 ) const {
@@ -126,25 +108,19 @@ void SparseMerkleTree::collectProofSteps(
         return;
     }
 
-    bool bit = bits[DEPTH - level];
+    const bool bit = keyBit(key, DEPTH - level);
     if (!bit) {
         // We went left. Sibling is right.
-        std::string siblingHash = m_defaultHashes[level - 1];
-        if (node && node->right) {
-            siblingHash = node->right->hash;
-        }
-        // siblingIsLeft = false
+        const crypto::Hash256& siblingHash =
+            getNodeHash(node ? node->right.get() : nullptr, level - 1);
         steps.push_back({siblingHash, false});
-        collectProofSteps(node ? node->left.get() : nullptr, bits, level - 1, steps);
+        collectProofSteps(node ? node->left.get() : nullptr, key, level - 1, steps);
     } else {
         // We went right. Sibling is left.
-        std::string siblingHash = m_defaultHashes[level - 1];
-        if (node && node->left) {
-            siblingHash = node->left->hash;
-        }
-        // siblingIsLeft = true
+        const crypto::Hash256& siblingHash =
+            getNodeHash(node ? node->left.get() : nullptr, level - 1);
         steps.push_back({siblingHash, true});
-        collectProofSteps(node ? node->right.get() : nullptr, bits, level - 1, steps);
+        collectProofSteps(node ? node->right.get() : nullptr, key, level - 1, steps);
     }
 }
 

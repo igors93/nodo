@@ -26,14 +26,14 @@ class FinalizedBlockRecord {
 public:
   FinalizedBlockRecord();
 
-  FinalizedBlockRecord(std::uint64_t blockIndex, std::string blockHash,
-                       std::string previousHash, std::uint64_t round,
+  FinalizedBlockRecord(std::uint64_t blockIndex, crypto::Hash256 blockHash,
+                       crypto::Hash256 previousHash, std::uint64_t round,
                        std::int64_t finalizedAt,
                        QuorumCertificate quorumCertificate);
 
   std::uint64_t blockIndex() const;
-  const std::string &blockHash() const;
-  const std::string &previousHash() const;
+  const crypto::Hash256 &blockHash() const;
+  const crypto::Hash256 &previousHash() const;
   std::uint64_t round() const;
   std::int64_t finalizedAt() const;
   const QuorumCertificate &quorumCertificate() const;
@@ -52,8 +52,8 @@ public:
 
 private:
   std::uint64_t m_blockIndex;
-  std::string m_blockHash;
-  std::string m_previousHash;
+  crypto::Hash256 m_blockHash;
+  crypto::Hash256 m_previousHash;
   std::uint64_t m_round;
   std::int64_t m_finalizedAt;
   QuorumCertificate m_quorumCertificate;
@@ -116,7 +116,7 @@ public:
   bool hasFinalizedHeight(std::uint64_t blockIndex) const;
 
   bool isFinalizedBlock(std::uint64_t blockIndex,
-                        const std::string &blockHash) const;
+                        const crypto::Hash256 &blockHash) const;
 
   const FinalizedBlockRecord *recordForHeight(std::uint64_t blockIndex) const;
 

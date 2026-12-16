@@ -4,6 +4,7 @@
 // deferred reward accounting, monetary supply continuity,
 // and restarted-node auditability.
 
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "config/NetworkParameters.hpp"
 #include "core/TransactionBuilder.hpp"
@@ -101,7 +102,7 @@ p2p::PeerInfo localPeer() {
     return p2p::PeerInfo(
         "local-lifecycle-peer",
         "127.0.0.1:19500",
-        "nodo/0.7",
+        "nodo/0.8",
         0,
         kTimestamp
     );
@@ -299,7 +300,7 @@ void testReloadRejectsArtifactWithBlockHashTampering() {
     std::string contents = readFile(stored.blockPath());
     contents = replaceFirst(
         contents,
-        "blockHash=" + pipeline.block().hash(),
+        "blockHash=" + pipeline.block().hash().toHex(),
         "blockHash=0000000000000000000000000000000000000000000000000000000000000000"
     );
     writeFile(stored.blockPath(), contents);

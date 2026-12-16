@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "economics/MonetaryFirewall.hpp"
 
 #include <cassert>
@@ -47,7 +48,7 @@ nodo::economics::MintRecord makeMint(
         "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(rawUnits),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        epoch, blockIndex, blockHash, 1900000001
+        epoch, blockIndex, nodo::test::testHashText(blockHash), 1900000001
     );
 }
 
@@ -67,7 +68,7 @@ nodo::economics::SupplyDelta noOpDelta(
     nodo::utils::Amount supply,
     std::uint64_t epoch = 1
 ) {
-    return nodo::economics::SupplyDelta::noOp(1, "block-hash-A", epoch, supply);
+    return nodo::economics::SupplyDelta::noOp(1, nodo::test::testHash("block-hash-A"), epoch, supply);
 }
 
 // ---- Tests ----
@@ -87,7 +88,7 @@ void testValidNoOpDeltaPasses() {
 void testValidBurnOnlyDeltaPasses() {
     // Burn has blockHeight=5, epoch=1 — matches delta(5, "block-hash-B", 1).
     const nodo::economics::SupplyDelta delta(
-        5, "block-hash-B", 1,
+        5, nodo::test::testHash("block-hash-B"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(50),
@@ -103,7 +104,7 @@ void testValidBurnOnlyDeltaPasses() {
 void testValidAuthorizedMintPasses() {
     // Mint must match delta: epoch=1, blockIndex=5, blockHash="block-hash-C".
     const nodo::economics::SupplyDelta delta(
-        5, "block-hash-C", 1,
+        5, nodo::test::testHash("block-hash-C"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(500),
         nodo::utils::Amount::fromRawUnits(0),
@@ -133,7 +134,7 @@ void testInvalidPolicyRejected() {
 void testInvalidSupplyDeltaRejected() {
     // Delta with empty block hash is invalid.
     const nodo::economics::SupplyDelta badDelta(
-        1, "", 1,
+        1, nodo::crypto::Hash256(), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(0),
@@ -149,7 +150,7 @@ void testInvalidSupplyDeltaRejected() {
 void testMintWithUnknownAuthorizationIdRejected() {
     // Mint matches delta block/epoch so the firewall reaches its auth check.
     const nodo::economics::SupplyDelta delta(
-        5, "block-hash-D", 1,
+        5, nodo::test::testHash("block-hash-D"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(0),
@@ -166,7 +167,7 @@ void testMintWithUnknownAuthorizationIdRejected() {
 
 void testMintWithExpiredAuthorizationRejected() {
     const nodo::economics::SupplyDelta delta(
-        5, "block-hash-E", 5,  // epoch 5
+        5, nodo::test::testHash("block-hash-E"), 5,  // epoch 5
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(0),
@@ -192,7 +193,7 @@ void testMintWithInvalidAuthorizationRejected() {
         "reason", "approver"
     );
     const nodo::economics::SupplyDelta delta(
-        5, "block-hash-F", 1,
+        5, nodo::test::testHash("block-hash-F"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(0),
@@ -212,7 +213,7 @@ void testMintPolicyVersionMismatchRejected() {
         nodo::utils::Amount::fromRawUnits(1000), "reason", "approver"
     );
     const nodo::economics::SupplyDelta delta(
-        5, "block-hash-G", 1,
+        5, nodo::test::testHash("block-hash-G"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(0),
@@ -232,7 +233,7 @@ void testMintPolicyVersionMismatchRejected() {
 void testMintAmountExceedingAuthorizationRejected() {
     // Auth allows max 200, but mint is for 300.
     const nodo::economics::SupplyDelta delta(
-        5, "block-hash-H", 1,
+        5, nodo::test::testHash("block-hash-H"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(300),
         nodo::utils::Amount::fromRawUnits(0),
@@ -254,7 +255,7 @@ void testMintAmountExceedingAuthorizationRejected() {
 void testMultipleMintsSameAuthWithinLimitPass() {
     // Two mints of 100 each = 200 total, auth allows 300.
     const nodo::economics::SupplyDelta delta(
-        5, "block-hash-I", 1,
+        5, nodo::test::testHash("block-hash-I"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(200),
         nodo::utils::Amount::fromRawUnits(0),
@@ -277,7 +278,7 @@ void testMultipleMintsSameAuthWithinLimitPass() {
 void testMultipleMintsSameAuthExceedingLimitFail() {
     // Two mints of 200 each = 400 total, auth allows 300.
     const nodo::economics::SupplyDelta delta(
-        5, "block-hash-J", 1,
+        5, nodo::test::testHash("block-hash-J"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(400),
         nodo::utils::Amount::fromRawUnits(0),
@@ -301,7 +302,7 @@ void testMultipleMintsSameAuthExceedingLimitFail() {
 
 void testDuplicateAuthorizationIdsRejected() {
     const nodo::economics::SupplyDelta delta(
-        5, "block-hash-K", 1,
+        5, nodo::test::testHash("block-hash-K"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(0),
@@ -334,7 +335,7 @@ void testUnusedInvalidAuthorizationDoesNotBreakBurnOnlyDelta() {
         "reason", "approver"
     );
     const nodo::economics::SupplyDelta delta(
-        5, "block-hash-burn-only", 1,
+        5, nodo::test::testHash("block-hash-burn-only"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(50),

@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "config/NetworkParameters.hpp"
 #include "core/StateRootCalculator.hpp"
@@ -84,7 +85,7 @@ GenesisConfig genesisConfig() {
 }
 
 PeerInfo localPeer() {
-  return PeerInfo("protocol-replay-peer", "127.0.0.1:9903", "nodo/0.7", 0,
+  return PeerInfo("protocol-replay-peer", "127.0.0.1:9903", "nodo/0.8", 0,
                   kTimestamp);
 }
 
@@ -152,11 +153,11 @@ void testReplayAdvancesAccountsAndDomainsTogether() {
           "RuntimeStateVerifier must verify the full protocol state root, not "
           "an account-only root.");
 
-  const std::string accountOnlyRoot =
+  const std::optional<nodo::crypto::Hash256> accountOnlyRoot =
       nodo::core::StateRootCalculator::calculateAccountStateRoot(
           replay.accounts);
   require(
-      !accountOnlyRoot.empty() && accountOnlyRoot != replay.stateRoot,
+      accountOnlyRoot.has_value() && accountOnlyRoot != replay.stateRoot,
       "The canonical protocol state root must include non-account domains.");
 }
 
@@ -165,7 +166,7 @@ void testInitialReplayCommitsGenesisDomains() {
   const ProtocolReplayState replay =
       ProtocolStateTransition::initialReplayState(genesis);
 
-  require(!replay.stateRoot.empty(), "Genesis replay root must be non-empty.");
+  require(replay.stateRoot.has_value(), "Genesis replay root must be non-empty.");
   require(replay.execution.validators.size() == 1,
           "Genesis replay must seed the bootstrap validator domain.");
   require(replay.execution.staking
@@ -174,11 +175,11 @@ void testInitialReplayCommitsGenesisDomains() {
                   .rawUnits() == kGenesisStake,
           "Genesis replay must seed bootstrap stake domain.");
 
-  const std::string accountOnlyRoot =
+  const std::optional<nodo::crypto::Hash256> accountOnlyRoot =
       nodo::core::StateRootCalculator::calculateAccountStateRoot(
           replay.accounts);
   require(
-      !accountOnlyRoot.empty() && accountOnlyRoot != replay.stateRoot,
+      accountOnlyRoot.has_value() && accountOnlyRoot != replay.stateRoot,
       "Genesis protocol root must commit to domains in addition to accounts.");
 }
 

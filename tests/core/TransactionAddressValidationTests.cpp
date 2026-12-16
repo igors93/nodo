@@ -29,7 +29,7 @@ Transaction makeTransfer(
 
 void testSafeAddressPassesStructuralValidation() {
     const Transaction tx = makeTransfer("alice-wallet", "bob-wallet");
-    assert(!tx.id().empty());
+    assert(!tx.id().isZero());
 }
 
 void testToAddressWithSemicolonFailsValidation() {

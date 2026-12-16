@@ -19,24 +19,6 @@ namespace nodo::node {
 
 namespace {
 
-bool isCanonicalHash(const std::string &value) {
-  if (value.size() != 64) {
-    return false;
-  }
-  bool nonZero = false;
-  for (const char c : value) {
-    const bool digit = c >= '0' && c <= '9';
-    const bool lowerHex = c >= 'a' && c <= 'f';
-    if (!digit && !lowerHex) {
-      return false;
-    }
-    if (c != '0') {
-      nonZero = true;
-    }
-  }
-  return nonZero;
-}
-
 bool isSafeScalar(const std::string &value) {
   return utils::isSafeIdentifier(value, std::string::npos, "_-.:#");
 }
@@ -89,7 +71,7 @@ sortedAccounts(std::vector<core::AccountState> accounts) {
   return accounts;
 }
 
-std::string
+crypto::Hash256
 digestProtocolDomains(const std::map<std::string, std::string> &domains) {
   nodo::serialization::CanonicalWriter writer;
   writer.writeUInt32(static_cast<std::uint32_t>(domains.size()));
@@ -115,20 +97,20 @@ std::int64_t checkedMinimumFee(const config::GenesisConfig &genesisConfig) {
 
 FastSyncSnapshot::FastSyncSnapshot()
     : m_genesisConfigId(""), m_chainId(""), m_networkName(""), m_blockHeight(0),
-      m_blockHash(""), m_stateRoot(""), m_accountRoot(""),
-      m_protocolDomainDigest(""), m_accounts(), m_createdAt(0) {}
+      m_blockHash(), m_stateRoot(), m_accountRoot(),
+      m_protocolDomainDigest(), m_accounts(), m_createdAt(0) {}
 
 FastSyncSnapshot::FastSyncSnapshot(
     std::string genesisConfigId, std::string chainId, std::string networkName,
-    std::uint64_t blockHeight, std::string blockHash, std::string stateRoot,
-    std::string accountRoot, std::string protocolDomainDigest,
+    std::uint64_t blockHeight, crypto::Hash256 blockHash, crypto::Hash256 stateRoot,
+    crypto::Hash256 accountRoot, crypto::Hash256 protocolDomainDigest,
     std::vector<core::AccountState> accounts, std::int64_t createdAt,
     std::map<std::string, std::string> protocolDomains)
     : m_genesisConfigId(std::move(genesisConfigId)),
       m_chainId(std::move(chainId)), m_networkName(std::move(networkName)),
-      m_blockHeight(blockHeight), m_blockHash(std::move(blockHash)),
-      m_stateRoot(std::move(stateRoot)), m_accountRoot(std::move(accountRoot)),
-      m_protocolDomainDigest(std::move(protocolDomainDigest)),
+      m_blockHeight(blockHeight), m_blockHash(blockHash),
+      m_stateRoot(stateRoot), m_accountRoot(accountRoot),
+      m_protocolDomainDigest(protocolDomainDigest),
       m_accounts(sortedAccounts(std::move(accounts))), m_createdAt(createdAt),
       m_protocolDomains(std::move(protocolDomains)) {}
 
@@ -140,12 +122,12 @@ const std::string &FastSyncSnapshot::networkName() const {
   return m_networkName;
 }
 std::uint64_t FastSyncSnapshot::blockHeight() const { return m_blockHeight; }
-const std::string &FastSyncSnapshot::blockHash() const { return m_blockHash; }
-const std::string &FastSyncSnapshot::stateRoot() const { return m_stateRoot; }
-const std::string &FastSyncSnapshot::accountRoot() const {
+const crypto::Hash256 &FastSyncSnapshot::blockHash() const { return m_blockHash; }
+const crypto::Hash256 &FastSyncSnapshot::stateRoot() const { return m_stateRoot; }
+const crypto::Hash256 &FastSyncSnapshot::accountRoot() const {
   return m_accountRoot;
 }
-const std::string &FastSyncSnapshot::protocolDomainDigest() const {
+const crypto::Hash256 &FastSyncSnapshot::protocolDomainDigest() const {
   return m_protocolDomainDigest;
 }
 const std::vector<core::AccountState> &FastSyncSnapshot::accounts() const {
@@ -171,9 +153,9 @@ core::AccountStateView FastSyncSnapshot::accountStateView() const {
 bool FastSyncSnapshot::isValid() const {
   if (!isSafeScalar(m_genesisConfigId) || !isSafeScalar(m_chainId) ||
       !isSafeScalar(m_networkName) || m_blockHeight == 0 ||
-      !isCanonicalHash(m_blockHash) || !isCanonicalHash(m_stateRoot) ||
-      !isCanonicalHash(m_accountRoot) ||
-      !isCanonicalHash(m_protocolDomainDigest) || m_createdAt <= 0) {
+      m_blockHash.isZero() || m_stateRoot.isZero() ||
+      m_accountRoot.isZero() || m_protocolDomainDigest.isZero() ||
+      m_createdAt <= 0) {
     return false;
   }
 
@@ -213,17 +195,17 @@ bool FastSyncSnapshot::verifiesProtocolStateRoot() const {
   }
 }
 
-std::string FastSyncSnapshot::digest() const {
+crypto::Hash256 FastSyncSnapshot::digest() const {
   nodo::serialization::CanonicalWriter writer;
   writer.writeString(SCHEMA_VERSION);
   writer.writeString(m_genesisConfigId);
   writer.writeString(m_chainId);
   writer.writeString(m_networkName);
   writer.writeUInt64(m_blockHeight);
-  writer.writeString(m_blockHash);
-  writer.writeString(m_stateRoot);
-  writer.writeString(m_accountRoot);
-  writer.writeString(m_protocolDomainDigest);
+  writer.writeHash(m_blockHash);
+  writer.writeHash(m_stateRoot);
+  writer.writeHash(m_accountRoot);
+  writer.writeHash(m_protocolDomainDigest);
 
   writer.writeUInt32(static_cast<std::uint32_t>(m_protocolDomains.size()));
   for (const auto &[name, data] : m_protocolDomains) {
@@ -238,7 +220,7 @@ std::string FastSyncSnapshot::digest() const {
     writer.writeUInt64(account.nonce());
   }
   return nodo::serialization::CanonicalHash::hashBytes(
-      writer.bytes(), "NODO_FAST_SYNC_SNAPSHOT_DIGEST_V1");
+      writer.bytes(), "NODO_FAST_SYNC_SNAPSHOT_DIGEST_V2");
 }
 
 std::string FastSyncSnapshot::serialize() const {
@@ -247,10 +229,10 @@ std::string FastSyncSnapshot::serialize() const {
   fields.emplace_back("chainId", m_chainId);
   fields.emplace_back("networkName", m_networkName);
   fields.emplace_back("blockHeight", std::to_string(m_blockHeight));
-  fields.emplace_back("blockHash", m_blockHash);
-  fields.emplace_back("stateRoot", m_stateRoot);
-  fields.emplace_back("accountRoot", m_accountRoot);
-  fields.emplace_back("protocolDomainDigest", m_protocolDomainDigest);
+  fields.emplace_back("blockHash", m_blockHash.toHex());
+  fields.emplace_back("stateRoot", m_stateRoot.toHex());
+  fields.emplace_back("accountRoot", m_accountRoot.toHex());
+  fields.emplace_back("protocolDomainDigest", m_protocolDomainDigest.toHex());
   fields.emplace_back("createdAt", std::to_string(m_createdAt));
   fields.emplace_back("accountCount", std::to_string(m_accounts.size()));
 
@@ -272,7 +254,7 @@ std::string FastSyncSnapshot::serialize() const {
     domainIdx++;
   }
 
-  fields.emplace_back("snapshotDigest", digest());
+  fields.emplace_back("snapshotDigest", digest().toHex());
   return serialization::KeyValueFileCodec::serialize(SCHEMA_VERSION, fields);
 }
 
@@ -331,8 +313,11 @@ FastSyncSnapshot FastSyncSnapshot::deserialize(const std::string &serialized) {
       doc.requireField("genesisConfigId"), doc.requireField("chainId"),
       doc.requireField("networkName"),
       parseU64(doc.requireField("blockHeight"), "blockHeight"),
-      doc.requireField("blockHash"), doc.requireField("stateRoot"),
-      doc.requireField("accountRoot"), doc.requireField("protocolDomainDigest"),
+      crypto::Hash256::parseHex(doc.requireField("blockHash"), "blockHash"),
+      crypto::Hash256::parseHex(doc.requireField("stateRoot"), "stateRoot"),
+      crypto::Hash256::parseHex(doc.requireField("accountRoot"), "accountRoot"),
+      crypto::Hash256::parseHex(doc.requireField("protocolDomainDigest"),
+                                "protocolDomainDigest"),
       std::move(accounts), parseI64(doc.requireField("createdAt"), "createdAt"),
       std::move(protocolDomains));
 
@@ -340,7 +325,8 @@ FastSyncSnapshot FastSyncSnapshot::deserialize(const std::string &serialized) {
     throw std::invalid_argument(
         "Fast-sync snapshot failed structural validation.");
   }
-  if (snapshot.digest() != doc.requireField("snapshotDigest")) {
+  if (crypto::Hash256::fromHex(doc.requireField("snapshotDigest")) !=
+      snapshot.digest()) {
     throw std::invalid_argument("Fast-sync snapshot digest mismatch.");
   }
   if (snapshot.serialize() != serialized) {
@@ -352,29 +338,29 @@ FastSyncSnapshot FastSyncSnapshot::deserialize(const std::string &serialized) {
 
 FastSyncSnapshot FastSyncSnapshot::fromReplayState(
     const config::GenesisConfig &genesisConfig, std::uint64_t blockHeight,
-    const std::string &blockHash, const ProtocolReplayState &replayState,
+    const crypto::Hash256 &blockHash, const ProtocolReplayState &replayState,
     std::int64_t createdAt) {
-  if (!genesisConfig.isValid() || blockHeight == 0 ||
-      !core::Block::isCanonicalCommitmentRoot(blockHash) || createdAt <= 0) {
+  if (!genesisConfig.isValid() || blockHeight == 0 || blockHash.isZero() ||
+      createdAt <= 0) {
     throw std::invalid_argument(
         "Cannot build fast-sync snapshot from invalid metadata.");
   }
-  if (!replayState.accounts.isValid() || replayState.stateRoot.empty()) {
+  const std::optional<crypto::Hash256> accountRoot =
+      core::StateRootCalculator::calculateAccountStateRoot(
+          replayState.accounts);
+  if (!accountRoot.has_value() || !replayState.stateRoot.has_value()) {
     throw std::invalid_argument(
         "Cannot build fast-sync snapshot from invalid replay state.");
   }
 
-  const std::string accountRoot =
-      core::StateRootCalculator::calculateAccountStateRoot(
-          replayState.accounts);
   auto domains = protocolExecutionDomains(replayState.execution);
-  const std::string protocolDigest = digestProtocolDomains(domains);
+  const crypto::Hash256 protocolDigest = digestProtocolDomains(domains);
 
   return FastSyncSnapshot(
       genesisConfig.deterministicId(),
       genesisConfig.networkParameters().chainId(),
       genesisConfig.networkParameters().networkName(), blockHeight, blockHash,
-      replayState.stateRoot, accountRoot, protocolDigest,
+      *replayState.stateRoot, *accountRoot, protocolDigest,
       replayState.accounts.accounts(), createdAt, std::move(domains));
 }
 

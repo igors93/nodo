@@ -16,6 +16,18 @@ bool isSafeScalar(const std::string &value) {
   return utils::isSafeIdentifier(value, std::string::npos, "_-.:/#");
 }
 
+// File text for the optional boundary digest: "NONE" means absent.
+std::string snapshotDigestText(const std::optional<crypto::Hash256> &digest) {
+  return digest.has_value() ? digest->toHex() : std::string("NONE");
+}
+
+std::optional<crypto::Hash256> snapshotDigestFromText(const std::string &text) {
+  if (text == "NONE") {
+    return std::nullopt;
+  }
+  return crypto::Hash256::parseHex(text, "snapshotBoundaryDigest");
+}
+
 bool isHashLike(const std::string &value) {
   if (value.size() != 64)
     return false;
@@ -94,26 +106,27 @@ NodePruningMode parseMode(const std::string &value) {
 
 NodePruningManifest::NodePruningManifest()
     : m_config(NodePruningConfig::archiveMode()), m_chainId(""),
-      m_genesisConfigId(""), m_latestHeight(0), m_latestBlockHash(""),
-      m_latestStateRoot(""), m_retainFromHeight(0), m_snapshotBoundaryHeight(0),
-      m_snapshotBoundaryDigest("NONE"), m_prunedBlockArtifactCount(0),
+      m_genesisConfigId(""), m_latestHeight(0), m_latestBlockHash(),
+      m_latestStateRoot(), m_retainFromHeight(0), m_snapshotBoundaryHeight(0),
+      m_snapshotBoundaryDigest(), m_prunedBlockArtifactCount(0),
       m_prunedSnapshotCount(0), m_updatedAt(0) {}
 
 NodePruningManifest::NodePruningManifest(
     NodePruningConfig config, std::string chainId, std::string genesisConfigId,
-    std::uint64_t latestHeight, std::string latestBlockHash,
-    std::string latestStateRoot, std::uint64_t retainFromHeight,
-    std::uint64_t snapshotBoundaryHeight, std::string snapshotBoundaryDigest,
+    std::uint64_t latestHeight, crypto::Hash256 latestBlockHash,
+    crypto::Hash256 latestStateRoot, std::uint64_t retainFromHeight,
+    std::uint64_t snapshotBoundaryHeight,
+    std::optional<crypto::Hash256> snapshotBoundaryDigest,
     std::uint64_t prunedBlockArtifactCount, std::uint64_t prunedSnapshotCount,
     std::int64_t updatedAt)
     : m_config(std::move(config)), m_chainId(std::move(chainId)),
       m_genesisConfigId(std::move(genesisConfigId)),
       m_latestHeight(latestHeight),
-      m_latestBlockHash(std::move(latestBlockHash)),
-      m_latestStateRoot(std::move(latestStateRoot)),
+      m_latestBlockHash(latestBlockHash),
+      m_latestStateRoot(latestStateRoot),
       m_retainFromHeight(retainFromHeight),
       m_snapshotBoundaryHeight(snapshotBoundaryHeight),
-      m_snapshotBoundaryDigest(std::move(snapshotBoundaryDigest)),
+      m_snapshotBoundaryDigest(snapshotBoundaryDigest),
       m_prunedBlockArtifactCount(prunedBlockArtifactCount),
       m_prunedSnapshotCount(prunedSnapshotCount), m_updatedAt(updatedAt) {}
 
@@ -127,10 +140,10 @@ const std::string &NodePruningManifest::genesisConfigId() const {
 std::uint64_t NodePruningManifest::latestHeight() const {
   return m_latestHeight;
 }
-const std::string &NodePruningManifest::latestBlockHash() const {
+const crypto::Hash256 &NodePruningManifest::latestBlockHash() const {
   return m_latestBlockHash;
 }
-const std::string &NodePruningManifest::latestStateRoot() const {
+const crypto::Hash256 &NodePruningManifest::latestStateRoot() const {
   return m_latestStateRoot;
 }
 std::uint64_t NodePruningManifest::retainFromHeight() const {
@@ -139,7 +152,8 @@ std::uint64_t NodePruningManifest::retainFromHeight() const {
 std::uint64_t NodePruningManifest::snapshotBoundaryHeight() const {
   return m_snapshotBoundaryHeight;
 }
-const std::string &NodePruningManifest::snapshotBoundaryDigest() const {
+const std::optional<crypto::Hash256> &
+NodePruningManifest::snapshotBoundaryDigest() const {
   return m_snapshotBoundaryDigest;
 }
 std::uint64_t NodePruningManifest::prunedBlockArtifactCount() const {
@@ -161,8 +175,8 @@ bool NodePruningManifest::isPruned() const {
 
 bool NodePruningManifest::isValid() const {
   if (!m_config.isValid() || !isSafeScalar(m_chainId) ||
-      !isHashLike(m_genesisConfigId) || !isHashLike(m_latestBlockHash) ||
-      !isHashLike(m_latestStateRoot) || m_updatedAt <= 0) {
+      !isHashLike(m_genesisConfigId) || m_latestBlockHash.isZero() ||
+      m_latestStateRoot.isZero() || m_updatedAt <= 0) {
     return false;
   }
 
@@ -171,14 +185,14 @@ bool NodePruningManifest::isValid() const {
 
   if (m_config.mode() == NodePruningMode::ARCHIVE) {
     return m_retainFromHeight == 0 && m_snapshotBoundaryHeight == 0 &&
-           m_snapshotBoundaryDigest == "NONE" &&
+           !m_snapshotBoundaryDigest.has_value() &&
            m_prunedBlockArtifactCount == 0;
   }
 
   if (m_snapshotBoundaryHeight == 0 ||
       m_snapshotBoundaryHeight < m_retainFromHeight ||
       m_snapshotBoundaryHeight > m_latestHeight ||
-      m_snapshotBoundaryDigest.empty()) {
+      !m_snapshotBoundaryDigest.has_value()) {
     return false;
   }
 
@@ -192,11 +206,11 @@ std::string NodePruningManifest::serialize() const {
       << ";retainEpochs=" << m_config.retainEpochs() << ";chainId=" << m_chainId
       << ";genesisConfigId=" << m_genesisConfigId
       << ";latestHeight=" << m_latestHeight
-      << ";latestBlockHash=" << m_latestBlockHash
-      << ";latestStateRoot=" << m_latestStateRoot
+      << ";latestBlockHash=" << m_latestBlockHash.toHex()
+      << ";latestStateRoot=" << m_latestStateRoot.toHex()
       << ";retainFromHeight=" << m_retainFromHeight
       << ";snapshotBoundaryHeight=" << m_snapshotBoundaryHeight
-      << ";snapshotBoundaryDigest=" << m_snapshotBoundaryDigest
+      << ";snapshotBoundaryDigest=" << snapshotDigestText(m_snapshotBoundaryDigest)
       << ";prunedBlockArtifactCount=" << m_prunedBlockArtifactCount
       << ";prunedSnapshotCount=" << m_prunedSnapshotCount
       << ";updatedAt=" << m_updatedAt << "}";
@@ -211,11 +225,11 @@ std::string NodePruningManifest::toFileContents() const {
        {"chainId", m_chainId},
        {"genesisConfigId", m_genesisConfigId},
        {"latestHeight", std::to_string(m_latestHeight)},
-       {"latestBlockHash", m_latestBlockHash},
-       {"latestStateRoot", m_latestStateRoot},
+       {"latestBlockHash", m_latestBlockHash.toHex()},
+       {"latestStateRoot", m_latestStateRoot.toHex()},
        {"retainFromHeight", std::to_string(m_retainFromHeight)},
        {"snapshotBoundaryHeight", std::to_string(m_snapshotBoundaryHeight)},
-       {"snapshotBoundaryDigest", m_snapshotBoundaryDigest},
+       {"snapshotBoundaryDigest", snapshotDigestText(m_snapshotBoundaryDigest)},
        {"prunedBlockArtifactCount", std::to_string(m_prunedBlockArtifactCount)},
        {"prunedSnapshotCount", std::to_string(m_prunedSnapshotCount)},
        {"updatedAt", std::to_string(m_updatedAt)}});
@@ -244,10 +258,14 @@ NodePruningManifest::fromFileContents(const std::string &contents) {
 
   NodePruningManifest manifest(
       config, doc.requireField("chainId"), doc.requireField("genesisConfigId"),
-      parseU64(doc, "latestHeight"), doc.requireField("latestBlockHash"),
-      doc.requireField("latestStateRoot"), parseU64(doc, "retainFromHeight"),
+      parseU64(doc, "latestHeight"),
+      crypto::Hash256::parseHex(doc.requireField("latestBlockHash"),
+                                "latestBlockHash"),
+      crypto::Hash256::parseHex(doc.requireField("latestStateRoot"),
+                                "latestStateRoot"),
+      parseU64(doc, "retainFromHeight"),
       parseU64(doc, "snapshotBoundaryHeight"),
-      doc.requireField("snapshotBoundaryDigest"),
+      snapshotDigestFromText(doc.requireField("snapshotBoundaryDigest")),
       parseU64(doc, "prunedBlockArtifactCount"),
       parseU64(doc, "prunedSnapshotCount"), parseI64(doc, "updatedAt"));
 
@@ -269,7 +287,7 @@ NodePruningManifest::archive(const NodeRuntimeManifest &runtimeManifest,
       NodePruningConfig::archiveMode(), runtimeManifest.chainId(),
       runtimeManifest.genesisConfigId(), runtimeManifest.latestBlockHeight(),
       runtimeManifest.latestBlockHash(), runtimeManifest.latestStateRoot(), 0,
-      0, "NONE", 0, 0, updatedAt);
+      0, std::nullopt, 0, 0, updatedAt);
 }
 
 } // namespace nodo::node

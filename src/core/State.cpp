@@ -276,10 +276,6 @@ void State::applyTransferTransactionUsingRegistry(const Transaction& transaction
         throw std::invalid_argument("Only TRANSFER transactions can be applied by this method.");
     }
 
-    if (transaction.id().empty()) {
-        throw std::invalid_argument("Transaction id cannot be empty.");
-    }
-
     if (transaction.fromAddress().empty() || transaction.toAddress().empty()) {
         throw std::invalid_argument("Transfer addresses cannot be empty.");
     }
@@ -405,7 +401,7 @@ std::uint64_t State::totalSecurityWeight() const {
     return total;
 }
 
-bool State::isTransactionAlreadyApplied(const std::string& transactionId) const {
+bool State::isTransactionAlreadyApplied(const crypto::Hash256& transactionId) const {
     for (const auto& appliedTransactionId : m_appliedTransactionIds) {
         if (appliedTransactionId == transactionId) {
             return true;
@@ -536,13 +532,13 @@ std::string State::serialize() const {
         fields.emplace_back(p + "timestamp", std::to_string(coinLots[i].timestamp()));
     }
 
-    std::vector<std::string> appliedTransactionIds = m_appliedTransactionIds;
+    std::vector<crypto::Hash256> appliedTransactionIds = m_appliedTransactionIds;
     std::sort(appliedTransactionIds.begin(), appliedTransactionIds.end());
     fields.emplace_back("appliedTransactionCount", std::to_string(appliedTransactionIds.size()));
     for (std::size_t i = 0; i < appliedTransactionIds.size(); ++i) {
         fields.emplace_back(
             "appliedTransaction." + std::to_string(i) + ".id",
-            appliedTransactionIds[i]
+            appliedTransactionIds[i].toHex()
         );
     }
 
@@ -707,11 +703,15 @@ State State::deserialize(
         state.m_coinLots.push_back(std::move(lot));
     }
 
-    std::set<std::string> appliedTransactionIds;
+    std::set<crypto::Hash256> appliedTransactionIds;
     for (std::uint64_t i = 0; i < appliedTransactionCount; ++i) {
-        const std::string id =
-            doc.requireField("appliedTransaction." + std::to_string(i) + ".id");
-        requireUnique(appliedTransactionIds, id, "appliedTransaction.id");
+        const crypto::Hash256 id = crypto::Hash256::parseHex(
+            doc.requireField("appliedTransaction." + std::to_string(i) + ".id"),
+            "appliedTransaction.id");
+        if (!appliedTransactionIds.insert(id).second) {
+            throw std::invalid_argument(
+                "duplicate value in State snapshot: appliedTransaction.id");
+        }
         state.m_appliedTransactionIds.push_back(id);
     }
 

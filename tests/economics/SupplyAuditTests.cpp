@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "economics/SupplyAudit.hpp"
 #include "economics/BurnRecord.hpp"
 #include "economics/MintRecord.hpp"
@@ -100,7 +101,7 @@ nodo::economics::SupplyDelta noOpDelta(
 ) {
     return nodo::economics::SupplyDelta::noOp(
         height,
-        "block-hash-" + std::to_string(height),
+        nodo::test::testHash("block-hash-" + std::to_string(height)),
         1,
         supply
     );
@@ -128,7 +129,7 @@ nodo::economics::SupplyDelta burnDelta(
 ) {
     return nodo::economics::SupplyDelta(
         height,
-        "block-hash-" + std::to_string(height),
+        nodo::test::testHash("block-hash-" + std::to_string(height)),
         1,
         supplyBefore,
         nodo::utils::Amount::fromRawUnits(0),
@@ -205,7 +206,7 @@ void testDeltaSequenceInvalidDeltaRejected() {
     );
     // Delta with empty block hash is invalid
     const nodo::economics::SupplyDelta badDelta(
-        1, "", 1,
+        1, nodo::crypto::Hash256(), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(0),

@@ -1,7 +1,7 @@
 # ADR 0012: Stake-weighted proposer priority and round fallback
 
 **Status:** accepted Phase 1 design decision for the future v1 protocol.
-`nodo/0.7` still uses a development hash lottery; Phase 4.8 must replace it
+`nodo/0.8` still uses a development hash lottery; Phase 4.8 must replace it
 on every production, validation, replay, sync and import path before v1 can
 be advertised. The checked `V1WeightedProposerSchedule` is a reference, not
 a live-protocol switch.

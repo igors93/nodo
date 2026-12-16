@@ -35,27 +35,27 @@ bool VotePoolResult::success() const { return accepted() || duplicate(); }
 
 VotePoolBlockKey::VotePoolBlockKey()
     : m_blockIndex(0),
-      m_blockHash(""),
+      m_blockHash(std::nullopt),
       m_round(0) {}
 
-VotePoolBlockKey::VotePoolBlockKey(std::uint64_t blockIndex, std::string blockHash, std::uint64_t round)
+VotePoolBlockKey::VotePoolBlockKey(std::uint64_t blockIndex, VoteBlockHash blockHash, std::uint64_t round)
     : m_blockIndex(blockIndex),
-      m_blockHash(std::move(blockHash)),
+      m_blockHash(blockHash),
       m_round(round) {}
 
 std::uint64_t VotePoolBlockKey::blockIndex() const { return m_blockIndex; }
-const std::string& VotePoolBlockKey::blockHash() const { return m_blockHash; }
+const VoteBlockHash& VotePoolBlockKey::blockHash() const { return m_blockHash; }
 std::uint64_t VotePoolBlockKey::round() const { return m_round; }
 
 bool VotePoolBlockKey::isValid() const {
-    return m_blockIndex > 0 && !m_blockHash.empty() && m_round > 0;
+    return m_blockIndex > 0 && m_round > 0;
 }
 
 std::string VotePoolBlockKey::serialize() const {
     std::ostringstream output;
     output << "VotePoolBlockKey{"
            << "blockIndex=" << m_blockIndex
-           << ";blockHash=" << m_blockHash
+           << ";blockHash=" << voteBlockHashToText(m_blockHash)
            << ";round=" << m_round
            << "}";
     return output.str();
@@ -70,12 +70,17 @@ bool VotePoolBlockKey::operator<(const VotePoolBlockKey& other) const {
         return m_round < other.m_round;
     }
 
-    return m_blockHash < other.m_blockHash;
+    // Block IDs order by their bytes; nil (no block) sorts after every ID.
+    if (m_blockHash.has_value() != other.m_blockHash.has_value()) {
+        return m_blockHash.has_value();
+    }
+
+    return m_blockHash.has_value() && *m_blockHash < *other.m_blockHash;
 }
 
 VotePoolQuorumProgress::VotePoolQuorumProgress()
     : m_blockIndex(0),
-      m_blockHash(""),
+      m_blockHash(std::nullopt),
       m_round(0),
       m_acceptedVotingWeight(0),
       m_requiredVotingWeight(0),
@@ -83,20 +88,20 @@ VotePoolQuorumProgress::VotePoolQuorumProgress()
 
 VotePoolQuorumProgress::VotePoolQuorumProgress(
     std::uint64_t blockIndex,
-    std::string blockHash,
+    VoteBlockHash blockHash,
     std::uint64_t round,
     std::uint64_t acceptedVotingWeight,
     std::uint64_t requiredVotingWeight,
     std::uint64_t totalVotingWeight
 ) : m_blockIndex(blockIndex),
-    m_blockHash(std::move(blockHash)),
+    m_blockHash(blockHash),
     m_round(round),
     m_acceptedVotingWeight(acceptedVotingWeight),
     m_requiredVotingWeight(requiredVotingWeight),
     m_totalVotingWeight(totalVotingWeight) {}
 
 std::uint64_t VotePoolQuorumProgress::blockIndex() const { return m_blockIndex; }
-const std::string& VotePoolQuorumProgress::blockHash() const { return m_blockHash; }
+const VoteBlockHash& VotePoolQuorumProgress::blockHash() const { return m_blockHash; }
 std::uint64_t VotePoolQuorumProgress::round() const { return m_round; }
 std::uint64_t VotePoolQuorumProgress::acceptedVotingWeight() const { return m_acceptedVotingWeight; }
 std::uint64_t VotePoolQuorumProgress::requiredVotingWeight() const { return m_requiredVotingWeight; }
@@ -107,7 +112,6 @@ std::uint64_t VotePoolQuorumProgress::activeValidatorCount() const { return m_to
 
 bool VotePoolQuorumProgress::isValid() const {
     return m_blockIndex > 0 &&
-           !m_blockHash.empty() &&
            m_round > 0 &&
            m_requiredVotingWeight > 0 &&
            m_totalVotingWeight > 0 &&
@@ -124,7 +128,7 @@ std::string VotePoolQuorumProgress::serialize() const {
     std::ostringstream output;
     output << "VotePoolQuorumProgress{"
            << "blockIndex=" << m_blockIndex
-           << ";blockHash=" << m_blockHash
+           << ";blockHash=" << voteBlockHashToText(m_blockHash)
            << ";round=" << m_round
            << ";acceptedVotingWeight=" << m_acceptedVotingWeight
            << ";requiredVotingWeight=" << m_requiredVotingWeight
@@ -188,7 +192,7 @@ VotePoolResult VotePool::submitVote(
 
 std::vector<ValidatorVoteRecord> VotePool::votesForBlock(
     std::uint64_t blockIndex,
-    const std::string& blockHash,
+    const VoteBlockHash& blockHash,
     std::uint64_t round
 ) const {
     const VotePoolBlockKey key(blockIndex, blockHash, round);
@@ -198,7 +202,7 @@ std::vector<ValidatorVoteRecord> VotePool::votesForBlock(
 
 std::size_t VotePool::voteCountForBlock(
     std::uint64_t blockIndex,
-    const std::string& blockHash,
+    const VoteBlockHash& blockHash,
     std::uint64_t round
 ) const {
     return votesForBlock(blockIndex, blockHash, round).size();
@@ -206,7 +210,7 @@ std::size_t VotePool::voteCountForBlock(
 
 VotePoolQuorumProgress VotePool::quorumProgressForBlock(
     std::uint64_t blockIndex,
-    const std::string& blockHash,
+    const VoteBlockHash& blockHash,
     std::uint64_t round,
     const core::ValidatorRegistry& validatorRegistry,
     std::uint64_t thresholdNumerator,
@@ -348,8 +352,6 @@ bool VotePool::isMinimallyValidVote(
 ) {
     if (vote.validatorAddress().empty() ||
         vote.blockIndex() == 0 ||
-        vote.blockHash().empty() ||
-        vote.previousHash().empty() ||
         vote.round() == 0 ||
         vote.decision() == ValidatorVoteDecision::UNKNOWN ||
         vote.createdAt() <= 0) {
@@ -370,8 +372,8 @@ bool VotePool::isMinimallyValidVote(
 QuorumCertificateBuildResult QuorumAssembly::tryBuildCertificate(
     const VotePool& votePool,
     std::uint64_t blockIndex,
-    const std::string& blockHash,
-    const std::string& previousHash,
+    const crypto::Hash256& blockHash,
+    const crypto::Hash256& previousHash,
     std::uint64_t round,
     const core::ValidatorRegistry& validatorRegistry,
     const crypto::CryptoPolicy& policy,

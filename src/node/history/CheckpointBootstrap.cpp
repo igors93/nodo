@@ -170,12 +170,13 @@ CheckpointBootstrapResult CheckpointBootstrapVerifier::verify(
   const std::int64_t minimumFee = static_cast<std::int64_t>(rawMinimumFee);
 
   std::uint64_t expectedHeight = fields.height + 1;
-  std::string parentHash = fields.blockHash;
+  crypto::Hash256 parentHash = fields.blockHash;
   CheckpointBootstrapResult result;
   for (const BootstrapFinalizedBlock &item : laterBlocks) {
     const core::Block &block = item.block;
     const std::string where = " at height " + std::to_string(expectedHeight);
-    if (block.index() != expectedHeight || block.previousHash() != parentHash ||
+    if (block.index() != expectedHeight ||
+        !block.parent().references(parentHash) ||
         !block.isValid(true)) {
       return rejected(Status::BLOCK_MISMATCH,
                       "block does not extend the verified chain" + where);

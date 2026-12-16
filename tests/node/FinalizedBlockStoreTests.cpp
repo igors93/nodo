@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/FinalizedArtifactSchema.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
@@ -217,7 +218,7 @@ PeerInfo localPeer() {
     return PeerInfo(
         "finalized-block-store-peer",
         "127.0.0.1:9400",
-        "nodo/0.7",
+        "nodo/0.8",
         0,
         kTimestamp
     );
@@ -477,7 +478,7 @@ void testPersistsFinalizedBlockAndUpdatesManifest() {
     );
 
     requireCondition(
-        blockContents.find("postStateRoot=" + pipeline.postStateRoot()) != std::string::npos,
+        blockContents.find("postStateRoot=" + pipeline.postStateRoot().toHex()) != std::string::npos,
         "Finalized block file should persist post-state root."
     );
 
@@ -559,7 +560,7 @@ void testPersistsFinalizedBlockAndUpdatesManifest() {
 
     requireCondition(
         blockContents.find("supplyDelta.blockHeight=1") != std::string::npos &&
-        blockContents.find("supplyDelta.blockHash=" + pipeline.block().hash()) != std::string::npos &&
+        blockContents.find("supplyDelta.blockHash=" + pipeline.block().hash().toHex()) != std::string::npos &&
         blockContents.find("supplyDelta.supplyBeforeRawUnits=1000000000000") != std::string::npos &&
         blockContents.find("supplyDelta.mintedAmountRawUnits=0") != std::string::npos &&
         blockContents.find("supplyDelta.burnedAmountRawUnits=20") != std::string::npos &&
@@ -600,7 +601,7 @@ void testPersistsFinalizedBlockAndUpdatesManifest() {
     expectDecodeRejected(
         replaceFirst(
             blockContents,
-            "supplyDelta.blockHash=" + pipeline.block().hash(),
+            "supplyDelta.blockHash=" + pipeline.block().hash().toHex(),
             "supplyDelta.blockHash=tampered-supply-delta-hash"
         ),
         "Finalized block codec should reject a SupplyDelta block-hash mismatch."

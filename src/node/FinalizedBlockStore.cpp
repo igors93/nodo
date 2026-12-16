@@ -76,14 +76,14 @@ void removeJournalFile(const std::filesystem::path &path) {
 std::string commitJournalContents(const RuntimeBlockPipelineResult &result) {
   std::vector<std::pair<std::string, std::string>> fields = {
       {"targetHeight", std::to_string(result.block().index())},
-      {"targetBlockHash", result.block().hash()},
-      {"targetStateRoot", result.postStateRoot()},
+      {"targetBlockHash", result.block().hash().toHex()},
+      {"targetStateRoot", result.postStateRoot().toHex()},
       {"transactionCount",
        std::to_string(result.finalizedTransactionIds().size())}};
   for (std::size_t index = 0; index < result.finalizedTransactionIds().size();
        ++index) {
     fields.emplace_back("transaction." + std::to_string(index),
-                        result.finalizedTransactionIds()[index]);
+                        result.finalizedTransactionIds()[index].toHex());
   }
   return serialization::KeyValueFileCodec::serialize(
       FINALIZATION_JOURNAL_SCHEMA, fields);
@@ -94,7 +94,7 @@ commitJournalContents(const std::vector<RuntimeBlockPipelineResult> &results) {
   if (results.empty()) {
     throw std::invalid_argument("Cannot journal an empty finalized batch.");
   }
-  std::vector<std::string> transactionIds;
+  std::vector<crypto::Hash256> transactionIds;
   for (const auto &result : results) {
     transactionIds.insert(transactionIds.end(),
                           result.finalizedTransactionIds().begin(),
@@ -103,12 +103,12 @@ commitJournalContents(const std::vector<RuntimeBlockPipelineResult> &results) {
   const auto &last = results.back();
   std::vector<std::pair<std::string, std::string>> fields = {
       {"targetHeight", std::to_string(last.block().index())},
-      {"targetBlockHash", last.block().hash()},
-      {"targetStateRoot", last.postStateRoot()},
+      {"targetBlockHash", last.block().hash().toHex()},
+      {"targetStateRoot", last.postStateRoot().toHex()},
       {"transactionCount", std::to_string(transactionIds.size())}};
   for (std::size_t index = 0; index < transactionIds.size(); ++index) {
     fields.emplace_back("transaction." + std::to_string(index),
-                        transactionIds[index]);
+                        transactionIds[index].toHex());
   }
   return serialization::KeyValueFileCodec::serialize(
       FINALIZATION_JOURNAL_SCHEMA, fields);
@@ -421,11 +421,11 @@ FinalizedBlockStoreResult FinalizedBlockStore::persist(
 
     // At epoch boundaries, persist the snapshot commitment manifest so that
     // syncing peers can request and verify this epoch's state snapshot.
-    if (!pipelineResult.snapshotDigest().empty()) {
+    if (pipelineResult.snapshotDigest().has_value()) {
       const PersistentSnapshotSyncManifest epochManifest(
           runtime.config().genesisConfig().networkParameters().chainId(),
           pipelineResult.block().index(), pipelineResult.block().hash(),
-          pipelineResult.postStateRoot(), pipelineResult.snapshotDigest(),
+          pipelineResult.postStateRoot(), *pipelineResult.snapshotDigest(),
           updatedAt);
       if (epochManifest.isValid()) {
         storage::AtomicFile::writeTextFile(
@@ -479,15 +479,15 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistBatch(
     }
 
     std::uint64_t expectedHeight = current.manifest().latestBlockHeight() + 1;
-    std::string expectedParent = current.manifest().latestBlockHash();
-    std::vector<std::string> finalizedTransactionIds;
+    crypto::Hash256 expectedParent = current.manifest().latestBlockHash();
+    std::vector<crypto::Hash256> finalizedTransactionIds;
     bool isSnapshotTip = false;
     if (!finalRuntime.blockchain().empty() &&
-        finalRuntime.blockchain().latestBlock().previousHash() == "SNAPSHOT") {
+        finalRuntime.blockchain().latestBlock().isSnapshotBase()) {
       isSnapshotTip = true;
     }
     for (const auto &result : results) {
-      bool validParent = (result.block().previousHash() == expectedParent) ||
+      bool validParent = result.block().parent().references(expectedParent) ||
                          (isSnapshotTip && result.block().index() == current.manifest().latestBlockHeight() + 1);
       if (!result.finalized() || result.block().index() != expectedHeight ||
           !validParent ||
@@ -587,13 +587,14 @@ void FinalizedBlockStore::recoverInterruptedCommit(
           FINALIZATION_JOURNAL_SCHEMA);
   const std::uint64_t targetHeight =
       parseJournalU64(journal.requireField("targetHeight"), "targetHeight");
-  const std::string targetHash = journal.requireField("targetBlockHash");
-  const std::string targetStateRoot = journal.requireField("targetStateRoot");
+  const std::optional<crypto::Hash256> targetHash =
+      crypto::Hash256::fromHex(journal.requireField("targetBlockHash"));
+  const std::optional<crypto::Hash256> targetStateRoot =
+      crypto::Hash256::fromHex(journal.requireField("targetStateRoot"));
   const std::uint64_t rawTransactionCount = parseJournalU64(
       journal.requireField("transactionCount"), "transactionCount");
-  if (targetHeight == 0 ||
-      !core::Block::isCanonicalCommitmentRoot(targetHash) ||
-      !core::Block::isCanonicalCommitmentRoot(targetStateRoot) ||
+  if (targetHeight == 0 || !targetHash.has_value() ||
+      !targetStateRoot.has_value() ||
       rawTransactionCount > journal.fields().size() ||
       rawTransactionCount > std::numeric_limits<std::size_t>::max()) {
     throw std::invalid_argument("Finalization journal bounds are invalid.");
@@ -621,22 +622,23 @@ void FinalizedBlockStore::recoverInterruptedCommit(
 
   bool published = false;
   if (manifestResult.manifest().latestBlockHeight() == targetHeight) {
-    published = manifestResult.manifest().latestBlockHash() == targetHash &&
-                manifestResult.manifest().latestStateRoot() == targetStateRoot;
+    published = manifestResult.manifest().latestBlockHash() == *targetHash &&
+                manifestResult.manifest().latestStateRoot() == *targetStateRoot;
   } else if (manifestResult.manifest().latestBlockHeight() > targetHeight) {
     const FinalizedBlockArtifact targetArtifact =
         FinalizedBlockArtifactCodec::readBlockArtifactFile(
             blockFilePath(directoryConfig, targetHeight));
-    published = targetArtifact.block().hash() == targetHash &&
-                targetArtifact.postStateRoot() == targetStateRoot;
+    published = targetArtifact.block().hash() == *targetHash &&
+                targetArtifact.postStateRoot() == *targetStateRoot;
   }
 
   if (published) {
-    std::vector<std::string> transactionIds;
+    std::vector<crypto::Hash256> transactionIds;
     transactionIds.reserve(transactionCount);
     for (std::size_t index = 0; index < transactionCount; ++index) {
-      transactionIds.push_back(
-          journal.requireField("transaction." + std::to_string(index)));
+      transactionIds.push_back(crypto::Hash256::parseHex(
+          journal.requireField("transaction." + std::to_string(index)),
+          "transaction"));
     }
     PersistentMempoolStore::removeTransactions(directoryConfig, transactionIds);
   }
@@ -656,9 +658,9 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
     const RuntimeBlockPipelineResult &pipelineResult) {
   std::vector<std::pair<std::string, std::string>> fields = {
       {"blockIndex", std::to_string(pipelineResult.block().index())},
-      {"blockHash", pipelineResult.block().hash()},
-      {"previousHash", pipelineResult.block().previousHash()},
-      {"postStateRoot", pipelineResult.postStateRoot()},
+      {"blockHash", pipelineResult.block().hash().toHex()},
+      {"previousHash", pipelineResult.block().parent().toText()},
+      {"postStateRoot", pipelineResult.postStateRoot().toHex()},
       {"totalFeeRawUnits",
        std::to_string(pipelineResult.totalFee().rawUnits())},
       {"rewardDistributionCount",

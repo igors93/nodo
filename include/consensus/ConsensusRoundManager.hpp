@@ -19,7 +19,8 @@ public:
 
   ConsensusRoundState(
       std::uint64_t height, std::uint64_t round, std::string proposerAddress,
-      std::int64_t roundStartedAt, std::string lockedBlockHash = "",
+      std::int64_t roundStartedAt,
+      std::optional<crypto::Hash256> lockedBlockHash = std::nullopt,
       std::uint64_t lockedRound = 0, bool votedPrevote = false,
       bool votedPrecommit = false,
       std::optional<ValidatorVoteRecord> persistedPrevote = std::nullopt,
@@ -29,7 +30,8 @@ public:
   std::uint64_t round() const;
   const std::string &proposerAddress() const;
   std::int64_t roundStartedAt() const;
-  const std::string &lockedBlockHash() const;
+  // The block this validator is locked on; std::nullopt when unlocked.
+  const std::optional<crypto::Hash256> &lockedBlockHash() const;
   std::uint64_t lockedRound() const;
   bool votedPrevote() const;
   bool votedPrecommit() const;
@@ -45,7 +47,7 @@ private:
   std::uint64_t m_round;
   std::string m_proposerAddress;
   std::int64_t m_roundStartedAt;
-  std::string m_lockedBlockHash;
+  std::optional<crypto::Hash256> m_lockedBlockHash;
   std::uint64_t m_lockedRound;
   bool m_votedPrevote;
   bool m_votedPrecommit;

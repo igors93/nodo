@@ -183,7 +183,7 @@ ArtifactValidationResult MonetaryArtifactValidator::validate(
             std::string rewardEvidenceDigest;
             for (const auto& ledgerRecord : block.records()) {
                 if (ledgerRecord.type() == core::LedgerRecordType::PROTECTION_EPOCH) {
-                    rewardEvidenceDigest = ledgerRecord.payloadHash();
+                    rewardEvidenceDigest = ledgerRecord.payloadHash().toHex();
                     break;
                 }
             }

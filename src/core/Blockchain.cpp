@@ -31,14 +31,14 @@ void Blockchain::addBlock(const Block &block) {
 }
 
 void Blockchain::resetFromSnapshot(std::uint64_t height,
-                                   const std::string &hash,
-                                   const std::string &stateRoot) {
+                                   const crypto::Hash256 &hash,
+                                   const crypto::Hash256 &stateRoot) {
   m_blocks.clear();
   m_blockIndicesByHash.clear();
-  // Insert a dummy block to represent the snapshot boundary
-  // The previousHash is set to SNAPSHOT so it can be distinguished if needed.
-  Block dummy = Block::createSnapshotDummy(height, hash, stateRoot);
-  m_blocks.push_back(dummy);
+  // Insert a typed snapshot-base placeholder for the fast-sync boundary. Its
+  // BlockParent kind is SNAPSHOT_BASE, which no text parser can produce.
+  Block base = Block::createSnapshotBase(height, hash, stateRoot);
+  m_blocks.push_back(base);
   m_blockIndicesByHash[hash] = 0;
 }
 
@@ -64,7 +64,7 @@ const Block &Blockchain::latestBlock() const {
 
 const std::vector<Block> &Blockchain::blocks() const { return m_blocks; }
 
-std::optional<Block> Blockchain::blockByHash(const std::string &hash) const {
+std::optional<Block> Blockchain::blockByHash(const crypto::Hash256 &hash) const {
   auto it = m_blockIndicesByHash.find(hash);
   if (it != m_blockIndicesByHash.end()) {
     return m_blocks[it->second];
@@ -86,7 +86,7 @@ bool Blockchain::isValid(bool requireProtocolCommitments) const {
     return false;
   }
 
-  if (m_blocks.front().previousHash() != "SNAPSHOT") {
+  if (!m_blocks.front().isSnapshotBase()) {
     if (!isValidGenesisBlock(m_blocks.front())) {
       return false;
     }
@@ -147,7 +147,7 @@ bool Blockchain::isValidGenesisBlock(const Block &block) const {
     return false;
   }
 
-  if (block.previousHash() != "GENESIS") {
+  if (!block.parent().isGenesis()) {
     return false;
   }
 
@@ -178,7 +178,7 @@ bool Blockchain::isValidNextBlock(
     return false;
   }
 
-  if (currentBlock.previousHash() != previousBlock.hash()) {
+  if (!currentBlock.parent().references(previousBlock.hash())) {
     return false;
   }
 

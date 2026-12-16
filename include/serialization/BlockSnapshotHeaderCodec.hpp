@@ -1,6 +1,7 @@
 #ifndef NODO_SERIALIZATION_BLOCK_SNAPSHOT_HEADER_CODEC_HPP
 #define NODO_SERIALIZATION_BLOCK_SNAPSHOT_HEADER_CODEC_HPP
 
+#include "core/BlockParent.hpp"
 #include "storage/BlockSnapshotHeader.hpp"
 
 #include <cstddef>
@@ -38,7 +39,7 @@ public:
     static bool headerPayloadMatchesMetadata(
         const std::string& headerPayload,
         std::uint64_t blockIndex,
-        const std::string& previousHash,
+        const core::BlockParent& parent,
         std::int64_t timestamp,
         std::size_t recordCount
     );
@@ -59,19 +60,6 @@ private:
         const std::string& fieldName
     );
 
-    static void assertSafeHashLikeField(
-        const std::string& value,
-        const std::string& fieldName
-    );
-
-    static void assertSafePreviousHash(
-        const std::string& value,
-        const std::string& fieldName
-    );
-
-    static std::string hashString(
-        const std::string& value
-    );
 };
 
 } // namespace nodo::serialization

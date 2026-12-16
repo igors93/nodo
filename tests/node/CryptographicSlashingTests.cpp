@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/CryptographicSlashing.hpp"
 
 #include "consensus/ValidatorVoteRecord.hpp"
@@ -45,8 +46,8 @@ ValidatorVoteRecord createVote(
         keyPair.publicKey(),
         keyPair.privateKeyForSigningOnly(),
         10,
-        blockHash,
-        "previous_block_hash",
+        nodo::test::testHash(blockHash),
+        nodo::test::testHash("previous_block_hash"),
         1,
         ValidatorVoteDecision::PRECOMMIT,
         "reason_hash",

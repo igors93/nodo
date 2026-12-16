@@ -44,10 +44,12 @@ private:
 class VotePoolBlockKey {
 public:
     VotePoolBlockKey();
-    VotePoolBlockKey(std::uint64_t blockIndex, std::string blockHash, std::uint64_t round);
+    // blockHash is std::nullopt for nil votes, which are pooled per round
+    // like votes for a block.
+    VotePoolBlockKey(std::uint64_t blockIndex, VoteBlockHash blockHash, std::uint64_t round);
 
     std::uint64_t blockIndex() const;
-    const std::string& blockHash() const;
+    const VoteBlockHash& blockHash() const;
     std::uint64_t round() const;
 
     bool isValid() const;
@@ -56,7 +58,7 @@ public:
 
 private:
     std::uint64_t m_blockIndex;
-    std::string m_blockHash;
+    VoteBlockHash m_blockHash;
     std::uint64_t m_round;
 };
 
@@ -66,7 +68,7 @@ public:
 
     VotePoolQuorumProgress(
         std::uint64_t blockIndex,
-        std::string blockHash,
+        VoteBlockHash blockHash,
         std::uint64_t round,
         std::uint64_t acceptedVotingWeight,
         std::uint64_t requiredVotingWeight,
@@ -74,7 +76,7 @@ public:
     );
 
     std::uint64_t blockIndex() const;
-    const std::string& blockHash() const;
+    const VoteBlockHash& blockHash() const;
     std::uint64_t round() const;
     std::uint64_t acceptedVotingWeight() const;
     std::uint64_t requiredVotingWeight() const;
@@ -89,7 +91,7 @@ public:
 
 private:
     std::uint64_t m_blockIndex;
-    std::string m_blockHash;
+    VoteBlockHash m_blockHash;
     std::uint64_t m_round;
     std::uint64_t m_acceptedVotingWeight;
     std::uint64_t m_requiredVotingWeight;
@@ -108,19 +110,19 @@ public:
 
     std::vector<ValidatorVoteRecord> votesForBlock(
         std::uint64_t blockIndex,
-        const std::string& blockHash,
+        const VoteBlockHash& blockHash,
         std::uint64_t round
     ) const;
 
     std::size_t voteCountForBlock(
         std::uint64_t blockIndex,
-        const std::string& blockHash,
+        const VoteBlockHash& blockHash,
         std::uint64_t round
     ) const;
 
     VotePoolQuorumProgress quorumProgressForBlock(
         std::uint64_t blockIndex,
-        const std::string& blockHash,
+        const VoteBlockHash& blockHash,
         std::uint64_t round,
         const core::ValidatorRegistry& validatorRegistry,
         std::uint64_t thresholdNumerator,
@@ -173,8 +175,8 @@ public:
     static QuorumCertificateBuildResult tryBuildCertificate(
         const VotePool& votePool,
         std::uint64_t blockIndex,
-        const std::string& blockHash,
-        const std::string& previousHash,
+        const crypto::Hash256& blockHash,
+        const crypto::Hash256& previousHash,
         std::uint64_t round,
         const core::ValidatorRegistry& validatorRegistry,
         const crypto::CryptoPolicy& policy,

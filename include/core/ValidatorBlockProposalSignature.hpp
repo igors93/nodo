@@ -32,22 +32,22 @@ public:
         std::string validatorAddress,
         crypto::PublicKey validatorPublicKey,
         crypto::SignatureBundle signatureBundle,
-        std::string signedBlockHash,
+        crypto::Hash256 signedBlockHash,
         std::uint64_t signedBlockIndex,
-        std::string signedPreviousHash,
+        crypto::Hash256 signedPreviousHash,
         std::uint64_t signedChainSizeBeforeProposal,
-        std::string signedExpectedPreviousHash,
+        crypto::Hash256 signedExpectedPreviousHash,
         std::int64_t proposedAt
     );
 
     const std::string& validatorAddress() const;
     const crypto::PublicKey& validatorPublicKey() const;
     const crypto::SignatureBundle& signatureBundle() const;
-    const std::string& signedBlockHash() const;
+    const crypto::Hash256& signedBlockHash() const;
     std::uint64_t signedBlockIndex() const;
-    const std::string& signedPreviousHash() const;
+    const crypto::Hash256& signedPreviousHash() const;
     std::uint64_t signedChainSizeBeforeProposal() const;
-    const std::string& signedExpectedPreviousHash() const;
+    const crypto::Hash256& signedExpectedPreviousHash() const;
     std::int64_t proposedAt() const;
 
     std::string signingPayload(
@@ -90,11 +90,11 @@ private:
     std::string m_validatorAddress;
     crypto::PublicKey m_validatorPublicKey;
     crypto::SignatureBundle m_signatureBundle;
-    std::string m_signedBlockHash;
+    crypto::Hash256 m_signedBlockHash;
     std::uint64_t m_signedBlockIndex;
-    std::string m_signedPreviousHash;
+    crypto::Hash256 m_signedPreviousHash;
     std::uint64_t m_signedChainSizeBeforeProposal;
-    std::string m_signedExpectedPreviousHash;
+    crypto::Hash256 m_signedExpectedPreviousHash;
     std::int64_t m_proposedAt;
 };
 

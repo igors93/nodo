@@ -1,3 +1,4 @@
+#include "crypto/Hash256.hpp"
 #include "core/TransactionReceipt.hpp"
 #include "utils/Amount.hpp"
 
@@ -25,7 +26,7 @@ void requireCondition(
 void testAppliedReceiptIsDeterministicAndValid() {
     const TransactionReceipt receipt =
         TransactionReceipt::applied(
-            std::string(64, 'a'),
+            nodo::crypto::Hash256::parseHex(std::string(64, 'a')),
             TransactionType::TRANSFER,
             "sender-1",
             "recipient-1",
@@ -33,13 +34,13 @@ void testAppliedReceiptIsDeterministicAndValid() {
             Amount::fromRawUnits(5),
             7,
             8,
-            std::string(64, 'b'),
+            nodo::crypto::Hash256::parseHex(std::string(64, 'b')),
             {"accounts"}
         );
 
     const TransactionReceipt sameReceipt =
         TransactionReceipt::applied(
-            std::string(64, 'a'),
+            nodo::crypto::Hash256::parseHex(std::string(64, 'a')),
             TransactionType::TRANSFER,
             "sender-1",
             "recipient-1",
@@ -47,7 +48,7 @@ void testAppliedReceiptIsDeterministicAndValid() {
             Amount::fromRawUnits(5),
             7,
             8,
-            std::string(64, 'b'),
+            nodo::crypto::Hash256::parseHex(std::string(64, 'b')),
             {"accounts"}
         );
 
@@ -66,7 +67,7 @@ void testAppliedReceiptIsDeterministicAndValid() {
 void testAppliedReceiptRejectsNonceDiscontinuity() {
     const TransactionReceipt receipt =
         TransactionReceipt::applied(
-            std::string(64, 'a'),
+            nodo::crypto::Hash256::parseHex(std::string(64, 'a')),
             TransactionType::TRANSFER,
             "sender-1",
             "recipient-1",
@@ -74,7 +75,7 @@ void testAppliedReceiptRejectsNonceDiscontinuity() {
             Amount::fromRawUnits(5),
             7,
             9,
-            std::string(64, 'b'),
+            nodo::crypto::Hash256::parseHex(std::string(64, 'b')),
             {"accounts"}
         );
 
@@ -87,14 +88,14 @@ void testAppliedReceiptRejectsNonceDiscontinuity() {
 void testRejectedReceiptCarriesReasonWithoutAdvancingNonce() {
     const TransactionReceipt receipt =
         TransactionReceipt::rejected(
-            std::string(64, 'a'),
+            nodo::crypto::Hash256::parseHex(std::string(64, 'a')),
             TransactionType::TRANSFER,
             "sender-1",
             "recipient-1",
             Amount::fromRawUnits(100),
             Amount::fromRawUnits(5),
             7,
-            std::string(64, 'b'),
+            nodo::crypto::Hash256::parseHex(std::string(64, 'b')),
             {"accounts"},
             "insufficient balance"
         );

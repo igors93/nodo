@@ -1,6 +1,8 @@
 #ifndef NODO_NODE_CHAIN_SYNC_MESSAGES_HPP
 #define NODO_NODE_CHAIN_SYNC_MESSAGES_HPP
 
+#include "crypto/Hash256.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -14,16 +16,16 @@ public:
 
   ChainStatusMessage(std::string networkId, std::string chainId,
                      std::string protocolVersion, std::uint64_t latestHeight,
-                     std::string latestBlockHash, std::uint64_t finalizedHeight,
-                     std::string finalizedBlockHash);
+                     crypto::Hash256 latestBlockHash, std::uint64_t finalizedHeight,
+                     crypto::Hash256 finalizedBlockHash);
 
   const std::string &networkId() const;
   const std::string &chainId() const;
   const std::string &protocolVersion() const;
   std::uint64_t latestHeight() const;
-  const std::string &latestBlockHash() const;
+  const crypto::Hash256 &latestBlockHash() const;
   std::uint64_t finalizedHeight() const;
-  const std::string &finalizedBlockHash() const;
+  const crypto::Hash256 &finalizedBlockHash() const;
 
   bool isValid() const;
   bool peerIsAheadOf(std::uint64_t localHeight) const;
@@ -34,9 +36,9 @@ private:
   std::string m_chainId;
   std::string m_protocolVersion;
   std::uint64_t m_latestHeight;
-  std::string m_latestBlockHash;
+  crypto::Hash256 m_latestBlockHash;
   std::uint64_t m_finalizedHeight;
-  std::string m_finalizedBlockHash;
+  crypto::Hash256 m_finalizedBlockHash;
 };
 
 class BlockLocator {
@@ -46,11 +48,11 @@ public:
   BlockLocator();
 
   BlockLocator(std::uint64_t fromHeight, std::uint64_t maxBlocks,
-               std::vector<std::string> knownAncestorHashes);
+               std::vector<crypto::Hash256> knownAncestorHashes);
 
   std::uint64_t fromHeight() const;
   std::uint64_t maxBlocks() const;
-  const std::vector<std::string> &knownAncestorHashes() const;
+  const std::vector<crypto::Hash256> &knownAncestorHashes() const;
 
   bool isValid() const;
   std::string serialize() const;
@@ -58,7 +60,7 @@ public:
 private:
   std::uint64_t m_fromHeight;
   std::uint64_t m_maxBlocks;
-  std::vector<std::string> m_knownAncestorHashes;
+  std::vector<crypto::Hash256> m_knownAncestorHashes;
 };
 
 class NetworkBlockSyncRequest {

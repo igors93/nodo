@@ -21,7 +21,7 @@ BlockProposalResult BlockProposalPhase::propose(
             proposerAddress, signer.keyPair().publicKey(), block.hash(),
             block.index(), round, now, justification);
     const crypto::SignatureBundle bundle = signer.signValidatorPayload(
-        payload, block.index(), round, block.hash(), now,
+        payload, block.index(), round, block.hash().toHex(), now,
         crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL);
     const node::SignedBlockProposalMessage proposal =
         node::SignedBlockProposalMessage::fromSignatureBundle(

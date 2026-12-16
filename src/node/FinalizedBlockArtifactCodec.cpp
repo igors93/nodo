@@ -1613,9 +1613,16 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
 
   const std::uint64_t index = static_cast<std::uint64_t>(
       parseU64Strict(document.requireField("blockIndex"), "blockIndex"));
-  const std::string blockHash = document.requireField("blockHash");
-  const std::string previousHash = document.requireField("previousHash");
-  const std::string postStateRoot = document.requireField("postStateRoot");
+  const crypto::Hash256 blockHash =
+      crypto::Hash256::parseHex(document.requireField("blockHash"), "blockHash");
+  const std::optional<core::BlockParent> parent = core::BlockParent::fromText(
+      document.requireField("previousHash"), index);
+  if (!parent.has_value()) {
+    throw std::invalid_argument(
+        "Finalized block file previousHash is not a canonical parent.");
+  }
+  const crypto::Hash256 postStateRoot = crypto::Hash256::parseHex(
+      document.requireField("postStateRoot"), "postStateRoot");
   const utils::Amount totalFee = parseAmountStrict(
       document.requireField("totalFeeRawUnits"), "totalFeeRawUnits");
 
@@ -1828,12 +1835,12 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
         treasurySectionValidation.reason());
   }
 
-  if (postStateRoot.empty()) {
-    throw std::invalid_argument("Finalized block file postStateRoot is empty.");
+  if (postStateRoot.isZero()) {
+    throw std::invalid_argument("Finalized block file postStateRoot is unset.");
   }
 
   if (block.index() != index || block.hash() != blockHash ||
-      block.previousHash() != previousHash || block.timestamp() != timestamp ||
+      block.parent() != *parent || block.timestamp() != timestamp ||
       block.records().size() != recordCount) {
     throw std::invalid_argument(
         "Finalized block file header does not match block payload.");
@@ -2122,7 +2129,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
       {"blockIndex", document.requireField("blockIndex")},
       {"blockHash", document.requireField("blockHash")},
       {"previousHash", document.requireField("previousHash")},
-      {"postStateRoot", postStateRoot},
+      {"postStateRoot", postStateRoot.toHex()},
       {"totalFeeRawUnits", std::to_string(totalFee.rawUnits())},
       {"rewardDistributionCount", std::to_string(rewardDistributions.size())},
       {"lockedStakePositionCount", std::to_string(lockedStakePositions.size())},

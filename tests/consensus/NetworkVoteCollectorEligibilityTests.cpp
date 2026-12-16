@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "consensus/NetworkVoteCollector.hpp"
 #include "consensus/ValidatorVoteRecord.hpp"
 
@@ -60,8 +61,8 @@ ValidatorVoteRecord makeVote(
         validatorAddr,
         pk,
         blockIndex,
-        "block-hash-abc",
-        "prev-hash-abc",
+        nodo::test::testHash("block-hash-abc"),
+        nodo::test::testHash("prev-hash-abc"),
         round,
         ValidatorVoteDecision::PRECOMMIT,
         "reason-hash",
@@ -89,8 +90,8 @@ ValidatorVoteRecord signedVote(
         keyPair.publicKey(),
         keyPair.privateKeyForSigningOnly(),
         1,
-        blockHash,
-        "previous-block-hash",
+        nodo::test::testHash(blockHash),
+        nodo::test::testHash("previous-block-hash"),
         1,
         ValidatorVoteDecision::PRECOMMIT,
         "reason-hash",
@@ -264,10 +265,10 @@ void testConflictingVoteReturnsDoubleVoteEvidence() {
         "Conflict rejection must carry double-vote evidence immediately."
     );
     requireCondition(
-        (conflicting.doubleVoteEvidence()->firstVote().blockHash() == "block-hash-a" &&
-         conflicting.doubleVoteEvidence()->secondVote().blockHash() == "block-hash-b") ||
-        (conflicting.doubleVoteEvidence()->firstVote().blockHash() == "block-hash-b" &&
-         conflicting.doubleVoteEvidence()->secondVote().blockHash() == "block-hash-a"),
+        (conflicting.doubleVoteEvidence()->firstVote().blockHash() == nodo::test::testHash("block-hash-a") &&
+         conflicting.doubleVoteEvidence()->secondVote().blockHash() == nodo::test::testHash("block-hash-b")) ||
+        (conflicting.doubleVoteEvidence()->firstVote().blockHash() == nodo::test::testHash("block-hash-b") &&
+         conflicting.doubleVoteEvidence()->secondVote().blockHash() == nodo::test::testHash("block-hash-a")),
         "Conflict evidence must preserve the original accepted vote and the rejected vote."
     );
     requireCondition(

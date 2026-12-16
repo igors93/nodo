@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/PersistentSlashingEvidencePool.hpp"
 
 #include "crypto/AddressDerivation.hpp"
@@ -85,8 +86,8 @@ consensus::DoubleVoteEvidence evidenceFor(
             validator.publicKey,
             validator.privateKey,
             1,
-            blockHash,
-            "previous-block",
+            nodo::test::testHash(blockHash),
+            nodo::test::testHash("previous-block"),
             1,
             consensus::ValidatorVoteDecision::PRECOMMIT,
             "persistent-evidence-test",

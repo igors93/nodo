@@ -37,8 +37,9 @@ constexpr std::size_t MAX_SERIALIZED_BLOCK_BYTES =
 constexpr std::size_t MAX_SERIALIZED_FINALIZED_RECORD_BYTES =
     core::ProtocolLimits::MAX_SERIALIZED_BLOCK_BYTES;
 constexpr std::size_t MAX_SYNC_CODEC_FIELD_BYTES = 16 * 1024 * 1024;
+// V2: hash fields are fixed 32-byte binary values, not hex strings.
 constexpr const char *CODEC_VERSION =
-    "NODO_PERSISTENT_BLOCK_STATE_SYNC_CODEC_V1";
+    "NODO_PERSISTENT_BLOCK_STATE_SYNC_CODEC_V2";
 
 bool isSafeScalar(const std::string &value, std::size_t maxSize = 240) {
   return utils::isSafeIdentifier(value, maxSize, "_-.:/");
@@ -249,13 +250,13 @@ PersistentSyncCheckpoint::PersistentSyncCheckpoint()
 
 PersistentSyncCheckpoint::PersistentSyncCheckpoint(
     std::string schemaVersion, std::uint64_t finalizedHeight,
-    std::string finalizedBlockHash, std::string finalizedStateRoot,
+    crypto::Hash256 finalizedBlockHash, crypto::Hash256 finalizedStateRoot,
     PersistentSyncStatus status, std::string sourcePeerId,
     std::int64_t updatedAt)
     : m_schemaVersion(std::move(schemaVersion)),
       m_finalizedHeight(finalizedHeight),
-      m_finalizedBlockHash(std::move(finalizedBlockHash)),
-      m_finalizedStateRoot(std::move(finalizedStateRoot)), m_status(status),
+      m_finalizedBlockHash(finalizedBlockHash),
+      m_finalizedStateRoot(finalizedStateRoot), m_status(status),
       m_sourcePeerId(std::move(sourcePeerId)), m_updatedAt(updatedAt) {}
 
 const std::string &PersistentSyncCheckpoint::schemaVersion() const {
@@ -264,10 +265,10 @@ const std::string &PersistentSyncCheckpoint::schemaVersion() const {
 std::uint64_t PersistentSyncCheckpoint::finalizedHeight() const {
   return m_finalizedHeight;
 }
-const std::string &PersistentSyncCheckpoint::finalizedBlockHash() const {
+const crypto::Hash256 &PersistentSyncCheckpoint::finalizedBlockHash() const {
   return m_finalizedBlockHash;
 }
-const std::string &PersistentSyncCheckpoint::finalizedStateRoot() const {
+const crypto::Hash256 &PersistentSyncCheckpoint::finalizedStateRoot() const {
   return m_finalizedStateRoot;
 }
 PersistentSyncStatus PersistentSyncCheckpoint::status() const {
@@ -280,8 +281,8 @@ std::int64_t PersistentSyncCheckpoint::updatedAt() const { return m_updatedAt; }
 
 bool PersistentSyncCheckpoint::isValid() const {
   return m_schemaVersion == SCHEMA_VERSION &&
-         isSafeScalar(m_finalizedBlockHash) &&
-         isSafeScalar(m_finalizedStateRoot) && isSafeScalar(m_sourcePeerId) &&
+         !m_finalizedBlockHash.isZero() &&
+         !m_finalizedStateRoot.isZero() && isSafeScalar(m_sourcePeerId) &&
          m_status != PersistentSyncStatus::UNKNOWN && m_updatedAt > 0;
 }
 
@@ -289,8 +290,8 @@ std::string PersistentSyncCheckpoint::serialize() const {
   std::ostringstream output;
   output << "schemaVersion=" << m_schemaVersion << '\n'
          << "finalizedHeight=" << m_finalizedHeight << '\n'
-         << "finalizedBlockHash=" << m_finalizedBlockHash << '\n'
-         << "finalizedStateRoot=" << m_finalizedStateRoot << '\n'
+         << "finalizedBlockHash=" << m_finalizedBlockHash.toHex() << '\n'
+         << "finalizedStateRoot=" << m_finalizedStateRoot.toHex() << '\n'
          << "status=" << persistentSyncStatusToString(m_status) << '\n'
          << "sourcePeerId=" << m_sourcePeerId << '\n'
          << "updatedAt=" << m_updatedAt << '\n';
@@ -298,8 +299,8 @@ std::string PersistentSyncCheckpoint::serialize() const {
 }
 
 PersistentSyncCheckpoint
-PersistentSyncCheckpoint::genesis(const std::string &genesisBlockHash,
-                                  const std::string &genesisStateRoot,
+PersistentSyncCheckpoint::genesis(const crypto::Hash256 &genesisBlockHash,
+                                  const crypto::Hash256 &genesisStateRoot,
                                   std::int64_t now) {
   return PersistentSyncCheckpoint(
       SCHEMA_VERSION, 0, genesisBlockHash, genesisStateRoot,
@@ -314,8 +315,10 @@ PersistentSyncCheckpoint::deserialize(const std::string &serialized) {
       requireField(fields, "schemaVersion"),
       parseU64Strict(requireField(fields, "finalizedHeight"),
                      "finalizedHeight"),
-      requireField(fields, "finalizedBlockHash"),
-      requireField(fields, "finalizedStateRoot"),
+      crypto::Hash256::parseHex(requireField(fields, "finalizedBlockHash"),
+                                "finalizedBlockHash"),
+      crypto::Hash256::parseHex(requireField(fields, "finalizedStateRoot"),
+                                "finalizedStateRoot"),
       persistentSyncStatusFromString(requireField(fields, "status")),
       requireField(fields, "sourcePeerId"),
       parseI64Strict(requireField(fields, "updatedAt"), "updatedAt"));
@@ -552,27 +555,27 @@ PersistentBlockSyncItem::PersistentBlockSyncItem()
       m_finalizedStateRoot(), m_createdAt(0), m_serializedFinalizedRecord() {}
 
 PersistentBlockSyncItem::PersistentBlockSyncItem(
-    std::uint64_t height, std::string blockHash, std::string previousBlockHash,
-    std::string serializedBlock, std::string finalizedStateRoot,
+    std::uint64_t height, crypto::Hash256 blockHash, crypto::Hash256 previousBlockHash,
+    std::string serializedBlock, crypto::Hash256 finalizedStateRoot,
     std::int64_t createdAt, std::string serializedFinalizedRecord)
-    : m_height(height), m_blockHash(std::move(blockHash)),
-      m_previousBlockHash(std::move(previousBlockHash)),
+    : m_height(height), m_blockHash(blockHash),
+      m_previousBlockHash(previousBlockHash),
       m_serializedBlock(std::move(serializedBlock)),
-      m_finalizedStateRoot(std::move(finalizedStateRoot)),
+      m_finalizedStateRoot(finalizedStateRoot),
       m_createdAt(createdAt),
       m_serializedFinalizedRecord(std::move(serializedFinalizedRecord)) {}
 
 std::uint64_t PersistentBlockSyncItem::height() const { return m_height; }
-const std::string &PersistentBlockSyncItem::blockHash() const {
+const crypto::Hash256 &PersistentBlockSyncItem::blockHash() const {
   return m_blockHash;
 }
-const std::string &PersistentBlockSyncItem::previousBlockHash() const {
+const crypto::Hash256 &PersistentBlockSyncItem::previousBlockHash() const {
   return m_previousBlockHash;
 }
 const std::string &PersistentBlockSyncItem::serializedBlock() const {
   return m_serializedBlock;
 }
-const std::string &PersistentBlockSyncItem::finalizedStateRoot() const {
+const crypto::Hash256 &PersistentBlockSyncItem::finalizedStateRoot() const {
   return m_finalizedStateRoot;
 }
 std::int64_t PersistentBlockSyncItem::createdAt() const { return m_createdAt; }
@@ -581,11 +584,12 @@ const std::string &PersistentBlockSyncItem::serializedFinalizedRecord() const {
 }
 
 bool PersistentBlockSyncItem::isValid() const {
-  return m_height > 0 && core::Block::isCanonicalCommitmentRoot(m_blockHash) &&
-         core::Block::isCanonicalCommitmentRoot(m_previousBlockHash) &&
+  // Synced items are never genesis, so every hash names a real block/state.
+  return m_height > 0 && !m_blockHash.isZero() &&
+         !m_previousBlockHash.isZero() &&
          !m_serializedBlock.empty() &&
          m_serializedBlock.size() <= MAX_SERIALIZED_BLOCK_BYTES &&
-         core::Block::isCanonicalCommitmentRoot(m_finalizedStateRoot) &&
+         !m_finalizedStateRoot.isZero() &&
          m_serializedFinalizedRecord.size() <=
              MAX_SERIALIZED_FINALIZED_RECORD_BYTES &&
          m_createdAt > 0;
@@ -594,10 +598,10 @@ bool PersistentBlockSyncItem::isValid() const {
 std::string PersistentBlockSyncItem::serialize() const {
   std::ostringstream output;
   output << "PersistentBlockSyncItem{height=" << m_height
-         << ";blockHash=" << m_blockHash
-         << ";previousBlockHash=" << m_previousBlockHash
+         << ";blockHash=" << m_blockHash.toHex()
+         << ";previousBlockHash=" << m_previousBlockHash.toHex()
          << ";serializedBlockBytes=" << m_serializedBlock.size()
-         << ";finalizedStateRoot=" << m_finalizedStateRoot
+         << ";finalizedStateRoot=" << m_finalizedStateRoot.toHex()
          << ";createdAt=" << m_createdAt << ";hasFinalizedRecord="
          << (!m_serializedFinalizedRecord.empty() ? "true" : "false") << "}";
   return output.str();
@@ -697,12 +701,12 @@ PersistentSnapshotSyncManifest::PersistentSnapshotSyncManifest()
 
 PersistentSnapshotSyncManifest::PersistentSnapshotSyncManifest(
     std::string sourcePeerId, std::uint64_t snapshotHeight,
-    std::string snapshotBlockHash, std::string snapshotStateRoot,
-    std::string snapshotDigest, std::int64_t createdAt)
+    crypto::Hash256 snapshotBlockHash, crypto::Hash256 snapshotStateRoot,
+    crypto::Hash256 snapshotDigest, std::int64_t createdAt)
     : m_sourcePeerId(std::move(sourcePeerId)), m_snapshotHeight(snapshotHeight),
-      m_snapshotBlockHash(std::move(snapshotBlockHash)),
-      m_snapshotStateRoot(std::move(snapshotStateRoot)),
-      m_snapshotDigest(std::move(snapshotDigest)), m_createdAt(createdAt) {}
+      m_snapshotBlockHash(snapshotBlockHash),
+      m_snapshotStateRoot(snapshotStateRoot),
+      m_snapshotDigest(snapshotDigest), m_createdAt(createdAt) {}
 
 const std::string &PersistentSnapshotSyncManifest::sourcePeerId() const {
   return m_sourcePeerId;
@@ -710,13 +714,13 @@ const std::string &PersistentSnapshotSyncManifest::sourcePeerId() const {
 std::uint64_t PersistentSnapshotSyncManifest::snapshotHeight() const {
   return m_snapshotHeight;
 }
-const std::string &PersistentSnapshotSyncManifest::snapshotBlockHash() const {
+const crypto::Hash256 &PersistentSnapshotSyncManifest::snapshotBlockHash() const {
   return m_snapshotBlockHash;
 }
-const std::string &PersistentSnapshotSyncManifest::snapshotStateRoot() const {
+const crypto::Hash256 &PersistentSnapshotSyncManifest::snapshotStateRoot() const {
   return m_snapshotStateRoot;
 }
-const std::string &PersistentSnapshotSyncManifest::snapshotDigest() const {
+const crypto::Hash256 &PersistentSnapshotSyncManifest::snapshotDigest() const {
   return m_snapshotDigest;
 }
 std::int64_t PersistentSnapshotSyncManifest::createdAt() const {
@@ -725,8 +729,8 @@ std::int64_t PersistentSnapshotSyncManifest::createdAt() const {
 
 bool PersistentSnapshotSyncManifest::isValid() const {
   return isSafeScalar(m_sourcePeerId) && m_snapshotHeight > 0 &&
-         isSafeScalar(m_snapshotBlockHash) &&
-         isSafeScalar(m_snapshotStateRoot) && isSafeScalar(m_snapshotDigest) &&
+         !m_snapshotBlockHash.isZero() &&
+         !m_snapshotStateRoot.isZero() && !m_snapshotDigest.isZero() &&
          m_createdAt > 0;
 }
 
@@ -734,9 +738,9 @@ std::string PersistentSnapshotSyncManifest::serialize() const {
   std::ostringstream output;
   output << "PersistentSnapshotSyncManifest{sourcePeerId=" << m_sourcePeerId
          << ";snapshotHeight=" << m_snapshotHeight
-         << ";snapshotBlockHash=" << m_snapshotBlockHash
-         << ";snapshotStateRoot=" << m_snapshotStateRoot
-         << ";snapshotDigest=" << m_snapshotDigest
+         << ";snapshotBlockHash=" << m_snapshotBlockHash.toHex()
+         << ";snapshotStateRoot=" << m_snapshotStateRoot.toHex()
+         << ";snapshotDigest=" << m_snapshotDigest.toHex()
          << ";createdAt=" << m_createdAt << "}";
   return output.str();
 }
@@ -774,11 +778,12 @@ PersistentSnapshotSyncManifest::deserialize(const std::string &serialized) {
   }
 
   const std::string sourcePeerId = requireField(fields, "sourcePeerId");
-  const std::string snapshotBlockHash =
-      requireField(fields, "snapshotBlockHash");
-  const std::string snapshotStateRoot =
-      requireField(fields, "snapshotStateRoot");
-  const std::string snapshotDigest = requireField(fields, "snapshotDigest");
+  const crypto::Hash256 snapshotBlockHash = crypto::Hash256::parseHex(
+      requireField(fields, "snapshotBlockHash"), "snapshotBlockHash");
+  const crypto::Hash256 snapshotStateRoot = crypto::Hash256::parseHex(
+      requireField(fields, "snapshotStateRoot"), "snapshotStateRoot");
+  const crypto::Hash256 snapshotDigest = crypto::Hash256::parseHex(
+      requireField(fields, "snapshotDigest"), "snapshotDigest");
   const std::uint64_t snapshotHeight =
       parseU64Strict(requireField(fields, "snapshotHeight"), "snapshotHeight");
   const std::int64_t createdAt =
@@ -1552,8 +1557,8 @@ std::vector<unsigned char> PersistentBlockStateSyncCodec::encodeCheckpoint(
   writeHeader(writer, "PersistentSyncCheckpoint");
   writer.writeString(checkpoint.schemaVersion());
   writer.writeUInt64(checkpoint.finalizedHeight());
-  writer.writeString(checkpoint.finalizedBlockHash());
-  writer.writeString(checkpoint.finalizedStateRoot());
+  writer.writeHash(checkpoint.finalizedBlockHash());
+  writer.writeHash(checkpoint.finalizedStateRoot());
   writer.writeUInt32(encodeStatus(checkpoint.status()));
   writer.writeString(checkpoint.sourcePeerId());
   writer.writeInt64(checkpoint.updatedAt());
@@ -1567,8 +1572,8 @@ PersistentSyncCheckpoint PersistentBlockStateSyncCodec::decodeCheckpoint(
 
   const std::string schemaVersion = reader.readString();
   const std::uint64_t finalizedHeight = reader.readUInt64();
-  const std::string finalizedBlockHash = reader.readString();
-  const std::string finalizedStateRoot = reader.readString();
+  const crypto::Hash256 finalizedBlockHash = reader.readHash();
+  const crypto::Hash256 finalizedStateRoot = reader.readHash();
   const PersistentSyncStatus status = decodeStatus(reader.readUInt32());
   const std::string sourcePeerId = reader.readString();
   const std::int64_t updatedAt = reader.readInt64();
@@ -1584,7 +1589,7 @@ PersistentSyncCheckpoint PersistentBlockStateSyncCodec::decodeCheckpoint(
   return checkpoint;
 }
 
-std::string PersistentBlockStateSyncCodec::hashCheckpoint(
+crypto::Hash256 PersistentBlockStateSyncCodec::hashCheckpoint(
     const PersistentSyncCheckpoint &checkpoint) {
   return serialization::CanonicalHash::hashBytes(
       encodeCheckpoint(checkpoint), "NODO_PERSISTENT_SYNC_CHECKPOINT_HASH_V1");
@@ -1595,10 +1600,10 @@ std::vector<unsigned char> PersistentBlockStateSyncCodec::encodeBlockSyncItem(
   serialization::CanonicalWriter writer;
   writeHeader(writer, "PersistentBlockSyncItem");
   writer.writeUInt64(item.height());
-  writer.writeString(item.blockHash());
-  writer.writeString(item.previousBlockHash());
+  writer.writeHash(item.blockHash());
+  writer.writeHash(item.previousBlockHash());
   writer.writeString(item.serializedBlock());
-  writer.writeString(item.finalizedStateRoot());
+  writer.writeHash(item.finalizedStateRoot());
   writer.writeInt64(item.createdAt());
   writer.writeString(item.serializedFinalizedRecord());
   return writer.bytes();
@@ -1610,10 +1615,10 @@ PersistentBlockSyncItem PersistentBlockStateSyncCodec::decodeBlockSyncItem(
   readHeader(reader, "PersistentBlockSyncItem");
 
   const std::uint64_t height = reader.readUInt64();
-  const std::string blockHash = reader.readString();
-  const std::string previousBlockHash = reader.readString();
+  const crypto::Hash256 blockHash = reader.readHash();
+  const crypto::Hash256 previousBlockHash = reader.readHash();
   const std::string serializedBlock = reader.readString();
-  const std::string finalizedStateRoot = reader.readString();
+  const crypto::Hash256 finalizedStateRoot = reader.readHash();
   const std::int64_t createdAt = reader.readInt64();
   const std::string serializedFinalizedRecord = reader.readString();
 
@@ -1676,7 +1681,7 @@ PersistentBlockSyncBatch PersistentBlockStateSyncCodec::decodeBlockSyncBatch(
   return batch;
 }
 
-std::string PersistentBlockStateSyncCodec::hashBlockSyncBatch(
+crypto::Hash256 PersistentBlockStateSyncCodec::hashBlockSyncBatch(
     const PersistentBlockSyncBatch &batch) {
   return serialization::CanonicalHash::hashBytes(
       encodeBlockSyncBatch(batch), "NODO_PERSISTENT_BLOCK_SYNC_BATCH_HASH_V1");
@@ -1689,9 +1694,9 @@ PersistentBlockStateSyncCodec::encodeSnapshotManifest(
   writeHeader(writer, "PersistentSnapshotSyncManifest");
   writer.writeString(manifest.sourcePeerId());
   writer.writeUInt64(manifest.snapshotHeight());
-  writer.writeString(manifest.snapshotBlockHash());
-  writer.writeString(manifest.snapshotStateRoot());
-  writer.writeString(manifest.snapshotDigest());
+  writer.writeHash(manifest.snapshotBlockHash());
+  writer.writeHash(manifest.snapshotStateRoot());
+  writer.writeHash(manifest.snapshotDigest());
   writer.writeInt64(manifest.createdAt());
   return writer.bytes();
 }
@@ -1704,9 +1709,9 @@ PersistentBlockStateSyncCodec::decodeSnapshotManifest(
 
   const std::string sourcePeerId = reader.readString();
   const std::uint64_t snapshotHeight = reader.readUInt64();
-  const std::string snapshotBlockHash = reader.readString();
-  const std::string snapshotStateRoot = reader.readString();
-  const std::string snapshotDigest = reader.readString();
+  const crypto::Hash256 snapshotBlockHash = reader.readHash();
+  const crypto::Hash256 snapshotStateRoot = reader.readHash();
+  const crypto::Hash256 snapshotDigest = reader.readHash();
   const std::int64_t createdAt = reader.readInt64();
 
   PersistentSnapshotSyncManifest manifest(sourcePeerId, snapshotHeight,
@@ -1720,7 +1725,7 @@ PersistentBlockStateSyncCodec::decodeSnapshotManifest(
   return manifest;
 }
 
-std::string PersistentBlockStateSyncCodec::hashSnapshotManifest(
+crypto::Hash256 PersistentBlockStateSyncCodec::hashSnapshotManifest(
     const PersistentSnapshotSyncManifest &manifest) {
   return serialization::CanonicalHash::hashBytes(
       encodeSnapshotManifest(manifest),

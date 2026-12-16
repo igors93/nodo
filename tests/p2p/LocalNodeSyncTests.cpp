@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "p2p/LocalNodeSync.hpp"
 #include "consensus/ForkChoice.hpp"
 #include "core/Block.hpp"
@@ -71,7 +72,7 @@ PeerInfo peer(const std::string& id, std::uint64_t height) {
     return PeerInfo(
         id,
         "127.0.0.1:9001",
-        "nodo/0.7",
+        "nodo/0.8",
         height,
         kTimestamp
     );
@@ -86,7 +87,7 @@ void testRequestsBlocksFromLongerPeer() {
     const ChainForkSummary remoteSummary(
         3,
         2,
-        "remote-latest-hash"
+        nodo::test::testHash("remote-latest-hash")
     );
 
     const auto plan =
@@ -176,7 +177,7 @@ void testRejectsRemoteCheckpointAheadOfRemoteTip() {
         localChain.latestBlock().hash(),
         FinalizedCheckpoint(
             1,
-            "remote-finalized-hash",
+            nodo::test::testHash("remote-finalized-hash"),
             localChain.latestBlock().hash(),
             1,
             kTimestamp + 35
@@ -208,7 +209,7 @@ void testRejectsInvalidPeerMetadata() {
     const ChainForkSummary remoteSummary(
         2,
         1,
-        "remote-latest-hash"
+        nodo::test::testHash("remote-latest-hash")
     );
 
     const auto plan =
@@ -216,7 +217,7 @@ void testRejectsInvalidPeerMetadata() {
             PeerInfo(
                 "local peer bad",
                 "127.0.0.1:9001",
-                "nodo/0.7",
+                "nodo/0.8",
                 0,
                 kTimestamp
             ),

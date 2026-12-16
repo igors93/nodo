@@ -1,6 +1,9 @@
 #ifndef NODO_STORAGE_BLOCK_SNAPSHOT_HEADER_HPP
 #define NODO_STORAGE_BLOCK_SNAPSHOT_HEADER_HPP
 
+#include "core/BlockParent.hpp"
+#include "crypto/Hash256.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -38,21 +41,23 @@ public:
 
     BlockSnapshotHeader(
         std::uint64_t blockIndex,
-        std::string previousHash,
-        std::string blockHash,
+        core::BlockParent parent,
+        crypto::Hash256 blockHash,
         std::int64_t timestamp,
         std::size_t recordCount,
         std::string headerPayload,
-        std::string calculatedHash
+        crypto::Hash256 calculatedHash
     );
 
     std::uint64_t blockIndex() const;
-    const std::string& previousHash() const;
-    const std::string& blockHash() const;
+    const core::BlockParent& parent() const;
+    // The committed parent ID (all-zero for genesis).
+    const crypto::Hash256& previousHash() const;
+    const crypto::Hash256& blockHash() const;
     std::int64_t timestamp() const;
     std::size_t recordCount() const;
     const std::string& headerPayload() const;
-    const std::string& calculatedHash() const;
+    const crypto::Hash256& calculatedHash() const;
 
     bool isGenesisHeader() const;
     bool isValid() const;
@@ -64,21 +69,13 @@ private:
         const std::string& filePath
     );
 
-    static bool isSafeHash(
-        const std::string& hash
-    );
-
-    static bool isSafePreviousHash(
-        const std::string& previousHash
-    );
-
     std::uint64_t m_blockIndex;
-    std::string m_previousHash;
-    std::string m_blockHash;
+    core::BlockParent m_parent;
+    crypto::Hash256 m_blockHash;
     std::int64_t m_timestamp;
     std::size_t m_recordCount;
     std::string m_headerPayload;
-    std::string m_calculatedHash;
+    crypto::Hash256 m_calculatedHash;
 };
 
 } // namespace nodo::storage

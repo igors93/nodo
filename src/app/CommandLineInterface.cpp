@@ -408,10 +408,10 @@ CommandLineResult submitSignedTransactionToPersistentMempool(
          << "Type: " << core::transactionTypeToString(signedTransaction.type())
          << "\n"
          << "Nonce: " << signedTransaction.nonce() << "\n"
-         << "Transaction id: " << persisted.transactionId() << "\n";
+         << "Transaction id: " << core::optionalRootToText(persisted.transactionId()) << "\n";
 
   if (signedTransaction.type() == core::TransactionType::GOVERNANCE_PROPOSE) {
-    output << "Proposal id: " << signedTransaction.id() << "\n";
+    output << "Proposal id: " << signedTransaction.id().toHex() << "\n";
   } else if (signedTransaction.type() ==
              core::TransactionType::GOVERNANCE_VOTE) {
     output << "Proposal id: " << signedTransaction.toAddress() << "\n";
@@ -725,7 +725,7 @@ CommandLineInterface::executeInit(const CommandLineOptions &options) {
          << "Chain id: " << result.manifest().chainId() << "\n"
          << "Genesis id: " << result.manifest().genesisConfigId() << "\n"
          << "Latest height: " << result.manifest().latestBlockHeight() << "\n"
-         << "Latest state root: " << result.manifest().latestStateRoot()
+         << "Latest state root: " << result.manifest().latestStateRoot().toHex()
          << "\n";
 
   return CommandLineResult::success(output.str());
@@ -762,8 +762,8 @@ CommandLineInterface::executeStatus(const CommandLineOptions &options) {
          << "Network: " << manifest.networkName() << "\n"
          << "Protocol: " << manifest.protocolVersion() << "\n"
          << "Latest height: " << manifest.latestBlockHeight() << "\n"
-         << "Latest hash: " << manifest.latestBlockHash() << "\n"
-         << "Latest state root: " << manifest.latestStateRoot() << "\n"
+         << "Latest hash: " << manifest.latestBlockHash().toHex() << "\n"
+         << "Latest state root: " << manifest.latestStateRoot().toHex() << "\n"
          << "Validators: " << manifest.validatorCount() << "\n"
          << "Peers: " << manifest.peerCount() << "\n";
 
@@ -828,8 +828,8 @@ CommandLineInterface::executeReload(const CommandLineOptions &options) {
   output << "Nodo runtime reloaded.\n"
          << "Data directory: " << options.dataDirectory.string() << "\n"
          << "Latest height: " << load.manifest().latestBlockHeight() << "\n"
-         << "Latest hash: " << load.manifest().latestBlockHash() << "\n"
-         << "Latest state root: " << load.manifest().latestStateRoot() << "\n"
+         << "Latest hash: " << load.manifest().latestBlockHash().toHex() << "\n"
+         << "Latest state root: " << load.manifest().latestStateRoot().toHex() << "\n"
          << "Loaded finalized blocks: " << load.loadedBlockCount() << "\n"
          << "Loaded mempool transactions: "
          << load.loadedMempoolTransactionCount() << "\n";
@@ -1148,7 +1148,8 @@ CommandLineInterface::executeDiagnostics(const CommandLineOptions &options) {
           params, registeredGenesisId, manifestGenesisId,
           config::networkClassToString(params.networkClass()),
           manifest.loaded() ? manifest.manifest().latestBlockHeight() : 0,
-          manifest.loaded() ? manifest.manifest().latestBlockHash() : "",
+          manifest.loaded() ? manifest.manifest().latestBlockHash().toHex()
+                            : std::string(),
           manifest.loaded() ? manifest.manifest().validatorCount()
                             : genesisConfig.bootstrapValidators().size(),
           manifest.loaded() ? manifest.manifest().peerCount() : 0,
@@ -1589,7 +1590,7 @@ CommandLineInterface::executeValidatorList(const CommandLineOptions &options) {
          << "Total consensus weight: "
          << load.runtime().validatorRegistry().totalConsensusWeight() << "\n"
          << "Validator set root: "
-         << load.runtime().validatorRegistry().validatorSetRoot() << "\n";
+         << load.runtime().validatorRegistry().validatorSetRoot().toHex() << "\n";
 
   for (const std::string &validator : validators) {
     const core::ValidatorRegistryEntry *entry =
@@ -1753,7 +1754,7 @@ CommandLineResult CommandLineInterface::executeSubmitTransaction(
          << "From: " << transaction.fromAddress() << "\n"
          << "To: " << transaction.toAddress() << "\n"
          << "Nonce: " << transaction.nonce() << "\n"
-         << "Transaction id: " << persisted.transactionId() << "\n"
+         << "Transaction id: " << core::optionalRootToText(persisted.transactionId()) << "\n"
          << "Mempool file: " << persisted.path().string() << "\n";
 
   return CommandLineResult::success(output.str());
@@ -2264,7 +2265,7 @@ CommandLineInterface::executeProduceBlock(const CommandLineOptions &options) {
 
   output << "Nodo block finalized and persisted.\n"
          << "Block height: " << pipeline.block().index() << "\n"
-         << "Block hash: " << pipeline.block().hash() << "\n"
+         << "Block hash: " << pipeline.block().hash().toHex() << "\n"
          << "Transactions finalized: "
          << pipeline.finalizedTransactionIds().size() << "\n"
          << "Persistent mempool updated by finalization commit.\n"
@@ -2274,7 +2275,7 @@ CommandLineInterface::executeProduceBlock(const CommandLineOptions &options) {
                 .string()
          << "\n"
          << "Manifest latest height: " << manifest.latestBlockHeight() << "\n"
-         << "Manifest latest state root: " << manifest.latestStateRoot()
+         << "Manifest latest state root: " << manifest.latestStateRoot().toHex()
          << "\n";
 
   return CommandLineResult::success(output.str());
@@ -2785,7 +2786,7 @@ CommandLineInterface::executeValidatorExit(const CommandLineOptions &options) {
   std::ostringstream out;
   out << "Validator exit request submitted.\n"
       << "Validator: " << validatorAddr << "\n"
-      << "Transaction id: " << persisted.transactionId() << "\n";
+      << "Transaction id: " << core::optionalRootToText(persisted.transactionId()) << "\n";
   return CommandLineResult::success(out.str());
 }
 
@@ -2914,7 +2915,7 @@ CommandLineResult CommandLineInterface::executeValidatorUnjail(
   std::ostringstream out;
   out << "Validator unjail request submitted.\n"
       << "Validator: " << validatorAddr << "\n"
-      << "Transaction id: " << persisted.transactionId() << "\n";
+      << "Transaction id: " << core::optionalRootToText(persisted.transactionId()) << "\n";
   return CommandLineResult::success(out.str());
 }
 

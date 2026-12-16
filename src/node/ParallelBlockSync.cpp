@@ -58,14 +58,14 @@ std::string SyncProgress::serialize() const {
 // ---------------------------------------------------------------------------
 
 bool SyncCheckpoint::isValid() const {
-    return height > 0 && !blockHash.empty();
+    return height > 0 && !blockHash.isZero();
 }
 
 std::string SyncCheckpoint::serialize() const {
     std::ostringstream oss;
     oss << "SyncCheckpoint{"
         << "height=" << height
-        << ";blockHash=" << blockHash
+        << ";blockHash=" << blockHash.toHex()
         << ";timestamp=" << timestamp
         << "}";
     return oss.str();
@@ -96,7 +96,7 @@ SyncProgress ParallelBlockSync::beginSync(
     m_pendingHeaders.clear();
     m_pendingBodies.clear();
     m_verifiedHeaders.clear();
-    m_lastAppliedHeaderHash.clear();
+    m_lastAppliedHeaderHash.reset();
 
     return m_progress;
 }
@@ -140,7 +140,7 @@ bool ParallelBlockSync::onHeadersReceived(
     struct StagedHeader {
         std::uint64_t height;
         std::string serialized;
-        std::string hash;
+        crypto::Hash256 hash;
     };
     std::vector<StagedHeader> stagedHeaders;
     stagedHeaders.reserve(serializedHeaders.size());
@@ -167,14 +167,14 @@ bool ParallelBlockSync::onHeadersReceived(
         }
 
         if (!stagedHeaders.empty() &&
-            block.previousHash() != stagedHeaders.back().hash) {
+            !block.parent().references(stagedHeaders.back().hash)) {
             return false;
         }
 
         if (stagedHeaders.empty() && height > nextRequiredHeight) {
             const auto predecessor = m_verifiedHeaders.find(height - 1);
             if (predecessor == m_verifiedHeaders.end() ||
-                block.previousHash() != predecessor->second) {
+                !block.parent().references(predecessor->second)) {
                 return false;
             }
         }
@@ -182,8 +182,8 @@ bool ParallelBlockSync::onHeadersReceived(
         if (stagedHeaders.empty() &&
             height == nextRequiredHeight &&
             m_progress.blocksApplied > 0) {
-            if (m_lastAppliedHeaderHash.empty() ||
-                block.previousHash() != m_lastAppliedHeaderHash) {
+            if (!m_lastAppliedHeaderHash.has_value() ||
+                !block.parent().references(*m_lastAppliedHeaderHash)) {
                 return false;
             }
         }
@@ -212,7 +212,7 @@ bool ParallelBlockSync::onHeadersReceived(
         const auto successorBlock =
             nodo::core::Block::deserialize(successor->second);
         if (!successorBlock.has_value() ||
-            successorBlock->previousHash() != stagedHeaders.back().hash) {
+            !successorBlock->parent().references(stagedHeaders.back().hash)) {
             return false;
         }
     }
@@ -351,7 +351,7 @@ SyncProgress ParallelBlockSync::progress() const {
 
 bool ParallelBlockSync::matchesCheckpoint(
     std::uint64_t height,
-    const std::string& blockHash
+    const crypto::Hash256& blockHash
 ) const {
     for (const auto& cp : m_checkpoints) {
         if (cp.height == height) {
@@ -367,7 +367,7 @@ void ParallelBlockSync::reset() {
     m_pendingHeaders.clear();
     m_pendingBodies.clear();
     m_verifiedHeaders.clear();
-    m_lastAppliedHeaderHash.clear();
+    m_lastAppliedHeaderHash.reset();
 }
 
 void ParallelBlockSync::updatePhase() {

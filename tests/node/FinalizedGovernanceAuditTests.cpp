@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/FinalizedGovernanceAudit.hpp"
 
 #include "../common/GovernanceLifecycleFixtures.hpp"
@@ -46,7 +47,7 @@ makeArtifact(node::FinalizedTreasurySection treasurySection =
                  node::FinalizedTreasurySection{}) {
   return node::FinalizedBlockArtifact(
       core::Block::createGenesisBlock({minimalRecord()}, kTimestamp),
-      "governance-audit-post-state-root", utils::Amount{},
+      nodo::test::testHash("governance-audit-post-state-root"), utils::Amount{},
       economics::SupplyDelta{}, {}, {}, {}, {}, {}, {}, {},
       node::MonetaryFirewallAudit{}, node::GenesisTreasurySnapshot{},
       node::ProtectionRewardBudget{}, {}, {}, node::ProtectionRewardSummary{},

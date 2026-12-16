@@ -6,7 +6,7 @@ Apalache configuration [`NodoConsensusV1.cfg`](NodoConsensusV1.cfg) and the
 executable finite-state checker `V1ConsensusFormalModel` verify single-height
 safety, validity, crash-recovery vote exclusivity, accountable quorum
 intersection and post-GST finality reachability for the v1 consensus rules.
-`nodo/0.7` still contains the legacy unlock (`4.1`) and nil-vote persistence
+`nodo/0.8` still contains the legacy unlock (`4.1`) and nil-vote persistence
 (`4.2`) defects; Phase 4 migration remains mandatory before v1 can be
 advertised.
 
@@ -153,7 +153,7 @@ it detects the exact consensus defects tracked in Phase 4:
 ## Consequences and remaining gates
 
 This decision closes Roadmap `1.15` for the Phase 1 specification contract. It
-does not mean the live `nodo/0.7` runtime already implements the modeled state
+does not mean the live `nodo/0.8` runtime already implements the modeled state
 machine. Phase `4.1` must replace the live lock/unlock and proposal
 justification rules in `ConsensusRoundManager`, `ProposalJustification` and
 `ConsensusEventLoop`; Phase `4.2` must enforce durable persistence before every

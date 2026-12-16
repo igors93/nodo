@@ -3,21 +3,15 @@
 #include "core/MerkleTree.hpp"
 #include "core/SparseMerkleTree.hpp"
 #include "core/ValidatorRegistry.hpp"
-#include "crypto/hash.h"
 #include "serialization/CanonicalWriter.hpp"
 
 #include <sstream>
+#include <string_view>
 #include <vector>
 
 namespace nodo::core {
 
 namespace {
-
-std::string accountSmtKey(const std::string &address) {
-  char addressHash[NODO_HASH_BUFFER_SIZE] = {0};
-  nodo_hash_string(address.c_str(), addressHash, sizeof(addressHash));
-  return std::string(addressHash);
-}
 
 std::string accountLeafPayload(const AccountState &account) {
   std::ostringstream oss;
@@ -31,16 +25,10 @@ std::string accountLeafPayload(const AccountState &account) {
 SparseMerkleTree buildAccountStateTree(const AccountStateView &view) {
   SparseMerkleTree smt;
   for (const auto &account : view.accounts()) {
-    smt.update(accountSmtKey(account.address()),
+    smt.update(StateRootCalculator::addressKey(account.address()),
                MerkleTree::hashLeaf(accountLeafPayload(account)));
   }
   return smt;
-}
-
-std::string validatorSmtKey(const std::string &address) {
-  char addressHash[NODO_HASH_BUFFER_SIZE] = {0};
-  nodo_hash_string(address.c_str(), addressHash, sizeof(addressHash));
-  return std::string(addressHash);
 }
 
 std::string validatorLeafPayload(const ValidatorRegistryEntry &entry) {
@@ -55,7 +43,7 @@ SparseMerkleTree buildValidatorStateTree(const ValidatorRegistry &registry) {
   SparseMerkleTree smt;
   for (const auto &address : registry.validatorAddresses()) {
     const auto *entry = registry.entryForAddress(address);
-    smt.update(validatorSmtKey(address),
+    smt.update(StateRootCalculator::addressKey(address),
                MerkleTree::hashLeaf(validatorLeafPayload(*entry)));
   }
   return smt;
@@ -63,10 +51,16 @@ SparseMerkleTree buildValidatorStateTree(const ValidatorRegistry &registry) {
 
 } // namespace
 
-std::string
+crypto::Hash256 StateRootCalculator::addressKey(const std::string &address) {
+  // Addresses are text identifiers; the key preimage ends at the first NUL
+  // byte as it always has.
+  return crypto::sha256(std::string_view(address.c_str()));
+}
+
+std::optional<crypto::Hash256>
 StateRootCalculator::calculateAccountStateRoot(const AccountStateView &view) {
   if (!view.isValid()) {
-    return "";
+    return std::nullopt;
   }
 
   return buildAccountStateTree(view).root();
@@ -74,58 +68,60 @@ StateRootCalculator::calculateAccountStateRoot(const AccountStateView &view) {
 
 std::string StateRootCalculator::canonicalAccountStatePayload(
     const AccountStateView &view) {
-  if (!view.isValid()) {
+  const std::optional<crypto::Hash256> root = calculateAccountStateRoot(view);
+  if (!root.has_value()) {
     return "";
   }
 
   std::ostringstream oss;
   oss << "NODO_ACCOUNT_STATE_ROOT_V2{";
-
   const std::vector<AccountState> accounts = view.accounts();
   oss << "accountCount=" << accounts.size()
-      << ";merkleRoot=" << calculateAccountStateRoot(view) << "}";
-
+      << ";merkleRoot=" << root->toHex() << "}";
   return oss.str();
 }
 
-std::string StateRootCalculator::calculateValidatorStateRoot(
+std::optional<crypto::Hash256> StateRootCalculator::calculateValidatorStateRoot(
     const ValidatorRegistry &registry) {
   if (!registry.isValid()) {
-    return "";
+    return std::nullopt;
   }
 
   return buildValidatorStateTree(registry).root();
 }
 
-std::string StateRootCalculator::calculateProtocolStateRoot(
+std::optional<crypto::Hash256> StateRootCalculator::calculateProtocolStateRoot(
     const AccountStateView &view,
     const std::map<std::string, std::string> &deterministicDomains) {
-  const std::string accountRoot = calculateAccountStateRoot(view);
-  if (accountRoot.empty()) {
-    return "";
+  const std::optional<crypto::Hash256> accountRoot =
+      calculateAccountStateRoot(view);
+  if (!accountRoot.has_value()) {
+    return std::nullopt;
   }
+
   if (deterministicDomains.empty()) {
     return accountRoot;
   }
 
   std::vector<std::string> leaves;
   serialization::CanonicalWriter accountLeaf;
-  accountLeaf.writeString("NODO_STATE_DOMAIN_V2");
+  accountLeaf.writeString("NODO_STATE_DOMAIN_V3");
   accountLeaf.writeString("accounts");
-  accountLeaf.writeString(accountRoot);
+  accountLeaf.writeHash(*accountRoot);
   leaves.push_back(accountLeaf.byteString());
 
   for (const auto &[domain, payload] : deterministicDomains) {
     if (domain.empty() || domain == "accounts" || payload.empty()) {
-      return "";
+      return std::nullopt;
     }
 
     serialization::CanonicalWriter domainLeaf;
-    domainLeaf.writeString("NODO_STATE_DOMAIN_V2");
+    domainLeaf.writeString("NODO_STATE_DOMAIN_V3");
     domainLeaf.writeString(domain);
     domainLeaf.writeString(payload);
     leaves.push_back(domainLeaf.byteString());
   }
+
   return MerkleTree::buildRoot(leaves);
 }
 
@@ -136,7 +132,7 @@ StateRootCalculator::accountInclusionProof(const AccountStateView &view,
     return MerkleProof();
   }
 
-  return buildAccountStateTree(view).generateProof(accountSmtKey(address));
+  return buildAccountStateTree(view).generateProof(addressKey(address));
 }
 
 } // namespace nodo::core

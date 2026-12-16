@@ -166,8 +166,8 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntime(
     }
 
     audit.checked();
-    if (chain.latestBlock().hash().empty()) {
-        return audit.fail("Chain tip hash is empty.");
+    if (chain.latestBlock().hash().isZero()) {
+        return audit.fail("Chain tip hash is unset.");
     }
 
     audit.checked();
@@ -223,15 +223,15 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntime(
     }
 
     try {
-        const std::string latestStateRoot =
+        const std::optional<crypto::Hash256> latestStateRoot =
             RuntimeStateVerifier::calculateLatestStateRoot(
                 runtime.config().genesisConfig(),
                 chain
             );
 
         audit.checked();
-        if (latestStateRoot.empty()) {
-            return audit.fail("Latest state root is empty.");
+        if (!latestStateRoot.has_value()) {
+            return audit.fail("Latest state root is absent.");
         }
     } catch (const std::exception& error) {
         return audit.fail(std::string("Latest state root calculation failed: ") + error.what());

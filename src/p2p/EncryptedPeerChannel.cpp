@@ -96,7 +96,8 @@ std::string hashText(
     const std::string& value,
     const std::string& domain
 ) {
-    return serialization::CanonicalHash::hashString(value, domain);
+    // Transport key-schedule text (roadmap 5.2 replaces this handshake).
+    return serialization::CanonicalHash::hashString(value, domain).toHex();
 }
 
 using CipherContextPtr =

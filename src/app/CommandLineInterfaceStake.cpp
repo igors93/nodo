@@ -311,14 +311,14 @@ CommandLineInterface::executeStakeLock(const CommandLineOptions &options) {
         << "  \"amount\": " << options.amountRaw << ",\n"
         << "  \"type\": \"" << core::transactionTypeToString(tx.type())
         << "\",\n"
-        << "  \"transactionId\": \"" << persisted.transactionId() << "\"\n"
+        << "  \"transactionId\": \"" << core::optionalRootToText(persisted.transactionId()) << "\"\n"
         << "}\n";
   } else {
     out << label << " submitted.\n"
         << "Validator: " << validatorAddr << "\n"
         << "Amount: " << options.amountRaw << " raw units\n"
         << "Type: " << core::transactionTypeToString(tx.type()) << "\n"
-        << "Transaction id: " << persisted.transactionId() << "\n";
+        << "Transaction id: " << core::optionalRootToText(persisted.transactionId()) << "\n";
   }
   return CommandLineResult::success(out.str());
 }

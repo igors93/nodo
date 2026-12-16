@@ -31,12 +31,6 @@ CoinLotTransactionValidationResult CoinLotTransactionValidator::validateTransfer
         );
     }
 
-    if (transaction.id().empty()) {
-        return CoinLotTransactionValidationResult::invalid(
-            "Transaction id is empty."
-        );
-    }
-
     if (transaction.fromAddress().empty() || transaction.toAddress().empty()) {
         return CoinLotTransactionValidationResult::invalid(
             "Transfer addresses cannot be empty."
@@ -257,7 +251,7 @@ CoinLotTransferPlan CoinLotTransactionValidator::buildTransferPlan(
         collected - totalDebit;
 
     CoinLotTransferPlan plan(
-        transaction.id(),
+        transaction.id().toHex(),
         transaction.fromAddress(),
         transaction.toAddress(),
         inputLotIds,
@@ -474,7 +468,7 @@ std::string CoinLotTransactionValidator::createTransferOutputCoinLotId(
     std::ostringstream oss;
 
     oss << "coinlot_from_tx_"
-        << transaction.id()
+        << transaction.id().toHex()
         << "_input_"
         << inputLot.id()
         << "_"

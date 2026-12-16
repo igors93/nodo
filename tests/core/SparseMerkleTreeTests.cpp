@@ -1,5 +1,5 @@
 #include "core/SparseMerkleTree.hpp"
-#include "crypto/hash.h"
+#include "crypto/Hash256.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -15,37 +15,37 @@ void requireCondition(
     }
 }
 
-std::string hashString(const std::string& input) {
-    char output[NODO_HASH_BUFFER_SIZE] = {0};
-    nodo_hash_string(input.c_str(), output, sizeof(output));
-    return std::string(output);
+using nodo::crypto::Hash256;
+
+Hash256 hashString(const std::string& input) {
+    return nodo::crypto::sha256(input);
 }
 
-// Generate a valid 64-character hex key from a seed
-std::string makeKey(const std::string& seed) {
+// Generate a 256-bit key from a seed
+Hash256 makeKey(const std::string& seed) {
     return hashString(seed);
 }
 
 void testEmptyTree() {
     nodo::core::SparseMerkleTree smt;
-    std::string emptyRoot = smt.root();
+    Hash256 emptyRoot = smt.root();
     
-    requireCondition(!emptyRoot.empty(), "Empty root should not be empty");
+    requireCondition(!emptyRoot.isZero(), "Empty root should not be zero");
     
     // An empty SMT root should match proof verification of empty leaf
-    std::string key = makeKey("non-existent");
+    Hash256 key = makeKey("non-existent");
     nodo::core::MerkleProof proof = smt.generateProof(key);
     requireCondition(proof.verify(emptyRoot), "Proof for empty tree should verify against empty root");
 }
 
 void testOrderIndependence() {
-    std::string k1 = makeKey("key1");
-    std::string k2 = makeKey("key2");
-    std::string k3 = makeKey("key3");
+    Hash256 k1 = makeKey("key1");
+    Hash256 k2 = makeKey("key2");
+    Hash256 k3 = makeKey("key3");
     
-    std::string v1 = hashString("val1");
-    std::string v2 = hashString("val2");
-    std::string v3 = hashString("val3");
+    Hash256 v1 = hashString("val1");
+    Hash256 v2 = hashString("val2");
+    Hash256 v3 = hashString("val3");
 
     // SMT 1: 1, 2, 3
     nodo::core::SparseMerkleTree smt1;
@@ -63,16 +63,16 @@ void testOrderIndependence() {
 }
 
 void testUpdateValue() {
-    std::string k1 = makeKey("key1");
-    std::string v1 = hashString("val1");
-    std::string v2 = hashString("val2");
+    Hash256 k1 = makeKey("key1");
+    Hash256 v1 = hashString("val1");
+    Hash256 v2 = hashString("val2");
 
     nodo::core::SparseMerkleTree smt;
     smt.update(k1, v1);
-    std::string root1 = smt.root();
+    Hash256 root1 = smt.root();
 
     smt.update(k1, v2);
-    std::string root2 = smt.root();
+    Hash256 root2 = smt.root();
 
     requireCondition(root1 != root2, "Updating key value must change the root");
 
@@ -83,17 +83,17 @@ void testUpdateValue() {
 }
 
 void testProofVerification() {
-    std::string k1 = makeKey("key1");
-    std::string k2 = makeKey("key2");
+    Hash256 k1 = makeKey("key1");
+    Hash256 k2 = makeKey("key2");
     
-    std::string v1 = hashString("val1");
-    std::string v2 = hashString("val2");
+    Hash256 v1 = hashString("val1");
+    Hash256 v2 = hashString("val2");
 
     nodo::core::SparseMerkleTree smt;
     smt.update(k1, v1);
     smt.update(k2, v2);
 
-    std::string root = smt.root();
+    Hash256 root = smt.root();
 
     // Verify inclusion proof for k1
     nodo::core::MerkleProof p1 = smt.generateProof(k1);
@@ -106,7 +106,7 @@ void testProofVerification() {
     requireCondition(p2.leafHash() == v2, "Proof leaf hash must be v2");
 
     // Verify non-inclusion proof for k3
-    std::string k3 = makeKey("key3");
+    Hash256 k3 = makeKey("key3");
     nodo::core::MerkleProof p3 = smt.generateProof(k3);
     requireCondition(p3.verify(root), "Non-inclusion proof for k3 must verify against the SMT root");
     

@@ -94,35 +94,35 @@ public:
   static RuntimeBlockPipelineResult
   finalized(core::Block block, consensus::QuorumCertificate certificate,
             consensus::FinalizedBlockRecord finalizedRecord,
-            std::vector<std::string> finalizedTransactionIds,
-            std::string postStateRoot);
+            std::vector<crypto::Hash256> finalizedTransactionIds,
+            crypto::Hash256 postStateRoot);
 
   static RuntimeBlockPipelineResult
   finalized(core::Block block, consensus::QuorumCertificate certificate,
             consensus::FinalizedBlockRecord finalizedRecord,
-            std::vector<std::string> finalizedTransactionIds,
-            std::string postStateRoot, utils::Amount totalFee);
+            std::vector<crypto::Hash256> finalizedTransactionIds,
+            crypto::Hash256 postStateRoot, utils::Amount totalFee);
 
   static RuntimeBlockPipelineResult
   finalized(core::Block block, consensus::QuorumCertificate certificate,
             consensus::FinalizedBlockRecord finalizedRecord,
-            std::vector<std::string> finalizedTransactionIds,
-            std::string postStateRoot, utils::Amount totalFee,
+            std::vector<crypto::Hash256> finalizedTransactionIds,
+            crypto::Hash256 postStateRoot, utils::Amount totalFee,
             std::vector<RewardDistribution> rewardDistributions);
 
   static RuntimeBlockPipelineResult
   finalized(core::Block block, consensus::QuorumCertificate certificate,
             consensus::FinalizedBlockRecord finalizedRecord,
-            std::vector<std::string> finalizedTransactionIds,
-            std::string postStateRoot, utils::Amount totalFee,
+            std::vector<crypto::Hash256> finalizedTransactionIds,
+            crypto::Hash256 postStateRoot, utils::Amount totalFee,
             std::vector<RewardDistribution> rewardDistributions,
             std::vector<LockedStakePosition> lockedStakePositions);
 
   static RuntimeBlockPipelineResult
   finalized(core::Block block, consensus::QuorumCertificate certificate,
             consensus::FinalizedBlockRecord finalizedRecord,
-            std::vector<std::string> finalizedTransactionIds,
-            std::string postStateRoot, utils::Amount totalFee,
+            std::vector<crypto::Hash256> finalizedTransactionIds,
+            crypto::Hash256 postStateRoot, utils::Amount totalFee,
             std::vector<RewardDistribution> rewardDistributions,
             std::vector<LockedStakePosition> lockedStakePositions,
             std::vector<SecurityScoreRecord> securityScoreRecords);
@@ -130,8 +130,8 @@ public:
   static RuntimeBlockPipelineResult
   finalized(core::Block block, consensus::QuorumCertificate certificate,
             consensus::FinalizedBlockRecord finalizedRecord,
-            std::vector<std::string> finalizedTransactionIds,
-            std::string postStateRoot, utils::Amount totalFee,
+            std::vector<crypto::Hash256> finalizedTransactionIds,
+            crypto::Hash256 postStateRoot, utils::Amount totalFee,
             std::vector<RewardDistribution> rewardDistributions,
             std::vector<LockedStakePosition> lockedStakePositions,
             std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -140,8 +140,8 @@ public:
   static RuntimeBlockPipelineResult
   finalized(core::Block block, consensus::QuorumCertificate certificate,
             consensus::FinalizedBlockRecord finalizedRecord,
-            std::vector<std::string> finalizedTransactionIds,
-            std::string postStateRoot, utils::Amount totalFee,
+            std::vector<crypto::Hash256> finalizedTransactionIds,
+            crypto::Hash256 postStateRoot, utils::Amount totalFee,
             std::vector<RewardDistribution> rewardDistributions,
             std::vector<LockedStakePosition> lockedStakePositions,
             std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -151,8 +151,8 @@ public:
   static RuntimeBlockPipelineResult finalized(
       core::Block block, consensus::QuorumCertificate certificate,
       consensus::FinalizedBlockRecord finalizedRecord,
-      std::vector<std::string> finalizedTransactionIds,
-      std::string postStateRoot, utils::Amount totalFee,
+      std::vector<crypto::Hash256> finalizedTransactionIds,
+      crypto::Hash256 postStateRoot, utils::Amount totalFee,
       std::vector<RewardDistribution> rewardDistributions,
       std::vector<LockedStakePosition> lockedStakePositions,
       std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -163,8 +163,8 @@ public:
   static RuntimeBlockPipelineResult finalized(
       core::Block block, consensus::QuorumCertificate certificate,
       consensus::FinalizedBlockRecord finalizedRecord,
-      std::vector<std::string> finalizedTransactionIds,
-      std::string postStateRoot, utils::Amount totalFee,
+      std::vector<crypto::Hash256> finalizedTransactionIds,
+      crypto::Hash256 postStateRoot, utils::Amount totalFee,
       std::vector<RewardDistribution> rewardDistributions,
       std::vector<LockedStakePosition> lockedStakePositions,
       std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -176,8 +176,8 @@ public:
   static RuntimeBlockPipelineResult finalized(
       core::Block block, consensus::QuorumCertificate certificate,
       consensus::FinalizedBlockRecord finalizedRecord,
-      std::vector<std::string> finalizedTransactionIds,
-      std::string postStateRoot, utils::Amount totalFee,
+      std::vector<crypto::Hash256> finalizedTransactionIds,
+      crypto::Hash256 postStateRoot, utils::Amount totalFee,
       std::vector<RewardDistribution> rewardDistributions,
       std::vector<LockedStakePosition> lockedStakePositions,
       std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -190,8 +190,8 @@ public:
   static RuntimeBlockPipelineResult finalized(
       core::Block block, consensus::QuorumCertificate certificate,
       consensus::FinalizedBlockRecord finalizedRecord,
-      std::vector<std::string> finalizedTransactionIds,
-      std::string postStateRoot, utils::Amount totalFee,
+      std::vector<crypto::Hash256> finalizedTransactionIds,
+      crypto::Hash256 postStateRoot, utils::Amount totalFee,
       std::vector<RewardDistribution> rewardDistributions,
       std::vector<LockedStakePosition> lockedStakePositions,
       std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -207,8 +207,8 @@ public:
   static RuntimeBlockPipelineResult finalized(
       core::Block block, consensus::QuorumCertificate certificate,
       consensus::FinalizedBlockRecord finalizedRecord,
-      std::vector<std::string> finalizedTransactionIds,
-      std::string postStateRoot, utils::Amount totalFee,
+      std::vector<crypto::Hash256> finalizedTransactionIds,
+      crypto::Hash256 postStateRoot, utils::Amount totalFee,
       std::vector<RewardDistribution> rewardDistributions,
       std::vector<LockedStakePosition> lockedStakePositions,
       std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -227,8 +227,8 @@ public:
   static RuntimeBlockPipelineResult finalized(
       core::Block block, consensus::QuorumCertificate certificate,
       consensus::FinalizedBlockRecord finalizedRecord,
-      std::vector<std::string> finalizedTransactionIds,
-      std::string postStateRoot, utils::Amount totalFee,
+      std::vector<crypto::Hash256> finalizedTransactionIds,
+      crypto::Hash256 postStateRoot, utils::Amount totalFee,
       std::vector<RewardDistribution> rewardDistributions,
       std::vector<LockedStakePosition> lockedStakePositions,
       std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -252,8 +252,8 @@ public:
   static RuntimeBlockPipelineResult finalized(
       core::Block block, consensus::QuorumCertificate certificate,
       consensus::FinalizedBlockRecord finalizedRecord,
-      std::vector<std::string> finalizedTransactionIds,
-      std::string postStateRoot, utils::Amount totalFee,
+      std::vector<crypto::Hash256> finalizedTransactionIds,
+      crypto::Hash256 postStateRoot, utils::Amount totalFee,
       std::vector<RewardDistribution> rewardDistributions,
       std::vector<LockedStakePosition> lockedStakePositions,
       std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -280,8 +280,8 @@ public:
   static RuntimeBlockPipelineResult finalized(
       core::Block block, consensus::QuorumCertificate certificate,
       consensus::FinalizedBlockRecord finalizedRecord,
-      std::vector<std::string> finalizedTransactionIds,
-      std::string postStateRoot, utils::Amount totalFee,
+      std::vector<crypto::Hash256> finalizedTransactionIds,
+      crypto::Hash256 postStateRoot, utils::Amount totalFee,
       std::vector<RewardDistribution> rewardDistributions,
       std::vector<LockedStakePosition> lockedStakePositions,
       std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -312,8 +312,8 @@ public:
   static RuntimeBlockPipelineResult finalized(
       core::Block block, consensus::QuorumCertificate certificate,
       consensus::FinalizedBlockRecord finalizedRecord,
-      std::vector<std::string> finalizedTransactionIds,
-      std::string postStateRoot, utils::Amount totalFee,
+      std::vector<crypto::Hash256> finalizedTransactionIds,
+      crypto::Hash256 postStateRoot, utils::Amount totalFee,
       std::vector<RewardDistribution> rewardDistributions,
       std::vector<LockedStakePosition> lockedStakePositions,
       std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -355,8 +355,8 @@ public:
   static RuntimeBlockPipelineResult finalized(
       core::Block block, consensus::QuorumCertificate certificate,
       consensus::FinalizedBlockRecord finalizedRecord,
-      std::vector<std::string> finalizedTransactionIds,
-      std::string postStateRoot, utils::Amount totalFee,
+      std::vector<crypto::Hash256> finalizedTransactionIds,
+      crypto::Hash256 postStateRoot, utils::Amount totalFee,
       std::vector<RewardDistribution> rewardDistributions,
       std::vector<LockedStakePosition> lockedStakePositions,
       std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -397,8 +397,8 @@ public:
   static RuntimeBlockPipelineResult finalized(
       core::Block block, consensus::QuorumCertificate certificate,
       consensus::FinalizedBlockRecord finalizedRecord,
-      std::vector<std::string> finalizedTransactionIds,
-      std::string postStateRoot, utils::Amount totalFee,
+      std::vector<crypto::Hash256> finalizedTransactionIds,
+      crypto::Hash256 postStateRoot, utils::Amount totalFee,
       std::vector<RewardDistribution> rewardDistributions,
       std::vector<LockedStakePosition> lockedStakePositions,
       std::vector<SecurityScoreRecord> securityScoreRecords,
@@ -441,8 +441,8 @@ public:
   const core::Block &block() const;
   const consensus::QuorumCertificate &certificate() const;
   const consensus::FinalizedBlockRecord &finalizedRecord() const;
-  const std::vector<std::string> &finalizedTransactionIds() const;
-  const std::string &postStateRoot() const;
+  const std::vector<crypto::Hash256> &finalizedTransactionIds() const;
+  const crypto::Hash256 &postStateRoot() const;
   utils::Amount totalFee() const;
   const std::vector<RewardDistribution> &rewardDistributions() const;
   const std::vector<LockedStakePosition> &lockedStakePositions() const;
@@ -484,8 +484,8 @@ public:
   const economics::SupplyDelta &supplyDelta() const;
   const std::vector<economics::TreasuryExecutionEvidence> &
   treasuryExecutionEvidence() const;
-  const std::string &snapshotDigest() const;
-  const std::string &receiptsRoot() const;
+  const std::optional<crypto::Hash256> &snapshotDigest() const;
+  const std::optional<crypto::Hash256> &receiptsRoot() const;
 
   std::string serialize() const;
 
@@ -504,8 +504,8 @@ private:
 
   consensus::QuorumCertificate m_certificate;
   consensus::FinalizedBlockRecord m_finalizedRecord;
-  std::vector<std::string> m_finalizedTransactionIds;
-  std::string m_postStateRoot;
+  std::vector<crypto::Hash256> m_finalizedTransactionIds;
+  crypto::Hash256 m_postStateRoot;
   utils::Amount m_totalFee;
   std::vector<RewardDistribution> m_rewardDistributions;
   std::vector<LockedStakePosition> m_lockedStakePositions;
@@ -542,8 +542,8 @@ private:
   ValidatorLifecycleSummary m_validatorLifecycleSummary;
   economics::SupplyDelta m_supplyDelta;
   std::vector<economics::TreasuryExecutionEvidence> m_treasuryExecutionEvidence;
-  std::string m_snapshotDigest;
-  std::string m_receiptsRoot;
+  std::optional<crypto::Hash256> m_snapshotDigest;
+  std::optional<crypto::Hash256> m_receiptsRoot;
 };
 
 /*
@@ -586,7 +586,7 @@ private:
                               const crypto::Signer &localValidatorSigner);
 
   static void removeFinalizedTransactionsFromMempool(
-      NodeRuntime &runtime, const std::vector<std::string> &transactionIds);
+      NodeRuntime &runtime, const std::vector<crypto::Hash256> &transactionIds);
 
   static RuntimeBlockPipelineResult
   applyCertifiedBlock(NodeRuntime &runtime, const core::Block &block,

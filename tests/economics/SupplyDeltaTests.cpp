@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "economics/SupplyDelta.hpp"
 
 #include <cassert>
@@ -21,7 +22,7 @@ nodo::economics::MintRecord makeMint(
         "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(rawUnits),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        epoch, blockHeight, blockHash, 1900000001
+        epoch, blockHeight, nodo::test::testHashText(blockHash), 1900000001
     );
 }
 
@@ -40,7 +41,7 @@ nodo::economics::BurnRecord makeBurn(
 
 void testNoOpDeltaIsValid() {
     const auto delta = nodo::economics::SupplyDelta::noOp(
-        10, "block-hash-A", 1, nodo::utils::Amount::fromRawUnits(1000)
+        10, nodo::test::testHash("block-hash-A"), 1, nodo::utils::Amount::fromRawUnits(1000)
     );
     assert(delta.isValid());
     assert(delta.rejectionReason().empty());
@@ -55,7 +56,7 @@ void testNoOpDeltaIsValid() {
 void testValidMintDelta() {
     // Mint record must match delta's epoch=1, blockHeight=5, blockHash="block-hash-B"
     const nodo::economics::SupplyDelta delta(
-        5, "block-hash-B", 1,
+        5, nodo::test::testHash("block-hash-B"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(200),
         nodo::utils::Amount::fromRawUnits(0),
@@ -70,7 +71,7 @@ void testValidMintDelta() {
 void testValidBurnDelta() {
     // Burn record must match delta's epoch=1, blockHeight=6
     const nodo::economics::SupplyDelta delta(
-        6, "block-hash-C", 1,
+        6, nodo::test::testHash("block-hash-C"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(50),
@@ -83,7 +84,7 @@ void testValidBurnDelta() {
 
 void testEmptyBlockHashRejected() {
     const nodo::economics::SupplyDelta delta(
-        7, "", 1,
+        7, nodo::crypto::Hash256(), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(0),
@@ -98,7 +99,7 @@ void testMintAmountMismatchRejected() {
     // mintedAmount=200 but mint records sum=100
     // Mint matches delta block/epoch to isolate the arithmetic check.
     const nodo::economics::SupplyDelta delta(
-        8, "block-hash-D", 1,
+        8, nodo::test::testHash("block-hash-D"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(200),
         nodo::utils::Amount::fromRawUnits(0),
@@ -113,7 +114,7 @@ void testMintAmountMismatchRejected() {
 void testBurnAmountMismatchRejected() {
     // burnedAmount=100 but burn records sum=50
     const nodo::economics::SupplyDelta delta(
-        9, "block-hash-E", 1,
+        9, nodo::test::testHash("block-hash-E"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(100),
@@ -128,7 +129,7 @@ void testBurnAmountMismatchRejected() {
 void testSupplyAfterMismatchRejected() {
     // supplyBefore=1000, minted=100, burned=0, but supplyAfter=999
     const nodo::economics::SupplyDelta delta(
-        10, "block-hash-F", 1,
+        10, nodo::test::testHash("block-hash-F"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(0),
@@ -152,10 +153,10 @@ void testInvalidMintRecordCausesDeltaRejection() {
     const nodo::economics::MintRecord badMint(
         "", "auth-bad-001", "nodo1r", nodo::utils::Amount::fromRawUnits(100),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        1, 12, "block-hash-H", 1900000001
+        1, 12, nodo::test::testHashText("block-hash-H"), 1900000001
     );
     const nodo::economics::SupplyDelta delta(
-        12, "block-hash-H", 1,
+        12, nodo::test::testHash("block-hash-H"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(0),
@@ -173,7 +174,7 @@ void testInvalidBurnRecordCausesDeltaRejection() {
         "fee", nodo::economics::BurnType::FEE_BURN
     );
     const nodo::economics::SupplyDelta delta(
-        13, "block-hash-I", 1,
+        13, nodo::test::testHash("block-hash-I"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(50),
@@ -187,7 +188,7 @@ void testMintRecordWithEmptyAuthorizationIdCausesDeltaRejection() {
     // Delta with a mint record that has empty authorizationId must be rejected.
     // isValid() on the MintRecord fires first (empty authId), before consistency checks.
     const nodo::economics::SupplyDelta delta(
-        14, "block-hash-J", 1,
+        14, nodo::test::testHash("block-hash-J"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(0),
@@ -201,11 +202,11 @@ void testMintRecordWithEmptyAuthorizationIdCausesDeltaRejection() {
 
 void testDeltaSerializationContainsKeyFields() {
     const auto delta = nodo::economics::SupplyDelta::noOp(
-        100, "block-xyz", 5, nodo::utils::Amount::fromRawUnits(2500)
+        100, nodo::test::testHash("block-xyz"), 5, nodo::utils::Amount::fromRawUnits(2500)
     );
     const std::string s = delta.serialize();
     assert(!s.empty());
-    assert(s.find("block-xyz") != std::string::npos);
+    assert(s.find(nodo::test::testHashText("block-xyz")) != std::string::npos);
     assert(s.find("2500") != std::string::npos);
     assert(s.find("100") != std::string::npos);
 }
@@ -215,7 +216,7 @@ void testDeltaSerializationContainsKeyFields() {
 void testMintEpochMismatchRejected() {
     // Mint has epoch=2 but delta expects epoch=1.
     const nodo::economics::SupplyDelta delta(
-        5, "block-hash-epoch", 1,
+        5, nodo::test::testHash("block-hash-epoch"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(0),
@@ -231,7 +232,7 @@ void testMintEpochMismatchRejected() {
 void testMintSourceBlockIndexMismatchRejected() {
     // Mint has sourceBlockIndex=99 but delta blockHeight=5.
     const nodo::economics::SupplyDelta delta(
-        5, "block-hash-idx", 1,
+        5, nodo::test::testHash("block-hash-idx"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(0),
@@ -247,7 +248,7 @@ void testMintSourceBlockIndexMismatchRejected() {
 void testMintSourceBlockHashMismatchRejected() {
     // Mint has sourceBlockHash="wrong-hash" but delta has "block-hash-real".
     const nodo::economics::SupplyDelta delta(
-        5, "block-hash-real", 1,
+        5, nodo::test::testHash("block-hash-real"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(0),
@@ -263,7 +264,7 @@ void testMintSourceBlockHashMismatchRejected() {
 void testBurnEpochMismatchRejected() {
     // Burn has epoch=3 but delta expects epoch=1.
     const nodo::economics::SupplyDelta delta(
-        7, "block-hash-burn-epoch", 1,
+        7, nodo::test::testHash("block-hash-burn-epoch"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(50),
@@ -279,7 +280,7 @@ void testBurnEpochMismatchRejected() {
 void testBurnBlockHeightMismatchRejected() {
     // Burn has blockHeight=999 but delta expects blockHeight=7.
     const nodo::economics::SupplyDelta delta(
-        7, "block-hash-burn-height", 1,
+        7, nodo::test::testHash("block-hash-burn-height"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(50),
@@ -295,7 +296,7 @@ void testBurnBlockHeightMismatchRejected() {
 void testValidRecordsMatchingDeltaPass() {
     // Explicitly verify all fields match: blockHeight=20, blockHash="block-real", epoch=3.
     const nodo::economics::SupplyDelta delta(
-        20, "block-real", 3,
+        20, nodo::test::testHash("block-real"), 3,
         nodo::utils::Amount::fromRawUnits(5000),
         nodo::utils::Amount::fromRawUnits(200),
         nodo::utils::Amount::fromRawUnits(100),

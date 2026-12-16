@@ -18,13 +18,13 @@ class FinalizedCheckpoint {
 public:
   FinalizedCheckpoint();
 
-  FinalizedCheckpoint(std::uint64_t blockIndex, std::string blockHash,
-                      std::string previousHash, std::uint64_t round,
+  FinalizedCheckpoint(std::uint64_t blockIndex, crypto::Hash256 blockHash,
+                      crypto::Hash256 previousHash, std::uint64_t round,
                       std::int64_t finalizedAt);
 
   std::uint64_t blockIndex() const;
-  const std::string &blockHash() const;
-  const std::string &previousHash() const;
+  const crypto::Hash256 &blockHash() const;
+  const crypto::Hash256 &previousHash() const;
   std::uint64_t round() const;
   std::int64_t finalizedAt() const;
 
@@ -33,8 +33,8 @@ public:
 
 private:
   std::uint64_t m_blockIndex;
-  std::string m_blockHash;
-  std::string m_previousHash;
+  crypto::Hash256 m_blockHash;
+  crypto::Hash256 m_previousHash;
   std::uint64_t m_round;
   std::int64_t m_finalizedAt;
 };
@@ -50,15 +50,15 @@ public:
   ChainForkSummary();
 
   ChainForkSummary(std::size_t chainSize, std::uint64_t latestBlockIndex,
-                   std::string latestBlockHash);
+                   crypto::Hash256 latestBlockHash);
 
   ChainForkSummary(std::size_t chainSize, std::uint64_t latestBlockIndex,
-                   std::string latestBlockHash,
+                   crypto::Hash256 latestBlockHash,
                    FinalizedCheckpoint finalizedCheckpoint);
 
   std::size_t chainSize() const;
   std::uint64_t latestBlockIndex() const;
-  const std::string &latestBlockHash() const;
+  const crypto::Hash256 &latestBlockHash() const;
   bool hasFinalizedCheckpoint() const;
   const FinalizedCheckpoint &finalizedCheckpoint() const;
 
@@ -68,7 +68,7 @@ public:
 private:
   std::size_t m_chainSize;
   std::uint64_t m_latestBlockIndex;
-  std::string m_latestBlockHash;
+  crypto::Hash256 m_latestBlockHash;
   bool m_hasFinalizedCheckpoint;
   FinalizedCheckpoint m_finalizedCheckpoint;
 };

@@ -3,6 +3,7 @@
 
 #include "utils/Amount.hpp"
 #include "core/TransactionType.hpp"
+#include "crypto/Hash256.hpp"
 
 #include <cstdint>
 #include <string>
@@ -24,7 +25,7 @@ public:
     TransactionReceipt();
 
     TransactionReceipt(
-        std::string transactionId,
+        crypto::Hash256 transactionId,
         TransactionType transactionType,
         TransactionReceiptStatus status,
         std::string fromAddress,
@@ -33,13 +34,13 @@ public:
         utils::Amount fee,
         std::uint64_t senderNonceBefore,
         std::uint64_t senderNonceAfter,
-        std::string stateRootAfter,
+        crypto::Hash256 stateRootAfter,
         std::vector<std::string> touchedDomains,
         std::string reason
     );
 
     static TransactionReceipt applied(
-        std::string transactionId,
+        crypto::Hash256 transactionId,
         TransactionType transactionType,
         std::string fromAddress,
         std::string toAddress,
@@ -47,24 +48,24 @@ public:
         utils::Amount fee,
         std::uint64_t senderNonceBefore,
         std::uint64_t senderNonceAfter,
-        std::string stateRootAfter,
+        crypto::Hash256 stateRootAfter,
         std::vector<std::string> touchedDomains
     );
 
     static TransactionReceipt rejected(
-        std::string transactionId,
+        crypto::Hash256 transactionId,
         TransactionType transactionType,
         std::string fromAddress,
         std::string toAddress,
         utils::Amount amount,
         utils::Amount fee,
         std::uint64_t senderNonceBefore,
-        std::string stateRootAfter,
+        crypto::Hash256 stateRootAfter,
         std::vector<std::string> touchedDomains,
         std::string reason
     );
 
-    const std::string& transactionId() const;
+    const crypto::Hash256& transactionId() const;
     TransactionType transactionType() const;
     TransactionReceiptStatus status() const;
     const std::string& fromAddress() const;
@@ -73,7 +74,7 @@ public:
     utils::Amount fee() const;
     std::uint64_t senderNonceBefore() const;
     std::uint64_t senderNonceAfter() const;
-    const std::string& stateRootAfter() const;
+    const crypto::Hash256& stateRootAfter() const;
     const std::vector<std::string>& touchedDomains() const;
     const std::string& reason() const;
 
@@ -83,7 +84,7 @@ public:
     std::string receiptHash() const;
 
 private:
-    std::string m_transactionId;
+    crypto::Hash256 m_transactionId;
     TransactionType m_transactionType;
     TransactionReceiptStatus m_status;
     std::string m_fromAddress;
@@ -92,7 +93,7 @@ private:
     utils::Amount m_fee;
     std::uint64_t m_senderNonceBefore;
     std::uint64_t m_senderNonceAfter;
-    std::string m_stateRootAfter;
+    crypto::Hash256 m_stateRootAfter;
     std::vector<std::string> m_touchedDomains;
     std::string m_reason;
 };

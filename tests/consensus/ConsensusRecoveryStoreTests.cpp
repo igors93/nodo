@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "consensus/ConsensusRecoveryStore.hpp"
 #include "consensus/ConsensusRoundManager.hpp"
 #include "consensus/ValidatorVoteRecord.hpp"
@@ -18,8 +19,8 @@ nodo::consensus::ValidatorVoteRecord makeVote(
     nodo::consensus::ValidatorVoteDecision decision,
     std::uint64_t height,
     std::uint64_t round,
-    const std::string& blockHash,
-    const std::string& previousHash,
+    const nodo::crypto::Hash256& blockHash,
+    const nodo::crypto::Hash256& previousHash,
     std::int64_t createdAt
 ) {
     static const nodo::crypto::Bls12381SignatureProvider provider;
@@ -69,7 +70,7 @@ int main() {
         assert(loaded->height() == 42);
         assert(loaded->round() == 3);
         assert(loaded->proposerAddress() == "validator-a");
-        assert(loaded->lockedBlockHash() == "");
+        assert(!loaded->lockedBlockHash().has_value());
         assert(loaded->lockedRound() == 0);
         assert(loaded->votedPrevote() == false);
         assert(loaded->votedPrecommit() == false);
@@ -81,8 +82,8 @@ int main() {
             nodo::consensus::ValidatorVoteDecision::PREVOTE,
             10,
             2,
-            "abc123blockhashhex",
-            "prevhash10",
+            nodo::test::testHash("abc123blockhashhex"),
+            nodo::test::testHash("prevhash10"),
             1900000001
         );
         const nodo::consensus::ConsensusRoundState stateWithLock(
@@ -90,7 +91,7 @@ int main() {
             2,
             "validator-b",
             1900000001,
-            "abc123blockhashhex",
+            nodo::test::testHash("abc123blockhashhex"),
             2,
             true,
             false,
@@ -106,7 +107,7 @@ int main() {
         assert(loaded->height() == 10);
         assert(loaded->round() == 2);
         assert(loaded->proposerAddress() == "validator-b");
-        assert(loaded->lockedBlockHash() == "abc123blockhashhex");
+        assert(loaded->lockedBlockHash() == nodo::test::testHash("abc123blockhashhex"));
         assert(loaded->lockedRound() == 2);
         assert(loaded->votedPrevote() == true);
         assert(loaded->votedPrecommit() == false);
@@ -121,16 +122,16 @@ int main() {
             nodo::consensus::ValidatorVoteDecision::PREVOTE,
             77,
             1,
-            "deadbeef01020304",
-            "prevhash77",
+            nodo::test::testHash("deadbeef01020304"),
+            nodo::test::testHash("prevhash77"),
             1900000002
         );
         const auto precommit = makeVote(
             nodo::consensus::ValidatorVoteDecision::PRECOMMIT,
             77,
             1,
-            "deadbeef01020304",
-            "prevhash77",
+            nodo::test::testHash("deadbeef01020304"),
+            nodo::test::testHash("prevhash77"),
             1900000003
         );
         const nodo::consensus::ConsensusRoundState statePrecommitted(
@@ -138,7 +139,7 @@ int main() {
             1,
             "validator-c",
             1900000002,
-            "deadbeef01020304",
+            nodo::test::testHash("deadbeef01020304"),
             1,
             true,
             true,
@@ -153,7 +154,7 @@ int main() {
         assert(loaded.has_value());
         assert(loaded->votedPrevote() == true);
         assert(loaded->votedPrecommit() == true);
-        assert(loaded->lockedBlockHash() == "deadbeef01020304");
+        assert(loaded->lockedBlockHash() == nodo::test::testHash("deadbeef01020304"));
         assert(loaded->lockedRound() == 1);
         assert(loaded->persistedPrevote().has_value());
         assert(loaded->persistedPrecommit().has_value());
@@ -208,20 +209,20 @@ int main() {
             nodo::consensus::ValidatorVoteDecision::PREVOTE,
             55,
             2,
-            "deadbeef",
-            "prevhash55",
+            nodo::test::testHash("deadbeef"),
+            nodo::test::testHash("prevhash55"),
             1900000020
         );
         const auto precommit = makeVote(
             nodo::consensus::ValidatorVoteDecision::PRECOMMIT,
             55,
             2,
-            "deadbeef",
-            "prevhash55",
+            nodo::test::testHash("deadbeef"),
+            nodo::test::testHash("prevhash55"),
             1900000021
         );
         const nodo::consensus::ConsensusRoundState state(
-            55, 2, "validator-e", 1900000020, "deadbeef", 2, true, true,
+            55, 2, "validator-e", 1900000020, nodo::test::testHash("deadbeef"), 2, true, true,
             prevote, precommit
         );
         assert(nodo::consensus::ConsensusRecoveryStore::save(path, state));
@@ -243,7 +244,7 @@ int main() {
     // Test 8: flags cannot claim a vote without the signed vote material.
     {
         const nodo::consensus::ConsensusRoundState unsafeState(
-            60, 1, "validator-f", 1900000030, "", 0, true, false
+            60, 1, "validator-f", 1900000030, std::nullopt, 0, true, false
         );
         assert(!nodo::consensus::ConsensusRecoveryStore::save(path, unsafeState));
     }

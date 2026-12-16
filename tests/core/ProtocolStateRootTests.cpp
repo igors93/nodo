@@ -4,6 +4,7 @@
 #include "utils/Amount.hpp"
 
 #include <cassert>
+#include <optional>
 #include <iostream>
 #include <map>
 
@@ -26,11 +27,11 @@ int main() {
         {"governance", "Governance{version=1}"}
     };
 
-    const std::string rootA =
+    const std::optional<nodo::crypto::Hash256> rootA =
         nodo::core::StateRootCalculator::calculateProtocolStateRoot(accounts, domainsA);
-    const std::string rootB =
+    const std::optional<nodo::crypto::Hash256> rootB =
         nodo::core::StateRootCalculator::calculateProtocolStateRoot(accounts, domainsB);
-    assert(!rootA.empty());
+    assert(rootA.has_value());
     assert(rootA == rootB);
 
     auto changedDomains = domainsA;
@@ -52,7 +53,7 @@ int main() {
     ));
     assert(nodo::core::StateRootCalculator::calculateProtocolStateRoot(
         accounts, {{"accounts", "shadowed-account-state"}}
-    ).empty());
+    ).has_value() == false);
 
     std::cout << "protocol state root tests passed\n";
     return 0;

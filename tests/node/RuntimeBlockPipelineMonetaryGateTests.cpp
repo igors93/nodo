@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
 #include "node/RuntimeMonetaryValidation.hpp"
 #include "config/NetworkParameters.hpp"
@@ -86,7 +87,7 @@ Signer localUserSigner() {
 }
 
 PeerInfo localPeer() {
-    return PeerInfo("gate-test-peer", "127.0.0.1:9399", "nodo/0.7", 0, kTimestamp);
+    return PeerInfo("gate-test-peer", "127.0.0.1:9399", "nodo/0.8", 0, kTimestamp);
 }
 
 NodeRuntime startRuntime() {
@@ -176,7 +177,7 @@ void testGateRejectsSupplyDeltaWithMismatchedBlockHash() {
         );
     // BurnRecord matches epoch/blockHeight but has mismatched blockHash in the delta.
     const nodo::economics::SupplyDelta mismatchedDelta(
-        5, "correct-hash", 1,
+        5, nodo::test::testHash("correct-hash"), 1,
         Amount::fromRawUnits(1000),
         Amount::fromRawUnits(0),
         Amount::fromRawUnits(50),
@@ -209,10 +210,10 @@ void testGatePreservesUnauthorizedMintStatus() {
         "reg-mint-001", "missing-auth-id", "nodo1reg001",
         Amount::fromRawUnits(100),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        1, 5, "reg-hash-A", 1900000001
+        1, 5, nodo::test::testHashText("reg-hash-A"), 1900000001
     );
     const nodo::economics::SupplyDelta delta(
-        5, "reg-hash-A", 1,
+        5, nodo::test::testHash("reg-hash-A"), 1,
         Amount::fromRawUnits(1000),
         Amount::fromRawUnits(100),
         Amount::fromRawUnits(0),

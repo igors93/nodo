@@ -33,27 +33,29 @@ std::string blockValidationStatusToString(BlockValidationStatus status) {
 
 BlockValidationResult::BlockValidationResult()
     : m_status(BlockValidationStatus::INVALID_BLOCK),
-      m_reason("Uninitialized block validation result."), m_stateRoot(""),
-      m_totalFee(), m_receiptsRoot("") {}
+      m_reason("Uninitialized block validation result."), m_stateRoot(),
+      m_totalFee(), m_receiptsRoot() {}
 
 BlockValidationResult BlockValidationResult::valid() {
-  return valid("", utils::Amount());
-}
-
-BlockValidationResult BlockValidationResult::valid(std::string stateRoot) {
-  return valid(std::move(stateRoot), utils::Amount());
+  return valid(std::nullopt, utils::Amount());
 }
 
 BlockValidationResult
-BlockValidationResult::valid(std::string stateRoot, utils::Amount totalFee,
-                             std::string receiptsRoot,
+BlockValidationResult::valid(std::optional<crypto::Hash256> stateRoot) {
+  return valid(stateRoot, utils::Amount());
+}
+
+BlockValidationResult
+BlockValidationResult::valid(std::optional<crypto::Hash256> stateRoot,
+                             utils::Amount totalFee,
+                             std::optional<crypto::Hash256> receiptsRoot,
                              std::vector<AccountState> resultingAccounts) {
   BlockValidationResult result;
   result.m_status = BlockValidationStatus::VALID;
   result.m_reason = "";
-  result.m_stateRoot = std::move(stateRoot);
+  result.m_stateRoot = stateRoot;
   result.m_totalFee = totalFee;
-  result.m_receiptsRoot = std::move(receiptsRoot);
+  result.m_receiptsRoot = receiptsRoot;
   result.m_resultingAccounts = std::move(resultingAccounts);
   return result;
 }
@@ -71,13 +73,14 @@ BlockValidationStatus BlockValidationResult::status() const { return m_status; }
 
 const std::string &BlockValidationResult::reason() const { return m_reason; }
 
-const std::string &BlockValidationResult::stateRoot() const {
+const std::optional<crypto::Hash256> &BlockValidationResult::stateRoot() const {
   return m_stateRoot;
 }
 
 utils::Amount BlockValidationResult::totalFee() const { return m_totalFee; }
 
-const std::string &BlockValidationResult::receiptsRoot() const {
+const std::optional<crypto::Hash256> &
+BlockValidationResult::receiptsRoot() const {
   return m_receiptsRoot;
 }
 
@@ -95,9 +98,10 @@ std::string BlockValidationResult::serialize() const {
 
   oss << "BlockValidationResult{"
       << "status=" << blockValidationStatusToString(m_status)
-      << ";reason=" << m_reason << ";stateRoot=" << m_stateRoot
+      << ";reason=" << m_reason
+      << ";stateRoot=" << optionalRootToText(m_stateRoot)
       << ";totalFeeRawUnits=" << m_totalFee.rawUnits()
-      << ";receiptsRoot=" << m_receiptsRoot << "}";
+      << ";receiptsRoot=" << optionalRootToText(m_receiptsRoot) << "}";
 
   return oss.str();
 }

@@ -3,7 +3,7 @@
 #include "consensus/BlockFinalizer.hpp"
 #include "consensus/QuorumCertificate.hpp"
 #include "crypto/Hex.hpp"
-#include "crypto/hash.h"
+#include "crypto/Hash256.hpp"
 #include "node/FinalizedArtifactSchema.hpp"
 #include "node/FinalizedMonetarySectionCodec.hpp"
 #include "node/FinalizedTreasurySectionCodec.hpp"
@@ -23,7 +23,7 @@
 namespace nodo::node {
 
 FinalizedBlockArtifact::FinalizedBlockArtifact()
-    : m_block(std::nullopt), m_postStateRoot(""), m_totalFee(),
+    : m_block(std::nullopt), m_postStateRoot(), m_totalFee(),
       m_rewardDistributions(), m_lockedStakePositions(),
       m_securityScoreRecords(), m_securityCheckpoints(),
       m_validatorRiskAssessments(), m_validatorContainmentDecisions(),
@@ -53,7 +53,7 @@ FinalizedBlockArtifact::FinalizedBlockArtifact()
       m_quorumCertificate(), m_finalizedRecord(), m_treasurySection() {}
 
 FinalizedBlockArtifact::FinalizedBlockArtifact(
-    core::Block block, std::string postStateRoot, utils::Amount totalFee,
+    core::Block block, crypto::Hash256 postStateRoot, utils::Amount totalFee,
     economics::SupplyDelta supplyDelta,
     std::vector<RewardDistribution> rewardDistributions,
     std::vector<LockedStakePosition> lockedStakePositions,
@@ -90,7 +90,7 @@ FinalizedBlockArtifact::FinalizedBlockArtifact(
     consensus::QuorumCertificate quorumCertificate,
     consensus::FinalizedBlockRecord finalizedRecord,
     FinalizedTreasurySection treasurySection)
-    : m_block(std::move(block)), m_postStateRoot(std::move(postStateRoot)),
+    : m_block(std::move(block)), m_postStateRoot(postStateRoot),
       m_totalFee(totalFee),
       m_rewardDistributions(std::move(rewardDistributions)),
       m_lockedStakePositions(std::move(lockedStakePositions)),
@@ -138,7 +138,7 @@ const core::Block &FinalizedBlockArtifact::block() const {
   return m_block.value();
 }
 
-const std::string &FinalizedBlockArtifact::postStateRoot() const {
+const crypto::Hash256 &FinalizedBlockArtifact::postStateRoot() const {
   return m_postStateRoot;
 }
 
@@ -327,7 +327,7 @@ FinalizedBlockArtifact::treasurySection() const {
  * are consistent with the block's index.
  */
 bool FinalizedBlockArtifact::isValid() const {
-  if (!m_block.has_value() || !m_block->isValid() || m_postStateRoot.empty() ||
+  if (!m_block.has_value() || !m_block->isValid() || m_postStateRoot.isZero() ||
       m_totalFee.isNegative() || !m_quorumCertificate.isStructurallyValid() ||
       !m_finalizedRecord.isStructurallyValid()) {
     return false;
@@ -556,9 +556,9 @@ std::string FinalizedBlockArtifact::serialize() const {
 
   oss << "FinalizedBlockArtifact{"
       << "blockHash="
-      << (m_block.has_value() && m_block->isValid() ? m_block->hash()
-                                                    : "INVALID")
-      << ";postStateRoot=" << m_postStateRoot
+      << (m_block.has_value() && m_block->isValid() ? m_block->hash().toHex()
+                                                    : std::string("INVALID"))
+      << ";postStateRoot=" << m_postStateRoot.toHex()
       << ";totalFeeRawUnits=" << m_totalFee.rawUnits()
       << ";rewardDistributionCount=" << m_rewardDistributions.size()
       << ";lockedStakePositionCount=" << m_lockedStakePositions.size()
@@ -617,7 +617,7 @@ std::string FinalizedBlockArtifact::artifactDigest() const {
   };
   append("NODO_FINALIZED_ARTIFACT_DIGEST_V2");
   append(m_block.has_value() ? m_block->serialize() : "INVALID");
-  append(m_postStateRoot);
+  append(m_postStateRoot.toHex());
   append(std::to_string(m_totalFee.rawUnits()));
   append(m_supplyDelta.serialize());
   appendCollection(m_rewardDistributions);
@@ -656,12 +656,9 @@ std::string FinalizedBlockArtifact::artifactDigest() const {
   append(m_finalizedRecord.serialize());
   append(m_treasurySection.serialize());
 
-  char buf[NODO_HASH_BUFFER_SIZE] = {};
-  const std::string payload = canonical.str();
-  nodo_hash_bytes(reinterpret_cast<const unsigned char *>(payload.data()),
-                  static_cast<unsigned long long>(payload.size()), buf,
-                  NODO_HASH_BUFFER_SIZE);
-  return std::string(buf);
+  // Textual identifier of the artifact document, used by data-availability
+  // audit messages. Hashing failure throws instead of yielding "".
+  return crypto::sha256(canonical.str()).toHex();
 }
 
 } // namespace nodo::node

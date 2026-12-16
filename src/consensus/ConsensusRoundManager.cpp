@@ -15,7 +15,7 @@ ConsensusRoundState::ConsensusRoundState()
       m_round(0),
       m_proposerAddress(""),
       m_roundStartedAt(0),
-      m_lockedBlockHash(""),
+      m_lockedBlockHash(std::nullopt),
       m_lockedRound(0),
       m_votedPrevote(false),
       m_votedPrecommit(false),
@@ -27,7 +27,7 @@ ConsensusRoundState::ConsensusRoundState(
     std::uint64_t round,
     std::string proposerAddress,
     std::int64_t roundStartedAt,
-    std::string lockedBlockHash,
+    std::optional<crypto::Hash256> lockedBlockHash,
     std::uint64_t lockedRound,
     bool votedPrevote,
     bool votedPrecommit,
@@ -38,7 +38,7 @@ ConsensusRoundState::ConsensusRoundState(
       m_round(round),
       m_proposerAddress(std::move(proposerAddress)),
       m_roundStartedAt(roundStartedAt),
-      m_lockedBlockHash(std::move(lockedBlockHash)),
+      m_lockedBlockHash(lockedBlockHash),
       m_lockedRound(lockedRound),
       m_votedPrevote(votedPrevote),
       m_votedPrecommit(votedPrecommit),
@@ -49,7 +49,7 @@ std::uint64_t ConsensusRoundState::height() const { return m_height; }
 std::uint64_t ConsensusRoundState::round() const { return m_round; }
 const std::string& ConsensusRoundState::proposerAddress() const { return m_proposerAddress; }
 std::int64_t ConsensusRoundState::roundStartedAt() const { return m_roundStartedAt; }
-const std::string& ConsensusRoundState::lockedBlockHash() const { return m_lockedBlockHash; }
+const std::optional<crypto::Hash256>& ConsensusRoundState::lockedBlockHash() const { return m_lockedBlockHash; }
 std::uint64_t ConsensusRoundState::lockedRound() const { return m_lockedRound; }
 bool ConsensusRoundState::votedPrevote() const { return m_votedPrevote; }
 bool ConsensusRoundState::votedPrecommit() const { return m_votedPrecommit; }
@@ -67,8 +67,6 @@ bool isPersistedRoundVote(
     return vote.blockIndex() == height &&
            vote.round() == round &&
            vote.decision() == decision &&
-           !vote.blockHash().empty() &&
-           !vote.previousHash().empty() &&
            !vote.validatorAddress().empty();
 }
 
@@ -104,7 +102,7 @@ bool ConsensusRoundState::isValid() const {
         return false;
     }
 
-    const bool hasLock = !m_lockedBlockHash.empty();
+    const bool hasLock = m_lockedBlockHash.has_value();
     if (hasLock != (m_lockedRound > 0) || m_lockedRound > m_round) {
         return false;
     }
@@ -153,7 +151,8 @@ std::string ConsensusRoundState::serialize() const {
         << ";round=" << m_round
         << ";proposer=" << m_proposerAddress
         << ";startedAt=" << m_roundStartedAt
-        << ";lockedBlockHash=" << m_lockedBlockHash
+        << ";lockedBlockHash="
+        << (m_lockedBlockHash.has_value() ? m_lockedBlockHash->toHex() : std::string())
         << ";lockedRound=" << m_lockedRound
         << ";votedPrevote=" << (m_votedPrevote ? 1 : 0)
         << ";votedPrecommit=" << (m_votedPrecommit ? 1 : 0)
@@ -194,7 +193,12 @@ ConsensusRoundState ConsensusRoundState::deserialize(const std::string& text) {
     const std::uint64_t round = std::stoull(extractField("round"));
     const std::string proposer = extractField("proposer");
     const std::int64_t startedAt = std::stoll(extractField("startedAt"));
-    const std::string lockedBlockHash = extractField("lockedBlockHash");
+    const std::string lockedBlockHashText = extractField("lockedBlockHash");
+    const std::optional<crypto::Hash256> lockedBlockHash =
+        lockedBlockHashText.empty()
+            ? std::nullopt
+            : std::optional<crypto::Hash256>(crypto::Hash256::parseHex(
+                  lockedBlockHashText, "ConsensusRoundState.lockedBlockHash"));
     const std::uint64_t lockedRound = std::stoull(extractField("lockedRound"));
     const bool votedPrevote = (std::stoi(extractField("votedPrevote")) != 0);
     const bool votedPrecommit = (std::stoi(extractField("votedPrecommit")) != 0);

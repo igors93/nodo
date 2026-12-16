@@ -110,7 +110,7 @@ public:
 
     std::uint64_t totalSecurityWeight() const;
 
-    bool isTransactionAlreadyApplied(const std::string& transactionId) const;
+    bool isTransactionAlreadyApplied(const crypto::Hash256& transactionId) const;
 
     /*
      * Audits public supply by comparing active CoinLots against all accepted
@@ -134,7 +134,7 @@ private:
     std::vector<economics::MintRecord> m_mintRecords;
     std::vector<economics::GenesisRewardRecord> m_genesisRewardRecords;
     std::vector<CoinLot> m_coinLots;
-    std::vector<std::string> m_appliedTransactionIds;
+    std::vector<crypto::Hash256> m_appliedTransactionIds;
 
     Account* findAccount(const std::string& address);
     const Account* findAccount(const std::string& address) const;

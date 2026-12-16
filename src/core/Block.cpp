@@ -2,7 +2,6 @@
 
 #include "core/LedgerRecord.hpp"
 #include "core/MerkleTree.hpp"
-#include "crypto/hash.h"
 
 #include <limits>
 #include <optional>
@@ -13,22 +12,37 @@
 
 namespace nodo::core {
 
-Block::Block(std::uint64_t index, std::string previousHash,
+std::string optionalRootToText(const std::optional<crypto::Hash256> &root) {
+  return root.has_value() ? root->toHex() : std::string();
+}
+
+std::optional<std::optional<crypto::Hash256>>
+optionalRootFromText(const std::string &text) {
+  if (text.empty()) {
+    return std::optional<crypto::Hash256>();
+  }
+  const std::optional<crypto::Hash256> parsed = crypto::Hash256::fromHex(text);
+  if (!parsed.has_value()) {
+    return std::nullopt;
+  }
+  return std::optional<crypto::Hash256>(*parsed);
+}
+
+Block::Block(std::uint64_t index, BlockParent parent,
              std::vector<LedgerRecord> records, std::int64_t timestamp,
-             std::string stateRoot, std::string receiptsRoot)
-    : m_index(index), m_previousHash(std::move(previousHash)), m_hash(""),
+             std::optional<crypto::Hash256> stateRoot,
+             std::optional<crypto::Hash256> receiptsRoot)
+    : m_index(index), m_parent(parent), m_hash(),
       m_records(std::move(records)), m_timestamp(timestamp),
-      m_stateRoot(std::move(stateRoot)),
-      m_receiptsRoot(std::move(receiptsRoot)) {
-  if (m_previousHash.empty()) {
-    throw std::invalid_argument("Block previousHash cannot be empty.");
+      m_stateRoot(stateRoot), m_receiptsRoot(receiptsRoot) {
+  if (m_parent.isSnapshotBase()) {
+    throw std::invalid_argument(
+        "Snapshot-base blocks are created only by Block::createSnapshotBase.");
   }
 
   if (m_records.empty() || m_records.size() > MAX_RECORDS) {
-    if (m_previousHash != "SNAPSHOT") {
-      throw std::invalid_argument(
-          "Block must contain at least one LedgerRecord.");
-    }
+    throw std::invalid_argument(
+        "Block must contain at least one LedgerRecord.");
   }
 
   if (m_timestamp <= 0) {
@@ -44,40 +58,54 @@ Block::Block(std::uint64_t index, std::string previousHash,
 
   m_hash = calculateHash();
 
-  if (!isWithinResourceLimits() && m_previousHash != "SNAPSHOT") {
+  if (!isWithinResourceLimits()) {
     throw std::invalid_argument(
         "Block exceeds canonical protocol resource limits.");
   }
 }
 
+Block::Block(SnapshotBaseTag, std::uint64_t height, const crypto::Hash256 &hash,
+             const crypto::Hash256 &stateRoot)
+    : m_index(height), m_parent(BlockParent::snapshotBase()), m_hash(hash),
+      m_records(), m_timestamp(1), m_stateRoot(stateRoot),
+      m_receiptsRoot(std::nullopt) {}
+
 Block Block::createGenesisBlock(std::vector<LedgerRecord> records,
-                                std::int64_t timestamp, std::string stateRoot) {
-  return Block(0, "GENESIS", std::move(records), timestamp,
-               std::move(stateRoot));
+                                std::int64_t timestamp,
+                                std::optional<crypto::Hash256> stateRoot) {
+  return Block(0, BlockParent::genesis(), std::move(records), timestamp,
+               stateRoot);
 }
 
-Block Block::createSnapshotDummy(std::uint64_t height, const std::string &hash,
-                                 const std::string &stateRoot) {
-  Block dummy(height, "SNAPSHOT", {}, 1, stateRoot, "");
-  dummy.m_hash = hash;
-  return dummy;
+Block Block::createSnapshotBase(std::uint64_t height,
+                                const crypto::Hash256 &hash,
+                                const crypto::Hash256 &stateRoot) {
+  return Block(SnapshotBaseTag{}, height, hash, stateRoot);
 }
 
 std::uint64_t Block::index() const { return m_index; }
 
-const std::string &Block::previousHash() const { return m_previousHash; }
+const BlockParent &Block::parent() const { return m_parent; }
 
-const std::string &Block::hash() const { return m_hash; }
+const crypto::Hash256 &Block::previousHash() const {
+  return m_parent.committedId();
+}
+
+const crypto::Hash256 &Block::hash() const { return m_hash; }
 
 std::int64_t Block::timestamp() const { return m_timestamp; }
 
 const std::vector<LedgerRecord> &Block::records() const { return m_records; }
 
-const std::string &Block::stateRoot() const { return m_stateRoot; }
+const std::optional<crypto::Hash256> &Block::stateRoot() const {
+  return m_stateRoot;
+}
 
-const std::string &Block::receiptsRoot() const { return m_receiptsRoot; }
+const std::optional<crypto::Hash256> &Block::receiptsRoot() const {
+  return m_receiptsRoot;
+}
 
-std::string Block::recordsRoot() const {
+crypto::Hash256 Block::recordsRoot() const {
   std::vector<std::string> payloads;
   payloads.reserve(m_records.size());
   for (const LedgerRecord &record : m_records) {
@@ -87,43 +115,26 @@ std::string Block::recordsRoot() const {
 }
 
 bool Block::isGenesisBlock() const {
-  return m_index == 0 && m_previousHash == "GENESIS";
+  return m_index == 0 && m_parent.isGenesis();
 }
+
+bool Block::isSnapshotBase() const { return m_parent.isSnapshotBase(); }
 
 // static
 bool Block::isCanonicalCommitmentRoot(const std::string &root) {
-  // A protocol commitment root is a lowercase hex-encoded SHA-256 hash.
-  // The hasher always produces exactly 64 hex characters.
-  if (root.size() != 64) {
-    return false;
-  }
-  for (const char c : root) {
-    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
-      return false;
-    }
-  }
-  return true;
+  return crypto::Hash256::isCanonicalHex(root);
 }
 
-bool Block::hasCanonicalStateRoot() const {
-  return isCanonicalCommitmentRoot(m_stateRoot);
-}
+bool Block::hasCanonicalStateRoot() const { return m_stateRoot.has_value(); }
 
 bool Block::hasCanonicalReceiptsRoot() const {
-  return isCanonicalCommitmentRoot(m_receiptsRoot);
+  return m_receiptsRoot.has_value();
 }
 
 bool Block::isValid(bool requireProtocolCommitments) const {
-  if (m_previousHash.empty()) {
-    return false;
-  }
+  const bool snapshotBase = m_parent.isSnapshotBase();
 
-  if (m_hash.empty()) {
-    return false;
-  }
-
-  if ((m_records.empty() || !isWithinResourceLimits()) &&
-      m_previousHash != "SNAPSHOT") {
+  if ((m_records.empty() || !isWithinResourceLimits()) && !snapshotBase) {
     return false;
   }
 
@@ -137,24 +148,22 @@ bool Block::isValid(bool requireProtocolCommitments) const {
     }
   }
 
-  if (m_previousHash != "SNAPSHOT" && m_hash != calculateHash()) {
+  if (!snapshotBase && m_hash != calculateHash()) {
     return false;
   }
 
-  if (m_index == 0 && m_previousHash != "GENESIS") {
+  if (m_index == 0 && !m_parent.isGenesis()) {
     return false;
   }
 
-  if (m_index > 0 && m_previousHash == "GENESIS") {
+  if (m_index > 0 && m_parent.isGenesis()) {
     return false;
   }
 
-  if (requireProtocolCommitments && m_index > 0 &&
-      m_previousHash != "SNAPSHOT") {
-    // Both roots must be canonical 64-char lowercase hex hashes.
-    // This rejects empty strings, placeholder labels, and any non-hex input.
-    if (!isCanonicalCommitmentRoot(m_stateRoot) ||
-        !isCanonicalCommitmentRoot(m_receiptsRoot)) {
+  if (requireProtocolCommitments && m_index > 0 && !snapshotBase) {
+    // Both commitments must be present: absence is explicit (nullopt) and a
+    // placeholder or non-hash value cannot be represented at all.
+    if (!m_stateRoot.has_value() || !m_receiptsRoot.has_value()) {
       return false;
     }
   }
@@ -184,12 +193,12 @@ bool Block::isWithinResourceLimits() const {
 std::string Block::headerPayload() const {
   std::ostringstream oss;
   oss << "BlockHeader{"
-      << "index=" << m_index << ";previousHash=" << m_previousHash
+      << "index=" << m_index << ";previousHash=" << m_parent.toText()
       << ";timestamp=" << m_timestamp
       << ";recordCount=" << m_records.size()
-      << ";recordsMerkleRoot=" << recordsRoot()
-      << ";stateRoot=" << m_stateRoot << ";receiptsRoot=" << m_receiptsRoot
-      << "}";
+      << ";recordsMerkleRoot=" << recordsRoot().toHex()
+      << ";stateRoot=" << optionalRootToText(m_stateRoot)
+      << ";receiptsRoot=" << optionalRootToText(m_receiptsRoot) << "}";
 
   return oss.str();
 }
@@ -198,9 +207,10 @@ std::string Block::serialize() const {
   std::ostringstream oss;
 
   oss << "Block{"
-      << "index=" << m_index << ";previousHash=" << m_previousHash
-      << ";hash=" << m_hash << ";timestamp=" << m_timestamp
-      << ";stateRoot=" << m_stateRoot << ";receiptsRoot=" << m_receiptsRoot
+      << "index=" << m_index << ";previousHash=" << m_parent.toText()
+      << ";hash=" << m_hash.toHex() << ";timestamp=" << m_timestamp
+      << ";stateRoot=" << optionalRootToText(m_stateRoot)
+      << ";receiptsRoot=" << optionalRootToText(m_receiptsRoot)
       << ";recordCount=" << m_records.size() << ";payload=" << headerPayload()
       << ";records=[";
   for (std::size_t i = 0; i < m_records.size(); ++i) {
@@ -212,13 +222,10 @@ std::string Block::serialize() const {
   return oss.str();
 }
 
-std::string Block::calculateHash() const { return hashString(headerPayload()); }
-
-std::string Block::hashString(const std::string &value) {
-  char output[65] = {0};
-  nodo_hash_string(value.c_str(), output, sizeof(output));
-
-  return std::string(output);
+crypto::Hash256 Block::calculateHash() const {
+  // The development header is a text object; its digest preimage is that
+  // exact text, which carries every embedded hash in canonical hex.
+  return crypto::sha256(headerPayload());
 }
 
 // static
@@ -374,11 +381,23 @@ std::optional<Block> Block::deserialize(const std::string &text) {
     return std::nullopt;
   }
 
+  const std::optional<BlockParent> parent = BlockParent::fromText(prevHash, index);
+  const std::optional<crypto::Hash256> parsedHash =
+      crypto::Hash256::fromHex(storedHash);
+  const std::optional<std::optional<crypto::Hash256>> parsedStateRoot =
+      optionalRootFromText(stateRoot);
+  const std::optional<std::optional<crypto::Hash256>> parsedReceiptsRoot =
+      optionalRootFromText(receiptsRoot);
+  if (!parent.has_value() || !parsedHash.has_value() ||
+      !parsedStateRoot.has_value() || !parsedReceiptsRoot.has_value()) {
+    return std::nullopt;
+  }
+
   try {
-    Block block(index, prevHash, std::move(records), timestamp, stateRoot,
-                receiptsRoot);
+    Block block(index, *parent, std::move(records), timestamp,
+                *parsedStateRoot, *parsedReceiptsRoot);
     // Verify hash integrity.
-    if (block.hash() != storedHash)
+    if (block.hash() != *parsedHash)
       return std::nullopt;
     if (block.headerPayload() != payload)
       return std::nullopt;

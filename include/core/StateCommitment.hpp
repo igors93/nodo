@@ -4,6 +4,7 @@
 #include "core/AccountStateView.hpp"
 #include "core/LedgerRecord.hpp"
 #include "core/ValidatorRegistry.hpp"
+#include "crypto/Hash256.hpp"
 
 #include <cstdint>
 #include <string>
@@ -23,49 +24,49 @@ public:
     StateCommitment(
         std::string schemaVersion,
         std::uint64_t blockHeight,
-        std::string blockHash,
-        std::string accountRoot,
-        std::string ledgerRoot,
-        std::string validatorRoot,
-        std::string finalizedStateRoot,
+        crypto::Hash256 blockHash,
+        crypto::Hash256 accountRoot,
+        crypto::Hash256 ledgerRoot,
+        crypto::Hash256 validatorRoot,
+        crypto::Hash256 finalizedStateRoot,
         std::int64_t createdAt
     );
 
     const std::string& schemaVersion() const;
     std::uint64_t blockHeight() const;
-    const std::string& blockHash() const;
-    const std::string& accountRoot() const;
-    const std::string& ledgerRoot() const;
-    const std::string& validatorRoot() const;
-    const std::string& finalizedStateRoot() const;
+    const crypto::Hash256& blockHash() const;
+    const crypto::Hash256& accountRoot() const;
+    const crypto::Hash256& ledgerRoot() const;
+    const crypto::Hash256& validatorRoot() const;
+    const crypto::Hash256& finalizedStateRoot() const;
     std::int64_t createdAt() const;
 
     bool isValid() const;
     std::string serialize() const;
 
-    static std::string hashAccounts(
+    static crypto::Hash256 hashAccounts(
         const std::vector<AccountState>& accounts
     );
 
-    static std::string hashLedgerRecords(
+    static crypto::Hash256 hashLedgerRecords(
         const std::vector<LedgerRecord>& records
     );
 
-    static std::string hashValidatorRegistry(
+    static crypto::Hash256 hashValidatorRegistry(
         const ValidatorRegistry& validatorRegistry
     );
 
-    static std::string combineRoots(
-        const std::string& accountRoot,
-        const std::string& ledgerRoot,
-        const std::string& validatorRoot,
+    static crypto::Hash256 combineRoots(
+        const crypto::Hash256& accountRoot,
+        const crypto::Hash256& ledgerRoot,
+        const crypto::Hash256& validatorRoot,
         std::uint64_t blockHeight,
-        const std::string& blockHash
+        const crypto::Hash256& blockHash
     );
 
     static StateCommitment calculate(
         std::uint64_t blockHeight,
-        const std::string& blockHash,
+        const crypto::Hash256& blockHash,
         const AccountStateView& accountStateView,
         const std::vector<LedgerRecord>& ledgerRecords,
         const ValidatorRegistry& validatorRegistry,
@@ -75,11 +76,11 @@ public:
 private:
     std::string m_schemaVersion;
     std::uint64_t m_blockHeight;
-    std::string m_blockHash;
-    std::string m_accountRoot;
-    std::string m_ledgerRoot;
-    std::string m_validatorRoot;
-    std::string m_finalizedStateRoot;
+    crypto::Hash256 m_blockHash;
+    crypto::Hash256 m_accountRoot;
+    crypto::Hash256 m_ledgerRoot;
+    crypto::Hash256 m_validatorRoot;
+    crypto::Hash256 m_finalizedStateRoot;
     std::int64_t m_createdAt;
 };
 

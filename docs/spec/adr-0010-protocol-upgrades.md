@@ -1,7 +1,7 @@
 # ADR 0010: Height-activated, content-addressed protocol upgrades
 
 **Status:** accepted Phase 1 design decision. This is the v1 consensus
-contract; the `nodo/0.7` development runtime does not implement it. Phase 7.1
+contract; the `nodo/0.8` development runtime does not implement it. Phase 7.1
 remains a mandatory implementation and release gate.
 
 ## Decision

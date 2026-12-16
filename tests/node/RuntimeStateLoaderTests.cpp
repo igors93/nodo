@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/RuntimeStateLoader.hpp"
 
 #include "consensus/ConsensusRecoveryStore.hpp"
@@ -191,7 +192,7 @@ PeerInfo localPeer() {
     return PeerInfo(
         "runtime-state-loader-peer",
         "127.0.0.1:9600",
-        "nodo/0.7",
+        "nodo/0.8",
         0,
         kTimestamp
     );
@@ -524,8 +525,8 @@ void testRejectsFinalizedBlockWithTamperedPostStateRoot() {
     std::string contents =
         readFile(persisted.blockPath());
 
-    const std::string expected =
-        "postStateRoot=" + pipeline.postStateRoot();
+    const auto expected =
+        "postStateRoot=" + pipeline.postStateRoot().toHex();
 
     const std::size_t position =
         contents.find(expected);
@@ -701,7 +702,7 @@ void testRejectsManifestWithTamperedLatestStateRoot() {
 
     manifestContents = replaceAll(
         manifestContents,
-        "latestStateRoot=" + initialized.manifest().latestStateRoot(),
+        "latestStateRoot=" + initialized.manifest().latestStateRoot().toHex(),
         "latestStateRoot=tampered-state-root"
     );
 

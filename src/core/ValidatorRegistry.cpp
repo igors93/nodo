@@ -1091,8 +1091,8 @@ std::uint64_t ValidatorRegistry::totalConsensusWeight() const {
   return total;
 }
 
-std::string ValidatorRegistry::validatorSetRoot() const {
-  return utils::hashCString(serialize());
+crypto::Hash256 ValidatorRegistry::validatorSetRoot() const {
+  return crypto::sha256(serialize());
 }
 
 std::size_t ValidatorRegistry::size() const { return m_entries.size(); }
@@ -1292,7 +1292,7 @@ std::string ValidatorSetHistory::serialize() const {
     if (!first)
       output << ",";
     output << "ValidatorSet{height=" << height
-           << ";validatorSetRoot=" << registry.validatorSetRoot()
+           << ";validatorSetRoot=" << registry.validatorSetRoot().toHex()
            << ";totalConsensusWeight=" << registry.totalConsensusWeight()
            << ";registry=" << registry.serialize() << "}";
     first = false;

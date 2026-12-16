@@ -1,63 +1,72 @@
-#include "utils/HashString.hpp"
 #include "core/MerkleTree.hpp"
 
-#include "crypto/hash.h"
-
 #include <algorithm>
+#include <cstdint>
+#include <span>
 #include <sstream>
-#include <stdexcept>
+#include <string>
+#include <utility>
 
 namespace nodo::core {
 
 namespace {
 
-
+std::span<const std::uint8_t> asBytes(std::string_view text) {
+    return std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
+}
 
 } // namespace
 
-std::string MerkleTree::hashLeaf(const std::string& payload) {
-    return utils::hashBytes(std::string(LEAF_PREFIX) + payload);
+crypto::Hash256 MerkleTree::hashLeaf(std::string_view payload) {
+    return crypto::sha256Concat({asBytes(LEAF_PREFIX), asBytes(payload)});
 }
 
-std::string MerkleTree::hashNode(
-    const std::string& left,
-    const std::string& right
+crypto::Hash256 MerkleTree::hashNode(
+    const crypto::Hash256& left,
+    const crypto::Hash256& right
 ) {
-    return utils::hashBytes(std::string(NODE_PREFIX) + left + right);
+    return crypto::sha256Concat(
+        {asBytes(NODE_PREFIX), left.span(), right.span()});
 }
 
-std::string MerkleTree::hashLayer(
-    const std::vector<std::string>& hashes
+crypto::Hash256 MerkleTree::emptyRoot() {
+    return crypto::sha256(EMPTY_PAYLOAD);
+}
+
+crypto::Hash256 MerkleTree::hashLayer(
+    const std::vector<crypto::Hash256>& hashes
 ) {
     if (hashes.empty()) {
-        return utils::hashBytes(EMPTY_PAYLOAD);
+        return emptyRoot();
     }
     if (hashes.size() == 1) {
         return hashes[0];
     }
 
-    std::vector<std::string> next;
+    std::vector<crypto::Hash256> next;
     next.reserve((hashes.size() + 1) / 2);
 
     for (std::size_t i = 0; i < hashes.size(); i += 2) {
-        const std::string& left  = hashes[i];
-        const std::string& right = (i + 1 < hashes.size()) ? hashes[i + 1] : hashes[i];
+        const crypto::Hash256& left = hashes[i];
+        const crypto::Hash256& right =
+            (i + 1 < hashes.size()) ? hashes[i + 1] : hashes[i];
         next.push_back(hashNode(left, right));
     }
 
     return hashLayer(next);
 }
 
-std::string MerkleTree::buildRoot(
+crypto::Hash256 MerkleTree::buildRoot(
     std::vector<std::string> leafPayloads
 ) {
     if (leafPayloads.empty()) {
-        return utils::hashBytes(EMPTY_PAYLOAD);
+        return emptyRoot();
     }
 
     std::sort(leafPayloads.begin(), leafPayloads.end());
 
-    std::vector<std::string> leaves;
+    std::vector<crypto::Hash256> leaves;
     leaves.reserve(leafPayloads.size());
     for (const auto& p : leafPayloads) {
         leaves.push_back(hashLeaf(p));
@@ -66,15 +75,15 @@ std::string MerkleTree::buildRoot(
     return hashLayer(leaves);
 }
 
-std::string MerkleTree::hashOrderedLeaf(std::size_t index,
-                                        const std::string& payload) {
+crypto::Hash256 MerkleTree::hashOrderedLeaf(std::size_t index,
+                                            const std::string& payload) {
     return hashLeaf("NODO_BLOCK_RECORD_0.6:" + std::to_string(index) + ":" +
                     std::to_string(payload.size()) + ":" + payload);
 }
 
-std::string MerkleTree::buildOrderedRoot(
+crypto::Hash256 MerkleTree::buildOrderedRoot(
     const std::vector<std::string>& leafPayloads) {
-    std::vector<std::string> leaves;
+    std::vector<crypto::Hash256> leaves;
     leaves.reserve(leafPayloads.size());
     for (std::size_t i = 0; i < leafPayloads.size(); ++i) {
         leaves.push_back(hashOrderedLeaf(i, leafPayloads[i]));
@@ -83,18 +92,19 @@ std::string MerkleTree::buildOrderedRoot(
 }
 
 MerkleProof::MerkleProof(
-    std::string leafHash,
+    crypto::Hash256 leafHash,
     std::vector<MerkleProofStep> steps
 )
-    : m_leafHash(std::move(leafHash))
+    : m_valid(true)
+    , m_leafHash(leafHash)
     , m_steps(std::move(steps))
 {}
 
-const std::string& MerkleProof::leafHash() const { return m_leafHash; }
+const crypto::Hash256& MerkleProof::leafHash() const { return m_leafHash; }
 const std::vector<MerkleProofStep>& MerkleProof::steps() const { return m_steps; }
 
-std::string MerkleProof::reconstructRoot() const {
-    std::string current = m_leafHash;
+crypto::Hash256 MerkleProof::reconstructRoot() const {
+    crypto::Hash256 current = m_leafHash;
     for (const auto& step : m_steps) {
         if (step.siblingIsLeft) {
             current = MerkleTree::hashNode(step.siblingHash, current);
@@ -105,17 +115,17 @@ std::string MerkleProof::reconstructRoot() const {
     return current;
 }
 
-bool MerkleProof::verify(const std::string& expectedRoot) const {
+bool MerkleProof::verify(const crypto::Hash256& expectedRoot) const {
     return isValid() && reconstructRoot() == expectedRoot;
 }
 
 bool MerkleProof::isValid() const {
-    return !m_leafHash.empty();
+    return m_valid;
 }
 
 std::string MerkleProof::serialize() const {
     std::ostringstream oss;
-    oss << "MerkleProof{leafHash=" << m_leafHash
+    oss << "MerkleProof{leafHash=" << (m_valid ? m_leafHash.toHex() : "")
         << ";steps=" << m_steps.size() << "}";
     return oss.str();
 }

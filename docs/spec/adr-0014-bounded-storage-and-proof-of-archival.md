@@ -4,7 +4,7 @@
 snapshots, checkpoint-anchored bootstrap verification, the retention policy,
 the crash-safe pruning engine, archive segment commitments and the Proof of
 Archival reference (challenges, proofs, scoring, replication and rewards)
-are implemented as reference components in `nodo/0.7`. Three parts are **not active yet** and are
+are implemented as reference components in `nodo/0.8`. Three parts are **not active yet** and are
 production gates tracked in the [roadmap](../roadmap.md): deleting finalized
 block bodies (item 3.17), on-chain Proof-of-Archival transactions and reward
 minting (item 6.9), and live peer-to-peer distribution of checkpoints,
@@ -55,7 +55,11 @@ Checkpoints are cut at every positive multiple of `checkpointIntervalBlocks`
 checkpoint; none can be created from operator input.
 
 The checkpoint body commits, in this canonical order (CanonicalWriter
-encoding, schema `NODO_FINALIZED_STATE_CHECKPOINT_V1`, version 1):
+encoding, schema `NODO_FINALIZED_STATE_CHECKPOINT_V2`, version 2). Since
+`nodo/0.8` (roadmap 2.2) the chain commitments `blockHash`,
+`previousBlockHash`, `stateRoot`, `accountsRoot`, `validatorSetRoot` and
+`nextValidatorSetRoot` are fixed 32-byte fields; the archive digests and
+identifiers keep their length-prefixed hex text (roadmap 2.12):
 
 ```text
 networkName, chainId, genesisConfigId, protocolVersion, historyParametersId,

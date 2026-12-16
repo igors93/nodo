@@ -256,7 +256,7 @@ public:
   // the sync watchdog until the local tip reaches the target, so a single
   // lost request or a rejected response can never leave the node behind
   // permanently.
-  void noteFinalityAhead(std::uint64_t height, const std::string &blockHash,
+  void noteFinalityAhead(std::uint64_t height, const crypto::Hash256 &blockHash,
                          const std::string &sourcePeerId, std::int64_t now);
 
 private:
@@ -292,7 +292,7 @@ private:
   // tick() re-sends a BLOCK_SYNC_REQUEST every few seconds instead of
   // waiting for the next artifact or status gossip to arrive.
   std::uint64_t m_syncWatchdogTargetHeight = 0;
-  std::string m_syncWatchdogTargetBlockHash;
+  std::optional<crypto::Hash256> m_syncWatchdogTargetBlockHash;
   std::string m_syncWatchdogSourcePeerId;
   std::int64_t m_syncWatchdogLastRequestAt = 0;
   NodeEventBus m_eventBus;

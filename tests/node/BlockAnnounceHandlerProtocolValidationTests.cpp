@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/BlockAnnounceHandler.hpp"
 
 #include "core/Block.hpp"
@@ -128,10 +129,10 @@ private:
 };
 
 // Canonical 64-char hex strings with wrong economic values.
-static const std::string kWrongStateRoot =
-    "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
-static const std::string kWrongReceiptsRoot =
-    "cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe";
+static const nodo::crypto::Hash256 kWrongStateRoot =
+    nodo::test::hexHash("deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+static const nodo::crypto::Hash256 kWrongReceiptsRoot =
+    nodo::test::hexHash("cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe");
 
 void requireCondition(bool condition, const std::string &message) {
   if (!condition) {
@@ -193,7 +194,7 @@ p2p::NetworkEnvelope envelopeFor(const core::Block &block) {
 core::Block buildBlockWithRealRoots(const core::Blockchain &blockchain) {
   const core::Transaction tx = testTx(1);
   const core::Block draft(1, blockchain.latestBlock().hash(), {record(tx)},
-                          kTimestamp + 1, "", "");
+                          kTimestamp + 1, std::nullopt, std::nullopt);
   const core::StateTransitionPreviewResult preview =
       core::StateTransitionPreview::previewBlock(draft, senderContext());
   if (!preview.accepted()) {
@@ -249,7 +250,7 @@ void testRejectsBlockWithCorrectStateRootButWrongReceiptsRoot() {
   const core::Transaction tx = testTx(1);
 
   const core::Block draft(1, blockchain.latestBlock().hash(), {record(tx)},
-                          kTimestamp + 1, "", "");
+                          kTimestamp + 1, std::nullopt, std::nullopt);
   const core::StateTransitionPreviewResult preview =
       core::StateTransitionPreview::previewBlock(draft, senderContext());
 
@@ -302,7 +303,7 @@ void testRejectsNonCanonicalStateRoot() {
   // Block whose stateRoot fails the canonical format check (< 64 chars).
   const core::Block block(1, blockchain.latestBlock().hash(),
                           {record(testTx(2))}, kTimestamp + 1,
-                          "DRAFT_STATE_ROOT", "DRAFT_RECEIPTS_ROOT");
+                          nodo::test::testHash("DRAFT_STATE_ROOT"), nodo::test::testHash("DRAFT_RECEIPTS_ROOT"));
 
   const node::BlockAnnounceResult result =
       node::BlockAnnounceHandler::processEnvelope(envelopeFor(block),

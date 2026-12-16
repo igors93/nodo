@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/ChainSyncMessages.hpp"
 #include "p2p/PeerHandshakeManager.hpp"
 
@@ -54,9 +55,9 @@ int main() {
         "chain-localnet",
         "1",
         10,
-        "block-hash-10",
+        nodo::test::testHash("block-hash-10"),
         10,
-        "block-hash-10"
+        nodo::test::testHash("block-hash-10")
     );
 
     NetworkEnvelope hello =

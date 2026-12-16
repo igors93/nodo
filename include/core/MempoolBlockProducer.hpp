@@ -38,18 +38,18 @@ class BlockProductionPlan {
 public:
   BlockProductionPlan();
 
-  BlockProductionPlan(std::uint64_t blockIndex, std::string previousHash,
+  BlockProductionPlan(std::uint64_t blockIndex, crypto::Hash256 previousHash,
                       std::vector<Transaction> transactions,
                       std::vector<LedgerRecord> ledgerRecords,
                       std::int64_t timestamp);
 
   std::uint64_t blockIndex() const;
-  const std::string &previousHash() const;
+  const crypto::Hash256 &previousHash() const;
   const std::vector<Transaction> &transactions() const;
   const std::vector<LedgerRecord> &ledgerRecords() const;
   std::int64_t timestamp() const;
 
-  std::vector<std::string> transactionIds() const;
+  std::vector<crypto::Hash256> transactionIds() const;
 
   bool isValid() const;
 
@@ -57,7 +57,7 @@ public:
 
 private:
   std::uint64_t m_blockIndex;
-  std::string m_previousHash;
+  crypto::Hash256 m_previousHash;
   std::vector<Transaction> m_transactions;
   std::vector<LedgerRecord> m_ledgerRecords;
   std::int64_t m_timestamp;

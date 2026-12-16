@@ -2,6 +2,7 @@
 #define NODO_CORE_VALIDATOR_REGISTRY_HPP
 
 #include "crypto/Address.hpp"
+#include "crypto/Hash256.hpp"
 #include "crypto/PublicKey.hpp"
 
 #include <cstdint>
@@ -260,7 +261,9 @@ public:
   std::uint64_t consensusWeightFor(const std::string &validatorAddress) const;
 
   std::uint64_t totalConsensusWeight() const;
-  std::string validatorSetRoot() const;
+  // Commitment to the exact registry contents (SHA-256 of its canonical
+  // text serialization).
+  crypto::Hash256 validatorSetRoot() const;
 
   std::vector<std::string> validatorAddresses() const;
   std::vector<std::string> activeValidatorAddresses() const;

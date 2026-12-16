@@ -3,7 +3,7 @@
 #include "core/CoinLotTransactionValidator.hpp"
 #include "core/StateRootCalculator.hpp"
 #include "core/TransactionTypePolicy.hpp"
-#include "crypto/hash.h"
+#include "crypto/Hash256.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -189,10 +189,9 @@ TransactionExecutionResult TransactionExecutionRouter::execute(
     std::vector<std::string> domains = policy.touchedDomains;
     std::map<std::string, std::string> commitmentDomains = domain.domains();
     if (context.coinLots() != nullptr) {
-      char digest[NODO_HASH_BUFFER_SIZE] = {0};
-      const std::string serialized = context.coinLots()->serialize();
-      nodo_hash_string(serialized.c_str(), digest, sizeof(digest));
-      commitmentDomains["coin_lots"] = std::string(digest);
+      // The domain payload is the canonical hex text of the registry digest.
+      commitmentDomains["coin_lots"] =
+          crypto::sha256(context.coinLots()->serialize()).toHex();
       if (policy.handler == TransactionHandler::TRANSFER) {
         domains.push_back("coin_lots");
       }
@@ -200,12 +199,18 @@ TransactionExecutionResult TransactionExecutionRouter::execute(
     std::sort(domains.begin(), domains.end());
     domains.erase(std::unique(domains.begin(), domains.end()), domains.end());
 
-    const std::string root = StateRootCalculator::calculateProtocolStateRoot(
-        accounts, commitmentDomains);
+    const std::optional<crypto::Hash256> root =
+        StateRootCalculator::calculateProtocolStateRoot(accounts,
+                                                        commitmentDomains);
+    if (!root.has_value()) {
+      return TransactionExecutionResult::rejected(
+          TransactionExecutionStatus::STATE_ERROR, "STATE_ROOT_UNAVAILABLE",
+          "Protocol state root could not be computed after execution.");
+    }
     const TransactionReceipt receipt = TransactionReceipt::applied(
         transaction.id(), transaction.type(), transaction.fromAddress(),
         transaction.toAddress(), transaction.amount(), transaction.fee(),
-        sender.nonce(), transaction.nonce(), root, domains);
+        sender.nonce(), transaction.nonce(), *root, domains);
     return TransactionExecutionResult::applied(
         std::move(accounts), receipt,
         std::vector<std::string>(touched.begin(), touched.end()),

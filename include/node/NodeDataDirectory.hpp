@@ -87,7 +87,7 @@ public:
   NodeRuntimeManifest(std::string chainId, std::string networkName,
                       std::string protocolVersion, std::string genesisConfigId,
                       std::uint64_t latestBlockHeight,
-                      std::string latestBlockHash, std::string latestStateRoot,
+                      crypto::Hash256 latestBlockHash, crypto::Hash256 latestStateRoot,
                       std::size_t validatorCount, std::size_t peerCount,
                       std::int64_t createdAt, std::int64_t updatedAt);
 
@@ -96,8 +96,8 @@ public:
   const std::string &protocolVersion() const;
   const std::string &genesisConfigId() const;
   std::uint64_t latestBlockHeight() const;
-  const std::string &latestBlockHash() const;
-  const std::string &latestStateRoot() const;
+  const crypto::Hash256 &latestBlockHash() const;
+  const crypto::Hash256 &latestStateRoot() const;
   std::size_t validatorCount() const;
   std::size_t peerCount() const;
   std::int64_t createdAt() const;
@@ -120,8 +120,8 @@ private:
   std::string m_protocolVersion;
   std::string m_genesisConfigId;
   std::uint64_t m_latestBlockHeight;
-  std::string m_latestBlockHash;
-  std::string m_latestStateRoot;
+  crypto::Hash256 m_latestBlockHash;
+  crypto::Hash256 m_latestStateRoot;
   std::size_t m_validatorCount;
   std::size_t m_peerCount;
   std::int64_t m_createdAt;

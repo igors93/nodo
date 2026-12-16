@@ -28,7 +28,7 @@ public:
   static economics::SupplyDelta
   decodeSupplyDelta(const serialization::KeyValueFileDocument &document,
                     std::uint64_t expectedBlockHeight,
-                    const std::string &expectedBlockHash);
+                    const crypto::Hash256 &expectedBlockHash);
 
   static void appendSupplyDeltaFields(const economics::SupplyDelta &supplyDelta,
                                       FieldList &fields);

@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "config/GenesisRegistry.hpp"
 #include "core/LedgerRecord.hpp"
 #include "core/Transaction.hpp"
@@ -88,7 +89,7 @@ node::RuntimeStateLoadResult runtimeWithOneDelta(
                 p2p::PeerInfo(
                     "chain-audit-perrecord-peer",
                     "127.0.0.1:9002",
-                    "nodo/0.7",
+                    "nodo/0.8",
                     0,
                     kTimestamp
                 ),
@@ -118,7 +119,7 @@ node::RuntimeStateLoadResult runtimeWithOneDelta(
     // FinalizedSupplyAudit continuity check passes.
     const economics::SupplyDelta delta(
         1,
-        "test-block-hash-per-record",
+        nodo::test::testHash("test-block-hash-per-record"),
         0,
         genesisSupply,
         utils::Amount::fromRawUnits(0),
@@ -152,7 +153,7 @@ node::FinalizedBlockArtifact makeArtifact(
     return node::FinalizedBlockArtifact(
         // block: genesis block with one record (Block requires at least one)
         core::Block::createGenesisBlock({minimalRecord()}, kTimestamp),
-        "artifact-post-state-root",
+        nodo::test::testHash("artifact-post-state-root"),
         utils::Amount{},
         economics::SupplyDelta{},
         std::move(rewardDistributions),          // RewardDistribution (check D target)

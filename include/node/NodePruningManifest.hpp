@@ -4,7 +4,10 @@
 #include "node/NodeDataDirectory.hpp"
 #include "node/NodePruningConfig.hpp"
 
+#include "crypto/Hash256.hpp"
+
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace nodo::node {
@@ -25,10 +28,11 @@ public:
 
   NodePruningManifest(NodePruningConfig config, std::string chainId,
                       std::string genesisConfigId, std::uint64_t latestHeight,
-                      std::string latestBlockHash, std::string latestStateRoot,
+                      crypto::Hash256 latestBlockHash,
+                      crypto::Hash256 latestStateRoot,
                       std::uint64_t retainFromHeight,
                       std::uint64_t snapshotBoundaryHeight,
-                      std::string snapshotBoundaryDigest,
+                      std::optional<crypto::Hash256> snapshotBoundaryDigest,
                       std::uint64_t prunedBlockArtifactCount,
                       std::uint64_t prunedSnapshotCount,
                       std::int64_t updatedAt);
@@ -37,11 +41,12 @@ public:
   const std::string &chainId() const;
   const std::string &genesisConfigId() const;
   std::uint64_t latestHeight() const;
-  const std::string &latestBlockHash() const;
-  const std::string &latestStateRoot() const;
+  const crypto::Hash256 &latestBlockHash() const;
+  const crypto::Hash256 &latestStateRoot() const;
   std::uint64_t retainFromHeight() const;
   std::uint64_t snapshotBoundaryHeight() const;
-  const std::string &snapshotBoundaryDigest() const;
+  // Absent in archive mode; the file format writes "NONE" for absence.
+  const std::optional<crypto::Hash256> &snapshotBoundaryDigest() const;
   std::uint64_t prunedBlockArtifactCount() const;
   std::uint64_t prunedSnapshotCount() const;
   std::int64_t updatedAt() const;
@@ -62,11 +67,11 @@ private:
   std::string m_chainId;
   std::string m_genesisConfigId;
   std::uint64_t m_latestHeight;
-  std::string m_latestBlockHash;
-  std::string m_latestStateRoot;
+  crypto::Hash256 m_latestBlockHash;
+  crypto::Hash256 m_latestStateRoot;
   std::uint64_t m_retainFromHeight;
   std::uint64_t m_snapshotBoundaryHeight;
-  std::string m_snapshotBoundaryDigest;
+  std::optional<crypto::Hash256> m_snapshotBoundaryDigest;
   std::uint64_t m_prunedBlockArtifactCount;
   std::uint64_t m_prunedSnapshotCount;
   std::int64_t m_updatedAt;

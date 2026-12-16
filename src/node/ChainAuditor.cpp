@@ -515,7 +515,9 @@ ChainAuditResult auditImpl(const RuntimeStateLoadResult &load,
   const auto &artifacts = load.loadedArtifacts();
   if (!artifacts.empty()) {
     const FinalizedBlockArtifact &latest = artifacts.back();
-    const std::string seedDigest = manifest.latestBlockHash();
+    // The assignment document is textual; its seed is the canonical hex text
+    // of the finalized tip ID.
+    const std::string seedDigest = manifest.latestBlockHash().toHex();
     const std::vector<std::string> validatorAddresses =
         runtime.validatorRegistry().activeValidatorAddresses();
 

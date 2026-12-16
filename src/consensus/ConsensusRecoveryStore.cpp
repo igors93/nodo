@@ -135,7 +135,9 @@ std::string serializeState(
             {"round", std::to_string(state.round())},
             {"proposerAddress", state.proposerAddress()},
             {"roundStartedAt", std::to_string(state.roundStartedAt())},
-            {"lockedBlockHash", state.lockedBlockHash().empty() ? "-" : state.lockedBlockHash()},
+            {"lockedBlockHash", state.lockedBlockHash().has_value()
+                                    ? state.lockedBlockHash()->toHex()
+                                    : std::string("-")},
             {"lockedRound", std::to_string(state.lockedRound())},
             {"votedPrevote", state.votedPrevote() ? "1" : "0"},
             {"votedPrecommit", state.votedPrecommit() ? "1" : "0"},
@@ -190,7 +192,13 @@ std::optional<ConsensusRoundState> parseState(
         }
 
         const std::string rawLockedBlockHash = doc.requireField("lockedBlockHash");
-        const std::string lockedBlockHash = (rawLockedBlockHash == "-") ? "" : rawLockedBlockHash;
+        std::optional<crypto::Hash256> lockedBlockHash;
+        if (rawLockedBlockHash != "-") {
+            lockedBlockHash = crypto::Hash256::fromHex(rawLockedBlockHash);
+            if (!lockedBlockHash.has_value()) {
+                return std::nullopt;
+            }
+        }
 
         const std::optional<ValidatorVoteRecord> persistedPrevote =
             decodeOptionalVote(doc.requireField("persistedPrevoteHex"));

@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "core/Block.hpp"
 #include "core/LedgerRecord.hpp"
@@ -226,7 +227,7 @@ void testEveryAdmittedTypeHasABlockPreviewRoute() {
   }
   const core::StateTransitionPreviewResult preview =
       core::StateTransitionPreview::previewBlock(
-          core::Block(1, "previous-hash", records, 1900000010), 0);
+          core::Block(1, nodo::test::testHash("previous-hash"), records, 1900000010), 0);
   require(preview.accepted() &&
               preview.processedTransactionCount() == records.size(),
           "Every admitted user type must have a deterministic preview route: " +

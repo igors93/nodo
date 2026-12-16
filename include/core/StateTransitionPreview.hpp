@@ -39,11 +39,11 @@ public:
         utils::Amount totalFee,
         std::vector<std::string> touchedAccounts,
         std::vector<std::string> touchedDomains,
-        std::vector<std::string> transactionIds,
+        std::vector<crypto::Hash256> transactionIds,
         std::vector<AccountState> resultingAccounts,
-        std::string stateRoot,
+        crypto::Hash256 stateRoot,
         std::vector<TransactionReceipt> receipts,
-        std::string receiptsRoot
+        crypto::Hash256 receiptsRoot
     );
 
     static StateTransitionPreviewResult rejected(
@@ -59,11 +59,11 @@ public:
     utils::Amount totalFee() const;
     const std::vector<std::string>& touchedAccounts() const;
     const std::vector<std::string>& touchedDomains() const;
-    const std::vector<std::string>& transactionIds() const;
+    const std::vector<crypto::Hash256>& transactionIds() const;
     const std::vector<AccountState>& resultingAccounts() const;
-    const std::string& stateRoot() const;
+    const crypto::Hash256& stateRoot() const;
     const std::vector<TransactionReceipt>& receipts() const;
-    const std::string& receiptsRoot() const;
+    const crypto::Hash256& receiptsRoot() const;
 
     std::string serialize() const;
 
@@ -74,11 +74,11 @@ private:
     utils::Amount m_totalFee;
     std::vector<std::string> m_touchedAccounts;
     std::vector<std::string> m_touchedDomains;
-    std::vector<std::string> m_transactionIds;
+    std::vector<crypto::Hash256> m_transactionIds;
     std::vector<AccountState> m_resultingAccounts;
-    std::string m_stateRoot;
+    crypto::Hash256 m_stateRoot;
     std::vector<TransactionReceipt> m_receipts;
-    std::string m_receiptsRoot;
+    crypto::Hash256 m_receiptsRoot;
 };
 
 class StateTransitionPreview {

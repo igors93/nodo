@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/PeerHandshakeAutoRegistrar.hpp"
 
 #include "crypto/KeyPair.hpp"
@@ -22,7 +23,7 @@ p2p::PeerMetadata peer(const std::string &nodeId,
 
 node::ChainStatusMessage chainStatus() {
   return node::ChainStatusMessage("localnet", "chain-localnet", "1", 10,
-                                  "block-10", 10, "block-10");
+                                  nodo::test::testHash("block-10"), 10, nodo::test::testHash("block-10"));
 }
 
 std::vector<node::HandshakeRegistrationResult>

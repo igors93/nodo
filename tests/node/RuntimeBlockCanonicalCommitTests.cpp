@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "../common/ConsensusPhaseTestFixtures.hpp"
 #include "config/NetworkParameters.hpp"
@@ -205,7 +206,7 @@ void testGovernanceProposalIsCommittedWithoutPrematureExecution() {
 
   require(result.finalized(),
           "Governance block must finalize: " + result.reason());
-  require(runtime.governanceExecutor().hasProposal(proposal.id()) &&
+  require(runtime.governanceExecutor().hasProposal(proposal.id().toHex()) &&
               runtime.effectiveMinimumFeeRawUnits() ==
                   genesisConfig().networkParameters().minimumFeeRawUnits(),
           "Finalization must record the proposal without applying it before a "

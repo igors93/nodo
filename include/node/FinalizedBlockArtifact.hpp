@@ -35,7 +35,7 @@ public:
   FinalizedBlockArtifact();
 
   FinalizedBlockArtifact(
-      core::Block block, std::string postStateRoot, utils::Amount totalFee,
+      core::Block block, crypto::Hash256 postStateRoot, utils::Amount totalFee,
       economics::SupplyDelta supplyDelta,
       std::vector<RewardDistribution> rewardDistributions,
       std::vector<LockedStakePosition> lockedStakePositions,
@@ -74,7 +74,7 @@ public:
       FinalizedTreasurySection treasurySection = FinalizedTreasurySection{});
 
   const core::Block &block() const;
-  const std::string &postStateRoot() const;
+  const crypto::Hash256 &postStateRoot() const;
   utils::Amount totalFee() const;
   const std::vector<RewardDistribution> &rewardDistributions() const;
   const std::vector<LockedStakePosition> &lockedStakePositions() const;
@@ -127,7 +127,7 @@ public:
 
 private:
   std::optional<core::Block> m_block;
-  std::string m_postStateRoot;
+  crypto::Hash256 m_postStateRoot;
   utils::Amount m_totalFee;
   std::vector<RewardDistribution> m_rewardDistributions;
   std::vector<LockedStakePosition> m_lockedStakePositions;

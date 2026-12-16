@@ -36,7 +36,7 @@ public:
 
   SignedBlockProposalMessage(
       std::string proposerAddress, crypto::PublicKey proposerPublicKey,
-      std::uint64_t blockIndex, std::uint64_t round, std::string blockHash,
+      std::uint64_t blockIndex, std::uint64_t round, crypto::Hash256 blockHash,
       std::string serializedBlock, std::int64_t proposedAt,
       crypto::SignatureBundle signatureBundle,
       consensus::ProposalJustification justification =
@@ -46,7 +46,7 @@ public:
   const crypto::PublicKey &proposerPublicKey() const;
   std::uint64_t blockIndex() const;
   std::uint64_t round() const;
-  const std::string &blockHash() const;
+  const crypto::Hash256 &blockHash() const;
   const std::string &serializedBlock() const;
   std::int64_t proposedAt() const;
   const crypto::SignatureBundle &signatureBundle() const;
@@ -73,7 +73,7 @@ public:
 
   static std::string buildSigningPayload(
       const std::string &proposerAddress,
-      const crypto::PublicKey &proposerPublicKey, const std::string &blockHash,
+      const crypto::PublicKey &proposerPublicKey, const crypto::Hash256 &blockHash,
       std::uint64_t blockIndex, std::uint64_t round, std::int64_t proposedAt,
       const consensus::ProposalJustification &justification =
           consensus::ProposalJustification::none());
@@ -98,7 +98,7 @@ private:
   crypto::PublicKey m_proposerPublicKey;
   std::uint64_t m_blockIndex;
   std::uint64_t m_round;
-  std::string m_blockHash;
+  crypto::Hash256 m_blockHash;
   std::string m_serializedBlock;
   std::int64_t m_proposedAt;
   crypto::SignatureBundle m_signatureBundle;

@@ -1,6 +1,8 @@
 #ifndef NODO_SERIALIZATION_CANONICAL_READER_HPP
 #define NODO_SERIALIZATION_CANONICAL_READER_HPP
 
+#include "crypto/Hash256.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -33,6 +35,8 @@ public:
     std::int64_t readInt64();
     std::string readString();
     std::vector<unsigned char> readBytes();
+    // Fixed-width field written by CanonicalWriter::writeHash.
+    crypto::Hash256 readHash();
 
     std::size_t position() const;
     std::size_t remaining() const;

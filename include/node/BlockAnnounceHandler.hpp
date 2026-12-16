@@ -7,6 +7,7 @@
 #include "p2p/GossipMesh.hpp"
 #include "p2p/NetworkEnvelope.hpp"
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,8 @@ std::string blockAnnounceStatusToString(BlockAnnounceStatus status);
 struct BlockAnnounceResult {
   BlockAnnounceStatus status;
   std::uint64_t appliedHeight = 0;
-  std::string blockHash;
+  // Absent when the announcement could not be decoded into a block.
+  std::optional<crypto::Hash256> blockHash;
   std::string reason;
 
   bool applied() const { return status == BlockAnnounceStatus::APPLIED; }

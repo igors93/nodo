@@ -109,7 +109,7 @@ PeerInfo localPeer() {
     return PeerInfo(
         "staking-replay-peer",
         "127.0.0.1:9902",
-        "nodo/0.7",
+        "nodo/0.8",
         0,
         kTimestamp
     );

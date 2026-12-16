@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,23 +20,26 @@ public:
   LightClientHeader();
   LightClientHeader(std::string networkName, std::string chainId,
                     std::string genesisConfigId, std::uint64_t height,
-                    std::string blockHash, std::string previousHash,
-                    std::string stateRoot, std::string receiptsRoot,
+                    crypto::Hash256 blockHash, crypto::Hash256 previousHash,
+                    std::optional<crypto::Hash256> stateRoot,
+                    std::optional<crypto::Hash256> receiptsRoot,
                     std::int64_t timestamp, std::string headerPayload,
-                    std::string validatorSetRoot, std::string finalizedRecord,
+                    crypto::Hash256 validatorSetRoot,
+                    std::string finalizedRecord,
                     std::string quorumCertificate);
 
   const std::string &networkName() const;
   const std::string &chainId() const;
   const std::string &genesisConfigId() const;
   std::uint64_t height() const;
-  const std::string &blockHash() const;
-  const std::string &previousHash() const;
-  const std::string &stateRoot() const;
-  const std::string &receiptsRoot() const;
+  const crypto::Hash256 &blockHash() const;
+  // The committed parent ID: all-zero exactly at height 0 (genesis).
+  const crypto::Hash256 &previousHash() const;
+  const std::optional<crypto::Hash256> &stateRoot() const;
+  const std::optional<crypto::Hash256> &receiptsRoot() const;
   std::int64_t timestamp() const;
   const std::string &headerPayload() const;
-  const std::string &validatorSetRoot() const;
+  const crypto::Hash256 &validatorSetRoot() const;
   const std::string &finalizedRecord() const;
   const std::string &quorumCertificate() const;
 
@@ -48,13 +52,13 @@ private:
   std::string m_chainId;
   std::string m_genesisConfigId;
   std::uint64_t m_height;
-  std::string m_blockHash;
-  std::string m_previousHash;
-  std::string m_stateRoot;
-  std::string m_receiptsRoot;
+  crypto::Hash256 m_blockHash;
+  crypto::Hash256 m_previousHash;
+  std::optional<crypto::Hash256> m_stateRoot;
+  std::optional<crypto::Hash256> m_receiptsRoot;
   std::int64_t m_timestamp;
   std::string m_headerPayload;
-  std::string m_validatorSetRoot;
+  crypto::Hash256 m_validatorSetRoot;
   std::string m_finalizedRecord;
   std::string m_quorumCertificate;
 };
@@ -63,13 +67,13 @@ class LightClientAccountProof {
 public:
   LightClientAccountProof();
   LightClientAccountProof(LightClientHeader header, std::string address,
-                          std::string accountJson, std::string accountRoot,
-                          core::MerkleProof proof);
+                          std::string accountJson,
+                          crypto::Hash256 accountRoot, core::MerkleProof proof);
 
   const LightClientHeader &header() const;
   const std::string &address() const;
   const std::string &accountJson() const;
-  const std::string &accountRoot() const;
+  const crypto::Hash256 &accountRoot() const;
   const core::MerkleProof &proof() const;
 
   bool isValid() const;
@@ -80,7 +84,7 @@ private:
   LightClientHeader m_header;
   std::string m_address;
   std::string m_accountJson;
-  std::string m_accountRoot;
+  crypto::Hash256 m_accountRoot;
   core::MerkleProof m_proof;
 };
 
@@ -88,15 +92,17 @@ class LightClientTransactionProof {
 public:
   LightClientTransactionProof();
   LightClientTransactionProof(LightClientHeader header,
-                              std::string transactionId, std::string recordJson,
-                              std::string recordsRoot, core::MerkleProof proof,
+                              crypto::Hash256 transactionId,
+                              std::string recordJson,
+                              crypto::Hash256 recordsRoot,
+                              core::MerkleProof proof,
                               std::size_t recordIndex,
                               std::string serializedRecord);
 
   const LightClientHeader &header() const;
-  const std::string &transactionId() const;
+  const crypto::Hash256 &transactionId() const;
   const std::string &recordJson() const;
-  const std::string &recordsRoot() const;
+  const crypto::Hash256 &recordsRoot() const;
   const core::MerkleProof &proof() const;
 
   bool isValid() const;
@@ -105,9 +111,9 @@ public:
 
 private:
   LightClientHeader m_header;
-  std::string m_transactionId;
+  crypto::Hash256 m_transactionId;
   std::string m_recordJson;
-  std::string m_recordsRoot;
+  crypto::Hash256 m_recordsRoot;
   core::MerkleProof m_proof;
   std::size_t m_recordIndex = 0;
   std::string m_serializedRecord;

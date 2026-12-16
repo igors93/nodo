@@ -17,7 +17,7 @@ namespace nodo::mempool {
 namespace {
 
 std::vector<MempoolEntry> sortedEntriesByPriority(
-    const std::map<std::string, MempoolEntry> &entriesById) {
+    const std::map<crypto::Hash256, MempoolEntry> &entriesById) {
   std::vector<MempoolEntry> entries;
 
   for (const auto &[_, entry] : entriesById) {
@@ -148,33 +148,33 @@ std::string mempoolAdmissionStatusToString(MempoolAdmissionStatus status) {
 
 MempoolAdmissionResult::MempoolAdmissionResult()
     : m_status(MempoolAdmissionStatus::INVALID_TRANSACTION),
-      m_reason("Uninitialized mempool admission result."), m_transactionId(""),
-      m_replacedTransactionId("") {}
+      m_reason("Uninitialized mempool admission result."), m_transactionId(),
+      m_replacedTransactionId() {}
 
 MempoolAdmissionResult
-MempoolAdmissionResult::accepted(std::string transactionId) {
+MempoolAdmissionResult::accepted(const crypto::Hash256 &transactionId) {
   MempoolAdmissionResult result;
   result.m_status = MempoolAdmissionStatus::ACCEPTED;
-  result.m_transactionId = std::move(transactionId);
+  result.m_transactionId = transactionId;
   return result;
 }
 
 MempoolAdmissionResult
-MempoolAdmissionResult::duplicate(std::string transactionId) {
+MempoolAdmissionResult::duplicate(const crypto::Hash256 &transactionId) {
   MempoolAdmissionResult result;
   result.m_status = MempoolAdmissionStatus::DUPLICATE;
   result.m_reason = "Transaction already exists in mempool.";
-  result.m_transactionId = std::move(transactionId);
+  result.m_transactionId = transactionId;
   return result;
 }
 
 MempoolAdmissionResult
-MempoolAdmissionResult::replaced(std::string transactionId,
-                                 std::string replacedTransactionId) {
+MempoolAdmissionResult::replaced(const crypto::Hash256 &transactionId,
+                                 const crypto::Hash256 &replacedTransactionId) {
   MempoolAdmissionResult result;
   result.m_status = MempoolAdmissionStatus::REPLACED;
-  result.m_transactionId = std::move(transactionId);
-  result.m_replacedTransactionId = std::move(replacedTransactionId);
+  result.m_transactionId = transactionId;
+  result.m_replacedTransactionId = replacedTransactionId;
   return result;
 }
 
@@ -193,11 +193,13 @@ MempoolAdmissionStatus MempoolAdmissionResult::status() const {
 
 const std::string &MempoolAdmissionResult::reason() const { return m_reason; }
 
-const std::string &MempoolAdmissionResult::transactionId() const {
+const std::optional<crypto::Hash256> &
+MempoolAdmissionResult::transactionId() const {
   return m_transactionId;
 }
 
-const std::string &MempoolAdmissionResult::replacedTransactionId() const {
+const std::optional<crypto::Hash256> &
+MempoolAdmissionResult::replacedTransactionId() const {
   return m_replacedTransactionId;
 }
 
@@ -222,8 +224,12 @@ std::string MempoolAdmissionResult::serialize() const {
 
   oss << "MempoolAdmissionResult{"
       << "status=" << mempoolAdmissionStatusToString(m_status)
-      << ";reason=" << m_reason << ";transactionId=" << m_transactionId
-      << ";replacedTransactionId=" << m_replacedTransactionId << "}";
+      << ";reason=" << m_reason << ";transactionId="
+      << (m_transactionId.has_value() ? m_transactionId->toHex() : "")
+      << ";replacedTransactionId="
+      << (m_replacedTransactionId.has_value() ? m_replacedTransactionId->toHex()
+                                              : "")
+      << "}";
 
   return oss.str();
 }
@@ -340,12 +346,12 @@ MempoolAdmissionResult Mempool::admitTransaction(
   const auto existingByNonce = m_transactionIdBySenderNonce.find(senderNonce);
 
   bool replacesExistingTransaction = false;
-  std::string replacedTransactionId;
+  std::optional<crypto::Hash256> replacedTransactionId;
   std::size_t replacedTransactionSize = 0;
 
   if (existingByNonce != m_transactionIdBySenderNonce.end()) {
     replacedTransactionId = existingByNonce->second;
-    auto existingEntry = m_entriesById.find(replacedTransactionId);
+    auto existingEntry = m_entriesById.find(*replacedTransactionId);
     if (existingEntry == m_entriesById.end()) {
       return MempoolAdmissionResult::rejected(
           MempoolAdmissionStatus::INVALID_TRANSACTION,
@@ -385,11 +391,11 @@ MempoolAdmissionResult Mempool::admitTransaction(
 
   std::size_t projectedSize =
       m_currentMempoolSizeBytes - replacedTransactionSize;
-  std::set<std::string> plannedEvictions;
-  std::vector<std::string> evictionOrder;
+  std::set<crypto::Hash256> plannedEvictions;
+  std::vector<crypto::Hash256> evictionOrder;
 
   while (projectedSize + incomingSize > m_config.maxMempoolSizeBytes()) {
-    std::string lowestFeeTxId;
+    std::optional<crypto::Hash256> lowestFeeTxId;
     std::int64_t lowestFee = std::numeric_limits<std::int64_t>::max();
     std::int64_t oldestAcceptedAt = std::numeric_limits<std::int64_t>::max();
     std::size_t lowestFeeTxSize = 0;
@@ -410,7 +416,7 @@ MempoolAdmissionResult Mempool::admitTransaction(
       }
     }
 
-    if (lowestFeeTxId.empty()) {
+    if (!lowestFeeTxId.has_value()) {
       return MempoolAdmissionResult::rejected(
           MempoolAdmissionStatus::CAPACITY_REACHED,
           "Mempool cannot make enough room for incoming transaction.");
@@ -423,17 +429,17 @@ MempoolAdmissionResult Mempool::admitTransaction(
           "eviction.");
     }
 
-    plannedEvictions.insert(lowestFeeTxId);
-    evictionOrder.push_back(lowestFeeTxId);
+    plannedEvictions.insert(*lowestFeeTxId);
+    evictionOrder.push_back(*lowestFeeTxId);
     projectedSize -= lowestFeeTxSize;
   }
 
-  for (const std::string &transactionId : evictionOrder) {
+  for (const crypto::Hash256 &transactionId : evictionOrder) {
     removeTransaction(transactionId);
   }
 
   if (replacesExistingTransaction) {
-    removeTransaction(replacedTransactionId);
+    removeTransaction(*replacedTransactionId);
   }
 
   MempoolEntry entry(transaction, acceptedAt);
@@ -446,17 +452,17 @@ MempoolAdmissionResult Mempool::admitTransaction(
 
   if (replacesExistingTransaction) {
     return MempoolAdmissionResult::replaced(transaction.id(),
-                                            replacedTransactionId);
+                                            *replacedTransactionId);
   }
 
   return MempoolAdmissionResult::accepted(transaction.id());
 }
 
-bool Mempool::contains(const std::string &transactionId) const {
+bool Mempool::contains(const crypto::Hash256 &transactionId) const {
   return m_entriesById.find(transactionId) != m_entriesById.end();
 }
 
-const MempoolEntry *Mempool::entry(const std::string &transactionId) const {
+const MempoolEntry *Mempool::entry(const crypto::Hash256 &transactionId) const {
   const auto found = m_entriesById.find(transactionId);
 
   if (found == m_entriesById.end()) {
@@ -466,14 +472,14 @@ const MempoolEntry *Mempool::entry(const std::string &transactionId) const {
   return &found->second;
 }
 
-bool Mempool::removeTransaction(const std::string &transactionId) {
+bool Mempool::removeTransaction(const crypto::Hash256 &transactionId) {
   auto found = m_entriesById.find(transactionId);
 
   if (found == m_entriesById.end()) {
     return false;
   }
 
-  utils::log(utils::LogLevel::DEBUG, "Mempool") << "Mempool::removeTransaction called for " << transactionId
+  utils::log(utils::LogLevel::DEBUG, "Mempool") << "Mempool::removeTransaction called for " << transactionId.toHex()
             << std::endl;
 
   m_currentMempoolSizeBytes -= found->second.transaction().serialize().size();
@@ -488,7 +494,7 @@ std::size_t Mempool::pruneExpired(std::int64_t currentTime) {
     return 0;
   }
 
-  std::vector<std::string> expiredIds;
+  std::vector<crypto::Hash256> expiredIds;
 
   for (const auto &[transactionId, entry] : m_entriesById) {
     if (currentTime > entry.acceptedAt() &&
@@ -507,7 +513,7 @@ std::size_t Mempool::pruneExpired(std::int64_t currentTime) {
 
 std::size_t Mempool::removeConflicting(const std::string &sender,
                                        std::uint64_t upToNonce) {
-  std::vector<std::string> conflictingIds;
+  std::vector<crypto::Hash256> conflictingIds;
   for (const auto &[id, entry] : m_entriesById) {
     if (entry.transaction().fromAddress() == sender &&
         entry.transaction().nonce() <= upToNonce) {
@@ -515,7 +521,7 @@ std::size_t Mempool::removeConflicting(const std::string &sender,
     }
   }
 
-  for (const std::string &id : conflictingIds) {
+  for (const crypto::Hash256 &id : conflictingIds) {
     removeTransaction(id);
   }
 
@@ -551,7 +557,7 @@ std::vector<core::Transaction> Mempool::transactionsForBlock(
       sortedEntriesByPriority(m_entriesById);
 
   std::map<std::string, std::uint64_t> nextNonceBySender;
-  std::set<std::string> selectedTransactionIds;
+  std::set<crypto::Hash256> selectedTransactionIds;
   std::vector<core::Transaction> transactions;
 
   bool selectedInPass = true;
@@ -607,7 +613,7 @@ std::vector<core::Transaction> Mempool::transactionsForBlockByFee(
       sortedEntriesByPriority(m_entriesById);
 
   std::map<std::string, std::uint64_t> nextNonceBySender;
-  std::set<std::string> selectedTransactionIds;
+  std::set<crypto::Hash256> selectedTransactionIds;
   std::vector<core::Transaction> transactions;
 
   // Multi-pass: each pass selects one transaction per sender (the highest-fee

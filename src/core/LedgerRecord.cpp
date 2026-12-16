@@ -1,6 +1,6 @@
 #include "core/LedgerRecord.hpp"
 
-#include "crypto/hash.h"
+#include "crypto/Hash256.hpp"
 
 #include <optional>
 #include <sstream>
@@ -71,34 +71,34 @@ LedgerRecordType ledgerRecordTypeFromString(
 }
 
 LedgerRecord::LedgerRecord(
-    std::string id,
+    crypto::Hash256 id,
     LedgerRecordType type,
     std::string sourceId,
     std::string payload,
-    std::string payloadHash,
+    crypto::Hash256 payloadHash,
     std::int64_t timestamp
 )
-    : m_id(std::move(id)),
+    : m_id(id),
       m_type(type),
       m_sourceId(std::move(sourceId)),
       m_payload(std::move(payload)),
-      m_payloadHash(std::move(payloadHash)),
+      m_payloadHash(payloadHash),
       m_timestamp(timestamp) {}
 
 LedgerRecord LedgerRecord::fromPersistedFields(
-    std::string id,
+    crypto::Hash256 id,
     LedgerRecordType type,
     std::string sourceId,
     std::string payload,
-    std::string payloadHash,
+    crypto::Hash256 payloadHash,
     std::int64_t timestamp
 ) {
     LedgerRecord record(
-        std::move(id),
+        id,
         type,
         std::move(sourceId),
         std::move(payload),
-        std::move(payloadHash),
+        payloadHash,
         timestamp
     );
 
@@ -122,9 +122,9 @@ LedgerRecord LedgerRecord::fromMintRecord(
     }
 
     const std::string payload = mintRecord.serialize();
-    const std::string payloadHash = hashPayload(payload);
+    const crypto::Hash256 payloadHash = hashPayload(payload);
 
-    const std::string recordId = computeRecordId(
+    const crypto::Hash256 recordId = computeRecordId(
         LedgerRecordType::MINT,
         mintRecord.id(),
         payloadHash,
@@ -156,11 +156,11 @@ LedgerRecord LedgerRecord::fromTransaction(
     }
 
     const std::string payload = transaction.serialize();
-    const std::string payloadHash = hashPayload(payload);
+    const crypto::Hash256 payloadHash = hashPayload(payload);
 
-    const std::string recordId = computeRecordId(
+    const crypto::Hash256 recordId = computeRecordId(
         LedgerRecordType::TRANSACTION,
-        transaction.id(),
+        transaction.id().toHex(),
         payloadHash,
         timestamp
     );
@@ -168,7 +168,7 @@ LedgerRecord LedgerRecord::fromTransaction(
     return LedgerRecord(
         recordId,
         LedgerRecordType::TRANSACTION,
-        transaction.id(),
+        transaction.id().toHex(),
         payload,
         payloadHash,
         timestamp
@@ -188,11 +188,11 @@ LedgerRecord LedgerRecord::fromValidationWorkRecord(
     }
 
     const std::string payload = validationWorkRecord.serialize();
-    const std::string payloadHash = hashPayload(payload);
+    const crypto::Hash256 payloadHash = hashPayload(payload);
     const std::string sourceId =
         computeDerivedSourceId("validation_work", payloadHash);
 
-    const std::string recordId = computeRecordId(
+    const crypto::Hash256 recordId = computeRecordId(
         LedgerRecordType::VALIDATION_WORK,
         sourceId,
         payloadHash,
@@ -222,11 +222,11 @@ LedgerRecord LedgerRecord::fromValidatorScoreRecord(
     }
 
     const std::string payload = validatorScoreRecord.serialize();
-    const std::string payloadHash = hashPayload(payload);
+    const crypto::Hash256 payloadHash = hashPayload(payload);
     const std::string sourceId =
         computeDerivedSourceId("validator_score", payloadHash);
 
-    const std::string recordId = computeRecordId(
+    const crypto::Hash256 recordId = computeRecordId(
         LedgerRecordType::VALIDATOR_SCORE,
         sourceId,
         payloadHash,
@@ -256,11 +256,11 @@ LedgerRecord LedgerRecord::fromProtectionEpoch(
     }
 
     const std::string payload = protectionEpoch.serialize();
-    const std::string payloadHash = hashPayload(payload);
+    const crypto::Hash256 payloadHash = hashPayload(payload);
     const std::string sourceId =
         "protection_epoch_" + std::to_string(protectionEpoch.epochId());
 
-    const std::string recordId = computeRecordId(
+    const crypto::Hash256 recordId = computeRecordId(
         LedgerRecordType::PROTECTION_EPOCH,
         sourceId,
         payloadHash,
@@ -290,10 +290,10 @@ LedgerRecord LedgerRecord::fromGenesisRewardRecord(
     }
 
     const std::string payload = genesisRewardRecord.serialize();
-    const std::string payloadHash = hashPayload(payload);
+    const crypto::Hash256 payloadHash = hashPayload(payload);
     const std::string sourceId = genesisRewardRecord.deterministicId();
 
-    const std::string recordId = computeRecordId(
+    const crypto::Hash256 recordId = computeRecordId(
         LedgerRecordType::GENESIS_REWARD,
         sourceId,
         payloadHash,
@@ -323,10 +323,10 @@ LedgerRecord LedgerRecord::fromValidatorPenaltyRecord(
     }
 
     const std::string payload = validatorPenaltyRecord.serialize();
-    const std::string payloadHash = hashPayload(payload);
+    const crypto::Hash256 payloadHash = hashPayload(payload);
     const std::string sourceId = validatorPenaltyRecord.deterministicId();
 
-    const std::string recordId = computeRecordId(
+    const crypto::Hash256 recordId = computeRecordId(
         LedgerRecordType::VALIDATOR_PENALTY,
         sourceId,
         payloadHash,
@@ -357,8 +357,8 @@ LedgerRecord LedgerRecord::fromSlashingEvidencePayload(
         );
     }
 
-    const std::string payloadHash = hashPayload(payload);
-    const std::string recordId = computeRecordId(
+    const crypto::Hash256 payloadHash = hashPayload(payload);
+    const crypto::Hash256 recordId = computeRecordId(
         LedgerRecordType::SLASHING_EVIDENCE,
         evidenceId,
         payloadHash,
@@ -374,7 +374,7 @@ LedgerRecord LedgerRecord::fromSlashingEvidencePayload(
     );
 }
 
-const std::string& LedgerRecord::id() const {
+const crypto::Hash256& LedgerRecord::id() const {
     return m_id;
 }
 
@@ -386,11 +386,18 @@ const std::string& LedgerRecord::sourceId() const {
     return m_sourceId;
 }
 
+std::optional<crypto::Hash256> LedgerRecord::sourceTransactionId() const {
+    if (m_type != LedgerRecordType::TRANSACTION) {
+        return std::nullopt;
+    }
+    return crypto::Hash256::fromHex(m_sourceId);
+}
+
 const std::string& LedgerRecord::payload() const {
     return m_payload;
 }
 
-const std::string& LedgerRecord::payloadHash() const {
+const crypto::Hash256& LedgerRecord::payloadHash() const {
     return m_payloadHash;
 }
 
@@ -399,10 +406,8 @@ std::int64_t LedgerRecord::timestamp() const {
 }
 
 bool LedgerRecord::isValid() const {
-    if (m_id.empty() ||
-        m_sourceId.empty() ||
-        m_payload.empty() ||
-        m_payloadHash.empty()) {
+    if (m_sourceId.empty() ||
+        m_payload.empty()) {
         return false;
     }
 
@@ -430,10 +435,10 @@ std::string LedgerRecord::serialize() const {
     std::ostringstream oss;
 
     oss << "LedgerRecord{"
-        << "id=" << m_id
+        << "id=" << m_id.toHex()
         << ";type=" << ledgerRecordTypeToString(m_type)
         << ";sourceId=" << m_sourceId
-        << ";payloadHash=" << m_payloadHash
+        << ";payloadHash=" << m_payloadHash.toHex()
         << ";timestamp=" << m_timestamp
         << ";payload=" << m_payload
         << "}";
@@ -441,18 +446,17 @@ std::string LedgerRecord::serialize() const {
     return oss.str();
 }
 
-std::string LedgerRecord::hashPayload(
+crypto::Hash256 LedgerRecord::hashPayload(
     const std::string& payload
 ) {
-    char output[NODO_HASH_BUFFER_SIZE] = {0};
-    nodo_hash_string(payload.c_str(), output, sizeof(output));
-    return std::string(output);
+    // The preimage is the exact payload text, every byte included.
+    return crypto::sha256(payload);
 }
 
-std::string LedgerRecord::computeRecordId(
+crypto::Hash256 LedgerRecord::computeRecordId(
     LedgerRecordType type,
     const std::string& sourceId,
-    const std::string& payloadHash,
+    const crypto::Hash256& payloadHash,
     std::int64_t timestamp
 ) {
     std::ostringstream oss;
@@ -460,7 +464,7 @@ std::string LedgerRecord::computeRecordId(
     oss << "LedgerRecordId{"
         << "type=" << ledgerRecordTypeToString(type)
         << ";sourceId=" << sourceId
-        << ";payloadHash=" << payloadHash
+        << ";payloadHash=" << payloadHash.toHex()
         << ";timestamp=" << timestamp
         << "}";
 
@@ -469,9 +473,9 @@ std::string LedgerRecord::computeRecordId(
 
 std::string LedgerRecord::computeDerivedSourceId(
     const std::string& sourcePrefix,
-    const std::string& payloadHash
+    const crypto::Hash256& payloadHash
 ) {
-    return sourcePrefix + "_" + payloadHash;
+    return sourcePrefix + "_" + payloadHash.toHex();
 }
 
 } // namespace nodo::core
@@ -524,9 +528,16 @@ std::optional<LedgerRecord> LedgerRecord::deserialize(const std::string& text) {
     LedgerRecordType type;
     try { type = ledgerRecordTypeFromString(typeStr); } catch (...) { return std::nullopt; }
 
+    const std::optional<crypto::Hash256> parsedId = crypto::Hash256::fromHex(id);
+    const std::optional<crypto::Hash256> parsedPayloadHash =
+        crypto::Hash256::fromHex(payloadHash);
+    if (!parsedId.has_value() || !parsedPayloadHash.has_value()) {
+        return std::nullopt;
+    }
+
     try {
         return LedgerRecord::fromPersistedFields(
-            id, type, sourceId, payload, payloadHash, timestamp
+            *parsedId, type, sourceId, payload, *parsedPayloadHash, timestamp
         );
     } catch (...) {
         return std::nullopt;

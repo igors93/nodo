@@ -38,10 +38,10 @@ ValidatorProposalRegistryEntry::ValidatorProposalRegistryEntry()
     : m_validatorAddress(""),
       m_validatorPublicKeyFingerprint(""),
       m_blockIndex(0),
-      m_blockHash(""),
-      m_previousHash(""),
+      m_blockHash(),
+      m_previousHash(),
       m_chainSizeBeforeProposal(0),
-      m_expectedPreviousHash(""),
+      m_expectedPreviousHash(),
       m_proposedAt(0),
       m_signatureDigest("") {}
 
@@ -49,20 +49,20 @@ ValidatorProposalRegistryEntry::ValidatorProposalRegistryEntry(
     std::string validatorAddress,
     std::string validatorPublicKeyFingerprint,
     std::uint64_t blockIndex,
-    std::string blockHash,
-    std::string previousHash,
+    crypto::Hash256 blockHash,
+    crypto::Hash256 previousHash,
     std::uint64_t chainSizeBeforeProposal,
-    std::string expectedPreviousHash,
+    crypto::Hash256 expectedPreviousHash,
     std::int64_t proposedAt,
     std::string signatureDigest
 )
     : m_validatorAddress(std::move(validatorAddress)),
       m_validatorPublicKeyFingerprint(std::move(validatorPublicKeyFingerprint)),
       m_blockIndex(blockIndex),
-      m_blockHash(std::move(blockHash)),
-      m_previousHash(std::move(previousHash)),
+      m_blockHash(blockHash),
+      m_previousHash(previousHash),
       m_chainSizeBeforeProposal(chainSizeBeforeProposal),
-      m_expectedPreviousHash(std::move(expectedPreviousHash)),
+      m_expectedPreviousHash(expectedPreviousHash),
       m_proposedAt(proposedAt),
       m_signatureDigest(std::move(signatureDigest)) {}
 
@@ -78,11 +78,11 @@ std::uint64_t ValidatorProposalRegistryEntry::blockIndex() const {
     return m_blockIndex;
 }
 
-const std::string& ValidatorProposalRegistryEntry::blockHash() const {
+const crypto::Hash256& ValidatorProposalRegistryEntry::blockHash() const {
     return m_blockHash;
 }
 
-const std::string& ValidatorProposalRegistryEntry::previousHash() const {
+const crypto::Hash256& ValidatorProposalRegistryEntry::previousHash() const {
     return m_previousHash;
 }
 
@@ -90,7 +90,7 @@ std::uint64_t ValidatorProposalRegistryEntry::chainSizeBeforeProposal() const {
     return m_chainSizeBeforeProposal;
 }
 
-const std::string& ValidatorProposalRegistryEntry::expectedPreviousHash() const {
+const crypto::Hash256& ValidatorProposalRegistryEntry::expectedPreviousHash() const {
     return m_expectedPreviousHash;
 }
 
@@ -108,9 +108,9 @@ bool ValidatorProposalRegistryEntry::isValid() const {
     }
 
     if (m_validatorPublicKeyFingerprint.empty() ||
-        m_blockHash.empty() ||
-        m_previousHash.empty() ||
-        m_expectedPreviousHash.empty() ||
+        m_blockHash.isZero() ||
+        m_previousHash.isZero() ||
+        m_expectedPreviousHash.isZero() ||
         m_signatureDigest.empty()) {
         return false;
     }
@@ -159,10 +159,10 @@ std::string ValidatorProposalRegistryEntry::serialize() const {
         << "validator=" << m_validatorAddress
         << ";publicKeyFingerprint=" << m_validatorPublicKeyFingerprint
         << ";blockIndex=" << m_blockIndex
-        << ";blockHash=" << m_blockHash
-        << ";previousHash=" << m_previousHash
+        << ";blockHash=" << m_blockHash.toHex()
+        << ";previousHash=" << m_previousHash.toHex()
         << ";chainSizeBeforeProposal=" << m_chainSizeBeforeProposal
-        << ";expectedPreviousHash=" << m_expectedPreviousHash
+        << ";expectedPreviousHash=" << m_expectedPreviousHash.toHex()
         << ";proposedAt=" << m_proposedAt
         << ";signatureDigest=" << m_signatureDigest
         << "}";
@@ -456,7 +456,7 @@ const std::vector<ValidatorDoubleSignEvidence>& ValidatorProposalRegistry::confl
 bool ValidatorProposalRegistry::hasProposal(
     const std::string& validatorAddress,
     std::uint64_t blockIndex,
-    const std::string& blockHash
+    const crypto::Hash256& blockHash
 ) const {
     for (const auto& entry : m_entries) {
         if (entry.validatorAddress() == validatorAddress &&

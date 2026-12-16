@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/ChainSyncMessages.hpp"
 #include "p2p/PeerHandshakeManager.hpp"
 
@@ -28,8 +29,8 @@ int main() {
 
     ChainStatusMessage status(
         "localnet", "chain-1", "1",
-        10, "block-hash-10",
-        10, "block-hash-10"
+        10, nodo::test::testHash("block-hash-10"),
+        10, nodo::test::testHash("block-hash-10")
     );
 
     // Peer with same genesis must be accepted.
@@ -73,8 +74,8 @@ int main() {
     GossipMeshConfig wrongNetConfig("node-remote", "wrongnet", "chain-1", "1", genesisA, 60, 2, 100, 50);
     ChainStatusMessage wrongNetStatus(
         "wrongnet", "chain-1", "1",
-        10, "block-hash-10",
-        10, "block-hash-10"
+        10, nodo::test::testHash("block-hash-10"),
+        10, nodo::test::testHash("block-hash-10")
     );
     NetworkEnvelope helloWrongNet =
         PeerHandshakeManager::createHelloEnvelope(

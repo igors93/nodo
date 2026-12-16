@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "config/NetworkParameters.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/Ed25519SignatureProvider.hpp"
@@ -95,7 +96,7 @@ void testNonEpochBlockHasNoSnapshotDigest() {
     const auto result = produceBlock(rt, vk, uk, kTs + 1, 1);
     assert(result.finalized());
     // Block 1 is far from an epoch boundary (43,200 blocks away).
-    assert(result.snapshotDigest().empty());
+    assert(!result.snapshotDigest().has_value());
 }
 
 // StatePruner records the finalized state root for the block.
@@ -125,7 +126,7 @@ void testStatePrunerPrunesOldEntries() {
     // Manually record many state roots at low heights and then call prune.
     auto& pruner = rt.mutableStatePruner();
     for (std::uint64_t h = 1; h <= 50; ++h) {
-        pruner.recordStateRoot(h, "root-" + std::to_string(h));
+        pruner.recordStateRoot(h, nodo::test::testHash("root-" + std::to_string(h)));
     }
     // Default window is 100, so nothing pruned yet.
     pruner.pruneHistory(50);
@@ -134,7 +135,7 @@ void testStatePrunerPrunesOldEntries() {
     // Shrink the pruner window via a fresh instance to verify pruning logic.
     nodo::core::StatePruner smallPruner(5);
     for (std::uint64_t h = 1; h <= 20; ++h) {
-        smallPruner.recordStateRoot(h, "root-" + std::to_string(h));
+        smallPruner.recordStateRoot(h, nodo::test::testHash("root-" + std::to_string(h)));
     }
     smallPruner.pruneHistory(20);   // threshold = 20 - 5 = 15 → prune 1..14
     assert(!smallPruner.hasStateRoot(1));

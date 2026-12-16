@@ -3,8 +3,11 @@
 
 #include "node/NodePruningConfig.hpp"
 
+#include "crypto/Hash256.hpp"
+
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -17,7 +20,7 @@ public:
   NodePruningPlan(NodePruningConfig config, std::uint64_t currentHeight,
                   std::uint64_t retainFromHeight,
                   std::uint64_t snapshotBoundaryHeight,
-                  std::string snapshotBoundaryDigest,
+                  std::optional<crypto::Hash256> snapshotBoundaryDigest,
                   std::vector<std::filesystem::path> blockArtifactsToPrune,
                   std::vector<std::filesystem::path> snapshotsToPrune,
                   bool safeToApply, std::string reason);
@@ -26,7 +29,7 @@ public:
   std::uint64_t currentHeight() const;
   std::uint64_t retainFromHeight() const;
   std::uint64_t snapshotBoundaryHeight() const;
-  const std::string &snapshotBoundaryDigest() const;
+  const std::optional<crypto::Hash256> &snapshotBoundaryDigest() const;
   const std::vector<std::filesystem::path> &blockArtifactsToPrune() const;
   const std::vector<std::filesystem::path> &snapshotsToPrune() const;
   bool safeToApply() const;
@@ -40,7 +43,7 @@ private:
   std::uint64_t m_currentHeight;
   std::uint64_t m_retainFromHeight;
   std::uint64_t m_snapshotBoundaryHeight;
-  std::string m_snapshotBoundaryDigest;
+  std::optional<crypto::Hash256> m_snapshotBoundaryDigest;
   std::vector<std::filesystem::path> m_blockArtifactsToPrune;
   std::vector<std::filesystem::path> m_snapshotsToPrune;
   bool m_safeToApply;

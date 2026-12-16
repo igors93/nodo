@@ -1,3 +1,4 @@
+#include "../../common/HashTestSupport.hpp"
 #include "../../common/HistoryChainFixture.hpp"
 #include "../../common/TestFramework.hpp"
 
@@ -295,7 +296,7 @@ void testLegacyLightPolicyIsNeutralized(const HistoryChainFixture &chain) {
       runtime.manifest().genesisConfigId(),
       runtime.manifest().latestBlockHeight(),
       runtime.manifest().latestBlockHash(),
-      runtime.manifest().latestStateRoot(), 24, 24, std::string(64, 'd'), 0, 0,
+      runtime.manifest().latestStateRoot(), 24, 24, nodo::test::repeatedHash('d'), 0, 0,
       HistoryChainFixture::kBaseTimestamp);
   storage::AtomicFile::writeTextFile(copy.directory().pruningManifestPath(),
                                      legacy.toFileContents());
@@ -340,7 +341,7 @@ void testExplicitMigration(const HistoryChainFixture &chain) {
       runtime.manifest().latestBlockHeight(),
       runtime.manifest().latestBlockHash(),
       runtime.manifest().latestStateRoot(), 0,
-      runtime.manifest().latestBlockHeight(), std::string(64, 'd'), 0, 3,
+      runtime.manifest().latestBlockHeight(), nodo::test::repeatedHash('d'), 0, 3,
       HistoryChainFixture::kBaseTimestamp);
   storage::AtomicFile::writeTextFile(copy.directory().pruningManifestPath(),
                                      legacy.toFileContents());

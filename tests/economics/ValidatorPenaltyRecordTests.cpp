@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "core/Block.hpp"
 #include "core/Blockchain.hpp"
 #include "core/ChainStateRebuilder.hpp"
@@ -49,10 +50,10 @@ ValidatorProposalRegistryEntry proposalEntry(
         "nodo1validatorA",
         "validator-public-key-fingerprint-a",
         7,
-        blockHash,
-        "previous-chain-tip-hash",
+        nodo::test::testHash(blockHash),
+        nodo::test::testHash("previous-chain-tip-hash"),
         7,
-        "previous-chain-tip-hash",
+        nodo::test::testHash("previous-chain-tip-hash"),
         proposedAt,
         signatureDigest
     );

@@ -13,6 +13,7 @@
 // pattern); it does not need a multi-validator split vote to exercise the
 // 2/3 approval bar, since a lone validator's YES vote already clears it.
 
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "config/NetworkParameters.hpp"
 #include "core/TransactionBuilder.hpp"
@@ -214,7 +215,7 @@ std::string runTreasuryExecutionScenario(
               .serialize(),
           utils::Amount::fromRawUnits(100), 1, kTimestamp + 1, userSigner(),
           genesisConfig().networkParameters().chainId());
-  const std::string proposalId = proposal.id();
+  const std::string proposalId = proposal.id().toHex();
   admit(runtime, proposal, kTimestamp + 1);
   produceBlock(runtime, kTimestamp + 2, directoryConfig);
   require(runtime.governanceExecutor().proposalStatus(proposalId) ==

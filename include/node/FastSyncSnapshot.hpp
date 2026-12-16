@@ -27,14 +27,15 @@ namespace nodo::node {
  */
 class FastSyncSnapshot {
 public:
-  static constexpr const char *SCHEMA_VERSION = "NODO_FAST_SYNC_SNAPSHOT_V1";
+  // V2: binary digests embed raw 32-byte hashes (roadmap 2.2).
+  static constexpr const char *SCHEMA_VERSION = "NODO_FAST_SYNC_SNAPSHOT_V2";
 
   FastSyncSnapshot();
 
   FastSyncSnapshot(std::string genesisConfigId, std::string chainId,
                    std::string networkName, std::uint64_t blockHeight,
-                   std::string blockHash, std::string stateRoot,
-                   std::string accountRoot, std::string protocolDomainDigest,
+                   crypto::Hash256 blockHash, crypto::Hash256 stateRoot,
+                   crypto::Hash256 accountRoot, crypto::Hash256 protocolDomainDigest,
                    std::vector<core::AccountState> accounts,
                    std::int64_t createdAt,
                    std::map<std::string, std::string> protocolDomains = {});
@@ -43,10 +44,10 @@ public:
   const std::string &chainId() const;
   const std::string &networkName() const;
   std::uint64_t blockHeight() const;
-  const std::string &blockHash() const;
-  const std::string &stateRoot() const;
-  const std::string &accountRoot() const;
-  const std::string &protocolDomainDigest() const;
+  const crypto::Hash256 &blockHash() const;
+  const crypto::Hash256 &stateRoot() const;
+  const crypto::Hash256 &accountRoot() const;
+  const crypto::Hash256 &protocolDomainDigest() const;
   const std::vector<core::AccountState> &accounts() const;
   std::int64_t createdAt() const;
   const std::map<std::string, std::string> &protocolDomains() const;
@@ -63,14 +64,14 @@ public:
   // fabricated balances or domains fails here. Never throws.
   bool verifiesProtocolStateRoot() const;
 
-  std::string digest() const;
+  crypto::Hash256 digest() const;
   std::string serialize() const;
 
   static FastSyncSnapshot deserialize(const std::string &serialized);
 
   static FastSyncSnapshot
   fromReplayState(const config::GenesisConfig &genesisConfig,
-                  std::uint64_t blockHeight, const std::string &blockHash,
+                  std::uint64_t blockHeight, const crypto::Hash256 &blockHash,
                   const ProtocolReplayState &replayState,
                   std::int64_t createdAt);
 
@@ -82,10 +83,10 @@ private:
   std::string m_chainId;
   std::string m_networkName;
   std::uint64_t m_blockHeight;
-  std::string m_blockHash;
-  std::string m_stateRoot;
-  std::string m_accountRoot;
-  std::string m_protocolDomainDigest;
+  crypto::Hash256 m_blockHash;
+  crypto::Hash256 m_stateRoot;
+  crypto::Hash256 m_accountRoot;
+  crypto::Hash256 m_protocolDomainDigest;
   std::vector<core::AccountState> m_accounts;
   std::int64_t m_createdAt;
   std::map<std::string, std::string> m_protocolDomains;

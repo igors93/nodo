@@ -6,6 +6,7 @@
 #include "node/NodeDataDirectory.hpp"
 #include "node/NodeRuntime.hpp"
 
+#include <optional>
 #include <string>
 
 namespace nodo::node {
@@ -15,7 +16,7 @@ public:
     RuntimeStateVerificationResult();
 
     static RuntimeStateVerificationResult passed(
-        std::string latestStateRoot
+        crypto::Hash256 latestStateRoot
     );
 
     static RuntimeStateVerificationResult failed(
@@ -24,12 +25,13 @@ public:
 
     bool verified() const;
     const std::string& reason() const;
-    const std::string& latestStateRoot() const;
+    // Set only for verified results.
+    const std::optional<crypto::Hash256>& latestStateRoot() const;
 
 private:
     bool m_verified;
     std::string m_reason;
-    std::string m_latestStateRoot;
+    std::optional<crypto::Hash256> m_latestStateRoot;
 };
 
 class RuntimeStateVerifier {
@@ -42,10 +44,10 @@ public:
     static RuntimeStateVerificationResult verifyLatestStateRoot(
         const config::GenesisConfig& genesisConfig,
         const core::Blockchain& blockchain,
-        const std::string& expectedLatestStateRoot
+        const crypto::Hash256& expectedLatestStateRoot
     );
 
-    static std::string calculateLatestStateRoot(
+    static std::optional<crypto::Hash256> calculateLatestStateRoot(
         const config::GenesisConfig& genesisConfig,
         const core::Blockchain& blockchain
     );

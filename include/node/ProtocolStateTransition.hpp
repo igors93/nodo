@@ -32,8 +32,9 @@ struct ProtocolReplayState {
     core::AccountStateView accounts;
     ProtocolExecutionState execution;
     core::ValidatorSetHistory validatorSetHistory;
-    std::string stateRoot;
-    std::string receiptsRoot;
+    // Absent until computed (or when the tip block carries no commitment).
+    std::optional<crypto::Hash256> stateRoot;
+    std::optional<crypto::Hash256> receiptsRoot;
     utils::Amount totalFee;
 };
 

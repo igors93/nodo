@@ -6,6 +6,28 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ### Security
 
+- **Hashes are fixed 32-byte values in development protocol `nodo/0.8`
+  (roadmap 2.2).** `crypto::Hash256` replaces 64-character hex strings for
+  block IDs, parent links, state, receipt and record roots, transaction and
+  ledger-record IDs, Merkle and sparse-Merkle nodes and proofs, validator-set
+  roots, vote, QC, fork-choice and checkpoint block references, mempool keys,
+  snapshot, sync and manifest commitments. `MerkleTree::hashNode` hashes
+  `prefix || left[32] || right[32]` instead of two concatenated hex strings,
+  and binary preimages (state domains, finalized-state commitments and the
+  sync, snapshot and checkpoint codecs) embed raw hashes. The `"GENESIS"` and
+  `"SNAPSHOT"` parent sentinels are replaced by a typed `core::BlockParent`:
+  genesis commits the all-zero parent ID as in protocol v1, and the local
+  fast-sync base can no longer be produced by any text decoder, so a peer can
+  no longer send a block that claims the snapshot sentinel to skip
+  validation. Nil votes carry an absent block ID, absent roots are
+  `std::optional`, and placeholder roots such as `"genesis-state-root"` are
+  gone. Hex appears only at text formats, files, peer messages, JSON-RPC, CLI
+  and logs, and is parsed as exactly 64 lowercase digits. All of these
+  digests go through the fail-closed `crypto::sha256`. Every block ID and
+  state root changes, so `nodo/0.8` refuses `nodo/0.7` peers, genesis
+  documents and data directories; there is no in-place migration. Textual
+  identifiers of economic, governance, evidence and ADR 0014 archive records
+  remain hex text and are tracked as roadmap 2.12.
 - **The Phase 2.1 v1 canonical binary codec is implemented.**
   `V1CanonicalCodec` now provides strict typed encoding and decoding for all
   14 top-level kinds, 13 transaction payloads, five governance actions, 13

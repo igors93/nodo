@@ -78,8 +78,8 @@ public:
    */
   static BlockFinalizationPhaseResult
   tryFinalize(node::NodeRuntime &runtime, const core::Block &block,
-              std::uint64_t blockIndex, const std::string &blockHash,
-              const std::string &previousHash, std::uint64_t round,
+              std::uint64_t blockIndex, const crypto::Hash256 &blockHash,
+              const crypto::Hash256 &previousHash, std::uint64_t round,
               const crypto::CryptoPolicy &policy,
               const crypto::SignatureProvider &provider, std::int64_t now,
               const node::NodeDataDirectoryConfig *directoryConfig = nullptr);

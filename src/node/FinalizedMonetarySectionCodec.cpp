@@ -200,7 +200,7 @@ void FinalizedMonetarySectionCodec::addAllowedFields(
 economics::SupplyDelta FinalizedMonetarySectionCodec::decodeSupplyDelta(
     const serialization::KeyValueFileDocument& document,
     std::uint64_t expectedBlockHeight,
-    const std::string& expectedBlockHash
+    const crypto::Hash256& expectedBlockHash
 ) {
     const std::uint64_t blockHeight =
         parseU64Strict(
@@ -208,8 +208,9 @@ economics::SupplyDelta FinalizedMonetarySectionCodec::decodeSupplyDelta(
             "supplyDelta.blockHeight"
         );
 
-    const std::string blockHash =
-        document.requireField("supplyDelta.blockHash");
+    const crypto::Hash256 blockHash = crypto::Hash256::parseHex(
+        document.requireField("supplyDelta.blockHash"),
+        "supplyDelta.blockHash");
 
     if (blockHeight != expectedBlockHeight ||
         blockHash != expectedBlockHash) {
@@ -337,7 +338,7 @@ void FinalizedMonetarySectionCodec::appendSupplyDeltaFields(
     );
     fields.emplace_back(
         "supplyDelta.blockHash",
-        supplyDelta.blockHash()
+        supplyDelta.blockHash().toHex()
     );
     fields.emplace_back(
         "supplyDelta.epoch",

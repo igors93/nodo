@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "config/NetworkParameters.hpp"
 #include "consensus/ConsensusRecoveryStore.hpp"
 #include "crypto/KeyPair.hpp"
@@ -51,7 +52,7 @@ GenesisConfig genesisConfig(const std::string &chainId = "nodo-data-dir-test") {
   return GenesisConfig(NetworkParameters(nodo::config::NetworkParameterValues{
                            .chainId = chainId,
                            .networkName = "nodo-data-dir-network",
-                           .protocolVersion = "nodo/0.7",
+                           .protocolVersion = "nodo/0.8",
                            .epochDurationSeconds = 60,
                            .minimumValidatorCount = 1,
                            .quorumThresholdNumerator = 2,
@@ -65,7 +66,7 @@ GenesisConfig genesisConfig(const std::string &chainId = "nodo-data-dir-test") {
 }
 
 PeerInfo localPeer() {
-  return PeerInfo("local-test-peer", "127.0.0.1:9100", "nodo/0.7", 0,
+  return PeerInfo("local-test-peer", "127.0.0.1:9100", "nodo/0.8", 0,
                   kTimestamp);
 }
 
@@ -112,7 +113,7 @@ void testInitializeCreatesDurableFiles() {
   const auto loaded = NodeDataDirectory::loadManifest(config);
 
   requireCondition(
-      loaded.loaded() && !loaded.manifest().latestStateRoot().empty(),
+      loaded.loaded() && !loaded.manifest().latestStateRoot().isZero(),
       "Initialized manifest should include a non-empty latestStateRoot.");
 
   {
@@ -123,7 +124,7 @@ void testInitializeCreatesDurableFiles() {
 
     requireCondition(
         manifestContents.find("latestStateRoot=" +
-                              loaded.manifest().latestStateRoot()) !=
+                              loaded.manifest().latestStateRoot().toHex()) !=
             std::string::npos,
         "Manifest file should persist latestStateRoot.");
   }

@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/MonetaryReportVerifier.hpp"
 #include "economics/EpochMonetaryReport.hpp"
 #include "economics/MonetaryPolicy.hpp"
@@ -40,7 +41,7 @@ SupplyDelta makeBurnDelta(
         "fee burn", BurnType::FEE_BURN
     );
     return SupplyDelta(
-        h, hash, 0,
+        h, nodo::test::testHash(hash), 0,
         supplyBefore,
         Amount::fromRawUnits(0),
         Amount::fromRawUnits(burnRaw),

@@ -15,8 +15,8 @@ core::LedgerRecord LedgerRecordCodec::deserialize(
         throw std::invalid_argument("Serialized object is not a LedgerRecord.");
     }
 
-    const std::string id =
-        FieldCodec::extractField(serialized, "id");
+    const crypto::Hash256 id = crypto::Hash256::parseHex(
+        FieldCodec::extractField(serialized, "id"), "LedgerRecord.id");
 
     const core::LedgerRecordType type =
         parseLedgerRecordType(
@@ -26,8 +26,9 @@ core::LedgerRecord LedgerRecordCodec::deserialize(
     const std::string sourceId =
         FieldCodec::extractField(serialized, "sourceId");
 
-    const std::string payloadHash =
-        FieldCodec::extractField(serialized, "payloadHash");
+    const crypto::Hash256 payloadHash = crypto::Hash256::parseHex(
+        FieldCodec::extractField(serialized, "payloadHash"),
+        "LedgerRecord.payloadHash");
 
     const std::int64_t timestamp =
         std::stoll(FieldCodec::extractField(serialized, "timestamp"));

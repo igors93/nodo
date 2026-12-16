@@ -64,7 +64,7 @@ public:
 
   static FullProtocolStateSnapshot
   fromReplayState(const config::GenesisConfig &genesisConfig,
-                  std::uint64_t height, const std::string &blockHash,
+                  std::uint64_t height, const crypto::Hash256 &blockHash,
                   std::int64_t blockTimestamp,
                   const ProtocolReplayState &replayState);
 

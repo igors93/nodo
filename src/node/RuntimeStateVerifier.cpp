@@ -29,15 +29,15 @@ std::int64_t minimumFeeRawUnits(
 RuntimeStateVerificationResult::RuntimeStateVerificationResult()
     : m_verified(false),
       m_reason("Uninitialized runtime state verification result."),
-      m_latestStateRoot("") {}
+      m_latestStateRoot() {}
 
 RuntimeStateVerificationResult RuntimeStateVerificationResult::passed(
-    std::string latestStateRoot
+    crypto::Hash256 latestStateRoot
 ) {
     RuntimeStateVerificationResult result;
     result.m_verified = true;
     result.m_reason = "";
-    result.m_latestStateRoot = std::move(latestStateRoot);
+    result.m_latestStateRoot = latestStateRoot;
     return result;
 }
 
@@ -47,7 +47,7 @@ RuntimeStateVerificationResult RuntimeStateVerificationResult::failed(
     RuntimeStateVerificationResult result;
     result.m_verified = false;
     result.m_reason = std::move(reason);
-    result.m_latestStateRoot = "";
+    result.m_latestStateRoot.reset();
     return result;
 }
 
@@ -59,7 +59,7 @@ const std::string& RuntimeStateVerificationResult::reason() const {
     return m_reason;
 }
 
-const std::string& RuntimeStateVerificationResult::latestStateRoot() const {
+const std::optional<crypto::Hash256>& RuntimeStateVerificationResult::latestStateRoot() const {
     return m_latestStateRoot;
 }
 
@@ -107,49 +107,50 @@ RuntimeStateVerificationResult RuntimeStateVerifier::verifyManifestMatchesRuntim
         return RuntimeStateVerificationResult::failed("manifest latestBlockHash does not match rebuilt blockchain");
     }
 
-    std::string latestStateRoot = runtime.blockchain().latestBlock().stateRoot();
-    if (latestStateRoot.empty() && runtime.blockchain().size() == 1 && runtime.blockchain().latestBlock().isGenesisBlock()) {
+    std::optional<crypto::Hash256> latestStateRoot =
+        runtime.blockchain().latestBlock().stateRoot();
+    if (!latestStateRoot.has_value() && runtime.blockchain().size() == 1 && runtime.blockchain().latestBlock().isGenesisBlock()) {
         latestStateRoot = ProtocolStateTransition::initialReplayState(runtime.config().genesisConfig()).stateRoot;
     }
 
-    if (latestStateRoot.empty()) {
-        return RuntimeStateVerificationResult::failed("rebuilt latestStateRoot is empty");
+    if (!latestStateRoot.has_value()) {
+        return RuntimeStateVerificationResult::failed("rebuilt latestStateRoot is absent");
     }
 
-    if (manifest.latestStateRoot() != latestStateRoot) {
+    if (manifest.latestStateRoot() != *latestStateRoot) {
         return RuntimeStateVerificationResult::failed("manifest latestStateRoot does not match rebuilt protocol state");
     }
 
-    return RuntimeStateVerificationResult::passed(latestStateRoot);
+    return RuntimeStateVerificationResult::passed(*latestStateRoot);
 }
 
 RuntimeStateVerificationResult RuntimeStateVerifier::verifyLatestStateRoot(
     const config::GenesisConfig& genesisConfig,
     const core::Blockchain& blockchain,
-    const std::string& expectedLatestStateRoot
+    const crypto::Hash256& expectedLatestStateRoot
 ) {
     try {
-        const std::string latestStateRoot =
+        const std::optional<crypto::Hash256> latestStateRoot =
             calculateLatestStateRoot(
                 genesisConfig,
                 blockchain
             );
 
-        if (latestStateRoot.empty()) {
-            return RuntimeStateVerificationResult::failed("rebuilt latestStateRoot is empty");
+        if (!latestStateRoot.has_value()) {
+            return RuntimeStateVerificationResult::failed("rebuilt latestStateRoot is absent");
         }
 
-        if (latestStateRoot != expectedLatestStateRoot) {
+        if (*latestStateRoot != expectedLatestStateRoot) {
             return RuntimeStateVerificationResult::failed("Manifest latestStateRoot does not match rebuilt protocol state.");
         }
 
-        return RuntimeStateVerificationResult::passed(latestStateRoot);
+        return RuntimeStateVerificationResult::passed(*latestStateRoot);
     } catch (const std::exception& error) {
         return RuntimeStateVerificationResult::failed(error.what());
     }
 }
 
-std::string RuntimeStateVerifier::calculateLatestStateRoot(
+std::optional<crypto::Hash256> RuntimeStateVerifier::calculateLatestStateRoot(
     const config::GenesisConfig& genesisConfig,
     const core::Blockchain& blockchain
 ) {

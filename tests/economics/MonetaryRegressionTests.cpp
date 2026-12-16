@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "economics/MintRecord.hpp"
 #include "economics/MonetaryFirewall.hpp"
 #include "economics/SupplyDelta.hpp"
@@ -26,7 +27,7 @@ void testMintRecordWithEmptyAuthorizationIdIsInvalid() {
         "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        0, 0, "GENESIS", 1700000000
+        0, 0, nodo::test::testHashText("GENESIS"), 1700000000
     );
     assert(!oldStyleMint.isValid());
     assert(oldStyleMint.rejectionReason().find("authorizationId") != std::string::npos);
@@ -39,10 +40,10 @@ void testSupplyDeltaContainingOldStyleMintIsInvalid() {
         "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(500),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        1, 3, "block-legacy-hash", 1700000000
+        1, 3, nodo::test::testHashText("block-legacy-hash"), 1700000000
     );
     const nodo::economics::SupplyDelta delta(
-        3, "block-legacy-hash", 1,
+        3, nodo::test::testHash("block-legacy-hash"), 1,
         nodo::utils::Amount::fromRawUnits(10000),
         nodo::utils::Amount::fromRawUnits(500),
         nodo::utils::Amount::fromRawUnits(0),
@@ -67,10 +68,10 @@ void testMonetaryFirewallRejectsMintWithUnknownAuthorizationId() {
         "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(100),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        1, 5, "regression-hash-A", 1700000000
+        1, 5, nodo::test::testHashText("regression-hash-A"), 1700000000
     );
     const nodo::economics::SupplyDelta delta(
-        5, "regression-hash-A", 1,
+        5, nodo::test::testHash("regression-hash-A"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(0),
@@ -110,7 +111,7 @@ void testDemoFixtureMintRecordIncludesAuthorizationId() {
         "igor",
         nodo::utils::Amount::fromNodo(1000),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        0, 0, "GENESIS", 1700000000
+        0, 0, nodo::test::testHashText("GENESIS"), 1700000000
     );
     assert(demoMint.isValid());
     assert(!demoMint.authorizationId().empty());

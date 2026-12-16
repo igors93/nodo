@@ -1,7 +1,7 @@
 # ADR 0009: Deterministic v1 resource units and congestion fee
 
 **Status:** accepted Phase 1 decision. `V1ResourceFee` is a checked executable
-reference with boundary and overflow tests. The `nodo/0.7` runtime still uses
+reference with boundary and overflow tests. The `nodo/0.8` runtime still uses
 absolute fees, fee splitting and producer-only size policy; Phase 3.10 and
 3.12 must implement this contract in all v1 execution paths before activation.
 
@@ -171,4 +171,4 @@ runtime's `FeeEconomics`. Phase 2.1 supplies typed bytes. Phase 3.10 and 3.12
 must meter every execution, enforce limits during production and validation,
 and replace absolute-fee mempool ordering. Phase 6 must replace fee splitting
 and reconcile burn/supply accounting. An incompatible v1 genesis and replay
-boundary are required; the `nodo/0.7` network must never claim these rules.
+boundary are required; the `nodo/0.8` network must never claim these rules.

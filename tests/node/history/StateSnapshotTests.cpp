@@ -1,3 +1,4 @@
+#include "../../common/HashTestSupport.hpp"
 #include "../../common/HistoryChainFixture.hpp"
 #include "../../common/TestFramework.hpp"
 
@@ -52,7 +53,7 @@ FastSyncSnapshot withAccounts(const FastSyncSnapshot &state,
   return FastSyncSnapshot(state.genesisConfigId(), state.chainId(),
                           state.networkName(), state.blockHeight(),
                           state.blockHash(), state.stateRoot(),
-                          core::StateRootCalculator::calculateAccountStateRoot(view),
+                          core::StateRootCalculator::calculateAccountStateRoot(view).value(),
                           state.protocolDomainDigest(), view.accounts(),
                           state.createdAt(), state.protocolDomains());
 }

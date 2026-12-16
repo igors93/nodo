@@ -1,7 +1,7 @@
 #include "node/StateSnapshotStore.hpp"
 
 #include "core/StateRootCalculator.hpp"
-#include "crypto/hash.h"
+#include "crypto/Hash256.hpp"
 #include "storage/AtomicFile.hpp"
 
 #include <filesystem>
@@ -14,10 +14,9 @@ namespace nodo::node {
 
 namespace {
 
-std::string hashStatePayload(const std::string& serialized) {
-    char output[NODO_HASH_BUFFER_SIZE] = {0};
-    nodo_hash_string(serialized.c_str(), output, sizeof(output));
-    return std::string(output);
+// Digest of the complete serialized state, every byte included.
+crypto::Hash256 hashStatePayload(const std::string& serialized) {
+    return crypto::sha256(serialized);
 }
 
 bool parseUint64Strict(const std::string& value, std::uint64_t& out) {
@@ -60,25 +59,25 @@ bool StateSnapshotStore::save(
 
     try {
         const std::string serializedState = state.serialize();
-        const std::string stateRoot =
+        const std::optional<crypto::Hash256> stateRoot =
             core::StateRootCalculator::calculateAccountStateRoot(
                 state.accountStateView()
             );
 
-        if (stateRoot.empty()) {
+        if (!stateRoot.has_value()) {
             return false;
         }
 
         // Full-state hash guards against tampering of any field not covered by
         // the account root (e.g. validator registry jailed/tombstoned flags,
         // slashed amounts, or applied transaction ids).
-        const std::string fullStateHash = hashStatePayload(serializedState);
+        const crypto::Hash256 fullStateHash = hashStatePayload(serializedState);
 
         std::ostringstream contents;
         contents << HEADER << "\n"
                  << blockHeight << "\n"
-                 << stateRoot << "\n"
-                 << fullStateHash << "\n"
+                 << stateRoot->toHex() << "\n"
+                 << fullStateHash.toHex() << "\n"
                  << serializedState;
 
         storage::AtomicFile::writeTextFile(m_path, contents.str());
@@ -104,15 +103,20 @@ std::optional<core::State> StateSnapshotStore::load(
 
         std::string headerLine;
         std::string heightLine;
-        std::string storedStateRoot;
-        std::string storedFullStateHash;
+        std::string storedStateRootLine;
+        std::string storedFullStateHashLine;
         if (!std::getline(in, headerLine)) return std::nullopt;
         if (headerLine != std::string(HEADER)) return std::nullopt;
         if (!std::getline(in, heightLine)) return std::nullopt;
-        if (!std::getline(in, storedStateRoot)) return std::nullopt;
-        if (storedStateRoot.empty()) return std::nullopt;
-        if (!std::getline(in, storedFullStateHash)) return std::nullopt;
-        if (storedFullStateHash.empty()) return std::nullopt;
+        if (!std::getline(in, storedStateRootLine)) return std::nullopt;
+        if (!std::getline(in, storedFullStateHashLine)) return std::nullopt;
+        const std::optional<crypto::Hash256> storedStateRoot =
+            crypto::Hash256::fromHex(storedStateRootLine);
+        const std::optional<crypto::Hash256> storedFullStateHash =
+            crypto::Hash256::fromHex(storedFullStateHashLine);
+        if (!storedStateRoot.has_value() || !storedFullStateHash.has_value()) {
+            return std::nullopt;
+        }
 
         std::uint64_t parsedHeight = 0;
         if (!parseUint64Strict(heightLine, parsedHeight)) {
@@ -135,18 +139,17 @@ std::optional<core::State> StateSnapshotStore::load(
             return std::nullopt;
         }
 
-        const std::string calculatedRoot =
+        const std::optional<crypto::Hash256> calculatedRoot =
             core::StateRootCalculator::calculateAccountStateRoot(
                 state.accountStateView()
             );
-        if (calculatedRoot.empty() || calculatedRoot != storedStateRoot) {
+        if (!calculatedRoot.has_value() || calculatedRoot != storedStateRoot) {
             return std::nullopt;
         }
 
         // Verify the full-state hash to detect tampering in fields not covered
         // by the account root (validator registry, economic state, etc.).
-        const std::string calculatedFullHash = hashStatePayload(serializedState.str());
-        if (calculatedFullHash.empty() || calculatedFullHash != storedFullStateHash) {
+        if (hashStatePayload(serializedState.str()) != *storedFullStateHash) {
             return std::nullopt;
         }
 

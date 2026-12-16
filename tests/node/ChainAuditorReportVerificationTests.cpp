@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "config/GenesisRegistry.hpp"
 #include "economics/BurnRecord.hpp"
 #include "economics/MonetaryPolicy.hpp"
@@ -32,7 +33,7 @@ p2p::PeerInfo localPeer() {
     return p2p::PeerInfo(
         "chain-auditor-report-test-peer",
         "127.0.0.1:9001",
-        "nodo/0.7",
+        "nodo/0.8",
         0,
         kTimestamp
     );
@@ -100,7 +101,7 @@ node::RuntimeStateLoadResult genesisLoadWithOneDelta() {
         "fee burn", BurnType::FEE_BURN
     );
     const SupplyDelta delta(
-        1, "test-block-hash-for-audit", 0,
+        1, nodo::test::testHash("test-block-hash-for-audit"), 0,
         genesisSupply,
         Amount::fromRawUnits(0),
         Amount::fromRawUnits(burnAmount),

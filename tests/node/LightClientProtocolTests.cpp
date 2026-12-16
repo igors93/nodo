@@ -235,20 +235,23 @@ ChainFixture buildChainFixture() {
 }
 
 void testRejectsBrokenHeaderChain() {
-  LightClientHeader a("localnet", "chain", "genesis", 1, "hash-a",
-                      "genesis-hash", "state", "receipts", 10, "payload-a",
-                      "validators", "record", "qc");
-  LightClientHeader b("localnet", "chain", "genesis", 3, "hash-b", "not-hash-a",
-                      "state", "receipts", 11, "payload-b", "validators",
-                      "record", "qc");
+  const auto h = [](const char *label) {
+    return crypto::sha256(std::string_view(label));
+  };
+  LightClientHeader a("localnet", "chain", "genesis", 1, h("hash-a"),
+                      h("genesis-hash"), h("state"), h("receipts"), 10,
+                      "payload-a", h("validators"), "record", "qc");
+  LightClientHeader b("localnet", "chain", "genesis", 3, h("hash-b"),
+                      h("not-hash-a"), h("state"), h("receipts"), 11,
+                      "payload-b", h("validators"), "record", "qc");
   std::string reason;
   assert(!LightClientProtocolVerifier::verifyHeaderChain({a, b}, &reason));
   assert(!reason.empty());
 }
 
 void testProofBundleJsonIsStable() {
-  const std::string root = nodo::core::MerkleTree::buildRoot({"a", "b"});
-  assert(!root.empty());
+  const crypto::Hash256 root = nodo::core::MerkleTree::buildRoot({"a", "b"});
+  assert(!root.isZero());
 }
 
 void testVerifiesRealFinalizedHeader() {
@@ -429,7 +432,8 @@ void testRejectsMetadataNotBoundToCompactHeader() {
       fixture.header1.networkName(), fixture.header1.chainId(),
       fixture.header1.genesisConfigId(), fixture.header1.height(),
       fixture.header1.blockHash(), fixture.header1.previousHash(),
-      std::string(64, 'f'), fixture.header1.receiptsRoot(),
+      crypto::Hash256::parseHex(std::string(64, 'f')),
+      fixture.header1.receiptsRoot(),
       fixture.header1.timestamp(), fixture.header1.headerPayload(),
       fixture.header1.validatorSetRoot(), fixture.header1.finalizedRecord(),
       fixture.header1.quorumCertificate());
@@ -446,11 +450,11 @@ void testOrderedRecordProofBindsIdentityAndIndex() {
   const auto &record = fixture.block1.records().front();
   const std::string serialized = record.serialize();
   const std::string json =
-      "{\"id\":" + utils::jsonString(record.id()) +
+      "{\"id\":" + utils::jsonString(record.id().toHex()) +
       ",\"sourceId\":" + utils::jsonString(record.sourceId()) +
       ",\"type\":" +
       utils::jsonString(core::ledgerRecordTypeToString(record.type())) +
-      ",\"payloadHash\":" + utils::jsonString(record.payloadHash()) +
+      ",\"payloadHash\":" + utils::jsonString(record.payloadHash().toHex()) +
       ",\"timestamp\":" + std::to_string(record.timestamp()) + "}";
   const core::MerkleProof merkle(
       core::MerkleTree::hashOrderedLeaf(0, serialized), {});
@@ -459,7 +463,8 @@ void testOrderedRecordProofBindsIdentityAndIndex() {
       merkle, 0, serialized);
   require(valid.verifies(), "the committed ordered record must verify");
   const LightClientTransactionProof wrongId(
-      fixture.header1, "unrelated-id", json, fixture.block1.recordsRoot(),
+      fixture.header1, crypto::sha256(std::string_view("unrelated-id")), json,
+      fixture.block1.recordsRoot(),
       merkle, 0, serialized);
   require(!wrongId.verifies(), "proof must bind the transaction ID");
   const LightClientTransactionProof wrongIndex(

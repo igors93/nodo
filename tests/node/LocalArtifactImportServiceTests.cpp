@@ -3,6 +3,7 @@
 // rejection of wrong height, wrong previous hash, invalid content,
 // conflicting artifact, and reward without evidence.
 
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "config/NetworkParameters.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
@@ -89,7 +90,7 @@ config::GenesisConfig buildGenesis(
 }
 
 p2p::PeerInfo peerInfo(const std::string& id, const std::string& ep) {
-    return p2p::PeerInfo(id, ep, "nodo/0.7", 0, kTimestamp);
+    return p2p::PeerInfo(id, ep, "nodo/0.8", 0, kTimestamp);
 }
 
 node::NodeRuntime startRuntime(
@@ -275,7 +276,7 @@ void testNodeBRejectsWrongPreviousHash() {
     std::string contents = readFile(sA2.blockPath());
     contents = replaceFirst(
         contents,
-        "previousHash=" + pA2.block().previousHash(),
+        "previousHash=" + pA2.block().previousHash().toHex(),
         "previousHash=0000000000000000000000000000000000000000000000000000000000000000"
     );
     const auto tamperedPath = tempPath("import-tampered-prev-block2.nodo");

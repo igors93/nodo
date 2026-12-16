@@ -3,6 +3,8 @@
 
 #include "economics/ValidatorScoreRecord.hpp"
 
+#include "crypto/Hash256.hpp"
+
 #include <cstdint>
 #include <string>
 
@@ -71,8 +73,8 @@ public:
         ValidatorPenaltyReason reason,
         ValidatorPenaltyAction action,
         std::string evidenceHash,
-        std::string firstBlockHash,
-        std::string conflictingBlockHash,
+        crypto::Hash256 firstBlockHash,
+        crypto::Hash256 conflictingBlockHash,
         std::string firstSignatureDigest,
         std::string conflictingSignatureDigest,
         std::int64_t timestamp
@@ -86,8 +88,8 @@ public:
     ValidatorPenaltyReason reason() const;
     ValidatorPenaltyAction action() const;
     const std::string& evidenceHash() const;
-    const std::string& firstBlockHash() const;
-    const std::string& conflictingBlockHash() const;
+    const crypto::Hash256& firstBlockHash() const;
+    const crypto::Hash256& conflictingBlockHash() const;
     const std::string& firstSignatureDigest() const;
     const std::string& conflictingSignatureDigest() const;
     std::int64_t timestamp() const;
@@ -119,8 +121,8 @@ private:
     ValidatorPenaltyReason m_reason;
     ValidatorPenaltyAction m_action;
     std::string m_evidenceHash;
-    std::string m_firstBlockHash;
-    std::string m_conflictingBlockHash;
+    crypto::Hash256 m_firstBlockHash;
+    crypto::Hash256 m_conflictingBlockHash;
     std::string m_firstSignatureDigest;
     std::string m_conflictingSignatureDigest;
     std::int64_t m_timestamp;

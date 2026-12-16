@@ -1,9 +1,11 @@
 #ifndef NODO_CORE_STATE_PRUNER_HPP
 #define NODO_CORE_STATE_PRUNER_HPP
 
+#include "crypto/Hash256.hpp"
+
 #include <cstdint>
 #include <map>
-#include <string>
+#include <optional>
 
 namespace nodo::core {
 
@@ -18,17 +20,18 @@ class StatePruner {
 public:
     explicit StatePruner(std::size_t keepRecentStatesCount = 100);
 
-    void recordStateRoot(std::uint64_t blockHeight, const std::string& stateRoot);
+    void recordStateRoot(std::uint64_t blockHeight, const crypto::Hash256& stateRoot);
     void pruneHistory(std::uint64_t currentBlock);
 
     bool hasStateRoot(std::uint64_t blockHeight) const;
-    std::string getStateRoot(std::uint64_t blockHeight) const;
+    // std::nullopt when no root is retained for blockHeight.
+    std::optional<crypto::Hash256> getStateRoot(std::uint64_t blockHeight) const;
 
     std::size_t prunedCount() const;
 
 private:
     std::size_t m_keepRecentStatesCount;
-    std::map<std::uint64_t, std::string> m_historicalStateRoots;
+    std::map<std::uint64_t, crypto::Hash256> m_historicalStateRoots;
     std::size_t m_prunedCount{0};
 };
 

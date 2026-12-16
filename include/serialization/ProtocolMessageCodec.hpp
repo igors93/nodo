@@ -5,6 +5,8 @@
 #include "node/ChainSyncMessages.hpp"
 #include "p2p/NetworkEnvelope.hpp"
 
+#include "crypto/Hash256.hpp"
+
 #include <string>
 #include <vector>
 
@@ -26,7 +28,7 @@ public:
         const std::vector<unsigned char>& bytes
     );
 
-    static std::string hashNetworkEnvelope(
+    static crypto::Hash256 hashNetworkEnvelope(
         const p2p::NetworkEnvelope& envelope
     );
 
@@ -38,7 +40,7 @@ public:
         const std::vector<unsigned char>& bytes
     );
 
-    static std::string hashChainStatusMessage(
+    static crypto::Hash256 hashChainStatusMessage(
         const node::ChainStatusMessage& message
     );
 
@@ -50,7 +52,7 @@ public:
         const std::vector<unsigned char>& bytes
     );
 
-    static std::string hashBlockLocator(
+    static crypto::Hash256 hashBlockLocator(
         const node::BlockLocator& locator
     );
 
@@ -62,7 +64,7 @@ public:
         const std::vector<unsigned char>& bytes
     );
 
-    static std::string hashNetworkBlockSyncRequest(
+    static crypto::Hash256 hashNetworkBlockSyncRequest(
         const node::NetworkBlockSyncRequest& request
     );
 
@@ -74,7 +76,7 @@ public:
         const std::vector<unsigned char>& bytes
     );
 
-    static std::string hashBlockList(
+    static crypto::Hash256 hashBlockList(
         const std::vector<core::Block>& blocks
     );
 
@@ -86,7 +88,7 @@ public:
         const std::vector<unsigned char>& bytes
     );
 
-    static std::string hashRoundAdvanceMessage(
+    static crypto::Hash256 hashRoundAdvanceMessage(
         const node::RoundAdvanceMessage& message
     );
 };

@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "economics/StakeAccount.hpp"
 #include "node/CanonicalSlashingTransition.hpp"
@@ -63,7 +64,8 @@ evidenceFor(const crypto::KeyPair &key,
   const auto makeVote = [&](const std::string &blockHash) {
     return consensus::ValidatorVoteRecord::createVote(
         key.address().value(), key.publicKey(), key.privateKeyForSigningOnly(),
-        1, blockHash, "previous-block", 1,
+        1, nodo::test::testHash(blockHash),
+        nodo::test::testHash("previous-block"), 1,
         consensus::ValidatorVoteDecision::PRECOMMIT, "double-vote-test",
         kTimestamp + 1, provider);
   };
@@ -140,9 +142,9 @@ signedProposalBlock(const consensus::DoubleVoteEvidence &seedEvidence,
   const core::LedgerRecord record =
       node::CanonicalSlashingTransition::buildEvidenceRecord(seedEvidence,
                                                              timestamp);
-  return core::Block(1, "previous-proposal-block", {record}, timestamp,
-                     std::string(64, stateRootChar),
-                     std::string(64, stateRootChar == 'a' ? 'b' : 'c'));
+  return core::Block(1, nodo::test::testHash("previous-proposal-block"), {record}, timestamp,
+                     nodo::test::repeatedHash(stateRootChar),
+                     nodo::test::repeatedHash(stateRootChar == 'a' ? 'b' : 'c'));
 }
 
 consensus::ProposerEquivocationEvidence
@@ -268,9 +270,9 @@ void testHistoricalKeyRemainsSlashableAfterRotation() {
               account->slashedAmount().rawUnits() == 50'000 &&
               validators.entryForAddress(newAddress)->jailed(),
           "Evidence against the old key must slash and jail its successor.");
-  const core::Block finalized(3, "previous-rotated-block", {record},
-                              kTimestamp + 3, std::string(64, 'a'),
-                              std::string(64, 'b'));
+  const core::Block finalized(3, nodo::test::testHash("previous-rotated-block"), {record},
+                              kTimestamp + 3, nodo::test::repeatedHash('a'),
+                              nodo::test::repeatedHash('b'));
   require(node::FinalizedSlashingEvidenceAudit::auditBlockEffects(
               finalized, ledger, validators, staking)
               .passed(),

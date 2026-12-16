@@ -73,7 +73,7 @@ ValidatorPenaltyRecord::ValidatorPenaltyRecord()
     : m_validatorAddress(""), m_epoch(0), m_blockIndex(0), m_previousScore(0),
       m_newScore(0), m_reason(ValidatorPenaltyReason::UNKNOWN),
       m_action(ValidatorPenaltyAction::UNKNOWN), m_evidenceHash(""),
-      m_firstBlockHash(""), m_conflictingBlockHash(""),
+      m_firstBlockHash(), m_conflictingBlockHash(),
       m_firstSignatureDigest(""), m_conflictingSignatureDigest(""),
       m_timestamp(0) {}
 
@@ -81,15 +81,15 @@ ValidatorPenaltyRecord::ValidatorPenaltyRecord(
     std::string validatorAddress, std::uint64_t epoch, std::uint64_t blockIndex,
     std::int32_t previousScore, std::int32_t newScore,
     ValidatorPenaltyReason reason, ValidatorPenaltyAction action,
-    std::string evidenceHash, std::string firstBlockHash,
-    std::string conflictingBlockHash, std::string firstSignatureDigest,
+    std::string evidenceHash, crypto::Hash256 firstBlockHash,
+    crypto::Hash256 conflictingBlockHash, std::string firstSignatureDigest,
     std::string conflictingSignatureDigest, std::int64_t timestamp)
     : m_validatorAddress(std::move(validatorAddress)), m_epoch(epoch),
       m_blockIndex(blockIndex), m_previousScore(previousScore),
       m_newScore(newScore), m_reason(reason), m_action(action),
       m_evidenceHash(std::move(evidenceHash)),
-      m_firstBlockHash(std::move(firstBlockHash)),
-      m_conflictingBlockHash(std::move(conflictingBlockHash)),
+      m_firstBlockHash(firstBlockHash),
+      m_conflictingBlockHash(conflictingBlockHash),
       m_firstSignatureDigest(std::move(firstSignatureDigest)),
       m_conflictingSignatureDigest(std::move(conflictingSignatureDigest)),
       m_timestamp(timestamp) {}
@@ -122,11 +122,11 @@ const std::string &ValidatorPenaltyRecord::evidenceHash() const {
   return m_evidenceHash;
 }
 
-const std::string &ValidatorPenaltyRecord::firstBlockHash() const {
+const crypto::Hash256 &ValidatorPenaltyRecord::firstBlockHash() const {
   return m_firstBlockHash;
 }
 
-const std::string &ValidatorPenaltyRecord::conflictingBlockHash() const {
+const crypto::Hash256 &ValidatorPenaltyRecord::conflictingBlockHash() const {
   return m_conflictingBlockHash;
 }
 
@@ -162,8 +162,8 @@ bool ValidatorPenaltyRecord::isValid() const {
     return false;
   }
 
-  if (!isSafeText(m_evidenceHash) || !isSafeText(m_firstBlockHash) ||
-      !isSafeText(m_conflictingBlockHash) ||
+  if (!isSafeText(m_evidenceHash) || m_firstBlockHash.isZero() ||
+      m_conflictingBlockHash.isZero() ||
       !isSafeText(m_firstSignatureDigest) ||
       !isSafeText(m_conflictingSignatureDigest)) {
     return false;
@@ -222,8 +222,8 @@ std::string ValidatorPenaltyRecord::serialize() const {
       << ";reason=" << validatorPenaltyReasonToString(m_reason)
       << ";action=" << validatorPenaltyActionToString(m_action)
       << ";evidenceHash=" << m_evidenceHash
-      << ";firstBlockHash=" << m_firstBlockHash
-      << ";conflictingBlockHash=" << m_conflictingBlockHash
+      << ";firstBlockHash=" << m_firstBlockHash.toHex()
+      << ";conflictingBlockHash=" << m_conflictingBlockHash.toHex()
       << ";firstSignatureDigest=" << m_firstSignatureDigest
       << ";conflictingSignatureDigest=" << m_conflictingSignatureDigest
       << ";timestamp=" << m_timestamp << "}";
@@ -254,9 +254,13 @@ ValidatorPenaltyRecord::deserialize(const std::string &serialized) {
       validatorPenaltyActionFromString(
           serialization::FieldCodec::extractField(serialized, "action")),
       serialization::FieldCodec::extractField(serialized, "evidenceHash"),
-      serialization::FieldCodec::extractField(serialized, "firstBlockHash"),
-      serialization::FieldCodec::extractField(serialized,
-                                              "conflictingBlockHash"),
+      crypto::Hash256::parseHex(
+          serialization::FieldCodec::extractField(serialized, "firstBlockHash"),
+          "firstBlockHash"),
+      crypto::Hash256::parseHex(
+          serialization::FieldCodec::extractField(serialized,
+                                                  "conflictingBlockHash"),
+          "conflictingBlockHash"),
       serialization::FieldCodec::extractField(serialized,
                                               "firstSignatureDigest"),
       serialization::FieldCodec::extractField(serialized,

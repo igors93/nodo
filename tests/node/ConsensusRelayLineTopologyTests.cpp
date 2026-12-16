@@ -10,6 +10,7 @@
 // newly accepted proposal and vote once, so all four must finalize the same
 // block without any message being relayed twice or tripping a rate limit.
 
+#include "../common/HashTestSupport.hpp"
 #include "../common/ConsensusPhaseTestFixtures.hpp"
 #include "../common/TestFramework.hpp"
 #include "config/NetworkParameters.hpp"
@@ -285,7 +286,7 @@ void testLineTopologyFinalizesThroughRelay() {
         "Validators on the line did not all finalize block 1:" + heights);
   }
 
-  const std::string finalizedHash =
+  const auto finalizedHash =
       proposer.runtime.blockchain().latestBlock().hash();
   require(finalizedHash == candidate.block().hash(),
           "The line finalized a block other than the proposal.");

@@ -78,8 +78,8 @@ crypto::SignatureBundle Signer::signValidatorPayload(
 }
 
 consensus::ValidatorVoteRecord Signer::signValidatorVote(
-    std::uint64_t blockIndex, const std::string &blockHash,
-    const std::string &previousHash, std::uint64_t round,
+    std::uint64_t blockIndex, const consensus::VoteBlockHash &blockHash,
+    const consensus::VoteBlockHash &previousHash, std::uint64_t round,
     consensus::ValidatorVoteDecision decision, const std::string &reasonHash,
     std::int64_t createdAt) const {
   if (m_oopSigner) {
@@ -87,8 +87,9 @@ consensus::ValidatorVoteRecord Signer::signValidatorVote(
         address(), m_keyPair.publicKey(), blockIndex, blockHash, previousHash,
         round, decision, reasonHash, createdAt);
     crypto::SignatureBundle bundle =
-        signValidatorPayload(payload, blockIndex, round, blockHash, createdAt,
-                             SigningDomain::VALIDATOR_VOTE);
+        signValidatorPayload(payload, blockIndex, round,
+                             consensus::voteBlockHashToText(blockHash),
+                             createdAt, SigningDomain::VALIDATOR_VOTE);
 
     return consensus::ValidatorVoteRecord(
         address(), m_keyPair.publicKey(), blockIndex, blockHash, previousHash,

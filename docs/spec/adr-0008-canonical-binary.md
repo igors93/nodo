@@ -2,7 +2,7 @@
 
 **Status:** accepted Phase 1 decision. The v1 primitive writer, domain hash and
 ordered Merkle construction have checked reference code and vectors. The
-`nodo/0.7` runtime still signs and hashes development text objects; Phase 2.1
+`nodo/0.8` runtime still signs and hashes development text objects; Phase 2.1
 must replace those paths atomically before any node can advertise v1.
 
 ## Decision
@@ -50,7 +50,7 @@ must consume **exactly** its declared length. Signature verification and
 state-dependent validation follow byte-level checks, never repair or normalize
 malformed input. The decoder does not accept unknown fields and never falls
 back to the development text parser. Bytes used as identifiers obey the ASCII
-alphabet stated for that field. This is a hard fork from `nodo/0.7` text
+alphabet stated for that field. This is a hard fork from `nodo/0.8` text
 artifacts: v1 requires a new genesis and explicit activation, not a silent
 reinterpretation of old storage.
 
@@ -171,5 +171,5 @@ transaction payloads, all five closed governance actions under
 [ADR 0011](adr-0011-fixed-function-v1.md), all 13 state domains and all 21
 message payloads. One fail-closed gate applies re-encoding and signature
 verification to production, voting, storage, replay, import and sync inputs.
-`nodo/0.7` remains a separate development protocol and cannot claim v1 wire
+`nodo/0.8` remains a separate development protocol and cannot claim v1 wire
 or signature compatibility; a v1 node must not fall back to its text codecs.

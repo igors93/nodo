@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/PersistentBlockStateSync.hpp"
 
 #include "config/NetworkParameters.hpp"
@@ -28,7 +29,9 @@
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <optional>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -137,11 +140,13 @@ private:
   }
 };
 
-// Canonical 64-char hex strings with wrong economic values.
-static const std::string kWrongStateRoot =
-    "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
-static const std::string kWrongReceiptsRoot =
-    "cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe";
+// Canonical 32-byte hashes with wrong economic values.
+static const nodo::crypto::Hash256 kWrongStateRoot =
+    nodo::crypto::Hash256::parseHex(
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+static const nodo::crypto::Hash256 kWrongReceiptsRoot =
+    nodo::crypto::Hash256::parseHex(
+        "cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe");
 
 void requireCondition(bool condition, const std::string &message) {
   if (!condition) {
@@ -202,7 +207,7 @@ core::Block buildBlockWithRealRoots(const core::Blockchain &blockchain,
                                     std::uint64_t nonce) {
   const core::Transaction tx = testTx(nonce);
   const core::Block draft(1, blockchain.latestBlock().hash(), {record(tx)},
-                          kTimestamp + 1, "", "");
+                          kTimestamp + 1, std::nullopt, std::nullopt);
   const core::StateTransitionPreviewResult preview =
       core::StateTransitionPreview::previewBlock(draft, senderContext());
   if (!preview.accepted()) {
@@ -245,7 +250,8 @@ buildFinalizedRecord(const core::Block &block,
           address, validatorKp.publicKey(),
           validatorKp.privateKeyForSigningOnly(), block.index(), block.hash(),
           block.previousHash(), kRound,
-          consensus::ValidatorVoteDecision::PRECOMMIT, "reason-" + block.hash(),
+          consensus::ValidatorVoteDecision::PRECOMMIT,
+          "reason-" + block.hash().toHex(),
           kTimestamp, blsProvider);
 
   const consensus::QuorumCertificateBuildResult qcResult =
@@ -263,20 +269,24 @@ buildFinalizedRecord(const core::Block &block,
 
 // Build a PersistentSyncCheckpoint anchored at the genesis block.
 PersistentSyncCheckpoint genesisCheckpoint(const core::Blockchain &blockchain) {
-  // finalizedStateRoot must be a non-empty safe scalar; use a placeholder
-  // since genesis blocks carry no state root.
-  return PersistentSyncCheckpoint::genesis(blockchain.latestBlock().hash(),
-                                           "genesis-state-root-placeholder",
-                                           kTimestamp);
+  // Genesis blocks carry no state root; the checkpoint needs a non-zero
+  // committed root, so the fixture uses a labelled test hash.
+  return PersistentSyncCheckpoint::genesis(
+      blockchain.latestBlock().hash(),
+      nodo::crypto::sha256(std::string_view("genesis-state-root")),
+      kTimestamp);
 }
 
 // Build a one-item batch containing the given (serialized) block at height 1.
 PersistentBlockSyncBatch
-singleBlockBatch(const core::Block &block, const std::string &genesisHash,
-                 const std::string &finalizedStateRoot = "") {
+singleBlockBatch(const core::Block &block, const nodo::crypto::Hash256 &genesisHash,
+                 std::optional<nodo::crypto::Hash256> finalizedStateRoot =
+                     std::nullopt,
+                 std::optional<std::string> serializedBlock = std::nullopt) {
   const PersistentBlockSyncItem item(
-      1, block.hash(), genesisHash, block.serialize(),
-      finalizedStateRoot.empty() ? block.stateRoot() : finalizedStateRoot,
+      1, block.hash(), genesisHash,
+      serializedBlock.value_or(block.serialize()),
+      finalizedStateRoot.value_or(block.stateRoot().value()),
       kTimestamp + 1);
   return PersistentBlockSyncBatch("peer-a", 1, 1, {item}, kTimestamp + 2);
 }
@@ -366,14 +376,26 @@ void testApplyValidatedBatchRejectsNonCanonicalRoots() {
   const crypto::CryptoPolicy policy = crypto::CryptoPolicy::developmentPolicy();
   const crypto::Bls12381SignatureProvider provider;
 
-  // Block whose roots fail the canonical format check entirely.
-  const core::Block badBlock(1, blockchain.latestBlock().hash(),
-                             {record(testTx(2))}, kTimestamp + 1,
-                             "DRAFT_STATE_ROOT", "DRAFT_RECEIPTS_ROOT");
+  // A peer can only deliver placeholder roots as block text: the roots are
+  // replaced by labels that are not canonical hashes.
+  const core::Block block(1, blockchain.latestBlock().hash(),
+                          {record(testTx(2))}, kTimestamp + 1,
+                          kWrongStateRoot, kWrongReceiptsRoot);
+  std::string badText = block.serialize();
+  for (const auto &[root, placeholder] :
+       {std::pair{kWrongStateRoot.toHex(), std::string("DRAFT_STATE_ROOT")},
+        std::pair{kWrongReceiptsRoot.toHex(),
+                  std::string("DRAFT_RECEIPTS_ROOT")}}) {
+    for (std::size_t at = badText.find(root); at != std::string::npos;
+         at = badText.find(root)) {
+      badText.replace(at, root.size(), placeholder);
+    }
+  }
 
   const PersistentSyncCheckpoint checkpoint = genesisCheckpoint(blockchain);
   const PersistentBlockSyncBatch batch =
-      singleBlockBatch(badBlock, blockchain.latestBlock().hash());
+      singleBlockBatch(block, blockchain.latestBlock().hash(), std::nullopt,
+                       badText);
 
   const PersistentSyncApplyResult result =
       PersistentBlockStateSyncApplier::applyValidatedBatch(
@@ -405,7 +427,7 @@ void testApplyValidatedBatchAcceptsBlockWithCorrectRoots() {
 
   const PersistentBlockSyncItem item(
       goodBlock.index(), goodBlock.hash(), goodBlock.previousHash(),
-      goodBlock.serialize(), goodBlock.stateRoot(), kTimestamp + 1,
+      goodBlock.serialize(), goodBlock.stateRoot().value(), kTimestamp + 1,
       finalizedRecord.serialize());
 
   const PersistentBlockSyncBatch batch(
@@ -487,7 +509,7 @@ PersistentSyncCheckpoint checkpointAtTip(const NodeRuntime &runtime) {
   const core::Block &tip = runtime.blockchain().latestBlock();
   return PersistentSyncCheckpoint(
       PersistentSyncCheckpoint::SCHEMA_VERSION, tip.index(), tip.hash(),
-      tip.hasCanonicalStateRoot() ? tip.stateRoot() : kWrongStateRoot,
+      tip.stateRoot().value_or(kWrongStateRoot),
       PersistentSyncStatus::IDLE, "psync-import-node",
       kImportGenesisTimestamp + 30);
 }

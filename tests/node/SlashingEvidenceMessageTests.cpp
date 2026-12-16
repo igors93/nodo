@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/SlashingEvidenceMessages.hpp"
 
 #include "crypto/CryptoAlgorithm.hpp"
@@ -41,8 +42,8 @@ nodo::consensus::ValidatorVoteRecord vote(const std::string& blockHash) {
         "validator-alpha",
         publicKey(),
         7,
-        blockHash,
-        "previous-hash",
+        nodo::test::testHash(blockHash),
+        nodo::test::testHash("previous-hash"),
         2,
         nodo::consensus::ValidatorVoteDecision::PRECOMMIT,
         "reason-hash-alpha",
@@ -74,17 +75,21 @@ int main() {
             announcement.serialize()
         );
     assert(restored.serialize() == announcement.serialize());
-    const std::string firstHash = restored.evidence().firstVote().blockHash();
-    const std::string secondHash = restored.evidence().secondVote().blockHash();
+    const auto firstHash = restored.evidence().firstVote().blockHash();
+    const auto secondHash = restored.evidence().secondVote().blockHash();
     assert(
-        (firstHash == "block-hash-a" && secondHash == "block-hash-b") ||
-        (firstHash == "block-hash-b" && secondHash == "block-hash-a")
+        (firstHash == nodo::test::testHash("block-hash-a") &&
+         secondHash == nodo::test::testHash("block-hash-b")) ||
+        (firstHash == nodo::test::testHash("block-hash-b") &&
+         secondHash == nodo::test::testHash("block-hash-a"))
     );
 
     std::string tampered = announcement.serialize();
-    const std::size_t position = tampered.find("block-hash-b");
+    const std::string signedBlockHash = nodo::test::testHashText("block-hash-b");
+    const std::size_t position = tampered.find(signedBlockHash);
     assert(position != std::string::npos);
-    tampered.replace(position, std::string("block-hash-b").size(), "block-hash-c");
+    tampered.replace(position, signedBlockHash.size(),
+                     nodo::test::testHashText("block-hash-c"));
     bool tamperRejected = false;
     try {
         (void)nodo::node::SlashingEvidenceAnnouncement::deserialize(tampered);
@@ -141,8 +146,8 @@ int main() {
         "validator-alpha",
         7,
         2,
-        "proposal-hash-a",
-        "proposal-hash-b",
+        nodo::test::testHash("proposal-hash-a"),
+        nodo::test::testHash("proposal-hash-b"),
         205
     );
     const nodo::node::SlashingEvidenceAnnouncement proposerAnnouncement(

@@ -4,6 +4,7 @@
 #include "consensus/ValidatorVoteRecord.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/CryptoPolicy.hpp"
+#include "crypto/Hash256.hpp"
 #include "crypto/SignatureProvider.hpp"
 
 #include <cstdint>
@@ -34,22 +35,22 @@ class QuorumCertificate {
 public:
   QuorumCertificate();
 
-  QuorumCertificate(std::uint64_t blockIndex, std::string blockHash,
-                    std::string previousHash, std::uint64_t round,
+  QuorumCertificate(std::uint64_t blockIndex, crypto::Hash256 blockHash,
+                    crypto::Hash256 previousHash, std::uint64_t round,
                     std::uint64_t requiredVotingWeight,
                     std::uint64_t totalVotingWeight,
                     std::uint64_t signedVotingWeight,
-                    std::string validatorSetRoot,
+                    crypto::Hash256 validatorSetRoot,
                     std::vector<ValidatorVoteRecord> votes);
 
   std::uint64_t blockIndex() const;
-  const std::string &blockHash() const;
-  const std::string &previousHash() const;
+  const crypto::Hash256 &blockHash() const;
+  const crypto::Hash256 &previousHash() const;
   std::uint64_t round() const;
   std::uint64_t requiredVotingWeight() const;
   std::uint64_t totalVotingWeight() const;
   std::uint64_t signedVotingWeight() const;
-  const std::string &validatorSetRoot() const;
+  const crypto::Hash256 &validatorSetRoot() const;
 
   std::uint64_t requiredVoteCount() const;
   std::uint64_t activeValidatorCount() const;
@@ -69,13 +70,13 @@ public:
 
 private:
   std::uint64_t m_blockIndex;
-  std::string m_blockHash;
-  std::string m_previousHash;
+  crypto::Hash256 m_blockHash;
+  crypto::Hash256 m_previousHash;
   std::uint64_t m_round;
   std::uint64_t m_requiredVotingWeight;
   std::uint64_t m_totalVotingWeight;
   std::uint64_t m_signedVotingWeight;
-  std::string m_validatorSetRoot;
+  crypto::Hash256 m_validatorSetRoot;
   std::vector<ValidatorVoteRecord> m_votes;
 };
 
@@ -113,8 +114,8 @@ public:
                                             std::uint64_t thresholdDenominator);
 
   static QuorumCertificateBuildResult
-  buildFromVotes(std::uint64_t blockIndex, const std::string &blockHash,
-                 const std::string &previousHash, std::uint64_t round,
+  buildFromVotes(std::uint64_t blockIndex, const crypto::Hash256 &blockHash,
+                 const crypto::Hash256 &previousHash, std::uint64_t round,
                  const std::vector<ValidatorVoteRecord> &candidateVotes,
                  const core::ValidatorRegistry &validatorRegistry,
                  const crypto::CryptoPolicy &policy,

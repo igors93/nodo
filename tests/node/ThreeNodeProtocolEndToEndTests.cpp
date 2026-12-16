@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "config/NetworkParameters.hpp"
 #include "config/ProtocolVersion.hpp"
@@ -333,7 +334,7 @@ buildSyncBatch(const TestNode &source,
 
   const node::PersistentBlockSyncItem item(
       block.index(), block.hash(), block.previousHash(), block.serialize(),
-      block.stateRoot(), now, artifact.finalizedRecord().serialize());
+      block.stateRoot().value(), now, artifact.finalizedRecord().serialize());
   return node::PersistentBlockSyncBatch(source.spec.nodeId, block.index(),
                                         block.index(), {item}, now);
 }
@@ -347,7 +348,7 @@ void synchronizeLaggingNode(TestNode &restartedSource, TestNode &lagging,
 
   const node::PersistentSyncCheckpoint checkpoint =
       node::PersistentSyncCheckpoint::genesis(laggingTip.hash(),
-                                              "genesis-state-root", now);
+                                              nodo::test::testHash("genesis-state-root"), now);
   const node::ChainStatusMessage remoteStatus(
       genesis.networkParameters().networkName(),
       genesis.networkParameters().chainId(), kProtocolVersion,

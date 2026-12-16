@@ -1,5 +1,6 @@
 #include "consensus/EvidencePool.hpp"
 #include "consensus/SlashingEvidence.hpp"
+#include "crypto/Hash256.hpp"
 
 #include <cassert>
 #include <iostream>
@@ -17,8 +18,8 @@ nodo::consensus::ProposerEquivocationEvidence makeEvidence(
         "validator-proposer-alpha",
         7,
         2,
-        firstHash,
-        secondHash,
+        nodo::crypto::sha256(firstHash),
+        nodo::crypto::sha256(secondHash),
         200
     );
 }

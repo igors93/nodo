@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/SyncRecoveryPolicy.hpp"
 
 #include "core/Block.hpp"
@@ -12,7 +13,7 @@
 
 namespace {
 
-std::string root(char c) { return std::string(64, c); }
+nodo::crypto::Hash256 root(char c) { return nodo::test::repeatedHash(c); }
 
 nodo::core::LedgerRecord record(const std::string &payload,
                                 std::int64_t timestamp) {
@@ -29,8 +30,9 @@ nodo::core::LedgerRecord record(const std::string &payload,
   nodo_hash_string(idInput.c_str(), idBuf, sizeof(idBuf));
 
   return nodo::core::LedgerRecord::fromPersistedFields(
-      std::string(idBuf), nodo::core::LedgerRecordType::TRANSACTION, sourceId,
-      payload, payloadHash, timestamp);
+      nodo::crypto::Hash256::parseHex(idBuf),
+      nodo::core::LedgerRecordType::TRANSACTION, sourceId, payload,
+      nodo::crypto::Hash256::parseHex(payloadHash), timestamp);
 }
 
 nodo::core::Blockchain chainWithThreeBlocks() {
@@ -52,7 +54,7 @@ nodo::node::PersistentBlockSyncItem itemForBlock(const nodo::core::Block &block,
                                                  std::int64_t now) {
   return nodo::node::PersistentBlockSyncItem(
       block.index(), block.hash(), block.previousHash(), block.serialize(),
-      block.hasCanonicalStateRoot() ? block.stateRoot() : root('f'), now,
+      block.stateRoot().value_or(root('f')), now,
       "serialized-finalized-record-placeholder");
 }
 
@@ -74,7 +76,8 @@ void testServeRequestAccepted() {
 void testServeRequestRejectsWrongAncestor() {
   const auto chain = chainWithThreeBlocks();
   const nodo::node::NetworkBlockSyncRequest request(
-      "node-b", nodo::node::BlockLocator(2, 16, {std::string(64, '0')}), 1000);
+      "node-b", nodo::node::BlockLocator(2, 16, {nodo::test::testHash("unknown-ancestor")}),
+      1000);
 
   const auto decision = nodo::node::SyncRecoveryPolicy::evaluateServeRequest(
       request, "node-b", chain, 4);
@@ -87,7 +90,7 @@ void testResponseBatchStaleWhenEverythingAlreadyImported() {
   const auto chain = chainWithThreeBlocks();
   const nodo::node::PersistentSyncCheckpoint checkpoint(
       nodo::node::PersistentSyncCheckpoint::SCHEMA_VERSION, 2,
-      chain.latestBlock().hash(), chain.latestBlock().stateRoot(),
+      chain.latestBlock().hash(), chain.latestBlock().stateRoot().value(),
       nodo::node::PersistentSyncStatus::COMPLETE, "node-a", 1000);
 
   const nodo::node::PersistentBlockSyncBatch batch(
@@ -106,7 +109,7 @@ void testResponseBatchRejectsForkedOverlap() {
                                       root('b'), root('c'));
   const nodo::node::PersistentSyncCheckpoint checkpoint(
       nodo::node::PersistentSyncCheckpoint::SCHEMA_VERSION, 2,
-      chain.latestBlock().hash(), chain.latestBlock().stateRoot(),
+      chain.latestBlock().hash(), chain.latestBlock().stateRoot().value(),
       nodo::node::PersistentSyncStatus::COMPLETE, "node-a", 1000);
 
   const nodo::node::PersistentBlockSyncBatch batch(
@@ -123,8 +126,8 @@ void testTargetRequiresMatchingHash() {
   const auto chain = chainWithThreeBlocks();
   assert(nodo::node::SyncRecoveryPolicy::targetReached(
       chain, 2, chain.blocks()[2].hash()));
-  assert(!nodo::node::SyncRecoveryPolicy::targetReached(chain, 2,
-                                                        std::string(64, '0')));
+  assert(!nodo::node::SyncRecoveryPolicy::targetReached(
+      chain, 2, nodo::test::testHash("other-target")));
 }
 
 } // namespace

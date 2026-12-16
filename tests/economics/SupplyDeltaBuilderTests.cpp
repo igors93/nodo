@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "economics/SupplyDeltaBuilder.hpp"
 
 #include <cassert>
@@ -18,7 +19,7 @@ nodo::economics::MintRecord makeMint(
         id, "auth-builder-001", "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(rawUnits),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        epoch, blockHeight, blockHash, 1900000001
+        epoch, blockHeight, nodo::test::testHashText(blockHash), 1900000001
     );
 }
 
@@ -37,7 +38,7 @@ nodo::economics::BurnRecord makeBurn(
 
 void testBuilderComputesMintedAmount() {
     const auto delta = nodo::economics::SupplyDeltaBuilder::build(
-        10, "build-hash-A", 1,
+        10, nodo::test::testHash("build-hash-A"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         {
             makeMint("m1", 300, 1, 10, "build-hash-A"),
@@ -50,7 +51,7 @@ void testBuilderComputesMintedAmount() {
 
 void testBuilderComputesBurnedAmount() {
     const auto delta = nodo::economics::SupplyDeltaBuilder::build(
-        10, "build-hash-B", 1,
+        10, nodo::test::testHash("build-hash-B"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         {},
         {
@@ -64,7 +65,7 @@ void testBuilderComputesBurnedAmount() {
 void testBuilderComputesSupplyAfter() {
     // supplyBefore=1000, minted=500, burned=100 → supplyAfter=1400
     const auto delta = nodo::economics::SupplyDeltaBuilder::build(
-        10, "build-hash-C", 1,
+        10, nodo::test::testHash("build-hash-C"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         {makeMint("m1", 500, 1, 10, "build-hash-C")},
         {makeBurn("b1", 100, 10, 1)}
@@ -74,7 +75,7 @@ void testBuilderComputesSupplyAfter() {
 
 void testBuilderCreatedDeltaIsValidWhenRecordsMatch() {
     const auto delta = nodo::economics::SupplyDeltaBuilder::build(
-        7, "build-hash-D", 2,
+        7, nodo::test::testHash("build-hash-D"), 2,
         nodo::utils::Amount::fromRawUnits(2000),
         {makeMint("m1", 100, 2, 7, "build-hash-D")},
         {makeBurn("b1", 50, 7, 2)}
@@ -88,7 +89,7 @@ void testBuilderCreatedDeltaIsValidWhenRecordsMatch() {
 
 void testBuilderWithNoRecordsIsNoOp() {
     const auto delta = nodo::economics::SupplyDeltaBuilder::build(
-        3, "build-hash-E", 1,
+        3, nodo::test::testHash("build-hash-E"), 1,
         nodo::utils::Amount::fromRawUnits(500),
         {}, {}
     );
@@ -103,7 +104,7 @@ void testBuilderRejectsBurnExceedingAvailableSupply() {
     bool threw = false;
     try {
         (void)nodo::economics::SupplyDeltaBuilder::build(
-            5, "build-hash-underflow", 1,
+            5, nodo::test::testHash("build-hash-underflow"), 1,
             nodo::utils::Amount::fromRawUnits(100),
             {},
             {makeBurn("b-overflow", 200, 5, 1)}
@@ -122,7 +123,7 @@ void testBuilderRejectsBurnExceedingSupplyPlusMint() {
     bool threw = false;
     try {
         (void)nodo::economics::SupplyDeltaBuilder::build(
-            5, "build-hash-uf2", 1,
+            5, nodo::test::testHash("build-hash-uf2"), 1,
             nodo::utils::Amount::fromRawUnits(100),
             {makeMint("m1", 50, 1, 5, "build-hash-uf2")},
             {makeBurn("b1", 200, 5, 1)}
@@ -136,7 +137,7 @@ void testBuilderRejectsBurnExceedingSupplyPlusMint() {
 void testBuilderDeltaIsInvalidWhenRecordsMismatchBlock() {
     // Mint has wrong blockHash — delta consistency check fires.
     const auto delta = nodo::economics::SupplyDeltaBuilder::build(
-        10, "build-hash-F", 1,
+        10, nodo::test::testHash("build-hash-F"), 1,
         nodo::utils::Amount::fromRawUnits(1000),
         {makeMint("m1", 100, 1, 10, "WRONG-HASH")},
         {}

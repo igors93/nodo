@@ -287,7 +287,8 @@ bool TransactionAdmissionPolicy::validateDomain(
       break;
     }
     case core::TransactionType::GOVERNANCE_PROPOSE:
-      if (context.governance().hasProposal(transaction.id())) {
+      // Governance proposal IDs are the proposing transaction's ID text.
+      if (context.governance().hasProposal(transaction.id().toHex())) {
         reason = "Governance proposal already exists.";
         return false;
       }

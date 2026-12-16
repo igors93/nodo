@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/ChainStatusGossipCodec.hpp"
 #include "node/PeerHandshakeAutoRegistrar.hpp"
 #include "node/TcpTestnetNodeRuntime.hpp"
@@ -54,8 +55,8 @@ int main() {
 
     node::ChainStatusMessage status(
         "nodo-localnet", "localnet-chain", "1.0.0", 10,
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 10,
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        nodo::test::testHash("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), 10,
+        nodo::test::testHash("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
 
     assert(status.isValid());
 

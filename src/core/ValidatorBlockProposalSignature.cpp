@@ -38,32 +38,32 @@ ValidatorBlockProposalSignature::ValidatorBlockProposalSignature()
     : m_validatorAddress(""),
       m_validatorPublicKey(),
       m_signatureBundle(),
-      m_signedBlockHash(""),
+      m_signedBlockHash(),
       m_signedBlockIndex(0),
-      m_signedPreviousHash(""),
+      m_signedPreviousHash(),
       m_signedChainSizeBeforeProposal(0),
-      m_signedExpectedPreviousHash(""),
+      m_signedExpectedPreviousHash(),
       m_proposedAt(0) {}
 
 ValidatorBlockProposalSignature::ValidatorBlockProposalSignature(
     std::string validatorAddress,
     crypto::PublicKey validatorPublicKey,
     crypto::SignatureBundle signatureBundle,
-    std::string signedBlockHash,
+    crypto::Hash256 signedBlockHash,
     std::uint64_t signedBlockIndex,
-    std::string signedPreviousHash,
+    crypto::Hash256 signedPreviousHash,
     std::uint64_t signedChainSizeBeforeProposal,
-    std::string signedExpectedPreviousHash,
+    crypto::Hash256 signedExpectedPreviousHash,
     std::int64_t proposedAt
 )
     : m_validatorAddress(std::move(validatorAddress)),
       m_validatorPublicKey(std::move(validatorPublicKey)),
       m_signatureBundle(std::move(signatureBundle)),
-      m_signedBlockHash(std::move(signedBlockHash)),
+      m_signedBlockHash(signedBlockHash),
       m_signedBlockIndex(signedBlockIndex),
-      m_signedPreviousHash(std::move(signedPreviousHash)),
+      m_signedPreviousHash(signedPreviousHash),
       m_signedChainSizeBeforeProposal(signedChainSizeBeforeProposal),
-      m_signedExpectedPreviousHash(std::move(signedExpectedPreviousHash)),
+      m_signedExpectedPreviousHash(signedExpectedPreviousHash),
       m_proposedAt(proposedAt) {}
 
 const std::string& ValidatorBlockProposalSignature::validatorAddress() const {
@@ -78,7 +78,7 @@ const crypto::SignatureBundle& ValidatorBlockProposalSignature::signatureBundle(
     return m_signatureBundle;
 }
 
-const std::string& ValidatorBlockProposalSignature::signedBlockHash() const {
+const crypto::Hash256& ValidatorBlockProposalSignature::signedBlockHash() const {
     return m_signedBlockHash;
 }
 
@@ -86,7 +86,7 @@ std::uint64_t ValidatorBlockProposalSignature::signedBlockIndex() const {
     return m_signedBlockIndex;
 }
 
-const std::string& ValidatorBlockProposalSignature::signedPreviousHash() const {
+const crypto::Hash256& ValidatorBlockProposalSignature::signedPreviousHash() const {
     return m_signedPreviousHash;
 }
 
@@ -94,7 +94,7 @@ std::uint64_t ValidatorBlockProposalSignature::signedChainSizeBeforeProposal() c
     return m_signedChainSizeBeforeProposal;
 }
 
-const std::string& ValidatorBlockProposalSignature::signedExpectedPreviousHash() const {
+const crypto::Hash256& ValidatorBlockProposalSignature::signedExpectedPreviousHash() const {
     return m_signedExpectedPreviousHash;
 }
 
@@ -161,9 +161,9 @@ bool ValidatorBlockProposalSignature::isStructurallyValid(
         return false;
     }
 
-    if (m_signedBlockHash.empty() ||
-        m_signedPreviousHash.empty() ||
-        m_signedExpectedPreviousHash.empty()) {
+    if (m_signedBlockHash.isZero() ||
+        m_signedPreviousHash.isZero() ||
+        m_signedExpectedPreviousHash.isZero()) {
         return false;
     }
 
@@ -206,11 +206,11 @@ std::string ValidatorBlockProposalSignature::serialize() const {
     oss << "ValidatorBlockProposalSignature{"
         << "validator=" << m_validatorAddress
         << ";publicKey=" << m_validatorPublicKey.serialize()
-        << ";signedBlockHash=" << m_signedBlockHash
+        << ";signedBlockHash=" << m_signedBlockHash.toHex()
         << ";signedBlockIndex=" << m_signedBlockIndex
-        << ";signedPreviousHash=" << m_signedPreviousHash
+        << ";signedPreviousHash=" << m_signedPreviousHash.toHex()
         << ";signedChainSizeBeforeProposal=" << m_signedChainSizeBeforeProposal
-        << ";signedExpectedPreviousHash=" << m_signedExpectedPreviousHash
+        << ";signedExpectedPreviousHash=" << m_signedExpectedPreviousHash.toHex()
         << ";proposedAt=" << m_proposedAt
         << ";signatureBundle=" << m_signatureBundle.serialize()
         << "}";
@@ -249,10 +249,10 @@ std::string ValidatorBlockProposalSignature::buildSigningPayload(
         << ";validatorPublicKey=" << validatorPublicKey.serialize()
         << ";validatorPublicKeyFingerprint=" << validatorPublicKey.fingerprint()
         << ";blockIndex=" << proposal.block().index()
-        << ";blockHash=" << proposal.block().hash()
-        << ";previousHash=" << proposal.block().previousHash()
+        << ";blockHash=" << proposal.block().hash().toHex()
+        << ";previousHash=" << proposal.block().previousHash().toHex()
         << ";chainSizeBeforeProposal=" << proposal.chainSizeBeforeProposal()
-        << ";expectedPreviousHash=" << proposal.expectedPreviousHash()
+        << ";expectedPreviousHash=" << proposal.expectedPreviousHash().toHex()
         << ";ledgerBuildResult=" << proposal.ledgerBuildResult().serialize()
         << ";proposedAt=" << proposedAt
         << "}";

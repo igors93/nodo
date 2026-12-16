@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/EpochMonetaryReportStore.hpp"
 #include "economics/EpochMonetaryReport.hpp"
 #include "economics/MonetaryPolicy.hpp"
@@ -29,7 +30,7 @@ nodo::economics::SupplyDelta makeBurnDelta(
         "fee burn", nodo::economics::BurnType::FEE_BURN
     );
     return nodo::economics::SupplyDelta(
-        h, hash, 0,
+        h, nodo::test::testHash(hash), 0,
         supplyBefore,
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(burnRaw),
