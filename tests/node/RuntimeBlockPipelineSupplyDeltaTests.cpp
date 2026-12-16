@@ -69,7 +69,7 @@ Signer userSigner() {
 NodeRuntime startRuntime() {
     const auto result = NodeRuntimeFactory::startFromGenesis(
         NodeRuntimeConfig(genesisConfig(),
-            PeerInfo("sd-peer", "127.0.0.1:9500", "nodo/0.9", 0, kTimestamp), 16)
+            PeerInfo("sd-peer", "127.0.0.1:9500", "nodo/0.10", 0, kTimestamp), 16)
     );
     assert(result.started());
     return result.runtime();
@@ -147,7 +147,7 @@ void testTwoBlocksSupplyChainsCorrectly() {
     assert(result1.finalized());
     const Amount supplyAfterBlock1 = result1.supplyDelta().supplyAfter();
 
-    // Block 2 — after finalization, the consensus round resets to 1 for the next height.
+    // Block 2 â€” after finalization, the consensus round resets to 1 for the next height.
     admitTransfer(runtime, 2);
     const auto result2 = RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
         runtime,

@@ -508,9 +508,7 @@ bool FinalizedBlockArtifact::isValid() const {
                                               m_slashingPreparationRecords),
                m_slashingEvidenceSummary) &&
            CryptographicSlashing::sameEvidenceRecords(
-               CryptographicSlashing::buildEvidenceRecordsFromCertifiedVotes(
-                   m_quorumCertificate.votes()),
-               m_cryptographicSlashingEvidenceRecords) &&
+               {}, m_cryptographicSlashingEvidenceRecords) &&
            CryptographicSlashing::sameStakePenaltyRecords(
                CryptographicSlashing::buildStakePenaltyRecords(
                    m_cryptographicSlashingEvidenceRecords,

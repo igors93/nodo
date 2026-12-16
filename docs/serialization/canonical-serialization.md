@@ -1,6 +1,6 @@
 # Canonical Serialization
 
-This page describes the `nodo/0.9` development format. The future v1 binary
+This page describes the `nodo/0.10` development format. The future v1 binary
 contract and its byte vectors are in [protocol v1](../spec/protocol-v1.md) and
 [v1 vectors](../spec/vectors-v1.md).
 
@@ -95,6 +95,12 @@ The full v1 header and binary Merkle rules are specified in
 roots. It rejects `nodo/0.8` peers and persisted data; there is no in-place
 migration. The normative v1 binary Merkle domains and vectors remain separate.
 
+`nodo/0.10` (roadmap 2.8) replaces `votes=[...]` in `QuorumCertificate` with
+`signerBitmap`, `voteTimestamps` and a 96-byte BLS12-381 `aggregateSignature`
+over V2 aggregatable vote payloads (`NODO_VALIDATOR_VOTE_PAYLOAD_V2`). Legacy
+individual-vote QCs and `nodo/0.9` peers, genesis documents and data
+directories are rejected with no in-place migration.
+
 ## V1 binary format
 
 The target [v1 protocol](../spec/protocol-v1.md) and
@@ -103,5 +109,5 @@ format for every consensus kind. [Object byte vectors](../spec/v1-object-vectors
 and C++ tests anchor its framing, typed schemas, hash and Merkle rules.
 `V1CanonicalCodec` implements every v1 top-level kind, closed payload/action
 registry, state domain and network payload with strict full-consumption
-decoding. The `nodo/0.9` development runtime remains a separate text-based
+decoding. The `nodo/0.10` development runtime remains a separate text-based
 protocol; it is not interpreted as v1 and there is no compatibility fallback.

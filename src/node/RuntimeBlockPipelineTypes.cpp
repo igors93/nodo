@@ -207,9 +207,8 @@ bool cryptographicSlashingPlanIsValid(
       return CryptographicSlashing::sameSummary(expectedSummary, summary);
     }
 
-    const std::vector<CryptographicSlashingEvidenceRecord> expectedEvidence =
-        CryptographicSlashing::buildEvidenceRecordsFromCertifiedVotes(
-            certificate.votes());
+    (void)certificate;
+    const std::vector<CryptographicSlashingEvidenceRecord> expectedEvidence = {};
 
     const std::vector<StakePenaltyRecord> expectedPenalties =
         CryptographicSlashing::buildStakePenaltyRecords(expectedEvidence,

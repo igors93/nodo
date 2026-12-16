@@ -215,14 +215,18 @@ EpochParticipationSnapshot EpochParticipation::build(
             << ':' << finalized->blockHash().toHex() << '|';
         targetWorkWeight = checkedAdd(targetWorkWeight, 1, "Epoch target work");
 
+        const std::optional<std::vector<std::string>> resolvedSigners =
+            finalized->quorumCertificate().resolveSigners(validators);
+        if (!resolvedSigners.has_value()) {
+            throw std::logic_error("Finalized certificate contains invalid epoch voter bitmap.");
+        }
         std::set<std::string> voters;
-        for (const consensus::ValidatorVoteRecord& vote :
-             finalized->quorumCertificate().votes()) {
-            if (!voters.insert(vote.validatorAddress()).second ||
-                !validators.isEligibleForConsensus(vote.validatorAddress())) {
+        for (const std::string& signerAddress : *resolvedSigners) {
+            if (!voters.insert(signerAddress).second ||
+                !validators.isEligibleForConsensus(signerAddress)) {
                 throw std::logic_error("Finalized certificate contains invalid epoch voter evidence.");
             }
-            ParticipationCounter& counter = counters[vote.validatorAddress()];
+            ParticipationCounter& counter = counters[signerAddress];
             counter.acceptedVotes = checkedAdd(counter.acceptedVotes, 1, "Accepted votes");
             counter.voteEvidence << height << ':' << finalized->round()
                 << ':' << finalized->blockHash().toHex() << '|';

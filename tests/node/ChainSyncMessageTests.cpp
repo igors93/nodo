@@ -9,7 +9,7 @@ int main() {
     nodo::node::ChainStatusMessage status(
         "nodo-localnet",
         "nodo-localnet-1",
-        "nodo/0.9",
+        "nodo/0.10",
         20,
         nodo::test::testHash("hash-tip"),
         19,

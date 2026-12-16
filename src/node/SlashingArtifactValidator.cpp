@@ -57,10 +57,7 @@ ArtifactValidationResult SlashingArtifactValidator::validate(
             );
         }
 
-        const std::vector<CryptographicSlashingEvidenceRecord> expectedCryptographicEvidence =
-            CryptographicSlashing::buildEvidenceRecordsFromCertifiedVotes(
-                artifact.quorumCertificate().votes()
-            );
+        const std::vector<CryptographicSlashingEvidenceRecord> expectedCryptographicEvidence = {};
 
         if (!CryptographicSlashing::sameEvidenceRecords(expectedCryptographicEvidence, artifact.cryptographicSlashingEvidenceRecords())) {
             return ArtifactValidationResult::rejected(

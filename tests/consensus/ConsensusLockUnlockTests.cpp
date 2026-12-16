@@ -45,6 +45,7 @@
 #include "p2p/GossipMesh.hpp"
 #include "p2p/LoopbackTransport.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -301,7 +302,9 @@ void testPermitsUnlockTable() {
           "be meaningful");
   const consensus::QuorumCertificate underweightQc(
       blockA.index(), blockA.hash(), blockA.previousHash(), 2, requiredWeight,
-      totalWeight, oneVoterWeight, registry.validatorSetRoot(), {singleVote});
+      totalWeight, oneVoterWeight, registry.validatorSetRoot(),
+      {0x01}, {singleVote.createdAt()},
+      singleVote.signatureBundle().signatures().front().signatureHex());
   require(!underweightQc.isStructurallyValid(),
           "an underweight QC must already be structurally invalid");
   const consensus::ProposalJustification underweightJustification =
@@ -311,21 +314,50 @@ void testPermitsUnlockTable() {
               developmentPolicy(), provider, &reason),
           "a QC with insufficient signed weight must never permit unlock");
 
-  // Negative: a QC containing one forged vote signature. Weight accounting
-  // alone cannot tell the votes apart — only cryptographic verification can.
-  std::vector<consensus::ValidatorVoteRecord> forgedVotes;
-  forgedVotes.push_back(
-      forgedVoteFor(validators[0], blockA, 2, kTimestamp + 6, provider));
-  for (std::size_t index = 1; index < validators.size(); ++index) {
-    forgedVotes.push_back(voteFor(validators[index], blockA, 2,
-                                  consensus::ValidatorVoteDecision::PRECOMMIT,
-                                  kTimestamp + 6, provider));
+  // Negative: a QC whose aggregate signature includes a forged vote signature
+  // (signed over a decoy block hash). Weight accounting and structure checks
+  // alone cannot tell it apart — only aggregate BLS verification can.
+  std::vector<crypto::Signature> forgedSigs;
+  std::vector<std::string> forgedPops;
+  std::vector<std::int64_t> forgedTimes;
+  const auto eligible = registry.eligibleValidatorAddresses();
+  std::vector<std::uint8_t> allBitmap(
+      consensus::QuorumCertificate::bitmapByteLength(eligible.size()), 0U);
+  const crypto::KeyPair decoy = crypto::KeyPair::createDeterministicBls12381KeyPair(
+      "consensus-lock-unlock-forged-decoy");
+  const std::string decoyPop =
+      crypto::Bls12381SignatureProvider::createProofOfPossession(
+          decoy.publicKey(), decoy.privateKeyForSigningOnly());
+  for (std::size_t idx = 0; idx < eligible.size(); ++idx) {
+    allBitmap[idx / 8U] |= static_cast<std::uint8_t>(1U << (idx % 8U));
+    const auto it = std::find_if(
+        validators.begin(), validators.end(), [&](const auto &v) {
+          return v.keyPair.address().value() == eligible[idx];
+        });
+    require(it != validators.end(), "fixture validator must match eligible set");
+    const auto v = (idx == 0)
+                       ? forgedVoteFor(*it, blockA, 2, kTimestamp + 6, provider)
+                       : voteFor(*it, blockA, 2,
+                                 consensus::ValidatorVoteDecision::PRECOMMIT,
+                                 kTimestamp + 6, provider);
+    forgedSigs.push_back(v.signatureBundle().signatures().front());
+    forgedPops.push_back(
+        idx == 0
+            ? decoyPop
+            : registry.entryForAddress(eligible[idx])
+                  ->registrationRecord()
+                  .proofOfPossession());
+    forgedTimes.push_back(v.createdAt());
   }
+  const std::string forgedAggSig =
+      crypto::Bls12381SignatureProvider::aggregateSignatureHex(forgedSigs,
+                                                               forgedPops);
   const consensus::QuorumCertificate forgedQc(
       blockA.index(), blockA.hash(), blockA.previousHash(), 2, requiredWeight,
-      totalWeight, totalWeight, registry.validatorSetRoot(), forgedVotes);
+      totalWeight, totalWeight, registry.validatorSetRoot(), allBitmap,
+      forgedTimes, forgedAggSig);
   require(forgedQc.isStructurallyValid(),
-          "a QC with a forged-but-consistent vote must still be "
+          "a QC with a forged-but-consistent aggregate signature must still be "
           "structurally well-formed");
   const consensus::ProposalJustification forgedJustification =
       consensus::ProposalJustification::unlockQuorumCertificate(forgedQc);

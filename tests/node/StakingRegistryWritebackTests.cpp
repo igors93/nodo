@@ -91,7 +91,7 @@ PeerInfo localPeer() {
     return PeerInfo(
         "staking-writeback-peer",
         "127.0.0.1:9901",
-        "nodo/0.9",
+        "nodo/0.10",
         0,
         kTimestamp
     );
@@ -164,7 +164,7 @@ void testStakeDepositUpdatesRegistryAfterBlock() {
     );
 }
 
-// Improvement 1 (continued): two consecutive blocks — STAKE_DEPOSIT then STAKE_TOP_UP —
+// Improvement 1 (continued): two consecutive blocks â€” STAKE_DEPOSIT then STAKE_TOP_UP â€”
 // must accumulate bonded amounts correctly.
 void testStakeTopUpAccumulatesAcrossConsecutiveBlocks() {
     NodeRuntime runtime = startRuntime();

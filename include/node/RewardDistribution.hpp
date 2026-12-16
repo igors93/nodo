@@ -63,6 +63,7 @@ public:
     static std::vector<RewardDistribution> buildFromQuorumCertificate(
         utils::Amount totalReward,
         const consensus::QuorumCertificate& certificate,
+        const core::ValidatorRegistry& validatorRegistry,
         std::uint64_t blockHeight
     );
 

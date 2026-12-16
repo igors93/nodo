@@ -18,7 +18,7 @@ namespace nodo::consensus {
 namespace {
 
 constexpr const char* VOTE_PAYLOAD_VERSION =
-    "NODO_VALIDATOR_VOTE_PAYLOAD_V1";
+    "NODO_VALIDATOR_VOTE_PAYLOAD_V2";
 
 bool isSafeScalar(
     const std::string& value
@@ -609,6 +609,14 @@ bool ValidatorVoteRecord::isStructurallyValid(
         return false;
     }
 
+    for (const auto& signature : m_signatureBundle.signatures()) {
+        if (signature.domain() != crypto::SigningDomain::VALIDATOR_VOTE ||
+            signature.publicKey().algorithm() != m_validatorPublicKey.algorithm() ||
+            signature.publicKey().keyMaterial() != m_validatorPublicKey.keyMaterial()) {
+            return false;
+        }
+    }
+
     return true;
 }
 
@@ -648,6 +656,48 @@ std::string ValidatorVoteRecord::serialize() const {
     return oss.str();
 }
 
+std::string ValidatorVoteRecord::buildAggregateSigningPayload(
+    std::uint64_t blockIndex,
+    const VoteBlockHash& blockHash,
+    const VoteBlockHash& previousHash,
+    std::uint64_t round,
+    ValidatorVoteDecision decision,
+    std::int64_t createdAt
+) {
+    if (blockIndex == 0 ||
+        round == 0 ||
+        createdAt <= 0) {
+        throw std::invalid_argument("Validator vote numeric fields are invalid.");
+    }
+
+    if (decision == ValidatorVoteDecision::UNKNOWN) {
+        throw std::invalid_argument("Validator vote decision is UNKNOWN.");
+    }
+
+    std::ostringstream oss;
+
+    /*
+     * Versioned canonical aggregatable vote payload (V2).
+     *
+     * Signer identity is bound cryptographically through BLS12-381 public keys
+     * with verified Proof of Possession (item 2.7), allowing votes with the same
+     * consensus content to share a single G1-aggregated verification pairing while
+     * keeping every consensus vote field (height, hashes, round, decision,
+     * createdAt) fully authenticated and immune to reasonHash liveness attacks.
+     */
+    oss << "ValidatorVoteSigningPayload{"
+        << "version=" << VOTE_PAYLOAD_VERSION
+        << ";blockIndex=" << blockIndex
+        << ";blockHash=" << voteBlockHashToText(blockHash)
+        << ";previousHash=" << voteBlockHashToText(previousHash)
+        << ";round=" << round
+        << ";decision=" << validatorVoteDecisionToString(decision)
+        << ";createdAt=" << createdAt
+        << "}";
+
+    return oss.str();
+}
+
 std::string ValidatorVoteRecord::buildSigningPayload(
     const std::string& validatorAddress,
     const crypto::PublicKey& validatorPublicKey,
@@ -675,38 +725,32 @@ std::string ValidatorVoteRecord::buildSigningPayload(
         throw std::invalid_argument("Validator vote address is not bound to public key.");
     }
 
-    if (blockIndex == 0 ||
-        round == 0 ||
-        createdAt <= 0) {
-        throw std::invalid_argument("Validator vote numeric fields are invalid.");
+    if (decision == ValidatorVoteDecision::REJECT) {
+        if (blockIndex == 0 || round == 0 || createdAt <= 0) {
+            throw std::invalid_argument("Validator vote numeric fields are invalid.");
+        }
+        std::ostringstream oss;
+        oss << "ValidatorVoteSigningPayload{"
+            << "version=" << VOTE_PAYLOAD_VERSION
+            << ";blockIndex=" << blockIndex
+            << ";blockHash=" << voteBlockHashToText(blockHash)
+            << ";previousHash=" << voteBlockHashToText(previousHash)
+            << ";round=" << round
+            << ";decision=" << validatorVoteDecisionToString(decision)
+            << ";reasonHash=" << reasonHash
+            << ";createdAt=" << createdAt
+            << "}";
+        return oss.str();
     }
 
-    if (decision == ValidatorVoteDecision::UNKNOWN) {
-        throw std::invalid_argument("Validator vote decision is UNKNOWN.");
-    }
-
-    std::ostringstream oss;
-
-    /*
-     * Versioned canonical payload.
-     *
-     * This is what validators actually sign. Keep the field order stable.
-     */
-    oss << "ValidatorVoteSigningPayload{"
-        << "version=" << VOTE_PAYLOAD_VERSION
-        << ";validatorAddress=" << validatorAddress
-        << ";validatorPublicKey=" << validatorPublicKey.serialize()
-        << ";validatorPublicKeyFingerprint=" << validatorPublicKey.fingerprint()
-        << ";blockIndex=" << blockIndex
-        << ";blockHash=" << voteBlockHashToText(blockHash)
-        << ";previousHash=" << voteBlockHashToText(previousHash)
-        << ";round=" << round
-        << ";decision=" << validatorVoteDecisionToString(decision)
-        << ";reasonHash=" << reasonHash
-        << ";createdAt=" << createdAt
-        << "}";
-
-    return oss.str();
+    return buildAggregateSigningPayload(
+        blockIndex,
+        blockHash,
+        previousHash,
+        round,
+        decision,
+        createdAt
+    );
 }
 
 ValidatorVoteRecord ValidatorVoteRecord::createVote(

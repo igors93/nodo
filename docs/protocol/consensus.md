@@ -28,6 +28,13 @@ must be exactly 2 and 3; they are not a configurable safety knob. A QC with
 exactly two thirds of a divisible total is rejected, as is one that reports a
 different required weight. See [ADR 0002](../spec/adr-0002-fault-model-and-quorum.md).
 
+Since `nodo/0.10` (roadmap 2.8), development QCs aggregate valid PRECOMMIT
+BLS12-381 signatures over PoP-verified keys into a single 96-byte aggregate
+signature paired with a canonical signer bitmap indexing the height's eligible
+validator set and the authenticated per-signer vote timestamps. Individual
+`ValidatorVoteRecord` votes remain preserved in gossip, vote pools, recovery
+and `DoubleVoteEvidence` for equivocation slashing.
+
 The fault assumption is Byzantine weight `B < W/3` at each height. Safety is
 required even before network stabilization. Liveness additionally assumes
 that honest nodes can communicate within a finite bound after an unknown GST,

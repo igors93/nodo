@@ -39,7 +39,7 @@ void requireCondition(
 }
 
 // Build a minimal signed transaction and ledger record. The content is
-// irrelevant to the per-record audit checks — it just satisfies Block's
+// irrelevant to the per-record audit checks â€” it just satisfies Block's
 // requirement of at least one record.
 core::LedgerRecord minimalRecord() {
     const crypto::KeyPair kp =
@@ -89,7 +89,7 @@ node::RuntimeStateLoadResult runtimeWithOneDelta(
                 p2p::PeerInfo(
                     "chain-audit-perrecord-peer",
                     "127.0.0.1:9002",
-                    "nodo/0.9",
+                    "nodo/0.10",
                     0,
                     kTimestamp
                 ),
@@ -169,7 +169,7 @@ node::FinalizedBlockArtifact makeArtifact(
         {},                                      // protectionRewardGrants
         {},                                      // protectionWorkRecords
         node::ProtectionRewardSummary{},
-        {},                                      // protectionRewardSettlements — EMPTY so
+        {},                                      // protectionRewardSettlements â€” EMPTY so
                                                  // reward evidence audit passes trivially
         node::InflationEpochSnapshot{},
         node::MintAuthorizationRecord{},
@@ -191,7 +191,7 @@ node::FinalizedBlockArtifact makeArtifact(
         std::move(lifecycleSummary),             // ValidatorLifecycleSummary (check C target)
         consensus::QuorumCertificate{},
         consensus::FinalizedBlockRecord{},
-        node::FinalizedTreasurySection{}         // empty treasury section — always valid
+        node::FinalizedTreasurySection{}         // empty treasury section â€” always valid
     );
 }
 
@@ -218,7 +218,7 @@ void testPerRecordChecksPassOnCleanArtifacts() {
 }
 
 // Check A: the same (validatorAddress, blockHeight) pair must not appear in
-// more than one artifact — that would mean the same misbehaviour was slashed
+// more than one artifact â€” that would mean the same misbehaviour was slashed
 // twice.
 void testDuplicateSlashEvidenceAcrossArtifactsIsRejected() {
     const node::ValidatorRiskEvidenceRecord duplicate(
@@ -259,9 +259,9 @@ void testSlashEvidenceSummaryCountMismatchIsRejected() {
     const node::SlashingEvidenceSummary activeSummary(
         "ACTIVE",
         1,
-        3,   // evidenceCount — mismatch: only 1 actual record below
-        0,   // slashableEvidenceCount (≤ evidenceCount)
-        0,   // maxSeverityScore (≤ 1000)
+        3,   // evidenceCount â€” mismatch: only 1 actual record below
+        0,   // slashableEvidenceCount (â‰¤ evidenceCount)
+        0,   // maxSeverityScore (â‰¤ 1000)
         utils::Amount::fromRawUnits(0),
         node::SlashingEvidence::SLASHING_SUMMARY_REASON,
         "prep-digest"   // non-empty required when evidenceCount > 0
@@ -307,9 +307,9 @@ void testValidatorLifecycleSummaryCountMismatchIsRejected() {
         "ACTIVE",
         1,
         0,                           // epochIndex
-        2,                           // activeValidatorCount  ┐ total = 2
-        0,                           // jailedValidatorCount  │
-        0,                           // slashedValidatorCount ┘
+        2,                           // activeValidatorCount  â” total = 2
+        0,                           // jailedValidatorCount  â”‚
+        0,                           // slashedValidatorCount â”˜
         utils::Amount::fromRawUnits(0),
         utils::Amount::fromRawUnits(0),
         utils::Amount::fromRawUnits(0),
@@ -319,7 +319,7 @@ void testValidatorLifecycleSummaryCountMismatchIsRejected() {
 
     const std::vector<node::FinalizedBlockArtifact> artifacts = {
         makeArtifact({}, node::SlashingEvidenceSummary::notEvaluated(),
-                     {},             // validatorLifecycleRecords — empty (size 0)
+                     {},             // validatorLifecycleRecords â€” empty (size 0)
                      activeSummary)  // but summary claims total = 2
     };
 
@@ -343,7 +343,7 @@ void testValidatorLifecycleSummaryCountMismatchIsRejected() {
 // isValid() contract.  An amount split where liquidReward + lockedReward
 // differs from totalReward is structurally invalid.
 void testInvalidRewardDistributionIsRejected() {
-    // liquidReward (60) + lockedReward (50) = 110 ≠ totalReward (100).
+    // liquidReward (60) + lockedReward (50) = 110 â‰  totalReward (100).
     const node::RewardDistribution badDist(
         "validator-reward",
         1,

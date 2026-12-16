@@ -7,7 +7,9 @@
 #include "crypto/Hash256.hpp"
 #include "crypto/SignatureProvider.hpp"
 
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,11 +30,21 @@ std::string
 quorumCertificateBuildStatusToString(QuorumCertificateBuildStatus status);
 
 /*
- * QuorumCertificate is a deterministic proof that enough registered validators
- * precommitted to the same block in the same consensus round.
+ * QuorumCertificate is a compact, deterministic proof that enough registered
+ * validators with verified BLS12-381 Proofs of Possession precommitted to the
+ * same block in the same consensus round.
+ *
+ * Instead of carrying O(n) individual ValidatorVoteRecord objects, it carries:
+ * - a canonical LSB-first signer bitmap indexing
+ *   ValidatorRegistry::eligibleValidatorAddresses();
+ * - the ordered per-signer vote timestamps committed under the aggregate
+ *   signature (preserving authenticated BFT-time calculation);
+ * - a single 96-byte compressed BLS12-381 G2 aggregate signature.
  */
 class QuorumCertificate {
 public:
+  static constexpr std::size_t kMaxSignerBitmapBytes = 16384;
+
   QuorumCertificate();
 
   QuorumCertificate(std::uint64_t blockIndex, crypto::Hash256 blockHash,
@@ -41,7 +53,9 @@ public:
                     std::uint64_t totalVotingWeight,
                     std::uint64_t signedVotingWeight,
                     crypto::Hash256 validatorSetRoot,
-                    std::vector<ValidatorVoteRecord> votes);
+                    std::vector<std::uint8_t> signerBitmap,
+                    std::vector<std::int64_t> voteTimestamps,
+                    std::string aggregateSignature);
 
   std::uint64_t blockIndex() const;
   const crypto::Hash256 &blockHash() const;
@@ -54,9 +68,26 @@ public:
 
   std::uint64_t requiredVoteCount() const;
   std::uint64_t activeValidatorCount() const;
-  const std::vector<ValidatorVoteRecord> &votes() const;
 
+  const std::vector<std::uint8_t> &signerBitmap() const;
+  std::string signerBitmapHex() const;
+  const std::vector<std::int64_t> &voteTimestamps() const;
+  const std::string &aggregateSignature() const;
+
+  std::size_t signerCount() const;
   std::size_t voteCount() const;
+  bool hasSignerAt(std::size_t validatorIndex) const;
+  std::vector<std::size_t> signerIndices() const;
+
+  std::optional<std::vector<std::string>>
+  resolveSigners(const core::ValidatorRegistry &validatorRegistry) const;
+
+  bool allVotesAtOrAfter(std::int64_t timestamp) const;
+
+  static std::size_t bitmapByteLength(std::size_t eligibleValidatorCount);
+  static bool isBitmapCanonicalForCount(
+      const std::vector<std::uint8_t> &bitmap,
+      std::size_t eligibleValidatorCount);
 
   bool isStructurallyValid() const;
 
@@ -77,7 +108,9 @@ private:
   std::uint64_t m_totalVotingWeight;
   std::uint64_t m_signedVotingWeight;
   crypto::Hash256 m_validatorSetRoot;
-  std::vector<ValidatorVoteRecord> m_votes;
+  std::vector<std::uint8_t> m_signerBitmap;
+  std::vector<std::int64_t> m_voteTimestamps;
+  std::string m_aggregateSignature;
 };
 
 class QuorumCertificateBuildResult {

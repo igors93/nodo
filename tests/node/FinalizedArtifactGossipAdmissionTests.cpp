@@ -145,17 +145,20 @@ p2p::NetworkEnvelope deliverThroughGossip(p2p::GossipMesh &sender,
   return inbox.front();
 }
 
-std::string tamperSignature(std::string payload) {
-  const std::string marker = "signatureHex=";
+std::string tamperSignature(std::string payload,
+                            const std::string &replacementSignature) {
+  const std::string marker = "aggregateSignature=";
   const std::size_t markerPosition = payload.find(marker);
   if (markerPosition == std::string::npos) {
-    throw std::runtime_error("Fixture has no signatureHex field.");
+    throw std::runtime_error("Fixture has no aggregateSignature field.");
   }
   const std::size_t signaturePosition = markerPosition + marker.size();
-  if (signaturePosition >= payload.size()) {
-    throw std::runtime_error("Fixture signatureHex field is empty.");
+  const std::size_t signatureEnd = payload.find('}', signaturePosition);
+  if (signatureEnd == std::string::npos || signatureEnd <= signaturePosition) {
+    throw std::runtime_error("Fixture aggregateSignature field is empty.");
   }
-  payload[signaturePosition] = payload[signaturePosition] == '0' ? '1' : '0';
+  payload.replace(signaturePosition, signatureEnd - signaturePosition,
+                  replacementSignature);
   return payload;
 }
 
@@ -209,7 +212,9 @@ void testMalformedAndTamperedArtifactsAreRejectedThroughGossipInbox() {
   assert(!store.load(canonicalBlock.index()).has_value());
 
   const p2p::NetworkEnvelope tampered = deliverThroughGossip(
-      sender, receiver, tamperSignature(validRecord.serialize()),
+      sender, receiver,
+      tamperSignature(validRecord.serialize(),
+                      differentRecord.quorumCertificate().aggregateSignature()),
       kFinalizedAt + 2);
   const auto tamperedResult = node::FinalizedArtifactGossipAdmission::admit(
       tampered, runtime, policy, provider, store);

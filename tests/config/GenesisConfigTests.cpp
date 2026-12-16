@@ -59,7 +59,7 @@ void testNetworkParametersAreValidAndDeterministic() {
 
   const NetworkParameters invalid(nodo::config::NetworkParameterValues{
       .chainId = "bad chain id with spaces", .networkName = "nodo",
-      .protocolVersion = "nodo/0.9", .epochDurationSeconds = 60,
+      .protocolVersion = "nodo/0.10", .epochDurationSeconds = 60,
       .minimumValidatorCount = 1, .quorumThresholdNumerator = 2,
       .quorumThresholdDenominator = 3, .maxTransactionsPerBlock = 100,
       .maxPeerCount = 10});
@@ -90,7 +90,7 @@ void testGenesisConfigBuildsBlockchainAndValidatorRegistry() {
 void testGenesisRejectsTooFewValidators() {
   const NetworkParameters params(nodo::config::NetworkParameterValues{
       .chainId = "nodo-devnet-2", .networkName = "nodo-devnet",
-      .protocolVersion = "nodo/0.9", .epochDurationSeconds = 60,
+      .protocolVersion = "nodo/0.10", .epochDurationSeconds = 60,
       .minimumValidatorCount = 3, .quorumThresholdNumerator = 2,
       .quorumThresholdDenominator = 3, .maxTransactionsPerBlock = 100,
       .maxPeerCount = 10});
@@ -174,7 +174,7 @@ void testBootstrapValidatorOwnerRegistersDistinctOwner() {
   requireCondition(withOwner.effectiveOwnerAddress() !=
                        withOwner.validatorAddress(),
                    "An explicitly configured owner must differ from the "
-                   "validator's own BLS-derived address to be usable — a "
+                   "validator's own BLS-derived address to be usable â€” a "
                    "governance vote can only ever be signed as an Ed25519 "
                    "identity.");
 

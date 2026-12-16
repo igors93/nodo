@@ -2093,9 +2093,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
   }
 
   const std::vector<CryptographicSlashingEvidenceRecord>
-      expectedCryptographicEvidence =
-          CryptographicSlashing::buildEvidenceRecordsFromCertifiedVotes(
-              quorumCertificate.votes());
+      expectedCryptographicEvidence = {};
 
   if (!CryptographicSlashing::sameEvidenceRecords(
           expectedCryptographicEvidence,

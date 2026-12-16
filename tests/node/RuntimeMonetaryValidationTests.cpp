@@ -47,7 +47,7 @@ NodeRuntime startRuntime() {
     const auto result = NodeRuntimeFactory::startFromGenesis(
         NodeRuntimeConfig(
             minimalGenesisConfig(),
-            PeerInfo("rmv-peer", "127.0.0.1:9400", "nodo/0.9", 0, kTimestamp),
+            PeerInfo("rmv-peer", "127.0.0.1:9400", "nodo/0.10", 0, kTimestamp),
             16
         )
     );
@@ -138,7 +138,7 @@ void testStatusToString() {
 // validateFirstBlockCandidate rejects any block whose index is not 1.
 void testValidateFirstBlockCandidateRejectsNonHeightOne() {
     NodeRuntime runtime = startRuntime();
-    // Genesis block has index 0 — must be rejected.
+    // Genesis block has index 0 â€” must be rejected.
     const auto& genesisBlock = runtime.blockchain().blocks().front();
     assert(genesisBlock.index() == 0);
 

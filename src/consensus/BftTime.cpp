@@ -44,21 +44,29 @@ std::optional<std::int64_t> BftTime::expectedChildTime(
     return std::nullopt;
   }
 
+  const std::optional<std::vector<std::string>> signers =
+      parentCertificate->resolveSigners(parentValidatorSet);
+  if (!signers.has_value() ||
+      signers->size() != parentCertificate->voteTimestamps().size()) {
+    return std::nullopt;
+  }
+
   std::vector<std::pair<std::int64_t, std::uint64_t>> voteTimes;
-  voteTimes.reserve(parentCertificate->votes().size());
+  voteTimes.reserve(signers->size());
   std::uint64_t signedWeight = 0;
-  for (const ValidatorVoteRecord &vote : parentCertificate->votes()) {
-    if (vote.createdAt() < parent.timestamp()) {
+  for (std::size_t index = 0; index < signers->size(); ++index) {
+    const std::int64_t voteTime = parentCertificate->voteTimestamps()[index];
+    if (voteTime < parent.timestamp()) {
       return std::nullopt;
     }
     const std::uint64_t weight =
-        parentValidatorSet.consensusWeightFor(vote.validatorAddress());
+        parentValidatorSet.consensusWeightFor((*signers)[index]);
     if (weight == 0 ||
         signedWeight > std::numeric_limits<std::uint64_t>::max() - weight) {
       return std::nullopt;
     }
     signedWeight += weight;
-    voteTimes.emplace_back(vote.createdAt(), weight);
+    voteTimes.emplace_back(voteTime, weight);
   }
   if (signedWeight != parentCertificate->signedVotingWeight() ||
       signedWeight == 0) {

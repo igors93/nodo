@@ -192,7 +192,7 @@ PeerInfo localPeer() {
     return PeerInfo(
         "runtime-state-loader-peer",
         "127.0.0.1:9600",
-        "nodo/0.9",
+        "nodo/0.10",
         0,
         kTimestamp
     );
@@ -894,16 +894,20 @@ void testRejectsFinalizedBlockWithDuplicateVote() {
         "Finalized block should persist before vote tampering."
     );
 
-    const std::string serializedVote =
-        pipeline.certificate().votes().front().serialize();
+    const std::string originalBitmap =
+        "signerBitmap=" + pipeline.certificate().signerBitmapHex();
+    // Flip a padding/phantom bit in the bitmap so it claims an out-of-range
+    // validator signer without modifying any other QC fields.
+    std::string tamperedBitmapHex = pipeline.certificate().signerBitmapHex();
+    tamperedBitmapHex[0] = (tamperedBitmapHex[0] == '0') ? '8' : '0';
 
     std::string contents =
         readFile(persisted.blockPath());
 
     contents = replaceAll(
         contents,
-        "votes=[" + serializedVote + "]",
-        "votes=[" + serializedVote + "," + serializedVote + "]"
+        originalBitmap,
+        "signerBitmap=" + tamperedBitmapHex
     );
 
     writeFile(
@@ -921,7 +925,7 @@ void testRejectsFinalizedBlockWithDuplicateVote() {
     requireCondition(
         !loaded.loaded() &&
         loaded.status() == nodo::node::RuntimeStateLoadStatus::BLOCK_FILE_INVALID,
-        "Runtime loader should reject finalized block with duplicate validator vote."
+        "Runtime loader should reject finalized block with manipulated signer bitmap."
     );
 
     clean(path);

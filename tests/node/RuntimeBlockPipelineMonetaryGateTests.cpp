@@ -87,7 +87,7 @@ Signer localUserSigner() {
 }
 
 PeerInfo localPeer() {
-    return PeerInfo("gate-test-peer", "127.0.0.1:9399", "nodo/0.9", 0, kTimestamp);
+    return PeerInfo("gate-test-peer", "127.0.0.1:9399", "nodo/0.10", 0, kTimestamp);
 }
 
 NodeRuntime startRuntime() {
@@ -140,7 +140,7 @@ void testRuntimeMonetaryValidationContextUnavailableRejectsVotes() {
     const auto& genesis = runtime.config().genesisConfig();
 
     // genesis supply = 1000000000000 raw units
-    // feeBurnAmount = 2000000000000 (double the supply) → underflow → context unavailable
+    // feeBurnAmount = 2000000000000 (double the supply) â†’ underflow â†’ context unavailable
     const Amount hugeBurn = Amount::fromRawUnits(2000000000000LL);
     const auto result = RuntimeMonetaryValidation::validateCandidate(
         genesis, genesisBlock, hugeBurn, runtime.supplyState().latestSupply()
@@ -151,7 +151,7 @@ void testRuntimeMonetaryValidationContextUnavailableRejectsVotes() {
 }
 
 // 3. The pipeline returns MONETARY_VALIDATION_FAILED when the monetary context is
-//    explicitly constructed to fail — here we verify the status enum is mapped correctly.
+//    explicitly constructed to fail â€” here we verify the status enum is mapped correctly.
 void testMonetaryValidationFailedStatusString() {
     assert(nodo::node::runtimeBlockPipelineStatusToString(
                RuntimeBlockPipelineStatus::MONETARY_VALIDATION_FAILED) ==
@@ -168,7 +168,7 @@ void testContextUnavailableIsAlwaysRejection() {
 }
 
 // 5. SupplyDelta with mismatched block hash is invalid and MonetaryValidationGate
-//    returns INVALID_SUPPLY_DELTA — old bypass via stale block hash is rejected.
+//    returns INVALID_SUPPLY_DELTA â€” old bypass via stale block hash is rejected.
 void testGateRejectsSupplyDeltaWithMismatchedBlockHash() {
     const nodo::economics::MonetaryPolicy policy =
         nodo::economics::MonetaryPolicy::localnetDefault(
@@ -184,7 +184,7 @@ void testGateRejectsSupplyDeltaWithMismatchedBlockHash() {
         Amount::fromRawUnits(950),
         {},
         {nodo::economics::BurnRecord(
-            "burn-mismatch", 5, 2,  // epoch=2, but delta epoch=1 → mismatch
+            "burn-mismatch", 5, 2,  // epoch=2, but delta epoch=1 â†’ mismatch
             "nodo_fee_pool",
             Amount::fromRawUnits(50),
             "fee", nodo::economics::BurnType::FEE_BURN

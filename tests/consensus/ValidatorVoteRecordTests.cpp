@@ -232,7 +232,10 @@ void testQuorumCertificateRequiresMoreThanTwoThirds() {
         2 * ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS,
         3 * ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS,
         2 * ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS,
-        registry.validatorSetRoot(), twoVotes
+        registry.validatorSetRoot(),
+        {0x03},
+        {kTimestamp + 10, kTimestamp + 11},
+        result.certificate().aggregateSignature()
     );
     requireCondition(
         !forgedLowThreshold.isStructurallyValid() &&
@@ -265,9 +268,16 @@ void testQuorumCertificateRejectsNoncanonicalHigherMetadata() {
 
     constexpr std::uint64_t allWeight =
         4 * ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS;
+    const auto allFour = QuorumCertificateBuilder::buildFromVotes(
+        7, nodo::test::testHash("block-hash-consensus-high"), nodo::test::testHash("previous-hash-consensus"), 1,
+        votes, registry, CryptoPolicy::developmentPolicy(), provider);
+    requireCondition(allFour.certified(), "All four votes should certify.");
     const nodo::consensus::QuorumCertificate forgedHighThreshold(
         7, nodo::test::testHash("block-hash-consensus-high"), nodo::test::testHash("previous-hash-consensus"), 1,
-        allWeight, allWeight, allWeight, registry.validatorSetRoot(), votes);
+        allWeight, allWeight, allWeight, registry.validatorSetRoot(),
+        allFour.certificate().signerBitmap(),
+        allFour.certificate().voteTimestamps(),
+        allFour.certificate().aggregateSignature());
     requireCondition(!forgedHighThreshold.isStructurallyValid() &&
                          !forgedHighThreshold.verify(
                              registry, CryptoPolicy::developmentPolicy(), provider),

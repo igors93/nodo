@@ -192,19 +192,21 @@ std::vector<RewardDistribution> RewardDistributionCalculator::buildForVoters(
 std::vector<RewardDistribution> RewardDistributionCalculator::buildFromQuorumCertificate(
     utils::Amount totalReward,
     const consensus::QuorumCertificate& certificate,
+    const core::ValidatorRegistry& validatorRegistry,
     std::uint64_t blockHeight
 ) {
-    std::vector<std::string> validatorAddresses;
+    const std::optional<std::vector<std::string>> signers =
+        certificate.resolveSigners(validatorRegistry);
 
-    for (const consensus::ValidatorVoteRecord& vote : certificate.votes()) {
-        validatorAddresses.push_back(
-            vote.validatorAddress()
+    if (!signers.has_value()) {
+        throw std::invalid_argument(
+            "Cannot resolve quorum certificate signers against validator registry."
         );
     }
 
     return buildForVoters(
         totalReward,
-        validatorAddresses,
+        *signers,
         blockHeight
     );
 }

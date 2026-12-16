@@ -45,10 +45,17 @@ ArtifactValidationResult EconomicArtifactValidator::validate(
 
         context.setExpectedFeeEconomicBalance(expectedFeeBalance);
 
+        if (!context.runtime().validatorSetHistory().hasSet(block.index())) {
+            return ArtifactValidationResult::rejected(
+                prefix + "Historical validator set is missing for reward distribution validation."
+            );
+        }
+
         const std::vector<RewardDistribution> expectedRewards =
             RewardDistributionCalculator::buildFromQuorumCertificate(
                 expectedFeeBalance.validatorRewardAmount(),
                 artifact.quorumCertificate(),
+                context.runtime().validatorSetHistory().setAt(block.index()),
                 block.index()
             );
 

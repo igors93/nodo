@@ -67,7 +67,7 @@ validatorRegistrationStatusFromString(const std::string &value) {
 ValidatorRegistrationRecord::ValidatorRegistrationRecord()
     : m_validatorAddress(""), m_validatorPublicKey(), m_activationEpoch(0),
       m_metadataHash(""), m_registeredAt(0), m_proofOfPossession(""),
-      m_verifiedPossession(false) {}
+      m_verifiedBlsKey(std::nullopt) {}
 
 ValidatorRegistrationRecord::ValidatorRegistrationRecord(
     std::string validatorAddress, crypto::PublicKey validatorPublicKey,
@@ -78,8 +78,8 @@ ValidatorRegistrationRecord::ValidatorRegistrationRecord(
       m_activationEpoch(activationEpoch),
       m_metadataHash(std::move(metadataHash)), m_registeredAt(registeredAt),
       m_proofOfPossession(std::move(proofOfPossession)),
-      m_verifiedPossession(
-          crypto::Bls12381SignatureProvider::verifyProofOfPossession(
+      m_verifiedBlsKey(
+          crypto::VerifiedBlsPublicKey::tryVerify(
               m_validatorPublicKey, m_proofOfPossession)) {}
 
 ValidatorRegistrationRecord::ValidatorRegistrationRecord(
@@ -117,6 +117,11 @@ const std::string &ValidatorRegistrationRecord::proofOfPossession() const {
   return m_proofOfPossession;
 }
 
+const std::optional<crypto::VerifiedBlsPublicKey> &
+ValidatorRegistrationRecord::verifiedBlsKey() const {
+  return m_verifiedBlsKey;
+}
+
 std::string ValidatorRegistrationRecord::publicKeyFingerprint() const {
   return m_validatorPublicKey.fingerprint();
 }
@@ -129,7 +134,7 @@ bool ValidatorRegistrationRecord::isValid() const {
   if (!m_validatorPublicKey.isValid()) {
     return false;
   }
-  if (!m_verifiedPossession) {
+  if (!m_verifiedBlsKey.has_value()) {
     return false;
   }
 

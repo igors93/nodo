@@ -483,9 +483,26 @@ contract is not wire-compatible with the current development runtime.
   Windows CTest run passed all 351 applicable tests; the eight existing
   POSIX-only tests remain disabled by the unchanged configuration.
 
-- [ ] **2.8 · Medium · Quorum certificates are O(n).**
+- [x] **2.8 · Medium · Quorum certificates are O(n).**
   A QC carries every individual vote and is verified signature by signature.
   *Fix:* once 2.7 is in place, switch to an aggregate signature plus a signer bitmap.
+  *Completed:* `QuorumCertificate` now carries a single 96-byte compressed
+  BLS12-381 G2 aggregate signature, a canonical LSB-first signer bitmap
+  indexing `ValidatorRegistry::eligibleValidatorAddresses()` with exact byte
+  length and zero padding bits, and the ordered per-signer vote timestamps
+  committed under the aggregate signature for BFT-time calculation. Every
+  participating key must carry a `VerifiedBlsPublicKey` PoP witness verified
+  under item 2.7; votes use V2 aggregatable payloads authenticating block
+  height, block/parent hashes, round, decision and timestamp, and
+  `Bls12381SignatureProvider` uses single-pairing verification for identical
+  timestamps and grouped multi-pairing verification across distinct timestamps.
+  Individual `ValidatorVoteRecord` and `DoubleVoteEvidence` accountability and
+  slashing paths remain intact. Development protocol advances to `nodo/0.10`,
+  rejecting legacy `votes=[...]` QCs and `nodo/0.9` peers/data while keeping
+  the normative Ed25519 V1 codec and vectors untouched. Security, insufficient
+  quorum, forged signature, bitmap-manipulation, storage/sync, V1-isolation and
+  performance tests pass; the full Windows CTest run passed all 352 applicable
+  tests (eight preexisting POSIX-only real-TCP tests remain disabled).
 
 - [ ] **2.9 · Medium · Secrets are not wiped.**
   Private keys are hex `std::string` values (`PrivateKey`) that get copied freely and are never wiped. `OPENSSL_cleanse` is used nowhere, and the `memset` calls in `KeyEncryptionService` can be optimized away.

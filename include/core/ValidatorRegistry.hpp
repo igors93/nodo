@@ -5,6 +5,7 @@
 #include "crypto/Hash256.hpp"
 #include "crypto/PublicKey.hpp"
 #include "crypto/KeyPair.hpp"
+#include "crypto/SignatureProvider.hpp"
 #include "core/SparseMerkleTree.hpp"
 
 #include <cstdint>
@@ -62,6 +63,7 @@ public:
   const std::string &metadataHash() const;
   std::int64_t registeredAt() const;
   const std::string &proofOfPossession() const;
+  const std::optional<crypto::VerifiedBlsPublicKey> &verifiedBlsKey() const;
 
   std::string publicKeyFingerprint() const;
 
@@ -78,8 +80,8 @@ private:
   std::string m_metadataHash;
   std::int64_t m_registeredAt;
   std::string m_proofOfPossession;
-  // Fields have no mutators; copies carry the result verified at construction.
-  bool m_verifiedPossession;
+  // Fields have no mutators; copies carry the PoP witness verified at construction.
+  std::optional<crypto::VerifiedBlsPublicKey> m_verifiedBlsKey;
 };
 
 class ValidatorRegistryEntry {

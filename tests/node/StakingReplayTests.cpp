@@ -109,7 +109,7 @@ PeerInfo localPeer() {
     return PeerInfo(
         "staking-replay-peer",
         "127.0.0.1:9902",
-        "nodo/0.9",
+        "nodo/0.10",
         0,
         kTimestamp
     );
@@ -221,8 +221,8 @@ void testStakingRegistryRebuiltAfterReload() {
     clean(path);
 }
 
-// Improvement 2 (continued): two staking blocks persisted — STAKE_DEPOSIT then
-// STAKE_TOP_UP — both are replayed to produce the correct accumulated total.
+// Improvement 2 (continued): two staking blocks persisted â€” STAKE_DEPOSIT then
+// STAKE_TOP_UP â€” both are replayed to produce the correct accumulated total.
 void testMultipleStakingBlocksReplayedCorrectly() {
     const std::filesystem::path path = tempPath("multi");
     clean(path);

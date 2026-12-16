@@ -269,11 +269,7 @@ bool FinalizedBlockRecord::matchesBlock(
     return m_blockIndex == block.index() &&
            m_blockHash == block.hash() &&
            m_previousHash == block.previousHash() &&
-           std::all_of(m_quorumCertificate.votes().begin(),
-                       m_quorumCertificate.votes().end(),
-                       [&](const ValidatorVoteRecord& vote) {
-                           return vote.createdAt() >= block.timestamp();
-                       });
+           m_quorumCertificate.allVotesAtOrAfter(block.timestamp());
 }
 
 bool FinalizedBlockRecord::isStructurallyValid() const {

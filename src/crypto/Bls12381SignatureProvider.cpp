@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <vector>
@@ -151,6 +153,17 @@ KeyPair keyPairFromIkm(
 }
 
 } // namespace
+
+std::optional<VerifiedBlsPublicKey> VerifiedBlsPublicKey::tryVerify(
+    const PublicKey& publicKey,
+    const std::string& proofOfPossessionHex
+) {
+    if (!Bls12381SignatureProvider::verifyProofOfPossession(
+            publicKey, proofOfPossessionHex)) {
+        return std::nullopt;
+    }
+    return VerifiedBlsPublicKey(publicKey, proofOfPossessionHex);
+}
 
 CryptoAlgorithm Bls12381SignatureProvider::algorithm() const {
     return CryptoAlgorithm::BLS12_381;
@@ -300,6 +313,54 @@ SignatureVerificationResult Bls12381SignatureProvider::verify(
     return SignatureVerificationResult::valid();
 }
 
+bool Bls12381SignatureProvider::supportsAggregateSignatures() const {
+    return true;
+}
+
+std::string Bls12381SignatureProvider::aggregateVoteSignatures(
+    const std::vector<Signature>& signatures,
+    const std::vector<std::string>& proofsOfPossession
+) const {
+    return aggregateSignatureHex(signatures, proofsOfPossession);
+}
+
+std::string Bls12381SignatureProvider::aggregateVoteSignaturesVerified(
+    const std::vector<Signature>& signatures,
+    const std::vector<VerifiedBlsPublicKey>& verifiedSigners
+) const {
+    return aggregateSignatureHexVerified(signatures, verifiedSigners);
+}
+
+SignatureVerificationResult Bls12381SignatureProvider::verifyAggregate(
+    const std::vector<std::string>& messages,
+    const std::vector<PublicKey>& publicKeys,
+    const std::vector<std::string>& proofsOfPossession,
+    const std::string& aggregateSignatureHex,
+    SigningDomain domain
+) const {
+    return verifyAggregateSignatureForMessages(
+        messages,
+        publicKeys,
+        proofsOfPossession,
+        aggregateSignatureHex,
+        domain
+    );
+}
+
+SignatureVerificationResult Bls12381SignatureProvider::verifyAggregateVerified(
+    const std::vector<std::string>& messages,
+    const std::vector<VerifiedBlsPublicKey>& verifiedSigners,
+    const std::string& aggregateSignatureHex,
+    SigningDomain domain
+) const {
+    return verifyAggregateSignatureVerified(
+        messages,
+        verifiedSigners,
+        aggregateSignatureHex,
+        domain
+    );
+}
+
 KeyPair Bls12381SignatureProvider::generateKeyPair() {
     return keyPairFromIkm(randomIkm());
 }
@@ -341,6 +402,27 @@ bool Bls12381SignatureProvider::isValidPrivateKeyMaterial(
             hexDecode(keyMaterial);
         (void)scalarFromPrivateKey(bytes);
         return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool Bls12381SignatureProvider::isValidSignatureMaterial(
+    const std::string& signatureHex
+) {
+    if (!hasHexByteSize(signatureHex, BLS_SIGNATURE_SIZE)) {
+        return false;
+    }
+
+    try {
+        const std::vector<unsigned char> bytes = hexDecode(signatureHex);
+        if (hexEncode(bytes) != signatureHex) {
+            return false;
+        }
+        blst_p2_affine signaturePoint;
+        return blst_p2_uncompress(&signaturePoint, bytes.data()) == BLST_SUCCESS &&
+               blst_p2_affine_in_g2(&signaturePoint) &&
+               !blst_p2_affine_is_inf(&signaturePoint);
     } catch (...) {
         return false;
     }
@@ -407,13 +489,37 @@ bool Bls12381SignatureProvider::verifyProofOfPossession(
     }
 }
 
-Signature Bls12381SignatureProvider::aggregateSignatures(
+std::string Bls12381SignatureProvider::aggregateSignatureHex(
     const std::vector<Signature>& signatures,
-    const std::vector<std::string>& proofsOfPossession,
-    std::int64_t createdAt
+    const std::vector<std::string>& proofsOfPossession
 ) {
-    if (signatures.empty() || signatures.size() != proofsOfPossession.size() ||
-        createdAt <= 0) {
+    if (signatures.empty() || signatures.size() != proofsOfPossession.size()) {
+        throw std::invalid_argument("BLS aggregate signature input is invalid.");
+    }
+
+    std::vector<VerifiedBlsPublicKey> verifiedSigners;
+    verifiedSigners.reserve(signatures.size());
+    for (std::size_t index = 0; index < signatures.size(); ++index) {
+        auto verified = VerifiedBlsPublicKey::tryVerify(
+            signatures[index].publicKey(),
+            proofsOfPossession[index]
+        );
+        if (!verified.has_value()) {
+            throw std::invalid_argument(
+                "BLS aggregate signature contains a key without valid proof of possession."
+            );
+        }
+        verifiedSigners.push_back(std::move(*verified));
+    }
+
+    return aggregateSignatureHexVerified(signatures, verifiedSigners);
+}
+
+std::string Bls12381SignatureProvider::aggregateSignatureHexVerified(
+    const std::vector<Signature>& signatures,
+    const std::vector<VerifiedBlsPublicKey>& verifiedSigners
+) {
+    if (signatures.empty() || signatures.size() != verifiedSigners.size()) {
         throw std::invalid_argument("BLS aggregate signature input is invalid.");
     }
 
@@ -426,23 +532,24 @@ Signature Bls12381SignatureProvider::aggregateSignatures(
 
     for (std::size_t index = 0; index < signatures.size(); ++index) {
         const Signature& signature = signatures[index];
+        const PublicKey& verifiedKey = verifiedSigners[index].publicKey();
         if (!signature.isValid() ||
             signature.suite() != first.suite() ||
             signature.domain() != first.domain() ||
-            signature.algorithm() != CryptoAlgorithm::BLS12_381) {
+            signature.algorithm() != CryptoAlgorithm::BLS12_381 ||
+            signature.publicKey().algorithm() != CryptoAlgorithm::BLS12_381 ||
+            signature.publicKey().keyMaterial() != verifiedKey.keyMaterial()) {
             throw std::invalid_argument("BLS aggregate signature contains incompatible signatures.");
         }
-        if (!verifyProofOfPossession(signature.publicKey(),
-                                     proofsOfPossession[index])) {
-            throw std::invalid_argument("BLS aggregate signature contains a key without valid proof of possession.");
-        }
-        if (!seenKeys.insert(signature.publicKey().keyMaterial()).second) {
+        if (!seenKeys.insert(verifiedKey.keyMaterial()).second) {
             throw std::invalid_argument("BLS aggregate signature repeats a signer key.");
         }
 
-        // Aggregate the signature points (G2).
         const std::vector<unsigned char> signatureBytes =
             requireHexBytes(signature.signatureHex(), BLS_SIGNATURE_SIZE, "BLS signature");
+        if (hexEncode(signatureBytes) != signature.signatureHex()) {
+            throw std::invalid_argument("BLS signature hex is not canonical.");
+        }
 
         blst_p2_affine sigAffine;
         if (blst_p2_uncompress(&sigAffine, signatureBytes.data()) != BLST_SUCCESS ||
@@ -451,16 +558,16 @@ Signature Bls12381SignatureProvider::aggregateSignatures(
             throw std::invalid_argument("BLS aggregate signature contains an invalid signature point.");
         }
 
-        // Aggregate the public key points (G1). The aggregate public key is
-        // required for correct pairing verification of the aggregate signature —
-        // storing only the first signer's key would yield a verification mismatch
-        // and enables identity spoofing in quorum accounting.
         const std::vector<unsigned char> pubKeyBytes =
-            requireHexBytes(signature.publicKey().keyMaterial(), BLS_PUBLIC_KEY_SIZE, "BLS public key");
+            requireHexBytes(verifiedKey.keyMaterial(), BLS_PUBLIC_KEY_SIZE, "BLS public key");
+        if (hexEncode(pubKeyBytes) != verifiedKey.keyMaterial()) {
+            throw std::invalid_argument("BLS public key hex is not canonical.");
+        }
 
         blst_p1_affine pubKeyAffine;
         if (blst_p1_uncompress(&pubKeyAffine, pubKeyBytes.data()) != BLST_SUCCESS ||
-            !blst_p1_affine_in_g1(&pubKeyAffine)) {
+            !blst_p1_affine_in_g1(&pubKeyAffine) ||
+            blst_p1_affine_is_inf(&pubKeyAffine)) {
             throw std::invalid_argument("BLS aggregate signature contains an invalid public key point.");
         }
 
@@ -481,6 +588,47 @@ Signature Bls12381SignatureProvider::aggregateSignatures(
 
     std::array<unsigned char, BLS_SIGNATURE_SIZE> sigOutput = {};
     blst_p2_compress(sigOutput.data(), &aggregateSigPoint);
+    return hexEncode(sigOutput.data(), sigOutput.size());
+}
+
+Signature Bls12381SignatureProvider::aggregateSignatures(
+    const std::vector<Signature>& signatures,
+    const std::vector<std::string>& proofsOfPossession,
+    std::int64_t createdAt
+) {
+    if (signatures.empty() || signatures.size() != proofsOfPossession.size() ||
+        createdAt <= 0) {
+        throw std::invalid_argument("BLS aggregate signature input is invalid.");
+    }
+
+    const std::string aggregateSigHex =
+        aggregateSignatureHex(signatures, proofsOfPossession);
+    const Signature& first = signatures.front();
+
+    blst_p1 aggregatePubKeyPoint;
+    bool initialized = false;
+    for (const Signature& signature : signatures) {
+        const std::vector<unsigned char> pubKeyBytes =
+            requireHexBytes(signature.publicKey().keyMaterial(), BLS_PUBLIC_KEY_SIZE, "BLS public key");
+
+        blst_p1_affine pubKeyAffine;
+        if (blst_p1_uncompress(&pubKeyAffine, pubKeyBytes.data()) != BLST_SUCCESS ||
+            !blst_p1_affine_in_g1(&pubKeyAffine) ||
+            blst_p1_affine_is_inf(&pubKeyAffine)) {
+            throw std::invalid_argument("BLS aggregate signature contains an invalid public key point.");
+        }
+
+        if (!initialized) {
+            blst_p1_from_affine(&aggregatePubKeyPoint, &pubKeyAffine);
+            initialized = true;
+        } else {
+            blst_p1_add_or_double_affine(&aggregatePubKeyPoint, &aggregatePubKeyPoint, &pubKeyAffine);
+        }
+    }
+
+    if (blst_p1_is_inf(&aggregatePubKeyPoint)) {
+        throw std::invalid_argument("BLS aggregate public key is the point at infinity.");
+    }
 
     std::array<unsigned char, BLS_PUBLIC_KEY_SIZE> pubKeyOutput = {};
     blst_p1_compress(pubKeyOutput.data(), &aggregatePubKeyPoint);
@@ -495,9 +643,245 @@ Signature Bls12381SignatureProvider::aggregateSignatures(
         first.domain(),
         CryptoAlgorithm::BLS12_381,
         aggregatePublicKey,
-        hexEncode(sigOutput.data(), sigOutput.size()),
+        aggregateSigHex,
         createdAt
     );
+}
+
+SignatureVerificationResult Bls12381SignatureProvider::verifyAggregateSignature(
+    const std::string& message,
+    const std::vector<PublicKey>& publicKeys,
+    const std::vector<std::string>& proofsOfPossession,
+    const std::string& aggregateSignatureHex,
+    SigningDomain domain
+) {
+    if (message.empty() || publicKeys.empty()) {
+        return SignatureVerificationResult::invalid("BLS aggregate verification input is empty.");
+    }
+
+    std::vector<std::string> messages(publicKeys.size(), message);
+    return verifyAggregateSignatureForMessages(
+        messages,
+        publicKeys,
+        proofsOfPossession,
+        aggregateSignatureHex,
+        domain
+    );
+}
+
+SignatureVerificationResult Bls12381SignatureProvider::verifyAggregateSignatureForMessages(
+    const std::vector<std::string>& messages,
+    const std::vector<PublicKey>& publicKeys,
+    const std::vector<std::string>& proofsOfPossession,
+    const std::string& aggregateSignatureHex,
+    SigningDomain domain
+) {
+    if (messages.empty() ||
+        messages.size() != publicKeys.size() ||
+        publicKeys.size() != proofsOfPossession.size()) {
+        return SignatureVerificationResult::invalid(
+            "BLS aggregate verification input sizes are invalid."
+        );
+    }
+
+    std::vector<VerifiedBlsPublicKey> verifiedSigners;
+    verifiedSigners.reserve(publicKeys.size());
+    for (std::size_t index = 0; index < publicKeys.size(); ++index) {
+        auto verified = VerifiedBlsPublicKey::tryVerify(
+            publicKeys[index],
+            proofsOfPossession[index]
+        );
+        if (!verified.has_value()) {
+            return SignatureVerificationResult::invalid(
+                "BLS aggregate verification signer lacks valid proof of possession."
+            );
+        }
+        verifiedSigners.push_back(std::move(*verified));
+    }
+
+    return verifyAggregateSignatureVerified(
+        messages,
+        verifiedSigners,
+        aggregateSignatureHex,
+        domain
+    );
+}
+
+SignatureVerificationResult Bls12381SignatureProvider::verifyAggregateSignatureVerified(
+    const std::vector<std::string>& messages,
+    const std::vector<VerifiedBlsPublicKey>& verifiedSigners,
+    const std::string& aggregateSignatureHex,
+    SigningDomain domain
+) {
+    if (messages.empty() || messages.size() != verifiedSigners.size()) {
+        return SignatureVerificationResult::invalid(
+            "BLS aggregate verification input sizes are invalid."
+        );
+    }
+
+    if (domain == SigningDomain::UNKNOWN) {
+        return SignatureVerificationResult::invalid(
+            "BLS aggregate verification domain cannot be UNKNOWN."
+        );
+    }
+
+    if (!isValidSignatureMaterial(aggregateSignatureHex)) {
+        return SignatureVerificationResult::invalid(
+            "BLS aggregate signature material is invalid."
+        );
+    }
+
+    try {
+        const std::vector<unsigned char> sigBytes = hexDecode(aggregateSignatureHex);
+        blst_p2_affine aggSigAffine;
+        if (blst_p2_uncompress(&aggSigAffine, sigBytes.data()) != BLST_SUCCESS ||
+            !blst_p2_affine_in_g2(&aggSigAffine) ||
+            blst_p2_affine_is_inf(&aggSigAffine)) {
+            return SignatureVerificationResult::invalid(
+                "BLS aggregate signature point is invalid."
+            );
+        }
+
+        std::set<std::string> seenKeys;
+        std::map<std::string, blst_p1> groupedPublicKeys;
+
+        for (std::size_t index = 0; index < messages.size(); ++index) {
+            if (messages[index].empty()) {
+                return SignatureVerificationResult::invalid(
+                    "BLS aggregate verification message is empty."
+                );
+            }
+
+            const PublicKey& publicKey = verifiedSigners[index].publicKey();
+            if (publicKey.algorithm() != CryptoAlgorithm::BLS12_381 ||
+                !hasHexByteSize(publicKey.keyMaterial(), BLS_PUBLIC_KEY_SIZE)) {
+                return SignatureVerificationResult::invalid(
+                    "BLS aggregate verification signer key is invalid."
+                );
+            }
+
+            if (!seenKeys.insert(publicKey.keyMaterial()).second) {
+                return SignatureVerificationResult::invalid(
+                    "BLS aggregate verification repeats a signer key."
+                );
+            }
+
+            const std::vector<unsigned char> pubKeyBytes =
+                hexDecode(publicKey.keyMaterial());
+            if (hexEncode(pubKeyBytes) != publicKey.keyMaterial()) {
+                return SignatureVerificationResult::invalid(
+                    "BLS aggregate verification public key hex is not canonical."
+                );
+            }
+
+            blst_p1_affine pkAffine;
+            if (blst_p1_uncompress(&pkAffine, pubKeyBytes.data()) != BLST_SUCCESS ||
+                !blst_p1_affine_in_g1(&pkAffine) ||
+                blst_p1_affine_is_inf(&pkAffine)) {
+                return SignatureVerificationResult::invalid(
+                    "BLS aggregate verification public key point is invalid."
+                );
+            }
+
+            auto existingGroup = groupedPublicKeys.find(messages[index]);
+            if (existingGroup == groupedPublicKeys.end()) {
+                blst_p1 groupPoint;
+                blst_p1_from_affine(&groupPoint, &pkAffine);
+                groupedPublicKeys.emplace(messages[index], groupPoint);
+            } else {
+                blst_p1_add_or_double_affine(
+                    &existingGroup->second,
+                    &existingGroup->second,
+                    &pkAffine
+                );
+            }
+        }
+
+        const std::string dst = blsDst(domain);
+
+        if (groupedPublicKeys.size() == 1U) {
+            const auto& [singleMessage, groupPk] = *groupedPublicKeys.begin();
+            if (blst_p1_is_inf(&groupPk)) {
+                return SignatureVerificationResult::invalid(
+                    "BLS aggregate public key is the point at infinity."
+                );
+            }
+
+            blst_p1_affine aggPkAffine;
+            blst_p1_to_affine(&aggPkAffine, &groupPk);
+
+            const std::string canonicalMessage = bindMessage(singleMessage, domain);
+            const BLST_ERROR result = blst_core_verify_pk_in_g1(
+                &aggPkAffine,
+                &aggSigAffine,
+                true,
+                reinterpret_cast<const unsigned char*>(canonicalMessage.data()),
+                canonicalMessage.size(),
+                reinterpret_cast<const unsigned char*>(dst.data()),
+                dst.size(),
+                nullptr,
+                0
+            );
+            if (result != BLST_SUCCESS) {
+                return SignatureVerificationResult::invalid(
+                    "BLS aggregate signature mismatch."
+                );
+            }
+            return SignatureVerificationResult::valid();
+        }
+
+        const std::size_t ctxWords =
+            (blst_pairing_sizeof() + sizeof(std::uint64_t) - 1U) / sizeof(std::uint64_t);
+        std::vector<std::uint64_t> ctxStorage(ctxWords, 0U);
+        auto* ctx = reinterpret_cast<blst_pairing*>(ctxStorage.data());
+        blst_pairing_init(
+            ctx,
+            true,
+            reinterpret_cast<const unsigned char*>(dst.data()),
+            dst.size()
+        );
+
+        for (const auto& [message, groupPk] : groupedPublicKeys) {
+            if (blst_p1_is_inf(&groupPk)) {
+                return SignatureVerificationResult::invalid(
+                    "BLS grouped aggregate public key is the point at infinity."
+                );
+            }
+
+            blst_p1_affine groupPkAffine;
+            blst_p1_to_affine(&groupPkAffine, &groupPk);
+            const std::string canonicalMessage = bindMessage(message, domain);
+            const BLST_ERROR err = blst_pairing_chk_n_aggr_pk_in_g1(
+                ctx,
+                &groupPkAffine,
+                true,
+                nullptr,
+                false,
+                reinterpret_cast<const unsigned char*>(canonicalMessage.data()),
+                canonicalMessage.size(),
+                nullptr,
+                0
+            );
+            if (err != BLST_SUCCESS) {
+                return SignatureVerificationResult::invalid(
+                    "BLS aggregate pairing accumulation failed."
+                );
+            }
+        }
+
+        blst_pairing_commit(ctx);
+        blst_fp12 gtSignature;
+        blst_aggregated_in_g2(&gtSignature, &aggSigAffine);
+        if (!blst_pairing_finalverify(ctx, &gtSignature)) {
+            return SignatureVerificationResult::invalid(
+                "BLS aggregate signature pairing verification failed."
+            );
+        }
+    } catch (const std::exception& error) {
+        return SignatureVerificationResult::invalid(error.what());
+    }
+
+    return SignatureVerificationResult::valid();
 }
 
 } // namespace nodo::crypto

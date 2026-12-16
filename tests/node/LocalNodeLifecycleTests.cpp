@@ -1,5 +1,5 @@
 // Tests for the complete local node lifecycle:
-// initialization → block production → persistence → reload → chain audit.
+// initialization â†’ block production â†’ persistence â†’ reload â†’ chain audit.
 // Covers: artifact digest integrity, reload rejection on corruption,
 // deferred reward accounting, monetary supply continuity,
 // and restarted-node auditability.
@@ -102,7 +102,7 @@ p2p::PeerInfo localPeer() {
     return p2p::PeerInfo(
         "local-lifecycle-peer",
         "127.0.0.1:19500",
-        "nodo/0.9",
+        "nodo/0.10",
         0,
         kTimestamp
     );

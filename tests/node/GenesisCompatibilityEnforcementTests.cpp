@@ -38,7 +38,7 @@ void clean(const std::filesystem::path& path) {
 }
 
 p2p::PeerInfo localPeer() {
-    return p2p::PeerInfo("genesis-compat-peer", "127.0.0.1:19700", "nodo/0.9", 0, kTs);
+    return p2p::PeerInfo("genesis-compat-peer", "127.0.0.1:19700", "nodo/0.10", 0, kTs);
 }
 
 // ---- Test 1: Correct genesis accepted ----
@@ -108,7 +108,7 @@ void testWrongGenesisRejected() {
         config::GenesisRegistry::get("localnet");
     assert(lookup.found());
 
-    // Validate compatibility with the registry genesis — must fail.
+    // Validate compatibility with the registry genesis â€” must fail.
     const node::StartupValidationResult result =
         node::RuntimeStartupService::validateDataDirectoryCompatibility(
             manifest.manifest(), lookup.genesis()
@@ -139,7 +139,7 @@ void testNetworkMismatchRejected() {
     const auto manifest = node::NodeDataDirectory::loadManifest(dir);
     assert(manifest.loaded());
 
-    // Validate compatibility with a testnet-candidate genesis — must fail (network mismatch).
+    // Validate compatibility with a testnet-candidate genesis â€” must fail (network mismatch).
     const node::StartupValidationResult result =
         node::RuntimeStartupService::validateDataDirectoryCompatibility(
             manifest.manifest(), nodo::tests::testnetCandidateTestGenesis()
@@ -197,7 +197,7 @@ void testReadinessReportsGenesisMismatch() {
         true,  // genesisRegistered
         "DEVELOPMENT_LOCAL",
         "registered-genesis-abc",  // registeredGenesisId
-        "different-manifest-xyz",  // manifestGenesisId — intentional mismatch
+        "different-manifest-xyz",  // manifestGenesisId â€” intentional mismatch
         false, // finalityVerificationActive
         true,  // peerCompatibilityPassed
         true,  // latestImportSucceeded
@@ -245,7 +245,7 @@ void testReadinessPassesWhenGenesisCompatible() {
         1, true, 0, true, true, true, true, true, false, true,
         "DEVELOPMENT_LOCAL",
         sameGenesisId,  // registeredGenesisId
-        sameGenesisId,  // manifestGenesisId — match
+        sameGenesisId,  // manifestGenesisId â€” match
         false, true, true, "", false
     );
 

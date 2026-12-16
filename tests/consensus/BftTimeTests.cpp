@@ -107,15 +107,29 @@ void testWeightedMedianAndLowerTie() {
               weighted.parent, 10, &weighted.certificate,
               &weighted.history, weighted.policy, weighted.provider) == 213,
           "historical voting weight must determine the median");
-  auto reorderedVotes = weighted.certificate.votes();
+  std::vector<consensus::ValidatorVoteRecord> reorderedVotes;
+  for (std::size_t i = 0; i < 4; ++i) {
+    const auto key = crypto::KeyPair::createDeterministicBls12381KeyPair(
+        "bft-time-key-" + std::to_string(i));
+    const std::string address =
+        crypto::AddressDerivation::deriveFromPublicKey(key.publicKey()).value();
+    const std::array<std::int64_t, 4> times = {211, 212, 213, 214};
+    reorderedVotes.push_back(consensus::ValidatorVoteRecord::createVote(
+        address, key.publicKey(), key.privateKeyForSigningOnly(),
+        weighted.parent.index(), weighted.parent.hash(),
+        weighted.parent.previousHash(), 1,
+        consensus::ValidatorVoteDecision::PRECOMMIT, "NONE", times[i],
+        weighted.provider));
+  }
   std::reverse(reorderedVotes.begin(), reorderedVotes.end());
-  const consensus::QuorumCertificate reordered(
-      weighted.certificate.blockIndex(), weighted.certificate.blockHash(),
-      weighted.certificate.previousHash(), weighted.certificate.round(),
-      weighted.certificate.requiredVotingWeight(),
-      weighted.certificate.totalVotingWeight(),
-      weighted.certificate.signedVotingWeight(),
-      weighted.certificate.validatorSetRoot(), reorderedVotes);
+  const auto reorderedBuilt = consensus::QuorumCertificateBuilder::buildFromVotes(
+      weighted.parent.index(), weighted.parent.hash(),
+      weighted.parent.previousHash(), 1, reorderedVotes, weighted.validators,
+      weighted.policy, weighted.provider);
+  require(reorderedBuilt.certified(), "reordered votes must still certify");
+  const consensus::QuorumCertificate &reordered = reorderedBuilt.certificate();
+  require(reordered.serialize() == weighted.certificate.serialize(),
+          "canonical aggregate QC must be independent of input vote order");
   require(consensus::BftTime::expectedChildTime(
               weighted.parent, 10, &reordered, &weighted.history,
               weighted.policy, weighted.provider) == 213,

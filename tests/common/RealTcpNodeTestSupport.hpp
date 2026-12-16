@@ -12,7 +12,7 @@
  *
  * This header is included (not compiled standalone) by multiple test .cpp
  * files. Everything lives inside an anonymous namespace, so each including
- * translation unit gets its own private copy — safe to include from several
+ * translation unit gets its own private copy â€” safe to include from several
  * test executables without ODR conflicts.
  *
  * Adapted from the proven pattern in
@@ -253,7 +253,7 @@ config::GenesisConfig makeGenesis(const NodeSpecs &specs,
 
 p2p::PeerInfo peerInfo(const NodeSpec &spec, std::int64_t timestamp) {
   return p2p::PeerInfo(spec.nodeId, "127.0.0.1:" + std::to_string(spec.p2pPort),
-                       "nodo/0.9", 0, timestamp);
+                       "nodo/0.10", 0, timestamp);
 }
 
 int runDaemonChild(std::size_t nodeIndex, const NodeSpecs &specs,
@@ -711,7 +711,7 @@ bool governanceProposalVisible(const NodeSpec &spec,
                                const std::string &proposalId) {
   // The governance RPC routes always answer with HTTP 200, including for an
   // unknown proposal id (the body carries a {"error":...} payload instead of
-  // a 4xx status), so the body must be inspected — a bare status check would
+  // a 4xx status), so the body must be inspected â€” a bare status check would
   // report "visible" the instant the RPC server itself is reachable.
   const auto response =
       httpRequest(spec.rpcPort, "GET", "/governance/proposal/" + proposalId);

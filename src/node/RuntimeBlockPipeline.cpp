@@ -236,6 +236,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
     rewardDistributions =
         RewardDistributionCalculator::buildFromQuorumCertificate(
             feeEconomicBalance.validatorRewardAmount(), certificate,
+            runtime.validatorSetHistory().setAt(block.index()),
             block.index());
     lockedStakePositions =
         LockedStakePositionBuilder::buildFromRewardDistributions(
@@ -328,9 +329,10 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
         slashingEvidenceRecords, lockedStakePositions);
     slashingEvidenceSummary = SlashingEvidence::buildSummary(
         block.index(), slashingEvidenceRecords, slashingPreparationRecords);
-    cryptographicSlashingEvidenceRecords =
-        CryptographicSlashing::buildEvidenceRecordsFromCertifiedVotes(
-            certificate.votes());
+    // Aggregated QCs bind unique signers to a single block via bitmap, so no
+    // conflicting votes exist inside a QC. Individual double-vote evidence is
+    // captured and slashed through DoubleVoteEvidence and CanonicalSlashingTransition.
+    cryptographicSlashingEvidenceRecords = {};
     stakePenaltyRecords = CryptographicSlashing::buildStakePenaltyRecords(
         cryptographicSlashingEvidenceRecords, lockedStakePositions);
     cryptographicSlashingSummary = CryptographicSlashing::buildSummary(

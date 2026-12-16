@@ -105,7 +105,7 @@ p2p::PeerInfo localPeer(const std::string& tag = "default") {
     return p2p::PeerInfo(
         "readiness-peer-" + tag,
         "127.0.0.1:19600",
-        "nodo/0.9",
+        "nodo/0.10",
         0,
         kTimestamp
     );
@@ -295,9 +295,9 @@ void testLocalReadinessFailsOnArtifactCorruption() {
         true,
         true,
         true,
-        false,  // treasuryReportConsistencyVerified — failed because reload failed
+        false,  // treasuryReportConsistencyVerified â€” failed because reload failed
         true,
-        false,  // chainAuditCompleted — failed
+        false,  // chainAuditCompleted â€” failed
         true,   // genesisRegistered
         "DEVELOPMENT_LOCAL"
     );
@@ -476,7 +476,7 @@ void testTreasuryDigestMismatchFailsVerification() {
     const EpochTreasuryReport persisted = EpochTreasuryReport::fromSpendRecords(0, {r1});
     const EpochTreasuryReport rebuilt   = EpochTreasuryReport::fromSpendRecords(0, {r2});
 
-    // Same total, different recipients → digest mismatch.
+    // Same total, different recipients â†’ digest mismatch.
     assert(persisted.treasurySpendTotal() == rebuilt.treasurySpendTotal());
     assert(persisted.spendRecordsDigest() != rebuilt.spendRecordsDigest());
 

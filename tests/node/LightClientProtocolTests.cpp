@@ -18,6 +18,7 @@
 #include "economics/ValidationWorkRecord.hpp"
 #include "utils/JsonText.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <iostream>
 #include <stdexcept>
@@ -316,11 +317,44 @@ void testRejectsForgedVoteSignature() {
           "forged-vote fixture must still meet the weight threshold so only "
           "the signature check can reject it");
 
+  const auto eligible = fixture.registry1.eligibleValidatorAddresses();
+  std::vector<std::uint8_t> allBitmap(
+      consensus::QuorumCertificate::bitmapByteLength(eligible.size()), 0U);
+  std::vector<crypto::Signature> forgedSigs;
+  std::vector<std::string> forgedPops;
+  std::vector<std::int64_t> forgedTimes;
+  const std::vector<consensus::ValidatorVoteRecord> candidateVotes = {
+      forgedA, realB, realC};
+  const std::string decoyPop =
+      crypto::Bls12381SignatureProvider::createProofOfPossession(
+          publicKeyFor("forged-decoy"), privateKeyFor("forged-decoy"));
+  for (std::size_t idx = 0; idx < eligible.size(); ++idx) {
+    allBitmap[idx / 8U] |= static_cast<std::uint8_t>(1U << (idx % 8U));
+    const auto it = std::find_if(
+        candidateVotes.begin(), candidateVotes.end(),
+        [&](const consensus::ValidatorVoteRecord &v) {
+          return v.validatorAddress() == eligible[idx];
+        });
+    require(it != candidateVotes.end(), "fixture vote must match eligible set");
+    const auto &sig = it->signatureBundle().signatures().front();
+    forgedSigs.push_back(sig);
+    forgedPops.push_back(
+        sig.publicKey().keyMaterial() == publicKeyFor("forged-decoy").keyMaterial()
+            ? decoyPop
+            : fixture.registry1.entryForAddress(eligible[idx])
+                  ->registrationRecord()
+                  .proofOfPossession());
+    forgedTimes.push_back(it->createdAt());
+  }
+  const std::string forgedAggSig =
+      crypto::Bls12381SignatureProvider::aggregateSignatureHex(forgedSigs,
+                                                               forgedPops);
+
   const consensus::QuorumCertificate forgedCertificate(
       fixture.block1.index(), fixture.block1.hash(),
       fixture.block1.previousHash(), 1, requiredWeight, totalWeight,
       signedWeight, fixture.registry1.validatorSetRoot(),
-      {forgedA, realB, realC});
+      allBitmap, forgedTimes, forgedAggSig);
   require(forgedCertificate.isStructurallyValid(),
           "forged certificate must still be structurally well-formed");
 
@@ -360,7 +394,9 @@ void testRejectsInsufficientSignedWeight() {
   const consensus::QuorumCertificate underWeightCertificate(
       fixture.block1.index(), fixture.block1.hash(),
       fixture.block1.previousHash(), 1, requiredWeight, totalWeight,
-      oneVoterWeight, fixture.registry1.validatorSetRoot(), {realA});
+      oneVoterWeight, fixture.registry1.validatorSetRoot(),
+      {0x01}, {realA.createdAt()},
+      realA.signatureBundle().signatures().front().signatureHex());
   require(!underWeightCertificate.isStructurallyValid(),
           "a QC with signedVotingWeight below requiredVotingWeight must "
           "already be structurally invalid");

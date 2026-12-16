@@ -73,9 +73,24 @@ Aggregation requires a verified proof for every distinct signer key. The
 breaking development formats are validator payload V2, genesis document V2
 and protocol-domain codec V3; old formats fail closed.
 
+### BLS aggregate quorum certificates
+
+Since development protocol `nodo/0.10` (roadmap 2.8), `QuorumCertificate`
+replaces individual vote records with a single 96-byte compressed BLS12-381 G2
+aggregate signature, a canonical LSB-first signer bitmap indexing
+`ValidatorRegistry::eligibleValidatorAddresses()`, and the ordered per-signer
+vote timestamps authenticated by that signature. Every validator registration
+caches an immutable `VerifiedBlsPublicKey` PoP witness at construction; QC
+aggregation and verification accept only PoP-verified keys, reject duplicate
+signers, reject non-canonical or non-zero-padded bitmaps, and use a single
+pairing check when signers share a timestamp (or grouped multi-pairing across
+distinct timestamps). Individual `ValidatorVoteRecord` objects and
+`DoubleVoteEvidence` remain individually signed for gossip and slashing
+accountability.
+
 The normative protocol V1 codec remains separate: it specifies 32-byte
-Ed25519 consensus keys and no BLS fallback. These development BLS proofs do
-not change its canonical objects or vectors.
+Ed25519 consensus keys and no BLS fallback. These development BLS proofs and
+aggregate QCs do not change its canonical objects or vectors.
 
 ## Post-quantum boundary
 

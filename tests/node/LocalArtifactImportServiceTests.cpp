@@ -90,7 +90,7 @@ config::GenesisConfig buildGenesis(
 }
 
 p2p::PeerInfo peerInfo(const std::string& id, const std::string& ep) {
-    return p2p::PeerInfo(id, ep, "nodo/0.9", 0, kTimestamp);
+    return p2p::PeerInfo(id, ep, "nodo/0.10", 0, kTimestamp);
 }
 
 node::NodeRuntime startRuntime(
@@ -210,7 +210,7 @@ void testNodeBRejectsWrongHeight() {
     const auto s2 = node::FinalizedBlockStore::persist(cfgA, rtA, p2, kTimestamp + 110);
     require(s2.stored(), "block 2 persist");
 
-    // Node B is at genesis (height 0) and tries to import block 2 (expected height 1 → mismatch).
+    // Node B is at genesis (height 0) and tries to import block 2 (expected height 1 â†’ mismatch).
     auto rtB = startRuntime(genesis, "nB", "127.0.0.1:19902");
     const auto result = LocalArtifactImportService::importArtifactFromFile(
         cfgB, rtB, genesis, s2.blockPath(), kTimestamp + 120
@@ -357,7 +357,7 @@ void testRejectedImportDoesNotModifyState() {
     const auto s2 = node::FinalizedBlockStore::persist(cfgA, rtA, p2, kTimestamp + 110);
     require(s2.stored(), "block 2 persist");
 
-    // Node B tries to import block 2 (wrong height — should be rejected).
+    // Node B tries to import block 2 (wrong height â€” should be rejected).
     auto rtB = startRuntime(genesis, "nB", "127.0.0.1:19902");
     const std::uint64_t heightBefore = rtB.blockchain().latestBlock().index();
 
@@ -432,7 +432,7 @@ void testImportingSameArtifactTwiceIsIdempotent() {
     const auto r1 = LocalArtifactImportService::importArtifactFromFile(cfgB, rtB, genesis, sA.blockPath(), kTimestamp + 70);
     require(r1.accepted(), "first import should succeed. " + r1.detail());
 
-    // Second import of the same artifact (already on disk) — should be idempotent.
+    // Second import of the same artifact (already on disk) â€” should be idempotent.
     const auto r2 = LocalArtifactImportService::importArtifactFromFile(cfgB, rtB, genesis, sA.blockPath(), kTimestamp + 80);
     require(r2.accepted(), "second import (idempotent) should succeed. " + r2.detail());
 

@@ -15,7 +15,11 @@ namespace nodo::config {
 // nodo/0.9 (roadmap 2.4): ordered, count-committed Merkle roots replace
 // sorted leaves and duplicated odd nodes. Block, receipt and state roots,
 // and therefore block IDs, are incompatible with nodo/0.8.
-inline constexpr const char *kProtocolVersion = "nodo/0.9";
+// nodo/0.10 (roadmap 2.8): quorum certificates replace individual vote lists
+// with a BLS12-381 aggregate signature over PoP-verified keys and a canonical
+// signer bitmap, using V2 aggregatable vote signing payloads. Peers, genesis
+// documents and data directories from nodo/0.9 are rejected.
+inline constexpr const char *kProtocolVersion = "nodo/0.10";
 
 } // namespace nodo::config
 

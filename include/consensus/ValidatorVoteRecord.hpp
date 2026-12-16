@@ -104,6 +104,15 @@ public:
 
     std::string serialize() const;
 
+    static std::string buildAggregateSigningPayload(
+        std::uint64_t blockIndex,
+        const VoteBlockHash& blockHash,
+        const VoteBlockHash& previousHash,
+        std::uint64_t round,
+        ValidatorVoteDecision decision,
+        std::int64_t createdAt
+    );
+
     static std::string buildSigningPayload(
         const std::string& validatorAddress,
         const crypto::PublicKey& validatorPublicKey,
