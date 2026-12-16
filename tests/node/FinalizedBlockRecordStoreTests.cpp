@@ -38,7 +38,7 @@ static std::string registerValidator(
     const std::string address =
         crypto::AddressDerivation::deriveFromPublicKey(kp.publicKey()).value();
     core::ValidatorRegistrationRecord rec(
-        address, kp.publicKey(), 1, "meta-" + seed, 1900000000
+        address, kp, 1, "meta-" + seed, 1900000000
     );
     if (!registry.registerValidator(rec).accepted()) {
         throw std::runtime_error("registerValidator failed: " + seed);

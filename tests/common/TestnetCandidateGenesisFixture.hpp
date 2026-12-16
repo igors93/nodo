@@ -51,8 +51,7 @@ testnetCandidateTestGenesis(std::int64_t timestamp = 1900000000) {
        ++index) {
     validators.emplace_back(
         crypto::KeyPair::createDeterministicBls12381KeyPair(
-            testnetCandidateTestValidatorSeed(index))
-            .publicKey(),
+            testnetCandidateTestValidatorSeed(index)),
         1, 1, "testnet-candidate-genesis-validator-" + std::to_string(index),
         testnetCandidateTestAddress(testnetCandidateTestOwnerSeed(index)));
   }

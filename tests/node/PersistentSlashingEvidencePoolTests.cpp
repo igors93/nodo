@@ -2,6 +2,8 @@
 #include "node/PersistentSlashingEvidencePool.hpp"
 
 #include "crypto/AddressDerivation.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
+#include "crypto/KeyPair.hpp"
 #include "crypto/CryptoSuiteId.hpp"
 #include "crypto/PrivateKey.hpp"
 #include "crypto/SignatureProvider.hpp"
@@ -64,16 +66,9 @@ struct TestKey {
 };
 
 TestKey key(char marker) {
-    return {
-        crypto::PublicKey(
-            crypto::CryptoAlgorithm::BLS12_381,
-            std::string(96, marker)
-        ),
-        crypto::PrivateKey(
-            crypto::CryptoAlgorithm::BLS12_381,
-            std::string(64, static_cast<char>(marker + 1))
-        )
-    };
+    const auto pair = crypto::KeyPair::createDeterministicBls12381KeyPair(
+        std::string("persistent-evidence-") + marker);
+    return {pair.publicKey(), pair.privateKeyForSigningOnly()};
 }
 
 consensus::DoubleVoteEvidence evidenceFor(
@@ -108,7 +103,9 @@ core::ValidatorSetHistory historyFor(const TestKey& validator) {
             validator.publicKey,
             1,
             "persistent-evidence-validator",
-            kNow - 10
+            kNow - 10,
+            crypto::Bls12381SignatureProvider::createProofOfPossession(
+                validator.publicKey, validator.privateKey)
         )
     ).success());
 

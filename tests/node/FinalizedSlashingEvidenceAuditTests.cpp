@@ -48,10 +48,8 @@ public:
 };
 
 crypto::KeyPair validatorKey() {
-  return crypto::KeyPair(crypto::PublicKey(crypto::CryptoAlgorithm::BLS12_381,
-                                           std::string(96, 'a')),
-                         crypto::PrivateKey(crypto::CryptoAlgorithm::BLS12_381,
-                                            std::string(64, 'b')));
+  return crypto::KeyPair::createDeterministicBls12381KeyPair(
+      "finalized-slashing-audit-validator");
 }
 
 consensus::DoubleVoteEvidence
@@ -74,7 +72,7 @@ void registerValidator(const crypto::KeyPair &key,
                        node::StakingRegistry &staking) {
   require(validators
               .registerValidator(core::ValidatorRegistrationRecord(
-                  key.address().value(), key.publicKey(), 1,
+                  key.address().value(), key, 1,
                   "finalized-slashing-audit-validator", kTimestamp))
               .success(),
           "Test validator must register.");

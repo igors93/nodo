@@ -105,7 +105,7 @@ void testStakeLifecycleEndToEnd() {
   crypto::Bls12381SignatureProvider provider;
   crypto::KeyPair validatorA = provider.generateKeyPair();
   core::ValidatorRegistrationRecord registration(validatorA.address().value(),
-                                                 validatorA.publicKey(), 1,
+                                                 validatorA, 1,
                                                  "test-validator", kTimestamp);
   registryAfterEpoch1.registerValidator(registration);
 

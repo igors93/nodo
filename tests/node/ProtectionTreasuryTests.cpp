@@ -45,7 +45,7 @@ GenesisConfig genesisConfig(
     const std::string& validatorAddress
 ) {
     const BootstrapValidatorConfig validator(
-        validatorKeyPair().publicKey(),
+        validatorKeyPair(),
         1,
         1,
         "protection-treasury-validator"

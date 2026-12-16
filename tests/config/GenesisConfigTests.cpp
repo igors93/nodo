@@ -38,7 +38,8 @@ PublicKey publicKey(const std::string &suffix) {
 }
 
 BootstrapValidatorConfig validator(const std::string &suffix) {
-  return BootstrapValidatorConfig(publicKey(suffix), 1, 1,
+  return BootstrapValidatorConfig(KeyPair::createDeterministicBls12381KeyPair(
+                                      "genesis-config-validator-key-" + suffix), 1, 1,
                                   "genesis-validator-metadata-" + suffix);
 }
 
@@ -163,7 +164,9 @@ void testBootstrapValidatorOwnerRegistersDistinctOwner() {
               .publicKey())
           .value();
   const BootstrapValidatorConfig withOwner(
-      publicKey("owner-a"), 1, 1, "genesis-validator-owner-a", ownerAddress);
+      KeyPair::createDeterministicBls12381KeyPair(
+          "genesis-config-validator-key-owner-a"),
+      1, 1, "genesis-validator-owner-a", ownerAddress);
 
   requireCondition(withOwner.effectiveOwnerAddress() == ownerAddress,
                    "Effective owner should be the explicitly configured "

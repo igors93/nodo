@@ -46,7 +46,8 @@ PublicKey publicKey(const std::string &suffix) {
 }
 
 BootstrapValidatorConfig validator(const std::string &suffix) {
-  return BootstrapValidatorConfig(publicKey(suffix), 1, 1,
+  return BootstrapValidatorConfig(KeyPair::createDeterministicBls12381KeyPair(
+                                      "node-runtime-validator-key-" + suffix), 1, 1,
                                   "node-runtime-validator-metadata-" + suffix);
 }
 

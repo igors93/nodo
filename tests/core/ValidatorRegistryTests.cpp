@@ -41,14 +41,19 @@ PublicKey publicKey(
     ).publicKey();
 }
 
+KeyPair keyPair(const std::string& suffix) {
+    return KeyPair::createDeterministicBls12381KeyPair(
+        "validator-registry-key-" + suffix);
+}
+
 ValidatorRegistrationRecord registrationFor(
-    const PublicKey& key,
+    const KeyPair& key,
     std::uint64_t activationEpoch,
     const std::string& metadataHash,
     std::int64_t timestamp
 ) {
     const Address address =
-        AddressDerivation::deriveFromPublicKey(key);
+        AddressDerivation::deriveFromPublicKey(key.publicKey());
 
     return ValidatorRegistrationRecord(
         address.value(),
@@ -60,8 +65,7 @@ ValidatorRegistrationRecord registrationFor(
 }
 
 void testRegistrationBindsAddressToPublicKey() {
-    const PublicKey key =
-        publicKey("a");
+    const KeyPair key = keyPair("a");
 
     const ValidatorRegistrationRecord record =
         registrationFor(
@@ -78,7 +82,7 @@ void testRegistrationBindsAddressToPublicKey() {
 
     requireCondition(
         record.validatorAddress() ==
-            AddressDerivation::deriveFromPublicKey(key).value(),
+            AddressDerivation::deriveFromPublicKey(key.publicKey()).value(),
         "Validator address must be derived from public key."
     );
 
@@ -89,8 +93,7 @@ void testRegistrationBindsAddressToPublicKey() {
 }
 
 void testRegistryAcceptsAndVerifiesValidatorIdentity() {
-    const PublicKey key =
-        publicKey("b");
+    const KeyPair key = keyPair("b");
 
     const ValidatorRegistrationRecord record =
         registrationFor(
@@ -123,7 +126,7 @@ void testRegistryAcceptsAndVerifiesValidatorIdentity() {
     requireCondition(
         registry.verifyValidatorIdentity(
             record.validatorAddress(),
-            key
+            key.publicKey()
         ),
         "Registry should verify registered validator identity."
     );
@@ -138,8 +141,7 @@ void testRegistryAcceptsAndVerifiesValidatorIdentity() {
 }
 
 void testDuplicateRegistrationIsSafeNoOp() {
-    const PublicKey key =
-        publicKey("c");
+    const KeyPair key = keyPair("c");
 
     const ValidatorRegistrationRecord record =
         registrationFor(
@@ -171,8 +173,7 @@ void testDuplicateRegistrationIsSafeNoOp() {
 }
 
 void testConflictingPublicKeyIsRejected() {
-    const PublicKey originalKey =
-        publicKey("d-original");
+    const KeyPair originalKey = keyPair("d-original");
 
     const PublicKey conflictingKey =
         publicKey("d-conflict");
@@ -187,7 +188,7 @@ void testConflictingPublicKeyIsRejected() {
 
     const ValidatorRegistrationRecord conflictingRecord(
         originalRecord.validatorAddress(),
-        conflictingKey,
+        keyPair("d-conflict"),
         4,
         "metadata-hash-d-conflict",
         kTimestamp + 31
@@ -212,7 +213,7 @@ void testConflictingPublicKeyIsRejected() {
     requireCondition(
         registry.verifyValidatorIdentity(
             originalRecord.validatorAddress(),
-            originalKey
+            originalKey.publicKey()
         ),
         "Original identity should remain valid after conflicting attempt."
     );
@@ -230,7 +231,7 @@ void testInvalidAddressPublicKeyBindingIsRejected() {
 
     const ValidatorRegistrationRecord invalidRecord(
         addressFromA.value(),
-        keyB,
+        keyPair("e-b"),
         5,
         "metadata-hash-e",
         kTimestamp + 40
@@ -253,8 +254,7 @@ void testInvalidAddressPublicKeyBindingIsRejected() {
 }
 
 void testDeactivateValidator() {
-    const PublicKey key =
-        publicKey("f");
+    const KeyPair key = keyPair("f");
 
     const ValidatorRegistrationRecord record =
         registrationFor(
@@ -290,7 +290,7 @@ void testDeactivateValidator() {
     requireCondition(
         !registry.verifyValidatorIdentity(
             record.validatorAddress(),
-            key
+            key.publicKey()
         ),
         "Deactivated validator identity should not verify as active."
     );
@@ -305,7 +305,7 @@ void testValidatorSetHistoryRejectsHeightGaps() {
     ValidatorRegistry registry;
     requireCondition(
         registry.registerValidator(registrationFor(
-            publicKey("history"),
+            keyPair("history"),
             1,
             "metadata-hash-history",
             kTimestamp
@@ -331,11 +331,11 @@ void testValidatorSetHistoryRejectsHeightGaps() {
 void testStakeSplittingCannotIncreaseQuorumPower() {
     constexpr std::uint64_t oneNodo =
         ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS;
-    const auto attackerA = registrationFor(publicKey("split-a"), 1,
+    const auto attackerA = registrationFor(keyPair("split-a"), 1,
                                            "metadata-split-a", kTimestamp);
-    const auto attackerB = registrationFor(publicKey("split-b"), 1,
+    const auto attackerB = registrationFor(keyPair("split-b"), 1,
                                            "metadata-split-b", kTimestamp);
-    const auto honest = registrationFor(publicKey("split-honest"), 1,
+    const auto honest = registrationFor(keyPair("split-honest"), 1,
                                         "metadata-split-honest", kTimestamp);
 
     ValidatorRegistry concentrated;
@@ -379,7 +379,7 @@ void testStakeSplittingCannotIncreaseQuorumPower() {
 }
 
 void testInvalidStakeAndAggregateOverflowFailClosed() {
-    const auto belowMinimum = registrationFor(publicKey("below-minimum"), 1,
+    const auto belowMinimum = registrationFor(keyPair("below-minimum"), 1,
                                                "metadata-below", kTimestamp);
     ValidatorRegistry registry;
     requireCondition(!registry.registerValidator(
@@ -388,11 +388,11 @@ void testInvalidStakeAndAggregateOverflowFailClosed() {
                          belowMinimum.validatorAddress()).success(),
                      "a validator below the minimum must be rejected");
 
-    const auto first = registrationFor(publicKey("overflow-a"), 1,
+    const auto first = registrationFor(keyPair("overflow-a"), 1,
                                         "metadata-overflow-a", kTimestamp);
-    const auto second = registrationFor(publicKey("overflow-b"), 1,
+    const auto second = registrationFor(keyPair("overflow-b"), 1,
                                          "metadata-overflow-b", kTimestamp);
-    const auto third = registrationFor(publicKey("overflow-c"), 1,
+    const auto third = registrationFor(keyPair("overflow-c"), 1,
                                         "metadata-overflow-c", kTimestamp);
     constexpr std::uint64_t largestAmount =
         static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());

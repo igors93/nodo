@@ -45,7 +45,7 @@ GenesisConfig genesisConfig() {
         validatorKeyPair();
 
     const BootstrapValidatorConfig validator(
-        keyPair.publicKey(),
+        keyPair,
         1,
         1,
         "controlled-issuance-validator"

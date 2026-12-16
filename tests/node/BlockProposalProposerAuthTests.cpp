@@ -126,7 +126,7 @@ std::string registerActiveValidator(
 
     core::ValidatorRegistrationRecord rec(
         address,
-        keyPair.publicKey(),
+        keyPair,
         /*activationEpoch=*/1,
         "meta-" + seed,
         kTimestamp

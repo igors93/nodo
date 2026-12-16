@@ -40,7 +40,7 @@ File names derive only from heights and segment indices; reads are size
 capped and refuse symbolic links; an existing checkpoint is never
 overwritten by a different one.
 
-`genesis.nodo` is a `NODO_GENESIS_DOCUMENT_V1` genesis document (`config::GenesisDocumentCodec`) written by `init`. For networks without a built-in genesis (`testnet-candidate`), later commands load the genesis from this file, and the manifest's genesis id must match it.
+`genesis.nodo` is a `NODO_GENESIS_DOCUMENT_V2` genesis document (`config::GenesisDocumentCodec`) written by `init`. For networks without a built-in genesis (`testnet-candidate`), later commands load the genesis from this file, and the manifest's genesis id must match it.
 
 ## Storage schema
 

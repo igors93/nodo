@@ -43,7 +43,7 @@ crypto::KeyPair userKey() {
 config::GenesisConfig genesisConfig() {
   return config::GenesisConfig(
       config::NetworkParameters::developmentLocal(), kTimestamp,
-      {config::BootstrapValidatorConfig(validatorKey().publicKey(), 1, 1,
+      {config::BootstrapValidatorConfig(validatorKey(), 1, 1,
                                         "canonical-validator")},
       {test::fundedConsensusTestAccount(userKey())}, "canonical-commit-test");
 }

@@ -43,7 +43,7 @@ nodo::core::ValidatorRegistry validatorRegistry() {
         const auto key = validatorKey(seed);
         const nodo::core::ValidatorRegistrationRecord record(
             validatorAddress(seed),
-            key.publicKey(),
+            key,
             1,
             "vote-pool-meta-" + seed,
             1000

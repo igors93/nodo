@@ -110,6 +110,19 @@ void testRejectsUnknownField() {
 void testRejectsMissingField() {
   requireRejected(removeLine(validDocument(), "validator.2.publicKey"),
                   "validator.2.publicKey");
+  requireRejected(removeLine(validDocument(), "validator.2.proofOfPossession"),
+                  "validator.2.proofOfPossession");
+}
+
+void testRejectsInvalidPossessionProof() {
+  const std::string document = validDocument();
+  requireRejected(replaceValue(document, "validator.0.proofOfPossession",
+                               lineValue(document, "validator.1.proofOfPossession")),
+                  "invalid");
+  std::string tampered = lineValue(document, "validator.0.proofOfPossession");
+  tampered[10] = tampered[10] == '0' ? '1' : '0';
+  requireRejected(replaceValue(document, "validator.0.proofOfPossession", tampered),
+                  "invalid");
 }
 
 void testRejectsChainIdMismatch() {
@@ -160,14 +173,18 @@ void testRejectsBadAddressChecksum() {
 
 void testRejectsDuplicateValidator() {
   const std::string document = validDocument();
-  requireRejected(replaceValue(document, "validator.3.publicKey",
-                               lineValue(document, "validator.0.publicKey")),
+  const std::string duplicate = replaceValue(
+      replaceValue(document, "validator.3.publicKey",
+                   lineValue(document, "validator.0.publicKey")),
+      "validator.3.proofOfPossession",
+      lineValue(document, "validator.0.proofOfPossession"));
+  requireRejected(duplicate,
                   "duplicates an earlier validator");
 }
 
 void testRejectsTooFewValidators() {
   std::string document = validDocument();
-  for (const char *name : {"algorithm", "publicKey", "activationEpoch",
+  for (const char *name : {"algorithm", "publicKey", "proofOfPossession", "activationEpoch",
                            "bootstrapWeight", "metadataHash",
                            "ownerAddress"}) {
     document = removeLine(document, std::string("validator.3.") + name);
@@ -201,6 +218,7 @@ int main() {
   testRejectsWrongVersion();
   testRejectsUnknownField();
   testRejectsMissingField();
+  testRejectsInvalidPossessionProof();
   testRejectsChainIdMismatch();
   testRejectsProtocolVersionMismatch();
   testRejectsMainnetAndUnknownNetworks();

@@ -53,7 +53,7 @@ crypto::KeyPair validatorKey() {
 config::GenesisConfig genesisConfig() {
   return config::GenesisConfig(
       config::NetworkParameters::developmentLocal(), kGenesisTimestamp,
-      {config::BootstrapValidatorConfig(validatorKey().publicKey(), 1, 1,
+      {config::BootstrapValidatorConfig(validatorKey(), 1, 1,
                                         "finalized-artifact-gossip-validator")},
       {}, "finalized-artifact-gossip-genesis");
 }

@@ -35,7 +35,9 @@ GenesisConfig minimalGenesisConfig() {
     return GenesisConfig(
         NetworkParameters::developmentLocal(),
         kTimestamp,
-        {BootstrapValidatorConfig(validatorPubKey, 1, 1, "rmv-test-validator")},
+        {BootstrapValidatorConfig(
+             nodo::crypto::KeyPair::createDeterministicBls12381KeyPair(
+                 "rmv-test-validator"), 1, 1, "rmv-test-validator")},
         {GenesisAccountConfig("nodo1test001", Amount::fromRawUnits(1000000), 0)},
         "rmv-test-genesis"
     );

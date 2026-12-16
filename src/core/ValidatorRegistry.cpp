@@ -1,6 +1,7 @@
 #include "utils/HashString.hpp"
 #include "utils/SafeScalar.hpp"
 #include "core/ValidatorRegistry.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
 #include "core/StateRootCalculator.hpp"
 
 #include "consensus/ConsensusWeight.hpp"
@@ -65,16 +66,31 @@ validatorRegistrationStatusFromString(const std::string &value) {
 
 ValidatorRegistrationRecord::ValidatorRegistrationRecord()
     : m_validatorAddress(""), m_validatorPublicKey(), m_activationEpoch(0),
-      m_metadataHash(""), m_registeredAt(0) {}
+      m_metadataHash(""), m_registeredAt(0), m_proofOfPossession(""),
+      m_verifiedPossession(false) {}
 
 ValidatorRegistrationRecord::ValidatorRegistrationRecord(
     std::string validatorAddress, crypto::PublicKey validatorPublicKey,
     std::uint64_t activationEpoch, std::string metadataHash,
-    std::int64_t registeredAt)
+    std::int64_t registeredAt, std::string proofOfPossession)
     : m_validatorAddress(std::move(validatorAddress)),
       m_validatorPublicKey(std::move(validatorPublicKey)),
       m_activationEpoch(activationEpoch),
-      m_metadataHash(std::move(metadataHash)), m_registeredAt(registeredAt) {}
+      m_metadataHash(std::move(metadataHash)), m_registeredAt(registeredAt),
+      m_proofOfPossession(std::move(proofOfPossession)),
+      m_verifiedPossession(
+          crypto::Bls12381SignatureProvider::verifyProofOfPossession(
+              m_validatorPublicKey, m_proofOfPossession)) {}
+
+ValidatorRegistrationRecord::ValidatorRegistrationRecord(
+    std::string validatorAddress, const crypto::KeyPair &validatorKeyPair,
+    std::uint64_t activationEpoch, std::string metadataHash,
+    std::int64_t registeredAt)
+    : ValidatorRegistrationRecord(
+          std::move(validatorAddress), validatorKeyPair.publicKey(),
+          activationEpoch, std::move(metadataHash), registeredAt,
+          crypto::Bls12381SignatureProvider::createProofOfPossession(
+              validatorKeyPair.publicKey(), validatorKeyPair.privateKeyForSigningOnly())) {}
 
 const std::string &ValidatorRegistrationRecord::validatorAddress() const {
   return m_validatorAddress;
@@ -97,6 +113,10 @@ std::int64_t ValidatorRegistrationRecord::registeredAt() const {
   return m_registeredAt;
 }
 
+const std::string &ValidatorRegistrationRecord::proofOfPossession() const {
+  return m_proofOfPossession;
+}
+
 std::string ValidatorRegistrationRecord::publicKeyFingerprint() const {
   return m_validatorPublicKey.fingerprint();
 }
@@ -107,6 +127,9 @@ bool ValidatorRegistrationRecord::isValid() const {
   }
 
   if (!m_validatorPublicKey.isValid()) {
+    return false;
+  }
+  if (!m_verifiedPossession) {
     return false;
   }
 
@@ -154,7 +177,8 @@ std::string ValidatorRegistrationRecord::serialize() const {
       << ";publicKeyFingerprint=" << publicKeyFingerprint()
       << ";activationEpoch=" << m_activationEpoch
       << ";metadataHash=" << m_metadataHash
-      << ";registeredAt=" << m_registeredAt << "}";
+      << ";registeredAt=" << m_registeredAt
+      << ";proofOfPossession=" << m_proofOfPossession << "}";
 
   return oss.str();
 }

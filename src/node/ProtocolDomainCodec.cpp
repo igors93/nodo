@@ -15,7 +15,7 @@ namespace nodo::node {
 namespace {
 
 constexpr std::size_t MAX_DOMAIN_CODEC_FIELD_BYTES = 16 * 1024 * 1024;
-constexpr const char *DOMAIN_CODEC_VERSION = "NODO_PROTOCOL_DOMAIN_CODEC_V2";
+constexpr const char *DOMAIN_CODEC_VERSION = "NODO_PROTOCOL_DOMAIN_CODEC_V3";
 
 std::vector<unsigned char> hexToBytesStrict(const std::string &encodedHex,
                                             const char *domainName) {
@@ -519,6 +519,7 @@ void writeValidators(serialization::CanonicalWriter &writer,
     writer.writeUInt64(record.activationEpoch());
     writer.writeString(record.metadataHash());
     writer.writeInt64(record.registeredAt());
+    writer.writeString(record.proofOfPossession());
     writer.writeString(
         core::validatorRegistrationStatusToString(entry->status()));
     writer.writeInt64(entry->lastUpdatedAt());
@@ -540,6 +541,7 @@ core::ValidatorRegistry readValidators(serialization::CanonicalReader &reader) {
     const std::uint64_t activationEpoch = reader.readUInt64();
     const std::string metadataHash = reader.readString();
     const std::int64_t registeredAt = reader.readInt64();
+    const std::string proofOfPossession = reader.readString();
     const core::ValidatorRegistrationStatus status =
         core::validatorRegistrationStatusFromString(reader.readString());
     const std::int64_t lastUpdatedAt = reader.readInt64();
@@ -551,7 +553,7 @@ core::ValidatorRegistry readValidators(serialization::CanonicalReader &reader) {
     const crypto::PublicKey publicKey(algorithm, keyMaterial);
     const core::ValidatorRegistrationRecord record(
         validatorAddress, publicKey, activationEpoch, metadataHash,
-        registeredAt);
+        registeredAt, proofOfPossession);
     const core::ValidatorRegistryEntry entry(
         record, status, lastUpdatedAt, stakeAmount, jailUntilEpoch,
         exitRequestHeight, ownerAddress);
@@ -817,7 +819,7 @@ crypto::Hash256 ValidatorsDomainCodec::calculateRoot(
   serialization::CanonicalWriter writer;
   writeValidators(writer, validators);
   return serialization::CanonicalHash::hashBytes(
-      writer.bytes(), "NODO_VALIDATORS_DOMAIN_ROOT_V1");
+      writer.bytes(), "NODO_VALIDATORS_DOMAIN_ROOT_V2");
 }
 
 bool ValidatorsDomainCodec::validateRoot(

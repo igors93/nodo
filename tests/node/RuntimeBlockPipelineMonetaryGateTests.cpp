@@ -58,7 +58,7 @@ KeyPair localUserKeyPair() {
 
 BootstrapValidatorConfig validator() {
     return BootstrapValidatorConfig(
-        localValidatorKeyPair().publicKey(), 1, 1, "monetary-gate-test-validator"
+        localValidatorKeyPair(), 1, 1, "monetary-gate-test-validator"
     );
 }
 

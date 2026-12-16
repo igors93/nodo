@@ -227,7 +227,7 @@ std::string registerValidator(core::ValidatorRegistry &registry,
                               const std::string &seed) {
   const std::string address =
       crypto::AddressDerivation::deriveFromPublicKey(kp.publicKey()).value();
-  core::ValidatorRegistrationRecord rec(address, kp.publicKey(), 1,
+  core::ValidatorRegistrationRecord rec(address, kp, 1,
                                         "meta-" + seed, kTimestamp);
   requireCondition(registry.registerValidator(rec).accepted(),
                    "registerValidator failed: " + seed);
@@ -469,7 +469,7 @@ crypto::KeyPair importValidatorKey() {
 config::GenesisConfig importGenesisConfig() {
   return config::GenesisConfig(
       config::NetworkParameters::developmentLocal(), kImportGenesisTimestamp,
-      {config::BootstrapValidatorConfig(importValidatorKey().publicKey(), 1, 1,
+      {config::BootstrapValidatorConfig(importValidatorKey(), 1, 1,
                                         "psync-import-validator")},
       {}, "psync-import-genesis");
 }

@@ -4,6 +4,7 @@
 #include "core/Blockchain.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/PublicKey.hpp"
+#include "crypto/KeyPair.hpp"
 #include "utils/Amount.hpp"
 
 #include <cstdint>
@@ -177,6 +178,13 @@ public:
                            std::uint64_t activationEpoch,
                            std::uint32_t bootstrapWeight,
                            std::string metadataHash,
+                           std::string ownerAddress,
+                           std::string proofOfPossession);
+
+  BootstrapValidatorConfig(const crypto::KeyPair &validatorKeyPair,
+                           std::uint64_t activationEpoch,
+                           std::uint32_t bootstrapWeight,
+                           std::string metadataHash,
                            std::string ownerAddress = "");
 
   const crypto::PublicKey &validatorPublicKey() const;
@@ -184,6 +192,7 @@ public:
   std::uint32_t bootstrapWeight() const;
   const std::string &metadataHash() const;
   const std::string &ownerAddress() const;
+  const std::string &proofOfPossession() const;
 
   std::string validatorAddress() const;
 
@@ -200,6 +209,9 @@ private:
   std::uint32_t m_bootstrapWeight;
   std::string m_metadataHash;
   std::string m_ownerAddress;
+  std::string m_proofOfPossession;
+  // Verified at construction and copied only with the immutable key/proof.
+  bool m_verifiedPossession;
 };
 
 class GenesisAccountConfig {

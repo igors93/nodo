@@ -44,7 +44,8 @@ PublicKey publicKey(const std::string &suffix) {
 }
 
 BootstrapValidatorConfig validator(const std::string &suffix) {
-  return BootstrapValidatorConfig(publicKey(suffix), 1, 1,
+  return BootstrapValidatorConfig(KeyPair::createDeterministicBls12381KeyPair(
+                                      "node-data-directory-validator-key-" + suffix), 1, 1,
                                   "node-data-directory-validator-" + suffix);
 }
 

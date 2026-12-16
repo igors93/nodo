@@ -78,7 +78,7 @@ BootstrapValidatorConfig validatorForSeed(
     const std::string& metadata
 ) {
     return BootstrapValidatorConfig(
-        validatorKeyPairForSeed(seed).publicKey(),
+        validatorKeyPairForSeed(seed),
         1,
         1,
         metadata
@@ -89,7 +89,7 @@ BootstrapValidatorConfig validator(
     const std::string& metadata
 ) {
     return BootstrapValidatorConfig(
-        localValidatorKeyPair().publicKey(),
+        localValidatorKeyPair(),
         1,
         1,
         metadata

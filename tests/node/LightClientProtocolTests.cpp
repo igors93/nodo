@@ -51,17 +51,17 @@ std::string addressFor(const crypto::PublicKey &key) {
   return crypto::AddressDerivation::deriveFromPublicKey(key).value();
 }
 
-core::ValidatorRegistrationRecord registrationFor(const crypto::PublicKey &key,
+core::ValidatorRegistrationRecord registrationFor(const crypto::KeyPair &keyPair,
                                                   std::int64_t timestamp) {
   return core::ValidatorRegistrationRecord(
-      addressFor(key), key, 1,
-      "light-client-metadata-" + key.fingerprint().substr(0, 12), timestamp);
+      addressFor(keyPair.publicKey()), keyPair, 1,
+      "light-client-metadata-" + keyPair.publicKey().fingerprint().substr(0, 12), timestamp);
 }
 
 core::ValidatorRegistry registryWith(const std::vector<std::string> &suffixes) {
   core::ValidatorRegistry registry;
   for (const std::string &suffix : suffixes) {
-    require(registry.registerValidator(registrationFor(publicKeyFor(suffix),
+    require(registry.registerValidator(registrationFor(keyPairFor(suffix),
                                                         kTimestamp + 1))
                 .accepted(),
             "validator " + suffix + " should register");
@@ -198,7 +198,7 @@ ChainFixture buildChainFixture() {
   // validator-set transition the light client must handle correctly —
   // block 2's QC is only valid against registry2, never registry1.
   core::ValidatorRegistry registry2 = registry1;
-  require(registry2.registerValidator(registrationFor(publicKeyFor("d"),
+  require(registry2.registerValidator(registrationFor(keyPairFor("d"),
                                                        kTimestamp + 14))
               .accepted(),
           "validator d should register for height 2");

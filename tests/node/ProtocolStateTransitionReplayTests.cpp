@@ -77,7 +77,7 @@ Signer userSigner() {
 GenesisConfig genesisConfig() {
   return GenesisConfig(
       NetworkParameters::developmentLocal(), kTimestamp,
-      {BootstrapValidatorConfig(validatorKeyPair().publicKey(), 1, 1,
+      {BootstrapValidatorConfig(validatorKeyPair(), 1, 1,
                                 "protocol-replay-validator")},
       {GenesisAccountConfig(userKeyPair().address().value(),
                             Amount::fromRawUnits(1'000'000'000'000LL), 0)},

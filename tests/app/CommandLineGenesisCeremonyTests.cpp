@@ -1,6 +1,6 @@
 // End-to-end coverage for the testnet-candidate genesis ceremony through the
 // CLI: operators create random keys before any genesis exists, a coordinator
-// builds the genesis document from their public keys only, and every
+// builds the genesis document from public keys and their PoPs, and every
 // operator initializes from that document. No testnet-candidate key or
 // genesis is derivable from the source code.
 
@@ -72,6 +72,7 @@ std::string printedValue(const std::string &output, const std::string &label) {
 
 struct OperatorKeys {
   std::string validatorPublicKey;
+  std::string proofOfPossession;
   std::string ownerAddress;
 };
 
@@ -99,6 +100,7 @@ OperatorKeys createOperatorKeys(const std::filesystem::path &dataDir) {
           validator.message());
 
   return {printedValue(validator.message(), "Public key"),
+          printedValue(validator.message(), "Proof of possession"),
           printedValue(owner.message(), "Address")};
 }
 
@@ -112,7 +114,8 @@ genesisCreateArgs(const std::vector<OperatorKeys> &operators,
                                 "--timestamp", std::to_string(kTimestamp)};
   for (const OperatorKeys &keys : operators) {
     args.push_back("--genesis-validator");
-    args.push_back(keys.validatorPublicKey + ":" + keys.ownerAddress);
+    args.push_back(keys.validatorPublicKey + ":" +
+                   keys.proofOfPossession + ":" + keys.ownerAddress);
   }
   args.push_back("--genesis-account");
   args.push_back(operators.front().ownerAddress + ":1000000000");

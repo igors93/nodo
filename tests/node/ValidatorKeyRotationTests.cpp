@@ -42,7 +42,7 @@ ValidatorRegistrationRecord recordFor(const KeyPair &key,
                                       std::int64_t timestamp) {
   return ValidatorRegistrationRecord(
       AddressDerivation::deriveFromPublicKey(key.publicKey()).value(),
-      key.publicKey(), activationEpoch, metadataHash, timestamp);
+      key, activationEpoch, metadataHash, timestamp);
 }
 
 void testValidatorKeyRotationPayloadRoundTrip() {
@@ -55,7 +55,9 @@ void testValidatorKeyRotationPayloadRoundTrip() {
 
   const ValidatorKeyRotationPayload payload(oldAddress, newKey.publicKey(),
                                             "rotation-metadata", 7,
-                                            "operator-approved-rotation");
+                                            "operator-approved-rotation",
+                                            Bls12381SignatureProvider::createProofOfPossession(
+                                                newKey.publicKey(), newKey.privateKeyForSigningOnly()));
 
   require(payload.isValid(), "Rotation payload should be valid.");
   require(
@@ -143,6 +145,8 @@ void testBuilderCreatesSignedValidatorKeyRotationTransaction() {
       TransactionBuildRequest(oldAddress, Amount(), Amount::fromRawUnits(100),
                               1, kNow),
       newValidatorKey.publicKey(), "rotation-metadata", 4, "operator-approved",
+      Bls12381SignatureProvider::createProofOfPossession(
+          newValidatorKey.publicKey(), newValidatorKey.privateKeyForSigningOnly()),
       signer, "chain-test");
 
   require(tx.type() == TransactionType::VALIDATOR_KEY_ROTATE,

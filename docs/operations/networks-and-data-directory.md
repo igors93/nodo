@@ -41,13 +41,15 @@ A network profile should define:
    nodo keys create --network testnet-candidate --data-dir ./node --type user --key-id validator-owner
    ```
 
-   Each command prints a `Public key` and an `Address`. The operator shares only the validator public key and the owner address.
+   The validator command also prints a `Proof of possession`. The operator
+   shares the validator public key, that proof and the owner address; the key
+   file and password remain private.
 
 2. A coordinator builds the genesis document (at least 4 validators; the file is never overwritten):
 
    ```bash
    nodo genesis create --network testnet-candidate --output genesis.nodo \
-     --genesis-validator <BLS_PUBLIC_KEY_HEX>:<OWNER_ADDRESS>   # once per validator
+     --genesis-validator <BLS_PUBLIC_KEY_HEX>:<POP_HEX>:<OWNER_ADDRESS>   # once per validator
      --genesis-account <ADDRESS>:<BALANCE_RAW>                  # optional, repeatable
    ```
 

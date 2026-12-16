@@ -179,7 +179,7 @@ public:
       const core::ValidatorRegistrationRecord record(
           validatorAddress, payload.validatorPublicKey(),
           ValidatorSetSchedule::activationEpoch(height),
-          payload.metadataHash(), now);
+          payload.metadataHash(), now, payload.proofOfPossession());
       const auto registered = m_state.validators.registerPendingValidator(
           record, static_cast<std::uint64_t>(tx.amount().rawUnits()),
           tx.fromAddress());
@@ -264,7 +264,8 @@ public:
 
       const core::ValidatorRegistrationRecord rotatedRecord(
           newValidatorAddress, payload.newValidatorPublicKey(),
-          payload.activationEpoch(), payload.metadataHash(), now);
+          payload.activationEpoch(), payload.metadataHash(), now,
+          payload.proofOfPossession());
       const auto rotated = m_state.validators.rotateValidatorKey(
           tx.toAddress(), rotatedRecord, now);
       if (!rotated.success()) {

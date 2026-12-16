@@ -25,7 +25,7 @@ GenesisConfig minimalGenesisConfig() {
       NetworkParameters::developmentLocal(), kNow,
       {BootstrapValidatorConfig(
           nodo::crypto::KeyPair::createDeterministicBls12381KeyPair("ts-val")
-              .publicKey(),
+              ,
           1, 1, "ts-val-meta")},
       "gap3-test");
 }

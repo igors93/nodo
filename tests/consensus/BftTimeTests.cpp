@@ -58,7 +58,7 @@ Fixture fixture(const std::array<std::uint64_t, 4> &weights,
     const std::string address =
         crypto::AddressDerivation::deriveFromPublicKey(key.publicKey()).value();
     require(result.validators.registerValidator(core::ValidatorRegistrationRecord(
-                address, key.publicKey(), weights[i],
+                address, key, weights[i],
                 "bft-time-validator-" + std::to_string(i), 100),
                 weights[i] * core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS,
                 address)

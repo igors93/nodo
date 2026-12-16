@@ -25,7 +25,7 @@ ValidatorRegistrationRecord makeRecord(
     const auto kp = KeyPair::createDeterministicBls12381KeyPair(seed);
     return ValidatorRegistrationRecord(
         nodo::crypto::AddressDerivation::deriveFromPublicKey(kp.publicKey()).value(),
-        kp.publicKey(),
+        kp,
         activationEpoch,
         "meta-" + seed,
         1900000000

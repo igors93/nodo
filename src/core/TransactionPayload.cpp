@@ -2,6 +2,7 @@
 
 #include "crypto/AddressDerivation.hpp"
 #include "crypto/CryptoAlgorithm.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
 #include "serialization/CanonicalReader.hpp"
 #include "serialization/CanonicalWriter.hpp"
 
@@ -13,9 +14,9 @@ namespace nodo::core {
 
 namespace {
 constexpr const char *REGISTRATION_SCHEMA =
-    "NODO_VALIDATOR_REGISTRATION_PAYLOAD_V1";
+    "NODO_VALIDATOR_REGISTRATION_PAYLOAD_V2";
 constexpr const char *KEY_ROTATION_SCHEMA =
-    "NODO_VALIDATOR_KEY_ROTATION_PAYLOAD_V1";
+    "NODO_VALIDATOR_KEY_ROTATION_PAYLOAD_V2";
 constexpr const char *PROPOSAL_SCHEMA = "NODO_GOVERNANCE_PROPOSAL_PAYLOAD_V1";
 constexpr const char *VOTE_SCHEMA = "NODO_GOVERNANCE_VOTE_PAYLOAD_V2";
 constexpr std::size_t MAX_GOVERNANCE_TITLE_BYTES = 120;
@@ -56,9 +57,11 @@ bool validRatio(std::uint64_t numerator, std::uint64_t denominator) {
 ValidatorRegistrationPayload::ValidatorRegistrationPayload() = default;
 
 ValidatorRegistrationPayload::ValidatorRegistrationPayload(
-    crypto::PublicKey validatorPublicKey, std::string metadataHash)
+    crypto::PublicKey validatorPublicKey, std::string metadataHash,
+    std::string proofOfPossession)
     : m_validatorPublicKey(std::move(validatorPublicKey)),
-      m_metadataHash(std::move(metadataHash)) {}
+      m_metadataHash(std::move(metadataHash)),
+      m_proofOfPossession(std::move(proofOfPossession)) {}
 
 const crypto::PublicKey &
 ValidatorRegistrationPayload::validatorPublicKey() const {
@@ -67,10 +70,15 @@ ValidatorRegistrationPayload::validatorPublicKey() const {
 const std::string &ValidatorRegistrationPayload::metadataHash() const {
   return m_metadataHash;
 }
+const std::string &ValidatorRegistrationPayload::proofOfPossession() const {
+  return m_proofOfPossession;
+}
 bool ValidatorRegistrationPayload::isValid() const {
   return m_validatorPublicKey.isValid() &&
          crypto::isValidatorAlgorithm(m_validatorPublicKey.algorithm()) &&
-         safeScalar(m_metadataHash);
+         safeScalar(m_metadataHash) &&
+         crypto::Bls12381SignatureProvider::verifyProofOfPossession(
+             m_validatorPublicKey, m_proofOfPossession);
 }
 
 std::string ValidatorRegistrationPayload::serialize() const {
@@ -82,6 +90,7 @@ std::string ValidatorRegistrationPayload::serialize() const {
       crypto::cryptoAlgorithmToString(m_validatorPublicKey.algorithm()));
   writer.writeString(m_validatorPublicKey.keyMaterial());
   writer.writeString(m_metadataHash);
+  writer.writeString(m_proofOfPossession);
   return writer.byteString();
 }
 
@@ -95,10 +104,11 @@ ValidatorRegistrationPayload::deserialize(const std::string &serialized) {
   const std::string algorithmStr = reader.readString();
   const std::string keyMaterial = reader.readString();
   const std::string metadataHash = reader.readString();
+  const std::string proofOfPossession = reader.readString();
   ValidatorRegistrationPayload payload(
       crypto::PublicKey(crypto::cryptoAlgorithmFromString(algorithmStr),
                         keyMaterial),
-      metadataHash);
+      metadataHash, proofOfPossession);
   reader.requireFullyConsumed();
   if (!payload.isValid() || payload.serialize() != serialized) {
     throw std::invalid_argument(
@@ -109,16 +119,17 @@ ValidatorRegistrationPayload::deserialize(const std::string &serialized) {
 
 ValidatorKeyRotationPayload::ValidatorKeyRotationPayload()
     : m_oldValidatorAddress(""), m_newValidatorPublicKey(), m_metadataHash(""),
-      m_activationEpoch(0), m_reasonHash("") {}
+      m_activationEpoch(0), m_reasonHash(""), m_proofOfPossession("") {}
 
 ValidatorKeyRotationPayload::ValidatorKeyRotationPayload(
     std::string oldValidatorAddress, crypto::PublicKey newValidatorPublicKey,
     std::string metadataHash, std::uint64_t activationEpoch,
-    std::string reasonHash)
+    std::string reasonHash, std::string proofOfPossession)
     : m_oldValidatorAddress(std::move(oldValidatorAddress)),
       m_newValidatorPublicKey(std::move(newValidatorPublicKey)),
       m_metadataHash(std::move(metadataHash)),
-      m_activationEpoch(activationEpoch), m_reasonHash(std::move(reasonHash)) {}
+      m_activationEpoch(activationEpoch), m_reasonHash(std::move(reasonHash)),
+      m_proofOfPossession(std::move(proofOfPossession)) {}
 
 const std::string &ValidatorKeyRotationPayload::oldValidatorAddress() const {
   return m_oldValidatorAddress;
@@ -140,6 +151,9 @@ std::uint64_t ValidatorKeyRotationPayload::activationEpoch() const {
 const std::string &ValidatorKeyRotationPayload::reasonHash() const {
   return m_reasonHash;
 }
+const std::string &ValidatorKeyRotationPayload::proofOfPossession() const {
+  return m_proofOfPossession;
+}
 
 std::string ValidatorKeyRotationPayload::newValidatorAddress() const {
   if (!m_newValidatorPublicKey.isValid()) {
@@ -153,6 +167,8 @@ bool ValidatorKeyRotationPayload::isValid() const {
   return safeScalar(m_oldValidatorAddress) &&
          m_newValidatorPublicKey.isValid() &&
          crypto::isValidatorAlgorithm(m_newValidatorPublicKey.algorithm()) &&
+         crypto::Bls12381SignatureProvider::verifyProofOfPossession(
+             m_newValidatorPublicKey, m_proofOfPossession) &&
          safeScalar(m_metadataHash) && safeScalar(m_reasonHash) &&
          m_activationEpoch > 0 && !newValidatorAddress().empty() &&
          newValidatorAddress() != m_oldValidatorAddress;
@@ -170,6 +186,7 @@ std::string ValidatorKeyRotationPayload::serialize() const {
   writer.writeString(m_metadataHash);
   writer.writeUInt64(m_activationEpoch);
   writer.writeString(m_reasonHash);
+  writer.writeString(m_proofOfPossession);
   return writer.byteString();
 }
 
@@ -186,11 +203,12 @@ ValidatorKeyRotationPayload::deserialize(const std::string &serialized) {
   const std::string metadataHash = reader.readString();
   const std::uint64_t activationEpoch = reader.readUInt64();
   const std::string reasonHash = reader.readString();
+  const std::string proofOfPossession = reader.readString();
   ValidatorKeyRotationPayload payload(
       oldValidatorAddress,
       crypto::PublicKey(crypto::cryptoAlgorithmFromString(algorithmStr),
                         keyMaterial),
-      metadataHash, activationEpoch, reasonHash);
+      metadataHash, activationEpoch, reasonHash, proofOfPossession);
   reader.requireFullyConsumed();
   if (!payload.isValid() || payload.serialize() != serialized) {
     throw std::invalid_argument(

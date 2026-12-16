@@ -42,10 +42,10 @@ config::GenesisConfig genesisConfig() {
   return config::GenesisConfig(
       config::NetworkParameters::developmentLocal(), kTimestamp,
       {config::BootstrapValidatorConfig(
-           validatorKey("slash-validator-a").publicKey(), 1, 1,
+           validatorKey("slash-validator-a"), 1, 1,
            "slash-validator-a"),
        config::BootstrapValidatorConfig(
-           validatorKey("slash-validator-b").publicKey(), 1, 1,
+           validatorKey("slash-validator-b"), 1, 1,
            "slash-validator-b")},
       {test::fundedConsensusTestAccount(userKey())}, "canonical-slashing-test");
 }

@@ -37,7 +37,7 @@ KeyPair validatorKeyPair() {
 
 GenesisConfig genesisConfig() {
     const BootstrapValidatorConfig validator(
-        validatorKeyPair().publicKey(),
+        validatorKeyPair(),
         1,
         1,
         "monetary-firewall-validator"

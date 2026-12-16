@@ -79,7 +79,7 @@ config::GenesisConfig makeGenesis(const std::vector<NodeSpec> &specs) {
   std::vector<config::BootstrapValidatorConfig> validators;
   validators.reserve(specs.size());
   for (const NodeSpec &spec : specs) {
-    validators.emplace_back(spec.validatorKey.publicKey(), 1, 1'000'000,
+    validators.emplace_back(spec.validatorKey, 1, 1'000'000,
                             "consensus-relay-line-" + spec.nodeId);
   }
 

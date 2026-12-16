@@ -3,6 +3,7 @@
 #include "core/TransactionPayload.hpp"
 #include "crypto/AddressDerivation.hpp"
 #include "crypto/KeyPair.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -16,7 +17,9 @@ void testValidatorRegistrationPayloadIsCanonical() {
     const crypto::KeyPair validator =
         crypto::KeyPair::createDeterministicBls12381KeyPair("payload-validator");
     const core::ValidatorRegistrationPayload payload(
-        validator.publicKey(), "metadata-hash-1");
+        validator.publicKey(), "metadata-hash-1",
+        crypto::Bls12381SignatureProvider::createProofOfPossession(
+            validator.publicKey(), validator.privateKeyForSigningOnly()));
     const auto decoded = core::ValidatorRegistrationPayload::deserialize(payload.serialize());
     require(decoded.validatorPublicKey().serialize() == validator.publicKey().serialize() &&
             decoded.metadataHash() == "metadata-hash-1",

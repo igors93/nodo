@@ -154,9 +154,9 @@ void testIncrementalValidatorMutations() {
     using nodo::core::ValidatorRegistry;
     auto registration = [](const std::string& suffix) {
         const auto key = nodo::crypto::KeyPair::createDeterministicBls12381KeyPair(
-            "state-root-validator-" + suffix).publicKey();
+            "state-root-validator-" + suffix);
         return ValidatorRegistrationRecord(
-            nodo::crypto::AddressDerivation::deriveFromPublicKey(key).value(),
+            nodo::crypto::AddressDerivation::deriveFromPublicKey(key.publicKey()).value(),
             key, 1, "metadata-" + suffix, 1900000000);
     };
     ValidatorRegistry registry;

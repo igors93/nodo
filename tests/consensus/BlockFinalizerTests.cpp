@@ -83,14 +83,14 @@ std::string addressFor(
 }
 
 ValidatorRegistrationRecord registrationFor(
-    const PublicKey& key,
+    const KeyPair& keyPair,
     std::int64_t timestamp
 ) {
     return ValidatorRegistrationRecord(
-        addressFor(key),
-        key,
+        addressFor(keyPair.publicKey()),
+        keyPair,
         1,
-        "block-finalizer-metadata-" + key.fingerprint().substr(0, 12),
+        "block-finalizer-metadata-" + keyPair.publicKey().fingerprint().substr(0, 12),
         timestamp
     );
 }
@@ -99,17 +99,17 @@ ValidatorRegistry validatorRegistryWithThree() {
     ValidatorRegistry registry;
 
     requireCondition(
-        registry.registerValidator(registrationFor(publicKey("a"), kTimestamp + 1)).accepted(),
+        registry.registerValidator(registrationFor(keyPair("a"), kTimestamp + 1)).accepted(),
         "Validator A should register."
     );
 
     requireCondition(
-        registry.registerValidator(registrationFor(publicKey("b"), kTimestamp + 2)).accepted(),
+        registry.registerValidator(registrationFor(keyPair("b"), kTimestamp + 2)).accepted(),
         "Validator B should register."
     );
 
     requireCondition(
-        registry.registerValidator(registrationFor(publicKey("c"), kTimestamp + 3)).accepted(),
+        registry.registerValidator(registrationFor(keyPair("c"), kTimestamp + 3)).accepted(),
         "Validator C should register."
     );
 

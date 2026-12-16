@@ -53,6 +53,30 @@ Addresses should be derived deterministically from public key material and netwo
 
 Every signed protocol object should bind the correct context. A signature should not be valid across unrelated domains if replay would be unsafe.
 
+### BLS validator proof of possession
+
+The development BLS12-381 validator path requires a 96-byte G2 proof of
+possession (192 lowercase hex characters) for each compressed 48-byte G1
+public key. The proof signs the **raw canonical compressed public-key bytes**
+with the dedicated DST
+`NODO_BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_V1`. This DST is separate from
+every transaction, vote, proposal and certificate signing domain. The verifier
+checks both points, their subgroup membership, non-infinity and the pairing.
+Proofs are deterministic, key-bound and have no timestamp.
+
+Registration and key rotation payloads carry the proof in their canonical
+bytes, which the owner's transaction signature commits to. Admission, state
+execution, validator registry and snapshot restore reject missing or invalid
+proofs. Genesis documents require a proof for each bootstrap validator;
+`keys create --type validator` prints one for the genesis ceremony.
+Aggregation requires a verified proof for every distinct signer key. The
+breaking development formats are validator payload V2, genesis document V2
+and protocol-domain codec V3; old formats fail closed.
+
+The normative protocol V1 codec remains separate: it specifies 32-byte
+Ed25519 consensus keys and no BLS fallback. These development BLS proofs do
+not change its canonical objects or vectors.
+
 ## Post-quantum boundary
 
 Post-quantum interfaces are architectural boundaries, not a claim that post-quantum production signatures are active. Any future post-quantum provider must be specified, audited, and compatibility-tested before activation.

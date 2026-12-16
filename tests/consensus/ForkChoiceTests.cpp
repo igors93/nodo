@@ -81,12 +81,12 @@ ValidatorRegistry validatorRegistryWithThree() {
     ValidatorRegistry registry;
 
     for (const std::string& suffix : {"a", "b", "c"}) {
-        const PublicKey key = publicKey(suffix);
+        const KeyPair key = keyPair(suffix);
 
         requireCondition(
             registry.registerValidator(
                 ValidatorRegistrationRecord(
-                    addressFor(key),
+                    addressFor(key.publicKey()),
                     key,
                     1,
                     "fork-choice-metadata-" + suffix,

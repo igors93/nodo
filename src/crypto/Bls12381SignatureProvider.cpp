@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -20,6 +21,8 @@ namespace {
 constexpr std::size_t BLS_PRIVATE_KEY_SIZE = 32;
 constexpr std::size_t BLS_PUBLIC_KEY_SIZE = 48;
 constexpr std::size_t BLS_SIGNATURE_SIZE = 96;
+constexpr char BLS_POP_DST[] =
+    "NODO_BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_V1";
 
 std::vector<unsigned char> requireHexBytes(
     const std::string& hex,
@@ -343,11 +346,74 @@ bool Bls12381SignatureProvider::isValidPrivateKeyMaterial(
     }
 }
 
+std::string Bls12381SignatureProvider::createProofOfPossession(
+    const PublicKey& publicKey, const PrivateKey& privateKey
+) {
+    if (publicKey.algorithm() != CryptoAlgorithm::BLS12_381 ||
+        privateKey.algorithm() != CryptoAlgorithm::BLS12_381 ||
+        !isValidPublicKeyMaterial(publicKey.keyMaterial())) {
+        throw std::invalid_argument("BLS proof requires a valid BLS public key and private key.");
+    }
+    const auto privateBytes = requireHexBytes(
+        privateKey.keyMaterialForSigningOnly(), BLS_PRIVATE_KEY_SIZE, "BLS private key");
+    const blst_scalar scalar = scalarFromPrivateKey(privateBytes);
+    if (publicKey.keyMaterial() != publicKeyFromScalar(scalar)) {
+        throw std::invalid_argument("BLS proof public key does not match private key.");
+    }
+    const auto publicBytes = requireHexBytes(
+        publicKey.keyMaterial(), BLS_PUBLIC_KEY_SIZE, "BLS public key");
+    blst_p2 hashPoint;
+    blst_hash_to_g2(&hashPoint, publicBytes.data(), publicBytes.size(),
+                    reinterpret_cast<const unsigned char*>(BLS_POP_DST),
+                    sizeof(BLS_POP_DST) - 1U, nullptr, 0);
+    blst_p2 proofPoint;
+    blst_sign_pk_in_g1(&proofPoint, &hashPoint, &scalar);
+    std::array<unsigned char, BLS_SIGNATURE_SIZE> output = {};
+    blst_p2_compress(output.data(), &proofPoint);
+    return hexEncode(output.data(), output.size());
+}
+
+bool Bls12381SignatureProvider::verifyProofOfPossession(
+    const PublicKey& publicKey, const std::string& proofHex
+) {
+    if (publicKey.algorithm() != CryptoAlgorithm::BLS12_381 ||
+        !isValidPublicKeyMaterial(publicKey.keyMaterial()) ||
+        !hasHexByteSize(proofHex, BLS_SIGNATURE_SIZE)) {
+        return false;
+    }
+    try {
+        const auto publicBytes = hexDecode(publicKey.keyMaterial());
+        const auto proofBytes = hexDecode(proofHex);
+        if (hexEncode(publicBytes) != publicKey.keyMaterial() ||
+            hexEncode(proofBytes) != proofHex) {
+            return false;
+        }
+        blst_p1_affine publicPoint;
+        blst_p2_affine proofPoint;
+        if (blst_p1_uncompress(&publicPoint, publicBytes.data()) != BLST_SUCCESS ||
+            !blst_p1_affine_in_g1(&publicPoint) ||
+            blst_p1_affine_is_inf(&publicPoint) ||
+            blst_p2_uncompress(&proofPoint, proofBytes.data()) != BLST_SUCCESS ||
+            !blst_p2_affine_in_g2(&proofPoint) ||
+            blst_p2_affine_is_inf(&proofPoint)) {
+            return false;
+        }
+        return blst_core_verify_pk_in_g1(
+            &publicPoint, &proofPoint, true, publicBytes.data(), publicBytes.size(),
+            reinterpret_cast<const unsigned char*>(BLS_POP_DST),
+            sizeof(BLS_POP_DST) - 1U, nullptr, 0) == BLST_SUCCESS;
+    } catch (...) {
+        return false;
+    }
+}
+
 Signature Bls12381SignatureProvider::aggregateSignatures(
     const std::vector<Signature>& signatures,
+    const std::vector<std::string>& proofsOfPossession,
     std::int64_t createdAt
 ) {
-    if (signatures.empty() || createdAt <= 0) {
+    if (signatures.empty() || signatures.size() != proofsOfPossession.size() ||
+        createdAt <= 0) {
         throw std::invalid_argument("BLS aggregate signature input is invalid.");
     }
 
@@ -356,13 +422,22 @@ Signature Bls12381SignatureProvider::aggregateSignatures(
     blst_p2 aggregateSigPoint;
     blst_p1 aggregatePubKeyPoint;
     bool initialized = false;
+    std::set<std::string> seenKeys;
 
-    for (const Signature& signature : signatures) {
+    for (std::size_t index = 0; index < signatures.size(); ++index) {
+        const Signature& signature = signatures[index];
         if (!signature.isValid() ||
             signature.suite() != first.suite() ||
             signature.domain() != first.domain() ||
             signature.algorithm() != CryptoAlgorithm::BLS12_381) {
             throw std::invalid_argument("BLS aggregate signature contains incompatible signatures.");
+        }
+        if (!verifyProofOfPossession(signature.publicKey(),
+                                     proofsOfPossession[index])) {
+            throw std::invalid_argument("BLS aggregate signature contains a key without valid proof of possession.");
+        }
+        if (!seenKeys.insert(signature.publicKey().keyMaterial()).second) {
+            throw std::invalid_argument("BLS aggregate signature repeats a signer key.");
         }
 
         // Aggregate the signature points (G2).
@@ -397,6 +472,11 @@ Signature Bls12381SignatureProvider::aggregateSignatures(
             blst_p2_add_or_double_affine(&aggregateSigPoint, &aggregateSigPoint, &sigAffine);
             blst_p1_add_or_double_affine(&aggregatePubKeyPoint, &aggregatePubKeyPoint, &pubKeyAffine);
         }
+    }
+
+    if (blst_p1_is_inf(&aggregatePubKeyPoint) ||
+        blst_p2_is_inf(&aggregateSigPoint)) {
+        throw std::invalid_argument("BLS aggregate signature is the point at infinity.");
     }
 
     std::array<unsigned char, BLS_SIGNATURE_SIZE> sigOutput = {};

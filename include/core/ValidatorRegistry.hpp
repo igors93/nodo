@@ -4,6 +4,7 @@
 #include "crypto/Address.hpp"
 #include "crypto/Hash256.hpp"
 #include "crypto/PublicKey.hpp"
+#include "crypto/KeyPair.hpp"
 #include "core/SparseMerkleTree.hpp"
 
 #include <cstdint>
@@ -46,6 +47,13 @@ public:
                               crypto::PublicKey validatorPublicKey,
                               std::uint64_t activationEpoch,
                               std::string metadataHash,
+                              std::int64_t registeredAt,
+                              std::string proofOfPossession);
+
+  ValidatorRegistrationRecord(std::string validatorAddress,
+                              const crypto::KeyPair &validatorKeyPair,
+                              std::uint64_t activationEpoch,
+                              std::string metadataHash,
                               std::int64_t registeredAt);
 
   const std::string &validatorAddress() const;
@@ -53,6 +61,7 @@ public:
   std::uint64_t activationEpoch() const;
   const std::string &metadataHash() const;
   std::int64_t registeredAt() const;
+  const std::string &proofOfPossession() const;
 
   std::string publicKeyFingerprint() const;
 
@@ -68,6 +77,9 @@ private:
   std::uint64_t m_activationEpoch;
   std::string m_metadataHash;
   std::int64_t m_registeredAt;
+  std::string m_proofOfPossession;
+  // Fields have no mutators; copies carry the result verified at construction.
+  bool m_verifiedPossession;
 };
 
 class ValidatorRegistryEntry {

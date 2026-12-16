@@ -84,7 +84,7 @@ config::GenesisConfig buildGenesis() {
         kTimestamp,
         {
             config::BootstrapValidatorConfig(
-                localValidatorKey().publicKey(), 1, 1, "local-lifecycle-validator"
+                localValidatorKey(), 1, 1, "local-lifecycle-validator"
             )
         },
         {

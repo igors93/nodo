@@ -26,7 +26,7 @@ namespace nodo::config {
  */
 class GenesisDocumentCodec {
 public:
-  static constexpr const char *VERSION = "NODO_GENESIS_DOCUMENT_V1";
+  static constexpr const char *VERSION = "NODO_GENESIS_DOCUMENT_V2";
 
   // Serializes the genesis without judging it; decode() is the validator.
   // Throws std::invalid_argument if a field cannot be represented in the

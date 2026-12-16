@@ -123,7 +123,7 @@ void testPartialReplayMatchesFullReplay() {
       config::NetworkParameters::developmentLocal(), kTs,
       {config::BootstrapValidatorConfig(
           crypto::KeyPair::createDeterministicBls12381KeyPair("snap-val")
-              .publicKey(),
+              ,
           1, 1, "snap-val-meta")},
       {config::GenesisAccountConfig("gap6-account",
                                     utils::Amount::fromRawUnits(5000), 0)},

@@ -53,7 +53,7 @@ std::string addressFor(const KeyPair& keyPair) {
 ValidatorRegistrationRecord registrationFor(const KeyPair& keyPair) {
     return ValidatorRegistrationRecord(
         addressFor(keyPair),
-        keyPair.publicKey(),
+        keyPair,
         1,
         "qc-precommit-only-metadata-" + keyPair.publicKey().fingerprint().substr(0, 12),
         kTimestamp

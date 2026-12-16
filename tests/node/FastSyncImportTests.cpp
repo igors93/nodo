@@ -55,7 +55,7 @@ Signer userSigner() {
 GenesisConfig genesisConfig() {
   return GenesisConfig(
       NetworkParameters::developmentLocal(), kTimestamp,
-      {BootstrapValidatorConfig(validatorKey().publicKey(), 1, 1,
+      {BootstrapValidatorConfig(validatorKey(), 1, 1,
                                 "fastsync-validator",
                                 userKey().address().value())},
       {GenesisAccountConfig(userKey().address().value(),

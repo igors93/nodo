@@ -142,7 +142,7 @@ BootstrapValidatorConfig validator(
     const std::string& metadata
 ) {
     return BootstrapValidatorConfig(
-        localValidatorKeyPair().publicKey(),
+        localValidatorKeyPair(),
         1,
         1,
         metadata

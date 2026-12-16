@@ -52,10 +52,8 @@ public:
 };
 
 crypto::KeyPair validatorKey() {
-  return crypto::KeyPair(crypto::PublicKey(crypto::CryptoAlgorithm::BLS12_381,
-                                           std::string(96, 'a')),
-                         crypto::PrivateKey(crypto::CryptoAlgorithm::BLS12_381,
-                                            std::string(64, 'b')));
+  return crypto::KeyPair::createDeterministicBls12381KeyPair(
+      "canonical-slashing-validator");
 }
 
 consensus::DoubleVoteEvidence
@@ -80,7 +78,7 @@ void testAppliesVerifiedEvidenceOnce() {
 
   core::ValidatorRegistry validators;
   const core::ValidatorRegistrationRecord registration(
-      key.address().value(), key.publicKey(), 1, "canonical-slashing-validator",
+      key.address().value(), key, 1, "canonical-slashing-validator",
       kTimestamp);
   require(validators.registerValidator(registration).success(),
           "Test validator must register.");
@@ -177,7 +175,7 @@ void testAppliesProposerEquivocationAsTombstoneAndStakeSlash() {
 
   core::ValidatorRegistry validators;
   const core::ValidatorRegistrationRecord registration(
-      key.address().value(), key.publicKey(), 1,
+      key.address().value(), key, 1,
       "canonical-proposer-equivocation-validator", kTimestamp);
   require(validators.registerValidator(registration).success(),
           "Test proposer must register.");
@@ -230,7 +228,7 @@ void testHistoricalKeyRemainsSlashableAfterRotation() {
 
   core::ValidatorRegistry validators;
   require(validators.registerValidator(core::ValidatorRegistrationRecord(
-              oldAddress, oldKey.publicKey(), 1, "rotating", kTimestamp))
+              oldAddress, oldKey, 1, "rotating", kTimestamp))
               .success(),
           "Original validator must register.");
   core::ValidatorSetHistory history;
@@ -242,7 +240,7 @@ void testHistoricalKeyRemainsSlashableAfterRotation() {
                                      utils::Amount::fromRawUnits(1'000'000)));
   require(validators.rotateValidatorKey(
               oldAddress,
-              core::ValidatorRegistrationRecord(newAddress, newKey.publicKey(),
+              core::ValidatorRegistrationRecord(newAddress, newKey,
                                                 3, "rotated", kTimestamp + 1),
               kTimestamp + 1)
               .success(),
@@ -285,7 +283,7 @@ void testExpiredEvidenceCannotBeFinalized() {
   const auto evidence = evidenceFor(key, provider);
   core::ValidatorRegistry validators;
   require(validators.registerValidator(core::ValidatorRegistrationRecord(
-              key.address().value(), key.publicKey(), 1, "expiry", kTimestamp))
+              key.address().value(), key, 1, "expiry", kTimestamp))
               .success(),
           "Expiry fixture requires a validator.");
   core::ValidatorSetHistory history;

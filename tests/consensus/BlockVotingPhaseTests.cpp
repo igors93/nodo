@@ -35,7 +35,7 @@ config::GenesisConfig minimalGenesis() {
       config::NetworkParameters::developmentLocal(), kTs,
       {config::BootstrapValidatorConfig(
           crypto::KeyPair::createDeterministicBls12381KeyPair("vote-val")
-              .publicKey(),
+              ,
           1, 1, "vote-val-meta")},
       {test::fundedConsensusTestAccount(userKey())}, "block-voting-phase-test");
 }

@@ -50,7 +50,7 @@ GenesisConfig genesisConfig() {
     return GenesisConfig(
         NetworkParameters::developmentLocal(),
         kTimestamp,
-        {BootstrapValidatorConfig(validatorKeyPair().publicKey(), 1, 1, "sd-validator")},
+        {BootstrapValidatorConfig(validatorKeyPair(), 1, 1, "sd-validator")},
         {GenesisAccountConfig(userKeyPair().address().value(), Amount::fromRawUnits(1000000000000LL), 0)},
         "sd-test-genesis"
     );

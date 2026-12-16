@@ -2,6 +2,8 @@
 #include "node/SlashingEvidenceSync.hpp"
 
 #include "crypto/AddressDerivation.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
+#include "crypto/KeyPair.hpp"
 #include "crypto/CryptoSuiteId.hpp"
 #include "crypto/PrivateKey.hpp"
 #include "crypto/SignatureProvider.hpp"
@@ -67,16 +69,9 @@ struct TestKey {
 };
 
 TestKey validatorKey() {
-    return {
-        crypto::PublicKey(
-            crypto::CryptoAlgorithm::BLS12_381,
-            std::string(96, 'a')
-        ),
-        crypto::PrivateKey(
-            crypto::CryptoAlgorithm::BLS12_381,
-            std::string(64, 'b')
-        )
-    };
+    const auto pair = crypto::KeyPair::createDeterministicBls12381KeyPair(
+        "sync-evidence-validator");
+    return {pair.publicKey(), pair.privateKeyForSigningOnly()};
 }
 
 consensus::DoubleVoteEvidence evidenceFor(
@@ -107,7 +102,9 @@ core::ValidatorSetHistory historyFor(const TestKey& key) {
     core::ValidatorRegistry registry;
     assert(registry.registerValidator(
         core::ValidatorRegistrationRecord(
-            key.address(), key.publicKey, 1, "sync-validator", kNow - 10
+            key.address(), key.publicKey, 1, "sync-validator", kNow - 10,
+            crypto::Bls12381SignatureProvider::createProofOfPossession(
+                key.publicKey, key.privateKey)
         )
     ).success());
     core::ValidatorSetHistory history;

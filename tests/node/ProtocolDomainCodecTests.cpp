@@ -378,7 +378,7 @@ core::ValidatorRegistry buildValidatorsFixture() {
         crypto::AddressDerivation::deriveFromPublicKey(keyPair.publicKey())
             .value();
     const core::ValidatorRegistrationRecord record(
-        address, keyPair.publicKey(), 1, "metadata-" + fixture.seed,
+        address, keyPair, 1, "metadata-" + fixture.seed,
         kTimestamp);
     const core::ValidatorRegistryEntry entry(
         record, fixture.status, kTimestamp + 1, fixture.stakeAmount,

@@ -34,7 +34,7 @@ config::GenesisConfig minimalGenesis() {
         config::NetworkParameters::developmentLocal(),
         kTs,
         { config::BootstrapValidatorConfig(
-            crypto::KeyPair::createDeterministicBls12381KeyPair("prop-val").publicKey(),
+            crypto::KeyPair::createDeterministicBls12381KeyPair("prop-val"),
             1, 1, "prop-val-meta"
           ) },
         { test::fundedConsensusTestAccount(userKey()) },

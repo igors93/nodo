@@ -11,7 +11,7 @@ namespace {
 
 nodo::config::BootstrapValidatorConfig makeValidator(const std::string& seed) {
     return nodo::config::BootstrapValidatorConfig(
-        nodo::crypto::KeyPair::createDeterministicBls12381KeyPair(seed).publicKey(),
+        nodo::crypto::KeyPair::createDeterministicBls12381KeyPair(seed),
         1,
         100,
         "meta-hash"

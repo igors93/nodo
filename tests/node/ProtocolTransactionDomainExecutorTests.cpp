@@ -4,6 +4,7 @@
 #include "core/TransactionExecutionRouter.hpp"
 #include "core/TransactionPayload.hpp"
 #include "crypto/AddressDerivation.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/KeyPair.hpp"
 #include "node/FeeEconomics.hpp"
 #include "node/ProtocolTransactionDomainExecutor.hpp"
@@ -37,7 +38,7 @@ Fixture fixture() {
           .value();
   core::ValidatorRegistry validators;
   const core::ValidatorRegistrationRecord record(
-      address, validator.publicKey(), 1, "domain-validator-meta", kTimestamp);
+      address, validator, 1, "domain-validator-meta", kTimestamp);
   require(validators
               .registerPendingValidator(
                   record,
@@ -254,7 +255,9 @@ void testValidatorRegistrationExitAndUnjail() {
       crypto::AddressDerivation::deriveFromPublicKey(newValidator.publicKey())
           .value();
   const core::ValidatorRegistrationPayload registration(
-      newValidator.publicKey(), "new-validator-meta");
+      newValidator.publicKey(), "new-validator-meta",
+      crypto::Bls12381SignatureProvider::createProofOfPossession(
+          newValidator.publicKey(), newValidator.privateKeyForSigningOnly()));
   const auto registered =
       execute(tx(core::TransactionType::VALIDATOR_REGISTER, newAddress,
                  core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS, 1,

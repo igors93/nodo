@@ -45,7 +45,7 @@ KeyPair validatorKeyPair() {
 
 BootstrapValidatorConfig validator() {
     return BootstrapValidatorConfig(
-        validatorKeyPair().publicKey(),
+        validatorKeyPair(),
         1,
         1,
         "protocol-invariant-checker-validator"

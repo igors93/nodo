@@ -96,7 +96,7 @@ config::GenesisConfig genesisConfig() {
   // transactions, only consensus votes and quorum certificates.
   return config::GenesisConfig(
       config::NetworkParameters::developmentLocal(), kTimestamp,
-      {config::BootstrapValidatorConfig(validatorKey().publicKey(), 1, 1,
+      {config::BootstrapValidatorConfig(validatorKey(), 1, 1,
                                         "treasury-execution-e2e-validator",
                                         userKey().address().value())},
       {config::GenesisAccountConfig(userKey().address().value(),

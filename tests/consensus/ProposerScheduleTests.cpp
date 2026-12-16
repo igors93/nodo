@@ -15,7 +15,7 @@ nodo::core::ValidatorRegistry makeRegistry(int count) {
         const auto kp = nodo::crypto::KeyPair::createDeterministicBls12381KeyPair(seed);
         const nodo::core::ValidatorRegistrationRecord record(
             kp.address().value(),
-            kp.publicKey(),
+            kp,
             1,
             "meta-hash-" + std::to_string(i),
             1000

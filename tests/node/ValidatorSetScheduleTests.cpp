@@ -18,7 +18,7 @@ std::string add(core::ValidatorRegistry &registry, const std::string &name,
       "validator-set-schedule-" + name);
   const std::string address = key.address().value();
   const core::ValidatorRegistrationRecord record(
-      address, key.publicKey(), activationEpoch, "schedule-" + name,
+      address, key, activationEpoch, "schedule-" + name,
       1900000000);
   assert(registry.registerValidator(record, weight,
                                     owner.empty() ? address : owner).accepted());
@@ -92,7 +92,7 @@ void testPendingIdentityDoesNotEnterConsensusSnapshot() {
       "validator-set-schedule-pending-new");
   const std::string address = key.address().value();
   const core::ValidatorRegistrationRecord record(
-      address, key.publicKey(), 3, "pending-new", 1900000001);
+      address, key, 3, "pending-new", 1900000001);
   assert(target.registerPendingValidator(record, 1'000'000, address).accepted());
   const auto selected = node::ValidatorSetSchedule::project(old, target, 3);
   assert(!selected.hasValidator(address));
@@ -140,7 +140,7 @@ void testRotationNeverAssignsOneOwnersStakeToBothKeys() {
       "validator-set-schedule-rotation-new");
   const std::string newAddress = newKey.address().value();
   const core::ValidatorRegistrationRecord newRecord(
-      newAddress, newKey.publicKey(), 3, "rotation-new", 1900000001);
+      newAddress, newKey, 3, "rotation-new", 1900000001);
   assert(target.rotateValidatorKey(oldAddress, newRecord, 1900000001).success());
 
   const auto premature = node::ValidatorSetSchedule::project(old, target, 2);

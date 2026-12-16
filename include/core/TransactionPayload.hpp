@@ -12,10 +12,12 @@ class ValidatorRegistrationPayload {
 public:
   ValidatorRegistrationPayload();
   ValidatorRegistrationPayload(crypto::PublicKey validatorPublicKey,
-                               std::string metadataHash);
+                               std::string metadataHash,
+                               std::string proofOfPossession);
 
   const crypto::PublicKey &validatorPublicKey() const;
   const std::string &metadataHash() const;
+  const std::string &proofOfPossession() const;
   bool isValid() const;
   std::string serialize() const;
   static ValidatorRegistrationPayload
@@ -24,6 +26,7 @@ public:
 private:
   crypto::PublicKey m_validatorPublicKey;
   std::string m_metadataHash;
+  std::string m_proofOfPossession;
 };
 
 class ValidatorKeyRotationPayload {
@@ -33,13 +36,15 @@ public:
                               crypto::PublicKey newValidatorPublicKey,
                               std::string metadataHash,
                               std::uint64_t activationEpoch,
-                              std::string reasonHash);
+                              std::string reasonHash,
+                              std::string proofOfPossession);
 
   const std::string &oldValidatorAddress() const;
   const crypto::PublicKey &newValidatorPublicKey() const;
   const std::string &metadataHash() const;
   std::uint64_t activationEpoch() const;
   const std::string &reasonHash() const;
+  const std::string &proofOfPossession() const;
 
   std::string newValidatorAddress() const;
   bool isValid() const;
@@ -52,6 +57,7 @@ private:
   std::string m_metadataHash;
   std::uint64_t m_activationEpoch;
   std::string m_reasonHash;
+  std::string m_proofOfPossession;
 };
 
 enum class GovernanceProposalType { PARAMETER_CHANGE, TREASURY_SPEND, TEXT };

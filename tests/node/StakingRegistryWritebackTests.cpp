@@ -71,7 +71,7 @@ GenesisConfig genesisConfig() {
         kTimestamp,
         {
             BootstrapValidatorConfig(
-                validatorKeyPair().publicKey(),
+                validatorKeyPair(),
                 1, 1,
                 "staking-writeback-validator"
             )

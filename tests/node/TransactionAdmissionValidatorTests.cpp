@@ -6,6 +6,7 @@
 #include "core/TransactionPayload.hpp"
 #include "core/TransactionTypePolicy.hpp"
 #include "crypto/AddressDerivation.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/Ed25519SignatureProvider.hpp"
 #include "crypto/KeyStore.hpp"
 #include "crypto/SignatureProvider.hpp"
@@ -143,7 +144,9 @@ supportedTransaction(core::TransactionType type, const crypto::KeyPair &keyPair,
         crypto::AddressDerivation::deriveFromPublicKey(validator.publicKey())
             .value();
     data = core::ValidatorRegistrationPayload(validator.publicKey(),
-                                              "validator-metadata-hash")
+                                              "validator-metadata-hash",
+                                              crypto::Bls12381SignatureProvider::createProofOfPossession(
+                                                  validator.publicKey(), validator.privateKeyForSigningOnly()))
                .serialize();
   }
   if (type == core::TransactionType::VALIDATOR_KEY_ROTATE) {
@@ -158,7 +161,9 @@ supportedTransaction(core::TransactionType type, const crypto::KeyPair &keyPair,
                  .value();
     data = core::ValidatorKeyRotationPayload(
                target, newValidator.publicKey(), "validator-rotation-metadata",
-               1, "validator-rotation-reason")
+               1, "validator-rotation-reason",
+               crypto::Bls12381SignatureProvider::createProofOfPossession(
+                   newValidator.publicKey(), newValidator.privateKeyForSigningOnly()))
                .serialize();
   }
   core::Transaction tx =

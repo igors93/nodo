@@ -1,6 +1,7 @@
 #include "utils/HashString.hpp"
 #include "utils/SafeScalar.hpp"
 #include "config/NetworkParameters.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
 #include "config/ProtocolVersion.hpp"
 
 #include "consensus/QuorumThreshold.hpp"
@@ -348,16 +349,31 @@ NetworkParameters NetworkParameters::testnetCandidate() {
 
 BootstrapValidatorConfig::BootstrapValidatorConfig()
     : m_validatorPublicKey(), m_activationEpoch(0), m_bootstrapWeight(0),
-      m_metadataHash(""), m_ownerAddress("") {}
+      m_metadataHash(""), m_ownerAddress(""), m_proofOfPossession(""),
+      m_verifiedPossession(false) {}
 
 BootstrapValidatorConfig::BootstrapValidatorConfig(
     crypto::PublicKey validatorPublicKey, std::uint64_t activationEpoch,
     std::uint32_t bootstrapWeight, std::string metadataHash,
-    std::string ownerAddress)
+    std::string ownerAddress, std::string proofOfPossession)
     : m_validatorPublicKey(std::move(validatorPublicKey)),
       m_activationEpoch(activationEpoch), m_bootstrapWeight(bootstrapWeight),
       m_metadataHash(std::move(metadataHash)),
-      m_ownerAddress(std::move(ownerAddress)) {}
+      m_ownerAddress(std::move(ownerAddress)),
+      m_proofOfPossession(std::move(proofOfPossession)),
+      m_verifiedPossession(
+          crypto::Bls12381SignatureProvider::verifyProofOfPossession(
+              m_validatorPublicKey, m_proofOfPossession)) {}
+
+BootstrapValidatorConfig::BootstrapValidatorConfig(
+    const crypto::KeyPair &validatorKeyPair, std::uint64_t activationEpoch,
+    std::uint32_t bootstrapWeight, std::string metadataHash,
+    std::string ownerAddress)
+    : BootstrapValidatorConfig(
+          validatorKeyPair.publicKey(), activationEpoch, bootstrapWeight,
+          std::move(metadataHash), std::move(ownerAddress),
+          crypto::Bls12381SignatureProvider::createProofOfPossession(
+              validatorKeyPair.publicKey(), validatorKeyPair.privateKeyForSigningOnly())) {}
 
 const crypto::PublicKey &BootstrapValidatorConfig::validatorPublicKey() const {
   return m_validatorPublicKey;
@@ -379,6 +395,10 @@ const std::string &BootstrapValidatorConfig::ownerAddress() const {
   return m_ownerAddress;
 }
 
+const std::string &BootstrapValidatorConfig::proofOfPossession() const {
+  return m_proofOfPossession;
+}
+
 std::string BootstrapValidatorConfig::validatorAddress() const {
   if (!m_validatorPublicKey.isValid()) {
     return "";
@@ -395,6 +415,7 @@ std::string BootstrapValidatorConfig::effectiveOwnerAddress() const {
 bool BootstrapValidatorConfig::isValid() const {
   return m_validatorPublicKey.isValid() && m_activationEpoch > 0 &&
          m_bootstrapWeight > 0 && isSafeScalar(m_metadataHash) &&
+         m_verifiedPossession &&
          (m_ownerAddress.empty() || isSafeScalar(m_ownerAddress)) &&
          !validatorAddress().empty();
 }
@@ -409,7 +430,8 @@ std::string BootstrapValidatorConfig::serialize() const {
       << ";activationEpoch=" << m_activationEpoch
       << ";bootstrapWeight=" << m_bootstrapWeight
       << ";metadataHash=" << m_metadataHash
-      << ";ownerAddress=" << m_ownerAddress << "}";
+      << ";ownerAddress=" << m_ownerAddress
+      << ";proofOfPossession=" << m_proofOfPossession << "}";
 
   return oss.str();
 }
@@ -641,7 +663,7 @@ GenesisBuildResult GenesisBuilder::build(const GenesisConfig &genesisConfig) {
     const core::ValidatorRegistrationRecord registration(
         validator.validatorAddress(), validator.validatorPublicKey(),
         validator.activationEpoch(), validator.metadataHash(),
-        genesisConfig.genesisTimestamp());
+        genesisConfig.genesisTimestamp(), validator.proofOfPossession());
 
     const std::uint64_t bootstrapStake =
         std::max(static_cast<std::uint64_t>(validator.bootstrapWeight()),

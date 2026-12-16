@@ -1296,7 +1296,7 @@ CommandLineInterface::executeKeysCreate(const CommandLineOptions &options) {
   if (randomKeys) {
     output << "Nodo key created from the operating system CSPRNG.\n"
            << "Keep the key file and its password private; share only the "
-              "public key and address.\n";
+              "public key, proof of possession, and address.\n";
   } else {
     output << "Nodo development key created.\n"
            << "WARNING: this key is deterministically derived from the "
@@ -1318,6 +1318,21 @@ CommandLineInterface::executeKeysCreate(const CommandLineOptions &options) {
            << "Provider: " << created.metadata().provider() << "\n"
            << "Network profile: " << created.metadata().networkProfile() << "\n"
            << "Key file: " << created.path().string() << "\n";
+    if (created.metadata().keyType() == crypto::KeyStoreKeyType::VALIDATOR) {
+      const auto loaded = crypto::KeyStore::loadKey(
+          directoryConfig.keysDirectoryPath(), created.metadata().keyId(),
+          password);
+      if (!loaded.loaded()) {
+        return CommandLineResult::failure(CommandLineStatus::COMMAND_FAILED,
+                                          "Cannot produce validator PoP: " +
+                                              loaded.reason() + "\n");
+      }
+      output << "Proof of possession: "
+             << crypto::Bls12381SignatureProvider::createProofOfPossession(
+                    loaded.keyPair().publicKey(),
+                    loaded.keyPair().privateKeyForSigningOnly())
+             << "\n";
+    }
   }
 
   return CommandLineResult::success(output.str());
@@ -1440,7 +1455,7 @@ CommandLineInterface::executeGenesisCreate(const CommandLineOptions &options) {
     return CommandLineResult::failure(
         CommandLineStatus::INVALID_ARGUMENTS,
         "genesis create requires --genesis-validator "
-        "BLS_PUBLIC_KEY_HEX:OWNER_ADDRESS for each bootstrap validator.\n");
+        "BLS_PUBLIC_KEY_HEX:POP_HEX:OWNER_ADDRESS for each bootstrap validator.\n");
   }
 
   std::error_code existsError;
@@ -1456,13 +1471,16 @@ CommandLineInterface::executeGenesisCreate(const CommandLineOptions &options) {
   std::vector<config::BootstrapValidatorConfig> validators;
   for (std::size_t index = 0; index < options.genesisValidators.size();
        ++index) {
-    const auto [publicKeyHex, ownerAddress] =
+    const auto [publicKeyHex, proofAndOwner] =
         splitColonPair("--genesis-validator", options.genesisValidators[index],
-                       "BLS_PUBLIC_KEY_HEX:OWNER_ADDRESS");
+                       "BLS_PUBLIC_KEY_HEX:POP_HEX:OWNER_ADDRESS");
+    const auto [proofHex, ownerAddress] =
+        splitColonPair("--genesis-validator", proofAndOwner,
+                       "POP_HEX:OWNER_ADDRESS");
     validators.emplace_back(
         crypto::PublicKey(crypto::CryptoAlgorithm::BLS12_381, publicKeyHex), 1,
         1, params.networkName() + "-genesis-validator-" + std::to_string(index),
-        ownerAddress);
+        ownerAddress, proofHex);
   }
 
   std::vector<config::GenesisAccountConfig> accounts;

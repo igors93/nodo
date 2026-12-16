@@ -470,9 +470,18 @@ contract is not wire-compatible with the current development runtime.
   `crypto::Signature` carries `createdAt`, which is serialized with the signature but not signed: both providers sign `bindMessage(message, domain)` only. A relayer can change the bytes of a transaction, vote or QC without invalidating any signature. Byte comparisons of finalized records, as in `PersistentBlockStateSync`, then become unreliable.
   *Fix:* remove `createdAt` from signatures, or bind it into the signed message.
 
-- [ ] **2.7 · High · No BLS proof of possession.**
+- [x] **2.7 · High · No BLS proof of possession.**
   `VALIDATOR_REGISTER` and `VALIDATOR_KEY_ROTATE` carry a BLS public key authorized only by the owner's Ed25519 signature (`TransactionBuilder::buildSignedValidatorRegistration`), so anyone can register someone else's key. `Bls12381SignatureProvider::aggregateSignatures` adds public keys without proof of possession, which allows a rogue-key attack if aggregation is ever used.
   *Fix:* require a proof of possession under a dedicated DST at registration and at rotation.
+  *Completed:* the development BLS path now requires a canonical, key-bound
+  96-byte PoP under its dedicated DST in validator registration, key rotation,
+  genesis, registry restoration and aggregation. The owner-signed transaction
+  commits to the proof; invalid or missing proofs fail closed. Development
+  payload, genesis and state-codec versions were advanced while the normative
+  Ed25519 V1 codec and vectors remain unchanged. Rogue-key, tampering,
+  authorization, canonical encoding and propagation tests pass. The complete
+  Windows CTest run passed all 351 applicable tests; the eight existing
+  POSIX-only tests remain disabled by the unchanged configuration.
 
 - [ ] **2.8 · Medium · Quorum certificates are O(n).**
   A QC carries every individual vote and is verified signature by signature.

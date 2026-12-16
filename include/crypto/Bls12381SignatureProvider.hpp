@@ -40,8 +40,16 @@ public:
         const std::string& keyMaterial
     );
 
+    // Hex-encoded 96-byte G2 proof over the canonical compressed G1 key.
+    // This proof uses a dedicated DST, independent of transaction/vote signing.
+    static std::string createProofOfPossession(
+        const PublicKey& publicKey, const PrivateKey& privateKey);
+    static bool verifyProofOfPossession(
+        const PublicKey& publicKey, const std::string& proofHex);
+
     static Signature aggregateSignatures(
         const std::vector<Signature>& signatures,
+        const std::vector<std::string>& proofsOfPossession,
         std::int64_t createdAt
     );
 };

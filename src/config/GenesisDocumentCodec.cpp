@@ -122,6 +122,8 @@ std::string GenesisDocumentCodec::encode(const GenesisConfig &genesis) {
                             validator.validatorPublicKey().algorithm()));
     fields.emplace_back(validatorField(index, "publicKey"),
                         validator.validatorPublicKey().keyMaterial());
+    fields.emplace_back(validatorField(index, "proofOfPossession"),
+                        validator.proofOfPossession());
     fields.emplace_back(validatorField(index, "activationEpoch"),
                         std::to_string(validator.activationEpoch()));
     fields.emplace_back(validatorField(index, "bootstrapWeight"),
@@ -191,7 +193,7 @@ GenesisConfig GenesisDocumentCodec::decode(const std::string &contents) {
       "genesisMemo",   "validatorCount", "accountCount"};
 
   for (std::uint64_t index = 0; index < validatorCount; ++index) {
-    for (const char *name : {"algorithm", "publicKey", "activationEpoch",
+    for (const char *name : {"algorithm", "publicKey", "proofOfPossession", "activationEpoch",
                              "bootstrapWeight", "metadataHash",
                              "ownerAddress"}) {
       allowedFields.insert(validatorField(index, name));
@@ -259,7 +261,8 @@ GenesisConfig GenesisDocumentCodec::decode(const std::string &contents) {
         crypto::PublicKey(crypto::CryptoAlgorithm::BLS12_381, publicKeyHex),
         activationEpoch, static_cast<std::uint32_t>(bootstrapWeight),
         document.requireField(validatorField(index, "metadataHash")),
-        ownerAddress);
+        ownerAddress,
+        document.requireField(validatorField(index, "proofOfPossession")));
 
     if (!validator.isValid()) {
       throw std::invalid_argument("Genesis document validator " +

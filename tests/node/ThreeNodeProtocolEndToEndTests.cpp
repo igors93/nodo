@@ -103,7 +103,7 @@ config::GenesisConfig makeGenesis(const std::array<NodeSpec, 3> &specs) {
       4'000'000, 2'000'000, 1'000'000};
   for (std::size_t index = 0; index < specs.size(); ++index) {
     const NodeSpec &spec = specs[index];
-    validators.emplace_back(spec.validatorKey.publicKey(), 1,
+    validators.emplace_back(spec.validatorKey, 1,
                             kStakeWeights[index],
                             "three-node-e2e-" + spec.nodeId);
   }

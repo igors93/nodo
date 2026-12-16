@@ -32,7 +32,7 @@ std::pair<ValidatorRegistry, std::string> registryWithOneValidator() {
 
     ValidatorRegistrationRecord reg(
         address,
-        kp.publicKey(),
+        kp,
         1,
         "gap2-meta",
         kNow

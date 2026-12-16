@@ -1,6 +1,7 @@
 #include "config/GenesisRegistry.hpp"
 
 #include "crypto/AddressDerivation.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/KeyPair.hpp"
 #include "crypto/PublicKey.hpp"
 #include "utils/Amount.hpp"
@@ -13,6 +14,12 @@ namespace {
 
 crypto::PublicKey deterministicValidatorKey(const std::string &seed) {
   return crypto::KeyPair::createDeterministicBls12381KeyPair(seed).publicKey();
+}
+
+std::string deterministicValidatorProof(const std::string &seed) {
+  const auto key = crypto::KeyPair::createDeterministicBls12381KeyPair(seed);
+  return crypto::Bls12381SignatureProvider::createProofOfPossession(
+      key.publicKey(), key.privateKeyForSigningOnly());
 }
 
 crypto::PublicKey deterministicUserKey(const std::string &seed) {
@@ -34,7 +41,8 @@ GenesisConfig buildSoakGenesis() {
         deterministicValidatorKey(GenesisRegistry::soakValidatorKeySeed(index)),
         1, 1, "localnet-soak-validator-" + std::to_string(index),
         ownerAddressForSeed(
-            GenesisRegistry::soakValidatorOwnerKeySeed(index)));
+            GenesisRegistry::soakValidatorOwnerKeySeed(index)),
+        deterministicValidatorProof(GenesisRegistry::soakValidatorKeySeed(index)));
   }
 
   const std::string userAddress =
@@ -62,7 +70,8 @@ GenesisConfig buildLocalnetGenesis() {
       {BootstrapValidatorConfig(
           deterministicValidatorKey("nodo-localnet-validator-seed"), 1, 1,
           "localnet-genesis-validator",
-          ownerAddressForSeed(GenesisRegistry::localnetValidatorOwnerKeySeed()))},
+          ownerAddressForSeed(GenesisRegistry::localnetValidatorOwnerKeySeed()),
+          deterministicValidatorProof("nodo-localnet-validator-seed"))},
       {GenesisAccountConfig(userAddress,
                             utils::Amount::fromRawUnits(1000000000000), 0)},
       "nodo-localnet-genesis");

@@ -3,6 +3,8 @@
 
 #include "core/ProtocolLimits.hpp"
 #include "crypto/AddressDerivation.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
+#include "crypto/KeyPair.hpp"
 #include "crypto/CryptoSuiteId.hpp"
 #include "crypto/PrivateKey.hpp"
 #include "crypto/SignatureProvider.hpp"
@@ -67,16 +69,9 @@ struct TestKey {
 };
 
 TestKey validatorKey(char marker) {
-    return TestKey{
-        crypto::PublicKey(
-            crypto::CryptoAlgorithm::BLS12_381,
-            std::string(96, marker)
-        ),
-        crypto::PrivateKey(
-            crypto::CryptoAlgorithm::BLS12_381,
-            std::string(64, static_cast<char>(marker + 1))
-        )
-    };
+    const auto pair = crypto::KeyPair::createDeterministicBls12381KeyPair(
+        std::string("gossip-evidence-") + marker);
+    return {pair.publicKey(), pair.privateKeyForSigningOnly()};
 }
 
 consensus::DoubleVoteEvidence makeEvidence(
@@ -119,7 +114,9 @@ core::ValidatorSetHistory validatorHistory(const TestKey& key) {
     core::ValidatorRegistry validators;
     assert(validators.registerValidator(
         core::ValidatorRegistrationRecord(
-            key.address(), key.publicKey, 1, "validator", kNow - 10
+            key.address(), key.publicKey, 1, "validator", kNow - 10,
+            crypto::Bls12381SignatureProvider::createProofOfPossession(
+                key.publicKey, key.privateKey)
         )
     ).success());
     core::ValidatorSetHistory history;

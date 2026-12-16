@@ -34,7 +34,7 @@ std::string registerValidator(
     const std::string address = key.address().value();
     const core::ValidatorRegistrationRecord registration(
         address,
-        key.publicKey(),
+        key,
         1,
         "epoch-weight-" + suffix,
         kTimestamp

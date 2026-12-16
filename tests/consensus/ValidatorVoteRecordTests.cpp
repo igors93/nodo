@@ -70,15 +70,15 @@ std::string validatorAddress(
 }
 
 ValidatorRegistrationRecord registrationFor(
-    const PublicKey& key,
+    const KeyPair& keyPair,
     std::uint64_t activationEpoch,
     std::int64_t timestamp
 ) {
     return ValidatorRegistrationRecord(
-        validatorAddress(key),
-        key,
+        validatorAddress(keyPair.publicKey()),
+        keyPair,
         activationEpoch,
-        "consensus-validator-metadata-" + key.fingerprint().substr(0, 12),
+        "consensus-validator-metadata-" + keyPair.publicKey().fingerprint().substr(0, 12),
         timestamp
     );
 }
@@ -116,21 +116,21 @@ ValidatorRegistry registryWithThreeValidators() {
 
     requireCondition(
         registry.registerValidator(
-            registrationFor(publicKey("a"), 1, kTimestamp + 1)
+            registrationFor(keyPair("a"), 1, kTimestamp + 1)
         ).accepted(),
         "Validator A registration should be accepted."
     );
 
     requireCondition(
         registry.registerValidator(
-            registrationFor(publicKey("b"), 1, kTimestamp + 2)
+            registrationFor(keyPair("b"), 1, kTimestamp + 2)
         ).accepted(),
         "Validator B registration should be accepted."
     );
 
     requireCondition(
         registry.registerValidator(
-            registrationFor(publicKey("c"), 1, kTimestamp + 3)
+            registrationFor(keyPair("c"), 1, kTimestamp + 3)
         ).accepted(),
         "Validator C registration should be accepted."
     );
@@ -244,7 +244,7 @@ void testQuorumCertificateRequiresMoreThanTwoThirds() {
 
 void testQuorumCertificateRejectsNoncanonicalHigherMetadata() {
     ValidatorRegistry registry = registryWithThreeValidators();
-    const auto fourth = registrationFor(publicKey("d"), 1, kTimestamp + 4);
+    const auto fourth = registrationFor(keyPair("d"), 1, kTimestamp + 4);
     requireCondition(registry.registerValidator(fourth).accepted(),
                      "Fourth validator should register.");
 
@@ -308,14 +308,14 @@ void testQuorumRejectsUnregisteredVoter() {
 
     requireCondition(
         registry.registerValidator(
-            registrationFor(publicKey("a"), 1, kTimestamp + 30)
+            registrationFor(keyPair("a"), 1, kTimestamp + 30)
         ).accepted(),
         "Validator A registration should be accepted."
     );
 
     requireCondition(
         registry.registerValidator(
-            registrationFor(publicKey("b"), 1, kTimestamp + 31)
+            registrationFor(keyPair("b"), 1, kTimestamp + 31)
         ).accepted(),
         "Validator B registration should be accepted."
     );

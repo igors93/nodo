@@ -81,7 +81,7 @@ void testWrongGenesisRejected() {
         kTs,
         {
             config::BootstrapValidatorConfig(
-                crypto::KeyPair::createDeterministicBls12381KeyPair("wrong-validator-seed").publicKey(),
+                crypto::KeyPair::createDeterministicBls12381KeyPair("wrong-validator-seed"),
                 1, 1, "wrong-validator"
             )
         },
