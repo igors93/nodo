@@ -1,6 +1,6 @@
 #include "economics/EpochTreasuryReport.hpp"
 
-#include "crypto/hash.h"
+#include "crypto/CheckedHash.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -19,9 +19,7 @@ std::string computeSpendRecordsDigest(
 ) {
     if (records.empty()) {
         // Canonical empty digest: hash of the empty string.
-        char buf[NODO_HASH_BUFFER_SIZE] = {};
-        nodo_hash_string("treasury-spend-records:empty", buf, NODO_HASH_BUFFER_SIZE);
-        return std::string(buf);
+        return crypto::checkedHashCString("treasury-spend-records:empty");
     }
 
     // Sort records by spendId for canonical ordering.
@@ -48,9 +46,7 @@ std::string computeSpendRecordsDigest(
                   << rec->epoch();
     }
 
-    char buf[NODO_HASH_BUFFER_SIZE] = {};
-    nodo_hash_string(canonical.str().c_str(), buf, NODO_HASH_BUFFER_SIZE);
-    return std::string(buf);
+    return crypto::checkedHashCString(canonical.str());
 }
 
 } // namespace

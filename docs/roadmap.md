@@ -419,9 +419,19 @@ contract is not wire-compatible with the current development runtime.
   documents and data directories. The binary codec and schema versions are
   bumped. Hash-derived IDs inside text records remain under 2.12.
 
-- [ ] **2.3 · High · Hash failures are silent.**
+- [x] **2.3 · High · Hash failures are silent.**
   `nodo_hash_bytes` ([`hash.c`](../src/crypto/hash.c)) returns `void` and writes an empty string when OpenSSL fails. Callers can compare two empty "hashes" as equal.
   *Fix:* make hashing failure fatal or propagated.
+  *Implemented:* both hexadecimal helpers return explicit success or failure,
+  clear stale output on failure, and publish a complete 64-character digest
+  only after the checked binary SHA-256 operation succeeds. The OpenSSL context,
+  algorithm, initialization, updates, finalization and 32-byte result length
+  are checked. C++ callers propagate failures or, for P2P evidence capture,
+  record the failure and skip persistence. Discovery uses the 32-byte digest
+  directly instead of decoding hex with a zero-byte fallback. Known V1 vectors,
+  invalid arguments, provider failure injection and caller propagation pass;
+  the full Windows CTest run passed all 349 applicable tests. Eight POSIX-only
+  real-TCP tests remain disabled on Windows by the existing test configuration.
 
 - [ ] **2.4 · High · The Merkle tree is mutable.**
   `MerkleTree::buildRoot` sorts leaves, so their order is not committed. It also duplicates the last node on odd levels: `[a,b,c]` and `[a,b,c,c]` produce the same root (the CVE-2012-2459 class). The tree size is not committed either.

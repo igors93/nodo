@@ -1,6 +1,6 @@
 #include "economics/EpochRewardDistributor.hpp"
 
-#include "crypto/hash.h"
+#include "crypto/CheckedHash.hpp"
 
 #include <limits>
 #include <map>
@@ -741,15 +741,7 @@ std::string EpochRewardDistributor::buildWorkSummaryHash(
             << ";policyVersion=" << policyVersion
             << "}";
 
-    char output[NODO_HASH_BUFFER_SIZE] = {0};
-
-    nodo_hash_string(
-        payload.str().c_str(),
-        output,
-        sizeof(output)
-    );
-
-    return std::string(output);
+    return crypto::checkedHashCString(payload.str());
 }
 
 } // namespace nodo::economics

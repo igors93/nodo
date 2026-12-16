@@ -1,6 +1,6 @@
 #include "p2p/Peer.hpp"
 
-#include "crypto/hash.h"
+#include "crypto/CheckedHash.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -130,11 +130,9 @@ std::string PeerMetadata::identityKey() const {
             return static_cast<char>(std::tolower(character));
         }
     );
-    char digest[NODO_HASH_BUFFER_SIZE] = {};
     const std::string payload =
         "NODO_PEER_IDENTITY_V1|" + canonicalFingerprint;
-    nodo_hash_string(payload.c_str(), digest, sizeof(digest));
-    return "peer-key-" + std::string(digest);
+    return "peer-key-" + crypto::checkedHashCString(payload);
 }
 
 PeerMetadata PeerMetadata::withHeartbeat(std::int64_t lastSeenAt) const {

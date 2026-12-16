@@ -234,6 +234,16 @@ if(NODO_TESTS_GROUPED)
     endforeach()
 endif()
 
+# Compile the real hash boundary with interposed OpenSSL calls in a dedicated
+# executable. It must not share symbols with the normal grouped test runner.
+add_executable(nodo_hash_failure_injection
+    fault_tests/HashFailureInjectionTests.cpp)
+target_link_libraries(nodo_hash_failure_injection PRIVATE nodo_core)
+target_compile_options(nodo_hash_failure_injection PRIVATE -UNDEBUG)
+nodo_copy_mingw_runtime_dlls(nodo_hash_failure_injection)
+add_test(NAME crypto_HashFailureInjectionTests
+    COMMAND nodo_hash_failure_injection)
+
 if(TEST node_RealTcpThreeNodeEndToEndTests)
     if(WIN32)
         set_tests_properties(node_RealTcpThreeNodeEndToEndTests

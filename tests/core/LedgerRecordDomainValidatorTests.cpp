@@ -10,7 +10,7 @@
 #include "economics/ValidatorPenaltyRecord.hpp"
 #include "economics/ValidatorScoreRecord.hpp"
 #include "utils/Amount.hpp"
-#include "crypto/hash.h"
+#include "crypto/CheckedHash.hpp"
 
 #include <cassert>
 #include <iostream>
@@ -32,20 +32,17 @@ LedgerRecord buildRawRecord(
     const std::string& sourceIdPrefix,
     const std::string& payload
 ) {
-    char hashBuf[NODO_HASH_BUFFER_SIZE] = {};
-    nodo_hash_string(payload.c_str(), hashBuf, sizeof(hashBuf));
-    const std::string payloadHash(hashBuf);
+    const std::string payloadHash = nodo::crypto::checkedHashCString(payload);
 
     const std::string sourceId = sourceIdPrefix + "-" + payloadHash.substr(0, 8);
 
-    char idBuf[NODO_HASH_BUFFER_SIZE] = {};
     const std::string idInput = "LedgerRecordId{type=" +
         ledgerRecordTypeToString(type) + ";sourceId=" + sourceId +
         ";payloadHash=" + payloadHash + ";timestamp=" + std::to_string(kTs) + "}";
-    nodo_hash_string(idInput.c_str(), idBuf, sizeof(idBuf));
+    const std::string id = nodo::crypto::checkedHashCString(idInput);
 
     return LedgerRecord::fromPersistedFields(
-        nodo::crypto::Hash256::parseHex(std::string(idBuf)),
+        nodo::crypto::Hash256::parseHex(id),
         type,
         sourceId,
         payload,

@@ -1,6 +1,6 @@
 #include "crypto/Address.hpp"
 
-#include "crypto/hash.h"
+#include "crypto/CheckedHash.hpp"
 
 #include <sstream>
 #include <utility>
@@ -113,18 +113,9 @@ bool Address::hasValidChecksum(
 std::string Address::computeChecksum(
     const std::string& body
 ) {
-    char output[NODO_HASH_BUFFER_SIZE] = {0};
-
     const std::string payload =
         "NODO_ADDRESS_CHECKSUM_V1|" + body;
-
-    nodo_hash_string(
-        payload.c_str(),
-        output,
-        sizeof(output)
-    );
-
-    return std::string(output).substr(0, checksumHexSize());
+    return checkedHashCString(payload).substr(0, checksumHexSize());
 }
 
 } // namespace nodo::crypto

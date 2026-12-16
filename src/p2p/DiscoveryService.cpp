@@ -1,4 +1,5 @@
 #include "p2p/DiscoveryService.hpp"
+#include "crypto/Hash256.hpp"
 #include "utils/Time.hpp"
 
 #include <algorithm>
@@ -535,20 +536,8 @@ std::size_t DiscoveryService::getBucketIndex(const std::string& peerId) {
 }
 
 std::array<unsigned char, 32> DiscoveryService::idHash(const std::string& id) {
-    char hexOutput[NODO_HASH_BUFFER_SIZE] = {0};
-    nodo_hash_string(id.c_str(), hexOutput, sizeof(hexOutput));
-
-    std::array<unsigned char, 32> bytes = {0};
-    // Parse hex characters back to bytes
-    for (std::size_t i = 0; i < 32; ++i) {
-        std::string byteString = std::string(hexOutput).substr(i * 2, 2);
-        try {
-            bytes[i] = static_cast<unsigned char>(std::stoul(byteString, nullptr, 16));
-        } catch (...) {
-            bytes[i] = 0;
-        }
-    }
-    return bytes;
+    const auto digest = crypto::sha256(std::string_view(id.c_str()));
+    return digest.bytes();
 }
 
 std::array<unsigned char, 32> DiscoveryService::xorDist(

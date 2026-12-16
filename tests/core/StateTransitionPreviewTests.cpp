@@ -16,7 +16,7 @@
 #include "crypto/PublicKey.hpp"
 #include "crypto/SignatureBundle.hpp"
 #include "crypto/SigningDomain.hpp"
-#include "crypto/hash.h"
+#include "crypto/CheckedHash.hpp"
 #include "economics/MintRecord.hpp"
 #include "utils/Amount.hpp"
 
@@ -89,13 +89,7 @@ core::LedgerRecord record(
 std::string hashString(
     const std::string& value
 ) {
-    char output[NODO_HASH_BUFFER_SIZE] = {0};
-    nodo_hash_string(
-        value.c_str(),
-        output,
-        sizeof(output)
-    );
-    return std::string(output);
+    return crypto::checkedHashCString(value);
 }
 
 core::LedgerRecord persistedTransactionRecord(

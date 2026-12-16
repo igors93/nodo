@@ -2,7 +2,7 @@
 
 #include "crypto/Hex.hpp"
 #include "crypto/SigningPayload.hpp"
-#include "crypto/hash.h"
+#include "crypto/CheckedHash.hpp"
 
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -83,13 +83,11 @@ std::array<unsigned char, ED25519_KEY_SIZE> seedToPrivateBytes(
         throw std::invalid_argument("Ed25519 deterministic seed cannot be empty.");
     }
 
-    char hash[NODO_HASH_BUFFER_SIZE] = {0};
     const std::string material =
         "NODO_ED25519_TEST_KEY_SEED_V1|" + seed;
-    nodo_hash_string(material.c_str(), hash, sizeof(hash));
 
     const std::vector<unsigned char> bytes =
-        hexDecode(std::string(hash));
+        hexDecode(checkedHashCString(material));
 
     std::array<unsigned char, ED25519_KEY_SIZE> output = {};
     std::copy(

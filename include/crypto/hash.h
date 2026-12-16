@@ -47,18 +47,20 @@ int nodo_hash_digest(
 );
 
 /*
- * Legacy hexadecimal helpers for textual identifiers of the development
- * text formats. They write an empty string on failure (roadmap 2.3); protocol
- * hashes must use the binary functions above.
+ * Hexadecimal helpers for textual identifiers of the development text
+ * formats. Return 1 only after writing exactly 64 lowercase hex digits and
+ * a terminator. Return 0 on invalid arguments or provider failure. On failure
+ * a writable output buffer is cleared at its first byte; callers must check
+ * the return value and must never use the output as a digest.
  */
-void nodo_hash_bytes(
+int nodo_hash_bytes(
     const unsigned char* input,
     unsigned long long input_size,
     char* output,
     unsigned int output_size
 );
 
-void nodo_hash_string(
+int nodo_hash_string(
     const char* input,
     char* output,
     unsigned int output_size

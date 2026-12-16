@@ -1,15 +1,13 @@
 #include "economics/GovernanceTransitionProof.hpp"
 
-#include "crypto/hash.h"
+#include "crypto/CheckedHash.hpp"
 
 namespace nodo::economics {
 
 namespace {
 
 std::string hashCanonical(const std::string& canonical) {
-    char output[NODO_HASH_BUFFER_SIZE] = {0};
-    nodo_hash_string(canonical.c_str(), output, sizeof(output));
-    return std::string(output);
+    return crypto::checkedHashCString(canonical);
 }
 
 std::string canonicalString(

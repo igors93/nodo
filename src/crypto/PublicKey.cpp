@@ -1,6 +1,6 @@
 #include "crypto/PublicKey.hpp"
 #include "crypto/Hex.hpp"
-#include "crypto/hash.h"
+#include "crypto/CheckedHash.hpp"
 
 #include <sstream>
 #include <utility>
@@ -43,12 +43,8 @@ bool PublicKey::isValid() const {
 }
 
 std::string PublicKey::fingerprint() const {
-    char output[65] = {0};
     const std::string data = serialize();
-
-    nodo_hash_string(data.c_str(), output, sizeof(output));
-
-    return std::string(output);
+    return checkedHashCString(data);
 }
 
 std::string PublicKey::serialize() const {

@@ -8,7 +8,7 @@
 #include "crypto/Signature.hpp"
 #include "crypto/SignatureVerificationResult.hpp"
 #include "crypto/SigningDomain.hpp"
-#include "crypto/hash.h"
+#include "crypto/CheckedHash.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -44,8 +44,6 @@ std::string testOnlySignatureHex(
     const PublicKey& publicKey,
     SigningDomain domain
 ) {
-    char output[NODO_HASH_BUFFER_SIZE] = {0};
-
     const std::string payload =
         "NODO_TEST_ONLY_AUDITED_PROVIDER_V1|" +
         nodo::crypto::signingDomainToString(domain) +
@@ -54,13 +52,7 @@ std::string testOnlySignatureHex(
         "|" +
         publicKey.serialize();
 
-    nodo_hash_string(
-        payload.c_str(),
-        output,
-        sizeof(output)
-    );
-
-    return std::string(output);
+    return nodo::crypto::checkedHashCString(payload);
 }
 
 /*

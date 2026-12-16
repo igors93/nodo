@@ -21,11 +21,11 @@ std::string hashString(
 ) {
     char output[NODO_HASH_BUFFER_SIZE] = {0};
 
-    nodo_hash_string(
+    requireCondition(nodo_hash_string(
         input.c_str(),
         output,
         sizeof(output)
-    );
+    ) == 1, "nodo_hash_string failed.");
 
     return std::string(output);
 }
@@ -107,17 +107,49 @@ void testBytesApiMatchesStringApi() {
     const std::string input = "nodo-byte-api-check";
     char bytesOutput[NODO_HASH_BUFFER_SIZE] = {0};
 
-    nodo_hash_bytes(
+    requireCondition(nodo_hash_bytes(
         reinterpret_cast<const unsigned char*>(input.data()),
         static_cast<unsigned long long>(input.size()),
         bytesOutput,
         sizeof(bytesOutput)
-    );
+    ) == 1, "nodo_hash_bytes failed.");
 
     requireCondition(
         std::string(bytesOutput) == hashString(input),
         "nodo_hash_bytes does not match nodo_hash_string."
     );
+}
+
+void testInvalidArgumentsNeverProduceHashes() {
+    char output[NODO_HASH_BUFFER_SIZE];
+    std::memset(output, 'x', sizeof(output));
+    requireCondition(nodo_hash_string(nullptr, output, sizeof(output)) == 0 &&
+                         output[0] == '\0',
+                     "Null string must fail and clear stale output.");
+    std::memset(output, 'x', sizeof(output));
+    requireCondition(nodo_hash_bytes(nullptr, 1, output, sizeof(output)) == 0 &&
+                         output[0] == '\0',
+                     "Null nonempty bytes must fail and clear stale output.");
+    std::memset(output, 'x', sizeof(output));
+    requireCondition(nodo_hash_string("abc", output, NODO_HASH_BUFFER_SIZE - 1) == 0 &&
+                         output[0] == '\0',
+                     "Short buffer must fail and clear stale output.");
+    requireCondition(nodo_hash_string("abc", nullptr, sizeof(output)) == 0,
+                     "Null output must fail.");
+    requireCondition(nodo_hash_string("abc", output, 0) == 0,
+                     "Zero-length output must fail.");
+    requireCondition(nodo_hash_bytes(nullptr, 0, output, sizeof(output)) == 1 &&
+                         std::string(output) == hashString(""),
+                     "Empty byte input is valid and must not become an empty digest.");
+}
+
+void testOverlappingInputAndOutput() {
+    char buffer[NODO_HASH_BUFFER_SIZE] = "abc";
+    requireCondition(nodo_hash_bytes(
+                         reinterpret_cast<const unsigned char*>(buffer), 3,
+                         buffer, sizeof(buffer)) == 1 &&
+                         std::string(buffer) == hashString("abc"),
+                     "Overlapping input and output changed the preimage.");
 }
 
 } // namespace
@@ -128,6 +160,8 @@ int main() {
         testKnownSha256Vectors();
         testHashShapeAndDeterminism();
         testBytesApiMatchesStringApi();
+        testInvalidArgumentsNeverProduceHashes();
+        testOverlappingInputAndOutput();
 
         std::cout << "Nodo crypto hash tests passed.\n";
         return 0;

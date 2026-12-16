@@ -1,6 +1,6 @@
 #include "economics/GenesisRewardRecord.hpp"
 
-#include "crypto/hash.h"
+#include "crypto/CheckedHash.hpp"
 
 #include <sstream>
 #include <stdexcept>
@@ -182,18 +182,9 @@ std::string GenesisRewardRecord::deterministicId() const {
         throw std::logic_error("Invalid GenesisRewardRecord has no deterministic id.");
     }
 
-    char output[NODO_HASH_BUFFER_SIZE] = {0};
-
     const std::string payload =
         "NODO_GENESIS_REWARD_RECORD_V1|" + serialize();
-
-    nodo_hash_string(
-        payload.c_str(),
-        output,
-        sizeof(output)
-    );
-
-    return std::string(output);
+    return crypto::checkedHashCString(payload);
 }
 
 core::CoinLot GenesisRewardRecord::createRewardCoinLot(

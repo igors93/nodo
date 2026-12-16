@@ -1,6 +1,6 @@
 #include "crypto/AddressDerivation.hpp"
 
-#include "crypto/hash.h"
+#include "crypto/CheckedHash.hpp"
 
 #include <stdexcept>
 
@@ -46,36 +46,18 @@ bool AddressDerivation::verifyAddressForPublicKey(
 std::string AddressDerivation::computeAddressPayloadHex(
     const PublicKey& publicKey
 ) {
-    char output[NODO_HASH_BUFFER_SIZE] = {0};
-
     const std::string payload =
         "NODO_ADDRESS_DERIVATION_V1|" +
         publicKey.serialize();
-
-    nodo_hash_string(
-        payload.c_str(),
-        output,
-        sizeof(output)
-    );
-
-    return std::string(output).substr(0, Address::payloadHexSize());
+    return checkedHashCString(payload).substr(0, Address::payloadHexSize());
 }
 
 std::string AddressDerivation::computeChecksum(
     const std::string& body
 ) {
-    char output[NODO_HASH_BUFFER_SIZE] = {0};
-
     const std::string payload =
         "NODO_ADDRESS_CHECKSUM_V1|" + body;
-
-    nodo_hash_string(
-        payload.c_str(),
-        output,
-        sizeof(output)
-    );
-
-    return std::string(output).substr(0, Address::checksumHexSize());
+    return checkedHashCString(payload).substr(0, Address::checksumHexSize());
 }
 
 } // namespace nodo::crypto

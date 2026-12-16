@@ -4,7 +4,7 @@
 #include "core/Block.hpp"
 #include "core/Blockchain.hpp"
 #include "core/LedgerRecord.hpp"
-#include "crypto/hash.h"
+#include "crypto/CheckedHash.hpp"
 
 #include <cassert>
 #include <iostream>
@@ -17,20 +17,17 @@ nodo::crypto::Hash256 root(char c) { return nodo::test::repeatedHash(c); }
 
 nodo::core::LedgerRecord record(const std::string &payload,
                                 std::int64_t timestamp) {
-  char payloadHashBuf[NODO_HASH_BUFFER_SIZE] = {};
-  nodo_hash_string(payload.c_str(), payloadHashBuf, sizeof(payloadHashBuf));
-  const std::string payloadHash(payloadHashBuf);
+  const std::string payloadHash = nodo::crypto::checkedHashCString(payload);
   const std::string sourceId = "sync-recovery-test-" + payloadHash.substr(0, 8);
 
   const std::string idInput =
       "LedgerRecordId{type=TRANSACTION;sourceId=" + sourceId +
       ";payloadHash=" + payloadHash +
       ";timestamp=" + std::to_string(timestamp) + "}";
-  char idBuf[NODO_HASH_BUFFER_SIZE] = {};
-  nodo_hash_string(idInput.c_str(), idBuf, sizeof(idBuf));
+  const std::string id = nodo::crypto::checkedHashCString(idInput);
 
   return nodo::core::LedgerRecord::fromPersistedFields(
-      nodo::crypto::Hash256::parseHex(idBuf),
+      nodo::crypto::Hash256::parseHex(id),
       nodo::core::LedgerRecordType::TRANSACTION, sourceId, payload,
       nodo::crypto::Hash256::parseHex(payloadHash), timestamp);
 }

@@ -2,7 +2,7 @@
 
 #include "crypto/Hex.hpp"
 #include "crypto/SigningPayload.hpp"
-#include "crypto/hash.h"
+#include "crypto/CheckedHash.hpp"
 
 #include <blst.h>
 #include <openssl/rand.h>
@@ -97,13 +97,11 @@ std::array<unsigned char, BLS_PRIVATE_KEY_SIZE> seedToIkm(
         throw std::invalid_argument("BLS deterministic seed cannot be empty.");
     }
 
-    char hash[NODO_HASH_BUFFER_SIZE] = {0};
     const std::string material =
         "NODO_BLS12381_TEST_KEY_SEED_V1|" + seed;
-    nodo_hash_string(material.c_str(), hash, sizeof(hash));
 
     const std::vector<unsigned char> bytes =
-        hexDecode(std::string(hash));
+        hexDecode(checkedHashCString(material));
 
     std::array<unsigned char, BLS_PRIVATE_KEY_SIZE> output = {};
     std::copy(

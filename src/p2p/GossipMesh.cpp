@@ -4,7 +4,7 @@
 #include "core/ProtocolLimits.hpp"
 #include "p2p/AuthenticatedSessionTransport.hpp"
 
-#include "crypto/hash.h"
+#include "crypto/CheckedHash.hpp"
 #include "economics/ProtocolEvidence.hpp"
 #include "storage/ProtocolEvidenceStore.hpp"
 
@@ -1008,22 +1008,22 @@ void GossipMesh::recordInvalidMessage(const std::string &nodeId,
     }
   }
 
-  m_lastEvidenceAt[coalescingKey] = now;
-
   // Bind evidence to the offending payload when an application layer
   // supplies the original envelope; transport failures fall back to reason.
-  char digestBuf[NODO_HASH_BUFFER_SIZE] = {};
   const std::string digestSource =
       envelope == nullptr ? reason : envelope->payload();
-  nodo_hash_string(digestSource.c_str(), digestBuf, NODO_HASH_BUFFER_SIZE);
-  const std::string payloadDigest(digestBuf);
-
   // Evidence id encodes subject, type, and timestamp to be unique per event.
   const std::string evidenceIdRaw =
       "p2p-evidence:" + identityKey + ":" + ruleId + ":" + std::to_string(now);
-  char idBuf[NODO_HASH_BUFFER_SIZE] = {};
-  nodo_hash_string(evidenceIdRaw.c_str(), idBuf, NODO_HASH_BUFFER_SIZE);
-  const std::string evidenceId(idBuf);
+  std::string payloadDigest;
+  std::string evidenceId;
+  try {
+    payloadDigest = crypto::checkedHashCString(digestSource);
+    evidenceId = crypto::checkedHashCString(evidenceIdRaw);
+  } catch (const std::exception &error) {
+    m_evidenceCaptureHealth.recordFailure(error.what(), now);
+    return;
+  }
 
   const economics::ProtocolEvidence evidence(
       evidenceId, evidenceType, identityKey, m_config.localNodeId(),
@@ -1035,6 +1035,7 @@ void GossipMesh::recordInvalidMessage(const std::string &nodeId,
     return;
   }
 
+  m_lastEvidenceAt[coalescingKey] = now;
   try {
     m_evidenceStore->save(evidence);
     m_evidenceCaptureHealth.recordSuccess();
