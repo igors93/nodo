@@ -700,7 +700,7 @@ void testRealTcpThreeNodeLifecycle() {
     for (const std::size_t index : onlineIndices) {
       require(blockHashAt(specs[index], 1) == finalizedHash,
               "Online validators finalized different block hashes.");
-      verifyTransactionFinalized(specs[index], transaction.id());
+      verifyTransactionFinalized(specs[index], transaction.id().toHex());
     }
 
     children.stop(restartIndex);
@@ -723,7 +723,7 @@ void testRealTcpThreeNodeLifecycle() {
             "Lagging node did not authenticate and synchronize block 1.");
     require(blockHashAt(specs[laggingIndex], 1) == finalizedHash,
             "Lagging node synchronized a different block hash.");
-    verifyTransactionFinalized(specs[laggingIndex], transaction.id());
+    verifyTransactionFinalized(specs[laggingIndex], transaction.id().toHex());
     verifyAccountNonce(specs[laggingIndex]);
 
     children.stop(laggingIndex);

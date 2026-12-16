@@ -104,7 +104,7 @@ void testTwoHopTransactionPropagation() {
     }
 
     for (const NodeSpec &spec : specs) {
-      verifyTransactionFinalized(spec, transaction.id(), 1);
+      verifyTransactionFinalized(spec, transaction.id().toHex(), 1);
     }
 
     nodes.stopAll();
