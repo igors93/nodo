@@ -33,6 +33,7 @@ check each part on its own. They are generated without any node code by
 | `state_leaves` | A leaf and value hash for all 13 state domains |
 | `system_records` | A record and ID for all ten tags |
 | `network_messages` | A signed envelope for all 21 message types |
+| `state_pages` | Three range proofs over one seven-leaf state |
 | `invalid` | Inputs a decoder MUST reject, each with the rule it breaks |
 
 All secret seeds in these files are public test values. Never use them.
@@ -95,26 +96,109 @@ The linked JSON file supplies each complete `bytes_hex`, size, kind and raw
 SHA-256 checksum. The checksum below is for transfer integrity; consensus IDs
 still use the domain-separated `H` rule above. The full proposal and its
 compact header share the same Ed25519 signature.
-The proposal fixture has a PREVOTE QC for valid round zero. Nested objects have the same
+The proposal fixture proposes in round 1 a value that another validator
+created in round 0, with its PREVOTE QC. At height 1 it has no parent QC.
+Nested objects have the same
 schema bytes with a `u32` length and without a second eight-byte prefix.
 
 | Kind | Object | Bytes | Raw SHA-256 |
 | ---: | --- | ---: | --- |
 | 1 | genesis | 1907 | `f3a85a24c4adf46dc25c52f7cb3752defde18b7630dd6c5ea81851a0e4546d96` |
 | 2 | transaction | 249 | `83cebde2e915140b0171a11a465a57126bfee3fa8bf5d60ce69db97bbe84871e` |
-| 3 | header | 512 | `7749817372fe2892a35a408ba79af204accc3a1e27b397b95ce8937205c0fd2b` |
+| 3 | header | 512 | `5dca89e04be7073301624ffcf4d8fb2aacb35141d44ec85044d4e15caa41e9ab` |
 | 4 | block body | 265 | `af8b065d5f6ec46e66e169b63e2b7a0ac22ed8f780aa6e7b32bb43303208a9dc` |
 | 5 | receipt | 92 | `1e6fdd8115d12573028ac90a47e481351bd6f13a7d25a6f6ff417c674587915e` |
-| 6 | vote | 202 | `81a53194975d3ecd81d11cf678a87547a0f205395e9705ecc1eaca6ed22880f2` |
-| 7 | proposal | 1757 | `27514886ce4bb43420f1a6213465961719f524d0f6d7a09f2ddf2675ab58b283` |
-| 8 | quorum certificate | 910 | `48a03beb82aedc7f30eee0c90b2329bd07cfc7be795266ec1427c8003c0d5dc0` |
-| 9 | evidence | 421 | `322a28a6964ccc262d8abb2126063ad142438b68a0348802815e368e9ade6076` |
+| 6 | vote | 202 | `4d8c9f38d52843426c9ff12062061ec71525172757585de2695bae0ac8971d4f` |
+| 7 | proposal | 1478 | `0ab6b162e07f411f54c7eb395d18b894b84b3d15f031238993165e8c80ff4d75` |
+| 8 | quorum certificate | 590 | `05516247db22d7a45bc5b75ea05b7b4244f8a41d3395756d811d614ddeaa3b9e` |
+| 9 | evidence | 421 | `039b39cd52b22fc055730196c58630645522a6b83345f9fb770738e6564c5d06` |
 | 10 | validator set | 448 | `32ff9166c940091bb17a58c7d203aed81b966b316e1aee3b47d20d12a46fa381` |
 | 11 | parameter set | 150 | `1414a5633f1f08be6dd72080df277b1f4b606380c9216de38f715e85bbd56cee` |
-| 12 | finalized artifact | 1776 | `868974e835dedf7185f69f770cdc221077246dc34be4267980aad0a51186991c` |
-| 13 | state snapshot | 1121 | `113bf1df9967097ccf7156da30d0b7f13ea11497b6b61c8dc585c92a0e516ed9` |
-| 14 | network envelope | 404 | `f484b18791a0db43d3ddaf09992a05ac5917e8f4758315d130658831caac87b4` |
-| 15 | signed proposal header | 681 | `d20c38213b7a2c10a4f67f70ebb427d67871ccd2c726810c844ad2f8007ae711` |
+| 12 | finalized artifact | 1456 | `d744396485e867b566f73a3de83f491bbff4fdb9808b0f2f7357368323581854` |
+| 13 | state snapshot | 625 | `42f797ee47f0668d5da83505a4562733cd7cedccaca68a5daea69e3f14f26b2d` |
+| 14 | network envelope | 404 | `2b4385fca255e51aa936de7f33cad8efb321bcfb4cd79d827e8cc748c60aae03` |
+| 15 | signed proposal header | 721 | `44ff38bab433aa39d4210e244fc81b7ae3d1349a1e7a8b04948b32a3b41ac435` |
+
+## Proposal and certificate vectors
+
+[Proposal vectors](v1-proposal-vectors.json) are normative for
+[admission before PREVOTE](protocol-v1.md#admission-before-prevote). The
+generator and two independent implementations are separate:
+
+```sh
+python scripts/generate_v1_proposal_vectors.py --check
+python scripts/verify_v1_proposal_vectors.py
+```
+
+[The verifier](../../scripts/verify_v1_proposal_vectors.py) uses only the
+standard library. [The C++ tests](../../tests/consensus/V1ProposalAdmissionTests.cpp)
+decide the same cases with the node's reference.
+
+1. Take a context from `contexts`. It is finalized history before one height:
+   network, active rule hash, genesis time, complete parent header (kind 3)
+   and its set (kind 10), the active set, the parameters (kind 11) and the
+   domain 12 value after the parent. An empty parent header means height 1.
+   `usable` is 0 if the history is missing or contradicts the parent header.
+   Every proposal there has the outcome `CONTEXT`: sign nothing.
+2. Decide each entry of `proposals` from its `bytes_hex` and that context
+   alone. `outcome` is the first failing code, or `ADMITTED` with the block
+   ID, its BFT time and the sorted signers of the parent certificate.
+   `decodes` is 1 if the object alone satisfies every rule that needs no
+   history. A strict decoder may therefore reject sooner than admission.
+3. Check `certificates` the same way. They are six valid PRECOMMIT
+   certificates for one parent: different signers, times and rounds.
+
+| Group | What it fixes |
+| --- | --- |
+| Alternative certificates | Six valid parents give six block IDs, with their own time and participants. Swapping one for another under the same signed digest fails. |
+| Missing data | No parent certificate, a reproposal without it, a truncated object, and four unusable contexts |
+| Incompatible certificates | PREVOTE, nil, other block, height, network, set root or weight, an unknown signer, an invalid signature and a vote before the parent |
+| Epoch transition | The old set certifies the last block although one member left, one entered and one rotated its key. The new set, its root or the rotated key fails. |
+| Nested objects | Two certificates in one proposal, each against its own height's set, and a nested entry with a wrong length |
+| Order of checks | An unscheduled proposer without a certificate is `B_PROPOSER` |
+
+`B_SIZE` has no published case, because its smallest body exceeds 64 KiB. The
+C++ tests build one.
+
+`round_trace` follows one value. Round 0 creates it and PREVOTEs certify it.
+Round 1's proposer signs the same header with that proof. PRECOMMITs of round
+1 finalize it, and the child cites it. The negative steps present another
+value under the same proof, and rewrite the header's round. Two authorized
+values in round 1 are evidence against their signer. One value in two rounds
+is not.
+
+## Size limit vectors
+
+Objects at the size limits are too large to publish, so `limits` gives a
+recipe result: name, count, complete size, SHA-256 and whether it is valid.
+The Python generator and the [C++ tests](../../tests/serialization/V1SizeLimitTests.cpp)
+build the bytes independently.
+
+- Key `n` has the seed `H("TEST-LIMIT-KEY", u32(n))` for `n` from 0 to 9,619.
+  Sort the registration IDs. Entry `i` of that order has weight
+  `floor((2^64-1)/9620) - 1 - i`, the owner's account ID from the same key and
+  status 2. A set of `count` takes the first entries.
+- The chain ID is 64 times `a`, the genesis hash `70*32`. Signer `i` votes at
+  `1700000000 + (i mod 7)`.
+
+| Limit | Accepted | Rejected |
+| --- | --- | --- |
+| Validator set entries | 1,024, 1,025 and 9,619 | 9,620 |
+| Certificate signers | 1,024, 1,025, 6,413 (smallest quorum of 9,619) and 9,619 | 9,620 |
+| Receipt effects | 256 | 257 |
+| Artifact effects with a 1 MiB body and two full certificates | 32,392 | 32,393 |
+
+The largest proposal and artifact also appear inside their envelopes, and the
+artifact as a one-block range response.
+
+`snapshot` describes a state of 30,000 spent lots and both schedules of a full
+set. It takes 5,020,586 framed bytes in 18 pages, and the last two leaves each
+exceed a page on their own. Lot `n` has the key `H("TEST-LIMIT-LOT", u32(n))`,
+origin `42*32`, the owner of seed `01*32`, amount `n+1`, height 1 and status 5.
+Member `i` has priority `(i mod 5) - 2` and no counted heights.
+`snapshot_pages` gives the first index, leaf count, size and SHA-256 of each
+page. A reader must also refuse a skipped or repeated page, a valid but short
+page followed by its remainder, and a consensus key used on two pages.
 
 ## Protocol upgrade vectors
 
@@ -238,13 +322,13 @@ use separate fixtures for sizing and execution. The four negative vectors
 
 | Input | Required result |
 | --- | --- |
-| `X=428`, `B=61902`, `U=44552`, `M=5000000` | Accept. Decreasing any field by one fails. |
-| `X=262144`, `B=323618`, `U=306268`, `M=5000000` | Accept. Decreasing B or U by one fails. |
-| 452-byte execution, 32 maximal proofs, 165 records including upgrade, issuance, 128 releases and changed set | 61926 body bytes, 166 receipts, 349438 units with five accounted validators |
-| 4373-byte execution, same maximum record counts | 65847 body bytes, including framing |
-| Same wire fixture plus 277-byte burn | 66120 body bytes. Reject with `X=4645`, `B=66119` even though each transaction individually fits. |
+| `X=428`, `B=64462`, `U=44552`, `M=5000000` | Accept. Decreasing any field by one fails. |
+| `X=262144`, `B=326178`, `U=306268`, `M=5000000` | Accept. Decreasing B or U by one fails. |
+| 452-byte execution, 32 maximal proofs, 165 records including upgrade, issuance, 128 releases and changed set | 64486 body bytes, 166 receipts, 351998 units with five accounted validators |
+| 4373-byte execution, same maximum record counts | 68407 body bytes, including framing |
+| Same wire fixture plus 277-byte burn | 68680 body bytes. Reject with `X=4645`, `B=68679` even though each transaction individually fits. |
 | 267 users, two mandatory records, aggregate body and nested receipts | 2096313 fits. 2096314 fails even with small actual certificates. |
-| 9619-entry metering bound, maximal proof and record counts, 3425282 user units | Exactly 5000000 units. One more fails. |
+| 9619-entry metering bound, maximal proof and record counts, 3422722 user units | Exactly 5000000 units. One more fails. |
 
 ## Liveness accountability vectors
 

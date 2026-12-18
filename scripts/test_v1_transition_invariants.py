@@ -112,16 +112,16 @@ class TransitionInvariants(unittest.TestCase):
 
     def test_genesis_capacity_and_scheduled_changes(self):
         for limits, code in (
-            ((428, 61902, 44552), ""),
-            ((427, 61902, 44552), "SUPPLY"),
-            ((428, 61901, 44552), "SUPPLY"),
-            ((428, 61902, 44551), "SUPPLY"),
+            ((428, 64462, 44552), ""),
+            ((427, 64462, 44552), "SUPPLY"),
+            ((428, 64461, 44552), "SUPPLY"),
+            ((428, 64462, 44551), "SUPPLY"),
         ):
             data = checkpoint()
             set_genesis_limits(data, *limits)
             self.execute(data, code)
 
-        for tag, field, minimum in ((3, 3, 428), (4, 4, 323618), (5, 6, 306268)):
+        for tag, field, minimum in ((3, 3, 428), (4, 4, 326178), (5, 6, 306268)):
             for value in (minimum, minimum - 1):
                 with self.subTest(tag=tag, value=value):
                     invalid = value < minimum
@@ -166,7 +166,7 @@ class TransitionInvariants(unittest.TestCase):
         self.assertEqual(sum(len(v) - 4 for v in first.receipts), 200 * 8280)
 
     def test_evidence_size_limits(self):
-        for kind, maximum in ((1, 541), (2, 1379)):
+        for kind, maximum in ((1, 541), (2, 1459)):
             data = checkpoint(2)
             item = evidence(data, kind)
             raw = bytes.fromhex(item["bytes"])
@@ -181,7 +181,7 @@ class TransitionInvariants(unittest.TestCase):
         data["genesis_bytes"] = (
             data["genesis_bytes"][:-48] + pack(">QQQ", 5, 5, 37).hex()
         )
-        params = set_genesis_limits(data, 452, 61926, 44576)
+        params = set_genesis_limits(data, 452, 64486, 44576)
         action = pack(">HQ", 2, 12 * L + 1) + hashes(2)
         pid = previous_proposal(data, 4, action, decision=2)
         state, block = data["state"], data["block"]
@@ -203,7 +203,7 @@ class TransitionInvariants(unittest.TestCase):
 
         # Sign 64 distinct body commitments under the fixture's historical key.
         proof = evidence(data, 2)
-        template = bytes.fromhex(proof["bytes"])[13 : 13 + 681 - 64]
+        template = bytes.fromhex(proof["bytes"])[13 : 13 + 721 - 64]
         end = 12 + unpack_from(">I", template, 8)[0]
         body_at = end - (5 * 32 + 4 + 8)
         old = bytes.fromhex(h("PARAMS", prefix(11) + PARAM_BYTES))
@@ -217,7 +217,7 @@ class TransitionInvariants(unittest.TestCase):
                 sig = OPERATORS[0].sign(bytes.fromhex(h("SIGN/PROPOSAL", msg)))
                 signed.append(msg + sig)
             pair = prefix(9) + bytes([2]) + b"".join(map(blob, sorted(signed)))
-            self.assertEqual(len(pair), 1379)
+            self.assertEqual(len(pair), 1459)
             item = proof.copy()
             change_proof(item, pair)
             block["evidence"].append(item)
@@ -227,10 +227,10 @@ class TransitionInvariants(unittest.TestCase):
             [int(r[:2], 16) for r in result["records"]],
             32 * [1] + [8, 6] + 128 * [2] + [3, 10, 9],
         )
-        self.assertEqual(len(bytes.fromhex(result["body"])), 61926)
+        self.assertEqual(len(bytes.fromhex(result["body"])), 64486)
         self.assertEqual(len(result["receipts"]), 166)
         self.assertEqual(
-            result["units"], 5312 + 164 * 1317 + 1450 + 128 * 5 + 32 * 3939
+            result["units"], 5312 + 164 * 1317 + 1450 + 128 * 5 + 32 * 4019
         )
 
     def test_chain_from_genesis_through_execution(self):
@@ -656,6 +656,95 @@ class TransitionInvariants(unittest.TestCase):
                         proof, raw[:9] + b"".join(pack(">I", len(v)) + v for v in pair)
                     )
                     self.execute(data, "AUTH")
+
+    def test_reproposal_and_new_value_in_one_round_conflict(self):
+        """The authorizing signer is liable, whoever created either value."""
+        data = deepcopy(self.inputs["double_proposal_forced_removal"])
+        proof = data["block"]["evidence"][0]
+        raw = bytes.fromhex(proof["bytes"])
+        size = unpack_from(">I", raw, 9)[0]
+        source = raw[13 : 13 + size - 64]
+        length = unpack_from(">I", source, 8)[0]
+        round_at = 4 + len(data["chain"]) + 32 + 8 + 68
+
+        def sign(created, creator, round_number, certified):
+            header = bytearray(source[12 : 12 + length])
+            header[round_at : round_at + 8] = pack(">Q", created)
+            header[round_at + 48 : round_at + 80] = bytes.fromhex(creator)
+            message = source[:12] + header + bytes(564 - length)
+            message += pack(">Q", round_number) + bytes.fromhex(VID[0])
+            if certified is None:
+                message += bytes(41)
+            else:
+                message += pack(">BQ", 1, certified) + b"\x77" * 32
+            preimage = sha256(b"NODO/V1/SIGN/PROPOSAL\0" + message).digest()
+            return message + OPERATORS[0].sign(preimage)
+
+        new = sign(5, VID[0], 5, None)
+        for created, creator, round_number, certified, error in (
+            (1, VID[1], 5, 1, ""),
+            (1, VID[1], 5, 4, ""),
+            (2, VID[1], 5, 1, "AUTH"),  # Certified before it existed.
+            (1, VID[1], 5, 5, "AUTH"),  # Certified in the same round.
+            (1, VID[1], 5, None, "AUTH"),  # An old value without its proof.
+            (1, VID[1], 6, 4, "AUTH"),  # A different round is no conflict.
+        ):
+            with self.subTest(created=created, certified=certified):
+                pair = sorted((new, sign(created, creator, round_number, certified)))
+                change_proof(
+                    proof, raw[:9] + b"".join(pack(">I", len(v)) + v for v in pair)
+                )
+                self.execute(data, error)
+
+    def test_genesis_bounds_every_future_membership(self):
+        """Minimum stake and the complete issuance cap the set at 9,619."""
+        data = checkpoint(issue=True)
+        start, end, amount = data["issuance"][0]
+        old = pack(">QQQ", start, end, amount)
+        allocated, minimum = data["state"]["supply"][0], 1000
+        for members, error in ((9619, ""), (9620, "SUPPLY")):
+            changed = deepcopy(data)
+            units = (members * minimum + minimum - 1 - allocated) // (end - start + 1)
+            changed["issuance"] = [[start, end, units]]
+            encoded = bytes.fromhex(data["genesis_bytes"]).replace(
+                old, pack(">QQQ", start, end, units)
+            )
+            changed.update(genesis_bytes=encoded.hex(), genesis=h("GENESIS", encoded))
+            self.execute(changed, error)
+
+    def test_mandatory_removals_can_leave_one_to_three_members(self):
+        """Only genesis and voluntary changes keep the four-member floor."""
+        for remaining in (3, 2, 1):
+            with self.subTest(remaining=remaining):
+                data = checkpoint(L)
+                active = data["state"]["active"]
+                data["history"]["0"] = deepcopy(active)
+                proofs = []
+                for index in range(len(active) - remaining):
+                    offender = VID[index]
+                    votes = []
+                    for block in (b"\x01" * 32, b"\x02" * 32):
+                        message = prefix(6) + blob(data["chain"].encode())
+                        message += bytes.fromhex(data["genesis"])
+                        message += pack(">QQBB", 1, 0, 1, 1) + block
+                        message += bytes.fromhex(offender) + pack(">q", START + T)
+                        signature = OPERATORS[index].sign(
+                            bytes.fromhex(h("SIGN/VOTE", message))
+                        )
+                        votes.append(message + signature)
+                    proof = evidence(data, 1)
+                    proof["validator"] = offender
+                    change_proof(
+                        proof,
+                        prefix(9) + b"\x01" + b"".join(map(blob, sorted(votes))),
+                    )
+                    proofs.append(proof)
+                data["block"]["evidence"] = sorted(proofs, key=lambda p: p["id"])
+                leaves = decode_leaves(self.execute(data))
+                window, schedule = leaves[13, ZERO], leaves[12, ZERO]
+                self.assertEqual(unpack_from(">I", window, 64)[0], remaining)
+                self.assertEqual(unpack_from(">I", schedule, 48)[0], remaining)
+                self.assertEqual(window[:32], schedule[:32])
 
 
 if __name__ == "__main__":

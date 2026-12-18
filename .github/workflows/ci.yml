@@ -371,12 +371,15 @@ jobs:
           python scripts/generate_unicode_nfc_data.py --check
           python scripts/generate_v1_object_vectors.py --check
           python scripts/generate_v1_conformance_vectors.py --check
+          python scripts/generate_v1_proposal_vectors.py --check
           python scripts/generate_v1_transition_vectors.py --check
           python scripts/test_v1_transition_inputs.py
           python scripts/test_v1_transition_invariants.py
           python scripts/generate_runtime_profile_vectors.py --check
       - name: Verify the vectors with the independent implementation
-        run: python scripts/verify_v1_vectors.py
+        run: |
+          python scripts/verify_v1_vectors.py
+          python scripts/verify_v1_proposal_vectors.py
       - *archive-provenance
 
   matrix-result:

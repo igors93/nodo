@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -56,6 +57,7 @@ std::uint32_t V1EncodingPrimitives::maxObjectBytes(Kind kind) {
   case Kind::PARAMETER_SET:
     return 1'048'576;
   case Kind::STATE_SNAPSHOT:
+    return 524'288;
   case Kind::NETWORK_ENVELOPE:
   case Kind::PROPOSAL:
   case Kind::FINALIZED_ARTIFACT:
@@ -93,7 +95,10 @@ V1EncodingPrimitives::Digest V1EncodingPrimitives::merkleRoot(
     std::string_view kind,
     const std::vector<std::vector<unsigned char>> &elements) {
   const std::string leafDomain = merkleDomain("MERKLE-LEAF/", kind);
-  if (elements.size() > kMaxListElements) {
+  // State leaves are not a wire list, so only their u32 count bounds them.
+  if (elements.size() > (kind == "state"
+                             ? std::numeric_limits<std::uint32_t>::max()
+                             : kMaxListElements)) {
     throw std::length_error("V1 Merkle tree exceeds its leaf count limit.");
   }
   if (elements.empty()) {

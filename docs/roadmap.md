@@ -358,16 +358,37 @@ phase gate. Each unresolved contradiction below blocks that gate.
   replacing economic constants and annualized assumptions remains in 6.1–6.3.
   The current development runtime does not implement this v1 cadence.
 
-- [ ] **1.9 · High · Binary format and validation context disagree.**
-  **Reopened.** [ADR 0008](spec/adr-0008-canonical-binary.md) defines 15 kinds. Kind 7 supplies a body and optional earlier PREVOTE QC. V1 §5 also requires the exact parent PRECOMMIT QC to check time and participation before voting. Its digest alone cannot supply the votes, and different valid parent QCs may exist. Kind 12 carries the parent QC after finalization. Specify its authenticated acquisition, availability deadline, caching and rejection before PREVOTE. Resolve the field and transport limits in 1.17 and proposal identity in 1.16. Add interoperable vectors with alternative parent QCs, missing data, boundary sets and nested objects. Depends on 1.1, 1.6–1.8 and 1.16–1.17. Required by 2.1.
+- [x] **1.9 · High · Binary format and validation context disagree.**
+  Every V1 proposal above height 1 now carries the exact parent PRECOMMIT
+  certificate that its header commits to. [ADR 0008](spec/adr-0008-canonical-binary.md#the-exact-parent-certificate)
+  fixes how it is obtained and authenticated, the deadline before PREVOTE,
+  its bounded cache and what is stored before a vote. The certificate verifies
+  against the frozen set of the **parent** height, also across an epoch
+  boundary. [Protocol V1 §5](spec/protocol-v1.md#admission-before-prevote)
+  orders the rejection codes so that time follows the certificate it needs.
+  One table gives the [caps of all 15 kinds](spec/adr-0008-canonical-binary.md#size-limits),
+  and nested caps follow from it.
+
+  [V1ProposalAdmission](../src/consensus/V1ProposalAdmission.cpp) and a
+  standard-library [Python verifier](../scripts/verify_v1_proposal_vectors.py)
+  decide the [published proposals](spec/vectors-v1.md#proposal-and-certificate-vectors):
+  alternative certificates, missing data, epoch transitions and nested
+  objects. The verifier also compares the documented caps with the ones it
+  enforces and requires both documents to state the same container schemas.
+  `verifyCanonicalObjectForStage` now asks for the
+  set of each height and has no single-set form.
+
+  This resolves the format and its reference checks. Closed together with 1.16
+  and 1.17. No node path uses V1 admission. 2.1, 4.2, 4.8 and 5.3 still
+  require it in production, storage, recovery and sync.
 
 - [ ] **1.10 · Critical · Prove mandatory work and user capacity together.**
-  **Reference limits implemented. Closure depends on 1.9 and 1.17.**
+  **Reference limits implemented. 1.9 and 1.17 are resolved.**
   [ADR 0009](spec/adr-0009-resource-fees.md#joint-capacity-invariant)
   derives the joint minimum from the encoded body, all 32 maximum proofs
   and slash records, 132 settlement records, one full user and its longest
-  execution record. Reserve `max_tx_bytes + 61474` body bytes, up to
-  1574718 non-user units and the framed receipt budget for singleton sync.
+  execution record. Reserve `max_tx_bytes + 64034` body bytes, up to
+  1577278 non-user units and the framed receipt budget for singleton sync.
   [V1ResourceFee](../src/economics/V1ResourceFee.cpp) checks the complete
   limits. [V1CanonicalCodec](../src/serialization/V1CanonicalCodec.cpp)
   checks genesis, scheduled rows, action previews, locally executed
@@ -376,12 +397,13 @@ phase gate. Each unresolved contradiction below blocks that gate.
   cover exact and over-limit cases, including full epoch work.
 
   The proof reserves two entire legal 1 MiB certificates and charges up
-  to 9619 entries. It does not prove every eligible set can produce those
-  certificates or supply the exact parent before validation. Recheck the
-  final 1.9 acquisition path and 1.17 membership and container limits
-  against the same inequalities. Require a reproducible worst-case
-  settlement with the largest permitted historical and current sets and
-  verified parent data before closure. Blocks 3.10 and 3.12.
+  to 9619 entries. 1.17 proves that every eligible set can produce those
+  certificates, and 1.9 supplies the exact parent before validation. The
+  figures above include the larger signed header. The wire fixture now uses
+  two certificates of 9619 entries with synthetic signatures. Before closure
+  still require a reproducible worst-case settlement that **executes** with
+  the largest permitted historical and current sets and verified parent
+  data. Blocks 3.10 and 3.12.
 
 - [x] **1.11 · High · There is no protocol upgrade mechanism.**
   [ADR 0010](spec/adr-0010-protocol-upgrades.md) fixes a governance-approved,
@@ -428,20 +450,52 @@ phase gate. Each unresolved contradiction below blocks that gate.
   **Reopened.** [ADR 0015](spec/adr-0015-consensus-formal-model.md) requires post-GST finality reachability. `src/consensus/V1ConsensusFormalModel.cpp:721–816,923–956,1002–1007,1140–1178` estimates possible PREVOTE weight, selects one active round and orders honest transitions with synchronized advances. This omits independent delivery and crash schedules unless equivalence is proved. [The TLC configuration](spec/NodoConsensusV1.cfg) lists safety invariants. `tests/consensus/V1ConsensusFormalModelTests.cpp:511–554` searches the model files for strings.
   Run a pinned model checker in CI, publish bounds, explored states and counterexample traces, and justify reductions. Cover staggered rounds, delayed QCs, durable writes, restarts and the actual re-proposal identity. Exhibit a path through PRECOMMIT to decision after GST under explicit fairness assumptions. Track stronger liveness and changing sets separately in 4.8 and 4.11. Depends on 1.3, 1.13 and 1.16.
 
-- [ ] **1.16 · Critical · Locked V1 values have no stable identity across rounds.**
-  V1 §§2 and 5 hash a header containing round and proposer. Re-proposal changes both the signed context and the block ID that the earlier PREVOTE QC must certify. `src/serialization/V1CanonicalCodec.cpp:1563–1600,2124–2145` accepts a non-nil QC target without establishing equality. The model uses a stable abstract block.
-  Separate the immutable certified value from round-specific proposer authorization or specify an equivalent unambiguous commitment. Bind votes, locks, both QC types, evidence and finality to the same value and network. Require a two-proposer, two-round trace with the original value, plus rejection of a different value under the same proof. Depends on 1.6 and 1.13. Blocks 1.9, 1.15, 2.13 and 4.1.
+- [x] **1.16 · Critical · Locked V1 values have no stable identity across rounds.**
+  The header is now the immutable value. Its round and proposer record who
+  created it, and kinds 7 and 15 carry a separate round and proposer that
+  authorize it. [One value across rounds](spec/adr-0008-canonical-binary.md#one-value-across-rounds)
+  binds votes, locks, both certificate types, evidence, kind 12 and the
+  child's parent to the same block ID and network. A certificate states its
+  network and target once, so it cannot mix targets. Evidence names the
+  authorizing signer.
 
-- [ ] **1.17 · Critical · Membership and snapshot sizes exceed the specified formats.**
-  Reconcile the lower bound as well. `V1LivenessAccountability::validSet`
-  applies the four-member genesis minimum to every transition, while
-  ADR 0003 and the transition references distinguish mandatory evidence
-  removals from voluntary churn. Exercise the post-penalty window with
-  one to three remaining members. The 1.10 meter can price those counts
-  without deciding eligibility.
+  The published `round_trace` keeps one value through two proposers and two
+  rounds to finality. It rejects another value under the same proof, a header
+  with a rewritten round and a false offense. Both codecs and both
+  [transition references](../scripts/test_v1_transition_invariants.py) check
+  it. [ADR 0015](spec/adr-0015-consensus-formal-model.md#how-model-values-map-to-v1-objects)
+  maps model values to these fields.
 
-  ADRs 0012–0013 budget for 9,619 validators. With equal weights a quorum needs 6,413 signatures. Even with a one-byte chain ID each nested non-nil V1 vote costs 195 bytes including framing (`src/serialization/V1CanonicalCodec.cpp:1925–1948,1992–2040`). Votes alone exceed the 1 MiB QC cap. The codec independently limits sets and QCs to 1,024 and a state value to 262,144 bytes versus ADR 0013's 500,256. Item 1.1 fixes system receipts at one effect and transaction receipts at up to 256. Kind 13 still encodes all leaves and a finality path in 4 MiB even as spent lots accumulate. Chunk transport alone leaves that object limit intact.
-  Reconcile membership with ADR 0001 without an arbitrary top-K cutoff. Prove worst-case quorum encodability for the longest chain ID and every allowed weight distribution. Specify bounded state pages, complete range proofs, canonical ordering and streaming snapshot verification. Test 1,024/1,025, the final supported boundary, a state over 4 MiB and receipt limits against independent encoders. Depends on 1.2–1.4 and 1.6. Blocks 1.9–1.10, 2.1 and 5.3.
+  The binding uses only the proposer that V1 §5 and ADR 0012 assign to a
+  round. That text has one rule since 1.1. The remaining 1.13 evidence on
+  churn and the model does not change these bytes. Runtime locks and
+  reproposals remain in 2.13 and 4.1.
+
+- [x] **1.17 · Critical · Membership and snapshot sizes exceed the specified formats.**
+  Genesis is valid only if its complete supply divided by the minimum stake
+  is at most 9,619. Distinct stake backs every member, so no later set can
+  pass the bound and [no validator is selected away](spec/adr-0001-validator-weight.md#membership-bound).
+  Certificate entries keep only voter, time and signature. A certificate
+  signed by all 9,619 members takes 1,039,070 bytes with the longest chain
+  ID, so every quorum and weight distribution fits the 1 MiB cap. The codec,
+  the state value cap and both schedules use the same bound.
+
+  Kind 13 is now a [state page](spec/adr-0008-canonical-binary.md#state-pages)
+  with a complete range proof. [V1SnapshotReader](../src/serialization/V1SnapshotReader.cpp)
+  verifies the canonical page sequence as a stream. A CHECKPOINT carries the
+  header, the set that certifies it and its certificate, so a path can cross
+  epochs.
+
+  [V1SizeLimitTests](../tests/serialization/V1SizeLimitTests.cpp) and the
+  Python encoder agree on the bytes of 1,024, 1,025 and 9,619 members, the
+  smallest quorum of 6,413, the largest proposal and artifact, 256 receipt
+  effects and a state over 4 MiB. 9,620 members, 257 effects and one effect
+  above the artifact reserve fail. Mandatory evidence removals can leave one
+  to three members. The C++ window and both transition references accept them
+  and keep the four-member floor for genesis and voluntary changes.
+
+  No V1 message requests a snapshot page yet. 5.3 must add that request
+  within the closed message registry or through a new version.
 
 **Exit gate:**
 - Specification v1 is published under `docs/spec/` with test vectors.
@@ -459,6 +513,11 @@ phase gate. Each unresolved contradiction below blocks that gate.
   The reference codec checks the V1 prefix, rule continuity and successor
   version. Still require an authenticated schedule to reject a structurally
   valid successor at the wrong height or with the wrong digest.
+
+  1.9 added historical sets by height and a reference admission for one
+  height before execution. The text below describes the reviewed revision.
+  All its requirements still apply to the actual node paths, including the
+  genesis lot backing that the codec does not check.
 
   **Reopened.** `src/serialization/V1CanonicalCodec.cpp:3925–4050` accepts a stage label but has no stage-specific state. It uses one supplied validator set for the parent QC, final QC, every historical offense and every snapshot QC. At an epoch change those sets can differ. The snapshot check at lines 2921–2970 recomputes a root and checks the final block ID without supplying the authenticated header linking them. Genesis encoding at lines 1292–1394 validates shapes without reconciling lot backing. The stage loop in `tests/serialization/V1CanonicalCodecTests.cpp:269` calls the same helper. The running node uses the distinct ADR 0016 profile.
   Define a typed verification context with pinned network, expected parent, authorized proposer, sets and rules by height, proven roots and stage-specific obligations. Require one version-selected validator on production, voting, finalization, storage, reload, import and sync. Preserve all 15 kinds, 13 transaction variants, five actions, 21 network messages and 13 state domains. Exercise the actual entry points with identical accepted and rejected inputs across key rotation, mixed historical sets and version boundaries. Keep signing and advertisement disabled until the downstream gates pass. Depends on 1.1, 1.9 and 1.16–1.17. Blocks 3.10, 4.8, 5.3 and 7.1.
@@ -606,7 +665,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Encode consensus outcomes as typed codes and fields, render descriptions at presentation boundaries, and distinguish labels from actual digests in every signing interface. Specify the versioned migration and reproduce roots with an independent implementation. Require display-only changes to leave state roots and signing bytes invariant. Depends on 1.9, 2.1 and 2.2. Coordinate activation with 3.15 and 7.1.
 
 - [ ] **2.13 · High · Compact evidence works, but complete proposal admission remains incomplete.**
-  **Reopened.** The two-header proofs under ADRs 0008 and 0016 are fixed at 1,379 bytes in V1 and 906 bytes in `nodo/0.13`. They authenticate the header, valid round and PREVOTE QC digest without nested bodies. Preserve the 1 MiB body, tampering, persistence, gossip and penalty regressions. The signature binds the supplied certificate bytes even if the certificate is inapplicable.
+  **Reopened.** The two-header proofs under ADRs 0008 and 0016 are fixed at 1,459 bytes in V1 and 906 bytes in `nodo/0.13`. They authenticate the header, valid round and PREVOTE QC digest without nested bodies. Preserve the 1 MiB body, tampering, persistence, gossip and penalty regressions. The signature binds the supplied certificate bytes even if the certificate is inapplicable.
   `src/node/SignedBlockProposalMessage.cpp:67–86` compares the attached QC round and hash. `src/node/consensus/ConsensusEventLoop.cpp:250–263,684–726` invokes full unlock verification only when changing a lock. `src/serialization/V1CanonicalCodec.cpp:2124–2145,4005–4023` checks a non-nil target and signatures without matching the certified value. V1 evidence also resolves the proposer against the supplied current set at lines 3951–3964.
   For every complete proposal verify any attached PREVOTE QC against the expected network, historical set, height, certified value, parent context and legal round, including unlocked and same-lock voters. Keep stand-alone evidence verifiable with only two signed headers plus authenticated historical context. Extend `V1ConformanceVectorTests` and real TCP tests with a correctly signed commitment to an unrelated or invalid QC, delayed evidence across rotation, and two maximum bodies through detection, inclusion, reload, sync and one penalty. Depends on 1.16, 2.1 and 2.8. Queue progress belongs to 4.9.
 

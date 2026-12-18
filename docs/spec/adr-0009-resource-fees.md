@@ -100,11 +100,11 @@ Let `X=max_tx_bytes`, `B=max_block_bytes`, `U=max_tx_units` and
 | Field | Lower bound | Upper bound |
 | --- | ---: | ---: |
 | X | 428 | 262144 |
-| B | X + 61474 | 1048576 |
+| B | X + 64034 | 1048576 |
 | U | X + 44124 | min(4194304, floor(M/2)) |
 | M | 5000000 | 16777216 |
 
-All rows must also satisfy `U + 1574718 <= M` and
+All rows must also satisfy `U + 1577278 <= M` and
 `B + 28080 <= 2096313`. These follow from the current caps. Check them
 explicitly to catch inconsistent future changes. A syntactically valid
 single parameter is insufficient. At proposal and execution, substitute
@@ -127,7 +127,7 @@ bounds include all counts, length fields and optional flags where present.
 | --- | --- | ---: |
 | Complete kind 4 body before elements | 8 prefix + 3 × 4 counts | 20 |
 | Kind 2 user transaction | Complete `181+C+32*I+payload_size` | complete − 4 |
-| Kind 9 evidence | Complete `8+1+2*(4+681)` with two **complete** signed headers. A signed kind 6 is at most 262, so the other variant costs at most 541 complete. | ≤ 1375 |
+| Kind 9 evidence | Complete `8+1+2*(4+721)` with two **complete** signed headers. A signed kind 6 is at most 262, so the other variant costs at most 541 complete. | ≤ 1455 |
 | Ordinary system record | `4+1+32+32+4+32` including the list length field | 105 |
 | Tag 8 upgrade or cancellation | Replace the last 32 by `2+2+5*32+1=165` | 238 |
 | Kind 5 user receipt | Complete `92+32*E`, E ≤ 256 | ≤ 8280 |
@@ -150,8 +150,8 @@ effective penalty is zero. Each eligible type 13 adds one execution
 record, with at most one tag 8 in the block.
 
 ```text
-body reserve = 20 + (X - 4) + 132*105 + 32*(1375 + 105) + 238
-             = X + 61474
+body reserve = 20 + (X - 4) + 132*105 + 32*(1455 + 105) + 238
+             = X + 64034
 framed receipt reserve = 8280 + (132 + 32 + 1)*120 = 28080
 ```
 
@@ -172,15 +172,15 @@ an ordinary record costs 1317 units, a tag 8 costs 1450, and participation
 adds `128*N` once. The combined non-user bound including the triggered action is
 
 ```text
-132*1317 + 32*(1379 + 2*1024 + 512 + 1317) + 1450 + 128*N
-= 343486 + 128*N <= 1574718 for N <= 9619.
+132*1317 + 32*(1459 + 2*1024 + 512 + 1317) + 1450 + 128*N
+= 346046 + 128*N <= 1577278 for N <= 9619.
 ```
 
 At the smallest M, the two standing records alone cost at most 1233866,
 below the reserved quarter of 1250000. The whole settlement can exceed
 that quarter. Enforce **both** `user_units <= floor(3*M/4)` and
 `user_units + evidence_units + system_units <= M`. As `U <= floor(M/2)`
-and `1574718 <= floor(M/2)` for every M, even the most expensive permitted
+and `1577278 <= floor(M/2)` for every M, even the most expensive permitted
 single user fits. Charge actual work to the header exactly once, never
 the unused reserve. A block with no users still pays its mandatory units.
 
@@ -189,14 +189,15 @@ the unused reserve. A block with no users still pays its mandatory units.
 Use complete body size `b`, total **nested** receipt bytes `r` and
 complete certificate sizes `Q`. The longest kind 3 payload is `500+64=564`
 bytes, 572 standalone and 568 nested. A kind 8 with `n` non-nil entries
-on the longest chain ID costs `118+258*n` bytes. Reserve the entire
+on the longest chain ID costs `218+108*n` bytes, or 1039070 for the largest
+set of 9619. Reserve the entire
 1048576-byte kind 8 cap for **each** certificate regardless of actual
 signers. No candidate may depend on later receiving a smaller certificate.
 
-- Kind 7 with both optional fields and a 64-byte signature costs at most
-  `8+568+(b-4)+9+1+(Q-4)+64 = b+642+Q`. The separately authenticated
-  parent certificate remains a dependency of 1.9. Even one additional
-  nested certificate fits within the proposal transport budget.
+- Kind 7 with its round, proposer, all optional fields and a 64-byte
+  signature costs at most
+  `8+568+(b-4)+40+1+(Qparent-4)+9+1+(Qvalid-4)+64`.
+  This is `b+679+Qparent+Qvalid`, at most 3146407 with two capped certificates.
 - Kind 12 costs at most
   `8+568+(b-4)+4+r+1+(Qparent-4)+(Qfinal-4)`.
   This is `b+r+569+Qparent+Qfinal`. Keep the same reservation at height 1
@@ -216,12 +217,11 @@ or checking receipts individually is insufficient.
 The meter prices any nonempty set, including a small set after mandatory
 penalties. Genesis and voluntary changes retain the distinct four-member
 requirements of [ADR 0003](adr-0003-epoch-validator-sets.md).
-The 9619 bound is a conservative **work** bound from ADR 0013. It
-does not grant permission to encode that many members in a certificate.
-The proof covers all legal certificates including unequal parent and
-child sizes. [Items 1.9 and 1.17](../roadmap.md) must still establish
-availability and encodability for every eligible set, including state
-pages. A change to the wire caps, membership bounds, receipt layout or
+The 9619 bound is also the largest set that
+[ADR 0008](adr-0008-canonical-binary.md#size-limits) can encode, and genesis
+guarantees that no later set passes it. The proof covers all legal
+certificates including unequal parent and child sizes. Both certificates of a
+proposal are present before PREVOTE. A change to the wire caps, membership bounds, receipt layout or
 mandatory phases requires re-derivation and fresh vectors.
 
 ## Fee price and parameter constraints

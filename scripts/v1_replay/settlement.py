@@ -38,7 +38,7 @@ def slash(ledger):
         previous = eid
         kind, h = proof["kind"], proof["height"]
         require(kind in (1, 2), "TYPE")
-        max_size = 17 + 2 * (262 if kind == 1 else 681)
+        max_size = 17 + 2 * (262 if kind == 1 else 721)
         require(len(proof["bytes"]) <= 2 * max_size, "SIZE")
         raw = bytes.fromhex(proof["bytes"])
         size = len(raw)
@@ -47,7 +47,7 @@ def slash(ledger):
             digest("EVIDENCE", raw) == eid
             and raw.startswith(obj(9, u8(kind)))
             and proof["size"] == size
-            and (kind != 2 or size == 1379),
+            and (kind != 2 or size == 1459),
             "AUTH",
         )
         ledger.proofs.append(raw)

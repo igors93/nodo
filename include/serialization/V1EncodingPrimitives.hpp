@@ -37,7 +37,7 @@ public:
 
   static constexpr std::uint16_t kVersion = 1;
   static constexpr std::uint32_t kMaxListElements = 1'048'576;
-  static constexpr std::uint32_t kSignedProposalHeaderBytes = 681;
+  static constexpr std::uint32_t kSignedProposalHeaderBytes = 721;
 
   static std::uint32_t maxObjectBytes(Kind kind);
   static std::vector<unsigned char> topLevel(

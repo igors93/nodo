@@ -123,14 +123,16 @@ for compatibility checks and the limits of `storage migrate`.
 
 [V1CanonicalCodec](../../src/serialization/V1CanonicalCodec.cpp) uses
 `"NODO" || u16(1) || u16(kind)` for the 15 top-level kinds. V1 specifies
-Ed25519 signatures, a 681-byte signed proposal header (kind 15) and
-1,379-byte double-proposal evidence (kind 9). The live block pipeline
-and replay use the runtime profile. V1 activation and size limits remain
-open in roadmap items 2.1 and 1.17.
+Ed25519 signatures, a 721-byte signed proposal header (kind 15) and
+1,459-byte double-proposal evidence (kind 9). Every proposal carries the
+[exact parent certificate](../spec/adr-0008-canonical-binary.md#the-exact-parent-certificate),
+and the block ID is stable across rounds. The live block pipeline and replay
+use the runtime profile. V1 activation remains open in roadmap item 2.1.
 
 The [V1 vector guide](../spec/vectors-v1.md) covers
-[object bytes](../spec/v1-object-vectors.json) and
-[conformance cases](../spec/v1-conformance-vectors.json).
+[object bytes](../spec/v1-object-vectors.json),
+[conformance cases](../spec/v1-conformance-vectors.json) and
+[proposals, certificates and size limits](../spec/v1-proposal-vectors.json).
 The separate [runtime vectors](../spec/runtime-profile-vectors.json)
 are checked by the [Python generator](../../scripts/generate_runtime_profile_vectors.py)
 with `--check` and [C++ tests](../../tests/serialization/RuntimeProfileVectorTests.cpp).

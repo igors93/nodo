@@ -98,12 +98,30 @@ def merkle(kind: str, values: list[bytes]) -> bytes:
     return h("MERKLE-ROOT/" + kind, u32(len(values)) + tree(leaves))
 
 
-def proposal_commitment(header: bytes, valid_round: int | None = None,
+def optional(value: bytes | None) -> bytes:
+    return b"\x00" if value is None else b"\x01" + value
+
+
+def proposal_commitment(header: bytes, round_: int, proposer: bytes,
+                        valid_round: int | None = None,
                         prevote_qc: bytes | None = None) -> bytes:
+    """Unsigned kind 15 fields: one value and the round that authorizes it."""
     assert (valid_round is None) == (prevote_qc is None)
-    return (blob(header) + bytes(564 - len(header)) + u8(valid_round is not None)
-            + u64(valid_round or 0) + (h("QC", obj(8, prevote_qc))
-                                      if prevote_qc is not None else ZERO))
+    return (blob(header) + bytes(564 - len(header)) + u64(round_) + proposer
+            + u8(valid_round is not None) + u64(valid_round or 0)
+            + (h("QC", obj(8, prevote_qc)) if prevote_qc is not None else ZERO))
+
+
+def quorum_certificate(network: bytes, height: int, round_: int, step: int,
+                       block: bytes | None, set_root: bytes,
+                       votes: list[tuple[bytes, int, bytes]],
+                       total: int, signed_weight: int) -> bytes:
+    """Kind 8 fields. Each vote is (validator ID, time, signature)."""
+    return (network + u64(height) + u64(round_) + u8(step) + optional(block)
+            + set_root + items([voter + i64(time) + signature
+                                for voter, time, signature in sorted(votes)],
+                               structured=True)
+            + u64(total) + u64(signed_weight) + u64(2 * total // 3 + 1))
 
 
 def make_vectors() -> dict[str, object]:
@@ -159,10 +177,12 @@ def make_vectors() -> dict[str, object]:
     leaf = u8(1) + blob(owners[0]) + blob(account_value)
     state_root = merkle("state", [leaf])
     receipt = tx_id + u64(100) + u64(100) + items([]) + state_root
+    # Validator 1 creates the value in round 0. Validator 0 proposes the same
+    # header again in round 1, so every object below names one block ID.
     header = b"".join((
         chain, genesis_hash, u64(1), u16(1), initial_rule_set_hash,
-        u16(1), initial_rule_set_hash, u64(1), genesis_hash,
-        i64(1060), validators[0], set_root, set_root, param_root, u64(1), ZERO,
+        u16(1), initial_rule_set_hash, u64(0), genesis_hash,
+        i64(1060), validators[1], set_root, set_root, param_root, u64(1), ZERO,
         h("BODY", body_bytes), merkle("tx", [tx_bytes]),
         merkle("receipt", [obj(5, receipt)]), merkle("evidence", []),
         state_root, u32(len(body_bytes)), u64(100),
@@ -174,23 +194,22 @@ def make_vectors() -> dict[str, object]:
                     + b"\x01" + block + validators[index] + i64(1061 + index))
         return signed(6, "SIGN/VOTE", unsigned, keys[index])
 
-    votes = [vote_payload(i, 2, block_id)[0] for i in range(4)]
-    votes.sort(key=lambda raw: raw[-104:-72])  # validator ID before i64+sig
+    def certificate(step: int, round_: int) -> bytes:
+        votes = [(validators[i], 1061 + i,
+                  vote_payload(i, step, block_id, round_)[1]) for i in range(4)]
+        return quorum_certificate(chain + genesis_hash, 1, round_, step,
+                                  block_id, set_root, votes, 400, 400)
+
     vote = vote_payload(0, 2, block_id)[0]
-    qc = (u64(1) + u64(1) + u8(2) + b"\x01" + block_id + set_root
-          + items(votes, structured=True) + u64(400) + u64(400) + u64(267))
-    round_at = len(chain) + 32 + 8 + 2 + 32 + 2 + 32
-    previous_header = header[:round_at] + u64(0) + header[round_at + 8:]
-    previous_block = h("BLOCK", obj(3, previous_header))
-    prevotes = sorted((vote_payload(i, 1, previous_block, 0)[0] for i in range(4)),
-                      key=lambda raw: raw[-104:-72])
-    prevote_qc = (u64(1) + u64(0) + u8(1) + b"\x01" + previous_block + set_root
-                  + items(prevotes, structured=True) + u64(400) + u64(400) + u64(267))
+    qc = certificate(2, 1)
+    prevote_qc = certificate(1, 0)
     signed_header, proposal_signature = signed(
-        15, "SIGN/PROPOSAL", proposal_commitment(header, 0, prevote_qc), keys[0]
+        15, "SIGN/PROPOSAL",
+        proposal_commitment(header, 1, validators[0], 0, prevote_qc), keys[0]
     )
-    proposal = (nested(header) + nested(body) + b"\x01" + u64(0)
-                + b"\x01" + nested(prevote_qc) + proposal_signature)
+    proposal = (nested(header) + nested(body) + u64(1) + validators[0]
+                + optional(None) + optional(u64(0))
+                + optional(nested(prevote_qc)) + proposal_signature)
     alternate_block = h("BLOCK", b"conflict")
     bad_vote_a = vote_payload(0, 1, block_id)[0]
     bad_vote_b = vote_payload(0, 1, alternate_block)[0]
@@ -198,8 +217,8 @@ def make_vectors() -> dict[str, object]:
     evidence = u8(1) + blob(signed_evidence[0]) + blob(signed_evidence[1])
     artifact = (nested(header) + nested(body) + items([receipt], structured=True)
                 + b"\x00" + nested(qc))
-    snapshot = (u64(1) + block_id + u16(1) + initial_rule_set_hash + state_root
-                + items([leaf], structured=True) + items([qc], structured=True))
+    snapshot = (nested(header) + u32(1) + u32(0)
+                + items([leaf], structured=True) + items([]))
     envelope_unsigned = (chain + genesis_hash + u16(9) + peers[0]
                          + u64(1) + i64(1062) + u32(30) + blob(obj(6, vote))
                          + h("NET-PAYLOAD", obj(6, vote)))

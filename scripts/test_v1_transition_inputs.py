@@ -116,7 +116,9 @@ def authenticate(context, evidence):
         else:
             message.expect(prefix(15))
             header = message.blob()
-            message.expect(bytes(564 - len(header)) + bytes(41))
+            # These fixtures sign new values in round zero.
+            message.expect(bytes(564 - len(header)) + bytes(8))
+            message.expect(bytes.fromhex(offender) + bytes(41))
             message.finish()
             body = Fields(header)
         if body.blob() != chain:

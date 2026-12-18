@@ -36,7 +36,7 @@ void testParameterBounds() {
   require(!V1ResourceFee::validParameters(value),
           "the former isolated-transaction bound omits mandatory work");
   value.maxTxBytes = 427;
-  value.maxBlockBytes = 61'902;
+  value.maxBlockBytes = 64'462;
   require(!V1ResourceFee::validParameters(value),
           "even the longest one-input payload must remain reachable");
   value.maxTxBytes = 428;
@@ -81,8 +81,8 @@ void testMeterAndFee() {
               !V1ResourceFee::livenessRecordUnits({106, 124, 1}, 4),
           "liveness work must be charged by the complete active set");
   require(!V1ResourceFee::systemRecordUnits({105, 65'532, 2'045}) &&
-              V1ResourceFee::evidenceUnits(1'379) == 3'939 &&
-              !V1ResourceFee::evidenceUnits(1'380),
+              V1ResourceFee::evidenceUnits(1'459) == 4'019 &&
+              !V1ResourceFee::evidenceUnits(1'460),
           "wire framing alone cannot authorize larger evidence or receipts");
   constexpr std::array<std::uint64_t, 13> surcharges = {
       256, 128, 512, 512, 512, 512, 1'024,
@@ -109,7 +109,7 @@ void testMeterAndFee() {
 void testJointReservation() {
   using Meter = V1ResourceFee;
   const auto maximum = std::numeric_limits<std::uint64_t>::max();
-  require(Meter::kBodyOverhead == 61'474 && Meter::kReservedUnits == 1'574'718 &&
+  require(Meter::kBodyOverhead == 64'034 && Meter::kReservedUnits == 1'577'278 &&
               Meter::kReservedNestedReceipts == 28'080 &&
               Meter::kMaxBodyAndNestedReceipts == 2'096'313,
           "reconcile all four independently derived ADR 0009 limits");
@@ -125,11 +125,11 @@ void testJointReservation() {
   auto p = parameters();
   for (std::uint32_t bytes = 428; bytes <= 262'144; ++bytes) {
     p.maxTxBytes = bytes;
-    p.maxBlockBytes = bytes + 61'474;
+    p.maxBlockBytes = bytes + 64'034;
     p.maxTxUnits = bytes + 44'124;
     const auto units = Meter::transactionUnits(p, {13, bytes, 8284, 128, 2, 256});
     require(units && *units == p.maxTxUnits &&
-                *units + 1'574'718 <= p.maxBlockUnits,
+                *units + 1'577'278 <= p.maxBlockUnits,
             "maximum work must fit every transaction byte cap");
     --p.maxBlockBytes;
     require(!Meter::validParameters(p), "must reject every one-byte deficit");
@@ -142,8 +142,8 @@ void testJointReservation() {
   std::vector<std::uint64_t> records(164, 1317);
   records.back() += 128 * 9619;
   records.push_back(1450);
-  const std::vector<std::uint64_t> proofs(32, 3939);
-  std::array<std::uint64_t, 2> users{2'500'000, 925'282};
+  const std::vector<std::uint64_t> proofs(32, 4019);
+  std::array<std::uint64_t, 2> users{2'500'000, 922'722};
   require(Meter::blockUnits(p, 1'048'576, users, proofs, records) == 5'000'000,
           "joint unit limit including every mandatory and contingent record");
   ++users.back();

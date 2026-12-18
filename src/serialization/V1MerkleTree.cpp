@@ -2,6 +2,7 @@
 
 #include "serialization/CanonicalWriter.hpp"
 
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -119,6 +120,61 @@ std::optional<Digest> rebuild(std::string_view kind, std::uint64_t count,
   return nodeHash(kind, sibling, *right);
 }
 
+Digest indexedLeaf(std::string_view kind, std::uint32_t index,
+                   std::span<const unsigned char> element) {
+  CanonicalWriter writer;
+  writer.writeUInt32(index);
+  std::vector<unsigned char> bytes = writer.bytes();
+  bytes.insert(bytes.end(), element.begin(), element.end());
+  return V1EncodingPrimitives::hash(domain("MERKLE-LEAF/", kind), bytes);
+}
+
+struct LeafRange {
+  std::uint64_t begin;
+  std::uint64_t end;
+
+  bool disjoint(std::uint64_t low, std::uint64_t high) const {
+    return high <= begin || end <= low;
+  }
+};
+
+void collectComplement(std::string_view kind, const std::vector<Digest> &leaves,
+                       const LeafRange &range, std::uint64_t low,
+                       std::uint64_t high, std::vector<Digest> &proof) {
+  if (range.disjoint(low, high)) {
+    proof.push_back(subtree(kind, leaves, low, high));
+  } else if (high - low > 1) {
+    const std::uint64_t middle = low + splitPoint(high - low);
+    collectComplement(kind, leaves, range, low, middle, proof);
+    collectComplement(kind, leaves, range, middle, high, proof);
+  }
+}
+
+// Reads the proof in the order collectComplement writes it.
+std::optional<Digest>
+rebuildRange(std::string_view kind,
+             const std::vector<std::vector<unsigned char>> &elements,
+             const LeafRange &range, std::uint64_t low, std::uint64_t high,
+             const std::vector<Digest> &proof, std::size_t &used) {
+  if (range.disjoint(low, high)) {
+    return used < proof.size() ? std::optional<Digest>(proof[used++])
+                               : std::nullopt;
+  }
+  if (high - low == 1) {
+    return indexedLeaf(kind, static_cast<std::uint32_t>(low),
+                       elements[low - range.begin]);
+  }
+  const std::uint64_t middle = low + splitPoint(high - low);
+  const auto left = rebuildRange(kind, elements, range, low, middle, proof, used);
+  if (!left) {
+    return std::nullopt;
+  }
+  const auto right =
+      rebuildRange(kind, elements, range, middle, high, proof, used);
+  return right ? std::optional<Digest>(nodeHash(kind, *left, *right))
+               : std::nullopt;
+}
+
 int hexValue(char c) {
   if (c >= '0' && c <= '9') {
     return c - '0';
@@ -137,23 +193,24 @@ bool V1MerkleTree::isAllowedKind(std::string_view kind) {
          kind == "snapshot-chunk";
 }
 
+std::uint64_t V1MerkleTree::maxLeaves(std::string_view kind) {
+  return kind == "state" ? std::numeric_limits<std::uint32_t>::max()
+                         : kMaxLeaves;
+}
+
 V1MerkleTree::Digest
 V1MerkleTree::leafHash(std::string_view kind, std::uint64_t index,
                        std::span<const unsigned char> element) {
-  if (index >= kMaxLeaves) {
+  if (index >= maxLeaves(kind)) {
     throw std::length_error("V1 Merkle leaf index exceeds the leaf limit.");
   }
-  CanonicalWriter writer;
-  writer.writeUInt32(static_cast<std::uint32_t>(index));
-  std::vector<unsigned char> bytes = writer.bytes();
-  bytes.insert(bytes.end(), element.begin(), element.end());
-  return V1EncodingPrimitives::hash(domain("MERKLE-LEAF/", kind), bytes);
+  return indexedLeaf(kind, static_cast<std::uint32_t>(index), element);
 }
 
 V1MerkleTree::Digest
 V1MerkleTree::root(std::string_view kind,
                    const std::vector<std::vector<unsigned char>> &elements) {
-  if (elements.size() > kMaxLeaves) {
+  if (elements.size() > maxLeaves(kind)) {
     throw std::length_error("V1 Merkle tree exceeds its leaf count limit.");
   }
   std::vector<Digest> leaves;
@@ -167,7 +224,7 @@ V1MerkleTree::root(std::string_view kind,
 V1MerkleTree::Digest
 V1MerkleTree::rootFromLeafHashes(std::string_view kind,
                                  const std::vector<Digest> &leafHashes) {
-  if (leafHashes.size() > kMaxLeaves) {
+  if (leafHashes.size() > maxLeaves(kind)) {
     throw std::length_error("V1 Merkle tree exceeds its leaf count limit.");
   }
   if (leafHashes.empty()) {
@@ -184,7 +241,7 @@ V1MerkleTree::prove(std::string_view kind,
   if (!isAllowedKind(kind)) {
     throw std::invalid_argument("Unknown v1 Merkle kind.");
   }
-  if (leafHashes.empty() || leafHashes.size() > kMaxLeaves) {
+  if (leafHashes.empty() || leafHashes.size() > maxLeaves(kind)) {
     throw std::invalid_argument("V1 Merkle proof requires a bounded tree.");
   }
   std::vector<InclusionProof> proofs(indices.size());
@@ -206,7 +263,7 @@ bool V1MerkleTree::verify(std::string_view kind, const Digest &expectedRoot,
                           const InclusionProof &proof,
                           std::span<const unsigned char> element) {
   try {
-    if (proof.treeSize == 0 || proof.treeSize > kMaxLeaves ||
+    if (proof.treeSize == 0 || proof.treeSize > maxLeaves(kind) ||
         proof.leafIndex >= proof.treeSize) {
       return false;
     }
@@ -223,7 +280,8 @@ bool V1MerkleTree::verifyLeafHash(std::string_view kind,
                                   const Digest &leafHashValue) {
   try {
     if (!isAllowedKind(kind) || proof.treeSize == 0 ||
-        proof.treeSize > kMaxLeaves || proof.leafIndex >= proof.treeSize ||
+        proof.treeSize > maxLeaves(kind) ||
+        proof.leafIndex >= proof.treeSize ||
         proof.siblings.size() > kMaxProofSiblings) {
       return false;
     }
@@ -238,6 +296,39 @@ bool V1MerkleTree::verifyLeafHash(std::string_view kind,
   } catch (const std::exception &) {
     return false;
   }
+}
+
+std::vector<V1MerkleTree::Digest>
+V1MerkleTree::proveRange(std::string_view kind,
+                         const std::vector<Digest> &leafHashes,
+                         std::uint32_t first, std::uint32_t count) {
+  const std::uint64_t end = static_cast<std::uint64_t>(first) + count;
+  if (!isAllowedKind(kind) || count == 0 || end > leafHashes.size() ||
+      leafHashes.size() > maxLeaves(kind)) {
+    throw std::invalid_argument("V1 Merkle range is outside the tree.");
+  }
+  std::vector<Digest> proof;
+  collectComplement(kind, leafHashes, {first, end}, 0, leafHashes.size(), proof);
+  return proof;
+}
+
+std::optional<V1MerkleTree::Digest> V1MerkleTree::rootFromRange(
+    std::string_view kind, std::uint32_t treeSize, std::uint32_t first,
+    const std::vector<std::vector<unsigned char>> &elements,
+    const std::vector<Digest> &proof) {
+  if (!isAllowedKind(kind) || treeSize > maxLeaves(kind) ||
+      elements.empty() || first >= treeSize ||
+      elements.size() > treeSize - first || proof.size() > kMaxProofSiblings) {
+    return std::nullopt;
+  }
+  std::size_t used = 0;
+  const auto tree = rebuildRange(
+      kind, elements, {first, static_cast<std::uint64_t>(first) + elements.size()},
+      0, treeSize, proof, used);
+  if (!tree || used != proof.size()) {
+    return std::nullopt;
+  }
+  return countedRoot(kind, treeSize, *tree);
 }
 
 std::optional<V1MerkleTree::Digest>

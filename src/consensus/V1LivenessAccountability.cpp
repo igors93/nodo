@@ -30,7 +30,7 @@ V1LivenessAccountability::V1LivenessAccountability(
 
 bool V1LivenessAccountability::validSet(
     const std::vector<Validator> &validators, std::uint64_t &totalWeight) {
-  if (validators.size() < 4 || validators.size() > kMaxValidators) {
+  if (validators.empty() || validators.size() > kMaxValidators) {
     return false;
   }
   totalWeight = 0;
@@ -84,6 +84,7 @@ std::optional<V1LivenessAccountability> V1LivenessAccountability::create(
   std::uint64_t totalWeight = 0;
   // ADR 0007 implies L >= 288 because T <= 300 and L*T >= 86400.
   if (epochLengthBlocks < 288 || epochLengthBlocks > 604'800 ||
+      genesisValidators.size() < kMinGenesisValidators ||
       !validSet(genesisValidators, totalWeight)) {
     return std::nullopt;
   }

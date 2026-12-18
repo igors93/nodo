@@ -19,7 +19,7 @@ using Bytes = std::vector<unsigned char>;
 using nodo::test::require;
 
 const std::string chain(64, 'a');
-constexpr std::uint32_t members = 1024;
+constexpr std::uint32_t members = Codec::MAX_VALIDATORS;
 
 Codec::Digest id(std::uint32_t n) {
   Codec::Digest result{};
@@ -63,6 +63,7 @@ Codec::Evidence maximumEvidence(std::uint32_t index) {
   h.proposer = Codec::deriveValidatorId(Codec::deriveEd25519PublicKey(seed));
   auto sign = [&](std::uint32_t content) {
     h.bodyRoot = id(content);
+    proposal.proposer = h.proposer;
     proposal.signature = Codec::signDomainPreimage(
         "SIGN/PROPOSAL", Codec::encodeProposalUnsignedPreimage(proposal), seed);
     return Codec::encodeSignedProposalHeader(Codec::signedProposalHeader(proposal));
@@ -82,7 +83,7 @@ Codec::BlockBody settlement() {
             });
   auto &records = body.systemRecords;
   for (const auto &proof : body.evidence) {
-    require(Codec::encodeEvidence(proof).size() == 1379,
+    require(Codec::encodeEvidence(proof).size() == 1459,
             "each proof must reach the maximum evidence size");
     records.push_back({1, Codec::hashEvidence(proof), {}, Bytes(32, 1)});
   }
@@ -130,16 +131,17 @@ std::vector<Codec::Receipt> makeReceipts(const Codec::BlockBody &body) {
 
 Codec::QuorumCertificate certificate(std::uint64_t height, Codec::Digest block) {
   Codec::QuorumCertificate qc;
+  qc.chainId = chain;
   qc.height = height;
   qc.step = 2;
   qc.blockId = block;
   qc.totalWeight = qc.signedWeight = members;
   qc.requiredWeight = 2 * members / 3 + 1;
   for (std::uint32_t i = 1; i <= members; ++i) {
-    qc.votes.push_back({chain, {}, height, 0, 2, block, id(i), 1, {}});
+    qc.votes.push_back({id(i), 1, {}});
   }
-  require(Codec::encodeQuorumCertificate(qc).size() == 118 + members * 258,
-          "QC must include all non-nil votes and their nested lengths");
+  require(Codec::encodeQuorumCertificate(qc).size() == 218 + members * 108,
+          "QC must include its network and every nested vote entry");
   return qc;
 }
 
@@ -172,7 +174,7 @@ void checkContainers(Codec::FinalizedArtifact &a, const Codec::ParameterSet &p) 
   a.finalQc = certificate(h.height, Codec::hashHeader(h));
   const auto bytes = Codec::encodeFinalizedArtifact(a);
   constexpr auto nestedReceipts = 8280 + (88 + 32 * 3) + 165 * 120;
-  require(bytes.size() == 569 + p.maxBlockBytes + 2 * 264310 + nestedReceipts &&
+  require(bytes.size() == 569 + p.maxBlockBytes + 2 * (218 + members * 108) + nestedReceipts &&
               Codec::encodeFinalizedArtifact(Codec::decodeFinalizedArtifact(bytes)) ==
                   bytes,
           "settlement and all receipt and QC framing must fit the final artifact");
@@ -263,7 +265,7 @@ void testCapacity() {
   a.body = settlement();
   a.receipts = makeReceipts(a.body);
   Codec::ParameterSet p{
-      1440, 60, 100, 4373, 65847, 5000000, 50000, 1, 1, 100, 1000,
+      1440, 60, 100, 4373, 68407, 5000000, 50000, 1, 1, 100, 1000,
       2, 3333, 2, 2419200, 1814400, 1209600, 30, 500, 500, 2419200};
   require(Codec::encodeTransaction(a.body.transactions.front()).size() == 4373 &&
               Codec::encodeBlockBody(a.body).size() == p.maxBlockBytes,
@@ -271,7 +273,7 @@ void testCapacity() {
   // Both transactions spend exact lots with no change outputs.
   const auto total = Codec::validateBlockCapacity(
       p, a.body, a.receipts, members, std::array<std::uint32_t, 1>{0});
-  require(total == a.receipts.front().units + 32 * (1379 + 2560) +
+  require(total == a.receipts.front().units + 32 * (1459 + 2560) +
                        164 * 1317 + 1450 + 128 * members,
           "charge every record, receipt, proof and liveness entry once");
 

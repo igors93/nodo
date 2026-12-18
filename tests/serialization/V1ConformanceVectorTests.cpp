@@ -35,6 +35,11 @@ template <typename Action> bool rejects(Action &&action) {
   }
 }
 
+// These fixtures stay inside one epoch, so one set is the whole history.
+Codec::ValidatorSetAt always(const Codec::ValidatorSet &set) {
+  return [&set](std::uint64_t) { return &set; };
+}
+
 void testHashesAndIdentities(const VectorFile &file) {
   for (const Record &v : file.section("hashes", 7)) {
     require(Primitives::hex(
@@ -151,6 +156,18 @@ void testTypedObjects(const VectorFile &file) {
   }
 }
 
+void testStatePages(const VectorFile &file) {
+  for (const Record &v : file.section("state_pages", 3)) {
+    const Bytes raw = v.bytes("bytes_hex");
+    const auto page = Codec::decodeStateSnapshot(raw);
+    require(Codec::encodeStateSnapshot(page) == raw &&
+                page.firstIndex == v.number("first") &&
+                page.leaves.size() == v.number("count") &&
+                page.leafCount == v.number("leaves"),
+            "state page vector " + v.text("name"));
+  }
+}
+
 void testInvalidInputs(const VectorFile &file) {
   const std::map<std::string, std::function<void(const Bytes &)>> decoders{
       {"top_level", [](const Bytes &raw) { (void)Codec::decodeTopLevel(raw); }},
@@ -161,7 +178,7 @@ void testInvalidInputs(const VectorFile &file) {
       {"peer_record",
        [](const Bytes &raw) { (void)Codec::decodeSignedPeerRecord(raw); }},
   };
-  for (const Record &v : file.section("invalid", 92)) {
+  for (const Record &v : file.section("invalid", 131)) {
     const Bytes raw = v.bytes("bytes_hex");
     require(rejects([&] { decoders.at(v.text("schema"))(raw); }),
             "invalid vector was accepted: " + v.text("name"));
@@ -181,7 +198,7 @@ void testMaximumBodyEquivocation(const VectorFile &file) {
     const auto raw = v.bytes("bytes_hex");
     const auto proof = Codec::decodeEvidence(raw);
     require(Primitives::hex(Codec::hashEvidence(proof)) == v.text("id_hex") &&
-                Codec::verifyCanonicalObjectForStage(Stage::SYNC, raw, validators),
+                Codec::verifyCanonicalObjectForStage(Stage::SYNC, raw, always(validators)),
             "published double-proposal proof must verify on sync");
   }
 
@@ -222,7 +239,7 @@ void testMaximumBodyEquivocation(const VectorFile &file) {
 
     auto &header = proposal.header;
     header.chainId = chainId;
-    header.height = 2;
+    header.height = 1;
     header.ruleSetHash.fill(0x91);
     header.nextRuleSetHash = header.ruleSetHash;
     header.round = 1;
@@ -233,6 +250,8 @@ void testMaximumBodyEquivocation(const VectorFile &file) {
     header.bodyRoot = Codec::hashBlockBody(body);
     header.txRoot = txRoot;
     header.evidenceRoot = Primitives::merkleRoot("evidence", {});
+    proposal.round = header.round;
+    proposal.proposer = proposer;
     proposal.signature = Codec::signDomainPreimage(
         "SIGN/PROPOSAL", Codec::encodeProposalUnsignedPreimage(proposal), secret);
     return proposal;
@@ -241,8 +260,8 @@ void testMaximumBodyEquivocation(const VectorFile &file) {
   const auto b = makeProposal(2);
   require(a.header.bodyBytes == maxBodySize && b.header.bodyBytes == maxBodySize,
           "both proposal bodies must reach the wire limit");
-  require(Codec::verifyCanonicalObjectForStage(Stage::VOTING, Codec::encodeProposal(a), validators) &&
-              Codec::verifyCanonicalObjectForStage(Stage::VOTING, Codec::encodeProposal(b), validators),
+  require(Codec::verifyCanonicalObjectForStage(Stage::VOTING, Codec::encodeProposal(a), always(validators)) &&
+              Codec::verifyCanonicalObjectForStage(Stage::VOTING, Codec::encodeProposal(b), always(validators)),
           "both maximum-body proposals must verify");
 
   auto first = Codec::encodeSignedProposalHeader(Codec::signedProposalHeader(a));
@@ -252,18 +271,18 @@ void testMaximumBodyEquivocation(const VectorFile &file) {
   }
   const Codec::Evidence proof{2, first, second};
   const auto encoded = Codec::encodeEvidence(proof);
-  require(encoded.size() == 1379 && Codec::decodeEvidence(encoded) == proof,
+  require(encoded.size() == 1459 && Codec::decodeEvidence(encoded) == proof,
           "two maximum-size proposals must produce constant-size evidence");
   Codec::BlockBody inclusion;
   inclusion.evidence.push_back(proof);
   require(Codec::verifyCanonicalObjectForStage(Stage::REPLAY,
-                                               Codec::encodeBlockBody(inclusion), validators),
+                                               Codec::encodeBlockBody(inclusion), always(validators)),
           "evidence must fit and verify in a subsequent block body");
 
   auto adulterated = proof;
   adulterated.firstSignedObject.back() ^= 1;
   require(!Codec::verifyCanonicalObjectForStage(Stage::SYNC,
-                                               Codec::encodeEvidence(adulterated), validators),
+                                               Codec::encodeEvidence(adulterated), always(validators)),
           "a structurally canonical proof with an invalid signature must fail");
   adulterated = proof;
   adulterated.firstSignedObject = Codec::encodeProposal(a);
@@ -301,6 +320,7 @@ int main() {
     testObjectIds(file);
     testSignatures(file);
     testTypedObjects(file);
+    testStatePages(file);
     testInvalidInputs(file);
     testMaximumBodyEquivocation(file);
     testLargestSystemRecordDecodesInABlockBody();

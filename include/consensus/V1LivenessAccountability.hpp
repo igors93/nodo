@@ -46,6 +46,9 @@ public:
   };
 
   static constexpr std::size_t kMaxValidators = 9619;
+  // Genesis and voluntary changes only. Evidence removals are mandatory and
+  // can leave any nonempty set (ADR 0003).
+  static constexpr std::size_t kMinGenesisValidators = 4;
 
   static std::optional<V1LivenessAccountability>
   create(std::uint64_t epochLengthBlocks, const Digest &genesisSetRoot,

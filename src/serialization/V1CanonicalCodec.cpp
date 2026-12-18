@@ -2,6 +2,7 @@
 
 #include "economics/V1ResourceFee.hpp"
 #include "serialization/UnicodeNfc.hpp"
+#include "serialization/V1MerkleTree.hpp"
 
 #include <openssl/evp.h>
 
@@ -37,15 +38,18 @@ constexpr std::size_t MAX_BLOCK_EVIDENCE = Meter::kMaxEvidencePerBlock;
 constexpr std::size_t MAX_BLOCK_SYSTEM_RECORDS = Meter::kMaxSystemRecordsPerBlock;
 constexpr std::size_t MAX_RECEIPTS =
     MAX_BLOCK_TRANSACTIONS + MAX_BLOCK_SYSTEM_RECORDS;
-constexpr std::size_t MAX_QC_VOTES = 1024U;
-constexpr std::size_t MAX_VALIDATOR_SET_ENTRIES = 1024U;
+constexpr std::size_t MAX_VALIDATOR_SET_ENTRIES =
+    V1CanonicalCodec::MAX_VALIDATORS;
+static_assert(MAX_VALIDATOR_SET_ENTRIES == Meter::kMaxAccountedValidators);
+constexpr std::size_t QC_VOTE_BYTES = 32U + 8U + 64U;
 constexpr std::size_t MAX_SUPPORTED_VERSIONS = 32U;
 constexpr std::size_t MAX_TX_INV_IDS = 128U;
 constexpr std::size_t MAX_EVIDENCE_INV_IDS = 64U;
 constexpr std::size_t MAX_PEER_EXCHANGE_RECORDS = 32U;
 // A nested record or leaf is its largest value plus its fixed fields, so that
 // every object the encoder accepts can also be decoded inside a container.
-constexpr std::size_t MAX_STATE_BYTES_VALUE = 262144U;
+constexpr std::size_t MAX_STATE_BYTES_VALUE =
+    68U + 52U * MAX_VALIDATOR_SET_ENTRIES; // A full LIVENESS_WINDOW.
 constexpr std::size_t UPGRADE_VALUE_BYTES = 2U + 2U + 5U * 32U + 1U;
 constexpr std::size_t MAX_SYSTEM_RECORD_BYTES =
     1U + 32U + 32U + 4U + UPGRADE_VALUE_BYTES;
@@ -494,6 +498,11 @@ unwrapTopLevel(Kind expectedKind, const std::vector<unsigned char> &bytes) {
   return payload;
 }
 
+// Object caps include the prefix that nested schema bytes omit.
+std::size_t nestedCap(Kind kind) {
+  return V1EncodingPrimitives::maxObjectBytes(kind) - TOP_LEVEL_PREFIX_SIZE;
+}
+
 std::vector<unsigned char>
 completeTopLevel(Kind kind, const std::vector<unsigned char> &nestedBytes) {
   return V1EncodingPrimitives::topLevel(kind, nestedBytes);
@@ -501,7 +510,7 @@ completeTopLevel(Kind kind, const std::vector<unsigned char> &nestedBytes) {
 
 void validateValidatorSet(const V1CanonicalCodec::ValidatorSet &set) {
   if (set.entries.empty() || set.entries.size() > MAX_VALIDATOR_SET_ENTRIES) {
-    throw std::invalid_argument("validator set must have 1..1024 entries");
+    throw std::invalid_argument("validator set must have 1..9619 entries");
   }
   std::set<PublicKeyBytes> keys;
   std::uint64_t totalWeight = 0;
@@ -1291,6 +1300,31 @@ V1CanonicalCodec::decodeValidatorSet(const std::vector<unsigned char> &bytes) {
 
 // --- Kind 1: GENESIS ---
 
+namespace {
+
+// Every active entry is backed by at least the minimum stake in distinct live
+// lots, so the complete supply bounds every future set without a top-K cut.
+void requireBoundedMembership(const V1CanonicalCodec::Genesis &genesis) {
+  std::uint64_t supply = 0;
+  bool overflow = false;
+  for (const auto &lot : genesis.initialLots) {
+    overflow |= __builtin_add_overflow(supply, lot.amount, &supply);
+  }
+  for (const auto &range : genesis.issuanceRanges) {
+    std::uint64_t issued = 0; // The first epoch is positive, so +1 fits.
+    overflow |= __builtin_mul_overflow(range.lastEpoch - range.firstEpoch + 1U,
+                                       range.unitsPerEpoch, &issued);
+    overflow |= __builtin_add_overflow(supply, issued, &supply);
+  }
+  if (overflow ||
+      supply / genesis.parameters.minValidatorStake > MAX_VALIDATOR_SET_ENTRIES) {
+    throw std::invalid_argument(
+        "genesis supply and minimum stake do not bound the validator set");
+  }
+}
+
+} // namespace
+
 std::vector<unsigned char>
 V1CanonicalCodec::encodeGenesis(const Genesis &genesis) {
   if (genesis.genesisTime <= 0 || isZeroDigest(genesis.ruleSetHash)) {
@@ -1398,6 +1432,7 @@ V1CanonicalCodec::encodeGenesis(const Genesis &genesis) {
     rangeBuf.writeU64(range.unitsPerEpoch);
     buf.writeNested(rangeBuf.take());
   }
+  requireBoundedMembership(genesis);
 
   return V1EncodingPrimitives::topLevel(Kind::GENESIS, buf.take());
 }
@@ -1411,7 +1446,8 @@ V1CanonicalCodec::decodeGenesis(const std::vector<unsigned char> &bytes) {
   gen.genesisTime = cur.readI64();
   gen.ruleSetHash = cur.readDigest();
   gen.parameters = decodeParameterSetPayload(cur.readBytes(1024U));
-  gen.validators = decodeValidatorSetPayload(cur.readBytes(262144U));
+  gen.validators =
+      decodeValidatorSetPayload(cur.readBytes(nestedCap(Kind::VALIDATOR_SET)));
 
   gen.initialAccounts = cur.readDigestList(MAX_LIST_ELEMENTS, false, false);
 
@@ -1771,10 +1807,11 @@ void validateEvidence(const Evidence &evidence) {
   }
   const auto p1 = V1CanonicalCodec::decodeSignedProposalHeader(evidence.firstSignedObject);
   const auto p2 = V1CanonicalCodec::decodeSignedProposalHeader(evidence.secondSignedObject);
+  // The signer and its round, not the creator of a reproposed value.
   if (p1.header.chainId != p2.header.chainId ||
       p1.header.genesisHash != p2.header.genesisHash ||
-      p1.header.height != p2.header.height || p1.header.round != p2.header.round ||
-      p1.header.proposer != p2.header.proposer ||
+      p1.header.height != p2.header.height || p1.round != p2.round ||
+      p1.proposer != p2.proposer ||
       V1CanonicalCodec::hashHeader(p1.header) == V1CanonicalCodec::hashHeader(p2.header)) {
     throw std::invalid_argument(
         "DOUBLE_PROPOSAL evidence must carry conflicting headers for the same position");
@@ -1898,8 +1935,7 @@ BlockBody parseBlockBodyPayload(const std::vector<unsigned char> &bytes) {
       cur.readListCount(MAX_BLOCK_TRANSACTIONS, 4U + 8U);
   body.transactions.reserve(txCount);
   for (std::uint32_t i = 0; i < txCount; ++i) {
-    const auto txBytes = cur.readBytes(
-        V1EncodingPrimitives::maxObjectBytes(Kind::TRANSACTION));
+    const auto txBytes = cur.readBytes(nestedCap(Kind::TRANSACTION));
     body.transactions.push_back(V1CanonicalCodec::decodeTransaction(
         completeTopLevel(Kind::TRANSACTION, txBytes)));
   }
@@ -1908,10 +1944,8 @@ BlockBody parseBlockBodyPayload(const std::vector<unsigned char> &bytes) {
       cur.readListCount(MAX_BLOCK_EVIDENCE, 4U + 8U);
   body.evidence.reserve(evCount);
   for (std::uint32_t i = 0; i < evCount; ++i) {
-    // The cap covers the complete object, including its eight-byte prefix.
-    body.evidence.push_back(parseEvidencePayload(
-        cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::EVIDENCE) -
-                      TOP_LEVEL_PREFIX_SIZE)));
+    body.evidence.push_back(
+        parseEvidencePayload(cur.readBytes(nestedCap(Kind::EVIDENCE))));
   }
 
   const std::uint32_t sysCount =
@@ -2071,10 +2105,26 @@ bool V1CanonicalCodec::verifyVoteSignature(
 
 // --- Kind 8: QUORUM_CERTIFICATE ---
 
+V1CanonicalCodec::Vote
+V1CanonicalCodec::certificateVote(const QuorumCertificate &qc,
+                                  const QcVote &entry) {
+  Vote vote;
+  vote.chainId = qc.chainId;
+  vote.genesisHash = qc.genesisHash;
+  vote.height = qc.height;
+  vote.round = qc.round;
+  vote.step = qc.step;
+  vote.blockId = qc.blockId;
+  vote.validatorId = entry.validatorId;
+  vote.voteTime = entry.voteTime;
+  vote.signature = entry.signature;
+  return vote;
+}
+
 std::vector<unsigned char> V1CanonicalCodec::encodeQuorumCertificatePayload(
     const QuorumCertificate &qc) {
   if (qc.height == 0 || (qc.step != 1U && qc.step != 2U) || qc.votes.empty() ||
-      qc.votes.size() > MAX_QC_VOTES || qc.totalWeight == 0) {
+      qc.votes.size() > MAX_VALIDATOR_SET_ENTRIES || qc.totalWeight == 0) {
     throw std::invalid_argument(
         "quorum certificate requires positive height, step 1..2, and votes");
   }
@@ -2086,6 +2136,8 @@ std::vector<unsigned char> V1CanonicalCodec::encodeQuorumCertificatePayload(
         "quorum certificate weight fields violate floor(2W/3)+1 rule");
   }
   Buffer buf;
+  buf.writeChainId(qc.chainId);
+  buf.writeDigest(qc.genesisHash);
   buf.writeU64(qc.height);
   buf.writeU64(qc.round);
   buf.writeU8(qc.step);
@@ -2098,22 +2150,18 @@ std::vector<unsigned char> V1CanonicalCodec::encodeQuorumCertificatePayload(
   buf.writeDigest(qc.setRoot);
   buf.writeU32(static_cast<std::uint32_t>(qc.votes.size()));
   for (std::size_t i = 0; i < qc.votes.size(); ++i) {
-    const auto &v = qc.votes[i];
-    if (v.height != qc.height || v.round != qc.round || v.step != qc.step ||
-        v.blockId != qc.blockId) {
-      throw std::invalid_argument(
-          "vote in quorum certificate does not match QC tuple");
+    const auto &entry = qc.votes[i];
+    if (entry.voteTime <= 0) {
+      throw std::invalid_argument("certificate vote times must be positive");
     }
-    if (i > 0 && (v.chainId != qc.votes[0].chainId ||
-                  v.genesisHash != qc.votes[0].genesisHash)) {
-      throw std::invalid_argument(
-          "votes in quorum certificate must share chain_id and genesis_hash");
-    }
-    if (i > 0 && !(qc.votes[i - 1].validatorId < v.validatorId)) {
+    if (i > 0 && !(qc.votes[i - 1].validatorId < entry.validatorId)) {
       throw std::invalid_argument(
           "quorum certificate votes must be strictly sorted by validator_id");
     }
-    buf.writeNested(unwrapTopLevel(Kind::VOTE, encodeVote(v)));
+    buf.writeU32(static_cast<std::uint32_t>(QC_VOTE_BYTES));
+    buf.writeDigest(entry.validatorId);
+    buf.writeI64(entry.voteTime);
+    buf.writeSignature(entry.signature);
   }
   buf.writeU64(qc.totalWeight);
   buf.writeU64(qc.signedWeight);
@@ -2126,6 +2174,8 @@ V1CanonicalCodec::decodeQuorumCertificatePayload(
     const std::vector<unsigned char> &bytes) {
   Cursor cur(bytes);
   QuorumCertificate qc;
+  qc.chainId = cur.readChainId();
+  qc.genesisHash = cur.readDigest();
   qc.height = cur.readU64();
   qc.round = cur.readU64();
   qc.step = cur.readU8();
@@ -2133,16 +2183,17 @@ V1CanonicalCodec::decodeQuorumCertificatePayload(
     qc.blockId = cur.readDigest();
   }
   qc.setRoot = cur.readDigest();
-  const std::uint32_t voteCount = cur.readListCount(MAX_QC_VOTES, 4U + 8U);
-  if (voteCount == 0) {
-    throw std::invalid_argument("quorum certificate must contain at least one vote");
-  }
+  const std::uint32_t voteCount =
+      cur.readListCount(MAX_VALIDATOR_SET_ENTRIES, 4U + QC_VOTE_BYTES);
   qc.votes.reserve(voteCount);
   for (std::uint32_t i = 0; i < voteCount; ++i) {
-    const auto voteBytes =
-        cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::VOTE));
-    qc.votes.push_back(
-        decodeVote(completeTopLevel(Kind::VOTE, voteBytes)));
+    Cursor entry(cur.readBytes(QC_VOTE_BYTES));
+    QcVote vote;
+    vote.validatorId = entry.readDigest();
+    vote.voteTime = entry.readI64();
+    vote.signature = entry.readSignature();
+    entry.requireExhausted();
+    qc.votes.push_back(vote);
   }
   qc.totalWeight = cur.readU64();
   qc.signedWeight = cur.readU64();
@@ -2203,50 +2254,93 @@ void validateHeaderAndBodyCommitments(
   }
 }
 
-std::vector<unsigned char> proposalPayloadBytes(const Proposal &proposal) {
-  if (proposal.header.height == 0) {
-    throw std::invalid_argument("proposal header height must be positive");
+using QuorumCertificate = V1CanonicalCodec::QuorumCertificate;
+
+bool sameNetwork(const QuorumCertificate &qc,
+                 const V1CanonicalCodec::Header &header) {
+  return qc.chainId == header.chainId && qc.genesisHash == header.genesisHash;
+}
+
+// Object-level binding only. The signatures need the parent height's set.
+void requireParentCertificate(const V1CanonicalCodec::Header &header,
+                              const std::optional<QuorumCertificate> &qc) {
+  if (header.height == 1U) {
+    if (qc.has_value()) {
+      throw std::invalid_argument("height 1 must omit parent_qc");
+    }
+    return;
   }
-  const auto bodyPayload = blockBodyPayloadBytes(proposal.body);
-  validateHeaderAndBodyCommitments(proposal.header, proposal.body, bodyPayload);
+  if (!qc.has_value()) {
+    throw std::invalid_argument("every height above 1 requires parent_qc");
+  }
+  if (!sameNetwork(*qc, header) || qc->height != header.height - 1U ||
+      qc->step != 2U || qc->blockId != std::optional<Digest>(header.parentId) ||
+      V1CanonicalCodec::hashQuorumCertificate(*qc) != header.parentQcHash) {
+    throw std::invalid_argument(
+        "parent_qc does not match the header's parent commitment");
+  }
+}
+
+// A certificate for this exact header. It cannot precede the value's round.
+void requireValueCertificate(const V1CanonicalCodec::Header &header,
+                             const QuorumCertificate &qc, std::uint8_t step) {
+  if (!sameNetwork(qc, header) || qc.height != header.height ||
+      qc.step != step || qc.round < header.round ||
+      qc.blockId !=
+          std::optional<Digest>(V1CanonicalCodec::hashHeader(header)) ||
+      qc.setRoot != header.validatorSetRoot) {
+    throw std::invalid_argument("certificate does not certify this header");
+  }
+}
+
+void requireProposalBindings(const Proposal &proposal) {
+  validateHeaderAndBodyCommitments(proposal.header, proposal.body,
+                                   blockBodyPayloadBytes(proposal.body));
+  requireParentCertificate(proposal.header, proposal.parentQc);
   if (proposal.validRound.has_value() != proposal.validPrevoteQc.has_value()) {
     throw std::invalid_argument(
         "proposal valid_round and valid_prevote_qc must have matching presence");
   }
   if (proposal.validPrevoteQc.has_value()) {
-    const auto &qc = *proposal.validPrevoteQc;
-    if (qc.step != 1U || qc.height != proposal.header.height ||
-        qc.round != *proposal.validRound ||
-        *proposal.validRound >= proposal.header.round ||
-        !qc.blockId.has_value()) {
-      throw std::invalid_argument(
-          "proposal valid_prevote_qc violates Tendermint proof-of-lock rules");
+    requireValueCertificate(proposal.header, *proposal.validPrevoteQc, 1U);
+    if (proposal.validPrevoteQc->round != *proposal.validRound) {
+      throw std::invalid_argument("valid_prevote_qc is for another round");
     }
   }
-  Buffer buf;
-  buf.writeNested(V1CanonicalCodec::encodeHeaderPayload(proposal.header));
-  buf.writeNested(bodyPayload);
-  if (proposal.validRound.has_value()) {
-    buf.writeU8(1U);
-    buf.writeU64(*proposal.validRound);
-  } else {
-    buf.writeU8(0U);
-  }
-  if (proposal.validPrevoteQc.has_value()) {
-    buf.writeU8(1U);
-    buf.writeNested(V1CanonicalCodec::encodeQuorumCertificatePayload(
-        *proposal.validPrevoteQc));
-  } else {
-    buf.writeU8(0U);
-  }
-  return buf.take();
 }
 
+void writeOptionalCertificate(Buffer &buf,
+                              const std::optional<QuorumCertificate> &qc) {
+  buf.writeBool(qc.has_value());
+  if (qc.has_value()) {
+    buf.writeNested(V1CanonicalCodec::encodeQuorumCertificatePayload(*qc));
+  }
+}
+
+std::optional<QuorumCertificate> readOptionalCertificate(Cursor &cur) {
+  if (!cur.readBool()) {
+    return std::nullopt;
+  }
+  return V1CanonicalCodec::decodeQuorumCertificatePayload(
+      cur.readBytes(nestedCap(Kind::QUORUM_CERTIFICATE)));
+}
+
+// Requires canonical fields and a canonical kind 15 commitment, nothing more.
 std::vector<unsigned char> proposalBytes(const Proposal &proposal) {
-  auto payload = proposalPayloadBytes(proposal);
-  payload.insert(payload.end(), proposal.signature.begin(),
-                 proposal.signature.end());
-  return completeTopLevel(Kind::PROPOSAL, payload);
+  (void)V1CanonicalCodec::encodeProposalUnsignedPreimage(proposal);
+  Buffer buf;
+  buf.writeNested(V1CanonicalCodec::encodeHeaderPayload(proposal.header));
+  buf.writeNested(blockBodyPayloadBytes(proposal.body));
+  buf.writeU64(proposal.round);
+  buf.writeDigest(proposal.proposer);
+  writeOptionalCertificate(buf, proposal.parentQc);
+  buf.writeBool(proposal.validRound.has_value());
+  if (proposal.validRound.has_value()) {
+    buf.writeU64(*proposal.validRound);
+  }
+  writeOptionalCertificate(buf, proposal.validPrevoteQc);
+  buf.writeSignature(proposal.signature);
+  return completeTopLevel(Kind::PROPOSAL, buf.take());
 }
 
 Proposal parseProposal(const std::vector<unsigned char> &bytes) {
@@ -2254,17 +2348,15 @@ Proposal parseProposal(const std::vector<unsigned char> &bytes) {
   Cursor cur(payload);
   Proposal prop;
   prop.header = V1CanonicalCodec::decodeHeaderPayload(
-      cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::HEADER)));
-  prop.body = parseBlockBodyPayload(
-      cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::BLOCK_BODY)));
+      cur.readBytes(nestedCap(Kind::HEADER)));
+  prop.body = parseBlockBodyPayload(cur.readBytes(nestedCap(Kind::BLOCK_BODY)));
+  prop.round = cur.readU64();
+  prop.proposer = cur.readDigest();
+  prop.parentQc = readOptionalCertificate(cur);
   if (cur.readBool()) {
     prop.validRound = cur.readU64();
   }
-  if (cur.readBool()) {
-    prop.validPrevoteQc =
-        V1CanonicalCodec::decodeQuorumCertificatePayload(cur.readBytes(
-            V1EncodingPrimitives::maxObjectBytes(Kind::QUORUM_CERTIFICATE)));
-  }
+  prop.validPrevoteQc = readOptionalCertificate(cur);
   prop.signature = cur.readSignature();
   cur.requireExhausted();
   if (proposalBytes(prop) != bytes) {
@@ -2279,15 +2371,23 @@ std::vector<unsigned char> signedProposalHeaderPreimage(
     const SignedProposalHeader &signedHeader) {
   const auto &header = signedHeader.header;
   const auto &validRound = signedHeader.validRound;
-  if (header.height == 0 ||
-      (validRound ? *validRound >= header.round || isZeroDigest(signedHeader.prevoteQcHash)
-                  : !isZeroDigest(signedHeader.prevoteQcHash))) {
+  // A value is either new in this round or certified since it was created.
+  const bool authorized =
+      validRound ? header.round <= *validRound &&
+                       *validRound < signedHeader.round &&
+                       !isZeroDigest(signedHeader.prevoteQcHash)
+                 : header.round == signedHeader.round &&
+                       header.proposer == signedHeader.proposer &&
+                       isZeroDigest(signedHeader.prevoteQcHash);
+  if (header.height == 0 || !authorized) {
     throw std::invalid_argument("invalid signed proposal header commitment");
   }
   const auto headerBytes = V1CanonicalCodec::encodeHeaderPayload(header);
   Buffer buf;
   buf.writeBytes(headerBytes);
   buf.writeRaw(std::vector<unsigned char>(MAX_HEADER_PAYLOAD_BYTES - headerBytes.size(), 0));
+  buf.writeU64(signedHeader.round);
+  buf.writeDigest(signedHeader.proposer);
   buf.writeU8(validRound.has_value() ? 1U : 0U);
   buf.writeU64(validRound.value_or(0));
   buf.writeDigest(signedHeader.prevoteQcHash);
@@ -2301,7 +2401,8 @@ V1CanonicalCodec::signedProposalHeader(const Proposal &proposal) {
   if (proposal.validRound.has_value() != proposal.validPrevoteQc.has_value()) {
     throw std::invalid_argument("proposal valid_round and valid_prevote_qc must have matching presence");
   }
-  return {proposal.header, proposal.validRound,
+  return {proposal.header, proposal.round, proposal.proposer,
+          proposal.validRound,
           proposal.validPrevoteQc ? hashQuorumCertificate(*proposal.validPrevoteQc) : Digest{},
           proposal.signature};
 }
@@ -2324,6 +2425,8 @@ V1CanonicalCodec::SignedProposalHeader V1CanonicalCodec::decodeSignedProposalHea
   SignedProposalHeader result;
   result.header = decodeHeaderPayload(headerBytes);
   (void)cur.readRaw(MAX_HEADER_PAYLOAD_BYTES - headerBytes.size());
+  result.round = cur.readU64();
+  result.proposer = cur.readDigest();
   const bool hasValidRound = cur.readBool();
   const auto validRound = cur.readU64();
   if (hasValidRound) {
@@ -2345,11 +2448,19 @@ V1CanonicalCodec::encodeProposalUnsignedPreimage(const Proposal &proposal) {
 
 std::vector<unsigned char>
 V1CanonicalCodec::encodeProposal(const Proposal &proposal) {
+  requireProposalBindings(proposal);
   return proposalBytes(proposal);
 }
 
 V1CanonicalCodec::Proposal
 V1CanonicalCodec::decodeProposal(const std::vector<unsigned char> &bytes) {
+  auto proposal = parseProposal(bytes);
+  requireProposalBindings(proposal);
+  return proposal;
+}
+
+V1CanonicalCodec::Proposal V1CanonicalCodec::decodeProposalFields(
+    const std::vector<unsigned char> &bytes) {
   return parseProposal(bytes);
 }
 
@@ -2360,7 +2471,7 @@ bool V1CanonicalCodec::verifySignedProposalHeader(
 
 bool V1CanonicalCodec::verifySignedProposalHeader(
     const SignedProposalHeader &header, const ValidatorEntry &signer) {
-  return signer.validatorId == header.header.proposer &&
+  return signer.validatorId == header.proposer &&
          !isZeroDigest(signer.consensusKey) &&
          verifyDomainPreimage("SIGN/PROPOSAL", signedProposalHeaderPreimage(header),
                               signer.consensusKey, header.signature);
@@ -2373,7 +2484,7 @@ bool V1CanonicalCodec::verifyProposalSignature(
 
 bool V1CanonicalCodec::verifyProposalSignature(
     const Proposal &proposal, const ValidatorEntry &signer) {
-  (void)proposalPayloadBytes(proposal);
+  requireProposalBindings(proposal);
   return verifySignedProposalHeader(signedProposalHeader(proposal), signer);
 }
 
@@ -2500,34 +2611,8 @@ std::vector<unsigned char> V1CanonicalCodec::encodeFinalizedArtifact(
         "header.receipt_root does not match finalized artifact receipts");
   }
 
-  if (artifact.header.height == 1U) {
-    if (artifact.parentQc.has_value() ||
-        !isZeroDigest(artifact.header.parentQcHash)) {
-      throw std::invalid_argument(
-          "height 1 finalized artifact must omit parent_qc");
-    }
-  } else {
-    if (!artifact.parentQc.has_value()) {
-      throw std::invalid_argument(
-          "finalized artifact above height 1 requires parent_qc");
-    }
-    const auto &pqc = *artifact.parentQc;
-    if (pqc.height != artifact.header.height - 1U || pqc.step != 2U ||
-        pqc.blockId != std::optional<Digest>(artifact.header.parentId) ||
-        hashQuorumCertificate(pqc) != artifact.header.parentQcHash) {
-      throw std::invalid_argument(
-          "finalized artifact parent_qc does not match header parent commitment");
-    }
-  }
-
-  const Digest hdrId = hashHeader(artifact.header);
-  if (artifact.finalQc.height != artifact.header.height ||
-      artifact.finalQc.step != 2U ||
-      artifact.finalQc.blockId != std::optional<Digest>(hdrId) ||
-      artifact.finalQc.setRoot != artifact.header.validatorSetRoot) {
-    throw std::invalid_argument(
-        "finalized artifact final_qc does not certify header");
-  }
+  requireParentCertificate(artifact.header, artifact.parentQc);
+  requireValueCertificate(artifact.header, artifact.finalQc, 2U);
 
   Buffer buf;
   buf.writeNested(encodeHeaderPayload(artifact.header));
@@ -2536,12 +2621,7 @@ std::vector<unsigned char> V1CanonicalCodec::encodeFinalizedArtifact(
   for (const auto &rcpt : artifact.receipts) {
     buf.writeNested(unwrapTopLevel(Kind::RECEIPT, encodeReceipt(rcpt)));
   }
-  if (artifact.parentQc.has_value()) {
-    buf.writeU8(1U);
-    buf.writeNested(encodeQuorumCertificatePayload(*artifact.parentQc));
-  } else {
-    buf.writeU8(0U);
-  }
+  writeOptionalCertificate(buf, artifact.parentQc);
   buf.writeNested(encodeQuorumCertificatePayload(artifact.finalQc));
   return V1EncodingPrimitives::topLevel(Kind::FINALIZED_ARTIFACT, buf.take());
 }
@@ -2551,23 +2631,17 @@ V1CanonicalCodec::FinalizedArtifact V1CanonicalCodec::decodeFinalizedArtifact(
   const auto payload = unwrapTopLevel(Kind::FINALIZED_ARTIFACT, bytes);
   Cursor cur(payload);
   FinalizedArtifact art;
-  art.header = decodeHeaderPayload(
-      cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::HEADER)));
-  art.body = parseBlockBodyPayload(
-      cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::BLOCK_BODY)));
+  art.header = decodeHeaderPayload(cur.readBytes(nestedCap(Kind::HEADER)));
+  art.body = parseBlockBodyPayload(cur.readBytes(nestedCap(Kind::BLOCK_BODY)));
   const std::uint32_t rcptCount = cur.readListCount(MAX_RECEIPTS, 88U);
   art.receipts.reserve(rcptCount);
   for (std::uint32_t i = 0; i < rcptCount; ++i) {
     art.receipts.push_back(decodeReceipt(completeTopLevel(
-        Kind::RECEIPT,
-        cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::RECEIPT)))));
+        Kind::RECEIPT, cur.readBytes(nestedCap(Kind::RECEIPT)))));
   }
-  if (cur.readBool()) {
-    art.parentQc = decodeQuorumCertificatePayload(cur.readBytes(
-        V1EncodingPrimitives::maxObjectBytes(Kind::QUORUM_CERTIFICATE)));
-  }
-  art.finalQc = decodeQuorumCertificatePayload(cur.readBytes(
-      V1EncodingPrimitives::maxObjectBytes(Kind::QUORUM_CERTIFICATE)));
+  art.parentQc = readOptionalCertificate(cur);
+  art.finalQc = decodeQuorumCertificatePayload(
+      cur.readBytes(nestedCap(Kind::QUORUM_CERTIFICATE)));
   cur.requireExhausted();
   if (encodeFinalizedArtifact(art) != bytes) {
     throw std::invalid_argument("noncanonical finalized artifact encoding");
@@ -3118,63 +3192,54 @@ V1CanonicalCodec::decodeStateLeaf(const std::vector<unsigned char> &bytes) {
 // --- Kind 13: STATE_SNAPSHOT ---
 
 std::vector<unsigned char>
-V1CanonicalCodec::encodeStateSnapshot(const StateSnapshot &snapshot) {
-  if (snapshot.height == 0 || snapshot.protocolVersion == 0 ||
-      snapshot.finalityPath.empty() ||
-      snapshot.stateLeaves.size() > MAX_LIST_ELEMENTS ||
-      snapshot.finalityPath.size() > MAX_LIST_ELEMENTS) {
+V1CanonicalCodec::encodeStateSnapshot(const StateSnapshot &page) {
+  if (page.header.height == 0 || page.leaves.empty() ||
+      page.leaves.size() > MAX_LIST_ELEMENTS) {
     throw std::invalid_argument(
-        "state snapshot requires positive height, version and finality_path");
+        "state page requires a positive height and at least one leaf");
   }
-  Buffer buf;
-  buf.writeU64(snapshot.height);
-  buf.writeDigest(snapshot.headerId);
-  buf.writeU16(snapshot.protocolVersion);
-  buf.writeDigest(snapshot.ruleSetHash);
-  buf.writeDigest(snapshot.stateRoot);
-
-  buf.writeU32(static_cast<std::uint32_t>(snapshot.stateLeaves.size()));
-  std::vector<std::vector<unsigned char>> leafBytesForRoot;
-  leafBytesForRoot.reserve(snapshot.stateLeaves.size());
+  Buffer leaves;
+  std::vector<std::vector<unsigned char>> elements;
+  elements.reserve(page.leaves.size());
   std::set<PublicKeyBytes> validatorKeys;
-  for (std::size_t i = 0; i < snapshot.stateLeaves.size(); ++i) {
-    const auto &leaf = snapshot.stateLeaves[i];
-    if (i > 0 &&
-        std::tie(snapshot.stateLeaves[i - 1].domain,
-                 snapshot.stateLeaves[i - 1].key) >=
-            std::tie(leaf.domain, leaf.key)) {
+  for (std::size_t i = 0; i < page.leaves.size(); ++i) {
+    const auto &leaf = page.leaves[i];
+    if (i > 0 && std::tie(page.leaves[i - 1].domain, page.leaves[i - 1].key) >=
+                     std::tie(leaf.domain, leaf.key)) {
       throw std::invalid_argument(
-          "state snapshot leaves must be strictly sorted by (domain, key)");
+          "state page leaves must be strictly sorted by (domain, key)");
     }
-    const auto leafBytes = encodeStateLeaf(leaf);
+    elements.push_back(encodeStateLeaf(leaf));
     if (leaf.domain == 4U) {
       const auto &validator = std::get<ValidatorStateValue>(leaf.decodedValue);
       if (!validatorKeys.insert(validator.consensusKey).second ||
           (!isZeroDigest(validator.pendingKey) &&
            !validatorKeys.insert(validator.pendingKey).second)) {
-        throw std::invalid_argument("duplicate consensus key in snapshot");
+        throw std::invalid_argument("duplicate consensus key in state page");
       }
     }
-    leafBytesForRoot.push_back(leafBytes);
-    buf.writeNested(leafBytes);
+    leaves.writeNested(elements.back());
   }
-  if (V1EncodingPrimitives::merkleRoot("state", leafBytesForRoot) !=
-      snapshot.stateRoot) {
-    throw std::invalid_argument(
-        "state snapshot state_root does not match state_leaves Merkle root");
+  if (page.leaves.size() > 1U &&
+      leaves.bytes().size() > MAX_SNAPSHOT_PAGE_LEAF_BYTES) {
+    throw std::invalid_argument("state page exceeds its leaf byte limit");
   }
-
-  buf.writeU32(static_cast<std::uint32_t>(snapshot.finalityPath.size()));
-  for (const auto &qc : snapshot.finalityPath) {
-    buf.writeNested(encodeQuorumCertificatePayload(qc));
-  }
-  const auto &lastQc = snapshot.finalityPath.back();
-  if (lastQc.height != snapshot.height || lastQc.step != 2U ||
-      lastQc.blockId != std::optional<Digest>(snapshot.headerId)) {
-    throw std::invalid_argument(
-        "state snapshot finality_path does not terminate at snapshot header");
+  if (V1MerkleTree::rootFromRange("state", page.leafCount, page.firstIndex,
+                                  elements, page.rangeProof) !=
+      std::optional<Digest>(page.header.stateRoot)) {
+    throw std::invalid_argument("state page does not prove header.state_root");
   }
 
+  Buffer buf;
+  buf.writeNested(encodeHeaderPayload(page.header));
+  buf.writeU32(page.leafCount);
+  buf.writeU32(page.firstIndex);
+  buf.writeU32(static_cast<std::uint32_t>(page.leaves.size()));
+  buf.writeRaw(leaves.bytes());
+  buf.writeU32(static_cast<std::uint32_t>(page.rangeProof.size()));
+  for (const auto &hash : page.rangeProof) {
+    buf.writeDigest(hash);
+  }
   return V1EncodingPrimitives::topLevel(Kind::STATE_SNAPSHOT, buf.take());
 }
 
@@ -3182,34 +3247,23 @@ V1CanonicalCodec::StateSnapshot V1CanonicalCodec::decodeStateSnapshot(
     const std::vector<unsigned char> &bytes) {
   const auto payload = unwrapTopLevel(Kind::STATE_SNAPSHOT, bytes);
   Cursor cur(payload);
-  StateSnapshot snap;
-  snap.height = cur.readU64();
-  snap.headerId = cur.readDigest();
-  snap.protocolVersion = cur.readU16();
-  snap.ruleSetHash = cur.readDigest();
-  snap.stateRoot = cur.readDigest();
-
+  StateSnapshot page;
+  page.header = decodeHeaderPayload(cur.readBytes(nestedCap(Kind::HEADER)));
+  page.leafCount = cur.readU32();
+  page.firstIndex = cur.readU32();
+  // A SUPPLY leaf is the smallest: a 32-byte key and four u64 values.
   const std::uint32_t leafCount =
-      cur.readListCount(MAX_LIST_ELEMENTS, 4U + 37U);
-  snap.stateLeaves.reserve(leafCount);
+      cur.readListCount(MAX_LIST_ELEMENTS, 4U + 1U + 4U + 32U + 4U + 32U);
+  page.leaves.reserve(leafCount);
   for (std::uint32_t i = 0; i < leafCount; ++i) {
-    snap.stateLeaves.push_back(decodeStateLeaf(cur.readBytes(MAX_STATE_LEAF_BYTES)));
+    page.leaves.push_back(decodeStateLeaf(cur.readBytes(MAX_STATE_LEAF_BYTES)));
   }
-
-  const std::uint32_t qcCount = cur.readListCount(MAX_LIST_ELEMENTS, 4U + 50U);
-  if (qcCount == 0) {
-    throw std::invalid_argument("state snapshot finality_path cannot be empty");
-  }
-  snap.finalityPath.reserve(qcCount);
-  for (std::uint32_t i = 0; i < qcCount; ++i) {
-    snap.finalityPath.push_back(decodeQuorumCertificatePayload(cur.readBytes(
-        V1EncodingPrimitives::maxObjectBytes(Kind::QUORUM_CERTIFICATE))));
-  }
+  page.rangeProof = cur.readDigestList(V1MerkleTree::kMaxProofSiblings, false);
   cur.requireExhausted();
-  if (encodeStateSnapshot(snap) != bytes) {
-    throw std::invalid_argument("noncanonical state snapshot encoding");
+  if (encodeStateSnapshot(page) != bytes) {
+    throw std::invalid_argument("noncanonical state page encoding");
   }
-  return snap;
+  return page;
 }
 
 // --- SignedPeerRecord and HandshakeTranscript ---
@@ -3378,6 +3432,45 @@ bool V1CanonicalCodec::verifyHandshakeAuth(
 }
 
 // --- Network Message Payloads (Tags 1..21) ---
+
+namespace {
+
+const V1CanonicalCodec::ValidatorEntry *
+findValidator(const V1CanonicalCodec::ValidatorSet &set,
+              const Digest &validatorId) {
+  const auto found = std::lower_bound(
+      set.entries.begin(), set.entries.end(), validatorId,
+      [](const auto &entry, const Digest &id) { return entry.validatorId < id; });
+  return found != set.entries.end() && found->validatorId == validatorId
+             ? &*found
+             : nullptr;
+}
+
+// The set must already be valid: sorted, with a total weight that fits u64.
+bool weightsMatchSet(const QuorumCertificate &qc,
+                     const V1CanonicalCodec::ValidatorSet &validators) {
+  std::uint64_t total = 0;
+  for (const auto &entry : validators.entries) {
+    total += entry.weight;
+  }
+  std::uint64_t signedWeight = 0;
+  const Digest *previous = nullptr;
+  for (const auto &vote : qc.votes) {
+    const auto *entry = findValidator(validators, vote.validatorId);
+    if (entry == nullptr ||
+        (previous != nullptr && !(*previous < vote.validatorId))) {
+      return false;
+    }
+    previous = &vote.validatorId;
+    signedWeight += entry->weight;
+  }
+  return total > 0 && qc.totalWeight == total &&
+         qc.signedWeight == signedWeight &&
+         qc.requiredWeight == requiredQuorumWeight(total) &&
+         signedWeight >= qc.requiredWeight;
+}
+
+} // namespace
 
 std::vector<unsigned char> V1CanonicalCodec::encodeNetworkPayload(
     std::uint16_t type, const NetworkMessageVariant &payload) {
@@ -3549,16 +3642,14 @@ std::vector<unsigned char> V1CanonicalCodec::encodeNetworkPayload(
   }
   case 14U: {
     const auto *m = std::get_if<CheckpointMessage>(&payload);
-    if (m == nullptr || m->height == 0 || m->protocolVersion == 0 ||
-        m->qc.height != m->height || m->qc.step != 2U ||
-        m->qc.blockId != std::optional<Digest>(m->blockId)) {
+    if (m == nullptr || m->header.height == 0 ||
+        m->header.validatorSetRoot != hashValidatorSet(m->validators) ||
+        !weightsMatchSet(m->qc, m->validators)) {
       throw std::invalid_argument("invalid network message type 14 CHECKPOINT");
     }
-    buf.writeU64(m->height);
-    buf.writeDigest(m->blockId);
-    buf.writeU16(m->protocolVersion);
-    buf.writeDigest(m->ruleSetHash);
-    buf.writeDigest(m->stateRoot);
+    requireValueCertificate(m->header, m->qc, 2U);
+    buf.writeNested(encodeHeaderPayload(m->header));
+    buf.writeNested(encodeValidatorSetPayload(m->validators));
     buf.writeNested(encodeQuorumCertificatePayload(m->qc));
     break;
   }
@@ -3591,37 +3682,26 @@ std::vector<unsigned char> V1CanonicalCodec::encodeNetworkPayload(
   }
   case 17U: {
     const auto *m = std::get_if<SnapshotManifestMessage>(&payload);
-    if (m == nullptr || m->height == 0 || m->protocolVersion == 0 ||
-        m->chunkRoots.empty() || m->chunkRoots.size() > MAX_LIST_ELEMENTS) {
+    if (m == nullptr || m->header.height == 0 || m->pageCount == 0 ||
+        m->pageCount > m->leafCount) {
       throw std::invalid_argument(
           "invalid network message type 17 SNAPSHOT_MANIFEST");
     }
     buf.writeU64(m->requestId);
-    buf.writeU64(m->height);
-    buf.writeDigest(m->headerId);
-    buf.writeU16(m->protocolVersion);
-    buf.writeDigest(m->ruleSetHash);
-    buf.writeDigest(m->stateRoot);
-    buf.writeU32(static_cast<std::uint32_t>(m->chunkRoots.size()));
-    for (const auto &root : m->chunkRoots) {
-      buf.writeDigest(root);
-    }
+    buf.writeNested(encodeHeaderPayload(m->header));
+    buf.writeU32(m->leafCount);
+    buf.writeU32(m->pageCount);
     break;
   }
   case 18U: {
     const auto *m = std::get_if<SnapshotChunkMessage>(&payload);
-    if (m == nullptr || m->bytes.empty() ||
-        m->bytes.size() > MAX_SNAPSHOT_CHUNK_BYTES || m->proof.size() > 256U) {
-      throw std::invalid_argument(
-          "invalid network message type 18 SNAPSHOT_CHUNK");
+    if (m == nullptr) {
+      throw std::invalid_argument("network message type 18 variant mismatch");
     }
     buf.writeU64(m->requestId);
     buf.writeU32(m->index);
-    buf.writeBytes(m->bytes);
-    buf.writeU32(static_cast<std::uint32_t>(m->proof.size()));
-    for (const auto &p : m->proof) {
-      buf.writeDigest(p);
-    }
+    buf.writeNested(
+        unwrapTopLevel(Kind::STATE_SNAPSHOT, encodeStateSnapshot(m->page)));
     break;
   }
   case 19U: {
@@ -3734,9 +3814,7 @@ V1CanonicalCodec::NetworkMessageVariant V1CanonicalCodec::decodeNetworkPayload(
     m.transactions.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
       m.transactions.push_back(decodeTransaction(completeTopLevel(
-          Kind::TRANSACTION,
-          cur.readBytes(
-              V1EncodingPrimitives::maxObjectBytes(Kind::TRANSACTION)))));
+          Kind::TRANSACTION, cur.readBytes(nestedCap(Kind::TRANSACTION)))));
     }
     cur.requireExhausted();
     return m;
@@ -3771,8 +3849,7 @@ V1CanonicalCodec::NetworkMessageVariant V1CanonicalCodec::decodeNetworkPayload(
     for (std::uint32_t i = 0; i < count; ++i) {
       m.artifacts.push_back(decodeFinalizedArtifact(completeTopLevel(
           Kind::FINALIZED_ARTIFACT,
-          cur.readBytes(V1EncodingPrimitives::maxObjectBytes(
-              Kind::FINALIZED_ARTIFACT)))));
+          cur.readBytes(nestedCap(Kind::FINALIZED_ARTIFACT)))));
     }
     cur.requireExhausted();
     if (encodeNetworkPayload(type, m) != bytes) {
@@ -3782,13 +3859,11 @@ V1CanonicalCodec::NetworkMessageVariant V1CanonicalCodec::decodeNetworkPayload(
   }
   case 14U: {
     CheckpointMessage m;
-    m.height = cur.readU64();
-    m.blockId = cur.readDigest();
-    m.protocolVersion = cur.readU16();
-    m.ruleSetHash = cur.readDigest();
-    m.stateRoot = cur.readDigest();
-    m.qc = decodeQuorumCertificatePayload(cur.readBytes(
-        V1EncodingPrimitives::maxObjectBytes(Kind::QUORUM_CERTIFICATE)));
+    m.header = decodeHeaderPayload(cur.readBytes(nestedCap(Kind::HEADER)));
+    m.validators =
+        decodeValidatorSetPayload(cur.readBytes(nestedCap(Kind::VALIDATOR_SET)));
+    m.qc = decodeQuorumCertificatePayload(
+        cur.readBytes(nestedCap(Kind::QUORUM_CERTIFICATE)));
     cur.requireExhausted();
     if (encodeNetworkPayload(type, m) != bytes) {
       throw std::invalid_argument("invalid CHECKPOINT payload");
@@ -3812,9 +3887,7 @@ V1CanonicalCodec::NetworkMessageVariant V1CanonicalCodec::decodeNetworkPayload(
     m.evidence.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
       m.evidence.push_back(decodeEvidence(completeTopLevel(
-          Kind::EVIDENCE,
-          cur.readBytes(
-              V1EncodingPrimitives::maxObjectBytes(Kind::EVIDENCE)))));
+          Kind::EVIDENCE, cur.readBytes(nestedCap(Kind::EVIDENCE)))));
     }
     cur.requireExhausted();
     return m;
@@ -3822,12 +3895,9 @@ V1CanonicalCodec::NetworkMessageVariant V1CanonicalCodec::decodeNetworkPayload(
   case 17U: {
     SnapshotManifestMessage m;
     m.requestId = cur.readU64();
-    m.height = cur.readU64();
-    m.headerId = cur.readDigest();
-    m.protocolVersion = cur.readU16();
-    m.ruleSetHash = cur.readDigest();
-    m.stateRoot = cur.readDigest();
-    m.chunkRoots = cur.readDigestList(MAX_LIST_ELEMENTS, false, true);
+    m.header = decodeHeaderPayload(cur.readBytes(nestedCap(Kind::HEADER)));
+    m.leafCount = cur.readU32();
+    m.pageCount = cur.readU32();
     cur.requireExhausted();
     if (encodeNetworkPayload(type, m) != bytes) {
       throw std::invalid_argument("invalid SNAPSHOT_MANIFEST payload");
@@ -3838,8 +3908,8 @@ V1CanonicalCodec::NetworkMessageVariant V1CanonicalCodec::decodeNetworkPayload(
     SnapshotChunkMessage m;
     m.requestId = cur.readU64();
     m.index = cur.readU32();
-    m.bytes = cur.readBytes(MAX_SNAPSHOT_CHUNK_BYTES);
-    m.proof = cur.readDigestList(256U, false, false);
+    m.page = decodeStateSnapshot(completeTopLevel(
+        Kind::STATE_SNAPSHOT, cur.readBytes(nestedCap(Kind::STATE_SNAPSHOT))));
     cur.requireExhausted();
     if (encodeNetworkPayload(type, m) != bytes) {
       throw std::invalid_argument("invalid SNAPSHOT_CHUNK payload");
@@ -4086,54 +4156,48 @@ V1CanonicalCodec::decodeTopLevel(const std::vector<unsigned char> &bytes) {
 
 // --- Unified Production, Voting, Replay, Import, Storage and Sync Gate ---
 
-namespace {
-
-const V1CanonicalCodec::ValidatorEntry *
-findValidator(const V1CanonicalCodec::ValidatorSet &set,
-              const Digest &validatorId) {
-  for (const auto &entry : set.entries) {
-    if (entry.validatorId == validatorId) {
-      return &entry;
+bool V1CanonicalCodec::verifyQuorumCertificate(const QuorumCertificate &qc,
+                                               const ValidatorSet &validators) {
+  try {
+    validateValidatorSet(validators);
+    if (qc.setRoot != hashValidatorSet(validators) ||
+        !weightsMatchSet(qc, validators)) {
+      return false;
     }
+    return std::all_of(
+        qc.votes.begin(), qc.votes.end(), [&](const QcVote &entry) {
+          return verifyVoteSignature(
+              certificateVote(qc, entry),
+              *findValidator(validators, entry.validatorId));
+        });
+  } catch (const std::exception &) {
+    return false;
   }
-  return nullptr;
 }
 
-bool verifyQcAgainstSet(const V1CanonicalCodec::QuorumCertificate &qc,
-                        const V1CanonicalCodec::ValidatorSet &activeValidators) {
-  if (qc.setRoot != V1CanonicalCodec::hashValidatorSet(activeValidators)) {
-    return false;
+namespace {
+
+using ValidatorSetAt = V1CanonicalCodec::ValidatorSetAt;
+
+const V1CanonicalCodec::ValidatorEntry *
+validatorAt(const ValidatorSetAt &validatorsAt, std::uint64_t height,
+            const Digest &validatorId) {
+  const auto *set = validatorsAt(height);
+  if (set == nullptr) {
+    return nullptr;
   }
-  std::uint64_t totalSetWeight = 0;
-  for (const auto &entry : activeValidators.entries) {
-    if (std::numeric_limits<std::uint64_t>::max() - totalSetWeight <
-        entry.weight) {
-      return false;
-    }
-    totalSetWeight += entry.weight;
-  }
-  if (qc.totalWeight != totalSetWeight) {
-    return false;
-  }
-  std::uint64_t signedSum = 0;
-  for (const auto &vote : qc.votes) {
-    const auto *entry = findValidator(activeValidators, vote.validatorId);
-    if (entry == nullptr ||
-        !V1CanonicalCodec::verifyVoteSignature(vote, *entry)) {
-      return false;
-    }
-    if (std::numeric_limits<std::uint64_t>::max() - signedSum <
-        entry->weight) {
-      return false;
-    }
-    signedSum += entry->weight;
-  }
-  return signedSum == qc.signedWeight && qc.signedWeight >= qc.requiredWeight;
+  validateValidatorSet(*set);
+  return findValidator(*set, validatorId);
+}
+
+bool verifyCertificateAt(const QuorumCertificate &qc,
+                         const ValidatorSetAt &validatorsAt) {
+  const auto *set = validatorsAt(qc.height);
+  return set != nullptr && V1CanonicalCodec::verifyQuorumCertificate(qc, *set);
 }
 
 bool verifyBodySignatures(
-    const V1CanonicalCodec::BlockBody &body,
-    const V1CanonicalCodec::ValidatorSet &activeValidators,
+    const V1CanonicalCodec::BlockBody &body, const ValidatorSetAt &validatorsAt,
     const std::string *expectedChainId = nullptr,
     const Digest *expectedGenesisHash = nullptr) {
   const auto matchesNetwork = [&](std::string_view chainId,
@@ -4152,7 +4216,7 @@ bool verifyBodySignatures(
     if (ev.kind == 1U) {
       const auto v1 = V1CanonicalCodec::decodeVote(ev.firstSignedObject);
       const auto v2 = V1CanonicalCodec::decodeVote(ev.secondSignedObject);
-      const auto *entry = findValidator(activeValidators, v1.validatorId);
+      const auto *entry = validatorAt(validatorsAt, v1.height, v1.validatorId);
       if (!matchesNetwork(v1.chainId, v1.genesisHash) || entry == nullptr ||
           !V1CanonicalCodec::verifyVoteSignature(v1, *entry) ||
           !V1CanonicalCodec::verifyVoteSignature(v2, *entry)) {
@@ -4161,7 +4225,8 @@ bool verifyBodySignatures(
     } else if (ev.kind == 2U) {
       const auto p1 = V1CanonicalCodec::decodeSignedProposalHeader(ev.firstSignedObject);
       const auto p2 = V1CanonicalCodec::decodeSignedProposalHeader(ev.secondSignedObject);
-      const auto *entry = findValidator(activeValidators, p1.header.proposer);
+      const auto *entry =
+          validatorAt(validatorsAt, p1.header.height, p1.proposer);
       if (!matchesNetwork(p1.header.chainId, p1.header.genesisHash) ||
           entry == nullptr ||
           !V1CanonicalCodec::verifySignedProposalHeader(p1, *entry) ||
@@ -4177,13 +4242,9 @@ bool verifyBodySignatures(
 
 bool V1CanonicalCodec::verifyCanonicalObjectForStage(
     PipelineStage stage, const std::vector<unsigned char> &canonicalBytes,
-    const ValidatorSet &activeValidators,
+    const ValidatorSetAt &validatorsAt,
     const PublicKeyBytes *authenticatedPeerKey) {
-  (void)stage;
   try {
-    if (!activeValidators.entries.empty()) {
-      validateValidatorSet(activeValidators);
-    }
     const TopLevelObject decoded = decodeTopLevel(canonicalBytes);
     if (encodeTopLevel(decoded) != canonicalBytes) {
       return false;
@@ -4194,69 +4255,56 @@ bool V1CanonicalCodec::verifyCanonicalObjectForStage(
     case Kind::RECEIPT:
     case Kind::VALIDATOR_SET:
     case Kind::PARAMETER_SET:
+    case Kind::STATE_SNAPSHOT: // Proven only against its own header.
       return true;
     case Kind::TRANSACTION:
       return verifyTransactionSignature(std::get<Transaction>(decoded.object));
     case Kind::BLOCK_BODY:
       return verifyBodySignatures(std::get<BlockBody>(decoded.object),
-                                  activeValidators);
+                                  validatorsAt);
     case Kind::VOTE: {
       const auto &vote = std::get<Vote>(decoded.object);
-      const auto *entry = findValidator(activeValidators, vote.validatorId);
+      const auto *entry =
+          validatorAt(validatorsAt, vote.height, vote.validatorId);
       return entry != nullptr && verifyVoteSignature(vote, *entry);
     }
     case Kind::QUORUM_CERTIFICATE:
-      return verifyQcAgainstSet(std::get<QuorumCertificate>(decoded.object),
-                                activeValidators);
+      return verifyCertificateAt(std::get<QuorumCertificate>(decoded.object),
+                                 validatorsAt);
     case Kind::SIGNED_PROPOSAL_HEADER: {
       const auto &header = std::get<SignedProposalHeader>(decoded.object);
-      const auto *proposer = findValidator(activeValidators, header.header.proposer);
+      const auto *proposer =
+          validatorAt(validatorsAt, header.header.height, header.proposer);
       return proposer != nullptr && verifySignedProposalHeader(header, *proposer);
     }
     case Kind::PROPOSAL: {
       const auto &prop = std::get<Proposal>(decoded.object);
-      if (prop.header.validatorSetRoot != hashValidatorSet(activeValidators)) {
+      const auto *active = validatorsAt(prop.header.height);
+      if (active == nullptr ||
+          prop.header.validatorSetRoot != hashValidatorSet(*active)) {
         return false;
       }
-      const auto *proposer =
-          findValidator(activeValidators, prop.header.proposer);
-      if (proposer == nullptr || !verifyProposalSignature(prop, *proposer)) {
-        return false;
-      }
-      if (prop.validPrevoteQc.has_value() &&
-          !verifyQcAgainstSet(*prop.validPrevoteQc, activeValidators)) {
-        return false;
-      }
-      return verifyBodySignatures(prop.body, activeValidators,
-                                  &prop.header.chainId,
+      const auto *proposer = findValidator(*active, prop.proposer);
+      return proposer != nullptr && verifyProposalSignature(prop, *proposer) &&
+             (!prop.parentQc ||
+              verifyCertificateAt(*prop.parentQc, validatorsAt)) &&
+             (!prop.validPrevoteQc ||
+              verifyCertificateAt(*prop.validPrevoteQc, validatorsAt)) &&
+             verifyBodySignatures(prop.body, validatorsAt, &prop.header.chainId,
                                   &prop.header.genesisHash);
     }
     case Kind::EVIDENCE: {
       BlockBody tempBody;
       tempBody.evidence.push_back(std::get<Evidence>(decoded.object));
-      return verifyBodySignatures(tempBody, activeValidators);
+      return verifyBodySignatures(tempBody, validatorsAt);
     }
     case Kind::FINALIZED_ARTIFACT: {
       const auto &art = std::get<FinalizedArtifact>(decoded.object);
-      if (!verifyBodySignatures(art.body, activeValidators,
-                                &art.header.chainId,
-                                &art.header.genesisHash)) {
-        return false;
-      }
-      if (art.parentQc.has_value() &&
-          !verifyQcAgainstSet(*art.parentQc, activeValidators)) {
-        return false;
-      }
-      return verifyQcAgainstSet(art.finalQc, activeValidators);
-    }
-    case Kind::STATE_SNAPSHOT: {
-      const auto &snap = std::get<StateSnapshot>(decoded.object);
-      for (const auto &qc : snap.finalityPath) {
-        if (!verifyQcAgainstSet(qc, activeValidators)) {
-          return false;
-        }
-      }
-      return true;
+      return verifyBodySignatures(art.body, validatorsAt, &art.header.chainId,
+                                  &art.header.genesisHash) &&
+             (!art.parentQc ||
+              verifyCertificateAt(*art.parentQc, validatorsAt)) &&
+             verifyCertificateAt(art.finalQc, validatorsAt);
     }
     case Kind::NETWORK_ENVELOPE: {
       const auto &env = std::get<NetworkEnvelope>(decoded.object);
@@ -4264,9 +4312,13 @@ bool V1CanonicalCodec::verifyCanonicalObjectForStage(
           !verifyNetworkEnvelopeSignature(env, *authenticatedPeerKey)) {
         return false;
       }
-      const auto sameNetwork = [&](std::string_view chainId,
-                                   const Digest &genesisHash) {
+      const auto sameEnvelopeNetwork = [&](std::string_view chainId,
+                                           const Digest &genesisHash) {
         return chainId == env.chainId && genesisHash == env.genesisHash;
+      };
+      const auto verifyNested = [&](const std::vector<unsigned char> &bytes) {
+        return verifyCanonicalObjectForStage(stage, bytes, validatorsAt,
+                                             authenticatedPeerKey);
       };
       if (env.type == 1U) {
         return std::get<HelloMessage>(env.decodedPayload).peerId ==
@@ -4279,7 +4331,7 @@ bool V1CanonicalCodec::verifyCanonicalObjectForStage(
       if (env.type == 7U) {
         const auto &m = std::get<TxBodyMessage>(env.decodedPayload);
         for (const auto &tx : m.transactions) {
-          if (!sameNetwork(tx.chainId, tx.genesisHash) ||
+          if (!sameEnvelopeNetwork(tx.chainId, tx.genesisHash) ||
               !verifyTransactionSignature(tx)) {
             return false;
           }
@@ -4287,63 +4339,58 @@ bool V1CanonicalCodec::verifyCanonicalObjectForStage(
       } else if (env.type == 8U) {
         const auto &proposal =
             std::get<ProposalMessage>(env.decodedPayload).proposal;
-        return sameNetwork(proposal.header.chainId,
-                           proposal.header.genesisHash) &&
-               verifyCanonicalObjectForStage(
-                   stage, encodeProposal(proposal), activeValidators,
-                   authenticatedPeerKey);
+        return sameEnvelopeNetwork(proposal.header.chainId,
+                                   proposal.header.genesisHash) &&
+               verifyNested(env.payloadBytes);
       } else if (env.type == 9U) {
         const auto &vote = std::get<VoteMessage>(env.decodedPayload).vote;
-        return sameNetwork(vote.chainId, vote.genesisHash) &&
-               verifyCanonicalObjectForStage(
-                   stage, encodeVote(vote), activeValidators,
-                   authenticatedPeerKey);
+        return sameEnvelopeNetwork(vote.chainId, vote.genesisHash) &&
+               verifyNested(env.payloadBytes);
       } else if (env.type == 10U) {
         const auto &qc = std::get<QcMessage>(env.decodedPayload).qc;
-        return !qc.votes.empty() &&
-               sameNetwork(qc.votes.front().chainId,
-                           qc.votes.front().genesisHash) &&
-               verifyQcAgainstSet(qc, activeValidators);
+        return sameEnvelopeNetwork(qc.chainId, qc.genesisHash) &&
+               verifyCertificateAt(qc, validatorsAt);
       } else if (env.type == 11U) {
         const auto &artifact =
             std::get<FinalizedMessage>(env.decodedPayload).artifact;
-        return sameNetwork(artifact.header.chainId,
-                           artifact.header.genesisHash) &&
-               verifyCanonicalObjectForStage(
-                   stage, encodeFinalizedArtifact(artifact), activeValidators,
-                   authenticatedPeerKey);
+        return sameEnvelopeNetwork(artifact.header.chainId,
+                                   artifact.header.genesisHash) &&
+               verifyNested(env.payloadBytes);
       } else if (env.type == 13U) {
         const auto &m =
             std::get<BlockRangeResponseMessage>(env.decodedPayload);
         for (const auto &artifact : m.artifacts) {
-          if (!sameNetwork(artifact.header.chainId,
-                           artifact.header.genesisHash) ||
-              !verifyCanonicalObjectForStage(
-                  stage, encodeFinalizedArtifact(artifact), activeValidators,
-                  authenticatedPeerKey)) {
+          if (!sameEnvelopeNetwork(artifact.header.chainId,
+                                   artifact.header.genesisHash) ||
+              !verifyNested(encodeFinalizedArtifact(artifact))) {
             return false;
           }
         }
       } else if (env.type == 14U) {
+        // The message carries its set, but only history can authorize it.
         const auto &m = std::get<CheckpointMessage>(env.decodedPayload);
-        return !m.qc.votes.empty() &&
-               sameNetwork(m.qc.votes.front().chainId,
-                           m.qc.votes.front().genesisHash) &&
-               verifyQcAgainstSet(m.qc, activeValidators);
+        return sameEnvelopeNetwork(m.header.chainId, m.header.genesisHash) &&
+               verifyCertificateAt(m.qc, validatorsAt);
       } else if (env.type == 16U) {
         const auto &m = std::get<EvidenceBodyMessage>(env.decodedPayload);
         for (const auto &evidence : m.evidence) {
           BlockBody evidenceBody;
           evidenceBody.evidence.push_back(evidence);
-          if (!verifyBodySignatures(evidenceBody, activeValidators,
-                                    &env.chainId, &env.genesisHash)) {
+          if (!verifyBodySignatures(evidenceBody, validatorsAt, &env.chainId,
+                                    &env.genesisHash)) {
             return false;
           }
         }
+      } else if (env.type == 17U || env.type == 18U) {
+        const auto &header =
+            env.type == 17U
+                ? std::get<SnapshotManifestMessage>(env.decodedPayload).header
+                : std::get<SnapshotChunkMessage>(env.decodedPayload).page.header;
+        return sameEnvelopeNetwork(header.chainId, header.genesisHash);
       } else if (env.type == 19U) {
         const auto &m = std::get<PeerExchangeMessage>(env.decodedPayload);
         for (const auto &peer : m.peers) {
-          if (!sameNetwork(peer.chainId, peer.genesisHash) ||
+          if (!sameEnvelopeNetwork(peer.chainId, peer.genesisHash) ||
               !verifySignedPeerRecord(peer)) {
             return false;
           }

@@ -20,8 +20,8 @@ from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from generate_v1_object_vectors import (
-    ZERO, blob, h, i64, items, make_vectors, merkle, nested, obj, pubkey, proposal_commitment, signed, u8,
-    u16, u32, u64,
+    ZERO, blob, h, i64, items, make_vectors, merkle, nested, obj, optional,
+    proposal_commitment, pubkey, quorum_certificate, signed, u8, u16, u32, u64,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -193,15 +193,14 @@ def make_conformance() -> dict[str, object]:
         (12, "block_range_request", u64(9) + u64(1) + u8(2)),
         (13, "block_range_response",
          u64(9) + items([bare("finalized_artifact")], structured=True)),
-        (14, "checkpoint", u64(1) + block_id + u16(1) + rules + fill(0x61)
-         + nested(bare("quorum_certificate"))),
+        (14, "checkpoint", nested(bare("header"))
+         + nested(bare("validator_set")) + nested(bare("quorum_certificate"))),
         (15, "evidence_inv", items(ids)),
         (16, "evidence_body",
          u64(11) + items([bare("evidence")], structured=True)),
-        (17, "snapshot_manifest", u64(12) + u64(1) + block_id + u16(1) + rules
-         + fill(0x61) + items(ids)),
-        (18, "snapshot_chunk",
-         u64(12) + u32(0) + blob(bytes([1, 2, 3, 4])) + items(ids)),
+        (17, "snapshot_manifest",
+         u64(12) + nested(bare("header")) + u32(1) + u32(1)),
+        (18, "snapshot_chunk", u64(12) + u32(0) + nested(bare("state_snapshot"))),
         (19, "peer_exchange", items([peer_record], structured=True)),
         (20, "ping", u64(42)),
         (21, "pong", u64(42)),
@@ -218,11 +217,22 @@ def make_conformance() -> dict[str, object]:
             "envelope_hex": envelope.hex(),
         })
 
-    # Two proposals with the same position and different committed headers.
+    # Validator 0 signs two values in round 1: the certified one that validator
+    # 1 created in round 0, and a new one of its own.
     header = encoded["header"][8:]
-    time_at = len(chain) + 32 + 8 + 2 + 32 + 2 + 32 + 8 + 32
-    alternate_header = header[:time_at] + i64(1061) + header[time_at + 8:]
-    alternate_signed, _ = signed(15, "SIGN/PROPOSAL", proposal_commitment(alternate_header), keys[0])
+    round_at = len(chain) + 32 + 8 + 2 + 32 + 2 + 32
+    stamp_at = round_at + 8 + 32
+    proposer_at = stamp_at + 8
+
+    def new_value(round_: int, proposer: bytes, time: int = 1060) -> bytes:
+        return (header[:round_at] + u64(round_)
+                + header[round_at + 8:stamp_at] + i64(time) + proposer
+                + header[proposer_at + 32:])
+
+    alternate_header = new_value(1, validator)
+    alternate_signed, _ = signed(
+        15, "SIGN/PROPOSAL",
+        proposal_commitment(alternate_header, 1, validator), keys[0])
     first_header, second_header = sorted((encoded["signed_proposal_header"], obj(15, alternate_signed)))
     double_proposal = obj(9, u8(2) + blob(first_header) + blob(second_header))
 
@@ -312,7 +322,7 @@ def make_conformance() -> dict[str, object]:
     params = encoded["parameter_set"]
     block_at = 8 + 3 * 8 + 4
     tx_units_at = block_at + 4 + 8
-    short_body = patch(params, block_at, u32(262144 + 61474 - 1))
+    short_body = patch(params, block_at, u32(262144 + 64034 - 1))
     short_units = patch(params, tx_units_at, u64(262144 + 44124 - 1))
     reject("top_level", "parameters_body_one_byte_short",
            "reserve maximal user, evidence and settlement", short_body)
@@ -373,8 +383,10 @@ def make_conformance() -> dict[str, object]:
            qc[:-16] + u64(266) + qc[-8:])
     reject("top_level", "qc_wrong_required_weight",
            "required weight is floor(2W/3)+1", qc[:-8] + u64(266))
-    votes_at = 8 + 8 + 8 + 1 + 1 + 32 + 32  # offset of the vote count
-    size = int.from_bytes(qc[votes_at + 4:votes_at + 8], "big") + 4
+    # Offset of the vote count after the certificate's own network and tuple.
+    votes_at = 8 + len(chain) + 32 + 8 + 8 + 1 + 1 + 32 + 32
+    size = 4 + 104
+    assert qc[votes_at:votes_at + 8] == u32(4) + u32(104)
     first = votes_at + 4
     reject("top_level", "qc_unsorted_voters", "voters are sorted",
            qc[:first] + qc[first + size:first + 2 * size]
@@ -413,11 +425,96 @@ def make_conformance() -> dict[str, object]:
     reject("top_level", "header_height_one_parent_qc",
            "height 1 has an all-zero parent_qc_hash",
            patch(raw_header, qc_at, b"\1"))
+    reject("top_level", "qc_complete_vote_entry",
+           "an entry holds only voter, time and signature",
+           qc[:votes_at] + items([bare("vote")] * 4, structured=True) + qc[-24:])
+    reject("top_level", "qc_zero_vote_time", "vote times are positive",
+           patch(qc, first + 4 + 32, bytes(8)))
+    reject("top_level", "qc_without_network",
+           "a certificate names its chain and genesis",
+           qc[:8] + qc[8 + len(chain) + 32:])
+
     proposal = encoded["proposal"]
     reject("top_level", "proposal_body_commitment",
            "the header commits to the body",
            proposal.replace(bare("transaction"),
                             bare("transaction")[:-1] + b"\0", 1))
+
+    # Every variant is correctly signed, so only the named rule can fail.
+    members = [h("VALIDATOR", pub) for pub in pubs]
+
+    def certificate(step: int, round_: int, target: bytes | None, *,
+                    height: int = 1, network: bytes = chain + genesis_hash,
+                    root: bytes = set_root) -> bytes:
+        entries = []
+        for index, member in enumerate(members):
+            unsigned = obj(6, network + u64(height) + u64(round_) + u8(step)
+                           + optional(target) + member + i64(1061 + index))
+            entries.append((member, 1061 + index,
+                            keys[index].sign(h("SIGN/VOTE", unsigned))))
+        return quorum_certificate(network, height, round_, step, target, root,
+                                  entries, 400, 400)
+
+    def propose(head: bytes, round_: int, *, parent: bytes | None = None,
+                valid_round: int | None = None, lock: bytes | None = None,
+                proposer: bytes = validator) -> bytes:
+        _, signature = signed(15, "SIGN/PROPOSAL", proposal_commitment(
+            head, round_, proposer, valid_round, lock), keys[0])
+        return obj(7, nested(head) + nested(bare("block_body")) + u64(round_)
+                   + proposer + optional(parent and nested(parent))
+                   + optional(None if valid_round is None else u64(valid_round))
+                   + optional(lock and nested(lock)) + signature)
+
+    prevotes = certificate(1, 0, block_id)
+    assert propose(header, 1, valid_round=0, lock=prevotes) == proposal
+    reject("top_level", "proposal_parent_qc_at_height_one",
+           "height 1 has no parent QC",
+           propose(header, 1, valid_round=0, lock=prevotes,
+                   parent=certificate(2, 0, genesis_hash)))
+    second = (header[:len(chain) + 32] + u64(2) + header[len(chain) + 40:])
+    reject("top_level", "proposal_missing_parent_qc",
+           "every height above 1 carries its parent QC",
+           propose(second[:round_at] + u64(1) + second[round_at + 8:proposer_at]
+                   + validator + second[proposer_at + 32:], 1))
+    reject("top_level", "proposal_new_value_from_earlier_round",
+           "a value without proof belongs to its own round",
+           propose(header, 1))
+    reject("top_level", "proposal_new_value_by_other_creator",
+           "a new value names its signer as proposer",
+           propose(new_value(1, members[1]), 1))
+    reject("top_level", "proposal_proof_before_value",
+           "a value cannot be certified before its round",
+           propose(new_value(2, members[1]), 3, valid_round=1,
+                   lock=certificate(1, 1, block_id)))
+    reject("top_level", "proposal_proof_not_earlier",
+           "valid_round is below the proposal round",
+           propose(header, 1, valid_round=1, lock=certificate(1, 1, block_id)))
+    for name, rule, lock in (
+            ("other_value", "the proof certifies the proposed value",
+             certificate(1, 0, fill(0x42))),
+            ("nil", "a nil certificate justifies no value",
+             certificate(1, 0, None)),
+            ("precommit", "the proof consists of PREVOTEs",
+             certificate(2, 0, block_id)),
+            ("other_set", "the proof uses the height's validator set",
+             certificate(1, 0, block_id, root=fill(0x43))),
+            ("other_network", "the proof belongs to this network",
+             certificate(1, 0, block_id, network=blob(b"prod") + genesis_hash))):
+        reject("top_level", f"proposal_proof_{name}", rule,
+               propose(header, 1, valid_round=0, lock=lock))
+
+    artifact = encoded["finalized_artifact"]
+    final = nested(bare("quorum_certificate"))
+    assert artifact.endswith(final)
+    reject("top_level", "artifact_other_network",
+           "the final certificate belongs to this network",
+           artifact[:-len(final)] + nested(certificate(
+               2, 1, block_id, network=blob(b"prod") + genesis_hash)))
+    late = new_value(2, validator)
+    reject("top_level", "artifact_final_qc_before_value",
+           "a value cannot be final before its round",
+           obj(12, nested(late) + artifact[12 + len(header):-len(final)]
+               + nested(certificate(2, 1, h("BLOCK", obj(3, late))))))
     reject("top_level", "legacy_full_proposal_evidence",
            "double proposal evidence carries fixed signed headers",
            obj(9, u8(2) + blob(proposal) + blob(second_header)))
@@ -427,9 +524,95 @@ def make_conformance() -> dict[str, object]:
     reject("top_level", "double_proposal_unsorted_headers",
            "signed headers are strictly ordered",
            obj(9, u8(2) + blob(second_header) + blob(first_header)))
+    for name, rule, round_, proposer, proof in (
+            ("other_round", "a new value belongs to its own round",
+             2, validator, bytes(41)),
+            ("other_creator", "a new value names its signer as proposer",
+             1, members[1], bytes(41)),
+            ("proof_before_value", "a value cannot be certified before its round",
+             5, validator, u8(1) + u64(0) + fill(0x77)),
+            ("proof_not_earlier", "valid_round is below the proposal round",
+             5, validator, u8(1) + u64(5) + fill(0x77)),
+            ("missing_proof_hash", "proof fields are present together",
+             5, validator, u8(1) + u64(1) + ZERO),
+            ("hidden_proof_hash", "absent proof fields are zero",
+             1, validator, u8(0) + u64(0) + fill(0x77))):
+        unsigned = obj(15, blob(alternate_header)
+                       + bytes(564 - len(alternate_header)) + u64(round_)
+                       + proposer + proof)
+        reject("top_level", f"signed_header_{name}", rule,
+               unsigned + keys[0].sign(h("SIGN/PROPOSAL", unsigned)))
+
+    # Range pages. The state has seven leaves and a page proves three of them.
+    page_leaves = [u8(2) + blob(fill(0x30 + n)) + blob(
+        fill(0x41) + account + u64(n + 1) + u64(1) + u8(1) + i64(0))
+        for n in range(7)]
+    page_header = (header[:-(32 + 4 + 8)] + merkle("state", page_leaves)
+                   + header[-12:])
+    hashes = [h("MERKLE-LEAF/state", u32(n) + leaf)
+              for n, leaf in enumerate(page_leaves)]
+
+    def node(left: bytes, right: bytes) -> bytes:
+        return h("MERKLE-NODE/state", left + right)
+
+    # Leaves 2..4: the pair on the left, then leaf 5 and leaf 6.
+    complement = [node(hashes[0], hashes[1]), hashes[5], hashes[6]]
+
+    def page(*, count: int = 7, first: int = 2, rows: list[bytes] | None = None,
+             proof: list[bytes] | None = None, head: bytes = page_header) -> bytes:
+        return obj(13, nested(head) + u32(count) + u32(first)
+                   + items(page_leaves[2:5] if rows is None else rows,
+                           structured=True)
+                   + items(complement if proof is None else proof))
+
+    pages = [{"name": "middle_range", "first": 2, "count": 3, "leaves": 7,
+              "bytes_hex": page().hex()},
+             {"name": "single_leaf", "first": 6, "count": 1, "leaves": 7,
+              "bytes_hex": page(
+                  first=6, rows=page_leaves[6:],
+                  proof=[node(node(hashes[0], hashes[1]),
+                              node(hashes[2], hashes[3])),
+                         node(hashes[4], hashes[5])]).hex()},
+             {"name": "complete_state", "first": 0, "count": 7, "leaves": 7,
+              "bytes_hex": page(first=0, rows=page_leaves, proof=[]).hex()}]
+    for name, rule, raw in (
+            ("page_empty", "a page holds at least one leaf", page(rows=[])),
+            ("page_wrong_index", "the proof binds leaf positions",
+             page(first=3)),
+            ("page_wrong_count", "the root commits to the leaf count",
+             page(count=8)),  # Same tree hash, so only the count differs.
+            ("page_outside_state", "the range ends inside the state",
+             page(count=4, proof=complement[:1])),
+            ("page_missing_proof_hash", "the range proof is complete",
+             page(proof=complement[:-1])),
+            ("page_extra_proof_hash", "the range proof has no extra hashes",
+             page(proof=complement + [ZERO])),
+            ("page_reordered_proof", "proof hashes follow tree order",
+             page(proof=complement[::-1])),
+            ("page_omitted_leaf", "every leaf of the range is present",
+             page(rows=[page_leaves[2], page_leaves[4]])),
+            ("page_unsorted_leaves", "leaves sort by domain and key",
+             page(rows=[page_leaves[3], page_leaves[2], page_leaves[4]])),
+            ("page_genesis_height", "genesis state comes from kind 1",
+             page(head=page_header[:len(chain) + 32] + u64(0)
+                  + page_header[len(chain) + 40:round_at + 8] + ZERO
+                  + page_header[stamp_at:]))):
+        reject("top_level", name, rule, raw)
     reject("top_level", "snapshot_state_root",
            "the state root commits to the leaves",
-           patch(encoded["state_snapshot"], 8 + 8 + 32 + 2 + 32, b"\0" * 32))
+           patch(encoded["state_snapshot"],
+                 8 + 4 + len(header) - (32 + 4 + 8), ZERO))
+
+    # 1,400 units exist and ten epochs issue. At 100 units per member the
+    # first rejected schedule supplies 962,000.
+    stake_at = 8 + len(chain) + 8 + 32 + 4 + 16
+    assert encoded["genesis"][stake_at:stake_at + 8] == u64(100)
+    range_at = len(encoded["genesis"]) - 8
+    for name, units in (("genesis_membership_bound", 96060),
+                        ("genesis_supply_overflow", 2 ** 63)):
+        reject("top_level", name,
+               "supply over minimum stake stays below 9,620 and fits u64",
+               encoded["genesis"][:range_at] + u64(units))
     reject("top_level", "envelope_payload_hash",
            "payload_hash is H(NET-PAYLOAD, payload)",
            patch(encoded["network_envelope"], -96 + len(
@@ -473,6 +656,30 @@ def make_conformance() -> dict[str, object]:
         reject("top_level", name, "records follow transition order without duplicates",
                obj(4, items([]) + items([])
                    + items([records[tag] for tag in tags], structured=True)))
+    def message(kind: int, payload: bytes) -> bytes:
+        unsigned = obj(14, chain + genesis_hash + u16(kind) + peer + u64(kind)
+                       + i64(1062) + u32(30) + blob(payload)
+                       + h("NET-PAYLOAD", payload))
+        return unsigned + keys[0].sign(h("SIGN/ENVELOPE", unsigned))
+
+    reject("top_level", "checkpoint_other_set",
+           "the header commits to the supplied validator set",
+           message(14, nested(header) + nested(bare("validator_set")[:-9]
+                                               + u64(101) + u8(2)) + final))
+    reject("top_level", "checkpoint_prevotes",
+           "a checkpoint carries a PRECOMMIT certificate",
+           message(14, nested(header) + nested(bare("validator_set"))
+                   + nested(certificate(1, 1, block_id))))
+    reject("top_level", "manifest_without_pages",
+           "a manifest announces at least one page",
+           message(17, u64(12) + nested(header) + u32(1) + u32(0)))
+    reject("top_level", "manifest_more_pages_than_leaves",
+           "every page holds a leaf",
+           message(17, u64(12) + nested(header) + u32(1) + u32(2)))
+    reject("top_level", "chunk_raw_bytes",
+           "a chunk carries one complete state page",
+           message(18, u64(12) + u32(0) + blob(bytes([1, 2, 3, 4]))))
+
     record = records[9]
     reject("system_record", "unknown_tag", "tags are 1..10",
            patch(record, 0, u8(11)))
@@ -522,6 +729,7 @@ def make_conformance() -> dict[str, object]:
         "state_leaves": state_leaves,
         "system_records": system_records,
         "network_messages": network_messages,
+        "state_pages": pages,
         "invalid": invalid,
     }
 

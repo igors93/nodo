@@ -82,27 +82,42 @@ V1WeightedProposerSchedule::create(
 }
 
 std::optional<V1WeightedProposerSchedule::Ranking>
-V1WeightedProposerSchedule::ranking() const {
+V1WeightedProposerSchedule::rank(const std::vector<Validator> &validators,
+                                 const std::vector<Priority> &priorities) {
+  if (validators.empty() || validators.size() != priorities.size()) {
+    return std::nullopt;
+  }
   Ranking result;
-  result.scores.reserve(m_validators.size());
-  for (std::size_t i = 0; i < m_validators.size(); ++i) {
+  result.scores.reserve(validators.size());
+  for (std::size_t i = 0; i < validators.size(); ++i) {
     Priority score = 0;
-    if (!add(m_priorities[i], static_cast<Priority>(m_validators[i].weight),
+    if (!add(priorities[i], static_cast<Priority>(validators[i].weight),
              score)) {
       return std::nullopt;
     }
     result.scores.push_back(score);
   }
-  result.order.resize(m_validators.size());
+  result.order.resize(validators.size());
   std::iota(result.order.begin(), result.order.end(), 0);
   std::sort(result.order.begin(), result.order.end(),
             [&](std::size_t left, std::size_t right) {
               if (result.scores[left] != result.scores[right]) {
                 return result.scores[left] > result.scores[right];
               }
-              return m_validators[left].id < m_validators[right].id;
+              return validators[left].id < validators[right].id;
             });
   return result;
+}
+
+std::optional<V1WeightedProposerSchedule::Digest>
+V1WeightedProposerSchedule::select(const std::vector<Validator> &validators,
+                                   const std::vector<Priority> &priorities,
+                                   std::uint64_t round) {
+  const auto ranked = rank(validators, priorities);
+  if (!ranked) {
+    return std::nullopt;
+  }
+  return validators[ranked->order[round % ranked->order.size()]].id;
 }
 
 std::optional<V1WeightedProposerSchedule::Digest>
@@ -111,11 +126,7 @@ V1WeightedProposerSchedule::proposer(std::uint64_t height,
   if (height != m_nextHeight) {
     return std::nullopt;
   }
-  const auto ranked = ranking();
-  if (!ranked) {
-    return std::nullopt;
-  }
-  return m_validators[ranked->order[round % ranked->order.size()]].id;
+  return select(m_validators, m_priorities, round);
 }
 
 bool V1WeightedProposerSchedule::rebase(
@@ -229,7 +240,7 @@ bool V1WeightedProposerSchedule::finalize(
   if (nextSet) {
     nextValidators = nextSet->validators;
   }
-  const auto ranked = ranking();
+  const auto ranked = rank(m_validators, m_priorities);
   if (!ranked || signedProposer !=
                      m_validators[ranked->order[round % ranked->order.size()]]
                          .id) {

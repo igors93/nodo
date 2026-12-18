@@ -38,6 +38,11 @@ public:
   std::optional<Digest> proposer(std::uint64_t height,
                                  std::uint64_t round) const;
 
+  // The same selection from one authenticated set and its priorities.
+  static std::optional<Digest>
+  select(const std::vector<Validator> &validators,
+         const std::vector<Priority> &priorities, std::uint64_t round);
+
   // Apply exactly one finalized height. A changed set is legal only at an
   // epoch boundary; the signed block proposer must match this schedule.
   bool finalize(std::uint64_t height, std::uint64_t round,
@@ -63,7 +68,9 @@ private:
 
   static bool validSet(const std::vector<Validator> &validators,
                        std::uint64_t &totalWeight);
-  std::optional<Ranking> ranking() const;
+  static std::optional<Ranking>
+  rank(const std::vector<Validator> &validators,
+       const std::vector<Priority> &priorities);
   static bool rebase(const std::vector<Validator> &oldValidators,
                      const std::vector<Priority> &oldPriorities,
                      const std::vector<Validator> &newValidators,

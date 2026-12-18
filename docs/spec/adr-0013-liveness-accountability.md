@@ -35,7 +35,8 @@ commitment. The first height of the next epoch consumes but does not count the
 old boundary QC. Every other block at height `h>1` consumes its verified
 parent QC for `h-1` once; height 1 has no parent QC. The header and artifact
 MUST agree on that QC, including its historical set root and full canonical
-signer list. A different valid QC for the same block may have a different
+signer list. The [proposal carries it](adr-0008-canonical-binary.md#the-exact-parent-certificate),
+so voters count the same signers before PREVOTE. A different valid QC for the same block may have a different
 signer list; the exact parent QC committed in the child header fixes the
 count. A node cannot substitute locally observed votes. A malformed, absent,
 duplicate, unordered, foreign, incorrectly weighted or unsigned parent QC
@@ -121,10 +122,14 @@ record units plus `128*max(old_set_count,next_set_count)`. At the 9619-entry cap
 `max_block_units >= 5,000,000` so the mandatory tag-10 and proposer-schedule
 records fit within the reserved system quarter even at maximum membership;
 the [joint capacity proof](adr-0009-resource-fees.md#unit-proof) reserves
-all remaining work before optional transactions. The 9619 figure bounds
-the charge independently of the lower membership limits in the reference
-codec. [Item 1.17](../roadmap.md) tracks that discrepancy. A parameter or
+all remaining work before optional transactions. The same figure bounds the
+set, its certificates and this state value in
+[ADR 0008](adr-0008-canonical-binary.md#size-limits). A parameter or
 set transition that cannot reserve all required work is invalid.
+
+The four-member floor applies to genesis, suspensions and voluntary exits.
+Verified equivocation removes members without it, so a window can cover one
+to three members. The old set still certifies the boundary block.
 
 The [v1 codec](../../src/serialization/V1CanonicalCodec.cpp)
 encodes the tag-13 leaf and tag-10 record. Phase 4.8 must

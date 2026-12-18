@@ -87,6 +87,26 @@ model abstracts message delivery. It has no separate inbox at each validator.
    `b in ValidBlocks` finalizes `b` (`decided[u] = b`). A `Nil` `PRECOMMIT` QC
    may advance rounds but never finalizes a block.
 
+## How model values map to V1 objects
+
+A model block `b` is one V1 block ID. The header behind it is immutable for
+the height and records only the round that created it, so `b` keeps its
+identity in every later round ([ADR 0008](adr-0008-canonical-binary.md#one-value-across-rounds)).
+
+| Model | V1 field |
+| --- | --- |
+| Proposal `round`, `proposer` | `round`, `proposer` of kinds 7 and 15 |
+| Proposal `block` | `H("BLOCK", header)` |
+| `validRound = -1` | `valid_round` absent, with `header.round = round` |
+| `validRound = vr >= 0` | `valid_round = vr`, with `header.round <= vr < round` |
+| `HasPrevoteQC(vr, b)` | `valid_prevote_qc` for that block ID at `vr` |
+
+V1 is stricter in one respect. A fresh value always names its own round, so
+two fresh proposals in different rounds are different model blocks. The
+[round trace](vectors-v1.md#proposal-and-certificate-vectors) shows the
+mapping on signed objects. It is one execution, not a proof. [Roadmap
+1.15](../roadmap.md) still tracks the progress property.
+
 ## Safety invariants and progress requirement
 
 The TLC configuration selects four validators with weights `3,2,2,2`,

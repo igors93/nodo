@@ -166,6 +166,8 @@ class Ledger:
                 issued += amount * (min(self.epoch - 1, end) - start + 1)
             previous = end
         r.done()
+        # Distinct live stake backs every member, so this bounds all later sets.
+        require(capacity < 9620 * s.parameters[0].minimum, "SUPPLY")
         require(issued == s.supply[1], "SUPPLY")
         if self.height != 1:
             return

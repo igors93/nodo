@@ -26,8 +26,14 @@ DAY = 86400
 MAX_LIST = 1048576
 CAPS = {1: 1048576, 2: 262144, 3: 4096, 4: 1048576, 5: 65536, 6: 1024,
         7: 4194304, 8: 1048576, 9: 262144, 10: 1048576, 11: 1048576,
-        12: 4194304, 13: 4194304, 14: 4194304, 15: 681}
+        12: 4194304, 13: 524288, 14: 4194304, 15: 721}
+MAX_SET = 9619  # Largest kind 10 object below its 1 MiB cap.
+# What a 4 MiB envelope leaves after framing, a header and two maximal QCs.
 BODY_AND_RECEIPTS = CAPS[14] - 262 - 8 - 569 - 2 * CAPS[8]
+MAX_STATE_VALUE = 68 + 52 * MAX_SET  # Domain 13 with a full set.
+MAX_STATE_LEAF = 1 + 4 + 64 + 4 + MAX_STATE_VALUE
+PAGE_BYTES = 262144  # Framed leaves of a page that holds more than one.
+MAX_RANGE_PROOF = 64
 SIGN_DOMAINS = {"SIGN/TX", "SIGN/VOTE", "SIGN/PROPOSAL", "SIGN/ENVELOPE",
                 "SIGN/HANDSHAKE", "SIGN/PEER"}
 
@@ -39,6 +45,11 @@ class Reject(Exception):
 def need(condition: bool, rule: str) -> None:
     if not condition:
         raise Reject(rule)
+
+
+def inner(kind: int) -> int:
+    """A nested object omits the eight-byte prefix that its cap includes."""
+    return CAPS[kind] - 8
 
 
 def h(domain: str, data: bytes) -> bytes:
@@ -62,6 +73,30 @@ def merkle_root(kind: str, values: list[bytes]) -> bytes:
 
     return h(f"MERKLE-ROOT/{kind}",
              len(values).to_bytes(4, "big") + subtree(0, len(values)))
+
+
+def range_root(kind: str, count: int, first: int, values: list[bytes],
+               proof: list[bytes]) -> bytes:
+    """Root of a `count`-leaf tree from one leaf range and its complement."""
+    used, last = 0, first + len(values)
+    need(0 <= first < last <= count, "leaf range")
+
+    def subtree(low: int, high: int) -> bytes:
+        nonlocal used
+        if high <= first or last <= low:
+            need(used < len(proof), "range proof is complete")
+            used += 1
+            return proof[used - 1]
+        if high - low == 1:
+            return h(f"MERKLE-LEAF/{kind}",
+                     low.to_bytes(4, "big") + values[low - first])
+        middle = low + (1 << ((high - low - 1).bit_length() - 1))
+        left = subtree(low, middle)
+        return h(f"MERKLE-NODE/{kind}", left + subtree(middle, high))
+
+    tree = subtree(0, count)
+    need(used == len(proof), "range proof has no extra hashes")
+    return h(f"MERKLE-ROOT/{kind}", count.to_bytes(4, "big") + tree)
 
 
 # --- Ed25519 verification (RFC 8032 section 5.1.7) -------------------------
@@ -229,7 +264,7 @@ def governance_action(kind: int, raw: bytes) -> None:
     if kind == 1:
         tag, value, epoch = r.u8(), r.u64(), r.u64()
         low, high = {1: (0, U64_MAX), 2: (1, U64_MAX), 3: (428, 262144),
-                     4: (61902, 1048576), 5: (44552, 4194304),
+                     4: (64462, 1048576), 5: (44552, 4194304),
                      6: (5000000, 16777216), 7: (1, U64_MAX)}.get(tag, (1, 0))
         need(low <= value <= high and epoch > 0, "parameter out of range")
     elif kind == 2:
@@ -341,21 +376,57 @@ def vote(r: Reader, raw: bytes) -> dict:
 
 @reader
 def quorum_certificate(r: Reader, raw: bytes) -> dict:
-    qc = {"height": r.u64(), "round": r.u64(), "step": r.u8(),
-          "block": r.optional(r.id), "set_root": r.id()}
-    votes = r.items(1024, lambda: r.nested(CAPS[6] - 8, vote))
+    qc = {"chain": r.chain(), "genesis": r.id(), "height": r.u64(),
+          "round": r.u64(), "step": r.u8(), "block": r.optional(r.id),
+          "set_root": r.id()}
+
+    @reader
+    def entry(e: Reader, _: bytes) -> tuple:
+        return e.id(), e.i64(), e.sig()
+
+    votes = r.items(MAX_SET, lambda: r.nested(104, entry))
     total, signed, required = r.u64(), r.u64(), r.u64()
     need(qc["height"] > 0 and qc["step"] in (1, 2) and bool(votes),
          "QC height, step and votes")
     need(total > 0 and required == 2 * total // 3 + 1
          and required <= signed <= total, "strict two-thirds quorum")
-    for v in votes:
-        need(all(v[k] == qc[k] for k in ("height", "round", "step", "block"))
-             and v["chain"] == votes[0]["chain"]
-             and v["genesis"] == votes[0]["genesis"], "vote for another target")
-    need(ascending([v["validator"] for v in votes]), "voters sorted and unique")
-    qc["votes"] = votes
-    return qc
+    need(all(time > 0 for _, time, _ in votes), "vote times are positive")
+    need(ascending([v[0] for v in votes]), "voters sorted and unique")
+    return qc | {"votes": votes, "total": total, "signed": signed,
+                 "id": h("QC", top(8, raw))}
+
+
+def vote_preimage(qc: dict, voter: bytes, time: int) -> bytes:
+    """The unsigned kind 6 bytes that a certificate entry stands for."""
+    block = qc["block"]
+    chain = qc["chain"].encode("ascii")
+    return top(6, b"".join((
+        len(chain).to_bytes(4, "big"), chain, qc["genesis"],
+        qc["height"].to_bytes(8, "big"), qc["round"].to_bytes(8, "big"),
+        bytes([qc["step"]]), b"\0" if block is None else b"\1" + block,
+        voter, time.to_bytes(8, "big", signed=True))))
+
+
+def same_network(a: dict, b: dict) -> bool:
+    return (a["chain"], a["genesis"]) == (b["chain"], b["genesis"])
+
+
+def parent_certificate(head: dict, qc: dict | None) -> None:
+    """Object-level binding of the exact parent PRECOMMIT certificate."""
+    need((qc is None) == (head["height"] == 1),
+         "every height above 1 carries its parent QC")
+    need(qc is None or (same_network(qc, head) and qc["step"] == 2
+                        and qc["height"] == head["height"] - 1
+                        and qc["block"] == head["parent"]
+                        and qc["id"] == head["parent_qc"]), "parent QC")
+
+
+def value_certificate(head: dict, qc: dict, step: int) -> None:
+    """A QC for this header, which cannot precede the value's own round."""
+    need(same_network(qc, head) and qc["step"] == step
+         and qc["height"] == head["height"] and qc["block"] == head["id"]
+         and qc["set_root"] == head["set_root"]
+         and qc["round"] >= head["round"], "certificate for this value")
 
 
 @reader
@@ -368,9 +439,10 @@ def evidence(r: Reader, raw: bytes) -> dict:
         need(a["block"] != b["block"], "votes do not conflict")
     else:
         need(kind == 2, "unknown evidence kind")
-        a, b = (top_level(x, 15)["header"] for x in (first, second))
+        a, b = top_level(first, 15), top_level(second, 15)
+        # The signer and its round, not the creator of the reproposed value.
         same = ("chain", "genesis", "height", "round", "proposer")
-        need(a["id"] != b["id"], "proposals do not conflict")
+        need(a["block"] != b["block"], "proposals do not conflict")
     need(all(a[k] == b[k] for k in same), "evidence for different positions")
     return {"id": h("EVIDENCE", top(9, raw)), "kind": kind,
             "first": a, "objects": (first, second)}
@@ -381,11 +453,11 @@ def body(r: Reader, raw: bytes) -> dict:
     txs, proofs = [], []
 
     def read_tx():
-        txs.append(r.blob(CAPS[2] - 8))
+        txs.append(r.blob(inner(2)))
         return transaction(txs[-1])
 
     def read_evidence():
-        proofs.append(r.blob(CAPS[9] - 8))
+        proofs.append(r.blob(inner(9)))
         return evidence(proofs[-1])
 
     r.items(4096, read_tx)
@@ -424,66 +496,82 @@ def receipt(r: Reader, raw: bytes) -> dict:
             "effects": r.ids(256), "root": r.id()}
 
 
+def authorization(head: dict, round_: int, proposer: bytes,
+                  valid_round: int | None) -> dict:
+    """The round-specific signature context of one immutable header."""
+    need(head["height"] > 0, "proposal height is positive")
+    if valid_round is None:
+        need((head["round"], head["proposer"]) == (round_, proposer),
+             "a new value belongs to this round and proposer")
+    else:
+        need(head["round"] <= valid_round < round_,
+             "the valid round lies between creation and reproposal")
+    return {"chain": head["chain"], "genesis": head["genesis"],
+            "height": head["height"], "round": round_, "proposer": proposer,
+            "valid_round": valid_round, "block": head["id"], "header": head}
+
+
 @reader
 def signed_proposal_header(r: Reader, raw: bytes) -> dict:
-    need(len(raw) == CAPS[15] - 8, "fixed signed proposal header length")
+    need(len(raw) == inner(15), "fixed signed proposal header length")
     head_bytes = r.blob(564)
     head = header(head_bytes)
     need(not any(r.take(564 - len(head_bytes))), "header padding is zero")
+    round_, proposer = r.u64(), r.id()
     has_round, valid_round, qc_hash = r.u8(), r.u64(), r.id()
     need(has_round <= 1, "valid round presence is boolean")
-    need(head["height"] > 0, "proposal height is positive")
-    if has_round:
-        need(valid_round < head["round"] and any(qc_hash), "valid round and QC hash")
-    else:
-        need(valid_round == 0 and not any(qc_hash), "absent proof fields are zero")
+    need(has_round == any(qc_hash) and (has_round or valid_round == 0),
+         "proof fields are present together")
     r.sig()
-    return {"header": head}
+    return authorization(head, round_, proposer,
+                         valid_round if has_round else None)
 
 
 @reader
-def proposal(r: Reader, raw: bytes) -> dict:
-    head = r.nested(CAPS[3], header)
-    commitments(head, r.nested(CAPS[4], body))
+def proposal_fields(r: Reader, raw: bytes) -> dict:
+    """Canonical fields of kind 7, before any certificate or body binding."""
+    head_bytes = r.blob(inner(3))
+    head = header(head_bytes)
+    content = r.nested(inner(4), body)
+    round_, proposer = r.u64(), r.id()
+    parent = r.optional(lambda: r.nested(inner(8), quorum_certificate))
     valid_round = r.optional(r.u64)
-    lock = r.optional(lambda: r.nested(CAPS[8], quorum_certificate))
-    r.sig()
+    lock = r.optional(lambda: r.nested(inner(8), quorum_certificate))
     need((valid_round is None) == (lock is None), "proof of lock is complete")
-    if lock is not None:
-        need(lock["step"] == 1 and lock["height"] == head["height"]
-             and lock["round"] == valid_round < head["round"]
-             and lock["block"] is not None, "proof of lock")
-    return {"header": head}
+    signed = authorization(head, round_, proposer, valid_round)
+    preimage = top(15, b"".join((
+        len(head_bytes).to_bytes(4, "big"), head_bytes,
+        bytes(564 - len(head_bytes)), round_.to_bytes(8, "big"), proposer,
+        bytes([lock is not None]), (valid_round or 0).to_bytes(8, "big"),
+        lock["id"] if lock else bytes(32))))
+    return signed | {"body": content, "parent": parent, "lock": lock,
+                     "preimage": preimage, "signature": r.sig()}
+
+
+def proposal(raw: bytes) -> dict:
+    p = proposal_fields(raw)
+    commitments(p["header"], p["body"])
+    parent_certificate(p["header"], p["parent"])
+    if p["lock"] is not None:
+        value_certificate(p["header"], p["lock"], 1)
+        need(p["lock"]["round"] == p["valid_round"], "proof of lock round")
+    return p
 
 
 @reader
 def finalized_artifact(r: Reader, raw: bytes) -> dict:
-    head = r.nested(CAPS[3], header)
-    commitments(head, r.nested(CAPS[4], body))
-    receipts = r.items(8192, lambda: r.blob(CAPS[5] - 8))
+    head = r.nested(inner(3), header)
+    commitments(head, r.nested(inner(4), body))
+    receipts = r.items(8192, lambda: r.blob(inner(5)))
     need(head["body_bytes"] + sum(4 + len(item) for item in receipts)
          <= BODY_AND_RECEIPTS, "finalized artifact reserve")
     for item in receipts:
         receipt(item)
     need(head["receipt_root"] == merkle_root(
         "receipt", [top(5, item) for item in receipts]), "receipt root")
-    parents = []
-
-    def read_parent():
-        parents.append(r.blob(CAPS[8]))
-        return quorum_certificate(parents[-1])
-
-    parent = r.optional(read_parent)
-    final = r.nested(CAPS[8], quorum_certificate)
-    if head["height"] == 1:
-        need(parent is None, "height 1 has no parent QC")
-    else:
-        need(parent is not None and parent["height"] == head["height"] - 1
-             and parent["step"] == 2 and parent["block"] == head["parent"]
-             and h("QC", top(8, parents[0])) == head["parent_qc"], "parent QC")
-    need(final["height"] == head["height"] and final["step"] == 2
-         and final["block"] == head["id"]
-         and final["set_root"] == head["set_root"], "final QC")
+    parent = r.optional(lambda: r.nested(inner(8), quorum_certificate))
+    parent_certificate(head, parent)
+    value_certificate(head, r.nested(inner(8), quorum_certificate), 2)
     return {"height": head["height"]}
 
 
@@ -497,7 +585,7 @@ def validator_set(r: Reader, raw: bytes) -> list:
              and bytes(32) not in (validator, key), "validator entry")
         return validator, weight, key, status
 
-    entries = r.items(1024, lambda: r.nested(105, entry))
+    entries = r.items(MAX_SET, lambda: r.nested(105, entry))
     need(bool(entries) and ascending([e[0] for e in entries])
          and len(entries) == len({e[2] for e in entries})
          and sum(e[1] for e in entries) <= U64_MAX, "validator set")
@@ -505,7 +593,7 @@ def validator_set(r: Reader, raw: bytes) -> list:
 
 
 @reader
-def parameter_set(r: Reader, raw: bytes) -> None:
+def parameter_set(r: Reader, raw: bytes) -> int:
     length, target, stake = r.u64(), r.u64(), r.u64()
     tx_bytes, block_bytes = r.u32(), r.u32()
     block_units, tx_units, base, unit, deposit, spend, timelock = (
@@ -521,12 +609,13 @@ def parameter_set(r: Reader, raw: bytes) -> None:
          and jail >= unbonding and 0 < subjectivity <= 14 * DAY
          and 0 < skew <= 30, "accountability windows")
     need(1 <= vote_slash <= 10000 and 1 <= proposal_slash <= 10000, "slashes")
-    need(428 <= tx_bytes <= 262144 and tx_bytes + 61474 <= block_bytes <= 1048576,
+    need(428 <= tx_bytes <= 262144 and tx_bytes + 64034 <= block_bytes <= 1048576,
          "byte limits")
     need(5000000 <= block_units <= 16777216
          and tx_bytes + 44124 <= tx_units <= min(4194304, block_units // 2),
          "unit limits")
     need(base + unit * tx_units <= U64_MAX, "fee overflow")
+    return stake
 
 
 @reader
@@ -535,8 +624,8 @@ def genesis(r: Reader, raw: bytes) -> dict:
     need(r.i64() > 0, "timestamps are positive")
     rules = r.id()
     need(rules != bytes(32), "rule_set_hash is nonzero")
-    r.nested(1024, parameter_set)
-    validators = r.nested(262144, validator_set)
+    minimum_stake = r.nested(142, parameter_set)
+    validators = r.nested(inner(10), validator_set)
     need(len(validators) >= 4 and all(
         status == 2 and validator == h("VALIDATOR", key)
         for validator, _, key, status in validators), "genesis validators")
@@ -547,8 +636,9 @@ def genesis(r: Reader, raw: bytes) -> dict:
     def lot(x: Reader, _: bytes):
         key = x.id()
         x.take(64)
-        need(x.u64() > 0 and x.u8() in (1, 2, 4), "genesis lot")
-        return key
+        amount, status = x.u64(), x.u8()
+        need(amount > 0 and status in (1, 2, 4), "genesis lot")
+        return key, amount
 
     @reader
     def stake(x: Reader, _: bytes):
@@ -560,16 +650,22 @@ def genesis(r: Reader, raw: bytes) -> dict:
 
     @reader
     def issuance(x: Reader, _: bytes):
-        first, last = x.u64(), x.u64()
-        need(0 < first <= last and x.u64() > 0, "issuance range")
-        return first, last
+        first, last, units = x.u64(), x.u64(), x.u64()
+        need(0 < first <= last and units > 0, "issuance range")
+        return first, last, units
 
-    need(ascending(r.items(MAX_LIST, lambda: r.nested(105, lot))), "lots sorted")
-    need(ascending(r.items(MAX_LIST, lambda: r.nested(65536, stake))),
+    lots = r.items(MAX_LIST, lambda: r.nested(105, lot))
+    need(ascending([key for key, _ in lots]), "lots sorted")
+    need(ascending(r.items(MAX_LIST, lambda: r.nested(100 + 32 * 128, stake))),
          "stakes sorted")
     ranges = r.items(MAX_LIST, lambda: r.nested(24, issuance))
     need(all(a[1] < b[0] for a, b in zip(ranges, ranges[1:])),
          "ranges sorted and disjoint")
+    supply = (sum(amount for _, amount in lots)
+              + sum((last - first + 1) * units for first, last, units in ranges))
+    need(supply <= U64_MAX, "the complete issuance schedule fits u64")
+    # Every active entry needs this much distinct live stake (ADR 0001).
+    need(supply // minimum_stake <= MAX_SET, "membership bound")
     return {"chain": chain, "rules": rules}
 
 
@@ -640,11 +736,11 @@ def state_value(domain: int, key: bytes, raw: bytes) -> tuple[bytes, ...]:
     elif domain == 12:
         r.take(40)
         need(r.u64() > 0, "total weight")
-        entries(1024, lambda e, _: (e.id(), e.take(16)))
+        entries(MAX_SET, lambda e, _: (e.id(), e.take(16)))
     else:
         r.take(48)
         observed, total = r.u64(), r.u64()
-        values = entries(1024, lambda e, _: (e.id(), e.u64(), e.u64()))
+        values = entries(MAX_SET, lambda e, _: (e.id(), e.u64(), e.u64()))
         need(sum(v[1] for v in values) == total <= U64_MAX
              and all(v[1] > 0 and v[2] <= observed for v in values),
              "liveness window")
@@ -654,31 +750,42 @@ def state_value(domain: int, key: bytes, raw: bytes) -> tuple[bytes, ...]:
 
 @reader
 def state_leaf(r: Reader, raw: bytes) -> tuple:
-    domain, key, value = r.u8(), r.blob(64), r.blob(262144)
+    domain, key, value = r.u8(), r.blob(64), r.blob(MAX_STATE_VALUE)
     return domain, key, value, state_value(domain, key, value)
 
 
-def validate_leaves(leaves: list[bytes], root: bytes) -> dict:
+def sorted_leaves(leaves: list[bytes]) -> tuple[dict, list[bytes]]:
+    """Values by (domain, key), and every consensus key they reserve."""
     parsed = [state_leaf(leaf) for leaf in leaves]
     need(ascending([fields[:2] for fields in parsed]), "leaves sorted")
     keys = [key for _, _, _, validator_keys in parsed for key in validator_keys]
     need(len(keys) == len(set(keys)), "duplicate validator key in state")
+    return {(domain, key): value for domain, key, value, _ in parsed}, keys
+
+
+def validate_leaves(leaves: list[bytes], root: bytes) -> dict:
+    values, _ = sorted_leaves(leaves)
     need(root == merkle_root("state", leaves), "state root")
-    return {(domain, key): value for domain, key, value, _ in parsed}
+    return values
 
 
 @reader
-def state_snapshot(r: Reader, raw: bytes) -> None:
-    height, block = r.u64(), r.id()
-    version = r.u16()
-    r.id()
-    root = r.id()
-    leaves = r.items(MAX_LIST, lambda: r.blob(262144 + 73))
-    validate_leaves(leaves, root)
-    path = r.items(MAX_LIST, lambda: r.nested(CAPS[8], quorum_certificate))
-    need(height > 0 and version > 0 and bool(path), "snapshot fields")
-    need(path[-1]["height"] == height and path[-1]["step"] == 2
-         and path[-1]["block"] == block, "finality path")
+def state_snapshot(r: Reader, raw: bytes) -> dict:
+    """One page: consecutive leaves proven against a finalized header."""
+    head = r.nested(inner(3), header)
+    count, first = r.u32(), r.u32()
+    start = r.at + 4
+    leaves = r.items(MAX_LIST, lambda: r.blob(MAX_STATE_LEAF))
+    size = r.at - start
+    proof = r.ids(MAX_RANGE_PROOF)
+    need(head["height"] > 0 and bool(leaves), "page height and leaves")
+    need(len(leaves) == 1 or size <= PAGE_BYTES, "page over its cap")
+    values, keys = sorted_leaves(leaves)
+    need(head["state_root"] == range_root("state", count, first, leaves, proof),
+         "state range proof")
+    return {"header": head, "count": count, "first": first, "size": size,
+            "leaves": list(values), "keys": keys,
+            "first_size": len(leaves[0]) + 4}
 
 
 @reader
@@ -712,9 +819,9 @@ def network_payload(kind: int, raw: bytes) -> None:
         need(bool(r.ids(128)), "empty request")
     elif kind in (7, 13, 16):
         r.u64()
-        limit, schema, cap = {7: (128, transaction, CAPS[2] - 8),
-                              13: (4, finalized_artifact, CAPS[12] - 8),
-                              16: (64, evidence, CAPS[9] - 8)}[kind]
+        limit, schema, cap = {7: (128, transaction, inner(2)),
+                              13: (4, finalized_artifact, inner(12)),
+                              16: (64, evidence, inner(9))}[kind]
         values = r.items(limit, lambda: r.nested(cap, schema))
         need(bool(values), "empty response")
         need(kind != 13 or all(b["height"] == a["height"] + 1
@@ -726,22 +833,25 @@ def network_payload(kind: int, raw: bytes) -> None:
         r.u64()
         need(r.u64() > 0 and 1 <= r.u8() <= 4, "block range")
     elif kind == 14:
-        height, block, version = r.u64(), r.id(), r.u16()
-        r.take(64)
-        qc = r.nested(CAPS[8], quorum_certificate)
-        need(height > 0 and version > 0 and qc["height"] == height
-             and qc["step"] == 2 and qc["block"] == block, "checkpoint")
+        head, members = r.nested(inner(3), header), r.blob(inner(10))
+        qc = r.nested(inner(8), quorum_certificate)
+        weights = {entry[0]: entry[1] for entry in validator_set(members)}
+        need(head["height"] > 0
+             and head["set_root"] == h("VALSET", top(10, members)),
+             "checkpoint validator set")
+        value_certificate(head, qc, 2)
+        need(all(vote[0] in weights for vote in qc["votes"])
+             and qc["total"] == sum(weights.values())
+             and qc["signed"] == sum(weights[v[0]] for v in qc["votes"]),
+             "checkpoint weight")
     elif kind == 17:
         r.u64()
-        need(r.u64() > 0, "manifest height")
-        r.id()
-        need(r.u16() > 0, "manifest version")
-        r.take(64)
-        need(bool(r.ids(MAX_LIST)), "manifest chunks")
+        need(r.nested(inner(3), header)["height"] > 0, "manifest height")
+        leaves, pages = r.u32(), r.u32()
+        need(1 <= pages <= leaves, "manifest pages")
     elif kind == 18:
         r.take(12)
-        need(len(r.blob(262144)) > 0, "empty chunk")
-        r.ids(256)
+        r.nested(inner(13), state_snapshot)
     elif kind == 19:
         need(bool(r.items(32, lambda: r.nested(8192, peer_record))), "no peers")
     else:
@@ -851,7 +961,7 @@ def verify_files(objects: dict, vectors: dict) -> list[tuple[str, bytes]]:
     for v in vectors["state_leaves"]:
         r = Reader(x(v["leaf_hex"]))
         r.u8(), r.blob(64)
-        check(h("STATE-VALUE", r.blob(262144)).hex() == v["value_hash_hex"],
+        check(h("STATE-VALUE", r.blob(MAX_STATE_VALUE)).hex() == v["value_hash_hex"],
               f"state value {v['name']}")
     for v in vectors["system_records"]:
         check(h("RECORD", x(v["record_hex"])).hex() == v["record_id_hex"],
@@ -907,7 +1017,7 @@ def transition_objects(vectors: dict) -> list[tuple[str, bytes]]:
         window = Reader(fields[13, bytes(32)])
         committed = window.id()
         window.take(32)
-        entries = window.items(1024, lambda: window.blob(48))
+        entries = window.items(MAX_SET, lambda: window.blob(48))
         window.end()
         payload = bytearray(len(entries).to_bytes(4, "big"))
         for entry in entries:

@@ -35,6 +35,11 @@ template <typename Action> bool rejects(Action &&action) {
   return false;
 }
 
+// These fixtures stay inside one epoch, so one set is the whole history.
+Codec::ValidatorSetAt always(const Codec::ValidatorSet &set) {
+  return [&set](std::uint64_t) { return &set; };
+}
+
 Digest filledDigest(unsigned char value) {
   Digest d{};
   d.fill(value);
@@ -256,7 +261,7 @@ void testPublishedFourteenKindAndHandshakeVectors() {
   for (const auto &vec : vectors) {
     const auto raw = nodo::crypto::hexDecode(vec.bytesHex);
     for (const auto stage : stages) {
-      require(Codec::verifyCanonicalObjectForStage(stage, raw, activeSet,
+      require(Codec::verifyCanonicalObjectForStage(stage, raw, always(activeSet),
                                                    &pub0),
               "pipeline stage verification must accept valid vector " +
                   vec.name);
@@ -265,16 +270,16 @@ void testPublishedFourteenKindAndHandshakeVectors() {
   const auto envelopeBytes =
       nodo::crypto::hexDecode(vectors.at(static_cast<std::size_t>(Kind::NETWORK_ENVELOPE) - 1).bytesHex);
   require(!Codec::verifyCanonicalObjectForStage(
-              Codec::PipelineStage::SYNC, envelopeBytes, activeSet),
+              Codec::PipelineStage::SYNC, envelopeBytes, always(activeSet)),
           "network admission must fail closed without an authenticated peer key");
   require(!Codec::verifyCanonicalObjectForStage(
-              Codec::PipelineStage::SYNC, envelopeBytes, activeSet,
+              Codec::PipelineStage::SYNC, envelopeBytes, always(activeSet),
               &respPub),
           "network admission must reject an envelope signed by another peer");
   auto tamperedEnvelopeBytes = envelopeBytes;
   tamperedEnvelopeBytes.back() ^= 0x01U;
   require(!Codec::verifyCanonicalObjectForStage(
-              Codec::PipelineStage::SYNC, tamperedEnvelopeBytes, activeSet,
+              Codec::PipelineStage::SYNC, tamperedEnvelopeBytes, always(activeSet),
               &pub0),
           "network admission must reject a corrupted envelope signature");
 
@@ -394,7 +399,7 @@ void testCapacityAtGenesisAndChange() {
   auto genesis = Codec::decodeGenesis(nodo::crypto::hexDecode(
       vectors.at(static_cast<std::size_t>(Kind::GENESIS) - 1U).bytesHex));
   auto &p = genesis.parameters;
-  p.maxBlockBytes = p.maxTxBytes + 61'474;
+  p.maxBlockBytes = p.maxTxBytes + 64'034;
   p.maxTxUnits = p.maxTxBytes + 44'124;
   require(Codec::decodeGenesis(Codec::encodeGenesis(genesis)) == genesis,
           "genesis must admit exact joint capacity");
@@ -420,8 +425,8 @@ void testCapacityAtGenesisAndChange() {
               rejects([&] { (void)change(2, ~std::uint64_t{0}); }),
           "changing one field cannot invalidate capacity or wrap a fee");
   const auto lower = change(3, 428);
-  const auto small = Codec::applyParameterChange(lower, {4, 61'902, 3});
-  require(small.maxTxBytes == 428 && small.maxBlockBytes == 61'902 &&
+  const auto small = Codec::applyParameterChange(lower, {4, 64'462, 3});
+  require(small.maxTxBytes == 428 && small.maxBlockBytes == 64'462 &&
               rejects([&] {
                 (void)Codec::applyParameterChange(small, {3, 429, 4});
               }),
@@ -466,41 +471,48 @@ void testValidatorKeyRotation() {
               !Codec::verifyVoteSignature(vote, entry->consensusKey),
           "a key alone cannot authenticate a different registration ID");
   require(Codec::verifyCanonicalObjectForStage(
-              Stage::VOTING, signedVote, rotated) &&
+              Stage::VOTING, signedVote, always(rotated)) &&
               !Codec::verifyCanonicalObjectForStage(
-                  Stage::VOTING, signedVote, original) &&
+                  Stage::VOTING, signedVote, always(original)) &&
               !Codec::verifyCanonicalObjectForStage(
-                  Stage::VOTING, bytes(Kind::VOTE), rotated),
+                  Stage::VOTING, bytes(Kind::VOTE), always(rotated)),
           "votes must use the consensus key authorized at that height");
   auto qc = Codec::decodeQuorumCertificate(bytes(Kind::QUORUM_CERTIFICATE));
   qc.setRoot = rotatedRoot;
   require(!Codec::verifyCanonicalObjectForStage(
-              Stage::REPLAY, Codec::encodeQuorumCertificate(qc), rotated),
+              Stage::REPLAY, Codec::encodeQuorumCertificate(qc), always(rotated)),
           "a new set root alone cannot authorize an old signature");
   for (auto &member : qc.votes) {
     if (member.validatorId == vote.validatorId) {
-      member = vote;
+      member = {vote.validatorId, vote.voteTime, vote.signature};
     }
   }
   require(Codec::verifyCanonicalObjectForStage(
-              Stage::REPLAY, Codec::encodeQuorumCertificate(qc), rotated),
+              Stage::REPLAY, Codec::encodeQuorumCertificate(qc), always(rotated)),
           "QC verification must resolve the rotated key by stable ID");
   auto duplicate = rotated;
   duplicate.entries[1].consensusKey = duplicate.entries[0].consensusKey;
   require(!Codec::verifyCanonicalObjectForStage(
-              Stage::VOTING, signedVote, duplicate),
+              Stage::VOTING, signedVote, always(duplicate)),
           "an ambiguous key assignment cannot authenticate a vote");
   vote.validatorId = Codec::deriveValidatorId(entry->consensusKey);
   vote.signature = Codec::signDomainPreimage(
       "SIGN/VOTE", Codec::encodeVoteUnsignedPreimage(vote), seed);
   require(!Codec::verifyVoteSignature(vote, *entry) &&
               !Codec::verifyCanonicalObjectForStage(
-                  Stage::VOTING, Codec::encodeVote(vote), rotated),
+                  Stage::VOTING, Codec::encodeVote(vote), always(rotated)),
           "rotation does not authorize the ID derived from the new key");
 
   auto proposal = Codec::decodeProposal(bytes(Kind::PROPOSAL));
+  require(proposal.header.round == 0 && proposal.round == 1 &&
+              proposal.header.proposer != proposal.proposer,
+          "the fixture reproposes another validator's value");
   proposal.validRound.reset();
   proposal.validPrevoteQc.reset();
+  require(rejects([&] { (void)Codec::encodeProposalUnsignedPreimage(proposal); }),
+          "an earlier value needs its PREVOTE certificate");
+  proposal.header.round = proposal.round;
+  proposal.header.proposer = proposal.proposer;
   proposal.header.validatorSetRoot = rotatedRoot;
   proposal.signature = Codec::signDomainPreimage(
       "SIGN/PROPOSAL", Codec::encodeProposalUnsignedPreimage(proposal), seed);
@@ -510,9 +522,9 @@ void testValidatorKeyRotation() {
               !Codec::verifyProposalSignature(proposal, entry->consensusKey),
           "a rotated proposal requires the historical identity binding");
   require(Codec::verifyCanonicalObjectForStage(
-              Stage::VOTING, Codec::encodeProposal(proposal), rotated) &&
-              Codec::verifyCanonicalObjectForStage(Stage::REPLAY, header, rotated) &&
-              !Codec::verifyCanonicalObjectForStage(Stage::REPLAY, header, original),
+              Stage::VOTING, Codec::encodeProposal(proposal), always(rotated)) &&
+              Codec::verifyCanonicalObjectForStage(Stage::REPLAY, header, always(rotated)) &&
+              !Codec::verifyCanonicalObjectForStage(Stage::REPLAY, header, always(original)),
           "proposals and compact headers use the rotated consensus key");
 
   auto snapshot = Codec::decodeStateSnapshot(bytes(Kind::STATE_SNAPSHOT));
@@ -523,11 +535,12 @@ void testValidatorKeyRotation() {
                                       2, 0, 0, 0, filledDigest(1), pendingKey, 3};
     const Codec::ValidatorStateValue b{second.owner, second.consensusKey,
                                       2, 0, 0, 0, filledDigest(2), {}, 0};
-    snapshot.stateLeaves = {{4, stateKey(first.validatorId), {}, a},
-                            {4, stateKey(second.validatorId), {}, b}};
-    snapshot.stateRoot = Primitives::merkleRoot(
-        "state", {Codec::encodeStateLeaf(snapshot.stateLeaves[0]),
-                  Codec::encodeStateLeaf(snapshot.stateLeaves[1])});
+    snapshot.leaves = {{4, stateKey(first.validatorId), {}, a},
+                       {4, stateKey(second.validatorId), {}, b}};
+    snapshot.leafCount = 2;
+    snapshot.header.stateRoot = Primitives::merkleRoot(
+        "state", {Codec::encodeStateLeaf(snapshot.leaves[0]),
+                  Codec::encodeStateLeaf(snapshot.leaves[1])});
     return Codec::encodeStateSnapshot(snapshot);
   };
   const auto valid = registrySnapshot(
@@ -679,6 +692,10 @@ void testAllTwentyOneNetworkPayloadsAndFraming() {
       Codec::decodeEvidence(nodo::crypto::hexDecode(vectors[8].bytesHex));
   const auto txVec =
       Codec::decodeTransaction(nodo::crypto::hexDecode(vectors[1].bytesHex));
+  const auto setVec =
+      Codec::decodeValidatorSet(nodo::crypto::hexDecode(vectors[9].bytesHex));
+  const auto pageVec = Codec::decodeStateSnapshot(
+      nodo::crypto::hexDecode(vectors[12].bytesHex));
   const auto peerRecordVec = Codec::decodeSignedPeerRecord(
       nodo::crypto::hexDecode(
           extractNamedSubfieldHex(json, "signed_peer_record", "record_hex")));
@@ -706,21 +723,11 @@ void testAllTwentyOneNetworkPayloadsAndFraming() {
           {11U, Codec::FinalizedMessage{artifactVec}},
           {12U, Codec::BlockRangeRequestMessage{9U, 1U, 2U}},
           {13U, Codec::BlockRangeResponseMessage{9U, {artifactVec}}},
-          {14U,
-           Codec::CheckpointMessage{1U,
-                                    *qcVec.blockId,
-                                    1U,
-                                    d1,
-                                    artifactVec.header.stateRoot,
-                                    qcVec}},
+          {14U, Codec::CheckpointMessage{artifactVec.header, setVec, qcVec}},
           {15U, Codec::EvidenceInvMessage{{d1}}},
           {16U, Codec::EvidenceBodyMessage{11U, {evidenceVec}}},
-          {17U,
-           Codec::SnapshotManifestMessage{12U, 1U, *qcVec.blockId, 1U, d1, d2,
-                                          {d1}}},
-          {18U,
-           Codec::SnapshotChunkMessage{
-               12U, 0U, {0x01, 0x02, 0x03, 0x04}, {d1, d2}}},
+          {17U, Codec::SnapshotManifestMessage{12U, pageVec.header, 1U, 1U}},
+          {18U, Codec::SnapshotChunkMessage{12U, 0U, pageVec}},
           {19U, Codec::PeerExchangeMessage{{peerRecordVec}}},
           {20U, Codec::PingMessage{42U}},
           {21U, Codec::PongMessage{42U}},

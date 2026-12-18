@@ -32,7 +32,7 @@ SURCHARGE = (0, 256, 128, 512, 512, 512, 512, 1024, 384, 384, 768, 768, 512, 153
 PARAM_FIELDS = (None, 7, 8, 3, 4, 6, 5, 10)
 # ADR 0009, complete kind-4 bytes other than one maximal user transaction.
 # Count one long record for an executing action, even on a settlement height.
-BODY_RESERVE = 20 - 4 + 132 * 105 + 32 * (1379 - 4 + 105) + 238
+BODY_RESERVE = 20 - 4 + 132 * 105 + 32 * (1459 - 4 + 105) + 238
 TX_OVERHEAD = 92 + 1024 + 128 * 128 + 2 * 256 + 256 * (32 + 64) + max(SURCHARGE)
 # Both maximal QCs, header, framing, singleton range and network envelope.
 BODY_AND_RECEIPTS = 4194304 - 2 * 1048576 - 569 - 8 - 262
@@ -323,11 +323,13 @@ def verify_pair(context, proof, key):
         if not vote:
             header = r.field()
             require(
-                len(message) == 681
+                len(message) == 721
                 and len(header) <= 564
                 and not any(r.take(564 - len(header))),
                 "AUTH",
             )
+            index, step = r.number(), 0
+            require(r.digest() == proof["validator"], "AUTH")
             flag, valid_round, digest = r.number(1), r.number(), r.digest()
             r.end()
             r = Reader(header, "AUTH")
@@ -346,15 +348,21 @@ def verify_pair(context, proof, key):
         else:
             require(r.number(2) == 1 and r.digest() == context["rules"], "AUTH")
             r.take(34)
-            index, step = r.number(), 0
-            require(
-                (flag == 0 and not valid_round and digest == ZERO)
-                or (flag == 1 and valid_round < index and digest != ZERO),
-                "AUTH",
-            )
+            origin = r.number()
             r.take(32)
             require(0 < r.number() < 2**63, "AUTH")
-            require(r.digest() == proof["validator"], "AUTH")
+            creator = r.digest()
+            # A reproposal keeps the creator's header and proves its round.
+            require(
+                flag == 0
+                and (origin, creator) == (index, proof["validator"])
+                and not valid_round
+                and digest == ZERO
+                or flag == 1
+                and origin <= valid_round < index
+                and digest != ZERO,
+                "AUTH",
+            )
             r.take(9 * 32 + 8 + 4 + 8)
             targets.add(h("BLOCK", obj(3, header)))
         r.end()
@@ -498,6 +506,8 @@ class Block:
                 "SUPPLY",
             )
             previous = last
+        # ADR 0001: no future set can outgrow the canonical set and QC.
+        require(capacity // self.s["parameters"]["0"][2] <= 9619, "SUPPLY")
         require(self.s["supply"][:2] == [allocated, prior_issuance], "SUPPLY")
         if "0" in data["history"]:
             require(validator_set(data["history"]["0"])[8:] == members, "SUPPLY")
@@ -1093,7 +1103,7 @@ class Block:
         eid, vid, offense = ev["id"], ev["validator"], ev["height"]
         require(eid not in self.s["evidence"], "DUPLICATE")
         require(ev["kind"] in (1, 2), "TYPE")
-        limit = 541 if ev["kind"] == 1 else 1379
+        limit = 541 if ev["kind"] == 1 else 1459
         require(len(ev["bytes"]) <= 2 * limit, "SIZE")
         proof = raw(ev["bytes"])
         self.body_used += len(proof) - 4
@@ -1101,7 +1111,7 @@ class Block:
         require(
             h("EVIDENCE", proof).hex() == eid
             and len(proof) == ev["size"]
-            and (ev["kind"] != 2 or len(proof) == 1379)
+            and (ev["kind"] != 2 or len(proof) == 1459)
             and proof[:9] == obj(9, u8(ev["kind"])),
             "AUTH",
         )

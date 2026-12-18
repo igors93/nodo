@@ -46,11 +46,27 @@ the protocol does not promise a wealth-distribution property.
   weights. With two seats, 100 attacker units and one honest unit give the
   attacker 100/101 of voting weight. Dividing the 100 into two 50-unit keys
   displaces the honest key and yields 100% of selected weight. V1 therefore
-  has no top-K cap. An active-set bound is a separate resource-control design
-  problem, not a shortcut in this weight decision.
+  has no top-K cap. Its [active-set bound](#membership-bound) follows from
+  stake backing and never chooses between eligible validators.
 - A higher minimum stake alone does not prevent a well-funded attacker from
   creating many identities. Identity attestation would add a trusted
   admission authority and would not prove unique economic ownership.
+
+## Membership bound
+
+V1 objects hold at most 9,619 members
+([ADR 0008](adr-0008-canonical-binary.md#size-limits)). The bound comes from
+backing. Let `M` be `min_validator_stake` and `S` the genesis allocation plus
+all scheduled issuance. Every entry of a selected set weighs at least `M`,
+and each unit of weight is backed by a distinct live staked unit. Live supply
+never exceeds `S`. A set therefore has at most `floor(S/M)` members, however
+stake is split. Genesis is valid only if `floor(S/M) <= 9619`. Both values are
+immutable in V1, so no later block can break the bound.
+
+Splitting stake cannot displace another validator, because no eligible
+validator is ever left out. The price is a floor on `M` of slightly more than
+1/9620 of the maximum supply. A network that needs more or smaller validators
+requires another certificate format in a new protocol version.
 
 ## Consequences and verification
 
@@ -65,5 +81,4 @@ snapshots, and test the minimum and overflow boundary.
 
 This decision does not close the separate work on epoch-only validator-set
 transitions, stake-lot backing in the v1 state machine, strict quorum
-thresholds, proposer fairness, anti-DoS limits for unbounded active sets, or
-genesis-accounting migration. Those rules are required before production.
+thresholds, proposer fairness or genesis-accounting migration. Those rules are required before production.

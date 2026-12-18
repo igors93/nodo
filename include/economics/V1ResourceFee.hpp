@@ -44,7 +44,7 @@ public:
   static constexpr std::uint32_t kMaxAccountedValidators = 9'619;
   static constexpr std::uint32_t kMaxTxBytes = 262'144;
   static constexpr std::uint32_t kMaxBodyBytes = 1'048'576;
-  static constexpr std::uint32_t kMaxEvidenceBytes = 8 + 1 + 2 * (4 + 681);
+  static constexpr std::uint32_t kMaxEvidenceBytes = 8 + 1 + 2 * (4 + 721);
   static constexpr std::uint32_t kBodyFramingBytes = 8 + 3 * 4;
   static constexpr std::uint32_t kRecordBytes = 4 + 1 + 32 + 32 + 4 + 32;
   static constexpr std::uint32_t kUpgradeRecordBytes =

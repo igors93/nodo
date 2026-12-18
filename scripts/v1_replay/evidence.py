@@ -21,7 +21,7 @@ def vote(ledger, data, height, vid, key):
 
 def proposal(ledger, data, height, vid, key):
     # The historical proposer assignment is authenticated by the consensus layer.
-    require(len(data) == 681, "AUTH")
+    require(len(data) == 721, "AUTH")
     r = Reader(data, "AUTH")
     r.prefix(15)
     header = r.blob()
@@ -32,18 +32,23 @@ def proposal(ledger, data, height, vid, key):
         h.number() == height and h.number(2) == 1 and h.take() == ledger.rules, "AUTH"
     )
     h.take(34)  # next version and rule-set hash
-    round_number = h.number()
+    created = h.number()
     h.take(32)  # parent ID
-    require(h.number(signed=True) > 0 and h.take() == vid, "AUTH")
+    require(h.number(signed=True) > 0, "AUTH")
+    creator = h.take()
     h.take(9 * 32 + 8 + 4 + 8)  # remaining fixed-width commitments, price and sizes
     h.done()
     require(not any(r.take(564 - len(header))), "AUTH")
+    round_number = r.number()
+    require(r.take() == vid, "AUTH")
     present, valid_round, qc = r.number(1), r.number(), r.take()
-    require(
-        (present == 0 and valid_round == 0 and not any(qc))
-        or (present == 1 and valid_round < round_number and any(qc)),
-        "AUTH",
-    )
+    if present == 0:
+        fresh = created == round_number and creator == vid
+        require(fresh and valid_round == 0 and not any(qc), "AUTH")
+    else:
+        # The signer can repropose another validator's certified value.
+        require(present == 1 and any(qc), "AUTH")
+        require(created <= valid_round < round_number, "AUTH")
     r.take(64)
     r.done()
     verify(key, "SIGN/PROPOSAL", data, "AUTH")

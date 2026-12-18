@@ -4,6 +4,19 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### V1 proposals, certificates and state pages
+
+- Every V1 proposal carries the [exact parent certificate](docs/spec/adr-0008-canonical-binary.md#the-exact-parent-certificate).
+  Validators authenticate it against the parent height's set before PREVOTE.
+- A block keeps one ID when a later round proposes it again. Proposals sign
+  their own round and proposer.
+- Certificates, sets and state values now share a bound of 9,619 members,
+  guaranteed by a genesis rule on supply and minimum stake. A snapshot is a
+  sequence of proven pages.
+- These changes alter the V1 bytes of kinds 7, 8, 13 and 15, double-proposal
+  evidence and messages 14, 17 and 18. V1 is not active on any network. The
+  development wire protocol and storage schema are unchanged.
+
 ### V1 resource capacity
 
 - [ADR 0009](docs/spec/adr-0009-resource-fees.md#joint-capacity-invariant)

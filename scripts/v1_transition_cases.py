@@ -697,7 +697,8 @@ def evidence(f: Fixture, kind: int, offense: int = 1) -> Fixture:
                 + raw(h("TEST-STATE"))
                 + pack(">IQ", 230, 3274)
             )
-            data = prefix(15) + blob(header) + bytes(564 - len(header) + 41)
+            data = prefix(15) + blob(header) + bytes(564 - len(header))
+            data += pack(">Q", 0) + raw(VID[0]) + bytes(41)
             domain = "SIGN/PROPOSAL"
         return data + OPERATORS[0].sign(raw(h(domain, data)))
 

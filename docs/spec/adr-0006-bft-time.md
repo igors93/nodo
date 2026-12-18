@@ -14,10 +14,13 @@ clock nor the time when an observer received or finalized the block.
 uses checked `genesis.time + target_block_seconds`. At later heights the child
 contains the hash of one verified parent PRECOMMIT QC and uses
 `max(checked(parent.time + target_block_seconds), weighted_lower_median(QC))`.
-The child carries that exact QC in its finality artifact. If its QC is
-missing, for another block, signed by the wrong historical set, malformed,
-or has a vote time earlier than the parent's header time, the child fails
-time validation. An integer overflow fails closed.
+The child carries that exact QC in its
+[proposal](adr-0008-canonical-binary.md#the-exact-parent-certificate) and in
+its finality artifact, so voters calculate the same time that replay does. If
+its QC is missing, for another block, signed by the wrong historical set or
+malformed, the child fails certificate validation. A vote time earlier than
+the parent's header time fails time validation. An integer overflow fails
+closed.
 
 The median is calculated from all signed PRECOMMIT votes in the selected QC,
 using each signer's weight in the frozen validator set for the **parent's**

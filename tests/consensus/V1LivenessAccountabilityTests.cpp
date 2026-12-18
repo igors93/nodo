@@ -165,6 +165,49 @@ void testMalformedSets() {
           "maximum active set has the documented bounded state value");
 }
 
+// Evidence removals are mandatory, so a set can fall below the four members
+// that genesis and voluntary changes require (ADR 0003, roadmap 1.17).
+void testWindowAfterMandatoryRemovals() {
+  const auto parent = [](std::uint64_t height, unsigned char root,
+                         std::vector<Digest> signers) {
+    return Commit{height, id(root), std::move(signers)};
+  };
+  for (std::size_t remaining = 1; remaining <= 4; ++remaining) {
+    auto state = V1LivenessAccountability::create(288, id(99), validators());
+    require(state.has_value(), "genesis needs four members");
+    const std::vector<Digest> all{id(1), id(2), id(3), id(4)};
+    require(state->advance(1, std::nullopt).has_value(), "height 1 advances");
+    for (std::uint64_t height = 2; height < 288; ++height) {
+      require(state->advance(height, parent(height - 1, 99, all)).has_value(),
+              "the epoch advances");
+    }
+    auto survivors = validators();
+    survivors.resize(remaining);
+    require(state
+                ->advance(288, parent(287, 99, all),
+                          V1LivenessAccountability::NextSet{id(100), survivors})
+                .has_value(),
+            "a penalty boundary may keep any nonempty set");
+    require(state->stateValueBytes().size() == 68 + 52 * remaining,
+            "the reset window has one counter per remaining member");
+
+    std::vector<Digest> signers;
+    for (const auto &member : survivors) {
+      signers.push_back(member.id);
+    }
+    // The old set still certifies the boundary that removed its members.
+    require(!state->advance(289, parent(288, 100, signers)).has_value() &&
+                state->advance(289, parent(288, 99, all)).has_value() &&
+                state->advance(290, parent(289, 100, signers)).has_value(),
+            "each parent certificate uses the set of its own height");
+  }
+  auto state = V1LivenessAccountability::create(288, id(99), validators());
+  auto three = validators();
+  three.pop_back();
+  require(state && !V1LivenessAccountability::create(288, id(99), three),
+          "genesis still requires four members");
+}
+
 void testExactParticipationThreshold() {
   for (const std::uint64_t signedCount : {215ULL, 216ULL}) {
     auto state = V1LivenessAccountability::create(289, id(99), validators());
@@ -196,6 +239,7 @@ int main() {
     testWindowAndBoundary();
     testChurnAndInvalidTransitions();
     testMalformedSets();
+    testWindowAfterMandatoryRemovals();
     testExactParticipationThreshold();
     std::cout << "V1 liveness accountability tests passed.\n";
   } catch (const std::exception &error) {

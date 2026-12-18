@@ -31,7 +31,9 @@ big-endian two's-complement encoding. The canonical vector is
 entries:list<proposer_entry>`, where an
 entry is `validator_id:validator, priority:i128` inside a `u32` byte-length
 prefix of exactly 48; IDs are strictly sorted.
-The 1 MiB validator-set cap bounds this list to 9619 entries in v1.
+The 1 MiB validator-set cap bounds this list to 9619 entries in v1, and
+[genesis](adr-0001-validator-weight.md#membership-bound) ensures that no set
+can pass it.
 
 For each active validator `i`, compute `score_i = priority_i + weight_i`
 using the prior finalized vector. Sort all validators by descending score,
@@ -40,8 +42,12 @@ round `r:u64`, the sole valid proposer is sorted entry `r mod n`, where `n`
 is the positive active-validator count. This remainder cycles through an
 already ordered list; it is not random sampling and has no modulo lottery
 bias. In every `n` consecutive rounds, each active validator has exactly one
-proposer opportunity. A block with any other header proposer or consensus
-proposal signer is invalid. An honest node MUST never sign a proposal for a
+proposer opportunity. The rule applies twice to a proposal. The signer must
+be the proposer of the proposal's own round, and `header.proposer` the
+proposer of `header.round`, in which the value was created. Both are equal
+for a new value and can differ for a
+[reproposal](adr-0008-canonical-binary.md#one-value-across-rounds).
+Any other signer or creator makes the proposal invalid. An honest node MUST never sign a proposal for a
 round assigned to another validator.
 
 After finalization at height `h`, advance the priority vector exactly once,

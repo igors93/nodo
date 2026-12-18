@@ -28,7 +28,7 @@ parameter record contains positive `epoch_length_blocks` (`L`)
 and `target_block_seconds` (`T`), with `T <= 300` and the checked product
 `86400 <= L*T <= 604800` (one to seven nominal days), plus `min_validator_stake`,
 `max_tx_bytes` (428–262144),
-`max_block_bytes` (at least `max_tx_bytes+61474` and at most 1048576),
+`max_block_bytes` (at least `max_tx_bytes+64034` and at most 1048576),
 `max_block_units`, `max_tx_units`, `fee_base`, `fee_per_unit`, `min_proposal_deposit`,
 `max_treasury_spend_per_epoch`, and `treasury_timelock_epochs`. Genesis MUST
 contain at least four active validators with positive weight. It also contains
@@ -44,6 +44,10 @@ overflow. The only encoded quorum fraction is numerator 2, denominator 3;
 the required weight is **strictly more than two thirds**:
 `floor(2 * W / 3) + 1`. Governance cannot change this rule.
 Genesis MUST allocate and account for every initial coin lot and treasury coin.
+The complete supply, allocation plus all scheduled issuance, MUST fit `u64`
+and MUST be less than `9620 * min_validator_stake`. This bounds every future
+validator set by its stake backing, so each set and certificate fits its
+[canonical object](adr-0008-canonical-binary.md#size-limits).
 Genesis MUST define an issuance schedule as sorted, nonoverlapping, finite
 `(first_epoch:u64, last_epoch:u64, units_per_epoch:u64)` ranges with positive
 first epoch and units, inclusive last epoch at least first. Epochs not
@@ -169,8 +173,9 @@ wire order; `hash` means 32 bytes, `account`/`validator` means their 32-byte
 IDs, `key` means 32 bytes, `sig` means 64 bytes, and `str` means UTF-8 `bytes`.
 The exact top-level byte caps are: transaction and evidence 262144; header
 4096; vote 1024; receipt 65536; genesis, body, QC, validator set and parameter
-set 1048576; proposal, finalized artifact, snapshot and envelope 4194304.
-A signed proposal header is exactly 681 bytes.
+set 1048576; snapshot page 524288; proposal, finalized artifact and envelope
+4194304. A signed proposal header is exactly 721 bytes. A set or certificate
+holds at most 9619 entries.
 The frame cap is 5242880. Counts may not exceed 1048576 even when the byte cap
 would allow more, and lower field-specific caps apply. This registry and the
 full nested wire schema are fixed by [ADR 0008](adr-0008-canonical-binary.md).
@@ -190,26 +195,39 @@ parameter set encodes the 21 typed fields in the exact order of
 [ADR 0008](adr-0008-canonical-binary.md); a validator-set entry
 is `validator_id, owner:account, consensus_key, weight:u64, status:u8`, sorted
 by validator ID. A consensus proposal (kind 7, distinct from a governance
-proposal transaction) is `header, body, valid_round:optional<u64>,
-valid_prevote_qc:optional<qc>, signature:sig`. Both optional fields MUST be
-present together, and the QC MUST certify the proposed block in `valid_round`.
+proposal transaction) is `header:header, body:body, round:u64,
+proposer:validator, parent_qc:optional<qc>, valid_round:optional<u64>,
+valid_prevote_qc:optional<qc>, signature:sig`. It carries the exact parent
+PRECOMMIT certificate that its header commits to at every height above 1.
+`valid_round` and `valid_prevote_qc` MUST be present together, and that QC
+MUST certify this header in `valid_round`. Its signature covers
+`header_bytes:bytes, zero_padding:raw, round:u64, proposer:validator,
+has_valid_round:u8, valid_round:u64, prevote_qc_hash:hash, signature:sig`
+(kind 15) up to the signature.
+A certificate is `chain_id:str, genesis_hash:hash, height:u64, round:u64,
+step:u8, block_id:optional<hash>, set_root:hash, votes:list<qc_vote>,
+total_weight:u64, signed_weight:u64, required_weight:u64`, where `qc_vote` is
+`validator_id:validator, vote_time:i64, signature:sig`.
 A body is `transactions:list<transaction>,
 evidence:list<evidence>, system_records:list<record>`; receipts are
 `tx_or_record_id:hash, units:u64, fee:u64, effect_ids:list<hash>,
-post_state_root:hash`. A finalized artifact is `header, body,
+post_state_root:hash`. A finalized artifact is `header:header, body:body,
 receipts:list<receipt>, parent_qc:optional<qc>, final_qc:qc`.
 Evidence is `kind:u8, first_signed_object:bytes, second_signed_object:bytes`.
 Tag 1 carries two conflicting signed votes for the same
 `(chain_id, genesis_hash, height, round, step, validator)`. Tag 2 carries
 two signed proposal headers whose block IDs differ and whose
-`(chain_id, genesis_hash, height, round, proposer)` match. Both signatures
-must verify for the offense height's historical proposer. The two complete
+`(chain_id, genesis_hash, height, round, proposer)` match. The round and
+proposer are the ones that authorize the proposal, not the creation fields
+inside its header. Both signatures must verify for the offense height's
+historical proposer. The two complete
 top-level objects sort by their canonical byte strings. A double-proposal
-proof occupies exactly 1379 bytes and contains neither block bodies nor
-certificates. A snapshot is `height:u64, header_id:hash,
-protocol_version:u16, rule_set_hash:hash, state_root:hash,
-state_leaves:list<state_leaf>, finality_path:list<qc>`;
-leaves sort by state key. Every nested structured object has a `u32` byte
+proof occupies exactly 1459 bytes and contains neither block bodies nor
+certificates. A snapshot page is `header:header, leaf_count:u32,
+first_index:u32, leaves:list<state_leaf>, range_proof:list<hash>`.
+Its leaves sort by state key and prove their position under
+`header.state_root`. A snapshot is the canonical sequence of pages in
+[ADR 0008](adr-0008-canonical-binary.md#state-pages). Every nested structured object has a `u32` byte
 length and its canonical schema without a second magic/version prefix.
 System records are tagged `slash`, `stake_maturity`, `validator_set_change`,
 `governance_decision`, `treasury_execution`, `epoch_issuance`,
@@ -547,8 +565,8 @@ authenticates the exact next version/hash; the next block uses that version's
 prefix and rules. An unsupported or mismatched version MUST halt validation
 and signing, never fall back to the prior version. Every later header
 must have the prior finalized block ID and a verified parent PRECOMMIT QC.
-Height 1 is the sole exception: its parent is genesis, `parent_qc_hash` is all
-zero bytes and `parent_qc` is absent. It uses the genesis validator-set
+Height 1 is the sole exception: its `parent_id` is `genesis_hash`,
+`parent_qc_hash` is all zero bytes and `parent_qc` is absent. It uses the genesis validator-set
 commitment as its trust anchor. Body, receipt, transaction, evidence, state, set and parameter roots
 MUST be recomputed, never trusted from a peer. The header's
 `base_fee_per_unit` is checked from the parent header's price, metered units
@@ -565,7 +583,9 @@ proposer-priority vector in the state finalized at `h-1`, according to
 [ADR 0012](adr-0012-proposer-selection.md). Rank validators by
 `priority + weight` descending and validator ID ascending; select index
 `r mod active_validator_count`. A valid signature from a different validator
-does not authorize the proposal. Finalization advances the weighted primary
+does not authorize the proposal. `header.round` and `header.proposer` MUST
+match this rule for the round that created the value, and the proposal's own
+`round` and `proposer` for the round that proposes it. Finalization advances the weighted primary
 priority once, regardless of the successful round; failed rounds do not
 change persistent state. Boundary set changes rebase priorities as specified
 in ADR 0012. Validators, importers and light clients must verify this rule
@@ -634,20 +654,28 @@ use authenticated BFT header time, not a proposer or receiver's wall clock.
 
 Only the round-zero primary is debited, once per finalized height. Carry,
 rebase and normalize priorities as specified in ADR 0012, including its
-signed rounding and residual rule. A signed proposal carries a header, body, and the optional `valid_round` and PREVOTE QC.
-The proposer signature covers the canonical header, a presence byte, the
-eight-byte valid round and the 32-byte hash of the complete PREVOTE QC under
+signed rounding and residual rule.
+
+The block ID names one value for the whole height. A signed proposal carries
+the header, body, its own round and proposer, the exact parent PRECOMMIT QC
+and the optional `valid_round` and PREVOTE QC. The proposer signature covers
+the canonical header, the round and proposer, a presence byte, the eight-byte
+valid round and the 32-byte hash of the complete PREVOTE QC under
 `H("QC", ...)`, in the exact kind 15 layout of
 [ADR 0008](adr-0008-canonical-binary.md). Absent proof fields use zero
-slots. A receiver checks the body length, body hash and Merkle commitments
-against the signed header, and derives the certificate hash from the
-attached QC. The same signature verifies in a compact proof without access
-to the block body or QC. Votes have `chain_id, genesis_hash, height, round,
+slots. A new value has `header.round = round` and
+`header.proposer = proposer`. A reproposal copies the header, body and parent
+certificate of the earlier value and has
+`header.round <= valid_round < round`. A receiver checks the body length,
+body hash and Merkle commitments against the signed header, and derives both
+certificate hashes from the attached QCs. The same signature verifies in a
+compact proof without access to the block body or QCs. Votes have `chain_id, genesis_hash, height, round,
 step:u8, block_id:optional<hash>, validator_id, vote_time:i64, signature`;
 steps are PREVOTE=1 and PRECOMMIT=2. Nil is absent `block_id`, not a magic
-hash. A QC contains height, round, step, `block_id:optional<hash>`, set root, strictly sorted
-unique signed votes and checked total/signed weight, with required weight
-exactly `Q` from that historical set. A nil QC may advance a
+hash. A QC contains its network, height, round, step, optional block ID, set
+root, strictly sorted unique entries for its signers and checked total and
+signed weight, with required weight exactly `Q` from that historical set.
+Each entry stands for one complete signed vote for the QC's target. A nil QC may advance a
 round but never finalize a block.
 
 For each `(height, round)`, an honest validator signs at most one PREVOTE and
@@ -669,17 +697,47 @@ override exists. [ADR 0015](adr-0015-consensus-formal-model.md) and
 [`NodoConsensusV1.tla`](NodoConsensusV1.tla) formalize and model-check this
 single-height voting, locking, re-proposal and crash-recovery state machine.
 
-Block rejection codes, checked in order, are `B_ENCODING`, `B_NETWORK`,
-`B_PARENT`, `B_HEIGHT`, `B_TIME`, `B_PROPOSER`, `B_SET`, `B_QC`, `B_SIZE`,
-`B_TX` (with the transaction code above), `B_EVIDENCE`, `B_ROOT`,
-`B_TRANSITION`, `B_SUPPLY`. They mean respectively noncanonical body/header;
-wrong identity/version; wrong parent; nonsequential height/epoch;
-nonconforming BFT time; wrong or unsigned proposer; set/parameter commitment
-mismatch; invalid parent or finality QC; exceeded byte/unit/count limit;
-invalid or repeated transaction; invalid/stale/duplicate evidence; any root or
-body-size mismatch; nondeterministic/invalid system transition; broken supply
-invariant. A validator MUST verify all of them before PREVOTE. Invalid
-proposals lead to nil PREVOTE; they are never partly executed.
+### Admission before PREVOTE
+
+A validator decides a proposal only from finalized history: the parent
+header, the frozen sets of heights `h-1` and `h`, the active parameters and
+the priority state after `h-1`. If any of these is missing or contradicts the
+parent header, it signs nothing at that height. [ADR 0008](adr-0008-canonical-binary.md#the-exact-parent-certificate)
+specifies how the proposal supplies the parent certificate, the deadline, and
+what a validator stores before voting.
+
+Check the following in order and report the first failing code. Authorization
+is checked before certificates, so an unscheduled sender cannot cause their
+signature checks. Time depends on the certificate, so it follows.
+
+| Order | Code | Failure |
+| --- | --- | --- |
+| 1 | `B_ENCODING` | Noncanonical kind 7, or fields that do not form a canonical kind 15. |
+| 2 | `B_NETWORK` | Wrong chain, genesis, version or active rule hash. |
+| 3 | `B_PARENT` | `parent_id` is not the finalized parent. |
+| 4 | `B_HEIGHT` | Nonsequential height or wrong epoch. |
+| 5 | `B_SET` | Active set or parameter root differs from the frozen value. |
+| 6 | `B_PROPOSER` | Unscheduled creator or proposer, or an invalid proposal signature. |
+| 7 | `B_QC` | Missing, extra, mismatched or unauthenticated parent, valid-round or finality certificate. |
+| 8 | `B_TIME` | A parent vote earlier than the parent header, overflow, or a time other than the BFT time. |
+| 9 | `B_SIZE` | Exceeded byte, unit or count limit. |
+| 10 | `B_TX` | Invalid or repeated transaction, with the transaction code above. |
+| 11 | `B_EVIDENCE` | Invalid, stale or duplicate evidence. |
+| 12 | `B_ROOT` | Any body-size, body, execution or state root mismatch. |
+| 13 | `B_TRANSITION` | Nondeterministic or invalid system transition. |
+| 14 | `B_SUPPLY` | Broken supply invariant. |
+
+The parent certificate verifies against the set of `h-1`, the valid-round
+certificate against the set of `h`. These differ at the first height of an
+epoch. Neither set can stand in for the other. The admitted certificate fixes
+the block's time and the participants that execution counts. Import and
+replay apply the same order to kind 12, with its stored parent certificate
+and without the round-specific signature, which finality replaces.
+
+A validator MUST verify all of these before a non-nil PREVOTE. Invalid
+proposals lead to nil PREVOTE; they are never partly executed. The
+[proposal vectors](vectors-v1.md#proposal-and-certificate-vectors) fix the
+decisions up to execution.
 
 ## 6. Network messages and synchronization
 
@@ -721,12 +779,12 @@ rejected; no executable payload is accepted through a generic extension tag.
 | 10 QC | Canonical QC | Independently verify all votes. |
 | 11 FINALIZED | Canonical finalized artifact | Replay before acceptance. |
 | 12 BLOCK_RANGE_REQUEST | `request_id:u64, first_height:u64, count:u8` (1–4) | Only contiguous heights. |
-| 13 BLOCK_RANGE_RESPONSE | `request_id:u64, artifacts:list<artifact>` (1–4) | Contiguous, requested and within frame cap. |
-| 14 CHECKPOINT | `height:u64, block_id:hash, protocol_version:u16, rule_set_hash:hash, state_root:hash, qc:qc` | Match the verified header and QC path from a trusted checkpoint. |
+| 13 BLOCK_RANGE_RESPONSE | `request_id:u64, artifacts:list<artifact>` (1–4) | Contiguous and requested. Holds the longest prefix that fits one envelope. |
+| 14 CHECKPOINT | `header:header, validators:validator_set, qc:qc` | The header commits to the set, and the set's PRECOMMIT QC certifies the header. Trust the set only through a verified path. |
 | 15 EVIDENCE_INV | `ids:list<hash>` (at most 64) | Inventory only. |
 | 16 EVIDENCE_BODY | `request_id:u64, evidence:list<evidence>` (at most 64) | Verify each item and request binding. |
-| 17 SNAPSHOT_MANIFEST | `request_id:u64, height:u64, header_id:hash, protocol_version:u16, rule_set_hash:hash, state_root:hash, chunk_roots:list<hash>` | Version/hash must match the verified header/QC path. |
-| 18 SNAPSHOT_CHUNK | `request_id:u64, index:u32, bytes:bytes, proof:list<hash>` (at most 256 KiB data) | Verify chunk and final state root. |
+| 17 SNAPSHOT_MANIFEST | `request_id:u64, header:header, leaf_count:u32, page_count:u32` | Match the verified header. Counts stay advisory until the pages prove them. |
+| 18 SNAPSHOT_CHUNK | `request_id:u64, index:u32, page:state_snapshot` | Verify the page in sequence against the header's state root. |
 | 19 PEER_EXCHANGE | `peers:list<signed_peer_record>` (at most 32) | Never grants automatic trust. |
 | 20 PING | `nonce:u64` | Session liveness only. |
 | 21 PONG | `nonce:u64` | Must match an outstanding PING. |
@@ -749,9 +807,9 @@ any mismatch before treating the session as authenticated.
 Requests MUST be bounded by count and bytes and tied to a session request ID;
 unsolicited responses are dropped. A sync response is not authoritative until
 every header, QC, body and state transition verifies from a trusted anchor.
-Snapshot import requires a recent trusted checkpoint, a verified chain of
-finality proofs to the snapshot height, the exact header state root and proofs
-for every chunk. The node MUST audit the reconstructed state before signing.
+Snapshot import requires a recent trusted checkpoint, a CHECKPOINT path from
+it through every epoch boundary to the snapshot header, and every page of the
+state in [canonical order](adr-0008-canonical-binary.md#state-pages). The node MUST audit the reconstructed state before signing.
 Peer failures are locally classified as `N_FRAME`, `N_HANDSHAKE`, `N_NETWORK`,
 `N_AUTH`, `N_REPLAY`, `N_EXPIRED`, `N_RATE`, `N_UNSOLICITED`, `N_PAYLOAD`, or
 `N_PROOF`; these diagnostics are not part of block validity.

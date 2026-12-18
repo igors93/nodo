@@ -167,6 +167,26 @@ void addV1Objects(Corpus &corpus, const std::filesystem::path &source) {
     corpus.add("network_message", 1, "v1-double-proposal-evidence",
                hexField(vector, "bytes_hex"));
   }
+  for (const Json &vector : vectors.at("state_pages")) {
+    corpus.add("snapshot", 2, "v1-page-" + vector.at("name").get<std::string>(),
+               hexField(vector, "bytes_hex"));
+  }
+  const Json proposals = readJson(source / "docs/spec/v1-proposal-vectors.json");
+  for (const Json &vector : proposals.at("proposals")) {
+    corpus.add("block", 0, "v1-proposal-" + vector.at("name").get<std::string>(),
+               hexField(vector, "bytes_hex"));
+  }
+  for (const Json &vector : proposals.at("certificates")) {
+    corpus.add("quorum_certificate", 0,
+               "v1-parent-" + vector.at("name").get<std::string>(),
+               hexField(vector, "bytes_hex"));
+  }
+  for (const Json &vector : proposals.at("round_trace")) {
+    corpus.add(vector.at("kind").get<int>() == 9 ? "vote" : "block",
+               vector.at("kind").get<int>() == 9 ? 1 : 0,
+               "v1-round-" + vector.at("name").get<std::string>(),
+               hexField(vector, "bytes_hex"));
+  }
   for (const Json &vector : vectors.at("network_messages")) {
     const int type = vector.at("type").get<int>();
     corpus.add("network_message", 2, "v1-message-" + std::to_string(type),

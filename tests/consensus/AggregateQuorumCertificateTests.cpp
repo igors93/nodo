@@ -647,6 +647,8 @@ void testIndividualSlashingEvidencePreservedAndStorageRoundTrip() {
           "Development protocol version must advance to nodo/0.13.");
 
   serialization::V1CanonicalCodec::QuorumCertificate v1Qc;
+  v1Qc.chainId = "nodo-v1";
+  v1Qc.genesisHash.fill(0x33);
   v1Qc.height = 1;
   v1Qc.round = 0;
   v1Qc.step = 2;
@@ -656,13 +658,7 @@ void testIndividualSlashingEvidencePreservedAndStorageRoundTrip() {
   v1Qc.totalWeight = 1;
   v1Qc.requiredWeight = 1;
   v1Qc.signedWeight = 1;
-  serialization::V1CanonicalCodec::Vote v1Vote;
-  v1Vote.chainId = "nodo-v1";
-  v1Vote.genesisHash.fill(0x33);
-  v1Vote.height = 1;
-  v1Vote.round = 0;
-  v1Vote.step = 2;
-  v1Vote.blockId = v1Qc.blockId;
+  serialization::V1CanonicalCodec::QcVote v1Vote;
   v1Vote.validatorId.fill(0x44);
   v1Vote.voteTime = 1700000000;
   v1Vote.signature.fill(0x55);

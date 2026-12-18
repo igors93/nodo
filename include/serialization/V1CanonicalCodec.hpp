@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -345,13 +346,24 @@ struct Vote {
 };
 
 // --- Kind 8: QUORUM_CERTIFICATE ---
+// What a signer adds to the certificate's own network and tuple.
+struct QcVote {
+  Digest validatorId{};
+  std::int64_t voteTime = 0;
+  SignatureBytes signature{};
+
+  bool operator==(const QcVote &) const = default;
+};
+
 struct QuorumCertificate {
+  std::string chainId;
+  Digest genesisHash{};
   std::uint64_t height = 0;
   std::uint64_t round = 0;
   std::uint8_t step = 0;
   std::optional<Digest> blockId;
   Digest setRoot{};
-  std::vector<Vote> votes;
+  std::vector<QcVote> votes;
   std::uint64_t totalWeight = 0;
   std::uint64_t signedWeight = 0;
   std::uint64_t requiredWeight = 0;
@@ -360,9 +372,14 @@ struct QuorumCertificate {
 };
 
 // --- Kind 7: PROPOSAL ---
+// The header keeps the round and proposer that created the value. `round` and
+// `proposer` authorize it now and differ after a reproposal.
 struct Proposal {
   Header header;
   BlockBody body;
+  std::uint64_t round = 0;
+  Digest proposer{};
+  std::optional<QuorumCertificate> parentQc;
   std::optional<std::uint64_t> validRound;
   std::optional<QuorumCertificate> validPrevoteQc;
   SignatureBytes signature{};
@@ -373,6 +390,8 @@ struct Proposal {
 // --- Kind 15: SIGNED_PROPOSAL_HEADER ---
 struct SignedProposalHeader {
   Header header;
+  std::uint64_t round = 0;
+  Digest proposer{};
   std::optional<std::uint64_t> validRound;
   Digest prevoteQcHash{};
   SignatureBytes signature{};
@@ -539,14 +558,14 @@ struct StateLeaf {
 };
 
 // --- Kind 13: STATE_SNAPSHOT ---
+// One page of the state that `header` commits to. V1SnapshotReader checks that
+// a sequence of pages is complete.
 struct StateSnapshot {
-  std::uint64_t height = 0;
-  Digest headerId{};
-  std::uint16_t protocolVersion = 1;
-  Digest ruleSetHash{};
-  Digest stateRoot{};
-  std::vector<StateLeaf> stateLeaves;
-  std::vector<QuorumCertificate> finalityPath;
+  Header header;
+  std::uint32_t leafCount = 0;
+  std::uint32_t firstIndex = 0;
+  std::vector<StateLeaf> leaves;
+  std::vector<Digest> rangeProof;
 
   bool operator==(const StateSnapshot &) const = default;
 };
@@ -664,11 +683,8 @@ struct BlockRangeResponseMessage {
 };
 
 struct CheckpointMessage {
-  std::uint64_t height = 0;
-  Digest blockId{};
-  std::uint16_t protocolVersion = 1;
-  Digest ruleSetHash{};
-  Digest stateRoot{};
+  Header header;
+  ValidatorSet validators; // Frozen set of the header's own height.
   QuorumCertificate qc;
   bool operator==(const CheckpointMessage &) const = default;
 };
@@ -686,20 +702,16 @@ struct EvidenceBodyMessage {
 
 struct SnapshotManifestMessage {
   std::uint64_t requestId = 0;
-  std::uint64_t height = 0;
-  Digest headerId{};
-  std::uint16_t protocolVersion = 1;
-  Digest ruleSetHash{};
-  Digest stateRoot{};
-  std::vector<Digest> chunkRoots;
+  Header header;
+  std::uint32_t leafCount = 0;
+  std::uint32_t pageCount = 0;
   bool operator==(const SnapshotManifestMessage &) const = default;
 };
 
 struct SnapshotChunkMessage {
   std::uint64_t requestId = 0;
   std::uint32_t index = 0;
-  std::vector<unsigned char> bytes;
-  std::vector<Digest> proof;
+  StateSnapshot page;
   bool operator==(const SnapshotChunkMessage &) const = default;
 };
 
@@ -771,7 +783,14 @@ public:
 
   static constexpr std::size_t MAX_NETWORK_FRAME_BYTES = 5U * 1024U * 1024U;
   static constexpr std::size_t MAX_HANDSHAKE_ENVELOPE_BYTES = 4096U;
-  static constexpr std::size_t MAX_SNAPSHOT_CHUNK_BYTES = 262144U;
+  // Framed leaves of a page that holds more than one leaf.
+  static constexpr std::size_t MAX_SNAPSHOT_PAGE_LEAF_BYTES = 262144U;
+  // Largest set that fits kind 10. A QC signed by all of it fits kind 8.
+  static constexpr std::size_t MAX_VALIDATORS = 9619U;
+  static_assert(MAX_VALIDATORS ==
+                    consensus::V1WeightedProposerSchedule::kMaxValidators &&
+                MAX_VALIDATORS ==
+                    consensus::V1LivenessAccountability::kMaxValidators);
 
   using ParameterSet = v1::ParameterSet;
   using ValidatorEntry = v1::ValidatorEntry;
@@ -812,6 +831,7 @@ public:
   using BlockBody = v1::BlockBody;
   using Receipt = v1::Receipt;
   using Vote = v1::Vote;
+  using QcVote = v1::QcVote;
   using QuorumCertificate = v1::QuorumCertificate;
   using Proposal = v1::Proposal;
   using FinalizedArtifact = v1::FinalizedArtifact;
@@ -1025,6 +1045,12 @@ public:
   static std::vector<unsigned char> encodeVote(const Vote &vote);
   static Vote decodeVote(const std::vector<unsigned char> &bytes);
 
+  // The complete kind 6 object that a certificate entry stands for.
+  static Vote certificateVote(const QuorumCertificate &qc, const QcVote &entry);
+  // Set root, weights and every signature against one authenticated set.
+  static bool verifyQuorumCertificate(const QuorumCertificate &qc,
+                                      const ValidatorSet &validators);
+
   static std::vector<unsigned char>
   encodeQuorumCertificatePayload(const QuorumCertificate &qc);
   static QuorumCertificate
@@ -1036,6 +1062,9 @@ public:
 
   static std::vector<unsigned char> encodeProposal(const Proposal &proposal);
   static Proposal decodeProposal(const std::vector<unsigned char> &bytes);
+  // Canonical fields only. The body and certificates are not yet bound to the
+  // header, so admission can report those failures in protocol order.
+  static Proposal decodeProposalFields(const std::vector<unsigned char> &bytes);
   static SignedProposalHeader signedProposalHeader(const Proposal &proposal);
   static std::vector<unsigned char>
   encodeSignedProposalHeader(const SignedProposalHeader &header);
@@ -1074,9 +1103,15 @@ public:
     SYNC = 6,
   };
 
+  // Returns the authenticated frozen set of a height, or null if it is
+  // unknown. Parent certificates and evidence are older than their container,
+  // so no single set can stand in for this history: across an epoch boundary
+  // it would let new members certify the parent.
+  using ValidatorSetAt = std::function<const ValidatorSet *(std::uint64_t)>;
+
   static bool verifyCanonicalObjectForStage(
       PipelineStage stage, const std::vector<unsigned char> &canonicalBytes,
-      const ValidatorSet &activeValidators,
+      const ValidatorSetAt &validatorsAt,
       const PublicKeyBytes *authenticatedPeerKey = nullptr);
 };
 

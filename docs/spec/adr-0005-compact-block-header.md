@@ -41,11 +41,17 @@ round, rather than trusted as a free choice.
 At height 0, parent ID and parent QC hash are all zero and genesis validation
 uses the genesis-specific body and state rules. Height 1 has the genesis ID
 as parent, zero parent QC hash and the genesis validator-set trust anchor.
+The genesis ID is `genesis_hash`.
 At every later height, `parent_id` equals the previously finalized block ID
 and `parent_qc_hash` equals the domain hash of its verified canonical
-PRECOMMIT QC. A proposer supplies the QC as an artifact beside the header;
-verifiers MUST check it before accepting the child. The child's own QC is
-likewise separate and certifies its header ID.
+PRECOMMIT QC. The proposal carries that exact QC beside the header, and
+verifiers MUST authenticate it against the parent height's set before PREVOTE
+([ADR 0008](adr-0008-canonical-binary.md#the-exact-parent-certificate)).
+The child's own QC is likewise separate and certifies its header ID.
+
+`round` and `proposer` record the creation of the block and belong to its ID.
+A later round [proposes the same header again](adr-0008-canonical-binary.md#one-value-across-rounds)
+under a separate signature, so the ID is stable for the whole height.
 
 Verification is fail-closed. Decoders enforce exact version, field order,
 lengths, size limits, unique elements and full input consumption before

@@ -28,13 +28,13 @@ inline bool strictlySorted(const std::vector<V1::Digest> &ids) {
 inline void checkV1Rules(const V1::ParameterSet &p) {
   constexpr const char *kName = "v1 joint capacity";
   require(p.maxTxBytes >= 428 && p.maxTxBytes <= 262144 &&
-              p.maxBlockBytes >= p.maxTxBytes + 61474 &&
+              p.maxBlockBytes >= p.maxTxBytes + 64034 &&
               p.maxBlockBytes <= 1048576,
           kName, "mandatory records, evidence or one user cannot fit");
   require(p.maxTxUnits >= p.maxTxBytes + 44124 &&
               p.maxTxUnits <= 4194304 && p.maxBlockUnits >= 5000000 &&
               p.maxBlockUnits <= 16777216 && p.maxTxUnits <= p.maxBlockUnits / 2 &&
-              p.maxBlockUnits - p.maxTxUnits >= 1574718,
+              p.maxBlockUnits - p.maxTxUnits >= 1577278,
           kName, "insufficient execution headroom");
 }
 
@@ -72,8 +72,8 @@ inline void checkV1Rules(const V1::QuorumCertificate &qc) {
   constexpr const char *kName = "v1 quorum certificate";
   require(qc.height > 0 && (qc.step == 1 || qc.step == 2), kName,
           "height or step is out of range");
-  require(!qc.votes.empty() && qc.votes.size() <= 1024, kName,
-          "vote count is outside 1..1024");
+  require(!qc.votes.empty() && qc.votes.size() <= 9619, kName,
+          "vote count is outside 1..9619");
   require(qc.totalWeight > 0 &&
               qc.requiredWeight == qc.totalWeight - (qc.totalWeight - 1) / 3,
           kName, "required weight is not floor(2W/3)+1");
@@ -81,11 +81,8 @@ inline void checkV1Rules(const V1::QuorumCertificate &qc) {
               qc.signedWeight <= qc.totalWeight,
           kName, "signed weight does not reach quorum");
   for (std::size_t index = 0; index < qc.votes.size(); ++index) {
-    const V1::Vote &vote = qc.votes[index];
-    checkV1Rules(vote);
-    require(vote.height == qc.height && vote.round == qc.round &&
-                vote.step == qc.step && vote.blockId == qc.blockId,
-            kName, "a vote is for another target");
+    const V1::QcVote &vote = qc.votes[index];
+    checkV1Rules(V1::certificateVote(qc, vote));
     require(index == 0 ||
                 qc.votes[index - 1].validatorId < vote.validatorId,
             kName, "voters must be sorted and unique");
@@ -117,8 +114,42 @@ inline void checkV1Rules(const V1::Header &header) {
           kName, "genesis and height 1 have no parent QC");
 }
 
+// A round authorizes either its own new value or one certified since then.
+inline void checkV1Authorization(const V1::Header &header, std::uint64_t round,
+                                 const V1::Digest &proposer,
+                                 std::optional<std::uint64_t> validRound) {
+  require(header.height > 0 &&
+              (validRound.has_value()
+                   ? header.round <= *validRound && *validRound < round
+                   : header.round == round && header.proposer == proposer),
+          "v1 proposal", "the round does not authorize this value");
+}
+
 inline void checkV1Rules(const V1::SignedProposalHeader &proposal) {
   checkV1Rules(proposal.header);
+  checkV1Authorization(proposal.header, proposal.round, proposal.proposer,
+                       proposal.validRound);
+  require(proposal.validRound.has_value() ==
+              (proposal.prevoteQcHash != V1::Digest{}),
+          "v1 signed proposal", "valid round and QC hash must come together");
+}
+
+// Every container that names a parent must carry its exact certificate.
+inline void checkV1Parent(const V1::Header &header,
+                          const std::optional<V1::QuorumCertificate> &qc) {
+  constexpr const char *kName = "v1 parent certificate";
+  require(qc.has_value() == (header.height > 1), kName,
+          "only height 1 has no parent certificate");
+  if (qc.has_value()) {
+    checkV1Rules(*qc);
+    require(qc->step == 2 && qc->height + 1 == header.height &&
+                qc->blockId == std::optional<V1::Digest>(header.parentId) &&
+                qc->chainId == header.chainId &&
+                qc->genesisHash == header.genesisHash &&
+                V1Primitives::hash("QC", V1::encodeQuorumCertificate(*qc)) ==
+                    header.parentQcHash,
+            kName, "it is not the certificate that the header commits to");
+  }
 }
 
 inline void checkV1Commitments(const V1::Header &header,
@@ -140,19 +171,25 @@ inline void checkV1Commitments(const V1::Header &header,
 
 inline void checkV1Rules(const V1::Proposal &proposal) {
   checkV1Commitments(proposal.header, proposal.body);
+  checkV1Parent(proposal.header, proposal.parentQc);
+  checkV1Authorization(proposal.header, proposal.round, proposal.proposer,
+                       proposal.validRound);
   require(proposal.validRound.has_value() ==
               proposal.validPrevoteQc.has_value(),
           "v1 proposal", "valid round and prevote QC must come together");
   if (proposal.validPrevoteQc.has_value()) {
     checkV1Rules(*proposal.validPrevoteQc);
     require(proposal.validPrevoteQc->step == 1 &&
-                *proposal.validRound < proposal.header.round,
-            "v1 proposal", "proof of lock is not from an earlier prevote");
+                proposal.validPrevoteQc->round == *proposal.validRound &&
+                proposal.validPrevoteQc->blockId ==
+                    std::optional<V1::Digest>(V1::hashHeader(proposal.header)),
+            "v1 proposal", "proof of lock does not certify this value");
   }
 }
 
 inline void checkV1Rules(const V1::FinalizedArtifact &artifact) {
   checkV1Commitments(artifact.header, artifact.body);
+  checkV1Parent(artifact.header, artifact.parentQc);
   std::uint64_t combined = artifact.header.bodyBytes;
   for (const auto &r : artifact.receipts) {
     combined += 88 + 32 * r.effectIds.size();
@@ -161,6 +198,7 @@ inline void checkV1Rules(const V1::FinalizedArtifact &artifact) {
           "v1 artifact", "insufficient room for certificates and sync");
   checkV1Rules(artifact.finalQc);
   require(artifact.finalQc.step == 2 &&
+              artifact.finalQc.round >= artifact.header.round &&
               artifact.finalQc.blockId ==
                   std::optional<V1::Digest>(V1::hashHeader(artifact.header)),
           "v1 finalized artifact", "the final QC is for another block");
@@ -168,17 +206,26 @@ inline void checkV1Rules(const V1::FinalizedArtifact &artifact) {
 
 inline void checkV1Rules(const V1::StateSnapshot &snapshot) {
   constexpr const char *kName = "v1 state snapshot";
+  checkV1Rules(snapshot.header);
+  require(!snapshot.leaves.empty() && snapshot.header.height > 0 &&
+              snapshot.firstIndex < snapshot.leafCount &&
+              snapshot.leaves.size() <=
+                  snapshot.leafCount - snapshot.firstIndex,
+          kName, "the page is outside the state");
   std::vector<Bytes> leaves;
-  for (const V1::StateLeaf &leaf : snapshot.stateLeaves) {
+  std::size_t size = 0;
+  for (const V1::StateLeaf &leaf : snapshot.leaves) {
     leaves.push_back(V1::encodeStateLeaf(leaf));
+    size += leaves.back().size() + 4;
   }
-  require(snapshot.stateRoot == V1Primitives::merkleRoot("state", leaves),
-          kName, "the state root does not match its leaves");
-  require(!snapshot.finalityPath.empty() &&
-              snapshot.finalityPath.back().step == 2 &&
-              snapshot.finalityPath.back().blockId ==
-                  std::optional<V1::Digest>(snapshot.headerId),
-          kName, "the finality path does not end at the snapshot header");
+  require(leaves.size() == 1 || size <= 262144, kName,
+          "a page with several leaves passes its limit");
+  if (snapshot.leaves.size() == snapshot.leafCount) {
+    require(snapshot.rangeProof.empty() &&
+                snapshot.header.stateRoot ==
+                    V1Primitives::merkleRoot("state", leaves),
+            kName, "the state root does not match its leaves");
+  }
 }
 
 inline void checkV1Rules(const V1::NetworkEnvelope &envelope) {
@@ -210,7 +257,10 @@ inline void checkV1TopLevel(const Bytes &bytes,
                            [&] {
                              return V1::verifyCanonicalObjectForStage(
                                  V1::PipelineStage::SYNC, bytes,
-                                 V1::ValidatorSet{});
+                                 [](std::uint64_t) {
+                                   return static_cast<const V1::ValidatorSet *>(
+                                       nullptr);
+                                 });
                            });
   require(gate.has_value(), "V1CanonicalCodec::verifyCanonicalObjectForStage",
           "the gate must fail closed without throwing");

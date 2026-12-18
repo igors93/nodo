@@ -185,10 +185,13 @@ comparison also needs the C++ executable from a full build. Append
 
 ```bash
 python scripts/verify_v1_vectors.py
+python scripts/verify_v1_proposal_vectors.py
 python scripts/verify_v1_vectors.py --probe build/cmake/nodo_v1_probe
 ```
 
-The second command compares accept and reject decisions on deterministic
+The second command decides every published proposal from its finalized
+context and compares the size limits in ADR 0008 with the ones it enforces.
+The last command compares accept and reject decisions on deterministic
 mutations of the [published V1 vectors](../spec/vectors-v1.md). To check
 reproducibility of the V1 and development runtime fixtures, install the
 [locked Python tools](../development/python-dependencies.md) for the generators and run
@@ -196,6 +199,7 @@ reproducibility of the V1 and development runtime fixtures, install the
 ```bash
 python scripts/generate_v1_object_vectors.py --check
 python scripts/generate_v1_conformance_vectors.py --check
+python scripts/generate_v1_proposal_vectors.py --check
 python scripts/generate_v1_transition_vectors.py --check
 python scripts/test_v1_transition_inputs.py
 python scripts/test_v1_transition_invariants.py

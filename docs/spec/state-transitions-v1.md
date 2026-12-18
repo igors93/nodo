@@ -17,6 +17,9 @@ never a local clock, mempool, current peer view or registry substitution.
 Section 5 and ADRs 0006, 0009, 0010, 0012 and 0013 authenticate them. Missing
 history or a mismatched root stops validation. A different valid parent QC
 can give different participation and constitutes a different candidate.
+The [proposal carries the certificate](adr-0008-canonical-binary.md#the-exact-parent-certificate),
+and [admission](protocol-v1.md#admission-before-prevote) authenticates it
+before execution starts.
 
 Let `e=(h-1) div L`, `n=e+1`, `D=activation_delay_epochs`,
 `M=min_validator_stake`, `Z=32 zero bytes`. All orderings use unsigned raw
@@ -58,7 +61,8 @@ creates coins. Apply these rules before height 1.
    and 2 owners must be initial accounts. Status 4 belongs only to treasury.
    Set `genesis` to their sum, with minted, burned and slashed-burned zero.
    The sum of genesis plus every inclusive issuance range's
-   `(last-first+1)*units` must fit u64. Ranges start after epoch zero,
+   `(last-first+1)*units` must fit u64 and be below `9620*M`, which bounds
+   [every later set](adr-0001-validator-weight.md#membership-bound). Ranges start after epoch zero,
    use positive amounts and never overlap. Parameter schedule key zero contains the complete
    kind 11 bytes. Later parameter rows contain full sets too.
 3. Require at least four ACTIVE validators. Require exactly one self-owned
@@ -301,9 +305,8 @@ these additional operations only when `h mod L == 0`.
    every surviving ACTIVE rotation scheduled for n and clear its queue.
    Rotation alone costs zero churn. No changes reset the activation epoch.
    Commit the registry changes and set together, entries by ascending
-   permanent ID. Reject an empty set or an unencodable complete set. Never
-   truncate to a top K. Membership and transport feasibility remain gates
-   under [roadmap 1.17](../roadmap.md).
+   permanent ID. Reject an empty set. Never truncate to a top K. The
+   genesis bound keeps every other set encodable.
 6. Select parameter and next-rule commitments for h+1. Reset participation
    on the new set. On all heights write tag 13, then tag 12. Advance the
    old priority vector exactly once, debit only the old round-zero primary,
