@@ -219,7 +219,7 @@ void testEveryAdmittedTypeHasABlockPreviewRoute() {
                                 data);
     transaction.attachSignatureBundle(crypto::SignatureBundle::createSignature(
         transaction.signingPayload(), key.publicKey(),
-        key.privateKeyForSigningOnly(), 1900000000, provider,
+        key.privateKeyForSigningOnly(), provider,
         crypto::SigningDomain::USER_TRANSACTION));
     records.push_back(core::LedgerRecord::fromTransaction(
         transaction, crypto::CryptoPolicy::developmentPolicy(),

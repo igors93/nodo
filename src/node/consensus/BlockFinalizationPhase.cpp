@@ -7,6 +7,9 @@
 #include "consensus/ValidatorVoteRecord.hpp"
 #include "consensus/VotePool.hpp"
 
+#include <map>
+#include <set>
+#include <string>
 #include <vector>
 
 namespace nodo::consensus {
@@ -36,15 +39,6 @@ BlockFinalizationPhaseResult BlockFinalizationPhase::tryFinalize(
     std::vector<ValidatorVoteRecord> allVotes =
         pool.votesForBlock(blockIndex, blockHash, round);
 
-    // Collect only PRECOMMIT votes for QC assembly.
-    std::vector<ValidatorVoteRecord> certificateVotes;
-    certificateVotes.reserve(allVotes.size());
-    for (const auto& v : allVotes) {
-        if (v.decision() == ValidatorVoteDecision::PRECOMMIT) {
-            certificateVotes.push_back(v);
-        }
-    }
-
     if (!runtime.validatorSetHistory().hasSet(blockIndex)) {
         return BlockFinalizationPhaseResult::failed(
             "Validator set history is missing for block height " +
@@ -54,6 +48,37 @@ BlockFinalizationPhaseResult BlockFinalizationPhase::tryFinalize(
 
     const core::ValidatorRegistry& finalizingValidatorSet =
         runtime.validatorSetHistory().setAt(blockIndex);
+
+    // Group PRECOMMIT votes by authenticated reasonHash so a minority of
+    // Byzantine votes with a conflicting reasonHash cannot stall QC assembly.
+    std::map<std::string, std::vector<ValidatorVoteRecord>> votesByReason;
+    for (const auto& v : allVotes) {
+        if (v.decision() == ValidatorVoteDecision::PRECOMMIT) {
+            votesByReason[v.reasonHash()].push_back(v);
+        }
+    }
+
+    std::vector<ValidatorVoteRecord> certificateVotes;
+    std::uint64_t bestGroupWeight = 0;
+    for (const auto& [reasonHash, groupVotes] : votesByReason) {
+        (void)reasonHash;
+        std::set<std::string> seenAddresses;
+        std::uint64_t groupWeight = 0;
+        for (const auto& v : groupVotes) {
+            if (!seenAddresses.insert(v.validatorAddress()).second) {
+                continue;
+            }
+            const core::ValidatorRegistryEntry* entry =
+                finalizingValidatorSet.entryForAddress(v.validatorAddress());
+            if (entry != nullptr && entry->eligibleForConsensus()) {
+                groupWeight += entry->consensusWeight();
+            }
+        }
+        if (certificateVotes.empty() || groupWeight > bestGroupWeight) {
+            bestGroupWeight = groupWeight;
+            certificateVotes = groupVotes;
+        }
+    }
 
     const QuorumCertificateBuildResult qcResult =
         QuorumCertificateBuilder::buildFromVotes(

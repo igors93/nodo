@@ -165,8 +165,7 @@ core::Transaction makeTransfer(const std::string &fromAccountName,
   tx.withChainId(kChainId);
 
   tx.attachSignatureBundle(crypto::SignatureBundle::createSignature(
-      tx.signingPayload(), kp.publicKey(), kp.privateKeyForSigningOnly(),
-      kTimestamp, provider, crypto::SigningDomain::USER_TRANSACTION));
+      tx.signingPayload(), kp.publicKey(), kp.privateKeyForSigningOnly(), provider, crypto::SigningDomain::USER_TRANSACTION));
 
   return tx;
 }

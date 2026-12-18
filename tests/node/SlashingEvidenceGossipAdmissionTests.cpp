@@ -33,7 +33,6 @@ public:
         const std::string&,
         const crypto::PublicKey& publicKey,
         const crypto::PrivateKey&,
-        std::int64_t timestamp,
         crypto::SigningDomain domain
     ) const override {
         return crypto::Signature(
@@ -41,8 +40,7 @@ public:
             domain,
             algorithm(),
             publicKey,
-            std::string(192, 'c'),
-            timestamp
+            std::string(192, 'c')
         );
     }
 

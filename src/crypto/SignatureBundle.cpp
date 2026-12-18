@@ -66,14 +66,6 @@ std::string requireField(const std::map<std::string, std::string>& fields, const
     return it->second;
 }
 
-std::int64_t parseI64(const std::string& value) {
-    if (value.empty()) throw std::invalid_argument("Empty integer field.");
-    std::size_t n = 0;
-    const long long parsed = std::stoll(value, &n);
-    if (n != value.size()) throw std::invalid_argument("Non-numeric integer field: " + value);
-    return static_cast<std::int64_t>(parsed);
-}
-
 PublicKey parsePublicKey(const std::string& serialized) {
     const std::string body = extractBody(serialized, "PublicKey");
     const std::map<std::string, std::string> fields = parseFields(body);
@@ -94,7 +86,7 @@ Signature parseSignatureChunk(const std::string& chunk) {
     const std::string body = extractBody(chunk, "Signature");
     const std::map<std::string, std::string> fields = parseFields(body);
 
-    if (fields.size() != 6) {
+    if (fields.size() != 5) {
         throw std::invalid_argument("Signature contains unexpected fields.");
     }
 
@@ -117,8 +109,7 @@ Signature parseSignatureChunk(const std::string& chunk) {
         domain,
         algorithm,
         publicKey,
-        requireField(fields, "signatureHex"),
-        parseI64(requireField(fields, "createdAt"))
+        requireField(fields, "signatureHex")
     );
 
     if (!sig.isValid() || sig.serialize() != chunk)
@@ -267,7 +258,6 @@ SignatureBundle SignatureBundle::createSignature(
     const std::string& message,
     const PublicKey& publicKey,
     const PrivateKey& privateKey,
-    std::int64_t timestamp,
     const SignatureProvider& provider,
     SigningDomain domain
 ) {
@@ -278,7 +268,6 @@ SignatureBundle SignatureBundle::createSignature(
             message,
             publicKey,
             privateKey,
-            timestamp,
             domain
         )
     );

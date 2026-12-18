@@ -1,6 +1,6 @@
 # Canonical Serialization
 
-This page describes the `nodo/0.10` development format. The future v1 binary
+This page describes the `nodo/0.11` development format. The future v1 binary
 contract and its byte vectors are in [protocol v1](../spec/protocol-v1.md) and
 [v1 vectors](../spec/vectors-v1.md).
 
@@ -101,6 +101,18 @@ over V2 aggregatable vote payloads (`NODO_VALIDATOR_VOTE_PAYLOAD_V2`). Legacy
 individual-vote QCs and `nodo/0.9` peers, genesis documents and data
 directories are rejected with no in-place migration.
 
+`nodo/0.11` (roadmap 2.6) eliminates signature malleability by removing the
+unauthenticated `createdAt` field from `crypto::Signature` (now exact 5 fields:
+`suite`, `domain`, `algorithm`, `publicKey`, `signatureHex`), requiring
+canonical lowercase hex on all public keys and signatures, authenticating
+`reasonHash` in V3 aggregatable vote payloads (`NODO_VALIDATOR_VOTE_PAYLOAD_V3`)
+and `QuorumCertificate` (`voteReasonHash`), enforcing strict canonical
+round-trip decoding on `SignedBlockProposalMessage`, and advancing archive
+provider registration and archival proof binary schemas to V2 without unsigned
+timestamps. Legacy `Signature{...;createdAt=...}` encodings, V1 archive
+binaries, and `nodo/0.10` peers, genesis documents, and data directories are
+rejected fail-closed with no in-place migration.
+
 ## V1 binary format
 
 The target [v1 protocol](../spec/protocol-v1.md) and
@@ -109,5 +121,5 @@ format for every consensus kind. [Object byte vectors](../spec/v1-object-vectors
 and C++ tests anchor its framing, typed schemas, hash and Merkle rules.
 `V1CanonicalCodec` implements every v1 top-level kind, closed payload/action
 registry, state domain and network payload with strict full-consumption
-decoding. The `nodo/0.10` development runtime remains a separate text-based
+decoding. The `nodo/0.11` development runtime remains a separate text-based
 protocol; it is not interpreted as v1 and there is no compatibility fallback.

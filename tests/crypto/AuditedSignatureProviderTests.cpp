@@ -87,15 +87,10 @@ public:
         const std::string& message,
         const PublicKey& publicKey,
         const PrivateKey& privateKey,
-        std::int64_t timestamp,
         SigningDomain domain
     ) const override {
         if (message.empty()) {
             throw std::invalid_argument("Test provider message cannot be empty.");
-        }
-
-        if (timestamp <= 0) {
-            throw std::invalid_argument("Test provider timestamp must be positive.");
         }
 
         if (domain == SigningDomain::UNKNOWN) {
@@ -119,8 +114,7 @@ public:
             domain,
             algorithm(),
             publicKey,
-            testOnlySignatureHex(message, publicKey, domain),
-            timestamp
+            testOnlySignatureHex(message, publicKey, domain)
         );
     }
 
@@ -244,7 +238,6 @@ void testProviderSignsAndVerifies() {
             "nodo-audited-provider-message",
             classicPublicKey(),
             classicPrivateKey(),
-            kTestTimestamp,
             SigningDomain::USER_TRANSACTION
         );
 

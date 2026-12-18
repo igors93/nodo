@@ -74,7 +74,6 @@ public:
         const std::string& message,
         const PublicKey& publicKey,
         const PrivateKey& privateKey,
-        std::int64_t timestamp,
         const SignatureProvider& provider,
         SigningDomain domain
     );

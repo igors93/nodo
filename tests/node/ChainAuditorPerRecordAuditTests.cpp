@@ -60,7 +60,6 @@ core::LedgerRecord minimalRecord() {
             tx.signingPayload(),
             kp.publicKey(),
             kp.privateKeyForSigningOnly(),
-            kTimestamp,
             provider,
             crypto::SigningDomain::USER_TRANSACTION
         )
@@ -89,7 +88,7 @@ node::RuntimeStateLoadResult runtimeWithOneDelta(
                 p2p::PeerInfo(
                     "chain-audit-perrecord-peer",
                     "127.0.0.1:9002",
-                    "nodo/0.10",
+                    "nodo/0.11",
                     0,
                     kTimestamp
                 ),

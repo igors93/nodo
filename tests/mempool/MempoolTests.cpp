@@ -89,7 +89,6 @@ Transaction signedTransfer(
             transaction.signingPayload(),
             key.publicKey(),
             key.privateKeyForSigningOnly(),
-            timestamp,
             provider,
             SigningDomain::USER_TRANSACTION
         )
@@ -144,7 +143,6 @@ Transaction signedTransferWithInputs(
             transaction.signingPayload(),
             key.publicKey(),
             key.privateKeyForSigningOnly(),
-            timestamp,
             provider,
             SigningDomain::USER_TRANSACTION
         )

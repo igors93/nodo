@@ -354,7 +354,7 @@ void testRejectsForgedVoteSignature() {
       fixture.block1.index(), fixture.block1.hash(),
       fixture.block1.previousHash(), 1, requiredWeight, totalWeight,
       signedWeight, fixture.registry1.validatorSetRoot(),
-      allBitmap, forgedTimes, forgedAggSig);
+      allBitmap, forgedTimes, "light-client-test", forgedAggSig);
   require(forgedCertificate.isStructurallyValid(),
           "forged certificate must still be structurally well-formed");
 
@@ -395,7 +395,7 @@ void testRejectsInsufficientSignedWeight() {
       fixture.block1.index(), fixture.block1.hash(),
       fixture.block1.previousHash(), 1, requiredWeight, totalWeight,
       oneVoterWeight, fixture.registry1.validatorSetRoot(),
-      {0x01}, {realA.createdAt()},
+      {0x01}, {realA.createdAt()}, realA.reasonHash(),
       realA.signatureBundle().signatures().front().signatureHex());
   require(!underWeightCertificate.isStructurallyValid(),
           "a QC with signedVotingWeight below requiredVotingWeight must "

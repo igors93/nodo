@@ -26,8 +26,7 @@ public:
     Signature(
         CryptoAlgorithm algorithm,
         PublicKey publicKey,
-        std::string signatureHex,
-        std::int64_t createdAt
+        std::string signatureHex
     );
 
     Signature(
@@ -35,8 +34,7 @@ public:
         SigningDomain domain,
         CryptoAlgorithm algorithm,
         PublicKey publicKey,
-        std::string signatureHex,
-        std::int64_t createdAt
+        std::string signatureHex
     );
 
     CryptoSuiteId suite() const;
@@ -44,7 +42,6 @@ public:
     CryptoAlgorithm algorithm() const;
     const PublicKey& publicKey() const;
     const std::string& signatureHex() const;
-    std::int64_t createdAt() const;
 
     bool isValid() const;
 
@@ -60,7 +57,6 @@ private:
     CryptoAlgorithm m_algorithm;
     PublicKey m_publicKey;
     std::string m_signatureHex;
-    std::int64_t m_createdAt;
 };
 
 } // namespace nodo::crypto

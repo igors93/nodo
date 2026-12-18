@@ -262,12 +262,22 @@ SignedBlockProposalMessage::deserialize(const std::string &text) {
       header.substr(prefix.size(), header.size() - prefix.size() - 1);
   const auto fields = parseFields(body);
 
+  if (fields.size() != 11U) {
+    throw std::invalid_argument(
+        "SignedBlockProposalMessage: unexpected field count.");
+  }
+
   if (requireField(fields, "schema") != std::string(SCHEMA_ID)) {
     throw std::invalid_argument("SignedBlockProposalMessage: unknown schema.");
   }
 
   const crypto::PublicKey proposerPublicKey =
       parsePublicKey(requireField(fields, "proposerPublicKey"));
+
+  if (!proposerPublicKey.isValid()) {
+    throw std::invalid_argument(
+        "SignedBlockProposalMessage: invalid proposer public key.");
+  }
 
   if (requireField(fields, "proposerPublicKeyFingerprint") !=
       proposerPublicKey.fingerprint()) {
@@ -292,7 +302,7 @@ SignedBlockProposalMessage::deserialize(const std::string &text) {
     }
   }
 
-  return SignedBlockProposalMessage(
+  SignedBlockProposalMessage decoded(
       requireField(fields, "proposerAddress"), proposerPublicKey,
       parseU64(requireField(fields, "blockIndex")),
       parseU64(requireField(fields, "round")),
@@ -301,6 +311,13 @@ SignedBlockProposalMessage::deserialize(const std::string &text) {
       parseI64(requireField(fields, "proposedAt")), bundle,
       consensus::ProposalJustification::deserialize(
           requireField(fields, "justification")));
+
+  if (decoded.serialize() != text) {
+    throw std::invalid_argument(
+        "SignedBlockProposalMessage: non-canonical serialization.");
+  }
+
+  return decoded;
 }
 
 // static
@@ -344,7 +361,7 @@ SignedBlockProposalMessage SignedBlockProposalMessage::sign(
 
   const crypto::SignatureBundle bundle =
       crypto::SignatureBundle::createSignature(
-          payload, proposerPublicKey, proposerPrivateKey, proposedAt, provider,
+          payload, proposerPublicKey, proposerPrivateKey, provider,
           crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL);
 
   return SignedBlockProposalMessage(

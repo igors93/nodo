@@ -94,7 +94,6 @@ Transaction signedTransfer(
             transaction.signingPayload(),
             key.publicKey(),
             key.privateKeyForSigningOnly(),
-            timestamp,
             provider,
             SigningDomain::USER_TRANSACTION
         )

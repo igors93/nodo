@@ -28,10 +28,9 @@ const KeyPair &Signer::keyPair() const { return m_keyPair; }
 
 std::string Signer::address() const { return m_keyPair.address().value(); }
 
-core::Transaction Signer::signTransaction(core::Transaction transaction,
-                                          std::int64_t timestamp) const {
+core::Transaction Signer::signTransaction(core::Transaction transaction) const {
   transaction.attachSignatureBundle(
-      m_keyPair.sign(transaction.signingPayload(), timestamp, *m_provider,
+      m_keyPair.sign(transaction.signingPayload(), *m_provider,
                      SigningDomain::USER_TRANSACTION));
 
   return transaction;
@@ -39,12 +38,11 @@ core::Transaction Signer::signTransaction(core::Transaction transaction,
 
 crypto::SignatureBundle Signer::signValidatorPayload(
     const std::string &payload, std::uint64_t height, std::uint64_t round,
-    const std::string &proposalHash, std::int64_t timestamp,
-    SigningDomain domain) const {
+    const std::string &proposalHash, SigningDomain domain) const {
   if (payload.empty() || height == 0 ||
       round > static_cast<std::uint64_t>(
                   std::numeric_limits<std::uint32_t>::max()) ||
-      proposalHash.empty() || timestamp <= 0) {
+      proposalHash.empty()) {
     throw std::invalid_argument(
         "Validator signing payload request is invalid.");
   }
@@ -68,13 +66,13 @@ crypto::SignatureBundle Signer::signValidatorPayload(
     }
     crypto::Signature signature(crypto::CryptoSuiteId::NODO_CRYPTO_SUITE_V1,
                                 domain, m_keyPair.publicKey().algorithm(),
-                                m_keyPair.publicKey(), sigHex, timestamp);
+                                m_keyPair.publicKey(), sigHex);
     crypto::SignatureBundle bundle;
     bundle.addSignature(signature);
     return bundle;
   }
 
-  return m_keyPair.sign(payload, timestamp, *m_provider, domain);
+  return m_keyPair.sign(payload, *m_provider, domain);
 }
 
 consensus::ValidatorVoteRecord Signer::signValidatorVote(
@@ -89,7 +87,7 @@ consensus::ValidatorVoteRecord Signer::signValidatorVote(
     crypto::SignatureBundle bundle =
         signValidatorPayload(payload, blockIndex, round,
                              consensus::voteBlockHashToText(blockHash),
-                             createdAt, SigningDomain::VALIDATOR_VOTE);
+                             SigningDomain::VALIDATOR_VOTE);
 
     return consensus::ValidatorVoteRecord(
         address(), m_keyPair.publicKey(), blockIndex, blockHash, previousHash,

@@ -71,7 +71,6 @@ public:
 
     SignatureBundle sign(
         const std::string& message,
-        std::int64_t timestamp,
         const SignatureProvider& provider,
         SigningDomain domain
     ) const;

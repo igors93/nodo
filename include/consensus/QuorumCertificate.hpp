@@ -55,6 +55,7 @@ public:
                     crypto::Hash256 validatorSetRoot,
                     std::vector<std::uint8_t> signerBitmap,
                     std::vector<std::int64_t> voteTimestamps,
+                    std::string voteReasonHash,
                     std::string aggregateSignature);
 
   std::uint64_t blockIndex() const;
@@ -72,6 +73,7 @@ public:
   const std::vector<std::uint8_t> &signerBitmap() const;
   std::string signerBitmapHex() const;
   const std::vector<std::int64_t> &voteTimestamps() const;
+  const std::string &voteReasonHash() const;
   const std::string &aggregateSignature() const;
 
   std::size_t signerCount() const;
@@ -110,6 +112,7 @@ private:
   crypto::Hash256 m_validatorSetRoot;
   std::vector<std::uint8_t> m_signerBitmap;
   std::vector<std::int64_t> m_voteTimestamps;
+  std::string m_voteReasonHash;
   std::string m_aggregateSignature;
 };
 

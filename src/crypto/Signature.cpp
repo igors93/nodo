@@ -10,22 +10,19 @@ Signature::Signature()
       m_domain(SigningDomain::UNKNOWN),
       m_algorithm(CryptoAlgorithm::DEVELOPMENT_FAKE_SIGNATURE),
       m_publicKey(),
-      m_signatureHex(""),
-      m_createdAt(0) {}
+      m_signatureHex("") {}
 
 Signature::Signature(
     CryptoAlgorithm algorithm,
     PublicKey publicKey,
-    std::string signatureHex,
-    std::int64_t createdAt
+    std::string signatureHex
 )
     : Signature(
           CryptoSuiteId::NODO_CRYPTO_SUITE_V1,
           SigningDomain::USER_TRANSACTION,
           algorithm,
           std::move(publicKey),
-          std::move(signatureHex),
-          createdAt
+          std::move(signatureHex)
       ) {}
 
 Signature::Signature(
@@ -33,15 +30,13 @@ Signature::Signature(
     SigningDomain domain,
     CryptoAlgorithm algorithm,
     PublicKey publicKey,
-    std::string signatureHex,
-    std::int64_t createdAt
+    std::string signatureHex
 )
     : m_suite(suite),
       m_domain(domain),
       m_algorithm(algorithm),
       m_publicKey(std::move(publicKey)),
-      m_signatureHex(std::move(signatureHex)),
-      m_createdAt(createdAt) {}
+      m_signatureHex(std::move(signatureHex)) {}
 
 CryptoSuiteId Signature::suite() const {
     return m_suite;
@@ -63,10 +58,6 @@ const std::string& Signature::signatureHex() const {
     return m_signatureHex;
 }
 
-std::int64_t Signature::createdAt() const {
-    return m_createdAt;
-}
-
 bool Signature::isValid() const {
     if (!isSupportedCryptoSuite(m_suite)) {
         return false;
@@ -81,10 +72,6 @@ bool Signature::isValid() const {
     }
 
     if (!isSafeSignatureHex(m_signatureHex)) {
-        return false;
-    }
-
-    if (m_createdAt <= 0) {
         return false;
     }
 
@@ -108,7 +95,6 @@ std::string Signature::serialize() const {
         << ";algorithm=" << cryptoAlgorithmToString(m_algorithm)
         << ";publicKey=" << m_publicKey.serialize()
         << ";signatureHex=" << m_signatureHex
-        << ";createdAt=" << m_createdAt
         << "}";
 
     return oss.str();
@@ -117,16 +103,17 @@ std::string Signature::serialize() const {
 bool Signature::isSafeSignatureHex(
     const std::string& value
 ) {
-    if (value.empty()) {
+    if (value.empty() || (value.size() % 2U) != 0U) {
         return false;
     }
 
+    // Only canonical lowercase hex is accepted so relayers cannot mutate
+    // signature bytes by altering hex casing.
     for (const char current : value) {
         const bool isDigit = current >= '0' && current <= '9';
         const bool isLowerHex = current >= 'a' && current <= 'f';
-        const bool isUpperHex = current >= 'A' && current <= 'F';
 
-        if (!isDigit && !isLowerHex && !isUpperHex) {
+        if (!isDigit && !isLowerHex) {
             return false;
         }
     }

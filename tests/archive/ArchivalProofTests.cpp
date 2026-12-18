@@ -21,7 +21,7 @@ ArchivalProof prove(const SyntheticHistory &history, const ArchivalChallenge &ch
       challenge, history.segment(challenge.fields().segmentIndex),
       history.source(std::move(missing)),
       submittedHeight == 0 ? challenge.fields().issueHeight : submittedHeight,
-      SyntheticHistory::key(keyName), SyntheticHistory::kSignedAt);
+      SyntheticHistory::key(keyName));
 }
 
 void requireStatus(const ArchivalProofVerdict &verdict, ArchivalProofStatus status,
@@ -111,7 +111,7 @@ void testProofValidation() {
       ArchivalProof(honest.challengeId(), honest.providerId(),
                     honest.segmentIndex(), honest.round(),
                     honest.submittedHeight(), samples, crypto::Signature()),
-      SyntheticHistory::key("a"), SyntheticHistory::kSignedAt);
+      SyntheticHistory::key("a"));
   const ArchivalProofVerdict fraud = ArchivalProofVerifier::verify(
       params, challenge, segment, registry, wrongData, guard,
       wrongData.submittedHeight());
@@ -139,13 +139,13 @@ void testProofValidation() {
                                       honest.segmentIndex(), honest.round(),
                                       honest.submittedHeight(), samples,
                                       crypto::Signature()),
-                        SyntheticHistory::key("a"), SyntheticHistory::kSignedAt),
+                        SyntheticHistory::key("a")),
                     guard, honest.submittedHeight()),
                 ArchivalProofStatus::WRONG_SAMPLES, "unchallenged pieces");
 
   // Signed by someone else: not attributable, so not fraud.
   const ArchivalProof stolen = ArchivalProof::signedWith(
-      honest, SyntheticHistory::key("b"), SyntheticHistory::kSignedAt);
+      honest, SyntheticHistory::key("b"));
   const ArchivalProofVerdict badSignature = ArchivalProofVerifier::verify(
       params, challenge, segment, registry, stolen, guard,
       stolen.submittedHeight());
@@ -258,7 +258,7 @@ void testMissingDataAndFraudOutcomes() {
           ArchivalProof(real.challengeId(), real.providerId(), real.segmentIndex(),
                         real.round(), real.submittedHeight(), samples,
                         crypto::Signature()),
-          SyntheticHistory::key("cheat"), SyntheticHistory::kSignedAt);
+          SyntheticHistory::key("cheat"));
       require(ledger.submit(forged, segments, registry,
                             forged.submittedHeight()).isFraud(),
               "a forged piece is recorded as fraud");
@@ -446,13 +446,12 @@ void testRegistrationRules() {
   fields.declaredCapacityBytes = 1 << 20;
   fields.registeredHeight = 1;
   require(registry.registerProvider(
-              ArchiveProviderRegistration::sign(fields, SyntheticHistory::key("p"),
-                                                SyntheticHistory::kSignedAt),
+              ArchiveProviderRegistration::sign(fields, SyntheticHistory::key("p")),
               history.parameters()) == ArchiveRegistrationStatus::INSUFFICIENT_BOND,
           "a bond below one slot is refused");
   fields.bondRawUnits = history.parameters().archiveMinBondPerSlotRawUnits();
   ArchiveProviderRegistration registration = ArchiveProviderRegistration::sign(
-      fields, SyntheticHistory::key("p"), SyntheticHistory::kSignedAt);
+      fields, SyntheticHistory::key("p"));
   ArchiveProviderRegistrationFields stolen = registration.fields();
   stolen.operatorId = "someone-else";
   require(registry.registerProvider(

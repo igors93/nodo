@@ -23,13 +23,12 @@ const crypto::Ed25519SignatureProvider &provider() {
 
 crypto::Signature ArchiveSignature::sign(const std::vector<unsigned char> &body,
                                          std::string_view purpose,
-                                         const crypto::KeyPair &key,
-                                         std::int64_t signedAt) {
+                                         const crypto::KeyPair &key) {
   if (key.algorithm() != crypto::CryptoAlgorithm::CLASSIC_ED25519) {
     throw std::invalid_argument("Archive providers sign with Ed25519 keys.");
   }
   return provider().sign(signedMessage(body, purpose), key.publicKey(),
-                         key.privateKeyForSigningOnly(), signedAt,
+                         key.privateKeyForSigningOnly(),
                          crypto::SigningDomain::ARCHIVAL_PROOF);
 }
 
@@ -53,20 +52,22 @@ void ArchiveSignature::write(serialization::CanonicalWriter &writer,
                              const crypto::Signature &signature) {
   writer.writeString(signature.publicKey().keyMaterial());
   writer.writeString(signature.signatureHex());
-  writer.writeInt64(signature.createdAt());
 }
 
 crypto::Signature ArchiveSignature::read(serialization::CanonicalReader &reader) {
   std::string keyMaterial = reader.readString();
   std::string signatureHex = reader.readString();
-  const std::int64_t createdAt = reader.readInt64();
-  return crypto::Signature(
+  crypto::Signature signature(
       crypto::CryptoSuiteId::NODO_CRYPTO_SUITE_V1,
       crypto::SigningDomain::ARCHIVAL_PROOF,
       crypto::CryptoAlgorithm::CLASSIC_ED25519,
       crypto::PublicKey(crypto::CryptoAlgorithm::CLASSIC_ED25519,
                         std::move(keyMaterial)),
-      std::move(signatureHex), createdAt);
+      std::move(signatureHex));
+  if (!signature.isValid()) {
+    throw std::invalid_argument("Archive signature is invalid or non-canonical.");
+  }
+  return signature;
 }
 
 } // namespace nodo::archive

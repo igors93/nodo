@@ -156,8 +156,7 @@ core::Transaction testTx(std::uint64_t nonce) {
       crypto::KeyPair::createDeterministicEd25519KeyPair("announce-key");
   const crypto::Ed25519SignatureProvider provider;
   tx.attachSignatureBundle(crypto::SignatureBundle::createSignature(
-      tx.signingPayload(), kp.publicKey(), kp.privateKeyForSigningOnly(),
-      kTimestamp, provider, crypto::SigningDomain::USER_TRANSACTION));
+      tx.signingPayload(), kp.publicKey(), kp.privateKeyForSigningOnly(), provider, crypto::SigningDomain::USER_TRANSACTION));
   return tx;
 }
 

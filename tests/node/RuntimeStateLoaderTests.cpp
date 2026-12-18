@@ -192,7 +192,7 @@ PeerInfo localPeer() {
     return PeerInfo(
         "runtime-state-loader-peer",
         "127.0.0.1:9600",
-        "nodo/0.10",
+        "nodo/0.11",
         0,
         kTimestamp
     );

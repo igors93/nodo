@@ -173,15 +173,10 @@ Signature Bls12381SignatureProvider::sign(
     const std::string& message,
     const PublicKey& publicKey,
     const PrivateKey& privateKey,
-    std::int64_t timestamp,
     SigningDomain domain
 ) const {
     if (message.empty()) {
         throw std::invalid_argument("BLS signature message cannot be empty.");
-    }
-
-    if (timestamp <= 0) {
-        throw std::invalid_argument("BLS signature timestamp must be positive.");
     }
 
     if (domain == SigningDomain::UNKNOWN) {
@@ -234,8 +229,7 @@ Signature Bls12381SignatureProvider::sign(
         domain,
         algorithm(),
         publicKey,
-        hexEncode(signatureBytes.data(), signatureBytes.size()),
-        timestamp
+        hexEncode(signatureBytes.data(), signatureBytes.size())
     );
 }
 
@@ -263,6 +257,9 @@ SignatureVerificationResult Bls12381SignatureProvider::verify(
                 BLS_PUBLIC_KEY_SIZE,
                 "BLS public key"
             );
+        if (hexEncode(publicBytes) != signature.publicKey().keyMaterial()) {
+            return SignatureVerificationResult::invalid("BLS public key hex is not canonical.");
+        }
 
         const std::vector<unsigned char> signatureBytes =
             requireHexBytes(
@@ -270,6 +267,9 @@ SignatureVerificationResult Bls12381SignatureProvider::verify(
                 BLS_SIGNATURE_SIZE,
                 "BLS signature"
             );
+        if (hexEncode(signatureBytes) != signature.signatureHex()) {
+            return SignatureVerificationResult::invalid("BLS signature hex is not canonical.");
+        }
 
         blst_p1_affine publicKey;
         if (blst_p1_uncompress(&publicKey, publicBytes.data()) != BLST_SUCCESS ||
@@ -593,11 +593,9 @@ std::string Bls12381SignatureProvider::aggregateSignatureHexVerified(
 
 Signature Bls12381SignatureProvider::aggregateSignatures(
     const std::vector<Signature>& signatures,
-    const std::vector<std::string>& proofsOfPossession,
-    std::int64_t createdAt
+    const std::vector<std::string>& proofsOfPossession
 ) {
-    if (signatures.empty() || signatures.size() != proofsOfPossession.size() ||
-        createdAt <= 0) {
+    if (signatures.empty() || signatures.size() != proofsOfPossession.size()) {
         throw std::invalid_argument("BLS aggregate signature input is invalid.");
     }
 
@@ -643,8 +641,7 @@ Signature Bls12381SignatureProvider::aggregateSignatures(
         first.domain(),
         CryptoAlgorithm::BLS12_381,
         aggregatePublicKey,
-        aggregateSigHex,
-        createdAt
+        aggregateSigHex
     );
 }
 

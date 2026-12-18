@@ -102,18 +102,6 @@ PublicKey publicKeyFromBlsPrivateKeyMaterial(
     );
 }
 
-std::int64_t signingTimestampFor(
-    const SignatureRequest& request
-) {
-    const std::uint64_t boundedHeight =
-        std::min<std::uint64_t>(
-            request.height,
-            static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max() - 1)
-        );
-
-    return static_cast<std::int64_t>(boundedHeight) + 1;
-}
-
 bool signPayload(
     const std::string& privateKeyMaterial,
     const PublicKey& publicKey,
@@ -133,7 +121,6 @@ bool signPayload(
                 request.payloadToSign,
                 publicKey,
                 privateKey,
-                signingTimestampFor(request),
                 provider,
                 domain
             );

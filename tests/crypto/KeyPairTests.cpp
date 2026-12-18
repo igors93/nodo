@@ -103,7 +103,6 @@ void testKeyPairCanSignAndVerify() {
     const SignatureBundle bundle =
         keyPair.sign(
             "nodo-keypair-message",
-            kTestTimestamp,
             provider,
             SigningDomain::USER_TRANSACTION
         );

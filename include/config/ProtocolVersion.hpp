@@ -19,7 +19,14 @@ namespace nodo::config {
 // with a BLS12-381 aggregate signature over PoP-verified keys and a canonical
 // signer bitmap, using V2 aggregatable vote signing payloads. Peers, genesis
 // documents and data directories from nodo/0.9 are rejected.
-inline constexpr const char *kProtocolVersion = "nodo/0.10";
+// nodo/0.11 (roadmap 2.6): removes the unauthenticated createdAt field from
+// crypto::Signature, enforces canonical lowercase hex on all public keys and
+// signatures, authenticates vote reasonHash in V3 aggregatable vote payloads
+// and QuorumCertificate, and upgrades archive provider/proof binary schemas
+// to V2 without unsigned timestamps. Legacy Signature{...;createdAt=...}
+// encodings and nodo/0.10 peers, genesis documents, and data directories are
+// rejected fail-closed.
+inline constexpr const char *kProtocolVersion = "nodo/0.11";
 
 } // namespace nodo::config
 

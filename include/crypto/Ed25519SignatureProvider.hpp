@@ -16,7 +16,6 @@ public:
         const std::string& message,
         const PublicKey& publicKey,
         const PrivateKey& privateKey,
-        std::int64_t timestamp,
         SigningDomain domain
     ) const override;
 

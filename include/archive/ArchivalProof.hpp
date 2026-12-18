@@ -29,7 +29,7 @@ struct ArchivalSample {
  */
 class ArchivalProof {
 public:
-  static constexpr const char *SCHEMA = "NODO_ARCHIVAL_PROOF_V1";
+  static constexpr const char *SCHEMA = "NODO_ARCHIVAL_PROOF_V2";
 
   ArchivalProof();
   ArchivalProof(std::string challengeId, std::string providerId,
@@ -44,13 +44,11 @@ public:
                              const ArchiveSegmentIndex &segment,
                              const ArchivedBlockSource &source,
                              std::uint64_t submittedHeight,
-                             const crypto::KeyPair &providerKey,
-                             std::int64_t signedAt);
+                             const crypto::KeyPair &providerKey);
 
   // Re-signs a proof body (used to model providers that sign wrong data).
   static ArchivalProof signedWith(const ArchivalProof &unsignedProof,
-                                  const crypto::KeyPair &providerKey,
-                                  std::int64_t signedAt);
+                                  const crypto::KeyPair &providerKey);
 
   const std::string &challengeId() const;
   const std::string &providerId() const;

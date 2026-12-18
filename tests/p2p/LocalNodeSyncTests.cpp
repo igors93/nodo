@@ -72,7 +72,7 @@ PeerInfo peer(const std::string& id, std::uint64_t height) {
     return PeerInfo(
         id,
         "127.0.0.1:9001",
-        "nodo/0.10",
+        "nodo/0.11",
         height,
         kTimestamp
     );
@@ -217,7 +217,7 @@ void testRejectsInvalidPeerMetadata() {
             PeerInfo(
                 "local peer bad",
                 "127.0.0.1:9001",
-                "nodo/0.10",
+                "nodo/0.11",
                 0,
                 kTimestamp
             ),

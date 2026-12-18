@@ -76,8 +76,7 @@ bool verifySignature(
         domain,
         CryptoAlgorithm::BLS12_381,
         signer.validatorPublicKey(),
-        signatureHex,
-        1
+        signatureHex
     );
 
     return provider.verify(

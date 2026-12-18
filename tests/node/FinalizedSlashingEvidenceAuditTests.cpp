@@ -29,11 +29,11 @@ public:
 
   crypto::Signature sign(const std::string &,
                          const crypto::PublicKey &publicKey,
-                         const crypto::PrivateKey &, std::int64_t timestamp,
+                         const crypto::PrivateKey &,
                          crypto::SigningDomain domain) const override {
     return crypto::Signature(crypto::CryptoSuiteId::NODO_CRYPTO_SUITE_V1,
                              domain, algorithm(), publicKey,
-                             std::string(192, 'c'), timestamp);
+                             std::string(192, 'c'));
   }
 
   crypto::SignatureVerificationResult

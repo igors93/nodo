@@ -36,7 +36,6 @@ int main() {
             transaction.signingPayload(),
             keyPair.publicKey(),
             keyPair.privateKeyForSigningOnly(),
-            timestamp,
             provider,
             crypto::SigningDomain::USER_TRANSACTION
         )
@@ -81,7 +80,6 @@ int main() {
             "not-the-transaction-payload",
             keyPair.publicKey(),
             keyPair.privateKeyForSigningOnly(),
-            timestamp + 1,
             provider,
             crypto::SigningDomain::USER_TRANSACTION
         )

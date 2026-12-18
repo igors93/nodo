@@ -30,9 +30,7 @@ nodo::crypto::SignatureBundle signatureBundle() {
             nodo::crypto::SigningDomain::VALIDATOR_VOTE,
             nodo::crypto::CryptoAlgorithm::BLS12_381,
             publicKey(),
-            std::string(192, 'b'),
-            100
-        )
+            std::string(192, 'b'))
     );
     return bundle;
 }

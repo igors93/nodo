@@ -32,9 +32,7 @@ nodo::consensus::ValidatorVoteRecord makeVote(
         nodo::crypto::SigningDomain::VALIDATOR_VOTE,
         nodo::crypto::CryptoAlgorithm::BLS12_381,
         pk,
-        std::string(192, 'b'),
-        1000
-    ));
+        std::string(192, 'b')));
     return nodo::consensus::ValidatorVoteRecord(
         validatorAddr,
         pk,

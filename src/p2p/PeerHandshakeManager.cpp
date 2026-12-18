@@ -622,7 +622,6 @@ NetworkEnvelope PeerHandshakeManager::createHelloEnvelope(
     const crypto::Ed25519SignatureProvider provider;
     const crypto::SignatureBundle identityProof = nodeIdentityKey.sign(
         unsignedHello.signingPayload(),
-        now,
         provider,
         crypto::SigningDomain::PEER_HANDSHAKE
     );
@@ -889,7 +888,6 @@ PeerHandshakeResult PeerHandshakeManager::validateHello(
         if (signature.algorithm() !=
                 crypto::CryptoAlgorithm::CLASSIC_ED25519 ||
             signature.domain() != crypto::SigningDomain::PEER_HANDSHAKE ||
-            signature.createdAt() != envelope.createdAt() ||
             signature.publicKey().fingerprint() !=
                 peer->publicKeyFingerprint()) {
             return PeerHandshakeResult(

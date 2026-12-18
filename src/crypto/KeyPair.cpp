@@ -104,7 +104,6 @@ bool KeyPair::canSignAndVerify(
         const SignatureBundle bundle =
             sign(
                 challenge,
-                1900000000,
                 provider,
                 domain
             );
@@ -127,7 +126,6 @@ bool KeyPair::canSignAndVerify(
 
 SignatureBundle KeyPair::sign(
     const std::string& message,
-    std::int64_t timestamp,
     const SignatureProvider& provider,
     SigningDomain domain
 ) const {
@@ -139,10 +137,6 @@ SignatureBundle KeyPair::sign(
         throw std::invalid_argument("KeyPair signing message cannot be empty.");
     }
 
-    if (timestamp <= 0) {
-        throw std::invalid_argument("KeyPair signing timestamp must be positive.");
-    }
-
     if (provider.algorithm() != m_publicKey.algorithm()) {
         throw std::invalid_argument("Signature provider algorithm does not match KeyPair.");
     }
@@ -151,7 +145,6 @@ SignatureBundle KeyPair::sign(
         message,
         m_publicKey,
         m_privateKey,
-        timestamp,
         provider,
         domain
     );

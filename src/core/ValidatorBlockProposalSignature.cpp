@@ -281,7 +281,6 @@ ValidatorBlockProposalSignature ValidatorBlockProposalSignature::createSignature
             payload,
             validatorPublicKey,
             validatorPrivateKey,
-            proposedAt,
             provider,
             crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL
         );

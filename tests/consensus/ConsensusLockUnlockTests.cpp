@@ -303,7 +303,7 @@ void testPermitsUnlockTable() {
   const consensus::QuorumCertificate underweightQc(
       blockA.index(), blockA.hash(), blockA.previousHash(), 2, requiredWeight,
       totalWeight, oneVoterWeight, registry.validatorSetRoot(),
-      {0x01}, {singleVote.createdAt()},
+      {0x01}, {singleVote.createdAt()}, singleVote.reasonHash(),
       singleVote.signatureBundle().signatures().front().signatureHex());
   require(!underweightQc.isStructurallyValid(),
           "an underweight QC must already be structurally invalid");
@@ -355,7 +355,7 @@ void testPermitsUnlockTable() {
   const consensus::QuorumCertificate forgedQc(
       blockA.index(), blockA.hash(), blockA.previousHash(), 2, requiredWeight,
       totalWeight, totalWeight, registry.validatorSetRoot(), allBitmap,
-      forgedTimes, forgedAggSig);
+      forgedTimes, "nil", forgedAggSig);
   require(forgedQc.isStructurallyValid(),
           "a QC with a forged-but-consistent aggregate signature must still be "
           "structurally well-formed");

@@ -17,7 +17,6 @@ public:
         const std::string& message,
         const PublicKey& publicKey,
         const PrivateKey& privateKey,
-        std::int64_t timestamp,
         SigningDomain domain
     ) const override;
 
@@ -90,8 +89,7 @@ public:
 
     static Signature aggregateSignatures(
         const std::vector<Signature>& signatures,
-        const std::vector<std::string>& proofsOfPossession,
-        std::int64_t createdAt
+        const std::vector<std::string>& proofsOfPossession
     );
 
     static SignatureVerificationResult verifyAggregateSignature(

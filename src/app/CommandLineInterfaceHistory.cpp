@@ -507,7 +507,7 @@ CommandLineResult archiveSelfAudit(const CommandLineOptions &options,
     fields.declaredCapacityBytes = commitment->totalBytes();
     fields.registeredHeight = 1;
     registry.registerProvider(
-        archive::ArchiveProviderRegistration::sign(fields, key, options.timestamp),
+        archive::ArchiveProviderRegistration::sign(fields, key),
         parameters);
     const std::uint64_t activation =
         1 + parameters.archiveProviderActivationDelayBlocks();
@@ -519,8 +519,7 @@ CommandLineResult archiveSelfAudit(const CommandLineOptions &options,
         parameters, key.address().value(), *commitment, round,
         seedBlock->blockHash);
     const archive::ArchivalProof proof = archive::ArchivalProof::build(
-        challenge, local, source, challenge.fields().issueHeight, key,
-        options.timestamp);
+        challenge, local, source, challenge.fields().issueHeight, key);
     const archive::ArchivalProofVerdict verdict =
         archive::ArchivalProofVerifier::verify(parameters, challenge, *commitment,
                                                registry, proof,

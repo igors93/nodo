@@ -32,14 +32,13 @@ ArchiveProviderRegistration::ArchiveProviderRegistration(
 
 ArchiveProviderRegistration
 ArchiveProviderRegistration::sign(ArchiveProviderRegistrationFields fields,
-                                  const crypto::KeyPair &key,
-                                  std::int64_t signedAt) {
+                                  const crypto::KeyPair &key) {
   fields.publicKeyHex = key.publicKey().keyMaterial();
   fields.providerId = key.address().value();
   ArchiveProviderRegistration unsignedRegistration(std::move(fields),
                                                    crypto::Signature());
   const crypto::Signature signature = ArchiveSignature::sign(
-      unsignedRegistration.encodeBody(), kSignaturePurpose, key, signedAt);
+      unsignedRegistration.encodeBody(), kSignaturePurpose, key);
   return ArchiveProviderRegistration(unsignedRegistration.fields(), signature);
 }
 

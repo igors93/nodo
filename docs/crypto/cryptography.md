@@ -53,6 +53,8 @@ Addresses should be derived deterministically from public key material and netwo
 
 Every signed protocol object should bind the correct context. A signature should not be valid across unrelated domains if replay would be unsafe.
 
+Since development protocol `nodo/0.11` (roadmap 2.6), `crypto::Signature` carries no unauthenticated metadata (`createdAt` is removed from `Signature`, `SignatureBundle`, and `ArchiveSignature`). Required timestamps and heights are authenticated inside the signed message payloads themselves (such as `Transaction.timestamp`, `ValidatorVoteRecord.createdAt`, `QuorumCertificate.voteTimestamps`, `SignedBlockProposalMessage.proposedAt`, `PeerHelloMessage.createdAt`, and archive heights). All public keys and signatures require canonical lowercase hex, Ed25519 verification rejects non-canonical high-S signatures, and legacy `Signature{...;createdAt=...}` encodings fail closed on deserialization.
+
 ### BLS validator proof of possession
 
 The development BLS12-381 validator path requires a 96-byte G2 proof of

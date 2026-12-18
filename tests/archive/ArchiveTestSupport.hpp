@@ -85,7 +85,7 @@ public:
     fields.declaredCapacityBytes = capacityBytes;
     fields.registeredHeight = 1;
     const auto registration =
-        archive::ArchiveProviderRegistration::sign(fields, key(name), kSignedAt);
+        archive::ArchiveProviderRegistration::sign(fields, key(name));
     require(registry.registerProvider(registration, m_parameters) ==
                 archive::ArchiveRegistrationStatus::REGISTERED,
             "provider " + name + " must register");

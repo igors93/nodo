@@ -94,7 +94,7 @@ GenesisConfig genesisConfig() {
 }
 
 PeerInfo localPeer() {
-  return PeerInfo("persistent-mempool-peer", "127.0.0.1:9700", "nodo/0.10", 0,
+  return PeerInfo("persistent-mempool-peer", "127.0.0.1:9700", "nodo/0.11", 0,
                   kTimestamp);
 }
 
@@ -111,7 +111,7 @@ Transaction signedTransfer(const std::string &suffix, std::uint64_t nonce) {
 
   transaction.attachSignatureBundle(SignatureBundle::createSignature(
       transaction.signingPayload(), keyPair.publicKey(),
-      keyPair.privateKeyForSigningOnly(), transaction.timestamp(), provider,
+      keyPair.privateKeyForSigningOnly(), provider,
       SigningDomain::USER_TRANSACTION));
 
   return transaction;

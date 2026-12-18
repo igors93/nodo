@@ -109,15 +109,10 @@ Signature Ed25519SignatureProvider::sign(
     const std::string& message,
     const PublicKey& publicKey,
     const PrivateKey& privateKey,
-    std::int64_t timestamp,
     SigningDomain domain
 ) const {
     if (message.empty()) {
         throw std::invalid_argument("Ed25519 signature message cannot be empty.");
-    }
-
-    if (timestamp <= 0) {
-        throw std::invalid_argument("Ed25519 signature timestamp must be positive.");
     }
 
     if (domain == SigningDomain::UNKNOWN) {
@@ -190,8 +185,7 @@ Signature Ed25519SignatureProvider::sign(
         domain,
         algorithm(),
         publicKey,
-        hexEncode(signatureBytes.data(), signatureBytes.size()),
-        timestamp
+        hexEncode(signatureBytes.data(), signatureBytes.size())
     );
 }
 
@@ -219,6 +213,9 @@ SignatureVerificationResult Ed25519SignatureProvider::verify(
                 ED25519_KEY_SIZE,
                 "Ed25519 public key"
             );
+        if (hexEncode(publicBytes) != signature.publicKey().keyMaterial()) {
+            return SignatureVerificationResult::invalid("Ed25519 public key hex is not canonical.");
+        }
 
         const std::vector<unsigned char> signatureBytes =
             requireHexBytes(
@@ -226,6 +223,9 @@ SignatureVerificationResult Ed25519SignatureProvider::verify(
                 ED25519_SIGNATURE_SIZE,
                 "Ed25519 signature"
             );
+        if (hexEncode(signatureBytes) != signature.signatureHex()) {
+            return SignatureVerificationResult::invalid("Ed25519 signature hex is not canonical.");
+        }
 
         const std::string canonicalMessage =
             bindMessage(message, signature.domain());

@@ -45,8 +45,7 @@ ArchivalProof ArchivalProof::build(const ArchivalChallenge &challenge,
                                    const ArchiveSegmentIndex &segment,
                                    const ArchivedBlockSource &source,
                                    std::uint64_t submittedHeight,
-                                   const crypto::KeyPair &providerKey,
-                                   std::int64_t signedAt) {
+                                   const crypto::KeyPair &providerKey) {
   const ArchivalChallengeFields &fields = challenge.fields();
   if (!challenge.isStructurallyValid() ||
       fields.segmentId != segment.commitment().segmentId() ||
@@ -71,16 +70,14 @@ ArchivalProof ArchivalProof::build(const ArchivalChallenge &challenge,
                                     fields.segmentIndex, fields.round,
                                     submittedHeight, std::move(samples),
                                     crypto::Signature());
-  return signedWith(unsignedProof, providerKey, signedAt);
+  return signedWith(unsignedProof, providerKey);
 }
 
 ArchivalProof ArchivalProof::signedWith(const ArchivalProof &unsignedProof,
-                                        const crypto::KeyPair &providerKey,
-                                        std::int64_t signedAt) {
+                                        const crypto::KeyPair &providerKey) {
   ArchivalProof proof = unsignedProof;
   proof.m_signature = ArchiveSignature::sign(proof.encodeBody(),
-                                             kSignaturePurpose, providerKey,
-                                             signedAt);
+                                             kSignaturePurpose, providerKey);
   return proof;
 }
 

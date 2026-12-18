@@ -48,7 +48,7 @@ TransactionBuilder::buildSignedTransfer(const TransactionBuildRequest &request,
                           request.nonce(), request.timestamp());
   transaction.withChainId(chainId);
 
-  return signer.signTransaction(transaction, request.timestamp());
+  return signer.signTransaction(transaction);
 }
 
 Transaction TransactionBuilder::buildSignedStakeDeposit(
@@ -62,7 +62,7 @@ Transaction TransactionBuilder::buildSignedStakeDeposit(
                  request.toAddress(), request.amount(), request.fee(),
                  request.nonce(), request.timestamp());
   tx.withChainId(chainId);
-  return signer.signTransaction(tx, request.timestamp());
+  return signer.signTransaction(tx);
 }
 
 Transaction TransactionBuilder::buildSignedStakeTopUp(
@@ -76,7 +76,7 @@ Transaction TransactionBuilder::buildSignedStakeTopUp(
                  request.toAddress(), request.amount(), request.fee(),
                  request.nonce(), request.timestamp());
   tx.withChainId(chainId);
-  return signer.signTransaction(tx, request.timestamp());
+  return signer.signTransaction(tx);
 }
 
 Transaction TransactionBuilder::buildSignedStakeWithdraw(
@@ -90,7 +90,7 @@ Transaction TransactionBuilder::buildSignedStakeWithdraw(
                  request.toAddress(), request.amount(), request.fee(),
                  request.nonce(), request.timestamp());
   tx.withChainId(chainId);
-  return signer.signTransaction(tx, request.timestamp());
+  return signer.signTransaction(tx);
 }
 
 Transaction TransactionBuilder::buildSignedStakeUnlock(
@@ -104,7 +104,7 @@ Transaction TransactionBuilder::buildSignedStakeUnlock(
                  request.toAddress(), request.amount(), request.fee(),
                  request.nonce(), request.timestamp());
   tx.withChainId(chainId);
-  return signer.signTransaction(tx, request.timestamp());
+  return signer.signTransaction(tx);
 }
 
 Transaction
@@ -118,7 +118,7 @@ TransactionBuilder::buildSignedBurn(const TransactionBuildRequest &request,
                  request.amount(), request.fee(), request.nonce(),
                  request.timestamp());
   tx.withChainId(chainId);
-  return signer.signTransaction(tx, request.timestamp());
+  return signer.signTransaction(tx);
 }
 
 Transaction TransactionBuilder::buildSignedValidatorRegistration(
@@ -140,7 +140,7 @@ Transaction TransactionBuilder::buildSignedValidatorRegistration(
                  request.toAddress(), request.amount(), request.fee(),
                  request.nonce(), request.timestamp(), payload.serialize());
   tx.withChainId(chainId);
-  return signer.signTransaction(tx, request.timestamp());
+  return signer.signTransaction(tx);
 }
 
 Transaction TransactionBuilder::buildSignedValidatorKeyRotation(
@@ -165,7 +165,7 @@ Transaction TransactionBuilder::buildSignedValidatorKeyRotation(
                  request.toAddress(), utils::Amount(), request.fee(),
                  request.nonce(), request.timestamp(), payload.serialize());
   tx.withChainId(chainId);
-  return signer.signTransaction(tx, request.timestamp());
+  return signer.signTransaction(tx);
 }
 
 Transaction TransactionBuilder::buildSignedValidatorExitRequest(
@@ -181,7 +181,7 @@ Transaction TransactionBuilder::buildSignedValidatorExitRequest(
                  request.toAddress(), utils::Amount(), request.fee(),
                  request.nonce(), request.timestamp());
   tx.withChainId(chainId);
-  return signer.signTransaction(tx, request.timestamp());
+  return signer.signTransaction(tx);
 }
 
 Transaction TransactionBuilder::buildSignedValidatorUnjailRequest(
@@ -197,7 +197,7 @@ Transaction TransactionBuilder::buildSignedValidatorUnjailRequest(
                  request.toAddress(), utils::Amount(), request.fee(),
                  request.nonce(), request.timestamp());
   tx.withChainId(chainId);
-  return signer.signTransaction(tx, request.timestamp());
+  return signer.signTransaction(tx);
 }
 
 Transaction TransactionBuilder::buildSignedGovernanceProposal(
@@ -214,7 +214,7 @@ Transaction TransactionBuilder::buildSignedGovernanceProposal(
                           "nodo_governance", utils::Amount(), fee, nonce,
                           timestamp, proposalPayload);
   transaction.withChainId(chainId);
-  return signer.signTransaction(transaction, timestamp);
+  return signer.signTransaction(transaction);
 }
 
 Transaction TransactionBuilder::buildSignedGovernanceVote(
@@ -228,7 +228,7 @@ Transaction TransactionBuilder::buildSignedGovernanceVote(
   Transaction tx(TransactionType::GOVERNANCE_VOTE, signer.address(), proposalId,
                  utils::Amount(), fee, nonce, timestamp, vote.serialize());
   tx.withChainId(chainId);
-  return signer.signTransaction(tx, timestamp);
+  return signer.signTransaction(tx);
 }
 
 Transaction TransactionBuilder::buildSignedGovernanceExecute(
@@ -242,7 +242,7 @@ Transaction TransactionBuilder::buildSignedGovernanceExecute(
   Transaction tx(TransactionType::GOVERNANCE_EXECUTE, signer.address(),
                  proposalId, utils::Amount(), fee, nonce, timestamp);
   tx.withChainId(chainId);
-  return signer.signTransaction(tx, timestamp);
+  return signer.signTransaction(tx);
 }
 
 } // namespace nodo::core

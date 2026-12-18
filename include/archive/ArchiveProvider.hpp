@@ -33,7 +33,7 @@ struct ArchiveProviderRegistrationFields {
  */
 class ArchiveProviderRegistration {
 public:
-  static constexpr const char *SCHEMA = "NODO_ARCHIVE_PROVIDER_REGISTRATION_V1";
+  static constexpr const char *SCHEMA = "NODO_ARCHIVE_PROVIDER_REGISTRATION_V2";
   static constexpr std::size_t kMaxEncodedBytes = 4096;
 
   ArchiveProviderRegistration();
@@ -41,8 +41,7 @@ public:
                               crypto::Signature signature);
 
   static ArchiveProviderRegistration
-  sign(ArchiveProviderRegistrationFields fields, const crypto::KeyPair &key,
-       std::int64_t signedAt);
+  sign(ArchiveProviderRegistrationFields fields, const crypto::KeyPair &key);
 
   const ArchiveProviderRegistrationFields &fields() const;
   const crypto::Signature &signature() const;

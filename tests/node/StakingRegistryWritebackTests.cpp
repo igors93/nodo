@@ -91,7 +91,7 @@ PeerInfo localPeer() {
     return PeerInfo(
         "staking-writeback-peer",
         "127.0.0.1:9901",
-        "nodo/0.10",
+        "nodo/0.11",
         0,
         kTimestamp
     );

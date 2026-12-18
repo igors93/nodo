@@ -149,7 +149,6 @@ Blockchain buildRewardBlockchain() {
             transfer.signingPayload(),
             keyPair.publicKey(),
             keyPair.privateKeyForSigningOnly(),
-            kTimestamp + 6,
             provider,
             nodo::crypto::SigningDomain::USER_TRANSACTION
         )

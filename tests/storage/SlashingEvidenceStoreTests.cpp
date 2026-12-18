@@ -21,7 +21,7 @@ nodo::crypto::SignatureBundle testSignatureBundle() {
       nodo::crypto::CryptoSuiteId::NODO_CRYPTO_SUITE_V1,
       nodo::crypto::SigningDomain::VALIDATOR_VOTE,
       nodo::crypto::CryptoAlgorithm::BLS12_381, testValidatorPublicKey(),
-      std::string(96, 'b'), 100));
+      std::string(96, 'b')));
   return bundle;
 }
 

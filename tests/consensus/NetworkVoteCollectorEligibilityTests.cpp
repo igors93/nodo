@@ -44,9 +44,7 @@ nodo::crypto::SignatureBundle fakeSig(const nodo::crypto::PublicKey& pk, char fi
             nodo::crypto::SigningDomain::VALIDATOR_VOTE,
             nodo::crypto::CryptoAlgorithm::BLS12_381,
             pk,
-            std::string(192, fill),
-            1000
-        )
+            std::string(192, fill))
     );
     return bundle;
 }

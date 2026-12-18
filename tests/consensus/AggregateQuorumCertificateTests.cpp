@@ -229,7 +229,7 @@ void testProofOfPossessionAndRogueKeyRejection() {
 
   const crypto::Bls12381SignatureProvider provider;
   const auto sigB = provider.sign("rogue-msg", b.publicKey(),
-                                  b.privateKeyForSigningOnly(), kBaseTime,
+                                  b.privateKeyForSigningOnly(),
                                   crypto::SigningDomain::VALIDATOR_VOTE);
   require(!crypto::Bls12381SignatureProvider::verifyAggregateSignature(
                "rogue-msg", {a.publicKey(), rogueKey}, {popA, popB},
@@ -276,7 +276,8 @@ void testFullVoteContentAuthenticationAndTampering() {
       qc.blockIndex() + 1, qc.blockHash(), qc.previousHash(), qc.round(),
       qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), qc.validatorSetRoot(),
-      qc.signerBitmap(), qc.voteTimestamps(), qc.aggregateSignature());
+      qc.signerBitmap(), qc.voteTimestamps(), qc.voteReasonHash(),
+      qc.aggregateSignature());
   require(!badHeight.verify(registry, policy, provider),
           "Altered blockIndex must invalidate aggregate QC.");
 
@@ -285,7 +286,8 @@ void testFullVoteContentAuthenticationAndTampering() {
       qc.blockIndex(), nodo::test::testHash("other-block"), qc.previousHash(),
       qc.round(), qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), qc.validatorSetRoot(),
-      qc.signerBitmap(), qc.voteTimestamps(), qc.aggregateSignature());
+      qc.signerBitmap(), qc.voteTimestamps(), qc.voteReasonHash(),
+      qc.aggregateSignature());
   require(!badBlockHash.verify(registry, policy, provider),
           "Altered blockHash must invalidate aggregate QC.");
 
@@ -294,7 +296,8 @@ void testFullVoteContentAuthenticationAndTampering() {
       qc.blockIndex(), qc.blockHash(), nodo::test::testHash("other-prev"),
       qc.round(), qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), qc.validatorSetRoot(),
-      qc.signerBitmap(), qc.voteTimestamps(), qc.aggregateSignature());
+      qc.signerBitmap(), qc.voteTimestamps(), qc.voteReasonHash(),
+      qc.aggregateSignature());
   require(!badPrevHash.verify(registry, policy, provider),
           "Altered previousHash must invalidate aggregate QC.");
 
@@ -303,7 +306,8 @@ void testFullVoteContentAuthenticationAndTampering() {
       qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round() + 1,
       qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), qc.validatorSetRoot(),
-      qc.signerBitmap(), qc.voteTimestamps(), qc.aggregateSignature());
+      qc.signerBitmap(), qc.voteTimestamps(), qc.voteReasonHash(),
+      qc.aggregateSignature());
   require(!badRound.verify(registry, policy, provider),
           "Altered round must invalidate aggregate QC.");
 
@@ -312,7 +316,8 @@ void testFullVoteContentAuthenticationAndTampering() {
       qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round(),
       qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), nodo::test::testHash("other-set-root"),
-      qc.signerBitmap(), qc.voteTimestamps(), qc.aggregateSignature());
+      qc.signerBitmap(), qc.voteTimestamps(), qc.voteReasonHash(),
+      qc.aggregateSignature());
   require(!badSetRoot.verify(registry, policy, provider),
           "Altered validatorSetRoot must invalidate aggregate QC.");
 
@@ -323,7 +328,8 @@ void testFullVoteContentAuthenticationAndTampering() {
       qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round(),
       qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), qc.validatorSetRoot(),
-      qc.signerBitmap(), alteredTimes, qc.aggregateSignature());
+      qc.signerBitmap(), alteredTimes, qc.voteReasonHash(),
+      qc.aggregateSignature());
   require(!badTime.verify(registry, policy, provider),
           "Altered vote timestamp must invalidate aggregate QC.");
 
@@ -334,12 +340,21 @@ void testFullVoteContentAuthenticationAndTampering() {
       qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round(),
       qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), qc.validatorSetRoot(),
-      qc.signerBitmap(), swappedTimes, qc.aggregateSignature());
+      qc.signerBitmap(), swappedTimes, qc.voteReasonHash(),
+      qc.aggregateSignature());
   require(!swappedTimeQc.verify(registry, policy, provider),
           "Swapped vote timestamps between signers must invalidate aggregate QC.");
 
-  // 8. Different diagnostic reasonHash across honest PRECOMMIT votes must still
-  // certify (preventing a Byzantine reasonHash liveness stall).
+  // 8. Tamper voteReasonHash on QC, and reject mixed reasonHash in builder.
+  const consensus::QuorumCertificate badReasonQc(
+      qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round(),
+      qc.requiredVotingWeight(), qc.totalVotingWeight(),
+      qc.signedVotingWeight(), qc.validatorSetRoot(),
+      qc.signerBitmap(), qc.voteTimestamps(), "tampered-reason",
+      qc.aggregateSignature());
+  require(!badReasonQc.verify(registry, policy, provider),
+          "Altered voteReasonHash must invalidate aggregate QC.");
+
   auto mixedReasonVotes = votes;
   mixedReasonVotes[0] = makePrecommitVote(
       validators[0], 5, blockHash, prevHash, 2, "other-reason", kBaseTime + 10,
@@ -348,9 +363,10 @@ void testFullVoteContentAuthenticationAndTampering() {
       consensus::QuorumCertificateBuilder::buildFromVotes(
           5, blockHash, prevHash, 2, mixedReasonVotes, registry, policy,
           provider);
-  require(mixedReasonResult.certified() &&
-              mixedReasonResult.certificate().serialize() == qc.serialize(),
-          "Diagnostic reasonHash differences must not stall PRECOMMIT QC aggregation.");
+  require(!mixedReasonResult.certified() &&
+              mixedReasonResult.status() ==
+                  consensus::QuorumCertificateBuildStatus::CONFLICTING_VOTE,
+          "Mixed reasonHash votes must fail closed in QuorumCertificateBuilder.");
 }
 
 void testBitmapManipulationInsufficientQuorumAndInvalidSignatures() {
@@ -398,7 +414,7 @@ void testBitmapManipulationInsufficientQuorumAndInvalidSignatures() {
       qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round(),
       qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), qc.validatorSetRoot(),
-      paddedBitmap, paddedTimes, qc.aggregateSignature());
+      paddedBitmap, paddedTimes, qc.voteReasonHash(), qc.aggregateSignature());
   require(!paddingBitQc.verify(registry, policy, provider) &&
               !paddingBitQc.resolveSigners(registry).has_value(),
           "Bitmap with non-zero padding bit beyond validator count must fail.");
@@ -410,7 +426,8 @@ void testBitmapManipulationInsufficientQuorumAndInvalidSignatures() {
       qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round(),
       qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), qc.validatorSetRoot(),
-      extraByteBitmap, qc.voteTimestamps(), qc.aggregateSignature());
+      extraByteBitmap, qc.voteTimestamps(), qc.voteReasonHash(),
+      qc.aggregateSignature());
   require(!extraByteQc.verify(registry, policy, provider) &&
               !extraByteQc.resolveSigners(registry).has_value(),
           "Bitmap with extra trailing zero byte must fail.");
@@ -423,7 +440,7 @@ void testBitmapManipulationInsufficientQuorumAndInvalidSignatures() {
       qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round(),
       qc.requiredVotingWeight(), qc.totalVotingWeight(),
       registry.totalConsensusWeight(), qc.validatorSetRoot(),
-      allFourBitmap, fourTimes, qc.aggregateSignature());
+      allFourBitmap, fourTimes, qc.voteReasonHash(), qc.aggregateSignature());
   require(!addedSignerQc.verify(registry, policy, provider),
           "Adding an unsigned validator bit to the bitmap must fail verification.");
 
@@ -447,7 +464,8 @@ void testBitmapManipulationInsufficientQuorumAndInvalidSignatures() {
       qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round(),
       qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), qc.validatorSetRoot(),
-      {toggledBitmapByte}, qc.voteTimestamps(), qc.aggregateSignature());
+      {toggledBitmapByte}, qc.voteTimestamps(), qc.voteReasonHash(),
+      qc.aggregateSignature());
   require(!swappedSignerQc.verify(registry, policy, provider),
           "Swapping one signer bit for another validator must fail verification.");
 
@@ -456,7 +474,8 @@ void testBitmapManipulationInsufficientQuorumAndInvalidSignatures() {
       qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round(),
       qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), qc.validatorSetRoot(),
-      {0x00U}, qc.voteTimestamps(), qc.aggregateSignature());
+      {0x00U}, qc.voteTimestamps(), qc.voteReasonHash(),
+      qc.aggregateSignature());
   require(!emptyBitmapQc.isStructurallyValid() &&
               !emptyBitmapQc.verify(registry, policy, provider),
           "All-zero signer bitmap must be rejected.");
@@ -468,7 +487,7 @@ void testBitmapManipulationInsufficientQuorumAndInvalidSignatures() {
       qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round(),
       qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), qc.validatorSetRoot(),
-      qc.signerBitmap(), qc.voteTimestamps(), flippedSig);
+      qc.signerBitmap(), qc.voteTimestamps(), qc.voteReasonHash(), flippedSig);
   require(!flippedSigQc.verify(registry, policy, provider),
           "Corrupted aggregate signature must fail verification.");
 
@@ -483,7 +502,7 @@ void testBitmapManipulationInsufficientQuorumAndInvalidSignatures() {
       qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round(),
       qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), qc.validatorSetRoot(),
-      qc.signerBitmap(), qc.voteTimestamps(), upperSig);
+      qc.signerBitmap(), qc.voteTimestamps(), qc.voteReasonHash(), upperSig);
   require(!upperSigQc.isStructurallyValid() &&
               !upperSigQc.verify(registry, policy, provider),
           "Non-canonical uppercase signature hex must fail.");
@@ -493,7 +512,8 @@ void testBitmapManipulationInsufficientQuorumAndInvalidSignatures() {
       qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round(),
       qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), qc.validatorSetRoot(),
-      qc.signerBitmap(), qc.voteTimestamps(), std::string(192, '0'));
+      qc.signerBitmap(), qc.voteTimestamps(), qc.voteReasonHash(),
+      std::string(192, '0'));
   require(!zeroSigQc.isStructurallyValid() &&
               !zeroSigQc.verify(registry, policy, provider),
           "Invalid/zero G2 signature point must fail.");
@@ -502,7 +522,7 @@ void testBitmapManipulationInsufficientQuorumAndInvalidSignatures() {
   const std::string voteMsg =
       consensus::ValidatorVoteRecord::buildAggregateSigningPayload(
           3, blockHash, prevHash, 1, consensus::ValidatorVoteDecision::PRECOMMIT,
-          kBaseTime + 5);
+          qc.voteReasonHash(), kBaseTime + 5);
   std::vector<crypto::Signature> wrongDomainSigs;
   std::vector<std::string> wrongDomainPops;
   const auto eligible = registry.eligibleValidatorAddresses();
@@ -514,7 +534,7 @@ void testBitmapManipulationInsufficientQuorumAndInvalidSignatures() {
     require(it != validators.end(), "Signer must be found.");
     wrongDomainSigs.push_back(provider.sign(
         voteMsg, it->keyPair.publicKey(), it->keyPair.privateKeyForSigningOnly(),
-        kBaseTime + 5, crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL));
+        crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL));
     wrongDomainPops.push_back(it->pop);
   }
   const std::string wrongDomainAgg =
@@ -524,7 +544,8 @@ void testBitmapManipulationInsufficientQuorumAndInvalidSignatures() {
       qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round(),
       qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), qc.validatorSetRoot(),
-      qc.signerBitmap(), qc.voteTimestamps(), wrongDomainAgg);
+      qc.signerBitmap(), qc.voteTimestamps(), qc.voteReasonHash(),
+      wrongDomainAgg);
   require(!wrongDomainQc.verify(registry, policy, provider),
           "Aggregate signature from BLOCK_PROPOSAL domain must not verify as QC.");
 
@@ -618,8 +639,8 @@ void testIndividualSlashingEvidencePreservedAndStorageRoundTrip() {
   std::filesystem::remove_all(tempDir, ec);
 
   // Protocol version check & V1 Ed25519 codec isolation check.
-  require(std::string(config::kProtocolVersion) == "nodo/0.10",
-          "Development protocol version must advance to nodo/0.10.");
+  require(std::string(config::kProtocolVersion) == "nodo/0.11",
+          "Development protocol version must advance to nodo/0.11.");
 
   serialization::V1CanonicalCodec::QuorumCertificate v1Qc;
   v1Qc.height = 1;

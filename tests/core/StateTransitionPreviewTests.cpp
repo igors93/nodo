@@ -66,7 +66,6 @@ core::Transaction transaction(
             tx.signingPayload(),
             keyPair.publicKey(),
             keyPair.privateKeyForSigningOnly(),
-            kTimestamp,
             provider,
             crypto::SigningDomain::USER_TRANSACTION
         )

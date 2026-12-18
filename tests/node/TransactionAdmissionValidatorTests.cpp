@@ -174,7 +174,7 @@ supportedTransaction(core::TransactionType type, const crypto::KeyPair &keyPair,
                                        amount, utils::Amount::fromRawUnits(100),
                                        1, kTimestamp + 10, data);
   tx.withChainId("nodo-localnet-admission-test");
-  return crypto::Signer(keyPair, provider).signTransaction(tx, tx.timestamp());
+  return crypto::Signer(keyPair, provider).signTransaction(tx);
 }
 
 void testLocalAndNetworkAdmissionShareCompleteTypeMatrix() {

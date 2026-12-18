@@ -35,8 +35,7 @@ core::LedgerRecord minimalRecord() {
   const crypto::Ed25519SignatureProvider provider;
   tx.withChainId("nodo-localnet-1");
   tx.attachSignatureBundle(crypto::SignatureBundle::createSignature(
-      tx.signingPayload(), kp.publicKey(), kp.privateKeyForSigningOnly(),
-      kTimestamp, provider, crypto::SigningDomain::USER_TRANSACTION));
+      tx.signingPayload(), kp.publicKey(), kp.privateKeyForSigningOnly(), provider, crypto::SigningDomain::USER_TRANSACTION));
   return core::LedgerRecord::fromTransaction(
       tx, crypto::CryptoPolicy::developmentPolicy(),
       crypto::SecurityContext::USER_TRANSACTION, kTimestamp);

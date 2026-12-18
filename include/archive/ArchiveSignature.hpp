@@ -17,16 +17,14 @@ namespace nodo::archive {
  * Ed25519 signatures for archive provider objects under their own signing
  * domain (NODO_ARCHIVAL_PROOF_V1), so a registration or proof signature can
  * never be replayed as a transaction, vote or handshake signature. The signed
- * message is a purpose-separated digest of the canonical body. Object ids
- * exclude the signature, so the unsigned signature timestamp cannot change
- * an object's identity.
+ * message is a purpose-separated digest of the canonical body. Signatures
+ * carry no unsigned timestamp, so the encoded object is non-malleable.
  */
 class ArchiveSignature {
 public:
   static crypto::Signature sign(const std::vector<unsigned char> &body,
                                 std::string_view purpose,
-                                const crypto::KeyPair &key,
-                                std::int64_t signedAt);
+                                const crypto::KeyPair &key);
 
   static bool verify(const std::vector<unsigned char> &body,
                      std::string_view purpose,

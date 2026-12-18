@@ -59,7 +59,7 @@ GenesisConfig genesisConfig() {
 
 PeerInfo peer(const std::string &id, std::uint64_t height = 0,
               std::int64_t lastSeen = kTimestamp) {
-  return PeerInfo(id, "127.0.0.1:9000", "nodo/0.10", height, lastSeen);
+  return PeerInfo(id, "127.0.0.1:9000", "nodo/0.11", height, lastSeen);
 }
 
 nodo::consensus::ValidatorVoteRecord
@@ -75,7 +75,7 @@ vote(const std::string &validatorAddress, std::uint64_t height,
       nodo::crypto::CryptoSuiteId::NODO_CRYPTO_SUITE_V1,
       nodo::crypto::SigningDomain::VALIDATOR_VOTE,
       nodo::crypto::CryptoAlgorithm::BLS12_381, votePublicKey,
-      std::string(192, 'b'), kTimestamp + 1));
+      std::string(192, 'b')));
 
   return nodo::consensus::ValidatorVoteRecord(
       validatorAddress, votePublicKey, height, blockHash,

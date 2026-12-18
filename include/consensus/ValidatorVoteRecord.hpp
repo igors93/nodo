@@ -110,6 +110,7 @@ public:
         const VoteBlockHash& previousHash,
         std::uint64_t round,
         ValidatorVoteDecision decision,
+        const std::string& reasonHash,
         std::int64_t createdAt
     );
 

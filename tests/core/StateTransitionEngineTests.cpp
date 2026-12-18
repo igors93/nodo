@@ -156,7 +156,7 @@ core::Transaction signedProtocolTransaction() {
   tx.withChainId(kChainId);
   tx.attachSignatureBundle(crypto::SignatureBundle::createSignature(
       tx.signingPayload(), keyPair.publicKey(),
-      keyPair.privateKeyForSigningOnly(), kTimestamp, provider,
+      keyPair.privateKeyForSigningOnly(), provider,
       crypto::SigningDomain::USER_TRANSACTION));
   return tx;
 }

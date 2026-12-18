@@ -156,7 +156,7 @@ core::Transaction transaction(const std::string &nonce,
 
   tx.attachSignatureBundle(crypto::SignatureBundle::createSignature(
       tx.signingPayload(), keyPair.publicKey(),
-      keyPair.privateKeyForSigningOnly(), kTimestamp, provider,
+      keyPair.privateKeyForSigningOnly(), provider,
       crypto::SigningDomain::USER_TRANSACTION));
 
   return tx;
@@ -191,7 +191,7 @@ core::Transaction protocolTransaction(std::uint64_t nonce = 1,
   tx.withChainId(kProtocolChainId);
   tx.attachSignatureBundle(crypto::SignatureBundle::createSignature(
       tx.signingPayload(), keyPair.publicKey(),
-      keyPair.privateKeyForSigningOnly(), kTimestamp, provider,
+      keyPair.privateKeyForSigningOnly(), provider,
       crypto::SigningDomain::USER_TRANSACTION));
   return tx;
 }

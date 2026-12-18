@@ -52,7 +52,6 @@ core::Transaction makeTx(std::uint64_t nonce) {
             tx.signingPayload(),
             kp.publicKey(),
             kp.privateKeyForSigningOnly(),
-            kTimestamp,
             provider,
             crypto::SigningDomain::USER_TRANSACTION
         )

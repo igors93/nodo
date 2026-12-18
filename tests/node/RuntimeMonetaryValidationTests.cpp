@@ -47,7 +47,7 @@ NodeRuntime startRuntime() {
     const auto result = NodeRuntimeFactory::startFromGenesis(
         NodeRuntimeConfig(
             minimalGenesisConfig(),
-            PeerInfo("rmv-peer", "127.0.0.1:9400", "nodo/0.10", 0, kTimestamp),
+            PeerInfo("rmv-peer", "127.0.0.1:9400", "nodo/0.11", 0, kTimestamp),
             16
         )
     );

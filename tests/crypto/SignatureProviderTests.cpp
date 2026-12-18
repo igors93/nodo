@@ -68,7 +68,6 @@ void testEd25519ProviderSignsAndVerifies() {
             "nodo-signature-provider-message",
             userPublicKey(),
             userPrivateKey(),
-            kTestTimestamp,
             SigningDomain::USER_TRANSACTION
         );
 
@@ -97,7 +96,6 @@ void testEd25519ProviderRejectsWrongMessage() {
             "nodo-original-message",
             userPublicKey(),
             userPrivateKey(),
-            kTestTimestamp,
             SigningDomain::USER_TRANSACTION
         );
 
@@ -121,7 +119,6 @@ void testEd25519ProviderRejectsTamperedSignatureHex() {
             "nodo-message-for-tamper-test",
             userPublicKey(),
             userPrivateKey(),
-            kTestTimestamp,
             SigningDomain::USER_TRANSACTION
         );
 
@@ -136,8 +133,7 @@ void testEd25519ProviderRejectsTamperedSignatureHex() {
         signature.domain(),
         signature.algorithm(),
         signature.publicKey(),
-        tamperedHex,
-        signature.createdAt()
+        tamperedHex
     );
 
     const SignatureVerificationResult result =
@@ -161,7 +157,6 @@ void testSignatureBundleUsesProviderBoundary() {
             "nodo-bundle-provider-message",
             userPublicKey(),
             userPrivateKey(),
-            kTestTimestamp,
             provider,
             SigningDomain::USER_TRANSACTION
         );
@@ -194,7 +189,6 @@ void testSignatureBundleRejectsWrongMessage() {
             "nodo-correct-bundle-message",
             userPublicKey(),
             userPrivateKey(),
-            kTestTimestamp,
             provider,
             SigningDomain::USER_TRANSACTION
         );
@@ -217,7 +211,6 @@ void testPeerAuthenticationUsesDedicatedSigningDomain() {
         "canonical-peer-hello",
         userPublicKey(),
         userPrivateKey(),
-        kTestTimestamp,
         provider,
         SigningDomain::PEER_HANDSHAKE
     );
@@ -244,8 +237,7 @@ void testSignatureRejectsUnsafeHex() {
     const Signature invalidSignature(
         CryptoAlgorithm::DEVELOPMENT_FAKE_SIGNATURE,
         developmentPublicKey(),
-        "not-a-hex-signature",
-        kTestTimestamp
+        "not-a-hex-signature"
     );
 
     requireCondition(

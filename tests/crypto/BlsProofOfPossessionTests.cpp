@@ -52,7 +52,7 @@ void testProofAndPayloads() {
   const auto keyBytes = crypto::hexDecode(a.publicKey().keyMaterial());
   const std::string keyMessage(keyBytes.begin(), keyBytes.end());
   const auto voteSignature = Bls12381SignatureProvider().sign(
-      keyMessage, a.publicKey(), a.privateKeyForSigningOnly(), kNow,
+      keyMessage, a.publicKey(), a.privateKeyForSigningOnly(),
       crypto::SigningDomain::VALIDATOR_VOTE);
   require(!Bls12381SignatureProvider::verifyProofOfPossession(
       a.publicKey(), voteSignature.signatureHex()),
@@ -163,27 +163,27 @@ void testBuilderAndAggregation() {
 
   const Bls12381SignatureProvider bls;
   const auto sa = bls.sign("same-message", a.publicKey(),
-                           a.privateKeyForSigningOnly(), kNow,
+                           a.privateKeyForSigningOnly(),
                            crypto::SigningDomain::VALIDATOR_VOTE);
   const auto sb = bls.sign("same-message", b.publicKey(),
-                           b.privateKeyForSigningOnly(), kNow,
+                           b.privateKeyForSigningOnly(),
                            crypto::SigningDomain::VALIDATOR_VOTE);
   const auto aggregated = Bls12381SignatureProvider::aggregateSignatures(
-      {sa, sb}, {proof(a), proof(b)}, kNow);
+      {sa, sb}, {proof(a), proof(b)});
   require(bls.verify("same-message", aggregated).success(),
           "Aggregate of PoP-verified keys must verify.");
   requireThrows([&] { (void)Bls12381SignatureProvider::aggregateSignatures(
-      {sa, sb}, {proof(a)}, kNow); }, "Aggregate requires every PoP.");
+      {sa, sb}, {proof(a)}); }, "Aggregate requires every PoP.");
   requireThrows([&] { (void)Bls12381SignatureProvider::aggregateSignatures(
-      {sa, sb}, {proof(a), proof(a)}, kNow); },
+      {sa, sb}, {proof(a), proof(a)}); },
       "Aggregate rejects another signer's PoP.");
   requireThrows([&] { (void)Bls12381SignatureProvider::aggregateSignatures(
-      {sa, sa}, {proof(a), proof(a)}, kNow); },
+      {sa, sa}, {proof(a), proof(a)}); },
       "Aggregate rejects a duplicated signer.");
   auto corrupt = proof(b);
   corrupt[20] = corrupt[20] == '0' ? '1' : '0';
   requireThrows([&] { (void)Bls12381SignatureProvider::aggregateSignatures(
-      {sa, sb}, {proof(a), corrupt}, kNow); },
+      {sa, sb}, {proof(a), corrupt}); },
       "Aggregate rejects tampered PoP.");
 
   // Rogue-key construction: P_rogue = P_b - P_a. Without possession
@@ -208,9 +208,9 @@ void testBuilderAndAggregation() {
   require(!Bls12381SignatureProvider::verifyProofOfPossession(rogueKey, proof(b)),
           "Attacker PoP does not authorize a rogue key.");
   const crypto::Signature rogueSignature(sb.suite(), sb.domain(), sb.algorithm(),
-                                         rogueKey, sb.signatureHex(), sb.createdAt());
+                                         rogueKey, sb.signatureHex());
   requireThrows([&] { (void)Bls12381SignatureProvider::aggregateSignatures(
-      {sa, rogueSignature}, {proof(a), proof(b)}, kNow); },
+      {sa, rogueSignature}, {proof(a), proof(b)}); },
       "Rogue-key aggregate must be rejected before point addition.");
 }
 } // namespace

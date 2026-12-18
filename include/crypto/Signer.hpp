@@ -27,13 +27,12 @@ public:
   const KeyPair &keyPair() const;
   std::string address() const;
 
-  core::Transaction signTransaction(core::Transaction transaction,
-                                    std::int64_t timestamp) const;
+  core::Transaction signTransaction(core::Transaction transaction) const;
 
   crypto::SignatureBundle
   signValidatorPayload(const std::string &payload, std::uint64_t height,
                        std::uint64_t round, const std::string &proposalHash,
-                       std::int64_t timestamp, SigningDomain domain) const;
+                       SigningDomain domain) const;
 
   consensus::ValidatorVoteRecord
   signValidatorVote(std::uint64_t blockIndex,

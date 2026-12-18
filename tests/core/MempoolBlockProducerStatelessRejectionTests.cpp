@@ -66,7 +66,6 @@ Transaction signedTransfer(const std::string& suffix, std::uint64_t nonce) {
             tx.signingPayload(),
             kp.publicKey(),
             kp.privateKeyForSigningOnly(),
-            tx.timestamp(),
             provider,
             SigningDomain::USER_TRANSACTION
         )

@@ -58,8 +58,7 @@ Transaction signedTransfer(std::uint64_t nonce) {
   tx.withChainId("nodo-localnet-1");
 
   tx.attachSignatureBundle(SignatureBundle::createSignature(
-      tx.signingPayload(), kp.publicKey(), kp.privateKeyForSigningOnly(),
-      tx.timestamp(), provider, SigningDomain::USER_TRANSACTION));
+      tx.signingPayload(), kp.publicKey(), kp.privateKeyForSigningOnly(), provider, SigningDomain::USER_TRANSACTION));
 
   return tx;
 }
