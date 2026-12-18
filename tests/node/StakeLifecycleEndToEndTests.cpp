@@ -141,6 +141,7 @@ void testStakeLifecycleEndToEnd() {
 
   node::CanonicalSlashingTransition::applyEvidenceRecords(
       evidenceRecords, 3, kTimestamp, history, genesis.networkParameters(),
+      genesis.deterministicId(),
       crypto::CryptoPolicy::developmentPolicy(), provider, penaltyLedger,
       registryAfterEpoch1, staking);
 

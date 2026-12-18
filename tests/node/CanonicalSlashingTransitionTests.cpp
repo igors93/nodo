@@ -1,3 +1,4 @@
+#include "../common/ProposerEquivocationFixtures.hpp"
 #include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "economics/StakeAccount.hpp"
@@ -103,7 +104,7 @@ void testAppliesVerifiedEvidenceOnce() {
           "Slashing evidence ledger records must round-trip canonically.");
   node::CanonicalSlashingTransition::applyEvidenceRecords(
       {record}, 2, kTimestamp + 3, history,
-      config::NetworkParameters::developmentLocal(),
+      config::NetworkParameters::developmentLocal(), nodo::test::testHash("genesis"),
       crypto::CryptoPolicy::developmentPolicy(), provider, ledger, validators,
       staking);
 
@@ -123,7 +124,7 @@ void testAppliesVerifiedEvidenceOnce() {
   try {
     node::CanonicalSlashingTransition::applyEvidenceRecords(
         {record}, 3, kTimestamp + 4, history,
-        config::NetworkParameters::developmentLocal(),
+        config::NetworkParameters::developmentLocal(), nodo::test::testHash("genesis"),
         crypto::CryptoPolicy::developmentPolicy(), provider, ledger, validators,
         staking);
   } catch (const std::invalid_argument &) {
@@ -133,42 +134,28 @@ void testAppliesVerifiedEvidenceOnce() {
           "The same evidence must not produce a second penalty.");
 }
 
-core::Block
-signedProposalBlock(const consensus::DoubleVoteEvidence &seedEvidence,
-                    std::int64_t timestamp, char stateRootChar) {
-  const core::LedgerRecord record =
-      node::CanonicalSlashingTransition::buildEvidenceRecord(seedEvidence,
-                                                             timestamp);
-  return core::Block(1, nodo::test::testHash("previous-proposal-block"), {record}, timestamp,
-                     nodo::test::repeatedHash(stateRootChar),
-                     nodo::test::repeatedHash(stateRootChar == 'a' ? 'b' : 'c'));
-}
-
 consensus::ProposerEquivocationEvidence
 proposerEvidenceFor(const crypto::KeyPair &key,
-                    const TestBlsSignatureProvider &provider) {
-  const consensus::DoubleVoteEvidence seedEvidence = evidenceFor(key, provider);
-  const core::Block firstBlock =
-      signedProposalBlock(seedEvidence, kTimestamp + 4, 'a');
-  const core::Block secondBlock =
-      signedProposalBlock(seedEvidence, kTimestamp + 5, 'd');
+                    const crypto::SignatureProvider &provider) {
+  const auto parent = nodo::test::testHash("previous-proposal-block");
+  const auto firstBlock = nodo::test::maxSizeProposalBlock(parent, kTimestamp + 4, 'a');
+  const auto secondBlock = nodo::test::maxSizeProposalBlock(parent, kTimestamp + 5, 'b');
   const node::SignedBlockProposalMessage firstProposal =
       node::SignedBlockProposalMessage::sign(
           firstBlock, key.address().value(), key.publicKey(),
-          key.privateKeyForSigningOnly(), 1, kTimestamp + 6, provider);
+          key.privateKeyForSigningOnly(), 1, kTimestamp + 6, provider, nodo::test::testHash("genesis"));
   const node::SignedBlockProposalMessage secondProposal =
       node::SignedBlockProposalMessage::sign(
           secondBlock, key.address().value(), key.publicKey(),
-          key.privateKeyForSigningOnly(), 1, kTimestamp + 7, provider);
+          key.privateKeyForSigningOnly(), 1, kTimestamp + 7, provider, nodo::test::testHash("genesis"));
   return consensus::ProposerEquivocationEvidence(
-      firstProposal.encode(), secondProposal.encode(),
-      key.address().value(), 1, 1, firstBlock.hash(), secondBlock.hash(),
+      firstProposal.signedHeader(), secondProposal.signedHeader(),
       kTimestamp + 8);
 }
 
 void testAppliesProposerEquivocationAsTombstoneAndStakeSlash() {
   const crypto::KeyPair key = validatorKey();
-  const TestBlsSignatureProvider provider;
+  const crypto::Bls12381SignatureProvider provider;
   const consensus::ProposerEquivocationEvidence evidence =
       proposerEvidenceFor(key, provider);
 
@@ -182,6 +169,11 @@ void testAppliesProposerEquivocationAsTombstoneAndStakeSlash() {
   core::ValidatorSetHistory history;
   require(history.recordSet(1, validators),
           "Historical proposer validator set must be recorded.");
+  require(!consensus::SlashingEvidenceVerifier::verifyProposerEquivocationForHistory(
+               evidence, 1, history, config::NetworkParameters::developmentLocal().chainId(),
+               nodo::test::testHash("foreign-genesis"),
+               crypto::CryptoPolicy::developmentPolicy(), provider).accepted(),
+          "an intact proof from another genesis must be rejected");
 
   consensus::ValidatorPenaltyLedger ledger;
   node::StakingRegistry staking;
@@ -195,9 +187,33 @@ void testAppliesProposerEquivocationAsTombstoneAndStakeSlash() {
   const core::LedgerRecord record =
       node::CanonicalSlashingTransition::buildEvidenceRecord(evidence,
                                                              kTimestamp + 9);
-  node::CanonicalSlashingTransition::applyEvidenceRecords(
-      {record}, 2, kTimestamp + 9, history,
-      config::NetworkParameters::developmentLocal(),
+  auto forgedHeader = evidence.firstHeader();
+  forgedHeader.signature = evidence.secondHeader().signature;
+  const auto forgedRecord = node::CanonicalSlashingTransition::buildEvidenceRecord(
+      consensus::ProposerEquivocationEvidence(forgedHeader, evidence.secondHeader(),
+                                               evidence.detectedAt()),
+      kTimestamp + 9);
+  bool rejected = false;
+  try {
+    node::CanonicalSlashingTransition::applyEvidenceRecords(
+        {forgedRecord}, 2, kTimestamp + 9, history,
+        config::NetworkParameters::developmentLocal(), nodo::test::testHash("genesis"),
+        crypto::CryptoPolicy::developmentPolicy(), provider, ledger, validators, staking);
+  } catch (const std::invalid_argument &) {
+    rejected = true;
+  }
+  require(rejected && ledger.size() == 0,
+          "an invalid proposer signature must never apply a penalty");
+
+  const core::Block incorporating(2, nodo::test::testHash("inclusion-parent"),
+                                 {record}, kTimestamp + 9);
+  const auto restored = core::Block::decode(incorporating.encode());
+  const auto embedded = node::CanonicalSlashingTransition::proposerEquivocationEvidenceFromBlock(restored);
+  require(embedded.size() == 1 && embedded.front().encode() == evidence.encode(),
+          "evidence from maximum blocks must fit and survive block replay");
+  node::CanonicalSlashingTransition::applyBlockEvidence(
+      restored, history,
+      config::NetworkParameters::developmentLocal(), nodo::test::testHash("genesis"),
       crypto::CryptoPolicy::developmentPolicy(), provider, ledger, validators,
       staking);
 
@@ -259,7 +275,7 @@ void testHistoricalKeyRemainsSlashableAfterRotation() {
       evidence, kTimestamp + 3);
   node::CanonicalSlashingTransition::applyEvidenceRecords(
       {record}, 3, kTimestamp + 3, history,
-      config::NetworkParameters::developmentLocal(),
+      config::NetworkParameters::developmentLocal(), nodo::test::testHash("genesis"),
       crypto::CryptoPolicy::developmentPolicy(), provider, ledger, validators,
       staking);
   const auto *account = staking.accountFor(newAddress);
@@ -300,7 +316,7 @@ void testExpiredEvidenceCannotBeFinalized() {
     node::CanonicalSlashingTransition::applyEvidenceRecords(
         {record}, node::AccountabilityWindow::kEvidenceMaxAgeBlocks + 2,
         kTimestamp + 3, history,
-        config::NetworkParameters::developmentLocal(),
+        config::NetworkParameters::developmentLocal(), nodo::test::testHash("genesis"),
         crypto::CryptoPolicy::developmentPolicy(), provider, ledger,
         validators, staking);
   } catch (const std::invalid_argument &) {

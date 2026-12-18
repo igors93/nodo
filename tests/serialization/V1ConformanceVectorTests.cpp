@@ -66,7 +66,7 @@ void testHashesAndIdentities(const VectorFile &file) {
 void testObjectIds(const VectorFile &file) {
   // The object bytes live in the older file; take them by name.
   const std::string objects = readSpecFile("v1-object-vectors.json");
-  for (const Record &v : file.section("object_ids", 14)) {
+  for (const Record &v : file.section("object_ids", 15)) {
     const std::string &name = v.text("object");
     const std::size_t entry = objects.find("\"" + name + "\": {");
     require(entry != std::string::npos, "missing object vector " + name);
@@ -99,7 +99,7 @@ void testSignatures(const VectorFile &file) {
     require(Codec::verifyDomainPreimage(domain, preimage, key, signature),
             "signature must verify: " + v.text("name"));
   }
-  for (const Record &v : file.section("invalid_signatures", 7)) {
+  for (const Record &v : file.section("invalid_signatures", 9)) {
     require(!Codec::verifyDomainPreimage(
                 v.text("domain"), v.bytes("preimage_hex"),
                 v.array<Codec::PublicKeyBytes>("public_key_hex"),
@@ -161,94 +161,97 @@ void testInvalidInputs(const VectorFile &file) {
       {"peer_record",
        [](const Bytes &raw) { (void)Codec::decodeSignedPeerRecord(raw); }},
   };
-  for (const Record &v : file.section("invalid", 63)) {
+  for (const Record &v : file.section("invalid", 68)) {
     const Bytes raw = v.bytes("bytes_hex");
     require(rejects([&] { decoders.at(v.text("schema"))(raw); }),
             "invalid vector was accepted: " + v.text("name"));
   }
 }
 
-void appendNested(Bytes &out, const Bytes &bytes) {
-  const auto size = static_cast<std::uint32_t>(bytes.size());
-  for (int shift = 24; shift >= 0; shift -= 8) {
-    out.push_back(static_cast<unsigned char>(size >> shift));
-  }
-  out.insert(out.end(), bytes.begin(), bytes.end());
-}
+void testMaximumBodyEquivocation(const VectorFile &file) {
+  using Kind = Primitives::Kind;
+  using Stage = Codec::PipelineStage;
+  Codec::PrivateKeyBytes secret{};
+  secret.fill(1);
+  const auto key = Codec::deriveEd25519PublicKey(secret);
+  const auto proposer = Codec::deriveValidatorId(key);
+  const Codec::ValidatorSet validators{{{proposer, {}, key, 100, 1}}};
 
-// The schema bytes of evidence that carries two complete signed objects.
-Bytes evidencePayload(Bytes first, Bytes second) {
+  for (const Record &v : file.section("double_proposal_evidence", 1)) {
+    const auto raw = v.bytes("bytes_hex");
+    const auto proof = Codec::decodeEvidence(raw);
+    require(Primitives::hex(Codec::hashEvidence(proof)) == v.text("id_hex") &&
+                Codec::verifyCanonicalObjectForStage(Stage::SYNC, raw, validators),
+            "published double-proposal proof must verify on sync");
+  }
+
+  const auto maxBodySize = Primitives::maxObjectBytes(Kind::BLOCK_BODY);
+  const auto makeProposal = [&](unsigned char content) {
+    Codec::Proposal proposal;
+    auto &body = proposal.body;
+    for (std::uint8_t tag = 1; tag <= 3; ++tag) {
+      body.systemRecords.push_back({tag, {}, {}, Bytes(262144, content)});
+    }
+    body.systemRecords.push_back({4, {}, {}, Bytes(1, content)});
+    const auto baseSize = Codec::encodeBlockBody(body).size();
+    body.systemRecords.back().newValue.resize(maxBodySize - baseSize + 1, content);
+
+    auto &header = proposal.header;
+    header.chainId = std::string(64, 'a');
+    header.height = 2;
+    header.round = 1;
+    header.time = 1;
+    header.proposer = proposer;
+    header.validatorSetRoot = Codec::hashValidatorSet(validators);
+    header.bodyBytes = static_cast<std::uint32_t>(Codec::encodeBlockBody(body).size());
+    header.bodyRoot = Codec::hashBlockBody(body);
+    header.txRoot = Primitives::merkleRoot("tx", {});
+    header.evidenceRoot = Primitives::merkleRoot("evidence", {});
+    proposal.signature = Codec::signDomainPreimage(
+        "SIGN/PROPOSAL", Codec::encodeProposalUnsignedPreimage(proposal), secret);
+    return proposal;
+  };
+  const auto a = makeProposal(1);
+  const auto b = makeProposal(2);
+  require(a.header.bodyBytes == maxBodySize && b.header.bodyBytes == maxBodySize,
+          "both proposal bodies must reach the wire limit");
+  require(Codec::verifyCanonicalObjectForStage(Stage::VOTING, Codec::encodeProposal(a), validators) &&
+              Codec::verifyCanonicalObjectForStage(Stage::VOTING, Codec::encodeProposal(b), validators),
+          "both maximum-body proposals must verify");
+
+  auto first = Codec::encodeSignedProposalHeader(Codec::signedProposalHeader(a));
+  auto second = Codec::encodeSignedProposalHeader(Codec::signedProposalHeader(b));
   if (second < first) {
     std::swap(first, second);
   }
-  Bytes out{2};
-  appendNested(out, first);
-  appendNested(out, second);
-  return out;
-}
+  const Codec::Evidence proof{2, first, second};
+  const auto encoded = Codec::encodeEvidence(proof);
+  require(encoded.size() == 1379 && Codec::decodeEvidence(encoded) == proof,
+          "two maximum-size proposals must produce constant-size evidence");
+  Codec::BlockBody inclusion;
+  inclusion.evidence.push_back(proof);
+  require(Codec::verifyCanonicalObjectForStage(Stage::REPLAY,
+                                               Codec::encodeBlockBody(inclusion), validators),
+          "evidence must fit and verify in a subsequent block body");
 
-// The schema bytes of a body with no transactions, zero or one proof and no
-// system records.
-Bytes bodyPayload(const Bytes &evidence) {
-  Bytes out{0, 0, 0, 0, 0, 0, 0, 0};
-  if (!evidence.empty()) {
-    out.back() = 1;
-    appendNested(out, evidence);
-  }
-  out.insert(out.end(), 4, 0);
-  return out;
-}
+  auto adulterated = proof;
+  adulterated.firstSignedObject.back() ^= 1;
+  require(!Codec::verifyCanonicalObjectForStage(Stage::SYNC,
+                                               Codec::encodeEvidence(adulterated), validators),
+          "a structurally canonical proof with an invalid signature must fail");
+  adulterated = proof;
+  adulterated.firstSignedObject = Codec::encodeProposal(a);
+  require(rejects([&] { (void)Codec::encodeEvidence(adulterated); }),
+          "evidence must reject an embedded full proposal");
 
-// Built from bytes, because the encoder would validate every inner level.
-Bytes proposalBytes(const Bytes &evidence, std::int64_t time) {
-  using Kind = Primitives::Kind;
-  const Bytes body = bodyPayload(evidence);
-  const Bytes completeBody = Primitives::topLevel(Kind::BLOCK_BODY, body);
-  Codec::Header header;
-  header.chainId = "test";
-  header.height = 2;
-  header.time = time;
-  header.bodyBytes = static_cast<std::uint32_t>(completeBody.size());
-  header.bodyRoot = Primitives::hash("BODY", completeBody);
-  header.txRoot = Primitives::merkleRoot("tx", {});
-  std::vector<Bytes> leaves;
-  if (!evidence.empty()) {
-    leaves.push_back(Primitives::topLevel(Kind::EVIDENCE, evidence));
-  }
-  header.evidenceRoot = Primitives::merkleRoot("evidence", leaves);
-  Bytes payload;
-  appendNested(payload, Codec::encodeHeaderPayload(header));
-  appendNested(payload, body);
-  payload.insert(payload.end(), 2 + 64, 0); // no proof of lock; signature
-  return Primitives::topLevel(Kind::PROPOSAL, payload);
-}
-
-// A DOUBLE_PROPOSAL proof carries complete proposals, whose bodies may carry
-// evidence again. Decoding used to take five times longer per level, so 10 KB
-// used seconds, and 200 levels overflowed the stack.
-void testDeeplyNestedEvidence() {
-  const auto wrap = [](Bytes evidence, int levels) {
-    for (int level = 0; level < levels; ++level) {
-      evidence = evidencePayload(proposalBytes(evidence, 1),
-                                 proposalBytes({}, 2));
-    }
-    return Primitives::topLevel(Primitives::Kind::EVIDENCE, evidence);
-  };
-  const Bytes raw = wrap({}, 200);
-  require(raw.size() > 200000, "the nested object must be near its byte cap");
-  require(Codec::encodeEvidence(Codec::decodeEvidence(raw)) == raw,
-          "nested evidence within the byte cap must decode");
-
-  // The innermost level is still validated: equal headers are no conflict.
-  Bytes sameHeader = proposalBytes({}, 1);
-  sameHeader.back() = 1;
-  const Bytes broken = evidencePayload(proposalBytes({}, 1), sameHeader);
-  require(rejects([&] { (void)Codec::decodeEvidence(wrap(broken, 5)); }),
-          "an invalid proof must be rejected at any depth");
-  require(rejects([&] {
-            (void)Codec::decodeBlockBodyPayload(bodyPayload(broken));
-          }),
-          "a block body must reject a proof without a conflict");
+  auto changedBody = a;
+  changedBody.body.systemRecords.front().newValue.front() ^= 1;
+  require(rejects([&] { (void)Codec::encodeProposal(changedBody); }),
+          "changing the block contents must invalidate the signed body commitment");
+  auto changedHeader = a;
+  changedHeader.header.stateRoot.front() ^= 1;
+  require(!Codec::verifyProposalSignature(changedHeader, key),
+          "changing a header commitment must invalidate the signature");
 }
 
 // Everything the encoder accepts must decode inside its container.
@@ -270,7 +273,7 @@ int main() {
     testSignatures(file);
     testTypedObjects(file);
     testInvalidInputs(file);
-    testDeeplyNestedEvidence();
+    testMaximumBodyEquivocation(file);
     testLargestSystemRecordDecodesInABlockBody();
     std::cout << "V1 conformance vector tests passed\n";
     return 0;

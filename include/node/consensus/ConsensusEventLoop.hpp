@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <thread>
@@ -208,15 +209,12 @@ private:
   bool m_producedThisRound = false;
   std::uint64_t m_lastProcessedHeight = 0;
 
-  struct PendingBlockCandidate {
-    core::Block block;
-    std::uint64_t round;
-    node::SignedBlockProposalMessage proposal;
-  };
+  // A candidate remains pending until a quorum certificate authorizes commit.
+  std::optional<node::SignedBlockProposalMessage> m_pendingCandidate;
 
-  // A proposal is not canonical state. It remains here until a valid quorum
-  // certificate authorizes BlockFinalizer to append it to the blockchain.
-  std::optional<PendingBlockCandidate> m_pendingCandidate;
+  // One authenticated header per observed round is enough to prove a conflict.
+  std::uint64_t m_observedProposalHeight = 0;
+  std::map<std::uint64_t, SignedProposalHeader> m_observedProposalHeaders;
 
   // An authenticated proposal for exactly the next round may arrive before a
   // slightly slower local clock advances. Keep a small, round-scoped buffer so

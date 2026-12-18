@@ -562,7 +562,7 @@ void testSignedBlockProposalMessageNonMalleability() {
   const node::SignedBlockProposalMessage proposal =
       node::SignedBlockProposalMessage::sign(
           block, proposer.address().value(), proposer.publicKey(),
-          proposer.privateKeyForSigningOnly(), 1, kBaseTime + 6, provider);
+          proposer.privateKeyForSigningOnly(), 1, kBaseTime + 6, provider, nodo::test::testHash("genesis"));
   const std::string canonical = proposal.encode();
 
   require(proposal.verify(proposer.address().value(), registry, policy, provider),
@@ -658,16 +658,16 @@ void testArchiveV2NonMalleabilityAndV1Rejection() {
 }
 
 void testProtocolVersionAndV1NormativeIsolation() {
-  require(std::string(config::kProtocolVersion) == "nodo/0.12",
-          "Protocol version must advance to nodo/0.12 for item 2.12.");
+  require(std::string(config::kProtocolVersion) == "nodo/0.13",
+          "Protocol version must advance to nodo/0.13 for item 2.13.");
 
-  // Data directory compatibility must reject nodo/0.11 manifest against nodo/0.12 genesis.
+  // Data directory compatibility must reject nodo/0.12 manifest against nodo/0.13 genesis.
   const auto genesisLookup = config::GenesisRegistry::get("localnet");
   require(genesisLookup.found(), "Localnet genesis must exist.");
   const node::NodeRuntimeManifest legacyManifest(
       genesisLookup.genesis().networkParameters().chainId(),
       genesisLookup.genesis().networkParameters().networkName(),
-      "nodo/0.11",
+      "nodo/0.12",
       genesisLookup.genesis().deterministicId(),
       0,
       nodo::test::testHash("legacy-genesis-block"),
@@ -677,7 +677,7 @@ void testProtocolVersionAndV1NormativeIsolation() {
   const auto compat = node::RuntimeStartupService::validateDataDirectoryCompatibility(
       legacyManifest, genesisLookup.genesis());
   require(!compat.valid(),
-          "nodo/0.12 node must reject a legacy nodo/0.11 data directory manifest.");
+          "nodo/0.13 node must reject a legacy nodo/0.12 data directory manifest.");
 
   // Normative Protocol V1 binary Transaction remains raw 64-byte signature without createdAt.
   serialization::V1CanonicalCodec::Transaction v1Tx;

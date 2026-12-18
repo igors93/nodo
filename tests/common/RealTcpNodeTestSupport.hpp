@@ -23,6 +23,7 @@
  */
 
 #include "config/NetworkParameters.hpp"
+#include "config/ProtocolVersion.hpp"
 #include "consensus/ProposerSchedule.hpp"
 #include "core/TransactionBuilder.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
@@ -253,7 +254,7 @@ config::GenesisConfig makeGenesis(const NodeSpecs &specs,
 
 p2p::PeerInfo peerInfo(const NodeSpec &spec, std::int64_t timestamp) {
   return p2p::PeerInfo(spec.nodeId, "127.0.0.1:" + std::to_string(spec.p2pPort),
-                       "nodo/0.11", 0, timestamp);
+                       config::kProtocolVersion, 0, timestamp);
 }
 
 int runDaemonChild(std::size_t nodeIndex, const NodeSpecs &specs,
@@ -787,7 +788,7 @@ core::Transaction signedGovernanceProposal(
           quorumNumerator, quorumDenominator, approvalNumerator,
           approvalDenominator);
   return core::TransactionBuilder::buildSignedGovernanceProposal(
-      payload.serialize(), utils::Amount::fromRawUnits(100), nonce, timestamp,
+      payload.encode(), utils::Amount::fromRawUnits(100), nonce, timestamp,
       crypto::Signer(testUserKey(seedPrefix), provider),
       genesis.networkParameters().chainId());
 }
@@ -805,9 +806,10 @@ core::Transaction signedGovernanceVote(const config::GenesisConfig &genesis,
                                        std::uint64_t nonce,
                                        std::int64_t timestamp) {
   const crypto::Ed25519SignatureProvider provider;
-  const core::GovernanceVotePayload vote(proposalId, validatorAddress, choice);
+  const auto id = crypto::Hash256::parseHex(proposalId, "governance proposal ID");
+  const core::GovernanceVotePayload vote(id, validatorAddress, choice);
   return core::TransactionBuilder::buildSignedGovernanceVote(
-      proposalId, vote, utils::Amount::fromRawUnits(100), nonce, timestamp,
+      id, vote, utils::Amount::fromRawUnits(100), nonce, timestamp,
       crypto::Signer(validatorOwnerKey, provider),
       genesis.networkParameters().chainId());
 }
@@ -815,8 +817,8 @@ core::Transaction signedGovernanceVote(const config::GenesisConfig &genesis,
 std::optional<HttpResponse>
 submitTransaction(const NodeSpec &spec, const core::Transaction &transaction) {
   const std::string submission = serialization::KeyValueFileCodec::serialize(
-      "NODO_RPC_TRANSACTION_SUBMISSION_V1",
-      {{"transaction", transaction.serialize()}});
+      "NODO_RPC_TRANSACTION_SUBMISSION_V2",
+      {{"transaction", serialization::KeyValueFileCodec::bytesText(transaction.encode())}});
   return httpRequest(spec.rpcPort, "POST", "/submit", submission);
 }
 

@@ -163,6 +163,10 @@ void addV1Objects(Corpus &corpus, const std::filesystem::path &source) {
                "v1-record-" + std::to_string(vector.at("tag").get<int>()),
                hexField(vector, "record_hex"));
   }
+  for (const Json &vector : vectors.at("double_proposal_evidence")) {
+    corpus.add("network_message", 1, "v1-double-proposal-evidence",
+               hexField(vector, "bytes_hex"));
+  }
   for (const Json &vector : vectors.at("network_messages")) {
     const int type = vector.at("type").get<int>();
     corpus.add("network_message", 2, "v1-message-" + std::to_string(type),
@@ -187,21 +191,17 @@ void addConsensusObjects(Corpus &corpus, const core::Block &block) {
   const consensus::DoubleVoteEvidence evidence(
       vote(crypto::sha256("a")), vote(crypto::sha256("b")), kTime + 1);
 
-  const auto proposal = [&](std::int64_t proposedAt) {
-    const auto justification = consensus::ProposalJustification::none();
-    return node::SignedBlockProposalMessage::fromSignatureBundle(
-        block, address, key.publicKey(), 1, proposedAt,
-        crypto::SignatureBundle::createSignature(
-            node::SignedBlockProposalMessage::buildSigningPayload(
-                address, key.publicKey(), block.hash(), block.index(), 1,
-                proposedAt, justification),
-            key.publicKey(), key.privateKeyForSigningOnly(), provider,
-            crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL),
-        justification);
+  const auto proposal = [&](const core::Block &candidate) {
+    return node::SignedBlockProposalMessage::sign(
+        candidate, address, key.publicKey(), key.privateKeyForSigningOnly(), 1,
+        kTime, provider, crypto::sha256("fuzz-genesis"));
   };
+  const core::Block alternate(block.index(), block.parent(), block.records(),
+                              block.timestamp() + 1, block.stateRoot(), block.receiptsRoot());
+  const auto first = proposal(block);
+  const auto second = proposal(alternate);
   const consensus::ProposerEquivocationEvidence equivocation(
-      proposal(kTime).encode(), proposal(kTime + 1).encode(), address,
-      block.index(), 1, block.hash(), crypto::sha256("other"), kTime + 2);
+      first.signedHeader(), second.signedHeader(), kTime + 2);
 
   corpus.add("vote", 2, "vote", vote(crypto::sha256("a")).encode());
   corpus.add("vote", 3, "double-vote", evidence.encode());
@@ -225,7 +225,11 @@ void addConsensusObjects(Corpus &corpus, const core::Block &block) {
              node::SlashingEvidenceResponse("localnet", "nodo-localnet-1",
                                             "node-a", evidence, kTime + 2)
                  .encode());
-  corpus.add("block", 4, "proposal", proposal(kTime).encode());
+  corpus.add("vote", 6, "equivocation-announcement",
+             node::SlashingEvidenceAnnouncement("localnet", "nodo-localnet-1",
+                                                "node-a", equivocation, kTime + 2)
+                 .encode());
+  corpus.add("block", 4, "proposal", first.encode());
 }
 
 void addTransactionPayloads(Corpus &corpus) {

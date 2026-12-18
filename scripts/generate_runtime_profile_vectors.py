@@ -124,12 +124,27 @@ def make_vectors() -> dict[str, object]:
                  + optional(label("receipts")))
     block = obj(4, blob(header) + b"".join(blob(item) for item in records))
 
+    def proposal_preimage(block_header: bytes, valid_round: int | None) -> bytes:
+        return obj(318, blob(block_header) + bytes(158 - len(block_header))
+                   + label("genesis") + accounts[0][0] + u64(2) + i64(TIME) + u8(valid_round is not None)
+                   + u64(valid_round or 0) + (label("prevote-qc") if valid_round else bytes(32)))
+
+    # Synthetic BLS key and signature bytes exercise framing independently.
+    bundle = obj(267, u32(1) + u8(3) + u8(3) + blob(bytes([0x8a]) * 48)
+                 + blob(bytes([0x9b]) * 96))
+    alternate_header = header[:48] + i64(TIME + 1) + header[56:]
+    first_preimage = proposal_preimage(header, 1)
+    signed_header = first_preimage + bundle
+    other_signed_header = proposal_preimage(alternate_header, None) + bundle
+    proof = obj(269, b"".join(sorted((signed_header, other_signed_header),
+                                   key=lambda raw: h("BLOCK", raw[12:170]))))
+
     def vote(block_id: bytes | None, decision: int) -> bytes:
         return obj(6, u64(12) + optional(block_id) + optional(label("parent"))
                    + u64(2) + u8(decision) + text("vote-reason") + i64(TIME))
 
     envelope_header = (text("localnet") + text("nodo-localnet-1")
-                       + text("nodo/0.12") + u8(1) + text("node-a") + i64(TIME)
+                       + text("nodo/0.13") + u8(1) + text("node-a") + i64(TIME)
                        + u32(60))
     payload = b"\0payload\xff"
     envelope = obj(14, envelope_header + blob(payload))
@@ -157,7 +172,7 @@ def make_vectors() -> dict[str, object]:
     ]
     return {
         "format": "nodo-runtime-profile-vectors-1",
-        "note": "Encodings of the nodo/0.12 development runtime (ADR 0016). "
+        "note": "Encodings of the nodo/0.13 development runtime (ADR 0016). "
                 "They are not v1 objects.",
         "merkle_roots": [
             {"kind": kind, "elements_hex": [item.hex() for item in elements],
@@ -178,6 +193,9 @@ def make_vectors() -> dict[str, object]:
             example("work_record", 256, work_record, "RECORD"),
             example("mint_record", 256, mint_record, "RECORD"),
             example("block_header", 3, header, "BLOCK"),
+            example("signed_proposal_header", 318, signed_header, "PROPOSAL-HEADER"),
+            example("double_proposal_evidence", 269, proof + i64(TIME + 2), "EVIDENCE",
+                    h("EVIDENCE", proof)),
             # A block is identified by its header.
             example("block", 4, block, "BLOCK", h("BLOCK", header)),
             example("network_envelope", 14, envelope, "NET-MESSAGE",
@@ -190,6 +208,7 @@ def make_vectors() -> dict[str, object]:
                 ("transfer", "SIGN/TX", transfer),
                 ("precommit", "SIGN/VOTE", vote(label("block"), 3)),
                 ("nil_prevote", "SIGN/VOTE", vote(None, 2)),
+                ("proposal", "SIGN/PROPOSAL", first_preimage),
             )
         ],
         "invalid_records": [

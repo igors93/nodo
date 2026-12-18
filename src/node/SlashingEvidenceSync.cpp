@@ -427,6 +427,7 @@ void SlashingEvidenceSync::processResponses(
                         now,
                         validatorSetHistory,
                         gossip.config().chainId(),
+                        gossip.config().genesisId(),
                         policy,
                         provider,
                         evidencePool

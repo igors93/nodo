@@ -31,11 +31,13 @@ public:
     PARAMETER_SET = 11,
     FINALIZED_ARTIFACT = 12,
     STATE_SNAPSHOT = 13,
-    NETWORK_ENVELOPE = 14
+    NETWORK_ENVELOPE = 14,
+    SIGNED_PROPOSAL_HEADER = 15
   };
 
   static constexpr std::uint16_t kVersion = 1;
   static constexpr std::uint32_t kMaxListElements = 1'048'576;
+  static constexpr std::uint32_t kSignedProposalHeaderBytes = 681;
 
   static std::uint32_t maxObjectBytes(Kind kind);
   static std::vector<unsigned char> topLevel(

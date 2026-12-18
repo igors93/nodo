@@ -30,6 +30,7 @@ core::TransactionDomainExecutorFactory makeProtocolDomainExecutorFactory(
     ProtocolExecutionState initialState,
     core::ValidatorSetHistory validatorSetHistory,
     config::NetworkParameters networkParameters,
+    crypto::Hash256 genesisId,
     std::shared_ptr<ProtocolExecutionState> resultTracker);
 
 std::map<std::string, std::string>

@@ -5,7 +5,7 @@
 // The rule: a validator that already PRECOMMITted (locked) on a block may
 // only PREVOTE for a different block in a later round if the proposal
 // carries a justification — a real QuorumCertificate proving 2/3+ voting
-// weight already precommitted to that exact block in a round at least as
+// weight already prevoted for that exact block in a round at least as
 // recent as the lock. Without this, two conflicting blocks could each
 // gather enough votes to finalize at the same height.
 //
@@ -16,7 +16,7 @@
 //   3. A locked validator rejects an invalid justification (QC that
 //      certifies the wrong block).
 //   4. A locked validator accepts a safe justification (QC proving quorum
-//      already precommitted the new block).
+//      already prevoted for the new block).
 //   5. Two conflicting blocks are never both finalized at the same height,
 //      even when the second is independently backed by its own valid QC.
 
@@ -184,30 +184,30 @@ forgedVoteFor(const ValidatorFixture &validator, const core::Block &block,
       consensus::ValidatorVoteRecord::createVote(
           decoy.address().value(), decoy.publicKey(),
           decoy.privateKeyForSigningOnly(), block.index(), block.hash(),
-          block.previousHash(), round, consensus::ValidatorVoteDecision::PRECOMMIT,
+          block.previousHash(), round, consensus::ValidatorVoteDecision::PREVOTE,
           "nil", timestamp, provider);
   return consensus::ValidatorVoteRecord(
       validator.keyPair.address().value(), validator.keyPair.publicKey(),
       block.index(), block.hash(), block.previousHash(), round,
-      consensus::ValidatorVoteDecision::PRECOMMIT, "nil", timestamp,
+      consensus::ValidatorVoteDecision::PREVOTE, "nil", timestamp,
       decoyVote.signatureBundle());
 }
 
 consensus::QuorumCertificate
-buildPrecommitQC(const std::vector<ValidatorFixture> &validators,
+buildQC(const std::vector<ValidatorFixture> &validators,
                  const core::Block &block, std::uint64_t round,
                  std::int64_t voteTimestamp, const node::NodeRuntime &runtime,
-                 const crypto::Bls12381SignatureProvider &provider) {
+                 const crypto::Bls12381SignatureProvider &provider,
+                 consensus::ValidatorVoteDecision decision = consensus::ValidatorVoteDecision::PREVOTE) {
   std::vector<consensus::ValidatorVoteRecord> votes;
   votes.reserve(validators.size());
   for (const ValidatorFixture &validator : validators) {
     votes.push_back(voteFor(validator, block, round,
-                            consensus::ValidatorVoteDecision::PRECOMMIT,
-                            voteTimestamp, provider));
+                            decision, voteTimestamp, provider));
   }
   const auto result = consensus::QuorumCertificateBuilder::buildFromVotes(
       block.index(), block.hash(), block.previousHash(), round, votes,
-      runtime.validatorRegistry(), developmentPolicy(), provider);
+      runtime.validatorRegistry(), developmentPolicy(), provider, 2, 3, decision);
   require(result.certified(), "QC fixture must certify: " + result.reason());
   return result.certificate();
 }
@@ -242,7 +242,7 @@ void testPermitsUnlockTable() {
   // Positive: a real QC at round 2 (>= lockedRound 1) certifying the exact
   // candidate block, in a round strictly greater than the lock.
   const consensus::QuorumCertificate qcAtRound2 =
-      buildPrecommitQC(validators, blockA, 2, kTimestamp + 3, runtime, provider);
+      buildQC(validators, blockA, 2, kTimestamp + 3, runtime, provider);
   const consensus::ProposalJustification justificationRound2 =
       consensus::ProposalJustification::unlockQuorumCertificate(qcAtRound2);
   require(consensus::ProposalJustification::permitsUnlock(
@@ -251,6 +251,45 @@ void testPermitsUnlockTable() {
           "a safe QC (round >= lockedRound, correct block) must permit "
           "unlock: " +
               reason);
+
+  const auto &proposer = validators.front().keyPair;
+  const auto original = node::SignedBlockProposalMessage::sign(
+      blockA, proposer.address().value(), proposer.publicKey(),
+      proposer.privateKeyForSigningOnly(), 3, kTimestamp + 7, provider, genesis.deterministicId(),
+      justificationRound2);
+  const auto restored = node::SignedBlockProposalMessage::decode(original.encode());
+  require(restored.signedHeader().validRound == 2 &&
+              restored.signedHeader().prevoteQcHash == qcAtRound2.certificateHash() &&
+              restored.verify(proposer.address().value(), registry, developmentPolicy(), provider),
+          "the proposal must commit to the attached PREVOTE QC and its valid round");
+  require(!qcAtRound2.verify(registry, developmentPolicy(), provider),
+          "a PREVOTE certificate must not authorize finality");
+
+  auto adulterated = restored.signedHeader();
+  adulterated.validRound = 1;
+  require(!adulterated.verify(proposer.address().value(), registry, developmentPolicy(), provider),
+          "changing valid_round must invalidate the proposer signature");
+  adulterated = restored.signedHeader();
+  adulterated.prevoteQcHash = test::testHash("substituted-prevote-qc");
+  require(!adulterated.verify(proposer.address().value(), registry, developmentPolicy(), provider),
+          "changing the PREVOTE QC hash must invalidate the proposer signature");
+
+  const auto alternateQC = buildQC(validators, blockA, 2, kTimestamp + 4, runtime, provider);
+  const auto alternateJustification =
+      consensus::ProposalJustification::unlockQuorumCertificate(alternateQC).encode();
+  const auto originalJustification = justificationRound2.encode();
+  auto substitutedQC = original.encode();
+  const auto at = substitutedQC.find(originalJustification);
+  require(at != std::string::npos && alternateJustification.size() == originalJustification.size(),
+          "the substitution must preserve the proposal framing");
+  substitutedQC.replace(at, originalJustification.size(), alternateJustification);
+  bool rejected = false;
+  try {
+    (void)node::SignedBlockProposalMessage::decode(substitutedQC);
+  } catch (const std::invalid_argument &) {
+    rejected = true;
+  }
+  require(rejected, "a different certifying QC for the same round invalidates the attachment");
 
   // Negative: no justification at all.
   require(!consensus::ProposalJustification::permitsUnlock(
@@ -277,7 +316,7 @@ void testPermitsUnlockTable() {
 
   // Negative: the QC's own round is older than the current lock.
   const consensus::QuorumCertificate qcAtRound1 =
-      buildPrecommitQC(validators, blockA, 1, kTimestamp + 4, runtime, provider);
+      buildQC(validators, blockA, 1, kTimestamp + 4, runtime, provider);
   const consensus::ProposalJustification justificationRound1 =
       consensus::ProposalJustification::unlockQuorumCertificate(qcAtRound1);
   require(!consensus::ProposalJustification::permitsUnlock(
@@ -290,7 +329,7 @@ void testPermitsUnlockTable() {
   // signed weight below the required threshold.
   const consensus::ValidatorVoteRecord singleVote =
       voteFor(validators.front(), blockA, 2,
-             consensus::ValidatorVoteDecision::PRECOMMIT, kTimestamp + 5,
+             consensus::ValidatorVoteDecision::PREVOTE, kTimestamp + 5,
              provider);
   const std::uint64_t totalWeight = registry.totalConsensusWeight();
   const std::uint64_t requiredWeight =
@@ -305,7 +344,8 @@ void testPermitsUnlockTable() {
       blockA.index(), blockA.hash(), blockA.previousHash(), 2, requiredWeight,
       totalWeight, oneVoterWeight, registry.validatorSetRoot(),
       {0x01}, {singleVote.createdAt()}, singleVote.reasonHash(),
-      singleVote.signatureBundle().signatures().front().signatureHex());
+      singleVote.signatureBundle().signatures().front().signatureHex(),
+      consensus::ValidatorVoteDecision::PREVOTE);
   require(!underweightQc.isStructurallyValid(),
           "an underweight QC must already be structurally invalid");
   const consensus::ProposalJustification underweightJustification =
@@ -339,7 +379,7 @@ void testPermitsUnlockTable() {
     const auto v = (idx == 0)
                        ? forgedVoteFor(*it, blockA, 2, kTimestamp + 6, provider)
                        : voteFor(*it, blockA, 2,
-                                 consensus::ValidatorVoteDecision::PRECOMMIT,
+                                 consensus::ValidatorVoteDecision::PREVOTE,
                                  kTimestamp + 6, provider);
     forgedSigs.push_back(v.signatureBundle().signatures().front());
     forgedPops.push_back(
@@ -356,7 +396,7 @@ void testPermitsUnlockTable() {
   const consensus::QuorumCertificate forgedQc(
       blockA.index(), blockA.hash(), blockA.previousHash(), 2, requiredWeight,
       totalWeight, totalWeight, registry.validatorSetRoot(), allBitmap,
-      forgedTimes, "nil", forgedAggSig);
+      forgedTimes, "nil", forgedAggSig, consensus::ValidatorVoteDecision::PREVOTE);
   require(forgedQc.isStructurallyValid(),
           "a QC with a forged-but-consistent aggregate signature must still be "
           "structurally well-formed");
@@ -475,7 +515,7 @@ void testLockedValidatorDoesNotVoteForDifferentBlockWithoutJustification() {
       blockB, validators[locked.proposerBIndex].keyPair.address().value(),
       validators[locked.proposerBIndex].keyPair.publicKey(),
       validators[locked.proposerBIndex].keyPair.privateKeyForSigningOnly(), 2,
-      kTimestamp + 13, provider); // default justification = none()
+      kTimestamp + 13, provider, genesis.deterministicId()); // default justification = none()
 
   network.mesh.injectLocalMessage(p2p::NetworkMessageType::BLOCK_PROPOSAL,
                                   proposalB.encode(), kTimestamp + 14);
@@ -528,7 +568,7 @@ void testLockedValidatorRejectsInvalidQCJustification() {
   // block actually being proposed. An honest unlock justification for block
   // B can never be built from a QC that certifies a different block.
   const consensus::QuorumCertificate qcForWrongBlock =
-      buildPrecommitQC(validators, locked.blockA, 1, kTimestamp + 12, runtime,
+      buildQC(validators, locked.blockA, 1, kTimestamp + 12, runtime,
                        provider);
   const consensus::ProposalJustification invalidJustification =
       consensus::ProposalJustification::unlockQuorumCertificate(qcForWrongBlock);
@@ -537,7 +577,7 @@ void testLockedValidatorRejectsInvalidQCJustification() {
       blockB, validators[locked.proposerBIndex].keyPair.address().value(),
       validators[locked.proposerBIndex].keyPair.publicKey(),
       validators[locked.proposerBIndex].keyPair.privateKeyForSigningOnly(), 2,
-      kTimestamp + 13, provider, invalidJustification);
+      kTimestamp + 13, provider, genesis.deterministicId(), invalidJustification);
 
   network.mesh.injectLocalMessage(p2p::NetworkMessageType::BLOCK_PROPOSAL,
                                   proposalB.encode(), kTimestamp + 14);
@@ -585,9 +625,9 @@ void testLockedValidatorAcceptsSafeQCJustification() {
   require(locked.blockA.hash() != blockB.hash(),
           "Block B must differ from block A.");
 
-  // A real QC proving 2/3+ precommitted block B at round 1 (>= lockedRound).
+  // A real QC proving 2/3+ prevoted for block B at round 1 (>= lockedRound).
   const consensus::QuorumCertificate qcForBlockB =
-      buildPrecommitQC(validators, blockB, 1, kTimestamp + 12, runtime, provider);
+      buildQC(validators, blockB, 1, kTimestamp + 12, runtime, provider);
   const consensus::ProposalJustification safeJustification =
       consensus::ProposalJustification::unlockQuorumCertificate(qcForBlockB);
 
@@ -595,7 +635,7 @@ void testLockedValidatorAcceptsSafeQCJustification() {
       blockB, validators[locked.proposerBIndex].keyPair.address().value(),
       validators[locked.proposerBIndex].keyPair.publicKey(),
       validators[locked.proposerBIndex].keyPair.privateKeyForSigningOnly(), 2,
-      kTimestamp + 13, provider, safeJustification);
+      kTimestamp + 13, provider, genesis.deterministicId(), safeJustification);
 
   network.mesh.injectLocalMessage(p2p::NetworkMessageType::BLOCK_PROPOSAL,
                                   proposalB.encode(), kTimestamp + 14);
@@ -643,7 +683,7 @@ void testNeverFinalizesConflictingBlocksAtSameHeight() {
       produceBlock(runtime, 2, 2, kTimestamp + 10, kTimestamp + 11);
 
   const consensus::QuorumCertificate qcForBlockB =
-      buildPrecommitQC(validators, blockB, 1, kTimestamp + 12, runtime, provider);
+      buildQC(validators, blockB, 1, kTimestamp + 12, runtime, provider);
   const consensus::ProposalJustification safeJustification =
       consensus::ProposalJustification::unlockQuorumCertificate(qcForBlockB);
 
@@ -651,7 +691,7 @@ void testNeverFinalizesConflictingBlocksAtSameHeight() {
       blockB, validators[locked.proposerBIndex].keyPair.address().value(),
       validators[locked.proposerBIndex].keyPair.publicKey(),
       validators[locked.proposerBIndex].keyPair.privateKeyForSigningOnly(), 2,
-      kTimestamp + 13, provider, safeJustification);
+      kTimestamp + 13, provider, genesis.deterministicId(), safeJustification);
 
   network.mesh.injectLocalMessage(p2p::NetworkMessageType::BLOCK_PROPOSAL,
                                   proposalB.encode(), kTimestamp + 14);
@@ -709,7 +749,8 @@ void testNeverFinalizesConflictingBlocksAtSameHeight() {
           "Block C must be a genuinely distinct third block.");
 
   const consensus::QuorumCertificate qcForBlockC =
-      buildPrecommitQC(validators, blockC, 3, kTimestamp + 21, runtime, provider);
+      buildQC(validators, blockC, 3, kTimestamp + 21, runtime, provider,
+              consensus::ValidatorVoteDecision::PRECOMMIT);
 
   const consensus::BlockFinalizationResult conflictResult =
       consensus::BlockFinalizer::finalizeBlock(

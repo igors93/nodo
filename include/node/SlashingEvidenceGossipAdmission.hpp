@@ -50,6 +50,7 @@ public:
         const p2p::NetworkEnvelope& envelope,
         const std::string& expectedNetworkId,
         const std::string& expectedChainId,
+        const crypto::Hash256& expectedGenesisId,
         std::uint64_t currentConsensusHeight,
         const core::ValidatorSetHistory& validatorSetHistory,
         const crypto::CryptoPolicy& policy,

@@ -62,6 +62,36 @@ the canonical binary rules of [ADR 0008](adr-0008-canonical-binary.md) under
    - key file format `NODO_KEY_FILE_V4` (`KeyStore`), rejecting `NODO_KEY_FILE_V3`
      files whose stored address used the legacy pre-ADR-0016 derivation.
 
+## Proposal signatures and slashing evidence in `nodo/0.13`
+
+The runtime uses kind 318 for a signed proposal header. Its 279-byte signing
+preimage is the runtime prefix followed by the kind 3 block header as
+`u32(length) || header_bytes`. The header bytes are zero-padded to a
+158-byte slot. The remaining fields are the 32-byte genesis ID, the 20-byte
+proposer address payload,
+the round (`u64`), the signed proposal time (`i64`), a valid-round presence
+byte, the valid round (`u64`) and the 32-byte PREVOTE QC hash. An absent proof
+sets the final round and hash slots to zero. The hash of a present proof is
+`H("QC", complete_PREVOTE_QC_bytes)`. Kind 319 identifies the PREVOTE step
+and uses the same compact BLS certificate fields as the PRECOMMIT QC.
+
+`SIGN/PROPOSAL` authenticates the preimage with one BLS12-381 proposer
+signature. Its canonical signature bundle gives kind 318 a fixed length of
+445 bytes. The full kind 7 proposal supplies this signed header followed by
+the length-prefixed justification and block. A receiver checks the attached
+QC against the signed round and hash, and verifies the block's record root
+and other commitments through its header.
+
+Kind 269 evidence contains two complete kind 318 objects in ascending block ID
+order, followed by an eight-byte detection time excluded from the evidence ID.
+The resulting 906-byte proof has the same encoding in gossip, sync, persistent
+evidence files and ledger records. The genesis ID, historical validator set and proposer
+schedule determine whether the proof can trigger a stake slash and tombstone.
+
+Wire version `nodo/0.13` and storage schema version 4 identify these changed
+bytes. Nodes reject proposals and evidence written under the prior
+signature schema.
+
 ## Verification
 
 - Independent standard-library Python vectors live in

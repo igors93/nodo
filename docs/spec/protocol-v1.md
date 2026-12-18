@@ -104,12 +104,12 @@ original bytes.
 `H(domain, x) = SHA-256(bytes("NODO/V1/") || ASCII(domain) || 0x00 || x)`.
 Every domain below is distinct and fixed. Transaction ID is `H("TXID",
 signed_transaction_bytes)`. Block ID is `H("BLOCK", header_bytes)`. A signature
-is Ed25519 over `H(sign_domain, unsigned_object_bytes)`. For transactions,
-votes, proposals and envelopes, those bytes are the complete top-level prefix
-and fields before the signature; they include version, chain ID and genesis
-hash. Handshake authentication uses the separately prefixed transcript in
-[ADR 0008](adr-0008-canonical-binary.md). The
-closed signing-domain registry is `SIGN/TX` for transactions, `SIGN/VOTE` for
+is Ed25519 over `H(sign_domain, unsigned_object_bytes)`. Transactions, votes
+and envelopes sign their own top-level prefix and fields before the signature.
+A proposal signs the fixed-size kind 15 commitment. Both preimage forms
+include version, chain ID and genesis hash. Handshake authentication uses
+the separately prefixed transcript in [ADR 0008](adr-0008-canonical-binary.md).
+The closed signing-domain registry is `SIGN/TX` for transactions, `SIGN/VOTE` for
 votes, `SIGN/PROPOSAL` for consensus proposals, `SIGN/ENVELOPE` for network
 envelopes, `SIGN/HANDSHAKE` for handshake transcripts and `SIGN/PEER` for
 signed peer records. Public
@@ -127,7 +127,8 @@ parameter_set_bytes)`, and `parent_qc_hash = H("QC", parent_qc_bytes)`.
 For every named top-level object hash, these inputs are the **complete top-level bytes**
 including the eight-byte prefix, even if the object was transported nested.
 Evidence ID is `H("EVIDENCE", evidence_bytes)` and a system-record ID is
-`H("RECORD", record_bytes)`.
+`H("RECORD", record_bytes)`. A signed proposal header has the object ID
+`H("PROPOSAL-HEADER", signed_proposal_header_bytes)`.
 `tx_root`, `receipt_root` and `evidence_root` are the Merkle roots of their
 complete top-level element bytes with kinds `tx`, `receipt` and `evidence`
 respectively. State leaves and system records use their exact nested schema
@@ -157,13 +158,15 @@ hashed or signed.
 The top-level kind registry is: `1 genesis`, `2 transaction`, `3 header`,
 `4 block body`, `5 receipt`, `6 vote`, `7 proposal`, `8 quorum certificate`,
 `9 evidence`, `10 validator set`, `11 parameter set`, `12 finalized artifact`,
-`13 state snapshot`, `14 network envelope`. A change to a field, tag or hash
+`13 state snapshot`, `14 network envelope`, `15 signed proposal header`.
+After V1 activation, a change to a field, tag or hash
 rule requires a new version. Object schemas in sections 3–7 list fields in
 wire order; `hash` means 32 bytes, `account`/`validator` means their 32-byte
 IDs, `key` means 32 bytes, `sig` means 64 bytes, and `str` means UTF-8 `bytes`.
 The exact top-level byte caps are: transaction and evidence 262144; header
 4096; vote 1024; receipt 65536; genesis, body, QC, validator set and parameter
 set 1048576; proposal, finalized artifact, snapshot and envelope 4194304.
+A signed proposal header is exactly 681 bytes.
 The frame cap is 5242880. Counts may not exceed 1048576 even when the byte cap
 would allow more, and lower field-specific caps apply. This registry and the
 full nested wire schema are fixed by [ADR 0008](adr-0008-canonical-binary.md).
@@ -191,11 +194,15 @@ evidence:list<evidence>, system_records:list<record>`; receipts are
 `tx_or_record_id:hash, units:u64, fee:u64, effect_ids:list<hash>,
 post_state_root:hash`. A finalized artifact is `header, body,
 receipts:list<receipt>, parent_qc:optional<qc>, final_qc:qc`.
-Evidence is `kind:u8, first_signed_object:bytes,
-second_signed_object:bytes`; only conflicting votes for one
-`(chain,height,round,step,validator)` and conflicting proposals for one
-`(chain,height,round,proposer)` are accepted in v1. The two objects sort by
-their canonical byte strings. A snapshot is `height:u64, header_id:hash,
+Evidence is `kind:u8, first_signed_object:bytes, second_signed_object:bytes`.
+Tag 1 carries two conflicting signed votes for the same
+`(chain_id, genesis_hash, height, round, step, validator)`. Tag 2 carries
+two signed proposal headers whose block IDs differ and whose
+`(chain_id, genesis_hash, height, round, proposer)` match. Both signatures
+must verify for the offense height's historical proposer. The two complete
+top-level objects sort by their canonical byte strings. A double-proposal
+proof occupies exactly 1379 bytes and contains neither block bodies nor
+certificates. A snapshot is `height:u64, header_id:hash,
 protocol_version:u16, rule_set_hash:hash, state_root:hash,
 state_leaves:list<state_leaf>, finality_path:list<qc>`;
 leaves sort by state key. Every nested structured object has a `u32` byte
@@ -627,8 +634,15 @@ priority is discarded, and rounds reset to zero at each height. Priorities are
 normalized by subtracting the minimum after each epoch; overflow is invalid.
 The schedule is replayable from genesis, including every round and epoch
 boundary. A signed
-proposal contains header/body plus `valid_round` and the PREVOTE QC for that
-round when present. Votes have `chain_id, genesis_hash, height, round,
+proposal carries a header, body, and the optional `valid_round` and PREVOTE QC.
+The proposer signature covers the canonical header, a presence byte, the
+eight-byte valid round and the 32-byte hash of the complete PREVOTE QC under
+`H("QC", ...)`, in the exact kind 15 layout of
+[ADR 0008](adr-0008-canonical-binary.md). Absent proof fields use zero
+slots. A receiver checks the body length, body hash and Merkle commitments
+against the signed header, and derives the certificate hash from the
+attached QC. The same signature verifies in a compact proof without access
+to the block body or QC. Votes have `chain_id, genesis_hash, height, round,
 step:u8, block_id:optional<hash>, validator_id, vote_time:i64, signature`;
 steps are PREVOTE=1 and PRECOMMIT=2. Nil is absent `block_id`, not a magic
 hash. A QC contains height, round, step, `block_id:optional<hash>`, set root, strictly sorted

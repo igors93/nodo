@@ -1,5 +1,7 @@
 #include "node/consensus/ConsensusEventLoop.hpp"
 
+#include "core/ProtocolLimits.hpp"
+
 #include "consensus/ConsensusRecoveryStore.hpp"
 #include "consensus/ProposalJustification.hpp"
 #include "consensus/ProposerSchedule.hpp"
@@ -154,8 +156,8 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
   // A missing proposal must not bypass the timeout check; otherwise an
   // offline proposer would permanently stall this height.
   if (!m_pendingCandidate.has_value() ||
-      m_pendingCandidate->block.index() != height ||
-      m_pendingCandidate->round != round) {
+      m_pendingCandidate->blockIndex() != height ||
+      m_pendingCandidate->round() != round) {
 
     if (elapsedMs >= static_cast<std::int64_t>(params.proposalTimeoutMs()) &&
         !m_votedPrevote && m_localSigner &&
@@ -190,7 +192,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
     return result;
   }
 
-  const core::Block &candidate = m_pendingCandidate->block;
+  const core::Block &candidate = m_pendingCandidate->block();
   const crypto::Hash256 &blockHash = candidate.hash();
   const crypto::Hash256 &prevHash = candidate.previousHash();
 
@@ -256,7 +258,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
       // ProposalJustification::permitsUnlock for the full rule and its
       // dedicated tests in tests/consensus/ConsensusLockUnlockTests.cpp.
       safeToVote = ProposalJustification::permitsUnlock(
-          m_pendingCandidate->proposal.justification(), m_lockedRound,
+          m_pendingCandidate->justification(), m_lockedRound,
           blockHash, round, validators, m_policy, m_provider);
     }
 
@@ -543,8 +545,8 @@ void ConsensusEventLoop::drainSlashingEvidence(std::int64_t now,
     const node::SlashingEvidenceGossipResult admitted =
         m_evidenceGossipAdmission.admit(
             envelope, m_gossip.config().networkId(),
-            m_gossip.config().chainId(), currentHeight,
-            m_runtime.validatorSetHistory(), m_policy, m_provider,
+            m_gossip.config().chainId(), m_gossip.config().genesisId(),
+            currentHeight, m_runtime.validatorSetHistory(), m_policy, m_provider,
             *m_evidencePool, now);
     if (admitted.rateLimited()) {
       ++result.evidenceRateLimited;
@@ -605,6 +607,7 @@ void ConsensusEventLoop::admitAndBroadcastProposerEquivocationEvidence(
       node::VerifiedSlashingEvidenceAdmission::admit(
           evidence, m_runtime.consensusRoundManager().currentState().height(),
           now, m_runtime.validatorSetHistory(), m_gossip.config().chainId(),
+          m_gossip.config().genesisId(),
           m_policy, m_provider, *m_evidencePool);
 
   if (admitted.accepted()) {
@@ -652,6 +655,14 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
     }
   }
 
+  if (m_observedProposalHeight != state.height()) {
+    m_observedProposalHeaders.clear();
+    m_observedProposalHeight = state.height();
+  }
+  m_observedProposalHeaders.erase(
+      m_observedProposalHeaders.begin(),
+      m_observedProposalHeaders.lower_bound(state.round()));
+
   if (messages.empty())
     return;
 
@@ -670,56 +681,48 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
       continue;
 
     try {
-      const node::SignedBlockProposalMessage proposal =
-          node::SignedBlockProposalMessage::decode(envelope.payload());
+      const auto header =
+          node::SignedBlockProposalMessage::decodeHeader(envelope.payload());
 
-      if (!proposal.isValid() || proposal.blockIndex() != state.height()) {
+      if (header.header.height != state.height() ||
+          header.genesisId != m_gossip.config().genesisId() || now <= 0 ||
+          (header.proposedAt > now && header.proposedAt - now >
+              core::ProtocolLimits::MAX_SLASHING_EVIDENCE_CLOCK_SKEW_SECONDS)) {
         continue;
       }
 
-      const bool forCurrentRound = proposal.round() == state.round();
+      const bool forCurrentRound = header.round == state.round();
       const bool forNextRound =
           state.round() != std::numeric_limits<std::uint64_t>::max() &&
-          proposal.round() == state.round() + 1;
+          header.round == state.round() + 1;
       if (!forCurrentRound && !forNextRound)
         continue;
 
       const std::string expectedProposer = ProposerSchedule::selectProposer(
-          validators, chainId, state.height(), proposal.round());
+          validators, chainId, state.height(), header.round);
       if (expectedProposer.empty())
         continue;
 
-      if (!proposal.verify(expectedProposer, validators, m_policy,
-                           m_provider)) {
+      if (!header.verify(expectedProposer, validators, m_policy, m_provider)) {
         continue;
       }
 
-      const core::Block block =
-          core::Block::decode(proposal.blockBytes());
-
-      if (!block.isValid() || block.index() != proposal.blockIndex() ||
-          block.hash() != proposal.blockHash() ||
-          !chain.canAppendBlock(block)) {
-        continue;
+      const auto [previous, inserted] = m_observedProposalHeaders.try_emplace(
+          header.round, header);
+      if (!inserted &&
+          previous->second.header.blockId() != header.header.blockId()) {
+        const ProposerEquivocationEvidence evidence(
+            previous->second, header, now);
+        admitAndBroadcastProposerEquivocationEvidence(evidence, now, result);
       }
 
-      if (m_pendingCandidate.has_value() &&
-          m_pendingCandidate->round == state.round() &&
-          m_pendingCandidate->block.index() == state.height()) {
-        if (m_pendingCandidate->block.hash() != block.hash() &&
-            m_pendingCandidate->proposal.proposerAddress() ==
-                proposal.proposerAddress()) {
-          const std::int64_t detectedAt = envelope.createdAt() > 0
-                                              ? envelope.createdAt()
-                                              : proposal.proposedAt();
-          const ProposerEquivocationEvidence evidence(
-              m_pendingCandidate->proposal.encode(), proposal.encode(),
-              proposal.proposerAddress(), proposal.blockIndex(),
-              proposal.round(), m_pendingCandidate->proposal.blockHash(),
-              proposal.blockHash(), detectedAt);
-          admitAndBroadcastProposerEquivocationEvidence(evidence, detectedAt,
-                                                        result);
-        }
+      if (forCurrentRound && m_pendingCandidate.has_value()) {
+        continue;
+      }
+      auto proposal =
+          node::SignedBlockProposalMessage::decode(envelope.payload());
+      const core::Block &block = proposal.block();
+      if (!chain.canAppendBlock(block)) {
         continue;
       }
 
@@ -760,8 +763,7 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
         continue;
       }
 
-      m_pendingCandidate =
-          PendingBlockCandidate{block, state.round(), proposal};
+      m_pendingCandidate = std::move(proposal);
 
       // Validators without a session to the proposer can only vote on a
       // block they receive from someone else. Forward it once, when it

@@ -1,6 +1,8 @@
 #ifndef NODO_CONSENSUS_SLASHING_EVIDENCE_HPP
 #define NODO_CONSENSUS_SLASHING_EVIDENCE_HPP
 
+#include "consensus/SignedProposalHeader.hpp"
+
 #include "consensus/ValidatorVoteRecord.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/CryptoPolicy.hpp"
@@ -102,23 +104,22 @@ private:
 
 class ProposerEquivocationEvidence {
 public:
+  static constexpr std::size_t kEncodedBytes =
+      8 + 2 * SignedProposalHeader::kEncodedBytes + 8;
+
   ProposerEquivocationEvidence();
 
-  ProposerEquivocationEvidence(std::string firstProposal,
-                               std::string secondProposal,
-                               std::string proposerAddress,
-                               std::uint64_t blockIndex, std::uint64_t round,
-                               crypto::Hash256 firstBlockHash,
-                               crypto::Hash256 secondBlockHash,
+  ProposerEquivocationEvidence(SignedProposalHeader firstHeader,
+                               SignedProposalHeader secondHeader,
                                std::int64_t detectedAt);
 
-  const std::string &firstProposal() const;
-  const std::string &secondProposal() const;
+  const SignedProposalHeader &firstHeader() const;
+  const SignedProposalHeader &secondHeader() const;
   const std::string &proposerAddress() const;
   std::uint64_t blockIndex() const;
   std::uint64_t round() const;
-  const crypto::Hash256 &firstBlockHash() const;
-  const crypto::Hash256 &secondBlockHash() const;
+  crypto::Hash256 firstBlockHash() const;
+  crypto::Hash256 secondBlockHash() const;
   std::int64_t detectedAt() const;
 
   bool isConflictPair() const;
@@ -136,14 +137,9 @@ public:
   static ProposerEquivocationEvidence decode(std::string_view bytes);
 
 private:
-  std::string m_firstProposal;
-  std::string m_secondProposal;
-  std::string m_proposerAddress;
-  std::uint64_t m_blockIndex;
-  std::uint64_t m_round;
-  crypto::Hash256 m_firstBlockHash;
-  crypto::Hash256 m_secondBlockHash;
-  std::int64_t m_detectedAt;
+  SignedProposalHeader m_firstHeader;
+  SignedProposalHeader m_secondHeader;
+  std::int64_t m_detectedAt = 0;
 };
 
 class SlashingEvidenceValidationResult {
@@ -185,6 +181,14 @@ public:
   static SlashingEvidenceValidationResult verifyDoubleVoteEvidenceForHistory(
       const DoubleVoteEvidence &evidence, std::uint64_t maximumOffenseHeight,
       const core::ValidatorSetHistory &validatorSetHistory,
+      const crypto::CryptoPolicy &policy,
+      const crypto::SignatureProvider &provider);
+
+  static SlashingEvidenceValidationResult verifyProposerEquivocationForHistory(
+      const ProposerEquivocationEvidence &evidence,
+      std::uint64_t maximumOffenseHeight,
+      const core::ValidatorSetHistory &validatorSetHistory,
+      const std::string &chainId, const crypto::Hash256 &genesisId,
       const crypto::CryptoPolicy &policy,
       const crypto::SignatureProvider &provider);
 

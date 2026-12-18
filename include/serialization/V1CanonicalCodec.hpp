@@ -369,6 +369,16 @@ struct Proposal {
   bool operator==(const Proposal &) const = default;
 };
 
+// --- Kind 15: SIGNED_PROPOSAL_HEADER ---
+struct SignedProposalHeader {
+  Header header;
+  std::optional<std::uint64_t> validRound;
+  Digest prevoteQcHash{};
+  SignatureBytes signature{};
+
+  bool operator==(const SignedProposalHeader &) const = default;
+};
+
 // --- Kind 12: FINALIZED_ARTIFACT ---
 struct FinalizedArtifact {
   Header header;
@@ -732,7 +742,7 @@ using TopLevelObjectVariant =
     std::variant<Genesis, Transaction, Header, BlockBody, Receipt, Vote,
                  Proposal, QuorumCertificate, Evidence, ValidatorSet,
                  ParameterSet, FinalizedArtifact, StateSnapshot,
-                 NetworkEnvelope>;
+                 NetworkEnvelope, SignedProposalHeader>;
 
 struct TopLevelObject {
   Kind kind = Kind::GENESIS;
@@ -751,6 +761,7 @@ public:
   using SignatureBytes = v1::SignatureBytes;
   using Int128 = v1::Int128;
   using Kind = v1::Kind;
+  using SignedProposalHeader = v1::SignedProposalHeader;
 
   static constexpr std::size_t MAX_NETWORK_FRAME_BYTES = 5U * 1024U * 1024U;
   static constexpr std::size_t MAX_HANDSHAKE_ENVELOPE_BYTES = 4096U;
@@ -898,6 +909,8 @@ public:
                                   const PublicKeyBytes &consensusKey);
   static bool verifyProposalSignature(const Proposal &proposal,
                                       const PublicKeyBytes &consensusKey);
+  static bool verifySignedProposalHeader(const SignedProposalHeader &header,
+                                         const PublicKeyBytes &consensusKey);
   static bool verifyNetworkEnvelopeSignature(const NetworkEnvelope &envelope,
                                              const PublicKeyBytes &peerKey);
   static bool verifySignedPeerRecord(const SignedPeerRecord &record);
@@ -997,6 +1010,11 @@ public:
 
   static std::vector<unsigned char> encodeProposal(const Proposal &proposal);
   static Proposal decodeProposal(const std::vector<unsigned char> &bytes);
+  static SignedProposalHeader signedProposalHeader(const Proposal &proposal);
+  static std::vector<unsigned char>
+  encodeSignedProposalHeader(const SignedProposalHeader &header);
+  static SignedProposalHeader
+  decodeSignedProposalHeader(const std::vector<unsigned char> &bytes);
 
   static std::vector<unsigned char> encodeEvidence(const Evidence &evidence);
   static Evidence decodeEvidence(const std::vector<unsigned char> &bytes);

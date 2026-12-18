@@ -227,6 +227,7 @@ ProtocolStateTransition::contextFromReplayState(
       protocolExecutionDomains(state.execution), {},
       makeProtocolDomainExecutorFactory(state.execution,
                                         state.validatorSetHistory, params,
+                                        genesisConfig.deterministicId(),
                                         std::move(resultTracker)),
       true);
 }

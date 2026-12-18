@@ -5,6 +5,8 @@
 #include "storage/AtomicFile.hpp"
 
 #include <algorithm>
+#include <array>
+#include <fstream>
 #include <stdexcept>
 
 namespace nodo::storage {
@@ -45,6 +47,15 @@ bool isDoubleVoteEncoding(const std::string &encoded) {
 bool isProposerEquivocationEncoding(const std::string &encoded) {
   return serialization::isObject(
       serialization::ObjectKind::PROPOSER_EQUIVOCATION_EVIDENCE, encoded);
+}
+
+std::string readEvidencePrefix(const std::filesystem::path &path) {
+  std::ifstream input(path, std::ios::binary);
+  std::array<char, 8> prefix{};
+  if (!input.read(prefix.data(), prefix.size())) {
+    throw std::runtime_error("Stored slashing evidence has an incomplete prefix.");
+  }
+  return std::string(prefix.data(), prefix.size());
 }
 
 // File names are the canonical hex of the evidence ID; any other is refused.
@@ -95,6 +106,8 @@ void SlashingEvidenceStore::persist(
 
 void SlashingEvidenceStore::persist(
     const consensus::ProposerEquivocationEvidence &evidence) {
+  static_assert(consensus::ProposerEquivocationEvidence::kEncodedBytes <=
+                core::ProtocolLimits::MAX_SLASHING_EVIDENCE_GOSSIP_BYTES);
   const consensus::SlashingEvidenceValidationResult validation = consensus::
       SlashingEvidenceVerifier::validateProposerEquivocationStructure(evidence);
   if (!validation.accepted()) {
@@ -103,11 +116,6 @@ void SlashingEvidenceStore::persist(
   }
 
   const std::string encoded = evidence.encode();
-  if (encoded.size() >
-      core::ProtocolLimits::MAX_SLASHING_EVIDENCE_GOSSIP_BYTES) {
-    throw std::length_error(
-        "Proposer-equivocation evidence exceeds its persistence limit.");
-  }
 
   const crypto::Hash256 evidenceId = evidence.evidenceId();
   if (contains(evidenceId)) {
@@ -169,8 +177,7 @@ SlashingEvidenceStore::loadProposerEquivocation(
   const std::filesystem::path path = pathForEvidenceId(evidenceId);
   std::error_code sizeError;
   const std::uintmax_t fileSize = std::filesystem::file_size(path, sizeError);
-  if (sizeError || fileSize == 0 ||
-      fileSize > core::ProtocolLimits::MAX_SLASHING_EVIDENCE_GOSSIP_BYTES) {
+  if (sizeError || fileSize != consensus::ProposerEquivocationEvidence::kEncodedBytes) {
     throw std::runtime_error("Stored slashing evidence has an invalid size.");
   }
 
@@ -208,7 +215,7 @@ SlashingEvidenceStore::loadAll() const {
       continue;
     }
 
-    const std::string encoded = AtomicFile::readTextFile(entry.path());
+    const std::string encoded = readEvidencePrefix(entry.path());
     if (isDoubleVoteEncoding(encoded)) {
       evidence.push_back(load(evidenceIdOf(entry.path())));
     } else if (!isProposerEquivocationEncoding(encoded)) {
@@ -245,7 +252,7 @@ SlashingEvidenceStore::loadAllProposerEquivocation() const {
     if (!isEvidenceFile(entry)) {
       continue;
     }
-    const std::string encoded = AtomicFile::readTextFile(entry.path());
+    const std::string encoded = readEvidencePrefix(entry.path());
     if (isProposerEquivocationEncoding(encoded)) {
       evidence.push_back(
           loadProposerEquivocation(evidenceIdOf(entry.path())));

@@ -85,6 +85,17 @@ std::int64_t CanonicalReader::readInt64() {
     return std::bit_cast<std::int64_t>(readUInt64());
 }
 
+std::string CanonicalReader::readRaw(std::size_t count) {
+    requireAvailable(count);
+    if (count == 0) {
+        return {};
+    }
+    std::string result(reinterpret_cast<const char*>(m_bytes.data() + m_position),
+                       count);
+    m_position += count;
+    return result;
+}
+
 std::string CanonicalReader::readString() {
     const std::uint32_t length = readUInt32();
     requireAllowedFieldSize(length);

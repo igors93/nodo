@@ -1,3 +1,4 @@
+#include "../common/ProposerEquivocationFixtures.hpp"
 #include "../common/HashTestSupport.hpp"
 #include "node/SlashingEvidenceMessages.hpp"
 
@@ -139,16 +140,8 @@ int main() {
 
 
 
-    const nodo::consensus::ProposerEquivocationEvidence proposerEvidence(
-        "SignedBlockProposalMessage{schema=NODO_BLOCK_PROPOSAL_V1;blockHash=proposal-hash-a}\nBlock{hash=proposal-hash-a}",
-        "SignedBlockProposalMessage{schema=NODO_BLOCK_PROPOSAL_V1;blockHash=proposal-hash-b}\nBlock{hash=proposal-hash-b}",
-        "validator-alpha",
-        7,
-        2,
-        nodo::test::testHash("proposal-hash-a"),
-        nodo::test::testHash("proposal-hash-b"),
-        205
-    );
+    const auto proposerEvidence = nodo::test::makeProposerEquivocation(
+        "block-a", "block-b", 205);
     const nodo::node::SlashingEvidenceAnnouncement proposerAnnouncement(
         "localnet",
         "chain-alpha",

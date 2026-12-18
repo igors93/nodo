@@ -1,11 +1,6 @@
 #include "../common/RealTcpNodeTestSupport.hpp"
 #include "node/NodeOrchestrator.hpp"
-#include "p2p/TcpTransportFrameCodec.hpp"
-#include "p2p/TransportFrameCodec.hpp"
-#include "serialization/ProtocolMessageCodec.hpp"
-#include <asio.hpp>
 #include <iostream>
-#include <thread>
 
 using namespace nodo;
 
@@ -44,35 +39,9 @@ void testReceivePathDropsInvalidMessages() {
     const node::NodeOrchestratorStartResult started = orchestrator.start();
     requireCondition(started.running(), "Orchestrator failed to start");
 
-    // Wait for TCP to listen
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-
-    // Create a TCP client to send bad messages directly
-    asio::io_context io;
-    asio::ip::tcp::socket socket(io);
-    socket.connect(asio::ip::tcp::endpoint(
-        asio::ip::address::from_string("127.0.0.1"), local.p2pPort));
-
     const std::int64_t now = unixTime();
 
-    // Helper to send raw envelope
-    auto sendEnvelope = [&](const p2p::NetworkEnvelope &env) {
-      const std::string serialized =
-          env.serialize(); // wait, serialization is done via
-                           // ProtocolMessageCodec
-      // Actually TransportFrameCodec is used.
-      // The transport frame requires a length prefix.
-      const std::string payload =
-          env.serialize(); // For tests, let's see if this works, but
-                           // NetworkEnvelope is usually encoded using
-                           // ProtocolMessageCodec
-      // Wait! We don't have encodeNetworkEnvelope exposed easily. We can send a
-      // raw string.
-    };
-
-    // Let's just use orchestrator.gossipInjectLoopback to test oversize,
-    // because we don't have the full serialization stack handy here. PING max
-    // size is 1024. Send 2048 bytes.
+    // Inject a payload that exceeds the receive-path cap for PING.
     orchestrator.gossipInjectLoopback(p2p::NetworkMessageType::PING,
                                       std::string(2048, 'x'), now);
 

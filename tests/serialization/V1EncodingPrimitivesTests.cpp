@@ -14,7 +14,7 @@ using nodo::serialization::V1EncodingPrimitives;
 using nodo::test::require;
 
 void testVersionedKindPrefixesAndLimits() {
-  for (std::uint16_t kind = 1; kind <= 14; ++kind) {
+  for (std::uint16_t kind = 1; kind <= 15; ++kind) {
     const auto bytes = V1EncodingPrimitives::topLevel(
         static_cast<V1EncodingPrimitives::Kind>(kind), {});
     require(bytes == std::vector<unsigned char>(
@@ -25,7 +25,7 @@ void testVersionedKindPrefixesAndLimits() {
   bool unknownRejected = false;
   try {
     (void)V1EncodingPrimitives::topLevel(
-        static_cast<V1EncodingPrimitives::Kind>(15), {});
+        static_cast<V1EncodingPrimitives::Kind>(16), {});
   } catch (const std::invalid_argument &) {
     unknownRejected = true;
   }

@@ -47,6 +47,7 @@ SlashingEvidenceGossipResult SlashingEvidenceGossipAdmission::admit(
     const p2p::NetworkEnvelope& envelope,
     const std::string& expectedNetworkId,
     const std::string& expectedChainId,
+        const crypto::Hash256& expectedGenesisId,
     std::uint64_t currentConsensusHeight,
     const core::ValidatorSetHistory& validatorSetHistory,
     const crypto::CryptoPolicy& policy,
@@ -137,6 +138,7 @@ SlashingEvidenceGossipResult SlashingEvidenceGossipAdmission::admit(
                 now,
                 validatorSetHistory,
                 expectedChainId,
+                expectedGenesisId,
                 policy,
                 provider,
                 evidencePool

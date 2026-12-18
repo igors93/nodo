@@ -29,6 +29,7 @@ public:
         std::int64_t now,
         const core::ValidatorSetHistory& validatorSetHistory,
         const std::string& chainId,
+        const crypto::Hash256& genesisId,
         const crypto::CryptoPolicy& policy,
         const crypto::SignatureProvider& provider,
         consensus::EvidencePool& evidencePool

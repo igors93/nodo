@@ -1,6 +1,7 @@
 #include "utils/SafeScalar.hpp"
 #include "consensus/SlashingEvidence.hpp"
 
+#include "consensus/ProposerSchedule.hpp"
 #include "core/ProtocolLimits.hpp"
 #include "serialization/ObjectCodec.hpp"
 
@@ -29,11 +30,6 @@ bool sameVoteTarget(const ValidatorVoteRecord& left, const ValidatorVoteRecord& 
            left.previousHash() == right.previousHash() &&
            left.decision() == right.decision() &&
            left.reasonHash() == right.reasonHash();
-}
-
-bool isSafeProposalBlob(const std::string& value) {
-    return !value.empty() &&
-           value.size() <= core::ProtocolLimits::MAX_SLASHING_EVIDENCE_GOSSIP_BYTES;
 }
 
 } // namespace
@@ -289,65 +285,44 @@ DoubleVoteEvidence DoubleVoteEvidence::decode(std::string_view bytes) {
     return evidence;
 }
 
-ProposerEquivocationEvidence::ProposerEquivocationEvidence()
-    : m_firstProposal(),
-      m_secondProposal(),
-      m_proposerAddress(),
-      m_blockIndex(0),
-      m_round(0),
-      m_firstBlockHash(),
-      m_secondBlockHash(),
-      m_detectedAt(0) {}
+ProposerEquivocationEvidence::ProposerEquivocationEvidence() = default;
 
 ProposerEquivocationEvidence::ProposerEquivocationEvidence(
-    std::string firstProposal,
-    std::string secondProposal,
-    std::string proposerAddress,
-    std::uint64_t blockIndex,
-    std::uint64_t round,
-    crypto::Hash256 firstBlockHash,
-    crypto::Hash256 secondBlockHash,
-    std::int64_t detectedAt
-) : m_firstProposal(std::move(firstProposal)),
-    m_secondProposal(std::move(secondProposal)),
-    m_proposerAddress(std::move(proposerAddress)),
-    m_blockIndex(blockIndex),
-    m_round(round),
-    m_firstBlockHash(firstBlockHash),
-    m_secondBlockHash(secondBlockHash),
-    m_detectedAt(detectedAt) {
-    if (m_secondBlockHash < m_firstBlockHash) {
-        std::swap(m_firstProposal, m_secondProposal);
-        std::swap(m_firstBlockHash, m_secondBlockHash);
+    SignedProposalHeader firstHeader, SignedProposalHeader secondHeader,
+    std::int64_t detectedAt)
+    : m_firstHeader(std::move(firstHeader)),
+      m_secondHeader(std::move(secondHeader)), m_detectedAt(detectedAt) {
+    if (secondBlockHash() < firstBlockHash()) {
+        std::swap(m_firstHeader, m_secondHeader);
     }
 }
 
-const std::string& ProposerEquivocationEvidence::firstProposal() const {
-    return m_firstProposal;
+const SignedProposalHeader& ProposerEquivocationEvidence::firstHeader() const {
+    return m_firstHeader;
 }
 
-const std::string& ProposerEquivocationEvidence::secondProposal() const {
-    return m_secondProposal;
+const SignedProposalHeader& ProposerEquivocationEvidence::secondHeader() const {
+    return m_secondHeader;
 }
 
 const std::string& ProposerEquivocationEvidence::proposerAddress() const {
-    return m_proposerAddress;
+    return m_firstHeader.proposerAddress;
 }
 
 std::uint64_t ProposerEquivocationEvidence::blockIndex() const {
-    return m_blockIndex;
+    return m_firstHeader.header.height;
 }
 
 std::uint64_t ProposerEquivocationEvidence::round() const {
-    return m_round;
+    return m_firstHeader.round;
 }
 
-const crypto::Hash256& ProposerEquivocationEvidence::firstBlockHash() const {
-    return m_firstBlockHash;
+crypto::Hash256 ProposerEquivocationEvidence::firstBlockHash() const {
+    return m_firstHeader.header.blockId();
 }
 
-const crypto::Hash256& ProposerEquivocationEvidence::secondBlockHash() const {
-    return m_secondBlockHash;
+crypto::Hash256 ProposerEquivocationEvidence::secondBlockHash() const {
+    return m_secondHeader.header.blockId();
 }
 
 std::int64_t ProposerEquivocationEvidence::detectedAt() const {
@@ -355,27 +330,19 @@ std::int64_t ProposerEquivocationEvidence::detectedAt() const {
 }
 
 bool ProposerEquivocationEvidence::isConflictPair() const {
-    return m_detectedAt > 0 &&
-           m_blockIndex > 0 &&
-           m_round > 0 &&
-           isSafeScalar(m_proposerAddress, 200) &&
-           !m_firstBlockHash.isZero() &&
-           !m_secondBlockHash.isZero() &&
-           m_firstBlockHash != m_secondBlockHash &&
-           isSafeProposalBlob(m_firstProposal) &&
-           isSafeProposalBlob(m_secondProposal);
+    return m_detectedAt > 0 && m_firstHeader.isValid() && m_secondHeader.isValid() &&
+           m_firstHeader.genesisId == m_secondHeader.genesisId &&
+           m_firstHeader.proposerAddress == m_secondHeader.proposerAddress &&
+           m_firstHeader.header.height == m_secondHeader.header.height &&
+           m_firstHeader.round == m_secondHeader.round &&
+           firstBlockHash() < secondBlockHash();
 }
 
 std::string ProposerEquivocationEvidence::payload() const {
-    serialization::CanonicalWriter writer = serialization::beginObject(
+    auto writer = serialization::beginObject(
         serialization::ObjectKind::PROPOSER_EQUIVOCATION_EVIDENCE);
-    serialization::writeAccount(writer, m_proposerAddress);
-    writer.writeUInt64(m_blockIndex);
-    writer.writeUInt64(m_round);
-    writer.writeHash(m_firstBlockHash);
-    writer.writeHash(m_secondBlockHash);
-    writer.writeString(m_firstProposal);
-    writer.writeString(m_secondProposal);
+    writer.writeRaw(m_firstHeader.encode());
+    writer.writeRaw(m_secondHeader.encode());
     return writer.byteString();
 }
 
@@ -391,7 +358,7 @@ SlashingEvidenceRecord ProposerEquivocationEvidence::toRecord() const {
     return SlashingEvidenceRecord(
         evidenceId(),
         SlashingEvidenceType::EQUIVOCATION,
-        m_proposerAddress,
+        proposerAddress(),
         payloadHash(),
         SlashingEvidenceSeverity::SLASHABLE,
         m_detectedAt
@@ -408,27 +375,24 @@ std::string ProposerEquivocationEvidence::encode() const {
 ProposerEquivocationEvidence ProposerEquivocationEvidence::decode(
     std::string_view bytes
 ) {
-    serialization::CanonicalReader reader = serialization::openObject(
+    if (bytes.size() != kEncodedBytes) {
+        throw std::invalid_argument("Invalid proposer-equivocation evidence length.");
+    }
+    auto reader = serialization::openObject(
         serialization::ObjectKind::PROPOSER_EQUIVOCATION_EVIDENCE, bytes,
-        core::ProtocolLimits::MAX_SLASHING_EVIDENCE_GOSSIP_BYTES);
-    std::string proposerAddress = serialization::readAccount(reader);
-    const std::uint64_t blockIndex = reader.readUInt64();
-    const std::uint64_t round = reader.readUInt64();
-    const crypto::Hash256 firstBlockHash = reader.readHash();
-    const crypto::Hash256 secondBlockHash = reader.readHash();
-    std::string firstProposal = reader.readString();
-    std::string secondProposal = reader.readString();
-    const std::int64_t detectedAt = reader.readInt64();
+        kEncodedBytes);
+    auto first = SignedProposalHeader::decode(
+        reader.readRaw(SignedProposalHeader::kEncodedBytes));
+    auto second = SignedProposalHeader::decode(
+        reader.readRaw(SignedProposalHeader::kEncodedBytes));
+    const auto detectedAt = reader.readInt64();
     reader.requireFullyConsumed();
-    ProposerEquivocationEvidence evidence(
-        std::move(firstProposal), std::move(secondProposal),
-        std::move(proposerAddress), blockIndex, round, firstBlockHash,
-        secondBlockHash, detectedAt
-    );
-    if (!evidence.isConflictPair() || evidence.encode() != bytes) {
-        throw std::invalid_argument(
-            "Encoded proposer-equivocation evidence is invalid or "
-            "non-canonical.");
+    if (!(first.header.blockId() < second.header.blockId())) {
+        throw std::invalid_argument("Noncanonical order of signed proposal headers.");
+    }
+    ProposerEquivocationEvidence evidence(std::move(first), std::move(second), detectedAt);
+    if (!evidence.isConflictPair()) {
+        throw std::invalid_argument("Signed proposal headers do not form a conflict pair.");
     }
     return evidence;
 }
@@ -533,6 +497,40 @@ SlashingEvidenceVerifier::validateProposerEquivocationStructure(
         "Proposer-equivocation evidence structure is valid.",
         record
     );
+}
+
+SlashingEvidenceValidationResult
+SlashingEvidenceVerifier::verifyProposerEquivocationForHistory(
+    const ProposerEquivocationEvidence& evidence, std::uint64_t maximumOffenseHeight,
+    const core::ValidatorSetHistory& history, const std::string& chainId,
+    const crypto::Hash256& genesisId,
+    const crypto::CryptoPolicy& policy, const crypto::SignatureProvider& provider
+) {
+    const auto structural = validateProposerEquivocationStructure(evidence);
+    if (!structural.accepted()) {
+        return structural;
+    }
+    if (evidence.firstHeader().genesisId != genesisId) {
+        return {SlashingEvidenceValidationStatus::REJECTED,
+                "Proposer-equivocation evidence refers to a different genesis.",
+                structural.record()};
+    }
+    if (evidence.blockIndex() > maximumOffenseHeight || chainId.empty() ||
+        !history.hasSet(evidence.blockIndex())) {
+        return {SlashingEvidenceValidationStatus::REJECTED,
+                "Historical validator set is unavailable for proposer-equivocation evidence.",
+                structural.record()};
+    }
+    const auto& validators = history.setAt(evidence.blockIndex());
+    const auto expectedProposer = ProposerSchedule::selectProposer(
+        validators, chainId, evidence.blockIndex(), evidence.round());
+    if (!evidence.firstHeader().verify(expectedProposer, validators, policy, provider) ||
+        !evidence.secondHeader().verify(expectedProposer, validators, policy, provider)) {
+        return {SlashingEvidenceValidationStatus::REJECTED,
+                "Proposer-equivocation evidence has an invalid signature or unscheduled proposer.",
+                structural.record()};
+    }
+    return structural;
 }
 
 SlashingEvidenceValidationResult SlashingEvidenceVerifier::verifyDoubleVoteEvidence(

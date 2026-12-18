@@ -2,6 +2,7 @@
 #include "../common/TestFramework.hpp"
 
 #include "node/history/HistoryStore.hpp"
+#include "storage/StorageSchemaVersion.hpp"
 #include "../common/HashTestSupport.hpp"
 
 #include <iostream>
@@ -49,7 +50,9 @@ int main() {
                 contains(verify, "Checkpoint 16: ACCEPTED"),
             "checkpoint verify re-verifies QCs and snapshots");
 
-    require(contains(run(chain, {"storage", "status"}), "Storage schema version: 3"),
+    const auto schemaVersion = nodo::storage::StorageSchemaVersion::currentNodeDataDirectoryVersion();
+    require(contains(run(chain, {"storage", "status"}),
+                     "Storage schema version: " + std::to_string(schemaVersion)),
             "storage status reports the schema");
     require(contains(run(chain, {"storage", "status", "--json"}),
                      "\"historyLayout\":true"),

@@ -96,10 +96,10 @@ std::vector<VectorEntry> parseTopLevelVectors(const std::string &json) {
   std::vector<VectorEntry> result;
   const std::regex re(
       R"re("([^"]+)"\s*:\s*\{\s*"kind"\s*:\s*(\d+)\s*,\s*"size"\s*:\s*(\d+)\s*,\s*"bytes_hex"\s*:\s*"([0-9a-f]+)"\s*,\s*"sha256_hex"\s*:\s*"([0-9a-f]+)"\s*\})re");
-  const std::array<std::string, 14> domains{
+  const std::array<std::string, 15> domains{
       "GENESIS", "TXID",     "BLOCK",    "BODY",     "RECEIPT",
       "VOTE",    "PROPOSAL", "QC",       "EVIDENCE", "VALSET",
-      "PARAMS",  "ARTIFACT", "SNAPSHOT", "NET-MSG"};
+      "PARAMS",  "ARTIFACT", "SNAPSHOT", "NET-MSG", "PROPOSAL-HEADER"};
   auto begin = std::sregex_iterator(json.begin(), json.end(), re);
   auto end = std::sregex_iterator();
   for (auto it = begin; it != end; ++it) {
@@ -141,8 +141,8 @@ std::string extractNamedSubfieldHex(const std::string &json,
 void testPublishedFourteenKindAndHandshakeVectors() {
   const std::string json = loadVectorsJsonFile();
   const auto vectors = parseTopLevelVectors(json);
-  require(vectors.size() == 14U,
-          "v1-object-vectors.json must contain all 14 top-level kinds");
+  require(vectors.size() == 15U,
+          "v1-object-vectors.json must contain all 15 top-level kinds");
 
   const PrivateKeyBytes seed0 = filledDigest(0x01);
   const PrivateKeyBytes seed1 = filledDigest(0x02);
@@ -213,6 +213,10 @@ void testPublishedFourteenKindAndHandshakeVectors() {
       require(
           expectedSig == prop.signature,
           "deterministic Ed25519 signing must reproduce proposal vector signature");
+    } else if (decoded.kind == Kind::SIGNED_PROPOSAL_HEADER) {
+      require(Codec::verifySignedProposalHeader(
+                  std::get<Codec::SignedProposalHeader>(decoded.object), pub0),
+              "published compact proposal signature must verify");
     } else if (decoded.kind == Kind::NETWORK_ENVELOPE) {
       const auto &env = std::get<Codec::NetworkEnvelope>(decoded.object);
       require(Codec::verifyNetworkEnvelopeSignature(env, pub0),
@@ -254,7 +258,7 @@ void testPublishedFourteenKindAndHandshakeVectors() {
             "truncated byte must be rejected for top-level kind " + vec.name);
   }
 
-  // Verify unified pipeline gate across all 6 stages for all 14 vector objects.
+  // Verify the unified pipeline gate for every vector object at each stage.
   const std::array<Codec::PipelineStage, 6> stages{
       Codec::PipelineStage::PRODUCTION, Codec::PipelineStage::VOTING,
       Codec::PipelineStage::REPLAY,     Codec::PipelineStage::IMPORT,
@@ -269,7 +273,7 @@ void testPublishedFourteenKindAndHandshakeVectors() {
     }
   }
   const auto envelopeBytes =
-      nodo::crypto::hexDecode(vectors.back().bytesHex);
+      nodo::crypto::hexDecode(vectors.at(static_cast<std::size_t>(Kind::NETWORK_ENVELOPE) - 1).bytesHex);
   require(!Codec::verifyCanonicalObjectForStage(
               Codec::PipelineStage::SYNC, envelopeBytes, activeSet),
           "network admission must fail closed without an authenticated peer key");

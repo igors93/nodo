@@ -105,7 +105,7 @@ void testFinalizedEvidenceMustHavePenaltyAndDomainEffects() {
   consensus::ValidatorPenaltyLedger ledger;
   node::CanonicalSlashingTransition::applyEvidenceRecords(
       {record}, block.index(), block.timestamp(), history,
-      config::NetworkParameters::developmentLocal(),
+      config::NetworkParameters::developmentLocal(), nodo::test::testHash("genesis"),
       crypto::CryptoPolicy::developmentPolicy(), provider, ledger, validators,
       staking);
 

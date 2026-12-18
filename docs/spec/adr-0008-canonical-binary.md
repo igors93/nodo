@@ -1,16 +1,15 @@
 # ADR 0008: One versioned binary encoding for v1 consensus objects
 
-**Status:** accepted Phase 1 decision. The v1 primitive writer, domain hash and
-ordered Merkle construction have checked reference code and vectors. The
-`nodo/0.8` runtime still signs and hashes development text objects; Phase 2.1
-must replace those paths atomically before any node can advertise v1.
+**Status:** accepted Phase 1 decision with the roadmap 2.13 proposal-signing
+update. The reference codec and independent vectors specify the V1 bytes.
+The development runtime uses the separate profile in [ADR 0016](adr-0016-runtime-binary-profile.md).
 
 ## Decision
 
 There is exactly one consensus representation: the bytes defined here and in
 [protocol v1](protocol-v1.md). A top-level object is the eight-byte prefix
 `4e4f444f 0001 KKKK`, where `KKKK` is the big-endian `u16` kind in the closed
-1–14 registry. Every nested structured object is `u32(byte_length) ||
+1–15 registry. Every nested structured object is `u32(byte_length) ||
 schema_bytes`, without another prefix. Fixed hashes, keys and signatures are
 32, 32 and 64 raw bytes without a length. A `bytes` or `str` field has one
 big-endian `u32` byte length. A list has one big-endian `u32` count, then
@@ -18,12 +17,13 @@ length-delimited structured elements or fixed-size primitives. An optional
 has a single `00`/`01` flag followed by the value only for `01`. `i64` and
 `i128` use fixed-width two's-complement big-endian. No alternative decimal,
 text, JSON, protobuf,
-field map, padding, implicit default or extension encoding is accepted.
+field map, implicit default or extension encoding is accepted. The
+signed proposal header has a required zero-filled portion.
 
-For kinds 2, 6, 7 and 14, the signed preimage is the complete top-level
-prefix and fields **through but excluding** the signature field; no fake zero
-signature or signing timestamp is appended. Handshake and peer-record
-signatures use their separate exact encodings below. The signature is Ed25519
+For kinds 2, 6 and 14 the signed preimage runs from the top-level prefix
+through the last field before the signature. Kind 7 uses the unsigned
+kind 15 commitment described below. Handshake and peer-record signatures
+use their separate encodings below. The signature is Ed25519
 over the raw 32-byte
 `H(sign_domain, unsigned_preimage)` digest. The domain registry is closed:
 `SIGN/TX`, `SIGN/VOTE`, `SIGN/PROPOSAL`, `SIGN/ENVELOPE`,
@@ -36,6 +36,7 @@ The maximum **complete top-level size including the prefix** is 4096 bytes
 for a header, 1024 for a vote, 65536 for a receipt, 262144 for a transaction
 or evidence, 1048576 for genesis, body, QC, validator set or parameter set,
 and 4194304 for a proposal, finalized artifact, snapshot or network envelope.
+A signed proposal header is exactly 681 bytes.
 The transport frame is at most 5242880 bytes. Every list also has an absolute
 1048576-element bound and may have a lower field limit; count times minimum
 element size and length must fit the remaining input before allocating. A
@@ -48,11 +49,9 @@ two's-complement values, optional flags, UTF-8 NFC, enum ranges, sorted unique
 sets, type-specific payload shape and full input consumption. A nested object
 must consume **exactly** its declared length. Signature verification and
 state-dependent validation follow byte-level checks, never repair or normalize
-malformed input. DOUBLE_PROPOSAL evidence can carry proposals whose bodies
-carry evidence again; only the byte caps bound that nesting, so a decoder MUST
-validate all levels in work proportional to their size and without recursion
-that follows the input. The NFC check uses the real Unicode normalization
-algorithm; a character newer than the implementation's Unicode data counts as
+malformed input. DOUBLE_PROPOSAL evidence contains two fixed-size signed
+headers. Neither header can contain a body, certificate or nested evidence.
+The NFC check uses the real Unicode normalization algorithm; a character newer than the implementation's Unicode data counts as
 an ordinary starter. The decoder does not accept unknown fields and never falls
 back to the development text parser. Bytes used as identifiers obey the ASCII
 alphabet stated for that field. This is a hard fork from `nodo/0.8` text
@@ -64,7 +63,8 @@ reinterpretation of old storage.
 Field order is fixed. The names below refer to the exact primitive and
 structured encodings above; `list<T>` and `optional<T>` use the stated count
 and flag. Every reference to another top-level kind uses its **nested**
-schema bytes with a length, not another prefix. The full header, transaction,
+schema bytes with a length. Evidence stores its two signed objects as
+opaque byte fields with their own top-level prefixes. The full header, transaction,
 vote and network message fields and transaction-specific payloads appear in
 protocol v1 sections 4–6.
 
@@ -84,6 +84,31 @@ protocol v1 sections 4–6.
 | 12 finalized artifact | `header:header, body:body, receipts:list<receipt>, parent_qc:optional<qc>, final_qc:qc` |
 | 13 state snapshot | `height:u64, header_id:hash, protocol_version:u16, rule_set_hash:hash, state_root:hash, state_leaves:list<state_leaf>, finality_path:list<qc>` |
 | 14 network envelope | `chain_id:str, genesis_hash:hash, type:u16, sender_id:hash, sequence:u64, created_at:i64, ttl_seconds:u32, payload:bytes, payload_hash:hash, signature:sig` |
+| 15 signed proposal header | `header_bytes:bytes, zero_padding:raw, has_valid_round:u8, valid_round:u64, prevote_qc_hash:hash, signature:sig` |
+
+### Proposal commitment and equivocation evidence
+
+In kind 15, `header_bytes` holds the canonical kind 3 field bytes without
+the top-level prefix. Its length and the exact number of zero bytes that
+follow are determined by the header encoding. The bytes and zero padding
+together occupy 564 bytes, excluding the length. The round-presence byte is
+`00` or `01`. When absent, the round and hash are zero. When present,
+`valid_round` is strictly less than the header round and `prevote_qc_hash`
+is the nonzero `H("QC", complete_top_level_prevote_qc_bytes)`.
+
+The proposer signs the first 617 bytes of the resulting kind 15 object
+under `SIGN/PROPOSAL`. The full kind 7 proposal carries that same signature
+and supplies the body and optional PREVOTE QC. Its validator derives kind 15
+from those fields and checks the body's size and commitments against the signed
+header. The signed `body_root` authenticates all body bytes, including system
+records. Any detached certificate must match its signed hash and valid round.
+
+Kind 9 evidence uses tag 1 for two complete signed votes (kind 6) and tag 2
+for two complete signed proposal headers (kind 15). In either case the two
+byte strings are strictly lexicographically ordered. Tag 2 always encodes to
+1379 bytes, including the top-level prefix, tag and both length fields. Proof
+validation compares network, genesis, height, round and proposer, requires
+different block IDs and verifies both signatures using the historical key.
 
 Parameter-set fields in exact order and type are
 `epoch_length_blocks:u64, target_block_seconds:u64,
@@ -171,10 +196,9 @@ stable membership-proof tree shape.
 
 The C++ `V1EncodingPrimitives` supplies framing, byte caps, domain hashing and
 Merkle roots and never treats an opaque payload as valid. `V1CanonicalCodec`
-implements typed encoders and strict decoders for **all 14 kinds**, all 13
+implements typed encoders and strict decoders for **all 15 kinds**, all 13
 transaction payloads, all five closed governance actions under
 [ADR 0011](adr-0011-fixed-function-v1.md), all 13 state domains and all 21
 message payloads. One fail-closed gate applies re-encoding and signature
 verification to production, voting, storage, replay, import and sync inputs.
-`nodo/0.8` remains a separate development protocol and cannot claim v1 wire
-or signature compatibility; a v1 node must not fall back to its text codecs.
+The development runtime uses the binary profile defined in ADR 0016.

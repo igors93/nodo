@@ -25,7 +25,7 @@ DAY = 86400
 MAX_LIST = 1048576
 CAPS = {1: 1048576, 2: 262144, 3: 4096, 4: 1048576, 5: 65536, 6: 1024,
         7: 4194304, 8: 1048576, 9: 262144, 10: 1048576, 11: 1048576,
-        12: 4194304, 13: 4194304, 14: 4194304}
+        12: 4194304, 13: 4194304, 14: 4194304, 15: 681}
 SIGN_DOMAINS = {"SIGN/TX", "SIGN/VOTE", "SIGN/PROPOSAL", "SIGN/ENVELOPE",
                 "SIGN/HANDSHAKE", "SIGN/PEER"}
 
@@ -346,7 +346,7 @@ def evidence(r: Reader, raw: bytes) -> dict:
         need(a["block"] != b["block"], "votes do not conflict")
     else:
         need(kind == 2, "unknown evidence kind")
-        a, b = (top_level(x, 7)["header"] for x in (first, second))
+        a, b = (top_level(x, 15)["header"] for x in (first, second))
         same = ("chain", "genesis", "height", "round", "proposer")
         need(a["id"] != b["id"], "proposals do not conflict")
     need(all(a[k] == b[k] for k in same), "evidence for different positions")
@@ -392,6 +392,23 @@ def receipt(r: Reader, raw: bytes) -> None:
     r.take(48)
     r.ids(256)
     r.id()
+
+
+@reader
+def signed_proposal_header(r: Reader, raw: bytes) -> dict:
+    need(len(raw) == CAPS[15] - 8, "fixed signed proposal header length")
+    head_bytes = r.blob(564)
+    head = header(head_bytes)
+    need(not any(r.take(564 - len(head_bytes))), "header padding is zero")
+    has_round, valid_round, qc_hash = r.u8(), r.u64(), r.id()
+    need(has_round <= 1, "valid round presence is boolean")
+    need(head["height"] > 0, "proposal height is positive")
+    if has_round:
+        need(valid_round < head["round"] and any(qc_hash), "valid round and QC hash")
+    else:
+        need(valid_round == 0 and not any(qc_hash), "absent proof fields are zero")
+    r.sig()
+    return {"header": head}
 
 
 @reader
@@ -698,7 +715,7 @@ def network_envelope(r: Reader, raw: bytes) -> dict:
 SCHEMAS = {1: genesis, 2: transaction, 3: header, 4: body, 5: receipt, 6: vote,
            7: proposal, 8: quorum_certificate, 9: evidence, 10: validator_set,
            11: parameter_set, 12: finalized_artifact, 13: state_snapshot,
-           14: network_envelope}
+           14: network_envelope, 15: signed_proposal_header}
 
 
 def top_level(raw: bytes, only: int | None = None):
@@ -743,6 +760,8 @@ def verify_files(objects: dict, vectors: dict) -> list[tuple[str, bytes]]:
               for v in vectors["system_records"]]
     valid += [("top_level", x(v["envelope_hex"]))
               for v in vectors["network_messages"]]
+    valid += [("top_level", x(v["bytes_hex"]))
+              for v in vectors["double_proposal_evidence"]]
     for schema, raw in valid:
         try:
             DECODERS[schema](raw)
@@ -785,6 +804,13 @@ def verify_files(objects: dict, vectors: dict) -> list[tuple[str, bytes]]:
         check(h("RECORD", x(v["record_hex"])).hex() == v["record_id_hex"],
               f"system record {v['name']}")
     signer = x(objects["signer_public_key_hex"])
+    for v in vectors["double_proposal_evidence"]:
+        raw = x(v["bytes_hex"])
+        check(h("EVIDENCE", raw).hex() == v["id_hex"], "double-proposal evidence ID")
+        r = Reader(raw[9:])
+        for signed_header in (r.blob(CAPS[15]), r.blob(CAPS[15])):
+            check(verify_domain("SIGN/PROPOSAL", signed_header[:-64], signer,
+                                signed_header[-64:]), "double-proposal evidence signature")
     for v in vectors["network_messages"]:
         raw, payload = x(v["envelope_hex"]), x(v["payload_hex"])
         check(h("NET-PAYLOAD", payload).hex() == v["payload_hash_hex"]

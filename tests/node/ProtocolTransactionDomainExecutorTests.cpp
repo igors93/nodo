@@ -103,7 +103,7 @@ void testCanonicalDomainHandlersAndDeterministicReplay() {
   auto run = [&](std::shared_ptr<node::ProtocolExecutionState> tracker) {
     auto factory = node::makeProtocolDomainExecutorFactory(
         base.state, core::ValidatorSetHistory(),
-        config::NetworkParameters::developmentLocal(), tracker);
+        config::NetworkParameters::developmentLocal(), nodo::test::testHash("genesis"), tracker);
     auto executor = factory();
     core::AccountStateView view = accounts();
 
@@ -229,7 +229,7 @@ void testWithdrawalCannotDrainStillSlashableVotingWeight() {
 
   auto factory = node::makeProtocolDomainExecutorFactory(
       base.state, history, config::NetworkParameters::developmentLocal(),
-      nullptr);
+      nodo::test::testHash("genesis"), nullptr);
   auto executor = factory();
   const auto result = executor->applyStakeWithdraw(
       tx(core::TransactionType::STAKE_WITHDRAW, base.validatorAddress,
@@ -245,7 +245,7 @@ void testValidatorRegistrationExitAndUnjail() {
   auto tracker = std::make_shared<node::ProtocolExecutionState>(base.state);
   auto factory = node::makeProtocolDomainExecutorFactory(
       base.state, core::ValidatorSetHistory(),
-      config::NetworkParameters::developmentLocal(), tracker);
+      config::NetworkParameters::developmentLocal(), nodo::test::testHash("genesis"), tracker);
   auto executor = factory();
   core::AccountStateView view = accounts();
 
@@ -293,7 +293,7 @@ void testValidatorRegistrationExitAndUnjail() {
       std::make_shared<node::ProtocolExecutionState>(jailed.state);
   auto jailedFactory = node::makeProtocolDomainExecutorFactory(
       jailed.state, core::ValidatorSetHistory(),
-      config::NetworkParameters::developmentLocal(), jailedTracker);
+      config::NetworkParameters::developmentLocal(), nodo::test::testHash("genesis"), jailedTracker);
   auto jailedExecutor = jailedFactory();
   const auto unjailed =
       execute(tx(core::TransactionType::VALIDATOR_UNJAIL_REQUEST,

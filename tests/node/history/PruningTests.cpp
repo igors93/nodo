@@ -317,16 +317,16 @@ void testLegacyLightPolicyIsNeutralized(const HistoryChainFixture &chain) {
 
 void testExplicitMigration(const HistoryChainFixture &chain) {
   const DirectoryCopy copy(chain, "migration");
-  require(StorageMigration::schemaVersion(copy.directory()) ==
-                  storage::StorageSchemaVersion::currentNodeDataDirectoryVersion() &&
+  const auto schemaVersion = storage::StorageSchemaVersion::currentNodeDataDirectoryVersion();
+  require(StorageMigration::schemaVersion(copy.directory()) == schemaVersion &&
               StorageMigration::supportsHistoryLayout(copy.directory()),
-          "a current version 3 directory supports the history layout");
+          "the current storage schema supports the history layout");
   const StorageMigrationResult current = StorageMigration::migrate(copy.directory());
-  require(current.success && current.fromVersion == 3 &&
-              current.toVersion == 3 && current.actions.empty(),
+  require(current.success && current.fromVersion == schemaVersion &&
+              current.toVersion == schemaVersion && current.actions.empty(),
           "migration is idempotent on a current directory");
 
-  for (const std::uint64_t legacyVersion : {std::uint64_t{1}, std::uint64_t{2}}) {
+  for (std::uint64_t legacyVersion = 1; legacyVersion < schemaVersion; ++legacyVersion) {
     storage::AtomicFile::writeTextFile(
         copy.directory().storageSchemaVersionPath(),
         storage::StorageSchemaVersion(
@@ -335,7 +335,7 @@ void testExplicitMigration(const HistoryChainFixture &chain) {
             .toFileContents());
     require(StorageMigration::schemaVersion(copy.directory()) == 0 &&
                 !StorageMigration::supportsHistoryLayout(copy.directory()),
-            "legacy text-format schema directory is rejected");
+            "legacy storage schema directory is rejected");
     require(HistoryPruningEngine::run(copy.directory(),
                                       HistoryChainFixture::genesis(),
                                       normalOptions(),
@@ -346,7 +346,7 @@ void testExplicitMigration(const HistoryChainFixture &chain) {
             "legacy schema directory refuses to load");
     const StorageMigrationResult refused = StorageMigration::migrate(copy.directory());
     require(!refused.success,
-            "legacy text-format directories have no in-place migration");
+            "legacy storage schemas have no in-place migration");
   }
 }
 

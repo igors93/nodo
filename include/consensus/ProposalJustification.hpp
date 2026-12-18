@@ -21,15 +21,9 @@ std::string proposalJustificationTypeToString(ProposalJustificationType type);
  * a block proposal when nominating a block different from what quorum may
  * already be locked on from an earlier round.
  *
- * Security principle:
- * A validator that already PRECOMMITted (locked) on a block may only vote
- * for a conflicting block if 2/3+ voting weight already proved — via a real
- * QuorumCertificate — that it precommitted to that exact block in a round at
- * least as recent as the lock. This is the only thing that makes it safe to
- * unlock: without it, two conflicting blocks could each gather enough votes
- * to finalize at the same height. This type makes that proof a first-class,
- * always-well-formed value instead of an opaque string that callers had to
- * know, by convention, to interpret as a serialized QuorumCertificate.
+ * A validator locked on a conflicting block can vote for the candidate only
+ * with a valid PREVOTE QC for that candidate from a round at least as recent
+ * as its lock and earlier than the current proposal round.
  */
 class ProposalJustification {
 public:

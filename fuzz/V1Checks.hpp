@@ -156,7 +156,7 @@ inline void checkV1Rules(const V1::NetworkEnvelope &envelope) {
 // The remaining kinds carry no rule beyond canonical encoding here.
 template <typename Other> void checkV1Rules(const Other &) {}
 
-// Decodes any of the 14 top-level kinds. `only` keeps a target on its kind.
+// Decodes any top-level kind. `only` keeps a target on its kind.
 inline void checkV1TopLevel(const Bytes &bytes,
                             std::optional<V1::Kind> only = std::nullopt) {
   constexpr const char *kName = "V1CanonicalCodec::decodeTopLevel";

@@ -40,10 +40,11 @@ public:
       ProtocolExecutionState state,
       core::ValidatorSetHistory validatorSetHistory,
       config::NetworkParameters networkParameters,
+    crypto::Hash256 genesisId,
       std::shared_ptr<ProtocolExecutionState> tracker)
       : m_state(std::move(state)),
         m_validatorSetHistory(std::move(validatorSetHistory)),
-        m_networkParameters(std::move(networkParameters)),
+        m_networkParameters(std::move(networkParameters)), m_genesisId(genesisId),
         m_tracker(std::move(tracker)), m_blockSupplyBefore(m_state.supply),
         m_burnRecords(m_state.burns) {
     refreshDomains();
@@ -419,7 +420,7 @@ public:
             throw std::invalid_argument("Invalid protocol crypto context.");
           CanonicalSlashingTransition::applyEvidenceRecords(
               protocolRecords, blockHeight, blockTimestamp,
-              m_validatorSetHistory, m_networkParameters,
+              m_validatorSetHistory, m_networkParameters, m_genesisId,
               cryptoContext.policy(), cryptoContext.signatureProvider(),
               m_state.penaltyLedger, m_state.validators, m_state.staking);
           synchronizePenaltyState(blockHeight);
@@ -440,6 +441,7 @@ private:
   ProtocolExecutionState m_state;
   core::ValidatorSetHistory m_validatorSetHistory;
   config::NetworkParameters m_networkParameters;
+  crypto::Hash256 m_genesisId;
   std::shared_ptr<ProtocolExecutionState> m_tracker;
   utils::Amount m_blockSupplyBefore;
   std::vector<economics::BurnRecord> m_burnRecords;
@@ -564,13 +566,14 @@ core::TransactionDomainExecutorFactory makeProtocolDomainExecutorFactory(
     ProtocolExecutionState initialState,
     core::ValidatorSetHistory validatorSetHistory,
     config::NetworkParameters networkParameters,
+    crypto::Hash256 genesisId,
     std::shared_ptr<ProtocolExecutionState> resultTracker) {
   return [state = std::move(initialState),
           history = std::move(validatorSetHistory),
-          params = std::move(networkParameters),
+          params = std::move(networkParameters), genesisId,
           tracker = std::move(resultTracker)]() mutable {
     return std::make_unique<ProtocolTransactionDomainExecutor>(state, history,
-                                                               params, tracker);
+                                                               params, genesisId, tracker);
   };
 }
 

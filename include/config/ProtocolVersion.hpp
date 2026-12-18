@@ -33,7 +33,9 @@ namespace nodo::config {
 // all differ from nodo/0.11. Text encodings have no decoder any more, so
 // nodo/0.11 peers, genesis documents, key files and data directories are
 // rejected; there is no in-place migration.
-inline constexpr const char *kProtocolVersion = "nodo/0.12";
+// nodo/0.13 (roadmap 2.13): fixed-size signed proposal headers and PREVOTE
+// proof-of-lock certificates replace the previous proposal and evidence bytes.
+inline constexpr const char *kProtocolVersion = "nodo/0.13";
 
 } // namespace nodo::config
 

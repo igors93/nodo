@@ -32,8 +32,9 @@ quorumCertificateBuildStatusToString(QuorumCertificateBuildStatus status);
 
 /*
  * QuorumCertificate is a compact, deterministic proof that enough registered
- * validators with verified BLS12-381 Proofs of Possession precommitted to the
- * same block in the same consensus round.
+ * validators with verified BLS12-381 proofs of possession voted for the same
+ * block, round and step. PRECOMMIT is used for finality. A proposal may carry
+ * a PREVOTE certificate as proof of lock.
  *
  * Instead of carrying O(n) individual ValidatorVoteRecord objects, it carries:
  * - a canonical LSB-first signer bitmap indexing
@@ -57,12 +58,14 @@ public:
                     std::vector<std::uint8_t> signerBitmap,
                     std::vector<std::int64_t> voteTimestamps,
                     std::string voteReasonHash,
-                    std::string aggregateSignature);
+                    std::string aggregateSignature,
+                    ValidatorVoteDecision decision = ValidatorVoteDecision::PRECOMMIT);
 
   std::uint64_t blockIndex() const;
   const crypto::Hash256 &blockHash() const;
   const crypto::Hash256 &previousHash() const;
   std::uint64_t round() const;
+  ValidatorVoteDecision decision() const;
   std::uint64_t requiredVotingWeight() const;
   std::uint64_t totalVotingWeight() const;
   std::uint64_t signedVotingWeight() const;
@@ -96,14 +99,17 @@ public:
 
   bool verify(const core::ValidatorRegistry &validatorRegistry,
               const crypto::CryptoPolicy &policy,
-              const crypto::SignatureProvider &provider) const;
+              const crypto::SignatureProvider &provider,
+              ValidatorVoteDecision expectedDecision = ValidatorVoteDecision::PRECOMMIT) const;
 
   // Canonical bytes: the signer bitmap and the 96-byte aggregate are raw bytes.
   std::string encode() const;
 
   // Throws for anything but the canonical bytes of one structurally valid
-  // certificate. Signatures are checked by verify().
-  static QuorumCertificate decode(std::string_view bytes);
+  // certificate for the expected step. Signatures are checked by verify().
+  static QuorumCertificate decode(
+      std::string_view bytes,
+      ValidatorVoteDecision expectedDecision = ValidatorVoteDecision::PRECOMMIT);
 
   // H("QC", encode()).
   crypto::Hash256 certificateHash() const;
@@ -121,6 +127,7 @@ private:
   std::vector<std::int64_t> m_voteTimestamps;
   std::string m_voteReasonHash;
   std::string m_aggregateSignature;
+  ValidatorVoteDecision m_decision = ValidatorVoteDecision::PRECOMMIT;
 };
 
 class QuorumCertificateBuildResult {
@@ -164,7 +171,8 @@ public:
                  const crypto::CryptoPolicy &policy,
                  const crypto::SignatureProvider &provider,
                  std::uint64_t thresholdNumerator = 2,
-                 std::uint64_t thresholdDenominator = 3);
+                 std::uint64_t thresholdDenominator = 3,
+                 ValidatorVoteDecision decision = ValidatorVoteDecision::PRECOMMIT);
 };
 
 } // namespace nodo::consensus

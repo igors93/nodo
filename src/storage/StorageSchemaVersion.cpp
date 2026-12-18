@@ -155,16 +155,14 @@ std::string StorageSchemaVersion::nodeDataDirectorySchemaId() {
   return "NODO_NODE_DATA_DIRECTORY";
 }
 
-// Version 3 stores every protocol object in the binary runtime encoding (ADR
-// 0016). Versions 1 and 2 hold the text objects of nodo/0.11 and earlier, whose
-// IDs and signatures cover other bytes, so they can be neither read nor
-// converted and are refused.
+// Version 4 stores equivocation evidence as two signed proposal headers.
+// Version 3 used signatures over a different proposal preimage.
 std::uint64_t StorageSchemaVersion::currentNodeDataDirectoryVersion() {
-  return 3;
+  return 4;
 }
 
 std::uint64_t StorageSchemaVersion::minimumSupportedNodeDataDirectoryVersion() {
-  return 3;
+  return 4;
 }
 
 StorageSchemaVersion StorageSchemaVersion::currentNodeDataDirectorySchema() {

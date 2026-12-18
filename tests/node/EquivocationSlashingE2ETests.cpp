@@ -2,10 +2,8 @@
 // a scheduled proposer signs and broadcasts two different valid blocks at the
 // same (height, round) — proposer equivocation. Honest peers
 // must detect the conflicting signed proposals
-// (ConsensusEventLoop::processBlockProposals already does this whenever it
-// holds a pending candidate from a proposer and receives a second,
-// different, validly-signed proposal from that same proposer for the same
-// height/round), turn it into finalized ProposerEquivocationEvidence, and
+// by comparing signed headers for the same proposer, height and round,
+// turn them into finalized ProposerEquivocationEvidence, and
 // the already-existing canonical slashing pipeline
 // (CanonicalSlashingTransition, wired into block finalization) must apply a
 // real penalty to the offending validator's stake — observable via
@@ -99,7 +97,7 @@ int runEquivocatingProposerChild(std::size_t nodeIndex, const NodeSpecs &specs,
     for (const std::size_t peerIndex : topology.at(nodeIndex)) {
       const p2p::PeerMetadata meta(
           specs[peerIndex].nodeId,
-          p2p::PeerEndpoint("127.0.0.1", specs[peerIndex].p2pPort), "", now,
+          p2p::PeerEndpoint("127.0.0.1", specs[peerIndex].p2pPort), {}, now,
           now, 0, false);
       orchestrator.registerBootstrapPeer(meta, now);
     }

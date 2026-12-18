@@ -17,6 +17,17 @@ namespace nodo::consensus {
 
 namespace {
 
+bool isCertificateDecision(ValidatorVoteDecision decision) {
+  return decision == ValidatorVoteDecision::PREVOTE ||
+         decision == ValidatorVoteDecision::PRECOMMIT;
+}
+
+serialization::ObjectKind certificateKind(ValidatorVoteDecision decision) {
+  return decision == ValidatorVoteDecision::PREVOTE
+             ? serialization::ObjectKind::PREVOTE_QUORUM_CERTIFICATE
+             : serialization::ObjectKind::QUORUM_CERTIFICATE;
+}
+
 std::size_t popcountByte(std::uint8_t byte) {
   std::size_t count = 0;
   for (std::uint8_t value = byte; value != 0U; value &= static_cast<std::uint8_t>(value - 1U)) {
@@ -65,7 +76,7 @@ QuorumCertificate::QuorumCertificate(
     std::uint64_t signedVotingWeight, crypto::Hash256 validatorSetRoot,
     std::vector<std::uint8_t> signerBitmap,
     std::vector<std::int64_t> voteTimestamps, std::string voteReasonHash,
-    std::string aggregateSignature)
+    std::string aggregateSignature, ValidatorVoteDecision decision)
     : m_blockIndex(blockIndex), m_blockHash(blockHash),
       m_previousHash(previousHash), m_round(round),
       m_requiredVotingWeight(requiredVotingWeight),
@@ -75,7 +86,7 @@ QuorumCertificate::QuorumCertificate(
       m_signerBitmap(std::move(signerBitmap)),
       m_voteTimestamps(std::move(voteTimestamps)),
       m_voteReasonHash(std::move(voteReasonHash)),
-      m_aggregateSignature(std::move(aggregateSignature)) {}
+      m_aggregateSignature(std::move(aggregateSignature)), m_decision(decision) {}
 
 std::uint64_t QuorumCertificate::blockIndex() const { return m_blockIndex; }
 
@@ -88,6 +99,8 @@ const crypto::Hash256 &QuorumCertificate::previousHash() const {
 }
 
 std::uint64_t QuorumCertificate::round() const { return m_round; }
+
+ValidatorVoteDecision QuorumCertificate::decision() const { return m_decision; }
 
 std::uint64_t QuorumCertificate::requiredVotingWeight() const {
   return m_requiredVotingWeight;
@@ -245,7 +258,7 @@ bool QuorumCertificate::allVotesAtOrAfter(std::int64_t timestamp) const {
 }
 
 bool QuorumCertificate::isStructurallyValid() const {
-  if (m_blockIndex == 0 || m_round == 0 || m_requiredVotingWeight == 0 ||
+  if (!isCertificateDecision(m_decision) || m_blockIndex == 0 || m_round == 0 || m_requiredVotingWeight == 0 ||
       m_totalVotingWeight == 0 || m_signedVotingWeight == 0) {
     return false;
   }
@@ -296,8 +309,9 @@ bool QuorumCertificate::isStructurallyValid() const {
 
 bool QuorumCertificate::verify(const core::ValidatorRegistry &validatorRegistry,
                                const crypto::CryptoPolicy &policy,
-                               const crypto::SignatureProvider &provider) const {
-  if (!isStructurallyValid()) {
+                               const crypto::SignatureProvider &provider,
+                               ValidatorVoteDecision expectedDecision) const {
+  if (m_decision != expectedDecision || !isStructurallyValid()) {
     return false;
   }
 
@@ -380,7 +394,7 @@ bool QuorumCertificate::verify(const core::ValidatorRegistry &validatorRegistry,
 
       messages.push_back(ValidatorVoteRecord::buildAggregateSigningPayload(
           m_blockIndex, m_blockHash, m_previousHash, m_round,
-          ValidatorVoteDecision::PRECOMMIT, m_voteReasonHash,
+          m_decision, m_voteReasonHash,
           m_voteTimestamps[position]));
       verifiedSigners.push_back(*verifiedKey);
     }
@@ -401,7 +415,7 @@ bool QuorumCertificate::verify(const core::ValidatorRegistry &validatorRegistry,
 
 std::string QuorumCertificate::encode() const {
   serialization::CanonicalWriter writer =
-      serialization::beginObject(serialization::ObjectKind::QUORUM_CERTIFICATE);
+      serialization::beginObject(certificateKind(m_decision));
   writer.writeUInt64(m_blockIndex);
   writer.writeHash(m_blockHash);
   writer.writeHash(m_previousHash);
@@ -420,10 +434,11 @@ std::string QuorumCertificate::encode() const {
   return writer.byteString();
 }
 
-QuorumCertificate QuorumCertificate::decode(std::string_view bytes) {
+QuorumCertificate QuorumCertificate::decode(std::string_view bytes,
+                                             ValidatorVoteDecision expectedDecision) {
   // The largest bitmap addresses 131072 signers, each with one timestamp.
   serialization::CanonicalReader reader = serialization::openObject(
-      serialization::ObjectKind::QUORUM_CERTIFICATE, bytes, 2U * 1024U * 1024U);
+      certificateKind(expectedDecision), bytes, 2U * 1024U * 1024U);
   const std::uint64_t blockIndex = reader.readUInt64();
   const crypto::Hash256 blockHash = reader.readHash();
   const crypto::Hash256 previousHash = reader.readHash();
@@ -448,7 +463,7 @@ QuorumCertificate QuorumCertificate::decode(std::string_view bytes) {
       blockIndex, blockHash, previousHash, round, requiredVotingWeight,
       totalVotingWeight, signedVotingWeight, validatorSetRoot,
       std::move(signerBitmap), std::move(voteTimestamps),
-      std::move(voteReasonHash), std::move(aggregateSignature));
+      std::move(voteReasonHash), std::move(aggregateSignature), expectedDecision);
   if (!certificate.isStructurallyValid()) {
     throw std::invalid_argument(
         "Encoded QuorumCertificate is structurally invalid.");
@@ -538,8 +553,8 @@ QuorumCertificateBuildResult QuorumCertificateBuilder::buildFromVotes(
     const core::ValidatorRegistry &validatorRegistry,
     const crypto::CryptoPolicy &policy,
     const crypto::SignatureProvider &provider, std::uint64_t thresholdNumerator,
-    std::uint64_t thresholdDenominator) {
-  if (blockIndex == 0 || round == 0 || blockHash.isZero() ||
+    std::uint64_t thresholdDenominator, ValidatorVoteDecision decision) {
+  if (!isCertificateDecision(decision) || blockIndex == 0 || round == 0 || blockHash.isZero() ||
       previousHash.isZero() || candidateVotes.empty()) {
     return QuorumCertificateBuildResult::rejected(
         QuorumCertificateBuildStatus::INVALID_INPUT,
@@ -613,10 +628,12 @@ QuorumCertificateBuildResult QuorumCertificateBuilder::buildFromVotes(
           "Vote targets a different block or round.");
     }
 
-    if (vote.decision() != ValidatorVoteDecision::PRECOMMIT) {
+    if (vote.decision() != decision) {
       return QuorumCertificateBuildResult::rejected(
           QuorumCertificateBuildStatus::CONFLICTING_VOTE,
-          "Only PRECOMMIT votes can build a quorum certificate.");
+          decision == ValidatorVoteDecision::PRECOMMIT
+              ? "Only PRECOMMIT votes can build a finality quorum certificate."
+              : "Only PREVOTE votes can build a proof-of-lock certificate.");
     }
 
     if (!commonReasonHash.has_value()) {
@@ -723,9 +740,9 @@ QuorumCertificateBuildResult QuorumCertificateBuilder::buildFromVotes(
       blockIndex, blockHash, previousHash, round, requiredWeight,
       totalVotingWeight, signedWeight, validatorRegistry.validatorSetRoot(),
       std::move(signerBitmap), std::move(voteTimestamps),
-      commonReasonHash.value_or(""), std::move(aggregateSignature));
+      commonReasonHash.value_or(""), std::move(aggregateSignature), decision);
 
-  if (!certificate.verify(validatorRegistry, policy, provider)) {
+  if (!certificate.verify(validatorRegistry, policy, provider, decision)) {
     return QuorumCertificateBuildResult::rejected(
         QuorumCertificateBuildStatus::INVALID_VOTE,
         "Built quorum certificate failed verification.");

@@ -1,3 +1,4 @@
+#include "../common/ProposerEquivocationFixtures.hpp"
 #include "../common/RawLedgerRecord.hpp"
 #include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
@@ -197,16 +198,8 @@ void test_garbage_validator_penalty_payload_fails() {
 }
 
 void test_valid_proposer_equivocation_slashing_evidence_passes() {
-    const consensus::ProposerEquivocationEvidence evidence(
-        "SignedBlockProposalMessage{schema=NODO_BLOCK_PROPOSAL_V1;blockHash=block-a}\nBlockA",
-        "SignedBlockProposalMessage{schema=NODO_BLOCK_PROPOSAL_V1;blockHash=block-b}\nBlockB",
-        "validator-proposer-alpha",
-        7,
-        2,
-        nodo::test::testHash("block-a"),
-        nodo::test::testHash("block-b"),
-        kTs
-    );
+    const auto evidence = nodo::test::makeProposerEquivocation(
+        "block-a", "block-b", kTs);
     const LedgerRecord record = LedgerRecord::fromSlashingEvidencePayload(
         evidence.evidenceId(), evidence.encode(), kTs
     );

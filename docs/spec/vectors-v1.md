@@ -5,7 +5,7 @@ hash rules in [protocol v1](protocol-v1.md). Hex is lowercase; spaces in the
 examples are visual separators and are **not** serialized. The transaction
 example is an **encoding fixture only**: its synthetic key/signature and fee
 do not make it a valid transaction. The separate
-[14-kind object vectors](v1-object-vectors.json) contain full encoded bytes for
+[15-kind object vectors](v1-object-vectors.json) contain full encoded bytes for
 every top-level consensus kind, including verifiable Ed25519 signatures on a
 transaction, vote, proposal and envelope. They are encoding and signature
 fixtures, not a claim that their block executes against a valid chain state.
@@ -25,7 +25,8 @@ check each part on its own. They are generated without any node code by
 | `hashes` | `H(domain, input)` digests |
 | `merkle_roots` | Roots of all four kinds, from empty to unbalanced trees |
 | `identities` | Account, validator and peer IDs of four public keys |
-| `object_ids` | Domain, and resulting ID, of each of the 14 top-level objects |
+| `object_ids` | Domain, and resulting ID, of each of the 15 top-level objects |
+| `double_proposal_evidence` | Two fixed-size signed headers and the resulting evidence ID |
 | `signatures` | For all six signing domains: preimage, digest, secret seed, public key and Ed25519 signature |
 | `invalid_signatures` | High S, wrong or unknown domain, wrong key, other chain, unhashed preimage, changed R |
 | `transactions` | A signed transaction and ID for all 13 types and all five governance actions |
@@ -92,8 +93,9 @@ appended. A duplicate input ID is rejected by the transaction validity layer.
 
 The linked JSON file supplies each complete `bytes_hex`, size, kind and raw
 SHA-256 checksum. The checksum below is for transfer integrity; consensus IDs
-still use the domain-separated `H` rule above. The four signed kinds use the
-public key and signatures recorded in that file. Nested objects have the same
+still use the domain-separated `H` rule above. The full proposal and its
+compact header share the same Ed25519 signature.
+The proposal fixture has a PREVOTE QC for valid round zero. Nested objects have the same
 schema bytes with a `u32` length and without a second eight-byte prefix.
 
 | Kind | Object | Bytes | Raw SHA-256 |
@@ -104,7 +106,7 @@ schema bytes with a `u32` length and without a second eight-byte prefix.
 | 4 | block body | 265 | `af8b065d5f6ec46e66e169b63e2b7a0ac22ed8f780aa6e7b32bb43303208a9dc` |
 | 5 | receipt | 92 | `1e6fdd8115d12573028ac90a47e481351bd6f13a7d25a6f6ff417c674587915e` |
 | 6 | vote | 202 | `81a53194975d3ecd81d11cf678a87547a0f205395e9705ecc1eaca6ed22880f2` |
-| 7 | proposal | 843 | `9c37ab0b11eff67cca8d53e3d956738255f37e0bb91f7bbb77801f96a7533e44` |
+| 7 | proposal | 1757 | `27514886ce4bb43420f1a6213465961719f524d0f6d7a09f2ddf2675ab58b283` |
 | 8 | quorum certificate | 910 | `48a03beb82aedc7f30eee0c90b2329bd07cfc7be795266ec1427c8003c0d5dc0` |
 | 9 | evidence | 421 | `322a28a6964ccc262d8abb2126063ad142438b68a0348802815e368e9ade6076` |
 | 10 | validator set | 448 | `32ff9166c940091bb17a58c7d203aed81b966b316e1aee3b47d20d12a46fa381` |
@@ -112,6 +114,7 @@ schema bytes with a `u32` length and without a second eight-byte prefix.
 | 12 | finalized artifact | 1776 | `868974e835dedf7185f69f770cdc221077246dc34be4267980aad0a51186991c` |
 | 13 | state snapshot | 1121 | `113bf1df9967097ccf7156da30d0b7f13ea11497b6b61c8dc585c92a0e516ed9` |
 | 14 | network envelope | 404 | `f484b18791a0db43d3ddaf09992a05ac5917e8f4758315d130658831caac87b4` |
+| 15 | signed proposal header | 681 | `d20c38213b7a2c10a4f67f70ebb427d67871ccd2c726810c844ad2f8007ae711` |
 
 ## Protocol upgrade vectors
 

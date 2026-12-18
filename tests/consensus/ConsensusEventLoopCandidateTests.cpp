@@ -1,6 +1,7 @@
 #include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "../common/ConsensusPhaseTestFixtures.hpp"
+#include "../common/ProposerEquivocationFixtures.hpp"
 #include "config/NetworkParameters.hpp"
 #include "node/consensus/BlockProductionPhase.hpp"
 #include "node/consensus/ConsensusEventLoop.hpp"
@@ -294,6 +295,71 @@ void testConflictingVoteCreatesEvidenceImmediately() {
           "Gossiped evidence must match the stored double-vote evidence.");
 }
 
+void testMaximumProposalsProduceCompactGossipEvidence() {
+  const auto validators = makeValidators(1);
+  const auto genesis = makeGenesis(validators, "maximum-proposal-evidence");
+  auto runtime = startRuntime(genesis);
+  TwoPeerConsensusNetwork network(genesis);
+  const crypto::Bls12381SignatureProvider provider;
+  consensus::EvidencePool pool;
+  consensus::ConsensusEventLoop loop(runtime, network.consensusMesh,
+                                     network.validatedInbox,
+                                     developmentPolicy(), provider);
+  loop.setEvidencePool(&pool);
+
+  const auto &key = proposerFixture(validators, runtime).keyPair;
+  const auto &parent = runtime.blockchain().latestBlock().hash();
+  const auto a = test::maxSizeProposalBlock(parent, kTimestamp + 1, 'a');
+  const auto b = test::maxSizeProposalBlock(parent, kTimestamp + 1, 'b');
+  require(a.encode().size() == core::Block::MAX_SERIALIZED_BYTES &&
+              b.encode().size() == core::Block::MAX_SERIALIZED_BYTES,
+          "both signed blocks must reach the wire limit");
+  const auto sign = [&](const core::Block &block, std::int64_t proposedAt) {
+    return node::SignedBlockProposalMessage::sign(
+        block, key.address().value(), key.publicKey(), key.privateKeyForSigningOnly(),
+        1, proposedAt, provider, genesis.deterministicId());
+  };
+  const auto first = sign(a, kTimestamp + 1);
+  const auto second = sign(b, kTimestamp + 1);
+  const auto send = [&](const std::string &payload, std::int64_t now) {
+    auto type = p2p::NetworkMessageType::BLOCK_PROPOSAL;
+    require(network.peerMesh.broadcast(type, payload, now).acceptedCount() == 1 &&
+                network.peerMesh.flushOutbound(now).acceptedCount() == 1 &&
+                network.consensusMesh.receiveAvailable(now).acceptedCount() == 1,
+            "the maximum-size proposal must cross the normal transport");
+    network.routeMessages();
+    return loop.tick(now);
+  };
+
+  auto corruptSignature = second.encode();
+  corruptSignature[8 + consensus::SignedProposalHeader::kEncodedBytes - 1] ^= 1;
+  auto substitutedBlock = first.encode();
+  const auto secondBlockBytes = second.blockBytes();
+  substitutedBlock.replace(substitutedBlock.size() - secondBlockBytes.size(),
+                           secondBlockBytes.size(), secondBlockBytes);
+  const auto future = sign(b, kTimestamp + 1000);
+  require(send(future.encode(), kTimestamp + 1).evidenceAccepted == 0 &&
+              send(first.encode(), kTimestamp + 2).evidenceAccepted == 0 &&
+              send(corruptSignature, kTimestamp + 3).evidenceAccepted == 0 &&
+              send(substitutedBlock, kTimestamp + 4).evidenceAccepted == 0 &&
+              pool.size() == 0,
+          "tampering cannot create proposer evidence");
+  const auto accepted = send(second.encode(), kTimestamp + 5);
+  const auto proofs = pool.allProposerEquivocationEvidence();
+  require(accepted.evidenceAccepted == 1 && proofs.size() == 1 &&
+              proofs.front().encode().size() == consensus::ProposerEquivocationEvidence::kEncodedBytes,
+          "maximum-size conflicting proposals must yield compact evidence");
+
+  network.consensusMesh.flushOutbound(kTimestamp + 6);
+  network.peerMesh.receiveAvailable(kTimestamp + 6);
+  const auto messages = network.peerMesh.drainInbox(
+      p2p::NetworkMessageType::SLASHING_EVIDENCE_ANNOUNCE);
+  require(messages.size() == 1 &&
+              node::SlashingEvidenceAnnouncement::decode(messages.front().payload())
+                  .proposerEquivocationEvidence().evidenceId() == proofs.front().evidenceId(),
+          "the compact proof must be gossiped to peers");
+}
+
 void testCandidateDoesNotEnterChainWithoutQuorum() {
   const auto validators = makeValidators(2);
   const config::GenesisConfig genesis =
@@ -432,6 +498,7 @@ int main() {
     testCandidateDoesNotEnterChainWithoutQuorum();
     testSingleValidatorCandidateAppendsOnlyDuringFinalization();
     testConflictingVoteCreatesEvidenceImmediately();
+    testMaximumProposalsProduceCompactGossipEvidence();
     testMissingProposalStillAdvancesRound();
     testConsensusLoopPersistsSignedPrevoteBeforeBroadcast();
     std::cout << "Consensus event loop candidate tests passed.\n";

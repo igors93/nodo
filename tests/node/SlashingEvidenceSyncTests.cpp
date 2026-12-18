@@ -1,3 +1,6 @@
+#include "../common/ProposerEquivocationFixtures.hpp"
+#include "node/SignedBlockProposalMessage.hpp"
+#include <type_traits>
 #include "../common/HashTestSupport.hpp"
 #include "node/SlashingEvidenceSync.hpp"
 
@@ -134,11 +137,10 @@ void connect(
     assert(meshB.connectPeer("node-a").sent());
 }
 
-void testOfflineNodeSynchronizesAndPersistsEvidence() {
-    const TestBlsSignatureProvider provider;
-    const TestKey key = validatorKey();
-    const consensus::DoubleVoteEvidence evidence =
-        evidenceFor(key, provider);
+template <typename Evidence>
+void testOfflineNodeSynchronizesAndPersistsEvidence(
+    const Evidence &evidence, const TestKey &key,
+    const crypto::SignatureProvider &provider) {
     const core::ValidatorSetHistory history = historyFor(key);
 
     auto bus = std::make_shared<p2p::LoopbackTransportBus>();
@@ -159,7 +161,11 @@ void testOfflineNodeSynchronizesAndPersistsEvidence() {
     connect(meshA, meshB);
 
     consensus::EvidencePool poolA;
-    assert(poolA.submitDoubleVoteEvidence(evidence).accepted());
+    if constexpr (std::is_same_v<Evidence, consensus::DoubleVoteEvidence>) {
+        assert(poolA.submitDoubleVoteEvidence(evidence).accepted());
+    } else {
+        assert(poolA.submitProposerEquivocationEvidence(evidence).accepted());
+    }
 
     const std::filesystem::path evidenceDirectory =
         std::filesystem::temp_directory_path() /
@@ -226,6 +232,11 @@ void testOfflineNodeSynchronizesAndPersistsEvidence() {
     assert(syncB.pendingRequestCount() == 0);
     assert(poolB.contains(evidence.evidenceId()));
     assert(storeB.contains(evidence.evidenceId()));
+    if constexpr (std::is_same_v<Evidence, consensus::ProposerEquivocationEvidence>) {
+        const auto restored = storeB.loadProposerEquivocation(evidence.evidenceId());
+        assert(restored.payload() == evidence.payload());
+        assert(restored.encode().size() == Evidence::kEncodedBytes);
+    }
 
     (void)syncA.tick(
         meshA,
@@ -331,6 +342,18 @@ void testOfflineNodeSynchronizesAndPersistsEvidence() {
 } // namespace
 
 int main() {
-    testOfflineNodeSynchronizesAndPersistsEvidence();
+    const TestKey key = validatorKey();
+    const TestBlsSignatureProvider testProvider;
+    testOfflineNodeSynchronizesAndPersistsEvidence(evidenceFor(key, testProvider), key, testProvider);
+
+    const crypto::Bls12381SignatureProvider provider;
+    const auto sign = [&](char fill) {
+        const auto block = nodo::test::maxSizeProposalBlock(nodo::test::testHash("parent"), kNow - 3, fill);
+        return node::SignedBlockProposalMessage::sign(
+            block, key.address(), key.publicKey, key.privateKey, 1, kNow - 2, provider, nodo::test::testHash("genesis"));
+    };
+    const consensus::ProposerEquivocationEvidence proof(
+        sign('a').signedHeader(), sign('b').signedHeader(), kNow - 1);
+    testOfflineNodeSynchronizesAndPersistsEvidence(proof, key, provider);
     return 0;
 }

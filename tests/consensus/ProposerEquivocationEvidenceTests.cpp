@@ -1,3 +1,4 @@
+#include "../common/ProposerEquivocationFixtures.hpp"
 #include "consensus/EvidencePool.hpp"
 #include "consensus/SlashingEvidence.hpp"
 #include "crypto/Hash256.hpp"
@@ -7,22 +8,6 @@
 #include <stdexcept>
 
 namespace {
-
-nodo::consensus::ProposerEquivocationEvidence makeEvidence(
-    const std::string& firstHash,
-    const std::string& secondHash
-) {
-    return nodo::consensus::ProposerEquivocationEvidence(
-        "SignedBlockProposalMessage{schema=NODO_BLOCK_PROPOSAL_V1;blockHash=" + firstHash + "}\nBlock{hash=" + firstHash + "}",
-        "SignedBlockProposalMessage{schema=NODO_BLOCK_PROPOSAL_V1;blockHash=" + secondHash + "}\nBlock{hash=" + secondHash + "}",
-        "validator-proposer-alpha",
-        7,
-        2,
-        nodo::crypto::sha256(firstHash),
-        nodo::crypto::sha256(secondHash),
-        200
-    );
-}
 
 class TestPersistence final : public nodo::consensus::EvidencePoolPersistence {
 public:
@@ -46,15 +31,15 @@ public:
 } // namespace
 
 int main() {
-    const auto evidence = makeEvidence("block-hash-a", "block-hash-b");
+    const auto evidence = nodo::test::makeProposerEquivocation("block-hash-a", "block-hash-b", 200);
     assert(evidence.isConflictPair());
-    assert(evidence.proposerAddress() == "validator-proposer-alpha");
+    assert(evidence.encode().size() == decltype(evidence)::kEncodedBytes);
     assert(evidence.blockIndex() == 7);
     assert(evidence.round() == 2);
     assert(evidence.toRecord().type() == nodo::consensus::SlashingEvidenceType::EQUIVOCATION);
     assert(evidence.toRecord().severity() == nodo::consensus::SlashingEvidenceSeverity::SLASHABLE);
 
-    const auto reversed = makeEvidence("block-hash-b", "block-hash-a");
+    const auto reversed = nodo::test::makeProposerEquivocation("block-hash-b", "block-hash-a", 200);
     assert(reversed.evidenceId() == evidence.evidenceId());
     assert(reversed.encode() == evidence.encode());
 

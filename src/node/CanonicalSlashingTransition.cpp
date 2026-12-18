@@ -1,9 +1,7 @@
 #include "node/CanonicalSlashingTransition.hpp"
 
-#include "consensus/ProposerSchedule.hpp"
 #include "core/LedgerRecordDomainValidator.hpp"
 #include "core/ProtocolLimits.hpp"
-#include "node/SignedBlockProposalMessage.hpp"
 #include "node/AccountabilityWindow.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "serialization/ObjectCodec.hpp"
@@ -81,103 +79,12 @@ std::int64_t detectedAtOf(const EvidenceVariant& evidence) {
     }, evidence);
 }
 
-consensus::SlashingEvidenceValidationResult verifyProposerEquivocationForHistory(
-    const consensus::ProposerEquivocationEvidence& evidence,
-    std::uint64_t maximumOffenseHeight,
-    const core::ValidatorSetHistory& validatorSetHistory,
-    const std::string& chainId,
-    const crypto::CryptoPolicy& policy,
-    const crypto::SignatureProvider& provider
-) {
-    const consensus::SlashingEvidenceValidationResult structural =
-        consensus::SlashingEvidenceVerifier::validateProposerEquivocationStructure(
-            evidence
-        );
-    if (!structural.accepted()) {
-        return structural;
-    }
-
-    if (evidence.blockIndex() == 0 || evidence.blockIndex() > maximumOffenseHeight) {
-        return consensus::SlashingEvidenceValidationResult(
-            consensus::SlashingEvidenceValidationStatus::REJECTED,
-            "Proposer-equivocation evidence refers to an unavailable consensus height.",
-            structural.record()
-        );
-    }
-    if (chainId.empty() || !validatorSetHistory.hasSet(evidence.blockIndex())) {
-        return consensus::SlashingEvidenceValidationResult(
-            consensus::SlashingEvidenceValidationStatus::REJECTED,
-            "Historical validator set is unavailable for proposer-equivocation evidence.",
-            structural.record()
-        );
-    }
-
-    SignedBlockProposalMessage firstProposal;
-    SignedBlockProposalMessage secondProposal;
-    try {
-        firstProposal = SignedBlockProposalMessage::decode(evidence.firstProposal());
-        secondProposal = SignedBlockProposalMessage::decode(evidence.secondProposal());
-    } catch (const std::exception&) {
-        return consensus::SlashingEvidenceValidationResult(
-            consensus::SlashingEvidenceValidationStatus::REJECTED,
-            "Proposer-equivocation evidence contains malformed signed proposals.",
-            structural.record()
-        );
-    }
-
-    if (firstProposal.proposerAddress() != evidence.proposerAddress() ||
-        secondProposal.proposerAddress() != evidence.proposerAddress() ||
-        firstProposal.blockIndex() != evidence.blockIndex() ||
-        secondProposal.blockIndex() != evidence.blockIndex() ||
-        firstProposal.round() != evidence.round() ||
-        secondProposal.round() != evidence.round() ||
-        firstProposal.blockHash() != evidence.firstBlockHash() ||
-        secondProposal.blockHash() != evidence.secondBlockHash() ||
-        firstProposal.blockHash() == secondProposal.blockHash()) {
-        return consensus::SlashingEvidenceValidationResult(
-            consensus::SlashingEvidenceValidationStatus::REJECTED,
-            "Proposer-equivocation evidence metadata does not match signed proposals.",
-            structural.record()
-        );
-    }
-
-    const core::ValidatorRegistry& historicalValidators =
-        validatorSetHistory.setAt(evidence.blockIndex());
-    const std::string expectedProposer = consensus::ProposerSchedule::selectProposer(
-        historicalValidators,
-        chainId,
-        evidence.blockIndex(),
-        evidence.round()
-    );
-    if (expectedProposer.empty() || expectedProposer != evidence.proposerAddress()) {
-        return consensus::SlashingEvidenceValidationResult(
-            consensus::SlashingEvidenceValidationStatus::REJECTED,
-            "Proposer-equivocation signer was not the scheduled proposer.",
-            structural.record()
-        );
-    }
-
-    if (!firstProposal.verify(expectedProposer, historicalValidators, policy, provider) ||
-        !secondProposal.verify(expectedProposer, historicalValidators, policy, provider)) {
-        return consensus::SlashingEvidenceValidationResult(
-            consensus::SlashingEvidenceValidationStatus::REJECTED,
-            "Proposer-equivocation evidence contains an invalid proposal signature.",
-            structural.record()
-        );
-    }
-
-    return consensus::SlashingEvidenceValidationResult(
-        consensus::SlashingEvidenceValidationStatus::ACCEPTED,
-        "Proposer-equivocation evidence is structurally valid and both proposal signatures verify.",
-        structural.record()
-    );
-}
-
 consensus::SlashingEvidenceValidationResult verifyEvidenceForHistory(
     const EvidenceVariant& evidence,
     std::uint64_t maximumOffenseHeight,
     const core::ValidatorSetHistory& validatorSetHistory,
     const std::string& chainId,
+    const crypto::Hash256& genesisId,
     const crypto::CryptoPolicy& policy,
     const crypto::SignatureProvider& provider
 ) {
@@ -192,11 +99,12 @@ consensus::SlashingEvidenceValidationResult verifyEvidenceForHistory(
                 provider
             );
         } else {
-            return verifyProposerEquivocationForHistory(
+            return consensus::SlashingEvidenceVerifier::verifyProposerEquivocationForHistory(
                 value,
                 maximumOffenseHeight,
                 validatorSetHistory,
                 chainId,
+                genesisId,
                 policy,
                 provider
             );
@@ -392,6 +300,7 @@ void CanonicalSlashingTransition::applyBlockEvidence(
     const core::Block& block,
     const core::ValidatorSetHistory& validatorSetHistory,
     const config::NetworkParameters& networkParameters,
+    const crypto::Hash256& genesisId,
     const crypto::CryptoPolicy& policy,
     const crypto::SignatureProvider& provider,
     consensus::ValidatorPenaltyLedger& penaltyLedger,
@@ -410,6 +319,7 @@ void CanonicalSlashingTransition::applyBlockEvidence(
         block.timestamp(),
         validatorSetHistory,
         networkParameters,
+        genesisId,
         policy,
         provider,
         penaltyLedger,
@@ -424,6 +334,7 @@ void CanonicalSlashingTransition::applyEvidenceRecords(
     std::int64_t blockTimestamp,
     const core::ValidatorSetHistory& validatorSetHistory,
     const config::NetworkParameters& networkParameters,
+    const crypto::Hash256& genesisId,
     const crypto::CryptoPolicy& policy,
     const crypto::SignatureProvider& provider,
     consensus::ValidatorPenaltyLedger& penaltyLedger,
@@ -481,6 +392,7 @@ void CanonicalSlashingTransition::applyEvidenceRecords(
                 blockHeight - 1,
                 validatorSetHistory,
                 networkParameters.chainId(),
+                genesisId,
                 policy,
                 provider
             );

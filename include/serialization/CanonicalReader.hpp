@@ -34,6 +34,7 @@ public:
     std::uint64_t readUInt64();
     std::int64_t readInt64();
     std::string readString();
+    std::string readRaw(std::size_t count);
     std::vector<unsigned char> readBytes();
     // Fixed-width field written by CanonicalWriter::writeHash.
     crypto::Hash256 readHash();

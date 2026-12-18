@@ -40,6 +40,8 @@ std::uint32_t V1EncodingPrimitives::maxObjectBytes(Kind kind) {
     return 262144;
   case Kind::HEADER:
     return 4096;
+  case Kind::SIGNED_PROPOSAL_HEADER:
+    return kSignedProposalHeaderBytes;
   case Kind::VOTE:
     return 1024;
   case Kind::RECEIPT:

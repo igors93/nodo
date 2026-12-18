@@ -1,7 +1,7 @@
 """Regenerate the v1 binary fixture vectors; requires `cryptography`.
 
 These are encoding and signature fixtures, not valid executed chain state.
-They independently exercise all 14 top-level schemas. The node must not use
+They independently exercise all 15 top-level schemas. The node must not use
 this script as a decoder or substitute it for Phase 2 typed validation.
 """
 
@@ -25,6 +25,7 @@ KINDS = (
     "genesis", "transaction", "header", "block_body", "receipt", "vote",
     "proposal", "quorum_certificate", "evidence", "validator_set",
     "parameter_set", "finalized_artifact", "state_snapshot", "network_envelope",
+    "signed_proposal_header",
 )
 
 
@@ -97,6 +98,14 @@ def merkle(kind: str, values: list[bytes]) -> bytes:
     return h("MERKLE-ROOT/" + kind, u32(len(values)) + tree(leaves))
 
 
+def proposal_commitment(header: bytes, valid_round: int | None = None,
+                        prevote_qc: bytes | None = None) -> bytes:
+    assert (valid_round is None) == (prevote_qc is None)
+    return (blob(header) + bytes(564 - len(header)) + u8(valid_round is not None)
+            + u64(valid_round or 0) + (h("QC", obj(8, prevote_qc))
+                                      if prevote_qc is not None else ZERO))
+
+
 def make_vectors() -> dict[str, object]:
     keys = [Ed25519PrivateKey.from_private_bytes(bytes([n]) * 32)
             for n in range(1, 5)]
@@ -160,8 +169,8 @@ def make_vectors() -> dict[str, object]:
     ))
     block_id = h("BLOCK", obj(3, header))
 
-    def vote_payload(index: int, step: int, block: bytes) -> tuple[bytes, bytes]:
-        unsigned = (chain + genesis_hash + u64(1) + u64(1) + u8(step)
+    def vote_payload(index: int, step: int, block: bytes, round_: int = 1) -> tuple[bytes, bytes]:
+        unsigned = (chain + genesis_hash + u64(1) + u64(round_) + u8(step)
                     + b"\x01" + block + validators[index] + i64(1061 + index))
         return signed(6, "SIGN/VOTE", unsigned, keys[index])
 
@@ -170,10 +179,18 @@ def make_vectors() -> dict[str, object]:
     vote = vote_payload(0, 2, block_id)[0]
     qc = (u64(1) + u64(1) + u8(2) + b"\x01" + block_id + set_root
           + items(votes, structured=True) + u64(400) + u64(400) + u64(267))
-    proposal_unsigned = nested(header) + nested(body) + b"\x00\x00"
-    proposal, proposal_signature = signed(
-        7, "SIGN/PROPOSAL", proposal_unsigned, keys[0]
+    round_at = len(chain) + 32 + 8 + 2 + 32 + 2 + 32
+    previous_header = header[:round_at] + u64(0) + header[round_at + 8:]
+    previous_block = h("BLOCK", obj(3, previous_header))
+    prevotes = sorted((vote_payload(i, 1, previous_block, 0)[0] for i in range(4)),
+                      key=lambda raw: raw[-104:-72])
+    prevote_qc = (u64(1) + u64(0) + u8(1) + b"\x01" + previous_block + set_root
+                  + items(prevotes, structured=True) + u64(400) + u64(400) + u64(267))
+    signed_header, proposal_signature = signed(
+        15, "SIGN/PROPOSAL", proposal_commitment(header, 0, prevote_qc), keys[0]
     )
+    proposal = (nested(header) + nested(body) + b"\x01" + u64(0)
+                + b"\x01" + nested(prevote_qc) + proposal_signature)
     alternate_block = h("BLOCK", b"conflict")
     bad_vote_a = vote_payload(0, 1, block_id)[0]
     bad_vote_b = vote_payload(0, 1, alternate_block)[0]
@@ -215,7 +232,7 @@ def make_vectors() -> dict[str, object]:
 
     payloads = (
         genesis, transaction, header, body, receipt, vote, proposal, qc,
-        evidence, validator_set, parameters, artifact, snapshot, envelope,
+        evidence, validator_set, parameters, artifact, snapshot, envelope, signed_header,
     )
     vectors = {}
     for kind, (name, payload) in enumerate(zip(KINDS, payloads), 1):
@@ -277,7 +294,9 @@ def main() -> None:
         assert hashlib.sha256(encoded).hexdigest() == vector["sha256_hex"]
         if name in domains:
             assert encoded[-64:].hex() == result["signatures_hex"][name]
-            signer.verify(encoded[-64:], h(domains[name], encoded[:-64]))
+            preimage = (bytes.fromhex(result["vectors"]["signed_proposal_header"]["bytes_hex"])[:-64]
+                        if name == "proposal" else encoded[:-64])
+            signer.verify(encoded[-64:], h(domains[name], preimage))
     handshake = result["handshake_transcript"]
     signer.verify(bytes.fromhex(handshake["signature_hex"]),
                   h("SIGN/HANDSHAKE", bytes.fromhex(handshake["preimage_hex"])))
@@ -318,7 +337,7 @@ def main() -> None:
             if not re.search(r"^" + re.escape(row) + r"$", markdown,
                              flags=re.MULTILINE):
                 raise SystemExit(f"missing or stale v1 vector table row: {name}")
-        print("V1 object vectors match all 14 generated fixtures.")
+        print("V1 object vectors match all 15 generated fixtures.")
     else:
         OUTPUT.write_text(content, encoding="utf-8")
         markdown_path = ROOT / "docs" / "spec" / "vectors-v1.md"

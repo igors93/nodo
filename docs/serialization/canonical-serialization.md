@@ -1,6 +1,6 @@
 # Canonical Serialization
 
-This page describes the `nodo/0.12` runtime binary encoding
+This page describes the `nodo/0.13` runtime binary encoding
 ([ADR 0016](../spec/adr-0016-runtime-binary-profile.md)) alongside the target
 v1 binary contract in [protocol v1](../spec/protocol-v1.md),
 [ADR 0008](../spec/adr-0008-canonical-binary.md), and
@@ -26,9 +26,9 @@ Decoding must not recurse, or repeat work, for each level of nesting an
 attacker can choose. The [fuzz targets](../getting-started/testing.md#fuzzing)
 check these rules for every decoder of untrusted input.
 
-## Runtime binary profile (`nodo/0.12`, ADR 0016)
+## Runtime binary profile (`nodo/0.13`, ADR 0016)
 
-Every object the `nodo/0.12` runtime hashes, signs, transmits, or stores uses
+Every object the `nodo/0.13` runtime hashes, signs, transmits, or stores uses
 the v1 binary primitives under runtime version `0`:
 
 - **Prefix:** `4e4f444f 0000 KKKK` (`"NODO" || u16(0) || u16(kind)`),
@@ -111,16 +111,18 @@ verified by `scripts/generate_runtime_profile_vectors.py --check` and
   and signing to the ADR 0016 canonical binary profile under version `0`,
   migration of all hash-derived identifiers to `crypto::Hash256`, storage
   schema v3, and `NODO_KEY_FILE_V4`.
+- **`nodo/0.13` (roadmap 2.13):** proposal signatures over fixed-size headers
+  and PREVOTE QC commitments, compact equivocation evidence, and storage schema v4.
 
 ## Normative v1 binary format
 
 The target [v1 protocol](../spec/protocol-v1.md) and
 [ADR 0008](../spec/adr-0008-canonical-binary.md) fix version `1`
-(`4e4f444f 0001 KKKK`) for all 14 top-level consensus kinds.
+(`4e4f444f 0001 KKKK`) for all 15 top-level consensus kinds.
 [Object byte vectors](../spec/v1-object-vectors.json),
 [conformance vectors](../spec/v1-conformance-vectors.json), and
 `V1CanonicalCodec` anchor its framing, closed payload/action registry, state
 domains, and network payloads with strict full-consumption decoding. The
-`nodo/0.12` runtime shares the same binary primitives and hash/Merkle rules
+`nodo/0.13` runtime shares the same binary primitives and hash/Merkle rules
 under version `0` while keeping v1 objects strictly separated until the
 remaining v1 activation gates complete.

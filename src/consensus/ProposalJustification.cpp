@@ -58,7 +58,8 @@ bool ProposalJustification::isValid() const {
   case ProposalJustificationType::NONE:
     return true;
   case ProposalJustificationType::UNLOCK_QUORUM_CERTIFICATE:
-    return m_certificate.isStructurallyValid();
+    return m_certificate.decision() == ValidatorVoteDecision::PREVOTE &&
+           m_certificate.isStructurallyValid();
   }
   return false;
 }
@@ -79,7 +80,8 @@ ProposalJustification ProposalJustification::decode(std::string_view bytes) {
       3U * 1024U * 1024U);
   ProposalJustification justification =
       reader.readBool() ? unlockQuorumCertificate(
-                              QuorumCertificate::decode(reader.readString()))
+                              QuorumCertificate::decode(reader.readString(),
+                                                        ValidatorVoteDecision::PREVOTE))
                         : none();
   reader.requireFullyConsumed();
   return justification;
@@ -111,16 +113,15 @@ bool ProposalJustification::permitsUnlock(
     return false;
   }
 
-  if (!certificate.verify(validators, policy, provider)) {
+  if (!certificate.verify(validators, policy, provider, ValidatorVoteDecision::PREVOTE)) {
     if (reason != nullptr)
       *reason = "unlock quorum certificate failed cryptographic verification";
     return false;
   }
 
-  if (certificate.round() < lockedRound) {
+  if (certificate.round() < lockedRound || certificate.round() >= round) {
     if (reason != nullptr)
-      *reason = "unlock quorum certificate round is older than the current "
-                "lock";
+      *reason = "unlock quorum certificate round is outside the lock-to-proposal window";
     return false;
   }
 

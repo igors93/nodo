@@ -1,3 +1,4 @@
+#include "../common/ProposerEquivocationFixtures.hpp"
 #include "../common/HashTestSupport.hpp"
 #include "consensus/SlashingEvidence.hpp"
 
@@ -90,12 +91,8 @@ int main() {
   }
   assert(rejectedMismatchedFile);
 
-  const nodo::consensus::ProposerEquivocationEvidence proposerEvidence(
-      "SignedBlockProposalMessage{schema=NODO_BLOCK_PROPOSAL_V1;blockHash="
-      "proposal-hash-a}\nBlock{hash=proposal-hash-a}",
-      "SignedBlockProposalMessage{schema=NODO_BLOCK_PROPOSAL_V1;blockHash="
-      "proposal-hash-b}\nBlock{hash=proposal-hash-b}",
-      "validator-alpha", 7, 2, nodo::test::testHash("proposal-hash-a"), nodo::test::testHash("proposal-hash-b"), 300);
+  const auto proposerEvidence = nodo::test::makeProposerEquivocation(
+      "block-a", "block-b", 300);
   store.persist(proposerEvidence);
   assert(store.contains(proposerEvidence.evidenceId()));
   assert(store.loadAllProposerEquivocation().size() == 1);

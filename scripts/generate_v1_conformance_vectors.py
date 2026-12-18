@@ -20,7 +20,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from generate_v1_object_vectors import (
-    ZERO, blob, h, i64, items, make_vectors, merkle, nested, obj, pubkey, u8,
+    ZERO, blob, h, i64, items, make_vectors, merkle, nested, obj, pubkey, proposal_commitment, signed, u8,
     u16, u32, u64,
 )
 
@@ -34,6 +34,7 @@ ID_DOMAINS = {
     "evidence": "EVIDENCE", "validator_set": "VALSET",
     "parameter_set": "PARAMS", "finalized_artifact": "ARTIFACT",
     "state_snapshot": "SNAPSHOT", "network_envelope": "NET-MSG",
+    "signed_proposal_header": "PROPOSAL-HEADER",
 }
 ORDER = 2 ** 252 + 27742317777372353535851937790883648493
 
@@ -210,11 +211,19 @@ def make_conformance() -> dict[str, object]:
             "envelope_hex": envelope.hex(),
         })
 
+    # Two proposals with the same position and different committed headers.
+    header = encoded["header"][8:]
+    time_at = len(chain) + 32 + 8 + 2 + 32 + 2 + 32 + 8 + 32
+    alternate_header = header[:time_at] + i64(1061) + header[time_at + 8:]
+    alternate_signed, _ = signed(15, "SIGN/PROPOSAL", proposal_commitment(alternate_header), keys[0])
+    first_header, second_header = sorted((encoded["signed_proposal_header"], obj(15, alternate_signed)))
+    double_proposal = obj(9, u8(2) + blob(first_header) + blob(second_header))
+
     # --- Complete signing steps ---------------------------------------------
     preimages = {
         "transaction": ("SIGN/TX", encoded["transaction"][:-64]),
         "vote": ("SIGN/VOTE", encoded["vote"][:-64]),
-        "proposal": ("SIGN/PROPOSAL", encoded["proposal"][:-64]),
+        "proposal": ("SIGN/PROPOSAL", encoded["signed_proposal_header"][:-64]),
         "network_envelope": ("SIGN/ENVELOPE", encoded["network_envelope"][:-64]),
         "handshake": ("SIGN/HANDSHAKE", bytes.fromhex(
             objects["handshake_transcript"]["preimage_hex"])),
@@ -261,6 +270,15 @@ def make_conformance() -> dict[str, object]:
     bad_signature("other_chain", "chain ID is signed",
                   preimage=tx_preimage.replace(chain, blob(b"prod"), 1))
 
+    proposal_preimage = preimages["proposal"][1]
+    proposal_signature = keys[0].sign(h("SIGN/PROPOSAL", proposal_preimage))
+    bad_signature("proposal_changed_valid_round", "valid_round is signed",
+                  domain="SIGN/PROPOSAL", signature=proposal_signature,
+                  preimage=proposal_preimage[:-33] + b"\x01" + proposal_preimage[-32:])
+    bad_signature("proposal_changed_qc_hash", "the PREVOTE QC hash is signed",
+                  domain="SIGN/PROPOSAL", signature=proposal_signature,
+                  preimage=proposal_preimage[:-1] + bytes([proposal_preimage[-1] ^ 1]))
+
     # --- Inputs every decoder MUST reject ------------------------------------
     invalid = []
 
@@ -288,7 +306,7 @@ def make_conformance() -> dict[str, object]:
     lots_at = type_at + 1 + 32 + 32  # offset of the input-lot count
     reject("top_level", "wrong_magic", "magic is NODO", patch(tx, 0, b"X"))
     reject("top_level", "wrong_version", "version is 1", patch(tx, 5, u8(2)))
-    reject("top_level", "unknown_kind", "kinds are 1..14", patch(tx, 7, u8(15)))
+    reject("top_level", "unknown_kind", "kinds are 1..15", patch(tx, 7, u8(16)))
     reject("top_level", "other_kind", "a kind fixes its schema",
            patch(tx, 7, u8(6)))
     reject("top_level", "chain_id_uppercase", "chain_id is [a-z0-9_-]{1,64}",
@@ -341,6 +359,15 @@ def make_conformance() -> dict[str, object]:
            "the header commits to the body",
            proposal.replace(bare("transaction"),
                             bare("transaction")[:-1] + b"\0", 1))
+    reject("top_level", "legacy_full_proposal_evidence",
+           "double proposal evidence carries fixed signed headers",
+           obj(9, u8(2) + blob(proposal) + blob(second_header)))
+    reject("top_level", "signed_header_nonzero_padding",
+           "the unused header field bytes are zero",
+           patch(encoded["signed_proposal_header"], 12 + len(header), b"\x01"))
+    reject("top_level", "double_proposal_unsorted_headers",
+           "signed headers are strictly ordered",
+           obj(9, u8(2) + blob(second_header) + blob(first_header)))
     reject("top_level", "snapshot_state_root",
            "the state root commits to the leaves",
            patch(encoded["state_snapshot"], 8 + 8 + 32 + 2 + 32, b"\0" * 32))
@@ -403,6 +430,8 @@ def make_conformance() -> dict[str, object]:
                        for name, raw in encoded.items()],
         "signatures": signatures,
         "invalid_signatures": invalid_signatures,
+        "double_proposal_evidence": [{"bytes_hex": double_proposal.hex(),
+                                       "id_hex": h("EVIDENCE", double_proposal).hex()}],
         "transactions": transactions,
         "state_leaves": state_leaves,
         "system_records": system_records,

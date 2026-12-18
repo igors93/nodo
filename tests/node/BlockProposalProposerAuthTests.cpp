@@ -160,7 +160,7 @@ void testValidProposalVerifies() {
             kp.privateKeyForSigningOnly(),
             kRound,
             kTimestamp,
-            provider
+            provider, nodo::test::testHash("genesis")
         );
 
     requireCondition(proposal.isValid(),
@@ -186,7 +186,7 @@ void testWrongExpectedProposerRejected() {
     const node::SignedBlockProposalMessage proposal =
         node::SignedBlockProposalMessage::sign(
             block, address, kp.publicKey(), kp.privateKeyForSigningOnly(),
-            kRound, kTimestamp, provider
+            kRound, kTimestamp, provider, nodo::test::testHash("genesis")
         );
 
     requireCondition(
@@ -212,7 +212,7 @@ void testUnregisteredProposerRejected() {
     const node::SignedBlockProposalMessage proposal =
         node::SignedBlockProposalMessage::sign(
             block, address, kp.publicKey(), kp.privateKeyForSigningOnly(),
-            kRound, kTimestamp, provider
+            kRound, kTimestamp, provider, nodo::test::testHash("genesis")
         );
 
     requireCondition(
@@ -241,7 +241,7 @@ void testSignatureFromDifferentKeyRejected() {
     const node::SignedBlockProposalMessage proposal =
         node::SignedBlockProposalMessage::sign(
             block, address, kpAttack.publicKey(), kpAttack.privateKeyForSigningOnly(),
-            kRound, kTimestamp, provider
+            kRound, kTimestamp, provider, nodo::test::testHash("genesis")
         );
 
     // The registered key doesn't match the key material in the message.
@@ -266,7 +266,7 @@ void testSerializeDeserializeRoundtrip() {
     const node::SignedBlockProposalMessage original =
         node::SignedBlockProposalMessage::sign(
             block, address, kp.publicKey(), kp.privateKeyForSigningOnly(),
-            kRound, kTimestamp, provider
+            kRound, kTimestamp, provider, nodo::test::testHash("genesis")
         );
 
     const std::string serialized = original.encode();
@@ -322,35 +322,13 @@ void testTamperedProposalRejected() {
     const node::SignedBlockProposalMessage original =
         node::SignedBlockProposalMessage::sign(
             block, address, kp.publicKey(), kp.privateKeyForSigningOnly(),
-            kRound, kTimestamp, provider
+            kRound, kTimestamp, provider, nodo::test::testHash("genesis")
         );
 
-    // Tamper: construct a proposal with a different blockHash but the same signature.
-    const node::SignedBlockProposalMessage tampered(
-        original.proposerAddress(),
-        original.proposerPublicKey(),
-        original.blockIndex(),
-        original.round(),
-        nodo::test::testHash("tampered-block-hash-xyz"),
-        original.blockBytes(),
-        original.proposedAt(),
-        original.signatureBundle()
-    );
-
-    requireCondition(
-        !tampered.verify(address, registry, policy, provider),
-        "Proposal with tampered block hash must fail verification."
-    );
-}
-
-// ── 7. Default-constructed (empty) proposal is not valid ─────────────────────
-
-void testDefaultConstructedProposalIsInvalid() {
-    const node::SignedBlockProposalMessage empty;
-    requireCondition(
-        !empty.isValid(),
-        "Default-constructed proposal must not be structurally valid."
-    );
+    auto tampered = original.signedHeader();
+    tampered.header.recordsRoot = nodo::test::testHash("tampered-records-root");
+    requireCondition(!tampered.verify(address, registry, policy, provider),
+                     "An altered block header must fail signature verification.");
 }
 
 } // namespace
@@ -363,7 +341,6 @@ int main() {
         testSignatureFromDifferentKeyRejected();
         testSerializeDeserializeRoundtrip();
         testTamperedProposalRejected();
-        testDefaultConstructedProposalIsInvalid();
         std::cout << "Nodo block proposal proposer auth tests passed.\n";
         return 0;
     } catch (const std::exception& e) {

@@ -145,6 +145,7 @@ void testRestoresVerifiedEvidenceAfterRestart() {
         kNow,
         history,
         "test-chain",
+        nodo::test::testHash("genesis"),
         crypto::CryptoPolicy::developmentPolicy(),
         provider,
         penalties
@@ -162,6 +163,7 @@ void testRestoresVerifiedEvidenceAfterRestart() {
         kNow,
         history,
         "test-chain",
+        nodo::test::testHash("genesis"),
         crypto::CryptoPolicy::developmentPolicy(),
         provider,
         penalties
@@ -201,6 +203,7 @@ void testReconcilesEvidenceFinalizedBeforeCleanup() {
         kNow,
         history,
         "test-chain",
+        nodo::test::testHash("genesis"),
         crypto::CryptoPolicy::developmentPolicy(),
         provider,
         penalties
@@ -236,6 +239,7 @@ void testRejectsCorruptedAndUnauthorizedEvidence() {
         kNow,
         history,
         "test-chain",
+        nodo::test::testHash("genesis"),
         crypto::CryptoPolicy::developmentPolicy(),
         provider,
         penalties
@@ -260,6 +264,7 @@ void testRejectsCorruptedAndUnauthorizedEvidence() {
         kNow,
         history,
         "test-chain",
+        nodo::test::testHash("genesis"),
         crypto::CryptoPolicy::developmentPolicy(),
         provider,
         penalties

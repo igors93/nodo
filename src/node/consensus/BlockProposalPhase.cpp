@@ -17,16 +17,16 @@ BlockProposalResult BlockProposalPhase::propose(
 
   try {
     const std::string payload =
-        node::SignedBlockProposalMessage::buildSigningPayload(
-            proposerAddress, signer.keyPair().publicKey(), block.hash(),
-            block.index(), round, now, justification);
+        node::SignedBlockProposalMessage::makeHeader(
+            block, proposerAddress, round, now, gossip.config().genesisId(),
+            justification).signingPayload();
     const crypto::SignatureBundle bundle = signer.signValidatorPayload(
         payload, block.index(), round, block.hash().toHex(),
         crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL);
     const node::SignedBlockProposalMessage proposal =
         node::SignedBlockProposalMessage::fromSignatureBundle(
             block, proposerAddress, signer.keyPair().publicKey(), round, now,
-            bundle, justification);
+            bundle, gossip.config().genesisId(), justification);
 
     if (!proposal.isValid()) {
       return BlockProposalResult::skipped("Signed proposal failed validation.");

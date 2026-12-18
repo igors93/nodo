@@ -129,7 +129,14 @@ def audit_sources(repo_root: Path) -> SourceAudit:
     finalized_schema = read_text(repo_root / "src" / "node" / "FinalizedArtifactSchema.cpp")
     monetary_codec = read_text(repo_root / "src" / "node" / "FinalizedMonetarySectionCodec.cpp")
 
-    persisted_source = finalized_store + "\n" + monetary_codec
+    # The store also writes a commit journal with its own schema and reader.
+    artifact_writer = re.search(
+        r"^std::string FinalizedBlockStore::finalizedBlockFileContents\(.*?^}",
+        finalized_store,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    persisted_source = (artifact_writer.group() if artifact_writer else finalized_store)
+    persisted_source += "\n" + monetary_codec
     loader_source = finalized_codec + "\n" + monetary_codec
 
     persisted = extract_persisted_fields(persisted_source)

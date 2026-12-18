@@ -597,7 +597,7 @@ contract is not wire-compatible with the current development runtime.
   Windows CTest tests (including all 11 fuzz seed/replay tests; the eight
   preexisting POSIX-only real-TCP tests remain disabled) pass with `-Werror`.
 
-- [ ] **2.13 · High · Double-proposal evidence can be too large to submit.**
+- [x] **2.13 · High · Double-proposal evidence can be too large to submit.**
   Evidence of proposer equivocation carries both complete signed proposals,
   but its size limit is far below the size of a proposal. In v1 the evidence
   cap is 262144 bytes, while a body alone may reach 1048576 bytes and a
@@ -612,6 +612,17 @@ contract is not wire-compatible with the current development runtime.
   carries two signed headers. This also removes evidence nested in evidence.
   Update ADR 0008, protocol v1 and the vectors, and test with two proposals of
   the maximum size.
+  *Completed:* the proposer signature covers the header, the valid round and
+  the hash of the PREVOTE QC. Full proposals verify their body and QC against
+  those signed commitments. Double-proposal evidence contains two fixed-size
+  signed headers and occupies 1379 bytes in V1 and 906 bytes in the
+  `nodo/0.13` runtime. The runtime verifies the genesis, scheduled proposer
+  and historical key before accepting a proof for slashing. Gossip, sync,
+  storage schema v4 and block replay carry the same compact proof. Tests
+  cover two blocks at the 1 MiB limit, invalid signatures, tampered block and
+  QC commitments, and stake slashing across real TCP peers. All 383 Linux and
+  375 enabled Windows CTest cases passed, along with the 80 Python diagnostic
+  tests and the independent V1 vector cross-check on 16,567 inputs.
 
 **Exit gate:**
 - All consensus objects use the specified encoding and pass the published vectors.

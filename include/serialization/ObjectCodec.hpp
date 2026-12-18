@@ -107,6 +107,8 @@ enum class ObjectKind : std::uint16_t {
   SYNC_CHECKPOINT = 315,
   BLOCK_SYNC_ITEM = 316,
   BLOCK_SYNC_BATCH = 317,
+  SIGNED_PROPOSAL_HEADER = 318,
+  PREVOTE_QUORUM_CERTIFICATE = 319,
 };
 
 // A writer that already holds the object prefix.

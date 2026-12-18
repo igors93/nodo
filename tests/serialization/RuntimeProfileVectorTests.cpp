@@ -3,6 +3,7 @@
 #include "../common/VectorFile.hpp"
 
 #include "consensus/ValidatorVoteRecord.hpp"
+#include "consensus/SlashingEvidence.hpp"
 #include "core/Block.hpp"
 #include "core/LedgerRecord.hpp"
 #include "core/MerkleTree.hpp"
@@ -147,8 +148,24 @@ Samples buildSamples(const VectorFile &file) {
   const core::Block block(1, testHash("parent"), {workRecord, mintRecord},
                           kTime, testHash("state"), testHash("receipts"));
   const p2p::NetworkEnvelope envelope(
-      "localnet", "nodo-localnet-1", "nodo/0.12", p2p::NetworkMessageType::PING,
+      "localnet", "nodo-localnet-1", "nodo/0.13", p2p::NetworkMessageType::PING,
       "node-a", kTime, 60, std::string("\0payload\xff", 9));
+
+  const crypto::PublicKey fixtureKey = crypto::PublicKey::fromMaterialBytes(
+      crypto::CryptoAlgorithm::BLS12_381, test::Bytes(48, 0x8a));
+  crypto::SignatureBundle fixtureSignature;
+  fixtureSignature.addSignature(crypto::Signature(
+      crypto::CryptoSuiteId::NODO_CRYPTO_SUITE_V1, crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL,
+      crypto::CryptoAlgorithm::BLS12_381, fixtureKey, crypto::hexEncode(test::Bytes(96, 0x9b))));
+  const consensus::SignedProposalHeader header{
+      block.header(), testHash("genesis"), samples.sender, 2, kTime, 1, testHash("prevote-qc"), fixtureSignature};
+  auto alternate = header;
+  ++alternate.header.timestamp;
+  alternate.validRound.reset();
+  alternate.prevoteQcHash = {};
+  const consensus::ProposerEquivocationEvidence evidence(header, alternate, kTime + 2);
+  require(consensus::ProposerEquivocationEvidence::decode(evidence.encode()).encode() == evidence.encode(),
+          "runtime double-proposal vector must round-trip");
 
   samples.bytes = {{"transfer", transfer.signingPayload()},
                    {"governance_vote", vote.signingPayload()},
@@ -156,6 +173,8 @@ Samples buildSamples(const VectorFile &file) {
                    {"work_record", workRecord.encode()},
                    {"mint_record", mintRecord.encode()},
                    {"block_header", block.header().encode()},
+                   {"signed_proposal_header", header.encode()},
+                   {"double_proposal_evidence", evidence.encode()},
                    {"block", block.encode()},
                    {"network_envelope", envelope.encode()}};
   samples.ids = {{"transfer", transfer.id()},
@@ -164,6 +183,8 @@ Samples buildSamples(const VectorFile &file) {
                  {"work_record", workRecord.id()},
                  {"mint_record", mintRecord.id()},
                  {"block_header", block.header().blockId()},
+                 {"signed_proposal_header", crypto::taggedHash("PROPOSAL-HEADER", header.encode())},
+                 {"double_proposal_evidence", evidence.evidenceId()},
                  {"block", block.hash()},
                  {"network_envelope", envelope.messageId()}};
 
@@ -174,6 +195,7 @@ Samples buildSamples(const VectorFile &file) {
   };
   samples.preimages = {
       {"transfer", transfer.signingPayload()},
+      {"proposal", header.signingPayload()},
       {"precommit", votePayload(testHash("block"),
                                 consensus::ValidatorVoteDecision::PRECOMMIT)},
       {"nil_prevote", votePayload(std::nullopt,
@@ -181,7 +203,8 @@ Samples buildSamples(const VectorFile &file) {
   for (const auto &[name, preimage] : samples.preimages) {
     samples.digests[name] = crypto::signingDigest(
         name == "transfer" ? crypto::SigningDomain::USER_TRANSACTION
-                           : crypto::SigningDomain::VALIDATOR_VOTE,
+        : name == "proposal" ? crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL
+                             : crypto::SigningDomain::VALIDATOR_VOTE,
         preimage);
   }
   return samples;
@@ -195,7 +218,7 @@ void testRuntimeMatchesIndependentVectors(const VectorFile &file,
                     .toHex() == vector.text("root_hex"),
             "runtime Merkle root " + vector.text("kind"));
   }
-  for (const VectorRecord &vector : file.section("objects", 8)) {
+  for (const VectorRecord &vector : file.section("objects", 10)) {
     const std::string &name = vector.text("name");
     const std::string &bytes = samples.bytes.at(name);
     require(crypto::hexEncode(
@@ -207,7 +230,7 @@ void testRuntimeMatchesIndependentVectors(const VectorFile &file,
     require(serialization::objectKindOf(bytes) == vector.number("kind"),
             "object kind of " + name);
   }
-  for (const VectorRecord &vector : file.section("signing_digests", 3)) {
+  for (const VectorRecord &vector : file.section("signing_digests", 4)) {
     const std::string &name = vector.text("name");
     require(samples.preimages.at(name) == raw(vector, "preimage_hex"),
             "signing preimage of " + name);
@@ -253,7 +276,7 @@ void testRuntimeAndV1RejectEachOther(const Samples &samples) {
             "the runtime accepted a v1 object");
     ++count;
   }
-  require(count == 14, "every v1 top-level kind was tried");
+  require(count == 15, "every v1 top-level kind was tried");
 }
 
 // Identifiers and addresses enter a hash as raw bytes only.
