@@ -6,7 +6,8 @@ node, and contains its own strict decoder and its own Ed25519 verifier
 (RFC 8032, slow and not constant time: for public test vectors only).
 
 With --probe it also compares accept/reject decisions with the C++ codec on
-deterministic mutations of every vector, as protocol v1 section 7 requires.
+deterministic mutations of the encoding fixtures and the canonical bytes from
+accepted transition cases, as protocol v1 section 7 requires.
 """
 
 from __future__ import annotations
@@ -227,8 +228,8 @@ def governance_action(kind: int, raw: bytes) -> None:
     if kind == 1:
         tag, value, epoch = r.u8(), r.u64(), r.u64()
         low, high = {1: (0, U64_MAX), 2: (1, U64_MAX), 3: (256, 262144),
-                     4: (272, 1048576), 5: (2048, 4194304),
-                     6: (5000000, 16777216), 7: (0, U64_MAX)}.get(tag, (1, 0))
+                     4: (16384, 1048576), 5: (2048, 4194304),
+                     6: (5000000, 16777216), 7: (1, U64_MAX)}.get(tag, (1, 0))
         need(low <= value <= high and epoch > 0, "parameter out of range")
     elif kind == 2:
         r.id()
@@ -267,6 +268,7 @@ def transaction_payload(kind: int, amount: int, raw: bytes) -> None:
 def transaction(r: Reader, raw: bytes) -> dict:
     tx = {"chain": r.chain(), "genesis": r.id(), "type": r.u8(), "key": r.id()}
     nonce, expiry, amount, fee = r.u64(), r.u64(), r.u64(), r.u64()
+    tx["fee"] = fee
     lots = r.ids(128)
     payload = r.blob(65536)
     tx["signature"] = r.sig()
@@ -298,12 +300,26 @@ def header(r: Reader, raw: bytes) -> dict:
 
 
 @reader
+def upgrade_value(r: Reader, raw: bytes) -> dict:
+    before, after = r.u16(), r.u16()
+    previous, successor = r.id(), r.id()
+    r.take(96)  # Rule bundle, vectors and migration.
+    status = r.u8()
+    need(before > 0 and after == before + 1 and 1 <= status <= 3,
+         "upgrade schedule")
+    return {"version": after, "previous": previous, "rules": successor,
+            "status": status}
+
+
+@reader
 def system_record(r: Reader, raw: bytes) -> tuple:
     tag, affected = r.u8(), r.id()
     r.id()
-    value = r.blob(262144)
-    need(1 <= tag <= 10 and len(value) > 0, "system record tag or value")
-    need(tag not in (9, 10) or len(value) == 32, "tags 9 and 10 carry a hash")
+    need(1 <= tag <= 10, "system record tag")
+    if tag == 8:
+        upgrade_value(r.blob(165))
+    else:
+        need(len(r.blob(32)) == 32, "system record next-value hash")
     return tag, affected
 
 
@@ -350,7 +366,8 @@ def evidence(r: Reader, raw: bytes) -> dict:
         same = ("chain", "genesis", "height", "round", "proposer")
         need(a["id"] != b["id"], "proposals do not conflict")
     need(all(a[k] == b[k] for k in same), "evidence for different positions")
-    return {"id": h("EVIDENCE", top(9, raw))}
+    return {"id": h("EVIDENCE", top(9, raw)), "kind": kind,
+            "first": a, "objects": (first, second)}
 
 
 @reader
@@ -367,16 +384,24 @@ def body(r: Reader, raw: bytes) -> dict:
 
     r.items(4096, read_tx)
     found = r.items(32, read_evidence)
-    records = r.items(4096, lambda: r.nested(MAX_LIST, system_record))
+    record_bytes = r.items(4096, lambda: r.blob(234))
+    records = [system_record(raw_record) for raw_record in record_bytes]
     need(len(set(txs)) == len(txs), "duplicate transaction")
     need(ascending([e["id"] for e in found]), "evidence sorted by ID")
-    need(ascending(records), "system records sorted")
+    need(len(records) == len(set(records)), "duplicate system record")
+    # Tags 5, 7 and 8 follow execution order in the transaction list.
+    phases = {1: 1, 4: 2, 5: 3, 7: 3, 8: 3, 6: 4, 2: 5, 3: 6, 10: 7, 9: 8}
+    order = [(phases[tag], b"" if tag in (5, 7, 8) else affected)
+             for tag, affected in records]
+    need(order == sorted(order), "system transition order")
     complete = top(4, raw)
     need(len(complete) <= CAPS[4], "body over its cap")
+    transactions = [top(2, tx) for tx in txs]
+    evidence_bytes = [top(9, e) for e in proofs]
     return {"root": h("BODY", complete), "size": len(complete),
-            "tx_root": merkle_root("tx", [top(2, tx) for tx in txs]),
-            "evidence_root": merkle_root("evidence",
-                                         [top(9, e) for e in proofs])}
+            "transactions": transactions, "evidence": evidence_bytes,
+            "records": record_bytes, "tx_root": merkle_root("tx", transactions),
+            "evidence_root": merkle_root("evidence", evidence_bytes)}
 
 
 def commitments(head: dict, content: dict) -> None:
@@ -388,10 +413,9 @@ def commitments(head: dict, content: dict) -> None:
 
 
 @reader
-def receipt(r: Reader, raw: bytes) -> None:
-    r.take(48)
-    r.ids(256)
-    r.id()
+def receipt(r: Reader, raw: bytes) -> dict:
+    return {"id": r.id(), "units": r.u64(), "fee": r.u64(),
+            "effects": r.ids(256), "root": r.id()}
 
 
 @reader
@@ -460,13 +484,14 @@ def validator_set(r: Reader, raw: bytes) -> list:
     @reader
     def entry(e: Reader, _: bytes):
         validator, _owner, key = e.id(), e.id(), e.id()
-        weight = e.u64()
-        need(weight > 0 and 1 <= e.u8() <= 5
-             and validator == h("VALIDATOR", key), "validator entry")
-        return validator, weight
+        weight, status = e.u64(), e.u8()
+        need(weight > 0 and 1 <= status <= 5
+             and bytes(32) not in (validator, key), "validator entry")
+        return validator, weight, key, status
 
     entries = r.items(1024, lambda: r.nested(105, entry))
     need(bool(entries) and ascending([e[0] for e in entries])
+         and len(entries) == len({e[2] for e in entries})
          and sum(e[1] for e in entries) <= U64_MAX, "validator set")
     return entries
 
@@ -488,7 +513,7 @@ def parameter_set(r: Reader, raw: bytes) -> None:
          and jail >= unbonding and 0 < subjectivity <= 14 * DAY
          and 0 < skew <= 30, "accountability windows")
     need(1 <= vote_slash <= 10000 and 1 <= proposal_slash <= 10000, "slashes")
-    need(256 <= tx_bytes <= 262144 and tx_bytes + 16 <= block_bytes <= 1048576,
+    need(256 <= tx_bytes <= 262144 and max(16384, tx_bytes + 16) <= block_bytes <= 1048576,
          "byte limits")
     need(5000000 <= block_units <= 16777216
          and tx_bytes + 2048 <= tx_units <= min(4194304, block_units // 2),
@@ -497,12 +522,16 @@ def parameter_set(r: Reader, raw: bytes) -> None:
 
 
 @reader
-def genesis(r: Reader, raw: bytes) -> None:
-    r.chain()
+def genesis(r: Reader, raw: bytes) -> dict:
+    chain = r.chain()
     need(r.i64() > 0, "timestamps are positive")
-    need(r.id() != bytes(32), "rule_set_hash is nonzero")
+    rules = r.id()
+    need(rules != bytes(32), "rule_set_hash is nonzero")
     r.nested(1024, parameter_set)
-    need(len(r.nested(262144, validator_set)) >= 4, "four validators")
+    validators = r.nested(262144, validator_set)
+    need(len(validators) >= 4 and all(
+        status == 2 and validator == h("VALIDATOR", key)
+        for validator, _, key, status in validators), "genesis validators")
     accounts = r.ids(MAX_LIST)
     need(ascending([h("ACCOUNT", key) for key in accounts]), "accounts sorted")
 
@@ -533,10 +562,12 @@ def genesis(r: Reader, raw: bytes) -> None:
     ranges = r.items(MAX_LIST, lambda: r.nested(24, issuance))
     need(all(a[1] < b[0] for a, b in zip(ranges, ranges[1:])),
          "ranges sorted and disjoint")
+    return {"chain": chain, "rules": rules}
 
 
-def state_value(domain: int, key: bytes, raw: bytes) -> None:
+def state_value(domain: int, key: bytes, raw: bytes) -> tuple[bytes, ...]:
     r = Reader(raw)
+    validator_keys = ()
     sizes = {6: 64, 9: 8, 11: 8}
     need(1 <= domain <= 13 and len(key) == sizes.get(domain, 32),
          "state domain or key length")
@@ -549,24 +580,32 @@ def state_value(domain: int, key: bytes, raw: bytes) -> None:
         return values
 
     if domain == 1:
-        r.take(16)
-        need(h("ACCOUNT", r.id()) == key, "account key")
+        nonce, _balance, pubkey = r.u64(), r.u64(), r.id()
+        need(nonce == 0 if pubkey == bytes(32) else h("ACCOUNT", pubkey) == key,
+             "account key")
     elif domain == 2:
         r.take(64)
         need(r.u64() > 0, "lot amount")
         r.u64()
-        need(1 <= r.u8() <= 6 and r.i64() >= 0, "lot status and unlock time")
+        need(1 <= r.u8() <= 7 and r.i64() >= 0, "lot status and unlock time")
     elif domain == 3:
         r.take(64)
-        locked, unbonding = r.ids(MAX_LIST), r.ids(MAX_LIST)
+        locked = r.ids(256)
+        unbonding = r.ids(256 - len(locked))
         need(ascending(locked) and ascending(unbonding)
              and not set(locked) & set(unbonding), "stake lots")
         r.u64()
+        need(bool(r.u64()) == bool(r.u64()), "unlock amount and epoch")
     elif domain == 4:
         r.id()
-        need(h("VALIDATOR", r.id()) == key and 1 <= r.u8() <= 5, "validator")
+        current = r.id()
+        need(bytes(32) not in (key, current) and 1 <= r.u8() <= 5, "validator")
         r.take(16)
         need(r.i64() >= 0, "jail time")
+        _position, pending, rotation = r.id(), r.id(), r.u64()
+        need(current != pending and (pending == bytes(32)) == (rotation == 0),
+             "pending key and rotation epoch")
+        validator_keys = (current, pending) if rotation else (current,)
     elif domain == 5:
         kind, body_bytes = r.u8(), r.blob(1024)
         governance_action(kind, body_bytes)
@@ -586,12 +625,10 @@ def state_value(domain: int, key: bytes, raw: bytes) -> None:
     elif domain == 10:
         need(r.u64() > 0, "inclusion height")
         r.id()
-        need(r.u64() > 0, "slash amount")
+        r.u64()  # Exhausted collateral can leave a zero slash.
     elif domain == 11:
-        before, after = r.u16(), r.u16()
-        r.take(160)
-        need(key != bytes(8) and before > 0 and after == before + 1
-             and 1 <= r.u8() <= 3, "upgrade schedule")
+        need(key != bytes(8), "upgrade activation height")
+        upgrade_value(r.take(len(raw)))
     elif domain == 12:
         r.take(40)
         need(r.u64() > 0, "total weight")
@@ -604,13 +641,22 @@ def state_value(domain: int, key: bytes, raw: bytes) -> None:
              and all(v[1] > 0 and v[2] <= observed for v in values),
              "liveness window")
     r.end()
+    return validator_keys
 
 
 @reader
 def state_leaf(r: Reader, raw: bytes) -> tuple:
-    domain, key = r.u8(), r.blob(64)
-    state_value(domain, key, r.blob(262144))
-    return domain, key
+    domain, key, value = r.u8(), r.blob(64), r.blob(262144)
+    return domain, key, value, state_value(domain, key, value)
+
+
+def validate_leaves(leaves: list[bytes], root: bytes) -> dict:
+    parsed = [state_leaf(leaf) for leaf in leaves]
+    need(ascending([fields[:2] for fields in parsed]), "leaves sorted")
+    keys = [key for _, _, _, validator_keys in parsed for key in validator_keys]
+    need(len(keys) == len(set(keys)), "duplicate validator key in state")
+    need(root == merkle_root("state", leaves), "state root")
+    return {(domain, key): value for domain, key, value, _ in parsed}
 
 
 @reader
@@ -619,11 +665,10 @@ def state_snapshot(r: Reader, raw: bytes) -> None:
     version = r.u16()
     r.id()
     root = r.id()
-    leaves = r.items(MAX_LIST, lambda: r.blob(MAX_LIST))
-    need(ascending([state_leaf(leaf) for leaf in leaves]), "leaves sorted")
+    leaves = r.items(MAX_LIST, lambda: r.blob(262144 + 73))
+    validate_leaves(leaves, root)
     path = r.items(MAX_LIST, lambda: r.nested(CAPS[8], quorum_certificate))
     need(height > 0 and version > 0 and bool(path), "snapshot fields")
-    need(root == merkle_root("state", leaves), "state root")
     need(path[-1]["height"] == height and path[-1]["step"] == 2
          and path[-1]["block"] == block, "finality path")
 
@@ -832,6 +877,134 @@ def verify_files(objects: dict, vectors: dict) -> list[tuple[str, bytes]]:
     return valid
 
 
+def transition_objects(vectors: dict) -> list[tuple[str, bytes]]:
+    """Check canonical inputs, outputs and commitments independently of replay."""
+    objects = set()
+    x = bytes.fromhex
+
+    def complete(kind: int, raw: bytes):
+        objects.add(("top_level", raw))
+        return top_level(raw, kind)
+
+    def state(encoded: list[str], root: str) -> dict:
+        leaves = list(map(x, encoded))
+        objects.update(("state_leaf", leaf) for leaf in leaves)
+        fields = validate_leaves(leaves, x(root))
+        for (domain, _), value in fields.items():
+            if domain == 9:
+                complete(11, value)
+
+        # Frozen weights are in the liveness window. The registry supplies
+        # owners and current keys, which can differ from registration keys.
+        window = Reader(fields[13, bytes(32)])
+        committed = window.id()
+        window.take(32)
+        entries = window.items(1024, lambda: window.blob(48))
+        window.end()
+        payload = bytearray(len(entries).to_bytes(4, "big"))
+        for entry in entries:
+            validator, weight = entry[:32], entry[32:40]
+            owner_and_key = fields[4, validator][:64]
+            member = validator + owner_and_key + weight + b"\x02"
+            payload.extend(len(member).to_bytes(4, "big") + member)
+        active = top(10, bytes(payload))
+        complete(10, active)
+        need(committed == h("VALSET", active) == fields[12, bytes(32)][:32],
+             "validator set commitment")
+        return fields
+
+    def signed_evidence(raw: bytes, claimed: dict, context: dict, length: int):
+        proof = complete(9, raw)
+        need(proof["id"].hex() == claimed["id"] and len(raw) == claimed["size"]
+             and proof["kind"] == claimed["kind"], "evidence ID, size or kind")
+        # The evidence decoder already checks that both positions match.
+        position = proof["first"]
+        is_vote = proof["kind"] == 1
+        validator = position["validator" if is_vote else "proposer"].hex()
+        need(validator == claimed["validator"] and position["height"] == claimed["height"]
+             and position["chain"] == context["chain"]
+             and position["genesis"].hex() == context["genesis"], "evidence position")
+        epoch = (position["height"] - 1) // length
+        key = x(context["history"][str(epoch)][validator][1])
+        domain = "SIGN/VOTE" if is_vote else "SIGN/PROPOSAL"
+        for signed in proof["objects"]:
+            complete(6 if is_vote else 15, signed)
+            need(verify_domain(domain, signed[:-64], key, signed[-64:]),
+                 "historical evidence signature")
+
+    for case in vectors["cases"]:
+        result = case["result"]
+        if result["error"]:
+            continue  # Rejected inputs may be malformed or fail only in execution.
+        context = vectors["contexts"][case["context"]]
+        block = case["block"]
+        try:
+            genesis_bytes = x(context["genesis_bytes"])
+            network = complete(1, genesis_bytes)
+            need(h("GENESIS", genesis_bytes).hex() == context["genesis"]
+                 and network["chain"] == context["chain"]
+                 and network["rules"].hex() == context["rules"], "genesis binding")
+            before = state(context["pre_leaves"], context["pre_root"])
+            length = int.from_bytes(before[9, bytes(8)][8:16], "big")
+            need(context["pre_root"] == result["pre_root"], "pre-state root")
+            contents = complete(4, x(result["body"]))
+            txs = list(map(x, block["transactions"]))
+            proofs = [x(ev["bytes"]) for ev in block["evidence"]]
+            records = list(map(x, result["records"]))
+            need(contents["transactions"] == txs and contents["evidence"] == proofs
+                 and contents["records"] == records, "body contents")
+            need(contents["tx_root"].hex() == result["tx_root"]
+                 and contents["evidence_root"].hex() == result["evidence_root"]
+                 and contents["root"].hex() == result["body_root"], "body commitments")
+            fees = []
+            for raw in txs:
+                tx = complete(2, raw)
+                need(tx["chain"] == context["chain"]
+                     and tx["genesis"].hex() == context["genesis"]
+                     and verify_domain("SIGN/TX", raw[:-64], tx["key"], tx["signature"]),
+                     "signed transaction")
+                fees.append(tx["fee"])
+            for raw, ev in zip(proofs, block["evidence"]):
+                signed_evidence(raw, ev, context, length)
+            objects.update(("system_record", record) for record in records)
+            receipts = list(map(x, result["receipts"]))
+            decoded = [complete(5, raw) for raw in receipts]
+            ids = [h("TXID", tx) for tx in txs] + [h("RECORD", r) for r in records]
+            need([r["id"] for r in decoded] == ids, "receipt order")
+            need([r["fee"] for r in decoded[:len(txs)]] == fees, "receipt fees")
+            need(sum(r["units"] for r in decoded) + sum(2560 + len(p) for p in proofs)
+                 == result["units"], "block units")
+            for record, rcpt in zip(records, decoded[len(txs):]):
+                need(rcpt["effects"] == [record[1:33]] and rcpt["fee"] == 0,
+                     "system receipt")
+            need(merkle_root("receipt", receipts).hex() == result["receipt_root"],
+                 "receipt root")
+            fields = state(result["leaves"], result["root"])
+            need(decoded and decoded[-1]["root"].hex() == result["root"],
+                 "final receipt root")
+            need(fields[13, bytes(32)][:32].hex() == result["next_set_root"],
+                 "next set root")
+            epoch = block["height"] // length
+            key = max(k for tag, k in fields
+                      if tag == 9 and int.from_bytes(k, "big") <= epoch)
+            need(h("PARAMS", fields[9, key]).hex() == result["next_parameter_root"],
+                 "next parameter root")
+            need(0 < block["height"] < U64_MAX, "transition height")
+            activation = (block["height"] + 1).to_bytes(8, "big")
+            version, rules = 1, network["rules"]
+            if (11, activation) in fields:
+                upgrade = upgrade_value(fields[11, activation])
+                if upgrade["status"] == 1:
+                    need(upgrade["previous"] == rules, "previous rule set")
+                    version, rules = upgrade["version"], upgrade["rules"]
+            need(result["next_version"] == version and result["next_rules"] == rules.hex(),
+                 "next protocol commitment")
+        except (Reject, KeyError, TypeError, ValueError) as error:
+            check(False, f"transition {case['name']}: {error}")
+    check(bool(objects), "no accepted transitions")
+    return sorted(objects)
+
+
 def mutate(raw: bytes, rng: random.Random) -> bytes:
     """One deterministic change of the kind parsers get wrong."""
     data, at = bytearray(raw), rng.randrange(len(raw))
@@ -873,10 +1046,10 @@ def endpoint_records(record: bytes, rng: random.Random) -> list[bytes]:
 
 
 def compare_with_probe(probe: str, valid: list, invalid: list,
-                       rounds: int, seed: int) -> None:
+                       rounds: int, seed: int, transitions: list) -> None:
     rng = random.Random(seed)
-    cases = list(valid) + [(v["schema"], bytes.fromhex(v["bytes_hex"]))
-                           for v in invalid]
+    cases = valid + transitions + [(v["schema"], bytes.fromhex(v["bytes_hex"]))
+                                   for v in invalid]
     cases += [("peer_record", record) for schema, raw in valid
               if schema == "peer_record"
               for record in endpoint_records(raw, rng)]
@@ -911,15 +1084,18 @@ def main() -> None:
                         help="mutations of each vector (default: 200)")
     parser.add_argument("--seed", type=int, default=211)
     args = parser.parse_args()
-    objects, vectors = (
+    objects, vectors, transitions = (
         json.loads((SPEC / name).read_text(encoding="utf-8"))
-        for name in ("v1-object-vectors.json", "v1-conformance-vectors.json"))
+        for name in ("v1-object-vectors.json", "v1-conformance-vectors.json",
+                     "v1-transition-vectors.json"))
     valid = verify_files(objects, vectors)
+    canonical = transition_objects(transitions)
     print(f"Verified {len(valid)} valid objects, {len(vectors['invalid'])} "
-          f"rejections and {len(vectors['signatures'])} signing vectors.")
+          f"rejections, {len(vectors['signatures'])} signing vectors and "
+          f"{len(canonical)} distinct transition objects.")
     if args.probe:
         compare_with_probe(args.probe, valid, vectors["invalid"], args.rounds,
-                           args.seed)
+                           args.seed, canonical)
 
 
 if __name__ == "__main__":

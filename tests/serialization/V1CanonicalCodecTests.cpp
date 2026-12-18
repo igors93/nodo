@@ -26,6 +26,15 @@ using PrivateKeyBytes = Codec::PrivateKeyBytes;
 using SignatureBytes = Codec::SignatureBytes;
 using nodo::test::require;
 
+template <typename Action> bool rejects(Action &&action) {
+  try {
+    action();
+  } catch (const std::invalid_argument &) {
+    return true;
+  }
+  return false;
+}
+
 Digest filledDigest(unsigned char value) {
   Digest d{};
   d.fill(value);
@@ -328,6 +337,116 @@ void testPublishedFourteenKindAndHandshakeVectors() {
           "SignedPeerRecord SIGN/PEER preimage must match vector");
   require(Codec::verifySignedPeerRecord(peerRecord),
           "SignedPeerRecord signature must verify");
+}
+
+void testValidatorKeyRotation() {
+  using Stage = Codec::PipelineStage;
+  const auto vectors = parseTopLevelVectors(
+      nodo::test::readSpecFile("v1-object-vectors.json"));
+  const auto bytes = [&](Kind kind) {
+    return nodo::crypto::hexDecode(
+        vectors.at(static_cast<std::size_t>(kind) - 1U).bytesHex);
+  };
+  const auto original = Codec::decodeValidatorSet(bytes(Kind::VALIDATOR_SET));
+  auto rotated = original;
+  auto vote = Codec::decodeVote(bytes(Kind::VOTE));
+  const auto entry = std::find_if(
+      rotated.entries.begin(), rotated.entries.end(),
+      [&](const auto &item) { return item.validatorId == vote.validatorId; });
+  require(entry != rotated.entries.end(), "vote signer is in the genesis set");
+  const auto seed = filledDigest(0x71);
+  entry->consensusKey = Codec::deriveEd25519PublicKey(seed);
+  const auto rotatedRoot = Codec::hashValidatorSet(rotated);
+  require(Codec::decodeValidatorSet(Codec::encodeValidatorSet(rotated)) ==
+              rotated && rotatedRoot != Codec::hashValidatorSet(original),
+          "rotation retains the ID and changes the set commitment");
+
+  auto genesis = Codec::decodeGenesis(bytes(Kind::GENESIS));
+  genesis.validators = rotated;
+  require(rejects([&] { (void)Codec::encodeGenesis(genesis); }),
+          "genesis IDs must derive from the registration key");
+  genesis.validators = original;
+  genesis.initialLots.front().status = 7;
+  require(rejects([&] { (void)Codec::encodeGenesis(genesis); }),
+          "proposal deposits cannot appear in genesis");
+
+  vote.signature = Codec::signDomainPreimage(
+      "SIGN/VOTE", Codec::encodeVoteUnsignedPreimage(vote), seed);
+  const auto signedVote = Codec::encodeVote(vote);
+  require(Codec::verifyVoteSignature(vote, *entry) &&
+              !Codec::verifyVoteSignature(vote, entry->consensusKey),
+          "a key alone cannot authenticate a different registration ID");
+  require(Codec::verifyCanonicalObjectForStage(
+              Stage::VOTING, signedVote, rotated) &&
+              !Codec::verifyCanonicalObjectForStage(
+                  Stage::VOTING, signedVote, original) &&
+              !Codec::verifyCanonicalObjectForStage(
+                  Stage::VOTING, bytes(Kind::VOTE), rotated),
+          "votes must use the consensus key authorized at that height");
+  auto qc = Codec::decodeQuorumCertificate(bytes(Kind::QUORUM_CERTIFICATE));
+  qc.setRoot = rotatedRoot;
+  require(!Codec::verifyCanonicalObjectForStage(
+              Stage::REPLAY, Codec::encodeQuorumCertificate(qc), rotated),
+          "a new set root alone cannot authorize an old signature");
+  for (auto &member : qc.votes) {
+    if (member.validatorId == vote.validatorId) {
+      member = vote;
+    }
+  }
+  require(Codec::verifyCanonicalObjectForStage(
+              Stage::REPLAY, Codec::encodeQuorumCertificate(qc), rotated),
+          "QC verification must resolve the rotated key by stable ID");
+  auto duplicate = rotated;
+  duplicate.entries[1].consensusKey = duplicate.entries[0].consensusKey;
+  require(!Codec::verifyCanonicalObjectForStage(
+              Stage::VOTING, signedVote, duplicate),
+          "an ambiguous key assignment cannot authenticate a vote");
+  vote.validatorId = Codec::deriveValidatorId(entry->consensusKey);
+  vote.signature = Codec::signDomainPreimage(
+      "SIGN/VOTE", Codec::encodeVoteUnsignedPreimage(vote), seed);
+  require(!Codec::verifyVoteSignature(vote, *entry) &&
+              !Codec::verifyCanonicalObjectForStage(
+                  Stage::VOTING, Codec::encodeVote(vote), rotated),
+          "rotation does not authorize the ID derived from the new key");
+
+  auto proposal = Codec::decodeProposal(bytes(Kind::PROPOSAL));
+  proposal.validRound.reset();
+  proposal.validPrevoteQc.reset();
+  proposal.header.validatorSetRoot = rotatedRoot;
+  proposal.signature = Codec::signDomainPreimage(
+      "SIGN/PROPOSAL", Codec::encodeProposalUnsignedPreimage(proposal), seed);
+  const auto header = Codec::encodeSignedProposalHeader(
+      Codec::signedProposalHeader(proposal));
+  require(Codec::verifyProposalSignature(proposal, *entry) &&
+              !Codec::verifyProposalSignature(proposal, entry->consensusKey),
+          "a rotated proposal requires the historical identity binding");
+  require(Codec::verifyCanonicalObjectForStage(
+              Stage::VOTING, Codec::encodeProposal(proposal), rotated) &&
+              Codec::verifyCanonicalObjectForStage(Stage::REPLAY, header, rotated) &&
+              !Codec::verifyCanonicalObjectForStage(Stage::REPLAY, header, original),
+          "proposals and compact headers use the rotated consensus key");
+
+  auto snapshot = Codec::decodeStateSnapshot(bytes(Kind::STATE_SNAPSHOT));
+  const auto &first = rotated.entries[0];
+  const auto &second = rotated.entries[1];
+  auto registrySnapshot = [&](const PublicKeyBytes &pendingKey) {
+    const Codec::ValidatorStateValue a{first.owner, first.consensusKey,
+                                      2, 0, 0, 0, filledDigest(1), pendingKey, 3};
+    const Codec::ValidatorStateValue b{second.owner, second.consensusKey,
+                                      2, 0, 0, 0, filledDigest(2), {}, 0};
+    snapshot.stateLeaves = {{4, stateKey(first.validatorId), {}, a},
+                            {4, stateKey(second.validatorId), {}, b}};
+    snapshot.stateRoot = Primitives::merkleRoot(
+        "state", {Codec::encodeStateLeaf(snapshot.stateLeaves[0]),
+                  Codec::encodeStateLeaf(snapshot.stateLeaves[1])});
+    return Codec::encodeStateSnapshot(snapshot);
+  };
+  const auto valid = registrySnapshot(
+      Codec::deriveEd25519PublicKey(filledDigest(0x72)));
+  require(Codec::encodeStateSnapshot(Codec::decodeStateSnapshot(valid)) == valid,
+          "a snapshot preserves queued key rotations");
+  require(rejects([&] { (void)registrySnapshot(second.consensusKey); }),
+          "a pending key cannot already belong to another validator");
 }
 
 void testAllThirteenTransactionPayloadsAndFiveGovernanceActions() {
@@ -646,7 +765,7 @@ void testAllThirteenStateDomainsAndTenSystemRecords() {
       {3U, stateKey(d1), {},
        Codec::StakeStateValue{acct0, val0, {d1}, {d2}, 2U}},
       {4U, stateKey(val0), {},
-       Codec::ValidatorStateValue{acct0, pub0, 2U, 0U, 0U, 0}},
+       Codec::ValidatorStateValue{acct0, pub0, 2U, 0U, 0U, 0, d1, {}, 0}},
       {5U, stateKey(d1), {},
        Codec::ProposalStateValue{3U,
                                  {},
@@ -684,23 +803,40 @@ void testAllThirteenStateDomainsAndTenSystemRecords() {
                 decoded.decodedValue == leaf.decodedValue,
             "state leaf domain must round-trip cleanly");
   }
+  const Codec::StateLeaf recipient{
+      1U, stateKey(acct0), {}, Codec::AccountStateValue{0U, 1000U, {}}};
+  require(Codec::decodeStateLeaf(Codec::encodeStateLeaf(recipient)).decodedValue ==
+              recipient.decodedValue,
+          "a first-time recipient may have an undisclosed account key");
+
+  Codec::StakeStateValue full{acct0, val0, {}, {}, 2U};
+  for (unsigned int i = 0; i < 256U; ++i) {
+    full.lockedLots.push_back(suffixId(static_cast<unsigned char>(i)));
+  }
+  const auto bytes = Codec::encodeStateValue(3U, full);
+  require(Codec::decodeStateValue(3U, stateKey(d1), bytes) ==
+              Codec::StateValueVariant{full},
+          "a position with 256 linked lots must round-trip");
+  auto extra = d1;
+  extra[0] = 1;
+  full.unbondingLots.push_back(extra);
+  require(rejects([&] { (void)Codec::encodeStateValue(3U, full); }),
+          "the unbonding list shares the locked list's bound");
 
   // Test all 10 system transition record tags (Tags 1..10).
   const auto scheduleHash = Codec::hashStateValue(schedBytes);
   const auto livenessHash = Codec::hashStateValue(liveBytes);
   const std::vector<Codec::SystemRecord> sysRecords{
-      {1U, suffixId(1), d1, {0x01}},
-      {2U, suffixId(2), d1, {0x02}},
-      {3U, suffixId(3), d1, {0x03}},
-      {4U, suffixId(4), d1, {0x04}},
-      {5U, suffixId(5), d1, {0x05}},
-      {6U, suffixId(6), d1, {0x06}},
-      {7U, suffixId(7), d1, {0x07}},
-      {8U, suffixId(8), d1, {0x08}},
-      {9U, suffixId(9), d1,
-       std::vector<unsigned char>(scheduleHash.begin(), scheduleHash.end())},
-      {10U, suffixId(10), d1,
-       std::vector<unsigned char>(livenessHash.begin(), livenessHash.end())},
+      {1U, suffixId(1), d1, stateKey(d2)},
+      {4U, suffixId(4), d1, stateKey(d2)},
+      {7U, suffixId(7), d1, stateKey(d2)},
+      {8U, suffixId(8), d1, Codec::encodeStateValue(11U, domainLeaves[10].decodedValue)},
+      {5U, suffixId(5), d1, stateKey(d2)},
+      {6U, suffixId(6), d1, stateKey(d2)},
+      {2U, suffixId(2), d1, stateKey(d2)},
+      {3U, suffixId(3), d1, stateKey(d2)},
+      {10U, suffixId(10), d1, stateKey(livenessHash)},
+      {9U, suffixId(9), d1, stateKey(scheduleHash)},
   };
 
   require(sysRecords.size() == 10U,
@@ -711,6 +847,13 @@ void testAllThirteenStateDomainsAndTenSystemRecords() {
     require(decoded == rec, "system transition record must round-trip cleanly");
     (void)Codec::hashSystemRecord(decoded);
   }
+  Codec::BlockBody body{{}, {}, sysRecords};
+  require(Codec::decodeBlockBody(Codec::encodeBlockBody(body)) == body,
+          "system records preserve phase order and governance execution order");
+  body.systemRecords.insert(body.systemRecords.begin() + 1,
+                            Codec::SystemRecord{1U, suffixId(0), d1, stateKey(d2)});
+  require(rejects([&] { (void)Codec::encodeBlockBody(body); }),
+          "slash records must be sorted by evidence ID");
 }
 
 } // namespace
@@ -725,6 +868,7 @@ int main() {
       }
     };
     run("published vectors", testPublishedFourteenKindAndHandshakeVectors);
+    run("validator key rotation", testValidatorKeyRotation);
     run("transaction payloads and governance actions",
         testAllThirteenTransactionPayloadsAndFiveGovernanceActions);
     run("network payloads and framing",

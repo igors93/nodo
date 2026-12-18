@@ -196,5 +196,13 @@ reproducibility of the V1 and development runtime fixtures, install the
 ```bash
 python scripts/generate_v1_object_vectors.py --check
 python scripts/generate_v1_conformance_vectors.py --check
+python scripts/generate_v1_transition_vectors.py --check
+python scripts/test_v1_transition_inputs.py
+python scripts/test_v1_transition_invariants.py
 python scripts/generate_runtime_profile_vectors.py --check
 ```
+
+The [transition vectors](../spec/vectors-v1.md#state-transition-vectors)
+compare two independent execution references on the same signed inputs.
+The additional tests check evidence, ledger invariants and a sequence of
+7,201 heights from genesis through governance execution.

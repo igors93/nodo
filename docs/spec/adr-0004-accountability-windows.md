@@ -43,6 +43,16 @@ checks the age of a supplied anchor. Automated enforcement on peer sync,
 authenticated light-client transitions and checkpoint distribution
 remain Phase 5 work.
 
+## V1 settlement
+
+The [V1 evidence rules](state-transitions-v1.md#evidence-and-epoch-work)
+use the historical signer under a permanent validator ID. Actual release
+starts a per-lot BFT deadline after backing leaves the voting set. Slashes
+take the ceiling on historical voting weight once per proof and cap at the
+remaining linked collateral. A partial lot produces a fresh remainder with
+the old owner, origin and deadline. Replayed IDs invalidate the block.
+The development height windows above are specific to that runtime.
+
 ## Boundaries and production gates
 
 The two height windows give a deterministic seven-epoch gap between the last

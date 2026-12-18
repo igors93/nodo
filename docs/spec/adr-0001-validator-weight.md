@@ -20,7 +20,10 @@ the aggregate cannot be represented. The quorum and proposer algorithms use
 these exact weights from the validator-set snapshot at the relevant height.
 Stake must be authenticated by the canonical state transition, be locked and
 slashable, and be allocated exactly once. Genesis stake has the same backing
-requirement. Entry requires at least 0.01 NODO in the current development
+requirement. [V1 execution](state-transitions-v1.md#initial-state-and-invariants)
+binds one self-owned position per registered ID, with unique lot links.
+Only activated units of that position count. Pending additions and
+unselected positions have no independent voting right. Entry requires at least 0.01 NODO in the current development
 runtime; v1 commits its minimum in genesis. Increasing the minimum only
 increases the cost of extra identities; it does not substitute for the linear
 rule.

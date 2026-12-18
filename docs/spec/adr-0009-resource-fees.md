@@ -80,8 +80,13 @@ separately. The liveness surcharge pays for re-encoding and checking every
 active counter, including nonsigners; it is never multiplied only by QC
 signers. At non-boundary heights the two set counts are equal; a boundary
 charges the larger set because both the old assessment and new vector reset
-must be processed. A system receipt has `fee = 0`, its computed `units`, and at most
-2045 effect IDs under the 65536-byte receipt cap. A block contains at most
+must be processed. A system receipt has `fee = 0`, its computed `units`, and exactly
+one effect ID for each V1 record. The receipt framing alone can accommodate
+2045 IDs under 65536 bytes. That arithmetic limit does not authorize a
+different effect list. Count only newly created lots in each user step.
+A type 13 execution reserves its action. Treasury outputs belong to the
+later system step. The [transition function](state-transitions-v1.md)
+defines the zero-effect fee floor, dry run, effect order and record bytes. A block contains at most
 32 evidence objects, 4096 system records and 4096
 transactions. Any state transition requiring more work must be split into
 deterministic, replayable bounded steps; optional transactions and evidence
@@ -101,8 +106,10 @@ enforce the **same** historical parameter set and recomputed limits.
 
 The v1 parameter set adds `max_tx_units:u64` after `max_block_units:u64`.
 `max_tx_bytes` is 256–262144, `max_block_bytes` is at most 1048576 and at
-least `max_tx_bytes+16` so a maximal transaction fits an otherwise empty
-body. `max_block_units` is 5000000–16777216 so the two mandatory per-height
+least `max(16384,max_tx_bytes+16)`. The 16384-byte floor reserves
+the bounded epoch settlement even when transaction capacity is small.
+The second term accounts for framing a maximal transaction alone.
+[Roadmap 1.10](../roadmap.md) still requires worst-case joint feasibility. `max_block_units` is 5000000–16777216 so the two mandatory per-height
 records fit even at 9619 validators. `max_tx_units` is at least
 `max_tx_bytes+2048`, at most 4194304 and at most half `max_block_units`.
 `fee_per_unit` is a positive u64 minimum and the genesis initial congestion

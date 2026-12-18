@@ -22,11 +22,13 @@ consensus parameters, and the complete parameter schedule. There is no default
 value for a missing genesis field. Nodes MUST pin the expected genesis hash out
 of band. A different genesis hash is a different chain, even with the same name.
 
-The genesis parameter record contains positive `epoch_length_blocks` (`L`)
+Genesis requires positive minimum stake, proposal deposit, treasury spend
+cap, treasury timelock, evidence age, trust window and future skew. The genesis
+parameter record contains positive `epoch_length_blocks` (`L`)
 and `target_block_seconds` (`T`), with `T <= 300` and the checked product
 `86400 <= L*T <= 604800` (one to seven nominal days), plus `min_validator_stake`,
 `max_tx_bytes` (at most 262144),
-`max_block_bytes` (at most 1048576),
+`max_block_bytes` (at least `max(16384,max_tx_bytes+16)` and at most 1048576),
 `max_block_units`, `max_tx_units`, `fee_base`, `fee_per_unit`, `min_proposal_deposit`,
 `max_treasury_spend_per_epoch`, and `treasury_timelock_epochs`. Genesis MUST
 contain at least four active validators with positive weight. It also contains
@@ -43,7 +45,8 @@ the required weight is **strictly more than two thirds**:
 `floor(2 * W / 3) + 1`. Governance cannot change this rule.
 Genesis MUST allocate and account for every initial coin lot and treasury coin.
 Genesis MUST define an issuance schedule as sorted, nonoverlapping, finite
-`(first_epoch:u64, last_epoch:u64, units_per_epoch:u64)` ranges; epochs not
+`(first_epoch:u64, last_epoch:u64, units_per_epoch:u64)` ranges with positive
+first epoch and units, inclusive last epoch at least first. Epochs not
 covered by a range issue zero; epoch 0 MUST issue zero outside genesis
 allocation. This schedule is immutable in v1. V1 does not
 infer an issuance rate from wall time or a software default.
@@ -116,7 +119,8 @@ signed peer records. Public
 keys are exactly 32 bytes, signatures exactly 64 bytes, hashes exactly 32
 bytes. Account ID is `H("ACCOUNT", public_key)`, peer ID is
 `H("PEER", peer_public_key)`, and validator ID is
-`H("VALIDATOR", consensus_public_key)`. There is no BLS or text-signing
+`H("VALIDATOR", registration_public_key)` for the lifetime of that
+validator, including every consensus-key rotation. There is no BLS or text-signing
 fallback in v1. Reused keys across chains cannot replay signed objects because
 chain ID and genesis hash are signed. The same domain rule applies to votes,
 proposals, handshake transcripts and evidence.
@@ -178,8 +182,8 @@ issuance_ranges:list<range>`; account keys sort by derived account ID, lot
 entries by lot ID, stakes by position ID and ranges by first epoch. A genesis lot is
 `lot_id:hash, origin_id:hash, owner:account, amount:u64, status:u8` with
 status AVAILABLE, STAKED or TREASURY. A genesis stake is `position_id:hash,
-owner:account, validator_id:hash, lot_ids:list<hash>` with sorted unique lot
-IDs. Every non-treasury genesis lot owner MUST derive from an initial account
+owner:account, validator_id:hash, lot_ids:list<hash>` with 1–128 sorted unique
+lot IDs. Every non-treasury genesis lot owner MUST derive from an initial account
 key. Every STAKED genesis lot MUST belong to exactly one genesis stake, and
 each initial validator's weight MUST equal the sum of its staked lots. A
 parameter set encodes the 21 typed fields in the exact order of
@@ -212,46 +216,38 @@ System records are tagged `slash`, `stake_maturity`, `validator_set_change`,
 `parameter_change`, `upgrade_schedule`, `proposer_schedule`, or
 `liveness_window`, followed by the affected ID,
 previous value hash and new
-value bytes. Their order is the system-transition order in section 3, then
-affected ID ascending within a tag. A record with no actual state change is
-invalid. This rule also fixes receipt and root order.
+value bytes. Use the phase order in section 3. Tag numbers alone do not determine order.
+A record with no actual state change is invalid.
 
 ## 3. State machine
 
-The canonical state is a tuple of account records, coin-lot records, staking
-positions, validator registry and pending set changes, governance proposals and
-votes, treasury balance and execution IDs, supply counters, protocol parameter
-schedule, protocol upgrade schedule, proposer-priority schedule,
-QC-participation window, and processed
-evidence IDs. Every state
-key belongs to exactly one domain. At an upgrade height, the versioned
-deterministic migration and schedule activation execute once on the old
-finalized state before any user transaction. The new version defines their
-exact state effects, receipts, system records and resource accounting;
-failure invalidates the block. A transaction executes atomically in block
-order. Any invalid
-transaction invalidates its containing block; there is no partial success or
-fee deduction on failure. Receipts for valid transactions record transaction
-ID, resource units, charged fee, ordered state-effect IDs and post-transaction
-state root. System transitions run **after** user transactions in this order:
-accepted evidence and slashing, matured stake/validator changes, governance
-decision and execution records (including upgrade schedule/cancel),
-parent-QC liveness assessment, epoch settlement, next-epoch set/parameter and
-next-rule commitments, liveness-window update/reset, and the
-proposer-priority update/rebase. Each committed transition
-emits a typed receipt and ledger record.
-At each height, the required issuance and already committed parameter/set
-transition costs are reserved before user transactions. Evidence inclusion
-requires room for its own verification and slash transition. At a boundary,
-if matured optional queue entries exceed the remaining byte, record-count or
-unit budget, process the deterministic prefix in transition order and affected
-ID order; retain the remainder for the next eligible boundary. An action with
-a fixed activation epoch is invalid when scheduled if its required work cannot
-fit the reserved budget at that epoch. A proposer cannot omit required work to
-make room for a fee-paying transaction.
+The [V1 transition rules](state-transitions-v1.md) are normative parts of
+sections 3 and 4. They specify genesis construction, every precondition and
+write, byte derivation, implicit reservation and cancellation, check order,
+accounting, churn and receipt order. The state consists of the following
+thirteen domains and their authenticated historical context. Execution is
+atomic at block scope. At a successor's activation height the new version
+runs its committed activation and migration before users. A V1-only node
+stops at that height. Otherwise execute the user list in order, followed by
+the following phases.
 
-State-domain tags and value schemas are fixed below. A state key is the tag
-followed by its fixed-width key, except the composite governance-vote key.
+1. Slash authenticated evidence by evidence ID.
+2. At the first height of an epoch decide and expire proposals by proposal ID.
+3. Apply governance executions in transaction order.
+4. Count the applicable parent QC. At a boundary settle issuance, plan
+   membership including inactivity, commit stake releases by position ID
+   and commit the changed registry and next set. Select next parameters
+   and rules for the child.
+5. Commit participation and then priority at every height.
+
+Reserve the mandatory prefix and both schedule updates before filling
+the candidate. No transaction or evidence can displace required work.
+The exact [record and receipt order](state-transitions-v1.md#commitments-and-order)
+fixes every intermediate root. Invalid blocks commit nothing.
+
+State-domain tags and value schemas are fixed below. A serialized state key is
+the domain byte followed by the length-prefixed key, including the 64-byte
+composite governance-vote key.
 The values use the primitive encoding of section 2. A missing account has
 nonce and balance zero; no other missing key has an implicit default. The
 treasury account ID is `H("TREASURY", empty)`. An unknown domain tag or
@@ -263,13 +259,13 @@ account, code store or user-program-controlled state namespace; see
 | --- | --- | --- |
 | 1 account | account ID | `nonce:u64, available:u64, key:key` |
 | 2 coin lot | lot ID | `origin_id:hash, owner:account, amount:u64, created_height:u64, status:u8, unlock_time:i64` |
-| 3 stake | position ID | `owner:account, validator:validator, locked_lots:list<hash>, unbonding_lots:list<hash>, eligible_epoch:u64` |
-| 4 validator | validator ID | `owner:account, key:key, status:u8, activation_epoch:u64, exit_epoch:u64, jailed_until:i64` |
+| 3 stake | position ID | `owner:account, validator:validator, locked_lots:list<hash>, unbonding_lots:list<hash>, eligible_epoch:u64, unlock_amount:u64, unlock_epoch:u64` |
+| 4 validator | validator ID | `owner:account, key:key, status:u8, activation_epoch:u64, exit_epoch:u64, jailed_until:i64, position_id:hash, pending_key:key, rotation_epoch:u64` |
 | 5 proposal | proposal ID | `kind:u8, action:bytes, deposit_lot:hash, open_epoch:u64, close_epoch:u64, expiry_epoch:u64, decision:u8` |
 | 6 governance vote | proposal ID `||` validator ID | `choice:u8, snapshot_weight:u64` |
 | 7 treasury execution | proposal ID | `recipient:account, amount:u64, execution_epoch:u64` |
 | 8 supply | 32 zero bytes | `genesis:u64, minted:u64, burned:u64, slashed_burned:u64` |
-| 9 parameter schedule | epoch as `u64` | canonical parameter-set bytes |
+| 9 parameter schedule | epoch as `u64` | complete kind 11 bytes |
 | 10 evidence | evidence ID | `inclusion_height:u64, offender:validator, slash:u64` |
 | 11 upgrade schedule | activation height as `u64` | `from_version:u16, to_version:u16, previous_rules_hash:hash, next_rules_hash:hash, rule_bundle_hash:hash, vectors_hash:hash, migration_hash:hash, status:u8` |
 | 12 proposer schedule | 32 zero bytes | `set_root:hash, last_finalized_height:u64, total_weight:u64, entries:list<proposer_entry>`; each entry is a length-prefixed 48-byte `validator_id:validator, priority:i128` |
@@ -312,22 +308,24 @@ value bytes and `previous_value_hash` is
 or zero for insertion.
 
 All lot-ID lists are strictly sorted. Lot status tags are 1 AVAILABLE,
-2 STAKED, 3 UNBONDING, 4 TREASURY, 5 SPENT, 6 BURNED. Validator status tags
+2 STAKED, 3 UNBONDING, 4 TREASURY, 5 SPENT, 6 BURNED, 7 DEPOSIT. Validator status tags
 are 1 PENDING, 2 ACTIVE, 3 EXITING, 4 JAILED, 5 EXITED. Governance decision
 tags are 1 OPEN, 2 APPROVED, 3 REJECTED, 4 EXECUTED, 5 EXPIRED. These tags
 are consensus bytes, not display strings. Spent/burned lot tombstones remain
-in state to prevent ID reuse; only AVAILABLE, STAKED, UNBONDING and TREASURY
+in state to prevent ID reuse; only AVAILABLE, STAKED, UNBONDING, TREASURY and DEPOSIT
 lots count toward live supply.
 
-Accounts hold `nonce:u64` (initially zero), available balance, and key ID.
+Accounts hold `nonce:u64` (initially zero), available balance and the public
+key, or 32 zero bytes for a newly credited, never-bound account.
 Every balance is derived from unspent available coin lots owned by that account.
 Each lot has immutable `lot_id`, `origin_id`, amount and creation height, plus
 current owner/status (`AVAILABLE`, `STAKED`, `UNBONDING`, `TREASURY`, `SPENT`,
-`BURNED`). Spending consumes whole input lots and creates deterministic output
+`BURNED`, `DEPOSIT`). Spending consumes whole input lots and creates deterministic output
 and change lots with IDs `H("LOT", tx_id||u32(output_index))`; zero outputs are
 forbidden. Inputs are explicitly named, strictly sorted by lot ID, unique,
-owned by the sender and `AVAILABLE`. Input sum equals value outputs plus fee
-plus change. A stake operation reclassifies lots without minting them. Supply
+owned by the sender and `AVAILABLE`. Input sum equals the debit target in §4
+plus change. Staking consumes AVAILABLE inputs to fund new, owner-bound STAKED
+lots without minting. Only the selected self-owned position backs a validator. Supply
 obeys `genesis + scheduled_mint - burns - slashes_burned = sum(live_lots)`.
 Fees are burned in v1; overpayment is also burned. Treasury transfers conserve
 supply. No operation can create unbacked balance, negative amount or supply
@@ -345,8 +343,9 @@ stake would let a split stake displace honest validators. The minimum stake
 limits cheap identities but is not the Sybil safety argument. A future bound on
 active-set size requires a separately analyzed, versioned selection mechanism
 that preserves the adversary's stake fraction under arbitrary splitting.
-At each epoch boundary, queued reductions and removals are processed first;
-remaining changes are ordered by validator ID. Churn is
+At each epoch boundary, forced removals and participation suspensions
+precede the bounded release prefix and additions. Within each planning
+phase visit validators by ID. Churn is
 the sum of absolute weight changes over the union of old and new validator
 IDs, bounded by `floor(previous_total_weight *
 max_epoch_churn_basis_points / 10000)`. A candidate needs at least
@@ -356,7 +355,7 @@ whole raw units; the remainder stays queued. An entry below minimum stake is
 deferred. Evidence-driven jail removes the validator at the next boundary even
 if this exceeds the voluntary churn cap; syncing nodes must verify each
 intermediate set and QC across that boundary.
-Set changes activate
+Voluntary set changes activate
 only after `activation_delay_epochs` (at least two finalized boundaries), and
 the last block of epoch `e` commits
 to the set for epoch `e+1`. Exit, jailing, key rotation and stake changes never
@@ -369,10 +368,10 @@ height (genesis for height 1), never from an accused validator's claimed vote
 time or a reporting peer's detection time. At inclusion, the checked difference
 `inclusion_header_time - offense_parent_header_time` MUST be between zero and
 `evidence_max_age_seconds`, inclusive; an overflow or missing canonical
-offense parent invalidates the evidence. Accepted evidence IDs are
-idempotent. `double_vote_slash_bps` and `double_proposal_slash_bps` are
+offense parent invalidates the evidence. Accepted evidence IDs remain recorded.
+A second inclusion is invalid. `double_vote_slash_bps` and `double_proposal_slash_bps` are
 immutable genesis parameters in 1–10000. For each accepted evidence record,
-burn `min(current_locked_stake, ceil(stake_at_offense * fraction / 10000))`
+burn `min(locked_plus_unbonding, ceil(offense_weight * slash_bps / 10000))`
 from the offender's lots in ascending lot-ID order and jail until at least
 `evidence_inclusion_BFT_time + jail_seconds`; `jail_seconds` MUST be at least
 `unbonding_seconds`. A partial lot burn creates a new remainder lot with a
@@ -454,11 +453,11 @@ invalid, including when carried in a validly signed transaction.
 | 1 TRANSFER | `recipient:account` | Move positive `amount` to recipient; sender differs. |
 | 2 BURN | empty | Burn positive `amount`. |
 | 3 STAKE_DEPOSIT | `validator:validator` | Create a stake position from positive `amount`. |
-| 4 STAKE_UNLOCK | `position:hash` | Move positive `amount` from locked to unbonding. |
+| 4 STAKE_UNLOCK | `position:hash` | Queue a positive release subject to boundary delay and churn. |
 | 5 STAKE_WITHDRAW | `position:hash` | Return mature positive `amount` to owner. |
 | 6 STAKE_TOP_UP | `position:hash` | Add positive `amount` to owned position. |
 | 7 VALIDATOR_REGISTER | `consensus_key:key, position:hash` | Register an unused key backed by qualifying stake. |
-| 8 VALIDATOR_EXIT_REQUEST | `validator:validator` | Queue exit at a future epoch. |
+| 8 VALIDATOR_EXIT_REQUEST | `validator:validator` | Queue exit or cancel pending activation with delayed release. |
 | 9 VALIDATOR_UNJAIL_REQUEST | `validator:validator` | Queue unjail after jail expiry and remedied stake. |
 | 10 VALIDATOR_KEY_ROTATE | `validator:validator, new_key:key, activation_epoch:u64` | Queue unique key at a future epoch. |
 | 11 GOVERNANCE_PROPOSE | `kind:u8, title_hash:hash, action:bytes, expiry_epoch:u64` | Lock proposal deposit and create proposal. |
@@ -492,15 +491,17 @@ most three quarters of `max_block_units`; all work together must fit that
 limit. A proposer cannot make an invalid transaction valid by claiming a
 different receipt or unit count.
 
-The following is the **closed** rejection-code registry. Validators check in
-table order, then type-specific predicates in the order shown. The first
+The following is the **closed** rejection-code registry. Use table order
+for applicable predicates at each stage, with early allocation guards,
+the fee floor and final metering as specified in
+[first failure](state-transitions-v1.md#first-failure). The first
 failure is the diagnostic code; codes do not appear as failed receipts in a
 valid block. Unknown conditions map to `INTERNAL_UNDEFINED` and halt signing,
 not to a permissive fallback. Peer-specific codes are not consensus data.
 
 | Order | Code | Exact failure class |
 | --- | --- | --- |
-| 1 | `ENCODING` | Bad magic/version/kind, malformed length, noncanonical scalar, UTF-8, list order, duplicate or trailing bytes. |
+| 1 | `ENCODING` | Bad magic/version/kind, malformed length, noncanonical scalar, UTF-8, descending list order or trailing outer bytes. |
 | 2 | `SIZE` | Transaction, field, list, block or resource cap exceeded before allocation. |
 | 3 | `NETWORK` | Chain ID, genesis hash, rule version or historical activation mismatch. |
 | 4 | `TYPE` | Unknown transaction type, tag, payload shape, enum or prohibited amount. |
@@ -509,14 +510,14 @@ not to a permissive fallback. Peer-specific codes are not consensus data.
 | 7 | `HEIGHT` | Expiry, activation or inclusion height outside its valid window. |
 | 8 | `NONCE` | Sender nonce not exactly next expected value. |
 | 9 | `FEE` | Insufficient fee, arithmetic overflow, or invalid fee input. |
-| 10 | `LOT` | Lot absent, unavailable, wrong owner, noncanonical inputs, incorrect conservation or output. |
+| 10 | `LOT` | Lot absent, unavailable, wrong owner, invalid transfer recipient or output collision. |
 | 11 | `BALANCE` | Available funds or protocol escrow insufficient. |
 | 12 | `STAKE_OWNER` | Stake position absent or controlled by another owner. |
 | 13 | `STAKE_STATE` | Invalid deposit/top-up/unlock/withdraw amount, maturity or evidence hold. |
 | 14 | `VALIDATOR_KEY` | Duplicate/invalid consensus key, identity binding or rotation target. |
 | 15 | `VALIDATOR_STATE` | Ineligible registration, exit/unjail/rotation state or epoch. |
-| 16 | `PROPOSAL` | Invalid proposal kind, action, deposit, lifetime or restricted parameter. |
-| 17 | `VOTE` | Closed/unknown proposal, non-snapshot voter, duplicate vote or invalid choice. |
+| 16 | `PROPOSAL` | Semantically invalid action, deposit, lifetime, reserved event count or restricted parameter. |
+| 17 | `VOTE` | Closed/unknown proposal, non-snapshot voter or duplicate vote. |
 | 18 | `DECISION` | Not approved, wrong action, timelock, expiry or already executed. |
 | 19 | `TREASURY` | Recipient/amount mismatch, insufficient lots or epoch spend cap exceeded. |
 | 20 | `SUPPLY` | Any supply, lot or issuance invariant violation. |
@@ -625,16 +626,9 @@ of honest signed times. Consensus timeouts use local monotonic milliseconds
 and never enter block hashes. Economic deadlines, evidence age and unbonding
 use authenticated BFT header time, not a proposer or receiver's wall clock.
 
-Proposer selection is deterministic weighted round-robin over the frozen set,
-with signed integer priority, initial priority zero, validator-ID tie break,
-and Tendermint-style update: each round add each validator's weight, select
-highest priority, then subtract total weight from the winner. Priorities are
-carried across heights; a new validator starts at zero, a removed validator's
-priority is discarded, and rounds reset to zero at each height. Priorities are
-normalized by subtracting the minimum after each epoch; overflow is invalid.
-The schedule is replayable from genesis, including every round and epoch
-boundary. A signed
-proposal carries a header, body, and the optional `valid_round` and PREVOTE QC.
+Only the round-zero primary is debited, once per finalized height. Carry,
+rebase and normalize priorities as specified in ADR 0012, including its
+signed rounding and residual rule. A signed proposal carries a header, body, and the optional `valid_round` and PREVOTE QC.
 The proposer signature covers the canonical header, a presence byte, the
 eight-byte valid round and the 32-byte hash of the complete PREVOTE QC under
 `H("QC", ...)`, in the exact kind 15 layout of
@@ -757,6 +751,9 @@ Peer failures are locally classified as `N_FRAME`, `N_HANDSHAKE`, `N_NETWORK`,
 `N_PROOF`; these diagnostics are not part of block validity.
 
 ## 7. Conformance and security gates
+
+The [state-transition vectors](vectors-v1.md#state-transition-vectors)
+fix the execution-layer projections and outcomes for sections 3 and 4.
 
 Independent implementations MUST agree on canonical bytes and hashes for
 every kind, every transaction type, every Merkle edge case, genesis and epoch

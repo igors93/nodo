@@ -8,6 +8,7 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -27,6 +28,7 @@ constexpr std::size_t MAX_LIST_ELEMENTS =
 constexpr std::size_t TOP_LEVEL_PREFIX_SIZE = 8U;
 constexpr std::size_t MAX_STRING_BYTES = 65536U;
 constexpr std::size_t MAX_TX_INPUT_LOTS = 128U;
+constexpr std::size_t MAX_POSITION_LOTS = 256U;
 constexpr std::size_t MAX_RECEIPT_EFFECT_IDS = 256U;
 constexpr std::size_t MAX_BLOCK_TRANSACTIONS = 4096U;
 constexpr std::size_t MAX_BLOCK_EVIDENCE = 32U;
@@ -40,8 +42,9 @@ constexpr std::size_t MAX_PEER_EXCHANGE_RECORDS = 32U;
 // A nested record or leaf is its largest value plus its fixed fields, so that
 // every object the encoder accepts can also be decoded inside a container.
 constexpr std::size_t MAX_STATE_BYTES_VALUE = 262144U;
+constexpr std::size_t UPGRADE_VALUE_BYTES = 2U + 2U + 5U * 32U + 1U;
 constexpr std::size_t MAX_SYSTEM_RECORD_BYTES =
-    1U + 32U + 32U + 4U + MAX_STATE_BYTES_VALUE;
+    1U + 32U + 32U + 4U + UPGRADE_VALUE_BYTES;
 constexpr std::size_t MAX_STATE_LEAF_BYTES =
     1U + 4U + 64U + 4U + MAX_STATE_BYTES_VALUE;
 
@@ -67,13 +70,13 @@ bool validStaticGovernanceParameter(std::uint8_t tag,
   case 3U: // max_tx_bytes
     return value >= 256U && value <= 262144U;
   case 4U: // max_block_bytes; relation to max_tx_bytes is state-dependent
-    return value >= 272U && value <= 1048576U;
+    return value >= 16384U && value <= 1048576U;
   case 5U: // max_tx_units
     return value >= 2048U && value <= 4194304U;
   case 6U: // max_block_units
     return value >= 5000000U && value <= 16777216U;
   case 7U: // max_treasury_spend_per_epoch
-    return true;
+    return value > 0;
   default:
     return false;
   }
@@ -484,16 +487,33 @@ completeTopLevel(Kind kind, const std::vector<unsigned char> &nestedBytes) {
   return V1EncodingPrimitives::topLevel(kind, nestedBytes);
 }
 
+void validateValidatorSet(const V1CanonicalCodec::ValidatorSet &set) {
+  if (set.entries.empty() || set.entries.size() > MAX_VALIDATOR_SET_ENTRIES) {
+    throw std::invalid_argument("validator set must have 1..1024 entries");
+  }
+  std::set<PublicKeyBytes> keys;
+  std::uint64_t totalWeight = 0;
+  for (std::size_t i = 0; i < set.entries.size(); ++i) {
+    const auto &entry = set.entries[i];
+    if (isZeroDigest(entry.validatorId) ||
+        (i > 0 && !(set.entries[i - 1].validatorId < entry.validatorId))) {
+      throw std::invalid_argument(
+          "validator IDs must be nonzero and strictly sorted");
+    }
+    if (isZeroDigest(entry.consensusKey) ||
+        !keys.insert(entry.consensusKey).second) {
+      throw std::invalid_argument("consensus keys must be nonzero and unique");
+    }
+    if (entry.status < 1U || entry.status > 5U || entry.weight == 0 ||
+        std::numeric_limits<std::uint64_t>::max() - totalWeight < entry.weight) {
+      throw std::invalid_argument("invalid validator status or weight");
+    }
+    totalWeight += entry.weight;
+  }
+}
+
 std::vector<unsigned char>
 encodeValidatorEntryPayload(const V1CanonicalCodec::ValidatorEntry &entry) {
-  if (entry.weight == 0 ||
-      V1CanonicalCodec::deriveValidatorId(entry.consensusKey) !=
-          entry.validatorId) {
-    throw std::invalid_argument("validator entry weight must be positive");
-  }
-  if (entry.status < 1U || entry.status > 5U) {
-    throw std::invalid_argument("validator entry status out of range 1..5");
-  }
   Buffer buf;
   buf.writeDigest(entry.validatorId);
   buf.writeDigest(entry.owner);
@@ -513,17 +533,6 @@ decodeValidatorEntryPayload(const std::vector<unsigned char> &bytes) {
   entry.weight = cur.readU64();
   entry.status = cur.readU8();
   cur.requireExhausted();
-  if (entry.weight == 0) {
-    throw std::invalid_argument("validator entry weight must be positive");
-  }
-  if (entry.status < 1U || entry.status > 5U) {
-    throw std::invalid_argument("validator entry status out of range 1..5");
-  }
-  if (V1CanonicalCodec::deriveValidatorId(entry.consensusKey) !=
-      entry.validatorId) {
-    throw std::invalid_argument(
-        "validator_id does not match its consensus_key");
-  }
   return entry;
 }
 
@@ -535,8 +544,8 @@ Digest V1CanonicalCodec::deriveAccountId(const PublicKeyBytes &publicKey) {
   return V1EncodingPrimitives::hash("ACCOUNT", publicKey);
 }
 
-Digest V1CanonicalCodec::deriveValidatorId(const PublicKeyBytes &consensusKey) {
-  return V1EncodingPrimitives::hash("VALIDATOR", consensusKey);
+Digest V1CanonicalCodec::deriveValidatorId(const PublicKeyBytes &registrationKey) {
+  return V1EncodingPrimitives::hash("VALIDATOR", registrationKey);
 }
 
 Digest V1CanonicalCodec::derivePeerId(const PublicKeyBytes &publicKey) {
@@ -1118,7 +1127,8 @@ V1CanonicalCodec::encodeParameterSetPayload(const ParameterSet &params) {
       params.doubleVoteSlashBps == 0 || params.doubleVoteSlashBps > 10000U ||
       params.doubleProposalSlashBps == 0 ||
       params.doubleProposalSlashBps > 10000U || params.maxTxBytes < 256U ||
-      params.maxTxBytes > 262144U || params.maxBlockBytes > 1048576U ||
+      params.maxTxBytes > 262144U || params.maxBlockBytes < 16384U ||
+      params.maxBlockBytes > 1048576U ||
       static_cast<std::uint64_t>(params.maxBlockBytes) <
           static_cast<std::uint64_t>(params.maxTxBytes) + 16U ||
       params.maxBlockUnits < 5000000U ||
@@ -1222,23 +1232,10 @@ V1CanonicalCodec::decodeParameterSet(const std::vector<unsigned char> &bytes) {
 
 std::vector<unsigned char>
 V1CanonicalCodec::encodeValidatorSetPayload(const ValidatorSet &set) {
-  if (set.entries.empty() || set.entries.size() > MAX_VALIDATOR_SET_ENTRIES) {
-    throw std::invalid_argument("validator set must have 1..1024 entries");
-  }
+  validateValidatorSet(set);
   Buffer buf;
   buf.writeU32(static_cast<std::uint32_t>(set.entries.size()));
-  std::uint64_t totalWeight = 0;
-  for (std::size_t i = 0; i < set.entries.size(); ++i) {
-    const auto &entry = set.entries[i];
-    if (i > 0 && !(set.entries[i - 1].validatorId < entry.validatorId)) {
-      throw std::invalid_argument(
-          "validator set entries must be strictly sorted by validator_id");
-    }
-    if (std::numeric_limits<std::uint64_t>::max() - totalWeight <
-        entry.weight) {
-      throw std::invalid_argument("validator set total weight overflow");
-    }
-    totalWeight += entry.weight;
+  for (const auto &entry : set.entries) {
     buf.writeNested(encodeValidatorEntryPayload(entry));
   }
   return buf.take();
@@ -1249,28 +1246,13 @@ V1CanonicalCodec::ValidatorSet V1CanonicalCodec::decodeValidatorSetPayload(
   Cursor cur(bytes);
   const std::uint32_t count =
       cur.readListCount(MAX_VALIDATOR_SET_ENTRIES, 4U + 105U);
-  if (count == 0) {
-    throw std::invalid_argument("validator set must not be empty");
-  }
   ValidatorSet set;
   set.entries.reserve(count);
-  std::uint64_t totalWeight = 0;
   for (std::uint32_t i = 0; i < count; ++i) {
-    const auto entryBytes = cur.readBytes(105U);
-    auto entry = decodeValidatorEntryPayload(entryBytes);
-    if (!set.entries.empty() &&
-        !(set.entries.back().validatorId < entry.validatorId)) {
-      throw std::invalid_argument(
-          "validator set entries must be strictly sorted by validator_id");
-    }
-    if (std::numeric_limits<std::uint64_t>::max() - totalWeight <
-        entry.weight) {
-      throw std::invalid_argument("validator set total weight overflow");
-    }
-    totalWeight += entry.weight;
-    set.entries.push_back(entry);
+    set.entries.push_back(decodeValidatorEntryPayload(cur.readBytes(105U)));
   }
   cur.requireExhausted();
+  validateValidatorSet(set);
   return set;
 }
 
@@ -1309,6 +1291,13 @@ V1CanonicalCodec::encodeGenesis(const Genesis &genesis) {
   buf.writeDigest(genesis.ruleSetHash);
   buf.writeNested(encodeParameterSetPayload(genesis.parameters));
   buf.writeNested(encodeValidatorSetPayload(genesis.validators));
+  for (const auto &entry : genesis.validators.entries) {
+    if (entry.status != 2U ||
+        entry.validatorId != deriveValidatorId(entry.consensusKey)) {
+      throw std::invalid_argument(
+          "genesis requires active validators bound to their registration keys");
+    }
+  }
 
   buf.writeU32(static_cast<std::uint32_t>(genesis.initialAccounts.size()));
   for (std::size_t i = 0; i < genesis.initialAccounts.size(); ++i) {
@@ -1645,19 +1634,60 @@ V1CanonicalCodec::decodeHeader(const std::vector<unsigned char> &bytes) {
 
 // --- System Transition Records (Tags 1..10) ---
 
-std::vector<unsigned char>
-V1CanonicalCodec::encodeSystemRecord(const SystemRecord &record) {
-  if (record.tag < 1U || record.tag > 10U) {
+namespace {
+
+V1CanonicalCodec::UpgradeScheduleStateValue
+decodeUpgradeValue(const std::vector<unsigned char> &bytes) {
+  Cursor cur(bytes);
+  V1CanonicalCodec::UpgradeScheduleStateValue value;
+  value.fromVersion = cur.readU16();
+  value.toVersion = cur.readU16();
+  value.previousRulesHash = cur.readDigest();
+  value.nextRulesHash = cur.readDigest();
+  value.ruleBundleHash = cur.readDigest();
+  value.vectorsHash = cur.readDigest();
+  value.migrationHash = cur.readDigest();
+  value.status = cur.readU8();
+  cur.requireExhausted();
+  if (V1CanonicalCodec::encodeStateValue(11U, value) != bytes) {
+    throw std::invalid_argument("invalid UPGRADE_SCHEDULE state value");
+  }
+  return value;
+}
+
+// A governance execution can emit any of tags 5, 7 and 8. Replay checks their
+// transaction order. Other phases sort by affected ID within the phase.
+enum class RecordPhase {
+  Slash, Decision, Execution, Issuance, Maturity, ValidatorSet, Liveness, Proposer
+};
+
+RecordPhase recordPhase(std::uint8_t tag) {
+  switch (tag) {
+  case 1U: return RecordPhase::Slash;
+  case 4U: return RecordPhase::Decision;
+  case 5U:
+  case 7U:
+  case 8U: return RecordPhase::Execution;
+  case 6U: return RecordPhase::Issuance;
+  case 2U: return RecordPhase::Maturity;
+  case 3U: return RecordPhase::ValidatorSet;
+  case 10U: return RecordPhase::Liveness;
+  case 9U: return RecordPhase::Proposer;
+  default:
     throw std::invalid_argument("unknown v1 system transition record tag");
   }
-  if (record.newValue.empty() || record.newValue.size() > MAX_STATE_BYTES_VALUE) {
+}
+
+} // namespace
+
+std::vector<unsigned char>
+V1CanonicalCodec::encodeSystemRecord(const SystemRecord &record) {
+  (void)recordPhase(record.tag);
+  if (record.tag == 8U) {
+    (void)decodeUpgradeValue(record.newValue);
+  } else if (record.newValue.size() != Digest{}.size()) {
     throw std::invalid_argument(
-        "system transition new_value must contain 1..262144 bytes");
-  }
-  if ((record.tag == 9U || record.tag == 10U) &&
-      record.newValue.size() != Digest{}.size()) {
-    throw std::invalid_argument(
-        "proposer and liveness records require a 32-byte next-value hash");
+        "system transition requires a 32-byte next-value hash");
   }
   Buffer buf;
   buf.writeU8(record.tag);
@@ -1674,7 +1704,7 @@ V1CanonicalCodec::decodeSystemRecord(const std::vector<unsigned char> &bytes) {
   out.tag = cur.readU8();
   out.affectedId = cur.readDigest();
   out.previousValueHash = cur.readDigest();
-  out.newValue = cur.readBytes(MAX_STATE_BYTES_VALUE);
+  out.newValue = cur.readBytes(out.tag == 8U ? UPGRADE_VALUE_BYTES : 32U);
   cur.requireExhausted();
   if (encodeSystemRecord(out) != bytes) {
     throw std::invalid_argument("noncanonical system transition record");
@@ -1807,16 +1837,20 @@ std::vector<unsigned char> blockBodyPayloadBytes(const BlockBody &body) {
   }
 
   buf.writeU32(static_cast<std::uint32_t>(body.systemRecords.size()));
+  std::set<std::pair<std::uint8_t, Digest>> seenRecords;
+  RecordPhase previous = RecordPhase::Slash;
   for (std::size_t i = 0; i < body.systemRecords.size(); ++i) {
     const auto &rec = body.systemRecords[i];
-    if (i > 0 &&
-        std::tie(body.systemRecords[i - 1].tag,
-                 body.systemRecords[i - 1].affectedId) >=
-            std::tie(rec.tag, rec.affectedId)) {
+    const auto phase = recordPhase(rec.tag);
+    if (!seenRecords.emplace(rec.tag, rec.affectedId).second ||
+        phase < previous ||
+        (i > 0 && phase == previous && phase != RecordPhase::Execution &&
+         body.systemRecords[i - 1].affectedId >= rec.affectedId)) {
       throw std::invalid_argument(
-          "block body system records must be strictly sorted by tag and affected_id");
+          "duplicate or out-of-order system transition record");
     }
     buf.writeNested(V1CanonicalCodec::encodeSystemRecord(rec));
+    previous = phase;
   }
   return buf.take();
 }
@@ -1845,7 +1879,7 @@ BlockBody parseBlockBodyPayload(const std::vector<unsigned char> &bytes) {
   }
 
   const std::uint32_t sysCount =
-      cur.readListCount(MAX_BLOCK_SYSTEM_RECORDS, 4U + 1U);
+      cur.readListCount(MAX_BLOCK_SYSTEM_RECORDS, 4U + 101U);
   body.systemRecords.reserve(sysCount);
   for (std::uint32_t i = 0; i < sysCount; ++i) {
     const auto recBytes = cur.readBytes(MAX_SYSTEM_RECORD_BYTES);
@@ -1977,14 +2011,26 @@ V1CanonicalCodec::decodeVote(const std::vector<unsigned char> &bytes) {
   return v;
 }
 
-bool V1CanonicalCodec::verifyVoteSignature(const Vote &vote,
-                                           const PublicKeyBytes &consensusKey) {
-  if (deriveValidatorId(consensusKey) != vote.validatorId) {
-    return false;
-  }
-  const auto preimage = encodeVoteUnsignedPreimage(vote);
-  return verifyDomainPreimage("SIGN/VOTE", preimage, consensusKey,
-                              vote.signature);
+namespace {
+
+V1CanonicalCodec::ValidatorEntry registrationSigner(const PublicKeyBytes &key) {
+  return {.validatorId = V1CanonicalCodec::deriveValidatorId(key),
+          .consensusKey = key};
+}
+
+} // namespace
+
+bool V1CanonicalCodec::verifyVoteSignature(
+    const Vote &vote, const PublicKeyBytes &registrationKey) {
+  return verifyVoteSignature(vote, registrationSigner(registrationKey));
+}
+
+bool V1CanonicalCodec::verifyVoteSignature(
+    const Vote &vote, const ValidatorEntry &signer) {
+  return signer.validatorId == vote.validatorId &&
+         !isZeroDigest(signer.consensusKey) &&
+         verifyDomainPreimage("SIGN/VOTE", encodeVoteUnsignedPreimage(vote),
+                              signer.consensusKey, vote.signature);
 }
 
 // --- Kind 8: QUORUM_CERTIFICATE ---
@@ -2272,16 +2318,27 @@ V1CanonicalCodec::decodeProposal(const std::vector<unsigned char> &bytes) {
 }
 
 bool V1CanonicalCodec::verifySignedProposalHeader(
-    const SignedProposalHeader &header, const PublicKeyBytes &consensusKey) {
-  return deriveValidatorId(consensusKey) == header.header.proposer &&
+    const SignedProposalHeader &header, const PublicKeyBytes &registrationKey) {
+  return verifySignedProposalHeader(header, registrationSigner(registrationKey));
+}
+
+bool V1CanonicalCodec::verifySignedProposalHeader(
+    const SignedProposalHeader &header, const ValidatorEntry &signer) {
+  return signer.validatorId == header.header.proposer &&
+         !isZeroDigest(signer.consensusKey) &&
          verifyDomainPreimage("SIGN/PROPOSAL", signedProposalHeaderPreimage(header),
-                              consensusKey, header.signature);
+                              signer.consensusKey, header.signature);
 }
 
 bool V1CanonicalCodec::verifyProposalSignature(
-    const Proposal &proposal, const PublicKeyBytes &consensusKey) {
+    const Proposal &proposal, const PublicKeyBytes &registrationKey) {
+  return verifyProposalSignature(proposal, registrationSigner(registrationKey));
+}
+
+bool V1CanonicalCodec::verifyProposalSignature(
+    const Proposal &proposal, const ValidatorEntry &signer) {
   (void)proposalPayloadBytes(proposal);
-  return verifySignedProposalHeader(signedProposalHeader(proposal), consensusKey);
+  return verifySignedProposalHeader(signedProposalHeader(proposal), signer);
 }
 
 // --- Kind 12: FINALIZED_ARTIFACT ---
@@ -2412,7 +2469,7 @@ std::uint64_t stateU64Key(const std::vector<unsigned char> &key,
 
 void validateStateLotList(const std::vector<Digest> &lots,
                           std::string_view fieldName) {
-  if (lots.size() > MAX_LIST_ELEMENTS) {
+  if (lots.size() > MAX_POSITION_LOTS) {
     throw std::invalid_argument(std::string(fieldName) +
                                 " exceeds the v1 list cap");
   }
@@ -2436,8 +2493,8 @@ std::vector<unsigned char> V1CanonicalCodec::encodeStateValue(
   switch (domain) {
   case 1U: {
     const auto *v = std::get_if<AccountStateValue>(&value);
-    if (v == nullptr) {
-      throw std::invalid_argument("StateLeaf domain 1 variant mismatch");
+    if (v == nullptr || (isZeroDigest(v->key) && v->nonce != 0)) {
+      throw std::invalid_argument("invalid StateLeaf domain 1 ACCOUNT value");
     }
     buf.writeU64(v->nonce);
     buf.writeU64(v->available);
@@ -2447,7 +2504,7 @@ std::vector<unsigned char> V1CanonicalCodec::encodeStateValue(
   case 2U: {
     const auto *v = std::get_if<CoinLotStateValue>(&value);
     if (v == nullptr || v->amount == 0 || v->status < 1U ||
-        v->status > 6U || v->unlockTime < 0) {
+        v->status > 7U || v->unlockTime < 0) {
       throw std::invalid_argument("invalid StateLeaf domain 2 COIN_LOT value");
     }
     buf.writeDigest(v->originId);
@@ -2460,11 +2517,14 @@ std::vector<unsigned char> V1CanonicalCodec::encodeStateValue(
   }
   case 3U: {
     const auto *v = std::get_if<StakeStateValue>(&value);
-    if (v == nullptr) {
-      throw std::invalid_argument("StateLeaf domain 3 variant mismatch");
+    if (v == nullptr || (v->unlockAmount == 0) != (v->unlockEpoch == 0)) {
+      throw std::invalid_argument("invalid StateLeaf domain 3 STAKE value");
     }
     validateStateLotList(v->lockedLots, "STAKE locked_lots");
     validateStateLotList(v->unbondingLots, "STAKE unbonding_lots");
+    if (v->lockedLots.size() + v->unbondingLots.size() > MAX_POSITION_LOTS) {
+      throw std::invalid_argument("STAKE position exceeds its combined lot cap");
+    }
     for (const auto &lot : v->lockedLots) {
       if (std::binary_search(v->unbondingLots.begin(), v->unbondingLots.end(),
                              lot)) {
@@ -2483,12 +2543,16 @@ std::vector<unsigned char> V1CanonicalCodec::encodeStateValue(
       buf.writeDigest(lot);
     }
     buf.writeU64(v->eligibleEpoch);
+    buf.writeU64(v->unlockAmount);
+    buf.writeU64(v->unlockEpoch);
     break;
   }
   case 4U: {
     const auto *v = std::get_if<ValidatorStateValue>(&value);
     if (v == nullptr || v->status < 1U || v->status > 5U ||
-        v->jailedUntil < 0) {
+        v->jailedUntil < 0 || isZeroDigest(v->consensusKey) ||
+        v->pendingKey == v->consensusKey ||
+        isZeroDigest(v->pendingKey) != (v->rotationEpoch == 0)) {
       throw std::invalid_argument("invalid StateLeaf domain 4 VALIDATOR value");
     }
     buf.writeDigest(v->owner);
@@ -2497,6 +2561,9 @@ std::vector<unsigned char> V1CanonicalCodec::encodeStateValue(
     buf.writeU64(v->activationEpoch);
     buf.writeU64(v->exitEpoch);
     buf.writeI64(v->jailedUntil);
+    buf.writeDigest(v->positionId);
+    buf.writeDigest(v->pendingKey);
+    buf.writeU64(v->rotationEpoch);
     break;
   }
   case 5U: {
@@ -2569,7 +2636,7 @@ std::vector<unsigned char> V1CanonicalCodec::encodeStateValue(
   }
   case 10U: {
     const auto *v = std::get_if<EvidenceStateValue>(&value);
-    if (v == nullptr || v->inclusionHeight == 0 || v->slash == 0) {
+    if (v == nullptr || v->inclusionHeight == 0) {
       throw std::invalid_argument("invalid StateLeaf domain 10 EVIDENCE value");
     }
     buf.writeU64(v->inclusionHeight);
@@ -2671,6 +2738,9 @@ std::vector<unsigned char> V1CanonicalCodec::encodeStateValue(
 V1CanonicalCodec::StateValueVariant V1CanonicalCodec::decodeStateValue(
     std::uint8_t domain, const std::vector<unsigned char> &key,
     const std::vector<unsigned char> &bytes) {
+  if (bytes.size() > MAX_STATE_BYTES_VALUE) {
+    throw std::invalid_argument("state value exceeds the byte cap");
+  }
   Cursor cur(bytes);
   switch (domain) {
   case 1U: {
@@ -2680,7 +2750,8 @@ V1CanonicalCodec::StateValueVariant V1CanonicalCodec::decodeStateValue(
     value.available = cur.readU64();
     value.key = cur.readDigest();
     cur.requireExhausted();
-    if (deriveAccountId(value.key) != accountId) {
+    if (isZeroDigest(value.key) ? value.nonce != 0
+                               : deriveAccountId(value.key) != accountId) {
       throw std::invalid_argument(
           "ACCOUNT state key does not match its public key");
     }
@@ -2706,9 +2777,12 @@ V1CanonicalCodec::StateValueVariant V1CanonicalCodec::decodeStateValue(
     StakeStateValue value;
     value.owner = cur.readDigest();
     value.validatorId = cur.readDigest();
-    value.lockedLots = cur.readDigestList(MAX_LIST_ELEMENTS, true);
-    value.unbondingLots = cur.readDigestList(MAX_LIST_ELEMENTS, true);
+    value.lockedLots = cur.readDigestList(MAX_POSITION_LOTS, true);
+    value.unbondingLots = cur.readDigestList(
+        MAX_POSITION_LOTS - value.lockedLots.size(), true);
     value.eligibleEpoch = cur.readU64();
+    value.unlockAmount = cur.readU64();
+    value.unlockEpoch = cur.readU64();
     cur.requireExhausted();
     if (encodeStateValue(domain, value) != bytes) {
       throw std::invalid_argument("invalid STAKE state value");
@@ -2724,9 +2798,11 @@ V1CanonicalCodec::StateValueVariant V1CanonicalCodec::decodeStateValue(
     value.activationEpoch = cur.readU64();
     value.exitEpoch = cur.readU64();
     value.jailedUntil = cur.readI64();
+    value.positionId = cur.readDigest();
+    value.pendingKey = cur.readDigest();
+    value.rotationEpoch = cur.readU64();
     cur.requireExhausted();
-    if (deriveValidatorId(value.consensusKey) != validatorId ||
-        encodeStateValue(domain, value) != bytes) {
+    if (isZeroDigest(validatorId) || encodeStateValue(domain, value) != bytes) {
       throw std::invalid_argument("invalid VALIDATOR state value");
     }
     return value;
@@ -2808,22 +2884,10 @@ V1CanonicalCodec::StateValueVariant V1CanonicalCodec::decodeStateValue(
     return value;
   }
   case 11U: {
-    const std::uint64_t activationHeight =
-        stateU64Key(key, "UPGRADE_SCHEDULE");
-    UpgradeScheduleStateValue value;
-    value.fromVersion = cur.readU16();
-    value.toVersion = cur.readU16();
-    value.previousRulesHash = cur.readDigest();
-    value.nextRulesHash = cur.readDigest();
-    value.ruleBundleHash = cur.readDigest();
-    value.vectorsHash = cur.readDigest();
-    value.migrationHash = cur.readDigest();
-    value.status = cur.readU8();
-    cur.requireExhausted();
-    if (activationHeight == 0 || encodeStateValue(domain, value) != bytes) {
-      throw std::invalid_argument("invalid UPGRADE_SCHEDULE state value");
+    if (stateU64Key(key, "UPGRADE_SCHEDULE") == 0) {
+      throw std::invalid_argument("invalid UPGRADE_SCHEDULE activation height");
     }
-    return value;
+    return decodeUpgradeValue(bytes);
   }
   case 12U: {
     if (!isZeroStateKey(key)) {
@@ -2936,6 +3000,7 @@ V1CanonicalCodec::encodeStateSnapshot(const StateSnapshot &snapshot) {
   buf.writeU32(static_cast<std::uint32_t>(snapshot.stateLeaves.size()));
   std::vector<std::vector<unsigned char>> leafBytesForRoot;
   leafBytesForRoot.reserve(snapshot.stateLeaves.size());
+  std::set<PublicKeyBytes> validatorKeys;
   for (std::size_t i = 0; i < snapshot.stateLeaves.size(); ++i) {
     const auto &leaf = snapshot.stateLeaves[i];
     if (i > 0 &&
@@ -2946,6 +3011,14 @@ V1CanonicalCodec::encodeStateSnapshot(const StateSnapshot &snapshot) {
           "state snapshot leaves must be strictly sorted by (domain, key)");
     }
     const auto leafBytes = encodeStateLeaf(leaf);
+    if (leaf.domain == 4U) {
+      const auto &validator = std::get<ValidatorStateValue>(leaf.decodedValue);
+      if (!validatorKeys.insert(validator.consensusKey).second ||
+          (!isZeroDigest(validator.pendingKey) &&
+           !validatorKeys.insert(validator.pendingKey).second)) {
+        throw std::invalid_argument("duplicate consensus key in snapshot");
+      }
+    }
     leafBytesForRoot.push_back(leafBytes);
     buf.writeNested(leafBytes);
   }
@@ -3910,7 +3983,7 @@ bool verifyQcAgainstSet(const V1CanonicalCodec::QuorumCertificate &qc,
   for (const auto &vote : qc.votes) {
     const auto *entry = findValidator(activeValidators, vote.validatorId);
     if (entry == nullptr ||
-        !V1CanonicalCodec::verifyVoteSignature(vote, entry->consensusKey)) {
+        !V1CanonicalCodec::verifyVoteSignature(vote, *entry)) {
       return false;
     }
     if (std::numeric_limits<std::uint64_t>::max() - signedSum <
@@ -3945,8 +4018,8 @@ bool verifyBodySignatures(
       const auto v2 = V1CanonicalCodec::decodeVote(ev.secondSignedObject);
       const auto *entry = findValidator(activeValidators, v1.validatorId);
       if (!matchesNetwork(v1.chainId, v1.genesisHash) || entry == nullptr ||
-          !V1CanonicalCodec::verifyVoteSignature(v1, entry->consensusKey) ||
-          !V1CanonicalCodec::verifyVoteSignature(v2, entry->consensusKey)) {
+          !V1CanonicalCodec::verifyVoteSignature(v1, *entry) ||
+          !V1CanonicalCodec::verifyVoteSignature(v2, *entry)) {
         return false;
       }
     } else if (ev.kind == 2U) {
@@ -3955,8 +4028,8 @@ bool verifyBodySignatures(
       const auto *entry = findValidator(activeValidators, p1.header.proposer);
       if (!matchesNetwork(p1.header.chainId, p1.header.genesisHash) ||
           entry == nullptr ||
-          !V1CanonicalCodec::verifySignedProposalHeader(p1, entry->consensusKey) ||
-          !V1CanonicalCodec::verifySignedProposalHeader(p2, entry->consensusKey)) {
+          !V1CanonicalCodec::verifySignedProposalHeader(p1, *entry) ||
+          !V1CanonicalCodec::verifySignedProposalHeader(p2, *entry)) {
         return false;
       }
     }
@@ -3972,6 +4045,9 @@ bool V1CanonicalCodec::verifyCanonicalObjectForStage(
     const PublicKeyBytes *authenticatedPeerKey) {
   (void)stage;
   try {
+    if (!activeValidators.entries.empty()) {
+      validateValidatorSet(activeValidators);
+    }
     const TopLevelObject decoded = decodeTopLevel(canonicalBytes);
     if (encodeTopLevel(decoded) != canonicalBytes) {
       return false;
@@ -3991,8 +4067,7 @@ bool V1CanonicalCodec::verifyCanonicalObjectForStage(
     case Kind::VOTE: {
       const auto &vote = std::get<Vote>(decoded.object);
       const auto *entry = findValidator(activeValidators, vote.validatorId);
-      return entry != nullptr &&
-             verifyVoteSignature(vote, entry->consensusKey);
+      return entry != nullptr && verifyVoteSignature(vote, *entry);
     }
     case Kind::QUORUM_CERTIFICATE:
       return verifyQcAgainstSet(std::get<QuorumCertificate>(decoded.object),
@@ -4000,7 +4075,7 @@ bool V1CanonicalCodec::verifyCanonicalObjectForStage(
     case Kind::SIGNED_PROPOSAL_HEADER: {
       const auto &header = std::get<SignedProposalHeader>(decoded.object);
       const auto *proposer = findValidator(activeValidators, header.header.proposer);
-      return proposer != nullptr && verifySignedProposalHeader(header, proposer->consensusKey);
+      return proposer != nullptr && verifySignedProposalHeader(header, *proposer);
     }
     case Kind::PROPOSAL: {
       const auto &prop = std::get<Proposal>(decoded.object);
@@ -4009,8 +4084,7 @@ bool V1CanonicalCodec::verifyCanonicalObjectForStage(
       }
       const auto *proposer =
           findValidator(activeValidators, prop.header.proposer);
-      if (proposer == nullptr ||
-          !verifyProposalSignature(prop, proposer->consensusKey)) {
+      if (proposer == nullptr || !verifyProposalSignature(prop, *proposer)) {
         return false;
       }
       if (prop.validPrevoteQc.has_value() &&

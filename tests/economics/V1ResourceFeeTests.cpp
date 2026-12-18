@@ -35,6 +35,13 @@ void testParameterBounds() {
   value.maxBlockBytes = value.maxTxBytes + 15;
   require(!V1ResourceFee::validParameters(value),
           "a maximal transaction must fit in an empty body");
+  value.maxTxBytes = 256;
+  value.maxBlockBytes = 16'383;
+  require(!V1ResourceFee::validParameters(value),
+          "an epoch needs space for all mandatory records");
+  value.maxBlockBytes = 16'384;
+  require(V1ResourceFee::validParameters(value),
+          "the settlement reservation is inclusive");
   value = parameters();
   value.feePerUnitFloor = 0;
   require(!V1ResourceFee::validParameters(value),

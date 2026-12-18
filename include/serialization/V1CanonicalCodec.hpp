@@ -414,6 +414,8 @@ struct StakeStateValue {
   std::vector<Digest> lockedLots;
   std::vector<Digest> unbondingLots;
   std::uint64_t eligibleEpoch = 0;
+  std::uint64_t unlockAmount = 0;
+  std::uint64_t unlockEpoch = 0;
   bool operator==(const StakeStateValue &) const = default;
 };
 
@@ -424,6 +426,9 @@ struct ValidatorStateValue {
   std::uint64_t activationEpoch = 0;
   std::uint64_t exitEpoch = 0;
   std::int64_t jailedUntil = 0;
+  Digest positionId{};
+  PublicKeyBytes pendingKey{};
+  std::uint64_t rotationEpoch = 0;
   bool operator==(const ValidatorStateValue &) const = default;
 };
 
@@ -860,7 +865,8 @@ public:
   using TopLevelObject = v1::TopLevelObject;
 
   static Digest deriveAccountId(const PublicKeyBytes &publicKey);
-  static Digest deriveValidatorId(const PublicKeyBytes &consensusKey);
+  // The validator ID is derived once and survives consensus-key rotations.
+  static Digest deriveValidatorId(const PublicKeyBytes &registrationKey);
   static Digest derivePeerId(const PublicKeyBytes &publicKey);
 
   static Digest hashGenesis(const Genesis &genesis);
@@ -905,12 +911,19 @@ public:
   encodeHandshakeTranscript(const HandshakeTranscript &transcript);
 
   static bool verifyTransactionSignature(const Transaction &tx);
+  // Key-only overloads bind an unrotated registration key. For historical
+  // verification use the entry from the authenticated set at that height.
   static bool verifyVoteSignature(const Vote &vote,
-                                  const PublicKeyBytes &consensusKey);
+                                  const PublicKeyBytes &registrationKey);
+  static bool verifyVoteSignature(const Vote &vote, const ValidatorEntry &signer);
   static bool verifyProposalSignature(const Proposal &proposal,
-                                      const PublicKeyBytes &consensusKey);
+                                      const PublicKeyBytes &registrationKey);
+  static bool verifyProposalSignature(const Proposal &proposal,
+                                      const ValidatorEntry &signer);
   static bool verifySignedProposalHeader(const SignedProposalHeader &header,
-                                         const PublicKeyBytes &consensusKey);
+                                         const PublicKeyBytes &registrationKey);
+  static bool verifySignedProposalHeader(const SignedProposalHeader &header,
+                                         const ValidatorEntry &signer);
   static bool verifyNetworkEnvelopeSignature(const NetworkEnvelope &envelope,
                                              const PublicKeyBytes &peerKey);
   static bool verifySignedPeerRecord(const SignedPeerRecord &record);

@@ -161,7 +161,7 @@ void testInvalidInputs(const VectorFile &file) {
       {"peer_record",
        [](const Bytes &raw) { (void)Codec::decodeSignedPeerRecord(raw); }},
   };
-  for (const Record &v : file.section("invalid", 68)) {
+  for (const Record &v : file.section("invalid", 81)) {
     const Bytes raw = v.bytes("bytes_hex");
     require(rejects([&] { decoders.at(v.text("schema"))(raw); }),
             "invalid vector was accepted: " + v.text("name"));
@@ -175,7 +175,7 @@ void testMaximumBodyEquivocation(const VectorFile &file) {
   secret.fill(1);
   const auto key = Codec::deriveEd25519PublicKey(secret);
   const auto proposer = Codec::deriveValidatorId(key);
-  const Codec::ValidatorSet validators{{{proposer, {}, key, 100, 1}}};
+  const Codec::ValidatorSet validators{{{proposer, {}, key, 100, 2}}};
 
   for (const Record &v : file.section("double_proposal_evidence", 1)) {
     const auto raw = v.bytes("bytes_hex");
@@ -186,18 +186,42 @@ void testMaximumBodyEquivocation(const VectorFile &file) {
   }
 
   const auto maxBodySize = Primitives::maxObjectBytes(Kind::BLOCK_BODY);
+  // 20 framing bytes, two nested digest records (105 bytes each) and 250
+  // nested BURN transactions of 241 + 32 * input_count bytes reach 1 MiB.
+  Codec::BlockBody base;
+  std::vector<Bytes> txLeaves;
+  const std::string chainId(64, 'a');
+  for (std::size_t i = 0; i < 250U; ++i) {
+    Codec::Transaction tx;
+    tx.chainId = chainId;
+    tx.type = 2;
+    tx.senderKey = key;
+    tx.nonce = i + 1;
+    tx.expiryHeight = 2;
+    tx.amount = 1;
+    tx.fee = 1;
+    tx.decodedPayload = Codec::BurnPayload{};
+    for (std::size_t j = 0; j < (i < 128U ? 124U : 123U); ++j) {
+      Codec::Digest lot{};
+      lot[30] = static_cast<unsigned char>(i + 1);
+      lot[31] = static_cast<unsigned char>(j + 1);
+      tx.inputLots.push_back(lot);
+    }
+    tx.signature = Codec::signDomainPreimage(
+        "SIGN/TX", Codec::encodeTransactionUnsignedPreimage(tx), secret);
+    txLeaves.push_back(Codec::encodeTransaction(tx));
+    base.transactions.push_back(tx);
+  }
+  const auto txRoot = Primitives::merkleRoot("tx", txLeaves);
   const auto makeProposal = [&](unsigned char content) {
     Codec::Proposal proposal;
     auto &body = proposal.body;
-    for (std::uint8_t tag = 1; tag <= 3; ++tag) {
-      body.systemRecords.push_back({tag, {}, {}, Bytes(262144, content)});
-    }
-    body.systemRecords.push_back({4, {}, {}, Bytes(1, content)});
-    const auto baseSize = Codec::encodeBlockBody(body).size();
-    body.systemRecords.back().newValue.resize(maxBodySize - baseSize + 1, content);
+    body = base;
+    body.systemRecords.push_back({10, {}, {}, Bytes(32, content)});
+    body.systemRecords.push_back({9, {}, {}, Bytes(32, content)});
 
     auto &header = proposal.header;
-    header.chainId = std::string(64, 'a');
+    header.chainId = chainId;
     header.height = 2;
     header.round = 1;
     header.time = 1;
@@ -205,7 +229,7 @@ void testMaximumBodyEquivocation(const VectorFile &file) {
     header.validatorSetRoot = Codec::hashValidatorSet(validators);
     header.bodyBytes = static_cast<std::uint32_t>(Codec::encodeBlockBody(body).size());
     header.bodyRoot = Codec::hashBlockBody(body);
-    header.txRoot = Primitives::merkleRoot("tx", {});
+    header.txRoot = txRoot;
     header.evidenceRoot = Primitives::merkleRoot("evidence", {});
     proposal.signature = Codec::signDomainPreimage(
         "SIGN/PROPOSAL", Codec::encodeProposalUnsignedPreimage(proposal), secret);
@@ -257,10 +281,13 @@ void testMaximumBodyEquivocation(const VectorFile &file) {
 // Everything the encoder accepts must decode inside its container.
 void testLargestSystemRecordDecodesInABlockBody() {
   Codec::BlockBody body;
-  body.systemRecords.push_back(
-      Codec::SystemRecord{1, {}, {}, Bytes(262144, 7)});
+  const Codec::UpgradeScheduleStateValue upgrade{1, 2, {}, {}, {}, {}, {}, 1};
+  body.systemRecords.push_back({8, {}, {}, Codec::encodeStateValue(11, upgrade)});
   require(Codec::decodeBlockBody(Codec::encodeBlockBody(body)) == body,
           "the largest system record must decode in a block body");
+  body.systemRecords.front().newValue.push_back(0);
+  require(rejects([&] { (void)Codec::encodeBlockBody(body); }),
+          "trailing bytes in an upgrade record must fail");
 }
 
 } // namespace

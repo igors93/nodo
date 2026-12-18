@@ -116,11 +116,13 @@ def make_conformance() -> dict[str, object]:
     leaves = [
         (1, "account", account, u64(1) + u64(900) + pubs[0]),
         (2, "coin_lot", lot,
-         fill(0x41) + account + u64(1000) + u64(1) + u8(1) + i64(0)),
+         fill(0x41) + account + u64(1000) + u64(1) + u8(7) + i64(0)),
         (3, "stake", fill(0x32), account + validator + items([fill(0x21)])
-         + items([fill(0x22)]) + u64(2)),
+         + items([fill(0x22)]) + u64(2) + u64(50) + u64(4)),
+        # The ID remains bound to the registration key after rotation.
         (4, "validator", validator,
-         account + pubs[0] + u8(2) + u64(0) + u64(0) + i64(0)),
+         account + pubs[1] + u8(2) + u64(0) + u64(0) + i64(0)
+         + fill(0x32) + pubs[2] + u64(5)),
         (5, "proposal", fill(0x34), u8(3) + blob(b"") + lot + u64(1) + u64(3)
          + u64(5) + u8(1)),
         (6, "governance_vote", fill(0x34) + validator, u8(1) + u64(100)),
@@ -128,7 +130,7 @@ def make_conformance() -> dict[str, object]:
         (8, "supply", ZERO, u64(1400) + u64(10) + u64(3) + u64(2)),
         (9, "parameter_schedule", u64(2), encoded["parameter_set"]),
         (10, "evidence", h("EVIDENCE", encoded["evidence"]),
-         u64(6) + validator + u64(5)),
+         u64(6) + validator + u64(0)),
         (11, "upgrade_schedule", u64(90001),
          u16(1) + u16(2) + fill(0x51) + fill(0x52) + fill(0x11) + fill(0x22)
          + ZERO + u8(1)),
@@ -149,8 +151,13 @@ def make_conformance() -> dict[str, object]:
         "parameter_change", "upgrade_schedule", "proposer_schedule",
         "liveness_window",
     )
-    record_values = [bytes([tag]) for tag in range(1, 8)] + [
-        leaves[10][3], h("STATE-VALUE", proposer), h("STATE-VALUE", liveness)]
+    values = {domain: value for domain, _, _, value in leaves}
+    record_values = [
+        h("STATE-VALUE", values[10]), h("STATE-VALUE", values[3]),
+        h("STATE-VALUE", encoded["validator_set"]), h("STATE-VALUE", values[5]),
+        h("STATE-VALUE", values[7]), h("STATE-VALUE", values[8]),
+        h("STATE-VALUE", values[9]), values[11],
+        h("STATE-VALUE", proposer), h("STATE-VALUE", liveness)]
     system_records = []
     for tag, (name, value) in enumerate(zip(record_names, record_values), 1):
         record = u8(tag) + suffix[tag] + fill(0x21) + blob(value)
@@ -301,6 +308,13 @@ def make_conformance() -> dict[str, object]:
     reject("top_level", "genesis_zero_rule_set_hash",
            "rule_set_hash is nonzero",
            patch(encoded["genesis"], time_at + 8, ZERO))
+    registration_key = pubkey(Ed25519PrivateKey.from_private_bytes(fill(6)))
+    reject("top_level", "genesis_validator_key_mismatch",
+           "genesis validator IDs derive from registration keys",
+           encoded["genesis"].replace(pubs[0], registration_key, 1))
+    reject("top_level", "duplicate_consensus_key",
+           "different validators cannot share a consensus key",
+           encoded["validator_set"].replace(pubs[1], pubs[0], 1))
     tx = encoded["transaction"]
     type_at = 8 + len(chain) + 32  # offset of transaction type
     lots_at = type_at + 1 + 32 + 32  # offset of the input-lot count
@@ -385,9 +399,36 @@ def make_conformance() -> dict[str, object]:
            patch(leaf["account"], 5, b"\0"))
     reject("state_leaf", "supply_nonzero_key", "singleton keys are zero",
            patch(leaf["supply"], 5, b"\1"))
-    reject("state_leaf", "coin_lot_status", "lot statuses are 1..6",
-           patch(leaf["coin_lot"], len(leaf["coin_lot"]) - 9, u8(7)))
-    record = bytes.fromhex(system_records[8]["record_hex"])
+    reject("state_leaf", "account_key_missing",
+           "a nonzero nonce requires a public key", leaf["account"][:-32] + ZERO)
+    reject("state_leaf", "coin_lot_status", "lot statuses are 1..7",
+           patch(leaf["coin_lot"], len(leaf["coin_lot"]) - 9, u8(8)))
+    reject("state_leaf", "stake_unlock_without_epoch",
+           "queued unlock requires an epoch", leaf["stake"][:-8] + u64(0))
+    reject("state_leaf", "stake_unlock_without_amount",
+           "queued unlock requires a positive amount",
+           patch(leaf["stake"], len(leaf["stake"]) - 16, u64(0)))
+    reject("state_leaf", "validator_rotation_without_epoch",
+           "queued key requires an epoch", leaf["validator"][:-8] + u64(0))
+    reject("state_leaf", "validator_rotation_without_key",
+           "rotation epoch requires a pending key",
+           leaf["validator"].replace(pubs[2], ZERO))
+    reject("state_leaf", "validator_rotation_same_key",
+           "rotation requires a distinct key",
+           leaf["validator"].replace(pubs[2], pubs[1]))
+    records = {entry["tag"]: bytes.fromhex(entry["record_hex"])
+               for entry in system_records}
+    reject("system_record", "slash_hash_length",
+           "tag 1 carries a 32-byte hash", records[1][:65] + blob(u8(1)))
+    reject("system_record", "upgrade_status",
+           "tag 8 carries a typed upgrade schedule", records[8][:-1] + u8(0))
+    for name, tags in (("proposer_before_liveness", [9, 10]),
+                       ("issuance_after_maturity", [2, 6]),
+                       ("duplicate_governance_execution", [7, 5, 7])):
+        reject("top_level", name, "records follow transition order without duplicates",
+               obj(4, items([]) + items([])
+                   + items([records[tag] for tag in tags], structured=True)))
+    record = records[9]
     reject("system_record", "unknown_tag", "tags are 1..10",
            patch(record, 0, u8(11)))
     reject("system_record", "proposer_hash_length",

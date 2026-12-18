@@ -27,6 +27,7 @@ constexpr unsigned __int128 kMaxU64 =
 
 bool V1ResourceFee::validParameters(const Parameters &parameters) {
   if (parameters.maxTxBytes < 256 || parameters.maxTxBytes > 262'144 ||
+      parameters.maxBlockBytes < 16'384 ||
       parameters.maxBlockBytes > 1'048'576 ||
       parameters.maxBlockBytes < parameters.maxTxBytes + 16 ||
       parameters.maxTxUnits < kMinTxUnits ||

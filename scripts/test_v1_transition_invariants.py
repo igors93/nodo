@@ -1,0 +1,524 @@
+"""Semantic checks and adversarial continuations for both V1 state functions."""
+
+import unittest
+from copy import deepcopy
+from hashlib import sha256
+from struct import pack, unpack, unpack_from
+
+import v1_replay
+import v1_transition
+from v1_transition_cases import (
+    CASH,
+    CONSENSUS,
+    DAY,
+    DEPOSIT,
+    EXACT,
+    FEE,
+    LOCKED,
+    OPERATORS,
+    OWNER,
+    POS,
+    PUB,
+    START,
+    VID,
+    ZERO,
+    L,
+    T,
+    cases,
+    checkpoint,
+    evidence,
+    h,
+    lot_id,
+    proposal,
+    tx,
+)
+
+
+def decode_leaves(result):
+    """Read the published wire bytes without access to either internal state."""
+    leaves = {}
+    for encoded in result["leaves"]:
+        data = bytes.fromhex(encoded)
+        tag, n = unpack_from(">BI", data)
+        size = unpack_from(">I", data, 5 + n)[0]
+        value = data[9 + n :]
+        key = tag, data[5 : 5 + n].hex()
+        if len(value) != size or key in leaves:
+            raise ValueError("invalid or duplicate state leaf")
+        leaves[key] = value
+    return leaves
+
+
+def allocate(state, amount):
+    """Fund new checkpoint rows by consuming one available lot and making change."""
+    state["lots"][CASH][4] = 5
+    state["lots"]["ab" * 32] = ["cd" * 32, OWNER[0], 1000000 - amount, 1, 1, 0]
+    state["accounts"][OWNER[0]][1] -= amount
+
+
+def change_proof(proof, data):
+    proof.update(
+        bytes=data.hex(),
+        size=len(data),
+        id=sha256(b"NODO/V1/EVIDENCE\0" + data).hexdigest(),
+    )
+
+
+class TransitionInvariants(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.inputs = {c["name"]: c["input"] for c in cases()}
+
+    def execute(self, source, error=""):
+        data = self.inputs[source] if isinstance(source, str) else source
+        outputs = []
+        for engine in (v1_transition, v1_replay):
+            candidate = deepcopy(data)
+            result = engine.run(candidate)
+            self.assertEqual(candidate, data, f"{engine.__name__} changed its input")
+            self.assertEqual(result["error"], error, engine.__name__)
+            if error:
+                self.assertEqual(
+                    result, {"error": error}, "rejected block leaked partial results"
+                )
+            outputs.append(result)
+        self.assertEqual(*outputs)
+        return outputs[0]
+
+    def test_exact_fee_and_account_binding(self):
+        result = self.execute("transfer_exact_fee")
+        receipt = bytes.fromhex(result["receipts"][0])
+        self.assertEqual(unpack_from(">QQI", receipt, 40), (2848, 2849, 6))
+        self.assertEqual(result["units"], 6122)
+        leaves = decode_leaves(self.execute("bind_recipient_and_spend_change"))
+        self.assertEqual(leaves[1, OWNER[0]], pack(">QQ", 2, 969999) + PUB[0])
+        self.assertEqual(leaves[1, OWNER[6]], pack(">QQ", 1, 0) + PUB[6])
+        self.assertEqual(unpack(">4Q", leaves[8, ZERO]), (1054300, 0, 40000, 0))
+
+    def test_chain_from_genesis_through_execution(self):
+        """Link every receipt-bearing height, including an old-key proof after rotation."""
+        context = checkpoint(issue=True)
+        block = context["block"]
+        snapshot = context["state"]
+        payment = bytes.fromhex(OWNER[5]) + pack(">Q", 200)
+        proposed = tx(
+            context, 11, proposal(2, payment), amount=100, inputs=(DEPOSIT,), sender=5
+        )
+        pid = h("TXID", bytes.fromhex(proposed))
+        rotate = tx(context, 10, bytes.fromhex(VID[0]) + CONSENSUS[6] + pack(">Q", 2))
+        change = lot_id(h("TXID", bytes.fromhex(rotate)), 1)
+        initial = [proposed, rotate]
+        votes = {0: EXACT}
+        for voter in (1, 2):
+            send = tx(
+                context,
+                1,
+                bytes.fromhex(OWNER[voter]),
+                amount=FEE,
+                inputs=(change,),
+                nonce=voter + 1,
+            )
+            initial.append(send)
+            payment_id = h("TXID", bytes.fromhex(send))
+            votes[voter] = lot_id(payment_id, 0)
+            change = lot_id(payment_id, 1)
+
+        last = None
+        signers = []
+        for height in range(1, 5 * L + 2):
+            block.update(
+                height=height,
+                time=START + height * T,
+                signers=signers,
+                transactions=[],
+                evidence=[],
+            )
+            if height == 1:
+                block["transactions"] = initial
+            if height == L + 1:
+                context["history"]["1"] = deepcopy(snapshot["active"])
+                for index, lot in votes.items():
+                    choice = bytes.fromhex(pid + "01" + VID[index])
+                    block["transactions"].append(
+                        tx(
+                            context,
+                            12,
+                            choice,
+                            inputs=(lot,),
+                            sender=index,
+                            nonce=4 if not index else 1,
+                        )
+                    )
+            if height == 2 * L + 1:
+                self.assertEqual(snapshot["active"][VID[0]][1], CONSENSUS[6].hex())
+                block["evidence"] = [evidence(context, 1)]
+            if height == 5 * L + 1:
+                self.assertEqual(snapshot["proposals"][pid][6], 2)
+                block["transactions"] = [
+                    tx(context, 13, bytes.fromhex(pid), nonce=5, inputs=(change,))
+                ]
+
+            # Exchange one state only after matching every encoded leaf, record and root.
+            signers = sorted(snapshot["active"])
+            step = v1_transition.Block(context)
+            result = step.apply()
+            self.assertEqual(result, v1_replay.run(context), f"height {height}")
+            if last:
+                self.assertEqual(result["pre_root"], last)
+            last = result["root"]
+            context["state"] = snapshot = step.s
+        self.assertEqual(snapshot["supply"][1:], [74, 8 * FEE, 201])
+        self.assertEqual(snapshot["spends"][pid], [OWNER[5], 200, 5])
+        self.assertEqual(snapshot["proposals"][pid][6], 4)
+        self.assertNotIn(VID[0], snapshot["active"])
+
+    def test_no_partial_debits_after_late_failure(self):
+        data = deepcopy(self.inputs["transfer"])
+        transactions = data["block"]["transactions"]
+        transactions.append(tx(data, 2, amount=1, nonce=2))
+        self.execute(data, "LOT")  # Second transaction reuses the first input.
+        signed = bytearray.fromhex(transactions[1])
+        signed[-65] ^= 1
+        transactions[1] = signed.hex()
+        self.execute(data, "ENCODING")  # Bad payload length precedes authentication.
+        signed[-65] ^= 1
+        signed[-69] ^= 1  # Change a signed input identifier.
+        transactions[1] = signed.hex()
+        self.execute(data, "AUTH")
+
+    def test_overlapping_ownership_and_key_substitution(self):
+        for table, a, b in (
+            ("accounts", OWNER[2], OWNER[3]),
+            ("lots", LOCKED[2], LOCKED[3]),
+            ("stakes", POS[2], POS[3]),
+            ("validators", VID[2], VID[3]),
+        ):
+            with self.subTest(table=table):
+                data = checkpoint(2)
+                rows = data["state"][table]
+                rows[a], rows[b] = rows[b], rows[a]
+                self.execute(data, "SUPPLY")
+        data = checkpoint(2)
+        data["state"]["stakes"][POS[5]] = [OWNER[6], VID[5], [], [], 2, 0, 0]
+        self.execute(data, "SUPPLY")
+        data = checkpoint(2)
+        for table in ("active", "priority", "live"):
+            del data["state"][table][VID[4]]
+        data["block"]["signers"].remove(VID[4])
+        self.execute(data, "SUPPLY")
+
+    def test_issuance_and_treasury_conservation(self):
+        name = "issuance_unlock_and_rotation"
+        leaves = decode_leaves(self.execute(name))
+        self.assertEqual(unpack(">4Q", leaves[8, ZERO]), (1054300, 37, 0, 0))
+        self.assertEqual(leaves[4, VID[1]][32:64], CONSENSUS[6])
+        genesis = bytes.fromhex(self.inputs[name]["genesis"])
+        minted = sha256(b"NODO/V1/ISSUANCE\0" + genesis + pack(">Q", 1)).digest()
+        treasury = sha256(b"NODO/V1/TREASURY\0").digest()
+        self.assertEqual(
+            leaves[2, minted.hex()], minted + treasury + pack(">QQBq", 37, 2 * L, 4, 0)
+        )
+        leaves = decode_leaves(self.execute("treasury_spend_prior_change"))
+        self.assertEqual(unpack_from(">Q", leaves[1, OWNER[1]], 8)[0], 500)
+        self.assertEqual(unpack_from(">Q", leaves[1, OWNER[2]], 8)[0], 200)
+        lots = [
+            unpack_from(">QQB", v, 64)
+            for (domain, _), v in leaves.items()
+            if domain == 2
+        ]
+        self.assertFalse(any(status == 4 for _, _, status in lots))
+        self.assertEqual(sum(n for n, _, status in lots if status in (1, 2)), 1014300)
+
+    def test_ceil_per_offense_then_cap_at_remaining_collateral(self):
+        for name, penalty in (
+            ("double_vote_ceil_partial", 201),
+            ("double_proposal_forced_removal", 401),
+            ("two_offenses_one_validator", 602),
+            ("slash_across_unbonding_and_locked", 201),
+        ):
+            with self.subTest(case=name):
+                leaves = decode_leaves(self.execute(name))
+                self.assertEqual(
+                    unpack(">4Q", leaves[8, ZERO]), (1054300, 0, 0, penalty)
+                )
+        data = deepcopy(self.inputs["replay_settled_evidence"])
+        state = data["state"]
+        # Leave only 99 units backing a jailed validator at the checkpoint.
+        lot = state["stakes"][POS[0]][2][0]
+        state["lots"][lot][2] = 99
+        state["supply"][3] = 3902
+        next(iter(state["evidence"].values()))[2] = 3902
+        data["block"]["evidence"] = self.inputs["double_proposal_forced_removal"][
+            "block"
+        ]["evidence"]
+        leaves = decode_leaves(self.execute(data))
+        self.assertEqual(unpack(">4Q", leaves[8, ZERO]), (1054300, 0, 0, 4001))
+        self.assertEqual(leaves[2, lot][80], 6)
+
+    def test_qc_threshold_and_last_chance_to_avoid_suspension(self):
+        data = checkpoint(2)
+        data["block"]["signers"] = sorted((VID[0], VID[1], VID[4]))  # 8000
+        self.execute(data, "AUTH")
+        data["block"]["signers"] = sorted((VID[0], VID[2], VID[3]))  # 8001
+        self.execute(data)
+        for name, status in (
+            ("last_qc_avoids_suspension", 2),
+            ("last_qc_missing_suspension", 4),
+        ):
+            leaves = decode_leaves(self.execute(name))
+            self.assertEqual(leaves[4, VID[1]][64], status)
+            self.assertEqual(unpack(">4Q", leaves[8, ZERO]), (1054300, 0, 0, 0))
+            self.assertFalse(any(tag == 10 for tag, _ in leaves))
+            deadline = START + 2 * DAY if status == 4 else 0
+            self.assertEqual(unpack_from(">q", leaves[4, VID[1]], 81)[0], deadline)
+
+    def test_governance_thresholds_and_deposits(self):
+        for name, decision, deposit_status in (
+            ("quorum_exact_two_thirds", 3, 6),
+            ("approval_exact_two_thirds", 3, 6),
+            ("abstain_counts_for_quorum", 2, 1),
+        ):
+            pid, row = next(iter(self.inputs[name]["state"]["proposals"].items()))
+            leaves = decode_leaves(self.execute(name))
+            self.assertEqual(leaves[5, pid][-1], decision)
+            self.assertEqual(leaves[2, row[2]][80], deposit_status)
+            burned = unpack_from(">Q", leaves[8, ZERO], 16)[0]
+            self.assertEqual(burned, 10000 if decision == 2 else 10100)
+        data = deepcopy(self.inputs["abstain_counts_for_quorum"])
+        state = data["state"]
+        deposit = next(iter(state["proposals"].values()))[2]
+        state["lots"][deposit][2] -= 1
+        state["lots"]["ab" * 32] = [state["lots"][deposit][0], OWNER[5], 1, 1, 1, 0]
+        state["accounts"][OWNER[5]][1] += 1
+        self.execute(data, "SUPPLY")
+
+    def test_snapshot_weight_and_forged_votes(self):
+        name = "vote_after_consensus_key_rotation"
+        leaves = decode_leaves(self.execute(name))
+        self.assertEqual(
+            [v for (tag, _), v in leaves.items() if tag == 6], [pack(">BQ", 1, 4001)]
+        )
+        data = deepcopy(self.inputs["abstain_counts_for_quorum"])
+        votes = data["state"]["votes"]
+        key = next(iter(votes))
+        votes[key][1] = 3000
+        self.execute(data, "SUPPLY")
+        votes[key[:64] + VID[6]] = votes.pop(key)
+        self.execute(data, "SUPPLY")
+        data["history"].clear()
+        self.execute(data, "SUPPLY")
+
+    def test_cancellations(self):
+        canceled = decode_leaves(self.execute("cancel_pending_registration"))
+        self.assertEqual(canceled[4, VID[5]][64], 5)
+        position = canceled[4, VID[5]][89:121].hex()
+        self.assertEqual(canceled[3, position][-16:], pack(">QQ", 1500, 2))
+        state = decode_leaves(self.execute("exit_cancels_rotation"))
+        self.assertEqual(state[4, VID[0]][64], 3)
+        self.assertEqual(state[4, VID[0]][-40:], bytes(40))
+        data = deepcopy(self.inputs["evidence_cancels_unlock"])
+        data["state"]["validators"][VID[0]][7:] = [CONSENSUS[6].hex(), 2]
+        state = decode_leaves(self.execute(data))
+        self.assertEqual(state[3, POS[0]][-16:], bytes(16))
+        self.assertEqual(state[4, VID[0]][-40:], bytes(40))
+        self.assertEqual(state[4, VID[0]][64], 4)
+        state = decode_leaves(self.execute("evidence_cancels_exit"))
+        self.assertEqual(state[4, VID[0]][73:81], bytes(8))
+        result = self.execute("cancel_pending_upgrade")
+        self.assertEqual(result["next_version"], 1)
+        self.assertEqual(decode_leaves(result)[11, pack(">Q", 12 * L + 1).hex()][-1], 3)
+
+    def test_churn_remainder_and_split_origins(self):
+        data = self.inputs["churn_limited_unlock_remainder"]
+        leaves = decode_leaves(self.execute(data))
+        # The 2000-unit exit leaves 1999 of the 3999-unit budget. The
+        # original 3001-unit request must carry 1002 units into epoch two.
+        self.assertEqual(leaves[3, POS[0]][-16:], pack(">QQ", 1002, 2))
+        self.assertEqual(leaves[2, LOCKED[0]][80], 5)
+        old_origin = data["state"]["lots"][LOCKED[0]][0]
+        source = bytes.fromhex(POS[0]) + pack(">Q", 2 * L) + bytes.fromhex(LOCKED[0])
+        for side, amount, status, deadline in (
+            (0, 1999, 3, START + 30 * DAY),
+            (1, 2002, 2, 0),
+        ):
+            key = sha256(b"NODO/V1/UNLOCK\0" + source + bytes([side])).hexdigest()
+            value = bytes.fromhex(old_origin + OWNER[0]) + pack(
+                ">QQBq", amount, 2 * L, status, deadline
+            )
+            self.assertEqual(leaves[2, key], value)
+
+    def test_top_up_reserves_room_for_future_splits(self):
+        for count in (127, 128):
+            data = checkpoint(3)
+            state = data["state"]
+            old = state["lots"][LOCKED[0]]
+            old[4] = 5
+            ids = [pack(">QQQQ", 0, 0, 1, i).hex() for i in range(count)]
+            for i, key in enumerate(ids):
+                state["lots"][key] = [
+                    old[0],
+                    OWNER[0],
+                    4002 - count if i == 0 else 1,
+                    2,
+                    2,
+                    0,
+                ]
+            state["stakes"][POS[0]][2] = ids
+            data["block"]["transactions"] = [
+                tx(data, 6, bytes.fromhex(POS[0]), amount=1)
+            ]
+            result = self.execute(data, "STAKE_STATE" if count == 128 else "")
+            if count == 127:
+                value = decode_leaves(result)[3, POS[0]]
+                self.assertEqual(unpack_from(">I", value, 64)[0], 128)
+
+    def test_maturity_prefix_skips_saturated_positions(self):
+        data = checkpoint(2 * L)
+        state = data["state"]
+        positions = [i.to_bytes(32, "big").hex() for i in range(1, 131)]
+        # The first position has no space to split a lot. The second has
+        # exactly one free slot. Insert them backwards to expose scan order.
+        for i, pos in reversed(list(enumerate(positions))):
+            count = 256 - i if i < 2 else 1
+            ids = [pack(">QQQQ", 0, 1, i, j).hex() for j in range(count)]
+            for lid in ids:
+                state["lots"][lid] = [pos, OWNER[0], 2 if i < 2 else 1, 1, 2, 0]
+            state["stakes"][pos] = [OWNER[0], VID[5], ids, [], 2, 1, 2]
+        allocate(state, 1150)
+        result = self.execute(data)
+        matured = [row[2:66] for row in result["records"] if row.startswith("02")]
+        self.assertEqual(matured, positions[1:129])
+        leaves = decode_leaves(result)
+        for deferred in (positions[0], positions[-1]):
+            self.assertEqual(leaves[3, deferred][-16:], pack(">QQ", 1, 2))
+        split = leaves[3, positions[1]]
+        self.assertEqual(unpack_from(">I", split, 64)[0], 255)
+        self.assertEqual(unpack_from(">I", split, 68 + 255 * 32)[0], 1)
+        self.assertEqual(split[-16:], bytes(16))
+        # Move one lot to the saturated position. Supply stays unchanged.
+        full = state["stakes"][positions[0]][2]
+        full.append(state["stakes"][positions[1]][2].pop())
+        self.execute(data, "SUPPLY")
+
+    def test_last_proposal_slot(self):
+        for count in (127, 128):
+            data = checkpoint(2)
+            state = data["state"]
+            for i in range(count):
+                pid = pack(">QQQQ", 1, 0, 0, i).hex()
+                lid = lot_id(pid, 0)
+                state["lots"][lid] = [pid, OWNER[0], 100, 1, 7, 0]
+                state["proposals"][pid] = [3, "", lid, 1, 3, 15, 1]
+            allocate(state, count * 100)
+            data["block"]["transactions"] = [
+                tx(data, 11, proposal(3, b""), sender=5, amount=100, inputs=(DEPOSIT,))
+            ]
+            result = self.execute(data, "PROPOSAL" if count == 128 else "")
+            if count == 127:
+                self.assertEqual(sum(tag == 5 for tag, _ in decode_leaves(result)), 128)
+
+    def test_deposit_cannot_be_reassigned_at_restart(self):
+        data = deepcopy(self.inputs["quorum_exact_two_thirds"])
+        state = data["state"]
+        proposal = next(iter(state["proposals"].values()))
+        substituted = h("TEST-LOT", b"unrelated")
+        state["lots"][substituted] = state["lots"].pop(proposal[2])
+        proposal[2] = substituted
+        self.execute(data, "SUPPLY")
+
+    def test_invalid_checkpoint_and_schedule_fields(self):
+        data = deepcopy(self.inputs["vote_no_replacement"])
+        data["history"].clear()
+        self.execute(data, "SUPPLY")
+        data = deepcopy(self.inputs["treasury_two_inputs_change"])
+        pid = next(iter(data["state"]["proposals"]))
+        data["state"]["spends"][pid] = [OWNER[1], 500, 5]
+        self.execute(data, "SUPPLY")
+        data = checkpoint(2)
+        data["state"]["lots"][CASH][5] = -1
+        self.execute(data, "SUPPLY")
+        data = deepcopy(self.inputs["commit_next_fee_floor"])
+        data["state"]["parameters"]["7"][2] += 1
+        self.execute(data, "SUPPLY")
+        data = deepcopy(self.inputs["upgrade_last_old_height"])
+        next(iter(data["state"]["upgrades"].values()))[3] = ZERO
+        self.execute(data, "NETWORK")
+        data = checkpoint(2)
+        del data["state"]["live"][VID[0]]
+        self.execute(data, "SUPPLY")
+        self.execute(checkpoint(0), "HEIGHT")
+
+    def test_invalid_point_in_genesis_accounts(self):
+        data = checkpoint()
+        identity = b"\x01" + bytes(31)
+        accounts = data["state"]["accounts"]
+        original = b"".join(bytes.fromhex(accounts[k][2]) for k in sorted(accounts))
+        accounts[h("ACCOUNT", identity)] = [0, 0, identity.hex()]
+        replaced = b"".join(bytes.fromhex(accounts[k][2]) for k in sorted(accounts))
+        encoded = bytes.fromhex(data["genesis_bytes"]).replace(
+            pack(">I", len(accounts) - 1) + original,
+            pack(">I", len(accounts)) + replaced,
+        )
+        data.update(genesis_bytes=encoded.hex(), genesis=h("GENESIS", encoded))
+        self.execute(data, "SUPPLY")
+
+    def test_proof_framing_failure_precedes_age(self):
+        for name in ("double_vote_ceil_partial", "double_proposal_forced_removal"):
+            data = deepcopy(self.inputs[name])
+            proof = data["block"]["evidence"][0]
+            proof["parent_time"] = data["block"]["time"] + 1
+            encoded = bytes.fromhex(proof["bytes"])
+            change_proof(
+                proof, encoded[:-1] if proof["kind"] == 2 else b"X" + encoded[1:]
+            )
+            self.execute(data, "AUTH")
+
+    def test_tampered_evidence_rejects_the_entire_block(self):
+        for name in ("double_vote_ceil_partial", "double_proposal_forced_removal"):
+            with self.subTest(case=name):
+                data = deepcopy(self.inputs[name])
+                data["block"]["transactions"] = [tx(data, 2, amount=5)]
+                original = data["block"]["evidence"][0]
+                for changes, code in (
+                    ({"validator": VID[1]}, "AUTH"),
+                    ({"size": original["size"] + 1}, "AUTH"),
+                    ({"parent_time": data["block"]["time"] + 1}, "HEIGHT"),
+                ):
+                    data["block"]["evidence"] = [{**original, **changes}]
+                    self.execute(data, code)
+                data["block"]["evidence"] = [original]
+                encoded = bytearray.fromhex(original["bytes"])
+                encoded[-1] ^= 1
+                change_proof(original, encoded)
+                self.execute(data, "AUTH")
+
+    def test_valid_signature_cannot_authorize_nonpositive_time(self):
+        for name in ("double_vote_ceil_partial", "double_proposal_forced_removal"):
+            data = deepcopy(self.inputs[name])
+            proof = data["block"]["evidence"][0]
+            raw = bytes.fromhex(proof["bytes"])
+            size = unpack_from(">I", raw, 9)[0]
+            message, other = bytearray(raw[13 : 13 + size]), raw[17 + size :]
+            if proof["kind"] == 1:
+                offset, domain = len(message) - 72, b"SIGN/VOTE"
+            else:
+                # Signed commitment prefix, header length, chain, genesis,
+                # height, two rule commitments, round and parent ID.
+                offset = 12 + 4 + len(data["chain"]) + 32 + 8 + 68 + 8 + 32
+                domain = b"SIGN/PROPOSAL"
+            for timestamp in (0, -1):
+                with self.subTest(case=name, timestamp=timestamp):
+                    message[offset : offset + 8] = pack(">q", timestamp)
+                    preimage = sha256(
+                        b"NODO/V1/" + domain + b"\0" + message[:-64]
+                    ).digest()
+                    message[-64:] = OPERATORS[0].sign(preimage)
+                    pair = sorted((bytes(message), other))
+                    change_proof(
+                        proof, raw[:9] + b"".join(pack(">I", len(v)) + v for v in pair)
+                    )
+                    self.execute(data, "AUTH")
+
+
+if __name__ == "__main__":
+    unittest.main()

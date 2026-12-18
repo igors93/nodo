@@ -262,3 +262,79 @@ arithmetic fixtures, independent of validator identity or signature encoding.
 
 The third column MUST NOT certify. In particular, 2 of 3 and 4 of 6 exact
 weight units are insufficient despite being exactly two thirds of the total.
+
+## State-transition vectors
+
+[Published execution cases](v1-transition-vectors.json) are normative for the
+[state function](state-transitions-v1.md). Unlike the individual encoding
+examples above, accepted blocks include their actual execution results.
+All signing seeds in [the case generator](../../scripts/v1_transition_cases.py)
+are disposable test material. Use the [locked vector dependencies](../development/python-dependencies.md).
+
+```sh
+python scripts/generate_v1_transition_vectors.py --check
+python scripts/test_v1_transition_inputs.py
+python scripts/test_v1_transition_invariants.py
+python scripts/verify_v1_vectors.py
+```
+
+With no flag the first command writes the file only after agreement.
+`--check` compares against the checked-in JSON and fails on any change.
+[The table-based implementation](../../scripts/v1_transition.py) uses the
+existing primitive encoder. [The independent replay implementation](../../scripts/v1_replay/__init__.py)
+parses typed records with its own binary encoding, tree, execution, vote
+accounting and fee meter. They share only the test inputs, the specified
+algorithms and standard cryptographic primitives. Neither consumes expected
+leaves or the other engine's output. The driver also reverses all dictionary
+insertion orders and repeats the comparison. The independent decoder and
+C++ probe check the resulting wire objects separately.
+
+### Replaying a case
+
+1. Resolve `case.context` in the top-level `contexts` map. For deduplication
+   the lookup key is ordinary SHA-256 of sorted-key compact UTF-8 JSON
+   for the context with comma and colon separators. It has no consensus
+   meaning. Decode lowercase hexadecimal as raw bytes, integers exactly
+   (including signed i128), and object keys naming epochs/heights as
+   decimal integers. Use `genesis_bytes` and `genesis` for the complete
+   kind 1 bytes and digest. `rules` pins the version 1 rule hash.
+2. Use `state` as the initial tables. Rows use the exact column order in
+   [§3](protocol-v1.md#3-state-machine). Tables in tag order are
+   `accounts, lots, stakes, validators, proposals, votes, spends, supply,
+   parameters, evidence, upgrades, priority, live`. Supply is a single row.
+   Votes concatenate the two 32-byte keys. Each parameter array is in
+   ADR 0008 order. Each `active` entry maps the permanent ID to owner, key
+   and weight, implying ACTIVE. Reconstruct tags 12 and 13 with height h−1,
+   the active set, total, derived epoch and observed count, and the two
+   maps of priority and signed counts. Compare the ordered hex leaves and
+   pre-root to `pre_leaves` and `pre_root`. Some negative checkpoints
+   deliberately violate accounting or backing.
+3. Add `case.block` to the context as `block`. It supplies height, BFT time,
+   base price, parent QC signers, complete signed kind 2 inputs and kind 9
+   proofs with their execution projections. `history` supplies authenticated
+   sets by epoch, in the same format as `active`. `issuance` is the genesis
+   range list. Assume historical headers, QC authentication, proposer
+   assignment and price derivation have passed consensus checks. Later
+   checkpoints isolate transitions and do not supply a chain of finality
+   proofs. These are execution vectors. They cannot establish transport,
+   historical data availability, finality or snapshot trust.
+4. Run each implementation's `run(context)` from that input alone. A failure
+   returns only the first `error` and leaves the pre-state intact. On
+   success compare every field of `result`, including the complete kind 4
+   body, ordered system record schemas without their list framing,
+   complete kind 5 receipts with intermediate roots, ordered final leaves,
+   total units, all four Merkle roots, body hash, next set and parameter
+   roots, next version and rule hash. No result field is an instruction
+   to either executor.
+
+The cases exercise all 13 transaction tags in both directions, the five
+governance actions, ten system tags and all twenty actionable diagnostics.
+`INTERNAL_UNDEFINED` describes an implementation failure. It is never an
+acceptable answer for a test input. Examples include partial churn and
+burns, a key rotation during voting, exact threshold failure, a slash before
+issuance, an invalid second transaction, duplicate evidence, cancellation
+and the last supported old-rule height. The invariant suite additionally
+executes a 7,201-height trace from genesis, comparing both engines and
+checking every parent root through five boundaries. It follows a proposal
+from escrow through voting, key rotation, a historical-key slash, issuance,
+approval, refund and eventual execution.

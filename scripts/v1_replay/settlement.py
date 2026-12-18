@@ -1,0 +1,279 @@
+"""Authenticated evidence, epoch settlement and the two mandatory schedules."""
+
+from bisect import insort
+from dataclasses import replace
+
+from .evidence import verify_pair
+from .state import (
+    ACTIVE,
+    BURNED,
+    EXITED,
+    EXITING,
+    JAILED,
+    PENDING,
+    RESERVE,
+    SPENT,
+    STAKED,
+    TREASURY,
+    UNBONDING,
+    Member,
+    schedule,
+    set_bytes,
+)
+from .wire import ZERO, checked, digest, obj, require, u8, u64
+
+
+def jail(v, until):
+    v.status, v.jail = JAILED, max(v.jail, until)
+    v.pending_key, v.rotation, v.exit = ZERO, 0, 0
+
+
+def slash(ledger):
+    state, params = ledger.state, ledger.params
+    previous = None
+    for proof in ledger.block["evidence"]:
+        eid, vid = bytes.fromhex(proof["id"]), bytes.fromhex(proof["validator"])
+        require(previous is None or previous <= eid, "ENCODING")
+        require(eid not in state.evidence, "DUPLICATE")
+        previous = eid
+        kind, h = proof["kind"], proof["height"]
+        require(kind in (1, 2), "TYPE")
+        require(len(proof["bytes"]) <= 2 * 262144, "SIZE")
+        raw = bytes.fromhex(proof["bytes"])
+        size = len(raw)
+        require(0 < size <= 262144, "SIZE")
+        require(
+            digest("EVIDENCE", raw) == eid
+            and raw.startswith(obj(9, u8(kind)))
+            and proof["size"] == size
+            and (kind != 2 or size == 1379),
+            "AUTH",
+        )
+        ledger.proofs.append(raw)
+        ledger.units += 2560 + size
+        ledger.body_size += size - 4
+        require(
+            0 < h < ledger.height
+            and 0 < proof["parent_time"]
+            and 0 <= ledger.now - proof["parent_time"] <= params.evidence_age,
+            "HEIGHT",
+        )
+        old = ledger.history.get((h - 1) // params.length, {}).get(vid)
+        require(old and vid in state.validators, "HEIGHT")
+        verify_pair(ledger, raw, vid, h, kind, old.key)
+        v = state.validators[vid]
+        stake = state.stakes[v.position]
+        fraction = params.vote_bps if kind == 1 else params.proposal_bps
+        target = (old.weight * fraction + 9999) // 10000
+        burned = 0
+        for key in sorted(stake.locked + stake.unbonding):
+            if burned >= target:
+                break
+            lot = state.lots[key]
+            ids = stake.locked if lot.status == STAKED else stake.unbonding
+            ids.remove(key)
+            amount = min(target - burned, lot.amount)
+            if amount == lot.amount:
+                lot.status = BURNED
+            else:
+                remainder = digest("SLASH", eid + key)
+                ledger.output(
+                    remainder,
+                    lot.origin,
+                    lot.owner,
+                    lot.amount - amount,
+                    lot.status,
+                    lot.unlock,
+                )
+                insort(ids, remainder)
+                lot.status = SPENT
+            burned += amount
+        stake.amount, stake.epoch = 0, 0
+        jail(v, ledger.deadline(params.jail))
+        state.supply[3] = checked(state.supply[3] + burned)
+        state.evidence[eid] = ledger.height, vid, burned
+        ledger.record(1, eid, (10, eid))
+
+
+def issue(ledger):
+    amount = sum(
+        units for first, last, units in ledger.issuance if first <= ledger.epoch <= last
+    )
+    if amount:
+        key = digest("ISSUANCE", ledger.genesis + u64(ledger.epoch))
+        ledger.output(key, key, RESERVE, amount, TREASURY)
+        supply = ledger.state.supply
+        supply[1] = checked(supply[1] + amount)
+        checked(supply[0] + supply[1])
+        ledger.record(6, key, (8, ZERO))
+
+
+def release(ledger, pid, amount):
+    pos = ledger.state.stakes[pid]
+    deadline = ledger.deadline(ledger.params.unbonding)
+    if pos.amount:
+        pos.amount -= amount
+        if not pos.amount:
+            pos.epoch = 0
+    for key in pos.locked.copy():
+        pos.locked.remove(key)
+        lot = ledger.state.lots[key]
+        if lot.amount <= amount:
+            amount -= lot.amount
+            lot.status, lot.unlock = UNBONDING, deadline
+            insort(pos.unbonding, key)
+        else:
+            seed = pid + u64(ledger.height) + key
+            part = digest("UNLOCK", seed + u8(0))
+            rest = digest("UNLOCK", seed + u8(1))
+            ledger.output(part, lot.origin, lot.owner, amount, UNBONDING, deadline)
+            ledger.output(rest, lot.origin, lot.owner, lot.amount - amount, STAKED)
+            lot.status = SPENT
+            insort(pos.unbonding, part)
+            insort(pos.locked, rest)
+            amount = 0
+        if amount == 0:
+            break
+    require(amount == 0, "SUPPLY")
+    ledger.record(2, pid, (3, pid))
+
+
+def select(ledger, observed):
+    """Plan in churn order, then commit by position ID before the registry change."""
+    state, params = ledger.state, ledger.params
+    epoch = ledger.epoch + 1
+    registry = {k: replace(v) for k, v in sorted(state.validators.items())}
+    weights = {k: m.weight for k, m in state.active.items()}
+    budget = sum(weights.values()) * params.churn // 10000
+    for vid in sorted(state.active):
+        if registry[vid].status == JAILED:
+            del weights[vid]
+    for vid in sorted(weights):
+        v = registry[vid]
+        if (
+            v.status in (ACTIVE, EXITING)
+            and 4 * observed[vid] < 3 * (params.length - 1)
+            and weights[vid] <= budget
+            and len(weights) > 4
+        ):
+            budget -= weights.pop(vid)
+            jail(v, ledger.deadline(86400))
+
+    due = {
+        pid for pid, pos in state.stakes.items() if pos.amount and pos.epoch <= epoch
+    }
+    due.update(
+        v.position for v in registry.values() if v.status == EXITING and v.exit <= epoch
+    )
+    # Reserve a slot for a split before picking the deterministic prefix.
+    due = {
+        pid
+        for pid in due
+        if len(state.stakes[pid].locked) + len(state.stakes[pid].unbonding) < 256
+    }
+    # Unbound and jailed positions have no charged weight to release.
+    releases = {pid: state.stakes[pid].amount for pid in sorted(due)[:128]}
+    for vid, v in registry.items():
+        if vid not in weights or v.position not in releases:
+            continue
+        locked = state.locked(state.stakes[v.position])
+        weight = weights[vid]
+        reducible = max(0, weight - params.minimum)
+        if v.status == EXITING and v.exit <= epoch:
+            cut = (
+                weight
+                if budget >= weight and len(weights) > 4
+                else min(budget, reducible)
+            )
+            releases[v.position] = locked - weight + cut
+        else:
+            cut = min(
+                budget, reducible, max(0, releases[v.position] - (locked - weight))
+            )
+            releases[v.position] = min(releases[v.position], locked - weight + cut)
+        budget -= cut
+        if cut == weight:
+            del weights[vid]
+            v.status = EXITED
+        else:
+            weights[vid] -= cut
+    for pid, amount in releases.items():
+        if amount:
+            release(ledger, pid, amount)
+
+    for vid, v in registry.items():
+        pos = state.stakes[v.position]
+        if (
+            v.status in (ACTIVE, PENDING)
+            and v.activation <= epoch
+            and pos.eligible <= epoch
+            and not pos.amount
+        ):
+            current = weights.get(vid, 0)
+            extra = min(budget, state.locked(pos) - current)
+            if current + extra >= params.minimum:
+                budget -= extra
+                weights[vid] = current + extra
+                v.status = ACTIVE
+        if v.status == ACTIVE and v.rotation == epoch:
+            v.key, v.pending_key, v.rotation = v.pending_key, ZERO, 0
+
+    require(weights, "VALIDATOR_STATE")
+    selected = {
+        k: Member(registry[k].owner, registry[k].key, w) for k, w in weights.items()
+    }
+    if selected != state.active or registry != state.validators:
+        pair = set_bytes(state.active), set_bytes(selected)
+        state.active = selected
+        state.validators = registry
+        ledger.record(3, digest("VALIDATOR-SET"), None, set_pair=pair)
+
+
+def priorities(old, vector, new):
+    """ADR 0012 updates the primary once, irrespective of the successful round."""
+
+    def trunc(value, divisor):
+        return value // divisor if value >= 0 else -((-value) // divisor)
+
+    scores = {k: vector[k] + m.weight for k, m in old.items()}
+    primary = min(scores, key=lambda k: (-scores[k], k))
+    scores[primary] -= sum(m.weight for m in old.values())
+    total = checked(sum(m.weight for m in new.values()))
+    carried = [scores[k] for k in new if k in scores]
+    initial = min(carried) - total if carried else 0
+    next_vector = {k: scores.get(k, initial) for k in sorted(new)}
+    spread = max(next_vector.values()) - min(next_vector.values())
+    scale = max(1, (spread + 2 * total - 1) // (2 * total))
+    rounded = {k: trunc(v, scale) for k, v in next_vector.items()}
+    average = trunc(sum(rounded.values()), len(rounded))
+    residual = sum(rounded.values()) - average * len(rounded)
+    sign = 1 if residual > 0 else -1
+    return {
+        k: v - average - (sign if i < abs(residual) else 0)
+        for i, (k, v) in enumerate(rounded.items())
+    }
+
+
+def advance(ledger):
+    state = ledger.state
+    old = state.active
+    counts = state.live.copy()
+    if ledger.offset:
+        for k in ledger.signers:
+            counts[k] += 1
+    if ledger.boundary:
+        issue(ledger)
+        select(ledger, counts)
+        counts = dict.fromkeys(state.active, 0)
+    state.live_bytes = schedule(
+        state.active, ledger.height, counts, ledger.params.length
+    )
+    ledger.record(
+        10,
+        digest("LIVENESS-WINDOW"),
+        (13, ZERO),
+        surcharge=128 * max(len(old), len(state.active)),
+    )
+    vector = priorities(old, state.priority, state.active)
+    state.proposer_bytes = schedule(state.active, ledger.height, vector)
+    ledger.record(9, digest("PROPOSER-SCHEDULE"), (12, ZERO))

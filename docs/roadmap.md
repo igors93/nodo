@@ -230,9 +230,23 @@ The [v1 design contract](spec/protocol-v1.md) defines a future network.
 A checked decision still requires independent external review before the
 phase gate. Each unresolved contradiction below blocks that gate.
 
-- [ ] **1.1 · Critical · V1 lacks deterministic state-transition rules.**
-  **Reopened.** [Protocol V1](spec/protocol-v1.md) §§3–4 and ADRs 0001, 0004, 0008 and 0011 require locked proposal deposits, key rotation, stake creation, partial slashes and issuance. The lot statuses, stake and validator leaves at lines 265–271 and 315–331 do not specify how to represent all pending changes or deposits. Output IDs for ordinary spends do not determine the IDs for every system-created lot or position. Compare `src/serialization/V1CanonicalCodec.cpp:2433–2669` with `src/node/ProtocolTransactionDomainExecutor.cpp`.
-  Define complete key derivation, pending actions, lot ownership, rounding, cancellation, ordering, receipts and first rejection for each transition. Publish pre-state, block, resulting leaves, roots and error vectors across all 13 transaction types and epoch transitions, independently reproduced by two implementations. Required by 1.9, 3.16, 3.18 and 7.2.
+- [x] **1.1 · Critical · Define deterministic V1 state transitions.**
+  [Protocol V1 §§3–4](spec/protocol-v1.md#3-state-machine) incorporates the
+  [execution rules](spec/state-transitions-v1.md) for genesis allocation,
+  lot ownership and IDs, locked deposits, self-bonding, pending changes,
+  cancellations, rotation, partial slashes, issuance, integer rounding,
+  governance snapshots, ordering, receipts and first rejection.
+  The [published cases](spec/v1-transition-vectors.json) cover 58 accepted
+  and 56 rejected inputs across all 13 transaction types, five governance
+  actions, ten system tags and epoch boundaries. The independent
+  [table-based](../scripts/v1_transition.py) and [typed](../scripts/v1_replay/__init__.py)
+  implementations reproduce canonical leaves, records, receipts, commitments
+  and first errors. [CI checks](spec/vectors-v1.md#state-transition-vectors)
+  include an uninterrupted 7,201-height replay and comparison with the C++
+  codec. This resolves the design decision only. Authenticated historical
+  context (1.9), production backing and ledger integration (3.16, 3.18)
+  and governance enforcement (7.2) remain open. The development runtime
+  continues to use its existing rules.
 
 - [x] **1.2 · Critical · The validator weight model is Sybil-amplifiable.**
   `nodo/0.1` used `floor(sqrt(stake))`, so splitting stake across `k` validators
@@ -336,7 +350,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   **Reopened.** [ADR 0008](spec/adr-0008-canonical-binary.md) defines 15 kinds. Kind 7 supplies a body and optional earlier PREVOTE QC. V1 §5 also requires the exact parent PRECOMMIT QC to check time and participation before voting. Its digest alone cannot supply the votes, and different valid parent QCs may exist. Kind 12 carries the parent QC after finalization. Specify its authenticated acquisition, availability deadline, caching and rejection before PREVOTE. Resolve the field and transport limits in 1.17 and proposal identity in 1.16. Add interoperable vectors with alternative parent QCs, missing data, boundary sets and nested objects. Depends on 1.1, 1.6–1.8 and 1.16–1.17. Required by 2.1.
 
 - [ ] **1.10 · Critical · Admissible budgets can exclude required work.**
-  **Reopened.** [ADR 0009](spec/adr-0009-resource-fees.md) lines 99–104, `src/economics/V1ResourceFee.cpp:28–41` and `src/serialization/V1CanonicalCodec.cpp:1121–1124` allow only 16 bytes above maximum transaction size. The body prefix and three counts cost 20 bytes. Each mandatory tag 9 and 10 record costs 105 bytes including its length (ADRs 0012–0013). One nested transaction also needs framing, with its own top-level prefix omitted. A 272-byte budget cannot accommodate a 1,379-byte double-proposal proof.
+  **Reopened.** [ADR 0009](spec/adr-0009-resource-fees.md), `src/economics/V1ResourceFee.cpp` and `src/serialization/V1CanonicalCodec.cpp` now reserve at least 16,384 body bytes for bounded settlement (1.1). Above that floor the requirement still permits only 16 bytes above the maximum transaction size. The body prefix and three counts cost 20 bytes. One nested transaction saves four bytes after framing. Each mandatory tag 9 and 10 record costs another 105 bytes including its length (ADRs 0012–0013). A maximal transaction can still exclude mandatory work.
   Derive minimum byte and unit budgets from actual encodings, including mandatory work, slash effects, viable user capacity, receipts and final artifact. Enforce feasibility at genesis and every parameter change. Extend `V1ResourceFeeTests` with serialized exact-fit and one-byte-over cases, maximal evidence and epoch settlement. Depends on 1.9 and 1.17. Blocks 3.10 and 3.12.
 
 - [x] **1.11 · High · There is no protocol upgrade mechanism.**
@@ -389,7 +403,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Separate the immutable certified value from round-specific proposer authorization or specify an equivalent unambiguous commitment. Bind votes, locks, both QC types, evidence and finality to the same value and network. Require a two-proposer, two-round trace with the original value, plus rejection of a different value under the same proof. Depends on 1.6 and 1.13. Blocks 1.9, 1.15, 2.13 and 4.1.
 
 - [ ] **1.17 · Critical · Membership and snapshot sizes exceed the specified formats.**
-  ADRs 0012–0013 budget for 9,619 validators. With equal weights a quorum needs 6,413 signatures. Even with a one-byte chain ID each nested non-nil V1 vote costs 195 bytes including framing (`src/serialization/V1CanonicalCodec.cpp:1925–1948,1992–2040`). Votes alone exceed the 1 MiB QC cap. The codec independently limits sets and QCs to 1,024, a state value to 262,144 bytes versus ADR 0013's 500,256, and receipt effects to 256 versus ADR 0009's 2,045. Kind 13 encodes all leaves and a finality path in 4 MiB even as spent lots accumulate. Chunk transport alone leaves that object limit intact.
+  ADRs 0012–0013 budget for 9,619 validators. With equal weights a quorum needs 6,413 signatures. Even with a one-byte chain ID each nested non-nil V1 vote costs 195 bytes including framing (`src/serialization/V1CanonicalCodec.cpp:1925–1948,1992–2040`). Votes alone exceed the 1 MiB QC cap. The codec independently limits sets and QCs to 1,024 and a state value to 262,144 bytes versus ADR 0013's 500,256. Item 1.1 fixes system receipts at one effect and transaction receipts at up to 256. Kind 13 still encodes all leaves and a finality path in 4 MiB even as spent lots accumulate. Chunk transport alone leaves that object limit intact.
   Reconcile membership with ADR 0001 without an arbitrary top-K cutoff. Prove worst-case quorum encodability for the longest chain ID and every allowed weight distribution. Specify bounded state pages, complete range proofs, canonical ordering and streaming snapshot verification. Test 1,024/1,025, the final supported boundary, a state over 4 MiB and receipt limits against independent encoders. Depends on 1.2–1.4 and 1.6. Blocks 1.9–1.10, 2.1 and 5.3.
 
 **Exit gate:**

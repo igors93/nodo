@@ -133,9 +133,27 @@ status:u8`. A `state_leaf` is `domain:u8, key:bytes, value:bytes`.
 `system_record` is `tag:u8, affected_id:hash, previous_value_hash:hash,
 new_value:bytes`; tags 1–10 are slash, stake maturity, validator-set change,
 governance decision, treasury execution, epoch issuance, parameter change,
-upgrade schedule, proposer schedule and liveness window respectively. Upgrade schedule `new_value` is the exact
-tag-11 state value; the affected ID and transition order are defined in
-[ADR 0010](adr-0010-protocol-upgrades.md) and protocol v1 section 3.
+upgrade schedule, proposer schedule and liveness window respectively.
+The [transition table](state-transitions-v1.md#commitments-and-order)
+fixes the affected ID, primary bytes and phase order. Tags 1–7, 9 and 10
+use a 32-byte next-value hash. Only tag 8 carries the raw 165-byte tag 11
+value from [ADR 0010](adr-0010-protocol-upgrades.md).
+In V1 the allowed sequence is tag 1, tag 4, then 5/7/8 interleaved in
+execution order, then 6, 2, 3, 10 and 9. Omit inapplicable steps. Both
+final records are mandatory. An encoder alone cannot establish completeness.
+
+[Protocol V1 §3](protocol-v1.md#3-state-machine) fixes all thirteen leaf
+schemas. Lot status 7 locks a deposit. The stake tail after eligibility
+is `unlock_amount:u64, unlock_epoch:u64`, both zero or both positive.
+Genesis positions link 1–128 lots. A stake leaf can link at most 256
+lots across its two lists, with extra space reserved for boundary splits.
+The validator tail after jail time is
+`position_id:hash, pending_key:key, rotation_epoch:u64`. The pending key
+is zero exactly when its epoch is zero. Consensus identity derives from
+the registration key. A rotated key is authenticated by its historical
+set entry under the same ID. Re-deriving an ID from a replacement key
+would break evidence and electorate continuity. Tag 10 permits a zero
+actual burn only after collateral exhaustion.
 Proposer-schedule tag 9 carries the exact 32-byte next-value hash defined in
 [ADR 0012](adr-0012-proposer-selection.md). The tag-12 state value's
 wire order is `set_root:hash, last_finalized_height:u64,

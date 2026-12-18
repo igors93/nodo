@@ -31,6 +31,10 @@ the same bytes before signature acceptance. No content in `title_hash`, text
 proposals, network envelopes, peer records, transaction memo-like fields or
 upgrade manifests can be interpreted as executable instructions under v1.
 Governance `TEXT` has no state effect beyond its ordinary proposal lifecycle.
+The [V1 user sequence](state-transitions-v1.md#user-sequence) assigns
+all thirteen transactions their exact coin and queue writes. The deposit
+remains a status 7 lot owned by the proposer until the mandatory decision.
+Only approved non-TEXT actions can be executed, in body order.
 Governance may change only the allowlisted v1 parameters, spend treasury
 lots under its fixed rule, or schedule/cancel a future protocol version as
 specified by [ADR 0010](adr-0010-protocol-upgrades.md). It cannot deploy or invoke code

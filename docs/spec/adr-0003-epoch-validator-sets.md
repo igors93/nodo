@@ -7,7 +7,8 @@ suspension and authenticated set-transition proofs remain separate gates.
 
 ## Decision
 
-Genesis is height 0. For the current fixed epoch length `L = 43200`, epoch
+Genesis is height 0. For the genesis epoch length L (43200 in the
+development schedule), epoch
 `e` (zero based) votes at heights `[eL+1, (e+1)L]`. The genesis validator set
 votes in epoch 0. Only the finalization of height `(e+1)L` may select the set
 for height `(e+1)L+1`; a transaction, slash, exit, top-up or rotation in any
@@ -16,9 +17,9 @@ propose blocks in that epoch. A QC at height `h` always uses the immutable set
 selected for `h`, including during replay and artifact import. The historical
 set root and checked total weight are part of the QC audit.
 
-Validator registration and new stake become eligible no earlier than epoch
-`e+2` for a transaction in epoch `e`. The first possible voting height is
-`(e+2)L+1`, after two finalized epoch boundaries. A key rotation cannot
+For transactions in epoch e, registration and new stake become eligible
+in epoch e+D at the earliest. D is the genesis delay of at least two
+epochs. The first possible voting height is `(e+D)*L+1`. A key rotation cannot
 request an earlier activation epoch. Finalization derives the next set from
 the authenticated finalized state, never from unfinalized gossip or local
 wall time.
@@ -34,8 +35,11 @@ Changes beyond the remaining budget stay staged; a large weight change can
 advance in raw-unit increments, and a new voting identity enters only with
 at least the minimum stake. A replacement key waits until its old key is no
 longer live in the selected set, preventing double assignment of its stake.
-Pending, jailed and exited registry entries are omitted from consensus
-snapshots. This keeps inactive identities out of QC set roots and bounds the
+The [V1 boundary algorithm](state-transitions-v1.md#evidence-and-epoch-work)
+keeps voting weight backed until release, charges churn in raw units and
+carries remainders. Pending, jailed and exited registry entries are
+omitted when selecting the next set. An EXITING identity with weight
+remaining still has an ACTIVE kind 10 entry. This keeps inactive identities out of QC set roots and bounds the
 active set by voting weight divided by minimum stake, without a Sybil-prone
 top-K cap. The selected set must retain positive total voting weight.
 For v1, the reversible QC-participation suspension in
@@ -54,9 +58,8 @@ height's proposer from the latest registry or priority state.
 
 ## Security boundary
 
-The transition is deterministic and bounded by signed voting weight. It does
-not establish that every old vote remains backed by locked stake while an
-exit or weight reduction is waiting for its churn slot. The [accountability windows](adr-0004-accountability-windows.md) also
+The transition is deterministic and bounded by signed voting weight. Enforcement of lot backing throughout queued reductions in the running
+node remains a separate production obligation. The [accountability windows](adr-0004-accountability-windows.md) also
 require evidence availability. One-to-one genesis stake backing (3.16), formal proof of
 dynamic-set safety, authenticated light-client transition proofs, and the
 full v1 evidence-driven jail exception remain prerequisites for production.

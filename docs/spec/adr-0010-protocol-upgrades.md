@@ -72,8 +72,9 @@ delay activation.
 A distinct `UPGRADE_CANCEL` governance action has exact payload
 `activation_height:u64, rule_set_hash:hash` and uses the same voting and
 execution requirements. It must identify the sole pending entry. Its execution
-must finalize at `h < activation_height` and precede the old-rule boundary
-block's commitments. It changes the entry to canceled, leaving an auditable
+must finalize at `h < activation_height - 1`, before the old-rule boundary
+block. The [V1 execution rules](state-transitions-v1.md#governance-and-scheduling)
+allow at most one schedule or cancellation execution per block. It changes the entry to canceled, leaving an auditable
 historical record. After cancellation, a replacement requires a fresh
 proposal, approval, timelock and four full future epochs. No cancellation or
 rollback is possible after the activation height. A contradictory approval
