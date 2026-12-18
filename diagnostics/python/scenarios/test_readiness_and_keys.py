@@ -259,10 +259,12 @@ class ReadinessAndKeyScenarios(unittest.TestCase):
             )
 
             self.assertIn(
-                "deterministic localnet-only development key",
-                result.output(),
+                "WARNING: this key is deterministically derived from the "
+                "genesis config id and key id, not real randomness. Do not use "
+                "it for custody, production validators, treasury, or mainnet.",
+                result.output().splitlines(),
                 msg=(
-                    "Key creation should warn that the key is localnet-only development material.\n"
+                    "Localnet key creation must warn against using deterministic keys for custody.\n"
                     f"stdout:\n{result.stdout}\n"
                     f"stderr:\n{result.stderr}\n"
                 ),

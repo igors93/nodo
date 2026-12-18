@@ -84,6 +84,9 @@ jobs:
           ./build/nodo --help | grep -q "tx submit"
           ./build/nodo --help | grep -q "chain audit"
 
+      - name: Run the Markdown CLI walkthrough and compatibility checks
+        run: python3 scripts/check_documented_commands.py
+
       - name: Run CTest
         run: |
           ctest --test-dir build/cmake \
@@ -349,6 +352,10 @@ jobs:
       - name: Verify CLI
         run: ./build/nodo.exe --help
 
+      - name: Run the Markdown CLI walkthrough and compatibility checks
+        shell: pwsh
+        run: python scripts/check_documented_commands.py
+
       - name: Run CTest
         run: |
           ctest --test-dir build/cmake \
@@ -418,6 +425,9 @@ jobs:
       - name: Verify CLI
         run: ./build/nodo --help
 
+      - name: Run the Markdown CLI walkthrough and compatibility checks
+        run: python3 scripts/check_documented_commands.py
+
       - name: Run CTest
         run: |
           ctest --test-dir build/cmake \
@@ -433,10 +443,12 @@ jobs:
           retention-days: 7
 
   markdown-links:
-    name: Documentation links
+    name: Documentation links and anchors
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test the documentation checks
+        run: python3 scripts/test_documentation.py
       - name: Check local Markdown links
         run: python3 scripts/check_markdown_links.py
 

@@ -1,7 +1,9 @@
 # ADR 0004: Evidence, unbonding and weak-subjectivity windows
 
-**Status:** accepted for the `nodo/0.5` development protocol. The v1 BFT-time
-and light-client checkpoint rules remain separate implementation gates.
+**Status.** The development network introduced these windows in
+`nodo/0.5`. [AccountabilityWindow](../../include/node/AccountabilityWindow.hpp)
+defines the current limits. The v1 BFT-time and light-client checkpoint
+rules remain separate implementation gates.
 
 ## Decision
 
@@ -16,8 +18,8 @@ validator epochs) **and** 28 days plus a 300-second future-block margin from
 the finalized block timestamp. Both deadlines must pass before a withdrawal
 can execute. A second unlock of an already unbonding position extends its
 whole pending amount to the later deadline. The position stores both
-deadlines in canonical state and snapshots. Old domain-codec state is rejected
-by the incompatible `nodo/0.5` format.
+deadlines in canonical state and snapshots. See [storage and reload](../architecture/storage-and-reload.md)
+for current format compatibility.
 Mempool admission checks against the latest finalized block timestamp, so a
 transaction may enter one block after its exact execution deadline; final
 execution checks the candidate block timestamp again.
@@ -36,9 +38,10 @@ absence is **14 days**: operators must obtain a trusted recent checkpoint out
 of band before accepting a chain after the trust period. Full replay from
 genesis audits state transitions but does not by itself resolve competing
 long-range histories signed by keys whose stake has already unbonded.
-Automated checkpoint-age enforcement,
-authenticated light-client transitions and checkpoint distribution belong
-to Phase 5.
+[Local bootstrap verification](../development/sync-pruning-snapshots.md#bootstrap-from-a-checkpoint)
+checks the age of a supplied anchor. Automated enforcement on peer sync,
+authenticated light-client transitions and checkpoint distribution
+remain Phase 5 work.
 
 ## Boundaries and production gates
 

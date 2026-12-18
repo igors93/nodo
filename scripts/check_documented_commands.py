@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""Run the documented CLI walkthrough against a built Nodo in disposable directories."""
+
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import shutil
+import socket
+from string import Template
+import subprocess
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DOCS = ROOT / "docs"
+EXAMPLE = re.compile(r"<!-- nodo-example: ([\w-]+) -->\s*\x60{3}bash\n(.*?)\n\x60{3}", re.S)
+
+
+def require(condition, reason):
+    if not condition:
+        raise AssertionError(reason)
+
+
+def read(path):
+    return path.read_text(encoding="utf-8")
+
+
+def field(output, name, separator=": "):
+    match = re.search(rf"^{re.escape(name + separator)}(.+)$", output, re.M)
+    require(match, f"Missing {name!r} in {output[:500]}")
+    return match[1]
+
+
+def examples():
+    blocks = {}
+    for source in (DOCS / "getting-started/verified-commands.md",
+                   DOCS / "operations/networks-and-data-directory.md"):
+        for name, body in EXAMPLE.findall(read(source)):
+            require(name not in blocks, f"Duplicate example {name}")
+            blocks[name] = body.splitlines()
+    require(set(blocks) == {"local", "storage", "observer", "observer-run",
+                            "validator-run", "operator", "genesis", "incompatible"},
+            f"Check example markers: {list(blocks)}")
+    return blocks
+
+
+def arguments(line, values):
+    # Never interpret shell syntax or execute a program selected by Markdown.
+    words = shlex.split(line)
+    require(words[0] == "nodo", f"Expected a nodo command: {line}")
+    return [Template(word).substitute(values) for word in words[1:]]
+
+
+def check_versions(cache):
+    release = read(ROOT / "VERSION").strip()
+    require(field(read(cache), "CMAKE_PROJECT_VERSION:STATIC", "=") == release,
+            "Reconfigure CMake after changing VERSION")
+    source = read(ROOT / "include/config/ProtocolVersion.hpp")
+    wire = re.search(r'kProtocolVersion\s*=\s*"([^"]+)"', source)[1]
+    schema_source = read(ROOT / "src/storage/StorageSchemaVersion.cpp")
+
+    def version(function):
+        return int(re.search(rf"::{function}\(\)\s*\{{\s*return (\d+);", schema_source)[1])
+
+    current = version("currentNodeDataDirectoryVersion")
+    minimum = version("minimumSupportedNodeDataDirectoryVersion")
+    require(minimum == current, "Review the documented storage compatibility range")
+    status = read(DOCS / "status.md")
+    for label, value in (("Software", release), ("Wire", wire), ("Storage", str(current))):
+        require(f"| {label} | `{value}` |" in status,
+                f"Update the {label} row in docs/status.md")
+    parameters = read(ROOT / "include/config/NetworkParameters.hpp")
+    label = re.search(r'storageFormatVersion\s*=\s*"([^"]+)"', parameters)[1]
+    guide = read(DOCS / "architecture/storage-and-reload.md")
+    require(f"`{label}`" in status and f"`{label}`" in guide, "Stale profile storage label")
+    require(f"`{wire}`" in guide and f"`{current} -> {current}`" in guide,
+            "Review the storage guide's wire and migration values")
+    modules = read(DOCS / "architecture/module-map.md")
+    for directory in (ROOT / "src").iterdir():
+        if directory.is_dir():
+            require(f"| `{directory.name}` |" in modules, f"Missing module {directory.name}")
+    print(f"Software {release}, wire {wire}, storage {minimum} through {current}")
+    return wire, current
+
+
+def files(directory):
+    return {p.relative_to(directory): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
+
+
+def replace_once(path, before, after):
+    data = path.read_bytes()
+    require(data.count(before) == 1, f"Expected one {before!r} in {path.name}")
+    path.write_bytes(data.replace(before, after))
+
+
+def request(port, path, payload=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.request("POST" if payload else "GET", path, payload,
+                     {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        body = response.read().decode()
+        require(response.status == 200, f"{path}: HTTP {response.status}")
+        return body if path == "/metrics/prometheus" else json.loads(body)
+    finally:
+        conn.close()
+
+
+def daemon_ports():
+    # Discovery uses the UDP port immediately above the TCP listener.
+    for _ in range(20):
+        with socket.socket() as p2p, socket.socket() as rpc, socket.socket(type=socket.SOCK_DGRAM) as udp:
+            p2p.bind(("127.0.0.1", 0))
+            peer = p2p.getsockname()[1]
+            if peer == 65535:
+                continue
+            try:
+                udp.bind(("", peer + 1))
+            except OSError:
+                continue
+            rpc.bind(("127.0.0.1", 0))
+            return rpc.getsockname()[1], peer
+    raise RuntimeError("No usable TCP/discovery port pair")
+
+
+class Walkthrough:
+    def __init__(self, exe, work, wire, schema):
+        self.exe = exe
+        self.work = work
+        self.wire = wire
+        self.schema = schema
+        self.blocks = examples()
+        self.env = os.environ.copy()
+        self.env.pop("NODO_KEY_PASSWORD", None)
+        self.calls = 0
+
+    def run(self, args, reject=None):
+        self.calls += 1
+        result = subprocess.run([self.exe, *args], cwd=self.work, env=self.env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=30, text=True, errors="replace")
+        out = result.stdout
+        if reject is None:
+            ok = result.returncode == 0
+        else:
+            ok = result.returncode == 1 and re.search(reject, out, re.I)
+        require(ok, f"{args[:2]} returned {result.returncode}, expected {reject or 'success'}: {out[:500]}")
+        return out
+
+    def group(self, name, reject=None, **values):
+        print(f"Running {name}", flush=True)
+        return [self.run(arguments(line, values), reject) for line in self.blocks[name]]
+
+    def local(self):
+        (help_text, init, first, keys, listing, submit, pending, block, reload, audit,
+         repeated, status, inspect, diagnostics, validators) = self.group("local")
+        require("nodo node run" in help_text and "nodo storage status" in help_text, "CLI help")
+        require("Latest height: 0" in init and "Latest height: 0" in first, "Expected a fresh root")
+        require("Key count: 2" in listing and "BLS12_381" in keys, "Missing validator keys")
+        require("WARNING: this key is deterministically derived" in keys, "Local key warning missing")
+        require("Transaction id:" in submit and "Loaded mempool transactions: 1" in pending,
+                "Pending transaction did not survive reload")
+        require("Transactions finalized: 1" in block and "Loaded finalized blocks: 1" in reload
+                and "Loaded mempool transactions: 0" in reload, "Finalization or reload failed")
+        require("audit passed" in audit and "already initialized" in repeated, "Audit or repeat init")
+        directory = self.work / "validator"
+        manifest = read(directory / "manifest.nodo")
+        height = field(manifest, "latestBlockHeight", "=")
+        tip = field(manifest, "latestBlockHash", "=")
+        root = field(manifest, "latestStateRoot", "=")
+        require(height == "1" and tip == field(block, "Block hash"), "Manifest tip mismatch")
+        for out in (reload, audit, repeated, status):
+            require(field(out, "Latest height") == height and field(out, "Latest state root") == root,
+                    "Reopening changed the committed state")
+        for out in (reload, audit, status):
+            require(field(out, "Latest hash") == tip, "Reopening changed the block hash")
+        require(f"latestBlockHash={tip}" in inspect and f"protocol={self.wire}" in diagnostics,
+                "Inspection or diagnostics mismatch")
+        for out in (first, status):
+            require(field(out, "Protocol") == self.wire, "CLI wire version differs from source")
+        for path in ("manifest.nodo", "genesis.nodo", "peers/local_peer.nodo"):
+            require(field(read(directory / path), "protocolVersion", "=") == self.wire, path)
+        schema = read(directory / "storage_schema.nodo")
+        require(schema == "NODO_STORAGE_SCHEMA_VERSION_V1\nschemaId=NODO_NODE_DATA_DIRECTORY\n"
+                f"version={self.schema}\nminimumCompatibleVersion={self.schema}\n", schema)
+        guide = read(DOCS / "architecture/storage-and-reload.md")
+        require(f"```text\n{schema}```" in guide, "Documented schema file differs from init")
+        for path in ("runtime/runtime_snapshot.nodo", "runtime/consensus_round.nodo",
+                     "runtime/epoch_monetary_report.nodo", "runtime/epoch_treasury_report.nodo"):
+            require(path in guide and (directory / path).is_file(), f"Missing stored or documented {path}")
+        artifact = read(directory / "blocks/block_1.nodo")
+        require(artifact.startswith("NODO_FINALIZED_BLOCK_ARTIFACT\n") and
+                field(artifact, "blockHash", "=") == tip and "quorumCertificate=" in artifact,
+                "Missing finalized artifact or embedded QC")
+        signer = field(keys.split("Key id: local-validator")[1], "Address")
+        require(signer in validators, "Default validator missing from localnet set")
+        return signer
+
+    def storage(self):
+        before = files(self.work / "validator")
+        status, migrate, checkpoint, listing, backfill, plan, dry_run, archive, segments = self.group("storage")
+        for out in (status, checkpoint, archive):
+            report = json.loads(out)
+            require(report["schemaVersion"] == self.schema and report["historyLayout"]
+                    and report["finalizedHeight"] == 1 and report["checkpoints"]["nextHeight"] == 8,
+                    "History or schema mismatch")
+        require(f"Storage schema: {self.schema} -> {self.schema}" in migrate
+                and "already current" in migrate, "Unexpected migration")
+        require(json.loads(listing)["checkpoints"] == [] and json.loads(segments)["segments"] == []
+                and "Created checkpoints: 0" in backfill, "Unexpected history")
+        for out in (plan, dry_run):
+            require("Pruning: DRY_RUN" in out and "Block body pruning: BLOCKED" in out, out)
+        require(before == files(self.work / "validator"), "Storage checks changed the one-block root")
+
+    def compatibility(self):
+        # Use an actual pre-upgrade installation, including its original manifest.
+        legacy = ROOT / "tests/fixtures/storage/schema-3"
+        old = shutil.copytree(legacy, self.work / "legacy")
+        require(field(read(old / "manifest.nodo"), "protocolVersion", "=") == "nodo/0.12",
+                "Unexpected legacy fixture")
+        self.reject_directory(old, "schema version 3 ")
+
+        # Historical schema files from d4877f1, 0539136 and b785d4b.
+        # Keep a populated root behind the gate to detect unintended writes.
+        for version, floor in ((1, 1), (2, 1), (3, 3), (self.schema + 1, self.schema + 1),
+                               ("04", 4), (None, None)):
+            name = f"schema-{version}"
+            old = shutil.copytree(self.work / "validator", self.work / name)
+            marker = old / "storage_schema.nodo"
+            if version is None:
+                marker.unlink()
+                error = "missing"
+            else:
+                marker.write_bytes(("NODO_STORAGE_SCHEMA_VERSION_V1\nschemaId=NODO_NODE_DATA_DIRECTORY\n"
+                                    f"version={version}\nminimumCompatibleVersion={floor}\n").encode())
+                error = ("canonical|invalid" if isinstance(version, str) else
+                         "newer" if version > self.schema else f"schema version {version} ")
+            self.reject_directory(old, error)
+
+        old = shutil.copytree(self.work / "validator", self.work / "wrong-id")
+        replace_once(old / "storage_schema.nodo", b"NODO_NODE_DATA_DIRECTORY", b"OTHER_SCHEMA")
+        self.reject_directory(old, "unsupported storage schema id")
+
+        for floor in (0, 1, self.schema + 1):
+            old = shutil.copytree(self.work / "validator", self.work / f"floor-{floor}")
+            replace_once(old / "storage_schema.nodo", f"minimumCompatibleVersion={self.schema}".encode(),
+                         f"minimumCompatibleVersion={floor}".encode())
+            if floor == 1:
+                self.run(["node", "reload", "--data-dir", old])
+            else:
+                self.reject_directory(old, "invalid")
+
+        old = shutil.copytree(self.work / "validator", self.work / "obsolete")
+        replace_once(old / "keys/key_local-user.nodo", b"NODO_KEY_FILE_V4", b"NODO_KEY_FILE_V3")
+        self.run(["keys", "list", "--data-dir", "obsolete"], "NODO_KEY_FILE_V3")
+        self.run(["tx", "submit", "--data-dir", "obsolete"], "NODO_KEY_FILE_V3")
+        replace_once(old / "blocks/block_1.nodo", b"NODO_FINALIZED_BLOCK_ARTIFACT\n",
+                     b"NODO_FINALIZED_BLOCK_ARTIFACT_V1\n")
+        self.run(["node", "reload", "--data-dir", "obsolete"], "artifact|schema|version")
+        old = shutil.copytree(self.work / "validator", self.work / "wire")
+        replace_once(old / "manifest.nodo", self.wire.encode(), b"nodo/0.12")
+        self.run(["status", "--data-dir", "wire"], "nodo/0.12")
+        self.run(["node", "run", "--data-dir", "wire"], "nodo/0.12")
+        # Keep the documented differences between profile checks and replay visible.
+        self.run(["node", "reload", "--data-dir", "wire"])
+        self.run(["chain", "audit", "--data-dir", "wire"])
+        old = shutil.copytree(self.work / "validator", self.work / "built-in")
+        replace_once(old / "genesis.nodo", self.wire.encode(), b"nodo/0.12")
+        self.run(["genesis", "inspect", "--genesis-file", old / "genesis.nodo"], "protocol")
+        self.run(["node", "reload", "--data-dir", old])
+        for kind in ("monetary", "treasury"):
+            copy = shutil.copytree(self.work / "validator", self.work / kind)
+            (copy / f"runtime/epoch_{kind}_report.nodo").unlink()
+            self.run(["node", "reload", "--data-dir", copy])
+            self.run(["chain", "audit", "--data-dir", copy], f"{kind} report")
+        self.run(["node", "reload", "--network", "localnet-soak", "--data-dir", "validator"], "genesis")
+        self.run(["init", "--network", "mainnet", "--data-dir", "blocked"], "mainnet")
+        self.run(["init", "--network", "testnet", "--data-dir", "unknown"], "testnet")
+
+    def reject_directory(self, directory, error):
+        before = files(directory)
+        self.group("incompatible", error, OLD=directory.name)
+        self.run(["init", "--data-dir", directory.name], error)
+        require(files(directory) == before, f"Rejected operations modified {directory.name}")
+
+    def ceremony(self):
+        self.run(["init", "--network", "testnet-candidate", "--data-dir", "candidate"], "genesis")
+        self.env["NODO_KEY_PASSWORD"] = secrets.token_hex(24)
+        triples = {}
+        for i in range(1, 5):
+            owner, signer, migrate = self.group("operator", OPERATOR=f"operator {i}")
+            require("ALREADY_UP_TO_DATE" in migrate and "argon2id" in migrate, migrate)
+            triples[f"V{i}"] = ":".join((field(signer, "Public key"), field(signer, "Proof of possession"),
+                                         field(owner, "Address")))
+        create, inspect, init, reload = self.group("genesis", **triples)
+        require(field(create, "Genesis id") == field(inspect, "Genesis id") == field(init, "Genesis id")
+                and "Bootstrap validators: 4" in inspect and "Latest height: 0" in reload,
+                "Genesis creation, inspection and initialization disagree")
+        # An operator initializes in the same directory as the pre-genesis keys.
+        for line in self.blocks["genesis"][2:]:
+            args = arguments(line, triples)
+            args[args.index("--data-dir") + 1] = "operator 1"
+            self.run(args)
+        for command in (["diagnostics"], ["testnet", "readiness"]):
+            args = [*command, "--network", "testnet-candidate", "--data-dir", "operator 1"]
+            self.run(args, "--key-id")
+            self.run([*args, "--key-id", "signer"])
+        del self.env["NODO_KEY_PASSWORD"]
+        source = self.work / "candidate.nodo"
+        pinned = self.work / "candidate/genesis.nodo"
+        require(source.read_bytes() == pinned.read_bytes(), "Pinned genesis differs")
+        self.run(arguments(self.blocks["genesis"][0], triples), "overwrite")
+        replace_once(source, self.wire.encode(), b"nodo/0.12")
+        self.run(["genesis", "inspect", "--genesis-file", source], "protocol")
+        replace_once(pinned, b"NODO_GENESIS_DOCUMENT_V2", b"NODO_GENESIS_DOCUMENT_V1")
+        self.run(["node", "reload", "--network", "testnet-candidate", "--data-dir", "candidate"],
+                 "genesis")
+
+    def daemon(self, role, signer=None):
+        line, = self.blocks[role + "-run"]
+        manifest = read(self.work / role / "manifest.nodo")
+        for attempt in range(2):
+            print(f"{role} {'restart' if attempt else 'start'}", flush=True)
+            port, peer = daemon_ports()
+            values = {"RPC": f"127.0.0.1:{port}", "P2P": f"127.0.0.1:{peer}"}
+            args = arguments(line, values)
+            if signer:
+                require("--validator-key" in args and args[args.index("--validator-key")+1] == "local-validator",
+                        "Select the localnet signer explicitly")
+            with subprocess.Popen([self.exe, *args], cwd=self.work, env=self.env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+                try:
+                    deadline = time.monotonic() + 15
+                    while True:
+                        if child.poll() is not None:
+                            raise RuntimeError(child.stdout.read().decode(errors="replace"))
+                        try:
+                            health = request(port, "/health")
+                            break
+                        except OSError:
+                            if time.monotonic() >= deadline:
+                                raise
+                            time.sleep(0.1)
+                    require(health["metrics"]["runtime"]["running"], "Runtime is stopped")
+                    require(request(port, "/status")["latestHash"] == field(manifest, "latestBlockHash", "="),
+                            "Daemon did not restore the expected block")
+                    require(request(port, "/metrics")["metrics"]["networkName"] == "localnet", "Metrics")
+                    require("nodo_" in request(port, "/metrics/prometheus"), "Prometheus metrics")
+                    self.check_rpc(port, manifest, signer)
+                finally:
+                    if child.poll() is None:
+                        child.terminate()
+                    try:
+                        log = child.communicate(timeout=10)[0]
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.communicate()
+                        raise
+                require(b"Nodo daemon running" in log, "Daemon startup message missing")
+                if os.name != "nt":
+                    require(child.returncode == 0 and b"Nodo daemon stopped" in log, "SIGTERM stop failed")
+            self.run(["node", "reload", "--data-dir", role])
+
+    def check_rpc(self, port, manifest, signer):
+        def rpc(method):
+            payload = json.dumps({"method": method, "jsonrpc": "2.0", "params": {}, "id": 1})
+            return request(port, "/rpc", payload)["result"]
+
+        info = rpc("nodo_getChainInfo")
+        require(info["genesisConfigId"] == field(manifest, "genesisConfigId", "=")
+                and info["finalizedHeight"] == int(field(manifest, "latestBlockHeight", "=")), info)
+        if signer:
+            require(signer in rpc("nodo_getValidators")["validators"], "Validator is outside active set")
+        guide = read(DOCS / "development/json-rpc-public-api.md")
+        documented = re.findall(r"^(?:nodo|stake|governance|light|rpc)_\w+$", guide, re.M)
+        require(sorted(documented) == sorted(rpc("rpc_methods")["methods"]), "RPC method list drift")
+        sample = re.search(r"\x60{3}json\n(.*?)\n\x60{3}", guide, re.S)[1]
+        response = request(port, "/rpc", sample)
+        require(response["id"] == "1" and response["result"]["latestHash"] == info["latestHash"],
+                "Documented RPC example failed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build-dir", type=Path, default=ROOT / "build/cmake")
+    options = parser.parse_args()
+    wire, schema = check_versions(options.build_dir / "CMakeCache.txt")
+    exe = ROOT / "build" / ("nodo.exe" if os.name == "nt" else "nodo")
+    with tempfile.TemporaryDirectory(prefix="nodo docs ") as tmp:
+        check = Walkthrough(exe, Path(tmp), wire, schema)
+        signer = check.local()
+        check.storage()
+        check.compatibility()
+        check.ceremony()
+        init, keys, listing = check.group("observer")
+        require("Latest height: 0" in init and "CLASSIC_ED25519" in keys
+                and "Key count: 1" in listing and "BLS12_381" not in listing, "Expected only a user key")
+        for role, identity in (("observer", "missing"), ("validator", "local-validator")):
+            check.run(["node", "run", "--data-dir", role, "--identity-key", identity], "Ed25519")
+        check.daemon("observer")
+        check.daemon("validator", signer)
+        print(f"Passed {check.calls} CLI calls and 4 daemon sessions with live RPC queries.")
+
+
+if __name__ == "__main__":
+    main()

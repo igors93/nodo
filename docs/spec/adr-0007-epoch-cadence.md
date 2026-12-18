@@ -2,8 +2,8 @@
 
 **Status:** accepted Phase 1 decision. The v1 rule is specified and has an
 executable checked reference. The development runtime still has separate,
-hard-coded validator and issuance windows; migration is tracked in Phase 4
-and Phase 6 of the roadmap.
+hard-coded validator and issuance windows. Phases 4 and 6 of the
+[roadmap](../roadmap.md) track the migration.
 
 ## Decision
 
@@ -55,10 +55,13 @@ not promise finality during a partition. The `EpochCadence` reference checks
 parameter limits, boundaries, epoch indices, height overflow and the BFT-time
 lower bound. Tests use different `L,T` pairs and boundary/overflow cases.
 
-The current `nodo/0.8` runtime is not v1. Its unused
-`NetworkParameters::epochDurationSeconds`, 43,200-block validator windows,
-525,600-block issuance windows and 365-epoch emission divisor do not follow
-this decision. Phase 4 must read `L,T` from authenticated genesis, use one
+[NetworkParameters](../../src/config/NetworkParameters.cpp) validates
+and serializes `epochDurationSeconds`. That value does not schedule the
+live epochs. The development runtime uses 43,200-block validator epochs,
+a separate 525,600-block issuance window and a 365-epoch emission divisor.
+See [monetary policy](../economics/monetary-policy.md). The
+[EpochCadence reference](../../src/consensus/EpochCadence.cpp)
+is separate. Phase 4 must read `L,T` from authenticated genesis, use one
 cadence implementation in production, voting, finalization, replay, import,
 validator scheduling and governance, and enforce the time rule. Phase 6 must
 replace all independent height constants, annualized development assumptions

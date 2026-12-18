@@ -1,53 +1,36 @@
 # Security Model
 
-Nodo treats security as a protocol requirement, not an optional operational add-on.
+The [threat model](threat-model.md) lists conditions to test. This page
+summarizes current controls and their limits.
 
 ## Current protections
 
-Implemented or foundation-level protections include:
-
-- canonical serialization checks;
-- strict storage schema validation;
-- deterministic state-transition replay;
-- signature verification;
-- BLS validator signatures and Ed25519 user/peer signatures;
-- quorum certificate validation;
-- finalized state-root verification;
-- atomic persistence;
-- peer authentication foundations;
-- rate limiting;
-- temporary peer bans and quarantine;
-- eclipse-resistance foundations;
-- governance vote evidence;
-- treasury execution evidence;
-- slashing evidence;
-- key safety diagnostics;
-- health and metrics endpoints.
+| Boundary | What the node checks | Remaining limitation |
+| --- | --- | --- |
+| User input | Transaction authorization, chain, fee, nonce and pending debit checks. | Full coin-lot backing and resource metering remain open. |
+| Network | Signed peer identity, encrypted sessions, message policy, rate limits and peer penalties. | Blocking peer I/O shares a tick with consensus. RPC access needs external restrictions. |
+| Consensus | Signed proposals, registered BLS proofs of possession, historical sets and aggregate PRECOMMIT verification. | Earlier vote admission, lock changes, nil voting and durable signing have known gaps. |
+| Storage | Directory schema, manifest, canonical artifact and replay checks, individual file replacement and a finalization journal. | Multiple files do not form one atomic transaction. Windows durability and full crash recovery remain open. |
+| Economics | Supply deltas, governance summaries, treasury evidence and recorded slashing decisions. | These checks do not establish conservation across all balances, lots and penalties or a frozen governance electorate. |
+| Keys | Network-specific local-key policy and encrypted candidate-network keys. | The daemon uses local signing material. See [key management](key-management.md). |
 
 ## Security assumptions
 
-Nodo should assume:
-
-- peers may be malicious;
-- persisted files may be corrupted or tampered with;
-- RPC clients may send malformed or oversized requests;
-- validators may equivocate;
-- operators may misconfigure nodes;
-- old data may be replayed;
-- local development keys are unsafe for production.
+Treat peers, RPC requests, supplied data files and old snapshots as
+untrusted. A valid signature authenticates its signed fields. The
+application must separately check the role, network, height, round and
+state that authorize the action. Local development seeds are public.
 
 ## Fail-safe preference
 
-If Nodo cannot prove that input is safe and canonical, it should reject that input or halt the unsafe path.
+Rejected imports, invalid recovery files and mismatched roots require
+investigation. Preserve the original evidence and directory. Do not
+manually edit version fields, discard signing records or assume that a
+successful status query validates the history.
 
 ## Current limits
 
-The following remain incomplete for production use:
-
-- external security audit;
-- production custody workflow;
-- public validator onboarding process;
-- formal consensus specification;
-- final economic abuse analysis;
-- public incident-response runbook;
-- mainnet release procedure.
+The [V1 specification](../spec/protocol-v1.md) and bounded consensus
+model are design work. They do not demonstrate production safety of the
+running protocol. [The roadmap](../roadmap.md) tracks outstanding runtime,
+audit, public testnet and release requirements. Mainnet remains disabled.

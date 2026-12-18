@@ -1,14 +1,14 @@
 # ADR 0014: Bounded node storage, finalized state checkpoints and Proof of Archival
 
-**Status:** accepted design decision. Checkpoints, full protocol state
-snapshots, checkpoint-anchored bootstrap verification, the retention policy,
-the crash-safe pruning engine, archive segment commitments and the Proof of
-Archival reference (challenges, proofs, scoring, replication and rewards)
-are implemented as reference components in `nodo/0.8`. Three parts are **not active yet** and are
-production gates tracked in the [roadmap](../roadmap.md): deleting finalized
-block bodies (item 3.17), on-chain Proof-of-Archival transactions and reward
-minting (item 6.9), and live peer-to-peer distribution of checkpoints,
-snapshots and archival messages (item 5.9).
+**Status.** Accepted design decision. The development node can create and
+verify scheduled checkpoints, full protocol snapshots and archive segment
+commitments. It can prune selected snapshots. The [CLI and retention
+guide](../development/sync-pruning-snapshots.md) documents the operational
+paths. The [roadmap](../roadmap.md) still requires durable checkpoint-based
+reload and block-body pruning (3.17), live peer distribution and verified
+installation (5.3 and 5.9), and on-chain archival registration, proofs and
+rewards (6.9). The bootstrap verifier, message codecs and archival
+calculations below describe reference components where these gates apply.
 
 ## Problem
 
@@ -28,6 +28,10 @@ prove it and be paid for it.
 > Historical preservation is protection work. It never replaces consensus.
 
 ## Node storage modes
+
+The table describes the target roles. Today the mode selects a retention
+policy. Every mode still needs all finalized blocks for restart. Selecting
+`LIGHT` does not start a light client or disable signing.
 
 | Mode | Keeps | Duties |
 | --- | --- | --- |
@@ -50,16 +54,25 @@ finalized block -> canonical state -> stateRoot (in the header)
   -> block hash -> PRECOMMIT QC -> FinalizedStateCheckpoint
 ```
 
-Checkpoints are cut at every positive multiple of `checkpointIntervalBlocks`
-(per network profile). Every node that validated the chain builds the same
-checkpoint; none can be created from operator input.
+Every positive multiple of `checkpointIntervalBlocks` is a scheduled
+checkpoint height. The local write follows block publication and can
+fail independently. Backfill requires intact history. The QC authenticates
+the block hash. Other fields, including the snapshot digest and archive
+index, require local reconstruction or a trusted anchor.
 
-The checkpoint body commits, in this canonical order (CanonicalWriter
-encoding, schema `NODO_FINALIZED_STATE_CHECKPOINT_V2`, version 2). Since
-`nodo/0.8` (roadmap 2.2) the chain commitments `blockHash`,
-`previousBlockHash`, `stateRoot`, `accountsRoot`, `validatorSetRoot` and
-`nextValidatorSetRoot` are fixed 32-byte fields; the archive digests and
-identifiers keep their length-prefixed hex text (roadmap 2.12):
+[FinalizedStateCheckpoint](../../src/node/history/FinalizedStateCheckpoint.cpp)
+uses [runtime binary profile](adr-0016-runtime-binary-profile.md) kind 312.
+After the eight-byte prefix it writes two `u32`-length-prefixed objects,
+the kind 311 checkpoint body and the kind 8 PRECOMMIT QC. Both retain
+their own prefixes. The body is capped at 4,096 bytes. The entire object
+is capped at 1 MiB plus 4,096 bytes.
+
+The following fields occur in order after the body prefix. Network name,
+chain ID and protocol version are length-prefixed strings. Height, epoch,
+segment count and previous height are `u64`. Block time is `i64`.
+All roots, digests, hashes and the genesis and history-parameter IDs are
+raw 32-byte values. The previous checkpoint ID uses a one-byte presence
+flag and, when present, a 32-byte hash.
 
 ```text
 networkName, chainId, genesisConfigId, protocolVersion, historyParametersId,
@@ -70,16 +83,15 @@ archiveSealedSegmentCount, archiveIndexRoot,
 previousCheckpointHeight, previousCheckpointId
 ```
 
-- `stateRoot` is the existing canonical protocol state root, which already
-  commits accounts and every protocol domain (supply, burns, staking,
-  validators, validator weights, slashing and governance). No second root
-  per domain is invented. `accountsRoot` is its account leaf, kept for light
-  client account proofs. Treasury, governance, rewards and penalties are
-  committed through these domains; coin lots are not part of the live state
-  root yet and enter the snapshot as a domain when they do (roadmap 6.7).
-- `validatorSetRoot` is the frozen set that signed this height (it must equal
-  the QC's set root); `nextValidatorSetRoot` is the deterministic projection
-  for the next height.
+- `stateRoot` commits accounts and the [protocol domains](../../src/node/ProtocolDomainCodec.cpp)
+  for supply, burns, staking, validators, validator weights, slashing and
+  governance. `accountsRoot` alone does not prove the path to the block's
+  state root. The [coin-lot preview](../economics/coin-lots.md) remains
+  optional and live checkpoints omit that domain. Rebuilding validator
+  scores still requires older settlement blocks.
+- `validatorSetRoot` identifies the frozen set for the height. It must
+  match the QC's set root. `nextValidatorSetRoot` is the deterministic
+  projection for the next height.
 - `consensusContextDigest` commits the validator-set history window carried
   by the snapshot (below).
 - `snapshotDigest` is the chunked Merkle root of the snapshot encoding.
@@ -87,23 +99,29 @@ previousCheckpointHeight, previousCheckpointId
 - `historyParametersId` binds the network-wide history parameters, so nodes
   with different parameters disagree on the id instead of diverging.
 
-`checkpointId = H("HISTORY/CHECKPOINT", body)` excludes the QC: honest nodes
-holding different valid vote subsets for the same block derive the same id.
-The id is what operators exchange out of band as a weak-subjectivity anchor.
+`checkpointId = H("HISTORY/CHECKPOINT", body)` includes the body prefix
+and excludes the QC. Different valid vote subsets for the same body
+therefore give the same ID.
+Operators exchange the ID out of band as a weak-subjectivity anchor.
 
-A checkpoint is accepted only if: it is structurally valid and canonically
-encoded; its identity, protocol version and parameter id match the local
-genesis; its height is on the schedule; it links to the previous scheduled
-checkpoint; its archive count covers every sealed segment; its QC names the
-canonical quorum, is for exactly this block and parent, and verifies against
-the validator set the checkpoint commits. A second checkpoint with a
-different id at a stored height is a **safety fault**: it is never
-overwritten; it is preserved under `history/checkpoints/conflicts/`.
+Checkpoint decoding checks structure, canonical bytes and consistency
+with the attached QC. Identity verification checks the local network,
+protocol, genesis and history parameters, the schedule, the expected
+predecessor height, archive count and required quorum. Certificate
+verification also needs the validator set and cryptographic context.
+Local checkpoint verification can compare the predecessor ID and
+archive index to stored data. The bootstrap verifier instead starts
+from the supplied anchor.
+
+[HistoryStore](../../src/node/history/HistoryStore.cpp) treats a
+conflicting ID at an existing checkpoint height as a safety fault
+and attempts to preserve the conflicting object separately under
+`history/checkpoints/conflicts/`.
 
 ## Full protocol state snapshot
 
-`FullProtocolStateSnapshot` is a representation of the canonical state at a
-checkpoint, never a second source of truth:
+[FullProtocolStateSnapshot](../../src/node/history/FullProtocolStateSnapshot.cpp)
+uses runtime kind 313. It represents checkpoint state in two parts.
 
 - `state`: the existing `FastSyncSnapshot` (accounts and every protocol
   domain payload) with `createdAt` equal to the block timestamp, so every
@@ -130,7 +148,10 @@ balances.
 
 ## Bootstrap from a checkpoint
 
-A new node never trusts the peer that serves the data:
+This is the target verification flow. The [bootstrap verifier](../../src/node/history/CheckpointBootstrap.cpp)
+checks a supplied anchor, checkpoint, snapshot and contiguous suffix.
+The CLI reads local files and can stop at a gap. Its verified height
+covers only the blocks supplied. It does not install a new replay base.
 
 ```text
 trusted anchor "<height>:<checkpointId>" (out of band, ADR 0004)
@@ -151,10 +172,10 @@ Historical validator sets in the window are trusted through the anchor; the
 current set is additionally proven by the QC. Authenticated set-transition
 chains that remove the out-of-band step are a Phase 5 item.
 
-Snapshots travel in fixed chunks. Because `snapshotDigest` is the Merkle
-root over those chunks, each chunk is verified against the trusted
-checkpoint as it arrives. A served manifest is advisory; memory grows only
-with verified bytes; nothing is ever decompressed.
+The chunk server and assembler use fixed-size chunks with a possibly
+shorter final chunk. Each Merkle proof is checked against `snapshotDigest`.
+The reference codecs do not require decompression. Live peer retrieval
+and verification before durable installation remain open.
 
 ## Retention and pruning
 
@@ -188,7 +209,8 @@ settlement. The engine therefore keeps a hard blocker until checkpoint-base
 reload lands (roadmap 3.17). The legacy `LIGHT` policy, which deleted block
 files and broke restarts, is never re-applied.
 
-Pruning is crash safe:
+[HistoryPruningEngine](../../src/node/history/HistoryPruningEngine.cpp)
+uses a journal to recover interrupted snapshot removals.
 
 ```text
 PREPARE  journal.nodo: plan id, every target, the manifest to commit
@@ -196,21 +218,22 @@ DELETE   remove each target (idempotent; regular files only, no symlinks)
 COMMIT   write manifest.nodo atomically, then remove the journal
 ```
 
-Recovery at startup rolls an interrupted run forward. A plan only ever names
-data every rule already released, and that never becomes unsafe as the chain
-grows. A journal that fails strict parsing, self-hash or the path allow-list
-(`history/snapshots/<n>.snapshot`, `runtime/fast_sync_snapshots/<n>.fastsnap`,
-`blocks/block_<n>_<hash>.nodo`) is quarantined and nothing is deleted. The
-manifest only moves forward after the deletions, so a restart never believes
-an incomplete run succeeded.
+Reload attempts to finish a valid journal by repeating the removals and
+committing the pruning manifest. Invalid journals trigger an attempted
+quarantine and a failed reload. The path allow-list recognizes
+`history/snapshots/<n>.snapshot`, `runtime/fast_sync_snapshots/<n>.fastsnap`
+and `blocks/block_<n>_<hash>.nodo`. The planner blocks body deletion.
+The journal is local recovery data. Its self-hash cannot authenticate a
+writer with access to the data directory. The separate finalization
+journal has [its own recovery limits](../architecture/storage-and-reload.md).
 
 ## Audit modes
 
 - **Full historical audit** (archive nodes): genesis to tip.
   `nodo checkpoint backfill` replays every stored block and re-derives every
   checkpoint; independent nodes obtain identical checkpoint ids.
-- **Checkpoint-forward audit** (normal nodes): from a verified checkpoint to
-  the tip, with the same QC and state-root checks for every block after it.
+- **Checkpoint-forward audit** is a target for normal nodes. From a verified checkpoint to
+  the tip, apply the same QC and state-root checks for every block.
   It proves that the current state follows from the checkpoint; it does not
   re-prove history before it. Reward settlement cross-checks for an epoch
   need that epoch's blocks, which the retention rules keep.
@@ -228,12 +251,18 @@ be shorter). Pieces are the leaves of an ordered, count-committed v1 Merkle
 tree (ADR 0008 construction, kind `archive`). The commitment records chain
 id, segment index, first and last height, piece size, total bytes, piece
 count, piece root and the last block hash, and
-`segmentId = H("ARCHIVE/SEGMENT-ID", commitment)`. Every node computes
-commitments while it still holds the blocks; checkpoints commit the ordered
-list (kind `archive-index`), so a pruned node keeps 32 bytes per segment and
-can still verify archival proofs.
+`segmentId = H("ARCHIVE/SEGMENT-ID", commitment)`. The builder computes
+commitments from local blocks. The `archive-index` tree commits to the
+ordered [encoded commitments](../../src/archive/ArchiveSegment.cpp).
+The segment ID is 32 bytes. The stored commitment also carries the
+geometry and roots needed to verify pieces.
 
 ## Proof of Archival
+
+The following design uses reference calculations in [the archive
+module](../../src/archive). The node's local self-audit can exercise a
+proof. The chain currently lacks a finalized provider registry, bond
+escrow, independent replica accounting and archival issuance.
 
 Proof of Archival is a probabilistic **spot-check of a provider's ability to
 return sampled pieces within a deadline**. It is not a formal proof of
@@ -298,8 +327,15 @@ analysis before activation; a beacon or delayed multi-block seed is a future
 upgrade.
 
 A proof carries the sampled pieces, their inclusion paths and the provider's
-signature (signing domain `NODO_ARCHIVAL_PROOF_V1`); its id excludes the
-signature. Verification costs `k` piece hashes, `k` Merkle paths and one
+Ed25519 signature. [ArchivalProof](../../src/archive/ArchivalProof.cpp)
+encodes the body as kind 306 and the complete proof as kind 307.
+[ArchiveSignature](../../src/archive/ArchiveSignature.cpp) and
+[SigningDomain](../../src/crypto/SigningDomain.cpp) derive the signed
+digest as `H("SIGN/ARCHIVE", H("ARCHIVE/PROOF", encoded_body))`.
+The proof ID uses `ARCHIVE/PROOF-ID` over the challenge and provider
+IDs, segment, round, submitted height, sample count, indices and piece
+digests. It excludes both the Merkle paths and the signature.
+Verification costs `k` piece hashes, `k` Merkle paths and one
 signature, and checks, in order: size cap, provider registered and active,
 challenge binding, signature, finalized inclusion height and deadline window,
 replay (each challenge is
@@ -390,20 +426,26 @@ the receiver's cooperation. It earns nothing in this version
 
 ## Wire messages
 
-Fifteen typed messages (`HistorySyncMessages`): checkpoint, snapshot
-manifest and chunk requests and responses, history ranges (1-4 blocks),
-archive index and replication status, provider and segment announcements,
-challenges and proofs. Every message has a u16 tag, strict canonical
-decoding, bounded counts and byte lengths (4 MiB payload, 256 KiB chunks,
-1024 index entries), names data only by height, segment or 64-hex id (never
-by path), and embeds protocol objects as bounded bytes verified by their
-own codecs. A per-peer guard accepts only responses to open requests of the
-expected type within a timeout, caps outstanding requests and tracked peers,
-and charges served bytes per window against amplification.
+[HistorySyncMessages](../../src/node/history/HistorySyncMessages.cpp)
+defines 15 message types. Each uses runtime kind 314 followed by a `u16`
+variant tag. They cover checkpoint, snapshot manifest and chunk requests
+and responses, history range requests (1–4 blocks), archive indexes,
+replication status, provider and segment announcements, challenges and
+proofs. Checkpoint IDs, digests and proof siblings are raw hashes. The segment
+announcement uses an encoded account reference for the provider ID.
+Hexadecimal checkpoint IDs appear in the CLI and filenames.
+
+[HistorySyncLimits](../../include/node/history/HistorySyncMessages.hpp)
+caps the message at 4 MiB, chunks at 256 KiB and index entries at 1,024.
+Embedded objects still require their own decoding and validation.
+The request guard tracks expected responses, timeouts, outstanding
+requests, peers and bytes served. The [live block sync
+path](../protocol/networking-and-sync.md#sync) uses separate messages.
 
 ## Storage layout and migration
 
-Storage schema **v2** adds:
+The history layout originated in schema 2. Fresh initialization creates
+the directory tree. Files appear as the corresponding operations run.
 
 ```text
 history/checkpoints/<height>.checkpoint
@@ -415,17 +457,20 @@ history/pruning/manifest.nodo
 history/pruning/journal.nodo
 ```
 
-Every write is atomic, every read is size-capped and refuses symlinks, and
-names derive only from heights and indices. Version 1 directories still
-load; history writes require the explicit, idempotent `nodo storage
-migrate`, which creates the tree, converts the legacy pruning manifest and
-rewrites the schema file last. Older binaries refuse a v2 directory.
+[StorageSchemaVersion](../../src/storage/StorageSchemaVersion.cpp)
+sets both current and minimum data-directory schema to 4. Schemas 1,
+2 and 3 are rejected. [StorageMigration](../../src/node/history/StorageMigration.cpp)
+checks the schema and reports an already-current directory for `4 -> 4`.
+`storage migrate` performs no conversion, history backfill or manifest
+repair. It cannot establish protocol compatibility. Preserve the original
+directory and consult [storage and reload](../architecture/storage-and-reload.md)
+before changing builds.
 
 ## Parameters
 
-`config::HistoryParameters` centralizes every value per network; there are
-no magic numbers elsewhere. Network-wide values are committed by
-`deterministicId()`; node-local safety margins are not.
+[HistoryParameters](../../src/config/HistoryParameters.cpp) defines the
+network profiles below. `deterministicId()` commits the network-wide
+parameters. Node-local retention settings and codec limits are separate.
 
 | Parameter | localnet | localnet-soak | testnet-candidate |
 | --- | --- | --- | --- |
@@ -448,6 +493,9 @@ no magic numbers elsewhere. Network-wide values are committed by
 Mainnet has no profile until Phase 10 locks it.
 
 ## Threats and mitigations
+
+The table states design controls to verify. It includes production goals for
+peer retrieval, archival bonds and bounded storage that remain open.
 
 | Threat | Mitigation |
 | --- | --- |

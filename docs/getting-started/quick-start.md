@@ -1,85 +1,46 @@
 # Quick Start
 
-This guide builds Nodo and runs the local development path.
+Use a new disposable directory for the single-validator `localnet` exercise.
+Its private keys are reproducible from public inputs. Keep funds and
+production credentials out of this environment.
 
-## 1. Install dependencies
+## Build and select the executable
 
-Required tools:
+Follow the [build instructions](build.md) for the pinned dependencies, CMake
+and supported C++20 toolchains. Use [testing](testing.md) to run the configured
+tests. The usual checkout build produces `build/nodo` on Unix and
+`build\nodo.exe` on Windows. The [command walkthrough](verified-commands.md)
+uses `nodo` for that executable. Use the same binary for the entire run.
 
-- CMake 3.20 or newer;
-- a C++20 compiler;
-- OpenSSL/libcrypto;
-- BLST;
-- Bash, PowerShell, or a compatible shell.
+## Finalize one local block
 
-On Unix-like systems, BLST can be installed through the helper script:
+Follow the [verified commands](verified-commands.md) in order.
 
-```bash
-./scripts/install_blst.sh
-export BLST_ROOT="$HOME/.nodo/deps/blst"
-```
+1. Initialize `localnet` at height 0. Keep the same network and data directory
+   for every subsequent command. Use `status` to read the manifest and
+   `storage status --json` to check the directory schema.
+2. Create the default user and validator keys with `keys create --type both`.
+   The built-in genesis funds the default user and assigns the default
+   validator the only consensus slot.
+3. Submit the transfer and run `block produce`. Submission persists a pending
+   transaction. The second command constructs and finalizes a block locally
+   with the development key. No other peer participates.
+4. Expect height 1. Run `node reload` and check that it reports one finalized
+   block, zero pending transactions and the same hash and state root as the
+   producer. Run `chain audit` to check the reloaded chain and reports.
 
-## 2. Build
+**Keep the fixture timestamps in the example.** The built-in
+[localnet genesis](../../src/config/GenesisRegistry.cpp) has Unix time
+`1900000000`. The CLI adds ten seconds to the supplied base time for the
+transfer and twenty for local block production. A block timestamp must exceed
+its parent's time. Omitting the override on an earlier clock, or repeating
+the same production timestamp, can leave the transaction pending. Increase
+the base time for each additional block. The override does not change the
+genesis or advance the running daemon's clock.
 
-Unix-like systems:
+## Run a node or reopen existing data
 
-```bash
-./scripts/cmake_build.sh
-```
-
-Windows PowerShell:
-
-```powershell
-$env:BLST_ROOT="$env:USERPROFILE\.nodo\deps\blst"
-.\scripts\cmake_build.bat
-```
-
-## 3. Run tests
-
-Unix-like systems:
-
-```bash
-./scripts/cmake_test_all.sh
-```
-
-Windows PowerShell:
-
-```powershell
-.\scripts\cmake_test_all.bat
-```
-
-## 4. Inspect the CLI
-
-```bash
-./build/nodo help
-```
-
-On Windows, the executable may be available as:
-
-```powershell
-.\build\nodo.exe help
-```
-
-## 5. Initialize a local node
-
-```bash
-./build/nodo init --network localnet --data-dir .nodo --peer-id local-node --endpoint 127.0.0.1:9000
-./build/nodo keys create --data-dir .nodo --type both
-./build/nodo status --data-dir .nodo
-```
-
-## 6. Produce and audit local blocks
-
-```bash
-./build/nodo tx submit --data-dir .nodo
-./build/nodo block produce --data-dir .nodo
-./build/nodo node reload --data-dir .nodo
-./build/nodo chain audit --data-dir .nodo
-```
-
-## Next reading
-
-- [Build](build.md)
-- [CLI](cli.md)
-- [Local testnet](../operations/local-testnet.md)
-- [Architecture overview](../architecture/architecture-overview.md)
+For a long-running observer or validator, follow [TCP node operation](../operations/tcp-node-runtime.md).
+For an actual network finality test, use the [four-process devnet](../operations/local-testnet.md).
+Before reusing data from an older build, check [storage and reload](../architecture/storage-and-reload.md).
+See the [CLI reference](cli.md) for role-specific options and defaults.

@@ -1,9 +1,9 @@
 # ADR 0006: Authenticated BFT time and local clock boundaries
 
-**Status:** accepted Phase 1 decision. `nodo/0.8` implements the checked
-reference calculation and rejects PRECOMMIT votes timestamped before their
-block. Binding every produced and imported block to the calculated v1 time
-remains an explicit Phase 4 gate.
+**Status.** Accepted v1 design decision. The
+[BftTime reference](../../src/consensus/BftTime.cpp) calculates authenticated
+time. Binding every produced and imported block to that calculation
+remains a Phase 4 gate.
 
 ## Decision
 
@@ -68,15 +68,15 @@ untrusted peer headers cannot establish a fresh trust anchor by themselves.
 The `BftTime` reference implementation verifies the parent QC and historical
 set before calculating time; regression tests cover weighted and tied
 medians, the genesis rule, overflow, wrong QCs/sets and votes before their
-block. In `nodo/0.8`, local PRECOMMIT construction and finalized-artifact
-matching reject votes earlier than the certified block time. This is an
-incompatible development-protocol admission change.
+block. The development network introduced the lower bound on
+PRECOMMIT timestamps at `nodo/0.8`. Local PRECOMMIT construction and
+finalized-record matching reject votes earlier than the block timestamp.
 
 The current development producer still uses a caller-provided block
 timestamp and the consensus loop still uses whole-second local round clocks.
 Phase 4.8 must enforce the exact BFT time on production, voting, finalization,
 replay, sync and import using the QC committed in the new v1 header. Phase
 4.6 must replace local timeout scheduling with monotonic milliseconds and
-adaptive rounds. Phase 6.3 must migrate every time-based economic rule to
+adaptive rounds. Phase 6 must migrate every time-based economic rule to
 the authenticated header clock. Until those gates are complete, the
 development protocol does not claim a production-safe time model.

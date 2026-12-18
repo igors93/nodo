@@ -1,115 +1,153 @@
 # Storage and Reload
 
-Storage is part of the protocol safety model. Nodo should not trust a local database merely because files exist.
-
-## Data directory
-
-The default local data directory is `.nodo`.
-
-Typical layout:
-
-```text
-.nodo/
-  storage_schema.nodo
-  manifest.nodo
-  genesis.nodo
-  blocks/
-    block_<height>.nodo
-  mempool/
-    tx_<transaction-id>.nodo
-  peers/
-    local_peer.nodo
-  runtime/
-    runtime_snapshot.nodo
-  sync/
-    qc/<height>.qc
-  history/                                  (storage schema v2)
-    checkpoints/<height>.checkpoint
-    checkpoints/conflicts/<height>-<id>.checkpoint
-    snapshots/<height>.snapshot
-    archive/commitments/<segment>.segment
-    archive/self_audit.nodo
-    pruning/manifest.nodo
-    pruning/journal.nodo
-```
-
-The `history/` tree holds finalized state checkpoints, their full protocol
-state snapshots, archive segment commitments and the crash-safe pruning
-manifest and journal ([ADR 0014](../spec/adr-0014-bounded-storage-and-proof-of-archival.md)).
-File names derive only from heights and segment indices; reads are size
-capped and refuse symbolic links; an existing checkpoint is never
-overwritten by a different one.
-
-`genesis.nodo` is a `NODO_GENESIS_DOCUMENT_V2` genesis document (`config::GenesisDocumentCodec`) written by `init`. For networks without a built-in genesis (`testnet-candidate`), later commands load the genesis from this file, and the manifest's genesis id must match it.
+Each node uses its own data directory, selected by `--data-dir` (default
+`.nodo`). Save the complete directory with the node stopped before an
+upgrade. Retain the original until compatibility and replay are verified.
+See the [verified commands](../getting-started/verified-commands.md) for
+a fresh localnet and a repeat load.
 
 ## Storage schema
 
-Before the manifest is trusted, the loader validates the storage schema. Unknown schema ids, missing schema files, future versions, unsafe downgrades, and malformed files must be rejected.
+The version identifiers answer different questions.
 
-Nodo should not perform implicit storage migration. Migration must be explicit, versioned, and test-covered.
+| Identifier | Current meaning | Authoritative source |
+| --- | --- | --- |
+| Software release | CMake reads the repository version at configuration | [VERSION](../../VERSION), [CMakeLists.txt](../../CMakeLists.txt) |
+| Wire protocol | `nodo/0.13` for the runnable network profiles | [config::kProtocolVersion](../../include/config/ProtocolVersion.hpp) |
+| Network profile storage label | `NODO_STORAGE_V3` is checked by startup when validating network parameters | [NetworkParameters.hpp](../../include/config/NetworkParameters.hpp), [RuntimeStartupService.cpp](../../src/node/RuntimeStartupService.cpp) |
+| Data directory schema | Both the current version and minimum supported version are **4** | [StorageSchemaVersion.cpp](../../src/storage/StorageSchemaVersion.cpp) |
+| Binary object profile | Runtime version `0`. Protocol V1 uses a separate version `1` | [Canonical serialization](../serialization/canonical-serialization.md) |
 
-The current node data directory schema is **version 2**. Version 1
-directories still load, but the node writes no checkpoint, snapshot or
-pruning state into them until the operator runs `nodo storage migrate`. The
-migration creates the `history/` tree, converts a legacy pruning manifest
-and rewrites the schema file last, so a crash at any point leaves a
-directory that still reads as version 1 and the migration can run again.
-Binaries that only know version 1 refuse a version 2 directory.
+The file `storage_schema.nodo` written by a fresh initialization contains
 
-## Manifest
+```text
+NODO_STORAGE_SCHEMA_VERSION_V1
+schemaId=NODO_NODE_DATA_DIRECTORY
+version=4
+minimumCompatibleVersion=4
+```
 
-`manifest.nodo` records chain identity and latest finalized state. It must be strict and canonical.
+The first line identifies the key-value file format. Only directory
+`version=4` is supported. The reader also requires a positive
+`minimumCompatibleVersion` no greater than `version`, the expected schema
+ID and an exact canonical round trip. Missing, malformed, unsupported and
+future schema files prevent manifest loading.
 
-Important fields include:
+**There is no in-place directory upgrade.** Versions 1 and 2 predate the
+runtime binary profile. Version 3 used the previous proposal signature and
+evidence format. The shared rejection message about older text formats also
+appears for version 3. [StorageMigration::migrate](../../src/node/history/StorageMigration.cpp)
+checks the schema file alone. `nodo storage migrate` reports `4 -> 4` for
+the current schema and rejects older versions. It does not validate the
+manifest, convert data, reconstruct missing files or create a history tree.
 
-- chain identity;
-- genesis id;
-- latest finalized height;
-- latest finalized hash;
-- latest state root;
-- validator count;
-- peer count;
-- timestamps.
+Keep incompatible data intact. Initialize a **different** directory with
+a compatible genesis and obtain compatible finalized history from the
+same network and genesis. Editing version fields cannot convert signed
+records. Key encryption migration is a separate operation described in
+[Key management](../security/key-management.md).
+
+## Data directory
+
+[NodeDataDirectory::initialize](../../src/node/NodeDataDirectory.cpp)
+creates the directory tree, writes the schema, builds genesis and writes
+the manifest last. With an existing manifest it validates the schema and
+manifest and compares the genesis ID. A matching directory reports
+`already initialized`. This check does not replay the chain. Without a
+manifest the initializer takes the new-directory path, even if files
+remain. Never use `init` to repair a damaged directory.
+
+| Path relative to the data directory | When and why it exists |
+| --- | --- |
+| `storage_schema.nodo`, `genesis.nodo`, `manifest.nodo` | Created at initialization. The manifest pins network, chain ID, protocol, genesis ID, latest height, block hash, state root, counts and timestamps. |
+| `peers/local_peer.nodo`, `runtime/runtime_snapshot.nodo` | Peer metadata and a runtime summary. Replay reconstructs the chain from genesis. |
+| `peers/peer_exchange_candidates.conf` | Cached candidates accepted by the peer exchange service. |
+| `runtime/consensus_round.nodo` | Initial consensus round and subsequent recovery state. |
+| `keys/key_<id>.nodo`, `keys/index.nodo` | Local key files and index created separately from initialization. |
+| `mempool/tx_<id>.nodo` | Persisted pending transactions. |
+| `blocks/block_<height>.nodo` | Finalized artifacts from height 1, including the block, QC, finality record and execution data. Genesis has no height-0 artifact. |
+| `finalization.commit.pending` | Temporary finalization journal. |
+| `runtime/fast_sync_snapshots/<height>.fastsnap`, `runtime/fast_sync_snapshots/latest` | Derived cache and latest-height pointer after a positive-height runtime snapshot write. |
+| `runtime/epoch_snapshot_manifest.nodo` | Written when the single-block store receives an epoch snapshot digest. |
+| `runtime/epoch_monetary_report.nodo`, `runtime/epoch_treasury_report.nodo` | Reports written after CLI block production. |
+| `runtime/governance_lifecycle/`, `runtime/pruned_blocks/` | Created at initialization. Their presence alone indicates neither lifecycle persistence nor body deletion. |
+| `runtime/pending_slashing_evidence/<id>.evidence` | Evidence awaiting inclusion. |
+| `sync/checkpoint.conf` | Optional progress cursor for persistent block synchronization. |
+| `sync/qc/<height>.qc` | Optional finality records saved by finalized-artifact gossip admission. Reload reads the proof in the block artifact. |
+| `history/checkpoints/<height>.checkpoint`, `history/snapshots/<height>.snapshot` | Scheduled checkpoints and full snapshots. Conflicting checkpoint IDs are preserved under `history/checkpoints/conflicts/`. |
+| `history/archive/commitments/<segment>.segment`, `history/archive/self_audit.nodo` | Segment commitments and local self-audit counters. |
+| `history/pruning/manifest.nodo`, `history/pruning/journal.nodo` | History retention policy and interrupted pruning work. |
+
+The genesis file has the wrapper `NODO_GENESIS_DOCUMENT_V2`. For
+`testnet-candidate` the node normally loads this copy on restart. Both
+local profiles resolve their built-in genesis independently of the copy.
+See [Networks and data directory](../operations/networks-and-data-directory.md).
 
 ## Finalized block persistence
 
-Finalized blocks are written before the manifest is advanced. Reload must reject:
+[FinalizedBlockStore](../../src/node/FinalizedBlockStore.cpp) journals the
+target, writes the artifact and asks the data directory to update the
+runtime summary, fast-sync cache, consensus recovery state and manifest.
+It then removes finalized mempool entries and clears the journal. The
+checkpoint and configured pruning paths run after publication.
 
-- missing block files;
-- malformed block files;
-- non-canonical serialization;
-- header/payload mismatch;
-- quorum/finalized-record mismatch;
-- invalid append order;
-- post-state-root mismatch;
-- protocol-domain replay mismatch.
+[AtomicFile](../../src/storage/AtomicFile.cpp) uses a temporary file and
+rename for individual replacements, with file and directory `fsync` on
+Unix and Apple platforms. Windows lacks equivalent explicit flushes here.
+The writes span multiple files. Recovery checks whether the manifest
+published the journal target, conditionally completes mempool cleanup and
+removes the journal. It cannot restore every interrupted write. A pruning
+error can surface after the manifest advances. Preserve the files and
+investigate before resuming a signer (roadmap 3.6–3.7 and 4.2).
+
+## What restart checks
+
+| Command | Scope |
+| --- | --- |
+| `nodo status` or `nodo inspect` | Reads the manifest and checks network, chain ID, protocol and genesis ID against the selected profile. No block replay. |
+| `nodo storage status --json` | Reads the manifest, resolves its network's genesis and reports schema, observed storage usage, checkpoints and pruning. The `historyLayout` flag reflects schema support. |
+| `nodo node reload` | Reconstructs a runtime and exits. No TCP daemon or signing key is needed. |
+| `nodo chain audit` | Loads the runtime and applies additional chain audit checks. |
+| `nodo node run` | Starts the daemon with a peer identity. Checks profile compatibility on an initialized directory, loads state, restores pending evidence and checks consensus recovery before operation. |
+
+When replay yields finalized supply deltas, the CLI's
+[chain audit](../../src/node/ChainAuditor.cpp) requires both epoch reports
+and compares them with reconstructed results. The
+[block production command](../../src/app/CommandLineInterface.cpp) writes
+the reports **after** committing the block. A report error can therefore
+leave the tip advanced. Daemon finalization and live block sync do not
+refresh these files. A node can replay successfully and fail the CLI audit
+because its reports are missing or stale. The [TCP test harness](../../tests/common/RealTcpNodeTestSupport.hpp)
+uses the development audit that skips persisted reports.
+
+For a **local profile**, a schema-4 manifest with only its protocol string
+changed to an older value can pass `node reload` and `chain audit` while
+`status` and `node run` reject it. The replay loader compares the genesis
+ID but lacks that separate profile comparison. Changing only the saved
+local genesis document also does not change the built-in genesis.
+Use both profile and replay checks. Treat disagreement as a startup failure.
+
+[RuntimeStateLoader](../../src/node/RuntimeStateLoader.cpp) handles interrupted
+finalization, reads the manifest and checks the resolved genesis ID, then
+recovers pruning before validating pruning metadata. It starts from genesis,
+validates and replays every finalized artifact through the manifest height
+and checks the resulting tip hash and protocol state root. Missing artifacts,
+invalid finality data and replay mismatches fail the load. Checkpoints and
+snapshots cannot replace this history.
+
+The loader applies a recovered round only at the working height.
+[NodeOrchestrator](../../src/node/NodeOrchestrator.cpp) additionally requires
+readable consensus recovery state. It can replace an older round only if
+its height is already finalized. It checks the round, start time and
+scheduled proposer before restoring locks and votes. A successful offline
+load alone does not establish readiness to sign.
 
 ## Mempool persistence
 
-Persistent mempool entries are stored separately from finalized history. Reload verifies:
-
-- transaction signature;
-- duplicate transaction id;
-- duplicate sender/nonce;
-- minimum fee;
-- nonce against rebuilt account state.
-
-Malformed mempool files should reject reload instead of being silently ignored.
-
-## Atomic writes
-
-Critical files should be written through temporary file plus rename. This protects against partial writes during crashes.
-
-## Reload principle
-
-```text
-canonical genesis + finalized blocks + deterministic replay = accepted runtime state
-```
-
-If replay does not match persisted commitments, the node must fail safe.
-
-Reload still replays every finalized block from genesis. Checkpoints and
-snapshots are verified, durable artifacts, but they are not yet a reload
-base, so finalized block files are never pruned (roadmap 3.17). Before it
-trusts the pruning manifest, the loader rolls forward an interrupted pruning
-run or quarantines a tampered journal.
+[PersistentMempoolStore](../../src/node/PersistentMempoolStore.cpp) reads
+the pending `.nodo` files separately, checks signatures and chain binding,
+then applies admission rules against the rebuilt accounts, effective fee
+and pending transactions. Invalid files or rejected transactions can fail
+reload. An absent mempool directory counts as empty. See
+[Sync, pruning and snapshots](../development/sync-pruning-snapshots.md)
+for retention limits.

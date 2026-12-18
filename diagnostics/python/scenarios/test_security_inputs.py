@@ -14,14 +14,7 @@ IMPORTANT: All subprocess invocations use list-form args (not shell=True),
 so shell injection via Python is not possible.  These tests verify that the
 binary itself does not perform unsafe string operations on its inputs.
 
-Category breakdown:
-  - Path traversal in --data-dir: 8 subtests
-  - Very long flag values: 6 subtests
-  - Shell metacharacters in --data-dir: 10 subtests
-  - Unicode in --network flag: 8 subtests
-  - Unicode in --data-dir: 5 subtests
-  - Dangerous key IDs: 12 subtests
-  - Binary / control chars in args: 6 subtests
+The write tests keep their paths inside a temporary directory.
 """
 
 from __future__ import annotations
@@ -44,11 +37,19 @@ class PathTraversalScenarios(NodoBaseTest):
     """
     Path traversal attempts in --data-dir must not crash the binary.
 
-    NOTE: On Windows with MSYS2, some Unix-style paths (e.g. /etc/passwd)
-    resolve to real MSYS2 paths.  The localnet binary returns genesis state
-    with rc=0 when the data-dir has no manifest — this is by design.
-    These tests therefore verify safety (no crash, no hang), not rc!=0.
+    A data directory is a user-selected filesystem path. Status probes
+    pass the raw strings. Initialization and recovery use a test sandbox.
     """
+
+    def sandbox_path(self, tmp: str, argument: str) -> str:
+        # Retain parent segments but give each one a disposable parent.
+        relative = argument.removeprefix("C:").lstrip("/\\")
+        base = Path(tmp).joinpath(*(["d"] * relative.count("..")))
+        base.mkdir(parents=True, exist_ok=True)
+        target = base / relative
+        if "\x00" not in relative:
+            self.assertTrue(target.resolve().is_relative_to(Path(tmp).resolve()))
+        return str(target)
 
     def test_status_with_path_traversal_in_data_dir(self) -> None:
         for label, bad_path in path_traversal_attempts():
@@ -63,21 +64,22 @@ class PathTraversalScenarios(NodoBaseTest):
 
     def test_init_with_path_traversal_in_data_dir(self) -> None:
         for label, bad_path in path_traversal_attempts():
-            with self.subTest(label=label, path=bad_path):
+            with self.subTest(label=label, path=bad_path), tempfile.TemporaryDirectory() as tmp:
+                target = self.sandbox_path(tmp, bad_path)
                 result = run_nodo(
-                    ["init", "--network", "localnet", "--data-dir", bad_path],
+                    ["init", "--network", "localnet", "--data-dir", target],
                     repo_root=self.repo_root,
                     timeout_seconds=30,
                 )
-                # Either fails cleanly or init succeeds (in /tmp, not /etc).
                 self.assertNotTimedOut(result)
                 self.assertNoSegfault(result)
 
     def test_reload_with_path_traversal_in_data_dir(self) -> None:
         for label, bad_path in path_traversal_attempts():
-            with self.subTest(label=label, path=bad_path):
+            with self.subTest(label=label, path=bad_path), tempfile.TemporaryDirectory() as tmp:
+                target = self.sandbox_path(tmp, bad_path)
                 result = run_nodo(
-                    ["node", "reload", "--network", "localnet", "--data-dir", bad_path],
+                    ["node", "reload", "--network", "localnet", "--data-dir", target],
                     repo_root=self.repo_root,
                     timeout_seconds=30,
                 )
@@ -159,9 +161,9 @@ class ShellMetacharacterScenarios(NodoBaseTest):
 
     def test_init_with_shell_metacharacters_in_data_dir(self) -> None:
         for label, value in shell_metacharacter_values():
-            with self.subTest(label=label, value=value):
+            with self.subTest(label=label, value=value), tempfile.TemporaryDirectory() as tmp:
                 result = run_nodo(
-                    ["init", "--network", "localnet", "--data-dir", value],
+                    ["init", "--network", "localnet", "--data-dir", str(Path(tmp) / value)],
                     repo_root=self.repo_root,
                     timeout_seconds=30,
                 )
@@ -221,11 +223,15 @@ class UnicodeInputScenarios(NodoBaseTest):
 class DangerousKeyIdScenarios(NodoBaseTest):
     """Key IDs with filesystem-dangerous semantics must not cause path escapes."""
 
-    def test_keys_create_rejects_dangerous_ids(self) -> None:
+    def test_keys_create_confines_key_files_and_rejects_invalid_ids(self) -> None:
         for label, bad_id in bad_key_id_values():
             with self.subTest(label=label, key_id=bad_id):
                 with tempfile.TemporaryDirectory(prefix="nodo_sec_dkeyid_") as tmp:
-                    data_dir = self.init_localnet(Path(tmp))
+                    # Keep both parent levels inside the private test directory.
+                    sandbox = Path(tmp)
+                    data_dir = self.init_localnet(sandbox / "instance")
+                    before = set(sandbox.rglob("*"))
+                    contents = {p: p.read_bytes() for p in before if p.is_file()}
                     result = self.run_keys_create(
                         data_dir,
                         network="localnet",
@@ -234,24 +240,22 @@ class DangerousKeyIdScenarios(NodoBaseTest):
                     )
                     self.assertNotTimedOut(result)
                     self.assertNoSegfault(result)
-                    # Verify no files were created outside the data directory.
-                    if result.returncode == 0:
-                        # If the binary accepted the key, nothing should have escaped.
-                        above_data_dir = data_dir.parent.parent
-                        suspicious = list(above_data_dir.rglob("*.key")) + list(
-                            above_data_dir.rglob("*.pem")
-                        )
-                        # Filter to exclude the data_dir itself
-                        suspicious = [f for f in suspicious if not str(f).startswith(str(data_dir))]
-                        self.assertEqual(
-                            suspicious,
-                            [],
-                            msg=(
-                                f"Possible path escape: files found outside data dir "
-                                f"after creating key with id {bad_id!r}:\n"
-                                + "\n".join(str(f) for f in suspicious)
-                            ),
-                        )
+                    # Dot IDs are literal parts of a key_<id>.nodo filename.
+                    expected = set()
+                    if bad_id in {".", ".."}:
+                        self.assertSucceeded(result)
+                        self.assertIn(f"Key id: {bad_id}", result.output().splitlines())
+                        keys = data_dir / "keys"
+                        expected = {keys / f"key_{bad_id}.nodo", keys / "index.nodo"}
+                        for path in expected:
+                            self.assertTrue(path.is_file())
+                            self.assertEqual(path.resolve().parent, keys.resolve())
+                            self.assertGreater(path.stat().st_size, 0)
+                    else:
+                        self.assertFailed(result)
+                    self.assertEqual(set(sandbox.rglob("*")), before | expected)
+                    for path, previous in contents.items():
+                        self.assertEqual(path.read_bytes(), previous)
 
 
 class RepetitiveOperationScenarios(NodoBaseTest):

@@ -1,0 +1,3 @@
+peerId=local-node
+endpoint=127.0.0.1:9000
+protocolVersion=nodo/0.12

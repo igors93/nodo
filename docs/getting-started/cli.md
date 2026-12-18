@@ -1,92 +1,73 @@
 # CLI
 
-The `nodo` binary exposes development, node, governance, staking, validator, audit, and diagnostic commands.
+Run `nodo help` for usage and see the [executable walkthrough](verified-commands.md)
+for complete examples. A command goes before its options. The default profile
+is `localnet`, the default data directory is `.nodo`, and command failures
+return exit code 1. Use `--network NAME` and `--data-dir PATH` consistently.
+`localnet-soak` and `testnet-candidate` are separate profiles. The CLI rejects
+`testnet` as an unknown profile and blocks `mainnet`.
 
-## Help
+## Directory and network operations
 
-```bash
-./build/nodo help
-```
-
-## Core commands
-
-```text
-nodo init
-nodo status
-nodo inspect
-nodo node run
-nodo node reload
-nodo node prune
-nodo node pruning-status
-nodo keys create
-nodo keys list
-nodo tx submit
-nodo block produce
-nodo chain audit
-nodo testnet readiness
-nodo diagnostics
-```
-
-## Genesis commands
-
-`testnet-candidate` has no built-in genesis. Its genesis is a document built from externally generated public keys; see [the genesis ceremony](../operations/networks-and-data-directory.md#testnet-candidate-genesis-ceremony).
-
-```text
-nodo genesis create --network testnet-candidate --output PATH --genesis-validator PUBKEY:POP:OWNER... [--genesis-account ADDRESS:BALANCE_RAW]... [--memo TEXT]
-nodo genesis inspect --genesis-file PATH
-nodo init --network testnet-candidate --genesis-file PATH
-```
-
-## Governance commands
-
-```text
-nodo governance propose
-nodo governance vote
-nodo governance execute
-nodo governance status
-nodo governance list
-nodo governance show
-nodo governance audit
-```
-
-## Validator and staking commands
-
-```text
-nodo validator list
-nodo validator status
-nodo validator exit
-nodo validator unjail
-nodo stake lock
-nodo stake deposit
-nodo stake top-up
-nodo stake unlock
-nodo stake withdraw
-nodo stake status
-nodo stake positions
-nodo stake audit
-nodo rewards status
-nodo slashing evidence
-```
-
-## Common options
-
-| Option | Meaning |
+| Command | What to expect |
 | --- | --- |
-| `--data-dir PATH` | Node data directory. Default: `.nodo`. |
-| `--network NAME` | Network profile. Common values: `localnet`, `localnet-soak`, `testnet-candidate`. Mainnet is blocked. |
-| `--peer-id ID` | Local peer id for init/load. |
-| `--endpoint HOST:PORT` | Local endpoint for init/load. |
-| `--listen HOST:PORT` | Bind address for `node run`. |
-| `--rpc-listen HOST:PORT` | JSON-RPC/HTTP bind address for `node run`. Default: `127.0.0.1:8545`. |
-| `--peer NAME@HOST:PORT` | Static peer for `node run`. Repeatable. |
-| `--validator-key ID` | Validator identity key. |
-| `--identity-key ID` | Peer identity key. Default: `local-user`. |
-| `--key-id ID` | Key id for creation or signing. |
-| `--genesis-file PATH` | Operator genesis document. Required by `init` on `testnet-candidate`. |
-| `--genesis-validator PUBKEY:POP:OWNER` | Bootstrap validator for `genesis create`: BLS public key hex, proof of possession from `keys create`, and owner address. Repeatable. |
-| `--genesis-account ADDRESS:BALANCE_RAW` | Funded genesis account for `genesis create`. Repeatable. |
-| `--output PATH` | Output file for `genesis create`. Never overwritten. |
+| `init` | Initialize the directory for the selected genesis. On compatible existing data it can report that initialization already happened. |
+| `status`, `inspect` | Read manifest information and check the selected network. `status` prints the protocol version. `inspect` prints the serialized manifest. Neither performs full chain replay. |
+| `node reload` | Load and validate the persisted runtime, report the tip and loaded counts, then exit. |
+| `chain audit` | Reload and run the chain auditor, including monetary and treasury report checks. |
+| `node run` | Start a foreground daemon with an Ed25519 peer identity and optional consensus signer. See [TCP node operation](../operations/tcp-node-runtime.md). |
+| `genesis create`, `genesis inspect` | Assemble or inspect an operator genesis. See the [candidate ceremony](../operations/networks-and-data-directory.md#testnet-candidate-genesis-ceremony) for the validator proof format and `--genesis-file`. |
+| `diagnostics`, `testnet readiness` | Collect offline diagnostics. Both require `--key-id ID` on `testnet-candidate`. Interpret the [reported checks](../operations/diagnostics-and-observability.md). |
 
-## Development safety
+`--peer-id` defaults to `local-node` and `--endpoint` to `127.0.0.1:9000`.
+For the daemon use `--listen` to set the peer endpoint and `--rpc-listen` to
+set a separate HTTP endpoint. Specify just one of `--listen` and `--endpoint`
+because the parser writes both to the same field.
 
-Legacy demo commands are intentionally treated as development-only and should not be part of public-network documentation. Prefer the canonical commands listed above.
+## Keys, submissions and local finalization
+
+- `keys create` defaults to `--type both` and creates `local-user` and
+  `local-validator`. For a custom `--key-id ID`, specify `--type user` or
+  `--type validator`. Development profiles require initialization first.
+  The candidate ceremony allows key creation before genesis. `keys list`
+  requires a readable manifest.
+- `keys migrate --key-id ID` handles encrypted key envelopes. See
+  [key management](../security/key-management.md) for the supported formats.
+  Directory schema handling is separate.
+- `tx submit` signs a transfer with `--from KEY_ID` (default `local-user`).
+  Use `--to ADDRESS`, `--amount RAW_UNITS`, `--fee RAW_UNITS` and optionally
+  `--nonce VALUE`. The development defaults are `nodo-localnet-recipient`,
+  1,000 raw units and a fee of 100. A zero or omitted nonce selects the next
+  nonce from the loaded account. For other profiles choose a funded key,
+  a valid recipient and a fee meeting the active minimum.
+- `block produce` uses `--key-id ID` (default `local-validator`), requires
+  pending transactions and is restricted to `DEVELOPMENT_LOCAL`. One local
+  signer must meet quorum. The [quick start](quick-start.md) covers the
+  single-validator timestamp rules.
+
+## Governance, validators and staking
+
+These are command names and argument requirements. Submitting a change
+places a signed transaction in the persistent mempool. Its effect depends on
+block inclusion and execution.
+
+| Command group | Arguments and scope |
+| --- | --- |
+| `governance propose` | Choose `--proposal-type parameter-change`, `treasury-spend` or `text` and supply the corresponding action fields from `help`. |
+| `governance vote`, `governance execute` | Supply `--proposal-id` as 64 lowercase hexadecimal digits. For votes pass `--validator ADDRESS`, `--key-id ID` for the Ed25519 owner and `--vote YES\|NO\|ABSTAIN`. The default vote key ID `local-validator` normally selects a BLS key, unsuitable for signing user transactions. |
+| `governance status`, `list`, `show`, `audit` | Use `--proposal-id` for `show`. The audit runs the chain auditor on the reloaded runtime. |
+| `validator list`, `validator status` | Use `--validator ADDRESS` for `status`. |
+| `validator exit`, `validator unjail` | Specify `--validator ADDRESS` and `--key-id ID` for the funded Ed25519 owner. |
+| `stake lock`, `deposit`, `top-up`, `unlock`, `withdraw` | Supply the validator address or `--validator-key ID`, amount and owner key. Here the validator key identifies the target and `--owner ID` selects the transaction signer. |
+| `stake status`, `positions`, `audit` | `status` needs a validator target. `positions` supports owner and validator filters. |
+| `rewards status`, `slashing evidence` | Supply `--validator ADDRESS`. Without it the fallback is the transfer recipient. These commands inspect the tip artifact only. |
+
+## Storage and history
+
+The history command groups include `storage status|migrate`,
+`checkpoint status|list|show|verify|backfill|verify-bootstrap`,
+`pruning status|run` and `archive status|segments|enable|self-audit`.
+The separate `node prune` and `node pruning-status` commands use the older
+pruning interface. Check [storage and reload](../architecture/storage-and-reload.md)
+before using any writing command. The presence of a migration command
+does not imply that the binary can read a particular prior schema.

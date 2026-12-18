@@ -1,124 +1,143 @@
 # Sync, Pruning and Snapshots
 
-Nodo's target architecture separates two duties: **verifying the current
-state** with bounded storage and **preserving the complete history** through
-archive nodes and Proof of Archival. The normative rules are
-in [ADR 0014](../spec/adr-0014-bounded-storage-and-proof-of-archival.md);
-this page explains how the code implements them and what is not active yet.
+The running node catches up by importing finalized **blocks** and still
+needs the entire chain to restart. [ADR 0014](../spec/adr-0014-bounded-storage-and-proof-of-archival.md)
+describes the intended bounded-storage design. The checkpoint verifier
+and pruning planner implement parts of that design. See [Storage and
+reload](../architecture/storage-and-reload.md) for directory schema 4
+and [Inspect storage](../getting-started/verified-commands.md#inspect-storage)
+for executable examples.
 
-## Node storage modes
+## Live block sync
 
-| Mode | Keeps | Notes |
-| --- | --- | --- |
-| `ARCHIVE` (default) | Everything | Full genesis-to-tip audit; may run Proof of Archival. |
-| `NORMAL` | State, checkpoints, headers, QCs, recent blocks | Old checkpoint snapshots and the legacy snapshot cache are pruned. Block bodies stay until checkpoint-base reload lands (roadmap 3.17). |
-| `LIGHT` | Headers, QCs, checkpoints, proofs | Same storage rules as `NORMAL` with the minimum window; light verification itself is `LightClientService`. |
+[NodeOrchestrator](../../src/node/NodeOrchestrator.cpp) handles chain
+status, persistent block requests and responses. A status or announcement
+can trigger catch-up. A block announcement alone cannot append a block.
+The responder reads the finalized artifact and sends the encoded block,
+state root and finality record. The current
+[batch limit](../../include/core/ProtocolLimits.hpp) is one block.
+
+[PersistentBlockStateSyncApplier::importFinalizedBatch](../../src/node/PersistentBlockStateSync.cpp)
+checks overlap with the local chain and verifies the new block's identity,
+parent, state root and finality record against the historical validator set.
+It runs the certified block through the runtime pipeline on a staged copy,
+compares the resulting finality record, audits slashing effects, persists
+the batch and removes finalized pending evidence. The live path saves its
+progress in `sync/checkpoint.conf` before publishing the staged runtime.
+The cursor tracks progress locally. It grants no authority to start from a
+peer's state.
 
 ## Finalized state checkpoints
 
-`node::FinalizedStateCheckpoint` (in `node/history`) is created automatically
-by `CheckpointService::onBlockFinalized` after `FinalizedBlockStore` has made
-a block durable, at every multiple of `checkpointIntervalBlocks`. It reuses
-the block's own PRECOMMIT QC: the QC signs the block hash, which commits the
-header state root. A checkpoint failure is logged and never undoes the final
-block. Each checkpoint links to the previous one; an existing chain gets its
-missing checkpoints with `nodo checkpoint backfill`, which replays every
-stored block and re-derives identical checkpoint ids.
+[CheckpointService](../../src/node/history/CheckpointService.cpp) runs
+after a finalized block or batch is stored. At a scheduled height it
+attempts to create a linked checkpoint, snapshot and archive commitments.
+The checkpoint carries the block's PRECOMMIT QC. That QC authenticates
+the block hash, whose header commits the state root. It does not separately
+sign every checkpoint field. Missing earlier checkpoints can prevent new
+ones from being created. A checkpoint failure does not undo finalization.
 
-```bash
-nodo checkpoint status|list [--json]
-nodo checkpoint show [--height H]
-nodo checkpoint verify [--height H]   # id, snapshot, QC, link, archive index
-nodo checkpoint backfill
-```
+[HistoryParameters](../../src/config/HistoryParameters.cpp) defines the
+following limits in blocks except for the snapshot count.
+
+| Profile | Checkpoint interval | Confirmation depth for pruning | Minimum block window | Minimum snapshots | Blocks per archive segment |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `localnet` | 8 | 2 | 16 | 2 | 4 |
+| `localnet-soak` | 64 | 8 | 128 | 2 | 16 |
+| `testnet-candidate` | 43,200 | 600 | 86,400 | 3 | 43,200 |
+
+For the following [history commands](../../src/app/CommandLineInterfaceHistory.cpp)
+supply `--data-dir PATH` for the initialized node. Run offline changes
+with the daemon stopped.
+
+| Command | Result |
+| --- | --- |
+| `nodo checkpoint status` | Shows interval, counts, latest checkpoint, age and next height. With `--json` returns the storage report. |
+| `nodo checkpoint list` | Lists local checkpoint IDs and snapshot availability. With `--json` returns the checkpoint list. |
+| `nodo checkpoint show` | Prints the newest checkpoint as JSON. Use `--height H` to select another. |
+| `nodo checkpoint verify` | Checks all stored checkpoints or the one selected by `--height H`. Requires the corresponding snapshots and validates identity, state, QC, predecessor link and archive index. Verification fails if a requested snapshot was pruned. |
+| `nodo checkpoint backfill` | Replays stored blocks from genesis and writes scheduled artifacts. This can be expensive and requires intact history. |
+
+At genesis the checkpoint list is empty. Both `show` and `verify` fail
+when no checkpoint exists. A local checkpoint check does not establish
+independent trust in a remote validator set.
 
 ## Full protocol state snapshots
 
-`node::FullProtocolStateSnapshot` wraps the existing `FastSyncSnapshot`
-(accounts and every domain payload) and the validator-set window that
-still-admissible evidence can reference. `FullProtocolStateSnapshotVerifier`
-recomputes the protocol state root from the carried data, decodes every
-domain strictly and checks the window against the QC and the deterministic
-next-set projection. `FastSyncSnapshot::verifiesProtocolStateRoot` now runs
-on the legacy fast-sync path too.
+[FullProtocolStateSnapshot](../../src/node/history/FullProtocolStateSnapshot.cpp)
+wraps a `FastSyncSnapshot` and a validator-set window for evidence and
+consensus. The runtime commits accounts plus the domains in
+[ProtocolDomainCodec](../../src/node/ProtocolDomainCodec.cpp) for burns,
+governance, slashing, staking, supply, validators and validator weights.
+This excludes the optional coin-lot preview. Verification decodes the
+domains, recomputes the state root and checks the validator window and
+next-set projection against the checkpoint.
 
 ## Bootstrap from a checkpoint
 
-`CheckpointBootstrapVerifier` turns untrusted peer data into a verified tip:
-trusted anchor, checkpoint id, identity, snapshot digest, state root,
-validator window, QC, then every later block with its own QC and replayed
-state root. The anchor (`<height>:<checkpointId>`) must come from out of
-band and be no older than the 14-day weak-subjectivity window.
+`nodo checkpoint verify-bootstrap` reads **local files** from
+`--source-dir PATH`. Select the verifying node's own genesis with
+`--network` and `--data-dir`. Supply an independently trusted
+`--trusted-checkpoint HEIGHT:CHECKPOINT_ID`, with a 64-character hex ID.
+[CheckpointBootstrapVerifier](../../src/node/history/CheckpointBootstrap.cpp)
+checks the anchor, network, snapshot digest, state, validator window and
+QC. It compares the checkpoint block time with the command's timestamp
+(defaulting to the current clock). The age limit is 14 days and the
+allowed future skew is 300 seconds.
 
-```bash
-nodo checkpoint verify-bootstrap --source-dir PEER_DIR \
-  --trusted-checkpoint 43200:<checkpoint-id>
-```
+The CLI reads consecutive later block files until it encounters a missing
+or non-regular file. The verifier checks each supplied extension, QC and
+replayed root. Check the **verified tip height** in the output. A success
+proves the supplied contiguous suffix only. The command neither installs
+the verified state nor establishes that the source supplied its latest tip.
 
-`SnapshotChunkServer` and `SnapshotAssembler` move snapshots in fixed
-chunks verified one by one against the checkpoint digest.
-
-**Not active yet:** hydrating a live runtime from a verified checkpoint and
-persisting it. The runtime reloads by replaying from genesis, so a node
-started from a snapshot could not restart (roadmap 3.17). The existing
-in-memory `PersistentBlockStateSyncApplier::importSnapshot` path now rejects
-snapshots whose data does not hash to the state root, but it is still not
-wired to the network (roadmap 5.3).
+`SnapshotChunkServer`, `SnapshotAssembler` and the history message codecs
+support local chunk and proof processing. Live peer retrieval and durable
+checkpoint-based startup remain open (roadmap 3.17, 5.3 and 5.9).
+The separate `importSnapshot` path checks consistency against a manifest
+but lacks a trusted finality chain and is outside live peer catch-up.
 
 ## Retention and pruning
 
-`HistoryRetentionPolicy` computes a floor per data category (table in ADR
-0014); block bodies may only go below the minimum over the retention window,
-the verified checkpoint base, the pending reward-settlement epoch, open
-governance, treasury timelocks and proven archival replication.
-`HistoryPruningEngine` applies it with a crash-safe journal:
+Storage modes select retention rules. They do not change validator or
+observer roles or start a header-only client.
 
-```text
-PREPARE  journal.nodo (plan id, targets, manifest to commit)
-DELETE   allow-listed regular files only, idempotent
-COMMIT   manifest.nodo atomically, then remove the journal
-```
+| Mode | Current behavior |
+| --- | --- |
+| `ARCHIVE` (default) | Keeps all finalized blocks and scheduled checkpoint snapshots. |
+| `NORMAL` | Keeps all finalized blocks, the newest configured checkpoint snapshots and the verified base snapshot. The network minimums apply. |
+| `LIGHT` | Uses the minimum block window for planning and the same snapshot rules as normal. Still needs every finalized block. |
 
-`RuntimeStateLoader` recovers an interrupted run before it trusts the pruning
-manifest; a tampered journal is quarantined, startup fails, and nothing is
-deleted.
+[HistoryRetentionPolicy](../../src/node/history/HistoryRetentionPolicy.cpp)
+considers confirmation, reward settlement, governance, treasury and replica
+requirements. Block-body deletion stays **blocked** because reload still
+starts at genesis. The separate [fast-sync cache](../../src/node/FastSyncSnapshotStore.cpp)
+normally retains only the latest `.fastsnap`, even in archive mode.
 
-```bash
-nodo pruning status [--mode normal|light|archive]
-nodo pruning run --mode normal [--retain-blocks N] [--retain-snapshots N] [--dry-run]
-```
+`nodo pruning status` reports a plan. `nodo pruning run --mode normal --dry-run`
+previews it without applying changes. A real run records the selected policy,
+even if no snapshot is eligible. `--retain-blocks N` and
+`--retain-snapshots N` adjust the plan. The configured non-archive policy
+can run again when a checkpoint reaches confirmation depth.
+`nodo archive enable` records archive mode for future retention. It cannot
+restore files already pruned.
 
-Today a `NORMAL` run removes old checkpoint snapshots and old legacy
-fast-sync snapshots; finalized block files are always kept, with the
-blocker reported by `pruning status`. The legacy `LIGHT` policy deleted
-block files that reload still needs; it is no longer applied. The legacy
-fast-sync snapshot store, which wrote a full account snapshot on every
-block, now keeps only the newest snapshot.
-
-## Audit modes
-
-| Mode | Scope | Who |
-| --- | --- | --- |
-| Full historical audit | Genesis to tip (`chain audit`, `checkpoint backfill`) | Archive nodes |
-| Checkpoint-forward audit | Verified checkpoint to tip (`checkpoint verify-bootstrap`) | Normal nodes |
-
-A checkpoint-forward audit proves that the current state follows from the
-checkpoint; it does not re-prove history before it.
+[HistoryPruningEngine](../../src/node/history/HistoryPruningEngine.cpp)
+journals planned snapshot removals under `history/pruning/`, deletes
+allowed files, writes the pruning manifest and removes the journal.
+Reload can finish an interrupted run. It rejects a malformed journal,
+attempts to quarantine it and fails that startup. A legacy
+`runtime/pruning_manifest.nodo` uses a separate format and suppresses
+automatic application of the history policy.
 
 ## Archive segments and Proof of Archival
 
-Sealed segments are committed at every checkpoint
-(`history/archive/commitments`). `nodo archive self-audit` challenges the
-node's own copy with the exact protocol: derive a challenge from finalized
-data, build a proof from the local block files, verify it. Network
-challenges, on-chain proofs and rewards wait for a protocol upgrade
+`nodo archive status` distinguishes sealed segments from stored commitments.
+`nodo archive segments` lists commitments. Both support `--json`.
+`nodo archive self-audit` checks a local segment against its commitment,
+constructs a challenge from a locally stored seed block and verifies the
+proof with a local test identity. It defaults to the latest committed
+segment or accepts `--segment INDEX`. A suitable challenge round and seed
+block must exist. Local success does not demonstrate independent replicas.
+Network challenges, on-chain proofs and archival rewards remain open
 (roadmap 6.9).
-
-```bash
-nodo archive status|segments|enable|self-audit [--segment N]
-```
-
-## Storage schema
-
-Storage schema v2 adds the `history/` tree. Version 1 directories still load;
-`nodo storage migrate` upgrades them explicitly and idempotently.

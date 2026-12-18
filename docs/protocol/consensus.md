@@ -1,115 +1,120 @@
 # Consensus
 
-Nodo uses a weighted BFT-style consensus foundation with explicit voting phases and quorum certificates.
+The [development protocol](protocol-overview.md) uses weighted PREVOTE
+and PRECOMMIT rounds. This page describes the live daemon. The [V1
+contract](../spec/protocol-v1.md) defines a separate target.
 
 ## Current model
 
-The current design includes:
+The CLI drives `NodeDaemon::tick`. `NodeOrchestrator::tick` runs
+[ConsensusEventLoop](../../src/node/consensus/ConsensusEventLoop.cpp)
+synchronously. An observer with a peer identity can receive proposals and
+votes, relay messages, assemble certificates and import finalized history.
+Voting requires a signer eligible for the current height. Proposing
+requires the scheduled signer. A successful daemon start alone proves
+neither role.
 
-- validator identities;
-- validator weights;
-- proposer selection;
-- block proposal validation;
-- PREVOTE and PRECOMMIT messages;
-- quorum certificate creation;
-- finalization from valid PRECOMMIT quorum;
-- timeout/view-change foundations;
-- persistent consensus recovery records;
-- slashing evidence for conflicting votes and proposer equivocation foundations.
+Rounds start at 1 in the runtime. `ProposerSchedule` hashes the chain ID,
+height and round under `PROPOSER-TICKET`. It interprets the first eight
+digest bytes as a big-endian integer, reduces modulo total weight and
+selects by cumulative eligible weight. The V1 priority-vector reference
+does not select runtime proposers.
+
+### Proposals and locks
+
+The event loop considers current and next-round proposals for the current
+height. It checks the network genesis, future-time margin, scheduled
+proposer and signature on a fixed-size header before decoding the entire
+proposal. Conflicting block IDs for that proposer, height and round can
+produce compact evidence even if the node already has a candidate. Header
+observations are discarded as the node advances.
+
+[ADR 0016](../spec/adr-0016-runtime-binary-profile.md) defines the 445-byte
+signed header and 906-byte double-proposal proof. The signed bytes bind the
+block header, genesis ID, proposer, round, proposal timestamp, optional
+valid round and PREVOTE certificate hash. Full proposal decoding compares
+the block header and attached justification with those commitments. The
+two-header proof carries no block bodies or certificates.
+
+An eligible validator can PREVOTE a candidate while unlocked or when
+locked on that block. To switch a lock the runtime calls
+`ProposalJustification::permitsUnlock`, which checks a PREVOTE QC for
+the candidate at a round at least as high as the lock and below the
+proposal round. That check does not run for every other proposal.
+Ordinary daemon production builds a fresh candidate without a valid-value
+re-proposal path. See roadmap 2.13 and 4.1.
 
 ## Quorum rule
 
-A finalized block requires a quorum certificate formed from valid PRECOMMIT votes representing the configured threshold of validator weight.
+For positive total eligible weight `W` at the height, the threshold is
+`floor(2W/3)+1`. Exactly two thirds is insufficient. The configuration
+requires numerator 2 and denominator 3. See [ADR 0002](../spec/adr-0002-fault-model-and-quorum.md).
 
-The fixed rule in `nodo/0.5` and the [v1 design contract](../spec/protocol-v1.md)
-is `floor(2W/3)+1`, where `W` is the positive total voting weight in the
-validator-set snapshot for that height. The numerator and denominator fields
-must be exactly 2 and 3; they are not a configurable safety knob. A QC with
-exactly two thirds of a divisible total is rejected, as is one that reports a
-different required weight. See [ADR 0002](../spec/adr-0002-fault-model-and-quorum.md).
-
-Since `nodo/0.10` (roadmap 2.8), development QCs aggregate valid PRECOMMIT
-BLS12-381 signatures over PoP-verified keys into a single 96-byte aggregate
-signature paired with a canonical signer bitmap indexing the height's eligible
-validator set and the authenticated per-signer vote timestamps. Individual
-`ValidatorVoteRecord` votes remain preserved in gossip, vote pools, recovery
-and `DoubleVoteEvidence` for equivocation slashing.
-
-The fault assumption is Byzantine weight `B < W/3` at each height. Safety is
-required even before network stabilization. Liveness additionally assumes
-that honest nodes can communicate within a finite bound after an unknown GST,
-timeouts grow beyond that bound, an honest proposer eventually acts, and data
-is available. The current lock, recovery and validator-set transition code
-still needs the work tracked in the roadmap before those system-wide
-properties can be claimed.
+The loop sums PREVOTE weight and can lock and sign PRECOMMIT on reaching
+quorum. Under the active development policy `VotePool` skips cryptographic
+verification on admission. This can affect relay and locking before
+finality checks. The [finalization path](blocks-and-finalization.md)
+verifies PRECOMMIT signatures and historical identities when building a
+QC. A PREVOTE certificate cannot finalize a block. The [BLS certificate
+format](../crypto/cryptography.md#bls-aggregate-quorum-certificates) includes
+the signer bitmap and vote timestamps.
 
 ## Validator weights
 
-Validator voting power should be derived from the active validator set snapshot for the relevant height/epoch. Stake changes must not unexpectedly rewrite historical voting power.
+`ValidatorSetHistory::setAt(height)` selects the frozen voting registry.
+The runtime projects linear stake weight across 43,200-height epochs,
+with delayed activation and a 3,333-basis-point churn budget. The economic
+registry can change while the voting set stays fixed. See [ADR 0003](../spec/adr-0003-epoch-validator-sets.md).
 
-The documented direction is:
-
-```text
-active locked stake → epoch projection → validator-set snapshot → linear raw-unit weight
-```
-
-Historical quorum verification must use the validator-set snapshot that was valid for the finalized height.
-The [weight decision](../spec/adr-0001-validator-weight.md) requires each
-unit of v1 voting weight to be backed by one distinct locked stake unit.
-Splitting stake across keys cannot create weight. The `nodo/0.5` development
-runtime uses linear weight and epoch projection. The selected set remains
-fixed for 43200 voting
-heights, and the finalized boundary may change at most 3333 basis points of
-the previous set's voting weight. New stake and validator registration wait
-two epoch boundaries; excess changes remain staged. Historical lookups use
-the set selected for that height. See [ADR 0003](../spec/adr-0003-epoch-validator-sets.md).
-One-to-one stake-lot backing and formal dynamic-set safety checks remain open.
-The enforced 21-epoch evidence and 28-epoch plus calendar unbonding windows
-are defined in [ADR 0004](../spec/adr-0004-accountability-windows.md).
+[ADR 0001](../spec/adr-0001-validator-weight.md) requires one-to-one
+locked-lot backing in V1. The runtime does not establish this invariant,
+including at genesis. [Staking and penalties](../economics/staking-rewards-and-penalties.md)
+describes the development windows and remaining accountability gaps.
 
 ## Consensus time
 
-[ADR 0006](../spec/adr-0006-bft-time.md) defines v1 header time from the
-verified parent PRECOMMIT QC's historical-weight lower median, with checked
-genesis and parent-time floors. `nodo/0.8` rejects PRECOMMIT votes whose
-timestamp precedes the certified block, and `BftTime` implements the checked
-reference calculation. Production, replay and import still need to enforce
-the exact v1 header time. Live future-message holding and round timeouts must
-use local clocks separately from replayable block validity.
+The daemon uses second-resolution timestamps and fixed round timeouts.
+The finalized record must match its block, including PRECOMMIT times no
+earlier than the block timestamp. The reference `BftTime` calculation
+from [ADR 0006](../spec/adr-0006-bft-time.md) uses a historical-weight
+median from a verified parent QC. Live block production, replay and import
+do not enforce that complete V1 rule.
 
 ## Epoch cadence
 
-[ADR 0007](../spec/adr-0007-epoch-cadence.md) fixes v1 epochs by height using
-genesis `epoch_length_blocks`, with an enforced BFT-time target floor from
-ADR 0006. `EpochCadence` checks the genesis bounds, height boundaries and
-overflow. Issuance is scheduled in exact units per epoch; a stalled chain
-cannot skip epochs or mint for elapsed wall time. The current development
-runtime still uses independent validator and issuance block constants, so
-runtime migration and annualized economic policy remain open roadmap gates.
+[ADR 0007](../spec/adr-0007-epoch-cadence.md) specifies a genesis-bound
+cadence and exact per-epoch issuance for V1. The runtime uses separate
+development block constants. Ordinary idle heights can stop progressing
+when there are no transactions or eligible evidence. A configured target
+block interval cannot guarantee wall-clock finality or withdrawal times.
+
+## Recovery and remaining consensus work
+
+The daemon checks the stored consensus round against the working height,
+round, proposer and start time after replay. For a stale round at an
+already finalized height it can save the current state instead.
+The loop restores locks and signed votes and can rebroadcast matching votes.
+Normal non-nil votes are saved before broadcast when recovery is configured.
+The nil paths use a shared `REJECT` decision, have different persistence
+ordering and can submit locally without broadcasting. Proposal signing
+also lacks a durable signer-level double-sign guard.
+
+[Roadmap Phase 4](../roadmap.md) tracks authentication before locking,
+conflict classification, evidence backlog, lock changes, round catch-up,
+timeouts and recovery. These issues prevent production safety and
+liveness claims under the target Byzantine bound `3B < W`.
 
 ## Formal model
 
 [ADR 0015](../spec/adr-0015-consensus-formal-model.md) and
-[`NodoConsensusV1.tla`](../spec/NodoConsensusV1.tla) formalize the single-height
-v1 voting, locking, higher-round PREVOTE-QC unlocking, `validValue` re-proposal
-and persist-before-broadcast rules. `V1ConsensusFormalModel` model-checks
-`Agreement`, `Validity`, `LockMonotonicity`, `HonestVoteExclusivity`,
-`PersistedBeforeExposed`, `AccountableConflict` and post-GST finality
-reachability across weighted validator sets, and reproduces counterexamples for
-the `nodo/0.8` unlock/re-proposal deadlock (`4.1`) and nil-vote persistence gap
-(`4.2`).
-
-## Remaining consensus work
-
-Before public testnet, runtime implementation must still establish:
-
-- timeout behavior;
-- view-change behavior;
-- fork-choice behavior;
-- evidence requirements for equivocation;
-- how validator-set changes affect consensus safety;
-- how a node recovers after restart.
+[NodoConsensusV1.tla](../spec/NodoConsensusV1.tla) describe a bounded
+single-height model. The C++ checker explores a reduced schedule and uses
+an estimate of possible post-stabilization PREVOTE weight. Its tests also
+check names in the TLA+ files. Those checks do not establish all live
+message interleavings or a path to finality after every restart.
 
 ## What Proof of Protection does not replace
 
-Proof of Protection is not the consensus algorithm. Consensus decides finality. Proof of Protection decides how measurable protection work affects rewards, penalties, and audit state.
+Consensus determines finality. The [economics layer](../economics/economics-overview.md)
+uses finalized participation and other records for development rewards
+and accountability.

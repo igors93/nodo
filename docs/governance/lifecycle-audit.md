@@ -1,45 +1,33 @@
 # Governance Lifecycle Audit
 
-Governance lifecycle audit verifies that each proposal moved through valid states.
+[GovernanceArtifactValidator](../../src/node/GovernanceArtifactValidator.cpp)
+checks stored policy and guards, replays the block and compares the
+governance summary, including proposal counts and the state digest.
 
-## Lifecycle contents
+## Local audit
 
-A complete lifecycle should contain:
+The [CLI](../../src/app/CommandLineInterface.cpp) loads the data directory
+and runs `ChainAuditor::auditLoadedRuntime` for `governance audit`.
+It checks proposal details and tally IDs and rebuilds eligible treasury
+lifecycles from the replayed governance state. The reported proposal
+count can exceed the number of verified lifecycle records.
 
-- proposal record;
-- vote records;
-- vote-set audit result;
-- tally record;
-- decision record;
-- execution record, if executed;
-- rejection or expiration record, if not executed.
+[GovernanceLifecycleRecordBuilder](../../src/node/GovernanceLifecycleRecordBuilder.cpp)
+builds decision records for approved or rejected treasury spends. It
+skips undecided proposals, expirations for lack of quorum, text and
+parameter changes. The audit adds an execution transition for executed
+spends and calls [GovernanceLifecycleVerifier](../../src/economics/GovernanceLifecycleVerifier.cpp).
 
-## Verification flow
+## Limits of the evidence
 
-```text
-proposal exists
-   ↓
-votes are valid
-   ↓
-tally is reproducible
-   ↓
-decision matches tally
-   ↓
-execution matches decision and policy
-```
+The builder reconstructs the proposal, [vote evidence](vote-evidence.md),
+vote-set audit, tally, decision and transitions. For the economics
+verifier it derives an absolute quorum and an approval threshold in
+basis points from the observed tally and decision flags. This policy
+reproduces that outcome. It cannot independently establish the original
+threshold fractions or the opening electorate.
 
-## Treasury bridge
-
-Treasury execution should be accepted only if the governance lifecycle proves that the spend was approved and not expired, cancelled, or already executed.
-
-## Open work
-
-Public governance still needs final rules for:
-
-- quorum;
-- approval thresholds;
-- timelocks;
-- emergency execution;
-- veto or cancellation;
-- parameter-change safety limits;
-- validator eligibility for voting.
+The [approval bridge](../../src/economics/GovernanceApprovalBridge.cpp)
+uses the verified decision to produce a treasury approval. See
+[treasury execution evidence](../treasury/treasury-execution-evidence.md)
+for the separate checks on the resulting spend.

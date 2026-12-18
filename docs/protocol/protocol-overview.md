@@ -1,42 +1,36 @@
 # Protocol Overview
 
-This page describes the current development implementation. The proposed
-incompatible v1 rules are in the [protocol v1 design contract](../spec/protocol-v1.md).
+## Which version runs
 
-Nodo's protocol is composed of five main layers:
+| Identifier | Source and purpose |
+| --- | --- |
+| Software release | [VERSION](../../VERSION) supplies the CMake project version. |
+| Network protocol | [config::kProtocolVersion](../../include/config/ProtocolVersion.hpp) identifies the development wire protocol. |
+| Runtime binary objects | [ObjectCodec](../../include/serialization/ObjectCodec.hpp) uses the `NODO` prefix, profile version 0 and a kind tag. [ADR 0016](../spec/adr-0016-runtime-binary-profile.md) includes the signed proposal header and PREVOTE certificate extensions. |
+| Stored data | [StorageSchemaVersion](../../src/storage/StorageSchemaVersion.cpp) defines directory compatibility. Individual artifacts and [key files](../security/key-management.md) also have format identifiers. |
+| Target protocol | [Protocol V1](../spec/protocol-v1.md) and [ADR 0008](../spec/adr-0008-canonical-binary.md) use binary version 1. The V1 codec, reference models and vectors are separate from the running node. |
 
-1. network admission and message exchange;
-2. transaction admission and mempool policy;
-3. block proposal and state transition;
-4. consensus voting and finalization evidence;
-5. persistence, reload, sync, and audit.
+A software release number does not establish wire or disk compatibility.
+An object version alone cannot identify a compatible network. Use the
+configured protocol, chain and genesis together. The development runtime
+uses BLS validator signatures. V1 specifies Ed25519 consensus signatures.
 
 ## Protocol objectives
 
-- deterministic state transition;
-- canonical serialization;
-- weighted finality evidence;
-- evidence-backed governance, treasury, reward, and penalty records;
-- state roots that include account and protocol-domain commitments;
-- safe reload from persisted artifacts;
-- rejection of non-canonical or unverifiable input.
+The node processes [network messages](networking-and-sync.md), admits
+[transactions](transactions-and-state.md), executes block candidates and
+uses [weighted consensus](consensus.md) to finalize them. Replay and
+verification also run during reload and import. Some acceptance checks
+differ across these paths. The [roadmap](../roadmap.md) records these gaps.
 
 ## Finalized artifact model
 
-A finalized artifact should contain enough information for another node to verify:
+The [block and finalization path](blocks-and-finalization.md) produces a
+local artifact with the block, post-state root, finality evidence and
+derived audit sections. Transactions are ledger records inside the block.
+The block header commits to a receipt root. A receiver recomputes effects
+during execution. A network finalization announcement alone cannot restore
+the block body or the full runtime.
 
-- block identity and height;
-- previous block relationship;
-- transaction list and receipts;
-- pre/post state commitments;
-- validator and quorum evidence;
-- ledger records;
-- governance records;
-- treasury records;
-- reward and penalty records;
-- slashing evidence;
-- serialization and storage compatibility.
-
-## Safety posture
-
-Nodo should prefer rejection over ambiguous acceptance. If a node cannot prove that a block, transaction, file, or protocol-domain record is valid, it should not silently continue.
+See [storage and reload](../architecture/storage-and-reload.md) before
+opening a directory from another build.

@@ -14,7 +14,10 @@ Nodo is an experimental blockchain foundation for:
 - rebuildable state from canonical history;
 - localnet and testnet-candidate operation.
 
-The project is currently best understood as a protocol and runtime foundation, not a finished production network.
+The [development node](../status.md) runs its own binary protocol.
+The [V1 contract](../spec/protocol-v1.md) defines a future protocol.
+The goals below include work still open in the [roadmap](../roadmap.md),
+especially voting safety, coin-lot backing, treasury authorization and recovery.
 
 ## What Nodo is not yet
 

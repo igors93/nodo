@@ -1,0 +1,11 @@
+NODO_CONSENSUS_RECOVERY_STATE_V2
+height=1
+round=1
+proposerAddress=nodo15cf104e182b122b949c2e54ef058273f8e44c1acd0448233
+roundStartedAt=1900000000
+lockedBlockHash=-
+lockedRound=0
+votedPrevote=0
+votedPrecommit=0
+persistedPrevoteHex=-
+persistedPrecommitHex=-

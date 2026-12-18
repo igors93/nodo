@@ -1,9 +1,9 @@
 # ADR 0003: Epoch-bound validator sets and bounded weight churn
 
-**Status:** accepted for the development protocol since `nodo/0.4` (retained
-in `nodo/0.5`) and the v1
-design contract. The v1 binary commitment and proof format remain Phase 2
-and Phase 5 work.
+**Status.** Accepted for v1. The development network introduced
+epoch-bound sets in `nodo/0.4`. [ValidatorSetSchedule](../../include/node/ValidatorSetSchedule.hpp)
+implements the runtime projection. V1 commitments, participation
+suspension and authenticated set-transition proofs remain separate gates.
 
 ## Decision
 
@@ -38,7 +38,7 @@ Pending, jailed and exited registry entries are omitted from consensus
 snapshots. This keeps inactive identities out of QC set roots and bounds the
 active set by voting weight divided by minimum stake, without a Sybil-prone
 top-K cap. The selected set must retain positive total voting weight.
-The reversible QC-participation suspension in
+For v1, the reversible QC-participation suspension in
 [ADR 0013](adr-0013-liveness-accountability.md) is applied at a boundary
 within this ordinary churn budget and leaves at least four active validators;
 only verified equivocation-driven jail uses the separate evidence exception.
@@ -56,8 +56,8 @@ height's proposer from the latest registry or priority state.
 
 The transition is deterministic and bounded by signed voting weight. It does
 not establish that every old vote remains backed by locked stake while an
-exit or weight reduction is waiting for its churn slot. The short unbonding
-window (roadmap 1.5), one-to-one genesis stake backing (3.16), formal proof of
+exit or weight reduction is waiting for its churn slot. The [accountability windows](adr-0004-accountability-windows.md) also
+require evidence availability. One-to-one genesis stake backing (3.16), formal proof of
 dynamic-set safety, authenticated light-client transition proofs, and the
 full v1 evidence-driven jail exception remain prerequisites for production.
 The Byzantine bound of [ADR 0002](adr-0002-fault-model-and-quorum.md) must hold

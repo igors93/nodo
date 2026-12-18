@@ -364,8 +364,10 @@ class KeyIsolationRegressions(NodoBaseTest):
             )
             self.assertSucceeded(result)
             self.assertIn(
-                "deterministic localnet-only development key",
-                result.output(),
+                "WARNING: this key is deterministically derived from the "
+                "genesis config id and key id, not real randomness. Do not use "
+                "it for custody, production validators, treasury, or mainnet.",
+                result.output().splitlines(),
                 msg="Regression: development key warning was removed from localnet key creation",
             )
 

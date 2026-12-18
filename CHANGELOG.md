@@ -4,10 +4,25 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### Compatibility and documentation
+
+- See [current status](docs/status.md#compatibility) for the software, wire
+  and storage versions and their separate authorities. Older entries below
+  describe the changes at the time they landed.
+- Development protocol `nodo/0.12` introduced the binary profile and
+  directory schema 3. `nodo/0.13` uses schema 4 and commits to a signed
+  proposal header, valid round and PREVOTE certificate hash. Two fixed-size
+  signed headers replace recursive proposal evidence. The current runtime
+  rejects older directories and has no in-place upgrade. See
+  [ADR 0016](docs/spec/adr-0016-runtime-binary-profile.md) and the open
+  integration criteria for [2.12 and 2.13](docs/roadmap.md).
+- The documentation checks run [CLI examples](docs/getting-started/verified-commands.md)
+  against temporary directories, check compatibility and restart real
+  observer and validator processes. A separate job checks local links.
+
 ### Security
 
-- **Every decoder of untrusted input is fuzzed, and v1 has conformance vectors
-  (roadmap 2.11).** Ten libFuzzer targets run in CI under ASan, LSan and UBSan
+- **Decoder fuzzing and V1 conformance vectors (roadmap 2.11).** Ten libFuzzer targets run in CI under ASan, LSan and UBSan
   with a fixed budget, and their seeds and regression inputs run in CTest on
   every platform. They cover transactions, blocks, votes, quorum certificates,
   network messages, encrypted frames, genesis documents, snapshots, archive
@@ -15,10 +30,9 @@ Nodo does not yet publish versioned production releases. This changelog starts a
   steps, all transaction, state, system-record and network payloads, and
   inputs that must be rejected; a standard-library Python implementation
   verifies them and is compared with the C++ codec. Problems found and fixed:
-  - nested double-proposal evidence took five times longer per level to
-    decode, so a 10 KB v1 object used seconds of CPU, and deep nesting
-    overflowed the stack; validation is now iterative and reads each level a
-    fixed number of times;
+  - nested double-proposal evidence once caused excessive decoding time
+    and stack exhaustion. Iterative validation mitigated that format before
+    signed headers removed the recursive structure.
   - account and domain counts in fast-sync snapshots, and entry counts in
     state files, drove loops of up to 2^64-1 steps;
   - list counts in the staking, governance and burn domains of a snapshot
@@ -59,27 +73,17 @@ Nodo does not yet publish versioned production releases. This changelog starts a
   documents and data directories; there is no in-place migration. Textual
   identifiers of economic, governance, evidence and ADR 0014 archive records
   remain hex text and are tracked as roadmap 2.12.
-- **The Phase 2.1 v1 canonical binary codec is implemented.**
-  `V1CanonicalCodec` now provides strict typed encoding and decoding for all
-  14 top-level kinds, 13 transaction payloads, five governance actions, 13
-  state domains, ten system-transition tags and 21 network payloads. Hash and
-  Ed25519 signing domains are closed, nested objects consume their declared
-  bytes, state and Merkle commitments use the normative schemas, and one
-  fail-closed gate validates production, voting, replay, import, storage and
-  sync inputs. Published full-byte fixtures and the C++ suite cover
-  round-trips, signatures, malformed bytes and authenticated network
-  admission. The legacy `nodo/0.7` text runtime remains a separate development
-  protocol and is not a v1 compatibility fallback.
-- **V1 consensus voting, locking and round rules are formally modeled and
-  model-checked.** [ADR 0015](docs/spec/adr-0015-consensus-formal-model.md),
-  [`NodoConsensusV1.tla`](docs/spec/NodoConsensusV1.tla) and
-  `V1ConsensusFormalModel` model-check single-height `Agreement`, `Validity`,
-  `LockMonotonicity`, `HonestVoteExclusivity`, `PersistedBeforeExposed`,
-  `AccountableConflict` and post-GST finality reachability across weighted and
-  split-stake validator sets, and anchor counterexample regressions for the
-  legacy `nodo/0.7` unlock/re-proposal deadlock (`4.1`) and nil-vote
-  persistence defect (`4.2`). Phase 4 runtime replacement and external BFT
-  review remain open gates.
+- **V1 canonical binary codec and fixtures.** `V1CanonicalCodec` and the
+  [current V1 vectors](docs/spec/vectors-v1.md) cover 15 top-level kinds,
+  including the signed proposal header. The development runtime uses a
+  distinct binary profile. Resource limits, cross-object checks and the
+  live activation path remain open in roadmap 1.9, 1.17, 2.1 and 2.11.
+- **Bounded V1 consensus model.** [ADR 0015](docs/spec/adr-0015-consensus-formal-model.md)
+  documents the TLA+ specification and the C++ reference checks. The
+  automated checks neither run TLC nor prove runtime safety or progress.
+  Stable value identity, round changes and recovery remain open in
+  roadmap 1.13, 1.15, 1.16 and Phase 4.
+
 - **V1 liveness accountability is specified without downtime slashing.**
   [ADR 0013](docs/spec/adr-0013-liveness-accountability.md) commits
   parent-QC participation counters and bounds reversible inactivity
@@ -112,13 +116,11 @@ Nodo does not yet publish versioned production releases. This changelog starts a
   fee and full fee burn. A C++ reference and overflow/boundary tests anchor
   the rule. Execution, validation, mempool and supply migration remain
   required before v1 activation.
-- **The v1 canonical binary format is specified for all 14 consensus kinds.**
-  [ADR 0008](docs/spec/adr-0008-canonical-binary.md) fixes versioned schemas,
-  signed preimages, object limits and an ordered, count-committed Merkle tree.
-  [Full-byte fixtures](docs/spec/v1-object-vectors.json) include four signed
-  top-level objects plus handshake and peer-record signatures. The new C++
-  primitives and typed codec enforce the frozen byte contract; later roadmap
-  phases still gate a complete v1 runtime activation.
+- **The V1 canonical binary format is specified in [ADR 0008](docs/spec/adr-0008-canonical-binary.md).**
+  The original 14 kinds gained a signed proposal header. The
+  [full-byte fixtures](docs/spec/v1-object-vectors.json) cover the expanded
+  registry and include handshake and peer-record signatures. The current
+  development binary uses a different profile.
 - **The v1 epoch and block cadence is specified and has a checked reference.**
   [ADR 0007](docs/spec/adr-0007-epoch-cadence.md) binds height-based epoch
   length and BFT block target to genesis, rejects impossible bounds, and
@@ -228,15 +230,16 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ### Added
 
-- **Operator genesis document** (`NODO_GENESIS_DOCUMENT_V1`,
-  `config::GenesisDocumentCodec`): carries the genesis timestamp, memo,
-  bootstrap validator BLS public keys with owner addresses, and funded
-  accounts. Network parameters always come from the code profile; the
+- **Operator genesis document.** The initial `NODO_GENESIS_DOCUMENT_V1`
+  format has been superseded. The [current V2 ceremony](docs/operations/networks-and-data-directory.md#testnet-candidate-genesis-ceremony)
+  includes the genesis timestamp, memo, bootstrap BLS public keys, proofs
+  of possession, owner addresses and optional account allocations.
+  Network parameters always come from the code profile; the
   document's chain id and protocol version must match it. Decoding rejects
   unknown fields, non-canonical hex, bad address checksums, duplicates, and
   too few validators.
-- **`nodo genesis create`** builds the document from public keys only and
-  never overwrites an existing file; **`nodo genesis inspect`** prints its
+- **`nodo genesis create`** uses public ceremony inputs and refuses to
+  overwrite an existing file. **`nodo genesis inspect`** prints its
   genesis id for operators to compare.
 - **`nodo init --genesis-file PATH`** initializes a `testnet-candidate` data
   directory from the document. Later commands read the copy pinned in
@@ -256,8 +259,8 @@ Nodo does not yet publish versioned production releases. This changelog starts a
   error messages always serialize to valid JSON.
 - `init` writes `genesis.nodo` as a genesis document for every network
   (previously a write-only debug serialization).
-- Existing `testnet-candidate` data directories were initialized from the
-  revoked built-in genesis and must be re-initialized from a ceremony genesis.
+- The former built-in `testnet-candidate` genesis was revoked. Keep any
+  such data separate and initialize a new directory from the ceremony genesis.
 
 ## v0.1.3 — 2026-07-10
 

@@ -1,43 +1,53 @@
 # Metrics, Health and Observability
 
-Observability exists so operators can understand whether a node is safe, synced, and participating correctly.
-
 ## Endpoints
 
-```text
-GET /health
-GET /metrics
-GET /metrics/prometheus
-```
+The [RPC handlers](../../src/node/NodeRpcServerHandlers.cpp) collect
+a fresh snapshot per request under the daemon's shared runtime mutex.
+The [operator guide](../operations/diagnostics-and-observability.md)
+lists the HTTP and JSON-RPC routes and health thresholds. The JSON-RPC
+methods take empty params.
 
-JSON-RPC methods may mirror these operational endpoints:
-
-```text
-nodo_getHealth
-nodo_getMetrics
-nodo_getPrometheusMetrics
-```
-
-## Health states
-
-- `HEALTHY`: runtime is valid and operating within thresholds.
-- `DEGRADED`: node is usable but has warnings.
-- `UNHEALTHY`: node is unsafe, halted, or too far behind.
+| GET | JSON-RPC | Payload |
+| --- | --- | --- |
+| `/health` | `nodo_getHealth` | Health report, reasons and runtime metrics |
+| `/metrics` | `nodo_getMetrics` | `healthStatus` and `metrics`, including `history` when a data directory is attached |
+| `/metrics/prometheus` | `nodo_getPrometheusMetrics` | Text exposition, encoded as a string in JSON-RPC |
 
 ## Metrics snapshot
 
-A metrics snapshot should be immutable and should not expose mutable runtime objects to handlers.
+[NodeMetricsCollector](../../src/node/NodeMetrics.cpp) copies values from
+the runtime, sync health tracker and event bus. Interpret them as local
+observations.
 
-Useful metrics:
+- `height` and `latestHash` identify the local tip. `latestStateRoot` is
+  the block's optional root and can be empty at genesis. `finalizedHeight`
+  is capped at `height`. A zero `finalityLag` says nothing about remote
+  heights.
+- `peerCount` counts entries in the peer manager. Check encrypted sessions
+  in `/status` separately. `validatorCount` counts active validators on
+  the chain, including when the local process is an observer.
+- `mempoolSize` counts entries. `blockCandidateTransactionCount` uses
+  `transactionsForBlock(20)`, so it is capped at 20.
+- `governance` counts active, approved, executable at the next height and
+  executed proposals. `events` describes the in-memory event buffer.
+- `sync` includes status, import and failure counters, and the latest
+  failure time and reason. A disabled tracker can report healthy.
+- `rpc` and `runtime` describe the process. A listener that failed to
+  start cannot report its own startup error through these endpoints.
 
-- latest height;
-- finalized height;
-- finality lag;
-- peer count;
-- validator count;
-- mempool size;
-- sync counters;
-- RPC status;
-- governance counters;
-- event bus sequence;
-- latest failure reason.
+The daemon attaches its data directory for storage collection on both
+metrics routes. The health route skips this step. History reports
+checkpoint age, pruning, directory size, archive segments and self-audit
+results. The collector leaves `archiveReplicationMin` and
+`archiveReplicationAvgBasisPoints` at zero. These fields cannot establish
+replica coverage.
+
+## Prometheus
+
+The [exporter](../../src/node/PrometheusExporter.cpp) labels metrics by
+`chain_id`, `network` and `peer_id`. The `nodo_health_status` gauge maps
+`HEALTHY` to 0, `DEGRADED` to 1 and `UNHEALTHY` to 2. Compare
+`nodo_finalized_height` across peers and monitor scrape failures alongside
+the reported status. The archive replication gauges have the same
+limitation as their JSON counterparts.

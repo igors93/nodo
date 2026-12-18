@@ -1,50 +1,43 @@
 # Module Map
 
-This map describes the intended responsibility of the main source modules.
+The directories below are relative to `src/` and `include/` unless an
+entry gives a repository path. The executable starts in `apps/cli/`.
 
-| Module | Responsibility |
+| Module | Current responsibilities |
 | --- | --- |
-| `apps/cli` | CLI entry point. |
-| `app` | Command parsing, command policy, CLI execution. |
-| `archive` | Proof of Archival (ADR 0014): archive segment commitments, provider registry, replica assignment, challenges, proofs, scoring, replication. |
-| `config` | Genesis registry, network profiles, network parameters. |
-| `core` | Accounts, transactions, blocks, state transition, state roots, ledger, governance/treasury domain records. |
-| `consensus` | Runtime-independent voting, quorum certificates, proposer schedule, finalization records, slashing evidence, and recovery data. |
-| `crypto` | Address derivation, key storage, signature providers, crypto policy. |
-| `economics` | Emission, rewards, score, protection accounting, staking-related economic helpers. |
-| `mempool` | Transaction admission and pending transaction storage. |
-| `node` | Runtime services, consensus orchestration (`node/consensus`), bounded history (`node/history`: checkpoints, full state snapshots, bootstrap verification, retention, crash-safe pruning, history sync messages, storage migration), data directory, finalized block store, daemon, RPC, sync, health, metrics. |
-| `p2p` | Peer information, messages, gossip, transport, peer policy, rate limiting, discovery. |
-| `serialization` | Canonical serialization and codecs. |
-| `staking` | Security-weight helper. Stake lifecycle and `StakingRegistry` currently live in `node`. |
-| `storage` | Atomic writes and persistent storage helpers. |
-| `tests` | Protocol, runtime, and regression tests. |
-| `diagnostics` | Python scenarios and operator diagnostics. |
-
-Shared scalar validation policies live in `utils/SafeScalar.hpp`. Legacy
-C-string hashing and binary hashing are explicit alternatives in
-`utils/HashString.hpp`, so callers preserve their existing commitments while
-using one implementation. `economics::MonetaryPolicy` describes a network's
-monetary settings; `node::MonetaryFirewallRule` is the narrower inflation-cap
-rule used by the firewall. `node::ValidatorRiskEvidenceRecord` records risk
-signals, while `consensus::SlashingEvidenceRecord` records cryptographic
-equivocation evidence. Their serialized tags are unchanged for compatibility.
-
-The RPC transport and route handlers live in separate translation units, as
-do CLI parsing, staking commands and other command execution; finalized
-artifact state and its codec; and runtime block execution and result validation.
+| `app` | Command parsing, command policy, CLI execution, history and staking commands, password input. |
+| `config` | Genesis documents and registry, network profiles, protocol version, network and history parameters. |
+| `core` | Accounts, transaction and payload types, blocks, ledger records, execution routing, state preview, Merkle trees, validator registry and set history. |
+| `consensus` | Votes, vote pool, quorum certificates, proposer selection, finalization records, evidence, penalty ledger, recovery store and separate V1 reference models. |
+| `crypto` | Hashes, addresses, secure memory, key files, signer interfaces, signature providers and policy. |
+| `economics` | Monetary policy, emission, score and reward calculations, governance and treasury evidence types, audits and policy validators. |
+| `mempool` | In-memory pending transactions, fee ranking and replacement rules. |
+| `node` | Runtime, admission, daemon, data directory, block pipeline, persistent stores, replay, sync, RPC, governance execution, stake lifecycle, reward settlement and slashing transitions. |
+| `node/consensus` | Runtime-dependent production, proposal, voting, finalization phases and `ConsensusEventLoop`. These classes use the `nodo::consensus` namespace. |
+| `node/history` | Checkpoint and snapshot services, bootstrap verifier, retention policy, pruning engine, history messages, migration and storage status. The live node still requires finalized history for reload. |
+| `p2p` | TCP, peer identities, handshake, encrypted sessions, gossip, discovery, rate limiting, peer reputation and reconnection. |
+| `archive` | Archive segments, provider registration, assignment, challenges, proofs and scoring for the [ADR 0014](../spec/adr-0014-bounded-storage-and-proof-of-archival.md) reference implementation. |
+| `serialization` | Canonical reader and writer, runtime object and message codecs, key-value wrappers and separate V1 codecs. |
+| `staking` | `SecurityWeight` helper. `StakingRegistry` and `ValidatorStakeWeightUpdater` live in `node`. |
+| `storage` | Atomic file helper, schema version, account snapshot and evidence stores. `FinalizedBlockStore` lives in `node`. |
+| `utils` | Amount and time utilities, text validation in `SafeScalar.hpp`, JSON text and logging. |
 
 ## Dependency direction
 
-Dependency direction after the Phase 0 orchestration move:
+The node layer connects the protocol components to storage and transport.
+The standalone `consensus` directory has no dependency on `node` headers.
+The daemon and `node/consensus` supply the runtime-facing adapters. The
+[architecture overview](architecture-overview.md) traces those calls.
 
-```text
-app/node → consensus/core/p2p/crypto/config/storage
-core → crypto/serialization
-consensus → core/crypto/storage
-node → p2p/consensus/core/storage/archive
-archive → config/core/crypto/serialization
-economics → config/core
-```
+`crypto::taggedHash` in [Hash256.cpp](../../src/crypto/Hash256.cpp) hashes
+domain-separated bytes. `economics::MonetaryPolicy` holds monetary settings,
+while `node::MonetaryFirewallRule` checks inflation limits.
+`node::ValidatorRiskEvidenceRecord` tracks risk signals.
+`consensus::SlashingEvidenceRecord` represents cryptographic offenses.
 
-Avoid circular dependencies. When a domain needs data from another domain, prefer narrow value types or explicit service boundaries.
+## Tests and tools
+
+`tests/` contains the C++ test cases and common fixtures, `fault_tests/`
+contains fault-injection checks, and `fuzz/` contains decoder targets and
+corpus tooling. `diagnostics/python/` contains Python diagnostics and tests.
+See [testing](../getting-started/testing.md) for the commands and platform limits.

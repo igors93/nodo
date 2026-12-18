@@ -24,4 +24,9 @@ Implementation should follow solid software-engineering principles, including mo
 
 ## Documentation rule
 
-If a change alters protocol behavior, update the relevant documentation in this directory.
+Follow the [repository contribution guide](../../CONTRIBUTING.md).
+When changing behavior, update the relevant guides and the
+[executable examples](../getting-started/verified-commands.md).
+Keep the [compatibility table](../status.md#compatibility) aligned with its
+three source files. Check links and run the [documentation tests](../getting-started/testing.md)
+against the rebuilt binary.

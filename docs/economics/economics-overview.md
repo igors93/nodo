@@ -1,42 +1,30 @@
 # Economics Overview
 
-Nodo economics are designed around auditability. Monetary changes should never appear as unexplained balance changes.
+The development node executes transfers, staking, burns, fee settlement,
+governance actions, treasury spending, epoch rewards and evidence-driven
+penalties. Its policy settings are provisional.
 
 ## Economic domains
 
-- genesis allocations;
-- coin lots;
-- ledger records;
-- transaction fees;
-- burns;
-- treasury balances;
-- staking and lock records;
-- reward settlement;
-- validator score;
-- slashing and penalties;
-- supply reports.
+| Area | Runtime evidence | Open work |
+| --- | --- | --- |
+| [Coin lots](coin-lots.md) | Account balances, ledger records and optional lot preview. | Mandatory per-lot ownership and stake backing. |
+| [Monetary policy](monetary-policy.md) | Block supply delta, recorded burns, fee split and development emission checks. | Genesis-bound parameters, cadence, effective slashing burns and independent conservation. |
+| [Staking and rewards](staking-rewards-and-penalties.md) | Stake positions, epoch set projection, participation records, scores and penalty ledger. | Correct conflict classification, release, censorship resistance and economic analysis. |
+| [Governance](../governance/governance-overview.md) | Proposal state, vote weights and decisions. | Frozen electorate, protocol-controlled thresholds and replay-safe changes. |
+| [Treasury](../treasury/treasury-policy.md) | A protocol account, policy checks, explicit spend transactions and execution evidence. | Emergency controls, reserved-account rules and custody. |
 
 ## Core rules
 
-| Rule | Meaning |
-| --- | --- |
-| No balance without origin | Every balance must be traceable. |
-| No inflation without authorization | New coins must be created only by explicit policy. |
-| No reward without measurable protection work | Rewards must be tied to auditable work. |
-| No penalty without evidence | Punishments must be deterministic and evidence-backed. |
-| No treasury spend without policy | Treasury movements require policy and governance evidence. |
+Production acceptance requires traceable balances, authorized issuance,
+measurable protection work, justified penalties and governed treasury
+movements. The current evidence does not prove all five invariants.
 
 ## Current maturity
 
-The repository contains economic foundations, but the final public-network parameters are not locked. Before public testnet, the project should define:
-
-- initial testnet supply;
-- epoch length;
-- inflation cap;
-- reward cap;
-- fee policy;
-- minimum stake;
-- unbonding period;
-- penalty amounts;
-- score effect rules;
-- treasury limits.
+Before a public network, the [roadmap](../roadmap.md) requires reviewed
+genesis supply, epoch length, inflation and reward caps, fees, minimum
+stake, unbonding periods, penalties, score effects and treasury limits.
+[Proof of Archival](../spec/adr-0014-bounded-storage-and-proof-of-archival.md)
+has reference calculations. The live state transition does not mint
+archival rewards.

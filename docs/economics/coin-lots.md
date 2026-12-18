@@ -1,59 +1,41 @@
 # Coin Lots and Ledger
 
-Coin lots are used to make coin existence and ownership traceable.
+## Current runtime
 
-## Purpose
-
-A coin lot records where a quantity of coins came from and how ownership changes over time. This helps enforce the rule:
-
-```text
-no balance without origin
-```
+The live node updates account balances and nonces. It records ordered
+ledger entries and commits the account view with the
+[protocol domains](../protocol/transactions-and-state.md#state-transition).
+A record's inclusion in a block proves the bytes included at that position.
+It cannot by itself prove that a particular unspent lot backs a balance.
 
 ## Coin lot lifecycle
 
-```text
-genesis/reward/mint/treasury source
-      ↓
-coin lot birth
-      ↓
-ownership record
-      ↓
-transaction input
-      ↓
-transfer plan
-      ↓
-new ownership record or spent record
-      ↓
-ledger and state commitment
-```
+The repository also contains a separate lot registry, ownership checks
+and transfer planning. In
+[StateTransitionPreview](../../src/core/StateTransitionPreview.cpp)
+a caller can supply a working coin-lot registry. The preview can then
+check transfer inputs and include the registry digest under `coin_lots`.
+[Preview tests](../../tests/core/StateTransitionPreviewTests.cpp) explicitly
+enable this mode.
+
+[ProtocolStateTransition](../../src/node/ProtocolStateTransition.cpp)
+does not enable that mode for normal execution. The domain list in
+[ProtocolDomainCodec](../../src/node/ProtocolDomainCodec.cpp) omits a
+mandatory lot ledger. Reload and snapshot checks cannot establish
+per-lot conservation from these domains alone.
 
 ## Validation goals
 
-Coin-lot validation should prove:
-
-- the lot exists;
-- the lot is owned by the spender;
-- the lot has not already been spent;
-- the transfer amount is valid;
-- resulting ownership records are canonical;
-- ledger records match the state transition;
-- the coin-lot registry digest is included in the state commitment.
-
-## Ledger records
-
-Ledger records provide the canonical economic history. They should cover:
-
-- genesis rewards;
-- transfers;
-- fees;
-- rewards;
-- burns;
-- treasury execution;
-- penalties;
-- slashing effects;
-- supply reports.
+[Protocol V1](../spec/protocol-v1.md) requires traceable creation,
+ownership, spending, locking, release and retirement of lots. A live lot
+must count once toward supply. A locked lot cannot back two validators.
+The remaining work covers genesis allocations, transfer inputs, change,
+fee burns, staking, penalties, issuance, governance deposits and treasury
+flows. See [roadmap 3.16, 3.18 and 6.7](../roadmap.md).
 
 ## Audit rule
 
-If account balance and coin-lot history disagree, the state must be rejected.
+Reconcile live lots with account, stake and treasury balances and compare
+their total with genesis plus minting less burns. This is a production
+acceptance criterion. Current account and supply reports alone do not
+certify it.

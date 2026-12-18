@@ -53,10 +53,10 @@ malformed input. DOUBLE_PROPOSAL evidence contains two fixed-size signed
 headers. Neither header can contain a body, certificate or nested evidence.
 The NFC check uses the real Unicode normalization algorithm; a character newer than the implementation's Unicode data counts as
 an ordinary starter. The decoder does not accept unknown fields and never falls
-back to the development text parser. Bytes used as identifiers obey the ASCII
-alphabet stated for that field. This is a hard fork from `nodo/0.8` text
-artifacts: v1 requires a new genesis and explicit activation, not a silent
-reinterpretation of old storage.
+back to any earlier parser. Bytes used as identifiers obey the ASCII
+alphabet stated for that field. V1 requires a new genesis and explicit
+activation. Neither historical text artifacts nor current development
+binary objects can be reinterpreted as v1.
 
 ## Closed schema registry
 
@@ -194,11 +194,16 @@ count in `H("MERKLE-ROOT/"+kind, u32(n)||tree_hash)`. Empty roots use
 confused with a 4-leaf tree formed by repeating its final leaf and supplies a
 stable membership-proof tree shape.
 
-The C++ `V1EncodingPrimitives` supplies framing, byte caps, domain hashing and
-Merkle roots and never treats an opaque payload as valid. `V1CanonicalCodec`
-implements typed encoders and strict decoders for **all 15 kinds**, all 13
-transaction payloads, all five closed governance actions under
-[ADR 0011](adr-0011-fixed-function-v1.md), all 13 state domains and all 21
-message payloads. One fail-closed gate applies re-encoding and signature
-verification to production, voting, storage, replay, import and sync inputs.
-The development runtime uses the binary profile defined in ADR 0016.
+[V1EncodingPrimitives](../../src/serialization/V1EncodingPrimitives.cpp)
+provides framing, byte caps, domain hashing and Merkle operations.
+[V1CanonicalCodec](../../src/serialization/V1CanonicalCodec.cpp)
+has typed encoders and decoders for all 15 kinds, 13 transaction payloads,
+five governance actions under [ADR 0011](adr-0011-fixed-function-v1.md),
+13 state domains and 21 message payloads.
+
+`verifyCanonicalObjectForStage` offers re-encoding and signature checks
+for six stage labels. It receives one active validator set and an optional
+peer key. Those inputs cannot establish the expected parent, historical
+sets, scheduled proposer and executed roots at every height. [Roadmap
+2.1](../roadmap.md) requires a common contextual validation gate in the
+actual node paths. The running node uses [ADR 0016](adr-0016-runtime-binary-profile.md).

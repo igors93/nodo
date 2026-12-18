@@ -1,59 +1,100 @@
 # TCP Node Runtime
 
-`nodo node run` starts the long-running TCP/RPC node runtime.
+`nodo node run` starts a foreground process. Use the [verified command sequences](../getting-started/verified-commands.md)
+to initialize separate directories and exercise the daemon. Give each process
+its own peer ID, TCP and RPC endpoints, and peer identity.
 
-## Example
+## Choose the role before starting
 
-```bash
-./build/nodo node run \
-  --network localnet \
-  --data-dir .nodo \
-  --listen 127.0.0.1:30330 \
-  --rpc-listen 127.0.0.1:8545 \
-  --validator-key local-validator \
-  --identity-key local-user
-```
-
-Static peers can be added with repeated `--peer` options:
-
-```bash
---peer node-1@127.0.0.1:30331 --peer node-2@127.0.0.1:30332
-```
-
-## Runtime responsibilities
-
-The daemon coordinates:
-
-- peer networking;
-- transaction gossip;
-- block proposal relay;
-- consensus voting;
-- finalized artifact handling;
-- sync;
-- JSON-RPC;
-- health and metrics;
-- recovery after restart.
-
-## RPC server
-
-`--rpc-listen` accepts an IPv4 address, an IPv6 address in brackets (`[::1]:8545`), or a host name such as `localhost:8545`. The default is `127.0.0.1:8545`.
-
-The RPC server runs on standalone Asio with a fixed pool of 4 worker threads; no thread is held per connection. Each connection carries one request (`Connection: close`) or upgrades `GET /events` to a WebSocket event stream.
-
-| Limit | Default | Behaviour at the limit |
+| Role | Required material | How to check it |
 | --- | --- | --- |
-| Concurrent connections | 128 | Further connections are closed unanswered |
-| WebSocket subscribers | 32 (within the 128) | `503` |
-| Time to receive a whole request | 10 s | Connection closed |
-| Request size | 64 KiB, of which at most 16 KiB of headers | `413` / `431` |
-| Requests per client IP | 3000 per 60 s window | `429` |
+| Observer | An Ed25519 user key for signed peer identity. In a new local directory use `keys create --type user`. Keep consensus keys out of this directory. | `keys list` should show the intended user key. The daemon can receive, validate, sync and relay without a local vote signer. |
+| Validator | The peer identity plus a BLS consensus key for an eligible validator. The single-validator local example creates both with `keys create --type both`. | Compare the validator key address from `keys list` with `validator list`. Check observed participation and finality on peers. |
 
-Malformed requests get `400`, and `Transfer-Encoding` is refused with `501`: bodies are framed by `Content-Length` only. A WebSocket subscriber that stops reading is dropped once 256 frames are queued, and an unmasked client frame closes the stream (RFC 6455).
+`--identity-key ID` defaults to `local-user`. A missing, unreadable, wrong-type
+or policy-rejected peer identity prevents startup. `--validator-key ID`
+selects the consensus signer. If omitted, the CLI still tries
+`local-validator`. A failed load of the optional validator key, even for an
+explicit ID, can leave the daemon running without that signer. A loaded key
+that fails the network safety check blocks startup. The startup banner
+does not certify either role.
 
-## Required keys
+On `testnet-candidate`, use the shared [operator genesis](networks-and-data-directory.md#testnet-candidate-genesis-ceremony)
+and encrypted keys. If you created a user key with a custom ID, pass the
+matching `--identity-key`. The owner address, the peer identity and the
+consensus signing key serve different purposes.
 
-`node run` requires validator and peer identity keys. Production networks must not rely on unsafe local defaults.
+## Network endpoints
 
-## Public operation warning
+- `--listen` sets the TCP peer endpoint. The default is `127.0.0.1:9000`.
+  Use an IPv4 literal. Repeat `--peer NAME@IPV4:PORT` for static peers,
+  using their peer IDs and TCP ports.
+- The orchestrator reserves the next port number for discovery, so TCP port
+  65535 fails startup. [DiscoveryService](../../src/p2p/DiscoveryService.cpp)
+  attempts to bind UDP on **all IPv4 interfaces** at TCP port + 1, even
+  when the TCP address is loopback. Isolate the development network or
+  restrict inbound UDP. A discovery bind failure can leave TCP running.
+- `--rpc-listen` defaults to `127.0.0.1:8545` and accepts IPv4, bracketed
+  IPv6 or a resolvable host name. Keep this unauthenticated service private.
+  RPC startup failure is nonfatal. Even when the CLI prints
+  `RPC listening`, query [health and metrics](diagnostics-and-observability.md)
+  and check the network, genesis and local peer ID on the responding server.
 
-The runtime is suitable for development and testnet-candidate hardening. It should not be exposed as a production mainnet service until custody, monitoring, peer policy, runbooks, and audit requirements are complete.
+## Startup, consensus and restart
+
+The CLI resolves the genesis and loads the keys before starting the daemon.
+[NodeOrchestrator](../../src/node/NodeOrchestrator.cpp) initializes an
+uninitialized directory if it has the required inputs. Otherwise it reloads
+persisted state. Use explicit `init` first for the local CLI flow because
+development key creation requires a manifest.
+
+The CLI calls `NodeDaemon::tick` and sleeps 50 ms between iterations.
+The orchestrator drives TCP, gossip, block sync and consensus synchronously.
+Processing time adds to that interval. Discovery and RPC use separate workers.
+RPC handlers and the daemon share the runtime mutex.
+
+[NodeDaemon](../../src/node/NodeDaemon.cpp) scans the local persistent
+mempool at most once per second for CLI submissions. It validates pending
+transactions before admission and relay. [RPC submissions](../development/json-rpc-public-api.md#transaction-submission)
+go directly through live admission. Check block inclusion separately.
+
+The proposer uses the frozen validator set for the height. PREVOTE can
+lead to a lock and PRECOMMIT.
+An aggregate PRECOMMIT quorum certificate is required for finality.
+A connected process may remain idle without a transaction or eligible system
+work. The [local genesis time](../getting-started/quick-start.md) also limits
+progress on an earlier clock. Use the [networked devnet](local-testnet.md)
+to exercise multi-validator finality.
+
+Stop with Ctrl+C and wait for the process to exit. Keep the data directory,
+keys and consensus recovery record together. With the daemon stopped, use
+`node reload` to reconstruct the persisted tip. The extra `chain audit`
+checks can fail when epoch reports are missing or stale. Only CLI block
+production updates them. See [what restart checks](../architecture/storage-and-reload.md#what-restart-checks).
+Restart by
+running the original `node run` command with the same profile, data directory,
+identity and peer options. The daemon also checks recovery height, round,
+start time, historical validator set and expected proposer. Missing or
+inconsistent recovery data can prevent consensus startup. Preserve the files
+for diagnosis. Never discard signing history or run a second signer for the
+same validator. See [storage and reload](../architecture/storage-and-reload.md)
+and the [open consensus requirements](../roadmap.md).
+
+## RPC limits
+
+The [Asio server](../../include/node/NodeRpcServer.hpp) defaults to four
+workers. An HTTP connection serves one request or upgrades `GET /events` to
+a WebSocket stream. Use `POST /rpc` or `POST /jsonrpc` for JSON-RPC.
+
+| Limit | Default | At the limit |
+| --- | --- | --- |
+| Concurrent connections | 128 including WebSockets | Further connections close unanswered |
+| WebSocket sessions | 32 | HTTP 503 |
+| Whole request and HTTP response write | 10 seconds each | Connection closes |
+| Request and header sizes | 64 KiB total, 16 KiB headers | HTTP 413 or 431 |
+| Per-client IP | 3,000 accepted requests per 60-second window | HTTP 429 |
+| Queued WebSocket writes | 256 | Further enqueue closes the stream |
+
+Malformed requests get HTTP 400. Transfer encoding gets HTTP 501.
+Use `Content-Length` to frame request bodies. Unmasked WebSocket client
+frames close the stream.

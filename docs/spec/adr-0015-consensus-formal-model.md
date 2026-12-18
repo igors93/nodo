@@ -1,14 +1,12 @@
 # ADR 0015: Formal model of v1 voting, locking and round progression
 
-**Status:** accepted Phase 1 v1 design decision and model-checked reference.
-The TLA+ specification [`NodoConsensusV1.tla`](NodoConsensusV1.tla), its TLC /
-Apalache configuration [`NodoConsensusV1.cfg`](NodoConsensusV1.cfg) and the
-executable finite-state checker `V1ConsensusFormalModel` verify single-height
-safety, validity, crash-recovery vote exclusivity, accountable quorum
-intersection and post-GST finality reachability for the v1 consensus rules.
-`nodo/0.8` still contains the legacy unlock (`4.1`) and nil-vote persistence
-(`4.2`) defects; Phase 4 migration remains mandatory before v1 can be
-advertised.
+**Status.** Accepted v1 design decision. [Roadmap 1.15](../roadmap.md)
+is open. The [TLA+ specification](NodoConsensusV1.tla), its
+[TLC configuration](NodoConsensusV1.cfg) and the
+[V1ConsensusFormalModel](../../src/consensus/V1ConsensusFormalModel.cpp)
+C++ checker describe a bounded single height. The current checks do
+not demonstrate post-stabilization finality reachability or establish
+the safety of the [running daemon](../protocol/consensus.md).
 
 ## Scope and modeled state machine
 
@@ -40,13 +38,12 @@ Each validator `u` maintains:
   written atomically **before** any vote is placed on the network;
 - local finality decision `decided[u]`.
 
-The network state accumulates signed `proposals`, `prevotes` and `precommits`
-under asynchronous delivery (arbitrary message delay, reordering, duplication
-and omission prior to GST). Byzantine validators may equivocate in both voting
-phases and, in rounds assigned to them, broadcast conflicting or invalid
-proposals.
+The TLA+ network state consists of shared sets of `proposals`, `prevotes`
+and `precommits`. Byzantine validators can equivocate in both voting
+phases and propose conflicting or invalid blocks in their rounds. The
+model abstracts message delivery. It has no separate inbox at each validator.
 
-## Normative v1 transition rules verified by the model
+## Normative v1 transition rules
 
 1. **Proposal admissibility and re-proposal.** A proposal
    `(round = r, proposer = p, block = b, validRound = vr)` is admissible only
@@ -90,73 +87,68 @@ proposals.
    `b in ValidBlocks` finalizes `b` (`decided[u] = b`). A `Nil` `PRECOMMIT` QC
    may advance rounds but never finalizes a block.
 
-## Model-checked invariants and liveness property
+## Safety invariants and progress requirement
 
-Across all explored finite configurations in [`NodoConsensusV1.cfg`](NodoConsensusV1.cfg)
-and `V1ConsensusFormalModelTests`:
+The TLC configuration selects four validators with weights `3,2,2,2`,
+one Byzantine validator of weight 2, rounds 0 through 2, two valid blocks
+and one invalid block. It lists seven invariants.
 
-- **`TypeOK`:** all state variables remain in their closed v1 domains.
-- **`Agreement` (Safety):** when `3B < W`, no two honest validators ever decide
-  different blocks, and no two distinct blocks `b1 != b2` ever obtain
-  `PRECOMMIT` QCs in any rounds `r1, r2`.
-- **`Validity`:** when `3B < W`, every `PRECOMMIT` QC and every honest decision
-  is for a block in `ValidBlocks`; proposals carrying blocks in `InvalidBlocks`
-  never reach a `PREVOTE` or `PRECOMMIT` QC even when proposed by a Byzantine
-  leader.
-- **`LockMonotonicity`:** when `3B < W`, once `HasPrecommitQC(r1, b1)` holds at
-  round `r1`, every honest validator in the intersecting quorum `Q - B > W/3`
-  is locked on `(b1, >= r1)`, so no `HasPrevoteQC(r2, b2)` with `b2 != b1` can
-  ever form at any round `r2 > r1`.
-- **`HonestVoteExclusivity` and `PersistedBeforeExposed`:** no honest validator
-  ever emits two distinct `PREVOTE` targets or two distinct `PRECOMMIT` targets
-  in the same round, including across arbitrary crash-and-restart sequences, and
-  every honest wire vote is backed by an identical durable record.
-- **`AccountableConflict`:** without assuming `3B < W`, if two conflicting
-  `PRECOMMIT` QCs ever form for `b1 != b2`, their signer sets intersect in
-  weight at least `2Q - W > W/3`, identifying slashable Byzantine weight.
-- **`PostGstFinalityReachable` (Conditional Liveness):** from **every**
-  reachable state under `3B < W` (including states where a subset of honest
-  validators locked on a block in an earlier round whose `PRECOMMIT` phase
-  timed out), a single synchronized round led by an honest proposer that
-  observes existing messages reaches a `PRECOMMIT` QC and finalizes a valid
-  block.
+- **TypeOK** limits variables to their declared domains.
+- Under `3B < W`, **Agreement** requires matching honest decisions and
+  matching block targets for PRECOMMIT QCs across rounds. **Validity**
+  requires honest decisions and block PRECOMMIT QCs to name valid blocks.
+  **LockMonotonicity** excludes a later PREVOTE QC for another block
+  after a block PRECOMMIT QC.
+- **HonestVoteExclusivity** limits each honest validator to one target
+  per step and round, including across crash recovery.
+  **PersistedBeforeExposed** requires a matching durable vote for every
+  exposed honest vote.
+- **AccountableConflict** requires conflicting PRECOMMIT QCs to intersect
+  in at least `2Q - W > W/3` weight, regardless of the fault bound. Proving
+  an individual slashable offense requires separate evidence checks.
+
+**PostGstFinalityReachable** remains a conditional progress requirement.
+From every reachable state under `3B < W`, including an earlier lock
+without finality, a synchronized round led by an honest proposer with
+access to existing messages must be able to reach a valid PRECOMMIT QC
+and decision after global stabilization. The configuration specifies no
+temporal property for that requirement.
+
+## What the tests establish
+
+[The C++ tests](../../tests/consensus/V1ConsensusFormalModelTests.cpp)
+exercise the bounded explorer and selected step-by-step traces. The
+artifact test searches the TLA+ module and configuration for expected
+names and the ADR for cross-references. It does not run TLC or Apalache.
+
+`exploreModel` selects an active round, orders honest transitions and
+synchronizes round advancement. Equivalence to independent message
+delivery and crash schedules has not been established.
+`canReachPostGstFinality` accepts an existing valid-block PRECOMMIT QC.
+Otherwise it estimates whether honest PREVOTE weight could reach quorum
+in a hypothetical synchronized round above the explored history. This
+calculation stops before PRECOMMIT and decision. A zero count of reported
+deadlocks therefore cannot prove the progress requirement.
 
 ## Counterexamples anchoring Phase 4 gates
 
-The executable model checker also runs negative policy variants to verify that
-it detects the exact consensus defects tracked in Phase 4:
-
-1. **Roadmap `4.1` (`LEGACY_PRECOMMIT_QC_ONLY` unlock / no `validValue`
-   re-proposal):** when locked validators require a `PRECOMMIT` QC to unlock and
-   later proposers propose a fresh block instead of re-proposing `validValue`
-   with a higher-round `PREVOTE` QC, the checker finds reachable states where an
-   honest validator is locked on `B1` from round 0 (after a round-0 `PREVOTE`
-   QC whose `PRECOMMIT` phase timed out) and no subsequent round with a
-   different proposal can ever assemble `Q` prevotes, permanently stalling the
-   height.
-2. **Roadmap `4.2` (`PERSIST_AFTER_BROADCAST` nil votes):** when an honest
-   validator broadcasts a `Nil` vote before persisting it and crashes before
-   the disk write completes, `HonestCrashRestart` reloads an empty vote slot for
-   that round and signs a conflicting block proposal after recovery, violating
-   `HonestVoteExclusivity` and enabling conflicting QCs under `< W/3` Byzantine
-   weight.
-3. **Unconditional higher-round unlock:** if an honest validator unlocks
-   whenever `round > lockedRound` without requiring a higher-round `PREVOTE`
-   QC, the checker finds a safety violation (`Agreement` and
-   `LockMonotonicity` fail) after a round-0 `PRECOMMIT` QC is delayed while a
-   round-1 proposer proposes a competing valid block.
-4. **Fault-bound violation (`3B >= W`):** when Byzantine weight reaches
-   `ceil(W/3)`, equivocating Byzantine validators can split honest partitions to
-   certify `B1` and `B2` in different rounds; `AccountableConflict` confirms
-   that the intersecting equivocating weight is at least `2Q - W > W/3`.
+1. The legacy PRECOMMIT-only unlock and fresh-block-only re-proposal
+   variants separately produce states that fail the PREVOTE estimate.
+2. Under the delayed nil persistence variant, the test exposes an
+   unpersisted nil PREVOTE and restarts the validator. It can then
+   PREVOTE a block in the same round, violating exclusivity.
+3. The unconditional higher-round unlock variant triggers an agreement
+   or lock-monotonicity violation.
+4. In a constructed case with `W = 7`, `Q = 5` and `B = 3`, two
+   conflicting PRECOMMIT QCs intersect in weight 3. The case exceeds
+   the fault bound.
 
 ## Consequences and remaining gates
 
-This decision closes Roadmap `1.15` for the Phase 1 specification contract. It
-does not mean the live `nodo/0.8` runtime already implements the modeled state
-machine. Phase `4.1` must replace the live lock/unlock and proposal
-justification rules in `ConsensusRoundManager`, `ProposalJustification` and
-`ConsensusEventLoop`; Phase `4.2` must enforce durable persistence before every
-nil and non-nil vote broadcast; Phase `4.5`–`4.6` must implement timeout
-certificates and monotonic round advancement; and Phase `4.8` must wire the
-full v1 state machine end to end.
+The [development implementation](../protocol/consensus.md) now checks
+a PREVOTE justification when switching locks. Its comparison allows
+equality with the lock round. Ordinary production still builds a fresh
+candidate. The negative variants above are model experiments and do not
+describe every live transition. Phase 4 still requires correct lock
+changes and re-proposals, durable signing and recovery, timeout and
+round progression rules, and integration of the full v1 state machine.

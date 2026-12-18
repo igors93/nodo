@@ -242,8 +242,10 @@ class KeyLocalnetSuccessScenarios(NodoBaseTest):
             )
             self.assertSucceeded(result)
             self.assertIn(
-                "deterministic localnet-only development key",
-                result.output(),
+                "WARNING: this key is deterministically derived from the "
+                "genesis config id and key id, not real randomness. Do not use "
+                "it for custody, production validators, treasury, or mainnet.",
+                result.output().splitlines(),
                 msg=(
                     "Localnet keys must warn they are development-only.\n"
                     f"stdout:\n{result.stdout}\n"

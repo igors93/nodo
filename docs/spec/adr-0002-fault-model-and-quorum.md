@@ -1,9 +1,9 @@
 # ADR 0002: Byzantine fault model and strict weighted quorum
 
-**Status:** accepted for the v1 design contract. The `nodo/0.3` development
-runtime enforces the threshold arithmetic and parameter validity described
-here; the complete locking, recovery, validator-set and liveness rules remain
-roadmap work.
+**Status.** Accepted for v1. The development network introduced strict
+threshold arithmetic and parameter checks in `nodo/0.3`. The
+[consensus guide](../protocol/consensus.md) explains the remaining
+differences in voting, locks and recovery.
 
 ## Fault model
 
@@ -57,10 +57,12 @@ honest validators must never sign conflicting certificates across rounds.
 The development implementation rejects noncanonical network fractions at
 configuration validation, uses the same strict rule for vote pools and QC
 creation, rejects forged required-weight metadata during structural and
-cryptographic QC validation, and rejects old `nodo/0.2` profiles under
-`nodo/0.3`. Regression tests cover divisible totals, adjacent thresholds,
+cryptographic QC validation and checks protocol compatibility separately.
+Regression tests cover divisible totals, adjacent thresholds,
 large `u64` totals, profile rejection, and the quorum-intersection and
-honest-progress inequalities.
+honest-progress inequalities. This threshold concerns consensus. The
+[governance tally](../governance/vote-evidence.md) uses proposal-specific
+ratios and accepts equality.
 
 This decision does not close the separate work on durable vote persistence,
 correct locks and round changes, epoch-only validator-set transitions,

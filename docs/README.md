@@ -2,9 +2,10 @@
 
 Nodo is an experimental C++20 blockchain protocol foundation focused on verifiable protection, auditable economics, controlled treasury execution, governance evidence, and rebuildable state.
 
-This directory is the canonical documentation set for the project. It replaces the older mixed documentation layout that contained uppercase filenames, cycle notes, duplicated references, and partially overlapping guides.
-
-> **Status:** pre-mainnet development. Nodo is not ready for production custody, public mainnet operation, or real treasury value.
+Use the [current status](status.md#compatibility) and operating guides
+for the development binary. V1 and its ADRs define a target protocol.
+The [roadmap](roadmap.md) tracks gaps between the target and the runtime.
+Nodo is unsuitable for production custody, public mainnet or real treasury value.
 
 ## Reading path
 
@@ -29,6 +30,7 @@ Start here if you are new to the project:
 ### Getting started
 
 - [Quick start](getting-started/quick-start.md)
+- [Verified CLI walkthrough](getting-started/verified-commands.md)
 - [Build](getting-started/build.md)
 - [Testing](getting-started/testing.md)
 - [CLI](getting-started/cli.md)
@@ -37,6 +39,7 @@ Start here if you are new to the project:
 
 - [Architecture overview](architecture/architecture-overview.md)
 - [Module map](architecture/module-map.md)
+- [Incremental state commitment](architecture/incremental-state-commitment.md)
 - [Storage and reload](architecture/storage-and-reload.md)
 
 ### Protocol
@@ -47,7 +50,18 @@ Start here if you are new to the project:
 - [Fault model and quorum decision](spec/adr-0002-fault-model-and-quorum.md)
 - [Epoch validator-set decision](spec/adr-0003-epoch-validator-sets.md)
 - [Evidence and unbonding windows](spec/adr-0004-accountability-windows.md)
+- [Compact block header](spec/adr-0005-compact-block-header.md)
+- [BFT time](spec/adr-0006-bft-time.md)
+- [Epoch cadence](spec/adr-0007-epoch-cadence.md)
+- [Canonical binary encoding](spec/adr-0008-canonical-binary.md)
+- [Resource fees](spec/adr-0009-resource-fees.md)
+- [Protocol upgrades](spec/adr-0010-protocol-upgrades.md)
+- [Fixed-function V1](spec/adr-0011-fixed-function-v1.md)
+- [Proposer selection](spec/adr-0012-proposer-selection.md)
+- [Liveness accountability](spec/adr-0013-liveness-accountability.md)
+- [Bounded storage and Proof of Archival](spec/adr-0014-bounded-storage-and-proof-of-archival.md)
 - [Consensus formal model decision](spec/adr-0015-consensus-formal-model.md)
+- [Runtime binary profile](spec/adr-0016-runtime-binary-profile.md)
 - [Protocol overview](protocol/protocol-overview.md)
 - [Consensus](protocol/consensus.md)
 - [Blocks and finalization](protocol/blocks-and-finalization.md)
@@ -88,6 +102,7 @@ Start here if you are new to the project:
 
 - [Contributing](development/contributing.md)
 - [Coding style](development/coding-style.md)
+- [Python diagnostics](../diagnostics/python/README.md)
 - [Testing strategy](development/testing-strategy.md)
 - [JSON-RPC public API](development/json-rpc-public-api.md)
 - [Metrics, health and observability](development/metrics-health-observability.md)
@@ -95,8 +110,8 @@ Start here if you are new to the project:
 
 ## Documentation conventions
 
-- `README.md` is the only uppercase Markdown filename kept by convention.
-- All other Markdown files use lowercase kebab-case.
+- Within `docs/`, use lowercase kebab-case for Markdown files except `README.md`.
+- Keep operational CLI examples in the marked walkthrough blocks so CI can execute the actual commands.
 - Historical implementation-cycle notes are not part of the canonical docs.
 - Concept documents must clearly distinguish implemented behavior from planned behavior.
 - Protocol rules should be deterministic, replayable, and auditable.

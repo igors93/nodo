@@ -18,21 +18,41 @@ Nodo is security-first infrastructure. Contributions should make the protocol ea
 
 ## Build and Test
 
-Windows:
+Start at the repository root. Follow the [build guide](docs/getting-started/build.md)
+to install blst, select a C++20 toolchain and configure dependencies. The
+[test guide](docs/getting-started/testing.md) covers filters, platform
+restrictions, sanitizers, V1 vectors and Python diagnostics.
+
+For a Debug build and the enabled CTest suite, run the wrapper for
+your platform. Each wrapper also builds the CLI.
+
+On Windows use PowerShell with the [MinGW setup](docs/getting-started/build.md#windows-build).
 
 ```powershell
-.\scripts\cmake_build.bat
 .\scripts\cmake_test_all.bat
 ```
 
-Unix-like:
+On Linux or macOS use Bash.
 
 ```bash
-./scripts/cmake_build.sh
 ./scripts/cmake_test_all.sh
 ```
 
-Documentation-only changes do not require a full build unless they edit build scripts or generated behavior.
+Check local Markdown links with Python 3. To verify the
+[operator examples](docs/getting-started/verified-commands.md) against the
+current CLI, run the second command after a regular build. Use `python3`
+if that is the interpreter name on your system.
+
+```bash
+python scripts/check_markdown_links.py
+python scripts/check_documented_commands.py
+```
+
+The [CI workflow](.github/workflows/ci.yml) also runs for documentation
+changes on pull requests to `main`. Keep version claims aligned with
+the [official sources](docs/status.md#compatibility). Preserve the
+markers used to extract executable examples and check the matching
+assertions when updating a command.
 
 ## Contribution Rules
 
@@ -47,10 +67,6 @@ Documentation-only changes do not require a full build unless they edit build sc
 
 ## Review Expectations
 
-Pull requests should explain:
-
-- what changed;
-- why it is safe;
-- which invariants are protected;
-- which tests or documentation were updated;
-- any known limits or follow-up work.
+Explain what changed and why it is safe. Identify protected invariants,
+updated tests and documentation, validation results and remaining limits
+or follow-up work.

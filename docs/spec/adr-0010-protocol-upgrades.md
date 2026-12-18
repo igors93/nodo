@@ -1,8 +1,9 @@
 # ADR 0010: Height-activated, content-addressed protocol upgrades
 
-**Status:** accepted Phase 1 design decision. This is the v1 consensus
-contract; the `nodo/0.8` development runtime does not implement it. Phase 7.1
-remains a mandatory implementation and release gate.
+**Status.** Accepted v1 design decision. The development node uses a
+fixed [wire version](../../include/config/ProtocolVersion.hpp) and lacks
+the height-activated rule schedule. [Roadmap 7.1](../roadmap.md) remains
+a mandatory implementation and release gate.
 
 ## Decision
 
@@ -16,7 +17,8 @@ version was never activated and may be proposed again only through a fresh
 governance action. The eight-byte top-level object prefix
 has the same version as the active header. A future version publishes its own
 complete, unambiguous schemas and hash/signature rules before it can be voted
-in. `nodo/0.x` build strings are not protocol versions.
+in. Development wire identifiers of the form `nodo/0.x` are separate
+from both this v1 version field and the software release in [VERSION](../../VERSION).
 
 The immutable rule-set commitment is
 `H("RULESET", u16(version) || rule_bundle_hash || vectors_hash ||
@@ -119,9 +121,10 @@ decode and MUST reject unknown versions without weakening validation.
 
 ## Required implementation and release gate
 
-Phase 2.1 implements exact codecs for the genesis, header, snapshot,
-governance actions, state leaves, system records and STATUS fields fixed by
-this ADR. Phase 3.15 must make migrations atomic and crash recoverable. Phase
+The [reference codec](../../src/serialization/V1CanonicalCodec.cpp)
+covers the genesis, header, snapshot, governance actions, state leaves,
+system records and STATUS fields. Integration in actual validation paths
+remains open in 2.1. Phase 3.15 must make migrations atomic and crash recoverable. Phase
 7.1 must enforce proposal authorization, scheduling, cancellation, the
 boundary QC, activation, historical dispatch, fail-closed signing and
 independent replay in every path (producer, validator, sync, snapshot import
@@ -131,6 +134,7 @@ activate until these gates pass independent review. An incompatible recovery
 after activation requires a separately specified new network identity and
 explicit social coordination; it is not an unrecorded rollback.
 
-The checked `V1UpgradeSchedule` C++ implementation is a Phase 1 arithmetic
+The [V1UpgradeSchedule](../../src/consensus/V1UpgradeSchedule.cpp)
+C++ implementation is a Phase 1 arithmetic
 and commitment reference. It does not authorize governance actions, persist
 state or execute future versions.

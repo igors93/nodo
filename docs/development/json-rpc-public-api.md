@@ -1,24 +1,34 @@
 # JSON-RPC Public API
 
-Nodo exposes JSON-RPC 2.0 as the preferred public protocol API.
-
 ## Endpoint
 
-```text
-POST /rpc
-Content-Type: application/json
+Start a [TCP node](../operations/tcp-node-runtime.md) and send one JSON
+object per HTTP request to its configured RPC listener. Both `POST /rpc`
+and `POST /jsonrpc` reach the same dispatcher. Send a `Content-Length` and
+set `Content-Type` to `application/json`. Keep the listener private.
+
+The [HTTP parser](../../include/node/HttpRequestParser.hpp) limits the
+complete request to 65,536 bytes, including at most 16,384 bytes for the
+request line and headers. Chunked requests are unsupported. The
+[server](../../src/node/NodeRpcServer.cpp) rate limits connections by IP
+before dispatch. RPC handlers and the daemon's tick share a runtime mutex.
+
+## Example
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "nodo_getChainInfo",
+  "params": {},
+  "id": "1"
+}
 ```
 
-REST routes may remain for operations, diagnostics, compatibility, and tests. Wallets, explorers, staking tools, and governance clients should prefer JSON-RPC.
-
-## Design rules
-
-- JSON-RPC and REST share the same node runtime where possible.
-- Public methods must not bypass canonical validation.
-- Requests must be size-bounded.
-- Rate limiting should apply before dispatch.
-- Runtime access should avoid observing torn state.
-- Protocol methods should return deterministic data shapes.
+Check `result.networkName`, `result.chainId` and `result.genesisConfigId`
+before using the reported heights and `result.latestHash`. Call
+`rpc_methods` with empty params for the running server's method list.
+[The command checks](../../scripts/check_documented_commands.py) compare
+that list with the names below and send this example to live nodes.
 
 ## Core methods
 
@@ -39,6 +49,42 @@ nodo_sendTransaction
 nodo_sendRawTransaction
 ```
 
+Use `height` or `hash` for the corresponding block lookup, `id` inside
+`params` for transaction lookup and `address` for account queries. Fee
+estimation requires `urgency` set to `low`, `medium` or `high` (uppercase
+also accepted).
+
+## Operations and history methods
+
+```text
+nodo_getHealth
+nodo_getMetrics
+nodo_getPrometheusMetrics
+nodo_getEvents
+nodo_getStorageStatus
+nodo_getCheckpoint
+nodo_getPruningStatus
+nodo_getArchiveStatus
+nodo_getArchiveReplication
+```
+
+See [metrics and health](metrics-health-observability.md) for live status
+and its limitations. Event queries accept optional `afterSequence`, `type`
+and `limit`. The checkpoint query selects the latest stored checkpoint
+unless given `height`. An empty checkpoint store yields a lookup error.
+
+## Light client methods
+
+```text
+light_getCheckpoint
+light_getHeaders
+light_getAccountProof
+light_getTransactionProof
+```
+
+Header requests require `fromHeight` and `maxHeaders`. The proof methods
+require `address` or `transactionId`, respectively.
+
 ## Governance methods
 
 ```text
@@ -53,6 +99,9 @@ governance_submitProposal
 governance_submitVote
 governance_submitExecution
 ```
+
+The five `governance_get*` methods require `proposalId`. The decision
+method returns the same data as the proposal lookup.
 
 ## Staking methods
 
@@ -69,31 +118,63 @@ stake_validatorStake
 stake_auditStatus
 ```
 
-## Example
-
-```json
-{
-  "jsonrpc": "2.0",
-  "method": "nodo_getChainInfo",
-  "params": {},
-  "id": "1"
-}
-```
+Pass `validator` to the status, pending unbonding and validator stake
+queries. Use `positionId` for one position or an optional owner `address`
+to filter the list.
 
 ## Request validation
 
-Request bodies are parsed with [nlohmann/json](https://github.com/nlohmann/json) (pinned by SHA-256 in `cmake/NodoDependencies.cmake`), never by string search.
+[JsonRpcServer.cpp](../../src/node/JsonRpcServer.cpp) parses request bodies
+with [nlohmann/json](https://github.com/nlohmann/json), pinned by SHA-256
+in [NodoDependencies.cmake](../../cmake/NodoDependencies.cmake).
 
-| Input | Error |
+| Input | JSON-RPC error |
 | --- | --- |
-| Not valid JSON, including trailing data, invalid UTF-8, a key repeated in any object, or nesting deeper than 32 levels | `-32700` Parse error, `id` null |
-| A batch (JSON array) | `-32600` Invalid Request; batches are not supported |
-| Not an object, a member other than `jsonrpc`/`method`/`params`/`id`, `jsonrpc` not `"2.0"`, empty or non-string `method`, primitive `params`, or an `id` that is not a string, integer, or null | `-32600` Invalid Request, with the reason in the message |
+| Invalid JSON, including trailing data, invalid UTF-8, repeated object keys or nesting beyond 32 levels | `-32700` Parse error with null id |
+| Empty HTTP body, batch or other non-object request | `-32600` Invalid Request |
+| Unknown member outside `jsonrpc`, `method`, `params`, `id`, wrong or missing version, empty or non-string method, primitive params or invalid id | `-32600` Invalid Request |
+| Unknown method | `-32601` Method not found |
+| Missing required named argument or invalid block lookup height | `-32602` Invalid params |
 
-Only top-level members of `params` are read; a key with the same name nested inside another value is ignored. String parameters have their escapes decoded, `\uXXXX` included. Integer parameters such as `height` accept a JSON number or a decimal string.
+Use an object for named `params`. Arrays pass envelope validation but
+provide no named arguments. Only top-level parameter keys count. String
+escapes, including `\uXXXX`, are decoded. Block lookup accepts an unsigned
+64-bit integer or its decimal string without leading zeros.
 
-The response `id` echoes the request `id` with its JSON type: `7` stays a number, `"7"` stays a string, and an absent or null `id` is answered with `null`. A request without `id` still receives a response, because the HTTP transport always returns a body.
+The response echoes a string or integer `id` with its JSON type. Requests
+with absent or null `id` still receive a response with `id: null`.
 
 ## Transaction submission
 
-Transaction-submission methods should receive self-contained signed transaction envelopes. Raw payloads without required public-key/signature material must be rejected.
+All write methods call [handleSubmit](../../src/node/NodeRpcServerHandlers.cpp).
+Use the correct parameter name for the signed envelope.
+
+| Method | Envelope parameter |
+| --- | --- |
+| `nodo_sendTransaction`, `nodo_sendRawTransaction` | `params.tx` |
+| `governance_submitProposal`, `governance_submitVote`, `governance_submitExecution` | `params.tx` |
+| `stake_deposit`, `stake_topUp`, `stake_unlock`, `stake_withdraw` | `params.transaction` |
+
+Encode the entire signed transaction with `core::Transaction::encode()`.
+Hex-encode those bytes and substitute them for the placeholder below.
+Serialize the resulting two lines as a **single JSON string** with
+`\n` after each line, including the last.
+
+```text
+NODO_RPC_TRANSACTION_SUBMISSION_V2
+transaction=<hex of signed transaction>
+```
+
+Even `nodo_sendRawTransaction` requires this wrapper. The REST route
+`POST /submit` takes the two lines directly as its body, as demonstrated
+in the [TCP integration test](../../tests/node/RealTcpThreeNodeEndToEndTests.cpp).
+The signed transaction determines the operation. Method aliases submit
+the same way and do not create, sign or enforce a particular transaction
+type.
+
+Check HTTP status, top-level `error`, then `result.error` and the admission
+`result.status`, `txId` and `reason`. A missing parameter yields a JSON-RPC
+error while a malformed envelope can yield `result.error`, both with HTTP
+200. The node validates network admission, admits successful submissions
+to its in-memory mempool and broadcasts them when gossip is attached.
+Admission does not guarantee persistence or finalization.

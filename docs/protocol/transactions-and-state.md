@@ -1,61 +1,52 @@
 # Transactions and State
 
-Transactions are accepted only if they are valid under the current account and protocol state.
-
 ## Transaction admission
 
-Admission should verify:
+The development node checks transaction shape, signing policy, sender
+authorization, chain ID, fees and pending account state.
+[TransactionAdmissionValidator](../../src/node/TransactionAdmissionValidator.cpp)
+checks duplicate IDs, sender existence, nonce progress and whether the
+sender can cover the transaction and other reserved debits. A conflicting
+pending nonce requires replacement to be enabled and the fee bump to be
+sufficient. Admission can accept a nonce ahead of the next executable
+nonce. Pending transactions have no finality.
 
-- transaction shape and canonical serialization;
-- signature and public-key material;
-- transaction id;
-- sender account state;
-- nonce;
-- minimum fee;
-- balance and coin-lot ownership;
-- duplicate transaction id;
-- duplicate sender/nonce in mempool.
+Type-specific checks also use `TransactionAdmissionPolicy`. A user
+transaction signs a binary payload containing the chain ID. Its runtime
+ID hashes that payload under `TXID`. V1 has its own identity and encoding
+rules, including a signed genesis hash.
 
 ## State transition
 
-The state-transition engine applies transactions and protocol records deterministically. It produces commitments such as:
+Block execution rechecks the ordered records. `StateTransitionEngine`,
+`StateTransitionPreview`, `TransactionExecutionRouter` and
+`ProtocolTransactionDomainExecutor` apply the account and domain changes.
+The latter handles stake and validator operations, governance, fee and
+epoch settlement, burn records and slashing.
 
-- account state root;
-- protocol-domain roots;
-- receipt root;
-- post-state root.
-
-Important domains include:
-
-- accounts;
-- balances;
-- ledger records;
-- coin lots;
-- staking;
-- validators;
-- governance;
-- treasury;
-- rewards;
-- penalties;
-- slashing evidence.
+The [protocol domain codec](../../src/node/ProtocolDomainCodec.cpp)
+supplies `burns`, `governance`, `slashing`, `staking`, `supply`,
+`validators` and `validator_weights`. The account view is committed
+separately within the combined state root. Treasury balances are accounts.
+Governance execution and reward records also contribute to replay.
 
 ## Balance origin
 
-Nodo should not treat balance as an unexplained number. Balances must be explainable through origin records:
-
-- genesis allocation;
-- mint/emission;
-- transfer;
-- fee;
-- reward;
-- burn;
-- treasury execution;
-- slashing/penalty.
+Canonical execution uses account balances and nonces. The optional
+[coin-lot preview](../economics/coin-lots.md) can add a `coin_lots`
+commitment. The normal runtime context does not install a mandatory
+coin-lot registry. Full per-lot ownership and supply reconciliation remain
+open in [roadmap 3.16, 3.18 and 6.10](../roadmap.md).
 
 ## Receipts
 
-Transaction receipts should provide deterministic evidence of execution result, state effect, fees, and rejection reason when applicable.
+Successful execution produces ordered transaction receipts and a receipt
+root. Candidate validation errors return rejection results. A submitted
+transaction need not receive an on-chain receipt if it never executes.
 
 ## State-root rule
 
-If a block claims a post-state root, replay must reproduce the same root. A mismatch means the block or local storage is invalid.
+In protocol-commitment mode a non-genesis block must match both state and
+receipt roots recomputed by execution. Reload checks the rebuilt tip against
+the manifest. Historical fee selection can still differ between live and
+replay paths after a [governance change](../governance/governance-overview.md).

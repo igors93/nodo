@@ -1,6 +1,10 @@
-# ADR 0016: Runtime binary profile and binary hash identifiers for `nodo/0.12`
+# ADR 0016: Runtime binary profile and binary hash identifiers
 
-**Status:** implemented in `nodo/0.12` (roadmap 2.12).
+**Status.** The development network introduced this profile at
+`nodo/0.12` and extended it at `nodo/0.13`. [Roadmap 2.12 and 2.13](../roadmap.md)
+remain open for text in committed values and proposal verification.
+See [version sources](../protocol/protocol-overview.md#which-version-runs)
+for the running build.
 
 ## Context
 
@@ -16,51 +20,52 @@ records, archive records, and checkpoints).
 
 ## Decision
 
-`nodo/0.12` retires every textual hashing and signing preimage in the runtime
-and moves all hashed, signed, transmitted, and persisted protocol objects onto
-the canonical binary rules of [ADR 0008](adr-0008-canonical-binary.md) under
-**runtime profile version `0`**:
+The development network adopted version 0 of the binary profile. The
+design calls for canonical bytes for hashing and signing, fixed binary
+digests and explicit separation from v1. The current implementation has
+the following boundaries.
 
-1. **Versioned binary prefix and strict v1 isolation.**
-   Every runtime object starts with the 8-byte prefix `4e4f444f 0000 KKKK`
-   (`"NODO" || u16(0) || u16(kind)`), defined in `serialization::ObjectCodec`.
-   Kinds `1..14` preserve their v1 meaning (`GENESIS` through `NETWORK_ENVELOPE`);
-   kinds `256+` cover runtime-specific records (economic records, coin lots,
-   slashing evidence, sync messages, archive proofs, and checkpoints). Because
-   v1 decoders accept only version `1` and runtime decoders accept only version
-   `0`, neither protocol can parse an object of the other.
+1. **Framing.** [ObjectCodec](../../src/serialization/ObjectCodec.cpp)
+   prefixes its objects with `4e4f444f 0000 KKKK`
+   (`"NODO" || u16(0) || u16(kind)`). Its [registry](../../include/serialization/ObjectCodec.hpp)
+   allocates kinds 1–14 and extensions starting at 256. The same number
+   can designate different schemas. Runtime kinds 4, 9 and 12 encode a
+   block, double-vote evidence and a finalization record. V1 encodes a
+   body, general evidence and a finalized artifact at those numbers.
+   V1 kind 15 and runtime kind 318 encode distinct signed proposal headers.
+   Top-level decoders for these profiles reject each other's prefixes.
+   Individual primitives, nested fields, hash preimages and local file
+   wrappers need not carry a top-level prefix.
 
-2. **All hash-derived identifiers are `crypto::Hash256`.**
-   Every hash-derived identifier and digest across consensus, core, economics,
-   governance, staking, slashing evidence, receipts, event logs, network
-   envelopes, protocol-domain commitments (`validator_weights`, `coin_lots`),
-   data-availability challenges, archives, and checkpoints is held, compared,
-   ordered, and hashed as 32 raw bytes (`crypto::Hash256`). Canonical lowercase
-   hexadecimal rendering (`toHex()` / `fromHex()` / `parseHex()`) is restricted
-   strictly to external textual interfaces (JSON-RPC, CLI, logs, file names,
-   and key-value configuration/artifact wrappers).
+2. **Hashes and text.** [Hash256](../../src/crypto/Hash256.cpp) holds
+   32 raw bytes. The text form uses 64 lowercase hexadecimal digits for
+   CLI, RPC, filenames and key-value wrappers. Runtime fields that
+   explicitly use `writeAccount` distinguish an address payload
+   (`01 || 20 bytes`), an object ID (`02 || 32 bytes`) and a development
+   label (`00 || u32(length) || label`). A label that spells a valid
+   address or canonical digest is rejected. Some formatted text still
+   enters committed state, including execution details in
+   [GovernanceExecutor](../../src/node/GovernanceExecutor.cpp). A display
+   change there can affect the state root.
 
-3. **Canonical binary hashing and signing with zero text fallback.**
-   Every object ID, address derivation (`H("ACCOUNT", public_key)`), checksum
-   (`H("ADDRESS-CHECKSUM", "nodo1" || payload)`), Merkle root (`MERKLE-LEAF/`,
-   `MERKLE-NODE/`, `MERKLE-EMPTY/`, `MERKLE-ROOT/`), SMT node (`SMT-EMPTY`,
-   `SMT-NODE`, `SMT-KEY`, `SMT-LEAF/`), and signing digest (`H("SIGN/...",
-   preimage)`) uses `crypto::taggedHash` over canonical binary bytes.
-   Account references inside binary objects encode valid Nodo addresses as
-   `0x01 || 20-byte payload`, 32-byte object IDs as `0x02 || 32-byte hash`, and
-   development labels as `0x00 || u32(len) || label` while refusing any label
-   that spells an address or a 64-char hex ID. Legacy text decoders are removed
-   with no compatibility fallback.
+3. **Preimages.** The runtime uses `crypto::taggedHash` for transaction
+   and block IDs, Merkle commitments and
+   [signing digests](../../src/crypto/SigningDomain.cpp). The shared
+   `NODO/V1/` hash prefix does not imply matching v1 payloads. For
+   example, the runtime hashes the transaction signing payload under
+   `TXID` and uses BLS validator signatures. V1 hashes the complete
+   signed transaction and requires Ed25519 consensus signatures.
+   See [canonical serialization](../serialization/canonical-serialization.md)
+   for the field encodings and [cryptography](../crypto/cryptography.md)
+   for the address and signing rules.
 
-4. **Protocol, storage, and key-file separation.**
-   Because addresses, transaction IDs, block headers and IDs, votes, QCs,
-   evidence, state roots, and genesis IDs all change relative to `nodo/0.11`,
-   the runtime advances to:
-   - protocol version `nodo/0.12` (`config::kProtocolVersion`);
-   - storage schema version `3` (`StorageSchemaVersion`), rejecting schema
-     versions `1` and `2` fail-closed with no in-place migration;
-   - key file format `NODO_KEY_FILE_V4` (`KeyStore`), rejecting `NODO_KEY_FILE_V3`
-     files whose stored address used the legacy pre-ADR-0016 derivation.
+4. **Compatibility.** The historical change to `nodo/0.12` used
+   directory schema 3 and introduced the `NODO_KEY_FILE_V4` wrapper.
+   Schema 3 is now obsolete. The [directory schema](../../src/storage/StorageSchemaVersion.cpp),
+   [wire version](../../include/config/ProtocolVersion.hpp) and
+   [key-file checks](../security/key-management.md#file-compatibility-and-migration)
+   are independent. Genesis documents, manifests and finalized artifacts
+   also have file-specific wrappers.
 
 ## Proposal signatures and slashing evidence in `nodo/0.13`
 
@@ -68,8 +73,8 @@ The runtime uses kind 318 for a signed proposal header. Its 279-byte signing
 preimage is the runtime prefix followed by the kind 3 block header as
 `u32(length) || header_bytes`. The header bytes are zero-padded to a
 158-byte slot. The remaining fields are the 32-byte genesis ID, the 20-byte
-proposer address payload,
-the round (`u64`), the signed proposal time (`i64`), a valid-round presence
+proposer address payload, the round (`u64`), the signed proposal time
+(`i64`), a valid-round presence
 byte, the valid round (`u64`) and the 32-byte PREVOTE QC hash. An absent proof
 sets the final round and hash slots to zero. The hash of a present proof is
 `H("QC", complete_PREVOTE_QC_bytes)`. Kind 319 identifies the PREVOTE step
@@ -78,15 +83,19 @@ and uses the same compact BLS certificate fields as the PRECOMMIT QC.
 `SIGN/PROPOSAL` authenticates the preimage with one BLS12-381 proposer
 signature. Its canonical signature bundle gives kind 318 a fixed length of
 445 bytes. The full kind 7 proposal supplies this signed header followed by
-the length-prefixed justification and block. A receiver checks the attached
-QC against the signed round and hash, and verifies the block's record root
-and other commitments through its header.
+the length-prefixed justification and block. Decoding compares the attached
+QC to the signed round and hash and the reconstructed block header to
+the signed header. These checks bind the bytes. The live path does not
+verify the authority of every attached QC. See [proposal and lock
+checks](../protocol/consensus.md#proposals-and-locks).
 
 Kind 269 evidence contains two complete kind 318 objects in ascending block ID
 order, followed by an eight-byte detection time excluded from the evidence ID.
-The resulting 906-byte proof has the same encoding in gossip, sync, persistent
-evidence files and ledger records. The genesis ID, historical validator set and proposer
-schedule determine whether the proof can trigger a stake slash and tombstone.
+The resulting 906-byte proof is independent of both block sizes. Gossip,
+sync, persistent evidence files and ledger records may add their own
+framing. Eligibility for a slash and tombstone also depends on the genesis
+ID, historical validator set, proposer schedule, signatures, offense age
+and prior application.
 
 Wire version `nodo/0.13` and storage schema version 4 identify these changed
 bytes. Nodes reject proposals and evidence written under the prior
@@ -97,7 +106,9 @@ signature schema.
 - Independent standard-library Python vectors live in
   [runtime-profile-vectors.json](runtime-profile-vectors.json) and are checked
   by `scripts/generate_runtime_profile_vectors.py --check` and
-  `tests/serialization/RuntimeProfileVectorTests.cpp`.
+  [RuntimeProfileVectorTests](../../tests/serialization/RuntimeProfileVectorTests.cpp).
+  Synthetic BLS bytes exercise framing. A valid proposer signature
+  requires the corresponding key and cryptographic checks.
 - Normative Protocol V1 vectors ([v1-object-vectors.json](v1-object-vectors.json),
   [v1-conformance-vectors.json](v1-conformance-vectors.json)) remain intact and
   isolated from the runtime profile, verified by `scripts/verify_v1_vectors.py`

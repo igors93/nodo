@@ -36,7 +36,7 @@ Audit and rebuild
 
 This separation matters. A consensus protocol can finalize a block, while Proof of Protection determines whether the validators involved earned rewards, lost score, or produced penalty evidence.
 
-## Core principles
+## Design requirements
 
 | Principle | Meaning |
 | --- | --- |
@@ -60,7 +60,7 @@ Proof of Protection should not become:
 
 ## Protection pillars
 
-Every reward must trace to measurable work in exactly one pillar
+The target model assigns each reward to measurable work in one pillar
 (`economics::ProtectionWorkType`):
 
 ```text
@@ -75,8 +75,9 @@ Proof of Protection
 
 The epoch emission cap from `EpochEmissionPolicy` is the ceiling of the whole
 Epoch Protection Budget (`economics::ProtectionBudgetSplit`). Consensus keeps
-the remainder and at least 60%; a pillar without verifiable work receives
-nothing, and unearned budget is never minted.
+the remainder and at least 60% in this model. A pillar without verifiable
+work should receive nothing. See [current reward settlement](../economics/staking-rewards-and-penalties.md#rewards)
+for the implemented inputs and limits.
 
 ## Historical preservation is protection work
 

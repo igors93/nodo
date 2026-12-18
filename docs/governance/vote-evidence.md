@@ -1,35 +1,40 @@
 # Governance Vote Evidence
 
-A governance decision should not be accepted unless it can be rebuilt from vote evidence.
+## Transaction authorization
 
-## Required vote context
+A `GOVERNANCE_VOTE` is an Ed25519 account transaction. The vote payload
+names a proposal, validator and choice. The transaction target must
+match the proposal ID. The [executor](../../src/node/ProtocolTransactionDomainExecutor.cpp)
+checks that the validator is eligible and the sender is its registered
+owner. If the owner is empty it requires the validator address itself.
 
-A vote record should bind:
+For [CLI voting](../../src/app/CommandLineInterface.cpp), supply the
+validator address with `--validator` and explicitly select the funded
+owner's Ed25519 key with `--key-id`. The default `local-validator`
+normally holds a BLS consensus key, which cannot sign an account transaction.
+The [default localnet keys](../security/key-management.md) also lack
+the genesis validator's owner key.
 
-- proposal id;
-- voter identity;
-- validator or voting weight context;
-- vote choice;
-- signature/public key material;
-- height or epoch context;
-- fee/accounting effect when applicable.
+## Recorded vote and tally
 
-## Verification
+[GovernanceExecutor](../../src/node/GovernanceExecutor.cpp) accepts one
+vote per validator within the [voting window](governance-overview.md).
+It stores the choice, weight, height, timestamp and transaction ID. The
+weight comes from the current registry and must be positive and at most
+the total eligible weight recorded at submission. The node does not
+freeze the individual weights or identities at submission.
 
-Vote verification should check:
+Quorum compares the sum of YES, NO and ABSTAIN weights to the recorded
+total. Approval requires positive YES plus NO weight and compares YES
+to that sum. Both comparisons accept equality at the proposal's ratio.
+These rules differ from the [consensus quorum](../protocol/consensus.md#quorum-rule).
 
-- valid proposal id;
-- valid voter identity;
-- valid signature;
-- no duplicate vote unless replacement rules allow it;
-- valid voting period;
-- valid weight context;
-- canonical serialization.
+## Derived evidence
 
-## Tally
-
-A tally should be deterministic. Given the same proposal and same canonical vote set, all nodes must compute the same result.
-
-## Audit rule
-
-Governance state should be rejected if the recorded decision cannot be reproduced from the proposal, vote evidence, tally rules, and execution record.
+For [treasury lifecycle verification](lifecycle-audit.md), the builder
+derives a [vote proof](../../src/economics/GovernanceVoteProof.cpp) by
+hashing the proposal ID, validator address, choice, weight, cast height
+and policy version. The vote record references the transaction ID.
+Checking this hash verifies consistency of the derived record. To check
+the sender signature and authorization, replay the signed transaction
+against the corresponding account and validator state.

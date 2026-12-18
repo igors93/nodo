@@ -1,25 +1,27 @@
 # Treasury Execution Evidence
 
-Treasury execution evidence proves that a treasury movement was authorized and applied correctly.
+The block pipeline snapshots governance statuses before execution.
+[TreasuryExecutionEvidenceBuilder](../../src/node/TreasuryExecutionEvidenceBuilder.cpp)
+compares them with the resulting statuses and considers proposals that
+became `EXECUTED` during the block.
 
-## Evidence should include
+For a treasury spend the builder reconstructs the
+[decided lifecycle](../governance/lifecycle-audit.md), derives the
+approval and reruns the [spending policy](treasury-policy.md). It skips
+entries for which it cannot build a decision, obtain approval or
+validate the spend. The evidence ID hashes the proposal ID bytes under
+`TREASURY/EVIDENCE-ID`. Each entry carries the proposal, approval, policy,
+pre-spend treasury account, execution height and time, epoch spending
+input, spend record and governance approval context.
 
-- proposal id;
-- governance decision id;
-- execution id;
-- recipient;
-- amount;
-- treasury balance before/after;
-- height/epoch context;
-- policy checks passed;
-- signer/executor context;
-- ledger record;
-- state commitment effect.
+## Finalized section
 
-## Governance requirement
+[FinalizedTreasurySectionValidator](../../src/node/FinalizedTreasurySectionValidator.cpp)
+accepts an empty section. For nonempty sections it checks evidence
+validity, governance context, matching counts and corresponding spend
+IDs. Spend records alone fail validation. These section checks cannot
+establish completeness or conservation of account balances on their own.
 
-Treasury execution must be linked to governance lifecycle evidence unless the protocol explicitly defines a narrow emergency path. Any emergency path must be separately documented, bounded, and auditable.
-
-## Audit rule
-
-A finalized block containing treasury execution should be rejected if the treasury effect cannot be reproduced from policy, governance evidence, ledger records, and state transition.
+See the [execution tests](../../tests/node/TreasuryGovernanceExecutionE2ETests.cpp)
+and [section tests](../../tests/node/FinalizedTreasurySectionTests.cpp)
+for examples of the two paths.

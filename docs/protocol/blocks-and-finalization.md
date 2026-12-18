@@ -1,54 +1,67 @@
 # Blocks and Finalization
 
-A block should become part of canonical history only after it passes validation and receives sufficient finality evidence.
-
 ## Block lifecycle
 
-```text
-transaction admission
-      ↓
-mempool selection
-      ↓
-block proposal
-      ↓
-state-transition preview
-      ↓
-validator voting
-      ↓
-PRECOMMIT quorum certificate
-      ↓
-finalized block artifact
-      ↓
-persistence and manifest update
-      ↓
-reload/audit verification
-```
+1. `NodeDaemon::maybeProposeBlock` checks the scheduled proposer, then
+   asks `NodeOrchestrator::produceBlock` for a candidate.
+2. `BlockProductionPhase` selects transactions and adds eligible slashing
+   records and any required settlement records. It can trim user records
+   when the draft exceeds canonical block limits. On ordinary heights
+   without pending evidence the producer requires at least one transaction.
+3. The producer executes the draft to compute state and receipt roots,
+   constructs the committed block and validates it. `BlockProposalPhase`
+   signs the proposal commitment, broadcasts the full proposal and returns
+   the bytes for local delivery.
+4. A receiving node checks the [proposal and vote rules](consensus.md).
+   `BlockFinalizationPhase` groups PRECOMMITs by authenticated reason,
+   selects the group with the highest eligible weight and asks
+   `QuorumCertificateBuilder` to build a certificate for that block.
+5. `RuntimeBlockPipeline::commitCertifiedBlock` applies the certified block
+   to a staged copy and persists it when a data directory is configured.
+   It publishes the copy only after the persistence call succeeds. The
+   daemon announces a finalization record and a block after success.
+
+The local development command `block produce` uses a separate single-signer
+path. It builds one PRECOMMIT and checks the same quorum requirement.
+It cannot substitute for a multi-validator network test.
 
 ## Validation before voting
 
-Validators should not vote for a block unless the block passes deterministic checks, including:
+[BlockHeader](../../src/core/BlockHeader.cpp) encodes height, parent ID,
+timestamp, ordered record count and root, and optional state and receipt
+roots. The block ID hashes the encoded header under `BLOCK`. The signed
+proposal header adds the genesis, proposer, round, proposal time and any
+PREVOTE justification commitment. The network and validator-set fields
+of a V1 header are absent from this development block header.
 
-- previous block reference;
-- transaction signature and nonce rules;
-- fee/minimum-fee policy;
-- state-transition execution;
-- coin-lot ownership validation;
-- protocol-domain record validation;
-- resulting state root and receipt root consistency.
+The event loop checks chain extension, the candidate transition and epoch
+reward records before selecting the candidate. In protocol-commitment mode
+`BlockStateTransitionValidator` compares both recomputed roots for
+non-genesis blocks. [Coin-lot verification](../economics/coin-lots.md)
+is optional in the preview API. Canonical block size limits and the
+producer's transaction-count setting are distinct. Enforcement of the
+latter by all validators remains open in [roadmap 3.10](../roadmap.md).
 
 ## Finalized artifacts
 
-A finalized artifact must be sufficient for replay and audit. It should include consensus evidence and all protocol-domain records that affect state.
-
-The artifact digest covers the complete canonical artifact, including the block,
-quorum certificate, finalized record, monetary and governance sections, rewards,
-treasury records, and slashing evidence. Peers must verify this digest against
-the decoded artifact before import.
+The local artifact stores the block, post-state commitment, QC, finalized
+record, supply delta, and derived audit sections for rewards, fees,
+validator lifecycle, governance, treasury and penalties. The artifact
+digest in [FinalizedBlockArtifact.cpp](../../src/node/FinalizedBlockArtifact.cpp)
+hashes a binary encoding of its fields. The finalized record alone carries
+neither the full block nor every audit section.
 
 ## QC persistence
 
-Quorum certificates should be persisted so that restart and fast sync can verify finality without relying on volatile memory.
+The artifact contains the PRECOMMIT QC used on reload and in the live
+[sync path](networking-and-sync.md). The separate `sync/qc/` store can
+receive a matching finalization record through gossip. Its presence at
+every height is not a prerequisite for serving the canonical block from
+the artifact.
 
 ## Rejection principle
 
-A node should reject a finalized artifact if its state transition, consensus evidence, canonical serialization, or protocol-domain records cannot be verified.
+A certificate does not waive state validation. The pipeline can reject a
+certified block or return a persistence error. A coordinated halt and
+recovery policy for these failures remains open in roadmap 3.14.
+See [storage and reload](../architecture/storage-and-reload.md).

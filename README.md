@@ -46,7 +46,7 @@ The design target is simple:
 
 ## Core Principles
 
-Nodo follows the Proof-of-Protection rule set:
+The [roadmap](docs/roadmap.md) tracks gaps between these design goals and current behavior.
 
 | Principle | Meaning |
 | --- | --- |
@@ -63,239 +63,90 @@ See [Proof of Protection](docs/overview/proof-of-protection.md) for the deeper m
 
 ## Features
 
-Implemented foundations include:
-
-- localnet development pipeline with initialization, transaction submission, local PRECOMMIT-backed block production, finalization, reload, and audit;
-- CMake-based C++20 build with CTest-discovered protocol tests;
-- strict storage schema validation and atomic persistence helpers (`AtomicFile` crash-safe writes);
-- canonical finalized artifacts with monetary, treasury, governance, validator, and slashing sections;
-- authoritative state-transition execution before block votes and unified canonical replay of accounts plus protocol domains into deterministic state/receipts roots, with coin lot ownership validation and CoinLot registry digest included in the state root commitment;
-- OpenSSL Ed25519 user signatures and blst BLS12-381 validator signatures;
-- BFT consensus with Quorum Certificate (QC) requiring 2/3+ validator weight from PRECOMMIT votes only;
-- durable QC persistence: `FinalizedBlockRecordStore` writes each QC proof atomically to `{dataDir}/sync/qc/{height}.qc`, reloads all records at startup, and restores the in-memory `BlockFinalizationRegistry` — making the fast-path `QC_REQUIRED` sync mode functional across restarts;
-- P2P message, gossip, loopback, TCP, encrypted peer-channel, sync, and peer-rate-limiter foundations;
-- distributed node daemon with transaction gossip relay, block proposal relay with proposer authentication, PREVOTE/PRECOMMIT voting, finalized artifact QC verification, and a real JSON-RPC public API at `POST /rpc`;
-- treasury policy, spend validation, execution evidence, and finalized treasury audit;
-- governance vote proof, vote evidence, vote-set audit, tally, decision audit, lifecycle persistence, and lifecycle-backed treasury approval;
-- slashing evidence for conflicting votes and proposer equivocation with deterministic penalty effects across ValidatorPenaltyLedger, ValidatorRegistry and StakingRegistry;
-- testnet-candidate readiness and operator diagnostics foundations.
-
-## Current Status
-
-| Area | Status |
+| Area | What the development node does |
 | --- | --- |
-| Localnet runtime | Implemented for development and testing. |
-| Testnet candidate | Foundations exist; safety gates and diagnostics are active. |
-| Mainnet | Blocked by design. Not suitable for production use. |
-| QC persistence | Fully implemented; QC proofs survive node restart. |
-| Block sync | Fast-path (`QC_REQUIRED`) and persistent-path both implemented and tested. |
-| P2P networking | Real socket/gossip transport, peer authentication, discovery, banning/quarantine, rate limiting and eclipse protection are implemented and tested; live distributed consensus over TCP (proposer selection, two-phase prevote/precommit, view change on timeout) is implemented and tested; see the [roadmap](docs/roadmap.md) for the consensus and network hardening still required. |
-| Keys and custody | Local development keys exist; production custody is not ready. |
-| Governance | Vote evidence and lifecycle audit foundations exist; public governance workflow is still in development. |
-| Treasury | Evidence-backed execution validation exists; production operator process is still in development. |
-| Economics | Monetary, reward, protection, penalty, and supply-audit foundations exist; CoinLot validation wired into block preview and state root; final economic activation is not complete. |
+| Accounts and blocks | Executes transactions and protocol records, commits state and receipt roots, persists finalized artifacts and replays history. Coin-lot checks are optional preview functionality. The live commitment omits a complete lot ledger. |
+| Consensus | Uses a frozen validator set, linear voting weight, PREVOTE and PRECOMMIT. Finality requires strictly more than two thirds of the weight in PRECOMMITs. Locks, vote admission, crash recovery and progress under faults still require work. |
+| Networking | Runs authenticated TCP peer sessions, gossip, sequential block sync and a local RPC service. Public deployment, snapshot installation and bounded history remain open. |
+| Economics | Includes development issuance, fee splits, validator penalties, governance and treasury execution records. The supply, governance and penalty invariants have known gaps. |
+| Keys | Uses Ed25519 user and peer identities and BLS12-381 validator signatures with proofs of possession. Localnet keys are deterministic. Production custody is unavailable. |
+
+See [current capabilities and compatibility](docs/status.md) for operating limits.
+The [V1 specification](docs/spec/protocol-v1.md) describes a future incompatible protocol.
 
 ## Quick Start
 
-### Windows PowerShell
+Follow the [build guide](docs/getting-started/build.md) to install dependencies.
+From the repository root, use one of these single-configuration builds.
 
-```powershell
-$env:BLST_ROOT="$env:USERPROFILE\.nodo\deps\blst"
-.\scripts\cmake_build.bat
-.\scripts\cmake_test_all.bat
-.\build\nodo.exe help
-```
-
-### Linux, macOS, Git Bash, or MSYS2
+### Linux or macOS
 
 ```bash
-export BLST_ROOT="$HOME/.nodo/deps/blst"
-./scripts/cmake_build.sh
 ./scripts/cmake_test_all.sh
 ./build/nodo help
 ```
 
-If `blst` is not installed, see [Build](docs/getting-started/build.md).
-
-## Build
-
-`VERSION` is the software release source used by CMake. The wire protocol
-version is defined separately in `include/config/ProtocolVersion.hpp`; a
-software patch release does not imply a protocol change.
-
-Prerequisites:
-
-- CMake 3.20 or newer;
-- a C++20 compiler;
-- OpenSSL libcrypto development files;
-- external `blst` headers and library, installed outside this repository;
-- network access on the first configure, when CMake fetches standalone Asio and nlohmann/json.
-
-Windows:
-
-```powershell
-.\scripts\cmake_build.bat
-```
-
-Linux/macOS/MSYS2:
-
-```bash
-./scripts/cmake_build.sh
-```
-
-The binary is written to:
-
-```text
-build/nodo.exe   # Windows
-build/nodo       # Unix-like environments
-```
-
-## Run Tests
-
-Windows:
+### Windows PowerShell with MinGW
 
 ```powershell
 .\scripts\cmake_test_all.bat
+.\build\nodo.exe help
 ```
 
-Linux/macOS/MSYS2:
-
-```bash
-./scripts/cmake_test_all.sh
-```
-
-CTest can also be run directly:
-
-```bash
-ctest --test-dir build/cmake --output-on-failure
-```
+Both test wrappers configure and build before running CTest in `build/cmake`.
+See [testing](docs/getting-started/testing.md) for direct CTest, diagnostics,
+fuzzing and the executable documentation checks.
 
 ## CLI / Node Commands
 
-Common localnet flow:
+1. [Initialize, submit, finalize, reload and audit one block](docs/getting-started/verified-commands.md#create-and-reopen-localnet).
+   Keep the explicit test timestamps. The built-in genesis can be ahead of
+   your machine clock.
+2. [Check storage and compatibility](docs/architecture/storage-and-reload.md).
+   Preserve older directories. The current migration command cannot upgrade them.
+3. [Start an observer or validator](docs/operations/tcp-node-runtime.md).
+   Both need an Ed25519 peer identity. A loadable default validator key can
+   enable signing automatically. Use a separate user-only directory for an observer.
+4. [Run the four-validator devnet](docs/operations/local-testnet.md) to exercise
+   consensus across peers. The local `block produce` helper exercises a single node.
 
-```bash
-build/nodo init --network localnet --data-dir .nodo
-build/nodo keys create --network localnet --data-dir .nodo
-build/nodo tx submit --data-dir .nodo
-build/nodo block produce --data-dir .nodo
-build/nodo node reload --network localnet --data-dir .nodo
-build/nodo chain audit --data-dir .nodo
-build/nodo status --data-dir .nodo
-build/nodo diagnostics --network localnet --data-dir .nodo
-```
+See the [CLI reference](docs/getting-started/cli.md) and
+[network profiles](docs/operations/networks-and-data-directory.md).
+Keep [JSON-RPC](docs/development/json-rpc-public-api.md) and
+[health and metrics](docs/development/metrics-health-observability.md)
+private. The service has no built-in operator authentication.
 
-Network profiles:
+## Version sources
 
-- `localnet`: development runtime path;
-- `testnet-candidate`: official pre-testnet profile with safety gates;
-- `mainnet`: intentionally blocked.
-
-More commands are documented in [CLI](docs/getting-started/cli.md).
-
-The official public protocol API is JSON-RPC 2.0 over HTTP at `POST /rpc`; REST routes remain available for local operational diagnostics and backward-compatible tooling. Operational health and metrics are exposed at `GET /health`, `GET /metrics`, `GET /metrics/prometheus`, and JSON-RPC methods `nodo_getHealth` / `nodo_getMetrics`. See [JSON-RPC public API](docs/development/json-rpc-public-api.md) and [metrics/health observability](docs/development/metrics-health-observability.md).
-
-## Project Structure
-
-| Path | Purpose |
-| --- | --- |
-| `apps/cli/` | CLI executable entrypoint. |
-| `include/` | Public headers for protocol, runtime, economics, storage, P2P, and utilities. |
-| `src/app/` | Command-line orchestration and local operator flows. |
-| `src/core/` | Blocks, transactions, account state, validators, and state-transition foundations. |
-| `src/consensus/` | Votes, rounds, quorum certificates, finalization, and proposer scheduling. |
-| `src/economics/` | Monetary policy, treasury, governance, protection rewards, supply audit, and penalties. |
-| `src/node/` | Runtime, storage/reload, finalized artifacts, QC persistence, diagnostics, readiness, and chain audit. |
-| `src/p2p/` | Messages, gossip, TCP/loopback transport, sync, encryption, and peer limiting. |
-| `src/storage/` | Atomic files, block storage, evidence stores, and persistence helpers. |
-| `tests/` | CTest-discovered module tests with shared module runners; each test keeps its `{module}_{TestFile}` CTest name. |
-| `scripts/` | Build, test, cleanup, and dependency helper scripts. |
-| `docs/` | Project documentation. |
-
-### Storage Layout
-
-```text
-{dataDirectory}/
-  storage_schema.nodo       storage schema version
-  manifest.nodo             finalized height, hash and state root
-  genesis.nodo              network genesis document
-  blocks/                   finalized block artifacts
-  mempool/                  persistent pending transactions
-  peers/local_peer.nodo     local peer identity
-  runtime/runtime_snapshot.nodo
-  sync/qc/<height>.qc       persisted finality evidence
-
-```
-
-Each `.qc` file is written atomically via temp file + rename. On startup, all `.qc` files are loaded and the in-memory `BlockFinalizationRegistry` is restored before sync or consensus resumes.
+[VERSION](VERSION) supplies CMake's software version.
+[ProtocolVersion.hpp](include/config/ProtocolVersion.hpp) controls wire compatibility.
+[StorageSchemaVersion.cpp](src/storage/StorageSchemaVersion.cpp) controls data-directory
+compatibility. The [version table](docs/status.md#compatibility) is checked against these sources.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    CLI["CLI / App"] --> Runtime["Node Runtime"]
-    Runtime --> Storage["Storage and Reload"]
-    Runtime --> Core["Core State Transition"]
-    Runtime --> Consensus["Consensus and Finality"]
-    Runtime --> P2P["P2P Foundations"]
-    Consensus --> QCStore["FinalizedBlockRecordStore\n(sync/qc/{height}.qc)"]
-    QCStore --> SyncPath["Block Sync\n(QC_REQUIRED fast-path)"]
-    Core --> Economics["Economics"]
-    Economics --> Treasury["Treasury Evidence"]
-    Economics --> Governance["Governance Lifecycle"]
-    Storage --> Audit["Reload and Chain Audit"]
-    Governance --> Treasury
+    CLI["CLI / App"] --> Daemon["NodeDaemon"]
+    Daemon --> Orchestrator["NodeOrchestrator"]
+    Orchestrator --> P2P["Transport, gossip and block sync"]
+    Orchestrator --> Consensus["ConsensusEventLoop"]
+    Consensus --> Pipeline["RuntimeBlockPipeline"]
+    Pipeline --> State["Accounts and protocol domains"]
+    Pipeline --> Storage["FinalizedBlockStore"]
+    Storage --> Replay["RuntimeStateLoader and chain audit"]
 ```
 
-Read [Architecture Overview](docs/architecture/architecture-overview.md) and [Module Map](docs/architecture/module-map.md).
+The daemon ticks the orchestrator and consensus loop synchronously.
+The execution pipeline checks candidate transitions. The finalized block
+artifact includes the QC and finalization record. Reload and sync read those
+artifacts. Separate `sync/qc/<height>.qc` files may be written on gossip
+admission. They are optional. Individual file replacements and the finalization
+journal do not give a transaction across all files.
 
-### QC Persistence Flow
-
-`FinalizedBlockRecord` (containing the BLS12-381 Quorum Certificate) is persisted from three entry points and reloaded on startup:
-
-```text
-1. Consensus-driven finalization
-   ConsensusEventLoop → setFinalizedCallback
-     └── persistFinalizedRecord()    → sync/qc/{height}.qc
-
-2. Persistent-path batch sync
-   PersistentBlockStateSyncApplier::applyValidatedBatch
-     └── deserialize serializedFinalizedRecord from batch item
-     └── persistFinalizedRecord()    → sync/qc/{height}.qc
-
-3. Gossip-received finalized artifact
-   NodeDaemon::processFinalizedArtifacts
-     └── FinalizedBlockRecord::deserialize + verify QC
-     └── FinalizedBlockRecordStore::save()  → sync/qc/{height}.qc
-
-Startup reload
-   NodeOrchestrator::initOrLoad
-     └── FinalizedBlockRecordStore::loadAll()
-     └── BlockFinalizationRegistry::registerFinalizedBlock() (per record)
-```
-
-Sync responses built by `buildSyncResponseBatch()` include the serialized QC for each block, so receiving peers can verify finality without contacting a third party.
-
-### Daemon and Gossip Flow
-
-`NodeDaemon` wraps `NodeOrchestrator` and adds a tick-driven gossip processing layer:
-
-```text
-NodeDaemon.tick()
-  ├── NodeOrchestrator.tick()          — transport I/O, peer heartbeats, block sync
-  ├── processTransactionGossip()       — drain TRANSACTION_GOSSIP inbox
-  │     ├── SeenTransactionCache       — LRU+TTL dedup by payloadHash
-  │     ├── PersistentMempoolStore::deserializeGossip()          — decode + Ed25519 verify
-  │     ├── TransactionAdmissionValidator                       — account + domain admission
-  │     └── gossipBroadcast()          — relay if newly admitted
-  └── processFinalizedArtifacts()      — drain FINALIZED_BLOCK_ARTIFACT inbox
-        ├── FinalizedBlockRecord::deserialize()
-        ├── record.verify()            — QC check vs. local validator registry
-        ├── FinalizationRegistry::registerFinalizedBlock()
-        └── FinalizedBlockRecordStore::save()   — persist QC to disk
-```
-
-`NodeOrchestrator` ticks `ConsensusEventLoop` synchronously from the daemon loop. The event loop validates `BLOCK_PROPOSAL` messages, retains the active candidate outside the canonical chain, accumulates `PREVOTE` and `PRECOMMIT` `VALIDATOR_VOTE` messages, assembles a `QuorumCertificate` only from PRECOMMIT votes, and delegates the distributed-network append to `BlockFinalizer` after quorum. The local `block produce` command uses a DEVELOPMENT_LOCAL-only helper and is rejected on testnet-candidate and production network classes.
+Read the [architecture overview](docs/architecture/architecture-overview.md),
+[module map](docs/architecture/module-map.md) and
+[consensus description](docs/protocol/consensus.md) for the implementation paths.
 
 ## Documentation
 

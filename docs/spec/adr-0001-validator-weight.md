@@ -1,8 +1,9 @@
 # ADR 0001: Stake-proportional validator voting weight
 
-**Status:** accepted for the v1 design contract; the development runtime uses
-this weight function since `nodo/0.2` (and retains it in `nodo/0.5`). The remaining v1 state and consensus
-rules are tracked separately in the roadmap.
+**Status.** Accepted for v1. The development registry introduced linear
+weight in `nodo/0.2`. [ValidatorRegistry](../../src/core/ValidatorRegistry.cpp)
+computes eligible weight. The [live staking path](../economics/staking-rewards-and-penalties.md)
+still lacks the complete v1 proof of one-to-one locked-lot backing.
 
 ## Threat and decision
 
@@ -54,8 +55,8 @@ The current development registry uses one weight per stored stake raw unit,
 requires 0.01 NODO per eligible validator, rejects aggregate `u64` overflow,
 and rejects individual stake above the signed amount range. Registration,
 activation, unjailing, stake update and key rotation reject and roll back
-invalid updates. Protocol-version bumps separate peers and stored manifests;
-there is no in-place migration. Regression tests
+invalid updates. See the [version sources](../protocol/protocol-overview.md#which-version-runs)
+for current compatibility rules. Regression tests
 partition stake across keys, compare quorum thresholds and historical weight
 snapshots, and test the minimum and overflow boundary.
 

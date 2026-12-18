@@ -1,61 +1,68 @@
 # Networking and Sync
 
-Nodo includes TCP transport, gossip, peer policy, and sync foundations. Networking is part of the security boundary because peers may send malformed, duplicated, delayed, or malicious data.
-
 ## Network components
 
-- peer identity;
-- static peers;
-- TCP transport;
-- gossip relay;
-- peer exchange;
-- peer authentication;
-- rate limiting;
-- temporary bans and quarantine;
-- reconnect policy;
-- eclipse-resistance foundations;
-- block and state sync;
-- JSON-RPC public API.
+The daemon uses TCP, static peers, signed peer identity, encrypted sessions,
+gossip, peer exchange, rate limits, temporary penalties and reconnection.
+The development transport uses X25519, HKDF and AES-GCM. Its binary frame
+codec writes raw bytes for the nonce, ciphertext and authentication tag.
+Synchronous transport work shares the daemon tick with consensus.
+Transport review and nonblocking I/O remain open in [Phase 5](../roadmap.md).
 
 ## Peer admission
 
-A node should only admit peers that pass protocol-version, identity, network, and safety checks. Peer exchange should be bounded and authenticated to avoid untrusted peers filling all connection slots.
+Peer handshake checks and message admission are distinct. A connected peer
+can still supply a message that fails protocol, network, timestamp, size,
+replay, rate or payload checks. The peer's Ed25519 identity is separate
+from any BLS validator role.
 
 ## Gossip
 
-Gossip should avoid accepting or relaying invalid protocol data. The relay path must not bypass normal transaction, block, or vote validation.
+`NodeOrchestrator` drains the gossip inbox and applies inbound message
+policy. `NodeDaemon` handles transaction gossip, locally submitted pending
+transactions and finalization records. A governance operation travels as a
+transaction and takes effect only through block execution.
 
 ### Consensus relay
 
-Validators are not assumed to form a full mesh. Quorum needs more than two
-thirds of the voting weight ([ADR 0002](../spec/adr-0002-fault-model-and-quorum.md)),
-so a validator that only heard its direct peers could stall even with every
-validator online. `ConsensusEventLoop` therefore forwards consensus messages:
-
-- a vote is relayed, as `VALIDATOR_VOTE`, only when the local vote pool newly
-  accepts it: a valid signature from an eligible validator, for the current
-  height and the current or next round. A copy of a known vote is a duplicate,
-  so each node forwards each vote at most once and cycles stop. Stale,
-  invalid and conflicting votes are never forwarded; a double vote travels as
-  slashing evidence;
-- a block proposal is relayed once, when it passes verification and becomes
-  the candidate for the current round;
-- a relayed message goes to every peer except the one that delivered it, and
-  a node never relays its own loopback proposal.
-
-A relaying peer forwards one copy of every validator's votes, so the per-peer
-`VALIDATOR_VOTE` receive window is the network's
-`maxGossipMessagesPerPeerWindow` multiplied by the validator-set size. Other
-message types keep the single budget.
+- `ConsensusEventLoop` forwards a newly accepted vote as `VALIDATOR_VOTE`.
+  The collector considers the current height and current or next round.
+  Duplicates and conflicts rejected by the pool do not follow this relay
+  path. Under the development policy, pool acceptance alone does not verify
+  the vote signature or prove eligibility. See [consensus](consensus.md).
+- A proposal can be relayed when it becomes the current candidate. Loopback
+  proposals are excluded and the relay skips the delivering peer.
+- The per-peer `VALIDATOR_VOTE` window scales the base gossip budget by
+  validator count, with a minimum multiplier of one and a `uint32_t` cap.
+  Slashing evidence has separate admission and synchronization limits.
 
 ## Sync
 
-Sync should verify downloaded artifacts before accepting them. Fast sync and snapshot sync must still be tied to trusted finality evidence and canonical state commitments.
+A `FINALIZED_BLOCK_ARTIFACT` announcement contains a finalized record.
+If the block is missing, the daemon can initiate block sync. Serving
+`BLOCK_SYNC_REQUEST` reads the local artifact and checks its block ID
+against the runtime. A `BLOCK_SYNC_RESPONSE` batch includes the encoded
+block, root and embedded finality record. The current batch cap is one
+block. The orchestrator drains legacy `BLOCK_RESPONSE` messages without
+using them for canonical sync.
+
+`PersistentBlockStateSyncApplier::importFinalizedBatch` verifies and
+stages the certified transition, checks the rebuilt record and persists
+the result. Live catch-up does not install a peer-provided state snapshot
+as the durable replay base. The separate checkpoint verifier and history
+message codecs are covered in [ADR 0014](../spec/adr-0014-bounded-storage-and-proof-of-archival.md).
 
 ## Restart safety
 
-Consensus recovery, QC persistence, finalized block records, and manifest validation should allow a node to restart without accepting divergent history.
+An existing directory goes through [storage and reload](../architecture/storage-and-reload.md).
+The sync checkpoint is a local progress marker. A mismatch with the
+runtime tip causes the orchestrator to use the local tip for sync progress.
+It cannot serve as independent proof of finality.
 
 ## Public API
 
-External integrations should use JSON-RPC at `POST /rpc`. Operational REST endpoints may remain for health, metrics, diagnostics, and local tests.
+The RPC server accepts JSON-RPC at `POST /rpc` and `POST /jsonrpc` as
+well as REST routes. Keep access restricted. The server lacks separate
+authenticated administrative and public method classes. A proof response's
+local verification flag does not establish a trusted chain of headers or
+an account's complete path to the finalized state root.

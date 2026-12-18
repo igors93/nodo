@@ -1,42 +1,37 @@
 # Governance Overview
 
-Nodo governance exists to make protocol decisions auditable.
+The development node processes governance through signed transactions.
+[ProtocolTransactionDomainExecutor](../../src/node/ProtocolTransactionDomainExecutor.cpp)
+applies them in block order. The transaction ID of `GOVERNANCE_PROPOSE`
+identifies the proposal and the sender is the proposer. The proposal
+carries the voting delay, voting period, quorum and approval ratios.
 
-## Governance goals
+## Voting and decision
 
-- proposals are recorded canonically;
-- votes are signed and attributable;
-- tally rules are deterministic;
-- decisions can be rebuilt from evidence;
-- execution is linked to an approved decision;
-- treasury execution requires governance evidence when applicable.
+[GovernanceExecutor](../../src/node/GovernanceExecutor.cpp) records total
+eligible weight at submission. The first voting height is the submission
+height plus the delay. The last is the first plus the period minus one.
+Both ends are inclusive. Individual [votes and weights](vote-evidence.md)
+use the registry at execution.
 
-## Proposal types
+During block settlement the node advances governance to the next height
+using the block timestamp. After voting ends, insufficient quorum yields
+`EXPIRED` and insufficient approval with quorum yields `REJECTED`.
+Approved proposals take one of three paths.
 
-Current governance foundations support the following proposal categories:
+- **Text** is recorded on chain and marked `EXECUTED`.
+- **Parameter changes** are applied or queued until the effective height.
+  The runtime reads the governed minimum fee, but some replay paths use
+  the genesis fee. An execution record alone cannot show that every
+  consumer applied the same value at the same height.
+- **Treasury spending** enters `QUEUED_FOR_EXECUTION`. A later
+  `GOVERNANCE_EXECUTE` transaction must satisfy the timelock and
+  [spending policy](../treasury/treasury-policy.md).
 
-- parameter change;
-- treasury spend;
-- text proposal.
+## Scope
 
-## Lifecycle
-
-```text
-proposal
-   ↓
-vote evidence
-   ↓
-vote-set audit
-   ↓
-tally
-   ↓
-decision
-   ↓
-execution
-   ↓
-lifecycle audit
-```
-
-## Public governance status
-
-The implementation contains foundations for proposal, voting, decision, execution, and audit. Public governance is not final until quorum, timelocks, emergency powers, cancellation, veto, and operator procedures are fully specified.
+The [lifecycle audit](lifecycle-audit.md) reconstructs evidence for
+decided treasury spends. The [V1 specification](../spec/protocol-v1.md)
+sets a separate target for deposits, voting rules and policy activation.
+[Roadmap Phase 7](../roadmap.md) tracks the opening electorate, thresholds,
+parameter limits, propagation, historical replay and treasury controls.

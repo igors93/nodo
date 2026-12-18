@@ -1,60 +1,55 @@
 # Diagnostics and Observability
 
-Library diagnostics are emitted as one JSON object per line on the process's
-standard error stream, with `time_unix_ms`, `level`, `component`, and `message`
-fields. Set `NODO_LOG_LEVEL` to `TRACE`, `DEBUG`, `INFO`, `WARN` (default), or
-`ERROR` before starting a node. Library code does not write operational
-messages to standard output, so CLI command output remains parseable.
+## Offline checks
 
-Nodo exposes diagnostics through CLI, Python scenarios, REST operational endpoints, and JSON-RPC methods.
+Use the [CLI walkthrough](../getting-started/verified-commands.md) for the
+selected network and directory. On `testnet-candidate`, both
+`testnet readiness` and `diagnostics` **require an explicit `--key-id ID`**.
+Choose the validator key being evaluated. The development default is
+`local-validator`. An observer with only a peer identity can serve RPC
+without passing validator key readiness.
 
-## CLI diagnostics
+- `diagnostics` combines genesis, key policy and manifest data. Inbound and
+  outbound connection counts, discovery activity and import status are
+  placeholders in this command. Query a running daemon for live data.
+- `testnet readiness` uses manifest counts, safety and key checks. With
+  finalized blocks above height zero it attempts runtime reload and audit.
+  At genesis, chain and treasury checks have no finalized blocks to assess.
+  Read the `Readiness` field and individual check results. A report can
+  return exit code 0 while reporting `NOT_READY`.
 
-```bash
-./build/nodo testnet readiness --network testnet-candidate --data-dir .nodo
-./build/nodo diagnostics --network testnet-candidate --data-dir .nodo
-```
+## Live RPC
 
-## Health endpoints
+Use the [daemon's configured RPC endpoint](tcp-node-runtime.md). Call
+`rpc_methods` over JSON-RPC at `POST /rpc` or `POST /jsonrpc` to list the
+registered methods.
 
-Operational HTTP endpoints include:
+| HTTP GET | JSON-RPC method | Result |
+| --- | --- | --- |
+| `/status` | `nodo_getStatus` | Local tip, finalized height, round, peer counts, encrypted sessions and mempool size |
+| `/health` | `nodo_getHealth` | Status, healthy flag, reasons and metrics |
+| `/metrics` | `nodo_getMetrics` | Health status and metrics including governance, events, sync and runtime information |
+| `/metrics/prometheus` | `nodo_getPrometheusMetrics` | Prometheus text, returned as a string over JSON-RPC |
 
-```text
-GET /health
-GET /metrics
-GET /metrics/prometheus
-```
+HTTP 200 on the health route indicates a successful request. Inspect the
+report body. The [default health policy](../../include/node/HealthCheckService.hpp)
+uses **local tip height minus local finalized height** as its finality lag.
 
-JSON-RPC equivalents may include:
-
-```text
-nodo_getHealth
-nodo_getMetrics
-nodo_getPrometheusMetrics
-```
-
-## Health states
-
-| State | Meaning |
+| Status | Default conditions |
 | --- | --- |
-| `HEALTHY` | Runtime is valid, RPC is up, sync is healthy, and finality lag is within threshold. |
-| `DEGRADED` | Node is usable but has warnings such as sync failures or elevated finality lag. |
-| `UNHEALTHY` | Runtime is invalid, halted, or finality lag exceeds the unsafe threshold. |
+| `UNHEALTHY` | Invalid policy, invalid or halted runtime, or lag of at least 50 blocks |
+| `DEGRADED` | No unhealthy condition and at least one warning about unavailable RPC, unhealthy sync, a sync failure in the last 300 seconds or lag of at least five blocks |
+| `HEALTHY` | No warning or unhealthy condition |
 
-## Metrics should cover
+An isolated observer at genesis can report `HEALTHY` with zero authenticated
+peers. Check peer sessions and compare finalized heights and hashes across
+nodes separately. The health endpoint itself is unavailable if RPC failed
+to start.
 
-- chain height;
-- finalized height;
-- finality lag;
-- mempool size;
-- peer count;
-- validator count;
-- governance proposal counters;
-- event bus status;
-- sync status;
-- RPC status;
-- latest failure reason.
+## Logs
 
-## Purpose
-
-Observability should help operators detect unsafe state before it becomes a network incident.
+[Library logging](../../include/utils/Logger.hpp) emits one JSON object per
+line on standard error, with `time_unix_ms`, `level`, `component` and
+`message`. Set `NODO_LOG_LEVEL` before startup to `TRACE`, `DEBUG`, `INFO`,
+`WARN` (default) or `ERROR`. CLI errors can share that stream as plain text.
+Human-readable command results and password prompts use standard output.

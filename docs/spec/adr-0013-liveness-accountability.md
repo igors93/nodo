@@ -1,8 +1,9 @@
 # ADR 0013: Verifiable participation and bounded inactivity suspension
 
-**Status:** accepted Phase 1 v1 design decision. The C++ reference checks the
-accounting and boundary arithmetic. `nodo/0.x` does not implement this v1
-state transition or jail rule; Phase 2/4/6 migration is mandatory.
+**Status.** Accepted v1 design decision. [V1LivenessAccountability](../../src/consensus/V1LivenessAccountability.cpp)
+checks accounting and boundary arithmetic. The development runtime uses
+[epoch participation and scoring](../economics/staking-rewards-and-penalties.md#validator-score)
+and lacks this v1 suspension rule.
 
 ## What can be proved
 
@@ -122,14 +123,17 @@ records fit within the reserved system quarter even at maximum membership;
 other already-committed work is reserved before optional transactions. A
 parameter or set transition that cannot reserve all required work is invalid.
 
-Phase 2.1 encodes the tag-13 leaf and tag-10 record. Phase 4.8 must
+The [v1 codec](../../src/serialization/V1CanonicalCodec.cpp)
+encodes the tag-13 leaf and tag-10 record. Phase 4.8 must
 derive counters from independently verified parent QCs on production, vote,
 replay, import and snapshot paths. Phase 5.3 must prove the leaf at sync
 checkpoints. Phase 6.3 must apply bounded suspension and unjail; Phase 6.4
-must tie rewards to authenticated participation. The current development
-`ValidatorPenaltyRecord` accepts only double-sign score records; the
-`MANUAL_REVIEW` reason and score reason are removed. Neither this record nor
-an arbitrary score hash is a v1 slashing authorization.
+must tie rewards to authenticated participation. In the development node
+[ValidatorPenaltyRecord](../../src/economics/ValidatorPenaltyRecord.cpp)
+accepts `DOUBLE_SIGN` with `SCORE_REDUCTION`. The separate
+[slashing transition](../../src/node/CanonicalSlashingTransition.cpp)
+handles evidence-based stake deductions. A score record or hash cannot
+authorize a v1 slash.
 
 The [Cosmos SDK slashing implementation](https://github.com/cosmos/cosmos-sdk/blob/main/x/slashing/keeper/infractions.go)
 is a reference for deterministic signed-block windows, not authority for

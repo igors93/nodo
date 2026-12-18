@@ -768,9 +768,12 @@ replay, historical set verification, evidence after
 unbonding, competing QCs and crash-after-persist/before-broadcast. Fuzz
 decoders and compare a second implementation before public testnet. A v1
 genesis cannot be published until its concrete parameters, economic schedule,
-threat model and test vectors have independent review. Sections here are the
-target contract; the existing `nodo/0.x` text codecs, header and runtime do
-not satisfy it and MUST NOT be treated as v1-compatible.
+threat model and test vectors have independent review. The development
+node uses the [runtime binary profile](adr-0016-runtime-binary-profile.md)
+with prefix version 0, a different block header and BLS consensus
+signatures. It MUST NOT be treated as v1-compatible. The separate
+[v1 codec and vectors](adr-0008-canonical-binary.md#merkle-construction-and-implementation-boundary)
+do not activate this contract.
 
 Non-normative design references: the [Tendermint consensus
 specification](https://github.com/cometbft/cometbft/blob/main/spec/consensus/consensus.md)
@@ -779,7 +782,8 @@ describes PREVOTE/PRECOMMIT locks and proof-of-lock changes; the
 describes weighted priority rotation; the [CometBFT light-client
 specification](https://github.com/cometbft/cometbft/blob/main/spec/light-client/README.md)
 explains trusted checkpoints and validator-set verification. Nodo's v1
-single-height consensus state machine is formalized in
+single-height consensus rules have a bounded model in
 [ADR 0015](adr-0015-consensus-formal-model.md) and
-[`NodoConsensusV1.tla`](NodoConsensusV1.tla); Phase 4 runtime replacement and
+[`NodoConsensusV1.tla`](NodoConsensusV1.tla). The model checks leave
+post-stabilization progress open. Phase 4 runtime replacement and
 independent external BFT review remain mandatory before launch.

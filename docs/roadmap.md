@@ -34,13 +34,15 @@ All source locations below refer to the reviewed revision unless stated otherwis
 | 9 | Public testnet and external audits | Only a complete system can be audited and run by independent operators. | Blocked by 8 |
 | 10 | Mainnet readiness | Launch only after everything above is proven. | Blocked by 9 |
 
-## Audit of the current implementation
+## Audit of the implementation at `c5b788c`
 
 The review covered the 43 previously checked items, the [V1 contract](spec/protocol-v1.md),
 ADRs 0001–0016, source paths from admission through replay, tests, vectors and
 CI configuration. Twelve items were reopened and eleven were added. The
-31 retained checks are scoped below. Earlier issue descriptions and protocol
-versions under retained checks describe the original problem and its history.
+31 retained checks are scoped below. These counts refer to that review.
+Later resolutions appear under their item IDs. Problem statements under
+completed items describe the original findings. See the
+[compatibility table](status.md#compatibility) for current versions.
 This is a source and test review. Prior test counts below
 record historical runs. They do not establish the missing cases, independent
 BFT review, live deployment, crash tolerance or performance at scale.
@@ -91,29 +93,45 @@ that calls a reference helper alone cannot close an integration requirement.
   The repository has no `LICENSE` file, and the README says redistribution rights are undefined. Outside operators, auditors and contributors cannot legally rely on the code.
   *Fix:* choose and add a license and contributor terms.
 
-- [ ] **0.2 · Medium · Documentation contradicts the code.**
-  - The README links to `docs/PERSISTENT_BLOCK_STATE_SYNC.md`, which does not exist.
-  - The README storage layout (`manifest`, `schema`, `sync/checkpoint.conf`) contradicts [storage and reload](architecture/storage-and-reload.md) (`manifest.nodo`, `storage_schema.nodo`).
-  - The README says `ConsensusEventLoop` runs on a background thread, but `NodeDaemon` ticks it synchronously.
-  - The README has changelog-style sections appended after "License".
-  - [Testing](getting-started/testing.md) and [Build](getting-started/build.md) use `build` as the CTest directory, while the scripts use `build/cmake`.
-  - The [module map](architecture/module-map.md) assigns stake lifecycle to a `staking` module, but `src/staking` only contains `SecurityWeight`, and `StakingRegistry` lives in `src/node`.
-  - [Local testnet](operations/local-testnet.md) presents isolated nodes as a testnet (see 0.14).
+- [x] **0.2 · Medium · Align documentation with the running node.**
+  The [build and test guides](getting-started/testing.md), [module map](architecture/module-map.md),
+  [consensus](protocol/consensus.md), [storage and restart guide](architecture/storage-and-reload.md)
+  and [node roles](operations/tcp-node-runtime.md) describe the development
+  runtime separately from the V1 target and historical ADR decisions.
+  The [compatibility table](status.md#compatibility) follows the sources in 0.4.
 
-  *Fix:* do one pass to make the docs describe actual behavior, and add a Markdown link checker to CI.
-  **Reopened.** [Storage and reload](architecture/storage-and-reload.md) lines 51–57 still describe schema 2 and migration while `src/storage/StorageSchemaVersion.cpp:158–166` accepts schema 4. [TCP runtime](operations/tcp-node-runtime.md) line 55 requires both keys while `src/app/CommandLineInterface.cpp:2510–2549` allows a non-signing node. Align storage, restart, observer and validator instructions with CLI behavior. In CI run the documented commands against clean and older data directories and verify advertised versions. Link checking alone misses these errors. Depends on 0.4.
+  [CI](../.github/workflows/ci.yml) checks local Markdown links and anchors
+  and runs the [marked examples](getting-started/verified-commands.md)
+  against built executables on Linux GCC, macOS and Windows. The
+  [command tests](../scripts/check_documented_commands.py) compare versions,
+  persist and reopen a transaction and block, check the candidate genesis
+  ceremony, and restart an observer and validator with live RPC queries.
+  They verify rejection without rewriting a [schema 3 installation](../tests/fixtures/storage/schema-3)
+  from `b785d4b` and copies with historical, invalid or future schema files.
+  They also exercise obsolete key, artifact and genesis formats.
+
+  Local Windows validation passed the command and link checks, enabled
+  CTest suite and Python diagnostics. The full platform gate remains in
+  0.12. Differences between replay, CLI audit and profile checks are
+  documented and tracked in 3.6 and 3.15.
 
 - [x] **0.3 · Low · Build artifacts are committed.**
   `diagnostics/python/dist/*.whl`, `*.tar.gz` and `diagnostics/python/src/nodo_diag.egg-info/` are tracked.
   *Fix:* remove them and ignore them.
 
-- [x] **0.4 · Low · Version sources disagree.**
-  CMake declares `project(Nodo VERSION 0.1.0)`, the changelog is at `v0.1.3`, and the network profiles use protocol version `nodo/0.1`.
-  *Fix:* use a single software-version source, and keep the protocol version separate and explicit.
+- [x] **0.4 · Low · Separate software, wire and storage versions.**
+  [VERSION](../VERSION) supplies the software version to CMake.
+  [ProtocolVersion.hpp](../include/config/ProtocolVersion.hpp) supplies
+  `config::kProtocolVersion`. [StorageSchemaVersion.cpp](../src/storage/StorageSchemaVersion.cpp)
+  controls the current and minimum supported directory versions.
+  The changelog, network storage label and file wrapper suffixes are
+  independent of these compatibility checks. See [current status](status.md#compatibility).
 
 - [ ] **0.5 · Medium · Supply chain is partly unpinned.**
-  Asio is fetched by git tag without a hash in [`cmake/NodoDependencies.cmake`](../cmake/NodoDependencies.cmake); only nlohmann/json is pinned by SHA-256. blst is discovered from `$HOME` with no version check (CI uses v0.3.11). The first configure needs network access.
-  *Fix:* pin every dependency by hash, verify the blst version at configure time, and support offline or vendored builds.
+  The original findings concerned unverified downloads and blst discovery.
+  Asio and nlohmann/json downloads now have SHA-256 checks. Local source
+  overrides also permit [offline configuration](getting-started/build.md#offline-configuration).
+
   **Reopened.** `cmake/NodoDependencies.cmake:40–125` locates blst headers and the linked library separately. Checking header digests cannot attest the library. CI also resolves mutable references in `.github/workflows/ci.yml`. Derive headers and binary from the same pinned source or verify both artifacts, document allowed system packages, pin actions by commit and exercise an offline clean build and a mismatched-library rejection. Required by 0.12 and 8.5.
 
 - [x] **0.6 · Medium · No structured logging.**
@@ -150,18 +168,15 @@ that calls a reference helper alone cannot close an integration requirement.
   *Fix:* use a portable checked 128-bit helper, or document the supported compilers.
 
 - [ ] **0.12 · High · CI does not catch whole classes of bugs.**
-  - There is no ThreadSanitizer job, although the RPC server (4 Asio workers), the discovery thread and the transport share state.
-  - There is no fuzzing, no static analysis (clang-tidy, cppcheck, CodeQL), and no coverage report.
-  - Warnings are not errors.
-  - The Release build compiles but runs no tests.
-  - The real-TCP multi-node tests are disabled on Windows.
+  The original findings concerned concurrency checks, fuzzing, static
+  analysis, coverage, warning policy, Release runs and Windows networking.
+  See the [current job matrix](development/testing-strategy.md#ci-coverage).
 
-  *Fix:* add TSan, static analysis, coverage, `-Werror`, and Release test runs, plus fuzzing infrastructure (the fuzz targets come in 2.11).
   *Scope delivered previously.* TSan, cppcheck, coverage, Release CTest, `-Werror`, and a
   libFuzzer smoke target are configured. Windows now runs a real authenticated
   two-daemon TCP handshake test; process-isolated scenarios remain POSIX-only.
   The complete matrix remains an exit requirement.
-  **Reopened.** `.github/workflows/ci.yml:479–511` limits TSan to HTTP and socket delivery and coverage to quorum math and local import. The reports omit the concurrent daemon, discovery and consensus paths. Run representative concurrent workflows under TSan, report module coverage across the suite and include Python diagnostics. Require clean out-of-tree Debug and Release jobs with fixtures independent of working directory and umask. In particular `tests/crypto/KeyEncryptionServiceTests.cpp:449–463` must create private legacy fixtures compatible with `src/crypto/KeyStore.cpp:680–701` under ordinary and restrictive masks. Keep production permissions strict. Depends on 0.5 and 0.13.
+  **Reopened.** [The workflow](../.github/workflows/ci.yml) limits TSan to HTTP and socket delivery and coverage to quorum math and local import. The reports omit the concurrent daemon, discovery and consensus paths. Run representative concurrent workflows under TSan, report module coverage across the suite and include Python diagnostics. Require clean out-of-tree Debug and Release jobs with fixtures independent of working directory and umask. In particular `tests/crypto/KeyEncryptionServiceTests.cpp:449–463` must create private legacy fixtures compatible with `src/crypto/KeyStore.cpp:680–701` under ordinary and restrictive masks. Keep production permissions strict. Depends on 0.5 and 0.13.
 
 - [x] **0.13 · Low · No shared test framework.**
   All 327 test files define their own `main` and ad-hoc assertion helpers, and each builds a separate executable.
@@ -174,7 +189,7 @@ that calls a reference helper alone cannot close an integration requirement.
 - [x] **0.14 · Medium · The "local testnet" is not a network.**
   `scripts/testnet_local_multi_node.sh` runs `block produce` independently on each node. The result is N isolated chains with no consensus between them.
   *Fix:* build a real multi-validator devnet (`node run` with `--peer`, for example with docker compose) and run it in CI.
-  *Implemented:* `node_FourValidatorDevnetTests` launches four processes over authenticated TCP and checks common finality and persisted chain audit. Linux and macOS CTest jobs include it. The fork-based harness is POSIX-only. Archive CI evidence under 0.12.
+  *Implemented:* `node_FourValidatorDevnetTests` launches four processes over authenticated TCP and checks common finality and audits persisted chains using `auditLoadedRuntimeDevMode`. The harness skips the CLI epoch report checks (3.6). Linux and macOS CTest jobs include it. The fork-based harness is POSIX-only. Archive CI evidence under 0.12.
 
 **Exit gate:**
 - CI is green on Linux (GCC, Clang, ASan/UBSan, TSan), macOS and Windows, with `-Werror` and static analysis.
@@ -182,7 +197,7 @@ that calls a reference helper alone cannot close an integration requirement.
 - A license is present, dependencies are pinned, and logging is in place.
 - A devnet with at least 4 validators runs real networked consensus in CI.
 
-**Gate status** · Open on 0.2, 0.5 and 0.12. Require archived multi-platform results for the same revision, including the POSIX four-validator TCP devnet and sanitizer/static-analysis jobs.
+**Gate status** · Open on 0.5 and 0.12. Require archived multi-platform results for the same revision, including the POSIX four-validator TCP devnet and sanitizer/static-analysis jobs.
 
 ---
 
@@ -407,7 +422,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   *Implemented:* the development tree preserves leaf order, splits every
   subtree at the largest power of two below its size, uses distinct leaf and
   interior-node domains over raw 32-byte digests, and commits the nonempty
-  tree size with an eight-byte big-endian count in a separate root domain.
+  tree size in a separate root domain. The current binary profile writes
+  a four-byte big-endian count in `MerkleTree::countedRoot`.
   Ordinary and block-record inclusion proofs bind the leaf index and tree
   size and reject malformed paths, directions, placeholder hashes and header
   count mismatches. Sparse-tree proofs retain their fixed 256-bit key paths;
@@ -503,7 +519,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
 - [x] **2.10 · Medium · The key-file KDF is weak.**
   Key files use PBKDF2-HMAC-SHA256 with 200,000 iterations (`KeyEncryptionService::PBKDF2_ITERS`).
   *Fix:* Argon2id (or scrypt) with versioned parameters and a migration path.
-  *Completed:* replaced PBKDF2-HMAC-SHA256 with Argon2id v1.3 (RFC 9106) in `KeyEncryptionService` (`NODO_ENC_V2:argon2id;v=19;m=<KiB>;t=<iters>;p=<lanes>:<lower_hex>`), using OpenSSL 3.2+ `EVP_KDF("ARGON2ID")` natively with a bit-for-bit verified RFC 9106 portable fallback for OpenSSL 3.0 toolchains, 32-byte CSPRNG salt, 12-byte CSPRNG GCM nonce, and length-prefixed GCM AAD binding both `keyId` and the versioned KDF header. Default parameters are `v=19, m=65536 KiB (64 MiB), t=3, p=1`, with strict minimum/maximum resource bounds (`m` in `[19456, 262144]` KiB, `t` in `[2, 16]`, `p` in `[1, 8]`, `MAX_ENVELOPE_BYTES = 16384`) enforced before any KDF allocation; all derived keys and working buffers live in `SecureBuffer` and are cleansed via `OPENSSL_cleanse`. All new encrypted envelopes and `KeyStore` key files exclusively use Argon2id (`NODO_ENC_V2`); legacy `NODO_ENC_V1` PBKDF2 files remain readable for compatibility and can be safely migrated in place via `KeyEncryptionService::migrateEnvelope`, `KeyStore::migrateKeyEncryption` (with pre-commit constant-time private-key verification and atomic file replacement), and the CLI command `nodo keys migrate --key-id <id>`. RFC 9106 reference vector, cross-backend equivalence, wrong-password, tampering, corruption, DoS-parameter resistance, legacy compatibility, safe migration, and secure-wipe tests pass; the full Windows CTest run passed all 360 applicable tests (eight preexisting POSIX-only real-TCP tests remain disabled).
+  *Completed:* replaced PBKDF2-HMAC-SHA256 with Argon2id v1.3 (RFC 9106) in `KeyEncryptionService` (`NODO_ENC_V2:argon2id;v=19;m=<KiB>;t=<iters>;p=<lanes>:<lower_hex>`), using OpenSSL 3.2+ `EVP_KDF("ARGON2ID")` natively with a bit-for-bit verified RFC 9106 portable fallback for OpenSSL 3.0 toolchains, 32-byte CSPRNG salt, 12-byte CSPRNG GCM nonce, and length-prefixed GCM AAD binding both `keyId` and the versioned KDF header. Default parameters are `v=19, m=65536 KiB (64 MiB), t=3, p=1`, with strict minimum/maximum resource bounds (`m` in `[19456, 262144]` KiB, `t` in `[2, 16]`, `p` in `[1, 8]`, `MAX_ENVELOPE_BYTES = 16384`) enforced before any KDF allocation; all derived keys and working buffers live in `SecureBuffer` and are cleansed via `OPENSSL_cleanse`. New password-encrypted key files use Argon2id (`NODO_ENC_V2`). Local development keys can be plaintext. A legacy `NODO_ENC_V1` PBKDF2 envelope inside a supported `NODO_KEY_FILE_V4` file can be migrated in place via `KeyEncryptionService::migrateEnvelope`, `KeyStore::migrateKeyEncryption` (with pre-commit constant-time private-key verification and atomic file replacement), and the CLI command `nodo keys migrate --key-id <id>`. RFC 9106 reference vector, cross-backend equivalence, wrong-password, tampering, corruption, DoS-parameter resistance, legacy compatibility, safe migration, and secure-wipe tests pass; the full Windows CTest run passed all 360 applicable tests (eight preexisting POSIX-only real-TCP tests remain disabled).
 
 - [ ] **2.11 · High · Decoder coverage and independent vectors have gaps.**
   **Reopened.** The fuzz targets, corpus replay and independent V1 comparisons are useful evidence. `fuzz/BlockFuzzer.cpp:119–140` calls full proposal decoding. The earlier, independent `SignedBlockProposalMessage::decodeHeader` used by `src/node/consensus/ConsensusEventLoop.cpp:684–719` has a different acceptance boundary. `scripts/generate_runtime_profile_vectors.py:127–140` uses synthetic BLS bytes and a placeholder QC hash. Those fixtures check framing only.
@@ -543,7 +559,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   state overlays instead of copying the whole runtime.
 
 - [ ] **3.3 · Critical · Hot paths replay from genesis.**
-  `ProtocolStateTransition::replayNextBlock` calls `replayToTip`, which re-executes the whole chain; `GovernanceArtifactValidator` uses it. `RuntimeAccountStateBuilder` and `RuntimeStateVerifier` also replay to the tip.
+  On a cache miss `RuntimeAccountStateBuilder` can replay to the tip.
+  `RuntimeStateVerifier` also invokes `ProtocolStateTransition::replayToTip`.
+  `GovernanceArtifactValidator` now uses `replayStateFromRuntime` and `replayBlock`.
   *Fix:* validate from the persisted tip state, and keep full replay for audit only.
 
 - [ ] **3.4 · Critical · Height is used as a vector index.**
@@ -570,6 +588,11 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
 - [ ] **3.6 · Critical · Finalized state is published across multiple durability boundaries.**
   `src/node/FinalizedBlockStore.cpp:388–441,502–551,565–635` has a journal. Recovery compares the target against the manifest, conditionally removes mempool entries and clears the journal. It does not reconstruct every partially written component. Post-publication snapshot or pruning errors can still return failure to `src/node/RuntimeBlockPipeline.cpp:63–86`, which publishes the staged runtime only on success.
+  CLI block production writes both epoch reports after committing. Daemon
+  finalization and sync omit these writes. With finalized deltas, missing or
+  stale reports can fail [CLI audit](../src/node/ChainAuditor.cpp) after a
+  successful replay. Make reports reproducible from committed history and
+  test the same audit after CLI, daemon, sync and interrupted publication.
   Commit state, block, QC, indexes and manifest under one durable transaction. Distinguish failed preparation, durable publication and retryable maintenance. Reconcile memory and disk before any new vote. Kill and restart after each write, rename, journal removal and post-commit error for single and batch paths. Assert one tip, one QC and correct mempool membership. Depends on 3.1–3.4. Required by 3.7, 3.14–3.17 and 4.2.
 
 - [ ] **3.7 · High · No durability on Windows.**
@@ -608,7 +631,12 @@ phase gate. Each unresolved contradiction below blocks that gate.
   *Fix:* treat this as a consensus failure: halt with a clear operator alarm, and never diverge silently.
 
 - [ ] **3.15 · High · No general recoverable protocol migration.**
-  `src/node/history/StorageMigration.cpp` addresses history layout. `src/storage/StorageSchemaVersion.cpp` rejects earlier protocol layouts. A history conversion alone cannot prove the old state maps to the new rule set.
+  [StorageMigration](../src/node/history/StorageMigration.cpp) only confirms
+  the current schema. Profile checks also differ across entry points. On
+  localnet a stale manifest protocol can pass reload and audit while failing
+  status and daemon startup. See [restart checks](architecture/storage-and-reload.md#what-restart-checks).
+  Define a shared compatibility check before replay, enforce it across
+  these commands and keep the rejection tests for older directories.
   *Fix:* implement atomic, crash-recoverable storage migrations keyed by
   finalized protocol version and rule-set hash. Persist old codec/migration
   metadata for replay; verify input/output state roots, reject partial
@@ -956,7 +984,7 @@ These tracks start only if Phase 1 decided they are not needed at launch:
 These facilities exist in the development profile. The open integration and safety requirements above limit what operators may infer from them.
 
 - Localnet pipeline: init, key creation, transaction submission, local block production (development profiles only), reload, chain audit.
-- Finalized block artifacts, manifest and storage-schema validation, and QC persistence under `sync/qc/`.
+- Finalized artifacts carry the QC used by replay and sync. Gossip admission can also persist optional records under `sync/qc/`. Manifest and schema checks depend on the command.
 - Two-phase PREVOTE/PRECOMMIT voting with BLS12-381 votes, PRECOMMIT finality QCs, distinct PREVOTE justification certificates, and a consensus recovery store.
 - Ed25519 user signatures, BLS validator signatures, signing domains, and chain-ID checks in transaction authorization.
 - TCP transport with authenticated encrypted sessions, rate limits, temporary bans, an eclipse guard, peer exchange, and a reconnection policy.

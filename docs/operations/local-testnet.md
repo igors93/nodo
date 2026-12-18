@@ -1,76 +1,57 @@
 # Local Development Networks
 
-The legacy `testnet_local_multi_node.sh` script initializes separate local
-chains and produces blocks independently. It is an isolated-node smoke test,
-not a networked consensus test.
+## Four validators over TCP
 
-The four-validator devnet test launches four independent processes, connects
-them over authenticated loopback TCP, finalizes a common block, compares the
-finalized hash on every node, and audits each node's persisted chain. Run it
-after building:
+After [building the tests](../getting-started/build.md) on Linux or macOS,
+run the following from the repository root.
 
 ```bash
 ./scripts/devnet_real_four_node.sh
 ```
 
-The same test is registered as `node_FourValidatorDevnetTests` in CTest and
-runs on Linux and macOS CI. The process harness currently uses POSIX `fork`;
-Windows CI does not run this test.
+The [wrapper](../../scripts/devnet_real_four_node.sh) selects
+`node_FourValidatorDevnetTests` in CTest. It uses `build/cmake` unless
+`NODO_CMAKE_DIR` selects another configured build. Check that CTest reports
+one executed and passing test. The process harness requires POSIX `fork`
+and is disabled on Windows.
 
-## Purpose
+The [test](../../tests/node/FourValidatorDevnetTests.cpp) starts four
+validator processes with a shared fixture genesis a few seconds before the
+current time. Each node must authenticate three peers on loopback TCP. The
+test submits a signed transfer to one node, waits for height 1 on all four,
+compares block hashes, stops the processes and audits every persisted chain.
+The [test harness](../../tests/common/RealTcpNodeTestSupport.hpp) uses
+`auditLoadedRuntimeDevMode`, which skips the CLI's [persisted report checks](../architecture/storage-and-reload.md#what-restart-checks).
+It removes its temporary directories. This exercises one height of network
+consensus. Long-running public testnet validation remains a [roadmap](../roadmap.md)
+requirement.
 
-The isolated-node script validates:
+## Single-validator CLI exercise
 
-- independent data directories;
-- local genesis initialization;
-- key creation;
-- local transaction and block production;
-- reload;
-- chain audit;
-- per-node logs.
+For a persistent directory that you can inspect, use the
+[verified CLI flow](../getting-started/verified-commands.md). Its
+`block produce` helper signs locally. The default `localnet` profile has
+one bootstrap validator. Creating extra directories or keys cannot turn
+that genesis into a four-validator network.
 
-Neither local harness replaces a public multi-operator testnet.
+## Legacy isolated-node script
 
-## Prerequisites
+[`testnet_local_multi_node.sh`](../../scripts/testnet_local_multi_node.sh)
+creates separate directories and invokes local CLI commands independently.
+It never starts peer listeners. It relies on host time and can fail during
+production when the clock precedes the built-in local genesis or multiple
+blocks receive the same timestamp. Use the timestamped walkthrough for a
+repeatable single-node test.
 
-Build the binary first:
+The default root is `testnet/local`, configurable with `NODO_TESTNET_DIR`.
+A fresh run deletes the selected node directories and truncates their logs.
+`--resume` skips initialization and key creation only for directories
+containing `manifest.nodo`. `--clean` deletes the **entire configured root**.
+Use only a dedicated disposable path.
 
-```bash
-./scripts/cmake_build.sh
-```
-
-## Run
-
-```bash
-./scripts/testnet_local_multi_node.sh
-```
-
-## Useful options
-
-```bash
-# Resume existing data directories
-./scripts/testnet_local_multi_node.sh --resume
-
-# Clean local testnet data
-./scripts/testnet_local_multi_node.sh --clean
-```
-
-## Environment variables
-
-| Variable | Default | Meaning |
+| Variable | Default | Scope |
 | --- | --- | --- |
-| `NODO_TESTNET_DIR` | `<repo>/testnet/local` | Root directory for local nodes. |
-| `NODO_NODE_COUNT` | `4` | Number of local nodes. |
-| `NODO_BLOCKS` | `3` | Blocks produced per node. |
-| `NODO_BASE_PORT` | `30330` | First TCP port. |
-| `NODO_BUILD_JOBS` | `1` | Parallel build jobs. |
-
-Example:
-
-```bash
-NODO_NODE_COUNT=6 NODO_BLOCKS=5 ./scripts/testnet_local_multi_node.sh
-```
-
-## Audit
-
-The script should end by confirming reload and chain audit. Any mismatch indicates a protocol, storage, or local environment problem that should be investigated before continuing.
+| `NODO_NODE_COUNT` | 4 | Independent directories |
+| `NODO_BLOCKS` | 3 | Local blocks attempted per directory |
+| `NODO_BASE_PORT` | 30330 | First endpoint written to peer metadata |
+| `NODO_BUILD_JOBS` | 1 | Build jobs if the executable is missing |

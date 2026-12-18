@@ -1,8 +1,8 @@
 # ADR 0005: Compact, body-independent block header
 
-**Status:** accepted Phase 1 design decision. The incompatible `nodo/0.6`
-development split is implemented; canonical v1 bytes and authenticated
-header-only sync remain Phase 2 and Phase 5 gates.
+**Status.** Accepted v1 design decision. The development network split
+header and body at `nodo/0.6`. Its current binary header differs from
+the v1 contract. Authenticated header-only sync remains a Phase 5 gate.
 
 ## Decision
 
@@ -59,23 +59,18 @@ finality or data availability.
 
 ## Development migration and boundaries
 
-`nodo/0.6` removes records from `Block::headerPayload` and moves them into
-the serialized block body. Its compact text header commits the height,
-parent hash, timestamp, record count, ordered record Merkle root, receipt
-root and state root. Record leaves include index and byte length, so changing
-execution order changes the block ID. Canonical full-block decoding compares
-the recomputed header and serialization byte for byte. Snapshot readers can
-hash and validate header metadata without embedding the body. Development
-transaction proofs bind the canonical record bytes, its index and ID to the
-root in that header. This is an
-incompatible wire and persisted-block change; `nodo/0.5` artifacts require
-a fresh development genesis.
+The historical `nodo/0.6` split removed records from the header. The
+current [BlockHeader](../../src/core/BlockHeader.cpp) uses [runtime binary
+profile](adr-0016-runtime-binary-profile.md) kind 3. It encodes height,
+parent hash, timestamp, record count, ordered record Merkle root, optional
+state root and optional receipt root. The runtime block ID is
+`H("BLOCK", header.encode())`. Full block decoding checks the reconstructed
+header. Indexed record leaves bind order.
 
-The development header does **not** yet contain the v1 chain, proposer,
-validator-set, parameter, parent-QC or evidence commitments. Its text hash
-and BLS-based QC are also not v1. Phase 2.1 supplies the separate v1 codec
-and hash domains; Phase 4.8 must bind consensus validation and epoch
-transitions to the new fields, and Phase 5.6 must deliver bounded,
-checkpoint-anchored transition and inclusion proofs. Until then,
-`light_getHeaders` is a diagnostic development endpoint, not an independent
-trust anchor.
+The development header lacks the v1 chain, proposer, validator-set,
+parameter, parent-QC and separate evidence commitments. The signed
+proposal adds context outside that block header. Runtime finality uses
+BLS certificates. The separate v1 codec alone cannot enforce the new
+fields in live validation. Phases 4 and 5 still require integration,
+authenticated transitions and bounded checkpoint-based proofs.
+Treat `light_getHeaders` as a [diagnostic endpoint](../development/json-rpc-public-api.md).

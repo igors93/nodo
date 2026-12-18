@@ -1,8 +1,9 @@
 # ADR 0011: Fixed-function v1 without smart-contract execution
 
-**Status:** accepted Phase 1 design decision. It constrains the future v1
-contract; the `nodo/0.8` development runtime is not v1. Phase 2.1 and the
-execution gates in Phase 3 must implement the whole v1 contract before launch.
+**Status.** Accepted for v1. The development runtime uses its own
+[transaction and execution paths](../protocol/transactions-and-state.md).
+The v1 reference codec enforces the closed type registry. Roadmap 2.1
+and Phase 3 still require the full v1 contract in live execution.
 
 ## Decision
 
@@ -56,11 +57,12 @@ deterministic output under the existing block, transaction and system-work
 limits. The implementation must use the same dispatch and rejection rules
 in mempool admission, block production, voting, replay, sync and import.
 
-The checked `V1FixedFunctionPolicy` is a Phase 1 reference for the closed
-payload/action shapes and amount classes. It does not replace signature,
-state, governance, fee or typed-codec validation. Phase 2.1 makes its rules
-part of the canonical transaction decoder, and Phase 3 must remove
-every permissive fallback in live execution paths before v1 activation.
+[V1FixedFunctionPolicy](../../src/consensus/V1FixedFunctionPolicy.cpp)
+checks payload and action shapes and amount classes. The
+[v1 codec](../../src/serialization/V1CanonicalCodec.cpp) invokes it for
+encoding and decoding. Signature, state, governance and fee validation
+remain separate requirements. Phase 3 must remove every permissive
+fallback in live execution before v1 activation.
 
 ## Future programmable version
 

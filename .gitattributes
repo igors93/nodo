@@ -1,2 +1,4 @@
 # Fuzz inputs are exact bytes; never convert their line endings.
 fuzz/regressions/** binary
+# Canonical legacy directory files have byte-sensitive line endings.
+tests/fixtures/storage/**/*.nodo -text
