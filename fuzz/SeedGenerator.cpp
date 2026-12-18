@@ -26,11 +26,13 @@
 #include "node/history/CheckpointBootstrap.hpp"
 #include "node/history/HistoryStore.hpp"
 #include "node/history/HistorySyncMessages.hpp"
+#include "p2p/DiscoveryService.hpp"
 #include "p2p/PeerReconnectionPolicy.hpp"
 #include "p2p/TcpTransportFrameCodec.hpp"
 #include "p2p/TransportFrameCodec.hpp"
 #include "serialization/ProtocolMessageCodec.hpp"
 #include "serialization/V1CanonicalCodec.hpp"
+#include "../tests/common/HashTestSupport.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -198,32 +200,32 @@ void addConsensusObjects(Corpus &corpus, const core::Block &block) {
         justification);
   };
   const consensus::ProposerEquivocationEvidence equivocation(
-      proposal(kTime).serialize(), proposal(kTime + 1).serialize(), address,
+      proposal(kTime).encode(), proposal(kTime + 1).encode(), address,
       block.index(), 1, block.hash(), crypto::sha256("other"), kTime + 2);
 
-  corpus.add("vote", 2, "vote", vote(crypto::sha256("a")).serialize());
-  corpus.add("vote", 3, "double-vote", evidence.serialize());
-  corpus.add("vote", 4, "equivocation", equivocation.serialize());
-  corpus.add("vote", 5, "record", evidence.toRecord().serialize());
+  corpus.add("vote", 2, "vote", vote(crypto::sha256("a")).encode());
+  corpus.add("vote", 3, "double-vote", evidence.encode());
+  corpus.add("vote", 4, "equivocation", equivocation.encode());
+  corpus.add("vote", 5, "record", evidence.toRecord().encode());
   corpus.add("vote", 6, "announcement",
              node::SlashingEvidenceAnnouncement("localnet", "nodo-localnet-1",
                                                 "node-a", evidence, kTime + 2)
-                 .serialize());
+                 .encode());
   corpus.add("vote", 7, "inventory",
              node::SlashingEvidenceInventory("localnet", "nodo-localnet-1",
                                              "node-a", {evidence.evidenceId()},
                                              kTime + 2)
-                 .serialize());
+                 .encode());
   corpus.add("vote", 8, "request",
              node::SlashingEvidenceRequest("localnet", "nodo-localnet-1",
                                            "node-a", evidence.evidenceId(),
                                            kTime + 2)
-                 .serialize());
+                 .encode());
   corpus.add("vote", 9, "response",
              node::SlashingEvidenceResponse("localnet", "nodo-localnet-1",
                                             "node-a", evidence, kTime + 2)
-                 .serialize());
-  corpus.add("block", 4, "proposal", proposal(kTime).serialize());
+                 .encode());
+  corpus.add("block", 4, "proposal", proposal(kTime).encode());
 }
 
 void addTransactionPayloads(Corpus &corpus) {
@@ -240,25 +242,26 @@ void addTransactionPayloads(Corpus &corpus) {
   corpus.add("transaction", 4, "registration",
              core::ValidatorRegistrationPayload(key.publicKey(), "fuzz-meta",
                                                 proof)
-                 .serialize());
+                 .encode());
   corpus.add("transaction", 5, "rotation",
              core::ValidatorKeyRotationPayload(address, key.publicKey(),
                                                "fuzz-meta", 5, "fuzz-reason",
                                                proof)
-                 .serialize());
+                 .encode());
   corpus.add("transaction", 6, "proposal",
              core::GovernanceProposalPayload::parameterChange(
                  "title", "description", "MINIMUM_FEE_RAW", "100", 50)
-                 .serialize());
+                 .encode());
   corpus.add("transaction", 7, "vote",
-             core::GovernanceVotePayload("fuzz-proposal", address,
+             core::GovernanceVotePayload(crypto::sha256("fuzz-proposal"), address,
                                          core::GovernanceVoteChoice::YES)
-                 .serialize());
+                 .encode());
 }
 
 // The payload of every economic ledger record type.
 void addLedgerPayloads(Corpus &corpus) {
   const utils::Amount amount = utils::Amount::fromRawUnits(500);
+  const auto hash = [](const char *label) { return crypto::sha256(label); };
   const auto add = [&](int decoder, const std::string &name,
                        const std::string &text) {
     corpus.add("block", 8, "payload-" + name, prefixed(decoder, text));
@@ -266,42 +269,44 @@ void addLedgerPayloads(Corpus &corpus) {
   add(0, "work",
       economics::ValidationWorkRecord(
           "validator-a", 1, economics::ValidationWorkType::VALIDATE_BLOCK,
-          economics::ValidationWorkResult::ACCEPTED, "target", "evidence", 1,
+          economics::ValidationWorkResult::ACCEPTED, hash("target"),
+          hash("evidence"), 1,
           kTime)
-          .serialize());
+          .encode());
   add(1, "score",
       economics::ValidatorScoreRecord(
           "validator-a", 1, 50, 60,
-          economics::ValidatorScoreReason::CONSISTENT_VALIDATION, "evidence",
+          economics::ValidatorScoreReason::CONSISTENT_VALIDATION,
+          hash("evidence"),
           kTime)
-          .serialize());
+          .encode());
   add(2, "epoch",
-      economics::ProtectionEpoch(1, 1, 10, amount, amount, 10000).serialize());
+      economics::ProtectionEpoch(1, 1, 10, amount, amount, 10000).encode());
   add(3, "reward",
       economics::GenesisRewardRecord(
           4, "validator-a", amount,
-          economics::GenesisRewardReason::NETWORK_PROTECTION, "summary",
-          "NODO_EPOCH_EMISSION_POLICY_V1", "block", kTime)
-          .serialize());
+          economics::GenesisRewardReason::NETWORK_PROTECTION, hash("summary"),
+          "NODO_EPOCH_EMISSION_POLICY_V1", hash("block"), kTime)
+          .encode());
   add(4, "penalty",
       economics::ValidatorPenaltyRecord(
           "validator-a", 1, 2, 60, 50,
           economics::ValidatorPenaltyReason::DOUBLE_SIGN,
-          economics::ValidatorPenaltyAction::SCORE_REDUCTION, "evidence",
-          crypto::sha256("a"), crypto::sha256("b"), "signature-a",
-          "signature-b", kTime)
-          .serialize());
+          economics::ValidatorPenaltyAction::SCORE_REDUCTION, hash("evidence"),
+          crypto::sha256("a"), crypto::sha256("b"), nodo::test::testHash("signature-a"),
+          nodo::test::testHash("signature-b"), kTime)
+          .encode());
   add(5, "mint",
-      economics::MintRecord("mint-1", "auth-1", "nodo1recipient", amount,
+      economics::MintRecord(hash("mint-1"), hash("auth-1"), "recipient", amount,
                             economics::MintReason::GENESIS_ALLOCATION, 1, 10,
-                            "block", kTime)
-          .serialize());
+                            hash("block"), kTime)
+          .encode());
   add(6, "evidence",
       economics::ProtocolEvidence(
-          "evidence-1", economics::ProtocolEvidenceType::P2P_INVALID_MESSAGE,
-          "peer-a", "node-a", 100, 1, "p2p.invalid_message", "sha256:abc",
+          hash("evidence-1"), economics::ProtocolEvidenceType::P2P_INVALID_MESSAGE,
+          "peer-a", "node-a", 100, 1, "p2p.invalid_message", hash("payload"),
           "Message failed validation.", kTime)
-          .serialize());
+          .encode());
 }
 
 // Blocks, certificates, checkpoints and snapshots of a chain finalized by the
@@ -315,9 +320,9 @@ void addChainObjects(Corpus &corpus) {
     const std::string name = "height-" + std::to_string(height);
     const node::FinalizedBlockArtifact artifact = chain.artifact(height);
     const core::Block &block = artifact.block();
-    corpus.add("block", 1, name + "-codec", block.serialize());
-    corpus.add("block", 2, name + "-block", block.serialize());
-    corpus.add("block", 3, name + "-record", block.records().front().serialize());
+    corpus.add("block", 1, name + "-block", block.encode());
+    corpus.add("block", 2, name + "-header", block.header().encode());
+    corpus.add("block", 3, name + "-record", block.records().front().encode());
     corpus.add("block", 5, name + "-list",
                serialization::ProtocolMessageCodec::encodeBlockList({block}));
     std::ifstream file(node::FinalizedBlockStore::blockFilePath(
@@ -327,39 +332,36 @@ void addChainObjects(Corpus &corpus) {
                std::string((std::istreambuf_iterator<char>(file)),
                            std::istreambuf_iterator<char>()));
     corpus.add("quorum_certificate", 1, name + "-certificate",
-               artifact.quorumCertificate().serialize());
+               artifact.quorumCertificate().encode());
     corpus.add("quorum_certificate", 2, name + "-finalized",
-               artifact.finalizedRecord().serialize());
+               artifact.finalizedRecord().encode());
 
     const core::Transaction transaction =
-        core::Transaction::deserialize(block.records().front().payload());
+        core::Transaction::decode(block.records().front().payload());
     corpus.add("transaction", 1, name + "-transaction",
-               transaction.serialize());
+               transaction.encode());
     corpus.add("transaction", 2, name + "-signatures",
-               transaction.signatureBundle().serialize());
+               transaction.signatureBundle().encode());
     corpus.add(
         "transaction", 3, name + "-gossip",
-        node::PersistentMempoolStore::serializeForGossip(
-            transaction,
-            transaction.signatureBundle().signatures().front().publicKey(),
-            kTime));
+        node::PersistentMempoolStore::encodeForGossip(transaction, kTime));
     corpus.add("network_message", 14, name + "-batch",
                node::PersistentBlockStateSyncCodec::encodeBlockSyncBatch(
                    node::PersistentBlockSyncBatch(
                        "node-a", height, height,
                        {node::PersistentBlockSyncItem(
                            height, block.hash(), block.previousHash(),
-                           block.serialize(), artifact.postStateRoot(), kTime,
-                           artifact.finalizedRecord().serialize())},
+                           block.encode(), artifact.postStateRoot(), kTime,
+                           artifact.finalizedRecord().encode())},
                        kTime)));
   }
   addConsensusObjects(corpus, chain.artifact(1).block());
   corpus.add("block", 6, "none",
-             consensus::ProposalJustification::none().serialize());
+             consensus::ProposalJustification::none().encode());
   corpus.add("block", 6, "unlock",
              consensus::ProposalJustification::unlockQuorumCertificate(
                  chain.artifact(1).quorumCertificate())
-                 .serialize());
+                 .encode());
 
   const auto checkpoint = store.latestCheckpoint();
   if (!checkpoint.has_value()) {
@@ -371,7 +373,7 @@ void addChainObjects(Corpus &corpus) {
     throw std::runtime_error("the seed chain produced no snapshot or segment");
   }
   const node::FastSyncSnapshot &state = snapshot->state();
-  corpus.add("snapshot", 0, "state", state.serialize());
+  corpus.add("snapshot", 0, "state", state.encode());
   corpus.add("snapshot", 1, "full", snapshot->encode());
   const node::PersistentSnapshotSyncManifest manifest(
       "node-a", state.blockHeight(), state.blockHash(), state.stateRoot(),
@@ -430,21 +432,26 @@ void addNetworkMessages(Corpus &corpus) {
              node::PersistentBlockStateSyncCodec::encodeCheckpoint(
                  node::PersistentSyncCheckpoint::genesis(hash, hash, kTime)));
   corpus.add("network_message", 16, "peer-exchange",
-             p2p::PeerExchangeService::serializePayload(
-                 {{"node-a", "127.0.0.1:19001", "fingerprint-a"},
-                  {"node-b", "127.0.0.1:19002", "fingerprint-b"}}));
-  const std::string sender =
-      ";senderId=node-a;senderUdpPort=19001;senderTcpPort=19002";
-  corpus.add("network_message", 17, "ping",
-             "KADEMLIA_MSG{type=PING" + sender + "}");
-  corpus.add("network_message", 17, "find-node",
-             "KADEMLIA_MSG{type=FIND_NODE" + sender + ";targetId=node-b}");
-  corpus.add("network_message", 17, "neighbors",
-             "KADEMLIA_MSG{type=NEIGHBORS" + sender +
-                 ";neighbors=node-b|127.0.0.1|1|2,node-c|127.0.0.1|3|4}");
-  corpus.add("network_message", 18, "peer", std::string("node-b|127.0.0.1|1|2"));
-  corpus.add("network_message", 19, "challenge", fuzz::genuineChallenge());
-  corpus.add("network_message", 19, "hello", fuzz::genuineHello());
+             p2p::PeerExchangeService::encodePayload(
+                 {{"node-a", p2p::PeerEndpoint("127.0.0.1", 19001).serialize(),
+                   crypto::sha256("fingerprint-a")},
+                  {"node-b", p2p::PeerEndpoint("127.0.0.1", 19002).serialize(),
+                   crypto::sha256("fingerprint-b")}}));
+  p2p::DiscoveryDatagram datagram;
+  datagram.senderId = "node-a";
+  datagram.senderUdpPort = 19001;
+  datagram.senderTcpPort = 19002;
+  corpus.add("network_message", 17, "ping", datagram.encode());
+  datagram.type = p2p::DiscoveryDatagram::Type::FIND_NODE;
+  datagram.targetId = "node-b";
+  corpus.add("network_message", 17, "find-node", datagram.encode());
+  datagram.type = p2p::DiscoveryDatagram::Type::NEIGHBORS;
+  datagram.targetId.clear();
+  datagram.neighbors = {{"node-b", "127.0.0.1", 1, 2, 0},
+                        {"node-c", "127.0.0.1", 3, 4, 0}};
+  corpus.add("network_message", 17, "neighbors", datagram.encode());
+  corpus.add("network_message", 18, "challenge", fuzz::genuineChallenge());
+  corpus.add("network_message", 18, "hello", fuzz::genuineHello());
 
   using Frames = p2p::EncryptedPeerChannelCodec;
   const auto frame = fuzz::sealedFrame("fuzz");
@@ -457,7 +464,7 @@ void addNetworkMessages(Corpus &corpus) {
 }
 
 void addHistoryMessages(Corpus &corpus) {
-  const std::string id(64, 'a');
+  const crypto::Hash256 id = crypto::sha256("fuzz-id");
   const std::vector<node::HistorySyncMessage> messages{
       node::CheckpointRequest{1, 0},
       node::CheckpointResponse{2, {1, 2, 3}},

@@ -1,6 +1,8 @@
 #ifndef NODO_ECONOMICS_PROTOCOL_EVIDENCE_HPP
 #define NODO_ECONOMICS_PROTOCOL_EVIDENCE_HPP
 
+#include "crypto/Hash256.hpp"
+#include <string_view>
 #include <cstdint>
 #include <string>
 
@@ -46,44 +48,47 @@ public:
     ProtocolEvidence();
 
     ProtocolEvidence(
-        std::string evidenceId,
+        crypto::Hash256 evidenceId,
         ProtocolEvidenceType evidenceType,
         std::string subjectId,
         std::string sourceId,
         std::uint64_t blockHeight,
         std::uint64_t epoch,
         std::string ruleId,
-        std::string payloadDigest,
+        crypto::Hash256 payloadDigest,
         std::string reason,
         std::int64_t createdAt
     );
 
-    const std::string& evidenceId() const;
+    const crypto::Hash256& evidenceId() const;
     ProtocolEvidenceType evidenceType() const;
     const std::string& subjectId() const;
     const std::string& sourceId() const;
     std::uint64_t blockHeight() const;
     std::uint64_t epoch() const;
     const std::string& ruleId() const;
-    const std::string& payloadDigest() const;
+    const crypto::Hash256& payloadDigest() const;
     const std::string& reason() const;
     std::int64_t createdAt() const;
 
     bool isValid() const;
     const std::string& rejectionReason() const;
 
-    std::string serialize() const;
-    static ProtocolEvidence deserialize(const std::string& serialized);
+
+    // Canonical bytes of the runtime binary profile (ADR 0016).
+    std::string encode() const;
+    // Throws for anything but the canonical bytes of one valid object.
+    static ProtocolEvidence decode(std::string_view bytes);
 
 private:
-    std::string m_evidenceId;
+    crypto::Hash256 m_evidenceId;
     ProtocolEvidenceType m_evidenceType;
     std::string m_subjectId;
     std::string m_sourceId;
     std::uint64_t m_blockHeight;
     std::uint64_t m_epoch;
     std::string m_ruleId;
-    std::string m_payloadDigest;
+    crypto::Hash256 m_payloadDigest;
     std::string m_reason;
     std::int64_t m_createdAt;
     bool m_valid;

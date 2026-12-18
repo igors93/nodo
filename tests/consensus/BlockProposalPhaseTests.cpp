@@ -12,6 +12,7 @@
 #include "p2p/LoopbackTransport.hpp"
 #include "p2p/PeerMessage.hpp"
 #include "../common/ConsensusPhaseTestFixtures.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <memory>
@@ -63,7 +64,7 @@ struct TestGossipMesh {
         , transport(bus)
         , mesh(
               p2p::GossipMeshConfig(nodeId, "localnet", "chain-localnet", "1",
-                                    genesisId, 60, 2, 100, 50),
+                                    nodo::test::testHash(genesisId), 60, 2, 100, 50),
               transport
           )
     {}
@@ -79,7 +80,7 @@ void testProposalSucceedsWithValidBlock() {
         consensus::BlockProductionPhase::produce(runtime, prodConfig);
     require(candidate.produced(), "Need a produced block to test proposal phase.");
 
-    TestGossipMesh tgm("prop-node", genesis.deterministicId());
+    TestGossipMesh tgm("prop-node", genesis.deterministicId().toHex());
 
     const crypto::KeyPair kp =
         crypto::KeyPair::createDeterministicBls12381KeyPair("prop-val");
@@ -111,7 +112,7 @@ void testProposalHasNoSideEffectsOnChain() {
         consensus::BlockProductionPhase::produce(runtime, prodConfig);
     require(candidate.produced(), "Need a produced block.");
 
-    TestGossipMesh tgm("prop-node", genesis.deterministicId());
+    TestGossipMesh tgm("prop-node", genesis.deterministicId().toHex());
     const crypto::KeyPair kp =
         crypto::KeyPair::createDeterministicBls12381KeyPair("prop-val");
     const crypto::Bls12381SignatureProvider provider;

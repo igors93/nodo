@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_SECURITY_CHECKPOINT_HPP
 #define NODO_NODE_SECURITY_CHECKPOINT_HPP
 
+#include "crypto/Hash256.hpp"
 #include "node/LockedStakePosition.hpp"
 #include "node/SecurityScore.hpp"
 #include "utils/Amount.hpp"
@@ -23,7 +24,7 @@ public:
         utils::Amount lockedStake,
         std::uint64_t securityScoreRecordCount,
         std::string reason,
-        std::string sourceDigest
+        crypto::Hash256 sourceDigest
     );
 
     const std::string& validatorAddress() const;
@@ -33,10 +34,13 @@ public:
     utils::Amount lockedStake() const;
     std::uint64_t securityScoreRecordCount() const;
     const std::string& reason() const;
-    const std::string& sourceDigest() const;
+    const crypto::Hash256& sourceDigest() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/ValidatorSecurityCheckpoint", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_validatorAddress;
@@ -46,7 +50,7 @@ private:
     utils::Amount m_lockedStake;
     std::uint64_t m_securityScoreRecordCount;
     std::string m_reason;
-    std::string m_sourceDigest;
+    crypto::Hash256 m_sourceDigest;
 };
 
 class ValidatorSecurityCheckpointBuilder {

@@ -25,8 +25,10 @@ namespace nodo::crypto {
 
 namespace {
 
-constexpr const char* KEY_FILE_VERSION_V3 =
-    "NODO_KEY_FILE_V3";
+// V4: the address is derived with the domain-separated hash of ADR 0016. An
+// older file names another address for the same key and is refused.
+constexpr const char* KEY_FILE_VERSION_V4 =
+    "NODO_KEY_FILE_V4";
 
 constexpr const char* KEY_INDEX_VERSION =
     "NODO_KEY_INDEX_V1";
@@ -45,7 +47,7 @@ serialization::KeyValueFileView parseKeyFileDocument(
     serialization::KeyValueFileView document =
         serialization::KeyValueFileCodec::parseView(
             contents,
-            KEY_FILE_VERSION_V3
+            KEY_FILE_VERSION_V4
         );
 
     document.requireOnlyFields(
@@ -228,7 +230,7 @@ std::string StoredKeyMetadata::serializePublic() const {
         << ";provider=" << m_provider
         << ";networkProfile=" << m_networkProfile
         << ";encryptionLevel=" << keyEncryptionLevelToString(m_encryptionLevel)
-        << ";publicKeyFingerprint=" << m_publicKey.fingerprint()
+        << ";publicKeyFingerprint=" << m_publicKey.fingerprint().toHex()
         << ";address=" << m_address
         << ";createdAt=" << m_createdAt
         << "}";
@@ -1046,7 +1048,7 @@ SecureBuffer KeyStore::keyFileContents(
 
     SecureBuffer contents;
     serialization::KeyValueFileCodec::serializeTo(
-        KEY_FILE_VERSION_V3,
+        KEY_FILE_VERSION_V4,
         {
             {"keyId", keyId},
             {"algorithm", algorithm},

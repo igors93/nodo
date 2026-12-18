@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_MONETARY_FIREWALL_HPP
 #define NODO_NODE_MONETARY_FIREWALL_HPP
 
+#include "crypto/Hash256.hpp"
 #include "config/NetworkParameters.hpp"
 #include "economics/MonetaryPolicy.hpp"
 #include "utils/Amount.hpp"
@@ -26,8 +27,10 @@ public:
   const std::string &reason() const;
 
   bool isValid() const;
-  std::string deterministicId() const;
-  std::string serialize() const;
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
+  // H("AUDIT/MonetaryFirewallRule", encode()).
+  crypto::Hash256 digest() const;
 
   static MonetaryFirewallRule protocolDefault();
 
@@ -53,7 +56,10 @@ public:
   utils::Amount supplyAfter() const;
 
   bool isValid() const;
-  std::string serialize() const;
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
+  // H("AUDIT/SupplyLedgerSnapshot", encode()).
+  crypto::Hash256 digest() const;
 
 private:
   std::uint64_t m_blockHeight;
@@ -71,7 +77,7 @@ public:
   MonetaryFirewallAudit(std::string status, SupplyLedgerSnapshot supplyLedger,
                         utils::Amount annualMintLimit,
                         utils::Amount annualMintUsedBefore,
-                        utils::Amount annualMintUsedAfter, std::string policyId,
+                        utils::Amount annualMintUsedAfter, crypto::Hash256 policyId,
                         std::string reason);
 
   static MonetaryFirewallAudit notEvaluated();
@@ -81,12 +87,15 @@ public:
   utils::Amount annualMintLimit() const;
   utils::Amount annualMintUsedBefore() const;
   utils::Amount annualMintUsedAfter() const;
-  const std::string &policyId() const;
+  const crypto::Hash256&policyId() const;
   const std::string &reason() const;
 
   bool passed() const;
   bool isValid() const;
-  std::string serialize() const;
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
+  // H("AUDIT/MonetaryFirewallAudit", encode()).
+  crypto::Hash256 digest() const;
 
 private:
   std::string m_status;
@@ -94,7 +103,7 @@ private:
   utils::Amount m_annualMintLimit;
   utils::Amount m_annualMintUsedBefore;
   utils::Amount m_annualMintUsedAfter;
-  std::string m_policyId;
+  crypto::Hash256 m_policyId;
   std::string m_reason;
 };
 

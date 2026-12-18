@@ -1,10 +1,12 @@
 #ifndef NODO_NODE_GOVERNANCE_HPP
 #define NODO_NODE_GOVERNANCE_HPP
 
+#include "crypto/Hash256.hpp"
 #include "node/ControlledIssuance.hpp"
 #include "node/ProtectionTreasury.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -36,7 +38,10 @@ public:
 
     bool active() const;
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/GovernancePolicySnapshot", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_status;
@@ -60,7 +65,7 @@ public:
         std::uint32_t requiredApprovalBasisPoints,
         std::uint64_t timelockBlocks,
         std::string reason,
-        std::string sourcePolicyDigest
+        crypto::Hash256 sourcePolicyDigest
     );
 
     const std::string& actionType() const;
@@ -70,11 +75,14 @@ public:
     std::uint32_t requiredApprovalBasisPoints() const;
     std::uint64_t timelockBlocks() const;
     const std::string& reason() const;
-    const std::string& sourcePolicyDigest() const;
+    const crypto::Hash256& sourcePolicyDigest() const;
 
     bool active() const;
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/GovernanceActionGuard", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_actionType;
@@ -84,7 +92,7 @@ private:
     std::uint32_t m_requiredApprovalBasisPoints;
     std::uint64_t m_timelockBlocks;
     std::string m_reason;
-    std::string m_sourcePolicyDigest;
+    crypto::Hash256 m_sourcePolicyDigest;
 };
 
 class GovernanceSummary {
@@ -100,7 +108,7 @@ public:
         std::uint64_t executableProposalCount,
         std::uint64_t executedProposalCount,
         std::string reason,
-        std::string sourceGuardDigest
+        crypto::Hash256 sourceGuardDigest
     );
 
     static GovernanceSummary notEvaluated();
@@ -113,11 +121,14 @@ public:
     std::uint64_t executableProposalCount() const;
     std::uint64_t executedProposalCount() const;
     const std::string& reason() const;
-    const std::string& sourceGuardDigest() const;
+    const crypto::Hash256& sourceGuardDigest() const;
 
     bool active() const;
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/GovernanceSummary", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_status;
@@ -128,7 +139,7 @@ private:
     std::uint64_t m_executableProposalCount;
     std::uint64_t m_executedProposalCount;
     std::string m_reason;
-    std::string m_sourceGuardDigest;
+    crypto::Hash256 m_sourceGuardDigest;
 };
 
 class Governance {
@@ -177,7 +188,7 @@ public:
         std::uint64_t approvedProposalCount,
         std::uint64_t executableProposalCount,
         std::uint64_t executedProposalCount,
-        const std::string& governanceStateDigest
+        const std::optional<crypto::Hash256>& governanceStateDigest
     );
 
     static bool samePolicy(

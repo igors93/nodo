@@ -1,4 +1,5 @@
 #include "economics/TreasurySpendValidator.hpp"
+#include "serialization/CanonicalWriter.hpp"
 
 #include <limits>
 #include <sstream>
@@ -129,8 +130,8 @@ TreasurySpendValidationResult TreasurySpendValidator::validateSpend(
     if (approval.proposalId() != proposal.proposalId()) {
       return TreasurySpendValidationResult::rejected(
           TreasurySpendStatus::APPROVAL_MISMATCH,
-          "approval.proposalId (" + approval.proposalId() +
-              ") does not match proposal.proposalId (" + proposal.proposalId() +
+          "approval.proposalId (" + approval.proposalId().toHex() +
+              ") does not match proposal.proposalId (" + proposal.proposalId().toHex() +
               ")");
     }
   }
@@ -211,14 +212,16 @@ TreasurySpendValidationResult TreasurySpendValidator::validateSpend(
   const utils::Amount balanceAfter = utils::Amount::fromRawUnits(
       balanceBefore.rawUnits() - proposal.amount().rawUnits());
 
-  // Deterministic spend id encodes the full execution context so that the same
-  // proposal cannot produce an identical spend record under different
-  // conditions.
-  const std::string spendId = "spend:" + proposal.proposalId() + ":" +
-                              std::to_string(currentBlockHeight) + ":" +
-                              std::to_string(proposal.requestedEpoch()) + ":" +
-                              proposal.recipientAddress() + ":" +
-                              std::to_string(proposal.amount().rawUnits());
+  // The spend ID commits the full execution context, so the same proposal
+  // cannot produce an identical spend record under different conditions.
+  serialization::CanonicalWriter spendContext;
+  spendContext.writeHash(proposal.proposalId());
+  spendContext.writeUInt64(currentBlockHeight);
+  spendContext.writeUInt64(proposal.requestedEpoch());
+  spendContext.writeString(proposal.recipientAddress());
+  spendContext.writeInt64(proposal.amount().rawUnits());
+  const crypto::Hash256 spendId =
+      crypto::taggedHash("TREASURY/SPEND-ID", spendContext.bytes());
 
   const TreasurySpendRecord spendRecord(
       spendId, proposal.proposalId(), proposal.recipientAddress(),

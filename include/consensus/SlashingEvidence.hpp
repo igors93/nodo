@@ -4,10 +4,12 @@
 #include "consensus/ValidatorVoteRecord.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/CryptoPolicy.hpp"
+#include "crypto/Hash256.hpp"
 #include "crypto/SignatureProvider.hpp"
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::consensus {
@@ -37,28 +39,29 @@ class SlashingEvidenceRecord {
 public:
   SlashingEvidenceRecord();
 
-  SlashingEvidenceRecord(std::string evidenceId, SlashingEvidenceType type,
-                         std::string validatorAddress, std::string payloadHash,
+  SlashingEvidenceRecord(crypto::Hash256 evidenceId, SlashingEvidenceType type,
+                         std::string validatorAddress,
+                         crypto::Hash256 payloadHash,
                          SlashingEvidenceSeverity severity,
                          std::int64_t createdAt);
 
-  const std::string &evidenceId() const;
+  const crypto::Hash256 &evidenceId() const;
   SlashingEvidenceType type() const;
   const std::string &validatorAddress() const;
-  const std::string &payloadHash() const;
+  const crypto::Hash256 &payloadHash() const;
   SlashingEvidenceSeverity severity() const;
   std::int64_t createdAt() const;
 
   bool isValid() const;
-  std::string serialize() const;
+  std::string encode() const;
 
-  static SlashingEvidenceRecord deserialize(const std::string &serialized);
+  static SlashingEvidenceRecord decode(std::string_view bytes);
 
 private:
-  std::string m_evidenceId;
+  crypto::Hash256 m_evidenceId;
   SlashingEvidenceType m_type;
   std::string m_validatorAddress;
-  std::string m_payloadHash;
+  crypto::Hash256 m_payloadHash;
   SlashingEvidenceSeverity m_severity;
   std::int64_t m_createdAt;
 };
@@ -76,14 +79,20 @@ public:
 
   bool isConflictPair() const;
   std::string validatorAddress() const;
+  // Canonical bytes of the conflicting pair. The detection time is a local
+  // observation, so it is not part of the payload or of the evidence ID.
   std::string payload() const;
-  std::string payloadHash() const;
-  std::string evidenceId() const;
+  // H("EVIDENCE-PAYLOAD", payload()).
+  crypto::Hash256 payloadHash() const;
+  // H("EVIDENCE", payload()).
+  crypto::Hash256 evidenceId() const;
 
   SlashingEvidenceRecord toRecord() const;
-  std::string serialize() const;
+  std::string encode() const;
 
-  static DoubleVoteEvidence deserialize(const std::string &serialized);
+  // Throws for anything but the canonical bytes of one conflicting pair in
+  // canonical order.
+  static DoubleVoteEvidence decode(std::string_view bytes);
 
 private:
   ValidatorVoteRecord m_firstVote;
@@ -113,15 +122,18 @@ public:
   std::int64_t detectedAt() const;
 
   bool isConflictPair() const;
+  // Canonical bytes of the conflicting pair. The detection time is a local
+  // observation, so it is not part of the payload or of the evidence ID.
   std::string payload() const;
-  std::string payloadHash() const;
-  std::string evidenceId() const;
+  // H("EVIDENCE-PAYLOAD", payload()).
+  crypto::Hash256 payloadHash() const;
+  // H("EVIDENCE", payload()).
+  crypto::Hash256 evidenceId() const;
 
   SlashingEvidenceRecord toRecord() const;
-  std::string serialize() const;
+  std::string encode() const;
 
-  static ProposerEquivocationEvidence
-  deserialize(const std::string &serialized);
+  static ProposerEquivocationEvidence decode(std::string_view bytes);
 
 private:
   std::string m_firstProposal;

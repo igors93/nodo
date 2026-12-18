@@ -1,12 +1,15 @@
 #ifndef NODO_NODE_STAKING_REGISTRY_HPP
 #define NODO_NODE_STAKING_REGISTRY_HPP
 
+#include "crypto/Hash256.hpp"
 #include "economics/StakeAccount.hpp"
 #include "node/AccountabilityWindow.hpp"
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::node {
@@ -22,7 +25,7 @@ enum class StakePositionStatus {
 std::string stakePositionStatusToString(StakePositionStatus status);
 
 struct StakePositionView {
-  std::string positionId;
+  crypto::Hash256 positionId;
   std::string ownerAddress;
   std::string validatorAddress;
   utils::Amount activeAmount;
@@ -40,13 +43,15 @@ struct StakePositionView {
   StakePositionStatus status = StakePositionStatus::PENDING_ACTIVATION;
 
   utils::Amount availableAmount() const;
-  std::string serialize() const;
+  // Canonical bytes; the position ID is derived, so it is not part of them.
+  std::string encode() const;
 };
 
 struct StakeLifecycleRecord {
-  std::string recordId;
+  crypto::Hash256 recordId;
   std::string action;
-  std::string transactionId;
+  // The transaction that caused the change; absent for protocol actions.
+  std::optional<crypto::Hash256> transactionId;
   std::string ownerAddress;
   std::string validatorAddress;
   std::string previousValidatorAddress;
@@ -61,7 +66,8 @@ struct StakeLifecycleRecord {
   std::string reason;
 
   bool isValid() const;
-  std::string serialize() const;
+  // Canonical bytes of every field after the record ID.
+  std::string encode() const;
 };
 
 /*
@@ -80,7 +86,7 @@ public:
       AccountabilityWindow::kUnbondingBlocks;
 
   struct Position {
-    std::string positionId;
+    crypto::Hash256 positionId;
     utils::Amount activeAmount;
     utils::Amount pendingActivationAmount;
     utils::Amount pendingUnbondingAmount;
@@ -113,8 +119,9 @@ public:
          std::vector<StakePositionView> positions,
          std::vector<StakeLifecycleRecord> lifecycleRecords);
 
-  static std::string stakePositionId(const std::string &ownerAddress,
-                                     const std::string &validatorAddress);
+  // H("STAKE-POSITION", validator || owner).
+  static crypto::Hash256 stakePositionId(const std::string &ownerAddress,
+                                         const std::string &validatorAddress);
 
   bool hasAccount(const std::string &validatorAddress) const;
 
@@ -134,23 +141,27 @@ public:
   void deposit(const std::string &ownerAddress,
                const std::string &validatorAddress, utils::Amount amount,
                std::uint64_t blockHeight, bool requireExistingPosition,
-               const std::string &transactionId = "");
+               const std::optional<crypto::Hash256> &transactionId =
+                   std::nullopt);
 
   void requestUnlock(const std::string &ownerAddress,
                      const std::string &validatorAddress, utils::Amount amount,
                      std::uint64_t blockHeight, std::int64_t blockTimestamp,
-                     const std::string &transactionId = "");
+                     const std::optional<crypto::Hash256> &transactionId =
+                   std::nullopt);
 
   void withdraw(const std::string &ownerAddress,
                 const std::string &validatorAddress, utils::Amount amount,
                 std::uint64_t blockHeight, std::int64_t blockTimestamp,
-                const std::string &transactionId = "");
+                const std::optional<crypto::Hash256> &transactionId =
+                   std::nullopt);
 
   void requestValidatorExit(const std::string &ownerAddress,
                             const std::string &validatorAddress,
                             std::uint64_t blockHeight,
                             std::int64_t blockTimestamp,
-                            const std::string &transactionId = "");
+                            const std::optional<crypto::Hash256> &transactionId =
+                   std::nullopt);
 
   bool activatePending(std::uint64_t boundaryHeight);
 
@@ -185,7 +196,8 @@ public:
                               const std::string &newValidatorAddress,
                               const std::string &ownerAddress,
                               std::uint64_t blockHeight,
-                              const std::string &transactionId = "");
+                              const std::optional<crypto::Hash256> &transactionId =
+                   std::nullopt);
   // Follow the canonical key-rotation chain to the staking account that now
   // backs votes signed by a historical validator key.
   std::string currentAddressFor(const std::string &historicalAddress) const;
@@ -200,7 +212,10 @@ public:
 
   bool isValid() const;
 
-  std::string serialize() const;
+  // Canonical bytes of every account, position and lifecycle record.
+  std::string encode() const;
+  // Throws for anything but the canonical bytes of one valid registry.
+  static StakingRegistry decode(std::string_view bytes);
 
 private:
   std::map<std::string, economics::StakeAccount> m_accounts;
@@ -214,7 +229,7 @@ private:
                             const Position &position) const;
 
   void appendLifecycleRecord(std::string action,
-                             const std::string &transactionId,
+                             const std::optional<crypto::Hash256> &transactionId,
                              const std::string &ownerAddress,
                              const std::string &validatorAddress,
                              utils::Amount amount, std::uint64_t blockHeight,

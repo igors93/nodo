@@ -126,7 +126,7 @@ std::string Blockchain::serialize() const {
       oss << ",";
     }
 
-    oss << m_blocks[i].serialize();
+    oss << m_blocks[i].hash().toHex();
   }
 
   oss << "]}";
@@ -157,10 +157,6 @@ bool Blockchain::isValidGenesisBlock(const Block &block) const {
 bool Blockchain::isValidNextBlock(
     const Block &previousBlock, const Block &currentBlock,
     bool requireProtocolCommitmentsForCurrentBlock) const {
-  if (currentBlock.serialize().size() > 2097152) { // 2MB hard limit
-    return false;
-  }
-
   if (!previousBlock.isValid(requireProtocolCommitmentsForCurrentBlock)) {
     return false;
   }

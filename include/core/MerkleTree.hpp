@@ -12,79 +12,49 @@ namespace nodo::core {
 
 class MerkleProof;
 
+// What the leaves of an ordered tree are. The kind is part of every hash
+// domain, so a root over records can never equal a root over receipts.
+enum class MerkleKind { RECORD, RECEIPT, STATE_DOMAIN };
+
 /*
- * MerkleTree builds an ordered, count-committed RFC 6962-style tree.
+ * MerkleTree builds the ordered, count-committed tree of ADR 0008:
  *
- * Properties:
- * - Leaves retain their caller-supplied order.
- * - Each leaf is hashed individually before insertion.
- * - Internal nodes are H(NODE_PREFIX || left || right) over the 32 raw bytes
- *   of each child digest; hash values are never re-encoded as text.
- * - A subtree splits at the largest power of two strictly below its size;
- *   no node is duplicated to fill an odd level.
- * - A nonempty root hashes ROOT_PREFIX || u64be(count) || tree hash.
- * - An empty tree returns the hash of EMPTY_PAYLOAD.
+ *   leaf  = H("MERKLE-LEAF/" + kind, u32(index) || element)
+ *   node  = H("MERKLE-NODE/" + kind, left[32] || right[32])
+ *   root  = H("MERKLE-ROOT/" + kind, u32(count) || tree hash)
+ *   empty = H("MERKLE-EMPTY/" + kind, "")
  *
- * Security principle:
- * Leaf and node hashes use a domain-separation prefix so a leaf value cannot
- * be confused with an internal node hash. This prevents second-preimage
- * attacks on the tree structure. A node preimage has the fixed length
- * NODE_PREFIX + 64 bytes.
+ * A subtree splits at the largest power of two strictly below its size (RFC
+ * 6962); no node is duplicated to fill an odd level. Elements are canonical
+ * bytes and every child is combined as 32 raw bytes. The four domains differ,
+ * so a leaf can never be read as an interior node, nor a tree as another size.
  */
 class MerkleTree {
 public:
-    static constexpr std::string_view LEAF_PREFIX   = "NODO_MERKLE_LEAF:";
-    static constexpr std::string_view NODE_PREFIX   = "NODO_MERKLE_NODE:";
-    static constexpr std::string_view ROOT_PREFIX   = "NODO_MERKLE_ROOT:";
-    static constexpr std::string_view EMPTY_PAYLOAD = "NODO_MERKLE_EMPTY";
+    static crypto::Hash256 hashLeaf(MerkleKind kind, std::size_t index,
+                                    std::string_view element);
+    static crypto::Hash256 hashNode(MerkleKind kind,
+                                    const crypto::Hash256& left,
+                                    const crypto::Hash256& right);
+    static crypto::Hash256 emptyRoot(MerkleKind kind);
 
-    /*
-     * Build a Merkle root from an arbitrary list of byte-string payloads.
-     * The supplied order is consensus significant.
-     */
-    static crypto::Hash256 buildRoot(
-        std::vector<std::string> leafPayloads
-    );
+    // The supplied order is consensus significant.
+    static crypto::Hash256 buildRoot(MerkleKind kind,
+                                     const std::vector<std::string>& elements);
 
-    // Block records additionally bind each leaf to its execution index.
-    static crypto::Hash256 buildOrderedRoot(
-        const std::vector<std::string>& leafPayloads
-    );
-    static crypto::Hash256 hashOrderedLeaf(std::size_t index,
-                                           const std::string& payload);
-
-    /*
-     * Hash a single leaf payload with the leaf domain prefix.
-     */
-    static crypto::Hash256 hashLeaf(std::string_view payload);
-
-    /*
-     * Hash two child digests into a parent node:
-     * H(NODE_PREFIX || left[32] || right[32]).
-     */
-    static crypto::Hash256 hashNode(
-        const crypto::Hash256& left,
-        const crypto::Hash256& right
-    );
-
-    static crypto::Hash256 emptyRoot();
-
-    // Inclusion proofs bind both the leaf position and the total leaf count.
-    static MerkleProof prove(const std::vector<std::string>& leafPayloads,
+    // Inclusion proofs bind the kind, the leaf position and the leaf count.
+    // An index outside the list yields an empty, invalid proof.
+    static MerkleProof prove(MerkleKind kind,
+                             const std::vector<std::string>& elements,
                              std::size_t index);
-    static MerkleProof proveOrdered(
-        const std::vector<std::string>& leafPayloads, std::size_t index);
 
 private:
     friend class MerkleProof;
-    static crypto::Hash256 hashTree(const std::vector<crypto::Hash256>& hashes,
+    static crypto::Hash256 hashTree(MerkleKind kind,
+                                    const std::vector<crypto::Hash256>& hashes,
                                     std::size_t begin, std::size_t end);
-    static crypto::Hash256 countedRoot(std::size_t count,
+    static crypto::Hash256 countedRoot(MerkleKind kind, std::size_t count,
                                        const crypto::Hash256& treeHash);
-    static crypto::Hash256 rootFromHashes(
-        const std::vector<crypto::Hash256>& hashes);
-    static MerkleProof proveHashes(
-        const std::vector<crypto::Hash256>& hashes, std::size_t index);
 };
 
 /*
@@ -106,7 +76,7 @@ public:
         std::vector<MerkleProofStep> steps
     );
     MerkleProof(crypto::Hash256 leafHash,
-                std::vector<MerkleProofStep> steps,
+                std::vector<MerkleProofStep> steps, MerkleKind kind,
                 std::size_t treeSize, std::size_t leafIndex);
 
     const crypto::Hash256& leafHash() const;
@@ -126,6 +96,7 @@ private:
     crypto::Hash256 m_leafHash;
     std::vector<MerkleProofStep> m_steps;
     bool m_ordered = false;
+    MerkleKind m_kind = MerkleKind::RECORD;
     std::size_t m_treeSize = 0;
     std::size_t m_leafIndex = 0;
 };

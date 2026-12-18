@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::serialization {
@@ -24,10 +25,12 @@ public:
     void writeUInt32(std::uint32_t value);
     void writeUInt64(std::uint64_t value);
     void writeInt64(std::int64_t value);
-    void writeString(const std::string& value);
+    void writeString(std::string_view value);
     void writeBytes(const std::vector<unsigned char>& value);
     // Fixed-width field: the 32 raw digest bytes, without a length prefix.
     void writeHash(const crypto::Hash256& value);
+    // Bytes of a fixed-size or already framed field, without a length prefix.
+    void writeRaw(std::string_view value);
 
     const std::vector<unsigned char>& bytes() const;
     std::string byteString() const;

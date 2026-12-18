@@ -1,6 +1,7 @@
 #ifndef NODO_STORAGE_SLASHING_EVIDENCE_STORE_HPP
 #define NODO_STORAGE_SLASHING_EVIDENCE_STORE_HPP
 
+#include "crypto/Hash256.hpp"
 #include "consensus/EvidencePoolPersistence.hpp"
 
 #include <filesystem>
@@ -24,21 +25,21 @@ public:
         const consensus::ProposerEquivocationEvidence& evidence
     ) override;
 
-    bool contains(const std::string& evidenceId) const;
+    bool contains(const crypto::Hash256 &evidenceId) const;
 
     consensus::DoubleVoteEvidence load(
-        const std::string& evidenceId
+        const crypto::Hash256 &evidenceId
     ) const;
 
     consensus::ProposerEquivocationEvidence loadProposerEquivocation(
-        const std::string& evidenceId
+        const crypto::Hash256 &evidenceId
     ) const;
 
     std::vector<consensus::DoubleVoteEvidence> loadAll() const;
 
     std::vector<consensus::ProposerEquivocationEvidence> loadAllProposerEquivocation() const;
 
-    bool erase(const std::string& evidenceId) override;
+    bool erase(const crypto::Hash256 &evidenceId) override;
 
     std::size_t count() const;
 
@@ -46,12 +47,8 @@ private:
     std::filesystem::path m_evidenceDirectory;
 
     std::filesystem::path pathForEvidenceId(
-        const std::string& evidenceId
+        const crypto::Hash256 &evidenceId
     ) const;
-
-    static bool isSafeEvidenceId(
-        const std::string& evidenceId
-    );
 };
 
 } // namespace nodo::storage

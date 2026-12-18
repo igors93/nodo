@@ -1,4 +1,5 @@
 #include "economics/GovernanceVoteRecord.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <utility>
@@ -43,14 +44,14 @@ GovernanceVoteRecord::GovernanceVoteRecord()
       m_castAtBlock(0) {}
 
 GovernanceVoteRecord::GovernanceVoteRecord(
-    std::string voteId,
-    std::string governanceProposalId,
+    crypto::Hash256 voteId,
+    crypto::Hash256 governanceProposalId,
     std::string voterId,
     GovernanceVoteChoice voteChoice,
     utils::Amount votingPower,
     std::uint64_t castAtBlock,
     std::string votingPowerSource,
-    std::string voteProof,
+    crypto::Hash256 voteProof,
     std::string policyVersion
 )
     : m_voteId(std::move(voteId)),
@@ -63,8 +64,8 @@ GovernanceVoteRecord::GovernanceVoteRecord(
       m_voteProof(std::move(voteProof)),
       m_policyVersion(std::move(policyVersion)) {}
 
-const std::string& GovernanceVoteRecord::voteId() const { return m_voteId; }
-const std::string& GovernanceVoteRecord::governanceProposalId() const {
+const crypto::Hash256& GovernanceVoteRecord::voteId() const { return m_voteId; }
+const crypto::Hash256& GovernanceVoteRecord::governanceProposalId() const {
     return m_governanceProposalId;
 }
 const std::string& GovernanceVoteRecord::voterId() const { return m_voterId; }
@@ -74,7 +75,7 @@ std::uint64_t GovernanceVoteRecord::castAtBlock() const { return m_castAtBlock; 
 const std::string& GovernanceVoteRecord::votingPowerSource() const {
     return m_votingPowerSource;
 }
-const std::string& GovernanceVoteRecord::voteProof() const { return m_voteProof; }
+const crypto::Hash256& GovernanceVoteRecord::voteProof() const { return m_voteProof; }
 const std::string& GovernanceVoteRecord::policyVersion() const {
     return m_policyVersion;
 }
@@ -84,10 +85,10 @@ bool GovernanceVoteRecord::isValid() const {
 }
 
 std::string GovernanceVoteRecord::rejectionReason() const {
-    if (m_voteId.empty()) {
+    if (m_voteId.isZero()) {
         return "GovernanceVoteRecord rejected: voteId is empty.";
     }
-    if (m_governanceProposalId.empty()) {
+    if (m_governanceProposalId.isZero()) {
         return "GovernanceVoteRecord rejected: governanceProposalId is empty.";
     }
     if (m_voterId.empty()) {
@@ -99,7 +100,7 @@ std::string GovernanceVoteRecord::rejectionReason() const {
     if (m_votingPowerSource.empty()) {
         return "GovernanceVoteRecord rejected: votingPowerSource is empty.";
     }
-    if (m_voteProof.empty()) {
+    if (m_voteProof.isZero()) {
         return "GovernanceVoteRecord rejected: voteProof is empty.";
     }
     if (m_policyVersion.empty()) {
@@ -145,20 +146,22 @@ std::string GovernanceVoteRecord::policyRejectionReason(
     return "";
 }
 
-std::string GovernanceVoteRecord::serialize() const {
-    std::ostringstream oss;
-    oss << "GovernanceVoteRecord{"
-        << "voteId=" << m_voteId
-        << ";governanceProposalId=" << m_governanceProposalId
-        << ";voterId=" << m_voterId
-        << ";choice=" << governanceVoteChoiceToString(m_voteChoice)
-        << ";votingPowerRaw=" << m_votingPower.rawUnits()
-        << ";castAtBlock=" << m_castAtBlock
-        << ";votingPowerSource=" << m_votingPowerSource
-        << ";voteProof=" << m_voteProof
-        << ";policyVersion=" << m_policyVersion
-        << "}";
-    return oss.str();
+std::string GovernanceVoteRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeHash(m_voteId);
+  writer.writeHash(m_governanceProposalId);
+  writer.writeString(m_voterId);
+  writer.writeUInt8(static_cast<std::uint8_t>(m_voteChoice));
+  writer.writeInt64(m_votingPower.rawUnits());
+  writer.writeUInt64(m_castAtBlock);
+  writer.writeString(m_votingPowerSource);
+  writer.writeHash(m_voteProof);
+  writer.writeString(m_policyVersion);
+  return writer.byteString();
+}
+
+crypto::Hash256 GovernanceVoteRecord::digest() const {
+  return crypto::taggedHash("ECONOMICS/GovernanceVoteRecord", encode());
 }
 
 } // namespace nodo::economics

@@ -2,7 +2,6 @@
 
 #include "core/ProtocolLimits.hpp"
 #include "serialization/CanonicalWriter.hpp"
-#include "serialization/V1EncodingPrimitives.hpp"
 #include "serialization/V1MerkleTree.hpp"
 #include "utils/Amount.hpp"
 #include "utils/SafeScalar.hpp"
@@ -346,7 +345,7 @@ std::string HistoryParameters::validationError() const {
 
 bool HistoryParameters::isValid() const { return validationError().empty(); }
 
-std::string HistoryParameters::deterministicId() const {
+crypto::Hash256 HistoryParameters::deterministicId() const {
   if (!isValid()) {
     throw std::logic_error("Invalid history parameters have no identity: " +
                            validationError());
@@ -377,9 +376,7 @@ std::string HistoryParameters::deterministicId() const {
     writer.writeUInt32(tier.minProvenReplicas);
     writer.writeUInt32(tier.multiplierBasisPoints);
   }
-  return serialization::V1EncodingPrimitives::hex(
-      serialization::V1EncodingPrimitives::hash("HISTORY/PARAMETERS",
-                                                writer.bytes()));
+  return crypto::taggedHash("HISTORY/PARAMETERS", writer.bytes());
 }
 
 std::string HistoryParameters::serialize() const {

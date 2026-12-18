@@ -2,8 +2,7 @@
 #include "p2p/EncryptedPeerChannel.hpp"
 
 #include "serialization/CanonicalHash.hpp"
-#include "serialization/CanonicalReader.hpp"
-#include "serialization/CanonicalWriter.hpp"
+#include "serialization/ObjectCodec.hpp"
 #include "serialization/ProtocolMessageCodec.hpp"
 
 #include <openssl/evp.h>
@@ -20,11 +19,9 @@ namespace nodo::p2p {
 
 namespace {
 
-constexpr const char* FRAME_CODEC_VERSION = "NODO_ENCRYPTED_PEER_CHANNEL_FRAME_V1";
-constexpr const char* SESSION_DOMAIN = "NODO_ENCRYPTED_PEER_SESSION_ID_V1";
-constexpr const char* KEY_DOMAIN = "NODO_ENCRYPTED_PEER_SESSION_KEY_V1";
-constexpr const char* NONCE_DOMAIN = "NODO_ENCRYPTED_PEER_NONCE_V1";
-constexpr std::size_t SESSION_ID_BYTES = 32;
+constexpr const char* SESSION_DOMAIN = "PEER-SESSION/ID";
+constexpr const char* KEY_DOMAIN = "PEER-SESSION/KEY";
+constexpr const char* NONCE_DOMAIN = "PEER-SESSION/NONCE";
 constexpr std::size_t AES_KEY_BYTES = 32;
 constexpr std::size_t GCM_NONCE_BYTES = 12;
 constexpr std::size_t GCM_TAG_BYTES = 16;
@@ -89,12 +86,23 @@ std::vector<unsigned char> hexDecode(const std::string& hex) {
     return bytes;
 }
 
-std::string hashText(
-    const std::string& value,
-    const std::string& domain
+// H("PEER-SESSION/NONCE", session || sender || recipient || sequence): one
+// nonce per direction and sequence, never reused under a session key.
+std::string frameNonceHex(
+    const crypto::Hash256& sessionId,
+    const std::string& fromNodeId,
+    const std::string& toNodeId,
+    std::uint64_t sequence
 ) {
-    // Transport key-schedule text (roadmap 5.2 replaces this handshake).
-    return serialization::CanonicalHash::hashString(value, domain).toHex();
+    serialization::CanonicalWriter writer;
+    writer.writeHash(sessionId);
+    writer.writeString(fromNodeId);
+    writer.writeString(toNodeId);
+    writer.writeUInt64(sequence);
+    const crypto::Hash256 digest =
+        crypto::taggedHash(NONCE_DOMAIN, writer.bytes());
+    return hexEncode(std::vector<unsigned char>(
+        digest.bytes().begin(), digest.bytes().begin() + GCM_NONCE_BYTES));
 }
 
 using CipherContextPtr =
@@ -221,7 +229,7 @@ EncryptedPeerChannelFrame::EncryptedPeerChannelFrame()
       m_authenticationTagHex() {}
 
 EncryptedPeerChannelFrame::EncryptedPeerChannelFrame(
-    std::string sessionId,
+    crypto::Hash256 sessionId,
     std::string fromNodeId,
     std::string toNodeId,
     std::uint64_t sequence,
@@ -229,7 +237,7 @@ EncryptedPeerChannelFrame::EncryptedPeerChannelFrame(
     std::string nonceHex,
     std::string ciphertextHex,
     std::string authenticationTagHex
-) : m_sessionId(std::move(sessionId)),
+) : m_sessionId(sessionId),
     m_fromNodeId(std::move(fromNodeId)),
     m_toNodeId(std::move(toNodeId)),
     m_sequence(sequence),
@@ -238,7 +246,7 @@ EncryptedPeerChannelFrame::EncryptedPeerChannelFrame(
     m_ciphertextHex(std::move(ciphertextHex)),
     m_authenticationTagHex(std::move(authenticationTagHex)) {}
 
-const std::string& EncryptedPeerChannelFrame::sessionId() const { return m_sessionId; }
+const crypto::Hash256& EncryptedPeerChannelFrame::sessionId() const { return m_sessionId; }
 const std::string& EncryptedPeerChannelFrame::fromNodeId() const { return m_fromNodeId; }
 const std::string& EncryptedPeerChannelFrame::toNodeId() const { return m_toNodeId; }
 std::uint64_t EncryptedPeerChannelFrame::sequence() const { return m_sequence; }
@@ -248,8 +256,7 @@ const std::string& EncryptedPeerChannelFrame::ciphertextHex() const { return m_c
 const std::string& EncryptedPeerChannelFrame::authenticationTagHex() const { return m_authenticationTagHex; }
 
 bool EncryptedPeerChannelFrame::isValid() const {
-    return isHex(m_sessionId) &&
-           m_sessionId.size() == SESSION_ID_BYTES * 2 &&
+    return !m_sessionId.isZero() &&
            isSafeScalar(m_fromNodeId) &&
            isSafeScalar(m_toNodeId) &&
            m_fromNodeId != m_toNodeId &&
@@ -263,22 +270,21 @@ bool EncryptedPeerChannelFrame::isValid() const {
 }
 
 std::string EncryptedPeerChannelFrame::aadPayload() const {
-    std::ostringstream output;
-    output << "EncryptedPeerChannelAAD{"
-           << "sessionId=" << m_sessionId
-           << ";fromNodeId=" << m_fromNodeId
-           << ";toNodeId=" << m_toNodeId
-           << ";sequence=" << m_sequence
-           << ";createdAt=" << m_createdAt
-           << ";nonceHex=" << m_nonceHex
-           << "}";
-    return output.str();
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::ENCRYPTED_FRAME);
+    writer.writeHash(m_sessionId);
+    writer.writeString(m_fromNodeId);
+    writer.writeString(m_toNodeId);
+    writer.writeUInt64(m_sequence);
+    writer.writeInt64(m_createdAt);
+    serialization::writeHexBytes(writer, m_nonceHex);
+    return writer.byteString();
 }
 
 std::string EncryptedPeerChannelFrame::serialize() const {
     std::ostringstream output;
     output << "EncryptedPeerChannelFrame{"
-           << "sessionId=" << m_sessionId
+           << "sessionId=" << m_sessionId.toHex()
            << ";fromNodeId=" << m_fromNodeId
            << ";toNodeId=" << m_toNodeId
            << ";sequence=" << m_sequence
@@ -358,7 +364,7 @@ EncryptedPeerSession::EncryptedPeerSession(
 
 const std::string& EncryptedPeerSession::localNodeId() const { return m_localNodeId; }
 const std::string& EncryptedPeerSession::remoteNodeId() const { return m_remoteNodeId; }
-const std::string& EncryptedPeerSession::sessionId() const { return m_sessionId; }
+const crypto::Hash256& EncryptedPeerSession::sessionId() const { return m_sessionId; }
 std::uint64_t EncryptedPeerSession::nextOutboundSequence() const { return m_nextOutboundSequence; }
 std::uint64_t EncryptedPeerSession::lastInboundSequence() const { return m_lastInboundSequence; }
 std::int64_t EncryptedPeerSession::establishedAt() const { return m_establishedAt; }
@@ -368,7 +374,7 @@ bool EncryptedPeerSession::isValid() const {
            isSafeScalar(m_remoteNodeId) &&
            m_localNodeId != m_remoteNodeId &&
            m_sessionKey.size() == AES_KEY_BYTES &&
-           isHex(m_sessionId) &&
+           !m_sessionId.isZero() &&
            m_establishedAt > 0;
 }
 
@@ -381,12 +387,8 @@ EncryptedPeerChannelFrame EncryptedPeerSession::sealEnvelope(
     }
 
     const std::uint64_t sequence = m_nextOutboundSequence++;
-    const std::string fullNonceHex = hashText(
-        m_sessionId + "|" + m_localNodeId + "|" + m_remoteNodeId + "|" +
-            std::to_string(sequence),
-        NONCE_DOMAIN
-    );
-    const std::string nonceHex = fullNonceHex.substr(0, GCM_NONCE_BYTES * 2);
+    const std::string nonceHex =
+        frameNonceHex(m_sessionId, m_localNodeId, m_remoteNodeId, sequence);
 
     const std::vector<unsigned char> plaintext =
         serialization::ProtocolMessageCodec::encodeNetworkEnvelope(envelope);
@@ -517,7 +519,7 @@ std::string EncryptedPeerSession::serialize() const {
     output << "EncryptedPeerSession{"
            << "localNodeId=" << m_localNodeId
            << ";remoteNodeId=" << m_remoteNodeId
-           << ";sessionId=" << m_sessionId
+           << ";sessionId=" << m_sessionId.toHex()
            << ";nextOutboundSequence=" << m_nextOutboundSequence
            << ";lastInboundSequence=" << m_lastInboundSequence
            << ";establishedAt=" << m_establishedAt
@@ -525,95 +527,84 @@ std::string EncryptedPeerSession::serialize() const {
     return output.str();
 }
 
-std::string EncryptedPeerSession::deriveSessionId(
+crypto::Hash256 EncryptedPeerSession::deriveSessionId(
     const std::string& leftNodeId,
     const std::string& rightNodeId,
     std::string_view sharedSecret
 ) {
-    std::string_view first = leftNodeId;
-    std::string_view second = rightNodeId;
-    if (second < first) {
-        std::swap(first, second);
-    }
-    // hashString(first|second|secret, SESSION_DOMAIN), hashed in parts so the
-    // secret is never copied into a temporary string. The id is public.
-    return serialization::CanonicalHash::hashStringParts(
-        {first, "|", second, "|", sharedSecret},
-        SESSION_DOMAIN
-    ).toHex();
+    const bool rightFirst = rightNodeId < leftNodeId;
+    const std::string_view first = rightFirst ? std::string_view(rightNodeId)
+                                              : std::string_view(leftNodeId);
+    const std::string_view second = rightFirst ? std::string_view(leftNodeId)
+                                               : std::string_view(rightNodeId);
+    // Hashed in parts so the secret is never copied into a temporary buffer.
+    // The ID itself is public.
+    return serialization::CanonicalHash::hashFields(
+        {first, second, sharedSecret}, SESSION_DOMAIN);
 }
 
 crypto::SecureBuffer EncryptedPeerSession::deriveSessionKey(
-    const std::string& sessionId,
+    const crypto::Hash256& sessionId,
     std::string_view sharedSecret
 ) {
-    // The 32-byte digest of hashString(sessionId|secret, KEY_DOMAIN) is the
-    // AES-256 key; it goes straight into secure memory.
-    return serialization::CanonicalHash::hashStringPartsSecret(
-        {sessionId, "|", sharedSecret},
-        KEY_DOMAIN
-    );
+    // The 32-byte digest is the AES-256 key; it goes straight into secure
+    // memory.
+    const std::string_view session(
+        reinterpret_cast<const char*>(sessionId.data()),
+        crypto::Hash256::SIZE);
+    return serialization::CanonicalHash::hashFieldsSecret(
+        {session, std::string_view(), sharedSecret}, KEY_DOMAIN);
 }
 
 std::vector<unsigned char> EncryptedPeerChannelCodec::encodeFrame(
     const EncryptedPeerChannelFrame& frame
 ) {
     serialization::CanonicalWriter writer;
-    writer.writeString(FRAME_CODEC_VERSION);
-    writer.writeString(frame.sessionId());
-    writer.writeString(frame.fromNodeId());
-    writer.writeString(frame.toNodeId());
-    writer.writeUInt64(frame.sequence());
-    writer.writeInt64(frame.createdAt());
-    writer.writeString(frame.nonceHex());
-    writer.writeString(frame.ciphertextHex());
-    writer.writeString(frame.authenticationTagHex());
+    writer.writeRaw(frame.aadPayload());
+    serialization::writeHexBytes(writer, frame.ciphertextHex());
+    serialization::writeHexBytes(writer, frame.authenticationTagHex());
     return writer.bytes();
 }
 
 EncryptedPeerChannelFrame EncryptedPeerChannelCodec::decodeFrame(
     const std::vector<unsigned char>& bytes
 ) {
-    serialization::CanonicalReader reader(bytes, MAX_ENCRYPTED_FRAME_BYTES);
-    const std::string version = reader.readString();
-    if (version != FRAME_CODEC_VERSION) {
-        throw std::runtime_error("Unsupported encrypted peer channel frame version.");
-    }
-
-    const std::string sessionId = reader.readString();
-    const std::string fromNodeId = reader.readString();
-    const std::string toNodeId = reader.readString();
+    serialization::CanonicalReader reader = serialization::openObject(
+        serialization::ObjectKind::ENCRYPTED_FRAME,
+        std::string_view(
+            reinterpret_cast<const char*>(bytes.data()), bytes.size()),
+        MAX_ENCRYPTED_FRAME_BYTES
+    );
+    const crypto::Hash256 sessionId = reader.readHash();
+    std::string fromNodeId = reader.readString();
+    std::string toNodeId = reader.readString();
     const std::uint64_t sequence = reader.readUInt64();
     const std::int64_t createdAt = reader.readInt64();
-    const std::string nonceHex = reader.readString();
-    const std::string ciphertextHex = reader.readString();
-    const std::string authenticationTagHex = reader.readString();
-
-    EncryptedPeerChannelFrame frame(
-        sessionId,
-        fromNodeId,
-        toNodeId,
-        sequence,
-        createdAt,
-        nonceHex,
-        ciphertextHex,
-        authenticationTagHex
-    );
-
+    std::string nonceHex =
+        serialization::readHexBytes(reader, GCM_NONCE_BYTES);
+    std::string ciphertextHex =
+        serialization::readHexBytes(reader, MAX_ENCRYPTED_FRAME_BYTES);
+    std::string authenticationTagHex =
+        serialization::readHexBytes(reader, GCM_TAG_BYTES);
     reader.requireFullyConsumed();
-    return frame;
+    return EncryptedPeerChannelFrame(
+        sessionId, std::move(fromNodeId), std::move(toNodeId), sequence,
+        createdAt, std::move(nonceHex), std::move(ciphertextHex),
+        std::move(authenticationTagHex)
+    );
 }
 
 std::string EncryptedPeerChannelCodec::encodeFrameToString(
     const EncryptedPeerChannelFrame& frame
 ) {
-    return hexEncode(encodeFrame(frame));
+    const std::vector<unsigned char> bytes = encodeFrame(frame);
+    return std::string(bytes.begin(), bytes.end());
 }
 
 EncryptedPeerChannelFrame EncryptedPeerChannelCodec::decodeFrameFromString(
     const std::string& bytes
 ) {
-    return decodeFrame(hexDecode(bytes));
+    return decodeFrame(std::vector<unsigned char>(bytes.begin(), bytes.end()));
 }
 
 bool EncryptedPeerChannelCodec::isValidFrameBytes(

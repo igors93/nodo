@@ -44,7 +44,7 @@ void testSnapshotRoundTrip() {
   AccountStateSnapshotStore store(dir);
 
   const core::AccountStateView view = buildView();
-  const AccountStateSnapshot snap("genesis-id-abc", 100, nodo::test::testHash("block-hash-100"),
+  const AccountStateSnapshot snap(nodo::test::testHash("genesis-id-abc"), 100, nodo::test::testHash("block-hash-100"),
                                   view);
 
   require(snap.isValid(), "Snapshot must be valid before saving.");
@@ -52,7 +52,7 @@ void testSnapshotRoundTrip() {
 
   const auto loaded = store.load();
   require(loaded.has_value(), "Snapshot must load after saving.");
-  require(loaded->genesisConfigId() == "genesis-id-abc",
+  require(loaded->genesisConfigId() == nodo::test::testHash("genesis-id-abc"),
           "Loaded genesis config ID must match saved value.");
   require(loaded->height() == 100, "Loaded height must match saved height.");
   require(loaded->blockHash() == nodo::test::testHash("block-hash-100"),
@@ -89,11 +89,11 @@ void testSnapshotOverwritesPreviousSnapshot() {
 
   core::AccountStateView v1;
   v1.putAccount(core::AccountState("addr-1", utils::Amount(1000), 1));
-  store.save(AccountStateSnapshot("genesis", 10, nodo::test::testHash("hash-10"), v1));
+  store.save(AccountStateSnapshot(nodo::test::testHash("genesis"), 10, nodo::test::testHash("hash-10"), v1));
 
   core::AccountStateView v2;
   v2.putAccount(core::AccountState("addr-2", utils::Amount(9999), 7));
-  store.save(AccountStateSnapshot("genesis", 20, nodo::test::testHash("hash-20"), v2));
+  store.save(AccountStateSnapshot(nodo::test::testHash("genesis"), 20, nodo::test::testHash("hash-20"), v2));
 
   const auto loaded = store.load();
   require(loaded.has_value(), "Must load after second save.");

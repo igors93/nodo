@@ -1,124 +1,13 @@
 #include "crypto/SignatureBundle.hpp"
 
-#include "crypto/CryptoAlgorithm.hpp"
-#include "crypto/CryptoSuiteId.hpp"
 #include "crypto/SigningDomain.hpp"
+#include "serialization/ObjectCodec.hpp"
 
-#include <map>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace nodo::crypto {
-
-namespace {
-
-std::vector<std::string> splitAtDepthZero(const std::string& body, char sep) {
-    std::vector<std::string> parts;
-    std::size_t start = 0;
-    int depth = 0;
-    for (std::size_t i = 0; i < body.size(); ++i) {
-        const char c = body[i];
-        if (c == '{') ++depth;
-        else if (c == '}') --depth;
-        if (depth < 0) throw std::invalid_argument("Unbalanced braces in SignatureBundle.");
-        if (depth == 0 && c == sep) {
-            if (i == start) throw std::invalid_argument("Empty field in SignatureBundle.");
-            parts.push_back(body.substr(start, i - start));
-            start = i + 1;
-        }
-    }
-    if (depth != 0) throw std::invalid_argument("Unbalanced braces in SignatureBundle body.");
-    if (start < body.size()) parts.push_back(body.substr(start));
-    return parts;
-}
-
-std::string extractBody(const std::string& serialized, const char* typeName) {
-    const std::string prefix = std::string(typeName) + "{";
-    if (serialized.size() <= prefix.size() ||
-        serialized.compare(0, prefix.size(), prefix) != 0 ||
-        serialized.back() != '}') {
-        throw std::invalid_argument(std::string("Serialized data is not a ") + typeName + ".");
-    }
-    return serialized.substr(prefix.size(), serialized.size() - prefix.size() - 1);
-}
-
-std::map<std::string, std::string> parseFields(const std::string& body) {
-    std::map<std::string, std::string> result;
-    const std::vector<std::string> tokens = splitAtDepthZero(body, ';');
-    for (const auto& token : tokens) {
-        if (token.empty()) continue;
-        const auto eq = token.find('=');
-        if (eq == std::string::npos || eq == 0)
-            throw std::invalid_argument("Malformed field: " + token);
-        const std::string key = token.substr(0, eq);
-        const std::string val = token.substr(eq + 1);
-        if (!result.emplace(key, val).second)
-            throw std::invalid_argument("Duplicate field: " + key);
-    }
-    return result;
-}
-
-std::string requireField(const std::map<std::string, std::string>& fields, const std::string& key) {
-    const auto it = fields.find(key);
-    if (it == fields.end()) throw std::invalid_argument("Missing field: " + key);
-    return it->second;
-}
-
-PublicKey parsePublicKey(const std::string& serialized) {
-    const std::string body = extractBody(serialized, "PublicKey");
-    const std::map<std::string, std::string> fields = parseFields(body);
-    if (fields.size() != 2) {
-        throw std::invalid_argument("PublicKey contains unexpected fields.");
-    }
-
-    const CryptoAlgorithm algorithm =
-        cryptoAlgorithmFromString(requireField(fields, "algorithm"));
-    const PublicKey publicKey(algorithm, requireField(fields, "keyMaterial"));
-    if (!publicKey.isValid() || publicKey.serialize() != serialized) {
-        throw std::invalid_argument("PublicKey is invalid or non-canonical.");
-    }
-    return publicKey;
-}
-
-Signature parseSignatureChunk(const std::string& chunk) {
-    const std::string body = extractBody(chunk, "Signature");
-    const std::map<std::string, std::string> fields = parseFields(body);
-
-    if (fields.size() != 5) {
-        throw std::invalid_argument("Signature contains unexpected fields.");
-    }
-
-    const CryptoAlgorithm algorithm =
-        cryptoAlgorithmFromString(requireField(fields, "algorithm"));
-    const CryptoSuiteId suite =
-        cryptoSuiteIdFromString(requireField(fields, "suite"));
-    const SigningDomain domain =
-        signingDomainFromString(requireField(fields, "domain"));
-
-    if (domain == SigningDomain::UNKNOWN)
-        throw std::invalid_argument("Unknown SigningDomain in Signature.");
-
-    const PublicKey publicKey = parsePublicKey(requireField(fields, "publicKey"));
-    if (algorithm != publicKey.algorithm())
-        throw std::invalid_argument("Signature algorithm does not match embedded public key.");
-
-    Signature sig(
-        suite,
-        domain,
-        algorithm,
-        publicKey,
-        requireField(fields, "signatureHex")
-    );
-
-    if (!sig.isValid() || sig.serialize() != chunk)
-        throw std::invalid_argument("Signature is invalid or non-canonical.");
-
-    return sig;
-}
-
-} // namespace
 
 SignatureBundle::SignatureBundle() = default;
 
@@ -217,40 +106,32 @@ bool SignatureBundle::verifyForPolicy(
     return true;
 }
 
-std::string SignatureBundle::serialize() const {
-    std::ostringstream oss;
-
-    oss << "SignatureBundle{";
-
-    for (std::size_t i = 0; i < m_signatures.size(); ++i) {
-        if (i > 0) {
-            oss << ";";
-        }
-
-        oss << m_signatures[i].serialize();
+std::string SignatureBundle::encode() const {
+    if (m_signatures.empty()) {
+        throw std::invalid_argument("Cannot encode an empty signature bundle.");
     }
-
-    oss << "}";
-
-    return oss.str();
+    serialization::CanonicalWriter writer =
+        serialization::beginObject(serialization::ObjectKind::SIGNATURE_BUNDLE);
+    writer.writeUInt32(static_cast<std::uint32_t>(m_signatures.size()));
+    for (const Signature& signature : m_signatures) {
+        serialization::writeSignature(writer, signature);
+    }
+    return writer.byteString();
 }
 
-// static
-SignatureBundle SignatureBundle::deserialize(
-    const std::string& serialized
-) {
-    const std::string body = extractBody(serialized, "SignatureBundle");
-    if (body.empty())
-        throw std::invalid_argument("SignatureBundle body is empty.");
-
-    SignatureBundle bundle;
-    for (const std::string& chunk : splitAtDepthZero(body, ';')) {
-        bundle.addSignature(parseSignatureChunk(chunk));
+SignatureBundle SignatureBundle::decode(std::string_view bytes) {
+    serialization::CanonicalReader reader = serialization::openObject(
+        serialization::ObjectKind::SIGNATURE_BUNDLE, bytes);
+    // A signature is at least a domain, an algorithm and two lengths.
+    const std::uint32_t count = reader.readCount(10);
+    if (count == 0) {
+        throw std::invalid_argument("Encoded signature bundle is empty.");
     }
-
-    if (bundle.serialize() != serialized)
-        throw std::invalid_argument("SignatureBundle is non-canonical after deserialization.");
-
+    SignatureBundle bundle;
+    for (std::uint32_t index = 0; index < count; ++index) {
+        bundle.addSignature(serialization::readSignature(reader));
+    }
+    reader.requireFullyConsumed();
     return bundle;
 }
 

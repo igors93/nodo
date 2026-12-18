@@ -1,4 +1,5 @@
 #include "node/FeeEconomics.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <limits>
 #include <sstream>
@@ -55,7 +56,7 @@ FeeSplitPolicy::FeeSplitPolicy()
     : m_validatorRewardBasisPoints(0),
       m_treasuryBasisPoints(0),
       m_burnBasisPoints(0),
-      m_policyId(""),
+      m_policyId(),
       m_reason("") {}
 
 FeeSplitPolicy::FeeSplitPolicy(
@@ -99,22 +100,18 @@ bool FeeSplitPolicy::isValid() const {
                m_burnBasisPoints == 10000;
 }
 
-std::string FeeSplitPolicy::deterministicId() const {
-    return serialize();
+std::string FeeSplitPolicy::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeUInt32(m_validatorRewardBasisPoints);
+  writer.writeUInt32(m_treasuryBasisPoints);
+  writer.writeUInt32(m_burnBasisPoints);
+  writer.writeString(m_policyId);
+  writer.writeString(m_reason);
+  return writer.byteString();
 }
 
-std::string FeeSplitPolicy::serialize() const {
-    std::ostringstream oss;
-
-    oss << "FeeSplitPolicy{"
-        << "validatorRewardBasisPoints=" << m_validatorRewardBasisPoints
-        << ";treasuryBasisPoints=" << m_treasuryBasisPoints
-        << ";burnBasisPoints=" << m_burnBasisPoints
-        << ";policyId=" << m_policyId
-        << ";reason=" << m_reason
-        << "}";
-
-    return oss.str();
+crypto::Hash256 FeeSplitPolicy::digest() const {
+  return crypto::taggedHash("AUDIT/FeeSplitPolicy", encode());
 }
 
 FeeSplitPolicy FeeSplitPolicy::protocolDefault() {
@@ -134,7 +131,7 @@ FeeEconomicBalance::FeeEconomicBalance()
       m_validatorRewardAmount(),
       m_treasuryAmount(),
       m_burnAmount(),
-      m_policyId(""),
+      m_policyId(),
       m_reason(FeeEconomics::NOT_EVALUATED_REASON) {}
 
 FeeEconomicBalance::FeeEconomicBalance(
@@ -144,7 +141,7 @@ FeeEconomicBalance::FeeEconomicBalance(
     utils::Amount validatorRewardAmount,
     utils::Amount treasuryAmount,
     utils::Amount burnAmount,
-    std::string policyId,
+    crypto::Hash256 policyId,
     std::string reason
 )
     : m_status(std::move(status)),
@@ -184,7 +181,7 @@ utils::Amount FeeEconomicBalance::burnAmount() const {
     return m_burnAmount;
 }
 
-const std::string& FeeEconomicBalance::policyId() const {
+const crypto::Hash256& FeeEconomicBalance::policyId() const {
     return m_policyId;
 }
 
@@ -203,7 +200,7 @@ bool FeeEconomicBalance::isValid() const {
                m_validatorRewardAmount.isZero() &&
                m_treasuryAmount.isZero() &&
                m_burnAmount.isZero() &&
-               m_policyId.empty() &&
+               m_policyId.isZero() &&
                m_reason == FeeEconomics::NOT_EVALUATED_REASON;
     }
 
@@ -214,7 +211,7 @@ bool FeeEconomicBalance::isValid() const {
         m_treasuryAmount.isNegative() ||
         m_burnAmount.isNegative() ||
         m_validatorRewardAmount + m_treasuryAmount + m_burnAmount != m_totalFee ||
-        m_policyId != FeeSplitPolicy::protocolDefault().deterministicId() ||
+        m_policyId != FeeSplitPolicy::protocolDefault().digest() ||
         m_reason != FeeEconomics::FEE_BALANCE_REASON) {
         return false;
     }
@@ -222,21 +219,21 @@ bool FeeEconomicBalance::isValid() const {
     return true;
 }
 
-std::string FeeEconomicBalance::serialize() const {
-    std::ostringstream oss;
+std::string FeeEconomicBalance::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeInt64(m_totalFee.rawUnits());
+  writer.writeInt64(m_validatorRewardAmount.rawUnits());
+  writer.writeInt64(m_treasuryAmount.rawUnits());
+  writer.writeInt64(m_burnAmount.rawUnits());
+  writer.writeHash(m_policyId);
+  writer.writeString(m_reason);
+  return writer.byteString();
+}
 
-    oss << "FeeEconomicBalance{"
-        << "status=" << m_status
-        << ";blockHeight=" << m_blockHeight
-        << ";totalFeeRawUnits=" << m_totalFee.rawUnits()
-        << ";validatorRewardRawUnits=" << m_validatorRewardAmount.rawUnits()
-        << ";treasuryRawUnits=" << m_treasuryAmount.rawUnits()
-        << ";burnRawUnits=" << m_burnAmount.rawUnits()
-        << ";policyId=" << m_policyId
-        << ";reason=" << m_reason
-        << "}";
-
-    return oss.str();
+crypto::Hash256 FeeEconomicBalance::digest() const {
+  return crypto::taggedHash("AUDIT/FeeEconomicBalance", encode());
 }
 
 FeeBurnRecord::FeeBurnRecord()
@@ -246,7 +243,7 @@ FeeBurnRecord::FeeBurnRecord()
       m_supplyBefore(),
       m_supplyAfter(),
       m_reason(FeeEconomics::NOT_EVALUATED_REASON),
-      m_sourceFeeBalanceDigest("") {}
+      m_sourceFeeBalanceDigest() {}
 
 FeeBurnRecord::FeeBurnRecord(
     std::string status,
@@ -255,7 +252,7 @@ FeeBurnRecord::FeeBurnRecord(
     utils::Amount supplyBefore,
     utils::Amount supplyAfter,
     std::string reason,
-    std::string sourceFeeBalanceDigest
+    crypto::Hash256 sourceFeeBalanceDigest
 )
     : m_status(std::move(status)),
       m_blockHeight(blockHeight),
@@ -293,7 +290,7 @@ const std::string& FeeBurnRecord::reason() const {
     return m_reason;
 }
 
-const std::string& FeeBurnRecord::sourceFeeBalanceDigest() const {
+const crypto::Hash256& FeeBurnRecord::sourceFeeBalanceDigest() const {
     return m_sourceFeeBalanceDigest;
 }
 
@@ -313,27 +310,27 @@ bool FeeBurnRecord::isValid() const {
         m_supplyAfter.isNegative() ||
         m_supplyAfter != m_supplyBefore - m_burnAmount ||
         m_reason != FeeEconomics::FEE_BURN_REASON ||
-        m_sourceFeeBalanceDigest.empty()) {
+        m_sourceFeeBalanceDigest.isZero()) {
         return false;
     }
 
     return true;
 }
 
-std::string FeeBurnRecord::serialize() const {
-    std::ostringstream oss;
+std::string FeeBurnRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeInt64(m_burnAmount.rawUnits());
+  writer.writeInt64(m_supplyBefore.rawUnits());
+  writer.writeInt64(m_supplyAfter.rawUnits());
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceFeeBalanceDigest);
+  return writer.byteString();
+}
 
-    oss << "FeeBurnRecord{"
-        << "status=" << m_status
-        << ";blockHeight=" << m_blockHeight
-        << ";burnAmountRawUnits=" << m_burnAmount.rawUnits()
-        << ";supplyBeforeRawUnits=" << m_supplyBefore.rawUnits()
-        << ";supplyAfterRawUnits=" << m_supplyAfter.rawUnits()
-        << ";reason=" << m_reason
-        << ";sourceFeeBalanceDigest=" << m_sourceFeeBalanceDigest
-        << "}";
-
-    return oss.str();
+crypto::Hash256 FeeBurnRecord::digest() const {
+  return crypto::taggedHash("AUDIT/FeeBurnRecord", encode());
 }
 
 TreasuryFeeRecord::TreasuryFeeRecord()
@@ -342,7 +339,7 @@ TreasuryFeeRecord::TreasuryFeeRecord()
       m_treasuryAddress(""),
       m_treasuryAmount(),
       m_reason(FeeEconomics::NOT_EVALUATED_REASON),
-      m_sourceFeeBalanceDigest("") {}
+      m_sourceFeeBalanceDigest() {}
 
 TreasuryFeeRecord::TreasuryFeeRecord(
     std::string status,
@@ -350,7 +347,7 @@ TreasuryFeeRecord::TreasuryFeeRecord(
     std::string treasuryAddress,
     utils::Amount treasuryAmount,
     std::string reason,
-    std::string sourceFeeBalanceDigest
+    crypto::Hash256 sourceFeeBalanceDigest
 )
     : m_status(std::move(status)),
       m_blockHeight(blockHeight),
@@ -383,7 +380,7 @@ const std::string& TreasuryFeeRecord::reason() const {
     return m_reason;
 }
 
-const std::string& TreasuryFeeRecord::sourceFeeBalanceDigest() const {
+const crypto::Hash256& TreasuryFeeRecord::sourceFeeBalanceDigest() const {
     return m_sourceFeeBalanceDigest;
 }
 
@@ -401,26 +398,26 @@ bool TreasuryFeeRecord::isValid() const {
         m_treasuryAddress != ProtectionTreasury::TREASURY_ADDRESS ||
         m_treasuryAmount.isNegative() ||
         m_reason != FeeEconomics::TREASURY_FEE_REASON ||
-        m_sourceFeeBalanceDigest.empty()) {
+        m_sourceFeeBalanceDigest.isZero()) {
         return false;
     }
 
     return true;
 }
 
-std::string TreasuryFeeRecord::serialize() const {
-    std::ostringstream oss;
+std::string TreasuryFeeRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeString(m_treasuryAddress);
+  writer.writeInt64(m_treasuryAmount.rawUnits());
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceFeeBalanceDigest);
+  return writer.byteString();
+}
 
-    oss << "TreasuryFeeRecord{"
-        << "status=" << m_status
-        << ";blockHeight=" << m_blockHeight
-        << ";treasuryAddress=" << m_treasuryAddress
-        << ";treasuryAmountRawUnits=" << m_treasuryAmount.rawUnits()
-        << ";reason=" << m_reason
-        << ";sourceFeeBalanceDigest=" << m_sourceFeeBalanceDigest
-        << "}";
-
-    return oss.str();
+crypto::Hash256 TreasuryFeeRecord::digest() const {
+  return crypto::taggedHash("AUDIT/TreasuryFeeRecord", encode());
 }
 
 FeeEconomicBalance FeeEconomics::buildFeeEconomicBalance(
@@ -464,7 +461,7 @@ FeeEconomicBalance FeeEconomics::buildFeeEconomicBalance(
         validatorReward,
         treasuryAmount,
         burnAmount,
-        policy.deterministicId(),
+        policy.digest(),
         FEE_BALANCE_REASON
     );
 }
@@ -486,7 +483,7 @@ FeeBurnRecord FeeEconomics::buildFeeBurnRecord(
         supplyBefore,
         supplyBefore - feeBalance.burnAmount(),
         FEE_BURN_REASON,
-        feeBalance.serialize()
+        feeBalance.digest()
     );
 }
 
@@ -503,7 +500,7 @@ TreasuryFeeRecord FeeEconomics::buildTreasuryFeeRecord(
         ProtectionTreasury::TREASURY_ADDRESS,
         feeBalance.treasuryAmount(),
         TREASURY_FEE_REASON,
-        feeBalance.serialize()
+        feeBalance.digest()
     );
 }
 
@@ -511,21 +508,21 @@ bool FeeEconomics::sameBalance(
     const FeeEconomicBalance& left,
     const FeeEconomicBalance& right
 ) {
-    return left.serialize() == right.serialize();
+    return left.encode() == right.encode();
 }
 
 bool FeeEconomics::sameBurn(
     const FeeBurnRecord& left,
     const FeeBurnRecord& right
 ) {
-    return left.serialize() == right.serialize();
+    return left.encode() == right.encode();
 }
 
 bool FeeEconomics::sameTreasuryFee(
     const TreasuryFeeRecord& left,
     const TreasuryFeeRecord& right
 ) {
-    return left.serialize() == right.serialize();
+    return left.encode() == right.encode();
 }
 
 } // namespace nodo::node

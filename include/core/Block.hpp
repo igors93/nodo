@@ -1,6 +1,7 @@
 #ifndef NODO_CORE_BLOCK_HPP
 #define NODO_CORE_BLOCK_HPP
 
+#include "core/BlockHeader.hpp"
 #include "core/BlockParent.hpp"
 #include "core/LedgerRecord.hpp"
 #include "core/ProtocolLimits.hpp"
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::core {
@@ -22,8 +24,8 @@ namespace nodo::core {
  *
  * Hashes are held as 32-byte crypto::Hash256 values. The parent is a typed
  * BlockParent (genesis, parent block, or local snapshot base); optional
- * commitments are std::optional and never use placeholder strings. Hex
- * appears only in the text header and serialization below.
+ * commitments are std::optional and never use placeholder strings. A block
+ * has no text form: it is hashed, sent and stored as its canonical bytes.
  */
 class Block {
 public:
@@ -59,7 +61,8 @@ public:
   const std::vector<LedgerRecord> &records() const;
   const std::optional<crypto::Hash256> &stateRoot() const;
   const std::optional<crypto::Hash256> &receiptsRoot() const;
-  crypto::Hash256 recordsRoot() const;
+  // Ordered Merkle root over the canonical bytes of the records.
+  const crypto::Hash256 &recordsRoot() const;
 
   bool isGenesisBlock() const;
   bool isSnapshotBase() const;
@@ -75,29 +78,16 @@ public:
   bool hasCanonicalStateRoot() const;
   bool hasCanonicalReceiptsRoot() const;
 
-  /*
-   * Compact deterministic representation of the block header. Records are
-   * committed by their ordered Merkle root and live only in the body.
-   *
-   * This payload excludes the final hash field.
-   * The hash is calculated from this payload.
-   */
-  std::string headerPayload() const;
+  // The committed fields; hash() is H("BLOCK", header().encode()). Throws for
+  // a snapshot-base placeholder, which has no header.
+  BlockHeader header() const;
 
-  /*
-   * Full deterministic serialization.
-   *
-   * This includes the final block hash.
-   */
-  std::string serialize() const;
+  // Canonical bytes: header || records. The block ID is never part of them.
+  std::string encode() const;
 
-  /*
-   * Reconstruct a Block from its serialized form produced by serialize().
-   * Returns nullopt if the payload is malformed, any hash field is not in
-   * canonical form, the parent does not match the height, or hash
-   * verification fails.
-   */
-  static std::optional<Block> deserialize(const std::string &text);
+  // Throws for anything but the canonical bytes of one valid block whose
+  // header commits exactly the records that follow it.
+  static Block decode(std::string_view bytes);
 
 private:
   struct SnapshotBaseTag {};
@@ -108,12 +98,11 @@ private:
   std::uint64_t m_index;
   BlockParent m_parent;
   crypto::Hash256 m_hash;
+  crypto::Hash256 m_recordsRoot;
   std::vector<LedgerRecord> m_records;
   std::int64_t m_timestamp;
   std::optional<crypto::Hash256> m_stateRoot;
   std::optional<crypto::Hash256> m_receiptsRoot;
-
-  crypto::Hash256 calculateHash() const;
 };
 
 // Canonical text of an optional commitment root: hex, or "" when absent.

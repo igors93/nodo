@@ -16,6 +16,7 @@
 #include "economics/ValidatorScoreRecord.hpp"
 #include "utils/Amount.hpp"
 #include "../common/RetainedTestKeys.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -69,8 +70,8 @@ ValidationWorkRecord work(
         epoch,
         ValidationWorkType::VALIDATE_BLOCK,
         ValidationWorkResult::ACCEPTED,
-        "target-" + evidenceHash,
-        evidenceHash,
+        nodo::test::testHash("target-" + evidenceHash),
+        nodo::test::testHash(evidenceHash),
         weight,
         kTimestamp
     );
@@ -87,7 +88,7 @@ ValidatorScoreRecord score(
         50,
         newScore,
         ValidatorScoreReason::CONSISTENT_VALIDATION,
-        "score-evidence-" + validator,
+        nodo::test::testHash("score-evidence-" + validator),
         kTimestamp
     );
 }
@@ -141,7 +142,7 @@ EpochRewardDistribution rewardDistribution(
         policy,
         workRecords,
         scoreRecords,
-        acceptedBlockHash,
+        nodo::test::testHash(acceptedBlockHash),
         kTimestamp + 10
     );
 }

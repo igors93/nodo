@@ -56,8 +56,8 @@ Block genesisBlock() {
                     1,
                     ValidationWorkType::VALIDATE_BLOCK,
                     ValidationWorkResult::ACCEPTED,
-                    "p2p-target",
-                    "p2p-evidence",
+                    nodo::test::testHash("p2p-target"),
+                    nodo::test::testHash("p2p-evidence"),
                     1,
                     kTimestamp
                 ),
@@ -138,8 +138,8 @@ void testBlockAnnouncementAllowsSerializedBlockPayload() {
     );
 
     requireCondition(
-        message.payload().find(block.hash().toHex()) != std::string::npos,
-        "Block announcement payload should contain block hash."
+        nodo::core::Block::decode(message.payload()).hash() == block.hash(),
+        "Block announcement payload should decode to the announced block."
     );
 }
 

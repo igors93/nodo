@@ -32,7 +32,7 @@ void testResolveLocalnetSucceeds() {
     const GenesisLookupResult result =
         RuntimeStartupService::resolveGenesis("localnet");
     assert(result.found());
-    assert(!result.genesis().deterministicId().empty());
+    assert(!result.genesis().deterministicId().isZero());
 }
 
 // Without an operator genesis document, testnet-candidate cannot resolve.
@@ -188,7 +188,7 @@ void testResolveAndVerifyLocalnetSucceeds() {
     const GenesisLookupResult result =
         RuntimeStartupService::resolveAndVerify("localnet");
     assert(result.found());
-    assert(!result.genesis().deterministicId().empty());
+    assert(!result.genesis().deterministicId().isZero());
 }
 
 void testResolveAndVerifyTestnetByNameFails() {

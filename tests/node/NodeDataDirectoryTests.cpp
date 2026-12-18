@@ -1,5 +1,6 @@
 #include "../common/HashTestSupport.hpp"
 #include "config/NetworkParameters.hpp"
+#include "config/ProtocolVersion.hpp"
 #include "consensus/ConsensusRecoveryStore.hpp"
 #include "crypto/KeyPair.hpp"
 #include "crypto/PublicKey.hpp"
@@ -53,7 +54,7 @@ GenesisConfig genesisConfig(const std::string &chainId = "nodo-data-dir-test") {
   return GenesisConfig(NetworkParameters(nodo::config::NetworkParameterValues{
                            .chainId = chainId,
                            .networkName = "nodo-data-dir-network",
-                           .protocolVersion = "nodo/0.11",
+                           .protocolVersion = nodo::config::kProtocolVersion,
                            .epochDurationSeconds = 60,
                            .minimumValidatorCount = 1,
                            .quorumThresholdNumerator = 2,
@@ -67,7 +68,7 @@ GenesisConfig genesisConfig(const std::string &chainId = "nodo-data-dir-test") {
 }
 
 PeerInfo localPeer() {
-  return PeerInfo("local-test-peer", "127.0.0.1:9100", "nodo/0.11", 0,
+  return PeerInfo("local-test-peer", "127.0.0.1:9100", nodo::config::kProtocolVersion, 0,
                   kTimestamp);
 }
 

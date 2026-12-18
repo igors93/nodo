@@ -106,17 +106,13 @@ EpochTreasuryVerificationResult EpochTreasuryReportVerifier::verify(
         );
     }
 
-    // Digest comparison: when both reports carry a digest, compare them first.
-    // This catches same-total/same-count mismatches where recipients, proposals,
-    // or amounts differ. The rebuilt report always has a digest (from records);
-    // the persisted report may be an older format with an empty digest.
-    if (!persisted.spendRecordsDigest().empty() &&
-        !rebuilt.spendRecordsDigest().empty() &&
-        persisted.spendRecordsDigest() != rebuilt.spendRecordsDigest()) {
+    // The digest catches same-total/same-count mismatches where recipients,
+    // proposals or amounts differ.
+    if (persisted.spendRecordsDigest() != rebuilt.spendRecordsDigest()) {
         return EpochTreasuryVerificationResult::fieldMismatch(
             "treasury report spendRecordsDigest mismatch: "
-            "persisted=" + persisted.spendRecordsDigest() +
-            " rebuilt=" + rebuilt.spendRecordsDigest()
+            "persisted=" + persisted.spendRecordsDigest().toHex() +
+            " rebuilt=" + rebuilt.spendRecordsDigest().toHex()
         );
     }
 
@@ -131,7 +127,7 @@ EpochTreasuryVerificationResult EpochTreasuryReportVerifier::verify(
                 if (rRecords[i].spendId() == rRecords[j].spendId()) {
                     return EpochTreasuryVerificationResult::fieldMismatch(
                         "duplicate spend identifier in rebuilt report: " +
-                        rRecords[i].spendId()
+                        rRecords[i].spendId().toHex()
                     );
                 }
             }
@@ -145,15 +141,15 @@ EpochTreasuryVerificationResult EpochTreasuryReportVerifier::verify(
             if (p.spendId() != r.spendId()) {
                 return EpochTreasuryVerificationResult::fieldMismatch(
                     "spend record at index " + std::to_string(i) +
-                    " spendId mismatch: persisted=" + p.spendId() +
-                    " rebuilt=" + r.spendId()
+                    " spendId mismatch: persisted=" + p.spendId().toHex() +
+                    " rebuilt=" + r.spendId().toHex()
                 );
             }
             if (p.proposalId() != r.proposalId()) {
                 return EpochTreasuryVerificationResult::fieldMismatch(
                     "spend record at index " + std::to_string(i) +
-                    " proposalId mismatch: persisted=" + p.proposalId() +
-                    " rebuilt=" + r.proposalId()
+                    " proposalId mismatch: persisted=" + p.proposalId().toHex() +
+                    " rebuilt=" + r.proposalId().toHex()
                 );
             }
             if (p.recipientAddress() != r.recipientAddress()) {
@@ -195,7 +191,7 @@ EpochTreasuryVerificationResult EpochTreasuryReportVerifier::verify(
                 if (rRecords[i].spendId() == rRecords[j].spendId()) {
                     return EpochTreasuryVerificationResult::fieldMismatch(
                         "duplicate spend identifier in rebuilt report: " +
-                        rRecords[i].spendId()
+                        rRecords[i].spendId().toHex()
                     );
                 }
             }

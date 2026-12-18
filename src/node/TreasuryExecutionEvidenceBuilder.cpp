@@ -24,10 +24,10 @@ treasuryPolicyFrom(const config::NetworkParameters &networkParameters) {
 
 } // namespace
 
-std::map<std::string, GovernanceProposalStatus>
+std::map<crypto::Hash256, GovernanceProposalStatus>
 TreasuryExecutionEvidenceBuilder::snapshotStatuses(
     const GovernanceExecutor &governance) {
-  std::map<std::string, GovernanceProposalStatus> statuses;
+  std::map<crypto::Hash256, GovernanceProposalStatus> statuses;
   for (const auto &proposalId : governance.proposalIds()) {
     statuses[proposalId] = governance.proposalStatus(proposalId);
   }
@@ -36,7 +36,7 @@ TreasuryExecutionEvidenceBuilder::snapshotStatuses(
 
 std::vector<economics::TreasuryExecutionEvidence>
 TreasuryExecutionEvidenceBuilder::buildForNewlyExecuted(
-    const std::map<std::string, GovernanceProposalStatus> &statusesBefore,
+    const std::map<crypto::Hash256, GovernanceProposalStatus> &statusesBefore,
     const GovernanceExecutor &governanceAfter,
     const config::NetworkParameters &networkParameters) {
   std::vector<economics::TreasuryExecutionEvidence> evidence;
@@ -99,7 +99,8 @@ TreasuryExecutionEvidenceBuilder::buildForNewlyExecuted(
     }
 
     economics::GovernanceApprovalContext context{*decided};
-    evidence.emplace_back("evidence-" + proposalId, treasuryProposal,
+    evidence.emplace_back(crypto::taggedHash("TREASURY/EVIDENCE-ID",
+                                             proposalId.span()), treasuryProposal,
                           bridgeResult.treasuryApproval(), policy,
                           treasuryBefore, snapshot.executedAtHeight,
                           epochSpentSoFar, spendResult.spendRecord(),

@@ -1,10 +1,12 @@
 #ifndef NODO_CORE_TRANSACTION_PAYLOAD_HPP
 #define NODO_CORE_TRANSACTION_PAYLOAD_HPP
 
+#include "crypto/Hash256.hpp"
 #include "crypto/PublicKey.hpp"
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace nodo::core {
 
@@ -19,9 +21,10 @@ public:
   const std::string &metadataHash() const;
   const std::string &proofOfPossession() const;
   bool isValid() const;
-  std::string serialize() const;
-  static ValidatorRegistrationPayload
-  deserialize(const std::string &serialized);
+  // Transaction data bytes. decode() throws for anything but the canonical
+  // bytes of one valid payload.
+  std::string encode() const;
+  static ValidatorRegistrationPayload decode(std::string_view bytes);
 
 private:
   crypto::PublicKey m_validatorPublicKey;
@@ -48,8 +51,10 @@ public:
 
   std::string newValidatorAddress() const;
   bool isValid() const;
-  std::string serialize() const;
-  static ValidatorKeyRotationPayload deserialize(const std::string &serialized);
+  // Transaction data bytes. decode() throws for anything but the canonical
+  // bytes of one valid payload.
+  std::string encode() const;
+  static ValidatorKeyRotationPayload decode(std::string_view bytes);
 
 private:
   std::string m_oldValidatorAddress;
@@ -117,8 +122,10 @@ public:
   std::int64_t treasuryAmountRaw() const;
 
   bool isValid() const;
-  std::string serialize() const;
-  static GovernanceProposalPayload deserialize(const std::string &serialized);
+  // Transaction data bytes. decode() throws for anything but the canonical
+  // bytes of one valid payload.
+  std::string encode() const;
+  static GovernanceProposalPayload decode(std::string_view bytes);
 
 private:
   GovernanceProposalType m_type;
@@ -145,18 +152,21 @@ GovernanceVoteChoice governanceVoteChoiceFromString(const std::string &value);
 class GovernanceVotePayload {
 public:
   GovernanceVotePayload();
-  GovernanceVotePayload(std::string proposalId, std::string validatorAddress,
+  GovernanceVotePayload(crypto::Hash256 proposalId,
+                        std::string validatorAddress,
                         GovernanceVoteChoice choice);
 
-  const std::string &proposalId() const;
+  const crypto::Hash256 &proposalId() const;
   const std::string &validatorAddress() const;
   GovernanceVoteChoice choice() const;
   bool isValid() const;
-  std::string serialize() const;
-  static GovernanceVotePayload deserialize(const std::string &serialized);
+  // Transaction data bytes. decode() throws for anything but the canonical
+  // bytes of one valid payload.
+  std::string encode() const;
+  static GovernanceVotePayload decode(std::string_view bytes);
 
 private:
-  std::string m_proposalId;
+  crypto::Hash256 m_proposalId;
   std::string m_validatorAddress;
   GovernanceVoteChoice m_choice;
 };

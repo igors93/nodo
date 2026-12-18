@@ -1,6 +1,7 @@
 #include "economics/GovernanceLifecycleTransition.hpp"
 
 #include "economics/GovernanceTransitionProof.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <utility>
 
@@ -14,14 +15,14 @@ GovernanceLifecycleTransition::GovernanceLifecycleTransition()
       m_rejectionReason("GovernanceLifecycleTransition: default-constructed.") {}
 
 GovernanceLifecycleTransition::GovernanceLifecycleTransition(
-    std::string transitionId,
-    std::string governanceProposalId,
+    crypto::Hash256 transitionId,
+    crypto::Hash256 governanceProposalId,
     GovernanceLifecycleState fromState,
     GovernanceLifecycleState toState,
     std::uint64_t transitionBlock,
     std::string actorId,
     std::string reason,
-    std::string transitionProof,
+    crypto::Hash256 transitionProof,
     std::string policyVersion
 )
     : m_transitionId(std::move(transitionId)),
@@ -36,13 +37,13 @@ GovernanceLifecycleTransition::GovernanceLifecycleTransition(
       m_valid(false),
       m_rejectionReason("")
 {
-    if (m_transitionId.empty()) {
+    if (m_transitionId.isZero()) {
         m_rejectionReason =
             "GovernanceLifecycleTransition: transitionId must not be empty.";
         return;
     }
 
-    if (m_governanceProposalId.empty()) {
+    if (m_governanceProposalId.isZero()) {
         m_rejectionReason =
             "GovernanceLifecycleTransition: governanceProposalId must not be empty.";
         return;
@@ -54,7 +55,7 @@ GovernanceLifecycleTransition::GovernanceLifecycleTransition(
         return;
     }
 
-    if (m_transitionProof.empty()) {
+    if (m_transitionProof.isZero()) {
         m_rejectionReason =
             "GovernanceLifecycleTransition: transitionProof must not be empty.";
         return;
@@ -93,10 +94,10 @@ GovernanceLifecycleTransition::GovernanceLifecycleTransition(
     m_valid = true;
 }
 
-const std::string& GovernanceLifecycleTransition::transitionId() const {
+const crypto::Hash256& GovernanceLifecycleTransition::transitionId() const {
     return m_transitionId;
 }
-const std::string& GovernanceLifecycleTransition::governanceProposalId() const {
+const crypto::Hash256& GovernanceLifecycleTransition::governanceProposalId() const {
     return m_governanceProposalId;
 }
 GovernanceLifecycleState GovernanceLifecycleTransition::fromState() const {
@@ -114,7 +115,7 @@ const std::string& GovernanceLifecycleTransition::actorId() const {
 const std::string& GovernanceLifecycleTransition::reason() const {
     return m_reason;
 }
-const std::string& GovernanceLifecycleTransition::transitionProof() const {
+const crypto::Hash256& GovernanceLifecycleTransition::transitionProof() const {
     return m_transitionProof;
 }
 const std::string& GovernanceLifecycleTransition::policyVersion() const {
@@ -125,6 +126,24 @@ bool GovernanceLifecycleTransition::isValid() const {
 }
 const std::string& GovernanceLifecycleTransition::rejectionReason() const {
     return m_rejectionReason;
+}
+
+std::string GovernanceLifecycleTransition::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeHash(m_transitionId);
+  writer.writeHash(m_governanceProposalId);
+  writer.writeUInt8(static_cast<std::uint8_t>(m_fromState));
+  writer.writeUInt8(static_cast<std::uint8_t>(m_toState));
+  writer.writeUInt64(m_transitionBlock);
+  writer.writeString(m_actorId);
+  writer.writeString(m_reason);
+  writer.writeHash(m_transitionProof);
+  writer.writeString(m_policyVersion);
+  return writer.byteString();
+}
+
+crypto::Hash256 GovernanceLifecycleTransition::digest() const {
+  return crypto::taggedHash("ECONOMICS/GovernanceLifecycleTransition", encode());
 }
 
 } // namespace nodo::economics

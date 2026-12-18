@@ -1,6 +1,7 @@
 #ifndef NODO_ECONOMICS_GOVERNANCE_VOTE_RECORD_HPP
 #define NODO_ECONOMICS_GOVERNANCE_VOTE_RECORD_HPP
 
+#include "crypto/Hash256.hpp"
 #include "economics/GovernanceVotingPolicy.hpp"
 #include "utils/Amount.hpp"
 
@@ -26,25 +27,25 @@ public:
     GovernanceVoteRecord();
 
     GovernanceVoteRecord(
-        std::string voteId,
-        std::string governanceProposalId,
+        crypto::Hash256 voteId,
+        crypto::Hash256 governanceProposalId,
         std::string voterId,
         GovernanceVoteChoice voteChoice,
         utils::Amount votingPower,
         std::uint64_t castAtBlock,
         std::string votingPowerSource,
-        std::string voteProof,
+        crypto::Hash256 voteProof,
         std::string policyVersion
     );
 
-    const std::string& voteId() const;
-    const std::string& governanceProposalId() const;
+    const crypto::Hash256& voteId() const;
+    const crypto::Hash256& governanceProposalId() const;
     const std::string& voterId() const;
     GovernanceVoteChoice voteChoice() const;
     utils::Amount votingPower() const;
     std::uint64_t castAtBlock() const;
     const std::string& votingPowerSource() const;
-    const std::string& voteProof() const;
+    const crypto::Hash256& voteProof() const;
     const std::string& policyVersion() const;
 
     bool isValid() const;
@@ -53,17 +54,20 @@ public:
     bool isValidUnderPolicy(const GovernanceVotingPolicy& policy) const;
     std::string policyRejectionReason(const GovernanceVotingPolicy& policy) const;
 
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("ECONOMICS/GovernanceVoteRecord", encode()).
+    crypto::Hash256 digest() const;
 
 private:
-    std::string m_voteId;
-    std::string m_governanceProposalId;
+    crypto::Hash256 m_voteId;
+    crypto::Hash256 m_governanceProposalId;
     std::string m_voterId;
     GovernanceVoteChoice m_voteChoice;
     utils::Amount m_votingPower;
     std::uint64_t m_castAtBlock;
     std::string m_votingPowerSource;
-    std::string m_voteProof;
+    crypto::Hash256 m_voteProof;
     std::string m_policyVersion;
 };
 

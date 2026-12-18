@@ -30,18 +30,6 @@ constexpr const char *FINALIZATION_JOURNAL_SCHEMA =
     "NODO_FINALIZATION_COMMIT_V1";
 constexpr const char *MULTILINE_VALUE_HEX_PREFIX = "hex:";
 
-std::string encodeKeyValueSafeSerialization(const std::string &serialized) {
-  if (serialized.find('\n') == std::string::npos &&
-      serialized.find('\r') == std::string::npos) {
-    return serialized;
-  }
-
-  return std::string(MULTILINE_VALUE_HEX_PREFIX) +
-         crypto::hexEncode(
-             reinterpret_cast<const unsigned char *>(serialized.data()),
-             serialized.size());
-}
-
 std::uint64_t parseJournalU64(const std::string &value,
                               const std::string &fieldName) {
   if (value.empty()) {
@@ -733,7 +721,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
   for (std::size_t index = 0; index < records.size(); ++index) {
     fields.emplace_back(
         "record." + std::to_string(index),
-        encodeKeyValueSafeSerialization(records[index].serialize()));
+        serialization::KeyValueFileCodec::bytesText(records[index].encode()));
   }
 
   const std::vector<RewardDistribution> &rewards =
@@ -779,7 +767,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
                         lockedStakePositions[index].slashable() ? "true"
                                                                 : "false");
     fields.emplace_back(prefix + "sourceRewardId",
-                        lockedStakePositions[index].sourceRewardId());
+                        lockedStakePositions[index].sourceRewardId().toHex());
   }
 
   const std::vector<SecurityScoreRecord> &securityScoreRecords =
@@ -810,7 +798,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
     fields.emplace_back(prefix + "reason",
                         securityScoreRecords[index].reason());
     fields.emplace_back(prefix + "sourceLockedStakeId",
-                        securityScoreRecords[index].sourceLockedStakeId());
+                        securityScoreRecords[index].sourceLockedStakeId().toHex());
   }
 
   const std::vector<ValidatorSecurityCheckpoint> &securityCheckpoints =
@@ -836,7 +824,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
         std::to_string(securityCheckpoints[index].securityScoreRecordCount()));
     fields.emplace_back(prefix + "reason", securityCheckpoints[index].reason());
     fields.emplace_back(prefix + "sourceDigest",
-                        securityCheckpoints[index].sourceDigest());
+                        securityCheckpoints[index].sourceDigest().toHex());
   }
 
   const std::vector<ValidatorRiskAssessment> &riskAssessments =
@@ -863,7 +851,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
                         riskAssessments[index].recommendedAction());
     fields.emplace_back(prefix + "reason", riskAssessments[index].reason());
     fields.emplace_back(prefix + "checkpointDigest",
-                        riskAssessments[index].checkpointDigest());
+                        riskAssessments[index].checkpointDigest().toHex());
   }
 
   const std::vector<ValidatorContainmentDecision> &containmentDecisions =
@@ -891,7 +879,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
     fields.emplace_back(prefix + "reason",
                         containmentDecisions[index].reason());
     fields.emplace_back(prefix + "sourceRiskDigest",
-                        containmentDecisions[index].sourceRiskDigest());
+                        containmentDecisions[index].sourceRiskDigest().toHex());
   }
 
   const std::vector<ValidatorNetworkPolicy> &networkPolicies =
@@ -922,7 +910,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
         networkPolicies[index].requiresManualReview() ? "true" : "false");
     fields.emplace_back(prefix + "reason", networkPolicies[index].reason());
     fields.emplace_back(prefix + "sourceContainmentDigest",
-                        networkPolicies[index].sourceContainmentDigest());
+                        networkPolicies[index].sourceContainmentDigest().toHex());
   }
 
   const MonetaryFirewallAudit &monetaryAudit =
@@ -955,7 +943,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
   fields.emplace_back(
       "monetary.annualMintUsedAfterRawUnits",
       std::to_string(monetaryAudit.annualMintUsedAfter().rawUnits()));
-  fields.emplace_back("monetary.policyId", monetaryAudit.policyId());
+  fields.emplace_back("monetary.policyId", monetaryAudit.policyId().toHex());
   fields.emplace_back("monetary.reason", monetaryAudit.reason());
 
   const GenesisTreasurySnapshot &treasurySnapshot =
@@ -999,7 +987,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
                       std::to_string(protectionBudget.beneficiaryCount()));
   fields.emplace_back("protectionBudget.reason", protectionBudget.reason());
   fields.emplace_back("protectionBudget.sourceTreasuryDigest",
-                      protectionBudget.sourceTreasuryDigest());
+                      protectionBudget.sourceTreasuryDigest().toHex());
 
   const std::vector<ProtectionRewardGrant> &protectionGrants =
       pipelineResult.protectionRewardGrants();
@@ -1019,7 +1007,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
         std::to_string(protectionGrants[index].securityScore()));
     fields.emplace_back(prefix + "reason", protectionGrants[index].reason());
     fields.emplace_back(prefix + "sourceBudgetDigest",
-                        protectionGrants[index].sourceBudgetDigest());
+                        protectionGrants[index].sourceBudgetDigest().toHex());
   }
 
   const std::vector<ProtectionWorkRecord> &protectionWorkRecords =
@@ -1057,7 +1045,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
     fields.emplace_back(prefix + "reason",
                         protectionWorkRecords[index].reason());
     fields.emplace_back(prefix + "sourceSecurityDigest",
-                        protectionWorkRecords[index].sourceSecurityDigest());
+                        protectionWorkRecords[index].sourceSecurityDigest().toHex());
   }
 
   const ProtectionRewardSummary &protectionSummary =
@@ -1078,7 +1066,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
                       std::to_string(protectionSummary.beneficiaryCount()));
   fields.emplace_back("protectionSummary.reason", protectionSummary.reason());
   fields.emplace_back("protectionSummary.sourceBudgetDigest",
-                      protectionSummary.sourceBudgetDigest());
+                      protectionSummary.sourceBudgetDigest().toHex());
 
   const std::vector<ProtectionRewardSettlement> &protectionSettlements =
       pipelineResult.protectionRewardSettlements();
@@ -1112,9 +1100,9 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
     fields.emplace_back(prefix + "reason",
                         protectionSettlements[index].reason());
     fields.emplace_back(prefix + "sourceGrantDigest",
-                        protectionSettlements[index].sourceGrantDigest());
+                        protectionSettlements[index].sourceGrantDigest().toHex());
     fields.emplace_back(prefix + "sourceWorkDigest",
-                        protectionSettlements[index].sourceWorkDigest());
+                        protectionSettlements[index].sourceWorkDigest().toHex());
   }
 
   const InflationEpochSnapshot &inflationEpoch =
@@ -1140,7 +1128,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
   fields.emplace_back(
       "inflationEpoch.remainingMintCapacityRawUnits",
       std::to_string(inflationEpoch.remainingMintCapacity().rawUnits()));
-  fields.emplace_back("inflationEpoch.policyId", inflationEpoch.policyId());
+  fields.emplace_back("inflationEpoch.policyId", inflationEpoch.policyId().toHex());
   fields.emplace_back("inflationEpoch.reason", inflationEpoch.reason());
 
   const MintAuthorizationRecord &mintAuthorization =
@@ -1148,8 +1136,8 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
 
   fields.emplace_back("mintAuthorization.blockHeight",
                       std::to_string(mintAuthorization.blockHeight()));
-  fields.emplace_back("mintAuthorization.authorizationId",
-                      mintAuthorization.authorizationId());
+  fields.emplace_back("mintAuthorization.authorizationId",serialization::KeyValueFileCodec::optionalHashText(
+        mintAuthorization.authorizationId()));
   fields.emplace_back(
       "mintAuthorization.authorizedAmountRawUnits",
       std::to_string(mintAuthorization.authorizedAmount().rawUnits()));
@@ -1162,11 +1150,11 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
       std::to_string(mintAuthorization.requiredApprovalBasisPoints()));
   fields.emplace_back("mintAuthorization.timelockBlocks",
                       std::to_string(mintAuthorization.timelockBlocks()));
-  fields.emplace_back("mintAuthorization.governanceDigest",
-                      mintAuthorization.governanceDigest());
+  fields.emplace_back("mintAuthorization.governanceDigest",serialization::KeyValueFileCodec::optionalHashText(
+        mintAuthorization.governanceDigest()));
   fields.emplace_back("mintAuthorization.reason", mintAuthorization.reason());
   fields.emplace_back("mintAuthorization.sourceEpochDigest",
-                      mintAuthorization.sourceEpochDigest());
+                      mintAuthorization.sourceEpochDigest().toHex());
 
   const SupplyExpansionRecord &supplyExpansion =
       pipelineResult.supplyExpansionRecord();
@@ -1178,12 +1166,12 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
       std::to_string(supplyExpansion.mintedAmount().rawUnits()));
   fields.emplace_back("supplyExpansion.recipientAddress",
                       supplyExpansion.recipientAddress());
-  fields.emplace_back("supplyExpansion.authorizationId",
-                      supplyExpansion.authorizationId());
-  fields.emplace_back("supplyExpansion.policyId", supplyExpansion.policyId());
+  fields.emplace_back("supplyExpansion.authorizationId",serialization::KeyValueFileCodec::optionalHashText(
+        supplyExpansion.authorizationId()));
+  fields.emplace_back("supplyExpansion.policyId", supplyExpansion.policyId().toHex());
   fields.emplace_back("supplyExpansion.reason", supplyExpansion.reason());
   fields.emplace_back("supplyExpansion.sourceAuthorizationDigest",
-                      supplyExpansion.sourceAuthorizationDigest());
+                      supplyExpansion.sourceAuthorizationDigest().toHex());
 
   const FeeEconomicBalance &feeBalance = pipelineResult.feeEconomicBalance();
 
@@ -1198,7 +1186,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
                       std::to_string(feeBalance.treasuryAmount().rawUnits()));
   fields.emplace_back("feeBalance.burnRawUnits",
                       std::to_string(feeBalance.burnAmount().rawUnits()));
-  fields.emplace_back("feeBalance.policyId", feeBalance.policyId());
+  fields.emplace_back("feeBalance.policyId", feeBalance.policyId().toHex());
   fields.emplace_back("feeBalance.reason", feeBalance.reason());
 
   const FeeBurnRecord &feeBurn = pipelineResult.feeBurnRecord();
@@ -1213,7 +1201,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
                       std::to_string(feeBurn.supplyAfter().rawUnits()));
   fields.emplace_back("feeBurn.reason", feeBurn.reason());
   fields.emplace_back("feeBurn.sourceFeeBalanceDigest",
-                      feeBurn.sourceFeeBalanceDigest());
+                      feeBurn.sourceFeeBalanceDigest().toHex());
 
   const TreasuryFeeRecord &treasuryFee = pipelineResult.treasuryFeeRecord();
 
@@ -1225,7 +1213,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
                       std::to_string(treasuryFee.treasuryAmount().rawUnits()));
   fields.emplace_back("treasuryFee.reason", treasuryFee.reason());
   fields.emplace_back("treasuryFee.sourceFeeBalanceDigest",
-                      treasuryFee.sourceFeeBalanceDigest());
+                      treasuryFee.sourceFeeBalanceDigest().toHex());
 
   const std::vector<ValidatorRiskEvidenceRecord> &evidenceRecords =
       pipelineResult.slashingEvidenceRecords();
@@ -1247,7 +1235,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
                         evidenceRecords[index].recommendedAction());
     fields.emplace_back(prefix + "reason", evidenceRecords[index].reason());
     fields.emplace_back(prefix + "sourceSecurityDigest",
-                        evidenceRecords[index].sourceSecurityDigest());
+                        evidenceRecords[index].sourceSecurityDigest().toHex());
   }
 
   const std::vector<SlashingPreparationRecord> &preparationRecords =
@@ -1278,7 +1266,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
                         preparationRecords[index].enforcementAction());
     fields.emplace_back(prefix + "reason", preparationRecords[index].reason());
     fields.emplace_back(prefix + "sourceEvidenceDigest",
-                        preparationRecords[index].sourceEvidenceDigest());
+                        preparationRecords[index].sourceEvidenceDigest().toHex());
   }
 
   const SlashingEvidenceSummary &evidenceSummary =
@@ -1297,7 +1285,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
       std::to_string(evidenceSummary.preparedPenaltyTotal().rawUnits()));
   fields.emplace_back("slashingSummary.reason", evidenceSummary.reason());
   fields.emplace_back("slashingSummary.sourcePreparationDigest",
-                      evidenceSummary.sourcePreparationDigest());
+                      evidenceSummary.sourcePreparationDigest().toHex());
 
   const std::vector<CryptographicSlashingEvidenceRecord>
       &cryptoEvidenceRecords =
@@ -1322,13 +1310,13 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
         prefix + "penaltyBasisPoints",
         std::to_string(cryptoEvidenceRecords[index].penaltyBasisPoints()));
     fields.emplace_back(prefix + "firstVoteDigest",
-                        cryptoEvidenceRecords[index].firstVoteDigest());
+                        cryptoEvidenceRecords[index].firstVoteDigest().toHex());
     fields.emplace_back(prefix + "secondVoteDigest",
-                        cryptoEvidenceRecords[index].secondVoteDigest());
+                        cryptoEvidenceRecords[index].secondVoteDigest().toHex());
     fields.emplace_back(prefix + "reason",
                         cryptoEvidenceRecords[index].reason());
     fields.emplace_back(prefix + "sourceEvidenceDigest",
-                        cryptoEvidenceRecords[index].sourceEvidenceDigest());
+                        cryptoEvidenceRecords[index].sourceEvidenceDigest().toHex());
   }
 
   const std::vector<StakePenaltyRecord> &stakePenaltyRecords =
@@ -1357,7 +1345,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
         std::to_string(stakePenaltyRecords[index].evidenceCount()));
     fields.emplace_back(prefix + "reason", stakePenaltyRecords[index].reason());
     fields.emplace_back(prefix + "sourceEvidenceDigest",
-                        stakePenaltyRecords[index].sourceEvidenceDigest());
+                        stakePenaltyRecords[index].sourceEvidenceDigest().toHex());
   }
 
   const CryptographicSlashingSummary &cryptoSlashingSummary =
@@ -1378,7 +1366,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
   fields.emplace_back("cryptographicSlashingSummary.reason",
                       cryptoSlashingSummary.reason());
   fields.emplace_back("cryptographicSlashingSummary.sourcePenaltyDigest",
-                      cryptoSlashingSummary.sourcePenaltyDigest());
+                      cryptoSlashingSummary.sourcePenaltyDigest().toHex());
 
   const GovernancePolicySnapshot &governancePolicy =
       pipelineResult.governancePolicySnapshot();
@@ -1415,7 +1403,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
         std::to_string(governanceGuards[index].timelockBlocks()));
     fields.emplace_back(prefix + "reason", governanceGuards[index].reason());
     fields.emplace_back(prefix + "sourcePolicyDigest",
-                        governanceGuards[index].sourcePolicyDigest());
+                        governanceGuards[index].sourcePolicyDigest().toHex());
   }
 
   const GovernanceSummary &governanceSummary =
@@ -1438,7 +1426,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
       std::to_string(governanceSummary.executedProposalCount()));
   fields.emplace_back("governanceSummary.reason", governanceSummary.reason());
   fields.emplace_back("governanceSummary.sourceGuardDigest",
-                      governanceSummary.sourceGuardDigest());
+                      governanceSummary.sourceGuardDigest().toHex());
 
   const std::vector<ValidatorLifecycleRecord> &lifecycleRecords =
       pipelineResult.validatorLifecycleRecords();
@@ -1468,7 +1456,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
         std::to_string(lifecycleRecords[index].securityScore()));
     fields.emplace_back(prefix + "reason", lifecycleRecords[index].reason());
     fields.emplace_back(prefix + "sourceDigest",
-                        lifecycleRecords[index].sourceDigest());
+                        lifecycleRecords[index].sourceDigest().toHex());
   }
 
   const EpochAccountingRecord &epochAccounting =
@@ -1497,7 +1485,7 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
       std::to_string(epochAccounting.totalSlashingPenalties().rawUnits()));
   fields.emplace_back("epochAccounting.reason", epochAccounting.reason());
   fields.emplace_back("epochAccounting.sourceLifecycleDigest",
-                      epochAccounting.sourceLifecycleDigest());
+                      epochAccounting.sourceLifecycleDigest().toHex());
 
   const ValidatorLifecycleSummary &lifecycleSummary =
       pipelineResult.validatorLifecycleSummary();
@@ -1524,16 +1512,18 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
   fields.emplace_back("validatorLifecycleSummary.reason",
                       lifecycleSummary.reason());
   fields.emplace_back("validatorLifecycleSummary.sourceEpochDigest",
-                      lifecycleSummary.sourceEpochDigest());
+                      lifecycleSummary.sourceEpochDigest().toHex());
 
-  fields.emplace_back("block", encodeKeyValueSafeSerialization(
-                                   pipelineResult.block().serialize()));
+  fields.emplace_back("block", serialization::KeyValueFileCodec::bytesText(
+                                   pipelineResult.block().encode()));
 
   fields.emplace_back("quorumCertificate",
-                      pipelineResult.certificate().serialize());
+                      serialization::KeyValueFileCodec::bytesText(
+                          pipelineResult.certificate().encode()));
 
   fields.emplace_back("finalizedRecord",
-                      pipelineResult.finalizedRecord().serialize());
+                      serialization::KeyValueFileCodec::bytesText(
+                          pipelineResult.finalizedRecord().encode()));
 
   FinalizedMonetarySectionCodec::appendSupplyDeltaFields(
       pipelineResult.supplyDelta(), fields);

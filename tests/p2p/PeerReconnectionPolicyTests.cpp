@@ -1,4 +1,5 @@
 #include "p2p/PeerReconnectionPolicy.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <iostream>
@@ -58,7 +59,7 @@ void testPeerExchangeFeedsReconnectPolicy() {
     PeerMetadata peer(
         "node-e",
         PeerEndpoint("10.0.0.2", 30336),
-        "fingerprint-e",
+        nodo::test::testHash("fingerprint-e"),
         1000,
         1000,
         0,
@@ -67,8 +68,8 @@ void testPeerExchangeFeedsReconnectPolicy() {
 
     const auto payload = PeerExchangeService::buildPayload({peer}, 10);
     assert(payload.size() == 1);
-    const std::string serialized = PeerExchangeService::serializePayload(payload);
-    const auto decoded = PeerExchangeService::deserializePayload(serialized);
+    const std::string serialized = PeerExchangeService::encodePayload(payload);
+    const auto decoded = PeerExchangeService::decodePayload(serialized);
     assert(decoded.size() == 1);
 
     PeerExchangeService::mergeInto(decoded, policy, 400);

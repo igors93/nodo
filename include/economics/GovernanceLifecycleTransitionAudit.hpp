@@ -46,7 +46,7 @@ class GovernanceLifecycleTransitionAudit {
 public:
     static GovernanceLifecycleTransitionAuditResult audit(
         const std::vector<GovernanceLifecycleTransition>& transitions,
-        const std::string& expectedProposalId,
+        const crypto::Hash256& expectedProposalId,
         const std::string& expectedPolicyVersion
     );
 
@@ -57,7 +57,7 @@ public:
      */
     static GovernanceLifecycleTransitionAuditResult audit(
         const std::vector<GovernanceLifecycleTransition>& transitions,
-        const std::string& expectedProposalId,
+        const crypto::Hash256& expectedProposalId,
         const std::string& expectedPolicyVersion,
         const std::set<std::string>& authorizedActorIds
     );

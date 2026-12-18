@@ -112,7 +112,7 @@ std::string PeerUpdateResult::serialize() const {
   oss << "PeerUpdateResult{"
       << "status=" << peerUpdateStatusToString(m_status)
       << ";reason=" << m_reason
-      << ";peer=" << (m_peer.isValid() ? m_peer.serialize() : "NONE") << "}";
+      << ";peer=" << (m_peer.isValid() ? m_peer.peerId() : "NONE") << "}";
 
   return oss.str();
 }
@@ -134,7 +134,7 @@ PeerUpdateResult LocalPeerManager::addOrUpdatePeer(const p2p::PeerInfo &peer) {
   const auto existing = m_peersById.find(peer.peerId());
 
   if (existing != m_peersById.end()) {
-    if (existing->second.serialize() == peer.serialize()) {
+    if (existing->second.encode() == peer.encode()) {
       return PeerUpdateResult::duplicate(existing->second);
     }
 
@@ -232,7 +232,7 @@ std::string LocalPeerManager::serialize() const {
       oss << ",";
     }
 
-    oss << peerInfo.serialize();
+    oss << peerInfo.peerId();
     first = false;
   }
 
@@ -282,9 +282,9 @@ std::string NodeRuntimeConfig::serialize() const {
 
   oss << "NodeRuntimeConfig{"
       << "localPeer="
-      << (m_localPeer.isValid() ? m_localPeer.serialize() : "INVALID")
+      << (m_localPeer.isValid() ? m_localPeer.peerId() : "INVALID")
       << ";maxPeers=" << m_maxPeers
-      << ";genesisConfigId=" << m_genesisConfig.deterministicId() << "}";
+      << ";genesisConfigId=" << m_genesisConfig.deterministicId().toHex() << "}";
 
   return oss.str();
 }
@@ -563,7 +563,7 @@ std::string NodeRuntime::serialize() const {
       << ";blockchainSize=" << m_blockchain.size()
       << ";validatorRegistrySize=" << m_validatorRegistry.size()
       << ";validatorSetHistory=" << m_validatorSetHistory.serialize()
-      << ";validatorPenaltyLedger=" << m_validatorPenaltyLedger.serialize()
+      << ";validatorPenaltyCount=" << m_validatorPenaltyLedger.size()
       << ";finalizationRegistrySize=" << m_finalizationRegistry.size()
       << ";consensusRound="
       << m_consensusRoundManager.currentState().serialize()

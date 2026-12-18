@@ -3,6 +3,7 @@
 #include "config/NetworkParameters.hpp"
 #include "crypto/KeyPair.hpp"
 #include "node/RuntimeStateVerifier.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -97,10 +98,10 @@ std::string hash64(char value) {
 
 SlashingEvidenceRecord evidence() {
     return SlashingEvidenceRecord(
-        hash64('a'),
+        nodo::test::testHash(hash64('a')),
         SlashingEvidenceType::DOUBLE_VOTE,
         "validator-alpha",
-        hash64('b'),
+        nodo::test::testHash(hash64('b')),
         SlashingEvidenceSeverity::SLASHABLE,
         kTimestamp + 10
     );

@@ -1,8 +1,10 @@
 #ifndef NODO_ECONOMICS_BURN_RECORD_HPP
 #define NODO_ECONOMICS_BURN_RECORD_HPP
 
+#include "crypto/Hash256.hpp"
 #include "utils/Amount.hpp"
 
+#include <string_view>
 #include <cstdint>
 #include <string>
 
@@ -38,7 +40,7 @@ public:
     BurnRecord();
 
     BurnRecord(
-        std::string burnId,
+        crypto::Hash256 burnId,
         std::uint64_t blockHeight,
         std::uint64_t epoch,
         std::string sourceAddress,
@@ -47,7 +49,7 @@ public:
         BurnType burnType
     );
 
-    const std::string& burnId() const;
+    const crypto::Hash256& burnId() const;
     std::uint64_t blockHeight() const;
     std::uint64_t epoch() const;
     const std::string& sourceAddress() const;
@@ -57,10 +59,18 @@ public:
 
     bool isValid() const;
     std::string rejectionReason() const;
-    std::string serialize() const;
+
+    // Canonical bytes of the runtime binary profile (ADR 0016).
+    std::string encode() const;
+    // Throws for anything but the canonical bytes of one valid object.
+    static BurnRecord decode(std::string_view bytes);
+
+    // H("BURN/FEE", block height): the fee pool burns once per block. A
+    // voluntary burn is identified by its transaction ID instead.
+    static crypto::Hash256 feeBurnId(std::uint64_t blockHeight);
 
 private:
-    std::string m_burnId;
+    crypto::Hash256 m_burnId;
     std::uint64_t m_blockHeight;
     std::uint64_t m_epoch;
     std::string m_sourceAddress;

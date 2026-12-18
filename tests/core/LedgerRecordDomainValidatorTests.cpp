@@ -1,3 +1,4 @@
+#include "../common/RawLedgerRecord.hpp"
 #include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "core/LedgerRecord.hpp"
@@ -10,7 +11,6 @@
 #include "economics/ValidatorPenaltyRecord.hpp"
 #include "economics/ValidatorScoreRecord.hpp"
 #include "utils/Amount.hpp"
-#include "crypto/CheckedHash.hpp"
 
 #include <cassert>
 #include <iostream>
@@ -29,38 +29,24 @@ using nodo::test::require;
 // Used to test failure cases where the payload is syntactically wrong.
 LedgerRecord buildRawRecord(
     LedgerRecordType type,
-    const std::string& sourceIdPrefix,
+    const std::string& sourceLabel,
     const std::string& payload
 ) {
-    const std::string payloadHash = nodo::crypto::checkedHashCString(payload);
-
-    const std::string sourceId = sourceIdPrefix + "-" + payloadHash.substr(0, 8);
-
-    const std::string idInput = "LedgerRecordId{type=" +
-        ledgerRecordTypeToString(type) + ";sourceId=" + sourceId +
-        ";payloadHash=" + payloadHash + ";timestamp=" + std::to_string(kTs) + "}";
-    const std::string id = nodo::crypto::checkedHashCString(idInput);
-
-    return LedgerRecord::fromPersistedFields(
-        nodo::crypto::Hash256::parseHex(id),
-        type,
-        sourceId,
-        payload,
-        nodo::crypto::Hash256::parseHex(payloadHash),
-        kTs
+    return nodo::test::rawLedgerRecord(
+        type, nodo::test::testHash(sourceLabel), payload, kTs
     );
 }
 
 void test_valid_mint_passes() {
     MintRecord mint(
-        "mint-id-1",
-        "auth-id-1",
+        nodo::test::testHash("mint-id-1"),
+        nodo::test::testHash("auth-id-1"),
         "recipient-addr",
         utils::Amount::fromRawUnits(1000),
         MintReason::GENESIS_ALLOCATION,
         1,
         0,
-        "genesis-block-hash",
+        nodo::test::testHash("genesis-block-hash"),
         kTs
     );
     const LedgerRecord record = LedgerRecord::fromMintRecord(mint, kTs);
@@ -84,8 +70,8 @@ void test_valid_validation_work_passes() {
         1,
         ValidationWorkType::VALIDATE_BLOCK,
         ValidationWorkResult::ACCEPTED,
-        "target-hash-abc",
-        "evidence-hash-xyz",
+        nodo::test::testHash("target-hash-abc"),
+        nodo::test::testHash("evidence-hash-xyz"),
         1,
         kTs
     );
@@ -111,7 +97,7 @@ void test_valid_validator_score_passes() {
         50,
         75,
         ValidatorScoreReason::CONSISTENT_VALIDATION,
-        "evidence-hash",
+        nodo::test::testHash("evidence-hash"),
         kTs
     );
     const LedgerRecord record = LedgerRecord::fromValidatorScoreRecord(score, kTs);
@@ -159,9 +145,9 @@ void test_valid_genesis_reward_passes() {
         "validator-addr",
         utils::Amount::fromRawUnits(2000),
         GenesisRewardReason::NETWORK_PROTECTION,
-        "work-summary-hash",
+        nodo::test::testHash("work-summary-hash"),
         "policy-v1",
-        "accepted-block-hash",
+        nodo::test::testHash("accepted-block-hash"),
         kTs
     );
     const LedgerRecord record = LedgerRecord::fromGenesisRewardRecord(reward, kTs);
@@ -188,11 +174,11 @@ void test_valid_validator_penalty_passes() {
         25,
         ValidatorPenaltyReason::DOUBLE_SIGN,
         ValidatorPenaltyAction::SCORE_REDUCTION,
-        "evidence-hash",
+        nodo::test::testHash("evidence-hash"),
         nodo::test::testHash("first-block-hash"),
         nodo::test::testHash("conflicting-block-hash"),
-        "first-sig-digest",
-        "conflicting-sig-digest",
+        nodo::test::testHash("first-sig-digest"),
+        nodo::test::testHash("conflicting-sig-digest"),
         kTs
     );
     const LedgerRecord record = LedgerRecord::fromValidatorPenaltyRecord(penalty, kTs);
@@ -222,7 +208,7 @@ void test_valid_proposer_equivocation_slashing_evidence_passes() {
         kTs
     );
     const LedgerRecord record = LedgerRecord::fromSlashingEvidencePayload(
-        evidence.evidenceId(), evidence.serialize(), kTs
+        evidence.evidenceId(), evidence.encode(), kTs
     );
     const auto result = LedgerRecordDomainValidator::validate(record);
     require(result.valid, "Valid proposer-equivocation SLASHING_EVIDENCE should pass domain validation.");

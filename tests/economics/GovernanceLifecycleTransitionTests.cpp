@@ -2,6 +2,7 @@
 
 #include "economics/GovernanceLifecycleState.hpp"
 #include "economics/GovernanceTransitionProof.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 
@@ -21,29 +22,29 @@ GovernanceLifecycleTransition makeValid(
     const std::string& proposalId = "gov-prop-001",
     const std::string& policyVersion = "governance-v1"
 ) {
-    const std::string proof = GovernanceTransitionProof::build(
-        proposalId, transitionId, from, to, block, actor, policyVersion
+    const nodo::crypto::Hash256 proof = GovernanceTransitionProof::build(
+        nodo::test::testHash(proposalId), nodo::test::testHash(transitionId), from, to, block, actor, policyVersion
     );
     return GovernanceLifecycleTransition(
-        transitionId, proposalId, from, to, block, actor, reason, proof, policyVersion
+        nodo::test::testHash(transitionId), nodo::test::testHash(proposalId), from, to, block, actor, reason, proof, policyVersion
     );
 }
 
 void testValidTransitionAccepted() {
     const auto t = makeValid();
     assert(t.isValid());
-    assert(t.transitionId() == "trans-001");
+    assert(t.transitionId() == nodo::test::testHash("trans-001"));
     assert(t.fromState() == GovernanceLifecycleState::DRAFT);
     assert(t.toState() == GovernanceLifecycleState::SUBMITTED);
 }
 
 void testEmptyTransitionIdRejected() {
-    const std::string proof = GovernanceTransitionProof::build(
-        "gov-prop-001", "", GovernanceLifecycleState::DRAFT,
+    const nodo::crypto::Hash256 proof = GovernanceTransitionProof::build(
+        nodo::test::testHash("gov-prop-001"), nodo::crypto::Hash256(), GovernanceLifecycleState::DRAFT,
         GovernanceLifecycleState::SUBMITTED, 5, "actor", "v1"
     );
     const GovernanceLifecycleTransition t(
-        "", "gov-prop-001",
+        nodo::crypto::Hash256(), nodo::test::testHash("gov-prop-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
         5, "actor", "", proof, "v1"
     );
@@ -52,48 +53,48 @@ void testEmptyTransitionIdRejected() {
 
 void testEmptyProposalIdRejected() {
     const GovernanceLifecycleTransition t(
-        "trans-001", "",
+        nodo::test::testHash("trans-001"), nodo::crypto::Hash256(),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
-        5, "actor", "", "some-proof", "v1"
+        5, "actor", "", nodo::test::testHash("some-proof"), "v1"
     );
     assert(!t.isValid());
 }
 
 void testEmptyActorRejected() {
     const GovernanceLifecycleTransition t(
-        "trans-001", "gov-prop-001",
+        nodo::test::testHash("trans-001"), nodo::test::testHash("gov-prop-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
-        5, "", "", "some-proof", "v1"
+        5, "", "", nodo::test::testHash("some-proof"), "v1"
     );
     assert(!t.isValid());
 }
 
 void testEmptyProofRejected() {
     const GovernanceLifecycleTransition t(
-        "trans-001", "gov-prop-001",
+        nodo::test::testHash("trans-001"), nodo::test::testHash("gov-prop-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
-        5, "actor", "", "", "v1"
+        5, "actor", "", nodo::crypto::Hash256(), "v1"
     );
     assert(!t.isValid());
 }
 
 void testEmptyPolicyVersionRejected() {
     const GovernanceLifecycleTransition t(
-        "trans-001", "gov-prop-001",
+        nodo::test::testHash("trans-001"), nodo::test::testHash("gov-prop-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
-        5, "actor", "", "some-proof", ""
+        5, "actor", "", nodo::test::testHash("some-proof"), ""
     );
     assert(!t.isValid());
 }
 
 void testCancelledWithoutReasonRejected() {
-    const std::string proof = GovernanceTransitionProof::build(
-        "gov-prop-001", "trans-001",
+    const nodo::crypto::Hash256 proof = GovernanceTransitionProof::build(
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::SUBMITTED, GovernanceLifecycleState::CANCELLED,
         10, "actor", "v1"
     );
     const GovernanceLifecycleTransition t(
-        "trans-001", "gov-prop-001",
+        nodo::test::testHash("trans-001"), nodo::test::testHash("gov-prop-001"),
         GovernanceLifecycleState::SUBMITTED, GovernanceLifecycleState::CANCELLED,
         10, "actor", "", proof, "v1"
     );
@@ -101,13 +102,13 @@ void testCancelledWithoutReasonRejected() {
 }
 
 void testExpiredWithoutReasonRejected() {
-    const std::string proof = GovernanceTransitionProof::build(
-        "gov-prop-001", "trans-001",
+    const nodo::crypto::Hash256 proof = GovernanceTransitionProof::build(
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::REVIEW, GovernanceLifecycleState::EXPIRED,
         15, "actor", "v1"
     );
     const GovernanceLifecycleTransition t(
-        "trans-001", "gov-prop-001",
+        nodo::test::testHash("trans-001"), nodo::test::testHash("gov-prop-001"),
         GovernanceLifecycleState::REVIEW, GovernanceLifecycleState::EXPIRED,
         15, "actor", "", proof, "v1"
     );
@@ -125,9 +126,9 @@ void testCancelledWithReasonAccepted() {
 
 void testForgedProofRejected() {
     const GovernanceLifecycleTransition t(
-        "trans-001", "gov-prop-001",
+        nodo::test::testHash("trans-001"), nodo::test::testHash("gov-prop-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
-        5, "actor", "", "forged-proof", "v1"
+        5, "actor", "", nodo::test::testHash("forged-proof"), "v1"
     );
     assert(!t.isValid());
 }

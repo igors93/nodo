@@ -11,10 +11,10 @@ SeenTransactionCache::SeenTransactionCache(
 {}
 
 bool SeenTransactionCache::markSeen(
-    const std::string& txId,
+    const crypto::Hash256& txId,
     std::int64_t       now
 ) {
-    if (txId.empty()) {
+    if (txId.isZero()) {
         return false;
     }
 
@@ -44,7 +44,7 @@ bool SeenTransactionCache::markSeen(
 }
 
 bool SeenTransactionCache::hasSeen(
-    const std::string& txId,
+    const crypto::Hash256& txId,
     std::int64_t       now
 ) const {
     const auto found = m_index.find(txId);
@@ -84,7 +84,7 @@ void SeenTransactionCache::evictOldest() {
     if (m_lruList.empty()) {
         return;
     }
-    const std::string& oldest = m_lruList.back();
+    const crypto::Hash256 oldest = m_lruList.back();
     m_index.erase(oldest);
     m_lruList.pop_back();
 }

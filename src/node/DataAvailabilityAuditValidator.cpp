@@ -85,9 +85,9 @@ DataAvailabilityAuditResult DataAvailabilityAuditValidator::validateResponse(
         return DataAvailabilityAuditResult::failed(
             DataAvailabilityAuditStatus::RESPONSE_DIGEST_MISMATCH,
             "DataAvailabilityAuditValidator: response artifactDigest '" +
-            response.artifactDigest() +
+            response.artifactDigest().toHex() +
             "' does not match challenge artifactDigest '" +
-            challenge.artifactDigest() + "'"
+            challenge.artifactDigest().toHex() + "'"
         );
     }
 
@@ -129,9 +129,9 @@ DataAvailabilityAuditResult DataAvailabilityAuditValidator::validateFailureEvide
 
 DataAvailabilityAuditResult DataAvailabilityAuditValidator::validateArtifactDigest(
     const FinalizedBlockArtifact& artifact,
-    const std::string& expectedDigest
+    const crypto::Hash256 &expectedDigest
 ) {
-    if (expectedDigest.empty()) {
+    if (expectedDigest.isZero()) {
         return DataAvailabilityAuditResult::passed();
     }
 
@@ -143,13 +143,13 @@ DataAvailabilityAuditResult DataAvailabilityAuditValidator::validateArtifactDige
         );
     }
 
-    const std::string computed = artifact.artifactDigest();
+    const crypto::Hash256 computed = artifact.artifactDigest();
     if (computed != expectedDigest) {
         return DataAvailabilityAuditResult::failed(
             DataAvailabilityAuditStatus::ARTIFACT_DIGEST_MISMATCH,
             "DataAvailabilityAuditValidator: recomputed artifact digest '" +
-            computed + "' does not match expected digest '" +
-            expectedDigest + "'"
+            computed.toHex() + "' does not match expected digest '" +
+            expectedDigest.toHex() + "'"
         );
     }
 

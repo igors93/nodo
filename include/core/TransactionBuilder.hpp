@@ -95,7 +95,7 @@ public:
       const std::string &chainId);
 
   static Transaction buildSignedGovernanceVote(
-      const std::string &proposalId, const GovernanceVotePayload &vote,
+      const crypto::Hash256 &proposalId, const GovernanceVotePayload &vote,
       utils::Amount fee, std::uint64_t nonce, std::int64_t timestamp,
       const crypto::Signer &signer, const std::string &chainId);
 
@@ -103,7 +103,7 @@ public:
   // timelock has elapsed. Permissionless: any funded account may submit it
   // once the proposal is eligible — the vote already authorized the spend,
   // this transaction only asks the network to carry it out.
-  static Transaction buildSignedGovernanceExecute(const std::string &proposalId,
+  static Transaction buildSignedGovernanceExecute(const crypto::Hash256 &proposalId,
                                                   utils::Amount fee,
                                                   std::uint64_t nonce,
                                                   std::int64_t timestamp,

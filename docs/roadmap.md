@@ -558,7 +558,7 @@ contract is not wire-compatible with the current development runtime.
   disabled) and five sanitized minutes per target without findings. The new CI
   jobs still require their first green run.
 
-- [ ] **2.12 · Medium · Hash-derived record identifiers are still hex text.**
+- [x] **2.12 · Medium · Hash-derived record identifiers are still hex text.**
   2.2 types every chain commitment, but identifiers that are fields of the
   development text records stay hex strings: evidence IDs and payload hashes
   (`DoubleVoteEvidence`, `ProposerEquivocationEvidence`), `LedgerRecord::sourceId`,
@@ -574,6 +574,28 @@ contract is not wire-compatible with the current development runtime.
   *Fix:* hold these identifiers as `crypto::Hash256` with typed references,
   render hex only inside their textual formats, and retire text preimages by
   moving the runtime onto the v1 binary codec (2.1) before the Phase 2 gate.
+  *Completed:* migrated all hash-derived identifiers across consensus, core,
+  economics, governance, staking, slashing evidence, receipts, event logs,
+  network envelopes, peer identities/sessions, protocol domains
+  (`validator_weights`, `coin_lots`), data-availability challenges, archives,
+  and checkpoints to `crypto::Hash256`, restricting canonical lowercase hex to
+  external textual interfaces (`toHex()` / `fromHex()` / `parseHex()`).
+  Moved every hashed, signed, transmitted, and persisted runtime object onto
+  the ADR 0008 / [ADR 0016](spec/adr-0016-runtime-binary-profile.md) canonical
+  binary profile (`serialization::ObjectCodec`, prefix `"NODO" || u16(0) ||
+  u16(kind)`, `core::BlockHeader`, `crypto::taggedHash`) with no text hashing
+  or signing preimages and no legacy text decoder fallback. Retired
+  `CheckedHash.hpp`, `SigningPayload.hpp`, and `ArchiveEncoding.hpp`, advanced
+  the runtime to `nodo/0.12`, storage schema v3 (rejecting v1/v2 text schemas
+  fail-closed), and `NODO_KEY_FILE_V4` (rejecting legacy V3 key files whose
+  addresses used pre-ADR-0016 derivation), while keeping normative Protocol V1
+  (version `1`) strictly isolated and untouched. Independent Python vectors in
+  [`runtime-profile-vectors.json`](spec/runtime-profile-vectors.json)
+  (`scripts/generate_runtime_profile_vectors.py --check`,
+  `RuntimeProfileVectorTests`), V1 conformance vectors and `nodo_v1_probe`
+  (16,160 cross-checked inputs), Markdown link checks, and all 375 applicable
+  Windows CTest tests (including all 11 fuzz seed/replay tests; the eight
+  preexisting POSIX-only real-TCP tests remain disabled) pass with `-Werror`.
 
 - [ ] **2.13 · High · Double-proposal evidence can be too large to submit.**
   Evidence of proposer equivocation carries both complete signed proposals,

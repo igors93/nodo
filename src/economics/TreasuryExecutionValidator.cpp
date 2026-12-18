@@ -94,7 +94,7 @@ TreasuryExecutionValidationResult TreasuryExecutionValidator::validateEvidence(
     return TreasuryExecutionValidationResult::rejected(
         TreasuryExecutionValidationStatus::SPEND_RECORD_MISMATCH,
         "TreasuryExecutionValidator: spendId mismatch: computed='" +
-            computed.spendId() + "' stored='" + stored.spendId() + "'.");
+            computed.spendId().toHex() + "' stored='" + stored.spendId().toHex() + "'.");
   }
   if (computed.proposalId() != stored.proposalId()) {
     return TreasuryExecutionValidationResult::rejected(

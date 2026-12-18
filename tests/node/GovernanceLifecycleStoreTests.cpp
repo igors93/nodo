@@ -4,6 +4,7 @@
 
 #include "node/GovernanceLifecycleCodec.hpp"
 #include "storage/AtomicFile.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <filesystem>
@@ -42,7 +43,7 @@ void testMissingLifecycleReturnsClearStatus() {
     std::filesystem::remove_all(root);
 
     const GovernanceLifecycleStore store(root);
-    const auto loaded = store.load("missing-lifecycle");
+    const auto loaded = store.load(nodo::test::testHash("missing-lifecycle"));
     assert(!loaded.success());
     assert(loaded.status() == GovernanceLifecycleStoreStatus::NOT_FOUND);
 
@@ -60,7 +61,7 @@ void testTamperedLifecycleFileRejected() {
 
     std::string encoded = GovernanceLifecycleCodec::encode(lifecycle);
     const std::string from = "decision.decisionProof=" +
-        lifecycle.decisionRecord().decisionProof() + "\n";
+        lifecycle.decisionRecord().decisionProof().toHex() + "\n";
     const std::string to = "decision.decisionProof=tampered-proof\n";
     const std::size_t pos = encoded.find(from);
     assert(pos != std::string::npos);

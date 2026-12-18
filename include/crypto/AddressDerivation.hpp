@@ -22,15 +22,6 @@ public:
         const Address& address,
         const PublicKey& publicKey
     );
-
-private:
-    static std::string computeAddressPayloadHex(
-        const PublicKey& publicKey
-    );
-
-    static std::string computeChecksum(
-        const std::string& body
-    );
 };
 
 } // namespace nodo::crypto

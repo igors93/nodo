@@ -41,9 +41,9 @@ VoteCastResult BlockVotingPhase::submitAndBroadcastSignedVote(
             );
         }
 
-        const std::string serialized = vote.serialize();
-        gossip.broadcast(p2p::NetworkMessageType::VOTE_ANNOUNCE,  serialized, now);
-        gossip.broadcast(p2p::NetworkMessageType::VALIDATOR_VOTE, serialized, now);
+        const std::string encoded = vote.encode();
+        gossip.broadcast(p2p::NetworkMessageType::VOTE_ANNOUNCE,  encoded, now);
+        gossip.broadcast(p2p::NetworkMessageType::VALIDATOR_VOTE, encoded, now);
 
         return VoteCastResult::ok();
     } catch (const std::exception& e) {

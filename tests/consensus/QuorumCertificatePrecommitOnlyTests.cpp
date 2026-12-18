@@ -8,6 +8,7 @@
 #include "crypto/CryptoPolicy.hpp"
 #include "crypto/KeyPair.hpp"
 #include "economics/ValidationWorkRecord.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -55,7 +56,7 @@ ValidatorRegistrationRecord registrationFor(const KeyPair& keyPair) {
         addressFor(keyPair),
         keyPair,
         1,
-        "qc-precommit-only-metadata-" + keyPair.publicKey().fingerprint().substr(0, 12),
+        "qc-precommit-only-metadata-" + keyPair.publicKey().fingerprint().toHex().substr(0, 12),
         kTimestamp
     );
 }
@@ -74,8 +75,8 @@ Block candidateBlock() {
         1,
         ValidationWorkType::VALIDATE_BLOCK,
         ValidationWorkResult::ACCEPTED,
-        "qc-precommit-only-target",
-        "qc-precommit-only-evidence",
+        nodo::test::testHash("qc-precommit-only-target"),
+        nodo::test::testHash("qc-precommit-only-evidence"),
         1,
         kTimestamp
     );

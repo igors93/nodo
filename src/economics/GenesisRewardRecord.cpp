@@ -1,41 +1,12 @@
 #include "economics/GenesisRewardRecord.hpp"
 
-#include "crypto/CheckedHash.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <stdexcept>
 #include <utility>
 
 namespace nodo::economics {
-
-namespace {
-
-std::string extractField(
-    const std::string& serialized,
-    const std::string& key
-) {
-    const std::string prefix = key + "=";
-    const std::size_t start = serialized.find(prefix);
-
-    if (start == std::string::npos) {
-        throw std::invalid_argument("Missing GenesisRewardRecord field: " + key);
-    }
-
-    const std::size_t valueStart = start + prefix.size();
-    std::size_t valueEnd = serialized.find(';', valueStart);
-
-    if (valueEnd == std::string::npos) {
-        valueEnd = serialized.find('}', valueStart);
-    }
-
-    if (valueEnd == std::string::npos || valueEnd <= valueStart) {
-        throw std::invalid_argument("Invalid GenesisRewardRecord field: " + key);
-    }
-
-    return serialized.substr(valueStart, valueEnd - valueStart);
-}
-
-} // namespace
 
 std::string genesisRewardReasonToString(
     GenesisRewardReason reason
@@ -85,9 +56,9 @@ GenesisRewardRecord::GenesisRewardRecord()
       m_validatorAddress(""),
       m_amount(utils::Amount::fromRawUnits(0)),
       m_reason(GenesisRewardReason::UNKNOWN),
-      m_workSummaryHash(""),
+      m_workSummaryHash(),
       m_policyVersion(""),
-      m_acceptedBlockHash(""),
+      m_acceptedBlockHash(),
       m_timestamp(0) {}
 
 GenesisRewardRecord::GenesisRewardRecord(
@@ -95,9 +66,9 @@ GenesisRewardRecord::GenesisRewardRecord(
     std::string validatorAddress,
     utils::Amount amount,
     GenesisRewardReason reason,
-    std::string workSummaryHash,
+    crypto::Hash256 workSummaryHash,
     std::string policyVersion,
-    std::string acceptedBlockHash,
+    crypto::Hash256 acceptedBlockHash,
     std::int64_t timestamp
 )
     : m_epoch(epoch),
@@ -125,7 +96,7 @@ GenesisRewardReason GenesisRewardRecord::reason() const {
     return m_reason;
 }
 
-const std::string& GenesisRewardRecord::workSummaryHash() const {
+const crypto::Hash256& GenesisRewardRecord::workSummaryHash() const {
     return m_workSummaryHash;
 }
 
@@ -133,7 +104,7 @@ const std::string& GenesisRewardRecord::policyVersion() const {
     return m_policyVersion;
 }
 
-const std::string& GenesisRewardRecord::acceptedBlockHash() const {
+const crypto::Hash256& GenesisRewardRecord::acceptedBlockHash() const {
     return m_acceptedBlockHash;
 }
 
@@ -158,7 +129,7 @@ bool GenesisRewardRecord::isValid() const {
         return false;
     }
 
-    if (m_workSummaryHash.empty()) {
+    if (m_workSummaryHash.isZero()) {
         return false;
     }
 
@@ -166,7 +137,7 @@ bool GenesisRewardRecord::isValid() const {
         return false;
     }
 
-    if (m_acceptedBlockHash.empty()) {
+    if (m_acceptedBlockHash.isZero()) {
         return false;
     }
 
@@ -177,14 +148,10 @@ bool GenesisRewardRecord::isValid() const {
     return true;
 }
 
-std::string GenesisRewardRecord::deterministicId() const {
-    if (!isValid()) {
-        throw std::logic_error("Invalid GenesisRewardRecord has no deterministic id.");
-    }
-
-    const std::string payload =
-        "NODO_GENESIS_REWARD_RECORD_V1|" + serialize();
-    return crypto::checkedHashCString(payload);
+crypto::Hash256 GenesisRewardRecord::rewardCoinLotId(
+    const crypto::Hash256& rewardId
+) {
+    return crypto::taggedHash("COIN-LOT/REWARD", rewardId.span());
 }
 
 core::CoinLot GenesisRewardRecord::createRewardCoinLot(
@@ -194,11 +161,11 @@ core::CoinLot GenesisRewardRecord::createRewardCoinLot(
         throw std::logic_error("Invalid GenesisRewardRecord cannot create a coin lot.");
     }
 
-    const std::string rewardId =
+    const crypto::Hash256 rewardId =
         deterministicId();
 
     return core::CoinLot(
-        "reward_lot_" + rewardId,
+        rewardCoinLotId(rewardId),
         rewardId,
         m_validatorAddress,
         m_amount,
@@ -209,62 +176,43 @@ core::CoinLot GenesisRewardRecord::createRewardCoinLot(
     );
 }
 
-std::string GenesisRewardRecord::serialize() const {
-    std::ostringstream oss;
-
-    oss << "GenesisRewardRecord{"
-        << "epoch=" << m_epoch
-        << ";validator=" << m_validatorAddress
-        << ";amountRaw=" << m_amount.rawUnits()
-        << ";reason=" << genesisRewardReasonToString(m_reason)
-        << ";workSummaryHash=" << m_workSummaryHash
-        << ";policyVersion=" << m_policyVersion
-        << ";acceptedBlockHash=" << m_acceptedBlockHash
-        << ";timestamp=" << m_timestamp
-        << "}";
-
-    return oss.str();
+std::string GenesisRewardRecord::encode() const {
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::GENESIS_REWARD);
+  writer.writeUInt64(m_epoch);
+  serialization::writeAccount(writer, m_validatorAddress);
+  writer.writeInt64(m_amount.rawUnits());
+  writer.writeUInt8(static_cast<std::uint8_t>(m_reason));
+  writer.writeHash(m_workSummaryHash);
+  writer.writeString(m_policyVersion);
+  writer.writeHash(m_acceptedBlockHash);
+  writer.writeInt64(m_timestamp);
+  return writer.byteString();
 }
 
-GenesisRewardRecord GenesisRewardRecord::deserialize(
-    const std::string& serialized
-) {
-    if (serialized.rfind("GenesisRewardRecord{", 0) != 0) {
-        throw std::invalid_argument("Serialized data is not a GenesisRewardRecord.");
-    }
+GenesisRewardRecord GenesisRewardRecord::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::GENESIS_REWARD, bytes);
+  const std::uint64_t epoch = reader.readUInt64();
+  std::string validatorAddress = serialization::readAccount(reader);
+  const utils::Amount amount =
+      utils::Amount::fromRawUnits(reader.readInt64());
+  const GenesisRewardReason reason =
+      serialization::readEnum(reader, GenesisRewardReason::CHALLENGE_RESPONSE);
+  const crypto::Hash256 workSummaryHash = reader.readHash();
+  std::string policyVersion = reader.readString();
+  const crypto::Hash256 acceptedBlockHash = reader.readHash();
+  const std::int64_t timestamp = reader.readInt64();
+  reader.requireFullyConsumed();
+  GenesisRewardRecord value(epoch, std::move(validatorAddress), amount, reason, workSummaryHash, std::move(policyVersion), acceptedBlockHash, timestamp);
+  if (!value.isValid()) {
+    throw std::invalid_argument("Encoded GenesisRewardRecord is invalid.");
+  }
+  return value;
+}
 
-    GenesisRewardRecord record(
-        static_cast<std::uint64_t>(
-            std::stoull(
-                extractField(serialized, "epoch")
-            )
-        ),
-        extractField(serialized, "validator"),
-        utils::Amount::fromRawUnits(
-            std::stoll(
-                extractField(serialized, "amountRaw")
-            )
-        ),
-        genesisRewardReasonFromString(
-            extractField(serialized, "reason")
-        ),
-        extractField(serialized, "workSummaryHash"),
-        extractField(serialized, "policyVersion"),
-        extractField(serialized, "acceptedBlockHash"),
-        std::stoll(
-            extractField(serialized, "timestamp")
-        )
-    );
-
-    if (!record.isValid()) {
-        throw std::invalid_argument("Deserialized GenesisRewardRecord is invalid.");
-    }
-
-    if (record.serialize() != serialized) {
-        throw std::logic_error("GenesisRewardRecord round-trip serialization mismatch.");
-    }
-
-    return record;
+crypto::Hash256 GenesisRewardRecord::deterministicId() const {
+  return crypto::taggedHash("GENESIS-REWARD", encode());
 }
 
 } // namespace nodo::economics

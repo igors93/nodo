@@ -6,6 +6,7 @@
 #include "node/NodeRuntime.hpp"
 #include "p2p/PeerMessage.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -26,10 +27,10 @@ void approve(
 ) {
     std::string reason;
     require(executor.submitProposal(
-        proposalId, "governance-owner", payload, height, kTs, 1, reason), reason);
+        nodo::test::testHash(proposalId), "governance-owner", payload, height, kTs, 1, reason), reason);
     require(executor.castVote(
-        proposalId, "governance-validator", core::GovernanceVoteChoice::YES, 1,
-        height, kTs + 1, "tx-" + proposalId, reason), reason);
+        nodo::test::testHash(proposalId), "governance-validator", core::GovernanceVoteChoice::YES, 1,
+        height, kTs + 1, nodo::test::testHash("tx-" + proposalId), reason), reason);
     require(executor.advanceToHeight(height + 1, kTs + 2) == 1,
         "Approved immediate governance change must execute after voting closes.");
 }
@@ -86,7 +87,7 @@ void testGovernanceOverrideChangesEffectiveFee() {
         1,
         0,
         1
-    ).serialize();
+    ).encode();
     approve(runtime.mutableGovernanceExecutor(), proposalId, payload, 1);
 
     const std::uint64_t effective = runtime.effectiveMinimumFeeRawUnits();
@@ -109,7 +110,7 @@ void testGovernanceOverrideDoesNotAffectUnrelatedParams() {
             1,
             0,
             1
-        ).serialize(),
+        ).encode(),
         1
     );
 
@@ -132,12 +133,12 @@ void testDoubleGovernanceApplicationIsIdempotent() {
         1,
         0,
         1
-    ).serialize();
+    ).encode();
 
     approve(runtime.mutableGovernanceExecutor(), proposalId, payload, 1);
     std::string reason;
     require(!runtime.mutableGovernanceExecutor().submitProposal(
-        proposalId, "governance-owner", payload, 2, kTs + 2, 1, reason),
+        nodo::test::testHash(proposalId), "governance-owner", payload, 2, kTs + 2, 1, reason),
         "Duplicate proposal id must be rejected.");
 
     require(runtime.effectiveMinimumFeeRawUnits() == 1000,

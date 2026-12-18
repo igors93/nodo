@@ -14,8 +14,6 @@
 #include "node/CanonicalSlashingTransition.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/SignedBlockProposalMessage.hpp"
-#include "serialization/BlockCodec.hpp"
-#include "serialization/LedgerRecordCodec.hpp"
 #include "serialization/ProtocolMessageCodec.hpp"
 
 #include <string>
@@ -27,8 +25,8 @@ using namespace nodo;
 template <typename Record>
 void checkPayload(const char *decoder, const std::string &text) {
   (void)fuzz::canonical(
-      decoder, text, [&] { return Record::deserialize(text); },
-      [](const auto &value) { return value.serialize(); });
+      decoder, text, [&] { return Record::decode(text); },
+      [](const auto &value) { return value.encode(); });
 }
 
 // Replay decodes the payload of each ledger record by its type.
@@ -41,29 +39,29 @@ void checkLedgerPayload(const fuzz::Selected &outer) {
   switch (input->selector) {
   case 0:
     checkPayload<economics::ValidationWorkRecord>(
-        "ValidationWorkRecord::deserialize", text);
+        "ValidationWorkRecord::decode", text);
     break;
   case 1:
     checkPayload<economics::ValidatorScoreRecord>(
-        "ValidatorScoreRecord::deserialize", text);
+        "ValidatorScoreRecord::decode", text);
     break;
   case 2:
-    checkPayload<economics::ProtectionEpoch>("ProtectionEpoch::deserialize",
+    checkPayload<economics::ProtectionEpoch>("ProtectionEpoch::decode",
                                              text);
     break;
   case 3:
     checkPayload<economics::GenesisRewardRecord>(
-        "GenesisRewardRecord::deserialize", text);
+        "GenesisRewardRecord::decode", text);
     break;
   case 4:
     checkPayload<economics::ValidatorPenaltyRecord>(
-        "ValidatorPenaltyRecord::deserialize", text);
+        "ValidatorPenaltyRecord::decode", text);
     break;
   case 5:
-    checkPayload<economics::MintRecord>("MintRecord::deserialize", text);
+    checkPayload<economics::MintRecord>("MintRecord::decode", text);
     break;
   default:
-    checkPayload<economics::ProtocolEvidence>("ProtocolEvidence::deserialize",
+    checkPayload<economics::ProtocolEvidence>("ProtocolEvidence::decode",
                                               text);
     break;
   }
@@ -77,7 +75,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
   if (!input.has_value()) {
     return 0;
   }
-  const auto serialize = [](const auto &value) { return value.serialize(); };
+  const auto encode = [](const auto &value) { return value.encode(); };
 
   switch (input->selector) {
   case 0: // header, body, receipt, proposal, finalized artifact
@@ -86,13 +84,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
   case 1: {
     const std::string text = input->text();
     const auto block = fuzz::canonical(
-        "BlockCodec::deserialize", text,
-        [&] { return serialization::BlockCodec::deserialize(text); },
-        serialize);
+        "Block::decode", text, [&] { return core::Block::decode(text); },
+        encode);
     if (block.has_value()) {
       fuzz::require(block->isValid(false) &&
-                        block->hash() == crypto::sha256(block->headerPayload()),
-                    "BlockCodec::deserialize",
+                        block->hash() == block->header().blockId(),
+                    "Block::decode",
                     "an accepted block must hash to its own identifier");
       // Evidence inside an accepted block is decoded during replay.
       (void)fuzz::decode("CanonicalSlashingTransition", [&] {
@@ -104,36 +101,24 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
   }
   case 2: {
     const std::string text = input->text();
-    const auto block = fuzz::decode(
-        "Block::deserialize", [&] { return core::Block::deserialize(text); });
-    fuzz::require(block.has_value(), "Block::deserialize",
-                  "malformed input must return nullopt, not throw");
-    fuzz::require(!block->has_value() || (*block)->serialize() == text,
-                  "Block::deserialize", "accepted input is not canonical");
+    (void)fuzz::canonical(
+        "BlockHeader::decode", text,
+        [&] { return core::BlockHeader::decode(text); }, encode);
     break;
   }
   case 3: {
     const std::string text = input->text();
     (void)fuzz::canonical(
-        "LedgerRecordCodec::deserialize", text,
-        [&] { return serialization::LedgerRecordCodec::deserialize(text); },
-        serialize);
-    const auto record = fuzz::decode("LedgerRecord::deserialize", [&] {
-      return core::LedgerRecord::deserialize(text);
-    });
-    fuzz::require(record.has_value(), "LedgerRecord::deserialize",
-                  "malformed input must return nullopt, not throw");
-    fuzz::require(!record->has_value() || (*record)->serialize() == text,
-                  "LedgerRecord::deserialize",
-                  "accepted input is not canonical");
+        "LedgerRecord::decode", text,
+        [&] { return core::LedgerRecord::decode(text); }, encode);
     break;
   }
   case 4: {
     const std::string text = input->text();
     (void)fuzz::canonical(
-        "SignedBlockProposalMessage::deserialize", text,
-        [&] { return node::SignedBlockProposalMessage::deserialize(text); },
-        serialize);
+        "SignedBlockProposalMessage::decode", text,
+        [&] { return node::SignedBlockProposalMessage::decode(text); },
+        encode);
     break;
   }
   case 5: {
@@ -152,8 +137,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
     const std::string text = input->text();
     (void)fuzz::canonical(
         "SignedBlockProposalMessage justification", text,
-        [&] { return consensus::ProposalJustification::deserialize(text); },
-        serialize);
+        [&] { return consensus::ProposalJustification::decode(text); },
+        encode);
     break;
   }
   case 7:

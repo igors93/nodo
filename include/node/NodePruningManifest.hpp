@@ -27,7 +27,7 @@ public:
   NodePruningManifest();
 
   NodePruningManifest(NodePruningConfig config, std::string chainId,
-                      std::string genesisConfigId, std::uint64_t latestHeight,
+                      crypto::Hash256 genesisConfigId, std::uint64_t latestHeight,
                       crypto::Hash256 latestBlockHash,
                       crypto::Hash256 latestStateRoot,
                       std::uint64_t retainFromHeight,
@@ -39,7 +39,7 @@ public:
 
   const NodePruningConfig &config() const;
   const std::string &chainId() const;
-  const std::string &genesisConfigId() const;
+  const crypto::Hash256&genesisConfigId() const;
   std::uint64_t latestHeight() const;
   const crypto::Hash256 &latestBlockHash() const;
   const crypto::Hash256 &latestStateRoot() const;
@@ -65,7 +65,7 @@ public:
 private:
   NodePruningConfig m_config;
   std::string m_chainId;
-  std::string m_genesisConfigId;
+  crypto::Hash256 m_genesisConfigId;
   std::uint64_t m_latestHeight;
   crypto::Hash256 m_latestBlockHash;
   crypto::Hash256 m_latestStateRoot;

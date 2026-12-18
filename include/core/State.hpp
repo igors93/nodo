@@ -102,7 +102,7 @@ public:
     void applyTransferTransactionUsingRegistry(const Transaction& transaction);
 
     void lockCoinLotForSecurity(
-        const std::string& coinLotId,
+        const crypto::Hash256& coinLotId,
         std::uint64_t lockedUntilBlock
     );
 
@@ -121,6 +121,8 @@ public:
      */
     bool isSupplyAuditable() const;
 
+    // Digest of every field in binary form; it guards the text state file.
+    crypto::Hash256 contentDigest() const;
     std::string serialize() const;
 
     static State deserialize(
@@ -141,10 +143,10 @@ private:
 
     void ensureAccountExists(const std::string& address);
 
-    std::string createCoinLotIdFromMint(const economics::MintRecord& mintRecord) const;
+    crypto::Hash256 createCoinLotIdFromMint(const economics::MintRecord& mintRecord) const;
 
-    bool hasLegacyMintRecord(const std::string& mintRecordId) const;
-    bool hasGenesisRewardRecord(const std::string& genesisRewardId) const;
+    bool hasLegacyMintRecord(const crypto::Hash256& mintRecordId) const;
+    bool hasGenesisRewardRecord(const crypto::Hash256& genesisRewardId) const;
 
     void replaceCoinLotsFromRegistry(
         const CoinLotRegistry& registry

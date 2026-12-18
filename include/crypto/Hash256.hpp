@@ -72,6 +72,9 @@ public:
 
   bool isZero() const noexcept;
 
+  // The 32 raw bytes as a byte string, for fields that hold bytes.
+  std::string toBytes() const;
+
   // Canonical textual rendering for external interfaces.
   std::string toHex() const;
 
@@ -99,6 +102,17 @@ Hash256 sha256(std::string_view bytes);
  */
 Hash256 sha256Concat(
     std::initializer_list<std::span<const std::uint8_t>> parts);
+
+/*
+ * The protocol hash rule of ADR 0008:
+ *   H(domain, bytes) = SHA-256("NODO/V1/" || domain || 0x00 || bytes)
+ * Every protocol commitment, identifier and signed digest uses it. `domain` is
+ * 1..64 printable ASCII characters and is fixed per purpose, so two purposes
+ * never share a preimage. Throws std::invalid_argument for any other domain.
+ */
+Hash256 taggedHash(std::string_view domain,
+                   std::span<const std::uint8_t> bytes);
+Hash256 taggedHash(std::string_view domain, std::string_view bytes);
 
 } // namespace nodo::crypto
 

@@ -75,7 +75,7 @@ RuntimeStateVerificationResult RuntimeStateVerifier::verifyManifestMatchesRuntim
         return RuntimeStateVerificationResult::failed("manifest networkName is empty");
     }
 
-    if (manifest.genesisConfigId().empty()) {
+    if (manifest.genesisConfigId().isZero()) {
         return RuntimeStateVerificationResult::failed("manifest genesisConfigId is empty");
     }
 

@@ -23,7 +23,7 @@ nodo::economics::MintAuthorization makeAuth(
     std::int64_t maxRawUnits
 ) {
     return nodo::economics::MintAuthorization(
-        authId,
+        nodo::test::testHash(authId),
         kPolicyVersion,
         epoch,
         expiresAtEpoch,
@@ -43,12 +43,12 @@ nodo::economics::MintRecord makeMint(
     const std::string& blockHash = "block-hash-test"
 ) {
     return nodo::economics::MintRecord(
-        mintId,
-        authId,
+        nodo::test::testHash(mintId),
+        nodo::test::testHash(authId),
         "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(rawUnits),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        epoch, blockIndex, nodo::test::testHashText(blockHash), 1900000001
+        epoch, blockIndex, nodo::test::testHash(blockHash), 1900000001
     );
 }
 
@@ -58,7 +58,7 @@ nodo::economics::BurnRecord makeBurn(
     std::uint64_t blockHeight = 5
 ) {
     return nodo::economics::BurnRecord(
-        burnId, blockHeight, 1, "nodo1sender001",
+        nodo::test::testHash(burnId), blockHeight, 1, "nodo1sender001",
         nodo::utils::Amount::fromRawUnits(rawUnits),
         "fee", nodo::economics::BurnType::FEE_BURN
     );
@@ -162,7 +162,7 @@ void testMintWithUnknownAuthorizationIdRejected() {
     const auto result = nodo::economics::MonetaryFirewall::validate(ctx);
     assert(!result.isAccepted());
     assert(result.status() == nodo::economics::MonetaryFirewallStatus::UNAUTHORIZED_MINT);
-    assert(result.reason().find("unknown-auth") != std::string::npos);
+    assert(result.reason().find(nodo::test::testHash("unknown-auth").toHex()) != std::string::npos);
 }
 
 void testMintWithExpiredAuthorizationRejected() {
@@ -188,7 +188,7 @@ void testMintWithExpiredAuthorizationRejected() {
 void testMintWithInvalidAuthorizationRejected() {
     // Auth with zero amount is invalid.
     const nodo::economics::MintAuthorization badAuth(
-        "auth-bad", kPolicyVersion, 1, 10,
+        nodo::test::testHash("auth-bad"), kPolicyVersion, 1, 10,
         nodo::utils::Amount::fromRawUnits(0),  // invalid: zero amount
         "reason", "approver"
     );
@@ -209,7 +209,7 @@ void testMintWithInvalidAuthorizationRejected() {
 
 void testMintPolicyVersionMismatchRejected() {
     const nodo::economics::MintAuthorization wrongVersionAuth(
-        "auth-wrong-version", "WRONG_POLICY_V99", 1, 10,
+        nodo::test::testHash("auth-wrong-version"), "WRONG_POLICY_V99", 1, 10,
         nodo::utils::Amount::fromRawUnits(1000), "reason", "approver"
     );
     const nodo::economics::SupplyDelta delta(
@@ -330,7 +330,7 @@ void testUnusedInvalidAuthorizationDoesNotBreakBurnOnlyDelta() {
     // An invalid authorization (zero amount) is in the list, but no mints exist.
     // The firewall accepts early at step 3 (no mints).
     const nodo::economics::MintAuthorization unusedBadAuth(
-        "auth-unused-bad", kPolicyVersion, 1, 10,
+        nodo::test::testHash("auth-unused-bad"), kPolicyVersion, 1, 10,
         nodo::utils::Amount::fromRawUnits(0),  // invalid: zero amount
         "reason", "approver"
     );
@@ -351,7 +351,7 @@ void testUnusedInvalidAuthorizationDoesNotBreakBurnOnlyDelta() {
 void testUnusedInvalidAuthorizationDoesNotBreakNoOpDelta() {
     // An invalid authorization is in the list, but the delta is a no-op.
     const nodo::economics::MintAuthorization unusedBadAuth(
-        "auth-unused-noop", kPolicyVersion, 1, 10,
+        nodo::test::testHash("auth-unused-noop"), kPolicyVersion, 1, 10,
         nodo::utils::Amount::fromRawUnits(0),
         "reason", "approver"
     );

@@ -37,24 +37,24 @@ public:
     );
 
     bool hasLot(
-        const std::string& lotId
+        const crypto::Hash256& lotId
     ) const;
 
     const CoinLot& lot(
-        const std::string& lotId
+        const crypto::Hash256& lotId
     ) const;
 
     CoinLotVerificationResult verifyExists(
-        const std::string& lotId
+        const crypto::Hash256& lotId
     ) const;
 
     CoinLotVerificationResult verifySpendable(
-        const std::string& lotId,
+        const crypto::Hash256& lotId,
         const std::string& expectedOwner
     ) const;
 
     CoinLotVerificationResult verifyExactSpend(
-        const std::string& lotId,
+        const crypto::Hash256& lotId,
         const std::string& expectedOwner,
         utils::Amount expectedAmount
     ) const;
@@ -70,29 +70,29 @@ public:
      *   sum(outputs) must equal input amount.
      */
     void consumeLotAndCreateOutputs(
-        const std::string& inputLotId,
+        const crypto::Hash256& inputLotId,
         const std::string& expectedOwner,
         const std::vector<CoinLot>& outputLots
     );
 
     void markSpent(
-        const std::string& lotId,
+        const crypto::Hash256& lotId,
         const std::string& expectedOwner
     );
 
     void lockForSecurity(
-        const std::string& lotId,
+        const crypto::Hash256& lotId,
         const std::string& expectedOwner,
         std::uint64_t lockedUntilBlock
     );
 
     void unlockIfMature(
-        const std::string& lotId,
+        const crypto::Hash256& lotId,
         std::uint64_t currentBlock
     );
 
     void markSlashed(
-        const std::string& lotId
+        const crypto::Hash256& lotId
     );
 
     utils::Amount availableBalanceForOwner(
@@ -111,11 +111,16 @@ public:
 
     std::size_t size() const;
 
-    const std::map<std::string, CoinLot>& lots() const;
+    const std::map<crypto::Hash256, CoinLot>& lots() const;
 
     bool isValid() const;
 
-    std::string serialize() const;
+    // Canonical bytes of every lot, in ID order.
+    std::string encode() const;
+
+    // H("COIN-LOT-REGISTRY", encode()): the value of the coin_lots domain in
+    // the protocol state root. It commits each lot, not only the totals.
+    crypto::Hash256 digest() const;
 
 private:
     void assertLotCanBeAdded(
@@ -126,7 +131,7 @@ private:
         const std::vector<CoinLot>& lots
     );
 
-    std::map<std::string, CoinLot> m_lots;
+    std::map<crypto::Hash256, CoinLot> m_lots;
 };
 
 } // namespace nodo::core

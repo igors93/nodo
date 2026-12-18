@@ -1,7 +1,6 @@
-#include "utils/HashString.hpp"
 #include "core/ValidatorProposalRegistry.hpp"
 
-#include "crypto/hash.h"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <stdexcept>
@@ -10,8 +9,6 @@
 namespace nodo::core {
 
 namespace {
-
-
 
 bool isSafeRegistryText(const std::string& value) {
     if (value.empty()) {
@@ -36,25 +33,25 @@ bool isSafeRegistryText(const std::string& value) {
 
 ValidatorProposalRegistryEntry::ValidatorProposalRegistryEntry()
     : m_validatorAddress(""),
-      m_validatorPublicKeyFingerprint(""),
+      m_validatorPublicKeyFingerprint(),
       m_blockIndex(0),
       m_blockHash(),
       m_previousHash(),
       m_chainSizeBeforeProposal(0),
       m_expectedPreviousHash(),
       m_proposedAt(0),
-      m_signatureDigest("") {}
+      m_signatureDigest() {}
 
 ValidatorProposalRegistryEntry::ValidatorProposalRegistryEntry(
     std::string validatorAddress,
-    std::string validatorPublicKeyFingerprint,
+    crypto::Hash256 validatorPublicKeyFingerprint,
     std::uint64_t blockIndex,
     crypto::Hash256 blockHash,
     crypto::Hash256 previousHash,
     std::uint64_t chainSizeBeforeProposal,
     crypto::Hash256 expectedPreviousHash,
     std::int64_t proposedAt,
-    std::string signatureDigest
+    crypto::Hash256 signatureDigest
 )
     : m_validatorAddress(std::move(validatorAddress)),
       m_validatorPublicKeyFingerprint(std::move(validatorPublicKeyFingerprint)),
@@ -70,7 +67,7 @@ const std::string& ValidatorProposalRegistryEntry::validatorAddress() const {
     return m_validatorAddress;
 }
 
-const std::string& ValidatorProposalRegistryEntry::validatorPublicKeyFingerprint() const {
+const crypto::Hash256& ValidatorProposalRegistryEntry::validatorPublicKeyFingerprint() const {
     return m_validatorPublicKeyFingerprint;
 }
 
@@ -98,7 +95,7 @@ std::int64_t ValidatorProposalRegistryEntry::proposedAt() const {
     return m_proposedAt;
 }
 
-const std::string& ValidatorProposalRegistryEntry::signatureDigest() const {
+const crypto::Hash256& ValidatorProposalRegistryEntry::signatureDigest() const {
     return m_signatureDigest;
 }
 
@@ -107,11 +104,11 @@ bool ValidatorProposalRegistryEntry::isValid() const {
         return false;
     }
 
-    if (m_validatorPublicKeyFingerprint.empty() ||
+    if (m_validatorPublicKeyFingerprint.isZero() ||
         m_blockHash.isZero() ||
         m_previousHash.isZero() ||
         m_expectedPreviousHash.isZero() ||
-        m_signatureDigest.empty()) {
+        m_signatureDigest.isZero()) {
         return false;
     }
 
@@ -152,22 +149,19 @@ bool ValidatorProposalRegistryEntry::conflictsWith(
     return m_blockHash != other.m_blockHash;
 }
 
-std::string ValidatorProposalRegistryEntry::serialize() const {
-    std::ostringstream oss;
-
-    oss << "ValidatorProposalRegistryEntry{"
-        << "validator=" << m_validatorAddress
-        << ";publicKeyFingerprint=" << m_validatorPublicKeyFingerprint
-        << ";blockIndex=" << m_blockIndex
-        << ";blockHash=" << m_blockHash.toHex()
-        << ";previousHash=" << m_previousHash.toHex()
-        << ";chainSizeBeforeProposal=" << m_chainSizeBeforeProposal
-        << ";expectedPreviousHash=" << m_expectedPreviousHash.toHex()
-        << ";proposedAt=" << m_proposedAt
-        << ";signatureDigest=" << m_signatureDigest
-        << "}";
-
-    return oss.str();
+std::string ValidatorProposalRegistryEntry::encode() const {
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::VALIDATOR_PROPOSAL_ENTRY);
+    serialization::writeAccount(writer, m_validatorAddress);
+    writer.writeHash(m_validatorPublicKeyFingerprint);
+    writer.writeUInt64(m_blockIndex);
+    writer.writeHash(m_blockHash);
+    writer.writeHash(m_previousHash);
+    writer.writeUInt64(m_chainSizeBeforeProposal);
+    writer.writeHash(m_expectedPreviousHash);
+    writer.writeInt64(m_proposedAt);
+    writer.writeHash(m_signatureDigest);
+    return writer.byteString();
 }
 
 ValidatorProposalRegistryEntry ValidatorProposalRegistryEntry::fromSignedProposal(
@@ -185,7 +179,7 @@ ValidatorProposalRegistryEntry ValidatorProposalRegistryEntry::fromSignedProposa
         signature.signedChainSizeBeforeProposal(),
         signature.signedExpectedPreviousHash(),
         signature.proposedAt(),
-        utils::hashCString(signature.serialize())
+        crypto::taggedHash("PROPOSAL-SIGNATURE", signature.encode())
     );
 
     if (!entry.isValid()) {
@@ -230,17 +224,11 @@ bool ValidatorDoubleSignEvidence::isValid() const {
     return m_firstProposal.conflictsWith(m_conflictingProposal);
 }
 
-std::string ValidatorDoubleSignEvidence::serialize() const {
-    std::ostringstream oss;
-
-    oss << "ValidatorDoubleSignEvidence{"
-        << "validator=" << validatorAddress()
-        << ";blockIndex=" << blockIndex()
-        << ";first=" << m_firstProposal.serialize()
-        << ";conflicting=" << m_conflictingProposal.serialize()
-        << "}";
-
-    return oss.str();
+crypto::Hash256 ValidatorDoubleSignEvidence::deterministicId() const {
+    serialization::CanonicalWriter writer;
+    writer.writeString(m_firstProposal.encode());
+    writer.writeString(m_conflictingProposal.encode());
+    return crypto::taggedHash("DOUBLE-PROPOSAL", writer.bytes());
 }
 
 std::string validatorProposalRegistrationStatusToString(
@@ -356,11 +344,12 @@ std::string ValidatorProposalRegistrationResult::serialize() const {
         << ";reason=" << m_reason;
 
     if (m_entry.isValid()) {
-        oss << ";entry=" << m_entry.serialize();
+        oss << ";block=" << m_entry.blockHash().toHex();
     }
 
     if (m_doubleSignEvidence.isValid()) {
-        oss << ";doubleSignEvidence=" << m_doubleSignEvidence.serialize();
+        oss << ";doubleSignEvidence="
+            << m_doubleSignEvidence.deterministicId().toHex();
     }
 
     oss << "}";

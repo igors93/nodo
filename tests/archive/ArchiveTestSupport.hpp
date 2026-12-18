@@ -5,7 +5,6 @@
 
 #include "archive/ArchivalChallenge.hpp"
 #include "archive/ArchivalProof.hpp"
-#include "archive/ArchiveEncoding.hpp"
 #include "archive/ArchiveProvider.hpp"
 #include "archive/ArchiveSegment.hpp"
 #include "config/HistoryParameters.hpp"
@@ -35,7 +34,7 @@ public:
       bytes.append(100 + (height * 97) % 900, static_cast<char>('a' + height % 26));
       bytes += "}";
       m_blocks[height] =
-          archive::ArchivedBlock{archive::hashHex("TEST/BLOCK", bytes), bytes};
+          archive::ArchivedBlock{crypto::taggedHash("TEST/BLOCK", bytes), bytes};
     }
   }
 
@@ -65,7 +64,7 @@ public:
     return result;
   }
 
-  const std::string &blockHash(std::uint64_t height) const {
+  const crypto::Hash256 &blockHash(std::uint64_t height) const {
     return m_blocks.at(height).blockHash;
   }
 

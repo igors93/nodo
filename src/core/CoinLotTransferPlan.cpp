@@ -7,10 +7,10 @@
 namespace nodo::core {
 
 CoinLotTransferPlan::CoinLotTransferPlan(
-    std::string transactionId,
+    crypto::Hash256 transactionId,
     std::string senderAddress,
     std::string recipientAddress,
-    std::vector<std::string> inputLotIds,
+    std::vector<crypto::Hash256> inputLotIds,
     std::vector<CoinLot> outputLots,
     utils::Amount transferAmount,
     utils::Amount feeAmount,
@@ -27,7 +27,7 @@ CoinLotTransferPlan::CoinLotTransferPlan(
       m_changeAmount(changeAmount),
       m_totalInputAmount(totalInputAmount) {}
 
-const std::string& CoinLotTransferPlan::transactionId() const {
+const crypto::Hash256& CoinLotTransferPlan::transactionId() const {
     return m_transactionId;
 }
 
@@ -39,7 +39,7 @@ const std::string& CoinLotTransferPlan::recipientAddress() const {
     return m_recipientAddress;
 }
 
-const std::vector<std::string>& CoinLotTransferPlan::inputLotIds() const {
+const std::vector<crypto::Hash256>& CoinLotTransferPlan::inputLotIds() const {
     return m_inputLotIds;
 }
 
@@ -84,7 +84,7 @@ utils::Amount CoinLotTransferPlan::totalDebitAmount() const {
  * ensuring no double-spending or arithmetic overflows within the planned transfers.
  */
 bool CoinLotTransferPlan::isValid() const {
-    if (m_transactionId.empty()) {
+    if (m_transactionId.isZero()) {
         return false;
     }
 
@@ -128,10 +128,10 @@ bool CoinLotTransferPlan::isValid() const {
         return false;
     }
 
-    std::set<std::string> inputIds;
+    std::set<crypto::Hash256> inputIds;
 
     for (const auto& inputLotId : m_inputLotIds) {
-        if (inputLotId.empty()) {
+        if (inputLotId.isZero()) {
             return false;
         }
 
@@ -140,7 +140,7 @@ bool CoinLotTransferPlan::isValid() const {
         }
     }
 
-    std::set<std::string> outputIds;
+    std::set<crypto::Hash256> outputIds;
 
     for (const auto& outputLot : m_outputLots) {
         if (!outputLot.isValid()) {
@@ -163,7 +163,7 @@ std::string CoinLotTransferPlan::serialize() const {
     std::ostringstream oss;
 
     oss << "CoinLotTransferPlan{"
-        << "transactionId=" << m_transactionId
+        << "transactionId=" << m_transactionId.toHex()
         << ";sender=" << m_senderAddress
         << ";recipient=" << m_recipientAddress
         << ";inputLots=" << m_inputLotIds.size()

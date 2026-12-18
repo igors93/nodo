@@ -13,12 +13,11 @@ using nodo::core::PrunerMerkleProofNode;
 using nodo::core::StatePruner;
 using nodo::crypto::Hash256;
 
-// Reference node hash: SHA-256 over the 64-byte concatenation of the two
-// raw child digests (never their hexadecimal spelling).
+// Reference node hash: domain-separated SMT node hash over raw 32-byte child digests.
 Hash256 proofHash(const Hash256 &left, const Hash256 &right) {
     std::vector<std::uint8_t> combined(left.bytes().begin(), left.bytes().end());
     combined.insert(combined.end(), right.bytes().begin(), right.bytes().end());
-    return nodo::crypto::sha256(combined);
+    return nodo::crypto::taggedHash("SMT-NODE", combined);
 }
 
 void requireCondition(bool condition, const std::string& failureMessage) {

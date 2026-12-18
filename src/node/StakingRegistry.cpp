@@ -1,9 +1,8 @@
-#include "utils/HashString.hpp"
 #include "utils/SafeScalar.hpp"
 #include "node/StakingRegistry.hpp"
 #include "node/ValidatorSetSchedule.hpp"
 
-#include "crypto/hash.h"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -18,8 +17,6 @@ namespace {
 bool isSafeScalar(const std::string &value) {
   return utils::isSafeDelimitedText(value, std::string::npos, ";{}[],\n\r\t");
 }
-
-
 
 utils::Amount safeAvailable(const economics::StakeAccount &account) {
   if (account.bondedAmount() < account.slashedAmount()) {
@@ -92,33 +89,44 @@ std::string stakePositionStatusToString(StakePositionStatus status) {
   }
 }
 
+namespace {
+// H("STAKE-LIFECYCLE", position in the log || record bytes): two equal actions
+// in one block keep distinct IDs.
+crypto::Hash256 lifecycleRecordId(std::size_t sequence,
+                                  const StakeLifecycleRecord &record) {
+  serialization::CanonicalWriter writer;
+  writer.writeUInt64(sequence);
+  writer.writeRaw(record.encode());
+  return crypto::taggedHash("STAKE-LIFECYCLE", writer.bytes());
+}
+} // namespace
+
 utils::Amount StakePositionView::availableAmount() const {
   return activeAmount + pendingActivationAmount + pendingUnbondingAmount;
 }
 
-std::string StakePositionView::serialize() const {
-  std::ostringstream oss;
-  oss << "StakePosition{"
-      << "id=" << positionId << ";owner=" << ownerAddress
-      << ";validator=" << validatorAddress
-      << ";status=" << stakePositionStatusToString(status)
-      << ";active=" << activeAmount.rawUnits()
-      << ";pendingActivation=" << pendingActivationAmount.rawUnits()
-      << ";pendingUnbonding=" << pendingUnbondingAmount.rawUnits()
-      << ";withdrawn=" << withdrawnAmount.rawUnits()
-      << ";slashed=" << slashedAmount.rawUnits()
-      << ";rewardsPending=" << rewardsPending.rawUnits()
-      << ";lockHeight=" << lockHeight
-      << ";activationHeight=" << activationHeight
-      << ";unbondingStartHeight=" << unbondingStartHeight
-      << ";withdrawableHeight=" << withdrawableHeight
-      << ";unbondingStartTime=" << unbondingStartTime
-      << ";withdrawableTime=" << withdrawableTime << "}";
-  return oss.str();
+std::string StakePositionView::encode() const {
+  serialization::CanonicalWriter writer;
+  serialization::writeAccount(writer, ownerAddress);
+  serialization::writeAccount(writer, validatorAddress);
+  writer.writeInt64(activeAmount.rawUnits());
+  writer.writeInt64(pendingActivationAmount.rawUnits());
+  writer.writeInt64(pendingUnbondingAmount.rawUnits());
+  writer.writeInt64(withdrawnAmount.rawUnits());
+  writer.writeInt64(slashedAmount.rawUnits());
+  writer.writeInt64(rewardsPending.rawUnits());
+  writer.writeUInt64(lockHeight);
+  writer.writeUInt64(activationHeight);
+  writer.writeUInt64(unbondingStartHeight);
+  writer.writeUInt64(withdrawableHeight);
+  writer.writeInt64(unbondingStartTime);
+  writer.writeInt64(withdrawableTime);
+  writer.writeUInt8(static_cast<std::uint8_t>(status));
+  return writer.byteString();
 }
 
 bool StakeLifecycleRecord::isValid() const {
-  return !recordId.empty() && !action.empty() && isSafeScalar(ownerAddress) &&
+  return !recordId.isZero() && !action.empty() && isSafeScalar(ownerAddress) &&
          isSafeScalar(validatorAddress) &&
          (previousValidatorAddress.empty() ||
           isSafeScalar(previousValidatorAddress)) &&
@@ -132,23 +140,23 @@ bool StakeLifecycleRecord::isValid() const {
          blockHeight > 0;
 }
 
-std::string StakeLifecycleRecord::serialize() const {
-  std::ostringstream oss;
-  oss << "StakeLifecycleRecord{"
-      << "id=" << recordId << ";action=" << action
-      << ";transactionId=" << transactionId << ";owner=" << ownerAddress
-      << ";validator=" << validatorAddress
-      << ";previousValidator=" << previousValidatorAddress
-      << ";amount=" << amount.rawUnits()
-      << ";activeAfter=" << activeAfter.rawUnits()
-      << ";pendingActivationAfter=" << pendingActivationAfter.rawUnits()
-      << ";pendingUnbondingAfter=" << pendingUnbondingAfter.rawUnits()
-      << ";slashedAfter=" << slashedAfter.rawUnits()
-      << ";blockHeight=" << blockHeight
-      << ";activationHeight=" << activationHeight
-      << ";withdrawableHeight=" << withdrawableHeight << ";reason=" << reason
-      << "}";
-  return oss.str();
+std::string StakeLifecycleRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(action);
+  serialization::writeOptionalHash(writer, transactionId);
+  serialization::writeAccount(writer, ownerAddress);
+  serialization::writeAccount(writer, validatorAddress);
+  writer.writeString(previousValidatorAddress);
+  writer.writeInt64(amount.rawUnits());
+  writer.writeInt64(activeAfter.rawUnits());
+  writer.writeInt64(pendingActivationAfter.rawUnits());
+  writer.writeInt64(pendingUnbondingAfter.rawUnits());
+  writer.writeInt64(slashedAfter.rawUnits());
+  writer.writeUInt64(blockHeight);
+  writer.writeUInt64(activationHeight);
+  writer.writeUInt64(withdrawableHeight);
+  writer.writeString(reason);
+  return writer.byteString();
 }
 
 StakingRegistry StakingRegistry::restore(
@@ -196,13 +204,16 @@ StakingRegistry StakingRegistry::restore(
   return registry;
 }
 
-std::string
+crypto::Hash256
 StakingRegistry::stakePositionId(const std::string &ownerAddress,
                                  const std::string &validatorAddress) {
   if (!isSafeScalar(ownerAddress) || !isSafeScalar(validatorAddress)) {
-    return "";
+    throw std::invalid_argument("Stake position address is invalid.");
   }
-  return utils::hashCString("stake-position:" + validatorAddress + ":" + ownerAddress);
+  serialization::CanonicalWriter writer;
+  serialization::writeAccount(writer, validatorAddress);
+  serialization::writeAccount(writer, ownerAddress);
+  return crypto::taggedHash("STAKE-POSITION", writer.bytes());
 }
 
 bool StakingRegistry::hasAccount(const std::string &validatorAddress) const {
@@ -272,7 +283,7 @@ void StakingRegistry::deposit(const std::string &ownerAddress,
                               const std::string &validatorAddress,
                               utils::Amount amount, std::uint64_t blockHeight,
                               bool requireExistingPosition,
-                              const std::string &transactionId) {
+                              const std::optional<crypto::Hash256> &transactionId) {
   requireValidOperationInput(ownerAddress, validatorAddress, amount,
                              blockHeight);
   const std::uint64_t activationHeight =
@@ -297,7 +308,7 @@ void StakingRegistry::deposit(const std::string &ownerAddress,
   }
 
   Position next = found == positions.end() ? Position{} : found->second;
-  if (next.positionId.empty()) {
+  if (next.positionId.isZero()) {
     next.positionId = stakePositionId(ownerAddress, validatorAddress);
     next.lockHeight = blockHeight;
   }
@@ -321,7 +332,7 @@ void StakingRegistry::requestUnlock(const std::string &ownerAddress,
                                     utils::Amount amount,
                                     std::uint64_t blockHeight,
                                     std::int64_t blockTimestamp,
-                                    const std::string &transactionId) {
+                                    const std::optional<crypto::Hash256> &transactionId) {
   requireValidOperationInput(ownerAddress, validatorAddress, amount,
                              blockHeight);
   if (blockHeight >
@@ -364,7 +375,7 @@ void StakingRegistry::withdraw(const std::string &ownerAddress,
                                const std::string &validatorAddress,
                                utils::Amount amount, std::uint64_t blockHeight,
                                std::int64_t blockTimestamp,
-                               const std::string &transactionId) {
+                               const std::optional<crypto::Hash256> &transactionId) {
   requireValidOperationInput(ownerAddress, validatorAddress, amount,
                              blockHeight);
 
@@ -406,7 +417,7 @@ void StakingRegistry::requestValidatorExit(const std::string &ownerAddress,
                                            const std::string &validatorAddress,
                                            std::uint64_t blockHeight,
                                            std::int64_t blockTimestamp,
-                                           const std::string &transactionId) {
+                                           const std::optional<crypto::Hash256> &transactionId) {
   if (!isSafeScalar(ownerAddress) || !isSafeScalar(validatorAddress) ||
       blockHeight == 0) {
     throw std::invalid_argument("Invalid validator exit staking operation.");
@@ -459,7 +470,7 @@ bool StakingRegistry::activatePending(std::uint64_t boundaryHeight) {
         position.pendingActivationAmount = utils::Amount();
         position.status = statusFor(position);
         appendLifecycleRecord(
-            "ACTIVATE", "", owner, validator, activated, boundaryHeight,
+            "ACTIVATE", std::nullopt, owner, validator, activated, boundaryHeight,
             position, "pending stake activated at deterministic height");
         changed = true;
       }
@@ -541,7 +552,7 @@ void StakingRegistry::applyPenaltyState(const std::string &validatorAddress,
       const utils::Amount applied =
           fromActive + fromPendingActivation + fromUnbonding;
       if (applied.isPositive()) {
-        appendLifecycleRecord("SLASH", "", owner, validatorAddress, applied,
+        appendLifecycleRecord("SLASH", std::nullopt, owner, validatorAddress, applied,
                               blockHeight, position,
                               tombstoned
                                   ? "stake slashed and validator tombstoned"
@@ -690,7 +701,7 @@ void StakingRegistry::unjail(const std::string &validatorAddress) {
 void StakingRegistry::rotateValidatorAddress(
     const std::string &oldValidatorAddress,
     const std::string &newValidatorAddress, const std::string &ownerAddress,
-    std::uint64_t blockHeight, const std::string &transactionId) {
+    std::uint64_t blockHeight, const std::optional<crypto::Hash256> &transactionId) {
   if (!isSafeScalar(oldValidatorAddress) ||
       !isSafeScalar(newValidatorAddress) || !isSafeScalar(ownerAddress) ||
       oldValidatorAddress == newValidatorAddress || blockHeight == 0) {
@@ -875,37 +886,114 @@ bool StakingRegistry::isValid() const {
   return true;
 }
 
-std::string StakingRegistry::serialize() const {
-  std::ostringstream oss;
+std::string StakingRegistry::encode() const {
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::STAKING_STATE);
+  writer.writeUInt32(static_cast<std::uint32_t>(m_accounts.size()));
+  for (const auto &[address, account] : m_accounts) {
+    serialization::writeAccount(writer, address);
+    writer.writeInt64(account.bondedAmount().rawUnits());
+    writer.writeInt64(account.slashedAmount().rawUnits());
+    writer.writeBool(account.jailed());
+    writer.writeBool(account.tombstoned());
+  }
   const std::vector<StakePositionView> allPositions = positions();
-  oss << "StakingRegistry{count=" << m_accounts.size()
-      << ";positionCount=" << allPositions.size()
-      << ";lifecycleRecordCount=" << m_lifecycleRecords.size() << ";accounts=[";
-  bool first = true;
-  for (const auto &[addr, account] : m_accounts) {
-    if (!first)
-      oss << ",";
-    oss << account.serialize();
-    first = false;
+  writer.writeUInt32(static_cast<std::uint32_t>(allPositions.size()));
+  for (const StakePositionView &position : allPositions) {
+    writer.writeString(position.encode());
   }
-  oss << "];positions=[";
-  first = true;
-  for (const auto &position : allPositions) {
-    if (!first)
-      oss << ",";
-    oss << position.serialize();
-    first = false;
+  writer.writeUInt32(static_cast<std::uint32_t>(m_lifecycleRecords.size()));
+  for (const StakeLifecycleRecord &record : m_lifecycleRecords) {
+    writer.writeString(record.encode());
   }
-  oss << "];lifecycle=[";
-  first = true;
-  for (const auto &record : m_lifecycleRecords) {
-    if (!first)
-      oss << ",";
-    oss << record.serialize();
-    first = false;
+  return writer.byteString();
+}
+
+StakingRegistry StakingRegistry::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::STAKING_STATE, bytes);
+  const auto readAmount = [](serialization::CanonicalReader &source) {
+    return utils::Amount::fromRawUnits(source.readInt64());
+  };
+
+  const std::uint32_t accountCount = reader.readCount(23);
+  std::map<std::string, economics::StakeAccount> accounts;
+  for (std::uint32_t index = 0; index < accountCount; ++index) {
+    const std::string address = serialization::readAccount(reader);
+    const utils::Amount bonded = readAmount(reader);
+    const utils::Amount slashed = readAmount(reader);
+    const bool jailed = reader.readBool();
+    const bool tombstoned = reader.readBool();
+    if (!accounts
+             .emplace(address, economics::StakeAccount(address, bonded, slashed,
+                                                       jailed, tombstoned))
+             .second) {
+      throw std::invalid_argument("Duplicate stake account.");
+    }
   }
-  oss << "]}";
-  return oss.str();
+
+  const std::uint32_t positionCount = reader.readCount(4);
+  std::vector<StakePositionView> positions;
+  positions.reserve(positionCount);
+  for (std::uint32_t index = 0; index < positionCount; ++index) {
+    serialization::CanonicalReader item(reader.readString());
+    StakePositionView view;
+    view.ownerAddress = serialization::readAccount(item);
+    view.validatorAddress = serialization::readAccount(item);
+    view.activeAmount = readAmount(item);
+    view.pendingActivationAmount = readAmount(item);
+    view.pendingUnbondingAmount = readAmount(item);
+    view.withdrawnAmount = readAmount(item);
+    view.slashedAmount = readAmount(item);
+    view.rewardsPending = readAmount(item);
+    view.lockHeight = item.readUInt64();
+    view.activationHeight = item.readUInt64();
+    view.unbondingStartHeight = item.readUInt64();
+    view.withdrawableHeight = item.readUInt64();
+    view.unbondingStartTime = item.readInt64();
+    view.withdrawableTime = item.readInt64();
+    view.status =
+        serialization::readEnum(item, StakePositionStatus::TOMBSTONED);
+    item.requireFullyConsumed();
+    view.positionId = stakePositionId(view.ownerAddress, view.validatorAddress);
+    positions.push_back(std::move(view));
+  }
+
+  const std::uint32_t recordCount = reader.readCount(4);
+  std::vector<StakeLifecycleRecord> records;
+  records.reserve(recordCount);
+  for (std::uint32_t index = 0; index < recordCount; ++index) {
+    serialization::CanonicalReader item(reader.readString());
+    StakeLifecycleRecord record;
+    record.action = item.readString();
+    record.transactionId = serialization::readOptionalHash(item);
+    record.ownerAddress = serialization::readAccount(item);
+    record.validatorAddress = serialization::readAccount(item);
+    record.previousValidatorAddress = item.readString();
+    record.amount = readAmount(item);
+    record.activeAfter = readAmount(item);
+    record.pendingActivationAfter = readAmount(item);
+    record.pendingUnbondingAfter = readAmount(item);
+    record.slashedAfter = readAmount(item);
+    record.blockHeight = item.readUInt64();
+    record.activationHeight = item.readUInt64();
+    record.withdrawableHeight = item.readUInt64();
+    record.reason = item.readString();
+    item.requireFullyConsumed();
+    record.recordId = lifecycleRecordId(index, record);
+    if (!record.isValid()) {
+      throw std::invalid_argument("Encoded stake lifecycle record is invalid.");
+    }
+    records.push_back(std::move(record));
+  }
+  reader.requireFullyConsumed();
+
+  StakingRegistry registry =
+      restore(std::move(accounts), std::move(positions), std::move(records));
+  if (registry.encode() != bytes) {
+    throw std::invalid_argument("Encoded staking state is not canonical.");
+  }
+  return registry;
 }
 
 StakePositionView StakingRegistry::viewFor(const std::string &validatorAddress,
@@ -932,7 +1020,7 @@ StakePositionView StakingRegistry::viewFor(const std::string &validatorAddress,
 }
 
 void StakingRegistry::appendLifecycleRecord(
-    std::string action, const std::string &transactionId,
+    std::string action, const std::optional<crypto::Hash256> &transactionId,
     const std::string &ownerAddress, const std::string &validatorAddress,
     utils::Amount amount, std::uint64_t blockHeight, const Position &position,
     std::string reason, std::string previousValidatorAddress) {
@@ -951,11 +1039,7 @@ void StakingRegistry::appendLifecycleRecord(
   record.activationHeight = position.activationHeight;
   record.withdrawableHeight = position.withdrawableHeight;
   record.reason = std::move(reason);
-  record.recordId = utils::hashCString(
-      "stake-lifecycle:" + std::to_string(m_lifecycleRecords.size()) + ":" +
-      record.action + ":" + validatorAddress + ":" + ownerAddress + ":" +
-      std::to_string(blockHeight) + ":" + std::to_string(amount.rawUnits()) +
-      ":" + transactionId + ":" + record.previousValidatorAddress);
+  record.recordId = lifecycleRecordId(m_lifecycleRecords.size(), record);
   if (!record.isValid()) {
     throw std::logic_error("Generated invalid stake lifecycle record.");
   }

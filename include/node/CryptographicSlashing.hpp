@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_CRYPTOGRAPHIC_SLASHING_HPP
 #define NODO_NODE_CRYPTOGRAPHIC_SLASHING_HPP
 
+#include "crypto/Hash256.hpp"
 #include "consensus/ValidatorVoteRecord.hpp"
 #include "crypto/CryptoPolicy.hpp"
 #include "crypto/SignatureProvider.hpp"
@@ -21,8 +22,8 @@ public:
       std::string validatorAddress, std::uint64_t blockHeight,
       std::uint64_t round, std::string evidenceType,
       std::uint16_t severityScore, std::uint32_t penaltyBasisPoints,
-      std::string firstVoteDigest, std::string secondVoteDigest,
-      std::string reason, std::string sourceEvidenceDigest);
+      crypto::Hash256 firstVoteDigest, crypto::Hash256 secondVoteDigest,
+      std::string reason, crypto::Hash256 sourceEvidenceDigest);
 
   const std::string &validatorAddress() const;
   std::uint64_t blockHeight() const;
@@ -30,13 +31,16 @@ public:
   const std::string &evidenceType() const;
   std::uint16_t severityScore() const;
   std::uint32_t penaltyBasisPoints() const;
-  const std::string &firstVoteDigest() const;
-  const std::string &secondVoteDigest() const;
+  const crypto::Hash256&firstVoteDigest() const;
+  const crypto::Hash256&secondVoteDigest() const;
   const std::string &reason() const;
-  const std::string &sourceEvidenceDigest() const;
+  const crypto::Hash256&sourceEvidenceDigest() const;
 
   bool isValid() const;
-  std::string serialize() const;
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
+  // H("AUDIT/CryptographicSlashingEvidenceRecord", encode()).
+  crypto::Hash256 digest() const;
 
 private:
   std::string m_validatorAddress;
@@ -45,10 +49,10 @@ private:
   std::string m_evidenceType;
   std::uint16_t m_severityScore;
   std::uint32_t m_penaltyBasisPoints;
-  std::string m_firstVoteDigest;
-  std::string m_secondVoteDigest;
+  crypto::Hash256 m_firstVoteDigest;
+  crypto::Hash256 m_secondVoteDigest;
   std::string m_reason;
-  std::string m_sourceEvidenceDigest;
+  crypto::Hash256 m_sourceEvidenceDigest;
 };
 
 class StakePenaltyRecord {
@@ -60,7 +64,7 @@ public:
                      utils::Amount penaltyAmount,
                      utils::Amount lockedStakeAfter,
                      std::uint64_t evidenceCount, std::string reason,
-                     std::string sourceEvidenceDigest);
+                     crypto::Hash256 sourceEvidenceDigest);
 
   const std::string &validatorAddress() const;
   std::uint64_t blockHeight() const;
@@ -69,10 +73,13 @@ public:
   utils::Amount lockedStakeAfter() const;
   std::uint64_t evidenceCount() const;
   const std::string &reason() const;
-  const std::string &sourceEvidenceDigest() const;
+  const crypto::Hash256&sourceEvidenceDigest() const;
 
   bool isValid() const;
-  std::string serialize() const;
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
+  // H("AUDIT/StakePenaltyRecord", encode()).
+  crypto::Hash256 digest() const;
 
 private:
   std::string m_validatorAddress;
@@ -82,7 +89,7 @@ private:
   utils::Amount m_lockedStakeAfter;
   std::uint64_t m_evidenceCount;
   std::string m_reason;
-  std::string m_sourceEvidenceDigest;
+  crypto::Hash256 m_sourceEvidenceDigest;
 };
 
 class CryptographicSlashingSummary {
@@ -94,7 +101,7 @@ public:
                                std::uint64_t slashableEvidenceCount,
                                std::uint16_t maxSeverityScore,
                                utils::Amount penaltyTotal, std::string reason,
-                               std::string sourcePenaltyDigest);
+                               crypto::Hash256 sourcePenaltyDigest);
 
   static CryptographicSlashingSummary notEvaluated();
 
@@ -105,11 +112,14 @@ public:
   std::uint16_t maxSeverityScore() const;
   utils::Amount penaltyTotal() const;
   const std::string &reason() const;
-  const std::string &sourcePenaltyDigest() const;
+  const crypto::Hash256&sourcePenaltyDigest() const;
 
   bool active() const;
   bool isValid() const;
-  std::string serialize() const;
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
+  // H("AUDIT/CryptographicSlashingSummary", encode()).
+  crypto::Hash256 digest() const;
 
 private:
   std::string m_status;
@@ -119,7 +129,7 @@ private:
   std::uint16_t m_maxSeverityScore;
   utils::Amount m_penaltyTotal;
   std::string m_reason;
-  std::string m_sourcePenaltyDigest;
+  crypto::Hash256 m_sourcePenaltyDigest;
 };
 
 class CryptographicSlashing {

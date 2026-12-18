@@ -1,10 +1,12 @@
 #ifndef NODO_NODE_SLASHING_EVIDENCE_MESSAGES_HPP
 #define NODO_NODE_SLASHING_EVIDENCE_MESSAGES_HPP
 
+#include "crypto/Hash256.hpp"
 #include "consensus/SlashingEvidence.hpp"
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::node {
@@ -39,11 +41,10 @@ public:
     std::int64_t announcedAt() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    std::string encode() const;
 
-    static SlashingEvidenceAnnouncement deserialize(
-        const std::string& serialized
-    );
+    // Throws for anything but the canonical bytes of one valid message.
+    static SlashingEvidenceAnnouncement decode(std::string_view bytes);
 
 private:
     std::string m_networkId;
@@ -63,28 +64,27 @@ public:
         std::string networkId,
         std::string chainId,
         std::string announcerNodeId,
-        std::vector<std::string> evidenceIds,
+        std::vector<crypto::Hash256> evidenceIds,
         std::int64_t generatedAt
     );
 
     const std::string& networkId() const;
     const std::string& chainId() const;
     const std::string& announcerNodeId() const;
-    const std::vector<std::string>& evidenceIds() const;
+    const std::vector<crypto::Hash256>& evidenceIds() const;
     std::int64_t generatedAt() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    std::string encode() const;
 
-    static SlashingEvidenceInventory deserialize(
-        const std::string& serialized
-    );
+    // Throws for anything but the canonical bytes of one valid message.
+    static SlashingEvidenceInventory decode(std::string_view bytes);
 
 private:
     std::string m_networkId;
     std::string m_chainId;
     std::string m_announcerNodeId;
-    std::vector<std::string> m_evidenceIds;
+    std::vector<crypto::Hash256> m_evidenceIds;
     std::int64_t m_generatedAt;
 };
 
@@ -96,28 +96,27 @@ public:
         std::string networkId,
         std::string chainId,
         std::string requesterNodeId,
-        std::string evidenceId,
+        crypto::Hash256 evidenceId,
         std::int64_t requestedAt
     );
 
     const std::string& networkId() const;
     const std::string& chainId() const;
     const std::string& requesterNodeId() const;
-    const std::string& evidenceId() const;
+    const crypto::Hash256& evidenceId() const;
     std::int64_t requestedAt() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    std::string encode() const;
 
-    static SlashingEvidenceRequest deserialize(
-        const std::string& serialized
-    );
+    // Throws for anything but the canonical bytes of one valid message.
+    static SlashingEvidenceRequest decode(std::string_view bytes);
 
 private:
     std::string m_networkId;
     std::string m_chainId;
     std::string m_requesterNodeId;
-    std::string m_evidenceId;
+    crypto::Hash256 m_evidenceId;
     std::int64_t m_requestedAt;
 };
 
@@ -150,11 +149,10 @@ public:
     std::int64_t respondedAt() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    std::string encode() const;
 
-    static SlashingEvidenceResponse deserialize(
-        const std::string& serialized
-    );
+    // Throws for anything but the canonical bytes of one valid message.
+    static SlashingEvidenceResponse decode(std::string_view bytes);
 
 private:
     std::string m_networkId;

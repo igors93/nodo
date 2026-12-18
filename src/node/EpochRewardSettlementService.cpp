@@ -41,7 +41,7 @@ bool sameRecords(
 ) {
     if (left.size() != right.size()) return false;
     for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].serialize() != right[index].serialize()) return false;
+        if (left[index].id() != right[index].id()) return false;
     }
     return true;
 }
@@ -196,7 +196,7 @@ EpochRewardSettlement EpochRewardSettlementService::buildFromFinalizedHistory(
             participation.targetWorkWeight(),
             economics::EpochEmissionPolicy::developmentDefaultPolicy(),
             participation.workRecords(), participation.scoreRecords(),
-            runtime.blockchain().blocks().at(endBlock).hash().toHex(),
+            runtime.blockchain().blocks().at(endBlock).hash(),
             candidateTimestamp
         );
 
@@ -326,13 +326,13 @@ EpochRewardSettlement EpochRewardSettlementService::settleCanonicalRecords(
             throw std::invalid_argument("Epoch ledger timestamp does not match settlement block.");
         }
         if (record.type() == core::LedgerRecordType::VALIDATION_WORK && !reachedEpochSummary) {
-            const auto parsed = economics::ValidationWorkRecord::deserialize(record.payload());
+            const auto parsed = economics::ValidationWorkRecord::decode(record.payload());
             if (parsed.timestamp() != blockTimestamp) {
                 throw std::invalid_argument("Validation work timestamp does not match settlement block.");
             }
             work.push_back(parsed);
         } else if (record.type() == core::LedgerRecordType::VALIDATOR_SCORE && !reachedEpochSummary) {
-            const auto parsed = economics::ValidatorScoreRecord::deserialize(record.payload());
+            const auto parsed = economics::ValidatorScoreRecord::decode(record.payload());
             if (parsed.timestamp() != blockTimestamp) {
                 throw std::invalid_argument("Validator score timestamp does not match settlement block.");
             }
@@ -340,7 +340,7 @@ EpochRewardSettlement EpochRewardSettlementService::settleCanonicalRecords(
         } else if (record.type() == core::LedgerRecordType::PROTECTION_EPOCH && !foundEpoch) {
             reachedEpochSummary = true;
             foundEpoch = true;
-            epochRecord = economics::ProtectionEpoch::deserialize(record.payload());
+            epochRecord = economics::ProtectionEpoch::decode(record.payload());
             rewardLedger.push_back(record);
         } else if (record.type() == core::LedgerRecordType::GENESIS_REWARD && foundEpoch) {
             rewardLedger.push_back(record);

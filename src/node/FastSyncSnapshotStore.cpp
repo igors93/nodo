@@ -1,5 +1,6 @@
 #include "node/FastSyncSnapshotStore.hpp"
 
+#include <string_view>
 #include "storage/AtomicFile.hpp"
 
 #include <algorithm>
@@ -60,8 +61,10 @@ bool FastSyncSnapshotStore::save(const FastSyncSnapshot &snapshot) const {
   }
   try {
     std::filesystem::create_directories(m_directoryPath);
+    // digest || object: the digest detects a damaged file.
     storage::AtomicFile::writeTextFile(snapshotPath(snapshot.blockHeight()),
-                                       snapshot.serialize());
+                                       snapshot.digest().toBytes() +
+                                           snapshot.encode());
     storage::AtomicFile::writeTextFile(
         latestPointerPath(), std::to_string(snapshot.blockHeight()) + "\n");
     pruneSupersededSnapshots(snapshot.blockHeight());
@@ -108,8 +111,18 @@ FastSyncSnapshotStore::load(std::uint64_t height) const {
     return std::nullopt;
   }
   try {
-    return FastSyncSnapshot::deserialize(
-        storage::AtomicFile::readTextFile(path));
+    const std::string contents = storage::AtomicFile::readTextFile(path);
+    if (contents.size() <= crypto::Hash256::SIZE) {
+      return std::nullopt;
+    }
+    FastSyncSnapshot snapshot = FastSyncSnapshot::decode(
+        std::string_view(contents).substr(crypto::Hash256::SIZE));
+    if (snapshot.blockHeight() != height ||
+        snapshot.digest().toBytes() !=
+            contents.substr(0, crypto::Hash256::SIZE)) {
+      return std::nullopt;
+    }
+    return snapshot;
   } catch (...) {
     return std::nullopt;
   }

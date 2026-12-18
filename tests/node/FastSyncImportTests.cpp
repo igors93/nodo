@@ -105,7 +105,7 @@ std::string admitGovernanceProposal(NodeRuntime &runtime, std::uint64_t nonce,
           "Lower fee", "Reduce the minimum transaction fee",
           "MINIMUM_FEE_RAW", "250", /*effectiveHeight=*/500,
           /*votingStartDelayBlocks=*/0, /*votingPeriodBlocks=*/1000)
-          .serialize(),
+          .encode(),
       nodo::utils::Amount::fromRawUnits(100), nonce, timestamp, userSigner(),
       genesisConfig().networkParameters().chainId());
   admitTransaction(runtime, tx, timestamp);
@@ -114,10 +114,10 @@ std::string admitGovernanceProposal(NodeRuntime &runtime, std::uint64_t nonce,
 
 void admitGovernanceVote(NodeRuntime &runtime, const std::string &proposalId,
                          std::uint64_t nonce, std::int64_t timestamp) {
-  const GovernanceVotePayload votePayload(proposalId, validatorAddress(),
+  const GovernanceVotePayload votePayload(nodo::crypto::Hash256::parseHex(proposalId), validatorAddress(),
                                           GovernanceVoteChoice::YES);
   Transaction tx = TransactionBuilder::buildSignedGovernanceVote(
-      proposalId, votePayload, nodo::utils::Amount::fromRawUnits(100), nonce,
+      nodo::crypto::Hash256::parseHex(proposalId), votePayload, nodo::utils::Amount::fromRawUnits(100), nonce,
       timestamp, userSigner(), genesisConfig().networkParameters().chainId());
   admitTransaction(runtime, tx, timestamp);
 }
@@ -183,13 +183,13 @@ int main() {
     produceBlock(sourceNode, kTimestamp + 4, sourceConfig);
     std::cout << "Block 2 produced." << std::endl;
 
-    require(sourceNode.governanceExecutor().proposalStatus(proposalId) ==
+    require(sourceNode.governanceExecutor().proposalStatus(nodo::crypto::Hash256::parseHex(proposalId)) ==
                 GovernanceProposalStatus::ACTIVE,
             "Fixture proposal must still be open for voting at snapshot "
             "time.");
     const GovernanceExecutor::GovernanceProposalSnapshot
         sourceProposalSnapshot =
-            sourceNode.governanceExecutor().proposalSnapshot(proposalId);
+            sourceNode.governanceExecutor().proposalSnapshot(nodo::crypto::Hash256::parseHex(proposalId));
     const nodo::utils::Amount sourceValidatorStake =
         sourceNode.stakingRegistry().activeStakeFor(validatorAddress());
     require(sourceValidatorStake.rawUnits() > 0,
@@ -260,7 +260,7 @@ int main() {
     // approximate it (staking) as the old ProtocolExecutionStateParser did.
     const GovernanceExecutor::GovernanceProposalSnapshot
         targetProposalSnapshot =
-            targetNode.governanceExecutor().proposalSnapshot(proposalId);
+            targetNode.governanceExecutor().proposalSnapshot(nodo::crypto::Hash256::parseHex(proposalId));
     require(targetProposalSnapshot.proposalId == sourceProposalSnapshot.proposalId &&
                 targetProposalSnapshot.status == sourceProposalSnapshot.status &&
                 targetProposalSnapshot.votingStartHeight ==
@@ -304,8 +304,8 @@ int main() {
 
     PersistentBlockSyncItem item(nextBlock.index(), nextBlock.hash(),
                                  nextBlock.previousHash(),
-                                 nextBlock.serialize(), nextBlock.stateRoot().value(),
-                                 kTimestamp + 7, sourceRecord->serialize());
+                                 nextBlock.encode(), nextBlock.stateRoot().value(),
+                                 kTimestamp + 7, sourceRecord->encode());
     PersistentBlockSyncBatch batch("source-peer", 3, 3, {item}, kTimestamp + 7);
 
     PersistentSyncCheckpoint updatedCheckpoint = *result.checkpoint();

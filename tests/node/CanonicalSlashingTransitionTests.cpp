@@ -12,7 +12,6 @@
 #include "crypto/CryptoSuiteId.hpp"
 #include "crypto/KeyPair.hpp"
 #include "crypto/SignatureProvider.hpp"
-#include "serialization/LedgerRecordCodec.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -99,8 +98,8 @@ void testAppliesVerifiedEvidenceOnce() {
       node::CanonicalSlashingTransition::buildEvidenceRecord(evidence,
                                                              kTimestamp + 3);
   const core::LedgerRecord restored =
-      serialization::LedgerRecordCodec::deserialize(record.serialize());
-  require(restored.serialize() == record.serialize(),
+      core::LedgerRecord::decode(record.encode());
+  require(restored.encode() == record.encode(),
           "Slashing evidence ledger records must round-trip canonically.");
   node::CanonicalSlashingTransition::applyEvidenceRecords(
       {record}, 2, kTimestamp + 3, history,
@@ -162,7 +161,7 @@ proposerEvidenceFor(const crypto::KeyPair &key,
           secondBlock, key.address().value(), key.publicKey(),
           key.privateKeyForSigningOnly(), 1, kTimestamp + 7, provider);
   return consensus::ProposerEquivocationEvidence(
-      firstProposal.serialize(), secondProposal.serialize(),
+      firstProposal.encode(), secondProposal.encode(),
       key.address().value(), 1, 1, firstBlock.hash(), secondBlock.hash(),
       kTimestamp + 8);
 }
@@ -246,7 +245,7 @@ void testHistoricalKeyRemainsSlashableAfterRotation() {
               .success(),
           "Validator key must rotate.");
   staking.rotateValidatorAddress(oldAddress, newAddress, oldAddress, 2,
-                                 "rotation-tx");
+                                 nodo::test::testHash("rotation-tx"));
   require(staking.currentAddressFor(oldAddress) == newAddress &&
               staking.isValid(),
           "Rotated stake must retain a canonical predecessor mapping.");

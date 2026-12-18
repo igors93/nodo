@@ -16,7 +16,7 @@ using namespace nodo;
 
 constexpr std::uint64_t kMaxSnapshotBytes = 1U << 20U;
 
-// The hex protocol domains a snapshot carries, one codec per domain.
+// The protocol domains a snapshot carries, one codec per domain.
 template <typename Codec>
 void checkDomain(const char *decoder, const std::string &text) {
   (void)fuzz::canonical(
@@ -63,15 +63,14 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
   if (!input.has_value()) {
     return 0;
   }
-  const auto serialize = [](const auto &value) { return value.serialize(); };
   const auto encode = [](const auto &value) { return value.encode(); };
 
   switch (input->selector) {
   case 0: {
     const std::string text = input->text();
     const auto snapshot = fuzz::canonical(
-        "FastSyncSnapshot::deserialize", text,
-        [&] { return node::FastSyncSnapshot::deserialize(text); }, serialize);
+        "FastSyncSnapshot::decode", text,
+        [&] { return node::FastSyncSnapshot::decode(text); }, encode);
     if (snapshot.has_value()) {
       fuzz::require(fuzz::decode("FastSyncSnapshot::verifiesProtocolStateRoot",
                                  [&] {
@@ -110,7 +109,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
     (void)fuzz::canonical(
         "PersistentSnapshotSyncManifest::deserialize", text,
         [&] { return node::PersistentSnapshotSyncManifest::deserialize(text); },
-        serialize);
+        [](const auto &value) { return value.serialize(); });
     break;
   }
   case 5: {

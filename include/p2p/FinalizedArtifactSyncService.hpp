@@ -69,21 +69,21 @@ public:
   static bool validateAnnouncement(
       const FinalizedArtifactAnnouncement &announcement,
       const std::string &localNetworkId, const std::string &localChainId,
-      const std::string &localGenesisId, std::string &outRejectionReason);
+      const crypto::Hash256 &localGenesisId, std::string &outRejectionReason);
 
   // Returns false if the request is structurally invalid.
   static bool validateRequest(const FinalizedArtifactRequest &request,
                               const std::string &localNetworkId,
                               const std::string &localChainId,
-                              const std::string &localGenesisId,
+                              const crypto::Hash256 &localGenesisId,
                               std::string &outRejectionReason);
 
   // Returns false if the response is structurally invalid or digest mismatches.
   static bool validateResponse(const FinalizedArtifactResponse &response,
                                const std::string &localNetworkId,
                                const std::string &localChainId,
-                               const std::string &localGenesisId,
-                               const std::string &expectedDigest,
+                               const crypto::Hash256 &localGenesisId,
+                               const crypto::Hash256 &expectedDigest,
                                std::string &outRejectionReason);
 };
 
@@ -109,7 +109,7 @@ public:
   static FinalizedArtifactSyncResult processResponse(
       const FinalizedArtifactResponse &response,
       const std::string &localNetworkId, const std::string &localChainId,
-      const std::string &localGenesisId, const std::string &expectedDigest,
+      const crypto::Hash256 &localGenesisId, const crypto::Hash256 &expectedDigest,
       const node::NodeDataDirectoryConfig &targetDir,
       node::NodeRuntime &runtime, const config::GenesisConfig &genesisConfig,
       std::int64_t importedAt);

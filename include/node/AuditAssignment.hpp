@@ -2,6 +2,7 @@
 #define NODO_NODE_AUDIT_ASSIGNMENT_HPP
 
 #include <cstdint>
+#include "crypto/Hash256.hpp"
 #include <string>
 #include <vector>
 
@@ -34,19 +35,18 @@ class AuditAssignment {
 public:
   AuditAssignment();
 
-  AuditAssignment(std::string assignmentId, std::uint64_t blockHeight,
-                  std::uint64_t epoch, AuditAssignmentTargetType targetType,
-                  std::string targetId, std::string validatorAddress,
-                  std::string sourceSeedDigest, std::string assignmentProof);
+  AuditAssignment(std::uint64_t blockHeight, std::uint64_t epoch,
+                  AuditAssignmentTargetType targetType,
+                  crypto::Hash256 targetId, std::string validatorAddress,
+                  crypto::Hash256 sourceSeedDigest, crypto::Hash256 assignmentProof);
 
-  const std::string &assignmentId() const;
   std::uint64_t blockHeight() const;
   std::uint64_t epoch() const;
   AuditAssignmentTargetType targetType() const;
-  const std::string &targetId() const;
+  const crypto::Hash256 &targetId() const;
   const std::string &validatorAddress() const;
-  const std::string &sourceSeedDigest() const;
-  const std::string &assignmentProof() const;
+  const crypto::Hash256 &sourceSeedDigest() const;
+  const crypto::Hash256 &assignmentProof() const;
 
   bool isValid() const;
   const std::string &rejectionReason() const;
@@ -54,14 +54,13 @@ public:
   std::string serialize() const;
 
 private:
-  std::string m_assignmentId;
   std::uint64_t m_blockHeight;
   std::uint64_t m_epoch;
   AuditAssignmentTargetType m_targetType;
-  std::string m_targetId;
+  crypto::Hash256 m_targetId;
   std::string m_validatorAddress;
-  std::string m_sourceSeedDigest;
-  std::string m_assignmentProof;
+  crypto::Hash256 m_sourceSeedDigest;
+  crypto::Hash256 m_assignmentProof;
   bool m_valid;
   std::string m_rejectionReason;
 };
@@ -72,30 +71,31 @@ private:
  *
  * Security principle:
  * The seed must come from already-finalized data. Using the current block's
- * hash or local state would allow manipulation. The proof format is:
- * audit-assignment:<seedDigest>:<blockHeight>:<epoch>:<targetType>:<targetId>:<validatorAddress>
+ * hash or local state would allow manipulation. The proof is
+ * H("AUDIT-ASSIGNMENT", seed || height || epoch || target type || target ||
+ * validator) and also identifies the assignment.
  */
 class AuditAssignmentCalculator {
 public:
-  static std::string buildAssignmentProof(const std::string &sourceSeedDigest,
+  static crypto::Hash256 buildAssignmentProof(const crypto::Hash256 &sourceSeedDigest,
                                           std::uint64_t blockHeight,
                                           std::uint64_t epoch,
                                           AuditAssignmentTargetType targetType,
-                                          const std::string &targetId,
+                                          const crypto::Hash256 &targetId,
                                           const std::string &validatorAddress);
 
   // Select one validator from the list deterministically based on the seed.
   // Returns empty string if validatorAddresses is empty.
   static std::string
-  selectValidator(const std::string &sourceSeedDigest,
-                  const std::string &targetId,
+  selectValidator(const crypto::Hash256 &sourceSeedDigest,
+                  const crypto::Hash256 &targetId,
                   const std::vector<std::string> &validatorAddresses);
 
   static AuditAssignment
-  buildAssignment(const std::string &assignmentId, std::uint64_t blockHeight,
-                  std::uint64_t epoch, AuditAssignmentTargetType targetType,
-                  const std::string &targetId,
-                  const std::string &sourceSeedDigest,
+  buildAssignment(std::uint64_t blockHeight, std::uint64_t epoch,
+                  AuditAssignmentTargetType targetType,
+                  const crypto::Hash256 &targetId,
+                  const crypto::Hash256 &sourceSeedDigest,
                   const std::vector<std::string> &validatorAddresses);
 };
 

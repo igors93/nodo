@@ -142,7 +142,7 @@ p2p::PeerMetadata peerMetadata(const TestNode &node) {
       node.spec.nodeId,
       p2p::PeerEndpoint("127.0.0.1", static_cast<std::uint16_t>(
                                          kBasePort + node.index)),
-      "fingerprint-" + node.spec.nodeId, kGenesisTimestamp, kGenesisTimestamp,
+      nodo::test::testHash("fingerprint-" + node.spec.nodeId), kGenesisTimestamp, kGenesisTimestamp,
       0, false);
 }
 

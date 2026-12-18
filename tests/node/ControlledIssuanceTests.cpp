@@ -5,6 +5,7 @@
 #include "node/MonetaryFirewall.hpp"
 #include "node/ProtectionTreasury.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -112,7 +113,7 @@ void testBuildsNoMintAuthorization() {
         authorization.authorizedAmount().rawUnits() == 0 &&
         authorization.requiredApprovalBasisPoints() == ControlledIssuance::REQUIRED_APPROVAL_BASIS_POINTS &&
         authorization.timelockBlocks() == nodo::node::NODO_CONTROLLED_ISSUANCE_TIMELOCK_BLOCKS &&
-        authorization.governanceDigest() == ControlledIssuance::GOVERNANCE_LOCKED_DIGEST,
+        !authorization.governanceDigest().has_value(),
         "Default mint authorization should make issuance impossible until a future governance phase."
     );
 }
@@ -173,7 +174,7 @@ void testBuildsCanonicalEpochRewardExpansion() {
     const MintAuthorizationRecord authorization =
         ControlledIssuance::buildEpochRewardAuthorization(
             snapshot, Amount::fromRawUnits(1000),
-            "epoch-reward-1-evidence", "protection-epoch-payload-hash"
+            nodo::test::testHash("epoch-reward-1-evidence"), nodo::test::testHash("protection-epoch-payload-hash")
         );
     const SupplyExpansionRecord expansion =
         ControlledIssuance::buildEpochRewardExpansion(authorization, snapshot);

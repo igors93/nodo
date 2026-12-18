@@ -1,9 +1,9 @@
 #include "core/CoinLotTransactionValidator.hpp"
 
 #include "core/State.hpp"
+#include "serialization/CanonicalWriter.hpp"
 
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -129,7 +129,7 @@ CoinLotTransferPlan CoinLotTransactionValidator::buildTransferPlan(
             totalDebit
         );
 
-    std::vector<std::string> inputLotIds;
+    std::vector<crypto::Hash256> inputLotIds;
     std::vector<CoinLot> outputLots;
 
     utils::Amount collected =
@@ -157,7 +157,7 @@ CoinLotTransferPlan CoinLotTransactionValidator::buildTransferPlan(
                 return;
             }
 
-            const std::string outputLotId =
+            const crypto::Hash256 outputLotId =
                 createTransferOutputCoinLotId(
                     transaction,
                     inputLot,
@@ -251,7 +251,7 @@ CoinLotTransferPlan CoinLotTransactionValidator::buildTransferPlan(
         collected - totalDebit;
 
     CoinLotTransferPlan plan(
-        transaction.id().toHex(),
+        transaction.id(),
         transaction.fromAddress(),
         transaction.toAddress(),
         inputLotIds,
@@ -338,7 +338,7 @@ std::vector<CoinLot> CoinLotTransactionValidator::selectInputLots(
          * validator from silently substituting different inputs and makes the
          * transaction intent fully auditable.
          */
-        std::set<std::string> seen;
+        std::set<crypto::Hash256> seen;
 
         for (const auto& inputLotId : transaction.inputCoinLotIds()) {
             if (!seen.insert(inputLotId).second) {
@@ -418,7 +418,7 @@ CoinLotTransactionValidationResult CoinLotTransactionValidator::validateSelected
         );
     }
 
-    std::set<std::string> seen;
+    std::set<crypto::Hash256> seen;
     utils::Amount collected =
         utils::Amount::fromRawUnits(0);
 
@@ -459,30 +459,24 @@ CoinLotTransactionValidationResult CoinLotTransactionValidator::validateSelected
     return CoinLotTransactionValidationResult::valid();
 }
 
-std::string CoinLotTransactionValidator::createTransferOutputCoinLotId(
+crypto::Hash256 CoinLotTransactionValidator::createTransferOutputCoinLotId(
     const Transaction& transaction,
     const CoinLot& inputLot,
     const std::string& outputKind,
     std::size_t outputIndex
 ) {
-    std::ostringstream oss;
-
-    oss << "coinlot_from_tx_"
-        << transaction.id().toHex()
-        << "_input_"
-        << inputLot.id()
-        << "_"
-        << outputKind
-        << "_"
-        << outputIndex;
-
-    return oss.str();
+    serialization::CanonicalWriter writer;
+    writer.writeHash(transaction.id());
+    writer.writeHash(inputLot.id());
+    writer.writeString(outputKind);
+    writer.writeUInt32(static_cast<std::uint32_t>(outputIndex));
+    return crypto::taggedHash("COIN-LOT/TRANSFER", writer.bytes());
 }
 
 bool CoinLotTransactionValidator::outputIdAlreadyExistsInRegistryOrPending(
     const CoinLotRegistry& registry,
     const std::vector<CoinLot>& pendingOutputs,
-    const std::string& outputLotId
+    const crypto::Hash256& outputLotId
 ) {
     if (registry.hasLot(outputLotId)) {
         return true;

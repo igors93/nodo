@@ -10,6 +10,7 @@
 #include "crypto/CryptoAlgorithm.hpp"
 #include "crypto/CryptoPolicy.hpp"
 #include "crypto/Ed25519SignatureProvider.hpp"
+#include "crypto/Hex.hpp"
 #include "crypto/KeyPair.hpp"
 #include "crypto/PrivateKey.hpp"
 #include "crypto/PublicKey.hpp"
@@ -799,11 +800,12 @@ void testRejectsFinalizedBlockWithInvalidQuorumCertificate() {
     std::string contents =
         readFile(persisted.blockPath());
 
-    contents = replaceAll(
-        contents,
-        "requiredVotingWeight=666667",
-        "requiredVotingWeight=2000"
-    );
+    const std::string qcMarker = "quorumCertificate=";
+    const std::size_t qcPos = contents.find(qcMarker);
+    requireCondition(qcPos != std::string::npos,
+                     "Persisted block artifact should contain quorumCertificate.");
+    const std::size_t qcValuePos = qcPos + qcMarker.size();
+    contents[qcValuePos] = (contents[qcValuePos] == '0') ? '1' : '0';
 
     writeFile(
         persisted.blockPath(),
@@ -894,20 +896,42 @@ void testRejectsFinalizedBlockWithDuplicateVote() {
         "Finalized block should persist before vote tampering."
     );
 
-    const std::string originalBitmap =
-        "signerBitmap=" + pipeline.certificate().signerBitmapHex();
     // Flip a padding/phantom bit in the bitmap so it claims an out-of-range
     // validator signer without modifying any other QC fields.
-    std::string tamperedBitmapHex = pipeline.certificate().signerBitmapHex();
-    tamperedBitmapHex[0] = (tamperedBitmapHex[0] == '0') ? '8' : '0';
+    std::vector<std::uint8_t> tamperedBitmap = pipeline.certificate().signerBitmap();
+    tamperedBitmap[0] ^= 0x80U;
+    const nodo::consensus::QuorumCertificate tamperedQc(
+        pipeline.certificate().blockIndex(),
+        pipeline.certificate().blockHash(),
+        pipeline.certificate().previousHash(),
+        pipeline.certificate().round(),
+        pipeline.certificate().requiredVotingWeight(),
+        pipeline.certificate().totalVotingWeight(),
+        pipeline.certificate().signedVotingWeight(),
+        pipeline.certificate().validatorSetRoot(),
+        std::move(tamperedBitmap),
+        pipeline.certificate().voteTimestamps(),
+        pipeline.certificate().voteReasonHash(),
+        pipeline.certificate().aggregateSignature()
+    );
+    const std::string originalQcEncoded = pipeline.certificate().encode();
+    const std::string tamperedQcEncoded = tamperedQc.encode();
+    const std::string originalQcHex = nodo::crypto::hexEncode(
+        reinterpret_cast<const unsigned char*>(originalQcEncoded.data()),
+        originalQcEncoded.size()
+    );
+    const std::string tamperedQcHex = nodo::crypto::hexEncode(
+        reinterpret_cast<const unsigned char*>(tamperedQcEncoded.data()),
+        tamperedQcEncoded.size()
+    );
 
     std::string contents =
         readFile(persisted.blockPath());
 
     contents = replaceAll(
         contents,
-        originalBitmap,
-        "signerBitmap=" + tamperedBitmapHex
+        "quorumCertificate=" + originalQcHex,
+        "quorumCertificate=" + tamperedQcHex
     );
 
     writeFile(

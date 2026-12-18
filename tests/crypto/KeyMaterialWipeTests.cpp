@@ -40,7 +40,7 @@ constexpr std::string_view kGoldenEnvelope =
     "da18191f1e342963738a65a2030105447ea4a5d13bdb95b70320147a81ddfaa4280b5ee2e4d1"
     "fa1d1e379c5a064cdb68deab0a642d40";
 constexpr std::string_view kGoldenKeyFile =
-    "NODO_KEY_FILE_V3\n"
+    "NODO_KEY_FILE_V4\n"
     "keyId=golden-user\n"
     "algorithm=CLASSIC_ED25519\n"
     "suite=NODO_CRYPTO_SUITE_V1\n"
@@ -49,7 +49,7 @@ constexpr std::string_view kGoldenKeyFile =
     "networkProfile=localnet\n"
     "publicKeyMaterial=8806359aeee8be2f93e3ae1aa88547c048d7cd48543a3a1cb331b9d9bd00332a\n"
     "privateKeyMaterial=575910d6babd3a27ef8b016b5b48a8c35e970d9b3d6cfa4e87784e2d0718f447\n"
-    "address=nodo197fe8cb9a01e86ecd817e3a325fecfb8613dcd0d96add409\n"
+    "address=nodo180300f780beb0cd689e954edd988f9e03161cf80800943e7\n"
     "createdAt=1900000000\n";
 
 struct Release {
@@ -276,7 +276,7 @@ void testOutOfProcessSignerKeepsKeyInSecureMemory() {
 void testKeyValueViewsDoNotCopyValues() {
     const SecureBuffer contents = SecureBuffer::copyOf(kGoldenKeyFile);
     const auto view = nodo::serialization::KeyValueFileCodec::parseView(
-        contents.view(), "NODO_KEY_FILE_V3");
+        contents.view(), "NODO_KEY_FILE_V4");
     const std::string_view privateField = view.requireField("privateKeyMaterial");
     require(privateField == kGoldenEd25519Private, "parseView returned the wrong value.");
 
@@ -286,7 +286,7 @@ void testKeyValueViewsDoNotCopyValues() {
             "parseView copied the value instead of viewing the buffer.");
 
     const auto document = nodo::serialization::KeyValueFileCodec::parse(
-        std::string(kGoldenKeyFile), "NODO_KEY_FILE_V3");
+        std::string(kGoldenKeyFile), "NODO_KEY_FILE_V4");
     require(document.fields().size() == view.fields().size() &&
                 document.requireField("createdAt") == view.requireField("createdAt"),
             "parse and parseView disagree.");

@@ -68,8 +68,11 @@ public:
         const crypto::SignatureProvider& provider
     ) const;
 
-    std::string serialize() const;
+    // Canonical bytes of the signed claim and its signature.
+    std::string encode() const;
 
+    // Canonical bytes a proposer signs: validator, key, block position and ID,
+    // and the ID of every record of the ledger build result.
     static std::string buildSigningPayload(
         const ProtectionBlockProposal& proposal,
         const std::string& validatorAddress,

@@ -5,6 +5,7 @@
 #include "node/RewardDistribution.hpp"
 #include "node/SecurityScore.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -54,7 +55,7 @@ std::vector<LockedStakePosition> lockedStake() {
             1,
             43201,
             true,
-            "reward-a"
+            nodo::test::testHash("reward-a")
         )
     };
 }
@@ -70,7 +71,7 @@ std::vector<SecurityScoreRecord> securityScores() {
             0,
             0,
             nodo::node::SecurityScoreCalculator::LOCKED_STAKE_REWARD_REASON,
-            "locked-a"
+            nodo::test::testHash("locked-a")
         )
     };
 }
@@ -86,8 +87,8 @@ std::vector<ProtectionRewardSettlement> protectionSettlements() {
             800,
             750,
             nodo::node::ProtectionRewards::PROTECTION_SETTLEMENT_REASON,
-            "grant-a",
-            "work-a"
+            nodo::test::testHash("grant-a"),
+            nodo::test::testHash("work-a")
         )
     };
 }
@@ -163,7 +164,7 @@ void testPenaltyMovesValidatorToJailed() {
             Amount::fromRawUnits(9),
             1,
             nodo::node::CryptographicSlashing::STAKE_PENALTY_REASON,
-            "evidence-a"
+            nodo::test::testHash("evidence-a")
         )
     };
 

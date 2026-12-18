@@ -1,4 +1,5 @@
 #include "economics/BurnRecord.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <stdexcept>
@@ -27,7 +28,7 @@ BurnType burnTypeFromString(const std::string& value) {
 }
 
 BurnRecord::BurnRecord()
-    : m_burnId(""),
+    : m_burnId(),
       m_blockHeight(0),
       m_epoch(0),
       m_sourceAddress(""),
@@ -36,7 +37,7 @@ BurnRecord::BurnRecord()
       m_burnType(BurnType::FEE_BURN) {}
 
 BurnRecord::BurnRecord(
-    std::string burnId,
+    crypto::Hash256 burnId,
     std::uint64_t blockHeight,
     std::uint64_t epoch,
     std::string sourceAddress,
@@ -52,7 +53,7 @@ BurnRecord::BurnRecord(
       m_reason(std::move(reason)),
       m_burnType(burnType) {}
 
-const std::string& BurnRecord::burnId() const { return m_burnId; }
+const crypto::Hash256& BurnRecord::burnId() const { return m_burnId; }
 std::uint64_t BurnRecord::blockHeight() const { return m_blockHeight; }
 std::uint64_t BurnRecord::epoch() const { return m_epoch; }
 const std::string& BurnRecord::sourceAddress() const { return m_sourceAddress; }
@@ -65,7 +66,7 @@ bool BurnRecord::isValid() const {
 }
 
 std::string BurnRecord::rejectionReason() const {
-    if (m_burnId.empty()) {
+    if (m_burnId.isZero()) {
         return "BurnRecord rejected: burnId is empty.";
     }
     if (m_sourceAddress.empty()) {
@@ -81,18 +82,43 @@ std::string BurnRecord::rejectionReason() const {
     return "";
 }
 
-std::string BurnRecord::serialize() const {
-    std::ostringstream oss;
-    oss << "BurnRecord{"
-        << "burnId=" << m_burnId
-        << ";blockHeight=" << m_blockHeight
-        << ";epoch=" << m_epoch
-        << ";sourceAddress=" << m_sourceAddress
-        << ";amountRaw=" << m_amount.rawUnits()
-        << ";reason=" << m_reason
-        << ";burnType=" << burnTypeToString(m_burnType)
-        << "}";
-    return oss.str();
+std::string BurnRecord::encode() const {
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::BURN_RECORD);
+  writer.writeHash(m_burnId);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt64(m_epoch);
+  serialization::writeAccount(writer, m_sourceAddress);
+  writer.writeInt64(m_amount.rawUnits());
+  writer.writeString(m_reason);
+  writer.writeUInt8(static_cast<std::uint8_t>(m_burnType));
+  return writer.byteString();
+}
+
+BurnRecord BurnRecord::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::BURN_RECORD, bytes);
+  const crypto::Hash256 burnId = reader.readHash();
+  const std::uint64_t blockHeight = reader.readUInt64();
+  const std::uint64_t epoch = reader.readUInt64();
+  std::string sourceAddress = serialization::readAccount(reader);
+  const utils::Amount amount =
+      utils::Amount::fromRawUnits(reader.readInt64());
+  std::string reason = reader.readString();
+  const BurnType burnType =
+      serialization::readEnum(reader, BurnType::PENALTY_BURN);
+  reader.requireFullyConsumed();
+  BurnRecord value(burnId, blockHeight, epoch, std::move(sourceAddress), amount, std::move(reason), burnType);
+  if (!value.isValid()) {
+    throw std::invalid_argument("Encoded BurnRecord is invalid.");
+  }
+  return value;
+}
+
+crypto::Hash256 BurnRecord::feeBurnId(std::uint64_t blockHeight) {
+    serialization::CanonicalWriter writer;
+    writer.writeUInt64(blockHeight);
+    return crypto::taggedHash("BURN/FEE", writer.byteString());
 }
 
 } // namespace nodo::economics

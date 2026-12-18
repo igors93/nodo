@@ -153,12 +153,8 @@ VotePoolResult VotePool::submitVote(
         return VotePoolResult(VotePoolStatus::INVALID_VOTE, "Vote failed minimal pool validation.");
     }
 
-    const std::string voteId =
+    const crypto::Hash256 voteId =
         vote.deterministicId();
-
-    if (voteId.empty()) {
-        return VotePoolResult(VotePoolStatus::INVALID_VOTE, "Vote deterministic id is empty.");
-    }
 
     if (m_voteIds.find(voteId) != m_voteIds.end()) {
         return VotePoolResult(VotePoolStatus::DUPLICATE, "Validator vote id already exists in pool.");

@@ -1,6 +1,7 @@
 #include "p2p/GossipMesh.hpp"
 #include "p2p/LoopbackTransport.hpp"
 #include "storage/ProtocolEvidenceStore.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <filesystem>
@@ -13,7 +14,7 @@ namespace {
 
 PeerMetadata makePeer(const std::string &nodeId, std::uint16_t port) {
   return PeerMetadata(nodeId, PeerEndpoint("127.0.0.1", port),
-                      "fingerprint-" + nodeId, 1000, 1000, 0, false);
+                      nodo::test::testHash("fingerprint-" + nodeId), 1000, 1000, 0, false);
 }
 
 } // namespace
@@ -31,7 +32,7 @@ int main() {
   LoopbackTransport transportB(bus);
 
   GossipMeshConfig configB("node-b", "localnet", "chain-localnet", "1",
-                           "test-genesis-v1", 60, 1, 100, 50);
+                           nodo::test::testHash("test-genesis-v1"), 60, 1, 100, 50);
   GossipMesh meshB(configB, transportB, &evidenceStore);
 
   std::size_t persistenceAttempts = 0;
@@ -63,7 +64,7 @@ int main() {
   assert(peer->quarantined());
   const auto persistedEvidence = evidenceStore.loadAll();
   assert(persistedEvidence.size() == 1);
-  assert(persistedEvidence[0].subjectId() == peer->identityKey());
+  assert(persistedEvidence[0].subjectId() == peer->identityKey().toHex());
   assert(!meshB.peerPenaltyPersistenceHealthy());
 
   meshB.reportPeerMisbehavior(

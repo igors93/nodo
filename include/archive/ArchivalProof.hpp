@@ -2,6 +2,8 @@
 #define NODO_ARCHIVE_ARCHIVAL_PROOF_HPP
 
 #include "archive/ArchivalChallenge.hpp"
+#include <optional>
+#include "crypto/Hash256.hpp"
 #include "archive/ArchiveProvider.hpp"
 #include "archive/ArchiveSegment.hpp"
 #include "config/HistoryParameters.hpp"
@@ -29,10 +31,8 @@ struct ArchivalSample {
  */
 class ArchivalProof {
 public:
-  static constexpr const char *SCHEMA = "NODO_ARCHIVAL_PROOF_V2";
-
   ArchivalProof();
-  ArchivalProof(std::string challengeId, std::string providerId,
+  ArchivalProof(crypto::Hash256 challengeId, std::string providerId,
                 std::uint64_t segmentIndex, std::uint64_t round,
                 std::uint64_t submittedHeight,
                 std::vector<ArchivalSample> samples,
@@ -50,7 +50,7 @@ public:
   static ArchivalProof signedWith(const ArchivalProof &unsignedProof,
                                   const crypto::KeyPair &providerKey);
 
-  const std::string &challengeId() const;
+  const crypto::Hash256 &challengeId() const;
   const std::string &providerId() const;
   std::uint64_t segmentIndex() const;
   std::uint64_t round() const;
@@ -59,13 +59,13 @@ public:
   const crypto::Signature &signature() const;
 
   std::vector<unsigned char> encodeBody() const;
-  std::string proofId() const;
+  crypto::Hash256 proofId() const;
   std::vector<unsigned char> encode() const;
   static ArchivalProof decode(const std::vector<unsigned char> &bytes,
                               std::uint64_t maxBytes);
 
 private:
-  std::string m_challengeId;
+  crypto::Hash256 m_challengeId;
   std::string m_providerId;
   std::uint64_t m_segmentIndex;
   std::uint64_t m_round;
@@ -93,7 +93,7 @@ std::string archivalProofStatusToString(ArchivalProofStatus status);
 struct ArchivalProofVerdict {
   ArchivalProofStatus status = ArchivalProofStatus::MALFORMED;
   std::string reason;
-  std::string proofId;
+  std::optional<crypto::Hash256> proofId;
 
   bool accepted() const { return status == ArchivalProofStatus::ACCEPTED; }
   // The provider signed an answer to its own valid challenge that fails the
@@ -108,12 +108,12 @@ struct ArchivalProofVerdict {
 // an old round's proof cannot be replayed into a new one.
 class ArchivalReplayGuard {
 public:
-  bool answered(const std::string &challengeId) const;
-  void record(const std::string &challengeId, const std::string &proofId);
+  bool answered(const crypto::Hash256 &challengeId) const;
+  void record(const crypto::Hash256 &challengeId, const crypto::Hash256 &proofId);
   std::size_t size() const;
 
 private:
-  std::map<std::string, std::string> m_answered;
+  std::map<crypto::Hash256, crypto::Hash256> m_answered;
 };
 
 /*
@@ -161,7 +161,7 @@ public:
   const ArchivalChallenge &challenge() const;
   const ArchivalProof &proof() const;
   std::uint64_t finalizedHeight() const;
-  std::string evidenceId() const;
+  crypto::Hash256 evidenceId() const;
 
   bool verify(const config::HistoryParameters &parameters,
               const ArchiveSegmentCommitment &segment,

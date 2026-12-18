@@ -1,6 +1,7 @@
 #ifndef NODO_P2P_PEER_RECONNECTION_POLICY_HPP
 #define NODO_P2P_PEER_RECONNECTION_POLICY_HPP
 
+#include "crypto/Hash256.hpp"
 #include "p2p/EclipseGuard.hpp"
 #include "p2p/Peer.hpp"
 
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::p2p {
@@ -113,7 +115,7 @@ private:
 struct PeerExchangeEntry {
     std::string nodeId;
     std::string endpoint;
-    std::string fingerprint;
+    crypto::Hash256 fingerprint;
 };
 
 class PeerExchangeAdmissionResult {
@@ -157,12 +159,14 @@ public:
         std::int64_t                          now
     );
 
-    static std::string serializePayload(
+    static std::string encodePayload(
         const std::vector<PeerExchangeEntry>& entries
     );
 
-    static std::vector<PeerExchangeEntry> deserializePayload(
-        const std::string& serialized
+    // Returns no entries for anything but the canonical bytes of one valid
+    // payload.
+    static std::vector<PeerExchangeEntry> decodePayload(
+        std::string_view bytes
     );
 
     /*

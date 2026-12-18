@@ -2,6 +2,7 @@
 #define NODO_NODE_TCP_TESTNET_NODE_RUNTIME_HPP
 
 #include "node/ChainSyncMessages.hpp"
+#include "crypto/Hash256.hpp"
 #include "p2p/EncryptedPeerTransport.hpp"
 #include "p2p/GossipMesh.hpp"
 #include "p2p/TcpTransport.hpp"
@@ -20,7 +21,7 @@ public:
   TcpTestnetNodeRuntimeConfig(std::string nodeId, std::string host,
                               std::uint16_t port, std::string networkId,
                               std::string chainId, std::string protocolVersion,
-                              std::string genesisId,
+                              crypto::Hash256 genesisId,
                               std::filesystem::path dataDirectory,
                               std::uint32_t defaultTtlSeconds,
                               std::size_t invalidMessageQuarantineThreshold,
@@ -34,7 +35,7 @@ public:
   const std::string &networkId() const;
   const std::string &chainId() const;
   const std::string &protocolVersion() const;
-  const std::string &genesisId() const;
+  const crypto::Hash256 &genesisId() const;
   const std::filesystem::path &dataDirectory() const;
   std::uint32_t defaultTtlSeconds() const;
   std::size_t invalidMessageQuarantineThreshold() const;
@@ -52,7 +53,7 @@ private:
   std::string m_networkId;
   std::string m_chainId;
   std::string m_protocolVersion;
-  std::string m_genesisId;
+  crypto::Hash256 m_genesisId;
   std::filesystem::path m_dataDirectory;
   std::uint32_t m_defaultTtlSeconds;
   std::size_t m_invalidMessageQuarantineThreshold;
@@ -66,16 +67,16 @@ public:
   TcpTestnetPeerFileEntry();
 
   TcpTestnetPeerFileEntry(std::string nodeId, p2p::PeerEndpoint endpoint,
-                          std::string publicKeyFingerprint);
+                          crypto::Hash256 publicKeyFingerprint);
 
   TcpTestnetPeerFileEntry(std::string nodeId, p2p::PeerEndpoint endpoint,
-                          std::string publicKeyFingerprint,
+                          crypto::Hash256 publicKeyFingerprint,
                           std::int64_t firstSeenAt, std::int64_t lastSeenAt,
                           std::int32_t score, bool quarantined,
                           std::size_t invalidMessageCount);
 
   TcpTestnetPeerFileEntry(std::string nodeId, p2p::PeerEndpoint endpoint,
-                          std::string publicKeyFingerprint,
+                          crypto::Hash256 publicKeyFingerprint,
                           std::int64_t firstSeenAt, std::int64_t lastSeenAt,
                           std::int32_t score, bool quarantined,
                           std::size_t invalidMessageCount,
@@ -84,7 +85,7 @@ public:
 
   const std::string &nodeId() const;
   const p2p::PeerEndpoint &endpoint() const;
-  const std::string &publicKeyFingerprint() const;
+  const crypto::Hash256 &publicKeyFingerprint() const;
   bool hasPersistentState() const;
   std::int64_t firstSeenAt() const;
   std::int64_t lastSeenAt() const;
@@ -103,7 +104,7 @@ public:
 private:
   std::string m_nodeId;
   p2p::PeerEndpoint m_endpoint;
-  std::string m_publicKeyFingerprint;
+  crypto::Hash256 m_publicKeyFingerprint;
   bool m_hasPersistentState;
   std::int64_t m_firstSeenAt;
   std::int64_t m_lastSeenAt;

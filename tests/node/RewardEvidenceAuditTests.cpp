@@ -2,6 +2,7 @@
 #include "node/ProtectionTreasury.hpp"
 #include "node/RewardCategory.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -23,8 +24,8 @@ validSettlement(const std::string &addr = "validator-001",
   return ProtectionRewardSettlement(
       addr, block, Amount::fromRawUnits(planned), Amount::fromRawUnits(earned),
       Amount::fromRawUnits(deferred), 500, 700,
-      ProtectionRewards::PROTECTION_SETTLEMENT_REASON, "grant-digest-001",
-      workDigest);
+      ProtectionRewards::PROTECTION_SETTLEMENT_REASON, nodo::test::testHash("grant-digest-001"),
+      nodo::test::testHash(workDigest));
 }
 
 // Test 15: Protection reward without evidence fails audit.
@@ -32,8 +33,8 @@ void testSettlementWithoutWorkDigestFailsAudit() {
   const ProtectionRewardSettlement noEvidence = ProtectionRewardSettlement(
       "validator-001", 10, Amount::fromRawUnits(1000),
       Amount::fromRawUnits(1000), Amount::fromRawUnits(0), 500, 700,
-      ProtectionRewards::PROTECTION_SETTLEMENT_REASON, "grant-digest-001",
-      "" // empty sourceWorkDigest — no evidence
+      ProtectionRewards::PROTECTION_SETTLEMENT_REASON, nodo::test::testHash("grant-digest-001"),
+      nodo::crypto::Hash256() // empty sourceWorkDigest — no evidence
   );
   // isValid() returns false when sourceWorkDigest is empty.
   assert(!noEvidence.isValid());

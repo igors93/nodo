@@ -2,6 +2,7 @@
 #include "economics/EpochTreasuryReport.hpp"
 #include "economics/TreasurySpendRecord.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -25,7 +26,7 @@ void testEmptySpendRecordsProduceEmptyReport() {
 // Test 26: Non-empty spend records produce a non-empty report.
 void testNonEmptySpendRecordsProduceNonEmptyReport() {
   const TreasurySpendRecord record(
-      "spend-001", "prop-001", "recipient", Amount::fromRawUnits(50000), "fund",
+      nodo::test::testHash("spend-001"), nodo::test::testHash("prop-001"), "recipient", Amount::fromRawUnits(50000), "fund",
       10, 0, Amount::fromRawUnits(100000), Amount::fromRawUnits(50000));
   const EpochTreasuryReport report =
       EpochTreasuryReport::fromSpendRecords(0, {record});
@@ -37,9 +38,9 @@ void testNonEmptySpendRecordsProduceNonEmptyReport() {
 // Test 27: Treasury report correctly accumulates multiple spends.
 void testReportAccumulatesMultipleSpends() {
   const TreasurySpendRecord r1(
-      "spend-001", "prop-001", "recipient", Amount::fromRawUnits(30000), "fund",
+      nodo::test::testHash("spend-001"), nodo::test::testHash("prop-001"), "recipient", Amount::fromRawUnits(30000), "fund",
       10, 0, Amount::fromRawUnits(100000), Amount::fromRawUnits(70000));
-  const TreasurySpendRecord r2("spend-002", "prop-002", "recipient",
+  const TreasurySpendRecord r2(nodo::test::testHash("spend-002"), nodo::test::testHash("prop-002"), "recipient",
                                Amount::fromRawUnits(20000), "reward", 11, 0,
                                Amount::fromRawUnits(70000),
                                Amount::fromRawUnits(50000));

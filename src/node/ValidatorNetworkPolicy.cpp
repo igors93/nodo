@@ -1,20 +1,11 @@
 #include "node/ValidatorNetworkPolicy.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <stdexcept>
 #include <utility>
 
 namespace nodo::node {
-
-namespace {
-
-std::string boolToCanonicalString(
-    bool value
-) {
-    return value ? "true" : "false";
-}
-
-} // namespace
 
 ValidatorNetworkPolicy::ValidatorNetworkPolicy()
     : m_validatorAddress(""),
@@ -27,7 +18,7 @@ ValidatorNetworkPolicy::ValidatorNetworkPolicy()
       m_consensusPolicy(""),
       m_requiresManualReview(false),
       m_reason(""),
-      m_sourceContainmentDigest("") {}
+      m_sourceContainmentDigest() {}
 
 ValidatorNetworkPolicy::ValidatorNetworkPolicy(
     std::string validatorAddress,
@@ -40,7 +31,7 @@ ValidatorNetworkPolicy::ValidatorNetworkPolicy(
     std::string consensusPolicy,
     bool requiresManualReview,
     std::string reason,
-    std::string sourceContainmentDigest
+    crypto::Hash256 sourceContainmentDigest
 )
     : m_validatorAddress(std::move(validatorAddress)),
       m_blockHeight(blockHeight),
@@ -94,7 +85,7 @@ const std::string& ValidatorNetworkPolicy::reason() const {
     return m_reason;
 }
 
-const std::string& ValidatorNetworkPolicy::sourceContainmentDigest() const {
+const crypto::Hash256& ValidatorNetworkPolicy::sourceContainmentDigest() const {
     return m_sourceContainmentDigest;
 }
 
@@ -109,56 +100,41 @@ bool ValidatorNetworkPolicy::isValid() const {
         m_consensusPolicy != ValidatorNetworkPolicyBuilder::consensusPolicyForContainmentMode(m_containmentMode) ||
         m_requiresManualReview != ValidatorNetworkPolicyBuilder::requiresManualReviewForContainmentMode(m_containmentMode) ||
         m_reason != ValidatorNetworkPolicyBuilder::VALIDATOR_NETWORK_POLICY_REASON ||
-        m_sourceContainmentDigest.empty()) {
+        m_sourceContainmentDigest.isZero()) {
         return false;
     }
 
     return true;
 }
 
-std::string ValidatorNetworkPolicy::serialize() const {
-    std::ostringstream oss;
-
-    oss << "ValidatorNetworkPolicy{"
-        << "validatorAddress=" << m_validatorAddress
-        << ";blockHeight=" << m_blockHeight
-        << ";containmentMode=" << m_containmentMode
-        << ";peerTrustState=" << m_peerTrustState
-        << ";networkAdmissionState=" << m_networkAdmissionState
-        << ";connectionPolicy=" << m_connectionPolicy
-        << ";messagePolicy=" << m_messagePolicy
-        << ";consensusPolicy=" << m_consensusPolicy
-        << ";requiresManualReview=" << boolToCanonicalString(m_requiresManualReview)
-        << ";reason=" << m_reason
-        << ";sourceContainmentDigest=" << m_sourceContainmentDigest
-        << "}";
-
-    return oss.str();
+std::string ValidatorNetworkPolicy::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_validatorAddress);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeString(m_containmentMode);
+  writer.writeString(m_peerTrustState);
+  writer.writeString(m_networkAdmissionState);
+  writer.writeString(m_connectionPolicy);
+  writer.writeString(m_messagePolicy);
+  writer.writeString(m_consensusPolicy);
+  writer.writeBool(m_requiresManualReview);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceContainmentDigest);
+  return writer.byteString();
 }
 
-std::string ValidatorNetworkPolicyBuilder::sourceContainmentDigest(
+crypto::Hash256 ValidatorNetworkPolicy::digest() const {
+  return crypto::taggedHash("AUDIT/ValidatorNetworkPolicy", encode());
+}
+
+crypto::Hash256 ValidatorNetworkPolicyBuilder::sourceContainmentDigest(
     const ValidatorContainmentDecision& decision
 ) {
     if (!decision.isValid()) {
         throw std::invalid_argument("Cannot build network policy source digest from invalid containment decision.");
     }
 
-    std::ostringstream oss;
-
-    oss << "validator-containment:"
-        << decision.blockHeight()
-        << ":"
-        << decision.validatorAddress()
-        << ":"
-        << decision.containmentMode()
-        << ":"
-        << decision.peerTrustState()
-        << ":"
-        << decision.networkAdmissionState()
-        << ":"
-        << decision.sourceRiskDigest();
-
-    return oss.str();
+    return decision.digest();
 }
 
 std::string ValidatorNetworkPolicyBuilder::connectionPolicyForContainmentMode(
@@ -291,7 +267,7 @@ bool ValidatorNetworkPolicyBuilder::samePolicies(
     }
 
     for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].serialize() != right[index].serialize()) {
+        if (left[index].encode() != right[index].encode()) {
             return false;
         }
     }

@@ -15,6 +15,7 @@
 #include "economics/ValidatorScoreRecord.hpp"
 #include "utils/Amount.hpp"
 #include "../common/RetainedTestKeys.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -70,8 +71,8 @@ ValidationWorkRecord work(
         epoch,
         ValidationWorkType::VALIDATE_BLOCK,
         ValidationWorkResult::ACCEPTED,
-        "target-" + evidenceHash,
-        evidenceHash,
+        nodo::test::testHash("target-" + evidenceHash),
+        nodo::test::testHash(evidenceHash),
         weight,
         kTimestamp
     );
@@ -88,7 +89,7 @@ ValidatorScoreRecord score(
         50,
         newScore,
         ValidatorScoreReason::CONSISTENT_VALIDATION,
-        "score-evidence-" + validator,
+        nodo::test::testHash("score-evidence-" + validator),
         kTimestamp
     );
 }
@@ -144,7 +145,7 @@ EpochRewardDistribution rewardDistribution(
         policy,
         workRecords,
         scoreRecords,
-        "accepted-block-hash-for-signed-proposal",
+        nodo::test::testHash("accepted-block-hash-for-signed-proposal"),
         kTimestamp + 10
     );
 }
@@ -357,13 +358,13 @@ void testSignaturePayloadCommitsToValidatorAndBlock() {
     );
 
     requireCondition(
-        payloadA.find(proposal.block().hash().toHex()) != std::string::npos,
-        "Signing payload should include block hash."
+        payloadA.find(proposal.block().hash().toBytes()) != std::string::npos,
+        "Signing payload should include raw 32-byte block hash."
     );
 
     requireCondition(
-        payloadA.find(proposal.expectedPreviousHash().toHex()) != std::string::npos,
-        "Signing payload should include expected previous hash."
+        payloadA.find(proposal.expectedPreviousHash().toBytes()) != std::string::npos,
+        "Signing payload should include raw 32-byte expected previous hash."
     );
 }
 

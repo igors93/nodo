@@ -1,4 +1,5 @@
 #include "economics/GovernanceDecisionRecord.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <utility>
@@ -33,13 +34,13 @@ GovernanceDecisionRecord::GovernanceDecisionRecord()
       m_rejectionReason("GovernanceDecisionRecord: default-constructed.") {}
 
 GovernanceDecisionRecord::GovernanceDecisionRecord(
-    std::string decisionId,
-    std::string governanceProposalId,
+    crypto::Hash256 decisionId,
+    crypto::Hash256 governanceProposalId,
     std::string proposalType,
     GovernanceDecisionStatus decisionStatus,
     std::uint64_t decidedAtBlock,
     std::string decisionMaker,
-    std::string decisionProof,
+    crypto::Hash256 decisionProof,
     std::string policyVersion
 )
     : m_decisionId(std::move(decisionId)),
@@ -53,11 +54,11 @@ GovernanceDecisionRecord::GovernanceDecisionRecord(
       m_valid(false),
       m_rejectionReason("")
 {
-    if (m_decisionId.empty()) {
+    if (m_decisionId.isZero()) {
         m_rejectionReason = "GovernanceDecisionRecord: decisionId must not be empty.";
         return;
     }
-    if (m_governanceProposalId.empty()) {
+    if (m_governanceProposalId.isZero()) {
         m_rejectionReason = "GovernanceDecisionRecord: governanceProposalId must not be empty.";
         return;
     }
@@ -77,8 +78,8 @@ GovernanceDecisionRecord::GovernanceDecisionRecord(
     m_valid = true;
 }
 
-const std::string& GovernanceDecisionRecord::decisionId() const { return m_decisionId; }
-const std::string& GovernanceDecisionRecord::governanceProposalId() const {
+const crypto::Hash256& GovernanceDecisionRecord::decisionId() const { return m_decisionId; }
+const crypto::Hash256& GovernanceDecisionRecord::governanceProposalId() const {
     return m_governanceProposalId;
 }
 const std::string& GovernanceDecisionRecord::proposalType() const { return m_proposalType; }
@@ -87,7 +88,7 @@ GovernanceDecisionStatus GovernanceDecisionRecord::decisionStatus() const {
 }
 std::uint64_t GovernanceDecisionRecord::decidedAtBlock() const { return m_decidedAtBlock; }
 const std::string& GovernanceDecisionRecord::decisionMaker() const { return m_decisionMaker; }
-const std::string& GovernanceDecisionRecord::decisionProof() const { return m_decisionProof; }
+const crypto::Hash256& GovernanceDecisionRecord::decisionProof() const { return m_decisionProof; }
 const std::string& GovernanceDecisionRecord::policyVersion() const { return m_policyVersion; }
 
 bool GovernanceDecisionRecord::approved() const {
@@ -97,20 +98,21 @@ bool GovernanceDecisionRecord::approved() const {
 bool GovernanceDecisionRecord::isValid() const { return m_valid; }
 const std::string& GovernanceDecisionRecord::rejectionReason() const { return m_rejectionReason; }
 
-std::string GovernanceDecisionRecord::serialize() const {
-    std::ostringstream oss;
-    oss << "GovernanceDecisionRecord{"
-        << "decisionId=" << m_decisionId
-        << ";governanceProposalId=" << m_governanceProposalId
-        << ";proposalType=" << m_proposalType
-        << ";decisionStatus=" << governanceDecisionStatusToString(m_decisionStatus)
-        << ";decidedAtBlock=" << m_decidedAtBlock
-        << ";decisionMaker=" << m_decisionMaker
-        << ";decisionProof=" << m_decisionProof
-        << ";policyVersion=" << m_policyVersion
-        << ";valid=" << (m_valid ? "1" : "0")
-        << "}";
-    return oss.str();
+std::string GovernanceDecisionRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeHash(m_decisionId);
+  writer.writeHash(m_governanceProposalId);
+  writer.writeString(m_proposalType);
+  writer.writeUInt8(static_cast<std::uint8_t>(m_decisionStatus));
+  writer.writeUInt64(m_decidedAtBlock);
+  writer.writeString(m_decisionMaker);
+  writer.writeHash(m_decisionProof);
+  writer.writeString(m_policyVersion);
+  return writer.byteString();
+}
+
+crypto::Hash256 GovernanceDecisionRecord::digest() const {
+  return crypto::taggedHash("ECONOMICS/GovernanceDecisionRecord", encode());
 }
 
 } // namespace nodo::economics

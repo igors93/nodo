@@ -1,10 +1,10 @@
+#include "../common/RawLedgerRecord.hpp"
 #include "../common/HashTestSupport.hpp"
 #include "node/SyncRecoveryPolicy.hpp"
 
 #include "core/Block.hpp"
 #include "core/Blockchain.hpp"
 #include "core/LedgerRecord.hpp"
-#include "crypto/CheckedHash.hpp"
 
 #include <cassert>
 #include <iostream>
@@ -17,19 +17,10 @@ nodo::crypto::Hash256 root(char c) { return nodo::test::repeatedHash(c); }
 
 nodo::core::LedgerRecord record(const std::string &payload,
                                 std::int64_t timestamp) {
-  const std::string payloadHash = nodo::crypto::checkedHashCString(payload);
-  const std::string sourceId = "sync-recovery-test-" + payloadHash.substr(0, 8);
-
-  const std::string idInput =
-      "LedgerRecordId{type=TRANSACTION;sourceId=" + sourceId +
-      ";payloadHash=" + payloadHash +
-      ";timestamp=" + std::to_string(timestamp) + "}";
-  const std::string id = nodo::crypto::checkedHashCString(idInput);
-
-  return nodo::core::LedgerRecord::fromPersistedFields(
-      nodo::crypto::Hash256::parseHex(id),
-      nodo::core::LedgerRecordType::TRANSACTION, sourceId, payload,
-      nodo::crypto::Hash256::parseHex(payloadHash), timestamp);
+  return nodo::test::rawLedgerRecord(
+      nodo::core::LedgerRecordType::TRANSACTION,
+      nodo::test::testHash("sync-recovery-test-" + payload), payload,
+      timestamp);
 }
 
 nodo::core::Blockchain chainWithThreeBlocks() {
@@ -50,7 +41,7 @@ nodo::core::Blockchain chainWithThreeBlocks() {
 nodo::node::PersistentBlockSyncItem itemForBlock(const nodo::core::Block &block,
                                                  std::int64_t now) {
   return nodo::node::PersistentBlockSyncItem(
-      block.index(), block.hash(), block.previousHash(), block.serialize(),
+      block.index(), block.hash(), block.previousHash(), block.encode(),
       block.stateRoot().value_or(root('f')), now,
       "serialized-finalized-record-placeholder");
 }

@@ -1,5 +1,6 @@
 #include "node/DataAvailabilityAuditValidator.hpp"
 #include "node/DataAvailabilityEvidence.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -16,8 +17,8 @@ DataAvailabilityChallenge validChallenge() {
     return DataAvailabilityChallenge(
         "challenge-001",
         100,
-        "block-hash-abc",
-        "artifact-digest-xyz",
+        nodo::test::testHash("block-hash-abc"),
+        nodo::test::testHash("artifact-digest-xyz"),
         "challenger-node-01",
         1900000001
     );
@@ -29,7 +30,7 @@ void testResponseMatchingDigestPasses() {
         "response-001",
         "challenge-001",
         "server-node-01",
-        "artifact-digest-xyz",  // matches challenge
+        nodo::test::testHash("artifact-digest-xyz"),  // matches challenge
         1900000002
     );
     const auto result = DataAvailabilityAuditValidator::validateResponse(
@@ -44,7 +45,7 @@ void testResponseWrongDigestFails() {
         "response-001",
         "challenge-001",
         "server-node-01",
-        "wrong-artifact-digest",  // mismatch
+        nodo::test::testHash("wrong-artifact-digest"),  // mismatch
         1900000002
     );
     const auto result = DataAvailabilityAuditValidator::validateResponse(
@@ -61,7 +62,7 @@ void testResponseWrongChallengeIdFails() {
         "response-001",
         "challenge-WRONG",  // wrong challenge id
         "server-node-01",
-        "artifact-digest-xyz",
+        nodo::test::testHash("artifact-digest-xyz"),
         1900000002
     );
     const auto result = DataAvailabilityAuditValidator::validateResponse(
@@ -125,7 +126,7 @@ void testFailureEvidenceValidPasses() {
 void testEmptyExpectedDigestPasses() {
     const nodo::node::FinalizedBlockArtifact artifact;
     const auto result = DataAvailabilityAuditValidator::validateArtifactDigest(
-        artifact, ""
+        artifact, nodo::crypto::Hash256()
     );
     assert(result.isPassed());
 }

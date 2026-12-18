@@ -25,13 +25,22 @@ const std::array<crypto::Hash256, SparseMerkleTree::DEPTH + 1>&
 SparseMerkleTree::defaults() {
     static const auto hashes = [] {
         std::array<crypto::Hash256, DEPTH + 1> result{};
-        result[0] = crypto::sha256(std::string_view{});
+        result[0] = crypto::taggedHash("SMT-EMPTY", std::string_view{});
         for (int level = 1; level <= DEPTH; ++level)
-            result[level] = MerkleTree::hashNode(
+            result[level] = hashNode(
                 result[level - 1], result[level - 1]);
         return result;
     }();
     return hashes;
+}
+
+crypto::Hash256 SparseMerkleTree::hashNode(const crypto::Hash256& left,
+                                           const crypto::Hash256& right) {
+    std::array<std::uint8_t, 2 * crypto::Hash256::SIZE> children;
+    std::copy(left.bytes().begin(), left.bytes().end(), children.begin());
+    std::copy(right.bytes().begin(), right.bytes().end(),
+              children.begin() + crypto::Hash256::SIZE);
+    return crypto::taggedHash("SMT-NODE", children);
 }
 
 const crypto::Hash256& SparseMerkleTree::defaultHash(int level) const {
@@ -62,8 +71,8 @@ crypto::Hash256 SparseMerkleTree::hashAtDepth(
     for (int bit = nodeDepth - 1; bit >= depth; --bit) {
         const auto& empty = defaults()[DEPTH - bit - 1];
         current = keyBit(node->key, bit)
-            ? MerkleTree::hashNode(empty, current)
-            : MerkleTree::hashNode(current, empty);
+            ? hashNode(empty, current)
+            : hashNode(current, empty);
         if (hashCount) ++*hashCount;
     }
     return current;
@@ -86,7 +95,7 @@ SparseMerkleTree::NodePtr SparseMerkleTree::branchNode(
         : hashAtDepth(left, splitBit + 1, hashCount);
     const auto rightHash = cachedRight ? *cachedRight
         : hashAtDepth(right, splitBit + 1, hashCount);
-    const auto hash = MerkleTree::hashNode(leftHash, rightHash);
+    const auto hash = hashNode(leftHash, rightHash);
     if (hashCount) ++*hashCount;
     return std::make_shared<const Node>(
         Node{false, left->key, {}, splitBit, std::move(left),

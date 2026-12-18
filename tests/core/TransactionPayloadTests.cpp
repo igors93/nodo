@@ -4,6 +4,7 @@
 #include "crypto/AddressDerivation.hpp"
 #include "crypto/KeyPair.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -20,8 +21,8 @@ void testValidatorRegistrationPayloadIsCanonical() {
         validator.publicKey(), "metadata-hash-1",
         crypto::Bls12381SignatureProvider::createProofOfPossession(
             validator.publicKey(), validator.privateKeyForSigningOnly()));
-    const auto decoded = core::ValidatorRegistrationPayload::deserialize(payload.serialize());
-    require(decoded.validatorPublicKey().serialize() == validator.publicKey().serialize() &&
+    const auto decoded = core::ValidatorRegistrationPayload::decode(payload.encode());
+    require(decoded.validatorPublicKey().encode() == validator.publicKey().encode() &&
             decoded.metadataHash() == "metadata-hash-1",
         "Validator registration payload must round-trip all required identity data.");
 
@@ -30,18 +31,18 @@ void testValidatorRegistrationPayloadIsCanonical() {
     const core::Transaction transaction(
         core::TransactionType::VALIDATOR_REGISTER, "owner-address", address,
         utils::Amount::fromRawUnits(1'000'000), utils::Amount::fromRawUnits(1),
-        1, 1900000000, payload.serialize());
-    const core::Transaction restored = core::Transaction::deserialize(transaction.serialize());
-    require(restored.data() == payload.serialize() &&
+        1, 1900000000, payload.encode());
+    const core::Transaction restored = core::Transaction::decode(transaction.encode());
+    require(restored.data() == payload.encode() &&
             restored.signingPayload() == transaction.signingPayload(),
         "Transaction codec must preserve binary canonical payload data.");
 }
 
 void testGovernanceVotePayloadIsCanonical() {
     const core::GovernanceVotePayload payload(
-        "proposal-1", "validator-address", core::GovernanceVoteChoice::YES);
-    const auto decoded = core::GovernanceVotePayload::deserialize(payload.serialize());
-    require(decoded.proposalId() == "proposal-1" &&
+        nodo::test::testHash("proposal-1"), "validator-address", core::GovernanceVoteChoice::YES);
+    const auto decoded = core::GovernanceVotePayload::decode(payload.encode());
+    require(decoded.proposalId() == nodo::test::testHash("proposal-1") &&
             decoded.validatorAddress() == "validator-address" &&
             decoded.choice() == core::GovernanceVoteChoice::YES,
         "Governance vote payload must round-trip validator identity and choice.");
@@ -58,7 +59,7 @@ void testGovernanceProposalPayloadIsCanonical() {
             0,
             2
         );
-    const auto decoded = core::GovernanceProposalPayload::deserialize(payload.serialize());
+    const auto decoded = core::GovernanceProposalPayload::decode(payload.encode());
     require(decoded.type() == core::GovernanceProposalType::PARAMETER_CHANGE &&
             decoded.parameterTarget() == "MINIMUM_FEE_RAW" &&
             decoded.parameterValue() == "250" &&

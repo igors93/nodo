@@ -1,6 +1,6 @@
 #include "node/StateSnapshot.hpp"
 
-#include "serialization/CanonicalHash.hpp"
+#include "serialization/ObjectCodec.hpp"
 #include "serialization/CanonicalWriter.hpp"
 
 #include <algorithm>
@@ -98,7 +98,6 @@ bool StateSnapshot::isValid() const {
 
 crypto::Hash256 StateSnapshot::canonicalDigest() const {
     nodo::serialization::CanonicalWriter writer;
-    writer.writeString(m_schemaVersion);
     writer.writeUInt64(m_blockHeight);
     writer.writeHash(m_blockHash);
     writer.writeHash(m_commitment.finalizedStateRoot());
@@ -106,13 +105,12 @@ crypto::Hash256 StateSnapshot::canonicalDigest() const {
     writer.writeUInt32(static_cast<std::uint32_t>(m_accounts.size()));
 
     for (const auto& account : m_accounts) {
-        writer.writeString(account.serialize());
+        serialization::writeAccount(writer, account.address());
+        writer.writeInt64(account.balance().rawUnits());
+        writer.writeUInt64(account.nonce());
     }
 
-    return nodo::serialization::CanonicalHash::hashBytes(
-        writer.bytes(),
-        "NODO_STATE_SNAPSHOT_DIGEST_V2"
-    );
+    return crypto::taggedHash("STATE-SNAPSHOT", writer.bytes());
 }
 
 std::string StateSnapshot::serialize() const {

@@ -1,4 +1,5 @@
 #include "economics/TreasuryProposal.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <utility>
@@ -10,7 +11,7 @@ TreasuryProposal::TreasuryProposal()
       m_requestedEpoch(0), m_valid(false),
       m_rejectionReason("TreasuryProposal: default-constructed.") {}
 
-TreasuryProposal::TreasuryProposal(std::string proposalId,
+TreasuryProposal::TreasuryProposal(crypto::Hash256 proposalId,
                                    std::string recipientAddress,
                                    utils::Amount amount, std::string purpose,
                                    std::uint64_t createdAtBlock,
@@ -21,7 +22,7 @@ TreasuryProposal::TreasuryProposal(std::string proposalId,
       m_purpose(std::move(purpose)), m_createdAtBlock(createdAtBlock),
       m_requestedEpoch(requestedEpoch), m_proposer(std::move(proposer)),
       m_valid(false), m_rejectionReason("") {
-  if (m_proposalId.empty()) {
+  if (m_proposalId.isZero()) {
     m_rejectionReason = "TreasuryProposal: proposalId must not be empty.";
     return;
   }
@@ -44,7 +45,7 @@ TreasuryProposal::TreasuryProposal(std::string proposalId,
   m_valid = true;
 }
 
-const std::string &TreasuryProposal::proposalId() const { return m_proposalId; }
+const crypto::Hash256&TreasuryProposal::proposalId() const { return m_proposalId; }
 const std::string &TreasuryProposal::recipientAddress() const {
   return m_recipientAddress;
 }
@@ -62,15 +63,20 @@ const std::string &TreasuryProposal::rejectionReason() const {
   return m_rejectionReason;
 }
 
-std::string TreasuryProposal::serialize() const {
-  std::ostringstream oss;
-  oss << "TreasuryProposal{"
-      << "id=" << m_proposalId << ";recipient=" << m_recipientAddress
-      << ";amountRaw=" << m_amount.rawUnits() << ";purpose=" << m_purpose
-      << ";createdAtBlock=" << m_createdAtBlock << ";epoch=" << m_requestedEpoch
-      << ";proposer=" << m_proposer << ";valid=" << (m_valid ? "1" : "0")
-      << "}";
-  return oss.str();
+std::string TreasuryProposal::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeHash(m_proposalId);
+  writer.writeString(m_recipientAddress);
+  writer.writeInt64(m_amount.rawUnits());
+  writer.writeString(m_purpose);
+  writer.writeUInt64(m_createdAtBlock);
+  writer.writeUInt64(m_requestedEpoch);
+  writer.writeString(m_proposer);
+  return writer.byteString();
+}
+
+crypto::Hash256 TreasuryProposal::digest() const {
+  return crypto::taggedHash("ECONOMICS/TreasuryProposal", encode());
 }
 
 } // namespace nodo::economics

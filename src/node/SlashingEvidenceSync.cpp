@@ -146,7 +146,7 @@ void SlashingEvidenceSync::processInventories(
         }
         try {
             const SlashingEvidenceInventory inventory =
-                SlashingEvidenceInventory::deserialize(envelope.payload());
+                SlashingEvidenceInventory::decode(envelope.payload());
             if (!hasFreshBinding(
                     envelope,
                     p2p::NetworkMessageType::SLASHING_EVIDENCE_INVENTORY,
@@ -169,7 +169,7 @@ void SlashingEvidenceSync::processInventories(
             }
 
             std::size_t sentForInventory = 0;
-            for (const std::string& evidenceId : inventory.evidenceIds()) {
+            for (const crypto::Hash256& evidenceId : inventory.evidenceIds()) {
                 if (evidencePool.contains(evidenceId) ||
                     m_pendingRequests.find(evidenceId) !=
                         m_pendingRequests.end()) {
@@ -194,7 +194,7 @@ void SlashingEvidenceSync::processInventories(
                 const p2p::GossipDeliveryReport delivery = gossip.sendTo(
                     envelope.senderNodeId(),
                     p2p::NetworkMessageType::SLASHING_EVIDENCE_REQUEST,
-                    request.serialize(),
+                    request.encode(),
                     now
                 );
                 if (delivery.acceptedCount() == 0) {
@@ -262,7 +262,7 @@ void SlashingEvidenceSync::processRequests(
         }
         try {
             const SlashingEvidenceRequest request =
-                SlashingEvidenceRequest::deserialize(envelope.payload());
+                SlashingEvidenceRequest::decode(envelope.payload());
             if (!hasFreshBinding(
                     envelope,
                     p2p::NetworkMessageType::SLASHING_EVIDENCE_REQUEST,
@@ -310,7 +310,7 @@ void SlashingEvidenceSync::processRequests(
             const p2p::GossipDeliveryReport delivery = gossip.sendTo(
                 envelope.senderNodeId(),
                 p2p::NetworkMessageType::SLASHING_EVIDENCE_RESPONSE,
-                response->serialize(),
+                response->encode(),
                 now
             );
             if (delivery.acceptedCount() > 0) {
@@ -368,7 +368,7 @@ void SlashingEvidenceSync::processResponses(
         }
         try {
             const SlashingEvidenceResponse response =
-                SlashingEvidenceResponse::deserialize(envelope.payload());
+                SlashingEvidenceResponse::decode(envelope.payload());
             if (!hasFreshBinding(
                     envelope,
                     p2p::NetworkMessageType::SLASHING_EVIDENCE_RESPONSE,
@@ -390,7 +390,7 @@ void SlashingEvidenceSync::processResponses(
                 continue;
             }
 
-            const std::string evidenceId =
+            const crypto::Hash256 evidenceId =
                 response.evidenceType() == consensus::SlashingEvidenceType::EQUIVOCATION
                     ? response.proposerEquivocationEvidence().evidenceId()
                     : response.evidence().evidenceId();
@@ -507,7 +507,7 @@ void SlashingEvidenceSync::broadcastInventory(
         m_inventoryOffset +
             core::ProtocolLimits::MAX_SLASHING_EVIDENCE_INVENTORY_IDS
     );
-    std::vector<std::string> evidenceIds;
+    std::vector<crypto::Hash256> evidenceIds;
     evidenceIds.reserve(end - m_inventoryOffset);
     for (std::size_t index = m_inventoryOffset; index < end; ++index) {
         evidenceIds.push_back(allEvidence[index].evidenceId());
@@ -525,7 +525,7 @@ void SlashingEvidenceSync::broadcastInventory(
 
     gossip.broadcast(
         p2p::NetworkMessageType::SLASHING_EVIDENCE_INVENTORY,
-        inventory.serialize(),
+        inventory.encode(),
         now
     );
     ++result.inventoriesBroadcast;

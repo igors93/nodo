@@ -1,25 +1,27 @@
 #include "economics/GovernanceVoteProof.hpp"
+#include "serialization/CanonicalWriter.hpp"
 
 namespace nodo::economics {
 
-std::string GovernanceVoteProof::build(
-    const std::string& proposalId,
+crypto::Hash256 GovernanceVoteProof::build(
+    const crypto::Hash256& proposalId,
     const std::string& voterId,
     GovernanceVoteChoice choice,
     utils::Amount votingPower,
     std::uint64_t castAtBlock,
     const std::string& policyVersion
 ) {
-    return "governance-vote-v1:" +
-           proposalId + ":" +
-           voterId + ":" +
-           governanceVoteChoiceToString(choice) + ":" +
-           std::to_string(votingPower.rawUnits()) + ":" +
-           std::to_string(castAtBlock) + ":" +
-           policyVersion;
+    serialization::CanonicalWriter writer;
+    writer.writeHash(proposalId);
+    writer.writeString(voterId);
+    writer.writeUInt8(static_cast<std::uint8_t>(choice));
+    writer.writeInt64(votingPower.rawUnits());
+    writer.writeUInt64(castAtBlock);
+    writer.writeString(policyVersion);
+    return crypto::taggedHash("GOVERNANCE/VOTE-PROOF", writer.bytes());
 }
 
-std::string GovernanceVoteProof::buildFromRecord(
+crypto::Hash256 GovernanceVoteProof::buildFromRecord(
     const GovernanceVoteRecord& record
 ) {
     return build(
@@ -32,7 +34,7 @@ std::string GovernanceVoteProof::buildFromRecord(
     );
 }
 
-std::string GovernanceVoteProof::build(const GovernanceVoteRecord& record) {
+crypto::Hash256 GovernanceVoteProof::build(const GovernanceVoteRecord& record) {
     return buildFromRecord(record);
 }
 

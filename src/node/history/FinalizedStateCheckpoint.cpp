@@ -1,6 +1,7 @@
 #include "node/history/FinalizedStateCheckpoint.hpp"
 
-#include "archive/ArchiveEncoding.hpp"
+#include "serialization/ObjectCodec.hpp"
+#include "crypto/Hash256.hpp"
 #include "consensus/QuorumThreshold.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "serialization/CanonicalReader.hpp"
@@ -16,7 +17,7 @@ namespace nodo::node {
 
 namespace {
 
-constexpr std::size_t kMaxBodyFieldBytes = 512;
+constexpr std::size_t kMaxBodyBytes = 4096;
 
 bool isSafeName(const std::string &value) {
   return utils::isSafeIdentifier(value, 128, "_-.:/");
@@ -50,25 +51,25 @@ std::uint64_t FinalizedStateCheckpoint::height() const {
 bool FinalizedStateCheckpoint::isStructurallyValid() const {
   const FinalizedStateCheckpointFields &f = m_fields;
   if (!isSafeName(f.networkName) || !isSafeName(f.chainId) ||
-      !isSafeName(f.genesisConfigId) || !isSafeName(f.protocolVersion) ||
-      !archive::isDigestHex(f.historyParametersId) || f.height == 0 ||
+      f.genesisConfigId.isZero() || !isSafeName(f.protocolVersion) ||
+      f.historyParametersId.isZero() || f.height == 0 ||
       f.blockTimestamp <= 0 || f.blockHash.isZero() ||
       f.previousBlockHash.isZero() || f.stateRoot.isZero() ||
       f.accountsRoot.isZero() || f.validatorSetRoot.isZero() ||
       f.nextValidatorSetRoot.isZero() ||
-      !archive::isDigestHex(f.consensusContextDigest) ||
-      !archive::isDigestHex(f.snapshotDigest) ||
-      !archive::isDigestHex(f.archiveIndexRoot)) {
+      f.consensusContextDigest.isZero() ||
+      f.snapshotDigest.isZero() ||
+      f.archiveIndexRoot.isZero()) {
     return false;
   }
   if (f.epoch != ValidatorLifecycle::epochIndexForBlock(f.height)) {
     return false;
   }
   const bool firstCheckpoint =
-      f.previousCheckpointHeight == 0 && f.previousCheckpointId.empty();
+      f.previousCheckpointHeight == 0 && !f.previousCheckpointId.has_value();
   const bool linkedCheckpoint = f.previousCheckpointHeight > 0 &&
                                 f.previousCheckpointHeight < f.height &&
-                                archive::isDigestHex(f.previousCheckpointId);
+                                f.previousCheckpointId.has_value();
   if (!firstCheckpoint && !linkedCheckpoint) {
     return false;
   }
@@ -81,14 +82,13 @@ bool FinalizedStateCheckpoint::isStructurallyValid() const {
 
 std::vector<unsigned char> FinalizedStateCheckpoint::encodeBody() const {
   const FinalizedStateCheckpointFields &f = m_fields;
-  serialization::CanonicalWriter writer;
-  writer.writeString(SCHEMA);
-  writer.writeUInt16(VERSION);
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::STATE_CHECKPOINT_BODY);
   writer.writeString(f.networkName);
   writer.writeString(f.chainId);
-  writer.writeString(f.genesisConfigId);
+  writer.writeHash(f.genesisConfigId);
   writer.writeString(f.protocolVersion);
-  writer.writeString(f.historyParametersId);
+  writer.writeHash(f.historyParametersId);
   writer.writeUInt64(f.height);
   writer.writeUInt64(f.epoch);
   writer.writeHash(f.blockHash);
@@ -98,24 +98,24 @@ std::vector<unsigned char> FinalizedStateCheckpoint::encodeBody() const {
   writer.writeHash(f.accountsRoot);
   writer.writeHash(f.validatorSetRoot);
   writer.writeHash(f.nextValidatorSetRoot);
-  writer.writeString(f.consensusContextDigest);
-  writer.writeString(f.snapshotDigest);
+  writer.writeHash(f.consensusContextDigest);
+  writer.writeHash(f.snapshotDigest);
   writer.writeUInt64(f.archiveSealedSegmentCount);
-  writer.writeString(f.archiveIndexRoot);
+  writer.writeHash(f.archiveIndexRoot);
   writer.writeUInt64(f.previousCheckpointHeight);
-  writer.writeString(f.previousCheckpointId);
+  serialization::writeOptionalHash(writer, f.previousCheckpointId);
   return writer.bytes();
 }
 
-std::string FinalizedStateCheckpoint::checkpointId() const {
-  return archive::hashHex("HISTORY/CHECKPOINT", encodeBody());
+crypto::Hash256 FinalizedStateCheckpoint::checkpointId() const {
+  return crypto::taggedHash("HISTORY/CHECKPOINT", encodeBody());
 }
 
 std::vector<unsigned char> FinalizedStateCheckpoint::encode() const {
-  serialization::CanonicalWriter writer;
-  writer.writeString(FILE_SCHEMA);
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::STATE_CHECKPOINT);
   writer.writeBytes(encodeBody());
-  writer.writeString(m_quorumCertificate.serialize());
+  writer.writeString(m_quorumCertificate.encode());
   return writer.bytes();
 }
 
@@ -124,24 +124,21 @@ FinalizedStateCheckpoint::decode(const std::vector<unsigned char> &bytes) {
   if (bytes.empty() || bytes.size() > kMaxEncodedBytes) {
     throw std::invalid_argument("Checkpoint encoding size is out of range.");
   }
-  serialization::CanonicalReader outer(bytes, kMaxEncodedBytes);
-  if (outer.readString() != FILE_SCHEMA) {
-    throw std::invalid_argument("Unknown checkpoint file schema.");
-  }
+  serialization::CanonicalReader outer = serialization::openObject(
+      serialization::ObjectKind::STATE_CHECKPOINT, bytes, kMaxEncodedBytes);
   const std::vector<unsigned char> body = outer.readBytes();
-  const std::string qcText = outer.readString();
+  const std::string qcBytes = outer.readString();
   outer.requireFullyConsumed();
 
-  serialization::CanonicalReader reader(body, kMaxBodyFieldBytes);
-  if (reader.readString() != SCHEMA || reader.readUInt16() != VERSION) {
-    throw std::invalid_argument("Unsupported checkpoint schema or version.");
-  }
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::STATE_CHECKPOINT_BODY, body,
+      kMaxBodyBytes);
   FinalizedStateCheckpointFields f;
   f.networkName = reader.readString();
   f.chainId = reader.readString();
-  f.genesisConfigId = reader.readString();
+  f.genesisConfigId = reader.readHash();
   f.protocolVersion = reader.readString();
-  f.historyParametersId = reader.readString();
+  f.historyParametersId = reader.readHash();
   f.height = reader.readUInt64();
   f.epoch = reader.readUInt64();
   f.blockHash = reader.readHash();
@@ -151,16 +148,16 @@ FinalizedStateCheckpoint::decode(const std::vector<unsigned char> &bytes) {
   f.accountsRoot = reader.readHash();
   f.validatorSetRoot = reader.readHash();
   f.nextValidatorSetRoot = reader.readHash();
-  f.consensusContextDigest = reader.readString();
-  f.snapshotDigest = reader.readString();
+  f.consensusContextDigest = reader.readHash();
+  f.snapshotDigest = reader.readHash();
   f.archiveSealedSegmentCount = reader.readUInt64();
-  f.archiveIndexRoot = reader.readString();
+  f.archiveIndexRoot = reader.readHash();
   f.previousCheckpointHeight = reader.readUInt64();
-  f.previousCheckpointId = reader.readString();
+  f.previousCheckpointId = serialization::readOptionalHash(reader);
   reader.requireFullyConsumed();
 
   FinalizedStateCheckpoint checkpoint(
-      std::move(f), consensus::QuorumCertificate::deserialize(qcText));
+      std::move(f), consensus::QuorumCertificate::decode(qcBytes));
   if (!checkpoint.isStructurallyValid()) {
     throw std::invalid_argument("Checkpoint is structurally invalid.");
   }
@@ -174,12 +171,12 @@ std::string FinalizedStateCheckpoint::serializeJson() const {
   using utils::jsonString;
   const FinalizedStateCheckpointFields &f = m_fields;
   std::ostringstream oss;
-  oss << "{\"checkpointId\":" << jsonString(checkpointId())
+  oss << "{\"checkpointId\":" << jsonString(checkpointId().toHex())
       << ",\"networkName\":" << jsonString(f.networkName)
       << ",\"chainId\":" << jsonString(f.chainId)
-      << ",\"genesisConfigId\":" << jsonString(f.genesisConfigId)
+      << ",\"genesisConfigId\":" << jsonString(f.genesisConfigId.toHex())
       << ",\"protocolVersion\":" << jsonString(f.protocolVersion)
-      << ",\"historyParametersId\":" << jsonString(f.historyParametersId)
+      << ",\"historyParametersId\":" << jsonString(f.historyParametersId.toHex())
       << ",\"height\":" << f.height << ",\"epoch\":" << f.epoch
       << ",\"blockHash\":" << jsonString(f.blockHash.toHex())
       << ",\"previousBlockHash\":" << jsonString(f.previousBlockHash.toHex())
@@ -189,12 +186,14 @@ std::string FinalizedStateCheckpoint::serializeJson() const {
       << ",\"validatorSetRoot\":" << jsonString(f.validatorSetRoot.toHex())
       << ",\"nextValidatorSetRoot\":"
       << jsonString(f.nextValidatorSetRoot.toHex())
-      << ",\"consensusContextDigest\":" << jsonString(f.consensusContextDigest)
-      << ",\"snapshotDigest\":" << jsonString(f.snapshotDigest)
+      << ",\"consensusContextDigest\":" << jsonString(f.consensusContextDigest.toHex())
+      << ",\"snapshotDigest\":" << jsonString(f.snapshotDigest.toHex())
       << ",\"archiveSealedSegmentCount\":" << f.archiveSealedSegmentCount
-      << ",\"archiveIndexRoot\":" << jsonString(f.archiveIndexRoot)
+      << ",\"archiveIndexRoot\":" << jsonString(f.archiveIndexRoot.toHex())
       << ",\"previousCheckpointHeight\":" << f.previousCheckpointHeight
-      << ",\"previousCheckpointId\":" << jsonString(f.previousCheckpointId)
+      << ",\"previousCheckpointId\":" << jsonString(f.previousCheckpointId.has_value()
+                        ? f.previousCheckpointId->toHex()
+                        : std::string())
       << ",\"quorumCertificate\":{\"round\":" << m_quorumCertificate.round()
       << ",\"voteCount\":" << m_quorumCertificate.voteCount()
       << ",\"signedVotingWeight\":"

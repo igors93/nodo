@@ -1,6 +1,7 @@
 #include "archive/ArchiveProvider.hpp"
 
-#include "archive/ArchiveEncoding.hpp"
+#include "serialization/ObjectCodec.hpp"
+#include "crypto/Hash256.hpp"
 #include "archive/ArchiveSignature.hpp"
 #include "crypto/AddressDerivation.hpp"
 #include "serialization/CanonicalReader.hpp"
@@ -88,24 +89,25 @@ std::uint64_t ArchiveProviderRegistration::maxSlots(
 
 std::vector<unsigned char> ArchiveProviderRegistration::encodeBody() const {
   const ArchiveProviderRegistrationFields &f = m_fields;
-  serialization::CanonicalWriter writer;
-  writer.writeString(SCHEMA);
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::ARCHIVE_PROVIDER_BODY);
   writer.writeString(f.chainId);
-  writer.writeString(f.providerId);
-  writer.writeString(f.publicKeyHex);
-  writer.writeString(f.operatorId);
+  serialization::writeAccount(writer, f.providerId);
+  serialization::writeHexBytes(writer, f.publicKeyHex);
+  serialization::writeAccount(writer, f.operatorId);
   writer.writeUInt64(f.bondRawUnits);
   writer.writeUInt64(f.declaredCapacityBytes);
   writer.writeUInt64(f.registeredHeight);
   return writer.bytes();
 }
 
-std::string ArchiveProviderRegistration::registrationId() const {
-  return hashHex("ARCHIVE/REGISTRATION-ID", encodeBody());
+crypto::Hash256 ArchiveProviderRegistration::registrationId() const {
+  return crypto::taggedHash("ARCHIVE/REGISTRATION-ID", encodeBody());
 }
 
 std::vector<unsigned char> ArchiveProviderRegistration::encode() const {
-  serialization::CanonicalWriter writer;
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::ARCHIVE_PROVIDER);
   writer.writeBytes(encodeBody());
   ArchiveSignature::write(writer, m_signature);
   return writer.bytes();
@@ -116,20 +118,20 @@ ArchiveProviderRegistration::decode(const std::vector<unsigned char> &bytes) {
   if (bytes.empty() || bytes.size() > kMaxEncodedBytes) {
     throw std::invalid_argument("Provider registration size is out of range.");
   }
-  serialization::CanonicalReader outer(bytes, kMaxEncodedBytes);
+  serialization::CanonicalReader outer = serialization::openObject(
+      serialization::ObjectKind::ARCHIVE_PROVIDER, bytes, kMaxEncodedBytes);
   const std::vector<unsigned char> body = outer.readBytes();
   const crypto::Signature signature = ArchiveSignature::read(outer);
   outer.requireFullyConsumed();
 
-  serialization::CanonicalReader reader(body, 256);
-  if (reader.readString() != SCHEMA) {
-    throw std::invalid_argument("Unknown provider registration schema.");
-  }
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::ARCHIVE_PROVIDER_BODY, body,
+      kMaxEncodedBytes);
   ArchiveProviderRegistrationFields fields;
   fields.chainId = reader.readString();
-  fields.providerId = reader.readString();
-  fields.publicKeyHex = reader.readString();
-  fields.operatorId = reader.readString();
+  fields.providerId = serialization::readAccount(reader);
+  fields.publicKeyHex = serialization::readHexBytes(reader, 32);
+  fields.operatorId = serialization::readAccount(reader);
   fields.bondRawUnits = reader.readUInt64();
   fields.declaredCapacityBytes = reader.readUInt64();
   fields.registeredHeight = reader.readUInt64();
@@ -208,8 +210,8 @@ ArchiveRegistrationStatus ArchiveProviderRegistry::registerProvider(
 }
 
 std::size_t ArchiveProviderRegistry::activateAt(std::uint64_t height,
-                                                const std::string &blockHash) {
-  if (!isDigestHex(blockHash)) {
+                                                const crypto::Hash256 &blockHash) {
+  if (blockHash.isZero()) {
     throw std::invalid_argument("Activation needs a finalized block hash.");
   }
   std::size_t activated = 0;
@@ -219,9 +221,9 @@ std::size_t ArchiveProviderRegistry::activateAt(std::uint64_t height,
       continue;
     }
     serialization::CanonicalWriter writer;
-    writer.writeString(providerId);
-    writer.writeString(blockHash);
-    record.assignmentKey = hashHex("ARCHIVE/PROVIDER-KEY", writer.bytes());
+    serialization::writeAccount(writer, providerId);
+    writer.writeHash(blockHash);
+    record.assignmentKey = crypto::taggedHash("ARCHIVE/PROVIDER-KEY", writer.bytes());
     record.status = ArchiveProviderStatus::ACTIVE;
     ++activated;
   }
@@ -268,22 +270,22 @@ std::size_t ArchiveProviderRegistry::size() const { return m_records.size(); }
 
 const std::string &ArchiveProviderRegistry::chainId() const { return m_chainId; }
 
-std::string ArchiveProviderRegistry::digest() const {
+crypto::Hash256 ArchiveProviderRegistry::digest() const {
   serialization::CanonicalWriter writer;
   writer.writeString(m_chainId);
   writer.writeUInt32(static_cast<std::uint32_t>(m_records.size()));
   for (const auto &[providerId, record] : m_records) {
-    writer.writeString(providerId);
-    writer.writeString(record.registration.registrationId());
-    writer.writeString(archiveProviderStatusToString(record.status));
+    serialization::writeAccount(writer, providerId);
+    writer.writeHash(record.registration.registrationId());
+    writer.writeUInt8(static_cast<std::uint8_t>(record.status));
     writer.writeUInt64(record.activationHeight);
-    writer.writeString(record.assignmentKey);
+    writer.writeHash(record.assignmentKey);
     writer.writeUInt32(record.successfulEpochStreak);
     writer.writeUInt32(record.consecutiveFailedEpochs);
     writer.writeUInt64(record.removedAtHeight);
     writer.writeString(record.removalReason);
   }
-  return hashHex("ARCHIVE/REGISTRY", writer.bytes());
+  return crypto::taggedHash("ARCHIVE/REGISTRY", writer.bytes());
 }
 
 } // namespace nodo::archive

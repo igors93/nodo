@@ -2,6 +2,7 @@
 #include "p2p/PeerSessionKeyAgreement.hpp"
 
 #include "crypto/Hex.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <openssl/evp.h>
 #include <openssl/kdf.h>
@@ -57,17 +58,16 @@ bool PeerSessionContext::isValid() const {
 
 std::string PeerSessionContext::canonicalTranscript() const {
     if (!isValid()) return "";
-    std::ostringstream output;
-    output << "NodoPeerSession/v1"
-           << "|network=" << networkId.size() << ":" << networkId
-           << "|chain=" << chainId.size() << ":" << chainId
-           << "|protocol=" << protocolVersion.size() << ":" << protocolVersion
-           << "|challenger=" << challengerNodeId.size() << ":" << challengerNodeId
-           << "|challenged=" << challengedNodeId.size() << ":" << challengedNodeId
-           << "|nonce=" << challengeNonce
-           << "|challengerKey=" << challengerEphemeralPublicKeyHex
-           << "|challengedKey=" << challengedEphemeralPublicKeyHex;
-    return output.str();
+    serialization::CanonicalWriter writer;
+    writer.writeString(networkId);
+    writer.writeString(chainId);
+    writer.writeString(protocolVersion);
+    writer.writeString(challengerNodeId);
+    writer.writeString(challengedNodeId);
+    serialization::writeHexBytes(writer, challengeNonce);
+    serialization::writeHexBytes(writer, challengerEphemeralPublicKeyHex);
+    serialization::writeHexBytes(writer, challengedEphemeralPublicKeyHex);
+    return writer.byteString();
 }
 
 std::optional<PeerEphemeralKeyPair>

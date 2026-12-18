@@ -1,17 +1,16 @@
 #include "consensus/ProposerSchedule.hpp"
 
 #include "crypto/Hash256.hpp"
+#include "serialization/CanonicalWriter.hpp"
 
 #include <limits>
-#include <sstream>
 #include <stdexcept>
 
 namespace nodo::consensus {
 
 namespace {
 
-// Big-endian value of the digest's first eight bytes. This equals the value
-// of the first sixteen hex digits of its canonical spelling.
+// Big-endian value of the digest's first eight bytes.
 std::uint64_t digestPrefixToUint64(
     const crypto::Hash256& digest
 ) {
@@ -29,12 +28,11 @@ std::string ProposerSchedule::buildSelectionKey(
     std::uint64_t height,
     std::uint64_t round
 ) {
-    std::ostringstream oss;
-    oss << "NODO_PROPOSER_SELECTION_V1:"
-        << chainId << ":"
-        << height << ":"
-        << round;
-    return oss.str();
+    serialization::CanonicalWriter writer;
+    writer.writeString(chainId);
+    writer.writeUInt64(height);
+    writer.writeUInt64(round);
+    return writer.byteString();
 }
 
 std::string ProposerSchedule::selectProposer(
@@ -57,7 +55,7 @@ std::string ProposerSchedule::selectProposer(
     const std::string key = buildSelectionKey(chainId, height, round);
 
     const crypto::Hash256 digest =
-        crypto::sha256(std::string_view(key.c_str()));
+        crypto::taggedHash("PROPOSER-TICKET", key);
 
     const std::uint64_t ticket =
         digestPrefixToUint64(digest) % totalWeight;

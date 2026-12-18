@@ -19,18 +19,18 @@ class LightClientHeader {
 public:
   LightClientHeader();
   LightClientHeader(std::string networkName, std::string chainId,
-                    std::string genesisConfigId, std::uint64_t height,
+                    crypto::Hash256 genesisConfigId, std::uint64_t height,
                     crypto::Hash256 blockHash, crypto::Hash256 previousHash,
                     std::optional<crypto::Hash256> stateRoot,
                     std::optional<crypto::Hash256> receiptsRoot,
-                    std::int64_t timestamp, std::string headerPayload,
+                    std::int64_t timestamp, std::string headerBytes,
                     crypto::Hash256 validatorSetRoot,
                     std::string finalizedRecord,
                     std::string quorumCertificate);
 
   const std::string &networkName() const;
   const std::string &chainId() const;
-  const std::string &genesisConfigId() const;
+  const crypto::Hash256 &genesisConfigId() const;
   std::uint64_t height() const;
   const crypto::Hash256 &blockHash() const;
   // The committed parent ID: all-zero exactly at height 0 (genesis).
@@ -38,26 +38,28 @@ public:
   const std::optional<crypto::Hash256> &stateRoot() const;
   const std::optional<crypto::Hash256> &receiptsRoot() const;
   std::int64_t timestamp() const;
-  const std::string &headerPayload() const;
+  // Canonical block header bytes: blockHash() is H("BLOCK", headerBytes()).
+  const std::string &headerBytes() const;
   const crypto::Hash256 &validatorSetRoot() const;
   const std::string &finalizedRecord() const;
   const std::string &quorumCertificate() const;
 
   bool isValid() const;
   bool headerHashMatches() const;
+  // External text form: byte fields are lowercase hex.
   std::string serializeJson() const;
 
 private:
   std::string m_networkName;
   std::string m_chainId;
-  std::string m_genesisConfigId;
+  crypto::Hash256 m_genesisConfigId;
   std::uint64_t m_height;
   crypto::Hash256 m_blockHash;
   crypto::Hash256 m_previousHash;
   std::optional<crypto::Hash256> m_stateRoot;
   std::optional<crypto::Hash256> m_receiptsRoot;
   std::int64_t m_timestamp;
-  std::string m_headerPayload;
+  std::string m_headerBytes;
   crypto::Hash256 m_validatorSetRoot;
   std::string m_finalizedRecord;
   std::string m_quorumCertificate;
@@ -97,7 +99,7 @@ public:
                               crypto::Hash256 recordsRoot,
                               core::MerkleProof proof,
                               std::size_t recordIndex,
-                              std::string serializedRecord);
+                              std::string recordBytes);
 
   const LightClientHeader &header() const;
   const crypto::Hash256 &transactionId() const;
@@ -116,7 +118,7 @@ private:
   crypto::Hash256 m_recordsRoot;
   core::MerkleProof m_proof;
   std::size_t m_recordIndex = 0;
-  std::string m_serializedRecord;
+  std::string m_recordBytes;
 };
 
 class LightClientProtocolVerifier {

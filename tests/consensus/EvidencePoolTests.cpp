@@ -84,7 +84,7 @@ public:
         ++persisted;
     }
 
-    bool erase(const std::string&) override {
+    bool erase(const nodo::crypto::Hash256&) override {
         ++erased;
         return true;
     }

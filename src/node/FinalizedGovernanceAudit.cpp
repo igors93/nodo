@@ -49,7 +49,7 @@ FinalizedGovernanceAuditResult::FinalizedGovernanceAuditResult()
       m_status(
           FinalizedGovernanceAuditStatus::INVALID_ARTIFACT_GOVERNANCE_SUMMARY),
       m_reason("FinalizedGovernanceAuditResult: uninitialized."),
-      m_failedBlockHeight(0), m_proposalId(""), m_artifactCount(0),
+      m_failedBlockHeight(0), m_proposalId(), m_artifactCount(0),
       m_lifecycleCount(0), m_evidenceCount(0) {}
 
 FinalizedGovernanceAuditResult
@@ -68,7 +68,7 @@ FinalizedGovernanceAuditResult::accepted(std::size_t artifactCount,
 
 FinalizedGovernanceAuditResult FinalizedGovernanceAuditResult::rejected(
     FinalizedGovernanceAuditStatus status, std::string reason,
-    std::uint64_t failedBlockHeight, std::string proposalId,
+    std::uint64_t failedBlockHeight, std::optional<crypto::Hash256> proposalId,
     std::size_t lifecycleCount, std::size_t evidenceCount) {
   FinalizedGovernanceAuditResult result;
   result.m_accepted = false;
@@ -91,7 +91,7 @@ const std::string &FinalizedGovernanceAuditResult::reason() const {
 std::uint64_t FinalizedGovernanceAuditResult::failedBlockHeight() const {
   return m_failedBlockHeight;
 }
-const std::string &FinalizedGovernanceAuditResult::proposalId() const {
+const std::optional<crypto::Hash256> &FinalizedGovernanceAuditResult::proposalId() const {
   return m_proposalId;
 }
 std::size_t FinalizedGovernanceAuditResult::artifactCount() const {
@@ -110,7 +110,8 @@ std::string FinalizedGovernanceAuditResult::serialize() const {
       << "accepted=" << (m_accepted ? "1" : "0")
       << ";status=" << finalizedGovernanceAuditStatusToString(m_status)
       << ";reason=" << m_reason << ";failedBlockHeight=" << m_failedBlockHeight
-      << ";proposalId=" << m_proposalId << ";artifactCount=" << m_artifactCount
+      << ";proposalId="
+      << (m_proposalId ? m_proposalId->toHex() : std::string()) << ";artifactCount=" << m_artifactCount
       << ";lifecycleCount=" << m_lifecycleCount
       << ";evidenceCount=" << m_evidenceCount << "}";
   return oss.str();
@@ -186,7 +187,7 @@ FinalizedGovernanceAuditResult auditArtifactGovernanceSections(
     if (summary.blockHeight() != height ||
         summary.guardCount() != expectedGuards.size() ||
         summary.reason() != Governance::SUMMARY_REASON ||
-        summary.sourceGuardDigest().empty()) {
+        summary.sourceGuardDigest().isZero()) {
       return FinalizedGovernanceAuditResult::rejected(
           FinalizedGovernanceAuditStatus::INVALID_ARTIFACT_GOVERNANCE_SUMMARY,
           "chain audit: governance summary is not structurally consistent at "
@@ -218,9 +219,9 @@ bool sameLifecycleIdentity(
          lifecycle.finalizedAtBlock() == snapshot.decidedAtHeight;
 }
 
-std::map<std::string, std::uint64_t> artifactHeightsByExecutedProposal(
+std::map<crypto::Hash256, std::uint64_t> artifactHeightsByExecutedProposal(
     const std::vector<FinalizedBlockArtifact> &artifacts) {
-  std::map<std::string, std::uint64_t> result;
+  std::map<crypto::Hash256, std::uint64_t> result;
   for (const auto &artifact : artifacts) {
     for (const auto &evidence :
          artifact.treasurySection().executionEvidence()) {
@@ -255,18 +256,18 @@ FinalizedGovernanceAuditResult FinalizedGovernanceAudit::auditRuntime(
 
   std::size_t lifecycleCount = 0;
   std::size_t evidenceCount = 0;
-  std::set<std::string> lifecycleIds;
-  std::map<std::string, economics::GovernanceLifecycleRecord>
+  std::set<crypto::Hash256> lifecycleIds;
+  std::map<crypto::Hash256, economics::GovernanceLifecycleRecord>
       verifiedRuntimeLifecycles;
-  const std::map<std::string, std::uint64_t> evidenceHeights =
+  const std::map<crypto::Hash256, std::uint64_t> evidenceHeights =
       artifactHeightsByExecutedProposal(artifacts);
   const std::set<std::uint64_t> artifactHeights =
       loadedArtifactHeights(artifacts);
 
-  for (const std::string &proposalId : governance.proposalIds()) {
+  for (const crypto::Hash256 &proposalId : governance.proposalIds()) {
     const GovernanceExecutor::GovernanceProposalSnapshot snapshot =
         governance.proposalSnapshot(proposalId);
-    if (snapshot.proposalId.empty()) {
+    if (snapshot.proposalId.isZero()) {
       continue;
     }
 
@@ -285,7 +286,7 @@ FinalizedGovernanceAuditResult FinalizedGovernanceAudit::auditRuntime(
           FinalizedGovernanceAuditStatus::GOVERNANCE_LIFECYCLE_BUILD_FAILED,
           std::string(
               "chain audit: failed to rebuild governance lifecycle for ") +
-              "proposal " + proposalId + ": " + e.what(),
+              "proposal " + proposalId.toHex() + ": " + e.what(),
           snapshot.decidedAtHeight, proposalId, lifecycleCount, evidenceCount);
     }
 
@@ -294,7 +295,7 @@ FinalizedGovernanceAuditResult FinalizedGovernanceAudit::auditRuntime(
           FinalizedGovernanceAuditStatus::GOVERNANCE_LIFECYCLE_BUILD_FAILED,
           "chain audit: decided treasury proposal did not produce a lifecycle "
           "record: " +
-              proposalId,
+              proposalId.toHex(),
           snapshot.decidedAtHeight, proposalId, lifecycleCount, evidenceCount);
     }
 
@@ -302,7 +303,7 @@ FinalizedGovernanceAuditResult FinalizedGovernanceAudit::auditRuntime(
       return FinalizedGovernanceAuditResult::rejected(
           FinalizedGovernanceAuditStatus::DUPLICATE_GOVERNANCE_LIFECYCLE,
           "chain audit: duplicate governance lifecycle id: " +
-              lifecycle->lifecycleId(),
+              lifecycle->lifecycleId().toHex(),
           snapshot.decidedAtHeight, proposalId, lifecycleCount, evidenceCount);
     }
 
@@ -314,7 +315,7 @@ FinalizedGovernanceAuditResult FinalizedGovernanceAudit::auditRuntime(
               GOVERNANCE_LIFECYCLE_VERIFICATION_FAILED,
           "chain audit: rebuilt governance lifecycle failed verification for "
           "proposal " +
-              proposalId + ": " + verification.reason(),
+              proposalId.toHex() + ": " + verification.reason(),
           snapshot.decidedAtHeight, proposalId, lifecycleCount, evidenceCount);
     }
 
@@ -324,7 +325,7 @@ FinalizedGovernanceAuditResult FinalizedGovernanceAudit::auditRuntime(
               GOVERNANCE_LIFECYCLE_VERIFICATION_FAILED,
           "chain audit: rebuilt governance lifecycle identity does not match "
           "runtime proposal snapshot: " +
-              proposalId,
+              proposalId.toHex(),
           snapshot.decidedAtHeight, proposalId, lifecycleCount, evidenceCount);
     }
 
@@ -343,7 +344,7 @@ FinalizedGovernanceAuditResult FinalizedGovernanceAudit::auditRuntime(
                 TREASURY_EXECUTION_EVIDENCE_MISSING_FOR_EXECUTED_PROPOSAL,
             "chain audit: executed treasury proposal has no embedded execution "
             "evidence in its loaded finalized artifact: " +
-                proposalId,
+                proposalId.toHex(),
             snapshot.executedAtHeight, proposalId, lifecycleCount,
             evidenceCount);
       }
@@ -381,17 +382,17 @@ FinalizedGovernanceAuditResult FinalizedGovernanceAudit::auditRuntime(
             lifecycleCount, evidenceCount);
       }
 
-      const std::string proposalId = evidence.spendRecord().proposalId();
+      const crypto::Hash256 proposalId = evidence.spendRecord().proposalId();
       const auto runtimeIt = verifiedRuntimeLifecycles.find(proposalId);
       if (runtimeIt != verifiedRuntimeLifecycles.end() &&
-          embeddedLifecycle.serialize() != runtimeIt->second.serialize()) {
+          embeddedLifecycle.encode() != runtimeIt->second.encode()) {
         return FinalizedGovernanceAuditResult::rejected(
             FinalizedGovernanceAuditStatus::
                 TREASURY_EXECUTION_LIFECYCLE_MISMATCH,
             "chain audit: embedded treasury governance lifecycle does not "
             "match "
             "the lifecycle rebuilt from runtime state for proposal " +
-                proposalId,
+                proposalId.toHex(),
             artifact.block().index(), proposalId, lifecycleCount,
             evidenceCount);
       }
@@ -414,7 +415,7 @@ FinalizedGovernanceAuditResult FinalizedGovernanceAudit::auditRuntime(
             static_cast<std::uint64_t>(
                 governance.executableProposalCount(auditedTipHeight + 1)),
             static_cast<std::uint64_t>(governance.executedProposalCount()),
-            governance.serialize());
+            governance.digest());
 
         if (!Governance::sameSummary(expectedSummary,
                                      latestArtifact.governanceSummary())) {
@@ -423,14 +424,14 @@ FinalizedGovernanceAuditResult FinalizedGovernanceAudit::auditRuntime(
               "chain audit: latest governance summary does not match rebuilt "
               "runtime governance state at height " +
                   std::to_string(auditedTipHeight),
-              auditedTipHeight, "", lifecycleCount, evidenceCount);
+              auditedTipHeight, std::nullopt, lifecycleCount, evidenceCount);
         }
       } catch (const std::exception &e) {
         return FinalizedGovernanceAuditResult::rejected(
             FinalizedGovernanceAuditStatus::GOVERNANCE_SUMMARY_MISMATCH,
             std::string("chain audit: failed to rebuild latest governance ") +
                 "summary: " + e.what(),
-            auditedTipHeight, "", lifecycleCount, evidenceCount);
+            auditedTipHeight, std::nullopt, lifecycleCount, evidenceCount);
       }
     }
   }

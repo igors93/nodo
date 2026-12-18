@@ -44,8 +44,8 @@ ValidationWorkRecord work(const std::string& evidence) {
         1,
         ValidationWorkType::VALIDATE_BLOCK,
         ValidationWorkResult::ACCEPTED,
-        "sync-target-" + evidence,
-        evidence,
+        nodo::test::testHash("sync-target-" + evidence),
+        nodo::test::testHash(evidence),
         1,
         kTimestamp
     );

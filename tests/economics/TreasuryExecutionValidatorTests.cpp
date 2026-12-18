@@ -3,6 +3,7 @@
 #include "../common/GovernanceLifecycleFixtures.hpp"
 
 #include "economics/TreasurySpendValidator.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -38,11 +39,11 @@ void testInvalidEvidenceRejected() {
 void testMissingGovernanceContextRejected() {
     const auto proposal = validTreasuryProposal();
     const TreasuryApproval directApproval(
-        "appr-001",
+        nodo::test::testHash("appr-001"),
         proposal.proposalId(),
         3,
         "governance-node",
-        "manual-proof"
+        nodo::test::testHash("manual-proof")
     );
     const auto spendResult = nodo::economics::TreasurySpendValidator::validateSpend(
         nodo::economics::DefenseModeState::INACTIVE,
@@ -57,7 +58,7 @@ void testMissingGovernanceContextRejected() {
     assert(spendResult.accepted());
 
     const TreasuryExecutionEvidence evidence(
-        "ev-no-gov",
+        nodo::test::testHash("ev-no-gov"),
         proposal,
         directApproval,
         validSpendPolicy(),
@@ -80,7 +81,7 @@ void testSpendRecordMismatchRejected() {
     const auto goodSpend = goodEvidence.spendRecord();
 
     const TreasuryExecutionEvidence mismatched(
-        "ev-mismatch",
+        nodo::test::testHash("ev-mismatch"),
         proposal,
         approval,
         validSpendPolicy(),

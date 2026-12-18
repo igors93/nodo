@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace nodo::consensus {
 
@@ -84,7 +85,8 @@ public:
     std::int64_t createdAt() const;
     const crypto::SignatureBundle& signatureBundle() const;
 
-    std::string deterministicId() const;
+    // H("VOTE", encode()).
+    crypto::Hash256 deterministicId() const;
     std::string signingPayload() const;
 
     bool matchesBlock(
@@ -92,6 +94,10 @@ public:
         const crypto::Hash256& blockHash,
         std::uint64_t round
     ) const;
+
+    // Every check that needs no policy: field ranges, the address derived from
+    // the key, and signatures made by that key under the vote domain.
+    bool hasValidContent() const;
 
     bool isStructurallyValid(
         const crypto::CryptoPolicy& policy
@@ -102,7 +108,8 @@ public:
         const crypto::SignatureProvider& provider
     ) const;
 
-    std::string serialize() const;
+    // Canonical bytes of the vote, its signer and its signature.
+    std::string encode() const;
 
     static std::string buildAggregateSigningPayload(
         std::uint64_t blockIndex,
@@ -140,9 +147,9 @@ public:
         const crypto::SignatureProvider& provider
     );
 
-    static ValidatorVoteRecord deserialize(
-        const std::string& serialized
-    );
+    // Throws for anything but the canonical bytes of one vote whose address
+    // derives from its key. Signatures are checked by verify().
+    static ValidatorVoteRecord decode(std::string_view bytes);
 
 private:
     std::string m_validatorAddress;

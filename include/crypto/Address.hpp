@@ -1,6 +1,9 @@
 #ifndef NODO_CRYPTO_ADDRESS_HPP
 #define NODO_CRYPTO_ADDRESS_HPP
 
+#include <array>
+#include <cstddef>
+#include <optional>
 #include <string>
 
 namespace nodo::crypto {
@@ -33,6 +36,13 @@ public:
     static std::size_t checksumHexSize();
     static std::size_t totalSize();
 
+    // The 20 account bytes the textual address spells.
+    static constexpr std::size_t PAYLOAD_SIZE = 20;
+    using Payload = std::array<unsigned char, PAYLOAD_SIZE>;
+    static Address fromPayload(const Payload& payload);
+    // nullopt when the text is not a valid address.
+    std::optional<Payload> payload() const;
+
     const std::string& value() const;
 
     bool isValid() const;
@@ -42,14 +52,6 @@ public:
 private:
     static bool hasOnlyLowercaseHexAfterPrefix(
         const std::string& value
-    );
-
-    static bool hasValidChecksum(
-        const std::string& value
-    );
-
-    static std::string computeChecksum(
-        const std::string& body
     );
 
     std::string m_value;

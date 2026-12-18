@@ -9,6 +9,7 @@
 #include "economics/TreasurySpendRecord.hpp"
 #include "economics/TreasurySpendValidator.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <exception>
@@ -37,8 +38,8 @@ TreasurySpendRecord validRecord(
     std::int64_t balanceBefore
 ) {
     return TreasurySpendRecord(
-        id,
-        "prop-" + id,
+        nodo::test::testHash(id),
+        nodo::test::testHash("prop-" + id),
         "recipient-addr",
         Amount::fromRawUnits(amount),
         "fund-validator",
@@ -127,11 +128,11 @@ void testValidatorPassesForLifecycleEvidenceSection() {
 void testValidatorRejectsEvidenceWithoutGovernanceContext() {
     const auto proposal = validTreasuryProposal();
     const TreasuryApproval directApproval(
-        "appr-001",
+        nodo::test::testHash("appr-001"),
         proposal.proposalId(),
         3,
         "governance-node",
-        "manual-proof"
+        nodo::test::testHash("manual-proof")
     );
     const auto spendResult = nodo::economics::TreasurySpendValidator::validateSpend(
         nodo::economics::DefenseModeState::INACTIVE,
@@ -147,7 +148,7 @@ void testValidatorRejectsEvidenceWithoutGovernanceContext() {
 
     std::vector<TreasuryExecutionEvidence> evidence = {
         TreasuryExecutionEvidence(
-            "ev-no-gov",
+            nodo::test::testHash("ev-no-gov"),
             proposal,
             directApproval,
             validSpendPolicy(),
@@ -180,7 +181,7 @@ void testCodecRoundTripsLegacySection() {
     const FinalizedTreasurySection decoded = FinalizedTreasurySectionCodec::decode(encoded);
     assert(decoded.isValid());
     assert(decoded.spendRecordCount() == 1);
-    assert(decoded.spendRecords()[0].spendId() == "spend-001");
+    assert(decoded.spendRecords()[0].spendId() == nodo::test::testHash("spend-001"));
 }
 
 void testCodecRoundTripsLifecycleEvidenceSection() {

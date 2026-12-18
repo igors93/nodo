@@ -1,5 +1,7 @@
 #include "crypto/SigningDomain.hpp"
 
+#include <stdexcept>
+
 namespace nodo::crypto {
 
 std::string signingDomainToString(SigningDomain domain) {
@@ -101,6 +103,54 @@ bool isSigningDomainAllowedForContext(
     }
 
     return domain == signingDomainForSecurityContext(context);
+}
+
+namespace {
+
+struct DomainEntry {
+    SigningDomain domain;
+    std::uint8_t tag;
+    std::string_view hashDomain;
+};
+
+// The first four hash domains are the v1 names for the same purpose.
+constexpr DomainEntry kDomains[] = {
+    {SigningDomain::USER_TRANSACTION, 1, "SIGN/TX"},
+    {SigningDomain::VALIDATOR_VOTE, 2, "SIGN/VOTE"},
+    {SigningDomain::VALIDATOR_BLOCK_PROPOSAL, 3, "SIGN/PROPOSAL"},
+    {SigningDomain::PEER_HANDSHAKE, 4, "SIGN/HANDSHAKE"},
+    {SigningDomain::QUORUM_CERTIFICATE, 5, "SIGN/QC"},
+    {SigningDomain::MINT_AUTHORIZATION, 6, "SIGN/MINT-AUTHORIZATION"},
+    {SigningDomain::TREASURY_PROPOSAL, 7, "SIGN/TREASURY-PROPOSAL"},
+    {SigningDomain::GOVERNANCE_VOTE, 8, "SIGN/GOVERNANCE-VOTE"},
+    {SigningDomain::ARCHIVAL_PROOF, 9, "SIGN/ARCHIVE"},
+};
+
+const DomainEntry& entryFor(SigningDomain domain) {
+    for (const DomainEntry& entry : kDomains) {
+        if (entry.domain == domain) return entry;
+    }
+    throw std::invalid_argument("Unknown signing domain.");
+}
+
+} // namespace
+
+std::uint8_t signingDomainTag(SigningDomain domain) {
+    return entryFor(domain).tag;
+}
+
+SigningDomain signingDomainFromTag(std::uint8_t tag) {
+    for (const DomainEntry& entry : kDomains) {
+        if (entry.tag == tag) return entry.domain;
+    }
+    throw std::invalid_argument("Unknown signing domain tag.");
+}
+
+Hash256 signingDigest(SigningDomain domain, std::string_view payload) {
+    if (payload.empty()) {
+        throw std::invalid_argument("Cannot sign an empty payload.");
+    }
+    return taggedHash(entryFor(domain).hashDomain, payload);
 }
 
 } // namespace nodo::crypto

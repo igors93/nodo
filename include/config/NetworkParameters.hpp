@@ -1,6 +1,7 @@
 #ifndef NODO_CONFIG_NETWORK_PARAMETERS_HPP
 #define NODO_CONFIG_NETWORK_PARAMETERS_HPP
 
+#include "crypto/Hash256.hpp"
 #include "core/Blockchain.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/PublicKey.hpp"
@@ -47,7 +48,7 @@ struct NetworkParameterValues {
   std::uint64_t targetBlockTimeSeconds = 60;
   std::uint64_t finalityDepth = 1;
   std::string signatureAlgorithm = "NODO_CRYPTO_SUITE_V1";
-  std::string storageFormatVersion = "NODO_STORAGE_V2";
+  std::string storageFormatVersion = "NODO_STORAGE_V3";
   std::uint64_t proposalTimeoutMs = 3000;
   std::uint64_t prevoteTimeoutMs = 3000;
   std::uint64_t precommitTimeoutMs = 3000;
@@ -117,8 +118,10 @@ public:
   // Derived from networkName. No storage overhead.
   NetworkClass networkClass() const;
 
-  std::string deterministicId() const;
-  std::string serialize() const;
+  // H("PARAMS", encode()). Throws std::logic_error for invalid parameters.
+  crypto::Hash256 deterministicId() const;
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
 
   static NetworkParameters developmentLocal();
   static NetworkParameters developmentSoak();
@@ -201,7 +204,8 @@ public:
   std::string effectiveOwnerAddress() const;
 
   bool isValid() const;
-  std::string serialize() const;
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
 
 private:
   crypto::PublicKey m_validatorPublicKey;
@@ -226,7 +230,8 @@ public:
   std::uint64_t nonce() const;
 
   bool isValid() const;
-  std::string serialize() const;
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
 
 private:
   std::string m_address;
@@ -257,8 +262,11 @@ public:
 
   bool isValid() const;
 
-  std::string deterministicId() const;
-  std::string serialize() const;
+  // The genesis ID, H("GENESIS", encode()): validators, accounts and parameters
+  // in document order. Throws std::logic_error for an invalid genesis.
+  crypto::Hash256 deterministicId() const;
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
 
 private:
   NetworkParameters m_networkParameters;

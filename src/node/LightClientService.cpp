@@ -25,7 +25,7 @@ std::string recordJson(const core::LedgerRecord &record) {
   std::ostringstream oss;
   oss << "{"
       << "\"id\":" << jsonString(record.id().toHex())
-      << ",\"sourceId\":" << jsonString(record.sourceId()) << ",\"type\":"
+      << ",\"sourceId\":" << jsonString(record.sourceId().toHex()) << ",\"type\":"
       << jsonString(core::ledgerRecordTypeToString(record.type()))
       << ",\"payloadHash\":" << jsonString(record.payloadHash().toHex())
       << ",\"timestamp\":" << record.timestamp() << "}";
@@ -66,9 +66,9 @@ LightClientHeader buildHeader(const NodeRuntime &runtime,
   return LightClientHeader(
       network.networkName(), network.chainId(), genesis.deterministicId(),
       block.index(), block.hash(), block.previousHash(), block.stateRoot(),
-      block.receiptsRoot(), block.timestamp(), block.headerPayload(),
-      validatorSetRoot, record.serialize(),
-      record.quorumCertificate().serialize());
+      block.receiptsRoot(), block.timestamp(), block.header().encode(),
+      validatorSetRoot, record.encode(),
+      record.quorumCertificate().encode());
 }
 
 crypto::ProtocolCryptoContext cryptoContextFor(const NodeRuntime &runtime) {
@@ -108,12 +108,6 @@ std::string headersJson(const NodeRuntime &runtime,
       << ",\"verified\":" << (verified ? "true" : "false")
       << ",\"reason\":" << jsonString(reason) << "}";
   return oss.str();
-}
-
-core::MerkleProof
-buildOrderedMerkleProof(const std::vector<std::string> &payloads,
-                        std::size_t targetIndex) {
-  return core::MerkleTree::proveOrdered(payloads, targetIndex);
 }
 
 } // namespace
@@ -261,16 +255,17 @@ LightClientService::transactionProofJson(const NodeRuntime &runtime,
       std::vector<std::string> payloads;
       payloads.reserve(block.records().size());
       for (const auto &candidate : block.records()) {
-        payloads.push_back(candidate.serialize());
+        payloads.push_back(candidate.encode());
       }
       const core::MerkleProof proof =
-          buildOrderedMerkleProof(payloads, recordIndex);
+          core::MerkleTree::prove(core::MerkleKind::RECORD, payloads,
+                                  recordIndex);
       if (!proof.isValid()) {
         return jsonError("Failed to build transaction inclusion proof.");
       }
       const LightClientTransactionProof bundle(
           *header, *requestedId, recordJson(record),
-          block.recordsRoot(), proof, recordIndex, record.serialize());
+          block.recordsRoot(), proof, recordIndex, record.encode());
       return bundle.serializeJson();
     }
   }

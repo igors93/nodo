@@ -17,7 +17,7 @@ using utils::jsonString;
 
 bool NodeMetricsSnapshot::isValid() const {
   return collectedAt >= 0 && !networkName.empty() && !chainId.empty() &&
-         !genesisConfigId.empty() && !localPeerId.empty() &&
+         !genesisConfigId.isZero() && !localPeerId.empty() &&
          !runtimeStatus.empty() && finalizedHeight <= height &&
          finalityLag == height - finalizedHeight;
 }
@@ -28,7 +28,7 @@ std::string NodeMetricsSnapshot::serializeJson() const {
       << "\"collectedAt\":" << collectedAt
       << ",\"networkName\":" << jsonString(networkName)
       << ",\"chainId\":" << jsonString(chainId)
-      << ",\"genesisConfigId\":" << jsonString(genesisConfigId)
+      << ",\"genesisConfigId\":" << jsonString(genesisConfigId.toHex())
       << ",\"localPeerId\":" << jsonString(localPeerId)
       << ",\"runtimeStatus\":" << jsonString(runtimeStatus)
       << ",\"height\":" << height << ",\"finalizedHeight\":" << finalizedHeight

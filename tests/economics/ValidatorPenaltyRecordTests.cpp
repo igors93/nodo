@@ -5,7 +5,6 @@
 #include "core/LedgerRecord.hpp"
 #include "core/ValidatorProposalRegistry.hpp"
 #include "economics/ValidatorPenaltyRecord.hpp"
-#include "serialization/LedgerRecordCodec.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -28,7 +27,6 @@ using nodo::economics::ValidatorPenaltyPolicy;
 using nodo::economics::ValidatorPenaltyReason;
 using nodo::economics::ValidatorPenaltyRecord;
 using nodo::economics::ValidatorScoreReason;
-using nodo::serialization::LedgerRecordCodec;
 
 constexpr std::int64_t kTimestamp = 1900000000;
 
@@ -48,14 +46,14 @@ ValidatorProposalRegistryEntry proposalEntry(
 ) {
     return ValidatorProposalRegistryEntry(
         "nodo1validatorA",
-        "validator-public-key-fingerprint-a",
+        nodo::test::testHash("validator-public-key-fingerprint-a"),
         7,
         nodo::test::testHash(blockHash),
         nodo::test::testHash("previous-chain-tip-hash"),
         7,
         nodo::test::testHash("previous-chain-tip-hash"),
         proposedAt,
-        signatureDigest
+        nodo::test::testHash(signatureDigest)
     );
 }
 
@@ -130,7 +128,7 @@ void testPenaltyPolicyCreatesDoubleSignPenalty() {
     );
 
     requireCondition(
-        !penalty.deterministicId().empty(),
+        !penalty.deterministicId().isZero(),
         "Penalty deterministic id should not be empty."
     );
 }
@@ -195,12 +193,12 @@ void testPenaltyLedgerRecordRoundTripsThroughCodec() {
     );
 
     const LedgerRecord loaded =
-        LedgerRecordCodec::deserialize(
-            record.serialize()
+        LedgerRecord::decode(
+            record.encode()
         );
 
     requireCondition(
-        loaded.serialize() == record.serialize(),
+        loaded.encode() == record.encode(),
         "Validator penalty LedgerRecord should round-trip through codec."
     );
 }
@@ -218,12 +216,12 @@ void testPenaltyRecordDeserializesRoundTrip() {
         );
 
     const ValidatorPenaltyRecord loaded =
-        ValidatorPenaltyRecord::deserialize(
-            original.serialize()
+        ValidatorPenaltyRecord::decode(
+            original.encode()
         );
 
     requireCondition(
-        loaded.serialize() == original.serialize(),
+        loaded.encode() == original.encode(),
         "ValidatorPenaltyRecord serialization should round-trip."
     );
 
@@ -300,15 +298,18 @@ void testInvalidPenaltyInputsAreRejected() {
 void testManualAndUnimplementedPenaltiesAreRejected() {
     const auto valid = ValidatorPenaltyPolicy::conservativeDefaultPolicy()
         .createDoubleSignPenaltyRecord(doubleSignEvidence(), 3, 80, kTimestamp + 9);
-    std::string manual = valid.serialize();
-    const auto position = manual.find("reason=DOUBLE_SIGN");
-    requireCondition(position != std::string::npos,
-                     "Fixture must contain the double-sign reason.");
-    manual.replace(position, std::string("reason=DOUBLE_SIGN").size(),
-                   "reason=MANUAL_REVIEW");
+    std::string manual = valid.encode();
+    // Binary layout tail: reason(u8) || action(u8) || 5*Hash256(160) || timestamp(i64).
+    const std::size_t reasonOffset = manual.size() - 170;
+    requireCondition(
+        manual.size() > 170 &&
+        static_cast<std::uint8_t>(manual[reasonOffset]) ==
+            static_cast<std::uint8_t>(ValidatorPenaltyReason::DOUBLE_SIGN),
+        "Fixture must contain the double-sign reason tag.");
+    manual[reasonOffset] = static_cast<char>(99);
     bool rejected = false;
     try {
-        (void)ValidatorPenaltyRecord::deserialize(manual);
+        (void)ValidatorPenaltyRecord::decode(manual);
     } catch (const std::exception&) {
         rejected = true;
     }

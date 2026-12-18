@@ -165,7 +165,7 @@ p2p::PeerMetadata peerMetadata(const TestNode &node, std::size_t index) {
   return p2p::PeerMetadata(
       node.spec.nodeId,
       p2p::PeerEndpoint("127.0.0.1", static_cast<std::uint16_t>(32101 + index)),
-      "fingerprint-" + node.spec.nodeId, kGenesisTimestamp, kGenesisTimestamp,
+      nodo::test::testHash("fingerprint-" + node.spec.nodeId), kGenesisTimestamp, kGenesisTimestamp,
       0, false);
 }
 
@@ -210,8 +210,7 @@ void submitAndPropagateTransaction(TestNode &submitter, TestNode &receiver,
   require(admission.accepted(),
           "Submitting node rejected the test transaction.");
 
-  const std::string payload = node::PersistentMempoolStore::serializeForGossip(
-      transaction, userKey().publicKey(), kTransactionTimestamp + 1);
+  const std::string payload = node::PersistentMempoolStore::encodeForGossip(transaction, kTransactionTimestamp + 1);
   require(!payload.empty(), "Transaction gossip serialization failed.");
   require(submitter.mesh
                   .broadcast(p2p::NetworkMessageType::TRANSACTION_GOSSIP,
@@ -224,7 +223,7 @@ void submitAndPropagateTransaction(TestNode &submitter, TestNode &receiver,
       receiver.mesh.drainInbox(p2p::NetworkMessageType::TRANSACTION_GOSSIP);
   require(messages.size() == 1,
           "Online peer did not receive transaction gossip.");
-  const auto decoded = node::PersistentMempoolStore::deserializeGossip(
+  const auto decoded = node::PersistentMempoolStore::decodeGossip(
       messages.front().payload(), policy,
       crypto::SecurityContext::USER_TRANSACTION,
       genesis.networkParameters().chainId());
@@ -333,8 +332,8 @@ buildSyncBatch(const TestNode &source,
           "Persisted source artifact does not match its runtime chain.");
 
   const node::PersistentBlockSyncItem item(
-      block.index(), block.hash(), block.previousHash(), block.serialize(),
-      block.stateRoot().value(), now, artifact.finalizedRecord().serialize());
+      block.index(), block.hash(), block.previousHash(), block.encode(),
+      block.stateRoot().value(), now, artifact.finalizedRecord().encode());
   return node::PersistentBlockSyncBatch(source.spec.nodeId, block.index(),
                                         block.index(), {item}, now);
 }

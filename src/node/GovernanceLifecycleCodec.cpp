@@ -137,7 +137,7 @@ void appendTreasuryProposalFields(
     const std::string& prefix,
     GovernanceLifecycleCodec::FieldList& fields
 ) {
-    fields.emplace_back(prefix + "proposalId", proposal.proposalId());
+    fields.emplace_back(prefix + "proposalId", proposal.proposalId().toHex());
     fields.emplace_back(prefix + "recipientAddress", proposal.recipientAddress());
     fields.emplace_back(
         prefix + "amountRawUnits",
@@ -160,7 +160,7 @@ economics::TreasuryProposal decodeTreasuryProposal(
     const std::string& prefix
 ) {
     return economics::TreasuryProposal(
-        doc.requireField(prefix + "proposalId"),
+        doc.requireHash(prefix + "proposalId"),
         doc.requireField(prefix + "recipientAddress"),
         utils::Amount::fromRawUnits(parseI64(
             doc.requireField(prefix + "amountRawUnits"),
@@ -336,7 +336,7 @@ void GovernanceLifecycleCodec::appendFields(
         );
     }
 
-    fields.emplace_back(prefix + "lifecycleId", lifecycle.lifecycleId());
+    fields.emplace_back(prefix + "lifecycleId", lifecycle.lifecycleId().toHex());
     fields.emplace_back(
         prefix + "createdAtBlock",
         std::to_string(lifecycle.createdAtBlock())
@@ -394,7 +394,7 @@ void GovernanceLifecycleCodec::appendFields(
     const economics::GovernanceProposalEnvelope& envelope =
         lifecycle.proposalEnvelope();
     const std::string ep = prefix + "proposalEnvelope.";
-    fields.emplace_back(ep + "governanceProposalId", envelope.governanceProposalId());
+    fields.emplace_back(ep + "governanceProposalId", envelope.governanceProposalId().toHex());
     fields.emplace_back(ep + "proposalType", envelope.proposalType());
     fields.emplace_back(
         ep + "submittedAtBlock",
@@ -405,7 +405,7 @@ void GovernanceLifecycleCodec::appendFields(
         ep + "governancePolicyVersion",
         envelope.governancePolicyVersion()
     );
-    fields.emplace_back(ep + "summaryHash", envelope.summaryHash());
+    fields.emplace_back(ep + "summaryHash", envelope.summaryHash().toHex());
     appendTreasuryProposalFields(
         envelope.treasuryProposal(),
         ep + "treasuryProposal.",
@@ -421,8 +421,8 @@ void GovernanceLifecycleCodec::appendFields(
     for (std::size_t i = 0; i < transitions.size(); ++i) {
         const economics::GovernanceLifecycleTransition& t = transitions[i];
         const std::string tp = prefix + "transition." + std::to_string(i) + ".";
-        fields.emplace_back(tp + "transitionId", t.transitionId());
-        fields.emplace_back(tp + "governanceProposalId", t.governanceProposalId());
+        fields.emplace_back(tp + "transitionId", t.transitionId().toHex());
+        fields.emplace_back(tp + "governanceProposalId", t.governanceProposalId().toHex());
         fields.emplace_back(
             tp + "fromState",
             economics::governanceLifecycleStateToString(t.fromState())
@@ -438,7 +438,7 @@ void GovernanceLifecycleCodec::appendFields(
         fields.emplace_back(tp + "actorId", t.actorId());
         // Empty reason is encoded as "-" because the codec rejects empty field values.
         fields.emplace_back(tp + "reason", t.reason().empty() ? "-" : t.reason());
-        fields.emplace_back(tp + "transitionProof", t.transitionProof());
+        fields.emplace_back(tp + "transitionProof", t.transitionProof().toHex());
         fields.emplace_back(tp + "policyVersion", t.policyVersion());
     }
 
@@ -452,12 +452,11 @@ void GovernanceLifecycleCodec::appendFields(
         const economics::GovernanceVoteRecord& vote = evidence.voteRecord();
         const std::string votePrefix =
             prefix + "vote." + std::to_string(i) + ".";
-        fields.emplace_back(votePrefix + "evidenceId", evidence.evidenceId());
-        fields.emplace_back(votePrefix + "voteId", vote.voteId());
+        fields.emplace_back(votePrefix + "evidenceId", evidence.evidenceId().toHex());
+        fields.emplace_back(votePrefix + "voteId", vote.voteId().toHex());
         fields.emplace_back(
             votePrefix + "governanceProposalId",
-            vote.governanceProposalId()
-        );
+            vote.governanceProposalId().toHex());
         fields.emplace_back(votePrefix + "voterId", vote.voterId());
         fields.emplace_back(
             votePrefix + "choice",
@@ -476,12 +475,12 @@ void GovernanceLifecycleCodec::appendFields(
             vote.votingPowerSource()
         );
         fields.emplace_back(votePrefix + "policyVersion", vote.policyVersion());
-        fields.emplace_back(votePrefix + "voteProof", vote.voteProof());
+        fields.emplace_back(votePrefix + "voteProof", vote.voteProof().toHex());
     }
 
     const economics::GovernanceTallyReport& tally = lifecycle.tallyReport();
     const std::string tallyp = prefix + "tally.";
-    fields.emplace_back(tallyp + "governanceProposalId", tally.governanceProposalId());
+    fields.emplace_back(tallyp + "governanceProposalId", tally.governanceProposalId().toHex());
     fields.emplace_back(tallyp + "policyVersion", tally.policyVersion());
     fields.emplace_back(
         tallyp + "totalVotingPowerRawUnits",
@@ -508,16 +507,15 @@ void GovernanceLifecycleCodec::appendFields(
         tally.approvalThresholdMet() ? "1" : "0"
     );
     fields.emplace_back(tallyp + "approved", tally.approved() ? "1" : "0");
-    fields.emplace_back(tallyp + "tallyProof", tally.tallyProof());
+    fields.emplace_back(tallyp + "tallyProof", tally.tallyProof().toHex());
 
     const economics::GovernanceDecisionRecord& decision =
         lifecycle.decisionRecord();
     const std::string dp = prefix + "decision.";
-    fields.emplace_back(dp + "decisionId", decision.decisionId());
+    fields.emplace_back(dp + "decisionId", decision.decisionId().toHex());
     fields.emplace_back(
         dp + "governanceProposalId",
-        decision.governanceProposalId()
-    );
+        decision.governanceProposalId().toHex());
     fields.emplace_back(dp + "proposalType", decision.proposalType());
     fields.emplace_back(
         dp + "decisionStatus",
@@ -528,7 +526,7 @@ void GovernanceLifecycleCodec::appendFields(
         std::to_string(decision.decidedAtBlock())
     );
     fields.emplace_back(dp + "decisionMaker", decision.decisionMaker());
-    fields.emplace_back(dp + "decisionProof", decision.decisionProof());
+    fields.emplace_back(dp + "decisionProof", decision.decisionProof().toHex());
     fields.emplace_back(dp + "policyVersion", decision.policyVersion());
 }
 
@@ -589,7 +587,7 @@ economics::GovernanceLifecycleRecord GovernanceLifecycleCodec::decodeFromDocumen
     );
 
     const economics::GovernanceProposalEnvelope envelope(
-        doc.requireField(prefix + "proposalEnvelope.governanceProposalId"),
+        doc.requireHash(prefix + "proposalEnvelope.governanceProposalId"),
         doc.requireField(prefix + "proposalEnvelope.proposalType"),
         decodeTreasuryProposal(doc, prefix + "proposalEnvelope.treasuryProposal."),
         parseU64(
@@ -598,7 +596,7 @@ economics::GovernanceLifecycleRecord GovernanceLifecycleCodec::decodeFromDocumen
         ),
         doc.requireField(prefix + "proposalEnvelope.submittedBy"),
         doc.requireField(prefix + "proposalEnvelope.governancePolicyVersion"),
-        doc.requireField(prefix + "proposalEnvelope.summaryHash")
+        doc.requireHash(prefix + "proposalEnvelope.summaryHash")
     );
 
     // Decode declared current state.
@@ -645,14 +643,14 @@ economics::GovernanceLifecycleRecord GovernanceLifecycleCodec::decodeFromDocumen
         const std::string reasonRaw = doc.requireField(tp + "reason");
         const std::string reason = (reasonRaw == "-") ? "" : reasonRaw;
         transitions.emplace_back(
-            doc.requireField(tp + "transitionId"),
-            doc.requireField(tp + "governanceProposalId"),
+            doc.requireHash(tp + "transitionId"),
+            doc.requireHash(tp + "governanceProposalId"),
             fromState,
             toState,
             parseU64(doc.requireField(tp + "transitionBlock"), tp + "transitionBlock"),
             doc.requireField(tp + "actorId"),
             reason,
-            doc.requireField(tp + "transitionProof"),
+            doc.requireHash(tp + "transitionProof"),
             doc.requireField(tp + "policyVersion")
         );
     }
@@ -676,8 +674,8 @@ economics::GovernanceLifecycleRecord GovernanceLifecycleCodec::decodeFromDocumen
         }
 
         economics::GovernanceVoteRecord record(
-            doc.requireField(votePrefix + "voteId"),
-            doc.requireField(votePrefix + "governanceProposalId"),
+            doc.requireHash(votePrefix + "voteId"),
+            doc.requireHash(votePrefix + "governanceProposalId"),
             doc.requireField(votePrefix + "voterId"),
             choice,
             utils::Amount::fromRawUnits(parseI64(
@@ -689,11 +687,11 @@ economics::GovernanceLifecycleRecord GovernanceLifecycleCodec::decodeFromDocumen
                 votePrefix + "castAtBlock"
             ),
             doc.requireField(votePrefix + "votingPowerSource"),
-            doc.requireField(votePrefix + "voteProof"),
+            doc.requireHash(votePrefix + "voteProof"),
             doc.requireField(votePrefix + "policyVersion")
         );
         votes.emplace_back(
-            doc.requireField(votePrefix + "evidenceId"),
+            doc.requireHash(votePrefix + "evidenceId"),
             envelope,
             votingPolicy,
             std::move(record)
@@ -702,7 +700,7 @@ economics::GovernanceLifecycleRecord GovernanceLifecycleCodec::decodeFromDocumen
 
     const std::string tallyp = prefix + "tally.";
     economics::GovernanceTallyReport tally(
-        doc.requireField(tallyp + "governanceProposalId"),
+        doc.requireHash(tallyp + "governanceProposalId"),
         doc.requireField(tallyp + "policyVersion"),
         parseU64(
             doc.requireField(tallyp + "totalVotingPowerRawUnits"),
@@ -729,7 +727,7 @@ economics::GovernanceLifecycleRecord GovernanceLifecycleCodec::decodeFromDocumen
             tallyp + "approvalThresholdMet"
         ),
         parseBool(doc.requireField(tallyp + "approved"), tallyp + "approved"),
-        doc.requireField(tallyp + "tallyProof")
+        doc.requireHash(tallyp + "tallyProof")
     );
 
     economics::GovernanceDecisionStatus decisionStatus =
@@ -743,8 +741,8 @@ economics::GovernanceLifecycleRecord GovernanceLifecycleCodec::decodeFromDocumen
     }
 
     economics::GovernanceDecisionRecord decision(
-        doc.requireField(prefix + "decision.decisionId"),
-        doc.requireField(prefix + "decision.governanceProposalId"),
+        doc.requireHash(prefix + "decision.decisionId"),
+        doc.requireHash(prefix + "decision.governanceProposalId"),
         doc.requireField(prefix + "decision.proposalType"),
         decisionStatus,
         parseU64(
@@ -752,12 +750,12 @@ economics::GovernanceLifecycleRecord GovernanceLifecycleCodec::decodeFromDocumen
             prefix + "decision.decidedAtBlock"
         ),
         doc.requireField(prefix + "decision.decisionMaker"),
-        doc.requireField(prefix + "decision.decisionProof"),
+        doc.requireHash(prefix + "decision.decisionProof"),
         doc.requireField(prefix + "decision.policyVersion")
     );
 
     return economics::GovernanceLifecycleRecord(
-        doc.requireField(prefix + "lifecycleId"),
+        doc.requireHash(prefix + "lifecycleId"),
         std::move(envelope),
         std::move(governancePolicy),
         std::move(votingPolicy),

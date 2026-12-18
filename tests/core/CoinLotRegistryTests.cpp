@@ -1,6 +1,7 @@
 #include "core/CoinLot.hpp"
 #include "core/CoinLotRegistry.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -34,8 +35,8 @@ CoinLot makeLot(
     CoinLotStatus status = CoinLotStatus::AVAILABLE
 ) {
     return CoinLot(
-        id,
-        origin,
+        nodo::test::testHash(id),
+        nodo::test::testHash(origin),
         owner,
         Amount::fromNodo(wholeNodo),
         status,
@@ -64,28 +65,28 @@ void testRegistryAddsAndVerifiesLots() {
     );
 
     requireCondition(
-        registry.hasLot("lot-1"),
+        registry.hasLot(nodo::test::testHash("lot-1")),
         "Registry should find inserted lot."
     );
 
     requireCondition(
-        registry.verifyExists("lot-1").success(),
+        registry.verifyExists(nodo::test::testHash("lot-1")).success(),
         "Existing lot should verify."
     );
 
     requireCondition(
-        registry.verifySpendable("lot-1", "nodo1owner").success(),
+        registry.verifySpendable(nodo::test::testHash("lot-1"), "nodo1owner").success(),
         "Owner should be able to verify spendable lot."
     );
 
     requireCondition(
-        !registry.verifySpendable("lot-1", "nodo1wrong").success(),
+        !registry.verifySpendable(nodo::test::testHash("lot-1"), "nodo1wrong").success(),
         "Wrong owner should not verify spendable lot."
     );
 
     requireCondition(
         registry.verifyExactSpend(
-            "lot-1",
+            nodo::test::testHash("lot-1"),
             "nodo1owner",
             Amount::fromNodo(10)
         ).success(),
@@ -94,7 +95,7 @@ void testRegistryAddsAndVerifiesLots() {
 
     requireCondition(
         !registry.verifyExactSpend(
-            "lot-1",
+            nodo::test::testHash("lot-1"),
             "nodo1owner",
             Amount::fromNodo(9)
         ).success(),
@@ -169,18 +170,18 @@ void testConsumeLotAndCreateOutputs() {
     };
 
     registry.consumeLotAndCreateOutputs(
-        "input-lot",
+        nodo::test::testHash("input-lot"),
         "nodo1igor",
         outputs
     );
 
     requireCondition(
-        registry.lot("input-lot").isSpent(),
+        registry.lot(nodo::test::testHash("input-lot")).isSpent(),
         "Input lot should be marked spent."
     );
 
     requireCondition(
-        registry.lot("recipient-lot").isAvailable(),
+        registry.lot(nodo::test::testHash("recipient-lot")).isAvailable(),
         "Recipient output lot should be available."
     );
 
@@ -208,7 +209,7 @@ void testConsumeLotAndCreateOutputs() {
 
     try {
         registry.markSpent(
-            "input-lot",
+            nodo::test::testHash("input-lot"),
             "nodo1igor"
         );
     } catch (const std::exception&) {
@@ -252,7 +253,7 @@ void testInvalidSplitIsRejected() {
 
     try {
         registry.consumeLotAndCreateOutputs(
-            "input-lot",
+            nodo::test::testHash("input-lot"),
             "nodo1igor",
             badOutputs
         );
@@ -266,7 +267,7 @@ void testInvalidSplitIsRejected() {
     );
 
     requireCondition(
-        registry.lot("input-lot").isAvailable(),
+        registry.lot(nodo::test::testHash("input-lot")).isAvailable(),
         "Input lot should remain available after failed split."
     );
 }
@@ -284,18 +285,18 @@ void testLockedAndSlashedLotsAreNotSpendable() {
     );
 
     registry.lockForSecurity(
-        "lock-lot",
+        nodo::test::testHash("lock-lot"),
         "nodo1owner",
         100
     );
 
     requireCondition(
-        registry.lot("lock-lot").isLockedForSecurity(),
+        registry.lot(nodo::test::testHash("lock-lot")).isLockedForSecurity(),
         "Lot should be locked for security."
     );
 
     requireCondition(
-        !registry.verifySpendable("lock-lot", "nodo1owner").success(),
+        !registry.verifySpendable(nodo::test::testHash("lock-lot"), "nodo1owner").success(),
         "Locked lot should not be spendable."
     );
 
@@ -305,24 +306,24 @@ void testLockedAndSlashedLotsAreNotSpendable() {
     );
 
     registry.unlockIfMature(
-        "lock-lot",
+        nodo::test::testHash("lock-lot"),
         100
     );
 
     requireCondition(
-        registry.lot("lock-lot").isAvailable(),
+        registry.lot(nodo::test::testHash("lock-lot")).isAvailable(),
         "Mature locked lot should unlock."
     );
 
-    registry.markSlashed("lock-lot");
+    registry.markSlashed(nodo::test::testHash("lock-lot"));
 
     requireCondition(
-        registry.lot("lock-lot").isSlashed(),
+        registry.lot(nodo::test::testHash("lock-lot")).isSlashed(),
         "Lot should be slashed."
     );
 
     requireCondition(
-        !registry.verifySpendable("lock-lot", "nodo1owner").success(),
+        !registry.verifySpendable(nodo::test::testHash("lock-lot"), "nodo1owner").success(),
         "Slashed lot should not be spendable."
     );
 }

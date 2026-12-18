@@ -54,7 +54,7 @@ void testNetworkParametersAreValidAndDeterministic() {
   requireCondition(params.isValid(),
                    "Development network parameters should be valid.");
 
-  requireCondition(!params.deterministicId().empty(),
+  requireCondition(!params.deterministicId().isZero(),
                    "Valid network parameters should have deterministic id.");
 
   const NetworkParameters invalid(nodo::config::NetworkParameterValues{
@@ -72,7 +72,7 @@ void testGenesisConfigBuildsBlockchainAndValidatorRegistry() {
 
   requireCondition(config.isValid(), "Valid genesis config should pass audit.");
 
-  requireCondition(!config.deterministicId().empty(),
+  requireCondition(!config.deterministicId().isZero(),
                    "Valid genesis config should have deterministic id.");
 
   const auto result = GenesisBuilder::build(config);

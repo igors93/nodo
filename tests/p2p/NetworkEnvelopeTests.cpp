@@ -33,8 +33,10 @@ int main() {
         ) == "SLASHING_EVIDENCE_RESPONSE"
     );
     assert(nodo::p2p::networkMessageTypeToString(envelope.messageType()) == "PING");
-    assert(!envelope.messageId().empty());
-    assert(envelope.serialize().find("NetworkEnvelope") != std::string::npos);
+    assert(!envelope.messageId().isZero());
+    const std::string encoded = envelope.encode();
+    assert(encoded.size() > 8 && encoded.compare(0, 4, "NODO") == 0);
+    assert(nodo::p2p::NetworkEnvelope::decode(encoded).messageId() == envelope.messageId());
 
     return 0;
 }

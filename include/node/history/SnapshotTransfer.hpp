@@ -3,6 +3,7 @@
 
 #include "serialization/V1MerkleTree.hpp"
 
+#include "crypto/Hash256.hpp"
 #include <cstdint>
 #include <optional>
 #include <set>
@@ -34,7 +35,7 @@ public:
 
   std::uint64_t chunkCount() const;
   std::uint64_t totalBytes() const;
-  std::string digest() const;
+  crypto::Hash256 digest() const;
   SnapshotChunk chunk(std::uint64_t index) const;
 
 private:
@@ -58,7 +59,7 @@ class SnapshotAssembler {
 public:
   // Rejects (throws) a transfer whose claimed geometry exceeds maxBytes or
   // the v1 leaf limit before any chunk is accepted.
-  SnapshotAssembler(std::string expectedDigest, std::uint64_t claimedTotalBytes,
+  SnapshotAssembler(const crypto::Hash256 &expectedDigest, std::uint64_t claimedTotalBytes,
                     std::uint32_t chunkBytes, std::uint64_t maxBytes);
 
   SnapshotChunkAcceptStatus accept(const SnapshotChunk &chunk);

@@ -1,13 +1,14 @@
 #ifndef NODO_ECONOMICS_TREASURY_APPROVAL_PROOF_HPP
 #define NODO_ECONOMICS_TREASURY_APPROVAL_PROOF_HPP
 
+#include "crypto/Hash256.hpp"
 #include <cstdint>
 #include <string>
 
 namespace nodo::economics {
 
 /*
- * TreasuryApprovalProof produces a deterministic proof string from
+ * TreasuryApprovalProof produces a deterministic proof from
  * the governance approval context: governance proposal ID, treasury proposal
  * ID, decision ID, policy version, and the block at which the decision
  * was made.
@@ -18,16 +19,15 @@ namespace nodo::economics {
  * it against the stored TreasuryApproval.approvalProof. A mismatch means
  * the approval was not produced by GovernanceApprovalBridge.
  *
- * Format:
- *   treasury-approval:<governanceProposalId>:<treasuryProposalId>
- *                     :<decisionId>:<policyVersion>:<decidedAtBlock>
+ * Proof: H("TREASURY/APPROVAL-PROOF", governance proposal ID || treasury
+ * proposal ID || decision ID || policy version || decision block).
  */
 class TreasuryApprovalProof {
 public:
-    static std::string build(
-        const std::string& governanceProposalId,
-        const std::string& treasuryProposalId,
-        const std::string& decisionId,
+    static crypto::Hash256 build(
+        const crypto::Hash256& governanceProposalId,
+        const crypto::Hash256& treasuryProposalId,
+        const crypto::Hash256& decisionId,
         const std::string& policyVersion,
         std::uint64_t decidedAtBlock
     );

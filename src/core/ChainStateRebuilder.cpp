@@ -164,11 +164,6 @@ StateRebuildReport ChainStateRebuilder::auditBlockchain(
         }
 
         for (const auto& record : block.records()) {
-            if (!record.isValid()) {
-                report.markFailure("Invalid LedgerRecord found during rebuild audit.");
-                return report;
-            }
-
             report.incrementLedgerRecordCount();
 
             if (record.type() == LedgerRecordType::MINT) {
@@ -220,7 +215,7 @@ State ChainStateRebuilder::rebuildStateFromGenesisRewardRecords(
             }
 
             economics::GenesisRewardRecord genesisRewardRecord =
-                economics::GenesisRewardRecord::deserialize(record.payload());
+                economics::GenesisRewardRecord::decode(record.payload());
 
             rebuiltState.applyGenesisRewardRecord(genesisRewardRecord);
         }
@@ -259,7 +254,7 @@ State ChainStateRebuilder::rebuildStateFromLedgerRecords(
         for (const auto& record : block.records()) {
             if (record.type() == LedgerRecordType::MINT) {
                 economics::MintRecord mintRecord =
-                    economics::MintRecord::deserialize(record.payload());
+                    economics::MintRecord::decode(record.payload());
 
                 rebuiltState.applyMintRecord(mintRecord);
                 continue;
@@ -267,7 +262,7 @@ State ChainStateRebuilder::rebuildStateFromLedgerRecords(
 
             if (record.type() == LedgerRecordType::GENESIS_REWARD) {
                 economics::GenesisRewardRecord genesisRewardRecord =
-                    economics::GenesisRewardRecord::deserialize(record.payload());
+                    economics::GenesisRewardRecord::decode(record.payload());
 
                 rebuiltState.applyGenesisRewardRecord(genesisRewardRecord);
                 continue;
@@ -275,7 +270,7 @@ State ChainStateRebuilder::rebuildStateFromLedgerRecords(
 
             if (record.type() == LedgerRecordType::TRANSACTION) {
                 Transaction transaction =
-                    Transaction::deserialize(record.payload());
+                    Transaction::decode(record.payload());
 
                 if (transaction.type() != TransactionType::TRANSFER) {
                     throw std::logic_error("Unsupported transaction type during State rebuild.");

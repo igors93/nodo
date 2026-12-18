@@ -102,7 +102,7 @@ p2p::PeerMetadata peer(const std::string& nodeId, std::uint16_t port) {
     return p2p::PeerMetadata(
         nodeId,
         p2p::PeerEndpoint("127.0.0.1", port),
-        "fingerprint-" + nodeId,
+        nodo::test::testHash("fingerprint-" + nodeId),
         kNow,
         kNow,
         0,
@@ -140,7 +140,7 @@ p2p::NetworkEnvelope envelopeFor(
         sender,
         announcedAt,
         60,
-        announcement.serialize()
+        announcement.encode()
     );
 }
 
@@ -155,13 +155,13 @@ void testVerifiedEvidenceTravelsBetweenPeers() {
     p2p::LoopbackTransport transportB(bus);
     p2p::GossipMesh meshA(
         p2p::GossipMeshConfig(
-            "node-a", "localnet", "chain-localnet", "1", "genesis", 60, 4, 100, 50
+            "node-a", "localnet", "chain-localnet", "1", nodo::test::testHash("genesis"), 60, 4, 100, 50
         ),
         transportA
     );
     p2p::GossipMesh meshB(
         p2p::GossipMeshConfig(
-            "node-b", "localnet", "chain-localnet", "1", "genesis", 60, 4, 100, 50
+            "node-b", "localnet", "chain-localnet", "1", nodo::test::testHash("genesis"), 60, 4, 100, 50
         ),
         transportB
     );
@@ -175,7 +175,7 @@ void testVerifiedEvidenceTravelsBetweenPeers() {
     );
     assert(meshA.broadcast(
         p2p::NetworkMessageType::SLASHING_EVIDENCE_ANNOUNCE,
-        announcement.serialize(),
+        announcement.encode(),
         kNow
     ).acceptedCount() == 1);
     assert(meshA.flushOutbound(kNow).acceptedCount() == 1);
@@ -240,7 +240,7 @@ void testIdentityBindingAndRateLimit() {
         60,
         node::SlashingEvidenceAnnouncement(
             "localnet", "chain-localnet", "node-a", evidence, kNow
-        ).serialize()
+        ).encode()
     );
     assert(!admission.admit(
         wrongSender,

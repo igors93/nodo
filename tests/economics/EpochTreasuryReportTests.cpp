@@ -1,6 +1,7 @@
 #include "economics/EpochTreasuryReport.hpp"
 #include "economics/TreasurySpendRecord.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -18,7 +19,7 @@ TreasurySpendRecord validRecord(
     std::int64_t balanceBefore
 ) {
     return TreasurySpendRecord(
-        id, "prop-" + id, "recipient-addr",
+        nodo::test::testHash(id), nodo::test::testHash("prop-" + id), "recipient-addr",
         Amount::fromRawUnits(amountRaw),
         "fund validator", 10, 1,
         Amount::fromRawUnits(balanceBefore),
@@ -69,7 +70,7 @@ void testReportSumsTreasurySpendAmount() {
 // fromStoredFields reconstructs a valid report.
 void testFromStoredFieldsIsValid() {
     const auto r = EpochTreasuryReport::fromStoredFields(
-        2, Amount::fromRawUnits(15000), 3
+        2, Amount::fromRawUnits(15000), 3, nodo::test::testHash("stored-spends")
     );
     assert(r.isValid());
     assert(r.epoch() == 2);
@@ -87,7 +88,7 @@ void testPersistedMismatchOnTotalDetectable() {
 
     // Persisted report claims a different total.
     const auto persisted = EpochTreasuryReport::fromStoredFields(
-        0, Amount::fromRawUnits(99999), 1  // wrong total
+        0, Amount::fromRawUnits(99999), 1, nodo::test::testHash("stored-spends")  // wrong total
     );
     assert(persisted.isValid());
 
@@ -105,7 +106,7 @@ void testPersistedMismatchOnCountDetectable() {
 
     // Persisted report claims a different count.
     const auto persisted = EpochTreasuryReport::fromStoredFields(
-        0, Amount::fromRawUnits(5000), 2  // wrong count
+        0, Amount::fromRawUnits(5000), 2, nodo::test::testHash("stored-spends")  // wrong count
     );
     assert(persisted.isValid());
 

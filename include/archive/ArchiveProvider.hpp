@@ -2,6 +2,7 @@
 #define NODO_ARCHIVE_ARCHIVE_PROVIDER_HPP
 
 #include "config/HistoryParameters.hpp"
+#include "crypto/Hash256.hpp"
 #include "crypto/KeyPair.hpp"
 #include "crypto/Signature.hpp"
 
@@ -33,7 +34,6 @@ struct ArchiveProviderRegistrationFields {
  */
 class ArchiveProviderRegistration {
 public:
-  static constexpr const char *SCHEMA = "NODO_ARCHIVE_PROVIDER_REGISTRATION_V2";
   static constexpr std::size_t kMaxEncodedBytes = 4096;
 
   ArchiveProviderRegistration();
@@ -51,7 +51,7 @@ public:
   std::uint64_t maxSlots(const config::HistoryParameters &parameters) const;
 
   std::vector<unsigned char> encodeBody() const;
-  std::string registrationId() const;
+  crypto::Hash256 registrationId() const;
   std::vector<unsigned char> encode() const;
   static ArchiveProviderRegistration decode(const std::vector<unsigned char> &bytes);
 
@@ -71,7 +71,7 @@ struct ArchiveProviderRecord {
   // H(providerId, hash of the block finalized at activationHeight). Unknown
   // at registration time, so a provider cannot grind keys to land on a
   // chosen segment.
-  std::string assignmentKey;
+  crypto::Hash256 assignmentKey;
   std::uint32_t successfulEpochStreak = 0;
   std::uint32_t consecutiveFailedEpochs = 0;
   std::uint64_t removedAtHeight = 0;
@@ -105,7 +105,7 @@ public:
 
   // Activates every pending provider whose activation height is `height`,
   // keyed by the hash of the block finalized at that height.
-  std::size_t activateAt(std::uint64_t height, const std::string &blockHash);
+  std::size_t activateAt(std::uint64_t height, const crypto::Hash256 &blockHash);
 
   bool remove(const std::string &providerId, std::uint64_t height,
               const std::string &reason);
@@ -115,7 +115,7 @@ public:
   std::vector<const ArchiveProviderRecord *> activeProviders() const;
   std::size_t size() const;
   const std::string &chainId() const;
-  std::string digest() const;
+  crypto::Hash256 digest() const;
 
 private:
   std::string m_chainId;

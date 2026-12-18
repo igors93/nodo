@@ -85,7 +85,7 @@ node::NodeRuntime startRuntime(const config::GenesisConfig &genesis) {
 
 p2p::PeerMetadata peerMetadata(const std::string &nodeId, std::uint16_t port) {
   return p2p::PeerMetadata(nodeId, p2p::PeerEndpoint("127.0.0.1", port),
-                           nodeId + "-identity", kTimestamp, kTimestamp, 0,
+                           nodo::test::testHash(nodeId + "-identity"), kTimestamp, kTimestamp, 0,
                            false);
 }
 
@@ -210,7 +210,7 @@ void sendVoteToConsensusPeer(TwoPeerConsensusNetwork &network,
                              std::int64_t now) {
   require(network.peerMesh
                   .broadcast(p2p::NetworkMessageType::VALIDATOR_VOTE,
-                             vote.serialize(), now)
+                             vote.encode(), now)
                   .acceptedCount() == 1,
           "Remote peer must enqueue validator vote for the consensus mesh.");
   require(network.peerMesh.flushOutbound(now).acceptedCount() == 1,
@@ -288,7 +288,7 @@ void testConflictingVoteCreatesEvidenceImmediately() {
   require(evidenceMessages.size() == 1,
           "Accepted conflict evidence must be gossiped immediately.");
   const node::SlashingEvidenceAnnouncement announcement =
-      node::SlashingEvidenceAnnouncement::deserialize(
+      node::SlashingEvidenceAnnouncement::decode(
           evidenceMessages.front().payload());
   require(announcement.evidence().evidenceId() == stored.front().evidenceId(),
           "Gossiped evidence must match the stored double-vote evidence.");

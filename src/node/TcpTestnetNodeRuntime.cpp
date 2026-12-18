@@ -98,7 +98,7 @@ TcpTestnetNodeRuntimeConfig::TcpTestnetNodeRuntimeConfig()
 TcpTestnetNodeRuntimeConfig::TcpTestnetNodeRuntimeConfig(
     std::string nodeId, std::string host, std::uint16_t port,
     std::string networkId, std::string chainId, std::string protocolVersion,
-    std::string genesisId, std::filesystem::path dataDirectory,
+    crypto::Hash256 genesisId, std::filesystem::path dataDirectory,
     std::uint32_t defaultTtlSeconds,
     std::size_t invalidMessageQuarantineThreshold,
     std::uint32_t maxGossipMessagesPerPeerWindow,
@@ -107,7 +107,7 @@ TcpTestnetNodeRuntimeConfig::TcpTestnetNodeRuntimeConfig(
     : m_nodeId(std::move(nodeId)), m_host(std::move(host)), m_port(port),
       m_networkId(std::move(networkId)), m_chainId(std::move(chainId)),
       m_protocolVersion(std::move(protocolVersion)),
-      m_genesisId(std::move(genesisId)),
+      m_genesisId(genesisId),
       m_dataDirectory(std::move(dataDirectory)),
       m_defaultTtlSeconds(defaultTtlSeconds),
       m_invalidMessageQuarantineThreshold(invalidMessageQuarantineThreshold),
@@ -129,7 +129,7 @@ const std::string &TcpTestnetNodeRuntimeConfig::chainId() const {
 const std::string &TcpTestnetNodeRuntimeConfig::protocolVersion() const {
   return m_protocolVersion;
 }
-const std::string &TcpTestnetNodeRuntimeConfig::genesisId() const {
+const crypto::Hash256 &TcpTestnetNodeRuntimeConfig::genesisId() const {
   return m_genesisId;
 }
 const std::filesystem::path &
@@ -163,7 +163,7 @@ std::filesystem::path TcpTestnetNodeRuntimeConfig::peersFilePath() const {
 bool TcpTestnetNodeRuntimeConfig::isValid() const {
   return isSafeScalar(m_nodeId) && isSafeScalar(m_host) &&
          isSafeScalar(m_networkId) && isSafeScalar(m_chainId) &&
-         isSafeScalar(m_protocolVersion) && !m_genesisId.empty() &&
+         isSafeScalar(m_protocolVersion) && !m_genesisId.isZero() &&
          !m_dataDirectory.empty() && m_defaultTtlSeconds > 0 &&
          m_invalidMessageQuarantineThreshold > 0;
 }
@@ -176,31 +176,31 @@ TcpTestnetPeerFileEntry::TcpTestnetPeerFileEntry()
 
 TcpTestnetPeerFileEntry::TcpTestnetPeerFileEntry(
     std::string nodeId, p2p::PeerEndpoint endpoint,
-    std::string publicKeyFingerprint)
+    crypto::Hash256 publicKeyFingerprint)
     : m_nodeId(std::move(nodeId)), m_endpoint(std::move(endpoint)),
-      m_publicKeyFingerprint(std::move(publicKeyFingerprint)),
+      m_publicKeyFingerprint(publicKeyFingerprint),
       m_hasPersistentState(false), m_firstSeenAt(0), m_lastSeenAt(0),
       m_score(0), m_quarantined(false), m_invalidMessageCount(0),
       m_bannedUntil(0), m_banReason(""), m_escalationCount(0) {}
 
 TcpTestnetPeerFileEntry::TcpTestnetPeerFileEntry(
     std::string nodeId, p2p::PeerEndpoint endpoint,
-    std::string publicKeyFingerprint, std::int64_t firstSeenAt,
+    crypto::Hash256 publicKeyFingerprint, std::int64_t firstSeenAt,
     std::int64_t lastSeenAt, std::int32_t score, bool quarantined,
     std::size_t invalidMessageCount)
     : TcpTestnetPeerFileEntry(std::move(nodeId), std::move(endpoint),
-                              std::move(publicKeyFingerprint), firstSeenAt,
+                              publicKeyFingerprint, firstSeenAt,
                               lastSeenAt, score, quarantined,
                               invalidMessageCount, 0, "", 0) {}
 
 TcpTestnetPeerFileEntry::TcpTestnetPeerFileEntry(
     std::string nodeId, p2p::PeerEndpoint endpoint,
-    std::string publicKeyFingerprint, std::int64_t firstSeenAt,
+    crypto::Hash256 publicKeyFingerprint, std::int64_t firstSeenAt,
     std::int64_t lastSeenAt, std::int32_t score, bool quarantined,
     std::size_t invalidMessageCount, std::int64_t bannedUntil,
     std::string banReason, std::size_t escalationCount)
     : m_nodeId(std::move(nodeId)), m_endpoint(std::move(endpoint)),
-      m_publicKeyFingerprint(std::move(publicKeyFingerprint)),
+      m_publicKeyFingerprint(publicKeyFingerprint),
       m_hasPersistentState(true), m_firstSeenAt(firstSeenAt),
       m_lastSeenAt(lastSeenAt), m_score(score), m_quarantined(quarantined),
       m_invalidMessageCount(invalidMessageCount), m_bannedUntil(bannedUntil),
@@ -210,7 +210,7 @@ const std::string &TcpTestnetPeerFileEntry::nodeId() const { return m_nodeId; }
 const p2p::PeerEndpoint &TcpTestnetPeerFileEntry::endpoint() const {
   return m_endpoint;
 }
-const std::string &TcpTestnetPeerFileEntry::publicKeyFingerprint() const {
+const crypto::Hash256 &TcpTestnetPeerFileEntry::publicKeyFingerprint() const {
   return m_publicKeyFingerprint;
 }
 bool TcpTestnetPeerFileEntry::hasPersistentState() const {
@@ -239,7 +239,7 @@ std::size_t TcpTestnetPeerFileEntry::escalationCount() const {
 
 bool TcpTestnetPeerFileEntry::isValid() const {
   const bool identityValid = isSafeScalar(m_nodeId) && m_endpoint.isValid() &&
-                             isSafeScalar(m_publicKeyFingerprint);
+                             !m_publicKeyFingerprint.isZero();
   return identityValid &&
          (!m_hasPersistentState ||
           (m_firstSeenAt > 0 && m_lastSeenAt >= m_firstSeenAt &&
@@ -250,7 +250,7 @@ bool TcpTestnetPeerFileEntry::isValid() const {
 std::string TcpTestnetPeerFileEntry::serialize() const {
   std::ostringstream output;
   output << m_nodeId << " " << m_endpoint.host() << " " << m_endpoint.port()
-         << " " << m_publicKeyFingerprint;
+         << " " << m_publicKeyFingerprint.toHex();
   if (m_hasPersistentState) {
     output << " " << m_firstSeenAt << " " << m_lastSeenAt << " " << m_score
            << " " << (m_quarantined ? 1 : 0) << " " << m_invalidMessageCount
@@ -275,15 +275,17 @@ TcpTestnetPeerFileEntry::parseLine(const std::string &line) {
     throw std::invalid_argument("Peer file line is malformed.");
   }
 
+  const crypto::Hash256 fingerprint =
+      crypto::Hash256::parseHex(fields[3], "publicKeyFingerprint");
   TcpTestnetPeerFileEntry entry;
   if (fields.size() == 4) {
     entry = TcpTestnetPeerFileEntry(
         fields[0], p2p::PeerEndpoint(fields[1], parsePort(fields[2])),
-        fields[3]);
+        fingerprint);
   } else if (fields.size() == 9) {
     entry = TcpTestnetPeerFileEntry(
         fields[0], p2p::PeerEndpoint(fields[1], parsePort(fields[2])),
-        fields[3], parseInt64(fields[4], "firstSeenAt"),
+        fingerprint, parseInt64(fields[4], "firstSeenAt"),
         parseInt64(fields[5], "lastSeenAt"), parseInt32(fields[6], "score"),
         parseBool(fields[7]), parseSize(fields[8], "invalidMessageCount"));
   } else {
@@ -292,7 +294,7 @@ TcpTestnetPeerFileEntry::parseLine(const std::string &line) {
         fields.size() == 12 ? parseSize(fields[11], "escalationCount") : 0;
     entry = TcpTestnetPeerFileEntry(
         fields[0], p2p::PeerEndpoint(fields[1], parsePort(fields[2])),
-        fields[3], parseInt64(fields[4], "firstSeenAt"),
+        fingerprint, parseInt64(fields[4], "firstSeenAt"),
         parseInt64(fields[5], "lastSeenAt"), parseInt32(fields[6], "score"),
         parseBool(fields[7]), parseSize(fields[8], "invalidMessageCount"),
         parseInt64(fields[9], "bannedUntil"), banReason, escalationCount);

@@ -76,13 +76,13 @@ void testSupplyDomainRoundTrip() {
 
 void testBurnsDomainRoundTrip() {
   const std::vector<economics::BurnRecord> burns = {
-      economics::BurnRecord("burn-b", 10, 1, "addr-1",
+      economics::BurnRecord(nodo::test::testHash("burn-b"), 10, 1, "addr-1",
                             utils::Amount::fromRawUnits(500), "fee burn",
                             economics::BurnType::FEE_BURN),
-      economics::BurnRecord("burn-a", 20, 2, "addr-2",
+      economics::BurnRecord(nodo::test::testHash("burn-a"), 20, 2, "addr-2",
                             utils::Amount::fromRawUnits(750), "slash burn",
                             economics::BurnType::SLASH_BURN),
-      economics::BurnRecord("burn-c", 30, 3, "addr-3",
+      economics::BurnRecord(nodo::test::testHash("burn-c"), 30, 3, "addr-3",
                             utils::Amount::fromRawUnits(250),
                             "voluntary burn",
                             economics::BurnType::VOLUNTARY_BURN)};
@@ -91,8 +91,8 @@ void testBurnsDomainRoundTrip() {
   const std::vector<economics::BurnRecord> decoded =
       node::BurnsDomainCodec::decode(encoded);
   require(decoded.size() == 3, "burns round-trip must preserve record count");
-  require(decoded[0].burnId() == "burn-a" && decoded[1].burnId() == "burn-b" &&
-              decoded[2].burnId() == "burn-c",
+  require(decoded[0].burnId() == nodo::test::testHash("burn-a") && decoded[1].burnId() == nodo::test::testHash("burn-b") &&
+              decoded[2].burnId() == nodo::test::testHash("burn-c"),
           "burns must be canonically ordered by burnId regardless of input "
           "order");
   require(decoded[1].burnType() == economics::BurnType::FEE_BURN &&
@@ -152,9 +152,9 @@ node::StakingRegistry buildStakingFixture() {
   unbonding.status = node::StakePositionStatus::UNBONDING;
 
   node::StakeLifecycleRecord record;
-  record.recordId = "lifecycle-1";
+  record.recordId = nodo::test::testHash("lifecycle-1");
   record.action = "deposit";
-  record.transactionId = "tx-1";
+  record.transactionId = nodo::test::testHash("tx-1");
   record.ownerAddress = "owner-1";
   record.validatorAddress = "validator-1";
   record.amount = utils::Amount::fromRawUnits(1000);
@@ -218,16 +218,16 @@ void testStakingDomainRoundTrip() {
 node::GovernanceExecutor buildGovernanceFixture() {
   std::vector<node::GovernanceParameterChange> applied = {
       node::GovernanceParameterChange(
-          "proposal-applied", node::GovernanceParameterTarget::MINIMUM_FEE_RAW,
+          nodo::test::testHash("proposal-applied"), node::GovernanceParameterTarget::MINIMUM_FEE_RAW,
           "100", "250", 500, kTimestamp)};
   std::vector<node::GovernanceParameterChange> pending = {
       node::GovernanceParameterChange::pending(
-          "proposal-pending",
+          nodo::test::testHash("proposal-pending"),
           node::GovernanceParameterTarget::MINIMUM_VALIDATOR_COUNT, "5",
           900)};
 
   node::GovernanceExecutor::ProposalRecord parameterProposal;
-  parameterProposal.proposalId = "proposal-executed";
+  parameterProposal.proposalId = nodo::test::testHash("proposal-executed");
   parameterProposal.proposerAddress = "proposer-1";
   parameterProposal.payload = core::GovernanceProposalPayload::parameterChange(
       "Lower fee", "Reduce the minimum transaction fee", "MINIMUM_FEE_RAW",
@@ -239,7 +239,7 @@ node::GovernanceExecutor buildGovernanceFixture() {
   parameterProposal.totalEligibleWeight = 1000;
   parameterProposal.status = node::GovernanceProposalStatus::EXECUTED;
   parameterProposal.finalTally = node::GovernanceTallySnapshot(
-      "proposal-executed", 700, 100, 50, 850, 1000, true, true);
+      nodo::test::testHash("proposal-executed"), 700, 100, 50, 850, 1000, true, true);
   parameterProposal.decidedAtHeight = 200;
   parameterProposal.decidedAt = kTimestamp + 200;
   parameterProposal.executedAtHeight = 201;
@@ -247,14 +247,14 @@ node::GovernanceExecutor buildGovernanceFixture() {
   parameterProposal.executionDetail = "applied at height 201";
   parameterProposal.votes = {
       {"validator-a", core::GovernanceVoteChoice::YES, 400, 150,
-       kTimestamp + 150, "tx-vote-a"},
+       kTimestamp + 150, nodo::test::testHash("tx-vote-a")},
       {"validator-b", core::GovernanceVoteChoice::NO, 100, 160,
-       kTimestamp + 160, "tx-vote-b"},
+       kTimestamp + 160, nodo::test::testHash("tx-vote-b")},
       {"validator-c", core::GovernanceVoteChoice::ABSTAIN, 50, 170,
-       kTimestamp + 170, "tx-vote-c"}};
+       kTimestamp + 170, nodo::test::testHash("tx-vote-c")}};
 
   node::GovernanceExecutor::ProposalRecord treasuryProposal;
-  treasuryProposal.proposalId = "proposal-treasury";
+  treasuryProposal.proposalId = nodo::test::testHash("proposal-treasury");
   treasuryProposal.proposerAddress = "proposer-2";
   treasuryProposal.payload = core::GovernanceProposalPayload::treasurySpend(
       "Fund grant", "Pay a community grant", "recipient-address", 5000);
@@ -265,14 +265,14 @@ node::GovernanceExecutor buildGovernanceFixture() {
   treasuryProposal.totalEligibleWeight = 1000;
   treasuryProposal.status = node::GovernanceProposalStatus::QUEUED_FOR_EXECUTION;
   treasuryProposal.finalTally = node::GovernanceTallySnapshot(
-      "proposal-treasury", 900, 0, 0, 900, 1000, true, true);
+      nodo::test::testHash("proposal-treasury"), 900, 0, 0, 900, 1000, true, true);
   treasuryProposal.decidedAtHeight = 400;
   treasuryProposal.decidedAt = kTimestamp + 400;
   treasuryProposal.treasuryExecutableAtHeight = 500;
   treasuryProposal.treasuryBalanceBeforeExecution =
       utils::Amount::fromRawUnits(1'000'000);
   treasuryProposal.votes = {{"validator-a", core::GovernanceVoteChoice::YES,
-                             900, 350, kTimestamp + 350, "tx-vote-d"}};
+                             900, 350, kTimestamp + 350, nodo::test::testHash("tx-vote-d")}};
 
   return node::GovernanceExecutor::restore(
       std::move(applied), std::move(pending),
@@ -300,7 +300,7 @@ void testGovernanceDomainRoundTrip() {
   bool foundExecuted = false;
   bool foundTreasury = false;
   for (const auto &proposal : proposals) {
-    if (proposal.proposalId == "proposal-executed") {
+    if (proposal.proposalId == nodo::test::testHash("proposal-executed")) {
       foundExecuted = true;
       require(proposal.executionDetail == "applied at height 201",
               "executionDetail must survive round-trip (dropped by the old "
@@ -320,7 +320,7 @@ void testGovernanceDomainRoundTrip() {
         }
       }
     }
-    if (proposal.proposalId == "proposal-treasury") {
+    if (proposal.proposalId == nodo::test::testHash("proposal-treasury")) {
       foundTreasury = true;
       require(proposal.treasuryExecutableAtHeight == 500,
               "treasuryExecutableAtHeight must survive round-trip (absent "
@@ -437,8 +437,8 @@ consensus::ValidatorPenaltyLedger buildSlashingFixture() {
   const consensus::ValidatorPenaltyPolicy policy(3000, 5000, 20, false);
 
   const consensus::SlashingEvidenceRecord warningEvidence(
-      "evidence-warning", consensus::SlashingEvidenceType::INVALID_SIGNATURE,
-      deterministicValidatorAddress("codec-slashing-warned"), "payload-hash-1",
+      nodo::test::testHash("evidence-warning"), consensus::SlashingEvidenceType::INVALID_SIGNATURE,
+      deterministicValidatorAddress("codec-slashing-warned"), nodo::test::testHash("payload-hash-1"),
       consensus::SlashingEvidenceSeverity::WARNING, kTimestamp);
   const consensus::ValidatorPenaltyDecision warningDecision =
       consensus::ValidatorPenaltyDecision::create(warningEvidence, policy,
@@ -447,9 +447,9 @@ consensus::ValidatorPenaltyLedger buildSlashingFixture() {
           "slashing fixture warning decision must apply");
 
   const consensus::SlashingEvidenceRecord slashEvidence(
-      "evidence-slash", consensus::SlashingEvidenceType::DOUBLE_VOTE,
+      nodo::test::testHash("evidence-slash"), consensus::SlashingEvidenceType::DOUBLE_VOTE,
       deterministicValidatorAddress("codec-slashing-slashed"),
-      "payload-hash-2", consensus::SlashingEvidenceSeverity::SLASHABLE,
+      nodo::test::testHash("payload-hash-2"), consensus::SlashingEvidenceSeverity::SLASHABLE,
       kTimestamp + 1);
   const consensus::ValidatorPenaltyDecision slashDecision =
       consensus::ValidatorPenaltyDecision::create(slashEvidence, policy,
@@ -513,7 +513,7 @@ void testProtocolDomainCodecFullStateRoundTrip() {
   state.penaltyLedger = buildSlashingFixture();
   state.supply = utils::Amount::fromRawUnits(987654321);
   state.burns = {economics::BurnRecord(
-      "full-state-burn", 5, 0, "addr-full",
+      nodo::test::testHash("full-state-burn"), 5, 0, "addr-full",
       utils::Amount::fromRawUnits(42), "fee burn",
       economics::BurnType::FEE_BURN)};
 

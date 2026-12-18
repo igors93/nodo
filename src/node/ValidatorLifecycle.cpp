@@ -1,4 +1,5 @@
 #include "node/ValidatorLifecycle.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <stdexcept>
@@ -82,35 +83,37 @@ std::string lifecycleStatusFor(
     return ValidatorLifecycle::ACTIVE_STATUS;
 }
 
-std::string sourceDigestForValidator(
+crypto::Hash256 sourceDigestForValidator(
     const std::string& validatorAddress,
     const std::vector<LockedStakePosition>& positions,
     const std::vector<ProtectionRewardSettlement>& settlements,
     const std::vector<StakePenaltyRecord>& penalties
 ) {
-    std::ostringstream digest;
-
-    digest << "validator=" << validatorAddress;
-
+    std::vector<LockedStakePosition> ownPositions;
     for (const LockedStakePosition& position : positions) {
         if (position.ownerAddress() == validatorAddress) {
-            digest << "|locked=" << position.serialize();
+            ownPositions.push_back(position);
         }
     }
-
+    std::vector<ProtectionRewardSettlement> ownSettlements;
     for (const ProtectionRewardSettlement& settlement : settlements) {
         if (settlement.validatorAddress() == validatorAddress) {
-            digest << "|settlement=" << settlement.serialize();
+            ownSettlements.push_back(settlement);
         }
     }
-
+    std::vector<StakePenaltyRecord> ownPenalties;
     for (const StakePenaltyRecord& penalty : penalties) {
         if (penalty.validatorAddress() == validatorAddress) {
-            digest << "|penalty=" << penalty.serialize();
+            ownPenalties.push_back(penalty);
         }
     }
 
-    return digest.str();
+    serialization::CanonicalWriter writer;
+    serialization::writeAccount(writer, validatorAddress);
+    writer.writeHash(serialization::listDigest("AUDIT/LOCKED-STAKE", ownPositions));
+    writer.writeHash(serialization::listDigest("AUDIT/SETTLEMENTS", ownSettlements));
+    writer.writeHash(serialization::listDigest("AUDIT/STAKE-PENALTIES", ownPenalties));
+    return crypto::taggedHash("AUDIT/LIFECYCLE-SOURCE", writer.bytes());
 }
 
 utils::Amount totalLockedStake(
@@ -149,20 +152,10 @@ utils::Amount totalSlashingPenalties(
     return total;
 }
 
-std::string lifecycleDigest(
+crypto::Hash256 lifecycleDigest(
     const std::vector<ValidatorLifecycleRecord>& records
 ) {
-    std::ostringstream digest;
-
-    if (records.empty()) {
-        return "NO_VALIDATOR_LIFECYCLE_RECORDS";
-    }
-
-    for (const ValidatorLifecycleRecord& record : records) {
-        digest << record.serialize();
-    }
-
-    return digest.str();
+    return serialization::listDigest("AUDIT/LIFECYCLE", records);
 }
 
 } // namespace
@@ -177,7 +170,7 @@ ValidatorLifecycleRecord::ValidatorLifecycleRecord()
       m_slashingPenalty(),
       m_securityScore(0),
       m_reason(""),
-      m_sourceDigest("") {}
+      m_sourceDigest() {}
 
 ValidatorLifecycleRecord::ValidatorLifecycleRecord(
     std::string validatorAddress,
@@ -189,7 +182,7 @@ ValidatorLifecycleRecord::ValidatorLifecycleRecord(
     utils::Amount slashingPenalty,
     std::uint16_t securityScore,
     std::string reason,
-    std::string sourceDigest
+    crypto::Hash256 sourceDigest
 )
     : m_validatorAddress(std::move(validatorAddress)),
       m_blockHeight(blockHeight),
@@ -211,7 +204,7 @@ utils::Amount ValidatorLifecycleRecord::earnedReward() const { return m_earnedRe
 utils::Amount ValidatorLifecycleRecord::slashingPenalty() const { return m_slashingPenalty; }
 std::uint16_t ValidatorLifecycleRecord::securityScore() const { return m_securityScore; }
 const std::string& ValidatorLifecycleRecord::reason() const { return m_reason; }
-const std::string& ValidatorLifecycleRecord::sourceDigest() const { return m_sourceDigest; }
+const crypto::Hash256& ValidatorLifecycleRecord::sourceDigest() const { return m_sourceDigest; }
 
 bool ValidatorLifecycleRecord::active() const { return m_lifecycleStatus == ValidatorLifecycle::ACTIVE_STATUS; }
 bool ValidatorLifecycleRecord::jailed() const { return m_lifecycleStatus == ValidatorLifecycle::JAILED_STATUS; }
@@ -228,26 +221,26 @@ bool ValidatorLifecycleRecord::isValid() const {
            m_securityScore >= SECURITY_SCORE_MIN &&
            m_securityScore <= SECURITY_SCORE_MAX &&
            m_reason == ValidatorLifecycle::LIFECYCLE_REASON &&
-           !m_sourceDigest.empty();
+           !m_sourceDigest.isZero();
 }
 
-std::string ValidatorLifecycleRecord::serialize() const {
-    std::ostringstream oss;
+std::string ValidatorLifecycleRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_validatorAddress);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt64(m_epochIndex);
+  writer.writeString(m_lifecycleStatus);
+  writer.writeInt64(m_lockedStake.rawUnits());
+  writer.writeInt64(m_earnedReward.rawUnits());
+  writer.writeInt64(m_slashingPenalty.rawUnits());
+  writer.writeUInt16(m_securityScore);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceDigest);
+  return writer.byteString();
+}
 
-    oss << "ValidatorLifecycleRecord{"
-        << "validatorAddress=" << m_validatorAddress
-        << ";blockHeight=" << m_blockHeight
-        << ";epochIndex=" << m_epochIndex
-        << ";lifecycleStatus=" << m_lifecycleStatus
-        << ";lockedStakeRawUnits=" << m_lockedStake.rawUnits()
-        << ";earnedRewardRawUnits=" << m_earnedReward.rawUnits()
-        << ";slashingPenaltyRawUnits=" << m_slashingPenalty.rawUnits()
-        << ";securityScore=" << m_securityScore
-        << ";reason=" << m_reason
-        << ";sourceDigest=" << m_sourceDigest
-        << "}";
-
-    return oss.str();
+crypto::Hash256 ValidatorLifecycleRecord::digest() const {
+  return crypto::taggedHash("AUDIT/ValidatorLifecycleRecord", encode());
 }
 
 EpochAccountingRecord::EpochAccountingRecord()
@@ -262,7 +255,7 @@ EpochAccountingRecord::EpochAccountingRecord()
       m_totalEarnedRewards(),
       m_totalSlashingPenalties(),
       m_reason(ValidatorLifecycle::NOT_EVALUATED_REASON),
-      m_sourceLifecycleDigest("") {}
+      m_sourceLifecycleDigest() {}
 
 EpochAccountingRecord::EpochAccountingRecord(
     std::string status,
@@ -276,7 +269,7 @@ EpochAccountingRecord::EpochAccountingRecord(
     utils::Amount totalEarnedRewards,
     utils::Amount totalSlashingPenalties,
     std::string reason,
-    std::string sourceLifecycleDigest
+    crypto::Hash256 sourceLifecycleDigest
 )
     : m_status(std::move(status)),
       m_blockHeight(blockHeight),
@@ -303,7 +296,7 @@ utils::Amount EpochAccountingRecord::totalLockedStake() const { return m_totalLo
 utils::Amount EpochAccountingRecord::totalEarnedRewards() const { return m_totalEarnedRewards; }
 utils::Amount EpochAccountingRecord::totalSlashingPenalties() const { return m_totalSlashingPenalties; }
 const std::string& EpochAccountingRecord::reason() const { return m_reason; }
-const std::string& EpochAccountingRecord::sourceLifecycleDigest() const { return m_sourceLifecycleDigest; }
+const crypto::Hash256& EpochAccountingRecord::sourceLifecycleDigest() const { return m_sourceLifecycleDigest; }
 
 bool EpochAccountingRecord::active() const { return m_status == "ACTIVE" && isValid(); }
 
@@ -324,28 +317,28 @@ bool EpochAccountingRecord::isValid() const {
            !m_totalEarnedRewards.isNegative() &&
            !m_totalSlashingPenalties.isNegative() &&
            m_reason == ValidatorLifecycle::EPOCH_ACCOUNTING_REASON &&
-           !m_sourceLifecycleDigest.empty();
+           !m_sourceLifecycleDigest.isZero();
 }
 
-std::string EpochAccountingRecord::serialize() const {
-    std::ostringstream oss;
+std::string EpochAccountingRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt64(m_epochIndex);
+  writer.writeUInt64(m_epochStartBlock);
+  writer.writeUInt64(m_epochEndBlock);
+  writer.writeUInt64(m_validatorCount);
+  writer.writeUInt64(m_activeValidatorCount);
+  writer.writeInt64(m_totalLockedStake.rawUnits());
+  writer.writeInt64(m_totalEarnedRewards.rawUnits());
+  writer.writeInt64(m_totalSlashingPenalties.rawUnits());
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceLifecycleDigest);
+  return writer.byteString();
+}
 
-    oss << "EpochAccountingRecord{"
-        << "status=" << m_status
-        << ";blockHeight=" << m_blockHeight
-        << ";epochIndex=" << m_epochIndex
-        << ";epochStartBlock=" << m_epochStartBlock
-        << ";epochEndBlock=" << m_epochEndBlock
-        << ";validatorCount=" << m_validatorCount
-        << ";activeValidatorCount=" << m_activeValidatorCount
-        << ";totalLockedStakeRawUnits=" << m_totalLockedStake.rawUnits()
-        << ";totalEarnedRewardsRawUnits=" << m_totalEarnedRewards.rawUnits()
-        << ";totalSlashingPenaltiesRawUnits=" << m_totalSlashingPenalties.rawUnits()
-        << ";reason=" << m_reason
-        << ";sourceLifecycleDigest=" << m_sourceLifecycleDigest
-        << "}";
-
-    return oss.str();
+crypto::Hash256 EpochAccountingRecord::digest() const {
+  return crypto::taggedHash("AUDIT/EpochAccountingRecord", encode());
 }
 
 ValidatorLifecycleSummary::ValidatorLifecycleSummary()
@@ -359,7 +352,7 @@ ValidatorLifecycleSummary::ValidatorLifecycleSummary()
       m_totalEarnedRewards(),
       m_totalSlashingPenalties(),
       m_reason(ValidatorLifecycle::NOT_EVALUATED_REASON),
-      m_sourceEpochDigest("") {}
+      m_sourceEpochDigest() {}
 
 ValidatorLifecycleSummary::ValidatorLifecycleSummary(
     std::string status,
@@ -372,7 +365,7 @@ ValidatorLifecycleSummary::ValidatorLifecycleSummary(
     utils::Amount totalEarnedRewards,
     utils::Amount totalSlashingPenalties,
     std::string reason,
-    std::string sourceEpochDigest
+    crypto::Hash256 sourceEpochDigest
 )
     : m_status(std::move(status)),
       m_blockHeight(blockHeight),
@@ -397,7 +390,7 @@ utils::Amount ValidatorLifecycleSummary::totalLockedStake() const { return m_tot
 utils::Amount ValidatorLifecycleSummary::totalEarnedRewards() const { return m_totalEarnedRewards; }
 utils::Amount ValidatorLifecycleSummary::totalSlashingPenalties() const { return m_totalSlashingPenalties; }
 const std::string& ValidatorLifecycleSummary::reason() const { return m_reason; }
-const std::string& ValidatorLifecycleSummary::sourceEpochDigest() const { return m_sourceEpochDigest; }
+const crypto::Hash256& ValidatorLifecycleSummary::sourceEpochDigest() const { return m_sourceEpochDigest; }
 
 bool ValidatorLifecycleSummary::active() const { return m_status == "ACTIVE" && isValid(); }
 
@@ -413,27 +406,27 @@ bool ValidatorLifecycleSummary::isValid() const {
            !m_totalEarnedRewards.isNegative() &&
            !m_totalSlashingPenalties.isNegative() &&
            m_reason == ValidatorLifecycle::SUMMARY_REASON &&
-           !m_sourceEpochDigest.empty();
+           !m_sourceEpochDigest.isZero();
 }
 
-std::string ValidatorLifecycleSummary::serialize() const {
-    std::ostringstream oss;
+std::string ValidatorLifecycleSummary::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt64(m_epochIndex);
+  writer.writeUInt64(m_activeValidatorCount);
+  writer.writeUInt64(m_jailedValidatorCount);
+  writer.writeUInt64(m_slashedValidatorCount);
+  writer.writeInt64(m_totalLockedStake.rawUnits());
+  writer.writeInt64(m_totalEarnedRewards.rawUnits());
+  writer.writeInt64(m_totalSlashingPenalties.rawUnits());
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceEpochDigest);
+  return writer.byteString();
+}
 
-    oss << "ValidatorLifecycleSummary{"
-        << "status=" << m_status
-        << ";blockHeight=" << m_blockHeight
-        << ";epochIndex=" << m_epochIndex
-        << ";activeValidatorCount=" << m_activeValidatorCount
-        << ";jailedValidatorCount=" << m_jailedValidatorCount
-        << ";slashedValidatorCount=" << m_slashedValidatorCount
-        << ";totalLockedStakeRawUnits=" << m_totalLockedStake.rawUnits()
-        << ";totalEarnedRewardsRawUnits=" << m_totalEarnedRewards.rawUnits()
-        << ";totalSlashingPenaltiesRawUnits=" << m_totalSlashingPenalties.rawUnits()
-        << ";reason=" << m_reason
-        << ";sourceEpochDigest=" << m_sourceEpochDigest
-        << "}";
-
-    return oss.str();
+crypto::Hash256 ValidatorLifecycleSummary::digest() const {
+  return crypto::taggedHash("AUDIT/ValidatorLifecycleSummary", encode());
 }
 
 std::uint64_t ValidatorLifecycle::epochIndexForBlock(
@@ -580,7 +573,7 @@ ValidatorLifecycleSummary ValidatorLifecycle::buildSummary(
         epochAccountingRecord.totalEarnedRewards(),
         epochAccountingRecord.totalSlashingPenalties(),
         SUMMARY_REASON,
-        epochAccountingRecord.serialize()
+        epochAccountingRecord.digest()
     );
 }
 
@@ -593,7 +586,7 @@ bool ValidatorLifecycle::sameLifecycleRecords(
     }
 
     for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].serialize() != right[index].serialize()) {
+        if (left[index].encode() != right[index].encode()) {
             return false;
         }
     }
@@ -605,14 +598,14 @@ bool ValidatorLifecycle::sameEpochAccounting(
     const EpochAccountingRecord& left,
     const EpochAccountingRecord& right
 ) {
-    return left.serialize() == right.serialize();
+    return left.encode() == right.encode();
 }
 
 bool ValidatorLifecycle::sameSummary(
     const ValidatorLifecycleSummary& left,
     const ValidatorLifecycleSummary& right
 ) {
-    return left.serialize() == right.serialize();
+    return left.encode() == right.encode();
 }
 
 } // namespace nodo::node

@@ -269,11 +269,11 @@ void testSerializeDeserializeRoundtrip() {
             kRound, kTimestamp, provider
         );
 
-    const std::string serialized = original.serialize();
+    const std::string serialized = original.encode();
     requireCondition(!serialized.empty(), "Serialized proposal must not be empty.");
 
     const node::SignedBlockProposalMessage restored =
-        node::SignedBlockProposalMessage::deserialize(serialized);
+        node::SignedBlockProposalMessage::decode(serialized);
     requireCondition(restored.isValid(), "Deserialized proposal must be structurally valid.");
 
     requireCondition(
@@ -297,8 +297,8 @@ void testSerializeDeserializeRoundtrip() {
         "proposedAt must survive roundtrip."
     );
     requireCondition(
-        restored.serializedBlock() == original.serializedBlock(),
-        "serializedBlock bytes must survive roundtrip."
+        restored.blockBytes() == original.blockBytes(),
+        "block bytes must survive roundtrip."
     );
 
     requireCondition(
@@ -332,7 +332,7 @@ void testTamperedProposalRejected() {
         original.blockIndex(),
         original.round(),
         nodo::test::testHash("tampered-block-hash-xyz"),
-        original.serializedBlock(),
+        original.blockBytes(),
         original.proposedAt(),
         original.signatureBundle()
     );

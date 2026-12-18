@@ -12,6 +12,7 @@
 #include "node/RuntimeSafetyState.hpp"
 #include "node/RuntimeSafetyStateStore.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <filesystem>
@@ -306,7 +307,7 @@ void testDirectRuntimeSafetyStateBypassRejected() {
 
 void testDirectTreasuryReportBypassRejectedByVerifier() {
     const TreasurySpendRecord canonical(
-        "spend-def-001", "prop-def-001", "recipient-canonical",
+        nodo::test::testHash("spend-def-001"), nodo::test::testHash("prop-def-001"), "recipient-canonical",
         Amount::fromRawUnits(50000), "security", 10, 0,
         Amount::fromRawUnits(100000),
         Amount::fromRawUnits(50000)
@@ -316,7 +317,7 @@ void testDirectTreasuryReportBypassRejectedByVerifier() {
 
     // A report with matching total but different recipient (bypass attempt).
     const TreasurySpendRecord bypass(
-        "spend-def-001", "prop-def-001", "recipient-attacker",
+        nodo::test::testHash("spend-def-001"), nodo::test::testHash("prop-def-001"), "recipient-attacker",
         Amount::fromRawUnits(50000), "security", 10, 0,
         Amount::fromRawUnits(100000),
         Amount::fromRawUnits(50000)
@@ -343,7 +344,7 @@ void testDirectMonetaryReportMismatchFailsAudit() {
     // A treasury report built from stored fields (no canonical records) with a
     // digest that doesn't match the canonical sequence must fail.
     const TreasurySpendRecord canonical(
-        "spend-mon-001", "prop-mon-001", "recipient-mon",
+        nodo::test::testHash("spend-mon-001"), nodo::test::testHash("prop-mon-001"), "recipient-mon",
         Amount::fromRawUnits(25000), "reward", 10, 0,
         Amount::fromRawUnits(50000),
         Amount::fromRawUnits(25000)
@@ -351,29 +352,23 @@ void testDirectMonetaryReportMismatchFailsAudit() {
     const EpochTreasuryReport canonical_report =
         EpochTreasuryReport::fromSpendRecords(0, {canonical});
 
-    // A fabricated report with same total but no digest (old format bypass).
-    // This should pass totals-only check but the operator must be warned.
+    // Equal totals are not enough: a report with another digest must fail, and
+    // an absent digest (all zero) is another digest.
     const EpochTreasuryReport noDigestReport =
         EpochTreasuryReport::fromStoredFields(
             0,
             Amount::fromRawUnits(25000),
-            1
-            // no digest
+            1,
+            nodo::crypto::Hash256()
         );
-    assert(noDigestReport.spendRecordsDigest().empty() &&
-        "Stored-fields report without digest must have empty digest.");
-
-    // Totals match: backwards-compatible check passes for old reports.
     const auto result = EpochTreasuryReportVerifier::verify(noDigestReport, canonical_report);
-    // Old format reports (no digest) fall back to totals-only: passes but is weak.
-    // This test documents the behavior and ensures it doesn't silently escalate.
-    // A fabricated report with a WRONG digest must still fail.
+    assert(!result.matched() && "Report without a digest must fail verification.");
     const EpochTreasuryReport wrongDigestReport =
         EpochTreasuryReport::fromStoredFields(
             0,
             Amount::fromRawUnits(25000),
             1,
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" // wrong digest
+            nodo::test::hexHash("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") // wrong digest
         );
     const auto wrongResult = EpochTreasuryReportVerifier::verify(wrongDigestReport, canonical_report);
     assert(!wrongResult.matched() &&

@@ -1,4 +1,5 @@
 #include "node/ProtectionTreasury.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -152,21 +153,21 @@ bool GenesisTreasurySnapshot::isValid() const {
            m_availableBalance == m_genesisTreasuryBalance;
 }
 
-std::string GenesisTreasurySnapshot::serialize() const {
-    std::ostringstream oss;
+std::string GenesisTreasurySnapshot::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeString(m_treasuryAddress);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeInt64(m_genesisTreasuryBalance.rawUnits());
+  writer.writeInt64(m_protectedReserve.rawUnits());
+  writer.writeInt64(m_protectionBudget.rawUnits());
+  writer.writeInt64(m_availableBalance.rawUnits());
+  writer.writeString(m_reason);
+  return writer.byteString();
+}
 
-    oss << "GenesisTreasurySnapshot{"
-        << "status=" << m_status
-        << ";treasuryAddress=" << m_treasuryAddress
-        << ";blockHeight=" << m_blockHeight
-        << ";genesisTreasuryBalanceRawUnits=" << m_genesisTreasuryBalance.rawUnits()
-        << ";protectedReserveRawUnits=" << m_protectedReserve.rawUnits()
-        << ";protectionBudgetRawUnits=" << m_protectionBudget.rawUnits()
-        << ";availableBalanceRawUnits=" << m_availableBalance.rawUnits()
-        << ";reason=" << m_reason
-        << "}";
-
-    return oss.str();
+crypto::Hash256 GenesisTreasurySnapshot::digest() const {
+  return crypto::taggedHash("AUDIT/GenesisTreasurySnapshot", encode());
 }
 
 ProtectionRewardBudget::ProtectionRewardBudget()
@@ -178,7 +179,7 @@ ProtectionRewardBudget::ProtectionRewardBudget()
       m_remainingBudget(),
       m_beneficiaryCount(0),
       m_reason(ProtectionTreasury::NOT_EVALUATED_REASON),
-      m_sourceTreasuryDigest("") {}
+      m_sourceTreasuryDigest() {}
 
 ProtectionRewardBudget::ProtectionRewardBudget(
     std::string status,
@@ -189,7 +190,7 @@ ProtectionRewardBudget::ProtectionRewardBudget(
     utils::Amount remainingBudget,
     std::uint64_t beneficiaryCount,
     std::string reason,
-    std::string sourceTreasuryDigest
+    crypto::Hash256 sourceTreasuryDigest
 )
     : m_status(std::move(status)),
       m_blockHeight(blockHeight),
@@ -237,7 +238,7 @@ const std::string& ProtectionRewardBudget::reason() const {
     return m_reason;
 }
 
-const std::string& ProtectionRewardBudget::sourceTreasuryDigest() const {
+const crypto::Hash256& ProtectionRewardBudget::sourceTreasuryDigest() const {
     return m_sourceTreasuryDigest;
 }
 
@@ -259,7 +260,7 @@ bool ProtectionRewardBudget::isValid() const {
         m_plannedTotal > m_availableBudget ||
         m_remainingBudget != m_availableBudget - m_plannedTotal ||
         m_reason != ProtectionTreasury::PROTECTION_BUDGET_REASON ||
-        m_sourceTreasuryDigest.empty()) {
+        m_sourceTreasuryDigest.isZero()) {
         return false;
     }
 
@@ -270,22 +271,22 @@ bool ProtectionRewardBudget::isValid() const {
     return m_beneficiaryCount > 0;
 }
 
-std::string ProtectionRewardBudget::serialize() const {
-    std::ostringstream oss;
+std::string ProtectionRewardBudget::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeString(m_treasuryAddress);
+  writer.writeInt64(m_availableBudget.rawUnits());
+  writer.writeInt64(m_plannedTotal.rawUnits());
+  writer.writeInt64(m_remainingBudget.rawUnits());
+  writer.writeUInt64(m_beneficiaryCount);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceTreasuryDigest);
+  return writer.byteString();
+}
 
-    oss << "ProtectionRewardBudget{"
-        << "status=" << m_status
-        << ";blockHeight=" << m_blockHeight
-        << ";treasuryAddress=" << m_treasuryAddress
-        << ";availableBudgetRawUnits=" << m_availableBudget.rawUnits()
-        << ";plannedTotalRawUnits=" << m_plannedTotal.rawUnits()
-        << ";remainingBudgetRawUnits=" << m_remainingBudget.rawUnits()
-        << ";beneficiaryCount=" << m_beneficiaryCount
-        << ";reason=" << m_reason
-        << ";sourceTreasuryDigest=" << m_sourceTreasuryDigest
-        << "}";
-
-    return oss.str();
+crypto::Hash256 ProtectionRewardBudget::digest() const {
+  return crypto::taggedHash("AUDIT/ProtectionRewardBudget", encode());
 }
 
 ProtectionRewardGrant::ProtectionRewardGrant()
@@ -294,7 +295,7 @@ ProtectionRewardGrant::ProtectionRewardGrant()
       m_plannedReward(),
       m_securityScore(0),
       m_reason(""),
-      m_sourceBudgetDigest("") {}
+      m_sourceBudgetDigest() {}
 
 ProtectionRewardGrant::ProtectionRewardGrant(
     std::string validatorAddress,
@@ -302,7 +303,7 @@ ProtectionRewardGrant::ProtectionRewardGrant(
     utils::Amount plannedReward,
     std::uint16_t securityScore,
     std::string reason,
-    std::string sourceBudgetDigest
+    crypto::Hash256 sourceBudgetDigest
 )
     : m_validatorAddress(std::move(validatorAddress)),
       m_blockHeight(blockHeight),
@@ -331,7 +332,7 @@ const std::string& ProtectionRewardGrant::reason() const {
     return m_reason;
 }
 
-const std::string& ProtectionRewardGrant::sourceBudgetDigest() const {
+const crypto::Hash256& ProtectionRewardGrant::sourceBudgetDigest() const {
     return m_sourceBudgetDigest;
 }
 
@@ -343,22 +344,22 @@ bool ProtectionRewardGrant::isValid() const {
            m_securityScore >= SECURITY_SCORE_MIN &&
            m_securityScore <= SECURITY_SCORE_MAX &&
            m_reason == ProtectionTreasury::PROTECTION_GRANT_REASON &&
-           !m_sourceBudgetDigest.empty();
+           !m_sourceBudgetDigest.isZero();
 }
 
-std::string ProtectionRewardGrant::serialize() const {
-    std::ostringstream oss;
+std::string ProtectionRewardGrant::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_validatorAddress);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeInt64(m_plannedReward.rawUnits());
+  writer.writeUInt16(m_securityScore);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceBudgetDigest);
+  return writer.byteString();
+}
 
-    oss << "ProtectionRewardGrant{"
-        << "validatorAddress=" << m_validatorAddress
-        << ";blockHeight=" << m_blockHeight
-        << ";plannedRewardRawUnits=" << m_plannedReward.rawUnits()
-        << ";securityScore=" << m_securityScore
-        << ";reason=" << m_reason
-        << ";sourceBudgetDigest=" << m_sourceBudgetDigest
-        << "}";
-
-    return oss.str();
+crypto::Hash256 ProtectionRewardGrant::digest() const {
+  return crypto::taggedHash("AUDIT/ProtectionRewardGrant", encode());
 }
 
 utils::Amount ProtectionTreasury::treasuryBalanceFromGenesis(
@@ -461,7 +462,7 @@ ProtectionRewardBudget ProtectionTreasury::buildProtectionRewardBudget(
         treasurySnapshot.protectionBudget() - planned,
         beneficiaryCount,
         PROTECTION_BUDGET_REASON,
-        treasurySnapshot.serialize()
+        treasurySnapshot.digest()
     );
 }
 
@@ -541,7 +542,7 @@ std::vector<ProtectionRewardGrant> ProtectionTreasury::buildProtectionRewardGran
             utils::Amount::fromRawUnits(grantRaw),
             weights[index],
             PROTECTION_GRANT_REASON,
-            budget.serialize()
+            budget.digest()
         );
     }
 
@@ -552,14 +553,14 @@ bool ProtectionTreasury::sameTreasurySnapshot(
     const GenesisTreasurySnapshot& left,
     const GenesisTreasurySnapshot& right
 ) {
-    return left.serialize() == right.serialize();
+    return left.encode() == right.encode();
 }
 
 bool ProtectionTreasury::sameBudget(
     const ProtectionRewardBudget& left,
     const ProtectionRewardBudget& right
 ) {
-    return left.serialize() == right.serialize();
+    return left.encode() == right.encode();
 }
 
 bool ProtectionTreasury::sameGrants(
@@ -571,7 +572,7 @@ bool ProtectionTreasury::sameGrants(
     }
 
     for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].serialize() != right[index].serialize()) {
+        if (left[index].encode() != right[index].encode()) {
             return false;
         }
     }

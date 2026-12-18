@@ -107,7 +107,7 @@ GovernanceVoteSetAuditResult::canonicalVotes() const {
 }
 
 GovernanceVoteSetAuditResult GovernanceVoteSetAudit::audit(
-    const std::string& governanceProposalId,
+    const crypto::Hash256& governanceProposalId,
     const GovernanceVotingPolicy& votingPolicy,
     const std::vector<GovernanceVoteEvidence>& voteEvidenceList
 ) {
@@ -119,7 +119,7 @@ GovernanceVoteSetAuditResult GovernanceVoteSetAudit::audit(
         );
     }
 
-    if (governanceProposalId.empty()) {
+    if (governanceProposalId.isZero()) {
         return GovernanceVoteSetAuditResult::rejected(
             GovernanceVoteSetAuditStatus::PROPOSAL_MISMATCH,
             "GovernanceVoteSetAudit: governanceProposalId must not be empty."
@@ -133,8 +133,8 @@ GovernanceVoteSetAuditResult GovernanceVoteSetAudit::audit(
         );
     }
 
-    std::set<std::string> evidenceIds;
-    std::set<std::string> voteIds;
+    std::set<crypto::Hash256> evidenceIds;
+    std::set<crypto::Hash256> voteIds;
     std::map<std::string, GovernanceVoteEvidence> canonicalByVoter;
 
     for (std::size_t i = 0; i < voteEvidenceList.size(); ++i) {
@@ -187,7 +187,7 @@ GovernanceVoteSetAuditResult GovernanceVoteSetAudit::audit(
             return GovernanceVoteSetAuditResult::rejected(
                 GovernanceVoteSetAuditStatus::DUPLICATE_EVIDENCE_ID,
                 "GovernanceVoteSetAudit: duplicate evidenceId '" +
-                    evidence.evidenceId() + "'.",
+                    evidence.evidenceId().toHex() + "'.",
                 i
             );
         }
@@ -195,7 +195,7 @@ GovernanceVoteSetAuditResult GovernanceVoteSetAudit::audit(
         if (!voteIds.insert(vote.voteId()).second) {
             return GovernanceVoteSetAuditResult::rejected(
                 GovernanceVoteSetAuditStatus::DUPLICATE_VOTE_ID,
-                "GovernanceVoteSetAudit: duplicate voteId '" + vote.voteId() + "'.",
+                "GovernanceVoteSetAudit: duplicate voteId '" + vote.voteId().toHex() + "'.",
                 i
             );
         }
@@ -252,7 +252,7 @@ GovernanceVoteSetAuditResult GovernanceVoteSetAudit::audit(
 
 GovernanceVoteSetAuditResult GovernanceVoteSetAudit::auditVotes(
     const GovernanceVotingPolicy& votingPolicy,
-    const std::string& governanceProposalId,
+    const crypto::Hash256& governanceProposalId,
     const std::vector<GovernanceVoteEvidence>& voteEvidenceList
 ) {
     return audit(governanceProposalId, votingPolicy, voteEvidenceList);

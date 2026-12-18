@@ -187,7 +187,7 @@ core::StateTransitionPreviewContext senderContext() {
 p2p::NetworkEnvelope envelopeFor(const core::Block &block) {
   return p2p::NetworkEnvelope("test-net", "test-chain", "1",
                               p2p::NetworkMessageType::BLOCK_ANNOUNCE, "peer-a",
-                              kTimestamp, 60, block.serialize());
+                              kTimestamp, 60, block.encode());
 }
 
 core::Block buildBlockWithRealRoots(const core::Blockchain &blockchain) {

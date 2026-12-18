@@ -1,6 +1,7 @@
 #ifndef NODO_ECONOMICS_TREASURY_PROPOSAL_HPP
 #define NODO_ECONOMICS_TREASURY_PROPOSAL_HPP
 
+#include "crypto/Hash256.hpp"
 #include "utils/Amount.hpp"
 
 #include <cstdint>
@@ -13,7 +14,7 @@ public:
     TreasuryProposal();
 
     TreasuryProposal(
-        std::string proposalId,
+        crypto::Hash256 proposalId,
         std::string recipientAddress,
         utils::Amount amount,
         std::string purpose,
@@ -22,7 +23,7 @@ public:
         std::string proposer
     );
 
-    const std::string& proposalId() const;
+    const crypto::Hash256& proposalId() const;
     const std::string& recipientAddress() const;
     utils::Amount amount() const;
     const std::string& purpose() const;
@@ -33,10 +34,13 @@ public:
     bool isValid() const;
     const std::string& rejectionReason() const;
 
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("ECONOMICS/TreasuryProposal", encode()).
+    crypto::Hash256 digest() const;
 
 private:
-    std::string m_proposalId;
+    crypto::Hash256 m_proposalId;
     std::string m_recipientAddress;
     utils::Amount m_amount;
     std::string m_purpose;

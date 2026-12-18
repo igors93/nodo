@@ -65,7 +65,7 @@ public:
   // digest. Used during reload to detect corrupted artifacts.
   static DataAvailabilityAuditResult
   validateArtifactDigest(const FinalizedBlockArtifact &artifact,
-                         const std::string &expectedDigest);
+                         const crypto::Hash256 &expectedDigest);
 };
 
 } // namespace nodo::node

@@ -284,7 +284,7 @@ singleBlockBatch(const core::Block &block, const nodo::crypto::Hash256 &genesisH
                  std::optional<std::string> serializedBlock = std::nullopt) {
   const PersistentBlockSyncItem item(
       1, block.hash(), genesisHash,
-      serializedBlock.value_or(block.serialize()),
+      serializedBlock.value_or(block.encode()),
       finalizedStateRoot.value_or(block.stateRoot().value()),
       kTimestamp + 1);
   return PersistentBlockSyncBatch("peer-a", 1, 1, {item}, kTimestamp + 2);
@@ -380,7 +380,7 @@ void testApplyValidatedBatchRejectsNonCanonicalRoots() {
   const core::Block block(1, blockchain.latestBlock().hash(),
                           {record(testTx(2))}, kTimestamp + 1,
                           kWrongStateRoot, kWrongReceiptsRoot);
-  std::string badText = block.serialize();
+  std::string badText = block.encode();
   for (const auto &[root, placeholder] :
        {std::pair{kWrongStateRoot.toHex(), std::string("DRAFT_STATE_ROOT")},
         std::pair{kWrongReceiptsRoot.toHex(),
@@ -426,8 +426,8 @@ void testApplyValidatedBatchAcceptsBlockWithCorrectRoots() {
 
   const PersistentBlockSyncItem item(
       goodBlock.index(), goodBlock.hash(), goodBlock.previousHash(),
-      goodBlock.serialize(), goodBlock.stateRoot().value(), kTimestamp + 1,
-      finalizedRecord.serialize());
+      goodBlock.encode(), goodBlock.stateRoot().value(), kTimestamp + 1,
+      finalizedRecord.encode());
 
   const PersistentBlockSyncBatch batch(
       "peer-a", goodBlock.index(), goodBlock.index(), {item}, kTimestamp + 2);
@@ -494,8 +494,8 @@ ImportRuntimeFixture importRuntimeWithCanonicalBlock() {
   const economics::ValidationWorkRecord work(
       importValidatorKey().address().value(), 1,
       economics::ValidationWorkType::VALIDATE_BLOCK,
-      economics::ValidationWorkResult::ACCEPTED, "psync-import-target",
-      "psync-import-evidence", 1, kImportGenesisTimestamp + 19);
+      economics::ValidationWorkResult::ACCEPTED, nodo::test::testHash("psync-import-target"),
+      nodo::test::testHash("psync-import-evidence"), 1, kImportGenesisTimestamp + 19);
   core::Block canonicalBlock(1, runtime.blockchain().latestBlock().hash(),
                              {core::LedgerRecord::fromValidationWorkRecord(
                                  work, kImportGenesisTimestamp + 19)},
@@ -520,7 +520,7 @@ void testImportFinalizedBatchReportsStaleBatchInsteadOfFailure() {
   // The batch re-delivers exactly the block the node already finalized.
   const PersistentBlockSyncItem item(
       1, fixture.canonicalBlock.hash(), fixture.canonicalBlock.previousHash(),
-      fixture.canonicalBlock.serialize(), kWrongStateRoot,
+      fixture.canonicalBlock.encode(), kWrongStateRoot,
       kImportGenesisTimestamp + 21);
   const PersistentBlockSyncBatch batch("peer-a", 1, 1, {item},
                                        kImportGenesisTimestamp + 22);
@@ -550,7 +550,7 @@ void testImportFinalizedBatchRejectsOverlapDisagreeingWithLocalChain() {
   // different chain, so the batch must be rejected — never treated as stale.
   const PersistentBlockSyncItem item(
       1, kWrongReceiptsRoot, fixture.canonicalBlock.previousHash(),
-      fixture.canonicalBlock.serialize(), kWrongStateRoot,
+      fixture.canonicalBlock.encode(), kWrongStateRoot,
       kImportGenesisTimestamp + 21);
   const PersistentBlockSyncBatch batch("peer-a", 1, 1, {item},
                                        kImportGenesisTimestamp + 22);
@@ -577,7 +577,7 @@ void testImportFinalizedBatchRejectsBatchStartingPastLocalTip() {
   // fromHeight 3 with a local tip at height 1 leaves a gap at height 2.
   const PersistentBlockSyncItem item(
       3, fixture.canonicalBlock.hash(), fixture.canonicalBlock.previousHash(),
-      fixture.canonicalBlock.serialize(), kWrongStateRoot,
+      fixture.canonicalBlock.encode(), kWrongStateRoot,
       kImportGenesisTimestamp + 21);
   const PersistentBlockSyncBatch batch("peer-a", 3, 3, {item},
                                        kImportGenesisTimestamp + 22);

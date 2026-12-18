@@ -1,6 +1,7 @@
 #ifndef NODO_ECONOMICS_GOVERNANCE_PROPOSAL_ENVELOPE_HPP
 #define NODO_ECONOMICS_GOVERNANCE_PROPOSAL_ENVELOPE_HPP
 
+#include "crypto/Hash256.hpp"
 #include "economics/TreasuryProposal.hpp"
 
 #include <cstdint>
@@ -23,36 +24,39 @@ public:
     GovernanceProposalEnvelope();
 
     GovernanceProposalEnvelope(
-        std::string governanceProposalId,
+        crypto::Hash256 governanceProposalId,
         std::string proposalType,
         TreasuryProposal treasuryProposal,
         std::uint64_t submittedAtBlock,
         std::string submittedBy,
         std::string governancePolicyVersion,
-        std::string summaryHash
+        crypto::Hash256 summaryHash
     );
 
-    const std::string& governanceProposalId() const;
+    const crypto::Hash256& governanceProposalId() const;
     const std::string& proposalType() const;
     const TreasuryProposal& treasuryProposal() const;
     std::uint64_t submittedAtBlock() const;
     const std::string& submittedBy() const;
     const std::string& governancePolicyVersion() const;
-    const std::string& summaryHash() const;
+    const crypto::Hash256& summaryHash() const;
 
     bool isValid() const;
     const std::string& rejectionReason() const;
 
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("ECONOMICS/GovernanceProposalEnvelope", encode()).
+    crypto::Hash256 digest() const;
 
 private:
-    std::string m_governanceProposalId;
+    crypto::Hash256 m_governanceProposalId;
     std::string m_proposalType;
     TreasuryProposal m_treasuryProposal;
     std::uint64_t m_submittedAtBlock;
     std::string m_submittedBy;
     std::string m_governancePolicyVersion;
-    std::string m_summaryHash;
+    crypto::Hash256 m_summaryHash;
     bool m_valid;
     std::string m_rejectionReason;
 };

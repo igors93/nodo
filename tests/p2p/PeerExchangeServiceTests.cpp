@@ -1,4 +1,5 @@
 #include "p2p/PeerReconnectionPolicy.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <iostream>
@@ -17,7 +18,7 @@ PeerMetadata peer(
     return PeerMetadata(
         nodeId,
         PeerEndpoint(host, port),
-        fingerprint,
+        nodo::test::testHash(fingerprint),
         1000,
         1000,
         0,
@@ -36,10 +37,10 @@ void testCanonicalPayloadIsSortedAndLimited() {
     assert(payload[0].nodeId == "node-a");
     assert(payload[1].nodeId == "node-m");
 
-    const std::string serialized = PeerExchangeService::serializePayload(payload);
-    const auto decoded = PeerExchangeService::deserializePayload(serialized);
+    const std::string serialized = PeerExchangeService::encodePayload(payload);
+    const auto decoded = PeerExchangeService::decodePayload(serialized);
     assert(decoded.size() == payload.size());
-    assert(PeerExchangeService::serializePayload(decoded) == serialized);
+    assert(PeerExchangeService::encodePayload(decoded) == serialized);
 }
 
 void testAuthenticatedAdmissionUsesEclipseGuardAndBackoff() {
@@ -58,12 +59,12 @@ void testAuthenticatedAdmissionUsesEclipseGuardAndBackoff() {
         PeerExchangeEntry{
             "blocked-same-subnet",
             PeerEndpoint("10.0.0.3", 30334).serialize(),
-            "fp-blocked"
+            nodo::test::testHash("fp-blocked")
         },
         PeerExchangeEntry{
             "accepted-other-subnet",
             PeerEndpoint("10.0.1.3", 30335).serialize(),
-            "fp-accepted"
+            nodo::test::testHash("fp-accepted")
         }
     };
 
@@ -97,22 +98,22 @@ void testAdmissionRejectsSelfDuplicateAndMalformedEntries() {
         PeerExchangeEntry{
             "local-node",
             PeerEndpoint("10.0.2.2", 30333).serialize(),
-            "fp-self"
+            nodo::test::testHash("fp-self")
         },
         PeerExchangeEntry{
             "node-a",
             PeerEndpoint("10.0.3.2", 30334).serialize(),
-            "fp-a"
+            nodo::test::testHash("fp-a")
         },
         PeerExchangeEntry{
             "node-a",
             PeerEndpoint("10.0.4.2", 30335).serialize(),
-            "fp-a2"
+            nodo::test::testHash("fp-a2")
         },
         PeerExchangeEntry{
             "bad-node",
             "not-an-endpoint",
-            "fp-bad"
+            nodo::test::testHash("fp-bad")
         }
     };
 

@@ -1,5 +1,6 @@
 #include "utils/SafeScalar.hpp"
 #include "consensus/ForkChoice.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <utility>
@@ -493,6 +494,26 @@ ForkChoiceResult ForkChoicePolicy::chooseBestChain(
     return ForkChoiceResult::keepLocal(
         "Candidate is not better than local chain."
     );
+}
+
+std::string ChainForkSummary::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeUInt64(m_chainSize);
+  writer.writeUInt64(m_latestBlockIndex);
+  writer.writeHash(m_latestBlockHash);
+  writer.writeBool(m_hasFinalizedCheckpoint);
+  writer.writeString(m_finalizedCheckpoint.encode());
+  return writer.byteString();
+}
+
+std::string FinalizedCheckpoint::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeUInt64(m_blockIndex);
+  writer.writeHash(m_blockHash);
+  writer.writeHash(m_previousHash);
+  writer.writeUInt64(m_round);
+  writer.writeInt64(m_finalizedAt);
+  return writer.byteString();
 }
 
 } // namespace nodo::consensus

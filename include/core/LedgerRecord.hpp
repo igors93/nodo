@@ -14,10 +14,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-
-namespace nodo::serialization {
-class LedgerRecordCodec;
-}
+#include <string_view>
 
 namespace nodo::core {
 
@@ -92,7 +89,7 @@ public:
     );
 
     static LedgerRecord fromSlashingEvidencePayload(
-        std::string evidenceId,
+        const crypto::Hash256& evidenceId,
         std::string payload,
         std::int64_t timestamp
     );
@@ -103,21 +100,11 @@ public:
      * This does not re-run the original event admission flow. It verifies that
      * the stored id/payloadHash/timestamp still form a valid immutable record.
      */
-    static LedgerRecord fromPersistedFields(
-        crypto::Hash256 id,
-        LedgerRecordType type,
-        std::string sourceId,
-        std::string payload,
-        crypto::Hash256 payloadHash,
-        std::int64_t timestamp
-    );
-
     const crypto::Hash256& id() const;
     LedgerRecordType type() const;
-    // Namespaced textual reference to the record's source object: the
-    // canonical hex transaction ID for TRANSACTION records, the evidence or
-    // economic record identifier otherwise.
-    const std::string& sourceId() const;
+    // Typed reference to the source object: the transaction ID, the evidence
+    // ID, or the identifier of the economic record.
+    const crypto::Hash256& sourceId() const;
     // The source transaction ID of a TRANSACTION record; nullopt for every
     // other record type.
     std::optional<crypto::Hash256> sourceTransactionId() const;
@@ -125,40 +112,26 @@ public:
     const crypto::Hash256& payloadHash() const;
     std::int64_t timestamp() const;
 
-    bool isValid() const;
-
-    std::string serialize() const;
-    static std::optional<LedgerRecord> deserialize(const std::string& text);
+    /*
+     * Canonical bytes: type || source ID || timestamp || payload. The record
+     * ID, H("RECORD", encode()), and the payload hash are derived on
+     * construction, so a decoded record can never carry a false one. Every
+     * LedgerRecord is valid by construction; decode() throws otherwise.
+     */
+    std::string encode() const;
+    static LedgerRecord decode(std::string_view bytes);
 
 private:
-    friend class nodo::serialization::LedgerRecordCodec;
-
     LedgerRecord(
-        crypto::Hash256 id,
         LedgerRecordType type,
-        std::string sourceId,
+        crypto::Hash256 sourceId,
         std::string payload,
-        crypto::Hash256 payloadHash,
         std::int64_t timestamp
-    );
-
-    static crypto::Hash256 hashPayload(const std::string& payload);
-
-    static crypto::Hash256 computeRecordId(
-        LedgerRecordType type,
-        const std::string& sourceId,
-        const crypto::Hash256& payloadHash,
-        std::int64_t timestamp
-    );
-
-    static std::string computeDerivedSourceId(
-        const std::string& sourcePrefix,
-        const crypto::Hash256& payloadHash
     );
 
     crypto::Hash256 m_id;
     LedgerRecordType m_type;
-    std::string m_sourceId;
+    crypto::Hash256 m_sourceId;
     std::string m_payload;
     crypto::Hash256 m_payloadHash;
     std::int64_t m_timestamp;

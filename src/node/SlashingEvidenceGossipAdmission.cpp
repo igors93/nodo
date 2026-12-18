@@ -13,10 +13,10 @@ namespace nodo::node {
 SlashingEvidenceGossipResult::SlashingEvidenceGossipResult(
     SlashingEvidenceGossipStatus status,
     std::string reason,
-    std::string evidenceId
+    std::optional<crypto::Hash256> evidenceId
 ) : m_status(status),
     m_reason(std::move(reason)),
-    m_evidenceId(std::move(evidenceId)) {}
+    m_evidenceId(evidenceId) {}
 
 SlashingEvidenceGossipStatus SlashingEvidenceGossipResult::status() const {
     return m_status;
@@ -26,7 +26,8 @@ const std::string& SlashingEvidenceGossipResult::reason() const {
     return m_reason;
 }
 
-const std::string& SlashingEvidenceGossipResult::evidenceId() const {
+const std::optional<crypto::Hash256>&
+SlashingEvidenceGossipResult::evidenceId() const {
     return m_evidenceId;
 }
 
@@ -83,7 +84,7 @@ SlashingEvidenceGossipResult SlashingEvidenceGossipAdmission::admit(
 
     try {
         const SlashingEvidenceAnnouncement announcement =
-            SlashingEvidenceAnnouncement::deserialize(envelope.payload());
+            SlashingEvidenceAnnouncement::decode(envelope.payload());
         if (announcement.networkId() != expectedNetworkId ||
             announcement.chainId() != expectedChainId ||
             announcement.announcerNodeId() != envelope.senderNodeId() ||
@@ -96,7 +97,7 @@ SlashingEvidenceGossipResult SlashingEvidenceGossipAdmission::admit(
             };
         }
 
-        const std::string evidenceId = announcement.record().evidenceId();
+        const crypto::Hash256 evidenceId = announcement.record().evidenceId();
         consensus::SlashingEvidenceValidationResult stored;
         if (announcement.evidenceType() == consensus::SlashingEvidenceType::DOUBLE_VOTE) {
             const consensus::DoubleVoteEvidence& evidence = announcement.evidence();

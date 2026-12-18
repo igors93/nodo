@@ -59,7 +59,7 @@ namespace {
 
 using utils::jsonString;
 
-const std::string kRpcSubmitSchemaId = "NODO_RPC_TRANSACTION_SUBMISSION_V1";
+const std::string kRpcSubmitSchemaId = "NODO_RPC_TRANSACTION_SUBMISSION_V2";
 const std::set<std::string> kRpcSubmitFields = {"transaction"};
 
 bool parseUint64Strict(const std::string &value, std::uint64_t &out) {
@@ -89,7 +89,7 @@ bool parseUint64Strict(const std::string &value, std::uint64_t &out) {
 std::string jsonStakePosition(const StakePositionView &position) {
   std::ostringstream oss;
   oss << "{"
-      << "\"positionId\":" << jsonString(position.positionId)
+      << "\"positionId\":" << jsonString(position.positionId.toHex())
       << ",\"ownerAddress\":" << jsonString(position.ownerAddress)
       << ",\"validatorAddress\":" << jsonString(position.validatorAddress)
       << ",\"status\":"
@@ -117,9 +117,8 @@ core::Transaction parseSignedTransactionSubmission(const std::string &body) {
 
   fields.requireOnlyFields(kRpcSubmitFields);
 
-  const std::string transactionText = fields.requireField("transaction");
-
-  return core::Transaction::deserialize(transactionText);
+  // The envelope is text: it carries the hex of the canonical transaction.
+  return core::Transaction::decode(fields.requireBytes("transaction"));
 }
 
 } // namespace
@@ -209,9 +208,8 @@ NodeRpcServer::handleBlockByHash(const std::string &blockHash) const {
 }
 
 std::string NodeRpcServer::handleTx(const std::string &txId) const {
-  // Records match by their 32-byte record or source-transaction ID; the
-  // textual sourceId reference still matches non-transaction records
-  // (evidence, economic records) by their own identifiers.
+  // Records match by their own ID, by the transaction that caused them, or by
+  // the object they were made from (evidence, economic records).
   const std::optional<crypto::Hash256> requestedId =
       crypto::Hash256::fromHex(txId);
   for (const auto &block : m_runtime.blockchain().blocks()) {
@@ -219,12 +217,13 @@ std::string NodeRpcServer::handleTx(const std::string &txId) const {
       const bool matchesId =
           requestedId.has_value() &&
           (record.id() == *requestedId ||
-           record.sourceTransactionId() == *requestedId);
-      if (matchesId || (!txId.empty() && record.sourceId() == txId)) {
+           record.sourceTransactionId() == *requestedId ||
+           record.sourceId() == *requestedId);
+      if (matchesId) {
         std::ostringstream oss;
         oss << "{"
             << "\"id\":" << jsonString(record.id().toHex())
-            << ",\"sourceId\":" << jsonString(record.sourceId()) << ",\"type\":"
+            << ",\"sourceId\":" << jsonString(record.sourceId().toHex()) << ",\"type\":"
             << jsonString(core::ledgerRecordTypeToString(record.type()))
             << ",\"blockHeight\":" << block.index()
             << ",\"timestamp\":" << record.timestamp() << "}";
@@ -389,8 +388,10 @@ NodeRpcServer::handleStakePositions(const std::string &ownerAddress) const {
 
 std::string
 NodeRpcServer::handleStakePosition(const std::string &positionId) const {
+  const std::optional<crypto::Hash256> requestedId =
+      crypto::Hash256::fromHex(positionId);
   for (const auto &position : m_runtime.stakingRegistry().positions()) {
-    if (position.positionId == positionId) {
+    if (position.positionId == requestedId) {
       return jsonStakePosition(position);
     }
   }
@@ -529,7 +530,7 @@ std::string NodeRpcServer::handleChainInfo() const {
   oss << "{"
       << "\"networkName\":" << jsonString(network.networkName())
       << ",\"chainId\":" << jsonString(network.chainId())
-      << ",\"genesisConfigId\":" << jsonString(genesis.deterministicId())
+      << ",\"genesisConfigId\":" << jsonString(genesis.deterministicId().toHex())
       << ",\"height\":" << height << ",\"finalizedHeight\":"
       << m_runtime.finalizationRegistry().highestFinalizedHeight()
       << ",\"latestHash\":" << jsonString(latestHash)
@@ -570,14 +571,14 @@ std::string NodeRpcServer::handleGovernanceStatus() const {
 }
 
 std::string NodeRpcServer::handleGovernanceProposals() const {
-  const std::vector<std::string> ids =
+  const std::vector<crypto::Hash256> ids =
       m_runtime.governanceExecutor().proposalIds();
   std::ostringstream oss;
   oss << "{\"proposals\":[";
   for (std::size_t i = 0; i < ids.size(); ++i) {
     if (i > 0)
       oss << ",";
-    oss << jsonString(ids[i]);
+    oss << jsonString(ids[i].toHex());
   }
   oss << "],\"count\":" << ids.size() << "}";
   return oss.str();
@@ -586,36 +587,38 @@ std::string NodeRpcServer::handleGovernanceProposals() const {
 std::string
 NodeRpcServer::handleGovernanceProposal(const std::string &proposalId) const {
   const GovernanceExecutor &governance = m_runtime.governanceExecutor();
-  if (!governance.hasProposal(proposalId)) {
+  const std::optional<crypto::Hash256> id = crypto::Hash256::fromHex(proposalId);
+  if (!id.has_value() || !governance.hasProposal(*id)) {
     return jsonError("Governance proposal not found: " + proposalId);
   }
   std::ostringstream oss;
   oss << "{"
       << "\"proposalId\":" << jsonString(proposalId)
-      << ",\"detail\":" << jsonString(governance.proposalDetail(proposalId))
+      << ",\"detail\":" << jsonString(governance.proposalDetail(*id))
       << ",\"status\":"
       << jsonString(governanceProposalStatusToString(
-             governance.proposalStatus(proposalId)))
+             governance.proposalStatus(*id)))
       << ",\"votingStartHeight\":"
-      << governance.proposalVotingStartHeight(proposalId)
+      << governance.proposalVotingStartHeight(*id)
       << ",\"votingEndHeight\":"
-      << governance.proposalVotingEndHeight(proposalId) << ",\"approved\":"
-      << (governance.proposalApproved(proposalId) ? "true" : "false")
+      << governance.proposalVotingEndHeight(*id) << ",\"approved\":"
+      << (governance.proposalApproved(*id) ? "true" : "false")
       << ",\"executed\":"
-      << (governance.hasBeenExecuted(proposalId) ? "true" : "false") << "}";
+      << (governance.hasBeenExecuted(*id) ? "true" : "false") << "}";
   return oss.str();
 }
 
 std::string
 NodeRpcServer::handleGovernanceVotes(const std::string &proposalId) const {
   const GovernanceExecutor &governance = m_runtime.governanceExecutor();
-  if (!governance.hasProposal(proposalId)) {
+  const std::optional<crypto::Hash256> id = crypto::Hash256::fromHex(proposalId);
+  if (!id.has_value() || !governance.hasProposal(*id)) {
     return jsonError("Governance proposal not found: " + proposalId);
   }
   std::ostringstream oss;
   oss << "{"
       << "\"proposalId\":" << jsonString(proposalId)
-      << ",\"votes\":" << jsonString(governance.proposalVotes(proposalId))
+      << ",\"votes\":" << jsonString(governance.proposalVotes(*id))
       << "}";
   return oss.str();
 }
@@ -623,10 +626,11 @@ NodeRpcServer::handleGovernanceVotes(const std::string &proposalId) const {
 std::string
 NodeRpcServer::handleGovernanceTally(const std::string &proposalId) const {
   const GovernanceExecutor &governance = m_runtime.governanceExecutor();
-  if (!governance.hasProposal(proposalId)) {
+  const std::optional<crypto::Hash256> id = crypto::Hash256::fromHex(proposalId);
+  if (!id.has_value() || !governance.hasProposal(*id)) {
     return jsonError("Governance proposal not found: " + proposalId);
   }
-  const GovernanceTallySnapshot tally = governance.tallyForProposal(proposalId);
+  const GovernanceTallySnapshot tally = governance.tallyForProposal(*id);
   std::ostringstream oss;
   oss << "{"
       << "\"proposalId\":" << jsonString(proposalId)
@@ -650,18 +654,19 @@ NodeRpcServer::handleGovernanceDecision(const std::string &proposalId) const {
 std::string
 NodeRpcServer::handleGovernanceExecution(const std::string &proposalId) const {
   const GovernanceExecutor &governance = m_runtime.governanceExecutor();
-  if (!governance.hasProposal(proposalId)) {
+  const std::optional<crypto::Hash256> id = crypto::Hash256::fromHex(proposalId);
+  if (!id.has_value() || !governance.hasProposal(*id)) {
     return jsonError("Governance proposal not found: " + proposalId);
   }
   std::ostringstream oss;
   oss << "{"
       << "\"proposalId\":" << jsonString(proposalId) << ",\"status\":"
       << jsonString(governanceProposalStatusToString(
-             governance.proposalStatus(proposalId)))
+             governance.proposalStatus(*id)))
       << ",\"executed\":"
-      << (governance.hasBeenExecuted(proposalId) ? "true" : "false")
+      << (governance.hasBeenExecuted(*id) ? "true" : "false")
       << ",\"detail\":"
-      << jsonString(governance.proposalExecutionDetail(proposalId)) << "}";
+      << jsonString(governance.proposalExecutionDetail(*id)) << "}";
   return oss.str();
 }
 
@@ -675,13 +680,6 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
     parsedTx = [&]() {
       if (body.rfind(kRpcSubmitSchemaId, 0) == 0) {
         return parseSignedTransactionSubmission(body);
-      }
-
-      if (body.rfind("Transaction{", 0) == 0) {
-        throw std::invalid_argument("Raw Transaction serialization is not "
-                                    "self-contained for RPC submit; "
-                                    "send a NODO_RPC_TRANSACTION_SUBMISSION_V1 "
-                                    "envelope with public key material.");
       }
 
       throw std::invalid_argument("Unsupported submit payload schema.");
@@ -751,8 +749,7 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
     if (signatures.signatures().empty()) {
       return jsonError("Transaction signature bundle is empty.");
     }
-    gossipPayload = PersistentMempoolStore::serializeForGossip(
-        tx, signatures.signatures().front().publicKey(), now);
+    gossipPayload = PersistentMempoolStore::encodeForGossip(tx, now);
     if (gossipPayload.empty()) {
       return jsonError("Unable to build canonical transaction gossip payload.");
     }

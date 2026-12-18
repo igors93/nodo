@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 
 namespace nodo::node {
@@ -26,12 +27,12 @@ public:
     SlashingEvidenceGossipResult(
         SlashingEvidenceGossipStatus status,
         std::string reason,
-        std::string evidenceId = ""
+        std::optional<crypto::Hash256> evidenceId = std::nullopt
     );
 
     SlashingEvidenceGossipStatus status() const;
     const std::string& reason() const;
-    const std::string& evidenceId() const;
+    const std::optional<crypto::Hash256>& evidenceId() const;
 
     bool accepted() const;
     bool duplicate() const;
@@ -40,7 +41,7 @@ public:
 private:
     SlashingEvidenceGossipStatus m_status;
     std::string m_reason;
-    std::string m_evidenceId;
+    std::optional<crypto::Hash256> m_evidenceId;
 };
 
 class SlashingEvidenceGossipAdmission {

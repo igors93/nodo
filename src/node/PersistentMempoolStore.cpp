@@ -1,4 +1,5 @@
 #include "node/PersistentMempoolStore.hpp"
+#include "serialization/ObjectCodec.hpp"
 #include "node/TransactionAdmissionPolicy.hpp"
 #include "node/TransactionAdmissionValidator.hpp"
 
@@ -23,7 +24,7 @@ namespace nodo::node {
 namespace {
 
 constexpr const char* MEMPOOL_TRANSACTION_SCHEMA_ID =
-    "NODO_MEMPOOL_TRANSACTION_V3";
+    "NODO_MEMPOOL_TRANSACTION_V4";
 
 serialization::KeyValueFileDocument parseTransactionDocument(
     const std::string& contents
@@ -716,8 +717,8 @@ std::string PersistentMempoolStore::transactionFileContents(
     }
 
     if (!publicKey.isValid() ||
-        transaction.signatureBundle().signatures().front().publicKey().serialize()
-            != publicKey.serialize()) {
+        !(transaction.signatureBundle().signatures().front().publicKey() ==
+          publicKey)) {
         throw std::invalid_argument(
             "Persistent mempool public key does not match the transaction signature."
         );
@@ -728,7 +729,8 @@ std::string PersistentMempoolStore::transactionFileContents(
         {
             {"transactionId", transaction.id().toHex()},
             {"acceptedAt", std::to_string(acceptedAt)},
-            {"transaction", transaction.serialize()}
+            {"transaction",
+             serialization::KeyValueFileCodec::bytesText(transaction.encode())}
         }
     );
 }
@@ -739,8 +741,8 @@ core::Transaction PersistentMempoolStore::decodeTransactionFile(
     const serialization::KeyValueFileDocument fields =
         parseTransactionDocument(contents);
 
-    core::Transaction transaction = core::Transaction::deserialize(
-        fields.requireField("transaction")
+    core::Transaction transaction = core::Transaction::decode(
+        fields.requireBytes("transaction")
     );
 
     if (!transaction.hasSignatureBundle() ||
@@ -748,8 +750,7 @@ core::Transaction PersistentMempoolStore::decodeTransactionFile(
         throw std::invalid_argument("Persistent mempool transaction is unsigned.");
     }
 
-    if (crypto::Hash256::fromHex(fields.requireField("transactionId")) !=
-        transaction.id()) {
+    if (fields.requireHash("transactionId") != transaction.id()) {
         throw std::invalid_argument("Persistent transaction id does not match transaction payload.");
     }
 
@@ -778,28 +779,38 @@ std::int64_t PersistentMempoolStore::decodeAcceptedAt(
     );
 }
 
-std::string PersistentMempoolStore::serializeForGossip(
+std::string PersistentMempoolStore::encodeForGossip(
     const core::Transaction& transaction,
-    const crypto::PublicKey& publicKey,
     std::int64_t acceptedAt
 ) {
-    try {
-        return transactionFileContents(transaction, publicKey, acceptedAt);
-    } catch (...) {
+    if (!transaction.hasSignatureBundle() ||
+        transaction.signatureBundle().signatures().empty() || acceptedAt <= 0) {
         return {};
     }
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::MEMPOOL_TRANSACTION);
+    writer.writeString(transaction.encode());
+    writer.writeInt64(acceptedAt);
+    return writer.byteString();
 }
 
 std::optional<PersistentMempoolStore::DecodedGossipTransaction>
-PersistentMempoolStore::deserializeGossip(
+PersistentMempoolStore::decodeGossip(
     const std::string& payload,
     const crypto::CryptoPolicy& policy,
     crypto::SecurityContext context,
     const std::string& expectedChainId
 ) {
     try {
-        const core::Transaction transaction = decodeTransactionFile(payload);
-        const std::int64_t acceptedAt = decodeAcceptedAt(payload);
+        serialization::CanonicalReader reader = serialization::openObject(
+            serialization::ObjectKind::MEMPOOL_TRANSACTION, payload);
+        const core::Transaction transaction =
+            core::Transaction::decode(reader.readString());
+        const std::int64_t acceptedAt = reader.readInt64();
+        reader.requireFullyConsumed();
+        if (acceptedAt <= 0) {
+            return std::nullopt;
+        }
 
         if (!transaction.hasSignatureBundle() ||
             transaction.signatureBundle().signatures().empty()) {
@@ -844,8 +855,10 @@ PersistentMempoolStore::collectTransactionsPendingGossip(
                 continue;
             }
 
+            std::string gossipPayload =
+                encodeForGossip(transaction, decodeAcceptedAt(contents));
             pending.push_back(PendingLocalTransaction{
-                std::move(transaction), contents});
+                std::move(transaction), std::move(gossipPayload)});
         } catch (const std::exception&) {
             continue;
         }

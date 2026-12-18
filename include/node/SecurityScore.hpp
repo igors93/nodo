@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_SECURITY_SCORE_HPP
 #define NODO_NODE_SECURITY_SCORE_HPP
 
+#include "crypto/Hash256.hpp"
 #include "node/LockedStakePosition.hpp"
 
 #include <cstdint>
@@ -26,7 +27,7 @@ public:
         std::uint16_t maturityScore,
         std::uint16_t penaltyScore,
         std::string reason,
-        std::string sourceLockedStakeId
+        crypto::Hash256 sourceLockedStakeId
     );
 
     const std::string& validatorAddress() const;
@@ -37,10 +38,13 @@ public:
     std::uint16_t maturityScore() const;
     std::uint16_t penaltyScore() const;
     const std::string& reason() const;
-    const std::string& sourceLockedStakeId() const;
+    const crypto::Hash256& sourceLockedStakeId() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/SecurityScoreRecord", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_validatorAddress;
@@ -51,7 +55,7 @@ private:
     std::uint16_t m_maturityScore;
     std::uint16_t m_penaltyScore;
     std::string m_reason;
-    std::string m_sourceLockedStakeId;
+    crypto::Hash256 m_sourceLockedStakeId;
 };
 
 class SecurityScoreCalculator {

@@ -1,6 +1,7 @@
 #include "../common/HashTestSupport.hpp"
 #include "node/SlashingEvidenceMessages.hpp"
 
+#include "crypto/AddressDerivation.hpp"
 #include "crypto/CryptoAlgorithm.hpp"
 #include "crypto/CryptoSuiteId.hpp"
 #include "crypto/PublicKey.hpp"
@@ -37,7 +38,7 @@ nodo::crypto::SignatureBundle signatureBundle() {
 
 nodo::consensus::ValidatorVoteRecord vote(const std::string& blockHash) {
     return nodo::consensus::ValidatorVoteRecord(
-        "validator-alpha",
+        nodo::crypto::AddressDerivation::deriveFromPublicKey(publicKey()).value(),
         publicKey(),
         7,
         nodo::test::testHash(blockHash),
@@ -65,14 +66,14 @@ int main() {
     );
 
     assert(announcement.isValid());
-    assert(announcement.evidence().serialize() == evidence.serialize());
+    assert(announcement.evidence().encode() == evidence.encode());
     assert(announcement.record().evidenceId() == evidence.evidenceId());
 
     const auto restored =
-        nodo::node::SlashingEvidenceAnnouncement::deserialize(
-            announcement.serialize()
+        nodo::node::SlashingEvidenceAnnouncement::decode(
+            announcement.encode()
         );
-    assert(restored.serialize() == announcement.serialize());
+    assert(restored.encode() == announcement.encode());
     const auto firstHash = restored.evidence().firstVote().blockHash();
     const auto secondHash = restored.evidence().secondVote().blockHash();
     assert(
@@ -82,15 +83,15 @@ int main() {
          secondHash == nodo::test::testHash("block-hash-a"))
     );
 
-    std::string tampered = announcement.serialize();
-    const std::string signedBlockHash = nodo::test::testHashText("block-hash-b");
+    std::string tampered = announcement.encode();
+    const std::string signedBlockHash = nodo::test::testHash("block-hash-b").toBytes();
     const std::size_t position = tampered.find(signedBlockHash);
     assert(position != std::string::npos);
     tampered.replace(position, signedBlockHash.size(),
-                     nodo::test::testHashText("block-hash-c"));
+                     nodo::test::testHash("block-hash-c").toBytes());
     bool tamperRejected = false;
     try {
-        (void)nodo::node::SlashingEvidenceAnnouncement::deserialize(tampered);
+        (void)nodo::node::SlashingEvidenceAnnouncement::decode(tampered);
     } catch (const std::invalid_argument&) {
         tamperRejected = true;
     }
@@ -100,15 +101,15 @@ int main() {
         "localnet",
         "chain-alpha",
         "node-alpha",
-        {std::string(64, 'b'), evidence.evidenceId()},
+        {nodo::test::repeatedHash('b'), evidence.evidenceId()},
         202
     );
     assert(inventory.isValid());
     const auto restoredInventory =
-        nodo::node::SlashingEvidenceInventory::deserialize(
-            inventory.serialize()
+        nodo::node::SlashingEvidenceInventory::decode(
+            inventory.encode()
         );
-    assert(restoredInventory.serialize() == inventory.serialize());
+    assert(restoredInventory.encode() == inventory.encode());
     assert(restoredInventory.evidenceIds().size() == 2);
 
     const nodo::node::SlashingEvidenceRequest request(
@@ -121,9 +122,9 @@ int main() {
     assert(request.isValid());
     assert(request.evidenceId() == evidence.evidenceId());
     assert(
-        nodo::node::SlashingEvidenceRequest::deserialize(
-            request.serialize()
-        ).serialize() == request.serialize()
+        nodo::node::SlashingEvidenceRequest::decode(
+            request.encode()
+        ).encode() == request.encode()
     );
 
     const nodo::node::SlashingEvidenceResponse response(
@@ -131,9 +132,9 @@ int main() {
     );
     assert(response.isValid());
     assert(
-        nodo::node::SlashingEvidenceResponse::deserialize(
-            response.serialize()
-        ).serialize() == response.serialize()
+        nodo::node::SlashingEvidenceResponse::decode(
+            response.encode()
+        ).encode() == response.encode()
     );
 
 
@@ -162,13 +163,13 @@ int main() {
     );
     assert(proposerAnnouncement.record().evidenceId() == proposerEvidence.evidenceId());
     const auto restoredProposerAnnouncement =
-        nodo::node::SlashingEvidenceAnnouncement::deserialize(
-            proposerAnnouncement.serialize()
+        nodo::node::SlashingEvidenceAnnouncement::decode(
+            proposerAnnouncement.encode()
         );
-    assert(restoredProposerAnnouncement.serialize() == proposerAnnouncement.serialize());
+    assert(restoredProposerAnnouncement.encode() == proposerAnnouncement.encode());
     assert(
-        restoredProposerAnnouncement.proposerEquivocationEvidence().serialize() ==
-        proposerEvidence.serialize()
+        restoredProposerAnnouncement.proposerEquivocationEvidence().encode() ==
+        proposerEvidence.encode()
     );
 
     const nodo::node::SlashingEvidenceResponse proposerResponse(
@@ -176,9 +177,9 @@ int main() {
     );
     assert(proposerResponse.isValid());
     assert(
-        nodo::node::SlashingEvidenceResponse::deserialize(
-            proposerResponse.serialize()
-        ).serialize() == proposerResponse.serialize()
+        nodo::node::SlashingEvidenceResponse::decode(
+            proposerResponse.encode()
+        ).encode() == proposerResponse.encode()
     );
 
     std::cout << "slashing evidence messages tests passed\n";

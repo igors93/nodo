@@ -1,5 +1,7 @@
 #include "economics/ArchivalRewardSchedule.hpp"
 
+#include "crypto/Hash256.hpp"
+#include "serialization/ObjectCodec.hpp"
 #include "economics/ProtectionWorkType.hpp"
 #include "serialization/CanonicalWriter.hpp"
 #include "serialization/V1EncodingPrimitives.hpp"
@@ -52,12 +54,6 @@ std::int64_t proportional(std::int64_t amount, Wide part, Wide whole) {
       (static_cast<Wide>(static_cast<std::uint64_t>(amount)) * part) / whole);
 }
 
-std::string hashHex(const char *domain,
-                    const serialization::CanonicalWriter &writer) {
-  return serialization::V1EncodingPrimitives::hex(
-      serialization::V1EncodingPrimitives::hash(domain, writer.bytes()));
-}
-
 void writeWide(serialization::CanonicalWriter &writer, Wide value) {
   writer.writeUInt64(static_cast<std::uint64_t>(value >> 64));
   writer.writeUInt64(static_cast<std::uint64_t>(value));
@@ -82,9 +78,8 @@ bool ArchivalRewardSettlement::isValid() const {
   return sum == distributed;
 }
 
-std::string ArchivalRewardSettlement::digest() const {
+crypto::Hash256 ArchivalRewardSettlement::digest() const {
   serialization::CanonicalWriter writer;
-  writer.writeString("NODO_ARCHIVAL_REWARD_SETTLEMENT_V1");
   writer.writeUInt64(epoch);
   writer.writeInt64(budget.rawUnits());
   writer.writeInt64(distributed.rawUnits());
@@ -92,12 +87,12 @@ std::string ArchivalRewardSettlement::digest() const {
   writer.writeUInt32(demandBasisPoints);
   writer.writeUInt32(static_cast<std::uint32_t>(rewards.size()));
   for (const ArchivalProviderReward &reward : rewards) {
-    writer.writeString(reward.providerId);
-    writer.writeString(reward.operatorId);
+    serialization::writeAccount(writer, reward.providerId);
+    serialization::writeAccount(writer, reward.operatorId);
     writer.writeInt64(reward.amount.rawUnits());
-    writer.writeString(reward.evidenceDigest);
+    writer.writeHash(reward.evidenceDigest);
   }
-  return hashHex("ARCHIVE/REWARD-SETTLEMENT", writer);
+  return crypto::taggedHash("ARCHIVE/REWARD-SETTLEMENT", writer.bytes());
 }
 
 ArchivalRewardSettlement
@@ -212,7 +207,7 @@ ArchivalRewardSchedule::settle(const config::HistoryParameters &parameters,
     }
     serialization::CanonicalWriter evidence;
     evidence.writeUInt64(inputs.epoch);
-    evidence.writeString(providerId);
+    serialization::writeAccount(evidence, providerId);
     writeWide(evidence, provider.weight);
     const std::vector<unsigned char> &slots = provider.evidence.bytes();
     evidence.writeBytes(slots);
@@ -220,7 +215,8 @@ ArchivalRewardSchedule::settle(const config::HistoryParameters &parameters,
     reward.providerId = providerId;
     reward.operatorId = provider.operatorId;
     reward.amount = utils::Amount::fromRawUnits(amount);
-    reward.evidenceDigest = hashHex("ARCHIVE/REWARD-EVIDENCE", evidence);
+    reward.evidenceDigest =
+        crypto::taggedHash("ARCHIVE/REWARD-EVIDENCE", evidence.bytes());
     settlement.distributed = settlement.distributed + reward.amount;
     settlement.rewards.push_back(std::move(reward));
   }

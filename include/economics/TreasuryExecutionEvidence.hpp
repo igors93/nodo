@@ -1,6 +1,7 @@
 #ifndef NODO_ECONOMICS_TREASURY_EXECUTION_EVIDENCE_HPP
 #define NODO_ECONOMICS_TREASURY_EXECUTION_EVIDENCE_HPP
 
+#include "crypto/Hash256.hpp"
 #include "economics/GovernanceLifecycleRecord.hpp"
 #include "economics/TreasuryAccount.hpp"
 #include "economics/TreasuryApproval.hpp"
@@ -57,7 +58,7 @@ public:
     // fields are consistent, but rejected by TreasuryExecutionValidator and
     // FinalizedTreasurySectionValidator for missing governance context.
     TreasuryExecutionEvidence(
-        std::string evidenceId,
+        crypto::Hash256 evidenceId,
         TreasuryProposal proposal,
         TreasuryApproval approval,
         TreasuryPolicy policy,
@@ -71,7 +72,7 @@ public:
     // Canonical constructor: includes governance context proving the approval
     // was produced by GovernanceApprovalBridge.
     TreasuryExecutionEvidence(
-        std::string evidenceId,
+        crypto::Hash256 evidenceId,
         TreasuryProposal proposal,
         TreasuryApproval approval,
         TreasuryPolicy policy,
@@ -83,7 +84,7 @@ public:
         GovernanceApprovalContext governanceContext
     );
 
-    const std::string& evidenceId() const;
+    const crypto::Hash256& evidenceId() const;
     const TreasuryProposal& proposal() const;
     const TreasuryApproval& approval() const;
     const TreasuryPolicy& policy() const;
@@ -99,10 +100,13 @@ public:
     bool isValid() const;
     const std::string& rejectionReason() const;
 
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("ECONOMICS/TreasuryExecutionEvidence", encode()).
+    crypto::Hash256 digest() const;
 
 private:
-    std::string m_evidenceId;
+    crypto::Hash256 m_evidenceId;
     TreasuryProposal m_proposal;
     TreasuryApproval m_approval;
     TreasuryPolicy m_policy;

@@ -8,6 +8,7 @@
 #include "economics/TreasuryApprovalProof.hpp"
 #include "economics/TreasuryExecutionEvidence.hpp"
 #include "economics/TreasurySpendValidator.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -65,7 +66,7 @@ TreasuryExecutionEvidence evidenceWithLifecycle(
     context.governanceLifecycle = lifecycle;
 
     return TreasuryExecutionEvidence(
-        evidenceId,
+        nodo::test::testHash(evidenceId),
         proposal,
         approval,
         validSpendPolicy(),
@@ -89,11 +90,11 @@ void testValidLifecycleBackedApprovalAccepted() {
 void testDirectApprovalRejected() {
     const auto proposal = validTreasuryProposal();
     const TreasuryApproval directApproval(
-        "appr-001",
+        nodo::test::testHash("appr-001"),
         proposal.proposalId(),
         3,
         "governance-node",
-        "manual-proof"
+        nodo::test::testHash("manual-proof")
     );
     const auto spendResult = nodo::economics::TreasurySpendValidator::validateSpend(
         nodo::economics::DefenseModeState::INACTIVE,
@@ -108,7 +109,7 @@ void testDirectApprovalRejected() {
     assert(spendResult.accepted());
 
     const TreasuryExecutionEvidence evidence(
-        "ev-direct",
+        nodo::test::testHash("ev-direct"),
         proposal,
         directApproval,
         validSpendPolicy(),
@@ -127,13 +128,13 @@ void testDirectApprovalRejected() {
 
 void testOldBridgeOnlyApprovalRejectedInProduction() {
     const GovernanceDecisionRecord manualDecision(
-        "manual-decision",
-        "gov-prop-001",
+        nodo::test::testHash("manual-decision"),
+        nodo::test::testHash("gov-prop-001"),
         "TREASURY_SPEND",
         GovernanceDecisionStatus::APPROVED,
         20,
         "governance-node",
-        "manual-proof",
+        nodo::test::testHash("manual-proof"),
         "governance-v1"
     );
 
@@ -165,18 +166,18 @@ void testOldBridgeOnlyApprovalRejectedInProduction() {
 void testForgedVoteProofRejected() {
     auto votes = validVotes();
     const GovernanceVoteRecord forgedRecord(
-        "vote-001",
-        "gov-prop-001",
+        nodo::test::testHash("vote-001"),
+        nodo::test::testHash("gov-prop-001"),
         "validator-a",
         GovernanceVoteChoice::YES,
         Amount::fromRawUnits(60),
         12,
         "validator-stake",
-        "forged-proof",
+        nodo::test::testHash("forged-proof"),
         "governance-v1"
     );
     votes[0] = GovernanceVoteEvidence(
-        "evidence-vote-001",
+        nodo::test::testHash("evidence-vote-001"),
         nodo::tests::fixtures::validEnvelope(),
         validVotingPolicy(),
         forgedRecord
@@ -186,7 +187,7 @@ void testForgedVoteProofRejected() {
     // rejects it at the vote evidence validation step.
     const auto base = validLifecycle();
     const auto lifecycle = GovernanceLifecycleRecord(
-        "lifecycle-forged-vote",
+        nodo::test::testHash("lifecycle-forged-vote"),
         nodo::tests::fixtures::validEnvelope(),
         validGovernancePolicy(),
         validVotingPolicy(),
@@ -248,7 +249,7 @@ void testTamperedTallyRejected() {
     // The constructor validates transition history independently from tally consistency.
     // A lifecycle with a tampered tally is structurally valid until the verifier checks it.
     const GovernanceLifecycleRecord tamperedLifecycle(
-        "lifecycle-tampered-tally",
+        nodo::test::testHash("lifecycle-tampered-tally"),
         lifecycle.proposalEnvelope(),
         lifecycle.governancePolicy(),
         lifecycle.votingPolicy(),
@@ -286,7 +287,7 @@ void testTamperedDecisionRejected() {
     // The constructor does not check that decision status matches tally.approved.
     // A lifecycle with a tampered decision status is structurally valid until the verifier.
     const GovernanceLifecycleRecord tamperedLifecycle(
-        "lifecycle-tampered-decision",
+        nodo::test::testHash("lifecycle-tampered-decision"),
         lifecycle.proposalEnvelope(),
         lifecycle.governancePolicy(),
         lifecycle.votingPolicy(),
@@ -345,7 +346,7 @@ void testApprovalForDifferentTreasuryProposalRejected() {
     // evidence proposal is prop-999.  TreasuryExecutionEvidence::validate() detects
     // this governance-lifecycle / evidence-proposal mismatch and rejects the evidence.
     const TreasuryExecutionEvidence evidence(
-        "ev-proposal-mismatch",
+        nodo::test::testHash("ev-proposal-mismatch"),
         proposal,
         mismatchedApproval,
         validSpendPolicy(),

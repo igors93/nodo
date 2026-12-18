@@ -1,6 +1,8 @@
 #include "node/AuditAssignment.hpp"
 
-#include <functional>
+#include "serialization/ObjectCodec.hpp"
+
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -25,31 +27,25 @@ AuditAssignment::AuditAssignment()
       m_rejectionReason("AuditAssignment: default-constructed.") {}
 
 AuditAssignment::AuditAssignment(
-    std::string assignmentId,
     std::uint64_t blockHeight,
     std::uint64_t epoch,
     AuditAssignmentTargetType targetType,
-    std::string targetId,
+    crypto::Hash256 targetId,
     std::string validatorAddress,
-    std::string sourceSeedDigest,
-    std::string assignmentProof
+    crypto::Hash256 sourceSeedDigest,
+    crypto::Hash256 assignmentProof
 )
-    : m_assignmentId(std::move(assignmentId)),
-      m_blockHeight(blockHeight),
+    : m_blockHeight(blockHeight),
       m_epoch(epoch),
       m_targetType(targetType),
-      m_targetId(std::move(targetId)),
+      m_targetId(targetId),
       m_validatorAddress(std::move(validatorAddress)),
-      m_sourceSeedDigest(std::move(sourceSeedDigest)),
-      m_assignmentProof(std::move(assignmentProof)),
+      m_sourceSeedDigest(sourceSeedDigest),
+      m_assignmentProof(assignmentProof),
       m_valid(false),
       m_rejectionReason("")
 {
-    if (m_assignmentId.empty()) {
-        m_rejectionReason = "AuditAssignment: assignmentId must not be empty.";
-        return;
-    }
-    if (m_targetId.empty()) {
+    if (m_targetId.isZero()) {
         m_rejectionReason = "AuditAssignment: targetId must not be empty.";
         return;
     }
@@ -57,16 +53,16 @@ AuditAssignment::AuditAssignment(
         m_rejectionReason = "AuditAssignment: validatorAddress must not be empty.";
         return;
     }
-    if (m_sourceSeedDigest.empty()) {
+    if (m_sourceSeedDigest.isZero()) {
         m_rejectionReason = "AuditAssignment: sourceSeedDigest must not be empty.";
         return;
     }
-    if (m_assignmentProof.empty()) {
+    if (m_assignmentProof.isZero()) {
         m_rejectionReason = "AuditAssignment: assignmentProof must not be empty.";
         return;
     }
 
-    const std::string expectedProof = AuditAssignmentCalculator::buildAssignmentProof(
+    const crypto::Hash256 expectedProof = AuditAssignmentCalculator::buildAssignmentProof(
         m_sourceSeedDigest,
         m_blockHeight,
         m_epoch,
@@ -82,72 +78,81 @@ AuditAssignment::AuditAssignment(
     m_valid = true;
 }
 
-const std::string& AuditAssignment::assignmentId() const { return m_assignmentId; }
 std::uint64_t AuditAssignment::blockHeight() const { return m_blockHeight; }
 std::uint64_t AuditAssignment::epoch() const { return m_epoch; }
 AuditAssignmentTargetType AuditAssignment::targetType() const { return m_targetType; }
-const std::string& AuditAssignment::targetId() const { return m_targetId; }
+const crypto::Hash256 &AuditAssignment::targetId() const { return m_targetId; }
 const std::string& AuditAssignment::validatorAddress() const { return m_validatorAddress; }
-const std::string& AuditAssignment::sourceSeedDigest() const { return m_sourceSeedDigest; }
-const std::string& AuditAssignment::assignmentProof() const { return m_assignmentProof; }
+const crypto::Hash256 &AuditAssignment::sourceSeedDigest() const { return m_sourceSeedDigest; }
+const crypto::Hash256 &AuditAssignment::assignmentProof() const { return m_assignmentProof; }
 bool AuditAssignment::isValid() const { return m_valid; }
 const std::string& AuditAssignment::rejectionReason() const { return m_rejectionReason; }
 
 std::string AuditAssignment::serialize() const {
     std::ostringstream oss;
     oss << "AuditAssignment{"
-        << "assignmentId=" << m_assignmentId
-        << ";blockHeight=" << m_blockHeight
+        << "blockHeight=" << m_blockHeight
         << ";epoch=" << m_epoch
         << ";targetType=" << auditAssignmentTargetTypeToString(m_targetType)
-        << ";targetId=" << m_targetId
+        << ";targetId=" << m_targetId.toHex()
         << ";validatorAddress=" << m_validatorAddress
-        << ";sourceSeedDigest=" << m_sourceSeedDigest
-        << ";assignmentProof=" << m_assignmentProof
+        << ";sourceSeedDigest=" << m_sourceSeedDigest.toHex()
+        << ";assignmentProof=" << m_assignmentProof.toHex()
         << "}";
     return oss.str();
 }
 
-std::string AuditAssignmentCalculator::buildAssignmentProof(
-    const std::string& sourceSeedDigest,
+crypto::Hash256 AuditAssignmentCalculator::buildAssignmentProof(
+    const crypto::Hash256& sourceSeedDigest,
     std::uint64_t blockHeight,
     std::uint64_t epoch,
     AuditAssignmentTargetType targetType,
-    const std::string& targetId,
+    const crypto::Hash256& targetId,
     const std::string& validatorAddress
 ) {
-    return "audit-assignment:"
-        + sourceSeedDigest + ":"
-        + std::to_string(blockHeight) + ":"
-        + std::to_string(epoch) + ":"
-        + auditAssignmentTargetTypeToString(targetType) + ":"
-        + targetId + ":"
-        + validatorAddress;
+    serialization::CanonicalWriter writer;
+    writer.writeHash(sourceSeedDigest);
+    writer.writeUInt64(blockHeight);
+    writer.writeUInt64(epoch);
+    writer.writeUInt8(static_cast<std::uint8_t>(targetType));
+    writer.writeHash(targetId);
+    serialization::writeAccount(writer, validatorAddress);
+    return crypto::taggedHash("AUDIT-ASSIGNMENT", writer.byteString());
 }
 
 std::string AuditAssignmentCalculator::selectValidator(
-    const std::string& sourceSeedDigest,
-    const std::string& targetId,
+    const crypto::Hash256& sourceSeedDigest,
+    const crypto::Hash256& targetId,
     const std::vector<std::string>& validatorAddresses
 ) {
     if (validatorAddresses.empty()) {
         return "";
     }
-    // Deterministic selection: hash seed + targetId to derive an index.
-    // std::hash is not cryptographic but is deterministic for the same process.
-    // Production P1 should replace this with a cryptographic VRF.
-    const std::size_t combined =
-        std::hash<std::string>{}(sourceSeedDigest + ":" + targetId);
-    return validatorAddresses[combined % validatorAddresses.size()];
+    // The lowest H("AUDIT-TICKET", seed || target || validator) is selected, so
+    // every node picks the same validator whatever its platform or list order.
+    std::optional<crypto::Hash256> lowest;
+    std::string selected;
+    for (const std::string& address : validatorAddresses) {
+        serialization::CanonicalWriter writer;
+        writer.writeHash(sourceSeedDigest);
+        writer.writeHash(targetId);
+        serialization::writeAccount(writer, address);
+        const crypto::Hash256 ticket =
+            crypto::taggedHash("AUDIT-TICKET", writer.byteString());
+        if (!lowest.has_value() || ticket < *lowest) {
+            lowest = ticket;
+            selected = address;
+        }
+    }
+    return selected;
 }
 
 AuditAssignment AuditAssignmentCalculator::buildAssignment(
-    const std::string& assignmentId,
     std::uint64_t blockHeight,
     std::uint64_t epoch,
     AuditAssignmentTargetType targetType,
-    const std::string& targetId,
-    const std::string& sourceSeedDigest,
+    const crypto::Hash256& targetId,
+    const crypto::Hash256& sourceSeedDigest,
     const std::vector<std::string>& validatorAddresses
 ) {
     if (validatorAddresses.empty()) {
@@ -160,19 +165,17 @@ AuditAssignment AuditAssignmentCalculator::buildAssignment(
         sourceSeedDigest, targetId, validatorAddresses
     );
 
-    const std::string proof = buildAssignmentProof(
-        sourceSeedDigest, blockHeight, epoch, targetType, targetId, validatorAddress
-    );
-
     return AuditAssignment(
-        assignmentId,
         blockHeight,
         epoch,
         targetType,
         targetId,
         validatorAddress,
         sourceSeedDigest,
-        proof
+        buildAssignmentProof(
+            sourceSeedDigest, blockHeight, epoch, targetType, targetId,
+            validatorAddress
+        )
     );
 }
 

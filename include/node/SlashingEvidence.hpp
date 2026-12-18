@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_SLASHING_EVIDENCE_HPP
 #define NODO_NODE_SLASHING_EVIDENCE_HPP
 
+#include "crypto/Hash256.hpp"
 #include "node/LockedStakePosition.hpp"
 #include "node/ProtectionRewards.hpp"
 #include "node/ValidatorNetworkPolicy.hpp"
@@ -26,7 +27,7 @@ public:
         bool slashable,
         std::string recommendedAction,
         std::string reason,
-        std::string sourceSecurityDigest
+        crypto::Hash256 sourceSecurityDigest
     );
 
     const std::string& validatorAddress() const;
@@ -36,10 +37,13 @@ public:
     bool slashable() const;
     const std::string& recommendedAction() const;
     const std::string& reason() const;
-    const std::string& sourceSecurityDigest() const;
+    const crypto::Hash256& sourceSecurityDigest() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/ValidatorRiskEvidenceRecord", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_validatorAddress;
@@ -49,7 +53,7 @@ private:
     bool m_slashable;
     std::string m_recommendedAction;
     std::string m_reason;
-    std::string m_sourceSecurityDigest;
+    crypto::Hash256 m_sourceSecurityDigest;
 };
 
 class SlashingPreparationRecord {
@@ -65,7 +69,7 @@ public:
         utils::Amount preparedPenaltyAmount,
         std::string enforcementAction,
         std::string reason,
-        std::string sourceEvidenceDigest
+        crypto::Hash256 sourceEvidenceDigest
     );
 
     const std::string& validatorAddress() const;
@@ -76,10 +80,13 @@ public:
     utils::Amount preparedPenaltyAmount() const;
     const std::string& enforcementAction() const;
     const std::string& reason() const;
-    const std::string& sourceEvidenceDigest() const;
+    const crypto::Hash256& sourceEvidenceDigest() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/SlashingPreparationRecord", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_validatorAddress;
@@ -90,7 +97,7 @@ private:
     utils::Amount m_preparedPenaltyAmount;
     std::string m_enforcementAction;
     std::string m_reason;
-    std::string m_sourceEvidenceDigest;
+    crypto::Hash256 m_sourceEvidenceDigest;
 };
 
 class SlashingEvidenceSummary {
@@ -105,7 +112,7 @@ public:
         std::uint16_t maxSeverityScore,
         utils::Amount preparedPenaltyTotal,
         std::string reason,
-        std::string sourcePreparationDigest
+        crypto::Hash256 sourcePreparationDigest
     );
 
     static SlashingEvidenceSummary notEvaluated();
@@ -117,11 +124,14 @@ public:
     std::uint16_t maxSeverityScore() const;
     utils::Amount preparedPenaltyTotal() const;
     const std::string& reason() const;
-    const std::string& sourcePreparationDigest() const;
+    const crypto::Hash256& sourcePreparationDigest() const;
 
     bool active() const;
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/SlashingEvidenceSummary", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_status;
@@ -131,7 +141,7 @@ private:
     std::uint16_t m_maxSeverityScore;
     utils::Amount m_preparedPenaltyTotal;
     std::string m_reason;
-    std::string m_sourcePreparationDigest;
+    crypto::Hash256 m_sourcePreparationDigest;
 };
 
 class SlashingEvidence {

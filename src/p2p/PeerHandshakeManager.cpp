@@ -4,6 +4,8 @@
 #include "crypto/Ed25519SignatureProvider.hpp"
 #include "p2p/PeerHandshakeReplayGuard.hpp"
 #include "p2p/PeerSessionKeyAgreement.hpp"
+#include "node/ChainStatusGossipCodec.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <limits>
 #include <sstream>
@@ -13,151 +15,6 @@
 namespace nodo::p2p {
 
 namespace {
-
-// Extracts the value of a named field from a serialized key=value payload
-// produced by PeerHelloMessage::serialize(). Fields are delimited by ';'.
-// Nested brace groups (e.g., peer={...}) are skipped over so that a ';'
-// inside a nested block does not terminate the value prematurely.
-//
-// Returns the extracted value, or an empty string if the field is absent.
-std::string extractSerializedField(
-    const std::string& payload,
-    const std::string& fieldName
-) {
-    const std::string marker = fieldName + "=";
-    const std::size_t openingBrace = payload.find('{');
-    if (openingBrace == std::string::npos) {
-        return "";
-    }
-    std::size_t depth = 0;
-    for (std::size_t position = openingBrace + 1;
-         position < payload.size();
-         ++position) {
-        const char character = payload[position];
-        if (character == '{' || character == '[') {
-            ++depth;
-            continue;
-        }
-        if (character == '}' || character == ']') {
-            if (depth > 0) --depth;
-            continue;
-        }
-        if (character != ';' || depth != 0 ||
-            payload.compare(position + 1, marker.size(), marker) != 0) {
-            continue;
-        }
-
-        const std::size_t valueStart = position + 1 + marker.size();
-        std::size_t valueEnd = valueStart;
-        std::size_t valueDepth = 0;
-        while (valueEnd < payload.size()) {
-            const char valueCharacter = payload[valueEnd];
-            if (valueCharacter == '{' || valueCharacter == '[') {
-                ++valueDepth;
-            } else if (valueCharacter == '}' || valueCharacter == ']') {
-                if (valueDepth == 0) break;
-                --valueDepth;
-            } else if (valueCharacter == ';' && valueDepth == 0) {
-                break;
-            }
-            ++valueEnd;
-        }
-        return payload.substr(valueStart, valueEnd - valueStart);
-    }
-    return "";
-}
-
-std::string extractNestedField(
-    const std::string& payload,
-    const std::string& fieldName
-) {
-    const std::string marker = fieldName + "=";
-    std::size_t markerPosition = payload.find(marker);
-    while (markerPosition != std::string::npos) {
-        if (markerPosition == 0 || payload[markerPosition - 1] == '{' ||
-            payload[markerPosition - 1] == ';') {
-            break;
-        }
-        markerPosition = payload.find(marker, markerPosition + 1);
-    }
-    if (markerPosition == std::string::npos) {
-        return "";
-    }
-
-    const std::size_t valueStart = markerPosition + marker.size();
-    std::size_t depth = 0;
-    std::size_t position = valueStart;
-    while (position < payload.size()) {
-        const char character = payload[position];
-        if (character == '{' || character == '[') {
-            ++depth;
-        } else if (character == '}' || character == ']') {
-            if (depth == 0) break;
-            --depth;
-        } else if (character == ';' && depth == 0) {
-            break;
-        }
-        ++position;
-    }
-    return payload.substr(valueStart, position - valueStart);
-}
-
-bool parseUnsigned16(const std::string& value, std::uint16_t& parsed) {
-    if (value.empty()) return false;
-    for (const char character : value) {
-        if (character < '0' || character > '9') return false;
-    }
-    try {
-        std::size_t consumed = 0;
-        const unsigned long long number = std::stoull(value, &consumed);
-        if (consumed != value.size() || number == 0 ||
-            number > std::numeric_limits<std::uint16_t>::max()) {
-            return false;
-        }
-        parsed = static_cast<std::uint16_t>(number);
-        return true;
-    } catch (...) {
-        return false;
-    }
-}
-
-bool parseUnsigned32(const std::string& value, std::uint32_t& parsed) {
-    if (value.empty()) return false;
-    for (const char character : value) {
-        if (character < '0' || character > '9') return false;
-    }
-    try {
-        std::size_t consumed = 0;
-        const unsigned long long number = std::stoull(value, &consumed);
-        if (consumed != value.size() || number == 0 ||
-            number > std::numeric_limits<std::uint32_t>::max()) {
-            return false;
-        }
-        parsed = static_cast<std::uint32_t>(number);
-        return true;
-    } catch (...) {
-        return false;
-    }
-}
-
-bool parseInt64(const std::string& value, std::int64_t& parsed) {
-    if (value.empty()) return false;
-    try {
-        std::size_t consumed = 0;
-        const long long number = std::stoll(value, &consumed);
-        if (consumed != value.size()) return false;
-        parsed = static_cast<std::int64_t>(number);
-        return true;
-    } catch (...) {
-        return false;
-    }
-}
-
-// Returns true if the payload string looks structurally like a PeerHelloMessage.
-bool hasHelloMessageWrapper(const std::string& payload) {
-    return payload.rfind("PeerHelloMessage{", 0) == 0 &&
-           payload.back() == '}';
-}
 
 bool isSafeNodeId(const std::string& value) {
     if (value.empty() || value.size() > 160) return false;
@@ -173,35 +30,16 @@ bool isSafeNodeId(const std::string& value) {
     return true;
 }
 
-std::string buildIdentityProofPayload(
-    const std::string& peer,
-    const std::string& networkId,
-    const std::string& chainId,
-    const std::string& protocolVersion,
-    const std::string& genesisId,
-    const std::string& chainStatus,
-    const std::string& challengeIssuerNodeId,
-    const std::string& challengeNonce,
-    const std::string& challengeEphemeralPublicKeyHex,
-    const std::string& ephemeralPublicKeyHex,
-    std::int64_t createdAt
-) {
-    std::ostringstream output;
-    output << "PeerHelloIdentityProofPayload{"
-           << "peer=" << peer
-           << ";networkId=" << networkId
-           << ";chainId=" << chainId
-           << ";protocolVersion=" << protocolVersion
-           << ";genesisId=" << genesisId
-           << ";chainStatus=" << chainStatus
-           << ";challengeIssuerNodeId=" << challengeIssuerNodeId
-           << ";challengeNonce=" << challengeNonce
-           << ";challengeEphemeralPublicKey="
-           << challengeEphemeralPublicKeyHex
-           << ";ephemeralPublicKey=" << ephemeralPublicKeyHex
-           << ";createdAt=" << createdAt
-           << "}";
-    return output.str();
+// A hello whose bytes do not decode is no hello at all.
+std::optional<PeerHelloMessage> decodeHello(const NetworkEnvelope& envelope) {
+    if (envelope.messageType() != NetworkMessageType::PEER_HELLO) {
+        return std::nullopt;
+    }
+    try {
+        return PeerHelloMessage::decode(envelope.payload());
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
 }
 
 } // namespace
@@ -270,17 +108,37 @@ bool PeerChallengeMessage::isValid() const {
                m_ttlSeconds;
 }
 
-std::string PeerChallengeMessage::serialize() const {
-    std::ostringstream output;
-    output << "PeerChallengeMessage{"
-           << "challengerNodeId=" << m_challengerNodeId
-           << ";challengedNodeId=" << m_challengedNodeId
-           << ";nonce=" << m_nonce
-           << ";ephemeralPublicKey=" << m_ephemeralPublicKeyHex
-           << ";createdAt=" << m_createdAt
-           << ";ttlSeconds=" << m_ttlSeconds
-           << "}";
-    return output.str();
+std::string PeerChallengeMessage::encode() const {
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::PEER_CHALLENGE);
+    writer.writeString(m_challengerNodeId);
+    writer.writeString(m_challengedNodeId);
+    serialization::writeHexBytes(writer, m_nonce);
+    serialization::writeHexBytes(writer, m_ephemeralPublicKeyHex);
+    writer.writeInt64(m_createdAt);
+    writer.writeUInt32(m_ttlSeconds);
+    return writer.byteString();
+}
+
+PeerChallengeMessage PeerChallengeMessage::decode(std::string_view bytes) {
+    serialization::CanonicalReader reader = serialization::openObject(
+        serialization::ObjectKind::PEER_CHALLENGE, bytes, 4096);
+    std::string challengerNodeId = reader.readString();
+    std::string challengedNodeId = reader.readString();
+    std::string nonce = serialization::readHexBytes(reader, 32);
+    std::string ephemeralPublicKeyHex = serialization::readHexBytes(reader, 32);
+    const std::int64_t createdAt = reader.readInt64();
+    const std::uint32_t ttlSeconds = reader.readUInt32();
+    reader.requireFullyConsumed();
+    PeerChallengeMessage challenge(
+        std::move(challengerNodeId), std::move(challengedNodeId),
+        std::move(nonce), std::move(ephemeralPublicKeyHex), createdAt,
+        ttlSeconds
+    );
+    if (!challenge.isValid()) {
+        throw std::invalid_argument("Encoded peer challenge is invalid.");
+    }
+    return challenge;
 }
 
 PeerHelloMessage::PeerHelloMessage()
@@ -288,7 +146,7 @@ PeerHelloMessage::PeerHelloMessage()
       m_networkId(""),
       m_chainId(""),
       m_protocolVersion(""),
-      m_genesisId(""),
+      m_genesisId(),
       m_chainStatus(),
       m_challengeIssuerNodeId(""),
       m_challengeNonce(""),
@@ -302,7 +160,7 @@ PeerHelloMessage::PeerHelloMessage(
     std::string networkId,
     std::string chainId,
     std::string protocolVersion,
-    std::string genesisId,
+    crypto::Hash256 genesisId,
     node::ChainStatusMessage chainStatus,
     std::string challengeIssuerNodeId,
     std::string challengeNonce,
@@ -314,7 +172,7 @@ PeerHelloMessage::PeerHelloMessage(
     m_networkId(std::move(networkId)),
     m_chainId(std::move(chainId)),
     m_protocolVersion(std::move(protocolVersion)),
-    m_genesisId(std::move(genesisId)),
+    m_genesisId(genesisId),
     m_chainStatus(std::move(chainStatus)),
     m_challengeIssuerNodeId(std::move(challengeIssuerNodeId)),
     m_challengeNonce(std::move(challengeNonce)),
@@ -328,7 +186,7 @@ const PeerMetadata& PeerHelloMessage::peer() const { return m_peer; }
 const std::string& PeerHelloMessage::networkId() const { return m_networkId; }
 const std::string& PeerHelloMessage::chainId() const { return m_chainId; }
 const std::string& PeerHelloMessage::protocolVersion() const { return m_protocolVersion; }
-const std::string& PeerHelloMessage::genesisId() const { return m_genesisId; }
+const crypto::Hash256& PeerHelloMessage::genesisId() const { return m_genesisId; }
 const node::ChainStatusMessage& PeerHelloMessage::chainStatus() const { return m_chainStatus; }
 const std::string& PeerHelloMessage::challengeIssuerNodeId() const {
     return m_challengeIssuerNodeId;
@@ -348,7 +206,7 @@ bool PeerHelloMessage::isValid() const {
            !m_networkId.empty() &&
            !m_chainId.empty() &&
            !m_protocolVersion.empty() &&
-           !m_genesisId.empty() &&
+           !m_genesisId.isZero() &&
            m_chainStatus.isValid() &&
            m_networkId == m_chainStatus.networkId() &&
            m_chainId == m_chainStatus.chainId() &&
@@ -365,39 +223,74 @@ bool PeerHelloMessage::isValid() const {
 }
 
 std::string PeerHelloMessage::signingPayload() const {
-    return buildIdentityProofPayload(
-        m_peer.serialize(),
-        m_networkId,
-        m_chainId,
-        m_protocolVersion,
-        m_genesisId,
-        m_chainStatus.serialize(),
-        m_challengeIssuerNodeId,
-        m_challengeNonce,
-        m_challengeEphemeralPublicKeyHex,
-        m_ephemeralPublicKeyHex,
-        m_createdAt
-    );
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::PEER_HELLO);
+    writer.writeString(m_peer.nodeId());
+    writer.writeString(m_peer.endpoint().host());
+    writer.writeUInt16(m_peer.endpoint().port());
+    writer.writeHash(m_peer.publicKeyFingerprint());
+    writer.writeInt64(m_peer.firstSeenAt());
+    writer.writeInt64(m_peer.lastSeenAt());
+    writer.writeString(m_networkId);
+    writer.writeString(m_chainId);
+    writer.writeString(m_protocolVersion);
+    writer.writeHash(m_genesisId);
+    writer.writeString(node::ChainStatusGossipCodec::encode(m_chainStatus));
+    writer.writeString(m_challengeIssuerNodeId);
+    serialization::writeHexBytes(writer, m_challengeNonce);
+    serialization::writeHexBytes(writer, m_challengeEphemeralPublicKeyHex);
+    serialization::writeHexBytes(writer, m_ephemeralPublicKeyHex);
+    writer.writeInt64(m_createdAt);
+    return writer.byteString();
 }
 
-std::string PeerHelloMessage::serialize() const {
-    std::ostringstream output;
-    output << "PeerHelloMessage{"
-           << "peer=" << m_peer.serialize()
-           << ";networkId=" << m_networkId
-           << ";chainId=" << m_chainId
-           << ";protocolVersion=" << m_protocolVersion
-           << ";genesisId=" << m_genesisId
-           << ";chainStatus=" << m_chainStatus.serialize()
-           << ";challengeIssuerNodeId=" << m_challengeIssuerNodeId
-           << ";challengeNonce=" << m_challengeNonce
-           << ";challengeEphemeralPublicKey="
-           << m_challengeEphemeralPublicKeyHex
-           << ";ephemeralPublicKey=" << m_ephemeralPublicKeyHex
-           << ";identityProof=" << m_identityProof.serialize()
-           << ";createdAt=" << m_createdAt
-           << "}";
-    return output.str();
+std::string PeerHelloMessage::encode() const {
+    serialization::CanonicalWriter writer;
+    writer.writeRaw(signingPayload());
+    writer.writeString(m_identityProof.encode());
+    return writer.byteString();
+}
+
+PeerHelloMessage PeerHelloMessage::decode(std::string_view bytes) {
+    serialization::CanonicalReader reader = serialization::openObject(
+        serialization::ObjectKind::PEER_HELLO, bytes, 16384);
+    std::string nodeId = reader.readString();
+    std::string host = reader.readString();
+    const std::uint16_t port = reader.readUInt16();
+    const crypto::Hash256 fingerprint = reader.readHash();
+    const std::int64_t firstSeenAt = reader.readInt64();
+    const std::int64_t lastSeenAt = reader.readInt64();
+    std::string networkId = reader.readString();
+    std::string chainId = reader.readString();
+    std::string protocolVersion = reader.readString();
+    const crypto::Hash256 genesisId = reader.readHash();
+    std::optional<node::ChainStatusMessage> chainStatus =
+        node::ChainStatusGossipCodec::decode(reader.readString());
+    std::string challengeIssuerNodeId = reader.readString();
+    std::string challengeNonce = serialization::readHexBytes(reader, 32);
+    std::string challengeKey = serialization::readHexBytes(reader, 32);
+    std::string sessionKey = serialization::readHexBytes(reader, 32);
+    const std::int64_t createdAt = reader.readInt64();
+    crypto::SignatureBundle proof =
+        crypto::SignatureBundle::decode(reader.readString());
+    reader.requireFullyConsumed();
+    if (!chainStatus.has_value()) {
+        throw std::invalid_argument("Encoded peer hello has no chain status.");
+    }
+    PeerHelloMessage hello(
+        PeerMetadata(
+            std::move(nodeId), PeerEndpoint(std::move(host), port), fingerprint,
+            firstSeenAt, lastSeenAt, 0, false
+        ),
+        std::move(networkId), std::move(chainId), std::move(protocolVersion),
+        genesisId, std::move(*chainStatus), std::move(challengeIssuerNodeId),
+        std::move(challengeNonce), std::move(challengeKey),
+        std::move(sessionKey), std::move(proof), createdAt
+    );
+    if (!hello.isValid()) {
+        throw std::invalid_argument("Encoded peer hello is invalid.");
+    }
+    return hello;
 }
 
 PeerHandshakeResult::PeerHandshakeResult()
@@ -479,7 +372,7 @@ NetworkEnvelope PeerHandshakeManager::createChallengeEnvelope(
         config.localNodeId(),
         now,
         config.defaultTtlSeconds(),
-        challenge.serialize()
+        challenge.encode()
     );
 }
 
@@ -496,33 +389,18 @@ std::optional<PeerChallengeMessage> PeerHandshakeManager::challengeFromEnvelope(
         envelope.chainId() != config.chainId() ||
         envelope.protocolVersion() != config.protocolVersion() ||
         envelope.senderNodeId() == config.localNodeId() ||
-        envelope.expiredAt(now) ||
-        envelope.payload().rfind("PeerChallengeMessage{", 0) != 0 ||
-        envelope.payload().back() != '}') {
+        envelope.expiredAt(now)) {
         return std::nullopt;
     }
 
-    std::int64_t createdAt = 0;
-    std::uint32_t ttlSeconds = 0;
-    if (!parseInt64(
-            extractSerializedField(envelope.payload(), "createdAt"),
-            createdAt) ||
-        !parseUnsigned32(
-            extractSerializedField(envelope.payload(), "ttlSeconds"),
-            ttlSeconds)) {
+    PeerChallengeMessage challenge;
+    try {
+        challenge = PeerChallengeMessage::decode(envelope.payload());
+    } catch (const std::exception&) {
         return std::nullopt;
     }
 
-    const PeerChallengeMessage challenge(
-        extractNestedField(envelope.payload(), "challengerNodeId"),
-        extractSerializedField(envelope.payload(), "challengedNodeId"),
-        extractSerializedField(envelope.payload(), "nonce"),
-        extractSerializedField(envelope.payload(), "ephemeralPublicKey"),
-        createdAt,
-        ttlSeconds
-    );
-    if (!challenge.isValid() || challenge.serialize() != envelope.payload() ||
-        challenge.challengerNodeId() != envelope.senderNodeId() ||
+    if (challenge.challengerNodeId() != envelope.senderNodeId() ||
         challenge.challengedNodeId() != config.localNodeId() ||
         challenge.createdAt() != envelope.createdAt() ||
         challenge.ttlSeconds() != envelope.ttlSeconds() ||
@@ -648,7 +526,7 @@ NetworkEnvelope PeerHandshakeManager::createHelloEnvelope(
         config.localNodeId(),
         now,
         config.defaultTtlSeconds(),
-        hello.serialize()
+        hello.encode()
     );
 }
 
@@ -658,12 +536,20 @@ PeerHandshakeResult PeerHandshakeManager::validateHello(
     const std::string& expectedChallengeNonce,
     std::int64_t now
 ) {
+    // Without an expectation of its own, the caller accepts the session key the
+    // hello names; every other check still applies.
+    const std::optional<PeerHelloMessage> hello = decodeHello(envelope);
+    if (!hello.has_value()) {
+        return PeerHandshakeResult(
+            PeerHandshakeStatus::REJECTED,
+            "Peer hello payload is not a valid PeerHelloMessage structure."
+        );
+    }
     return validateHello(
         config,
         envelope,
         expectedChallengeNonce,
-        extractSerializedField(
-            envelope.payload(), "challengeEphemeralPublicKey"),
+        hello->challengeEphemeralPublicKeyHex(),
         now
     );
 }
@@ -724,62 +610,37 @@ PeerHandshakeResult PeerHandshakeManager::validateHello(
         );
     }
 
-    // Parse and validate genesis identity. The payload must be a well-formed
-    // PeerHelloMessage serialization so genesis id is extracted as a discrete
-    // field, not matched as a substring of arbitrary payload content.
-    {
-        const std::string& payload = envelope.payload();
+    const std::optional<PeerHelloMessage> hello = decodeHello(envelope);
+    if (!hello.has_value()) {
+        return PeerHandshakeResult(
+            PeerHandshakeStatus::REJECTED,
+            "Peer hello payload is not a valid PeerHelloMessage structure."
+        );
+    }
 
-        if (!hasHelloMessageWrapper(payload)) {
-            return PeerHandshakeResult(
-                PeerHandshakeStatus::REJECTED,
-                "Peer hello payload is not a valid PeerHelloMessage structure."
-            );
-        }
+    if (hello->genesisId() != config.genesisId()) {
+        return PeerHandshakeResult(
+            PeerHandshakeStatus::REJECTED,
+            "Peer hello genesis id '" + hello->genesisId().toHex() +
+            "' does not match local genesis '" + config.genesisId().toHex() +
+            "'."
+        );
+    }
 
-        const std::string peerGenesisId = extractSerializedField(payload, "genesisId");
+    if (hello->networkId() != envelope.networkId() ||
+        hello->chainId() != envelope.chainId() ||
+        hello->protocolVersion() != envelope.protocolVersion()) {
+        return PeerHandshakeResult(
+            PeerHandshakeStatus::REJECTED,
+            "Peer hello payload identity does not match its envelope."
+        );
+    }
 
-        if (peerGenesisId.empty()) {
-            return PeerHandshakeResult(
-                PeerHandshakeStatus::REJECTED,
-                "Peer hello payload is missing the genesisId field."
-            );
-        }
-
-        // config.isValid() (checked above) already guarantees config.genesisId()
-        // is non-empty, so this comparison is always active. The previous guard
-        // (!config.genesisId().empty()) made enforcement opt-in, allowing peers
-        // from foreign chains to complete the handshake on mis-configured nodes.
-        if (peerGenesisId != config.genesisId()) {
-            return PeerHandshakeResult(
-                PeerHandshakeStatus::REJECTED,
-                "Peer hello genesis id '" + peerGenesisId +
-                "' does not match local genesis '" + config.genesisId() + "'."
-            );
-        }
-
-        if (extractSerializedField(payload, "networkId") !=
-                envelope.networkId() ||
-            extractSerializedField(payload, "chainId") !=
-                envelope.chainId() ||
-            extractSerializedField(payload, "protocolVersion") !=
-                envelope.protocolVersion()) {
-            return PeerHandshakeResult(
-                PeerHandshakeStatus::REJECTED,
-                "Peer hello payload identity does not match its envelope."
-            );
-        }
-
-        std::int64_t payloadCreatedAt = 0;
-        if (!parseInt64(
-                extractSerializedField(payload, "createdAt"),
-                payloadCreatedAt) ||
-            payloadCreatedAt != envelope.createdAt()) {
-            return PeerHandshakeResult(
-                PeerHandshakeStatus::REJECTED,
-                "Peer hello timestamp does not match its envelope."
-            );
-        }
+    if (hello->createdAt() != envelope.createdAt()) {
+        return PeerHandshakeResult(
+            PeerHandshakeStatus::REJECTED,
+            "Peer hello timestamp does not match its envelope."
+        );
     }
 
     if (envelope.senderNodeId() == config.localNodeId()) {
@@ -804,6 +665,7 @@ PeerHandshakeResult PeerHandshakeManager::validateHello(
             "Peer hello contains invalid peer identity metadata."
         );
     }
+
     if (peer->nodeId() != envelope.senderNodeId()) {
         return PeerHandshakeResult(
             PeerHandshakeStatus::REJECTED,
@@ -811,60 +673,21 @@ PeerHandshakeResult PeerHandshakeManager::validateHello(
         );
     }
 
-
-    const std::string peerBlock =
-        extractNestedField(envelope.payload(), "peer");
-    if (peerBlock != peer->serialize()) {
-        return PeerHandshakeResult(
-            PeerHandshakeStatus::REJECTED,
-            "Peer hello identity metadata is not canonical."
-        );
-    }
-
-    const std::string chainStatusBlock =
-        extractSerializedField(envelope.payload(), "chainStatus");
-    if (chainStatusBlock.rfind("ChainStatusMessage{", 0) != 0) {
-        return PeerHandshakeResult(
-            PeerHandshakeStatus::REJECTED,
-            "Peer hello chain status is malformed."
-        );
-    }
-
-    const std::string challengeIssuerNodeId =
-        extractSerializedField(
-            envelope.payload(),
-            "challengeIssuerNodeId"
-        );
-    if (challengeIssuerNodeId != config.localNodeId()) {
+    if (hello->challengeIssuerNodeId() != config.localNodeId()) {
         return PeerHandshakeResult(
             PeerHandshakeStatus::REJECTED,
             "Peer hello challenge issuer does not match the local node."
         );
     }
 
-    const std::string challengeNonce =
-        extractSerializedField(envelope.payload(), "challengeNonce");
-    if (challengeNonce != expectedChallengeNonce) {
+    if (hello->challengeNonce() != expectedChallengeNonce) {
         return PeerHandshakeResult(
             PeerHandshakeStatus::REJECTED,
             "Peer hello does not answer the outstanding challenge nonce."
         );
     }
 
-    const std::string ephemeralPublicKeyHex =
-        extractSerializedField(envelope.payload(), "ephemeralPublicKey");
-    if (!PeerSessionKeyAgreement::isValidPublicKey(
-            ephemeralPublicKeyHex)) {
-        return PeerHandshakeResult(
-            PeerHandshakeStatus::REJECTED,
-            "Peer hello session public key is malformed."
-        );
-    }
-
-    const std::string challengeEphemeralPublicKeyHex =
-        extractSerializedField(
-            envelope.payload(), "challengeEphemeralPublicKey");
-    if (challengeEphemeralPublicKeyHex !=
+    if (hello->challengeEphemeralPublicKeyHex() !=
             expectedChallengeEphemeralPublicKeyHex) {
         return PeerHandshakeResult(
             PeerHandshakeStatus::REJECTED,
@@ -872,58 +695,33 @@ PeerHandshakeResult PeerHandshakeManager::validateHello(
         );
     }
 
-    try {
-        const crypto::SignatureBundle proof =
-            crypto::SignatureBundle::deserialize(
-                extractSerializedField(envelope.payload(), "identityProof")
-            );
-        if (proof.signatures().size() != 1) {
-            return PeerHandshakeResult(
-                PeerHandshakeStatus::REJECTED,
-                "Peer hello must contain exactly one identity signature."
-            );
-        }
-
-        const crypto::Signature& signature = proof.signatures().front();
-        if (signature.algorithm() !=
-                crypto::CryptoAlgorithm::CLASSIC_ED25519 ||
-            signature.domain() != crypto::SigningDomain::PEER_HANDSHAKE ||
-            signature.publicKey().fingerprint() !=
-                peer->publicKeyFingerprint()) {
-            return PeerHandshakeResult(
-                PeerHandshakeStatus::REJECTED,
-                "Peer hello identity signature does not match its fingerprint."
-            );
-        }
-
-        const std::string proofPayload = buildIdentityProofPayload(
-            peerBlock,
-            extractSerializedField(envelope.payload(), "networkId"),
-            extractSerializedField(envelope.payload(), "chainId"),
-            extractSerializedField(envelope.payload(), "protocolVersion"),
-            extractSerializedField(envelope.payload(), "genesisId"),
-            chainStatusBlock,
-            challengeIssuerNodeId,
-            challengeNonce,
-            challengeEphemeralPublicKeyHex,
-            ephemeralPublicKeyHex,
-            envelope.createdAt()
-        );
-        const crypto::Ed25519SignatureProvider provider;
-        if (!proof.verifyForPolicy(
-                proofPayload,
-                crypto::CryptoPolicy::developmentPolicy(),
-                crypto::SecurityContext::PEER_AUTHENTICATION,
-                provider)) {
-            return PeerHandshakeResult(
-                PeerHandshakeStatus::REJECTED,
-                "Peer hello identity proof verification failed."
-            );
-        }
-    } catch (const std::exception&) {
+    const crypto::SignatureBundle& proof = hello->identityProof();
+    if (proof.signatures().size() != 1) {
         return PeerHandshakeResult(
             PeerHandshakeStatus::REJECTED,
-            "Peer hello identity proof is malformed."
+            "Peer hello must contain exactly one identity signature."
+        );
+    }
+
+    const crypto::Signature& signature = proof.signatures().front();
+    if (signature.algorithm() != crypto::CryptoAlgorithm::CLASSIC_ED25519 ||
+        signature.domain() != crypto::SigningDomain::PEER_HANDSHAKE ||
+        signature.publicKey().fingerprint() != peer->publicKeyFingerprint()) {
+        return PeerHandshakeResult(
+            PeerHandshakeStatus::REJECTED,
+            "Peer hello identity signature does not match its fingerprint."
+        );
+    }
+
+    const crypto::Ed25519SignatureProvider provider;
+    if (!proof.verifyForPolicy(
+            hello->signingPayload(),
+            crypto::CryptoPolicy::developmentPolicy(),
+            crypto::SecurityContext::PEER_AUTHENTICATION,
+            provider)) {
+        return PeerHandshakeResult(
+            PeerHandshakeStatus::REJECTED,
+            "Peer hello identity proof verification failed."
         );
     }
 
@@ -937,37 +735,8 @@ std::optional<PeerMetadata> PeerHandshakeManager::peerMetadataFromHello(
     const NetworkEnvelope& envelope,
     std::int64_t now
 ) {
-    if (now <= 0 || !hasHelloMessageWrapper(envelope.payload())) {
-        return std::nullopt;
-    }
-
-    const std::string peerBlock =
-        extractNestedField(envelope.payload(), "peer");
-    if (peerBlock.rfind("PeerMetadata{", 0) != 0) {
-        return std::nullopt;
-    }
-
-    const std::string endpointBlock =
-        extractNestedField(peerBlock, "endpoint");
-    if (endpointBlock.rfind("PeerEndpoint{", 0) != 0) {
-        return std::nullopt;
-    }
-
-    std::uint16_t port = 0;
-    if (!parseUnsigned16(
-            extractNestedField(endpointBlock, "port"),
-            port)) {
-        return std::nullopt;
-    }
-
-    std::int64_t firstSeenAt = 0;
-    std::int64_t lastSeenAt = 0;
-    if (!parseInt64(
-            extractNestedField(peerBlock, "firstSeenAt"),
-            firstSeenAt) ||
-        !parseInt64(
-            extractNestedField(peerBlock, "lastSeenAt"),
-            lastSeenAt)) {
+    const std::optional<PeerHelloMessage> hello = decodeHello(envelope);
+    if (now <= 0 || !hello.has_value()) {
         return std::nullopt;
     }
 
@@ -977,24 +746,9 @@ std::optional<PeerMetadata> PeerHandshakeManager::peerMetadataFromHello(
                 kTimestampToleranceSeconds
             ? std::numeric_limits<std::int64_t>::max()
             : now + kTimestampToleranceSeconds;
-    if (firstSeenAt <= 0 || lastSeenAt < firstSeenAt ||
-        firstSeenAt > maximumTimestamp || lastSeenAt > maximumTimestamp) {
-        return std::nullopt;
-    }
-
-    PeerMetadata peer(
-        extractNestedField(peerBlock, "nodeId"),
-        PeerEndpoint(
-            extractNestedField(endpointBlock, "host"),
-            port
-        ),
-        extractNestedField(peerBlock, "publicKeyFingerprint"),
-        firstSeenAt,
-        lastSeenAt,
-        0,
-        false
-    );
-    if (!peer.isValid()) {
+    const PeerMetadata& peer = hello->peer();
+    if (peer.firstSeenAt() > maximumTimestamp ||
+        peer.lastSeenAt() > maximumTimestamp) {
         return std::nullopt;
     }
     return peer;
@@ -1003,27 +757,15 @@ std::optional<PeerMetadata> PeerHandshakeManager::peerMetadataFromHello(
 std::string PeerHandshakeManager::challengeNonceFromHello(
     const NetworkEnvelope& envelope
 ) {
-    if (envelope.messageType() != NetworkMessageType::PEER_HELLO ||
-        !hasHelloMessageWrapper(envelope.payload())) {
-        return "";
-    }
-    const std::string nonce =
-        extractSerializedField(envelope.payload(), "challengeNonce");
-    return PeerHandshakeReplayGuard::isValidNonce(nonce) ? nonce : "";
+    const std::optional<PeerHelloMessage> hello = decodeHello(envelope);
+    return hello.has_value() ? hello->challengeNonce() : "";
 }
 
 std::string PeerHandshakeManager::ephemeralPublicKeyFromHello(
     const NetworkEnvelope& envelope
 ) {
-    if (envelope.messageType() != NetworkMessageType::PEER_HELLO ||
-        !hasHelloMessageWrapper(envelope.payload())) {
-        return "";
-    }
-    const std::string publicKey =
-        extractSerializedField(envelope.payload(), "ephemeralPublicKey");
-    return PeerSessionKeyAgreement::isValidPublicKey(publicKey)
-        ? publicKey
-        : "";
+    const std::optional<PeerHelloMessage> hello = decodeHello(envelope);
+    return hello.has_value() ? hello->ephemeralPublicKeyHex() : "";
 }
 
 } // namespace nodo::p2p

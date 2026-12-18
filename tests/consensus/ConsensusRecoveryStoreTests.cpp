@@ -113,7 +113,7 @@ int main() {
         assert(loaded->votedPrecommit() == false);
         assert(loaded->persistedPrevote().has_value());
         assert(!loaded->persistedPrecommit().has_value());
-        assert(loaded->persistedPrevote()->serialize() == prevote.serialize());
+        assert(loaded->persistedPrevote()->encode() == prevote.encode());
     }
 
     // Test 3: both voted flags true.
@@ -158,7 +158,7 @@ int main() {
         assert(loaded->lockedRound() == 1);
         assert(loaded->persistedPrevote().has_value());
         assert(loaded->persistedPrecommit().has_value());
-        assert(loaded->persistedPrecommit()->serialize() == precommit.serialize());
+        assert(loaded->persistedPrecommit()->encode() == precommit.encode());
     }
 
     // Test 4: file with unexpected extra field is rejected.

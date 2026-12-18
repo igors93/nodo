@@ -22,7 +22,7 @@ nodo::core::LedgerRecord ledgerRecord(const std::string &suffix,
           "codec-validator", 1,
           nodo::economics::ValidationWorkType::VALIDATE_BLOCK,
           nodo::economics::ValidationWorkResult::ACCEPTED,
-          "codec-target-" + suffix, "codec-evidence-" + suffix, 1, timestamp),
+          nodo::test::testHash("codec-target-" + suffix), nodo::test::testHash("codec-evidence-" + suffix), 1, timestamp),
       timestamp + 1);
 }
 

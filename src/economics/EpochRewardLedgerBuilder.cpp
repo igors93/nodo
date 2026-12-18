@@ -134,12 +134,6 @@ bool EpochRewardLedgerBuilder::recordsMatchDistribution(
         return false;
     }
 
-    for (const auto& record : records) {
-        if (!record.isValid()) {
-            return false;
-        }
-    }
-
     if (hasDuplicateRecordSourceIds(records)) {
         return false;
     }
@@ -148,7 +142,7 @@ bool EpochRewardLedgerBuilder::recordsMatchDistribution(
         return false;
     }
 
-    if (records.front().payload() != distribution.protectionEpoch().serialize()) {
+    if (records.front().payload() != distribution.protectionEpoch().encode()) {
         return false;
     }
 
@@ -174,7 +168,7 @@ bool EpochRewardLedgerBuilder::recordsMatchDistribution(
             return false;
         }
 
-        if (ledgerRecord.payload() != rewardRecord.serialize()) {
+        if (ledgerRecord.payload() != rewardRecord.encode()) {
             return false;
         }
 
@@ -189,7 +183,7 @@ bool EpochRewardLedgerBuilder::recordsMatchDistribution(
 bool EpochRewardLedgerBuilder::hasDuplicateRecordSourceIds(
     const std::vector<core::LedgerRecord>& records
 ) {
-    std::set<std::string> sourceIds;
+    std::set<crypto::Hash256> sourceIds;
 
     for (const auto& record : records) {
         if (!sourceIds.insert(record.sourceId()).second) {

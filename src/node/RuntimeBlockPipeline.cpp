@@ -174,7 +174,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
   }
 
   std::shared_ptr<ProtocolExecutionState> executionTracker;
-  std::map<std::string, GovernanceProposalStatus> governanceStatusesBeforeBlock;
+  std::map<crypto::Hash256, GovernanceProposalStatus> governanceStatusesBeforeBlock;
   try {
     auto [protocolContext, tracker] =
         ProtocolStateTransition::contextForNextBlockWithState(
@@ -302,10 +302,10 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
       if (mints.empty()) {
         throw std::logic_error("Minted supply has no canonical mint records.");
       }
-      std::string rewardEvidenceDigest;
+      std::optional<crypto::Hash256> rewardEvidenceDigest;
       for (const auto &ledgerRecord : block.records()) {
         if (ledgerRecord.type() == core::LedgerRecordType::PROTECTION_EPOCH) {
-          rewardEvidenceDigest = ledgerRecord.payloadHash().toHex();
+          rewardEvidenceDigest = ledgerRecord.payloadHash();
           break;
         }
       }
@@ -355,7 +355,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
                                                                  1)),
         static_cast<std::uint64_t>(
             executionTracker->governance.executedProposalCount()),
-        executionTracker->governance.serialize());
+        executionTracker->governance.digest());
     treasuryExecutionEvidence =
         TreasuryExecutionEvidenceBuilder::buildForNewlyExecuted(
             governanceStatusesBeforeBlock, executionTracker->governance,

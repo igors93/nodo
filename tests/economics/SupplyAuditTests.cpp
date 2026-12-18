@@ -112,7 +112,7 @@ nodo::economics::BurnRecord feeBurn(
     std::int64_t rawUnits
 ) {
     return nodo::economics::BurnRecord(
-        "fee-burn-" + std::to_string(height),
+        nodo::test::testHash("fee-burn-" + std::to_string(height)),
         height,
         1,
         "nodo_fee_pool",

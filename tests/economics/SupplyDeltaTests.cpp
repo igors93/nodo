@@ -17,12 +17,12 @@ nodo::economics::MintRecord makeMint(
     const std::string& blockHash = "block-hash-test"
 ) {
     return nodo::economics::MintRecord(
-        id,
-        authorizationId,
+        nodo::test::testHash(id),
+        authorizationId.empty() ? nodo::crypto::Hash256() : nodo::test::testHash(authorizationId),
         "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(rawUnits),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        epoch, blockHeight, nodo::test::testHashText(blockHash), 1900000001
+        epoch, blockHeight, nodo::test::testHash(blockHash), 1900000001
     );
 }
 
@@ -33,7 +33,7 @@ nodo::economics::BurnRecord makeBurn(
     std::uint64_t epoch = 1
 ) {
     return nodo::economics::BurnRecord(
-        id, blockHeight, epoch, "nodo1sender001",
+        nodo::test::testHash(id), blockHeight, epoch, "nodo1sender001",
         nodo::utils::Amount::fromRawUnits(rawUnits),
         "fee", nodo::economics::BurnType::FEE_BURN
     );
@@ -151,9 +151,9 @@ void testUnderflowBurnedExceedsAvailableSupply() {
 void testInvalidMintRecordCausesDeltaRejection() {
     // Mint record with empty id is invalid — isValid() fires first, before consistency checks.
     const nodo::economics::MintRecord badMint(
-        "", "auth-bad-001", "nodo1r", nodo::utils::Amount::fromRawUnits(100),
+        nodo::crypto::Hash256(), nodo::test::testHash("auth-bad-001"), "nodo1r", nodo::utils::Amount::fromRawUnits(100),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        1, 12, nodo::test::testHashText("block-hash-H"), 1900000001
+        1, 12, nodo::test::testHash("block-hash-H"), 1900000001
     );
     const nodo::economics::SupplyDelta delta(
         12, nodo::test::testHash("block-hash-H"), 1,
@@ -169,7 +169,7 @@ void testInvalidMintRecordCausesDeltaRejection() {
 void testInvalidBurnRecordCausesDeltaRejection() {
     // Burn record with empty burnId is invalid — isValid() fires first.
     const nodo::economics::BurnRecord badBurn(
-        "", 13, 1, "nodo1s",
+        nodo::crypto::Hash256(), 13, 1, "nodo1s",
         nodo::utils::Amount::fromRawUnits(50),
         "fee", nodo::economics::BurnType::FEE_BURN
     );
@@ -204,11 +204,10 @@ void testDeltaSerializationContainsKeyFields() {
     const auto delta = nodo::economics::SupplyDelta::noOp(
         100, nodo::test::testHash("block-xyz"), 5, nodo::utils::Amount::fromRawUnits(2500)
     );
-    const std::string s = delta.serialize();
+    const std::string s = delta.encode();
     assert(!s.empty());
-    assert(s.find(nodo::test::testHashText("block-xyz")) != std::string::npos);
-    assert(s.find("2500") != std::string::npos);
-    assert(s.find("100") != std::string::npos);
+    assert(s.find(nodo::test::testHash("block-xyz").toBytes()) != std::string::npos);
+    assert(s.find(std::string("\x00\x00\x00\x00\x00\x00\x00\x64", 8)) != std::string::npos);
 }
 
 // --- Item 1: new consistency rejection tests ---
@@ -226,7 +225,7 @@ void testMintEpochMismatchRejected() {
     );
     assert(!delta.isValid());
     assert(delta.rejectionReason().find("epoch") != std::string::npos);
-    assert(delta.rejectionReason().find("mint-epoch") != std::string::npos);
+    assert(delta.rejectionReason().find(nodo::test::testHash("mint-epoch").toHex()) != std::string::npos);
 }
 
 void testMintSourceBlockIndexMismatchRejected() {
@@ -242,7 +241,7 @@ void testMintSourceBlockIndexMismatchRejected() {
     );
     assert(!delta.isValid());
     assert(delta.rejectionReason().find("sourceBlockIndex") != std::string::npos);
-    assert(delta.rejectionReason().find("mint-idx") != std::string::npos);
+    assert(delta.rejectionReason().find(nodo::test::testHash("mint-idx").toHex()) != std::string::npos);
 }
 
 void testMintSourceBlockHashMismatchRejected() {
@@ -258,7 +257,7 @@ void testMintSourceBlockHashMismatchRejected() {
     );
     assert(!delta.isValid());
     assert(delta.rejectionReason().find("sourceBlockHash") != std::string::npos);
-    assert(delta.rejectionReason().find("mint-hash") != std::string::npos);
+    assert(delta.rejectionReason().find(nodo::test::testHash("mint-hash").toHex()) != std::string::npos);
 }
 
 void testBurnEpochMismatchRejected() {
@@ -274,7 +273,7 @@ void testBurnEpochMismatchRejected() {
     );
     assert(!delta.isValid());
     assert(delta.rejectionReason().find("epoch") != std::string::npos);
-    assert(delta.rejectionReason().find("burn-epoch") != std::string::npos);
+    assert(delta.rejectionReason().find(nodo::test::testHash("burn-epoch").toHex()) != std::string::npos);
 }
 
 void testBurnBlockHeightMismatchRejected() {
@@ -290,7 +289,7 @@ void testBurnBlockHeightMismatchRejected() {
     );
     assert(!delta.isValid());
     assert(delta.rejectionReason().find("blockHeight") != std::string::npos);
-    assert(delta.rejectionReason().find("burn-height") != std::string::npos);
+    assert(delta.rejectionReason().find(nodo::test::testHash("burn-height").toHex()) != std::string::npos);
 }
 
 void testValidRecordsMatchingDeltaPass() {

@@ -6,6 +6,7 @@
 #include "economics/TreasuryProposal.hpp"
 #include "economics/TreasurySpendValidator.hpp"
 #include "node/DefenseModeGuard.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -42,15 +43,15 @@ TreasuryPolicy validPolicy() {
 
 TreasuryProposal validProposal() {
     return TreasuryProposal(
-        "prop-001", "recipient-addr", Amount::fromRawUnits(50000),
+        nodo::test::testHash("prop-001"), "recipient-addr", Amount::fromRawUnits(50000),
         "fund validator", 1, 0, "proposer-node"
     );
 }
 
 TreasuryApproval validApproval() {
     return TreasuryApproval(
-        "appr-001", "prop-001", 3,
-        "governance-node", "valid-proof-abc"
+        nodo::test::testHash("appr-001"), nodo::test::testHash("prop-001"), 3,
+        "governance-node", nodo::test::testHash("valid-proof-abc")
     );
 }
 

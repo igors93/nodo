@@ -1,6 +1,6 @@
 #include "core/CoinLot.hpp"
+#include "serialization/ObjectCodec.hpp"
 
-#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -26,8 +26,8 @@ std::string coinLotStatusToString(CoinLotStatus status) {
 }
 
 CoinLot::CoinLot(
-    std::string id,
-    std::string originMintRecordId,
+    crypto::Hash256 id,
+    crypto::Hash256 originMintRecordId,
     std::string ownerAddress,
     utils::Amount amount,
     CoinLotStatus status,
@@ -44,11 +44,11 @@ CoinLot::CoinLot(
       m_lockedUntilBlock(lockedUntilBlock),
       m_timestamp(timestamp) {}
 
-const std::string& CoinLot::id() const {
+const crypto::Hash256& CoinLot::id() const {
     return m_id;
 }
 
-const std::string& CoinLot::originMintRecordId() const {
+const crypto::Hash256& CoinLot::originMintRecordId() const {
     return m_originMintRecordId;
 }
 
@@ -97,11 +97,11 @@ bool CoinLot::isSpendable() const {
 }
 
 bool CoinLot::isValid() const {
-    if (m_id.empty()) {
+    if (m_id.isZero()) {
         return false;
     }
 
-    if (m_originMintRecordId.empty()) {
+    if (m_originMintRecordId.isZero()) {
         return false;
     }
 
@@ -166,21 +166,39 @@ void CoinLot::markSlashed() {
     m_status = CoinLotStatus::SLASHED;
 }
 
-std::string CoinLot::serialize() const {
-    std::ostringstream oss;
+std::string CoinLot::encode() const {
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::COIN_LOT);
+  writer.writeHash(m_id);
+  writer.writeHash(m_originMintRecordId);
+  serialization::writeAccount(writer, m_ownerAddress);
+  writer.writeInt64(m_amount.rawUnits());
+  writer.writeUInt8(static_cast<std::uint8_t>(m_status));
+  writer.writeUInt64(m_createdAtBlock);
+  writer.writeUInt64(m_lockedUntilBlock);
+  writer.writeInt64(m_timestamp);
+  return writer.byteString();
+}
 
-    oss << "CoinLot{"
-        << "id=" << m_id
-        << ";originMintRecordId=" << m_originMintRecordId
-        << ";owner=" << m_ownerAddress
-        << ";amountRaw=" << m_amount.rawUnits()
-        << ";status=" << coinLotStatusToString(m_status)
-        << ";createdAtBlock=" << m_createdAtBlock
-        << ";lockedUntilBlock=" << m_lockedUntilBlock
-        << ";timestamp=" << m_timestamp
-        << "}";
-
-    return oss.str();
+CoinLot CoinLot::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::COIN_LOT, bytes);
+  const crypto::Hash256 id = reader.readHash();
+  const crypto::Hash256 originMintRecordId = reader.readHash();
+  std::string ownerAddress = serialization::readAccount(reader);
+  const utils::Amount amount =
+      utils::Amount::fromRawUnits(reader.readInt64());
+  const CoinLotStatus status =
+      serialization::readEnum(reader, CoinLotStatus::SLASHED);
+  const std::uint64_t createdAtBlock = reader.readUInt64();
+  const std::uint64_t lockedUntilBlock = reader.readUInt64();
+  const std::int64_t timestamp = reader.readInt64();
+  reader.requireFullyConsumed();
+  CoinLot value(id, originMintRecordId, std::move(ownerAddress), amount, status, createdAtBlock, lockedUntilBlock, timestamp);
+  if (!value.isValid()) {
+    throw std::invalid_argument("Encoded CoinLot is invalid.");
+  }
+  return value;
 }
 
 } // namespace nodo::core

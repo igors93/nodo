@@ -125,7 +125,7 @@ std::string EpochTreasuryReportStore::encode(
                         std::to_string(report.treasurySpendTotal().rawUnits()));
     fields.emplace_back("spendRecordCount",          std::to_string(report.spendRecordCount()));
     fields.emplace_back("spendRecordsDigest",
-                        report.spendRecordsDigest().empty() ? "none" : report.spendRecordsDigest());
+                        report.spendRecordsDigest().toHex());
 
     return serialization::KeyValueFileCodec::serialize(kSchemaId, fields);
 }
@@ -153,21 +153,11 @@ economics::EpochTreasuryReport EpochTreasuryReportStore::decode(
         );
     }
 
-    // spendRecordsDigest is optional for backwards compatibility with reports
-    // written before the digest field was introduced.
-    std::string digest;
-    try {
-        const std::string& raw = doc.requireField("spendRecordsDigest");
-        digest = (raw == "none") ? "" : raw;
-    } catch (...) {
-        // Field absent in old format — leave digest empty.
-    }
-
     const auto report = economics::EpochTreasuryReport::fromStoredFields(
         epoch,
         utils::Amount::fromRawUnits(totalRaw),
         static_cast<std::size_t>(count),
-        std::move(digest)
+        doc.requireHash("spendRecordsDigest")
     );
 
     if (!report.isValid()) {

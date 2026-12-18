@@ -6,10 +6,8 @@
 #include "crypto/CryptoPolicy.hpp"
 #include "crypto/SignatureBundle.hpp"
 #include "crypto/SigningDomain.hpp"
-#include "serialization/BlockCodec.hpp"
+#include "serialization/ObjectCodec.hpp"
 
-#include <map>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -19,118 +17,31 @@ namespace nodo::node {
 
 namespace {
 
-constexpr const char *kPayloadVersion = "NODO_BLOCK_PROPOSAL_V1";
-constexpr std::size_t kMaxSerializedBlockBytes =
+constexpr std::size_t kMaxBlockBytes =
     core::ProtocolLimits::MAX_SERIALIZED_BLOCK_BYTES;
 
 bool isSafeScalar(const std::string &s, std::size_t maxLen = 240) {
   return utils::isSafeIdentifier(s, maxLen, "_-.:/");
 }
 
-std::vector<std::string> splitTopLevel(const std::string &body, char sep) {
-  std::vector<std::string> parts;
-  std::size_t start = 0;
-  int depth = 0;
-  for (std::size_t i = 0; i < body.size(); ++i) {
-    const char c = body[i];
-    if (c == '{')
-      ++depth;
-    else if (c == '}')
-      --depth;
-    if (depth < 0)
-      throw std::invalid_argument(
-          "Unbalanced braces in SignedBlockProposalMessage.");
-    if (depth == 0 && c == sep) {
-      if (i > start)
-        parts.push_back(body.substr(start, i - start));
-      start = i + 1;
-    }
-  }
-  if (depth != 0)
-    throw std::invalid_argument("Unbalanced braces in message body.");
-  if (start < body.size())
-    parts.push_back(body.substr(start));
-  return parts;
-}
-
-std::map<std::string, std::string> parseFields(const std::string &body) {
-  std::map<std::string, std::string> result;
-  for (const auto &token : splitTopLevel(body, ';')) {
-    if (token.empty())
-      continue;
-    const auto eq = token.find('=');
-    if (eq == std::string::npos || eq == 0)
-      throw std::invalid_argument("Malformed field: " + token);
-    const std::string key = token.substr(0, eq);
-    const std::string val = token.substr(eq + 1);
-    if (!result.emplace(key, val).second)
-      throw std::invalid_argument("Duplicate field: " + key);
-  }
-  return result;
-}
-
-std::string requireField(const std::map<std::string, std::string> &fields,
-                         const std::string &key) {
-  const auto it = fields.find(key);
-  if (it == fields.end())
-    throw std::invalid_argument("Missing field: " + key);
-  return it->second;
-}
-
-std::uint64_t parseU64(const std::string &v) {
-  if (v.empty())
-    throw std::invalid_argument("Empty uint64 field.");
-  std::size_t n = 0;
-  const unsigned long long parsed = std::stoull(v, &n);
-  if (n != v.size())
-    throw std::invalid_argument("Non-numeric uint64: " + v);
-  return static_cast<std::uint64_t>(parsed);
-}
-
-std::int64_t parseI64(const std::string &v) {
-  if (v.empty())
-    throw std::invalid_argument("Empty int64 field.");
-  std::size_t n = 0;
-  const long long parsed = std::stoll(v, &n);
-  if (n != v.size())
-    throw std::invalid_argument("Non-numeric int64: " + v);
-  return static_cast<std::int64_t>(parsed);
-}
-
-crypto::PublicKey parsePublicKey(const std::string &serialized) {
-  const std::string prefix = "PublicKey{";
-  const std::string suffix = "}";
-  if (serialized.size() <= prefix.size() ||
-      serialized.compare(0, prefix.size(), prefix) != 0 ||
-      serialized.back() != '}') {
-    throw std::invalid_argument("Not a serialized PublicKey.");
-  }
-  const std::string body =
-      serialized.substr(prefix.size(), serialized.size() - prefix.size() - 1);
-  const auto fields = parseFields(body);
-  const crypto::CryptoAlgorithm alg =
-      crypto::cryptoAlgorithmFromString(requireField(fields, "algorithm"));
-  return crypto::PublicKey(alg, requireField(fields, "keyMaterial"));
-}
-
 } // namespace
 
 SignedBlockProposalMessage::SignedBlockProposalMessage()
     : m_proposerAddress(), m_proposerPublicKey(), m_blockIndex(0), m_round(0),
-      m_blockHash(), m_serializedBlock(), m_proposedAt(0), m_signatureBundle(),
+      m_blockHash(), m_blockBytes(), m_proposedAt(0), m_signatureBundle(),
       m_justification() {}
 
 SignedBlockProposalMessage::SignedBlockProposalMessage(
     std::string proposerAddress, crypto::PublicKey proposerPublicKey,
     std::uint64_t blockIndex, std::uint64_t round, crypto::Hash256 blockHash,
-    std::string serializedBlock, std::int64_t proposedAt,
+    std::string blockBytes, std::int64_t proposedAt,
     crypto::SignatureBundle signatureBundle,
     consensus::ProposalJustification justification)
     : m_proposerAddress(std::move(proposerAddress)),
       m_proposerPublicKey(std::move(proposerPublicKey)),
       m_blockIndex(blockIndex), m_round(round),
       m_blockHash(blockHash),
-      m_serializedBlock(std::move(serializedBlock)), m_proposedAt(proposedAt),
+      m_blockBytes(std::move(blockBytes)), m_proposedAt(proposedAt),
       m_signatureBundle(std::move(signatureBundle)),
       m_justification(std::move(justification)) {}
 
@@ -147,8 +58,8 @@ std::uint64_t SignedBlockProposalMessage::round() const { return m_round; }
 const crypto::Hash256 &SignedBlockProposalMessage::blockHash() const {
   return m_blockHash;
 }
-const std::string &SignedBlockProposalMessage::serializedBlock() const {
-  return m_serializedBlock;
+const std::string &SignedBlockProposalMessage::blockBytes() const {
+  return m_blockBytes;
 }
 std::int64_t SignedBlockProposalMessage::proposedAt() const {
   return m_proposedAt;
@@ -165,8 +76,8 @@ SignedBlockProposalMessage::justification() const {
 bool SignedBlockProposalMessage::isValid() const {
   return isSafeScalar(m_proposerAddress) && m_proposerPublicKey.isValid() &&
          m_blockIndex > 0 && m_round > 0 && !m_blockHash.isZero() &&
-         !m_serializedBlock.empty() &&
-         m_serializedBlock.size() <= kMaxSerializedBlockBytes &&
+         !m_blockBytes.empty() &&
+         m_blockBytes.size() <= kMaxBlockBytes &&
          m_proposedAt > 0 && !m_signatureBundle.empty();
 }
 
@@ -176,15 +87,16 @@ std::string SignedBlockProposalMessage::buildSigningPayload(
     const crypto::PublicKey &proposerPublicKey, const crypto::Hash256 &blockHash,
     std::uint64_t blockIndex, std::uint64_t round, std::int64_t proposedAt,
     const consensus::ProposalJustification &justification) {
-  std::ostringstream oss;
-  oss << "BlockProposalSigningPayload{"
-      << "version=" << kPayloadVersion << ";proposerAddress=" << proposerAddress
-      << ";proposerPublicKey=" << proposerPublicKey.serialize()
-      << ";proposerPublicKeyFingerprint=" << proposerPublicKey.fingerprint()
-      << ";blockHash=" << blockHash.toHex() << ";blockIndex=" << blockIndex
-      << ";round=" << round << ";proposedAt=" << proposedAt
-      << ";justification=" << justification.serialize() << "}";
-  return oss.str();
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::PROPOSAL);
+  serialization::writeAccount(writer, proposerAddress);
+  serialization::writePublicKey(writer, proposerPublicKey);
+  writer.writeUInt64(blockIndex);
+  writer.writeUInt64(round);
+  writer.writeHash(blockHash);
+  writer.writeInt64(proposedAt);
+  writer.writeString(justification.encode());
+  return writer.byteString();
 }
 
 bool SignedBlockProposalMessage::verify(
@@ -224,100 +136,50 @@ bool SignedBlockProposalMessage::verify(
       payload, policy, crypto::SecurityContext::VALIDATOR_OPERATION, provider);
 }
 
-std::string SignedBlockProposalMessage::serialize() const {
-  std::ostringstream oss;
-  oss << "SignedBlockProposalMessage{"
-      << "schema=" << SCHEMA_ID << ";proposerAddress=" << m_proposerAddress
-      << ";proposerPublicKey=" << m_proposerPublicKey.serialize()
-      << ";proposerPublicKeyFingerprint=" << m_proposerPublicKey.fingerprint()
-      << ";blockIndex=" << m_blockIndex << ";round=" << m_round
-      << ";blockHash=" << m_blockHash.toHex() << ";proposedAt=" << m_proposedAt
-      << ";justification=" << m_justification.serialize()
-      << ";serializedBlockBytes=" << m_serializedBlock.size()
-      << ";signatureBundle=" << m_signatureBundle.serialize() << "}\n"
-      << m_serializedBlock;
-  return oss.str();
+std::string SignedBlockProposalMessage::encode() const {
+  serialization::CanonicalWriter writer;
+  // The signed claim comes first, byte for byte as it was signed.
+  writer.writeRaw(buildSigningPayload(
+      m_proposerAddress, m_proposerPublicKey, m_blockHash, m_blockIndex,
+      m_round, m_proposedAt, m_justification));
+  writer.writeString(m_signatureBundle.encode());
+  writer.writeString(m_blockBytes);
+  return writer.byteString();
 }
 
-// static
 SignedBlockProposalMessage
-SignedBlockProposalMessage::deserialize(const std::string &text) {
-  const auto newlinePos = text.find('\n');
-  if (newlinePos == std::string::npos || newlinePos + 1 >= text.size()) {
-    throw std::invalid_argument(
-        "SignedBlockProposalMessage: missing block payload separator.");
-  }
-
-  const std::string header = text.substr(0, newlinePos);
-  const std::string blockPayload = text.substr(newlinePos + 1);
-
-  const std::string prefix = "SignedBlockProposalMessage{";
-  if (header.size() <= prefix.size() ||
-      header.compare(0, prefix.size(), prefix) != 0 || header.back() != '}') {
-    throw std::invalid_argument(
-        "SignedBlockProposalMessage: malformed header.");
-  }
-
-  const std::string body =
-      header.substr(prefix.size(), header.size() - prefix.size() - 1);
-  const auto fields = parseFields(body);
-
-  if (fields.size() != 11U) {
-    throw std::invalid_argument(
-        "SignedBlockProposalMessage: unexpected field count.");
-  }
-
-  if (requireField(fields, "schema") != std::string(SCHEMA_ID)) {
-    throw std::invalid_argument("SignedBlockProposalMessage: unknown schema.");
-  }
-
-  const crypto::PublicKey proposerPublicKey =
-      parsePublicKey(requireField(fields, "proposerPublicKey"));
-
-  if (!proposerPublicKey.isValid()) {
-    throw std::invalid_argument(
-        "SignedBlockProposalMessage: invalid proposer public key.");
-  }
-
-  if (requireField(fields, "proposerPublicKeyFingerprint") !=
-      proposerPublicKey.fingerprint()) {
-    throw std::invalid_argument(
-        "SignedBlockProposalMessage: public key fingerprint mismatch.");
-  }
-
-  const std::uint64_t declaredBlockBytes =
-      parseU64(requireField(fields, "serializedBlockBytes"));
-  if (blockPayload.size() != declaredBlockBytes) {
-    throw std::invalid_argument(
-        "SignedBlockProposalMessage: block payload length mismatch.");
-  }
-
-  const crypto::SignatureBundle bundle = crypto::SignatureBundle::deserialize(
-      requireField(fields, "signatureBundle"));
+SignedBlockProposalMessage::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::PROPOSAL, bytes,
+      core::ProtocolLimits::MAX_NETWORK_PAYLOAD_BYTES);
+  std::string proposerAddress = serialization::readAccount(reader);
+  crypto::PublicKey proposerPublicKey = serialization::readPublicKey(reader);
+  const std::uint64_t blockIndex = reader.readUInt64();
+  const std::uint64_t round = reader.readUInt64();
+  const crypto::Hash256 blockHash = reader.readHash();
+  const std::int64_t proposedAt = reader.readInt64();
+  consensus::ProposalJustification justification =
+      consensus::ProposalJustification::decode(reader.readString());
+  crypto::SignatureBundle bundle =
+      crypto::SignatureBundle::decode(reader.readString());
+  std::string blockBytes = reader.readString();
+  reader.requireFullyConsumed();
 
   for (const crypto::Signature &signature : bundle.signatures()) {
-    if (signature.publicKey().serialize() != proposerPublicKey.serialize()) {
+    if (!(signature.publicKey() == proposerPublicKey)) {
       throw std::invalid_argument("SignedBlockProposalMessage: signature key "
                                   "does not match proposer key.");
     }
   }
 
-  SignedBlockProposalMessage decoded(
-      requireField(fields, "proposerAddress"), proposerPublicKey,
-      parseU64(requireField(fields, "blockIndex")),
-      parseU64(requireField(fields, "round")),
-      crypto::Hash256::parseHex(requireField(fields, "blockHash"), "blockHash"),
-      blockPayload,
-      parseI64(requireField(fields, "proposedAt")), bundle,
-      consensus::ProposalJustification::deserialize(
-          requireField(fields, "justification")));
-
-  if (decoded.serialize() != text) {
-    throw std::invalid_argument(
-        "SignedBlockProposalMessage: non-canonical serialization.");
+  SignedBlockProposalMessage message(
+      std::move(proposerAddress), std::move(proposerPublicKey), blockIndex,
+      round, blockHash, std::move(blockBytes), proposedAt, std::move(bundle),
+      std::move(justification));
+  if (!message.isValid()) {
+    throw std::invalid_argument("Encoded block proposal is invalid.");
   }
-
-  return decoded;
+  return message;
 }
 
 // static
@@ -335,7 +197,7 @@ SignedBlockProposalMessage SignedBlockProposalMessage::fromSignatureBundle(
 
   return SignedBlockProposalMessage(
       proposerAddress, proposerPublicKey, block.index(), round, block.hash(),
-      block.serialize(), proposedAt, std::move(signatureBundle),
+      block.encode(), proposedAt, std::move(signatureBundle),
       std::move(justification));
 }
 
@@ -352,7 +214,7 @@ SignedBlockProposalMessage SignedBlockProposalMessage::sign(
         "SignedBlockProposalMessage::sign: invalid inputs.");
   }
 
-  const std::string serializedBlock = block.serialize();
+  const std::string blockBytes = block.encode();
   const crypto::Hash256 blockHash = block.hash();
 
   const std::string payload =
@@ -366,7 +228,7 @@ SignedBlockProposalMessage SignedBlockProposalMessage::sign(
 
   return SignedBlockProposalMessage(
       proposerAddress, proposerPublicKey, block.index(), round, blockHash,
-      std::move(serializedBlock), proposedAt, std::move(bundle), justification);
+      std::move(blockBytes), proposedAt, std::move(bundle), justification);
 }
 
 } // namespace nodo::node

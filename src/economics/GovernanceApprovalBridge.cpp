@@ -121,9 +121,9 @@ GovernanceApprovalBridge::produceTreasuryApprovalFromStructurallyValidDecisionFo
         return GovernanceApprovalBridgeResult::rejected(
             GovernanceApprovalBridgeStatus::PROPOSAL_MISMATCH,
             "GovernanceApprovalBridge: decision.governanceProposalId='" +
-            decision.governanceProposalId() +
+            decision.governanceProposalId().toHex() +
             "' does not match envelope.governanceProposalId='" +
-            envelope.governanceProposalId() + "'."
+            envelope.governanceProposalId().toHex() + "'."
         );
     }
 
@@ -163,7 +163,7 @@ GovernanceApprovalBridge::produceTreasuryApprovalFromStructurallyValidDecisionFo
     }
 
     // When the policy requires a decision proof, the decision must carry one.
-    if (policy.requireDecisionProof() && decision.decisionProof().empty()) {
+    if (policy.requireDecisionProof() && decision.decisionProof().isZero()) {
         return GovernanceApprovalBridgeResult::rejected(
             GovernanceApprovalBridgeStatus::DECISION_PROOF_REQUIRED,
             "GovernanceApprovalBridge: policy requires a decisionProof but decision carries none."
@@ -171,7 +171,7 @@ GovernanceApprovalBridge::produceTreasuryApprovalFromStructurallyValidDecisionFo
     }
 
     // Build deterministic proof and produce TreasuryApproval.
-    const std::string approvalProof = TreasuryApprovalProof::build(
+    const crypto::Hash256 approvalProof = TreasuryApprovalProof::build(
         envelope.governanceProposalId(),
         envelope.treasuryProposal().proposalId(),
         decision.decisionId(),
@@ -179,7 +179,8 @@ GovernanceApprovalBridge::produceTreasuryApprovalFromStructurallyValidDecisionFo
         decision.decidedAtBlock()
     );
 
-    const std::string approvalId = "gov-approval:" + decision.decisionId();
+    const crypto::Hash256 approvalId =
+        crypto::taggedHash("TREASURY/APPROVAL-ID", decision.decisionId().span());
 
     TreasuryApproval approval(
         approvalId,

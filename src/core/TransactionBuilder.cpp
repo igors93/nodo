@@ -138,7 +138,7 @@ Transaction TransactionBuilder::buildSignedValidatorRegistration(
   }
   Transaction tx(TransactionType::VALIDATOR_REGISTER, signer.address(),
                  request.toAddress(), request.amount(), request.fee(),
-                 request.nonce(), request.timestamp(), payload.serialize());
+                 request.nonce(), request.timestamp(), payload.encode());
   tx.withChainId(chainId);
   return signer.signTransaction(tx);
 }
@@ -163,7 +163,7 @@ Transaction TransactionBuilder::buildSignedValidatorKeyRotation(
 
   Transaction tx(TransactionType::VALIDATOR_KEY_ROTATE, signer.address(),
                  request.toAddress(), utils::Amount(), request.fee(),
-                 request.nonce(), request.timestamp(), payload.serialize());
+                 request.nonce(), request.timestamp(), payload.encode());
   tx.withChainId(chainId);
   return signer.signTransaction(tx);
 }
@@ -208,7 +208,7 @@ Transaction TransactionBuilder::buildSignedGovernanceProposal(
       timestamp <= 0 || chainId.empty()) {
     throw std::invalid_argument("Governance proposal request is invalid.");
   }
-  (void)GovernanceProposalPayload::deserialize(proposalPayload);
+  (void)GovernanceProposalPayload::decode(proposalPayload);
 
   Transaction transaction(TransactionType::GOVERNANCE_PROPOSE, signer.address(),
                           "nodo_governance", utils::Amount(), fee, nonce,
@@ -218,29 +218,30 @@ Transaction TransactionBuilder::buildSignedGovernanceProposal(
 }
 
 Transaction TransactionBuilder::buildSignedGovernanceVote(
-    const std::string &proposalId, const GovernanceVotePayload &vote,
+    const crypto::Hash256 &proposalId, const GovernanceVotePayload &vote,
     utils::Amount fee, std::uint64_t nonce, std::int64_t timestamp,
     const crypto::Signer &signer, const std::string &chainId) {
-  if (proposalId.empty() || !vote.isValid() || fee.isNegative() || nonce == 0 ||
+  if (proposalId.isZero() || !vote.isValid() || fee.isNegative() || nonce == 0 ||
       timestamp <= 0 || chainId.empty() || vote.proposalId() != proposalId) {
     throw std::invalid_argument("Governance vote request is invalid.");
   }
-  Transaction tx(TransactionType::GOVERNANCE_VOTE, signer.address(), proposalId,
-                 utils::Amount(), fee, nonce, timestamp, vote.serialize());
+  Transaction tx(TransactionType::GOVERNANCE_VOTE, signer.address(),
+                 proposalId.toHex(),
+                 utils::Amount(), fee, nonce, timestamp, vote.encode());
   tx.withChainId(chainId);
   return signer.signTransaction(tx);
 }
 
 Transaction TransactionBuilder::buildSignedGovernanceExecute(
-    const std::string &proposalId, utils::Amount fee, std::uint64_t nonce,
+    const crypto::Hash256 &proposalId, utils::Amount fee, std::uint64_t nonce,
     std::int64_t timestamp, const crypto::Signer &signer,
     const std::string &chainId) {
-  if (proposalId.empty() || fee.isNegative() || nonce == 0 || timestamp <= 0 ||
+  if (proposalId.isZero() || fee.isNegative() || nonce == 0 || timestamp <= 0 ||
       chainId.empty()) {
     throw std::invalid_argument("Governance execute request is invalid.");
   }
   Transaction tx(TransactionType::GOVERNANCE_EXECUTE, signer.address(),
-                 proposalId, utils::Amount(), fee, nonce, timestamp);
+                 proposalId.toHex(), utils::Amount(), fee, nonce, timestamp);
   tx.withChainId(chainId);
   return signer.signTransaction(tx);
 }

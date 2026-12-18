@@ -32,14 +32,14 @@ bool FinalizedBlockRecordStore::save(
         return false;
     }
 
-    const std::string serialized = record.serialize();
+    const std::string encoded = record.encode();
     const std::filesystem::path path = recordFilePath(record.blockIndex());
 
     // Guard against divergent finality decisions for the same height.
     if (std::filesystem::exists(path)) {
         try {
             const std::string existing = storage::AtomicFile::readTextFile(path);
-            if (existing == serialized) {
+            if (existing == encoded) {
                 return true; // already stored — idempotent
             }
             return false; // divergent record — protocol violation
@@ -52,7 +52,7 @@ bool FinalizedBlockRecordStore::save(
 
     try {
         std::filesystem::create_directories(path.parent_path());
-        storage::AtomicFile::writeTextFile(path, serialized);
+        storage::AtomicFile::writeTextFile(path, encoded);
         return true;
     } catch (...) {
         return false;
@@ -70,7 +70,7 @@ std::optional<consensus::FinalizedBlockRecord> FinalizedBlockRecordStore::load(
     try {
         const std::string contents = storage::AtomicFile::readTextFile(path);
         const consensus::FinalizedBlockRecord record =
-            consensus::FinalizedBlockRecord::deserialize(contents);
+            consensus::FinalizedBlockRecord::decode(contents);
         if (!record.isStructurallyValid() ||
             record.blockIndex() != height) {
             return std::nullopt;

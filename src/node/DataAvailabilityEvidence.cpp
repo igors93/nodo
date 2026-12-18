@@ -16,8 +16,8 @@ DataAvailabilityChallenge::DataAvailabilityChallenge()
 DataAvailabilityChallenge::DataAvailabilityChallenge(
     std::string challengeId,
     std::uint64_t blockHeight,
-    std::string blockHash,
-    std::string artifactDigest,
+    crypto::Hash256 blockHash,
+    crypto::Hash256 artifactDigest,
     std::string challengerId,
     std::int64_t issuedAt
 )
@@ -34,11 +34,11 @@ DataAvailabilityChallenge::DataAvailabilityChallenge(
         m_rejectionReason = "DataAvailabilityChallenge: challengeId must not be empty.";
         return;
     }
-    if (m_blockHash.empty()) {
+    if (m_blockHash.isZero()) {
         m_rejectionReason = "DataAvailabilityChallenge: blockHash must not be empty.";
         return;
     }
-    if (m_artifactDigest.empty()) {
+    if (m_artifactDigest.isZero()) {
         m_rejectionReason = "DataAvailabilityChallenge: artifactDigest must not be empty.";
         return;
     }
@@ -51,8 +51,8 @@ DataAvailabilityChallenge::DataAvailabilityChallenge(
 
 const std::string& DataAvailabilityChallenge::challengeId() const { return m_challengeId; }
 std::uint64_t DataAvailabilityChallenge::blockHeight() const { return m_blockHeight; }
-const std::string& DataAvailabilityChallenge::blockHash() const { return m_blockHash; }
-const std::string& DataAvailabilityChallenge::artifactDigest() const { return m_artifactDigest; }
+const crypto::Hash256& DataAvailabilityChallenge::blockHash() const { return m_blockHash; }
+const crypto::Hash256& DataAvailabilityChallenge::artifactDigest() const { return m_artifactDigest; }
 const std::string& DataAvailabilityChallenge::challengerId() const { return m_challengerId; }
 std::int64_t DataAvailabilityChallenge::issuedAt() const { return m_issuedAt; }
 bool DataAvailabilityChallenge::isValid() const { return m_valid; }
@@ -63,8 +63,8 @@ std::string DataAvailabilityChallenge::serialize() const {
     oss << "DataAvailabilityChallenge{"
         << "challengeId=" << m_challengeId
         << ";blockHeight=" << m_blockHeight
-        << ";blockHash=" << m_blockHash
-        << ";artifactDigest=" << m_artifactDigest
+        << ";blockHash=" << m_blockHash.toHex()
+        << ";artifactDigest=" << m_artifactDigest.toHex()
         << ";challengerId=" << m_challengerId
         << ";issuedAt=" << m_issuedAt
         << "}";
@@ -82,7 +82,7 @@ DataAvailabilityResponse::DataAvailabilityResponse(
     std::string responseId,
     std::string challengeId,
     std::string serverId,
-    std::string artifactDigest,
+    crypto::Hash256 artifactDigest,
     std::int64_t respondedAt
 )
     : m_responseId(std::move(responseId)),
@@ -105,7 +105,7 @@ DataAvailabilityResponse::DataAvailabilityResponse(
         m_rejectionReason = "DataAvailabilityResponse: serverId must not be empty.";
         return;
     }
-    if (m_artifactDigest.empty()) {
+    if (m_artifactDigest.isZero()) {
         m_rejectionReason = "DataAvailabilityResponse: artifactDigest must not be empty.";
         return;
     }
@@ -115,7 +115,7 @@ DataAvailabilityResponse::DataAvailabilityResponse(
 const std::string& DataAvailabilityResponse::responseId() const { return m_responseId; }
 const std::string& DataAvailabilityResponse::challengeId() const { return m_challengeId; }
 const std::string& DataAvailabilityResponse::serverId() const { return m_serverId; }
-const std::string& DataAvailabilityResponse::artifactDigest() const { return m_artifactDigest; }
+const crypto::Hash256& DataAvailabilityResponse::artifactDigest() const { return m_artifactDigest; }
 std::int64_t DataAvailabilityResponse::respondedAt() const { return m_respondedAt; }
 bool DataAvailabilityResponse::isValid() const { return m_valid; }
 const std::string& DataAvailabilityResponse::rejectionReason() const { return m_rejectionReason; }
@@ -126,7 +126,7 @@ std::string DataAvailabilityResponse::serialize() const {
         << "responseId=" << m_responseId
         << ";challengeId=" << m_challengeId
         << ";serverId=" << m_serverId
-        << ";artifactDigest=" << m_artifactDigest
+        << ";artifactDigest=" << m_artifactDigest.toHex()
         << ";respondedAt=" << m_respondedAt
         << "}";
     return oss.str();
@@ -143,7 +143,7 @@ DataAvailabilityAttestation::DataAvailabilityAttestation()
 DataAvailabilityAttestation::DataAvailabilityAttestation(
     std::string attestationId,
     std::uint64_t blockHeight,
-    std::string artifactDigest,
+    crypto::Hash256 artifactDigest,
     std::string attestorId,
     std::int64_t attestedAt
 )
@@ -159,7 +159,7 @@ DataAvailabilityAttestation::DataAvailabilityAttestation(
         m_rejectionReason = "DataAvailabilityAttestation: attestationId must not be empty.";
         return;
     }
-    if (m_artifactDigest.empty()) {
+    if (m_artifactDigest.isZero()) {
         m_rejectionReason = "DataAvailabilityAttestation: artifactDigest must not be empty.";
         return;
     }
@@ -172,7 +172,7 @@ DataAvailabilityAttestation::DataAvailabilityAttestation(
 
 const std::string& DataAvailabilityAttestation::attestationId() const { return m_attestationId; }
 std::uint64_t DataAvailabilityAttestation::blockHeight() const { return m_blockHeight; }
-const std::string& DataAvailabilityAttestation::artifactDigest() const { return m_artifactDigest; }
+const crypto::Hash256& DataAvailabilityAttestation::artifactDigest() const { return m_artifactDigest; }
 const std::string& DataAvailabilityAttestation::attestorId() const { return m_attestorId; }
 std::int64_t DataAvailabilityAttestation::attestedAt() const { return m_attestedAt; }
 bool DataAvailabilityAttestation::isValid() const { return m_valid; }
@@ -183,7 +183,7 @@ std::string DataAvailabilityAttestation::serialize() const {
     oss << "DataAvailabilityAttestation{"
         << "attestationId=" << m_attestationId
         << ";blockHeight=" << m_blockHeight
-        << ";artifactDigest=" << m_artifactDigest
+        << ";artifactDigest=" << m_artifactDigest.toHex()
         << ";attestorId=" << m_attestorId
         << ";attestedAt=" << m_attestedAt
         << "}";

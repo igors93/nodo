@@ -118,7 +118,7 @@ PeerRegistryResult PeerRegistry::registerPeer(PeerMetadata peerMetadata) {
     }
 
     const std::string nodeId = peerMetadata.nodeId();
-    const std::string identityKey = peerMetadata.identityKey();
+    const crypto::Hash256 identityKey = peerMetadata.identityKey();
     m_peersByNodeId[nodeId] = std::move(peerMetadata);
     m_nodeIdByIdentityKey[identityKey] = nodeId;
 
@@ -231,7 +231,7 @@ bool PeerRegistry::contains(const std::string& nodeId) const {
     return m_peersByNodeId.find(nodeId) != m_peersByNodeId.end();
 }
 
-bool PeerRegistry::containsIdentityKey(const std::string& identityKey) const {
+bool PeerRegistry::containsIdentityKey(const crypto::Hash256 &identityKey) const {
     return m_nodeIdByIdentityKey.find(identityKey) !=
            m_nodeIdByIdentityKey.end();
 }
@@ -242,7 +242,7 @@ const PeerMetadata* PeerRegistry::peer(const std::string& nodeId) const {
 }
 
 const PeerMetadata* PeerRegistry::peerByIdentityKey(
-    const std::string& identityKey
+    const crypto::Hash256 &identityKey
 ) const {
     const auto identityOwner = m_nodeIdByIdentityKey.find(identityKey);
     if (identityOwner == m_nodeIdByIdentityKey.end()) {

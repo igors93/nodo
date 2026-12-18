@@ -12,6 +12,7 @@
 #include "economics/ValidationWorkRecord.hpp"
 #include "mempool/Mempool.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -79,8 +80,8 @@ ValidationWorkRecord workRecord(const std::string& id) {
         1,
         ValidationWorkType::VALIDATE_BLOCK,
         ValidationWorkResult::ACCEPTED,
-        "stateless-test-target-" + id,
-        id,
+        nodo::test::testHash("stateless-test-target-" + id),
+        nodo::test::testHash(id),
         1,
         kTimestamp
     );

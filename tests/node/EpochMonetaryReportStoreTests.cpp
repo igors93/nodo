@@ -25,7 +25,7 @@ nodo::economics::SupplyDelta makeBurnDelta(
     std::int64_t burnRaw
 ) {
     const nodo::economics::BurnRecord burn(
-        "burn-" + hash, h, 0, "fee_pool",
+        nodo::test::testHash("burn-" + hash), h, 0, "fee_pool",
         nodo::utils::Amount::fromRawUnits(burnRaw),
         "fee burn", nodo::economics::BurnType::FEE_BURN
     );

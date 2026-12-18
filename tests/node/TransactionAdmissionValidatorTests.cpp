@@ -14,6 +14,7 @@
 #include "mempool/Mempool.hpp"
 #include "node/TransactionAdmissionValidator.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -128,13 +129,13 @@ supportedTransaction(core::TransactionType type, const crypto::KeyPair &keyPair,
     data = core::GovernanceProposalPayload::parameterChange(
                "Minimum fee", "Set minimum fee through governance",
                "MINIMUM_FEE_RAW", "10", 10)
-               .serialize();
+               .encode();
   }
   if (type == core::TransactionType::GOVERNANCE_VOTE) {
     target = "proposal-id";
-    data = core::GovernanceVotePayload("proposal-id", "validator-address",
+    data = core::GovernanceVotePayload(nodo::test::testHash("proposal-id"), "validator-address",
                                        core::GovernanceVoteChoice::YES)
-               .serialize();
+               .encode();
   }
   if (type == core::TransactionType::VALIDATOR_REGISTER) {
     const crypto::KeyPair validator =
@@ -147,7 +148,7 @@ supportedTransaction(core::TransactionType type, const crypto::KeyPair &keyPair,
                                               "validator-metadata-hash",
                                               crypto::Bls12381SignatureProvider::createProofOfPossession(
                                                   validator.publicKey(), validator.privateKeyForSigningOnly()))
-               .serialize();
+               .encode();
   }
   if (type == core::TransactionType::VALIDATOR_KEY_ROTATE) {
     const crypto::KeyPair oldValidator =
@@ -164,7 +165,7 @@ supportedTransaction(core::TransactionType type, const crypto::KeyPair &keyPair,
                1, "validator-rotation-reason",
                crypto::Bls12381SignatureProvider::createProofOfPossession(
                    newValidator.publicKey(), newValidator.privateKeyForSigningOnly()))
-               .serialize();
+               .encode();
   }
   core::Transaction tx =
       data.empty() ? core::Transaction(type, keyPair.address().value(), target,

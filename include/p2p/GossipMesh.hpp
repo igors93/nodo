@@ -1,6 +1,7 @@
 #ifndef NODO_P2P_GOSSIP_MESH_HPP
 #define NODO_P2P_GOSSIP_MESH_HPP
 
+#include "crypto/Hash256.hpp"
 #include "node/EvidenceCaptureHealth.hpp"
 #include "p2p/EclipseGuard.hpp"
 #include "p2p/OutboundMessageQueue.hpp"
@@ -33,14 +34,14 @@ public:
 
   GossipMeshConfig(std::string localNodeId, std::string networkId,
                    std::string chainId, std::string protocolVersion,
-                   std::string genesisId, std::uint32_t defaultTtlSeconds,
+                   crypto::Hash256 genesisId, std::uint32_t defaultTtlSeconds,
                    std::size_t invalidMessageQuarantineThreshold,
                    std::uint32_t maxGossipMessagesPerPeerWindow,
                    std::uint32_t maxTransactionGossipPerPeerWindow);
 
   GossipMeshConfig(std::string localNodeId, std::string networkId,
                    std::string chainId, std::string protocolVersion,
-                   std::string genesisId, std::uint32_t defaultTtlSeconds,
+                   crypto::Hash256 genesisId, std::uint32_t defaultTtlSeconds,
                    std::size_t invalidMessageQuarantineThreshold,
                    bool requireAuthenticatedSessions, bool enforceEclipseGuard,
                    EclipseGuardConfig eclipseGuardConfig,
@@ -52,7 +53,7 @@ public:
   const std::string &networkId() const;
   const std::string &chainId() const;
   const std::string &protocolVersion() const;
-  const std::string &genesisId() const;
+  const crypto::Hash256&genesisId() const;
   std::uint32_t defaultTtlSeconds() const;
   std::size_t invalidMessageQuarantineThreshold() const;
   std::int64_t temporaryBanSeconds() const;
@@ -69,7 +70,7 @@ private:
   std::string m_networkId;
   std::string m_chainId;
   std::string m_protocolVersion;
-  std::string m_genesisId;
+  crypto::Hash256 m_genesisId;
   std::uint32_t m_defaultTtlSeconds;
   std::size_t m_invalidMessageQuarantineThreshold;
   std::int64_t m_temporaryBanSeconds;
@@ -235,18 +236,18 @@ private:
   PeerRateLimiter m_rateLimiter;
   EclipseGuard m_eclipseGuard;
   GossipInbox m_inbox;
-  std::map<std::string, TransportConnectionId> m_connectionByMessageId;
-  std::map<std::string, std::size_t> m_invalidMessagesByIdentity;
-  std::map<std::string, std::size_t> m_quarantineEscalationByIdentity;
+  std::map<crypto::Hash256, TransportConnectionId> m_connectionByMessageId;
+  std::map<crypto::Hash256, std::size_t> m_invalidMessagesByIdentity;
+  std::map<crypto::Hash256, std::size_t> m_quarantineEscalationByIdentity;
   // Coalescing: tracks (identityKey, ruleId) -> last evidence timestamp.
-  std::map<std::pair<std::string, std::string>, std::int64_t> m_lastEvidenceAt;
+  std::map<std::pair<crypto::Hash256, std::string>, std::int64_t> m_lastEvidenceAt;
   node::EvidenceCaptureHealth m_evidenceCaptureHealth;
   std::function<void()> m_peerPenaltyPersistenceHandler;
   std::string m_lastPeerPenaltyPersistenceError;
 
   // LRU for m_invalidMessagesByIdentity
-  std::list<std::string> m_lruInvalidMessages;
-  std::map<std::string, std::list<std::string>::iterator>
+  std::list<crypto::Hash256> m_lruInvalidMessages;
+  std::map<crypto::Hash256, std::list<crypto::Hash256>::iterator>
       m_lruInvalidMessagesMap;
   static constexpr std::size_t MAX_INVALID_TRACKING = 4096;
 
@@ -263,7 +264,7 @@ private:
 
   bool shouldQuarantinePeer(const std::string &nodeId) const;
 
-  std::string identityKeyForNodeId(const std::string &nodeId) const;
+  crypto::Hash256 identityKeyForNodeId(const std::string &nodeId) const;
 
   void recordInvalidMessage(
       const std::string &nodeId, const std::string &reason, std::int64_t now,

@@ -1,8 +1,7 @@
 #include "crypto/PublicKey.hpp"
 #include "crypto/Hex.hpp"
-#include "crypto/CheckedHash.hpp"
+#include "serialization/CanonicalWriter.hpp"
 
-#include <sstream>
 #include <utility>
 
 namespace nodo::crypto {
@@ -54,20 +53,34 @@ bool PublicKey::isValid() const {
     return !m_keyMaterial.empty();
 }
 
-std::string PublicKey::fingerprint() const {
-    const std::string data = serialize();
-    return checkedHashCString(data);
+Hash256 PublicKey::fingerprint() const {
+    return taggedHash("KEY", encode());
 }
 
-std::string PublicKey::serialize() const {
-    std::ostringstream oss;
+std::vector<unsigned char> PublicKey::materialBytes() const {
+    if (m_algorithm == CryptoAlgorithm::CLASSIC_ED25519 ||
+        m_algorithm == CryptoAlgorithm::BLS12_381) {
+        return hexDecode(m_keyMaterial);
+    }
+    return std::vector<unsigned char>(m_keyMaterial.begin(), m_keyMaterial.end());
+}
 
-    oss << "PublicKey{"
-        << "algorithm=" << cryptoAlgorithmToString(m_algorithm)
-        << ";keyMaterial=" << m_keyMaterial
-        << "}";
+PublicKey PublicKey::fromMaterialBytes(
+    CryptoAlgorithm algorithm,
+    const std::vector<unsigned char>& bytes
+) {
+    if (algorithm == CryptoAlgorithm::CLASSIC_ED25519 ||
+        algorithm == CryptoAlgorithm::BLS12_381) {
+        return PublicKey(algorithm, hexEncode(bytes));
+    }
+    return PublicKey(algorithm, std::string(bytes.begin(), bytes.end()));
+}
 
-    return oss.str();
+std::string PublicKey::encode() const {
+    serialization::CanonicalWriter writer;
+    writer.writeUInt8(cryptoAlgorithmTag(m_algorithm));
+    writer.writeBytes(materialBytes());
+    return writer.byteString();
 }
 
 } // namespace nodo::crypto

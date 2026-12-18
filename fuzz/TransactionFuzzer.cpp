@@ -13,33 +13,30 @@ namespace {
 
 using namespace nodo;
 
-// Every development text object must be byte-canonical: 2.6 removed signed
-// objects whose bytes a relayer could change.
+// Every runtime object must be byte-canonical: a relayer must not be able to
+// change the bytes of a signed object.
 template <typename Object>
-void checkText(const char *decoder, const std::string &text) {
+void checkObject(const char *decoder, const std::string &text) {
   (void)fuzz::canonical(
-      decoder, text, [&] { return Object::deserialize(text); },
-      [](const auto &value) { return value.serialize(); });
+      decoder, text, [&] { return Object::decode(text); },
+      [](const auto &value) { return value.encode(); });
 }
 
-void checkGossip(const std::string &text) {
-  const auto decoded =
-      fuzz::decode("PersistentMempoolStore::deserializeGossip", [&] {
-        return node::PersistentMempoolStore::deserializeGossip(
-            text, crypto::CryptoPolicy::developmentPolicy(),
-            crypto::SecurityContext::USER_TRANSACTION, "nodo-localnet-1");
-      });
-  if (!decoded.has_value() || !decoded->has_value()) {
+void checkGossip(const std::string &bytes) {
+  const auto decoded = fuzz::decode("PersistentMempoolStore::decodeGossip", [&] {
+    return node::PersistentMempoolStore::decodeGossip(
+        bytes, crypto::CryptoPolicy::developmentPolicy(),
+        crypto::SecurityContext::USER_TRANSACTION, "nodo-localnet-1");
+  });
+  fuzz::require(decoded.has_value(), "PersistentMempoolStore::decodeGossip",
+                "malformed input must return nullopt, not throw");
+  if (!decoded->has_value()) {
     return;
   }
-  const core::Transaction &transaction = (*decoded)->transaction;
-  fuzz::require(
-      node::PersistentMempoolStore::serializeForGossip(
-          transaction,
-          transaction.signatureBundle().signatures().front().publicKey(),
-          (*decoded)->acceptedAt) == text,
-      "PersistentMempoolStore::deserializeGossip",
-      "accepted gossip is not canonical");
+  fuzz::require(node::PersistentMempoolStore::encodeForGossip(
+                    (*decoded)->transaction, (*decoded)->acceptedAt) == bytes,
+                "PersistentMempoolStore::decodeGossip",
+                "accepted gossip is not canonical");
 }
 
 } // namespace
@@ -55,30 +52,30 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
     fuzz::checkV1TopLevel(input->bytes(), fuzz::V1::Kind::TRANSACTION);
     break;
   case 1:
-    checkText<core::Transaction>("Transaction::deserialize", input->text());
+    checkObject<core::Transaction>("Transaction::decode", input->text());
     break;
   case 2:
-    checkText<crypto::SignatureBundle>("SignatureBundle::deserialize",
+    checkObject<crypto::SignatureBundle>("SignatureBundle::decode",
                                        input->text());
     break;
   case 3:
     checkGossip(input->text());
     break;
   case 4:
-    checkText<core::ValidatorRegistrationPayload>(
-        "ValidatorRegistrationPayload::deserialize", input->text());
+    checkObject<core::ValidatorRegistrationPayload>(
+        "ValidatorRegistrationPayload::decode", input->text());
     break;
   case 5:
-    checkText<core::ValidatorKeyRotationPayload>(
-        "ValidatorKeyRotationPayload::deserialize", input->text());
+    checkObject<core::ValidatorKeyRotationPayload>(
+        "ValidatorKeyRotationPayload::decode", input->text());
     break;
   case 6:
-    checkText<core::GovernanceProposalPayload>(
-        "GovernanceProposalPayload::deserialize", input->text());
+    checkObject<core::GovernanceProposalPayload>(
+        "GovernanceProposalPayload::decode", input->text());
     break;
   default:
-    checkText<core::GovernanceVotePayload>(
-        "GovernanceVotePayload::deserialize", input->text());
+    checkObject<core::GovernanceVotePayload>(
+        "GovernanceVotePayload::decode", input->text());
     break;
   }
   return 0;

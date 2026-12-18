@@ -2,6 +2,7 @@
 #include "consensus/QuorumThreshold.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/Hex.hpp"
+#include "serialization/ObjectCodec.hpp"
 #include "utils/SafeScalar.hpp"
 
 #include <algorithm>
@@ -22,220 +23,6 @@ std::size_t popcountByte(std::uint8_t byte) {
     ++count;
   }
   return count;
-}
-
-std::vector<std::string> splitTopLevel(const std::string &value,
-                                       char separator) {
-  std::vector<std::string> parts;
-  std::size_t start = 0;
-  int braceDepth = 0;
-  int bracketDepth = 0;
-
-  for (std::size_t index = 0; index < value.size(); ++index) {
-    const char current = value[index];
-
-    if (current == '{') {
-      ++braceDepth;
-    } else if (current == '}') {
-      --braceDepth;
-    } else if (current == '[') {
-      ++bracketDepth;
-    } else if (current == ']') {
-      --bracketDepth;
-    }
-
-    if (braceDepth < 0 || bracketDepth < 0) {
-      throw std::invalid_argument("Malformed nested serialized value.");
-    }
-
-    if (current == separator && braceDepth == 0 && bracketDepth == 0) {
-      if (index == start) {
-        throw std::invalid_argument("Empty serialized field.");
-      }
-
-      parts.push_back(value.substr(start, index - start));
-      start = index + 1;
-    }
-  }
-
-  if (braceDepth != 0 || bracketDepth != 0) {
-    throw std::invalid_argument("Unbalanced nested serialized value.");
-  }
-
-  if (start >= value.size()) {
-    throw std::invalid_argument("Serialized value has a trailing separator.");
-  }
-
-  parts.push_back(value.substr(start));
-  return parts;
-}
-
-std::map<std::string, std::string>
-parseObjectFields(const std::string &serialized, const std::string &typeName) {
-  const std::string prefix = typeName + "{";
-
-  if (serialized.rfind(prefix, 0) != 0 || serialized.size() <= prefix.size() ||
-      serialized.back() != '}') {
-    throw std::invalid_argument("Serialized data is not a " + typeName + ".");
-  }
-
-  const std::string body =
-      serialized.substr(prefix.size(), serialized.size() - prefix.size() - 1);
-
-  if (body.empty()) {
-    throw std::invalid_argument("Serialized " + typeName + " is empty.");
-  }
-
-  std::map<std::string, std::string> fields;
-
-  for (const std::string &part : splitTopLevel(body, ';')) {
-    const std::size_t separator = part.find('=');
-
-    if (separator == std::string::npos || separator == 0 ||
-        separator + 1 >= part.size()) {
-      throw std::invalid_argument("Malformed serialized " + typeName +
-                                  " field.");
-    }
-
-    const std::string key = part.substr(0, separator);
-    const std::string value = part.substr(separator + 1);
-
-    if (!fields.emplace(key, value).second) {
-      throw std::invalid_argument("Duplicate serialized " + typeName +
-                                  " field: " + key);
-    }
-  }
-
-  return fields;
-}
-
-void requireExactFields(const std::map<std::string, std::string> &fields,
-                        const std::set<std::string> &expected,
-                        const std::string &typeName) {
-  for (const std::string &key : expected) {
-    if (fields.find(key) == fields.end()) {
-      throw std::invalid_argument("Missing serialized " + typeName +
-                                  " field: " + key);
-    }
-  }
-
-  for (const auto &[key, ignored] : fields) {
-    (void)ignored;
-
-    if (expected.find(key) == expected.end()) {
-      throw std::invalid_argument("Unknown serialized " + typeName +
-                                  " field: " + key);
-    }
-  }
-}
-
-std::string requireField(const std::map<std::string, std::string> &fields,
-                         const std::string &key, const std::string &typeName) {
-  const auto found = fields.find(key);
-
-  if (found == fields.end()) {
-    throw std::invalid_argument("Missing serialized " + typeName +
-                                " field: " + key);
-  }
-
-  return found->second;
-}
-
-std::uint64_t parseU64Strict(const std::string &value,
-                             const std::string &fieldName) {
-  if (value.empty()) {
-    throw std::invalid_argument("Empty numeric field: " + fieldName);
-  }
-
-  for (const char current : value) {
-    if (current < '0' || current > '9') {
-      throw std::invalid_argument("Malformed numeric field: " + fieldName);
-    }
-  }
-
-  std::size_t parsedSize = 0;
-  const std::uint64_t parsed =
-      static_cast<std::uint64_t>(std::stoull(value, &parsedSize));
-
-  if (parsedSize != value.size()) {
-    throw std::invalid_argument("Malformed numeric field: " + fieldName);
-  }
-
-  return parsed;
-}
-
-std::int64_t parsePositiveI64Strict(const std::string &value,
-                                    const std::string &fieldName) {
-  if (value.empty() || value.front() == '0') {
-    throw std::invalid_argument("Malformed positive numeric field: " +
-                                fieldName);
-  }
-
-  for (const char current : value) {
-    if (current < '0' || current > '9') {
-      throw std::invalid_argument("Malformed positive numeric field: " +
-                                  fieldName);
-    }
-  }
-
-  std::size_t parsedSize = 0;
-  const std::int64_t parsed =
-      static_cast<std::int64_t>(std::stoll(value, &parsedSize));
-
-  if (parsedSize != value.size() || parsed <= 0) {
-    throw std::invalid_argument("Malformed positive numeric field: " +
-                                fieldName);
-  }
-
-  return parsed;
-}
-
-std::vector<std::uint8_t> parseSignerBitmapHex(const std::string &hex) {
-  if (hex.empty() || (hex.size() % 2U) != 0U) {
-    throw std::invalid_argument("Serialized signerBitmap hex is malformed.");
-  }
-
-  const std::size_t byteCount = hex.size() / 2U;
-  if (byteCount > QuorumCertificate::kMaxSignerBitmapBytes) {
-    throw std::invalid_argument("Serialized signerBitmap exceeds maximum size.");
-  }
-
-  const std::vector<unsigned char> decoded = crypto::hexDecode(hex);
-  if (crypto::hexEncode(decoded) != hex) {
-    throw std::invalid_argument("Serialized signerBitmap is not canonical lowercase hex.");
-  }
-
-  std::vector<std::uint8_t> bitmap;
-  bitmap.reserve(decoded.size());
-  for (const unsigned char b : decoded) {
-    bitmap.push_back(static_cast<std::uint8_t>(b));
-  }
-  return bitmap;
-}
-
-std::vector<std::int64_t> parseVoteTimestamps(const std::string &serialized) {
-  if (serialized.size() < 2U || serialized.front() != '[' ||
-      serialized.back() != ']') {
-    throw std::invalid_argument("Serialized quorum voteTimestamps list is malformed.");
-  }
-
-  const std::string body = serialized.substr(1U, serialized.size() - 2U);
-  if (body.empty()) {
-    throw std::invalid_argument("Serialized quorum voteTimestamps cannot be empty.");
-  }
-
-  const std::vector<std::string> parts = splitTopLevel(body, ',');
-  if (parts.size() > QuorumCertificate::kMaxSignerBitmapBytes * 8U) {
-    throw std::invalid_argument("Serialized quorum voteTimestamps exceeds maximum size.");
-  }
-
-  std::vector<std::int64_t> timestamps;
-  timestamps.reserve(parts.size());
-  for (const std::string &part : parts) {
-    timestamps.push_back(
-        parsePositiveI64Strict(part, "QuorumCertificate.voteTimestamps"));
-  }
-  return timestamps;
 }
 
 } // namespace
@@ -612,87 +399,65 @@ bool QuorumCertificate::verify(const core::ValidatorRegistry &validatorRegistry,
       .success();
 }
 
-std::string QuorumCertificate::serialize() const {
-  std::ostringstream oss;
-
-  oss << "QuorumCertificate{"
-      << "blockIndex=" << m_blockIndex
-      << ";blockHash=" << m_blockHash.toHex()
-      << ";previousHash=" << m_previousHash.toHex()
-      << ";round=" << m_round
-      << ";requiredVotingWeight=" << m_requiredVotingWeight
-      << ";totalVotingWeight=" << m_totalVotingWeight
-      << ";signedVotingWeight=" << m_signedVotingWeight
-      << ";validatorSetRoot=" << m_validatorSetRoot.toHex()
-      << ";signerBitmap=" << signerBitmapHex()
-      << ";voteTimestamps=[";
-
-  for (std::size_t index = 0; index < m_voteTimestamps.size(); ++index) {
-    if (index != 0U) {
-      oss << ",";
-    }
-    oss << m_voteTimestamps[index];
+std::string QuorumCertificate::encode() const {
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::QUORUM_CERTIFICATE);
+  writer.writeUInt64(m_blockIndex);
+  writer.writeHash(m_blockHash);
+  writer.writeHash(m_previousHash);
+  writer.writeUInt64(m_round);
+  writer.writeUInt64(m_requiredVotingWeight);
+  writer.writeUInt64(m_totalVotingWeight);
+  writer.writeUInt64(m_signedVotingWeight);
+  writer.writeHash(m_validatorSetRoot);
+  writer.writeBytes(m_signerBitmap);
+  writer.writeUInt32(static_cast<std::uint32_t>(m_voteTimestamps.size()));
+  for (const std::int64_t timestamp : m_voteTimestamps) {
+    writer.writeInt64(timestamp);
   }
-
-  oss << "];voteReasonHash=" << m_voteReasonHash
-      << ";aggregateSignature=" << m_aggregateSignature << "}";
-
-  return oss.str();
+  writer.writeString(m_voteReasonHash);
+  serialization::writeHexBytes(writer, m_aggregateSignature);
+  return writer.byteString();
 }
 
-QuorumCertificate QuorumCertificate::deserialize(const std::string &serialized) {
-  const std::map<std::string, std::string> fields =
-      parseObjectFields(serialized, "QuorumCertificate");
-
-  requireExactFields(fields,
-                     {"blockIndex", "blockHash", "previousHash", "round",
-                      "requiredVotingWeight", "totalVotingWeight",
-                      "signedVotingWeight", "validatorSetRoot",
-                      "signerBitmap", "voteTimestamps", "voteReasonHash",
-                      "aggregateSignature"},
-                     "QuorumCertificate");
+QuorumCertificate QuorumCertificate::decode(std::string_view bytes) {
+  // The largest bitmap addresses 131072 signers, each with one timestamp.
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::QUORUM_CERTIFICATE, bytes, 2U * 1024U * 1024U);
+  const std::uint64_t blockIndex = reader.readUInt64();
+  const crypto::Hash256 blockHash = reader.readHash();
+  const crypto::Hash256 previousHash = reader.readHash();
+  const std::uint64_t round = reader.readUInt64();
+  const std::uint64_t requiredVotingWeight = reader.readUInt64();
+  const std::uint64_t totalVotingWeight = reader.readUInt64();
+  const std::uint64_t signedVotingWeight = reader.readUInt64();
+  const crypto::Hash256 validatorSetRoot = reader.readHash();
+  std::vector<std::uint8_t> signerBitmap = reader.readBytes();
+  const std::uint32_t timestampCount = reader.readCount(sizeof(std::int64_t));
+  std::vector<std::int64_t> voteTimestamps;
+  voteTimestamps.reserve(timestampCount);
+  for (std::uint32_t index = 0; index < timestampCount; ++index) {
+    voteTimestamps.push_back(reader.readInt64());
+  }
+  std::string voteReasonHash = reader.readString();
+  std::string aggregateSignature = serialization::readHexBytes(
+      reader, 96);
+  reader.requireFullyConsumed();
 
   QuorumCertificate certificate(
-      parseU64Strict(requireField(fields, "blockIndex", "QuorumCertificate"),
-                     "QuorumCertificate.blockIndex"),
-      crypto::Hash256::parseHex(
-          requireField(fields, "blockHash", "QuorumCertificate"),
-          "QuorumCertificate.blockHash"),
-      crypto::Hash256::parseHex(
-          requireField(fields, "previousHash", "QuorumCertificate"),
-          "QuorumCertificate.previousHash"),
-      parseU64Strict(requireField(fields, "round", "QuorumCertificate"),
-                     "QuorumCertificate.round"),
-      parseU64Strict(
-          requireField(fields, "requiredVotingWeight", "QuorumCertificate"),
-          "QuorumCertificate.requiredVotingWeight"),
-      parseU64Strict(
-          requireField(fields, "totalVotingWeight", "QuorumCertificate"),
-          "QuorumCertificate.totalVotingWeight"),
-      parseU64Strict(
-          requireField(fields, "signedVotingWeight", "QuorumCertificate"),
-          "QuorumCertificate.signedVotingWeight"),
-      crypto::Hash256::parseHex(
-          requireField(fields, "validatorSetRoot", "QuorumCertificate"),
-          "QuorumCertificate.validatorSetRoot"),
-      parseSignerBitmapHex(
-          requireField(fields, "signerBitmap", "QuorumCertificate")),
-      parseVoteTimestamps(
-          requireField(fields, "voteTimestamps", "QuorumCertificate")),
-      requireField(fields, "voteReasonHash", "QuorumCertificate"),
-      requireField(fields, "aggregateSignature", "QuorumCertificate"));
-
+      blockIndex, blockHash, previousHash, round, requiredVotingWeight,
+      totalVotingWeight, signedVotingWeight, validatorSetRoot,
+      std::move(signerBitmap), std::move(voteTimestamps),
+      std::move(voteReasonHash), std::move(aggregateSignature));
   if (!certificate.isStructurallyValid()) {
     throw std::invalid_argument(
-        "Serialized QuorumCertificate is structurally invalid.");
+        "Encoded QuorumCertificate is structurally invalid.");
   }
-
-  if (certificate.serialize() != serialized) {
-    throw std::invalid_argument(
-        "Serialized QuorumCertificate is non-canonical.");
-  }
-
   return certificate;
+}
+
+crypto::Hash256 QuorumCertificate::certificateHash() const {
+  return crypto::taggedHash("QC", encode());
 }
 
 QuorumCertificateBuildResult::QuorumCertificateBuildResult()
@@ -740,8 +505,9 @@ std::string QuorumCertificateBuildResult::serialize() const {
   oss << "QuorumCertificateBuildResult{"
       << "status=" << quorumCertificateBuildStatusToString(m_status)
       << ";reason=" << m_reason << ";certificate="
-      << (m_certificate.isStructurallyValid() ? m_certificate.serialize()
-                                              : "NONE")
+      << (m_certificate.isStructurallyValid()
+              ? m_certificate.certificateHash().toHex()
+              : "NONE")
       << "}";
 
   return oss.str();

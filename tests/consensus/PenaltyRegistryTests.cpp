@@ -4,6 +4,7 @@
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/AddressDerivation.hpp"
 #include "crypto/KeyPair.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -53,10 +54,10 @@ SlashingEvidenceRecord makeDoubleVoteEvidence(
     const std::string& validatorAddress
 ) {
     return SlashingEvidenceRecord(
-        evidenceId,
+        nodo::test::testHash(evidenceId),
         SlashingEvidenceType::DOUBLE_VOTE,
         validatorAddress,
-        "payload-hash-" + evidenceId,
+        nodo::test::testHash("payload-hash-" + evidenceId),
         SlashingEvidenceSeverity::SLASHABLE,
         kNow
     );

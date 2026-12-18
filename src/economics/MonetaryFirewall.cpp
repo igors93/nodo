@@ -120,16 +120,16 @@ MonetaryFirewallResult MonetaryFirewall::validate(
 
     // Build authorization index and check for duplicate authorizationIds
     //    in the provided authorization list.
-    std::map<std::string, const MintAuthorization*> authIndex;
-    std::set<std::string> seenAuthIds;
+    std::map<crypto::Hash256, const MintAuthorization*> authIndex;
+    std::set<crypto::Hash256> seenAuthIds;
 
     for (const auto& auth : context.mintAuthorizations()) {
-        const std::string& authId = auth.authorizationId();
+        const crypto::Hash256& authId = auth.authorizationId();
         if (!seenAuthIds.insert(authId).second) {
             return MonetaryFirewallResult::rejected(
                 MonetaryFirewallStatus::DUPLICATE_MINT_AUTHORIZATION,
                 "MonetaryFirewall: duplicate MintAuthorization authorizationId='" +
-                authId + "'."
+                authId.toHex() + "'."
             );
         }
         authIndex[authId] = &auth;
@@ -137,10 +137,10 @@ MonetaryFirewallResult MonetaryFirewall::validate(
 
     // Validate each mint record and accumulate amounts per authorization.
     const std::uint64_t deltaEpoch = context.supplyDelta().epoch();
-    std::map<std::string, std::int64_t> mintedPerAuth;
+    std::map<crypto::Hash256, std::int64_t> mintedPerAuth;
 
     for (const auto& mint : mintRecords) {
-        const std::string& authId = mint.authorizationId();
+        const crypto::Hash256& authId = mint.authorizationId();
 
         // Find the matching authorization.
         auto it = authIndex.find(authId);
@@ -148,7 +148,7 @@ MonetaryFirewallResult MonetaryFirewall::validate(
             return MonetaryFirewallResult::rejected(
                 MonetaryFirewallStatus::UNAUTHORIZED_MINT,
                 "MonetaryFirewall: no MintAuthorization found for authorizationId='" +
-                authId + "' (mint id='" + mint.id() + "')."
+                authId.toHex() + "' (mint id='" + mint.id().toHex() + "')."
             );
         }
 
@@ -158,7 +158,7 @@ MonetaryFirewallResult MonetaryFirewall::validate(
         if (!auth->isValid()) {
             return MonetaryFirewallResult::rejected(
                 MonetaryFirewallStatus::UNAUTHORIZED_MINT,
-                "MonetaryFirewall: MintAuthorization for authorizationId='" + authId +
+                "MonetaryFirewall: MintAuthorization for authorizationId='" + authId.toHex() +
                 "' is invalid: " + auth->rejectionReason()
             );
         }
@@ -167,7 +167,7 @@ MonetaryFirewallResult MonetaryFirewall::validate(
         if (!auth->isActiveAtEpoch(deltaEpoch)) {
             return MonetaryFirewallResult::rejected(
                 MonetaryFirewallStatus::EXPIRED_MINT_AUTHORIZATION,
-                "MonetaryFirewall: MintAuthorization authorizationId='" + authId +
+                "MonetaryFirewall: MintAuthorization authorizationId='" + authId.toHex() +
                 "' is not active at epoch " + std::to_string(deltaEpoch) +
                 " (active " + std::to_string(auth->epoch()) +
                 " to " + std::to_string(auth->expiresAtEpoch()) + ")."
@@ -178,7 +178,7 @@ MonetaryFirewallResult MonetaryFirewall::validate(
         if (auth->policyVersion() != context.policy().policyVersion()) {
             return MonetaryFirewallResult::rejected(
                 MonetaryFirewallStatus::MINT_POLICY_VERSION_MISMATCH,
-                "MonetaryFirewall: MintAuthorization authorizationId='" + authId +
+                "MonetaryFirewall: MintAuthorization authorizationId='" + authId.toHex() +
                 "' policyVersion='" + auth->policyVersion() +
                 "' does not match policy policyVersion='" +
                 context.policy().policyVersion() + "'."
@@ -196,7 +196,7 @@ MonetaryFirewallResult MonetaryFirewall::validate(
             return MonetaryFirewallResult::rejected(
                 MonetaryFirewallStatus::MINT_AMOUNT_EXCEEDS_AUTHORIZATION,
                 "MonetaryFirewall: accumulated mint amount would overflow for "
-                "authorizationId='" + authId + "'."
+                "authorizationId='" + authId.toHex() + "'."
             );
         }
         mintedPerAuth[authId] = prevTotal + mintRaw;
@@ -209,7 +209,7 @@ MonetaryFirewallResult MonetaryFirewall::validate(
             return MonetaryFirewallResult::rejected(
                 MonetaryFirewallStatus::MINT_AMOUNT_EXCEEDS_AUTHORIZATION,
                 "MonetaryFirewall: minted amount " + std::to_string(totalMinted) +
-                " under authorizationId='" + authId + "' exceeds maxMintAmount " +
+                " under authorizationId='" + authId.toHex() + "' exceeds maxMintAmount " +
                 std::to_string(auth->maxMintAmount().rawUnits()) + "."
             );
         }

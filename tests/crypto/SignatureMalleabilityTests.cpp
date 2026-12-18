@@ -1,3 +1,4 @@
+#include "serialization/ObjectCodec.hpp"
 #include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 
@@ -50,6 +51,12 @@
 
 namespace {
 
+std::string encodedSignature(const nodo::crypto::Signature &signature) {
+  nodo::serialization::CanonicalWriter writer;
+  nodo::serialization::writeSignature(writer, signature);
+  return writer.byteString();
+}
+
 using namespace nodo;
 using nodo::test::require;
 
@@ -77,15 +84,6 @@ std::string toUpperFirstHexLetter(std::string hex) {
   throw std::runtime_error("Expected at least one lowercase hex letter in test fixture.");
 }
 
-std::string replaceOnce(const std::string &input, const std::string &from,
-                        const std::string &to) {
-  const std::size_t pos = input.find(from);
-  require(pos != std::string::npos, "Expected substring not found: " + from);
-  std::string out = input;
-  out.replace(pos, from.size(), to);
-  return out;
-}
-
 void testSignatureFormatHasNoCreatedAtAndRejectsLegacy() {
   const crypto::Ed25519SignatureProvider ed;
   const crypto::Bls12381SignatureProvider bls;
@@ -99,31 +97,42 @@ void testSignatureFormatHasNoCreatedAtAndRejectsLegacy() {
       "canonical-payload", edKey.publicKey(), edKey.privateKeyForSigningOnly(),
       crypto::SigningDomain::USER_TRANSACTION);
 
-  require(edSig.isValid() && edSig.serialize() == edSigAgain.serialize(),
+  require(edSig.isValid() && encodedSignature(edSig) == encodedSignature(edSigAgain),
           "Deterministic Ed25519 signing must produce byte-identical signatures.");
-  require(edSig.serialize().find("createdAt") == std::string::npos,
+  require(encodedSignature(edSig).find("createdAt") == std::string::npos,
           "crypto::Signature serialization must not contain createdAt.");
 
   const crypto::Signature blsSig = bls.sign(
       "canonical-vote-payload", blsKey.publicKey(),
       blsKey.privateKeyForSigningOnly(), crypto::SigningDomain::VALIDATOR_VOTE);
-  require(blsSig.isValid() && blsSig.serialize().find("createdAt") == std::string::npos,
+  require(blsSig.isValid() && encodedSignature(blsSig).find("createdAt") == std::string::npos,
           "BLS12-381 Signature serialization must not contain createdAt.");
 
   // Legacy Signature{...;createdAt=...} inside SignatureBundle must fail closed.
   const crypto::SignatureBundle validBundle = crypto::SignatureBundle::createSignature(
       "canonical-payload", edKey.publicKey(), edKey.privateKeyForSigningOnly(),
       ed, crypto::SigningDomain::USER_TRANSACTION);
-  const std::string canonicalBundleText = validBundle.serialize();
-  require(crypto::SignatureBundle::deserialize(canonicalBundleText).serialize() ==
+  const std::string canonicalBundleText = validBundle.encode();
+  require(crypto::SignatureBundle::decode(canonicalBundleText).encode() ==
               canonicalBundleText,
           "Canonical SignatureBundle must round-trip.");
 
-  const std::string legacyBundleText = replaceOnce(
-      canonicalBundleText, "}}", ";createdAt=1905000000}}");
+  const std::string legacyBundleText =
+      "SignatureBundle{Signature{"
+      "suite=" + crypto::cryptoSuiteIdToString(edSig.suite()) +
+      ";domain=" + crypto::signingDomainToString(edSig.domain()) +
+      ";algorithm=" + crypto::cryptoAlgorithmToString(edSig.algorithm()) +
+      ";publicKey=" + edSig.publicKey().keyMaterial() +
+      ";signatureHex=" + edSig.signatureHex() +
+      ";createdAt=1905000000}}";
   requireThrows(
-      [&] { (void)crypto::SignatureBundle::deserialize(legacyBundleText); },
-      "Legacy SignatureBundle containing createdAt= must be rejected.");
+      [&] { (void)crypto::SignatureBundle::decode(legacyBundleText); },
+      "Legacy text SignatureBundle containing createdAt= must be rejected.");
+
+  // Trailing bytes in binary SignatureBundle must fail strict canonical decode.
+  requireThrows(
+      [&] { (void)crypto::SignatureBundle::decode(canonicalBundleText + std::string(1, '\0')); },
+      "SignatureBundle with trailing bytes must be rejected.");
 
   // Reordered fields in Signature must fail canonical round-trip.
   const std::string reorderedSignature =
@@ -131,10 +140,10 @@ void testSignatureFormatHasNoCreatedAtAndRejectsLegacy() {
       "domain=" + crypto::signingDomainToString(edSig.domain()) +
       ";suite=" + crypto::cryptoSuiteIdToString(edSig.suite()) +
       ";algorithm=" + crypto::cryptoAlgorithmToString(edSig.algorithm()) +
-      ";publicKey=" + edSig.publicKey().serialize() +
+      ";publicKey=" + edSig.publicKey().encode() +
       ";signatureHex=" + edSig.signatureHex() + "}}";
   requireThrows(
-      [&] { (void)crypto::SignatureBundle::deserialize(reorderedSignature); },
+      [&] { (void)crypto::SignatureBundle::decode(reorderedSignature); },
       "Reordered Signature fields must be rejected.");
 
   // Uppercase hex in signatureHex and publicKey must fail structurally,
@@ -153,12 +162,9 @@ void testSignatureFormatHasNoCreatedAtAndRejectsLegacy() {
   require(!upperPubSig.isValid() && !ed.verify("canonical-payload", upperPubSig).success(),
           "Signature carrying uppercase PublicKey must be rejected.");
 
-  requireThrows(
-      [&] {
-        (void)crypto::SignatureBundle::deserialize(
-            replaceOnce(canonicalBundleText, edSig.signatureHex(), upperSigHex));
-      },
-      "Deserializing SignatureBundle with uppercase signatureHex must fail.");
+  // Binary SignatureBundle carries raw signature bytes without hex text.
+  require(canonicalBundleText.find(edSig.signatureHex()) == std::string::npos,
+          "Binary SignatureBundle must not embed hex signature text.");
 
   const std::string upperBlsHex = toUpperFirstHexLetter(blsSig.signatureHex());
   const crypto::Signature upperBlsSig(blsSig.suite(), blsSig.domain(), blsSig.algorithm(),
@@ -207,52 +213,43 @@ void testTransactionNonMalleabilityAndTamperRejection() {
   const core::Transaction tx2 =
       core::TransactionBuilder::buildSignedTransfer(request, signer, kChainId);
 
-  require(tx1.serialize() == tx2.serialize() && tx1.id() == tx2.id(),
+  require(tx1.encode() == tx2.encode() && tx1.id() == tx2.id(),
           "Re-signing the same transaction must yield byte-identical canonical output.");
-  require(tx1.serialize().find("createdAt=") == std::string::npos,
+  require(tx1.encode().find("createdAt=") == std::string::npos,
           "Serialized Transaction must not contain unsigned signature createdAt.");
   require(tx1.verifyAuthorization(kChainId, policy,
                                   crypto::SecurityContext::USER_TRANSACTION, provider),
           "Canonical signed transaction must verify.");
 
-  const std::string canonical = tx1.serialize();
+  const std::string canonical = tx1.encode();
 
-  // Inject legacy createdAt into transaction signatureBundle -> must fail deserialize.
+  // Legacy text transaction encoding must fail decode (no text fallback).
   requireThrows(
       [&] {
-        (void)core::Transaction::deserialize(
-            replaceOnce(canonical, "}}}", ";createdAt=1905000010}}}"));
+        (void)core::Transaction::decode(
+            "Transaction{id=" + tx1.id().toHex() + ";createdAt=1905000010}");
       },
-      "Transaction with legacy signature createdAt= must fail deserialization.");
+      "Legacy text Transaction must fail deserialization.");
 
-  // Uppercase hex in transaction signature -> must fail deserialize.
-  const std::string sigHex = tx1.signatureBundle().signatures().front().signatureHex();
+  // Trailing byte on binary transaction must fail decode.
   requireThrows(
-      [&] {
-        (void)core::Transaction::deserialize(
-            replaceOnce(canonical, sigHex, toUpperFirstHexLetter(sigHex)));
-      },
-      "Transaction with uppercase signatureHex must fail deserialization.");
+      [&] { (void)core::Transaction::decode(canonical + std::string(1, '\0')); },
+      "Binary Transaction with trailing byte must fail deserialization.");
 
-  // Tamper timestamp, amount, fee, nonce, chainId -> must fail deserialize (id mismatch)
-  // or fail authorization.
-  for (const auto &[from, to] : std::vector<std::pair<std::string, std::string>>{
-           {"timestamp=" + std::to_string(kBaseTime + 10),
-            "timestamp=" + std::to_string(kBaseTime + 11)},
-           {"amountRaw=250000", "amountRaw=250001"},
-           {"feeRaw=500", "feeRaw=501"},
-           {"nonce=1", "nonce=2"},
-           {"chainId=" + std::string(kChainId), "chainId=nodo-other-chain"}}) {
-    const std::string tampered = replaceOnce(canonical, from, to);
+  // Mutating any byte in the encoded transaction must fail either decode or authorization.
+  for (const std::size_t pos : {std::size_t{0}, std::size_t{8}, canonical.size() / 2,
+                                canonical.size() - 1}) {
+    std::string tampered = canonical;
+    tampered[pos] ^= static_cast<char>(0x01);
     bool rejected = false;
     try {
-      const core::Transaction decoded = core::Transaction::deserialize(tampered);
+      const core::Transaction decoded = core::Transaction::decode(tampered);
       rejected = !decoded.verifyAuthorization(
           kChainId, policy, crypto::SecurityContext::USER_TRANSACTION, provider);
     } catch (const std::exception &) {
       rejected = true;
     }
-    require(rejected, "Tampered transaction field (" + from + ") must be rejected.");
+    require(rejected, "Tampered transaction byte must be rejected.");
   }
 
   // Recomputing Transaction id after tampering payload must still fail signature verification.
@@ -263,7 +260,7 @@ void testTransactionNonMalleabilityAndTamperRejection() {
   forgedPayload.withChainId(kChainId);
   forgedPayload.attachSignatureBundle(tx1.signatureBundle());
   const core::Transaction decodedForged =
-      core::Transaction::deserialize(forgedPayload.serialize());
+      core::Transaction::decode(forgedPayload.encode());
   require(!decodedForged.verifyAuthorization(
               kChainId, policy, crypto::SecurityContext::USER_TRANSACTION, provider),
           "Transaction with recomputed id and original signature must fail authorization.");
@@ -283,65 +280,70 @@ void testValidatorVoteRecordNonMalleability() {
       prevHash, 1, consensus::ValidatorVoteDecision::PRECOMMIT,
       "runtime-block-pipeline-precommit", kBaseTime + 20, provider);
 
-  const std::string canonical = vote.serialize();
+  const std::string canonical = vote.encode();
   require(vote.verify(policy, provider), "Canonical vote must verify.");
-  require(consensus::ValidatorVoteRecord::deserialize(canonical).serialize() == canonical,
+  require(consensus::ValidatorVoteRecord::decode(canonical).encode() == canonical,
           "Canonical vote must round-trip.");
 
   // Signature inside ValidatorVoteRecord must not contain createdAt, while vote itself does.
-  const std::string bundlePart = vote.signatureBundle().serialize();
+  const std::string bundlePart = vote.signatureBundle().encode();
   require(bundlePart.find("createdAt") == std::string::npos,
           "Vote signatureBundle must not contain createdAt.");
-  require(canonical.find(";createdAt=" + std::to_string(kBaseTime + 20)) != std::string::npos,
+  require(consensus::ValidatorVoteRecord::decode(canonical).createdAt() == kBaseTime + 20,
           "Authenticated vote timestamp must remain in ValidatorVoteRecord.");
 
-  // Legacy Signature{...;createdAt=...} inside vote must fail closed on deserialize.
+  // Legacy text vote encoding must fail closed on decode.
   requireThrows(
       [&] {
-        (void)consensus::ValidatorVoteRecord::deserialize(
-            replaceOnce(canonical, "}}}", ";createdAt=1905000020}}}"));
+        (void)consensus::ValidatorVoteRecord::decode(
+            "ValidatorVoteRecord{validatorAddress=" + address + ";createdAt=1905000020}");
       },
-      "Vote with legacy signature createdAt= must fail deserialization.");
+      "Legacy text vote must fail deserialization.");
 
-  // Uppercase hex in vote signatureHex must fail deserialize.
-  const std::string sigHex = vote.signatureBundle().signatures().front().signatureHex();
+  // Trailing byte in binary vote must fail decode.
   requireThrows(
       [&] {
-        (void)consensus::ValidatorVoteRecord::deserialize(
-            replaceOnce(canonical, sigHex, toUpperFirstHexLetter(sigHex)));
+        (void)consensus::ValidatorVoteRecord::decode(canonical + std::string(1, '\0'));
       },
-      "Vote with uppercase signatureHex must fail deserialization.");
+      "Binary vote with trailing byte must fail deserialization.");
 
   // Tampering reasonHash on a PRECOMMIT vote MUST invalidate signature verification!
-  const std::string tamperedReasonText = replaceOnce(
-      canonical, "reasonHash=runtime-block-pipeline-precommit",
-      "reasonHash=malleated-reason-hash");
-  const consensus::ValidatorVoteRecord tamperedReason =
-      consensus::ValidatorVoteRecord::deserialize(tamperedReasonText);
-  require(!tamperedReason.verify(policy, provider),
+  const consensus::ValidatorVoteRecord tamperedReason(
+      address, key.publicKey(), 12, blockHash, prevHash, 1,
+      consensus::ValidatorVoteDecision::PRECOMMIT, "malleated-reason-hash",
+      kBaseTime + 20, vote.signatureBundle());
+  require(!consensus::ValidatorVoteRecord::decode(tamperedReason.encode())
+               .verify(policy, provider),
           "Mutating reasonHash on a PRECOMMIT vote must invalidate its signature.");
 
   // Tampering vote createdAt MUST invalidate signature verification!
-  const std::string tamperedTimeText = replaceOnce(
-      canonical, ";createdAt=" + std::to_string(kBaseTime + 20),
-      ";createdAt=" + std::to_string(kBaseTime + 21));
-  const consensus::ValidatorVoteRecord tamperedTime =
-      consensus::ValidatorVoteRecord::deserialize(tamperedTimeText);
-  require(!tamperedTime.verify(policy, provider),
+  const consensus::ValidatorVoteRecord tamperedTime(
+      address, key.publicKey(), 12, blockHash, prevHash, 1,
+      consensus::ValidatorVoteDecision::PRECOMMIT,
+      "runtime-block-pipeline-precommit", kBaseTime + 21,
+      vote.signatureBundle());
+  require(!consensus::ValidatorVoteRecord::decode(tamperedTime.encode())
+               .verify(policy, provider),
           "Mutating authenticated vote createdAt must invalidate its signature.");
 
   // Tampering round MUST invalidate signature verification!
-  const consensus::ValidatorVoteRecord tamperedRound =
-      consensus::ValidatorVoteRecord::deserialize(
-          replaceOnce(canonical, ";round=1;", ";round=2;"));
-  require(!tamperedRound.verify(policy, provider),
+  const consensus::ValidatorVoteRecord tamperedRound(
+      address, key.publicKey(), 12, blockHash, prevHash, 2,
+      consensus::ValidatorVoteDecision::PRECOMMIT,
+      "runtime-block-pipeline-precommit", kBaseTime + 20,
+      vote.signatureBundle());
+  require(!consensus::ValidatorVoteRecord::decode(tamperedRound.encode())
+               .verify(policy, provider),
           "Mutating round on a vote must invalidate its signature.");
 
   // Tampering decision from PRECOMMIT to PREVOTE MUST invalidate signature verification!
-  const consensus::ValidatorVoteRecord tamperedDecision =
-      consensus::ValidatorVoteRecord::deserialize(
-          replaceOnce(canonical, ";decision=PRECOMMIT;", ";decision=PREVOTE;"));
-  require(!tamperedDecision.verify(policy, provider),
+  const consensus::ValidatorVoteRecord tamperedDecision(
+      address, key.publicKey(), 12, blockHash, prevHash, 1,
+      consensus::ValidatorVoteDecision::PREVOTE,
+      "runtime-block-pipeline-precommit", kBaseTime + 20,
+      vote.signatureBundle());
+  require(!consensus::ValidatorVoteRecord::decode(tamperedDecision.encode())
+               .verify(policy, provider),
           "Mutating decision on a vote must invalidate its signature.");
 }
 
@@ -418,13 +420,13 @@ void testPersistentBlockStateSyncByteComparisonAndQcConsistency() {
       block1.index(), block1.hash(), block1.previousHash(), 1, votes,
       runtimeA.validatorRegistry(), policy, blsProvider);
   require(qcForward.certified() && qcReverse.certified() &&
-              qcForward.certificate().serialize() == qcReverse.certificate().serialize(),
+              qcForward.certificate().encode() == qcReverse.certificate().encode(),
           "QuorumCertificate canonical bytes must be invariant to vote order.");
 
   const auto committedA = node::RuntimeBlockPipeline::commitCertifiedBlock(
       runtimeA, block1, qcForward.certificate(), kBaseTime + 10, nullptr);
   require(committedA.finalized(), "Node A must finalize block 1.");
-  const std::string canonicalRecord = committedA.finalizedRecord().serialize();
+  const std::string canonicalRecord = committedA.finalizedRecord().encode();
 
   // Set up data dir for node B and sync via PersistentBlockStateSync::applyFinalizedBatch.
   const std::filesystem::path dirPath =
@@ -448,30 +450,55 @@ void testPersistentBlockStateSyncByteComparisonAndQcConsistency() {
         peerA.peerId(), 1, 1,
         {node::PersistentBlockSyncItem(
             block1.index(), block1.hash(), block1.previousHash(),
-            block1.serialize(), *block1.stateRoot(), kBaseTime + 10,
+            block1.encode(), *block1.stateRoot(), kBaseTime + 10,
             serializedRecord)},
         kBaseTime + 10);
   };
 
   // 1. Tampered/malleable finalizedRecord variants MUST be rejected by PersistentBlockStateSync.
-  const std::string upperBitmapRecord = replaceOnce(
-      canonicalRecord,
-      "signerBitmap=" + qcForward.certificate().signerBitmapHex(),
-      "signerBitmap=" + toUpperFirstHexLetter(qcForward.certificate().signerBitmapHex()));
-  const std::string upperAggSigRecord = replaceOnce(
-      canonicalRecord, qcForward.certificate().aggregateSignature(),
-      toUpperFirstHexLetter(qcForward.certificate().aggregateSignature()));
-  const std::string tamperedReasonRecord = replaceOnce(
-      canonicalRecord, "voteReasonHash=runtime-block-pipeline-precommit",
-      "voteReasonHash=tampered-sync-reason");
-  const std::string tamperedFinalizedAtRecord = replaceOnce(
-      canonicalRecord, "finalizedAt=" + std::to_string(kBaseTime + 10),
-      "finalizedAt=" + std::to_string(kBaseTime + 11));
+  std::string trailingByteRecord = canonicalRecord;
+  trailingByteRecord.push_back('\0');
+  std::string flippedSigRecord = canonicalRecord;
+  const std::vector<unsigned char> aggSigBytes =
+      crypto::hexDecode(qcForward.certificate().aggregateSignature());
+  const std::string rawAggSig(aggSigBytes.begin(), aggSigBytes.end());
+  const std::size_t sigPos = flippedSigRecord.find(rawAggSig);
+  require(sigPos != std::string::npos,
+          "Binary FinalizedBlockRecord must contain raw aggregate signature bytes.");
+  flippedSigRecord[sigPos] ^= static_cast<char>(0x01);
+
+  const consensus::QuorumCertificate tamperedReasonQc(
+      qcForward.certificate().blockIndex(), qcForward.certificate().blockHash(),
+      qcForward.certificate().previousHash(), qcForward.certificate().round(),
+      qcForward.certificate().requiredVotingWeight(),
+      qcForward.certificate().totalVotingWeight(),
+      qcForward.certificate().signedVotingWeight(),
+      qcForward.certificate().validatorSetRoot(),
+      qcForward.certificate().signerBitmap(),
+      qcForward.certificate().voteTimestamps(), "tampered-sync-reason",
+      qcForward.certificate().aggregateSignature());
+  const std::string tamperedReasonRecord =
+      consensus::FinalizedBlockRecord(
+          committedA.finalizedRecord().blockIndex(),
+          committedA.finalizedRecord().blockHash(),
+          committedA.finalizedRecord().previousHash(),
+          committedA.finalizedRecord().round(),
+          committedA.finalizedRecord().finalizedAt(), tamperedReasonQc)
+          .encode();
+  const std::string tamperedFinalizedAtRecord =
+      consensus::FinalizedBlockRecord(
+          committedA.finalizedRecord().blockIndex(),
+          committedA.finalizedRecord().blockHash(),
+          committedA.finalizedRecord().previousHash(),
+          committedA.finalizedRecord().round(),
+          committedA.finalizedRecord().finalizedAt() + 1,
+          qcForward.certificate())
+          .encode();
 
   for (const auto &[label, badRecord] :
        std::vector<std::pair<std::string, std::string>>{
-           {"uppercase signerBitmap", upperBitmapRecord},
-           {"uppercase aggregateSignature", upperAggSigRecord},
+           {"trailing byte", trailingByteRecord},
+           {"flipped aggregateSignature", flippedSigRecord},
            {"tampered voteReasonHash", tamperedReasonRecord}}) {
     node::NodeRuntime runtimeCopy = runtimeB;
     const auto rejected =
@@ -481,11 +508,8 @@ void testPersistentBlockStateSyncByteComparisonAndQcConsistency() {
     require(!rejected.applied(),
             "PersistentBlockStateSync must reject malleable/tampered record: " + label);
   }
-  // Note: tamperedFinalizedAtRecord changes finalizedAt inside FinalizedBlockRecord
-  // (which is still committed via remoteRecord.finalizedAt()); verify that a mismatch
-  // against the record's own canonical serialization is caught on deserialize.
-  require(consensus::FinalizedBlockRecord::deserialize(tamperedFinalizedAtRecord)
-              .serialize() != canonicalRecord,
+  require(consensus::FinalizedBlockRecord::decode(tamperedFinalizedAtRecord)
+              .encode() != canonicalRecord,
           "Changing finalizedAt must change canonical FinalizedBlockRecord bytes.");
 
   // 2. Canonical finalized batch MUST apply cleanly with byte-identical FinalizedBlockRecord.
@@ -497,7 +521,7 @@ void testPersistentBlockStateSyncByteComparisonAndQcConsistency() {
           "PersistentBlockStateSync must accept canonical finalized batch: " +
               applied.reason());
   const auto *recordB = runtimeB.finalizationRegistry().recordForHeight(1);
-  require(recordB != nullptr && recordB->serialize() == canonicalRecord,
+  require(recordB != nullptr && recordB->encode() == canonicalRecord,
           "Synced FinalizedBlockRecord on node B must be byte-identical to node A.");
 
   std::filesystem::remove_all(dirPath, ec);
@@ -539,50 +563,51 @@ void testSignedBlockProposalMessageNonMalleability() {
       node::SignedBlockProposalMessage::sign(
           block, proposer.address().value(), proposer.publicKey(),
           proposer.privateKeyForSigningOnly(), 1, kBaseTime + 6, provider);
-  const std::string canonical = proposal.serialize();
+  const std::string canonical = proposal.encode();
 
   require(proposal.verify(proposer.address().value(), registry, policy, provider),
           "Canonical SignedBlockProposalMessage must verify.");
   require(canonical.find("createdAt=") == std::string::npos,
           "SignedBlockProposalMessage must not embed createdAt= in signatureBundle.");
-  require(node::SignedBlockProposalMessage::deserialize(canonical).serialize() == canonical,
+  require(node::SignedBlockProposalMessage::decode(canonical).encode() == canonical,
           "SignedBlockProposalMessage must round-trip identically.");
 
-  // Injecting an unknown header field must fail deserialization.
+  // Trailing bytes must fail strict binary deserialization.
   requireThrows(
       [&] {
-        (void)node::SignedBlockProposalMessage::deserialize(
-            replaceOnce(canonical, ";round=1;", ";round=1;extraField=1;"));
+        (void)node::SignedBlockProposalMessage::decode(canonical + std::string(1, '\0'));
       },
-      "SignedBlockProposalMessage with injected header field must fail closed.");
+      "SignedBlockProposalMessage with trailing byte must fail closed.");
 
-  // Injecting legacy createdAt= into signatureBundle must fail deserialization.
+  // Legacy text format must fail deserialization.
   requireThrows(
       [&] {
-        (void)node::SignedBlockProposalMessage::deserialize(
-            replaceOnce(canonical, "}}}\n", ";createdAt=1905000006}}}\n"));
+        (void)node::SignedBlockProposalMessage::decode(
+            "SignedBlockProposalMessage{schema=NODO_BLOCK_PROPOSAL_V1;createdAt=1905000006}\n");
       },
-      "SignedBlockProposalMessage with legacy signature createdAt= must fail closed.");
+      "SignedBlockProposalMessage legacy text format must fail closed.");
 
-  // Reordering two header fields must fail canonical round-trip.
-  requireThrows(
-      [&] {
-        (void)node::SignedBlockProposalMessage::deserialize(
-            replaceOnce(canonical, ";blockIndex=1;round=1;",
-                        ";round=1;blockIndex=1;"));
-      },
-      "SignedBlockProposalMessage with reordered header fields must fail closed.");
+  // Flipping a byte in the proposal signature bundle must fail decode or verification.
+  std::string mutated = canonical;
+  const std::string bundleBytes = proposal.signatureBundle().encode();
+  const std::size_t bundlePos = mutated.find(bundleBytes);
+  require(bundlePos != std::string::npos,
+          "Binary SignedBlockProposalMessage must contain encoded signature bundle.");
+  mutated[bundlePos + bundleBytes.size() - 1] ^= static_cast<char>(0x01);
+  bool mutatedRejected = false;
+  try {
+    const auto decoded = node::SignedBlockProposalMessage::decode(mutated);
+    mutatedRejected = !decoded.verify(proposer.address().value(), registry, policy, provider);
+  } catch (const std::exception &) {
+    mutatedRejected = true;
+  }
+  require(mutatedRejected,
+          "SignedBlockProposalMessage with mutated signature byte must fail closed.");
 }
 
 void testArchiveV2NonMalleabilityAndV1Rejection() {
   const auto params = config::HistoryParameters::developmentLocal();
   const auto key = crypto::KeyPair::createDeterministicEd25519KeyPair("mall-archive-p");
-
-  require(std::string(archive::ArchiveProviderRegistration::SCHEMA) ==
-              "NODO_ARCHIVE_PROVIDER_REGISTRATION_V2",
-          "ArchiveProviderRegistration must advance to V2 schema.");
-  require(std::string(archive::ArchivalProof::SCHEMA) == "NODO_ARCHIVAL_PROOF_V2",
-          "ArchivalProof must advance to V2 schema.");
 
   archive::ArchiveProviderRegistrationFields fields;
   fields.chainId = kChainId;
@@ -633,16 +658,16 @@ void testArchiveV2NonMalleabilityAndV1Rejection() {
 }
 
 void testProtocolVersionAndV1NormativeIsolation() {
-  require(std::string(config::kProtocolVersion) == "nodo/0.11",
-          "Protocol version must advance to nodo/0.11 for item 2.6.");
+  require(std::string(config::kProtocolVersion) == "nodo/0.12",
+          "Protocol version must advance to nodo/0.12 for item 2.12.");
 
-  // Data directory compatibility must reject nodo/0.10 manifest against nodo/0.11 genesis.
+  // Data directory compatibility must reject nodo/0.11 manifest against nodo/0.12 genesis.
   const auto genesisLookup = config::GenesisRegistry::get("localnet");
   require(genesisLookup.found(), "Localnet genesis must exist.");
   const node::NodeRuntimeManifest legacyManifest(
       genesisLookup.genesis().networkParameters().chainId(),
       genesisLookup.genesis().networkParameters().networkName(),
-      "nodo/0.10",
+      "nodo/0.11",
       genesisLookup.genesis().deterministicId(),
       0,
       nodo::test::testHash("legacy-genesis-block"),
@@ -652,7 +677,7 @@ void testProtocolVersionAndV1NormativeIsolation() {
   const auto compat = node::RuntimeStartupService::validateDataDirectoryCompatibility(
       legacyManifest, genesisLookup.genesis());
   require(!compat.valid(),
-          "nodo/0.11 node must reject a legacy nodo/0.10 data directory manifest.");
+          "nodo/0.12 node must reject a legacy nodo/0.11 data directory manifest.");
 
   // Normative Protocol V1 binary Transaction remains raw 64-byte signature without createdAt.
   serialization::V1CanonicalCodec::Transaction v1Tx;

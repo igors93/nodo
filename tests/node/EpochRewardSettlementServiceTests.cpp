@@ -5,6 +5,7 @@
 #include "economics/ValidationWorkRecord.hpp"
 #include "economics/ValidatorScoreRecord.hpp"
 #include "node/EpochRewardSettlementService.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -24,19 +25,19 @@ void requireCondition(bool condition, const std::string& message) {
 std::vector<core::LedgerRecord> canonicalRecords() {
     const economics::ValidationWorkRecord work(
         "validator-a", 1, economics::ValidationWorkType::CONSENSUS_VOTE,
-        economics::ValidationWorkResult::ACCEPTED, "epoch-end-hash",
-        "epoch-vote-evidence", 100, kTimestamp
+        economics::ValidationWorkResult::ACCEPTED, nodo::test::testHash("epoch-end-hash"),
+        nodo::test::testHash("epoch-vote-evidence"), 100, kTimestamp
     );
     const economics::ValidatorScoreRecord score(
         "validator-a", 1, 0, 100,
         economics::ValidatorScoreReason::CONSISTENT_VALIDATION,
-        "epoch-uptime-evidence", kTimestamp
+        nodo::test::testHash("epoch-uptime-evidence"), kTimestamp
     );
     const economics::EpochRewardDistribution distribution =
         economics::EpochRewardDistributor::distribute(
             1, 1, 43200, utils::Amount::fromNodo(36500), utils::Amount(), 100,
             economics::EpochEmissionPolicy::developmentDefaultPolicy(),
-            {work}, {score}, "epoch-end-hash", kTimestamp
+            {work}, {score}, nodo::test::testHash("epoch-end-hash"), kTimestamp
         );
     std::vector<core::LedgerRecord> records = {
         core::LedgerRecord::fromValidationWorkRecord(work, kTimestamp),

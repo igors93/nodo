@@ -3,6 +3,7 @@
 #include "node/LockedStakePosition.hpp"
 #include "node/RewardDistribution.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -108,7 +109,7 @@ void testRejectsInvalidScoreRecord() {
         0,
         0,
         SecurityScoreCalculator::LOCKED_STAKE_REWARD_REASON,
-        "source"
+        nodo::test::testHash("source")
     );
 
     requireCondition(

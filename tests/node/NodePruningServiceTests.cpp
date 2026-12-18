@@ -42,13 +42,13 @@ nodo::node::FastSyncSnapshot snapshotAt(std::uint64_t height) {
   const nodo::crypto::Hash256 accountRoot =
       nodo::core::StateRootCalculator::calculateAccountStateRoot(view).value();
   return nodo::node::FastSyncSnapshot(
-      HASH_A, "chain-a", "localnet", height, HASH_B, HASH_C, accountRoot,
+      nodo::test::testHash(HASH_A), "chain-a", "localnet", height, HASH_B, HASH_C, accountRoot,
       HASH_D, view.accounts(), 1900000000 + static_cast<std::int64_t>(height));
 }
 
 nodo::node::NodeRuntimeManifest runtimeManifest(std::uint64_t height) {
   return nodo::node::NodeRuntimeManifest(
-      "chain-a", "localnet", "nodo/0.11", HASH_A, height, HASH_B, HASH_C, 1, 0,
+      "chain-a", "localnet", "nodo/0.11", nodo::test::testHash(HASH_A), height, HASH_B, HASH_C, 1, 0,
       1900000000, 1900000000 + static_cast<std::int64_t>(height));
 }
 

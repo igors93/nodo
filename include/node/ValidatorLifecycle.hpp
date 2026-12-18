@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_VALIDATOR_LIFECYCLE_HPP
 #define NODO_NODE_VALIDATOR_LIFECYCLE_HPP
 
+#include "crypto/Hash256.hpp"
 #include "node/CryptographicSlashing.hpp"
 #include "node/LockedStakePosition.hpp"
 #include "node/ProtectionRewards.hpp"
@@ -30,7 +31,7 @@ public:
         utils::Amount slashingPenalty,
         std::uint16_t securityScore,
         std::string reason,
-        std::string sourceDigest
+        crypto::Hash256 sourceDigest
     );
 
     const std::string& validatorAddress() const;
@@ -42,13 +43,16 @@ public:
     utils::Amount slashingPenalty() const;
     std::uint16_t securityScore() const;
     const std::string& reason() const;
-    const std::string& sourceDigest() const;
+    const crypto::Hash256& sourceDigest() const;
 
     bool active() const;
     bool jailed() const;
     bool slashed() const;
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/ValidatorLifecycleRecord", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_validatorAddress;
@@ -60,7 +64,7 @@ private:
     utils::Amount m_slashingPenalty;
     std::uint16_t m_securityScore;
     std::string m_reason;
-    std::string m_sourceDigest;
+    crypto::Hash256 m_sourceDigest;
 };
 
 class EpochAccountingRecord {
@@ -79,7 +83,7 @@ public:
         utils::Amount totalEarnedRewards,
         utils::Amount totalSlashingPenalties,
         std::string reason,
-        std::string sourceLifecycleDigest
+        crypto::Hash256 sourceLifecycleDigest
     );
 
     static EpochAccountingRecord notEvaluated();
@@ -95,11 +99,14 @@ public:
     utils::Amount totalEarnedRewards() const;
     utils::Amount totalSlashingPenalties() const;
     const std::string& reason() const;
-    const std::string& sourceLifecycleDigest() const;
+    const crypto::Hash256& sourceLifecycleDigest() const;
 
     bool active() const;
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/EpochAccountingRecord", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_status;
@@ -113,7 +120,7 @@ private:
     utils::Amount m_totalEarnedRewards;
     utils::Amount m_totalSlashingPenalties;
     std::string m_reason;
-    std::string m_sourceLifecycleDigest;
+    crypto::Hash256 m_sourceLifecycleDigest;
 };
 
 class ValidatorLifecycleSummary {
@@ -131,7 +138,7 @@ public:
         utils::Amount totalEarnedRewards,
         utils::Amount totalSlashingPenalties,
         std::string reason,
-        std::string sourceEpochDigest
+        crypto::Hash256 sourceEpochDigest
     );
 
     static ValidatorLifecycleSummary notEvaluated();
@@ -146,11 +153,14 @@ public:
     utils::Amount totalEarnedRewards() const;
     utils::Amount totalSlashingPenalties() const;
     const std::string& reason() const;
-    const std::string& sourceEpochDigest() const;
+    const crypto::Hash256& sourceEpochDigest() const;
 
     bool active() const;
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/ValidatorLifecycleSummary", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_status;
@@ -163,7 +173,7 @@ private:
     utils::Amount m_totalEarnedRewards;
     utils::Amount m_totalSlashingPenalties;
     std::string m_reason;
-    std::string m_sourceEpochDigest;
+    crypto::Hash256 m_sourceEpochDigest;
 };
 
 class ValidatorLifecycle {

@@ -59,7 +59,7 @@ void testAppliedReceiptIsDeterministicAndValid() {
         receipt.transactionType() == TransactionType::TRANSFER &&
         receipt.touchedDomains() == std::vector<std::string>{"accounts"} &&
         receipt.receiptHash() == sameReceipt.receiptHash() &&
-        !receipt.receiptHash().empty(),
+        !receipt.receiptHash().isZero(),
         "Applied transaction receipt should be valid and hash deterministically."
     );
 }

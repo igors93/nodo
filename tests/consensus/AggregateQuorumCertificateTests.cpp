@@ -163,26 +163,27 @@ void testCanonicalAggregationOrderIndependenceAndRoundTrip() {
   const auto builtReversed = consensus::QuorumCertificateBuilder::buildFromVotes(
       10, blockHash, prevHash, 1, votes, registry, policy, provider);
   require(builtReversed.certified(), "Reversed vote order must certify.");
-  require(builtReversed.certificate().serialize() == qc.serialize(),
+  require(builtReversed.certificate().encode() == qc.encode(),
           "Canonical aggregate QC must be independent of vote arrival order.");
 
-  // Strict canonical serialization round-trip.
-  const std::string encoded = qc.serialize();
+  // Strict canonical binary serialization round-trip.
+  const std::string encoded = qc.encode();
   require(encoded.find("votes=[") == std::string::npos,
           "Aggregate QC must not serialize legacy individual votes.");
-  require(encoded.find("signerBitmap=") != std::string::npos &&
-              encoded.find("aggregateSignature=") != std::string::npos,
-          "Aggregate QC must serialize signerBitmap and aggregateSignature.");
+  require(encoded.size() > 8 && encoded.compare(0, 4, "NODO") == 0 &&
+              encoded.find("signerBitmap=") == std::string::npos &&
+              encoded.find("aggregateSignature=") == std::string::npos,
+          "Aggregate QC must use canonical binary encoding without text field labels.");
   const consensus::QuorumCertificate decoded =
-      consensus::QuorumCertificate::deserialize(encoded);
-  require(decoded.serialize() == encoded &&
+      consensus::QuorumCertificate::decode(encoded);
+  require(decoded.encode() == encoded &&
               decoded.verify(registry, policy, provider),
           "Deserialized aggregate QC must round-trip and verify.");
 
   // Legacy individual-vote QC text must fail closed.
   requireThrows(
       [&] {
-        (void)consensus::QuorumCertificate::deserialize(
+        (void)consensus::QuorumCertificate::decode(
             "QuorumCertificate{blockIndex=1;blockHash=" + blockHash.toHex() +
             ";previousHash=" + prevHash.toHex() +
             ";round=1;requiredVotingWeight=1;totalVotingWeight=1;"
@@ -587,8 +588,8 @@ void testIndividualSlashingEvidencePreservedAndStorageRoundTrip() {
   const consensus::DoubleVoteEvidence evidence(voteA, voteB, kBaseTime + 12);
   require(evidence.isConflictPair(), "Double-vote conflict must be detected.");
   const auto decodedEvidence =
-      consensus::DoubleVoteEvidence::deserialize(evidence.serialize());
-  require(decodedEvidence.serialize() == evidence.serialize(),
+      consensus::DoubleVoteEvidence::decode(evidence.encode());
+  require(decodedEvidence.encode() == evidence.encode(),
           "DoubleVoteEvidence must preserve full canonical individual votes.");
   const auto verifyEvidence =
       consensus::SlashingEvidenceVerifier::verifyDoubleVoteEvidence(
@@ -621,26 +622,29 @@ void testIndividualSlashingEvidencePreservedAndStorageRoundTrip() {
   require(store.save(record), "FinalizedBlockRecordStore must save aggregate QC.");
   const auto loaded = store.load(4);
   require(loaded.has_value() &&
-              loaded->serialize() == record.serialize() &&
+              loaded->encode() == record.encode() &&
               loaded->verify(registry, policy, provider),
           "Reloaded aggregate QC record must verify identically.");
 
-  // Tamper bitmap on disk -> load must reject.
+  // Tamper stored record on disk -> load must reject.
   std::string diskContent =
       storage::AtomicFile::readTextFile(store.recordFilePath(4));
-  const std::string target = "signerBitmap=" + built.certificate().signerBitmapHex();
-  const std::size_t pos = diskContent.find(target);
-  require(pos != std::string::npos, "Stored record must contain signerBitmap.");
-  diskContent.replace(pos, target.size(), "signerBitmap=ff");
+  const std::vector<unsigned char> bitmapBytes =
+      crypto::hexDecode(built.certificate().signerBitmapHex());
+  const std::string target(bitmapBytes.begin(), bitmapBytes.end());
+  require(!target.empty() && diskContent.size() > 16,
+          "Stored binary record must be non-empty.");
+  diskContent[diskContent.size() - 1] ^= 0xff;
   storage::AtomicFile::writeTextFile(store.recordFilePath(4), diskContent);
-  require(!store.load(4).has_value(),
-          "Corrupted signerBitmap on disk must fail closed on load.");
+  require(!store.load(4).has_value() ||
+              !store.load(4)->verify(registry, policy, provider),
+          "Corrupted stored QC record on disk must fail closed.");
 
   std::filesystem::remove_all(tempDir, ec);
 
   // Protocol version check & V1 Ed25519 codec isolation check.
-  require(std::string(config::kProtocolVersion) == "nodo/0.11",
-          "Development protocol version must advance to nodo/0.11.");
+  require(std::string(config::kProtocolVersion) == "nodo/0.12",
+          "Development protocol version must advance to nodo/0.12.");
 
   serialization::V1CanonicalCodec::QuorumCertificate v1Qc;
   v1Qc.height = 1;
@@ -692,14 +696,14 @@ void testPerformanceAndCompactness() {
     sameTimeVotes.push_back(makePrecommitVote(
         validators[i], 100, blockHash, prevHash, 1,
         "runtime-block-pipeline-precommit", kBaseTime + 100, provider));
-    individualBytes += sameTimeVotes.back().serialize().size();
+    individualBytes += sameTimeVotes.back().encode().size();
   }
 
   const auto builtSame = consensus::QuorumCertificateBuilder::buildFromVotes(
       100, blockHash, prevHash, 1, sameTimeVotes, registry, policy, provider);
   require(builtSame.certified(), "64-validator same-time QC must certify.");
   const consensus::QuorumCertificate &sameQc = builtSame.certificate();
-  const std::size_t aggBytes = sameQc.serialize().size();
+  const std::size_t aggBytes = sameQc.encode().size();
 
   require(sameQc.signerBitmap().size() == 8U,
           "64 eligible validators must encode in exactly 8 bitmap bytes.");

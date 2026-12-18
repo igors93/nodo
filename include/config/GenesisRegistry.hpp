@@ -1,8 +1,10 @@
 #ifndef NODO_CONFIG_GENESIS_REGISTRY_HPP
 #define NODO_CONFIG_GENESIS_REGISTRY_HPP
 
+#include "crypto/Hash256.hpp"
 #include "config/NetworkParameters.hpp"
 
+#include <optional>
 #include <cstddef>
 #include <string>
 
@@ -66,7 +68,9 @@ public:
 
   // Returns the deterministic genesis ID for a network without constructing
   // the full genesis. Returns empty string if not registered.
-  static std::string registeredGenesisId(const std::string &networkName);
+  // nullopt when the network has no built-in genesis.
+  static std::optional<crypto::Hash256>
+  registeredGenesisId(const std::string &networkName);
 
   // Deterministic seed used to derive the localnet user account keypair.
   // Exposed so callers can locate or create the matching key without

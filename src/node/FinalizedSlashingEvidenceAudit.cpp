@@ -31,7 +31,7 @@ FinalizedSlashingEvidenceAuditResult auditEvidenceRecord(
     if (decision == nullptr) {
         return FinalizedSlashingEvidenceAuditResult::failed(
             "Finalized slashing evidence has no deterministic penalty decision: " +
-            record.evidenceId()
+            record.evidenceId().toHex()
         );
     }
 
@@ -43,7 +43,7 @@ FinalizedSlashingEvidenceAuditResult auditEvidenceRecord(
         decision->createdAt() != blockTimestamp) {
         return FinalizedSlashingEvidenceAuditResult::failed(
             "Finalized slashing penalty decision is not canonically bound to evidence: " +
-            record.evidenceId()
+            record.evidenceId().toHex()
         );
     }
 
@@ -149,7 +149,7 @@ FinalizedSlashingEvidenceAudit::auditBlockEffects(
     }
 
     std::vector<consensus::SlashingEvidenceRecord> records;
-    std::set<std::string> evidenceIds;
+    std::set<crypto::Hash256> evidenceIds;
     try {
         for (const consensus::DoubleVoteEvidence& evidence :
              CanonicalSlashingTransition::doubleVoteEvidenceFromBlock(block)) {

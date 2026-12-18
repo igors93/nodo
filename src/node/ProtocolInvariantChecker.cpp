@@ -302,8 +302,8 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkPenaltyLedger(
         return audit.fail("Penalty ledger is invalid.");
     }
 
-    std::set<std::string> evidenceIds;
-    std::set<std::string> penaltyIds;
+    std::set<crypto::Hash256> evidenceIds;
+    std::set<crypto::Hash256> penaltyIds;
 
     std::int64_t totalSlash = 0;
 

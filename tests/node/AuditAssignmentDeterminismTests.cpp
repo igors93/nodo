@@ -1,4 +1,5 @@
 // P1 tests: AuditAssignment determinism with same/different seed.
+#include "../common/HashTestSupport.hpp"
 #include "node/AuditAssignment.hpp"
 
 #include <cassert>
@@ -7,25 +8,27 @@
 
 namespace {
 
+using nodo::test::testHash;
+
 using nodo::node::AuditAssignment;
 using nodo::node::AuditAssignmentCalculator;
 using nodo::node::AuditAssignmentTargetType;
 
 // Test 21: AuditAssignment is deterministic with the same seed.
 void testAuditAssignmentDeterministic() {
-    const std::string seed = "blockhash-seed-001";
+    const nodo::crypto::Hash256 seed = testHash("blockhash-seed-001");
     const std::vector<std::string> validators = {"validator-A", "validator-B", "validator-C"};
 
     const AuditAssignment a1 = AuditAssignmentCalculator::buildAssignment(
-        "assign-001", 100, 1,
+        100, 1,
         AuditAssignmentTargetType::BLOCK_ARTIFACT,
-        "target-digest-abc",
+        testHash("target-digest-abc"),
         seed, validators
     );
     const AuditAssignment a2 = AuditAssignmentCalculator::buildAssignment(
-        "assign-001", 100, 1,
+        100, 1,
         AuditAssignmentTargetType::BLOCK_ARTIFACT,
-        "target-digest-abc",
+        testHash("target-digest-abc"),
         seed, validators
     );
 
@@ -40,16 +43,16 @@ void testAuditAssignmentChangesWithSeed() {
     const std::vector<std::string> validators = {"validator-A", "validator-B", "validator-C"};
 
     const AuditAssignment a1 = AuditAssignmentCalculator::buildAssignment(
-        "assign-002", 100, 1,
+        100, 1,
         AuditAssignmentTargetType::BLOCK_ARTIFACT,
-        "target-digest-abc",
-        "seed-version-1", validators
+        testHash("target-digest-abc"),
+        testHash("seed-version-1"), validators
     );
     const AuditAssignment a2 = AuditAssignmentCalculator::buildAssignment(
-        "assign-002", 100, 1,
+        100, 1,
         AuditAssignmentTargetType::BLOCK_ARTIFACT,
-        "target-digest-abc",
-        "seed-version-2", validators  // different seed
+        testHash("target-digest-abc"),
+        testHash("seed-version-2"), validators  // different seed
     );
 
     assert(a1.isValid());
@@ -63,18 +66,18 @@ void testAuditAssignmentChangesWithSeed() {
 // Test 23: AuditAssignment changes when target changes.
 void testAuditAssignmentChangesWithTarget() {
     const std::vector<std::string> validators = {"validator-A", "validator-B", "validator-C"};
-    const std::string seed = "same-seed";
+    const nodo::crypto::Hash256 seed = testHash("same-seed");
 
     const AuditAssignment a1 = AuditAssignmentCalculator::buildAssignment(
-        "assign-003", 100, 1,
+        100, 1,
         AuditAssignmentTargetType::BLOCK_ARTIFACT,
-        "target-abc",
+        testHash("target-abc"),
         seed, validators
     );
     const AuditAssignment a2 = AuditAssignmentCalculator::buildAssignment(
-        "assign-003", 100, 1,
+        100, 1,
         AuditAssignmentTargetType::TREASURY_SECTION,  // different target type
-        "target-abc",
+        testHash("target-abc"),
         seed, validators
     );
 
@@ -86,10 +89,10 @@ void testAuditAssignmentChangesWithTarget() {
 // Test 24: AuditAssignment with empty validator set returns invalid assignment.
 void testAuditAssignmentEmptyValidatorsInvalid() {
     const AuditAssignment a = AuditAssignmentCalculator::buildAssignment(
-        "assign-004", 100, 1,
+        100, 1,
         AuditAssignmentTargetType::BLOCK_ARTIFACT,
-        "target-digest",
-        "seed-abc",
+        testHash("target-digest"),
+        testHash("seed-abc"),
         {}  // empty validator set
     );
     assert(!a.isValid());

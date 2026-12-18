@@ -30,31 +30,6 @@ bool isSafeScalar(
   return utils::isSafeIdentifier(value, std::string::npos, "_-.:/#");
 }
 
-bool isCanonicalHashString(
-    const std::string& value
-) {
-    if (value.size() != 64) {
-        return false;
-    }
-
-    bool hasNonZeroDigit = false;
-
-    for (const char current : value) {
-        const bool isDigit = current >= '0' && current <= '9';
-        const bool isLowerHex = current >= 'a' && current <= 'f';
-
-        if (!isDigit && !isLowerHex) {
-            return false;
-        }
-
-        if (current != '0') {
-            hasNonZeroDigit = true;
-        }
-    }
-
-    return hasNonZeroDigit;
-}
-
 bool isSafePath(
     const std::filesystem::path& path
 ) {
@@ -167,15 +142,6 @@ void requireSafeScalarField(
 ) {
     if (!isSafeScalar(value)) {
         throw std::invalid_argument("Manifest field is malformed: " + key);
-    }
-}
-
-void requireCanonicalHashField(
-    const std::string& key,
-    const std::string& value
-) {
-    if (!isCanonicalHashString(value)) {
-        throw std::invalid_argument("Manifest hash field is malformed: " + key);
     }
 }
 
@@ -358,7 +324,7 @@ NodeRuntimeManifest::NodeRuntimeManifest()
     : m_chainId(""),
       m_networkName(""),
       m_protocolVersion(""),
-      m_genesisConfigId(""),
+      m_genesisConfigId(),
       m_latestBlockHeight(0),
       m_latestBlockHash(),
       m_latestStateRoot(),
@@ -371,7 +337,7 @@ NodeRuntimeManifest::NodeRuntimeManifest(
     std::string chainId,
     std::string networkName,
     std::string protocolVersion,
-    std::string genesisConfigId,
+    crypto::Hash256 genesisConfigId,
     std::uint64_t latestBlockHeight,
     crypto::Hash256 latestBlockHash,
     crypto::Hash256 latestStateRoot,
@@ -404,7 +370,7 @@ const std::string& NodeRuntimeManifest::protocolVersion() const {
     return m_protocolVersion;
 }
 
-const std::string& NodeRuntimeManifest::genesisConfigId() const {
+const crypto::Hash256& NodeRuntimeManifest::genesisConfigId() const {
     return m_genesisConfigId;
 }
 
@@ -440,7 +406,7 @@ bool NodeRuntimeManifest::isValid() const {
     return isSafeScalar(m_chainId) &&
            isSafeScalar(m_networkName) &&
            isSafeScalar(m_protocolVersion) &&
-           isCanonicalHashString(m_genesisConfigId) &&
+           !m_genesisConfigId.isZero() &&
            !m_latestBlockHash.isZero() &&
            !m_latestStateRoot.isZero() &&
            m_validatorCount > 0 &&
@@ -455,7 +421,7 @@ std::string NodeRuntimeManifest::serialize() const {
         << "chainId=" << m_chainId
         << ";networkName=" << m_networkName
         << ";protocolVersion=" << m_protocolVersion
-        << ";genesisConfigId=" << m_genesisConfigId
+        << ";genesisConfigId=" << m_genesisConfigId.toHex()
         << ";latestBlockHeight=" << m_latestBlockHeight
         << ";latestBlockHash=" << m_latestBlockHash.toHex()
         << ";latestStateRoot=" << m_latestStateRoot.toHex()
@@ -475,7 +441,7 @@ std::string NodeRuntimeManifest::toFileContents() const {
             {"chainId", m_chainId},
             {"networkName", m_networkName},
             {"protocolVersion", m_protocolVersion},
-            {"genesisConfigId", m_genesisConfigId},
+            {"genesisConfigId", m_genesisConfigId.toHex()},
             {"latestBlockHeight", std::to_string(m_latestBlockHeight)},
             {"latestBlockHash", m_latestBlockHash.toHex()},
             {"latestStateRoot", m_latestStateRoot.toHex()},
@@ -518,10 +484,10 @@ NodeRuntimeManifest NodeRuntimeManifest::fromFileContents(
     const std::string chainId = parseString(fields, "chainId");
     const std::string networkName = parseString(fields, "networkName");
     const std::string protocolVersion = parseString(fields, "protocolVersion");
-    const std::string genesisConfigId = parseString(fields, "genesisConfigId");
+    const crypto::Hash256 genesisConfigId = document.requireHash("genesisConfigId");
     const std::uint64_t latestBlockHeight = parseU64(fields, "latestBlockHeight");
-    const std::string latestBlockHashText = parseString(fields, "latestBlockHash");
-    const std::string latestStateRootText = parseString(fields, "latestStateRoot");
+    const crypto::Hash256 latestBlockHash = document.requireHash("latestBlockHash");
+    const crypto::Hash256 latestStateRoot = document.requireHash("latestStateRoot");
     const std::uint64_t validatorCount = parseU64(fields, "validatorCount");
     const std::uint64_t peerCount = parseU64(fields, "peerCount");
     const std::int64_t createdAt = parseI64(fields, "createdAt");
@@ -530,13 +496,6 @@ NodeRuntimeManifest NodeRuntimeManifest::fromFileContents(
     requireSafeScalarField("chainId", chainId);
     requireSafeScalarField("networkName", networkName);
     requireSafeScalarField("protocolVersion", protocolVersion);
-    requireCanonicalHashField("genesisConfigId", genesisConfigId);
-    requireCanonicalHashField("latestBlockHash", latestBlockHashText);
-    requireCanonicalHashField("latestStateRoot", latestStateRootText);
-    const crypto::Hash256 latestBlockHash =
-        crypto::Hash256::parseHex(latestBlockHashText, "latestBlockHash");
-    const crypto::Hash256 latestStateRoot =
-        crypto::Hash256::parseHex(latestStateRootText, "latestStateRoot");
 
     if (validatorCount == 0) {
         throw std::invalid_argument("Manifest numeric field must be positive: validatorCount");
@@ -888,7 +847,9 @@ NodeDataDirectoryInitResult NodeDataDirectory::initialize(
 
         writeTextFile(
             directoryConfig.localPeerPath(),
-            localPeer.serialize() + "\n"
+            "peerId=" + localPeer.peerId() + "\nendpoint=" +
+                localPeer.endpoint() + "\nprotocolVersion=" +
+                localPeer.protocolVersion() + "\n"
         );
 
         writeTextFile(

@@ -17,6 +17,7 @@
 #include "node/ChainAuditor.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
+#include "crypto/Hex.hpp"
 #include "node/LocalArtifactImportService.hpp"
 #include "node/NodeDataDirectory.hpp"
 #include "node/NodeRuntime.hpp"
@@ -470,12 +471,24 @@ void testOrphanedArtifactIsAppliedOnRetry() {
 
     const std::string raw = readFile(stored.blockPath());
     const auto decoded = node::FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(raw);
-    const std::string finalizedAt = std::to_string(decoded.finalizedRecord().finalizedAt());
+    const std::string oldRecordHex = crypto::hexEncode(
+        reinterpret_cast<const unsigned char *>(decoded.finalizedRecord().encode().data()),
+        decoded.finalizedRecord().encode().size());
+    const consensus::FinalizedBlockRecord alteredRecord(
+        decoded.finalizedRecord().blockIndex(),
+        decoded.finalizedRecord().blockHash(),
+        decoded.finalizedRecord().previousHash(),
+        decoded.finalizedRecord().round(),
+        decoded.finalizedRecord().finalizedAt() + 1,
+        decoded.finalizedRecord().quorumCertificate());
+    const std::string newRecordHex = crypto::hexEncode(
+        reinterpret_cast<const unsigned char *>(alteredRecord.encode().data()),
+        alteredRecord.encode().size());
     const std::string alteredRaw = replaceFirst(
-        raw, "finalizedAt=" + finalizedAt,
-        "finalizedAt=" + std::to_string(decoded.finalizedRecord().finalizedAt() + 1)
+        raw, "finalizedRecord=" + oldRecordHex,
+        "finalizedRecord=" + newRecordHex
     );
-    require(alteredRaw != raw, "fixture must contain finalization timestamp");
+    require(alteredRaw != raw, "fixture must contain encoded finalizedRecord");
     const auto altered = node::FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(alteredRaw);
     require(altered.artifactDigest() != decoded.artifactDigest(),
             "artifact digest must include finality evidence");

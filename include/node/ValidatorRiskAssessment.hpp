@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_VALIDATOR_RISK_ASSESSMENT_HPP
 #define NODO_NODE_VALIDATOR_RISK_ASSESSMENT_HPP
 
+#include "crypto/Hash256.hpp"
 #include "node/SecurityCheckpoint.hpp"
 #include "utils/Amount.hpp"
 
@@ -24,7 +25,7 @@ public:
         std::string riskLevel,
         std::string recommendedAction,
         std::string reason,
-        std::string checkpointDigest
+        crypto::Hash256 checkpointDigest
     );
 
     const std::string& validatorAddress() const;
@@ -36,10 +37,13 @@ public:
     const std::string& riskLevel() const;
     const std::string& recommendedAction() const;
     const std::string& reason() const;
-    const std::string& checkpointDigest() const;
+    const crypto::Hash256& checkpointDigest() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/ValidatorRiskAssessment", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_validatorAddress;
@@ -51,7 +55,7 @@ private:
     std::string m_riskLevel;
     std::string m_recommendedAction;
     std::string m_reason;
-    std::string m_checkpointDigest;
+    crypto::Hash256 m_checkpointDigest;
 };
 
 class ValidatorRiskAssessmentBuilder {

@@ -143,8 +143,8 @@ void testReplayAdvancesAccountsAndDomainsTogether() {
               .rawUnits() == kGenesisStake + kStake,
       "Unified replay must advance staking domains with account execution.");
   require(
-      replay.execution.validators.serialize() ==
-          runtime.validatorRegistry().serialize(),
+      replay.execution.validators.encode() ==
+          runtime.validatorRegistry().encode(),
       "Unified replay validator registry must match the finalized runtime.");
   require(replay.execution.supply == runtime.supplyState().latestSupply(),
           "Unified replay supply must match the finalized runtime supply.");

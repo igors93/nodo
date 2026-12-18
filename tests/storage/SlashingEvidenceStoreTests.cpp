@@ -1,6 +1,7 @@
 #include "../common/HashTestSupport.hpp"
 #include "consensus/SlashingEvidence.hpp"
 
+#include "crypto/AddressDerivation.hpp"
 #include "crypto/CryptoAlgorithm.hpp"
 #include "crypto/CryptoSuiteId.hpp"
 #include "crypto/PublicKey.hpp"
@@ -21,7 +22,7 @@ nodo::crypto::SignatureBundle testSignatureBundle() {
       nodo::crypto::CryptoSuiteId::NODO_CRYPTO_SUITE_V1,
       nodo::crypto::SigningDomain::VALIDATOR_VOTE,
       nodo::crypto::CryptoAlgorithm::BLS12_381, testValidatorPublicKey(),
-      std::string(96, 'b')));
+      std::string(192, 'b')));
   return bundle;
 }
 
@@ -29,7 +30,8 @@ nodo::consensus::ValidatorVoteRecord
 makeVote(const std::string &blockHash, const std::string &previousHash,
          nodo::consensus::ValidatorVoteDecision decision) {
   return nodo::consensus::ValidatorVoteRecord(
-      "validator-alpha", testValidatorPublicKey(), 7,
+      nodo::crypto::AddressDerivation::deriveFromPublicKey(testValidatorPublicKey()).value(),
+      testValidatorPublicKey(), 7,
       nodo::test::testHash(blockHash), nodo::test::testHash(previousHash),
       2, decision, "reason-hash-alpha", 100, testSignatureBundle());
 }
@@ -70,14 +72,15 @@ int main() {
   assert(store.count() == 1);
 
   const auto loaded = store.load(record.evidenceId());
-  assert(loaded.serialize() == evidence.serialize());
+  assert(loaded.encode() == evidence.encode());
 
   const auto all = store.loadAll();
   assert(all.size() == 1);
 
-  const std::string wrongEvidenceId = std::string(64, 'f');
+  const nodo::crypto::Hash256 wrongEvidenceId =
+      nodo::test::repeatedHash('f');
   nodo::storage::AtomicFile::writeTextFile(
-      directory / (wrongEvidenceId + ".evidence"), evidence.serialize());
+      directory / (wrongEvidenceId.toHex() + ".evidence"), evidence.encode());
 
   bool rejectedMismatchedFile = false;
   try {
@@ -97,7 +100,7 @@ int main() {
   assert(store.contains(proposerEvidence.evidenceId()));
   assert(store.loadAllProposerEquivocation().size() == 1);
   assert(store.loadProposerEquivocation(proposerEvidence.evidenceId())
-             .serialize() == proposerEvidence.serialize());
+             .encode() == proposerEvidence.encode());
   assert(store.erase(proposerEvidence.evidenceId()));
 
   assert(store.erase(record.evidenceId()));

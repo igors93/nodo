@@ -42,7 +42,7 @@ LocalNodeStateSummary LocalNodeStateSummary::fromDataDirectory(
 
     const NodeRuntimeManifest& manifest = result.manifest();
     s.m_networkName = manifest.networkName();
-    s.m_genesisId = manifest.genesisConfigId();
+    s.m_genesisId = manifest.genesisConfigId().toHex();
     s.m_latestHeight = manifest.latestBlockHeight();
     s.m_latestBlockHash = manifest.latestBlockHash();
     s.m_latestStateRoot = manifest.latestStateRoot();

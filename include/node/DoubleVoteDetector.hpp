@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_DOUBLE_VOTE_DETECTOR_HPP
 #define NODO_NODE_DOUBLE_VOTE_DETECTOR_HPP
 
+#include "crypto/Hash256.hpp"
 #include "consensus/EvidencePool.hpp"
 #include "consensus/ValidatorVoteRecord.hpp"
 #include "consensus/VotePool.hpp"
@@ -16,7 +17,7 @@ namespace nodo::node {
 struct DoubleVoteDetectionResult {
   std::size_t evidenceSubmitted = 0;
   std::size_t duplicatesSkipped = 0;
-  std::vector<std::string> newEvidenceIds;
+  std::vector<crypto::Hash256> newEvidenceIds;
 };
 
 /*

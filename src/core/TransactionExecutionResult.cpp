@@ -61,7 +61,7 @@ std::string TransactionExecutionResult::serialize() const {
         << ";reason=" << m_reason
         << ";touchedAccountCount=" << m_touchedAccounts.size()
         << ";touchedDomainCount=" << m_touchedDomains.size()
-        << ";receipt=" << (m_receipt.isValid() ? m_receipt.serialize() : "NONE")
+        << ";receipt=" << (m_receipt.isValid() ? m_receipt.receiptHash().toHex() : "NONE")
         << "}";
     return out.str();
 }

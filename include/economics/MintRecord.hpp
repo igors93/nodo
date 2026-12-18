@@ -1,8 +1,10 @@
 #ifndef NODO_ECONOMICS_MINT_RECORD_HPP
 #define NODO_ECONOMICS_MINT_RECORD_HPP
 
+#include "crypto/Hash256.hpp"
 #include "utils/Amount.hpp"
 
+#include <string_view>
 #include <cstdint>
 #include <string>
 
@@ -45,56 +47,46 @@ MintReason mintReasonFromString(const std::string& value);
 class MintRecord {
 public:
     MintRecord(
-        std::string id,
-        std::string authorizationId,
+        crypto::Hash256 id,
+        crypto::Hash256 authorizationId,
         std::string recipientAddress,
         utils::Amount amount,
         MintReason reason,
         std::uint64_t epoch,
         std::uint64_t sourceBlockIndex,
-        std::string sourceBlockHash,
+        crypto::Hash256 sourceBlockHash,
         std::int64_t timestamp
     );
 
-    const std::string& id() const;
-    const std::string& authorizationId() const;
+    const crypto::Hash256& id() const;
+    const crypto::Hash256& authorizationId() const;
     const std::string& recipientAddress() const;
     utils::Amount amount() const;
     MintReason reason() const;
     std::uint64_t epoch() const;
     std::uint64_t sourceBlockIndex() const;
-    const std::string& sourceBlockHash() const;
+    const crypto::Hash256& sourceBlockHash() const;
     std::int64_t timestamp() const;
 
     bool isValid() const;
     std::string rejectionReason() const;
 
-    /*
-     * Deterministic serialization.
-     *
-     * Security rule:
-     * Data used for hashing must always be serialized in the same order
-     * and in the same format.
-     */
-    std::string serialize() const;
 
-    /*
-     * Rebuilds a MintRecord from its deterministic serialized form.
-     *
-     * This method delegates parsing to serialization::MintRecordCodec so that
-     * MintRecord parsing remains centralized in the serialization module.
-     */
-    static MintRecord deserialize(const std::string& serialized);
+    // Canonical bytes of the runtime binary profile (ADR 0016).
+    std::string encode() const;
+    // Throws for anything but the canonical bytes of one valid object.
+    static MintRecord decode(std::string_view bytes);
+
 
 private:
-    std::string m_id;
-    std::string m_authorizationId;
+    crypto::Hash256 m_id;
+    crypto::Hash256 m_authorizationId;
     std::string m_recipientAddress;
     utils::Amount m_amount;
     MintReason m_reason;
     std::uint64_t m_epoch;
     std::uint64_t m_sourceBlockIndex;
-    std::string m_sourceBlockHash;
+    crypto::Hash256 m_sourceBlockHash;
     std::int64_t m_timestamp;
 };
 

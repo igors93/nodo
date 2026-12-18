@@ -87,7 +87,7 @@ void testRegistrationBindsAddressToPublicKey() {
     );
 
     requireCondition(
-        !record.deterministicId().empty(),
+        !record.deterministicId().isZero(),
         "Valid validator registration record should have deterministic id."
     );
 }

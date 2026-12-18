@@ -3,6 +3,7 @@
 #include "node/SecurityCheckpoint.hpp"
 #include "node/ValidatorContainmentDecision.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -49,7 +50,7 @@ ProtectionRewardBudget budget() {
         Amount::fromRawUnits(500),
         1,
         ProtectionTreasury::PROTECTION_BUDGET_REASON,
-        "treasury-digest"
+        nodo::test::testHash("treasury-digest")
     );
 }
 
@@ -60,7 +61,7 @@ ProtectionRewardGrant grant() {
         Amount::fromRawUnits(500),
         303,
         ProtectionTreasury::PROTECTION_GRANT_REASON,
-        "budget-digest"
+        nodo::test::testHash("budget-digest")
     );
 }
 
@@ -74,7 +75,7 @@ SecurityScoreRecord securityScore() {
         0,
         0,
         SecurityScoreCalculator::LOCKED_STAKE_REWARD_REASON,
-        "locked-stake-id"
+        nodo::test::testHash("locked-stake-id")
     );
 }
 
@@ -96,7 +97,7 @@ ValidatorRiskAssessment riskAssessment() {
         riskLevel,
         ValidatorRiskAssessmentBuilder::recommendedActionForRiskLevel(riskLevel),
         ValidatorRiskAssessmentBuilder::VALIDATOR_RISK_ASSESSMENT_REASON,
-        "checkpoint-digest"
+        nodo::test::testHash("checkpoint-digest")
     );
 }
 
@@ -114,7 +115,7 @@ ValidatorNetworkPolicy networkPolicy() {
         ValidatorNetworkPolicyBuilder::consensusPolicyForContainmentMode(containmentMode),
         ValidatorNetworkPolicyBuilder::requiresManualReviewForContainmentMode(containmentMode),
         ValidatorNetworkPolicyBuilder::VALIDATOR_NETWORK_POLICY_REASON,
-        "containment-digest"
+        nodo::test::testHash("containment-digest")
     );
 }
 

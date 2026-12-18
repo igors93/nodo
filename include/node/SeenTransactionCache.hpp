@@ -1,10 +1,11 @@
 #ifndef NODO_NODE_SEEN_TRANSACTION_CACHE_HPP
 #define NODO_NODE_SEEN_TRANSACTION_CACHE_HPP
 
+#include "crypto/Hash256.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <list>
-#include <string>
 #include <unordered_map>
 
 namespace nodo::node {
@@ -28,10 +29,10 @@ public:
 
     // Returns true if txId was NOT yet seen (i.e., it is new and should be
     // propagated). Marks it as seen. Thread-unsafe — call under external lock.
-    bool markSeen(const std::string& txId, std::int64_t now);
+    bool markSeen(const crypto::Hash256& txId, std::int64_t now);
 
     // Returns true if txId has already been seen and is still in cache.
-    bool hasSeen(const std::string& txId, std::int64_t now) const;
+    bool hasSeen(const crypto::Hash256& txId, std::int64_t now) const;
 
     // Evict all entries whose TTL has expired relative to `now`.
     void evictExpired(std::int64_t now);
@@ -50,9 +51,9 @@ private:
     std::int64_t m_ttlSeconds;
 
     // LRU list: front = most-recently-used
-    std::list<std::string>                                   m_lruList;
-    std::unordered_map<std::string, std::pair<
-        std::list<std::string>::iterator, std::int64_t>>     m_index;
+    std::list<crypto::Hash256>                                   m_lruList;
+    std::unordered_map<crypto::Hash256, std::pair<
+        std::list<crypto::Hash256>::iterator, std::int64_t>>     m_index;
 };
 
 } // namespace nodo::node

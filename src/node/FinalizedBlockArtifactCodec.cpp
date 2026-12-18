@@ -3,12 +3,10 @@
 #include "consensus/BlockFinalizer.hpp"
 #include "consensus/QuorumCertificate.hpp"
 #include "crypto/Hex.hpp"
-#include "crypto/hash.h"
 #include "node/FinalizedArtifactSchema.hpp"
 #include "node/FinalizedMonetarySectionCodec.hpp"
 #include "node/FinalizedTreasurySectionCodec.hpp"
 #include "node/FinalizedTreasurySectionValidator.hpp"
-#include "serialization/BlockCodec.hpp"
 #include "serialization/KeyValueFileCodec.hpp"
 #include "storage/AtomicFile.hpp"
 
@@ -23,41 +21,6 @@
 namespace nodo::node {
 
 namespace {
-
-constexpr const char *MULTILINE_VALUE_HEX_PREFIX = "hex:";
-
-std::string decodeKeyValueSafeSerialization(const std::string &value,
-                                            const std::string &fieldName) {
-  const std::string prefix(MULTILINE_VALUE_HEX_PREFIX);
-  if (value.rfind(prefix, 0) != 0) {
-    return value;
-  }
-
-  const std::string encoded = value.substr(prefix.size());
-  if (!crypto::isHexString(encoded)) {
-    throw std::invalid_argument(
-        "Malformed hex-encoded finalized block field: " + fieldName);
-  }
-
-  const std::vector<unsigned char> bytes = crypto::hexDecode(encoded);
-  const std::string decoded(bytes.begin(), bytes.end());
-  if (decoded.find('\n') == std::string::npos &&
-      decoded.find('\r') == std::string::npos) {
-    throw std::invalid_argument(
-        "Non-canonical hex encoding for single-line finalized block field: " +
-        fieldName);
-  }
-
-  const std::string canonical =
-      prefix +
-      crypto::hexEncode(reinterpret_cast<const unsigned char *>(decoded.data()),
-                        decoded.size());
-  if (value != canonical) {
-    throw std::invalid_argument(
-        "Non-canonical hex-encoded finalized block field: " + fieldName);
-  }
-  return decoded;
-}
 
 std::string readTextFile(const std::filesystem::path &path) {
   return storage::AtomicFile::readTextFile(path);
@@ -225,7 +188,7 @@ parseLockedStakePosition(const serialization::KeyValueFileDocument &document,
                      prefix + "unlockAtHeight"),
       parseBoolStrict(document.requireField(prefix + "slashable"),
                       prefix + "slashable"),
-      document.requireField(prefix + "sourceRewardId"));
+      document.requireHash(prefix + "sourceRewardId"));
 
   if (!position.isValid()) {
     throw std::invalid_argument(
@@ -254,7 +217,7 @@ parseSecurityScoreRecord(const serialization::KeyValueFileDocument &document,
       parseU16Strict(document.requireField(prefix + "penaltyScore"),
                      prefix + "penaltyScore"),
       document.requireField(prefix + "reason"),
-      document.requireField(prefix + "sourceLockedStakeId"));
+      document.requireHash(prefix + "sourceLockedStakeId"));
 
   if (!record.isValid()) {
     throw std::invalid_argument(
@@ -280,7 +243,7 @@ parseSecurityCheckpoint(const serialization::KeyValueFileDocument &document,
       parseU64Strict(document.requireField(prefix + "securityScoreRecordCount"),
                      prefix + "securityScoreRecordCount"),
       document.requireField(prefix + "reason"),
-      document.requireField(prefix + "sourceDigest"));
+      document.requireHash(prefix + "sourceDigest"));
 
   if (!checkpoint.isValid()) {
     throw std::invalid_argument(
@@ -306,7 +269,7 @@ ValidatorRiskAssessment parseValidatorRiskAssessment(
       document.requireField(prefix + "riskLevel"),
       document.requireField(prefix + "recommendedAction"),
       document.requireField(prefix + "reason"),
-      document.requireField(prefix + "checkpointDigest"));
+      document.requireHash(prefix + "checkpointDigest"));
 
   if (!assessment.isValid()) {
     throw std::invalid_argument(
@@ -330,7 +293,7 @@ ValidatorContainmentDecision parseValidatorContainmentDecision(
       document.requireField(prefix + "peerTrustState"),
       document.requireField(prefix + "networkAdmissionState"),
       document.requireField(prefix + "reason"),
-      document.requireField(prefix + "sourceRiskDigest"));
+      document.requireHash(prefix + "sourceRiskDigest"));
 
   if (!decision.isValid()) {
     throw std::invalid_argument(
@@ -358,7 +321,7 @@ parseValidatorNetworkPolicy(const serialization::KeyValueFileDocument &document,
       parseBoolStrict(document.requireField(prefix + "requiresManualReview"),
                       prefix + "requiresManualReview"),
       document.requireField(prefix + "reason"),
-      document.requireField(prefix + "sourceContainmentDigest"));
+      document.requireHash(prefix + "sourceContainmentDigest"));
 
   if (!policy.isValid()) {
     throw std::invalid_argument(
@@ -397,7 +360,7 @@ MonetaryFirewallAudit parseMonetaryFirewallAudit(
       parseAmountStrict(
           document.requireField("monetary.annualMintUsedAfterRawUnits"),
           "monetary.annualMintUsedAfterRawUnits"),
-      document.requireField("monetary.policyId"),
+      document.requireHash("monetary.policyId"),
       document.requireField("monetary.reason"));
 
   if (!audit.isValid()) {
@@ -456,7 +419,7 @@ ProtectionRewardBudget parseProtectionRewardBudget(
       parseU64Strict(document.requireField("protectionBudget.beneficiaryCount"),
                      "protectionBudget.beneficiaryCount"),
       document.requireField("protectionBudget.reason"),
-      document.requireField("protectionBudget.sourceTreasuryDigest"));
+      document.requireHash("protectionBudget.sourceTreasuryDigest"));
 
   if (!budget.isValid()) {
     throw std::invalid_argument(
@@ -480,7 +443,7 @@ parseProtectionRewardGrant(const serialization::KeyValueFileDocument &document,
       parseU16Strict(document.requireField(prefix + "securityScore"),
                      prefix + "securityScore"),
       document.requireField(prefix + "reason"),
-      document.requireField(prefix + "sourceBudgetDigest"));
+      document.requireHash(prefix + "sourceBudgetDigest"));
 
   if (!grant.isValid()) {
     throw std::invalid_argument(
@@ -515,7 +478,7 @@ InflationEpochSnapshot parseInflationEpochSnapshot(
       parseAmountStrict(
           document.requireField("inflationEpoch.remainingMintCapacityRawUnits"),
           "inflationEpoch.remainingMintCapacityRawUnits"),
-      document.requireField("inflationEpoch.policyId"),
+      document.requireHash("inflationEpoch.policyId"),
       document.requireField("inflationEpoch.reason"));
 
   if (!snapshot.isValid()) {
@@ -532,7 +495,7 @@ MintAuthorizationRecord parseMintAuthorizationRecord(
       document.requireField("mintAuthorizationStatus"),
       parseU64Strict(document.requireField("mintAuthorization.blockHeight"),
                      "mintAuthorization.blockHeight"),
-      document.requireField("mintAuthorization.authorizationId"),
+      document.requireOptionalHash("mintAuthorization.authorizationId"),
       parseAmountStrict(
           document.requireField("mintAuthorization.authorizedAmountRawUnits"),
           "mintAuthorization.authorizedAmountRawUnits"),
@@ -545,9 +508,9 @@ MintAuthorizationRecord parseMintAuthorizationRecord(
                      "mintAuthorization.requiredApprovalBasisPoints"),
       parseU64Strict(document.requireField("mintAuthorization.timelockBlocks"),
                      "mintAuthorization.timelockBlocks"),
-      document.requireField("mintAuthorization.governanceDigest"),
+      document.requireOptionalHash("mintAuthorization.governanceDigest"),
       document.requireField("mintAuthorization.reason"),
-      document.requireField("mintAuthorization.sourceEpochDigest"));
+      document.requireHash("mintAuthorization.sourceEpochDigest"));
 
   if (!authorization.isValid()) {
     throw std::invalid_argument(
@@ -567,10 +530,10 @@ SupplyExpansionRecord parseSupplyExpansionRecord(
           document.requireField("supplyExpansion.mintedAmountRawUnits"),
           "supplyExpansion.mintedAmountRawUnits"),
       document.requireField("supplyExpansion.recipientAddress"),
-      document.requireField("supplyExpansion.authorizationId"),
-      document.requireField("supplyExpansion.policyId"),
+      document.requireOptionalHash("supplyExpansion.authorizationId"),
+      document.requireHash("supplyExpansion.policyId"),
       document.requireField("supplyExpansion.reason"),
-      document.requireField("supplyExpansion.sourceAuthorizationDigest"));
+      document.requireHash("supplyExpansion.sourceAuthorizationDigest"));
 
   if (!expansion.isValid()) {
     throw std::invalid_argument(
@@ -595,7 +558,7 @@ parseFeeEconomicBalance(const serialization::KeyValueFileDocument &document) {
                         "feeBalance.treasuryRawUnits"),
       parseAmountStrict(document.requireField("feeBalance.burnRawUnits"),
                         "feeBalance.burnRawUnits"),
-      document.requireField("feeBalance.policyId"),
+      document.requireHash("feeBalance.policyId"),
       document.requireField("feeBalance.reason"));
 
   if (!balance.isValid()) {
@@ -619,7 +582,7 @@ parseFeeBurnRecord(const serialization::KeyValueFileDocument &document) {
       parseAmountStrict(document.requireField("feeBurn.supplyAfterRawUnits"),
                         "feeBurn.supplyAfterRawUnits"),
       document.requireField("feeBurn.reason"),
-      document.requireField("feeBurn.sourceFeeBalanceDigest"));
+      document.requireHash("feeBurn.sourceFeeBalanceDigest"));
 
   if (!burn.isValid()) {
     throw std::invalid_argument("Finalized block fee burn record is invalid.");
@@ -639,7 +602,7 @@ parseTreasuryFeeRecord(const serialization::KeyValueFileDocument &document) {
           document.requireField("treasuryFee.treasuryAmountRawUnits"),
           "treasuryFee.treasuryAmountRawUnits"),
       document.requireField("treasuryFee.reason"),
-      document.requireField("treasuryFee.sourceFeeBalanceDigest"));
+      document.requireHash("treasuryFee.sourceFeeBalanceDigest"));
 
   if (!treasuryFee.isValid()) {
     throw std::invalid_argument(
@@ -673,7 +636,7 @@ parseProtectionWorkRecord(const serialization::KeyValueFileDocument &document,
       parseU16Strict(document.requireField(prefix + "totalWorkScore"),
                      prefix + "totalWorkScore"),
       document.requireField(prefix + "reason"),
-      document.requireField(prefix + "sourceSecurityDigest"));
+      document.requireHash(prefix + "sourceSecurityDigest"));
 
   if (!record.isValid()) {
     throw std::invalid_argument(
@@ -702,7 +665,7 @@ ProtectionRewardSummary parseProtectionRewardSummary(
           document.requireField("protectionSummary.beneficiaryCount"),
           "protectionSummary.beneficiaryCount"),
       document.requireField("protectionSummary.reason"),
-      document.requireField("protectionSummary.sourceBudgetDigest"));
+      document.requireHash("protectionSummary.sourceBudgetDigest"));
 
   if (!summary.isValid()) {
     throw std::invalid_argument(
@@ -733,8 +696,8 @@ ProtectionRewardSettlement parseProtectionRewardSettlement(
       parseU16Strict(document.requireField(prefix + "securityScore"),
                      prefix + "securityScore"),
       document.requireField(prefix + "reason"),
-      document.requireField(prefix + "sourceGrantDigest"),
-      document.requireField(prefix + "sourceWorkDigest"));
+      document.requireHash(prefix + "sourceGrantDigest"),
+      document.requireHash(prefix + "sourceWorkDigest"));
 
   if (!settlement.isValid()) {
     throw std::invalid_argument(
@@ -760,7 +723,7 @@ parseSlashingEvidenceRecord(const serialization::KeyValueFileDocument &document,
                       prefix + "slashable"),
       document.requireField(prefix + "recommendedAction"),
       document.requireField(prefix + "reason"),
-      document.requireField(prefix + "sourceSecurityDigest"));
+      document.requireHash(prefix + "sourceSecurityDigest"));
 
   if (!record.isValid()) {
     throw std::invalid_argument(
@@ -790,7 +753,7 @@ SlashingPreparationRecord parseSlashingPreparationRecord(
           prefix + "preparedPenaltyRawUnits"),
       document.requireField(prefix + "enforcementAction"),
       document.requireField(prefix + "reason"),
-      document.requireField(prefix + "sourceEvidenceDigest"));
+      document.requireHash(prefix + "sourceEvidenceDigest"));
 
   if (!record.isValid()) {
     throw std::invalid_argument(
@@ -817,7 +780,7 @@ SlashingEvidenceSummary parseSlashingEvidenceSummary(
           document.requireField("slashingSummary.preparedPenaltyTotalRawUnits"),
           "slashingSummary.preparedPenaltyTotalRawUnits"),
       document.requireField("slashingSummary.reason"),
-      document.requireField("slashingSummary.sourcePreparationDigest"));
+      document.requireHash("slashingSummary.sourcePreparationDigest"));
 
   if (!summary.isValid()) {
     throw std::invalid_argument(
@@ -842,10 +805,10 @@ CryptographicSlashingEvidenceRecord parseCryptographicSlashingEvidenceRecord(
                      prefix + "severityScore"),
       parseU32Strict(document.requireField(prefix + "penaltyBasisPoints"),
                      prefix + "penaltyBasisPoints"),
-      document.requireField(prefix + "firstVoteDigest"),
-      document.requireField(prefix + "secondVoteDigest"),
+      document.requireHash(prefix + "firstVoteDigest"),
+      document.requireHash(prefix + "secondVoteDigest"),
       document.requireField(prefix + "reason"),
-      document.requireField(prefix + "sourceEvidenceDigest"));
+      document.requireHash(prefix + "sourceEvidenceDigest"));
 
   if (!record.isValid()) {
     throw std::invalid_argument(
@@ -875,7 +838,7 @@ parseStakePenaltyRecord(const serialization::KeyValueFileDocument &document,
       parseU64Strict(document.requireField(prefix + "evidenceCount"),
                      prefix + "evidenceCount"),
       document.requireField(prefix + "reason"),
-      document.requireField(prefix + "sourceEvidenceDigest"));
+      document.requireHash(prefix + "sourceEvidenceDigest"));
 
   if (!record.isValid()) {
     throw std::invalid_argument(
@@ -906,7 +869,7 @@ CryptographicSlashingSummary parseCryptographicSlashingSummary(
               "cryptographicSlashingSummary.penaltyTotalRawUnits"),
           "cryptographicSlashingSummary.penaltyTotalRawUnits"),
       document.requireField("cryptographicSlashingSummary.reason"),
-      document.requireField(
+      document.requireHash(
           "cryptographicSlashingSummary.sourcePenaltyDigest"));
 
   if (!summary.isValid()) {
@@ -959,7 +922,7 @@ parseGovernanceActionGuard(const serialization::KeyValueFileDocument &document,
       parseU64Strict(document.requireField(prefix + "timelockBlocks"),
                      prefix + "timelockBlocks"),
       document.requireField(prefix + "reason"),
-      document.requireField(prefix + "sourcePolicyDigest"));
+      document.requireHash(prefix + "sourcePolicyDigest"));
 
   if (!guard.isValid()) {
     throw std::invalid_argument(
@@ -990,7 +953,7 @@ parseGovernanceSummary(const serialization::KeyValueFileDocument &document) {
           document.requireField("governanceSummary.executedProposalCount"),
           "governanceSummary.executedProposalCount"),
       document.requireField("governanceSummary.reason"),
-      document.requireField("governanceSummary.sourceGuardDigest"));
+      document.requireHash("governanceSummary.sourceGuardDigest"));
 
   if (!summary.isValid()) {
     throw std::invalid_argument(
@@ -1022,7 +985,7 @@ ValidatorLifecycleRecord parseValidatorLifecycleRecord(
       parseU16Strict(document.requireField(prefix + "securityScore"),
                      prefix + "securityScore"),
       document.requireField(prefix + "reason"),
-      document.requireField(prefix + "sourceDigest"));
+      document.requireHash(prefix + "sourceDigest"));
 
   if (!record.isValid()) {
     throw std::invalid_argument(
@@ -1059,7 +1022,7 @@ EpochAccountingRecord parseEpochAccountingRecord(
                             "epochAccounting.totalSlashingPenaltiesRawUnits"),
                         "epochAccounting.totalSlashingPenaltiesRawUnits"),
       document.requireField("epochAccounting.reason"),
-      document.requireField("epochAccounting.sourceLifecycleDigest"));
+      document.requireHash("epochAccounting.sourceLifecycleDigest"));
 
   if (!record.isValid()) {
     throw std::invalid_argument(
@@ -1101,7 +1064,7 @@ ValidatorLifecycleSummary parseValidatorLifecycleSummary(
               "validatorLifecycleSummary.totalSlashingPenaltiesRawUnits"),
           "validatorLifecycleSummary.totalSlashingPenaltiesRawUnits"),
       document.requireField("validatorLifecycleSummary.reason"),
-      document.requireField("validatorLifecycleSummary.sourceEpochDigest"));
+      document.requireHash("validatorLifecycleSummary.sourceEpochDigest"));
 
   if (!summary.isValid()) {
     throw std::invalid_argument(
@@ -1603,13 +1566,11 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
    * locked stake, security score records, checkpoints, risk assessments,
    * containment decisions, network policies, monetary firewall audit,
    * protection rewards, controlled issuance, governance, slashing evidence and
-   * validator lifecycle accounting. The canonical block serialization remains
+   * validator lifecycle accounting. The canonical block bytes remain
    * the integrity anchor for the block payload itself.
    */
   const std::string storedBlock = document.requireField("block");
-  const std::string serializedBlock =
-      decodeKeyValueSafeSerialization(storedBlock, "block");
-  core::Block block = serialization::BlockCodec::deserialize(serializedBlock);
+  core::Block block = core::Block::decode(document.requireBytes("block"));
 
   const std::uint64_t index = static_cast<std::uint64_t>(
       parseU64Strict(document.requireField("blockIndex"), "blockIndex"));
@@ -1805,12 +1766,12 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
       parseI64Strict(document.requireField("timestamp"), "timestamp");
 
   const consensus::QuorumCertificate quorumCertificate =
-      consensus::QuorumCertificate::deserialize(
-          document.requireField("quorumCertificate"));
+      consensus::QuorumCertificate::decode(
+          document.requireBytes("quorumCertificate"));
 
   const consensus::FinalizedBlockRecord finalizedRecord =
-      consensus::FinalizedBlockRecord::deserialize(
-          document.requireField("finalizedRecord"));
+      consensus::FinalizedBlockRecord::decode(
+          document.requireBytes("finalizedRecord"));
 
   economics::SupplyDelta parsedSupplyDelta =
       FinalizedMonetarySectionCodec::decodeSupplyDelta(document, block.index(),
@@ -1848,8 +1809,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
 
   for (std::size_t recordIndex = 0; recordIndex < recordCount; ++recordIndex) {
     const std::string key = "record." + std::to_string(recordIndex);
-    if (block.records()[recordIndex].serialize() !=
-        decodeKeyValueSafeSerialization(document.requireField(key), key)) {
+    if (block.records()[recordIndex].encode() != document.requireBytes(key)) {
       throw std::invalid_argument(
           "Finalized block record line does not match block payload.");
     }
@@ -1862,8 +1822,8 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
   }
 
   if (!finalizedRecord.matchesBlock(block) ||
-      finalizedRecord.quorumCertificate().serialize() !=
-          quorumCertificate.serialize()) {
+      finalizedRecord.quorumCertificate().encode() !=
+          quorumCertificate.encode()) {
     throw std::invalid_argument(
         "Finalized block record does not match block or quorum certificate.");
   }
@@ -2228,7 +2188,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
         lockedStakePositions[positionIndex].slashable() ? "true" : "false");
     canonicalFields.emplace_back(
         prefix + "sourceRewardId",
-        lockedStakePositions[positionIndex].sourceRewardId());
+        lockedStakePositions[positionIndex].sourceRewardId().toHex());
   }
 
   for (std::size_t scoreIndex = 0; scoreIndex < securityScoreRecords.size();
@@ -2260,7 +2220,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
                                  securityScoreRecords[scoreIndex].reason());
     canonicalFields.emplace_back(
         prefix + "sourceLockedStakeId",
-        securityScoreRecords[scoreIndex].sourceLockedStakeId());
+        securityScoreRecords[scoreIndex].sourceLockedStakeId().toHex());
   }
 
   for (std::size_t checkpointIndex = 0;
@@ -2290,7 +2250,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
                                  securityCheckpoints[checkpointIndex].reason());
     canonicalFields.emplace_back(
         prefix + "sourceDigest",
-        securityCheckpoints[checkpointIndex].sourceDigest());
+        securityCheckpoints[checkpointIndex].sourceDigest().toHex());
   }
 
   for (std::size_t assessmentIndex = 0;
@@ -2327,7 +2287,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
         prefix + "reason", validatorRiskAssessments[assessmentIndex].reason());
     canonicalFields.emplace_back(
         prefix + "checkpointDigest",
-        validatorRiskAssessments[assessmentIndex].checkpointDigest());
+        validatorRiskAssessments[assessmentIndex].checkpointDigest().toHex());
   }
 
   for (std::size_t decisionIndex = 0;
@@ -2361,7 +2321,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
         validatorContainmentDecisions[decisionIndex].reason());
     canonicalFields.emplace_back(
         prefix + "sourceRiskDigest",
-        validatorContainmentDecisions[decisionIndex].sourceRiskDigest());
+        validatorContainmentDecisions[decisionIndex].sourceRiskDigest().toHex());
   }
 
   for (std::size_t policyIndex = 0;
@@ -2400,7 +2360,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
         prefix + "reason", validatorNetworkPolicies[policyIndex].reason());
     canonicalFields.emplace_back(
         prefix + "sourceContainmentDigest",
-        validatorNetworkPolicies[policyIndex].sourceContainmentDigest());
+        validatorNetworkPolicies[policyIndex].sourceContainmentDigest().toHex());
   }
 
   canonicalFields.emplace_back(
@@ -2434,7 +2394,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
       "monetary.annualMintUsedAfterRawUnits",
       std::to_string(monetaryFirewallAudit.annualMintUsedAfter().rawUnits()));
   canonicalFields.emplace_back("monetary.policyId",
-                               monetaryFirewallAudit.policyId());
+                               monetaryFirewallAudit.policyId().toHex());
   canonicalFields.emplace_back("monetary.reason",
                                monetaryFirewallAudit.reason());
 
@@ -2479,7 +2439,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
   canonicalFields.emplace_back("protectionBudget.reason",
                                protectionRewardBudget.reason());
   canonicalFields.emplace_back("protectionBudget.sourceTreasuryDigest",
-                               protectionRewardBudget.sourceTreasuryDigest());
+                               protectionRewardBudget.sourceTreasuryDigest().toHex());
 
   for (std::size_t grantIndex = 0; grantIndex < protectionRewardGrants.size();
        ++grantIndex) {
@@ -2502,7 +2462,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
                                  protectionRewardGrants[grantIndex].reason());
     canonicalFields.emplace_back(
         prefix + "sourceBudgetDigest",
-        protectionRewardGrants[grantIndex].sourceBudgetDigest());
+        protectionRewardGrants[grantIndex].sourceBudgetDigest().toHex());
   }
 
   for (std::size_t workIndex = 0; workIndex < protectionWorkRecords.size();
@@ -2542,7 +2502,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
                                  protectionWorkRecords[workIndex].reason());
     canonicalFields.emplace_back(
         prefix + "sourceSecurityDigest",
-        protectionWorkRecords[workIndex].sourceSecurityDigest());
+        protectionWorkRecords[workIndex].sourceSecurityDigest().toHex());
   }
 
   canonicalFields.emplace_back(
@@ -2563,7 +2523,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
   canonicalFields.emplace_back("protectionSummary.reason",
                                protectionRewardSummary.reason());
   canonicalFields.emplace_back("protectionSummary.sourceBudgetDigest",
-                               protectionRewardSummary.sourceBudgetDigest());
+                               protectionRewardSummary.sourceBudgetDigest().toHex());
 
   for (std::size_t settlementIndex = 0;
        settlementIndex < protectionRewardSettlements.size();
@@ -2605,10 +2565,10 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
         protectionRewardSettlements[settlementIndex].reason());
     canonicalFields.emplace_back(
         prefix + "sourceGrantDigest",
-        protectionRewardSettlements[settlementIndex].sourceGrantDigest());
+        protectionRewardSettlements[settlementIndex].sourceGrantDigest().toHex());
     canonicalFields.emplace_back(
         prefix + "sourceWorkDigest",
-        protectionRewardSettlements[settlementIndex].sourceWorkDigest());
+        protectionRewardSettlements[settlementIndex].sourceWorkDigest().toHex());
   }
 
   canonicalFields.emplace_back(
@@ -2637,15 +2597,15 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
       std::to_string(
           inflationEpochSnapshot.remainingMintCapacity().rawUnits()));
   canonicalFields.emplace_back("inflationEpoch.policyId",
-                               inflationEpochSnapshot.policyId());
+                               inflationEpochSnapshot.policyId().toHex());
   canonicalFields.emplace_back("inflationEpoch.reason",
                                inflationEpochSnapshot.reason());
 
   canonicalFields.emplace_back(
       "mintAuthorization.blockHeight",
       std::to_string(mintAuthorizationRecord.blockHeight()));
-  canonicalFields.emplace_back("mintAuthorization.authorizationId",
-                               mintAuthorizationRecord.authorizationId());
+  canonicalFields.emplace_back("mintAuthorization.authorizationId",serialization::KeyValueFileCodec::optionalHashText(
+        mintAuthorizationRecord.authorizationId()));
   canonicalFields.emplace_back(
       "mintAuthorization.authorizedAmountRawUnits",
       std::to_string(mintAuthorizationRecord.authorizedAmount().rawUnits()));
@@ -2661,12 +2621,12 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
   canonicalFields.emplace_back(
       "mintAuthorization.timelockBlocks",
       std::to_string(mintAuthorizationRecord.timelockBlocks()));
-  canonicalFields.emplace_back("mintAuthorization.governanceDigest",
-                               mintAuthorizationRecord.governanceDigest());
+  canonicalFields.emplace_back("mintAuthorization.governanceDigest",serialization::KeyValueFileCodec::optionalHashText(
+        mintAuthorizationRecord.governanceDigest()));
   canonicalFields.emplace_back("mintAuthorization.reason",
                                mintAuthorizationRecord.reason());
   canonicalFields.emplace_back("mintAuthorization.sourceEpochDigest",
-                               mintAuthorizationRecord.sourceEpochDigest());
+                               mintAuthorizationRecord.sourceEpochDigest().toHex());
 
   canonicalFields.emplace_back(
       "supplyExpansion.blockHeight",
@@ -2676,15 +2636,15 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
       std::to_string(supplyExpansionRecord.mintedAmount().rawUnits()));
   canonicalFields.emplace_back("supplyExpansion.recipientAddress",
                                supplyExpansionRecord.recipientAddress());
-  canonicalFields.emplace_back("supplyExpansion.authorizationId",
-                               supplyExpansionRecord.authorizationId());
+  canonicalFields.emplace_back("supplyExpansion.authorizationId",serialization::KeyValueFileCodec::optionalHashText(
+        supplyExpansionRecord.authorizationId()));
   canonicalFields.emplace_back("supplyExpansion.policyId",
-                               supplyExpansionRecord.policyId());
+                               supplyExpansionRecord.policyId().toHex());
   canonicalFields.emplace_back("supplyExpansion.reason",
                                supplyExpansionRecord.reason());
   canonicalFields.emplace_back(
       "supplyExpansion.sourceAuthorizationDigest",
-      supplyExpansionRecord.sourceAuthorizationDigest());
+      supplyExpansionRecord.sourceAuthorizationDigest().toHex());
 
   canonicalFields.emplace_back(
       "feeBalance.blockHeight",
@@ -2702,7 +2662,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
       "feeBalance.burnRawUnits",
       std::to_string(feeEconomicBalance.burnAmount().rawUnits()));
   canonicalFields.emplace_back("feeBalance.policyId",
-                               feeEconomicBalance.policyId());
+                               feeEconomicBalance.policyId().toHex());
   canonicalFields.emplace_back("feeBalance.reason",
                                feeEconomicBalance.reason());
 
@@ -2719,7 +2679,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
       std::to_string(feeBurnRecord.supplyAfter().rawUnits()));
   canonicalFields.emplace_back("feeBurn.reason", feeBurnRecord.reason());
   canonicalFields.emplace_back("feeBurn.sourceFeeBalanceDigest",
-                               feeBurnRecord.sourceFeeBalanceDigest());
+                               feeBurnRecord.sourceFeeBalanceDigest().toHex());
 
   canonicalFields.emplace_back("treasuryFee.blockHeight",
                                std::to_string(treasuryFeeRecord.blockHeight()));
@@ -2731,7 +2691,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
   canonicalFields.emplace_back("treasuryFee.reason",
                                treasuryFeeRecord.reason());
   canonicalFields.emplace_back("treasuryFee.sourceFeeBalanceDigest",
-                               treasuryFeeRecord.sourceFeeBalanceDigest());
+                               treasuryFeeRecord.sourceFeeBalanceDigest().toHex());
 
   for (std::size_t evidenceIndex = 0;
        evidenceIndex < slashingEvidenceRecords.size(); ++evidenceIndex) {
@@ -2759,7 +2719,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
         prefix + "reason", slashingEvidenceRecords[evidenceIndex].reason());
     canonicalFields.emplace_back(
         prefix + "sourceSecurityDigest",
-        slashingEvidenceRecords[evidenceIndex].sourceSecurityDigest());
+        slashingEvidenceRecords[evidenceIndex].sourceSecurityDigest().toHex());
   }
 
   for (std::size_t preparationIndex = 0;
@@ -2799,7 +2759,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
         slashingPreparationRecords[preparationIndex].reason());
     canonicalFields.emplace_back(
         prefix + "sourceEvidenceDigest",
-        slashingPreparationRecords[preparationIndex].sourceEvidenceDigest());
+        slashingPreparationRecords[preparationIndex].sourceEvidenceDigest().toHex());
   }
 
   canonicalFields.emplace_back(
@@ -2822,7 +2782,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
                                slashingEvidenceSummary.reason());
   canonicalFields.emplace_back(
       "slashingSummary.sourcePreparationDigest",
-      slashingEvidenceSummary.sourcePreparationDigest());
+      slashingEvidenceSummary.sourcePreparationDigest().toHex());
 
   for (std::size_t evidenceIndex = 0;
        evidenceIndex < cryptographicSlashingEvidenceRecords.size();
@@ -2853,17 +2813,17 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
                            .penaltyBasisPoints()));
     canonicalFields.emplace_back(
         prefix + "firstVoteDigest",
-        cryptographicSlashingEvidenceRecords[evidenceIndex].firstVoteDigest());
+        cryptographicSlashingEvidenceRecords[evidenceIndex].firstVoteDigest().toHex());
     canonicalFields.emplace_back(
         prefix + "secondVoteDigest",
-        cryptographicSlashingEvidenceRecords[evidenceIndex].secondVoteDigest());
+        cryptographicSlashingEvidenceRecords[evidenceIndex].secondVoteDigest().toHex());
     canonicalFields.emplace_back(
         prefix + "reason",
         cryptographicSlashingEvidenceRecords[evidenceIndex].reason());
     canonicalFields.emplace_back(
         prefix + "sourceEvidenceDigest",
         cryptographicSlashingEvidenceRecords[evidenceIndex]
-            .sourceEvidenceDigest());
+            .sourceEvidenceDigest().toHex());
   }
 
   for (std::size_t penaltyIndex = 0; penaltyIndex < stakePenaltyRecords.size();
@@ -2895,7 +2855,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
                                  stakePenaltyRecords[penaltyIndex].reason());
     canonicalFields.emplace_back(
         prefix + "sourceEvidenceDigest",
-        stakePenaltyRecords[penaltyIndex].sourceEvidenceDigest());
+        stakePenaltyRecords[penaltyIndex].sourceEvidenceDigest().toHex());
   }
 
   canonicalFields.emplace_back(
@@ -2917,7 +2877,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
                                cryptographicSlashingSummary.reason());
   canonicalFields.emplace_back(
       "cryptographicSlashingSummary.sourcePenaltyDigest",
-      cryptographicSlashingSummary.sourcePenaltyDigest());
+      cryptographicSlashingSummary.sourcePenaltyDigest().toHex());
 
   canonicalFields.emplace_back(
       "governancePolicy.blockHeight",
@@ -2961,7 +2921,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
                                  governanceActionGuards[guardIndex].reason());
     canonicalFields.emplace_back(
         prefix + "sourcePolicyDigest",
-        governanceActionGuards[guardIndex].sourcePolicyDigest());
+        governanceActionGuards[guardIndex].sourcePolicyDigest().toHex());
   }
 
   canonicalFields.emplace_back("governanceSummary.blockHeight",
@@ -2983,7 +2943,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
   canonicalFields.emplace_back("governanceSummary.reason",
                                governanceSummary.reason());
   canonicalFields.emplace_back("governanceSummary.sourceGuardDigest",
-                               governanceSummary.sourceGuardDigest());
+                               governanceSummary.sourceGuardDigest().toHex());
 
   for (std::size_t lifecycleIndex = 0;
        lifecycleIndex < validatorLifecycleRecords.size(); ++lifecycleIndex) {
@@ -3025,7 +2985,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
         prefix + "reason", validatorLifecycleRecords[lifecycleIndex].reason());
     canonicalFields.emplace_back(
         prefix + "sourceDigest",
-        validatorLifecycleRecords[lifecycleIndex].sourceDigest());
+        validatorLifecycleRecords[lifecycleIndex].sourceDigest().toHex());
   }
 
   canonicalFields.emplace_back(
@@ -3059,7 +3019,7 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
   canonicalFields.emplace_back("epochAccounting.reason",
                                epochAccountingRecord.reason());
   canonicalFields.emplace_back("epochAccounting.sourceLifecycleDigest",
-                               epochAccountingRecord.sourceLifecycleDigest());
+                               epochAccountingRecord.sourceLifecycleDigest().toHex());
 
   canonicalFields.emplace_back(
       "validatorLifecycleSummary.blockHeight",
@@ -3090,12 +3050,15 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
   canonicalFields.emplace_back("validatorLifecycleSummary.reason",
                                validatorLifecycleSummary.reason());
   canonicalFields.emplace_back("validatorLifecycleSummary.sourceEpochDigest",
-                               validatorLifecycleSummary.sourceEpochDigest());
+                               validatorLifecycleSummary.sourceEpochDigest().toHex());
 
   canonicalFields.emplace_back("block", storedBlock);
   canonicalFields.emplace_back("quorumCertificate",
-                               quorumCertificate.serialize());
-  canonicalFields.emplace_back("finalizedRecord", finalizedRecord.serialize());
+                               serialization::KeyValueFileCodec::bytesText(
+                                   quorumCertificate.encode()));
+  canonicalFields.emplace_back("finalizedRecord",
+                               serialization::KeyValueFileCodec::bytesText(
+                                   finalizedRecord.encode()));
 
   FinalizedMonetarySectionCodec::appendSupplyDeltaFields(parsedSupplyDelta,
                                                          canonicalFields);

@@ -1,6 +1,7 @@
 #ifndef NODO_P2P_PEER_MESSAGE_HPP
 #define NODO_P2P_PEER_MESSAGE_HPP
 
+#include "crypto/Hash256.hpp"
 #include "consensus/ForkChoice.hpp"
 #include "core/Block.hpp"
 
@@ -28,7 +29,8 @@ public:
     std::int64_t lastSeenAt() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
 
 private:
     std::string m_peerId;
@@ -68,7 +70,7 @@ public:
     PeerMessage();
 
     PeerMessage(
-        std::string messageId,
+        crypto::Hash256 messageId,
         PeerMessageType type,
         std::string fromPeerId,
         std::string toPeerId,
@@ -77,7 +79,7 @@ public:
         std::int64_t ttlSeconds
     );
 
-    const std::string& messageId() const;
+    const crypto::Hash256& messageId() const;
     PeerMessageType type() const;
     const std::string& fromPeerId() const;
     const std::string& toPeerId() const;
@@ -91,9 +93,10 @@ public:
 
     bool isValid() const;
 
-    std::string serialize() const;
+    std::string encode() const;
 
-    static std::string computeMessageId(
+    // H("PEER-MESSAGE", type || sender || recipient || time || payload).
+    static crypto::Hash256 computeMessageId(
         PeerMessageType type,
         const std::string& fromPeerId,
         const std::string& toPeerId,
@@ -102,7 +105,7 @@ public:
     );
 
 private:
-    std::string m_messageId;
+    crypto::Hash256 m_messageId;
     PeerMessageType m_type;
     std::string m_fromPeerId;
     std::string m_toPeerId;

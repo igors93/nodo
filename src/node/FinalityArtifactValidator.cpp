@@ -46,8 +46,8 @@ ArtifactValidationResult FinalityArtifactValidator::validate(
             );
         }
 
-        if (artifact.finalizedRecord().quorumCertificate().serialize() !=
-            artifact.quorumCertificate().serialize()) {
+        if (artifact.finalizedRecord().quorumCertificate().encode() !=
+            artifact.quorumCertificate().encode()) {
             return ArtifactValidationResult::rejected(
                 prefix + "finalized block record quorum certificate does not match stored certificate."
             );
@@ -132,7 +132,7 @@ ArtifactValidationResult FinalityArtifactValidator::applyFinalization(
             );
         }
 
-        if (finalization.record().serialize() != artifact.finalizedRecord().serialize()) {
+        if (finalization.record().encode() != artifact.finalizedRecord().encode()) {
             return ArtifactValidationResult::rejected(
                 prefix + "stored finalized record does not match reconstructed finalization."
             );

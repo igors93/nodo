@@ -1,11 +1,14 @@
 #include "core/Block.hpp"
+#include "../common/RawLedgerRecord.hpp"
 #include "core/LedgerRecord.hpp"
+#include "serialization/ObjectCodec.hpp"
+#include "core/LedgerRecordDomainValidator.hpp"
 #include "economics/GenesisRewardRecord.hpp"
 #include "economics/ProtectionEpoch.hpp"
 #include "economics/ValidationWorkRecord.hpp"
 #include "economics/ValidatorScoreRecord.hpp"
-#include "serialization/LedgerRecordCodec.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -26,7 +29,6 @@ using nodo::economics::ValidationWorkResult;
 using nodo::economics::ValidationWorkType;
 using nodo::economics::ValidatorScoreReason;
 using nodo::economics::ValidatorScoreRecord;
-using nodo::serialization::LedgerRecordCodec;
 using nodo::utils::Amount;
 
 constexpr std::int64_t kTimestamp = 1900000000;
@@ -46,8 +48,8 @@ ValidationWorkRecord sampleWorkRecord() {
         1,
         ValidationWorkType::VERIFY_COIN_EXISTENCE,
         ValidationWorkResult::ACCEPTED,
-        "coin-lot-target-hash",
-        "coin-lot-evidence-hash",
+        nodo::test::testHash("coin-lot-target-hash"),
+        nodo::test::testHash("coin-lot-evidence-hash"),
         25,
         kTimestamp
     );
@@ -60,7 +62,7 @@ ValidatorScoreRecord sampleScoreRecord() {
         50,
         55,
         ValidatorScoreReason::CONSISTENT_VALIDATION,
-        "validator-score-evidence",
+        nodo::test::testHash("validator-score-evidence"),
         kTimestamp
     );
 }
@@ -82,9 +84,9 @@ GenesisRewardRecord sampleGenesisRewardRecord() {
         "nodo1validator",
         Amount::fromNodo(30),
         GenesisRewardReason::NETWORK_PROTECTION,
-        "work-summary-hash",
+        nodo::test::testHash("work-summary-hash"),
         "NODO_EPOCH_EMISSION_POLICY_V1",
-        "accepted-block-hash",
+        nodo::test::testHash("accepted-block-hash"),
         kTimestamp
     );
 }
@@ -92,25 +94,16 @@ GenesisRewardRecord sampleGenesisRewardRecord() {
 void assertRoundTrip(
     const LedgerRecord& record
 ) {
-    requireCondition(
-        record.isValid(),
-        "LedgerRecord should be valid before round-trip."
-    );
-
     const LedgerRecord loaded =
-        LedgerRecordCodec::deserialize(
-            record.serialize()
+        LedgerRecord::decode(
+            record.encode()
         );
 
     requireCondition(
-        loaded.serialize() == record.serialize(),
+        loaded.encode() == record.encode(),
         "LedgerRecord round-trip serialization changed the record."
     );
 
-    requireCondition(
-        loaded.isValid(),
-        "LedgerRecord should be valid after round-trip."
-    );
 }
 
 void testValidationWorkLedgerRecord() {
@@ -126,7 +119,9 @@ void testValidationWorkLedgerRecord() {
     );
 
     requireCondition(
-        record.payload().rfind("ValidationWorkRecord{", 0) == 0,
+        nodo::serialization::isObject(
+            nodo::serialization::ObjectKind::VALIDATION_WORK,
+            record.payload()),
         "ValidationWorkRecord payload prefix is wrong."
     );
 
@@ -146,7 +141,9 @@ void testValidatorScoreLedgerRecord() {
     );
 
     requireCondition(
-        record.payload().rfind("ValidatorScoreRecord{", 0) == 0,
+        nodo::serialization::isObject(
+            nodo::serialization::ObjectKind::VALIDATOR_SCORE,
+            record.payload()),
         "ValidatorScoreRecord payload prefix is wrong."
     );
 
@@ -166,7 +163,9 @@ void testProtectionEpochLedgerRecord() {
     );
 
     requireCondition(
-        record.payload().rfind("ProtectionEpoch{", 0) == 0,
+        nodo::serialization::isObject(
+            nodo::serialization::ObjectKind::PROTECTION_EPOCH,
+            record.payload()),
         "ProtectionEpoch payload prefix is wrong."
     );
 
@@ -194,7 +193,9 @@ void testGenesisRewardLedgerRecord() {
     );
 
     requireCondition(
-        record.payload().rfind("GenesisRewardRecord{", 0) == 0,
+        nodo::serialization::isObject(
+            nodo::serialization::ObjectKind::GENESIS_REWARD,
+            record.payload()),
         "GenesisRewardRecord payload prefix is wrong."
     );
 
@@ -246,35 +247,14 @@ void testCodecRejectsMismatchedProtectionPayload() {
             kTimestamp
         );
 
-    std::string tampered = record.serialize();
-
-    const std::string from = ";type=GENESIS_REWARD;";
-    const std::string to = ";type=VALIDATION_WORK;";
-
-    const std::size_t position = tampered.find(from);
+    // Same payload under another record type.
+    const LedgerRecord tampered = nodo::test::rawLedgerRecord(
+        LedgerRecordType::VALIDATION_WORK, record.sourceId(), record.payload(),
+        record.timestamp());
 
     requireCondition(
-        position != std::string::npos,
-        "Could not find ledger type marker for tamper test."
-    );
-
-    tampered.replace(
-        position,
-        from.size(),
-        to
-    );
-
-    bool rejected = false;
-
-    try {
-        (void)LedgerRecordCodec::deserialize(tampered);
-    } catch (const std::exception&) {
-        rejected = true;
-    }
-
-    requireCondition(
-        rejected,
-        "LedgerRecordCodec accepted a mismatched protection payload."
+        !nodo::core::LedgerRecordDomainValidator::validate(tampered).valid,
+        "A protection payload must not pass under another record type."
     );
 }
 

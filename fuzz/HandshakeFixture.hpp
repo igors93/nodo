@@ -25,8 +25,8 @@ inline constexpr const char *kPeerSessionKey =
 
 inline p2p::GossipMeshConfig handshakeConfig(const std::string &nodeId) {
   return p2p::GossipMeshConfig(nodeId, "nodo-localnet", "nodo-localnet-1",
-                               config::kProtocolVersion, "fuzz-genesis", 60, 3,
-                               100, 100);
+                               config::kProtocolVersion,
+                               crypto::sha256("fuzz-genesis"), 60, 3, 100, 100);
 }
 
 // The challenge fuzz-peer sends to fuzz-local.

@@ -74,10 +74,10 @@ std::string encodeOptionalVoteForRoundState(
     const std::optional<ValidatorVoteRecord>& vote
 ) {
     if (!vote.has_value()) return "-";
-    const std::string serialized = vote->serialize();
+    const std::string encoded = vote->encode();
     return crypto::hexEncode(
-        reinterpret_cast<const unsigned char*>(serialized.data()),
-        serialized.size()
+        reinterpret_cast<const unsigned char*>(encoded.data()),
+        encoded.size()
     );
 }
 
@@ -89,7 +89,7 @@ std::optional<ValidatorVoteRecord> decodeOptionalVoteForRoundState(
         throw std::invalid_argument("Persisted round vote is not canonical hex.");
     }
     const std::vector<unsigned char> decoded = crypto::hexDecode(value);
-    return ValidatorVoteRecord::deserialize(
+    return ValidatorVoteRecord::decode(
         std::string(decoded.begin(), decoded.end())
     );
 }

@@ -16,7 +16,7 @@ using nodo::crypto::KeyPair;
 void testLocalnetGenesisFound() {
   const GenesisLookupResult result = GenesisRegistry::get("localnet");
   assert(result.found());
-  assert(!result.genesis().deterministicId().empty());
+  assert(!result.genesis().deterministicId().isZero());
   assert(result.genesis().networkParameters().networkName() == "localnet");
   assert(!result.genesis().bootstrapValidators().empty());
   assert(!result.genesis().genesisAccounts().empty());
@@ -67,22 +67,21 @@ void testHasRegisteredGenesis() {
 }
 
 void testRegisteredGenesisId() {
-  const std::string localnetId =
+  const std::optional<nodo::crypto::Hash256> localnetId =
       GenesisRegistry::registeredGenesisId("localnet");
-  assert(!localnetId.empty());
+  assert(localnetId.has_value() && !localnetId->isZero());
 
-  const std::string soakId =
+  const std::optional<nodo::crypto::Hash256> soakId =
       GenesisRegistry::registeredGenesisId("localnet-soak");
-  assert(!soakId.empty());
+  assert(soakId.has_value() && !soakId->isZero());
   assert(localnetId != soakId);
 
-  assert(GenesisRegistry::registeredGenesisId("testnet-candidate").empty());
+  assert(
+      !GenesisRegistry::registeredGenesisId("testnet-candidate").has_value());
 
-  const std::string mainnetId = GenesisRegistry::registeredGenesisId("mainnet");
-  assert(mainnetId.empty());
+  assert(!GenesisRegistry::registeredGenesisId("mainnet").has_value());
 
-  const std::string unknownId = GenesisRegistry::registeredGenesisId("bogus");
-  assert(unknownId.empty());
+  assert(!GenesisRegistry::registeredGenesisId("bogus").has_value());
 }
 
 void testGenesisIsDeterministic() {

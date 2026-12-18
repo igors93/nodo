@@ -1,4 +1,5 @@
 #include "economics/GovernanceDecisionBuilder.hpp"
+#include "serialization/CanonicalWriter.hpp"
 
 #include <utility>
 
@@ -135,10 +136,10 @@ GovernanceDecisionBuildResult GovernanceDecisionBuilder::buildDecision(
             ? GovernanceDecisionStatus::APPROVED
             : GovernanceDecisionStatus::REJECTED;
 
-    const std::string decisionId =
+    const crypto::Hash256 decisionId =
         buildDecisionId(envelope.governanceProposalId(), decidedAtBlock);
 
-    const std::string decisionProof = buildDecisionProof(
+    const crypto::Hash256 decisionProof = buildDecisionProof(
         envelope.governanceProposalId(),
         decisionId,
         status,
@@ -170,31 +171,34 @@ GovernanceDecisionBuildResult GovernanceDecisionBuilder::buildDecision(
     return GovernanceDecisionBuildResult::built(std::move(decision));
 }
 
-std::string GovernanceDecisionBuilder::buildDecisionId(
-    const std::string& governanceProposalId,
+crypto::Hash256 GovernanceDecisionBuilder::buildDecisionId(
+    const crypto::Hash256& governanceProposalId,
     std::uint64_t decidedAtBlock
 ) {
-    return "gov-decision:" + governanceProposalId + ":" +
-           std::to_string(decidedAtBlock);
+    serialization::CanonicalWriter writer;
+    writer.writeHash(governanceProposalId);
+    writer.writeUInt64(decidedAtBlock);
+    return crypto::taggedHash("GOVERNANCE/DECISION-ID", writer.bytes());
 }
 
-std::string GovernanceDecisionBuilder::buildDecisionProof(
-    const std::string& governanceProposalId,
-    const std::string& decisionId,
+crypto::Hash256 GovernanceDecisionBuilder::buildDecisionProof(
+    const crypto::Hash256& governanceProposalId,
+    const crypto::Hash256& decisionId,
     GovernanceDecisionStatus decisionStatus,
     const std::string& policyVersion,
-    const std::string& tallyProof,
+    const crypto::Hash256& tallyProof,
     std::uint64_t decidedAtBlock,
     const std::string& decisionMaker
 ) {
-    return "governance-decision-v1:"
-        + governanceProposalId + ":"
-        + decisionId + ":"
-        + governanceDecisionStatusToString(decisionStatus) + ":"
-        + policyVersion + ":"
-        + tallyProof + ":"
-        + std::to_string(decidedAtBlock) + ":"
-        + decisionMaker;
+    serialization::CanonicalWriter writer;
+    writer.writeHash(governanceProposalId);
+    writer.writeHash(decisionId);
+    writer.writeUInt8(static_cast<std::uint8_t>(decisionStatus));
+    writer.writeString(policyVersion);
+    writer.writeHash(tallyProof);
+    writer.writeUInt64(decidedAtBlock);
+    writer.writeString(decisionMaker);
+    return crypto::taggedHash("GOVERNANCE/DECISION-PROOF", writer.bytes());
 }
 
 } // namespace nodo::economics

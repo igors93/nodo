@@ -10,6 +10,7 @@
 #include "crypto/SecureMemory.hpp"
 #include "crypto/SigningDomain.hpp"
 #include "storage/AtomicFile.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -117,7 +118,7 @@ void writeLegacyKeyFileForTest(
             : KeyStore::USER_PROVIDER;
 
     std::ostringstream oss;
-    oss << "NODO_KEY_FILE_V3\n"
+    oss << "NODO_KEY_FILE_V4\n"
         << "keyId=" << keyId << "\n"
         << "algorithm=" << crypto::cryptoAlgorithmToString(keyPair.algorithm()) << "\n"
         << "suite=NODO_CRYPTO_SUITE_V1\n"
@@ -395,7 +396,7 @@ void testMaliciousParametersRejectedFastWithoutResourceAbuse() {
     std::filesystem::create_directories(dir);
     {
         std::ostringstream oss;
-        oss << "NODO_KEY_FILE_V3\n"
+        oss << "NODO_KEY_FILE_V4\n"
             << "keyId=bad-dos-key\n"
             << "algorithm=CLASSIC_ED25519\n"
             << "suite=NODO_CRYPTO_SUITE_V1\n"
@@ -466,11 +467,11 @@ void testLegacyPbkdf2CompatibilityAndSafeKeyStoreMigration() {
                 ? loadedBefore.keyPair()
                       .sign("migration-proof-msg", edProvider,
                             crypto::SigningDomain::USER_TRANSACTION)
-                      .serialize()
+                      .encode()
                 : loadedBefore.keyPair()
                       .sign("migration-proof-msg", blsProvider,
                             crypto::SigningDomain::VALIDATOR_VOTE)
-                      .serialize();
+                      .encode();
 
         // 2. Migration with wrong password must fail closed and leave file untouched.
         const auto wrongMig = KeyStore::migrateKeyEncryption(
@@ -516,11 +517,11 @@ void testLegacyPbkdf2CompatibilityAndSafeKeyStoreMigration() {
                 ? loadedAfter.keyPair()
                       .sign("migration-proof-msg", edProvider,
                             crypto::SigningDomain::USER_TRANSACTION)
-                      .serialize()
+                      .encode()
                 : loadedAfter.keyPair()
                       .sign("migration-proof-msg", blsProvider,
                             crypto::SigningDomain::VALIDATOR_VOTE)
-                      .serialize();
+                      .encode();
         require(sigBefore == sigAfter,
                 "Signatures before and after KDF migration must be identical.");
 

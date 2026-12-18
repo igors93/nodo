@@ -27,7 +27,7 @@ nodo::economics::MintAuthorization makeAuth(
     std::int64_t maxRawUnits
 ) {
     return nodo::economics::MintAuthorization(
-        authId, kPolicyVersion, 1, 10,
+        nodo::test::testHash(authId), kPolicyVersion, 1, 10,
         nodo::utils::Amount::fromRawUnits(maxRawUnits),
         "artifact test authorization",
         "GENESIS_COMMITTEE"
@@ -42,16 +42,16 @@ nodo::economics::MintRecord makeMint(
     const std::string& blockHash
 ) {
     return nodo::economics::MintRecord(
-        mintId, authId, "nodo1artifact001",
+        nodo::test::testHash(mintId), nodo::test::testHash(authId), "nodo1artifact001",
         nodo::utils::Amount::fromRawUnits(rawUnits),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        1, blockHeight, nodo::test::testHashText(blockHash), 1900000001
+        1, blockHeight, nodo::test::testHash(blockHash), 1900000001
     );
 }
 
 nodo::economics::SupplyDelta makeBurnDelta() {
     const nodo::economics::BurnRecord burn(
-        "artifact-fee-burn-001",
+        nodo::test::testHash("artifact-fee-burn-001"),
         10,
         0,
         "nodo_fee_pool",
@@ -83,7 +83,7 @@ nodo::node::FeeBurnRecord makeFeeBurnRecord(
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(1000 - burnRawUnits),
         nodo::node::FeeEconomics::FEE_BURN_REASON,
-        "fee-balance-digest"
+        nodo::test::testHash("fee-balance-digest")
     );
 }
 
@@ -93,10 +93,10 @@ nodo::node::SupplyExpansionRecord makeNoSupplyExpansionRecord() {
         10,
         nodo::utils::Amount::fromRawUnits(0),
         nodo::node::ControlledIssuance::NO_RECIPIENT_ADDRESS,
-        "NO_ACTIVE_MINT_AUTHORIZATION",
-        "policy-id",
+        std::nullopt,
+        nodo::test::testHash("policy-id"),
         nodo::node::ControlledIssuance::NO_SUPPLY_EXPANSION_REASON,
-        "source-authorization-digest"
+        nodo::test::testHash("source-authorization-digest")
     );
 }
 
@@ -123,7 +123,7 @@ nodo::node::MonetaryFirewallAudit makeFirewallAudit(
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(minted),
-        policy.deterministicId(),
+        policy.digest(),
         nodo::node::MonetaryFirewall::ZERO_MINT_REASON
     );
 }

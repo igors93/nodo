@@ -12,6 +12,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::core {
@@ -65,13 +66,16 @@ public:
   const std::string &proofOfPossession() const;
   const std::optional<crypto::VerifiedBlsPublicKey> &verifiedBlsKey() const;
 
-  std::string publicKeyFingerprint() const;
+  crypto::Hash256 publicKeyFingerprint() const;
 
   bool isValid() const;
 
-  std::string deterministicId() const;
+  // H("VALIDATOR-REGISTRATION", encode()).
+  crypto::Hash256 deterministicId() const;
 
-  std::string serialize() const;
+  std::string encode() const;
+  // Throws for anything but the canonical bytes of one valid registration.
+  static ValidatorRegistrationRecord decode(std::string_view bytes);
 
 private:
   std::string m_validatorAddress;
@@ -115,7 +119,8 @@ public:
 
   bool isValid() const;
 
-  std::string serialize() const;
+  std::string encode() const;
+  static ValidatorRegistryEntry decode(std::string_view bytes);
 
 private:
   ValidatorRegistrationRecord m_registrationRecord;
@@ -278,6 +283,7 @@ public:
   std::uint64_t totalConsensusWeight() const;
   // Commitment to the exact registry contents (SHA-256 of its canonical
   // text serialization).
+  // H("VALSET", encode()).
   crypto::Hash256 validatorSetRoot() const;
 
   std::vector<std::string> validatorAddresses() const;
@@ -296,7 +302,11 @@ public:
 
   bool isValid() const;
 
-  std::string serialize() const;
+  // Canonical bytes of every entry in address order, including its lifecycle
+  // status; validatorSetRoot() is their digest.
+  std::string encode() const;
+  // Throws for anything but the canonical bytes of one valid registry.
+  static ValidatorRegistry decode(std::string_view bytes);
 
 private:
   std::map<std::string, ValidatorRegistryEntry> m_entries;

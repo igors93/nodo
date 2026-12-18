@@ -2,6 +2,7 @@
 
 #include "node/RewardDistribution.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -65,7 +66,7 @@ void testBuildsLockedStakeFromRewardDistribution() {
         position.createdAtHeight() == 10U &&
         position.unlockAtHeight() == 60U &&
         position.slashable() &&
-        !position.sourceRewardId().empty(),
+        !position.sourceRewardId().isZero(),
         "Locked stake position should be derived from locked validator reward."
     );
 
@@ -128,7 +129,7 @@ void testRejectsInvalidInputs() {
         1,
         2,
         true,
-        "source"
+        nodo::test::testHash("source")
     );
 
     requireCondition(

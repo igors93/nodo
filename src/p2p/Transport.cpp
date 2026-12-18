@@ -150,7 +150,7 @@ std::string TransportMessage::serialize() const {
            << ";toNodeId=" << m_toNodeId
            << ";sentAt=" << m_sentAt
            << ";connectionId=" << m_connectionId
-           << ";envelope=" << m_envelope.serialize()
+           << ";messageId=" << m_envelope.messageId().toHex()
            << "}";
     return output.str();
 }

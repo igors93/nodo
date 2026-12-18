@@ -2,6 +2,7 @@
 #include "economics/TreasurySpendRecord.hpp"
 #include "node/EpochTreasuryReportVerifier.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -21,7 +22,7 @@ TreasurySpendRecord makeRecord(
     std::int64_t amount
 ) {
     return TreasurySpendRecord(
-        spendId, proposalId, recipient,
+        nodo::test::testHash(spendId), nodo::test::testHash(proposalId), recipient,
         Amount::fromRawUnits(amount), "purpose",
         10, 0,
         Amount::fromRawUnits(100000),
@@ -38,8 +39,8 @@ void testDigestChangesOnRecipientChange() {
     const EpochTreasuryReport reportB = EpochTreasuryReport::fromSpendRecords(0, {r2});
 
     assert(reportA.treasurySpendTotal() == reportB.treasurySpendTotal());
-    assert(!reportA.spendRecordsDigest().empty());
-    assert(!reportB.spendRecordsDigest().empty());
+    assert(!reportA.spendRecordsDigest().isZero());
+    assert(!reportB.spendRecordsDigest().isZero());
     assert(reportA.spendRecordsDigest() != reportB.spendRecordsDigest());
 
     const auto result = EpochTreasuryReportVerifier::verify(reportA, reportB);
@@ -119,27 +120,22 @@ void testIdenticalDigestReportsMatch() {
 // Empty report has a non-empty canonical digest.
 void testEmptyReportHasDigest() {
     const EpochTreasuryReport empty = EpochTreasuryReport::fromSpendRecords(0, {});
-    assert(!empty.spendRecordsDigest().empty());
+    assert(!empty.spendRecordsDigest().isZero());
 }
 
-// Persisted report without digest (old format) passes totals-only check.
-void testPersistedWithoutDigestFallsBackToTotals() {
+// Equal totals never stand in for the digest.
+void testPersistedWithoutDigestIsRejected() {
     const TreasurySpendRecord r1 = makeRecord("spend-001", "prop-001", "recipient", 50000);
     const EpochTreasuryReport rebuilt = EpochTreasuryReport::fromSpendRecords(0, {r1});
-
-    // Simulate old persisted format: no digest field.
-    const EpochTreasuryReport persistedOld =
+    const EpochTreasuryReport withoutDigest =
         EpochTreasuryReport::fromStoredFields(
             0,
             Amount::fromRawUnits(50000),
-            1
-            // no digest
+            1,
+            nodo::crypto::Hash256()
         );
-    assert(persistedOld.spendRecordsDigest().empty());
-
-    // Totals match; no digest to compare → passes (backwards compatibility).
-    const auto result = EpochTreasuryReportVerifier::verify(persistedOld, rebuilt);
-    assert(result.matched());
+    const auto result = EpochTreasuryReportVerifier::verify(withoutDigest, rebuilt);
+    assert(!result.matched());
 }
 
 } // namespace
@@ -152,6 +148,6 @@ int main() {
     testPersistedMismatchFailsViaDigest();
     testIdenticalDigestReportsMatch();
     testEmptyReportHasDigest();
-    testPersistedWithoutDigestFallsBackToTotals();
+    testPersistedWithoutDigestIsRejected();
     return 0;
 }

@@ -49,7 +49,7 @@ void testAllowEmergencyApprovalExposed() {
 
 void testSerializationNotEmpty() {
     const GovernancePolicy policy("gov-v1", 10, 5, true, false);
-    const std::string s = policy.serialize();
+    const std::string s = policy.encode();
     assert(!s.empty());
     assert(s.find("gov-v1") != std::string::npos);
 }

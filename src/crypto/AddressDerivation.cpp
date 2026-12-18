@@ -1,6 +1,8 @@
 #include "crypto/AddressDerivation.hpp"
 
-#include "crypto/CheckedHash.hpp"
+#include "crypto/Hash256.hpp"
+
+#include <algorithm>
 
 #include <stdexcept>
 
@@ -13,13 +15,11 @@ Address AddressDerivation::deriveFromPublicKey(
         throw std::invalid_argument("Cannot derive address from invalid public key.");
     }
 
-    const std::string body =
-        Address::networkPrefix() +
-        computeAddressPayloadHex(publicKey);
-
-    const Address address(
-        body + computeChecksum(body)
-    );
+    // Account ID rule: the first 20 bytes of H("ACCOUNT", public key).
+    const Hash256 account = taggedHash("ACCOUNT", publicKey.encode());
+    Address::Payload payload{};
+    std::copy_n(account.data(), payload.size(), payload.begin());
+    const Address address = Address::fromPayload(payload);
 
     if (!address.isValid()) {
         throw std::logic_error("Derived address is invalid.");
@@ -41,23 +41,6 @@ bool AddressDerivation::verifyAddressForPublicKey(
     }
 
     return address.value() == deriveFromPublicKey(publicKey).value();
-}
-
-std::string AddressDerivation::computeAddressPayloadHex(
-    const PublicKey& publicKey
-) {
-    const std::string payload =
-        "NODO_ADDRESS_DERIVATION_V1|" +
-        publicKey.serialize();
-    return checkedHashCString(payload).substr(0, Address::payloadHexSize());
-}
-
-std::string AddressDerivation::computeChecksum(
-    const std::string& body
-) {
-    const std::string payload =
-        "NODO_ADDRESS_CHECKSUM_V1|" + body;
-    return checkedHashCString(payload).substr(0, Address::checksumHexSize());
 }
 
 } // namespace nodo::crypto

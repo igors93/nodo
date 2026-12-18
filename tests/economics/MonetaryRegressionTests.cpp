@@ -2,7 +2,6 @@
 #include "economics/MintRecord.hpp"
 #include "economics/MonetaryFirewall.hpp"
 #include "economics/SupplyDelta.hpp"
-#include "serialization/MintRecordCodec.hpp"
 
 #include <cassert>
 #include <stdexcept>
@@ -22,12 +21,12 @@ namespace {
 void testMintRecordWithEmptyAuthorizationIdIsInvalid() {
     // An old-style MintRecord constructed with an empty authorizationId must be invalid.
     const nodo::economics::MintRecord oldStyleMint(
-        "legacy-mint-001",
-        "",  // empty — would have been acceptable before Task 02
+        nodo::test::testHash("legacy-mint-001"),
+        nodo::crypto::Hash256(),  // empty — would have been acceptable before Task 02
         "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(1000),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        0, 0, nodo::test::testHashText("GENESIS"), 1700000000
+        0, 0, nodo::test::testHash("GENESIS"), 1700000000
     );
     assert(!oldStyleMint.isValid());
     assert(oldStyleMint.rejectionReason().find("authorizationId") != std::string::npos);
@@ -35,12 +34,12 @@ void testMintRecordWithEmptyAuthorizationIdIsInvalid() {
 
 void testSupplyDeltaContainingOldStyleMintIsInvalid() {
     const nodo::economics::MintRecord oldStyleMint(
-        "legacy-delta-mint-001",
-        "",  // empty authorizationId
+        nodo::test::testHash("legacy-delta-mint-001"),
+        nodo::crypto::Hash256(),  // empty authorizationId
         "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(500),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        1, 3, nodo::test::testHashText("block-legacy-hash"), 1700000000
+        1, 3, nodo::test::testHash("block-legacy-hash"), 1700000000
     );
     const nodo::economics::SupplyDelta delta(
         3, nodo::test::testHash("block-legacy-hash"), 1,
@@ -63,12 +62,12 @@ void testMonetaryFirewallRejectsMintWithUnknownAuthorizationId() {
         );
     // Mint record has a non-empty but unregistered authorizationId.
     const nodo::economics::MintRecord mintRecord(
-        "regression-mint-001",
-        "unregistered-auth-xyz",  // not in the authorization list below
+        nodo::test::testHash("regression-mint-001"),
+        nodo::test::testHash("unregistered-auth-xyz"),  // not in the authorization list below
         "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(100),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        1, 5, nodo::test::testHashText("regression-hash-A"), 1700000000
+        1, 5, nodo::test::testHash("regression-hash-A"), 1700000000
     );
     const nodo::economics::SupplyDelta delta(
         5, nodo::test::testHash("regression-hash-A"), 1,
@@ -82,12 +81,12 @@ void testMonetaryFirewallRejectsMintWithUnknownAuthorizationId() {
     const auto result = nodo::economics::MonetaryFirewall::validate(ctx);
     assert(!result.isAccepted());
     assert(result.status() == nodo::economics::MonetaryFirewallStatus::UNAUTHORIZED_MINT);
-    assert(result.reason().find("unregistered-auth-xyz") != std::string::npos);
+    assert(result.reason().find(nodo::test::testHash("unregistered-auth-xyz").toHex()) != std::string::npos);
 }
 
 void testSerializedMintRecordWithoutAuthorizationIdIsRejectedByCodec() {
     // Simulate an old serialized MintRecord that has no authorizationId field.
-    // The codec requires authorizationId; FieldCodec::extractField will throw.
+    // Every text form is refused: decode() accepts only the binary object.
     const std::string oldSerializedMint =
         "MintRecord{id=old-mint-001;recipient=igor;"
         "amountRaw=1000;reason=GENESIS_ALLOCATION;"
@@ -96,7 +95,7 @@ void testSerializedMintRecordWithoutAuthorizationIdIsRejectedByCodec() {
 
     bool codecRejected = false;
     try {
-        (void)nodo::serialization::MintRecordCodec::deserialize(oldSerializedMint);
+        (void)nodo::economics::MintRecord::decode(oldSerializedMint);
     } catch (const std::exception&) {
         codecRejected = true;
     }
@@ -106,16 +105,16 @@ void testSerializedMintRecordWithoutAuthorizationIdIsRejectedByCodec() {
 void testDemoFixtureMintRecordIncludesAuthorizationId() {
     // The canonical demo mint (from DemoScenario) must include a non-empty authorizationId.
     const nodo::economics::MintRecord demoMint(
-        "mint_genesis_igor_001",
-        "auth_genesis_nodo_001",  // this was added in Task 02
+        nodo::test::testHash("mint_genesis_igor_001"),
+        nodo::test::testHash("auth_genesis_nodo_001"),  // this was added in Task 02
         "igor",
         nodo::utils::Amount::fromNodo(1000),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        0, 0, nodo::test::testHashText("GENESIS"), 1700000000
+        0, 0, nodo::test::testHash("GENESIS"), 1700000000
     );
     assert(demoMint.isValid());
-    assert(!demoMint.authorizationId().empty());
-    assert(demoMint.authorizationId() == "auth_genesis_nodo_001");
+    assert(!demoMint.authorizationId().isZero());
+    assert(demoMint.authorizationId() == nodo::test::testHash("auth_genesis_nodo_001"));
 }
 
 } // namespace

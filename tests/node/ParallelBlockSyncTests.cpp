@@ -32,7 +32,7 @@ ValidationWorkRecord makeWork(const std::string &id) {
   return ValidationWorkRecord("parallel-sync-validator", 1,
                               ValidationWorkType::VALIDATE_BLOCK,
                               ValidationWorkResult::ACCEPTED,
-                              "parallel-sync-target-" + id, id, 1, kTimestamp);
+                              nodo::test::testHash("parallel-sync-target-" + id), nodo::test::testHash(id), 1, kTimestamp);
 }
 
 Block makeBlock(std::uint64_t index, const nodo::crypto::Hash256 &prevHash,
@@ -64,7 +64,7 @@ void testOnHeadersReceivedAdvancesPhase() {
       {LedgerRecord::fromValidationWorkRecord(makeWork("gen"), kTimestamp)},
       kTimestamp);
 
-  const std::vector<std::string> headers = {genesis.serialize()};
+  const std::vector<std::string> headers = {genesis.encode()};
 
   const bool accepted = sync.onHeadersReceived(headers, 0, "peer-1");
 
@@ -108,18 +108,18 @@ void testOnBodyReceivedOnlyAcceptsVerifiedHeaders() {
                                     makeWork("gen-body"), kTimestamp)},
                                 kTimestamp);
 
-  const bool rejected = sync.onBodyReceived(genesis.serialize(), 0, "peer-1");
+  const bool rejected = sync.onBodyReceived(genesis.encode(), 0, "peer-1");
   requireCondition(!rejected, "onBodyReceived should reject body when no "
                               "verified header exists for that height.");
 
   // Now add the header first
   const bool headerAccepted =
-      sync.onHeadersReceived({genesis.serialize()}, 0, "peer-1");
+      sync.onHeadersReceived({genesis.encode()}, 0, "peer-1");
   requireCondition(headerAccepted, "Header should be accepted.");
 
   // Now the body should be accepted
   const bool bodyAccepted =
-      sync.onBodyReceived(genesis.serialize(), 0, "peer-1");
+      sync.onBodyReceived(genesis.encode(), 0, "peer-1");
   requireCondition(
       bodyAccepted,
       "onBodyReceived should accept body when verified header exists.");
@@ -140,12 +140,12 @@ void testDrainReadyBlocksReturnsOrderedBlocks() {
                kTimestamp + 1);
 
   // Feed headers for both
-  sync.onHeadersReceived({block0.serialize()}, 0, "peer-1");
-  sync.onHeadersReceived({block1.serialize()}, 1, "peer-1");
+  sync.onHeadersReceived({block0.encode()}, 0, "peer-1");
+  sync.onHeadersReceived({block1.encode()}, 1, "peer-1");
 
   // Feed bodies for both
-  sync.onBodyReceived(block0.serialize(), 0, "peer-1");
-  sync.onBodyReceived(block1.serialize(), 1, "peer-1");
+  sync.onBodyReceived(block0.encode(), 0, "peer-1");
+  sync.onBodyReceived(block1.encode(), 1, "peer-1");
 
   const auto ready = sync.drainReadyBlocks();
 
@@ -153,12 +153,12 @@ void testDrainReadyBlocksReturnsOrderedBlocks() {
                                       "when both header+body are present.");
 
   // Verify order: first block should be height 0
-  const auto first = nodo::core::Block::deserialize(ready[0]);
-  requireCondition(first.has_value() && first.value().index() == 0,
+  const auto first = nodo::core::Block::decode(ready[0]);
+  requireCondition(first.index() == 0,
                    "First drained block should be at height 0.");
 
-  const auto second = nodo::core::Block::deserialize(ready[1]);
-  requireCondition(second.has_value() && second.value().index() == 1,
+  const auto second = nodo::core::Block::decode(ready[1]);
+  requireCondition(second.index() == 1,
                    "Second drained block should be at height 1.");
 }
 

@@ -15,6 +15,7 @@
 #include "crypto/PublicKey.hpp"
 #include "economics/ValidationWorkRecord.hpp"
 #include "../common/RetainedTestKeys.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -107,8 +108,8 @@ ValidationWorkRecord work(const std::string& evidence) {
         1,
         ValidationWorkType::VALIDATE_BLOCK,
         ValidationWorkResult::ACCEPTED,
-        "fork-choice-target-" + evidence,
-        evidence,
+        nodo::test::testHash("fork-choice-target-" + evidence),
+        nodo::test::testHash(evidence),
         1,
         kTimestamp
     );

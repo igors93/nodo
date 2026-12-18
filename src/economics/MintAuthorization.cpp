@@ -7,7 +7,7 @@
 namespace nodo::economics {
 
 MintAuthorization::MintAuthorization()
-    : m_authorizationId(""),
+    : m_authorizationId(),
       m_policyVersion(""),
       m_epoch(0),
       m_expiresAtEpoch(0),
@@ -16,7 +16,7 @@ MintAuthorization::MintAuthorization()
       m_approvedBy("") {}
 
 MintAuthorization::MintAuthorization(
-    std::string authorizationId,
+    crypto::Hash256 authorizationId,
     std::string policyVersion,
     std::uint64_t epoch,
     std::uint64_t expiresAtEpoch,
@@ -32,7 +32,7 @@ MintAuthorization::MintAuthorization(
       m_reason(std::move(reason)),
       m_approvedBy(std::move(approvedBy)) {}
 
-const std::string& MintAuthorization::authorizationId() const { return m_authorizationId; }
+const crypto::Hash256& MintAuthorization::authorizationId() const { return m_authorizationId; }
 const std::string& MintAuthorization::policyVersion() const { return m_policyVersion; }
 std::uint64_t MintAuthorization::epoch() const { return m_epoch; }
 std::uint64_t MintAuthorization::expiresAtEpoch() const { return m_expiresAtEpoch; }
@@ -49,7 +49,7 @@ bool MintAuthorization::isActiveAtEpoch(std::uint64_t currentEpoch) const {
 }
 
 std::string MintAuthorization::rejectionReason() const {
-    if (m_authorizationId.empty()) {
+    if (m_authorizationId.isZero()) {
         return "MintAuthorization rejected: authorizationId is empty.";
     }
     if (m_policyVersion.empty()) {
@@ -76,7 +76,7 @@ std::string MintAuthorization::rejectionReason() const {
 std::string MintAuthorization::serialize() const {
     std::ostringstream oss;
     oss << "MintAuthorization{"
-        << "authorizationId=" << m_authorizationId
+        << "authorizationId=" << m_authorizationId.toHex()
         << ";policyVersion=" << m_policyVersion
         << ";epoch=" << m_epoch
         << ";expiresAtEpoch=" << m_expiresAtEpoch
@@ -90,7 +90,7 @@ std::string MintAuthorization::serialize() const {
 
 MintAuthorization MintAuthorization::createGenesisAuthorization(
     const MonetaryPolicy& policy,
-    const std::string& authorizationId,
+    const crypto::Hash256& authorizationId,
     utils::Amount maxMintAmount
 ) {
     if (!policy.isValid()) {
@@ -99,7 +99,7 @@ MintAuthorization MintAuthorization::createGenesisAuthorization(
             policy.rejectionReason()
         );
     }
-    if (authorizationId.empty()) {
+    if (authorizationId.isZero()) {
         throw std::invalid_argument(
             "MintAuthorization::createGenesisAuthorization rejected empty authorizationId."
         );

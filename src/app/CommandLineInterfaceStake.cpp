@@ -370,7 +370,7 @@ CommandLineInterface::executeStakeStatus(const CommandLineOptions &options) {
     for (const auto &position : positions) {
       if (position.validatorAddress != addr)
         continue;
-      out << "Position: " << position.positionId << "\n"
+      out << "Position: " << position.positionId.toHex() << "\n"
           << "  Owner: " << position.ownerAddress << "\n"
           << "  Status: " << node::stakePositionStatusToString(position.status)
           << "\n"
@@ -424,7 +424,7 @@ CommandLineInterface::executeStakePositions(const CommandLineOptions &options) {
       if (!first)
         out << ",\n";
       out << "    {\n"
-          << "      \"positionId\": \"" << position.positionId << "\",\n"
+          << "      \"positionId\": \"" << position.positionId.toHex() << "\",\n"
           << "      \"owner\": \"" << position.ownerAddress << "\",\n"
           << "      \"validator\": \"" << position.validatorAddress << "\",\n"
           << "      \"status\": \""
@@ -457,7 +457,7 @@ CommandLineInterface::executeStakePositions(const CommandLineOptions &options) {
     if (!validator.empty() && position.validatorAddress != validator)
       continue;
     ++count;
-    out << "Position: " << position.positionId << "\n"
+    out << "Position: " << position.positionId.toHex() << "\n"
         << "Owner: " << position.ownerAddress << "\n"
         << "Validator: " << position.validatorAddress << "\n"
         << "Status: " << node::stakePositionStatusToString(position.status)

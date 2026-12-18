@@ -43,26 +43,6 @@ private:
         core::LedgerRecordType type
     );
 
-    static std::int64_t parseInt64Field(
-        const std::string& payload,
-        const std::string& fieldName
-    );
-
-    static std::uint64_t parseUInt64Field(
-        const std::string& payload,
-        const std::string& fieldName
-    );
-
-    static std::int32_t parseInt32Field(
-        const std::string& payload,
-        const std::string& fieldName
-    );
-
-    static std::string parseStringField(
-        const std::string& payload,
-        const std::string& fieldName
-    );
-
     static void applyValidationWorkRecord(
         ProtectionEconomicsState& state,
         const core::LedgerRecord& record

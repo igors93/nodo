@@ -1,4 +1,5 @@
 #include "node/ValidatorContainmentDecision.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <stdexcept>
@@ -15,7 +16,7 @@ ValidatorContainmentDecision::ValidatorContainmentDecision()
       m_peerTrustState(""),
       m_networkAdmissionState(""),
       m_reason(""),
-      m_sourceRiskDigest("") {}
+      m_sourceRiskDigest() {}
 
 ValidatorContainmentDecision::ValidatorContainmentDecision(
     std::string validatorAddress,
@@ -26,7 +27,7 @@ ValidatorContainmentDecision::ValidatorContainmentDecision(
     std::string peerTrustState,
     std::string networkAdmissionState,
     std::string reason,
-    std::string sourceRiskDigest
+    crypto::Hash256 sourceRiskDigest
 )
     : m_validatorAddress(std::move(validatorAddress)),
       m_blockHeight(blockHeight),
@@ -70,7 +71,7 @@ const std::string& ValidatorContainmentDecision::reason() const {
     return m_reason;
 }
 
-const std::string& ValidatorContainmentDecision::sourceRiskDigest() const {
+const crypto::Hash256& ValidatorContainmentDecision::sourceRiskDigest() const {
     return m_sourceRiskDigest;
 }
 
@@ -83,54 +84,39 @@ bool ValidatorContainmentDecision::isValid() const {
         m_peerTrustState != ValidatorContainmentDecisionBuilder::peerTrustStateForContainmentMode(m_containmentMode) ||
         m_networkAdmissionState != ValidatorContainmentDecisionBuilder::networkAdmissionStateForContainmentMode(m_containmentMode) ||
         m_reason != ValidatorContainmentDecisionBuilder::VALIDATOR_CONTAINMENT_DECISION_REASON ||
-        m_sourceRiskDigest.empty()) {
+        m_sourceRiskDigest.isZero()) {
         return false;
     }
 
     return true;
 }
 
-std::string ValidatorContainmentDecision::serialize() const {
-    std::ostringstream oss;
-
-    oss << "ValidatorContainmentDecision{"
-        << "validatorAddress=" << m_validatorAddress
-        << ";blockHeight=" << m_blockHeight
-        << ";riskLevel=" << m_riskLevel
-        << ";recommendedAction=" << m_recommendedAction
-        << ";containmentMode=" << m_containmentMode
-        << ";peerTrustState=" << m_peerTrustState
-        << ";networkAdmissionState=" << m_networkAdmissionState
-        << ";reason=" << m_reason
-        << ";sourceRiskDigest=" << m_sourceRiskDigest
-        << "}";
-
-    return oss.str();
+std::string ValidatorContainmentDecision::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_validatorAddress);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeString(m_riskLevel);
+  writer.writeString(m_recommendedAction);
+  writer.writeString(m_containmentMode);
+  writer.writeString(m_peerTrustState);
+  writer.writeString(m_networkAdmissionState);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceRiskDigest);
+  return writer.byteString();
 }
 
-std::string ValidatorContainmentDecisionBuilder::sourceRiskDigest(
+crypto::Hash256 ValidatorContainmentDecision::digest() const {
+  return crypto::taggedHash("AUDIT/ValidatorContainmentDecision", encode());
+}
+
+crypto::Hash256 ValidatorContainmentDecisionBuilder::sourceRiskDigest(
     const ValidatorRiskAssessment& assessment
 ) {
     if (!assessment.isValid()) {
         throw std::invalid_argument("Cannot build containment source digest from invalid validator risk assessment.");
     }
 
-    std::ostringstream oss;
-
-    oss << "validator-risk:"
-        << assessment.blockHeight()
-        << ":"
-        << assessment.validatorAddress()
-        << ":"
-        << assessment.riskScore()
-        << ":"
-        << assessment.riskLevel()
-        << ":"
-        << assessment.recommendedAction()
-        << ":"
-        << assessment.checkpointDigest();
-
-    return oss.str();
+    return assessment.digest();
 }
 
 std::string ValidatorContainmentDecisionBuilder::containmentModeForRecommendedAction(
@@ -250,7 +236,7 @@ bool ValidatorContainmentDecisionBuilder::sameDecisions(
     }
 
     for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].serialize() != right[index].serialize()) {
+        if (left[index].encode() != right[index].encode()) {
             return false;
         }
     }

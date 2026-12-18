@@ -117,10 +117,10 @@ void testCanonicalDomainHandlersAndDeterministicReplay() {
            core::GovernanceProposalPayload::parameterChange(
                "Minimum fee", "Set minimum fee through on-chain governance",
                "MINIMUM_FEE_RAW", "250", 201, 0, 1)
-               .serialize())};
+               .encode())};
 
     std::string proposalId;
-    std::vector<std::string> receiptHashes;
+    std::vector<nodo::crypto::Hash256> receiptHashes;
     for (const auto &transaction : transactions) {
       const std::uint64_t executionHeight =
           transaction.type() == core::TransactionType::STAKE_UNLOCK
@@ -140,10 +140,10 @@ void testCanonicalDomainHandlersAndDeterministicReplay() {
       }
     }
 
-    const core::GovernanceVotePayload vote(proposalId, base.validatorAddress,
+    const core::GovernanceVotePayload vote(nodo::crypto::Hash256::parseHex(proposalId), base.validatorAddress,
                                            core::GovernanceVoteChoice::YES);
     const auto voteResult = execute(tx(core::TransactionType::GOVERNANCE_VOTE,
-                                       proposalId, 0, 6, vote.serialize()),
+                                       proposalId, 0, 6, vote.encode()),
                                     view, *executor, 200);
     require(voteResult.success(),
             "authorized governance vote must execute: " + voteResult.reason());
@@ -170,16 +170,17 @@ void testCanonicalDomainHandlersAndDeterministicReplay() {
         "deposit, top-up and unlock must update the owned stake "
         "position");
     require(
-        tracker->governance.proposalApproved(proposalId) &&
+        tracker->governance.proposalApproved(nodo::crypto::Hash256::parseHex(proposalId)) &&
             tracker->governance.currentValueForTarget(
                 node::GovernanceParameterTarget::MINIMUM_FEE_RAW) == "250",
         "governance change must apply only after the authorized weighted vote");
     return std::make_pair(view.serialize(),
-                          tracker->governance.serialize() +
-                              tracker->staking.serialize() +
-                              tracker->validators.serialize() +
+                          tracker->governance.encode() +
+                              tracker->staking.encode() +
+                              tracker->validators.encode() +
                               std::to_string(tracker->supply.rawUnits()) +
-                              receiptHashes.front() + receiptHashes.back());
+                              receiptHashes.front().toBytes() +
+                              receiptHashes.back().toBytes());
   };
 
   auto firstTracker =
@@ -261,7 +262,7 @@ void testValidatorRegistrationExitAndUnjail() {
   const auto registered =
       execute(tx(core::TransactionType::VALIDATOR_REGISTER, newAddress,
                  core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS, 1,
-                 registration.serialize()),
+                 registration.encode()),
               view, *executor, 100);
   require(registered.success(),
           "validator registration must execute: " + registered.reason());

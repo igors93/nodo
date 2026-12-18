@@ -1,4 +1,5 @@
 #include "node/FinalizedTreasurySection.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <limits>
 #include <sstream>
@@ -122,16 +123,19 @@ const std::string& FinalizedTreasurySection::rejectionReason() const {
     return m_rejectionReason;
 }
 
-std::string FinalizedTreasurySection::serialize() const {
-    std::ostringstream oss;
-    oss << "FinalizedTreasurySection{"
-        << "evidenceCount=" << m_executionEvidence.size()
-        << ";spendRecordCount=" << m_spendRecords.size()
-        << ";treasurySpendTotalRaw=" << m_treasurySpendTotal.rawUnits()
-        << ";hasEvidence=" << (m_hasEvidence ? "1" : "0")
-        << ";valid=" << (m_valid ? "1" : "0")
-        << "}";
-    return oss.str();
+std::string FinalizedTreasurySection::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeUInt32(static_cast<std::uint32_t>(m_executionEvidence.size()));
+  for (const auto &item : m_executionEvidence) {
+    writer.writeString(item.encode());
+  }
+  writer.writeUInt32(static_cast<std::uint32_t>(m_spendRecords.size()));
+  for (const auto &item : m_spendRecords) {
+    writer.writeString(item.encode());
+  }
+  writer.writeInt64(m_treasurySpendTotal.rawUnits());
+  writer.writeBool(m_hasEvidence);
+  return writer.byteString();
 }
 
 } // namespace nodo::node

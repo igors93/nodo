@@ -1,4 +1,5 @@
 #include "node/TcpTestnetNodeRuntime.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <filesystem>
@@ -17,12 +18,12 @@ int main() {
     peers.emplace_back(
         "node-a",
         p2p::PeerEndpoint("127.0.0.1", 30333),
-        "fingerprint-a"
+        nodo::test::testHash("fingerprint-a")
     );
     peers.emplace_back(
         "node-b",
         p2p::PeerEndpoint("127.0.0.1", 30334),
-        "fingerprint-b",
+        nodo::test::testHash("fingerprint-b"),
         1000,
         1050,
         -25,
@@ -41,7 +42,7 @@ int main() {
     assert(loaded[0].nodeId() == "node-a");
     assert(loaded[0].endpoint().port() == 30333);
     assert(loaded[1].nodeId() == "node-b");
-    assert(loaded[1].publicKeyFingerprint() == "fingerprint-b");
+    assert(loaded[1].publicKeyFingerprint() == nodo::test::testHash("fingerprint-b"));
     assert(loaded[1].hasPersistentState());
     assert(loaded[1].firstSeenAt() == 1000);
     assert(loaded[1].lastSeenAt() == 1050);

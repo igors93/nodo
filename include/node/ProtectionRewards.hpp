@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_PROTECTION_REWARDS_HPP
 #define NODO_NODE_PROTECTION_REWARDS_HPP
 
+#include "crypto/Hash256.hpp"
 #include "node/ProtectionTreasury.hpp"
 #include "node/RewardCategory.hpp"
 #include "node/SecurityScore.hpp"
@@ -32,7 +33,7 @@ public:
         std::uint16_t riskPenaltyScore,
         std::uint16_t totalWorkScore,
         std::string reason,
-        std::string sourceSecurityDigest
+        crypto::Hash256 sourceSecurityDigest
     );
 
     const std::string& validatorAddress() const;
@@ -45,10 +46,13 @@ public:
     std::uint16_t riskPenaltyScore() const;
     std::uint16_t totalWorkScore() const;
     const std::string& reason() const;
-    const std::string& sourceSecurityDigest() const;
+    const crypto::Hash256& sourceSecurityDigest() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/ProtectionWorkRecord", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_validatorAddress;
@@ -61,7 +65,7 @@ private:
     std::uint16_t m_riskPenaltyScore;
     std::uint16_t m_totalWorkScore;
     std::string m_reason;
-    std::string m_sourceSecurityDigest;
+    crypto::Hash256 m_sourceSecurityDigest;
 };
 
 class ProtectionRewardSettlement {
@@ -77,8 +81,8 @@ public:
         std::uint16_t workScore,
         std::uint16_t securityScore,
         std::string reason,
-        std::string sourceGrantDigest,
-        std::string sourceWorkDigest
+        crypto::Hash256 sourceGrantDigest,
+        crypto::Hash256 sourceWorkDigest
     );
 
     const std::string& validatorAddress() const;
@@ -89,11 +93,14 @@ public:
     std::uint16_t workScore() const;
     std::uint16_t securityScore() const;
     const std::string& reason() const;
-    const std::string& sourceGrantDigest() const;
-    const std::string& sourceWorkDigest() const;
+    const crypto::Hash256& sourceGrantDigest() const;
+    const crypto::Hash256& sourceWorkDigest() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/ProtectionRewardSettlement", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_validatorAddress;
@@ -104,8 +111,8 @@ private:
     std::uint16_t m_workScore;
     std::uint16_t m_securityScore;
     std::string m_reason;
-    std::string m_sourceGrantDigest;
-    std::string m_sourceWorkDigest;
+    crypto::Hash256 m_sourceGrantDigest;
+    crypto::Hash256 m_sourceWorkDigest;
 };
 
 class ProtectionRewardSummary {
@@ -120,7 +127,7 @@ public:
         utils::Amount deferredTotal,
         std::uint64_t beneficiaryCount,
         std::string reason,
-        std::string sourceBudgetDigest
+        crypto::Hash256 sourceBudgetDigest
     );
 
     static ProtectionRewardSummary notEvaluated();
@@ -132,11 +139,14 @@ public:
     utils::Amount deferredTotal() const;
     std::uint64_t beneficiaryCount() const;
     const std::string& reason() const;
-    const std::string& sourceBudgetDigest() const;
+    const crypto::Hash256& sourceBudgetDigest() const;
 
     bool active() const;
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/ProtectionRewardSummary", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_status;
@@ -146,7 +156,7 @@ private:
     utils::Amount m_deferredTotal;
     std::uint64_t m_beneficiaryCount;
     std::string m_reason;
-    std::string m_sourceBudgetDigest;
+    crypto::Hash256 m_sourceBudgetDigest;
 };
 
 /*

@@ -1,6 +1,7 @@
 #include "economics/GovernanceLifecycleRecord.hpp"
 
 #include "../common/GovernanceLifecycleFixtures.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <vector>
@@ -17,7 +18,7 @@ using nodo::utils::Amount;
 void testValidLifecycleAccepted() {
     const GovernanceLifecycleRecord lifecycle = validLifecycle();
     assert(lifecycle.isValid());
-    assert(lifecycle.lifecycleId() == "lifecycle-001");
+    assert(lifecycle.lifecycleId() == nodo::test::testHash("lifecycle-001"));
     assert(lifecycle.voteEvidenceList().size() == 3);
     assert(lifecycle.declaredCurrentState() == GovernanceLifecycleState::DECIDED_APPROVED);
     assert(!lifecycle.transitionHistory().empty());
@@ -26,7 +27,7 @@ void testValidLifecycleAccepted() {
 void testEmptyLifecycleIdRejected() {
     const GovernanceLifecycleRecord base = validLifecycle();
     const GovernanceLifecycleRecord invalid(
-        "",
+        nodo::crypto::Hash256(),
         base.proposalEnvelope(),
         base.governancePolicy(),
         base.votingPolicy(),
@@ -44,7 +45,7 @@ void testEmptyLifecycleIdRejected() {
 void testMissingVotesRejected() {
     const GovernanceLifecycleRecord base = validLifecycle();
     const GovernanceLifecycleRecord invalid(
-        "lifecycle-empty-votes",
+        nodo::test::testHash("lifecycle-empty-votes"),
         base.proposalEnvelope(),
         base.governancePolicy(),
         base.votingPolicy(),
@@ -62,7 +63,7 @@ void testMissingVotesRejected() {
 void testPolicyVersionMismatchRejected() {
     const GovernanceLifecycleRecord base = validLifecycle();
     const GovernanceLifecycleRecord invalid(
-        "lifecycle-policy-mismatch",
+        nodo::test::testHash("lifecycle-policy-mismatch"),
         base.proposalEnvelope(),
         validGovernancePolicy(),
         nodo::economics::GovernanceVotingPolicy(
@@ -87,7 +88,7 @@ void testPolicyVersionMismatchRejected() {
 void testFinalizedBeforeCreatedRejected() {
     const GovernanceLifecycleRecord base = validLifecycle();
     const GovernanceLifecycleRecord invalid(
-        "lifecycle-bad-height",
+        nodo::test::testHash("lifecycle-bad-height"),
         base.proposalEnvelope(),
         base.governancePolicy(),
         base.votingPolicy(),
@@ -105,7 +106,7 @@ void testFinalizedBeforeCreatedRejected() {
 void testMissingTransitionHistoryRejected() {
     const GovernanceLifecycleRecord base = validLifecycle();
     const GovernanceLifecycleRecord invalid(
-        "lifecycle-no-transitions",
+        nodo::test::testHash("lifecycle-no-transitions"),
         base.proposalEnvelope(),
         base.governancePolicy(),
         base.votingPolicy(),
@@ -124,7 +125,7 @@ void testDeclaredStateMismatchRejected() {
     const GovernanceLifecycleRecord base = validLifecycle();
     // Claim SUBMITTED but transitions actually reach DECIDED_APPROVED.
     const GovernanceLifecycleRecord invalid(
-        "lifecycle-state-mismatch",
+        nodo::test::testHash("lifecycle-state-mismatch"),
         base.proposalEnvelope(),
         base.governancePolicy(),
         base.votingPolicy(),

@@ -6,6 +6,7 @@
 #include "economics/GovernanceTallyReport.hpp"
 #include "economics/GovernanceVoteProof.hpp"
 #include "economics/GovernanceVoteSetAudit.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <utility>
@@ -34,7 +35,7 @@ GovernanceDecisionRecord buildDecision(
     const std::vector<GovernanceVoteEvidence>& votes
 ) {
     const auto audit =
-        GovernanceVoteSetAudit::audit("gov-prop-001", validVotingPolicy(), votes);
+        GovernanceVoteSetAudit::audit(nodo::test::testHash("gov-prop-001"), validVotingPolicy(), votes);
     assert(audit.accepted());
     const auto tally = GovernanceTallyReport::build(audit, validVotingPolicy());
     assert(tally.isValid());
@@ -91,18 +92,18 @@ void testDuplicateVoteRejected() {
 void testForgedVoteProofRejected() {
     auto votes = validVotes();
     GovernanceVoteRecord forged(
-        "vote-001",
-        "gov-prop-001",
+        nodo::test::testHash("vote-001"),
+        nodo::test::testHash("gov-prop-001"),
         "validator-a",
         GovernanceVoteChoice::YES,
         Amount::fromRawUnits(60),
         12,
         "validator-stake",
-        "forged-proof",
+        nodo::test::testHash("forged-proof"),
         "governance-v1"
     );
     votes[0] = GovernanceVoteEvidence(
-        "evidence-vote-001",
+        nodo::test::testHash("evidence-vote-001"),
         validEnvelope(),
         validVotingPolicy(),
         std::move(forged)
@@ -127,7 +128,7 @@ void testForgedDecisionProofRejected() {
         decision.decisionStatus(),
         decision.decidedAtBlock(),
         decision.decisionMaker(),
-        "forged-decision-proof",
+        nodo::test::testHash("forged-decision-proof"),
         decision.policyVersion()
     );
     const auto result = GovernanceDecisionAudit::auditDecision(

@@ -73,8 +73,7 @@ CheckpointService::runtimeBlockSource(const NodeRuntime &runtime) {
     if (!block || block->index() != height || block->isSnapshotBase()) {
       return std::nullopt;
     }
-    // Archive documents reference blocks by the canonical hex text of the ID.
-    return archive::ArchivedBlock{block->hash().toHex(), block->serialize()};
+    return archive::ArchivedBlock{block->hash(), block->encode()};
   };
 }
 
@@ -91,7 +90,7 @@ CheckpointService::blockFileSource(const NodeDataDirectoryConfig &directory) {
     if (block.index() != height) {
       return std::nullopt;
     }
-    return archive::ArchivedBlock{block.hash().toHex(), block.serialize()};
+    return archive::ArchivedBlock{block.hash(), block.encode()};
   };
 }
 
@@ -258,8 +257,7 @@ CheckpointService::onBlockFinalized(const NodeDataDirectoryConfig &directory,
     }
     if (!StorageMigration::supportsHistoryLayout(directory)) {
       return creation(CheckpointCreationStatus::SKIPPED,
-                      "storage schema predates the history layout; run "
-                      "`nodo storage migrate`");
+                      "storage schema is missing or unsupported");
     }
     const HistoryStore store(directory);
     if (tip.index() > parameters.checkpointIntervalBlocks() &&
@@ -312,8 +310,7 @@ CheckpointService::backfill(const NodeDataDirectoryConfig &directory,
   CheckpointBackfillResult result;
   try {
     if (!StorageMigration::supportsHistoryLayout(directory)) {
-      result.reason = "storage schema predates the history layout; run "
-                      "`nodo storage migrate` first";
+      result.reason = "storage schema is missing or unsupported";
       return result;
     }
     const NodeDataDirectoryReadResult manifest =

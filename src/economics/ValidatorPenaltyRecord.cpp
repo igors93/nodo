@@ -1,9 +1,7 @@
-#include "utils/HashString.hpp"
 #include "economics/ValidatorPenaltyRecord.hpp"
 
 #include "core/ValidatorProposalRegistry.hpp"
-#include "crypto/hash.h"
-#include "serialization/FieldCodec.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
 #include <sstream>
@@ -72,18 +70,18 @@ validatorPenaltyActionFromString(const std::string &value) {
 ValidatorPenaltyRecord::ValidatorPenaltyRecord()
     : m_validatorAddress(""), m_epoch(0), m_blockIndex(0), m_previousScore(0),
       m_newScore(0), m_reason(ValidatorPenaltyReason::UNKNOWN),
-      m_action(ValidatorPenaltyAction::UNKNOWN), m_evidenceHash(""),
+      m_action(ValidatorPenaltyAction::UNKNOWN), m_evidenceHash(),
       m_firstBlockHash(), m_conflictingBlockHash(),
-      m_firstSignatureDigest(""), m_conflictingSignatureDigest(""),
+      m_firstSignatureDigest(), m_conflictingSignatureDigest(),
       m_timestamp(0) {}
 
 ValidatorPenaltyRecord::ValidatorPenaltyRecord(
     std::string validatorAddress, std::uint64_t epoch, std::uint64_t blockIndex,
     std::int32_t previousScore, std::int32_t newScore,
     ValidatorPenaltyReason reason, ValidatorPenaltyAction action,
-    std::string evidenceHash, crypto::Hash256 firstBlockHash,
-    crypto::Hash256 conflictingBlockHash, std::string firstSignatureDigest,
-    std::string conflictingSignatureDigest, std::int64_t timestamp)
+    crypto::Hash256 evidenceHash, crypto::Hash256 firstBlockHash,
+    crypto::Hash256 conflictingBlockHash, crypto::Hash256 firstSignatureDigest,
+    crypto::Hash256 conflictingSignatureDigest, std::int64_t timestamp)
     : m_validatorAddress(std::move(validatorAddress)), m_epoch(epoch),
       m_blockIndex(blockIndex), m_previousScore(previousScore),
       m_newScore(newScore), m_reason(reason), m_action(action),
@@ -118,7 +116,7 @@ ValidatorPenaltyAction ValidatorPenaltyRecord::action() const {
   return m_action;
 }
 
-const std::string &ValidatorPenaltyRecord::evidenceHash() const {
+const crypto::Hash256&ValidatorPenaltyRecord::evidenceHash() const {
   return m_evidenceHash;
 }
 
@@ -130,11 +128,11 @@ const crypto::Hash256 &ValidatorPenaltyRecord::conflictingBlockHash() const {
   return m_conflictingBlockHash;
 }
 
-const std::string &ValidatorPenaltyRecord::firstSignatureDigest() const {
+const crypto::Hash256&ValidatorPenaltyRecord::firstSignatureDigest() const {
   return m_firstSignatureDigest;
 }
 
-const std::string &ValidatorPenaltyRecord::conflictingSignatureDigest() const {
+const crypto::Hash256&ValidatorPenaltyRecord::conflictingSignatureDigest() const {
   return m_conflictingSignatureDigest;
 }
 
@@ -162,10 +160,10 @@ bool ValidatorPenaltyRecord::isValid() const {
     return false;
   }
 
-  if (!isSafeText(m_evidenceHash) || m_firstBlockHash.isZero() ||
+  if (m_evidenceHash.isZero() || m_firstBlockHash.isZero() ||
       m_conflictingBlockHash.isZero() ||
-      !isSafeText(m_firstSignatureDigest) ||
-      !isSafeText(m_conflictingSignatureDigest)) {
+      m_firstSignatureDigest.isZero() ||
+      m_conflictingSignatureDigest.isZero()) {
     return false;
   }
 
@@ -182,15 +180,6 @@ bool ValidatorPenaltyRecord::isValid() const {
   }
 
   return true;
-}
-
-std::string ValidatorPenaltyRecord::deterministicId() const {
-  if (!isValid()) {
-    throw std::logic_error(
-        "Invalid ValidatorPenaltyRecord has no deterministic id.");
-  }
-
-  return utils::hashCString("NODO_VALIDATOR_PENALTY_RECORD_V1|" + serialize());
 }
 
 ValidatorScoreRecord ValidatorPenaltyRecord::createScoreRecord() const {
@@ -212,73 +201,53 @@ ValidatorScoreRecord ValidatorPenaltyRecord::createScoreRecord() const {
   return scoreRecord;
 }
 
-std::string ValidatorPenaltyRecord::serialize() const {
-  std::ostringstream oss;
-
-  oss << "ValidatorPenaltyRecord{"
-      << "validator=" << m_validatorAddress << ";epoch=" << m_epoch
-      << ";blockIndex=" << m_blockIndex << ";previousScore=" << m_previousScore
-      << ";newScore=" << m_newScore
-      << ";reason=" << validatorPenaltyReasonToString(m_reason)
-      << ";action=" << validatorPenaltyActionToString(m_action)
-      << ";evidenceHash=" << m_evidenceHash
-      << ";firstBlockHash=" << m_firstBlockHash.toHex()
-      << ";conflictingBlockHash=" << m_conflictingBlockHash.toHex()
-      << ";firstSignatureDigest=" << m_firstSignatureDigest
-      << ";conflictingSignatureDigest=" << m_conflictingSignatureDigest
-      << ";timestamp=" << m_timestamp << "}";
-
-  return oss.str();
+std::string ValidatorPenaltyRecord::encode() const {
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::VALIDATOR_PENALTY);
+  serialization::writeAccount(writer, m_validatorAddress);
+  writer.writeUInt64(m_epoch);
+  writer.writeUInt64(m_blockIndex);
+  writer.writeInt64(m_previousScore);
+  writer.writeInt64(m_newScore);
+  writer.writeUInt8(static_cast<std::uint8_t>(m_reason));
+  writer.writeUInt8(static_cast<std::uint8_t>(m_action));
+  writer.writeHash(m_evidenceHash);
+  writer.writeHash(m_firstBlockHash);
+  writer.writeHash(m_conflictingBlockHash);
+  writer.writeHash(m_firstSignatureDigest);
+  writer.writeHash(m_conflictingSignatureDigest);
+  writer.writeInt64(m_timestamp);
+  return writer.byteString();
 }
 
-ValidatorPenaltyRecord
-ValidatorPenaltyRecord::deserialize(const std::string &serialized) {
-  if (serialized.rfind("ValidatorPenaltyRecord{", 0) != 0) {
-    throw std::invalid_argument(
-        "Serialized data is not a ValidatorPenaltyRecord.");
+ValidatorPenaltyRecord ValidatorPenaltyRecord::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::VALIDATOR_PENALTY, bytes);
+  std::string validatorAddress = serialization::readAccount(reader);
+  const std::uint64_t epoch = reader.readUInt64();
+  const std::uint64_t blockIndex = reader.readUInt64();
+  const std::int32_t previousScore = serialization::readInt32(reader);
+  const std::int32_t newScore = serialization::readInt32(reader);
+  const ValidatorPenaltyReason reason =
+      serialization::readEnum(reader, ValidatorPenaltyReason::DOUBLE_SIGN);
+  const ValidatorPenaltyAction action =
+      serialization::readEnum(reader, ValidatorPenaltyAction::SCORE_REDUCTION);
+  const crypto::Hash256 evidenceHash = reader.readHash();
+  const crypto::Hash256 firstBlockHash = reader.readHash();
+  const crypto::Hash256 conflictingBlockHash = reader.readHash();
+  const crypto::Hash256 firstSignatureDigest = reader.readHash();
+  const crypto::Hash256 conflictingSignatureDigest = reader.readHash();
+  const std::int64_t timestamp = reader.readInt64();
+  reader.requireFullyConsumed();
+  ValidatorPenaltyRecord value(std::move(validatorAddress), epoch, blockIndex, previousScore, newScore, reason, action, evidenceHash, firstBlockHash, conflictingBlockHash, firstSignatureDigest, conflictingSignatureDigest, timestamp);
+  if (!value.isValid()) {
+    throw std::invalid_argument("Encoded ValidatorPenaltyRecord is invalid.");
   }
+  return value;
+}
 
-  ValidatorPenaltyRecord record(
-      serialization::FieldCodec::extractField(serialized, "validator"),
-      static_cast<std::uint64_t>(std::stoull(
-          serialization::FieldCodec::extractField(serialized, "epoch"))),
-      static_cast<std::uint64_t>(std::stoull(
-          serialization::FieldCodec::extractField(serialized, "blockIndex"))),
-      static_cast<std::int32_t>(
-          std::stoi(serialization::FieldCodec::extractField(serialized,
-                                                            "previousScore"))),
-      static_cast<std::int32_t>(std::stoi(
-          serialization::FieldCodec::extractField(serialized, "newScore"))),
-      validatorPenaltyReasonFromString(
-          serialization::FieldCodec::extractField(serialized, "reason")),
-      validatorPenaltyActionFromString(
-          serialization::FieldCodec::extractField(serialized, "action")),
-      serialization::FieldCodec::extractField(serialized, "evidenceHash"),
-      crypto::Hash256::parseHex(
-          serialization::FieldCodec::extractField(serialized, "firstBlockHash"),
-          "firstBlockHash"),
-      crypto::Hash256::parseHex(
-          serialization::FieldCodec::extractField(serialized,
-                                                  "conflictingBlockHash"),
-          "conflictingBlockHash"),
-      serialization::FieldCodec::extractField(serialized,
-                                              "firstSignatureDigest"),
-      serialization::FieldCodec::extractField(serialized,
-                                              "conflictingSignatureDigest"),
-      std::stoll(
-          serialization::FieldCodec::extractField(serialized, "timestamp")));
-
-  if (!record.isValid()) {
-    throw std::invalid_argument(
-        "Deserialized ValidatorPenaltyRecord is invalid.");
-  }
-
-  if (record.serialize() != serialized) {
-    throw std::logic_error(
-        "ValidatorPenaltyRecord round-trip serialization mismatch.");
-  }
-
-  return record;
+crypto::Hash256 ValidatorPenaltyRecord::deterministicId() const {
+  return crypto::taggedHash("VALIDATOR-PENALTY", encode());
 }
 
 bool ValidatorPenaltyRecord::isScoreInRange(std::int32_t score) {
@@ -344,7 +313,7 @@ ValidatorPenaltyRecord ValidatorPenaltyPolicy::createDoubleSignPenaltyRecord(
       evidence.validatorAddress(), epoch, evidence.blockIndex(), previousScore,
       newScore, ValidatorPenaltyReason::DOUBLE_SIGN,
       ValidatorPenaltyAction::SCORE_REDUCTION,
-      utils::hashCString("NODO_DOUBLE_SIGN_EVIDENCE_V1|" + evidence.serialize()),
+      evidence.deterministicId(),
       evidence.firstProposal().blockHash(),
       evidence.conflictingProposal().blockHash(),
       evidence.firstProposal().signatureDigest(),

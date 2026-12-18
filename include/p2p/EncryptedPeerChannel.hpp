@@ -1,6 +1,7 @@
 #ifndef NODO_P2P_ENCRYPTED_PEER_CHANNEL_HPP
 #define NODO_P2P_ENCRYPTED_PEER_CHANNEL_HPP
 
+#include "crypto/Hash256.hpp"
 #include "core/ProtocolLimits.hpp"
 #include "crypto/SecureMemory.hpp"
 #include "p2p/NetworkEnvelope.hpp"
@@ -25,13 +26,13 @@ class EncryptedPeerChannelFrame {
 public:
   EncryptedPeerChannelFrame();
 
-  EncryptedPeerChannelFrame(std::string sessionId, std::string fromNodeId,
+  EncryptedPeerChannelFrame(crypto::Hash256 sessionId, std::string fromNodeId,
                             std::string toNodeId, std::uint64_t sequence,
                             std::int64_t createdAt, std::string nonceHex,
                             std::string ciphertextHex,
                             std::string authenticationTagHex);
 
-  const std::string &sessionId() const;
+  const crypto::Hash256 &sessionId() const;
   const std::string &fromNodeId() const;
   const std::string &toNodeId() const;
   std::uint64_t sequence() const;
@@ -41,11 +42,13 @@ public:
   const std::string &authenticationTagHex() const;
 
   bool isValid() const;
+  // Canonical bytes of every field the authentication tag covers besides the
+  // ciphertext.
   std::string aadPayload() const;
   std::string serialize() const;
 
 private:
-  std::string m_sessionId;
+  crypto::Hash256 m_sessionId;
   std::string m_fromNodeId;
   std::string m_toNodeId;
   std::uint64_t m_sequence;
@@ -107,7 +110,7 @@ public:
 
   const std::string &localNodeId() const;
   const std::string &remoteNodeId() const;
-  const std::string &sessionId() const;
+  const crypto::Hash256 &sessionId() const;
   std::uint64_t nextOutboundSequence() const;
   std::uint64_t lastInboundSequence() const;
   std::int64_t establishedAt() const;
@@ -121,20 +124,21 @@ public:
 
   std::string serialize() const;
 
-  static std::string deriveSessionId(const std::string &leftNodeId,
-                                     const std::string &rightNodeId,
-                                     std::string_view sharedSecret);
+  // H("PEER-SESSION/ID", node IDs in byte order || shared secret).
+  static crypto::Hash256 deriveSessionId(const std::string &leftNodeId,
+                                         const std::string &rightNodeId,
+                                         std::string_view sharedSecret);
 
 private:
   std::string m_localNodeId;
   std::string m_remoteNodeId;
-  std::string m_sessionId;
+  crypto::Hash256 m_sessionId;
   crypto::SecureBuffer m_sessionKey;
   std::uint64_t m_nextOutboundSequence;
   std::uint64_t m_lastInboundSequence;
   std::int64_t m_establishedAt;
 
-  static crypto::SecureBuffer deriveSessionKey(const std::string &sessionId,
+  static crypto::SecureBuffer deriveSessionKey(const crypto::Hash256 &sessionId,
                                                std::string_view sharedSecret);
 };
 
@@ -149,6 +153,7 @@ public:
   static EncryptedPeerChannelFrame
   decodeFrame(const std::vector<unsigned char> &bytes);
 
+  // The same bytes held in a string, as carried by an envelope payload.
   static std::string
   encodeFrameToString(const EncryptedPeerChannelFrame &frame);
 

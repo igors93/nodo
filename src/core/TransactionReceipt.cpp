@@ -1,14 +1,13 @@
-#include "utils/HashString.hpp"
 #include "utils/SafeScalar.hpp"
 #include "core/TransactionReceipt.hpp"
 
-#include "crypto/hash.h"
 #include "core/Transaction.hpp"
 #include "core/TransactionTypePolicy.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
 #include <limits>
-#include <sstream>
+#include <stdexcept>
 #include <utility>
 
 namespace nodo::core {
@@ -214,34 +213,58 @@ bool TransactionReceipt::isValid() const {
            m_reason.size() <= 240;
 }
 
-std::string TransactionReceipt::serialize() const {
-    std::ostringstream output;
-
-    output << "TransactionReceipt{"
-           << "transactionId=" << m_transactionId.toHex()
-           << ";transactionType=" << transactionTypeToString(m_transactionType)
-           << ";status=" << transactionReceiptStatusToString(m_status)
-           << ";fromAddress=" << m_fromAddress
-           << ";toAddress=" << m_toAddress
-           << ";amountRaw=" << m_amount.rawUnits()
-           << ";feeRaw=" << m_fee.rawUnits()
-           << ";senderNonceBefore=" << m_senderNonceBefore
-           << ";senderNonceAfter=" << m_senderNonceAfter
-           << ";stateRootAfter=" << m_stateRootAfter.toHex()
-           << ";touchedDomains=";
-    for (std::size_t i = 0; i < m_touchedDomains.size(); ++i) {
-        if (i != 0) output << ',';
-        output << m_touchedDomains[i];
+std::string TransactionReceipt::encode() const {
+    serialization::CanonicalWriter writer =
+        serialization::beginObject(serialization::ObjectKind::RECEIPT);
+    writer.writeHash(m_transactionId);
+    writer.writeUInt8(static_cast<std::uint8_t>(m_transactionType));
+    writer.writeUInt8(static_cast<std::uint8_t>(m_status));
+    serialization::writeAccount(writer, m_fromAddress);
+    serialization::writeAccount(writer, m_toAddress);
+    writer.writeInt64(m_amount.rawUnits());
+    writer.writeInt64(m_fee.rawUnits());
+    writer.writeUInt64(m_senderNonceBefore);
+    writer.writeUInt64(m_senderNonceAfter);
+    writer.writeHash(m_stateRootAfter);
+    writer.writeUInt32(static_cast<std::uint32_t>(m_touchedDomains.size()));
+    for (const std::string& domain : m_touchedDomains) {
+        writer.writeString(domain);
     }
-    output
-           << ";reason=" << m_reason
-           << "}";
-
-    return output.str();
+    writer.writeString(m_reason);
+    return writer.byteString();
 }
 
-std::string TransactionReceipt::receiptHash() const {
-    return utils::hashCString("NODO_TRANSACTION_RECEIPT_V2|" + serialize());
+TransactionReceipt TransactionReceipt::decode(std::string_view bytes) {
+    serialization::CanonicalReader reader = serialization::openObject(
+        serialization::ObjectKind::RECEIPT, bytes, 65536);
+    TransactionReceipt receipt;
+    receipt.m_transactionId = reader.readHash();
+    receipt.m_transactionType = serialization::readEnum(
+        reader, TransactionType::GOVERNANCE_EXECUTE);
+    receipt.m_status = serialization::readEnum(
+        reader, TransactionReceiptStatus::REJECTED);
+    receipt.m_fromAddress = serialization::readAccount(reader);
+    receipt.m_toAddress = serialization::readAccount(reader);
+    receipt.m_amount = utils::Amount::fromRawUnits(reader.readInt64());
+    receipt.m_fee = utils::Amount::fromRawUnits(reader.readInt64());
+    receipt.m_senderNonceBefore = reader.readUInt64();
+    receipt.m_senderNonceAfter = reader.readUInt64();
+    receipt.m_stateRootAfter = reader.readHash();
+    const std::uint32_t domainCount = reader.readCount(4);
+    receipt.m_touchedDomains.reserve(domainCount);
+    for (std::uint32_t index = 0; index < domainCount; ++index) {
+        receipt.m_touchedDomains.push_back(reader.readString());
+    }
+    receipt.m_reason = reader.readString();
+    reader.requireFullyConsumed();
+    if (!receipt.isValid()) {
+        throw std::invalid_argument("Encoded transaction receipt is invalid.");
+    }
+    return receipt;
+}
+
+crypto::Hash256 TransactionReceipt::receiptHash() const {
+    return crypto::taggedHash("RECEIPT", encode());
 }
 
 } // namespace nodo::core

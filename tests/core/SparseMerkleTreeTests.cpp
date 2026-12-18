@@ -132,7 +132,7 @@ Hash256 referenceSubtree(
     std::vector<std::pair<Hash256, Hash256>> left, right;
     for (const auto& entry : entries)
         (bitAt(entry.first, bit) ? right : left).push_back(entry);
-    return nodo::core::MerkleTree::hashNode(
+    return nodo::core::SparseMerkleTree::hashNode(
         referenceSubtree(left, bit + 1, tree),
         referenceSubtree(right, bit + 1, tree));
 }

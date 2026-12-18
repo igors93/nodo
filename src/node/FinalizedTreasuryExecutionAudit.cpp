@@ -69,12 +69,12 @@ std::size_t TreasuryExecutionAuditResult::failedAtIndex() const { return m_faile
 TreasuryExecutionAuditResult FinalizedTreasuryExecutionAudit::auditEvidence(
     const std::vector<economics::TreasuryExecutionEvidence>& evidenceList
 ) {
-    std::set<std::string> evidenceIds;
-    std::set<std::string> proposalIds;
-    std::set<std::string> approvalIds;
-    std::set<std::string> spendIds;
-    std::set<std::string> lifecycleIds;
-    std::set<std::string> governanceProposalIds;
+    std::set<crypto::Hash256> evidenceIds;
+    std::set<crypto::Hash256> proposalIds;
+    std::set<crypto::Hash256> approvalIds;
+    std::set<crypto::Hash256> spendIds;
+    std::set<crypto::Hash256> lifecycleIds;
+    std::set<crypto::Hash256> governanceProposalIds;
 
     for (std::size_t i = 0; i < evidenceList.size(); ++i) {
         const auto& evidence = evidenceList[i];
@@ -104,7 +104,7 @@ TreasuryExecutionAuditResult FinalizedTreasuryExecutionAudit::auditEvidence(
             return TreasuryExecutionAuditResult::rejected(
                 TreasuryExecutionAuditStatus::DUPLICATE_EVIDENCE_ID,
                 "FinalizedTreasuryExecutionAudit: duplicate evidenceId='" +
-                evidence.evidenceId() + "' at index " + std::to_string(i) + ".",
+                evidence.evidenceId().toHex() + "' at index " + std::to_string(i) + ".",
                 i
             );
         }
@@ -113,7 +113,7 @@ TreasuryExecutionAuditResult FinalizedTreasuryExecutionAudit::auditEvidence(
             return TreasuryExecutionAuditResult::rejected(
                 TreasuryExecutionAuditStatus::DUPLICATE_PROPOSAL_ID,
                 "FinalizedTreasuryExecutionAudit: duplicate proposalId='" +
-                evidence.proposal().proposalId() + "' at index " + std::to_string(i) + ".",
+                evidence.proposal().proposalId().toHex() + "' at index " + std::to_string(i) + ".",
                 i
             );
         }
@@ -126,18 +126,18 @@ TreasuryExecutionAuditResult FinalizedTreasuryExecutionAudit::auditEvidence(
                 return TreasuryExecutionAuditResult::rejected(
                     TreasuryExecutionAuditStatus::DUPLICATE_LIFECYCLE_ID,
                     "FinalizedTreasuryExecutionAudit: duplicate lifecycleId='" +
-                    lifecycle.lifecycleId() + "' at index " + std::to_string(i) + ".",
+                    lifecycle.lifecycleId().toHex() + "' at index " + std::to_string(i) + ".",
                     i
                 );
             }
 
-            const std::string& governanceProposalId =
+            const crypto::Hash256& governanceProposalId =
                 lifecycle.proposalEnvelope().governanceProposalId();
             if (!governanceProposalIds.insert(governanceProposalId).second) {
                 return TreasuryExecutionAuditResult::rejected(
                     TreasuryExecutionAuditStatus::DUPLICATE_GOVERNANCE_PROPOSAL_ID,
                     "FinalizedTreasuryExecutionAudit: duplicate governanceProposalId='" +
-                    governanceProposalId + "' at index " + std::to_string(i) + ".",
+                    governanceProposalId.toHex() + "' at index " + std::to_string(i) + ".",
                     i
                 );
             }
@@ -147,7 +147,7 @@ TreasuryExecutionAuditResult FinalizedTreasuryExecutionAudit::auditEvidence(
             return TreasuryExecutionAuditResult::rejected(
                 TreasuryExecutionAuditStatus::DUPLICATE_APPROVAL_ID,
                 "FinalizedTreasuryExecutionAudit: duplicate approvalId='" +
-                evidence.approval().approvalId() + "' at index " + std::to_string(i) + ".",
+                evidence.approval().approvalId().toHex() + "' at index " + std::to_string(i) + ".",
                 i
             );
         }
@@ -156,7 +156,7 @@ TreasuryExecutionAuditResult FinalizedTreasuryExecutionAudit::auditEvidence(
             return TreasuryExecutionAuditResult::rejected(
                 TreasuryExecutionAuditStatus::DUPLICATE_SPEND_ID,
                 "FinalizedTreasuryExecutionAudit: duplicate spendId='" +
-                evidence.spendRecord().spendId() + "' at index " + std::to_string(i) + ".",
+                evidence.spendRecord().spendId().toHex() + "' at index " + std::to_string(i) + ".",
                 i
             );
         }

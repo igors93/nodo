@@ -1,4 +1,5 @@
 #include "node/SecurityCheckpoint.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
 #include <map>
@@ -14,30 +15,23 @@ struct CheckpointAccumulator {
     std::uint16_t score = SECURITY_SCORE_MIN;
     utils::Amount lockedStake;
     std::uint64_t scoreRecordCount = 0;
-    std::string sourceDigest;
+    crypto::Hash256 sourceDigest;
 };
 
-std::string digestForCheckpoint(
+crypto::Hash256 digestForCheckpoint(
     const std::string& validatorAddress,
     std::uint64_t blockHeight,
     std::uint16_t score,
     utils::Amount lockedStake,
     std::uint64_t scoreRecordCount
 ) {
-    std::ostringstream oss;
-
-    oss << "security-checkpoint:"
-        << blockHeight
-        << ":"
-        << validatorAddress
-        << ":"
-        << score
-        << ":"
-        << lockedStake.rawUnits()
-        << ":"
-        << scoreRecordCount;
-
-    return oss.str();
+    serialization::CanonicalWriter writer;
+    serialization::writeAccount(writer, validatorAddress);
+    writer.writeUInt64(blockHeight);
+    writer.writeUInt16(score);
+    writer.writeInt64(lockedStake.rawUnits());
+    writer.writeUInt64(scoreRecordCount);
+    return crypto::taggedHash("AUDIT/CHECKPOINT-SOURCE", writer.bytes());
 }
 
 } // namespace
@@ -50,7 +44,7 @@ ValidatorSecurityCheckpoint::ValidatorSecurityCheckpoint()
       m_lockedStake(),
       m_securityScoreRecordCount(0),
       m_reason(""),
-      m_sourceDigest("") {}
+      m_sourceDigest() {}
 
 ValidatorSecurityCheckpoint::ValidatorSecurityCheckpoint(
     std::string validatorAddress,
@@ -60,7 +54,7 @@ ValidatorSecurityCheckpoint::ValidatorSecurityCheckpoint(
     utils::Amount lockedStake,
     std::uint64_t securityScoreRecordCount,
     std::string reason,
-    std::string sourceDigest
+    crypto::Hash256 sourceDigest
 )
     : m_validatorAddress(std::move(validatorAddress)),
       m_blockHeight(blockHeight),
@@ -99,7 +93,7 @@ const std::string& ValidatorSecurityCheckpoint::reason() const {
     return m_reason;
 }
 
-const std::string& ValidatorSecurityCheckpoint::sourceDigest() const {
+const crypto::Hash256& ValidatorSecurityCheckpoint::sourceDigest() const {
     return m_sourceDigest;
 }
 
@@ -112,7 +106,7 @@ bool ValidatorSecurityCheckpoint::isValid() const {
         m_lockedStake.isNegative() ||
         m_securityScoreRecordCount == 0 ||
         m_reason != ValidatorSecurityCheckpointBuilder::SECURITY_CHECKPOINT_REASON ||
-        m_sourceDigest.empty()) {
+        m_sourceDigest.isZero()) {
         return false;
     }
 
@@ -125,21 +119,21 @@ bool ValidatorSecurityCheckpoint::isValid() const {
     );
 }
 
-std::string ValidatorSecurityCheckpoint::serialize() const {
-    std::ostringstream oss;
+std::string ValidatorSecurityCheckpoint::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_validatorAddress);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt16(m_score);
+  writer.writeString(m_band);
+  writer.writeInt64(m_lockedStake.rawUnits());
+  writer.writeUInt64(m_securityScoreRecordCount);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceDigest);
+  return writer.byteString();
+}
 
-    oss << "ValidatorSecurityCheckpoint{"
-        << "validatorAddress=" << m_validatorAddress
-        << ";blockHeight=" << m_blockHeight
-        << ";score=" << m_score
-        << ";band=" << m_band
-        << ";lockedStakeRawUnits=" << m_lockedStake.rawUnits()
-        << ";securityScoreRecordCount=" << m_securityScoreRecordCount
-        << ";reason=" << m_reason
-        << ";sourceDigest=" << m_sourceDigest
-        << "}";
-
-    return oss.str();
+crypto::Hash256 ValidatorSecurityCheckpoint::digest() const {
+  return crypto::taggedHash("AUDIT/ValidatorSecurityCheckpoint", encode());
 }
 
 std::string ValidatorSecurityCheckpointBuilder::bandForScore(
@@ -259,7 +253,7 @@ bool ValidatorSecurityCheckpointBuilder::sameCheckpoints(
     }
 
     for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].serialize() != right[index].serialize()) {
+        if (left[index].encode() != right[index].encode()) {
             return false;
         }
     }

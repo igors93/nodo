@@ -170,7 +170,7 @@ std::string KeyPair::publicIdentity() const {
 
     oss << "KeyIdentity{"
         << "algorithm=" << cryptoAlgorithmToString(m_publicKey.algorithm())
-        << ";publicKeyFingerprint=" << m_publicKey.fingerprint()
+        << ";publicKeyFingerprint=" << m_publicKey.fingerprint().toHex()
         << ";address=" << address().value()
         << "}";
 
@@ -185,7 +185,8 @@ std::string KeyPair::serializePublic() const {
     std::ostringstream oss;
 
     oss << "KeyPairPublic{"
-        << "publicKey=" << m_publicKey.serialize()
+        << "algorithm=" << cryptoAlgorithmToString(m_publicKey.algorithm())
+        << ";publicKey=" << m_publicKey.keyMaterial()
         << ";address=" << address().value()
         << "}";
 
@@ -195,7 +196,7 @@ std::string KeyPair::serializePublic() const {
 std::string KeyPair::signingChallenge(
     const PublicKey& publicKey
 ) {
-    return "NODO_KEYPAIR_CHALLENGE_V1|" + publicKey.serialize();
+    return "NODO_KEYPAIR_CHALLENGE_V2" + publicKey.encode();
 }
 
 } // namespace nodo::crypto

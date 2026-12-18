@@ -52,7 +52,7 @@ void checkHandshake(const std::string &payload) {
     const auto challenge = Manager::challengeFromEnvelope(
         config, envelope(p2p::NetworkMessageType::PEER_CHALLENGE),
         fuzz::kHandshakeTime);
-    fuzz::require(!challenge.has_value() || challenge->serialize() == payload,
+    fuzz::require(!challenge.has_value() || challenge->encode() == payload,
                   "PeerHandshakeManager::challengeFromEnvelope",
                   "accepted input is not canonical");
     const p2p::NetworkEnvelope hello =
@@ -75,7 +75,7 @@ void checkHandshake(const std::string &payload) {
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
                                       std::size_t size) {
-  const auto input = fuzz::select(data, size, 20);
+  const auto input = fuzz::select(data, size, 19);
   if (!input.has_value()) {
     return 0;
   }
@@ -200,38 +200,37 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
   case 16: {
     const std::string text = input->text();
     const auto entries =
-        fuzz::decode("PeerExchangeService::deserializePayload", [&] {
-          return p2p::PeerExchangeService::deserializePayload(text);
+        fuzz::decode("PeerExchangeService::decodePayload", [&] {
+          return p2p::PeerExchangeService::decodePayload(text);
         });
     fuzz::require(entries.has_value(),
-                  "PeerExchangeService::deserializePayload",
+                  "PeerExchangeService::decodePayload",
                   "malformed input must return no entries, not throw");
     fuzz::require(entries->empty() ||
-                      p2p::PeerExchangeService::serializePayload(*entries) ==
+                      p2p::PeerExchangeService::encodePayload(*entries) ==
                           text,
-                  "PeerExchangeService::deserializePayload",
+                  "PeerExchangeService::decodePayload",
                   "accepted input is not canonical");
     break;
   }
   case 17: {
-    const auto datagram = fuzz::decode("DiscoveryDatagram::parse", [&] {
-      return p2p::DiscoveryDatagram::parse(input->text());
+    const std::string text = input->text();
+    const auto datagram = fuzz::decode("DiscoveryDatagram::decode", [&] {
+      return p2p::DiscoveryDatagram::decode(text);
     });
-    fuzz::require(datagram.has_value(), "DiscoveryDatagram::parse",
+    fuzz::require(datagram.has_value(), "DiscoveryDatagram::decode",
                   "malformed input must return nullopt, not throw");
     fuzz::require(!datagram->has_value() ||
                       ((*datagram)->neighbors.size() <=
                            p2p::DiscoveryDatagram::MAX_NEIGHBORS &&
                        (*datagram)->senderTcpPort > 0 &&
                        (*datagram)->senderUdpPort > 0),
-                  "DiscoveryDatagram::parse", "an accepted field is invalid");
+                  "DiscoveryDatagram::decode", "an accepted field is invalid");
+    fuzz::require(!datagram->has_value() || (*datagram)->encode() == text,
+                  "DiscoveryDatagram::decode",
+                  "accepted input is not canonical");
     break;
   }
-  case 18:
-    (void)fuzz::decode("DiscoveryPeerInfo::deserialize", [&] {
-      return p2p::DiscoveryPeerInfo::deserialize(input->text());
-    });
-    break;
   default:
     checkHandshake(input->text());
     break;

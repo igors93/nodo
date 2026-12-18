@@ -99,7 +99,7 @@ public:
 
   // A transaction found in the persistent mempool directory that is not
   // yet present in the caller's live mempool, paired with its canonical
-  // gossip-wire payload (identical format to serializeForGossip()).
+  // gossip payload (see encodeForGossip()).
   struct PendingLocalTransaction {
     core::Transaction transaction;
     std::string gossipPayload;
@@ -133,22 +133,20 @@ public:
                       const crypto::Hash256 &transactionId);
 
   /*
-   * Serialize a signed transaction to the gossip wire format (same as the
-   * on-disk NODO_MEMPOOL_TRANSACTION_V3 schema). The transaction is
-   * self-contained; the key parameter is checked against its signature.
+   * Encodes a signed transaction as the MEMPOOL_TRANSACTION gossip object:
+   * the transaction's canonical bytes and the acceptance time.
    *
    * Returns an empty string if the transaction is unsigned or invalid.
    */
-  static std::string serializeForGossip(const core::Transaction &transaction,
-                                        const crypto::PublicKey &publicKey,
-                                        std::int64_t acceptedAt);
+  static std::string encodeForGossip(const core::Transaction &transaction,
+                                     std::int64_t acceptedAt);
 
   /*
    * Decode and authenticate a gossip payload. Admission remains the caller's
    * responsibility so network gossip uses TransactionAdmissionValidator with
    * the current account and protocol-domain state before touching the mempool.
    */
-  static std::optional<DecodedGossipTransaction> deserializeGossip(
+  static std::optional<DecodedGossipTransaction> decodeGossip(
       const std::string &payload, const crypto::CryptoPolicy &policy,
       crypto::SecurityContext context, const std::string &expectedChainId);
 
@@ -159,7 +157,7 @@ public:
    * Files that fail to decode are skipped rather than aborting the scan.
    * The caller remains responsible for admission (TransactionAdmissionPolicy
    * / TransactionAdmissionValidator) before touching the mempool, exactly
-   * as for deserializeGossip().
+   * as for decodeGossip().
    */
   static std::vector<PendingLocalTransaction> collectTransactionsPendingGossip(
       const NodeDataDirectoryConfig &directoryConfig,

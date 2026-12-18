@@ -1,5 +1,6 @@
 // P1 tests: ProtocolEvidence field limits, strict deserialize, duplicate/unknown field rejection.
 #include "economics/ProtocolEvidence.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <stdexcept>
@@ -12,13 +13,13 @@ using nodo::economics::ProtocolEvidenceType;
 
 ProtocolEvidence validEvidence() {
     return ProtocolEvidence(
-        "evid-001",
+        nodo::test::testHash("evid-001"),
         ProtocolEvidenceType::P2P_INVALID_MESSAGE,
         "peer-node-01",
         "local-node-01",
         100, 1,
         "p2p.inbound-validation",
-        "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+        nodo::test::hexHash("abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"),
         "Peer sent malformed envelope.",
         1000000
     );
@@ -27,18 +28,19 @@ ProtocolEvidence validEvidence() {
 // Test 8: ProtocolEvidence rejects empty evidenceId.
 void testRejectsEmptyEvidenceId() {
     const ProtocolEvidence e(
-        "", ProtocolEvidenceType::P2P_INVALID_MESSAGE,
-        "subject", "source", 0, 0, "rule", "digest", "reason", 0
+        nodo::crypto::Hash256(), ProtocolEvidenceType::P2P_INVALID_MESSAGE,
+        "subject", "source", 0, 0, "rule", nodo::test::testHash("digest"), "reason", 0
     );
     assert(!e.isValid());
 }
 
-// Test 9: ProtocolEvidence rejects evidenceId exceeding 128 chars.
+// Test 9: Oversized hex strings cannot parse into a 32-byte evidenceId, and zero ID is invalid.
 void testRejectsOversizedEvidenceId() {
     const std::string longId(129, 'a');
+    assert(!nodo::crypto::Hash256::fromHex(longId).has_value());
     const ProtocolEvidence e(
-        longId, ProtocolEvidenceType::P2P_INVALID_MESSAGE,
-        "subject", "source", 0, 0, "rule", "digest", "reason", 0
+        nodo::crypto::Hash256(), ProtocolEvidenceType::P2P_INVALID_MESSAGE,
+        "subject", "source", 0, 0, "rule", nodo::test::testHash("digest"), "reason", 0
     );
     assert(!e.isValid());
 }
@@ -46,9 +48,9 @@ void testRejectsOversizedEvidenceId() {
 // Test 10: ProtocolEvidence rejects empty payloadDigest.
 void testRejectsEmptyPayloadDigest() {
     const ProtocolEvidence e(
-        "evid-001", ProtocolEvidenceType::P2P_INVALID_MESSAGE,
+        nodo::test::testHash("evid-001"), ProtocolEvidenceType::P2P_INVALID_MESSAGE,
         "subject", "source", 0, 0, "rule",
-        "",  // empty payloadDigest
+        nodo::crypto::Hash256(),  // empty payloadDigest
         "reason", 0
     );
     assert(!e.isValid());
@@ -58,8 +60,8 @@ void testRejectsEmptyPayloadDigest() {
 void testRejectsOversizedReason() {
     const std::string longReason(513, 'x');
     const ProtocolEvidence e(
-        "evid-001", ProtocolEvidenceType::P2P_INVALID_MESSAGE,
-        "subject", "source", 0, 0, "rule", "digest",
+        nodo::test::testHash("evid-001"), ProtocolEvidenceType::P2P_INVALID_MESSAGE,
+        "subject", "source", 0, 0, "rule", nodo::test::testHash("digest"),
         longReason, 0
     );
     assert(!e.isValid());
@@ -69,8 +71,8 @@ void testRejectsOversizedReason() {
 void testSerializeDeserializeRoundTrip() {
     const ProtocolEvidence original = validEvidence();
     assert(original.isValid());
-    const std::string serialized = original.serialize();
-    const ProtocolEvidence decoded = ProtocolEvidence::deserialize(serialized);
+    const std::string serialized = original.encode();
+    const ProtocolEvidence decoded = ProtocolEvidence::decode(serialized);
     assert(decoded.isValid());
     assert(decoded.evidenceId() == original.evidenceId());
     assert(decoded.subjectId() == original.subjectId());
@@ -86,7 +88,7 @@ void testDeserializeRejectsUnknownField() {
         "ProtocolEvidence{evidenceId=x;unknownField=value}";
     bool threw = false;
     try {
-        ProtocolEvidence::deserialize(malformed);
+        ProtocolEvidence::decode(malformed);
     } catch (const std::invalid_argument&) {
         threw = true;
     }
@@ -99,26 +101,23 @@ void testDeserializeRejectsDuplicateField() {
         "ProtocolEvidence{evidenceId=a;evidenceId=b}";
     bool threw = false;
     try {
-        ProtocolEvidence::deserialize(withDuplicate);
+        ProtocolEvidence::decode(withDuplicate);
     } catch (const std::invalid_argument&) {
         threw = true;
     }
     assert(threw);
 }
 
-// Test 15: Deserialize rejects unknown evidenceType.
+// Test 15: Decode rejects unknown evidenceType enum tag.
 void testDeserializeRejectsUnknownEvidenceType() {
     const ProtocolEvidence original = validEvidence();
-    std::string serialized = original.serialize();
-    // Replace known type with garbage.
-    const std::string oldType = "evidenceType=P2P_INVALID_MESSAGE";
-    const std::string newType = "evidenceType=NOT_A_REAL_TYPE";
-    const std::size_t pos = serialized.find(oldType);
-    assert(pos != std::string::npos);
-    serialized.replace(pos, oldType.size(), newType);
+    std::string serialized = original.encode();
+    // Binary prefix (8) + evidenceId (32) = offset 40 is evidenceType (u8).
+    assert(serialized.size() > 40);
+    serialized[40] = static_cast<char>(99);
     bool threw = false;
     try {
-        ProtocolEvidence::deserialize(serialized);
+        ProtocolEvidence::decode(serialized);
     } catch (const std::invalid_argument&) {
         threw = true;
     }
@@ -127,42 +126,31 @@ void testDeserializeRejectsUnknownEvidenceType() {
 
 void testRejectsUnsafeSerializedReasonDelimiter() {
     const ProtocolEvidence e(
-        "evid-001", ProtocolEvidenceType::P2P_INVALID_MESSAGE,
-        "subject", "source", 0, 0, "rule", "digest",
+        nodo::test::testHash("evid-001"), ProtocolEvidenceType::P2P_INVALID_MESSAGE,
+        "subject", "source", 0, 0, "rule", nodo::test::testHash("digest"),
         "reason;injectedField=value", 0
     );
     assert(!e.isValid());
 }
 
 void testDeserializeRejectsBlockHeightWithTrailingText() {
-    std::string serialized = validEvidence().serialize();
-    const std::string target = "blockHeight=100";
-    const std::string replacement = "blockHeight=100abc";
-    const std::size_t pos = serialized.find(target);
-    assert(pos != std::string::npos);
-    serialized.replace(pos, target.size(), replacement);
-
+    const std::string serialized = validEvidence().encode() + std::string(1, '\0');
     bool threw = false;
     try {
-        ProtocolEvidence::deserialize(serialized);
-    } catch (const std::invalid_argument&) {
+        ProtocolEvidence::decode(serialized);
+    } catch (const std::exception&) {
         threw = true;
     }
     assert(threw);
 }
 
 void testDeserializeRejectsCreatedAtWithTrailingText() {
-    std::string serialized = validEvidence().serialize();
-    const std::string target = "createdAt=1000000";
-    const std::string replacement = "createdAt=1000000abc";
-    const std::size_t pos = serialized.find(target);
-    assert(pos != std::string::npos);
-    serialized.replace(pos, target.size(), replacement);
-
+    const std::string encoded = validEvidence().encode();
+    const std::string truncated = encoded.substr(0, encoded.size() - 1);
     bool threw = false;
     try {
-        ProtocolEvidence::deserialize(serialized);
-    } catch (const std::invalid_argument&) {
+        ProtocolEvidence::decode(truncated);
+    } catch (const std::exception&) {
         threw = true;
     }
     assert(threw);

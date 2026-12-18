@@ -16,7 +16,6 @@
 #include "node/SlashingEvidenceMessages.hpp"
 #include "node/VerifiedSlashingEvidenceAdmission.hpp"
 #include "p2p/NetworkEnvelope.hpp"
-#include "serialization/BlockCodec.hpp"
 #include "serialization/ProtocolMessageCodec.hpp"
 
 #include <algorithm>
@@ -30,9 +29,6 @@
 namespace nodo::consensus {
 
 namespace {
-
-static const std::string kCanonicalPayloadPrefix =
-    "NODO_CANONICAL_PROTOCOL_HEX_V1:";
 
 std::int64_t effectiveMinimumFee(const node::NodeRuntime &runtime) {
   const std::uint64_t raw = runtime.effectiveMinimumFeeRawUnits();
@@ -401,7 +397,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
 
     // Broadcast the finalized record to lagging peers.
     m_gossip.broadcast(p2p::NetworkMessageType::FINALIZED_BLOCK_ARTIFACT,
-                       finResult.record().serialize(), now);
+                       finResult.record().encode(), now);
 
     const std::uint64_t nextHeight = height + 1;
     // Reset per-height BFT state.
@@ -454,7 +450,7 @@ ConsensusTickResult ConsensusEventLoop::drainVotesAndCollect(std::int64_t now) {
 
       try {
         ValidatorVoteRecord vote =
-            ValidatorVoteRecord::deserialize(envelope.payload());
+            ValidatorVoteRecord::decode(envelope.payload());
 
         if (!vote.isStructurallyValid(m_policy))
           continue;
@@ -486,7 +482,7 @@ ConsensusTickResult ConsensusEventLoop::drainVotesAndCollect(std::int64_t now) {
     const node::DoubleVoteDetectionResult detected =
         node::DoubleVoteDetector::detect(pool, *m_evidencePool, m_policy, now);
     result.evidenceAccepted += detected.evidenceSubmitted;
-    for (const std::string &evidenceId : detected.newEvidenceIds) {
+    for (const crypto::Hash256 &evidenceId : detected.newEvidenceIds) {
       const DoubleVoteEvidence *evidence =
           m_evidencePool->doubleVoteEvidenceById(evidenceId);
       if (evidence != nullptr) {
@@ -563,11 +559,11 @@ void ConsensusEventLoop::drainSlashingEvidence(std::int64_t now,
 
     ++result.evidenceAccepted;
     if (const DoubleVoteEvidence *evidence =
-            m_evidencePool->doubleVoteEvidenceById(admitted.evidenceId())) {
+            m_evidencePool->doubleVoteEvidenceById(*admitted.evidenceId())) {
       broadcastSlashingEvidence(*evidence, now);
     } else if (const ProposerEquivocationEvidence *evidence =
                    m_evidencePool->proposerEquivocationEvidenceById(
-                       admitted.evidenceId())) {
+                       *admitted.evidenceId())) {
       broadcastSlashingEvidence(*evidence, now);
     }
   }
@@ -582,7 +578,7 @@ void ConsensusEventLoop::broadcastSlashingEvidence(
     return;
 
   m_gossip.broadcast(p2p::NetworkMessageType::SLASHING_EVIDENCE_ANNOUNCE,
-                     announcement.serialize(), now);
+                     announcement.encode(), now);
 }
 
 void ConsensusEventLoop::broadcastSlashingEvidence(
@@ -594,7 +590,7 @@ void ConsensusEventLoop::broadcastSlashingEvidence(
     return;
 
   m_gossip.broadcast(p2p::NetworkMessageType::SLASHING_EVIDENCE_ANNOUNCE,
-                     announcement.serialize(), now);
+                     announcement.encode(), now);
 }
 
 void ConsensusEventLoop::admitAndBroadcastProposerEquivocationEvidence(
@@ -675,7 +671,7 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
 
     try {
       const node::SignedBlockProposalMessage proposal =
-          node::SignedBlockProposalMessage::deserialize(envelope.payload());
+          node::SignedBlockProposalMessage::decode(envelope.payload());
 
       if (!proposal.isValid() || proposal.blockIndex() != state.height()) {
         continue;
@@ -699,7 +695,7 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
       }
 
       const core::Block block =
-          serialization::BlockCodec::deserialize(proposal.serializedBlock());
+          core::Block::decode(proposal.blockBytes());
 
       if (!block.isValid() || block.index() != proposal.blockIndex() ||
           block.hash() != proposal.blockHash() ||
@@ -717,7 +713,7 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
                                               ? envelope.createdAt()
                                               : proposal.proposedAt();
           const ProposerEquivocationEvidence evidence(
-              m_pendingCandidate->proposal.serialize(), proposal.serialize(),
+              m_pendingCandidate->proposal.encode(), proposal.encode(),
               proposal.proposerAddress(), proposal.blockIndex(),
               proposal.round(), m_pendingCandidate->proposal.blockHash(),
               proposal.blockHash(), detectedAt);

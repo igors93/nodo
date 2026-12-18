@@ -118,7 +118,7 @@ public:
         const EpochEmissionPolicy& policy,
         const std::vector<ValidationWorkRecord>& workRecords,
         const std::vector<ValidatorScoreRecord>& scoreRecords,
-        const std::string& acceptedBlockHash,
+        const crypto::Hash256& acceptedBlockHash,
         std::int64_t timestamp
     );
 
@@ -146,7 +146,8 @@ private:
         std::uint64_t denominator
     );
 
-    static std::string buildWorkSummaryHash(
+    // H("WORK-SUMMARY", epoch || validator || weights || policy version).
+    static crypto::Hash256 buildWorkSummaryHash(
         std::uint64_t epochId,
         const std::string& validatorAddress,
         std::uint64_t acceptedWorkWeight,

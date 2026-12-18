@@ -1,8 +1,10 @@
 #ifndef NODO_CORE_COIN_LOT_HPP
 #define NODO_CORE_COIN_LOT_HPP
 
+#include "crypto/Hash256.hpp"
 #include "utils/Amount.hpp"
 
+#include <string_view>
 #include <cstdint>
 #include <string>
 
@@ -42,8 +44,8 @@ std::string coinLotStatusToString(CoinLotStatus status);
 class CoinLot {
 public:
     CoinLot(
-        std::string id,
-        std::string originMintRecordId,
+        crypto::Hash256 id,
+        crypto::Hash256 originMintRecordId,
         std::string ownerAddress,
         utils::Amount amount,
         CoinLotStatus status,
@@ -52,8 +54,8 @@ public:
         std::int64_t timestamp
     );
 
-    const std::string& id() const;
-    const std::string& originMintRecordId() const;
+    const crypto::Hash256& id() const;
+    const crypto::Hash256& originMintRecordId() const;
     const std::string& ownerAddress() const;
     utils::Amount amount() const;
     CoinLotStatus status() const;
@@ -81,11 +83,15 @@ public:
     void markSpent();
     void markSlashed();
 
-    std::string serialize() const;
+
+    // Canonical bytes of the runtime binary profile (ADR 0016).
+    std::string encode() const;
+    // Throws for anything but the canonical bytes of one valid object.
+    static CoinLot decode(std::string_view bytes);
 
 private:
-    std::string m_id;
-    std::string m_originMintRecordId;
+    crypto::Hash256 m_id;
+    crypto::Hash256 m_originMintRecordId;
     std::string m_ownerAddress;
     utils::Amount m_amount;
     CoinLotStatus m_status;

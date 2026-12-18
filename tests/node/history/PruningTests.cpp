@@ -317,47 +317,37 @@ void testLegacyLightPolicyIsNeutralized(const HistoryChainFixture &chain) {
 
 void testExplicitMigration(const HistoryChainFixture &chain) {
   const DirectoryCopy copy(chain, "migration");
-  storage::AtomicFile::writeTextFile(
-      copy.directory().storageSchemaVersionPath(),
-      storage::StorageSchemaVersion(
-          storage::StorageSchemaVersion::nodeDataDirectorySchemaId(), 1, 1)
-          .toFileContents());
-  require(StorageMigration::schemaVersion(copy.directory()) == 1 &&
-              !StorageMigration::supportsHistoryLayout(copy.directory()),
-          "a version 1 directory is recognised");
-  require(HistoryPruningEngine::run(copy.directory(),
-                                    HistoryChainFixture::genesis(),
-                                    normalOptions(),
-                                    HistoryChainFixture::kBaseTimestamp + 1)
-                  .status == PruningRunStatus::REJECTED,
-          "history writes require an explicit migration");
+  require(StorageMigration::schemaVersion(copy.directory()) ==
+                  storage::StorageSchemaVersion::currentNodeDataDirectoryVersion() &&
+              StorageMigration::supportsHistoryLayout(copy.directory()),
+          "a current version 3 directory supports the history layout");
+  const StorageMigrationResult current = StorageMigration::migrate(copy.directory());
+  require(current.success && current.fromVersion == 3 &&
+              current.toVersion == 3 && current.actions.empty(),
+          "migration is idempotent on a current directory");
 
-  const NodeDataDirectoryReadResult runtime =
-      NodeDataDirectory::loadManifest(copy.directory());
-  require(runtime.loaded(), "a v1 directory still loads");
-  const NodePruningManifest legacy(
-      NodePruningConfig::fullMode(2), runtime.manifest().chainId(),
-      runtime.manifest().genesisConfigId(),
-      runtime.manifest().latestBlockHeight(),
-      runtime.manifest().latestBlockHash(),
-      runtime.manifest().latestStateRoot(), 0,
-      runtime.manifest().latestBlockHeight(), nodo::test::repeatedHash('d'), 0, 3,
-      HistoryChainFixture::kBaseTimestamp);
-  storage::AtomicFile::writeTextFile(copy.directory().pruningManifestPath(),
-                                     legacy.toFileContents());
-
-  const StorageMigrationResult migrated = StorageMigration::migrate(copy.directory());
-  require(migrated.success && migrated.fromVersion == 1 &&
-              migrated.toVersion == 2,
-          "migration upgrades v1 to v2: " + migrated.reason);
-  require(!std::filesystem::exists(copy.directory().pruningManifestPath()),
-          "the legacy manifest is retired");
-  const auto converted = HistoryPruningEngine::loadManifest(copy.directory());
-  require(converted && converted->mode == NodeStorageMode::NORMAL &&
-              converted->prunedLegacySnapshots == 3,
-          "the legacy manifest is converted");
-  const StorageMigrationResult again = StorageMigration::migrate(copy.directory());
-  require(again.success && again.actions.empty(), "migration is idempotent");
+  for (const std::uint64_t legacyVersion : {std::uint64_t{1}, std::uint64_t{2}}) {
+    storage::AtomicFile::writeTextFile(
+        copy.directory().storageSchemaVersionPath(),
+        storage::StorageSchemaVersion(
+            storage::StorageSchemaVersion::nodeDataDirectorySchemaId(),
+            legacyVersion, legacyVersion)
+            .toFileContents());
+    require(StorageMigration::schemaVersion(copy.directory()) == 0 &&
+                !StorageMigration::supportsHistoryLayout(copy.directory()),
+            "legacy text-format schema directory is rejected");
+    require(HistoryPruningEngine::run(copy.directory(),
+                                      HistoryChainFixture::genesis(),
+                                      normalOptions(),
+                                      HistoryChainFixture::kBaseTimestamp + 1)
+                    .status == PruningRunStatus::REJECTED,
+            "history writes refuse legacy schema directories");
+    require(!NodeDataDirectory::loadManifest(copy.directory()).loaded(),
+            "legacy schema directory refuses to load");
+    const StorageMigrationResult refused = StorageMigration::migrate(copy.directory());
+    require(!refused.success,
+            "legacy text-format directories have no in-place migration");
+  }
 }
 
 } // namespace

@@ -5,6 +5,7 @@
 
 #include "crypto/Hash256.hpp"
 
+#include <string_view>
 #include <cstdint>
 #include <string>
 
@@ -72,11 +73,11 @@ public:
         std::int32_t newScore,
         ValidatorPenaltyReason reason,
         ValidatorPenaltyAction action,
-        std::string evidenceHash,
+        crypto::Hash256 evidenceHash,
         crypto::Hash256 firstBlockHash,
         crypto::Hash256 conflictingBlockHash,
-        std::string firstSignatureDigest,
-        std::string conflictingSignatureDigest,
+        crypto::Hash256 firstSignatureDigest,
+        crypto::Hash256 conflictingSignatureDigest,
         std::int64_t timestamp
     );
 
@@ -87,26 +88,28 @@ public:
     std::int32_t newScore() const;
     ValidatorPenaltyReason reason() const;
     ValidatorPenaltyAction action() const;
-    const std::string& evidenceHash() const;
+    const crypto::Hash256& evidenceHash() const;
     const crypto::Hash256& firstBlockHash() const;
     const crypto::Hash256& conflictingBlockHash() const;
-    const std::string& firstSignatureDigest() const;
-    const std::string& conflictingSignatureDigest() const;
+    const crypto::Hash256& firstSignatureDigest() const;
+    const crypto::Hash256& conflictingSignatureDigest() const;
     std::int64_t timestamp() const;
 
     std::int32_t scorePenalty() const;
 
     bool isValid() const;
 
-    std::string deterministicId() const;
 
     ValidatorScoreRecord createScoreRecord() const;
 
-    std::string serialize() const;
 
-    static ValidatorPenaltyRecord deserialize(
-        const std::string& serialized
-    );
+    // Canonical bytes of the runtime binary profile (ADR 0016).
+    std::string encode() const;
+    // Throws for anything but the canonical bytes of one valid object.
+    static ValidatorPenaltyRecord decode(std::string_view bytes);
+    // H("VALIDATOR-PENALTY", encode()).
+    crypto::Hash256 deterministicId() const;
+
 
 private:
     static bool isScoreInRange(
@@ -120,11 +123,11 @@ private:
     std::int32_t m_newScore;
     ValidatorPenaltyReason m_reason;
     ValidatorPenaltyAction m_action;
-    std::string m_evidenceHash;
+    crypto::Hash256 m_evidenceHash;
     crypto::Hash256 m_firstBlockHash;
     crypto::Hash256 m_conflictingBlockHash;
-    std::string m_firstSignatureDigest;
-    std::string m_conflictingSignatureDigest;
+    crypto::Hash256 m_firstSignatureDigest;
+    crypto::Hash256 m_conflictingSignatureDigest;
     std::int64_t m_timestamp;
 };
 

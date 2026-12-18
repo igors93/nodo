@@ -31,7 +31,7 @@ public:
   // Snapshots every proposal's status before a block is applied, so
   // newly-executed treasury spends can be detected afterward by diffing
   // against GovernanceExecutor's post-block state.
-  static std::map<std::string, GovernanceProposalStatus>
+  static std::map<crypto::Hash256, GovernanceProposalStatus>
   snapshotStatuses(const GovernanceExecutor &governance);
 
   // Returns evidence for every treasury-spend proposal that transitioned to
@@ -44,7 +44,7 @@ public:
   // consensus-critical state.
   static std::vector<economics::TreasuryExecutionEvidence>
   buildForNewlyExecuted(
-      const std::map<std::string, GovernanceProposalStatus> &statusesBefore,
+      const std::map<crypto::Hash256, GovernanceProposalStatus> &statusesBefore,
       const GovernanceExecutor &governanceAfter,
       const config::NetworkParameters &networkParameters);
 };

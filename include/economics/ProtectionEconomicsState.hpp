@@ -1,6 +1,7 @@
 #ifndef NODO_ECONOMICS_PROTECTION_ECONOMICS_STATE_HPP
 #define NODO_ECONOMICS_PROTECTION_ECONOMICS_STATE_HPP
 
+#include "crypto/Hash256.hpp"
 #include "core/CoinLot.hpp"
 #include "utils/Amount.hpp"
 
@@ -46,7 +47,7 @@ public:
     );
 
     void applyGenesisReward(
-        const std::string& rewardId,
+        const crypto::Hash256& rewardId,
         const std::string& validatorAddress,
         utils::Amount amount,
         std::uint64_t createdAtBlock,

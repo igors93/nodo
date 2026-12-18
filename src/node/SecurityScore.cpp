@@ -1,4 +1,5 @@
 #include "node/SecurityScore.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
 #include <sstream>
@@ -34,7 +35,7 @@ SecurityScoreRecord::SecurityScoreRecord()
       m_maturityScore(0),
       m_penaltyScore(0),
       m_reason(""),
-      m_sourceLockedStakeId("") {}
+      m_sourceLockedStakeId() {}
 
 SecurityScoreRecord::SecurityScoreRecord(
     std::string validatorAddress,
@@ -45,7 +46,7 @@ SecurityScoreRecord::SecurityScoreRecord(
     std::uint16_t maturityScore,
     std::uint16_t penaltyScore,
     std::string reason,
-    std::string sourceLockedStakeId
+    crypto::Hash256 sourceLockedStakeId
 )
     : m_validatorAddress(std::move(validatorAddress)),
       m_blockHeight(blockHeight),
@@ -89,7 +90,7 @@ const std::string& SecurityScoreRecord::reason() const {
     return m_reason;
 }
 
-const std::string& SecurityScoreRecord::sourceLockedStakeId() const {
+const crypto::Hash256& SecurityScoreRecord::sourceLockedStakeId() const {
     return m_sourceLockedStakeId;
 }
 
@@ -99,7 +100,7 @@ bool SecurityScoreRecord::isValid() const {
         m_score < SECURITY_SCORE_MIN ||
         m_score > SECURITY_SCORE_MAX ||
         m_reason != SecurityScoreCalculator::LOCKED_STAKE_REWARD_REASON ||
-        m_sourceLockedStakeId.empty()) {
+        m_sourceLockedStakeId.isZero()) {
         return false;
     }
 
@@ -117,22 +118,22 @@ bool SecurityScoreRecord::isValid() const {
     return m_score == clampScore(adjustedScore);
 }
 
-std::string SecurityScoreRecord::serialize() const {
-    std::ostringstream oss;
+std::string SecurityScoreRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_validatorAddress);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt16(m_score);
+  writer.writeUInt16(m_lockedStakeScore);
+  writer.writeUInt16(m_participationScore);
+  writer.writeUInt16(m_maturityScore);
+  writer.writeUInt16(m_penaltyScore);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceLockedStakeId);
+  return writer.byteString();
+}
 
-    oss << "SecurityScoreRecord{"
-        << "validatorAddress=" << m_validatorAddress
-        << ";blockHeight=" << m_blockHeight
-        << ";score=" << m_score
-        << ";lockedStakeScore=" << m_lockedStakeScore
-        << ";participationScore=" << m_participationScore
-        << ";maturityScore=" << m_maturityScore
-        << ";penaltyScore=" << m_penaltyScore
-        << ";reason=" << m_reason
-        << ";sourceLockedStakeId=" << m_sourceLockedStakeId
-        << "}";
-
-    return oss.str();
+crypto::Hash256 SecurityScoreRecord::digest() const {
+  return crypto::taggedHash("AUDIT/SecurityScoreRecord", encode());
 }
 
 std::uint16_t SecurityScoreCalculator::lockedStakePoints(
@@ -238,7 +239,7 @@ bool SecurityScoreCalculator::sameRecords(
     }
 
     for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].serialize() != right[index].serialize()) {
+        if (left[index].encode() != right[index].encode()) {
             return false;
         }
     }

@@ -1,6 +1,6 @@
 #include "economics/EpochTreasuryReport.hpp"
 
-#include "crypto/CheckedHash.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -11,42 +11,18 @@ namespace nodo::economics {
 
 namespace {
 
-// Compute a deterministic SHA-256 digest over the canonical spend record set.
-// Records are sorted by spendId before hashing so that insertion order does
-// not affect the digest.
-std::string computeSpendRecordsDigest(
+// Digest of the spend records in ID order, so that insertion order does not
+// affect it. An empty set has its own well-defined value.
+crypto::Hash256 computeSpendRecordsDigest(
     const std::vector<TreasurySpendRecord>& records
 ) {
-    if (records.empty()) {
-        // Canonical empty digest: hash of the empty string.
-        return crypto::checkedHashCString("treasury-spend-records:empty");
-    }
-
-    // Sort records by spendId for canonical ordering.
-    std::vector<const TreasurySpendRecord*> sorted;
-    sorted.reserve(records.size());
-    for (const auto& rec : records) {
-        sorted.push_back(&rec);
-    }
+    std::vector<TreasurySpendRecord> sorted = records;
     std::sort(sorted.begin(), sorted.end(),
-        [](const TreasurySpendRecord* a, const TreasurySpendRecord* b) {
-            return a->spendId() < b->spendId();
+        [](const TreasurySpendRecord& a, const TreasurySpendRecord& b) {
+            return a.spendId() < b.spendId();
         }
     );
-
-    std::ostringstream canonical;
-    canonical << "treasury-spend-records";
-    for (const auto* rec : sorted) {
-        canonical << "|"
-                  << rec->spendId() << ":"
-                  << rec->proposalId() << ":"
-                  << rec->recipientAddress() << ":"
-                  << rec->amount().rawUnits() << ":"
-                  << rec->executedAtBlock() << ":"
-                  << rec->epoch();
-    }
-
-    return crypto::checkedHashCString(canonical.str());
+    return serialization::listDigest("TREASURY/SPEND-RECORDS", sorted);
 }
 
 } // namespace
@@ -99,7 +75,7 @@ EpochTreasuryReport EpochTreasuryReport::fromStoredFields(
     std::uint64_t epoch,
     utils::Amount treasurySpendTotal,
     std::size_t spendRecordCount,
-    std::string spendRecordsDigest
+    crypto::Hash256 spendRecordsDigest
 ) {
     EpochTreasuryReport r;
     r.m_epoch = epoch;
@@ -116,7 +92,7 @@ std::uint64_t EpochTreasuryReport::epoch() const { return m_epoch; }
 utils::Amount EpochTreasuryReport::treasurySpendTotal() const { return m_treasurySpendTotal; }
 std::size_t EpochTreasuryReport::spendRecordCount() const { return m_spendRecordCount; }
 const std::vector<TreasurySpendRecord>& EpochTreasuryReport::spendRecords() const { return m_spendRecords; }
-const std::string& EpochTreasuryReport::spendRecordsDigest() const { return m_spendRecordsDigest; }
+const crypto::Hash256& EpochTreasuryReport::spendRecordsDigest() const { return m_spendRecordsDigest; }
 bool EpochTreasuryReport::hasSpendRecords() const { return m_hasSpendRecords; }
 bool EpochTreasuryReport::isValid() const { return m_valid; }
 const std::string& EpochTreasuryReport::rejectionReason() const { return m_rejectionReason; }
@@ -128,7 +104,7 @@ std::string EpochTreasuryReport::serialize() const {
         << ";treasurySpendTotalRaw=" << m_treasurySpendTotal.rawUnits()
         << ";spendRecordCount=" << m_spendRecordCount
         << ";valid=" << (m_valid ? "1" : "0")
-        << ";spendRecordsDigest=" << m_spendRecordsDigest
+        << ";spendRecordsDigest=" << m_spendRecordsDigest.toHex()
         << "}";
     return oss.str();
 }

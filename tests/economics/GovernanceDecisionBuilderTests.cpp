@@ -4,6 +4,7 @@
 
 #include "economics/GovernanceTallyReport.hpp"
 #include "economics/GovernanceVoteSetAudit.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <vector>
@@ -24,7 +25,7 @@ using nodo::utils::Amount;
 
 GovernanceTallyReport tallyFor(std::vector<GovernanceVoteEvidence> votes) {
     const auto audit =
-        GovernanceVoteSetAudit::audit("gov-prop-001", validVotingPolicy(), votes);
+        GovernanceVoteSetAudit::audit(nodo::test::testHash("gov-prop-001"), validVotingPolicy(), votes);
     assert(audit.accepted());
     const auto tally = GovernanceTallyReport::build(audit, validVotingPolicy());
     assert(tally.isValid());

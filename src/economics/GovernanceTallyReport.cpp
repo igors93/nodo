@@ -1,4 +1,5 @@
 #include "economics/GovernanceTallyReport.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <limits>
 #include <sstream>
@@ -8,10 +9,6 @@
 namespace nodo::economics {
 
 namespace {
-
-std::string boolText(bool value) {
-    return value ? "1" : "0";
-}
 
 bool checkedAddRaw(
     std::uint64_t& target,
@@ -70,7 +67,7 @@ GovernanceTallyReport::GovernanceTallyReport()
       m_rejectionReason("GovernanceTallyReport: default-constructed.") {}
 
 GovernanceTallyReport::GovernanceTallyReport(
-    std::string governanceProposalId,
+    crypto::Hash256 governanceProposalId,
     std::string policyVersion,
     std::uint64_t totalVotingPower,
     std::uint64_t yesVotingPower,
@@ -82,7 +79,7 @@ GovernanceTallyReport::GovernanceTallyReport(
     bool quorumMet,
     bool approvalThresholdMet,
     bool approved,
-    std::string tallyProof
+    crypto::Hash256 tallyProof
 )
     : m_governanceProposalId(std::move(governanceProposalId)),
       m_policyVersion(std::move(policyVersion)),
@@ -101,7 +98,7 @@ GovernanceTallyReport::GovernanceTallyReport(
       m_valid(false),
       m_rejectionReason("")
 {
-    if (m_governanceProposalId.empty()) {
+    if (m_governanceProposalId.isZero()) {
         m_rejectionReason =
             "GovernanceTallyReport: governanceProposalId must not be empty.";
         return;
@@ -110,7 +107,7 @@ GovernanceTallyReport::GovernanceTallyReport(
         m_rejectionReason = "GovernanceTallyReport: policyVersion must not be empty.";
         return;
     }
-    if (m_tallyProof.empty()) {
+    if (m_tallyProof.isZero()) {
         m_rejectionReason = "GovernanceTallyReport: tallyProof must not be empty.";
         return;
     }
@@ -169,7 +166,7 @@ GovernanceTallyReport::GovernanceTallyReport(
         return;
     }
 
-    const std::string expectedProof = buildTallyProof(
+    const crypto::Hash256 expectedProof = buildTallyProof(
         m_governanceProposalId,
         m_policyVersion,
         totalVotingPower,
@@ -219,7 +216,7 @@ GovernanceTallyReport GovernanceTallyReport::build(
         return report;
     }
 
-    const std::string governanceProposalId =
+    const crypto::Hash256 governanceProposalId =
         auditResult.canonicalVotes().front()
             .voteRecord()
             .governanceProposalId();
@@ -296,7 +293,7 @@ GovernanceTallyReport GovernanceTallyReport::build(
     }
 
     const bool approved = quorumMet && approvalThresholdMet;
-    const std::string proof = buildTallyProof(
+    const crypto::Hash256 proof = buildTallyProof(
         governanceProposalId,
         votingPolicy.policyVersion(),
         totalPower,
@@ -328,7 +325,7 @@ GovernanceTallyReport GovernanceTallyReport::build(
     );
 }
 
-const std::string& GovernanceTallyReport::governanceProposalId() const {
+const crypto::Hash256& GovernanceTallyReport::governanceProposalId() const {
     return m_governanceProposalId;
 }
 const std::string& GovernanceTallyReport::policyVersion() const {
@@ -360,7 +357,7 @@ bool GovernanceTallyReport::approvalThresholdMet() const {
     return m_approvalThresholdMet;
 }
 bool GovernanceTallyReport::approved() const { return m_approved; }
-const std::string& GovernanceTallyReport::tallyProof() const {
+const crypto::Hash256& GovernanceTallyReport::tallyProof() const {
     return m_tallyProof;
 }
 bool GovernanceTallyReport::isValid() const { return m_valid; }
@@ -368,30 +365,31 @@ const std::string& GovernanceTallyReport::rejectionReason() const {
     return m_rejectionReason;
 }
 
-std::string GovernanceTallyReport::serialize() const {
-    std::ostringstream oss;
-    oss << "GovernanceTallyReport{"
-        << "governanceProposalId=" << m_governanceProposalId
-        << ";policyVersion=" << m_policyVersion
-        << ";totalVotingPowerRaw=" << m_totalVotingPower.rawUnits()
-        << ";yesVotingPowerRaw=" << m_yesVotingPower.rawUnits()
-        << ";noVotingPowerRaw=" << m_noVotingPower.rawUnits()
-        << ";abstainVotingPowerRaw=" << m_abstainVotingPower.rawUnits()
-        << ";voteCount=" << m_voteCount
-        << ";yesCount=" << m_yesCount
-        << ";noCount=" << m_noCount
-        << ";abstainCount=" << m_abstainCount
-        << ";quorumMet=" << boolText(m_quorumMet)
-        << ";approvalThresholdMet=" << boolText(m_approvalThresholdMet)
-        << ";approved=" << boolText(m_approved)
-        << ";tallyProof=" << m_tallyProof
-        << ";valid=" << (m_valid ? "1" : "0")
-        << "}";
-    return oss.str();
+std::string GovernanceTallyReport::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeHash(m_governanceProposalId);
+  writer.writeString(m_policyVersion);
+  writer.writeInt64(m_totalVotingPower.rawUnits());
+  writer.writeInt64(m_yesVotingPower.rawUnits());
+  writer.writeInt64(m_noVotingPower.rawUnits());
+  writer.writeInt64(m_abstainVotingPower.rawUnits());
+  writer.writeUInt64(m_voteCount);
+  writer.writeUInt64(m_yesCount);
+  writer.writeUInt64(m_noCount);
+  writer.writeUInt64(m_abstainCount);
+  writer.writeBool(m_quorumMet);
+  writer.writeBool(m_approvalThresholdMet);
+  writer.writeBool(m_approved);
+  writer.writeHash(m_tallyProof);
+  return writer.byteString();
 }
 
-std::string GovernanceTallyReport::buildTallyProof(
-    const std::string& governanceProposalId,
+crypto::Hash256 GovernanceTallyReport::digest() const {
+  return crypto::taggedHash("ECONOMICS/GovernanceTallyReport", encode());
+}
+
+crypto::Hash256 GovernanceTallyReport::buildTallyProof(
+    const crypto::Hash256& governanceProposalId,
     const std::string& policyVersion,
     std::uint64_t totalVotingPower,
     std::uint64_t yesVotingPower,
@@ -404,19 +402,20 @@ std::string GovernanceTallyReport::buildTallyProof(
     bool approvalThresholdMet,
     bool approved
 ) {
-    return "governance-tally-v1:" +
-           governanceProposalId + ":" +
-           policyVersion + ":" +
-           std::to_string(totalVotingPower) + ":" +
-           std::to_string(yesVotingPower) + ":" +
-           std::to_string(noVotingPower) + ":" +
-           std::to_string(abstainVotingPower) + ":" +
-           std::to_string(yesCount) + ":" +
-           std::to_string(noCount) + ":" +
-           std::to_string(abstainCount) + ":" +
-           boolText(quorumMet) + ":" +
-           boolText(approvalThresholdMet) + ":" +
-           boolText(approved);
+    serialization::CanonicalWriter writer;
+    writer.writeHash(governanceProposalId);
+    writer.writeString(policyVersion);
+    writer.writeUInt64(totalVotingPower);
+    writer.writeUInt64(yesVotingPower);
+    writer.writeUInt64(noVotingPower);
+    writer.writeUInt64(abstainVotingPower);
+    writer.writeUInt64(yesCount);
+    writer.writeUInt64(noCount);
+    writer.writeUInt64(abstainCount);
+    writer.writeBool(quorumMet);
+    writer.writeBool(approvalThresholdMet);
+    writer.writeBool(approved);
+    return crypto::taggedHash("GOVERNANCE/TALLY-PROOF", writer.bytes());
 }
 
 } // namespace nodo::economics

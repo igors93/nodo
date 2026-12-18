@@ -65,18 +65,17 @@ Transaction signedTransfer(std::uint64_t nonce) {
 
 void testSerializeForGossipRoundTrip() {
   const Transaction tx = signedTransfer(1);
-  const PublicKey pk = txKeyPair().publicKey();
 
   const std::string payload =
-      PersistentMempoolStore::serializeForGossip(tx, pk, kTimestamp);
+      PersistentMempoolStore::encodeForGossip(tx, kTimestamp);
 
   requireCondition(!payload.empty(),
-                   "serializeForGossip should produce non-empty payload.");
+                   "encodeForGossip should produce non-empty payload.");
 
   const CryptoPolicy policy = CryptoPolicy::developmentPolicy();
   Mempool mempool;
 
-  const auto decoded = PersistentMempoolStore::deserializeGossip(
+  const auto decoded = PersistentMempoolStore::decodeGossip(
       payload, policy, SecurityContext::USER_TRANSACTION, "nodo-localnet-1");
 
   const bool admitted = decoded.has_value() &&
@@ -94,16 +93,15 @@ void testSerializeForGossipRoundTrip() {
 
 void testGossipDeduplicationViaSeenCache() {
   const Transaction tx = signedTransfer(2);
-  const PublicKey pk = txKeyPair().publicKey();
   const std::string payload =
-      PersistentMempoolStore::serializeForGossip(tx, pk, kTimestamp);
+      PersistentMempoolStore::encodeForGossip(tx, kTimestamp);
 
   requireCondition(!payload.empty(), "Payload should not be empty.");
 
   SeenTransactionCache cache;
 
   // Simulate payload hash as cache key (we use tx id as a proxy here).
-  const std::string cacheKey = tx.id().toHex();
+  const nodo::crypto::Hash256 cacheKey = tx.id();
 
   const bool firstSeen = cache.markSeen(cacheKey, kTimestamp);
   const bool secondSeen = cache.markSeen(cacheKey, kTimestamp + 1);
@@ -117,7 +115,7 @@ void testInvalidGossipPayloadRejected() {
   const CryptoPolicy policy = CryptoPolicy::developmentPolicy();
   Mempool mempool;
 
-  const auto decoded = PersistentMempoolStore::deserializeGossip(
+  const auto decoded = PersistentMempoolStore::decodeGossip(
       "invalid-gossip-payload", policy, SecurityContext::USER_TRANSACTION,
       "nodo-localnet-1");
 
@@ -132,12 +130,11 @@ void testUnsignedTransactionGossipIsEmpty() {
                  Amount::fromRawUnits(500), Amount::fromRawUnits(50), 99,
                  kTimestamp);
 
-  const PublicKey pk = txKeyPair().publicKey();
   const std::string payload =
-      PersistentMempoolStore::serializeForGossip(tx, pk, kTimestamp);
+      PersistentMempoolStore::encodeForGossip(tx, kTimestamp);
 
   requireCondition(payload.empty(),
-                   "serializeForGossip with unsigned tx should return empty.");
+                   "encodeForGossip with unsigned tx should return empty.");
 }
 
 } // namespace

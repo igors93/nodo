@@ -1,4 +1,3 @@
-#include "utils/HashString.hpp"
 #include "utils/SafeScalar.hpp"
 #include "config/NetworkParameters.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
@@ -8,8 +7,8 @@
 #include "core/Block.hpp"
 #include "core/LedgerRecord.hpp"
 #include "crypto/AddressDerivation.hpp"
-#include "crypto/hash.h"
 #include "economics/ValidationWorkRecord.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
 #include <set>
@@ -43,14 +42,14 @@ bool isSafeScalar(const std::string &value) {
 core::LedgerRecord
 genesisValidatorLedgerRecord(const GenesisConfig &config,
                              const BootstrapValidatorConfig &validator) {
-  const std::string address = validator.validatorAddress();
-
+  // The target is the genesis ID, so the genesis block commits every account
+  // and parameter of the document, not only its validators.
   economics::ValidationWorkRecord record(
-      address, 1, economics::ValidationWorkType::VALIDATE_BLOCK,
-      economics::ValidationWorkResult::ACCEPTED,
-      "genesis-target-" + config.networkParameters().chainId(),
-      "genesis-validator-" + address, validator.bootstrapWeight(),
-      config.genesisTimestamp());
+      validator.validatorAddress(), 1,
+      economics::ValidationWorkType::VALIDATE_BLOCK,
+      economics::ValidationWorkResult::ACCEPTED, config.deterministicId(),
+      crypto::taggedHash("GENESIS-VALIDATOR", validator.encode()),
+      validator.bootstrapWeight(), config.genesisTimestamp());
 
   return core::LedgerRecord::fromValidationWorkRecord(
       record, config.genesisTimestamp());
@@ -246,51 +245,44 @@ bool NetworkParameters::isValid() const {
   return true;
 }
 
-std::string NetworkParameters::deterministicId() const {
+crypto::Hash256 NetworkParameters::deterministicId() const {
   if (!isValid()) {
-    return "";
+    throw std::logic_error("An invalid NetworkParameters has no identifier.");
   }
-
-  return utils::hashCString(serialize());
+  return crypto::taggedHash("PARAMS", encode());
 }
 
-std::string NetworkParameters::serialize() const {
-  std::ostringstream oss;
-
-  oss << "NetworkParameters{"
-      << "chainId=" << m_chainId << ";networkName=" << m_networkName
-      << ";protocolVersion=" << m_protocolVersion
-      << ";epochDurationSeconds=" << m_epochDurationSeconds
-      << ";minimumValidatorCount=" << m_minimumValidatorCount
-      << ";quorumThresholdNumerator=" << m_quorumThresholdNumerator
-      << ";quorumThresholdDenominator=" << m_quorumThresholdDenominator
-      << ";maxTransactionsPerBlock=" << m_maxTransactionsPerBlock
-      << ";maxPeerCount=" << m_maxPeerCount
-      << ";maxMempoolTransactions=" << m_maxMempoolTransactions
-      << ";minimumFeeRawUnits=" << m_minimumFeeRawUnits
-      << ";targetBlockTimeSeconds=" << m_targetBlockTimeSeconds
-      << ";finalityDepth=" << m_finalityDepth
-      << ";signatureAlgorithm=" << m_signatureAlgorithm
-      << ";storageFormatVersion=" << m_storageFormatVersion
-      << ";proposalTimeoutMs=" << m_proposalTimeoutMs
-      << ";prevoteTimeoutMs=" << m_prevoteTimeoutMs
-      << ";precommitTimeoutMs=" << m_precommitTimeoutMs
-      << ";maxGossipMessagesPerPeerWindow=" << m_maxGossipMessagesPerPeerWindow
-      << ";maxTransactionGossipPerPeerWindow="
-      << m_maxTransactionGossipPerPeerWindow
-      << ";maxTransactionRelayPerSecond=" << m_maxTransactionRelayPerSecond
-      << ";doubleVoteSlashFractionBasisPoints="
-      << m_doubleVoteSlashFractionBasisPoints
-      << ";proposerEquivocationSlashFractionBasisPoints="
-      << m_proposerEquivocationSlashFractionBasisPoints
-      << ";epochSlashCapBasisPoints=" << m_epochSlashCapBasisPoints
-      << ";treasuryTimelockBlocks=" << m_treasuryTimelockBlocks
-      << ";treasuryMaxSpendPerProposalRawUnits="
-      << m_treasuryMaxSpendPerProposalRawUnits
-      << ";treasuryMaxSpendPerEpochRawUnits="
-      << m_treasuryMaxSpendPerEpochRawUnits << "}";
-
-  return oss.str();
+std::string NetworkParameters::encode() const {
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::NETWORK_PARAMETERS);
+  writer.writeString(m_chainId);
+  writer.writeString(m_networkName);
+  writer.writeString(m_protocolVersion);
+  writer.writeUInt64(m_epochDurationSeconds);
+  writer.writeUInt64(m_minimumValidatorCount);
+  writer.writeUInt64(m_quorumThresholdNumerator);
+  writer.writeUInt64(m_quorumThresholdDenominator);
+  writer.writeUInt64(m_maxTransactionsPerBlock);
+  writer.writeUInt64(m_maxPeerCount);
+  writer.writeUInt64(m_maxMempoolTransactions);
+  writer.writeUInt64(m_minimumFeeRawUnits);
+  writer.writeUInt64(m_targetBlockTimeSeconds);
+  writer.writeUInt64(m_finalityDepth);
+  writer.writeString(m_signatureAlgorithm);
+  writer.writeString(m_storageFormatVersion);
+  writer.writeUInt64(m_proposalTimeoutMs);
+  writer.writeUInt64(m_prevoteTimeoutMs);
+  writer.writeUInt64(m_precommitTimeoutMs);
+  writer.writeUInt32(m_maxGossipMessagesPerPeerWindow);
+  writer.writeUInt32(m_maxTransactionGossipPerPeerWindow);
+  writer.writeUInt32(m_maxTransactionRelayPerSecond);
+  writer.writeUInt32(m_doubleVoteSlashFractionBasisPoints);
+  writer.writeUInt32(m_proposerEquivocationSlashFractionBasisPoints);
+  writer.writeUInt32(m_epochSlashCapBasisPoints);
+  writer.writeUInt64(m_treasuryTimelockBlocks);
+  writer.writeUInt64(m_treasuryMaxSpendPerProposalRawUnits);
+  writer.writeUInt64(m_treasuryMaxSpendPerEpochRawUnits);
+  return writer.byteString();
 }
 
 NetworkParameters NetworkParameters::developmentLocal() {
@@ -420,20 +412,16 @@ bool BootstrapValidatorConfig::isValid() const {
          !validatorAddress().empty();
 }
 
-std::string BootstrapValidatorConfig::serialize() const {
-  std::ostringstream oss;
-
-  oss << "BootstrapValidatorConfig{"
-      << "validatorAddress=" << validatorAddress()
-      << ";publicKey=" << m_validatorPublicKey.serialize()
-      << ";publicKeyFingerprint=" << m_validatorPublicKey.fingerprint()
-      << ";activationEpoch=" << m_activationEpoch
-      << ";bootstrapWeight=" << m_bootstrapWeight
-      << ";metadataHash=" << m_metadataHash
-      << ";ownerAddress=" << m_ownerAddress
-      << ";proofOfPossession=" << m_proofOfPossession << "}";
-
-  return oss.str();
+std::string BootstrapValidatorConfig::encode() const {
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::BOOTSTRAP_VALIDATOR);
+  serialization::writePublicKey(writer, m_validatorPublicKey);
+  writer.writeUInt64(m_activationEpoch);
+  writer.writeUInt32(m_bootstrapWeight);
+  writer.writeString(m_metadataHash);
+  writer.writeString(m_ownerAddress);
+  serialization::writeHexBytes(writer, m_proofOfPossession);
+  return writer.byteString();
 }
 
 GenesisAccountConfig::GenesisAccountConfig()
@@ -454,14 +442,12 @@ bool GenesisAccountConfig::isValid() const {
   return isSafeScalar(m_address) && !m_balance.isNegative();
 }
 
-std::string GenesisAccountConfig::serialize() const {
-  std::ostringstream oss;
-
-  oss << "GenesisAccountConfig{"
-      << "address=" << m_address << ";balanceRaw=" << m_balance.rawUnits()
-      << ";nonce=" << m_nonce << "}";
-
-  return oss.str();
+std::string GenesisAccountConfig::encode() const {
+  serialization::CanonicalWriter writer;
+  serialization::writeAccount(writer, m_address);
+  writer.writeInt64(m_balance.rawUnits());
+  writer.writeUInt64(m_nonce);
+  return writer.byteString();
 }
 
 GenesisConfig::GenesisConfig()
@@ -544,43 +530,28 @@ bool GenesisConfig::isValid() const {
   return true;
 }
 
-std::string GenesisConfig::deterministicId() const {
+crypto::Hash256 GenesisConfig::deterministicId() const {
   if (!isValid()) {
-    return "";
+    throw std::logic_error("An invalid GenesisConfig has no identifier.");
   }
-
-  return utils::hashCString(serialize());
+  return crypto::taggedHash("GENESIS", encode());
 }
 
-std::string GenesisConfig::serialize() const {
-  std::ostringstream oss;
-
-  oss << "GenesisConfig{"
-      << "networkParameters=" << m_networkParameters.serialize()
-      << ";genesisTimestamp=" << m_genesisTimestamp
-      << ";genesisMemo=" << m_genesisMemo << ";bootstrapValidators=[";
-
-  for (std::size_t index = 0; index < m_bootstrapValidators.size(); ++index) {
-    if (index != 0) {
-      oss << ",";
-    }
-
-    oss << m_bootstrapValidators[index].serialize();
+std::string GenesisConfig::encode() const {
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::GENESIS);
+  writer.writeString(m_networkParameters.encode());
+  writer.writeInt64(m_genesisTimestamp);
+  writer.writeUInt32(static_cast<std::uint32_t>(m_bootstrapValidators.size()));
+  for (const auto &item : m_bootstrapValidators) {
+    writer.writeString(item.encode());
   }
-
-  oss << "];genesisAccounts=[";
-
-  for (std::size_t index = 0; index < m_genesisAccounts.size(); ++index) {
-    if (index != 0) {
-      oss << ",";
-    }
-
-    oss << m_genesisAccounts[index].serialize();
+  writer.writeUInt32(static_cast<std::uint32_t>(m_genesisAccounts.size()));
+  for (const auto &item : m_genesisAccounts) {
+    writer.writeString(item.encode());
   }
-
-  oss << "]}";
-
-  return oss.str();
+  writer.writeString(m_genesisMemo);
+  return writer.byteString();
 }
 
 std::string genesisBuildStatusToString(GenesisBuildStatus status) {

@@ -77,8 +77,8 @@ bool ProtectionBlockProposal::isValidForBlockchain(
     }
 
     for (std::size_t index = 0; index < m_block.records().size(); ++index) {
-        if (m_block.records()[index].serialize() !=
-            m_ledgerBuildResult.records()[index].serialize()) {
+        if (m_block.records()[index].id() !=
+            m_ledgerBuildResult.records()[index].id()) {
             return false;
         }
     }

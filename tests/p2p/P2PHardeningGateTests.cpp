@@ -1,5 +1,6 @@
 #include "p2p/GossipMesh.hpp"
 #include "p2p/LoopbackTransport.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <memory>
@@ -11,7 +12,7 @@ namespace {
 
 PeerMetadata makePeer(const std::string &nodeId, const std::string &host,
                       std::uint16_t port) {
-  return PeerMetadata(nodeId, PeerEndpoint(host, port), "fingerprint-" + nodeId,
+  return PeerMetadata(nodeId, PeerEndpoint(host, port), nodo::test::testHash("fingerprint-" + nodeId),
                       1000, 1000, 0, false);
 }
 
@@ -20,7 +21,7 @@ GossipMeshConfig hardenedConfig(const std::string &nodeId) {
   eclipseConfig.maxPeersPerSubnet = 1;
   eclipseConfig.maxSingleSubnetFraction = 1.0;
   return GossipMeshConfig(nodeId, "localnet", "chain-localnet", "1",
-                          "test-genesis-v1", 60, 2, true, true, eclipseConfig,
+                          nodo::test::testHash("test-genesis-v1"), 60, 2, true, true, eclipseConfig,
                           100, 50);
 }
 

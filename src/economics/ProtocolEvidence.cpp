@@ -1,8 +1,6 @@
 #include "economics/ProtocolEvidence.hpp"
+#include "serialization/ObjectCodec.hpp"
 
-#include <limits>
-#include <map>
-#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -25,53 +23,6 @@ bool isSerializationSafeValue(const std::string &value) {
   return true;
 }
 
-std::uint64_t parseU64Strict(const std::string &value,
-                             const std::string &field) {
-  if (value.empty()) {
-    throw std::invalid_argument("empty " + field);
-  }
-
-  for (const char c : value) {
-    if (c < '0' || c > '9') {
-      throw std::invalid_argument("malformed " + field);
-    }
-  }
-
-  std::size_t parsedCharacters = 0;
-  const unsigned long long parsed = std::stoull(value, &parsedCharacters);
-  if (parsedCharacters != value.size() ||
-      parsed > static_cast<unsigned long long>(
-                   std::numeric_limits<std::uint64_t>::max())) {
-    throw std::invalid_argument("malformed " + field);
-  }
-
-  return static_cast<std::uint64_t>(parsed);
-}
-
-std::int64_t parseI64Strict(const std::string &value,
-                            const std::string &field) {
-  if (value.empty()) {
-    throw std::invalid_argument("empty " + field);
-  }
-
-  for (std::size_t index = 0; index < value.size(); ++index) {
-    const char c = value[index];
-    if (c == '-' && index == 0 && value.size() > 1) {
-      continue;
-    }
-    if (c < '0' || c > '9') {
-      throw std::invalid_argument("malformed " + field);
-    }
-  }
-
-  std::size_t parsedCharacters = 0;
-  const long long parsed = std::stoll(value, &parsedCharacters);
-  if (parsedCharacters != value.size()) {
-    throw std::invalid_argument("malformed " + field);
-  }
-
-  return static_cast<std::int64_t>(parsed);
-}
 
 } // namespace
 
@@ -134,12 +85,12 @@ ProtocolEvidence::ProtocolEvidence()
       m_blockHeight(0), m_epoch(0), m_createdAt(0), m_valid(false),
       m_rejectionReason("ProtocolEvidence: default-constructed.") {}
 
-ProtocolEvidence::ProtocolEvidence(std::string evidenceId,
+ProtocolEvidence::ProtocolEvidence(crypto::Hash256 evidenceId,
                                    ProtocolEvidenceType evidenceType,
                                    std::string subjectId, std::string sourceId,
                                    std::uint64_t blockHeight,
                                    std::uint64_t epoch, std::string ruleId,
-                                   std::string payloadDigest,
+                                   crypto::Hash256 payloadDigest,
                                    std::string reason, std::int64_t createdAt)
     : m_evidenceId(std::move(evidenceId)), m_evidenceType(evidenceType),
       m_subjectId(std::move(subjectId)), m_sourceId(std::move(sourceId)),
@@ -147,20 +98,10 @@ ProtocolEvidence::ProtocolEvidence(std::string evidenceId,
       m_payloadDigest(std::move(payloadDigest)), m_reason(std::move(reason)),
       m_createdAt(createdAt), m_valid(false), m_rejectionReason("") {
   constexpr std::size_t kMaxIdLen = 128;
-  constexpr std::size_t kMaxDigestLen = 128;
   constexpr std::size_t kMaxReasonLen = 512;
 
-  if (m_evidenceId.empty()) {
+  if (m_evidenceId.isZero()) {
     m_rejectionReason = "ProtocolEvidence: evidenceId must not be empty.";
-    return;
-  }
-  if (m_evidenceId.size() > kMaxIdLen) {
-    m_rejectionReason = "ProtocolEvidence: evidenceId exceeds maximum length.";
-    return;
-  }
-  if (!isSerializationSafeValue(m_evidenceId)) {
-    m_rejectionReason = "ProtocolEvidence: evidenceId contains unsafe "
-                        "serialization characters.";
     return;
   }
   if (m_subjectId.empty()) {
@@ -202,18 +143,8 @@ ProtocolEvidence::ProtocolEvidence(std::string evidenceId,
         "ProtocolEvidence: ruleId contains unsafe serialization characters.";
     return;
   }
-  if (m_payloadDigest.empty()) {
+  if (m_payloadDigest.isZero()) {
     m_rejectionReason = "ProtocolEvidence: payloadDigest must not be empty.";
-    return;
-  }
-  if (m_payloadDigest.size() > kMaxDigestLen) {
-    m_rejectionReason =
-        "ProtocolEvidence: payloadDigest exceeds maximum length.";
-    return;
-  }
-  if (!isSerializationSafeValue(m_payloadDigest)) {
-    m_rejectionReason = "ProtocolEvidence: payloadDigest contains unsafe "
-                        "serialization characters.";
     return;
   }
   if (m_reason.empty()) {
@@ -232,7 +163,7 @@ ProtocolEvidence::ProtocolEvidence(std::string evidenceId,
   m_valid = true;
 }
 
-const std::string &ProtocolEvidence::evidenceId() const { return m_evidenceId; }
+const crypto::Hash256 &ProtocolEvidence::evidenceId() const { return m_evidenceId; }
 ProtocolEvidenceType ProtocolEvidence::evidenceType() const {
   return m_evidenceType;
 }
@@ -241,7 +172,7 @@ const std::string &ProtocolEvidence::sourceId() const { return m_sourceId; }
 std::uint64_t ProtocolEvidence::blockHeight() const { return m_blockHeight; }
 std::uint64_t ProtocolEvidence::epoch() const { return m_epoch; }
 const std::string &ProtocolEvidence::ruleId() const { return m_ruleId; }
-const std::string &ProtocolEvidence::payloadDigest() const {
+const crypto::Hash256 &ProtocolEvidence::payloadDigest() const {
   return m_payloadDigest;
 }
 const std::string &ProtocolEvidence::reason() const { return m_reason; }
@@ -251,124 +182,42 @@ const std::string &ProtocolEvidence::rejectionReason() const {
   return m_rejectionReason;
 }
 
-std::string ProtocolEvidence::serialize() const {
-  std::ostringstream oss;
-  oss << "ProtocolEvidence{"
-      << "evidenceId=" << m_evidenceId
-      << ";evidenceType=" << protocolEvidenceTypeToString(m_evidenceType)
-      << ";subjectId=" << m_subjectId << ";sourceId=" << m_sourceId
-      << ";blockHeight=" << m_blockHeight << ";epoch=" << m_epoch
-      << ";ruleId=" << m_ruleId << ";payloadDigest=" << m_payloadDigest
-      << ";reason=" << m_reason << ";createdAt=" << m_createdAt << "}";
-  return oss.str();
+std::string ProtocolEvidence::encode() const {
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::PROTOCOL_EVIDENCE);
+  writer.writeHash(m_evidenceId);
+  writer.writeUInt8(static_cast<std::uint8_t>(m_evidenceType));
+  serialization::writeAccount(writer, m_subjectId);
+  serialization::writeAccount(writer, m_sourceId);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt64(m_epoch);
+  writer.writeString(m_ruleId);
+  writer.writeHash(m_payloadDigest);
+  writer.writeString(m_reason);
+  writer.writeInt64(m_createdAt);
+  return writer.byteString();
 }
 
-namespace {
-
-// Known field names in canonical serialization order.
-const std::string kKnownFields[] = {
-    "evidenceId", "evidenceType", "subjectId",     "sourceId", "blockHeight",
-    "epoch",      "ruleId",       "payloadDigest", "reason",   "createdAt"};
-
-std::map<std::string, std::string>
-parseProtocolEvidenceFields(const std::string &serialized) {
-  const std::string prefix = "ProtocolEvidence{";
-  if (serialized.rfind(prefix, 0) != 0 || serialized.size() <= prefix.size() ||
-      serialized.back() != '}') {
-    throw std::invalid_argument(
-        "ProtocolEvidence::deserialize: malformed input.");
+ProtocolEvidence ProtocolEvidence::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::PROTOCOL_EVIDENCE, bytes);
+  const crypto::Hash256 evidenceId = reader.readHash();
+  const ProtocolEvidenceType evidenceType =
+      serialization::readEnum(reader, ProtocolEvidenceType::INVALID_BLOCK_VOTE);
+  std::string subjectId = serialization::readAccount(reader);
+  std::string sourceId = serialization::readAccount(reader);
+  const std::uint64_t blockHeight = reader.readUInt64();
+  const std::uint64_t epoch = reader.readUInt64();
+  std::string ruleId = reader.readString();
+  const crypto::Hash256 payloadDigest = reader.readHash();
+  std::string reason = reader.readString();
+  const std::int64_t createdAt = reader.readInt64();
+  reader.requireFullyConsumed();
+  ProtocolEvidence value(evidenceId, evidenceType, std::move(subjectId), std::move(sourceId), blockHeight, epoch, std::move(ruleId), payloadDigest, std::move(reason), createdAt);
+  if (!value.isValid()) {
+    throw std::invalid_argument("Encoded ProtocolEvidence is invalid.");
   }
-  const std::string inner =
-      serialized.substr(prefix.size(), serialized.size() - prefix.size() - 1);
-
-  std::map<std::string, std::string> fields;
-  std::size_t pos = 0;
-  while (pos < inner.size()) {
-    const std::size_t eq = inner.find('=', pos);
-    if (eq == std::string::npos) {
-      throw std::invalid_argument(
-          "ProtocolEvidence::deserialize: missing '=' in field.");
-    }
-    const std::string key = inner.substr(pos, eq - pos);
-
-    // Reject unknown fields.
-    bool known = false;
-    for (const auto &k : kKnownFields) {
-      if (k == key) {
-        known = true;
-        break;
-      }
-    }
-    if (!known) {
-      throw std::invalid_argument(
-          "ProtocolEvidence::deserialize: unknown field '" + key + "'.");
-    }
-
-    // Reject duplicate fields.
-    if (fields.count(key) > 0) {
-      throw std::invalid_argument(
-          "ProtocolEvidence::deserialize: duplicate field '" + key + "'.");
-    }
-
-    const std::size_t semi = inner.find(';', eq + 1);
-    const std::string val = (semi == std::string::npos)
-                                ? inner.substr(eq + 1)
-                                : inner.substr(eq + 1, semi - eq - 1);
-    fields[key] = val;
-    pos = (semi == std::string::npos) ? inner.size() : semi + 1;
-  }
-  return fields;
-}
-
-} // namespace
-
-ProtocolEvidence ProtocolEvidence::deserialize(const std::string &serialized) {
-  const auto fields = parseProtocolEvidenceFields(serialized);
-
-  auto get = [&](const std::string &key) -> const std::string & {
-    const auto it = fields.find(key);
-    if (it == fields.end()) {
-      throw std::invalid_argument(
-          "ProtocolEvidence::deserialize: missing field '" + key + "'.");
-    }
-    return it->second;
-  };
-
-  ProtocolEvidenceType evidenceType = ProtocolEvidenceType::P2P_INVALID_MESSAGE;
-  if (!protocolEvidenceTypeFromString(get("evidenceType"), evidenceType)) {
-    throw std::invalid_argument(
-        "ProtocolEvidence::deserialize: unknown evidenceType.");
-  }
-
-  std::uint64_t blockHeight = 0;
-  std::uint64_t epoch = 0;
-  std::int64_t createdAt = 0;
-  try {
-    blockHeight = parseU64Strict(get("blockHeight"), "blockHeight");
-    epoch = parseU64Strict(get("epoch"), "epoch");
-    createdAt = parseI64Strict(get("createdAt"), "createdAt");
-  } catch (const std::exception &e) {
-    throw std::invalid_argument(
-        std::string("ProtocolEvidence::deserialize: invalid numeric field: ") +
-        e.what());
-  }
-
-  ProtocolEvidence evidence(get("evidenceId"), evidenceType, get("subjectId"),
-                            get("sourceId"), blockHeight, epoch, get("ruleId"),
-                            get("payloadDigest"), get("reason"), createdAt);
-
-  if (!evidence.isValid()) {
-    throw std::invalid_argument(
-        "ProtocolEvidence::deserialize: decoded evidence is invalid: " +
-        evidence.rejectionReason());
-  }
-
-  if (evidence.serialize() != serialized) {
-    throw std::invalid_argument(
-        "ProtocolEvidence::deserialize: non-canonical serialization.");
-  }
-
-  return evidence;
+  return value;
 }
 
 } // namespace nodo::economics

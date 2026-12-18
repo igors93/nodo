@@ -212,13 +212,13 @@ std::string runTreasuryExecutionScenario(
               "Fund contributor", "Grant for ecosystem work", kRecipient,
               spendAmount.rawUnits(), /*votingStartDelayBlocks=*/1,
               /*votingPeriodBlocks=*/3)
-              .serialize(),
+              .encode(),
           utils::Amount::fromRawUnits(100), 1, kTimestamp + 1, userSigner(),
           genesisConfig().networkParameters().chainId());
   const std::string proposalId = proposal.id().toHex();
   admit(runtime, proposal, kTimestamp + 1);
   produceBlock(runtime, kTimestamp + 2, directoryConfig);
-  require(runtime.governanceExecutor().proposalStatus(proposalId) ==
+  require(runtime.governanceExecutor().proposalStatus(nodo::crypto::Hash256::parseHex(proposalId)) ==
               node::GovernanceProposalStatus::ACTIVE,
           "Proposal must already be open for voting once its start height is "
           "reached by the block that decided it.");
@@ -227,11 +227,11 @@ std::string runTreasuryExecutionScenario(
   // the 2/3 approval bar. The validator's own BLS consensus key never signs
   // mempool transactions — only its owner (an ordinary funded account) can.
   const core::GovernanceVotePayload votePayload(
-      proposalId, validatorKey().address().value(),
+      nodo::crypto::Hash256::parseHex(proposalId), validatorKey().address().value(),
       core::GovernanceVoteChoice::YES);
   const core::Transaction vote =
       core::TransactionBuilder::buildSignedGovernanceVote(
-          proposalId, votePayload, utils::Amount::fromRawUnits(100), 2,
+          nodo::crypto::Hash256::parseHex(proposalId), votePayload, utils::Amount::fromRawUnits(100), 2,
           kTimestamp + 3, userSigner(),
           genesisConfig().networkParameters().chainId());
   admit(runtime, vote, kTimestamp + 3);
@@ -242,7 +242,7 @@ std::string runTreasuryExecutionScenario(
   admit(runtime, signedTransfer(kFillerRecipient, 3, kTimestamp + 5),
         kTimestamp + 5);
   produceBlock(runtime, kTimestamp + 6, directoryConfig);
-  require(runtime.governanceExecutor().proposalStatus(proposalId) ==
+  require(runtime.governanceExecutor().proposalStatus(nodo::crypto::Hash256::parseHex(proposalId)) ==
               node::GovernanceProposalStatus::ACTIVE,
           "Proposal must remain active through the end of its voting period.");
 
@@ -252,7 +252,7 @@ std::string runTreasuryExecutionScenario(
   admit(runtime, signedTransfer(kFillerRecipient, 4, kTimestamp + 7),
         kTimestamp + 7);
   produceBlock(runtime, kTimestamp + 8, directoryConfig);
-  require(runtime.governanceExecutor().proposalStatus(proposalId) ==
+  require(runtime.governanceExecutor().proposalStatus(nodo::crypto::Hash256::parseHex(proposalId)) ==
               node::GovernanceProposalStatus::QUEUED_FOR_EXECUTION,
           "A treasury spend approved by the required majority must be queued "
           "for explicit execution, not executed automatically.");
@@ -261,11 +261,11 @@ std::string runTreasuryExecutionScenario(
   // permissionless GOVERNANCE_EXECUTE transaction that actually moves funds.
   const core::Transaction execute =
       core::TransactionBuilder::buildSignedGovernanceExecute(
-          proposalId, utils::Amount::fromRawUnits(100), 5, kTimestamp + 9,
+          nodo::crypto::Hash256::parseHex(proposalId), utils::Amount::fromRawUnits(100), 5, kTimestamp + 9,
           userSigner(), genesisConfig().networkParameters().chainId());
   admit(runtime, execute, kTimestamp + 9);
   produceBlock(runtime, kTimestamp + 10, directoryConfig);
-  require(runtime.governanceExecutor().proposalStatus(proposalId) ==
+  require(runtime.governanceExecutor().proposalStatus(nodo::crypto::Hash256::parseHex(proposalId)) ==
               node::GovernanceProposalStatus::EXECUTED,
           "Governance execute transaction must move the proposal to EXECUTED.");
 
@@ -316,7 +316,7 @@ void testTreasurySpendApprovedExecutedAndAuditedAfterFreshReload() {
       node::RuntimeStateLoader::loadFromDataDirectory(
           directoryConfig, genesisConfig(), localPeer());
   require(reloaded.loaded(), "Fresh reload must succeed: " + reloaded.reason());
-  require(reloaded.runtime().governanceExecutor().proposalStatus(proposalId) ==
+  require(reloaded.runtime().governanceExecutor().proposalStatus(nodo::crypto::Hash256::parseHex(proposalId)) ==
               node::GovernanceProposalStatus::EXECUTED,
           "Reloaded runtime must independently replay the same decision and "
           "execution.");
@@ -346,7 +346,7 @@ void testTreasurySpendApprovedExecutedAndAuditedAfterFreshReload() {
   const node::GovernanceExecutor &governance =
       reloaded.runtime().governanceExecutor();
   const node::GovernanceExecutor::GovernanceProposalSnapshot snapshot =
-      governance.proposalSnapshot(proposalId);
+      governance.proposalSnapshot(nodo::crypto::Hash256::parseHex(proposalId));
   const std::optional<economics::GovernanceLifecycleRecord> decided =
       node::GovernanceLifecycleRecordBuilder::buildDecided(snapshot);
   require(decided.has_value(), "Reloaded state must produce a decided "

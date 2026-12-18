@@ -6,6 +6,7 @@
 #include "node/SecurityScore.hpp"
 #include "node/ValidatorRiskAssessment.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -137,7 +138,7 @@ void testRejectsInvalidDecision() {
         "TRUSTED",
         "ADMIT",
         ValidatorContainmentDecisionBuilder::VALIDATOR_CONTAINMENT_DECISION_REASON,
-        "source"
+        nodo::test::testHash("source")
     );
 
     requireCondition(

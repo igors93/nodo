@@ -189,9 +189,7 @@ TransactionExecutionResult TransactionExecutionRouter::execute(
     std::vector<std::string> domains = policy.touchedDomains;
     std::map<std::string, std::string> commitmentDomains = domain.domains();
     if (context.coinLots() != nullptr) {
-      // The domain payload is the canonical hex text of the registry digest.
-      commitmentDomains["coin_lots"] =
-          crypto::sha256(context.coinLots()->serialize()).toHex();
+      commitmentDomains["coin_lots"] = context.coinLots()->digest().toBytes();
       if (policy.handler == TransactionHandler::TRANSFER) {
         domains.push_back("coin_lots");
       }

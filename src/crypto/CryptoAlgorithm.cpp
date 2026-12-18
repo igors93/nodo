@@ -56,4 +56,24 @@ bool isDevelopmentOnlyAlgorithm(CryptoAlgorithm algorithm) {
     return algorithm == CryptoAlgorithm::DEVELOPMENT_FAKE_SIGNATURE;
 }
 
+std::uint8_t cryptoAlgorithmTag(CryptoAlgorithm algorithm) {
+    switch (algorithm) {
+        case CryptoAlgorithm::CLASSIC_ED25519: return 1;
+        case CryptoAlgorithm::CLASSIC_ECDSA_SECP256K1: return 2;
+        case CryptoAlgorithm::BLS12_381: return 3;
+        case CryptoAlgorithm::DEVELOPMENT_FAKE_SIGNATURE: return 255;
+    }
+    throw std::invalid_argument("Unknown crypto algorithm.");
+}
+
+CryptoAlgorithm cryptoAlgorithmFromTag(std::uint8_t tag) {
+    switch (tag) {
+        case 1: return CryptoAlgorithm::CLASSIC_ED25519;
+        case 2: return CryptoAlgorithm::CLASSIC_ECDSA_SECP256K1;
+        case 3: return CryptoAlgorithm::BLS12_381;
+        case 255: return CryptoAlgorithm::DEVELOPMENT_FAKE_SIGNATURE;
+        default: throw std::invalid_argument("Unknown crypto algorithm tag.");
+    }
+}
+
 } // namespace nodo::crypto

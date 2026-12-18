@@ -1,6 +1,6 @@
 #include "economics/MintRecord.hpp"
 
-#include "serialization/MintRecordCodec.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <stdexcept>
@@ -48,14 +48,14 @@ MintReason mintReasonFromString(const std::string& value) {
 }
 
 MintRecord::MintRecord(
-    std::string id,
-    std::string authorizationId,
+    crypto::Hash256 id,
+    crypto::Hash256 authorizationId,
     std::string recipientAddress,
     utils::Amount amount,
     MintReason reason,
     std::uint64_t epoch,
     std::uint64_t sourceBlockIndex,
-    std::string sourceBlockHash,
+    crypto::Hash256 sourceBlockHash,
     std::int64_t timestamp
 )
     : m_id(std::move(id)),
@@ -68,14 +68,14 @@ MintRecord::MintRecord(
       m_sourceBlockHash(std::move(sourceBlockHash)),
       m_timestamp(timestamp) {}
 
-const std::string& MintRecord::id() const { return m_id; }
-const std::string& MintRecord::authorizationId() const { return m_authorizationId; }
+const crypto::Hash256& MintRecord::id() const { return m_id; }
+const crypto::Hash256& MintRecord::authorizationId() const { return m_authorizationId; }
 const std::string& MintRecord::recipientAddress() const { return m_recipientAddress; }
 utils::Amount MintRecord::amount() const { return m_amount; }
 MintReason MintRecord::reason() const { return m_reason; }
 std::uint64_t MintRecord::epoch() const { return m_epoch; }
 std::uint64_t MintRecord::sourceBlockIndex() const { return m_sourceBlockIndex; }
-const std::string& MintRecord::sourceBlockHash() const { return m_sourceBlockHash; }
+const crypto::Hash256& MintRecord::sourceBlockHash() const { return m_sourceBlockHash; }
 std::int64_t MintRecord::timestamp() const { return m_timestamp; }
 
 bool MintRecord::isValid() const {
@@ -83,10 +83,10 @@ bool MintRecord::isValid() const {
 }
 
 std::string MintRecord::rejectionReason() const {
-    if (m_id.empty()) {
+    if (m_id.isZero()) {
         return "MintRecord rejected: id is empty.";
     }
-    if (m_authorizationId.empty()) {
+    if (m_authorizationId.isZero()) {
         return "MintRecord rejected: authorizationId is empty. "
                "Every mint must be linked to a MintAuthorization.";
     }
@@ -97,7 +97,7 @@ std::string MintRecord::rejectionReason() const {
         return "MintRecord rejected: amount must be positive, got " +
                std::to_string(m_amount.rawUnits()) + ".";
     }
-    if (m_sourceBlockHash.empty()) {
+    if (m_sourceBlockHash.isZero()) {
         return "MintRecord rejected: sourceBlockHash is empty.";
     }
     if (m_timestamp <= 0) {
@@ -106,26 +106,41 @@ std::string MintRecord::rejectionReason() const {
     return "";
 }
 
-std::string MintRecord::serialize() const {
-    std::ostringstream oss;
-
-    oss << "MintRecord{"
-        << "id=" << m_id
-        << ";authorizationId=" << m_authorizationId
-        << ";recipient=" << m_recipientAddress
-        << ";amountRaw=" << m_amount.rawUnits()
-        << ";reason=" << mintReasonToString(m_reason)
-        << ";epoch=" << m_epoch
-        << ";sourceBlockIndex=" << m_sourceBlockIndex
-        << ";sourceBlockHash=" << m_sourceBlockHash
-        << ";timestamp=" << m_timestamp
-        << "}";
-
-    return oss.str();
+std::string MintRecord::encode() const {
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::MINT_RECORD);
+  writer.writeHash(m_id);
+  writer.writeHash(m_authorizationId);
+  serialization::writeAccount(writer, m_recipientAddress);
+  writer.writeInt64(m_amount.rawUnits());
+  writer.writeUInt8(static_cast<std::uint8_t>(m_reason));
+  writer.writeUInt64(m_epoch);
+  writer.writeUInt64(m_sourceBlockIndex);
+  writer.writeHash(m_sourceBlockHash);
+  writer.writeInt64(m_timestamp);
+  return writer.byteString();
 }
 
-MintRecord MintRecord::deserialize(const std::string& serialized) {
-    return serialization::MintRecordCodec::deserialize(serialized);
+MintRecord MintRecord::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::MINT_RECORD, bytes);
+  const crypto::Hash256 id = reader.readHash();
+  const crypto::Hash256 authorizationId = reader.readHash();
+  std::string recipientAddress = serialization::readAccount(reader);
+  const utils::Amount amount =
+      utils::Amount::fromRawUnits(reader.readInt64());
+  const MintReason reason =
+      serialization::readEnum(reader, MintReason::TREASURY_REWARD);
+  const std::uint64_t epoch = reader.readUInt64();
+  const std::uint64_t sourceBlockIndex = reader.readUInt64();
+  const crypto::Hash256 sourceBlockHash = reader.readHash();
+  const std::int64_t timestamp = reader.readInt64();
+  reader.requireFullyConsumed();
+  MintRecord value(id, authorizationId, std::move(recipientAddress), amount, reason, epoch, sourceBlockIndex, sourceBlockHash, timestamp);
+  if (!value.isValid()) {
+    throw std::invalid_argument("Encoded MintRecord is invalid.");
+  }
+  return value;
 }
 
 } // namespace nodo::economics

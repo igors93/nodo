@@ -1,6 +1,7 @@
 #ifndef NODO_P2P_PEER_HANDSHAKE_MANAGER_HPP
 #define NODO_P2P_PEER_HANDSHAKE_MANAGER_HPP
 
+#include "crypto/Hash256.hpp"
 #include "crypto/KeyPair.hpp"
 #include "crypto/SignatureBundle.hpp"
 #include "node/ChainSyncMessages.hpp"
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace nodo::p2p {
 
@@ -32,7 +34,9 @@ public:
   std::int64_t expiresAt() const;
 
   bool isValid() const;
-  std::string serialize() const;
+  std::string encode() const;
+  // Throws for anything but the canonical bytes of one valid challenge.
+  static PeerChallengeMessage decode(std::string_view bytes);
 
 private:
   std::string m_challengerNodeId;
@@ -49,7 +53,8 @@ public:
 
   PeerHelloMessage(PeerMetadata peer, std::string networkId,
                    std::string chainId, std::string protocolVersion,
-                   std::string genesisId, node::ChainStatusMessage chainStatus,
+                   crypto::Hash256 genesisId,
+                   node::ChainStatusMessage chainStatus,
                    std::string challengeIssuerNodeId,
                    std::string challengeNonce,
                    std::string challengeEphemeralPublicKeyHex,
@@ -61,7 +66,7 @@ public:
   const std::string &networkId() const;
   const std::string &chainId() const;
   const std::string &protocolVersion() const;
-  const std::string &genesisId() const;
+  const crypto::Hash256 &genesisId() const;
   const node::ChainStatusMessage &chainStatus() const;
   const std::string &challengeIssuerNodeId() const;
   const std::string &challengeNonce() const;
@@ -71,15 +76,20 @@ public:
   std::int64_t createdAt() const;
 
   bool isValid() const;
+  // Canonical bytes of every field except the identity proof.
   std::string signingPayload() const;
-  std::string serialize() const;
+  // signingPayload() || identity proof.
+  std::string encode() const;
+  // Throws for anything but the canonical bytes of one valid hello. The
+  // identity proof itself is checked by PeerHandshakeManager::validateHello.
+  static PeerHelloMessage decode(std::string_view bytes);
 
 private:
   PeerMetadata m_peer;
   std::string m_networkId;
   std::string m_chainId;
   std::string m_protocolVersion;
-  std::string m_genesisId;
+  crypto::Hash256 m_genesisId;
   node::ChainStatusMessage m_chainStatus;
   std::string m_challengeIssuerNodeId;
   std::string m_challengeNonce;

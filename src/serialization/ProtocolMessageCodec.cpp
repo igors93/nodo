@@ -1,9 +1,6 @@
 #include "serialization/ProtocolMessageCodec.hpp"
 
-#include "serialization/BlockCodec.hpp"
-#include "serialization/CanonicalHash.hpp"
-#include "serialization/CanonicalReader.hpp"
-#include "serialization/CanonicalWriter.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <optional>
 #include <stdexcept>
@@ -13,50 +10,17 @@ namespace nodo::serialization {
 
 namespace {
 
-// V2: block hashes are fixed 32-byte binary fields, not hex strings.
-constexpr const char* CODEC_VERSION = "NODO_CANONICAL_PROTOCOL_V2";
-constexpr std::size_t MAX_PROTOCOL_FIELD_BYTES = 16 * 1024 * 1024;
 constexpr std::uint32_t MAX_BLOCK_LIST_COUNT = 1024;
 
-void writeHeader(
-    CanonicalWriter& writer,
-    const std::string& typeName
+CanonicalReader openMessage(
+    ObjectKind kind,
+    const std::vector<unsigned char>& bytes
 ) {
-    writer.writeString(CODEC_VERSION);
-    writer.writeString(typeName);
-}
-
-void readHeader(
-    CanonicalReader& reader,
-    const std::string& expectedType
-) {
-    const std::string version = reader.readString();
-    const std::string type = reader.readString();
-
-    if (version != CODEC_VERSION) {
-        throw std::runtime_error("Unsupported canonical protocol codec version.");
-    }
-
-    if (type != expectedType) {
-        throw std::runtime_error("Unexpected canonical protocol message type.");
-    }
-}
-
-std::uint32_t encodeMessageType(
-    p2p::NetworkMessageType type
-) {
-    return static_cast<std::uint32_t>(type);
-}
-
-p2p::NetworkMessageType decodeMessageType(
-    std::uint32_t value
-) {
-    if (value > static_cast<std::uint32_t>(
-            p2p::NetworkMessageType::SLASHING_EVIDENCE_RESPONSE)) {
-        throw std::runtime_error("Unknown canonical network message type.");
-    }
-
-    return static_cast<p2p::NetworkMessageType>(value);
+    return openObject(
+        kind,
+        std::string_view(
+            reinterpret_cast<const char*>(bytes.data()), bytes.size())
+    );
 }
 
 } // namespace
@@ -64,64 +28,27 @@ p2p::NetworkMessageType decodeMessageType(
 std::vector<unsigned char> ProtocolMessageCodec::encodeNetworkEnvelope(
     const p2p::NetworkEnvelope& envelope
 ) {
-    CanonicalWriter writer;
-    writeHeader(writer, "NetworkEnvelope");
-    writer.writeString(envelope.networkId());
-    writer.writeString(envelope.chainId());
-    writer.writeString(envelope.protocolVersion());
-    writer.writeUInt32(encodeMessageType(envelope.messageType()));
-    writer.writeString(envelope.senderNodeId());
-    writer.writeInt64(envelope.createdAt());
-    writer.writeUInt32(envelope.ttlSeconds());
-    writer.writeString(envelope.payload());
-    return writer.bytes();
+    const std::string bytes = envelope.encode();
+    return std::vector<unsigned char>(bytes.begin(), bytes.end());
 }
 
 p2p::NetworkEnvelope ProtocolMessageCodec::decodeNetworkEnvelope(
     const std::vector<unsigned char>& bytes
 ) {
-    CanonicalReader reader(bytes, MAX_PROTOCOL_FIELD_BYTES);
-    readHeader(reader, "NetworkEnvelope");
-
-    const std::string networkId = reader.readString();
-    const std::string chainId = reader.readString();
-    const std::string protocolVersion = reader.readString();
-    const p2p::NetworkMessageType messageType =
-        decodeMessageType(reader.readUInt32());
-    const std::string senderNodeId = reader.readString();
-    const std::int64_t createdAt = reader.readInt64();
-    const std::uint32_t ttlSeconds = reader.readUInt32();
-    const std::string payload = reader.readString();
-
-    p2p::NetworkEnvelope envelope(
-        networkId,
-        chainId,
-        protocolVersion,
-        messageType,
-        senderNodeId,
-        createdAt,
-        ttlSeconds,
-        payload
-    );
-
-    reader.requireFullyConsumed();
-    return envelope;
+    return p2p::NetworkEnvelope::decode(std::string_view(
+        reinterpret_cast<const char*>(bytes.data()), bytes.size()));
 }
 
 crypto::Hash256 ProtocolMessageCodec::hashNetworkEnvelope(
     const p2p::NetworkEnvelope& envelope
 ) {
-    return CanonicalHash::hashBytes(
-        encodeNetworkEnvelope(envelope),
-        "NODO_NETWORK_ENVELOPE_CANONICAL_HASH_V1"
-    );
+    return crypto::taggedHash("NET-ENVELOPE", encodeNetworkEnvelope(envelope));
 }
 
 std::vector<unsigned char> ProtocolMessageCodec::encodeChainStatusMessage(
     const node::ChainStatusMessage& message
 ) {
-    CanonicalWriter writer;
-    writeHeader(writer, "ChainStatusMessage");
+    CanonicalWriter writer = beginObject(ObjectKind::CHAIN_STATUS);
     writer.writeString(message.networkId());
     writer.writeString(message.chainId());
     writer.writeString(message.protocolVersion());
@@ -135,8 +62,7 @@ std::vector<unsigned char> ProtocolMessageCodec::encodeChainStatusMessage(
 node::ChainStatusMessage ProtocolMessageCodec::decodeChainStatusMessage(
     const std::vector<unsigned char>& bytes
 ) {
-    CanonicalReader reader(bytes, MAX_PROTOCOL_FIELD_BYTES);
-    readHeader(reader, "ChainStatusMessage");
+    CanonicalReader reader = openMessage(ObjectKind::CHAIN_STATUS, bytes);
 
     const std::string networkId = reader.readString();
     const std::string chainId = reader.readString();
@@ -163,10 +89,7 @@ node::ChainStatusMessage ProtocolMessageCodec::decodeChainStatusMessage(
 crypto::Hash256 ProtocolMessageCodec::hashChainStatusMessage(
     const node::ChainStatusMessage& message
 ) {
-    return CanonicalHash::hashBytes(
-        encodeChainStatusMessage(message),
-        "NODO_CHAIN_STATUS_CANONICAL_HASH_V1"
-    );
+    return crypto::taggedHash("CHAIN-STATUS", encodeChainStatusMessage(message));
 }
 
 std::vector<unsigned char> ProtocolMessageCodec::encodeBlockLocator(
@@ -176,8 +99,7 @@ std::vector<unsigned char> ProtocolMessageCodec::encodeBlockLocator(
         throw std::invalid_argument("Invalid block locator rejected by canonical codec.");
     }
 
-    CanonicalWriter writer;
-    writeHeader(writer, "BlockLocator");
+    CanonicalWriter writer = beginObject(ObjectKind::BLOCK_LOCATOR);
     writer.writeUInt64(locator.fromHeight());
     writer.writeUInt64(locator.maxBlocks());
     writer.writeUInt32(static_cast<std::uint32_t>(locator.knownAncestorHashes().size()));
@@ -192,8 +114,7 @@ std::vector<unsigned char> ProtocolMessageCodec::encodeBlockLocator(
 node::BlockLocator ProtocolMessageCodec::decodeBlockLocator(
     const std::vector<unsigned char>& bytes
 ) {
-    CanonicalReader reader(bytes, MAX_PROTOCOL_FIELD_BYTES);
-    readHeader(reader, "BlockLocator");
+    CanonicalReader reader = openMessage(ObjectKind::BLOCK_LOCATOR, bytes);
 
     const std::uint64_t fromHeight = reader.readUInt64();
     const std::uint64_t maxBlocks = reader.readUInt64();
@@ -222,17 +143,13 @@ node::BlockLocator ProtocolMessageCodec::decodeBlockLocator(
 crypto::Hash256 ProtocolMessageCodec::hashBlockLocator(
     const node::BlockLocator& locator
 ) {
-    return CanonicalHash::hashBytes(
-        encodeBlockLocator(locator),
-        "NODO_BLOCK_LOCATOR_CANONICAL_HASH_V1"
-    );
+    return crypto::taggedHash("BLOCK-LOCATOR", encodeBlockLocator(locator));
 }
 
 std::vector<unsigned char> ProtocolMessageCodec::encodeNetworkBlockSyncRequest(
     const node::NetworkBlockSyncRequest& request
 ) {
-    CanonicalWriter writer;
-    writeHeader(writer, "NetworkBlockSyncRequest");
+    CanonicalWriter writer = beginObject(ObjectKind::BLOCK_SYNC_REQUEST);
     writer.writeString(request.requesterNodeId());
     writer.writeBytes(encodeBlockLocator(request.locator()));
     writer.writeInt64(request.createdAt());
@@ -242,8 +159,7 @@ std::vector<unsigned char> ProtocolMessageCodec::encodeNetworkBlockSyncRequest(
 node::NetworkBlockSyncRequest ProtocolMessageCodec::decodeNetworkBlockSyncRequest(
     const std::vector<unsigned char>& bytes
 ) {
-    CanonicalReader reader(bytes, MAX_PROTOCOL_FIELD_BYTES);
-    readHeader(reader, "NetworkBlockSyncRequest");
+    CanonicalReader reader = openMessage(ObjectKind::BLOCK_SYNC_REQUEST, bytes);
 
     const std::string requesterNodeId = reader.readString();
     const auto locator = decodeBlockLocator(reader.readBytes());
@@ -262,10 +178,7 @@ node::NetworkBlockSyncRequest ProtocolMessageCodec::decodeNetworkBlockSyncReques
 crypto::Hash256 ProtocolMessageCodec::hashNetworkBlockSyncRequest(
     const node::NetworkBlockSyncRequest& request
 ) {
-    return CanonicalHash::hashBytes(
-        encodeNetworkBlockSyncRequest(request),
-        "NODO_NETWORK_BLOCK_SYNC_REQUEST_CANONICAL_HASH_V1"
-    );
+    return crypto::taggedHash("BLOCK-SYNC-REQUEST", encodeNetworkBlockSyncRequest(request));
 }
 
 std::vector<unsigned char> ProtocolMessageCodec::encodeBlockList(
@@ -275,15 +188,14 @@ std::vector<unsigned char> ProtocolMessageCodec::encodeBlockList(
         throw std::length_error("Canonical block list exceeds protocol limit.");
     }
 
-    CanonicalWriter writer;
-    writeHeader(writer, "BlockList");
+    CanonicalWriter writer = beginObject(ObjectKind::BLOCK_LIST);
     writer.writeUInt32(static_cast<std::uint32_t>(blocks.size()));
 
     for (const auto& block : blocks) {
         if (!block.isValid(false)) {
             throw std::invalid_argument("Invalid block rejected by canonical block list codec.");
         }
-        writer.writeString(block.serialize());
+        writer.writeString(block.encode());
     }
 
     return writer.bytes();
@@ -292,8 +204,7 @@ std::vector<unsigned char> ProtocolMessageCodec::encodeBlockList(
 std::vector<core::Block> ProtocolMessageCodec::decodeBlockList(
     const std::vector<unsigned char>& bytes
 ) {
-    CanonicalReader reader(bytes, MAX_PROTOCOL_FIELD_BYTES);
-    readHeader(reader, "BlockList");
+    CanonicalReader reader = openMessage(ObjectKind::BLOCK_LIST, bytes);
 
     const std::uint32_t blockCount = reader.readUInt32();
     if (blockCount > MAX_BLOCK_LIST_COUNT) {
@@ -305,7 +216,7 @@ std::vector<core::Block> ProtocolMessageCodec::decodeBlockList(
 
     for (std::uint32_t index = 0; index < blockCount; ++index) {
         const std::string serializedBlock = reader.readString();
-        core::Block decoded = BlockCodec::deserialize(serializedBlock);
+        core::Block decoded = core::Block::decode(serializedBlock);
         if (!decoded.isValid(false)) {
             throw std::runtime_error("Canonical block list contains invalid block.");
         }
@@ -319,10 +230,7 @@ std::vector<core::Block> ProtocolMessageCodec::decodeBlockList(
 crypto::Hash256 ProtocolMessageCodec::hashBlockList(
     const std::vector<core::Block>& blocks
 ) {
-    return CanonicalHash::hashBytes(
-        encodeBlockList(blocks),
-        "NODO_BLOCK_LIST_CANONICAL_HASH_V1"
-    );
+    return crypto::taggedHash("BLOCK-LIST", encodeBlockList(blocks));
 }
 
 std::vector<unsigned char> ProtocolMessageCodec::encodeRoundAdvanceMessage(
@@ -332,8 +240,7 @@ std::vector<unsigned char> ProtocolMessageCodec::encodeRoundAdvanceMessage(
         throw std::invalid_argument("Invalid round advance message rejected by canonical codec.");
     }
 
-    CanonicalWriter writer;
-    writeHeader(writer, "RoundAdvanceMessage");
+    CanonicalWriter writer = beginObject(ObjectKind::ROUND_ADVANCE);
     writer.writeUInt64(message.height());
     writer.writeUInt64(message.round());
     writer.writeString(message.proposerAddress());
@@ -344,8 +251,7 @@ std::vector<unsigned char> ProtocolMessageCodec::encodeRoundAdvanceMessage(
 node::RoundAdvanceMessage ProtocolMessageCodec::decodeRoundAdvanceMessage(
     const std::vector<unsigned char>& bytes
 ) {
-    CanonicalReader reader(bytes, MAX_PROTOCOL_FIELD_BYTES);
-    readHeader(reader, "RoundAdvanceMessage");
+    CanonicalReader reader = openMessage(ObjectKind::ROUND_ADVANCE, bytes);
 
     const std::uint64_t height = reader.readUInt64();
     const std::uint64_t round = reader.readUInt64();
@@ -370,10 +276,7 @@ node::RoundAdvanceMessage ProtocolMessageCodec::decodeRoundAdvanceMessage(
 crypto::Hash256 ProtocolMessageCodec::hashRoundAdvanceMessage(
     const node::RoundAdvanceMessage& message
 ) {
-    return CanonicalHash::hashBytes(
-        encodeRoundAdvanceMessage(message),
-        "NODO_ROUND_ADVANCE_CANONICAL_HASH_V1"
-    );
+    return crypto::taggedHash("ROUND-ADVANCE", encodeRoundAdvanceMessage(message));
 }
 
 } // namespace nodo::serialization

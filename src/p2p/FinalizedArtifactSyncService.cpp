@@ -107,7 +107,7 @@ bool FinalizedArtifactPayloadParser::validateAnnouncement(
     const FinalizedArtifactAnnouncement& announcement,
     const std::string& localNetworkId,
     const std::string& localChainId,
-    const std::string& localGenesisId,
+    const crypto::Hash256 &localGenesisId,
     std::string& outRejectionReason
 ) {
     if (!announcement.isValid()) {
@@ -131,11 +131,10 @@ bool FinalizedArtifactPayloadParser::validateAnnouncement(
         return false;
     }
 
-    if (!localGenesisId.empty() &&
-        announcement.genesisId() != localGenesisId) {
+    if (announcement.genesisId() != localGenesisId) {
         outRejectionReason =
-            "Announcement genesis id '" + announcement.genesisId() +
-            "' does not match local genesis '" + localGenesisId + "'.";
+            "Announcement genesis id '" + announcement.genesisId().toHex() +
+            "' does not match local genesis '" + localGenesisId.toHex() + "'.";
         return false;
     }
 
@@ -147,7 +146,7 @@ bool FinalizedArtifactPayloadParser::validateRequest(
     const FinalizedArtifactRequest& request,
     const std::string& localNetworkId,
     const std::string& localChainId,
-    const std::string& localGenesisId,
+    const crypto::Hash256 &localGenesisId,
     std::string& outRejectionReason
 ) {
     if (!request.isValid()) {
@@ -171,11 +170,10 @@ bool FinalizedArtifactPayloadParser::validateRequest(
         return false;
     }
 
-    if (!localGenesisId.empty() &&
-        request.genesisId() != localGenesisId) {
+    if (request.genesisId() != localGenesisId) {
         outRejectionReason =
-            "Request genesis id '" + request.genesisId() +
-            "' does not match local genesis '" + localGenesisId + "'.";
+            "Request genesis id '" + request.genesisId().toHex() +
+            "' does not match local genesis '" + localGenesisId.toHex() + "'.";
         return false;
     }
 
@@ -187,8 +185,8 @@ bool FinalizedArtifactPayloadParser::validateResponse(
     const FinalizedArtifactResponse& response,
     const std::string& localNetworkId,
     const std::string& localChainId,
-    const std::string& localGenesisId,
-    const std::string& expectedDigest,
+    const crypto::Hash256 &localGenesisId,
+    const crypto::Hash256 &expectedDigest,
     std::string& outRejectionReason
 ) {
     // A response without an artifact cannot be imported regardless of structural validity.
@@ -221,20 +219,18 @@ bool FinalizedArtifactPayloadParser::validateResponse(
         return false;
     }
 
-    if (!localGenesisId.empty() &&
-        response.genesisId() != localGenesisId) {
+    if (response.genesisId() != localGenesisId) {
         outRejectionReason =
-            "Response genesis id '" + response.genesisId() +
-            "' does not match local genesis '" + localGenesisId + "'.";
+            "Response genesis id '" + response.genesisId().toHex() +
+            "' does not match local genesis '" + localGenesisId.toHex() + "'.";
         return false;
     }
 
     // Digest must match the expected value from the corresponding request/announcement.
-    if (!expectedDigest.empty() &&
-        response.artifactDigest() != expectedDigest) {
+    if (response.artifactDigest() != expectedDigest) {
         outRejectionReason =
-            "Response artifact digest '" + response.artifactDigest() +
-            "' does not match expected digest '" + expectedDigest +
+            "Response artifact digest '" + response.artifactDigest().toHex() +
+            "' does not match expected digest '" + expectedDigest.toHex() +
             "' at height " + std::to_string(response.height()) + ".";
         return false;
     }
@@ -251,8 +247,8 @@ FinalizedArtifactSyncResult FinalizedArtifactSyncService::processResponse(
     const FinalizedArtifactResponse& response,
     const std::string& localNetworkId,
     const std::string& localChainId,
-    const std::string& localGenesisId,
-    const std::string& expectedDigest,
+    const crypto::Hash256 &localGenesisId,
+    const crypto::Hash256 &expectedDigest,
     const node::NodeDataDirectoryConfig& targetDir,
     node::NodeRuntime& runtime,
     const config::GenesisConfig& genesisConfig,
@@ -301,8 +297,8 @@ FinalizedArtifactSyncResult FinalizedArtifactSyncService::processResponse(
         );
     }
 
-    const std::string decodedDigest = artifact.artifactDigest();
-    if (decodedDigest.empty() || decodedDigest != response.artifactDigest()) {
+    const crypto::Hash256 decodedDigest = artifact.artifactDigest();
+    if (decodedDigest != response.artifactDigest()) {
         return FinalizedArtifactSyncResult::rejected(
             FinalizedArtifactSyncRejectionReason::DIGEST_MISMATCH,
             "Decoded artifact digest does not match the sync response digest."

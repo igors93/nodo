@@ -16,7 +16,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
   if (!input.has_value()) {
     return 0;
   }
-  const auto serialize = [](const auto &value) { return value.serialize(); };
+  const auto encode = [](const auto &value) { return value.encode(); };
 
   switch (input->selector) {
   case 0:
@@ -26,12 +26,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
   case 1: {
     const std::string text = input->text();
     const auto certificate = fuzz::canonical(
-        "QuorumCertificate::deserialize", text,
-        [&] { return consensus::QuorumCertificate::deserialize(text); },
-        serialize);
+        "QuorumCertificate::decode", text,
+        [&] { return consensus::QuorumCertificate::decode(text); },
+        encode);
     if (certificate.has_value()) {
       fuzz::require(certificate->isStructurallyValid(),
-                    "QuorumCertificate::deserialize",
+                    "QuorumCertificate::decode",
                     "an accepted certificate must be structurally valid");
       // Nobody is eligible in an empty registry, so nothing may verify.
       const crypto::Bls12381SignatureProvider provider;
@@ -49,9 +49,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
   default: {
     const std::string text = input->text();
     (void)fuzz::canonical(
-        "FinalizedBlockRecord::deserialize", text,
-        [&] { return consensus::FinalizedBlockRecord::deserialize(text); },
-        serialize);
+        "FinalizedBlockRecord::decode", text,
+        [&] { return consensus::FinalizedBlockRecord::decode(text); },
+        encode);
     break;
   }
   }

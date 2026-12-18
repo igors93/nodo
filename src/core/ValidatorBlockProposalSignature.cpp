@@ -1,5 +1,7 @@
 #include "core/ValidatorBlockProposalSignature.hpp"
 
+#include "serialization/ObjectCodec.hpp"
+
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -7,9 +9,6 @@
 namespace nodo::core {
 
 namespace {
-
-constexpr const char* PROPOSAL_SIGNATURE_PAYLOAD_VERSION =
-    "NODO_VALIDATOR_BLOCK_PROPOSAL_SIGNATURE_V1";
 
 bool isSafeAddress(
     const std::string& value
@@ -200,22 +199,19 @@ bool ValidatorBlockProposalSignature::verifyForProposal(
     );
 }
 
-std::string ValidatorBlockProposalSignature::serialize() const {
-    std::ostringstream oss;
-
-    oss << "ValidatorBlockProposalSignature{"
-        << "validator=" << m_validatorAddress
-        << ";publicKey=" << m_validatorPublicKey.serialize()
-        << ";signedBlockHash=" << m_signedBlockHash.toHex()
-        << ";signedBlockIndex=" << m_signedBlockIndex
-        << ";signedPreviousHash=" << m_signedPreviousHash.toHex()
-        << ";signedChainSizeBeforeProposal=" << m_signedChainSizeBeforeProposal
-        << ";signedExpectedPreviousHash=" << m_signedExpectedPreviousHash.toHex()
-        << ";proposedAt=" << m_proposedAt
-        << ";signatureBundle=" << m_signatureBundle.serialize()
-        << "}";
-
-    return oss.str();
+std::string ValidatorBlockProposalSignature::encode() const {
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::BLOCK_PROPOSAL_SIGNATURE);
+    serialization::writeAccount(writer, m_validatorAddress);
+    serialization::writePublicKey(writer, m_validatorPublicKey);
+    writer.writeHash(m_signedBlockHash);
+    writer.writeUInt64(m_signedBlockIndex);
+    writer.writeHash(m_signedPreviousHash);
+    writer.writeUInt64(m_signedChainSizeBeforeProposal);
+    writer.writeHash(m_signedExpectedPreviousHash);
+    writer.writeInt64(m_proposedAt);
+    writer.writeString(m_signatureBundle.encode());
+    return writer.byteString();
 }
 
 std::string ValidatorBlockProposalSignature::buildSigningPayload(
@@ -236,28 +232,23 @@ std::string ValidatorBlockProposalSignature::buildSigningPayload(
         throw std::invalid_argument("Proposal signature timestamp must be positive.");
     }
 
-    std::ostringstream oss;
-
-    /*
-     * Canonical payload:
-     * Keep this deterministic and versioned. Changing this format changes what
-     * validators are actually signing.
-     */
-    oss << "ValidatorBlockProposalSigningPayload{"
-        << "version=" << PROPOSAL_SIGNATURE_PAYLOAD_VERSION
-        << ";validator=" << validatorAddress
-        << ";validatorPublicKey=" << validatorPublicKey.serialize()
-        << ";validatorPublicKeyFingerprint=" << validatorPublicKey.fingerprint()
-        << ";blockIndex=" << proposal.block().index()
-        << ";blockHash=" << proposal.block().hash().toHex()
-        << ";previousHash=" << proposal.block().previousHash().toHex()
-        << ";chainSizeBeforeProposal=" << proposal.chainSizeBeforeProposal()
-        << ";expectedPreviousHash=" << proposal.expectedPreviousHash().toHex()
-        << ";ledgerBuildResult=" << proposal.ledgerBuildResult().serialize()
-        << ";proposedAt=" << proposedAt
-        << "}";
-
-    return oss.str();
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::BLOCK_PROPOSAL_SIGNATURE);
+    serialization::writeAccount(writer, validatorAddress);
+    serialization::writePublicKey(writer, validatorPublicKey);
+    writer.writeUInt64(proposal.block().index());
+    writer.writeHash(proposal.block().hash());
+    writer.writeHash(proposal.block().previousHash());
+    writer.writeUInt64(proposal.chainSizeBeforeProposal());
+    writer.writeHash(proposal.expectedPreviousHash());
+    const std::vector<LedgerRecord>& records =
+        proposal.ledgerBuildResult().records();
+    writer.writeUInt32(static_cast<std::uint32_t>(records.size()));
+    for (const LedgerRecord& record : records) {
+        writer.writeHash(record.id());
+    }
+    writer.writeInt64(proposedAt);
+    return writer.byteString();
 }
 
 ValidatorBlockProposalSignature ValidatorBlockProposalSignature::createSignature(
@@ -352,7 +343,7 @@ std::string SignedProtectionBlockProposal::serialize() const {
 
     oss << "SignedProtectionBlockProposal{"
         << "proposal=" << m_proposal.serialize()
-        << ";proposalSignature=" << m_proposalSignature.serialize()
+        << ";proposer=" << m_proposalSignature.validatorAddress()
         << "}";
 
     return oss.str();

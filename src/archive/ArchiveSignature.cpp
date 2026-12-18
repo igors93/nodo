@@ -1,6 +1,7 @@
 #include "archive/ArchiveSignature.hpp"
 
-#include "archive/ArchiveEncoding.hpp"
+#include "serialization/ObjectCodec.hpp"
+#include "crypto/Hash256.hpp"
 #include "crypto/Ed25519SignatureProvider.hpp"
 
 #include <stdexcept>
@@ -11,7 +12,7 @@ namespace {
 
 std::string signedMessage(const std::vector<unsigned char> &body,
                           std::string_view purpose) {
-  return hashHex(purpose, body);
+  return crypto::taggedHash(purpose, body).toBytes();
 }
 
 const crypto::Ed25519SignatureProvider &provider() {
@@ -50,21 +51,14 @@ bool ArchiveSignature::verify(const std::vector<unsigned char> &body,
 
 void ArchiveSignature::write(serialization::CanonicalWriter &writer,
                              const crypto::Signature &signature) {
-  writer.writeString(signature.publicKey().keyMaterial());
-  writer.writeString(signature.signatureHex());
+  serialization::writeSignature(writer, signature);
 }
 
 crypto::Signature ArchiveSignature::read(serialization::CanonicalReader &reader) {
-  std::string keyMaterial = reader.readString();
-  std::string signatureHex = reader.readString();
-  crypto::Signature signature(
-      crypto::CryptoSuiteId::NODO_CRYPTO_SUITE_V1,
-      crypto::SigningDomain::ARCHIVAL_PROOF,
-      crypto::CryptoAlgorithm::CLASSIC_ED25519,
-      crypto::PublicKey(crypto::CryptoAlgorithm::CLASSIC_ED25519,
-                        std::move(keyMaterial)),
-      std::move(signatureHex));
-  if (!signature.isValid()) {
+  crypto::Signature signature = serialization::readSignature(reader);
+  if (signature.domain() != crypto::SigningDomain::ARCHIVAL_PROOF ||
+      signature.algorithm() != crypto::CryptoAlgorithm::CLASSIC_ED25519 ||
+      !signature.isValid()) {
     throw std::invalid_argument("Archive signature is invalid or non-canonical.");
   }
   return signature;

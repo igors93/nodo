@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_LOCKED_STAKE_POSITION_HPP
 #define NODO_NODE_LOCKED_STAKE_POSITION_HPP
 
+#include "crypto/Hash256.hpp"
 #include "node/RewardDistribution.hpp"
 #include "utils/Amount.hpp"
 
@@ -22,7 +23,7 @@ public:
         std::uint64_t createdAtHeight,
         std::uint64_t unlockAtHeight,
         bool slashable,
-        std::string sourceRewardId
+        crypto::Hash256 sourceRewardId
     );
 
     const std::string& ownerAddress() const;
@@ -30,14 +31,17 @@ public:
     std::uint64_t createdAtHeight() const;
     std::uint64_t unlockAtHeight() const;
     bool slashable() const;
-    const std::string& sourceRewardId() const;
+    const crypto::Hash256& sourceRewardId() const;
 
     bool isMatureAt(
         std::uint64_t height
     ) const;
 
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/LockedStakePosition", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_ownerAddress;
@@ -45,12 +49,12 @@ private:
     std::uint64_t m_createdAtHeight;
     std::uint64_t m_unlockAtHeight;
     bool m_slashable;
-    std::string m_sourceRewardId;
+    crypto::Hash256 m_sourceRewardId;
 };
 
 class LockedStakePositionBuilder {
 public:
-    static std::string sourceRewardId(
+    static crypto::Hash256 sourceRewardId(
         const RewardDistribution& rewardDistribution
     );
 

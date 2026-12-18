@@ -1,4 +1,5 @@
 #include "p2p/PeerRegistry.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 
@@ -8,7 +9,7 @@ int main() {
     nodo::p2p::PeerMetadata peer(
         "node-A",
         nodo::p2p::PeerEndpoint("127.0.0.1", 18181),
-        "fingerprint-A",
+        nodo::test::testHash("fingerprint-A"),
         1000,
         1000,
         0,
@@ -41,7 +42,7 @@ int main() {
     nodo::p2p::PeerMetadata refreshedPeer(
         "node-A",
         nodo::p2p::PeerEndpoint("127.0.0.1", 18182),
-        "fingerprint-A",
+        nodo::test::testHash("fingerprint-A"),
         1020,
         1020,
         0,
@@ -58,20 +59,20 @@ int main() {
     nodo::p2p::PeerMetadata nodeIdTakeover(
         "node-A",
         nodo::p2p::PeerEndpoint("127.0.0.1", 18183),
-        "fingerprint-attacker",
+        nodo::test::testHash("fingerprint-attacker"),
         1030,
         1030,
         0,
         false
     );
     assert(!registry.registerPeer(nodeIdTakeover).success());
-    assert(registry.peer("node-A")->publicKeyFingerprint() == "fingerprint-A");
+    assert(registry.peer("node-A")->publicKeyFingerprint() == nodo::test::testHash("fingerprint-A"));
     assert(registry.peer("node-A")->score() == -10);
 
     nodo::p2p::PeerMetadata identityAlias(
         "node-A-rotated",
         nodo::p2p::PeerEndpoint("127.0.0.1", 18184),
-        "FINGERPRINT-A",
+        nodo::test::testHash("fingerprint-A"),
         1040,
         1040,
         0,

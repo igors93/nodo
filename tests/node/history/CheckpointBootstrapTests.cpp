@@ -6,6 +6,7 @@
 #include "node/history/FullProtocolStateSnapshot.hpp"
 #include "node/history/HistoryStore.hpp"
 #include "node/history/SnapshotTransfer.hpp"
+#include "../../common/HashTestSupport.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -67,7 +68,8 @@ void requireRejected(const CheckpointBootstrapResult &result,
 void testAnchorParsing() {
   const std::string id(64, 'a');
   const auto anchor = TrustedCheckpointAnchor::parse("16:" + id);
-  require(anchor && anchor->height == 16 && anchor->checkpointId == id,
+  require(anchor && anchor->height == 16 &&
+              anchor->checkpointId == nodo::crypto::Hash256::parseHex(id),
           "anchor parses");
   for (const std::string bad :
        {std::string("16"), ":" + id, "016:" + id, "16:" + id + ":x",
@@ -109,7 +111,7 @@ void testMaliciousPeerIsRejected(const HistoryChainFixture &chain) {
                   CheckpointVerificationStatus::ANCHOR_MISMATCH,
                   "no anchor at all");
   requireRejected(
-      bootstrap(TrustedCheckpointAnchor{8, std::string(64, 'e')}, honest, now),
+      bootstrap(TrustedCheckpointAnchor{8, nodo::test::repeatedHash('e')}, honest, now),
       CheckpointVerificationStatus::ANCHOR_MISMATCH, "checkpoint not anchored");
 
   PeerData otherCheckpoint = honest;
@@ -202,7 +204,12 @@ void testChunkedSnapshotTransfer(const HistoryChainFixture &chain) {
           "assembled snapshot is byte-identical");
 
   // Multi-chunk transfer with the smallest chunk size.
-  const SnapshotChunkServer small(honest.snapshot, 4096);
+  std::vector<unsigned char> multiChunkBytes = honest.snapshot;
+  while (multiChunkBytes.size() <= 4096U * 2U) {
+    multiChunkBytes.insert(multiChunkBytes.end(), honest.snapshot.begin(),
+                           honest.snapshot.end());
+  }
+  const SnapshotChunkServer small(multiChunkBytes, 4096);
   require(small.chunkCount() > 1, "fixture snapshot spans several chunks");
   SnapshotAssembler smallAssembler(small.digest(), small.totalBytes(), 4096,
                                    parameters().maxSnapshotBytes());
@@ -211,7 +218,7 @@ void testChunkedSnapshotTransfer(const HistoryChainFixture &chain) {
                 SnapshotChunkAcceptStatus::ACCEPTED,
             "out-of-order chunks are accepted");
   }
-  require(smallAssembler.assemble() == honest.snapshot,
+  require(smallAssembler.assemble() == multiChunkBytes,
           "multi-chunk assembly is byte-identical");
 
   bool refused = false;

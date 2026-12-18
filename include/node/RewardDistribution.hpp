@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_REWARD_DISTRIBUTION_HPP
 #define NODO_NODE_REWARD_DISTRIBUTION_HPP
 
+#include "crypto/Hash256.hpp"
 #include "consensus/QuorumCertificate.hpp"
 #include "economics/GenesisRewardRecord.hpp"
 #include "utils/Amount.hpp"
@@ -35,7 +36,10 @@ public:
     const std::string& reason() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/RewardDistribution", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_validatorAddress;

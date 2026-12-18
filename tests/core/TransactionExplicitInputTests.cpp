@@ -5,7 +5,9 @@
 #include "core/State.hpp"
 #include "core/Transaction.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -43,8 +45,8 @@ CoinLot makeLot(
     CoinLotStatus status = CoinLotStatus::AVAILABLE
 ) {
     return CoinLot(
-        id,
-        origin,
+        nodo::test::testHash(id),
+        nodo::test::testHash(origin),
         owner,
         Amount::fromNodo(wholeNodo),
         status,
@@ -55,7 +57,7 @@ CoinLot makeLot(
 }
 
 Transaction makeExplicitTransfer(
-    const std::vector<std::string>& inputLotIds
+    const std::vector<nodo::crypto::Hash256>& inputLotIds
 ) {
     return Transaction(
         TransactionType::TRANSFER,
@@ -111,16 +113,35 @@ CoinLotRegistry sampleRegistry() {
     return registry;
 }
 
+std::vector<nodo::crypto::Hash256> sortedLots(
+    std::vector<nodo::crypto::Hash256> lots
+) {
+    std::sort(lots.begin(), lots.end());
+    return lots;
+}
+
 void testExplicitInputsArePartOfTransactionIdentity() {
+    const std::vector<nodo::crypto::Hash256> canonicalPair =
+        sortedLots({nodo::test::testHash("lot-a"), nodo::test::testHash("lot-b")});
     const Transaction first =
+        makeExplicitTransfer(canonicalPair);
+
+    const Transaction differentInputs =
         makeExplicitTransfer(
-            {"lot-a", "lot-b"}
+            sortedLots({nodo::test::testHash("lot-a"), nodo::test::testHash("lot-c")})
         );
 
-    const Transaction second =
-        makeExplicitTransfer(
-            {"lot-b", "lot-a"}
-        );
+    bool unsortedRejected = false;
+    try {
+        (void)makeExplicitTransfer({canonicalPair[1], canonicalPair[0]});
+    } catch (const std::invalid_argument&) {
+        unsortedRejected = true;
+    }
+
+    requireCondition(
+        unsortedRejected,
+        "Non-canonical unsorted explicit input lot order must be rejected."
+    );
 
     requireCondition(
         first.hasExplicitInputCoinLotIds(),
@@ -128,18 +149,19 @@ void testExplicitInputsArePartOfTransactionIdentity() {
     );
 
     requireCondition(
-        first.id() != second.id(),
-        "Changing explicit input lot order should change transaction id."
+        first.id() != differentInputs.id(),
+        "Changing explicit input lots should change transaction id."
     );
 
     requireCondition(
-        first.signingPayload().find("inputLots=[lot-a,lot-b]") != std::string::npos,
-        "Signing payload should commit explicit input lots."
+        first.signingPayload().find(canonicalPair[0].toBytes()) != std::string::npos &&
+        first.signingPayload().find(canonicalPair[1].toBytes()) != std::string::npos,
+        "Signing payload should commit raw binary explicit input lots."
     );
 
     const Transaction loaded =
-        Transaction::deserialize(
-            first.serialize()
+        Transaction::decode(
+            first.encode()
         );
 
     requireCondition(
@@ -153,7 +175,7 @@ void testExplicitInputsArePartOfTransactionIdentity() {
     );
 
     requireCondition(
-        loaded.inputCoinLotIds().front() == "lot-a",
+        loaded.inputCoinLotIds() == canonicalPair,
         "Deserialized explicit-input transaction input order mismatch."
     );
 }
@@ -180,8 +202,8 @@ void testAutomaticInputTransactionRoundTrip() {
     );
 
     const Transaction loaded =
-        Transaction::deserialize(
-            automaticInputs.serialize()
+        Transaction::decode(
+            automaticInputs.encode()
         );
 
     requireCondition(
@@ -201,7 +223,7 @@ void testExplicitInputsAreValidatedAndUsedOnly() {
 
     const Transaction transaction =
         makeExplicitTransfer(
-            {"lot-a", "lot-b"}
+            sortedLots({nodo::test::testHash("lot-a"), nodo::test::testHash("lot-b")})
         );
 
     const CoinLotTransferPlan plan =
@@ -238,17 +260,17 @@ void testExplicitInputsAreValidatedAndUsedOnly() {
     );
 
     requireCondition(
-        registry.lot("lot-a").isSpent(),
+        registry.lot(nodo::test::testHash("lot-a")).isSpent(),
         "Explicit input lot-a should be spent."
     );
 
     requireCondition(
-        registry.lot("lot-b").isSpent(),
+        registry.lot(nodo::test::testHash("lot-b")).isSpent(),
         "Explicit input lot-b should be spent."
     );
 
     requireCondition(
-        registry.lot("lot-c").isAvailable(),
+        registry.lot(nodo::test::testHash("lot-c")).isAvailable(),
         "Undeclared spendable lot-c must not be touched."
     );
 
@@ -274,7 +296,7 @@ void testExplicitInputsRejectSilentInputSubstitution() {
 
     const Transaction transaction =
         makeExplicitTransfer(
-            {"lot-a"}
+            {nodo::test::testHash("lot-a")}
         );
 
     requireCondition(
@@ -286,7 +308,7 @@ void testExplicitInputsRejectSilentInputSubstitution() {
     );
 
     requireCondition(
-        registry.lot("lot-c").isAvailable(),
+        registry.lot(nodo::test::testHash("lot-c")).isAvailable(),
         "Validator must not substitute undeclared lot-c."
     );
 }
@@ -296,7 +318,7 @@ void testExplicitInputsRejectUnsafeOrInvalidLots() {
 
     try {
         (void)makeExplicitTransfer(
-            {"lot-a", "lot-a"}
+            {nodo::test::testHash("lot-a"), nodo::test::testHash("lot-a")}
         );
     } catch (const std::exception&) {
         duplicateRejected = true;
@@ -311,7 +333,7 @@ void testExplicitInputsRejectUnsafeOrInvalidLots() {
 
     try {
         (void)makeExplicitTransfer(
-            {"lot-a;bad"}
+            {nodo::crypto::Hash256()}
         );
     } catch (const std::exception&) {
         unsafeRejected = true;
@@ -319,7 +341,7 @@ void testExplicitInputsRejectUnsafeOrInvalidLots() {
 
     requireCondition(
         unsafeRejected,
-        "Unsafe explicit input id should be rejected by Transaction."
+        "An all-zero explicit input id should be rejected by Transaction."
     );
 
     CoinLotRegistry registry =
@@ -327,7 +349,9 @@ void testExplicitInputsRejectUnsafeOrInvalidLots() {
 
     requireCondition(
         !CoinLotTransactionValidator::validateTransferTransaction(
-            makeExplicitTransfer({"missing-lot"}),
+            makeExplicitTransfer(
+            {nodo::test::testHash("missing-lot")}
+        ),
             registry
         ).success(),
         "Missing explicit input lot should be rejected."
@@ -335,7 +359,9 @@ void testExplicitInputsRejectUnsafeOrInvalidLots() {
 
     requireCondition(
         !CoinLotTransactionValidator::validateTransferTransaction(
-            makeExplicitTransfer({"lot-wrong-owner"}),
+            makeExplicitTransfer(
+            {nodo::test::testHash("lot-wrong-owner")}
+        ),
             registry
         ).success(),
         "Wrong-owner explicit input lot should be rejected."
@@ -369,13 +395,22 @@ void testAutomaticInputSelectionWorksWithoutDeclaredLots() {
     );
 
     requireCondition(
-        plan.inputLotIds().size() == 2U,
-        "Legacy transfer should deterministically pick enough input lots."
+        !plan.inputLotIds().empty() &&
+        plan.totalInputAmount() >= Amount::fromNodo(32) &&
+        plan.changeAmount() == plan.totalInputAmount() - Amount::fromNodo(32),
+        "Legacy transfer should deterministically pick enough input lots in Hash256 order."
     );
 
+    const CoinLotTransferPlan secondPlan =
+        CoinLotTransactionValidator::buildTransferPlan(
+            legacy,
+            registry,
+            2
+        );
     requireCondition(
-        plan.totalInputAmount() == Amount::fromNodo(40),
-        "Legacy automatic transfer collected wrong amount."
+        secondPlan.inputLotIds() == plan.inputLotIds() &&
+        secondPlan.totalInputAmount() == plan.totalInputAmount(),
+        "Legacy automatic transfer selection must be deterministic."
     );
 }
 

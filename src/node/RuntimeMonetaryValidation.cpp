@@ -8,6 +8,7 @@
 #include "core/Transaction.hpp"
 #include "node/MonetaryFirewall.hpp"
 #include "node/ValidatorLifecycle.hpp"
+#include "serialization/CanonicalWriter.hpp"
 
 #include <sstream>
 #include <optional>
@@ -133,10 +134,10 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
                 if (protectionEpoch.has_value()) {
                     throw std::invalid_argument("duplicate ProtectionEpoch record");
                 }
-                protectionEpoch = economics::ProtectionEpoch::deserialize(record.payload());
+                protectionEpoch = economics::ProtectionEpoch::decode(record.payload());
             } else if (record.type() == core::LedgerRecordType::GENESIS_REWARD) {
                 rewardRecords.push_back(
-                    economics::GenesisRewardRecord::deserialize(record.payload())
+                    economics::GenesisRewardRecord::decode(record.payload())
                 );
             }
         }
@@ -156,7 +157,7 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
     std::vector<economics::BurnRecord> burnRecords;
     if (feeBurnAmount.isPositive()) {
         burnRecords.emplace_back(
-            "fee-burn-block-" + std::to_string(blockHeight), blockHeight,
+            economics::BurnRecord::feeBurnId(blockHeight), blockHeight,
             deltaEpoch, "nodo_fee_pool", feeBurnAmount, "fee burn",
             economics::BurnType::FEE_BURN
         );
@@ -164,10 +165,10 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
     try {
         for (const core::LedgerRecord& record : candidateBlock.records()) {
             if (record.type() != core::LedgerRecordType::TRANSACTION) continue;
-            const core::Transaction tx = core::Transaction::deserialize(record.payload());
+            const core::Transaction tx = core::Transaction::decode(record.payload());
             if (tx.type() != core::TransactionType::BURN) continue;
             burnRecords.emplace_back(
-                tx.id().toHex(), blockHeight, deltaEpoch, tx.fromAddress(), tx.amount(),
+                tx.id(), blockHeight, deltaEpoch, tx.fromAddress(), tx.amount(),
                 "voluntary burn", economics::BurnType::VOLUNTARY_BURN
             );
         }
@@ -180,9 +181,12 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
     std::vector<economics::MintRecord> mintRecords;
     std::vector<economics::MintAuthorization> authorizations;
     if (!rewardRecords.empty()) {
-        const std::string authorizationId =
-            "epoch-reward-" + std::to_string(deltaEpoch) + "-" +
-            protectionEpoch->evidenceBlockHash();
+        // H("MINT/EPOCH-REWARD", epoch || evidence block ID).
+        serialization::CanonicalWriter authorization;
+        authorization.writeUInt64(deltaEpoch);
+        authorization.writeHash(protectionEpoch->evidenceBlockHash());
+        const crypto::Hash256 authorizationId = crypto::taggedHash(
+            "MINT/EPOCH-REWARD", authorization.byteString());
         for (const auto& reward : rewardRecords) {
             if (reward.epoch() != deltaEpoch ||
                 reward.policyVersion() != protectionEpoch->policyVersion() ||
@@ -196,7 +200,7 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
                 reward.deterministicId(), authorizationId,
                 reward.validatorAddress(), reward.amount(),
                 economics::MintReason::NETWORK_DEFENSE_REWARD,
-                deltaEpoch, blockHeight, blockHash.toHex(), reward.timestamp()
+                deltaEpoch, blockHeight, blockHash, reward.timestamp()
             );
         }
         authorizations.emplace_back(

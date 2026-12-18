@@ -98,7 +98,8 @@ void NodeDaemon::registerStaticPeers(std::int64_t now) {
       continue;
 
     const p2p::PeerMetadata meta(peer.nodeId,
-                                 p2p::PeerEndpoint(peer.host, peer.port), "",
+                                 p2p::PeerEndpoint(peer.host, peer.port),
+                                 crypto::Hash256(),
                                  now, now, 0, false);
 
     m_orchestrator.registerBootstrapPeer(meta, now);
@@ -120,9 +121,7 @@ void NodeDaemon::processTransactionGossip(std::int64_t now) {
 
     // Use payload hash as dedup key: two peers forwarding the same tx
     // have the same payloadHash but different envelope messageIds.
-    const std::string &cacheKey = envelope.payloadHash();
-    if (cacheKey.empty())
-      continue;
+    const crypto::Hash256 &cacheKey = envelope.payloadHash();
 
     m_seenTxCache.evictExpired(now);
 
@@ -130,7 +129,7 @@ void NodeDaemon::processTransactionGossip(std::int64_t now) {
       continue; // already processed this tx this window
     }
 
-    const auto decoded = PersistentMempoolStore::deserializeGossip(
+    const auto decoded = PersistentMempoolStore::decodeGossip(
         payload, m_policy, crypto::SecurityContext::USER_TRANSACTION,
         m_orchestrator.runtime()
             .config()
@@ -333,7 +332,7 @@ void NodeDaemon::processFinalizedArtifacts(std::int64_t now) {
         FinalizedArtifactGossipAdmissionStatus::BLOCK_UNAVAILABLE) {
       try {
         const consensus::FinalizedBlockRecord record =
-            consensus::FinalizedBlockRecord::deserialize(envelope.payload());
+            consensus::FinalizedBlockRecord::decode(envelope.payload());
         if (record.isStructurallyValid()) {
           utils::log(utils::LogLevel::DEBUG, "NodeDaemon") << "Triggering sync for height "
                     << record.blockIndex() << std::endl;
@@ -546,7 +545,8 @@ void NodeDaemon::maintainPeerConnections(std::int64_t now) {
               << candidate.tcpPort << ", registering." << std::endl;
 
     p2p::PeerEndpoint endpoint(candidate.host, candidate.tcpPort);
-    p2p::PeerMetadata metadata(candidate.peerId, endpoint, "", now, now, 0,
+    p2p::PeerMetadata metadata(candidate.peerId, endpoint, crypto::Hash256(),
+                              now, now, 0,
                                false);
 
     m_orchestrator.addAndConnectPeer(metadata, now);

@@ -2,11 +2,9 @@
 #include "node/SlashingEvidenceMessages.hpp"
 
 #include "core/ProtocolLimits.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
-#include <map>
-#include <set>
-#include <sstream>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -19,119 +17,56 @@ bool isSafeScalar(const std::string& value, std::size_t maxSize = 200) {
   return utils::isSafeIdentifier(value, maxSize, "_-.:/");
 }
 
-std::vector<std::string> splitTopLevel(
-    const std::string& value,
-    char separator
+// Both evidence messages: network, chain, sender, time, then the evidence
+// object, whose own prefix says which kind it is.
+std::string encodeEvidenceMessage(
+    serialization::ObjectKind kind,
+    const std::string& networkId,
+    const std::string& chainId,
+    const std::string& senderNodeId,
+    std::int64_t sentAt,
+    const std::string& evidence
 ) {
-    std::vector<std::string> parts;
-    std::size_t start = 0;
-    std::size_t depth = 0;
-    for (std::size_t index = 0; index < value.size(); ++index) {
-        const char character = value[index];
-        if (character == '{') {
-            ++depth;
-        } else if (character == '}') {
-            if (depth == 0) {
-                throw std::invalid_argument("Unbalanced message payload.");
-            }
-            --depth;
-        } else if (character == separator && depth == 0) {
-            parts.push_back(value.substr(start, index - start));
-            start = index + 1;
-        }
-    }
-    if (depth != 0) {
-        throw std::invalid_argument("Unbalanced message payload.");
-    }
-    parts.push_back(value.substr(start));
-    return parts;
+    serialization::CanonicalWriter writer = serialization::beginObject(kind);
+    writer.writeString(networkId);
+    writer.writeString(chainId);
+    writer.writeString(senderNodeId);
+    writer.writeInt64(sentAt);
+    writer.writeString(evidence);
+    return writer.byteString();
 }
 
-std::map<std::string, std::string> parseObjectFields(
-    const std::string& serialized,
-    const std::string& typeName
+template <typename Message>
+Message decodeEvidenceMessage(
+    serialization::ObjectKind kind,
+    std::string_view bytes
 ) {
-    const std::string prefix = typeName + "{";
-    if (serialized.size() <= prefix.size() ||
-        serialized.rfind(prefix, 0) != 0 ||
-        serialized.back() != '}') {
-        throw std::invalid_argument("Invalid " + typeName + " encoding.");
-    }
-
-    const std::string body = serialized.substr(
-        prefix.size(), serialized.size() - prefix.size() - 1
+    serialization::CanonicalReader reader = serialization::openObject(
+        kind, bytes,
+        core::ProtocolLimits::MAX_SLASHING_EVIDENCE_GOSSIP_BYTES + 1024
     );
-    std::map<std::string, std::string> fields;
-    for (const std::string& entry : splitTopLevel(body, ';')) {
-        const std::size_t separator = entry.find('=');
-        if (separator == std::string::npos || separator == 0) {
-            throw std::invalid_argument("Invalid " + typeName + " field.");
+    std::string networkId = reader.readString();
+    std::string chainId = reader.readString();
+    std::string senderNodeId = reader.readString();
+    const std::int64_t sentAt = reader.readInt64();
+    const std::string evidence = reader.readString();
+    reader.requireFullyConsumed();
+    Message message = [&]() {
+        if (serialization::isObject(
+                serialization::ObjectKind::DOUBLE_VOTE_EVIDENCE, evidence)) {
+            return Message(
+                std::move(networkId), std::move(chainId),
+                std::move(senderNodeId),
+                consensus::DoubleVoteEvidence::decode(evidence), sentAt);
         }
-        const std::string key = entry.substr(0, separator);
-        if (!fields.emplace(key, entry.substr(separator + 1)).second) {
-            throw std::invalid_argument("Duplicate " + typeName + " field.");
-        }
+        return Message(
+            std::move(networkId), std::move(chainId), std::move(senderNodeId),
+            consensus::ProposerEquivocationEvidence::decode(evidence), sentAt);
+    }();
+    if (!message.isValid()) {
+        throw std::invalid_argument("Encoded slashing evidence message is invalid.");
     }
-    return fields;
-}
-
-void requireExactFields(
-    const std::map<std::string, std::string>& fields,
-    const std::set<std::string>& expected,
-    const std::string& typeName
-) {
-    if (fields.size() != expected.size()) {
-        throw std::invalid_argument("Unexpected " + typeName + " field count.");
-    }
-    for (const std::string& field : expected) {
-        if (fields.find(field) == fields.end()) {
-            throw std::invalid_argument("Missing " + typeName + " field: " + field);
-        }
-    }
-}
-
-std::int64_t parseI64Strict(
-    const std::string& value,
-    const std::string& fieldName
-) {
-    if (value.empty()) {
-        throw std::invalid_argument("Empty integer field: " + fieldName);
-    }
-    std::size_t consumed = 0;
-    std::int64_t parsed = 0;
-    try {
-        parsed = std::stoll(value, &consumed);
-    } catch (const std::exception&) {
-        throw std::invalid_argument("Invalid integer field: " + fieldName);
-    }
-    if (consumed != value.size()) {
-        throw std::invalid_argument("Invalid integer field: " + fieldName);
-    }
-    return parsed;
-}
-
-std::vector<std::string> parseEvidenceIds(const std::string& value) {
-    if (value.size() < 2 || value.front() != '[' || value.back() != ']') {
-        throw std::invalid_argument("Invalid slashing evidence inventory list.");
-    }
-    const std::string body = value.substr(1, value.size() - 2);
-    if (body.empty()) {
-        return {};
-    }
-    return splitTopLevel(body, ',');
-}
-
-std::string serializeEvidenceIds(
-    const std::vector<std::string>& evidenceIds
-) {
-    std::ostringstream output;
-    output << "[";
-    for (std::size_t index = 0; index < evidenceIds.size(); ++index) {
-        if (index > 0) output << ",";
-        output << evidenceIds[index];
-    }
-    output << "]";
-    return output.str();
+    return message;
 }
 
 } // namespace
@@ -227,62 +162,19 @@ bool SlashingEvidenceAnnouncement::isValid() const {
            m_announcedAt > 0;
 }
 
-std::string SlashingEvidenceAnnouncement::serialize() const {
-    std::ostringstream output;
-    output << "SlashingEvidenceAnnouncement{"
-           << "networkId=" << m_networkId
-           << ";chainId=" << m_chainId
-           << ";announcerNodeId=" << m_announcerNodeId
-           << ";announcedAt=" << m_announcedAt
-           << ";evidenceType=" << consensus::slashingEvidenceTypeToString(m_evidenceType)
-           << ";evidence="
-           << (m_evidenceType == consensus::SlashingEvidenceType::EQUIVOCATION
-                   ? m_proposerEquivocationEvidence.serialize()
-                   : m_evidence.serialize())
-           << "}";
-    return output.str();
+std::string SlashingEvidenceAnnouncement::encode() const {
+    return encodeEvidenceMessage(
+        serialization::ObjectKind::EVIDENCE_ANNOUNCEMENT,
+        m_networkId, m_chainId, m_announcerNodeId, m_announcedAt,
+        m_evidenceType == consensus::SlashingEvidenceType::EQUIVOCATION
+            ? m_proposerEquivocationEvidence.encode()
+            : m_evidence.encode()
+    );
 }
 
-SlashingEvidenceAnnouncement SlashingEvidenceAnnouncement::deserialize(
-    const std::string& serialized
-) {
-    const auto fields = parseObjectFields(
-        serialized, "SlashingEvidenceAnnouncement"
-    );
-    requireExactFields(
-        fields,
-        {"networkId", "chainId", "announcerNodeId", "announcedAt", "evidenceType", "evidence"},
-        "SlashingEvidenceAnnouncement"
-    );
-
-    const consensus::SlashingEvidenceType evidenceType =
-        consensus::slashingEvidenceTypeFromString(fields.at("evidenceType"));
-    SlashingEvidenceAnnouncement announcement;
-    if (evidenceType == consensus::SlashingEvidenceType::DOUBLE_VOTE) {
-        announcement = SlashingEvidenceAnnouncement(
-            fields.at("networkId"),
-            fields.at("chainId"),
-            fields.at("announcerNodeId"),
-            consensus::DoubleVoteEvidence::deserialize(fields.at("evidence")),
-            parseI64Strict(fields.at("announcedAt"), "announcedAt")
-        );
-    } else if (evidenceType == consensus::SlashingEvidenceType::EQUIVOCATION) {
-        announcement = SlashingEvidenceAnnouncement(
-            fields.at("networkId"),
-            fields.at("chainId"),
-            fields.at("announcerNodeId"),
-            consensus::ProposerEquivocationEvidence::deserialize(fields.at("evidence")),
-            parseI64Strict(fields.at("announcedAt"), "announcedAt")
-        );
-    } else {
-        throw std::invalid_argument("Unsupported slashing evidence announcement type.");
-    }
-    if (!announcement.isValid() || announcement.serialize() != serialized) {
-        throw std::invalid_argument(
-            "Serialized slashing evidence announcement is invalid or non-canonical."
-        );
-    }
-    return announcement;
+SlashingEvidenceAnnouncement SlashingEvidenceAnnouncement::decode(std::string_view bytes) {
+    return decodeEvidenceMessage<SlashingEvidenceAnnouncement>(
+        serialization::ObjectKind::EVIDENCE_ANNOUNCEMENT, bytes);
 }
 
 SlashingEvidenceInventory::SlashingEvidenceInventory()
@@ -296,7 +188,7 @@ SlashingEvidenceInventory::SlashingEvidenceInventory(
     std::string networkId,
     std::string chainId,
     std::string announcerNodeId,
-    std::vector<std::string> evidenceIds,
+    std::vector<crypto::Hash256> evidenceIds,
     std::int64_t generatedAt
 ) : m_networkId(std::move(networkId)),
     m_chainId(std::move(chainId)),
@@ -322,7 +214,7 @@ const std::string& SlashingEvidenceInventory::announcerNodeId() const {
     return m_announcerNodeId;
 }
 
-const std::vector<std::string>& SlashingEvidenceInventory::evidenceIds() const {
+const std::vector<crypto::Hash256>& SlashingEvidenceInventory::evidenceIds() const {
     return m_evidenceIds;
 }
 
@@ -341,7 +233,7 @@ bool SlashingEvidenceInventory::isValid() const {
         return false;
     }
     for (std::size_t index = 0; index < m_evidenceIds.size(); ++index) {
-        if (!isSafeScalar(m_evidenceIds[index], 160) ||
+        if (m_evidenceIds[index].isZero() ||
             (index > 0 && m_evidenceIds[index - 1] >= m_evidenceIds[index])) {
             return false;
         }
@@ -349,40 +241,42 @@ bool SlashingEvidenceInventory::isValid() const {
     return true;
 }
 
-std::string SlashingEvidenceInventory::serialize() const {
-    std::ostringstream output;
-    output << "SlashingEvidenceInventory{"
-           << "networkId=" << m_networkId
-           << ";chainId=" << m_chainId
-           << ";announcerNodeId=" << m_announcerNodeId
-           << ";generatedAt=" << m_generatedAt
-           << ";evidenceIds=" << serializeEvidenceIds(m_evidenceIds)
-           << "}";
-    return output.str();
+std::string SlashingEvidenceInventory::encode() const {
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::EVIDENCE_INVENTORY);
+    writer.writeString(m_networkId);
+    writer.writeString(m_chainId);
+    writer.writeString(m_announcerNodeId);
+    writer.writeInt64(m_generatedAt);
+    writer.writeUInt32(static_cast<std::uint32_t>(m_evidenceIds.size()));
+    for (const crypto::Hash256& evidenceId : m_evidenceIds) {
+        writer.writeHash(evidenceId);
+    }
+    return writer.byteString();
 }
 
-SlashingEvidenceInventory SlashingEvidenceInventory::deserialize(
-    const std::string& serialized
-) {
-    const auto fields = parseObjectFields(
-        serialized, "SlashingEvidenceInventory"
-    );
-    requireExactFields(
-        fields,
-        {"networkId", "chainId", "announcerNodeId", "generatedAt", "evidenceIds"},
-        "SlashingEvidenceInventory"
-    );
+SlashingEvidenceInventory SlashingEvidenceInventory::decode(std::string_view bytes) {
+    serialization::CanonicalReader reader = serialization::openObject(
+        serialization::ObjectKind::EVIDENCE_INVENTORY, bytes, 4096);
+    std::string networkId = reader.readString();
+    std::string chainId = reader.readString();
+    std::string announcerNodeId = reader.readString();
+    const std::int64_t generatedAt = reader.readInt64();
+    const std::uint32_t count = reader.readCount(crypto::Hash256::SIZE);
+    std::vector<crypto::Hash256> evidenceIds;
+    evidenceIds.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        evidenceIds.push_back(reader.readHash());
+    }
+    reader.requireFullyConsumed();
     SlashingEvidenceInventory inventory(
-        fields.at("networkId"),
-        fields.at("chainId"),
-        fields.at("announcerNodeId"),
-        parseEvidenceIds(fields.at("evidenceIds")),
-        parseI64Strict(fields.at("generatedAt"), "generatedAt")
+        std::move(networkId), std::move(chainId), std::move(announcerNodeId),
+        std::move(evidenceIds), generatedAt
     );
-    if (!inventory.isValid() || inventory.serialize() != serialized) {
+    // The constructor sorts and deduplicates, so any other list differs here.
+    if (!inventory.isValid() || inventory.encode() != bytes) {
         throw std::invalid_argument(
-            "Serialized slashing evidence inventory is invalid or non-canonical."
-        );
+            "Encoded slashing evidence inventory is invalid or non-canonical.");
     }
     return inventory;
 }
@@ -398,12 +292,12 @@ SlashingEvidenceRequest::SlashingEvidenceRequest(
     std::string networkId,
     std::string chainId,
     std::string requesterNodeId,
-    std::string evidenceId,
+    crypto::Hash256 evidenceId,
     std::int64_t requestedAt
 ) : m_networkId(std::move(networkId)),
     m_chainId(std::move(chainId)),
     m_requesterNodeId(std::move(requesterNodeId)),
-    m_evidenceId(std::move(evidenceId)),
+    m_evidenceId(evidenceId),
     m_requestedAt(requestedAt) {}
 
 const std::string& SlashingEvidenceRequest::networkId() const {
@@ -418,7 +312,7 @@ const std::string& SlashingEvidenceRequest::requesterNodeId() const {
     return m_requesterNodeId;
 }
 
-const std::string& SlashingEvidenceRequest::evidenceId() const {
+const crypto::Hash256& SlashingEvidenceRequest::evidenceId() const {
     return m_evidenceId;
 }
 
@@ -430,44 +324,36 @@ bool SlashingEvidenceRequest::isValid() const {
     return isSafeScalar(m_networkId) &&
            isSafeScalar(m_chainId) &&
            isSafeScalar(m_requesterNodeId) &&
-           isSafeScalar(m_evidenceId, 160) &&
+           !m_evidenceId.isZero() &&
            m_requestedAt > 0;
 }
 
-std::string SlashingEvidenceRequest::serialize() const {
-    std::ostringstream output;
-    output << "SlashingEvidenceRequest{"
-           << "networkId=" << m_networkId
-           << ";chainId=" << m_chainId
-           << ";requesterNodeId=" << m_requesterNodeId
-           << ";evidenceId=" << m_evidenceId
-           << ";requestedAt=" << m_requestedAt
-           << "}";
-    return output.str();
+std::string SlashingEvidenceRequest::encode() const {
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::EVIDENCE_REQUEST);
+    writer.writeString(m_networkId);
+    writer.writeString(m_chainId);
+    writer.writeString(m_requesterNodeId);
+    writer.writeHash(m_evidenceId);
+    writer.writeInt64(m_requestedAt);
+    return writer.byteString();
 }
 
-SlashingEvidenceRequest SlashingEvidenceRequest::deserialize(
-    const std::string& serialized
-) {
-    const auto fields = parseObjectFields(
-        serialized, "SlashingEvidenceRequest"
-    );
-    requireExactFields(
-        fields,
-        {"networkId", "chainId", "requesterNodeId", "evidenceId", "requestedAt"},
-        "SlashingEvidenceRequest"
-    );
+SlashingEvidenceRequest SlashingEvidenceRequest::decode(std::string_view bytes) {
+    serialization::CanonicalReader reader = serialization::openObject(
+        serialization::ObjectKind::EVIDENCE_REQUEST, bytes, 4096);
+    std::string networkId = reader.readString();
+    std::string chainId = reader.readString();
+    std::string requesterNodeId = reader.readString();
+    const crypto::Hash256 evidenceId = reader.readHash();
+    const std::int64_t requestedAt = reader.readInt64();
+    reader.requireFullyConsumed();
     SlashingEvidenceRequest request(
-        fields.at("networkId"),
-        fields.at("chainId"),
-        fields.at("requesterNodeId"),
-        fields.at("evidenceId"),
-        parseI64Strict(fields.at("requestedAt"), "requestedAt")
+        std::move(networkId), std::move(chainId), std::move(requesterNodeId),
+        evidenceId, requestedAt
     );
-    if (!request.isValid() || request.serialize() != serialized) {
-        throw std::invalid_argument(
-            "Serialized slashing evidence request is invalid or non-canonical."
-        );
+    if (!request.isValid()) {
+        throw std::invalid_argument("Encoded slashing evidence request is invalid.");
     }
     return request;
 }
@@ -553,61 +439,19 @@ bool SlashingEvidenceResponse::isValid() const {
            m_respondedAt > 0;
 }
 
-std::string SlashingEvidenceResponse::serialize() const {
-    std::ostringstream output;
-    output << "SlashingEvidenceResponse{"
-           << "networkId=" << m_networkId
-           << ";chainId=" << m_chainId
-           << ";responderNodeId=" << m_responderNodeId
-           << ";respondedAt=" << m_respondedAt
-           << ";evidenceType=" << consensus::slashingEvidenceTypeToString(m_evidenceType)
-           << ";evidence="
-           << (m_evidenceType == consensus::SlashingEvidenceType::EQUIVOCATION
-                   ? m_proposerEquivocationEvidence.serialize()
-                   : m_evidence.serialize())
-           << "}";
-    return output.str();
+std::string SlashingEvidenceResponse::encode() const {
+    return encodeEvidenceMessage(
+        serialization::ObjectKind::EVIDENCE_RESPONSE,
+        m_networkId, m_chainId, m_responderNodeId, m_respondedAt,
+        m_evidenceType == consensus::SlashingEvidenceType::EQUIVOCATION
+            ? m_proposerEquivocationEvidence.encode()
+            : m_evidence.encode()
+    );
 }
 
-SlashingEvidenceResponse SlashingEvidenceResponse::deserialize(
-    const std::string& serialized
-) {
-    const auto fields = parseObjectFields(
-        serialized, "SlashingEvidenceResponse"
-    );
-    requireExactFields(
-        fields,
-        {"networkId", "chainId", "responderNodeId", "respondedAt", "evidenceType", "evidence"},
-        "SlashingEvidenceResponse"
-    );
-    const consensus::SlashingEvidenceType evidenceType =
-        consensus::slashingEvidenceTypeFromString(fields.at("evidenceType"));
-    SlashingEvidenceResponse response;
-    if (evidenceType == consensus::SlashingEvidenceType::DOUBLE_VOTE) {
-        response = SlashingEvidenceResponse(
-            fields.at("networkId"),
-            fields.at("chainId"),
-            fields.at("responderNodeId"),
-            consensus::DoubleVoteEvidence::deserialize(fields.at("evidence")),
-            parseI64Strict(fields.at("respondedAt"), "respondedAt")
-        );
-    } else if (evidenceType == consensus::SlashingEvidenceType::EQUIVOCATION) {
-        response = SlashingEvidenceResponse(
-            fields.at("networkId"),
-            fields.at("chainId"),
-            fields.at("responderNodeId"),
-            consensus::ProposerEquivocationEvidence::deserialize(fields.at("evidence")),
-            parseI64Strict(fields.at("respondedAt"), "respondedAt")
-        );
-    } else {
-        throw std::invalid_argument("Unsupported slashing evidence response type.");
-    }
-    if (!response.isValid() || response.serialize() != serialized) {
-        throw std::invalid_argument(
-            "Serialized slashing evidence response is invalid or non-canonical."
-        );
-    }
-    return response;
+SlashingEvidenceResponse SlashingEvidenceResponse::decode(std::string_view bytes) {
+    return decodeEvidenceMessage<SlashingEvidenceResponse>(
+        serialization::ObjectKind::EVIDENCE_RESPONSE, bytes);
 }
 
 } // namespace nodo::node

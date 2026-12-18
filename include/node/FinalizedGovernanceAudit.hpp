@@ -1,9 +1,11 @@
 #ifndef NODO_NODE_FINALIZED_GOVERNANCE_AUDIT_HPP
 #define NODO_NODE_FINALIZED_GOVERNANCE_AUDIT_HPP
 
+#include "crypto/Hash256.hpp"
 #include "node/FinalizedBlockArtifact.hpp"
 #include "node/GovernanceExecutor.hpp"
 
+#include <optional>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -57,14 +59,14 @@ public:
 
   static FinalizedGovernanceAuditResult
   rejected(FinalizedGovernanceAuditStatus status, std::string reason,
-           std::uint64_t failedBlockHeight = 0, std::string proposalId = "",
+           std::uint64_t failedBlockHeight = 0, std::optional<crypto::Hash256> proposalId = std::nullopt,
            std::size_t lifecycleCount = 0, std::size_t evidenceCount = 0);
 
   bool accepted() const;
   FinalizedGovernanceAuditStatus status() const;
   const std::string &reason() const;
   std::uint64_t failedBlockHeight() const;
-  const std::string &proposalId() const;
+  const std::optional<crypto::Hash256> &proposalId() const;
   std::size_t artifactCount() const;
   std::size_t lifecycleCount() const;
   std::size_t evidenceCount() const;
@@ -76,7 +78,7 @@ private:
   FinalizedGovernanceAuditStatus m_status;
   std::string m_reason;
   std::uint64_t m_failedBlockHeight;
-  std::string m_proposalId;
+  std::optional<crypto::Hash256> m_proposalId;
   std::size_t m_artifactCount;
   std::size_t m_lifecycleCount;
   std::size_t m_evidenceCount;

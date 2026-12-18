@@ -4,6 +4,7 @@
 #include "crypto/KeyPair.hpp"
 #include "node/LockedStakePosition.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -73,7 +74,7 @@ GenesisConfig genesisConfig(
 
 void testBuildsGenesisTreasurySnapshot() {
     const std::string validatorAddress =
-        validatorKeyPair().publicKey().fingerprint();
+        validatorKeyPair().publicKey().fingerprint().toHex();
 
     const GenesisTreasurySnapshot snapshot =
         ProtectionTreasury::buildGenesisTreasurySnapshot(
@@ -94,7 +95,7 @@ void testBuildsGenesisTreasurySnapshot() {
 
 void testBuildsProtectionRewardBudget() {
     const std::string validatorAddress =
-        validatorKeyPair().publicKey().fingerprint();
+        validatorKeyPair().publicKey().fingerprint().toHex();
 
     const GenesisTreasurySnapshot snapshot =
         ProtectionTreasury::buildGenesisTreasurySnapshot(
@@ -127,7 +128,7 @@ void testBuildsProtectionRewardBudget() {
 
 void testBuildsScoreWeightedProtectionRewardGrant() {
     const std::string validatorAddress =
-        validatorKeyPair().publicKey().fingerprint();
+        validatorKeyPair().publicKey().fingerprint().toHex();
 
     const GenesisTreasurySnapshot snapshot =
         ProtectionTreasury::buildGenesisTreasurySnapshot(
@@ -158,7 +159,7 @@ void testBuildsScoreWeightedProtectionRewardGrant() {
             0,
             0,
             "TEST_SCORE",
-            "source"
+            nodo::test::testHash("source")
         )
     };
 
@@ -172,7 +173,7 @@ void testBuildsScoreWeightedProtectionRewardGrant() {
     requireCondition(
         grants.size() == 1U &&
         grants.front().isValid() &&
-        grants.front().validatorAddress() == validatorAddress &&
+        nodo::test::testHash(grants.front().validatorAddress()) == nodo::test::testHash(validatorAddress) &&
         grants.front().plannedReward().rawUnits() == 50000 &&
         grants.front().securityScore() == 100,
         "Protection reward grant should be deterministic and score-weighted."

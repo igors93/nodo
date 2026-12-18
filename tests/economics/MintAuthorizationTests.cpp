@@ -1,5 +1,6 @@
 #include "economics/MintAuthorization.hpp"
 #include "economics/MonetaryPolicy.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <stdexcept>
@@ -9,7 +10,7 @@ namespace {
 
 nodo::economics::MintAuthorization validAuth() {
     return nodo::economics::MintAuthorization(
-        "auth-001",
+        nodo::test::testHash("auth-001"),
         "NODO_MONETARY_POLICY_V1",
         1,
         10,
@@ -23,7 +24,7 @@ void testValidAuthorizationPasses() {
     const auto auth = validAuth();
     assert(auth.isValid());
     assert(auth.rejectionReason().empty());
-    assert(auth.authorizationId() == "auth-001");
+    assert(auth.authorizationId() == nodo::test::testHash("auth-001"));
     assert(auth.policyVersion() == "NODO_MONETARY_POLICY_V1");
     assert(auth.epoch() == 1);
     assert(auth.expiresAtEpoch() == 10);
@@ -34,7 +35,7 @@ void testValidAuthorizationPasses() {
 
 void testEmptyAuthorizationIdRejected() {
     const nodo::economics::MintAuthorization auth(
-        "", "NODO_MONETARY_POLICY_V1", 1, 10,
+        nodo::crypto::Hash256(), "NODO_MONETARY_POLICY_V1", 1, 10,
         nodo::utils::Amount::fromRawUnits(1000), "reason", "approver"
     );
     assert(!auth.isValid());
@@ -43,7 +44,7 @@ void testEmptyAuthorizationIdRejected() {
 
 void testEmptyPolicyVersionRejected() {
     const nodo::economics::MintAuthorization auth(
-        "auth-002", "", 1, 10,
+        nodo::test::testHash("auth-002"), "", 1, 10,
         nodo::utils::Amount::fromRawUnits(1000), "reason", "approver"
     );
     assert(!auth.isValid());
@@ -52,7 +53,7 @@ void testEmptyPolicyVersionRejected() {
 
 void testZeroMaxMintAmountRejected() {
     const nodo::economics::MintAuthorization auth(
-        "auth-003", "NODO_MONETARY_POLICY_V1", 1, 10,
+        nodo::test::testHash("auth-003"), "NODO_MONETARY_POLICY_V1", 1, 10,
         nodo::utils::Amount::fromRawUnits(0), "reason", "approver"
     );
     assert(!auth.isValid());
@@ -61,7 +62,7 @@ void testZeroMaxMintAmountRejected() {
 
 void testEmptyReasonRejected() {
     const nodo::economics::MintAuthorization auth(
-        "auth-004", "NODO_MONETARY_POLICY_V1", 1, 10,
+        nodo::test::testHash("auth-004"), "NODO_MONETARY_POLICY_V1", 1, 10,
         nodo::utils::Amount::fromRawUnits(1000), "", "approver"
     );
     assert(!auth.isValid());
@@ -69,7 +70,7 @@ void testEmptyReasonRejected() {
 
 void testEmptyApprovedByRejected() {
     const nodo::economics::MintAuthorization auth(
-        "auth-005", "NODO_MONETARY_POLICY_V1", 1, 10,
+        nodo::test::testHash("auth-005"), "NODO_MONETARY_POLICY_V1", 1, 10,
         nodo::utils::Amount::fromRawUnits(1000), "reason", ""
     );
     assert(!auth.isValid());
@@ -77,7 +78,7 @@ void testEmptyApprovedByRejected() {
 
 void testExpiresBeforeEpochRejected() {
     const nodo::economics::MintAuthorization auth(
-        "auth-006", "NODO_MONETARY_POLICY_V1",
+        nodo::test::testHash("auth-006"), "NODO_MONETARY_POLICY_V1",
         5, 3,  // expiresAtEpoch < epoch
         nodo::utils::Amount::fromRawUnits(1000), "reason", "approver"
     );
@@ -112,7 +113,7 @@ void testInactiveAfterExpiryEpoch() {
 
 void testSingleEpochAuthorizationActiveOnlyOnThatEpoch() {
     const nodo::economics::MintAuthorization auth(
-        "auth-single", "NODO_MONETARY_POLICY_V1",
+        nodo::test::testHash("auth-single"), "NODO_MONETARY_POLICY_V1",
         7, 7,  // active only at epoch 7
         nodo::utils::Amount::fromRawUnits(500), "single epoch", "approver"
     );
@@ -126,7 +127,7 @@ void testSerializationIncludesKeyFields() {
     const auto auth = validAuth();
     const std::string s = auth.serialize();
     assert(!s.empty());
-    assert(s.find("auth-001") != std::string::npos);
+    assert(s.find(nodo::test::testHash("auth-001").toHex()) != std::string::npos);
     assert(s.find("NODO_MONETARY_POLICY_V1") != std::string::npos);
     assert(s.find("GENESIS_COMMITTEE") != std::string::npos);
     assert(s.find("1000") != std::string::npos);
@@ -144,11 +145,11 @@ nodo::economics::MonetaryPolicy testPolicyForFactory() {
 void testGenesisAuthorizationHelperCreatesValidAuth() {
     const auto policy = testPolicyForFactory();
     const auto auth = nodo::economics::MintAuthorization::createGenesisAuthorization(
-        policy, "genesis-auth-001", nodo::utils::Amount::fromRawUnits(500000)
+        policy, nodo::test::testHash("genesis-auth-001"), nodo::utils::Amount::fromRawUnits(500000)
     );
     assert(auth.isValid());
     assert(auth.rejectionReason().empty());
-    assert(auth.authorizationId() == "genesis-auth-001");
+    assert(auth.authorizationId() == nodo::test::testHash("genesis-auth-001"));
     assert(auth.maxMintAmount() == nodo::utils::Amount::fromRawUnits(500000));
     assert(auth.epoch() == 0);
     assert(auth.expiresAtEpoch() == 0);
@@ -158,7 +159,7 @@ void testGenesisAuthorizationHelperCreatesValidAuth() {
 void testGenesisAuthorizationUsesPolicyVersion() {
     const auto policy = testPolicyForFactory();
     const auto auth = nodo::economics::MintAuthorization::createGenesisAuthorization(
-        policy, "genesis-auth-002", nodo::utils::Amount::fromRawUnits(1000)
+        policy, nodo::test::testHash("genesis-auth-002"), nodo::utils::Amount::fromRawUnits(1000)
     );
     assert(auth.policyVersion() == policy.policyVersion());
     assert(auth.policyVersion() == "NODO_MONETARY_POLICY_V1");
@@ -168,7 +169,7 @@ void testGenesisAuthorizationMaxMintAmountMatchesInput() {
     const auto policy = testPolicyForFactory();
     const nodo::utils::Amount requestedAmount = nodo::utils::Amount::fromRawUnits(99999);
     const auto auth = nodo::economics::MintAuthorization::createGenesisAuthorization(
-        policy, "genesis-auth-003", requestedAmount
+        policy, nodo::test::testHash("genesis-auth-003"), requestedAmount
     );
     assert(auth.maxMintAmount() == requestedAmount);
 }
@@ -176,7 +177,7 @@ void testGenesisAuthorizationMaxMintAmountMatchesInput() {
 void testGenesisAuthorizationIsActiveAtEpochZero() {
     const auto policy = testPolicyForFactory();
     const auto auth = nodo::economics::MintAuthorization::createGenesisAuthorization(
-        policy, "genesis-auth-004", nodo::utils::Amount::fromRawUnits(1000)
+        policy, nodo::test::testHash("genesis-auth-004"), nodo::utils::Amount::fromRawUnits(1000)
     );
     assert(auth.isActiveAtEpoch(0));
     assert(!auth.isActiveAtEpoch(1));
@@ -188,7 +189,7 @@ void testGenesisAuthorizationRejectsInvalidPolicy() {
     try {
         (void)nodo::economics::MintAuthorization::createGenesisAuthorization(
             invalidPolicy,
-            "genesis-auth-bad",
+            nodo::test::testHash("genesis-auth-bad"),
             nodo::utils::Amount::fromRawUnits(1000)
         );
     } catch (const std::invalid_argument& e) {
@@ -205,7 +206,7 @@ void testGenesisAuthorizationRejectsEmptyAuthorizationId() {
     bool threw = false;
     try {
         (void)nodo::economics::MintAuthorization::createGenesisAuthorization(
-            policy, "", nodo::utils::Amount::fromRawUnits(1000)
+            policy, nodo::crypto::Hash256(), nodo::utils::Amount::fromRawUnits(1000)
         );
     } catch (const std::invalid_argument& e) {
         threw = true;
@@ -221,7 +222,7 @@ void testGenesisAuthorizationRejectsNonPositiveMaxMintAmount() {
     bool threw = false;
     try {
         (void)nodo::economics::MintAuthorization::createGenesisAuthorization(
-            policy, "genesis-auth-zero", nodo::utils::Amount::fromRawUnits(0)
+            policy, nodo::test::testHash("genesis-auth-zero"), nodo::utils::Amount::fromRawUnits(0)
         );
     } catch (const std::invalid_argument& e) {
         threw = true;

@@ -195,7 +195,7 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
         );
     }
 
-    std::set<std::string> sourceIds;
+    std::set<crypto::Hash256> sourceIds;
     std::set<crypto::Hash256> transactionIds;
     std::set<std::string> touchedAccountSet;
     std::set<std::string> touchedDomainSet;
@@ -221,17 +221,9 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
     utils::Amount totalFee;
     std::size_t processedTransactionCount = 0;
     bool evidenceSectionStarted = false;
-    std::string previousEvidenceId;
+    std::optional<crypto::Hash256> previousEvidenceId;
 
     for (const LedgerRecord& record : block.records()) {
-        if (!record.isValid()) {
-            return StateTransitionPreviewResult::rejected(
-                StateTransitionPreviewStatus::INVALID_LEDGER_RECORD,
-                "Block contains an invalid ledger record.",
-                processedTransactionCount
-            );
-        }
-
         if (!sourceIds.insert(record.sourceId()).second) {
             return StateTransitionPreviewResult::rejected(
                 StateTransitionPreviewStatus::DUPLICATE_TRANSACTION,
@@ -258,8 +250,8 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
                 );
             }
             if (record.timestamp() != block.timestamp() ||
-                (!previousEvidenceId.empty() &&
-                 record.sourceId() <= previousEvidenceId)) {
+                (previousEvidenceId.has_value() &&
+                 record.sourceId() <= *previousEvidenceId)) {
                 return StateTransitionPreviewResult::rejected(
                     StateTransitionPreviewStatus::INVALID_LEDGER_RECORD,
                     "Slashing evidence records must use the block timestamp and canonical id order.",
@@ -285,7 +277,7 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
 
         try {
             const Transaction transaction =
-                Transaction::deserialize(
+                Transaction::decode(
                     record.payload()
                 );
 
@@ -395,7 +387,7 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
                 processedTransactionCount
             );
         }
-        receiptPayloads.push_back(receipt.serialize());
+        receiptPayloads.push_back(receipt.encode());
     }
 
     DeterministicStateTransitionResult protocolTransition;
@@ -440,9 +432,8 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
 
     std::map<std::string, std::string> stateRootDomains = protocolTransition.domains();
     if (workingCoinLotRegistry.has_value()) {
-        // The domain payload is the canonical hex text of the registry digest.
         stateRootDomains["coin_lots"] =
-            crypto::sha256(workingCoinLotRegistry->serialize()).toHex();
+            workingCoinLotRegistry->digest().toBytes();
     }
 
     const std::optional<crypto::Hash256> combinedStateRoot =
@@ -473,7 +464,7 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
         workingAccountState.accounts(),
         *combinedStateRoot,
         std::move(receipts),
-        MerkleTree::buildRoot(receiptPayloads)
+        MerkleTree::buildRoot(MerkleKind::RECEIPT, receiptPayloads)
     );
 }
 

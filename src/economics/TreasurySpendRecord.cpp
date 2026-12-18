@@ -1,4 +1,5 @@
 #include "economics/TreasurySpendRecord.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <utility>
@@ -12,7 +13,7 @@ TreasurySpendRecord::TreasurySpendRecord()
       m_rejectionReason("TreasurySpendRecord: default-constructed.") {}
 
 TreasurySpendRecord::TreasurySpendRecord(
-    std::string spendId, std::string proposalId, std::string recipientAddress,
+    crypto::Hash256 spendId, crypto::Hash256 proposalId, std::string recipientAddress,
     utils::Amount amount, std::string purpose, std::uint64_t executedAtBlock,
     std::uint64_t epoch, utils::Amount treasuryBalanceBefore,
     utils::Amount treasuryBalanceAfter)
@@ -22,11 +23,11 @@ TreasurySpendRecord::TreasurySpendRecord(
       m_epoch(epoch), m_treasuryBalanceBefore(treasuryBalanceBefore),
       m_treasuryBalanceAfter(treasuryBalanceAfter), m_valid(false),
       m_rejectionReason("") {
-  if (m_spendId.empty()) {
+  if (m_spendId.isZero()) {
     m_rejectionReason = "TreasurySpendRecord: spendId must not be empty.";
     return;
   }
-  if (m_proposalId.empty()) {
+  if (m_proposalId.isZero()) {
     m_rejectionReason = "TreasurySpendRecord: proposalId must not be empty.";
     return;
   }
@@ -65,8 +66,8 @@ TreasurySpendRecord::TreasurySpendRecord(
   m_valid = true;
 }
 
-const std::string &TreasurySpendRecord::spendId() const { return m_spendId; }
-const std::string &TreasurySpendRecord::proposalId() const {
+const crypto::Hash256&TreasurySpendRecord::spendId() const { return m_spendId; }
+const crypto::Hash256&TreasurySpendRecord::proposalId() const {
   return m_proposalId;
 }
 const std::string &TreasurySpendRecord::recipientAddress() const {
@@ -89,17 +90,22 @@ const std::string &TreasurySpendRecord::rejectionReason() const {
   return m_rejectionReason;
 }
 
-std::string TreasurySpendRecord::serialize() const {
-  std::ostringstream oss;
-  oss << "TreasurySpendRecord{"
-      << "spendId=" << m_spendId << ";proposalId=" << m_proposalId
-      << ";recipient=" << m_recipientAddress
-      << ";amountRaw=" << m_amount.rawUnits()
-      << ";executedAtBlock=" << m_executedAtBlock << ";epoch=" << m_epoch
-      << ";balanceBeforeRaw=" << m_treasuryBalanceBefore.rawUnits()
-      << ";balanceAfterRaw=" << m_treasuryBalanceAfter.rawUnits()
-      << ";valid=" << (m_valid ? "1" : "0") << "}";
-  return oss.str();
+std::string TreasurySpendRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeHash(m_spendId);
+  writer.writeHash(m_proposalId);
+  writer.writeString(m_recipientAddress);
+  writer.writeInt64(m_amount.rawUnits());
+  writer.writeString(m_purpose);
+  writer.writeUInt64(m_executedAtBlock);
+  writer.writeUInt64(m_epoch);
+  writer.writeInt64(m_treasuryBalanceBefore.rawUnits());
+  writer.writeInt64(m_treasuryBalanceAfter.rawUnits());
+  return writer.byteString();
+}
+
+crypto::Hash256 TreasurySpendRecord::digest() const {
+  return crypto::taggedHash("ECONOMICS/TreasurySpendRecord", encode());
 }
 
 } // namespace nodo::economics

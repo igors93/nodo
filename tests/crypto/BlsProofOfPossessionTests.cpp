@@ -9,6 +9,7 @@
 #include "crypto/Hex.hpp"
 #include "crypto/KeyPair.hpp"
 #include "crypto/Signer.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <blst.h>
 
@@ -78,7 +79,7 @@ void testProofAndPayloads() {
 
   const core::ValidatorRegistrationPayload valid(a.publicKey(), "metadata", pa);
   require(valid.isValid() &&
-          core::ValidatorRegistrationPayload::deserialize(valid.serialize())
+          core::ValidatorRegistrationPayload::decode(valid.encode())
               .proofOfPossession() == pa,
           "Registration PoP must be canonical and round-trip.");
   require(!core::ValidatorRegistrationPayload(a.publicKey(), "metadata", "").isValid(),
@@ -89,7 +90,7 @@ void testProofAndPayloads() {
   const core::ValidatorKeyRotationPayload rotation(oldAddress, b.publicKey(),
                                                    "metadata", 2, "reason", proof(b));
   require(rotation.isValid() &&
-          core::ValidatorKeyRotationPayload::deserialize(rotation.serialize())
+          core::ValidatorKeyRotationPayload::decode(rotation.encode())
               .proofOfPossession() == proof(b),
           "Rotation PoP must be canonical and round-trip.");
   require(!core::ValidatorKeyRotationPayload(oldAddress, b.publicKey(),
@@ -150,7 +151,7 @@ void testBuilderAndAggregation() {
       "Owner cannot register another BLS key using a different PoP.");
   const auto tx = core::TransactionBuilder::buildSignedValidatorRegistration(
       request, a.publicKey(), "metadata", proof(a), signer, "chain");
-  require(core::ValidatorRegistrationPayload::deserialize(tx.data())
+  require(core::ValidatorRegistrationPayload::decode(tx.data())
               .proofOfPossession() == proof(a), "Signed transaction binds PoP.");
   const core::TransactionBuildRequest rotateRequest(address, utils::Amount(),
       utils::Amount::fromRawUnits(1), 2, kNow + 1);

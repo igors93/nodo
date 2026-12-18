@@ -128,7 +128,7 @@ void testHeaderRangeJsonIsCryptographicallyVerified() {
       headers[0].networkName(), headers[0].chainId(), headers[0].genesisConfigId(),
       headers[0].height(), headers[0].blockHash(), headers[0].previousHash(),
       headers[0].stateRoot(), headers[0].receiptsRoot(), headers[0].timestamp(),
-      headers[0].headerPayload(), headers[0].validatorSetRoot(),
+      headers[0].headerBytes(), headers[0].validatorSetRoot(),
       headers[0].finalizedRecord(), headers[1].quorumCertificate());
   require(!LightClientProtocolVerifier::verifyFinalizedHeader(
               tampered, runtime.validatorSetHistory().setAt(headers[0].height()),

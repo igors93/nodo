@@ -16,11 +16,11 @@ FinalizedArtifactAnnouncement::FinalizedArtifactAnnouncement(
     std::string senderNodeId,
     std::string networkId,
     std::string chainId,
-    std::string genesisId,
+    crypto::Hash256 genesisId,
     std::uint64_t height,
     crypto::Hash256 blockHash,
     crypto::Hash256 previousBlockHash,
-    std::string artifactDigest,
+    crypto::Hash256 artifactDigest,
     std::int64_t createdAt
 ) : m_senderNodeId(std::move(senderNodeId)),
     m_networkId(std::move(networkId)),
@@ -35,21 +35,21 @@ FinalizedArtifactAnnouncement::FinalizedArtifactAnnouncement(
 const std::string& FinalizedArtifactAnnouncement::senderNodeId() const { return m_senderNodeId; }
 const std::string& FinalizedArtifactAnnouncement::networkId() const { return m_networkId; }
 const std::string& FinalizedArtifactAnnouncement::chainId() const { return m_chainId; }
-const std::string& FinalizedArtifactAnnouncement::genesisId() const { return m_genesisId; }
+const crypto::Hash256& FinalizedArtifactAnnouncement::genesisId() const { return m_genesisId; }
 std::uint64_t FinalizedArtifactAnnouncement::height() const { return m_height; }
 const crypto::Hash256& FinalizedArtifactAnnouncement::blockHash() const { return m_blockHash; }
 const crypto::Hash256& FinalizedArtifactAnnouncement::previousBlockHash() const { return m_previousBlockHash; }
-const std::string& FinalizedArtifactAnnouncement::artifactDigest() const { return m_artifactDigest; }
+const crypto::Hash256& FinalizedArtifactAnnouncement::artifactDigest() const { return m_artifactDigest; }
 std::int64_t FinalizedArtifactAnnouncement::createdAt() const { return m_createdAt; }
 
 bool FinalizedArtifactAnnouncement::isValid() const {
     return !m_senderNodeId.empty() &&
            !m_networkId.empty() &&
            !m_chainId.empty() &&
-           !m_genesisId.empty() &&
+           !m_genesisId.isZero() &&
            !m_blockHash.isZero() &&
            !m_previousBlockHash.isZero() &&
-           !m_artifactDigest.empty() &&
+           !m_artifactDigest.isZero() &&
            m_createdAt > 0;
 }
 
@@ -59,11 +59,11 @@ std::string FinalizedArtifactAnnouncement::serialize() const {
         << "senderNodeId=" << m_senderNodeId
         << ";networkId=" << m_networkId
         << ";chainId=" << m_chainId
-        << ";genesisId=" << m_genesisId
+        << ";genesisId=" << m_genesisId.toHex()
         << ";height=" << m_height
         << ";blockHash=" << m_blockHash.toHex()
         << ";previousBlockHash=" << m_previousBlockHash.toHex()
-        << ";artifactDigest=" << m_artifactDigest
+        << ";artifactDigest=" << m_artifactDigest.toHex()
         << ";createdAt=" << m_createdAt
         << "}";
     return oss.str();
@@ -80,10 +80,10 @@ FinalizedArtifactRequest::FinalizedArtifactRequest(
     std::string requesterNodeId,
     std::string networkId,
     std::string chainId,
-    std::string genesisId,
+    crypto::Hash256 genesisId,
     std::uint64_t height,
     crypto::Hash256 expectedBlockHash,
-    std::string expectedArtifactDigest,
+    crypto::Hash256 expectedArtifactDigest,
     std::int64_t createdAt
 ) : m_requesterNodeId(std::move(requesterNodeId)),
     m_networkId(std::move(networkId)),
@@ -97,19 +97,19 @@ FinalizedArtifactRequest::FinalizedArtifactRequest(
 const std::string& FinalizedArtifactRequest::requesterNodeId() const { return m_requesterNodeId; }
 const std::string& FinalizedArtifactRequest::networkId() const { return m_networkId; }
 const std::string& FinalizedArtifactRequest::chainId() const { return m_chainId; }
-const std::string& FinalizedArtifactRequest::genesisId() const { return m_genesisId; }
+const crypto::Hash256& FinalizedArtifactRequest::genesisId() const { return m_genesisId; }
 std::uint64_t FinalizedArtifactRequest::height() const { return m_height; }
 const crypto::Hash256& FinalizedArtifactRequest::expectedBlockHash() const { return m_expectedBlockHash; }
-const std::string& FinalizedArtifactRequest::expectedArtifactDigest() const { return m_expectedArtifactDigest; }
+const crypto::Hash256& FinalizedArtifactRequest::expectedArtifactDigest() const { return m_expectedArtifactDigest; }
 std::int64_t FinalizedArtifactRequest::createdAt() const { return m_createdAt; }
 
 bool FinalizedArtifactRequest::isValid() const {
     return !m_requesterNodeId.empty() &&
            !m_networkId.empty() &&
            !m_chainId.empty() &&
-           !m_genesisId.empty() &&
+           !m_genesisId.isZero() &&
            !m_expectedBlockHash.isZero() &&
-           !m_expectedArtifactDigest.empty() &&
+           !m_expectedArtifactDigest.isZero() &&
            m_createdAt > 0;
 }
 
@@ -119,10 +119,10 @@ std::string FinalizedArtifactRequest::serialize() const {
         << "requesterNodeId=" << m_requesterNodeId
         << ";networkId=" << m_networkId
         << ";chainId=" << m_chainId
-        << ";genesisId=" << m_genesisId
+        << ";genesisId=" << m_genesisId.toHex()
         << ";height=" << m_height
         << ";expectedBlockHash=" << m_expectedBlockHash.toHex()
-        << ";expectedArtifactDigest=" << m_expectedArtifactDigest
+        << ";expectedArtifactDigest=" << m_expectedArtifactDigest.toHex()
         << ";createdAt=" << m_createdAt
         << "}";
     return oss.str();
@@ -158,10 +158,10 @@ FinalizedArtifactResponse::FinalizedArtifactResponse(
     std::string responderNodeId,
     std::string networkId,
     std::string chainId,
-    std::string genesisId,
+    crypto::Hash256 genesisId,
     std::uint64_t height,
     crypto::Hash256 blockHash,
-    std::string artifactDigest,
+    crypto::Hash256 artifactDigest,
     std::string rawArtifactContents,
     FinalizedArtifactResponseStatus status,
     std::string reason,
@@ -183,10 +183,10 @@ FinalizedArtifactResponse FinalizedArtifactResponse::withArtifact(
     std::string responderNodeId,
     std::string networkId,
     std::string chainId,
-    std::string genesisId,
+    crypto::Hash256 genesisId,
     std::uint64_t height,
     crypto::Hash256 blockHash,
-    std::string artifactDigest,
+    crypto::Hash256 artifactDigest,
     std::string rawArtifactContents,
     std::int64_t createdAt
 ) {
@@ -215,7 +215,7 @@ FinalizedArtifactResponse FinalizedArtifactResponse::rejected(
     return FinalizedArtifactResponse(
         false,
         std::move(responderNodeId),
-        "", "", "", 0, crypto::Hash256(), "", "",
+        "", "", crypto::Hash256(), 0, crypto::Hash256(), crypto::Hash256(), "",
         status,
         std::move(reason),
         createdAt
@@ -226,10 +226,10 @@ bool FinalizedArtifactResponse::hasArtifact() const { return m_hasArtifact; }
 const std::string& FinalizedArtifactResponse::responderNodeId() const { return m_responderNodeId; }
 const std::string& FinalizedArtifactResponse::networkId() const { return m_networkId; }
 const std::string& FinalizedArtifactResponse::chainId() const { return m_chainId; }
-const std::string& FinalizedArtifactResponse::genesisId() const { return m_genesisId; }
+const crypto::Hash256& FinalizedArtifactResponse::genesisId() const { return m_genesisId; }
 std::uint64_t FinalizedArtifactResponse::height() const { return m_height; }
 const crypto::Hash256& FinalizedArtifactResponse::blockHash() const { return m_blockHash; }
-const std::string& FinalizedArtifactResponse::artifactDigest() const { return m_artifactDigest; }
+const crypto::Hash256& FinalizedArtifactResponse::artifactDigest() const { return m_artifactDigest; }
 const std::string& FinalizedArtifactResponse::rawArtifactContents() const { return m_rawArtifactContents; }
 FinalizedArtifactResponseStatus FinalizedArtifactResponse::status() const { return m_status; }
 const std::string& FinalizedArtifactResponse::reason() const { return m_reason; }
@@ -242,9 +242,9 @@ bool FinalizedArtifactResponse::isValid() const {
     return !m_responderNodeId.empty() &&
            !m_networkId.empty() &&
            !m_chainId.empty() &&
-           !m_genesisId.empty() &&
+           !m_genesisId.isZero() &&
            !m_blockHash.isZero() &&
-           !m_artifactDigest.empty() &&
+           !m_artifactDigest.isZero() &&
            !m_rawArtifactContents.empty() &&
            m_status == FinalizedArtifactResponseStatus::ARTIFACT_FOUND &&
            m_createdAt > 0;
@@ -260,10 +260,10 @@ std::string FinalizedArtifactResponse::serialize() const {
     if (m_hasArtifact) {
         oss << ";networkId=" << m_networkId
             << ";chainId=" << m_chainId
-            << ";genesisId=" << m_genesisId
+            << ";genesisId=" << m_genesisId.toHex()
             << ";height=" << m_height
             << ";blockHash=" << m_blockHash.toHex()
-            << ";artifactDigest=" << m_artifactDigest
+            << ";artifactDigest=" << m_artifactDigest.toHex()
             << ";rawContentLength=" << m_rawArtifactContents.size();
     }
     oss << ";createdAt=" << m_createdAt

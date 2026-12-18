@@ -1,6 +1,6 @@
 #include "economics/EpochRewardDistributor.hpp"
+#include "serialization/ObjectCodec.hpp"
 
-#include "crypto/CheckedHash.hpp"
 
 #include <limits>
 #include <map>
@@ -158,7 +158,7 @@ std::string ValidatorRewardShare::serialize() const {
         << ";trustFactorBasisPoints=" << m_trustFactorBasisPoints
         << ";effectiveRewardWeight=" << m_effectiveRewardWeight
         << ";rewardRaw=" << m_rewardAmount.rawUnits()
-        << ";rewardId=" << (m_rewardRecord.isValid() ? m_rewardRecord.deterministicId() : "INVALID")
+        << ";rewardId=" << (m_rewardRecord.isValid() ? m_rewardRecord.deterministicId().toHex() : "INVALID")
         << "}";
 
     return oss.str();
@@ -257,7 +257,7 @@ bool EpochRewardDistribution::isValid() const {
     std::uint64_t recalculatedAcceptedWork = 0;
     std::uint64_t recalculatedEffectiveWeight = 0;
     utils::Amount recalculatedRewards = utils::Amount::fromRawUnits(0);
-    std::set<std::string> rewardIds;
+    std::set<crypto::Hash256> rewardIds;
 
     for (const auto& reward : m_validatorRewards) {
         if (!reward.isValid()) {
@@ -272,7 +272,7 @@ bool EpochRewardDistribution::isValid() const {
             return false;
         }
 
-        const std::string rewardId =
+        const crypto::Hash256 rewardId =
             reward.rewardRecord().deterministicId();
 
         if (!rewardIds.insert(rewardId).second) {
@@ -343,7 +343,7 @@ EpochRewardDistribution EpochRewardDistributor::distribute(
     const EpochEmissionPolicy& policy,
     const std::vector<ValidationWorkRecord>& workRecords,
     const std::vector<ValidatorScoreRecord>& scoreRecords,
-    const std::string& acceptedBlockHash,
+    const crypto::Hash256& acceptedBlockHash,
     std::int64_t timestamp
 ) {
     if (epochId == 0) {
@@ -370,7 +370,7 @@ EpochRewardDistribution EpochRewardDistributor::distribute(
         throw std::invalid_argument("Invalid epoch emission policy.");
     }
 
-    if (acceptedBlockHash.empty()) {
+    if (acceptedBlockHash.isZero()) {
         throw std::invalid_argument("Accepted block hash cannot be empty.");
     }
 
@@ -379,7 +379,7 @@ EpochRewardDistribution EpochRewardDistributor::distribute(
     }
 
     std::map<std::string, ValidatorWorkSummary> workByValidator;
-    std::set<std::string> acceptedEvidenceHashes;
+    std::set<crypto::Hash256> acceptedEvidenceHashes;
     std::uint64_t totalAcceptedWorkWeight = 0;
 
     for (const auto& workRecord : workRecords) {
@@ -722,7 +722,7 @@ std::int64_t EpochRewardDistributor::multiplyDivideRawUnits(
     return static_cast<std::int64_t>(result);
 }
 
-std::string EpochRewardDistributor::buildWorkSummaryHash(
+crypto::Hash256 EpochRewardDistributor::buildWorkSummaryHash(
     std::uint64_t epochId,
     const std::string& validatorAddress,
     std::uint64_t acceptedWorkWeight,
@@ -730,18 +730,14 @@ std::string EpochRewardDistributor::buildWorkSummaryHash(
     std::uint64_t effectiveRewardWeight,
     const std::string& policyVersion
 ) {
-    std::ostringstream payload;
-
-    payload << "EpochRewardWorkSummary{"
-            << "epochId=" << epochId
-            << ";validator=" << validatorAddress
-            << ";acceptedWorkWeight=" << acceptedWorkWeight
-            << ";trustFactorBasisPoints=" << trustFactorBasisPoints
-            << ";effectiveRewardWeight=" << effectiveRewardWeight
-            << ";policyVersion=" << policyVersion
-            << "}";
-
-    return crypto::checkedHashCString(payload.str());
+    serialization::CanonicalWriter writer;
+    writer.writeUInt64(epochId);
+    serialization::writeAccount(writer, validatorAddress);
+    writer.writeUInt64(acceptedWorkWeight);
+    writer.writeUInt32(trustFactorBasisPoints);
+    writer.writeUInt64(effectiveRewardWeight);
+    writer.writeString(policyVersion);
+    return crypto::taggedHash("WORK-SUMMARY", writer.bytes());
 }
 
 } // namespace nodo::economics

@@ -1,14 +1,19 @@
 #include "economics/TreasuryApprovalProof.hpp"
+#include "serialization/CanonicalWriter.hpp"
 
 namespace nodo::economics {
 
-std::string TreasuryApprovalProof::build(
-    const std::string &governanceProposalId,
-    const std::string &treasuryProposalId, const std::string &decisionId,
+crypto::Hash256 TreasuryApprovalProof::build(
+    const crypto::Hash256 &governanceProposalId,
+    const crypto::Hash256 &treasuryProposalId, const crypto::Hash256 &decisionId,
     const std::string &policyVersion, std::uint64_t decidedAtBlock) {
-  return "treasury-approval:" + governanceProposalId + ":" +
-         treasuryProposalId + ":" + decisionId + ":" + policyVersion + ":" +
-         std::to_string(decidedAtBlock);
+  serialization::CanonicalWriter writer;
+  writer.writeHash(governanceProposalId);
+  writer.writeHash(treasuryProposalId);
+  writer.writeHash(decisionId);
+  writer.writeString(policyVersion);
+  writer.writeUInt64(decidedAtBlock);
+  return crypto::taggedHash("TREASURY/APPROVAL-PROOF", writer.bytes());
 }
 
 } // namespace nodo::economics

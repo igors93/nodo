@@ -12,10 +12,10 @@ namespace {
 using namespace nodo;
 
 template <typename Object>
-void checkText(const char *decoder, const std::string &text) {
+void checkObject(const char *decoder, const std::string &text) {
   (void)fuzz::canonical(
-      decoder, text, [&] { return Object::deserialize(text); },
-      [](const auto &value) { return value.serialize(); });
+      decoder, text, [&] { return Object::decode(text); },
+      [](const auto &value) { return value.encode(); });
 }
 
 } // namespace
@@ -35,36 +35,36 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
     fuzz::checkV1TopLevel(input->bytes(), fuzz::V1::Kind::EVIDENCE);
     break;
   case 2:
-    checkText<consensus::ValidatorVoteRecord>(
-        "ValidatorVoteRecord::deserialize", input->text());
+    checkObject<consensus::ValidatorVoteRecord>(
+        "ValidatorVoteRecord::decode", input->text());
     break;
   case 3:
-    checkText<consensus::DoubleVoteEvidence>("DoubleVoteEvidence::deserialize",
+    checkObject<consensus::DoubleVoteEvidence>("DoubleVoteEvidence::decode",
                                              input->text());
     break;
   case 4:
-    checkText<consensus::ProposerEquivocationEvidence>(
-        "ProposerEquivocationEvidence::deserialize", input->text());
+    checkObject<consensus::ProposerEquivocationEvidence>(
+        "ProposerEquivocationEvidence::decode", input->text());
     break;
   case 5:
-    checkText<consensus::SlashingEvidenceRecord>(
-        "SlashingEvidenceRecord::deserialize", input->text());
+    checkObject<consensus::SlashingEvidenceRecord>(
+        "SlashingEvidenceRecord::decode", input->text());
     break;
   case 6:
-    checkText<node::SlashingEvidenceAnnouncement>(
-        "SlashingEvidenceAnnouncement::deserialize", input->text());
+    checkObject<node::SlashingEvidenceAnnouncement>(
+        "SlashingEvidenceAnnouncement::decode", input->text());
     break;
   case 7:
-    checkText<node::SlashingEvidenceInventory>(
-        "SlashingEvidenceInventory::deserialize", input->text());
+    checkObject<node::SlashingEvidenceInventory>(
+        "SlashingEvidenceInventory::decode", input->text());
     break;
   case 8:
-    checkText<node::SlashingEvidenceRequest>(
-        "SlashingEvidenceRequest::deserialize", input->text());
+    checkObject<node::SlashingEvidenceRequest>(
+        "SlashingEvidenceRequest::decode", input->text());
     break;
   default:
-    checkText<node::SlashingEvidenceResponse>(
-        "SlashingEvidenceResponse::deserialize", input->text());
+    checkObject<node::SlashingEvidenceResponse>(
+        "SlashingEvidenceResponse::decode", input->text());
     break;
   }
   return 0;

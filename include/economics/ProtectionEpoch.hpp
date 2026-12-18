@@ -1,8 +1,10 @@
 #ifndef NODO_ECONOMICS_PROTECTION_EPOCH_HPP
 #define NODO_ECONOMICS_PROTECTION_EPOCH_HPP
 
+#include "crypto/Hash256.hpp"
 #include "utils/Amount.hpp"
 
+#include <string_view>
 #include <cstdint>
 #include <string>
 
@@ -39,7 +41,7 @@ public:
         std::uint64_t targetWorkWeight,
         std::uint64_t acceptedWorkWeight,
         std::string policyVersion,
-        std::string evidenceBlockHash
+        crypto::Hash256 evidenceBlockHash
     );
 
     std::uint64_t epochId() const;
@@ -51,7 +53,7 @@ public:
     std::uint64_t targetWorkWeight() const;
     std::uint64_t acceptedWorkWeight() const;
     const std::string& policyVersion() const;
-    const std::string& evidenceBlockHash() const;
+    const crypto::Hash256& evidenceBlockHash() const;
     bool hasCanonicalSettlementMetadata() const;
 
     bool isValid() const;
@@ -59,11 +61,15 @@ public:
     utils::Amount securityEmission() const;
     utils::Amount rewardPool() const;
 
-    std::string serialize() const;
 
-    static ProtectionEpoch deserialize(
-        const std::string& serialized
-    );
+    // Canonical bytes of the runtime binary profile (ADR 0016).
+    std::string encode() const;
+    // Throws for anything but the canonical bytes of one valid object.
+    static ProtectionEpoch decode(std::string_view bytes);
+    // H("PROTECTION-EPOCH", epoch number): a block cannot hold two records for
+    // the same epoch.
+    crypto::Hash256 deterministicId() const;
+
 
 private:
     static std::int64_t multiplyDivideRawUnits(
@@ -81,7 +87,7 @@ private:
     std::uint64_t m_targetWorkWeight;
     std::uint64_t m_acceptedWorkWeight;
     std::string m_policyVersion;
-    std::string m_evidenceBlockHash;
+    crypto::Hash256 m_evidenceBlockHash;
 };
 
 } // namespace nodo::economics

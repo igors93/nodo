@@ -1,6 +1,7 @@
 #include "economics/GovernanceLifecycleRecord.hpp"
 
 #include "economics/GovernanceLifecycleTransitionAudit.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <cstddef>
 #include <sstream>
@@ -33,7 +34,7 @@ GovernanceLifecycleRecord::GovernanceLifecycleRecord()
       m_rejectionReason("GovernanceLifecycleRecord: default-constructed.") {}
 
 GovernanceLifecycleRecord::GovernanceLifecycleRecord(
-    std::string lifecycleId,
+    crypto::Hash256 lifecycleId,
     GovernanceProposalEnvelope proposalEnvelope,
     GovernancePolicy governancePolicy,
     GovernanceVotingPolicy votingPolicy,
@@ -59,7 +60,7 @@ GovernanceLifecycleRecord::GovernanceLifecycleRecord(
       m_valid(false),
       m_rejectionReason("")
 {
-    if (m_lifecycleId.empty()) {
+    if (m_lifecycleId.isZero()) {
         m_rejectionReason = "GovernanceLifecycleRecord: lifecycleId must not be empty.";
         return;
     }
@@ -100,8 +101,8 @@ GovernanceLifecycleRecord::GovernanceLifecycleRecord(
             return;
         }
 
-        if (m_voteEvidenceList[index].proposalEnvelope().serialize() !=
-            m_proposalEnvelope.serialize()) {
+        if (m_voteEvidenceList[index].proposalEnvelope().encode() !=
+            m_proposalEnvelope.encode()) {
             m_rejectionReason =
                 "GovernanceLifecycleRecord: vote evidence at index " +
                 std::to_string(index) +
@@ -226,7 +227,7 @@ GovernanceLifecycleRecord::GovernanceLifecycleRecord(
     m_valid = true;
 }
 
-const std::string& GovernanceLifecycleRecord::lifecycleId() const {
+const crypto::Hash256& GovernanceLifecycleRecord::lifecycleId() const {
     return m_lifecycleId;
 }
 const GovernanceProposalEnvelope& GovernanceLifecycleRecord::proposalEnvelope() const {
@@ -266,23 +267,30 @@ const std::string& GovernanceLifecycleRecord::rejectionReason() const {
     return m_rejectionReason;
 }
 
-std::string GovernanceLifecycleRecord::serialize() const {
-    std::ostringstream oss;
-    oss << "GovernanceLifecycleRecord{"
-        << "lifecycleId=" << m_lifecycleId
-        << ";createdAtBlock=" << m_createdAtBlock
-        << ";finalizedAtBlock=" << m_finalizedAtBlock
-        << ";declaredCurrentState=" << governanceLifecycleStateToString(m_declaredCurrentState)
-        << ";transitionCount=" << m_transitionHistory.size()
-        << ";proposalEnvelope=" << m_proposalEnvelope.serialize()
-        << ";governancePolicy=" << m_governancePolicy.serialize()
-        << ";votingPolicy=" << m_votingPolicy.serialize()
-        << ";voteEvidenceCount=" << m_voteEvidenceList.size()
-        << ";tallyReport=" << m_tallyReport.serialize()
-        << ";decisionRecord=" << m_decisionRecord.serialize()
-        << ";valid=" << (m_valid ? "1" : "0")
-        << "}";
-    return oss.str();
+std::string GovernanceLifecycleRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeHash(m_lifecycleId);
+  writer.writeString(m_proposalEnvelope.encode());
+  writer.writeString(m_governancePolicy.encode());
+  writer.writeString(m_votingPolicy.encode());
+  writer.writeUInt32(static_cast<std::uint32_t>(m_voteEvidenceList.size()));
+  for (const auto &item : m_voteEvidenceList) {
+    writer.writeString(item.encode());
+  }
+  writer.writeString(m_tallyReport.encode());
+  writer.writeString(m_decisionRecord.encode());
+  writer.writeUInt64(m_createdAtBlock);
+  writer.writeUInt64(m_finalizedAtBlock);
+  writer.writeUInt8(static_cast<std::uint8_t>(m_declaredCurrentState));
+  writer.writeUInt32(static_cast<std::uint32_t>(m_transitionHistory.size()));
+  for (const auto &item : m_transitionHistory) {
+    writer.writeString(item.encode());
+  }
+  return writer.byteString();
+}
+
+crypto::Hash256 GovernanceLifecycleRecord::digest() const {
+  return crypto::taggedHash("ECONOMICS/GovernanceLifecycleRecord", encode());
 }
 
 } // namespace nodo::economics

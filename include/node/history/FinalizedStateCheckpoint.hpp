@@ -2,6 +2,7 @@
 #define NODO_NODE_HISTORY_FINALIZED_STATE_CHECKPOINT_HPP
 
 #include "config/HistoryParameters.hpp"
+#include <optional>
 #include "config/NetworkParameters.hpp"
 #include "consensus/QuorumCertificate.hpp"
 #include "core/ValidatorRegistry.hpp"
@@ -18,9 +19,9 @@ namespace nodo::node {
 struct FinalizedStateCheckpointFields {
   std::string networkName;
   std::string chainId;
-  std::string genesisConfigId;
+  crypto::Hash256 genesisConfigId;
   std::string protocolVersion;
-  std::string historyParametersId;
+  crypto::Hash256 historyParametersId;
 
   std::uint64_t height = 0;
   std::uint64_t epoch = 0;
@@ -41,14 +42,14 @@ struct FinalizedStateCheckpointFields {
   // snapshot carries for still-admissible evidence.
   crypto::Hash256 validatorSetRoot;
   crypto::Hash256 nextValidatorSetRoot;
-  std::string consensusContextDigest;
-  std::string snapshotDigest;
+  crypto::Hash256 consensusContextDigest;
+  crypto::Hash256 snapshotDigest;
 
   std::uint64_t archiveSealedSegmentCount = 0;
-  std::string archiveIndexRoot;
+  crypto::Hash256 archiveIndexRoot;
 
   std::uint64_t previousCheckpointHeight = 0;
-  std::string previousCheckpointId;
+  std::optional<crypto::Hash256> previousCheckpointId;
 };
 
 /*
@@ -67,10 +68,6 @@ struct FinalizedStateCheckpointFields {
 class FinalizedStateCheckpoint {
 public:
   // V2: chain commitments are encoded as fixed 32-byte fields (roadmap 2.2).
-  static constexpr const char *SCHEMA = "NODO_FINALIZED_STATE_CHECKPOINT_V2";
-  static constexpr const char *FILE_SCHEMA =
-      "NODO_FINALIZED_STATE_CHECKPOINT_FILE_V2";
-  static constexpr std::uint16_t VERSION = 2;
   // A QC carries every vote, so the cap follows the v1 QC object limit.
   static constexpr std::size_t kMaxEncodedBytes = 1024 * 1024 + 4096;
 
@@ -83,7 +80,7 @@ public:
   std::uint64_t height() const;
 
   bool isStructurallyValid() const;
-  std::string checkpointId() const;
+  crypto::Hash256 checkpointId() const;
 
   std::vector<unsigned char> encodeBody() const;
   std::vector<unsigned char> encode() const;

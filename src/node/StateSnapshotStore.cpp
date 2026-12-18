@@ -14,11 +14,6 @@ namespace nodo::node {
 
 namespace {
 
-// Digest of the complete serialized state, every byte included.
-crypto::Hash256 hashStatePayload(const std::string& serialized) {
-    return crypto::sha256(serialized);
-}
-
 bool parseUint64Strict(const std::string& value, std::uint64_t& out) {
     if (value.empty()) {
         return false;
@@ -71,7 +66,7 @@ bool StateSnapshotStore::save(
         // Full-state hash guards against tampering of any field not covered by
         // the account root (e.g. validator registry jailed/tombstoned flags,
         // slashed amounts, or applied transaction ids).
-        const crypto::Hash256 fullStateHash = hashStatePayload(serializedState);
+        const crypto::Hash256 fullStateHash = state.contentDigest();
 
         std::ostringstream contents;
         contents << HEADER << "\n"
@@ -149,7 +144,8 @@ std::optional<core::State> StateSnapshotStore::load(
 
         // Verify the full-state hash to detect tampering in fields not covered
         // by the account root (validator registry, economic state, etc.).
-        if (hashStatePayload(serializedState.str()) != *storedFullStateHash) {
+        if (state.contentDigest() != *storedFullStateHash ||
+            state.serialize() != serializedState.str()) {
             return std::nullopt;
         }
 

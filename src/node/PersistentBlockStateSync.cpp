@@ -1,4 +1,5 @@
 #include "utils/SafeScalar.hpp"
+#include "serialization/ObjectCodec.hpp"
 #include "node/PersistentBlockStateSync.hpp"
 #include "node/FastSyncSnapshotService.hpp"
 #include "node/FastSyncSnapshotStore.hpp"
@@ -15,8 +16,6 @@
 #include "node/NodeRuntime.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
 #include "node/ValidatorSetSchedule.hpp"
-#include "serialization/BlockCodec.hpp"
-#include "serialization/CanonicalHash.hpp"
 #include "serialization/CanonicalReader.hpp"
 #include "serialization/CanonicalWriter.hpp"
 #include "storage/AtomicFile.hpp"
@@ -38,8 +37,6 @@ constexpr std::size_t MAX_SERIALIZED_FINALIZED_RECORD_BYTES =
     core::ProtocolLimits::MAX_SERIALIZED_BLOCK_BYTES;
 constexpr std::size_t MAX_SYNC_CODEC_FIELD_BYTES = 16 * 1024 * 1024;
 // V2: hash fields are fixed 32-byte binary values, not hex strings.
-constexpr const char *CODEC_VERSION =
-    "NODO_PERSISTENT_BLOCK_STATE_SYNC_CODEC_V2";
 
 bool isSafeScalar(const std::string &value, std::size_t maxSize = 240) {
   return utils::isSafeIdentifier(value, maxSize, "_-.:/");
@@ -73,9 +70,9 @@ parseCheckpointFields(const std::string &serialized) {
   return fields;
 }
 
-std::vector<std::string>
+std::vector<crypto::Hash256>
 finalizedSlashingEvidenceIds(const core::Block &block) {
-  std::vector<std::string> ids;
+  std::vector<crypto::Hash256> ids;
   for (const consensus::DoubleVoteEvidence &evidence :
        CanonicalSlashingTransition::doubleVoteEvidenceFromBlock(block)) {
     ids.push_back(evidence.evidenceId());
@@ -96,7 +93,7 @@ bool removeFinalizedSlashingEvidenceFromPendingStores(
     storage::SlashingEvidenceStore *pendingEvidenceStore, std::string &reason) {
   try {
     for (const core::Block &block : finalizedBlocks) {
-      for (const std::string &evidenceId :
+      for (const crypto::Hash256 &evidenceId :
            finalizedSlashingEvidenceIds(block)) {
         bool removedFromPool = true;
         if (pendingEvidencePool != nullptr &&
@@ -106,7 +103,7 @@ bool removeFinalizedSlashingEvidenceFromPendingStores(
         if (!removedFromPool) {
           reason = "Finalized slashing evidence could not be removed from "
                    "pending pool: " +
-                   evidenceId;
+                   evidenceId.toHex();
           return false;
         }
 
@@ -115,7 +112,7 @@ bool removeFinalizedSlashingEvidenceFromPendingStores(
             !pendingEvidenceStore->erase(evidenceId)) {
           reason = "Finalized slashing evidence could not be removed from "
                    "pending store: " +
-                   evidenceId;
+                   evidenceId.toHex();
           return false;
         }
       }
@@ -180,26 +177,6 @@ std::int64_t parseI64Strict(const std::string &value,
     throw std::invalid_argument("Malformed numeric field: " + fieldName);
   }
   return parsed;
-}
-
-void writeHeader(serialization::CanonicalWriter &writer,
-                 const std::string &typeName) {
-  writer.writeString(CODEC_VERSION);
-  writer.writeString(typeName);
-}
-
-void readHeader(serialization::CanonicalReader &reader,
-                const std::string &expectedType) {
-  const std::string version = reader.readString();
-  const std::string type = reader.readString();
-
-  if (version != CODEC_VERSION) {
-    throw std::runtime_error("Unsupported persistent sync codec version.");
-  }
-
-  if (type != expectedType) {
-    throw std::runtime_error("Unexpected persistent sync codec type.");
-  }
 }
 
 std::uint32_t encodeStatus(PersistentSyncStatus status) {
@@ -1046,7 +1023,7 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::applyValidatedBatch(
 
     consensus::FinalizedBlockRecord record;
     try {
-      record = consensus::FinalizedBlockRecord::deserialize(
+      record = consensus::FinalizedBlockRecord::decode(
           item.serializedFinalizedRecord());
     } catch (const std::exception &error) {
       return PersistentSyncApplyResult(
@@ -1097,7 +1074,7 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::applyValidatedBatch(
     std::optional<core::Block> blockOpt;
     try {
       blockOpt.emplace(
-          serialization::BlockCodec::deserialize(item.serializedBlock()));
+          core::Block::decode(item.serializedBlock()));
     } catch (const std::exception &error) {
       return PersistentSyncApplyResult(
           PersistentSyncApplyStatus::REJECTED,
@@ -1119,7 +1096,7 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::applyValidatedBatch(
     }
 
     const consensus::FinalizedBlockRecord record =
-        consensus::FinalizedBlockRecord::deserialize(
+        consensus::FinalizedBlockRecord::decode(
             item.serializedFinalizedRecord());
     if (record.blockIndex() != block.index() ||
         record.blockHash() != block.hash() ||
@@ -1294,9 +1271,9 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
     const PersistentBlockSyncItem &item = batch.items()[itemIndex];
     try {
       const core::Block block =
-          serialization::BlockCodec::deserialize(item.serializedBlock());
+          core::Block::decode(item.serializedBlock());
       const consensus::FinalizedBlockRecord remoteRecord =
-          consensus::FinalizedBlockRecord::deserialize(
+          consensus::FinalizedBlockRecord::decode(
               item.serializedFinalizedRecord());
 
       if (item.createdAt() > now + 300 ||
@@ -1343,7 +1320,7 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
               stagedRuntime, block, remoteRecord.quorumCertificate(),
               remoteRecord.finalizedAt(), nullptr);
       if (!result.finalized() ||
-          result.finalizedRecord().serialize() != remoteRecord.serialize()) {
+          result.finalizedRecord().encode() != remoteRecord.encode()) {
         return PersistentSyncApplyResult(
             PersistentSyncApplyStatus::REJECTED,
             "Canonical runtime import rejected finalized block at height " +
@@ -1557,8 +1534,8 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importSnapshot(
 
 std::vector<unsigned char> PersistentBlockStateSyncCodec::encodeCheckpoint(
     const PersistentSyncCheckpoint &checkpoint) {
-  serialization::CanonicalWriter writer;
-  writeHeader(writer, "PersistentSyncCheckpoint");
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::SYNC_CHECKPOINT);
   writer.writeString(checkpoint.schemaVersion());
   writer.writeUInt64(checkpoint.finalizedHeight());
   writer.writeHash(checkpoint.finalizedBlockHash());
@@ -1571,8 +1548,9 @@ std::vector<unsigned char> PersistentBlockStateSyncCodec::encodeCheckpoint(
 
 PersistentSyncCheckpoint PersistentBlockStateSyncCodec::decodeCheckpoint(
     const std::vector<unsigned char> &bytes) {
-  serialization::CanonicalReader reader(bytes, MAX_SYNC_CODEC_FIELD_BYTES);
-  readHeader(reader, "PersistentSyncCheckpoint");
+  serialization::CanonicalReader reader =
+      serialization::openObject(serialization::ObjectKind::SYNC_CHECKPOINT, bytes,
+                                MAX_SYNC_CODEC_FIELD_BYTES);
 
   const std::string schemaVersion = reader.readString();
   const std::uint64_t finalizedHeight = reader.readUInt64();
@@ -1595,14 +1573,14 @@ PersistentSyncCheckpoint PersistentBlockStateSyncCodec::decodeCheckpoint(
 
 crypto::Hash256 PersistentBlockStateSyncCodec::hashCheckpoint(
     const PersistentSyncCheckpoint &checkpoint) {
-  return serialization::CanonicalHash::hashBytes(
-      encodeCheckpoint(checkpoint), "NODO_PERSISTENT_SYNC_CHECKPOINT_HASH_V1");
+  return crypto::taggedHash("SYNC-CHECKPOINT",
+                            encodeCheckpoint(checkpoint));
 }
 
 std::vector<unsigned char> PersistentBlockStateSyncCodec::encodeBlockSyncItem(
     const PersistentBlockSyncItem &item) {
-  serialization::CanonicalWriter writer;
-  writeHeader(writer, "PersistentBlockSyncItem");
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::BLOCK_SYNC_ITEM);
   writer.writeUInt64(item.height());
   writer.writeHash(item.blockHash());
   writer.writeHash(item.previousBlockHash());
@@ -1615,8 +1593,9 @@ std::vector<unsigned char> PersistentBlockStateSyncCodec::encodeBlockSyncItem(
 
 PersistentBlockSyncItem PersistentBlockStateSyncCodec::decodeBlockSyncItem(
     const std::vector<unsigned char> &bytes) {
-  serialization::CanonicalReader reader(bytes, MAX_SYNC_CODEC_FIELD_BYTES);
-  readHeader(reader, "PersistentBlockSyncItem");
+  serialization::CanonicalReader reader =
+      serialization::openObject(serialization::ObjectKind::BLOCK_SYNC_ITEM, bytes,
+                                MAX_SYNC_CODEC_FIELD_BYTES);
 
   const std::uint64_t height = reader.readUInt64();
   const crypto::Hash256 blockHash = reader.readHash();
@@ -1639,8 +1618,8 @@ PersistentBlockSyncItem PersistentBlockStateSyncCodec::decodeBlockSyncItem(
 
 std::vector<unsigned char> PersistentBlockStateSyncCodec::encodeBlockSyncBatch(
     const PersistentBlockSyncBatch &batch) {
-  serialization::CanonicalWriter writer;
-  writeHeader(writer, "PersistentBlockSyncBatch");
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::BLOCK_SYNC_BATCH);
   writer.writeString(batch.sourcePeerId());
   writer.writeUInt64(batch.fromHeight());
   writer.writeUInt64(batch.toHeight());
@@ -1654,8 +1633,9 @@ std::vector<unsigned char> PersistentBlockStateSyncCodec::encodeBlockSyncBatch(
 
 PersistentBlockSyncBatch PersistentBlockStateSyncCodec::decodeBlockSyncBatch(
     const std::vector<unsigned char> &bytes) {
-  serialization::CanonicalReader reader(bytes, MAX_SYNC_CODEC_FIELD_BYTES);
-  readHeader(reader, "PersistentBlockSyncBatch");
+  serialization::CanonicalReader reader =
+      serialization::openObject(serialization::ObjectKind::BLOCK_SYNC_BATCH, bytes,
+                                MAX_SYNC_CODEC_FIELD_BYTES);
 
   const std::string sourcePeerId = reader.readString();
   const std::uint64_t fromHeight = reader.readUInt64();
@@ -1687,15 +1667,14 @@ PersistentBlockSyncBatch PersistentBlockStateSyncCodec::decodeBlockSyncBatch(
 
 crypto::Hash256 PersistentBlockStateSyncCodec::hashBlockSyncBatch(
     const PersistentBlockSyncBatch &batch) {
-  return serialization::CanonicalHash::hashBytes(
-      encodeBlockSyncBatch(batch), "NODO_PERSISTENT_BLOCK_SYNC_BATCH_HASH_V1");
+  return crypto::taggedHash("BLOCK-SYNC-BATCH", encodeBlockSyncBatch(batch));
 }
 
 std::vector<unsigned char>
 PersistentBlockStateSyncCodec::encodeSnapshotManifest(
     const PersistentSnapshotSyncManifest &manifest) {
-  serialization::CanonicalWriter writer;
-  writeHeader(writer, "PersistentSnapshotSyncManifest");
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::SNAPSHOT_MANIFEST);
   writer.writeString(manifest.sourcePeerId());
   writer.writeUInt64(manifest.snapshotHeight());
   writer.writeHash(manifest.snapshotBlockHash());
@@ -1708,8 +1687,9 @@ PersistentBlockStateSyncCodec::encodeSnapshotManifest(
 PersistentSnapshotSyncManifest
 PersistentBlockStateSyncCodec::decodeSnapshotManifest(
     const std::vector<unsigned char> &bytes) {
-  serialization::CanonicalReader reader(bytes, MAX_SYNC_CODEC_FIELD_BYTES);
-  readHeader(reader, "PersistentSnapshotSyncManifest");
+  serialization::CanonicalReader reader =
+      serialization::openObject(serialization::ObjectKind::SNAPSHOT_MANIFEST, bytes,
+                                MAX_SYNC_CODEC_FIELD_BYTES);
 
   const std::string sourcePeerId = reader.readString();
   const std::uint64_t snapshotHeight = reader.readUInt64();
@@ -1731,9 +1711,8 @@ PersistentBlockStateSyncCodec::decodeSnapshotManifest(
 
 crypto::Hash256 PersistentBlockStateSyncCodec::hashSnapshotManifest(
     const PersistentSnapshotSyncManifest &manifest) {
-  return serialization::CanonicalHash::hashBytes(
-      encodeSnapshotManifest(manifest),
-      "NODO_PERSISTENT_SNAPSHOT_MANIFEST_HASH_V1");
+  return crypto::taggedHash("SNAPSHOT-MANIFEST",
+                            encodeSnapshotManifest(manifest));
 }
 
 } // namespace nodo::node

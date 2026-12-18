@@ -18,17 +18,17 @@ struct StorageMigrationResult {
 };
 
 /*
- * Explicit, idempotent node data directory migrations (roadmap 3.15).
+ * Explicit node data directory migrations (roadmap 3.15). Nodo never migrates
+ * implicitly.
  *
- * v1 -> v2 creates the history/ tree and converts a legacy pruning manifest
- * into the v2 pruning manifest. The schema file is rewritten last, so a crash
- * at any point leaves a directory that still reads as v1 and the migration
- * can simply run again. Older binaries refuse a v2 directory instead of
- * misreading its history files. Nodo never migrates implicitly.
+ * Schema 3 is the first one with binary protocol objects (ADR 0016). Older
+ * directories cannot be converted: every block ID, transaction ID and
+ * signature in them covers the text bytes of nodo/0.11. migrate() reports
+ * them as unsupported and changes nothing.
  */
 class StorageMigration {
 public:
-  static constexpr std::uint64_t kHistoryLayoutVersion = 2;
+  static constexpr std::uint64_t kHistoryLayoutVersion = 3;
 
   // 0 when the schema file is missing or invalid.
   static std::uint64_t schemaVersion(const NodeDataDirectoryConfig &directory);

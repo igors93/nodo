@@ -7,6 +7,7 @@
 #include "node/GovernanceExecutor.hpp"
 #include "node/GovernanceLifecycleRecordBuilder.hpp"
 #include "node/ProtectionTreasury.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <optional>
@@ -25,8 +26,8 @@ void testProposalRequiresWeightedApprovalBeforeExecution() {
       nodo::core::GovernanceProposalPayload::parameterChange(
           "Minimum fee", "Set minimum fee after voting closes",
           "MINIMUM_FEE_RAW", "500", 10, 1, 2)
-          .serialize();
-  require(executor.submitProposal("proposal-1", "owner-1", payload, 5, 1000,
+          .encode();
+  require(executor.submitProposal(nodo::test::testHash("proposal-1"), "owner-1", payload, 5, 1000,
                                   100, reason),
           reason);
   require(
@@ -34,23 +35,23 @@ void testProposalRequiresWeightedApprovalBeforeExecution() {
           .empty(),
       "Submitting a proposal must not execute it.");
 
-  require(executor.castVote("proposal-1", "validator-a",
+  require(executor.castVote(nodo::test::testHash("proposal-1"), "validator-a",
                             nodo::core::GovernanceVoteChoice::YES, 60, 6, 1001,
-                            "tx-vote-a", reason),
+                            nodo::test::testHash("tx-vote-a"), reason),
           reason);
-  require(!executor.proposalApproved("proposal-1"),
+  require(!executor.proposalApproved(nodo::test::testHash("proposal-1")),
           "A vote below two-thirds must not approve the proposal.");
-  require(executor.castVote("proposal-1", "validator-b",
+  require(executor.castVote(nodo::test::testHash("proposal-1"), "validator-b",
                             nodo::core::GovernanceVoteChoice::YES, 10, 7, 1001,
-                            "tx-vote-b", reason),
+                            nodo::test::testHash("tx-vote-b"), reason),
           reason);
   require(
-      !executor.proposalApproved("proposal-1"),
+      !executor.proposalApproved(nodo::test::testHash("proposal-1")),
       "Votes must not decide the proposal before the voting period closes.");
   require(executor.advanceToHeight(8, 1002) == 0,
           "Decision at voting close should queue the not-yet-effective "
           "parameter change.");
-  require(executor.proposalApproved("proposal-1"),
+  require(executor.proposalApproved(nodo::test::testHash("proposal-1")),
           "At least two-thirds of eligible weight must approve the proposal.");
   require(
       executor.currentValueForTarget(GovernanceParameterTarget::MINIMUM_FEE_RAW)
@@ -68,27 +69,27 @@ void testDuplicateVoteAndInvalidPayloadAreRejected() {
   GovernanceExecutor executor;
   std::string reason;
   require(!executor.submitProposal(
-              "bad", "owner",
+              nodo::test::testHash("bad"), "owner",
               nodo::core::GovernanceProposalPayload::parameterChange(
                   "Bad target", "Invalid target", "UNKNOWN", "1", 1, 0, 1)
-                  .serialize(),
+                  .encode(),
               1, 1000, 2, reason),
           "Unknown governance target must be rejected.");
   require(executor.submitProposal(
-              "proposal-2", "owner",
+              nodo::test::testHash("proposal-2"), "owner",
               nodo::core::GovernanceProposalPayload::parameterChange(
                   "Minimum validators", "Set validator count",
                   "MINIMUM_VALIDATOR_COUNT", "4", 2, 0, 2)
-                  .serialize(),
+                  .encode(),
               1, 1000, 2, reason),
           reason);
-  require(executor.castVote("proposal-2", "validator-a",
+  require(executor.castVote(nodo::test::testHash("proposal-2"), "validator-a",
                             nodo::core::GovernanceVoteChoice::YES, 1, 1, 1001,
-                            "tx-1", reason),
+                            nodo::test::testHash("tx-1"), reason),
           reason);
-  require(!executor.castVote("proposal-2", "validator-a",
+  require(!executor.castVote(nodo::test::testHash("proposal-2"), "validator-a",
                              nodo::core::GovernanceVoteChoice::YES, 1, 1, 1001,
-                             "tx-2", reason),
+                             nodo::test::testHash("tx-2"), reason),
           "Duplicate validator vote must be rejected.");
 }
 
@@ -97,20 +98,20 @@ void testSerializationCommitsProposalAndVoteContents() {
   GovernanceExecutor right;
   std::string reason;
   require(left.submitProposal(
-              "proposal-a", "owner",
+              nodo::test::testHash("proposal-a"), "owner",
               nodo::core::GovernanceProposalPayload::parameterChange(
                   "Fee A", "Set fee", "MINIMUM_FEE_RAW", "5", 5, 0, 1)
-                  .serialize(),
+                  .encode(),
               1, 1000, 1, reason),
           reason);
   require(right.submitProposal(
-              "proposal-b", "owner",
+              nodo::test::testHash("proposal-b"), "owner",
               nodo::core::GovernanceProposalPayload::parameterChange(
                   "Fee B", "Set fee", "MINIMUM_FEE_RAW", "5", 5, 0, 1)
-                  .serialize(),
+                  .encode(),
               1, 1000, 1, reason),
           reason);
-  require(left.serialize() != right.serialize(),
+  require(left.encode() != right.encode(),
           "Governance commitment must include proposal identity and payload, "
           "not only counts.");
 }
@@ -128,23 +129,23 @@ void testTreasurySpendIsQueuedTimelockedAndVerifiable() {
       nodo::core::GovernanceProposalPayload::treasurySpend(
           "Fund grants", "Pay recipient-1", "recipient-1", 10000,
           /*votingStartDelayBlocks=*/1, /*votingPeriodBlocks=*/5)
-          .serialize();
+          .encode();
 
-  require(executor.submitProposal("treasury-1", "proposer-1", payload, 1, 1000,
+  require(executor.submitProposal(nodo::test::testHash("treasury-1"), "proposer-1", payload, 1, 1000,
                                   3000, reason),
           reason);
 
-  require(executor.castVote("treasury-1", "validator-a",
+  require(executor.castVote(nodo::test::testHash("treasury-1"), "validator-a",
                             nodo::core::GovernanceVoteChoice::YES, 1000, 2,
-                            1001, "tx-a", reason),
+                            1001, nodo::test::testHash("tx-a"), reason),
           reason);
-  require(executor.castVote("treasury-1", "validator-b",
+  require(executor.castVote(nodo::test::testHash("treasury-1"), "validator-b",
                             nodo::core::GovernanceVoteChoice::YES, 1000, 2,
-                            1001, "tx-b", reason),
+                            1001, nodo::test::testHash("tx-b"), reason),
           reason);
-  require(executor.castVote("treasury-1", "validator-c",
+  require(executor.castVote(nodo::test::testHash("treasury-1"), "validator-c",
                             nodo::core::GovernanceVoteChoice::NO, 1000, 2, 1001,
-                            "tx-c", reason),
+                            nodo::test::testHash("tx-c"), reason),
           reason);
 
   // Voting starts at height 2 (createdHeight 1 + delay 1), period 5 blocks
@@ -155,11 +156,11 @@ void testTreasurySpendIsQueuedTimelockedAndVerifiable() {
       executor.advanceToHeight(7, 1002, &accounts, treasuryTimelockBlocks) == 0,
       "Approving a treasury spend must queue it for execution, not execute it "
       "immediately.");
-  require(executor.proposalStatus("treasury-1") ==
+  require(executor.proposalStatus(nodo::test::testHash("treasury-1")) ==
               GovernanceProposalStatus::QUEUED_FOR_EXECUTION,
           "A 2/3-approved treasury spend must be queued for execution behind a "
           "timelock.");
-  require(!executor.proposalReadyForExplicitExecution("treasury-1", 7),
+  require(!executor.proposalReadyForExplicitExecution(nodo::test::testHash("treasury-1"), 7),
           "Treasury spend must not be executable before its timelock elapses.");
 
   const nodo::economics::TreasuryPolicy policy(
@@ -168,7 +169,7 @@ void testTreasurySpendIsQueuedTimelockedAndVerifiable() {
       false);
 
   const GovernanceExecutor::GovernanceProposalSnapshot decidedSnapshot =
-      executor.proposalSnapshot("treasury-1");
+      executor.proposalSnapshot(nodo::test::testHash("treasury-1"));
   const std::optional<nodo::economics::GovernanceLifecycleRecord> decided =
       GovernanceLifecycleRecordBuilder::buildDecided(decidedSnapshot);
   require(decided.has_value(),
@@ -185,7 +186,7 @@ void testTreasurySpendIsQueuedTimelockedAndVerifiable() {
               bridgeResult.reason());
 
   const GovernanceExecutor::TreasuryExecutionOutcome earlyAttempt =
-      executor.executeQueuedTreasuryProposal("treasury-1", 7, 1002, policy,
+      executor.executeQueuedTreasuryProposal(nodo::test::testHash("treasury-1"), 7, 1002, policy,
                                              bridgeResult.treasuryApproval(),
                                              accounts);
   require(!earlyAttempt.applied,
@@ -194,12 +195,12 @@ void testTreasurySpendIsQueuedTimelockedAndVerifiable() {
   const std::uint64_t executableHeight = 7 + treasuryTimelockBlocks;
   const GovernanceExecutor::TreasuryExecutionOutcome outcome =
       executor.executeQueuedTreasuryProposal(
-          "treasury-1", executableHeight, 1500, policy,
+          nodo::test::testHash("treasury-1"), executableHeight, 1500, policy,
           bridgeResult.treasuryApproval(), accounts);
   require(outcome.applied,
           "Treasury execution after the timelock must succeed: " +
               outcome.reason);
-  require(executor.proposalStatus("treasury-1") ==
+  require(executor.proposalStatus(nodo::test::testHash("treasury-1")) ==
               GovernanceProposalStatus::EXECUTED,
           "Executed treasury spend must reach EXECUTED status.");
   require(accounts.accountOrDefault(ProtectionTreasury::TREASURY_ADDRESS)
@@ -211,7 +212,7 @@ void testTreasurySpendIsQueuedTimelockedAndVerifiable() {
           "Recipient balance must be credited by the spend amount.");
 
   const GovernanceExecutor::GovernanceProposalSnapshot executedSnapshot =
-      executor.proposalSnapshot("treasury-1");
+      executor.proposalSnapshot(nodo::test::testHash("treasury-1"));
   const nodo::economics::GovernanceLifecycleRecord executedLifecycle =
       GovernanceLifecycleRecordBuilder::buildExecuted(
           *decided, executedSnapshot.executedAtHeight);

@@ -1,6 +1,7 @@
 #include "economics/GovernanceTransitionProof.hpp"
 
 #include "economics/GovernanceLifecycleState.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -12,27 +13,27 @@ using nodo::economics::GovernanceTransitionProof;
 
 void testSameInputsProduceSameProof() {
     const auto p1 = GovernanceTransitionProof::build(
-        "gov-prop-001", "trans-001",
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
         5, "submitter-node", "governance-v1"
     );
     const auto p2 = GovernanceTransitionProof::build(
-        "gov-prop-001", "trans-001",
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
         5, "submitter-node", "governance-v1"
     );
     assert(p1 == p2);
-    assert(!p1.empty());
+    assert(!p1.isZero());
 }
 
 void testChangingProposalChangesProof() {
     const auto p1 = GovernanceTransitionProof::build(
-        "gov-prop-001", "trans-001",
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
         5, "actor", "v1"
     );
     const auto p2 = GovernanceTransitionProof::build(
-        "gov-prop-002", "trans-001",
+        nodo::test::testHash("gov-prop-002"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
         5, "actor", "v1"
     );
@@ -41,12 +42,12 @@ void testChangingProposalChangesProof() {
 
 void testChangingStateChangesProof() {
     const auto p1 = GovernanceTransitionProof::build(
-        "gov-prop-001", "trans-001",
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
         5, "actor", "v1"
     );
     const auto p2 = GovernanceTransitionProof::build(
-        "gov-prop-001", "trans-001",
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::SUBMITTED, GovernanceLifecycleState::REVIEW,
         5, "actor", "v1"
     );
@@ -55,12 +56,12 @@ void testChangingStateChangesProof() {
 
 void testChangingBlockChangesProof() {
     const auto p1 = GovernanceTransitionProof::build(
-        "gov-prop-001", "trans-001",
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
         5, "actor", "v1"
     );
     const auto p2 = GovernanceTransitionProof::build(
-        "gov-prop-001", "trans-001",
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
         6, "actor", "v1"
     );
@@ -69,12 +70,12 @@ void testChangingBlockChangesProof() {
 
 void testChangingActorChangesProof() {
     const auto p1 = GovernanceTransitionProof::build(
-        "gov-prop-001", "trans-001",
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
         5, "actor-a", "v1"
     );
     const auto p2 = GovernanceTransitionProof::build(
-        "gov-prop-001", "trans-001",
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
         5, "actor-b", "v1"
     );
@@ -83,24 +84,24 @@ void testChangingActorChangesProof() {
 
 void testVerifyRejectsForgedProof() {
     const auto correct = GovernanceTransitionProof::build(
-        "gov-prop-001", "trans-001",
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
         5, "actor", "v1"
     );
     assert(GovernanceTransitionProof::verify(
-        "gov-prop-001", "trans-001",
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
         5, "actor", "v1",
         correct
     ));
     assert(!GovernanceTransitionProof::verify(
-        "gov-prop-001", "trans-001",
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
         5, "actor", "v1",
-        "forged-proof"
+        nodo::test::testHash("forged-proof")
     ));
     assert(!GovernanceTransitionProof::verify(
-        "gov-prop-002", "trans-001",
+        nodo::test::testHash("gov-prop-002"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
         5, "actor", "v1",
         correct
@@ -109,17 +110,11 @@ void testVerifyRejectsForgedProof() {
 
 void testProofIsHexDigest() {
     const auto p = GovernanceTransitionProof::build(
-        "gov-prop-001", "trans-001",
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("trans-001"),
         GovernanceLifecycleState::DRAFT, GovernanceLifecycleState::SUBMITTED,
         5, "actor", "v1"
     );
-    assert(p.size() == 64 && "Proof must be a 64-char SHA-256 hex digest");
-    for (const char c : p) {
-        assert(
-            (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
-            && "Proof must contain only lowercase hex characters"
-        );
-    }
+    assert(!p.isZero() && "A proof is a 32-byte tagged hash");
 }
 
 } // namespace

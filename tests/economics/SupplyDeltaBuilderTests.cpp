@@ -16,10 +16,10 @@ nodo::economics::MintRecord makeMint(
     const std::string& blockHash
 ) {
     return nodo::economics::MintRecord(
-        id, "auth-builder-001", "nodo1recipient001",
+        nodo::test::testHash(id), nodo::test::testHash("auth-builder-001"), "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(rawUnits),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        epoch, blockHeight, nodo::test::testHashText(blockHash), 1900000001
+        epoch, blockHeight, nodo::test::testHash(blockHash), 1900000001
     );
 }
 
@@ -30,7 +30,7 @@ nodo::economics::BurnRecord makeBurn(
     std::uint64_t epoch
 ) {
     return nodo::economics::BurnRecord(
-        id, blockHeight, epoch, "nodo1sender001",
+        nodo::test::testHash(id), blockHeight, epoch, "nodo1sender001",
         nodo::utils::Amount::fromRawUnits(rawUnits),
         "fee", nodo::economics::BurnType::FEE_BURN
     );

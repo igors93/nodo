@@ -1,4 +1,5 @@
 #include "economics/GovernanceVoteEvidence.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <utility>
@@ -8,7 +9,7 @@ namespace nodo::economics {
 GovernanceVoteEvidence::GovernanceVoteEvidence() = default;
 
 GovernanceVoteEvidence::GovernanceVoteEvidence(
-    std::string evidenceId,
+    crypto::Hash256 evidenceId,
     GovernanceProposalEnvelope proposalEnvelope,
     GovernanceVotingPolicy votingPolicy,
     GovernanceVoteRecord voteRecord
@@ -18,7 +19,7 @@ GovernanceVoteEvidence::GovernanceVoteEvidence(
       m_votingPolicy(std::move(votingPolicy)),
       m_voteRecord(std::move(voteRecord)) {}
 
-const std::string& GovernanceVoteEvidence::evidenceId() const {
+const crypto::Hash256& GovernanceVoteEvidence::evidenceId() const {
     return m_evidenceId;
 }
 
@@ -39,7 +40,7 @@ bool GovernanceVoteEvidence::isValid() const {
 }
 
 std::string GovernanceVoteEvidence::rejectionReason() const {
-    if (m_evidenceId.empty()) {
+    if (m_evidenceId.isZero()) {
         return "GovernanceVoteEvidence rejected: evidenceId is empty.";
     }
     if (!m_proposalEnvelope.isValid()) {
@@ -78,15 +79,17 @@ std::string GovernanceVoteEvidence::rejectionReason() const {
     return "";
 }
 
-std::string GovernanceVoteEvidence::serialize() const {
-    std::ostringstream oss;
-    oss << "GovernanceVoteEvidence{"
-        << "evidenceId=" << m_evidenceId
-        << ";proposalId=" << m_proposalEnvelope.governanceProposalId()
-        << ";policyVersion=" << m_votingPolicy.policyVersion()
-        << ";voteRecord=" << m_voteRecord.serialize()
-        << "}";
-    return oss.str();
+std::string GovernanceVoteEvidence::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeHash(m_evidenceId);
+  writer.writeString(m_proposalEnvelope.encode());
+  writer.writeString(m_votingPolicy.encode());
+  writer.writeString(m_voteRecord.encode());
+  return writer.byteString();
+}
+
+crypto::Hash256 GovernanceVoteEvidence::digest() const {
+  return crypto::taggedHash("ECONOMICS/GovernanceVoteEvidence", encode());
 }
 
 } // namespace nodo::economics

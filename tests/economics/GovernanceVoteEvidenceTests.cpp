@@ -3,6 +3,7 @@
 #include "../common/GovernanceLifecycleFixtures.hpp"
 
 #include "economics/GovernanceVoteProof.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -28,18 +29,18 @@ GovernanceVoteRecord makeRecord(
     const std::string& proposalId = "gov-prop-001",
     const std::string& proofOverride = ""
 ) {
-    const std::string proof = proofOverride.empty()
+    const nodo::crypto::Hash256 proof = proofOverride.empty()
         ? GovernanceVoteProof::build(
-              proposalId,
+              nodo::test::testHash(proposalId),
               "validator-a",
               choice,
               Amount::fromRawUnits(power),
               castAtBlock,
               policyVersion)
-        : proofOverride;
+        : nodo::test::testHash(proofOverride);
     return GovernanceVoteRecord(
-        "vote-001",
-        proposalId,
+        nodo::test::testHash("vote-001"),
+        nodo::test::testHash(proposalId),
         "validator-a",
         choice,
         Amount::fromRawUnits(power),
@@ -61,7 +62,7 @@ void testValidVoteEvidenceAccepted() {
 
 void testMissingEvidenceIdRejected() {
     const GovernanceVoteEvidence evidence(
-        "",
+        nodo::crypto::Hash256(),
         validEnvelope(),
         validVotingPolicy(),
         makeRecord(GovernanceVoteChoice::YES, 100, 12)
@@ -71,7 +72,7 @@ void testMissingEvidenceIdRejected() {
 
 void testVoteForDifferentProposalRejected() {
     const GovernanceVoteEvidence evidence(
-        "evidence-001",
+        nodo::test::testHash("evidence-001"),
         validEnvelope("prop-001", "gov-prop-999"),
         validVotingPolicy(),
         makeRecord(GovernanceVoteChoice::YES, 100, 12)
@@ -81,7 +82,7 @@ void testVoteForDifferentProposalRejected() {
 
 void testPolicyVersionMismatchRejected() {
     const GovernanceVoteEvidence evidence(
-        "evidence-001",
+        nodo::test::testHash("evidence-001"),
         validEnvelope(),
         validVotingPolicy(),
         makeRecord(GovernanceVoteChoice::YES, 100, 12, "governance-v2")
@@ -91,7 +92,7 @@ void testPolicyVersionMismatchRejected() {
 
 void testVoteBeforeProposalSubmissionRejected() {
     const GovernanceVoteEvidence evidence(
-        "evidence-001",
+        nodo::test::testHash("evidence-001"),
         validEnvelope(),
         validVotingPolicy(),
         makeRecord(GovernanceVoteChoice::YES, 100, 1)
@@ -101,7 +102,7 @@ void testVoteBeforeProposalSubmissionRejected() {
 
 void testForgedVoteProofRejected() {
     const GovernanceVoteEvidence evidence(
-        "evidence-001",
+        nodo::test::testHash("evidence-001"),
         validEnvelope(),
         validVotingPolicy(),
         makeRecord(
@@ -126,7 +127,7 @@ void testAbstainRejectedWhenPolicyDisallowsIt() {
         false
     );
     const GovernanceVoteEvidence evidence(
-        "evidence-001",
+        nodo::test::testHash("evidence-001"),
         validEnvelope(),
         policy,
         makeRecord(GovernanceVoteChoice::ABSTAIN, 100, 12)
@@ -144,7 +145,7 @@ void testBelowMinimumVotingPowerRejected() {
         false
     );
     const GovernanceVoteEvidence evidence(
-        "evidence-001",
+        nodo::test::testHash("evidence-001"),
         validEnvelope(),
         policy,
         makeRecord(GovernanceVoteChoice::YES, 10, 12)

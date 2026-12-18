@@ -1,9 +1,7 @@
 #include "p2p/Peer.hpp"
 
-#include "crypto/CheckedHash.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <limits>
 #include <sstream>
 #include <utility>
@@ -59,7 +57,7 @@ std::string PeerEndpoint::serialize() const {
 PeerMetadata::PeerMetadata()
     : m_nodeId(""),
       m_endpoint(),
-      m_publicKeyFingerprint(""),
+      m_publicKeyFingerprint(),
       m_firstSeenAt(0),
       m_lastSeenAt(0),
       m_score(0),
@@ -70,7 +68,7 @@ PeerMetadata::PeerMetadata()
 PeerMetadata::PeerMetadata(
     std::string nodeId,
     PeerEndpoint endpoint,
-    std::string publicKeyFingerprint,
+    crypto::Hash256 publicKeyFingerprint,
     std::int64_t firstSeenAt,
     std::int64_t lastSeenAt,
     std::int32_t score,
@@ -90,7 +88,7 @@ PeerMetadata::PeerMetadata(
 PeerMetadata::PeerMetadata(
     std::string nodeId,
     PeerEndpoint endpoint,
-    std::string publicKeyFingerprint,
+    crypto::Hash256 publicKeyFingerprint,
     std::int64_t firstSeenAt,
     std::int64_t lastSeenAt,
     std::int32_t score,
@@ -109,7 +107,7 @@ PeerMetadata::PeerMetadata(
 
 const std::string& PeerMetadata::nodeId() const { return m_nodeId; }
 const PeerEndpoint& PeerMetadata::endpoint() const { return m_endpoint; }
-const std::string& PeerMetadata::publicKeyFingerprint() const { return m_publicKeyFingerprint; }
+const crypto::Hash256& PeerMetadata::publicKeyFingerprint() const { return m_publicKeyFingerprint; }
 std::int64_t PeerMetadata::firstSeenAt() const { return m_firstSeenAt; }
 std::int64_t PeerMetadata::lastSeenAt() const { return m_lastSeenAt; }
 std::int32_t PeerMetadata::score() const { return m_score; }
@@ -120,19 +118,8 @@ bool PeerMetadata::bannedAt(std::int64_t now) const {
     return now > 0 && m_bannedUntil > now;
 }
 
-std::string PeerMetadata::identityKey() const {
-    std::string canonicalFingerprint = m_publicKeyFingerprint;
-    std::transform(
-        canonicalFingerprint.begin(),
-        canonicalFingerprint.end(),
-        canonicalFingerprint.begin(),
-        [](unsigned char character) {
-            return static_cast<char>(std::tolower(character));
-        }
-    );
-    const std::string payload =
-        "NODO_PEER_IDENTITY_V1|" + canonicalFingerprint;
-    return "peer-key-" + crypto::checkedHashCString(payload);
+crypto::Hash256 PeerMetadata::identityKey() const {
+    return crypto::taggedHash("PEER", m_publicKeyFingerprint.span());
 }
 
 PeerMetadata PeerMetadata::withHeartbeat(std::int64_t lastSeenAt) const {
@@ -218,7 +205,7 @@ PeerMetadata PeerMetadata::penaltyLiftedCopy(std::int64_t seenAt) const {
 bool PeerMetadata::isValid() const {
     return isSafePeerScalar(m_nodeId, 160) &&
            m_endpoint.isValid() &&
-           isSafePeerScalar(m_publicKeyFingerprint, 160) &&
+           !m_publicKeyFingerprint.isZero() &&
            m_firstSeenAt > 0 &&
            m_lastSeenAt >= m_firstSeenAt &&
            m_bannedUntil >= 0 &&
@@ -230,7 +217,7 @@ std::string PeerMetadata::serialize() const {
     output << "PeerMetadata{"
            << "nodeId=" << m_nodeId
            << ";endpoint=" << m_endpoint.serialize()
-           << ";publicKeyFingerprint=" << m_publicKeyFingerprint
+           << ";publicKeyFingerprint=" << m_publicKeyFingerprint.toHex()
            << ";firstSeenAt=" << m_firstSeenAt
            << ";lastSeenAt=" << m_lastSeenAt
            << ";score=" << m_score

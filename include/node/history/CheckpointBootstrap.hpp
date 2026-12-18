@@ -2,6 +2,7 @@
 #define NODO_NODE_HISTORY_CHECKPOINT_BOOTSTRAP_HPP
 
 #include "config/HistoryParameters.hpp"
+#include "crypto/Hash256.hpp"
 #include "config/NetworkParameters.hpp"
 #include "consensus/BlockFinalizer.hpp"
 #include "core/Block.hpp"
@@ -24,7 +25,7 @@ namespace nodo::node {
  */
 struct TrustedCheckpointAnchor {
   std::uint64_t height = 0;
-  std::string checkpointId;
+  crypto::Hash256 checkpointId;
 
   bool isValid() const;
   std::string serialize() const;

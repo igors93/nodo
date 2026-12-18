@@ -162,13 +162,6 @@ BlockValidationResult BlockStateTransitionValidator::validateCandidateBlock(
         "Candidate block timestamp is too far in the future.");
   }
 
-  for (const LedgerRecord &record : candidateBlock.records()) {
-    if (!record.isValid()) {
-      return BlockValidationResult::rejected(
-          BlockValidationStatus::INVALID_LEDGER_RECORD,
-          "Candidate block contains an invalid ledger record.");
-    }
-  }
 
   const StateTransitionPreviewResult preview =
       mode == BlockValidationMode::ProtocolCommitment

@@ -280,7 +280,7 @@ NodePruningResult NodePruningService::applyConfiguredPolicy(
     // A legacy policy could delete block files; it is never re-applied.
     return NodePruningResult::noop(
         NodePruningManifest::archive(runtimeManifest, now), NodePruningPlan(),
-        "legacy pruning manifest present; run `nodo storage migrate`");
+        "legacy pruning manifest present; use the history pruning commands");
   }
   std::optional<PruningManifestV2> configured;
   try {

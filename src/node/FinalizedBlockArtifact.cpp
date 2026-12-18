@@ -8,9 +8,9 @@
 #include "node/FinalizedMonetarySectionCodec.hpp"
 #include "node/FinalizedTreasurySectionCodec.hpp"
 #include "node/FinalizedTreasurySectionValidator.hpp"
-#include "serialization/BlockCodec.hpp"
 #include "serialization/KeyValueFileCodec.hpp"
 #include "storage/AtomicFile.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <array>
 #include <cstdint>
@@ -600,63 +600,63 @@ std::string FinalizedBlockArtifact::serialize() const {
   return oss.str();
 }
 
-std::string FinalizedBlockArtifact::artifactDigest() const {
-  // Length prefixes bind every section, including finality and evidence, and
-  // keep concatenated fields unambiguous.
-  std::ostringstream canonical;
-  const auto append = [&canonical](const std::string &value) {
-    canonical << value.size() << ':' << value;
-  };
-  const auto appendCollection = [&append](const auto &items) {
-    append(std::to_string(items.size()));
-    for (const auto &item : items) {
-      append(item.serialize());
-    }
-  };
-  append("NODO_FINALIZED_ARTIFACT_DIGEST_V2");
-  append(m_block.has_value() ? m_block->serialize() : "INVALID");
-  append(m_postStateRoot.toHex());
-  append(std::to_string(m_totalFee.rawUnits()));
-  append(m_supplyDelta.serialize());
-  appendCollection(m_rewardDistributions);
-  appendCollection(m_lockedStakePositions);
-  appendCollection(m_securityScoreRecords);
-  appendCollection(m_securityCheckpoints);
-  appendCollection(m_validatorRiskAssessments);
-  appendCollection(m_validatorContainmentDecisions);
-  appendCollection(m_validatorNetworkPolicies);
-  append(m_monetaryFirewallAudit.serialize());
-  append(m_genesisTreasurySnapshot.serialize());
-  append(m_protectionRewardBudget.serialize());
-  appendCollection(m_protectionRewardGrants);
-  appendCollection(m_protectionWorkRecords);
-  append(m_protectionRewardSummary.serialize());
-  appendCollection(m_protectionRewardSettlements);
-  append(m_inflationEpochSnapshot.serialize());
-  append(m_mintAuthorizationRecord.serialize());
-  append(m_supplyExpansionRecord.serialize());
-  append(m_feeEconomicBalance.serialize());
-  append(m_feeBurnRecord.serialize());
-  append(m_treasuryFeeRecord.serialize());
-  appendCollection(m_slashingEvidenceRecords);
-  appendCollection(m_slashingPreparationRecords);
-  append(m_slashingEvidenceSummary.serialize());
-  appendCollection(m_cryptographicSlashingEvidenceRecords);
-  appendCollection(m_stakePenaltyRecords);
-  append(m_cryptographicSlashingSummary.serialize());
-  append(m_governancePolicySnapshot.serialize());
-  appendCollection(m_governanceActionGuards);
-  append(m_governanceSummary.serialize());
-  appendCollection(m_validatorLifecycleRecords);
-  append(m_epochAccountingRecord.serialize());
-  append(m_validatorLifecycleSummary.serialize());
-  append(m_quorumCertificate.serialize());
-  append(m_finalizedRecord.serialize());
-  append(m_treasurySection.serialize());
+namespace {
+template <typename Records>
+void appendSection(serialization::CanonicalWriter &writer,
+                   const Records &records) {
+  writer.writeUInt32(static_cast<std::uint32_t>(records.size()));
+  for (const auto &record : records) {
+    writer.writeString(record.encode());
+  }
+}
+} // namespace
 
-  // Textual identifier of the artifact document, used by data-availability
-  // audit messages. Hashing failure throws instead of yielding "".
-  return crypto::sha256(canonical.str()).toHex();
+crypto::Hash256 FinalizedBlockArtifact::artifactDigest() const {
+  if (!m_block.has_value()) {
+    throw std::logic_error("An artifact without a block has no digest.");
+  }
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::FINALIZED_ARTIFACT_DIGEST);
+  writer.writeString(m_block->encode());
+  writer.writeHash(m_postStateRoot);
+  writer.writeInt64(m_totalFee.rawUnits());
+  writer.writeString(m_supplyDelta.encode());
+  appendSection(writer, m_rewardDistributions);
+  appendSection(writer, m_lockedStakePositions);
+  appendSection(writer, m_securityScoreRecords);
+  appendSection(writer, m_securityCheckpoints);
+  appendSection(writer, m_validatorRiskAssessments);
+  appendSection(writer, m_validatorContainmentDecisions);
+  appendSection(writer, m_validatorNetworkPolicies);
+  writer.writeString(m_monetaryFirewallAudit.encode());
+  writer.writeString(m_genesisTreasurySnapshot.encode());
+  writer.writeString(m_protectionRewardBudget.encode());
+  appendSection(writer, m_protectionRewardGrants);
+  appendSection(writer, m_protectionWorkRecords);
+  writer.writeString(m_protectionRewardSummary.encode());
+  appendSection(writer, m_protectionRewardSettlements);
+  writer.writeString(m_inflationEpochSnapshot.encode());
+  writer.writeString(m_mintAuthorizationRecord.encode());
+  writer.writeString(m_supplyExpansionRecord.encode());
+  writer.writeString(m_feeEconomicBalance.encode());
+  writer.writeString(m_feeBurnRecord.encode());
+  writer.writeString(m_treasuryFeeRecord.encode());
+  appendSection(writer, m_slashingEvidenceRecords);
+  appendSection(writer, m_slashingPreparationRecords);
+  writer.writeString(m_slashingEvidenceSummary.encode());
+  appendSection(writer, m_cryptographicSlashingEvidenceRecords);
+  appendSection(writer, m_stakePenaltyRecords);
+  writer.writeString(m_cryptographicSlashingSummary.encode());
+  writer.writeString(m_governancePolicySnapshot.encode());
+  appendSection(writer, m_governanceActionGuards);
+  writer.writeString(m_governanceSummary.encode());
+  appendSection(writer, m_validatorLifecycleRecords);
+  writer.writeString(m_epochAccountingRecord.encode());
+  writer.writeString(m_validatorLifecycleSummary.encode());
+  writer.writeString(m_quorumCertificate.encode());
+  writer.writeString(m_finalizedRecord.encode());
+  writer.writeString(m_treasurySection.encode());
+  return crypto::taggedHash("FINALIZED-ARTIFACT", writer.bytes());
 }
 
 } // namespace nodo::node

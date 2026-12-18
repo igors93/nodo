@@ -1,4 +1,3 @@
-#include "utils/HashString.hpp"
 #include "utils/SafeScalar.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
@@ -6,7 +5,7 @@
 
 #include "consensus/ConsensusWeight.hpp"
 #include "crypto/AddressDerivation.hpp"
-#include "crypto/hash.h"
+#include "serialization/ObjectCodec.hpp"
 
 #include <limits>
 #include <iterator>
@@ -21,8 +20,6 @@ namespace {
 bool isSafeScalar(const std::string &value) {
   return utils::isSafeDelimitedText(value, std::string::npos, ";{}[]\n\r\t");
 }
-
-
 
 } // namespace
 
@@ -122,7 +119,7 @@ ValidatorRegistrationRecord::verifiedBlsKey() const {
   return m_verifiedBlsKey;
 }
 
-std::string ValidatorRegistrationRecord::publicKeyFingerprint() const {
+crypto::Hash256 ValidatorRegistrationRecord::publicKeyFingerprint() const {
   return m_validatorPublicKey.fingerprint();
 }
 
@@ -165,27 +162,40 @@ bool ValidatorRegistrationRecord::isValid() const {
   return true;
 }
 
-std::string ValidatorRegistrationRecord::deterministicId() const {
-  if (!isValid()) {
-    return "";
-  }
-
-  return utils::hashCString(serialize());
+crypto::Hash256 ValidatorRegistrationRecord::deterministicId() const {
+  return crypto::taggedHash("VALIDATOR-REGISTRATION", encode());
 }
 
-std::string ValidatorRegistrationRecord::serialize() const {
-  std::ostringstream oss;
+std::string ValidatorRegistrationRecord::encode() const {
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::VALIDATOR_REGISTRATION);
+  serialization::writeAccount(writer, m_validatorAddress);
+  serialization::writePublicKey(writer, m_validatorPublicKey);
+  writer.writeUInt64(m_activationEpoch);
+  writer.writeString(m_metadataHash);
+  writer.writeInt64(m_registeredAt);
+  serialization::writeHexBytes(writer, m_proofOfPossession);
+  return writer.byteString();
+}
 
-  oss << "ValidatorRegistrationRecord{"
-      << "validatorAddress=" << m_validatorAddress
-      << ";publicKey=" << m_validatorPublicKey.serialize()
-      << ";publicKeyFingerprint=" << publicKeyFingerprint()
-      << ";activationEpoch=" << m_activationEpoch
-      << ";metadataHash=" << m_metadataHash
-      << ";registeredAt=" << m_registeredAt
-      << ";proofOfPossession=" << m_proofOfPossession << "}";
-
-  return oss.str();
+ValidatorRegistrationRecord
+ValidatorRegistrationRecord::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::VALIDATOR_REGISTRATION, bytes, 65536);
+  std::string address = serialization::readAccount(reader);
+  crypto::PublicKey key = serialization::readPublicKey(reader);
+  const std::uint64_t activationEpoch = reader.readUInt64();
+  std::string metadataHash = reader.readString();
+  const std::int64_t registeredAt = reader.readInt64();
+  std::string proof = serialization::readHexBytes(reader, 4096);
+  reader.requireFullyConsumed();
+  ValidatorRegistrationRecord record(std::move(address), std::move(key),
+                                     activationEpoch, std::move(metadataHash),
+                                     registeredAt, std::move(proof));
+  if (!record.isValid()) {
+    throw std::invalid_argument("Encoded validator registration is invalid.");
+  }
+  return record;
 }
 
 ValidatorRegistryEntry::ValidatorRegistryEntry()
@@ -292,20 +302,37 @@ bool ValidatorRegistryEntry::isValid() const {
   return true;
 }
 
-std::string ValidatorRegistryEntry::serialize() const {
-  std::ostringstream oss;
+std::string ValidatorRegistryEntry::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeUInt8(static_cast<std::uint8_t>(m_status));
+  writer.writeInt64(m_lastUpdatedAt);
+  writer.writeUInt64(m_stakeAmount);
+  writer.writeUInt64(m_jailUntilEpoch);
+  writer.writeUInt64(m_exitRequestHeight);
+  writer.writeString(m_ownerAddress);
+  writer.writeString(m_registrationRecord.encode());
+  return writer.byteString();
+}
 
-  oss << "ValidatorRegistryEntry{"
-      << "status=" << validatorRegistrationStatusToString(m_status)
-      << ";lastUpdatedAt=" << m_lastUpdatedAt
-      << ";stakeAmount=" << m_stakeAmount
-      << ";consensusWeight=" << consensusWeight()
-      << ";jailUntilEpoch=" << m_jailUntilEpoch
-      << ";exitRequestHeight=" << m_exitRequestHeight
-      << ";ownerAddress=" << m_ownerAddress
-      << ";registration=" << m_registrationRecord.serialize() << "}";
-
-  return oss.str();
+ValidatorRegistryEntry ValidatorRegistryEntry::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader{std::string(bytes), 65536};
+  const ValidatorRegistrationStatus status = serialization::readEnum(
+      reader, ValidatorRegistrationStatus::DEACTIVATED);
+  const std::int64_t lastUpdatedAt = reader.readInt64();
+  const std::uint64_t stakeAmount = reader.readUInt64();
+  const std::uint64_t jailUntilEpoch = reader.readUInt64();
+  const std::uint64_t exitRequestHeight = reader.readUInt64();
+  std::string ownerAddress = reader.readString();
+  ValidatorRegistrationRecord registration =
+      ValidatorRegistrationRecord::decode(reader.readString());
+  reader.requireFullyConsumed();
+  ValidatorRegistryEntry entry(std::move(registration), status, lastUpdatedAt,
+                               stakeAmount, jailUntilEpoch, exitRequestHeight,
+                               std::move(ownerAddress));
+  if (!entry.isValid()) {
+    throw std::invalid_argument("Encoded validator entry is invalid.");
+  }
+  return entry;
 }
 
 std::string
@@ -472,7 +499,9 @@ std::string ValidatorRegistryUpdateResult::serialize() const {
   oss << "ValidatorRegistryUpdateResult{"
       << "status=" << validatorRegistryUpdateStatusToString(m_status)
       << ";reason=" << m_reason
-      << ";entry=" << (m_entry.isValid() ? m_entry.serialize() : "INVALID")
+      << ";entry=" << (m_entry.isValid()
+                          ? m_entry.registrationRecord().validatorAddress()
+                          : "INVALID")
       << "}";
 
   return oss.str();
@@ -1144,7 +1173,7 @@ std::uint64_t ValidatorRegistry::totalConsensusWeight() const {
 }
 
 crypto::Hash256 ValidatorRegistry::validatorSetRoot() const {
-  return crypto::sha256(serialize());
+  return crypto::taggedHash("VALSET", encode());
 }
 
 std::size_t ValidatorRegistry::size() const { return m_entries.size(); }
@@ -1205,29 +1234,39 @@ bool ValidatorRegistry::isValid() const {
   return true;
 }
 
-std::string ValidatorRegistry::serialize() const {
-  std::ostringstream oss;
-
-  oss << "ValidatorRegistry{"
-      << "size=" << m_entries.size() << ";activeCount=" << activeCount()
-      << ";totalConsensusWeight=" << totalConsensusWeight() << ";entries=[";
-
-  bool first = true;
-
+std::string ValidatorRegistry::encode() const {
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::VALIDATOR_SET);
+  writer.writeUInt32(static_cast<std::uint32_t>(m_entries.size()));
   for (const auto &[address, entry] : m_entries) {
     (void)address;
-
-    if (!first) {
-      oss << ",";
-    }
-
-    oss << entry.serialize();
-    first = false;
+    writer.writeString(entry.encode());
   }
+  return writer.byteString();
+}
 
-  oss << "]}";
-
-  return oss.str();
+ValidatorRegistry ValidatorRegistry::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::VALIDATOR_SET, bytes);
+  // An entry holds at least its length and the fixed-width fields.
+  const std::uint32_t count = reader.readCount(64);
+  ValidatorRegistry registry;
+  std::string previous;
+  for (std::uint32_t index = 0; index < count; ++index) {
+    const ValidatorRegistryEntry entry =
+        ValidatorRegistryEntry::decode(reader.readString());
+    const std::string &address = entry.registrationRecord().validatorAddress();
+    if (address <= previous || !registry.restoreEntry(entry)) {
+      throw std::invalid_argument(
+          "Encoded validator set is unordered or holds an invalid entry.");
+    }
+    previous = address;
+  }
+  reader.requireFullyConsumed();
+  if (!registry.isValid()) {
+    throw std::invalid_argument("Encoded validator set is invalid.");
+  }
+  return registry;
 }
 
 bool ValidatorSetHistory::recordSet(std::uint64_t height,
@@ -1242,7 +1281,7 @@ bool ValidatorSetHistory::recordSet(std::uint64_t height,
   if (hasSet(height)) {
     const ValidatorRegistry &existing = setAt(height);
     return &existing == &registry ||
-           existing.serialize() == registry.serialize();
+           existing.encode() == registry.encode();
   }
   if (m_firstHeight != 0 &&
       (m_highestHeight == std::numeric_limits<std::uint64_t>::max() ||
@@ -1253,7 +1292,7 @@ bool ValidatorSetHistory::recordSet(std::uint64_t height,
     m_firstHeight = height;
     m_setsByHeight.emplace(height, registry);
   } else if (!alreadyStored &&
-             m_setsByHeight.rbegin()->second.serialize() != registry.serialize()) {
+             m_setsByHeight.rbegin()->second.encode() != registry.encode()) {
     m_setsByHeight.emplace(height, registry);
   }
   m_highestHeight = height;
@@ -1287,7 +1326,7 @@ bool ValidatorSetHistory::isValid() const {
   const ValidatorRegistry *previous = nullptr;
   for (const auto &[height, registry] : m_setsByHeight) {
     if (height > m_highestHeight || !registry.isValid() ||
-        (previous != nullptr && previous->serialize() == registry.serialize())) {
+        (previous != nullptr && previous->encode() == registry.encode())) {
       return false;
     }
     previous = &registry;
@@ -1360,7 +1399,7 @@ std::string ValidatorSetHistory::serialize() const {
     output << "ValidatorSet{height=" << height
            << ";validatorSetRoot=" << registry.validatorSetRoot().toHex()
            << ";totalConsensusWeight=" << registry.totalConsensusWeight()
-           << ";registry=" << registry.serialize() << "}";
+           << ";validatorCount=" << registry.size() << "}";
     first = false;
   }
   output << "]}";

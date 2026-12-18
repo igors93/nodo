@@ -1,4 +1,5 @@
 #include "economics/SupplyDelta.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <climits>
 #include <sstream>
@@ -70,26 +71,24 @@ std::string SupplyDelta::rejectionReason() const {
   std::int64_t mintSum = 0;
   for (const auto &mint : m_mintRecords) {
     if (!mint.isValid()) {
-      return "SupplyDelta rejected: invalid MintRecord id='" + mint.id() + "'.";
+      return "SupplyDelta rejected: invalid MintRecord id='" + mint.id().toHex() + "'.";
     }
     // Consistency: every mint must belong to the same block and epoch as this
     // delta.
     if (mint.epoch() != m_epoch) {
-      return "SupplyDelta rejected: MintRecord id='" + mint.id() + "' epoch " +
+      return "SupplyDelta rejected: MintRecord id='" + mint.id().toHex() + "' epoch " +
              std::to_string(mint.epoch()) + " does not match delta epoch " +
              std::to_string(m_epoch) + ".";
     }
     if (mint.sourceBlockIndex() != m_blockHeight) {
-      return "SupplyDelta rejected: MintRecord id='" + mint.id() +
+      return "SupplyDelta rejected: MintRecord id='" + mint.id().toHex() +
              "' sourceBlockIndex " + std::to_string(mint.sourceBlockIndex()) +
              " does not match delta blockHeight " +
              std::to_string(m_blockHeight) + ".";
     }
-    // MintRecord is a textual monetary record: its source reference is
-    // compared with the canonical text of this delta's block ID.
-    if (mint.sourceBlockHash() != m_blockHash.toHex()) {
-      return "SupplyDelta rejected: MintRecord id='" + mint.id() +
-             "' sourceBlockHash '" + mint.sourceBlockHash() +
+    if (mint.sourceBlockHash() != m_blockHash) {
+      return "SupplyDelta rejected: MintRecord id='" + mint.id().toHex() +
+             "' sourceBlockHash '" + mint.sourceBlockHash().toHex() +
              "' does not match delta blockHash '" + m_blockHash.toHex() + "'.";
     }
     // Overflow check: mintSum + mint.amount().rawUnits() must not overflow.
@@ -111,17 +110,17 @@ std::string SupplyDelta::rejectionReason() const {
   for (const auto &burn : m_burnRecords) {
     if (!burn.isValid()) {
       return "SupplyDelta rejected: invalid BurnRecord burnId='" +
-             burn.burnId() + "': " + burn.rejectionReason();
+             burn.burnId().toHex() + "': " + burn.rejectionReason();
     }
     // Consistency: every burn must belong to the same block and epoch as this
     // delta.
     if (burn.epoch() != m_epoch) {
-      return "SupplyDelta rejected: BurnRecord burnId='" + burn.burnId() +
+      return "SupplyDelta rejected: BurnRecord burnId='" + burn.burnId().toHex() +
              "' epoch " + std::to_string(burn.epoch()) +
              " does not match delta epoch " + std::to_string(m_epoch) + ".";
     }
     if (burn.blockHeight() != m_blockHeight) {
-      return "SupplyDelta rejected: BurnRecord burnId='" + burn.burnId() +
+      return "SupplyDelta rejected: BurnRecord burnId='" + burn.burnId().toHex() +
              "' blockHeight " + std::to_string(burn.blockHeight()) +
              " does not match delta blockHeight " +
              std::to_string(m_blockHeight) + ".";
@@ -176,18 +175,24 @@ std::string SupplyDelta::rejectionReason() const {
   return "";
 }
 
-std::string SupplyDelta::serialize() const {
-  std::ostringstream oss;
-  oss << "SupplyDelta{"
-      << "blockHeight=" << m_blockHeight << ";blockHash=" << m_blockHash.toHex()
-      << ";epoch=" << m_epoch
-      << ";supplyBeforeRaw=" << m_supplyBefore.rawUnits()
-      << ";mintedRaw=" << m_mintedAmount.rawUnits()
-      << ";burnedRaw=" << m_burnedAmount.rawUnits()
-      << ";supplyAfterRaw=" << m_supplyAfter.rawUnits()
-      << ";mintCount=" << m_mintRecords.size()
-      << ";burnCount=" << m_burnRecords.size() << "}";
-  return oss.str();
+std::string SupplyDelta::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeUInt64(m_blockHeight);
+  writer.writeHash(m_blockHash);
+  writer.writeUInt64(m_epoch);
+  writer.writeInt64(m_supplyBefore.rawUnits());
+  writer.writeInt64(m_mintedAmount.rawUnits());
+  writer.writeInt64(m_burnedAmount.rawUnits());
+  writer.writeInt64(m_supplyAfter.rawUnits());
+  writer.writeUInt32(static_cast<std::uint32_t>(m_mintRecords.size()));
+  for (const auto &item : m_mintRecords) {
+    writer.writeString(item.encode());
+  }
+  writer.writeUInt32(static_cast<std::uint32_t>(m_burnRecords.size()));
+  for (const auto &item : m_burnRecords) {
+    writer.writeString(item.encode());
+  }
+  return writer.byteString();
 }
 
 } // namespace nodo::economics

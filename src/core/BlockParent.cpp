@@ -55,19 +55,16 @@ std::string BlockParent::toText() const {
 std::optional<BlockParent> BlockParent::fromText(std::string_view text,
                                                  std::uint64_t index) noexcept {
   const std::optional<crypto::Hash256> id = crypto::Hash256::fromHex(text);
-  if (!id.has_value()) {
+  return id.has_value() ? fromCommittedId(*id, index) : std::nullopt;
+}
+
+std::optional<BlockParent>
+BlockParent::fromCommittedId(const crypto::Hash256 &id,
+                             std::uint64_t index) noexcept {
+  if (id.isZero() != (index == 0)) {
     return std::nullopt;
   }
-  if (id->isZero()) {
-    if (index != 0) {
-      return std::nullopt;
-    }
-    return genesis();
-  }
-  if (index == 0) {
-    return std::nullopt;
-  }
-  return BlockParent(Kind::BLOCK, *id);
+  return id.isZero() ? genesis() : BlockParent(Kind::BLOCK, id);
 }
 
 std::string blockParentKindToString(BlockParent::Kind kind) {

@@ -1,6 +1,7 @@
 #ifndef NODO_ECONOMICS_TREASURY_SPEND_RECORD_HPP
 #define NODO_ECONOMICS_TREASURY_SPEND_RECORD_HPP
 
+#include "crypto/Hash256.hpp"
 #include "utils/Amount.hpp"
 
 #include <cstdint>
@@ -13,8 +14,8 @@ public:
     TreasurySpendRecord();
 
     TreasurySpendRecord(
-        std::string spendId,
-        std::string proposalId,
+        crypto::Hash256 spendId,
+        crypto::Hash256 proposalId,
         std::string recipientAddress,
         utils::Amount amount,
         std::string purpose,
@@ -24,8 +25,8 @@ public:
         utils::Amount treasuryBalanceAfter
     );
 
-    const std::string& spendId() const;
-    const std::string& proposalId() const;
+    const crypto::Hash256& spendId() const;
+    const crypto::Hash256& proposalId() const;
     const std::string& recipientAddress() const;
     utils::Amount amount() const;
     const std::string& purpose() const;
@@ -37,11 +38,14 @@ public:
     bool isValid() const;
     const std::string& rejectionReason() const;
 
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("ECONOMICS/TreasurySpendRecord", encode()).
+    crypto::Hash256 digest() const;
 
 private:
-    std::string m_spendId;
-    std::string m_proposalId;
+    crypto::Hash256 m_spendId;
+    crypto::Hash256 m_proposalId;
     std::string m_recipientAddress;
     utils::Amount m_amount;
     std::string m_purpose;

@@ -6,6 +6,7 @@
 #include "economics/TreasuryProposal.hpp"
 #include "../common/GovernanceLifecycleFixtures.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -29,7 +30,7 @@ GovernancePolicy validPolicy() {
 
 TreasuryProposal validTreasuryProposal() {
     return TreasuryProposal(
-        "prop-001", "recipient-addr",
+        nodo::test::testHash("prop-001"), "recipient-addr",
         Amount::fromRawUnits(50000),
         "fund validator", 1, 0, "proposer-node"
     );
@@ -39,13 +40,13 @@ GovernanceProposalEnvelope validEnvelope(
     std::uint64_t submittedAtBlock = 5
 ) {
     return GovernanceProposalEnvelope(
-        "gov-prop-001",
+        nodo::test::testHash("gov-prop-001"),
         "TREASURY_SPEND",
         validTreasuryProposal(),
         submittedAtBlock,
         "submitter-node",
         "governance-v1",
-        "hash-abc123"
+        nodo::test::testHash("hash-abc123")
     );
 }
 
@@ -54,13 +55,13 @@ GovernanceDecisionRecord validApprovedDecision(
 ) {
     // decidedAtBlock=20 >= submittedAtBlock=5 + reviewPeriod=10 = 15 → satisfied
     return GovernanceDecisionRecord(
-        "decision-001",
-        "gov-prop-001",
+        nodo::test::testHash("decision-001"),
+        nodo::test::testHash("gov-prop-001"),
         "TREASURY_SPEND",
         GovernanceDecisionStatus::APPROVED,
         decidedAtBlock,
         "governance-node",
-        "decision-proof-xyz",
+        nodo::test::testHash("decision-proof-xyz"),
         "governance-v1"
     );
 }
@@ -77,11 +78,13 @@ void testValidBridgeProducesTreasuryApproval() {
 
     const auto& approval = result.treasuryApproval();
     assert(approval.isValid());
-    assert(approval.proposalId() == "prop-001");
+    assert(approval.proposalId() == nodo::test::testHash("prop-001"));
     assert(approval.approvedAtBlock() == 20);
     assert(approval.approver() == "governance-node");
-    assert(!approval.approvalProof().empty());
-    assert(approval.approvalId() == "gov-approval:decision-001");
+    assert(!approval.approvalProof().isZero());
+    assert(approval.approvalId() ==
+           nodo::crypto::taggedHash("TREASURY/APPROVAL-ID",
+                                    nodo::test::testHash("decision-001").span()));
 }
 
 void testApprovalProofIsDeterministic() {
@@ -103,8 +106,8 @@ void testApprovalProofMatchesTreasuryApprovalProof() {
     );
     assert(result.isAccepted());
 
-    const std::string expected = TreasuryApprovalProof::build(
-        "gov-prop-001", "prop-001", "decision-001", "governance-v1", 20
+    const nodo::crypto::Hash256 expected = TreasuryApprovalProof::build(
+        nodo::test::testHash("gov-prop-001"), nodo::test::testHash("prop-001"), nodo::test::testHash("decision-001"), "governance-v1", 20
     );
     assert(result.treasuryApproval().approvalProof() == expected);
 }
@@ -114,18 +117,24 @@ void testVerifiedLifecycleProducesTreasuryApproval() {
     const auto result =
         GovernanceApprovalBridge::produceTreasuryApprovalFromVerifiedLifecycle(lifecycle);
     assert(result.isAccepted());
-    assert(result.treasuryApproval().proposalId() == "prop-001");
+    assert(result.treasuryApproval().proposalId() == nodo::test::testHash("prop-001"));
+    // The approval is identified by the decision it derives from.
+    const auto again =
+        GovernanceApprovalBridge::produceTreasuryApprovalFromVerifiedLifecycle(lifecycle);
+    assert(!result.treasuryApproval().approvalId().isZero());
+    assert(result.treasuryApproval().approvalId() !=
+           lifecycle.decisionRecord().decisionId());
     assert(result.treasuryApproval().approvalId() ==
-           "gov-approval:" + lifecycle.decisionRecord().decisionId());
+           again.treasuryApproval().approvalId());
 }
 
 // ---- Rejection tests ----
 
 void testRejectedDecisionCannotProduceApproval() {
     const GovernanceDecisionRecord rejected(
-        "decision-001", "gov-prop-001", "TREASURY_SPEND",
+        nodo::test::testHash("decision-001"), nodo::test::testHash("gov-prop-001"), "TREASURY_SPEND",
         GovernanceDecisionStatus::REJECTED,
-        20, "governance-node", "decision-proof-xyz", "governance-v1"
+        20, "governance-node", nodo::test::testHash("decision-proof-xyz"), "governance-v1"
     );
     const auto result = GovernanceApprovalBridge::produceTreasuryApprovalFromStructurallyValidDecisionForTestsOnly(
         validPolicy(), validEnvelope(), rejected
@@ -136,9 +145,9 @@ void testRejectedDecisionCannotProduceApproval() {
 
 void testExpiredDecisionCannotProduceApproval() {
     const GovernanceDecisionRecord expired(
-        "decision-001", "gov-prop-001", "TREASURY_SPEND",
+        nodo::test::testHash("decision-001"), nodo::test::testHash("gov-prop-001"), "TREASURY_SPEND",
         GovernanceDecisionStatus::EXPIRED,
-        20, "governance-node", "", "governance-v1"
+        20, "governance-node", nodo::crypto::Hash256(), "governance-v1"
     );
     const auto result = GovernanceApprovalBridge::produceTreasuryApprovalFromStructurallyValidDecisionForTestsOnly(
         validPolicy(), validEnvelope(), expired
@@ -149,8 +158,8 @@ void testExpiredDecisionCannotProduceApproval() {
 
 void testPolicyVersionMismatchEnvelopeRejected() {
     const GovernanceProposalEnvelope wrongVersionEnvelope(
-        "gov-prop-001", "TREASURY_SPEND", validTreasuryProposal(),
-        5, "submitter-node", "governance-v2", "hash-abc123"
+        nodo::test::testHash("gov-prop-001"), "TREASURY_SPEND", validTreasuryProposal(),
+        5, "submitter-node", "governance-v2", nodo::test::testHash("hash-abc123")
     );
     const auto result = GovernanceApprovalBridge::produceTreasuryApprovalFromStructurallyValidDecisionForTestsOnly(
         validPolicy(), wrongVersionEnvelope, validApprovedDecision()
@@ -161,9 +170,9 @@ void testPolicyVersionMismatchEnvelopeRejected() {
 
 void testPolicyVersionMismatchDecisionRejected() {
     const GovernanceDecisionRecord wrongVersionDecision(
-        "decision-001", "gov-prop-001", "TREASURY_SPEND",
+        nodo::test::testHash("decision-001"), nodo::test::testHash("gov-prop-001"), "TREASURY_SPEND",
         GovernanceDecisionStatus::APPROVED,
-        20, "governance-node", "decision-proof-xyz", "governance-v2"
+        20, "governance-node", nodo::test::testHash("decision-proof-xyz"), "governance-v2"
     );
     const auto result = GovernanceApprovalBridge::produceTreasuryApprovalFromStructurallyValidDecisionForTestsOnly(
         validPolicy(), validEnvelope(), wrongVersionDecision
@@ -174,9 +183,9 @@ void testPolicyVersionMismatchDecisionRejected() {
 
 void testProposalIdMismatchRejected() {
     const GovernanceDecisionRecord wrongProposalDecision(
-        "decision-001", "gov-prop-999", "TREASURY_SPEND",
+        nodo::test::testHash("decision-001"), nodo::test::testHash("gov-prop-999"), "TREASURY_SPEND",
         GovernanceDecisionStatus::APPROVED,
-        20, "governance-node", "decision-proof-xyz", "governance-v1"
+        20, "governance-node", nodo::test::testHash("decision-proof-xyz"), "governance-v1"
     );
     const auto result = GovernanceApprovalBridge::produceTreasuryApprovalFromStructurallyValidDecisionForTestsOnly(
         validPolicy(), validEnvelope(), wrongProposalDecision
@@ -205,9 +214,9 @@ void testExactlyAtReviewPeriodBoundaryAccepted() {
 
 void testDecisionProofRequiredWhenPolicyRequires() {
     const GovernanceDecisionRecord noProofDecision(
-        "decision-001", "gov-prop-001", "TREASURY_SPEND",
+        nodo::test::testHash("decision-001"), nodo::test::testHash("gov-prop-001"), "TREASURY_SPEND",
         GovernanceDecisionStatus::APPROVED,
-        20, "governance-node", "",  // empty decisionProof
+        20, "governance-node", nodo::crypto::Hash256(),  // empty decisionProof
         "governance-v1"
     );
     // policy.requireDecisionProof = true (validPolicy())
@@ -221,9 +230,9 @@ void testDecisionProofRequiredWhenPolicyRequires() {
 void testDecisionProofNotRequiredWhenPolicyDoesNot() {
     const GovernancePolicy noProofPolicy("governance-v1", 10, 5, false, false);
     const GovernanceDecisionRecord noProofDecision(
-        "decision-001", "gov-prop-001", "TREASURY_SPEND",
+        nodo::test::testHash("decision-001"), nodo::test::testHash("gov-prop-001"), "TREASURY_SPEND",
         GovernanceDecisionStatus::APPROVED,
-        20, "governance-node", "", "governance-v1"
+        20, "governance-node", nodo::crypto::Hash256(), "governance-v1"
     );
     const auto result = GovernanceApprovalBridge::produceTreasuryApprovalFromStructurallyValidDecisionForTestsOnly(
         noProofPolicy, validEnvelope(), noProofDecision

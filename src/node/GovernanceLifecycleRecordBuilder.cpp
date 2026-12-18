@@ -5,6 +5,7 @@
 #include "economics/GovernanceVoteProof.hpp"
 #include "economics/GovernanceVoteSetAudit.hpp"
 #include "node/ValidatorLifecycle.hpp"
+#include "serialization/CanonicalWriter.hpp"
 
 #include <stdexcept>
 
@@ -19,10 +20,10 @@ namespace {
 constexpr const char *kPolicyVersion = "nodo-treasury-governance-v1";
 constexpr const char *kSystemActor = "nodo-governance-executor";
 
-// KeyValueFileCodec-backed records elsewhere in this codebase reject empty
-// field values; an empty transition reason is otherwise meaningless here, so
-// use the same "no reason recorded" placeholder.
-constexpr const char *kNoTransitionReason = "-";
+// GovernanceLifecycleCodec writes empty reasons as "-" in key-value documents
+// and decodes "-" back to "". Keeping empty reasons as "" preserves exact
+// canonical binary equality across reload.
+constexpr const char *kNoTransitionReason = "";
 
 // GovernanceExecutor decides quorum/approval with exact-fraction arithmetic
 // (participating*denominator >= total*numerator); economics::
@@ -57,6 +58,15 @@ economics::GovernanceVotingPolicy votingPolicyFor(
       approvalBasisPoints, utils::Amount::fromRawUnits(0), true, false);
 }
 
+// H("GOVERNANCE/TRANSITION-ID", proposal ID || step name).
+crypto::Hash256 transitionId(const crypto::Hash256 &proposalId,
+                             const std::string &step) {
+  serialization::CanonicalWriter writer;
+  writer.writeHash(proposalId);
+  writer.writeString(step);
+  return crypto::taggedHash("GOVERNANCE/TRANSITION-ID", writer.bytes());
+}
+
 economics::GovernanceLifecycleState
 declaredStateFor(GovernanceProposalStatus status) {
   switch (status) {
@@ -76,7 +86,7 @@ declaredStateFor(GovernanceProposalStatus status) {
 std::optional<economics::GovernanceLifecycleRecord>
 GovernanceLifecycleRecordBuilder::buildDecided(
     const GovernanceExecutor::GovernanceProposalSnapshot &snapshot) {
-  if (snapshot.proposalId.empty() ||
+  if (snapshot.proposalId.isZero() ||
       snapshot.payload.type() != core::GovernanceProposalType::TREASURY_SPEND ||
       snapshot.decidedAtHeight == 0) {
     return std::nullopt;
@@ -120,13 +130,14 @@ GovernanceLifecycleRecordBuilder::buildDecided(
     const utils::Amount power =
         utils::Amount::fromRawUnits(static_cast<std::int64_t>(vote.weight));
 
-    const std::string proof = economics::GovernanceVoteProof::build(
+    const crypto::Hash256 proof = economics::GovernanceVoteProof::build(
         snapshot.proposalId, vote.validatorAddress, choice, power,
         vote.castHeight, kPolicyVersion);
     economics::GovernanceVoteRecord record(
         vote.transactionId, snapshot.proposalId, vote.validatorAddress, choice,
         power, vote.castHeight, "validator-stake", proof, kPolicyVersion);
-    voteEvidenceList.emplace_back("evidence-" + vote.transactionId, envelope,
+    voteEvidenceList.emplace_back(crypto::taggedHash("GOVERNANCE/VOTE-EVIDENCE-ID",
+                                                     vote.transactionId.span()), envelope,
                                   votingPolicy, std::move(record));
   }
 
@@ -165,8 +176,8 @@ GovernanceLifecycleRecordBuilder::buildDecided(
   using S = economics::GovernanceLifecycleState;
   auto makeTransition = [&](const std::string &suffix, S from, S to,
                             std::uint64_t block, const std::string &actor) {
-    const std::string id = snapshot.proposalId + suffix;
-    const std::string proof = economics::GovernanceTransitionProof::build(
+    const crypto::Hash256 id = transitionId(snapshot.proposalId, suffix);
+    const crypto::Hash256 proof = economics::GovernanceTransitionProof::build(
         snapshot.proposalId, id, from, to, block, actor, kPolicyVersion);
     return economics::GovernanceLifecycleTransition(
         id, snapshot.proposalId, from, to, block, actor, kNoTransitionReason,
@@ -174,15 +185,15 @@ GovernanceLifecycleRecordBuilder::buildDecided(
   };
 
   std::vector<economics::GovernanceLifecycleTransition> transitions{
-      makeTransition("-submitted", S::DRAFT, S::SUBMITTED,
+      makeTransition("submitted", S::DRAFT, S::SUBMITTED,
                      snapshot.createdHeight, snapshot.proposerAddress),
-      makeTransition("-review", S::SUBMITTED, S::REVIEW, snapshot.createdHeight,
+      makeTransition("review", S::SUBMITTED, S::REVIEW, snapshot.createdHeight,
                      kSystemActor),
-      makeTransition("-voting", S::REVIEW, S::VOTING,
+      makeTransition("voting", S::REVIEW, S::VOTING,
                      snapshot.votingStartHeight, kSystemActor),
-      makeTransition("-tallying", S::VOTING, S::TALLYING,
+      makeTransition("tallying", S::VOTING, S::TALLYING,
                      snapshot.votingEndHeight, kSystemActor),
-      makeTransition("-decision", S::TALLYING, declaredState,
+      makeTransition("decision", S::TALLYING, declaredState,
                      snapshot.decidedAtHeight, kSystemActor),
   };
 
@@ -206,13 +217,13 @@ GovernanceLifecycleRecordBuilder::buildExecuted(
     const economics::GovernanceLifecycleRecord &decided,
     std::uint64_t executedAtHeight) {
   using S = economics::GovernanceLifecycleState;
-  const std::string &proposalId =
+  const crypto::Hash256 &proposalId =
       decided.proposalEnvelope().governanceProposalId();
   const std::string &policyVersion = decided.governancePolicy().policyVersion();
 
   auto makeTransition = [&](const std::string &suffix, S from, S to) {
-    const std::string id = proposalId + suffix;
-    const std::string proof = economics::GovernanceTransitionProof::build(
+    const crypto::Hash256 id = transitionId(proposalId, suffix);
+    const crypto::Hash256 proof = economics::GovernanceTransitionProof::build(
         proposalId, id, from, to, executedAtHeight, kSystemActor,
         policyVersion);
     return economics::GovernanceLifecycleTransition(
@@ -223,9 +234,9 @@ GovernanceLifecycleRecordBuilder::buildExecuted(
   std::vector<economics::GovernanceLifecycleTransition> transitions =
       decided.transitionHistory();
   transitions.push_back(makeTransition(
-      "-approval-produced", S::DECIDED_APPROVED, S::APPROVAL_PRODUCED));
+      "approval-produced", S::DECIDED_APPROVED, S::APPROVAL_PRODUCED));
   transitions.push_back(
-      makeTransition("-executed", S::APPROVAL_PRODUCED, S::EXECUTED));
+      makeTransition("executed", S::APPROVAL_PRODUCED, S::EXECUTED));
 
   return economics::GovernanceLifecycleRecord(
       decided.lifecycleId(), decided.proposalEnvelope(),

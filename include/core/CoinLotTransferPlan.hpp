@@ -1,6 +1,7 @@
 #ifndef NODO_CORE_COIN_LOT_TRANSFER_PLAN_HPP
 #define NODO_CORE_COIN_LOT_TRANSFER_PLAN_HPP
 
+#include "crypto/Hash256.hpp"
 #include "core/CoinLot.hpp"
 #include "utils/Amount.hpp"
 
@@ -22,10 +23,10 @@ namespace nodo::core {
 class CoinLotTransferPlan {
 public:
     CoinLotTransferPlan(
-        std::string transactionId,
+        crypto::Hash256 transactionId,
         std::string senderAddress,
         std::string recipientAddress,
-        std::vector<std::string> inputLotIds,
+        std::vector<crypto::Hash256> inputLotIds,
         std::vector<CoinLot> outputLots,
         utils::Amount transferAmount,
         utils::Amount feeAmount,
@@ -33,10 +34,10 @@ public:
         utils::Amount totalInputAmount
     );
 
-    const std::string& transactionId() const;
+    const crypto::Hash256& transactionId() const;
     const std::string& senderAddress() const;
     const std::string& recipientAddress() const;
-    const std::vector<std::string>& inputLotIds() const;
+    const std::vector<crypto::Hash256>& inputLotIds() const;
     const std::vector<CoinLot>& outputLots() const;
 
     utils::Amount transferAmount() const;
@@ -51,10 +52,10 @@ public:
     std::string serialize() const;
 
 private:
-    std::string m_transactionId;
+    crypto::Hash256 m_transactionId;
     std::string m_senderAddress;
     std::string m_recipientAddress;
-    std::vector<std::string> m_inputLotIds;
+    std::vector<crypto::Hash256> m_inputLotIds;
     std::vector<CoinLot> m_outputLots;
     utils::Amount m_transferAmount;
     utils::Amount m_feeAmount;

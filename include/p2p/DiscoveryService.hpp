@@ -1,7 +1,6 @@
 #ifndef NODO_P2P_DISCOVERY_SERVICE_HPP
 #define NODO_P2P_DISCOVERY_SERVICE_HPP
 
-#include "crypto/hash.h"
 #include <array>
 #include <asio.hpp>
 #include <cstdint>
@@ -11,6 +10,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -24,8 +24,6 @@ struct DiscoveryPeerInfo {
   std::int64_t lastSeenAt;
 
   bool isValid() const;
-  std::string serialize() const;
-  static DiscoveryPeerInfo deserialize(const std::string &serialized);
 };
 
 // One UDP discovery message with every field validated. The sender host is not
@@ -42,8 +40,9 @@ struct DiscoveryDatagram {
   std::string targetId;                     // FIND_NODE only
   std::vector<DiscoveryPeerInfo> neighbors; // NEIGHBORS only
 
-  // Returns nullopt for malformed or unsupported messages.
-  static std::optional<DiscoveryDatagram> parse(const std::string &message);
+  std::string encode() const;
+  // Returns nullopt for anything but the canonical bytes of one valid message.
+  static std::optional<DiscoveryDatagram> decode(std::string_view bytes);
 };
 
 /*
@@ -100,6 +99,8 @@ private:
   void startReceive();
   void startReceiveLocked();
   void handleReceive(const asio::error_code &ec, std::size_t bytesTransferred);
+  void send(const asio::ip::udp::endpoint &endpoint,
+            DiscoveryDatagram datagram);
   void sendPing(const asio::ip::udp::endpoint &endpoint);
   void sendPong(const asio::ip::udp::endpoint &endpoint);
   void sendFindNode(const asio::ip::udp::endpoint &endpoint,

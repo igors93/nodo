@@ -3,6 +3,7 @@
 #include "economics/GovernanceLifecycleState.hpp"
 #include "economics/GovernanceLifecycleTransition.hpp"
 #include "economics/GovernanceTransitionProof.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -28,11 +29,11 @@ GovernanceLifecycleTransition makeT(
     const std::string& proposalId = kProposalId,
     const std::string& policyVersion = kPolicyVersion
 ) {
-    const std::string proof = GovernanceTransitionProof::build(
-        proposalId, id, from, to, block, actor, policyVersion
+    const nodo::crypto::Hash256 proof = GovernanceTransitionProof::build(
+        nodo::test::testHash(proposalId), nodo::test::testHash(id), from, to, block, actor, policyVersion
     );
     return GovernanceLifecycleTransition(
-        id, proposalId, from, to, block, actor, reason, proof, policyVersion
+        nodo::test::testHash(id), nodo::test::testHash(proposalId), from, to, block, actor, reason, proof, policyVersion
     );
 }
 
@@ -50,14 +51,14 @@ std::vector<GovernanceLifecycleTransition> validHistory() {
 
 void testValidSequenceAccepted() {
     const auto result = GovernanceLifecycleTransitionAudit::audit(
-        validHistory(), kProposalId, kPolicyVersion
+        validHistory(), nodo::test::testHash(kProposalId), kPolicyVersion
     );
     assert(result.accepted());
     assert(result.finalState() == GovernanceLifecycleState::DECIDED_APPROVED);
 }
 
 void testEmptyHistoryRejected() {
-    const auto result = GovernanceLifecycleTransitionAudit::audit({}, kProposalId, kPolicyVersion);
+    const auto result = GovernanceLifecycleTransitionAudit::audit({}, nodo::test::testHash(kProposalId), kPolicyVersion);
     assert(!result.accepted());
 }
 
@@ -67,7 +68,7 @@ void testDuplicateTransitionIdRejected() {
     // Replace t-002 with same id as t-001.
     history[1] = makeT("t-001", S::SUBMITTED, S::REVIEW, 6);
     const auto result = GovernanceLifecycleTransitionAudit::audit(
-        history, kProposalId, kPolicyVersion
+        history, nodo::test::testHash(kProposalId), kPolicyVersion
     );
     assert(!result.accepted());
 }
@@ -77,16 +78,16 @@ void testForgedTransitionProofRejected() {
     // Construct a transition with a wrong proof.
     using S = GovernanceLifecycleState;
     const GovernanceLifecycleTransition bad(
-        "t-002", kProposalId, S::SUBMITTED, S::REVIEW,
+        nodo::test::testHash("t-002"), nodo::test::testHash(kProposalId), S::SUBMITTED, S::REVIEW,
         6, "governance-node", "",
-        "forged-proof",
+        nodo::test::testHash("forged-proof"),
         kPolicyVersion
     );
     assert(!bad.isValid());
     // Since bad.isValid() is false, the audit will reject it at structural check.
     history[1] = bad;
     const auto result = GovernanceLifecycleTransitionAudit::audit(
-        history, kProposalId, kPolicyVersion
+        history, nodo::test::testHash(kProposalId), kPolicyVersion
     );
     assert(!result.accepted());
 }
@@ -97,7 +98,7 @@ void testProposalMismatchRejected() {
     history[1] = makeT("t-002", S::SUBMITTED, S::REVIEW, 6, "governance-node", "",
                         "different-proposal-id", kPolicyVersion);
     const auto result = GovernanceLifecycleTransitionAudit::audit(
-        history, kProposalId, kPolicyVersion
+        history, nodo::test::testHash(kProposalId), kPolicyVersion
     );
     assert(!result.accepted());
 }
@@ -108,7 +109,7 @@ void testPolicyVersionMismatchRejected() {
     history[1] = makeT("t-002", S::SUBMITTED, S::REVIEW, 6, "governance-node", "",
                         kProposalId, "wrong-policy-v2");
     const auto result = GovernanceLifecycleTransitionAudit::audit(
-        history, kProposalId, kPolicyVersion
+        history, nodo::test::testHash(kProposalId), kPolicyVersion
     );
     assert(!result.accepted());
 }
@@ -119,7 +120,7 @@ void testOutOfOrderBlockRejected() {
     // t-004 at block 5, which is less than t-003 at block 10.
     history[3] = makeT("t-004", S::VOTING, S::TALLYING, 5);
     const auto result = GovernanceLifecycleTransitionAudit::audit(
-        history, kProposalId, kPolicyVersion
+        history, nodo::test::testHash(kProposalId), kPolicyVersion
     );
     assert(!result.accepted());
 }
@@ -133,7 +134,7 @@ void testFromStateMismatchRejected() {
         makeT("t-003", S::VOTING,    S::TALLYING,  10),  // fromState=VOTING but current=REVIEW
     };
     const auto result = GovernanceLifecycleTransitionAudit::audit(
-        history, kProposalId, kPolicyVersion
+        history, nodo::test::testHash(kProposalId), kPolicyVersion
     );
     assert(!result.accepted());
 }
@@ -146,7 +147,7 @@ void testDirectJumpRejected() {
         makeT("t-002", S::SUBMITTED,  S::TALLYING,  10),  // not allowed by state machine
     };
     const auto result = GovernanceLifecycleTransitionAudit::audit(
-        history, kProposalId, kPolicyVersion
+        history, nodo::test::testHash(kProposalId), kPolicyVersion
     );
     assert(!result.accepted());
 }
@@ -162,7 +163,7 @@ void testTerminalStateCannotTransitionFurther() {
         makeT("t-006", S::DECIDED_REJECTED,  S::SUBMITTED,        21),  // terminal cannot go back
     };
     const auto result = GovernanceLifecycleTransitionAudit::audit(
-        history, kProposalId, kPolicyVersion
+        history, nodo::test::testHash(kProposalId), kPolicyVersion
     );
     assert(!result.accepted());
 }
@@ -174,7 +175,7 @@ void testFinalStateReturnedCorrectly() {
         makeT("t-002", S::SUBMITTED,  S::CANCELLED,        6, "governance-node", "duplicate"),
     };
     const auto result = GovernanceLifecycleTransitionAudit::audit(
-        history, kProposalId, kPolicyVersion
+        history, nodo::test::testHash(kProposalId), kPolicyVersion
     );
     assert(result.accepted());
     assert(result.finalState() == S::CANCELLED);
@@ -182,7 +183,7 @@ void testFinalStateReturnedCorrectly() {
 
 void testRejectedPathFinalState() {
     const auto result = GovernanceLifecycleTransitionAudit::audit(
-        validHistory(), kProposalId, kPolicyVersion
+        validHistory(), nodo::test::testHash(kProposalId), kPolicyVersion
     );
     assert(result.accepted());
     assert(result.finalState() == GovernanceLifecycleState::DECIDED_APPROVED);

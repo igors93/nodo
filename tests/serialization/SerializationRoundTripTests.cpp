@@ -1,21 +1,18 @@
+#include "../common/HashTestSupport.hpp"
 #include "economics/MintRecord.hpp"
-#include "serialization/FieldCodec.hpp"
-#include "serialization/MintRecordCodec.hpp"
+#include "serialization/CanonicalWriter.hpp"
 #include "utils/Amount.hpp"
 
 #include <cstdint>
-#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace {
 
 using nodo::economics::MintReason;
 using nodo::economics::MintRecord;
-using nodo::serialization::FieldCodec;
-using nodo::serialization::MintRecordCodec;
+using nodo::test::testHash;
 using nodo::utils::Amount;
 
 constexpr std::int64_t kTestTimestamp = 1700000000;
@@ -26,168 +23,83 @@ void requireCondition(bool condition, const std::string &failureMessage) {
   }
 }
 
-std::string replaceFirst(const std::string &input, const std::string &target,
-                         const std::string &replacement) {
-  const std::size_t position = input.find(target);
-
-  if (position == std::string::npos) {
-    throw std::runtime_error("Could not find text to replace: " + target);
-  }
-
-  std::string output = input;
-  output.replace(position, target.size(), replacement);
-
-  return output;
-}
-
-void requireRejected(const std::string &failureMessage,
-                     const std::function<void()> &action) {
+void requireRejected(const std::string &bytes, const std::string &message) {
   bool rejected = false;
-
   try {
-    action();
+    (void)MintRecord::decode(bytes);
   } catch (const std::exception &) {
     rejected = true;
   }
-
-  requireCondition(rejected, failureMessage);
+  requireCondition(rejected, message);
 }
 
-void testFieldCodecBasicExtraction() {
-  const std::string serialized =
-      "Example{id=abc123;type=TEST;payload=[Object{id=inner}]};";
-
-  requireCondition(FieldCodec::extractField(serialized, "id") == "abc123",
-                   "FieldCodec failed to extract id.");
-
-  requireCondition(FieldCodec::extractField(serialized, "type") == "TEST",
-                   "FieldCodec failed to extract type.");
+MintRecord sampleMint() {
+  return MintRecord(testHash("mint_test_codec_001"), testHash("auth_test_001"),
+                    "igor", Amount::fromNodo(1000),
+                    MintReason::GENESIS_ALLOCATION, 0, 0, testHash("genesis"),
+                    kTestTimestamp);
 }
 
-void testFieldCodecTopLevelObjectSplit() {
-  const std::string serializedList = "Object{id=a;type=FIRST},"
-                                     "Object{id=b;type=SECOND}";
-
-  const std::vector<std::string> objects =
-      FieldCodec::splitTopLevelObjects(serializedList, "Object{");
-
-  requireCondition(objects.size() == 2,
-                   "FieldCodec failed to split two top-level objects.");
-
-  requireCondition(objects[0].find("id=a") != std::string::npos,
-                   "First split object is incorrect.");
-
-  requireCondition(objects[1].find("id=b") != std::string::npos,
-                   "Second split object is incorrect.");
+void testMintRecordRoundTrip() {
+  const MintRecord original = sampleMint();
+  const std::string bytes = original.encode();
+  const MintRecord rebuilt = MintRecord::decode(bytes);
+  requireCondition(rebuilt.isValid(), "the decoded mint record is invalid");
+  requireCondition(rebuilt.encode() == bytes, "re-encoding changed the bytes");
+  requireCondition(rebuilt.id() == original.id() &&
+                       rebuilt.authorizationId() == original.authorizationId() &&
+                       rebuilt.sourceBlockHash() == original.sourceBlockHash(),
+                   "identifiers must survive as 32 raw bytes");
+  requireCondition(bytes.find(original.id().toBytes()) != std::string::npos &&
+                       bytes.find(original.id().toHex()) == std::string::npos,
+                   "identifiers are stored raw, never as hex");
 }
 
-void testMintRecordCodecRoundTrip() {
-  MintRecord original("mint_test_codec_001", "auth_test_001", "igor",
-                      Amount::fromNodo(1000), MintReason::GENESIS_ALLOCATION, 0,
-                      0, "GENESIS", kTestTimestamp);
-
-  const std::string serialized = original.serialize();
-
-  MintRecord rebuilt = MintRecordCodec::deserialize(serialized);
-
-  requireCondition(rebuilt.isValid(),
-                   "MintRecordCodec round-trip produced an invalid object.");
-
-  requireCondition(rebuilt.serialize() == serialized,
-                   "MintRecordCodec round-trip changed serialization.");
-}
-
-void testMintRecordLegacyDeserializeDelegatesToCodec() {
-  MintRecord original("mint_test_legacy_delegate_001", "auth_test_legacy_001",
-                      "ana", Amount::fromNodo(25),
-                      MintReason::NETWORK_DEFENSE_REWARD, 7, 3, "abc123",
-                      kTestTimestamp + 1);
-
-  const std::string serialized = original.serialize();
-
-  MintRecord rebuilt = MintRecord::deserialize(serialized);
-
-  requireCondition(rebuilt.isValid(),
-                   "MintRecord::deserialize produced an invalid object.");
-
-  requireCondition(rebuilt.serialize() == serialized,
-                   "MintRecord::deserialize changed serialization.");
-}
-
-void testMintRecordCodecRejectsTamperedAmount() {
-  const std::string tampered =
-      "MintRecord{id=mint_bad_001;recipient=igor;amountRaw=-1;"
-      "reason=GENESIS_ALLOCATION;epoch=0;sourceBlockIndex=0;"
-      "sourceBlockHash=GENESIS;timestamp=1700000000}";
-
-  bool rejected = false;
-
-  try {
-    (void)MintRecordCodec::deserialize(tampered);
-  } catch (const std::exception &) {
-    rejected = true;
+void testMintRecordRejectsNonCanonicalBytes() {
+  const std::string bytes = sampleMint().encode();
+  requireRejected("", "empty input");
+  requireRejected(bytes + std::string(1, '\0'), "trailing bytes");
+  for (std::size_t size = 0; size < bytes.size(); ++size) {
+    requireRejected(bytes.substr(0, size), "a truncated record");
   }
 
-  requireCondition(rejected,
-                   "MintRecordCodec accepted a tampered negative mint amount.");
+  // Every other version or kind is another format.
+  std::string otherVersion = bytes;
+  otherVersion[5] = 1;
+  requireRejected(otherVersion, "a record with the v1 version number");
+  std::string otherKind = bytes;
+  otherKind[7] = static_cast<char>(otherKind[7] + 1);
+  requireRejected(otherKind, "a record with another object kind");
 }
 
-void testCanonicalSerializationRejectsMintRecordFieldReordering() {
-  MintRecord original("mint_test_canonical_order_001",
-                      "auth_canonical_order_001", "igor",
-                      Amount::fromNodo(1000), MintReason::GENESIS_ALLOCATION, 0,
-                      0, "GENESIS", kTestTimestamp);
-
-  const std::string nonCanonical =
-      "MintRecord{recipient=igor;id=mint_test_canonical_order_001;"
-      "amountRaw=100000000000;reason=GENESIS_ALLOCATION;epoch=0;"
-      "sourceBlockIndex=0;sourceBlockHash=GENESIS;timestamp=1700000000}";
-
-  requireRejected("MintRecordCodec accepted reordered fields.",
-                  [&]() { (void)MintRecordCodec::deserialize(nonCanonical); });
+void testMintRecordRejectsNegativeAmount() {
+  std::string bytes = sampleMint().encode();
+  nodo::serialization::CanonicalWriter amount;
+  amount.writeInt64(Amount::fromNodo(1000).rawUnits());
+  nodo::serialization::CanonicalWriter negative;
+  negative.writeInt64(-1);
+  const std::size_t position = bytes.find(amount.byteString());
+  requireCondition(position != std::string::npos, "fixture has its amount");
+  bytes.replace(position, 8, negative.byteString());
+  requireRejected(bytes, "a mint record with a negative amount");
 }
 
-void testCanonicalSerializationRejectsMintRecordUnknownField() {
-  MintRecord original("mint_test_canonical_unknown_001",
-                      "auth_canonical_unknown_001", "igor",
-                      Amount::fromNodo(1000), MintReason::GENESIS_ALLOCATION, 0,
-                      0, "GENESIS", kTestTimestamp);
-
-  const std::string nonCanonical =
-      replaceFirst(original.serialize(), ";timestamp=1700000000}",
-                   ";timestamp=1700000000;unknownField=forbidden}");
-
-  requireRejected("MintRecordCodec accepted an unknown field.",
-                  [&]() { (void)MintRecordCodec::deserialize(nonCanonical); });
-}
-
-void testCanonicalSerializationRejectsMintRecordLeadingZeroAmount() {
-  MintRecord original("mint_test_canonical_leading_zero_001",
-                      "auth_canonical_leading_zero_001", "igor",
-                      Amount::fromNodo(1000), MintReason::GENESIS_ALLOCATION, 0,
-                      0, "GENESIS", kTestTimestamp);
-
-  const std::string nonCanonical =
-      replaceFirst(original.serialize(), "amountRaw=100000000000",
-                   "amountRaw=0100000000000");
-
-  requireRejected(
-      "MintRecordCodec accepted a non-canonical leading-zero amount.",
-      [&]() { (void)MintRecordCodec::deserialize(nonCanonical); });
+void testLegacyTextIsRejected() {
+  requireRejected("MintRecord{id=mint_test_codec_001;authorizationId=auth_test_001;"
+                  "recipient=igor;amountRaw=100000000000;"
+                  "reason=GENESIS_ALLOCATION;epoch=0;sourceBlockIndex=0;"
+                  "sourceBlockHash=GENESIS;timestamp=1700000000}",
+                  "the nodo/0.11 text form has no decoder");
 }
 
 } // namespace
 
 int main() {
   try {
-    testFieldCodecBasicExtraction();
-    testFieldCodecTopLevelObjectSplit();
-    testMintRecordCodecRoundTrip();
-    testMintRecordLegacyDeserializeDelegatesToCodec();
-    testMintRecordCodecRejectsTamperedAmount();
-    testCanonicalSerializationRejectsMintRecordFieldReordering();
-    testCanonicalSerializationRejectsMintRecordUnknownField();
-    testCanonicalSerializationRejectsMintRecordLeadingZeroAmount();
+    testMintRecordRoundTrip();
+    testMintRecordRejectsNonCanonicalBytes();
+    testMintRecordRejectsNegativeAmount();
+    testLegacyTextIsRejected();
 
     std::cout << "Nodo serialization round-trip tests passed.\n";
     return 0;

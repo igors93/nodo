@@ -137,8 +137,8 @@ std::string LocalSyncPlan::serialize() const {
         << ";detail=" << m_detail
         << ";fromHeight=" << m_fromHeight
         << ";toHeight=" << m_toHeight
-        << ";peer=" << (m_peer.isValid() ? m_peer.serialize() : "NONE")
-        << ";requestMessage=" << (m_requestMessage.isValid() ? m_requestMessage.serialize() : "NONE")
+        << ";peer=" << (m_peer.isValid() ? m_peer.peerId() : "NONE")
+        << ";requestMessage=" << (m_requestMessage.isValid() ? m_requestMessage.messageId().toHex() : "NONE")
         << "}";
 
     return oss.str();

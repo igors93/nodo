@@ -14,6 +14,7 @@
 #include "crypto/PublicKey.hpp"
 #include "economics/ValidationWorkRecord.hpp"
 #include "../common/RetainedTestKeys.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -91,7 +92,7 @@ ValidatorRegistrationRecord registrationFor(
         addressFor(keyPair.publicKey()),
         keyPair,
         1,
-        "block-finalizer-metadata-" + keyPair.publicKey().fingerprint().substr(0, 12),
+        "block-finalizer-metadata-" + keyPair.publicKey().fingerprint().toHex().substr(0, 12),
         timestamp
     );
 }
@@ -126,8 +127,8 @@ ValidationWorkRecord validationWork(
         1,
         ValidationWorkType::VALIDATE_BLOCK,
         ValidationWorkResult::ACCEPTED,
-        "block-finalizer-target-" + evidence,
-        evidence,
+        nodo::test::testHash("block-finalizer-target-" + evidence),
+        nodo::test::testHash(evidence),
         1,
         kTimestamp
     );

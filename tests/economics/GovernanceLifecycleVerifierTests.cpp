@@ -6,6 +6,7 @@
 #include "economics/GovernanceVoteEvidence.hpp"
 #include "economics/GovernanceVoteProof.hpp"
 #include "economics/GovernanceVoteSetAudit.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <vector>
@@ -34,7 +35,7 @@ GovernanceLifecycleRecord withVotes(
     std::vector<GovernanceVoteEvidence> votes
 ) {
     return GovernanceLifecycleRecord(
-        "lifecycle-mutated",
+        nodo::test::testHash("lifecycle-mutated"),
         base.proposalEnvelope(),
         base.governancePolicy(),
         base.votingPolicy(),
@@ -111,7 +112,7 @@ void testChangeVotePowerAfterTallyFails() {
 void testTamperedTallyFails() {
     const auto base = validLifecycle();
     const GovernanceTallyReport tampered(
-        "gov-prop-001",
+        nodo::test::testHash("gov-prop-001"),
         "governance-v1",
         100,
         61,
@@ -124,12 +125,12 @@ void testTamperedTallyFails() {
         true,
         true,
         GovernanceTallyReport::buildTallyProof(
-            "gov-prop-001", "governance-v1", 100, 61, 19, 20,
+            nodo::test::testHash("gov-prop-001"), "governance-v1", 100, 61, 19, 20,
             1, 1, 1, true, true, true
         )
     );
     const GovernanceLifecycleRecord lifecycle(
-        "lifecycle-tampered-tally",
+        nodo::test::testHash("lifecycle-tampered-tally"),
         base.proposalEnvelope(),
         base.governancePolicy(),
         base.votingPolicy(),
@@ -155,11 +156,11 @@ void testTamperedDecisionProofFails() {
         base.decisionRecord().decisionStatus(),
         base.decisionRecord().decidedAtBlock(),
         base.decisionRecord().decisionMaker(),
-        "tampered-proof",
+        nodo::test::testHash("tampered-proof"),
         base.decisionRecord().policyVersion()
     );
     const GovernanceLifecycleRecord lifecycle(
-        "lifecycle-tampered-decision",
+        nodo::test::testHash("lifecycle-tampered-decision"),
         base.proposalEnvelope(),
         base.governancePolicy(),
         base.votingPolicy(),
@@ -180,7 +181,7 @@ void testReuseTallyForAnotherProposalFails() {
     const auto base = validLifecycle();
     const auto other = validLifecycle("lifecycle-other", "prop-002", "gov-prop-002");
     const GovernanceLifecycleRecord lifecycle(
-        "lifecycle-reused-tally",
+        nodo::test::testHash("lifecycle-reused-tally"),
         other.proposalEnvelope(),
         other.governancePolicy(),
         other.votingPolicy(),

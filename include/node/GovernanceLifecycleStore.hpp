@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_GOVERNANCE_LIFECYCLE_STORE_HPP
 #define NODO_NODE_GOVERNANCE_LIFECYCLE_STORE_HPP
 
+#include "crypto/Hash256.hpp"
 #include "economics/GovernanceLifecycleRecord.hpp"
 
 #include <filesystem>
@@ -57,17 +58,16 @@ public:
     ) const;
 
     GovernanceLifecycleStoreResult load(
-        const std::string& lifecycleId
+        const crypto::Hash256 &lifecycleId
     ) const;
 
     std::filesystem::path pathForLifecycleId(
-        const std::string& lifecycleId
+        const crypto::Hash256 &lifecycleId
     ) const;
 
 private:
     std::filesystem::path m_lifecycleDirectory;
 
-    static bool isSafeLifecycleId(const std::string& lifecycleId);
 };
 
 } // namespace nodo::node

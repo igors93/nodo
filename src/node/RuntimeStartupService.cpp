@@ -164,7 +164,7 @@ StartupValidationResult RuntimeStartupService::validateNetworkProfile(
         );
     }
 
-    if (params.storageFormatVersion() != "NODO_STORAGE_V2" ||
+    if (params.storageFormatVersion() != "NODO_STORAGE_V3" ||
         !storage::StorageSchemaVersion::currentNodeDataDirectorySchema()
             .isSupportedNodeDataDirectoryVersion()) {
         return StartupValidationResult::failed(
@@ -203,29 +203,20 @@ StartupValidationResult RuntimeStartupService::validateDataDirectoryCompatibilit
     }
 
     const config::NetworkParameters& params = genesis.networkParameters();
-    const std::string registeredGenesisId = genesis.deterministicId();
+    const crypto::Hash256 registeredGenesisId = genesis.deterministicId();
 
     // Genesis identity must match. A directory initialized from a different genesis
     // cannot be reused for a different genesis on the same network name and chain id.
-    if (!registeredGenesisId.empty() &&
-        !manifest.genesisConfigId().empty() &&
-        manifest.genesisConfigId() != registeredGenesisId) {
+    if (manifest.genesisConfigId() != registeredGenesisId) {
         return StartupValidationResult::failed(
-            "Data directory genesis id '" + manifest.genesisConfigId() +
-            "' does not match registered genesis id '" + registeredGenesisId +
+            "Data directory genesis id '" + manifest.genesisConfigId().toHex() +
+            "' does not match registered genesis id '" + registeredGenesisId.toHex() +
             "' for network '" + params.networkName() +
             "'. Directory: cannot be used with a different genesis."
         );
     }
 
-    if (registeredGenesisId.empty()) {
-        return StartupValidationResult::failed(
-            "Registered genesis id is empty for network '" +
-            params.networkName() + "'. Cannot verify data directory genesis identity."
-        );
-    }
-
-    if (manifest.genesisConfigId().empty()) {
+    if (manifest.genesisConfigId().isZero()) {
         return StartupValidationResult::failed(
             "Data directory manifest has no genesis id stored. "
             "Directory may be corrupted or initialized by an incompatible version."

@@ -1,5 +1,6 @@
 #include "core/State.hpp"
 
+#include "serialization/ObjectCodec.hpp"
 #include "core/CoinLotTransactionValidator.hpp"
 #include "serialization/KeyValueFileCodec.hpp"
 #include "staking/SecurityWeight.hpp"
@@ -90,6 +91,27 @@ void requireUnique(
     if (!seen.insert(value).second) {
         throw std::invalid_argument("duplicate value in State snapshot: " + field);
     }
+}
+
+void requireUnique(
+    std::set<crypto::Hash256>& seen,
+    const crypto::Hash256& value,
+    const std::string& field
+) {
+    if (value.isZero()) {
+        throw std::invalid_argument("zero identifier in State snapshot: " + field);
+    }
+    if (!seen.insert(value).second) {
+        throw std::invalid_argument("duplicate value in State snapshot: " + field);
+    }
+}
+
+// Files spell a hash as canonical hex; it is converted once, here.
+crypto::Hash256 parseHash(
+    const serialization::KeyValueFileDocument& doc,
+    const std::string& field
+) {
+    return crypto::Hash256::parseHex(doc.requireField(field), field);
 }
 
 template <typename T, typename Less>
@@ -192,7 +214,7 @@ void State::applyMintRecord(const economics::MintRecord& mintRecord) {
         throw std::logic_error("Duplicated MintRecord id rejected.");
     }
 
-    const std::string coinLotId = createCoinLotIdFromMint(mintRecord);
+    const crypto::Hash256 coinLotId = createCoinLotIdFromMint(mintRecord);
 
     CoinLot coinLot(
         coinLotId,
@@ -229,7 +251,7 @@ void State::applyGenesisRewardRecord(
         throw std::invalid_argument("Invalid GenesisRewardRecord rejected by State.");
     }
 
-    const std::string rewardId =
+    const crypto::Hash256 rewardId =
         genesisRewardRecord.deterministicId();
 
     if (hasGenesisRewardRecord(rewardId)) {
@@ -354,7 +376,7 @@ void State::applyTransferTransactionUsingRegistry(const Transaction& transaction
 }
 
 void State::lockCoinLotForSecurity(
-    const std::string& coinLotId,
+    const crypto::Hash256& coinLotId,
     std::uint64_t lockedUntilBlock
 ) {
     CoinLotRegistry registry =
@@ -455,6 +477,51 @@ bool State::isSupplyAuditable() const {
     return activeCoinLotSupply == m_totalSupply;
 }
 
+crypto::Hash256 State::contentDigest() const {
+    serialization::CanonicalWriter writer;
+    writer.writeUInt64(m_currentBlockIndex);
+    writer.writeInt64(m_totalSupply.rawUnits());
+
+    const std::vector<Account> accounts =
+        sortedCopy(m_accounts, [](const Account& left, const Account& right) {
+            return left.address() < right.address();
+        });
+    writer.writeUInt32(static_cast<std::uint32_t>(accounts.size()));
+    for (const Account& account : accounts) {
+        serialization::writeAccount(writer, account.address());
+        writer.writeUInt64(account.nextNonce());
+        writer.writeUInt64(account.createdAtBlock());
+        writer.writeUInt64(account.lastUpdatedAtBlock());
+    }
+
+    const auto byId = [](const auto& left, const auto& right) {
+        return left.deterministicId() < right.deterministicId();
+    };
+    writer.writeHash(serialization::listDigest(
+        "STATE-FILE/MINTS",
+        sortedCopy(m_mintRecords, [](const auto& left, const auto& right) {
+            return left.id() < right.id();
+        })
+    ));
+    writer.writeHash(serialization::listDigest(
+        "STATE-FILE/GENESIS-REWARDS", sortedCopy(m_genesisRewardRecords, byId)
+    ));
+    writer.writeHash(serialization::listDigest(
+        "STATE-FILE/COIN-LOTS",
+        sortedCopy(m_coinLots, [](const auto& left, const auto& right) {
+            return left.id() < right.id();
+        })
+    ));
+
+    std::vector<crypto::Hash256> applied = m_appliedTransactionIds;
+    std::sort(applied.begin(), applied.end());
+    writer.writeUInt32(static_cast<std::uint32_t>(applied.size()));
+    for (const crypto::Hash256& id : applied) {
+        writer.writeHash(id);
+    }
+    return crypto::taggedHash("STATE-FILE", writer.byteString());
+}
+
 std::string State::serialize() const {
     if (!isSupplyAuditable()) {
         throw std::invalid_argument("Cannot serialize invalid or unauditable State.");
@@ -484,14 +551,14 @@ std::string State::serialize() const {
     fields.emplace_back("mintRecordCount", std::to_string(mintRecords.size()));
     for (std::size_t i = 0; i < mintRecords.size(); ++i) {
         const std::string p = "mintRecord." + std::to_string(i) + ".";
-        fields.emplace_back(p + "id", mintRecords[i].id());
-        fields.emplace_back(p + "authorizationId", mintRecords[i].authorizationId());
+        fields.emplace_back(p + "id", mintRecords[i].id().toHex());
+        fields.emplace_back(p + "authorizationId", mintRecords[i].authorizationId().toHex());
         fields.emplace_back(p + "recipientAddress", mintRecords[i].recipientAddress());
         fields.emplace_back(p + "amountRawUnits", std::to_string(mintRecords[i].amount().rawUnits()));
         fields.emplace_back(p + "reason", economics::mintReasonToString(mintRecords[i].reason()));
         fields.emplace_back(p + "epoch", std::to_string(mintRecords[i].epoch()));
         fields.emplace_back(p + "sourceBlockIndex", std::to_string(mintRecords[i].sourceBlockIndex()));
-        fields.emplace_back(p + "sourceBlockHash", mintRecords[i].sourceBlockHash());
+        fields.emplace_back(p + "sourceBlockHash", mintRecords[i].sourceBlockHash().toHex());
         fields.emplace_back(p + "timestamp", std::to_string(mintRecords[i].timestamp()));
     }
 
@@ -509,9 +576,9 @@ std::string State::serialize() const {
         fields.emplace_back(p + "validatorAddress", rewardRecords[i].validatorAddress());
         fields.emplace_back(p + "amountRawUnits", std::to_string(rewardRecords[i].amount().rawUnits()));
         fields.emplace_back(p + "reason", economics::genesisRewardReasonToString(rewardRecords[i].reason()));
-        fields.emplace_back(p + "workSummaryHash", rewardRecords[i].workSummaryHash());
+        fields.emplace_back(p + "workSummaryHash", rewardRecords[i].workSummaryHash().toHex());
         fields.emplace_back(p + "policyVersion", rewardRecords[i].policyVersion());
-        fields.emplace_back(p + "acceptedBlockHash", rewardRecords[i].acceptedBlockHash());
+        fields.emplace_back(p + "acceptedBlockHash", rewardRecords[i].acceptedBlockHash().toHex());
         fields.emplace_back(p + "timestamp", std::to_string(rewardRecords[i].timestamp()));
     }
 
@@ -522,8 +589,8 @@ std::string State::serialize() const {
     fields.emplace_back("coinLotCount", std::to_string(coinLots.size()));
     for (std::size_t i = 0; i < coinLots.size(); ++i) {
         const std::string p = "coinLot." + std::to_string(i) + ".";
-        fields.emplace_back(p + "id", coinLots[i].id());
-        fields.emplace_back(p + "originMintRecordId", coinLots[i].originMintRecordId());
+        fields.emplace_back(p + "id", coinLots[i].id().toHex());
+        fields.emplace_back(p + "originMintRecordId", coinLots[i].originMintRecordId().toHex());
         fields.emplace_back(p + "ownerAddress", coinLots[i].ownerAddress());
         fields.emplace_back(p + "amountRawUnits", std::to_string(coinLots[i].amount().rawUnits()));
         fields.emplace_back(p + "status", coinLotStatusToString(coinLots[i].status()));
@@ -650,18 +717,18 @@ State State::deserialize(
         state.m_accounts.push_back(std::move(account));
     }
 
-    std::set<std::string> mintRecordIds;
+    std::set<crypto::Hash256> mintRecordIds;
     for (std::uint64_t i = 0; i < mintRecordCount; ++i) {
         const std::string p = "mintRecord." + std::to_string(i) + ".";
         economics::MintRecord record(
-            doc.requireField(p + "id"),
-            doc.requireField(p + "authorizationId"),
+            parseHash(doc, p + "id"),
+            parseHash(doc, p + "authorizationId"),
             doc.requireField(p + "recipientAddress"),
             utils::Amount::fromRawUnits(parseI64Strict(doc.requireField(p + "amountRawUnits"), p + "amountRawUnits")),
             economics::mintReasonFromString(doc.requireField(p + "reason")),
             parseU64Strict(doc.requireField(p + "epoch"), p + "epoch"),
             parseU64Strict(doc.requireField(p + "sourceBlockIndex"), p + "sourceBlockIndex"),
-            doc.requireField(p + "sourceBlockHash"),
+            parseHash(doc, p + "sourceBlockHash"),
             parseI64Strict(doc.requireField(p + "timestamp"), p + "timestamp")
         );
         if (!record.isValid()) {
@@ -671,7 +738,7 @@ State State::deserialize(
         state.m_mintRecords.push_back(std::move(record));
     }
 
-    std::set<std::string> rewardRecordIds;
+    std::set<crypto::Hash256> rewardRecordIds;
     for (std::uint64_t i = 0; i < rewardRecordCount; ++i) {
         const std::string p = "genesisRewardRecord." + std::to_string(i) + ".";
         economics::GenesisRewardRecord record(
@@ -679,9 +746,9 @@ State State::deserialize(
             doc.requireField(p + "validatorAddress"),
             utils::Amount::fromRawUnits(parseI64Strict(doc.requireField(p + "amountRawUnits"), p + "amountRawUnits")),
             economics::genesisRewardReasonFromString(doc.requireField(p + "reason")),
-            doc.requireField(p + "workSummaryHash"),
+            parseHash(doc, p + "workSummaryHash"),
             doc.requireField(p + "policyVersion"),
-            doc.requireField(p + "acceptedBlockHash"),
+            parseHash(doc, p + "acceptedBlockHash"),
             parseI64Strict(doc.requireField(p + "timestamp"), p + "timestamp")
         );
         if (!record.isValid()) {
@@ -691,12 +758,12 @@ State State::deserialize(
         state.m_genesisRewardRecords.push_back(std::move(record));
     }
 
-    std::set<std::string> coinLotIds;
+    std::set<crypto::Hash256> coinLotIds;
     for (std::uint64_t i = 0; i < coinLotCount; ++i) {
         const std::string p = "coinLot." + std::to_string(i) + ".";
         CoinLot lot(
-            doc.requireField(p + "id"),
-            doc.requireField(p + "originMintRecordId"),
+            parseHash(doc, p + "id"),
+            parseHash(doc, p + "originMintRecordId"),
             doc.requireField(p + "ownerAddress"),
             utils::Amount::fromRawUnits(parseI64Strict(doc.requireField(p + "amountRawUnits"), p + "amountRawUnits")),
             coinLotStatusFromString(doc.requireField(p + "status")),
@@ -775,14 +842,14 @@ void State::ensureAccountExists(const std::string& address) {
     m_accounts.push_back(account);
 }
 
-std::string State::createCoinLotIdFromMint(
+crypto::Hash256 State::createCoinLotIdFromMint(
     const economics::MintRecord& mintRecord
 ) const {
-    return "coinlot_from_" + mintRecord.id();
+    return crypto::taggedHash("COIN-LOT/MINT", mintRecord.id().span());
 }
 
 bool State::hasLegacyMintRecord(
-    const std::string& mintRecordId
+    const crypto::Hash256& mintRecordId
 ) const {
     for (const auto& mintRecord : m_mintRecords) {
         if (mintRecord.id() == mintRecordId) {
@@ -794,7 +861,7 @@ bool State::hasLegacyMintRecord(
 }
 
 bool State::hasGenesisRewardRecord(
-    const std::string& genesisRewardId
+    const crypto::Hash256& genesisRewardId
 ) const {
     for (const auto& genesisRewardRecord : m_genesisRewardRecords) {
         if (genesisRewardRecord.deterministicId() == genesisRewardId) {

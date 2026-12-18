@@ -11,6 +11,7 @@
 #include "economics/GovernanceVoteSetAudit.hpp"
 #include "economics/TreasuryExecutionEvidence.hpp"
 #include "economics/TreasurySpendValidator.hpp"
+#include "HashTestSupport.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -19,6 +20,9 @@
 #include <vector>
 
 namespace nodo::tests::fixtures {
+
+// Every ID parameter below is a test label; the object carries testHash(label).
+using nodo::test::testHash;
 
 inline economics::TreasuryAccount
 validTreasury(utils::Amount balance = utils::Amount::fromRawUnits(1000000)) {
@@ -34,7 +38,7 @@ inline economics::TreasuryPolicy validSpendPolicy(std::uint64_t timelock = 5) {
 
 inline economics::TreasuryProposal
 validTreasuryProposal(const std::string &proposalId = "prop-001") {
-  return economics::TreasuryProposal(proposalId, "recipient-addr",
+  return economics::TreasuryProposal(testHash(proposalId), "recipient-addr",
                                      utils::Amount::fromRawUnits(50000),
                                      "fund-validator", 1, 0, "proposer-node");
 }
@@ -53,8 +57,9 @@ inline economics::GovernanceProposalEnvelope
 validEnvelope(const std::string &proposalId = "prop-001",
               const std::string &governanceProposalId = "gov-prop-001") {
   return economics::GovernanceProposalEnvelope(
-      governanceProposalId, "TREASURY_SPEND", validTreasuryProposal(proposalId),
-      5, "submitter-node", "governance-v1", "hash-abc123");
+      testHash(governanceProposalId), "TREASURY_SPEND",
+      validTreasuryProposal(proposalId), 5, "submitter-node", "governance-v1",
+      testHash("hash-abc123"));
 }
 
 inline economics::GovernanceVoteEvidence
@@ -64,18 +69,18 @@ voteEvidence(const std::string &voteId, const std::string &voterId,
              const std::string &governanceProposalId = "gov-prop-001",
              std::uint64_t castAtBlock = 12) {
   const economics::GovernanceVotingPolicy votingPolicy = validVotingPolicy();
-  const std::string proof = economics::GovernanceVoteProof::build(
-      governanceProposalId, voterId, choice,
+  const crypto::Hash256 proof = economics::GovernanceVoteProof::build(
+      testHash(governanceProposalId), voterId, choice,
       utils::Amount::fromRawUnits(static_cast<std::int64_t>(votingPower)),
       castAtBlock, votingPolicy.policyVersion());
 
   economics::GovernanceVoteRecord record(
-      voteId, governanceProposalId, voterId, choice,
+      testHash(voteId), testHash(governanceProposalId), voterId, choice,
       utils::Amount::fromRawUnits(static_cast<std::int64_t>(votingPower)),
       castAtBlock, "validator-stake", proof, votingPolicy.policyVersion());
 
   return economics::GovernanceVoteEvidence(
-      "evidence-" + voteId, validEnvelope(proposalId, governanceProposalId),
+      testHash("evidence-" + voteId), validEnvelope(proposalId, governanceProposalId),
       votingPolicy, std::move(record));
 }
 
@@ -108,10 +113,10 @@ validTransitionHistory(const std::string &governanceProposalId = "gov-prop-001",
   auto makeTransition = [&](const std::string &id, S from, S to,
                             std::uint64_t block, const std::string &actor,
                             const std::string &reason = "") {
-    const std::string proof = economics::GovernanceTransitionProof::build(
-        governanceProposalId, id, from, to, block, actor, policyVersion);
+    const crypto::Hash256 proof = economics::GovernanceTransitionProof::build(
+        testHash(governanceProposalId), testHash(id), from, to, block, actor, policyVersion);
     return economics::GovernanceLifecycleTransition(
-        id, governanceProposalId, from, to, block, actor, reason, proof,
+        testHash(id), testHash(governanceProposalId), from, to, block, actor, reason, proof,
         policyVersion);
   };
 
@@ -140,7 +145,7 @@ validLifecycle(const std::string &lifecycleId = "lifecycle-001",
       validVotes(proposalId, governanceProposalId);
 
   const economics::GovernanceVoteSetAuditResult voteAudit =
-      economics::GovernanceVoteSetAudit::audit(governanceProposalId,
+      economics::GovernanceVoteSetAudit::audit(testHash(governanceProposalId),
                                                votingPolicy, votes);
   assert(voteAudit.accepted());
 
@@ -158,7 +163,7 @@ validLifecycle(const std::string &lifecycleId = "lifecycle-001",
                              decidedAtBlock);
 
   economics::GovernanceLifecycleRecord lifecycle(
-      lifecycleId, envelope, governancePolicy, votingPolicy, std::move(votes),
+      testHash(lifecycleId), envelope, governancePolicy, votingPolicy, std::move(votes),
       tally, decisionBuild.decisionRecord(), 5, decidedAtBlock,
       economics::GovernanceLifecycleState::DECIDED_APPROVED,
       std::move(transitions));
@@ -201,7 +206,7 @@ validExecutionEvidence(const std::string &evidenceId = "ev-001",
   context.governanceLifecycle = lifecycle;
 
   return economics::TreasuryExecutionEvidence(
-      evidenceId, proposal, approval, spendPolicy, treasury, currentBlockHeight,
+      testHash(evidenceId), proposal, approval, spendPolicy, treasury, currentBlockHeight,
       utils::Amount::fromRawUnits(0), spendResult.spendRecord(), 1900000001,
       std::move(context));
 }

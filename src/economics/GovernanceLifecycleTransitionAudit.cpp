@@ -11,7 +11,7 @@ namespace {
 
 GovernanceLifecycleTransitionAuditResult auditImpl(
     const std::vector<GovernanceLifecycleTransition>& transitions,
-    const std::string& expectedProposalId,
+    const crypto::Hash256& expectedProposalId,
     const std::string& expectedPolicyVersion,
     const std::set<std::string>* authorizedActorIds
 ) {
@@ -21,10 +21,10 @@ GovernanceLifecycleTransitionAuditResult auditImpl(
         );
     }
 
-    std::set<std::string> seenIds;
+    std::set<crypto::Hash256> seenIds;
     GovernanceLifecycleState currentState = GovernanceLifecycleState::DRAFT;
     std::uint64_t prevBlock = 0;
-    std::string prevIdAtSameBlock;
+    crypto::Hash256 prevIdAtSameBlock;
 
     for (std::size_t i = 0; i < transitions.size(); ++i) {
         const GovernanceLifecycleTransition& t = transitions[i];
@@ -39,8 +39,8 @@ GovernanceLifecycleTransitionAuditResult auditImpl(
         if (t.governanceProposalId() != expectedProposalId) {
             return GovernanceLifecycleTransitionAuditResult::rejected(
                 "GovernanceLifecycleTransitionAudit: transition[" +
-                std::to_string(i) + "] proposalId='" + t.governanceProposalId() +
-                "' does not match expected='" + expectedProposalId + "'."
+                std::to_string(i) + "] proposalId='" + t.governanceProposalId().toHex() +
+                "' does not match expected='" + expectedProposalId.toHex() + "'."
             );
         }
 
@@ -55,7 +55,7 @@ GovernanceLifecycleTransitionAuditResult auditImpl(
         if (!seenIds.insert(t.transitionId()).second) {
             return GovernanceLifecycleTransitionAuditResult::rejected(
                 "GovernanceLifecycleTransitionAudit: duplicate transitionId='" +
-                t.transitionId() + "' at index " + std::to_string(i) + "."
+                t.transitionId().toHex() + "' at index " + std::to_string(i) + "."
             );
         }
 
@@ -112,7 +112,8 @@ GovernanceLifecycleTransitionAuditResult auditImpl(
             }
         }
 
-        prevIdAtSameBlock = (t.transitionBlock() == prevBlock) ? t.transitionId() : "";
+        prevIdAtSameBlock = (t.transitionBlock() == prevBlock) ? t.transitionId()
+                                                               : crypto::Hash256();
         prevBlock = t.transitionBlock();
         currentState = t.toState();
     }
@@ -151,7 +152,7 @@ GovernanceLifecycleState GovernanceLifecycleTransitionAuditResult::finalState() 
 
 GovernanceLifecycleTransitionAuditResult GovernanceLifecycleTransitionAudit::audit(
     const std::vector<GovernanceLifecycleTransition>& transitions,
-    const std::string& expectedProposalId,
+    const crypto::Hash256& expectedProposalId,
     const std::string& expectedPolicyVersion
 ) {
     return auditImpl(transitions, expectedProposalId, expectedPolicyVersion, nullptr);
@@ -159,7 +160,7 @@ GovernanceLifecycleTransitionAuditResult GovernanceLifecycleTransitionAudit::aud
 
 GovernanceLifecycleTransitionAuditResult GovernanceLifecycleTransitionAudit::audit(
     const std::vector<GovernanceLifecycleTransition>& transitions,
-    const std::string& expectedProposalId,
+    const crypto::Hash256& expectedProposalId,
     const std::string& expectedPolicyVersion,
     const std::set<std::string>& authorizedActorIds
 ) {

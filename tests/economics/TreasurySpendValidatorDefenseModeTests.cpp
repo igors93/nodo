@@ -4,6 +4,7 @@
 #include "economics/TreasuryPolicy.hpp"
 #include "economics/TreasuryProposal.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <limits>
@@ -53,15 +54,15 @@ TreasuryProposal validProposal(
     const std::string& id = "prop-001"
 ) {
     return TreasuryProposal(
-        id, "recipient-addr", amount,
+        nodo::test::testHash(id), "recipient-addr", amount,
         "fund validator", createdAt, 0, "proposer-node"
     );
 }
 
 TreasuryApproval validApproval(const std::string& proposalId = "prop-001") {
     return TreasuryApproval(
-        "appr-001", proposalId, 3,
-        "governance-node", "valid-proof-abc"
+        nodo::test::testHash("appr-001"), nodo::test::testHash(proposalId), 3,
+        "governance-node", nodo::test::testHash("valid-proof-abc")
     );
 }
 
@@ -260,11 +261,11 @@ void testDifferentAmountChangesId() {
 // Different recipient changes the spend id.
 void testDifferentRecipientChangesId() {
     const TreasuryProposal prop1(
-        "prop-001", "recipient-A", Amount::fromRawUnits(50000),
+        nodo::test::testHash("prop-001"), "recipient-A", Amount::fromRawUnits(50000),
         "purpose", 1, 0, "proposer"
     );
     const TreasuryProposal prop2(
-        "prop-001", "recipient-B", Amount::fromRawUnits(50000),
+        nodo::test::testHash("prop-001"), "recipient-B", Amount::fromRawUnits(50000),
         "purpose", 1, 0, "proposer"
     );
     const auto r1 = TreasurySpendValidator::validateSpend(
@@ -284,11 +285,11 @@ void testDifferentRecipientChangesId() {
 // Different epoch (requestedEpoch) changes the spend id.
 void testDifferentEpochChangesId() {
     const TreasuryProposal prop1(
-        "prop-001", "recipient-addr", Amount::fromRawUnits(50000),
+        nodo::test::testHash("prop-001"), "recipient-addr", Amount::fromRawUnits(50000),
         "purpose", 1, 0, "proposer"
     );
     const TreasuryProposal prop2(
-        "prop-001", "recipient-addr", Amount::fromRawUnits(50000),
+        nodo::test::testHash("prop-001"), "recipient-addr", Amount::fromRawUnits(50000),
         "purpose", 1, 1, "proposer"
     );
     const auto r1 = TreasurySpendValidator::validateSpend(

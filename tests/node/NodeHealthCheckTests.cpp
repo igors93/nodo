@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/HealthCheckService.hpp"
 #include "node/PrometheusExporter.hpp"
 
@@ -20,7 +21,7 @@ NodeMetricsSnapshot baseMetrics() {
   metrics.collectedAt = 1000;
   metrics.networkName = "localnet";
   metrics.chainId = "nodo-localnet-1";
-  metrics.genesisConfigId = "genesis-id";
+  metrics.genesisConfigId = nodo::test::testHash("genesis-id");
   metrics.localPeerId = "node-a";
   metrics.runtimeStatus = "RUNNING";
   metrics.height = 10;

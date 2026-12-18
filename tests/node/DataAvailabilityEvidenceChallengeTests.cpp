@@ -1,5 +1,6 @@
 // P1 tests: FinalizedBlockArtifact::artifactDigest() determinism and DataAvailabilityEvidence.
 #include "node/DataAvailabilityEvidence.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -14,8 +15,8 @@ using nodo::node::DataAvailabilityFailureEvidence;
 void testChallengeResponseDigestMismatch() {
     const DataAvailabilityChallenge challenge(
         "challenge-001", 42,
-        "blockhash-abc123",
-        "artifact-digest-expected",
+        nodo::test::testHash("blockhash-abc123"),
+        nodo::test::testHash("artifact-digest-expected"),
         "challenger-node",
         9999
     );
@@ -25,7 +26,7 @@ void testChallengeResponseDigestMismatch() {
         "response-001",
         "challenge-001",
         "server-node",
-        "artifact-digest-WRONG",  // does not match
+        nodo::test::testHash("artifact-digest-WRONG"),  // does not match
         10000
     );
     assert(wrongDigest.isValid());
@@ -39,8 +40,8 @@ void testChallengeResponseMatchingDigest() {
 
     const DataAvailabilityChallenge challenge(
         "challenge-002", 42,
-        "blockhash-abc",
-        sharedDigest,
+        nodo::test::testHash("blockhash-abc"),
+        nodo::test::testHash(sharedDigest),
         "challenger-node",
         9999
     );
@@ -50,7 +51,7 @@ void testChallengeResponseMatchingDigest() {
         "response-002",
         "challenge-002",
         "server-node",
-        sharedDigest,
+        nodo::test::testHash(sharedDigest),
         10000
     );
     assert(response.isValid());
@@ -87,8 +88,8 @@ void testFailureEvidenceRequiresValidFields() {
 void testChallengeRejectsEmptyDigest() {
     const DataAvailabilityChallenge emptyDigest(
         "challenge-003", 1,
-        "blockhash-xyz",
-        "",  // empty digest
+        nodo::test::testHash("blockhash-xyz"),
+        nodo::crypto::Hash256(),  // empty digest
         "challenger",
         1000
     );
@@ -101,7 +102,7 @@ void testResponseRejectsEmptyChallengeId() {
         "response-003",
         "",  // empty challengeId
         "server",
-        "some-digest",
+        nodo::test::testHash("some-digest"),
         1000
     );
     assert(!emptyChallenge.isValid());

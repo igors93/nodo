@@ -1,10 +1,8 @@
-#include "utils/HashString.hpp"
 #include "p2p/PeerMessage.hpp"
 
 #include "core/ProtocolLimits.hpp"
 
-#include "crypto/hash.h"
-#include "crypto/Hex.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <cctype>
 #include <cstddef>
@@ -47,13 +45,6 @@ bool isSafeIdentifier(
 }
 
 
-
-std::string hexEncodePayload(const std::string& payload) {
-    return nodo::crypto::hexEncode(
-        reinterpret_cast<const unsigned char*>(payload.data()),
-        payload.size()
-    );
-}
 
 bool isValidEndpoint(const std::string& endpoint) {
     if (endpoint.empty()) {
@@ -150,18 +141,14 @@ bool PeerInfo::isValid() const {
            m_lastSeenAt > 0;
 }
 
-std::string PeerInfo::serialize() const {
-    std::ostringstream oss;
-
-    oss << "PeerInfo{"
-        << "peerId=" << m_peerId
-        << ";endpoint=" << m_endpoint
-        << ";protocolVersion=" << m_protocolVersion
-        << ";latestKnownHeight=" << m_latestKnownHeight
-        << ";lastSeenAt=" << m_lastSeenAt
-        << "}";
-
-    return oss.str();
+std::string PeerInfo::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_peerId);
+  writer.writeString(m_endpoint);
+  writer.writeString(m_protocolVersion);
+  writer.writeUInt64(m_latestKnownHeight);
+  writer.writeInt64(m_lastSeenAt);
+  return writer.byteString();
 }
 
 std::string peerMessageTypeToString(
@@ -197,7 +184,7 @@ std::string peerMessageTypeToString(
 }
 
 PeerMessage::PeerMessage()
-    : m_messageId(""),
+    : m_messageId(),
       m_type(PeerMessageType::UNKNOWN),
       m_fromPeerId(""),
       m_toPeerId(""),
@@ -206,7 +193,7 @@ PeerMessage::PeerMessage()
       m_ttlSeconds(0) {}
 
 PeerMessage::PeerMessage(
-    std::string messageId,
+    crypto::Hash256 messageId,
     PeerMessageType type,
     std::string fromPeerId,
     std::string toPeerId,
@@ -222,7 +209,7 @@ PeerMessage::PeerMessage(
       m_createdAt(createdAt),
       m_ttlSeconds(ttlSeconds) {}
 
-const std::string& PeerMessage::messageId() const {
+const crypto::Hash256& PeerMessage::messageId() const {
     return m_messageId;
 }
 
@@ -261,8 +248,7 @@ bool PeerMessage::expired(
 }
 
 bool PeerMessage::isValid() const {
-    if (!isSafeIdentifier(m_messageId) ||
-        !isSafeIdentifier(m_fromPeerId) ||
+    if (!isSafeIdentifier(m_fromPeerId) ||
         !isSafeIdentifier(m_toPeerId)) {
         return false;
     }
@@ -284,40 +270,32 @@ bool PeerMessage::isValid() const {
     );
 }
 
-std::string PeerMessage::serialize() const {
-    std::ostringstream oss;
-
-    oss << "PeerMessage{"
-        << "messageId=" << m_messageId
-        << ";type=" << peerMessageTypeToString(m_type)
-        << ";fromPeerId=" << m_fromPeerId
-        << ";toPeerId=" << m_toPeerId
-        << ";createdAt=" << m_createdAt
-        << ";ttlSeconds=" << m_ttlSeconds
-        << ";payloadHex=" << hexEncodePayload(m_payload)
-        << "}";
-
-    return oss.str();
+std::string PeerMessage::encode() const {
+    serialization::CanonicalWriter writer =
+        serialization::beginObject(serialization::ObjectKind::PEER_MESSAGE);
+    writer.writeUInt8(static_cast<std::uint8_t>(m_type));
+    writer.writeString(m_fromPeerId);
+    writer.writeString(m_toPeerId);
+    writer.writeInt64(m_createdAt);
+    writer.writeInt64(m_ttlSeconds);
+    writer.writeString(m_payload);
+    return writer.byteString();
 }
 
-std::string PeerMessage::computeMessageId(
+crypto::Hash256 PeerMessage::computeMessageId(
     PeerMessageType type,
     const std::string& fromPeerId,
     const std::string& toPeerId,
     const std::string& payload,
     std::int64_t createdAt
 ) {
-    std::ostringstream oss;
-
-    oss << "PeerMessageId{"
-        << "type=" << peerMessageTypeToString(type)
-        << ";fromPeerId=" << fromPeerId
-        << ";toPeerId=" << toPeerId
-        << ";createdAt=" << createdAt
-        << ";payloadHex=" << hexEncodePayload(payload)
-        << "}";
-
-    return utils::hashCString(oss.str());
+    serialization::CanonicalWriter writer;
+    writer.writeUInt8(static_cast<std::uint8_t>(type));
+    writer.writeString(fromPeerId);
+    writer.writeString(toPeerId);
+    writer.writeInt64(createdAt);
+    writer.writeString(payload);
+    return crypto::taggedHash("PEER-MESSAGE", writer.bytes());
 }
 
 PeerMessage PeerMessageFactory::handshake(
@@ -329,7 +307,7 @@ PeerMessage PeerMessageFactory::handshake(
         PeerMessageType::HANDSHAKE,
         fromPeer,
         toPeerId,
-        fromPeer.serialize(),
+        fromPeer.encode(),
         createdAt,
         DEFAULT_TTL_SECONDS
     );
@@ -345,7 +323,7 @@ PeerMessage PeerMessageFactory::chainSummary(
         PeerMessageType::CHAIN_SUMMARY,
         fromPeer,
         toPeerId,
-        summary.serialize(),
+        summary.encode(),
         createdAt,
         DEFAULT_TTL_SECONDS
     );
@@ -361,7 +339,7 @@ PeerMessage PeerMessageFactory::blockAnnouncement(
         PeerMessageType::BLOCK_ANNOUNCEMENT,
         fromPeer,
         toPeerId,
-        block.serialize(),
+        block.encode(),
         createdAt,
         DEFAULT_TTL_SECONDS
     );
@@ -374,18 +352,15 @@ PeerMessage PeerMessageFactory::blockRequest(
     std::uint64_t toHeight,
     std::int64_t createdAt
 ) {
-    std::ostringstream payload;
-
-    payload << "BlockRequest{"
-            << "fromHeight=" << fromHeight
-            << ";toHeight=" << toHeight
-            << "}";
+    serialization::CanonicalWriter payload;
+    payload.writeUInt64(fromHeight);
+    payload.writeUInt64(toHeight);
 
     return create(
         PeerMessageType::BLOCK_REQUEST,
         fromPeer,
         toPeerId,
-        payload.str(),
+        payload.byteString(),
         createdAt,
         DEFAULT_TTL_SECONDS
     );
@@ -399,19 +374,16 @@ PeerMessage PeerMessageFactory::syncRequest(
     std::uint64_t toHeight,
     std::int64_t createdAt
 ) {
-    std::ostringstream payload;
-
-    payload << "SyncRequest{"
-            << "fromHeight=" << fromHeight
-            << ";toHeight=" << toHeight
-            << ";localSummary=" << localSummary.serialize()
-            << "}";
+    serialization::CanonicalWriter payload;
+    payload.writeUInt64(fromHeight);
+    payload.writeUInt64(toHeight);
+    payload.writeString(localSummary.encode());
 
     return create(
         PeerMessageType::SYNC_REQUEST,
         fromPeer,
         toPeerId,
-        payload.str(),
+        payload.byteString(),
         createdAt,
         DEFAULT_TTL_SECONDS
     );
@@ -427,7 +399,7 @@ PeerMessage PeerMessageFactory::error(
         PeerMessageType::ERROR,
         fromPeer,
         toPeerId,
-        "PeerError{reason=" + reason + "}",
+        reason,
         createdAt,
         DEFAULT_TTL_SECONDS
     );
@@ -449,7 +421,7 @@ PeerMessage PeerMessageFactory::create(
         throw std::invalid_argument("Invalid peer message creation input.");
     }
 
-    const std::string messageId =
+    const crypto::Hash256 messageId =
         PeerMessage::computeMessageId(
             type,
             fromPeer.peerId(),

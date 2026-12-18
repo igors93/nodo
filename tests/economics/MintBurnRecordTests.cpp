@@ -1,5 +1,6 @@
 #include "economics/BurnRecord.hpp"
 #include "economics/MintRecord.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <stdexcept>
@@ -11,14 +12,14 @@ namespace {
 
 nodo::economics::MintRecord validMint() {
     return nodo::economics::MintRecord(
-        "mint-001",
-        "auth-genesis-001",
+        nodo::test::testHash("mint-001"),
+        nodo::test::testHash("auth-genesis-001"),
         "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(500),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
         1,
         10,
-        "block-hash-abcdef",
+        nodo::test::testHash("block-hash-abcdef"),
         1900000001
     );
 }
@@ -27,8 +28,8 @@ void testValidMintRecordIsValid() {
     const auto mint = validMint();
     assert(mint.isValid());
     assert(mint.rejectionReason().empty());
-    assert(mint.id() == "mint-001");
-    assert(mint.authorizationId() == "auth-genesis-001");
+    assert(mint.id() == nodo::test::testHash("mint-001"));
+    assert(mint.authorizationId() == nodo::test::testHash("auth-genesis-001"));
     assert(mint.recipientAddress() == "nodo1recipient001");
     assert(mint.amount() == nodo::utils::Amount::fromRawUnits(500));
     assert(mint.reason() == nodo::economics::MintReason::GENESIS_ALLOCATION);
@@ -36,12 +37,12 @@ void testValidMintRecordIsValid() {
 
 void testMintWithZeroAmountIsInvalid() {
     const nodo::economics::MintRecord mint(
-        "mint-zero",
-        "auth-001",
+        nodo::test::testHash("mint-zero"),
+        nodo::test::testHash("auth-001"),
         "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(0),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        1, 10, "block-hash", 1900000001
+        1, 10, nodo::test::testHash("block-hash"), 1900000001
     );
     assert(!mint.isValid());
     assert(!mint.rejectionReason().empty());
@@ -49,24 +50,24 @@ void testMintWithZeroAmountIsInvalid() {
 
 void testMintWithEmptyIdIsInvalid() {
     const nodo::economics::MintRecord mint(
-        "",
-        "auth-001",
+        nodo::crypto::Hash256(),
+        nodo::test::testHash("auth-001"),
         "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(100),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        1, 10, "block-hash", 1900000001
+        1, 10, nodo::test::testHash("block-hash"), 1900000001
     );
     assert(!mint.isValid());
 }
 
 void testMintWithEmptyAuthorizationIdIsInvalid() {
     const nodo::economics::MintRecord mint(
-        "mint-no-auth",
-        "",
+        nodo::test::testHash("mint-no-auth"),
+        nodo::crypto::Hash256(),
         "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(100),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        1, 10, "block-hash", 1900000001
+        1, 10, nodo::test::testHash("block-hash"), 1900000001
     );
     assert(!mint.isValid());
     assert(mint.rejectionReason().find("authorizationId") != std::string::npos);
@@ -74,34 +75,34 @@ void testMintWithEmptyAuthorizationIdIsInvalid() {
 
 void testMintWithEmptyRecipientIsInvalid() {
     const nodo::economics::MintRecord mint(
-        "mint-002",
-        "auth-002",
+        nodo::test::testHash("mint-002"),
+        nodo::test::testHash("auth-002"),
         "",
         nodo::utils::Amount::fromRawUnits(100),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        1, 10, "block-hash", 1900000001
+        1, 10, nodo::test::testHash("block-hash"), 1900000001
     );
     assert(!mint.isValid());
 }
 
 void testMintWithEmptySourceBlockHashIsInvalid() {
     const nodo::economics::MintRecord mint(
-        "mint-003",
-        "auth-003",
+        nodo::test::testHash("mint-003"),
+        nodo::test::testHash("auth-003"),
         "nodo1recipient001",
         nodo::utils::Amount::fromRawUnits(100),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        1, 10, "", 1900000001
+        1, 10, nodo::crypto::Hash256(), 1900000001
     );
     assert(!mint.isValid());
 }
 
 void testMintSerializationIncludesAuthorizationId() {
     const auto mint = validMint();
-    const std::string s = mint.serialize();
+    const std::string s = mint.encode();
     assert(!s.empty());
-    assert(s.find("authorizationId=auth-genesis-001") != std::string::npos);
-    assert(s.find("mint-001") != std::string::npos);
+    assert(s.find(nodo::test::testHash("auth-genesis-001").toBytes()) != std::string::npos);
+    assert(s.find(nodo::test::testHash("mint-001").toBytes()) != std::string::npos);
     assert(s.find("nodo1recipient001") != std::string::npos);
 }
 
@@ -118,7 +119,7 @@ void testMintReasonRoundtrip() {
 
 nodo::economics::BurnRecord validBurn() {
     return nodo::economics::BurnRecord(
-        "burn-001",
+        nodo::test::testHash("burn-001"),
         10,
         1,
         "nodo1sender001",
@@ -132,7 +133,7 @@ void testValidBurnRecordIsValid() {
     const auto burn = validBurn();
     assert(burn.isValid());
     assert(burn.rejectionReason().empty());
-    assert(burn.burnId() == "burn-001");
+    assert(burn.burnId() == nodo::test::testHash("burn-001"));
     assert(burn.sourceAddress() == "nodo1sender001");
     assert(burn.amount() == nodo::utils::Amount::fromRawUnits(100));
     assert(burn.burnType() == nodo::economics::BurnType::FEE_BURN);
@@ -140,7 +141,7 @@ void testValidBurnRecordIsValid() {
 
 void testBurnWithEmptyIdIsInvalid() {
     const nodo::economics::BurnRecord burn(
-        "", 10, 1, "nodo1sender001",
+        nodo::crypto::Hash256(), 10, 1, "nodo1sender001",
         nodo::utils::Amount::fromRawUnits(100), "fee", nodo::economics::BurnType::FEE_BURN
     );
     assert(!burn.isValid());
@@ -149,7 +150,7 @@ void testBurnWithEmptyIdIsInvalid() {
 
 void testBurnWithZeroAmountIsInvalid() {
     const nodo::economics::BurnRecord burn(
-        "burn-z", 10, 1, "nodo1sender001",
+        nodo::test::testHash("burn-z"), 10, 1, "nodo1sender001",
         nodo::utils::Amount::fromRawUnits(0), "fee", nodo::economics::BurnType::FEE_BURN
     );
     assert(!burn.isValid());
@@ -157,7 +158,7 @@ void testBurnWithZeroAmountIsInvalid() {
 
 void testBurnWithEmptySourceIsInvalid() {
     const nodo::economics::BurnRecord burn(
-        "burn-002", 10, 1, "",
+        nodo::test::testHash("burn-002"), 10, 1, "",
         nodo::utils::Amount::fromRawUnits(100), "fee", nodo::economics::BurnType::FEE_BURN
     );
     assert(!burn.isValid());
@@ -165,7 +166,7 @@ void testBurnWithEmptySourceIsInvalid() {
 
 void testBurnWithEmptyReasonIsInvalid() {
     const nodo::economics::BurnRecord burn(
-        "burn-003", 10, 1, "nodo1sender001",
+        nodo::test::testHash("burn-003"), 10, 1, "nodo1sender001",
         nodo::utils::Amount::fromRawUnits(100), "", nodo::economics::BurnType::FEE_BURN
     );
     assert(!burn.isValid());
@@ -193,10 +194,9 @@ void testBurnTypeFromStringUnknownThrows() {
 
 void testBurnSerializationContainsKeyFields() {
     const auto burn = validBurn();
-    const std::string s = burn.serialize();
+    const std::string s = burn.encode();
     assert(!s.empty());
-    assert(s.find("burn-001") != std::string::npos);
-    assert(s.find("FEE_BURN") != std::string::npos);
+    assert(s.find(nodo::test::testHash("burn-001").toBytes()) != std::string::npos);
     assert(s.find("nodo1sender001") != std::string::npos);
 }
 

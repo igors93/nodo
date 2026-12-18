@@ -138,8 +138,8 @@ VerifiedSlashingEvidenceAdmission::admit(
     node::SignedBlockProposalMessage firstProposal;
     node::SignedBlockProposalMessage secondProposal;
     try {
-        firstProposal = node::SignedBlockProposalMessage::deserialize(evidence.firstProposal());
-        secondProposal = node::SignedBlockProposalMessage::deserialize(evidence.secondProposal());
+        firstProposal = node::SignedBlockProposalMessage::decode(evidence.firstProposal());
+        secondProposal = node::SignedBlockProposalMessage::decode(evidence.secondProposal());
     } catch (const std::exception&) {
         return consensus::SlashingEvidenceValidationResult(
             consensus::SlashingEvidenceValidationStatus::REJECTED,

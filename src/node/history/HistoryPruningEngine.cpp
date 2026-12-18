@@ -1,7 +1,7 @@
 #include "node/history/HistoryPruningEngine.hpp"
 
-#include "archive/ArchiveEncoding.hpp"
-#include "node/NodePruningManifest.hpp"
+#include "serialization/ObjectCodec.hpp"
+#include "crypto/Hash256.hpp"
 #include "node/ProtocolDomainCodec.hpp"
 #include "node/history/CheckpointService.hpp"
 #include "node/history/HistoryStore.hpp"
@@ -28,12 +28,15 @@ constexpr const char *kJournalSchema = "NODO_PRUNING_JOURNAL_V1";
 constexpr const char *kNone = "NONE";
 constexpr std::size_t kMaxJournalTargets = 1'000'000;
 
-std::string orNone(const std::string &value) {
-  return value.empty() ? kNone : value;
+std::string orNone(const std::optional<crypto::Hash256> &value) {
+  return serialization::KeyValueFileCodec::optionalHashText(value);
 }
 
-std::string fromNone(const std::string &value) {
-  return value == kNone ? "" : value;
+std::optional<crypto::Hash256> fromNone(const std::string &value,
+                                        const std::string &key) {
+  return value == kNone ? std::nullopt
+                        : std::optional<crypto::Hash256>(
+                              crypto::Hash256::parseHex(value, key));
 }
 
 std::uint64_t parseU64(const std::map<std::string, std::string> &fields,
@@ -114,31 +117,39 @@ std::filesystem::path relativeLegacySnapshot(std::uint64_t height) {
 }
 
 struct Journal {
-  std::string planId;
+  crypto::Hash256 planId;
   std::vector<std::filesystem::path> targets;
   PruningManifestV2 manifest;
 };
 
-std::string planIdFor(const std::vector<std::filesystem::path> &targets,
-                      const PruningManifestV2 &manifest) {
+// The plan ID covers every target and every manifest field except the plan ID
+// itself, in their binary form.
+crypto::Hash256 planIdFor(const std::vector<std::filesystem::path> &targets,
+                          const PruningManifestV2 &manifest) {
   serialization::CanonicalWriter writer;
   writer.writeUInt32(static_cast<std::uint32_t>(targets.size()));
   for (const auto &target : targets) {
     writer.writeString(target.generic_string());
   }
-  for (const auto &[key, value] : manifest.fields()) {
-    if (key == "lastPlanId") {
-      continue;
-    }
-    writer.writeString(key);
-    writer.writeString(value);
-  }
-  return archive::hashHex("HISTORY/PRUNING-PLAN", writer.bytes());
+  writer.writeUInt8(static_cast<std::uint8_t>(manifest.mode));
+  writer.writeString(manifest.chainId);
+  writer.writeHash(manifest.genesisConfigId);
+  writer.writeUInt64(manifest.lastFinalizedHeight);
+  writer.writeUInt64(manifest.lastCheckpointHeight);
+  serialization::writeOptionalHash(writer, manifest.lastCheckpointId);
+  writer.writeUInt64(manifest.lastPrunedHeight);
+  writer.writeUInt64(manifest.retentionBlocks);
+  writer.writeUInt32(manifest.retainedCheckpointSnapshots);
+  writer.writeUInt64(manifest.prunedBlockBodies);
+  writer.writeUInt64(manifest.prunedCheckpointSnapshots);
+  writer.writeUInt64(manifest.prunedLegacySnapshots);
+  writer.writeInt64(manifest.updatedAt);
+  return crypto::taggedHash("HISTORY/PRUNING-PLAN", writer.bytes());
 }
 
 std::string encodeJournal(const Journal &journal) {
   std::vector<std::pair<std::string, std::string>> fields;
-  fields.emplace_back("planId", journal.planId);
+  fields.emplace_back("planId", journal.planId.toHex());
   fields.emplace_back("targetCount", std::to_string(journal.targets.size()));
   for (std::size_t index = 0; index < journal.targets.size(); ++index) {
     fields.emplace_back("target." + std::to_string(index),
@@ -155,7 +166,7 @@ Journal decodeJournal(const std::string &contents) {
       serialization::KeyValueFileCodec::parse(contents, kJournalSchema);
   const std::map<std::string, std::string> &fields = document.fields();
   Journal journal;
-  journal.planId = requireField(fields, "planId");
+  journal.planId = document.requireHash("planId");
   const std::uint64_t count = parseU64(fields, "targetCount");
   if (count > kMaxJournalTargets) {
     throw std::invalid_argument("Pruning journal has too many targets.");
@@ -176,8 +187,7 @@ Journal decodeJournal(const std::string &contents) {
     allowed.insert("manifest." + key);
   }
   document.requireOnlyFields(allowed);
-  if (!archive::isDigestHex(journal.planId) ||
-      journal.manifest.lastPlanId != journal.planId ||
+  if (journal.manifest.lastPlanId != journal.planId ||
       planIdFor(journal.targets, journal.manifest) != journal.planId ||
       encodeJournal(journal) != contents) {
     throw std::invalid_argument("Pruning journal is not self-consistent.");
@@ -218,7 +228,7 @@ void commitManifest(const NodeDataDirectoryConfig &directory,
 std::optional<std::uint64_t>
 earliestOpenProposal(const GovernanceExecutor &governance, bool treasuryOnly) {
   std::optional<std::uint64_t> earliest;
-  for (const std::string &id : governance.proposalIds()) {
+  for (const crypto::Hash256 &id : governance.proposalIds()) {
     const auto proposal = governance.proposalSnapshot(id);
     const bool open = proposal.status == GovernanceProposalStatus::PENDING ||
                       proposal.status == GovernanceProposalStatus::ACTIVE ||
@@ -254,8 +264,7 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
                    const PruningOptions &options, std::int64_t now) {
   PlannedRun planned;
   if (!StorageMigration::supportsHistoryLayout(directory)) {
-    planned.result = rejectedRun("storage schema predates the history layout; "
-                                 "run `nodo storage migrate` first");
+    planned.result = rejectedRun("storage schema is missing or unsupported");
     return planned;
   }
   const NodeDataDirectoryReadResult runtime =
@@ -399,11 +408,9 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
 
 bool PruningManifestV2::isValid() const {
   return utils::isSafeIdentifier(chainId, 128, "_-.:") &&
-         utils::isSafeIdentifier(genesisConfigId, 128, "_-.:") &&
+         !genesisConfigId.isZero() &&
          lastCheckpointHeight <= lastFinalizedHeight &&
          lastPrunedHeight <= lastFinalizedHeight + 1 &&
-         (lastCheckpointId.empty() || archive::isDigestHex(lastCheckpointId)) &&
-         (lastPlanId.empty() || archive::isDigestHex(lastPlanId)) &&
          (lastPrunedHeight == 0 || lastCheckpointHeight > 0) && updatedAt > 0;
 }
 
@@ -412,7 +419,7 @@ PruningManifestV2::fields() const {
   return {
       {"mode", nodeStorageModeToString(mode)},
       {"chainId", chainId},
-      {"genesisConfigId", genesisConfigId},
+      {"genesisConfigId", genesisConfigId.toHex()},
       {"lastFinalizedHeight", std::to_string(lastFinalizedHeight)},
       {"lastCheckpointHeight", std::to_string(lastCheckpointHeight)},
       {"lastCheckpointId", orNone(lastCheckpointId)},
@@ -441,11 +448,13 @@ PruningManifestV2::fromFields(const std::map<std::string, std::string> &fields,
   }
   manifest.mode = *mode;
   manifest.chainId = field("chainId");
-  manifest.genesisConfigId = field("genesisConfigId");
+  manifest.genesisConfigId =
+      crypto::Hash256::parseHex(field("genesisConfigId"), "genesisConfigId");
   manifest.lastFinalizedHeight = parseU64(fields, prefix + "lastFinalizedHeight");
   manifest.lastCheckpointHeight =
       parseU64(fields, prefix + "lastCheckpointHeight");
-  manifest.lastCheckpointId = fromNone(field("lastCheckpointId"));
+  manifest.lastCheckpointId =
+      fromNone(field("lastCheckpointId"), "lastCheckpointId");
   manifest.lastPrunedHeight = parseU64(fields, prefix + "lastPrunedHeight");
   manifest.retentionBlocks = parseU64(fields, prefix + "retentionBlocks");
   const std::uint64_t snapshots =
@@ -459,7 +468,7 @@ PruningManifestV2::fromFields(const std::map<std::string, std::string> &fields,
       parseU64(fields, prefix + "prunedCheckpointSnapshots");
   manifest.prunedLegacySnapshots =
       parseU64(fields, prefix + "prunedLegacySnapshots");
-  manifest.lastPlanId = fromNone(field("lastPlanId"));
+  manifest.lastPlanId = fromNone(field("lastPlanId"), "lastPlanId");
   manifest.updatedAt = parseI64(fields, prefix + "updatedAt");
   if (!manifest.isValid()) {
     throw std::invalid_argument("Pruning manifest is inconsistent.");
@@ -498,14 +507,16 @@ std::string PruningManifestV2::serializeJson() const {
       << ",\"chainId\":" << jsonString(chainId)
       << ",\"lastFinalizedHeight\":" << lastFinalizedHeight
       << ",\"lastCheckpointHeight\":" << lastCheckpointHeight
-      << ",\"lastCheckpointId\":" << jsonString(lastCheckpointId)
+      << ",\"lastCheckpointId\":"
+      << jsonString(lastCheckpointId ? lastCheckpointId->toHex() : "")
       << ",\"lastPrunedHeight\":" << lastPrunedHeight
       << ",\"retentionBlocks\":" << retentionBlocks
       << ",\"retainedCheckpointSnapshots\":" << retainedCheckpointSnapshots
       << ",\"prunedBlockBodies\":" << prunedBlockBodies
       << ",\"prunedCheckpointSnapshots\":" << prunedCheckpointSnapshots
       << ",\"prunedLegacySnapshots\":" << prunedLegacySnapshots
-      << ",\"lastPlanId\":" << jsonString(lastPlanId)
+      << ",\"lastPlanId\":"
+      << jsonString(lastPlanId ? lastPlanId->toHex() : "")
       << ",\"updatedAt\":" << updatedAt << "}";
   return oss.str();
 }
@@ -554,7 +565,7 @@ bool HistoryPruningEngine::isAllowedTarget(const std::filesystem::path &relative
       return false;
     }
     return isNumbered(name.substr(0, separator), "block_", "") &&
-           archive::isDigestHex(name.substr(separator + 1, 64));
+           crypto::Hash256::isCanonicalHex(name.substr(separator + 1, 64));
   }
   return false;
 }
@@ -617,7 +628,8 @@ HistoryPruningEngine::recover(const NodeDataDirectoryConfig &directory) {
                              ec.message());
   }
   result.status = PruningRecoveryStatus::RECOVERED;
-  result.reason = "rolled interrupted pruning run " + journal.planId + " forward";
+  result.reason = "rolled interrupted pruning run " + journal.planId.toHex() +
+                  " forward";
   return result;
 }
 
@@ -664,7 +676,7 @@ PruningRunResult HistoryPruningEngine::run(const NodeDataDirectoryConfig &direct
     }
 
     // PREPARE
-    const Journal journal{planned.manifest.lastPlanId, planned.targets,
+    const Journal journal{*planned.manifest.lastPlanId, planned.targets,
                           planned.manifest};
     std::filesystem::create_directories(directory.historyPruningDirectoryPath());
     storage::AtomicFile::writeTextFile(directory.pruningJournalPath(),
@@ -698,59 +710,6 @@ PruningRunResult HistoryPruningEngine::run(const NodeDataDirectoryConfig &direct
     result.recoveredInterruptedRun = recovered;
     return result;
   }
-}
-
-std::string HistoryPruningEngine::migrateLegacyManifest(
-    const NodeDataDirectoryConfig &directory) {
-  const auto legacyPath = directory.pruningManifestPath();
-  std::error_code ec;
-  if (!std::filesystem::exists(legacyPath, ec)) {
-    return "";
-  }
-  const NodePruningManifest legacy = NodePruningManifest::fromFileContents(
-      storage::AtomicFile::readTextFile(legacyPath));
-  PruningManifestV2 manifest;
-  switch (legacy.config().mode()) {
-  case NodePruningMode::ARCHIVE:
-    manifest.mode = NodeStorageMode::ARCHIVE;
-    break;
-  case NodePruningMode::FULL:
-    manifest.mode = NodeStorageMode::NORMAL;
-    break;
-  case NodePruningMode::LIGHT:
-    manifest.mode = NodeStorageMode::LIGHT;
-    break;
-  }
-  manifest.chainId = legacy.chainId();
-  manifest.genesisConfigId = legacy.genesisConfigId();
-  manifest.lastFinalizedHeight = legacy.latestHeight();
-  manifest.prunedBlockBodies = legacy.prunedBlockArtifactCount();
-  manifest.prunedLegacySnapshots = legacy.prunedSnapshotCount();
-  // Legacy pruning removed block files without a verified checkpoint; record
-  // the boundary but no checkpoint base so the loss stays visible.
-  manifest.lastPrunedHeight =
-      legacy.prunedBlockArtifactCount() > 0 ? legacy.retainFromHeight() : 0;
-  if (manifest.lastPrunedHeight > 0) {
-    manifest.lastCheckpointHeight = std::min<std::uint64_t>(
-        legacy.snapshotBoundaryHeight(), manifest.lastFinalizedHeight);
-    if (manifest.lastCheckpointHeight == 0) {
-      manifest.lastCheckpointHeight = manifest.lastFinalizedHeight;
-    }
-  }
-  manifest.updatedAt = std::max<std::int64_t>(legacy.updatedAt(), 1);
-  commitManifest(directory, manifest);
-  std::filesystem::remove(legacyPath, ec);
-  if (ec) {
-    throw std::runtime_error("Unable to remove the legacy pruning manifest: " +
-                             ec.message());
-  }
-  return legacy.prunedBlockArtifactCount() > 0
-             ? "converted legacy pruning manifest; WARNING: legacy LIGHT "
-               "pruning removed " +
-                   std::to_string(legacy.prunedBlockArtifactCount()) +
-                   " finalized block files, which this node needs to reload; "
-                   "restore them from an archive node"
-             : "converted legacy pruning manifest to the v2 manifest";
 }
 
 } // namespace nodo::node

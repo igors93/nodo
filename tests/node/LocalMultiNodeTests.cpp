@@ -21,6 +21,7 @@
 #include "node/RuntimeBlockPipeline.hpp"
 #include "node/RuntimeStateLoader.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <filesystem>
@@ -261,8 +262,8 @@ void testEachLocalNodeHasOwnValidatorKey() {
     const auto node1 = makeLocalNode(7);
 
     require(
-        node0.validatorKey.publicKey().serialize() !=
-        node1.validatorKey.publicKey().serialize(),
+        node0.validatorKey.publicKey().encode() !=
+        node1.validatorKey.publicKey().encode(),
         "Each local node must have a distinct validator key."
     );
 }

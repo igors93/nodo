@@ -10,6 +10,7 @@
 #include "node/StakingRegistry.hpp"
 #include "node/ValidatorSetSchedule.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -66,8 +67,8 @@ void testValidatorKeyRotationPayloadRoundTrip() {
       "Rotation payload should derive the new validator address.");
 
   const ValidatorKeyRotationPayload decoded =
-      ValidatorKeyRotationPayload::deserialize(payload.serialize());
-  require(decoded.serialize() == payload.serialize(),
+      ValidatorKeyRotationPayload::decode(payload.encode());
+  require(decoded.encode() == payload.encode(),
           "Rotation payload should serialize canonically.");
 }
 
@@ -107,13 +108,13 @@ void testValidatorRegistryRotatesKeyAndPreservesOwnerStakeAndStatus() {
 void testStakingRegistryRotatesValidatorAddress() {
   StakingRegistry staking;
   staking.deposit("owner-a", "validator-old", Amount::fromRawUnits(2'000'000),
-                  10, false, "tx-deposit");
+                  10, false, nodo::test::testHash("tx-deposit"));
   const std::uint64_t activation =
       nodo::node::ValidatorSetSchedule::activationHeight(10);
   staking.activatePending(activation);
 
   staking.rotateValidatorAddress("validator-old", "validator-new", "owner-a",
-                                 activation + 1, "tx-rotate");
+                                 activation + 1, nodo::test::testHash("tx-rotate"));
 
   require(!staking.hasAccount("validator-old"),
           "Old validator stake account should be removed.");
@@ -154,7 +155,7 @@ void testBuilderCreatesSignedValidatorKeyRotationTransaction() {
   require(tx.toAddress() == oldAddress,
           "Rotation transaction target should be old validator address.");
   const ValidatorKeyRotationPayload payload =
-      ValidatorKeyRotationPayload::deserialize(tx.data());
+      ValidatorKeyRotationPayload::decode(tx.data());
   require(
       payload.newValidatorAddress() ==
           AddressDerivation::deriveFromPublicKey(newValidatorKey.publicKey())

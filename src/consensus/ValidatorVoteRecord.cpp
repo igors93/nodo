@@ -1,14 +1,10 @@
-#include "utils/HashString.hpp"
 #include "utils/SafeScalar.hpp"
 #include "consensus/ValidatorVoteRecord.hpp"
 
 #include "crypto/Address.hpp"
 #include "crypto/AddressDerivation.hpp"
-#include "crypto/hash.h"
+#include "serialization/ObjectCodec.hpp"
 
-#include <map>
-#include <set>
-#include <sstream>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -16,9 +12,6 @@
 namespace nodo::consensus {
 
 namespace {
-
-constexpr const char* VOTE_PAYLOAD_VERSION =
-    "NODO_VALIDATOR_VOTE_PAYLOAD_V3";
 
 bool isSafeScalar(
     const std::string& value
@@ -41,385 +34,6 @@ bool isValidatorAddressBoundToPublicKey(
         address,
         validatorPublicKey
     );
-}
-
-
-
-std::vector<std::string> splitTopLevel(
-    const std::string& value,
-    char separator
-) {
-    std::vector<std::string> parts;
-    std::size_t start = 0;
-    int braceDepth = 0;
-    int bracketDepth = 0;
-
-    for (std::size_t index = 0; index < value.size(); ++index) {
-        const char current =
-            value[index];
-
-        if (current == '{') {
-            ++braceDepth;
-        } else if (current == '}') {
-            --braceDepth;
-        } else if (current == '[') {
-            ++bracketDepth;
-        } else if (current == ']') {
-            --bracketDepth;
-        }
-
-        if (braceDepth < 0 || bracketDepth < 0) {
-            throw std::invalid_argument("Malformed nested serialized value.");
-        }
-
-        if (current == separator &&
-            braceDepth == 0 &&
-            bracketDepth == 0) {
-            if (index == start) {
-                throw std::invalid_argument("Empty serialized field.");
-            }
-
-            parts.push_back(value.substr(start, index - start));
-            start = index + 1;
-        }
-    }
-
-    if (braceDepth != 0 || bracketDepth != 0) {
-        throw std::invalid_argument("Unbalanced nested serialized value.");
-    }
-
-    if (start >= value.size()) {
-        throw std::invalid_argument("Serialized value has a trailing separator.");
-    }
-
-    parts.push_back(value.substr(start));
-    return parts;
-}
-
-std::map<std::string, std::string> parseObjectFields(
-    const std::string& serialized,
-    const std::string& typeName
-) {
-    const std::string prefix =
-        typeName + "{";
-
-    if (serialized.rfind(prefix, 0) != 0 ||
-        serialized.size() <= prefix.size() ||
-        serialized.back() != '}') {
-        throw std::invalid_argument("Serialized data is not a " + typeName + ".");
-    }
-
-    const std::string body =
-        serialized.substr(
-            prefix.size(),
-            serialized.size() - prefix.size() - 1
-        );
-
-    if (body.empty()) {
-        throw std::invalid_argument("Serialized " + typeName + " is empty.");
-    }
-
-    std::map<std::string, std::string> fields;
-
-    for (const std::string& part : splitTopLevel(body, ';')) {
-        const std::size_t separator =
-            part.find('=');
-
-        if (separator == std::string::npos ||
-            separator == 0 ||
-            separator + 1 >= part.size()) {
-            throw std::invalid_argument("Malformed serialized " + typeName + " field.");
-        }
-
-        const std::string key =
-            part.substr(0, separator);
-
-        const std::string value =
-            part.substr(separator + 1);
-
-        if (!fields.emplace(key, value).second) {
-            throw std::invalid_argument("Duplicate serialized " + typeName + " field: " + key);
-        }
-    }
-
-    return fields;
-}
-
-void requireExactFields(
-    const std::map<std::string, std::string>& fields,
-    const std::set<std::string>& expected,
-    const std::string& typeName
-) {
-    for (const std::string& key : expected) {
-        if (fields.find(key) == fields.end()) {
-            throw std::invalid_argument("Missing serialized " + typeName + " field: " + key);
-        }
-    }
-
-    for (const auto& [key, ignored] : fields) {
-        (void)ignored;
-
-        if (expected.find(key) == expected.end()) {
-            throw std::invalid_argument("Unknown serialized " + typeName + " field: " + key);
-        }
-    }
-}
-
-std::string requireField(
-    const std::map<std::string, std::string>& fields,
-    const std::string& key,
-    const std::string& typeName
-) {
-    const auto found =
-        fields.find(key);
-
-    if (found == fields.end()) {
-        throw std::invalid_argument("Missing serialized " + typeName + " field: " + key);
-    }
-
-    return found->second;
-}
-
-std::uint64_t parseU64Strict(
-    const std::string& value,
-    const std::string& fieldName
-) {
-    if (value.empty()) {
-        throw std::invalid_argument("Empty numeric field: " + fieldName);
-    }
-
-    for (const char current : value) {
-        if (current < '0' || current > '9') {
-            throw std::invalid_argument("Malformed numeric field: " + fieldName);
-        }
-    }
-
-    std::size_t parsedSize = 0;
-    const std::uint64_t parsed =
-        static_cast<std::uint64_t>(
-            std::stoull(
-                value,
-                &parsedSize
-            )
-        );
-
-    if (parsedSize != value.size()) {
-        throw std::invalid_argument("Malformed numeric field: " + fieldName);
-    }
-
-    return parsed;
-}
-
-std::int64_t parseI64Strict(
-    const std::string& value,
-    const std::string& fieldName
-) {
-    if (value.empty()) {
-        throw std::invalid_argument("Empty numeric field: " + fieldName);
-    }
-
-    for (std::size_t index = 0; index < value.size(); ++index) {
-        const char current =
-            value[index];
-
-        if (current == '-' && index == 0 && value.size() > 1) {
-            continue;
-        }
-
-        if (current < '0' || current > '9') {
-            throw std::invalid_argument("Malformed numeric field: " + fieldName);
-        }
-    }
-
-    std::size_t parsedSize = 0;
-    const std::int64_t parsed =
-        static_cast<std::int64_t>(
-            std::stoll(
-                value,
-                &parsedSize
-            )
-        );
-
-    if (parsedSize != value.size()) {
-        throw std::invalid_argument("Malformed numeric field: " + fieldName);
-    }
-
-    return parsed;
-}
-
-crypto::PublicKey parsePublicKey(
-    const std::string& serialized
-) {
-    const std::map<std::string, std::string> fields =
-        parseObjectFields(
-            serialized,
-            "PublicKey"
-        );
-
-    requireExactFields(
-        fields,
-        {
-            "algorithm",
-            "keyMaterial"
-        },
-        "PublicKey"
-    );
-
-    const crypto::CryptoAlgorithm algorithm =
-        crypto::cryptoAlgorithmFromString(
-            requireField(fields, "algorithm", "PublicKey")
-        );
-
-    if (crypto::cryptoAlgorithmToString(algorithm) !=
-        requireField(fields, "algorithm", "PublicKey")) {
-        throw std::invalid_argument("Unknown serialized PublicKey algorithm.");
-    }
-
-    crypto::PublicKey publicKey(
-        algorithm,
-        requireField(fields, "keyMaterial", "PublicKey")
-    );
-
-    if (!publicKey.isValid() ||
-        publicKey.serialize() != serialized) {
-        throw std::invalid_argument("Serialized PublicKey is invalid or non-canonical.");
-    }
-
-    return publicKey;
-}
-
-ValidatorVoteDecision parseVoteDecision(
-    const std::string& value
-) {
-    if (value == "REJECT") {
-        return ValidatorVoteDecision::REJECT;
-    }
-
-    if (value == "PREVOTE") {
-        return ValidatorVoteDecision::PREVOTE;
-    }
-
-    if (value == "PRECOMMIT") {
-        return ValidatorVoteDecision::PRECOMMIT;
-    }
-
-    throw std::invalid_argument("Unknown validator vote decision: " + value);
-}
-
-crypto::Signature parseSignature(
-    const std::string& serialized,
-    const crypto::PublicKey& expectedPublicKey
-) {
-    const std::map<std::string, std::string> fields =
-        parseObjectFields(
-            serialized,
-            "Signature"
-        );
-
-    requireExactFields(
-        fields,
-        {
-            "suite",
-            "domain",
-            "algorithm",
-            "publicKey",
-            "signatureHex"
-        },
-        "Signature"
-    );
-
-    const crypto::CryptoAlgorithm algorithm =
-        crypto::cryptoAlgorithmFromString(
-            requireField(fields, "algorithm", "Signature")
-        );
-
-    if (crypto::cryptoAlgorithmToString(algorithm) !=
-        requireField(fields, "algorithm", "Signature")) {
-        throw std::invalid_argument("Unknown serialized Signature algorithm.");
-    }
-
-    const crypto::CryptoSuiteId suite =
-        crypto::cryptoSuiteIdFromString(
-            requireField(fields, "suite", "Signature")
-        );
-
-    if (!crypto::isSupportedCryptoSuite(suite)) {
-        throw std::invalid_argument("Unknown serialized Signature suite.");
-    }
-
-    const crypto::SigningDomain domain =
-        crypto::signingDomainFromString(
-            requireField(fields, "domain", "Signature")
-        );
-
-    if (domain == crypto::SigningDomain::UNKNOWN) {
-        throw std::invalid_argument("Unknown serialized Signature domain.");
-    }
-
-    const crypto::PublicKey embeddedPublicKey = parsePublicKey(
-        requireField(fields, "publicKey", "Signature")
-    );
-
-    if (algorithm != expectedPublicKey.algorithm() ||
-        embeddedPublicKey.serialize() != expectedPublicKey.serialize()) {
-        throw std::invalid_argument("Serialized Signature algorithm does not match vote public key.");
-    }
-
-    crypto::Signature signature(
-        suite,
-        domain,
-        algorithm,
-        expectedPublicKey,
-        requireField(fields, "signatureHex", "Signature")
-    );
-
-    if (!signature.isValid() ||
-        signature.serialize() != serialized) {
-        throw std::invalid_argument("Serialized Signature is invalid or non-canonical.");
-    }
-
-    return signature;
-}
-
-crypto::SignatureBundle parseSignatureBundle(
-    const std::string& serialized,
-    const crypto::PublicKey& expectedPublicKey
-) {
-    const std::string prefix =
-        "SignatureBundle{";
-
-    if (serialized.rfind(prefix, 0) != 0 ||
-        serialized.size() <= prefix.size() ||
-        serialized.back() != '}') {
-        throw std::invalid_argument("Serialized data is not a SignatureBundle.");
-    }
-
-    const std::string body =
-        serialized.substr(
-            prefix.size(),
-            serialized.size() - prefix.size() - 1
-        );
-
-    if (body.empty()) {
-        throw std::invalid_argument("Serialized SignatureBundle is empty.");
-    }
-
-    crypto::SignatureBundle bundle;
-
-    for (const std::string& serializedSignature : splitTopLevel(body, ';')) {
-        bundle.addSignature(
-            parseSignature(
-                serializedSignature,
-                expectedPublicKey
-            )
-        );
-    }
-
-    if (bundle.serialize() != serialized) {
-        throw std::invalid_argument("Serialized SignatureBundle is non-canonical.");
-    }
-
-    return bundle;
 }
 
 } // namespace
@@ -534,10 +148,8 @@ const crypto::SignatureBundle& ValidatorVoteRecord::signatureBundle() const {
     return m_signatureBundle;
 }
 
-std::string ValidatorVoteRecord::deterministicId() const {
-    return utils::hashCString(
-        "NODO_VALIDATOR_VOTE_RECORD_ID_V1|" + serialize()
-    );
+crypto::Hash256 ValidatorVoteRecord::deterministicId() const {
+    return crypto::taggedHash("VOTE", encode());
 }
 
 std::string ValidatorVoteRecord::signingPayload() const {
@@ -564,9 +176,7 @@ bool ValidatorVoteRecord::matchesBlock(
            m_round == round;
 }
 
-bool ValidatorVoteRecord::isStructurallyValid(
-    const crypto::CryptoPolicy& policy
-) const {
+bool ValidatorVoteRecord::hasValidContent() const {
     if (!isSafeScalar(m_validatorAddress) ||
         !isSafeScalar(m_reasonHash)) {
         return false;
@@ -597,13 +207,6 @@ bool ValidatorVoteRecord::isStructurallyValid(
         return false;
     }
 
-    if (!m_signatureBundle.isValidForPolicy(
-            policy,
-            crypto::SecurityContext::VALIDATOR_OPERATION
-        )) {
-        return false;
-    }
-
     for (const auto& signature : m_signatureBundle.signatures()) {
         if (signature.domain() != crypto::SigningDomain::VALIDATOR_VOTE ||
             signature.publicKey().algorithm() != m_validatorPublicKey.algorithm() ||
@@ -613,6 +216,16 @@ bool ValidatorVoteRecord::isStructurallyValid(
     }
 
     return true;
+}
+
+bool ValidatorVoteRecord::isStructurallyValid(
+    const crypto::CryptoPolicy& policy
+) const {
+    return hasValidContent() &&
+           m_signatureBundle.isValidForPolicy(
+               policy,
+               crypto::SecurityContext::VALIDATOR_OPERATION
+           );
 }
 
 bool ValidatorVoteRecord::verify(
@@ -631,24 +244,20 @@ bool ValidatorVoteRecord::verify(
     );
 }
 
-std::string ValidatorVoteRecord::serialize() const {
-    std::ostringstream oss;
-
-    oss << "ValidatorVoteRecord{"
-        << "validatorAddress=" << m_validatorAddress
-        << ";validatorPublicKey=" << m_validatorPublicKey.serialize()
-        << ";validatorPublicKeyFingerprint=" << m_validatorPublicKey.fingerprint()
-        << ";blockIndex=" << m_blockIndex
-        << ";blockHash=" << voteBlockHashToText(m_blockHash)
-        << ";previousHash=" << voteBlockHashToText(m_previousHash)
-        << ";round=" << m_round
-        << ";decision=" << validatorVoteDecisionToString(m_decision)
-        << ";reasonHash=" << m_reasonHash
-        << ";createdAt=" << m_createdAt
-        << ";signatureBundle=" << m_signatureBundle.serialize()
-        << "}";
-
-    return oss.str();
+std::string ValidatorVoteRecord::encode() const {
+    serialization::CanonicalWriter writer =
+        serialization::beginObject(serialization::ObjectKind::VOTE);
+    writer.writeUInt64(m_blockIndex);
+    serialization::writeOptionalHash(writer, m_blockHash);
+    serialization::writeOptionalHash(writer, m_previousHash);
+    writer.writeUInt64(m_round);
+    writer.writeUInt8(static_cast<std::uint8_t>(m_decision));
+    writer.writeString(m_reasonHash);
+    writer.writeInt64(m_createdAt);
+    serialization::writeAccount(writer, m_validatorAddress);
+    serialization::writePublicKey(writer, m_validatorPublicKey);
+    writer.writeString(m_signatureBundle.encode());
+    return writer.byteString();
 }
 
 std::string ValidatorVoteRecord::buildAggregateSigningPayload(
@@ -674,29 +283,22 @@ std::string ValidatorVoteRecord::buildAggregateSigningPayload(
         throw std::invalid_argument("Validator vote decision is UNKNOWN.");
     }
 
-    std::ostringstream oss;
-
     /*
-     * Versioned canonical aggregatable vote payload (V3).
-     *
-     * Signer identity is bound cryptographically through BLS12-381 public keys
-     * with verified Proof of Possession (item 2.7), allowing votes with the same
-     * consensus content to share a single G1-aggregated verification pairing while
-     * authenticating every serialized vote field (including reasonHash and
-     * createdAt) so no serialized byte of ValidatorVoteRecord is malleable.
+     * Aggregatable vote payload. Signer identity is bound through BLS12-381
+     * keys with a verified proof of possession (roadmap 2.7), so votes with
+     * equal content share one pairing. Every other vote field, including the
+     * reason and timestamp, is signed; no field of a vote is malleable.
      */
-    oss << "ValidatorVoteSigningPayload{"
-        << "version=" << VOTE_PAYLOAD_VERSION
-        << ";blockIndex=" << blockIndex
-        << ";blockHash=" << voteBlockHashToText(blockHash)
-        << ";previousHash=" << voteBlockHashToText(previousHash)
-        << ";round=" << round
-        << ";decision=" << validatorVoteDecisionToString(decision)
-        << ";reasonHash=" << reasonHash
-        << ";createdAt=" << createdAt
-        << "}";
-
-    return oss.str();
+    serialization::CanonicalWriter writer =
+        serialization::beginObject(serialization::ObjectKind::VOTE);
+    writer.writeUInt64(blockIndex);
+    serialization::writeOptionalHash(writer, blockHash);
+    serialization::writeOptionalHash(writer, previousHash);
+    writer.writeUInt64(round);
+    writer.writeUInt8(static_cast<std::uint8_t>(decision));
+    writer.writeString(reasonHash);
+    writer.writeInt64(createdAt);
+    return writer.byteString();
 }
 
 std::string ValidatorVoteRecord::buildSigningPayload(
@@ -786,80 +388,38 @@ ValidatorVoteRecord ValidatorVoteRecord::createVote(
     );
 }
 
-ValidatorVoteRecord ValidatorVoteRecord::deserialize(
-    const std::string& serialized
-) {
-    const std::map<std::string, std::string> fields =
-        parseObjectFields(
-            serialized,
-            "ValidatorVoteRecord"
-        );
-
-    requireExactFields(
-        fields,
-        {
-            "validatorAddress",
-            "validatorPublicKey",
-            "validatorPublicKeyFingerprint",
-            "blockIndex",
-            "blockHash",
-            "previousHash",
-            "round",
-            "decision",
-            "reasonHash",
-            "createdAt",
-            "signatureBundle"
-        },
-        "ValidatorVoteRecord"
-    );
-
-    const crypto::PublicKey validatorPublicKey =
-        parsePublicKey(
-            requireField(fields, "validatorPublicKey", "ValidatorVoteRecord")
-        );
-
-    if (requireField(fields, "validatorPublicKeyFingerprint", "ValidatorVoteRecord") !=
-        validatorPublicKey.fingerprint()) {
-        throw std::invalid_argument("Serialized validator public key fingerprint does not match public key.");
-    }
+ValidatorVoteRecord ValidatorVoteRecord::decode(std::string_view bytes) {
+    serialization::CanonicalReader reader = serialization::openObject(
+        serialization::ObjectKind::VOTE, bytes, 65536);
+    const std::uint64_t blockIndex = reader.readUInt64();
+    const VoteBlockHash blockHash = serialization::readOptionalHash(reader);
+    const VoteBlockHash previousHash = serialization::readOptionalHash(reader);
+    const std::uint64_t round = reader.readUInt64();
+    const ValidatorVoteDecision decision =
+        serialization::readEnum(reader, ValidatorVoteDecision::PRECOMMIT);
+    std::string reasonHash = reader.readString();
+    const std::int64_t createdAt = reader.readInt64();
+    std::string validatorAddress = serialization::readAccount(reader);
+    crypto::PublicKey validatorPublicKey = serialization::readPublicKey(reader);
+    crypto::SignatureBundle signatureBundle =
+        crypto::SignatureBundle::decode(reader.readString());
+    reader.requireFullyConsumed();
 
     ValidatorVoteRecord vote(
-        requireField(fields, "validatorAddress", "ValidatorVoteRecord"),
-        validatorPublicKey,
-        parseU64Strict(
-            requireField(fields, "blockIndex", "ValidatorVoteRecord"),
-            "ValidatorVoteRecord.blockIndex"
-        ),
-        voteBlockHashFromText(
-            requireField(fields, "blockHash", "ValidatorVoteRecord"),
-            "ValidatorVoteRecord.blockHash"
-        ),
-        voteBlockHashFromText(
-            requireField(fields, "previousHash", "ValidatorVoteRecord"),
-            "ValidatorVoteRecord.previousHash"
-        ),
-        parseU64Strict(
-            requireField(fields, "round", "ValidatorVoteRecord"),
-            "ValidatorVoteRecord.round"
-        ),
-        parseVoteDecision(
-            requireField(fields, "decision", "ValidatorVoteRecord")
-        ),
-        requireField(fields, "reasonHash", "ValidatorVoteRecord"),
-        parseI64Strict(
-            requireField(fields, "createdAt", "ValidatorVoteRecord"),
-            "ValidatorVoteRecord.createdAt"
-        ),
-        parseSignatureBundle(
-            requireField(fields, "signatureBundle", "ValidatorVoteRecord"),
-            validatorPublicKey
-        )
+        std::move(validatorAddress),
+        std::move(validatorPublicKey),
+        blockIndex,
+        blockHash,
+        previousHash,
+        round,
+        decision,
+        std::move(reasonHash),
+        createdAt,
+        std::move(signatureBundle)
     );
-
-    if (vote.serialize() != serialized) {
-        throw std::invalid_argument("Serialized ValidatorVoteRecord is non-canonical.");
+    if (!vote.hasValidContent()) {
+        throw std::invalid_argument("Encoded vote is invalid.");
     }
-
     return vote;
 }
 

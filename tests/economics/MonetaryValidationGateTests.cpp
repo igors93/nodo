@@ -21,7 +21,7 @@ nodo::economics::MintAuthorization makeAuth(
     std::int64_t maxRawUnits
 ) {
     return nodo::economics::MintAuthorization(
-        authId, kPolicyVersion, 1, 10,
+        nodo::test::testHash(authId), kPolicyVersion, 1, 10,
         nodo::utils::Amount::fromRawUnits(maxRawUnits),
         "gate test authorization",
         "GENESIS_COMMITTEE"
@@ -37,10 +37,10 @@ nodo::economics::MintRecord makeMint(
     const std::string& blockHash
 ) {
     return nodo::economics::MintRecord(
-        mintId, authId, "nodo1gate001",
+        nodo::test::testHash(mintId), nodo::test::testHash(authId), "nodo1gate001",
         nodo::utils::Amount::fromRawUnits(rawUnits),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        epoch, blockIndex, nodo::test::testHashText(blockHash), 1900000001
+        epoch, blockIndex, nodo::test::testHash(blockHash), 1900000001
     );
 }
 
@@ -78,7 +78,7 @@ void testGateRejectsUnauthorizedMintDelta() {
     assert(!result.isAccepted());
     assert(result.status() == nodo::economics::MonetaryValidationGateStatus::REJECTED_BY_FIREWALL);
     assert(!result.reason().empty());
-    assert(result.reason().find("no-such-auth") != std::string::npos);
+    assert(result.reason().find(nodo::test::testHash("no-such-auth").toHex()) != std::string::npos);
 }
 
 void testGateAcceptsBurnOnlyDelta() {
@@ -90,7 +90,7 @@ void testGateAcceptsBurnOnlyDelta() {
         nodo::utils::Amount::fromRawUnits(4800),
         {},
         {nodo::economics::BurnRecord(
-            "gate-burn-001", 8, 2, "nodo1burner001",
+            nodo::test::testHash("gate-burn-001"), 8, 2, "nodo1burner001",
             nodo::utils::Amount::fromRawUnits(200),
             "fee", nodo::economics::BurnType::FEE_BURN
         )}
@@ -104,7 +104,7 @@ void testGateAcceptsBurnOnlyDelta() {
 void testGatePreservesFirewallRejectionReason() {
     // Mint with wrong policy version — firewall returns MINT_POLICY_VERSION_MISMATCH.
     const nodo::economics::MintAuthorization wrongVersionAuth(
-        "wrong-version-auth", "BAD_POLICY_V0", 1, 10,
+        nodo::test::testHash("wrong-version-auth"), "BAD_POLICY_V0", 1, 10,
         nodo::utils::Amount::fromRawUnits(1000), "reason", "approver"
     );
     const nodo::economics::SupplyDelta delta(

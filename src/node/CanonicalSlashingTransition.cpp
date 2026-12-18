@@ -6,6 +6,7 @@
 #include "node/SignedBlockProposalMessage.hpp"
 #include "node/AccountabilityWindow.hpp"
 #include "node/ValidatorLifecycle.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -24,21 +25,16 @@ using EvidenceVariant = std::variant<
     consensus::ProposerEquivocationEvidence
 >;
 
-bool hasPrefix(const std::string& value, const char* prefix) {
-    const std::string expected(prefix);
-    return value.size() >= expected.size() &&
-           value.compare(0, expected.size(), expected) == 0;
-}
-
 EvidenceVariant deserializeCanonicalEvidence(const core::LedgerRecord& record) {
     if (record.type() != core::LedgerRecordType::SLASHING_EVIDENCE) {
         throw std::invalid_argument("Ledger record is not slashing evidence.");
     }
 
     const std::string& payload = record.payload();
-    if (hasPrefix(payload, "DoubleVoteEvidence{")) {
+    if (serialization::isObject(
+            serialization::ObjectKind::DOUBLE_VOTE_EVIDENCE, payload)) {
         consensus::DoubleVoteEvidence evidence =
-            consensus::DoubleVoteEvidence::deserialize(payload);
+            consensus::DoubleVoteEvidence::decode(payload);
         if (record.sourceId() != evidence.evidenceId()) {
             throw std::invalid_argument(
                 "Slashing ledger record source id does not match double-vote evidence."
@@ -47,9 +43,10 @@ EvidenceVariant deserializeCanonicalEvidence(const core::LedgerRecord& record) {
         return evidence;
     }
 
-    if (hasPrefix(payload, "ProposerEquivocationEvidence{")) {
+    if (serialization::isObject(
+            serialization::ObjectKind::PROPOSER_EQUIVOCATION_EVIDENCE, payload)) {
         consensus::ProposerEquivocationEvidence evidence =
-            consensus::ProposerEquivocationEvidence::deserialize(payload);
+            consensus::ProposerEquivocationEvidence::decode(payload);
         if (record.sourceId() != evidence.evidenceId()) {
             throw std::invalid_argument(
                 "Slashing ledger record source id does not match proposer-equivocation evidence."
@@ -118,8 +115,8 @@ consensus::SlashingEvidenceValidationResult verifyProposerEquivocationForHistory
     SignedBlockProposalMessage firstProposal;
     SignedBlockProposalMessage secondProposal;
     try {
-        firstProposal = SignedBlockProposalMessage::deserialize(evidence.firstProposal());
-        secondProposal = SignedBlockProposalMessage::deserialize(evidence.secondProposal());
+        firstProposal = SignedBlockProposalMessage::decode(evidence.firstProposal());
+        secondProposal = SignedBlockProposalMessage::decode(evidence.secondProposal());
     } catch (const std::exception&) {
         return consensus::SlashingEvidenceValidationResult(
             consensus::SlashingEvidenceValidationStatus::REJECTED,
@@ -329,7 +326,7 @@ core::LedgerRecord CanonicalSlashingTransition::buildEvidenceRecord(
         );
     }
     return core::LedgerRecord::fromSlashingEvidencePayload(
-        evidence.evidenceId(), evidence.serialize(), blockTimestamp
+        evidence.evidenceId(), evidence.encode(), blockTimestamp
     );
 }
 
@@ -347,7 +344,7 @@ core::LedgerRecord CanonicalSlashingTransition::buildEvidenceRecord(
         );
     }
     return core::LedgerRecord::fromSlashingEvidencePayload(
-        evidence.evidenceId(), evidence.serialize(), blockTimestamp
+        evidence.evidenceId(), evidence.encode(), blockTimestamp
     );
 }
 
@@ -445,7 +442,7 @@ void CanonicalSlashingTransition::applyEvidenceRecords(
         );
     }
 
-    std::set<std::string> evidenceIds;
+    std::set<crypto::Hash256> evidenceIds;
     for (const core::LedgerRecord& ledgerRecord : evidenceRecords) {
         if (ledgerRecord.type() != core::LedgerRecordType::SLASHING_EVIDENCE ||
             ledgerRecord.timestamp() != blockTimestamp) {

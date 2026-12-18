@@ -155,7 +155,7 @@ public:
 private:
     std::map<VotePoolBlockKey, std::vector<ValidatorVoteRecord>> m_votesByBlock;
     std::map<std::string, ValidatorVoteRecord> m_voteByValidatorHeightRound;
-    std::set<std::string> m_voteIds;
+    std::set<crypto::Hash256> m_voteIds;
     std::vector<ValidatorVoteRecord> m_conflictingVotes;
     std::map<std::string, std::size_t> m_conflictingVoteCounts;
 

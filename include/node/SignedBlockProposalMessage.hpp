@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace nodo::node {
 
@@ -25,19 +26,17 @@ namespace nodo::node {
  *   - Proposer identity is verified against the local ValidatorRegistry,
  *     preventing impersonation by non-registered peers.
  *
- * Wire format: serialize() / deserialize() use a canonical text envelope.
+ * Wire format: encode() / decode() use canonical bytes. The block travels as
+ * its own bytes; the block ID is signed, not recomputed from the message.
  */
 class SignedBlockProposalMessage {
 public:
-  static constexpr const char *SCHEMA_ID =
-      "NODO_SIGNED_BLOCK_PROPOSAL_MESSAGE_V1";
-
   SignedBlockProposalMessage();
 
   SignedBlockProposalMessage(
       std::string proposerAddress, crypto::PublicKey proposerPublicKey,
       std::uint64_t blockIndex, std::uint64_t round, crypto::Hash256 blockHash,
-      std::string serializedBlock, std::int64_t proposedAt,
+      std::string blockBytes, std::int64_t proposedAt,
       crypto::SignatureBundle signatureBundle,
       consensus::ProposalJustification justification =
           consensus::ProposalJustification::none());
@@ -47,7 +46,7 @@ public:
   std::uint64_t blockIndex() const;
   std::uint64_t round() const;
   const crypto::Hash256 &blockHash() const;
-  const std::string &serializedBlock() const;
+  const std::string &blockBytes() const;
   std::int64_t proposedAt() const;
   const crypto::SignatureBundle &signatureBundle() const;
   const consensus::ProposalJustification &justification() const;
@@ -67,9 +66,11 @@ public:
               const crypto::CryptoPolicy &policy,
               const crypto::SignatureProvider &provider) const;
 
-  std::string serialize() const;
+  std::string encode() const;
 
-  static SignedBlockProposalMessage deserialize(const std::string &text);
+  // Throws for anything but the canonical bytes of one message whose
+  // signatures were all made by the stated proposer key.
+  static SignedBlockProposalMessage decode(std::string_view bytes);
 
   static std::string buildSigningPayload(
       const std::string &proposerAddress,
@@ -99,7 +100,7 @@ private:
   std::uint64_t m_blockIndex;
   std::uint64_t m_round;
   crypto::Hash256 m_blockHash;
-  std::string m_serializedBlock;
+  std::string m_blockBytes;
   std::int64_t m_proposedAt;
   crypto::SignatureBundle m_signatureBundle;
   consensus::ProposalJustification m_justification;

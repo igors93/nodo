@@ -52,7 +52,9 @@ private:
         utils::Amount totalDebit
     );
 
-    static std::string createTransferOutputCoinLotId(
+    // H("COIN-LOT/TRANSFER", transaction ID || input lot ID || output kind ||
+    // output index).
+    static crypto::Hash256 createTransferOutputCoinLotId(
         const Transaction& transaction,
         const CoinLot& inputLot,
         const std::string& outputKind,
@@ -62,7 +64,7 @@ private:
     static bool outputIdAlreadyExistsInRegistryOrPending(
         const CoinLotRegistry& registry,
         const std::vector<CoinLot>& pendingOutputs,
-        const std::string& outputLotId
+        const crypto::Hash256& outputLotId
     );
 };
 

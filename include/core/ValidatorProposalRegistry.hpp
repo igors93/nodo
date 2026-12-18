@@ -25,25 +25,25 @@ public:
 
     ValidatorProposalRegistryEntry(
         std::string validatorAddress,
-        std::string validatorPublicKeyFingerprint,
+        crypto::Hash256 validatorPublicKeyFingerprint,
         std::uint64_t blockIndex,
         crypto::Hash256 blockHash,
         crypto::Hash256 previousHash,
         std::uint64_t chainSizeBeforeProposal,
         crypto::Hash256 expectedPreviousHash,
         std::int64_t proposedAt,
-        std::string signatureDigest
+        crypto::Hash256 signatureDigest
     );
 
     const std::string& validatorAddress() const;
-    const std::string& validatorPublicKeyFingerprint() const;
+    const crypto::Hash256& validatorPublicKeyFingerprint() const;
     std::uint64_t blockIndex() const;
     const crypto::Hash256& blockHash() const;
     const crypto::Hash256& previousHash() const;
     std::uint64_t chainSizeBeforeProposal() const;
     const crypto::Hash256& expectedPreviousHash() const;
     std::int64_t proposedAt() const;
-    const std::string& signatureDigest() const;
+    const crypto::Hash256& signatureDigest() const;
 
     bool isValid() const;
 
@@ -59,7 +59,8 @@ public:
      */
     bool conflictsWith(const ValidatorProposalRegistryEntry& other) const;
 
-    std::string serialize() const;
+    // Canonical bytes of the audit record.
+    std::string encode() const;
 
     static ValidatorProposalRegistryEntry fromSignedProposal(
         const SignedProtectionBlockProposal& signedProposal
@@ -67,14 +68,14 @@ public:
 
 private:
     std::string m_validatorAddress;
-    std::string m_validatorPublicKeyFingerprint;
+    crypto::Hash256 m_validatorPublicKeyFingerprint;
     std::uint64_t m_blockIndex;
     crypto::Hash256 m_blockHash;
     crypto::Hash256 m_previousHash;
     std::uint64_t m_chainSizeBeforeProposal;
     crypto::Hash256 m_expectedPreviousHash;
     std::int64_t m_proposedAt;
-    std::string m_signatureDigest;
+    crypto::Hash256 m_signatureDigest;
 };
 
 class ValidatorDoubleSignEvidence {
@@ -94,7 +95,8 @@ public:
 
     bool isValid() const;
 
-    std::string serialize() const;
+    // H("DOUBLE-PROPOSAL", first entry || conflicting entry).
+    crypto::Hash256 deterministicId() const;
 
 private:
     ValidatorProposalRegistryEntry m_firstProposal;

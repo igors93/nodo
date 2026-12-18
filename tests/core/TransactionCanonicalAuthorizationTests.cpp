@@ -42,11 +42,11 @@ int main() {
     );
 
     const core::Transaction restored =
-        core::Transaction::deserialize(transaction.serialize());
-    assert(restored.serialize() == transaction.serialize());
+        core::Transaction::decode(transaction.encode());
+    assert(restored.encode() == transaction.encode());
     assert(restored.chainId() == "nodo-localnet-1");
-    assert(restored.signatureBundle().signatures().front().publicKey().serialize()
-           == keyPair.publicKey().serialize());
+    assert(restored.signatureBundle().signatures().front().publicKey().encode()
+           == keyPair.publicKey().encode());
     assert(restored.verifyAuthorization(
         "nodo-localnet-1", policy,
         crypto::SecurityContext::USER_TRANSACTION, provider
@@ -85,7 +85,7 @@ int main() {
         )
     );
     const core::Transaction restoredWrongSignature =
-        core::Transaction::deserialize(wrongSignature.serialize());
+        core::Transaction::decode(wrongSignature.encode());
     assert(!restoredWrongSignature.verifyAuthorization(
         "nodo-localnet-1", policy,
         crypto::SecurityContext::USER_TRANSACTION, provider

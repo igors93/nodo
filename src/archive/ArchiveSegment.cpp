@@ -1,6 +1,7 @@
 #include "archive/ArchiveSegment.hpp"
 
-#include "archive/ArchiveEncoding.hpp"
+#include "serialization/ObjectCodec.hpp"
+#include "crypto/Hash256.hpp"
 #include "core/ProtocolLimits.hpp"
 #include "serialization/CanonicalReader.hpp"
 #include "serialization/CanonicalWriter.hpp"
@@ -14,7 +15,7 @@ namespace nodo::archive {
 
 namespace {
 
-constexpr std::size_t kMaxCommitmentFieldBytes = 256;
+constexpr std::size_t kMaxEncodedBytes = 512;
 
 bool isSafeChainId(const std::string &value) {
   return utils::isSafeIdentifier(value, 128, "_-.");
@@ -93,13 +94,13 @@ ArchiveSegmentCommitment::ArchiveSegmentCommitment()
 ArchiveSegmentCommitment::ArchiveSegmentCommitment(
     std::string chainId, std::uint64_t segmentIndex, std::uint64_t firstHeight,
     std::uint64_t lastHeight, std::uint32_t pieceBytes,
-    std::uint64_t totalBytes, std::uint64_t pieceCount, std::string pieceRoot,
-    std::string lastBlockHash)
+    std::uint64_t totalBytes, std::uint64_t pieceCount, crypto::Hash256 pieceRoot,
+    crypto::Hash256 lastBlockHash)
     : m_chainId(std::move(chainId)), m_segmentIndex(segmentIndex),
       m_firstHeight(firstHeight), m_lastHeight(lastHeight),
       m_pieceBytes(pieceBytes), m_totalBytes(totalBytes),
-      m_pieceCount(pieceCount), m_pieceRoot(std::move(pieceRoot)),
-      m_lastBlockHash(std::move(lastBlockHash)) {}
+      m_pieceCount(pieceCount), m_pieceRoot(pieceRoot),
+      m_lastBlockHash(lastBlockHash) {}
 
 const std::string &ArchiveSegmentCommitment::chainId() const {
   return m_chainId;
@@ -122,10 +123,10 @@ std::uint64_t ArchiveSegmentCommitment::totalBytes() const {
 std::uint64_t ArchiveSegmentCommitment::pieceCount() const {
   return m_pieceCount;
 }
-const std::string &ArchiveSegmentCommitment::pieceRoot() const {
+const crypto::Hash256 &ArchiveSegmentCommitment::pieceRoot() const {
   return m_pieceRoot;
 }
-const std::string &ArchiveSegmentCommitment::lastBlockHash() const {
+const crypto::Hash256 &ArchiveSegmentCommitment::lastBlockHash() const {
   return m_lastBlockHash;
 }
 
@@ -134,7 +135,7 @@ bool ArchiveSegmentCommitment::isValid() const {
       m_lastHeight < m_firstHeight || m_pieceBytes == 0 || m_totalBytes == 0 ||
       m_pieceCount == 0 ||
       m_pieceCount > serialization::V1MerkleTree::kMaxLeaves ||
-      !isDigestHex(m_pieceRoot) || !isDigestHex(m_lastBlockHash)) {
+      m_pieceRoot.isZero() || m_lastBlockHash.isZero()) {
     return false;
   }
   const std::uint64_t blocks = m_lastHeight - m_firstHeight + 1;
@@ -168,13 +169,13 @@ ArchiveSegmentCommitment::pieceLength(std::uint64_t pieceIndex) const {
   return m_totalBytes - static_cast<std::uint64_t>(m_pieceBytes) * pieceIndex;
 }
 
-std::string ArchiveSegmentCommitment::segmentId() const {
-  return hashHex("ARCHIVE/SEGMENT-ID", encode());
+crypto::Hash256 ArchiveSegmentCommitment::segmentId() const {
+  return crypto::taggedHash("ARCHIVE/SEGMENT-ID", encode());
 }
 
 std::vector<unsigned char> ArchiveSegmentCommitment::encode() const {
-  serialization::CanonicalWriter writer;
-  writer.writeString(SCHEMA);
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::ARCHIVE_SEGMENT);
   writer.writeString(m_chainId);
   writer.writeUInt64(m_segmentIndex);
   writer.writeUInt64(m_firstHeight);
@@ -182,17 +183,15 @@ std::vector<unsigned char> ArchiveSegmentCommitment::encode() const {
   writer.writeUInt32(m_pieceBytes);
   writer.writeUInt64(m_totalBytes);
   writer.writeUInt64(m_pieceCount);
-  writer.writeString(m_pieceRoot);
-  writer.writeString(m_lastBlockHash);
+  writer.writeHash(m_pieceRoot);
+  writer.writeHash(m_lastBlockHash);
   return writer.bytes();
 }
 
 ArchiveSegmentCommitment
 ArchiveSegmentCommitment::decode(const std::vector<unsigned char> &bytes) {
-  serialization::CanonicalReader reader(bytes, kMaxCommitmentFieldBytes);
-  if (reader.readString() != SCHEMA) {
-    throw std::invalid_argument("Unknown archive segment commitment schema.");
-  }
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::ARCHIVE_SEGMENT, bytes, kMaxEncodedBytes);
   std::string chainId = reader.readString();
   const std::uint64_t segmentIndex = reader.readUInt64();
   const std::uint64_t firstHeight = reader.readUInt64();
@@ -200,12 +199,12 @@ ArchiveSegmentCommitment::decode(const std::vector<unsigned char> &bytes) {
   const std::uint32_t pieceBytes = reader.readUInt32();
   const std::uint64_t totalBytes = reader.readUInt64();
   const std::uint64_t pieceCount = reader.readUInt64();
-  std::string pieceRoot = reader.readString();
-  std::string lastBlockHash = reader.readString();
+  crypto::Hash256 pieceRoot = reader.readHash();
+  crypto::Hash256 lastBlockHash = reader.readHash();
   reader.requireFullyConsumed();
   ArchiveSegmentCommitment commitment(
       std::move(chainId), segmentIndex, firstHeight, lastHeight, pieceBytes,
-      totalBytes, pieceCount, std::move(pieceRoot), std::move(lastBlockHash));
+      totalBytes, pieceCount, pieceRoot, lastBlockHash);
   if (!commitment.isValid()) {
     throw std::invalid_argument("Archive segment commitment is invalid.");
   }
@@ -247,7 +246,7 @@ ArchiveSegmentBuilder::build(const config::HistoryParameters &parameters,
   PieceAccumulator pieces(parameters.archivePieceBytes());
   std::vector<std::uint64_t> offsets;
   offsets.reserve(static_cast<std::size_t>(last - first + 1));
-  std::string lastBlockHash;
+  crypto::Hash256 lastBlockHash;
   for (std::uint64_t height = first; height <= last; ++height) {
     const std::optional<ArchivedBlock> block = source(height);
     if (!block) {
@@ -257,7 +256,7 @@ ArchiveSegmentBuilder::build(const config::HistoryParameters &parameters,
     if (block->blockBytes.empty() ||
         block->blockBytes.size() >
             core::ProtocolLimits::MAX_SERIALIZED_BLOCK_BYTES ||
-        !isDigestHex(block->blockHash)) {
+        block->blockHash.isZero()) {
       throw std::runtime_error("Archive segment block " +
                                std::to_string(height) + " is malformed.");
     }
@@ -267,9 +266,8 @@ ArchiveSegmentBuilder::build(const config::HistoryParameters &parameters,
   }
   pieces.finish();
 
-  const std::string root = serialization::V1EncodingPrimitives::hex(
-      serialization::V1MerkleTree::rootFromLeafHashes(LEAF_KIND,
-                                                      pieces.leaves()));
+  const crypto::Hash256 root(serialization::V1MerkleTree::rootFromLeafHashes(
+      LEAF_KIND, pieces.leaves()));
   ArchiveSegmentCommitment commitment(
       chainId, segmentIndex, first, last, parameters.archivePieceBytes(),
       pieces.total(), pieces.leaves().size(), root, lastBlockHash);
@@ -342,7 +340,7 @@ bool ArchiveIndex::isContiguous(
   return true;
 }
 
-std::string
+crypto::Hash256
 ArchiveIndex::root(const std::vector<ArchiveSegmentCommitment> &ordered) {
   if (!isContiguous(ordered)) {
     throw std::invalid_argument("Archive index must be contiguous from zero.");
@@ -352,7 +350,7 @@ ArchiveIndex::root(const std::vector<ArchiveSegmentCommitment> &ordered) {
   for (const ArchiveSegmentCommitment &commitment : ordered) {
     elements.push_back(commitment.encode());
   }
-  return serialization::V1EncodingPrimitives::hex(
+  return crypto::Hash256(
       serialization::V1MerkleTree::root(LEAF_KIND, elements));
 }
 
@@ -374,15 +372,14 @@ ArchiveIndex::prove(const std::vector<ArchiveSegmentCommitment> &ordered,
 }
 
 bool ArchiveIndex::verifyMembership(
-    const std::string &indexRoot, const ArchiveSegmentCommitment &commitment,
+    const crypto::Hash256 &indexRoot, const ArchiveSegmentCommitment &commitment,
     const serialization::V1MerkleTree::InclusionProof &proof) {
-  const auto root = serialization::V1MerkleTree::digestFromHex(indexRoot);
-  if (!root || !commitment.isValid() ||
+  if (!commitment.isValid() ||
       proof.leafIndex != commitment.segmentIndex()) {
     return false;
   }
-  return serialization::V1MerkleTree::verify(LEAF_KIND, *root, proof,
-                                             commitment.encode());
+  return serialization::V1MerkleTree::verify(LEAF_KIND, indexRoot.bytes(),
+                                             proof, commitment.encode());
 }
 
 } // namespace nodo::archive

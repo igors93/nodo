@@ -79,7 +79,7 @@ ValidatorRegistrationRecord registrationFor(
         validatorAddress(keyPair.publicKey()),
         keyPair,
         activationEpoch,
-        "consensus-validator-metadata-" + keyPair.publicKey().fingerprint().substr(0, 12),
+        "consensus-validator-metadata-" + keyPair.publicKey().fingerprint().toHex().substr(0, 12),
         timestamp
     );
 }

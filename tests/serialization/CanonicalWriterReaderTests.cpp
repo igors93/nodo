@@ -1,5 +1,5 @@
 #include "../common/HashTestSupport.hpp"
-#include "serialization/CanonicalHash.hpp"
+#include "crypto/Hash256.hpp"
 #include "serialization/CanonicalReader.hpp"
 #include "serialization/CanonicalWriter.hpp"
 
@@ -51,17 +51,9 @@ int main() {
   signedBoundsReader.requireFullyConsumed();
 
   const nodo::crypto::Hash256 firstHash =
-      nodo::serialization::CanonicalHash::hashBytes(writer.bytes(),
-                                                    "TEST_DOMAIN");
-  const nodo::crypto::Hash256 secondHash =
-      nodo::serialization::CanonicalHash::hashBytes(writer.bytes(),
-                                                    "TEST_DOMAIN");
-  assert(firstHash == secondHash);
-  assert(!firstHash.isZero());
-  assert(firstHash.toHex().size() == nodo::crypto::Hash256::HEX_SIZE);
-  assert(nodo::serialization::CanonicalHash::hashBytes(writer.bytes(),
-                                                       "OTHER_DOMAIN") !=
-         firstHash);
+      nodo::crypto::taggedHash("TEST-DOMAIN", writer.bytes());
+  assert(firstHash == nodo::crypto::taggedHash("TEST-DOMAIN", writer.byteString()));
+  assert(firstHash != nodo::crypto::taggedHash("OTHER-DOMAIN", writer.bytes()));
 
   bool rejectedTrailing = false;
   std::vector<unsigned char> withTrailing = writer.bytes();

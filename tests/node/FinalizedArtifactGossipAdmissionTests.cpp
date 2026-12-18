@@ -1,3 +1,4 @@
+#include "crypto/Hex.hpp"
 #include "node/FinalizedArtifactGossipAdmission.hpp"
 #include "node/FinalizedBlockRecordStore.hpp"
 #include "node/NodeRuntime.hpp"
@@ -13,6 +14,7 @@
 #include "economics/ValidationWorkRecord.hpp"
 #include "p2p/GossipMesh.hpp"
 #include "p2p/LoopbackTransport.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -81,7 +83,7 @@ RuntimeFixture runtimeWithCanonicalBlock(const config::GenesisConfig &genesis) {
       validatorKey().address().value(), 1,
       economics::ValidationWorkType::VALIDATE_BLOCK,
       economics::ValidationWorkResult::ACCEPTED,
-      "artifact-gossip-canonical-target", "artifact-gossip-canonical-evidence",
+      nodo::test::testHash("artifact-gossip-canonical-target"), nodo::test::testHash("artifact-gossip-canonical-evidence"),
       1, kBlockTimestamp - 1);
   core::Block canonicalBlock(
       1, runtime.blockchain().latestBlock().hash(),
@@ -124,7 +126,7 @@ p2p::GossipMeshConfig meshConfig(const std::string &nodeId,
 
 p2p::PeerMetadata peer(const std::string &nodeId, std::uint16_t port) {
   return p2p::PeerMetadata(nodeId, p2p::PeerEndpoint("127.0.0.1", port),
-                           "fingerprint-" + nodeId, kGenesisTimestamp,
+                           nodo::test::testHash("fingerprint-" + nodeId), kGenesisTimestamp,
                            kGenesisTimestamp, 0, false);
 }
 
@@ -145,21 +147,18 @@ p2p::NetworkEnvelope deliverThroughGossip(p2p::GossipMesh &sender,
   return inbox.front();
 }
 
-std::string tamperSignature(std::string payload,
+std::string tamperSignature(const consensus::FinalizedBlockRecord &record,
                             const std::string &replacementSignature) {
-  const std::string marker = "aggregateSignature=";
-  const std::size_t markerPosition = payload.find(marker);
-  if (markerPosition == std::string::npos) {
-    throw std::runtime_error("Fixture has no aggregateSignature field.");
-  }
-  const std::size_t signaturePosition = markerPosition + marker.size();
-  const std::size_t signatureEnd = payload.find('}', signaturePosition);
-  if (signatureEnd == std::string::npos || signatureEnd <= signaturePosition) {
-    throw std::runtime_error("Fixture aggregateSignature field is empty.");
-  }
-  payload.replace(signaturePosition, signatureEnd - signaturePosition,
-                  replacementSignature);
-  return payload;
+  const auto &qc = record.quorumCertificate();
+  const consensus::QuorumCertificate tamperedQc(
+      qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round(),
+      qc.requiredVotingWeight(), qc.totalVotingWeight(),
+      qc.signedVotingWeight(), qc.validatorSetRoot(), qc.signerBitmap(),
+      qc.voteTimestamps(), qc.voteReasonHash(), replacementSignature);
+  return consensus::FinalizedBlockRecord(
+             record.blockIndex(), record.blockHash(), record.previousHash(),
+             record.round(), record.finalizedAt(), tamperedQc)
+      .encode();
 }
 
 void testMalformedAndTamperedArtifactsAreRejectedThroughGossipInbox() {
@@ -203,7 +202,7 @@ void testMalformedAndTamperedArtifactsAreRejectedThroughGossipInbox() {
   const consensus::FinalizedBlockRecord differentRecord =
       finalizedRecordFor(differentBlock, runtime.validatorRegistry());
   const p2p::NetworkEnvelope mismatched = deliverThroughGossip(
-      sender, receiver, differentRecord.serialize(), kFinalizedAt + 1);
+      sender, receiver, differentRecord.encode(), kFinalizedAt + 1);
   const auto mismatchResult = node::FinalizedArtifactGossipAdmission::admit(
       mismatched, runtime, policy, provider, store);
   assert(mismatchResult.status() ==
@@ -213,7 +212,7 @@ void testMalformedAndTamperedArtifactsAreRejectedThroughGossipInbox() {
 
   const p2p::NetworkEnvelope tampered = deliverThroughGossip(
       sender, receiver,
-      tamperSignature(validRecord.serialize(),
+      tamperSignature(validRecord,
                       differentRecord.quorumCertificate().aggregateSignature()),
       kFinalizedAt + 2);
   const auto tamperedResult = node::FinalizedArtifactGossipAdmission::admit(
@@ -225,7 +224,7 @@ void testMalformedAndTamperedArtifactsAreRejectedThroughGossipInbox() {
   assert(!store.load(canonicalBlock.index()).has_value());
 
   const p2p::NetworkEnvelope valid = deliverThroughGossip(
-      sender, receiver, validRecord.serialize(), kFinalizedAt + 3);
+      sender, receiver, validRecord.encode(), kFinalizedAt + 3);
   const auto validResult = node::FinalizedArtifactGossipAdmission::admit(
       valid, runtime, policy, provider, store);
   assert(validResult.acceptedRecord());
@@ -233,10 +232,10 @@ void testMalformedAndTamperedArtifactsAreRejectedThroughGossipInbox() {
       canonicalBlock.index(), canonicalBlock.hash()));
   const auto persisted = store.load(canonicalBlock.index());
   assert(persisted.has_value());
-  assert(persisted->serialize() == validRecord.serialize());
+  assert(persisted->encode() == validRecord.encode());
 
   const p2p::NetworkEnvelope duplicate = deliverThroughGossip(
-      sender, receiver, validRecord.serialize(), kFinalizedAt + 4);
+      sender, receiver, validRecord.encode(), kFinalizedAt + 4);
   const auto duplicateResult = node::FinalizedArtifactGossipAdmission::admit(
       duplicate, runtime, policy, provider, store);
   assert(duplicateResult.duplicateRecord());
@@ -250,16 +249,16 @@ void testMalformedAndTamperedArtifactsAreRejectedThroughGossipInbox() {
       canonicalBlock.index(), canonicalBlock.hash(),
       canonicalBlock.previousHash(), 1, kFinalizedAt + 7,
       validRecord.quorumCertificate());
-  assert(peerRecord.serialize() != validRecord.serialize());
+  assert(peerRecord.encode() != validRecord.encode());
   const p2p::NetworkEnvelope peerProof = deliverThroughGossip(
-      sender, receiver, peerRecord.serialize(), kFinalizedAt + 8);
+      sender, receiver, peerRecord.encode(), kFinalizedAt + 8);
   const auto peerProofResult = node::FinalizedArtifactGossipAdmission::admit(
       peerProof, runtime, policy, provider, store);
   assert(peerProofResult.duplicateRecord());
   assert(runtime.finalizationRegistry().size() == 1);
   const auto keptRecord = store.load(canonicalBlock.index());
   assert(keptRecord.has_value());
-  assert(keptRecord->serialize() == validRecord.serialize());
+  assert(keptRecord->encode() == validRecord.encode());
 }
 
 // A registry that already finalized a DIFFERENT block hash at the artifact's
@@ -300,7 +299,7 @@ void testArtifactConflictingWithRecordedFinalityIsRejected() {
   assert(receiver.connectPeer("artifact-sender").success());
 
   const p2p::NetworkEnvelope conflicting = deliverThroughGossip(
-      sender, receiver, validRecord.serialize(), kFinalizedAt + 3);
+      sender, receiver, validRecord.encode(), kFinalizedAt + 3);
   const auto conflictResult = node::FinalizedArtifactGossipAdmission::admit(
       conflicting, runtime, policy, provider, store);
   assert(conflictResult.status() ==

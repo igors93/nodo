@@ -49,8 +49,8 @@ std::uint64_t SnapshotChunkServer::chunkCount() const {
 
 std::uint64_t SnapshotChunkServer::totalBytes() const { return m_bytes.size(); }
 
-std::string SnapshotChunkServer::digest() const {
-  return serialization::V1EncodingPrimitives::hex(
+crypto::Hash256 SnapshotChunkServer::digest() const {
+  return crypto::Hash256(
       serialization::V1MerkleTree::rootFromLeafHashes(kChunkKind, m_leaves));
 }
 
@@ -91,20 +91,18 @@ snapshotChunkAcceptStatusToString(SnapshotChunkAcceptStatus status) {
   return "INVALID_PROOF";
 }
 
-SnapshotAssembler::SnapshotAssembler(std::string expectedDigest,
+SnapshotAssembler::SnapshotAssembler(const crypto::Hash256 &expectedDigest,
                                      std::uint64_t claimedTotalBytes,
                                      std::uint32_t chunkBytes,
                                      std::uint64_t maxBytes)
-    : m_expectedRoot(), m_totalBytes(claimedTotalBytes),
+    : m_expectedRoot(expectedDigest.bytes()), m_totalBytes(claimedTotalBytes),
       m_chunkBytes(chunkBytes), m_chunkCount(0), m_chunks(), m_received() {
-  const auto root = serialization::V1MerkleTree::digestFromHex(expectedDigest);
-  if (!root || chunkBytes == 0 || claimedTotalBytes == 0 ||
+  if (expectedDigest.isZero() || chunkBytes == 0 || claimedTotalBytes == 0 ||
       claimedTotalBytes > maxBytes ||
       chunksFor(claimedTotalBytes, chunkBytes) >
           serialization::V1MerkleTree::kMaxLeaves) {
     throw std::invalid_argument("Snapshot transfer geometry is not acceptable.");
   }
-  m_expectedRoot = *root;
   m_chunkCount = chunksFor(claimedTotalBytes, chunkBytes);
   // Slots only; chunk bytes are stored once verified.
   m_chunks.resize(static_cast<std::size_t>(m_chunkCount));

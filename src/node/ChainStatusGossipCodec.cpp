@@ -1,18 +1,10 @@
 #include "node/ChainStatusGossipCodec.hpp"
 
-#include "crypto/Hex.hpp"
 #include "serialization/ProtocolMessageCodec.hpp"
 
 #include <vector>
 
 namespace nodo::node {
-
-namespace {
-
-constexpr const char* CANONICAL_PAYLOAD_PREFIX =
-    "NODO_CANONICAL_PROTOCOL_HEX_V1:";
-
-} // namespace
 
 std::string ChainStatusGossipCodec::encode(
     const ChainStatusMessage& status
@@ -20,13 +12,11 @@ std::string ChainStatusGossipCodec::encode(
     if (!status.isValid()) {
         return {};
     }
-
     try {
-        return std::string(CANONICAL_PAYLOAD_PREFIX) + crypto::hexEncode(
+        const std::vector<unsigned char> bytes =
             serialization::ProtocolMessageCodec::encodeChainStatusMessage(
-                status
-            )
-        );
+                status);
+        return std::string(bytes.begin(), bytes.end());
     } catch (...) {
         return {};
     }
@@ -35,26 +25,11 @@ std::string ChainStatusGossipCodec::encode(
 std::optional<ChainStatusMessage> ChainStatusGossipCodec::decode(
     const std::string& payload
 ) {
-    const std::string prefix(CANONICAL_PAYLOAD_PREFIX);
-    if (payload.rfind(prefix, 0) != 0) {
-        return std::nullopt;
-    }
-
-    const std::string encoded = payload.substr(prefix.size());
-    if (!crypto::isHexString(encoded)) {
-        return std::nullopt;
-    }
-
     try {
         ChainStatusMessage status =
             serialization::ProtocolMessageCodec::decodeChainStatusMessage(
-                crypto::hexDecode(encoded)
-            );
-        // One spelling per status: uppercase hex is refused.
-        if (!status.isValid() || encode(status) != payload) {
-            return std::nullopt;
-        }
-        return status;
+                std::vector<unsigned char>(payload.begin(), payload.end()));
+        return status.isValid() ? std::optional(status) : std::nullopt;
     } catch (...) {
         return std::nullopt;
     }

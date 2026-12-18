@@ -4,6 +4,7 @@
 #include "economics/ValidationWorkRecord.hpp"
 #include "economics/ValidatorScoreRecord.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -38,14 +39,14 @@ work(const std::string &validator, std::uint64_t epoch, std::uint32_t weight,
      ValidationWorkResult result = ValidationWorkResult::ACCEPTED) {
   return ValidationWorkRecord(
       validator, epoch, ValidationWorkType::VALIDATE_BLOCK, result,
-      "target-" + evidenceHash, evidenceHash, weight, kTimestamp);
+      nodo::test::testHash("target-" + evidenceHash), nodo::test::testHash(evidenceHash), weight, kTimestamp);
 }
 
 ValidatorScoreRecord score(const std::string &validator, std::uint64_t epoch,
                            std::int32_t previousScore, std::int32_t newScore) {
   return ValidatorScoreRecord(validator, epoch, previousScore, newScore,
                               ValidatorScoreReason::CONSISTENT_VALIDATION,
-                              "score-evidence-" + validator, kTimestamp);
+                              nodo::test::testHash("score-evidence-" + validator), kTimestamp);
 }
 
 void testDistributorCreatesGenesisRewardsFromAcceptedWork() {
@@ -66,7 +67,7 @@ void testDistributorCreatesGenesisRewardsFromAcceptedWork() {
   const EpochRewardDistribution distribution =
       EpochRewardDistributor::distribute(
           1, 10, 20, Amount::fromNodo(36500), Amount::fromNodo(10), 100, policy,
-          workRecords, scoreRecords, "accepted-block-hash", kTimestamp);
+          workRecords, scoreRecords, nodo::test::testHash("accepted-block-hash"), kTimestamp);
 
   requireCondition(distribution.isValid(),
                    "Epoch reward distribution should be valid.");
@@ -112,7 +113,7 @@ void testDistributorCreatesGenesisRewardsFromAcceptedWork() {
   requireCondition(rewards[0].policyVersion() == policy.policyVersion(),
                    "GenesisReward policy version mismatch.");
 
-  requireCondition(rewards[0].acceptedBlockHash() == "accepted-block-hash",
+  requireCondition(rewards[0].acceptedBlockHash() == nodo::test::testHash("accepted-block-hash"),
                    "GenesisReward accepted block hash mismatch.");
 
   requireCondition(rewards[0].isValid(),
@@ -133,7 +134,7 @@ void testDistributorUsesBootstrapCapWhenSupplyIsZero() {
       EpochRewardDistributor::distribute(1, 0, 5, Amount::fromRawUnits(0),
                                          Amount::fromRawUnits(0), 100, policy,
                                          workRecords, scoreRecords,
-                                         "bootstrap-block-hash", kTimestamp);
+                                         nodo::test::testHash("bootstrap-block-hash"), kTimestamp);
 
   requireCondition(distribution.protectionEpoch().emissionCap() ==
                        Amount::fromNodo(100),
@@ -169,7 +170,7 @@ void testDistributorRejectsDuplicateAcceptedEvidence() {
   try {
     (void)EpochRewardDistributor::distribute(
         1, 0, 10, Amount::fromNodo(36500), Amount::fromRawUnits(0), 100, policy,
-        workRecords, scoreRecords, "accepted-block-hash", kTimestamp);
+        workRecords, scoreRecords, nodo::test::testHash("accepted-block-hash"), kTimestamp);
   } catch (const std::exception &) {
     rejected = true;
   }
@@ -189,7 +190,7 @@ void testDistributorDoesNotRewardValidatorsWithoutScore() {
   const EpochRewardDistribution distribution =
       EpochRewardDistributor::distribute(
           1, 0, 10, Amount::fromNodo(36500), Amount::fromRawUnits(0), 100,
-          policy, workRecords, scoreRecords, "accepted-block-hash", kTimestamp);
+          policy, workRecords, scoreRecords, nodo::test::testHash("accepted-block-hash"), kTimestamp);
 
   requireCondition(distribution.validatorRewards().empty(),
                    "Validator without score should not receive minted reward.");
@@ -216,7 +217,7 @@ void testDistributorRejectsInvalidInputs() {
   try {
     (void)EpochRewardDistributor::distribute(
         1, 10, 9, Amount::fromNodo(36500), Amount::fromRawUnits(0), 100, policy,
-        workRecords, scoreRecords, "accepted-block-hash", kTimestamp);
+        workRecords, scoreRecords, nodo::test::testHash("accepted-block-hash"), kTimestamp);
   } catch (const std::exception &) {
     rejected = true;
   }
@@ -230,7 +231,7 @@ void testDistributorRejectsInvalidInputs() {
   try {
     (void)EpochRewardDistributor::distribute(
         1, 0, 10, Amount::fromNodo(36500), Amount::fromRawUnits(0), 0, policy,
-        workRecords, scoreRecords, "accepted-block-hash", kTimestamp);
+        workRecords, scoreRecords, nodo::test::testHash("accepted-block-hash"), kTimestamp);
   } catch (const std::exception &) {
     rejected = true;
   }
@@ -255,7 +256,7 @@ void testDistributorCalculatesProportionalRewardsForParticipation() {
       EpochRewardDistributor::distribute(
           1, 10, 20, Amount::fromNodo(36500), Amount::fromRawUnits(0),
           150, // total target work
-          policy, workRecords, scoreRecords, "accepted-block-hash", kTimestamp);
+          policy, workRecords, scoreRecords, nodo::test::testHash("accepted-block-hash"), kTimestamp);
 
   requireCondition(distribution.isValid(), "Distribution should be valid.");
 

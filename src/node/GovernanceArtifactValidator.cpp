@@ -54,7 +54,7 @@ ArtifactValidationResult GovernanceArtifactValidator::validate(
                 static_cast<std::uint64_t>(replayed.execution.governance.approvedProposalCount()),
                 static_cast<std::uint64_t>(replayed.execution.governance.executableProposalCount(block.index() + 1)),
                 static_cast<std::uint64_t>(replayed.execution.governance.executedProposalCount()),
-                replayed.execution.governance.serialize()
+                replayed.execution.governance.digest()
             );
 
         if (!Governance::sameSummary(expectedGovernanceSummary, artifact.governanceSummary())) {

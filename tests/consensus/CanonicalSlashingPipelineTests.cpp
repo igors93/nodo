@@ -15,7 +15,6 @@
 #include "node/RuntimeAccountStateBuilder.hpp"
 #include "p2p/GossipMesh.hpp"
 #include "p2p/LoopbackTransport.hpp"
-#include "serialization/BlockCodec.hpp"
 
 #include <iostream>
 #include <memory>
@@ -142,8 +141,8 @@ void testEvidenceIsFinalizedByTheNextBlock() {
                   core::LedgerRecordType::SLASHING_EVIDENCE,
           "The next block must contain the explicit slashing evidence record.");
 
-  const core::Block restored = serialization::BlockCodec::deserialize(
-      evidenceCandidate.block().serialize());
+  const core::Block restored = core::Block::decode(
+      evidenceCandidate.block().encode());
   require(restored.hash() == evidenceCandidate.block().hash(),
           "The evidence block must survive canonical serialization.");
 

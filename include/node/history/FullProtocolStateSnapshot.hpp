@@ -2,6 +2,7 @@
 #define NODO_NODE_HISTORY_FULL_PROTOCOL_STATE_SNAPSHOT_HPP
 
 #include "config/HistoryParameters.hpp"
+#include "crypto/Hash256.hpp"
 #include "config/NetworkParameters.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "node/FastSyncSnapshot.hpp"
@@ -36,8 +37,6 @@ class NodeRuntime;
  */
 class FullProtocolStateSnapshot {
 public:
-  static constexpr const char *SCHEMA = "NODO_FULL_PROTOCOL_STATE_SNAPSHOT_V1";
-  static constexpr const char *WINDOW_SCHEMA = "NODO_VALIDATOR_SET_WINDOW_V1";
 
   FullProtocolStateSnapshot();
   FullProtocolStateSnapshot(FastSyncSnapshot state,
@@ -50,13 +49,13 @@ public:
   // First height whose validator set a snapshot at `height` must carry.
   static std::uint64_t consensusWindowStart(std::uint64_t height);
 
-  std::string consensusContextDigest() const;
+  crypto::Hash256 consensusContextDigest() const;
   std::vector<unsigned char> encode() const;
   static FullProtocolStateSnapshot decode(const std::vector<unsigned char> &bytes,
                                           std::uint64_t maxBytes);
 
-  std::string digest(std::uint32_t chunkBytes) const;
-  static std::string digestOfEncoding(const std::vector<unsigned char> &encoded,
+  crypto::Hash256 digest(std::uint32_t chunkBytes) const;
+  static crypto::Hash256 digestOfEncoding(const std::vector<unsigned char> &encoded,
                                       std::uint32_t chunkBytes);
 
   // Decoded protocol replay state. Throws if a domain fails strict decoding.

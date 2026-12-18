@@ -90,7 +90,7 @@ FinalizedArtifactGossipAdmissionResult FinalizedArtifactGossipAdmission::admit(
 
   consensus::FinalizedBlockRecord record;
   try {
-    record = consensus::FinalizedBlockRecord::deserialize(envelope.payload());
+    record = consensus::FinalizedBlockRecord::decode(envelope.payload());
   } catch (const std::exception &error) {
     return FinalizedArtifactGossipAdmissionResult::rejected(
         FinalizedArtifactGossipAdmissionStatus::MALFORMED_PAYLOAD,

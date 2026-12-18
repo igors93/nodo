@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::core {
@@ -49,7 +50,7 @@ public:
         utils::Amount fee,
         std::uint64_t nonce,
         std::int64_t timestamp,
-        std::vector<std::string> inputCoinLotIds
+        std::vector<crypto::Hash256> inputCoinLotIds
     );
 
     Transaction(
@@ -73,7 +74,7 @@ public:
     std::int64_t timestamp() const;
     const std::string& data() const;
 
-    const std::vector<std::string>& inputCoinLotIds() const;
+    const std::vector<crypto::Hash256>& inputCoinLotIds() const;
     bool hasExplicitInputCoinLotIds() const;
 
     bool hasSignatureBundle() const;
@@ -88,10 +89,8 @@ public:
     void attachSignatureBundle(const crypto::SignatureBundle& signatureBundle);
 
     /*
-     * Deterministic payload used for transaction signing.
-     *
-     * Security rule:
-     * This payload must not include the signature itself.
+     * Canonical bytes of every field except the signature: the preimage of
+     * both the transaction ID, H("TXID", payload), and the signature.
      */
     std::string signingPayload() const;
 
@@ -107,12 +106,10 @@ public:
      */
     Transaction& withChainId(std::string chainId);
 
-    /*
-     * Full deterministic serialization.
-     *
-     * This includes the transaction id and signatures.
-     */
-    std::string serialize() const;
+    // Canonical bytes: signingPayload() || optional<signature bundle>. The ID
+    // is always derived from the bytes, so it is never part of them.
+    static constexpr std::size_t MAX_ENCODED_BYTES = 262144;
+    std::string encode() const;
 
     /* Validates structure and cryptographic policy. */
     bool isStructurallyValid(
@@ -124,8 +121,8 @@ public:
         const std::string& signingPayload
     );
 
-    /* Rebuilds the complete, canonical transaction including signatures. */
-    static Transaction deserialize(const std::string& serialized);
+    // Throws for anything but the canonical bytes of one transaction.
+    static Transaction decode(std::string_view bytes);
 
     /*
      * Verifies the authorization that permits this transaction to mutate
@@ -148,7 +145,7 @@ private:
     utils::Amount m_fee;
     std::uint64_t m_nonce;
     std::int64_t m_timestamp;
-    std::vector<std::string> m_inputCoinLotIds;
+    std::vector<crypto::Hash256> m_inputCoinLotIds;
     std::string m_data;
     std::string m_chainId;
     crypto::SignatureBundle m_signatureBundle;

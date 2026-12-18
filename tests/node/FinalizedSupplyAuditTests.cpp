@@ -37,7 +37,7 @@ nodo::economics::BurnRecord feeBurn(
     std::int64_t rawUnits
 ) {
     return nodo::economics::BurnRecord(
-        "fee-burn-" + std::to_string(height),
+        nodo::test::testHash("fee-burn-" + std::to_string(height)),
         height,
         0,
         "nodo_fee_pool",
@@ -73,14 +73,14 @@ nodo::core::LedgerRecord blockLedgerRecord(
         "source-block-hash-" + std::to_string(height);
 
     const nodo::economics::MintRecord mint(
-        "block-mint-" + std::to_string(height),
-        "block-auth-" + std::to_string(height),
+        nodo::test::testHash("block-mint-" + std::to_string(height)),
+        nodo::test::testHash("block-auth-" + std::to_string(height)),
         "nodo_finalized_supply_audit_recipient",
         Amount::fromRawUnits(1),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
         0,
         height,
-        nodo::test::testHashText(blockHash),
+        nodo::test::testHash(blockHash),
         timestamp
     );
 
@@ -95,6 +95,13 @@ nodo::core::Block testBlock(
 ) {
     const std::int64_t timestamp =
         1900000000 + static_cast<std::int64_t>(height);
+
+    if (height == 0) {
+        return nodo::core::Block::createGenesisBlock(
+            {blockLedgerRecord(height, timestamp)},
+            timestamp
+        );
+    }
 
     return nodo::core::Block(
         height,

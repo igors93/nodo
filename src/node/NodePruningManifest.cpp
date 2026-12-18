@@ -28,20 +28,6 @@ std::optional<crypto::Hash256> snapshotDigestFromText(const std::string &text) {
   return crypto::Hash256::parseHex(text, "snapshotBoundaryDigest");
 }
 
-bool isHashLike(const std::string &value) {
-  if (value.size() != 64)
-    return false;
-  bool nonZero = false;
-  for (char c : value) {
-    const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-    if (!ok)
-      return false;
-    if (c != '0')
-      nonZero = true;
-  }
-  return nonZero;
-}
-
 std::uint64_t parseU64(const serialization::KeyValueFileDocument &doc,
                        const std::string &key) {
   const std::string value = doc.requireField(key);
@@ -106,13 +92,13 @@ NodePruningMode parseMode(const std::string &value) {
 
 NodePruningManifest::NodePruningManifest()
     : m_config(NodePruningConfig::archiveMode()), m_chainId(""),
-      m_genesisConfigId(""), m_latestHeight(0), m_latestBlockHash(),
+      m_genesisConfigId(), m_latestHeight(0), m_latestBlockHash(),
       m_latestStateRoot(), m_retainFromHeight(0), m_snapshotBoundaryHeight(0),
       m_snapshotBoundaryDigest(), m_prunedBlockArtifactCount(0),
       m_prunedSnapshotCount(0), m_updatedAt(0) {}
 
 NodePruningManifest::NodePruningManifest(
-    NodePruningConfig config, std::string chainId, std::string genesisConfigId,
+    NodePruningConfig config, std::string chainId, crypto::Hash256 genesisConfigId,
     std::uint64_t latestHeight, crypto::Hash256 latestBlockHash,
     crypto::Hash256 latestStateRoot, std::uint64_t retainFromHeight,
     std::uint64_t snapshotBoundaryHeight,
@@ -134,7 +120,7 @@ const NodePruningConfig &NodePruningManifest::config() const {
   return m_config;
 }
 const std::string &NodePruningManifest::chainId() const { return m_chainId; }
-const std::string &NodePruningManifest::genesisConfigId() const {
+const crypto::Hash256&NodePruningManifest::genesisConfigId() const {
   return m_genesisConfigId;
 }
 std::uint64_t NodePruningManifest::latestHeight() const {
@@ -175,7 +161,7 @@ bool NodePruningManifest::isPruned() const {
 
 bool NodePruningManifest::isValid() const {
   if (!m_config.isValid() || !isSafeScalar(m_chainId) ||
-      !isHashLike(m_genesisConfigId) || m_latestBlockHash.isZero() ||
+      m_genesisConfigId.isZero() || m_latestBlockHash.isZero() ||
       m_latestStateRoot.isZero() || m_updatedAt <= 0) {
     return false;
   }
@@ -204,7 +190,7 @@ std::string NodePruningManifest::serialize() const {
   oss << "NodePruningManifest{"
       << "mode=" << nodePruningModeToString(m_config.mode())
       << ";retainEpochs=" << m_config.retainEpochs() << ";chainId=" << m_chainId
-      << ";genesisConfigId=" << m_genesisConfigId
+      << ";genesisConfigId=" << m_genesisConfigId.toHex()
       << ";latestHeight=" << m_latestHeight
       << ";latestBlockHash=" << m_latestBlockHash.toHex()
       << ";latestStateRoot=" << m_latestStateRoot.toHex()
@@ -223,7 +209,7 @@ std::string NodePruningManifest::toFileContents() const {
       {{"mode", nodePruningModeToString(m_config.mode())},
        {"retainEpochs", std::to_string(m_config.retainEpochs())},
        {"chainId", m_chainId},
-       {"genesisConfigId", m_genesisConfigId},
+       {"genesisConfigId", m_genesisConfigId.toHex()},
        {"latestHeight", std::to_string(m_latestHeight)},
        {"latestBlockHash", m_latestBlockHash.toHex()},
        {"latestStateRoot", m_latestStateRoot.toHex()},
@@ -257,7 +243,7 @@ NodePruningManifest::fromFileContents(const std::string &contents) {
   }
 
   NodePruningManifest manifest(
-      config, doc.requireField("chainId"), doc.requireField("genesisConfigId"),
+      config, doc.requireField("chainId"), doc.requireHash("genesisConfigId"),
       parseU64(doc, "latestHeight"),
       crypto::Hash256::parseHex(doc.requireField("latestBlockHash"),
                                 "latestBlockHash"),

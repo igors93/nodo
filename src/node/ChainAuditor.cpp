@@ -215,13 +215,7 @@ ChainAuditResult auditImpl(const RuntimeStateLoadResult &load,
       // recomputed digest is non-empty and internally consistent.
       // A corrupted artifact would produce an empty or mismatched digest.
       if (artifact.isValid()) {
-        const std::string recomputed = artifact.artifactDigest();
-        if (recomputed.empty()) {
-          return ChainAuditResult::failed(
-              "chain audit: artifact at block " +
-              std::to_string(artifact.block().index()) +
-              " produced an empty digest");
-        }
+        const crypto::Hash256 recomputed = artifact.artifactDigest();
         // If a second recomputation differs, the artifact is unstable.
         if (artifact.artifactDigest() != recomputed) {
           return ChainAuditResult::failed(
@@ -469,7 +463,7 @@ ChainAuditResult auditImpl(const RuntimeStateLoadResult &load,
       // addresses, proposal IDs, or payment amounts behind a matching sum.
       if (crypto::KeyEncryptionPolicy::isOfficialNetwork(
               manifest.networkName()) &&
-          persistedTreasuryReport.spendRecordsDigest().empty()) {
+          persistedTreasuryReport.spendRecordsDigest().isZero()) {
         return ChainAuditResult::failed(
             "chain audit: treasury report on official network '" +
             manifest.networkName() +
@@ -515,17 +509,14 @@ ChainAuditResult auditImpl(const RuntimeStateLoadResult &load,
   const auto &artifacts = load.loadedArtifacts();
   if (!artifacts.empty()) {
     const FinalizedBlockArtifact &latest = artifacts.back();
-    // The assignment document is textual; its seed is the canonical hex text
-    // of the finalized tip ID.
-    const std::string seedDigest = manifest.latestBlockHash().toHex();
+    const crypto::Hash256 seedDigest = manifest.latestBlockHash();
     const std::vector<std::string> validatorAddresses =
         runtime.validatorRegistry().activeValidatorAddresses();
 
-    if (!seedDigest.empty() && !validatorAddresses.empty()) {
-      const std::string assignmentId = "chain-audit-assignment:" + seedDigest;
+    if (!seedDigest.isZero() && !validatorAddresses.empty()) {
       const AuditAssignment assignment =
           AuditAssignmentCalculator::buildAssignment(
-              assignmentId, manifest.latestBlockHeight(), 0,
+              manifest.latestBlockHeight(), 0,
               AuditAssignmentTargetType::BLOCK_ARTIFACT,
               latest.artifactDigest(), seedDigest, validatorAddresses);
       if (assignment.isValid()) {

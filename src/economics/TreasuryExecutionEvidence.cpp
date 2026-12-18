@@ -1,4 +1,5 @@
 #include "economics/TreasuryExecutionEvidence.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <utility>
@@ -6,7 +7,7 @@
 namespace nodo::economics {
 
 TreasuryExecutionEvidence::TreasuryExecutionEvidence()
-    : m_evidenceId(""), m_proposal(), m_approval(), m_policy(),
+    : m_evidenceId(), m_proposal(), m_approval(), m_policy(),
       m_treasuryAccountBefore(), m_currentBlockHeight(0),
       m_epochSpentSoFar(utils::Amount::fromRawUnits(0)), m_spendRecord(),
       m_createdAt(0), m_hasGovernanceContext(false), m_governanceContext(),
@@ -15,7 +16,7 @@ TreasuryExecutionEvidence::TreasuryExecutionEvidence()
           "TreasuryExecutionEvidence: default-constructed, not valid.") {}
 
 TreasuryExecutionEvidence::TreasuryExecutionEvidence(
-    std::string evidenceId, TreasuryProposal proposal,
+    crypto::Hash256 evidenceId, TreasuryProposal proposal,
     TreasuryApproval approval, TreasuryPolicy policy,
     TreasuryAccount treasuryAccountBefore, std::uint64_t currentBlockHeight,
     utils::Amount epochSpentSoFar, TreasurySpendRecord spendRecord,
@@ -30,7 +31,7 @@ TreasuryExecutionEvidence::TreasuryExecutionEvidence(
       m_rejectionReason("") {}
 
 TreasuryExecutionEvidence::TreasuryExecutionEvidence(
-    std::string evidenceId, TreasuryProposal proposal,
+    crypto::Hash256 evidenceId, TreasuryProposal proposal,
     TreasuryApproval approval, TreasuryPolicy policy,
     TreasuryAccount treasuryAccountBefore, std::uint64_t currentBlockHeight,
     utils::Amount epochSpentSoFar, TreasurySpendRecord spendRecord,
@@ -44,7 +45,7 @@ TreasuryExecutionEvidence::TreasuryExecutionEvidence(
       m_governanceContext(std::move(governanceContext)), m_validated(false),
       m_valid(false), m_rejectionReason("") {}
 
-const std::string &TreasuryExecutionEvidence::evidenceId() const {
+const crypto::Hash256&TreasuryExecutionEvidence::evidenceId() const {
   return m_evidenceId;
 }
 const TreasuryProposal &TreasuryExecutionEvidence::proposal() const {
@@ -99,7 +100,7 @@ const std::string &TreasuryExecutionEvidence::rejectionReason() const {
 void TreasuryExecutionEvidence::validate() const {
   m_validated = true;
 
-  if (m_evidenceId.empty()) {
+  if (m_evidenceId.isZero()) {
     m_valid = false;
     m_rejectionReason = "TreasuryExecutionEvidence: evidenceId is empty.";
     return;
@@ -152,9 +153,9 @@ void TreasuryExecutionEvidence::validate() const {
   if (m_spendRecord.proposalId() != m_proposal.proposalId()) {
     m_valid = false;
     m_rejectionReason = "TreasuryExecutionEvidence: spendRecord.proposalId='" +
-                        m_spendRecord.proposalId() +
+                        m_spendRecord.proposalId().toHex() +
                         "' does not match proposal.proposalId='" +
-                        m_proposal.proposalId() + "'.";
+                        m_proposal.proposalId().toHex() + "'.";
     return;
   }
 
@@ -209,9 +210,9 @@ void TreasuryExecutionEvidence::validate() const {
   if (m_approval.proposalId() != m_proposal.proposalId()) {
     m_valid = false;
     m_rejectionReason = "TreasuryExecutionEvidence: approval.proposalId='" +
-                        m_approval.proposalId() +
+                        m_approval.proposalId().toHex() +
                         "' does not match proposal.proposalId='" +
-                        m_proposal.proposalId() + "'.";
+                        m_proposal.proposalId().toHex() + "'.";
     return;
   }
 
@@ -242,27 +243,26 @@ void TreasuryExecutionEvidence::validate() const {
   m_rejectionReason = "";
 }
 
-std::string TreasuryExecutionEvidence::serialize() const {
-  std::ostringstream oss;
-  oss << "TreasuryExecutionEvidence{"
-      << "evidenceId=" << m_evidenceId
-      << ";currentBlockHeight=" << m_currentBlockHeight
-      << ";epochSpentSoFarRawUnits=" << m_epochSpentSoFar.rawUnits()
-      << ";createdAt=" << m_createdAt
-      << ";hasGovernanceContext=" << (m_hasGovernanceContext ? "1" : "0")
-      << ";proposal=" << m_proposal.serialize()
-      << ";approval=" << m_approval.serialize()
-      << ";policy=" << m_policy.serialize()
-      << ";treasuryAccountBefore=" << m_treasuryAccountBefore.serialize()
-      << ";spend=" << m_spendRecord.serialize();
-
+std::string TreasuryExecutionEvidence::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeHash(m_evidenceId);
+  writer.writeString(m_proposal.encode());
+  writer.writeString(m_approval.encode());
+  writer.writeString(m_policy.encode());
+  writer.writeString(m_treasuryAccountBefore.encode());
+  writer.writeUInt64(m_currentBlockHeight);
+  writer.writeInt64(m_epochSpentSoFar.rawUnits());
+  writer.writeString(m_spendRecord.encode());
+  writer.writeInt64(m_createdAt);
+  writer.writeBool(m_hasGovernanceContext);
   if (m_hasGovernanceContext) {
-    oss << ";governanceLifecycle="
-        << m_governanceContext.governanceLifecycle.serialize();
+    writer.writeString(m_governanceContext.governanceLifecycle.encode());
   }
+  return writer.byteString();
+}
 
-  oss << "}";
-  return oss.str();
+crypto::Hash256 TreasuryExecutionEvidence::digest() const {
+  return crypto::taggedHash("ECONOMICS/TreasuryExecutionEvidence", encode());
 }
 
 } // namespace nodo::economics

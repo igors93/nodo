@@ -1,4 +1,5 @@
 #include "node/RewardDistribution.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
 #include <set>
@@ -108,19 +109,19 @@ bool RewardDistribution::isValid() const {
     }
 }
 
-std::string RewardDistribution::serialize() const {
-    std::ostringstream oss;
+std::string RewardDistribution::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_validatorAddress);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeInt64(m_totalReward.rawUnits());
+  writer.writeInt64(m_liquidReward.rawUnits());
+  writer.writeInt64(m_lockedReward.rawUnits());
+  writer.writeString(m_reason);
+  return writer.byteString();
+}
 
-    oss << "RewardDistribution{"
-        << "validatorAddress=" << m_validatorAddress
-        << ";blockHeight=" << m_blockHeight
-        << ";totalRewardRawUnits=" << m_totalReward.rawUnits()
-        << ";liquidRewardRawUnits=" << m_liquidReward.rawUnits()
-        << ";lockedRewardRawUnits=" << m_lockedReward.rawUnits()
-        << ";reason=" << m_reason
-        << "}";
-
-    return oss.str();
+crypto::Hash256 RewardDistribution::digest() const {
+  return crypto::taggedHash("AUDIT/RewardDistribution", encode());
 }
 
 std::vector<RewardDistribution> RewardDistributionCalculator::buildForVoters(
@@ -259,7 +260,7 @@ bool RewardDistributionCalculator::sameDistributions(
     }
 
     for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].serialize() != right[index].serialize()) {
+        if (left[index].encode() != right[index].encode()) {
             return false;
         }
     }

@@ -108,7 +108,7 @@ node::RuntimeStateLoadResult runtimeWithOneDelta(
         node::MonetaryFirewall::genesisSupply(genesis);
 
     const economics::BurnRecord burn(
-        "per-record-audit-test", 1, 0, "fee_pool",
+        nodo::test::testHash("per-record-audit-test"), 1, 0, "fee_pool",
         utils::Amount::fromRawUnits(100),
         "fee burn",
         economics::BurnType::FEE_BURN
@@ -228,7 +228,7 @@ void testDuplicateSlashEvidenceAcrossArtifactsIsRejected() {
         true,
         "SLASH",
         node::SlashingEvidence::RISK_CONTAINMENT_EVIDENCE_REASON,
-        "evidence-digest-001"
+        nodo::test::testHash("evidence-digest-001")
     );
 
     const std::vector<node::FinalizedBlockArtifact> artifacts = {
@@ -263,7 +263,7 @@ void testSlashEvidenceSummaryCountMismatchIsRejected() {
         0,   // maxSeverityScore (â‰¤ 1000)
         utils::Amount::fromRawUnits(0),
         node::SlashingEvidence::SLASHING_SUMMARY_REASON,
-        "prep-digest"   // non-empty required when evidenceCount > 0
+        nodo::test::testHash("prep-digest")   // non-empty required when evidenceCount > 0
     );
 
     const node::ValidatorRiskEvidenceRecord oneRecord(
@@ -274,7 +274,7 @@ void testSlashEvidenceSummaryCountMismatchIsRejected() {
         false,
         "WARN",
         node::SlashingEvidence::RISK_CONTAINMENT_EVIDENCE_REASON,
-        "evidence-digest-b"
+        nodo::test::testHash("evidence-digest-b")
     );
 
     const std::vector<node::FinalizedBlockArtifact> artifacts = {
@@ -313,7 +313,7 @@ void testValidatorLifecycleSummaryCountMismatchIsRejected() {
         utils::Amount::fromRawUnits(0),
         utils::Amount::fromRawUnits(0),
         node::ValidatorLifecycle::SUMMARY_REASON,
-        "epoch-digest"               // non-empty required for active summary
+        nodo::test::testHash("epoch-digest")               // non-empty required for active summary
     );
 
     const std::vector<node::FinalizedBlockArtifact> artifacts = {

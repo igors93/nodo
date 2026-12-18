@@ -40,6 +40,9 @@ public:
                             const crypto::Hash256& expectedRoot,
                             const MerkleProof& proof);
 
+    // H("SMT-NODE", left[32] || right[32]). An absent leaf is H("SMT-EMPTY", "").
+    static crypto::Hash256 hashNode(const crypto::Hash256& left,
+                                    const crypto::Hash256& right);
     const crypto::Hash256& defaultHash(int level) const;
     std::size_t size() const { return m_size; }
     std::size_t nodeCount() const;

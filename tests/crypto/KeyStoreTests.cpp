@@ -198,7 +198,7 @@ void testRejectsMalformedKeyFile() {
 
     {
         std::ofstream output(KeyStore::keyFilePath(path, "local-user"), std::ios::trunc);
-        output << "NODO_KEY_FILE_V3\n"
+        output << "NODO_KEY_FILE_V4\n"
                << "keyId=local-user\n"
                << "algorithm=CLASSIC_ED25519\n"
                << "suite=NODO_CRYPTO_SUITE_V1\n"

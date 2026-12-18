@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_VALIDATOR_NETWORK_POLICY_HPP
 #define NODO_NODE_VALIDATOR_NETWORK_POLICY_HPP
 
+#include "crypto/Hash256.hpp"
 #include "node/ValidatorContainmentDecision.hpp"
 
 #include <cstdint>
@@ -24,7 +25,7 @@ public:
         std::string consensusPolicy,
         bool requiresManualReview,
         std::string reason,
-        std::string sourceContainmentDigest
+        crypto::Hash256 sourceContainmentDigest
     );
 
     const std::string& validatorAddress() const;
@@ -37,10 +38,13 @@ public:
     const std::string& consensusPolicy() const;
     bool requiresManualReview() const;
     const std::string& reason() const;
-    const std::string& sourceContainmentDigest() const;
+    const crypto::Hash256& sourceContainmentDigest() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/ValidatorNetworkPolicy", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_validatorAddress;
@@ -53,7 +57,7 @@ private:
     std::string m_consensusPolicy;
     bool m_requiresManualReview;
     std::string m_reason;
-    std::string m_sourceContainmentDigest;
+    crypto::Hash256 m_sourceContainmentDigest;
 };
 
 class ValidatorNetworkPolicyBuilder {
@@ -61,7 +65,7 @@ public:
     static constexpr const char* VALIDATOR_NETWORK_POLICY_REASON =
         "VALIDATOR_NETWORK_POLICY";
 
-    static std::string sourceContainmentDigest(
+    static crypto::Hash256 sourceContainmentDigest(
         const ValidatorContainmentDecision& decision
     );
 

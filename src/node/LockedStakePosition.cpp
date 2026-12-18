@@ -1,4 +1,5 @@
 #include "node/LockedStakePosition.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <limits>
 #include <sstream>
@@ -7,23 +8,13 @@
 
 namespace nodo::node {
 
-namespace {
-
-std::string boolToCanonicalString(
-    bool value
-) {
-    return value ? "true" : "false";
-}
-
-} // namespace
-
 LockedStakePosition::LockedStakePosition()
     : m_ownerAddress(""),
       m_amount(),
       m_createdAtHeight(0),
       m_unlockAtHeight(0),
       m_slashable(false),
-      m_sourceRewardId("") {}
+      m_sourceRewardId() {}
 
 LockedStakePosition::LockedStakePosition(
     std::string ownerAddress,
@@ -31,7 +22,7 @@ LockedStakePosition::LockedStakePosition(
     std::uint64_t createdAtHeight,
     std::uint64_t unlockAtHeight,
     bool slashable,
-    std::string sourceRewardId
+    crypto::Hash256 sourceRewardId
 )
     : m_ownerAddress(std::move(ownerAddress)),
       m_amount(amount),
@@ -60,7 +51,7 @@ bool LockedStakePosition::slashable() const {
     return m_slashable;
 }
 
-const std::string& LockedStakePosition::sourceRewardId() const {
+const crypto::Hash256& LockedStakePosition::sourceRewardId() const {
     return m_sourceRewardId;
 }
 
@@ -76,47 +67,32 @@ bool LockedStakePosition::isValid() const {
            m_amount.isPositive() &&
            m_createdAtHeight > 0 &&
            m_unlockAtHeight > m_createdAtHeight &&
-           !m_sourceRewardId.empty();
+           !m_sourceRewardId.isZero();
 }
 
-std::string LockedStakePosition::serialize() const {
-    std::ostringstream oss;
-
-    oss << "LockedStakePosition{"
-        << "ownerAddress=" << m_ownerAddress
-        << ";amountRawUnits=" << m_amount.rawUnits()
-        << ";createdAtHeight=" << m_createdAtHeight
-        << ";unlockAtHeight=" << m_unlockAtHeight
-        << ";slashable=" << boolToCanonicalString(m_slashable)
-        << ";sourceRewardId=" << m_sourceRewardId
-        << "}";
-
-    return oss.str();
+std::string LockedStakePosition::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_ownerAddress);
+  writer.writeInt64(m_amount.rawUnits());
+  writer.writeUInt64(m_createdAtHeight);
+  writer.writeUInt64(m_unlockAtHeight);
+  writer.writeBool(m_slashable);
+  writer.writeHash(m_sourceRewardId);
+  return writer.byteString();
 }
 
-std::string LockedStakePositionBuilder::sourceRewardId(
+crypto::Hash256 LockedStakePosition::digest() const {
+  return crypto::taggedHash("AUDIT/LockedStakePosition", encode());
+}
+
+crypto::Hash256 LockedStakePositionBuilder::sourceRewardId(
     const RewardDistribution& rewardDistribution
 ) {
     if (!rewardDistribution.isValid()) {
         throw std::invalid_argument("Cannot build locked stake source id from invalid reward distribution.");
     }
 
-    std::ostringstream oss;
-
-    oss << "reward:"
-        << rewardDistribution.blockHeight()
-        << ":"
-        << rewardDistribution.validatorAddress()
-        << ":"
-        << rewardDistribution.totalReward().rawUnits()
-        << ":"
-        << rewardDistribution.liquidReward().rawUnits()
-        << ":"
-        << rewardDistribution.lockedReward().rawUnits()
-        << ":"
-        << rewardDistribution.reason();
-
-    return oss.str();
+    return rewardDistribution.digest();
 }
 
 LockedStakePosition LockedStakePositionBuilder::buildFromRewardDistribution(
@@ -201,7 +177,7 @@ bool LockedStakePositionBuilder::samePositions(
     }
 
     for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].serialize() != right[index].serialize()) {
+        if (left[index].encode() != right[index].encode()) {
             return false;
         }
     }

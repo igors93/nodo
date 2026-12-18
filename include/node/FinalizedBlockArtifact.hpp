@@ -121,9 +121,10 @@ public:
   bool isValid() const;
   std::string serialize() const;
 
-  // Returns a deterministic digest covering every finalized artifact section.
-  // Used by DataAvailabilityChallenge and audit assignments.
-  std::string artifactDigest() const;
+  // H("FINALIZED-ARTIFACT", canonical bytes of every section, including the
+  // certificate and the evidence). Used by DataAvailabilityChallenge and audit
+  // assignments. Throws std::logic_error for an artifact without a block.
+  crypto::Hash256 artifactDigest() const;
 
 private:
   std::optional<core::Block> m_block;

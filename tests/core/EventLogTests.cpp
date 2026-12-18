@@ -1,5 +1,6 @@
 #include "core/EventLog.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -25,7 +26,7 @@ void requireCondition(
 
 void testTransferFactoryMethod() {
     const EventLog event = EventLog::transfer(
-        "tx-001", "alice", "bob",
+        nodo::test::testHash("tx-001"), "alice", "bob",
         Amount::fromRawUnits(500), 42, kTimestamp
     );
 
@@ -34,7 +35,7 @@ void testTransferFactoryMethod() {
         "transfer() factory should produce TRANSFER event type."
     );
     requireCondition(
-        event.transactionId() == "tx-001",
+        event.transactionId() == nodo::test::testHash("tx-001"),
         "transaction id should match."
     );
     requireCondition(
@@ -61,7 +62,7 @@ void testTransferFactoryMethod() {
 
 void testStakeDepositedFactoryMethod() {
     const EventLog event = EventLog::stakeDeposited(
-        "tx-002", "carol",
+        nodo::test::testHash("tx-002"), "carol",
         Amount::fromRawUnits(1000), 100, kTimestamp + 1
     );
 
@@ -81,7 +82,7 @@ void testStakeDepositedFactoryMethod() {
 
 void testValidatorRegisteredFactoryMethod() {
     const EventLog event = EventLog::validatorRegistered(
-        "tx-003", "dave", 200, kTimestamp + 2
+        nodo::test::testHash("tx-003"), "dave", 200, kTimestamp + 2
     );
 
     requireCondition(
@@ -96,7 +97,7 @@ void testValidatorRegisteredFactoryMethod() {
 
 void testGovernanceProposedFactoryMethod() {
     const EventLog event = EventLog::governanceProposed(
-        "tx-004", "erin", "proposal-99", 300, kTimestamp + 3
+        nodo::test::testHash("tx-004"), "erin", "proposal-99", 300, kTimestamp + 3
     );
 
     requireCondition(
@@ -115,7 +116,7 @@ void testGovernanceProposedFactoryMethod() {
 
 void testGovernanceExecutedFactoryMethod() {
     const EventLog event = EventLog::governanceExecuted(
-        "tx-005", "proposal-99", 400, kTimestamp + 4
+        nodo::test::testHash("tx-005"), "proposal-99", 400, kTimestamp + 4
     );
 
     requireCondition(
@@ -130,7 +131,7 @@ void testGovernanceExecutedFactoryMethod() {
 
 void testTokenBurnedFactoryMethod() {
     const EventLog event = EventLog::tokenBurned(
-        "tx-006", "frank",
+        nodo::test::testHash("tx-006"), "frank",
         Amount::fromRawUnits(200), 500, kTimestamp + 5
     );
 
@@ -154,7 +155,7 @@ void testIsValidRejectsDefaultConstructed() {
 
 void testIsValidAcceptsWellFormedEvent() {
     const EventLog event = EventLog::transfer(
-        "tx-valid", "addr-a", "addr-b",
+        nodo::test::testHash("tx-valid"), "addr-a", "addr-b",
         Amount::fromRawUnits(100), 1, kTimestamp
     );
     requireCondition(
@@ -165,29 +166,30 @@ void testIsValidAcceptsWellFormedEvent() {
 
 void testSerializeAndEventHash() {
     const EventLog event = EventLog::transfer(
-        "tx-hash-test", "sender", "receiver",
+        nodo::test::testHash("tx-hash-test"), "sender", "receiver",
         Amount::fromRawUnits(999), 7, kTimestamp + 10
     );
 
-    const std::string serialized = event.serialize();
+    const std::string serialized = event.encode();
     requireCondition(
         !serialized.empty(),
-        "serialize() should produce a non-empty string."
+        "encode() should produce a non-empty binary payload."
     );
     requireCondition(
-        serialized.find("tx-hash-test") != std::string::npos,
-        "Serialized form should contain the transaction id."
+        serialized.find(nodo::test::testHash("tx-hash-test").toBytes()) != std::string::npos,
+        "Encoded form should contain the raw 32-byte transaction id."
     );
     requireCondition(
-        serialized.find("TRANSFER") != std::string::npos,
-        "Serialized form should contain the event type string."
+        serialized.find("tx-hash-test") == std::string::npos &&
+        serialized.find("TRANSFER") == std::string::npos,
+        "Encoded form should not embed textual labels or hex."
     );
 
-    const std::string hash1 = event.eventHash();
-    const std::string hash2 = event.eventHash();
+    const nodo::crypto::Hash256 hash1 = event.eventHash();
+    const nodo::crypto::Hash256 hash2 = event.eventHash();
 
     requireCondition(
-        !hash1.empty(),
+        !hash1.isZero(),
         "eventHash() should produce a non-empty string."
     );
     requireCondition(

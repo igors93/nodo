@@ -33,9 +33,9 @@ BlockProposalResult BlockProposalPhase::propose(
     }
 
     gossip.broadcast(p2p::NetworkMessageType::BLOCK_PROPOSAL,
-                     proposal.serialize(), now);
+                     proposal.encode(), now);
 
-    return BlockProposalResult::ok(proposal.serialize());
+    return BlockProposalResult::ok(proposal.encode());
   } catch (...) {
     return BlockProposalResult::skipped(
         "Exception during proposal signing or broadcast.");

@@ -97,8 +97,8 @@ economics::TreasurySpendRecord
 decodeRecord(const serialization::KeyValueFileDocument &doc, std::size_t index,
              const std::string &prefix) {
   const std::string p = prefix + std::to_string(index) + ".";
-  const std::string spendId = doc.requireField(p + "spendId");
-  const std::string proposalId = doc.requireField(p + "proposalId");
+  const crypto::Hash256 spendId = doc.requireHash(p + "spendId");
+  const crypto::Hash256 proposalId = doc.requireHash(p + "proposalId");
   const std::string recipient = doc.requireField(p + "recipientAddress");
   const std::int64_t amountRaw =
       parseI64(doc.requireField(p + "amountRawUnits"), p + "amountRawUnits");
@@ -145,8 +145,8 @@ void appendRecordFields(
     const std::string &prefix,
     std::vector<std::pair<std::string, std::string>> &fields) {
   const std::string p = prefix + std::to_string(index) + ".";
-  fields.emplace_back(p + "spendId", rec.spendId());
-  fields.emplace_back(p + "proposalId", rec.proposalId());
+  fields.emplace_back(p + "spendId", rec.spendId().toHex());
+  fields.emplace_back(p + "proposalId", rec.proposalId().toHex());
   fields.emplace_back(p + "recipientAddress", rec.recipientAddress());
   fields.emplace_back(p + "amountRawUnits",
                       std::to_string(rec.amount().rawUnits()));
@@ -167,7 +167,7 @@ decodeEvidence(const serialization::KeyValueFileDocument &doc,
                std::size_t index, const std::string &prefix) {
   const std::string p = prefix + std::to_string(index) + ".";
 
-  const std::string evidenceId = doc.requireField(p + "evidenceId");
+  const crypto::Hash256 evidenceId = doc.requireHash(p + "evidenceId");
   const std::uint64_t blockHeight = parseU64(
       doc.requireField(p + "currentBlockHeight"), p + "currentBlockHeight");
   const std::int64_t epochSpentRaw =
@@ -179,7 +179,7 @@ decodeEvidence(const serialization::KeyValueFileDocument &doc,
   // Proposal fields.
   const std::string pp = p + "proposal.";
   economics::TreasuryProposal proposal(
-      doc.requireField(pp + "proposalId"),
+      doc.requireHash(pp + "proposalId"),
       doc.requireField(pp + "recipientAddress"),
       utils::Amount::fromRawUnits(parseI64(
           doc.requireField(pp + "amountRawUnits"), pp + "amountRawUnits")),
@@ -191,11 +191,11 @@ decodeEvidence(const serialization::KeyValueFileDocument &doc,
   // Approval fields.
   const std::string ap = p + "approval.";
   economics::TreasuryApproval approval(
-      doc.requireField(ap + "approvalId"), doc.requireField(ap + "proposalId"),
+      doc.requireHash(ap + "approvalId"), doc.requireHash(ap + "proposalId"),
       parseU64(doc.requireField(ap + "approvedAtBlock"),
                ap + "approvedAtBlock"),
       doc.requireField(ap + "approver"),
-      doc.requireField(ap + "approvalProof"));
+      doc.requireHash(ap + "approvalProof"));
 
   // Policy fields.
   const std::string polp = p + "policy.";
@@ -228,7 +228,7 @@ decodeEvidence(const serialization::KeyValueFileDocument &doc,
   // Spend record: decode sub-fields with explicit spend sub-path.
   const std::string sp = p + "spend.";
   economics::TreasurySpendRecord spend(
-      doc.requireField(sp + "spendId"), doc.requireField(sp + "proposalId"),
+      doc.requireHash(sp + "spendId"), doc.requireHash(sp + "proposalId"),
       doc.requireField(sp + "recipientAddress"),
       utils::Amount::fromRawUnits(parseI64(
           doc.requireField(sp + "amountRawUnits"), sp + "amountRawUnits")),
@@ -328,7 +328,7 @@ void appendEvidenceFields(
     const std::string &prefix,
     std::vector<std::pair<std::string, std::string>> &fields) {
   const std::string p = prefix + std::to_string(index) + ".";
-  fields.emplace_back(p + "evidenceId", ev.evidenceId());
+  fields.emplace_back(p + "evidenceId", ev.evidenceId().toHex());
   fields.emplace_back(p + "currentBlockHeight",
                       std::to_string(ev.currentBlockHeight()));
   fields.emplace_back(p + "epochSpentSoFarRawUnits",
@@ -336,7 +336,7 @@ void appendEvidenceFields(
   fields.emplace_back(p + "createdAt", std::to_string(ev.createdAt()));
 
   const std::string pp = p + "proposal.";
-  fields.emplace_back(pp + "proposalId", ev.proposal().proposalId());
+  fields.emplace_back(pp + "proposalId", ev.proposal().proposalId().toHex());
   fields.emplace_back(pp + "recipientAddress",
                       ev.proposal().recipientAddress());
   fields.emplace_back(pp + "amountRawUnits",
@@ -349,12 +349,12 @@ void appendEvidenceFields(
   fields.emplace_back(pp + "proposer", ev.proposal().proposer());
 
   const std::string ap = p + "approval.";
-  fields.emplace_back(ap + "approvalId", ev.approval().approvalId());
-  fields.emplace_back(ap + "proposalId", ev.approval().proposalId());
+  fields.emplace_back(ap + "approvalId", ev.approval().approvalId().toHex());
+  fields.emplace_back(ap + "proposalId", ev.approval().proposalId().toHex());
   fields.emplace_back(ap + "approvedAtBlock",
                       std::to_string(ev.approval().approvedAtBlock()));
   fields.emplace_back(ap + "approver", ev.approval().approver());
-  fields.emplace_back(ap + "approvalProof", ev.approval().approvalProof());
+  fields.emplace_back(ap + "approvalProof", ev.approval().approvalProof().toHex());
 
   const std::string polp = p + "policy.";
   fields.emplace_back(polp + "policyVersion", ev.policy().policyVersion());
@@ -387,8 +387,8 @@ void appendEvidenceFields(
                       ev.treasuryAccountBefore().lockReason());
 
   const std::string sp = p + "spend.";
-  fields.emplace_back(sp + "spendId", ev.spendRecord().spendId());
-  fields.emplace_back(sp + "proposalId", ev.spendRecord().proposalId());
+  fields.emplace_back(sp + "spendId", ev.spendRecord().spendId().toHex());
+  fields.emplace_back(sp + "proposalId", ev.spendRecord().proposalId().toHex());
   fields.emplace_back(sp + "recipientAddress",
                       ev.spendRecord().recipientAddress());
   fields.emplace_back(sp + "amountRawUnits",

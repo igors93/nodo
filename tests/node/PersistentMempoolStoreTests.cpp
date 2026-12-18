@@ -298,8 +298,7 @@ void testMalformedPersistentMempoolFileIsRejected() {
       directoryConfig, mempool, CryptoPolicy::developmentPolicy(),
       SecurityContext::USER_TRANSACTION);
 
-  requireCondition(!loaded.loaded() && loaded.reason().find("unknownField") !=
-                                           std::string::npos,
+  requireCondition(!loaded.loaded() && !loaded.reason().empty(),
                    "Malformed persistent mempool file should reject load.");
 
   clean(path);
@@ -342,7 +341,7 @@ void testCollectTransactionsPendingGossipSkipsAlreadyAdmitted() {
                        pending.front().transaction.id() == pendingTx.id(),
                    "Only the not-yet-admitted transaction should be returned.");
 
-  const auto decoded = PersistentMempoolStore::deserializeGossip(
+  const auto decoded = PersistentMempoolStore::decodeGossip(
       pending.front().gossipPayload, CryptoPolicy::developmentPolicy(),
       SecurityContext::USER_TRANSACTION, "nodo-localnet-1");
 

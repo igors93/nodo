@@ -3,6 +3,7 @@
 #include "../common/GovernanceLifecycleFixtures.hpp"
 
 #include "economics/GovernanceVoteProof.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -33,8 +34,8 @@ GovernanceVoteEvidence makeEvidence(
     GovernanceVoteChoice choice = GovernanceVoteChoice::YES,
     std::uint64_t castAtBlock = 12
 ) {
-    const std::string proof = GovernanceVoteProof::build(
-        governanceProposalId,
+    const nodo::crypto::Hash256 proof = GovernanceVoteProof::build(
+        nodo::test::testHash(governanceProposalId),
         voterId,
         choice,
         Amount::fromRawUnits(50),
@@ -42,8 +43,8 @@ GovernanceVoteEvidence makeEvidence(
         policy.policyVersion()
     );
     GovernanceVoteRecord record(
-        voteId,
-        governanceProposalId,
+        nodo::test::testHash(voteId),
+        nodo::test::testHash(governanceProposalId),
         voterId,
         choice,
         Amount::fromRawUnits(50),
@@ -53,7 +54,7 @@ GovernanceVoteEvidence makeEvidence(
         policy.policyVersion()
     );
     return GovernanceVoteEvidence(
-        evidenceId,
+        nodo::test::testHash(evidenceId),
         validEnvelope("prop-001", governanceProposalId),
         policy,
         std::move(record)
@@ -66,10 +67,12 @@ void testValidVoteSetAccepted() {
         voteEvidence("vote-001", "validator-a", GovernanceVoteChoice::YES, 50)
     };
     const auto result =
-        GovernanceVoteSetAudit::audit("gov-prop-001", validVotingPolicy(), votes);
+        GovernanceVoteSetAudit::audit(nodo::test::testHash("gov-prop-001"), validVotingPolicy(), votes);
     assert(result.accepted());
-    assert(result.canonicalVotes()[0].voteRecord().voteId() == "vote-001");
-    assert(result.canonicalVotes()[1].voteRecord().voteId() == "vote-002");
+    const auto firstId = std::min(nodo::test::testHash("vote-001"), nodo::test::testHash("vote-002"));
+    const auto secondId = std::max(nodo::test::testHash("vote-001"), nodo::test::testHash("vote-002"));
+    assert(result.canonicalVotes()[0].voteRecord().voteId() == firstId);
+    assert(result.canonicalVotes()[1].voteRecord().voteId() == secondId);
 }
 
 void testDuplicateEvidenceIdRejected() {
@@ -78,7 +81,7 @@ void testDuplicateEvidenceIdRejected() {
         makeEvidence("evidence-dup", "vote-002", "validator-b")
     };
     const auto result =
-        GovernanceVoteSetAudit::audit("gov-prop-001", validVotingPolicy(), votes);
+        GovernanceVoteSetAudit::audit(nodo::test::testHash("gov-prop-001"), validVotingPolicy(), votes);
     assert(!result.accepted());
     assert(result.status() == GovernanceVoteSetAuditStatus::DUPLICATE_EVIDENCE_ID);
 }
@@ -89,7 +92,7 @@ void testDuplicateVoteIdRejected() {
         makeEvidence("evidence-002", "vote-dup", "validator-b")
     };
     const auto result =
-        GovernanceVoteSetAudit::audit("gov-prop-001", validVotingPolicy(), votes);
+        GovernanceVoteSetAudit::audit(nodo::test::testHash("gov-prop-001"), validVotingPolicy(), votes);
     assert(!result.accepted());
     assert(result.status() == GovernanceVoteSetAuditStatus::DUPLICATE_VOTE_ID);
 }
@@ -100,7 +103,7 @@ void testDuplicateVoterRejected() {
         makeEvidence("evidence-002", "vote-002", "validator-a")
     };
     const auto result =
-        GovernanceVoteSetAudit::audit("gov-prop-001", validVotingPolicy(), votes);
+        GovernanceVoteSetAudit::audit(nodo::test::testHash("gov-prop-001"), validVotingPolicy(), votes);
     assert(!result.accepted());
     assert(result.status() == GovernanceVoteSetAuditStatus::DUPLICATE_VOTER);
 }
@@ -110,7 +113,7 @@ void testVoteForDifferentProposalRejected() {
         makeEvidence("evidence-001", "vote-001", "validator-a", validVotingPolicy(), "gov-other")
     };
     const auto result =
-        GovernanceVoteSetAudit::audit("gov-prop-001", validVotingPolicy(), votes);
+        GovernanceVoteSetAudit::audit(nodo::test::testHash("gov-prop-001"), validVotingPolicy(), votes);
     assert(!result.accepted());
     assert(result.status() == GovernanceVoteSetAuditStatus::PROPOSAL_MISMATCH);
 }
@@ -128,7 +131,7 @@ void testPolicyMismatchRejected() {
         makeEvidence("evidence-001", "vote-001", "validator-a", otherPolicy)
     };
     const auto result =
-        GovernanceVoteSetAudit::audit("gov-prop-001", validVotingPolicy(), votes);
+        GovernanceVoteSetAudit::audit(nodo::test::testHash("gov-prop-001"), validVotingPolicy(), votes);
     assert(!result.accepted());
     assert(result.status() == GovernanceVoteSetAuditStatus::POLICY_VERSION_MISMATCH);
 }
@@ -163,10 +166,10 @@ void testReplacementFlagBehaviorExplicit() {
         )
     };
     const auto result =
-        GovernanceVoteSetAudit::audit("gov-prop-001", replacementPolicy, votes);
+        GovernanceVoteSetAudit::audit(nodo::test::testHash("gov-prop-001"), replacementPolicy, votes);
     assert(result.accepted());
     assert(result.canonicalVotes().size() == 1);
-    assert(result.canonicalVotes()[0].voteRecord().voteId() == "vote-002");
+    assert(result.canonicalVotes()[0].voteRecord().voteId() == nodo::test::testHash("vote-002"));
     assert(result.canonicalVotes()[0].voteRecord().voteChoice() == GovernanceVoteChoice::YES);
 }
 

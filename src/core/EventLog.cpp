@@ -1,18 +1,11 @@
-#include "utils/HashString.hpp"
 #include "core/EventLog.hpp"
 
-#include "crypto/hash.h"
+#include "serialization/ObjectCodec.hpp"
 
-#include <sstream>
+#include <stdexcept>
 #include <utility>
 
 namespace nodo::core {
-
-namespace {
-
-
-
-} // namespace
 
 std::string eventTypeToString(EventType type) {
     switch (type) {
@@ -33,7 +26,7 @@ std::string eventTypeToString(EventType type) {
 }
 
 EventLog::EventLog()
-    : m_transactionId(""),
+    : m_transactionId(),
       m_blockHeight(0),
       m_type(EventType::TRANSFER),
       m_primaryAddress(""),
@@ -43,7 +36,7 @@ EventLog::EventLog()
       m_timestamp(0) {}
 
 EventLog::EventLog(
-    std::string transactionId,
+    crypto::Hash256 transactionId,
     std::uint64_t blockHeight,
     EventType type,
     std::string primaryAddress,
@@ -62,7 +55,7 @@ EventLog::EventLog(
       m_timestamp(timestamp) {}
 
 EventLog EventLog::transfer(
-    const std::string& txId,
+    const crypto::Hash256& txId,
     const std::string& from,
     const std::string& to,
     utils::Amount amount,
@@ -73,7 +66,7 @@ EventLog EventLog::transfer(
 }
 
 EventLog EventLog::stakeDeposited(
-    const std::string& txId,
+    const crypto::Hash256& txId,
     const std::string& address,
     utils::Amount amount,
     std::uint64_t blockHeight,
@@ -83,7 +76,7 @@ EventLog EventLog::stakeDeposited(
 }
 
 EventLog EventLog::stakeWithdrawn(
-    const std::string& txId,
+    const crypto::Hash256& txId,
     const std::string& address,
     utils::Amount amount,
     std::uint64_t blockHeight,
@@ -93,7 +86,7 @@ EventLog EventLog::stakeWithdrawn(
 }
 
 EventLog EventLog::validatorRegistered(
-    const std::string& txId,
+    const crypto::Hash256& txId,
     const std::string& address,
     std::uint64_t blockHeight,
     std::int64_t timestamp
@@ -103,7 +96,7 @@ EventLog EventLog::validatorRegistered(
 }
 
 EventLog EventLog::validatorPenalized(
-    const std::string& txId,
+    const crypto::Hash256& txId,
     const std::string& address,
     utils::Amount penaltyAmount,
     std::uint64_t blockHeight,
@@ -114,7 +107,7 @@ EventLog EventLog::validatorPenalized(
 }
 
 EventLog EventLog::governanceProposed(
-    const std::string& txId,
+    const crypto::Hash256& txId,
     const std::string& proposer,
     const std::string& proposalId,
     std::uint64_t blockHeight,
@@ -125,7 +118,7 @@ EventLog EventLog::governanceProposed(
 }
 
 EventLog EventLog::governanceExecuted(
-    const std::string& txId,
+    const crypto::Hash256& txId,
     const std::string& proposalId,
     std::uint64_t blockHeight,
     std::int64_t timestamp
@@ -135,7 +128,7 @@ EventLog EventLog::governanceExecuted(
 }
 
 EventLog EventLog::tokenBurned(
-    const std::string& txId,
+    const crypto::Hash256& txId,
     const std::string& address,
     utils::Amount amount,
     std::uint64_t blockHeight,
@@ -145,7 +138,7 @@ EventLog EventLog::tokenBurned(
         address, "", amount, "", timestamp);
 }
 
-const std::string& EventLog::transactionId() const {
+const crypto::Hash256& EventLog::transactionId() const {
     return m_transactionId;
 }
 
@@ -178,7 +171,7 @@ std::int64_t EventLog::timestamp() const {
 }
 
 bool EventLog::isValid() const {
-    if (m_transactionId.empty() || m_transactionId.size() > 128) {
+    if (m_transactionId.isZero()) {
         return false;
     }
     if (m_primaryAddress.empty() || m_primaryAddress.size() > 200) {
@@ -196,23 +189,43 @@ bool EventLog::isValid() const {
     return true;
 }
 
-std::string EventLog::serialize() const {
-    std::ostringstream oss;
-    oss << "EventLog{"
-        << "transactionId=" << m_transactionId
-        << ";blockHeight=" << m_blockHeight
-        << ";type=" << eventTypeToString(m_type)
-        << ";primaryAddress=" << m_primaryAddress
-        << ";secondaryAddress=" << m_secondaryAddress
-        << ";amountRaw=" << m_amount.rawUnits()
-        << ";data=" << m_data
-        << ";timestamp=" << m_timestamp
-        << "}";
-    return oss.str();
+std::string EventLog::encode() const {
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::EVENT_LOG);
+  writer.writeHash(m_transactionId);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt8(static_cast<std::uint8_t>(m_type));
+  serialization::writeAccount(writer, m_primaryAddress);
+  writer.writeString(m_secondaryAddress);
+  writer.writeInt64(m_amount.rawUnits());
+  writer.writeString(m_data);
+  writer.writeInt64(m_timestamp);
+  return writer.byteString();
 }
 
-std::string EventLog::eventHash() const {
-    return utils::hashCString("NODO_EVENT_LOG_V1|" + serialize());
+EventLog EventLog::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::EVENT_LOG, bytes);
+  const crypto::Hash256 transactionId = reader.readHash();
+  const std::uint64_t blockHeight = reader.readUInt64();
+  const EventType type =
+      serialization::readEnum(reader, EventType::FEE_BURNED);
+  std::string primaryAddress = serialization::readAccount(reader);
+  std::string secondaryAddress = reader.readString();
+  const utils::Amount amount =
+      utils::Amount::fromRawUnits(reader.readInt64());
+  std::string data = reader.readString();
+  const std::int64_t timestamp = reader.readInt64();
+  reader.requireFullyConsumed();
+  EventLog value(transactionId, blockHeight, type, std::move(primaryAddress), std::move(secondaryAddress), amount, std::move(data), timestamp);
+  if (!value.isValid()) {
+    throw std::invalid_argument("Encoded EventLog is invalid.");
+  }
+  return value;
+}
+
+crypto::Hash256 EventLog::eventHash() const {
+    return crypto::taggedHash("EVENT-LOG", encode());
 }
 
 } // namespace nodo::core

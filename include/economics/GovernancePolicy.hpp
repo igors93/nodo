@@ -1,6 +1,7 @@
 #ifndef NODO_ECONOMICS_GOVERNANCE_POLICY_HPP
 #define NODO_ECONOMICS_GOVERNANCE_POLICY_HPP
 
+#include "crypto/Hash256.hpp"
 #include <cstdint>
 #include <string>
 
@@ -36,7 +37,10 @@ public:
     bool isValid() const;
     const std::string& rejectionReason() const;
 
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("ECONOMICS/GovernancePolicy", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_policyVersion;

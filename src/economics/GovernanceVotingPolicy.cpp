@@ -1,4 +1,5 @@
 #include "economics/GovernanceVotingPolicy.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <utility>
@@ -71,17 +72,19 @@ std::string GovernanceVotingPolicy::rejectionReason() const {
     return "";
 }
 
-std::string GovernanceVotingPolicy::serialize() const {
-    std::ostringstream oss;
-    oss << "GovernanceVotingPolicy{"
-        << "policyVersion=" << m_policyVersion
-        << ";quorumVotingPowerRaw=" << m_quorumVotingPower.rawUnits()
-        << ";approvalThresholdBasisPoints=" << m_approvalThresholdBasisPoints
-        << ";minimumVotingPowerRaw=" << m_minimumVotingPower.rawUnits()
-        << ";allowAbstain=" << (m_allowAbstain ? "1" : "0")
-        << ";allowVoteReplacement=" << (m_allowVoteReplacement ? "1" : "0")
-        << "}";
-    return oss.str();
+std::string GovernanceVotingPolicy::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_policyVersion);
+  writer.writeInt64(m_quorumVotingPower.rawUnits());
+  writer.writeUInt32(m_approvalThresholdBasisPoints);
+  writer.writeInt64(m_minimumVotingPower.rawUnits());
+  writer.writeBool(m_allowAbstain);
+  writer.writeBool(m_allowVoteReplacement);
+  return writer.byteString();
+}
+
+crypto::Hash256 GovernanceVotingPolicy::digest() const {
+  return crypto::taggedHash("ECONOMICS/GovernanceVotingPolicy", encode());
 }
 
 } // namespace nodo::economics

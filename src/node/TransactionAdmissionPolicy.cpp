@@ -3,6 +3,7 @@
 #include "core/TransactionPayload.hpp"
 #include "core/TransactionTypePolicy.hpp"
 #include "crypto/AddressDerivation.hpp"
+#include <optional>
 #include "node/ValidatorLifecycle.hpp"
 
 namespace nodo::node {
@@ -66,11 +67,11 @@ bool TransactionAdmissionPolicy::validateTypeAndPayload(
   }
   try {
     if (transaction.type() == core::TransactionType::VALIDATOR_REGISTER) {
-      (void)core::ValidatorRegistrationPayload::deserialize(transaction.data());
+      (void)core::ValidatorRegistrationPayload::decode(transaction.data());
     } else if (transaction.type() == core::TransactionType::VALIDATOR_KEY_ROTATE) {
-      (void)core::ValidatorKeyRotationPayload::deserialize(transaction.data());
+      (void)core::ValidatorKeyRotationPayload::decode(transaction.data());
     } else if (transaction.type() == core::TransactionType::GOVERNANCE_VOTE) {
-      (void)core::GovernanceVotePayload::deserialize(transaction.data());
+      (void)core::GovernanceVotePayload::decode(transaction.data());
     } else if (transaction.type() ==
                core::TransactionType::GOVERNANCE_PROPOSE) {
       std::string detail;
@@ -186,7 +187,7 @@ bool TransactionAdmissionPolicy::validateDomain(
     }
     case core::TransactionType::VALIDATOR_REGISTER: {
       const auto payload =
-          core::ValidatorRegistrationPayload::deserialize(transaction.data());
+          core::ValidatorRegistrationPayload::decode(transaction.data());
       const std::string address =
           crypto::AddressDerivation::deriveFromPublicKey(
               payload.validatorPublicKey())
@@ -261,7 +262,7 @@ bool TransactionAdmissionPolicy::validateDomain(
 
     case core::TransactionType::VALIDATOR_KEY_ROTATE: {
       const core::ValidatorKeyRotationPayload payload =
-          core::ValidatorKeyRotationPayload::deserialize(transaction.data());
+          core::ValidatorKeyRotationPayload::decode(transaction.data());
       const auto *entry =
           context.validators().entryForAddress(transaction.toAddress());
       const std::string newValidatorAddress = payload.newValidatorAddress();
@@ -278,7 +279,7 @@ bool TransactionAdmissionPolicy::validateDomain(
       for (const auto &queued : pending) {
         if (queued.type() == core::TransactionType::VALIDATOR_KEY_ROTATE &&
             (queued.toAddress() == transaction.toAddress() ||
-             core::ValidatorKeyRotationPayload::deserialize(queued.data()).newValidatorAddress() == newValidatorAddress) &&
+             core::ValidatorKeyRotationPayload::decode(queued.data()).newValidatorAddress() == newValidatorAddress) &&
             queued.nonce() != transaction.nonce()) {
           reason = "Validator already has a pending key rotation conflict.";
           return false;
@@ -287,16 +288,16 @@ bool TransactionAdmissionPolicy::validateDomain(
       break;
     }
     case core::TransactionType::GOVERNANCE_PROPOSE:
-      // Governance proposal IDs are the proposing transaction's ID text.
-      if (context.governance().hasProposal(transaction.id().toHex())) {
+      // A governance proposal is identified by its transaction ID.
+      if (context.governance().hasProposal(transaction.id())) {
         reason = "Governance proposal already exists.";
         return false;
       }
       break;
     case core::TransactionType::GOVERNANCE_VOTE: {
       const auto vote =
-          core::GovernanceVotePayload::deserialize(transaction.data());
-      if (vote.proposalId() != transaction.toAddress()) {
+          core::GovernanceVotePayload::decode(transaction.data());
+      if (vote.proposalId() != crypto::Hash256::fromHex(transaction.toAddress())) {
         reason = "Governance vote target does not match payload proposal id.";
         return false;
       }
@@ -304,19 +305,19 @@ bool TransactionAdmissionPolicy::validateDomain(
           context.validators().entryForAddress(vote.validatorAddress());
       const std::uint64_t votingWeight =
           entry == nullptr ? 0 : governanceVotingWeight(*entry);
-      if (!context.governance().hasProposal(transaction.toAddress()) ||
+      if (!context.governance().hasProposal(vote.proposalId()) ||
           entry == nullptr || !entry->eligibleForConsensus() ||
           !governanceVoterAuthorized(*entry, vote.validatorAddress(),
                                      transaction.fromAddress()) ||
           votingWeight == 0 ||
-          context.governance().hasVote(transaction.toAddress(),
+          context.governance().hasVote(vote.proposalId(),
                                        vote.validatorAddress())) {
         reason = "Governance vote proposal, validator authorization, or "
                  "uniqueness is invalid.";
         return false;
       }
       if (!context.governance().proposalOpenForVoting(
-              transaction.toAddress(), context.nextBlockHeight())) {
+              vote.proposalId(), context.nextBlockHeight())) {
         reason = "Governance proposal is not open for voting at the next block "
                  "height.";
         return false;
@@ -327,7 +328,7 @@ bool TransactionAdmissionPolicy::validateDomain(
             queued.nonce() == transaction.nonce())
           continue;
         const auto queuedVote =
-            core::GovernanceVotePayload::deserialize(queued.data());
+            core::GovernanceVotePayload::decode(queued.data());
         if (queuedVote.validatorAddress() == vote.validatorAddress()) {
           reason = "Validator already has a pending vote for this proposal.";
           return false;
@@ -335,9 +336,12 @@ bool TransactionAdmissionPolicy::validateDomain(
       }
       break;
     }
-    case core::TransactionType::GOVERNANCE_EXECUTE:
-      if (!context.governance().proposalReadyForExplicitExecution(
-              transaction.toAddress(), context.nextBlockHeight())) {
+    case core::TransactionType::GOVERNANCE_EXECUTE: {
+      const std::optional<crypto::Hash256> proposalId =
+          crypto::Hash256::fromHex(transaction.toAddress());
+      if (!proposalId.has_value() ||
+          !context.governance().proposalReadyForExplicitExecution(
+              *proposalId, context.nextBlockHeight())) {
         reason = "Governance proposal is not an approved treasury spend "
                  "eligible for execution at the next block height.";
         return false;
@@ -351,6 +355,7 @@ bool TransactionAdmissionPolicy::validateDomain(
         }
       }
       break;
+    }
     default:
       break;
     }

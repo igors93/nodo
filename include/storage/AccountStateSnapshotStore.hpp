@@ -21,13 +21,13 @@ public:
     AccountStateSnapshot();
 
     AccountStateSnapshot(
-        std::string genesisConfigId,
+        crypto::Hash256 genesisConfigId,
         std::uint64_t height,
         crypto::Hash256 blockHash,
         core::AccountStateView view
     );
 
-    const std::string& genesisConfigId() const;
+    const crypto::Hash256& genesisConfigId() const;
     std::uint64_t height() const;
     const crypto::Hash256& blockHash() const;
     const core::AccountStateView& view() const;
@@ -35,7 +35,7 @@ public:
     bool isValid() const;
 
 private:
-    std::string m_genesisConfigId;
+    crypto::Hash256 m_genesisConfigId;
     std::uint64_t m_height;
     crypto::Hash256 m_blockHash;
     core::AccountStateView m_view;

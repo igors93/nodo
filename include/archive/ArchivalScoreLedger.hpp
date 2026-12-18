@@ -2,6 +2,8 @@
 #define NODO_ARCHIVE_ARCHIVAL_SCORE_LEDGER_HPP
 
 #include "archive/ArchivalChallenge.hpp"
+#include <optional>
+#include "crypto/Hash256.hpp"
 #include "archive/ArchivalProof.hpp"
 #include "archive/ArchiveProvider.hpp"
 #include "config/HistoryParameters.hpp"
@@ -47,7 +49,7 @@ struct ArchivalEpochSummary {
   std::uint64_t lastHeight = 0;
   std::vector<ArchivalSlotTally> slots;
   std::vector<ArchivalProviderEpochResult> providers;
-  std::vector<std::string> faultEvidenceIds;
+  std::vector<crypto::Hash256> faultEvidenceIds;
   std::uint64_t challenges = 0;
   std::uint64_t passed = 0;
   std::uint64_t fraud = 0;
@@ -58,7 +60,7 @@ struct ArchivalEpochSummary {
   // with the finalized slot set for a replication decision.
   std::uint32_t provenReplicas(std::uint64_t segmentIndex,
                                std::uint32_t minAvailabilityBasisPoints) const;
-  std::string digest() const;
+  crypto::Hash256 digest() const;
 };
 
 /*
@@ -101,19 +103,19 @@ public:
 
   std::uint32_t reliabilityBasisPoints(std::uint32_t successfulEpochStreak) const;
 
-  ChallengeOutcome outcome(const std::string &challengeId) const;
+  ChallengeOutcome outcome(const crypto::Hash256 &challengeId) const;
   const std::vector<ArchivalFaultEvidence> &faultEvidence() const;
   std::uint64_t issuedCount() const;
   std::uint64_t passedCount() const;
   std::uint64_t fraudCount() const;
   std::uint64_t missedCount() const;
-  std::string digest() const;
+  crypto::Hash256 digest() const;
 
 private:
   struct Entry {
     ArchivalChallenge challenge;
     ChallengeOutcome outcome = ChallengeOutcome::PENDING;
-    std::string proofId;
+    std::optional<crypto::Hash256> proofId;
   };
 
   struct ClosedEpoch {
@@ -123,7 +125,7 @@ private:
   };
 
   config::HistoryParameters m_parameters;
-  std::map<std::string, Entry> m_entries;
+  std::map<crypto::Hash256, Entry> m_entries;
   ArchivalReplayGuard m_guard;
   std::vector<ArchivalFaultEvidence> m_faults;
   std::map<std::uint64_t, ClosedEpoch> m_closedEpochs;

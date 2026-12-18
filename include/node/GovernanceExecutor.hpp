@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_GOVERNANCE_EXECUTOR_HPP
 #define NODO_NODE_GOVERNANCE_EXECUTOR_HPP
 
+#include "crypto/Hash256.hpp"
 #include "core/AccountStateView.hpp"
 #include "core/TransactionPayload.hpp"
 #include "economics/TreasurySpendValidator.hpp"
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::node {
@@ -47,18 +49,18 @@ class GovernanceParameterChange {
 public:
   GovernanceParameterChange();
 
-  GovernanceParameterChange(std::string proposalId,
+  GovernanceParameterChange(crypto::Hash256 proposalId,
                             GovernanceParameterTarget target,
                             std::string previousValue, std::string newValue,
                             std::uint64_t effectiveAtHeight,
                             std::int64_t appliedAt);
 
-  static GovernanceParameterChange pending(std::string proposalId,
+  static GovernanceParameterChange pending(crypto::Hash256 proposalId,
                                            GovernanceParameterTarget target,
                                            std::string newValue,
                                            std::uint64_t effectiveAtHeight);
 
-  const std::string &proposalId() const;
+  const crypto::Hash256&proposalId() const;
   GovernanceParameterTarget target() const;
   const std::string &previousValue() const;
   const std::string &newValue() const;
@@ -67,11 +69,11 @@ public:
 
   bool isApplied() const;
   bool isValid() const;
-  std::string serialize() const;
-  static GovernanceParameterChange deserialize(const std::string &s);
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
 
 private:
-  std::string m_proposalId;
+  crypto::Hash256 m_proposalId;
   GovernanceParameterTarget m_target;
   std::string m_previousValue;
   std::string m_newValue;
@@ -106,13 +108,13 @@ class GovernanceTallySnapshot {
 public:
   GovernanceTallySnapshot();
 
-  GovernanceTallySnapshot(std::string proposalId, std::uint64_t yesWeight,
+  GovernanceTallySnapshot(crypto::Hash256 proposalId, std::uint64_t yesWeight,
                           std::uint64_t noWeight, std::uint64_t abstainWeight,
                           std::uint64_t participatingWeight,
                           std::uint64_t totalEligibleWeight, bool quorumMet,
                           bool approvalThresholdMet);
 
-  const std::string &proposalId() const;
+  const crypto::Hash256&proposalId() const;
   std::uint64_t yesWeight() const;
   std::uint64_t noWeight() const;
   std::uint64_t abstainWeight() const;
@@ -121,10 +123,11 @@ public:
   bool quorumMet() const;
   bool approvalThresholdMet() const;
   bool approved() const;
-  std::string serialize() const;
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
 
 private:
-  std::string m_proposalId;
+  crypto::Hash256 m_proposalId;
   std::uint64_t m_yesWeight;
   std::uint64_t m_noWeight;
   std::uint64_t m_abstainWeight;
@@ -138,7 +141,7 @@ class GovernanceExecutionResult {
 public:
   static GovernanceExecutionResult applied(GovernanceParameterChange change);
   static GovernanceExecutionResult applied(std::string detail);
-  static GovernanceExecutionResult pending(std::string proposalId,
+  static GovernanceExecutionResult pending(crypto::Hash256 proposalId,
                                            std::uint64_t effectiveAtHeight,
                                            std::uint64_t currentHeight);
   static GovernanceExecutionResult rejected(GovernanceExecutionStatus reason,
@@ -177,31 +180,31 @@ class GovernanceExecutor {
 public:
   GovernanceExecutor();
 
-  bool submitProposal(const std::string &proposalId,
+  bool submitProposal(const crypto::Hash256&proposalId,
                       const std::string &proposerAddress,
                       const std::string &proposalPayload,
                       std::uint64_t currentHeight, std::int64_t now,
                       std::uint64_t totalEligibleWeight, std::string &reason);
 
-  bool castVote(const std::string &proposalId,
+  bool castVote(const crypto::Hash256&proposalId,
                 const std::string &validatorAddress,
                 core::GovernanceVoteChoice choice, std::uint64_t votingWeight,
                 std::uint64_t currentHeight, std::int64_t now,
-                const std::string &transactionId, std::string &reason);
+                const crypto::Hash256 &transactionId, std::string &reason);
 
-  bool hasProposal(const std::string &proposalId) const;
-  bool hasVote(const std::string &proposalId,
+  bool hasProposal(const crypto::Hash256&proposalId) const;
+  bool hasVote(const crypto::Hash256&proposalId,
                const std::string &validatorAddress) const;
-  bool proposalApproved(const std::string &proposalId) const;
-  bool proposalOpenForVoting(const std::string &proposalId,
+  bool proposalApproved(const crypto::Hash256&proposalId) const;
+  bool proposalOpenForVoting(const crypto::Hash256&proposalId,
                              std::uint64_t height) const;
-  std::uint64_t proposalVotingStartHeight(const std::string &proposalId) const;
-  std::uint64_t proposalVotingEndHeight(const std::string &proposalId) const;
-  GovernanceProposalStatus proposalStatus(const std::string &proposalId) const;
-  GovernanceTallySnapshot tallyForProposal(const std::string &proposalId) const;
-  std::string proposalDetail(const std::string &proposalId) const;
-  std::string proposalVotes(const std::string &proposalId) const;
-  std::string proposalExecutionDetail(const std::string &proposalId) const;
+  std::uint64_t proposalVotingStartHeight(const crypto::Hash256&proposalId) const;
+  std::uint64_t proposalVotingEndHeight(const crypto::Hash256&proposalId) const;
+  GovernanceProposalStatus proposalStatus(const crypto::Hash256&proposalId) const;
+  GovernanceTallySnapshot tallyForProposal(const crypto::Hash256&proposalId) const;
+  std::string proposalDetail(const crypto::Hash256&proposalId) const;
+  std::string proposalVotes(const crypto::Hash256&proposalId) const;
+  std::string proposalExecutionDetail(const crypto::Hash256&proposalId) const;
 
   /*
    * GovernanceVoteInfo / GovernanceProposalSnapshot expose a proposal's raw
@@ -215,11 +218,11 @@ public:
     std::uint64_t weight = 0;
     std::uint64_t castHeight = 0;
     std::int64_t castAt = 0;
-    std::string transactionId;
+    crypto::Hash256 transactionId;
   };
 
   struct GovernanceProposalSnapshot {
-    std::string proposalId;
+    crypto::Hash256 proposalId;
     std::string proposerAddress;
     core::GovernanceProposalPayload payload;
     std::uint64_t createdHeight = 0;
@@ -237,9 +240,9 @@ public:
     std::vector<GovernanceVoteInfo> votes;
   };
 
-  // Returns a snapshot with an empty proposalId if the proposal is unknown.
+  // Returns a snapshot with an all-zero proposalId if the proposal is unknown.
   GovernanceProposalSnapshot
-  proposalSnapshot(const std::string &proposalId) const;
+  proposalSnapshot(const crypto::Hash256&proposalId) const;
 
   /*
    * ProposalRecord is the byte-faithful counterpart to
@@ -252,7 +255,7 @@ public:
    * not suited for.
    */
   struct ProposalRecord {
-    std::string proposalId;
+    crypto::Hash256 proposalId;
     std::string proposerAddress;
     core::GovernanceProposalPayload payload;
     std::uint64_t createdHeight = 0;
@@ -309,7 +312,7 @@ public:
   // has elapsed? Full policy/limit/balance validation happens only inside
   // executeQueuedTreasuryProposal, which is the sole authority that mutates
   // account state.
-  bool proposalReadyForExplicitExecution(const std::string &proposalId,
+  bool proposalReadyForExplicitExecution(const crypto::Hash256&proposalId,
                                          std::uint64_t currentHeight) const;
 
   struct TreasuryExecutionOutcome {
@@ -326,7 +329,7 @@ public:
   // that is an audit-trail concern layered on top of this deterministic
   // state machine, not part of it.
   TreasuryExecutionOutcome
-  executeQueuedTreasuryProposal(const std::string &proposalId,
+  executeQueuedTreasuryProposal(const crypto::Hash256&proposalId,
                                 std::uint64_t currentHeight, std::int64_t now,
                                 const economics::TreasuryPolicy &treasuryPolicy,
                                 const economics::TreasuryApproval &approval,
@@ -341,7 +344,7 @@ public:
   // without duplicating this scan.
   utils::Amount
   treasuryEpochSpentSoFar(std::uint64_t currentHeight,
-                          const std::string &excludingProposalId) const;
+                          const crypto::Hash256 &excludingProposalId) const;
 
   // Returns all applied changes in chronological order.
   const std::vector<GovernanceParameterChange> &appliedChanges() const;
@@ -350,7 +353,7 @@ public:
   std::vector<GovernanceParameterChange> pendingChanges() const;
 
   // Check if a proposal has already been executed (prevents double-execution).
-  bool hasBeenExecuted(const std::string &proposalId) const;
+  bool hasBeenExecuted(const crypto::Hash256&proposalId) const;
 
   // Get the current effective value for a parameter target.
   // Returns empty string if no governance change has been applied for this
@@ -362,9 +365,15 @@ public:
   std::size_t executableProposalCount(std::uint64_t currentHeight) const;
   std::size_t executedProposalCount() const;
 
-  std::vector<std::string> proposalIds() const;
+  std::vector<crypto::Hash256> proposalIds() const;
 
-  std::string serialize() const;
+  // Canonical bytes of every change, proposal and vote: the governance domain
+  // of the protocol state.
+  std::string encode() const;
+  // H("GOVERNANCE-STATE", encode()).
+  crypto::Hash256 digest() const;
+  // Throws for anything but the canonical bytes of one governance state.
+  static GovernanceExecutor decode(std::string_view bytes);
 
 private:
   struct VoteState {
@@ -372,7 +381,7 @@ private:
     std::uint64_t weight = 0;
     std::uint64_t castHeight = 0;
     std::int64_t castAt = 0;
-    std::string transactionId;
+    crypto::Hash256 transactionId;
   };
   struct ProposalState {
     std::string proposerAddress;
@@ -400,17 +409,17 @@ private:
   };
   std::vector<GovernanceParameterChange> m_appliedChanges;
   std::vector<GovernanceParameterChange> m_pendingChanges;
-  std::map<std::string, ProposalState> m_proposals;
+  std::map<crypto::Hash256, ProposalState> m_proposals;
 
   GovernanceExecutionResult
-  executeApprovedProposal(const std::string &proposalId,
+  executeApprovedProposal(const crypto::Hash256&proposalId,
                           ProposalState &proposal, std::uint64_t currentHeight,
                           std::int64_t now, core::AccountStateView *accounts);
 
-  GovernanceTallySnapshot computeTally(const std::string &proposalId,
+  GovernanceTallySnapshot computeTally(const crypto::Hash256&proposalId,
                                        const ProposalState &proposal) const;
 
-  void finalizeProposal(const std::string &proposalId, ProposalState &proposal,
+  void finalizeProposal(const crypto::Hash256&proposalId, ProposalState &proposal,
                         std::uint64_t currentHeight, std::int64_t now,
                         core::AccountStateView *accounts,
                         std::uint64_t treasuryTimelockBlocks);

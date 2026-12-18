@@ -352,15 +352,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectory(
         // the artifact's canonical form is unstable, which breaks availability
         // challenge binding and chain audit assignments.
         if (artifact.isValid()) {
-            const std::string firstDigest = artifact.artifactDigest();
-            if (firstDigest.empty()) {
-                return RuntimeStateLoadResult::rejected(
-                    RuntimeStateLoadStatus::BLOCK_FILE_INVALID,
-                    "Failed to reload Nodo runtime: corrupted artifact at block " +
-                    std::to_string(height) +
-                    " produced an empty digest. Storage integrity cannot be verified."
-                );
-            }
+            const crypto::Hash256 firstDigest = artifact.artifactDigest();
             if (artifact.artifactDigest() != firstDigest) {
                 return RuntimeStateLoadResult::rejected(
                     RuntimeStateLoadStatus::BLOCK_FILE_INVALID,

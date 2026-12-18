@@ -1,4 +1,5 @@
 #include "node/Governance.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -74,7 +75,7 @@ void testBuildsGovernanceSummary() {
     );
 
     const GovernanceSummary counted =
-        Governance::buildSummary(1, guards, 2, 1, 1, 0, "governance-digest");
+        Governance::buildSummary(1, guards, 2, 1, 1, 0, nodo::test::testHash("governance-digest"));
 
     requireCondition(
         counted.active() &&

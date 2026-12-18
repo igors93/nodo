@@ -111,20 +111,13 @@ GovernanceLifecycleStoreResult GovernanceLifecycleStore::save(
 }
 
 GovernanceLifecycleStoreResult GovernanceLifecycleStore::load(
-    const std::string& lifecycleId
+    const crypto::Hash256 &lifecycleId
 ) const {
-    if (!isSafeLifecycleId(lifecycleId)) {
-        return GovernanceLifecycleStoreResult::rejected(
-            GovernanceLifecycleStoreStatus::INVALID_RECORD,
-            "GovernanceLifecycleStore: lifecycleId is unsafe."
-        );
-    }
-
     const std::filesystem::path path = pathForLifecycleId(lifecycleId);
     if (!std::filesystem::exists(path)) {
         return GovernanceLifecycleStoreResult::rejected(
             GovernanceLifecycleStoreStatus::NOT_FOUND,
-            "GovernanceLifecycleStore: lifecycle not found: " + lifecycleId
+            "GovernanceLifecycleStore: lifecycle not found: " + lifecycleId.toHex()
         );
     }
 
@@ -160,37 +153,11 @@ GovernanceLifecycleStoreResult GovernanceLifecycleStore::load(
 }
 
 std::filesystem::path GovernanceLifecycleStore::pathForLifecycleId(
-    const std::string& lifecycleId
+    const crypto::Hash256 &lifecycleId
 ) const {
-    if (!isSafeLifecycleId(lifecycleId)) {
-        throw std::invalid_argument("Governance lifecycle id is unsafe.");
-    }
-
-    return m_lifecycleDirectory / (lifecycleId + ".govlife");
+    // File names are an external text interface: the canonical hex ID.
+    return m_lifecycleDirectory / (lifecycleId.toHex() + ".govlife");
 }
 
-bool GovernanceLifecycleStore::isSafeLifecycleId(
-    const std::string& lifecycleId
-) {
-    if (lifecycleId.empty() || lifecycleId.size() > 200) {
-        return false;
-    }
-
-    for (const char current : lifecycleId) {
-        const bool allowed =
-            (current >= 'a' && current <= 'z') ||
-            (current >= 'A' && current <= 'Z') ||
-            (current >= '0' && current <= '9') ||
-            current == '_' ||
-            current == '-' ||
-            current == '.';
-
-        if (!allowed) {
-            return false;
-        }
-    }
-
-    return true;
-}
 
 } // namespace nodo::node

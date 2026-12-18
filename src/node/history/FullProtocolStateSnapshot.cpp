@@ -1,6 +1,7 @@
 #include "node/history/FullProtocolStateSnapshot.hpp"
 
-#include "archive/ArchiveEncoding.hpp"
+#include "serialization/ObjectCodec.hpp"
+#include "crypto/Hash256.hpp"
 #include "node/AccountabilityWindow.hpp"
 #include "node/FastSyncSnapshotVerifier.hpp"
 #include "node/NodeRuntime.hpp"
@@ -29,7 +30,6 @@ constexpr std::uint32_t kMaxWindowSets = 4096;
 std::vector<unsigned char>
 encodeWindow(const core::ValidatorSetHistory &window) {
   serialization::CanonicalWriter writer;
-  writer.writeString(FullProtocolStateSnapshot::WINDOW_SCHEMA);
   writer.writeUInt64(window.firstRecordedHeight());
   writer.writeUInt64(window.highestRecordedHeight());
   const auto &changes = window.recordedChanges();
@@ -45,9 +45,6 @@ core::ValidatorSetHistory decodeWindow(const std::vector<unsigned char> &bytes,
                                        std::uint64_t maxBytes) {
   serialization::CanonicalReader reader(bytes,
                                         static_cast<std::size_t>(maxBytes));
-  if (reader.readString() != FullProtocolStateSnapshot::WINDOW_SCHEMA) {
-    throw std::invalid_argument("Unknown validator-set window schema.");
-  }
   const std::uint64_t first = reader.readUInt64();
   const std::uint64_t highest = reader.readUInt64();
   const std::uint32_t count = reader.readUInt32();
@@ -120,7 +117,7 @@ FullProtocolStateSnapshot::consensusWindowStart(std::uint64_t height) {
   return height + 1 > age ? height + 1 - age : 1;
 }
 
-std::string FullProtocolStateSnapshot::consensusContextDigest() const {
+crypto::Hash256 FullProtocolStateSnapshot::consensusContextDigest() const {
   serialization::CanonicalWriter writer;
   writer.writeUInt64(m_consensusWindow.firstRecordedHeight());
   writer.writeUInt64(m_consensusWindow.highestRecordedHeight());
@@ -131,13 +128,13 @@ std::string FullProtocolStateSnapshot::consensusContextDigest() const {
     // The same per-set commitment quorum certificates carry.
     writer.writeHash(registry.validatorSetRoot());
   }
-  return archive::hashHex("HISTORY/SET-WINDOW", writer.bytes());
+  return crypto::taggedHash("HISTORY/SET-WINDOW", writer.bytes());
 }
 
 std::vector<unsigned char> FullProtocolStateSnapshot::encode() const {
-  serialization::CanonicalWriter writer;
-  writer.writeString(SCHEMA);
-  writer.writeString(m_state.serialize());
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::PROTOCOL_STATE_SNAPSHOT);
+  writer.writeString(m_state.encode());
   writer.writeBytes(encodeWindow(m_consensusWindow));
   return writer.bytes();
 }
@@ -148,16 +145,14 @@ FullProtocolStateSnapshot::decode(const std::vector<unsigned char> &bytes,
   if (bytes.empty() || bytes.size() > maxBytes) {
     throw std::invalid_argument("Snapshot encoding size is out of range.");
   }
-  serialization::CanonicalReader reader(bytes,
-                                        static_cast<std::size_t>(maxBytes));
-  if (reader.readString() != SCHEMA) {
-    throw std::invalid_argument("Unknown full protocol snapshot schema.");
-  }
-  const std::string stateText = reader.readString();
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::PROTOCOL_STATE_SNAPSHOT, bytes,
+      static_cast<std::size_t>(maxBytes));
+  const std::string stateBytes = reader.readString();
   const std::vector<unsigned char> windowBytes = reader.readBytes();
   reader.requireFullyConsumed();
 
-  FullProtocolStateSnapshot snapshot(FastSyncSnapshot::deserialize(stateText),
+  FullProtocolStateSnapshot snapshot(FastSyncSnapshot::decode(stateBytes),
                                      decodeWindow(windowBytes, maxBytes));
   if (snapshot.encode() != bytes) {
     throw std::invalid_argument("Snapshot encoding is not canonical.");
@@ -165,11 +160,11 @@ FullProtocolStateSnapshot::decode(const std::vector<unsigned char> &bytes,
   return snapshot;
 }
 
-std::string FullProtocolStateSnapshot::digest(std::uint32_t chunkBytes) const {
+crypto::Hash256 FullProtocolStateSnapshot::digest(std::uint32_t chunkBytes) const {
   return digestOfEncoding(encode(), chunkBytes);
 }
 
-std::string FullProtocolStateSnapshot::digestOfEncoding(
+crypto::Hash256 FullProtocolStateSnapshot::digestOfEncoding(
     const std::vector<unsigned char> &encoded, std::uint32_t chunkBytes) {
   if (encoded.empty() || chunkBytes == 0) {
     throw std::invalid_argument("Snapshot digest needs bytes and a chunk size.");
@@ -188,9 +183,8 @@ std::string FullProtocolStateSnapshot::digestOfEncoding(
     leaves.push_back(serialization::V1MerkleTree::leafHash(
         "snapshot-chunk", index, all.subspan(offset, length)));
   }
-  return serialization::V1EncodingPrimitives::hex(
-      serialization::V1MerkleTree::rootFromLeafHashes("snapshot-chunk",
-                                                      leaves));
+  return crypto::Hash256(serialization::V1MerkleTree::rootFromLeafHashes(
+      "snapshot-chunk", leaves));
 }
 
 ProtocolReplayState FullProtocolStateSnapshot::toReplayState() const {
@@ -299,7 +293,7 @@ FullProtocolStateSnapshotVerifier::verifyAgainstCheckpoint(
                   atHeight, execution.validators,
                   height / NODO_VALIDATOR_EPOCH_BLOCKS + 1)
             : atHeight;
-    if (expectedNext.serialize() != next.serialize()) {
+    if (expectedNext.encode() != next.encode()) {
       return reject(Status::CONSENSUS_CONTEXT_MISMATCH,
                     "next validator set is not the deterministic projection");
     }

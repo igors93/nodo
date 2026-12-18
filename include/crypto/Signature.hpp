@@ -43,9 +43,9 @@ public:
     const PublicKey& publicKey() const;
     const std::string& signatureHex() const;
 
-    bool isValid() const;
+    bool operator==(const Signature&) const = default;
 
-    std::string serialize() const;
+    bool isValid() const;
 
 private:
     static bool isSafeSignatureHex(

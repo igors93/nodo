@@ -22,11 +22,11 @@ int main() {
   {
     node::TcpTestnetNodeRuntime nodeA(node::TcpTestnetNodeRuntimeConfig(
         "node-a", "127.0.0.1", 0, "nodo-localnet", "localnet-chain", "1.0.0",
-        genesisId, root / "node-a", 30, 3, 100, 50, 1000));
+        nodo::test::testHash(genesisId), root / "node-a", 30, 3, 100, 50, 1000));
 
     node::TcpTestnetNodeRuntime nodeB(node::TcpTestnetNodeRuntimeConfig(
         "node-b", "127.0.0.1", 0, "nodo-localnet", "localnet-chain", "1.0.0",
-        genesisId, root / "node-b", 30, 3, 100, 50, 1000));
+        nodo::test::testHash(genesisId), root / "node-b", 30, 3, 100, 50, 1000));
 
     assert(nodeA.start().success());
     assert(nodeB.start().success());
@@ -136,7 +136,7 @@ int main() {
 
     node::TcpTestnetNodeRuntime reloadedNodeA(node::TcpTestnetNodeRuntimeConfig(
         "node-a", "127.0.0.1", 0, "nodo-localnet", "localnet-chain", "1.0.0",
-        genesisId, root / "node-a", 30, 3, 100, 50, 1000));
+        nodo::test::testHash(genesisId), root / "node-a", 30, 3, 100, 50, 1000));
     assert(reloadedNodeA.loadPeersFromDisk(2000) == 1);
     const p2p::PeerMetadata *restored =
         reloadedNodeA.gossipMesh().peerRegistry().peer("node-b");

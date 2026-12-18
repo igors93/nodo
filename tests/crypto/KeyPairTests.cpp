@@ -52,7 +52,7 @@ void testEd25519KeyPairIsDeterministic() {
     );
 
     requireCondition(
-        first.publicKey().serialize() == second.publicKey().serialize(),
+        first.publicKey().encode() == second.publicKey().encode(),
         "Ed25519 KeyPair public key is not deterministic."
     );
 

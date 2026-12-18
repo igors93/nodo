@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::core {
@@ -80,8 +81,12 @@ public:
 
     bool applied() const;
     bool isValid() const;
-    std::string serialize() const;
-    std::string receiptHash() const;
+    // Canonical bytes: the receipts-root leaf. There is no text form.
+    std::string encode() const;
+    // Throws for anything but the canonical bytes of one valid receipt.
+    static TransactionReceipt decode(std::string_view bytes);
+    // H("RECEIPT", encode()).
+    crypto::Hash256 receiptHash() const;
 
 private:
     crypto::Hash256 m_transactionId;

@@ -7,20 +7,12 @@
 #include "economics/ValidationWorkRecord.hpp"
 #include "economics/ValidatorPenaltyRecord.hpp"
 #include "economics/ValidatorScoreRecord.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <exception>
 #include <string>
 
 namespace nodo::core {
-
-namespace {
-
-bool hasPrefix(const std::string& s, const char* prefix) {
-    const std::size_t n = __builtin_strlen(prefix);
-    return s.size() >= n && s.compare(0, n, prefix) == 0;
-}
-
-} // namespace
 
 // static
 LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateMint(
@@ -28,16 +20,16 @@ LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateMint(
 ) {
     try {
         const economics::MintRecord mint =
-            economics::MintRecord::deserialize(record.payload());
+            economics::MintRecord::decode(record.payload());
         if (!mint.isValid()) {
             return Result::fail(
-                "MINT ledger record payload deserializes to an invalid MintRecord: " +
+                "MINT ledger record payload decodes to an invalid MintRecord: " +
                 mint.rejectionReason()
             );
         }
     } catch (const std::exception& e) {
         return Result::fail(
-            std::string("MINT ledger record payload failed deserialization: ") + e.what()
+            std::string("MINT ledger record payload could not be decoded: ") + e.what()
         );
     }
     return Result::ok();
@@ -48,11 +40,11 @@ LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateValidat
     const LedgerRecord& record
 ) {
     try {
-        (void)economics::ValidationWorkRecord::deserialize(record.payload());
+        (void)economics::ValidationWorkRecord::decode(record.payload());
         return Result::ok();
     } catch (const std::exception& error) {
         return Result::fail(
-            std::string("VALIDATION_WORK payload failed deserialization: ") + error.what()
+            std::string("VALIDATION_WORK payload could not be decoded: ") + error.what()
         );
     }
 }
@@ -62,11 +54,11 @@ LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateValidat
     const LedgerRecord& record
 ) {
     try {
-        (void)economics::ValidatorScoreRecord::deserialize(record.payload());
+        (void)economics::ValidatorScoreRecord::decode(record.payload());
         return Result::ok();
     } catch (const std::exception& error) {
         return Result::fail(
-            std::string("VALIDATOR_SCORE payload failed deserialization: ") + error.what()
+            std::string("VALIDATOR_SCORE payload could not be decoded: ") + error.what()
         );
     }
 }
@@ -76,11 +68,11 @@ LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateProtect
     const LedgerRecord& record
 ) {
     try {
-        (void)economics::ProtectionEpoch::deserialize(record.payload());
+        (void)economics::ProtectionEpoch::decode(record.payload());
         return Result::ok();
     } catch (const std::exception& error) {
         return Result::fail(
-            std::string("PROTECTION_EPOCH payload failed deserialization: ") + error.what()
+            std::string("PROTECTION_EPOCH payload could not be decoded: ") + error.what()
         );
     }
 }
@@ -91,15 +83,15 @@ LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateGenesis
 ) {
     try {
         const economics::GenesisRewardRecord reward =
-            economics::GenesisRewardRecord::deserialize(record.payload());
+            economics::GenesisRewardRecord::decode(record.payload());
         if (!reward.isValid()) {
             return Result::fail(
-                "GENESIS_REWARD ledger record payload deserializes to an invalid GenesisRewardRecord."
+                "GENESIS_REWARD ledger record payload decodes to an invalid GenesisRewardRecord."
             );
         }
     } catch (const std::exception& e) {
         return Result::fail(
-            std::string("GENESIS_REWARD ledger record payload failed deserialization: ") + e.what()
+            std::string("GENESIS_REWARD ledger record payload could not be decoded: ") + e.what()
         );
     }
     return Result::ok();
@@ -111,15 +103,15 @@ LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateValidat
 ) {
     try {
         const economics::ValidatorPenaltyRecord penalty =
-            economics::ValidatorPenaltyRecord::deserialize(record.payload());
+            economics::ValidatorPenaltyRecord::decode(record.payload());
         if (!penalty.isValid()) {
             return Result::fail(
-                "VALIDATOR_PENALTY ledger record payload deserializes to an invalid ValidatorPenaltyRecord."
+                "VALIDATOR_PENALTY ledger record payload decodes to an invalid ValidatorPenaltyRecord."
             );
         }
     } catch (const std::exception& e) {
         return Result::fail(
-            std::string("VALIDATOR_PENALTY ledger record payload failed deserialization: ") + e.what()
+            std::string("VALIDATOR_PENALTY ledger record payload could not be decoded: ") + e.what()
         );
     }
     return Result::ok();
@@ -129,9 +121,11 @@ LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateSlashin
     const LedgerRecord& record
 ) {
     try {
-        if (hasPrefix(record.payload(), "DoubleVoteEvidence{")) {
+        if (serialization::isObject(
+                serialization::ObjectKind::DOUBLE_VOTE_EVIDENCE,
+                record.payload())) {
             const consensus::DoubleVoteEvidence evidence =
-                consensus::DoubleVoteEvidence::deserialize(record.payload());
+                consensus::DoubleVoteEvidence::decode(record.payload());
             const consensus::SlashingEvidenceValidationResult validation =
                 consensus::SlashingEvidenceVerifier::validateDoubleVoteStructure(
                     evidence
@@ -145,9 +139,11 @@ LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateSlashin
             return Result::ok();
         }
 
-        if (hasPrefix(record.payload(), "ProposerEquivocationEvidence{")) {
+        if (serialization::isObject(
+                serialization::ObjectKind::PROPOSER_EQUIVOCATION_EVIDENCE,
+                record.payload())) {
             const consensus::ProposerEquivocationEvidence evidence =
-                consensus::ProposerEquivocationEvidence::deserialize(record.payload());
+                consensus::ProposerEquivocationEvidence::decode(record.payload());
             const consensus::SlashingEvidenceValidationResult validation =
                 consensus::SlashingEvidenceVerifier::validateProposerEquivocationStructure(
                     evidence

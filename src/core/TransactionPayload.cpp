@@ -3,8 +3,7 @@
 #include "crypto/AddressDerivation.hpp"
 #include "crypto/CryptoAlgorithm.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
-#include "serialization/CanonicalReader.hpp"
-#include "serialization/CanonicalWriter.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <limits>
 #include <stdexcept>
@@ -13,12 +12,6 @@
 namespace nodo::core {
 
 namespace {
-constexpr const char *REGISTRATION_SCHEMA =
-    "NODO_VALIDATOR_REGISTRATION_PAYLOAD_V2";
-constexpr const char *KEY_ROTATION_SCHEMA =
-    "NODO_VALIDATOR_KEY_ROTATION_PAYLOAD_V2";
-constexpr const char *PROPOSAL_SCHEMA = "NODO_GOVERNANCE_PROPOSAL_PAYLOAD_V1";
-constexpr const char *VOTE_SCHEMA = "NODO_GOVERNANCE_VOTE_PAYLOAD_V2";
 constexpr std::size_t MAX_GOVERNANCE_TITLE_BYTES = 120;
 constexpr std::size_t MAX_GOVERNANCE_DESCRIPTION_BYTES = 1024;
 constexpr std::size_t MAX_GOVERNANCE_SCALAR_BYTES = 256;
@@ -81,38 +74,28 @@ bool ValidatorRegistrationPayload::isValid() const {
              m_validatorPublicKey, m_proofOfPossession);
 }
 
-std::string ValidatorRegistrationPayload::serialize() const {
+std::string ValidatorRegistrationPayload::encode() const {
   if (!isValid())
-    throw std::invalid_argument("Invalid validator registration payload.");
-  serialization::CanonicalWriter writer;
-  writer.writeString(REGISTRATION_SCHEMA);
-  writer.writeString(
-      crypto::cryptoAlgorithmToString(m_validatorPublicKey.algorithm()));
-  writer.writeString(m_validatorPublicKey.keyMaterial());
+    throw std::invalid_argument("Invalid ValidatorRegistrationPayload.");
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::VALIDATOR_REGISTER_DATA);
+  serialization::writePublicKey(writer, m_validatorPublicKey);
   writer.writeString(m_metadataHash);
-  writer.writeString(m_proofOfPossession);
+  serialization::writeHexBytes(writer, m_proofOfPossession);
   return writer.byteString();
 }
 
-ValidatorRegistrationPayload
-ValidatorRegistrationPayload::deserialize(const std::string &serialized) {
-  serialization::CanonicalReader reader(serialized, 4096);
-  if (reader.readString() != REGISTRATION_SCHEMA) {
-    throw std::invalid_argument(
-        "Unknown validator registration payload schema.");
-  }
-  const std::string algorithmStr = reader.readString();
-  const std::string keyMaterial = reader.readString();
-  const std::string metadataHash = reader.readString();
-  const std::string proofOfPossession = reader.readString();
-  ValidatorRegistrationPayload payload(
-      crypto::PublicKey(crypto::cryptoAlgorithmFromString(algorithmStr),
-                        keyMaterial),
-      metadataHash, proofOfPossession);
+ValidatorRegistrationPayload ValidatorRegistrationPayload::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::VALIDATOR_REGISTER_DATA, bytes, 4096);
+  crypto::PublicKey key = serialization::readPublicKey(reader);
+  std::string metadataHash = reader.readString();
+  std::string proof = serialization::readHexBytes(reader, 4096);
+  ValidatorRegistrationPayload payload(std::move(key), std::move(metadataHash),
+                                       std::move(proof));
   reader.requireFullyConsumed();
-  if (!payload.isValid() || payload.serialize() != serialized) {
-    throw std::invalid_argument(
-        "Non-canonical validator registration payload.");
+  if (!payload.isValid()) {
+    throw std::invalid_argument("Encoded ValidatorRegistrationPayload is invalid.");
   }
   return payload;
 }
@@ -174,45 +157,35 @@ bool ValidatorKeyRotationPayload::isValid() const {
          newValidatorAddress() != m_oldValidatorAddress;
 }
 
-std::string ValidatorKeyRotationPayload::serialize() const {
+std::string ValidatorKeyRotationPayload::encode() const {
   if (!isValid())
-    throw std::invalid_argument("Invalid validator key rotation payload.");
-  serialization::CanonicalWriter writer;
-  writer.writeString(KEY_ROTATION_SCHEMA);
-  writer.writeString(m_oldValidatorAddress);
-  writer.writeString(
-      crypto::cryptoAlgorithmToString(m_newValidatorPublicKey.algorithm()));
-  writer.writeString(m_newValidatorPublicKey.keyMaterial());
+    throw std::invalid_argument("Invalid ValidatorKeyRotationPayload.");
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::VALIDATOR_KEY_ROTATE_DATA);
+  serialization::writeAccount(writer, m_oldValidatorAddress);
+  serialization::writePublicKey(writer, m_newValidatorPublicKey);
   writer.writeString(m_metadataHash);
   writer.writeUInt64(m_activationEpoch);
   writer.writeString(m_reasonHash);
-  writer.writeString(m_proofOfPossession);
+  serialization::writeHexBytes(writer, m_proofOfPossession);
   return writer.byteString();
 }
 
-ValidatorKeyRotationPayload
-ValidatorKeyRotationPayload::deserialize(const std::string &serialized) {
-  serialization::CanonicalReader reader(serialized, 4096);
-  if (reader.readString() != KEY_ROTATION_SCHEMA) {
-    throw std::invalid_argument(
-        "Unknown validator key rotation payload schema.");
-  }
-  const std::string oldValidatorAddress = reader.readString();
-  const std::string algorithmStr = reader.readString();
-  const std::string keyMaterial = reader.readString();
-  const std::string metadataHash = reader.readString();
+ValidatorKeyRotationPayload ValidatorKeyRotationPayload::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::VALIDATOR_KEY_ROTATE_DATA, bytes, 4096);
+  std::string oldAddress = serialization::readAccount(reader);
+  crypto::PublicKey newKey = serialization::readPublicKey(reader);
+  std::string metadataHash = reader.readString();
   const std::uint64_t activationEpoch = reader.readUInt64();
-  const std::string reasonHash = reader.readString();
-  const std::string proofOfPossession = reader.readString();
+  std::string reasonHash = reader.readString();
+  std::string proof = serialization::readHexBytes(reader, 4096);
   ValidatorKeyRotationPayload payload(
-      oldValidatorAddress,
-      crypto::PublicKey(crypto::cryptoAlgorithmFromString(algorithmStr),
-                        keyMaterial),
-      metadataHash, activationEpoch, reasonHash, proofOfPossession);
+      std::move(oldAddress), std::move(newKey), std::move(metadataHash),
+      activationEpoch, std::move(reasonHash), std::move(proof));
   reader.requireFullyConsumed();
-  if (!payload.isValid() || payload.serialize() != serialized) {
-    throw std::invalid_argument(
-        "Non-canonical validator key rotation payload.");
+  if (!payload.isValid()) {
+    throw std::invalid_argument("Encoded ValidatorKeyRotationPayload is invalid.");
   }
   return payload;
 }
@@ -378,12 +351,12 @@ bool GovernanceProposalPayload::isValid() const {
   return false;
 }
 
-std::string GovernanceProposalPayload::serialize() const {
+std::string GovernanceProposalPayload::encode() const {
   if (!isValid())
-    throw std::invalid_argument("Invalid governance proposal payload.");
-  serialization::CanonicalWriter writer;
-  writer.writeString(PROPOSAL_SCHEMA);
-  writer.writeString(governanceProposalTypeToString(m_type));
+    throw std::invalid_argument("Invalid GovernanceProposalPayload.");
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::GOVERNANCE_PROPOSE_DATA);
+  writer.writeUInt8(static_cast<std::uint8_t>(m_type));
   writer.writeString(m_title);
   writer.writeString(m_description);
   writer.writeUInt64(m_votingStartDelayBlocks);
@@ -395,41 +368,38 @@ std::string GovernanceProposalPayload::serialize() const {
   writer.writeString(m_parameterTarget);
   writer.writeString(m_parameterValue);
   writer.writeUInt64(m_parameterEffectiveHeight);
-  writer.writeString(m_treasuryRecipient);
+  serialization::writeAccount(writer, m_treasuryRecipient);
   writer.writeInt64(m_treasuryAmountRaw);
   return writer.byteString();
 }
 
-GovernanceProposalPayload
-GovernanceProposalPayload::deserialize(const std::string &serialized) {
-  serialization::CanonicalReader reader(serialized, 4096);
-  if (reader.readString() != PROPOSAL_SCHEMA) {
-    throw std::invalid_argument("Unknown governance proposal payload schema.");
-  }
+GovernanceProposalPayload GovernanceProposalPayload::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::GOVERNANCE_PROPOSE_DATA, bytes, 4096);
   const GovernanceProposalType type =
-      governanceProposalTypeFromString(reader.readString());
-  const std::string title = reader.readString();
-  const std::string description = reader.readString();
+      serialization::readEnum(reader, GovernanceProposalType::TEXT);
+  std::string title = reader.readString();
+  std::string description = reader.readString();
   const std::uint64_t votingStartDelayBlocks = reader.readUInt64();
   const std::uint64_t votingPeriodBlocks = reader.readUInt64();
   const std::uint64_t quorumNumerator = reader.readUInt64();
   const std::uint64_t quorumDenominator = reader.readUInt64();
   const std::uint64_t approvalNumerator = reader.readUInt64();
   const std::uint64_t approvalDenominator = reader.readUInt64();
-  const std::string parameterTarget = reader.readString();
-  const std::string parameterValue = reader.readString();
+  std::string parameterTarget = reader.readString();
+  std::string parameterValue = reader.readString();
   const std::uint64_t parameterEffectiveHeight = reader.readUInt64();
-  const std::string treasuryRecipient = reader.readString();
+  std::string treasuryRecipient = serialization::readAccount(reader);
   const std::int64_t treasuryAmountRaw = reader.readInt64();
-
   GovernanceProposalPayload payload(
-      type, title, description, votingStartDelayBlocks, votingPeriodBlocks,
-      quorumNumerator, quorumDenominator, approvalNumerator,
-      approvalDenominator, parameterTarget, parameterValue,
-      parameterEffectiveHeight, treasuryRecipient, treasuryAmountRaw);
+      type, std::move(title), std::move(description), votingStartDelayBlocks,
+      votingPeriodBlocks, quorumNumerator, quorumDenominator, approvalNumerator,
+      approvalDenominator, std::move(parameterTarget),
+      std::move(parameterValue), parameterEffectiveHeight,
+      std::move(treasuryRecipient), treasuryAmountRaw);
   reader.requireFullyConsumed();
-  if (!payload.isValid() || payload.serialize() != serialized) {
-    throw std::invalid_argument("Non-canonical governance proposal payload.");
+  if (!payload.isValid()) {
+    throw std::invalid_argument("Encoded GovernanceProposalPayload is invalid.");
   }
   return payload;
 }
@@ -459,13 +429,13 @@ GovernanceVoteChoice governanceVoteChoiceFromString(const std::string &value) {
 GovernanceVotePayload::GovernanceVotePayload()
     : m_choice(GovernanceVoteChoice::NO) {}
 
-GovernanceVotePayload::GovernanceVotePayload(std::string proposalId,
+GovernanceVotePayload::GovernanceVotePayload(crypto::Hash256 proposalId,
                                              std::string validatorAddress,
                                              GovernanceVoteChoice choice)
-    : m_proposalId(std::move(proposalId)),
+    : m_proposalId(proposalId),
       m_validatorAddress(std::move(validatorAddress)), m_choice(choice) {}
 
-const std::string &GovernanceVotePayload::proposalId() const {
+const crypto::Hash256 &GovernanceVotePayload::proposalId() const {
   return m_proposalId;
 }
 const std::string &GovernanceVotePayload::validatorAddress() const {
@@ -473,34 +443,32 @@ const std::string &GovernanceVotePayload::validatorAddress() const {
 }
 GovernanceVoteChoice GovernanceVotePayload::choice() const { return m_choice; }
 bool GovernanceVotePayload::isValid() const {
-  return safeScalar(m_proposalId) && safeScalar(m_validatorAddress);
+  return !m_proposalId.isZero() && safeScalar(m_validatorAddress);
 }
 
-std::string GovernanceVotePayload::serialize() const {
+std::string GovernanceVotePayload::encode() const {
   if (!isValid())
-    throw std::invalid_argument("Invalid governance vote payload.");
-  serialization::CanonicalWriter writer;
-  writer.writeString(VOTE_SCHEMA);
-  writer.writeString(m_proposalId);
-  writer.writeString(m_validatorAddress);
-  writer.writeString(governanceVoteChoiceToString(m_choice));
+    throw std::invalid_argument("Invalid GovernanceVotePayload.");
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::GOVERNANCE_VOTE_DATA);
+  writer.writeHash(m_proposalId);
+  serialization::writeAccount(writer, m_validatorAddress);
+  writer.writeUInt8(static_cast<std::uint8_t>(m_choice));
   return writer.byteString();
 }
 
-GovernanceVotePayload
-GovernanceVotePayload::deserialize(const std::string &serialized) {
-  serialization::CanonicalReader reader(serialized, 4096);
-  if (reader.readString() != VOTE_SCHEMA) {
-    throw std::invalid_argument("Unknown governance vote payload schema.");
-  }
-  const std::string proposalId = reader.readString();
-  const std::string validatorAddress = reader.readString();
-  const std::string choiceStr = reader.readString();
-  GovernanceVotePayload payload(proposalId, validatorAddress,
-                                governanceVoteChoiceFromString(choiceStr));
+GovernanceVotePayload GovernanceVotePayload::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::GOVERNANCE_VOTE_DATA, bytes, 4096);
+  const crypto::Hash256 proposalId = reader.readHash();
+  std::string validatorAddress = serialization::readAccount(reader);
+  const GovernanceVoteChoice choice =
+      serialization::readEnum(reader, GovernanceVoteChoice::ABSTAIN);
+  GovernanceVotePayload payload(proposalId, std::move(validatorAddress),
+                                choice);
   reader.requireFullyConsumed();
-  if (!payload.isValid() || payload.serialize() != serialized) {
-    throw std::invalid_argument("Non-canonical governance vote payload.");
+  if (!payload.isValid()) {
+    throw std::invalid_argument("Encoded GovernanceVotePayload is invalid.");
   }
   return payload;
 }

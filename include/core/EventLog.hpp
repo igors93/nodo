@@ -1,8 +1,10 @@
 #ifndef NODO_CORE_EVENT_LOG_HPP
 #define NODO_CORE_EVENT_LOG_HPP
 
+#include "crypto/Hash256.hpp"
 #include "utils/Amount.hpp"
 
+#include <string_view>
 #include <cstdint>
 #include <string>
 
@@ -37,7 +39,7 @@ public:
     EventLog();
 
     EventLog(
-        std::string transactionId,
+        crypto::Hash256 transactionId,
         std::uint64_t blockHeight,
         EventType type,
         std::string primaryAddress,     // from/sender/subject
@@ -49,7 +51,7 @@ public:
 
     // Factory methods
     static EventLog transfer(
-        const std::string& txId,
+        const crypto::Hash256& txId,
         const std::string& from,
         const std::string& to,
         utils::Amount amount,
@@ -58,7 +60,7 @@ public:
     );
 
     static EventLog stakeDeposited(
-        const std::string& txId,
+        const crypto::Hash256& txId,
         const std::string& address,
         utils::Amount amount,
         std::uint64_t blockHeight,
@@ -66,7 +68,7 @@ public:
     );
 
     static EventLog stakeWithdrawn(
-        const std::string& txId,
+        const crypto::Hash256& txId,
         const std::string& address,
         utils::Amount amount,
         std::uint64_t blockHeight,
@@ -74,14 +76,14 @@ public:
     );
 
     static EventLog validatorRegistered(
-        const std::string& txId,
+        const crypto::Hash256& txId,
         const std::string& address,
         std::uint64_t blockHeight,
         std::int64_t timestamp
     );
 
     static EventLog validatorPenalized(
-        const std::string& txId,
+        const crypto::Hash256& txId,
         const std::string& address,
         utils::Amount penaltyAmount,
         std::uint64_t blockHeight,
@@ -89,7 +91,7 @@ public:
     );
 
     static EventLog governanceProposed(
-        const std::string& txId,
+        const crypto::Hash256& txId,
         const std::string& proposer,
         const std::string& proposalId,
         std::uint64_t blockHeight,
@@ -97,21 +99,21 @@ public:
     );
 
     static EventLog governanceExecuted(
-        const std::string& txId,
+        const crypto::Hash256& txId,
         const std::string& proposalId,
         std::uint64_t blockHeight,
         std::int64_t timestamp
     );
 
     static EventLog tokenBurned(
-        const std::string& txId,
+        const crypto::Hash256& txId,
         const std::string& address,
         utils::Amount amount,
         std::uint64_t blockHeight,
         std::int64_t timestamp
     );
 
-    const std::string& transactionId() const;
+    const crypto::Hash256& transactionId() const;
     std::uint64_t blockHeight() const;
     EventType type() const;
     const std::string& primaryAddress() const;
@@ -121,11 +123,16 @@ public:
     std::int64_t timestamp() const;
 
     bool isValid() const;
-    std::string serialize() const;
-    std::string eventHash() const; // SHA-256 of serialize()
+
+    // Canonical bytes of the runtime binary profile (ADR 0016).
+    std::string encode() const;
+    // Throws for anything but the canonical bytes of one valid object.
+    static EventLog decode(std::string_view bytes);
+    // H("EVENT-LOG", encode()).
+    crypto::Hash256 eventHash() const;
 
 private:
-    std::string m_transactionId;
+    crypto::Hash256 m_transactionId;
     std::uint64_t m_blockHeight;
     EventType m_type;
     std::string m_primaryAddress;

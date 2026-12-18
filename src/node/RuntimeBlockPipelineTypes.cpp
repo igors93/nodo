@@ -243,7 +243,7 @@ bool governancePlanIsValid(std::uint64_t blockHeight,
            Governance::sameActionGuards(expectedGuards, guards) &&
            summary.active() && summary.blockHeight() == blockHeight &&
            summary.guardCount() == guards.size() &&
-           !summary.sourceGuardDigest().empty();
+           !summary.sourceGuardDigest().isZero();
   } catch (const std::exception &) {
     return false;
   }

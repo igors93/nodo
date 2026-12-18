@@ -1,4 +1,5 @@
 #include "consensus/ValidatorPenaltyApplication.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <iostream>
@@ -19,10 +20,10 @@ SlashingEvidenceRecord evidence(
     SlashingEvidenceSeverity severity
 ) {
     return SlashingEvidenceRecord(
-        hash64(id),
+        nodo::test::testHash(hash64(id)),
         type,
         validatorAddress,
-        hash64('f'),
+        nodo::test::testHash(hash64('f')),
         severity,
         1700000000 + id
     );
@@ -54,20 +55,22 @@ int main() {
     assert(!ledger.validatorIsTombstoned("validator-alpha"));
 
     const auto roundTripped =
-        ValidatorPenaltyDecision::deserialize(first.decision()->serialize());
+        ValidatorPenaltyDecision::decode(first.decision()->encode());
     assert(roundTripped.penaltyId() == first.decision()->penaltyId());
 
-    std::string tamperedPenaltyId = first.decision()->serialize();
-    const std::size_t penaltyIdField = tamperedPenaltyId.find("penaltyId=");
-    assert(penaltyIdField != std::string::npos);
-    const std::size_t idStart =
-        penaltyIdField + std::string("penaltyId=").size();
-    tamperedPenaltyId[idStart] = tamperedPenaltyId[idStart] == '0' ? '1' : '0';
+    std::string tamperedDecision = first.decision()->encode();
+    // Mutating the evidence ID changes the derived penalty ID; trailing bytes fail decode.
+    const std::string rawEvidenceId = first.decision()->evidenceId().toBytes();
+    const std::size_t idStart = tamperedDecision.find(rawEvidenceId);
+    assert(idStart != std::string::npos);
+    tamperedDecision[idStart] ^= static_cast<char>(0xff);
+    assert(ValidatorPenaltyDecision::decode(tamperedDecision).penaltyId() !=
+           first.decision()->penaltyId());
 
     bool rejectedTamperedPenaltyId = false;
     try {
-        (void)ValidatorPenaltyDecision::deserialize(tamperedPenaltyId);
-    } catch (const std::invalid_argument&) {
+        (void)ValidatorPenaltyDecision::decode(first.decision()->encode() + std::string(1, '\0'));
+    } catch (const std::exception&) {
         rejectedTamperedPenaltyId = true;
     }
     assert(rejectedTamperedPenaltyId);

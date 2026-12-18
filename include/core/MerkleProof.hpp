@@ -13,9 +13,8 @@ struct PrunerMerkleProofNode {
 };
 
 /*
- * Inclusion path used by the state pruner. Each step hashes the 64-byte
- * concatenation of the two raw child digests; hashes are never combined as
- * hexadecimal text.
+ * Inclusion path used by the state pruner. Each step combines the two raw
+ * child digests with the sparse-tree node rule.
  */
 class PrunerMerkleProof {
 public:

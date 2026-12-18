@@ -6,6 +6,7 @@
 #include "core/Transaction.hpp"
 #include "economics/MintRecord.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -45,8 +46,8 @@ CoinLot makeLot(
     CoinLotStatus status = CoinLotStatus::AVAILABLE
 ) {
     return CoinLot(
-        id,
-        origin,
+        nodo::test::testHash(id),
+        nodo::test::testHash(origin),
         owner,
         Amount::fromNodo(wholeNodo),
         status,
@@ -80,14 +81,14 @@ MintRecord makeMint(
     std::int64_t amount
 ) {
     return MintRecord(
-        id,
-        "auth_coinlot_test_001",
+        nodo::test::testHash(id),
+        nodo::test::testHash("auth_coinlot_test_001"),
         recipient,
         Amount::fromNodo(amount),
         MintReason::GENESIS_ALLOCATION,
         1,
         0,
-        "genesis-hash",
+        nodo::test::testHash("genesis-hash"),
         kTimestamp
     );
 }
@@ -207,12 +208,12 @@ void testValidatorAppliesTransferToRegistry() {
     );
 
     requireCondition(
-        registry.lot("lot-a").isSpent(),
+        registry.lot(nodo::test::testHash("lot-a")).isSpent(),
         "First input lot should be spent."
     );
 
     requireCondition(
-        registry.lot("lot-b").isSpent(),
+        registry.lot(nodo::test::testHash("lot-b")).isSpent(),
         "Second input lot should be spent."
     );
 

@@ -134,26 +134,26 @@ bool EvidencePool::hasPersistence() const {
     return m_persistence != nullptr;
 }
 
-bool EvidencePool::contains(const std::string& evidenceId) const {
+bool EvidencePool::contains(const crypto::Hash256 &evidenceId) const {
     return m_evidenceById.find(evidenceId) != m_evidenceById.end();
 }
 
 const SlashingEvidenceRecord* EvidencePool::evidenceById(
-    const std::string& evidenceId
+    const crypto::Hash256 &evidenceId
 ) const {
     const auto found = m_evidenceById.find(evidenceId);
     return found == m_evidenceById.end() ? nullptr : &found->second;
 }
 
 const DoubleVoteEvidence* EvidencePool::doubleVoteEvidenceById(
-    const std::string& evidenceId
+    const crypto::Hash256 &evidenceId
 ) const {
     const auto found = m_doubleVoteEvidenceById.find(evidenceId);
     return found == m_doubleVoteEvidenceById.end() ? nullptr : &found->second;
 }
 
 const ProposerEquivocationEvidence* EvidencePool::proposerEquivocationEvidenceById(
-    const std::string& evidenceId
+    const crypto::Hash256 &evidenceId
 ) const {
     const auto found = m_proposerEquivocationEvidenceById.find(evidenceId);
     return found == m_proposerEquivocationEvidenceById.end() ? nullptr : &found->second;
@@ -216,7 +216,7 @@ std::vector<ProposerEquivocationEvidence> EvidencePool::proposerEquivocationEvid
     return evidence;
 }
 
-bool EvidencePool::removeEvidence(const std::string& evidenceId) {
+bool EvidencePool::removeEvidence(const crypto::Hash256 &evidenceId) {
     if (m_evidenceById.find(evidenceId) == m_evidenceById.end()) {
         return false;
     }
@@ -288,7 +288,7 @@ bool EvidencePool::isValid() const {
         const auto record = m_evidenceById.find(evidenceId);
         if (record == m_evidenceById.end() ||
             evidence.evidenceId() != evidenceId ||
-            evidence.toRecord().serialize() != record->second.serialize()) {
+            evidence.toRecord().encode() != record->second.encode()) {
             return false;
         }
     }
@@ -297,7 +297,7 @@ bool EvidencePool::isValid() const {
         const auto record = m_evidenceById.find(evidenceId);
         if (record == m_evidenceById.end() ||
             evidence.evidenceId() != evidenceId ||
-            evidence.toRecord().serialize() != record->second.serialize()) {
+            evidence.toRecord().encode() != record->second.encode()) {
             return false;
         }
     }
@@ -315,7 +315,7 @@ std::string EvidencePool::serialize() const {
             output << ",";
         }
 
-        output << entry.second.serialize();
+        output << entry.first.toHex();
         first = false;
     }
 

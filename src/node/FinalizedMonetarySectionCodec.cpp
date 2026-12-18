@@ -231,8 +231,8 @@ economics::SupplyDelta FinalizedMonetarySectionCodec::decodeSupplyDelta(
             "supplyDelta.mint." + std::to_string(index) + ".";
 
         mintRecords.emplace_back(
-            document.requireField(prefix + "id"),
-            document.requireField(prefix + "authorizationId"),
+            document.requireHash(prefix + "id"),
+            document.requireHash(prefix + "authorizationId"),
             document.requireField(prefix + "recipientAddress"),
             parseAmountStrict(
                 document.requireField(prefix + "amountRawUnits"),
@@ -249,7 +249,7 @@ economics::SupplyDelta FinalizedMonetarySectionCodec::decodeSupplyDelta(
                 document.requireField(prefix + "sourceBlockIndex"),
                 prefix + "sourceBlockIndex"
             ),
-            document.requireField(prefix + "sourceBlockHash"),
+            document.requireHash(prefix + "sourceBlockHash"),
             parseI64Strict(
                 document.requireField(prefix + "timestamp"),
                 prefix + "timestamp"
@@ -265,7 +265,7 @@ economics::SupplyDelta FinalizedMonetarySectionCodec::decodeSupplyDelta(
             "supplyDelta.burn." + std::to_string(index) + ".";
 
         burnRecords.emplace_back(
-            document.requireField(prefix + "id"),
+            document.requireHash(prefix + "id"),
             parseU64Strict(
                 document.requireField(prefix + "blockHeight"),
                 prefix + "blockHeight"
@@ -374,8 +374,8 @@ void FinalizedMonetarySectionCodec::appendSupplyDeltaFields(
         const std::string prefix =
             "supplyDelta.mint." + std::to_string(index) + ".";
 
-        fields.emplace_back(prefix + "id", mint.id());
-        fields.emplace_back(prefix + "authorizationId", mint.authorizationId());
+        fields.emplace_back(prefix + "id", mint.id().toHex());
+        fields.emplace_back(prefix + "authorizationId", mint.authorizationId().toHex());
         fields.emplace_back(prefix + "recipientAddress", mint.recipientAddress());
         fields.emplace_back(
             prefix + "amountRawUnits",
@@ -390,7 +390,7 @@ void FinalizedMonetarySectionCodec::appendSupplyDeltaFields(
             prefix + "sourceBlockIndex",
             std::to_string(mint.sourceBlockIndex())
         );
-        fields.emplace_back(prefix + "sourceBlockHash", mint.sourceBlockHash());
+        fields.emplace_back(prefix + "sourceBlockHash", mint.sourceBlockHash().toHex());
         fields.emplace_back(prefix + "timestamp", std::to_string(mint.timestamp()));
     }
 
@@ -399,7 +399,7 @@ void FinalizedMonetarySectionCodec::appendSupplyDeltaFields(
         const std::string prefix =
             "supplyDelta.burn." + std::to_string(index) + ".";
 
-        fields.emplace_back(prefix + "id", burn.burnId());
+        fields.emplace_back(prefix + "id", burn.burnId().toHex());
         fields.emplace_back(prefix + "blockHeight", std::to_string(burn.blockHeight()));
         fields.emplace_back(prefix + "epoch", std::to_string(burn.epoch()));
         fields.emplace_back(prefix + "sourceAddress", burn.sourceAddress());

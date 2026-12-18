@@ -11,6 +11,7 @@
 #include "crypto/KeyPair.hpp"
 #include "crypto/Signer.hpp"
 #include "economics/ValidationWorkRecord.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <algorithm>
 #include <array>
@@ -30,7 +31,7 @@ core::LedgerRecord record(const std::string &suffix) {
       economics::ValidationWorkRecord(
           "bft-time-test", 1, economics::ValidationWorkType::VALIDATE_BLOCK,
           economics::ValidationWorkResult::ACCEPTED,
-          "bft-time-target-" + suffix, suffix, 1, 100),
+          nodo::test::testHash("bft-time-target-" + suffix), nodo::test::testHash(suffix), 1, 100),
       100);
 }
 
@@ -128,7 +129,7 @@ void testWeightedMedianAndLowerTie() {
       weighted.policy, weighted.provider);
   require(reorderedBuilt.certified(), "reordered votes must still certify");
   const consensus::QuorumCertificate &reordered = reorderedBuilt.certificate();
-  require(reordered.serialize() == weighted.certificate.serialize(),
+  require(reordered.encode() == weighted.certificate.encode(),
           "canonical aggregate QC must be independent of input vote order");
   require(consensus::BftTime::expectedChildTime(
               weighted.parent, 10, &reordered, &weighted.history,

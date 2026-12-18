@@ -21,18 +21,17 @@ public:
   static std::optional<crypto::Hash256>
   calculateAccountStateRoot(const AccountStateView &view);
 
-  // Text payload (external textual form) embedding the account root in its
-  // canonical hex spelling. Empty when the view is invalid.
-  static std::string canonicalAccountStatePayload(const AccountStateView &view);
-
   static std::optional<crypto::Hash256>
   calculateValidatorStateRoot(const ValidatorRegistry &registry);
 
+  // Ordered Merkle root whose leaves are name || value. A domain value is the
+  // canonical bytes, or the 32-byte digest, of that domain's state; the first
+  // leaf is the account root. Without domains it is the account root itself.
   static std::optional<crypto::Hash256> calculateProtocolStateRoot(
       const AccountStateView &view,
       const std::map<std::string, std::string> &deterministicDomains);
 
-  // Sparse-Merkle key of an account or validator address.
+  // Sparse-Merkle key of an account or validator: H("SMT-KEY", account).
   static crypto::Hash256 addressKey(const std::string &address);
   static crypto::Hash256 accountLeafHash(const AccountState &account);
   static crypto::Hash256 validatorLeafHash(const ValidatorRegistryEntry &entry);

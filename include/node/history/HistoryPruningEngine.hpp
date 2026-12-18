@@ -2,6 +2,7 @@
 #define NODO_NODE_HISTORY_HISTORY_PRUNING_ENGINE_HPP
 
 #include "config/NetworkParameters.hpp"
+#include "crypto/Hash256.hpp"
 #include "node/NodeDataDirectory.hpp"
 #include "node/history/HistoryRetentionPolicy.hpp"
 
@@ -25,10 +26,10 @@ struct PruningManifestV2 {
 
   NodeStorageMode mode = NodeStorageMode::ARCHIVE;
   std::string chainId;
-  std::string genesisConfigId;
+  crypto::Hash256 genesisConfigId;
   std::uint64_t lastFinalizedHeight = 0;
   std::uint64_t lastCheckpointHeight = 0;
-  std::string lastCheckpointId;
+  std::optional<crypto::Hash256> lastCheckpointId;
   // Block bodies below this height were removed; 0 means none ever were.
   std::uint64_t lastPrunedHeight = 0;
   std::uint64_t retentionBlocks = 0;
@@ -36,7 +37,7 @@ struct PruningManifestV2 {
   std::uint64_t prunedBlockBodies = 0;
   std::uint64_t prunedCheckpointSnapshots = 0;
   std::uint64_t prunedLegacySnapshots = 0;
-  std::string lastPlanId;
+  std::optional<crypto::Hash256> lastPlanId;
   std::int64_t updatedAt = 0;
 
   bool isValid() const;
@@ -117,11 +118,6 @@ public:
   // nullopt when absent; throws on a corrupt manifest.
   static std::optional<PruningManifestV2>
   loadManifest(const NodeDataDirectoryConfig &directory);
-
-  // Converts runtime/pruning_manifest.nodo (legacy V1) into the V2 manifest
-  // during storage migration. Returns a description of the action taken.
-  static std::string
-  migrateLegacyManifest(const NodeDataDirectoryConfig &directory);
 
   // Automatic pruning runs once per checkpoint, when the newest checkpoint
   // passes the confirmation depth.

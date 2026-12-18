@@ -124,7 +124,7 @@ StorageStatusReport::collect(const NodeDataDirectoryConfig &directory) {
     try {
       if (const auto latest = store.loadCheckpoint(checkpoints.back())) {
         report.latestCheckpointHeight = latest->height();
-        report.latestCheckpointId = latest->checkpointId();
+        report.latestCheckpointId = latest->checkpointId().toHex();
         report.latestCheckpointTimestamp = latest->fields().blockTimestamp;
       }
     } catch (const std::exception &) {
@@ -226,7 +226,7 @@ std::string StorageStatusReport::serializeJson() const {
 std::string StorageStatusReport::serializeText() const {
   std::ostringstream oss;
   oss << "Storage schema version: " << schemaVersion
-      << (historyLayout ? " (history layout)" : " (run `nodo storage migrate`)")
+      << (historyLayout ? " (history layout)" : " (missing or unsupported)")
       << "\n"
       << "Storage mode: " << mode << "\n"
       << "Finalized height: " << finalizedHeight << "\n"

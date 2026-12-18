@@ -11,6 +11,7 @@
 
 namespace {
 
+using nodo::core::MerkleKind;
 using nodo::core::MerkleProof;
 using nodo::core::MerkleProofStep;
 using nodo::core::MerkleTree;
@@ -18,6 +19,8 @@ using nodo::core::PrunerMerkleProof;
 using nodo::core::PrunerMerkleProofNode;
 using nodo::core::SparseMerkleTree;
 using nodo::crypto::Hash256;
+
+constexpr MerkleKind kKind = MerkleKind::RECORD;
 
 void requireCondition(bool condition, const std::string &message) {
   if (!condition) {
@@ -27,69 +30,64 @@ void requireCondition(bool condition, const std::string &message) {
 
 Hash256 label(const std::string &text) { return nodo::crypto::sha256(text); }
 
-std::vector<std::uint8_t> bytesOf(std::string_view text) {
-  return std::vector<std::uint8_t>(text.begin(), text.end());
+// The V1 rule, written out: SHA-256("NODO/V1/" || domain || 0x00 || bytes).
+Hash256 tagged(const std::string &domain, const std::string &bytes) {
+  return nodo::crypto::sha256("NODO/V1/" + domain + std::string(1, '\0') +
+                              bytes);
 }
 
 void testNodeHashesTheRawChildDigests() {
   const Hash256 left = label("left");
   const Hash256 right = label("right");
-
-  std::vector<std::uint8_t> preimage = bytesOf(MerkleTree::NODE_PREFIX);
-  preimage.insert(preimage.end(), left.bytes().begin(), left.bytes().end());
-  preimage.insert(preimage.end(), right.bytes().begin(), right.bytes().end());
-  requireCondition(preimage.size() == MerkleTree::NODE_PREFIX.size() + 64,
-                   "A node preimage is the prefix plus two 32-byte digests.");
-  requireCondition(MerkleTree::hashNode(left, right) ==
-                       nodo::crypto::sha256(preimage),
-                   "hashNode must hash NODE_PREFIX || left || right bytes.");
-
-  const std::string legacyHexConcatenation = std::string(MerkleTree::NODE_PREFIX) +
-                                             left.toHex() + right.toHex();
-  requireCondition(MerkleTree::hashNode(left, right) !=
-                       nodo::crypto::sha256(legacyHexConcatenation),
+  requireCondition(MerkleTree::hashNode(kKind, left, right) ==
+                       tagged("MERKLE-NODE/record",
+                              left.toBytes() + right.toBytes()),
+                   "hashNode must hash its domain and 64 raw bytes.");
+  requireCondition(MerkleTree::hashNode(kKind, left, right) !=
+                       tagged("MERKLE-NODE/record",
+                              left.toHex() + right.toHex()),
                    "hashNode must not hash the hexadecimal concatenation.");
-  requireCondition(MerkleTree::hashNode(left, right) !=
-                       MerkleTree::hashNode(right, left),
+  requireCondition(MerkleTree::hashNode(kKind, left, right) !=
+                       MerkleTree::hashNode(kKind, right, left),
                    "Child order must be committed.");
 }
 
 void testLeafAndEmptyDomainsAreSeparate() {
-  const Hash256 leaf = MerkleTree::hashLeaf("payload");
-  std::vector<std::uint8_t> preimage = bytesOf(MerkleTree::LEAF_PREFIX);
-  const std::vector<std::uint8_t> payload = bytesOf("payload");
-  preimage.insert(preimage.end(), payload.begin(), payload.end());
-  requireCondition(leaf == nodo::crypto::sha256(preimage),
-                   "hashLeaf must hash LEAF_PREFIX || payload.");
-  requireCondition(MerkleTree::buildRoot({}) == MerkleTree::emptyRoot() &&
-                       MerkleTree::emptyRoot() ==
-                           nodo::crypto::sha256(MerkleTree::EMPTY_PAYLOAD),
-                   "The empty root is the hash of EMPTY_PAYLOAD.");
-  requireCondition(MerkleTree::buildRoot({"payload"}) != leaf,
-                   "A single-leaf root must commit the tree size.");
+  const Hash256 leaf = MerkleTree::hashLeaf(kKind, 1, "payload");
+  requireCondition(leaf == tagged("MERKLE-LEAF/record",
+                                  std::string("\0\0\0\1", 4) + "payload"),
+                   "hashLeaf must hash its domain, u32 index and element.");
+  requireCondition(MerkleTree::buildRoot(kKind, {}) ==
+                           MerkleTree::emptyRoot(kKind) &&
+                       MerkleTree::emptyRoot(kKind) ==
+                           tagged("MERKLE-EMPTY/record", ""),
+                   "The empty root is the hash of its domain alone.");
 }
 
-void testOrderedRootAndProofsUseBinaryNodes() {
+void testRootAndProofsUseBinaryNodes() {
   const std::vector<std::string> payloads = {"r0", "r1", "r2", "r3"};
   std::vector<Hash256> leaves;
   for (std::size_t i = 0; i < payloads.size(); ++i) {
-    leaves.push_back(MerkleTree::hashOrderedLeaf(i, payloads[i]));
+    leaves.push_back(MerkleTree::hashLeaf(kKind, i, payloads[i]));
   }
-  const Hash256 n01 = MerkleTree::hashNode(leaves[0], leaves[1]);
-  const Hash256 n23 = MerkleTree::hashNode(leaves[2], leaves[3]);
-  const Hash256 treeHash = MerkleTree::hashNode(n01, n23);
-  const Hash256 root = MerkleTree::buildOrderedRoot(payloads);
-  requireCondition(root != treeHash,
-                   "Ordered root must combine binary node hashes.");
+  const Hash256 n01 = MerkleTree::hashNode(kKind, leaves[0], leaves[1]);
+  const Hash256 n23 = MerkleTree::hashNode(kKind, leaves[2], leaves[3]);
+  const Hash256 treeHash = MerkleTree::hashNode(kKind, n01, n23);
+  const Hash256 root = MerkleTree::buildRoot(kKind, payloads);
+  requireCondition(root == tagged("MERKLE-ROOT/record",
+                                  std::string("\0\0\0\4", 4) +
+                                      treeHash.toBytes()),
+                   "The root must bind the u32 count to the tree hash.");
 
-  const MerkleProof proof(leaves[2], {MerkleProofStep{leaves[3], false},
-                                      MerkleProofStep{n01, true}}, 4, 2);
+  const MerkleProof proof(leaves[2],
+                          {MerkleProofStep{leaves[3], false},
+                           MerkleProofStep{n01, true}},
+                          kKind, 4, 2);
   requireCondition(proof.isValid() && proof.verify(root),
                    "A binary inclusion proof must verify.");
   requireCondition(!proof.verify(label("wrong-root")),
                    "A proof must not verify against another root.");
-  requireCondition(!MerkleProof().isValid() &&
-                       !MerkleProof().verify(root),
+  requireCondition(!MerkleProof().isValid() && !MerkleProof().verify(root),
                    "An empty proof never verifies.");
 }
 
@@ -98,9 +96,9 @@ void testPrunerProofCombinesRawDigests() {
   const Hash256 sibling = label("sibling");
   std::vector<std::uint8_t> joined(leaf.bytes().begin(), leaf.bytes().end());
   joined.insert(joined.end(), sibling.bytes().begin(), sibling.bytes().end());
-  const Hash256 root = nodo::crypto::sha256(joined);
+  const Hash256 root = nodo::crypto::taggedHash("SMT-NODE", joined);
   requireCondition(PrunerMerkleProof::combine(leaf, sibling) == root,
-                   "Pruner nodes hash the 64-byte digest concatenation.");
+                   "Pruner nodes use domain-separated hashing over the 64-byte raw digest pair.");
   requireCondition(
       PrunerMerkleProof(leaf, {PrunerMerkleProofNode{true, sibling}})
           .verify(root),
@@ -117,8 +115,8 @@ void testSparseTreeKeysAreBinaryDigests() {
   requireCondition(emptyRoot == tree.defaultHash(SparseMerkleTree::DEPTH),
                    "An empty sparse tree has the default root.");
   requireCondition(tree.defaultHash(1) ==
-                       MerkleTree::hashNode(tree.defaultHash(0),
-                                            tree.defaultHash(0)),
+                       SparseMerkleTree::hashNode(tree.defaultHash(0),
+                                                  tree.defaultHash(0)),
                    "Default nodes are binary node hashes.");
 
   const Hash256 keyA = label("account-a");
@@ -153,7 +151,7 @@ int main() {
   try {
     testNodeHashesTheRawChildDigests();
     testLeafAndEmptyDomainsAreSeparate();
-    testOrderedRootAndProofsUseBinaryNodes();
+    testRootAndProofsUseBinaryNodes();
     testPrunerProofCombinesRawDigests();
     testSparseTreeKeysAreBinaryDigests();
     std::cout << "Merkle binary node tests passed.\n";

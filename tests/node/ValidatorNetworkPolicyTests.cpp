@@ -7,6 +7,7 @@
 #include "node/ValidatorContainmentDecision.hpp"
 #include "node/ValidatorRiskAssessment.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -149,7 +150,7 @@ void testRejectsInvalidPolicy() {
         "ALLOW_VOTES",
         false,
         ValidatorNetworkPolicyBuilder::VALIDATOR_NETWORK_POLICY_REASON,
-        "source"
+        nodo::test::testHash("source")
     );
 
     requireCondition(

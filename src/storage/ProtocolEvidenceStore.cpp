@@ -34,48 +34,35 @@ void ProtocolEvidenceStore::save(
         evidence.rejectionReason());
   }
 
-  if (!isSafeEvidenceId(evidence.evidenceId())) {
-    throw std::invalid_argument(
-        "ProtocolEvidenceStore::save: unsafe evidenceId: " +
-        evidence.evidenceId());
-  }
-
   const std::filesystem::path path = pathForEvidenceId(evidence.evidenceId());
 
   if (std::filesystem::exists(path)) {
     throw std::runtime_error(
         "ProtocolEvidenceStore::save: duplicate evidenceId: " +
-        evidence.evidenceId());
+        evidence.evidenceId().toHex());
   }
 
   std::filesystem::create_directories(m_evidenceDirectory);
-  AtomicFile::writeTextFile(path, evidence.serialize());
+  AtomicFile::writeTextFile(path, evidence.encode());
 }
 
-bool ProtocolEvidenceStore::contains(const std::string &evidenceId) const {
-  if (!isSafeEvidenceId(evidenceId)) {
-    return false;
-  }
+bool ProtocolEvidenceStore::contains(const crypto::Hash256& evidenceId) const {
   return std::filesystem::exists(pathForEvidenceId(evidenceId));
 }
 
 economics::ProtocolEvidence
-ProtocolEvidenceStore::load(const std::string &evidenceId) const {
-  if (!isSafeEvidenceId(evidenceId)) {
-    throw std::invalid_argument(
-        "ProtocolEvidenceStore::load: unsafe evidenceId: " + evidenceId);
-  }
-
+ProtocolEvidenceStore::load(const crypto::Hash256& evidenceId) const {
   const std::filesystem::path path = pathForEvidenceId(evidenceId);
 
   if (!std::filesystem::exists(path)) {
     throw std::runtime_error(
-        "ProtocolEvidenceStore::load: evidenceId not found: " + evidenceId);
+        "ProtocolEvidenceStore::load: evidenceId not found: " +
+        evidenceId.toHex());
   }
 
   const std::string content = AtomicFile::readTextFile(path);
   const economics::ProtocolEvidence evidence =
-      economics::ProtocolEvidence::deserialize(content);
+      economics::ProtocolEvidence::decode(content);
 
   if (!evidence.isValid() || evidence.evidenceId() != evidenceId) {
     throw std::runtime_error(
@@ -97,7 +84,8 @@ ProtocolEvidenceStore::loadAll() const {
   for (const auto &entry :
        std::filesystem::directory_iterator(m_evidenceDirectory)) {
     if (isProtocolEvidenceFile(entry)) {
-      records.push_back(load(entry.path().stem().string()));
+      records.push_back(load(crypto::Hash256::parseHex(
+          entry.path().stem().string(), "protocol evidence file name")));
     }
   }
 
@@ -130,36 +118,12 @@ std::size_t ProtocolEvidenceStore::count() const {
   return n;
 }
 
-std::filesystem::path
-ProtocolEvidenceStore::pathForEvidenceId(const std::string &evidenceId) const {
-  // Defense in depth: the evidenceId ultimately originates from
-  // network-gossiped protocol evidence, and its class-level validation is a
-  // permissive blocklist that still allows path separators ('/', '\\') and
-  // '.'. This is the single chokepoint that maps an id to a filesystem path,
-  // so it must reject any id that is not filename-safe rather than trusting
-  // every caller to have validated first. A missing guard here would turn a
-  // single unguarded caller into an arbitrary-path read/write/delete
-  // primitive driven by untrusted input.
-  if (!isSafeEvidenceId(evidenceId)) {
-    throw std::invalid_argument(
-        "ProtocolEvidenceStore: unsafe evidenceId rejected for path.");
-  }
-
-  return m_evidenceDirectory / (evidenceId + kProtocolEvidenceExtension);
-}
-
-bool ProtocolEvidenceStore::isSafeEvidenceId(const std::string &evidenceId) {
-  if (evidenceId.empty()) {
-    return false;
-  }
-  for (const char c : evidenceId) {
-    const bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                      (c >= '0' && c <= '9') || c == '-' || c == '_';
-    if (!safe) {
-      return false;
-    }
-  }
-  return true;
+std::filesystem::path ProtocolEvidenceStore::pathForEvidenceId(
+    const crypto::Hash256 &evidenceId) const {
+  // The ID comes from peers. As 32 bytes rendered in hex it cannot contain a
+  // path separator or any other character with a meaning to the file system.
+  return m_evidenceDirectory /
+         (evidenceId.toHex() + kProtocolEvidenceExtension);
 }
 
 } // namespace nodo::storage

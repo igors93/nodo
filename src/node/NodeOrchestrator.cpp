@@ -119,26 +119,15 @@ crypto::Hash256 committedTipStateRoot(const NodeRuntime &runtime) {
   throw std::logic_error("Local tip has no committed state root.");
 }
 
-static const std::string kOrchestratorCanonicalPrefix =
-    "NODO_CANONICAL_PROTOCOL_HEX_V1:";
-
 using utils::jsonString;
 
-// Decode a canonical-hex gossip payload; returns std::nullopt if not in
-// canonical format or if hex decoding fails.
-std::optional<std::vector<unsigned char>>
-tryUnwrapCanonical(const std::string &payload) {
-  if (payload.rfind(kOrchestratorCanonicalPrefix, 0) != 0) {
-    return std::nullopt;
-  }
-  const std::string hex = payload.substr(kOrchestratorCanonicalPrefix.size());
-  if (!crypto::isHexString(hex))
-    return std::nullopt;
-  try {
-    return crypto::hexDecode(hex);
-  } catch (...) {
-    return std::nullopt;
-  }
+// Gossip payloads are byte strings; the sync codecs take byte vectors.
+std::vector<unsigned char> payloadBytes(const std::string &payload) {
+  return std::vector<unsigned char>(payload.begin(), payload.end());
+}
+
+std::string payloadFrom(const std::vector<unsigned char> &bytes) {
+  return std::string(bytes.begin(), bytes.end());
 }
 
 std::optional<p2p::PeerEndpoint>
@@ -263,8 +252,8 @@ buildSyncResponseBatch(const core::Blockchain &blockchain,
           "Canonical sync block has no committed state root.");
     }
     items.emplace_back(block.index(), block.hash(), block.previousHash(),
-                       block.serialize(), *block.stateRoot(), now,
-                       artifact.finalizedRecord().serialize());
+                       block.encode(), *block.stateRoot(), now,
+                       artifact.finalizedRecord().encode());
   }
   if (items.empty())
     return PersistentBlockSyncBatch{};
@@ -544,16 +533,10 @@ void NodeOrchestrator::tick(std::int64_t now) {
     const auto syncRequests =
         m_validatedInbox.drain(p2p::NetworkMessageType::BLOCK_SYNC_REQUEST);
     for (const auto &envelope : syncRequests) {
-      const auto optBytes = tryUnwrapCanonical(envelope.payload());
-      if (!optBytes.has_value()) {
-        m_syncHealth.recordServeFailure(
-            "BLOCK_SYNC_REQUEST payload is not canonical hex encoded.", now);
-        continue;
-      }
       try {
         const NetworkBlockSyncRequest req =
             serialization::ProtocolMessageCodec::decodeNetworkBlockSyncRequest(
-                optBytes.value());
+                payloadBytes(envelope.payload()));
 
         const SyncServeDecision decision =
             SyncRecoveryPolicy::evaluateServeRequest(
@@ -587,7 +570,7 @@ void NodeOrchestrator::tick(std::int64_t now) {
             PersistentBlockStateSyncCodec::encodeBlockSyncBatch(batch);
         const p2p::GossipDeliveryReport report = gossip.sendTo(
             req.requesterNodeId(), p2p::NetworkMessageType::BLOCK_SYNC_RESPONSE,
-            kOrchestratorCanonicalPrefix + crypto::hexEncode(encoded), now);
+            payloadFrom(encoded), now);
         if (report.acceptedCount() == 0) {
           const std::string reason =
               "BLOCK_SYNC_RESPONSE could not be queued for requester " +
@@ -646,13 +629,10 @@ void NodeOrchestrator::tick(std::int64_t now) {
                                        m_config.localPeer().peerId(), now);
 
     for (const auto &envelope : syncResponses) {
-      const auto optBytes = tryUnwrapCanonical(envelope.payload());
-      if (!optBytes.has_value())
-        continue;
       try {
         const PersistentBlockSyncBatch batch =
             PersistentBlockStateSyncCodec::decodeBlockSyncBatch(
-                optBytes.value());
+                payloadBytes(envelope.payload()));
 
         const SyncBatchDecision decision =
             SyncRecoveryPolicy::evaluateResponseBatch(
@@ -872,13 +852,8 @@ void NodeOrchestrator::triggerSyncIfBehind(
     return;
 
   const NetworkBlockSyncRequest &req = plan.blockRequest().value();
-  // Use canonical hex encoding so the receiving node can decode with
-  // ProtocolMessageCodec::decodeNetworkBlockSyncRequest (step 4.5 in tick()).
-  const std::string payload =
-      kOrchestratorCanonicalPrefix +
-      crypto::hexEncode(
-          serialization::ProtocolMessageCodec::encodeNetworkBlockSyncRequest(
-              req));
+  const std::string payload = payloadFrom(
+      serialization::ProtocolMessageCodec::encodeNetworkBlockSyncRequest(req));
   const p2p::GossipDeliveryReport report = m_tcpRuntime->gossipMesh().sendTo(
       remotePeerId, p2p::NetworkMessageType::BLOCK_SYNC_REQUEST, payload, now);
   if (report.acceptedCount() == 0) {
@@ -1503,7 +1478,7 @@ NodeOrchestrator::loadPersistedPeerExchangeCandidates() const {
   try {
     const std::string serialized = storage::AtomicFile::readTextFile(path);
     return sortAndCapPeerExchangeCandidates(
-        p2p::PeerExchangeService::deserializePayload(serialized),
+        p2p::PeerExchangeService::decodePayload(serialized),
         m_config.localPeer().peerId());
   } catch (...) {
     return {};
@@ -1527,7 +1502,7 @@ void NodeOrchestrator::persistPeerExchangeCandidates(
 
   storage::AtomicFile::writeTextFile(
       peerExchangeCandidatePath(m_config.dataDirectory()),
-      p2p::PeerExchangeService::serializePayload(merged));
+      p2p::PeerExchangeService::encodePayload(merged));
 }
 
 void NodeOrchestrator::processPeerExchangeMessages(std::int64_t now) {
@@ -1547,9 +1522,9 @@ void NodeOrchestrator::processPeerExchangeMessages(std::int64_t now) {
     }
 
     const std::vector<p2p::PeerExchangeEntry> entries =
-        p2p::PeerExchangeService::deserializePayload(envelope.payload());
+        p2p::PeerExchangeService::decodePayload(envelope.payload());
     const std::string emptyPeerExchangePayload =
-        p2p::PeerExchangeService::serializePayload(
+        p2p::PeerExchangeService::encodePayload(
             std::vector<p2p::PeerExchangeEntry>{});
     if (entries.empty() && envelope.payload() != emptyPeerExchangePayload) {
       gossip.reportPeerMisbehavior(
@@ -1608,7 +1583,7 @@ void NodeOrchestrator::broadcastPeerExchange(std::int64_t now) {
 
   const p2p::GossipDeliveryReport report = m_tcpRuntime->gossipMesh().broadcast(
       p2p::NetworkMessageType::PEER_EXCHANGE,
-      p2p::PeerExchangeService::serializePayload(entries), now);
+      p2p::PeerExchangeService::encodePayload(entries), now);
   if (report.acceptedCount() > 0 || report.rejectedCount() > 0) {
     m_lastPeerExchangeBroadcastAt = now;
   }

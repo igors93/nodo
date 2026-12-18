@@ -1,3 +1,4 @@
+#include "serialization/ObjectCodec.hpp"
 #include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 
@@ -67,22 +68,31 @@ void testReaderCountIsBoundedByTheInput() {
       "a zero element size");
 }
 
-void testSnapshotCountsAreBoundedByTheDocument() {
-  const std::string hash(64, 'a');
-  const auto document = [&](const std::string &accounts,
-                            const std::string &domains) {
-    return std::string(node::FastSyncSnapshot::SCHEMA_VERSION) +
-           "\naccountCount=" + accounts + "\ndomainCount=" + domains +
-           "\nblockHash=" + hash + "\n";
+void testSnapshotCountsAreBoundedByTheInput() {
+  const auto snapshot = [](std::uint32_t accounts, std::uint32_t domains) {
+    serialization::CanonicalWriter writer =
+        serialization::beginObject(serialization::ObjectKind::STATE_SNAPSHOT);
+    const crypto::Hash256 hash = nodo::test::repeatedHash('a');
+    writer.writeHash(hash);
+    writer.writeString("chain");
+    writer.writeString("localnet");
+    writer.writeUInt64(1);
+    for (int field = 0; field < 4; ++field) {
+      writer.writeHash(hash);
+    }
+    writer.writeInt64(1);
+    writer.writeUInt32(accounts);
+    writer.writeUInt32(domains);
+    return writer.byteString();
   };
-  // Each of these used to loop, and insert set entries, up to 2^64-1 times.
+  // A count is refused before it drives a loop or an allocation.
+  requireRejected(
+      [&] { (void)node::FastSyncSnapshot::decode(snapshot(0xffffffffU, 0)); },
+      "a snapshot with 2^32-1 accounts");
+  requireRejected(
+      [&] { (void)node::FastSyncSnapshot::decode(snapshot(0, 0xffffffffU)); },
+      "a snapshot with 2^32-1 domains");
   const std::string huge = "18446744073709551615";
-  requireRejected(
-      [&] { (void)node::FastSyncSnapshot::deserialize(document(huge, "0")); },
-      "a snapshot with 2^64-1 accounts");
-  requireRejected(
-      [&] { (void)node::FastSyncSnapshot::deserialize(document("0", huge)); },
-      "a snapshot with 2^64-1 domains");
   requireRejected(
       [&] {
         (void)core::State::deserialize(
@@ -94,25 +104,29 @@ void testSnapshotCountsAreBoundedByTheDocument() {
 }
 
 void testDomainCountsAreBoundedByTheInput() {
-  const auto domain = [](const std::string &type, int zeroCounts) {
-    serialization::CanonicalWriter writer;
-    writer.writeString("NODO_PROTOCOL_DOMAIN_CODEC_V3");
-    writer.writeString(type);
+  const auto domain = [](serialization::ObjectKind kind, int zeroCounts) {
+    serialization::CanonicalWriter writer = serialization::beginObject(kind);
     for (int index = 0; index < zeroCounts; ++index) {
       writer.writeUInt32(0);
     }
     writer.writeUInt32(0xffffffffU);
-    return writer.hex();
+    return writer.byteString();
   };
-  requireRejected([&] { (void)node::BurnsDomainCodec::decode(domain("Burns", 0)); },
-                  "2^32-1 burns");
+  using Kind = serialization::ObjectKind;
+  requireRejected(
+      [&] { (void)node::BurnsDomainCodec::decode(domain(Kind::BURN_STATE, 0)); },
+      "2^32-1 burns");
   for (int list = 0; list < 3; ++list) {
     requireRejected(
-        [&] { (void)node::StakingDomainCodec::decode(domain("Staking", list)); },
+        [&] {
+          (void)node::StakingDomainCodec::decode(
+              domain(Kind::STAKING_STATE, list));
+        },
         "2^32-1 staking entries");
     requireRejected(
         [&] {
-          (void)node::GovernanceDomainCodec::decode(domain("Governance", list));
+          (void)node::GovernanceDomainCodec::decode(
+              domain(Kind::GOVERNANCE_STATE, list));
         },
         "2^32-1 governance entries");
   }
@@ -134,24 +148,33 @@ void testFramesAndStatusHaveOneSpelling() {
   require(!bob.openFrame(shouted).opened() && bob.openFrame(frame).opened(),
           "only the sealed spelling of a frame may open");
   using Codec = p2p::EncryptedPeerChannelCodec;
+  const std::string encodedFrame = Codec::encodeFrameToString(frame);
+  require(Codec::decodeFrameFromString(encodedFrame).isValid(),
+          "canonical binary encrypted frame must decode");
+  requireRejected(
+      [&] { (void)Codec::decodeFrameFromString(encodedFrame + std::string(1, '\0')); },
+      "an encrypted frame with trailing bytes");
   requireRejected(
       [&] {
         (void)Codec::decodeFrameFromString(
-            upper(Codec::encodeFrameToString(frame)));
+            crypto::hexEncode(Codec::encodeFrame(frame)));
       },
-      "an uppercase frame string");
+      "a legacy hex-encoded frame string");
 
   const crypto::Hash256 tip = test::testHash("tip");
   const std::string status = node::ChainStatusGossipCodec::encode(
       node::ChainStatusMessage("localnet", "chain", config::kProtocolVersion, 2,
                                tip, 1, tip));
-  const std::size_t separator = status.find(':') + 1;
   require(node::ChainStatusGossipCodec::decode(status).has_value() &&
+              !node::ChainStatusGossipCodec::decode(status + std::string(1, '\0'))
+                   .has_value() &&
               !node::ChainStatusGossipCodec::decode(
-                   status.substr(0, separator) +
-                   upper(status.substr(separator)))
+                   "NODO_CHAIN_STATUS_V1:" +
+                   crypto::hexEncode(
+                       reinterpret_cast<const unsigned char *>(status.data()),
+                       status.size()))
                    .has_value(),
-          "only lowercase chain status gossip may decode");
+          "only canonical binary chain status gossip may decode");
 }
 
 void testUnknownMessageTypeIsRejected() {
@@ -174,7 +197,7 @@ void testUnknownMessageTypeIsRejected() {
 int main() {
   try {
     testReaderCountIsBoundedByTheInput();
-    testSnapshotCountsAreBoundedByTheDocument();
+    testSnapshotCountsAreBoundedByTheInput();
     testDomainCountsAreBoundedByTheInput();
     testFramesAndStatusHaveOneSpelling();
     testUnknownMessageTypeIsRejected();

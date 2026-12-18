@@ -3,7 +3,6 @@
 #include "core/Block.hpp"
 #include "core/BlockStateTransitionValidator.hpp"
 #include "p2p/NetworkEnvelope.hpp"
-#include "serialization/BlockCodec.hpp"
 
 #include <optional>
 #include <sstream>
@@ -14,7 +13,7 @@ namespace {
 
 std::optional<core::Block> decodeBlock(const std::string& payload) {
     try {
-        return serialization::BlockCodec::deserialize(payload);
+        return core::Block::decode(payload);
     } catch (...) {
         return std::nullopt;
     }
@@ -154,7 +153,7 @@ p2p::NetworkEnvelope BlockAnnounceHandler::buildAnnounceEnvelope(
 ) {
     return gossip.createEnvelope(
         p2p::NetworkMessageType::BLOCK_ANNOUNCE,
-        block.serialize(),
+        block.encode(),
         now
     );
 }
@@ -170,7 +169,7 @@ p2p::GossipDeliveryReport BlockAnnounceHandler::broadcastBlock(
 ) {
     return gossip.broadcast(
         p2p::NetworkMessageType::BLOCK_ANNOUNCE,
-        block.serialize(),
+        block.encode(),
         now
     );
 }

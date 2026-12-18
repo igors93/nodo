@@ -1,5 +1,7 @@
 #include "core/MerkleProof.hpp"
 
+#include "core/SparseMerkleTree.hpp"
+
 namespace nodo::core {
 
 PrunerMerkleProof::PrunerMerkleProof(
@@ -9,7 +11,7 @@ PrunerMerkleProof::PrunerMerkleProof(
 
 crypto::Hash256 PrunerMerkleProof::combine(const crypto::Hash256& left,
                                            const crypto::Hash256& right) {
-    return crypto::sha256Concat({left.span(), right.span()});
+    return SparseMerkleTree::hashNode(left, right);
 }
 
 bool PrunerMerkleProof::verify(const crypto::Hash256& rootHash) const {

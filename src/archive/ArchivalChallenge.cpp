@@ -1,6 +1,7 @@
 #include "archive/ArchivalChallenge.hpp"
 
-#include "archive/ArchiveEncoding.hpp"
+#include "serialization/ObjectCodec.hpp"
+#include "crypto/Hash256.hpp"
 #include "serialization/CanonicalReader.hpp"
 #include "serialization/CanonicalWriter.hpp"
 #include "serialization/V1EncodingPrimitives.hpp"
@@ -20,17 +21,17 @@ namespace {
 // finite for adversarial inputs.
 constexpr std::uint32_t kMaxAttemptsPerSample = 64;
 
-std::uint64_t drawU64(const std::string &seedHex, std::uint32_t sample,
+std::uint64_t drawU64(const crypto::Hash256 &seed, std::uint32_t sample,
                       std::uint32_t attempt) {
   serialization::CanonicalWriter writer;
-  writer.writeString(seedHex);
+  writer.writeHash(seed);
   writer.writeUInt32(sample);
   writer.writeUInt32(attempt);
-  const auto digest =
-      serialization::V1EncodingPrimitives::hash("ARCHIVE/SAMPLE", writer.bytes());
+  const crypto::Hash256 digest =
+      crypto::taggedHash("ARCHIVE/SAMPLE", writer.bytes());
   std::uint64_t value = 0;
   for (int index = 0; index < 8; ++index) {
-    value = (value << 8) | digest[static_cast<std::size_t>(index)];
+    value = (value << 8) | digest.bytes()[static_cast<std::size_t>(index)];
   }
   return value;
 }
@@ -46,22 +47,22 @@ const ArchivalChallengeFields &ArchivalChallenge::fields() const {
   return m_fields;
 }
 
-std::string ArchivalChallenge::seed() const {
+crypto::Hash256 ArchivalChallenge::seed() const {
   serialization::CanonicalWriter writer;
   writer.writeString(m_fields.chainId);
   writer.writeUInt64(m_fields.round);
-  writer.writeString(m_fields.seedBlockHash);
-  writer.writeString(m_fields.providerId);
+  writer.writeHash(m_fields.seedBlockHash);
+  serialization::writeAccount(writer, m_fields.providerId);
   writer.writeUInt64(m_fields.segmentIndex);
-  writer.writeString(m_fields.segmentId);
-  return hashHex("ARCHIVE/CHALLENGE-SEED", writer.bytes());
+  writer.writeHash(m_fields.segmentId);
+  return crypto::taggedHash("ARCHIVE/CHALLENGE-SEED", writer.bytes());
 }
 
 std::vector<std::uint64_t>
-ArchivalChallenge::sampleIndices(const std::string &seedHex,
+ArchivalChallenge::sampleIndices(const crypto::Hash256 &seed,
                                  std::uint64_t pieceCount,
                                  std::uint32_t samples) {
-  if (pieceCount == 0 || samples == 0 || !isDigestHex(seedHex)) {
+  if (pieceCount == 0 || samples == 0 || seed.isZero()) {
     throw std::invalid_argument("Challenge sampling needs pieces and a seed.");
   }
   std::vector<std::uint64_t> indices;
@@ -79,7 +80,7 @@ ArchivalChallenge::sampleIndices(const std::string &seedHex,
   for (std::uint32_t sample = 0; indices.size() < samples; ++sample) {
     bool placed = false;
     for (std::uint32_t attempt = 0; attempt < kMaxAttemptsPerSample; ++attempt) {
-      const std::uint64_t draw = drawU64(seedHex, sample, attempt);
+      const std::uint64_t draw = drawU64(seed, sample, attempt);
       if (draw >= limit) {
         continue;
       }
@@ -100,7 +101,7 @@ ArchivalChallenge::sampleIndices(const std::string &seedHex,
 ArchivalChallenge ArchivalChallenge::derive(
     const config::HistoryParameters &parameters, const std::string &providerId,
     const ArchiveSegmentCommitment &segment, std::uint64_t round,
-    const std::string &seedBlockHash) {
+    const crypto::Hash256 &seedBlockHash) {
   if (!segment.matchesParameters(parameters)) {
     throw std::invalid_argument("Challenge segment does not match parameters.");
   }
@@ -134,7 +135,7 @@ std::vector<ArchivalChallenge> ArchivalChallenge::forRound(
     const config::HistoryParameters &parameters,
     const std::vector<ArchiveSlot> &slots,
     const std::vector<ArchiveSegmentCommitment> &segments, std::uint64_t round,
-    const std::string &seedBlockHash) {
+    const crypto::Hash256 &seedBlockHash) {
   std::vector<ArchivalChallenge> challenges;
   for (const ArchiveSlot &slot : slots) {
     if (slot.segmentIndex >= segments.size() ||
@@ -155,7 +156,7 @@ bool ArchivalChallenge::isStructurallyValid() const {
   const ArchivalChallengeFields &f = m_fields;
   if (!utils::isSafeIdentifier(f.chainId, 128, "_-.") ||
       !utils::isSafeIdentifier(f.providerId, 128, "_-.:") ||
-      !isDigestHex(f.segmentId) || !isDigestHex(f.seedBlockHash) ||
+      f.segmentId.isZero() || f.seedBlockHash.isZero() ||
       f.pieceCount == 0 ||
       f.pieceCount > serialization::V1MerkleTree::kMaxLeaves ||
       f.seedHeight == std::numeric_limits<std::uint64_t>::max() ||
@@ -173,22 +174,22 @@ bool ArchivalChallenge::isStructurallyValid() const {
   }
 }
 
-std::string ArchivalChallenge::challengeId() const {
-  return hashHex("ARCHIVE/CHALLENGE", encode());
+crypto::Hash256 ArchivalChallenge::challengeId() const {
+  return crypto::taggedHash("ARCHIVE/CHALLENGE", encode());
 }
 
 std::vector<unsigned char> ArchivalChallenge::encode() const {
   const ArchivalChallengeFields &f = m_fields;
-  serialization::CanonicalWriter writer;
-  writer.writeString(SCHEMA);
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::ARCHIVAL_CHALLENGE);
   writer.writeString(f.chainId);
-  writer.writeString(f.providerId);
+  serialization::writeAccount(writer, f.providerId);
   writer.writeUInt64(f.segmentIndex);
-  writer.writeString(f.segmentId);
+  writer.writeHash(f.segmentId);
   writer.writeUInt64(f.pieceCount);
   writer.writeUInt64(f.round);
   writer.writeUInt64(f.seedHeight);
-  writer.writeString(f.seedBlockHash);
+  writer.writeHash(f.seedBlockHash);
   writer.writeUInt64(f.issueHeight);
   writer.writeUInt64(f.deadlineHeight);
   writer.writeUInt32(static_cast<std::uint32_t>(f.sampleIndices.size()));
@@ -203,19 +204,17 @@ ArchivalChallenge::decode(const std::vector<unsigned char> &bytes) {
   if (bytes.empty() || bytes.size() > kMaxEncodedBytes) {
     throw std::invalid_argument("Challenge size is out of range.");
   }
-  serialization::CanonicalReader reader(bytes, 256);
-  if (reader.readString() != SCHEMA) {
-    throw std::invalid_argument("Unknown archival challenge schema.");
-  }
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::ARCHIVAL_CHALLENGE, bytes, kMaxEncodedBytes);
   ArchivalChallengeFields f;
   f.chainId = reader.readString();
-  f.providerId = reader.readString();
+  f.providerId = serialization::readAccount(reader);
   f.segmentIndex = reader.readUInt64();
-  f.segmentId = reader.readString();
+  f.segmentId = reader.readHash();
   f.pieceCount = reader.readUInt64();
   f.round = reader.readUInt64();
   f.seedHeight = reader.readUInt64();
-  f.seedBlockHash = reader.readString();
+  f.seedBlockHash = reader.readHash();
   f.issueHeight = reader.readUInt64();
   f.deadlineHeight = reader.readUInt64();
   const std::uint32_t count = reader.readUInt32();

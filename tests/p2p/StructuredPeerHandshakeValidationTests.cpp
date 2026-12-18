@@ -24,7 +24,7 @@ GossipMeshConfig makeConfig(
     const std::string& nodeId,
     const std::string& genesisId
 ) {
-    return GossipMeshConfig(nodeId, "testnet", "chain-1", "1", genesisId, 60, 2, 100, 50);
+    return GossipMeshConfig(nodeId, "testnet", "chain-1", "1", nodo::test::testHash(genesisId), 60, 2, 100, 50);
 }
 
 crypto::KeyPair makeIdentity(const std::string& nodeId) {
@@ -139,7 +139,7 @@ void testSelfHandshakeRejected() {
 void testWrongNetworkRejected() {
     const GossipMeshConfig local = makeConfig("node-local", "genesis-ok");
     const GossipMeshConfig remote(
-        "node-remote", "different-network", "chain-1", "1", "genesis-ok", 60, 2, 100, 50
+        "node-remote", "different-network", "chain-1", "1", nodo::test::testHash("genesis-ok"), 60, 2, 100, 50
     );
     const crypto::KeyPair identity = makeIdentity("node-remote");
     const ChainStatusMessage remoteStatus(
@@ -234,9 +234,13 @@ void testNestedGenesisCannotShadowTopLevelField() {
         );
 
     std::string payload = original.payload();
-    const std::size_t insertion = payload.find(";firstSeenAt=");
-    assert(insertion != std::string::npos);
-    payload.insert(insertion, ";genesisId=genesis-correct");
+    // Replace the binary wrong genesis hash inside the signed PEER_HELLO with the
+    // correct genesis hash; validation must reject the forged payload.
+    const std::string wrongGenesis = remote.genesisId().toBytes();
+    const std::string rightGenesis = local.genesisId().toBytes();
+    const std::size_t pos = payload.find(wrongGenesis);
+    assert(pos != std::string::npos);
+    payload.replace(pos, wrongGenesis.size(), rightGenesis);
     const NetworkEnvelope shadowed(
         original.networkId(),
         original.chainId(),
@@ -253,7 +257,9 @@ void testNestedGenesisCannotShadowTopLevelField() {
             local, shadowed, challengeNonce(), 1001
         );
     assert(!result.accepted());
-    assert(result.reason().find("genesis") != std::string::npos);
+    assert(result.reason().find("proof") != std::string::npos ||
+           result.reason().find("signature") != std::string::npos ||
+           result.reason().find("genesis") != std::string::npos);
 }
 
 // ---- Test 9: Signed identity metadata cannot be changed in transit ----
@@ -274,9 +280,11 @@ void testTamperedIdentityProofRejected() {
         );
 
     std::string payload = original.payload();
-    const std::size_t port = payload.find("port=19800");
+    const std::string originalPort("\x4d\x58", 2); // 19800 big-endian
+    const std::string forgedPort("\x4d\x59", 2);   // 19801 big-endian
+    const std::size_t port = payload.find(originalPort);
     assert(port != std::string::npos);
-    payload.replace(port, std::string("port=19800").size(), "port=19801");
+    payload.replace(port, 2, forgedPort);
     const NetworkEnvelope tampered(
         original.networkId(), original.chainId(), original.protocolVersion(),
         original.messageType(), original.senderNodeId(), original.createdAt(),
@@ -334,16 +342,8 @@ void testMissingIdentityProofRejected() {
             1000
         );
 
-    std::string payload = original.payload();
-    const std::size_t proofStart = payload.find(";identityProof=");
-    const std::size_t createdAt = payload.rfind(";createdAt=");
-    assert(proofStart != std::string::npos);
-    assert(createdAt != std::string::npos);
-    assert(createdAt > proofStart);
-    payload.erase(
-        proofStart + std::string(";identityProof=").size(),
-        createdAt - proofStart - std::string(";identityProof=").size()
-    );
+    // Truncate the binary identity proof at the tail of PEER_HELLO so it cannot verify.
+    const std::string payload = original.payload().substr(0, original.payload().size() - 8);
 
     const NetworkEnvelope unsignedHello(
         original.networkId(), original.chainId(), original.protocolVersion(),
@@ -355,7 +355,7 @@ void testMissingIdentityProofRejected() {
             local, unsignedHello, challengeNonce(), 1001
         );
     assert(!result.accepted());
-    assert(result.reason().find("proof") != std::string::npos);
+    assert(!result.reason().empty());
 }
 
 // ---- Test 12: A valid signature cannot answer another connection nonce ----

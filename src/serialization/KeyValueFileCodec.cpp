@@ -1,8 +1,13 @@
 #include "serialization/KeyValueFileCodec.hpp"
+#include "crypto/Hex.hpp"
 
 #include <stdexcept>
 
 namespace nodo::serialization {
+
+namespace {
+constexpr const char* kAbsentHash = "NONE";
+} // namespace
 
 namespace {
 
@@ -84,6 +89,43 @@ std::string KeyValueFileDocument::requireField(
     }
 
     return found->second;
+}
+
+crypto::Hash256 KeyValueFileDocument::requireHash(
+    const std::string& key
+) const {
+    return crypto::Hash256::parseHex(requireField(key), key);
+}
+
+std::optional<crypto::Hash256> KeyValueFileDocument::requireOptionalHash(
+    const std::string& key
+) const {
+    if (requireField(key) == kAbsentHash) return std::nullopt;
+    return requireHash(key);
+}
+
+std::string KeyValueFileDocument::requireBytes(
+    const std::string& key
+) const {
+    const std::string text = requireField(key);
+    if (!crypto::isHexString(text) ||
+        text.find_first_of("ABCDEF") != std::string::npos) {
+        throw std::invalid_argument(
+            "Field is not lowercase hexadecimal: " + key);
+    }
+    const std::vector<unsigned char> bytes = crypto::hexDecode(text);
+    return std::string(bytes.begin(), bytes.end());
+}
+
+std::string KeyValueFileCodec::optionalHashText(
+    const std::optional<crypto::Hash256>& value
+) {
+    return value.has_value() ? value->toHex() : std::string(kAbsentHash);
+}
+
+std::string KeyValueFileCodec::bytesText(std::string_view bytes) {
+    return crypto::hexEncode(
+        reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size());
 }
 
 void KeyValueFileDocument::requireOnlyFields(

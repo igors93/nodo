@@ -143,7 +143,7 @@ HistoryStore::saveCheckpoint(const FinalizedStateCheckpoint &checkpoint) const {
       const std::filesystem::path evidence =
           m_directory.checkpointConflictsDirectoryPath() /
           (std::to_string(checkpoint.height()) + "-" +
-           checkpoint.checkpointId() + ".checkpoint");
+           checkpoint.checkpointId().toHex() + ".checkpoint");
       std::filesystem::create_directories(evidence.parent_path());
       const std::vector<unsigned char> encoded = checkpoint.encode();
       storage::AtomicFile::writeTextFile(evidence, toText(encoded));

@@ -115,7 +115,7 @@ void testCheckpointsAreCreatedOnFinalization(HistoryChainFixture &chain) {
   const FinalizedStateCheckpoint first = load(chain, 8);
   const FinalizedStateCheckpoint second = load(chain, 16);
   require(first.fields().previousCheckpointHeight == 0 &&
-              first.fields().previousCheckpointId.empty(),
+              !first.fields().previousCheckpointId.has_value(),
           "the first checkpoint has no predecessor");
   require(second.fields().previousCheckpointHeight == 8 &&
               second.fields().previousCheckpointId == first.checkpointId(),
@@ -183,7 +183,7 @@ void testValidation(const HistoryChainFixture &chain) {
   requireStatus(FinalizedStateCheckpointVerifier::verifyIdentity(
                     withFields(checkpoint,
                                [](FinalizedStateCheckpointFields &f) {
-                                 f.historyParametersId = std::string(64, 'a');
+                                 f.historyParametersId = nodo::test::repeatedHash('a');
                                }),
                     genesis, parameters()),
                 CheckpointVerificationStatus::PARAMETERS_MISMATCH,
@@ -217,7 +217,7 @@ void testValidation(const HistoryChainFixture &chain) {
   requireStatus(FinalizedStateCheckpointVerifier::verifyLink(
                     withFields(checkpoint,
                                [](FinalizedStateCheckpointFields &f) {
-                                 f.previousCheckpointId = std::string(64, 'c');
+                                 f.previousCheckpointId = nodo::test::repeatedHash('c');
                                }),
                     first),
                 CheckpointVerificationStatus::LINK_MISMATCH, "broken link");

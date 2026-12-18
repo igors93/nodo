@@ -1,4 +1,3 @@
-#include "utils/HashString.hpp"
 #include "node/LightClientProtocol.hpp"
 
 #include "utils/JsonText.hpp"
@@ -8,7 +7,7 @@
 #include "core/SparseMerkleTree.hpp"
 #include "core/StateRootCalculator.hpp"
 #include "crypto/Hash256.hpp"
-#include "serialization/FieldCodec.hpp"
+#include "serialization/KeyValueFileCodec.hpp"
 
 #include <exception>
 #include <sstream>
@@ -17,9 +16,11 @@
 namespace nodo::node {
 namespace {
 
-
-
 using utils::jsonString;
+
+std::string jsonBytes(const std::string &bytes) {
+  return jsonString(serialization::KeyValueFileCodec::bytesText(bytes));
+}
 
 std::string merkleProofJson(const core::MerkleProof &proof) {
   std::ostringstream oss;
@@ -53,17 +54,18 @@ std::string merkleProofJson(const core::MerkleProof &proof) {
 LightClientHeader::LightClientHeader() : m_height(0), m_timestamp(0) {}
 
 LightClientHeader::LightClientHeader(
-    std::string networkName, std::string chainId, std::string genesisConfigId,
+    std::string networkName, std::string chainId,
+    crypto::Hash256 genesisConfigId,
     std::uint64_t height, crypto::Hash256 blockHash,
     crypto::Hash256 previousHash, std::optional<crypto::Hash256> stateRoot,
     std::optional<crypto::Hash256> receiptsRoot, std::int64_t timestamp,
-    std::string headerPayload, crypto::Hash256 validatorSetRoot,
+    std::string headerBytes, crypto::Hash256 validatorSetRoot,
     std::string finalizedRecord, std::string quorumCertificate)
     : m_networkName(std::move(networkName)), m_chainId(std::move(chainId)),
-      m_genesisConfigId(std::move(genesisConfigId)), m_height(height),
+      m_genesisConfigId(genesisConfigId), m_height(height),
       m_blockHash(blockHash), m_previousHash(previousHash),
       m_stateRoot(stateRoot), m_receiptsRoot(receiptsRoot),
-      m_timestamp(timestamp), m_headerPayload(std::move(headerPayload)),
+      m_timestamp(timestamp), m_headerBytes(std::move(headerBytes)),
       m_validatorSetRoot(validatorSetRoot),
       m_finalizedRecord(std::move(finalizedRecord)),
       m_quorumCertificate(std::move(quorumCertificate)) {}
@@ -72,7 +74,7 @@ const std::string &LightClientHeader::networkName() const {
   return m_networkName;
 }
 const std::string &LightClientHeader::chainId() const { return m_chainId; }
-const std::string &LightClientHeader::genesisConfigId() const {
+const crypto::Hash256 &LightClientHeader::genesisConfigId() const {
   return m_genesisConfigId;
 }
 std::uint64_t LightClientHeader::height() const { return m_height; }
@@ -89,8 +91,8 @@ const std::optional<crypto::Hash256> &LightClientHeader::receiptsRoot() const {
   return m_receiptsRoot;
 }
 std::int64_t LightClientHeader::timestamp() const { return m_timestamp; }
-const std::string &LightClientHeader::headerPayload() const {
-  return m_headerPayload;
+const std::string &LightClientHeader::headerBytes() const {
+  return m_headerBytes;
 }
 const crypto::Hash256 &LightClientHeader::validatorSetRoot() const {
   return m_validatorSetRoot;
@@ -105,42 +107,21 @@ const std::string &LightClientHeader::quorumCertificate() const {
 bool LightClientHeader::isValid() const {
   // The parent ID is all-zero exactly for the genesis header (height 0).
   return !m_networkName.empty() && !m_chainId.empty() &&
-         !m_genesisConfigId.empty() && !m_blockHash.isZero() &&
+         !m_genesisConfigId.isZero() && !m_blockHash.isZero() &&
          m_previousHash.isZero() == (m_height == 0) &&
-         !m_headerPayload.empty() && !m_validatorSetRoot.isZero() &&
+         !m_headerBytes.empty() && !m_validatorSetRoot.isZero() &&
          !m_finalizedRecord.empty() && !m_quorumCertificate.empty() &&
          m_timestamp > 0;
 }
 
 bool LightClientHeader::headerHashMatches() const {
-  if (m_headerPayload.empty() ||
-      m_previousHash.isZero() != (m_height == 0) ||
-      crypto::sha256(m_headerPayload) != m_blockHash) {
-    return false;
-  }
   try {
-    const std::string count = serialization::FieldCodec::extractField(
-        m_headerPayload, "recordCount");
-    const std::string root = serialization::FieldCodec::extractField(
-        m_headerPayload, "recordsMerkleRoot");
-    if (!core::Block::isCanonicalCommitmentRoot(root) ||
-        count.empty() || count.front() == '0') {
-      return false;
-    }
-    const auto parsed = std::stoull(count);
-    if (parsed == 0 || parsed > core::Block::MAX_RECORDS ||
-        count != std::to_string(parsed)) {
-      return false;
-    }
-    const std::string expected =
-        "BlockHeader{index=" + std::to_string(m_height) +
-        ";previousHash=" + m_previousHash.toHex() +
-        ";timestamp=" + std::to_string(m_timestamp) +
-        ";recordCount=" + count + ";recordsMerkleRoot=" + root +
-        ";stateRoot=" + core::optionalRootToText(m_stateRoot) +
-        ";receiptsRoot=" + core::optionalRootToText(m_receiptsRoot) + "}";
-    return expected == m_headerPayload;
-  } catch (...) {
+    const core::BlockHeader header = core::BlockHeader::decode(m_headerBytes);
+    return header.blockId() == m_blockHash && header.height == m_height &&
+           header.parentId == m_previousHash &&
+           header.timestamp == m_timestamp && header.stateRoot == m_stateRoot &&
+           header.receiptsRoot == m_receiptsRoot;
+  } catch (const std::exception &) {
     return false;
   }
 }
@@ -150,7 +131,7 @@ std::string LightClientHeader::serializeJson() const {
   oss << "{"
       << "\"networkName\":" << jsonString(m_networkName)
       << ",\"chainId\":" << jsonString(m_chainId)
-      << ",\"genesisConfigId\":" << jsonString(m_genesisConfigId)
+      << ",\"genesisConfigId\":" << jsonString(m_genesisConfigId.toHex())
       << ",\"height\":" << m_height
       << ",\"blockHash\":" << jsonString(m_blockHash.toHex())
       << ",\"previousHash\":" << jsonString(m_previousHash.toHex())
@@ -159,9 +140,9 @@ std::string LightClientHeader::serializeJson() const {
       << jsonString(core::optionalRootToText(m_receiptsRoot))
       << ",\"timestamp\":" << m_timestamp
       << ",\"validatorSetRoot\":" << jsonString(m_validatorSetRoot.toHex())
-      << ",\"headerPayload\":" << jsonString(m_headerPayload)
-      << ",\"quorumCertificate\":" << jsonString(m_quorumCertificate)
-      << ",\"finalizedRecord\":" << jsonString(m_finalizedRecord)
+      << ",\"headerBytes\":" << jsonBytes(m_headerBytes)
+      << ",\"quorumCertificate\":" << jsonBytes(m_quorumCertificate)
+      << ",\"finalizedRecord\":" << jsonBytes(m_finalizedRecord)
       << ",\"headerHashVerified\":" << (headerHashMatches() ? "true" : "false")
       << "}";
   return oss.str();
@@ -224,12 +205,12 @@ LightClientTransactionProof::LightClientTransactionProof(
     LightClientHeader header, crypto::Hash256 transactionId,
     std::string recordJson, crypto::Hash256 recordsRoot,
     core::MerkleProof proof, std::size_t recordIndex,
-    std::string serializedRecord)
+    std::string recordBytes)
     : m_header(std::move(header)), m_transactionId(transactionId),
       m_recordJson(std::move(recordJson)), m_recordsRoot(recordsRoot),
       m_proof(std::move(proof)),
       m_recordIndex(recordIndex),
-      m_serializedRecord(std::move(serializedRecord)) {}
+      m_recordBytes(std::move(recordBytes)) {}
 
 const LightClientHeader &LightClientTransactionProof::header() const {
   return m_header;
@@ -251,7 +232,7 @@ bool LightClientTransactionProof::isValid() const {
   return m_header.isValid() && !m_transactionId.isZero() &&
          !m_recordJson.empty() && !m_recordsRoot.isZero() && m_proof.isValid() &&
          m_recordIndex < core::Block::MAX_RECORDS &&
-         !m_serializedRecord.empty();
+         !m_recordBytes.empty();
 }
 
 bool LightClientTransactionProof::verifies() const {
@@ -261,30 +242,27 @@ bool LightClientTransactionProof::verifies() const {
     return false;
   }
   try {
-    const auto recordCount = std::stoull(
-        serialization::FieldCodec::extractField(
-            m_header.headerPayload(), "recordCount"));
-    if (crypto::Hash256::fromHex(serialization::FieldCodec::extractField(
-            m_header.headerPayload(), "recordsMerkleRoot")) != m_recordsRoot ||
-        m_recordIndex >= recordCount || m_proof.treeSize() != recordCount ||
+    const core::BlockHeader header =
+        core::BlockHeader::decode(m_header.headerBytes());
+    if (header.recordsRoot != m_recordsRoot ||
+        m_proof.treeSize() != header.recordCount ||
         m_proof.leafHash() !=
-            core::MerkleTree::hashOrderedLeaf(m_recordIndex,
-                                              m_serializedRecord)) {
+            core::MerkleTree::hashLeaf(core::MerkleKind::RECORD, m_recordIndex,
+                                       m_recordBytes)) {
       return false;
     }
-    const auto record = core::LedgerRecord::deserialize(m_serializedRecord);
-    if (!record ||
-        (record->id() != m_transactionId &&
-         record->sourceTransactionId() != m_transactionId)) {
+    const core::LedgerRecord record = core::LedgerRecord::decode(m_recordBytes);
+    if (record.id() != m_transactionId &&
+        record.sourceTransactionId() != m_transactionId) {
       return false;
     }
     const std::string expectedJson =
-        "{\"id\":" + jsonString(record->id().toHex()) +
-        ",\"sourceId\":" + jsonString(record->sourceId()) +
+        "{\"id\":" + jsonString(record.id().toHex()) +
+        ",\"sourceId\":" + jsonString(record.sourceId().toHex()) +
         ",\"type\":" +
-        jsonString(core::ledgerRecordTypeToString(record->type())) +
-        ",\"payloadHash\":" + jsonString(record->payloadHash().toHex()) +
-        ",\"timestamp\":" + std::to_string(record->timestamp()) + "}";
+        jsonString(core::ledgerRecordTypeToString(record.type())) +
+        ",\"payloadHash\":" + jsonString(record.payloadHash().toHex()) +
+        ",\"timestamp\":" + std::to_string(record.timestamp()) + "}";
     return expectedJson == m_recordJson;
   } catch (...) {
     return false;
@@ -297,7 +275,7 @@ std::string LightClientTransactionProof::serializeJson() const {
       << ",\"transactionId\":" << jsonString(m_transactionId.toHex())
       << ",\"record\":" << m_recordJson
       << ",\"recordIndex\":" << m_recordIndex
-      << ",\"serializedRecord\":" << jsonString(m_serializedRecord)
+      << ",\"recordBytes\":" << jsonBytes(m_recordBytes)
       << ",\"recordsRoot\":" << jsonString(m_recordsRoot.toHex())
       << ",\"proof\":" << merkleProofJson(m_proof)
       << ",\"verified\":" << (verifies() ? "true" : "false") << "}";
@@ -320,7 +298,7 @@ bool LightClientProtocolVerifier::verifyHeaderChain(
     }
     if (!header.headerHashMatches()) {
       if (reason != nullptr)
-        *reason = "block hash does not match header payload at height " +
+        *reason = "block hash does not match header bytes at height " +
                   std::to_string(header.height());
       return false;
     }
@@ -363,7 +341,7 @@ bool LightClientProtocolVerifier::verifyFinalizedHeader(
 
   consensus::FinalizedBlockRecord record;
   try {
-    record = consensus::FinalizedBlockRecord::deserialize(header.finalizedRecord());
+    record = consensus::FinalizedBlockRecord::decode(header.finalizedRecord());
   } catch (const std::exception &error) {
     if (reason != nullptr)
       *reason = std::string("malformed finalized record at height ") +
@@ -374,7 +352,7 @@ bool LightClientProtocolVerifier::verifyFinalizedHeader(
   consensus::QuorumCertificate certificate;
   try {
     certificate =
-        consensus::QuorumCertificate::deserialize(header.quorumCertificate());
+        consensus::QuorumCertificate::decode(header.quorumCertificate());
   } catch (const std::exception &error) {
     if (reason != nullptr)
       *reason = std::string("malformed quorum certificate at height ") +
@@ -382,7 +360,7 @@ bool LightClientProtocolVerifier::verifyFinalizedHeader(
     return false;
   }
 
-  if (certificate.serialize() != record.quorumCertificate().serialize()) {
+  if (certificate.encode() != record.quorumCertificate().encode()) {
     if (reason != nullptr)
       *reason = "header quorum certificate does not match the certificate "
                 "embedded in its finalized record at height " +

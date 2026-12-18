@@ -15,6 +15,7 @@
 #include "economics/ValidationWorkRecord.hpp"
 #include "mempool/Mempool.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -110,8 +111,8 @@ ValidationWorkRecord validationWork(
         1,
         ValidationWorkType::VALIDATE_BLOCK,
         ValidationWorkResult::ACCEPTED,
-        "mempool-producer-target-" + evidence,
-        evidence,
+        nodo::test::testHash("mempool-producer-target-" + evidence),
+        nodo::test::testHash(evidence),
         1,
         kTimestamp
     );

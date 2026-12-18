@@ -1,6 +1,7 @@
 #ifndef NODO_STORAGE_PROTOCOL_EVIDENCE_STORE_HPP
 #define NODO_STORAGE_PROTOCOL_EVIDENCE_STORE_HPP
 
+#include "crypto/Hash256.hpp"
 #include "economics/ProtocolEvidence.hpp"
 
 #include <filesystem>
@@ -29,9 +30,9 @@ public:
 
     void save(const economics::ProtocolEvidence& evidence) const;
 
-    bool contains(const std::string& evidenceId) const;
+    bool contains(const crypto::Hash256 &evidenceId) const;
 
-    economics::ProtocolEvidence load(const std::string& evidenceId) const;
+    economics::ProtocolEvidence load(const crypto::Hash256 &evidenceId) const;
 
     std::vector<economics::ProtocolEvidence> loadAll() const;
 
@@ -45,10 +46,8 @@ private:
     std::filesystem::path m_evidenceDirectory;
 
     std::filesystem::path pathForEvidenceId(
-        const std::string& evidenceId
+        const crypto::Hash256 &evidenceId
     ) const;
-
-    static bool isSafeEvidenceId(const std::string& evidenceId);
 };
 
 } // namespace nodo::storage

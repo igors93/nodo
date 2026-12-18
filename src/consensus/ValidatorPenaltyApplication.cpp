@@ -1,8 +1,7 @@
-#include "utils/HashString.hpp"
 #include "utils/SafeScalar.hpp"
 #include "consensus/ValidatorPenaltyApplication.hpp"
 
-#include "crypto/hash.h"
+#include "serialization/ObjectCodec.hpp"
 
 #include <limits>
 #include <map>
@@ -19,144 +18,8 @@ bool isSafeScalar(const std::string& value, std::size_t maxSize = 240) {
   return utils::isSafeIdentifier(value, maxSize, "_-.:/");
 }
 
-
-
-std::vector<std::string> splitTopLevel(const std::string& value, char separator) {
-    std::vector<std::string> parts;
-    std::size_t start = 0;
-    int braceDepth = 0;
-
-    for (std::size_t index = 0; index < value.size(); ++index) {
-        const char current = value[index];
-        if (current == '{') {
-            ++braceDepth;
-        } else if (current == '}') {
-            --braceDepth;
-        }
-
-        if (braceDepth < 0) {
-            throw std::invalid_argument("Malformed serialized penalty decision.");
-        }
-
-        if (current == separator && braceDepth == 0) {
-            if (index == start) {
-                throw std::invalid_argument("Empty serialized penalty field.");
-            }
-            parts.push_back(value.substr(start, index - start));
-            start = index + 1;
-        }
-    }
-
-    if (braceDepth != 0 || start >= value.size()) {
-        throw std::invalid_argument("Malformed serialized penalty decision.");
-    }
-
-    parts.push_back(value.substr(start));
-    return parts;
-}
-
-std::map<std::string, std::string> parseObjectFields(
-    const std::string& serialized,
-    const std::string& typeName
-) {
-    const std::string prefix = typeName + "{";
-    if (serialized.rfind(prefix, 0) != 0 || serialized.back() != '}') {
-        throw std::invalid_argument("Serialized value is not a " + typeName + ".");
-    }
-
-    const std::string body = serialized.substr(prefix.size(), serialized.size() - prefix.size() - 1);
-    if (body.empty()) {
-        throw std::invalid_argument("Serialized " + typeName + " is empty.");
-    }
-
-    std::map<std::string, std::string> fields;
-    for (const std::string& part : splitTopLevel(body, ';')) {
-        const std::size_t separator = part.find('=');
-        if (separator == std::string::npos || separator == 0 || separator + 1 >= part.size()) {
-            throw std::invalid_argument("Malformed serialized " + typeName + " field.");
-        }
-
-        const std::string key = part.substr(0, separator);
-        const std::string value = part.substr(separator + 1);
-        if (!fields.emplace(key, value).second) {
-            throw std::invalid_argument("Duplicated serialized " + typeName + " field.");
-        }
-    }
-
-    return fields;
-}
-
-std::string requireField(
-    const std::map<std::string, std::string>& fields,
-    const std::string& key,
-    const std::string& typeName
-) {
-    const auto found = fields.find(key);
-    if (found == fields.end()) {
-        throw std::invalid_argument("Missing serialized " + typeName + " field: " + key);
-    }
-    return found->second;
-}
-
-void requireExactFields(
-    const std::map<std::string, std::string>& fields,
-    const std::set<std::string>& expected,
-    const std::string& typeName
-) {
-    for (const auto& key : expected) {
-        if (fields.find(key) == fields.end()) {
-            throw std::invalid_argument("Missing serialized " + typeName + " field: " + key);
-        }
-    }
-
-    for (const auto& [key, value] : fields) {
-        (void)value;
-        if (expected.find(key) == expected.end()) {
-            throw std::invalid_argument("Unknown serialized " + typeName + " field: " + key);
-        }
-    }
-}
-
-std::uint64_t parseU64Strict(const std::string& value, const std::string& fieldName) {
-    if (value.empty()) {
-        throw std::invalid_argument("Empty numeric field: " + fieldName);
-    }
-    for (const char current : value) {
-        if (current < '0' || current > '9') {
-            throw std::invalid_argument("Malformed numeric field: " + fieldName);
-        }
-    }
-    std::size_t parsedSize = 0;
-    const auto parsed = static_cast<std::uint64_t>(std::stoull(value, &parsedSize));
-    if (parsedSize != value.size()) {
-        throw std::invalid_argument("Malformed numeric field: " + fieldName);
-    }
-    return parsed;
-}
-
-std::int64_t parseI64Strict(const std::string& value, const std::string& fieldName) {
-    if (value.empty()) {
-        throw std::invalid_argument("Empty numeric field: " + fieldName);
-    }
-    for (std::size_t index = 0; index < value.size(); ++index) {
-        const char current = value[index];
-        if (current == '-' && index == 0 && value.size() > 1) {
-            continue;
-        }
-        if (current < '0' || current > '9') {
-            throw std::invalid_argument("Malformed numeric field: " + fieldName);
-        }
-    }
-    std::size_t parsedSize = 0;
-    const auto parsed = static_cast<std::int64_t>(std::stoll(value, &parsedSize));
-    if (parsedSize != value.size()) {
-        throw std::invalid_argument("Malformed numeric field: " + fieldName);
-    }
-    return parsed;
-}
-
-std::string computePenaltyId(
-    const std::string& evidenceId,
+crypto::Hash256 computePenaltyId(
+    const crypto::Hash256& evidenceId,
     const std::string& validatorAddress,
     SlashingEvidenceType evidenceType,
     SlashingEvidenceSeverity evidenceSeverity,
@@ -164,19 +27,18 @@ std::string computePenaltyId(
     std::int64_t slashAmountRawUnits,
     std::uint64_t jailEpochs
 ) {
-    std::ostringstream payload;
-    payload << "NODO_VALIDATOR_PENALTY_DECISION_V1|"
-            << "evidenceId=" << evidenceId
-            << ";validatorAddress=" << validatorAddress
-            << ";evidenceType=" << slashingEvidenceTypeToString(evidenceType)
-            << ";evidenceSeverity=" << slashingEvidenceSeverityToString(evidenceSeverity)
-            << ";action=" << validatorPenaltyActionToString(action)
-            << ";slashAmountRawUnits=" << slashAmountRawUnits
-            << ";jailEpochs=" << jailEpochs;
-    return utils::hashCString(payload.str());
+    serialization::CanonicalWriter writer;
+    writer.writeHash(evidenceId);
+    serialization::writeAccount(writer, validatorAddress);
+    writer.writeUInt8(static_cast<std::uint8_t>(evidenceType));
+    writer.writeUInt8(static_cast<std::uint8_t>(evidenceSeverity));
+    writer.writeUInt8(static_cast<std::uint8_t>(action));
+    writer.writeInt64(slashAmountRawUnits);
+    writer.writeUInt64(jailEpochs);
+    return crypto::taggedHash("PENALTY-DECISION", writer.bytes());
 }
 
-std::string computePenaltyId(
+crypto::Hash256 computePenaltyId(
     const SlashingEvidenceRecord& evidence,
     ValidatorPenaltyAction action,
     std::int64_t slashAmountRawUnits,
@@ -338,8 +200,8 @@ std::string ValidatorPenaltyPolicy::serialize() const {
 }
 
 ValidatorPenaltyDecision::ValidatorPenaltyDecision()
-    : m_penaltyId(""),
-      m_evidenceId(""),
+    : m_penaltyId(),
+      m_evidenceId(),
       m_validatorAddress(""),
       m_evidenceType(SlashingEvidenceType::UNKNOWN),
       m_evidenceSeverity(SlashingEvidenceSeverity::UNKNOWN),
@@ -349,8 +211,8 @@ ValidatorPenaltyDecision::ValidatorPenaltyDecision()
       m_createdAt(0) {}
 
 ValidatorPenaltyDecision::ValidatorPenaltyDecision(
-    std::string penaltyId,
-    std::string evidenceId,
+    crypto::Hash256 penaltyId,
+    crypto::Hash256 evidenceId,
     std::string validatorAddress,
     SlashingEvidenceType evidenceType,
     SlashingEvidenceSeverity evidenceSeverity,
@@ -368,8 +230,8 @@ ValidatorPenaltyDecision::ValidatorPenaltyDecision(
     m_jailEpochs(jailEpochs),
     m_createdAt(createdAt) {}
 
-const std::string& ValidatorPenaltyDecision::penaltyId() const { return m_penaltyId; }
-const std::string& ValidatorPenaltyDecision::evidenceId() const { return m_evidenceId; }
+const crypto::Hash256& ValidatorPenaltyDecision::penaltyId() const { return m_penaltyId; }
+const crypto::Hash256& ValidatorPenaltyDecision::evidenceId() const { return m_evidenceId; }
 const std::string& ValidatorPenaltyDecision::validatorAddress() const { return m_validatorAddress; }
 SlashingEvidenceType ValidatorPenaltyDecision::evidenceType() const { return m_evidenceType; }
 SlashingEvidenceSeverity ValidatorPenaltyDecision::evidenceSeverity() const { return m_evidenceSeverity; }
@@ -379,8 +241,8 @@ std::uint64_t ValidatorPenaltyDecision::jailEpochs() const { return m_jailEpochs
 std::int64_t ValidatorPenaltyDecision::createdAt() const { return m_createdAt; }
 
 bool ValidatorPenaltyDecision::isValid() const {
-    if (!isSafeScalar(m_penaltyId) ||
-        !isSafeScalar(m_evidenceId) ||
+    if (m_penaltyId.isZero() ||
+        m_evidenceId.isZero() ||
         !isSafeScalar(m_validatorAddress)) {
         return false;
     }
@@ -446,20 +308,43 @@ bool ValidatorPenaltyDecision::tombstonesValidator() const {
     return m_action == ValidatorPenaltyAction::TOMBSTONE;
 }
 
-std::string ValidatorPenaltyDecision::serialize() const {
-    std::ostringstream output;
-    output << "ValidatorPenaltyDecision{"
-           << "penaltyId=" << m_penaltyId
-           << ";evidenceId=" << m_evidenceId
-           << ";validatorAddress=" << m_validatorAddress
-           << ";evidenceType=" << slashingEvidenceTypeToString(m_evidenceType)
-           << ";evidenceSeverity=" << slashingEvidenceSeverityToString(m_evidenceSeverity)
-           << ";action=" << validatorPenaltyActionToString(m_action)
-           << ";slashAmountRawUnits=" << m_slashAmountRawUnits
-           << ";jailEpochs=" << m_jailEpochs
-           << ";createdAt=" << m_createdAt
-           << "}";
-    return output.str();
+std::string ValidatorPenaltyDecision::encode() const {
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::PENALTY_DECISION);
+  writer.writeHash(m_evidenceId);
+  serialization::writeAccount(writer, m_validatorAddress);
+  writer.writeUInt8(static_cast<std::uint8_t>(m_evidenceType));
+  writer.writeUInt8(static_cast<std::uint8_t>(m_evidenceSeverity));
+  writer.writeUInt8(static_cast<std::uint8_t>(m_action));
+  writer.writeInt64(m_slashAmountRawUnits);
+  writer.writeUInt64(m_jailEpochs);
+  writer.writeInt64(m_createdAt);
+  return writer.byteString();
+}
+
+ValidatorPenaltyDecision ValidatorPenaltyDecision::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::PENALTY_DECISION, bytes);
+  const crypto::Hash256 evidenceId = reader.readHash();
+  std::string validatorAddress = serialization::readAccount(reader);
+  const SlashingEvidenceType evidenceType =
+      serialization::readEnum(reader, SlashingEvidenceType::EQUIVOCATION);
+  const SlashingEvidenceSeverity evidenceSeverity =
+      serialization::readEnum(reader, SlashingEvidenceSeverity::SLASHABLE);
+  const ValidatorPenaltyAction action =
+      serialization::readEnum(reader, ValidatorPenaltyAction::TOMBSTONE);
+  const std::int64_t slashAmountRawUnits = reader.readInt64();
+  const std::uint64_t jailEpochs = reader.readUInt64();
+  const std::int64_t createdAt = reader.readInt64();
+  reader.requireFullyConsumed();
+  const crypto::Hash256 penaltyId = computePenaltyId(
+      evidenceId, validatorAddress, evidenceType, evidenceSeverity, action,
+      slashAmountRawUnits, jailEpochs);
+  ValidatorPenaltyDecision value(penaltyId, evidenceId, std::move(validatorAddress), evidenceType, evidenceSeverity, action, slashAmountRawUnits, jailEpochs, createdAt);
+  if (!value.isValid()) {
+    throw std::invalid_argument("Encoded ValidatorPenaltyDecision is invalid.");
+  }
+  return value;
 }
 
 ValidatorPenaltyDecision ValidatorPenaltyDecision::create(
@@ -478,7 +363,7 @@ ValidatorPenaltyDecision ValidatorPenaltyDecision::create(
     const ValidatorPenaltyAction action = policy.actionForEvidence(evidence);
     const std::int64_t slashAmount = policy.slashAmountForEvidence(evidence);
     const std::uint64_t jailEpochs = policy.jailEpochsForEvidence(evidence);
-    const std::string penaltyId = computePenaltyId(evidence, action, slashAmount, jailEpochs);
+    const crypto::Hash256 penaltyId = computePenaltyId(evidence, action, slashAmount, jailEpochs);
 
     return ValidatorPenaltyDecision(
         penaltyId,
@@ -491,63 +376,6 @@ ValidatorPenaltyDecision ValidatorPenaltyDecision::create(
         jailEpochs,
         createdAt
     );
-}
-
-ValidatorPenaltyDecision ValidatorPenaltyDecision::deserialize(
-    const std::string& serialized
-) {
-    const std::map<std::string, std::string> fields =
-        parseObjectFields(serialized, "ValidatorPenaltyDecision");
-
-    requireExactFields(
-        fields,
-        {
-            "penaltyId",
-            "evidenceId",
-            "validatorAddress",
-            "evidenceType",
-            "evidenceSeverity",
-            "action",
-            "slashAmountRawUnits",
-            "jailEpochs",
-            "createdAt"
-        },
-        "ValidatorPenaltyDecision"
-    );
-
-    ValidatorPenaltyDecision decision(
-        requireField(fields, "penaltyId", "ValidatorPenaltyDecision"),
-        requireField(fields, "evidenceId", "ValidatorPenaltyDecision"),
-        requireField(fields, "validatorAddress", "ValidatorPenaltyDecision"),
-        slashingEvidenceTypeFromString(requireField(fields, "evidenceType", "ValidatorPenaltyDecision")),
-        slashingEvidenceSeverityFromString(requireField(fields, "evidenceSeverity", "ValidatorPenaltyDecision")),
-        validatorPenaltyActionFromString(requireField(fields, "action", "ValidatorPenaltyDecision")),
-        parseI64Strict(requireField(fields, "slashAmountRawUnits", "ValidatorPenaltyDecision"), "slashAmountRawUnits"),
-        parseU64Strict(requireField(fields, "jailEpochs", "ValidatorPenaltyDecision"), "jailEpochs"),
-        parseI64Strict(requireField(fields, "createdAt", "ValidatorPenaltyDecision"), "createdAt")
-    );
-
-    if (!decision.isValid()) {
-        throw std::invalid_argument("Serialized ValidatorPenaltyDecision is invalid.");
-    }
-
-    const std::string expectedPenaltyId = computePenaltyId(
-        decision.evidenceId(),
-        decision.validatorAddress(),
-        decision.evidenceType(),
-        decision.evidenceSeverity(),
-        decision.action(),
-        decision.slashAmountRawUnits(),
-        decision.jailEpochs()
-    );
-
-    if (decision.penaltyId() != expectedPenaltyId) {
-        throw std::invalid_argument(
-            "Serialized ValidatorPenaltyDecision penalty id does not match its contents."
-        );
-    }
-
-    return decision;
 }
 
 std::string validatorPenaltyApplicationStatusToString(
@@ -603,7 +431,7 @@ std::string ValidatorPenaltyApplicationResult::serialize() const {
     output << "ValidatorPenaltyApplicationResult{"
            << "status=" << validatorPenaltyApplicationStatusToString(m_status)
            << ";reason=" << m_reason
-           << ";decision=" << (m_decision.has_value() ? m_decision->serialize() : "none")
+           << ";decision=" << (m_decision.has_value() ? m_decision->penaltyId().toHex() : "none")
            << "}";
     return output.str();
 }
@@ -760,16 +588,16 @@ ValidatorPenaltyApplicationResult ValidatorPenaltyLedger::applyDecision(
     );
 }
 
-bool ValidatorPenaltyLedger::containsEvidence(const std::string& evidenceId) const {
+bool ValidatorPenaltyLedger::containsEvidence(const crypto::Hash256& evidenceId) const {
     return m_penaltyIdByEvidenceId.find(evidenceId) != m_penaltyIdByEvidenceId.end();
 }
 
-bool ValidatorPenaltyLedger::containsPenalty(const std::string& penaltyId) const {
+bool ValidatorPenaltyLedger::containsPenalty(const crypto::Hash256& penaltyId) const {
     return m_decisionsByPenaltyId.find(penaltyId) != m_decisionsByPenaltyId.end();
 }
 
 const ValidatorPenaltyDecision* ValidatorPenaltyLedger::decisionByEvidenceId(
-    const std::string& evidenceId
+    const crypto::Hash256& evidenceId
 ) const {
     const auto penalty = m_penaltyIdByEvidenceId.find(evidenceId);
     if (penalty == m_penaltyIdByEvidenceId.end()) {
@@ -779,7 +607,7 @@ const ValidatorPenaltyDecision* ValidatorPenaltyLedger::decisionByEvidenceId(
 }
 
 const ValidatorPenaltyDecision* ValidatorPenaltyLedger::decisionByPenaltyId(
-    const std::string& penaltyId
+    const crypto::Hash256& penaltyId
 ) const {
     const auto decision = m_decisionsByPenaltyId.find(penaltyId);
     return decision == m_decisionsByPenaltyId.end() ? nullptr : &decision->second;
@@ -885,21 +713,37 @@ bool ValidatorPenaltyLedger::isValid() const {
     return true;
 }
 
-std::string ValidatorPenaltyLedger::serialize() const {
-    std::ostringstream output;
-    output << "ValidatorPenaltyLedger{size=" << m_decisionsByPenaltyId.size()
-           << ";decisions=[";
-    bool first = true;
+std::string ValidatorPenaltyLedger::encode() const {
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::PENALTY_LEDGER);
+    writer.writeUInt32(
+        static_cast<std::uint32_t>(m_decisionsByPenaltyId.size()));
     for (const auto& [penaltyId, decision] : m_decisionsByPenaltyId) {
         (void)penaltyId;
-        if (!first) {
-            output << ",";
-        }
-        output << decision.serialize();
-        first = false;
+        writer.writeString(decision.encode());
     }
-    output << "]}";
-    return output.str();
+    return writer.byteString();
+}
+
+ValidatorPenaltyLedger ValidatorPenaltyLedger::decode(std::string_view bytes) {
+    serialization::CanonicalReader reader = serialization::openObject(
+        serialization::ObjectKind::PENALTY_LEDGER, bytes);
+    const std::uint32_t count = reader.readCount(4);
+    ValidatorPenaltyLedger ledger;
+    for (std::uint32_t index = 0; index < count; ++index) {
+        const ValidatorPenaltyApplicationResult result = ledger.applyDecision(
+            ValidatorPenaltyDecision::decode(reader.readString()));
+        if (!result.applied()) {
+            throw std::invalid_argument(
+                "Encoded penalty ledger holds a refused decision: " +
+                result.reason());
+        }
+    }
+    reader.requireFullyConsumed();
+    if (ledger.encode() != bytes) {
+        throw std::invalid_argument("Encoded penalty ledger is not canonical.");
+    }
+    return ledger;
 }
 
 } // namespace nodo::consensus

@@ -3,13 +3,14 @@
 #include "consensus/ProposerSchedule.hpp"
 #include "crypto/Hash256.hpp"
 #include "node/ProtectionRewards.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
 #include <limits>
 #include <map>
 #include <set>
-#include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace nodo::node {
@@ -20,8 +21,8 @@ struct ParticipationCounter {
     std::uint64_t eligibleRounds = 0;
     std::uint64_t acceptedVotes = 0;
     std::uint64_t acceptedProposals = 0;
-    std::ostringstream voteEvidence;
-    std::ostringstream proposalEvidence;
+    serialization::CanonicalWriter voteEvidence;
+    serialization::CanonicalWriter proposalEvidence;
 };
 
 struct PreviousScore {
@@ -41,9 +42,27 @@ std::uint64_t checkedAdd(
     return left + right;
 }
 
-// Textual digest identifier for the economic evidence documents.
-std::string digest(const std::string& value) {
-    return crypto::sha256(std::string_view(value.c_str())).toHex();
+// H(domain, epoch || validator || evidence bytes).
+crypto::Hash256 evidenceDigest(
+    std::string_view domain,
+    std::uint64_t epoch,
+    const std::string& validatorAddress,
+    const serialization::CanonicalWriter& evidence
+) {
+    serialization::CanonicalWriter writer;
+    writer.writeUInt64(epoch);
+    serialization::writeAccount(writer, validatorAddress);
+    writer.writeString(evidence.byteString());
+    return crypto::taggedHash(domain, writer.byteString());
+}
+
+void writeRoundReference(
+    serialization::CanonicalWriter& writer,
+    const consensus::FinalizedBlockRecord& finalized
+) {
+    writer.writeUInt64(finalized.blockIndex());
+    writer.writeUInt64(finalized.round());
+    writer.writeHash(finalized.blockHash());
 }
 
 std::map<std::string, PreviousScore> previousScores(
@@ -55,7 +74,7 @@ std::map<std::string, PreviousScore> previousScores(
         for (const core::LedgerRecord& ledgerRecord : block.records()) {
             if (ledgerRecord.type() != core::LedgerRecordType::VALIDATOR_SCORE) continue;
             const economics::ValidatorScoreRecord record =
-                economics::ValidatorScoreRecord::deserialize(ledgerRecord.payload());
+                economics::ValidatorScoreRecord::decode(ledgerRecord.payload());
             if (record.epoch() >= beforeEpoch) continue;
             PreviousScore& current = result[record.validatorAddress()];
             if (record.epoch() > current.epoch ||
@@ -133,7 +152,7 @@ bool EpochParticipationSnapshot::isValid() const {
         return false;
     }
     std::set<std::string> workKeys;
-    std::set<std::string> evidence;
+    std::set<crypto::Hash256> evidence;
     for (const auto& record : m_workRecords) {
         if (!record.isValid() || record.epoch() != m_epoch ||
             !record.contributesToReward() ||
@@ -211,8 +230,7 @@ EpochParticipationSnapshot EpochParticipation::build(
         proposerCounter.acceptedProposals = checkedAdd(
             proposerCounter.acceptedProposals, 1, "Accepted proposals"
         );
-        proposerCounter.proposalEvidence << height << ':' << finalized->round()
-            << ':' << finalized->blockHash().toHex() << '|';
+        writeRoundReference(proposerCounter.proposalEvidence, *finalized);
         targetWorkWeight = checkedAdd(targetWorkWeight, 1, "Epoch target work");
 
         const std::optional<std::vector<std::string>> resolvedSigners =
@@ -228,16 +246,13 @@ EpochParticipationSnapshot EpochParticipation::build(
             }
             ParticipationCounter& counter = counters[signerAddress];
             counter.acceptedVotes = checkedAdd(counter.acceptedVotes, 1, "Accepted votes");
-            counter.voteEvidence << height << ':' << finalized->round()
-                << ':' << finalized->blockHash().toHex() << '|';
+            writeRoundReference(counter.voteEvidence, *finalized);
         }
         if (height == std::numeric_limits<std::uint64_t>::max()) break;
     }
 
-    // Economic work records are text documents that reference the evidence
-    // block by the canonical hex text of its ID.
-    const std::string evidenceBlockHash =
-        blockchain.blocks().at(endBlock).hash().toHex();
+    const crypto::Hash256 evidenceBlockHash =
+        blockchain.blocks().at(endBlock).hash();
     const auto priorScores = previousScores(blockchain, epoch);
     std::vector<economics::ValidationWorkRecord> workRecords;
     std::vector<economics::ValidatorScoreRecord> scoreRecords;
@@ -248,8 +263,8 @@ EpochParticipationSnapshot EpochParticipation::build(
             workRecords.emplace_back(
                 address, epoch, economics::ValidationWorkType::VALIDATE_BLOCK,
                 economics::ValidationWorkResult::ACCEPTED, evidenceBlockHash,
-                digest("NODO_EPOCH_PROPOSALS_V1|" + std::to_string(epoch) + "|" +
-                       address + "|" + counter.proposalEvidence.str()),
+                evidenceDigest(
+                    "EPOCH/PROPOSALS", epoch, address, counter.proposalEvidence),
                 checkedWorkWeight(counter.acceptedProposals), settlementTimestamp
             );
         }
@@ -257,8 +272,8 @@ EpochParticipationSnapshot EpochParticipation::build(
             workRecords.emplace_back(
                 address, epoch, economics::ValidationWorkType::CONSENSUS_VOTE,
                 economics::ValidationWorkResult::ACCEPTED, evidenceBlockHash,
-                digest("NODO_EPOCH_VOTES_V1|" + std::to_string(epoch) + "|" +
-                       address + "|" + counter.voteEvidence.str()),
+                evidenceDigest(
+                    "EPOCH/VOTES", epoch, address, counter.voteEvidence),
                 checkedWorkWeight(counter.acceptedVotes), settlementTimestamp
             );
         }
@@ -269,14 +284,15 @@ EpochParticipationSnapshot EpochParticipation::build(
                 counter.acceptedVotes, counter.eligibleRounds
             )
         );
+        serialization::CanonicalWriter uptime;
+        uptime.writeUInt64(counter.acceptedVotes);
+        uptime.writeUInt64(counter.eligibleRounds);
         scoreRecords.emplace_back(
             address, epoch, oldScore, newScore,
             newScore >= oldScore
                 ? economics::ValidatorScoreReason::CONSISTENT_VALIDATION
                 : economics::ValidatorScoreReason::MISSED_CHALLENGE,
-            digest("NODO_EPOCH_UPTIME_V1|" + std::to_string(epoch) + "|" + address +
-                   "|votes=" + std::to_string(counter.acceptedVotes) +
-                   "|rounds=" + std::to_string(counter.eligibleRounds)),
+            evidenceDigest("EPOCH/UPTIME", epoch, address, uptime),
             settlementTimestamp
         );
     }

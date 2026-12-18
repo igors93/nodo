@@ -1,4 +1,5 @@
 #include "economics/ProtectionEconomicsState.hpp"
+#include "economics/GenesisRewardRecord.hpp"
 
 #include <sstream>
 #include <stdexcept>
@@ -64,10 +65,10 @@ void ProtectionEconomicsState::applyProtectionEpochTotals(
 }
 
 void ProtectionEconomicsState::applyGenesisReward(
-    const std::string &rewardId, const std::string &validatorAddress,
+    const crypto::Hash256 &rewardId, const std::string &validatorAddress,
     utils::Amount amount, std::uint64_t createdAtBlock,
     std::int64_t timestamp) {
-  if (rewardId.empty()) {
+  if (rewardId.isZero()) {
     throw std::invalid_argument("Genesis reward id cannot be empty.");
   }
 
@@ -84,7 +85,8 @@ void ProtectionEconomicsState::applyGenesisReward(
   }
 
   const core::CoinLot rewardLot(
-      "reward_lot_" + rewardId, rewardId, validatorAddress, amount,
+      GenesisRewardRecord::rewardCoinLotId(rewardId), rewardId,
+      validatorAddress, amount,
       core::CoinLotStatus::AVAILABLE, createdAtBlock, 0, timestamp);
 
   if (!rewardLot.isValid()) {

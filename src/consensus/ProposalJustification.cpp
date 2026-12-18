@@ -1,25 +1,11 @@
 #include "consensus/ProposalJustification.hpp"
 
+#include "serialization/ObjectCodec.hpp"
+
 #include <stdexcept>
 #include <utility>
 
 namespace nodo::consensus {
-
-namespace {
-constexpr const char *kNoneText = "ProposalJustification{type=NONE}";
-// No '\n' anywhere in this format: SignedBlockProposalMessage::deserialize
-// locates the header/block-payload boundary via the FIRST '\n' in the whole
-// serialized message, and this text is embedded inline as the value of that
-// outer message's own "justification" field. QuorumCertificate::serialize()
-// is itself single-line and brace-balanced, so wrapping it between a fixed
-// prefix and exactly one trailing '}' keeps the whole value single-line and
-// lets deserialize() recover it with plain prefix/suffix slicing (no
-// brace-depth scanning needed) — SignedBlockProposalMessage's own top-level
-// field splitter is brace-depth aware, so this nested value is safely
-// treated as one field even though it contains further ';'/'{'/'}'.
-constexpr const char *kUnlockPrefix =
-    "ProposalJustification{type=UNLOCK_QC;certificate=";
-} // namespace
 
 std::string proposalJustificationTypeToString(ProposalJustificationType type) {
   switch (type) {
@@ -44,8 +30,8 @@ ProposalJustification::unlockQuorumCertificate(QuorumCertificate certificate) {
   // construction from validity (isStructurallyValid()/verify() are queries,
   // not constructor checks), and permitsUnlock() below is the actual
   // enforcement point. A malicious proposer is not bound by this factory
-  // anyway — the real adversarial input path is deserialize(), which already
-  // goes through QuorumCertificate::deserialize()'s own strict validation
+  // anyway — the real adversarial input path is decode(), which already
+  // goes through QuorumCertificate::decode()'s own strict validation
   // before ever reaching here.
   ProposalJustification justification;
   justification.m_type = ProposalJustificationType::UNLOCK_QUORUM_CERTIFICATE;
@@ -77,37 +63,26 @@ bool ProposalJustification::isValid() const {
   return false;
 }
 
-std::string ProposalJustification::serialize() const {
-  if (m_type == ProposalJustificationType::NONE) {
-    return kNoneText;
+std::string ProposalJustification::encode() const {
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::PROPOSAL_JUSTIFICATION);
+  writer.writeBool(hasUnlockCertificate());
+  if (hasUnlockCertificate()) {
+    writer.writeString(m_certificate.encode());
   }
-  return std::string(kUnlockPrefix) + m_certificate.serialize() + "}";
+  return writer.byteString();
 }
 
-ProposalJustification
-ProposalJustification::deserialize(const std::string &serialized) {
-  if (serialized == kNoneText) {
-    return ProposalJustification::none();
-  }
-
-  const std::string prefix(kUnlockPrefix);
-  if (serialized.size() <= prefix.size() + 1 ||
-      serialized.compare(0, prefix.size(), prefix) != 0 ||
-      serialized.back() != '}') {
-    throw std::invalid_argument("Malformed ProposalJustification.");
-  }
-
-  // The certificate blob is everything after the prefix up to (but not
-  // including) the one closing brace this class itself appended in
-  // serialize() — QuorumCertificate::serialize() already ends with its own
-  // '}', so stripping exactly one trailing character isolates it exactly,
-  // with no brace-depth scanning required.
-  const std::string certificateText =
-      serialized.substr(prefix.size(), serialized.size() - prefix.size() - 1);
-  QuorumCertificate certificate =
-      QuorumCertificate::deserialize(certificateText);
-  return ProposalJustification::unlockQuorumCertificate(
-      std::move(certificate));
+ProposalJustification ProposalJustification::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::PROPOSAL_JUSTIFICATION, bytes,
+      3U * 1024U * 1024U);
+  ProposalJustification justification =
+      reader.readBool() ? unlockQuorumCertificate(
+                              QuorumCertificate::decode(reader.readString()))
+                        : none();
+  reader.requireFullyConsumed();
+  return justification;
 }
 
 bool ProposalJustification::permitsUnlock(

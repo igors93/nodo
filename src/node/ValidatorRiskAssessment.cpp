@@ -1,4 +1,5 @@
 #include "node/ValidatorRiskAssessment.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <stdexcept>
@@ -16,7 +17,7 @@ ValidatorRiskAssessment::ValidatorRiskAssessment()
       m_riskLevel(""),
       m_recommendedAction(""),
       m_reason(""),
-      m_checkpointDigest("") {}
+      m_checkpointDigest() {}
 
 ValidatorRiskAssessment::ValidatorRiskAssessment(
     std::string validatorAddress,
@@ -28,7 +29,7 @@ ValidatorRiskAssessment::ValidatorRiskAssessment(
     std::string riskLevel,
     std::string recommendedAction,
     std::string reason,
-    std::string checkpointDigest
+    crypto::Hash256 checkpointDigest
 )
     : m_validatorAddress(std::move(validatorAddress)),
       m_blockHeight(blockHeight),
@@ -77,7 +78,7 @@ const std::string& ValidatorRiskAssessment::reason() const {
     return m_reason;
 }
 
-const std::string& ValidatorRiskAssessment::checkpointDigest() const {
+const crypto::Hash256& ValidatorRiskAssessment::checkpointDigest() const {
     return m_checkpointDigest;
 }
 
@@ -92,30 +93,30 @@ bool ValidatorRiskAssessment::isValid() const {
         m_riskLevel != ValidatorRiskAssessmentBuilder::riskLevelForScore(m_riskScore) ||
         m_recommendedAction != ValidatorRiskAssessmentBuilder::recommendedActionForRiskLevel(m_riskLevel) ||
         m_reason != ValidatorRiskAssessmentBuilder::VALIDATOR_RISK_ASSESSMENT_REASON ||
-        m_checkpointDigest.empty()) {
+        m_checkpointDigest.isZero()) {
         return false;
     }
 
     return true;
 }
 
-std::string ValidatorRiskAssessment::serialize() const {
-    std::ostringstream oss;
+std::string ValidatorRiskAssessment::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_validatorAddress);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt16(m_score);
+  writer.writeString(m_band);
+  writer.writeInt64(m_lockedStake.rawUnits());
+  writer.writeUInt16(m_riskScore);
+  writer.writeString(m_riskLevel);
+  writer.writeString(m_recommendedAction);
+  writer.writeString(m_reason);
+  writer.writeHash(m_checkpointDigest);
+  return writer.byteString();
+}
 
-    oss << "ValidatorRiskAssessment{"
-        << "validatorAddress=" << m_validatorAddress
-        << ";blockHeight=" << m_blockHeight
-        << ";score=" << m_score
-        << ";band=" << m_band
-        << ";lockedStakeRawUnits=" << m_lockedStake.rawUnits()
-        << ";riskScore=" << m_riskScore
-        << ";riskLevel=" << m_riskLevel
-        << ";recommendedAction=" << m_recommendedAction
-        << ";reason=" << m_reason
-        << ";checkpointDigest=" << m_checkpointDigest
-        << "}";
-
-    return oss.str();
+crypto::Hash256 ValidatorRiskAssessment::digest() const {
+  return crypto::taggedHash("AUDIT/ValidatorRiskAssessment", encode());
 }
 
 std::uint16_t ValidatorRiskAssessmentBuilder::riskScoreForCheckpoint(
@@ -221,7 +222,7 @@ bool ValidatorRiskAssessmentBuilder::sameAssessments(
     }
 
     for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].serialize() != right[index].serialize()) {
+        if (left[index].encode() != right[index].encode()) {
             return false;
         }
     }

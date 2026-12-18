@@ -1,6 +1,7 @@
 #include "economics/GovernanceTallyReport.hpp"
 
 #include "../common/GovernanceLifecycleFixtures.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -36,7 +37,7 @@ GovernanceTallyReport tallyFor(
     const GovernanceVotingPolicy& votingPolicy
 ) {
     const auto audit =
-        GovernanceVoteSetAudit::audit("gov-prop-001", votingPolicy, votes);
+        GovernanceVoteSetAudit::audit(nodo::test::testHash("gov-prop-001"), votingPolicy, votes);
     return GovernanceTallyReport::build(audit, votingPolicy);
 }
 
@@ -115,7 +116,7 @@ void testZeroYesNoDoesNotApprove() {
 
 void testTamperedTallyProofRejectedByConstructor() {
     const GovernanceTallyReport tally(
-        "gov-prop-001",
+        nodo::test::testHash("gov-prop-001"),
         "governance-v1",
         100,
         60,
@@ -127,7 +128,7 @@ void testTamperedTallyProofRejectedByConstructor() {
         true,
         true,
         true,
-        "forged-proof"
+        nodo::test::testHash("forged-proof")
     );
     assert(!tally.isValid());
 }

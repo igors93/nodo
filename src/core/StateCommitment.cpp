@@ -1,7 +1,6 @@
 #include "core/StateCommitment.hpp"
 
-#include "serialization/CanonicalHash.hpp"
-#include "serialization/CanonicalWriter.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
 #include <sstream>
@@ -11,10 +10,9 @@ namespace nodo::core {
 
 namespace {
 
-// V2: the finalized-state preimage carries the raw 32-byte roots instead of
-// their hexadecimal spelling (roadmap 2.2).
+// V3: accounts, records and validators enter as canonical bytes (ADR 0016).
 constexpr const char* STATE_COMMITMENT_SCHEMA_VERSION =
-    "NODO_STATE_COMMITMENT_V2";
+    "NODO_STATE_COMMITMENT_V3";
 
 } // namespace
 
@@ -96,48 +94,32 @@ crypto::Hash256 StateCommitment::hashAccounts(
         }
     );
 
-    nodo::serialization::CanonicalWriter writer;
-    writer.writeString("NODO_ACCOUNT_ROOT_INPUT_V1");
+    serialization::CanonicalWriter writer;
     writer.writeUInt32(static_cast<std::uint32_t>(sortedAccounts.size()));
-
     for (const auto& account : sortedAccounts) {
-        writer.writeString(account.serialize());
+        serialization::writeAccount(writer, account.address());
+        writer.writeInt64(account.balance().rawUnits());
+        writer.writeUInt64(account.nonce());
     }
-
-    return nodo::serialization::CanonicalHash::hashBytes(
-        writer.bytes(),
-        "NODO_ACCOUNT_ROOT_V1"
-    );
+    return crypto::taggedHash("COMMITMENT/accounts", writer.bytes());
 }
 
 crypto::Hash256 StateCommitment::hashLedgerRecords(
     const std::vector<LedgerRecord>& records
 ) {
-    nodo::serialization::CanonicalWriter writer;
-    writer.writeString("NODO_LEDGER_ROOT_INPUT_V1");
+    serialization::CanonicalWriter writer;
     writer.writeUInt32(static_cast<std::uint32_t>(records.size()));
-
     for (const auto& record : records) {
-        writer.writeString(record.serialize());
+        writer.writeString(record.encode());
     }
-
-    return nodo::serialization::CanonicalHash::hashBytes(
-        writer.bytes(),
-        "NODO_LEDGER_ROOT_V1"
-    );
+    return crypto::taggedHash("COMMITMENT/records", writer.bytes());
 }
 
 crypto::Hash256 StateCommitment::hashValidatorRegistry(
     const ValidatorRegistry& validatorRegistry
 ) {
-    nodo::serialization::CanonicalWriter writer;
-    writer.writeString("NODO_VALIDATOR_ROOT_INPUT_V1");
-    writer.writeString(validatorRegistry.serialize());
-
-    return nodo::serialization::CanonicalHash::hashBytes(
-        writer.bytes(),
-        "NODO_VALIDATOR_ROOT_V1"
-    );
+    return crypto::taggedHash("COMMITMENT/validators",
+                              validatorRegistry.encode());
 }
 
 crypto::Hash256 StateCommitment::combineRoots(
@@ -147,18 +129,14 @@ crypto::Hash256 StateCommitment::combineRoots(
     std::uint64_t blockHeight,
     const crypto::Hash256& blockHash
 ) {
-    nodo::serialization::CanonicalWriter writer;
-    writer.writeString("NODO_FINALIZED_STATE_ROOT_INPUT_V2");
+    serialization::CanonicalWriter writer;
     writer.writeUInt64(blockHeight);
     writer.writeHash(blockHash);
     writer.writeHash(accountRoot);
     writer.writeHash(ledgerRoot);
     writer.writeHash(validatorRoot);
 
-    return nodo::serialization::CanonicalHash::hashBytes(
-        writer.bytes(),
-        "NODO_FINALIZED_STATE_ROOT_V2"
-    );
+    return crypto::taggedHash("COMMITMENT/state", writer.bytes());
 }
 
 StateCommitment StateCommitment::calculate(

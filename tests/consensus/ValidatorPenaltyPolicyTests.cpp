@@ -1,4 +1,5 @@
 #include "consensus/ValidatorPenaltyApplication.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <iostream>
@@ -17,10 +18,10 @@ SlashingEvidenceRecord makeEvidence(
     SlashingEvidenceSeverity severity
 ) {
     return SlashingEvidenceRecord(
-        evidenceId,
+        nodo::test::testHash(evidenceId),
         type,
         "validator-alpha",
-        hash64('b'),
+        nodo::test::testHash(hash64('b')),
         severity,
         1700000000
     );

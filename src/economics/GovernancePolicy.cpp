@@ -1,4 +1,5 @@
 #include "economics/GovernancePolicy.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <utility>
@@ -43,17 +44,18 @@ bool GovernancePolicy::allowEmergencyApproval() const { return m_allowEmergencyA
 bool GovernancePolicy::isValid() const { return m_valid; }
 const std::string& GovernancePolicy::rejectionReason() const { return m_rejectionReason; }
 
-std::string GovernancePolicy::serialize() const {
-    std::ostringstream oss;
-    oss << "GovernancePolicy{"
-        << "policyVersion=" << m_policyVersion
-        << ";reviewPeriodBlocks=" << m_reviewPeriodBlocks
-        << ";decisionTimelockBlocks=" << m_decisionTimelockBlocks
-        << ";requireDecisionProof=" << (m_requireDecisionProof ? "1" : "0")
-        << ";allowEmergencyApproval=" << (m_allowEmergencyApproval ? "1" : "0")
-        << ";valid=" << (m_valid ? "1" : "0")
-        << "}";
-    return oss.str();
+std::string GovernancePolicy::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_policyVersion);
+  writer.writeUInt64(m_reviewPeriodBlocks);
+  writer.writeUInt64(m_decisionTimelockBlocks);
+  writer.writeBool(m_requireDecisionProof);
+  writer.writeBool(m_allowEmergencyApproval);
+  return writer.byteString();
+}
+
+crypto::Hash256 GovernancePolicy::digest() const {
+  return crypto::taggedHash("ECONOMICS/GovernancePolicy", encode());
 }
 
 } // namespace nodo::economics

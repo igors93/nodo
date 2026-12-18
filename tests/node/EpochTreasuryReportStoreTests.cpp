@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "node/EpochTreasuryReportStore.hpp"
 #include "node/EpochTreasuryReportVerifier.hpp"
 #include "economics/EpochTreasuryReport.hpp"
@@ -33,7 +34,8 @@ EpochTreasuryReport reportWithTotal(
     std::size_t count
 ) {
     return EpochTreasuryReport::fromStoredFields(
-        epoch, Amount::fromRawUnits(totalRaw), count
+        epoch, Amount::fromRawUnits(totalRaw), count,
+        nodo::test::testHash("stored-spends")
     );
 }
 
@@ -141,7 +143,7 @@ void testPartialNumericSpendCountRejected() {
 void testMatchingReportsPassed() {
     const auto rebuilt = EpochTreasuryReport::fromSpendRecords(0, {});
     const auto persisted = EpochTreasuryReport::fromStoredFields(
-        0, Amount::fromRawUnits(0), 0
+        0, Amount::fromRawUnits(0), 0, rebuilt.spendRecordsDigest()
     );
 
     const auto result = EpochTreasuryReportVerifier::verify(persisted, rebuilt);
@@ -153,7 +155,7 @@ void testMatchingReportsPassed() {
 void testTamperedTotalFails() {
     const auto rebuilt = EpochTreasuryReport::fromSpendRecords(0, {});
     const auto persisted = EpochTreasuryReport::fromStoredFields(
-        0, Amount::fromRawUnits(99999), 0  // wrong total
+        0, Amount::fromRawUnits(99999), 0, rebuilt.spendRecordsDigest()  // wrong total
     );
 
     const auto result = EpochTreasuryReportVerifier::verify(persisted, rebuilt);
@@ -166,7 +168,7 @@ void testTamperedTotalFails() {
 void testTamperedCountFails() {
     const auto rebuilt = EpochTreasuryReport::fromSpendRecords(0, {});
     const auto persisted = EpochTreasuryReport::fromStoredFields(
-        0, Amount::fromRawUnits(0), 5  // wrong count
+        0, Amount::fromRawUnits(0), 5, rebuilt.spendRecordsDigest()  // wrong count
     );
 
     const auto result = EpochTreasuryReportVerifier::verify(persisted, rebuilt);
@@ -179,7 +181,7 @@ void testTamperedCountFails() {
 void testWrongEpochFails() {
     const auto rebuilt = EpochTreasuryReport::fromSpendRecords(1, {});
     const auto persisted = EpochTreasuryReport::fromStoredFields(
-        2, Amount::fromRawUnits(0), 0  // epoch mismatch
+        2, Amount::fromRawUnits(0), 0, rebuilt.spendRecordsDigest()  // epoch mismatch
     );
 
     const auto result = EpochTreasuryReportVerifier::verify(persisted, rebuilt);

@@ -8,6 +8,7 @@
 #include "node/RuntimeMonetaryValidation.hpp"
 #include "economics/BurnRecord.hpp"
 
+#include <optional>
 #include <exception>
 #include <vector>
 
@@ -56,7 +57,7 @@ ArtifactValidationResult MonetaryArtifactValidator::validate(
                 expectedFeeBalance.burnAmount(), supplyDelta.supplyBefore()
             );
         if (!monetaryValidation.isAccepted() ||
-            monetaryValidation.supplyDelta().serialize() != supplyDelta.serialize()) {
+            monetaryValidation.supplyDelta().encode() != supplyDelta.encode()) {
             return ArtifactValidationResult::rejected(
                 prefix + "Persisted SupplyDelta does not pass canonical runtime monetary validation."
             );
@@ -180,10 +181,10 @@ ArtifactValidationResult MonetaryArtifactValidator::validate(
                     prefix + "Minted SupplyDelta has no MintRecord."
                 );
             }
-            std::string rewardEvidenceDigest;
+            std::optional<crypto::Hash256> rewardEvidenceDigest;
             for (const auto& ledgerRecord : block.records()) {
                 if (ledgerRecord.type() == core::LedgerRecordType::PROTECTION_EPOCH) {
-                    rewardEvidenceDigest = ledgerRecord.payloadHash().toHex();
+                    rewardEvidenceDigest = ledgerRecord.payloadHash();
                     break;
                 }
             }

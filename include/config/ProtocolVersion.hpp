@@ -26,7 +26,14 @@ namespace nodo::config {
 // to V2 without unsigned timestamps. Legacy Signature{...;createdAt=...}
 // encodings and nodo/0.10 peers, genesis documents, and data directories are
 // rejected fail-closed.
-inline constexpr const char *kProtocolVersion = "nodo/0.11";
+// nodo/0.12 (roadmap 2.12): every hashed, signed, sent and stored protocol
+// object uses the v1 binary rules under runtime version 0 (ADR 0016), and
+// every hash-derived identifier is a 32-byte value. Addresses, transaction
+// IDs, block IDs, votes, certificates, evidence, genesis IDs and state roots
+// all differ from nodo/0.11. Text encodings have no decoder any more, so
+// nodo/0.11 peers, genesis documents, key files and data directories are
+// rejected; there is no in-place migration.
+inline constexpr const char *kProtocolVersion = "nodo/0.12";
 
 } // namespace nodo::config
 

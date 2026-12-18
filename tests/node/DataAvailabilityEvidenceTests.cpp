@@ -1,4 +1,5 @@
 #include "node/DataAvailabilityEvidence.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -12,32 +13,32 @@ using nodo::node::DataAvailabilityResponse;
 
 void testChallengeValid() {
     const DataAvailabilityChallenge c(
-        "ch-001", 100, "blockhash-abc", "artifact-digest-xyz", "challenger-node", 1900000000
+        "ch-001", 100, nodo::test::testHash("blockhash-abc"), nodo::test::testHash("artifact-digest-xyz"), "challenger-node", 1900000000
     );
     assert(c.isValid());
     assert(c.challengeId() == "ch-001");
     assert(c.blockHeight() == 100);
-    assert(c.blockHash() == "blockhash-abc");
-    assert(c.artifactDigest() == "artifact-digest-xyz");
+    assert(c.blockHash() == nodo::test::testHash("blockhash-abc"));
+    assert(c.artifactDigest() == nodo::test::testHash("artifact-digest-xyz"));
 }
 
 void testChallengeEmptyFieldsRejected() {
-    const DataAvailabilityChallenge empty_id("", 1, "hash", "digest", "challenger", 0);
+    const DataAvailabilityChallenge empty_id("", 1, nodo::test::testHash("hash"), nodo::test::testHash("digest"), "challenger", 0);
     assert(!empty_id.isValid());
 
-    const DataAvailabilityChallenge empty_hash("ch-001", 1, "", "digest", "challenger", 0);
+    const DataAvailabilityChallenge empty_hash("ch-001", 1, nodo::crypto::Hash256(), nodo::test::testHash("digest"), "challenger", 0);
     assert(!empty_hash.isValid());
 
-    const DataAvailabilityChallenge empty_digest("ch-001", 1, "hash", "", "challenger", 0);
+    const DataAvailabilityChallenge empty_digest("ch-001", 1, nodo::test::testHash("hash"), nodo::crypto::Hash256(), "challenger", 0);
     assert(!empty_digest.isValid());
 
-    const DataAvailabilityChallenge empty_challenger("ch-001", 1, "hash", "digest", "", 0);
+    const DataAvailabilityChallenge empty_challenger("ch-001", 1, nodo::test::testHash("hash"), nodo::test::testHash("digest"), "", 0);
     assert(!empty_challenger.isValid());
 }
 
 void testResponseValid() {
     const DataAvailabilityResponse r(
-        "resp-001", "ch-001", "server-node", "artifact-digest-xyz", 1900000001
+        "resp-001", "ch-001", "server-node", nodo::test::testHash("artifact-digest-xyz"), 1900000001
     );
     assert(r.isValid());
     assert(r.responseId() == "resp-001");
@@ -45,22 +46,22 @@ void testResponseValid() {
 }
 
 void testResponseEmptyFieldsRejected() {
-    const DataAvailabilityResponse r1("", "ch-001", "server", "digest", 0);
+    const DataAvailabilityResponse r1("", "ch-001", "server", nodo::test::testHash("digest"), 0);
     assert(!r1.isValid());
 
-    const DataAvailabilityResponse r2("resp", "", "server", "digest", 0);
+    const DataAvailabilityResponse r2("resp", "", "server", nodo::test::testHash("digest"), 0);
     assert(!r2.isValid());
 
-    const DataAvailabilityResponse r3("resp", "ch", "", "digest", 0);
+    const DataAvailabilityResponse r3("resp", "ch", "", nodo::test::testHash("digest"), 0);
     assert(!r3.isValid());
 
-    const DataAvailabilityResponse r4("resp", "ch", "server", "", 0);
+    const DataAvailabilityResponse r4("resp", "ch", "server", nodo::crypto::Hash256(), 0);
     assert(!r4.isValid());
 }
 
 void testAttestationValid() {
     const DataAvailabilityAttestation a(
-        "att-001", 100, "artifact-digest-xyz", "attestor-node", 1900000000
+        "att-001", 100, nodo::test::testHash("artifact-digest-xyz"), "attestor-node", 1900000000
     );
     assert(a.isValid());
     assert(a.attestationId() == "att-001");
@@ -93,12 +94,12 @@ void testFailureEvidenceEmptyFieldsRejected() {
 
 void testSerialize() {
     const DataAvailabilityChallenge c(
-        "ch-001", 100, "blockhash", "digest", "challenger", 1900000000
+        "ch-001", 100, nodo::test::testHash("blockhash"), nodo::test::testHash("digest"), "challenger", 1900000000
     );
     assert(c.isValid());
     assert(!c.serialize().empty());
 
-    const DataAvailabilityAttestation a("att-001", 200, "digest-abc", "attestor", 1900000001);
+    const DataAvailabilityAttestation a("att-001", 200, nodo::test::testHash("digest-abc"), "attestor", 1900000001);
     assert(a.isValid());
     assert(!a.serialize().empty());
 }

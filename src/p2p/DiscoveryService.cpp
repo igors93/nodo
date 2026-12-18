@@ -1,12 +1,11 @@
 #include "p2p/DiscoveryService.hpp"
 #include "crypto/Hash256.hpp"
+#include "serialization/ObjectCodec.hpp"
 #include "utils/Time.hpp"
 
 #include <algorithm>
 #include <cstring>
 #include <iostream>
-#include <initializer_list>
-#include <sstream>
 
 namespace nodo::p2p {
 
@@ -34,72 +33,6 @@ bool isSafeDiscoveryScalar(
     return true;
 }
 
-bool parseDiscoveryPort(const std::string& value, std::uint16_t& out) {
-    if (value.empty()) {
-        return false;
-    }
-    for (const char character : value) {
-        if (character < '0' || character > '9') {
-            return false;
-        }
-    }
-    try {
-        std::size_t consumed = 0;
-        const unsigned long parsed = std::stoul(value, &consumed);
-        if (consumed != value.size() || parsed == 0 || parsed > 65535) {
-            return false;
-        }
-        out = static_cast<std::uint16_t>(parsed);
-        return true;
-    } catch (...) {
-        return false;
-    }
-}
-
-bool parseDiscoveryFields(
-    const std::string& body,
-    std::map<std::string, std::string>& outFields
-) {
-    if (body.empty() || body.front() == ';' || body.back() == ';') {
-        return false;
-    }
-
-    std::stringstream stream(body);
-    std::string part;
-    while (std::getline(stream, part, ';')) {
-        const std::size_t separator = part.find('=');
-        if (part.empty() || separator == std::string::npos || separator == 0 ||
-            part.find('=', separator + 1) != std::string::npos) {
-            return false;
-        }
-
-        const bool inserted = outFields.emplace(
-            part.substr(0, separator),
-            part.substr(separator + 1)
-        ).second;
-        if (!inserted) {
-            return false;
-        }
-    }
-
-    return !outFields.empty();
-}
-
-bool hasExactDiscoveryFields(
-    const std::map<std::string, std::string>& fields,
-    std::initializer_list<const char*> requiredFields
-) {
-    if (fields.size() != requiredFields.size()) {
-        return false;
-    }
-    for (const char* field : requiredFields) {
-        if (fields.find(field) == fields.end()) {
-            return false;
-        }
-    }
-    return true;
-}
-
 } // namespace
 
 // DiscoveryPeerInfo Implementation
@@ -109,112 +42,73 @@ bool DiscoveryPeerInfo::isValid() const {
            tcpPort > 0 && udpPort > 0;
 }
 
-std::string DiscoveryPeerInfo::serialize() const {
-    return peerId + "|" + host + "|" + std::to_string(tcpPort) + "|" + std::to_string(udpPort);
-}
-
-DiscoveryPeerInfo DiscoveryPeerInfo::deserialize(const std::string& serialized) {
-    std::vector<std::string> parts;
-    std::stringstream ss(serialized);
-    std::string item;
-    while (std::getline(ss, item, '|')) {
-        parts.push_back(item);
-    }
-    if (parts.size() != 4) {
-        return DiscoveryPeerInfo{};
-    }
-
-    std::uint16_t tcpPort = 0;
-    std::uint16_t udpPort = 0;
-    if (!parseDiscoveryPort(parts[2], tcpPort) ||
-        !parseDiscoveryPort(parts[3], udpPort)) {
-        return DiscoveryPeerInfo{};
-    }
-
-    const DiscoveryPeerInfo peer{
-        parts[0], parts[1], tcpPort, udpPort, 0
-    };
-    if (!peer.isValid() || peer.serialize() != serialized) {
-        return DiscoveryPeerInfo{};
-    }
-    return peer;
-}
-
 // DiscoveryDatagram Implementation
-std::optional<DiscoveryDatagram> DiscoveryDatagram::parse(
-    const std::string& message
+
+std::string DiscoveryDatagram::encode() const {
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::DISCOVERY_DATAGRAM);
+    writer.writeUInt8(static_cast<std::uint8_t>(type));
+    writer.writeString(senderId);
+    writer.writeUInt16(senderUdpPort);
+    writer.writeUInt16(senderTcpPort);
+    if (type == Type::FIND_NODE) {
+        writer.writeString(targetId);
+    }
+    if (type == Type::NEIGHBORS) {
+        writer.writeUInt32(static_cast<std::uint32_t>(neighbors.size()));
+        for (const DiscoveryPeerInfo& peer : neighbors) {
+            writer.writeString(peer.peerId);
+            writer.writeString(peer.host);
+            writer.writeUInt16(peer.tcpPort);
+            writer.writeUInt16(peer.udpPort);
+        }
+    }
+    return writer.byteString();
+}
+
+std::optional<DiscoveryDatagram> DiscoveryDatagram::decode(
+    std::string_view bytes
 ) {
-    if (message.size() < 14 ||
-        message.rfind("KADEMLIA_MSG{", 0) != 0 ||
-        message.back() != '}') {
-        return std::nullopt;
-    }
-
-    std::map<std::string, std::string> fields;
-    if (!parseDiscoveryFields(message.substr(13, message.size() - 14), fields)) {
-        return std::nullopt;
-    }
-
-    const auto type = fields.find("type");
-    if (type == fields.end()) {
-        return std::nullopt;
-    }
-
-    DiscoveryDatagram datagram;
-    bool exactFields = false;
-    if (type->second == "PING" || type->second == "PONG") {
-        datagram.type = type->second == "PING" ? Type::PING : Type::PONG;
-        exactFields = hasExactDiscoveryFields(
-            fields, {"type", "senderId", "senderUdpPort", "senderTcpPort"});
-    } else if (type->second == "FIND_NODE") {
-        datagram.type = Type::FIND_NODE;
-        exactFields = hasExactDiscoveryFields(
-            fields,
-            {"type", "senderId", "senderUdpPort", "senderTcpPort", "targetId"});
-    } else if (type->second == "NEIGHBORS") {
-        datagram.type = Type::NEIGHBORS;
-        exactFields = hasExactDiscoveryFields(
-            fields,
-            {"type", "senderId", "senderUdpPort", "senderTcpPort", "neighbors"});
-    }
-    if (!exactFields) {
-        return std::nullopt;
-    }
-
-    datagram.senderId = fields.at("senderId");
-    if (!isSafeDiscoveryScalar(datagram.senderId, 160) ||
-        !parseDiscoveryPort(fields.at("senderUdpPort"), datagram.senderUdpPort) ||
-        !parseDiscoveryPort(fields.at("senderTcpPort"), datagram.senderTcpPort)) {
-        return std::nullopt;
-    }
-
-    if (datagram.type == Type::FIND_NODE) {
-        datagram.targetId = fields.at("targetId");
-        if (!isSafeDiscoveryScalar(datagram.targetId, 160)) {
+    try {
+        serialization::CanonicalReader reader = serialization::openObject(
+            serialization::ObjectKind::DISCOVERY_DATAGRAM, bytes, 65536);
+        DiscoveryDatagram datagram;
+        datagram.type = serialization::readEnum(reader, Type::NEIGHBORS);
+        datagram.senderId = reader.readString();
+        datagram.senderUdpPort = reader.readUInt16();
+        datagram.senderTcpPort = reader.readUInt16();
+        if (!isSafeDiscoveryScalar(datagram.senderId, 160) ||
+            datagram.senderUdpPort == 0 || datagram.senderTcpPort == 0) {
             return std::nullopt;
         }
-    }
-
-    if (datagram.type == Type::NEIGHBORS && !fields.at("neighbors").empty()) {
-        const std::string& neighbors = fields.at("neighbors");
-        if (neighbors.front() == ',' || neighbors.back() == ',') {
-            return std::nullopt;
-        }
-        std::stringstream stream(neighbors);
-        std::string serializedPeer;
-        while (std::getline(stream, serializedPeer, ',')) {
-            if (datagram.neighbors.size() >= MAX_NEIGHBORS) {
+        if (datagram.type == Type::FIND_NODE) {
+            datagram.targetId = reader.readString();
+            if (!isSafeDiscoveryScalar(datagram.targetId, 160)) {
                 return std::nullopt;
             }
-            DiscoveryPeerInfo peer =
-                DiscoveryPeerInfo::deserialize(serializedPeer);
-            if (!peer.isValid()) {
+        }
+        if (datagram.type == Type::NEIGHBORS) {
+            const std::uint32_t count = reader.readCount(12);
+            if (count > MAX_NEIGHBORS) {
                 return std::nullopt;
             }
-            datagram.neighbors.push_back(std::move(peer));
+            for (std::uint32_t index = 0; index < count; ++index) {
+                DiscoveryPeerInfo peer{};
+                peer.peerId = reader.readString();
+                peer.host = reader.readString();
+                peer.tcpPort = reader.readUInt16();
+                peer.udpPort = reader.readUInt16();
+                if (!peer.isValid()) {
+                    return std::nullopt;
+                }
+                datagram.neighbors.push_back(std::move(peer));
+            }
         }
+        reader.requireFullyConsumed();
+        return datagram;
+    } catch (const std::exception&) {
+        return std::nullopt;
     }
-    return datagram;
 }
 
 // DiscoveryService Implementation
@@ -437,7 +331,7 @@ void DiscoveryService::handleReceive(const asio::error_code& ec, std::size_t byt
         std::string message(m_recvBuffer.data(), bytesTransferred);
 
         const std::optional<DiscoveryDatagram> datagram =
-            DiscoveryDatagram::parse(message);
+            DiscoveryDatagram::decode(message);
         const std::string senderHost = m_recvEndpoint.address().to_string();
         if (datagram.has_value() && datagram->senderId != m_localNodeId &&
             isSafeDiscoveryScalar(senderHost, 255)) {
@@ -467,68 +361,46 @@ void DiscoveryService::handleReceive(const asio::error_code& ec, std::size_t byt
     }
 }
 
-void DiscoveryService::sendPing(const asio::ip::udp::endpoint& endpoint) {
+void DiscoveryService::send(
+    const asio::ip::udp::endpoint& endpoint,
+    DiscoveryDatagram datagram
+) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!m_socket) return;
-    std::ostringstream oss;
-    oss << "KADEMLIA_MSG{"
-        << "type=PING"
-        << ";senderId=" << m_localNodeId
-        << ";senderUdpPort=" << m_localUdpPort
-        << ";senderTcpPort=" << m_localTcpPort
-        << "}";
-    auto payload = std::make_shared<std::string>(oss.str());
+    datagram.senderId = m_localNodeId;
+    datagram.senderUdpPort = m_localUdpPort;
+    datagram.senderTcpPort = m_localTcpPort;
+    auto payload = std::make_shared<std::string>(datagram.encode());
     m_socket->async_send_to(asio::buffer(*payload), endpoint, [payload](const asio::error_code&, std::size_t) {});
+}
+
+void DiscoveryService::sendPing(const asio::ip::udp::endpoint& endpoint) {
+    DiscoveryDatagram datagram;
+    datagram.type = DiscoveryDatagram::Type::PING;
+    send(endpoint, std::move(datagram));
 }
 
 void DiscoveryService::sendPong(const asio::ip::udp::endpoint& endpoint) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_socket) return;
-    std::ostringstream oss;
-    oss << "KADEMLIA_MSG{"
-        << "type=PONG"
-        << ";senderId=" << m_localNodeId
-        << ";senderUdpPort=" << m_localUdpPort
-        << ";senderTcpPort=" << m_localTcpPort
-        << "}";
-    auto payload = std::make_shared<std::string>(oss.str());
-    m_socket->async_send_to(asio::buffer(*payload), endpoint, [payload](const asio::error_code&, std::size_t) {});
+    DiscoveryDatagram datagram;
+    datagram.type = DiscoveryDatagram::Type::PONG;
+    send(endpoint, std::move(datagram));
 }
 
 void DiscoveryService::sendFindNode(const asio::ip::udp::endpoint& endpoint, const std::string& targetId) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_socket) return;
-    std::ostringstream oss;
-    oss << "KADEMLIA_MSG{"
-        << "type=FIND_NODE"
-        << ";senderId=" << m_localNodeId
-        << ";senderUdpPort=" << m_localUdpPort
-        << ";senderTcpPort=" << m_localTcpPort
-        << ";targetId=" << targetId
-        << "}";
-    auto payload = std::make_shared<std::string>(oss.str());
-    m_socket->async_send_to(asio::buffer(*payload), endpoint, [payload](const asio::error_code&, std::size_t) {});
+    DiscoveryDatagram datagram;
+    datagram.type = DiscoveryDatagram::Type::FIND_NODE;
+    datagram.targetId = targetId;
+    send(endpoint, std::move(datagram));
 }
 
 void DiscoveryService::sendNeighbors(const asio::ip::udp::endpoint& endpoint, const std::vector<DiscoveryPeerInfo>& neighbors) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_socket) return;
-    std::ostringstream oss;
-    oss << "KADEMLIA_MSG{"
-        << "type=NEIGHBORS"
-        << ";senderId=" << m_localNodeId
-        << ";senderUdpPort=" << m_localUdpPort
-        << ";senderTcpPort=" << m_localTcpPort
-        << ";neighbors=";
-
-    for (std::size_t i = 0; i < neighbors.size(); ++i) {
-        if (i != 0) oss << ",";
-        oss << neighbors[i].serialize();
+    DiscoveryDatagram datagram;
+    datagram.type = DiscoveryDatagram::Type::NEIGHBORS;
+    datagram.neighbors = neighbors;
+    if (datagram.neighbors.size() > DiscoveryDatagram::MAX_NEIGHBORS) {
+        datagram.neighbors.resize(DiscoveryDatagram::MAX_NEIGHBORS);
     }
-
-    oss << "}";
-    auto payload = std::make_shared<std::string>(oss.str());
-    m_socket->async_send_to(asio::buffer(*payload), endpoint, [payload](const asio::error_code&, std::size_t) {});
+    send(endpoint, std::move(datagram));
 }
 
 std::size_t DiscoveryService::getBucketIndex(const std::string& peerId) {
@@ -539,8 +411,7 @@ std::size_t DiscoveryService::getBucketIndex(const std::string& peerId) {
 }
 
 std::array<unsigned char, 32> DiscoveryService::idHash(const std::string& id) {
-    const auto digest = crypto::sha256(std::string_view(id.c_str()));
-    return digest.bytes();
+    return crypto::taggedHash("DISCOVERY-ID", id).bytes();
 }
 
 std::array<unsigned char, 32> DiscoveryService::xorDist(

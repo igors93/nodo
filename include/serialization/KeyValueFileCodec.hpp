@@ -1,8 +1,11 @@
 #ifndef NODO_SERIALIZATION_KEY_VALUE_FILE_CODEC_HPP
 #define NODO_SERIALIZATION_KEY_VALUE_FILE_CODEC_HPP
 
+#include "crypto/Hash256.hpp"
+
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -34,6 +37,16 @@ public:
     std::string requireField(
         const std::string& key
     ) const;
+
+    // Text files spell a hash as 64 lowercase hex digits and an object as the
+    // lowercase hex of its canonical bytes. These are the only places where
+    // that spelling is read; any other one is refused.
+    crypto::Hash256 requireHash(const std::string& key) const;
+    // "NONE" spells an absent hash.
+    std::optional<crypto::Hash256> requireOptionalHash(
+        const std::string& key
+    ) const;
+    std::string requireBytes(const std::string& key) const;
 
     void requireOnlyFields(
         const std::set<std::string>& allowedFields
@@ -94,6 +107,12 @@ public:
         std::string_view contents,
         const std::string& expectedVersion
     );
+
+    // The field values read back by requireOptionalHash() and requireBytes().
+    static std::string optionalHashText(
+        const std::optional<crypto::Hash256>& value
+    );
+    static std::string bytesText(std::string_view bytes);
 
     static std::string serialize(
         const std::string& version,

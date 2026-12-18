@@ -1,5 +1,6 @@
 #include "economics/TreasuryExecutionEvidence.hpp"
 #include "economics/TreasurySpendValidator.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -38,7 +39,7 @@ TreasuryProposal validProposal(
     const std::string& proposalId = "prop-001"
 ) {
     return TreasuryProposal(
-        proposalId, "recipient-addr",
+        nodo::test::testHash(proposalId), "recipient-addr",
         Amount::fromRawUnits(50000),
         "fund validator", 1, 0, "proposer-node"
     );
@@ -48,7 +49,7 @@ TreasuryApproval validApproval(
     const std::string& proposalId = "prop-001"
 ) {
     return TreasuryApproval(
-        "appr-001", proposalId, 3, "governance-node", "valid-proof-abc"
+        nodo::test::testHash("appr-001"), nodo::test::testHash(proposalId), 3, "governance-node", nodo::test::testHash("valid-proof-abc")
     );
 }
 
@@ -76,7 +77,7 @@ TreasuryExecutionEvidence validEvidence(
 ) {
     const auto spendRecord = buildValidSpendRecord(blockHeight);
     return TreasuryExecutionEvidence(
-        "ev-001",
+        nodo::test::testHash("ev-001"),
         validProposal(),
         validApproval(),
         validPolicy(),
@@ -94,7 +95,7 @@ void testValidEvidencePasses() {
     const auto ev = validEvidence();
     assert(ev.isValid());
     assert(ev.rejectionReason().empty());
-    assert(ev.evidenceId() == "ev-001");
+    assert(ev.evidenceId() == nodo::test::testHash("ev-001"));
     assert(ev.currentBlockHeight() == 10);
     assert(ev.createdAt() == 1900000001);
 }
@@ -102,7 +103,7 @@ void testValidEvidencePasses() {
 void testEmptyEvidenceIdRejected() {
     const auto spendRecord = buildValidSpendRecord();
     const TreasuryExecutionEvidence ev(
-        "",
+        nodo::crypto::Hash256(),
         validProposal(), validApproval(), validPolicy(),
         validTreasury(), 10, Amount::fromRawUnits(0),
         spendRecord, 1900000001
@@ -114,7 +115,7 @@ void testEmptyEvidenceIdRejected() {
 void testInvalidProposalRejected() {
     const auto spendRecord = buildValidSpendRecord();
     const TreasuryExecutionEvidence ev(
-        "ev-002",
+        nodo::test::testHash("ev-002"),
         TreasuryProposal{},  // default-constructed = invalid
         validApproval(), validPolicy(),
         validTreasury(), 10, Amount::fromRawUnits(0),
@@ -127,7 +128,7 @@ void testInvalidProposalRejected() {
 void testInvalidApprovalRejected() {
     const auto spendRecord = buildValidSpendRecord();
     const TreasuryExecutionEvidence ev(
-        "ev-003",
+        nodo::test::testHash("ev-003"),
         validProposal(),
         TreasuryApproval{},  // default-constructed = invalid
         validPolicy(), validTreasury(), 10, Amount::fromRawUnits(0),
@@ -140,7 +141,7 @@ void testInvalidApprovalRejected() {
 void testInvalidPolicyRejected() {
     const auto spendRecord = buildValidSpendRecord();
     const TreasuryExecutionEvidence ev(
-        "ev-004",
+        nodo::test::testHash("ev-004"),
         validProposal(), validApproval(),
         TreasuryPolicy{},  // default-constructed = invalid
         validTreasury(), 10, Amount::fromRawUnits(0),
@@ -153,7 +154,7 @@ void testInvalidPolicyRejected() {
 void testInvalidTreasuryAccountRejected() {
     const auto spendRecord = buildValidSpendRecord();
     const TreasuryExecutionEvidence ev(
-        "ev-005",
+        nodo::test::testHash("ev-005"),
         validProposal(), validApproval(), validPolicy(),
         TreasuryAccount::invalid("test-invalid"),
         10, Amount::fromRawUnits(0),
@@ -168,12 +169,12 @@ void testSpendProposalAmountMismatchRejected() {
     auto spendRecord = buildValidSpendRecord();
     // Build a proposal with a different amount.
     TreasuryProposal mismatchedProposal(
-        "prop-001", "recipient-addr",
+        nodo::test::testHash("prop-001"), "recipient-addr",
         Amount::fromRawUnits(99999),  // different from 50000
         "fund validator", 1, 0, "proposer-node"
     );
     const TreasuryExecutionEvidence ev(
-        "ev-006",
+        nodo::test::testHash("ev-006"),
         mismatchedProposal, validApproval(), validPolicy(),
         validTreasury(), 10, Amount::fromRawUnits(0),
         spendRecord, 1900000001
@@ -185,12 +186,12 @@ void testSpendProposalAmountMismatchRejected() {
 void testSpendProposalRecipientMismatchRejected() {
     auto spendRecord = buildValidSpendRecord();
     TreasuryProposal mismatchedProposal(
-        "prop-001", "wrong-recipient",  // different recipient
+        nodo::test::testHash("prop-001"), "wrong-recipient",  // different recipient
         Amount::fromRawUnits(50000),
         "fund validator", 1, 0, "proposer-node"
     );
     const TreasuryExecutionEvidence ev(
-        "ev-007",
+        nodo::test::testHash("ev-007"),
         mismatchedProposal, validApproval(), validPolicy(),
         validTreasury(), 10, Amount::fromRawUnits(0),
         spendRecord, 1900000001
@@ -202,13 +203,13 @@ void testSpendProposalRecipientMismatchRejected() {
 void testSpendProposalPurposeMismatchRejected() {
     auto spendRecord = buildValidSpendRecord();
     TreasuryProposal mismatchedProposal(
-        "prop-001", "recipient-addr",
+        nodo::test::testHash("prop-001"), "recipient-addr",
         Amount::fromRawUnits(50000),
         "different purpose",  // different purpose
         1, 0, "proposer-node"
     );
     const TreasuryExecutionEvidence ev(
-        "ev-008",
+        nodo::test::testHash("ev-008"),
         mismatchedProposal, validApproval(), validPolicy(),
         validTreasury(), 10, Amount::fromRawUnits(0),
         spendRecord, 1900000001
@@ -221,7 +222,7 @@ void testSpendExecutionBlockMismatchRejected() {
     auto spendRecord = buildValidSpendRecord(10);
     // Evidence says currentBlockHeight=20, but spendRecord.executedAtBlock=10.
     const TreasuryExecutionEvidence ev(
-        "ev-009",
+        nodo::test::testHash("ev-009"),
         validProposal(), validApproval(), validPolicy(),
         validTreasury(), 20,  // different from executedAtBlock=10
         Amount::fromRawUnits(0), spendRecord, 1900000001
@@ -233,11 +234,11 @@ void testSpendExecutionBlockMismatchRejected() {
 void testApprovalProposalMismatchRejected() {
     auto spendRecord = buildValidSpendRecord();
     TreasuryApproval wrongApproval(
-        "appr-001", "wrong-proposal-id",  // approval for different proposal
-        3, "governance-node", "valid-proof-abc"
+        nodo::test::testHash("appr-001"), nodo::test::testHash("wrong-proposal-id"),  // approval for different proposal
+        3, "governance-node", nodo::test::testHash("valid-proof-abc")
     );
     const TreasuryExecutionEvidence ev(
-        "ev-010",
+        nodo::test::testHash("ev-010"),
         validProposal(), wrongApproval, validPolicy(),
         validTreasury(), 10, Amount::fromRawUnits(0),
         spendRecord, 1900000001
@@ -248,10 +249,10 @@ void testApprovalProposalMismatchRejected() {
 
 void testSerializationNotEmpty() {
     const auto ev = validEvidence();
-    const std::string s = ev.serialize();
+    const std::string s = ev.encode();
     assert(!s.empty());
-    assert(s.find("ev-001") != std::string::npos);
-    assert(s.find("prop-001") != std::string::npos);
+    assert(s.find(nodo::test::testHash("ev-001").toBytes()) != std::string::npos);
+    assert(s.find(nodo::test::testHash("prop-001").toBytes()) != std::string::npos);
 }
 
 } // namespace

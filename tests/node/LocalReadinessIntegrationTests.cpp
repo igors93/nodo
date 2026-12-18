@@ -31,6 +31,7 @@
 #include "node/RuntimeStateLoader.hpp"
 #include "node/TestnetReadinessChecker.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <filesystem>
@@ -461,13 +462,13 @@ void testTreasuryDigestMismatchFailsVerification() {
     using node::EpochTreasuryReportVerifier;
 
     const TreasurySpendRecord r1(
-        "spend-rdy-001", "prop-001", "recipient-A",
+        nodo::test::testHash("spend-rdy-001"), nodo::test::testHash("prop-001"), "recipient-A",
         Amount::fromRawUnits(50000), "purpose", 10, 0,
         Amount::fromRawUnits(100000),
         Amount::fromRawUnits(50000)
     );
     const TreasurySpendRecord r2(
-        "spend-rdy-001", "prop-001", "recipient-B",
+        nodo::test::testHash("spend-rdy-001"), nodo::test::testHash("prop-001"), "recipient-B",
         Amount::fromRawUnits(50000), "purpose", 10, 0,
         Amount::fromRawUnits(100000),
         Amount::fromRawUnits(50000)
@@ -492,13 +493,13 @@ void testDuplicateTreasurySpendIdFailsVerification() {
     using node::EpochTreasuryReportVerifier;
 
     const TreasurySpendRecord r1(
-        "spend-dup-001", "prop-001", "recipient-A",
+        nodo::test::testHash("spend-dup-001"), nodo::test::testHash("prop-001"), "recipient-A",
         Amount::fromRawUnits(25000), "purpose", 10, 0,
         Amount::fromRawUnits(100000),
         Amount::fromRawUnits(75000)
     );
     const TreasurySpendRecord r2(
-        "spend-dup-001", "prop-002", "recipient-B",  // duplicate spendId
+        nodo::test::testHash("spend-dup-001"), nodo::test::testHash("prop-002"), "recipient-B",  // duplicate spendId
         Amount::fromRawUnits(25000), "purpose", 10, 0,
         Amount::fromRawUnits(75000),
         Amount::fromRawUnits(50000)

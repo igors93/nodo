@@ -107,7 +107,7 @@ void testTreasuryEvidenceWithoutGovernanceContextRejected() {
   // context. Chain audit must reject it because spend records alone do not
   // prove authorization.
   const economics::TreasuryExecutionEvidence evidence(
-      "ev-no-context", proposal, approval, policy, treasury, 10,
+      nodo::test::testHash("ev-no-context"), proposal, approval, policy, treasury, 10,
       utils::Amount::fromRawUnits(0), spendResult.spendRecord(), kTimestamp);
   assert(evidence.isValid());
   assert(!evidence.hasGovernanceContext());

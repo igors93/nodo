@@ -1,5 +1,7 @@
 #include "p2p/PeerReconnectionPolicy.hpp"
+#include "serialization/ObjectCodec.hpp"
 
+#include <stdexcept>
 #include <algorithm>
 #include <limits>
 #include <optional>
@@ -138,55 +140,6 @@ std::optional<PeerEndpoint> parsePeerExchangeEndpoint(
     }
 
     return endpoint;
-}
-
-std::vector<std::string> splitPeerExchangeEntries(
-    const std::string& entriesText
-) {
-    std::vector<std::string> chunks;
-    std::size_t index = 0;
-
-    while (index < entriesText.size()) {
-        if (entriesText[index] == ',') {
-            ++index;
-            continue;
-        }
-
-        if (entriesText[index] != '{') {
-            return {};
-        }
-
-        const std::size_t start = index;
-        int depth = 0;
-        bool complete = false;
-
-        while (index < entriesText.size()) {
-            const char current = entriesText[index];
-            if (current == '{') {
-                ++depth;
-            } else if (current == '}') {
-                --depth;
-                if (depth == 0) {
-                    ++index;
-                    complete = true;
-                    break;
-                }
-            }
-            ++index;
-        }
-
-        if (!complete) {
-            return {};
-        }
-
-        chunks.push_back(entriesText.substr(start, index - start));
-
-        if (index < entriesText.size() && entriesText[index] != ',') {
-            return {};
-        }
-    }
-
-    return chunks;
 }
 
 } // namespace
@@ -541,102 +494,57 @@ void PeerExchangeService::mergeInto(
     }
 }
 
-std::string PeerExchangeService::serializePayload(
+std::string PeerExchangeService::encodePayload(
     const std::vector<PeerExchangeEntry>& entries
 ) {
-    std::ostringstream oss;
-    oss << "NODO_PEER_EXCHANGE_V1{"
-        << "count=" << entries.size()
-        << ";peers=[";
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-        if (i > 0) oss << ",";
-        oss << "{nodeId=" << entries[i].nodeId
-            << ";endpoint=" << entries[i].endpoint
-            << ";fp=" << entries[i].fingerprint << "}";
-    }
-    oss << "]}";
-    return oss.str();
-}
-
-std::vector<PeerExchangeEntry> PeerExchangeService::deserializePayload(
-    const std::string& serialized
-) {
-    if (serialized.rfind("NODO_PEER_EXCHANGE_V1{", 0) != 0 ||
-        serialized.size() < 25 ||
-        serialized.back() != '}') {
-        return {};
-    }
-
-    const std::string countText =
-        extractPeerExchangeField(serialized, "count");
-    const std::optional<std::uint64_t> count =
-        parsePeerExchangeUInt64(countText);
-
-    if (!count.has_value() ||
-        count.value() > MAX_PEER_EXCHANGE_ENTRIES) {
-        return {};
-    }
-
-    const std::string peersMarker = ";peers=[";
-    const std::size_t peersStart = serialized.find(peersMarker);
-    if (peersStart == std::string::npos ||
-        serialized.size() < peersStart + peersMarker.size() + 2 ||
-        serialized.substr(serialized.size() - 2) != "]}") {
-        return {};
-    }
-
-    const std::string entriesText =
-        serialized.substr(
-            peersStart + peersMarker.size(),
-            serialized.size() - (peersStart + peersMarker.size()) - 2
-        );
-
-    std::vector<std::string> chunks;
-    if (!entriesText.empty()) {
-        chunks = splitPeerExchangeEntries(entriesText);
-        if (chunks.empty()) {
-            return {};
-        }
-    }
-
-    if (chunks.size() != static_cast<std::size_t>(count.value())) {
-        return {};
-    }
-
-    std::vector<PeerExchangeEntry> entries;
-    entries.reserve(chunks.size());
-
-    for (const std::string& chunk : chunks) {
-        const std::string nodeId =
-            extractPeerExchangeField(chunk, "nodeId");
-        const std::string endpointText =
-            extractPeerExchangeField(chunk, "endpoint");
-        const std::string fingerprint =
-            extractPeerExchangeField(chunk, "fp");
-
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::PEER_EXCHANGE);
+    writer.writeUInt32(static_cast<std::uint32_t>(entries.size()));
+    for (const PeerExchangeEntry& entry : entries) {
         const std::optional<PeerEndpoint> endpoint =
-            parsePeerExchangeEndpoint(endpointText);
-
-        if (!PeerReconnectionPolicy::isSafeNodeId(nodeId) ||
-            !endpoint.has_value() ||
-            !isSafePeerExchangeScalar(fingerprint, 160)) {
-            return {};
+            parsePeerExchangeEndpoint(entry.endpoint);
+        if (!endpoint.has_value()) {
+            throw std::invalid_argument("Peer exchange endpoint is invalid.");
         }
-
-        entries.push_back({
-            nodeId,
-            endpoint->serialize(),
-            fingerprint
-        });
+        writer.writeString(entry.nodeId);
+        writer.writeString(endpoint->host());
+        writer.writeUInt16(endpoint->port());
+        writer.writeHash(entry.fingerprint);
     }
-
-    if (serializePayload(entries) != serialized) {
-        return {};
-    }
-
-    return entries;
+    return writer.byteString();
 }
 
+std::vector<PeerExchangeEntry> PeerExchangeService::decodePayload(
+    std::string_view bytes
+) {
+    try {
+        serialization::CanonicalReader reader = serialization::openObject(
+            serialization::ObjectKind::PEER_EXCHANGE, bytes, 65536);
+        const std::uint32_t count = reader.readCount(42);
+        if (count > MAX_PEER_EXCHANGE_ENTRIES) {
+            return {};
+        }
+        std::vector<PeerExchangeEntry> entries;
+        entries.reserve(count);
+        for (std::uint32_t index = 0; index < count; ++index) {
+            std::string nodeId = reader.readString();
+            std::string host = reader.readString();
+            const std::uint16_t port = reader.readUInt16();
+            const crypto::Hash256 fingerprint = reader.readHash();
+            const PeerEndpoint endpoint(std::move(host), port);
+            if (!PeerReconnectionPolicy::isSafeNodeId(nodeId) ||
+                !endpoint.isValid() || fingerprint.isZero()) {
+                return {};
+            }
+            entries.push_back(
+                {std::move(nodeId), endpoint.serialize(), fingerprint});
+        }
+        reader.requireFullyConsumed();
+        return entries;
+    } catch (const std::exception&) {
+        return {};
+    }
+}
 
 PeerExchangeAdmissionResult PeerExchangeService::admitAuthenticatedEntries(
     const std::vector<PeerExchangeEntry>& entries,
@@ -666,7 +574,7 @@ PeerExchangeAdmissionResult PeerExchangeService::admitAuthenticatedEntries(
             !seenNodeIds.insert(entry.nodeId).second ||
             !isSafePeerExchangeScalar(entry.nodeId, 160) ||
             !endpoint.has_value() ||
-            !isSafePeerExchangeScalar(entry.fingerprint, 160) ||
+            entry.fingerprint.isZero() ||
             policy.isQuarantined(entry.nodeId)) {
             result.reject();
             continue;

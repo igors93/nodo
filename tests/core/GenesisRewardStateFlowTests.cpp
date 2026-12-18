@@ -16,6 +16,7 @@
 #include "crypto/PublicKey.hpp"
 #include "crypto/SignatureBundle.hpp"
 #include "crypto/SigningDomain.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -64,9 +65,9 @@ GenesisRewardRecord reward(
         validator,
         Amount::fromNodo(wholeNodo),
         GenesisRewardReason::NETWORK_PROTECTION,
-        "work-summary-" + validator,
+        nodo::test::testHash("work-summary-" + validator),
         "NODO_EPOCH_EMISSION_POLICY_V1",
-        "accepted-block-hash-" + validator,
+        nodo::test::testHash("accepted-block-hash-" + validator),
         kTimestamp + timestampOffset
     );
 }
@@ -85,8 +86,8 @@ Blockchain buildRewardBlockchain() {
                 1,
                 ValidationWorkType::VERIFY_COIN_EXISTENCE,
                 ValidationWorkResult::ACCEPTED,
-                "target-a",
-                "evidence-a",
+                nodo::test::testHash("target-a"),
+                nodo::test::testHash("evidence-a"),
                 10,
                 kTimestamp
             ),
@@ -99,7 +100,7 @@ Blockchain buildRewardBlockchain() {
                 50,
                 55,
                 ValidatorScoreReason::CONSISTENT_VALIDATION,
-                "score-evidence-a",
+                nodo::test::testHash("score-evidence-a"),
                 kTimestamp
             ),
             kTimestamp + 1
@@ -135,7 +136,7 @@ Blockchain buildRewardBlockchain() {
         Amount::fromNodo(1),
         1,
         kTimestamp + 5,
-        std::vector<std::string>{rewardA.createRewardCoinLot(0).id()}
+        std::vector<nodo::crypto::Hash256>{rewardA.createRewardCoinLot(0).id()}
     );
 
     const nodo::crypto::KeyPair keyPair =
@@ -233,12 +234,12 @@ void testGenesisRewardDeserializesRoundTrip() {
         reward("nodo1validator", 12, 0);
 
     const GenesisRewardRecord loaded =
-        GenesisRewardRecord::deserialize(
-            original.serialize()
+        GenesisRewardRecord::decode(
+            original.encode()
         );
 
     requireCondition(
-        loaded.serialize() == original.serialize(),
+        loaded.encode() == original.encode(),
         "GenesisRewardRecord round-trip serialization mismatch."
     );
 

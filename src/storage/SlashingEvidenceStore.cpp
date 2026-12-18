@@ -1,6 +1,7 @@
 #include "storage/SlashingEvidenceStore.hpp"
 
 #include "core/ProtocolLimits.hpp"
+#include "serialization/ObjectCodec.hpp"
 #include "storage/AtomicFile.hpp"
 
 #include <algorithm>
@@ -36,12 +37,19 @@ std::size_t evidenceFileCount(const std::filesystem::path &evidenceDirectory) {
   return count;
 }
 
-bool isDoubleVoteEncoding(const std::string &serialized) {
-  return serialized.rfind("DoubleVoteEvidence{", 0) == 0;
+bool isDoubleVoteEncoding(const std::string &encoded) {
+  return serialization::isObject(
+      serialization::ObjectKind::DOUBLE_VOTE_EVIDENCE, encoded);
 }
 
-bool isProposerEquivocationEncoding(const std::string &serialized) {
-  return serialized.rfind("ProposerEquivocationEvidence{", 0) == 0;
+bool isProposerEquivocationEncoding(const std::string &encoded) {
+  return serialization::isObject(
+      serialization::ObjectKind::PROPOSER_EQUIVOCATION_EVIDENCE, encoded);
+}
+
+// File names are the canonical hex of the evidence ID; any other is refused.
+crypto::Hash256 evidenceIdOf(const std::filesystem::path &path) {
+  return crypto::Hash256::parseHex(path.stem().string(), "evidence file name");
 }
 
 } // namespace
@@ -63,17 +71,17 @@ void SlashingEvidenceStore::persist(
     throw std::invalid_argument("Cannot persist invalid double-vote evidence.");
   }
 
-  const std::string serialized = evidence.serialize();
-  if (serialized.size() >
+  const std::string encoded = evidence.encode();
+  if (encoded.size() >
       core::ProtocolLimits::MAX_SLASHING_EVIDENCE_GOSSIP_BYTES) {
     throw std::length_error(
         "Double-vote evidence exceeds its persistence limit.");
   }
 
-  const std::string evidenceId = evidence.evidenceId();
+  const crypto::Hash256 evidenceId = evidence.evidenceId();
   if (contains(evidenceId)) {
     const consensus::DoubleVoteEvidence existing = load(evidenceId);
-    if (existing.serialize() != serialized) {
+    if (existing.encode() != encoded) {
       throw std::runtime_error(
           "Stored slashing evidence conflicts with the same evidence id.");
     }
@@ -82,7 +90,7 @@ void SlashingEvidenceStore::persist(
 
   std::filesystem::create_directories(m_evidenceDirectory);
 
-  AtomicFile::writeTextFile(pathForEvidenceId(evidenceId), serialized);
+  AtomicFile::writeTextFile(pathForEvidenceId(evidenceId), encoded);
 }
 
 void SlashingEvidenceStore::persist(
@@ -94,18 +102,18 @@ void SlashingEvidenceStore::persist(
         "Cannot persist invalid proposer-equivocation evidence.");
   }
 
-  const std::string serialized = evidence.serialize();
-  if (serialized.size() >
+  const std::string encoded = evidence.encode();
+  if (encoded.size() >
       core::ProtocolLimits::MAX_SLASHING_EVIDENCE_GOSSIP_BYTES) {
     throw std::length_error(
         "Proposer-equivocation evidence exceeds its persistence limit.");
   }
 
-  const std::string evidenceId = evidence.evidenceId();
+  const crypto::Hash256 evidenceId = evidence.evidenceId();
   if (contains(evidenceId)) {
     const std::string existing =
         AtomicFile::readTextFile(pathForEvidenceId(evidenceId));
-    if (existing != serialized) {
+    if (existing != encoded) {
       throw std::runtime_error(
           "Stored slashing evidence conflicts with the same evidence id.");
     }
@@ -114,14 +122,10 @@ void SlashingEvidenceStore::persist(
 
   std::filesystem::create_directories(m_evidenceDirectory);
 
-  AtomicFile::writeTextFile(pathForEvidenceId(evidenceId), serialized);
+  AtomicFile::writeTextFile(pathForEvidenceId(evidenceId), encoded);
 }
 
-bool SlashingEvidenceStore::contains(const std::string &evidenceId) const {
-  if (!isSafeEvidenceId(evidenceId)) {
-    return false;
-  }
-
+bool SlashingEvidenceStore::contains(const crypto::Hash256& evidenceId) const {
   std::error_code statusError;
   const std::filesystem::file_status status = std::filesystem::symlink_status(
       pathForEvidenceId(evidenceId), statusError);
@@ -129,7 +133,7 @@ bool SlashingEvidenceStore::contains(const std::string &evidenceId) const {
 }
 
 consensus::DoubleVoteEvidence
-SlashingEvidenceStore::load(const std::string &evidenceId) const {
+SlashingEvidenceStore::load(const crypto::Hash256& evidenceId) const {
   if (!contains(evidenceId)) {
     throw std::invalid_argument("Slashing evidence record was not found.");
   }
@@ -142,10 +146,10 @@ SlashingEvidenceStore::load(const std::string &evidenceId) const {
     throw std::runtime_error("Stored slashing evidence has an invalid size.");
   }
 
-  const std::string serialized = AtomicFile::readTextFile(path);
+  const std::string encoded = AtomicFile::readTextFile(path);
 
   consensus::DoubleVoteEvidence evidence =
-      consensus::DoubleVoteEvidence::deserialize(serialized);
+      consensus::DoubleVoteEvidence::decode(encoded);
 
   if (evidence.evidenceId() != evidenceId) {
     throw std::runtime_error(
@@ -157,7 +161,7 @@ SlashingEvidenceStore::load(const std::string &evidenceId) const {
 
 consensus::ProposerEquivocationEvidence
 SlashingEvidenceStore::loadProposerEquivocation(
-    const std::string &evidenceId) const {
+    const crypto::Hash256& evidenceId) const {
   if (!contains(evidenceId)) {
     throw std::invalid_argument("Slashing evidence record was not found.");
   }
@@ -170,10 +174,10 @@ SlashingEvidenceStore::loadProposerEquivocation(
     throw std::runtime_error("Stored slashing evidence has an invalid size.");
   }
 
-  const std::string serialized = AtomicFile::readTextFile(path);
+  const std::string encoded = AtomicFile::readTextFile(path);
 
   consensus::ProposerEquivocationEvidence evidence =
-      consensus::ProposerEquivocationEvidence::deserialize(serialized);
+      consensus::ProposerEquivocationEvidence::decode(encoded);
 
   if (evidence.evidenceId() != evidenceId) {
     throw std::runtime_error(
@@ -204,10 +208,10 @@ SlashingEvidenceStore::loadAll() const {
       continue;
     }
 
-    const std::string serialized = AtomicFile::readTextFile(entry.path());
-    if (isDoubleVoteEncoding(serialized)) {
-      evidence.push_back(load(entry.path().stem().string()));
-    } else if (!isProposerEquivocationEncoding(serialized)) {
+    const std::string encoded = AtomicFile::readTextFile(entry.path());
+    if (isDoubleVoteEncoding(encoded)) {
+      evidence.push_back(load(evidenceIdOf(entry.path())));
+    } else if (!isProposerEquivocationEncoding(encoded)) {
       throw std::runtime_error(
           "Stored slashing evidence has an unknown encoding.");
     }
@@ -241,11 +245,11 @@ SlashingEvidenceStore::loadAllProposerEquivocation() const {
     if (!isEvidenceFile(entry)) {
       continue;
     }
-    const std::string serialized = AtomicFile::readTextFile(entry.path());
-    if (isProposerEquivocationEncoding(serialized)) {
+    const std::string encoded = AtomicFile::readTextFile(entry.path());
+    if (isProposerEquivocationEncoding(encoded)) {
       evidence.push_back(
-          loadProposerEquivocation(entry.path().stem().string()));
-    } else if (!isDoubleVoteEncoding(serialized)) {
+          loadProposerEquivocation(evidenceIdOf(entry.path())));
+    } else if (!isDoubleVoteEncoding(encoded)) {
       throw std::runtime_error(
           "Stored slashing evidence has an unknown encoding.");
     }
@@ -259,11 +263,7 @@ SlashingEvidenceStore::loadAllProposerEquivocation() const {
   return evidence;
 }
 
-bool SlashingEvidenceStore::erase(const std::string &evidenceId) {
-  if (!isSafeEvidenceId(evidenceId)) {
-    return false;
-  }
-
+bool SlashingEvidenceStore::erase(const crypto::Hash256& evidenceId) {
   std::error_code existsError;
   const std::filesystem::path path = pathForEvidenceId(evidenceId);
   const bool exists = std::filesystem::exists(path, existsError);
@@ -283,32 +283,9 @@ std::size_t SlashingEvidenceStore::count() const {
   return evidenceFileCount(m_evidenceDirectory);
 }
 
-std::filesystem::path
-SlashingEvidenceStore::pathForEvidenceId(const std::string &evidenceId) const {
-  if (!isSafeEvidenceId(evidenceId)) {
-    throw std::invalid_argument("Unsafe slashing evidence id rejected.");
-  }
-
-  return m_evidenceDirectory / (evidenceId + EVIDENCE_FILE_EXTENSION);
-}
-
-bool SlashingEvidenceStore::isSafeEvidenceId(const std::string &evidenceId) {
-  if (evidenceId.empty() || evidenceId.size() > 160) {
-    return false;
-  }
-
-  for (const char current : evidenceId) {
-    const bool allowed = (current >= 'a' && current <= 'z') ||
-                         (current >= 'A' && current <= 'Z') ||
-                         (current >= '0' && current <= '9') || current == '_' ||
-                         current == '-';
-
-    if (!allowed) {
-      return false;
-    }
-  }
-
-  return true;
+std::filesystem::path SlashingEvidenceStore::pathForEvidenceId(
+    const crypto::Hash256 &evidenceId) const {
+  return m_evidenceDirectory / (evidenceId.toHex() + EVIDENCE_FILE_EXTENSION);
 }
 
 } // namespace nodo::storage

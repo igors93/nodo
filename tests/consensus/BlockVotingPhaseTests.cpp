@@ -13,6 +13,7 @@
 #include "p2p/GossipMesh.hpp"
 #include "p2p/LoopbackTransport.hpp"
 #include "p2p/PeerMessage.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <memory>
@@ -58,7 +59,7 @@ struct TestGossipMesh {
   TestGossipMesh(const std::string &nodeId, const std::string &genesisId)
       : bus(std::make_shared<p2p::LoopbackTransportBus>()), transport(bus),
         mesh(p2p::GossipMeshConfig(nodeId, "localnet", "chain-localnet", "1",
-                                   genesisId, 60, 2, 100, 50),
+                                   nodo::test::testHash(genesisId), 60, 2, 100, 50),
              transport) {}
 };
 
@@ -80,7 +81,7 @@ void testPrevoteIsAcceptedAndRecordedInVotePool() {
   node::NodeRuntime runtime = startRuntime(genesis);
   const core::Block block = produceCandidate(runtime);
 
-  TestGossipMesh tgm("vote-node", genesis.deterministicId());
+  TestGossipMesh tgm("vote-node", genesis.deterministicId().toHex());
   const crypto::KeyPair kp =
       crypto::KeyPair::createDeterministicBls12381KeyPair("vote-val");
   const crypto::Bls12381SignatureProvider provider;
@@ -111,7 +112,7 @@ void testPrecommitIsAcceptedAndRecordedInVotePool() {
   node::NodeRuntime runtime = startRuntime(genesis);
   const core::Block block = produceCandidate(runtime);
 
-  TestGossipMesh tgm("vote-node", genesis.deterministicId());
+  TestGossipMesh tgm("vote-node", genesis.deterministicId().toHex());
   const crypto::KeyPair kp =
       crypto::KeyPair::createDeterministicBls12381KeyPair("vote-val");
   const crypto::Bls12381SignatureProvider provider;
@@ -147,7 +148,7 @@ void testVotingPhaseHasNoSideEffectsOnBlockchain() {
   node::NodeRuntime runtime = startRuntime(genesis);
   const core::Block block = produceCandidate(runtime);
 
-  TestGossipMesh tgm("vote-node", genesis.deterministicId());
+  TestGossipMesh tgm("vote-node", genesis.deterministicId().toHex());
   const crypto::KeyPair kp =
       crypto::KeyPair::createDeterministicBls12381KeyPair("vote-val");
   const crypto::Bls12381SignatureProvider provider;

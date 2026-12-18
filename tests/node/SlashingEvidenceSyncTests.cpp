@@ -116,7 +116,7 @@ p2p::PeerMetadata peer(const std::string& nodeId, std::uint16_t port) {
     return p2p::PeerMetadata(
         nodeId,
         p2p::PeerEndpoint("127.0.0.1", port),
-        "fingerprint-" + nodeId,
+        nodo::test::testHash("fingerprint-" + nodeId),
         kNow,
         kNow,
         0,
@@ -146,13 +146,13 @@ void testOfflineNodeSynchronizesAndPersistsEvidence() {
     p2p::LoopbackTransport transportB(bus);
     p2p::GossipMesh meshA(
         p2p::GossipMeshConfig(
-            "node-a", "localnet", "chain-localnet", "1", "genesis", 60, 4, 100, 50
+            "node-a", "localnet", "chain-localnet", "1", nodo::test::testHash("genesis"), 60, 4, 100, 50
         ),
         transportA
     );
     p2p::GossipMesh meshB(
         p2p::GossipMeshConfig(
-            "node-b", "localnet", "chain-localnet", "1", "genesis", 60, 4, 100, 50
+            "node-b", "localnet", "chain-localnet", "1", nodo::test::testHash("genesis"), 60, 4, 100, 50
         ),
         transportB
     );
@@ -268,7 +268,7 @@ void testOfflineNodeSynchronizesAndPersistsEvidence() {
     assert(meshA.sendTo(
         "node-b",
         p2p::NetworkMessageType::SLASHING_EVIDENCE_RESPONSE,
-        unsolicited.serialize(),
+        unsolicited.encode(),
         kNow + 31
     ).acceptedCount() == 1);
     assert(meshA.flushOutbound(kNow + 31).acceptedCount() == 1);
@@ -303,7 +303,7 @@ void testOfflineNodeSynchronizesAndPersistsEvidence() {
         assert(meshB.sendTo(
             "node-a",
             p2p::NetworkMessageType::SLASHING_EVIDENCE_REQUEST,
-            request.serialize(),
+            request.encode(),
             requestedAt
         ).acceptedCount() == 1);
     }

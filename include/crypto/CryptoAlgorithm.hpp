@@ -1,6 +1,7 @@
 #ifndef NODO_CRYPTO_CRYPTO_ALGORITHM_HPP
 #define NODO_CRYPTO_CRYPTO_ALGORITHM_HPP
 
+#include <cstdint>
 #include <string>
 
 namespace nodo::crypto {
@@ -20,6 +21,10 @@ enum class CryptoAlgorithm {
 
 std::string cryptoAlgorithmToString(CryptoAlgorithm algorithm);
 CryptoAlgorithm cryptoAlgorithmFromString(const std::string& value);
+
+// Fixed one-byte wire tag. cryptoAlgorithmFromTag throws for unknown tags.
+std::uint8_t cryptoAlgorithmTag(CryptoAlgorithm algorithm);
+CryptoAlgorithm cryptoAlgorithmFromTag(std::uint8_t tag);
 
 bool isClassicAlgorithm(CryptoAlgorithm algorithm);
 bool isValidatorAlgorithm(CryptoAlgorithm algorithm);

@@ -1,3 +1,4 @@
+#include "../common/RawLedgerRecord.hpp"
 #include "../common/HashTestSupport.hpp"
 #include "core/Block.hpp"
 #include "core/CoinLot.hpp"
@@ -16,7 +17,6 @@
 #include "crypto/PublicKey.hpp"
 #include "crypto/SignatureBundle.hpp"
 #include "crypto/SigningDomain.hpp"
-#include "crypto/CheckedHash.hpp"
 #include "economics/MintRecord.hpp"
 #include "utils/Amount.hpp"
 
@@ -85,37 +85,12 @@ core::LedgerRecord record(
     );
 }
 
-std::string hashString(
-    const std::string& value
-) {
-    return crypto::checkedHashCString(value);
-}
-
 core::LedgerRecord persistedTransactionRecord(
-    const std::string& sourceId,
+    const crypto::Hash256& sourceId,
     const std::string& payload
 ) {
-    const std::string payloadHash =
-        hashString(payload);
-
-    const std::string recordId =
-        hashString(
-            "LedgerRecordId{type=TRANSACTION;sourceId="
-            + sourceId
-            + ";payloadHash="
-            + payloadHash
-            + ";timestamp="
-            + std::to_string(kTimestamp)
-            + "}"
-        );
-
-    return core::LedgerRecord::fromPersistedFields(
-        crypto::Hash256::parseHex(recordId),
-        core::LedgerRecordType::TRANSACTION,
-        sourceId,
-        payload,
-        crypto::Hash256::parseHex(payloadHash),
-        kTimestamp
+    return nodo::test::rawLedgerRecord(
+        core::LedgerRecordType::TRANSACTION, sourceId, payload, kTimestamp
     );
 }
 
@@ -125,14 +100,14 @@ core::LedgerRecord mintLedgerRecord(
     std::int64_t ts = kTimestamp
 ) {
     economics::MintRecord mint(
-        "mint-id-" + recipientAddress,
-        "auth-id-" + recipientAddress,
+        nodo::test::testHash("mint-id-" + recipientAddress),
+        nodo::test::testHash("auth-id-" + recipientAddress),
         recipientAddress,
         utils::Amount::fromRawUnits(amountRaw),
         economics::MintReason::GENESIS_ALLOCATION,
         1,
         0,
-        "genesis-block-hash",
+        nodo::test::testHash("genesis-block-hash"),
         ts
     );
     return core::LedgerRecord::fromMintRecord(mint, ts);
@@ -244,7 +219,7 @@ void testValidPreviewAppliesEconomicState() {
         result.receipts()[0].senderNonceAfter() == 1 &&
         result.receipts()[0].stateRootAfter() == result.stateRoot() &&
         result.receiptsRoot() == core::MerkleTree::buildRoot(
-            {result.receipts()[0].serialize()}
+            core::MerkleKind::RECEIPT, {result.receipts()[0].encode()}
         ) &&
         sender.balance().rawUnits() == 890 &&
         sender.nonce() == 1 &&
@@ -483,8 +458,8 @@ void testRejectsSenderEqualsRecipient() {
         nodo::test::testHash("previous-hash"),
         {
             persistedTransactionRecord(
-                tx.id().toHex(),
-                tx.serialize()
+                tx.id(),
+                tx.encode()
             )
         },
         kTimestamp + 10
@@ -509,7 +484,7 @@ void testRejectsInvalidPayload() {
         nodo::test::testHash("previous-hash"),
         {
             persistedTransactionRecord(
-                "invalid-payload-source",
+                nodo::test::testHash("invalid-payload-source"),
                 "not-a-transaction"
             )
         },
@@ -578,8 +553,8 @@ core::CoinLotRegistry registryWithSenderFunds(
     utils::Amount totalAmount = utils::Amount::fromRawUnits(1000)
 ) {
     core::CoinLot lot(
-        "lot-preview-sender-genesis",
-        "mint-genesis",
+        nodo::test::testHash("lot-preview-sender-genesis"),
+        nodo::test::testHash("mint-genesis"),
         "preview-sender",
         totalAmount,
         core::CoinLotStatus::AVAILABLE,

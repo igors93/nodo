@@ -16,8 +16,8 @@ namespace nodo::core {
  * a parent hash.
  *
  * - GENESIS: height 0 has no parent. Following protocol v1 (ADR 0005), the
- *   header commits the all-zero parent ID, and the text formats render it as
- *   64 zero digits. A zero parent ID is accepted only at height 0, so no
+ *   header commits the all-zero parent ID, and textual interfaces render it
+ *   as 64 zero digits. A zero parent ID is accepted only at height 0, so no
  *   other block can claim to descend from "nothing".
  * - BLOCK: the parent is the block with the given (never all-zero) ID.
  * - SNAPSHOT_BASE: the local placeholder that Blockchain::resetFromSnapshot
@@ -53,8 +53,13 @@ public:
   // all-zero ID for GENESIS and SNAPSHOT_BASE.
   const crypto::Hash256 &committedId() const noexcept;
 
-  // Canonical textual form for the development text formats: 64 lowercase
-  // hex digits. SNAPSHOT_BASE has no parseable form and renders as "".
+  // The parent for a block at `index` with this committed ID: the all-zero ID
+  // is GENESIS and is accepted only at index 0. Returns nullopt otherwise.
+  static std::optional<BlockParent> fromCommittedId(const crypto::Hash256 &id,
+                                                    std::uint64_t index) noexcept;
+
+  // Textual form for files, JSON-RPC and logs: 64 lowercase hex digits.
+  // SNAPSHOT_BASE has no parseable form and renders as "".
   std::string toText() const;
 
   // Parses the textual form for a block at `index`. The all-zero ID is

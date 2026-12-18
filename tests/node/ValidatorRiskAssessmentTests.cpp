@@ -5,6 +5,7 @@
 #include "node/SecurityCheckpoint.hpp"
 #include "node/SecurityScore.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -123,7 +124,7 @@ void testRejectsInvalidRiskAssessment() {
         "LOW",
         "ALLOW",
         ValidatorRiskAssessmentBuilder::VALIDATOR_RISK_ASSESSMENT_REASON,
-        "digest"
+        nodo::test::testHash("digest")
     );
 
     requireCondition(

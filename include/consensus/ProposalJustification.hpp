@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace nodo::consensus {
 
@@ -44,8 +45,8 @@ public:
   const QuorumCertificate &unlockCertificate() const;
 
   bool isValid() const;
-  std::string serialize() const;
-  static ProposalJustification deserialize(const std::string &serialized);
+  std::string encode() const;
+  static ProposalJustification decode(std::string_view bytes);
 
   /*
    * The BFT unlock safety rule itself, extracted from ConsensusEventLoop so

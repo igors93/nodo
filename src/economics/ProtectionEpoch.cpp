@@ -1,6 +1,6 @@
 #include "economics/ProtectionEpoch.hpp"
 
-#include "serialization/FieldCodec.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <limits>
 #include <sstream>
@@ -14,7 +14,7 @@ ProtectionEpoch::ProtectionEpoch()
       m_feesCollected(utils::Amount::fromRawUnits(0)),
       m_emissionCap(utils::Amount::fromRawUnits(0)), m_workDemandBasisPoints(0),
       m_targetWorkWeight(0), m_acceptedWorkWeight(0), m_policyVersion(""),
-      m_evidenceBlockHash("") {}
+      m_evidenceBlockHash() {}
 
 ProtectionEpoch::ProtectionEpoch(std::uint64_t epochId,
                                  std::uint64_t startBlock,
@@ -25,14 +25,14 @@ ProtectionEpoch::ProtectionEpoch(std::uint64_t epochId,
     : m_epochId(epochId), m_startBlock(startBlock), m_endBlock(endBlock),
       m_feesCollected(feesCollected), m_emissionCap(emissionCap),
       m_workDemandBasisPoints(workDemandBasisPoints), m_targetWorkWeight(0),
-      m_acceptedWorkWeight(0), m_policyVersion(""), m_evidenceBlockHash("") {}
+      m_acceptedWorkWeight(0), m_policyVersion(""), m_evidenceBlockHash() {}
 
 ProtectionEpoch::ProtectionEpoch(
     std::uint64_t epochId, std::uint64_t startBlock, std::uint64_t endBlock,
     utils::Amount feesCollected, utils::Amount emissionCap,
     std::uint32_t workDemandBasisPoints, std::uint64_t targetWorkWeight,
     std::uint64_t acceptedWorkWeight, std::string policyVersion,
-    std::string evidenceBlockHash)
+    crypto::Hash256 evidenceBlockHash)
     : m_epochId(epochId), m_startBlock(startBlock), m_endBlock(endBlock),
       m_feesCollected(feesCollected), m_emissionCap(emissionCap),
       m_workDemandBasisPoints(workDemandBasisPoints),
@@ -64,13 +64,13 @@ std::uint64_t ProtectionEpoch::acceptedWorkWeight() const {
 const std::string &ProtectionEpoch::policyVersion() const {
   return m_policyVersion;
 }
-const std::string &ProtectionEpoch::evidenceBlockHash() const {
+const crypto::Hash256&ProtectionEpoch::evidenceBlockHash() const {
   return m_evidenceBlockHash;
 }
 
 bool ProtectionEpoch::hasCanonicalSettlementMetadata() const {
   return m_targetWorkWeight > 0 && m_acceptedWorkWeight <= m_targetWorkWeight &&
-         !m_policyVersion.empty() && !m_evidenceBlockHash.empty();
+         !m_policyVersion.empty() && !m_evidenceBlockHash.isZero();
 }
 
 bool ProtectionEpoch::isValid() const {
@@ -105,7 +105,7 @@ bool ProtectionEpoch::isValid() const {
     if (bounded != m_workDemandBasisPoints)
       return false;
   } else if (m_targetWorkWeight != 0 || m_acceptedWorkWeight != 0 ||
-             !m_policyVersion.empty() || !m_evidenceBlockHash.empty()) {
+             !m_policyVersion.empty() || !m_evidenceBlockHash.isZero()) {
     return false;
   }
 
@@ -126,46 +126,49 @@ utils::Amount ProtectionEpoch::rewardPool() const {
   return m_feesCollected + securityEmission();
 }
 
-std::string ProtectionEpoch::serialize() const {
-  std::ostringstream oss;
-
-  oss << "ProtectionEpoch{"
-      << "epochId=" << m_epochId << ";startBlock=" << m_startBlock
-      << ";endBlock=" << m_endBlock
-      << ";feesCollectedRaw=" << m_feesCollected.rawUnits()
-      << ";emissionCapRaw=" << m_emissionCap.rawUnits()
-      << ";workDemandBasisPoints=" << m_workDemandBasisPoints
-      << ";targetWorkWeight=" << m_targetWorkWeight
-      << ";acceptedWorkWeight=" << m_acceptedWorkWeight
-      << ";policyVersion=" << m_policyVersion
-      << ";evidenceBlockHash=" << m_evidenceBlockHash << ";securityEmissionRaw="
-      << (isValid() ? securityEmission().rawUnits() : 0)
-      << ";rewardPoolRaw=" << (isValid() ? rewardPool().rawUnits() : 0) << "}";
-
-  return oss.str();
+std::string ProtectionEpoch::encode() const {
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::PROTECTION_EPOCH);
+  writer.writeUInt64(m_epochId);
+  writer.writeUInt64(m_startBlock);
+  writer.writeUInt64(m_endBlock);
+  writer.writeInt64(m_feesCollected.rawUnits());
+  writer.writeInt64(m_emissionCap.rawUnits());
+  writer.writeUInt32(m_workDemandBasisPoints);
+  writer.writeUInt64(m_targetWorkWeight);
+  writer.writeUInt64(m_acceptedWorkWeight);
+  writer.writeString(m_policyVersion);
+  writer.writeHash(m_evidenceBlockHash);
+  return writer.byteString();
 }
 
-ProtectionEpoch ProtectionEpoch::deserialize(const std::string &serialized) {
-  if (serialized.rfind("ProtectionEpoch{", 0) != 0) {
-    throw std::invalid_argument("Serialized data is not a ProtectionEpoch.");
+ProtectionEpoch ProtectionEpoch::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::PROTECTION_EPOCH, bytes);
+  const std::uint64_t epochId = reader.readUInt64();
+  const std::uint64_t startBlock = reader.readUInt64();
+  const std::uint64_t endBlock = reader.readUInt64();
+  const utils::Amount feesCollected =
+      utils::Amount::fromRawUnits(reader.readInt64());
+  const utils::Amount emissionCap =
+      utils::Amount::fromRawUnits(reader.readInt64());
+  const std::uint32_t workDemandBasisPoints = reader.readUInt32();
+  const std::uint64_t targetWorkWeight = reader.readUInt64();
+  const std::uint64_t acceptedWorkWeight = reader.readUInt64();
+  std::string policyVersion = reader.readString();
+  const crypto::Hash256 evidenceBlockHash = reader.readHash();
+  reader.requireFullyConsumed();
+  ProtectionEpoch value(epochId, startBlock, endBlock, feesCollected, emissionCap, workDemandBasisPoints, targetWorkWeight, acceptedWorkWeight, std::move(policyVersion), evidenceBlockHash);
+  if (!value.isValid()) {
+    throw std::invalid_argument("Encoded ProtectionEpoch is invalid.");
   }
-  const auto field = [&serialized](const std::string &name) {
-    return serialization::FieldCodec::extractField(serialized, name);
-  };
-  ProtectionEpoch epoch(
-      static_cast<std::uint64_t>(std::stoull(field("epochId"))),
-      static_cast<std::uint64_t>(std::stoull(field("startBlock"))),
-      static_cast<std::uint64_t>(std::stoull(field("endBlock"))),
-      utils::Amount::fromRawUnits(std::stoll(field("feesCollectedRaw"))),
-      utils::Amount::fromRawUnits(std::stoll(field("emissionCapRaw"))),
-      static_cast<std::uint32_t>(std::stoul(field("workDemandBasisPoints"))),
-      static_cast<std::uint64_t>(std::stoull(field("targetWorkWeight"))),
-      static_cast<std::uint64_t>(std::stoull(field("acceptedWorkWeight"))),
-      field("policyVersion"), field("evidenceBlockHash"));
-  if (!epoch.isValid() || epoch.serialize() != serialized) {
-    throw std::invalid_argument("Non-canonical ProtectionEpoch rejected.");
-  }
-  return epoch;
+  return value;
+}
+
+crypto::Hash256 ProtectionEpoch::deterministicId() const {
+  serialization::CanonicalWriter writer;
+  writer.writeUInt64(m_epochId);
+  return crypto::taggedHash("PROTECTION-EPOCH", writer.byteString());
 }
 
 std::int64_t ProtectionEpoch::multiplyDivideRawUnits(

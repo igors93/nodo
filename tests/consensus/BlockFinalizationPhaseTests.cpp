@@ -15,6 +15,7 @@
 #include "p2p/LoopbackTransport.hpp"
 #include "p2p/PeerMessage.hpp"
 #include "../common/ConsensusPhaseTestFixtures.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <memory>
@@ -66,7 +67,7 @@ struct TestGossipMesh {
         , transport(bus)
         , mesh(
               p2p::GossipMeshConfig(nodeId, "localnet", "chain-localnet", "1",
-                                    genesisId, 60, 2, 100, 50),
+                                    nodo::test::testHash(genesisId), 60, 2, 100, 50),
               transport
           )
     {}
@@ -87,7 +88,7 @@ void testFinalizeSucceedsAfterPrecommitQuorum() {
     require(runtime.blockchain().size() == 1,
             "A candidate must remain outside the canonical chain before quorum.");
 
-    TestGossipMesh tgm("fin-node", genesis.deterministicId());
+    TestGossipMesh tgm("fin-node", genesis.deterministicId().toHex());
     const crypto::KeyPair kp =
         crypto::KeyPair::createDeterministicBls12381KeyPair("fin-val");
     const crypto::Bls12381SignatureProvider provider;
@@ -182,7 +183,7 @@ void testFinalizationRegistersInRuntimeRegistry() {
     require(candidate.produced(), "Need a produced block.");
     const core::Block block = candidate.block();
 
-    TestGossipMesh tgm("fin-node", genesis.deterministicId());
+    TestGossipMesh tgm("fin-node", genesis.deterministicId().toHex());
     const crypto::KeyPair kp =
         crypto::KeyPair::createDeterministicBls12381KeyPair("fin-val");
     const crypto::Bls12381SignatureProvider provider;

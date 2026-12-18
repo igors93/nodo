@@ -1,9 +1,11 @@
 #ifndef NODO_CONSENSUS_VALIDATOR_PENALTY_APPLICATION_HPP
 #define NODO_CONSENSUS_VALIDATOR_PENALTY_APPLICATION_HPP
 
+#include "crypto/Hash256.hpp"
 #include "consensus/SlashingEvidence.hpp"
 #include "core/ValidatorRegistry.hpp"
 
+#include <string_view>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -78,8 +80,8 @@ public:
     ValidatorPenaltyDecision();
 
     ValidatorPenaltyDecision(
-        std::string penaltyId,
-        std::string evidenceId,
+        crypto::Hash256 penaltyId,
+        crypto::Hash256 evidenceId,
         std::string validatorAddress,
         SlashingEvidenceType evidenceType,
         SlashingEvidenceSeverity evidenceSeverity,
@@ -89,8 +91,8 @@ public:
         std::int64_t createdAt
     );
 
-    const std::string& penaltyId() const;
-    const std::string& evidenceId() const;
+    const crypto::Hash256& penaltyId() const;
+    const crypto::Hash256& evidenceId() const;
     const std::string& validatorAddress() const;
     SlashingEvidenceType evidenceType() const;
     SlashingEvidenceSeverity evidenceSeverity() const;
@@ -103,7 +105,11 @@ public:
     bool slashable() const;
     bool jailsValidator() const;
     bool tombstonesValidator() const;
-    std::string serialize() const;
+
+    // Canonical bytes of the runtime binary profile (ADR 0016).
+    std::string encode() const;
+    // Throws for anything but the canonical bytes of one valid object.
+    static ValidatorPenaltyDecision decode(std::string_view bytes);
 
     static ValidatorPenaltyDecision create(
         const SlashingEvidenceRecord& evidence,
@@ -111,13 +117,10 @@ public:
         std::int64_t createdAt
     );
 
-    static ValidatorPenaltyDecision deserialize(
-        const std::string& serialized
-    );
 
 private:
-    std::string m_penaltyId;
-    std::string m_evidenceId;
+    crypto::Hash256 m_penaltyId;
+    crypto::Hash256 m_evidenceId;
     std::string m_validatorAddress;
     SlashingEvidenceType m_evidenceType;
     SlashingEvidenceSeverity m_evidenceSeverity;
@@ -190,15 +193,15 @@ public:
         const ValidatorPenaltyDecision& decision
     );
 
-    bool containsEvidence(const std::string& evidenceId) const;
-    bool containsPenalty(const std::string& penaltyId) const;
+    bool containsEvidence(const crypto::Hash256& evidenceId) const;
+    bool containsPenalty(const crypto::Hash256& penaltyId) const;
 
     const ValidatorPenaltyDecision* decisionByEvidenceId(
-        const std::string& evidenceId
+        const crypto::Hash256& evidenceId
     ) const;
 
     const ValidatorPenaltyDecision* decisionByPenaltyId(
-        const std::string& penaltyId
+        const crypto::Hash256& penaltyId
     ) const;
 
     std::vector<ValidatorPenaltyDecision> allDecisions() const;
@@ -216,12 +219,16 @@ public:
 
     std::size_t size() const;
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every decision, in penalty ID order: the slashing
+    // domain of the protocol state.
+    std::string encode() const;
+    // Throws for anything but the canonical bytes of one valid ledger.
+    static ValidatorPenaltyLedger decode(std::string_view bytes);
 
 private:
-    std::map<std::string, ValidatorPenaltyDecision> m_decisionsByPenaltyId;
-    std::map<std::string, std::string> m_penaltyIdByEvidenceId;
-    std::map<std::string, std::vector<std::string>> m_penaltyIdsByValidator;
+    std::map<crypto::Hash256, ValidatorPenaltyDecision> m_decisionsByPenaltyId;
+    std::map<crypto::Hash256, crypto::Hash256> m_penaltyIdByEvidenceId;
+    std::map<std::string, std::vector<crypto::Hash256>> m_penaltyIdsByValidator;
 };
 
 } // namespace nodo::consensus

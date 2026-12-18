@@ -1,6 +1,6 @@
 #include "economics/ValidatorScoreRecord.hpp"
 
-#include "serialization/FieldCodec.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <stdexcept>
@@ -62,7 +62,7 @@ ValidatorScoreReason validatorScoreReasonFromString(const std::string &value) {
 
 ValidatorScoreRecord::ValidatorScoreRecord()
     : m_validatorAddress(""), m_epoch(0), m_previousScore(0), m_newScore(0),
-      m_reason(ValidatorScoreReason::UNKNOWN), m_evidenceHash(""),
+      m_reason(ValidatorScoreReason::UNKNOWN), m_evidenceHash(),
       m_timestamp(0) {}
 
 ValidatorScoreRecord::ValidatorScoreRecord(std::string validatorAddress,
@@ -70,7 +70,7 @@ ValidatorScoreRecord::ValidatorScoreRecord(std::string validatorAddress,
                                            std::int32_t previousScore,
                                            std::int32_t newScore,
                                            ValidatorScoreReason reason,
-                                           std::string evidenceHash,
+                                           crypto::Hash256 evidenceHash,
                                            std::int64_t timestamp)
     : m_validatorAddress(std::move(validatorAddress)), m_epoch(epoch),
       m_previousScore(previousScore), m_newScore(newScore), m_reason(reason),
@@ -90,7 +90,7 @@ std::int32_t ValidatorScoreRecord::newScore() const { return m_newScore; }
 
 ValidatorScoreReason ValidatorScoreRecord::reason() const { return m_reason; }
 
-const std::string &ValidatorScoreRecord::evidenceHash() const {
+const crypto::Hash256&ValidatorScoreRecord::evidenceHash() const {
   return m_evidenceHash;
 }
 
@@ -147,7 +147,7 @@ bool ValidatorScoreRecord::isValid() const {
     return false;
   }
 
-  if (m_evidenceHash.empty()) {
+  if (m_evidenceHash.isZero()) {
     return false;
   }
 
@@ -158,40 +158,40 @@ bool ValidatorScoreRecord::isValid() const {
   return true;
 }
 
-std::string ValidatorScoreRecord::serialize() const {
-  std::ostringstream oss;
-
-  oss << "ValidatorScoreRecord{"
-      << "validator=" << m_validatorAddress << ";epoch=" << m_epoch
-      << ";previousScore=" << m_previousScore << ";newScore=" << m_newScore
-      << ";reason=" << validatorScoreReasonToString(m_reason)
-      << ";evidenceHash=" << m_evidenceHash << ";timestamp=" << m_timestamp
-      << "}";
-
-  return oss.str();
+std::string ValidatorScoreRecord::encode() const {
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::VALIDATOR_SCORE);
+  serialization::writeAccount(writer, m_validatorAddress);
+  writer.writeUInt64(m_epoch);
+  writer.writeInt64(m_previousScore);
+  writer.writeInt64(m_newScore);
+  writer.writeUInt8(static_cast<std::uint8_t>(m_reason));
+  writer.writeHash(m_evidenceHash);
+  writer.writeInt64(m_timestamp);
+  return writer.byteString();
 }
 
-ValidatorScoreRecord
-ValidatorScoreRecord::deserialize(const std::string &serialized) {
-  if (serialized.rfind("ValidatorScoreRecord{", 0) != 0) {
-    throw std::invalid_argument(
-        "Serialized data is not a ValidatorScoreRecord.");
+ValidatorScoreRecord ValidatorScoreRecord::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::VALIDATOR_SCORE, bytes);
+  std::string validatorAddress = serialization::readAccount(reader);
+  const std::uint64_t epoch = reader.readUInt64();
+  const std::int32_t previousScore = serialization::readInt32(reader);
+  const std::int32_t newScore = serialization::readInt32(reader);
+  const ValidatorScoreReason reason =
+      serialization::readEnum(reader, ValidatorScoreReason::CONFLICTING_SIGNATURE);
+  const crypto::Hash256 evidenceHash = reader.readHash();
+  const std::int64_t timestamp = reader.readInt64();
+  reader.requireFullyConsumed();
+  ValidatorScoreRecord value(std::move(validatorAddress), epoch, previousScore, newScore, reason, evidenceHash, timestamp);
+  if (!value.isValid()) {
+    throw std::invalid_argument("Encoded ValidatorScoreRecord is invalid.");
   }
+  return value;
+}
 
-  const auto field = [&serialized](const std::string &name) {
-    return serialization::FieldCodec::extractField(serialized, name);
-  };
-  ValidatorScoreRecord record(
-      field("validator"),
-      static_cast<std::uint64_t>(std::stoull(field("epoch"))),
-      static_cast<std::int32_t>(std::stoi(field("previousScore"))),
-      static_cast<std::int32_t>(std::stoi(field("newScore"))),
-      validatorScoreReasonFromString(field("reason")), field("evidenceHash"),
-      std::stoll(field("timestamp")));
-  if (!record.isValid() || record.serialize() != serialized) {
-    throw std::invalid_argument("Non-canonical ValidatorScoreRecord rejected.");
-  }
-  return record;
+crypto::Hash256 ValidatorScoreRecord::deterministicId() const {
+  return crypto::taggedHash("VALIDATOR-SCORE", encode());
 }
 
 bool ValidatorScoreRecord::isScoreInRange(std::int32_t score) {

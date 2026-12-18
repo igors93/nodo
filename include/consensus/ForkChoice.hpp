@@ -1,6 +1,7 @@
 #ifndef NODO_CONSENSUS_FORK_CHOICE_HPP
 #define NODO_CONSENSUS_FORK_CHOICE_HPP
 
+#include "crypto/Hash256.hpp"
 #include "consensus/BlockFinalizer.hpp"
 #include "core/Blockchain.hpp"
 
@@ -30,6 +31,9 @@ public:
 
   bool isValid() const;
   std::string serialize() const;
+
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
 
 private:
   std::uint64_t m_blockIndex;
@@ -64,6 +68,9 @@ public:
 
   bool isValid() const;
   std::string serialize() const;
+
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
 
 private:
   std::size_t m_chainSize;

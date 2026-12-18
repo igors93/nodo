@@ -22,20 +22,20 @@ public:
   FinalizedArtifactAnnouncement();
 
   FinalizedArtifactAnnouncement(std::string senderNodeId, std::string networkId,
-                                std::string chainId, std::string genesisId,
+                                std::string chainId, crypto::Hash256 genesisId,
                                 std::uint64_t height, crypto::Hash256 blockHash,
                                 crypto::Hash256 previousBlockHash,
-                                std::string artifactDigest,
+                                crypto::Hash256 artifactDigest,
                                 std::int64_t createdAt);
 
   const std::string &senderNodeId() const;
   const std::string &networkId() const;
   const std::string &chainId() const;
-  const std::string &genesisId() const;
+  const crypto::Hash256&genesisId() const;
   std::uint64_t height() const;
   const crypto::Hash256 &blockHash() const;
   const crypto::Hash256 &previousBlockHash() const;
-  const std::string &artifactDigest() const;
+  const crypto::Hash256&artifactDigest() const;
   std::int64_t createdAt() const;
 
   bool isValid() const;
@@ -45,11 +45,11 @@ private:
   std::string m_senderNodeId;
   std::string m_networkId;
   std::string m_chainId;
-  std::string m_genesisId;
+  crypto::Hash256 m_genesisId;
   std::uint64_t m_height;
   crypto::Hash256 m_blockHash;
   crypto::Hash256 m_previousBlockHash;
-  std::string m_artifactDigest;
+  crypto::Hash256 m_artifactDigest;
   std::int64_t m_createdAt;
 };
 
@@ -67,18 +67,18 @@ public:
   FinalizedArtifactRequest();
 
   FinalizedArtifactRequest(std::string requesterNodeId, std::string networkId,
-                           std::string chainId, std::string genesisId,
+                           std::string chainId, crypto::Hash256 genesisId,
                            std::uint64_t height, crypto::Hash256 expectedBlockHash,
-                           std::string expectedArtifactDigest,
+                           crypto::Hash256 expectedArtifactDigest,
                            std::int64_t createdAt);
 
   const std::string &requesterNodeId() const;
   const std::string &networkId() const;
   const std::string &chainId() const;
-  const std::string &genesisId() const;
+  const crypto::Hash256&genesisId() const;
   std::uint64_t height() const;
   const crypto::Hash256 &expectedBlockHash() const;
-  const std::string &expectedArtifactDigest() const;
+  const crypto::Hash256&expectedArtifactDigest() const;
   std::int64_t createdAt() const;
 
   bool isValid() const;
@@ -88,10 +88,10 @@ private:
   std::string m_requesterNodeId;
   std::string m_networkId;
   std::string m_chainId;
-  std::string m_genesisId;
+  crypto::Hash256 m_genesisId;
   std::uint64_t m_height;
   crypto::Hash256 m_expectedBlockHash;
-  std::string m_expectedArtifactDigest;
+  crypto::Hash256 m_expectedArtifactDigest;
   std::int64_t m_createdAt;
 };
 
@@ -123,8 +123,8 @@ public:
 
   static FinalizedArtifactResponse
   withArtifact(std::string responderNodeId, std::string networkId,
-               std::string chainId, std::string genesisId, std::uint64_t height,
-               crypto::Hash256 blockHash, std::string artifactDigest,
+               std::string chainId, crypto::Hash256 genesisId, std::uint64_t height,
+               crypto::Hash256 blockHash, crypto::Hash256 artifactDigest,
                std::string rawArtifactContents, std::int64_t createdAt);
 
   static FinalizedArtifactResponse
@@ -135,10 +135,10 @@ public:
   const std::string &responderNodeId() const;
   const std::string &networkId() const;
   const std::string &chainId() const;
-  const std::string &genesisId() const;
+  const crypto::Hash256&genesisId() const;
   std::uint64_t height() const;
   const crypto::Hash256 &blockHash() const;
-  const std::string &artifactDigest() const;
+  const crypto::Hash256&artifactDigest() const;
   const std::string &rawArtifactContents() const;
   FinalizedArtifactResponseStatus status() const;
   const std::string &reason() const;
@@ -150,8 +150,8 @@ public:
 private:
   FinalizedArtifactResponse(bool hasArtifact, std::string responderNodeId,
                             std::string networkId, std::string chainId,
-                            std::string genesisId, std::uint64_t height,
-                            crypto::Hash256 blockHash, std::string artifactDigest,
+                            crypto::Hash256 genesisId, std::uint64_t height,
+                            crypto::Hash256 blockHash, crypto::Hash256 artifactDigest,
                             std::string rawArtifactContents,
                             FinalizedArtifactResponseStatus status,
                             std::string reason, std::int64_t createdAt);
@@ -160,10 +160,10 @@ private:
   std::string m_responderNodeId;
   std::string m_networkId;
   std::string m_chainId;
-  std::string m_genesisId;
+  crypto::Hash256 m_genesisId;
   std::uint64_t m_height;
   crypto::Hash256 m_blockHash;
-  std::string m_artifactDigest;
+  crypto::Hash256 m_artifactDigest;
   std::string m_rawArtifactContents;
   FinalizedArtifactResponseStatus m_status;
   std::string m_reason;

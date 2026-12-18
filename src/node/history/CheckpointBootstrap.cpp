@@ -1,6 +1,6 @@
 #include "node/history/CheckpointBootstrap.hpp"
 
-#include "archive/ArchiveEncoding.hpp"
+#include "crypto/Hash256.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
 #include "node/AccountabilityWindow.hpp"
 #include "node/history/FullProtocolStateSnapshot.hpp"
@@ -30,11 +30,11 @@ CheckpointBootstrapResult rejected(const CheckpointVerificationResult &failure,
 } // namespace
 
 bool TrustedCheckpointAnchor::isValid() const {
-  return height > 0 && archive::isDigestHex(checkpointId);
+  return height > 0 && !checkpointId.isZero();
 }
 
 std::string TrustedCheckpointAnchor::serialize() const {
-  return std::to_string(height) + ":" + checkpointId;
+  return std::to_string(height) + ":" + checkpointId.toHex();
 }
 
 std::optional<TrustedCheckpointAnchor>
@@ -59,7 +59,12 @@ TrustedCheckpointAnchor::parse(const std::string &text) {
   } catch (const std::exception &) {
     return std::nullopt;
   }
-  anchor.checkpointId = text.substr(separator + 1);
+  const std::optional<crypto::Hash256> checkpointId =
+      crypto::Hash256::fromHex(text.substr(separator + 1));
+  if (!checkpointId.has_value()) {
+    return std::nullopt;
+  }
+  anchor.checkpointId = *checkpointId;
   if (!anchor.isValid()) {
     return std::nullopt;
   }

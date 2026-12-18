@@ -1,6 +1,7 @@
 #ifndef NODO_P2P_PEER_HPP
 #define NODO_P2P_PEER_HPP
 
+#include "crypto/Hash256.hpp"
 #include <cstdint>
 #include <string>
 
@@ -27,17 +28,17 @@ public:
   PeerMetadata();
 
   PeerMetadata(std::string nodeId, PeerEndpoint endpoint,
-               std::string publicKeyFingerprint, std::int64_t firstSeenAt,
+               crypto::Hash256 publicKeyFingerprint, std::int64_t firstSeenAt,
                std::int64_t lastSeenAt, std::int32_t score, bool quarantined);
 
   PeerMetadata(std::string nodeId, PeerEndpoint endpoint,
-               std::string publicKeyFingerprint, std::int64_t firstSeenAt,
+               crypto::Hash256 publicKeyFingerprint, std::int64_t firstSeenAt,
                std::int64_t lastSeenAt, std::int32_t score, bool quarantined,
                std::int64_t bannedUntil, std::string banReason);
 
   const std::string &nodeId() const;
   const PeerEndpoint &endpoint() const;
-  const std::string &publicKeyFingerprint() const;
+  const crypto::Hash256&publicKeyFingerprint() const;
   std::int64_t firstSeenAt() const;
   std::int64_t lastSeenAt() const;
   std::int32_t score() const;
@@ -48,7 +49,8 @@ public:
 
   // Stable reputation key derived from the cryptographic identity rather
   // than the operator-selected node id.
-  std::string identityKey() const;
+  // H("PEER", key fingerprint).
+  crypto::Hash256 identityKey() const;
 
   PeerMetadata withHeartbeat(std::int64_t lastSeenAt) const;
   PeerMetadata withScoreDelta(std::int32_t delta) const;
@@ -62,7 +64,7 @@ public:
 private:
   std::string m_nodeId;
   PeerEndpoint m_endpoint;
-  std::string m_publicKeyFingerprint;
+  crypto::Hash256 m_publicKeyFingerprint;
   std::int64_t m_firstSeenAt;
   std::int64_t m_lastSeenAt;
   std::int32_t m_score;

@@ -58,8 +58,8 @@ void testFromEqualsToFails() {
 
 void testValidRoundTrip() {
     const Transaction tx = makeTransfer("nodo1abc", "nodo2xyz");
-    const std::string serialized = tx.serialize();
-    const Transaction restored = Transaction::deserialize(serialized);
+    const std::string serialized = tx.encode();
+    const Transaction restored = Transaction::decode(serialized);
     assert(tx.id() == restored.id());
     assert(tx.fromAddress() == restored.fromAddress());
     assert(tx.toAddress() == restored.toAddress());

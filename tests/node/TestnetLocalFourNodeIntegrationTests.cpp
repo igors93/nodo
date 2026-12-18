@@ -31,6 +31,7 @@
 #include "node/RuntimeBlockPipeline.hpp"
 #include "node/RuntimeStateLoader.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <filesystem>
@@ -239,8 +240,8 @@ void testFourNodesHaveDistinctDataDirsAndEndpoints() {
                 + " must have distinct endpoints."
             );
             require(
-                nodes[i].validatorKey.publicKey().serialize() !=
-                nodes[j].validatorKey.publicKey().serialize(),
+                nodes[i].validatorKey.publicKey().encode() !=
+                nodes[j].validatorKey.publicKey().encode(),
                 "Nodes " + nodes[i].id + " and " + nodes[j].id
                 + " must have distinct validator keys."
             );
@@ -256,7 +257,7 @@ void testSharedGenesisIdConsistentAcrossAllNodes() {
 
     const auto genesis = buildSharedGenesis(nodes);
 
-    std::string firstGenesisId;
+    nodo::crypto::Hash256 firstGenesisId;
     std::string firstChainId;
 
     for (const auto& n : nodes) {
@@ -269,7 +270,7 @@ void testSharedGenesisIdConsistentAcrossAllNodes() {
         const auto loaded = node::NodeDataDirectory::loadManifest(dir);
         require(loaded.loaded(), "Manifest must load for node " + n.id);
 
-        if (firstGenesisId.empty()) {
+        if (firstGenesisId.isZero()) {
             firstGenesisId = loaded.manifest().genesisConfigId();
             firstChainId   = loaded.manifest().chainId();
         } else {

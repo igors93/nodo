@@ -136,7 +136,7 @@ TreasuryGovernanceEvidenceValidator::validateGovernanceContext(
         GovernanceEvidenceValidationStatus::APPROVAL_PROOF_MISMATCH,
         "TreasuryGovernanceEvidenceValidator: approval proof mismatch: "
         "reproduced='" +
-            reproduced.approvalProof() + "' stored='" + actual.approvalProof() +
+            reproduced.approvalProof().toHex() + "' stored='" + actual.approvalProof().toHex() +
             "'.");
   }
 
@@ -145,7 +145,7 @@ TreasuryGovernanceEvidenceValidator::validateGovernanceContext(
         GovernanceEvidenceValidationStatus::APPROVAL_ID_MISMATCH,
         "TreasuryGovernanceEvidenceValidator: approvalId mismatch: "
         "reproduced='" +
-            reproduced.approvalId() + "' stored='" + actual.approvalId() +
+            reproduced.approvalId().toHex() + "' stored='" + actual.approvalId().toHex() +
             "'.");
   }
 
@@ -154,7 +154,7 @@ TreasuryGovernanceEvidenceValidator::validateGovernanceContext(
         GovernanceEvidenceValidationStatus::APPROVAL_PROPOSAL_MISMATCH,
         "TreasuryGovernanceEvidenceValidator: approval proposalId mismatch: "
         "reproduced='" +
-            reproduced.proposalId() + "' stored='" + actual.proposalId() +
+            reproduced.proposalId().toHex() + "' stored='" + actual.proposalId().toHex() +
             "'.");
   }
 

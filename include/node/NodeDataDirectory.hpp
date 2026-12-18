@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_NODE_DATA_DIRECTORY_HPP
 #define NODO_NODE_NODE_DATA_DIRECTORY_HPP
 
+#include "crypto/Hash256.hpp"
 #include "config/NetworkParameters.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/PersistentBlockStateSync.hpp"
@@ -85,7 +86,7 @@ public:
   NodeRuntimeManifest();
 
   NodeRuntimeManifest(std::string chainId, std::string networkName,
-                      std::string protocolVersion, std::string genesisConfigId,
+                      std::string protocolVersion, crypto::Hash256 genesisConfigId,
                       std::uint64_t latestBlockHeight,
                       crypto::Hash256 latestBlockHash, crypto::Hash256 latestStateRoot,
                       std::size_t validatorCount, std::size_t peerCount,
@@ -94,7 +95,7 @@ public:
   const std::string &chainId() const;
   const std::string &networkName() const;
   const std::string &protocolVersion() const;
-  const std::string &genesisConfigId() const;
+  const crypto::Hash256&genesisConfigId() const;
   std::uint64_t latestBlockHeight() const;
   const crypto::Hash256 &latestBlockHash() const;
   const crypto::Hash256 &latestStateRoot() const;
@@ -118,7 +119,7 @@ private:
   std::string m_chainId;
   std::string m_networkName;
   std::string m_protocolVersion;
-  std::string m_genesisConfigId;
+  crypto::Hash256 m_genesisConfigId;
   std::uint64_t m_latestBlockHeight;
   crypto::Hash256 m_latestBlockHash;
   crypto::Hash256 m_latestStateRoot;

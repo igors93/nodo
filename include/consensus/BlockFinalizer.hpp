@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::consensus {
@@ -46,9 +47,11 @@ public:
               const crypto::CryptoPolicy &policy,
               const crypto::SignatureProvider &provider) const;
 
-  std::string serialize() const;
+  std::string encode() const;
 
-  static FinalizedBlockRecord deserialize(const std::string &serialized);
+  // Throws for anything but the canonical bytes of one structurally valid
+  // record.
+  static FinalizedBlockRecord decode(std::string_view bytes);
 
 private:
   std::uint64_t m_blockIndex;

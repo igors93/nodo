@@ -91,10 +91,10 @@ std::string encodeOptionalVote(
     if (!vote.has_value()) {
         return "-";
     }
-    const std::string serialized = vote->serialize();
+    const std::string encoded = vote->encode();
     return crypto::hexEncode(
-        reinterpret_cast<const unsigned char*>(serialized.data()),
-        serialized.size()
+        reinterpret_cast<const unsigned char*>(encoded.data()),
+        encoded.size()
     );
 }
 
@@ -109,7 +109,7 @@ std::optional<ValidatorVoteRecord> decodeOptionalVote(
     }
     const std::vector<unsigned char> bytes = crypto::hexDecode(value);
     const std::string serialized(bytes.begin(), bytes.end());
-    return ValidatorVoteRecord::deserialize(serialized);
+    return ValidatorVoteRecord::decode(serialized);
 }
 
 bool isPersistableRoundState(

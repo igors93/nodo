@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_FAST_SYNC_SNAPSHOT_HPP
 #define NODO_NODE_FAST_SYNC_SNAPSHOT_HPP
 
+#include "crypto/Hash256.hpp"
 #include "config/NetworkParameters.hpp"
 #include "core/AccountState.hpp"
 #include "core/AccountStateView.hpp"
@@ -9,6 +10,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::node {
@@ -27,12 +29,11 @@ namespace nodo::node {
  */
 class FastSyncSnapshot {
 public:
-  // V2: binary digests embed raw 32-byte hashes (roadmap 2.2).
-  static constexpr const char *SCHEMA_VERSION = "NODO_FAST_SYNC_SNAPSHOT_V2";
+  static constexpr std::size_t MAX_ENCODED_BYTES = 256U * 1024U * 1024U;
 
   FastSyncSnapshot();
 
-  FastSyncSnapshot(std::string genesisConfigId, std::string chainId,
+  FastSyncSnapshot(crypto::Hash256 genesisConfigId, std::string chainId,
                    std::string networkName, std::uint64_t blockHeight,
                    crypto::Hash256 blockHash, crypto::Hash256 stateRoot,
                    crypto::Hash256 accountRoot, crypto::Hash256 protocolDomainDigest,
@@ -40,7 +41,7 @@ public:
                    std::int64_t createdAt,
                    std::map<std::string, std::string> protocolDomains = {});
 
-  const std::string &genesisConfigId() const;
+  const crypto::Hash256&genesisConfigId() const;
   const std::string &chainId() const;
   const std::string &networkName() const;
   std::uint64_t blockHeight() const;
@@ -64,10 +65,12 @@ public:
   // fabricated balances or domains fails here. Never throws.
   bool verifiesProtocolStateRoot() const;
 
+  // H("SNAPSHOT", encode()).
   crypto::Hash256 digest() const;
-  std::string serialize() const;
-
-  static FastSyncSnapshot deserialize(const std::string &serialized);
+  // Canonical bytes of the runtime binary profile (ADR 0016).
+  std::string encode() const;
+  // Throws for anything but the canonical bytes of one valid snapshot.
+  static FastSyncSnapshot decode(std::string_view bytes);
 
   static FastSyncSnapshot
   fromReplayState(const config::GenesisConfig &genesisConfig,
@@ -79,7 +82,7 @@ public:
                                       std::int64_t createdAt);
 
 private:
-  std::string m_genesisConfigId;
+  crypto::Hash256 m_genesisConfigId;
   std::string m_chainId;
   std::string m_networkName;
   std::uint64_t m_blockHeight;

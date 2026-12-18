@@ -1,4 +1,5 @@
 #include "economics/TreasuryPolicy.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <utility>
@@ -62,17 +63,19 @@ const std::string &TreasuryPolicy::rejectionReason() const {
   return m_rejectionReason;
 }
 
-std::string TreasuryPolicy::serialize() const {
-  std::ostringstream oss;
-  oss << "TreasuryPolicy{"
-      << "policyVersion=" << m_policyVersion
-      << ";maxSpendPerEpochRaw=" << m_maxSpendPerEpoch.rawUnits()
-      << ";maxSpendPerProposalRaw=" << m_maxSpendPerProposal.rawUnits()
-      << ";timelockBlocks=" << m_timelockBlocks
-      << ";requireApproval=" << (m_requireApproval ? "1" : "0")
-      << ";allowSpendingWhenLocked=" << (m_allowSpendingWhenLocked ? "1" : "0")
-      << ";valid=" << (m_valid ? "1" : "0") << "}";
-  return oss.str();
+std::string TreasuryPolicy::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_policyVersion);
+  writer.writeInt64(m_maxSpendPerEpoch.rawUnits());
+  writer.writeInt64(m_maxSpendPerProposal.rawUnits());
+  writer.writeUInt64(m_timelockBlocks);
+  writer.writeBool(m_requireApproval);
+  writer.writeBool(m_allowSpendingWhenLocked);
+  return writer.byteString();
+}
+
+crypto::Hash256 TreasuryPolicy::digest() const {
+  return crypto::taggedHash("ECONOMICS/TreasuryPolicy", encode());
 }
 
 } // namespace nodo::economics

@@ -1,6 +1,7 @@
 #include "economics/GovernanceVoteProof.hpp"
 
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -20,18 +21,18 @@ GovernanceVoteRecord makeRecord(
     const std::string& policyVersion = "governance-v1",
     const std::string& proofOverride = ""
 ) {
-    const std::string proof = proofOverride.empty()
+    const nodo::crypto::Hash256 proof = proofOverride.empty()
         ? GovernanceVoteProof::build(
-              "gov-prop-001",
+              nodo::test::testHash("gov-prop-001"),
               voterId,
               choice,
               Amount::fromRawUnits(power),
               12,
               policyVersion)
-        : proofOverride;
+        : nodo::test::testHash(proofOverride);
     return GovernanceVoteRecord(
-        "vote-001",
-        "gov-prop-001",
+        nodo::test::testHash("vote-001"),
+        nodo::test::testHash("gov-prop-001"),
         voterId,
         choice,
         Amount::fromRawUnits(power),
@@ -43,14 +44,14 @@ GovernanceVoteRecord makeRecord(
 }
 
 void testSameInputsProduceSameProof() {
-    const std::string first = GovernanceVoteProof::buildFromRecord(makeRecord());
-    const std::string second = GovernanceVoteProof::buildFromRecord(makeRecord());
+    const nodo::crypto::Hash256 first = GovernanceVoteProof::buildFromRecord(makeRecord());
+    const nodo::crypto::Hash256 second = GovernanceVoteProof::buildFromRecord(makeRecord());
     assert(first == second);
-    assert(first.find("governance-vote-v1:") == 0);
+    assert(!first.isZero());
 }
 
 void testDifferentFieldsChangeProof() {
-    const std::string base = GovernanceVoteProof::buildFromRecord(makeRecord());
+    const nodo::crypto::Hash256 base = GovernanceVoteProof::buildFromRecord(makeRecord());
     assert(base != GovernanceVoteProof::buildFromRecord(
                        makeRecord(GovernanceVoteChoice::NO)));
     assert(base != GovernanceVoteProof::buildFromRecord(

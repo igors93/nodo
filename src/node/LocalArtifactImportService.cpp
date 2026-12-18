@@ -149,9 +149,9 @@ FinalizedArtifactImportResult importImpl(
     if (manifestResult.manifest().genesisConfigId() != genesisConfig.deterministicId()) {
         return FinalizedArtifactImportResult::rejected(
             ArtifactImportRejectionReason::GENESIS_MISMATCH,
-            "artifact genesis '" + genesisConfig.deterministicId() +
+            "artifact genesis '" + genesisConfig.deterministicId().toHex() +
             "' does not match target directory genesis '" +
-            manifestResult.manifest().genesisConfigId() + "'"
+            manifestResult.manifest().genesisConfigId().toHex() + "'"
         );
     }
 
@@ -314,14 +314,7 @@ FinalizedArtifactImportResult importImpl(
     }
 
     // Artifact digest stability.
-    const std::string firstDigest = artifact.artifactDigest();
-    if (firstDigest.empty()) {
-        return FinalizedArtifactImportResult::rejected(
-            ArtifactImportRejectionReason::ARTIFACT_DIGEST_EMPTY,
-            "artifact at height " + std::to_string(artifact.block().index()) +
-            " produced an empty digest — storage integrity cannot be verified"
-        );
-    }
+    const crypto::Hash256 firstDigest = artifact.artifactDigest();
     if (artifact.artifactDigest() != firstDigest) {
         return FinalizedArtifactImportResult::rejected(
             ArtifactImportRejectionReason::ARTIFACT_DIGEST_UNSTABLE,
@@ -555,8 +548,8 @@ FinalizedArtifactImportResult LocalArtifactImportService::importArtifact(
     if (!artifact.isValid() ||
         artifact.block().hash() != decoded.block().hash() ||
         artifact.artifactDigest() != decoded.artifactDigest() ||
-        artifact.quorumCertificate().serialize() !=
-            decoded.quorumCertificate().serialize()) {
+        artifact.quorumCertificate().encode() !=
+            decoded.quorumCertificate().encode()) {
         return FinalizedArtifactImportResult::rejected(
             ArtifactImportRejectionReason::INVALID_ARTIFACT,
             "decoded artifact does not match the supplied artifact"

@@ -1,4 +1,5 @@
 #include "node/ControlledIssuance.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <stdexcept>
@@ -32,7 +33,7 @@ InflationEpochSnapshot::InflationEpochSnapshot()
       m_annualMintLimit(),
       m_mintedThisEpoch(),
       m_remainingMintCapacity(),
-      m_policyId(""),
+      m_policyId(),
       m_reason("") {}
 
 InflationEpochSnapshot::InflationEpochSnapshot(
@@ -45,7 +46,7 @@ InflationEpochSnapshot::InflationEpochSnapshot(
     utils::Amount annualMintLimit,
     utils::Amount mintedThisEpoch,
     utils::Amount remainingMintCapacity,
-    std::string policyId,
+    crypto::Hash256 policyId,
     std::string reason
 )
     : m_status(std::move(status)),
@@ -100,7 +101,7 @@ utils::Amount InflationEpochSnapshot::remainingMintCapacity() const {
     return m_remainingMintCapacity;
 }
 
-const std::string& InflationEpochSnapshot::policyId() const {
+const crypto::Hash256& InflationEpochSnapshot::policyId() const {
     return m_policyId;
 }
 
@@ -117,7 +118,7 @@ bool InflationEpochSnapshot::isValid() const {
         return m_blockHeight == 0 &&
                m_epochStartBlock == 0 &&
                m_epochEndBlock == 0 &&
-               m_policyId.empty() &&
+               m_policyId.isZero() &&
                m_reason.empty();
     }
 
@@ -134,7 +135,7 @@ bool InflationEpochSnapshot::isValid() const {
         m_remainingMintCapacity.isNegative() ||
         m_mintedThisEpoch > m_annualMintLimit ||
         m_remainingMintCapacity != m_annualMintLimit - m_mintedThisEpoch ||
-        m_policyId.empty() ||
+        m_policyId.isZero() ||
         m_reason != ControlledIssuance::INFLATION_EPOCH_REASON) {
         return false;
     }
@@ -142,51 +143,51 @@ bool InflationEpochSnapshot::isValid() const {
     return true;
 }
 
-std::string InflationEpochSnapshot::serialize() const {
-    std::ostringstream oss;
+std::string InflationEpochSnapshot::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt64(m_epochStartBlock);
+  writer.writeUInt64(m_epochEndBlock);
+  writer.writeUInt32(m_maxAnnualInflationBasisPoints);
+  writer.writeInt64(m_baseSupply.rawUnits());
+  writer.writeInt64(m_annualMintLimit.rawUnits());
+  writer.writeInt64(m_mintedThisEpoch.rawUnits());
+  writer.writeInt64(m_remainingMintCapacity.rawUnits());
+  writer.writeHash(m_policyId);
+  writer.writeString(m_reason);
+  return writer.byteString();
+}
 
-    oss << "InflationEpochSnapshot{"
-        << "status=" << m_status
-        << ";blockHeight=" << m_blockHeight
-        << ";epochStartBlock=" << m_epochStartBlock
-        << ";epochEndBlock=" << m_epochEndBlock
-        << ";maxAnnualInflationBasisPoints=" << m_maxAnnualInflationBasisPoints
-        << ";baseSupplyRawUnits=" << m_baseSupply.rawUnits()
-        << ";annualMintLimitRawUnits=" << m_annualMintLimit.rawUnits()
-        << ";mintedThisEpochRawUnits=" << m_mintedThisEpoch.rawUnits()
-        << ";remainingMintCapacityRawUnits=" << m_remainingMintCapacity.rawUnits()
-        << ";policyId=" << m_policyId
-        << ";reason=" << m_reason
-        << "}";
-
-    return oss.str();
+crypto::Hash256 InflationEpochSnapshot::digest() const {
+  return crypto::taggedHash("AUDIT/InflationEpochSnapshot", encode());
 }
 
 MintAuthorizationRecord::MintAuthorizationRecord()
     : m_status("NONE"),
       m_blockHeight(0),
-      m_authorizationId(""),
+      m_authorizationId(),
       m_authorizedAmount(),
       m_activationBlock(0),
       m_expirationBlock(0),
       m_requiredApprovalBasisPoints(0),
       m_timelockBlocks(0),
-      m_governanceDigest(""),
+      m_governanceDigest(),
       m_reason(""),
-      m_sourceEpochDigest("") {}
+      m_sourceEpochDigest() {}
 
 MintAuthorizationRecord::MintAuthorizationRecord(
     std::string status,
     std::uint64_t blockHeight,
-    std::string authorizationId,
+    std::optional<crypto::Hash256> authorizationId,
     utils::Amount authorizedAmount,
     std::uint64_t activationBlock,
     std::uint64_t expirationBlock,
     std::uint32_t requiredApprovalBasisPoints,
     std::uint64_t timelockBlocks,
-    std::string governanceDigest,
+    std::optional<crypto::Hash256> governanceDigest,
     std::string reason,
-    std::string sourceEpochDigest
+    crypto::Hash256 sourceEpochDigest
 )
     : m_status(std::move(status)),
       m_blockHeight(blockHeight),
@@ -210,15 +211,15 @@ MintAuthorizationRecord MintAuthorizationRecord::none(
     return MintAuthorizationRecord(
         "NONE",
         epoch.blockHeight(),
-        "NO_ACTIVE_MINT_AUTHORIZATION",
+        std::nullopt,
         utils::Amount(),
         epoch.blockHeight() + NODO_CONTROLLED_ISSUANCE_TIMELOCK_BLOCKS,
         epoch.epochEndBlock(),
         ControlledIssuance::REQUIRED_APPROVAL_BASIS_POINTS,
         NODO_CONTROLLED_ISSUANCE_TIMELOCK_BLOCKS,
-        ControlledIssuance::GOVERNANCE_LOCKED_DIGEST,
+        std::nullopt,
         ControlledIssuance::NO_AUTHORIZATION_REASON,
-        epoch.serialize()
+        epoch.digest()
     );
 }
 
@@ -230,7 +231,7 @@ std::uint64_t MintAuthorizationRecord::blockHeight() const {
     return m_blockHeight;
 }
 
-const std::string& MintAuthorizationRecord::authorizationId() const {
+const std::optional<crypto::Hash256>& MintAuthorizationRecord::authorizationId() const {
     return m_authorizationId;
 }
 
@@ -254,7 +255,7 @@ std::uint64_t MintAuthorizationRecord::timelockBlocks() const {
     return m_timelockBlocks;
 }
 
-const std::string& MintAuthorizationRecord::governanceDigest() const {
+const std::optional<crypto::Hash256>& MintAuthorizationRecord::governanceDigest() const {
     return m_governanceDigest;
 }
 
@@ -262,59 +263,59 @@ const std::string& MintAuthorizationRecord::reason() const {
     return m_reason;
 }
 
-const std::string& MintAuthorizationRecord::sourceEpochDigest() const {
+const crypto::Hash256& MintAuthorizationRecord::sourceEpochDigest() const {
     return m_sourceEpochDigest;
 }
 
 bool MintAuthorizationRecord::isValid() const {
     if (m_status == "ACTIVE") {
         return m_blockHeight > 0 &&
-               !m_authorizationId.empty() &&
+               m_authorizationId.has_value() &&
                m_authorizedAmount.isPositive() &&
                m_activationBlock == m_blockHeight &&
                m_expirationBlock == m_blockHeight &&
                m_requiredApprovalBasisPoints == 10000 &&
                m_timelockBlocks == 0 &&
-               !m_governanceDigest.empty() &&
+               m_governanceDigest.has_value() &&
                m_reason == ControlledIssuance::EPOCH_REWARD_AUTHORIZATION_REASON &&
-               !m_sourceEpochDigest.empty();
+               !m_sourceEpochDigest.isZero();
     }
     if (m_status != "NONE" ||
         m_blockHeight == 0 ||
-        m_authorizationId != "NO_ACTIVE_MINT_AUTHORIZATION" ||
+        m_authorizationId.has_value() ||
         !m_authorizedAmount.isZero() ||
         m_activationBlock <= m_blockHeight ||
         m_expirationBlock < m_blockHeight ||
         m_requiredApprovalBasisPoints < ControlledIssuance::REQUIRED_APPROVAL_BASIS_POINTS ||
         m_requiredApprovalBasisPoints > 10000 ||
         m_timelockBlocks < NODO_CONTROLLED_ISSUANCE_TIMELOCK_BLOCKS ||
-        m_governanceDigest != ControlledIssuance::GOVERNANCE_LOCKED_DIGEST ||
+        m_governanceDigest.has_value() ||
         m_reason != ControlledIssuance::NO_AUTHORIZATION_REASON ||
-        m_sourceEpochDigest.empty()) {
+        m_sourceEpochDigest.isZero()) {
         return false;
     }
 
     return true;
 }
 
-std::string MintAuthorizationRecord::serialize() const {
-    std::ostringstream oss;
+std::string MintAuthorizationRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeUInt64(m_blockHeight);
+  serialization::writeOptionalHash(writer, m_authorizationId);
+  writer.writeInt64(m_authorizedAmount.rawUnits());
+  writer.writeUInt64(m_activationBlock);
+  writer.writeUInt64(m_expirationBlock);
+  writer.writeUInt32(m_requiredApprovalBasisPoints);
+  writer.writeUInt64(m_timelockBlocks);
+  serialization::writeOptionalHash(writer, m_governanceDigest);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceEpochDigest);
+  return writer.byteString();
+}
 
-    oss << "MintAuthorizationRecord{"
-        << "status=" << m_status
-        << ";blockHeight=" << m_blockHeight
-        << ";authorizationId=" << m_authorizationId
-        << ";authorizedAmountRawUnits=" << m_authorizedAmount.rawUnits()
-        << ";activationBlock=" << m_activationBlock
-        << ";expirationBlock=" << m_expirationBlock
-        << ";requiredApprovalBasisPoints=" << m_requiredApprovalBasisPoints
-        << ";timelockBlocks=" << m_timelockBlocks
-        << ";governanceDigest=" << m_governanceDigest
-        << ";reason=" << m_reason
-        << ";sourceEpochDigest=" << m_sourceEpochDigest
-        << "}";
-
-    return oss.str();
+crypto::Hash256 MintAuthorizationRecord::digest() const {
+  return crypto::taggedHash("AUDIT/MintAuthorizationRecord", encode());
 }
 
 SupplyExpansionRecord::SupplyExpansionRecord()
@@ -322,20 +323,20 @@ SupplyExpansionRecord::SupplyExpansionRecord()
       m_blockHeight(0),
       m_mintedAmount(),
       m_recipientAddress(""),
-      m_authorizationId(""),
-      m_policyId(""),
+      m_authorizationId(),
+      m_policyId(),
       m_reason(""),
-      m_sourceAuthorizationDigest("") {}
+      m_sourceAuthorizationDigest() {}
 
 SupplyExpansionRecord::SupplyExpansionRecord(
     std::string status,
     std::uint64_t blockHeight,
     utils::Amount mintedAmount,
     std::string recipientAddress,
-    std::string authorizationId,
-    std::string policyId,
+    std::optional<crypto::Hash256> authorizationId,
+    crypto::Hash256 policyId,
     std::string reason,
-    std::string sourceAuthorizationDigest
+    crypto::Hash256 sourceAuthorizationDigest
 )
     : m_status(std::move(status)),
       m_blockHeight(blockHeight),
@@ -362,7 +363,7 @@ SupplyExpansionRecord SupplyExpansionRecord::none(
         authorization.authorizationId(),
         epoch.policyId(),
         ControlledIssuance::NO_SUPPLY_EXPANSION_REASON,
-        authorization.serialize()
+        authorization.digest()
     );
 }
 
@@ -382,11 +383,11 @@ const std::string& SupplyExpansionRecord::recipientAddress() const {
     return m_recipientAddress;
 }
 
-const std::string& SupplyExpansionRecord::authorizationId() const {
+const std::optional<crypto::Hash256>& SupplyExpansionRecord::authorizationId() const {
     return m_authorizationId;
 }
 
-const std::string& SupplyExpansionRecord::policyId() const {
+const crypto::Hash256& SupplyExpansionRecord::policyId() const {
     return m_policyId;
 }
 
@@ -394,7 +395,7 @@ const std::string& SupplyExpansionRecord::reason() const {
     return m_reason;
 }
 
-const std::string& SupplyExpansionRecord::sourceAuthorizationDigest() const {
+const crypto::Hash256& SupplyExpansionRecord::sourceAuthorizationDigest() const {
     return m_sourceAuthorizationDigest;
 }
 
@@ -403,36 +404,36 @@ bool SupplyExpansionRecord::isValid() const {
         return m_blockHeight > 0 &&
                m_mintedAmount.isPositive() &&
                m_recipientAddress == "MULTIPLE_VALIDATORS" &&
-               !m_authorizationId.empty() &&
-               !m_policyId.empty() &&
+               m_authorizationId.has_value() &&
+               !m_policyId.isZero() &&
                m_reason == ControlledIssuance::EPOCH_REWARD_EXPANSION_REASON &&
-               !m_sourceAuthorizationDigest.empty();
+               !m_sourceAuthorizationDigest.isZero();
     }
     return m_status == "NONE" &&
            m_blockHeight > 0 &&
            m_mintedAmount.isZero() &&
            m_recipientAddress == ControlledIssuance::NO_RECIPIENT_ADDRESS &&
-           m_authorizationId == "NO_ACTIVE_MINT_AUTHORIZATION" &&
-           !m_policyId.empty() &&
+           !m_authorizationId.has_value() &&
+           !m_policyId.isZero() &&
            m_reason == ControlledIssuance::NO_SUPPLY_EXPANSION_REASON &&
-           !m_sourceAuthorizationDigest.empty();
+           !m_sourceAuthorizationDigest.isZero();
 }
 
-std::string SupplyExpansionRecord::serialize() const {
-    std::ostringstream oss;
+std::string SupplyExpansionRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeInt64(m_mintedAmount.rawUnits());
+  writer.writeString(m_recipientAddress);
+  serialization::writeOptionalHash(writer, m_authorizationId);
+  writer.writeHash(m_policyId);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceAuthorizationDigest);
+  return writer.byteString();
+}
 
-    oss << "SupplyExpansionRecord{"
-        << "status=" << m_status
-        << ";blockHeight=" << m_blockHeight
-        << ";mintedAmountRawUnits=" << m_mintedAmount.rawUnits()
-        << ";recipientAddress=" << m_recipientAddress
-        << ";authorizationId=" << m_authorizationId
-        << ";policyId=" << m_policyId
-        << ";reason=" << m_reason
-        << ";sourceAuthorizationDigest=" << m_sourceAuthorizationDigest
-        << "}";
-
-    return oss.str();
+crypto::Hash256 SupplyExpansionRecord::digest() const {
+  return crypto::taggedHash("AUDIT/SupplyExpansionRecord", encode());
 }
 
 InflationEpochSnapshot ControlledIssuance::buildInflationEpochSnapshot(
@@ -481,7 +482,7 @@ InflationEpochSnapshot ControlledIssuance::buildInflationEpochSnapshot(
         annualLimit,
         mintedThisEpoch,
         annualLimit - mintedThisEpoch,
-        policy.deterministicId(),
+        policy.digest(),
         INFLATION_EPOCH_REASON
     );
 }
@@ -507,18 +508,18 @@ SupplyExpansionRecord ControlledIssuance::buildNoSupplyExpansion(
 MintAuthorizationRecord ControlledIssuance::buildEpochRewardAuthorization(
     const InflationEpochSnapshot& epoch,
     utils::Amount authorizedAmount,
-    const std::string& authorizationId,
-    const std::string& rewardEvidenceDigest
+    const std::optional<crypto::Hash256>& authorizationId,
+    const std::optional<crypto::Hash256>& rewardEvidenceDigest
 ) {
     if (!epoch.active() || !authorizedAmount.isPositive() ||
-        authorizedAmount > epoch.mintedThisEpoch() || authorizationId.empty() ||
-        rewardEvidenceDigest.empty()) {
+        authorizedAmount > epoch.mintedThisEpoch() || !authorizationId.has_value() ||
+        !rewardEvidenceDigest.has_value()) {
         throw std::invalid_argument("Cannot authorize invalid canonical epoch rewards.");
     }
     MintAuthorizationRecord record(
         "ACTIVE", epoch.blockHeight(), authorizationId, authorizedAmount,
         epoch.blockHeight(), epoch.blockHeight(), 10000, 0,
-        rewardEvidenceDigest, EPOCH_REWARD_AUTHORIZATION_REASON, epoch.serialize()
+        rewardEvidenceDigest, EPOCH_REWARD_AUTHORIZATION_REASON, epoch.digest()
     );
     if (!record.isValid()) throw std::logic_error("Invalid epoch reward authorization produced.");
     return record;
@@ -534,7 +535,7 @@ SupplyExpansionRecord ControlledIssuance::buildEpochRewardExpansion(
     SupplyExpansionRecord record(
         "EXECUTED", epoch.blockHeight(), authorization.authorizedAmount(),
         "MULTIPLE_VALIDATORS", authorization.authorizationId(), epoch.policyId(),
-        EPOCH_REWARD_EXPANSION_REASON, authorization.serialize()
+        EPOCH_REWARD_EXPANSION_REASON, authorization.digest()
     );
     if (!record.isValid()) throw std::logic_error("Invalid epoch reward expansion produced.");
     return record;
@@ -544,21 +545,21 @@ bool ControlledIssuance::sameEpoch(
     const InflationEpochSnapshot& left,
     const InflationEpochSnapshot& right
 ) {
-    return left.serialize() == right.serialize();
+    return left.encode() == right.encode();
 }
 
 bool ControlledIssuance::sameAuthorization(
     const MintAuthorizationRecord& left,
     const MintAuthorizationRecord& right
 ) {
-    return left.serialize() == right.serialize();
+    return left.encode() == right.encode();
 }
 
 bool ControlledIssuance::sameExpansion(
     const SupplyExpansionRecord& left,
     const SupplyExpansionRecord& right
 ) {
-    return left.serialize() == right.serialize();
+    return left.encode() == right.encode();
 }
 
 } // namespace nodo::node

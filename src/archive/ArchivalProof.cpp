@@ -1,6 +1,7 @@
 #include "archive/ArchivalProof.hpp"
 
-#include "archive/ArchiveEncoding.hpp"
+#include "serialization/ObjectCodec.hpp"
+#include "crypto/Hash256.hpp"
 #include "archive/ArchiveSignature.hpp"
 #include "serialization/CanonicalReader.hpp"
 #include "serialization/CanonicalWriter.hpp"
@@ -16,12 +17,13 @@ namespace {
 
 constexpr const char *kSignaturePurpose = "ARCHIVE/PROOF";
 
-ArchivalProofVerdict verdict(ArchivalProofStatus status, std::string reason,
-                             std::string proofId = "") {
+ArchivalProofVerdict
+verdict(ArchivalProofStatus status, std::string reason,
+        std::optional<crypto::Hash256> proofId = std::nullopt) {
   ArchivalProofVerdict result;
   result.status = status;
   result.reason = std::move(reason);
-  result.proofId = std::move(proofId);
+  result.proofId = proofId;
   return result;
 }
 
@@ -31,12 +33,12 @@ ArchivalProof::ArchivalProof()
     : m_challengeId(), m_providerId(), m_segmentIndex(0), m_round(0),
       m_submittedHeight(0), m_samples(), m_signature() {}
 
-ArchivalProof::ArchivalProof(std::string challengeId, std::string providerId,
+ArchivalProof::ArchivalProof(crypto::Hash256 challengeId, std::string providerId,
                              std::uint64_t segmentIndex, std::uint64_t round,
                              std::uint64_t submittedHeight,
                              std::vector<ArchivalSample> samples,
                              crypto::Signature signature)
-    : m_challengeId(std::move(challengeId)),
+    : m_challengeId(challengeId),
       m_providerId(std::move(providerId)), m_segmentIndex(segmentIndex),
       m_round(round), m_submittedHeight(submittedHeight),
       m_samples(std::move(samples)), m_signature(std::move(signature)) {}
@@ -81,7 +83,7 @@ ArchivalProof ArchivalProof::signedWith(const ArchivalProof &unsignedProof,
   return proof;
 }
 
-const std::string &ArchivalProof::challengeId() const { return m_challengeId; }
+const crypto::Hash256 &ArchivalProof::challengeId() const { return m_challengeId; }
 const std::string &ArchivalProof::providerId() const { return m_providerId; }
 std::uint64_t ArchivalProof::segmentIndex() const { return m_segmentIndex; }
 std::uint64_t ArchivalProof::round() const { return m_round; }
@@ -94,10 +96,10 @@ const std::vector<ArchivalSample> &ArchivalProof::samples() const {
 const crypto::Signature &ArchivalProof::signature() const { return m_signature; }
 
 std::vector<unsigned char> ArchivalProof::encodeBody() const {
-  serialization::CanonicalWriter writer;
-  writer.writeString(SCHEMA);
-  writer.writeString(m_challengeId);
-  writer.writeString(m_providerId);
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::ARCHIVAL_PROOF_BODY);
+  writer.writeHash(m_challengeId);
+  serialization::writeAccount(writer, m_providerId);
   writer.writeUInt64(m_segmentIndex);
   writer.writeUInt64(m_round);
   writer.writeUInt64(m_submittedHeight);
@@ -107,31 +109,32 @@ std::vector<unsigned char> ArchivalProof::encodeBody() const {
     writer.writeBytes(sample.piece);
     writer.writeUInt32(static_cast<std::uint32_t>(sample.siblings.size()));
     for (const auto &sibling : sample.siblings) {
-      writer.writeBytes(std::vector<unsigned char>(sibling.begin(), sibling.end()));
+      writer.writeHash(crypto::Hash256(sibling));
     }
   }
   return writer.bytes();
 }
 
-std::string ArchivalProof::proofId() const {
+crypto::Hash256 ArchivalProof::proofId() const {
   // Piece bytes can exceed the single-hash input limit, so the id hashes a
   // digest of each sample.
   serialization::CanonicalWriter writer;
-  writer.writeString(m_challengeId);
-  writer.writeString(m_providerId);
+  writer.writeHash(m_challengeId);
+  serialization::writeAccount(writer, m_providerId);
   writer.writeUInt64(m_segmentIndex);
   writer.writeUInt64(m_round);
   writer.writeUInt64(m_submittedHeight);
   writer.writeUInt32(static_cast<std::uint32_t>(m_samples.size()));
   for (const ArchivalSample &sample : m_samples) {
     writer.writeUInt64(sample.pieceIndex);
-    writer.writeString(hashHex("ARCHIVE/PIECE", sample.piece));
+    writer.writeHash(crypto::taggedHash("ARCHIVE/PIECE", sample.piece));
   }
-  return hashHex("ARCHIVE/PROOF-ID", writer.bytes());
+  return crypto::taggedHash("ARCHIVE/PROOF-ID", writer.bytes());
 }
 
 std::vector<unsigned char> ArchivalProof::encode() const {
-  serialization::CanonicalWriter writer;
+  serialization::CanonicalWriter writer =
+      serialization::beginObject(serialization::ObjectKind::ARCHIVAL_PROOF);
   writer.writeBytes(encodeBody());
   ArchiveSignature::write(writer, m_signature);
   return writer.bytes();
@@ -142,17 +145,18 @@ ArchivalProof ArchivalProof::decode(const std::vector<unsigned char> &bytes,
   if (bytes.empty() || bytes.size() > maxBytes) {
     throw std::invalid_argument("Archival proof size is out of range.");
   }
-  serialization::CanonicalReader outer(bytes, static_cast<std::size_t>(maxBytes));
+  serialization::CanonicalReader outer = serialization::openObject(
+      serialization::ObjectKind::ARCHIVAL_PROOF, bytes,
+      static_cast<std::size_t>(maxBytes));
   const std::vector<unsigned char> body = outer.readBytes();
   const crypto::Signature signature = ArchiveSignature::read(outer);
   outer.requireFullyConsumed();
 
-  serialization::CanonicalReader reader(body, static_cast<std::size_t>(maxBytes));
-  if (reader.readString() != SCHEMA) {
-    throw std::invalid_argument("Unknown archival proof schema.");
-  }
-  std::string challengeId = reader.readString();
-  std::string providerId = reader.readString();
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::ARCHIVAL_PROOF_BODY, body,
+      static_cast<std::size_t>(maxBytes));
+  const crypto::Hash256 challengeId = reader.readHash();
+  std::string providerId = serialization::readAccount(reader);
   const std::uint64_t segmentIndex = reader.readUInt64();
   const std::uint64_t round = reader.readUInt64();
   const std::uint64_t submittedHeight = reader.readUInt64();
@@ -170,18 +174,12 @@ ArchivalProof ArchivalProof::decode(const std::vector<unsigned char> &bytes,
       throw std::invalid_argument("Archival proof path is too long.");
     }
     for (std::uint32_t level = 0; level < siblings; ++level) {
-      const std::vector<unsigned char> raw = reader.readBytes();
-      serialization::V1MerkleTree::Digest digest{};
-      if (raw.size() != digest.size()) {
-        throw std::invalid_argument("Archival proof sibling is not a digest.");
-      }
-      std::copy(raw.begin(), raw.end(), digest.begin());
-      sample.siblings.push_back(digest);
+      sample.siblings.push_back(reader.readHash().bytes());
     }
     samples.push_back(std::move(sample));
   }
   reader.requireFullyConsumed();
-  ArchivalProof proof(std::move(challengeId), std::move(providerId),
+  ArchivalProof proof(challengeId, std::move(providerId),
                       segmentIndex, round, submittedHeight, std::move(samples),
                       signature);
   if (proof.encode() != bytes) {
@@ -218,12 +216,12 @@ std::string archivalProofStatusToString(ArchivalProofStatus status) {
   return "MALFORMED";
 }
 
-bool ArchivalReplayGuard::answered(const std::string &challengeId) const {
+bool ArchivalReplayGuard::answered(const crypto::Hash256 &challengeId) const {
   return m_answered.count(challengeId) != 0;
 }
 
-void ArchivalReplayGuard::record(const std::string &challengeId,
-                                 const std::string &proofId) {
+void ArchivalReplayGuard::record(const crypto::Hash256 &challengeId,
+                                 const crypto::Hash256 &proofId) {
   m_answered.emplace(challengeId, proofId);
 }
 
@@ -264,8 +262,8 @@ ArchivalProofVerdict ArchivalProofVerifier::verifyForRegistration(
       encoded.size() > parameters.maxArchivalProofBytes()) {
     return verdict(Status::OVERSIZED, "proof exceeds the archival proof cap");
   }
-  const std::string proofId = proof.proofId();
-  if (proof.samples().empty() || !isDigestHex(proof.challengeId()) ||
+  const crypto::Hash256 proofId = proof.proofId();
+  if (proof.samples().empty() || proof.challengeId().isZero() ||
       proof.providerId() != registration.fields().providerId) {
     return verdict(Status::MALFORMED, "proof is incomplete", proofId);
   }
@@ -301,9 +299,8 @@ ArchivalProofVerdict ArchivalProofVerifier::verifyForRegistration(
   }
 
   // Everything below is signed by the provider: a failure is fraud.
-  const auto root =
-      serialization::V1MerkleTree::digestFromHex(segment.pieceRoot());
-  if (!root || proof.samples().size() != fields.sampleIndices.size()) {
+  const crypto::Hash256 &root = segment.pieceRoot();
+  if (proof.samples().size() != fields.sampleIndices.size()) {
     return verdict(Status::WRONG_SAMPLES, "wrong number of samples", proofId);
   }
   for (std::size_t index = 0; index < proof.samples().size(); ++index) {
@@ -316,7 +313,8 @@ ArchivalProofVerdict ArchivalProofVerifier::verifyForRegistration(
         sample.pieceIndex, segment.pieceCount(), sample.siblings};
     if (sample.piece.size() != segment.pieceLength(sample.pieceIndex) ||
         !serialization::V1MerkleTree::verify(ArchiveSegmentBuilder::LEAF_KIND,
-                                             *root, path, sample.piece)) {
+                                             root.bytes(), path,
+                                             sample.piece)) {
       return verdict(Status::WRONG_DATA,
                      "piece " + std::to_string(sample.pieceIndex) +
                          " does not match the segment commitment",
@@ -345,12 +343,12 @@ std::uint64_t ArchivalFaultEvidence::finalizedHeight() const {
   return m_finalizedHeight;
 }
 
-std::string ArchivalFaultEvidence::evidenceId() const {
+crypto::Hash256 ArchivalFaultEvidence::evidenceId() const {
   serialization::CanonicalWriter writer;
-  writer.writeString(m_challenge.challengeId());
-  writer.writeString(m_proof.proofId());
+  writer.writeHash(m_challenge.challengeId());
+  writer.writeHash(m_proof.proofId());
   writer.writeUInt64(m_finalizedHeight);
-  return hashHex("ARCHIVE/FAULT-EVIDENCE", writer.bytes());
+  return crypto::taggedHash("ARCHIVE/FAULT-EVIDENCE", writer.bytes());
 }
 
 bool ArchivalFaultEvidence::verify(const config::HistoryParameters &parameters,

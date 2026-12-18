@@ -412,8 +412,8 @@ void testDeferredRewardNotCountedTwice() {
         Amount::fromRawUnits(1000),
         500, 700,
         node::ProtectionRewards::PROTECTION_SETTLEMENT_REASON,
-        "grant-001",
-        "work-001"
+        nodo::test::testHash("grant-001"),
+        nodo::test::testHash("work-001")
     );
 
     const node::ProtectionRewardSettlement earnedSettlement(
@@ -423,8 +423,8 @@ void testDeferredRewardNotCountedTwice() {
         Amount::fromRawUnits(0),
         500, 700,
         node::ProtectionRewards::PROTECTION_SETTLEMENT_REASON,
-        "grant-002",
-        "work-002"
+        nodo::test::testHash("grant-002"),
+        nodo::test::testHash("work-002")
     );
 
     assert(deferredSettlement.isValid());
@@ -488,8 +488,8 @@ void testArtifactDigestIsStableAcrossRecomputations() {
 
     require(!loaded.loadedArtifacts().empty(), "Loaded artifacts must not be empty.");
     const auto& artifact = loaded.loadedArtifacts().front();
-    const std::string firstDigest = artifact.artifactDigest();
-    require(!firstDigest.empty(), "Artifact digest must not be empty.");
+    const nodo::crypto::Hash256 firstDigest = artifact.artifactDigest();
+    require(!firstDigest.isZero(), "Artifact digest must not be empty.");
     require(
         artifact.artifactDigest() == firstDigest,
         "Artifact digest must be deterministic across two calls."

@@ -1,5 +1,6 @@
 #include "p2p/GossipMesh.hpp"
 #include "p2p/LoopbackTransport.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <cstddef>
@@ -12,7 +13,7 @@ namespace {
 
 PeerMetadata makePeer(const std::string &nodeId, std::uint16_t port) {
   return PeerMetadata(nodeId, PeerEndpoint("127.0.0.1", port),
-                      "fingerprint-" + nodeId, 1000, 1000, 0, false);
+                      nodo::test::testHash("fingerprint-" + nodeId), 1000, 1000, 0, false);
 }
 
 } // namespace
@@ -24,9 +25,9 @@ int main() {
 
   const std::string genesisId = "test-genesis-v1";
   GossipMeshConfig configA("node-a", "localnet", "chain-localnet", "1",
-                           genesisId, 60, 2, 100, 50);
+                           nodo::test::testHash(genesisId), 60, 2, 100, 50);
   GossipMeshConfig configB("node-b", "localnet", "chain-localnet", "1",
-                           genesisId, 60, 2, 100, 50);
+                           nodo::test::testHash(genesisId), 60, 2, 100, 50);
 
   GossipMesh meshA(configA, transportA);
   GossipMesh meshB(configB, transportB);
@@ -82,7 +83,7 @@ int main() {
   // a message back to the peer that delivered it.
   LoopbackTransport transportC(bus);
   GossipMeshConfig configC("node-c", "localnet", "chain-localnet", "1",
-                           genesisId, 60, 2, 100, 50);
+                           nodo::test::testHash(genesisId), 60, 2, 100, 50);
   GossipMesh meshC(configC, transportC);
   assert(meshA.registerPeer(makePeer("node-c", 19003)).success());
   assert(meshC.registerPeer(makePeer("node-a", 19001)).success());

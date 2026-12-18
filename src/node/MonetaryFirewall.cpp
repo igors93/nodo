@@ -1,4 +1,5 @@
 #include "node/MonetaryFirewall.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <limits>
 #include <sstream>
@@ -86,20 +87,16 @@ bool MonetaryFirewallRule::isValid() const {
            m_maxAnnualInflationBasisPoints <= NODO_MAX_ANNUAL_INFLATION_BASIS_POINTS;
 }
 
-std::string MonetaryFirewallRule::deterministicId() const {
-    return serialize();
+std::string MonetaryFirewallRule::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeUInt32(m_maxAnnualInflationBasisPoints);
+  writer.writeString(m_ruleId);
+  writer.writeString(m_reason);
+  return writer.byteString();
 }
 
-std::string MonetaryFirewallRule::serialize() const {
-    std::ostringstream oss;
-
-    oss << "MonetaryPolicy{"
-        << "maxAnnualInflationBasisPoints=" << m_maxAnnualInflationBasisPoints
-        << ";ruleId=" << m_ruleId
-        << ";reason=" << m_reason
-        << "}";
-
-    return oss.str();
+crypto::Hash256 MonetaryFirewallRule::digest() const {
+  return crypto::taggedHash("AUDIT/MonetaryFirewallRule", encode());
 }
 
 MonetaryFirewallRule MonetaryFirewallRule::protocolDefault() {
@@ -173,19 +170,19 @@ bool SupplyLedgerSnapshot::isValid() const {
     ) == m_supplyAfter;
 }
 
-std::string SupplyLedgerSnapshot::serialize() const {
-    std::ostringstream oss;
+std::string SupplyLedgerSnapshot::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeUInt64(m_blockHeight);
+  writer.writeInt64(m_supplyBefore.rawUnits());
+  writer.writeInt64(m_minted.rawUnits());
+  writer.writeInt64(m_burned.rawUnits());
+  writer.writeInt64(m_treasuryDelta.rawUnits());
+  writer.writeInt64(m_supplyAfter.rawUnits());
+  return writer.byteString();
+}
 
-    oss << "SupplyLedgerSnapshot{"
-        << "blockHeight=" << m_blockHeight
-        << ";supplyBeforeRawUnits=" << m_supplyBefore.rawUnits()
-        << ";mintedRawUnits=" << m_minted.rawUnits()
-        << ";burnedRawUnits=" << m_burned.rawUnits()
-        << ";treasuryDeltaRawUnits=" << m_treasuryDelta.rawUnits()
-        << ";supplyAfterRawUnits=" << m_supplyAfter.rawUnits()
-        << "}";
-
-    return oss.str();
+crypto::Hash256 SupplyLedgerSnapshot::digest() const {
+  return crypto::taggedHash("AUDIT/SupplyLedgerSnapshot", encode());
 }
 
 MonetaryFirewallAudit::MonetaryFirewallAudit()
@@ -194,7 +191,7 @@ MonetaryFirewallAudit::MonetaryFirewallAudit()
       m_annualMintLimit(),
       m_annualMintUsedBefore(),
       m_annualMintUsedAfter(),
-      m_policyId(""),
+      m_policyId(),
       m_reason(MonetaryFirewall::NOT_EVALUATED_REASON) {}
 
 MonetaryFirewallAudit::MonetaryFirewallAudit(
@@ -203,7 +200,7 @@ MonetaryFirewallAudit::MonetaryFirewallAudit(
     utils::Amount annualMintLimit,
     utils::Amount annualMintUsedBefore,
     utils::Amount annualMintUsedAfter,
-    std::string policyId,
+    crypto::Hash256 policyId,
     std::string reason
 )
     : m_status(std::move(status)),
@@ -238,7 +235,7 @@ utils::Amount MonetaryFirewallAudit::annualMintUsedAfter() const {
     return m_annualMintUsedAfter;
 }
 
-const std::string& MonetaryFirewallAudit::policyId() const {
+const crypto::Hash256& MonetaryFirewallAudit::policyId() const {
     return m_policyId;
 }
 
@@ -260,7 +257,7 @@ bool MonetaryFirewallAudit::isValid() const {
         m_annualMintLimit.isNegative() ||
         m_annualMintUsedBefore.isNegative() ||
         m_annualMintUsedAfter.isNegative() ||
-        m_policyId != MonetaryFirewallRule::protocolDefault().deterministicId() ||
+        m_policyId != MonetaryFirewallRule::protocolDefault().digest() ||
         (m_reason != MonetaryFirewall::ZERO_MINT_REASON &&
          m_reason != MonetaryFirewall::EPOCH_REWARD_MINT_REASON)) {
         return false;
@@ -273,20 +270,20 @@ bool MonetaryFirewallAudit::isValid() const {
     return m_annualMintUsedAfter <= m_annualMintLimit;
 }
 
-std::string MonetaryFirewallAudit::serialize() const {
-    std::ostringstream oss;
+std::string MonetaryFirewallAudit::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeString(m_supplyLedger.encode());
+  writer.writeInt64(m_annualMintLimit.rawUnits());
+  writer.writeInt64(m_annualMintUsedBefore.rawUnits());
+  writer.writeInt64(m_annualMintUsedAfter.rawUnits());
+  writer.writeHash(m_policyId);
+  writer.writeString(m_reason);
+  return writer.byteString();
+}
 
-    oss << "MonetaryFirewallAudit{"
-        << "status=" << m_status
-        << ";supplyLedger=" << m_supplyLedger.serialize()
-        << ";annualMintLimitRawUnits=" << m_annualMintLimit.rawUnits()
-        << ";annualMintUsedBeforeRawUnits=" << m_annualMintUsedBefore.rawUnits()
-        << ";annualMintUsedAfterRawUnits=" << m_annualMintUsedAfter.rawUnits()
-        << ";policyId=" << m_policyId
-        << ";reason=" << m_reason
-        << "}";
-
-    return oss.str();
+crypto::Hash256 MonetaryFirewallAudit::digest() const {
+  return crypto::taggedHash("AUDIT/MonetaryFirewallAudit", encode());
 }
 
 utils::Amount MonetaryFirewall::genesisSupply(
@@ -424,7 +421,7 @@ MonetaryFirewallAudit MonetaryFirewall::buildAuditWithSupplyBefore(
         annualLimit,
         annualMintUsedBefore,
         annualMintUsedAfter,
-        policy.deterministicId(),
+        policy.digest(),
         ZERO_MINT_REASON
     );
 }
@@ -459,7 +456,7 @@ MonetaryFirewallAudit MonetaryFirewall::buildEpochRewardAuditWithSupplyBefore(
         annualLimit,
         annualMintUsedBefore,
         annualMintUsedAfter,
-        policy.deterministicId(),
+        policy.digest(),
         EPOCH_REWARD_MINT_REASON
     );
 }
@@ -468,7 +465,7 @@ bool MonetaryFirewall::sameAudit(
     const MonetaryFirewallAudit& left,
     const MonetaryFirewallAudit& right
 ) {
-    return left.serialize() == right.serialize();
+    return left.encode() == right.encode();
 }
 
 } // namespace nodo::node

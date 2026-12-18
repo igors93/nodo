@@ -1,13 +1,11 @@
+#include "../common/HashTestSupport.hpp"
 #include "core/Block.hpp"
 #include "core/BlockParent.hpp"
 #include "core/Blockchain.hpp"
 #include "core/LedgerRecord.hpp"
 #include "crypto/Hash256.hpp"
 #include "economics/ValidationWorkRecord.hpp"
-#include "serialization/BlockCodec.hpp"
-#include "storage/BlockSnapshotHeader.hpp"
 
-#include <cctype>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -37,7 +35,7 @@ LedgerRecord record(const std::string &id, std::int64_t timestamp) {
           "block-parent-test-validator", 1,
           nodo::economics::ValidationWorkType::VALIDATE_BLOCK,
           nodo::economics::ValidationWorkResult::ACCEPTED,
-          "block-parent-target-" + id, id, 1, timestamp),
+          label("block-parent-target-" + id), label(id), 1, timestamp),
       timestamp);
 }
 
@@ -58,6 +56,15 @@ std::string replaceOnce(std::string text, const std::string &from,
   requireCondition(position != std::string::npos,
                    "Test fixture does not contain '" + from + "'.");
   return text.replace(position, from.size(), to);
+}
+
+bool decodes(const std::string &bytes) {
+  try {
+    (void)Block::decode(bytes);
+    return true;
+  } catch (const std::exception &) {
+    return false;
+  }
 }
 
 bool throwsInvalidArgument(const auto &operation) {
@@ -117,45 +124,33 @@ void testParentTextParsingIsHeightBound() {
   }
 }
 
-void testGenesisSerializesWithoutSentinelAndRoundTrips() {
+void testGenesisEncodesWithoutSentinelAndRoundTrips() {
   const Block genesis = genesisBlock();
-  const std::string text = genesis.serialize();
-  requireCondition(text.find("GENESIS") == std::string::npos,
-                   "Serialized genesis must not contain the GENESIS sentinel.");
-  requireCondition(text.find("previousHash=" + kZeroHex) != std::string::npos,
-                   "Serialized genesis must carry the all-zero parent ID.");
-  const std::optional<Block> decoded = Block::deserialize(text);
-  requireCondition(decoded.has_value() && decoded->isGenesisBlock() &&
-                       decoded->hash() == genesis.hash(),
+  const std::string bytes = genesis.encode();
+  requireCondition(bytes.find("GENESIS") == std::string::npos,
+                   "Encoded genesis must not contain the GENESIS sentinel.");
+  requireCondition(genesis.header().parentId.isZero(),
+                   "Encoded genesis must carry the all-zero parent ID.");
+  const Block decoded = Block::decode(bytes);
+  requireCondition(decoded.isGenesisBlock() && decoded.hash() == genesis.hash(),
                    "Genesis must round-trip as a typed genesis parent.");
-
-  const std::string legacy =
-      replaceOnce(text, "previousHash=" + kZeroHex, "previousHash=GENESIS");
-  requireCondition(!Block::deserialize(legacy).has_value(),
-                   "A legacy GENESIS sentinel block must be rejected.");
-  bool codecRejected = false;
-  try {
-    (void)nodo::serialization::BlockCodec::deserialize(legacy);
-  } catch (const std::exception &) {
-    codecRejected = true;
-  }
-  requireCondition(codecRejected,
-                   "BlockCodec must not accept the legacy sentinel.");
+  requireCondition(!decodes("Block{index=0;previousHash=GENESIS}"),
+                   "A legacy text block must be rejected.");
 }
 
-void testSnapshotSentinelCannotBeForgedFromText() {
+void testSnapshotSentinelCannotBeForged() {
   const Block genesis = genesisBlock();
   const Block child = childOf(genesis, "child");
-  const std::string text = child.serialize();
-  const std::string forged = replaceOnce(
-      text, "previousHash=" + genesis.hash().toHex(), "previousHash=SNAPSHOT");
-  requireCondition(!Block::deserialize(forged).has_value(),
-                   "A SNAPSHOT sentinel parent must never decode.");
-
-  const std::string zeroParent = replaceOnce(
-      text, "previousHash=" + genesis.hash().toHex(), "previousHash=" + kZeroHex);
-  requireCondition(!Block::deserialize(zeroParent).has_value(),
+  const std::string bytes = child.encode();
+  requireCondition(!decodes(replaceOnce(bytes, genesis.hash().toBytes(),
+                                        Hash256::zero().toBytes())),
                    "A non-genesis block cannot claim the genesis parent.");
+  const std::string genesisZeroHeightAndParent =
+      std::string(8, '\0') + Hash256::zero().toBytes();
+  requireCondition(
+      !decodes(replaceOnce(genesisBlock().encode(), genesisZeroHeightAndParent,
+                           std::string(8, '\0') + genesis.hash().toBytes())),
+      "A genesis block cannot name a parent.");
 
   requireCondition(throwsInvalidArgument([&] {
                      (void)Block(5, BlockParent::snapshotBase(),
@@ -176,8 +171,13 @@ void testSnapshotBaseIsLocalAndTyped() {
                    "resetFromSnapshot must install a typed snapshot base.");
   requireCondition(chain.isValid(false),
                    "A chain starting at a snapshot base must stay valid.");
-  requireCondition(!Block::deserialize(base.serialize()).has_value(),
-                   "A snapshot base serialization must never decode.");
+  bool encoded = true;
+  try {
+    (void)base.encode();
+  } catch (const std::exception &) {
+    encoded = false;
+  }
+  requireCondition(!encoded, "A snapshot base has no transmissible encoding.");
   requireCondition(chain.blockByHash(boundaryHash).has_value(),
                    "The snapshot base must be indexed by its binary ID.");
 
@@ -196,54 +196,40 @@ void testOptionalRootsAreExplicit() {
                          kTimestamp + 2);
   requireCondition(structural.isValid(false) && !structural.isValid(true),
                    "A non-genesis block without roots is structural only.");
-  const std::string text = structural.serialize();
-  requireCondition(text.find(";stateRoot=;") != std::string::npos,
-                   "An absent root renders as an empty text field.");
+  const Block decoded = Block::decode(structural.encode());
+  requireCondition(!decoded.stateRoot().has_value() &&
+                       !decoded.receiptsRoot().has_value() &&
+                       decoded.hash() == structural.hash(),
+                   "Absent roots must stay absent across the encoding.");
 
   const Block committed = childOf(genesis, "committed");
-  const std::string committedText = committed.serialize();
-  const std::string upperRoot = replaceOnce(
-      committedText, committed.stateRoot()->toHex(),
-      [&] {
-        std::string upper = committed.stateRoot()->toHex();
-        for (char &c : upper) {
-          c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-        }
-        return upper;
-      }());
-  requireCondition(!Block::deserialize(upperRoot).has_value(),
-                   "A non-canonical root spelling must be rejected.");
-  requireCondition(!Block::deserialize(replaceOnce(
-                                           committedText,
-                                           committed.stateRoot()->toHex(),
-                                           "DRAFT_STATE_ROOT"))
-                        .has_value(),
-                   "A placeholder root label must be rejected.");
+  requireCondition(committed.hash() !=
+                       Block(1, genesis.hash(), {record("committed", genesis.timestamp() + 1)},
+                             genesis.timestamp() + 1)
+                           .hash(),
+                   "An absent root must change the block ID.");
+  for (const std::string &text :
+       {committed.stateRoot()->toHex(), std::string("DRAFT_STATE_ROOT")}) {
+    requireCondition(!decodes(replaceOnce(committed.encode(),
+                                          committed.stateRoot()->toBytes(),
+                                          text)),
+                     "Text in place of a root must be rejected.");
+  }
 }
 
-void testHeaderParsersAgreeOnTypedParent() {
+void testHeaderAloneNamesItsParent() {
   const Block genesis = genesisBlock();
   const Block child = childOf(genesis, "header");
   const auto genesisHeader =
-      nodo::storage::BlockSnapshotHeader::fromSerializedBlock(genesis.serialize());
+      nodo::core::BlockHeader::decode(genesis.header().encode());
   const auto childHeader =
-      nodo::storage::BlockSnapshotHeader::fromSerializedBlock(child.serialize());
-  requireCondition(genesisHeader.isGenesisHeader() &&
-                       genesisHeader.blockHash() == genesis.hash(),
-                   "Header parser must type the genesis parent.");
-  requireCondition(childHeader.parent().references(genesis.hash()) &&
-                       nodo::storage::BlockSnapshotHeader::validateHeaderSequence(
-                           {genesisHeader, childHeader}),
-                   "Header sequence must link through typed parents.");
-
-  bool rejected = false;
-  try {
-    (void)nodo::storage::BlockSnapshotHeader::fromSerializedBlock(replaceOnce(
-        genesis.serialize(), "previousHash=" + kZeroHex, "previousHash=GENESIS"));
-  } catch (const std::exception &) {
-    rejected = true;
-  }
-  requireCondition(rejected, "Header parser must reject the GENESIS sentinel.");
+      nodo::core::BlockHeader::decode(child.header().encode());
+  requireCondition(genesisHeader.parentId.isZero() &&
+                       genesisHeader.blockId() == genesis.hash(),
+                   "A decoded genesis header must reproduce the block ID.");
+  requireCondition(childHeader.parentId == genesis.hash() &&
+                       childHeader.blockId() == child.hash(),
+                   "Headers must link by 32-byte parent IDs.");
 }
 
 } // namespace
@@ -252,11 +238,11 @@ int main() {
   try {
     testParentKindsAreTyped();
     testParentTextParsingIsHeightBound();
-    testGenesisSerializesWithoutSentinelAndRoundTrips();
-    testSnapshotSentinelCannotBeForgedFromText();
+    testGenesisEncodesWithoutSentinelAndRoundTrips();
+    testSnapshotSentinelCannotBeForged();
     testSnapshotBaseIsLocalAndTyped();
     testOptionalRootsAreExplicit();
-    testHeaderParsersAgreeOnTypedParent();
+    testHeaderAloneNamesItsParent();
     std::cout << "Block parent tests passed.\n";
     return 0;
   } catch (const std::exception &error) {

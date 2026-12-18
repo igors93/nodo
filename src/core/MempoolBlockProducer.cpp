@@ -80,10 +80,6 @@ bool BlockProductionPlan::isValid() const {
   }
 
   for (std::size_t index = 0; index < m_transactions.size(); ++index) {
-    if (!m_ledgerRecords[index].isValid()) {
-      return false;
-    }
-
     if (m_ledgerRecords[index].type() != LedgerRecordType::TRANSACTION) {
       return false;
     }
@@ -193,7 +189,7 @@ std::string BlockProductionResult::serialize() const {
   oss << "BlockProductionResult{"
       << "status=" << blockProductionStatusToString(m_status)
       << ";reason=" << m_reason
-      << ";block=" << (m_block.has_value() ? m_block->serialize() : "NONE")
+      << ";block=" << (m_block.has_value() ? m_block->hash().toHex() : "NONE")
       << ";plan=" << (m_plan.isValid() ? m_plan.serialize() : "NONE") << "}";
 
   return oss.str();

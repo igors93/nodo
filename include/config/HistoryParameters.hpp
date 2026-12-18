@@ -1,6 +1,7 @@
 #ifndef NODO_CONFIG_HISTORY_PARAMETERS_HPP
 #define NODO_CONFIG_HISTORY_PARAMETERS_HPP
 
+#include "crypto/Hash256.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -131,7 +132,7 @@ public:
   // Empty when valid; otherwise the first violated rule.
   std::string validationError() const;
 
-  std::string deterministicId() const;
+  crypto::Hash256 deterministicId() const;
   std::string serialize() const;
 
   // Checkpoints are cut at every positive multiple of the interval.

@@ -24,41 +24,41 @@ const std::string kSenderNode = "node-sender";
 
 void testValidAnnouncementAccepted() {
   nodo::p2p::FinalizedArtifactAnnouncement ann(
-      kSenderNode, kNetworkId, kChainId, kGenesisId, 5, nodo::test::testHash("hash-5"), nodo::test::testHash("hash-4"),
-      "digest-5", kTs);
+      kSenderNode, kNetworkId, kChainId, nodo::test::testHash(kGenesisId), 5, nodo::test::testHash("hash-5"), nodo::test::testHash("hash-4"),
+      nodo::test::testHash("digest-5"), kTs);
   assert(ann.isValid());
 
   std::string reason;
   const bool ok =
       nodo::p2p::FinalizedArtifactPayloadParser::validateAnnouncement(
-          ann, kNetworkId, kChainId, kGenesisId, reason);
+          ann, kNetworkId, kChainId, nodo::test::testHash(kGenesisId), reason);
   assert(ok && reason.empty());
 }
 
 void testMalformedAnnouncementRejected() {
   // Empty sender node id makes it invalid.
   nodo::p2p::FinalizedArtifactAnnouncement ann("", kNetworkId, kChainId,
-                                               kGenesisId, 5, nodo::test::testHash("hash-5"),
-                                               nodo::test::testHash("hash-4"), "digest-5", kTs);
+                                               nodo::test::testHash(kGenesisId), 5, nodo::test::testHash("hash-5"),
+                                               nodo::test::testHash("hash-4"), nodo::test::testHash("digest-5"), kTs);
   assert(!ann.isValid());
 
   std::string reason;
   const bool ok =
       nodo::p2p::FinalizedArtifactPayloadParser::validateAnnouncement(
-          ann, kNetworkId, kChainId, kGenesisId, reason);
+          ann, kNetworkId, kChainId, nodo::test::testHash(kGenesisId), reason);
   assert(!ok);
   assert(!reason.empty());
 }
 
 void testAnnouncementNetworkMismatchRejected() {
   nodo::p2p::FinalizedArtifactAnnouncement ann(
-      kSenderNode, "wrong-network", kChainId, kGenesisId, 5, nodo::test::testHash("hash-5"), nodo::test::testHash("hash-4"),
-      "digest-5", kTs);
+      kSenderNode, "wrong-network", kChainId, nodo::test::testHash(kGenesisId), 5, nodo::test::testHash("hash-5"), nodo::test::testHash("hash-4"),
+      nodo::test::testHash("digest-5"), kTs);
 
   std::string reason;
   const bool ok =
       nodo::p2p::FinalizedArtifactPayloadParser::validateAnnouncement(
-          ann, kNetworkId, kChainId, kGenesisId, reason);
+          ann, kNetworkId, kChainId, nodo::test::testHash(kGenesisId), reason);
   assert(!ok);
   assert(reason.find("network") != std::string::npos ||
          reason.find("Network") != std::string::npos);
@@ -66,13 +66,13 @@ void testAnnouncementNetworkMismatchRejected() {
 
 void testAnnouncementGenesisMismatchRejected() {
   nodo::p2p::FinalizedArtifactAnnouncement ann(
-      kSenderNode, kNetworkId, kChainId, "wrong-genesis", 5, nodo::test::testHash("hash-5"), nodo::test::testHash("hash-4"),
-      "digest-5", kTs);
+      kSenderNode, kNetworkId, kChainId, nodo::test::testHash("wrong-genesis"), 5, nodo::test::testHash("hash-5"), nodo::test::testHash("hash-4"),
+      nodo::test::testHash("digest-5"), kTs);
 
   std::string reason;
   const bool ok =
       nodo::p2p::FinalizedArtifactPayloadParser::validateAnnouncement(
-          ann, kNetworkId, kChainId, kGenesisId, reason);
+          ann, kNetworkId, kChainId, nodo::test::testHash(kGenesisId), reason);
   assert(!ok);
   assert(reason.find("genesis") != std::string::npos ||
          reason.find("Genesis") != std::string::npos);
@@ -82,36 +82,36 @@ void testAnnouncementGenesisMismatchRejected() {
 
 void testValidRequestAccepted() {
   nodo::p2p::FinalizedArtifactRequest req("node-requester", kNetworkId,
-                                          kChainId, kGenesisId, 5, nodo::test::testHash("hash-5"),
-                                          "digest-5", kTs);
+                                          kChainId, nodo::test::testHash(kGenesisId), 5, nodo::test::testHash("hash-5"),
+                                          nodo::test::testHash("digest-5"), kTs);
   assert(req.isValid());
 
   std::string reason;
   const bool ok = nodo::p2p::FinalizedArtifactPayloadParser::validateRequest(
-      req, kNetworkId, kChainId, kGenesisId, reason);
+      req, kNetworkId, kChainId, nodo::test::testHash(kGenesisId), reason);
   assert(ok && reason.empty());
 }
 
 void testMalformedRequestRejected() {
   // Empty requester node id makes it invalid.
-  nodo::p2p::FinalizedArtifactRequest req("", kNetworkId, kChainId, kGenesisId,
-                                          5, nodo::test::testHash("hash-5"), "digest-5", kTs);
+  nodo::p2p::FinalizedArtifactRequest req("", kNetworkId, kChainId, nodo::test::testHash(kGenesisId),
+                                          5, nodo::test::testHash("hash-5"), nodo::test::testHash("digest-5"), kTs);
   assert(!req.isValid());
 
   std::string reason;
   const bool ok = nodo::p2p::FinalizedArtifactPayloadParser::validateRequest(
-      req, kNetworkId, kChainId, kGenesisId, reason);
+      req, kNetworkId, kChainId, nodo::test::testHash(kGenesisId), reason);
   assert(!ok);
 }
 
 void testRequestChainMismatchRejected() {
   nodo::p2p::FinalizedArtifactRequest req("node-requester", kNetworkId,
-                                          "wrong-chain", kGenesisId, 5,
-                                          nodo::test::testHash("hash-5"), "digest-5", kTs);
+                                          "wrong-chain", nodo::test::testHash(kGenesisId), 5,
+                                          nodo::test::testHash("hash-5"), nodo::test::testHash("digest-5"), kTs);
 
   std::string reason;
   const bool ok = nodo::p2p::FinalizedArtifactPayloadParser::validateRequest(
-      req, kNetworkId, kChainId, kGenesisId, reason);
+      req, kNetworkId, kChainId, nodo::test::testHash(kGenesisId), reason);
   assert(!ok);
   assert(reason.find("chain") != std::string::npos ||
          reason.find("Chain") != std::string::npos);
@@ -134,7 +134,7 @@ void testMalformedResponseRejected() {
 
   std::string reason;
   const bool ok = nodo::p2p::FinalizedArtifactPayloadParser::validateResponse(
-      resp, kNetworkId, kChainId, kGenesisId, "digest-5", reason);
+      resp, kNetworkId, kChainId, nodo::test::testHash(kGenesisId), nodo::test::testHash("digest-5"), reason);
   assert(!ok);
   assert(!reason.empty());
 }
@@ -142,13 +142,13 @@ void testMalformedResponseRejected() {
 void testResponseGenesisMismatchRejected() {
   nodo::p2p::FinalizedArtifactResponse resp =
       nodo::p2p::FinalizedArtifactResponse::withArtifact(
-          kSenderNode, kNetworkId, kChainId, "wrong-genesis", 5, nodo::test::testHash("hash-5"),
-          "digest-5", "raw-content-xyz", kTs);
+          kSenderNode, kNetworkId, kChainId, nodo::test::testHash("wrong-genesis"), 5, nodo::test::testHash("hash-5"),
+          nodo::test::testHash("digest-5"), "raw-content-xyz", kTs);
   assert(resp.isValid());
 
   std::string reason;
   const bool ok = nodo::p2p::FinalizedArtifactPayloadParser::validateResponse(
-      resp, kNetworkId, kChainId, kGenesisId, "digest-5", reason);
+      resp, kNetworkId, kChainId, nodo::test::testHash(kGenesisId), nodo::test::testHash("digest-5"), reason);
   assert(!ok);
   assert(reason.find("genesis") != std::string::npos ||
          reason.find("Genesis") != std::string::npos);
@@ -157,14 +157,14 @@ void testResponseGenesisMismatchRejected() {
 void testResponseDigestMismatchRejected() {
   nodo::p2p::FinalizedArtifactResponse resp =
       nodo::p2p::FinalizedArtifactResponse::withArtifact(
-          kSenderNode, kNetworkId, kChainId, kGenesisId, 5, nodo::test::testHash("hash-5"),
-          "digest-5", "raw-content-xyz", kTs);
+          kSenderNode, kNetworkId, kChainId, nodo::test::testHash(kGenesisId), 5, nodo::test::testHash("hash-5"),
+          nodo::test::testHash("digest-5"), "raw-content-xyz", kTs);
   assert(resp.isValid());
 
   std::string reason;
   // Pass a different expected digest — must be rejected.
   const bool ok = nodo::p2p::FinalizedArtifactPayloadParser::validateResponse(
-      resp, kNetworkId, kChainId, kGenesisId, "different-digest", reason);
+      resp, kNetworkId, kChainId, nodo::test::testHash(kGenesisId), nodo::test::testHash("different-digest"), reason);
   assert(!ok);
   assert(reason.find("digest") != std::string::npos ||
          reason.find("Digest") != std::string::npos);
@@ -173,25 +173,25 @@ void testResponseDigestMismatchRejected() {
 void testResponseNetworkMismatchRejected() {
   nodo::p2p::FinalizedArtifactResponse resp =
       nodo::p2p::FinalizedArtifactResponse::withArtifact(
-          kSenderNode, "wrong-network", kChainId, kGenesisId, 5, nodo::test::testHash("hash-5"),
-          "digest-5", "raw-content-xyz", kTs);
+          kSenderNode, "wrong-network", kChainId, nodo::test::testHash(kGenesisId), 5, nodo::test::testHash("hash-5"),
+          nodo::test::testHash("digest-5"), "raw-content-xyz", kTs);
 
   std::string reason;
   const bool ok = nodo::p2p::FinalizedArtifactPayloadParser::validateResponse(
-      resp, kNetworkId, kChainId, kGenesisId, "digest-5", reason);
+      resp, kNetworkId, kChainId, nodo::test::testHash(kGenesisId), nodo::test::testHash("digest-5"), reason);
   assert(!ok);
 }
 
 void testResponseValidStructurePasses() {
   nodo::p2p::FinalizedArtifactResponse resp =
       nodo::p2p::FinalizedArtifactResponse::withArtifact(
-          kSenderNode, kNetworkId, kChainId, kGenesisId, 5, nodo::test::testHash("hash-5"),
-          "digest-5", "raw-content-xyz", kTs);
+          kSenderNode, kNetworkId, kChainId, nodo::test::testHash(kGenesisId), 5, nodo::test::testHash("hash-5"),
+          nodo::test::testHash("digest-5"), "raw-content-xyz", kTs);
   assert(resp.isValid());
 
   std::string reason;
   const bool ok = nodo::p2p::FinalizedArtifactPayloadParser::validateResponse(
-      resp, kNetworkId, kChainId, kGenesisId, "digest-5", reason);
+      resp, kNetworkId, kChainId, nodo::test::testHash(kGenesisId), nodo::test::testHash("digest-5"), reason);
   assert(ok && reason.empty());
 }
 

@@ -1,4 +1,5 @@
 #include "node/ProtectionRewards.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -104,6 +105,18 @@ std::uint16_t networkPenaltyForPolicy(
     return 0;
 }
 
+crypto::Hash256 workSourceDigest(
+    const SecurityScoreRecord& score,
+    const ValidatorRiskAssessment& risk,
+    const ValidatorNetworkPolicy& policy
+) {
+    serialization::CanonicalWriter writer;
+    writer.writeHash(score.digest());
+    writer.writeHash(risk.digest());
+    writer.writeHash(policy.digest());
+    return crypto::taggedHash("AUDIT/WORK-SOURCE", writer.bytes());
+}
+
 utils::Amount scoreWeightedAmount(
     utils::Amount plannedReward,
     std::uint16_t workScore
@@ -158,7 +171,7 @@ ProtectionWorkRecord::ProtectionWorkRecord()
       m_riskPenaltyScore(0),
       m_totalWorkScore(0),
       m_reason(""),
-      m_sourceSecurityDigest("") {}
+      m_sourceSecurityDigest() {}
 
 ProtectionWorkRecord::ProtectionWorkRecord(
     std::string validatorAddress,
@@ -171,7 +184,7 @@ ProtectionWorkRecord::ProtectionWorkRecord(
     std::uint16_t riskPenaltyScore,
     std::uint16_t totalWorkScore,
     std::string reason,
-    std::string sourceSecurityDigest
+    crypto::Hash256 sourceSecurityDigest
 )
     : m_validatorAddress(std::move(validatorAddress)),
       m_blockHeight(blockHeight),
@@ -225,7 +238,7 @@ const std::string& ProtectionWorkRecord::reason() const {
     return m_reason;
 }
 
-const std::string& ProtectionWorkRecord::sourceSecurityDigest() const {
+const crypto::Hash256& ProtectionWorkRecord::sourceSecurityDigest() const {
     return m_sourceSecurityDigest;
 }
 
@@ -237,27 +250,27 @@ bool ProtectionWorkRecord::isValid() const {
            m_totalWorkScore >= NODO_PROTECTION_WORK_SCORE_MIN &&
            m_totalWorkScore <= NODO_PROTECTION_WORK_SCORE_MAX &&
            m_reason == ProtectionRewards::PROTECTION_WORK_REASON &&
-           !m_sourceSecurityDigest.empty();
+           !m_sourceSecurityDigest.isZero();
 }
 
-std::string ProtectionWorkRecord::serialize() const {
-    std::ostringstream oss;
+std::string ProtectionWorkRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_validatorAddress);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt16(m_uptimeScore);
+  writer.writeUInt16(m_correctVoteScore);
+  writer.writeUInt16(m_attackDetectionScore);
+  writer.writeUInt16(m_auditContributionScore);
+  writer.writeUInt16(m_securityScore);
+  writer.writeUInt16(m_riskPenaltyScore);
+  writer.writeUInt16(m_totalWorkScore);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceSecurityDigest);
+  return writer.byteString();
+}
 
-    oss << "ProtectionWorkRecord{"
-        << "validatorAddress=" << m_validatorAddress
-        << ";blockHeight=" << m_blockHeight
-        << ";uptimeScore=" << m_uptimeScore
-        << ";correctVoteScore=" << m_correctVoteScore
-        << ";attackDetectionScore=" << m_attackDetectionScore
-        << ";auditContributionScore=" << m_auditContributionScore
-        << ";securityScore=" << m_securityScore
-        << ";riskPenaltyScore=" << m_riskPenaltyScore
-        << ";totalWorkScore=" << m_totalWorkScore
-        << ";reason=" << m_reason
-        << ";sourceSecurityDigest=" << m_sourceSecurityDigest
-        << "}";
-
-    return oss.str();
+crypto::Hash256 ProtectionWorkRecord::digest() const {
+  return crypto::taggedHash("AUDIT/ProtectionWorkRecord", encode());
 }
 
 ProtectionRewardSettlement::ProtectionRewardSettlement()
@@ -269,8 +282,8 @@ ProtectionRewardSettlement::ProtectionRewardSettlement()
       m_workScore(0),
       m_securityScore(0),
       m_reason(""),
-      m_sourceGrantDigest(""),
-      m_sourceWorkDigest("") {}
+      m_sourceGrantDigest(),
+      m_sourceWorkDigest() {}
 
 ProtectionRewardSettlement::ProtectionRewardSettlement(
     std::string validatorAddress,
@@ -281,8 +294,8 @@ ProtectionRewardSettlement::ProtectionRewardSettlement(
     std::uint16_t workScore,
     std::uint16_t securityScore,
     std::string reason,
-    std::string sourceGrantDigest,
-    std::string sourceWorkDigest
+    crypto::Hash256 sourceGrantDigest,
+    crypto::Hash256 sourceWorkDigest
 )
     : m_validatorAddress(std::move(validatorAddress)),
       m_blockHeight(blockHeight),
@@ -327,11 +340,11 @@ const std::string& ProtectionRewardSettlement::reason() const {
     return m_reason;
 }
 
-const std::string& ProtectionRewardSettlement::sourceGrantDigest() const {
+const crypto::Hash256& ProtectionRewardSettlement::sourceGrantDigest() const {
     return m_sourceGrantDigest;
 }
 
-const std::string& ProtectionRewardSettlement::sourceWorkDigest() const {
+const crypto::Hash256& ProtectionRewardSettlement::sourceWorkDigest() const {
     return m_sourceWorkDigest;
 }
 
@@ -347,27 +360,27 @@ bool ProtectionRewardSettlement::isValid() const {
            m_securityScore >= SECURITY_SCORE_MIN &&
            m_securityScore <= SECURITY_SCORE_MAX &&
            m_reason == ProtectionRewards::PROTECTION_SETTLEMENT_REASON &&
-           !m_sourceGrantDigest.empty() &&
-           !m_sourceWorkDigest.empty();
+           !m_sourceGrantDigest.isZero() &&
+           !m_sourceWorkDigest.isZero();
 }
 
-std::string ProtectionRewardSettlement::serialize() const {
-    std::ostringstream oss;
+std::string ProtectionRewardSettlement::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_validatorAddress);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeInt64(m_plannedReward.rawUnits());
+  writer.writeInt64(m_earnedReward.rawUnits());
+  writer.writeInt64(m_deferredReward.rawUnits());
+  writer.writeUInt16(m_workScore);
+  writer.writeUInt16(m_securityScore);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceGrantDigest);
+  writer.writeHash(m_sourceWorkDigest);
+  return writer.byteString();
+}
 
-    oss << "ProtectionRewardSettlement{"
-        << "validatorAddress=" << m_validatorAddress
-        << ";blockHeight=" << m_blockHeight
-        << ";plannedRewardRawUnits=" << m_plannedReward.rawUnits()
-        << ";earnedRewardRawUnits=" << m_earnedReward.rawUnits()
-        << ";deferredRewardRawUnits=" << m_deferredReward.rawUnits()
-        << ";workScore=" << m_workScore
-        << ";securityScore=" << m_securityScore
-        << ";reason=" << m_reason
-        << ";sourceGrantDigest=" << m_sourceGrantDigest
-        << ";sourceWorkDigest=" << m_sourceWorkDigest
-        << "}";
-
-    return oss.str();
+crypto::Hash256 ProtectionRewardSettlement::digest() const {
+  return crypto::taggedHash("AUDIT/ProtectionRewardSettlement", encode());
 }
 
 ProtectionRewardSummary::ProtectionRewardSummary()
@@ -378,7 +391,7 @@ ProtectionRewardSummary::ProtectionRewardSummary()
       m_deferredTotal(),
       m_beneficiaryCount(0),
       m_reason(ProtectionRewards::NOT_EVALUATED_REASON),
-      m_sourceBudgetDigest("") {}
+      m_sourceBudgetDigest() {}
 
 ProtectionRewardSummary::ProtectionRewardSummary(
     std::string status,
@@ -388,7 +401,7 @@ ProtectionRewardSummary::ProtectionRewardSummary(
     utils::Amount deferredTotal,
     std::uint64_t beneficiaryCount,
     std::string reason,
-    std::string sourceBudgetDigest
+    crypto::Hash256 sourceBudgetDigest
 )
     : m_status(std::move(status)),
       m_blockHeight(blockHeight),
@@ -431,7 +444,7 @@ const std::string& ProtectionRewardSummary::reason() const {
     return m_reason;
 }
 
-const std::string& ProtectionRewardSummary::sourceBudgetDigest() const {
+const crypto::Hash256& ProtectionRewardSummary::sourceBudgetDigest() const {
     return m_sourceBudgetDigest;
 }
 
@@ -451,7 +464,7 @@ bool ProtectionRewardSummary::isValid() const {
         m_deferredTotal.isNegative() ||
         m_earnedTotal + m_deferredTotal != m_plannedTotal ||
         m_reason != ProtectionRewards::PROTECTION_SUMMARY_REASON ||
-        m_sourceBudgetDigest.empty()) {
+        m_sourceBudgetDigest.isZero()) {
         return false;
     }
 
@@ -462,21 +475,21 @@ bool ProtectionRewardSummary::isValid() const {
     return m_beneficiaryCount > 0;
 }
 
-std::string ProtectionRewardSummary::serialize() const {
-    std::ostringstream oss;
+std::string ProtectionRewardSummary::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeInt64(m_plannedTotal.rawUnits());
+  writer.writeInt64(m_earnedTotal.rawUnits());
+  writer.writeInt64(m_deferredTotal.rawUnits());
+  writer.writeUInt64(m_beneficiaryCount);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceBudgetDigest);
+  return writer.byteString();
+}
 
-    oss << "ProtectionRewardSummary{"
-        << "status=" << m_status
-        << ";blockHeight=" << m_blockHeight
-        << ";plannedTotalRawUnits=" << m_plannedTotal.rawUnits()
-        << ";earnedTotalRawUnits=" << m_earnedTotal.rawUnits()
-        << ";deferredTotalRawUnits=" << m_deferredTotal.rawUnits()
-        << ";beneficiaryCount=" << m_beneficiaryCount
-        << ";reason=" << m_reason
-        << ";sourceBudgetDigest=" << m_sourceBudgetDigest
-        << "}";
-
-    return oss.str();
+crypto::Hash256 ProtectionRewardSummary::digest() const {
+  return crypto::taggedHash("AUDIT/ProtectionRewardSummary", encode());
 }
 
 ProtectionWorkRecord ProtectionRewards::buildWorkRecord(
@@ -539,7 +552,7 @@ ProtectionWorkRecord ProtectionRewards::buildWorkRecord(
         riskPenaltyScore,
         clampScore(rawWorkScore),
         PROTECTION_WORK_REASON,
-        score->serialize() + "|" + risk->serialize() + "|" + policy->serialize()
+        workSourceDigest(*score, *risk, *policy)
     );
 }
 
@@ -610,8 +623,8 @@ ProtectionRewardSettlement ProtectionRewards::buildSettlement(
         workRecord.totalWorkScore(),
         workRecord.securityScore(),
         PROTECTION_SETTLEMENT_REASON,
-        grant.serialize(),
-        workRecord.serialize()
+        grant.digest(),
+        workRecord.digest()
     );
 }
 
@@ -671,7 +684,7 @@ ProtectionRewardSummary ProtectionRewards::buildSummary(
         deferredTotal,
         static_cast<std::uint64_t>(settlements.size()),
         PROTECTION_SUMMARY_REASON,
-        budget.serialize()
+        budget.digest()
     );
 }
 
@@ -684,7 +697,7 @@ bool ProtectionRewards::sameWorkRecords(
     }
 
     for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].serialize() != right[index].serialize()) {
+        if (left[index].encode() != right[index].encode()) {
             return false;
         }
     }
@@ -701,7 +714,7 @@ bool ProtectionRewards::sameSettlements(
     }
 
     for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].serialize() != right[index].serialize()) {
+        if (left[index].encode() != right[index].encode()) {
             return false;
         }
     }
@@ -713,7 +726,7 @@ bool ProtectionRewards::sameSummary(
     const ProtectionRewardSummary& left,
     const ProtectionRewardSummary& right
 ) {
-    return left.serialize() == right.serialize();
+    return left.encode() == right.encode();
 }
 
 // ---- RewardEvidenceAuditResult ----
@@ -764,12 +777,13 @@ RewardEvidenceAuditResult ProtectionRewards::auditSettlementEvidence(
         if (!s.isValid()) {
             return RewardEvidenceAuditResult::failed(
                 "protection reward settlement for validator '" +
-                s.validatorAddress() + "' is invalid: " + s.serialize()
+                s.validatorAddress() + "' at block " +
+                std::to_string(s.blockHeight()) + " is invalid"
             );
         }
         // sourceWorkDigest is required by isValid(), but we enforce it
         // explicitly here so the audit produces a specific message.
-        if (s.sourceWorkDigest().empty()) {
+        if (s.sourceWorkDigest().isZero()) {
             return RewardEvidenceAuditResult::failed(
                 "protection reward settlement for validator '" +
                 s.validatorAddress() +

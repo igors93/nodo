@@ -3,6 +3,7 @@
 
 #include "economics/StakeAccount.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -74,10 +75,12 @@ void testIsValid() {
 void testSerializeNonEmpty() {
     StakingRegistry reg;
     reg.setAccount("val-1", StakeAccount("val-1", Amount::fromRawUnits(1'000'000)));
-    const std::string s = reg.serialize();
+    const std::string s = reg.encode();
     assert(!s.empty());
-    assert(s.find("count=1") != std::string::npos);
-    assert(s.find("positionCount=1") != std::string::npos);
+    const StakingRegistry decoded = StakingRegistry::decode(s);
+    assert(decoded.encode() == s);
+    assert(decoded.size() == 1);
+    assert(decoded.positions().size() == 1);
 }
 
 void testAccountsMapIsOrdered() {
@@ -90,7 +93,7 @@ void testAccountsMapIsOrdered() {
 
 void testDepositActivationUnlockWithdrawLifecycle() {
     StakingRegistry reg;
-    reg.deposit("owner-a", "val-a", Amount::fromRawUnits(1'000), 10, false, "tx-deposit");
+    reg.deposit("owner-a", "val-a", Amount::fromRawUnits(1'000), 10, false, nodo::test::testHash("tx-deposit"));
     assert(reg.pendingActivationStake("owner-a", "val-a").rawUnits() == 1'000);
     assert(reg.activeStake("owner-a", "val-a").isZero());
     const std::uint64_t activation =
@@ -107,7 +110,7 @@ void testDepositActivationUnlockWithdrawLifecycle() {
         nodo::node::AccountabilityWindow::kUnbondingSeconds +
         nodo::node::AccountabilityWindow::kFutureBlockSkewSeconds;
     reg.requestUnlock("owner-a", "val-a", Amount::fromRawUnits(400),
-                      unlockHeight, unlockTime, "tx-unlock");
+                      unlockHeight, unlockTime, nodo::test::testHash("tx-unlock"));
     assert(reg.activeStake("owner-a", "val-a").rawUnits() == 600);
     assert(reg.pendingUnbondingStake("owner-a", "val-a").rawUnits() == 400);
     assert(reg.withdrawableStake("owner-a", "val-a", matureHeight - 1,
@@ -118,7 +121,7 @@ void testDepositActivationUnlockWithdrawLifecycle() {
                                  matureTime).rawUnits() == 400);
 
     reg.withdraw("owner-a", "val-a", Amount::fromRawUnits(400),
-                 matureHeight, matureTime, "tx-withdraw");
+                 matureHeight, matureTime, nodo::test::testHash("tx-withdraw"));
     assert(reg.ownedStake("owner-a", "val-a").rawUnits() == 600);
     assert(reg.accountOrDefault("val-a").bondedAmount().rawUnits() == 600);
     assert(reg.lifecycleRecords().size() == 4);

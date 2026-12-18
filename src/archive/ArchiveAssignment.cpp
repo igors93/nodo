@@ -1,6 +1,6 @@
 #include "archive/ArchiveAssignment.hpp"
 
-#include "archive/ArchiveEncoding.hpp"
+#include "crypto/Hash256.hpp"
 #include "serialization/CanonicalWriter.hpp"
 
 #include <map>
@@ -16,13 +16,13 @@ struct Budget {
   std::uint64_t remainingSlots = 0;
 };
 
-std::string rank(std::uint64_t segmentIndex, std::uint32_t replica,
-                 const std::string &assignmentKey) {
+crypto::Hash256 rank(std::uint64_t segmentIndex, std::uint32_t replica,
+                 const crypto::Hash256 &assignmentKey) {
   serialization::CanonicalWriter writer;
   writer.writeUInt64(segmentIndex);
   writer.writeUInt32(replica);
-  writer.writeString(assignmentKey);
-  return hashHex("ARCHIVE/ASSIGN", writer.bytes());
+  writer.writeHash(assignmentKey);
+  return crypto::taggedHash("ARCHIVE/ASSIGN", writer.bytes());
 }
 
 } // namespace
@@ -52,7 +52,7 @@ std::vector<ArchiveSlot> ArchiveAssignmentPlanner::plan(
     for (std::uint32_t replica = 0;
          replica < parameters.archiveReplicationTarget(); ++replica) {
       const ArchiveProviderRecord *best = nullptr;
-      std::string bestRank;
+      crypto::Hash256 bestRank;
       for (const ArchiveProviderRecord *provider : providers) {
         const ArchiveProviderRegistrationFields &fields =
             provider->registration.fields();
@@ -63,7 +63,7 @@ std::vector<ArchiveSlot> ArchiveAssignmentPlanner::plan(
             operators.count(fields.operatorId) != 0) {
           continue;
         }
-        const std::string score =
+        const crypto::Hash256 score =
             rank(segment.segmentIndex(), replica, provider->assignmentKey);
         if (best == nullptr || score < bestRank ||
             (score == bestRank &&

@@ -2,6 +2,7 @@
 #define NODO_ECONOMICS_ARCHIVAL_REWARD_SCHEDULE_HPP
 
 #include "config/HistoryParameters.hpp"
+#include "crypto/Hash256.hpp"
 #include "utils/Amount.hpp"
 
 #include <cstdint>
@@ -39,7 +40,7 @@ struct ArchivalProviderReward {
   std::string providerId;
   std::string operatorId;
   utils::Amount amount;
-  std::string evidenceDigest;
+  crypto::Hash256 evidenceDigest;
 };
 
 struct ArchivalRewardSettlement {
@@ -52,7 +53,7 @@ struct ArchivalRewardSettlement {
   std::vector<ArchivalProviderReward> rewards;
 
   bool isValid() const;
-  std::string digest() const;
+  crypto::Hash256 digest() const;
 };
 
 /*

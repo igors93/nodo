@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_CONTROLLED_ISSUANCE_HPP
 #define NODO_NODE_CONTROLLED_ISSUANCE_HPP
 
+#include "crypto/Hash256.hpp"
 #include "config/NetworkParameters.hpp"
 #include "node/MonetaryFirewall.hpp"
 #include "utils/Amount.hpp"
@@ -25,7 +26,7 @@ public:
                          utils::Amount annualMintLimit,
                          utils::Amount mintedThisEpoch,
                          utils::Amount remainingMintCapacity,
-                         std::string policyId, std::string reason);
+                         crypto::Hash256 policyId, std::string reason);
 
   static InflationEpochSnapshot notEvaluated();
 
@@ -38,12 +39,15 @@ public:
   utils::Amount annualMintLimit() const;
   utils::Amount mintedThisEpoch() const;
   utils::Amount remainingMintCapacity() const;
-  const std::string &policyId() const;
+  const crypto::Hash256&policyId() const;
   const std::string &reason() const;
 
   bool active() const;
   bool isValid() const;
-  std::string serialize() const;
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
+  // H("AUDIT/InflationEpochSnapshot", encode()).
+  crypto::Hash256 digest() const;
 
 private:
   std::string m_status;
@@ -55,7 +59,7 @@ private:
   utils::Amount m_annualMintLimit;
   utils::Amount m_mintedThisEpoch;
   utils::Amount m_remainingMintCapacity;
-  std::string m_policyId;
+  crypto::Hash256 m_policyId;
   std::string m_reason;
 };
 
@@ -64,44 +68,47 @@ public:
   MintAuthorizationRecord();
 
   MintAuthorizationRecord(std::string status, std::uint64_t blockHeight,
-                          std::string authorizationId,
+                          std::optional<crypto::Hash256> authorizationId,
                           utils::Amount authorizedAmount,
                           std::uint64_t activationBlock,
                           std::uint64_t expirationBlock,
                           std::uint32_t requiredApprovalBasisPoints,
                           std::uint64_t timelockBlocks,
-                          std::string governanceDigest, std::string reason,
-                          std::string sourceEpochDigest);
+                          std::optional<crypto::Hash256> governanceDigest, std::string reason,
+                          crypto::Hash256 sourceEpochDigest);
 
   static MintAuthorizationRecord none(const InflationEpochSnapshot &epoch);
 
   const std::string &status() const;
   std::uint64_t blockHeight() const;
-  const std::string &authorizationId() const;
+  const std::optional<crypto::Hash256>&authorizationId() const;
   utils::Amount authorizedAmount() const;
   std::uint64_t activationBlock() const;
   std::uint64_t expirationBlock() const;
   std::uint32_t requiredApprovalBasisPoints() const;
   std::uint64_t timelockBlocks() const;
-  const std::string &governanceDigest() const;
+  const std::optional<crypto::Hash256>&governanceDigest() const;
   const std::string &reason() const;
-  const std::string &sourceEpochDigest() const;
+  const crypto::Hash256&sourceEpochDigest() const;
 
   bool isValid() const;
-  std::string serialize() const;
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
+  // H("AUDIT/MintAuthorizationRecord", encode()).
+  crypto::Hash256 digest() const;
 
 private:
   std::string m_status;
   std::uint64_t m_blockHeight;
-  std::string m_authorizationId;
+  std::optional<crypto::Hash256> m_authorizationId;
   utils::Amount m_authorizedAmount;
   std::uint64_t m_activationBlock;
   std::uint64_t m_expirationBlock;
   std::uint32_t m_requiredApprovalBasisPoints;
   std::uint64_t m_timelockBlocks;
-  std::string m_governanceDigest;
+  std::optional<crypto::Hash256> m_governanceDigest;
   std::string m_reason;
-  std::string m_sourceEpochDigest;
+  crypto::Hash256 m_sourceEpochDigest;
 };
 
 class SupplyExpansionRecord {
@@ -111,9 +118,9 @@ public:
   SupplyExpansionRecord(std::string status, std::uint64_t blockHeight,
                         utils::Amount mintedAmount,
                         std::string recipientAddress,
-                        std::string authorizationId, std::string policyId,
+                        std::optional<crypto::Hash256> authorizationId, crypto::Hash256 policyId,
                         std::string reason,
-                        std::string sourceAuthorizationDigest);
+                        crypto::Hash256 sourceAuthorizationDigest);
 
   static SupplyExpansionRecord
   none(const MintAuthorizationRecord &authorization,
@@ -123,23 +130,26 @@ public:
   std::uint64_t blockHeight() const;
   utils::Amount mintedAmount() const;
   const std::string &recipientAddress() const;
-  const std::string &authorizationId() const;
-  const std::string &policyId() const;
+  const std::optional<crypto::Hash256>&authorizationId() const;
+  const crypto::Hash256&policyId() const;
   const std::string &reason() const;
-  const std::string &sourceAuthorizationDigest() const;
+  const crypto::Hash256&sourceAuthorizationDigest() const;
 
   bool isValid() const;
-  std::string serialize() const;
+  // Canonical bytes of every field, in declaration order.
+  std::string encode() const;
+  // H("AUDIT/SupplyExpansionRecord", encode()).
+  crypto::Hash256 digest() const;
 
 private:
   std::string m_status;
   std::uint64_t m_blockHeight;
   utils::Amount m_mintedAmount;
   std::string m_recipientAddress;
-  std::string m_authorizationId;
-  std::string m_policyId;
+  std::optional<crypto::Hash256> m_authorizationId;
+  crypto::Hash256 m_policyId;
   std::string m_reason;
-  std::string m_sourceAuthorizationDigest;
+  crypto::Hash256 m_sourceAuthorizationDigest;
 };
 
 class ControlledIssuance {
@@ -159,8 +169,6 @@ public:
   static constexpr const char *EPOCH_REWARD_EXPANSION_REASON =
       "CANONICAL_EPOCH_REWARD_EXPANSION";
 
-  static constexpr const char *GOVERNANCE_LOCKED_DIGEST =
-      "GOVERNANCE_LOCKED_FOR_FUTURE_PHASE";
 
   static constexpr const char *NO_RECIPIENT_ADDRESS = "NO_MINT_RECIPIENT";
 
@@ -181,8 +189,8 @@ public:
   static MintAuthorizationRecord
   buildEpochRewardAuthorization(const InflationEpochSnapshot &epoch,
                                 utils::Amount authorizedAmount,
-                                const std::string &authorizationId,
-                                const std::string &rewardEvidenceDigest);
+                                const std::optional<crypto::Hash256>&authorizationId,
+                                const std::optional<crypto::Hash256> &rewardEvidenceDigest);
 
   static SupplyExpansionRecord
   buildEpochRewardExpansion(const MintAuthorizationRecord &authorization,

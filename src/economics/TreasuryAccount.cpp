@@ -1,4 +1,5 @@
 #include "economics/TreasuryAccount.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <limits>
 #include <sstream>
@@ -162,14 +163,19 @@ TreasuryDebitResult TreasuryAccount::tryDebit(utils::Amount amount) const {
       utils::Amount::fromRawUnits(m_balance.rawUnits() - amount.rawUnits()));
 }
 
-std::string TreasuryAccount::serialize() const {
-  std::ostringstream oss;
-  oss << "TreasuryAccount{"
-      << "id=" << m_treasuryId << ";address=" << m_accountAddress
-      << ";balanceRaw=" << m_balance.rawUnits() << ";epoch=" << m_epoch
-      << ";locked=" << (m_locked ? "1" : "0")
-      << ";valid=" << (m_valid ? "1" : "0") << "}";
-  return oss.str();
+std::string TreasuryAccount::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_treasuryId);
+  writer.writeString(m_accountAddress);
+  writer.writeInt64(m_balance.rawUnits());
+  writer.writeUInt64(m_epoch);
+  writer.writeBool(m_locked);
+  writer.writeString(m_lockReason);
+  return writer.byteString();
+}
+
+crypto::Hash256 TreasuryAccount::digest() const {
+  return crypto::taggedHash("ECONOMICS/TreasuryAccount", encode());
 }
 
 } // namespace nodo::economics

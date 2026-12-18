@@ -146,10 +146,7 @@ int runEquivocatingProposerChild(std::size_t nodeIndex, const NodeSpecs &specs,
       std::string gossipPayload;
       if (admitted && seedTransfer.hasSignatureBundle() &&
           !seedTransfer.signatureBundle().signatures().empty()) {
-        gossipPayload = node::PersistentMempoolStore::serializeForGossip(
-            seedTransfer,
-            seedTransfer.signatureBundle().signatures().front().publicKey(),
-            now);
+        gossipPayload = node::PersistentMempoolStore::encodeForGossip(seedTransfer, now);
       }
       if (!gossipPayload.empty()) {
         const p2p::GossipDeliveryReport delivery =

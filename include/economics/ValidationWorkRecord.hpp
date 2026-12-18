@@ -1,6 +1,8 @@
 #ifndef NODO_ECONOMICS_VALIDATION_WORK_RECORD_HPP
 #define NODO_ECONOMICS_VALIDATION_WORK_RECORD_HPP
 
+#include "crypto/Hash256.hpp"
+#include <string_view>
 #include <cstdint>
 #include <string>
 
@@ -55,8 +57,8 @@ public:
         std::uint64_t epoch,
         ValidationWorkType workType,
         ValidationWorkResult result,
-        std::string targetHash,
-        std::string evidenceHash,
+        crypto::Hash256 targetHash,
+        crypto::Hash256 evidenceHash,
         std::uint32_t workWeight,
         std::int64_t timestamp
     );
@@ -65,8 +67,8 @@ public:
     std::uint64_t epoch() const;
     ValidationWorkType workType() const;
     ValidationWorkResult result() const;
-    const std::string& targetHash() const;
-    const std::string& evidenceHash() const;
+    const crypto::Hash256& targetHash() const;
+    const crypto::Hash256& evidenceHash() const;
     std::uint32_t workWeight() const;
     std::int64_t timestamp() const;
 
@@ -81,19 +83,22 @@ public:
 
     bool isValid() const;
 
-    std::string serialize() const;
 
-    static ValidationWorkRecord deserialize(
-        const std::string& serialized
-    );
+    // Canonical bytes of the runtime binary profile (ADR 0016).
+    std::string encode() const;
+    // Throws for anything but the canonical bytes of one valid object.
+    static ValidationWorkRecord decode(std::string_view bytes);
+    // H("VALIDATION-WORK", encode()).
+    crypto::Hash256 deterministicId() const;
+
 
 private:
     std::string m_validatorAddress;
     std::uint64_t m_epoch;
     ValidationWorkType m_workType;
     ValidationWorkResult m_result;
-    std::string m_targetHash;
-    std::string m_evidenceHash;
+    crypto::Hash256 m_targetHash;
+    crypto::Hash256 m_evidenceHash;
     std::uint32_t m_workWeight;
     std::int64_t m_timestamp;
 };

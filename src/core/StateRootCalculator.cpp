@@ -2,9 +2,8 @@
 
 #include "core/MerkleTree.hpp"
 #include "core/ValidatorRegistry.hpp"
-#include "serialization/CanonicalWriter.hpp"
+#include "serialization/ObjectCodec.hpp"
 
-#include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -13,59 +12,43 @@ namespace nodo::core {
 
 namespace {
 
-std::string accountLeafPayload(const AccountState &account) {
-  std::ostringstream oss;
-  oss << "NODO_ACCOUNT_LEAF_V2{"
-      << "address=" << account.address()
-      << ";balance=" << account.balance().rawUnits()
-      << ";nonce=" << account.nonce() << "}";
-  return oss.str();
-}
-
-std::string validatorLeafPayload(const ValidatorRegistryEntry &entry) {
-  std::ostringstream oss;
-  oss << "NODO_VALIDATOR_STAKE_LEAF_V1{"
-      << "address=" << entry.registrationRecord().validatorAddress()
-      << ";weight=" << entry.consensusWeight() << "}";
-  return oss.str();
+std::string domainLeaf(std::string_view domain, std::string_view value) {
+  serialization::CanonicalWriter writer;
+  writer.writeString(domain);
+  writer.writeString(value);
+  return writer.byteString();
 }
 
 } // namespace
 
 crypto::Hash256 StateRootCalculator::addressKey(const std::string &address) {
-  // Addresses are text identifiers. Embedded NUL would alias two distinct
-  // map keys under the historical address-key encoding, so reject it.
   if (address.find('\0') != std::string::npos)
     throw std::invalid_argument("State address contains NUL.");
-  return crypto::sha256(std::string_view(address));
+  serialization::CanonicalWriter writer;
+  serialization::writeAccount(writer, address);
+  return crypto::taggedHash("SMT-KEY", writer.bytes());
 }
 
 crypto::Hash256 StateRootCalculator::accountLeafHash(const AccountState &account) {
-  return MerkleTree::hashLeaf(accountLeafPayload(account));
+  serialization::CanonicalWriter writer;
+  serialization::writeAccount(writer, account.address());
+  writer.writeInt64(account.balance().rawUnits());
+  writer.writeUInt64(account.nonce());
+  return crypto::taggedHash("SMT-LEAF/account", writer.bytes());
 }
 
 crypto::Hash256 StateRootCalculator::validatorLeafHash(
     const ValidatorRegistryEntry &entry) {
-  return MerkleTree::hashLeaf(validatorLeafPayload(entry));
+  serialization::CanonicalWriter writer;
+  serialization::writeAccount(writer,
+                              entry.registrationRecord().validatorAddress());
+  writer.writeUInt64(entry.consensusWeight());
+  return crypto::taggedHash("SMT-LEAF/validator", writer.bytes());
 }
 
 std::optional<crypto::Hash256>
 StateRootCalculator::calculateAccountStateRoot(const AccountStateView &view) {
   return view.stateRoot();
-}
-
-std::string StateRootCalculator::canonicalAccountStatePayload(
-    const AccountStateView &view) {
-  const std::optional<crypto::Hash256> root = calculateAccountStateRoot(view);
-  if (!root.has_value()) {
-    return "";
-  }
-
-  std::ostringstream oss;
-  oss << "NODO_ACCOUNT_STATE_ROOT_V2{";
-  oss << "accountCount=" << view.accountCount()
-      << ";merkleRoot=" << root->toHex() << "}";
-  return oss.str();
 }
 
 std::optional<crypto::Hash256> StateRootCalculator::calculateValidatorStateRoot(
@@ -87,25 +70,16 @@ std::optional<crypto::Hash256> StateRootCalculator::calculateProtocolStateRoot(
   }
 
   std::vector<std::string> leaves;
-  serialization::CanonicalWriter accountLeaf;
-  accountLeaf.writeString("NODO_STATE_DOMAIN_V3");
-  accountLeaf.writeString("accounts");
-  accountLeaf.writeHash(*accountRoot);
-  leaves.push_back(accountLeaf.byteString());
+  leaves.push_back(domainLeaf("accounts", accountRoot->toBytes()));
 
-  for (const auto &[domain, payload] : deterministicDomains) {
-    if (domain.empty() || domain == "accounts" || payload.empty()) {
+  for (const auto &[domain, value] : deterministicDomains) {
+    if (domain.empty() || domain == "accounts" || value.empty()) {
       return std::nullopt;
     }
-
-    serialization::CanonicalWriter domainLeaf;
-    domainLeaf.writeString("NODO_STATE_DOMAIN_V3");
-    domainLeaf.writeString(domain);
-    domainLeaf.writeString(payload);
-    leaves.push_back(domainLeaf.byteString());
+    leaves.push_back(domainLeaf(domain, value));
   }
 
-  return MerkleTree::buildRoot(leaves);
+  return MerkleTree::buildRoot(MerkleKind::STATE_DOMAIN, leaves);
 }
 
 MerkleProof

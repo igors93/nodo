@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_VALIDATOR_CONTAINMENT_DECISION_HPP
 #define NODO_NODE_VALIDATOR_CONTAINMENT_DECISION_HPP
 
+#include "crypto/Hash256.hpp"
 #include "node/ValidatorRiskAssessment.hpp"
 
 #include <cstdint>
@@ -22,7 +23,7 @@ public:
         std::string peerTrustState,
         std::string networkAdmissionState,
         std::string reason,
-        std::string sourceRiskDigest
+        crypto::Hash256 sourceRiskDigest
     );
 
     const std::string& validatorAddress() const;
@@ -33,10 +34,13 @@ public:
     const std::string& peerTrustState() const;
     const std::string& networkAdmissionState() const;
     const std::string& reason() const;
-    const std::string& sourceRiskDigest() const;
+    const crypto::Hash256& sourceRiskDigest() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/ValidatorContainmentDecision", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_validatorAddress;
@@ -47,7 +51,7 @@ private:
     std::string m_peerTrustState;
     std::string m_networkAdmissionState;
     std::string m_reason;
-    std::string m_sourceRiskDigest;
+    crypto::Hash256 m_sourceRiskDigest;
 };
 
 class ValidatorContainmentDecisionBuilder {
@@ -55,7 +59,7 @@ public:
     static constexpr const char* VALIDATOR_CONTAINMENT_DECISION_REASON =
         "VALIDATOR_CONTAINMENT_DECISION";
 
-    static std::string sourceRiskDigest(
+    static crypto::Hash256 sourceRiskDigest(
         const ValidatorRiskAssessment& assessment
     );
 

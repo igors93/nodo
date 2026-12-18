@@ -3,6 +3,7 @@
 
 #include "core/ProtocolLimits.hpp"
 
+#include "crypto/Hash256.hpp"
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -18,7 +19,7 @@ namespace nodo::node {
  * ranges and Proof of Archival (ADR 0014). Every message is a canonical
  * binary payload with a u16 type tag; decoding is strict (exact field order,
  * bounded counts and byte lengths, no trailing bytes). Requests name data
- * only by height, segment index or 64-hex id, never by path. Embedded
+ * only by height, segment index or object ID, never by path. Embedded
  * protocol objects (checkpoints, registrations, challenges, proofs) are
  * bounded opaque bytes here and are decoded and verified by their own
  * strict codecs before use. Nothing in a message is trusted.
@@ -69,19 +70,19 @@ struct CheckpointResponse {
 };
 struct SnapshotManifestRequest {
   std::uint64_t requestId = 0;
-  std::string checkpointId;
+  crypto::Hash256 checkpointId;
 };
 struct SnapshotManifestResponse {
   std::uint64_t requestId = 0;
-  std::string checkpointId;
+  crypto::Hash256 checkpointId;
   std::uint64_t height = 0;
-  std::string snapshotDigest;
+  crypto::Hash256 snapshotDigest;
   std::uint64_t totalBytes = 0;
   std::uint32_t chunkBytes = 0;
 };
 struct SnapshotChunkRequest {
   std::uint64_t requestId = 0;
-  std::string checkpointId;
+  crypto::Hash256 checkpointId;
   std::uint64_t chunkIndex = 0;
 };
 struct SnapshotChunkResponse {
@@ -89,7 +90,7 @@ struct SnapshotChunkResponse {
   std::uint64_t chunkIndex = 0;
   std::uint64_t treeSize = 0;
   std::vector<unsigned char> bytes;
-  std::vector<std::string> proof; // sibling digests, hex
+  std::vector<crypto::Hash256> proof; // sibling digests
 };
 struct HistoryRangeRequest {
   std::uint64_t requestId = 0;

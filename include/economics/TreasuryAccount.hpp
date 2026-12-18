@@ -1,6 +1,7 @@
 #ifndef NODO_ECONOMICS_TREASURY_ACCOUNT_HPP
 #define NODO_ECONOMICS_TREASURY_ACCOUNT_HPP
 
+#include "crypto/Hash256.hpp"
 #include "utils/Amount.hpp"
 
 #include <cstdint>
@@ -83,7 +84,10 @@ public:
     // Caller applies the returned balanceAfter to create a new TreasuryAccount.
     TreasuryDebitResult tryDebit(utils::Amount amount) const;
 
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("ECONOMICS/TreasuryAccount", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_treasuryId;

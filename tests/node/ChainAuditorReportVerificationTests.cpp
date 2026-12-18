@@ -96,7 +96,7 @@ node::RuntimeStateLoadResult genesisLoadWithOneDelta() {
     // supplyBefore must equal genesisSupply to pass SupplyAudit.
     const std::int64_t burnAmount = 100;
     const BurnRecord burn(
-        "burn-audit-test", 1, 0, "fee_pool",
+        nodo::test::testHash("burn-audit-test"), 1, 0, "fee_pool",
         Amount::fromRawUnits(burnAmount),
         "fee burn", BurnType::FEE_BURN
     );

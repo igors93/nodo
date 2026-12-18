@@ -1,6 +1,5 @@
 #include "crypto/Signature.hpp"
 
-#include <sstream>
 #include <utility>
 
 namespace nodo::crypto {
@@ -84,20 +83,6 @@ bool Signature::isValid() const {
     }
 
     return true;
-}
-
-std::string Signature::serialize() const {
-    std::ostringstream oss;
-
-    oss << "Signature{"
-        << "suite=" << cryptoSuiteIdToString(m_suite)
-        << ";domain=" << signingDomainToString(m_domain)
-        << ";algorithm=" << cryptoAlgorithmToString(m_algorithm)
-        << ";publicKey=" << m_publicKey.serialize()
-        << ";signatureHex=" << m_signatureHex
-        << "}";
-
-    return oss.str();
 }
 
 bool Signature::isSafeSignatureHex(

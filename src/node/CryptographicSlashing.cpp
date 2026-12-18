@@ -1,4 +1,5 @@
 #include "node/CryptographicSlashing.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
 #include <map>
@@ -9,10 +10,6 @@
 namespace nodo::node {
 
 namespace {
-
-const char* noCryptographicSlashingEvidenceDigest() {
-    return "NO_CRYPTOGRAPHIC_SLASHING_EVIDENCE";
-}
 
 bool votesConflict(
     const consensus::ValidatorVoteRecord& left,
@@ -26,15 +23,24 @@ bool votesConflict(
             left.decision() != right.decision());
 }
 
-std::string orderedDigest(
-    const std::string& left,
-    const std::string& right
+crypto::Hash256 conflictDigest(
+    const crypto::Hash256& first,
+    const crypto::Hash256& second
 ) {
-    if (left <= right) {
-        return left + "|conflict=" + right;
-    }
+    serialization::CanonicalWriter writer;
+    writer.writeHash(first);
+    writer.writeHash(second);
+    return crypto::taggedHash("AUDIT/VOTE-CONFLICT", writer.bytes());
+}
 
-    return right + "|conflict=" + left;
+// As for risk evidence: the penalties, or the evidence when none applies.
+crypto::Hash256 penaltyDigest(
+    const std::vector<CryptographicSlashingEvidenceRecord>& evidence,
+    const std::vector<StakePenaltyRecord>& penalties
+) {
+    return penalties.empty()
+        ? serialization::listDigest("AUDIT/CRYPTOGRAPHIC-EVIDENCE", evidence)
+        : serialization::listDigest("AUDIT/STAKE-PENALTIES", penalties);
 }
 
 utils::Amount lockedStakeForValidator(
@@ -98,8 +104,11 @@ std::vector<CryptographicSlashingEvidenceRecord> buildEvidenceRecordsInternal(
                 continue;
             }
 
-            const std::string leftDigest = left.serialize();
-            const std::string rightDigest = right.serialize();
+            crypto::Hash256 firstDigest = left.deterministicId();
+            crypto::Hash256 secondDigest = right.deterministicId();
+            if (secondDigest < firstDigest) {
+                std::swap(firstDigest, secondDigest);
+            }
 
             records.emplace_back(
                 left.validatorAddress(),
@@ -108,10 +117,10 @@ std::vector<CryptographicSlashingEvidenceRecord> buildEvidenceRecordsInternal(
                 CryptographicSlashing::DOUBLE_VOTE_EVIDENCE_TYPE,
                 CryptographicSlashing::DOUBLE_VOTE_SEVERITY_SCORE,
                 CryptographicSlashing::DOUBLE_VOTE_PENALTY_BASIS_POINTS,
-                leftDigest <= rightDigest ? leftDigest : rightDigest,
-                leftDigest <= rightDigest ? rightDigest : leftDigest,
+                firstDigest,
+                secondDigest,
                 CryptographicSlashing::DOUBLE_VOTE_REASON,
-                orderedDigest(leftDigest, rightDigest)
+                conflictDigest(firstDigest, secondDigest)
             );
         }
     }
@@ -128,10 +137,10 @@ CryptographicSlashingEvidenceRecord::CryptographicSlashingEvidenceRecord()
       m_evidenceType(""),
       m_severityScore(0),
       m_penaltyBasisPoints(0),
-      m_firstVoteDigest(""),
-      m_secondVoteDigest(""),
+      m_firstVoteDigest(),
+      m_secondVoteDigest(),
       m_reason(""),
-      m_sourceEvidenceDigest("") {}
+      m_sourceEvidenceDigest() {}
 
 CryptographicSlashingEvidenceRecord::CryptographicSlashingEvidenceRecord(
     std::string validatorAddress,
@@ -140,10 +149,10 @@ CryptographicSlashingEvidenceRecord::CryptographicSlashingEvidenceRecord(
     std::string evidenceType,
     std::uint16_t severityScore,
     std::uint32_t penaltyBasisPoints,
-    std::string firstVoteDigest,
-    std::string secondVoteDigest,
+    crypto::Hash256 firstVoteDigest,
+    crypto::Hash256 secondVoteDigest,
     std::string reason,
-    std::string sourceEvidenceDigest
+    crypto::Hash256 sourceEvidenceDigest
 )
     : m_validatorAddress(std::move(validatorAddress)),
       m_blockHeight(blockHeight),
@@ -162,10 +171,10 @@ std::uint64_t CryptographicSlashingEvidenceRecord::round() const { return m_roun
 const std::string& CryptographicSlashingEvidenceRecord::evidenceType() const { return m_evidenceType; }
 std::uint16_t CryptographicSlashingEvidenceRecord::severityScore() const { return m_severityScore; }
 std::uint32_t CryptographicSlashingEvidenceRecord::penaltyBasisPoints() const { return m_penaltyBasisPoints; }
-const std::string& CryptographicSlashingEvidenceRecord::firstVoteDigest() const { return m_firstVoteDigest; }
-const std::string& CryptographicSlashingEvidenceRecord::secondVoteDigest() const { return m_secondVoteDigest; }
+const crypto::Hash256& CryptographicSlashingEvidenceRecord::firstVoteDigest() const { return m_firstVoteDigest; }
+const crypto::Hash256& CryptographicSlashingEvidenceRecord::secondVoteDigest() const { return m_secondVoteDigest; }
 const std::string& CryptographicSlashingEvidenceRecord::reason() const { return m_reason; }
-const std::string& CryptographicSlashingEvidenceRecord::sourceEvidenceDigest() const { return m_sourceEvidenceDigest; }
+const crypto::Hash256& CryptographicSlashingEvidenceRecord::sourceEvidenceDigest() const { return m_sourceEvidenceDigest; }
 
 bool CryptographicSlashingEvidenceRecord::isValid() const {
     return !m_validatorAddress.empty() &&
@@ -176,28 +185,30 @@ bool CryptographicSlashingEvidenceRecord::isValid() const {
            m_severityScore <= 1000 &&
            m_penaltyBasisPoints > 0 &&
            m_penaltyBasisPoints <= 10000 &&
-           !m_firstVoteDigest.empty() &&
-           !m_secondVoteDigest.empty() &&
+           !m_firstVoteDigest.isZero() &&
+           !m_secondVoteDigest.isZero() &&
            m_firstVoteDigest != m_secondVoteDigest &&
            m_reason == CryptographicSlashing::DOUBLE_VOTE_REASON &&
-           !m_sourceEvidenceDigest.empty();
+           !m_sourceEvidenceDigest.isZero();
 }
 
-std::string CryptographicSlashingEvidenceRecord::serialize() const {
-    std::ostringstream oss;
-    oss << "CryptographicSlashingEvidenceRecord{"
-        << "validatorAddress=" << m_validatorAddress
-        << ";blockHeight=" << m_blockHeight
-        << ";round=" << m_round
-        << ";evidenceType=" << m_evidenceType
-        << ";severityScore=" << m_severityScore
-        << ";penaltyBasisPoints=" << m_penaltyBasisPoints
-        << ";firstVoteDigest=" << m_firstVoteDigest
-        << ";secondVoteDigest=" << m_secondVoteDigest
-        << ";reason=" << m_reason
-        << ";sourceEvidenceDigest=" << m_sourceEvidenceDigest
-        << "}";
-    return oss.str();
+std::string CryptographicSlashingEvidenceRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_validatorAddress);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt64(m_round);
+  writer.writeString(m_evidenceType);
+  writer.writeUInt16(m_severityScore);
+  writer.writeUInt32(m_penaltyBasisPoints);
+  writer.writeHash(m_firstVoteDigest);
+  writer.writeHash(m_secondVoteDigest);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceEvidenceDigest);
+  return writer.byteString();
+}
+
+crypto::Hash256 CryptographicSlashingEvidenceRecord::digest() const {
+  return crypto::taggedHash("AUDIT/CryptographicSlashingEvidenceRecord", encode());
 }
 
 StakePenaltyRecord::StakePenaltyRecord()
@@ -208,7 +219,7 @@ StakePenaltyRecord::StakePenaltyRecord()
       m_lockedStakeAfter(),
       m_evidenceCount(0),
       m_reason(""),
-      m_sourceEvidenceDigest("") {}
+      m_sourceEvidenceDigest() {}
 
 StakePenaltyRecord::StakePenaltyRecord(
     std::string validatorAddress,
@@ -218,7 +229,7 @@ StakePenaltyRecord::StakePenaltyRecord(
     utils::Amount lockedStakeAfter,
     std::uint64_t evidenceCount,
     std::string reason,
-    std::string sourceEvidenceDigest
+    crypto::Hash256 sourceEvidenceDigest
 )
     : m_validatorAddress(std::move(validatorAddress)),
       m_blockHeight(blockHeight),
@@ -236,7 +247,7 @@ utils::Amount StakePenaltyRecord::penaltyAmount() const { return m_penaltyAmount
 utils::Amount StakePenaltyRecord::lockedStakeAfter() const { return m_lockedStakeAfter; }
 std::uint64_t StakePenaltyRecord::evidenceCount() const { return m_evidenceCount; }
 const std::string& StakePenaltyRecord::reason() const { return m_reason; }
-const std::string& StakePenaltyRecord::sourceEvidenceDigest() const { return m_sourceEvidenceDigest; }
+const crypto::Hash256& StakePenaltyRecord::sourceEvidenceDigest() const { return m_sourceEvidenceDigest; }
 
 bool StakePenaltyRecord::isValid() const {
     return !m_validatorAddress.empty() &&
@@ -248,22 +259,24 @@ bool StakePenaltyRecord::isValid() const {
            m_lockedStakeAfter == m_lockedStakeBefore - m_penaltyAmount &&
            m_evidenceCount > 0 &&
            m_reason == CryptographicSlashing::STAKE_PENALTY_REASON &&
-           !m_sourceEvidenceDigest.empty();
+           !m_sourceEvidenceDigest.isZero();
 }
 
-std::string StakePenaltyRecord::serialize() const {
-    std::ostringstream oss;
-    oss << "StakePenaltyRecord{"
-        << "validatorAddress=" << m_validatorAddress
-        << ";blockHeight=" << m_blockHeight
-        << ";lockedStakeBeforeRawUnits=" << m_lockedStakeBefore.rawUnits()
-        << ";penaltyAmountRawUnits=" << m_penaltyAmount.rawUnits()
-        << ";lockedStakeAfterRawUnits=" << m_lockedStakeAfter.rawUnits()
-        << ";evidenceCount=" << m_evidenceCount
-        << ";reason=" << m_reason
-        << ";sourceEvidenceDigest=" << m_sourceEvidenceDigest
-        << "}";
-    return oss.str();
+std::string StakePenaltyRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_validatorAddress);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeInt64(m_lockedStakeBefore.rawUnits());
+  writer.writeInt64(m_penaltyAmount.rawUnits());
+  writer.writeInt64(m_lockedStakeAfter.rawUnits());
+  writer.writeUInt64(m_evidenceCount);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceEvidenceDigest);
+  return writer.byteString();
+}
+
+crypto::Hash256 StakePenaltyRecord::digest() const {
+  return crypto::taggedHash("AUDIT/StakePenaltyRecord", encode());
 }
 
 CryptographicSlashingSummary::CryptographicSlashingSummary()
@@ -274,7 +287,7 @@ CryptographicSlashingSummary::CryptographicSlashingSummary()
       m_maxSeverityScore(0),
       m_penaltyTotal(),
       m_reason(CryptographicSlashing::NOT_EVALUATED_REASON),
-      m_sourcePenaltyDigest("") {}
+      m_sourcePenaltyDigest() {}
 
 CryptographicSlashingSummary::CryptographicSlashingSummary(
     std::string status,
@@ -284,7 +297,7 @@ CryptographicSlashingSummary::CryptographicSlashingSummary(
     std::uint16_t maxSeverityScore,
     utils::Amount penaltyTotal,
     std::string reason,
-    std::string sourcePenaltyDigest
+    crypto::Hash256 sourcePenaltyDigest
 )
     : m_status(std::move(status)),
       m_blockHeight(blockHeight),
@@ -306,7 +319,7 @@ std::uint64_t CryptographicSlashingSummary::slashableEvidenceCount() const { ret
 std::uint16_t CryptographicSlashingSummary::maxSeverityScore() const { return m_maxSeverityScore; }
 utils::Amount CryptographicSlashingSummary::penaltyTotal() const { return m_penaltyTotal; }
 const std::string& CryptographicSlashingSummary::reason() const { return m_reason; }
-const std::string& CryptographicSlashingSummary::sourcePenaltyDigest() const { return m_sourcePenaltyDigest; }
+const crypto::Hash256& CryptographicSlashingSummary::sourcePenaltyDigest() const { return m_sourcePenaltyDigest; }
 
 bool CryptographicSlashingSummary::active() const {
     return m_status == "ACTIVE" && isValid();
@@ -335,25 +348,27 @@ bool CryptographicSlashingSummary::isValid() const {
         return m_slashableEvidenceCount == 0 &&
             m_maxSeverityScore == 0 &&
             m_penaltyTotal.isZero() &&
-            m_sourcePenaltyDigest == noCryptographicSlashingEvidenceDigest();
+            m_sourcePenaltyDigest == penaltyDigest({}, {});
     }
 
-    return !m_sourcePenaltyDigest.empty();
+    return !m_sourcePenaltyDigest.isZero();
 }
 
-std::string CryptographicSlashingSummary::serialize() const {
-    std::ostringstream oss;
-    oss << "CryptographicSlashingSummary{"
-        << "status=" << m_status
-        << ";blockHeight=" << m_blockHeight
-        << ";evidenceCount=" << m_evidenceCount
-        << ";slashableEvidenceCount=" << m_slashableEvidenceCount
-        << ";maxSeverityScore=" << m_maxSeverityScore
-        << ";penaltyTotalRawUnits=" << m_penaltyTotal.rawUnits()
-        << ";reason=" << m_reason
-        << ";sourcePenaltyDigest=" << m_sourcePenaltyDigest
-        << "}";
-    return oss.str();
+std::string CryptographicSlashingSummary::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt64(m_evidenceCount);
+  writer.writeUInt64(m_slashableEvidenceCount);
+  writer.writeUInt16(m_maxSeverityScore);
+  writer.writeInt64(m_penaltyTotal.rawUnits());
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourcePenaltyDigest);
+  return writer.byteString();
+}
+
+crypto::Hash256 CryptographicSlashingSummary::digest() const {
+  return crypto::taggedHash("AUDIT/CryptographicSlashingSummary", encode());
 }
 
 std::vector<CryptographicSlashingEvidenceRecord> CryptographicSlashing::buildEvidenceRecords(
@@ -399,12 +414,10 @@ std::vector<StakePenaltyRecord> CryptographicSlashing::buildStakePenaltyRecords(
 
         std::uint64_t blockHeight = 0;
         std::uint32_t maxPenaltyBasisPoints = 0;
-        std::ostringstream digest;
 
         for (const CryptographicSlashingEvidenceRecord& record : records) {
             blockHeight = std::max(blockHeight, record.blockHeight());
             maxPenaltyBasisPoints = std::max(maxPenaltyBasisPoints, record.penaltyBasisPoints());
-            digest << record.serialize();
         }
 
         const utils::Amount lockedStake =
@@ -431,7 +444,7 @@ std::vector<StakePenaltyRecord> CryptographicSlashing::buildStakePenaltyRecords(
             lockedStake - penalty,
             static_cast<std::uint64_t>(records.size()),
             STAKE_PENALTY_REASON,
-            digest.str()
+            serialization::listDigest("AUDIT/CRYPTOGRAPHIC-EVIDENCE", records)
         );
     }
 
@@ -459,30 +472,13 @@ CryptographicSlashingSummary CryptographicSlashing::buildSummary(
     }
 
     utils::Amount penaltyTotal;
-    std::ostringstream digest;
 
     for (const StakePenaltyRecord& penalty : penaltyRecords) {
         if (!penalty.isValid()) {
             throw std::invalid_argument("Cannot summarize invalid stake penalty record.");
         }
         penaltyTotal = penaltyTotal + penalty.penaltyAmount();
-        digest << penalty.serialize();
     }
-
-    if (penaltyRecords.empty()) {
-        for (const CryptographicSlashingEvidenceRecord& record : evidenceRecords) {
-            digest << record.serialize();
-        }
-    }
-
-    if (digest.str().empty()) {
-        digest << "NO_CRYPTOGRAPHIC_SLASHING_EVIDENCE";
-    }
-
-    const std::string sourcePenaltyDigest =
-        digest.str().empty()
-            ? noCryptographicSlashingEvidenceDigest()
-            : digest.str();
 
     return CryptographicSlashingSummary(
         "ACTIVE",
@@ -492,7 +488,7 @@ CryptographicSlashingSummary CryptographicSlashing::buildSummary(
         maxSeverity,
         penaltyTotal,
         SLASHING_SUMMARY_REASON,
-        sourcePenaltyDigest
+        penaltyDigest(evidenceRecords, penaltyRecords)
     );
 }
 
@@ -505,7 +501,7 @@ bool CryptographicSlashing::sameEvidenceRecords(
     }
 
     for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].serialize() != right[index].serialize()) {
+        if (left[index].encode() != right[index].encode()) {
             return false;
         }
     }
@@ -522,7 +518,7 @@ bool CryptographicSlashing::sameStakePenaltyRecords(
     }
 
     for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].serialize() != right[index].serialize()) {
+        if (left[index].encode() != right[index].encode()) {
             return false;
         }
     }
@@ -534,7 +530,7 @@ bool CryptographicSlashing::sameSummary(
     const CryptographicSlashingSummary& left,
     const CryptographicSlashingSummary& right
 ) {
-    return left.serialize() == right.serialize();
+    return left.encode() == right.encode();
 }
 
 } // namespace nodo::node

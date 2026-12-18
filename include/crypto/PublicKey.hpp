@@ -2,8 +2,10 @@
 #define NODO_CRYPTO_PUBLIC_KEY_HPP
 
 #include "crypto/CryptoAlgorithm.hpp"
+#include "crypto/Hash256.hpp"
 
 #include <string>
+#include <vector>
 
 namespace nodo::crypto {
 
@@ -22,11 +24,23 @@ public:
 
     bool isValid() const;
 
-    /* A short fingerprint for display and lookup. */
-    std::string fingerprint() const;
+    /* H("KEY", encode()): a typed identifier of this exact key. */
+    Hash256 fingerprint() const;
 
-    /* Serialize deterministically before hashing or signing. */
-    std::string serialize() const;
+    /*
+     * Raw key bytes. Development-only algorithms may carry arbitrary text,
+     * whose characters are the bytes.
+     */
+    std::vector<unsigned char> materialBytes() const;
+    static PublicKey fromMaterialBytes(
+        CryptoAlgorithm algorithm,
+        const std::vector<unsigned char>& bytes
+    );
+
+    /* Canonical bytes: algorithm tag || u32 length || raw key bytes. */
+    std::string encode() const;
+
+    bool operator==(const PublicKey&) const = default;
 
 private:
     CryptoAlgorithm m_algorithm;

@@ -116,7 +116,7 @@ std::string MempoolEntry::serialize() const {
 
   oss << "MempoolEntry{"
       << "acceptedAt=" << m_acceptedAt << ";priorityFeeRaw=" << priorityFeeRaw()
-      << ";transaction=" << m_transaction.serialize() << "}";
+      << ";transactionId=" << m_transaction.id().toHex() << "}";
 
   return oss.str();
 }
@@ -328,7 +328,7 @@ MempoolAdmissionResult Mempool::admitTransaction(
     return MempoolAdmissionResult::duplicate(transaction.id());
   }
 
-  std::size_t incomingSize = transaction.serialize().size();
+  std::size_t incomingSize = transaction.encode().size();
   if (incomingSize > m_config.maxTransactionSizeBytes()) {
     return MempoolAdmissionResult::rejected(
         MempoolAdmissionStatus::TRANSACTION_TOO_LARGE,
@@ -380,7 +380,7 @@ MempoolAdmissionResult Mempool::admitTransaction(
 
     replacesExistingTransaction = true;
     replacedTransactionSize =
-        existingEntry->second.transaction().serialize().size();
+        existingEntry->second.transaction().encode().size();
   }
 
   if (!replacesExistingTransaction &&
@@ -412,7 +412,7 @@ MempoolAdmissionResult Mempool::admitTransaction(
         lowestFee = fee;
         lowestFeeTxId = id;
         oldestAcceptedAt = entry.acceptedAt();
-        lowestFeeTxSize = entry.transaction().serialize().size();
+        lowestFeeTxSize = entry.transaction().encode().size();
       }
     }
 
@@ -482,7 +482,7 @@ bool Mempool::removeTransaction(const crypto::Hash256 &transactionId) {
   utils::log(utils::LogLevel::DEBUG, "Mempool") << "Mempool::removeTransaction called for " << transactionId.toHex()
             << std::endl;
 
-  m_currentMempoolSizeBytes -= found->second.transaction().serialize().size();
+  m_currentMempoolSizeBytes -= found->second.transaction().encode().size();
   removeIndexesForEntry(found->second);
   m_entriesById.erase(found);
 
@@ -736,7 +736,7 @@ bool Mempool::isValid(const crypto::CryptoPolicy &policy,
         indexed->second != transactionId) {
       return false;
     }
-    calculatedSize += entry.transaction().serialize().size();
+    calculatedSize += entry.transaction().encode().size();
   }
 
   if (m_currentMempoolSizeBytes != calculatedSize) {

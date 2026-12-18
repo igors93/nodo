@@ -1,7 +1,7 @@
 #include "crypto/Bls12381SignatureProvider.hpp"
 
 #include "crypto/Hex.hpp"
-#include "crypto/SigningPayload.hpp"
+#include "crypto/SigningDomain.hpp"
 #include "crypto/SecureMemory.hpp"
 
 #include <blst.h>
@@ -40,15 +40,13 @@ std::vector<unsigned char> requireHexBytes(
     return hexDecode(hex);
 }
 
+// The exact bytes a key signs: the 32-byte domain digest of the payload.
 std::string bindMessage(
     const std::string& message,
     SigningDomain domain
 ) {
-    return SigningPayload(
-        CryptoSuiteId::NODO_CRYPTO_SUITE_V1,
-        domain,
-        message
-    ).canonicalMessage();
+    const Hash256 digest = signingDigest(domain, message);
+    return std::string(digest.bytes().begin(), digest.bytes().end());
 }
 
 std::string blsDst(

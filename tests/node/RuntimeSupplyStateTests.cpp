@@ -17,7 +17,7 @@ nodo::economics::BurnRecord feeBurn(
     std::uint64_t blockHeight
 ) {
     return nodo::economics::BurnRecord(
-        id, blockHeight, 0, "nodo_fee_pool",
+        nodo::test::testHash(id), blockHeight, 0, "nodo_fee_pool",
         Amount::fromRawUnits(rawUnits),
         "fee burn", nodo::economics::BurnType::FEE_BURN
     );

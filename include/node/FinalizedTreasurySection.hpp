@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_FINALIZED_TREASURY_SECTION_HPP
 #define NODO_NODE_FINALIZED_TREASURY_SECTION_HPP
 
+#include "crypto/Hash256.hpp"
 #include "economics/TreasuryExecutionEvidence.hpp"
 #include "economics/TreasurySpendRecord.hpp"
 #include "utils/Amount.hpp"
@@ -60,7 +61,8 @@ public:
     bool isValid() const;
     const std::string& rejectionReason() const;
 
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
 
 private:
     std::vector<economics::TreasuryExecutionEvidence> m_executionEvidence;

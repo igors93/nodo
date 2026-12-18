@@ -184,7 +184,7 @@ void testGateRejectsSupplyDeltaWithMismatchedBlockHash() {
         Amount::fromRawUnits(950),
         {},
         {nodo::economics::BurnRecord(
-            "burn-mismatch", 5, 2,  // epoch=2, but delta epoch=1 â†’ mismatch
+            nodo::test::testHash("burn-mismatch"), 5, 2,  // epoch=2, but delta epoch=1 â†’ mismatch
             "nodo_fee_pool",
             Amount::fromRawUnits(50),
             "fee", nodo::economics::BurnType::FEE_BURN
@@ -207,10 +207,10 @@ void testGatePreservesUnauthorizedMintStatus() {
             Amount::fromRawUnits(1000000)
         );
     const nodo::economics::MintRecord mintRecord(
-        "reg-mint-001", "missing-auth-id", "nodo1reg001",
+        nodo::test::testHash("reg-mint-001"), nodo::test::testHash("missing-auth-id"), "nodo1reg001",
         Amount::fromRawUnits(100),
         nodo::economics::MintReason::GENESIS_ALLOCATION,
-        1, 5, nodo::test::testHashText("reg-hash-A"), 1900000001
+        1, 5, nodo::test::testHash("reg-hash-A"), 1900000001
     );
     const nodo::economics::SupplyDelta delta(
         5, nodo::test::testHash("reg-hash-A"), 1,

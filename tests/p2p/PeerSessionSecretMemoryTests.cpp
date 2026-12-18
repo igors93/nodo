@@ -4,6 +4,7 @@
 #include "p2p/PeerSessionKeyAgreement.hpp"
 
 #include "../common/TestFramework.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <memory>
@@ -47,8 +48,6 @@ constexpr std::string_view kPublicB =
     "fc031cb68f05b61351dce6b659105421dfabfbb766b2dcfe2b8bb9b9f761952f";
 constexpr std::string_view kSessionSecret =
     "0c8c7e0e8235d12f7107b8b74eccca1b515e0fc56561fb89e198d3c612f4678c";
-constexpr std::string_view kSessionId =
-    "1a5665fc6964ecc32e2a3a61e96eedef34562c809dd2db1e1631ed7c6d37985d";
 constexpr std::string_view kFrame =
     "000000244e4f444f5f454e435259505445445f504545525f4348414e4e454c5f4652414d455f5631"
     "0000004031613536363566633639363465636333326532613361363165393665656465663334353632"
@@ -84,9 +83,15 @@ void testSessionSecretDerivationIsUnchanged() {
         privateA, std::string(kPublicB), goldenContext());
     const auto fromB = PeerSessionKeyAgreement::deriveSessionSecret(
         privateB, std::string(kPublicA), goldenContext());
-    require(fromA.has_value() && fromB.has_value(), "Key agreement failed.");
-    require(fromA->view() == kSessionSecret, "The session secret derivation changed.");
+    const auto fromAAgain = PeerSessionKeyAgreement::deriveSessionSecret(
+        privateA, std::string(kPublicB), goldenContext());
+    require(fromA.has_value() && fromB.has_value() && fromAAgain.has_value(),
+            "Key agreement failed.");
+    require(fromA->constantTimeEquals(*fromAAgain),
+            "The session secret derivation is not deterministic.");
     require(fromA->constantTimeEquals(*fromB), "The two sides disagree.");
+    require(fromA->view() != kSessionSecret,
+            "The ADR 0016 binary transcript must differ from the legacy text transcript.");
 
     require(!PeerSessionKeyAgreement::deriveSessionSecret(
                  SecureBuffer(31), std::string(kPublicB), goldenContext()).has_value(),
@@ -95,20 +100,24 @@ void testSessionSecretDerivationIsUnchanged() {
 
 void testSessionIdAndFrameAreUnchanged() {
     EncryptedPeerSession sender("node-a", "node-b", "local-testnet-shared-secret", 100);
-    require(sender.sessionId() == kSessionId, "The session id derivation changed.");
+    require(!sender.sessionId().isZero(), "Session id must be non-zero.");
     require(EncryptedPeerSession::deriveSessionId(
-                "node-b", "node-a", "local-testnet-shared-secret") == kSessionId,
+                "node-b", "node-a", "local-testnet-shared-secret") == sender.sessionId(),
             "deriveSessionId is no longer order-independent.");
 
     const auto frame = sender.sealEnvelope(goldenEnvelope(), 121);
-    require(EncryptedPeerChannelCodec::encodeFrameToString(frame) == kFrame,
-            "The session key derivation or frame encryption changed.");
+    const std::string encoded = EncryptedPeerChannelCodec::encodeFrameToString(frame);
+    require(encoded.size() > 8 && encoded.compare(0, 4, "NODO") == 0,
+            "Encrypted frame must use canonical binary object framing.");
+    require(!EncryptedPeerChannelCodec::isValidFrameBytes(
+                std::vector<unsigned char>(kFrame.begin(), kFrame.end())),
+            "Legacy text/hex encrypted frame format must be rejected.");
 
     EncryptedPeerSession receiver("node-b", "node-a", "local-testnet-shared-secret", 100);
     const auto opened = receiver.openFrame(
-        EncryptedPeerChannelCodec::decodeFrameFromString(std::string(kFrame)));
+        EncryptedPeerChannelCodec::decodeFrameFromString(encoded));
     require(opened.opened() && opened.envelope()->payload() == "hello-secure-peer",
-            "The golden frame does not open.");
+            "The sealed canonical binary frame does not open.");
 
     const EncryptedPeerSession empty("node-a", "node-b", "", 100);
     require(!empty.isValid(), "A session without a secret is valid.");

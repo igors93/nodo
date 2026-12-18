@@ -2,6 +2,7 @@
 #define NODO_ARCHIVE_ARCHIVAL_CHALLENGE_HPP
 
 #include "archive/ArchiveAssignment.hpp"
+#include "crypto/Hash256.hpp"
 #include "archive/ArchiveSegment.hpp"
 #include "config/HistoryParameters.hpp"
 
@@ -15,11 +16,11 @@ struct ArchivalChallengeFields {
   std::string chainId;
   std::string providerId;
   std::uint64_t segmentIndex = 0;
-  std::string segmentId;
+  crypto::Hash256 segmentId;
   std::uint64_t pieceCount = 0;
   std::uint64_t round = 0;
   std::uint64_t seedHeight = 0;
-  std::string seedBlockHash;
+  crypto::Hash256 seedBlockHash;
   std::uint64_t issueHeight = 0;
   std::uint64_t deadlineHeight = 0;
   std::vector<std::uint64_t> sampleIndices;
@@ -41,7 +42,6 @@ struct ArchivalChallengeFields {
  */
 class ArchivalChallenge {
 public:
-  static constexpr const char *SCHEMA = "NODO_ARCHIVAL_CHALLENGE_V1";
   static constexpr std::size_t kMaxEncodedBytes = 8192;
 
   ArchivalChallenge();
@@ -51,23 +51,23 @@ public:
                                   const std::string &providerId,
                                   const ArchiveSegmentCommitment &segment,
                                   std::uint64_t round,
-                                  const std::string &seedBlockHash);
+                                  const crypto::Hash256 &seedBlockHash);
 
   // Every slot of the round, in slot order.
   static std::vector<ArchivalChallenge>
   forRound(const config::HistoryParameters &parameters,
            const std::vector<ArchiveSlot> &slots,
            const std::vector<ArchiveSegmentCommitment> &segments,
-           std::uint64_t round, const std::string &seedBlockHash);
+           std::uint64_t round, const crypto::Hash256 &seedBlockHash);
 
-  static std::vector<std::uint64_t> sampleIndices(const std::string &seedHex,
+  static std::vector<std::uint64_t> sampleIndices(const crypto::Hash256 &seed,
                                                   std::uint64_t pieceCount,
                                                   std::uint32_t samples);
 
   const ArchivalChallengeFields &fields() const;
   bool isStructurallyValid() const;
-  std::string seed() const;
-  std::string challengeId() const;
+  crypto::Hash256 seed() const;
+  crypto::Hash256 challengeId() const;
   std::vector<unsigned char> encode() const;
   static ArchivalChallenge decode(const std::vector<unsigned char> &bytes);
 

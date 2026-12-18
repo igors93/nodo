@@ -193,9 +193,9 @@ TreasurySectionValidationResult FinalizedTreasurySectionValidator::validate(
             return TreasurySectionValidationResult::evidenceSpendMismatch(
                 i,
                 "evidence[" + std::to_string(i) + "].spendRecord.spendId='" +
-                ev.spendRecord().spendId() +
+                ev.spendRecord().spendId().toHex() +
                 "' does not match spendRecords[" + std::to_string(i) +
-                "].spendId='" + rec.spendId() + "'."
+                "].spendId='" + rec.spendId().toHex() + "'."
             );
         }
     }

@@ -37,7 +37,7 @@ public:
         ++persisted;
     }
 
-    bool erase(const std::string&) override {
+    bool erase(const nodo::crypto::Hash256&) override {
         ++erased;
         return true;
     }
@@ -56,16 +56,16 @@ int main() {
 
     const auto reversed = makeEvidence("block-hash-b", "block-hash-a");
     assert(reversed.evidenceId() == evidence.evidenceId());
-    assert(reversed.serialize() == evidence.serialize());
+    assert(reversed.encode() == evidence.encode());
 
     const auto structural =
         nodo::consensus::SlashingEvidenceVerifier::validateProposerEquivocationStructure(evidence);
     assert(structural.accepted());
 
-    const auto restored = nodo::consensus::ProposerEquivocationEvidence::deserialize(
-        evidence.serialize()
+    const auto restored = nodo::consensus::ProposerEquivocationEvidence::decode(
+        evidence.encode()
     );
-    assert(restored.serialize() == evidence.serialize());
+    assert(restored.encode() == evidence.encode());
 
     nodo::consensus::EvidencePool pool;
     TestPersistence persistence;

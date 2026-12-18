@@ -164,11 +164,11 @@ bool GenesisRegistry::hasRegisteredGenesis(const std::string &networkName) {
   return get(networkName).found();
 }
 
-std::string
+std::optional<crypto::Hash256>
 GenesisRegistry::registeredGenesisId(const std::string &networkName) {
   const GenesisLookupResult result = get(networkName);
   if (!result.found()) {
-    return "";
+    return std::nullopt;
   }
   return result.genesis().deterministicId();
 }

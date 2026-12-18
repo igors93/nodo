@@ -1,6 +1,7 @@
 #include "../common/HashTestSupport.hpp"
 #include "consensus/ConsensusRoundManager.hpp"
 
+#include "crypto/AddressDerivation.hpp"
 #include "crypto/CryptoAlgorithm.hpp"
 #include "crypto/CryptoPolicy.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
@@ -22,6 +23,7 @@ nodo::consensus::ValidatorVoteRecord makeVote(
     const std::string& blockHash = "hash-A",
     nodo::consensus::ValidatorVoteDecision decision = nodo::consensus::ValidatorVoteDecision::PRECOMMIT
 ) {
+    (void)validatorAddr;
     const nodo::crypto::PublicKey pk(
         nodo::crypto::CryptoAlgorithm::BLS12_381,
         std::string(96, 'a')
@@ -34,7 +36,7 @@ nodo::consensus::ValidatorVoteRecord makeVote(
         pk,
         std::string(192, 'b')));
     return nodo::consensus::ValidatorVoteRecord(
-        validatorAddr,
+        nodo::crypto::AddressDerivation::deriveFromPublicKey(pk).value(),
         pk,
         blockIndex,
         nodo::test::testHash(blockHash),
@@ -239,7 +241,7 @@ void testRoundStateDeserializeRoundTrip() {
     assert(recovered.votedPrevote() == true);
     assert(recovered.votedPrecommit() == false);
     assert(recovered.persistedPrevote().has_value());
-    assert(recovered.persistedPrevote()->serialize() == prevote.serialize());
+    assert(recovered.persistedPrevote()->encode() == prevote.encode());
 }
 
 

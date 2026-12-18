@@ -54,13 +54,19 @@ void CanonicalWriter::writeInt64(
 }
 
 void CanonicalWriter::writeString(
-    const std::string& value
+    std::string_view value
 ) {
     if (value.size() > std::numeric_limits<std::uint32_t>::max()) {
         throw std::length_error("Canonical string field is too large.");
     }
 
     writeUInt32(static_cast<std::uint32_t>(value.size()));
+    writeRaw(value);
+}
+
+void CanonicalWriter::writeRaw(
+    std::string_view value
+) {
     m_bytes.insert(m_bytes.end(), value.begin(), value.end());
 }
 

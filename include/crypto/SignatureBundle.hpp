@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::crypto {
@@ -58,14 +59,15 @@ public:
         const SignatureProvider& provider
     ) const;
 
-    std::string serialize() const;
-
     /*
-     * Reconstructs a SignatureBundle from its canonical, self-contained form.
-     * Every serialized Signature carries the complete public key required for
-     * verification. Throws std::invalid_argument on parse/canonicality errors.
+     * Canonical bytes: object prefix || u32 count || signatures. Every
+     * signature carries the public key needed to verify it. decode() throws
+     * std::invalid_argument or std::runtime_error for any other input.
      */
-    static SignatureBundle deserialize(const std::string& serialized);
+    std::string encode() const;
+    static SignatureBundle decode(std::string_view bytes);
+
+    bool operator==(const SignatureBundle&) const = default;
 
     /*
      * Creates a signature through a provider boundary.

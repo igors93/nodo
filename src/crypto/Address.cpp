@@ -1,9 +1,12 @@
 #include "crypto/Address.hpp"
 
-#include "crypto/CheckedHash.hpp"
+#include "crypto/Hash256.hpp"
+#include "crypto/Hex.hpp"
 
+#include <algorithm>
 #include <sstream>
 #include <utility>
+#include <vector>
 
 namespace nodo::crypto {
 
@@ -44,23 +47,7 @@ const std::string& Address::value() const {
 }
 
 bool Address::isValid() const {
-    if (m_value.size() != totalSize()) {
-        return false;
-    }
-
-    if (m_value.rfind(networkPrefix(), 0) != 0) {
-        return false;
-    }
-
-    if (!hasOnlyLowercaseHexAfterPrefix(m_value)) {
-        return false;
-    }
-
-    if (!hasValidChecksum(m_value)) {
-        return false;
-    }
-
-    return true;
+    return payload().has_value();
 }
 
 std::string Address::serialize() const {
@@ -94,28 +81,30 @@ bool Address::hasOnlyLowercaseHexAfterPrefix(
     return true;
 }
 
-bool Address::hasValidChecksum(
-    const std::string& value
-) {
-    if (value.size() != totalSize()) {
-        return false;
-    }
-
-    const std::string body =
-        value.substr(0, networkPrefix().size() + payloadHexSize());
-
-    const std::string checksum =
-        value.substr(networkPrefix().size() + payloadHexSize());
-
-    return checksum == computeChecksum(body);
+Address Address::fromPayload(const Payload& payload) {
+    // The checksum covers the network prefix and the raw account bytes.
+    std::string preimage = networkPrefix();
+    preimage.append(payload.begin(), payload.end());
+    const Hash256 digest = taggedHash("ADDRESS-CHECKSUM", preimage);
+    return Address(
+        networkPrefix() + hexEncode(payload.data(), payload.size()) +
+        hexEncode(digest.data(), checksumHexSize() / 2U)
+    );
 }
 
-std::string Address::computeChecksum(
-    const std::string& body
-) {
-    const std::string payload =
-        "NODO_ADDRESS_CHECKSUM_V1|" + body;
-    return checkedHashCString(payload).substr(0, checksumHexSize());
+std::optional<Address::Payload> Address::payload() const {
+    if (m_value.size() != totalSize() ||
+        !hasOnlyLowercaseHexAfterPrefix(m_value)) {
+        return std::nullopt;
+    }
+    const std::vector<unsigned char> bytes =
+        hexDecode(m_value.substr(networkPrefix().size(), payloadHexSize()));
+    Payload payload{};
+    std::copy(bytes.begin(), bytes.end(), payload.begin());
+    if (fromPayload(payload).value() != m_value) {
+        return std::nullopt;
+    }
+    return payload;
 }
 
 } // namespace nodo::crypto

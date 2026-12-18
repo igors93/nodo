@@ -79,6 +79,10 @@ bool Hash256::isZero() const noexcept {
                      [](std::uint8_t byte) { return byte == 0; });
 }
 
+std::string Hash256::toBytes() const {
+  return std::string(m_bytes.begin(), m_bytes.end());
+}
+
 std::string Hash256::toHex() const {
   std::string hex(HEX_SIZE, '0');
   for (std::size_t index = 0; index < SIZE; ++index) {
@@ -112,6 +116,30 @@ Hash256 sha256Concat(
   }
   return digestParts(pointers.data(), sizes.data(),
                      static_cast<unsigned int>(pointers.size()));
+}
+
+Hash256 taggedHash(std::string_view domain,
+                   std::span<const std::uint8_t> bytes) {
+  if (domain.empty() || domain.size() > 64 ||
+      !std::all_of(domain.begin(), domain.end(), [](unsigned char character) {
+        return character >= 0x21 && character <= 0x7e;
+      })) {
+    throw std::invalid_argument("Invalid hash domain.");
+  }
+  constexpr std::string_view kPrefix = "NODO/V1/";
+  constexpr std::uint8_t kSeparator[1] = {0};
+  const auto view = [](std::string_view text) {
+    return std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t *>(text.data()), text.size());
+  };
+  return sha256Concat({view(kPrefix), view(domain), kSeparator, bytes});
+}
+
+Hash256 taggedHash(std::string_view domain, std::string_view bytes) {
+  return taggedHash(domain,
+                    std::span<const std::uint8_t>(
+                        reinterpret_cast<const std::uint8_t *>(bytes.data()),
+                        bytes.size()));
 }
 
 } // namespace nodo::crypto

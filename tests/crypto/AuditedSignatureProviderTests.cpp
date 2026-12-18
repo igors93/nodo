@@ -8,7 +8,7 @@
 #include "crypto/Signature.hpp"
 #include "crypto/SignatureVerificationResult.hpp"
 #include "crypto/SigningDomain.hpp"
-#include "crypto/CheckedHash.hpp"
+#include "crypto/Hash256.hpp"
 #include "../common/RetainedTestKeys.hpp"
 
 #include <cstdint>
@@ -51,9 +51,9 @@ std::string testOnlySignatureHex(
         "|" +
         message +
         "|" +
-        publicKey.serialize();
+        publicKey.encode();
 
-    return nodo::crypto::checkedHashCString(payload);
+    return nodo::crypto::sha256(payload).toHex();
 }
 
 /*

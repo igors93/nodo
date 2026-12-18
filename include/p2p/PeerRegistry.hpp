@@ -45,9 +45,9 @@ public:
   std::size_t liftExpiredPeerPenalties(std::int64_t now);
 
   bool contains(const std::string &nodeId) const;
-  bool containsIdentityKey(const std::string &identityKey) const;
+  bool containsIdentityKey(const crypto::Hash256 &identityKey) const;
   const PeerMetadata *peer(const std::string &nodeId) const;
-  const PeerMetadata *peerByIdentityKey(const std::string &identityKey) const;
+  const PeerMetadata *peerByIdentityKey(const crypto::Hash256 &identityKey) const;
   std::vector<PeerMetadata> activePeers() const;
   std::vector<PeerMetadata> activePeersAt(std::int64_t now) const;
   std::vector<PeerMetadata> allPeers() const;
@@ -57,7 +57,7 @@ public:
 
 private:
   std::map<std::string, PeerMetadata> m_peersByNodeId;
-  std::map<std::string, std::string> m_nodeIdByIdentityKey;
+  std::map<crypto::Hash256, std::string> m_nodeIdByIdentityKey;
 };
 
 } // namespace nodo::p2p

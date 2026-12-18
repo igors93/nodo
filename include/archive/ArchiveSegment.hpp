@@ -2,6 +2,7 @@
 #define NODO_ARCHIVE_ARCHIVE_SEGMENT_HPP
 
 #include "config/HistoryParameters.hpp"
+#include "crypto/Hash256.hpp"
 #include "serialization/V1MerkleTree.hpp"
 
 #include <cstdint>
@@ -26,14 +27,12 @@ namespace nodo::archive {
  */
 class ArchiveSegmentCommitment {
 public:
-  static constexpr const char *SCHEMA = "NODO_ARCHIVE_SEGMENT_COMMITMENT_V1";
-
   ArchiveSegmentCommitment();
   ArchiveSegmentCommitment(std::string chainId, std::uint64_t segmentIndex,
                            std::uint64_t firstHeight, std::uint64_t lastHeight,
                            std::uint32_t pieceBytes, std::uint64_t totalBytes,
-                           std::uint64_t pieceCount, std::string pieceRoot,
-                           std::string lastBlockHash);
+                           std::uint64_t pieceCount, crypto::Hash256 pieceRoot,
+                           crypto::Hash256 lastBlockHash);
 
   const std::string &chainId() const;
   std::uint64_t segmentIndex() const;
@@ -42,8 +41,8 @@ public:
   std::uint32_t pieceBytes() const;
   std::uint64_t totalBytes() const;
   std::uint64_t pieceCount() const;
-  const std::string &pieceRoot() const;
-  const std::string &lastBlockHash() const;
+  const crypto::Hash256 &pieceRoot() const;
+  const crypto::Hash256 &lastBlockHash() const;
 
   bool isValid() const;
   // Heights and piece geometry agree with the network parameters.
@@ -51,7 +50,7 @@ public:
   // Exact byte length piece pieceIndex must have.
   std::uint64_t pieceLength(std::uint64_t pieceIndex) const;
 
-  std::string segmentId() const;
+  crypto::Hash256 segmentId() const;
   std::vector<unsigned char> encode() const;
   static ArchiveSegmentCommitment decode(const std::vector<unsigned char> &bytes);
 
@@ -63,8 +62,8 @@ private:
   std::uint32_t m_pieceBytes;
   std::uint64_t m_totalBytes;
   std::uint64_t m_pieceCount;
-  std::string m_pieceRoot;
-  std::string m_lastBlockHash;
+  crypto::Hash256 m_pieceRoot;
+  crypto::Hash256 m_lastBlockHash;
 };
 
 // Everything an archive provider needs to answer challenges for a segment
@@ -88,7 +87,7 @@ private:
 };
 
 struct ArchivedBlock {
-  std::string blockHash;
+  crypto::Hash256 blockHash;
   std::string blockBytes;
 };
 
@@ -121,11 +120,11 @@ public:
 
   // Commitments must be contiguous from segment 0 and share one chain id.
   static bool isContiguous(const std::vector<ArchiveSegmentCommitment> &ordered);
-  static std::string root(const std::vector<ArchiveSegmentCommitment> &ordered);
+  static crypto::Hash256 root(const std::vector<ArchiveSegmentCommitment> &ordered);
   static serialization::V1MerkleTree::InclusionProof
   prove(const std::vector<ArchiveSegmentCommitment> &ordered,
         std::uint64_t segmentIndex);
-  static bool verifyMembership(const std::string &indexRoot,
+  static bool verifyMembership(const crypto::Hash256 &indexRoot,
                                const ArchiveSegmentCommitment &commitment,
                                const serialization::V1MerkleTree::InclusionProof
                                    &proof);

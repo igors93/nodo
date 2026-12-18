@@ -662,7 +662,8 @@ CommandLineInterface::executeInit(const CommandLineOptions &options) {
          << "Data directory: " << options.dataDirectory.string() << "\n"
          << "Network: " << result.manifest().networkName() << "\n"
          << "Chain id: " << result.manifest().chainId() << "\n"
-         << "Genesis id: " << result.manifest().genesisConfigId() << "\n"
+         << "Genesis id: " << result.manifest().genesisConfigId().toHex()
+         << "\n"
          << "Latest height: " << result.manifest().latestBlockHeight() << "\n"
          << "Latest state root: " << result.manifest().latestStateRoot().toHex()
          << "\n";
@@ -807,7 +808,8 @@ CommandLineInterface::executeChainAudit(const CommandLineOptions &options) {
 
   output << audit.toHumanReadableString()
          << "Data directory: " << directoryConfig.rootPath().string() << "\n"
-         << "Genesis id: " << load.manifest().genesisConfigId() << "\n";
+         << "Genesis id: " << load.manifest().genesisConfigId().toHex()
+         << "\n";
 
   return CommandLineResult::success(output.str());
 }
@@ -919,7 +921,7 @@ CommandLineResult CommandLineInterface::executeTestnetReadiness(
           config::GenesisRegistry::hasRegisteredGenesis(options.networkName) ||
               config::GenesisRegistry::requiresOperatorGenesis(
                   options.networkName),
-          genesisConfig.deterministicId(),
+          genesisConfig.deterministicId().toHex(),
           config::networkClassToString(params.networkClass()))
       .withChainAuditResult(chainAuditPassed, treasuryReportVerified)
       .withSafetyState()
@@ -1076,9 +1078,11 @@ CommandLineInterface::executeDiagnostics(const CommandLineOptions &options) {
                        manifest.reason());
   }
 
-  const std::string registeredGenesisId = genesisConfig.deterministicId();
+  const std::string registeredGenesisId =
+      genesisConfig.deterministicId().toHex();
   const std::string manifestGenesisId =
-      manifest.loaded() ? manifest.manifest().genesisConfigId() : "";
+      manifest.loaded() ? manifest.manifest().genesisConfigId().toHex()
+                        : std::string();
   const bool genesisCompatible =
       manifestGenesisId.empty() || manifestGenesisId == registeredGenesisId;
 
@@ -1157,7 +1161,7 @@ CommandLineInterface::executeKeysCreate(const CommandLineOptions &options) {
       return defaultLocalnetUserKeySeed();
     }
 
-    return manifest.manifest().genesisConfigId() + "#" +
+    return manifest.manifest().genesisConfigId().toHex() + "#" +
            crypto::keyStoreKeyTypeToString(keyType) + "#" + keyId;
   };
 
@@ -1390,7 +1394,7 @@ void describeGenesis(std::ostringstream &output,
 
   output << "Network: " << params.networkName() << "\n"
          << "Chain id: " << params.chainId() << "\n"
-         << "Genesis id: " << genesis.deterministicId() << "\n"
+         << "Genesis id: " << genesis.deterministicId().toHex() << "\n"
          << "Genesis timestamp: " << genesis.genesisTimestamp() << "\n"
          << "Genesis memo: " << genesis.genesisMemo() << "\n"
          << "Bootstrap validators: " << genesis.bootstrapValidators().size()
@@ -1808,9 +1812,9 @@ CommandLineResult CommandLineInterface::executeGovernancePropose(
             "\n");
   }
 
-  std::string serializedPayload;
+  std::string encodedPayload;
   try {
-    serializedPayload = payload.serialize();
+    encodedPayload = payload.encode();
   } catch (const std::exception &error) {
     return CommandLineResult::failure(
         CommandLineStatus::INVALID_ARGUMENTS,
@@ -1819,7 +1823,7 @@ CommandLineResult CommandLineInterface::executeGovernancePropose(
   }
 
   std::string reason;
-  if (!node::GovernanceExecutor::validateProposalPayload(serializedPayload,
+  if (!node::GovernanceExecutor::validateProposalPayload(encodedPayload,
                                                          reason)) {
     return CommandLineResult::failure(
         CommandLineStatus::INVALID_ARGUMENTS,
@@ -1828,12 +1832,12 @@ CommandLineResult CommandLineInterface::executeGovernancePropose(
 
   return submitSignedTransactionToPersistentMempool(
       options, "Governance proposal", defaultLocalnetUserKeyId(),
-      [serializedPayload, feeRaw = options.feeRaw,
+      [encodedPayload, feeRaw = options.feeRaw,
        timestamp = options.timestamp](const crypto::Signer &signer,
                                       const std::string &chainId,
                                       std::uint64_t nonce) {
         return core::TransactionBuilder::buildSignedGovernanceProposal(
-            serializedPayload, utils::Amount::fromRawUnits(feeRaw), nonce,
+            encodedPayload, utils::Amount::fromRawUnits(feeRaw), nonce,
             timestamp + 10, signer, chainId);
       });
 }
@@ -1844,6 +1848,14 @@ CommandLineInterface::executeGovernanceVote(const CommandLineOptions &options) {
     return CommandLineResult::failure(
         CommandLineStatus::INVALID_ARGUMENTS,
         "Governance vote requires --proposal-id.\n");
+  }
+
+  const std::optional<crypto::Hash256> proposalId =
+      crypto::Hash256::fromHex(options.governanceProposalId);
+  if (!proposalId.has_value()) {
+    return CommandLineResult::failure(
+        CommandLineStatus::INVALID_ARGUMENTS,
+        "--proposal-id must be 64 lowercase hex digits.\n");
   }
 
   if (options.validatorAddress.empty()) {
@@ -1861,8 +1873,7 @@ CommandLineInterface::executeGovernanceVote(const CommandLineOptions &options) {
         std::string("Invalid governance vote choice: ") + error.what() + "\n");
   }
 
-  const core::GovernanceVotePayload vote(options.governanceProposalId,
-                                         options.validatorAddress, choice);
+  const core::GovernanceVotePayload vote(*proposalId, options.validatorAddress, choice);
 
   if (!vote.isValid()) {
     return CommandLineResult::failure(CommandLineStatus::INVALID_ARGUMENTS,
@@ -1871,7 +1882,7 @@ CommandLineInterface::executeGovernanceVote(const CommandLineOptions &options) {
 
   return submitSignedTransactionToPersistentMempool(
       options, "Governance vote", defaultLocalnetKeyId(),
-      [proposalId = options.governanceProposalId, vote, feeRaw = options.feeRaw,
+      [proposalId = *proposalId, vote, feeRaw = options.feeRaw,
        timestamp = options.timestamp](const crypto::Signer &signer,
                                       const std::string &chainId,
                                       std::uint64_t nonce) {
@@ -1889,13 +1900,21 @@ CommandLineResult CommandLineInterface::executeGovernanceExecute(
         "Governance execute requires --proposal-id.\n");
   }
 
+  const std::optional<crypto::Hash256> proposalId =
+      crypto::Hash256::fromHex(options.governanceProposalId);
+  if (!proposalId.has_value()) {
+    return CommandLineResult::failure(
+        CommandLineStatus::INVALID_ARGUMENTS,
+        "--proposal-id must be 64 lowercase hex digits.\n");
+  }
+
   // Permissionless by design: execution is a timelock-gated action anyone can
   // trigger once a treasury spend has been approved, mirroring propose (see
   // GovernanceExecutor::proposalReadyForExplicitExecution). It is not a
   // validator-only action like vote, so it defaults to the local user key.
   return submitSignedTransactionToPersistentMempool(
       options, "Governance execute", defaultLocalnetUserKeyId(),
-      [proposalId = options.governanceProposalId, feeRaw = options.feeRaw,
+      [proposalId = *proposalId, feeRaw = options.feeRaw,
        timestamp = options.timestamp](const crypto::Signer &signer,
                                       const std::string &chainId,
                                       std::uint64_t nonce) {
@@ -1966,15 +1985,15 @@ CommandLineInterface::executeGovernanceList(const CommandLineOptions &options) {
 
   const node::GovernanceExecutor &governance =
       load.runtime().governanceExecutor();
-  const std::vector<std::string> ids = governance.proposalIds();
+  const std::vector<crypto::Hash256> ids = governance.proposalIds();
 
   std::ostringstream output;
   output << "Nodo governance proposals\n"
          << "-------------------------\n"
          << "Count: " << ids.size() << "\n";
 
-  for (const std::string &id : ids) {
-    output << "Proposal: " << id << " | Status: "
+  for (const crypto::Hash256 &id : ids) {
+    output << "Proposal: " << id.toHex() << " | Status: "
            << node::governanceProposalStatusToString(
                   governance.proposalStatus(id))
            << " | Voting: " << governance.proposalVotingStartHeight(id) << "-"
@@ -1990,6 +2009,14 @@ CommandLineInterface::executeGovernanceShow(const CommandLineOptions &options) {
     return CommandLineResult::failure(
         CommandLineStatus::INVALID_ARGUMENTS,
         "Governance show requires --proposal-id.\n");
+  }
+
+  const std::optional<crypto::Hash256> proposalId =
+      crypto::Hash256::fromHex(options.governanceProposalId);
+  if (!proposalId.has_value()) {
+    return CommandLineResult::failure(
+        CommandLineStatus::INVALID_ARGUMENTS,
+        "--proposal-id must be 64 lowercase hex digits.\n");
   }
 
   const config::GenesisLookupResult genesisLookup =
@@ -2013,7 +2040,7 @@ CommandLineInterface::executeGovernanceShow(const CommandLineOptions &options) {
   const node::GovernanceExecutor &governance =
       load.runtime().governanceExecutor();
 
-  if (!governance.hasProposal(options.governanceProposalId)) {
+  if (!governance.hasProposal(*proposalId)) {
     return CommandLineResult::failure(CommandLineStatus::COMMAND_FAILED,
                                       "Governance proposal not found: " +
                                           options.governanceProposalId + "\n");
@@ -2022,9 +2049,9 @@ CommandLineInterface::executeGovernanceShow(const CommandLineOptions &options) {
   std::ostringstream output;
   output << "Nodo governance proposal\n"
          << "------------------------\n"
-         << governance.proposalDetail(options.governanceProposalId) << "\n"
-         << governance.proposalVotes(options.governanceProposalId) << "\n"
-         << governance.proposalExecutionDetail(options.governanceProposalId)
+         << governance.proposalDetail(*proposalId) << "\n"
+         << governance.proposalVotes(*proposalId) << "\n"
+         << governance.proposalExecutionDetail(*proposalId)
          << "\n";
 
   return CommandLineResult::success(output.str());
@@ -2057,15 +2084,15 @@ CommandLineResult CommandLineInterface::executeGovernanceAudit(
 
   const node::GovernanceExecutor &governance =
       load.runtime().governanceExecutor();
-  const std::vector<std::string> ids = governance.proposalIds();
+  const std::vector<crypto::Hash256> ids = governance.proposalIds();
   std::size_t lifecycleRecordsVerified = 0;
 
-  for (const std::string &id : ids) {
+  for (const crypto::Hash256 &id : ids) {
     if (governance.proposalDetail(id).empty() ||
         governance.tallyForProposal(id).proposalId() != id) {
       return CommandLineResult::failure(
           CommandLineStatus::COMMAND_FAILED,
-          "Governance audit failed for proposal: " + id + "\n");
+          "Governance audit failed for proposal: " + id.toHex() + "\n");
     }
 
     // Treasury-spend proposals that reached a decision carry a lifecycle
@@ -2094,7 +2121,7 @@ CommandLineResult CommandLineInterface::executeGovernanceAudit(
     if (!verification.verified()) {
       return CommandLineResult::failure(
           CommandLineStatus::COMMAND_FAILED,
-          "Governance audit failed to verify lifecycle for proposal " + id +
+          "Governance audit failed to verify lifecycle for proposal " + id.toHex() +
               ": " + verification.reason() + "\n");
     }
     ++lifecycleRecordsVerified;
@@ -2107,7 +2134,7 @@ CommandLineResult CommandLineInterface::executeGovernanceAudit(
          << "Proposal count: " << ids.size() << "\n"
          << "Treasury lifecycle records verified: " << lifecycleRecordsVerified
          << "\n"
-         << "Governance state bytes: " << governance.serialize().size() << "\n";
+         << "Governance state bytes: " << governance.encode().size() << "\n";
 
   return CommandLineResult::success(output.str());
 }

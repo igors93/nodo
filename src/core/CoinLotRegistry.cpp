@@ -1,6 +1,7 @@
 #include "core/CoinLotRegistry.hpp"
 
-#include <sstream>
+#include "serialization/ObjectCodec.hpp"
+
 #include <stdexcept>
 
 namespace nodo::core {
@@ -37,13 +38,13 @@ void CoinLotRegistry::addLot(
 }
 
 bool CoinLotRegistry::hasLot(
-    const std::string& lotId
+    const crypto::Hash256& lotId
 ) const {
     return m_lots.find(lotId) != m_lots.end();
 }
 
 const CoinLot& CoinLotRegistry::lot(
-    const std::string& lotId
+    const crypto::Hash256& lotId
 ) const {
     const auto it = m_lots.find(lotId);
 
@@ -55,9 +56,9 @@ const CoinLot& CoinLotRegistry::lot(
 }
 
 CoinLotVerificationResult CoinLotRegistry::verifyExists(
-    const std::string& lotId
+    const crypto::Hash256& lotId
 ) const {
-    if (lotId.empty()) {
+    if (lotId.isZero()) {
         return CoinLotVerificationResult::invalid(
             "CoinLot id is empty."
         );
@@ -79,7 +80,7 @@ CoinLotVerificationResult CoinLotRegistry::verifyExists(
 }
 
 CoinLotVerificationResult CoinLotRegistry::verifySpendable(
-    const std::string& lotId,
+    const crypto::Hash256& lotId,
     const std::string& expectedOwner
 ) const {
     const CoinLotVerificationResult exists =
@@ -114,7 +115,7 @@ CoinLotVerificationResult CoinLotRegistry::verifySpendable(
 }
 
 CoinLotVerificationResult CoinLotRegistry::verifyExactSpend(
-    const std::string& lotId,
+    const crypto::Hash256& lotId,
     const std::string& expectedOwner,
     utils::Amount expectedAmount
 ) const {
@@ -147,7 +148,7 @@ CoinLotVerificationResult CoinLotRegistry::verifyExactSpend(
 }
 
 void CoinLotRegistry::consumeLotAndCreateOutputs(
-    const std::string& inputLotId,
+    const crypto::Hash256& inputLotId,
     const std::string& expectedOwner,
     const std::vector<CoinLot>& outputLots
 ) {
@@ -197,7 +198,7 @@ void CoinLotRegistry::consumeLotAndCreateOutputs(
 }
 
 void CoinLotRegistry::markSpent(
-    const std::string& lotId,
+    const crypto::Hash256& lotId,
     const std::string& expectedOwner
 ) {
     const CoinLotVerificationResult spendable =
@@ -220,7 +221,7 @@ void CoinLotRegistry::markSpent(
 }
 
 void CoinLotRegistry::lockForSecurity(
-    const std::string& lotId,
+    const crypto::Hash256& lotId,
     const std::string& expectedOwner,
     std::uint64_t lockedUntilBlock
 ) {
@@ -244,7 +245,7 @@ void CoinLotRegistry::lockForSecurity(
 }
 
 void CoinLotRegistry::unlockIfMature(
-    const std::string& lotId,
+    const crypto::Hash256& lotId,
     std::uint64_t currentBlock
 ) {
     auto it = m_lots.find(lotId);
@@ -257,7 +258,7 @@ void CoinLotRegistry::unlockIfMature(
 }
 
 void CoinLotRegistry::markSlashed(
-    const std::string& lotId
+    const crypto::Hash256& lotId
 ) {
     auto it = m_lots.find(lotId);
 
@@ -371,13 +372,13 @@ std::size_t CoinLotRegistry::size() const {
     return m_lots.size();
 }
 
-const std::map<std::string, CoinLot>& CoinLotRegistry::lots() const {
+const std::map<crypto::Hash256, CoinLot>& CoinLotRegistry::lots() const {
     return m_lots;
 }
 
 bool CoinLotRegistry::isValid() const {
     for (const auto& entry : m_lots) {
-        if (entry.first.empty()) {
+        if (entry.first.isZero()) {
             return false;
         }
 
@@ -393,19 +394,18 @@ bool CoinLotRegistry::isValid() const {
     return true;
 }
 
-std::string CoinLotRegistry::serialize() const {
-    std::ostringstream oss;
+std::string CoinLotRegistry::encode() const {
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::COIN_LOT_REGISTRY);
+    writer.writeUInt32(static_cast<std::uint32_t>(m_lots.size()));
+    for (const auto& entry : m_lots) {
+        writer.writeString(entry.second.encode());
+    }
+    return writer.byteString();
+}
 
-    oss << "CoinLotRegistry{"
-        << "lots=" << m_lots.size()
-        << ";totalTrackedRaw=" << totalTrackedAmount().rawUnits()
-        << ";totalAvailableRaw=" << totalAvailableAmount().rawUnits()
-        << ";totalLockedRaw=" << totalLockedAmount().rawUnits()
-        << ";totalSpentRaw=" << totalSpentAmount().rawUnits()
-        << ";totalSlashedRaw=" << totalSlashedAmount().rawUnits()
-        << "}";
-
-    return oss.str();
+crypto::Hash256 CoinLotRegistry::digest() const {
+    return crypto::taggedHash("COIN-LOT-REGISTRY", encode());
 }
 
 void CoinLotRegistry::assertLotCanBeAdded(
@@ -415,7 +415,7 @@ void CoinLotRegistry::assertLotCanBeAdded(
         throw std::invalid_argument("Invalid CoinLot cannot be added to registry.");
     }
 
-    if (lot.id().empty()) {
+    if (lot.id().isZero()) {
         throw std::invalid_argument("CoinLot id cannot be empty.");
     }
 

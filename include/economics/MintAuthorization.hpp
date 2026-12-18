@@ -1,6 +1,7 @@
 #ifndef NODO_ECONOMICS_MINT_AUTHORIZATION_HPP
 #define NODO_ECONOMICS_MINT_AUTHORIZATION_HPP
 
+#include "crypto/Hash256.hpp"
 #include "economics/MonetaryPolicy.hpp"
 #include "utils/Amount.hpp"
 
@@ -27,7 +28,7 @@ public:
     MintAuthorization();
 
     MintAuthorization(
-        std::string authorizationId,
+        crypto::Hash256 authorizationId,
         std::string policyVersion,
         std::uint64_t epoch,
         std::uint64_t expiresAtEpoch,
@@ -45,11 +46,11 @@ public:
      */
     static MintAuthorization createGenesisAuthorization(
         const MonetaryPolicy& policy,
-        const std::string& authorizationId,
+        const crypto::Hash256& authorizationId,
         utils::Amount maxMintAmount
     );
 
-    const std::string& authorizationId() const;
+    const crypto::Hash256& authorizationId() const;
     const std::string& policyVersion() const;
     std::uint64_t epoch() const;
     std::uint64_t expiresAtEpoch() const;
@@ -63,7 +64,7 @@ public:
     std::string serialize() const;
 
 private:
-    std::string m_authorizationId;
+    crypto::Hash256 m_authorizationId;
     std::string m_policyVersion;
     std::uint64_t m_epoch;
     std::uint64_t m_expiresAtEpoch;

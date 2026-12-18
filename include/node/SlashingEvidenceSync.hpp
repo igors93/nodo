@@ -54,7 +54,7 @@ private:
 
     std::int64_t m_lastInventoryAt;
     std::size_t m_inventoryOffset;
-    std::map<std::string, PendingRequest> m_pendingRequests;
+    std::map<crypto::Hash256, PendingRequest> m_pendingRequests;
     std::map<std::string, PeerWindow> m_peerWindows;
 
     void processInventories(

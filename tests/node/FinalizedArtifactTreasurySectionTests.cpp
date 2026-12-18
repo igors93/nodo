@@ -4,6 +4,7 @@
 #include "node/FinalizedTreasurySectionValidator.hpp"
 #include "economics/TreasurySpendRecord.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -23,7 +24,7 @@ TreasurySpendRecord validRecord(
     std::int64_t balanceBefore
 ) {
     return TreasurySpendRecord(
-        id, "prop-" + id, "recipient-addr",
+        nodo::test::testHash(id), nodo::test::testHash("prop-" + id), "recipient-addr",
         Amount::fromRawUnits(amount),
         "fund validator", 10, 0,
         Amount::fromRawUnits(balanceBefore),
@@ -77,7 +78,7 @@ void testStandaloneCodecRoundTrips() {
     assert(decoded.isValid());
     assert(decoded.spendRecordCount() == 1);
     assert(decoded.treasurySpendTotal() == Amount::fromRawUnits(5000));
-    assert(decoded.spendRecords()[0].spendId() == "spend-001");
+    assert(decoded.spendRecords()[0].spendId() == nodo::test::testHash("spend-001"));
 }
 
 // Standalone codec rejects unexpected extra field.

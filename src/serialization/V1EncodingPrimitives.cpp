@@ -1,8 +1,7 @@
 #include "serialization/V1EncodingPrimitives.hpp"
 
+#include "crypto/Hash256.hpp"
 #include "serialization/CanonicalWriter.hpp"
-
-#include <openssl/evp.h>
 
 #include <algorithm>
 #include <iomanip>
@@ -82,28 +81,10 @@ std::vector<unsigned char> V1EncodingPrimitives::topLevel(
 
 V1EncodingPrimitives::Digest V1EncodingPrimitives::hash(
     std::string_view domain, std::span<const unsigned char> bytes) {
-  if (domain.empty() || domain.size() > 64 ||
-      !std::all_of(domain.begin(), domain.end(), [](unsigned char ch) {
-        return ch >= 0x21 && ch <= 0x7e;
-      }) ||
-      bytes.size() > kMaxFrameBytes) {
-    throw std::invalid_argument("Invalid v1 hash domain or input length.");
+  if (bytes.size() > kMaxFrameBytes) {
+    throw std::invalid_argument("Invalid v1 hash input length.");
   }
-  constexpr std::string_view prefix = "NODO/V1/";
-  std::vector<unsigned char> input;
-  input.reserve(prefix.size() + domain.size() + 1 + bytes.size());
-  input.insert(input.end(), prefix.begin(), prefix.end());
-  input.insert(input.end(), domain.begin(), domain.end());
-  input.push_back(0);
-  input.insert(input.end(), bytes.begin(), bytes.end());
-
-  Digest digest{};
-  unsigned int length = 0;
-  if (EVP_Digest(input.data(), input.size(), digest.data(), &length,
-                 EVP_sha256(), nullptr) != 1 || length != digest.size()) {
-    throw std::runtime_error("V1 SHA-256 calculation failed.");
-  }
-  return digest;
+  return crypto::taggedHash(domain, bytes).bytes();
 }
 
 V1EncodingPrimitives::Digest V1EncodingPrimitives::merkleRoot(

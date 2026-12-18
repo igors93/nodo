@@ -155,16 +155,16 @@ std::string StorageSchemaVersion::nodeDataDirectorySchemaId() {
   return "NODO_NODE_DATA_DIRECTORY";
 }
 
-// Version 2 adds the bounded-history layout under history/ (ADR 0014):
-// finalized state checkpoints, checkpoint snapshots, archive segment
-// commitments and the crash-safe pruning manifest and journal. Version 1
-// directories stay loadable; history writes require an explicit migration.
+// Version 3 stores every protocol object in the binary runtime encoding (ADR
+// 0016). Versions 1 and 2 hold the text objects of nodo/0.11 and earlier, whose
+// IDs and signatures cover other bytes, so they can be neither read nor
+// converted and are refused.
 std::uint64_t StorageSchemaVersion::currentNodeDataDirectoryVersion() {
-  return 2;
+  return 3;
 }
 
 std::uint64_t StorageSchemaVersion::minimumSupportedNodeDataDirectoryVersion() {
-  return 1;
+  return 3;
 }
 
 StorageSchemaVersion StorageSchemaVersion::currentNodeDataDirectorySchema() {
@@ -317,7 +317,10 @@ StorageSchemaVersionFile::validateNodeDataDirectoryRoot(
         StorageSchemaVersion::minimumSupportedNodeDataDirectoryVersion()) {
       return StorageSchemaValidationResult::rejected(
           StorageSchemaValidationStatus::DOWNGRADE_REJECTED,
-          "Storage schema version is older than this runtime can safely load.");
+          "Storage schema version " + std::to_string(schema.version()) +
+              " holds the text formats of nodo/0.11 or earlier, which this "
+              "runtime does not read. Initialize a new data directory and "
+              "sync it again.");
     }
 
     if (!schema.isSupportedNodeDataDirectoryVersion()) {

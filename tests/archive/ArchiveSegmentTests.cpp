@@ -1,4 +1,5 @@
 #include "ArchiveTestSupport.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 
@@ -60,7 +61,7 @@ void testPiecesReconstructTheCommitment() {
 
 void testAnyChangeChangesTheCommitment() {
   const SyntheticHistory history(8);
-  const std::string root = history.segment(1).commitment().pieceRoot();
+  const nodo::crypto::Hash256 root = history.segment(1).commitment().pieceRoot();
   // Same blocks with one byte flipped in one block.
   const auto tampered = [&history](std::uint64_t height)
       -> std::optional<ArchivedBlock> {
@@ -91,7 +92,7 @@ void testArchiveIndexMembership() {
   const SyntheticHistory history(16);
   const std::vector<ArchiveSegmentCommitment> commitments = history.commitments(4);
   require(ArchiveIndex::isContiguous(commitments), "index is contiguous");
-  const std::string root = ArchiveIndex::root(commitments);
+  const nodo::crypto::Hash256 root = ArchiveIndex::root(commitments);
   for (std::uint64_t index = 0; index < commitments.size(); ++index) {
     const auto proof = ArchiveIndex::prove(commitments, index);
     require(ArchiveIndex::verifyMembership(root, commitments[index], proof),

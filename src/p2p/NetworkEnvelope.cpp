@@ -1,10 +1,8 @@
-#include "utils/HashString.hpp"
 #include "utils/SafeScalar.hpp"
 #include "p2p/NetworkEnvelope.hpp"
 
-#include "crypto/hash.h"
+#include "serialization/ObjectCodec.hpp"
 
-#include <sstream>
 #include <utility>
 
 namespace nodo::p2p {
@@ -14,8 +12,6 @@ namespace {
 bool isSafeScalar(const std::string& value) {
   return utils::isSafeIdentifier(value, 160, "_-.:/");
 }
-
-
 
 } // namespace
 
@@ -87,12 +83,12 @@ NetworkEnvelope::NetworkEnvelope()
       m_chainId(""),
       m_protocolVersion(""),
       m_messageType(NetworkMessageType::UNKNOWN),
-      m_messageId(""),
+      m_messageId(),
       m_senderNodeId(""),
       m_createdAt(0),
       m_ttlSeconds(0),
       m_payload(""),
-      m_payloadHash("") {}
+      m_payloadHash() {}
 
 NetworkEnvelope::NetworkEnvelope(
     std::string networkId,
@@ -107,7 +103,7 @@ NetworkEnvelope::NetworkEnvelope(
     m_chainId(std::move(chainId)),
     m_protocolVersion(std::move(protocolVersion)),
     m_messageType(messageType),
-    m_messageId(""),
+    m_messageId(),
     m_senderNodeId(std::move(senderNodeId)),
     m_createdAt(createdAt),
     m_ttlSeconds(ttlSeconds),
@@ -120,12 +116,12 @@ const std::string& NetworkEnvelope::networkId() const { return m_networkId; }
 const std::string& NetworkEnvelope::chainId() const { return m_chainId; }
 const std::string& NetworkEnvelope::protocolVersion() const { return m_protocolVersion; }
 NetworkMessageType NetworkEnvelope::messageType() const { return m_messageType; }
-const std::string& NetworkEnvelope::messageId() const { return m_messageId; }
+const crypto::Hash256& NetworkEnvelope::messageId() const { return m_messageId; }
 const std::string& NetworkEnvelope::senderNodeId() const { return m_senderNodeId; }
 std::int64_t NetworkEnvelope::createdAt() const { return m_createdAt; }
 std::uint32_t NetworkEnvelope::ttlSeconds() const { return m_ttlSeconds; }
 const std::string& NetworkEnvelope::payload() const { return m_payload; }
-const std::string& NetworkEnvelope::payloadHash() const { return m_payloadHash; }
+const crypto::Hash256& NetworkEnvelope::payloadHash() const { return m_payloadHash; }
 
 bool NetworkEnvelope::expiredAt(std::int64_t now) const {
     if (now <= 0 || m_createdAt <= 0) {
@@ -153,44 +149,63 @@ bool NetworkEnvelope::isStructurallyValid(std::size_t maxPayloadBytes) const {
            payloadHashMatches();
 }
 
+namespace {
+void writeHeader(serialization::CanonicalWriter& writer,
+                 const NetworkEnvelope& envelope) {
+    writer.writeString(envelope.networkId());
+    writer.writeString(envelope.chainId());
+    writer.writeString(envelope.protocolVersion());
+    writer.writeUInt8(static_cast<std::uint8_t>(envelope.messageType()));
+    writer.writeString(envelope.senderNodeId());
+    writer.writeInt64(envelope.createdAt());
+    writer.writeUInt32(envelope.ttlSeconds());
+}
+} // namespace
+
 std::string NetworkEnvelope::signingPayload() const {
-    std::ostringstream output;
-    output << "NodoNetworkEnvelopeSigningPayload{"
-           << "networkId=" << m_networkId
-           << ";chainId=" << m_chainId
-           << ";protocolVersion=" << m_protocolVersion
-           << ";messageType=" << networkMessageTypeToString(m_messageType)
-           << ";senderNodeId=" << m_senderNodeId
-           << ";createdAt=" << m_createdAt
-           << ";ttlSeconds=" << m_ttlSeconds
-           << ";payloadHash=" << m_payloadHash
-           << "}";
-    return output.str();
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::NETWORK_ENVELOPE);
+    writeHeader(writer, *this);
+    writer.writeHash(m_payloadHash);
+    return writer.byteString();
 }
 
-std::string NetworkEnvelope::serialize() const {
-    std::ostringstream output;
-    output << "NetworkEnvelope{"
-           << "messageId=" << m_messageId
-           << ";networkId=" << m_networkId
-           << ";chainId=" << m_chainId
-           << ";protocolVersion=" << m_protocolVersion
-           << ";messageType=" << networkMessageTypeToString(m_messageType)
-           << ";senderNodeId=" << m_senderNodeId
-           << ";createdAt=" << m_createdAt
-           << ";ttlSeconds=" << m_ttlSeconds
-           << ";payloadHash=" << m_payloadHash
-           << ";payload=" << m_payload
-           << "}";
-    return output.str();
+std::string NetworkEnvelope::encode() const {
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::NETWORK_ENVELOPE);
+    writeHeader(writer, *this);
+    writer.writeString(m_payload);
+    return writer.byteString();
 }
 
-std::string NetworkEnvelope::hashPayload(const std::string& payload) {
-    return utils::hashCString("NODO_NETWORK_PAYLOAD_V1|" + payload);
+NetworkEnvelope NetworkEnvelope::decode(std::string_view bytes) {
+    serialization::CanonicalReader reader = serialization::openObject(
+        serialization::ObjectKind::NETWORK_ENVELOPE, bytes);
+    std::string networkId = reader.readString();
+    std::string chainId = reader.readString();
+    std::string protocolVersion = reader.readString();
+    const NetworkMessageType messageType = serialization::readEnum(
+        reader, NetworkMessageType::SLASHING_EVIDENCE_RESPONSE);
+    std::string senderNodeId = reader.readString();
+    const std::int64_t createdAt = reader.readInt64();
+    const std::uint32_t ttlSeconds = reader.readUInt32();
+    std::string payload = reader.readString();
+    reader.requireFullyConsumed();
+    return NetworkEnvelope(
+        std::move(networkId), std::move(chainId), std::move(protocolVersion),
+        messageType, std::move(senderNodeId), createdAt, ttlSeconds,
+        std::move(payload)
+    );
 }
 
-std::string NetworkEnvelope::computeMessageId(const NetworkEnvelope& envelope) {
-    return utils::hashCString(envelope.signingPayload());
+crypto::Hash256 NetworkEnvelope::hashPayload(const std::string& payload) {
+    return crypto::taggedHash("NET-PAYLOAD", payload);
+}
+
+crypto::Hash256 NetworkEnvelope::computeMessageId(
+    const NetworkEnvelope& envelope
+) {
+    return crypto::taggedHash("NET-MESSAGE", envelope.signingPayload());
 }
 
 } // namespace nodo::p2p

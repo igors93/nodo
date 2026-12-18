@@ -1,6 +1,7 @@
 #ifndef NODO_ECONOMICS_GOVERNANCE_TALLY_REPORT_HPP
 #define NODO_ECONOMICS_GOVERNANCE_TALLY_REPORT_HPP
 
+#include "crypto/Hash256.hpp"
 #include "economics/GovernanceVoteSetAudit.hpp"
 #include "economics/GovernanceVotingPolicy.hpp"
 #include "utils/Amount.hpp"
@@ -16,7 +17,7 @@ public:
     GovernanceTallyReport();
 
     GovernanceTallyReport(
-        std::string governanceProposalId,
+        crypto::Hash256 governanceProposalId,
         std::string policyVersion,
         std::uint64_t totalVotingPower,
         std::uint64_t yesVotingPower,
@@ -28,7 +29,7 @@ public:
         bool quorumMet,
         bool approvalThresholdMet,
         bool approved,
-        std::string tallyProof
+        crypto::Hash256 tallyProof
     );
 
     static GovernanceTallyReport build(
@@ -36,7 +37,7 @@ public:
         const GovernanceVotingPolicy& votingPolicy
     );
 
-    const std::string& governanceProposalId() const;
+    const crypto::Hash256& governanceProposalId() const;
     const std::string& policyVersion() const;
     utils::Amount totalVotingPower() const;
     utils::Amount yesVotingPower() const;
@@ -52,15 +53,18 @@ public:
     bool quorumMet() const;
     bool approvalThresholdMet() const;
     bool approved() const;
-    const std::string& tallyProof() const;
+    const crypto::Hash256& tallyProof() const;
 
     bool isValid() const;
     const std::string& rejectionReason() const;
 
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("ECONOMICS/GovernanceTallyReport", encode()).
+    crypto::Hash256 digest() const;
 
-    static std::string buildTallyProof(
-        const std::string& governanceProposalId,
+    static crypto::Hash256 buildTallyProof(
+        const crypto::Hash256& governanceProposalId,
         const std::string& policyVersion,
         std::uint64_t totalVotingPower,
         std::uint64_t yesVotingPower,
@@ -75,7 +79,7 @@ public:
     );
 
 private:
-    std::string m_governanceProposalId;
+    crypto::Hash256 m_governanceProposalId;
     std::string m_policyVersion;
     utils::Amount m_totalVotingPower;
     utils::Amount m_yesVotingPower;
@@ -88,7 +92,7 @@ private:
     bool m_quorumMet;
     bool m_approvalThresholdMet;
     bool m_approved;
-    std::string m_tallyProof;
+    crypto::Hash256 m_tallyProof;
     bool m_valid;
     std::string m_rejectionReason;
 };

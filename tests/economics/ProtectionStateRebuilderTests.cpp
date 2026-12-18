@@ -8,6 +8,7 @@
 #include "economics/ValidationWorkRecord.hpp"
 #include "economics/ValidatorScoreRecord.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -52,8 +53,8 @@ ValidationWorkRecord acceptedWork(
         1,
         ValidationWorkType::VERIFY_COIN_EXISTENCE,
         ValidationWorkResult::ACCEPTED,
-        "coin-lot-target-hash-" + validator,
-        "coin-lot-evidence-hash-" + validator,
+        nodo::test::testHash("coin-lot-target-hash-" + validator),
+        nodo::test::testHash("coin-lot-evidence-hash-" + validator),
         weight,
         kTimestamp
     );
@@ -68,8 +69,8 @@ ValidationWorkRecord rejectedWork(
         1,
         ValidationWorkType::VERIFY_COIN_EXISTENCE,
         ValidationWorkResult::REJECTED,
-        "rejected-target-hash-" + validator,
-        "rejected-evidence-hash-" + validator,
+        nodo::test::testHash("rejected-target-hash-" + validator),
+        nodo::test::testHash("rejected-evidence-hash-" + validator),
         weight,
         kTimestamp
     );
@@ -86,7 +87,7 @@ ValidatorScoreRecord scoreRecord(
         previousScore,
         newScore,
         ValidatorScoreReason::CONSISTENT_VALIDATION,
-        "validator-score-evidence-" + validator,
+        nodo::test::testHash("validator-score-evidence-" + validator),
         kTimestamp
     );
 }
@@ -111,9 +112,9 @@ GenesisRewardRecord genesisReward(
         validator,
         Amount::fromNodo(wholeNodo),
         GenesisRewardReason::NETWORK_PROTECTION,
-        "work-summary-hash-" + validator,
+        nodo::test::testHash("work-summary-hash-" + validator),
         "NODO_EPOCH_EMISSION_POLICY_V1",
-        "accepted-block-hash-" + validator,
+        nodo::test::testHash("accepted-block-hash-" + validator),
         kTimestamp
     );
 }

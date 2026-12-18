@@ -632,9 +632,8 @@ void testBlockReceiptsRootInHeaderPayload() {
       blockEmpty.hash() != blockWithRoot.hash(),
       "Blocks with different receiptsRoot must have different hashes.");
   // Round-trip: serialize + deserialize preserves receiptsRoot.
-  const auto deserialized = core::Block::deserialize(blockWithRoot.serialize());
-  requireCondition(deserialized.has_value() &&
-                       deserialized->receiptsRoot() == someReceiptsRoot,
+  const auto deserialized = core::Block::decode(blockWithRoot.encode());
+  requireCondition(deserialized.receiptsRoot() == someReceiptsRoot,
                    "Block deserialize must preserve receiptsRoot.");
 }
 
@@ -689,18 +688,25 @@ void testProtocolCommitmentRejectsBlockWithPlaceholderStateRoot() {
   const core::Transaction tx = transaction("2");
 
   // A placeholder root cannot be represented by a Block; it can only arrive
-  // as text, where decoding must reject it.
+  // as foreign bytes, where decoding must reject it.
   const crypto::Hash256 stateRoot = nodo::test::testHash("some-state-root");
   const core::Block block(1, blockchain.latestBlock().hash(), {record(tx)},
                           kTimestamp + 1, stateRoot,
                           nodo::test::testHash("some-valid-receipts-root"));
-  std::string text = block.serialize();
-  text.replace(text.find(";stateRoot=" + stateRoot.toHex()),
-               (";stateRoot=" + stateRoot.toHex()).size(),
-               ";stateRoot=DRAFT_STATE_ROOT");
+  std::string bytes = block.encode();
+  const std::size_t position = bytes.find(stateRoot.toBytes());
+  requireCondition(position != std::string::npos,
+                   "The encoded block must carry the raw root.");
+  bytes.replace(position, crypto::Hash256::SIZE, "DRAFT_STATE_ROOT");
 
+  bool rejected = false;
+  try {
+    (void)core::Block::decode(bytes);
+  } catch (const std::exception &) {
+    rejected = true;
+  }
   requireCondition(
-      !core::Block::deserialize(text).has_value(),
+      rejected,
       "Non-genesis block with DRAFT_STATE_ROOT placeholder must be rejected.");
 }
 
@@ -713,14 +719,21 @@ void testProtocolCommitmentRejectsBlockWithPlaceholderReceiptsRoot() {
   const core::Block block(1, blockchain.latestBlock().hash(), {record(tx)},
                           kTimestamp + 1, nodo::test::testHash("some-valid-state-root"),
                           receiptsRoot);
-  std::string text = block.serialize();
-  text.replace(text.find(";receiptsRoot=" + receiptsRoot.toHex()),
-               (";receiptsRoot=" + receiptsRoot.toHex()).size(),
-               ";receiptsRoot=DRAFT_RECEIPTS_ROOT");
+  std::string bytes = block.encode();
+  const std::size_t position = bytes.find(receiptsRoot.toBytes());
+  requireCondition(position != std::string::npos,
+                   "The encoded block must carry the raw root.");
+  bytes.replace(position, crypto::Hash256::SIZE, "DRAFT_RECEIPTS_ROOT");
 
-  requireCondition(!core::Block::deserialize(text).has_value(),
-                   "Non-genesis block with DRAFT_RECEIPTS_ROOT placeholder "
-                   "must be rejected.");
+  bool rejected = false;
+  try {
+    (void)core::Block::decode(bytes);
+  } catch (const std::exception &) {
+    rejected = true;
+  }
+  requireCondition(
+      rejected,
+      "Non-genesis block with DRAFT_RECEIPTS_ROOT placeholder must be rejected.");
 }
 
 void testStructuralOnlyModeAcceptsBlockWithoutRoots() {

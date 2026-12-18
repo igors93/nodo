@@ -84,12 +84,14 @@ void testStakeLifecycleEndToEnd() {
   workRecords.emplace_back(validatorAddress, epoch,
                            economics::ValidationWorkType::VALIDATE_BLOCK,
                            economics::ValidationWorkResult::ACCEPTED,
-                           "evidence-hash", "work-id-a", 100, kTimestamp);
+                           nodo::test::testHash("evidence-hash"),
+                           nodo::test::testHash("work-id-a"), 100, kTimestamp);
 
   std::vector<economics::ValidatorScoreRecord> scoreRecords;
   scoreRecords.emplace_back(
       validatorAddress, epoch, 100, 100,
-      economics::ValidatorScoreReason::CONSISTENT_VALIDATION, "evidence",
+      economics::ValidatorScoreReason::CONSISTENT_VALIDATION,
+      nodo::test::testHash("evidence"),
       kTimestamp);
 
   const economics::EpochRewardDistribution distribution =
@@ -97,7 +99,7 @@ void testStakeLifecycleEndToEnd() {
           epoch, 1, node::NODO_VALIDATOR_EPOCH_BLOCKS,
           utils::Amount::fromRawUnits(100000000), utils::Amount(), 100,
           economics::EpochEmissionPolicy::developmentDefaultPolicy(),
-          workRecords, scoreRecords, "end-hash", kTimestamp);
+          workRecords, scoreRecords, nodo::test::testHash("end-hash"), kTimestamp);
 
   requireCondition(distribution.genesisRewardRecords().size() > 0,
                    "Distribution should yield rewards.");

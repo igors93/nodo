@@ -2,11 +2,25 @@
 
 #include "core/Block.hpp"
 
+#include <stdexcept>
+#include <optional>
 #include <algorithm>
 #include <sstream>
 #include <utility>
 
 namespace nodo::node {
+
+namespace {
+
+std::optional<core::Block> decodeBlock(const std::string& bytes) {
+    try {
+        return core::Block::decode(bytes);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+} // namespace
 
 // ---------------------------------------------------------------------------
 // Free functions
@@ -148,12 +162,12 @@ bool ParallelBlockSync::onHeadersReceived(
     // Validate the complete batch before mutating sync state.
     std::uint64_t height = fromHeight;
     for (const auto& serializedHeader : serializedHeaders) {
-        const auto blockOpt = nodo::core::Block::deserialize(serializedHeader);
-        if (!blockOpt.has_value()) {
+        const std::optional<core::Block> decoded = decodeBlock(serializedHeader);
+        if (!decoded.has_value()) {
             return false;
         }
 
-        const auto& block = blockOpt.value();
+        const core::Block& block = *decoded;
 
         // Validate that the block index matches the expected height
         if (block.index() != height) {
@@ -209,8 +223,8 @@ bool ParallelBlockSync::onHeadersReceived(
 
     const auto successor = m_pendingHeaders.find(height);
     if (successor != m_pendingHeaders.end()) {
-        const auto successorBlock =
-            nodo::core::Block::deserialize(successor->second);
+        const std::optional<core::Block> successorBlock =
+            decodeBlock(successor->second);
         if (!successorBlock.has_value() ||
             !successorBlock->parent().references(stagedHeaders.back().hash)) {
             return false;
@@ -241,7 +255,7 @@ bool ParallelBlockSync::onBodyReceived(
         return false;
     }
 
-    const auto blockOpt = nodo::core::Block::deserialize(serializedBlock);
+    const std::optional<core::Block> blockOpt = decodeBlock(serializedBlock);
     if (!blockOpt.has_value()) {
         return false;
     }

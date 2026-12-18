@@ -67,7 +67,8 @@ public:
 
     bool isValid() const;
     std::string rejectionReason() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
 
 private:
     std::uint64_t m_blockHeight;

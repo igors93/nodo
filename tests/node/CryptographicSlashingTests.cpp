@@ -112,7 +112,7 @@ void testBuildsStakePenaltyFromCryptographicEvidence() {
             10,
             100,
             true,
-            "test-reward-id"
+            nodo::test::testHash("test-reward-id")
         )
     };
 
@@ -158,7 +158,7 @@ void testBuildsSummary() {
             10,
             100,
             true,
-            "test-reward-id"
+            nodo::test::testHash("test-reward-id")
         )
     };
 
@@ -198,7 +198,7 @@ void testBuildsSerializableSummaryWithoutEvidence() {
         summary.evidenceCount() == 0U &&
         summary.slashableEvidenceCount() == 0U &&
         summary.penaltyTotal().rawUnits() == 0 &&
-        !summary.sourcePenaltyDigest().empty(),
+        !summary.sourcePenaltyDigest().isZero(),
         "Zero-evidence cryptographic slashing summaries should remain serializable."
     );
 }

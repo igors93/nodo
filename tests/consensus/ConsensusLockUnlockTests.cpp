@@ -44,6 +44,7 @@
 #include "node/SignedBlockProposalMessage.hpp"
 #include "p2p/GossipMesh.hpp"
 #include "p2p/LoopbackTransport.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -110,7 +111,7 @@ node::NodeRuntime startRuntime(const config::GenesisConfig &genesis) {
 
 p2p::PeerMetadata peerMetadata(const std::string &nodeId, std::uint16_t port) {
   return p2p::PeerMetadata(nodeId, p2p::PeerEndpoint("127.0.0.1", port),
-                           nodeId + "-identity", kTimestamp, kTimestamp, 0,
+                           nodo::test::testHash(nodeId + "-identity"), kTimestamp, kTimestamp, 0,
                            false);
 }
 
@@ -413,7 +414,7 @@ LockedFixture lockLocalValidatorOnBlockA(
         voteFor(validator, blockA, round1, consensus::ValidatorVoteDecision::PREVOTE,
                kTimestamp + 5, provider);
     network.mesh.injectLocalMessage(p2p::NetworkMessageType::VALIDATOR_VOTE,
-                                    vote.serialize(), kTimestamp + 5);
+                                    vote.encode(), kTimestamp + 5);
   }
   network.routeMessages();
   loop.tick(kTimestamp + 6);
@@ -477,7 +478,7 @@ void testLockedValidatorDoesNotVoteForDifferentBlockWithoutJustification() {
       kTimestamp + 13, provider); // default justification = none()
 
   network.mesh.injectLocalMessage(p2p::NetworkMessageType::BLOCK_PROPOSAL,
-                                  proposalB.serialize(), kTimestamp + 14);
+                                  proposalB.encode(), kTimestamp + 14);
   network.mesh.drainInbox(p2p::NetworkMessageType::VALIDATOR_VOTE);
   network.routeMessages();
   const consensus::ConsensusTickResult resultB = loop.tick(kTimestamp + 15);
@@ -539,7 +540,7 @@ void testLockedValidatorRejectsInvalidQCJustification() {
       kTimestamp + 13, provider, invalidJustification);
 
   network.mesh.injectLocalMessage(p2p::NetworkMessageType::BLOCK_PROPOSAL,
-                                  proposalB.serialize(), kTimestamp + 14);
+                                  proposalB.encode(), kTimestamp + 14);
   network.mesh.drainInbox(p2p::NetworkMessageType::VALIDATOR_VOTE);
   network.routeMessages();
   const consensus::ConsensusTickResult resultB = loop.tick(kTimestamp + 15);
@@ -597,7 +598,7 @@ void testLockedValidatorAcceptsSafeQCJustification() {
       kTimestamp + 13, provider, safeJustification);
 
   network.mesh.injectLocalMessage(p2p::NetworkMessageType::BLOCK_PROPOSAL,
-                                  proposalB.serialize(), kTimestamp + 14);
+                                  proposalB.encode(), kTimestamp + 14);
   network.mesh.drainInbox(p2p::NetworkMessageType::VALIDATOR_VOTE);
   network.routeMessages();
   const consensus::ConsensusTickResult resultB = loop.tick(kTimestamp + 15);
@@ -653,7 +654,7 @@ void testNeverFinalizesConflictingBlocksAtSameHeight() {
       kTimestamp + 13, provider, safeJustification);
 
   network.mesh.injectLocalMessage(p2p::NetworkMessageType::BLOCK_PROPOSAL,
-                                  proposalB.serialize(), kTimestamp + 14);
+                                  proposalB.encode(), kTimestamp + 14);
   network.mesh.drainInbox(p2p::NetworkMessageType::VALIDATOR_VOTE);
   network.routeMessages();
   loop.tick(kTimestamp + 15); // local validator unlocks and PREVOTEs for B
@@ -663,7 +664,7 @@ void testNeverFinalizesConflictingBlocksAtSameHeight() {
         voteFor(validator, blockB, 2, consensus::ValidatorVoteDecision::PREVOTE,
                kTimestamp + 16, provider);
     network.mesh.injectLocalMessage(p2p::NetworkMessageType::VALIDATOR_VOTE,
-                                    vote.serialize(), kTimestamp + 16);
+                                    vote.encode(), kTimestamp + 16);
   }
   network.routeMessages();
   loop.tick(kTimestamp + 17); // local validator PRECOMMITs for B
@@ -673,7 +674,7 @@ void testNeverFinalizesConflictingBlocksAtSameHeight() {
         voteFor(validator, blockB, 2, consensus::ValidatorVoteDecision::PRECOMMIT,
                kTimestamp + 18, provider);
     network.mesh.injectLocalMessage(p2p::NetworkMessageType::VALIDATOR_VOTE,
-                                    vote.serialize(), kTimestamp + 18);
+                                    vote.encode(), kTimestamp + 18);
   }
   network.routeMessages();
   const consensus::ConsensusTickResult finalizeResult = loop.tick(kTimestamp + 19);
@@ -700,7 +701,7 @@ void testNeverFinalizesConflictingBlocksAtSameHeight() {
           economics::ValidationWorkRecord(
               "bootstrap", 1, economics::ValidationWorkType::VALIDATE_BLOCK,
               economics::ValidationWorkResult::ACCEPTED,
-              "lock-unlock-conflicting-block-c", "conflicting-evidence-c", 1,
+              nodo::test::testHash("lock-unlock-conflicting-block-c"), nodo::test::testHash("conflicting-evidence-c"), 1,
               kTimestamp),
           kTimestamp + 20)},
       kTimestamp + 20);

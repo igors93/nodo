@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::consensus {
@@ -97,9 +98,15 @@ public:
               const crypto::CryptoPolicy &policy,
               const crypto::SignatureProvider &provider) const;
 
-  std::string serialize() const;
+  // Canonical bytes: the signer bitmap and the 96-byte aggregate are raw bytes.
+  std::string encode() const;
 
-  static QuorumCertificate deserialize(const std::string &serialized);
+  // Throws for anything but the canonical bytes of one structurally valid
+  // certificate. Signatures are checked by verify().
+  static QuorumCertificate decode(std::string_view bytes);
+
+  // H("QC", encode()).
+  crypto::Hash256 certificateHash() const;
 
 private:
   std::uint64_t m_blockIndex;

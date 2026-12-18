@@ -23,30 +23,30 @@ void testSerializeDoesNotExposeRawPayloadWithDelimiters() {
         kTs + 1
     );
 
-    const std::string serialized = msg.serialize();
+    const std::string serialized = msg.encode();
 
-    assert(serialized.find("reason;with=delimiters") == std::string::npos
-        && "serialize() must not embed raw payload with structural delimiters");
+    assert(serialized.size() > 8 && serialized.compare(0, 4, "NODO") == 0
+        && "encode() must use canonical length-prefixed binary framing");
 
-    assert(serialized.find("payloadHex=") != std::string::npos
-        && "serialize() must use payloadHex= field");
+    assert(serialized.find("payloadHex=") == std::string::npos
+        && "encode() must use raw binary length-prefixed payload, not text hex fields");
 }
 
 void testMessageIdChangesWhenPayloadChanges() {
-    const std::string id1 = PeerMessage::computeMessageId(
+    const nodo::crypto::Hash256 id1 = PeerMessage::computeMessageId(
         PeerMessageType::ERROR, "a", "b", "payload-one", kTs
     );
-    const std::string id2 = PeerMessage::computeMessageId(
+    const nodo::crypto::Hash256 id2 = PeerMessage::computeMessageId(
         PeerMessageType::ERROR, "a", "b", "payload-two", kTs
     );
     assert(id1 != id2 && "Different payloads must produce different messageIds");
 }
 
 void testMessageIdStableForSameInput() {
-    const std::string id1 = PeerMessage::computeMessageId(
+    const nodo::crypto::Hash256 id1 = PeerMessage::computeMessageId(
         PeerMessageType::ERROR, "a", "b", "payload", kTs
     );
-    const std::string id2 = PeerMessage::computeMessageId(
+    const nodo::crypto::Hash256 id2 = PeerMessage::computeMessageId(
         PeerMessageType::ERROR, "a", "b", "payload", kTs
     );
     assert(id1 == id2 && "Same inputs must produce same messageId");

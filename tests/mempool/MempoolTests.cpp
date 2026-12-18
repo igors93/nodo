@@ -1,3 +1,4 @@
+#include "../common/HashTestSupport.hpp"
 #include "mempool/Mempool.hpp"
 #include "core/AccountState.hpp"
 #include "core/AccountStateView.hpp"
@@ -97,19 +98,20 @@ Transaction signedTransfer(
     return transaction;
 }
 
-std::vector<std::string> explicitInputIds(
+std::vector<nodo::crypto::Hash256> explicitInputIds(
     const std::string& prefix,
     std::size_t count
 ) {
-    std::vector<std::string> inputs;
+    std::vector<nodo::crypto::Hash256> inputs;
     inputs.reserve(count);
 
     for (std::size_t index = 0; index < count; ++index) {
         inputs.push_back(
-            prefix + "_coin_lot_" + std::to_string(index) + "_padding_for_size"
+            nodo::test::testHash(prefix + "_coin_lot_" + std::to_string(index))
         );
     }
 
+    std::sort(inputs.begin(), inputs.end());
     return inputs;
 }
 
@@ -121,7 +123,7 @@ Transaction signedTransferWithInputs(
     std::int64_t feeRaw,
     std::uint64_t nonce,
     std::int64_t timestamp,
-    std::vector<std::string> inputCoinLotIds
+    std::vector<nodo::crypto::Hash256> inputCoinLotIds
 ) {
     Transaction transaction(
         TransactionType::TRANSFER,
@@ -636,7 +638,7 @@ void testMempoolSizeCapacityLimitAndEviction() {
             kTimestamp + 2
         );
 
-    std::size_t size1 = tx1.serialize().size();
+    std::size_t size1 = tx1.encode().size();
     requireCondition(size1 > 0, "Serialized size of tx1 should be positive");
 
     Mempool mempool(
@@ -746,8 +748,8 @@ void testSizeEvictionDryRunRejectLeavesMempoolUnchanged() {
 
     const std::size_t capacity =
         std::max(
-            lowFee.serialize().size() + midFee.serialize().size(),
-            incoming.serialize().size()
+            lowFee.encode().size() + midFee.encode().size(),
+            incoming.encode().size()
         ) + 10U;
 
     Mempool mempool(
@@ -854,8 +856,8 @@ void testSizeEvictionDryRunAcceptsHigherFeeTransaction() {
 
     const std::size_t capacity =
         std::max(
-            lowFee.serialize().size() + midFee.serialize().size(),
-            incoming.serialize().size()
+            lowFee.encode().size() + midFee.encode().size(),
+            incoming.encode().size()
         ) + 10U;
 
     Mempool mempool(
@@ -947,7 +949,7 @@ void testReplacementUpdatesMempoolSizeWithoutUnrelatedEviction() {
             0,
             true,
             3600,
-            replacement.serialize().size() + 5U
+            replacement.encode().size() + 5U
         )
     );
 
@@ -982,7 +984,7 @@ void testReplacementUpdatesMempoolSizeWithoutUnrelatedEviction() {
     );
 
     requireCondition(
-        mempool.currentMempoolSizeBytes() == replacement.serialize().size(),
+        mempool.currentMempoolSizeBytes() == replacement.encode().size(),
         "Replacement should update currentMempoolSizeBytes to the new serialized size."
     );
 

@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_PROTECTION_TREASURY_HPP
 #define NODO_NODE_PROTECTION_TREASURY_HPP
 
+#include "crypto/Hash256.hpp"
 #include "config/NetworkParameters.hpp"
 #include "node/RewardDistribution.hpp"
 #include "node/SecurityScore.hpp"
@@ -42,7 +43,10 @@ public:
 
     bool active() const;
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/GenesisTreasurySnapshot", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_status;
@@ -68,7 +72,7 @@ public:
         utils::Amount remainingBudget,
         std::uint64_t beneficiaryCount,
         std::string reason,
-        std::string sourceTreasuryDigest
+        crypto::Hash256 sourceTreasuryDigest
     );
 
     static ProtectionRewardBudget notEvaluated();
@@ -81,11 +85,14 @@ public:
     utils::Amount remainingBudget() const;
     std::uint64_t beneficiaryCount() const;
     const std::string& reason() const;
-    const std::string& sourceTreasuryDigest() const;
+    const crypto::Hash256& sourceTreasuryDigest() const;
 
     bool active() const;
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/ProtectionRewardBudget", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_status;
@@ -96,7 +103,7 @@ private:
     utils::Amount m_remainingBudget;
     std::uint64_t m_beneficiaryCount;
     std::string m_reason;
-    std::string m_sourceTreasuryDigest;
+    crypto::Hash256 m_sourceTreasuryDigest;
 };
 
 class ProtectionRewardGrant {
@@ -109,7 +116,7 @@ public:
         utils::Amount plannedReward,
         std::uint16_t securityScore,
         std::string reason,
-        std::string sourceBudgetDigest
+        crypto::Hash256 sourceBudgetDigest
     );
 
     const std::string& validatorAddress() const;
@@ -117,10 +124,13 @@ public:
     utils::Amount plannedReward() const;
     std::uint16_t securityScore() const;
     const std::string& reason() const;
-    const std::string& sourceBudgetDigest() const;
+    const crypto::Hash256& sourceBudgetDigest() const;
 
     bool isValid() const;
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("AUDIT/ProtectionRewardGrant", encode()).
+    crypto::Hash256 digest() const;
 
 private:
     std::string m_validatorAddress;
@@ -128,7 +138,7 @@ private:
     utils::Amount m_plannedReward;
     std::uint16_t m_securityScore;
     std::string m_reason;
-    std::string m_sourceBudgetDigest;
+    crypto::Hash256 m_sourceBudgetDigest;
 };
 
 class ProtectionTreasury {

@@ -1,10 +1,9 @@
+#include "../common/HashTestSupport.hpp"
 #include "core/Block.hpp"
 #include "core/Blockchain.hpp"
 #include "core/LedgerRecord.hpp"
 #include "crypto/Hash256.hpp"
 #include "economics/ValidationWorkRecord.hpp"
-#include "serialization/BlockCodec.hpp"
-#include "storage/BlockSnapshotHeader.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -37,6 +36,15 @@ std::string replaceOnce(std::string text, const std::string& from,
     return text.replace(position, from.size(), to);
 }
 
+bool decodes(const std::string& bytes) {
+    try {
+        (void)Block::decode(bytes);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 void requireCondition(bool condition, const std::string& message) {
     if (!condition) {
         throw std::runtime_error(message);
@@ -49,8 +57,8 @@ ValidationWorkRecord workRecord(const std::string& id) {
         1,
         ValidationWorkType::VALIDATE_BLOCK,
         ValidationWorkResult::ACCEPTED,
-        "canonical-root-test-target-" + id,
-        id,
+        nodo::test::testHash("canonical-root-test-target-" + id),
+        nodo::test::testHash(id),
         1,
         kTimestamp
     );
@@ -226,27 +234,27 @@ void testNonGenesisBlockWithoutReceiptsRootFailsIsValid() {
     );
 }
 
-void testPlaceholderRootTextIsRejectedAtDecode() {
+void testPlaceholderRootIsRejectedAtDecode() {
     const Block block(
         1,
         kParentHash,
         {LedgerRecord::fromValidationWorkRecord(workRecord("block1-text"), kTimestamp + 1)},
         kTimestamp + 1,
         kValidHash,
-        kValidHash
+        nodo::test::testHash("receipts")
     );
-    const std::string text = block.serialize();
+    const std::string bytes = block.encode();
+    // A root is 32 raw bytes. Text in its place, whatever it spells, changes
+    // the length or the kind of the field and never decodes.
     for (const std::string& placeholder :
          {std::string("DRAFT_STATE_ROOT"), std::string("wrong-state-root"),
-          std::string("A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4E5F6A1B2")}) {
+          kValidHash64}) {
         requireCondition(
-            !Block::deserialize(replaceOnce(text, ";stateRoot=" + kValidHash64,
-                                            ";stateRoot=" + placeholder)),
-            "A non-canonical stateRoot text must be rejected: " + placeholder);
+            !decodes(replaceOnce(bytes, block.stateRoot()->toBytes(), placeholder)),
+            "Text in place of a stateRoot must be rejected: " + placeholder);
         requireCondition(
-            !Block::deserialize(replaceOnce(text, ";receiptsRoot=" + kValidHash64,
-                                            ";receiptsRoot=" + placeholder)),
-            "A non-canonical receiptsRoot text must be rejected: " + placeholder);
+            !decodes(replaceOnce(bytes, block.receiptsRoot()->toBytes(), placeholder)),
+            "Text in place of a receiptsRoot must be rejected: " + placeholder);
     }
 }
 
@@ -317,24 +325,20 @@ void testCompactHeaderCommitsOrderedBody() {
                       kValidHash, kValidHash);
     const Block reversed(1, kValidHash, {second, first}, kTimestamp + 3,
                          kValidHash, kValidHash);
-    requireCondition(block.headerPayload().find("LedgerRecord{") ==
-                         std::string::npos,
+    const std::string header = block.header().encode();
+    requireCondition(header.find(first.encode()) == std::string::npos,
                      "A compact header must not contain body records.");
-    requireCondition(block.headerPayload().size() < block.serialize().size(),
-                     "The serialized body must be outside the header.");
+    requireCondition(header.size() < block.encode().size(),
+                     "The body must be outside the header.");
     requireCondition(block.hash() != reversed.hash(),
                      "Changing execution order must change the block ID.");
-    const auto decoded = Block::deserialize(block.serialize());
-    requireCondition(decoded && decoded->serialize() == block.serialize(),
+    const Block decoded = Block::decode(block.encode());
+    requireCondition(decoded.encode() == block.encode() &&
+                         decoded.hash() == block.hash(),
                      "The compact-header block must round trip canonically.");
-    requireCondition(nodo::serialization::BlockCodec::deserialize(
-                         block.serialize()).hash() == block.hash(),
-                     "The network codec must use the canonical block decoder.");
-    const auto snapshot = nodo::storage::BlockSnapshotHeader::fromSerializedBlock(
-        block.serialize());
-    requireCondition(snapshot.isValid() &&
-                         snapshot.headerPayload() == block.headerPayload(),
-                     "Snapshot metadata must validate the compact header.");
+    const auto parsed = nodo::core::BlockHeader::decode(header);
+    requireCondition(parsed == block.header() && parsed.blockId() == block.hash(),
+                     "The header alone must reproduce the block ID.");
 }
 
 void testRejectsUncommittedBodyMutation() {
@@ -344,19 +348,14 @@ void testRejectsUncommittedBodyMutation() {
         workRecord("other"), kTimestamp + 2);
     const Block block(1, kValidHash, {first, second}, kTimestamp + 3,
                       kValidHash, kValidHash);
-    std::string tampered = block.serialize();
-    const auto firstPos = tampered.find(first.serialize());
-    const auto secondPos = tampered.find(second.serialize());
-    requireCondition(firstPos != std::string::npos &&
-                         secondPos != std::string::npos,
-                     "Both records must be in the body.");
-    tampered.replace(secondPos, second.serialize().size(), first.serialize());
-    requireCondition(!Block::deserialize(tampered),
+    const std::string firstBytes = first.encode();
+    const std::string secondBytes = second.encode();
+    requireCondition(firstBytes.size() == secondBytes.size(),
+                     "The records of this fixture have equal length.");
+    requireCondition(!decodes(replaceOnce(block.encode(), secondBytes, firstBytes)),
                      "A substituted body record must fail root verification.");
-    const std::string legacy = block.headerPayload() +
-                               ";records=[" + first.serialize() + "]";
-    requireCondition(legacy != block.headerPayload(),
-                     "Legacy record-bearing headers cannot be canonical.");
+    requireCondition(!decodes(block.header().encode()),
+                     "A header without its records is not a block.");
 }
 
 } // namespace
@@ -377,7 +376,7 @@ int main() {
         testNonGenesisBlockWithCanonicalRootsPassesIsValid();
         testNonGenesisBlockWithoutStateRootFailsIsValid();
         testNonGenesisBlockWithoutReceiptsRootFailsIsValid();
-        testPlaceholderRootTextIsRejectedAtDecode();
+        testPlaceholderRootIsRejectedAtDecode();
         testNonGenesisBlockPassesIsValidWithoutProtocolRequirement();
         testHasCanonicalStateRootHelper();
         testHasCanonicalReceiptsRootHelper();

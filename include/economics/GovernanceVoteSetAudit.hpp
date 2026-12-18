@@ -59,14 +59,14 @@ private:
 class GovernanceVoteSetAudit {
 public:
     static GovernanceVoteSetAuditResult audit(
-        const std::string& governanceProposalId,
+        const crypto::Hash256& governanceProposalId,
         const GovernanceVotingPolicy& votingPolicy,
         const std::vector<GovernanceVoteEvidence>& voteEvidenceList
     );
 
     static GovernanceVoteSetAuditResult auditVotes(
         const GovernanceVotingPolicy& votingPolicy,
-        const std::string& governanceProposalId,
+        const crypto::Hash256& governanceProposalId,
         const std::vector<GovernanceVoteEvidence>& voteEvidenceList
     );
 };

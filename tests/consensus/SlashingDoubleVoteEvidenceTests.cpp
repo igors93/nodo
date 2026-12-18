@@ -1,6 +1,7 @@
 #include "../common/HashTestSupport.hpp"
 #include "consensus/SlashingEvidence.hpp"
 
+#include "crypto/AddressDerivation.hpp"
 #include "crypto/CryptoAlgorithm.hpp"
 #include "crypto/CryptoSuiteId.hpp"
 #include "crypto/PublicKey.hpp"
@@ -25,9 +26,14 @@ nodo::crypto::SignatureBundle testSignatureBundle() {
             nodo::crypto::SigningDomain::VALIDATOR_VOTE,
             nodo::crypto::CryptoAlgorithm::BLS12_381,
             testValidatorPublicKey(),
-            std::string(96, 'b'))
+            std::string(192, 'b'))
     );
     return bundle;
+}
+
+std::string testValidatorAddress() {
+    return nodo::crypto::AddressDerivation::deriveFromPublicKey(
+        testValidatorPublicKey()).value();
 }
 
 nodo::consensus::ValidatorVoteRecord makeVote(
@@ -36,7 +42,7 @@ nodo::consensus::ValidatorVoteRecord makeVote(
     nodo::consensus::ValidatorVoteDecision decision
 ) {
     return nodo::consensus::ValidatorVoteRecord(
-        "validator-alpha",
+        testValidatorAddress(),
         testValidatorPublicKey(),
         7,
         nodo::test::testHash(blockHash),
@@ -70,9 +76,9 @@ int main() {
     nodo::consensus::DoubleVoteEvidence evidence(first, second, 200);
 
     assert(evidence.isConflictPair());
-    assert(evidence.validatorAddress() == "validator-alpha");
-    assert(!evidence.payloadHash().empty());
-    assert(!evidence.evidenceId().empty());
+    assert(evidence.validatorAddress() == testValidatorAddress());
+    assert(!evidence.payloadHash().isZero());
+    assert(!evidence.evidenceId().isZero());
 
     const nodo::consensus::DoubleVoteEvidence reversed(
         second, first, 201
@@ -83,10 +89,10 @@ int main() {
     );
 
     const auto restored =
-        nodo::consensus::DoubleVoteEvidence::deserialize(
-            evidence.serialize()
+        nodo::consensus::DoubleVoteEvidence::decode(
+            evidence.encode()
         );
-    assert(restored.serialize() == evidence.serialize());
+    assert(restored.encode() == evidence.encode());
 
     const auto result =
         nodo::consensus::SlashingEvidenceVerifier::validateDoubleVoteStructure(evidence);

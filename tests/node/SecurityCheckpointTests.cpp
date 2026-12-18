@@ -4,6 +4,7 @@
 #include "node/RewardDistribution.hpp"
 #include "node/SecurityScore.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -104,7 +105,7 @@ void testRejectsInvalidCheckpoint() {
         Amount::fromRawUnits(10),
         1,
         ValidatorSecurityCheckpointBuilder::SECURITY_CHECKPOINT_REASON,
-        "bad-digest"
+        nodo::test::testHash("bad-digest")
     );
 
     requireCondition(

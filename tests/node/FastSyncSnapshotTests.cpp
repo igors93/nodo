@@ -42,16 +42,16 @@ int main() {
       nodo::core::StateRootCalculator::calculateAccountStateRoot(view).value();
 
   nodo::node::FastSyncSnapshot snapshot(
-      "genesis-localnet", "localnet-chain", "localnet", 9, HASH_A, HASH_B,
+      nodo::test::testHash("genesis-localnet"), "localnet-chain", "localnet", 9, HASH_A, HASH_B,
       accountRoot, HASH_C, view.accounts(), 1700000000);
 
   assert(snapshot.isValid());
   assert(!snapshot.digest().isZero());
 
-  const std::string serialized = snapshot.serialize();
+  const std::string serialized = snapshot.encode();
   const nodo::node::FastSyncSnapshot decoded =
-      nodo::node::FastSyncSnapshot::deserialize(serialized);
-  assert(decoded.serialize() == serialized);
+      nodo::node::FastSyncSnapshot::decode(serialized);
+  assert(decoded.encode() == serialized);
   assert(decoded.digest() == snapshot.digest());
 
   nodo::node::PersistentSnapshotSyncManifest manifest(

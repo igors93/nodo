@@ -158,7 +158,7 @@ CommandLineResult checkpointList(const CommandLineOptions &options,
     std::string stateRoot;
     try {
       if (const auto checkpoint = store.loadCheckpoint(height)) {
-        id = checkpoint->checkpointId();
+        id = checkpoint->checkpointId().toHex();
         stateRoot = checkpoint->fields().stateRoot.toHex();
       }
     } catch (const std::exception &) {
@@ -430,12 +430,13 @@ CommandLineResult archiveSegments(const CommandLineOptions &options,
           << ",\"firstHeight\":" << c.firstHeight()
           << ",\"lastHeight\":" << c.lastHeight()
           << ",\"bytes\":" << c.totalBytes() << ",\"pieces\":" << c.pieceCount()
-          << ",\"pieceRoot\":" << jsonString(c.pieceRoot())
-          << ",\"segmentId\":" << jsonString(c.segmentId()) << "}";
+          << ",\"pieceRoot\":" << jsonString(c.pieceRoot().toHex())
+          << ",\"segmentId\":" << jsonString(c.segmentId().toHex()) << "}";
     } else {
       out << c.segmentIndex() << " heights " << c.firstHeight() << "-"
           << c.lastHeight() << " bytes=" << c.totalBytes()
-          << " pieces=" << c.pieceCount() << " id=" << c.segmentId() << "\n";
+          << " pieces=" << c.pieceCount() << " id=" << c.segmentId().toHex()
+          << "\n";
     }
   }
   if (options.outputJson) {
@@ -498,7 +499,7 @@ CommandLineResult archiveSelfAudit(const CommandLineOptions &options,
     }
     // A local audit identity: same protocol as a network provider, no stake.
     const crypto::KeyPair key = crypto::KeyPair::createDeterministicEd25519KeyPair(
-        "nodo-archive-self-audit:" + context.genesis.deterministicId());
+        "nodo-archive-self-audit:" + context.genesis.deterministicId().toHex());
     archive::ArchiveProviderRegistry registry(context.manifest.chainId());
     archive::ArchiveProviderRegistrationFields fields;
     fields.chainId = context.manifest.chainId();

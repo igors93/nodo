@@ -1,4 +1,5 @@
 #include "node/SlashingEvidence.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
 #include <map>
@@ -9,10 +10,6 @@
 namespace nodo::node {
 
 namespace {
-
-const char *noSlashingPreparationDigest() {
-  return "NO_SLASHING_PREPARATION_EVIDENCE";
-}
 
 const ValidatorNetworkPolicy *
 findNetworkPolicy(const std::vector<ValidatorNetworkPolicy> &policies,
@@ -107,21 +104,24 @@ std::string evidenceTypeFor(const ValidatorRiskAssessment &risk,
   return "SECURITY_REVIEW_SIGNAL";
 }
 
-std::string evidenceDigest(const ValidatorRiskAssessment &risk,
-                           const ValidatorNetworkPolicy *policy,
-                           const ProtectionWorkRecord *work) {
-  std::ostringstream oss;
-  oss << risk.serialize();
+crypto::Hash256 evidenceDigest(const ValidatorRiskAssessment &risk,
+                               const ValidatorNetworkPolicy *policy,
+                               const ProtectionWorkRecord *work) {
+  serialization::CanonicalWriter writer;
+  writer.writeString(risk.encode());
+  writer.writeString(policy == nullptr ? std::string() : policy->encode());
+  writer.writeString(work == nullptr ? std::string() : work->encode());
+  return crypto::taggedHash("AUDIT/RISK-EVIDENCE-SOURCE", writer.bytes());
+}
 
-  if (policy != nullptr) {
-    oss << "|policy=" << policy->serialize();
-  }
-
-  if (work != nullptr) {
-    oss << "|work=" << work->serialize();
-  }
-
-  return oss.str();
+// The summary commits the preparations, or the raw evidence when none was
+// prepared. Two empty lists have a digest of their own.
+crypto::Hash256
+preparationDigest(const std::vector<ValidatorRiskEvidenceRecord> &evidence,
+                  const std::vector<SlashingPreparationRecord> &preparations) {
+  return preparations.empty()
+             ? serialization::listDigest("AUDIT/RISK-EVIDENCE", evidence)
+             : serialization::listDigest("AUDIT/PREPARATIONS", preparations);
 }
 
 std::string preparationActionForSeverity(std::uint16_t maxSeverityScore,
@@ -161,13 +161,13 @@ utils::Amount preparedPenalty(utils::Amount lockedStake,
 ValidatorRiskEvidenceRecord::ValidatorRiskEvidenceRecord()
     : m_validatorAddress(""), m_blockHeight(0), m_evidenceType(""),
       m_severityScore(0), m_slashable(false), m_recommendedAction(""),
-      m_reason(""), m_sourceSecurityDigest("") {}
+      m_reason(""), m_sourceSecurityDigest() {}
 
 ValidatorRiskEvidenceRecord::ValidatorRiskEvidenceRecord(
     std::string validatorAddress, std::uint64_t blockHeight,
     std::string evidenceType, std::uint16_t severityScore, bool slashable,
     std::string recommendedAction, std::string reason,
-    std::string sourceSecurityDigest)
+    crypto::Hash256 sourceSecurityDigest)
     : m_validatorAddress(std::move(validatorAddress)),
       m_blockHeight(blockHeight), m_evidenceType(std::move(evidenceType)),
       m_severityScore(severityScore), m_slashable(slashable),
@@ -199,7 +199,7 @@ const std::string &ValidatorRiskEvidenceRecord::recommendedAction() const {
 
 const std::string &ValidatorRiskEvidenceRecord::reason() const { return m_reason; }
 
-const std::string &ValidatorRiskEvidenceRecord::sourceSecurityDigest() const {
+const crypto::Hash256&ValidatorRiskEvidenceRecord::sourceSecurityDigest() const {
   return m_sourceSecurityDigest;
 }
 
@@ -208,33 +208,38 @@ bool ValidatorRiskEvidenceRecord::isValid() const {
          !m_evidenceType.empty() && m_severityScore > 0 &&
          m_severityScore <= 1000 && !m_recommendedAction.empty() &&
          m_reason == SlashingEvidence::RISK_CONTAINMENT_EVIDENCE_REASON &&
-         !m_sourceSecurityDigest.empty();
+         !m_sourceSecurityDigest.isZero();
 }
 
-std::string ValidatorRiskEvidenceRecord::serialize() const {
-  std::ostringstream oss;
-  oss << "SlashingEvidenceRecord{"
-      << "validatorAddress=" << m_validatorAddress
-      << ";blockHeight=" << m_blockHeight << ";evidenceType=" << m_evidenceType
-      << ";severityScore=" << m_severityScore
-      << ";slashable=" << (m_slashable ? "true" : "false")
-      << ";recommendedAction=" << m_recommendedAction << ";reason=" << m_reason
-      << ";sourceSecurityDigest=" << m_sourceSecurityDigest << "}";
-  return oss.str();
+std::string ValidatorRiskEvidenceRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_validatorAddress);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeString(m_evidenceType);
+  writer.writeUInt16(m_severityScore);
+  writer.writeBool(m_slashable);
+  writer.writeString(m_recommendedAction);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceSecurityDigest);
+  return writer.byteString();
+}
+
+crypto::Hash256 ValidatorRiskEvidenceRecord::digest() const {
+  return crypto::taggedHash("AUDIT/ValidatorRiskEvidenceRecord", encode());
 }
 
 SlashingPreparationRecord::SlashingPreparationRecord()
     : m_validatorAddress(""), m_blockHeight(0), m_evidenceCount(0),
       m_slashableEvidenceCount(0), m_maxSeverityScore(0),
       m_preparedPenaltyAmount(), m_enforcementAction(""), m_reason(""),
-      m_sourceEvidenceDigest("") {}
+      m_sourceEvidenceDigest() {}
 
 SlashingPreparationRecord::SlashingPreparationRecord(
     std::string validatorAddress, std::uint64_t blockHeight,
     std::uint64_t evidenceCount, std::uint64_t slashableEvidenceCount,
     std::uint16_t maxSeverityScore, utils::Amount preparedPenaltyAmount,
     std::string enforcementAction, std::string reason,
-    std::string sourceEvidenceDigest)
+    crypto::Hash256 sourceEvidenceDigest)
     : m_validatorAddress(std::move(validatorAddress)),
       m_blockHeight(blockHeight), m_evidenceCount(evidenceCount),
       m_slashableEvidenceCount(slashableEvidenceCount),
@@ -268,7 +273,7 @@ const std::string &SlashingPreparationRecord::enforcementAction() const {
 const std::string &SlashingPreparationRecord::reason() const {
   return m_reason;
 }
-const std::string &SlashingPreparationRecord::sourceEvidenceDigest() const {
+const crypto::Hash256&SlashingPreparationRecord::sourceEvidenceDigest() const {
   return m_sourceEvidenceDigest;
 }
 
@@ -278,7 +283,7 @@ bool SlashingPreparationRecord::isValid() const {
       m_maxSeverityScore == 0 || m_maxSeverityScore > 1000 ||
       m_preparedPenaltyAmount.isNegative() || m_enforcementAction.empty() ||
       m_reason != SlashingEvidence::SLASHING_PREPARATION_REASON ||
-      m_sourceEvidenceDigest.empty()) {
+      m_sourceEvidenceDigest.isZero()) {
     return false;
   }
 
@@ -289,18 +294,22 @@ bool SlashingPreparationRecord::isValid() const {
   return true;
 }
 
-std::string SlashingPreparationRecord::serialize() const {
-  std::ostringstream oss;
-  oss << "SlashingPreparationRecord{"
-      << "validatorAddress=" << m_validatorAddress
-      << ";blockHeight=" << m_blockHeight
-      << ";evidenceCount=" << m_evidenceCount
-      << ";slashableEvidenceCount=" << m_slashableEvidenceCount
-      << ";maxSeverityScore=" << m_maxSeverityScore
-      << ";preparedPenaltyRawUnits=" << m_preparedPenaltyAmount.rawUnits()
-      << ";enforcementAction=" << m_enforcementAction << ";reason=" << m_reason
-      << ";sourceEvidenceDigest=" << m_sourceEvidenceDigest << "}";
-  return oss.str();
+std::string SlashingPreparationRecord::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_validatorAddress);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt64(m_evidenceCount);
+  writer.writeUInt64(m_slashableEvidenceCount);
+  writer.writeUInt16(m_maxSeverityScore);
+  writer.writeInt64(m_preparedPenaltyAmount.rawUnits());
+  writer.writeString(m_enforcementAction);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceEvidenceDigest);
+  return writer.byteString();
+}
+
+crypto::Hash256 SlashingPreparationRecord::digest() const {
+  return crypto::taggedHash("AUDIT/SlashingPreparationRecord", encode());
 }
 
 SlashingEvidenceSummary::SlashingEvidenceSummary()
@@ -308,13 +317,13 @@ SlashingEvidenceSummary::SlashingEvidenceSummary()
       m_slashableEvidenceCount(0), m_maxSeverityScore(0),
       m_preparedPenaltyTotal(),
       m_reason(SlashingEvidence::NOT_EVALUATED_REASON),
-      m_sourcePreparationDigest("") {}
+      m_sourcePreparationDigest() {}
 
 SlashingEvidenceSummary::SlashingEvidenceSummary(
     std::string status, std::uint64_t blockHeight, std::uint64_t evidenceCount,
     std::uint64_t slashableEvidenceCount, std::uint16_t maxSeverityScore,
     utils::Amount preparedPenaltyTotal, std::string reason,
-    std::string sourcePreparationDigest)
+    crypto::Hash256 sourcePreparationDigest)
     : m_status(std::move(status)), m_blockHeight(blockHeight),
       m_evidenceCount(evidenceCount),
       m_slashableEvidenceCount(slashableEvidenceCount),
@@ -343,7 +352,7 @@ utils::Amount SlashingEvidenceSummary::preparedPenaltyTotal() const {
   return m_preparedPenaltyTotal;
 }
 const std::string &SlashingEvidenceSummary::reason() const { return m_reason; }
-const std::string &SlashingEvidenceSummary::sourcePreparationDigest() const {
+const crypto::Hash256&SlashingEvidenceSummary::sourcePreparationDigest() const {
   return m_sourcePreparationDigest;
 }
 
@@ -369,23 +378,27 @@ bool SlashingEvidenceSummary::isValid() const {
   if (m_evidenceCount == 0) {
     return m_slashableEvidenceCount == 0 && m_maxSeverityScore == 0 &&
            m_preparedPenaltyTotal.isZero() &&
-           m_sourcePreparationDigest == noSlashingPreparationDigest();
+           m_sourcePreparationDigest == preparationDigest({}, {});
   }
 
-  return !m_sourcePreparationDigest.empty();
+  return !m_sourcePreparationDigest.isZero();
 }
 
-std::string SlashingEvidenceSummary::serialize() const {
-  std::ostringstream oss;
-  oss << "SlashingEvidenceSummary{"
-      << "status=" << m_status << ";blockHeight=" << m_blockHeight
-      << ";evidenceCount=" << m_evidenceCount
-      << ";slashableEvidenceCount=" << m_slashableEvidenceCount
-      << ";maxSeverityScore=" << m_maxSeverityScore
-      << ";preparedPenaltyTotalRawUnits=" << m_preparedPenaltyTotal.rawUnits()
-      << ";reason=" << m_reason
-      << ";sourcePreparationDigest=" << m_sourcePreparationDigest << "}";
-  return oss.str();
+std::string SlashingEvidenceSummary::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt64(m_evidenceCount);
+  writer.writeUInt64(m_slashableEvidenceCount);
+  writer.writeUInt16(m_maxSeverityScore);
+  writer.writeInt64(m_preparedPenaltyTotal.rawUnits());
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourcePreparationDigest);
+  return writer.byteString();
+}
+
+crypto::Hash256 SlashingEvidenceSummary::digest() const {
+  return crypto::taggedHash("AUDIT/SlashingEvidenceSummary", encode());
 }
 
 std::vector<ValidatorRiskEvidenceRecord> SlashingEvidence::buildEvidenceRecords(
@@ -448,15 +461,12 @@ SlashingEvidence::buildPreparationRecords(
     std::uint64_t slashableCount = 0;
     std::uint16_t maxSeverity = 0;
     std::uint64_t blockHeight = 0;
-    std::ostringstream digest;
-
     for (const ValidatorRiskEvidenceRecord &record : records) {
       if (record.slashable()) {
         ++slashableCount;
       }
       maxSeverity = std::max(maxSeverity, record.severityScore());
       blockHeight = std::max(blockHeight, record.blockHeight());
-      digest << record.serialize();
     }
 
     const utils::Amount penalty = preparedPenalty(
@@ -467,7 +477,8 @@ SlashingEvidence::buildPreparationRecords(
         validatorAddress, blockHeight,
         static_cast<std::uint64_t>(records.size()), slashableCount, maxSeverity,
         penalty, preparationActionForSeverity(maxSeverity, slashableCount),
-        SLASHING_PREPARATION_REASON, digest.str());
+        SLASHING_PREPARATION_REASON,
+        serialization::listDigest("AUDIT/RISK-EVIDENCE", records));
   }
 
   return preparations;
@@ -497,8 +508,6 @@ SlashingEvidenceSummary SlashingEvidence::buildSummary(
   }
 
   utils::Amount preparedPenaltyTotal;
-  std::ostringstream digest;
-
   for (const SlashingPreparationRecord &record : preparationRecords) {
     if (!record.isValid()) {
       throw std::invalid_argument(
@@ -506,23 +515,13 @@ SlashingEvidenceSummary SlashingEvidence::buildSummary(
     }
     preparedPenaltyTotal =
         preparedPenaltyTotal + record.preparedPenaltyAmount();
-    digest << record.serialize();
-  }
-
-  if (preparationRecords.empty()) {
-    for (const ValidatorRiskEvidenceRecord &record : evidenceRecords) {
-      digest << record.serialize();
-    }
-  }
-
-  if (digest.str().empty()) {
-    digest << noSlashingPreparationDigest();
   }
 
   return SlashingEvidenceSummary(
       "ACTIVE", blockHeight, static_cast<std::uint64_t>(evidenceRecords.size()),
       slashableCount, maxSeverity, preparedPenaltyTotal,
-      SLASHING_SUMMARY_REASON, digest.str());
+      SLASHING_SUMMARY_REASON,
+      preparationDigest(evidenceRecords, preparationRecords));
 }
 
 bool SlashingEvidence::sameEvidenceRecords(
@@ -533,7 +532,7 @@ bool SlashingEvidence::sameEvidenceRecords(
   }
 
   for (std::size_t index = 0; index < left.size(); ++index) {
-    if (left[index].serialize() != right[index].serialize()) {
+    if (left[index].encode() != right[index].encode()) {
       return false;
     }
   }
@@ -549,7 +548,7 @@ bool SlashingEvidence::samePreparationRecords(
   }
 
   for (std::size_t index = 0; index < left.size(); ++index) {
-    if (left[index].serialize() != right[index].serialize()) {
+    if (left[index].encode() != right[index].encode()) {
       return false;
     }
   }
@@ -559,7 +558,7 @@ bool SlashingEvidence::samePreparationRecords(
 
 bool SlashingEvidence::sameSummary(const SlashingEvidenceSummary &left,
                                    const SlashingEvidenceSummary &right) {
-  return left.serialize() == right.serialize();
+  return left.encode() == right.encode();
 }
 
 } // namespace nodo::node

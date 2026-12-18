@@ -1,6 +1,7 @@
 #include "node/history/HistorySyncMessages.hpp"
 
-#include "archive/ArchiveEncoding.hpp"
+#include "serialization/ObjectCodec.hpp"
+#include "crypto/Hash256.hpp"
 #include "serialization/CanonicalReader.hpp"
 #include "serialization/CanonicalWriter.hpp"
 #include "utils/SafeScalar.hpp"
@@ -27,8 +28,8 @@ void requireBytes(const std::vector<unsigned char> &bytes, std::size_t max,
   require(!bytes.empty() && bytes.size() <= max, what);
 }
 
-void requireId(const std::string &value, const char *what) {
-  require(archive::isDigestHex(value), what);
+void requireId(const crypto::Hash256 &value, const char *what) {
+  require(!value.isZero(), what);
 }
 
 void requireRequest(std::uint64_t requestId) {
@@ -63,7 +64,7 @@ void validate(const HistorySyncMessage &message) {
           require(m.treeSize > 0 && m.chunkIndex < m.treeSize &&
                       m.proof.size() <= Limits::kMaxProofSiblings,
                   "chunk proof shape");
-          for (const std::string &sibling : m.proof) {
+          for (const crypto::Hash256 &sibling : m.proof) {
             requireId(sibling, "chunk proof sibling");
           }
         } else if constexpr (std::is_same_v<T, HistoryRangeRequest>) {
@@ -136,17 +137,17 @@ void writeBody(CanonicalWriter &w, const HistorySyncMessage &message) {
           w.writeBytes(m.checkpoint);
         } else if constexpr (std::is_same_v<T, SnapshotManifestRequest>) {
           w.writeUInt64(m.requestId);
-          w.writeString(m.checkpointId);
+          w.writeHash(m.checkpointId);
         } else if constexpr (std::is_same_v<T, SnapshotManifestResponse>) {
           w.writeUInt64(m.requestId);
-          w.writeString(m.checkpointId);
+          w.writeHash(m.checkpointId);
           w.writeUInt64(m.height);
-          w.writeString(m.snapshotDigest);
+          w.writeHash(m.snapshotDigest);
           w.writeUInt64(m.totalBytes);
           w.writeUInt32(m.chunkBytes);
         } else if constexpr (std::is_same_v<T, SnapshotChunkRequest>) {
           w.writeUInt64(m.requestId);
-          w.writeString(m.checkpointId);
+          w.writeHash(m.checkpointId);
           w.writeUInt64(m.chunkIndex);
         } else if constexpr (std::is_same_v<T, SnapshotChunkResponse>) {
           w.writeUInt64(m.requestId);
@@ -154,8 +155,8 @@ void writeBody(CanonicalWriter &w, const HistorySyncMessage &message) {
           w.writeUInt64(m.treeSize);
           w.writeBytes(m.bytes);
           w.writeUInt32(static_cast<std::uint32_t>(m.proof.size()));
-          for (const std::string &sibling : m.proof) {
-            w.writeString(sibling);
+          for (const crypto::Hash256 &sibling : m.proof) {
+            w.writeHash(sibling);
           }
         } else if constexpr (std::is_same_v<T, HistoryRangeRequest>) {
           w.writeUInt64(m.requestId);
@@ -175,7 +176,7 @@ void writeBody(CanonicalWriter &w, const HistorySyncMessage &message) {
         } else if constexpr (std::is_same_v<T, ArchiveProviderAnnouncement>) {
           w.writeBytes(m.registration);
         } else if constexpr (std::is_same_v<T, ArchiveSegmentsAnnouncement>) {
-          w.writeString(m.providerId);
+          serialization::writeAccount(w, m.providerId);
           w.writeUInt32(static_cast<std::uint32_t>(m.ranges.size()));
           for (const auto &[from, to] : m.ranges) {
             w.writeUInt64(from);
@@ -223,15 +224,15 @@ HistorySyncMessage readBody(CanonicalReader &r, HistorySyncMessageType type) {
   case HistorySyncMessageType::SNAPSHOT_MANIFEST_REQUEST: {
     SnapshotManifestRequest m;
     m.requestId = r.readUInt64();
-    m.checkpointId = r.readString();
+    m.checkpointId = r.readHash();
     return m;
   }
   case HistorySyncMessageType::SNAPSHOT_MANIFEST_RESPONSE: {
     SnapshotManifestResponse m;
     m.requestId = r.readUInt64();
-    m.checkpointId = r.readString();
+    m.checkpointId = r.readHash();
     m.height = r.readUInt64();
-    m.snapshotDigest = r.readString();
+    m.snapshotDigest = r.readHash();
     m.totalBytes = r.readUInt64();
     m.chunkBytes = r.readUInt32();
     return m;
@@ -239,7 +240,7 @@ HistorySyncMessage readBody(CanonicalReader &r, HistorySyncMessageType type) {
   case HistorySyncMessageType::SNAPSHOT_CHUNK_REQUEST: {
     SnapshotChunkRequest m;
     m.requestId = r.readUInt64();
-    m.checkpointId = r.readString();
+    m.checkpointId = r.readHash();
     m.chunkIndex = r.readUInt64();
     return m;
   }
@@ -252,7 +253,7 @@ HistorySyncMessage readBody(CanonicalReader &r, HistorySyncMessageType type) {
     const std::uint32_t count =
         readCount(r, static_cast<std::uint32_t>(Limits::kMaxProofSiblings));
     for (std::uint32_t index = 0; index < count; ++index) {
-      m.proof.push_back(r.readString());
+      m.proof.push_back(r.readHash());
     }
     return m;
   }
@@ -286,7 +287,7 @@ HistorySyncMessage readBody(CanonicalReader &r, HistorySyncMessageType type) {
   }
   case HistorySyncMessageType::ARCHIVE_SEGMENTS_ANNOUNCEMENT: {
     ArchiveSegmentsAnnouncement m;
-    m.providerId = r.readString();
+    m.providerId = serialization::readAccount(r);
     const std::uint32_t count = readCount(r, Limits::kMaxSegmentRanges);
     for (std::uint32_t index = 0; index < count; ++index) {
       const std::uint64_t from = r.readUInt64();
@@ -377,7 +378,8 @@ HistorySyncMessageType HistorySyncCodec::typeOf(const HistorySyncMessage &messag
 std::vector<unsigned char>
 HistorySyncCodec::encode(const HistorySyncMessage &message) {
   validate(message);
-  CanonicalWriter writer;
+  CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::HISTORY_SYNC_MESSAGE);
   writer.writeUInt16(static_cast<std::uint16_t>(typeOf(message)));
   writeBody(writer, message);
   require(writer.size() <= Limits::kMaxMessageBytes, "message exceeds the cap");
@@ -388,7 +390,9 @@ HistorySyncMessage
 HistorySyncCodec::decode(const std::vector<unsigned char> &bytes) {
   require(!bytes.empty() && bytes.size() <= Limits::kMaxMessageBytes,
           "message size is out of range");
-  CanonicalReader reader(bytes, Limits::kMaxMessageBytes);
+  CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::HISTORY_SYNC_MESSAGE, bytes,
+      Limits::kMaxMessageBytes);
   const std::uint16_t tag = reader.readUInt16();
   require(tag >= 1 &&
               tag <= static_cast<std::uint16_t>(

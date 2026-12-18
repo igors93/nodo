@@ -1,6 +1,7 @@
 #include "archive/ArchivalScoreLedger.hpp"
 
-#include "archive/ArchiveEncoding.hpp"
+#include "serialization/ObjectCodec.hpp"
+#include "crypto/Hash256.hpp"
 #include "serialization/CanonicalWriter.hpp"
 #include "utils/JsonText.hpp"
 
@@ -73,15 +74,15 @@ std::uint32_t ArchivalEpochSummary::provenReplicas(
   return static_cast<std::uint32_t>(operators.size());
 }
 
-std::string ArchivalEpochSummary::digest() const {
+crypto::Hash256 ArchivalEpochSummary::digest() const {
   serialization::CanonicalWriter writer;
   writer.writeUInt64(epoch);
   writer.writeUInt64(firstHeight);
   writer.writeUInt64(lastHeight);
   writer.writeUInt32(static_cast<std::uint32_t>(slots.size()));
   for (const ArchivalSlotTally &slot : slots) {
-    writer.writeString(slot.providerId);
-    writer.writeString(slot.operatorId);
+    serialization::writeAccount(writer, slot.providerId);
+    serialization::writeAccount(writer, slot.operatorId);
     writer.writeUInt64(slot.segmentIndex);
     writer.writeUInt32(slot.issued);
     writer.writeUInt32(slot.passed);
@@ -90,8 +91,8 @@ std::string ArchivalEpochSummary::digest() const {
   }
   writer.writeUInt32(static_cast<std::uint32_t>(providers.size()));
   for (const ArchivalProviderEpochResult &provider : providers) {
-    writer.writeString(provider.providerId);
-    writer.writeString(provider.operatorId);
+    serialization::writeAccount(writer, provider.providerId);
+    serialization::writeAccount(writer, provider.operatorId);
     writer.writeUInt32(provider.issued);
     writer.writeUInt32(provider.passed);
     writer.writeUInt32(provider.availabilityBasisPoints);
@@ -101,14 +102,14 @@ std::string ArchivalEpochSummary::digest() const {
     writer.writeBool(provider.removed);
   }
   writer.writeUInt32(static_cast<std::uint32_t>(faultEvidenceIds.size()));
-  for (const std::string &id : faultEvidenceIds) {
-    writer.writeString(id);
+  for (const crypto::Hash256 &id : faultEvidenceIds) {
+    writer.writeHash(id);
   }
   writer.writeUInt64(challenges);
   writer.writeUInt64(passed);
   writer.writeUInt64(fraud);
   writer.writeUInt64(missed);
-  return hashHex("ARCHIVE/EPOCH-SUMMARY", writer.bytes());
+  return crypto::taggedHash("ARCHIVE/EPOCH-SUMMARY", writer.bytes());
 }
 
 ArchivalScoreLedger::ArchivalScoreLedger(config::HistoryParameters parameters)
@@ -131,7 +132,7 @@ bool ArchivalScoreLedger::issue(const ArchivalChallenge &challenge) {
   }
   return m_entries
       .emplace(challenge.challengeId(),
-               Entry{challenge, ChallengeOutcome::PENDING, ""})
+               Entry{challenge, ChallengeOutcome::PENDING, std::nullopt})
       .second;
 }
 
@@ -167,11 +168,11 @@ ArchivalProofVerdict ArchivalScoreLedger::submit(
   if (verdict.accepted()) {
     entry.outcome = ChallengeOutcome::PASSED;
     entry.proofId = verdict.proofId;
-    m_guard.record(proof.challengeId(), verdict.proofId);
+    m_guard.record(proof.challengeId(), *verdict.proofId);
   } else if (verdict.isFraud() && entry.outcome == ChallengeOutcome::PENDING) {
     entry.outcome = ChallengeOutcome::FRAUD;
     entry.proofId = verdict.proofId;
-    m_guard.record(proof.challengeId(), verdict.proofId);
+    m_guard.record(proof.challengeId(), *verdict.proofId);
     m_faults.emplace_back(entry.challenge, proof, finalizedHeight);
   }
   // Any other rejection (bad signature, wrong challenge, late, duplicate)
@@ -317,7 +318,7 @@ ArchivalEpochSummary ArchivalScoreLedger::closeEpoch(
 }
 
 ChallengeOutcome
-ArchivalScoreLedger::outcome(const std::string &challengeId) const {
+ArchivalScoreLedger::outcome(const crypto::Hash256 &challengeId) const {
   const auto found = m_entries.find(challengeId);
   return found == m_entries.end() ? ChallengeOutcome::PENDING
                                   : found->second.outcome;
@@ -353,23 +354,23 @@ std::uint64_t ArchivalScoreLedger::missedCount() const {
       }));
 }
 
-std::string ArchivalScoreLedger::digest() const {
+crypto::Hash256 ArchivalScoreLedger::digest() const {
   serialization::CanonicalWriter writer;
-  writer.writeString(m_parameters.deterministicId());
+  writer.writeHash(m_parameters.deterministicId());
   writer.writeUInt32(static_cast<std::uint32_t>(m_entries.size()));
   for (const auto &[id, entry] : m_entries) {
-    writer.writeString(id);
-    writer.writeString(challengeOutcomeToString(entry.outcome));
-    writer.writeString(entry.proofId);
+    writer.writeHash(id);
+    writer.writeUInt8(static_cast<std::uint8_t>(entry.outcome));
+    serialization::writeOptionalHash(writer, entry.proofId);
   }
   writer.writeUInt32(static_cast<std::uint32_t>(m_closedEpochs.size()));
   for (const auto &[epoch, closed] : m_closedEpochs) {
     writer.writeUInt64(epoch);
     writer.writeUInt64(closed.firstHeight);
     writer.writeUInt64(closed.lastHeight);
-    writer.writeString(closed.summary.digest());
+    writer.writeHash(closed.summary.digest());
   }
-  return hashHex("ARCHIVE/LEDGER", writer.bytes());
+  return crypto::taggedHash("ARCHIVE/LEDGER", writer.bytes());
 }
 
 ArchiveReplicationReport ArchiveReplicationReport::build(

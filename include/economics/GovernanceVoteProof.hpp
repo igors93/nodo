@@ -1,6 +1,7 @@
 #ifndef NODO_ECONOMICS_GOVERNANCE_VOTE_PROOF_HPP
 #define NODO_ECONOMICS_GOVERNANCE_VOTE_PROOF_HPP
 
+#include "crypto/Hash256.hpp"
 #include "economics/GovernanceVoteRecord.hpp"
 #include "utils/Amount.hpp"
 
@@ -11,8 +12,10 @@ namespace nodo::economics {
 
 class GovernanceVoteProof {
 public:
-    static std::string build(
-        const std::string& proposalId,
+    // H("GOVERNANCE/VOTE-PROOF", proposal ID || voter || choice || power ||
+    // block || policy version).
+    static crypto::Hash256 build(
+        const crypto::Hash256& proposalId,
         const std::string& voterId,
         GovernanceVoteChoice choice,
         utils::Amount votingPower,
@@ -20,8 +23,8 @@ public:
         const std::string& policyVersion
     );
 
-    static std::string buildFromRecord(const GovernanceVoteRecord& record);
-    static std::string build(const GovernanceVoteRecord& record);
+    static crypto::Hash256 buildFromRecord(const GovernanceVoteRecord& record);
+    static crypto::Hash256 build(const GovernanceVoteRecord& record);
     static bool verify(const GovernanceVoteRecord& record);
 };
 

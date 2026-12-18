@@ -2,6 +2,7 @@
 #include "../common/TestFramework.hpp"
 
 #include "node/history/HistoryStore.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <iostream>
 #include <string>
@@ -33,22 +34,22 @@ int main() {
     HistoryChainFixture chain("cli-history");
     chain.produce(16);
     const nodo::node::HistoryStore store(chain.directory());
-    const std::string id8 = store.loadCheckpoint(8)->checkpointId();
+    const nodo::crypto::Hash256 id8 = store.loadCheckpoint(8)->checkpointId();
 
     require(contains(run(chain, {"checkpoint", "status"}), "Checkpoints: 2"),
             "checkpoint status counts checkpoints");
     const std::string list = run(chain, {"checkpoint", "list"});
-    require(contains(list, "8 " + id8) && contains(list, "16 "),
+    require(contains(list, "8 " + id8.toHex()) && contains(list, "16 "),
             "checkpoint list shows every checkpoint id");
     require(contains(run(chain, {"checkpoint", "show", "--height", "8"}),
-                     "\"checkpointId\":\"" + id8 + "\""),
+                     "\"checkpointId\":\"" + id8.toHex() + "\""),
             "checkpoint show prints the checkpoint");
     const std::string verify = run(chain, {"checkpoint", "verify"});
     require(contains(verify, "Checkpoint 8: ACCEPTED") &&
                 contains(verify, "Checkpoint 16: ACCEPTED"),
             "checkpoint verify re-verifies QCs and snapshots");
 
-    require(contains(run(chain, {"storage", "status"}), "Storage schema version: 2"),
+    require(contains(run(chain, {"storage", "status"}), "Storage schema version: 3"),
             "storage status reports the schema");
     require(contains(run(chain, {"storage", "status", "--json"}),
                      "\"historyLayout\":true"),
@@ -88,7 +89,7 @@ int main() {
     const std::string verified = run(
         verifier, {"checkpoint", "verify-bootstrap", "--source-dir",
                    chain.path().string(), "--trusted-checkpoint",
-                   "8:" + id8, "--timestamp", now});
+                   "8:" + id8.toHex(), "--timestamp", now});
     require(contains(verified, "Bootstrap verified") &&
                 contains(verified, "Verified tip height: 16"),
             "bootstrap from a trusted checkpoint reaches the tip");

@@ -1,5 +1,6 @@
 #include "p2p/PeerRegistry.hpp"
 #include "p2p/PeerReputation.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <iostream>
@@ -13,7 +14,7 @@ PeerMetadata makePeer(const std::string& nodeId) {
     return PeerMetadata(
         nodeId,
         PeerEndpoint("10.1.2.3", 30333),
-        "fingerprint-" + nodeId,
+        nodo::test::testHash("fingerprint-" + nodeId),
         1000,
         1000,
         0,

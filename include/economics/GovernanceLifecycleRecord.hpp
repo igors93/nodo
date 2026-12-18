@@ -1,6 +1,7 @@
 #ifndef NODO_ECONOMICS_GOVERNANCE_LIFECYCLE_RECORD_HPP
 #define NODO_ECONOMICS_GOVERNANCE_LIFECYCLE_RECORD_HPP
 
+#include "crypto/Hash256.hpp"
 #include "economics/GovernanceDecisionRecord.hpp"
 #include "economics/GovernanceLifecycleState.hpp"
 #include "economics/GovernanceLifecycleTransition.hpp"
@@ -21,7 +22,7 @@ public:
     GovernanceLifecycleRecord();
 
     GovernanceLifecycleRecord(
-        std::string lifecycleId,
+        crypto::Hash256 lifecycleId,
         GovernanceProposalEnvelope proposalEnvelope,
         GovernancePolicy governancePolicy,
         GovernanceVotingPolicy votingPolicy,
@@ -34,7 +35,7 @@ public:
         std::vector<GovernanceLifecycleTransition> transitionHistory
     );
 
-    const std::string& lifecycleId() const;
+    const crypto::Hash256& lifecycleId() const;
     const GovernanceProposalEnvelope& proposalEnvelope() const;
     const GovernancePolicy& governancePolicy() const;
     const GovernanceVotingPolicy& votingPolicy() const;
@@ -49,10 +50,13 @@ public:
     bool isValid() const;
     const std::string& rejectionReason() const;
 
-    std::string serialize() const;
+    // Canonical bytes of every field, in declaration order.
+    std::string encode() const;
+    // H("ECONOMICS/GovernanceLifecycleRecord", encode()).
+    crypto::Hash256 digest() const;
 
 private:
-    std::string m_lifecycleId;
+    crypto::Hash256 m_lifecycleId;
     GovernanceProposalEnvelope m_proposalEnvelope;
     GovernancePolicy m_governancePolicy;
     GovernanceVotingPolicy m_votingPolicy;

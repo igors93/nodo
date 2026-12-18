@@ -2,7 +2,6 @@
 #include "crypto/hash.h"
 #include "serialization/CanonicalReader.hpp"
 #include "serialization/CanonicalWriter.hpp"
-#include "utils/HashString.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -156,14 +155,30 @@ void testCBoundaryFailsClosed() {
                    "A null empty input is the empty message.");
 }
 
-void testTextualIdentifierHelpersFailClosedAndKeepSemantics() {
-  requireCondition(nodo::utils::hashBytes("abc") == kAbcHex,
-                   "hashBytes must render the canonical digest.");
+void testTaggedHashSeparatesDomainsAndHashesEveryByte() {
   const std::string withNul("abc\0def", 7);
-  requireCondition(nodo::utils::hashCString(withNul) == kAbcHex,
-                   "hashCString keeps its C-string preimage semantics.");
-  requireCondition(nodo::utils::hashBytes(withNul) != kAbcHex,
-                   "hashBytes must hash every byte.");
+  const Hash256 tagged = nodo::crypto::taggedHash("TEST", withNul);
+  requireCondition(tagged == nodo::crypto::sha256("NODO/V1/TEST" +
+                                                  std::string(1, '\0') + withNul),
+                   "H(domain, bytes) must follow the ADR 0008 rule.");
+  requireCondition(tagged != nodo::crypto::taggedHash("TEST", "abc"),
+                   "A NUL byte must not end the preimage.");
+  requireCondition(tagged != nodo::crypto::taggedHash("TEST2", withNul),
+                   "Domains must separate equal inputs.");
+  for (const std::string &domain :
+       {std::string(), std::string(65, 'A'), std::string("A\nB"),
+        std::string("A\0B", 3)}) {
+    bool threw = false;
+    try {
+      (void)nodo::crypto::taggedHash(domain, "abc");
+    } catch (const std::invalid_argument &) {
+      threw = true;
+    }
+    requireCondition(threw, "An invalid hash domain must be refused.");
+  }
+  requireCondition(tagged.toBytes().size() == 32 &&
+                       tagged.toHex() != tagged.toBytes(),
+                   "toBytes() gives the raw digest.");
 }
 
 void testCanonicalFixedWidthHashField() {
@@ -197,7 +212,7 @@ int main() {
     testOrderingMatchesCanonicalHexOrdering();
     testConcatHashesTheExactConcatenation();
     testCBoundaryFailsClosed();
-    testTextualIdentifierHelpersFailClosedAndKeepSemantics();
+    testTaggedHashSeparatesDomainsAndHashesEveryByte();
     testCanonicalFixedWidthHashField();
     std::cout << "Hash256 tests passed.\n";
     return 0;

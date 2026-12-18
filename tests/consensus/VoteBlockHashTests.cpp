@@ -72,16 +72,19 @@ void testNilVoteIsTypedAndRoundTrips() {
       std::nullopt, std::nullopt, ValidatorVoteDecision::REJECT);
   requireCondition(nilVote.isNil() && !nilVote.blockHash().has_value(),
                    "A nil vote carries no block hash.");
-  requireCondition(nilVote.signingPayload().find("blockHash=nil") !=
-                       std::string::npos,
-                   "The signed nil payload keeps its textual nil marker.");
+  requireCondition(nilVote.signingPayload().size() > 16 &&
+                       nilVote.signingPayload().compare(0, 4, "NODO") == 0 &&
+                       nilVote.signingPayload().find("blockHash=nil") ==
+                           std::string::npos &&
+                       static_cast<unsigned char>(nilVote.signingPayload()[16]) == 0,
+                   "The signed nil payload encodes absent blockHash as a canonical binary optional flag.");
   const nodo::crypto::Bls12381SignatureProvider provider;
   requireCondition(
       nilVote.verify(nodo::crypto::CryptoPolicy::developmentPolicy(), provider),
       "A nil vote signature must verify.");
   const ValidatorVoteRecord decoded =
-      ValidatorVoteRecord::deserialize(nilVote.serialize());
-  requireCondition(decoded.isNil() && decoded.serialize() == nilVote.serialize(),
+      ValidatorVoteRecord::decode(nilVote.encode());
+  requireCondition(decoded.isNil() && decoded.encode() == nilVote.encode(),
                    "A nil vote must round-trip as nil.");
 }
 
@@ -97,7 +100,7 @@ void testBlockVoteMatchesOnlyItsBinaryBlockId() {
                        !vote.matchesBlock(9, label("other"), 2),
                    "Vote matching compares binary block IDs.");
   const ValidatorVoteRecord decoded =
-      ValidatorVoteRecord::deserialize(vote.serialize());
+      ValidatorVoteRecord::decode(vote.encode());
   requireCondition(decoded.blockHash() == block &&
                        decoded.previousHash() == parent,
                    "A block vote must round-trip its typed IDs.");

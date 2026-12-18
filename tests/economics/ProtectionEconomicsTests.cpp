@@ -5,6 +5,7 @@
 #include "economics/ValidationWorkRecord.hpp"
 #include "economics/ValidatorScoreRecord.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -102,8 +103,8 @@ void testValidationWorkRecordRewardContribution() {
         2,
         ValidationWorkType::VERIFY_COIN_EXISTENCE,
         ValidationWorkResult::ACCEPTED,
-        "target-hash",
-        "evidence-hash",
+        nodo::test::testHash("target-hash"),
+        nodo::test::testHash("evidence-hash"),
         10,
         kTimestamp
     );
@@ -113,8 +114,8 @@ void testValidationWorkRecordRewardContribution() {
         2,
         ValidationWorkType::VERIFY_COIN_EXISTENCE,
         ValidationWorkResult::REJECTED,
-        "target-hash",
-        "evidence-hash",
+        nodo::test::testHash("target-hash"),
+        nodo::test::testHash("evidence-hash"),
         10,
         kTimestamp
     );
@@ -147,7 +148,7 @@ void testValidatorScoreIsBoundedTrust() {
         70,
         75,
         ValidatorScoreReason::CONSISTENT_VALIDATION,
-        "score-evidence",
+        nodo::test::testHash("score-evidence"),
         kTimestamp
     );
 
@@ -172,7 +173,7 @@ void testValidatorScoreIsBoundedTrust() {
         70,
         101,
         ValidatorScoreReason::CONSISTENT_VALIDATION,
-        "score-evidence",
+        nodo::test::testHash("score-evidence"),
         kTimestamp
     );
 
@@ -188,9 +189,9 @@ void testGenesisRewardCreatesTraceableCoinLot() {
         "nodo1validator",
         Amount::fromNodo(12),
         GenesisRewardReason::NETWORK_PROTECTION,
-        "work-summary-hash",
+        nodo::test::testHash("work-summary-hash"),
         "NODO_EPOCH_EMISSION_POLICY_V1",
-        "accepted-block-hash",
+        nodo::test::testHash("accepted-block-hash"),
         kTimestamp
     );
 
@@ -199,10 +200,10 @@ void testGenesisRewardCreatesTraceableCoinLot() {
         "Genesis reward record should be valid."
     );
 
-    const std::string firstId =
+    const nodo::crypto::Hash256 firstId =
         reward.deterministicId();
 
-    const std::string secondId =
+    const nodo::crypto::Hash256 secondId =
         reward.deterministicId();
 
     requireCondition(
@@ -211,8 +212,8 @@ void testGenesisRewardCreatesTraceableCoinLot() {
     );
 
     requireCondition(
-        firstId.size() == 64,
-        "Genesis reward id should be SHA-256 hex."
+        !firstId.isZero() && firstId.size() == 32,
+        "Genesis reward id should be a 32-byte Hash256."
     );
 
     const CoinLot lot =

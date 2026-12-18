@@ -61,17 +61,17 @@ public:
         const std::string& decisionMaker
     );
 
-    static std::string buildDecisionId(
-        const std::string& governanceProposalId,
+    static crypto::Hash256 buildDecisionId(
+        const crypto::Hash256& governanceProposalId,
         std::uint64_t decidedAtBlock
     );
 
-    static std::string buildDecisionProof(
-        const std::string& governanceProposalId,
-        const std::string& decisionId,
+    static crypto::Hash256 buildDecisionProof(
+        const crypto::Hash256& governanceProposalId,
+        const crypto::Hash256& decisionId,
         GovernanceDecisionStatus decisionStatus,
         const std::string& policyVersion,
-        const std::string& tallyProof,
+        const crypto::Hash256& tallyProof,
         std::uint64_t decidedAtBlock,
         const std::string& decisionMaker
     );

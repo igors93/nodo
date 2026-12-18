@@ -1,6 +1,6 @@
 #include "economics/ValidationWorkRecord.hpp"
 
-#include "serialization/FieldCodec.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <stdexcept>
@@ -78,13 +78,13 @@ ValidationWorkResult validationWorkResultFromString(const std::string &value) {
 ValidationWorkRecord::ValidationWorkRecord()
     : m_validatorAddress(""), m_epoch(0),
       m_workType(ValidationWorkType::UNKNOWN),
-      m_result(ValidationWorkResult::UNKNOWN), m_targetHash(""),
-      m_evidenceHash(""), m_workWeight(0), m_timestamp(0) {}
+      m_result(ValidationWorkResult::UNKNOWN), m_targetHash(),
+      m_evidenceHash(), m_workWeight(0), m_timestamp(0) {}
 
 ValidationWorkRecord::ValidationWorkRecord(
     std::string validatorAddress, std::uint64_t epoch,
     ValidationWorkType workType, ValidationWorkResult result,
-    std::string targetHash, std::string evidenceHash, std::uint32_t workWeight,
+    crypto::Hash256 targetHash, crypto::Hash256 evidenceHash, std::uint32_t workWeight,
     std::int64_t timestamp)
     : m_validatorAddress(std::move(validatorAddress)), m_epoch(epoch),
       m_workType(workType), m_result(result),
@@ -102,11 +102,11 @@ ValidationWorkType ValidationWorkRecord::workType() const { return m_workType; }
 
 ValidationWorkResult ValidationWorkRecord::result() const { return m_result; }
 
-const std::string &ValidationWorkRecord::targetHash() const {
+const crypto::Hash256&ValidationWorkRecord::targetHash() const {
   return m_targetHash;
 }
 
-const std::string &ValidationWorkRecord::evidenceHash() const {
+const crypto::Hash256&ValidationWorkRecord::evidenceHash() const {
   return m_evidenceHash;
 }
 
@@ -143,11 +143,11 @@ bool ValidationWorkRecord::isValid() const {
     return false;
   }
 
-  if (m_targetHash.empty()) {
+  if (m_targetHash.isZero()) {
     return false;
   }
 
-  if (m_evidenceHash.empty()) {
+  if (m_evidenceHash.isZero()) {
     return false;
   }
 
@@ -162,41 +162,43 @@ bool ValidationWorkRecord::isValid() const {
   return true;
 }
 
-std::string ValidationWorkRecord::serialize() const {
-  std::ostringstream oss;
-
-  oss << "ValidationWorkRecord{"
-      << "validator=" << m_validatorAddress << ";epoch=" << m_epoch
-      << ";workType=" << validationWorkTypeToString(m_workType)
-      << ";result=" << validationWorkResultToString(m_result)
-      << ";targetHash=" << m_targetHash << ";evidenceHash=" << m_evidenceHash
-      << ";workWeight=" << m_workWeight << ";timestamp=" << m_timestamp << "}";
-
-  return oss.str();
+std::string ValidationWorkRecord::encode() const {
+  serialization::CanonicalWriter writer = serialization::beginObject(
+      serialization::ObjectKind::VALIDATION_WORK);
+  serialization::writeAccount(writer, m_validatorAddress);
+  writer.writeUInt64(m_epoch);
+  writer.writeUInt8(static_cast<std::uint8_t>(m_workType));
+  writer.writeUInt8(static_cast<std::uint8_t>(m_result));
+  writer.writeHash(m_targetHash);
+  writer.writeHash(m_evidenceHash);
+  writer.writeUInt32(m_workWeight);
+  writer.writeInt64(m_timestamp);
+  return writer.byteString();
 }
 
-ValidationWorkRecord
-ValidationWorkRecord::deserialize(const std::string &serialized) {
-  if (serialized.rfind("ValidationWorkRecord{", 0) != 0) {
-    throw std::invalid_argument(
-        "Serialized data is not a ValidationWorkRecord.");
+ValidationWorkRecord ValidationWorkRecord::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader = serialization::openObject(
+      serialization::ObjectKind::VALIDATION_WORK, bytes);
+  std::string validatorAddress = serialization::readAccount(reader);
+  const std::uint64_t epoch = reader.readUInt64();
+  const ValidationWorkType workType =
+      serialization::readEnum(reader, ValidationWorkType::CONSENSUS_VOTE);
+  const ValidationWorkResult result =
+      serialization::readEnum(reader, ValidationWorkResult::REJECTED);
+  const crypto::Hash256 targetHash = reader.readHash();
+  const crypto::Hash256 evidenceHash = reader.readHash();
+  const std::uint32_t workWeight = reader.readUInt32();
+  const std::int64_t timestamp = reader.readInt64();
+  reader.requireFullyConsumed();
+  ValidationWorkRecord value(std::move(validatorAddress), epoch, workType, result, targetHash, evidenceHash, workWeight, timestamp);
+  if (!value.isValid()) {
+    throw std::invalid_argument("Encoded ValidationWorkRecord is invalid.");
   }
+  return value;
+}
 
-  const auto field = [&serialized](const std::string &name) {
-    return serialization::FieldCodec::extractField(serialized, name);
-  };
-  ValidationWorkRecord record(
-      field("validator"),
-      static_cast<std::uint64_t>(std::stoull(field("epoch"))),
-      validationWorkTypeFromString(field("workType")),
-      validationWorkResultFromString(field("result")), field("targetHash"),
-      field("evidenceHash"),
-      static_cast<std::uint32_t>(std::stoul(field("workWeight"))),
-      std::stoll(field("timestamp")));
-  if (!record.isValid() || record.serialize() != serialized) {
-    throw std::invalid_argument("Non-canonical ValidationWorkRecord rejected.");
-  }
-  return record;
+crypto::Hash256 ValidationWorkRecord::deterministicId() const {
+  return crypto::taggedHash("VALIDATION-WORK", encode());
 }
 
 } // namespace nodo::economics

@@ -57,47 +57,66 @@ void testUdpDiscovery() {
   std::cout << "Kademlia UDP discovery network tests passed\n";
 }
 
-void testDatagramParsing() {
-  const std::string sender =
-      ";senderId=node-a;senderUdpPort=9001;senderTcpPort=8001";
-  const auto parse = [](const std::string &body) {
-    return DiscoveryDatagram::parse("KADEMLIA_MSG{" + body + "}");
+void testDatagramDecoding() {
+  using Type = DiscoveryDatagram::Type;
+  DiscoveryDatagram ping;
+  ping.type = Type::PING;
+  ping.senderId = "node-a";
+  ping.senderUdpPort = 9001;
+  ping.senderTcpPort = 8001;
+  const auto decoded = DiscoveryDatagram::decode(ping.encode());
+  assert(decoded.has_value() && decoded->type == Type::PING &&
+         decoded->senderId == "node-a" && decoded->senderUdpPort == 9001 &&
+         decoded->senderTcpPort == 8001);
+
+  DiscoveryDatagram find = ping;
+  find.type = Type::FIND_NODE;
+  find.targetId = "node-b";
+  const auto decodedFind = DiscoveryDatagram::decode(find.encode());
+  assert(decodedFind.has_value() && decodedFind->targetId == "node-b");
+
+  DiscoveryDatagram neighbors = ping;
+  neighbors.type = Type::NEIGHBORS;
+  assert(DiscoveryDatagram::decode(neighbors.encode())->neighbors.empty());
+  const auto decodes = [](const DiscoveryDatagram &datagram) {
+    try {
+      return DiscoveryDatagram::decode(datagram.encode()).has_value();
+    } catch (const std::exception &) {
+      return false; // An encoder may refuse what a decoder must refuse.
+    }
   };
-
-  const auto ping = parse("type=PING" + sender);
-  assert(ping.has_value() && ping->senderId == "node-a" &&
-         ping->senderUdpPort == 9001 && ping->senderTcpPort == 8001);
-  const auto find = parse("type=FIND_NODE" + sender + ";targetId=node-b");
-  assert(find.has_value() && find->targetId == "node-b");
-  assert(parse("type=NEIGHBORS" + sender + ";neighbors=")->neighbors.empty());
-
-  std::string neighbors;
   for (std::size_t count = 1; count <= DiscoveryDatagram::MAX_NEIGHBORS + 1;
        ++count) {
-    neighbors += (count == 1 ? "" : ",") + std::string("node-b|127.0.0.1|1|2");
-    const auto datagram =
-        parse("type=NEIGHBORS" + sender + ";neighbors=" + neighbors);
-    assert(datagram.has_value() ==
-           (count <= DiscoveryDatagram::MAX_NEIGHBORS));
-    assert(!datagram.has_value() || datagram->neighbors.size() == count);
+    neighbors.neighbors.push_back({"node-b", "127.0.0.1", 1, 2, 0});
+    assert(decodes(neighbors) == (count <= DiscoveryDatagram::MAX_NEIGHBORS));
   }
 
-  for (const std::string &malformed :
-       {std::string(), "type=PING" + std::string(), "type=STORE" + sender,
-        "type=PING" + sender + ";extra=1", "type=PING;type=PONG" + sender,
-        "type=FIND_NODE" + sender, "type=FIND_NODE" + sender + ";targetId=a b",
-        "type=NEIGHBORS" + sender + ";neighbors=,",
-        "type=NEIGHBORS" + sender + ";neighbors=node-b|127.0.0.1|0|2",
-        std::string("type=PING;senderId=node-a;senderUdpPort=0;"
-                    "senderTcpPort=1")}) {
-    assert(!parse(malformed).has_value());
+  DiscoveryDatagram invalid = ping;
+  invalid.senderUdpPort = 0;
+  assert(!decodes(invalid));
+  invalid = find;
+  invalid.targetId = "a b";
+  assert(!decodes(invalid));
+  invalid = ping;
+  invalid.senderId.clear();
+  assert(!decodes(invalid));
+
+  const std::string bytes = ping.encode();
+  assert(!DiscoveryDatagram::decode("").has_value());
+  assert(!DiscoveryDatagram::decode(bytes + "x").has_value());
+  for (std::size_t size = 0; size < bytes.size(); ++size) {
+    assert(!DiscoveryDatagram::decode(bytes.substr(0, size)).has_value());
   }
-  assert(!DiscoveryDatagram::parse("").has_value());
-  std::cout << "Discovery datagram parsing tests passed\n";
+  // The text datagram of nodo/0.11 is another format.
+  assert(!DiscoveryDatagram::decode(
+              "KADEMLIA_MSG{type=PING;senderId=node-a;senderUdpPort=9001;"
+              "senderTcpPort=8001}")
+              .has_value());
+  std::cout << "Discovery datagram decoding tests passed\n";
 }
 
 int main() {
-  testDatagramParsing();
+  testDatagramDecoding();
   testRoutingTable();
   testUdpDiscovery();
   std::cout << "All DiscoveryService tests passed\n";

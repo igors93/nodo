@@ -3,6 +3,7 @@
 #include "economics/GovernanceLifecycleState.hpp"
 #include "economics/GovernanceLifecycleTransition.hpp"
 #include "economics/GovernanceTransitionProof.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <set>
@@ -27,11 +28,11 @@ GovernanceLifecycleTransition makeT(
     const std::string& actor,
     const std::string& reason = ""
 ) {
-    const std::string proof = GovernanceTransitionProof::build(
-        kProposalId, id, from, to, block, actor, kPolicyVersion
+    const nodo::crypto::Hash256 proof = GovernanceTransitionProof::build(
+        nodo::test::testHash(kProposalId), nodo::test::testHash(id), from, to, block, actor, kPolicyVersion
     );
     return GovernanceLifecycleTransition(
-        id, kProposalId, from, to, block, actor, reason, proof, kPolicyVersion
+        nodo::test::testHash(id), nodo::test::testHash(kProposalId), from, to, block, actor, reason, proof, kPolicyVersion
     );
 }
 
@@ -46,7 +47,7 @@ void testAuthorizedActorPasses() {
     const std::set<std::string> authorized = {"governance-node"};
     const auto result = GovernanceLifecycleTransitionAudit::audit(
         singleTransitionHistory("governance-node"),
-        kProposalId, kPolicyVersion,
+        nodo::test::testHash(kProposalId), kPolicyVersion,
         authorized
     );
     assert(result.accepted() && "Authorized actor must pass");
@@ -56,7 +57,7 @@ void testUnauthorizedActorFails() {
     const std::set<std::string> authorized = {"governance-node"};
     const auto result = GovernanceLifecycleTransitionAudit::audit(
         singleTransitionHistory("unknown-actor"),
-        kProposalId, kPolicyVersion,
+        nodo::test::testHash(kProposalId), kPolicyVersion,
         authorized
     );
     assert(!result.accepted() && "Unauthorized actor must fail");
@@ -66,7 +67,7 @@ void testEmptyAuthorizedSetSkipsActorCheck() {
     const std::set<std::string> empty;
     const auto result = GovernanceLifecycleTransitionAudit::audit(
         singleTransitionHistory("any-actor"),
-        kProposalId, kPolicyVersion,
+        nodo::test::testHash(kProposalId), kPolicyVersion,
         empty
     );
     assert(result.accepted() && "Empty authorized set must not enforce actor check");
@@ -82,7 +83,7 @@ void testMultipleAuthorizedActorsAllPass() {
     };
 
     const auto result = GovernanceLifecycleTransitionAudit::audit(
-        history, kProposalId, kPolicyVersion, authorized
+        history, nodo::test::testHash(kProposalId), kPolicyVersion, authorized
     );
     assert(result.accepted() && "All actors from authorized set must pass");
 }
@@ -97,7 +98,7 @@ void testMixedActorsOneUnauthorizedFails() {
     };
 
     const auto result = GovernanceLifecycleTransitionAudit::audit(
-        history, kProposalId, kPolicyVersion, authorized
+        history, nodo::test::testHash(kProposalId), kPolicyVersion, authorized
     );
     assert(!result.accepted() && "A single unauthorized actor must fail the whole audit");
 }
@@ -112,7 +113,7 @@ void testCancelledTransitionRequiresAuthorizedActor() {
     };
 
     const auto result = GovernanceLifecycleTransitionAudit::audit(
-        history, kProposalId, kPolicyVersion, authorized
+        history, nodo::test::testHash(kProposalId), kPolicyVersion, authorized
     );
     assert(!result.accepted() && "Cancelled transition with unauthorized actor must fail");
 }

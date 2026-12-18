@@ -5,6 +5,7 @@
 #include "economics/TreasuryPolicy.hpp"
 #include "economics/TreasuryProposal.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -50,7 +51,7 @@ TreasuryProposal validProposal(
     std::uint64_t createdAt = 1
 ) {
     return TreasuryProposal(
-        "prop-001", "recipient-addr", amount,
+        nodo::test::testHash("prop-001"), "recipient-addr", amount,
         "fund validator", createdAt, 0, "proposer-node"
     );
 }
@@ -59,8 +60,8 @@ TreasuryApproval validApproval(
     const std::string& proposalId = "prop-001"
 ) {
     return TreasuryApproval(
-        "appr-001", proposalId, 3,
-        "governance-node", "valid-proof-abc"
+        nodo::test::testHash("appr-001"), nodo::test::testHash(proposalId), 3,
+        "governance-node", nodo::test::testHash("valid-proof-abc")
     );
 }
 
@@ -102,8 +103,8 @@ void testMissingApprovalRejectedWhenRequired() {
 // Approval proposalId mismatch is rejected.
 void testApprovalMismatchRejected() {
     const TreasuryApproval wrongApproval(
-        "appr-002", "prop-WRONG", 3,
-        "governance-node", "proof-xyz"
+        nodo::test::testHash("appr-002"), nodo::test::testHash("prop-WRONG"), 3,
+        "governance-node", nodo::test::testHash("proof-xyz")
     );
     const auto result = TreasurySpendValidator::validateSpend(
         DefenseModeState::INACTIVE,

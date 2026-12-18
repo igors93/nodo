@@ -1,13 +1,17 @@
+#include "core/MerkleProof.hpp"
 #include "core/MerkleTree.hpp"
+#include "serialization/CanonicalWriter.hpp"
 
-#include <cstdint>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
+using nodo::core::MerkleKind;
 using nodo::core::MerkleProof;
+using nodo::core::MerkleProofStep;
 using nodo::core::MerkleTree;
 using nodo::crypto::Hash256;
 
@@ -15,51 +19,50 @@ void require(bool ok, const char* message) {
   if (!ok) throw std::runtime_error(message);
 }
 
+constexpr MerkleKind kKind = MerkleKind::RECORD;
+
 void testOrderAndCount() {
   const std::vector<std::string> three{"a", "b", "c"};
-  require(MerkleTree::buildRoot(three) !=
-              MerkleTree::buildRoot({"b", "a", "c"}),
+  const Hash256 root = MerkleTree::buildRoot(kKind, three);
+  require(root != MerkleTree::buildRoot(kKind, {"b", "a", "c"}),
           "swapping leaves must change the root");
-  require(MerkleTree::buildRoot(three) !=
-              MerkleTree::buildRoot({"a", "b", "c", "c"}),
+  require(root != MerkleTree::buildRoot(kKind, {"a", "b", "c", "c"}),
           "CVE-2012-2459: adding a duplicated odd leaf must change the root");
-  require(MerkleTree::buildRoot({"a", "a"}) !=
-              MerkleTree::buildRoot({"a", "a", "a"}),
+  require(MerkleTree::buildRoot(kKind, {"a", "a"}) !=
+              MerkleTree::buildRoot(kKind, {"a", "a", "a"}),
           "repeating an identical leaf must change the root");
-  require(MerkleTree::buildRoot({}) != MerkleTree::buildRoot({""}),
+  require(MerkleTree::buildRoot(kKind, {}) == MerkleTree::emptyRoot(kKind) &&
+              MerkleTree::emptyRoot(kKind) !=
+                  MerkleTree::buildRoot(kKind, {""}),
           "empty tree and empty leaf must differ");
-  require(MerkleTree::buildRoot({"a"}) != MerkleTree::hashLeaf("a"),
+  require(MerkleTree::buildRoot(kKind, {"a"}) !=
+              MerkleTree::hashLeaf(kKind, 0, "a"),
           "singleton root must bind its count");
-  require(MerkleTree::hashLeaf("a") !=
-              MerkleTree::hashNode(MerkleTree::hashLeaf("a"),
-                                   MerkleTree::hashLeaf("a")),
-          "a leaf must not masquerade as an interior node");
+  require(MerkleTree::hashLeaf(kKind, 0, "a") !=
+              MerkleTree::hashLeaf(kKind, 1, "a"),
+          "a leaf must bind its position");
+  require(root != MerkleTree::buildRoot(MerkleKind::RECEIPT, three) &&
+              MerkleTree::emptyRoot(kKind) !=
+                  MerkleTree::emptyRoot(MerkleKind::RECEIPT),
+          "trees of different kinds must never share a root");
 
-  const auto h0 = MerkleTree::hashLeaf("a");
-  const auto h1 = MerkleTree::hashLeaf("b");
-  const auto h2 = MerkleTree::hashLeaf("c");
-  const auto splitHash =
-      MerkleTree::hashNode(MerkleTree::hashNode(h0, h1), h2);
-  const auto duplicatedHash =
-      MerkleTree::hashNode(MerkleTree::hashNode(h0, h1),
-                           MerkleTree::hashNode(h2, h2));
-  std::vector<std::uint8_t> rootPreimage(
-      MerkleTree::ROOT_PREFIX.begin(), MerkleTree::ROOT_PREFIX.end());
-  rootPreimage.insert(rootPreimage.end(), {0, 0, 0, 0, 0, 0, 0, 3});
-  rootPreimage.insert(rootPreimage.end(), splitHash.bytes().begin(),
-                      splitHash.bytes().end());
-  require(MerkleTree::buildRoot(three) == nodo::crypto::sha256(rootPreimage),
-          "root must hash its domain, big-endian count and RFC 6962 tree hash");
-  require(splitHash != duplicatedHash,
-          "three leaves must use the RFC 6962 split without duplication");
-  const auto proof = MerkleTree::prove(three, 2);
+  const auto h0 = MerkleTree::hashLeaf(kKind, 0, "a");
+  const auto h1 = MerkleTree::hashLeaf(kKind, 1, "b");
+  const auto h2 = MerkleTree::hashLeaf(kKind, 2, "c");
+  const auto left = MerkleTree::hashNode(kKind, h0, h1);
+  nodo::serialization::CanonicalWriter counted;
+  counted.writeUInt32(3);
+  counted.writeHash(MerkleTree::hashNode(kKind, left, h2));
+  require(root == nodo::crypto::taggedHash("MERKLE-ROOT/record",
+                                           counted.byteString()),
+          "root must hash the u32 count and the RFC 6962 tree hash");
+  const auto proof = MerkleTree::prove(kKind, three, 2);
   require(proof.isOrdered() && proof.treeSize() == 3 &&
               proof.leafIndex() == 2 && proof.steps().size() == 1 &&
-              proof.steps()[0].siblingHash ==
-                  MerkleTree::hashNode(h0, h1) &&
+              proof.steps()[0].siblingHash == left &&
               proof.steps()[0].siblingIsLeft,
           "the last leaf must have one left sibling covering two leaves");
-  require(proof.verify(MerkleTree::buildRoot(three)),
+  require(proof.verify(root),
           "RFC 6962 split proof must reconstruct the counted root");
 }
 
@@ -68,68 +71,63 @@ void testProofs() {
     std::vector<std::string> values;
     for (std::size_t i = 0; i < count; ++i)
       values.push_back("leaf-" + std::to_string(i));
-    const Hash256 root = MerkleTree::buildRoot(values);
-    const Hash256 orderedRoot = MerkleTree::buildOrderedRoot(values);
+    const Hash256 root = MerkleTree::buildRoot(kKind, values);
+    const Hash256 otherKind = MerkleTree::buildRoot(MerkleKind::RECEIPT, values);
     for (std::size_t index = 0; index < count; ++index) {
-      const auto proof = MerkleTree::prove(values, index);
+      const auto proof = MerkleTree::prove(kKind, values, index);
       require(proof.isValid() && proof.verify(root) &&
-                  !proof.verify(orderedRoot),
-              "ordinary proof must verify only its tree");
-      const auto ordered = MerkleTree::proveOrdered(values, index);
-      require(ordered.isValid() && ordered.verify(orderedRoot) &&
-                  ordered.leafIndex() == index &&
-                  ordered.treeSize() == count,
-              "ordered record proof must bind count and index");
-      require(!MerkleProof(ordered.leafHash(), ordered.steps(),
-                           count + 1, index).verify(orderedRoot),
+                  !proof.verify(otherKind) && proof.leafIndex() == index &&
+                  proof.treeSize() == count,
+              "a proof must bind its kind, count and index");
+      const auto rebuilt = [&](const Hash256 &leaf,
+                               std::vector<MerkleProofStep> steps,
+                               std::size_t size, std::size_t position) {
+        return MerkleProof(leaf, std::move(steps), kKind, size, position);
+      };
+      require(!rebuilt(proof.leafHash(), proof.steps(), count + 1, index)
+                   .verify(root),
               "changed tree size must invalidate proof");
-      require(!MerkleProof(ordered.leafHash(), ordered.steps(),
-                           count, count).verify(orderedRoot),
+      require(!rebuilt(proof.leafHash(), proof.steps(), count, count)
+                   .verify(root),
               "out-of-range leaf index must invalidate proof");
       if (index + 1 < count)
-        require(!MerkleProof(ordered.leafHash(), ordered.steps(),
-                             count, index + 1).verify(orderedRoot),
+        require(!rebuilt(proof.leafHash(), proof.steps(), count, index + 1)
+                     .verify(root),
                 "changed leaf position must invalidate proof");
       if (count > 1) {
-        auto wrong = ordered.steps();
+        auto wrong = proof.steps();
         wrong[0].siblingIsLeft = !wrong[0].siblingIsLeft;
-        require(!MerkleProof(ordered.leafHash(), wrong, count, index)
-                     .verify(orderedRoot),
+        require(!rebuilt(proof.leafHash(), wrong, count, index).verify(root),
                 "wrong sibling direction must invalidate proof");
-        wrong = ordered.steps();
-        wrong[0].siblingHash = MerkleTree::hashLeaf("forged");
-        require(!MerkleProof(ordered.leafHash(), wrong, count, index)
-                     .verify(orderedRoot),
+        wrong = proof.steps();
+        wrong[0].siblingHash = MerkleTree::hashLeaf(kKind, 0, "forged");
+        require(!rebuilt(proof.leafHash(), wrong, count, index).verify(root),
                 "changed sibling must invalidate proof");
-        wrong = ordered.steps();
+        wrong = proof.steps();
         wrong.pop_back();
-        require(!MerkleProof(ordered.leafHash(), wrong, count, index)
-                     .verify(orderedRoot),
+        require(!rebuilt(proof.leafHash(), wrong, count, index).verify(root),
                 "short path must invalidate proof");
-      }
-      auto extra = ordered.steps();
-      extra.push_back({MerkleTree::hashLeaf("extra"), false});
-      require(!MerkleProof(ordered.leafHash(), extra, count, index)
-                   .verify(orderedRoot),
-              "extra sibling must invalidate proof");
-      require(!MerkleProof(MerkleTree::hashLeaf("wrong"), ordered.steps(),
-                           count, index).verify(orderedRoot),
-              "changed leaf must invalidate proof");
-      require(!MerkleProof(Hash256::zero(), ordered.steps(), count, index)
-                   .verify(orderedRoot),
-              "a zero placeholder leaf must invalidate proof");
-      if (count > 1) {
-        auto zeroSibling = ordered.steps();
-        zeroSibling[0].siblingHash = Hash256::zero();
-        require(!MerkleProof(ordered.leafHash(), zeroSibling, count, index)
-                     .verify(orderedRoot),
+        wrong = proof.steps();
+        wrong[0].siblingHash = Hash256::zero();
+        require(!rebuilt(proof.leafHash(), wrong, count, index).verify(root),
                 "a zero placeholder sibling must invalidate proof");
       }
+      auto extra = proof.steps();
+      extra.push_back({MerkleTree::hashLeaf(kKind, 0, "extra"), false});
+      require(!rebuilt(proof.leafHash(), extra, count, index).verify(root),
+              "extra sibling must invalidate proof");
+      require(!rebuilt(MerkleTree::hashLeaf(kKind, index, "wrong"),
+                       proof.steps(), count, index)
+                   .verify(root),
+              "changed leaf must invalidate proof");
+      require(!rebuilt(Hash256::zero(), proof.steps(), count, index)
+                   .verify(root),
+              "a zero placeholder leaf must invalidate proof");
     }
-    require(!MerkleTree::prove(values, count).isValid(),
+    require(!MerkleTree::prove(kKind, values, count).isValid(),
             "out-of-range proof generation must fail");
   }
-  require(!MerkleTree::prove({}, 0).isValid(),
+  require(!MerkleTree::prove(kKind, {}, 0).isValid(),
           "empty trees cannot prove inclusion");
 }
 } // namespace

@@ -4,7 +4,7 @@
 #include "core/ProtocolLimits.hpp"
 #include "p2p/AuthenticatedSessionTransport.hpp"
 
-#include "crypto/CheckedHash.hpp"
+#include "serialization/CanonicalWriter.hpp"
 #include "economics/ProtocolEvidence.hpp"
 #include "storage/ProtocolEvidenceStore.hpp"
 
@@ -31,7 +31,7 @@ bool isSafeScalar(const std::string &value) {
 
 GossipMeshConfig::GossipMeshConfig()
     : m_localNodeId(""), m_networkId(""), m_chainId(""), m_protocolVersion(""),
-      m_genesisId(""), m_defaultTtlSeconds(0),
+      m_genesisId(), m_defaultTtlSeconds(0),
       m_invalidMessageQuarantineThreshold(0), m_temporaryBanSeconds(3600),
       m_requireAuthenticatedSessions(false), m_enforceEclipseGuard(false),
       m_eclipseGuardConfig(EclipseGuardConfig::defaults()),
@@ -40,7 +40,7 @@ GossipMeshConfig::GossipMeshConfig()
 
 GossipMeshConfig::GossipMeshConfig(
     std::string localNodeId, std::string networkId, std::string chainId,
-    std::string protocolVersion, std::string genesisId,
+    std::string protocolVersion, crypto::Hash256 genesisId,
     std::uint32_t defaultTtlSeconds,
     std::size_t invalidMessageQuarantineThreshold,
     std::uint32_t maxGossipMessagesPerPeerWindow,
@@ -58,7 +58,7 @@ GossipMeshConfig::GossipMeshConfig(
 
 GossipMeshConfig::GossipMeshConfig(
     std::string localNodeId, std::string networkId, std::string chainId,
-    std::string protocolVersion, std::string genesisId,
+    std::string protocolVersion, crypto::Hash256 genesisId,
     std::uint32_t defaultTtlSeconds,
     std::size_t invalidMessageQuarantineThreshold,
     bool requireAuthenticatedSessions, bool enforceEclipseGuard,
@@ -86,7 +86,7 @@ const std::string &GossipMeshConfig::chainId() const { return m_chainId; }
 const std::string &GossipMeshConfig::protocolVersion() const {
   return m_protocolVersion;
 }
-const std::string &GossipMeshConfig::genesisId() const { return m_genesisId; }
+const crypto::Hash256&GossipMeshConfig::genesisId() const { return m_genesisId; }
 std::uint32_t GossipMeshConfig::defaultTtlSeconds() const {
   return m_defaultTtlSeconds;
 }
@@ -115,7 +115,7 @@ std::uint32_t GossipMeshConfig::maxTransactionGossipPerPeerWindow() const {
 bool GossipMeshConfig::isValid() const {
   return isSafeScalar(m_localNodeId) && isSafeScalar(m_networkId) &&
          isSafeScalar(m_chainId) && isSafeScalar(m_protocolVersion) &&
-         !m_genesisId.empty() && m_defaultTtlSeconds > 0 &&
+         !m_genesisId.isZero() && m_defaultTtlSeconds > 0 &&
          m_defaultTtlSeconds <= 3600 &&
          m_invalidMessageQuarantineThreshold > 0 && m_temporaryBanSeconds > 0 &&
          m_temporaryBanSeconds <= 86400 * 30 &&
@@ -729,7 +729,7 @@ GossipMesh::rateLimitedMessageCountForPeer(const std::string &nodeId,
 
 std::size_t
 GossipMesh::quarantineEscalationForPeer(const std::string &nodeId) const {
-  const std::string identityKey = identityKeyForNodeId(nodeId);
+  const crypto::Hash256 identityKey = identityKeyForNodeId(nodeId);
   auto it = m_quarantineEscalationByIdentity.find(identityKey);
   return it != m_quarantineEscalationByIdentity.end() ? it->second : 0;
 }
@@ -759,7 +759,7 @@ bool GossipMesh::restorePeerPenaltyState(const std::string &nodeId,
     return false;
   }
 
-  const std::string identityKey = identityKeyForNodeId(nodeId);
+  const crypto::Hash256 identityKey = identityKeyForNodeId(nodeId);
   auto lruIt = m_lruInvalidMessagesMap.find(identityKey);
   if (lruIt != m_lruInvalidMessagesMap.end()) {
     m_lruInvalidMessages.erase(lruIt->second);
@@ -772,7 +772,7 @@ bool GossipMesh::restorePeerPenaltyState(const std::string &nodeId,
   m_quarantineEscalationByIdentity[identityKey] = escalationCount;
 
   while (m_lruInvalidMessages.size() > MAX_INVALID_TRACKING) {
-    const std::string evicted = m_lruInvalidMessages.back();
+    const crypto::Hash256 evicted = m_lruInvalidMessages.back();
     m_lruInvalidMessages.pop_back();
     m_lruInvalidMessagesMap.erase(evicted);
     m_invalidMessagesByIdentity.erase(evicted);
@@ -803,7 +803,7 @@ std::size_t GossipMesh::liftExpiredPeerPenalties(std::int64_t now) {
     return 0;
   }
 
-  std::vector<std::string> expiredIdentityKeys;
+  std::vector<crypto::Hash256> expiredIdentityKeys;
   for (const PeerMetadata &peer : m_peerRegistry.allPeers()) {
     if (peer.quarantined() && peer.bannedUntil() > 0 &&
         peer.bannedUntil() <= now) {
@@ -813,7 +813,7 @@ std::size_t GossipMesh::liftExpiredPeerPenalties(std::int64_t now) {
 
   const std::size_t lifted = m_peerRegistry.liftExpiredPeerPenalties(now);
   if (lifted > 0) {
-    for (const std::string &identityKey : expiredIdentityKeys) {
+    for (const crypto::Hash256 &identityKey : expiredIdentityKeys) {
       m_invalidMessagesByIdentity[identityKey] = 0;
     }
     persistPeerPenaltyState();
@@ -857,9 +857,10 @@ bool GossipMesh::shouldQuarantinePeer(const std::string &nodeId) const {
          m_config.invalidMessageQuarantineThreshold();
 }
 
-std::string GossipMesh::identityKeyForNodeId(const std::string &nodeId) const {
+crypto::Hash256 GossipMesh::identityKeyForNodeId(const std::string &nodeId) const {
   const PeerMetadata *peer = m_peerRegistry.peer(nodeId);
-  return peer == nullptr ? "unverified-node-" + nodeId : peer->identityKey();
+  return peer == nullptr ? crypto::taggedHash("PEER/UNVERIFIED", nodeId)
+                         : peer->identityKey();
 }
 
 void GossipMesh::recordInvalidMessage(const std::string &nodeId,
@@ -879,7 +880,7 @@ void GossipMesh::recordInvalidMessage(const std::string &nodeId,
     }
   }
 
-  const std::string identityKey = identityKeyForNodeId(nodeId);
+  const crypto::Hash256 identityKey = identityKeyForNodeId(nodeId);
 
   auto lruIt = m_lruInvalidMessagesMap.find(identityKey);
   if (lruIt != m_lruInvalidMessagesMap.end()) {
@@ -894,7 +895,7 @@ void GossipMesh::recordInvalidMessage(const std::string &nodeId,
   }
 
   while (m_lruInvalidMessages.size() > MAX_INVALID_TRACKING) {
-    const std::string evicted = m_lruInvalidMessages.back();
+    const crypto::Hash256 evicted = m_lruInvalidMessages.back();
     m_lruInvalidMessages.pop_back();
     m_lruInvalidMessagesMap.erase(evicted);
     m_invalidMessagesByIdentity.erase(evicted);
@@ -980,7 +981,7 @@ void GossipMesh::recordInvalidMessage(const std::string &nodeId,
   // bypass evidence throttling.
   constexpr std::int64_t kCoalescingWindowSeconds = 60;
   constexpr std::size_t kMaxCoalescingEntries = 4096;
-  const std::pair<std::string, std::string> coalescingKey = {identityKey,
+  const std::pair<crypto::Hash256, std::string> coalescingKey = {identityKey,
                                                              ruleId};
   const auto lastIt = m_lastEvidenceAt.find(coalescingKey);
   if (lastIt != m_lastEvidenceAt.end() &&
@@ -1012,37 +1013,34 @@ void GossipMesh::recordInvalidMessage(const std::string &nodeId,
   // supplies the original envelope; transport failures fall back to reason.
   const std::string digestSource =
       envelope == nullptr ? reason : envelope->payload();
-  // Evidence id encodes subject, type, and timestamp to be unique per event.
-  const std::string evidenceIdRaw =
-      "p2p-evidence:" + identityKey + ":" + ruleId + ":" + std::to_string(now);
-  std::string payloadDigest;
-  std::string evidenceId;
   try {
-    payloadDigest = crypto::checkedHashCString(digestSource);
-    evidenceId = crypto::checkedHashCString(evidenceIdRaw);
-  } catch (const std::exception &error) {
-    m_evidenceCaptureHealth.recordFailure(error.what(), now);
-    return;
-  }
+    const crypto::Hash256 payloadDigest =
+        crypto::taggedHash("P2P-EVIDENCE/PAYLOAD", digestSource);
+    // The ID commits subject, rule and time, so it is unique per event.
+    serialization::CanonicalWriter evidenceKey;
+    evidenceKey.writeHash(identityKey);
+    evidenceKey.writeString(ruleId);
+    evidenceKey.writeInt64(now);
+    const crypto::Hash256 evidenceId =
+        crypto::taggedHash("P2P-EVIDENCE/ID", evidenceKey.bytes());
 
-  const economics::ProtocolEvidence evidence(
-      evidenceId, evidenceType, identityKey, m_config.localNodeId(),
-      0, // blockHeight unknown at P2P layer
-      0, // epoch unknown at P2P layer
-      ruleId, payloadDigest, reason.substr(0, 512), now);
+    const economics::ProtocolEvidence evidence(
+        evidenceId, evidenceType, identityKey.toHex(), m_config.localNodeId(),
+        0, // blockHeight unknown at P2P layer
+        0, // epoch unknown at P2P layer
+        ruleId, payloadDigest, reason.substr(0, 512), now);
 
-  if (!evidence.isValid()) {
-    return;
-  }
+    if (!evidence.isValid()) {
+      return;
+    }
 
-  m_lastEvidenceAt[coalescingKey] = now;
-  try {
+    m_lastEvidenceAt[coalescingKey] = now;
     m_evidenceStore->save(evidence);
     m_evidenceCaptureHealth.recordSuccess();
   } catch (const std::exception &e) {
-    // Evidence store failure is tracked through diagnostics but does not crash
-    // the mesh. The invalid message counter above tracks the violation in
-    // memory.
+    // Evidence capture or store failure is tracked through diagnostics but
+    // does not crash the mesh. The invalid message counter above tracks the
+    // violation in memory.
     m_evidenceCaptureHealth.recordFailure(e.what(), now);
   } catch (...) {
     m_evidenceCaptureHealth.recordFailure("unknown exception in evidence store",

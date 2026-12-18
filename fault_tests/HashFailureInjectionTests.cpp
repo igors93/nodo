@@ -51,7 +51,6 @@ int testDigestFinal(EVP_MD_CTX *ctx, unsigned char *output,
 #undef EVP_DigestFinal_ex
 
 #include "crypto/AddressDerivation.hpp"
-#include "crypto/CheckedHash.hpp"
 #include "crypto/Hash256.hpp"
 #include "crypto/PublicKey.hpp"
 #include "economics/GovernanceTransitionProof.hpp"
@@ -90,13 +89,16 @@ void testStage(Failure stage) {
   require(nodo_hash_digest(reinterpret_cast<const unsigned char *>("abc"), 3,
                            raw, sizeof(raw)) == 0 && raw[0] == 0x7e,
           "Provider failure published a binary digest.");
-  requireThrows([] { (void)nodo::crypto::checkedHashCString("abc"); },
-                "Checked textual hash did not propagate failure.");
+  requireThrows([] { (void)nodo::crypto::taggedHash("TEST", "abc"); },
+                "Tagged hash did not propagate failure.");
   requireThrows([] { (void)nodo::crypto::sha256("abc"); },
                 "Hash256 did not propagate failure.");
 }
 
 void testCallerPropagation() {
+  failure = Failure::None;
+  const nodo::crypto::Hash256 proposalId = nodo::crypto::sha256("proposal");
+  const nodo::crypto::Hash256 transitionId = nodo::crypto::sha256("transition");
   failure = Failure::Update;
   const nodo::crypto::PublicKey key(
       nodo::crypto::CryptoAlgorithm::DEVELOPMENT_FAKE_SIGNATURE, "key");
@@ -106,9 +108,9 @@ void testCallerPropagation() {
                 "Address derivation accepted a failed digest.");
   requireThrows([] { (void)nodo::p2p::DiscoveryService("local", 0, 0); },
                 "Peer discovery accepted a substitute binary digest.");
-  requireThrows([] {
+  requireThrows([&] {
     (void)nodo::economics::GovernanceTransitionProof::build(
-        "proposal", "transition",
+        proposalId, transitionId,
         nodo::economics::GovernanceLifecycleState::SUBMITTED,
         nodo::economics::GovernanceLifecycleState::DECIDED_APPROVED,
         1, "actor", "v1");
@@ -125,12 +127,13 @@ void testEvidenceCaptureFailsClosed() {
   auto bus = std::make_shared<nodo::p2p::LoopbackTransportBus>();
   nodo::p2p::LoopbackTransport transport(bus);
   nodo::p2p::GossipMeshConfig config(
-      "node-b", "localnet", "chain-localnet", "1", "test-genesis-v1",
+      "node-b", "localnet", "chain-localnet", "1",
+      nodo::crypto::sha256("test-genesis-v1"),
       60, 1, 100, 50);
   nodo::p2p::GossipMesh mesh(config, transport, &store);
   require(mesh.registerPeer(nodo::p2p::PeerMetadata(
               "node-a", nodo::p2p::PeerEndpoint("127.0.0.1", 19001),
-              "fingerprint-node-a", 1000, 1000, 0, false)).success(),
+              nodo::crypto::sha256("fingerprint-node-a"), 1000, 1000, 0, false)).success(),
           "Could not register evidence subject.");
   const nodo::p2p::NetworkEnvelope envelope(
       "wrongnet", "chain-localnet", "1", nodo::p2p::NetworkMessageType::PING,
@@ -161,7 +164,7 @@ int main() {
     testCallerPropagation();
     testEvidenceCaptureFailsClosed();
     failure = Failure::None;
-    require(nodo::crypto::checkedHashCString("abc") ==
+    require(nodo::crypto::sha256("abc").toHex() ==
                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             "Injected boundary changed SHA-256 after failures.");
     return 0;

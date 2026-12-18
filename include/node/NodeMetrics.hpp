@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_NODE_METRICS_HPP
 #define NODO_NODE_NODE_METRICS_HPP
 
+#include "crypto/Hash256.hpp"
 #include "node/NodeEventBus.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/SyncHealth.hpp"
@@ -24,7 +25,7 @@ public:
 
   std::string networkName;
   std::string chainId;
-  std::string genesisConfigId;
+  crypto::Hash256 genesisConfigId;
   std::string localPeerId;
   std::string runtimeStatus;
 

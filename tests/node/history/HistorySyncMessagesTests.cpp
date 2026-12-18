@@ -1,3 +1,4 @@
+#include "../../common/HashTestSupport.hpp"
 #include "../../common/TestFramework.hpp"
 
 #include "node/history/HistorySyncMessages.hpp"
@@ -10,7 +11,7 @@ using namespace nodo::node;
 
 namespace {
 
-const std::string kId(64, 'a');
+const nodo::crypto::Hash256 kId = nodo::test::repeatedHash('a');
 
 std::vector<HistorySyncMessage> samples() {
   std::vector<HistorySyncMessage> messages;
@@ -78,8 +79,8 @@ void testLimits() {
               encodeRejects(HistoryRangeRequest{1, 9, 0}),
           "range requests are 1-4 blocks after genesis");
   require(encodeRejects(CheckpointRequest{0, 1}), "request ids are non-zero");
-  require(encodeRejects(SnapshotManifestRequest{1, "../../etc/passwd"}),
-          "ids are hashes, never paths");
+  require(encodeRejects(SnapshotManifestRequest{1, {}}),
+          "an object ID is never all-zero");
   require(encodeRejects(ArchiveIndexRequest{1, 0, 0}) &&
               encodeRejects(ArchiveIndexRequest{
                   1, 0, HistorySyncLimits::kMaxIndexEntries + 1}),
@@ -102,7 +103,7 @@ void testLimits() {
   // A count field that claims more entries than allowed is rejected before
   // any allocation for them happens.
   auto bytes = HistorySyncCodec::encode(ArchiveIndexResponse{9, {{1}}});
-  bytes[2 + 8] = 0xff;
+  bytes[8 + 2 + 8] = 0xff;
   require(rejects(bytes), "a forged list length is rejected");
 }
 

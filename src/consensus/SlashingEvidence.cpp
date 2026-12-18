@@ -1,12 +1,9 @@
-#include "utils/HashString.hpp"
 #include "utils/SafeScalar.hpp"
 #include "consensus/SlashingEvidence.hpp"
 
-#include "crypto/hash.h"
 #include "core/ProtocolLimits.hpp"
+#include "serialization/ObjectCodec.hpp"
 
-#include <map>
-#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -18,157 +15,6 @@ namespace {
 
 bool isSafeScalar(const std::string& value, std::size_t maxSize = 512) {
   return utils::isSafeDelimitedText(value, maxSize, "{}[]\n\r\t");
-}
-
-
-
-std::vector<std::string> splitTopLevel(const std::string& value, char separator) {
-    std::vector<std::string> parts;
-    std::size_t start = 0;
-    int braceDepth = 0;
-    int bracketDepth = 0;
-
-    for (std::size_t index = 0; index < value.size(); ++index) {
-        const char current = value[index];
-
-        if (current == '{') {
-            ++braceDepth;
-        } else if (current == '}') {
-            --braceDepth;
-        } else if (current == '[') {
-            ++bracketDepth;
-        } else if (current == ']') {
-            --bracketDepth;
-        }
-
-        if (braceDepth < 0 || bracketDepth < 0) {
-            throw std::invalid_argument("Malformed nested evidence serialization.");
-        }
-
-        if (current == separator && braceDepth == 0 && bracketDepth == 0) {
-            if (index == start) {
-                throw std::invalid_argument("Empty evidence serialization field.");
-            }
-
-            parts.push_back(value.substr(start, index - start));
-            start = index + 1;
-        }
-    }
-
-    if (braceDepth != 0 || bracketDepth != 0) {
-        throw std::invalid_argument("Unbalanced evidence serialization.");
-    }
-
-    if (start >= value.size()) {
-        throw std::invalid_argument("Evidence serialization has trailing separator.");
-    }
-
-    parts.push_back(value.substr(start));
-    return parts;
-}
-
-std::map<std::string, std::string> parseObjectFields(
-    const std::string& serialized,
-    const std::string& typeName
-) {
-    const std::string prefix = typeName + "{";
-
-    if (serialized.rfind(prefix, 0) != 0 ||
-        serialized.size() <= prefix.size() ||
-        serialized.back() != '}') {
-        throw std::invalid_argument("Serialized data is not a " + typeName + ".");
-    }
-
-    const std::string body =
-        serialized.substr(prefix.size(), serialized.size() - prefix.size() - 1);
-
-    if (body.empty()) {
-        throw std::invalid_argument("Serialized " + typeName + " is empty.");
-    }
-
-    std::map<std::string, std::string> fields;
-    for (const std::string& part : splitTopLevel(body, ';')) {
-        const std::size_t separator = part.find('=');
-        if (separator == std::string::npos ||
-            separator == 0 ||
-            separator + 1 >= part.size()) {
-            throw std::invalid_argument("Malformed serialized " + typeName + " field.");
-        }
-
-        const std::string key = part.substr(0, separator);
-        const std::string value = part.substr(separator + 1);
-
-        if (!fields.emplace(key, value).second) {
-            throw std::invalid_argument("Duplicate serialized " + typeName + " field: " + key);
-        }
-    }
-
-    return fields;
-}
-
-void requireExactFields(
-    const std::map<std::string, std::string>& fields,
-    const std::set<std::string>& expected,
-    const std::string& typeName
-) {
-    for (const std::string& key : expected) {
-        if (fields.find(key) == fields.end()) {
-            throw std::invalid_argument("Missing serialized " + typeName + " field: " + key);
-        }
-    }
-
-    for (const auto& entry : fields) {
-        if (expected.find(entry.first) == expected.end()) {
-            throw std::invalid_argument("Unknown serialized " + typeName + " field: " + entry.first);
-        }
-    }
-}
-
-std::int64_t parseI64Strict(const std::string& value, const std::string& fieldName) {
-    if (value.empty()) {
-        throw std::invalid_argument("Empty numeric field: " + fieldName);
-    }
-
-    for (std::size_t index = 0; index < value.size(); ++index) {
-        const char current = value[index];
-
-        if (current == '-' && index == 0 && value.size() > 1) {
-            continue;
-        }
-
-        if (current < '0' || current > '9') {
-            throw std::invalid_argument("Malformed numeric field: " + fieldName);
-        }
-    }
-
-    std::size_t parsedSize = 0;
-    const std::int64_t parsed = static_cast<std::int64_t>(
-        std::stoll(value, &parsedSize)
-    );
-
-    if (parsedSize != value.size()) {
-        throw std::invalid_argument("Malformed numeric field: " + fieldName);
-    }
-
-    return parsed;
-}
-
-
-std::uint64_t parseU64Strict(const std::string& value, const std::string& fieldName) {
-    if (value.empty()) {
-        throw std::invalid_argument("Empty numeric field: " + fieldName);
-    }
-    for (const char current : value) {
-        if (current < '0' || current > '9') {
-            throw std::invalid_argument("Malformed unsigned numeric field: " + fieldName);
-        }
-    }
-    std::size_t parsedSize = 0;
-    const unsigned long long parsed = std::stoull(value, &parsedSize);
-    if (parsedSize != value.size()) {
-        throw std::invalid_argument("Malformed unsigned numeric field: " + fieldName);
-    }
-    return static_cast<std::uint64_t>(parsed);
 }
 
 bool sameValidatorHeightRound(const ValidatorVoteRecord& left, const ValidatorVoteRecord& right) {
@@ -269,20 +115,20 @@ SlashingEvidenceRecord::SlashingEvidenceRecord()
       m_createdAt(0) {}
 
 SlashingEvidenceRecord::SlashingEvidenceRecord(
-    std::string evidenceId,
+    crypto::Hash256 evidenceId,
     SlashingEvidenceType type,
     std::string validatorAddress,
-    std::string payloadHash,
+    crypto::Hash256 payloadHash,
     SlashingEvidenceSeverity severity,
     std::int64_t createdAt
-) : m_evidenceId(std::move(evidenceId)),
+) : m_evidenceId(evidenceId),
     m_type(type),
     m_validatorAddress(std::move(validatorAddress)),
-    m_payloadHash(std::move(payloadHash)),
+    m_payloadHash(payloadHash),
     m_severity(severity),
     m_createdAt(createdAt) {}
 
-const std::string& SlashingEvidenceRecord::evidenceId() const {
+const crypto::Hash256& SlashingEvidenceRecord::evidenceId() const {
     return m_evidenceId;
 }
 
@@ -294,7 +140,7 @@ const std::string& SlashingEvidenceRecord::validatorAddress() const {
     return m_validatorAddress;
 }
 
-const std::string& SlashingEvidenceRecord::payloadHash() const {
+const crypto::Hash256& SlashingEvidenceRecord::payloadHash() const {
     return m_payloadHash;
 }
 
@@ -307,60 +153,45 @@ std::int64_t SlashingEvidenceRecord::createdAt() const {
 }
 
 bool SlashingEvidenceRecord::isValid() const {
-    return isSafeScalar(m_evidenceId, 160) &&
+    return !m_evidenceId.isZero() &&
            m_type != SlashingEvidenceType::UNKNOWN &&
            isSafeScalar(m_validatorAddress, 200) &&
-           isSafeScalar(m_payloadHash, 160) &&
+           !m_payloadHash.isZero() &&
            m_severity != SlashingEvidenceSeverity::UNKNOWN &&
            m_createdAt > 0;
 }
 
-std::string SlashingEvidenceRecord::serialize() const {
-    std::ostringstream output;
-    output << "SlashingEvidenceRecord{"
-           << "evidenceId=" << m_evidenceId
-           << ";type=" << slashingEvidenceTypeToString(m_type)
-           << ";validatorAddress=" << m_validatorAddress
-           << ";payloadHash=" << m_payloadHash
-           << ";severity=" << slashingEvidenceSeverityToString(m_severity)
-           << ";createdAt=" << m_createdAt
-           << "}";
-    return output.str();
+std::string SlashingEvidenceRecord::encode() const {
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::SLASHING_EVIDENCE_RECORD);
+    writer.writeHash(m_evidenceId);
+    writer.writeUInt8(static_cast<std::uint8_t>(m_type));
+    serialization::writeAccount(writer, m_validatorAddress);
+    writer.writeHash(m_payloadHash);
+    writer.writeUInt8(static_cast<std::uint8_t>(m_severity));
+    writer.writeInt64(m_createdAt);
+    return writer.byteString();
 }
 
-SlashingEvidenceRecord SlashingEvidenceRecord::deserialize(
-    const std::string& serialized
-) {
-    const auto fields = parseObjectFields(serialized, "SlashingEvidenceRecord");
-
-    requireExactFields(
-        fields,
-        {
-            "evidenceId",
-            "type",
-            "validatorAddress",
-            "payloadHash",
-            "severity",
-            "createdAt"
-        },
-        "SlashingEvidenceRecord"
-    );
-
+SlashingEvidenceRecord SlashingEvidenceRecord::decode(std::string_view bytes) {
+    serialization::CanonicalReader reader = serialization::openObject(
+        serialization::ObjectKind::SLASHING_EVIDENCE_RECORD, bytes, 4096);
+    const crypto::Hash256 evidenceId = reader.readHash();
+    const SlashingEvidenceType type =
+        serialization::readEnum(reader, SlashingEvidenceType::EQUIVOCATION);
+    std::string validatorAddress = serialization::readAccount(reader);
+    const crypto::Hash256 payloadHash = reader.readHash();
+    const SlashingEvidenceSeverity severity =
+        serialization::readEnum(reader, SlashingEvidenceSeverity::SLASHABLE);
+    const std::int64_t createdAt = reader.readInt64();
+    reader.requireFullyConsumed();
     SlashingEvidenceRecord record(
-        fields.at("evidenceId"),
-        slashingEvidenceTypeFromString(fields.at("type")),
-        fields.at("validatorAddress"),
-        fields.at("payloadHash"),
-        slashingEvidenceSeverityFromString(fields.at("severity")),
-        parseI64Strict(fields.at("createdAt"), "createdAt")
+        evidenceId, type, std::move(validatorAddress), payloadHash, severity,
+        createdAt
     );
-
-    if (!record.isValid() || record.serialize() != serialized) {
-        throw std::invalid_argument(
-            "Serialized slashing evidence record is invalid or non-canonical."
-        );
+    if (!record.isValid()) {
+        throw std::invalid_argument("Encoded slashing evidence record is invalid.");
     }
-
     return record;
 }
 
@@ -404,24 +235,19 @@ std::string DoubleVoteEvidence::validatorAddress() const {
 }
 
 std::string DoubleVoteEvidence::payload() const {
-    std::ostringstream output;
-    output << "DoubleVoteEvidencePayload{"
-           << "firstVote=" << m_firstVote.serialize()
-           << ";secondVote=" << m_secondVote.serialize()
-           << "}";
-    return output.str();
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::DOUBLE_VOTE_EVIDENCE);
+    writer.writeString(m_firstVote.encode());
+    writer.writeString(m_secondVote.encode());
+    return writer.byteString();
 }
 
-std::string DoubleVoteEvidence::payloadHash() const {
-    return utils::hashCString("NODO_SLASHING_DOUBLE_VOTE_PAYLOAD_V1|" + payload());
+crypto::Hash256 DoubleVoteEvidence::payloadHash() const {
+    return crypto::taggedHash("EVIDENCE-PAYLOAD", payload());
 }
 
-std::string DoubleVoteEvidence::evidenceId() const {
-    if (!isConflictPair()) {
-        return "";
-    }
-
-    return utils::hashCString("NODO_SLASHING_DOUBLE_VOTE_EVIDENCE_ID_V1|" + payloadHash());
+crypto::Hash256 DoubleVoteEvidence::evidenceId() const {
+    return crypto::taggedHash("EVIDENCE", payload());
 }
 
 SlashingEvidenceRecord DoubleVoteEvidence::toRecord() const {
@@ -435,55 +261,33 @@ SlashingEvidenceRecord DoubleVoteEvidence::toRecord() const {
     );
 }
 
-std::string DoubleVoteEvidence::serialize() const {
-    std::ostringstream output;
-    output << "DoubleVoteEvidence{"
-           << "evidenceId=" << evidenceId()
-           << ";validatorAddress=" << validatorAddress()
-           << ";detectedAt=" << m_detectedAt
-           << ";payloadHash=" << payloadHash()
-           << ";firstVote=" << m_firstVote.serialize()
-           << ";secondVote=" << m_secondVote.serialize()
-           << "}";
-    return output.str();
+std::string DoubleVoteEvidence::encode() const {
+    serialization::CanonicalWriter writer;
+    writer.writeRaw(payload());
+    writer.writeInt64(m_detectedAt);
+    return writer.byteString();
 }
 
-DoubleVoteEvidence DoubleVoteEvidence::deserialize(
-    const std::string& serialized
-) {
-    const auto fields = parseObjectFields(serialized, "DoubleVoteEvidence");
-    requireExactFields(
-        fields,
-        {
-            "evidenceId",
-            "validatorAddress",
-            "detectedAt",
-            "payloadHash",
-            "firstVote",
-            "secondVote"
-        },
-        "DoubleVoteEvidence"
-    );
-
+DoubleVoteEvidence DoubleVoteEvidence::decode(std::string_view bytes) {
+    serialization::CanonicalReader reader = serialization::openObject(
+        serialization::ObjectKind::DOUBLE_VOTE_EVIDENCE, bytes,
+        core::ProtocolLimits::MAX_SLASHING_EVIDENCE_GOSSIP_BYTES);
+    ValidatorVoteRecord firstVote =
+        ValidatorVoteRecord::decode(reader.readString());
+    ValidatorVoteRecord secondVote =
+        ValidatorVoteRecord::decode(reader.readString());
+    const std::int64_t detectedAt = reader.readInt64();
+    reader.requireFullyConsumed();
     DoubleVoteEvidence evidence(
-        ValidatorVoteRecord::deserialize(fields.at("firstVote")),
-        ValidatorVoteRecord::deserialize(fields.at("secondVote")),
-        parseI64Strict(fields.at("detectedAt"), "detectedAt")
+        std::move(firstVote), std::move(secondVote), detectedAt
     );
-
-    if (!evidence.isConflictPair() ||
-        evidence.evidenceId() != fields.at("evidenceId") ||
-        evidence.validatorAddress() != fields.at("validatorAddress") ||
-        evidence.payloadHash() != fields.at("payloadHash") ||
-        evidence.serialize() != serialized) {
+    // The constructor sorts the pair, so a swapped one differs here.
+    if (!evidence.isConflictPair() || evidence.encode() != bytes) {
         throw std::invalid_argument(
-            "Serialized double-vote evidence is invalid or non-canonical."
-        );
+            "Encoded double-vote evidence is invalid or non-canonical.");
     }
-
     return evidence;
 }
-
 
 ProposerEquivocationEvidence::ProposerEquivocationEvidence()
     : m_firstProposal(),
@@ -563,26 +367,24 @@ bool ProposerEquivocationEvidence::isConflictPair() const {
 }
 
 std::string ProposerEquivocationEvidence::payload() const {
-    std::ostringstream output;
-    output << "ProposerEquivocationEvidencePayload{"
-           << "firstProposal=" << m_firstProposal
-           << ";secondProposal=" << m_secondProposal
-           << "}";
-    return output.str();
+    serialization::CanonicalWriter writer = serialization::beginObject(
+        serialization::ObjectKind::PROPOSER_EQUIVOCATION_EVIDENCE);
+    serialization::writeAccount(writer, m_proposerAddress);
+    writer.writeUInt64(m_blockIndex);
+    writer.writeUInt64(m_round);
+    writer.writeHash(m_firstBlockHash);
+    writer.writeHash(m_secondBlockHash);
+    writer.writeString(m_firstProposal);
+    writer.writeString(m_secondProposal);
+    return writer.byteString();
 }
 
-std::string ProposerEquivocationEvidence::payloadHash() const {
-    return utils::hashCString("NODO_SLASHING_PROPOSER_EQUIVOCATION_PAYLOAD_V1|" + payload());
+crypto::Hash256 ProposerEquivocationEvidence::payloadHash() const {
+    return crypto::taggedHash("EVIDENCE-PAYLOAD", payload());
 }
 
-std::string ProposerEquivocationEvidence::evidenceId() const {
-    if (!isConflictPair()) {
-        return "";
-    }
-
-    return utils::hashCString(
-        "NODO_SLASHING_PROPOSER_EQUIVOCATION_EVIDENCE_ID_V1|" + payloadHash()
-    );
+crypto::Hash256 ProposerEquivocationEvidence::evidenceId() const {
+    return crypto::taggedHash("EVIDENCE", payload());
 }
 
 SlashingEvidenceRecord ProposerEquivocationEvidence::toRecord() const {
@@ -596,65 +398,38 @@ SlashingEvidenceRecord ProposerEquivocationEvidence::toRecord() const {
     );
 }
 
-std::string ProposerEquivocationEvidence::serialize() const {
-    std::ostringstream output;
-    output << "ProposerEquivocationEvidence{"
-           << "evidenceId=" << evidenceId()
-           << ";proposerAddress=" << m_proposerAddress
-           << ";blockIndex=" << m_blockIndex
-           << ";round=" << m_round
-           << ";detectedAt=" << m_detectedAt
-           << ";payloadHash=" << payloadHash()
-           << ";firstBlockHash=" << m_firstBlockHash.toHex()
-           << ";secondBlockHash=" << m_secondBlockHash.toHex()
-           << ";firstProposal=" << m_firstProposal
-           << ";secondProposal=" << m_secondProposal
-           << "}";
-    return output.str();
+std::string ProposerEquivocationEvidence::encode() const {
+    serialization::CanonicalWriter writer;
+    writer.writeRaw(payload());
+    writer.writeInt64(m_detectedAt);
+    return writer.byteString();
 }
 
-ProposerEquivocationEvidence ProposerEquivocationEvidence::deserialize(
-    const std::string& serialized
+ProposerEquivocationEvidence ProposerEquivocationEvidence::decode(
+    std::string_view bytes
 ) {
-    const auto fields = parseObjectFields(serialized, "ProposerEquivocationEvidence");
-    requireExactFields(
-        fields,
-        {
-            "evidenceId",
-            "proposerAddress",
-            "blockIndex",
-            "round",
-            "detectedAt",
-            "payloadHash",
-            "firstBlockHash",
-            "secondBlockHash",
-            "firstProposal",
-            "secondProposal"
-        },
-        "ProposerEquivocationEvidence"
-    );
-
+    serialization::CanonicalReader reader = serialization::openObject(
+        serialization::ObjectKind::PROPOSER_EQUIVOCATION_EVIDENCE, bytes,
+        core::ProtocolLimits::MAX_SLASHING_EVIDENCE_GOSSIP_BYTES);
+    std::string proposerAddress = serialization::readAccount(reader);
+    const std::uint64_t blockIndex = reader.readUInt64();
+    const std::uint64_t round = reader.readUInt64();
+    const crypto::Hash256 firstBlockHash = reader.readHash();
+    const crypto::Hash256 secondBlockHash = reader.readHash();
+    std::string firstProposal = reader.readString();
+    std::string secondProposal = reader.readString();
+    const std::int64_t detectedAt = reader.readInt64();
+    reader.requireFullyConsumed();
     ProposerEquivocationEvidence evidence(
-        fields.at("firstProposal"),
-        fields.at("secondProposal"),
-        fields.at("proposerAddress"),
-        parseU64Strict(fields.at("blockIndex"), "blockIndex"),
-        parseU64Strict(fields.at("round"), "round"),
-        crypto::Hash256::parseHex(fields.at("firstBlockHash"), "firstBlockHash"),
-        crypto::Hash256::parseHex(fields.at("secondBlockHash"), "secondBlockHash"),
-        parseI64Strict(fields.at("detectedAt"), "detectedAt")
+        std::move(firstProposal), std::move(secondProposal),
+        std::move(proposerAddress), blockIndex, round, firstBlockHash,
+        secondBlockHash, detectedAt
     );
-
-    if (!evidence.isConflictPair() ||
-        evidence.evidenceId() != fields.at("evidenceId") ||
-        evidence.proposerAddress() != fields.at("proposerAddress") ||
-        evidence.payloadHash() != fields.at("payloadHash") ||
-        evidence.serialize() != serialized) {
+    if (!evidence.isConflictPair() || evidence.encode() != bytes) {
         throw std::invalid_argument(
-            "Serialized proposer-equivocation evidence is invalid or non-canonical."
-        );
+            "Encoded proposer-equivocation evidence is invalid or "
+            "non-canonical.");
     }
-
     return evidence;
 }
 
@@ -700,7 +475,7 @@ std::string SlashingEvidenceValidationResult::serialize() const {
     output << "SlashingEvidenceValidationResult{"
            << "status=" << slashingEvidenceValidationStatusToString(m_status)
            << ";reason=" << m_reason
-           << ";record=" << m_record.serialize()
+           << ";evidenceId=" << m_record.evidenceId().toHex()
            << "}";
     return output.str();
 }

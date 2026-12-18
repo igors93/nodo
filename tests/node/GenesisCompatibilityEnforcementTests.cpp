@@ -155,7 +155,7 @@ void testResolveAndVerifyLocalnetValid() {
     const config::GenesisLookupResult result =
         node::RuntimeStartupService::resolveAndVerify("localnet");
     assert(result.found());
-    assert(!result.genesis().deterministicId().empty());
+    assert(!result.genesis().deterministicId().isZero());
 }
 
 // ---- Test 5: resolveAndVerify rejects unknown network ----

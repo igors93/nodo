@@ -2,6 +2,7 @@
 
 #include "archive/ArchivalScoreLedger.hpp"
 #include "archive/ArchiveAssignment.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -77,7 +78,8 @@ void testChallengeDeterminism() {
   }
   require(early, "an unsealed segment is never challenged");
 
-  require(ArchivalChallenge::sampleIndices(std::string(64, 'a'), 3, 8) ==
+  require(ArchivalChallenge::sampleIndices(
+              nodo::crypto::Hash256::parseHex(std::string(64, 'a')), 3, 8) ==
               std::vector<std::uint64_t>({0, 1, 2}),
           "small segments are sampled completely");
 }
@@ -272,7 +274,7 @@ void testMissingDataAndFraudOutcomes() {
         ledger.closeEpoch(epoch, first, epochLast, registry);
     const auto streak = registry.find(honest)->successfulEpochStreak;
     const auto failures = registry.find(lazy)->consecutiveFailedEpochs;
-    const std::string closedDigest = ledger.digest();
+    const nodo::crypto::Hash256 closedDigest = ledger.digest();
     require(ledger.closeEpoch(epoch, first, epochLast, registry).digest() ==
                 summary.digest() &&
                 ledger.digest() == closedDigest &&
@@ -322,7 +324,7 @@ void testEpochSummaryDigestCommitsAllAccounting() {
                                false, false, 10000, false});
   summary.challenges = 1;
   summary.passed = 1;
-  const std::string original = summary.digest();
+  const nodo::crypto::Hash256 original = summary.digest();
   summary.providers.front().operatorId = "another-operator";
   require(summary.digest() != original,
           "epoch digest commits the economic operator identity");

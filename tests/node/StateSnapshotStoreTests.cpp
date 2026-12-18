@@ -2,6 +2,7 @@
 #include "economics/GenesisRewardRecord.hpp"
 #include "node/StateSnapshotStore.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <filesystem>
@@ -18,8 +19,8 @@ nodo::core::State sampleState() {
   state.applyGenesisRewardRecord(nodo::economics::GenesisRewardRecord(
       1, "snapshot-validator", nodo::utils::Amount::fromRawUnits(5000),
       nodo::economics::GenesisRewardReason::NETWORK_PROTECTION,
-      "snapshot-work-summary", "NODO_EPOCH_EMISSION_POLICY_V1",
-      "snapshot-accepted-block", 1900000000));
+      nodo::test::testHash("snapshot-work-summary"), "NODO_EPOCH_EMISSION_POLICY_V1",
+      nodo::test::testHash("snapshot-accepted-block"), 1900000000));
 
   return state;
 }

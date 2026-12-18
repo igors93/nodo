@@ -1,4 +1,5 @@
 #include "node/Governance.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <cstddef>
 #include <sstream>
@@ -69,18 +70,20 @@ bool GovernancePolicySnapshot::isValid() const {
            m_reason == Governance::POLICY_REASON;
 }
 
-std::string GovernancePolicySnapshot::serialize() const {
-    std::ostringstream oss;
-    oss << "GovernancePolicySnapshot{"
-        << "status=" << m_status
-        << ";blockHeight=" << m_blockHeight
-        << ";requiredApprovalBasisPoints=" << m_requiredApprovalBasisPoints
-        << ";timelockBlocks=" << m_timelockBlocks
-        << ";activationDelayBlocks=" << m_activationDelayBlocks
-        << ";policyId=" << m_policyId
-        << ";reason=" << m_reason
-        << "}";
-    return oss.str();
+std::string GovernancePolicySnapshot::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt32(m_requiredApprovalBasisPoints);
+  writer.writeUInt64(m_timelockBlocks);
+  writer.writeUInt64(m_activationDelayBlocks);
+  writer.writeString(m_policyId);
+  writer.writeString(m_reason);
+  return writer.byteString();
+}
+
+crypto::Hash256 GovernancePolicySnapshot::digest() const {
+  return crypto::taggedHash("AUDIT/GovernancePolicySnapshot", encode());
 }
 
 GovernanceActionGuard::GovernanceActionGuard()
@@ -91,7 +94,7 @@ GovernanceActionGuard::GovernanceActionGuard()
       m_requiredApprovalBasisPoints(0),
       m_timelockBlocks(0),
       m_reason(Governance::NOT_EVALUATED_REASON),
-      m_sourcePolicyDigest("") {}
+      m_sourcePolicyDigest() {}
 
 GovernanceActionGuard::GovernanceActionGuard(
     std::string actionType,
@@ -101,7 +104,7 @@ GovernanceActionGuard::GovernanceActionGuard(
     std::uint32_t requiredApprovalBasisPoints,
     std::uint64_t timelockBlocks,
     std::string reason,
-    std::string sourcePolicyDigest
+    crypto::Hash256 sourcePolicyDigest
 )
     : m_actionType(std::move(actionType)),
       m_status(std::move(status)),
@@ -119,7 +122,7 @@ const std::string& GovernanceActionGuard::protectedResource() const { return m_p
 std::uint32_t GovernanceActionGuard::requiredApprovalBasisPoints() const { return m_requiredApprovalBasisPoints; }
 std::uint64_t GovernanceActionGuard::timelockBlocks() const { return m_timelockBlocks; }
 const std::string& GovernanceActionGuard::reason() const { return m_reason; }
-const std::string& GovernanceActionGuard::sourcePolicyDigest() const { return m_sourcePolicyDigest; }
+const crypto::Hash256& GovernanceActionGuard::sourcePolicyDigest() const { return m_sourcePolicyDigest; }
 
 bool GovernanceActionGuard::active() const {
     return m_status == "LOCKED" && isValid();
@@ -137,22 +140,24 @@ bool GovernanceActionGuard::isValid() const {
            m_requiredApprovalBasisPoints <= 10000 &&
            m_timelockBlocks >= NODO_CONTROLLED_ISSUANCE_TIMELOCK_BLOCKS &&
            m_reason == Governance::ACTION_GUARD_REASON &&
-           !m_sourcePolicyDigest.empty();
+           !m_sourcePolicyDigest.isZero();
 }
 
-std::string GovernanceActionGuard::serialize() const {
-    std::ostringstream oss;
-    oss << "GovernanceActionGuard{"
-        << "actionType=" << m_actionType
-        << ";status=" << m_status
-        << ";blockHeight=" << m_blockHeight
-        << ";protectedResource=" << m_protectedResource
-        << ";requiredApprovalBasisPoints=" << m_requiredApprovalBasisPoints
-        << ";timelockBlocks=" << m_timelockBlocks
-        << ";reason=" << m_reason
-        << ";sourcePolicyDigest=" << m_sourcePolicyDigest
-        << "}";
-    return oss.str();
+std::string GovernanceActionGuard::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_actionType);
+  writer.writeString(m_status);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeString(m_protectedResource);
+  writer.writeUInt32(m_requiredApprovalBasisPoints);
+  writer.writeUInt64(m_timelockBlocks);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourcePolicyDigest);
+  return writer.byteString();
+}
+
+crypto::Hash256 GovernanceActionGuard::digest() const {
+  return crypto::taggedHash("AUDIT/GovernanceActionGuard", encode());
 }
 
 GovernanceSummary::GovernanceSummary()
@@ -164,7 +169,7 @@ GovernanceSummary::GovernanceSummary()
       m_executableProposalCount(0),
       m_executedProposalCount(0),
       m_reason(Governance::NOT_EVALUATED_REASON),
-      m_sourceGuardDigest("") {}
+      m_sourceGuardDigest() {}
 
 GovernanceSummary::GovernanceSummary(
     std::string status,
@@ -175,7 +180,7 @@ GovernanceSummary::GovernanceSummary(
     std::uint64_t executableProposalCount,
     std::uint64_t executedProposalCount,
     std::string reason,
-    std::string sourceGuardDigest
+    crypto::Hash256 sourceGuardDigest
 )
     : m_status(std::move(status)),
       m_blockHeight(blockHeight),
@@ -197,7 +202,7 @@ std::uint64_t GovernanceSummary::approvedProposalCount() const { return m_approv
 std::uint64_t GovernanceSummary::executableProposalCount() const { return m_executableProposalCount; }
 std::uint64_t GovernanceSummary::executedProposalCount() const { return m_executedProposalCount; }
 const std::string& GovernanceSummary::reason() const { return m_reason; }
-const std::string& GovernanceSummary::sourceGuardDigest() const { return m_sourceGuardDigest; }
+const crypto::Hash256& GovernanceSummary::sourceGuardDigest() const { return m_sourceGuardDigest; }
 
 bool GovernanceSummary::active() const {
     return m_status == "ACTIVE" && isValid();
@@ -214,23 +219,25 @@ bool GovernanceSummary::isValid() const {
            m_executableProposalCount <= m_approvedProposalCount &&
            m_executedProposalCount <= m_approvedProposalCount &&
            m_reason == Governance::SUMMARY_REASON &&
-           !m_sourceGuardDigest.empty();
+           !m_sourceGuardDigest.isZero();
 }
 
-std::string GovernanceSummary::serialize() const {
-    std::ostringstream oss;
-    oss << "GovernanceSummary{"
-        << "status=" << m_status
-        << ";blockHeight=" << m_blockHeight
-        << ";guardCount=" << m_guardCount
-        << ";activeProposalCount=" << m_activeProposalCount
-        << ";approvedProposalCount=" << m_approvedProposalCount
-        << ";executableProposalCount=" << m_executableProposalCount
-        << ";executedProposalCount=" << m_executedProposalCount
-        << ";reason=" << m_reason
-        << ";sourceGuardDigest=" << m_sourceGuardDigest
-        << "}";
-    return oss.str();
+std::string GovernanceSummary::encode() const {
+  serialization::CanonicalWriter writer;
+  writer.writeString(m_status);
+  writer.writeUInt64(m_blockHeight);
+  writer.writeUInt64(m_guardCount);
+  writer.writeUInt64(m_activeProposalCount);
+  writer.writeUInt64(m_approvedProposalCount);
+  writer.writeUInt64(m_executableProposalCount);
+  writer.writeUInt64(m_executedProposalCount);
+  writer.writeString(m_reason);
+  writer.writeHash(m_sourceGuardDigest);
+  return writer.byteString();
+}
+
+crypto::Hash256 GovernanceSummary::digest() const {
+  return crypto::taggedHash("AUDIT/GovernanceSummary", encode());
 }
 
 GovernancePolicySnapshot Governance::buildPolicySnapshot(
@@ -267,7 +274,7 @@ std::vector<GovernanceActionGuard> Governance::buildActionGuards(
             policy.requiredApprovalBasisPoints(),
             policy.timelockBlocks(),
             ACTION_GUARD_REASON,
-            policy.serialize()
+            policy.digest()
         ),
         GovernanceActionGuard(
             MINT_AUTHORIZATION_ACTION,
@@ -277,7 +284,7 @@ std::vector<GovernanceActionGuard> Governance::buildActionGuards(
             policy.requiredApprovalBasisPoints(),
             policy.timelockBlocks(),
             ACTION_GUARD_REASON,
-            policy.serialize()
+            policy.digest()
         )
     };
 }
@@ -286,7 +293,7 @@ GovernanceSummary Governance::buildSummary(
     std::uint64_t blockHeight,
     const std::vector<GovernanceActionGuard>& guards
 ) {
-    return buildSummary(blockHeight, guards, 0, 0, 0, 0, "");
+    return buildSummary(blockHeight, guards, 0, 0, 0, 0, std::nullopt);
 }
 
 GovernanceSummary Governance::buildSummary(
@@ -296,22 +303,20 @@ GovernanceSummary Governance::buildSummary(
     std::uint64_t approvedProposalCount,
     std::uint64_t executableProposalCount,
     std::uint64_t executedProposalCount,
-    const std::string& governanceStateDigest
+    const std::optional<crypto::Hash256>& governanceStateDigest
 ) {
     if (blockHeight == 0 || guards.empty()) {
         throw std::invalid_argument("Cannot build governance summary without active guards.");
     }
 
-    std::ostringstream digest;
     for (const GovernanceActionGuard& guard : guards) {
         if (!guard.active()) {
             throw std::invalid_argument("Cannot build governance summary from inactive guard.");
         }
-        digest << guard.serialize() << '|';
     }
-    if (!governanceStateDigest.empty()) {
-        digest << "governanceState=" << governanceStateDigest << '|';
-    }
+    serialization::CanonicalWriter source;
+    source.writeHash(serialization::listDigest("AUDIT/ACTION-GUARDS", guards));
+    serialization::writeOptionalHash(source, governanceStateDigest);
 
     return GovernanceSummary(
         "ACTIVE",
@@ -322,7 +327,7 @@ GovernanceSummary Governance::buildSummary(
         executableProposalCount,
         executedProposalCount,
         SUMMARY_REASON,
-        digest.str()
+        crypto::taggedHash("AUDIT/GOVERNANCE-SOURCE", source.bytes())
     );
 }
 
@@ -330,7 +335,7 @@ bool Governance::samePolicy(
     const GovernancePolicySnapshot& left,
     const GovernancePolicySnapshot& right
 ) {
-    return left.serialize() == right.serialize();
+    return left.encode() == right.encode();
 }
 
 bool Governance::sameActionGuards(
@@ -342,7 +347,7 @@ bool Governance::sameActionGuards(
     }
 
     for (std::size_t index = 0; index < left.size(); ++index) {
-        if (left[index].serialize() != right[index].serialize()) {
+        if (left[index].encode() != right[index].encode()) {
             return false;
         }
     }
@@ -354,7 +359,7 @@ bool Governance::sameSummary(
     const GovernanceSummary& left,
     const GovernanceSummary& right
 ) {
-    return left.serialize() == right.serialize();
+    return left.encode() == right.encode();
 }
 
 } // namespace nodo::node

@@ -2,6 +2,7 @@
 #include "economics/GovernancePolicy.hpp"
 #include "economics/TreasuryProposal.hpp"
 #include "utils/Amount.hpp"
+#include "../common/HashTestSupport.hpp"
 
 #include <cassert>
 #include <string>
@@ -15,7 +16,7 @@ using nodo::utils::Amount;
 
 TreasuryProposal validProposal() {
     return TreasuryProposal(
-        "prop-001", "recipient-addr",
+        nodo::test::testHash("prop-001"), "recipient-addr",
         Amount::fromRawUnits(50000),
         "fund validator", 1, 0, "proposer-node"
     );
@@ -25,13 +26,13 @@ GovernanceProposalEnvelope validEnvelope(
     const std::string& govPolicyVersion = "governance-v1"
 ) {
     return GovernanceProposalEnvelope(
-        "gov-prop-001",
+        nodo::test::testHash("gov-prop-001"),
         "TREASURY_SPEND",
         validProposal(),
         5,
         "submitter-node",
         govPolicyVersion,
-        "hash-abc123"
+        nodo::test::testHash("hash-abc123")
     );
 }
 
@@ -39,19 +40,19 @@ void testValidEnvelopeAccepted() {
     const auto env = validEnvelope();
     assert(env.isValid());
     assert(env.rejectionReason().empty());
-    assert(env.governanceProposalId() == "gov-prop-001");
+    assert(env.governanceProposalId() == nodo::test::testHash("gov-prop-001"));
     assert(env.proposalType() == "TREASURY_SPEND");
     assert(env.submittedAtBlock() == 5);
     assert(env.submittedBy() == "submitter-node");
     assert(env.governancePolicyVersion() == "governance-v1");
-    assert(env.summaryHash() == "hash-abc123");
-    assert(env.treasuryProposal().proposalId() == "prop-001");
+    assert(env.summaryHash() == nodo::test::testHash("hash-abc123"));
+    assert(env.treasuryProposal().proposalId() == nodo::test::testHash("prop-001"));
 }
 
 void testEmptyGovernanceProposalIdRejected() {
     const GovernanceProposalEnvelope env(
-        "", "TREASURY_SPEND", validProposal(), 5,
-        "submitter-node", "governance-v1", "hash-abc123"
+        nodo::crypto::Hash256(), "TREASURY_SPEND", validProposal(), 5,
+        "submitter-node", "governance-v1", nodo::test::testHash("hash-abc123")
     );
     assert(!env.isValid());
     assert(env.rejectionReason().find("governanceProposalId") != std::string::npos);
@@ -59,8 +60,8 @@ void testEmptyGovernanceProposalIdRejected() {
 
 void testEmptyProposalTypeRejected() {
     const GovernanceProposalEnvelope env(
-        "gov-prop-001", "", validProposal(), 5,
-        "submitter-node", "governance-v1", "hash-abc123"
+        nodo::test::testHash("gov-prop-001"), "", validProposal(), 5,
+        "submitter-node", "governance-v1", nodo::test::testHash("hash-abc123")
     );
     assert(!env.isValid());
     assert(env.rejectionReason().find("proposalType") != std::string::npos);
@@ -68,9 +69,9 @@ void testEmptyProposalTypeRejected() {
 
 void testInvalidTreasuryProposalRejected() {
     const GovernanceProposalEnvelope env(
-        "gov-prop-001", "TREASURY_SPEND",
+        nodo::test::testHash("gov-prop-001"), "TREASURY_SPEND",
         TreasuryProposal{},  // default-constructed = invalid
-        5, "submitter-node", "governance-v1", "hash-abc123"
+        5, "submitter-node", "governance-v1", nodo::test::testHash("hash-abc123")
     );
     assert(!env.isValid());
     assert(env.rejectionReason().find("treasuryProposal") != std::string::npos);
@@ -78,8 +79,8 @@ void testInvalidTreasuryProposalRejected() {
 
 void testEmptySubmittedByRejected() {
     const GovernanceProposalEnvelope env(
-        "gov-prop-001", "TREASURY_SPEND", validProposal(), 5,
-        "", "governance-v1", "hash-abc123"
+        nodo::test::testHash("gov-prop-001"), "TREASURY_SPEND", validProposal(), 5,
+        "", "governance-v1", nodo::test::testHash("hash-abc123")
     );
     assert(!env.isValid());
     assert(env.rejectionReason().find("submittedBy") != std::string::npos);
@@ -87,8 +88,8 @@ void testEmptySubmittedByRejected() {
 
 void testEmptyPolicyVersionRejected() {
     const GovernanceProposalEnvelope env(
-        "gov-prop-001", "TREASURY_SPEND", validProposal(), 5,
-        "submitter-node", "", "hash-abc123"
+        nodo::test::testHash("gov-prop-001"), "TREASURY_SPEND", validProposal(), 5,
+        "submitter-node", "", nodo::test::testHash("hash-abc123")
     );
     assert(!env.isValid());
     assert(env.rejectionReason().find("governancePolicyVersion") != std::string::npos);
@@ -96,8 +97,8 @@ void testEmptyPolicyVersionRejected() {
 
 void testEmptySummaryHashRejected() {
     const GovernanceProposalEnvelope env(
-        "gov-prop-001", "TREASURY_SPEND", validProposal(), 5,
-        "submitter-node", "governance-v1", ""
+        nodo::test::testHash("gov-prop-001"), "TREASURY_SPEND", validProposal(), 5,
+        "submitter-node", "governance-v1", nodo::crypto::Hash256()
     );
     assert(!env.isValid());
     assert(env.rejectionReason().find("summaryHash") != std::string::npos);
@@ -120,9 +121,9 @@ void testDefaultConstructedRejected() {
 
 void testSerializationNotEmpty() {
     const auto env = validEnvelope();
-    const std::string s = env.serialize();
+    const std::string s = env.encode();
     assert(!s.empty());
-    assert(s.find("gov-prop-001") != std::string::npos);
+    assert(s.find(nodo::test::testHash("gov-prop-001").toBytes()) != std::string::npos);
     assert(s.find("governance-v1") != std::string::npos);
 }
 

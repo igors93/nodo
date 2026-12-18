@@ -8,71 +8,39 @@
 
 namespace nodo::serialization {
 
-crypto::Hash256 CanonicalHash::hashBytes(
-    const std::vector<unsigned char>& bytes,
+crypto::SecureBuffer CanonicalHash::hashFieldsSecret(
+    std::initializer_list<std::string_view> fields,
     const std::string& domain
 ) {
-    CanonicalWriter writer;
-    writer.writeString(domain);
-    writer.writeBytes(bytes);
-
-    return crypto::sha256(writer.bytes());
+    constexpr std::size_t kMaxFields = 3;
+    if (fields.size() != kMaxFields) {
+        throw std::invalid_argument("Canonical secret hash needs three fields.");
+    }
+    // H(domain, ...) with every field behind its u32 length. Only the lengths
+    // are copied: the fields themselves may be secret.
+    const std::string prefix = "NODO/V1/" + domain + '\0';
+    std::string length[kMaxFields];
+    std::string_view field[kMaxFields];
+    std::size_t index = 0;
+    for (const std::string_view value : fields) {
+        if (value.size() > std::numeric_limits<std::uint32_t>::max()) {
+            throw std::length_error("Canonical bytes field is too large.");
+        }
+        CanonicalWriter writer;
+        writer.writeUInt32(static_cast<std::uint32_t>(value.size()));
+        length[index] = writer.byteString();
+        field[index] = value;
+        ++index;
+    }
+    return crypto::secureSha256({prefix, length[0], field[0], length[1],
+                                 field[1], length[2], field[2]});
 }
 
-crypto::Hash256 CanonicalHash::hashString(
-    const std::string& value,
+crypto::Hash256 CanonicalHash::hashFields(
+    std::initializer_list<std::string_view> fields,
     const std::string& domain
 ) {
-    return hashBytes(
-        std::vector<unsigned char>(value.begin(), value.end()),
-        domain
-    );
-}
-
-crypto::SecureBuffer CanonicalHash::hashStringPartsSecret(
-    std::initializer_list<std::string_view> parts,
-    const std::string& domain
-) {
-    constexpr std::size_t kMaxParts = 8;
-    if (parts.size() > kMaxParts) {
-        throw std::invalid_argument("Too many canonical hash parts.");
-    }
-
-    std::size_t valueSize = 0;
-    for (const std::string_view part : parts) {
-        valueSize += part.size();
-    }
-    if (valueSize > std::numeric_limits<std::uint32_t>::max()) {
-        throw std::length_error("Canonical bytes field is too large.");
-    }
-
-    // writeString(domain) || u32(len(value)): the same prefix hashBytes()
-    // writes before the value bytes.
-    CanonicalWriter prefix;
-    prefix.writeString(domain);
-    prefix.writeUInt32(static_cast<std::uint32_t>(valueSize));
-    const std::string_view prefixView(
-        reinterpret_cast<const char*>(prefix.bytes().data()),
-        prefix.bytes().size());
-
-    std::string_view part[kMaxParts] = {};
-    std::size_t count = 0;
-    for (const std::string_view value : parts) {
-        part[count++] = value;
-    }
-
-    return crypto::secureSha256({
-        prefixView, part[0], part[1], part[2], part[3],
-        part[4], part[5], part[6], part[7]
-    });
-}
-
-crypto::Hash256 CanonicalHash::hashStringParts(
-    std::initializer_list<std::string_view> parts,
-    const std::string& domain
-) {
-    const crypto::SecureBuffer digest =
-        hashStringPartsSecret(parts, domain);
+    const crypto::SecureBuffer digest = hashFieldsSecret(fields, domain);
     const std::optional<crypto::Hash256> hash =
         crypto::Hash256::fromBytes(digest.bytes());
     if (!hash.has_value()) {

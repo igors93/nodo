@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_DATA_AVAILABILITY_EVIDENCE_HPP
 #define NODO_NODE_DATA_AVAILABILITY_EVIDENCE_HPP
 
+#include "crypto/Hash256.hpp"
 #include <cstdint>
 #include <string>
 
@@ -17,13 +18,13 @@ public:
   DataAvailabilityChallenge();
 
   DataAvailabilityChallenge(std::string challengeId, std::uint64_t blockHeight,
-                            std::string blockHash, std::string artifactDigest,
+                            crypto::Hash256 blockHash, crypto::Hash256 artifactDigest,
                             std::string challengerId, std::int64_t issuedAt);
 
   const std::string &challengeId() const;
   std::uint64_t blockHeight() const;
-  const std::string &blockHash() const;
-  const std::string &artifactDigest() const;
+  const crypto::Hash256 &blockHash() const;
+  const crypto::Hash256&artifactDigest() const;
   const std::string &challengerId() const;
   std::int64_t issuedAt() const;
 
@@ -35,8 +36,8 @@ public:
 private:
   std::string m_challengeId;
   std::uint64_t m_blockHeight;
-  std::string m_blockHash;
-  std::string m_artifactDigest;
+  crypto::Hash256 m_blockHash;
+  crypto::Hash256 m_artifactDigest;
   std::string m_challengerId;
   std::int64_t m_issuedAt;
   bool m_valid;
@@ -53,13 +54,13 @@ public:
   DataAvailabilityResponse();
 
   DataAvailabilityResponse(std::string responseId, std::string challengeId,
-                           std::string serverId, std::string artifactDigest,
+                           std::string serverId, crypto::Hash256 artifactDigest,
                            std::int64_t respondedAt);
 
   const std::string &responseId() const;
   const std::string &challengeId() const;
   const std::string &serverId() const;
-  const std::string &artifactDigest() const;
+  const crypto::Hash256&artifactDigest() const;
   std::int64_t respondedAt() const;
 
   bool isValid() const;
@@ -71,7 +72,7 @@ private:
   std::string m_responseId;
   std::string m_challengeId;
   std::string m_serverId;
-  std::string m_artifactDigest;
+  crypto::Hash256 m_artifactDigest;
   std::int64_t m_respondedAt;
   bool m_valid;
   std::string m_rejectionReason;
@@ -88,12 +89,12 @@ public:
 
   DataAvailabilityAttestation(std::string attestationId,
                               std::uint64_t blockHeight,
-                              std::string artifactDigest,
+                              crypto::Hash256 artifactDigest,
                               std::string attestorId, std::int64_t attestedAt);
 
   const std::string &attestationId() const;
   std::uint64_t blockHeight() const;
-  const std::string &artifactDigest() const;
+  const crypto::Hash256&artifactDigest() const;
   const std::string &attestorId() const;
   std::int64_t attestedAt() const;
 
@@ -105,7 +106,7 @@ public:
 private:
   std::string m_attestationId;
   std::uint64_t m_blockHeight;
-  std::string m_artifactDigest;
+  crypto::Hash256 m_artifactDigest;
   std::string m_attestorId;
   std::int64_t m_attestedAt;
   bool m_valid;

@@ -154,8 +154,8 @@ void testLocalAndDistributedPipelinesProduceEquivalentState() {
       localRuntime.mempool().size() == 0 &&
           distributedRuntime.mempool().size() == 0,
       "Both pipelines must remove finalized transactions from the mempool.");
-  require(localRuntime.governanceExecutor().serialize() ==
-              distributedRuntime.governanceExecutor().serialize(),
+  require(localRuntime.governanceExecutor().encode() ==
+              distributedRuntime.governanceExecutor().encode(),
           "Both pipelines must expose the same governance state.");
   require(localRuntime.cachedAccountStateAtTip(1).serialize() ==
               distributedRuntime.cachedAccountStateAtTip(1).serialize(),
@@ -189,7 +189,7 @@ void testGovernanceProposalIsCommittedWithoutPrematureExecution() {
           core::GovernanceProposalPayload::parameterChange(
               "Minimum fee", "Set minimum fee after governance approval",
               "MINIMUM_FEE_RAW", "250", 1)
-              .serialize(),
+              .encode(),
           utils::Amount::fromRawUnits(100), 1, kTimestamp + 1,
           crypto::Signer(userKey(), provider),
           genesisConfig().networkParameters().chainId());
@@ -206,7 +206,7 @@ void testGovernanceProposalIsCommittedWithoutPrematureExecution() {
 
   require(result.finalized(),
           "Governance block must finalize: " + result.reason());
-  require(runtime.governanceExecutor().hasProposal(proposal.id().toHex()) &&
+  require(runtime.governanceExecutor().hasProposal(proposal.id()) &&
               runtime.effectiveMinimumFeeRawUnits() ==
                   genesisConfig().networkParameters().minimumFeeRawUnits(),
           "Finalization must record the proposal without applying it before a "
