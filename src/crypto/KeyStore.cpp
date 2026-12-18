@@ -401,6 +401,76 @@ bool KeyStoreListResult::loaded() const {
     return m_status == KeyStoreStatus::OK;
 }
 
+KeyStoreMigrateResult::KeyStoreMigrateResult()
+    : m_status(KeyStoreStatus::IO_ERROR),
+      m_reason("Uninitialized key store migrate result."),
+      m_metadata(),
+      m_path(),
+      m_migrated(false) {}
+
+KeyStoreMigrateResult KeyStoreMigrateResult::migratedKey(
+    StoredKeyMetadata metadata,
+    std::filesystem::path path
+) {
+    KeyStoreMigrateResult result;
+    result.m_status = KeyStoreStatus::OK;
+    result.m_reason = "";
+    result.m_metadata = std::move(metadata);
+    result.m_path = std::move(path);
+    result.m_migrated = true;
+    return result;
+}
+
+KeyStoreMigrateResult KeyStoreMigrateResult::unchanged(
+    StoredKeyMetadata metadata,
+    std::filesystem::path path,
+    std::string reason
+) {
+    KeyStoreMigrateResult result;
+    result.m_status = KeyStoreStatus::OK;
+    result.m_reason = std::move(reason);
+    result.m_metadata = std::move(metadata);
+    result.m_path = std::move(path);
+    result.m_migrated = false;
+    return result;
+}
+
+KeyStoreMigrateResult KeyStoreMigrateResult::rejected(
+    KeyStoreStatus status,
+    std::string reason
+) {
+    KeyStoreMigrateResult result;
+    result.m_status = status;
+    result.m_reason = std::move(reason);
+    result.m_migrated = false;
+    return result;
+}
+
+KeyStoreStatus KeyStoreMigrateResult::status() const {
+    return m_status;
+}
+
+const std::string& KeyStoreMigrateResult::reason() const {
+    return m_reason;
+}
+
+const StoredKeyMetadata& KeyStoreMigrateResult::metadata() const {
+    return m_metadata;
+}
+
+const std::filesystem::path& KeyStoreMigrateResult::path() const {
+    return m_path;
+}
+
+bool KeyStoreMigrateResult::migrated() const {
+    return m_migrated;
+}
+
+bool KeyStoreMigrateResult::success() const {
+    return m_status == KeyStoreStatus::OK &&
+           m_metadata.isValid();
+}
+
 KeyStoreCreateResult KeyStore::createLocalKey(
     const std::filesystem::path& keysDirectory,
     const std::string& keyId,
@@ -728,6 +798,176 @@ KeyStoreListResult KeyStore::listKeys(
     }
 }
 
+bool KeyStore::keyNeedsEncryptionMigration(
+    const std::filesystem::path& keysDirectory,
+    const std::string& keyId,
+    const Argon2idParameters& targetParameters
+) {
+    if (!isSafeKeyId(keyId) || !targetParameters.isValid()) {
+        return false;
+    }
+
+    const std::filesystem::path path = keyFilePath(keysDirectory, keyId);
+    if (!std::filesystem::exists(path)) {
+        return false;
+    }
+
+    try {
+        const SecureBuffer contents = storage::AtomicFile::readSensitiveFile(path);
+        const serialization::KeyValueFileView document =
+            parseKeyFileDocument(contents.view());
+        if (document.requireField("keyId") != keyId) {
+            return false;
+        }
+        const std::string_view rawPrivateKeyMaterial =
+            document.requireField("privateKeyMaterial");
+        return KeyEncryptionService::isWellFormedEnvelope(rawPrivateKeyMaterial) &&
+               KeyEncryptionService::needsMigration(rawPrivateKeyMaterial, targetParameters);
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+KeyStoreMigrateResult KeyStore::migrateKeyEncryption(
+    const std::filesystem::path& keysDirectory,
+    const std::string& keyId,
+    std::string_view password,
+    const Argon2idParameters& targetParameters
+) {
+    if (!isSafeKeyId(keyId) || password.empty() || !targetParameters.isValid()) {
+        return KeyStoreMigrateResult::rejected(
+            KeyStoreStatus::INVALID_INPUT,
+            "Key encryption migration input is invalid."
+        );
+    }
+
+    const std::filesystem::path path = keyFilePath(keysDirectory, keyId);
+    if (!std::filesystem::exists(path)) {
+        return KeyStoreMigrateResult::rejected(
+            KeyStoreStatus::NOT_FOUND,
+            "Key was not found."
+        );
+    }
+
+    try {
+#if defined(__unix__) || defined(__APPLE__)
+        {
+            struct ::stat info{};
+            if (::lstat(path.c_str(), &info) != 0) {
+                return KeyStoreMigrateResult::rejected(
+                    KeyStoreStatus::IO_ERROR,
+                    "Unable to inspect key file permissions."
+                );
+            }
+            if (!S_ISREG(info.st_mode)) {
+                return KeyStoreMigrateResult::rejected(
+                    KeyStoreStatus::INVALID_INPUT,
+                    "Key file path is not a regular file."
+                );
+            }
+            if ((info.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+                return KeyStoreMigrateResult::rejected(
+                    KeyStoreStatus::INVALID_INPUT,
+                    "Key file has unsafe permissions (group/other access detected)."
+                );
+            }
+        }
+#endif
+
+        const SecureBuffer originalContents =
+            storage::AtomicFile::readSensitiveFile(path);
+        const serialization::KeyValueFileView document =
+            parseKeyFileDocument(originalContents.view());
+        const std::string_view rawPrivateKeyMaterial =
+            document.requireField("privateKeyMaterial");
+
+        if (!KeyEncryptionService::isEncryptedEnvelope(rawPrivateKeyMaterial)) {
+            return KeyStoreMigrateResult::rejected(
+                KeyStoreStatus::INVALID_INPUT,
+                "Plaintext key files cannot be migrated with encrypted KDF migration."
+            );
+        }
+
+        if (!KeyEncryptionService::isWellFormedEnvelope(rawPrivateKeyMaterial)) {
+            return KeyStoreMigrateResult::rejected(
+                KeyStoreStatus::INVALID_INPUT,
+                "Key file contains a malformed or out-of-bounds encrypted envelope."
+            );
+        }
+
+        const KeyStoreLoadResult loaded =
+            decodeKeyFile(keyId, originalContents.view(), password, false);
+        if (!loaded.loaded()) {
+            return KeyStoreMigrateResult::rejected(
+                loaded.status(),
+                "Cannot migrate key " + path.string() + ": " + loaded.reason()
+            );
+        }
+
+        if (!KeyEncryptionService::needsMigration(rawPrivateKeyMaterial, targetParameters)) {
+            return KeyStoreMigrateResult::unchanged(
+                loaded.metadata(),
+                path,
+                "Key already uses current Argon2id encryption parameters."
+            );
+        }
+
+        const SecureBuffer originalPrivateHex =
+            loaded.keyPair().privateKeyForSigningOnly().hexForKeyStorageOnly();
+
+        const SecureBuffer migratedContents = keyFileContents(
+            keyId,
+            loaded.metadata().keyType(),
+            loaded.keyPair(),
+            loaded.metadata().createdAt(),
+            password,
+            loaded.metadata().networkProfile(),
+            targetParameters
+        );
+
+        // Verify the newly encrypted key file decrypts back to the exact same
+        // private key and metadata BEFORE atomically replacing the file on disk.
+        const KeyStoreLoadResult verified =
+            decodeKeyFile(keyId, migratedContents.view(), password, false);
+        if (!verified.loaded()) {
+            return KeyStoreMigrateResult::rejected(
+                KeyStoreStatus::IO_ERROR,
+                "Migrated key file failed pre-commit verification: " + verified.reason()
+            );
+        }
+
+        const SecureBuffer verifiedPrivateHex =
+            verified.keyPair().privateKeyForSigningOnly().hexForKeyStorageOnly();
+        if (!originalPrivateHex.constantTimeEquals(verifiedPrivateHex) ||
+            verified.metadata().publicKey().keyMaterial() !=
+                loaded.metadata().publicKey().keyMaterial() ||
+            verified.metadata().address() != loaded.metadata().address()) {
+            return KeyStoreMigrateResult::rejected(
+                KeyStoreStatus::IO_ERROR,
+                "Migrated key material verification mismatch."
+            );
+        }
+
+        storage::AtomicFile::writeTextFile(path, migratedContents.view());
+
+#if defined(__unix__) || defined(__APPLE__)
+        if (::chmod(path.c_str(), S_IRUSR | S_IWUSR) != 0) {
+            return KeyStoreMigrateResult::rejected(
+                KeyStoreStatus::IO_ERROR,
+                "Unable to secure migrated key file permissions."
+            );
+        }
+#endif
+
+        return KeyStoreMigrateResult::migratedKey(verified.metadata(), path);
+    } catch (const std::exception& error) {
+        return KeyStoreMigrateResult::rejected(
+            KeyStoreStatus::IO_ERROR,
+            "Failed to migrate key file " + path.string() + ": " + error.what()
+        );
+    }
+}
+
 std::filesystem::path KeyStore::keyFilePath(
     const std::filesystem::path& keysDirectory,
     const std::string& keyId
@@ -775,7 +1015,8 @@ SecureBuffer KeyStore::keyFileContents(
     const KeyPair& keyPair,
     std::int64_t createdAt,
     std::string_view password,
-    const std::string& networkProfile
+    const std::string& networkProfile,
+    const Argon2idParameters& encryptionParameters
 ) {
     const std::string provider =
         keyType == KeyStoreKeyType::VALIDATOR
@@ -789,7 +1030,11 @@ SecureBuffer KeyStore::keyFileContents(
     std::string envelope;
     std::string_view privateKeyField = privateKeyHex.view();
     if (!password.empty()) {
-        envelope = KeyEncryptionService::encrypt(keyId, privateKeyHex.view(), password);
+        envelope = KeyEncryptionService::encrypt(
+            keyId, privateKeyHex.view(), password, encryptionParameters);
+        if (envelope.empty()) {
+            throw std::runtime_error("Failed to encrypt private key material with Argon2id.");
+        }
         privateKeyField = envelope;
     }
 
@@ -878,6 +1123,12 @@ KeyStoreLoadResult KeyStore::decodeKeyFile(
 
     PrivateKey privateKey;
     if (isEncrypted) {
+        if (!KeyEncryptionService::isWellFormedEnvelope(rawPrivateKeyMaterial)) {
+            return KeyStoreLoadResult::rejected(
+                KeyStoreStatus::INVALID_INPUT,
+                "Encrypted key envelope is malformed or uses out-of-bounds KDF parameters."
+            );
+        }
         // Listing metadata does not need the private key.
         if (!metadataOnly) {
             if (password.empty()) {

@@ -129,6 +129,8 @@ private:
 
   static CommandLineResult executeKeysList(const CommandLineOptions &options);
 
+  static CommandLineResult executeKeysMigrate(const CommandLineOptions &options);
+
   static CommandLineResult
   executeValidatorList(const CommandLineOptions &options);
 

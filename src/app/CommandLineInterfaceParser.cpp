@@ -758,6 +758,7 @@ std::string CommandLineInterface::helpText() {
          "  nodo keys create [--network localnet|testnet-candidate] "
          "[--data-dir PATH] [--type user|validator|both] [--key-id ID]\n"
          "  nodo keys list [--data-dir PATH]\n"
+         "  nodo keys migrate --key-id ID [--data-dir PATH]\n"
          "  nodo tx submit [--network localnet|testnet-candidate] [--data-dir "
          "PATH] [--from KEY_ID] [--to ADDRESS] "
          "[--amount RAW_UNITS] [--fee RAW_UNITS] [--nonce VALUE]\n"

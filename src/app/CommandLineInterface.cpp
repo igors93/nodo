@@ -550,6 +550,10 @@ CommandLineInterface::execute(const std::vector<std::string> &args) {
       return executeKeysList(options);
     }
 
+    if (options.command == "keys migrate") {
+      return executeKeysMigrate(options);
+    }
+
     if (options.command == "genesis create") {
       return executeGenesisCreate(options);
     }
@@ -1320,6 +1324,48 @@ CommandLineInterface::executeKeysList(const CommandLineOptions &options) {
            << " | Network profile: " << key.networkProfile() << "\n";
   }
 
+  return CommandLineResult::success(output.str());
+}
+
+CommandLineResult
+CommandLineInterface::executeKeysMigrate(const CommandLineOptions &options) {
+  if (!options.keyIdProvided || options.keyId.empty()) {
+    return CommandLineResult::failure(
+        CommandLineStatus::INVALID_ARGUMENTS,
+        "keys migrate requires --key-id ID.\n");
+  }
+
+  const node::NodeDataDirectoryConfig directoryConfig(options.dataDirectory);
+  const crypto::SecureBuffer password = passwordFromEnvironmentOrPrompt(
+      "Enter password for key '" + options.keyId + "': ");
+
+  if (password.empty()) {
+    return CommandLineResult::failure(
+        CommandLineStatus::COMMAND_FAILED,
+        "Key encryption migration requires a non-empty password.\n");
+  }
+
+  const crypto::KeyStoreMigrateResult result =
+      crypto::KeyStore::migrateKeyEncryption(
+          directoryConfig.keysDirectoryPath(), options.keyId, password.view());
+
+  if (!result.success()) {
+    return CommandLineResult::failure(
+        CommandLineStatus::COMMAND_FAILED,
+        "Key encryption migration failed: " + result.reason() + "\n");
+  }
+
+  const crypto::Argon2idParameters params =
+      crypto::KeyEncryptionService::defaultParameters();
+  std::ostringstream output;
+  output << "Key id: " << result.metadata().keyId() << "\n"
+         << "Status: "
+         << (result.migrated() ? "MIGRATED" : "ALREADY_UP_TO_DATE") << "\n"
+         << "KDF: argon2id (v=" << params.version
+         << ", m=" << params.memoryKiB << " KiB, t=" << params.iterations
+         << ", p=" << params.parallelism << ")\n"
+         << "Address: " << result.metadata().address() << "\n"
+         << "Key file: " << result.path().string() << "\n";
   return CommandLineResult::success(output.str());
 }
 

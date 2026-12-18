@@ -532,9 +532,10 @@ contract is not wire-compatible with the current development runtime.
   passed all 359 applicable tests (eight preexisting POSIX-only real-TCP tests
   remain disabled).
 
-- [ ] **2.10 · Medium · The key-file KDF is weak.**
+- [x] **2.10 · Medium · The key-file KDF is weak.**
   Key files use PBKDF2-HMAC-SHA256 with 200,000 iterations (`KeyEncryptionService::PBKDF2_ITERS`).
   *Fix:* Argon2id (or scrypt) with versioned parameters and a migration path.
+  *Completed:* replaced PBKDF2-HMAC-SHA256 with Argon2id v1.3 (RFC 9106) in `KeyEncryptionService` (`NODO_ENC_V2:argon2id;v=19;m=<KiB>;t=<iters>;p=<lanes>:<lower_hex>`), using OpenSSL 3.2+ `EVP_KDF("ARGON2ID")` natively with a bit-for-bit verified RFC 9106 portable fallback for OpenSSL 3.0 toolchains, 32-byte CSPRNG salt, 12-byte CSPRNG GCM nonce, and length-prefixed GCM AAD binding both `keyId` and the versioned KDF header. Default parameters are `v=19, m=65536 KiB (64 MiB), t=3, p=1`, with strict minimum/maximum resource bounds (`m` in `[19456, 262144]` KiB, `t` in `[2, 16]`, `p` in `[1, 8]`, `MAX_ENVELOPE_BYTES = 16384`) enforced before any KDF allocation; all derived keys and working buffers live in `SecureBuffer` and are cleansed via `OPENSSL_cleanse`. All new encrypted envelopes and `KeyStore` key files exclusively use Argon2id (`NODO_ENC_V2`); legacy `NODO_ENC_V1` PBKDF2 files remain readable for compatibility and can be safely migrated in place via `KeyEncryptionService::migrateEnvelope`, `KeyStore::migrateKeyEncryption` (with pre-commit constant-time private-key verification and atomic file replacement), and the CLI command `nodo keys migrate --key-id <id>`. RFC 9106 reference vector, cross-backend equivalence, wrong-password, tampering, corruption, DoS-parameter resistance, legacy compatibility, safe migration, and secure-wipe tests pass; the full Windows CTest run passed all 360 applicable tests (eight preexisting POSIX-only real-TCP tests remain disabled).
 
 - [ ] **2.11 · High · No fuzzing or cross-implementation vectors.**
   *Fix:* add fuzz targets for every decoder that reads untrusted input: transactions, blocks, votes, QCs, network envelopes, encrypted frames, genesis documents, snapshots, JSON-RPC. Publish encoding and signing test vectors.

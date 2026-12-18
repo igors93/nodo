@@ -125,6 +125,33 @@ cannot.
 
 These changes are internal: key files, encrypted envelopes, derived keys,
 session ids and encrypted frames are byte-for-byte unchanged.
+## Key-file encryption (Argon2id)
+
+Since roadmap 2.10, `KeyEncryptionService` encrypts all new password-protected
+key files exclusively with **Argon2id v1.3 (RFC 9106)** and **AES-256-GCM**
+under the versioned `NODO_ENC_V2` envelope format:
+
+```text
+NODO_ENC_V2:argon2id;v=19;m=65536;t=3;p=1:<lower_hex(salt[32] || nonce[12] || tag[16] || ciphertext)>
+```
+
+- **Default parameters:** `v=19` (`0x13`), `m=65536` KiB (64 MiB), `t=3`
+  iterations, `p=1` lane, 32-byte CSPRNG salt, 12-byte CSPRNG GCM nonce, and
+  32-byte derived AES key held in `SecureBuffer`.
+- **Authenticated header & key binding:** AES-256-GCM AAD commits to both the
+  exact versioned KDF header and `keyId`, preventing parameter-downgrade
+  tampering and cross-key swapping.
+- **Resource & security bounds:** headers are strictly parsed and validated
+  before allocating KDF memory (`m` in `[19456, 262144]` KiB, `t` in `[2, 16]`,
+  `p` in `[1, 8]`, `v == 19`, canonical decimal integers, lowercase hex,
+  envelope `<= 16384` bytes), defeating both downgrade attacks and OOM/CPU DoS
+  from maliciously crafted key files.
+- **Legacy migration:** legacy `NODO_ENC_V1` (PBKDF2-HMAC-SHA256) key files
+  remain readable for compatibility and are never created for new keys.
+  Operators can upgrade legacy or lower-parameter encrypted keys in place via
+  `KeyStore::migrateKeyEncryption` or `nodo keys migrate --key-id <id>`, which
+  decrypts into secure memory, verifies round-trip key equality before writing,
+  and replaces the file atomically.
 
 ## Post-quantum boundary
 

@@ -2,6 +2,7 @@
 #define NODO_CRYPTO_KEY_STORE_HPP
 
 #include "crypto/CryptoSuiteId.hpp"
+#include "crypto/KeyEncryptionService.hpp"
 #include "crypto/KeyPair.hpp"
 #include "crypto/LocalIdentity.hpp"
 #include "crypto/KeyEncryptionPolicy.hpp"
@@ -167,6 +168,41 @@ private:
     std::vector<StoredKeyMetadata> m_keys;
 };
 
+class KeyStoreMigrateResult {
+public:
+    KeyStoreMigrateResult();
+
+    static KeyStoreMigrateResult migratedKey(
+        StoredKeyMetadata metadata,
+        std::filesystem::path path
+    );
+
+    static KeyStoreMigrateResult unchanged(
+        StoredKeyMetadata metadata,
+        std::filesystem::path path,
+        std::string reason
+    );
+
+    static KeyStoreMigrateResult rejected(
+        KeyStoreStatus status,
+        std::string reason
+    );
+
+    KeyStoreStatus status() const;
+    const std::string& reason() const;
+    const StoredKeyMetadata& metadata() const;
+    const std::filesystem::path& path() const;
+    bool migrated() const;
+    bool success() const;
+
+private:
+    KeyStoreStatus m_status;
+    std::string m_reason;
+    StoredKeyMetadata m_metadata;
+    std::filesystem::path m_path;
+    bool m_migrated;
+};
+
 class KeyStore {
 public:
     static constexpr const char* USER_PROVIDER =
@@ -220,6 +256,32 @@ public:
         const std::filesystem::path& keysDirectory
     );
 
+    /*
+     * Returns true if the stored key file uses an encrypted envelope that
+     * should be migrated (legacy PBKDF2 NODO_ENC_V1 or NODO_ENC_V2 with
+     * parameters weaker than targetParameters). Does not require the password.
+     */
+    static bool keyNeedsEncryptionMigration(
+        const std::filesystem::path& keysDirectory,
+        const std::string& keyId,
+        const Argon2idParameters& targetParameters =
+            KeyEncryptionService::defaultParameters()
+    );
+
+    /*
+     * Safely migrates an encrypted key file (e.g. legacy PBKDF2 NODO_ENC_V1 or
+     * weaker NODO_ENC_V2 parameters) in place to Argon2id NODO_ENC_V2 with
+     * targetParameters. Preserves the exact private key and metadata, verifies
+     * round-trip decryption before writing, and replaces the file atomically.
+     */
+    static KeyStoreMigrateResult migrateKeyEncryption(
+        const std::filesystem::path& keysDirectory,
+        const std::string& keyId,
+        std::string_view password,
+        const Argon2idParameters& targetParameters =
+            KeyEncryptionService::defaultParameters()
+    );
+
     static std::filesystem::path keyFilePath(
         const std::filesystem::path& keysDirectory,
         const std::string& keyId
@@ -252,7 +314,9 @@ private:
         const KeyPair& keyPair,
         std::int64_t createdAt,
         std::string_view password = {},
-        const std::string& networkProfile = LOCAL_NETWORK_PROFILE
+        const std::string& networkProfile = LOCAL_NETWORK_PROFILE,
+        const Argon2idParameters& encryptionParameters =
+            KeyEncryptionService::defaultParameters()
     );
 
     static KeyStoreLoadResult decodeKeyFile(
