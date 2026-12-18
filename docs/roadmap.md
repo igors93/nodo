@@ -1,9 +1,10 @@
 # Roadmap
 
-This roadmap lists every known problem that stands between the current code and a strong, production-grade Layer 1, ordered from the base of the system upwards. Each problem was found by reading the code; each one names the file or function where it lives.
+This roadmap tracks release blockers and the evidence required to close them.
+All source locations below refer to the reviewed revision unless stated otherwise.
 
-> **Last full code review:** 2026-10-06, commit `baeb369`.
-> **Current phase:** Phase 0 — Engineering base.
+> **Repository audit** · 2026-12-18 · `c5b788c` · development protocol `nodo/0.13`, storage schema 4.
+> **Current phase** · Phase 0 — Engineering base. No production gate has passed.
 
 ## How this roadmap works
 
@@ -33,20 +34,52 @@ This roadmap lists every known problem that stands between the current code and 
 | 9 | Public testnet and external audits | Only a complete system can be audited and run by independent operators. | Blocked by 8 |
 | 10 | Mainnet readiness | Launch only after everything above is proven. | Blocked by 9 |
 
-## Most critical findings
+## Audit of the current implementation
 
-These ten findings explain the phase order. Each one is detailed in its phase.
+The review covered the 43 previously checked items, the [V1 contract](spec/protocol-v1.md),
+ADRs 0001–0016, source paths from admission through replay, tests, vectors and
+CI configuration. Twelve items were reopened and eleven were added. The
+31 retained checks are scoped below. Earlier issue descriptions and protocol
+versions under retained checks describe the original problem and its history.
+This is a source and test review. Prior test counts below
+record historical runs. They do not establish the missing cases, independent
+BFT review, live deployment, crash tolerance or performance at scale.
+A design check records a bounded decision. Each phase still needs its own
+exit evidence. The version-0 BLS runtime and version-1 Ed25519 target have
+different encodings, signatures and state machines. Keep V1 activation disabled.
 
-1. **Stake splitting multiplied voting power in `nodo/0.1`** (1.2, 4.8). The former `floor(sqrt(stake))` rule let one party gain weight by creating keys. Since `nodo/0.2`, weight is linear in recorded raw stake. V1 additionally requires every unit of voting weight to be backed by a unique locked stake unit; genesis backing and complete v1 migration remain open.
-2. **A height can stall forever** (4.1). A locked validator can only unlock with a PRECOMMIT quorum certificate for the new block, and proposers never re-propose the locked block.
-3. **Nil votes are broadcast before they are persisted** (4.2). A crash in between lets the validator double-sign after restart.
-4. **Evidence and unbonding need aligned windows** (1.5, 4.9, 6.3). `nodo/0.5` enforces bounded evidence age and longer dual-clock unbonding, while censorship-resistant inclusion remains a production gate.
-5. **Every block commit costs O(chain length)** (3.1–3.3). The whole `NodeRuntime`, including every block, is copied on each commit, and some validation paths replay the chain from genesis.
-6. **Height is used as a vector index** (3.4). After a snapshot reset, RPC, gossip admission, fork choice and reward code read the wrong block.
-7. **One slow peer stalls the node** (5.1). Blocking reads inside the single daemon loop let a peer that trickles bytes block consensus.
-8. **Fast sync is not anchored to finality** (5.3). A snapshot is checked only against a manifest supplied by the same peer, and the import path is wired only in tests.
-9. **Development monetary policy runs on every network** (6.1, 6.2). The "annual" inflation caps are measured in block counts calibrated for 60 s blocks.
-10. **Header-only light-client trust remains open** (1.6, 5.6). `nodo/0.6` separates a compact, ordered-record-root header from the block body. The v1 network, validator-set, parameter and parent-QC commitments and authenticated transition proofs remain Phase 2/5 work.
+### Highest-priority blockers
+
+| Risk | Where the release is blocked |
+| --- | --- |
+| Voting weight affects locks before full authentication, and honest votes from different steps can satisfy the penalty predicate. | 4.13, 4.14, 6.10 |
+| The same locked value cannot be identified consistently across V1 rounds. The executable model assumes stable abstract values. | 1.13, 1.15, 1.16, 2.13, 4.1 |
+| Signing, recovery, evidence selection and empty heights can prevent safe progress across rounds and restarts. | 4.2–4.6, 4.9, 4.15 |
+| Balances, locked lots, penalties and the treasury lack one independent conservation check. | 3.16, 3.18, 6.1–6.3, 6.10, 7.7 |
+| Governance can change the acceptance rule used by the running node without equivalent historical replay. | 7.2, 7.3, 7.8 |
+| Valid V1 membership and work can exceed certificate, state, receipt and transfer limits. | 1.9, 1.10, 1.17, 2.1 |
+| Recovery, pruning and light proofs lack a common durable, authenticated base. Whole-history work survives the incremental trees. | 3.1–3.9, 3.17, 3.19, 5.3, 5.6, 5.10 |
+| Synchronous peer I/O and runtime contention can stall the validator. | 3.9, 5.1, 5.5, 8.3 |
+
+### Scope of retained checks
+
+The reopened entries below describe the failed criterion and the regression
+needed for closure. These checks retain only the following scope.
+
+| Items | Evidence reviewed and limit of the conclusion |
+| --- | --- |
+| 0.1, 0.3, 0.4, 0.9–0.11 | `LICENSE`, contributor terms, tracked files and ignore rules, `VERSION` and CMake, source comments, named network configuration and compiler checks. Release provenance remains open in 0.5 and 8.5. |
+| 0.6–0.8, 0.13, 0.14 | Logging, shared scalar utilities, dependency direction in `src/consensus`, orchestration in `src/node/consensus`, module test runners and `FourValidatorDevnetTests`. The network harness exercises TCP finality. CI breadth and sustained progress remain separate gates. |
+| 1.2–1.5 | ADRs 0001–0004, linear weights, strict quorum arithmetic, epoch projection and dual withdrawal deadlines in `ConsensusWeight`, `ValidatorSetSchedule` and `StakingRegistry`. Backing, valid vote admission, actual offense classification, inclusion and release require 3.16, 4.8–4.9, 4.13–4.14 and 6.3. |
+| 1.6–1.8 | ADRs 0005–0007, compact `BlockHeader`, `BftTime` and `EpochCadence` reference tests. Full header commitments, mandatory time checks and economic cadence remain in 4.8, 5.6 and 6.2. |
+| 1.11, 1.12, 1.14 | ADRs 0010, 0011, 0013 and the schedule, closed-registry and participation reference tests. Historical dispatch, executable liveness accounting and upgrade rehearsal remain in 4.8, 6.3 and 7.1. The common size contract is reopened in 1.9–1.10. |
+| 2.2–2.5 | Typed chain hashes and parents, checked SHA-256, ordered Merkle paths and cached SMT updates are present in `Hash256`, `hash.c`, `MerkleTree`, `AccountStateView` and `ValidatorRegistry`. Whole-state cost and proof composition remain open in 3.19 and 5.10. |
+| 2.6–2.10 | Signature timestamp removal, PoP checks in the registry and BLS provider, aggregated QCs, secure buffers and versioned KDF migration have focused tests. Aggregates still carry one timestamp per signer. Network binding, authorization before counting, operator custody and durable replacement require 4.13–4.14, 8.1–8.2 and 3.7. |
+| 4.7 | `NodeRuntime::advanceConsensusRoundIfTimedOut`, `NodeDaemon`, `RuntimeBlockPipeline`, `RuntimeStateLoader` and `LocalArtifactImportService` select from the scheduled height's frozen set. This addresses set selection only. V1 priority and authenticated set transitions remain open. |
+
+Dependencies in each entry describe prerequisites within the phase or earlier
+phases. Later-phase references identify consumers or activation gates. A fixture
+that calls a reference helper alone cannot close an integration requirement.
 
 ---
 
@@ -58,7 +91,7 @@ These ten findings explain the phase order. Each one is detailed in its phase.
   The repository has no `LICENSE` file, and the README says redistribution rights are undefined. Outside operators, auditors and contributors cannot legally rely on the code.
   *Fix:* choose and add a license and contributor terms.
 
-- [x] **0.2 · Medium · Documentation contradicts the code.**
+- [ ] **0.2 · Medium · Documentation contradicts the code.**
   - The README links to `docs/PERSISTENT_BLOCK_STATE_SYNC.md`, which does not exist.
   - The README storage layout (`manifest`, `schema`, `sync/checkpoint.conf`) contradicts [storage and reload](architecture/storage-and-reload.md) (`manifest.nodo`, `storage_schema.nodo`).
   - The README says `ConsensusEventLoop` runs on a background thread, but `NodeDaemon` ticks it synchronously.
@@ -68,6 +101,7 @@ These ten findings explain the phase order. Each one is detailed in its phase.
   - [Local testnet](operations/local-testnet.md) presents isolated nodes as a testnet (see 0.14).
 
   *Fix:* do one pass to make the docs describe actual behavior, and add a Markdown link checker to CI.
+  **Reopened.** [Storage and reload](architecture/storage-and-reload.md) lines 51–57 still describe schema 2 and migration while `src/storage/StorageSchemaVersion.cpp:158–166` accepts schema 4. [TCP runtime](operations/tcp-node-runtime.md) line 55 requires both keys while `src/app/CommandLineInterface.cpp:2510–2549` allows a non-signing node. Align storage, restart, observer and validator instructions with CLI behavior. In CI run the documented commands against clean and older data directories and verify advertised versions. Link checking alone misses these errors. Depends on 0.4.
 
 - [x] **0.3 · Low · Build artifacts are committed.**
   `diagnostics/python/dist/*.whl`, `*.tar.gz` and `diagnostics/python/src/nodo_diag.egg-info/` are tracked.
@@ -77,9 +111,10 @@ These ten findings explain the phase order. Each one is detailed in its phase.
   CMake declares `project(Nodo VERSION 0.1.0)`, the changelog is at `v0.1.3`, and the network profiles use protocol version `nodo/0.1`.
   *Fix:* use a single software-version source, and keep the protocol version separate and explicit.
 
-- [x] **0.5 · Medium · Supply chain is partly unpinned.**
+- [ ] **0.5 · Medium · Supply chain is partly unpinned.**
   Asio is fetched by git tag without a hash in [`cmake/NodoDependencies.cmake`](../cmake/NodoDependencies.cmake); only nlohmann/json is pinned by SHA-256. blst is discovered from `$HOME` with no version check (CI uses v0.3.11). The first configure needs network access.
   *Fix:* pin every dependency by hash, verify the blst version at configure time, and support offline or vendored builds.
+  **Reopened.** `cmake/NodoDependencies.cmake:40–125` locates blst headers and the linked library separately. Checking header digests cannot attest the library. CI also resolves mutable references in `.github/workflows/ci.yml`. Derive headers and binary from the same pinned source or verify both artifacts, document allowed system packages, pin actions by commit and exercise an offline clean build and a mismatched-library rejection. Required by 0.12 and 8.5.
 
 - [x] **0.6 · Medium · No structured logging.**
   `src/` outside `src/app` contains 30 writes to `std::cout`/`std::cerr`, including `[DEBUG]` prints in `NodeDaemon`, `NodeOrchestrator`, `NodeRpcServer`, `Mempool` and `MempoolBlockProducer`. `ConsensusEventLoop` still has `// debug loop` leftovers.
@@ -114,7 +149,7 @@ These ten findings explain the phase order. Each one is detailed in its phase.
   `unsigned __int128` is used in consensus math (`ConsensusWeight`, `QuorumCertificateBuilder::requiredVotingWeight`), which builds on GCC and Clang only.
   *Fix:* use a portable checked 128-bit helper, or document the supported compilers.
 
-- [x] **0.12 · High · CI does not catch whole classes of bugs.**
+- [ ] **0.12 · High · CI does not catch whole classes of bugs.**
   - There is no ThreadSanitizer job, although the RPC server (4 Asio workers), the discovery thread and the transport share state.
   - There is no fuzzing, no static analysis (clang-tidy, cppcheck, CodeQL), and no coverage report.
   - Warnings are not errors.
@@ -122,10 +157,11 @@ These ten findings explain the phase order. Each one is detailed in its phase.
   - The real-TCP multi-node tests are disabled on Windows.
 
   *Fix:* add TSan, static analysis, coverage, `-Werror`, and Release test runs, plus fuzzing infrastructure (the fuzz targets come in 2.11).
-  *Implemented:* TSan, cppcheck, coverage, Release CTest, `-Werror`, and a
+  *Scope delivered previously.* TSan, cppcheck, coverage, Release CTest, `-Werror`, and a
   libFuzzer smoke target are configured. Windows now runs a real authenticated
   two-daemon TCP handshake test; process-isolated scenarios remain POSIX-only.
-  The new CI jobs still require their first green run.
+  The complete matrix remains an exit requirement.
+  **Reopened.** `.github/workflows/ci.yml:479–511` limits TSan to HTTP and socket delivery and coverage to quorum math and local import. The reports omit the concurrent daemon, discovery and consensus paths. Run representative concurrent workflows under TSan, report module coverage across the suite and include Python diagnostics. Require clean out-of-tree Debug and Release jobs with fixtures independent of working directory and umask. In particular `tests/crypto/KeyEncryptionServiceTests.cpp:449–463` must create private legacy fixtures compatible with `src/crypto/KeyStore.cpp:680–701` under ordinary and restrictive masks. Keep production permissions strict. Depends on 0.5 and 0.13.
 
 - [x] **0.13 · Low · No shared test framework.**
   All 327 test files define their own `main` and ad-hoc assertion helpers, and each builds a separate executable.
@@ -138,18 +174,15 @@ These ten findings explain the phase order. Each one is detailed in its phase.
 - [x] **0.14 · Medium · The "local testnet" is not a network.**
   `scripts/testnet_local_multi_node.sh` runs `block produce` independently on each node. The result is N isolated chains with no consensus between them.
   *Fix:* build a real multi-validator devnet (`node run` with `--peer`, for example with docker compose) and run it in CI.
-  *Implemented:* `node_FourValidatorDevnetTests` launches four processes over authenticated TCP and checks common finality and persisted chain audit. Linux and macOS CTest jobs include it. Its first CI run is pending; the Windows fork-based harness does not run it.
+  *Implemented:* `node_FourValidatorDevnetTests` launches four processes over authenticated TCP and checks common finality and persisted chain audit. Linux and macOS CTest jobs include it. The fork-based harness is POSIX-only. Archive CI evidence under 0.12.
 
 **Exit gate:**
 - CI is green on Linux (GCC, Clang, ASan/UBSan, TSan), macOS and Windows, with `-Werror` and static analysis.
-- The docs link check passes, and the docs describe actual behavior.
+- The docs link check passes, documented CLI examples run, and the docs describe actual behavior.
 - A license is present, dependencies are pinned, and logging is in place.
 - A devnet with at least 4 validators runs real networked consensus in CI.
 
-**Gate status:** awaiting the first green multi-platform CI run, including
-Linux's four-validator devnet and sanitizer/static-analysis jobs. The local
-Windows build, documentation check, targeted protocol tests and authenticated
-real-TCP handshake pass.
+**Gate status** · Open on 0.2, 0.5 and 0.12. Require archived multi-platform results for the same revision, including the POSIX four-validator TCP devnet and sanitizer/static-analysis jobs.
 
 ---
 
@@ -157,28 +190,13 @@ real-TCP handshake pass.
 
 **Goal:** write the rules of the L1 down so later phases implement a specification instead of evolving code. Several current design choices are unsafe and must be decided here, because they change data formats and the consensus security model.
 
-The [v1 design contract](spec/protocol-v1.md) records target rules for several
-items below. Those items stay open until their rationale is captured in
-architecture decision records, the required formal checks and external review
-are complete, and the affected implementation work is scheduled. The v1
-contract is not wire-compatible with the current development runtime.
+The [v1 design contract](spec/protocol-v1.md) defines a future network.
+A checked decision still requires independent external review before the
+phase gate. Each unresolved contradiction below blocks that gate.
 
-- [x] **1.1 · Critical · There is no protocol specification.**
-  The rules exist only as prose docs plus code.
-  *Fix:* write specification v1 covering:
-  - the state machine (accounts, coin lots, staking, validators, governance, treasury);
-  - transaction and block validity rules, with every rejection reason enumerated;
-  - the consensus protocol and finality;
-  - canonical encoding;
-  - network messages.
-  *Design contract:* [protocol v1](spec/protocol-v1.md) defines the target
-  state machine, all 13 transaction types, ordered rejection codes, block and
-  finality rules, canonical binary encoding and authenticated network messages.
-  [Primitive and 14-kind byte vectors](spec/vectors-v1.md) anchor the encoding rules.
-  This is an incompatible target protocol, not a claim that `nodo/0.9` already
-  implements it. Vectors for all transaction and message variants, formal
-  checking and external BFT review remain in the Phase 1 exit gate;
-  runtime migration remains in Phases 2–8.
+- [ ] **1.1 · Critical · V1 lacks deterministic state-transition rules.**
+  **Reopened.** [Protocol V1](spec/protocol-v1.md) §§3–4 and ADRs 0001, 0004, 0008 and 0011 require locked proposal deposits, key rotation, stake creation, partial slashes and issuance. The lot statuses, stake and validator leaves at lines 265–271 and 315–331 do not specify how to represent all pending changes or deposits. Output IDs for ordinary spends do not determine the IDs for every system-created lot or position. Compare `src/serialization/V1CanonicalCodec.cpp:2433–2669` with `src/node/ProtocolTransactionDomainExecutor.cpp`.
+  Define complete key derivation, pending actions, lot ownership, rounding, cancellation, ordering, receipts and first rejection for each transition. Publish pre-state, block, resulting leaves, roots and error vectors across all 13 transaction types and epoch transitions, independently reproduced by two implementations. Required by 1.9, 3.16, 3.18 and 7.2.
 
 - [x] **1.2 · Critical · The validator weight model is Sybil-amplifiable.**
   `nodo/0.1` used `floor(sqrt(stake))`, so splitting stake across `k` validators
@@ -271,40 +289,19 @@ contract is not wire-compatible with the current development runtime.
   arithmetic, while seconds-based accountability uses authenticated BFT time.
   There is no independent epoch-duration field or assumed 365 epochs per year
   in v1. The checked `EpochCadence` reference and boundary/overflow tests
-  anchor the rule. The `nodo/0.9` runtime still has an unused
+  anchor the rule. The `nodo/0.13` runtime still has an unused
   `epochDurationSeconds`, 43,200-block validator epochs, 525,600-block
   issuance windows and unenforced target cadence. Genesis parameter wiring,
   exact time enforcement and replay/import parity remain Phase 4 gates;
   replacing economic constants and annualized assumptions remains in 6.1–6.3.
   The current development runtime does not implement this v1 cadence.
 
-- [x] **1.9 · High · Two serialization formats, one of them ad-hoc text.**
-  [ADR 0008](spec/adr-0008-canonical-binary.md) fixes one v1 binary schema
-  for all 14 top-level kinds: exact prefix/version, field order and widths,
-  nested lengths, signed preimages including handshake and peer records,
-  domain hashes, per-kind caps, strict
-  decoding and a count-committed ordered Merkle tree without odd-leaf
-  duplication. [Full-byte fixtures](spec/v1-object-vectors.json) for every
-  kind include verifiable Ed25519 transaction, vote, proposal and envelope
-  signatures; a generator and C++ primitive tests guard their bytes and
-  hash rules. This is the Phase 1 format decision. Phase 2.1 now supplies the
-  strict typed codecs and one fail-closed admission gate for production,
-  voting, replay, import, storage and sync. `nodo/0.9` remains a separate
-  development protocol and cannot advertise v1 while later activation gates
-  remain open.
+- [ ] **1.9 · High · Binary format and validation context disagree.**
+  **Reopened.** [ADR 0008](spec/adr-0008-canonical-binary.md) defines 15 kinds. Kind 7 supplies a body and optional earlier PREVOTE QC. V1 §5 also requires the exact parent PRECOMMIT QC to check time and participation before voting. Its digest alone cannot supply the votes, and different valid parent QCs may exist. Kind 12 carries the parent QC after finalization. Specify its authenticated acquisition, availability deadline, caching and rejection before PREVOTE. Resolve the field and transport limits in 1.17 and proposal identity in 1.16. Add interoperable vectors with alternative parent QCs, missing data, boundary sets and nested objects. Depends on 1.1, 1.6–1.8 and 1.16–1.17. Required by 2.1.
 
-- [x] **1.10 · High · There is no resource or fee model.**
-  [ADR 0009](spec/adr-0009-resource-fees.md) fixes v1 resource units for
-  canonical transaction and receipt bytes, signature checks, lot operations,
-  recorded state effects, evidence and system transitions. It fixes per-kind
-  counts, per-transaction and block unit limits, a reserved system-work budget,
-  a parent-derived congestion base fee committed in the header, checked fee
-  arithmetic and full fee burn. The `V1ResourceFee` reference and adversarial
-  vectors test boundaries and overflow. This closes the Phase 1 **decision**;
-  `nodo/0.9` still uses absolute fees and a 50/30/20 split. Phase 2.1 encodes
-  the expanded v1 header and parameter set; 3.10 and 3.12 must meter
-  and reject identically in production, voting, replay, import and the
-  mempool. Phase 6 must reconcile burn and supply accounting before activation.
+- [ ] **1.10 · Critical · Admissible budgets can exclude required work.**
+  **Reopened.** [ADR 0009](spec/adr-0009-resource-fees.md) lines 99–104, `src/economics/V1ResourceFee.cpp:28–41` and `src/serialization/V1CanonicalCodec.cpp:1121–1124` allow only 16 bytes above maximum transaction size. The body prefix and three counts cost 20 bytes. Each mandatory tag 9 and 10 record costs 105 bytes including its length (ADRs 0012–0013). One nested transaction also needs framing, with its own top-level prefix omitted. A 272-byte budget cannot accommodate a 1,379-byte double-proposal proof.
+  Derive minimum byte and unit budgets from actual encodings, including mandatory work, slash effects, viable user capacity, receipts and final artifact. Enforce feasibility at genesis and every parameter change. Extend `V1ResourceFeeTests` with serialized exact-fit and one-byte-over cases, maximal evidence and epoch settlement. Depends on 1.9 and 1.17. Blocks 3.10 and 3.12.
 
 - [x] **1.11 · High · There is no protocol upgrade mechanism.**
   [ADR 0010](spec/adr-0010-protocol-upgrades.md) fixes a governance-approved,
@@ -313,7 +310,7 @@ contract is not wire-compatible with the current development runtime.
   commitment, governed cancellation, advisory client signalling and
   fail-closed historical replay. The `V1UpgradeSchedule` reference and vectors
   test the arithmetic and commitments. This closes the Phase 1 **decision**;
-  `nodo/0.9` has no v1 upgrade runtime. Phase 2.1 encodes the new commitments
+  `nodo/0.13` has no v1 upgrade runtime. The reference codec encodes commitments
   and actions; 3.15 must make migrations crash recoverable, and
   7.1 must enforce activation and replay on every validation path before v1
   is advertised or launched.
@@ -325,23 +322,13 @@ contract is not wire-compatible with the current development runtime.
   arbitrary calldata execution, plugin fallback or user-defined storage at
   launch. The `V1FixedFunctionPolicy` reference rejects unknown types,
   noncanonical action shapes and extra bytes; its tests cover the closed
-  registry. This closes the Phase 1 **decision**. Phase 2.1 implements strict
-  typed decoding, and Phase 3 must use the same closed dispatch in all
+  registry. This closes the Phase 1 **decision**. The V1 codec has typed
+  decoding. Items 2.1 and 3.12 must enforce the same closed dispatch in all
   live execution paths before v1 activation. Any future VM requires a new
   protocol version under 1.11, with separate metering, storage and review.
 
-- [x] **1.13 · Medium · The proposer selection rule is weak.**
-  [ADR 0012](spec/adr-0012-proposer-selection.md) fixes deterministic
-  stake-weighted proposer priority for each finalized height, a bounded
-  round fallback that gives every active validator one slot within `n`
-  rounds, signed `i128` priority state and checked rebasing at set changes.
-  The `V1WeightedProposerSchedule` reference and adversarial vectors cover
-  fairness, split stake, large rounds, wrong signers and churn. This closes
-  the Phase 1 **decision**; `nodo/0.9` still uses the hash lottery. Phase 2.1
-  encodes the new state/record; 4.8 must replace every proposer
-  path, and 5.3 must prove the schedule state during light sync. A public
-  weighted schedule remains predictable; targeted DoS needs operational
-  defenses and does not disappear by changing the selector.
+- [ ] **1.13 · High · V1 defines two proposer schedules.**
+  **Reopened.** [Protocol V1](spec/protocol-v1.md) lines 555–566 and [ADR 0012](spec/adr-0012-proposer-selection.md) rank once per height and rotate through that order. Lines 628–635 instead update weighted priorities every round and normalize by the minimum. These can choose different signers after a failed round. Adopt one update, tie-break, fallback and rebase rule across normative text, `src/consensus/V1WeightedProposerSchedule.cpp`, model and vectors. Require identical schedules and post-height roots for unequal weights, skipped rounds and churn. Depends on 1.4. Blocks 1.16 and 4.8.
 
 - [x] **1.14 · Medium · Liveness faults have no accountability.**
   [ADR 0013](spec/adr-0013-liveness-accountability.md) defines a complete
@@ -357,27 +344,22 @@ contract is not wire-compatible with the current development runtime.
   Phase 2.1; consensus integration (4.8), sync proofs (5.3) and suspension/reward
   execution (6.3–6.4) remain mandatory before activation.
 
-- [x] **1.15 · Medium · No formal model.**
-  [ADR 0015](spec/adr-0015-consensus-formal-model.md), the TLA+ specification
-  [`NodoConsensusV1.tla`](spec/NodoConsensusV1.tla) with model configuration
-  [`NodoConsensusV1.cfg`](spec/NodoConsensusV1.cfg), and the executable
-  `V1ConsensusFormalModel` finite-state checker formalize the single-height v1
-  voting, locking, higher-round PREVOTE-QC unlocking, `validValue`
-  re-proposal, persist-before-broadcast and crash-recovery rules. Exhaustive
-  model checking verifies `Agreement`, `Validity`, `LockMonotonicity`,
-  `HonestVoteExclusivity`, `PersistedBeforeExposed`, `AccountableConflict` and
-  post-GST finality reachability across weighted and split-stake validator
-  sets, and produces explicit counterexamples for the legacy `nodo/0.8`
-  unlock/re-proposal deadlock (4.1), nil-vote persistence before disk write
-  (4.2), unconditional higher-round unlock, and `3B >= W` fault-bound
-  violations. This closes the Phase 1 formal-model deliverable; replacing the
-  live consensus engine (4.1–4.8) and independent external BFT review remain
-  mandatory gates.
+- [ ] **1.15 · High · Model checks do not establish the claimed progress property.**
+  **Reopened.** [ADR 0015](spec/adr-0015-consensus-formal-model.md) requires post-GST finality reachability. `src/consensus/V1ConsensusFormalModel.cpp:721–816,923–956,1002–1007,1140–1178` estimates possible PREVOTE weight, selects one active round and orders honest transitions with synchronized advances. This omits independent delivery and crash schedules unless equivalence is proved. [The TLC configuration](spec/NodoConsensusV1.cfg) lists safety invariants. `tests/consensus/V1ConsensusFormalModelTests.cpp:511–554` searches the model files for strings.
+  Run a pinned model checker in CI, publish bounds, explored states and counterexample traces, and justify reductions. Cover staggered rounds, delayed QCs, durable writes, restarts and the actual re-proposal identity. Exhibit a path through PRECOMMIT to decision after GST under explicit fairness assumptions. Track stronger liveness and changing sets separately in 4.8 and 4.11. Depends on 1.3, 1.13 and 1.16.
+
+- [ ] **1.16 · Critical · Locked V1 values have no stable identity across rounds.**
+  V1 §§2 and 5 hash a header containing round and proposer. Re-proposal changes both the signed context and the block ID that the earlier PREVOTE QC must certify. `src/serialization/V1CanonicalCodec.cpp:1563–1600,2124–2145` accepts a non-nil QC target without establishing equality. The model uses a stable abstract block.
+  Separate the immutable certified value from round-specific proposer authorization or specify an equivalent unambiguous commitment. Bind votes, locks, both QC types, evidence and finality to the same value and network. Require a two-proposer, two-round trace with the original value, plus rejection of a different value under the same proof. Depends on 1.6 and 1.13. Blocks 1.9, 1.15, 2.13 and 4.1.
+
+- [ ] **1.17 · Critical · Membership and snapshot sizes exceed the specified formats.**
+  ADRs 0012–0013 budget for 9,619 validators. With equal weights a quorum needs 6,413 signatures. Even with a one-byte chain ID each nested non-nil V1 vote costs 195 bytes including framing (`src/serialization/V1CanonicalCodec.cpp:1925–1948,1992–2040`). Votes alone exceed the 1 MiB QC cap. The codec independently limits sets and QCs to 1,024, a state value to 262,144 bytes versus ADR 0013's 500,256, and receipt effects to 256 versus ADR 0009's 2,045. Kind 13 encodes all leaves and a finality path in 4 MiB even as spent lots accumulate. Chunk transport alone leaves that object limit intact.
+  Reconcile membership with ADR 0001 without an arbitrary top-K cutoff. Prove worst-case quorum encodability for the longest chain ID and every allowed weight distribution. Specify bounded state pages, complete range proofs, canonical ordering and streaming snapshot verification. Test 1,024/1,025, the final supported boundary, a state over 4 MiB and receipt limits against independent encoders. Depends on 1.2–1.4 and 1.6. Blocks 1.9–1.10, 2.1 and 5.3.
 
 **Exit gate:**
 - Specification v1 is published under `docs/spec/` with test vectors.
 - Decisions 1.2–1.15 are recorded as architecture decision records.
-- The formal model passes.
+- The model checker runs reproducibly under the assumptions in 1.15. The model and normative bytes agree on re-proposal identity and the schedule.
 - At least one external reviewer with BFT experience has reviewed the specification.
 
 ---
@@ -386,23 +368,9 @@ contract is not wire-compatible with the current development runtime.
 
 **Goal:** implement the byte-level base defined in Phase 1. Every higher layer hashes, signs, and stores these bytes.
 
-- [x] **2.1 · High · Implement the canonical binary encoding** (1.9) for all
-  14 kinds, all 13 transaction payloads, all five typed governance actions
-  and all 21 network message payloads. Enforce the closed 1.12 registry,
-  amount classes, nested action lengths and full payload consumption.
-  Include the signed `i128` proposer-priority state leaf and compact
-  transition record from 1.13, and the authenticated liveness counter leaf
-  and transition record from 1.14.
-  Enforce strict decoding and signature preimages on production, voting,
-  replay, import, storage and sync together. Remove text serialization from
-  every consensus hashing and signing path; keep text for diagnostics only.
-  `V1CanonicalCodec` implements the typed schemas, state leaves, system
-  records, hashes, Ed25519 preimages and framed network payloads. Its unified
-  fail-closed stage gate re-encodes before acceptance and verifies nested
-  signatures against the active validator set and authenticated peer key.
-  The incompatible v1 path has no text fallback; the `nodo/0.9` runtime
-  stays explicitly outside v1 until the remaining roadmap activation gates
-  are complete.
+- [ ] **2.1 · Critical · V1 codecs are isolated from admission and replay.**
+  **Reopened.** `src/serialization/V1CanonicalCodec.cpp:3925–4050` accepts a stage label but has no stage-specific state. It uses one supplied validator set for the parent QC, final QC, every historical offense and every snapshot QC. At an epoch change those sets can differ. The snapshot check at lines 2921–2970 recomputes a root and checks the final block ID without supplying the authenticated header linking them. Genesis encoding at lines 1292–1394 validates shapes without reconciling lot backing. The stage loop in `tests/serialization/V1CanonicalCodecTests.cpp:269` calls the same helper. The running node uses the distinct ADR 0016 profile.
+  Define a typed verification context with pinned network, expected parent, authorized proposer, sets and rules by height, proven roots and stage-specific obligations. Require one version-selected validator on production, voting, finalization, storage, reload, import and sync. Preserve all 15 kinds, 13 transaction variants, five actions, 21 network messages and 13 state domains. Exercise the actual entry points with identical accepted and rejected inputs across key rotation, mixed historical sets and version boundaries. Keep signing and advertisement disabled until the downstream gates pass. Depends on 1.1, 1.9 and 1.16–1.17. Blocks 3.10, 4.8, 5.3 and 7.1.
 
 - [x] **2.2 · High · Hashes are strings.**
   Hashes travel as 64-character hex `std::string`. `MerkleTree::hashNode` hashes the concatenation of two hex strings, which doubles the input. The magic strings `"GENESIS"` and `"SNAPSHOT"` stand in for hashes.
@@ -537,96 +505,23 @@ contract is not wire-compatible with the current development runtime.
   *Fix:* Argon2id (or scrypt) with versioned parameters and a migration path.
   *Completed:* replaced PBKDF2-HMAC-SHA256 with Argon2id v1.3 (RFC 9106) in `KeyEncryptionService` (`NODO_ENC_V2:argon2id;v=19;m=<KiB>;t=<iters>;p=<lanes>:<lower_hex>`), using OpenSSL 3.2+ `EVP_KDF("ARGON2ID")` natively with a bit-for-bit verified RFC 9106 portable fallback for OpenSSL 3.0 toolchains, 32-byte CSPRNG salt, 12-byte CSPRNG GCM nonce, and length-prefixed GCM AAD binding both `keyId` and the versioned KDF header. Default parameters are `v=19, m=65536 KiB (64 MiB), t=3, p=1`, with strict minimum/maximum resource bounds (`m` in `[19456, 262144]` KiB, `t` in `[2, 16]`, `p` in `[1, 8]`, `MAX_ENVELOPE_BYTES = 16384`) enforced before any KDF allocation; all derived keys and working buffers live in `SecureBuffer` and are cleansed via `OPENSSL_cleanse`. All new encrypted envelopes and `KeyStore` key files exclusively use Argon2id (`NODO_ENC_V2`); legacy `NODO_ENC_V1` PBKDF2 files remain readable for compatibility and can be safely migrated in place via `KeyEncryptionService::migrateEnvelope`, `KeyStore::migrateKeyEncryption` (with pre-commit constant-time private-key verification and atomic file replacement), and the CLI command `nodo keys migrate --key-id <id>`. RFC 9106 reference vector, cross-backend equivalence, wrong-password, tampering, corruption, DoS-parameter resistance, legacy compatibility, safe migration, and secure-wipe tests pass; the full Windows CTest run passed all 360 applicable tests (eight preexisting POSIX-only real-TCP tests remain disabled).
 
-- [x] **2.11 · High · No fuzzing or cross-implementation vectors.**
-  *Fix:* add fuzz targets for every decoder that reads untrusted input: transactions, blocks, votes, QCs, network envelopes, encrypted frames, genesis documents, snapshots, JSON-RPC. Publish encoding and signing test vectors.
-  *Completed:* ten libFuzzer targets in `fuzz/` cover every decoder of
-  untrusted input: transactions, blocks and their economic payloads, votes and
-  evidence, quorum certificates, network and discovery messages, encrypted
-  frames, genesis documents, snapshots, archive objects, and JSON-RPC with its
-  HTTP and WebSocket framing. Beyond crashes they reject attacker-sized
-  allocations, non-canonical accepted input and broken v1 rules. CI runs each
-  target for 60 s under ASan, LSan and UBSan, with limits of 10 s, 2 GiB and
-  256 MiB per allocation for one input; seeds and 22 regression inputs also run
-  in CTest on every platform. `docs/spec/v1-conformance-vectors.json` publishes
-  hashing, identity, encoding, signing and rejection vectors, generated without
-  node code, verified by a standard-library Python implementation and compared
-  with the C++ codec on mutated inputs. Fixed on the way: exponential decoding
-  and stack overflow on nested v1 evidence, loops and allocations driven by
-  untrusted counts in snapshots, several decoders that accepted non-canonical
-  input, and a v1 NFC check that disagreed with Unicode. Validated on Windows:
-  all 374 applicable CTest tests (the eight POSIX-only real-TCP tests remain
-  disabled) and five sanitized minutes per target without findings. The new CI
-  jobs still require their first green run.
+- [ ] **2.11 · High · Decoder coverage and independent vectors have gaps.**
+  **Reopened.** The fuzz targets, corpus replay and independent V1 comparisons are useful evidence. `fuzz/BlockFuzzer.cpp:119–140` calls full proposal decoding. The earlier, independent `SignedBlockProposalMessage::decodeHeader` used by `src/node/consensus/ConsensusEventLoop.cpp:684–719` has a different acceptance boundary. `scripts/generate_runtime_profile_vectors.py:127–140` uses synthetic BLS bytes and a placeholder QC hash. Those fixtures check framing only.
+  Map every untrusted entry point to a fuzz target, seed, size limit and CI run. Exercise header-only observation, truncated bodies, valid signed headers with inconsistent QCs and canonical re-encoding, without requiring a body for evidence. Publish independently verifiable runtime BLS signatures, PoPs and aggregate PREVOTE/PRECOMMIT QCs alongside the existing V1 vectors. Require sanitizer and replay results on the audited commit. Depends on 0.12, 2.1 and 2.7–2.8. Continuous fuzzing remains in 9.5.
 
-- [x] **2.12 · Medium · Hash-derived record identifiers are still hex text.**
-  2.2 types every chain commitment, but identifiers that are fields of the
-  development text records stay hex strings: evidence IDs and payload hashes
-  (`DoubleVoteEvidence`, `ProposerEquivocationEvidence`), `LedgerRecord::sourceId`,
-  coin-lot, burn, mint, governance and staking record IDs,
-  vote and validator-registration deterministic IDs, receipt, event-log and
-  penalty-record hashes, genesis-config and network-parameter IDs,
-  `NetworkEnvelope` payload hashes and message IDs,
-  `MintRecord::sourceBlockHash`, `FinalizedBlockArtifact::artifactDigest`,
-  the `validator_weights` and `coin_lots` protocol-domain payloads, and the
-  ADR 0014 archive and checkpoint digests (`archive::hashHex`). The
-  `nodo/0.x` block header, transaction signing payload and record IDs are
-  still hashed as text objects that embed hex hashes.
-  *Fix:* hold these identifiers as `crypto::Hash256` with typed references,
-  render hex only inside their textual formats, and retire text preimages by
-  moving the runtime onto the v1 binary codec (2.1) before the Phase 2 gate.
-  *Completed:* migrated all hash-derived identifiers across consensus, core,
-  economics, governance, staking, slashing evidence, receipts, event logs,
-  network envelopes, peer identities/sessions, protocol domains
-  (`validator_weights`, `coin_lots`), data-availability challenges, archives,
-  and checkpoints to `crypto::Hash256`, restricting canonical lowercase hex to
-  external textual interfaces (`toHex()` / `fromHex()` / `parseHex()`).
-  Moved every hashed, signed, transmitted, and persisted runtime object onto
-  the ADR 0008 / [ADR 0016](spec/adr-0016-runtime-binary-profile.md) canonical
-  binary profile (`serialization::ObjectCodec`, prefix `"NODO" || u16(0) ||
-  u16(kind)`, `core::BlockHeader`, `crypto::taggedHash`) with no text hashing
-  or signing preimages and no legacy text decoder fallback. Retired
-  `CheckedHash.hpp`, `SigningPayload.hpp`, and `ArchiveEncoding.hpp`, advanced
-  the runtime to `nodo/0.12`, storage schema v3 (rejecting v1/v2 text schemas
-  fail-closed), and `NODO_KEY_FILE_V4` (rejecting legacy V3 key files whose
-  addresses used pre-ADR-0016 derivation), while keeping normative Protocol V1
-  (version `1`) strictly isolated and untouched. Independent Python vectors in
-  [`runtime-profile-vectors.json`](spec/runtime-profile-vectors.json)
-  (`scripts/generate_runtime_profile_vectors.py --check`,
-  `RuntimeProfileVectorTests`), V1 conformance vectors and `nodo_v1_probe`
-  (16,160 cross-checked inputs), Markdown link checks, and all 375 applicable
-  Windows CTest tests (including all 11 fuzz seed/replay tests; the eight
-  preexisting POSIX-only real-TCP tests remain disabled) pass with `-Werror`.
+- [ ] **2.12 · High · Display strings still enter authenticated runtime state.**
+  **Reopened.** Typed identifiers and the version-0 binary wrappers in [ADR 0016](spec/adr-0016-runtime-binary-profile.md) are in place. `src/node/GovernanceExecutor.cpp:547–568,583–620,998–1001,1230` constructs execution descriptions containing formatted parameters, amounts or heights and serializes `executionDetail`. `src/node/ProtocolDomainCodec.cpp:172–181` and `src/core/StateRootCalculator.cpp:59–82` commit that governance encoding. Changing display wording can change a state root. Separately `src/crypto/Signer.cpp:41–52,85–90` still passes a text target to the external signing interface.
+  Encode consensus outcomes as typed codes and fields, render descriptions at presentation boundaries, and distinguish labels from actual digests in every signing interface. Specify the versioned migration and reproduce roots with an independent implementation. Require display-only changes to leave state roots and signing bytes invariant. Depends on 1.9, 2.1 and 2.2. Coordinate activation with 3.15 and 7.1.
 
-- [x] **2.13 · High · Double-proposal evidence can be too large to submit.**
-  Evidence of proposer equivocation carries both complete signed proposals,
-  but its size limit is far below the size of a proposal. In v1 the evidence
-  cap is 262144 bytes, while a body alone may reach 1048576 bytes and a
-  proposal 4194304 (ADR 0008). In `nodo/0.x`,
-  `ProposerEquivocationEvidence` and its gossip, sync and storage paths are
-  limited to 64 KiB (`MAX_SLASHING_EVIDENCE_GOSSIP_BYTES`), while a serialized
-  block may reach 1 MiB. A proposer that signs two conflicting blocks above
-  the limit leaves no admissible proof and is never slashed or jailed.
-  Raising the limit does not solve it: evidence must also fit in a block body.
-  *Fix:* make the proposal signature cover a fixed-size commitment (header,
-  valid round and prevote QC hash) instead of the whole object, so evidence
-  carries two signed headers. This also removes evidence nested in evidence.
-  Update ADR 0008, protocol v1 and the vectors, and test with two proposals of
-  the maximum size.
-  *Completed:* the proposer signature covers the header, the valid round and
-  the hash of the PREVOTE QC. Full proposals verify their body and QC against
-  those signed commitments. Double-proposal evidence contains two fixed-size
-  signed headers and occupies 1379 bytes in V1 and 906 bytes in the
-  `nodo/0.13` runtime. The runtime verifies the genesis, scheduled proposer
-  and historical key before accepting a proof for slashing. Gossip, sync,
-  storage schema v4 and block replay carry the same compact proof. Tests
-  cover two blocks at the 1 MiB limit, invalid signatures, tampered block and
-  QC commitments, and stake slashing across real TCP peers. All 383 Linux and
-  375 enabled Windows CTest cases passed, along with the 80 Python diagnostic
-  tests and the independent V1 vector cross-check on 16,567 inputs.
+- [ ] **2.13 · High · Compact evidence works, but complete proposal admission remains incomplete.**
+  **Reopened.** The two-header proofs under ADRs 0008 and 0016 are fixed at 1,379 bytes in V1 and 906 bytes in `nodo/0.13`. They authenticate the header, valid round and PREVOTE QC digest without nested bodies. Preserve the 1 MiB body, tampering, persistence, gossip and penalty regressions. The signature binds the supplied certificate bytes even if the certificate is inapplicable.
+  `src/node/SignedBlockProposalMessage.cpp:67–86` compares the attached QC round and hash. `src/node/consensus/ConsensusEventLoop.cpp:250–263,684–726` invokes full unlock verification only when changing a lock. `src/serialization/V1CanonicalCodec.cpp:2124–2145,4005–4023` checks a non-nil target and signatures without matching the certified value. V1 evidence also resolves the proposer against the supplied current set at lines 3951–3964.
+  For every complete proposal verify any attached PREVOTE QC against the expected network, historical set, height, certified value, parent context and legal round, including unlocked and same-lock voters. Keep stand-alone evidence verifiable with only two signed headers plus authenticated historical context. Extend `V1ConformanceVectorTests` and real TCP tests with a correctly signed commitment to an unrelated or invalid QC, delayed evidence across rotation, and two maximum bodies through detection, inclusion, reload, sync and one penalty. Depends on 1.16, 2.1 and 2.8. Queue progress belongs to 4.9.
 
 **Exit gate:**
+- Publish a per-version matrix linking every signed object to its producer, verifier, negative vectors and durable consumers. Keep development and V1 fixtures separate.
 - All consensus objects use the specified encoding and pass the published vectors.
-- No hex or text remains in hashing paths.
+- Hash binary protocol objects with typed digests. Keep defined text fields canonical and exclude diagnostic renderings from commitments.
 - Proof of possession is enforced.
 - The fuzzers run in CI with a defined CPU budget and no open crashes.
 
@@ -652,7 +547,7 @@ contract is not wire-compatible with the current development runtime.
   *Fix:* validate from the persisted tip state, and keep full replay for audit only.
 
 - [ ] **3.4 · Critical · Height is used as a vector index.**
-  After `Blockchain::resetFromSnapshot`, the vector starts with a placeholder block at height H. The following code still reads `blocks()[height]` and returns the wrong block or nothing:
+  After `Blockchain::resetFromSnapshot`, the vector starts with a placeholder block at height H. Audit direct indexes and uses of vector size as the next height in the following paths. Include `src/node/consensus/BlockProductionPhase.cpp:80` and `src/node/NodeOrchestrator.cpp:1376` in snapshot-base tests.
   - `Blockchain::blockByHeight`;
   - the finalized-block callback in `NodeOrchestrator`;
   - `FinalizedArtifactGossipAdmission`;
@@ -671,11 +566,11 @@ contract is not wire-compatible with the current development runtime.
   by `Block::createSnapshotBase` and rejected by every text decoder, so a peer
   can no longer claim it. `Block::isValid` still skips the hash and record
   checks for it, and fork-choice and storage code special-case it.
-  *Fix:* represent the snapshot base as a trusted header obtained by QC-anchored state sync (5.3), not as a fake block.
+  *Fix:* encode a trusted base header separately from a block. Prove the local checkpoint installation and restart path with a pinned fixture in Phase 3. Phase 5.3 supplies the authenticated network source.
 
-- [ ] **3.6 · Critical · No storage engine and no atomic multi-file commit.**
-  Each finalized block writes the block artifact, the QC file, the manifest and runtime files as separate files. A crash between them leaves a mixed state that reload can only detect, not repair.
-  *Fix:* an embedded key-value store (RocksDB or LMDB) with one atomic write batch per block: block, state diff, QC, indexes and manifest.
+- [ ] **3.6 · Critical · Finalized state is published across multiple durability boundaries.**
+  `src/node/FinalizedBlockStore.cpp:388–441,502–551,565–635` has a journal. Recovery compares the target against the manifest, conditionally removes mempool entries and clears the journal. It does not reconstruct every partially written component. Post-publication snapshot or pruning errors can still return failure to `src/node/RuntimeBlockPipeline.cpp:63–86`, which publishes the staged runtime only on success.
+  Commit state, block, QC, indexes and manifest under one durable transaction. Distinguish failed preparation, durable publication and retryable maintenance. Reconcile memory and disk before any new vote. Kill and restart after each write, rename, journal removal and post-commit error for single and batch paths. Assert one tip, one QC and correct mempool membership. Depends on 3.1–3.4. Required by 3.7, 3.14–3.17 and 4.2.
 
 - [ ] **3.7 · High · No durability on Windows.**
   `AtomicFile::writeTextFile` only fsyncs on `__unix__`/`__APPLE__`. Windows gets no `FlushFileBuffers` and no directory sync. This is resolved by 3.6 if the engine handles durability; otherwise fix it directly.
@@ -688,16 +583,17 @@ contract is not wire-compatible with the current development runtime.
   RPC handlers, the daemon and consensus share one `std::mutex` over `NodeRuntime`.
   *Fix:* give RPC an immutable committed snapshot view.
 
-- [ ] **3.10 · High · Validators do not enforce block limits.**
+- [ ] **3.10 · Critical · Validators do not enforce block limits.**
   `NetworkParameters::maxTransactionsPerBlock` (500 on testnet-candidate) is applied only by the local producer. Validators accept up to `ProtocolLimits::MAX_BLOCK_RECORDS` (10,000 records, 1 MiB) from any proposer.
   *Fix:* enforce the byte, count, per-transaction, reserved user-work and
   total resource limits from 1.10 in both block production and validation.
+  Compare `src/node/consensus/BlockProductionPhase.cpp:80–111` with `src/core/BlockStateTransitionValidator.cpp` and `src/node/RuntimeBlockPipeline.cpp`. Measure the complete serialized candidate after mandatory records are appended. Reject over-budget objects before signing, with identical outcomes on replay and import. Test limit minus one, exact limit and limit plus one for every dimension, including the finality artifact. Depends on 1.10, 1.17 and 2.1.
 
 - [ ] **3.11 · Medium · Amounts are signed.**
   `utils::Amount` is a signed 64-bit integer, so negative amounts can be represented anywhere.
   *Fix:* unsigned checked arithmetic (or 128-bit), and reject negative values at decode.
 
-- [ ] **3.12 · Medium · Implement resource metering** (1.10) in deterministic
+- [ ] **3.12 · High · Implement resource metering** (1.10) in deterministic
   execution, receipts, production, voting, replay and import. Recompute the
   header price from the parent and historical parameters; replace the
   development fee split with the v1 full burn and checked supply update.
@@ -707,12 +603,12 @@ contract is not wire-compatible with the current development runtime.
 - [ ] **3.13 · Medium · Pruning is undefined on a real store.**
   *Fix:* implement archive and pruned modes with the proofs each mode must keep (open item in [sync, pruning and snapshots](development/sync-pruning-snapshots.md)).
 
-- [ ] **3.14 · Medium · A certified block can be rejected locally, with no defined outcome.**
+- [ ] **3.14 · Critical · A certified block can be rejected locally, with no defined outcome.**
   `RuntimeBlockPipeline::applyCertifiedBlock` re-validates a block that already has a quorum certificate and rejects it on any local failure, for example the monetary gate. What happens next is undefined.
   *Fix:* treat this as a consensus failure: halt with a clear operator alarm, and never diverge silently.
 
-- [ ] **3.15 · Medium · No storage migrations.**
-  The docs require explicit, versioned, tested migrations, but only schema-version checks exist.
+- [ ] **3.15 · High · No general recoverable protocol migration.**
+  `src/node/history/StorageMigration.cpp` addresses history layout. `src/storage/StorageSchemaVersion.cpp` rejects earlier protocol layouts. A history conversion alone cannot prove the old state maps to the new rule set.
   *Fix:* implement atomic, crash-recoverable storage migrations keyed by
   finalized protocol version and rule-set hash. Persist old codec/migration
   metadata for replay; verify input/output state roots, reject partial
@@ -726,6 +622,14 @@ contract is not wire-compatible with the current development runtime.
   [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md) provides finalized checkpoints, full protocol snapshots, archive commitments and a crash-safe pruning planner. The normal runtime still replays every finalized block from genesis, keeps the whole chain in memory, and derives validator scores from old settlement blocks. The pruning engine therefore deliberately refuses to delete block bodies. A checkpoint bootstrap verifier and CLI check exist, but no verified snapshot is installed as the node's durable reload base.
   *Fix:* commit all replay-dependent state, including validator scores, at each checkpoint; install only a QC-verified, weak-subjectivity-anchored snapshot; persist a checkpoint base and bounded post-base block range atomically; reload and validate production, voting, RPC and reward settlement from that base; then enable body pruning only after verified distinct archive replicas and every retention floor. Test restart and crash injection after every deletion and a million-block bounded-memory run. Never remove the current safety blocker before these checks pass.
 
+- [ ] **3.18 · Critical · Canonical balances do not require a coin-lot ledger.**
+  `src/core/StateTransitionPreview.cpp:208–211,434–437` and `src/core/TransactionExecutionRouter.cpp:173–193` make lot checks conditional. `src/node/ProtocolStateTransition.cpp:224–232,347–360` supplies no mandatory lot registry. `src/node/ProtocolDomainCodec.cpp:172–181` omits lots. The opt-in demonstrations in `tests/core/StateTransitionPreviewTests.cpp:581–665` do not establish live conservation.
+  Require one committed ledger for transfers, fees, issuance, stake, unbonding, penalties, deposits and treasury flows. Independently reconcile owner balances, active and pending stake, treasury and live supply. Exercise absent, spent, repeated and wrong-owner inputs through proposal validation, restart, snapshots and peer import. Depends on 1.1, 2.1, 3.6 and 3.16. Blocks 6.3, 6.10 and 7.7.
+
+- [ ] **3.19 · Critical · State commitment work still grows with historical events.**
+  `src/node/ProtocolTransactionDomainExecutor.cpp:447–478` copies execution state and accumulated burns around mutations and refreshes entire domains. `src/node/ProtocolDomainCodec.cpp:36–52,172–181` copies, sorts and encodes the burn history. `src/core/StateRootCalculator.cpp:59–82` hashes full domain values. Cached account and validator SMT roots in 2.5 cover only part of that work. V1 §2 also binds ordered leaf indices, so a sorted insertion may change a suffix of hashes.
+  Specify an authenticated update and history-retention strategy compatible with the normative root, or version the commitment change. Persist per-domain changes and bounded summaries. Benchmark end-to-end mutation, preview, commitment and proof cost with equal live state, increasing burn history and insertions at both ends of the key order. Verify roots against full replay. Depends on 1.17, 2.5, 3.1 and 3.6. Blocks 3.17 and 5.3.
+
 **Exit gate:**
 - A benchmark with 1M blocks and 1M accounts shows flat commit time and memory as the chain grows.
 - Crash-injection tests (kill at every write point) always reload to a consistent state.
@@ -737,17 +641,18 @@ contract is not wire-compatible with the current development runtime.
 
 **Goal:** a BFT consensus that is safe while Byzantine weight is below 1/3 and live after GST, shown by model checking and by adversarial simulation.
 
-- [ ] **4.1 · Critical · Locked validators can never unlock, so a height can stall forever.**
-  `ProposalJustification::permitsUnlock` accepts only a PRECOMMIT quorum certificate for the new block, which means a block that is already decided. `NodeDaemon::maybeProposeBlock` always builds a fresh block with `ProposalJustification::none()` and never re-proposes the locked block. If at least 1/3 of the weight locks on a block that does not finalize in that round, those validators refuse every later proposal and the height never finalizes.
-  *Fix:* Tendermint-style `validValue`/`validRound`. Proposers re-propose the valid block with its proof-of-lock round, and validators unlock on a later-round proof-of-lock (2/3+ PREVOTEs).
+- [ ] **4.1 · Critical · Locked values lack a complete re-proposal path.**
+  `src/consensus/ProposalJustification.cpp:104–133` already verifies PREVOTE certificates but permits a certificate at the lock round. V1 §5 requires a strictly later proof for switching values. `src/node/NodeDaemon.cpp:384–420` builds a fresh proposal. The event loop lacks durable valid-value and proof recovery.
+  Persist the validated value, round and proof. Re-propose with the required justification and enforce `lockedRound < validRound < proposalRound` when switching. Test lost PRECOMMITs, delayed QCs, equal-round rejection, a new proposer and restart through eventual decision. Depends on 1.15–1.16, 2.13, 4.2 and 4.13.
 
-- [ ] **4.2 · Critical · Votes are exposed before they are persisted.**
-  In `ConsensusEventLoop::tick` ([`ConsensusEventLoop.cpp`](../src/node/consensus/ConsensusEventLoop.cpp)), nil PREVOTE and PRECOMMIT votes are broadcast by `submitAndBroadcastSignedVote` before `saveRecoveryState()` runs, and its return value is ignored (in the no-candidate branch too). A crash in between lets the node sign a conflicting vote for the same round after restart, which is a slashable double-sign.
-  *Fix:* persist before signing and broadcasting, for every vote, and fail closed if persisting fails.
+- [ ] **4.2 · Critical · Recovery does not cover every vote and height transition.**
+  `src/node/consensus/ConsensusEventLoop.cpp:165–187,267–310,324–375,402–412,797–812` persists ordinary votes before broadcast but nil paths submit or broadcast before checking persistence. Local finalization clears flags while retaining signed vote optionals used by the next save. `src/consensus/ConsensusRoundManager.cpp:61–70,118–141` requires matching height, round and step. Old PRECOMMIT state or an untyped nil decision can invalidate a new save.
+  Reserve signing intent durably, persist the exact result, lock and valid value before exposure, and stop signing on any uncertain write. Atomically advance and clear old slots on local and imported finality. Test consecutive first-round heights without timeouts, both nil steps, disk errors and restart on every transition. Depends on 3.6–3.7 and 4.10. Required by 4.1 and 4.3.
 
-- [ ] **4.3 · High · No double-sign guard in the signer.**
+- [ ] **4.3 · Critical · No double-sign guard in the signer.**
   Nothing inside the signing boundary checks the last signed `(height, round, step)`. Safety depends on flags in the event loop.
   *Fix:* a monotonic guard inside the signer, also used by the remote signer (8.1).
+  Include proposals. `src/node/NodeDaemon.cpp:387–420` uses process-local state and `src/node/consensus/BlockProposalPhase.cpp:19–42` signs and broadcasts. Enforce network, key, height, round, step and exact digest inside every signer. Require idempotent retries, fencing of concurrent instances and failover tests after a lost response. Depends on 4.2. Required by 8.1.
 
 - [ ] **4.4 · High · Nil votes never reach peers when no proposal arrives.**
   The no-candidate branch calls `m_runtime.submitConsensusVote(nilVote)` without broadcasting it, so no validator ever observes a nil quorum.
@@ -777,19 +682,12 @@ contract is not wire-compatible with the current development runtime.
   checked cadence and proposer state. Reject wrong-signature proposals and
   state-root mismatches across heights and epoch boundaries.
 
-- [ ] **4.9 · High · Complete the evidence lifecycle.**
-  `nodo/0.5` enforces a 21-epoch maximum age on evidence admission and
-  execution. *Remaining:* guarantee inclusion despite censorship, retain and
-  prune evidence consistently with the window, and make recent evidence
-  available to weak-subjectivity checkpoint clients.
+- [ ] **4.9 · Critical · Evidence backlog can prevent production.**
+  `include/core/ProtocolLimits.hpp` allows 4,096 pending proofs and 32 per block. `src/consensus/EvidencePool.cpp:193–218` and `src/node/NodeOrchestrator.cpp:1348–1359` select all earlier proofs. `src/node/consensus/BlockProductionPhase.cpp:105–111` rejects the entire oversized batch. Expired or already applied entries can also invalidate a candidate in `src/node/CanonicalSlashingTransition.cpp:374–387`. Admission in `src/node/VerifiedSlashingEvidenceAdmission.cpp:26–36,97–124` uses the next height even for older offenses. Header observations are discarded on round and height advance in `ConsensusEventLoop.cpp:658–681`.
+  Select a deterministic subset by remaining bytes, units and count, revalidate against the actual inclusion height and penalty ledger, reconcile disk after restart and sync, and retain authenticated observations for delayed conflicts under bounded storage. Specify anti-censorship and checkpoint availability obligations. Test 32, 33 and mixed stale/valid entries, last admissible height, delayed second headers and restart until all eligible proofs settle exactly once. Depends on 1.5, 2.13, 3.10, 4.13 and 4.14.
 
-- [ ] **4.10 · Medium · Nil is a magic string.**
-  A nil vote is encoded as decision `REJECT` with `blockHash = "nil"` and `previousHash = "nil"`.
-  Since 2.2 the vote's block references are `std::optional<crypto::Hash256>`
-  in memory (nil is an absent block ID, as in v1 `block_id:optional<hash>`),
-  but the development signing payload still spells it `nil` and couples it to
-  `REJECT`.
-  *Fix:* model nil as a typed vote value.
+- [ ] **4.10 · High · Nil does not preserve its consensus step.**
+  `src/consensus/ValidatorVoteRecord.cpp:291–301` already writes optional binary hashes. The remaining issue is the shared `REJECT` decision for nil PREVOTE and PRECOMMIT in `src/node/consensus/ConsensusEventLoop.cpp:165–187,300–375`. The recovery slots expect distinct steps. Encode the step independently of the optional value and use the pair in signatures, pooling, recovery, evidence and quorum logic. Test nil in both steps at the same round across restart. Depends on 2.1. Blocks 4.2, 4.4 and 4.14.
 
 - [ ] **4.11 · High · No deterministic consensus simulation.**
   *Fix:* a harness that runs N validators in one process over a controllable network (delay, drop, reorder, partition) with Byzantine behaviors (equivocation, withholding, invalid proposals), run in CI with randomized seeds.
@@ -797,6 +695,18 @@ contract is not wire-compatible with the current development runtime.
 - [ ] **4.12 · Medium · Consensus is polled, not event-driven.**
   `NodeDaemon::runBlocking` calls `tick()` and sleeps, so consensus reacts only at tick granularity.
   *Fix:* an event loop driven by message arrival and timers.
+
+- [ ] **4.13 · Critical · PREVOTE weight can affect a lock before authentication.**
+  `src/crypto/ProtocolCryptoContext.cpp:49–65,89–101` selects development policy for localnet and testnet. `src/node/NodeRuntime.cpp:505–511` passes that policy to the collector. `src/consensus/VotePool.cpp:344–365` skips signature verification in development mode. `src/node/consensus/ConsensusEventLoop.cpp:454–470,207–220,324–332` checks structure, relays accepted votes and sums weight before locking and signing PRECOMMIT. The later QC builder at `src/consensus/QuorumCertificate.cpp:617–648` checks signatures and identity. This finding concerns earlier state changes and does not establish acceptance of an invalid final QC.
+  Verify the exact vote, historical membership, network, parent, height, round, step and grouping fields before storage, relay, counting or conflict detection in all network profiles. Count each authorized weight once. Test invalid signatures, wrong keys, stale sets and mixed vote groups through the event loop and TCP. Assert no relay, lock or local PRECOMMIT. Depends on 1.3–1.4 and 2.6–2.8. Blocks 4.1 and 4.8.
+
+- [ ] **4.14 · Critical · The penalty predicate can classify honest votes as equivocation.**
+  `src/consensus/SlashingEvidence.cpp:21–33,223–226,564–609` groups by validator, height and round. A different decision or reason changes the target. `src/consensus/ValidatorVoteBuilder.cpp:29–70` normally produces both PREVOTE and PRECOMMIT for one block. The history verifier checks both signatures, and `src/node/CanonicalSlashingTransition.cpp:372–441` consumes this predicate. `src/consensus/ValidatorVoteRecord.cpp:263–301` lacks explicit chain and genesis binding, unlike V1 kind 6.
+  Require the same network, authorized validator, height, round and step with distinct voted values. Align pool, evidence, execution and QC preimages. Define canonical offense identity and repeated-evidence policy. Extend `SlashingDoubleVoteEvidenceTests` through committed execution with honest two-step voting, reason-only differences, different networks, nil versus block, reversed pairs and duplicate submissions. Require zero penalty for every non-conflict. Depends on 2.1, 2.6 and 4.10. Blocks 4.9 and 6.10.
+
+- [ ] **4.15 · Critical · Ordinary heights stop when there are no transactions.**
+  `src/node/NodeOrchestrator.cpp:1348–1359` requires one transaction unless evidence is pending. `src/node/consensus/BlockProductionPhase.cpp:80–104` permits protocol-only production for settlement or evidence. Ordinary idle heights cannot advance toward unbonding, epoch or upgrade deadlines. `tests/node/DistributedFinalizationTests.cpp:54–60` supplies traffic.
+  Authorize deterministic system-only blocks at the agreed cadence, with full roots, fees, QC and recovery. Test idle TCP validators across an epoch, one restart, a maturing position and return of transactions. Depends on 1.7–1.8, 3.12 and 4.6. Blocks 6.2–6.3 and 7.1.
 
 **Exit gate:**
 - The formal model (1.15) matches the implemented rules.
@@ -814,8 +724,8 @@ contract is not wire-compatible with the current development runtime.
   *Fix:* rewrite P2P I/O on Asio (as the RPC server already is), with per-peer buffers and deadlines.
 
 - [ ] **5.2 · High · The transport cryptography is home-made.**
-  The handshake is custom (`PeerSessionKeyAgreement`, `EncryptedPeerChannel`): X25519, HKDF and AES-256-GCM with hash-derived nonces and no rekeying. Frames are hex-encoded, which doubles bandwidth.
-  *Fix:* adopt an analyzed handshake (Noise XX/IK, or TLS 1.3 with peer-key pinning) and binary frames.
+  The handshake is custom (`PeerSessionKeyAgreement`, `EncryptedPeerChannel`): X25519, HKDF and AES-256-GCM with hash-derived nonces and no rekeying. `src/p2p/EncryptedPeerChannel.cpp:562–566` already writes raw framed bytes from internal hex values. The remaining work includes authenticated transcript negotiation, directional keys, rekeying, replay windows and bounded session recovery.
+  *Fix:* adopt an analyzed handshake (Noise XX/IK, or TLS 1.3 with peer-key pinning) and preserve bounded binary framing. Verify both roles, session expiry, replay rejection across restarts and key rotation. Depends on 1.9 and 2.1.
 
 - [ ] **5.3 · Critical · Fast sync is not anchored to finality.**
   `FastSyncSnapshotVerifier` checks only the genesis id, the chain id, and that the snapshot matches a manifest supplied by the source peer. Nothing checks a quorum certificate for the snapshot height or a validator-set chain from genesis. `PersistentBlockStateSyncApplier::importSnapshot` is called only from tests.
@@ -824,6 +734,7 @@ contract is not wire-compatible with the current development runtime.
   then downloads chunked state with proofs against the state root, including
   the full proposer-priority leaf required by 1.13 and the current
   liveness-window leaf required by 1.14.
+  Separate the live fast-sync path from `src/node/history/CheckpointBootstrap.cpp:74–194`, which has an explicit anchor and suffix verifier. Require a trusted checkpoint identity, authenticated age and historical set path before installation. In V1, `src/serialization/V1CanonicalCodec.cpp:2921–2970,4029–4050` alone cannot prove state-root linkage or multiple historical sets. Test a valid QC paired with a different state, stale anchors, partial ranges, set rotation and interruption before durable activation. Depends on 1.17, 3.17, 4.8 and 5.6.
 
 - [ ] **5.4 · High · Sync fetches one block per round trip.**
   `ProtocolLimits::MAX_PERSISTENT_SYNC_BLOCK_BATCH` is 1.
@@ -853,6 +764,10 @@ contract is not wire-compatible with the current development runtime.
   [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md) defines typed checkpoint, snapshot, range and archival messages with size and request guards. No live P2P handler serves them, requests them from authenticated peers, or installs a verified checkpoint bootstrap. CLI verification of local files does not make a fresh node sync from the network.
   *Fix:* wire authenticated request/response handlers, multi-peer discovery and bounded retrieval into the nonblocking transport; derive seed hashes and proof inclusion heights from finalized blocks rather than peer claims; require an out-of-band recent checkpoint anchor; verify each chunk and replay all later certified blocks before activation. Exercise eclipse, malformed, delayed and conflicting peer responses end to end.
 
+- [ ] **5.10 · High · The account proof's verified flag omits essential links.**
+  `src/node/LightClientService.cpp:200–230` combines a tip account view with a finalized header. `src/node/LightClientProtocol.cpp:178–198` verifies the provided leaf hash against the provided account root. It neither derives that hash from the returned balance and nonce nor proves the account root under the header's protocol state root. The JSON flag also does not establish finality. Transaction inclusion at lines 239–281 checks more fields but still needs separate trust verification.
+  Return canonical account bytes and a domain proof at one pinned finalized height. Independently derive the leaf, verify both paths and verify the header against the client's trust anchor. Distinguish inclusion, absence and finality in the API. Extend `LightClientProtocolTests` with altered balances, nonces, addresses, roots, heights and mismatched QCs. Depends on 2.4–2.5, 3.19 and 5.6. Required by 8.7.
+
 **Exit gate:**
 - The adversarial suite passes.
 - A 100-node emulated network with latency and loss keeps finalizing.
@@ -873,7 +788,9 @@ contract is not wire-compatible with the current development runtime.
   The inflation cap window is 525,600 blocks, which is one year only at 60 s blocks. Reward emission spreads the yearly target over 365 epochs of 43,200 blocks each, which is one day only at 2 s blocks. The real block time follows consensus speed (1.8), so effective yearly inflation swings with block speed: about 0.13 % at 60 s blocks, the 4 % target at 2 s, and 8 % at 1 s. At 1 s blocks, the 4 % cap window resets about every six days.
   *Fix:* re-derive emission and caps from the cadence model and test them across block times.
 
-- [ ] **6.3 · High · Complete stake windows and liveness accountability:** the `nodo/0.5` unbonding and evidence windows are enforced (1.5); BFT time (1.7), parameterized v1 windows, stake-lot backing, and execution of the bounded, nonslashable inactivity suspension and unjail rule (1.14) remain.
+- [ ] **6.3 · High · Separate historical liability from active jail status.**
+  The development withdrawal and evidence windows in 1.5 are height/time checks. `src/node/ProtocolTransactionDomainExecutor.cpp:223–233,426,539–553` unjails a validator and later synchronizes penalty state. `src/consensus/ValidatorPenaltyApplication.cpp:659–665` treats any historical jailing decision as current, including a slash. This can restore the restriction after a legitimate release. `tests/node/ProtocolTransactionDomainExecutorTests.cpp:284–309` does not exercise this entire history.
+  Use authenticated BFT deadlines and distinguish reversible inactivity, expiring penalties, permanent tombstones and retained liability through rotation. Test real penalty, expiry, unjail, boundary reactivation, withdrawal, replay and reload. Include ADR 0013 participation accounting and churn limits. Depends on 3.18, 4.8–4.9 and 4.15.
 
 - [ ] **6.4 · High · "Measurable protection work" is undefined.**
   *Fix:* define work metrics that a validator cannot generate by itself (votes included in QCs, finalized proposals, accepted evidence), use the authenticated 1.14 QC-participation counters, make the validator score a deterministic function of on-chain records, and cap rewards per epoch.
@@ -881,8 +798,8 @@ contract is not wire-compatible with the current development runtime.
 - [ ] **6.5 · High · No economic simulation or abuse analysis.**
   *Fix:* agent-based simulation of rewards, fees, slashing, stake splitting, cartel and censorship incentives, and treasury drain; publish the rationale for every parameter.
 
-- [ ] **6.6 · Medium · Two sources of truth for inflation.**
-  `economics::MonetaryPolicy::MAX_ANNUAL_INFLATION_BASIS_POINTS` and `node::NODO_MAX_ANNUAL_INFLATION_BASIS_POINTS` must be kept equal by hand. Keep one definition. The code cleanup is 0.7; this item covers the economic semantics.
+- [ ] **6.6 · Medium · Reconcile inflation policy consumers.**
+  `include/node/MonetaryFirewall.hpp:14–15` now aliases the economics constant. The remaining risk is inconsistent policy selection across `src/node/ControlledIssuance.cpp`, `src/node/MonetaryFirewall.cpp` and `src/economics/MonetaryPolicy.cpp`. Require all consumers to derive the same historical schedule and demonstrate agreement on the first and last block of each issuance range. Depends on 6.1–6.2.
 
 - [ ] **6.7 · Medium · Coin-lot state growth is unbounded.**
   Every balance carries lot lineage.
@@ -894,6 +811,10 @@ contract is not wire-compatible with the current development runtime.
 - [ ] **6.9 · Critical · Proof-of-Archival rewards are not part of canonical execution.**
   [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md) implements reference provider, challenge, proof, score, replication and capped reward calculations. Registrations, bonds, assignments, challenges and proof outcomes are not finalized transactions or committed protocol state; the runtime neither mints archival rewards nor accounts for them in supply audits. The current reward calculator accepts caller-provided tallies and must never be invoked for minting without replaying finalized evidence.
   *Fix:* activate these objects through a versioned protocol upgrade; derive every challenge from a finalized seed and authenticated assignment; use the actual finalized proof inclusion height to prevent backdating; persist registry, bonds, challenge outcomes and closed-epoch summaries in the state root; derive rewards only from that replayed ledger, with one economic operator per segment, a bounded epoch allocation and supply-audit invariants. Test reorg/replay, Sybil splitting, forged/missing proofs, duplicate settlement and cap exhaustion.
+
+- [ ] **6.10 · Critical · The supply audit omits effective slashing burns.**
+  `src/node/CanonicalSlashingTransition.cpp:141–164,405–447` caps cumulative slashing at bonded stake. `src/node/ProtocolTransactionDomainExecutor.cpp:399–431` applies the penalty to staking and validators without a corresponding supply debit. `src/node/RuntimeMonetaryValidation.cpp:157–178,214–231` counts fee and voluntary burns. Agreement with that calculation in `src/node/RuntimeBlockPipeline.cpp:438–443` cannot establish the V1 §3 live-lot invariant.
+  Record the effective amount consumed per offense, distinguish it from the requested penalty, and reconcile burns, supply delta, locked lots, receipts and independent audit at every height. Test saturated penalties, repeated evidence, partial lots, rotation, reload and peer import. Depends on 3.16, 3.18, 4.14 and 6.3. Blocks the Phase 6 supply gate.
 
 **Exit gate:**
 - Economics specification v1 is published with the rationale for every parameter.
@@ -916,8 +837,9 @@ contract is not wire-compatible with the current development runtime.
   rules. Rehearse reproducible releases, deterministic migrations, rollback
   refusal and cancellation on a staged testnet before v1 activation.
 
-- [ ] **7.2 · High · Governance rules are not final.**
-  *Fix:* settle the voting-power source (a stake snapshot at proposal start), quorum, thresholds, voting period, timelock, cancellation and veto, and the emergency path. These are the open items in the [governance docs](governance/governance-overview.md).
+- [ ] **7.2 · Critical · Governance thresholds and voting power are not frozen by protocol.**
+  `src/core/TransactionPayload.cpp:324–345` accepts proposal-supplied fractions and voting windows. `src/node/GovernanceExecutor.cpp:331–336,474–491,671–745` saves the total and evaluates the supplied thresholds. `src/node/ProtocolTransactionDomainExecutor.cpp:294–328,512–522` resolves the owner and voting weight from the mutable registry when voting. Voting power can diverge from the opening total.
+  Enforce V1 §3 deposit, timing, strict participation quorum and approval rules from historical policy. Authenticate the opening electorate, identities, weights and total. Bound counted weight and define expiry, veto, cancellation and emergency authority. Test exact threshold equality, late votes, key rotation, changes of stake and restart before close. Depends on 1.1, 1.3–1.4 and 3.18. Blocks 7.1, 7.5 and 7.8.
 
 - [ ] **7.3 · High · Governable parameters are unbounded.**
   *Fix:* give every governable parameter bounds and rate-of-change limits. Consensus-critical parameters change only through an upgrade (7.1).
@@ -926,11 +848,19 @@ contract is not wire-compatible with the current development runtime.
   The README says proposal gossip across peers is not wired, while `GovernanceGossipE2ETests` exists.
   *Fix:* verify and document one path: proposals and votes travel only as transactions in finalized blocks.
 
-- [ ] **7.5 · Medium · Treasury safeguards are incomplete.**
-  *Fix:* document and enforce the treasury emergency process and per-epoch limits, and require multi-party execution authority (8.1).
+- [ ] **7.5 · High · Treasury execution uses hard-coded safety inputs.**
+  `src/node/GovernanceExecutor.cpp:964–973` supplies an unlocked treasury and `DefenseModeState::INACTIVE` to `TreasurySpendValidator`. Helper tests cannot prove the live path honors a freeze. Specify a consensus-authorized emergency state, epoch caps, timelock and multi-party approval. Separate local operational stops from replayable decisions. Exercise execution during freeze, release, cap exhaustion and replay on independent nodes. Depends on 7.2–7.3. Require custody integration at 8.1.
 
 - [ ] **7.6 · Medium · Audits depend on local stores.**
   *Fix:* governance and treasury audits must be reproducible from finalized blocks alone.
+
+- [ ] **7.7 · Critical · Treasury debit and credit may overwrite the same account.**
+  `src/core/TransactionPayload.cpp:341–345` validates a scalar recipient. `src/node/GovernanceExecutor.cpp:951–989` reads both balances before writing either account. For equal addresses the second write in `src/core/AccountStateView.cpp:52` replaces the debit with the old balance plus the credit. This local transition violates conservation. The review did not establish finalization of such a block.
+  Enforce canonical recipients and reserved-account rules at admission and execution. Make debit and credit one checked transfer and independently reconcile the live balance sum before voting or importing. Extend `tests/node/TreasuryGovernanceExecutionE2ETests.cpp` with equal and reserved destinations, failed transfers, full replay and peer sync. Depends on 3.18, 6.10 and 7.5.
+
+- [ ] **7.8 · Critical · Governance changes can diverge between live execution and replay.**
+  `src/node/GovernanceExecutor.cpp:359–384,554–568` can mark parameter changes executed. `src/node/RuntimeBlockPipeline.cpp:41–57` reads the effective minimum fee. `src/node/NodeRuntime.cpp:417–437` rebuilds with the genesis fee and `src/node/RuntimeStateLoader.cpp:279–319` supplies that fee to historical validation. `src/node/ProtocolStateTransition.cpp:281–313` applies one fee across replay. A reduction can therefore make a live-accepted transaction fail historical validation. `tests/node/GovernanceEffectiveParamsTests.cpp` checks the accessor without demonstrating this round trip.
+  Commit a schedule and resolve the exact policy by height in mempool, production, voting, settlement, sync, restart and audit. Refuse targets with no consumer or requiring a protocol upgrade. Test increases and decreases on both sides of activation with a fresh peer, snapshot and replay from genesis. Depends on 1.10–1.11, 3.12 and 7.2–7.3.
 
 **Exit gate:**
 - A rule change activated at a fixed height has been rehearsed on devnet with mixed-version nodes.
@@ -945,6 +875,7 @@ contract is not wire-compatible with the current development runtime.
 - [ ] **8.1 · High · There is no remote signer.**
   `crypto::OutofProcessSigner` exists but is not wired into any command.
   *Fix:* a remote-signer protocol with an authenticated channel, the double-sign guard from 4.3 and an audit log, with HSM/KMS backends.
+  `src/crypto/Signer.cpp:41–93` still depends on a local key pair and separate caller metadata. Require a public-key-only validator process, independent payload decoding at the signer, authenticated policy and persistent fencing. Test stale replicas, duplicate requests, mismatched metadata, dropped replies, restart and rotation through the actual CLI and daemon. Depends on 4.3 and 4.14.
 
 - [ ] **8.2 · High · Rotation and revocation workflows are incomplete.**
   *Fix:* define and document key rotation and revocation for validator, peer-identity and owner keys, with proof of possession (2.7).
@@ -952,6 +883,7 @@ contract is not wire-compatible with the current development runtime.
 - [ ] **8.3 · High · The RPC surface is flat.**
   There is no authentication and no method classes. REST and JSON-RPC duplicate protocol routes, and rate limits count requests per IP rather than per-method cost.
   *Fix:* split the public read API, transaction submission, and the admin/ops API; authenticate the admin API; add cost-based limits and TLS/reverse-proxy guidance; retire the duplicated REST protocol routes.
+  Trace `src/node/NodeRpcServer.cpp:929`, `NodeRpcServerHandlers.cpp`, `JsonRpcServer.cpp` and WebSocket dispatch through the same authorization and cost policy. Test aliases, batches, slow subscribers, bounded queues and concurrent queries during finality. Require proof responses to distinguish local checks from authenticated finality. Depends on 3.8–3.9 and 5.10.
 
 - [ ] **8.4 · Medium · Observability is incomplete.**
   *Fix:* structured logs (0.6); metrics for consensus steps (round, step, votes, timeouts), P2P, storage and mempool; alerting rules; block-lifecycle tracing.
@@ -979,11 +911,12 @@ contract is not wire-compatible with the current development runtime.
 - [ ] **9.1** Run a public testnet genesis ceremony with independent validators spread across operators, jurisdictions and hosting providers.
 - [ ] **9.2** Run a soak test of at least 90 days with scheduled chaos (validator crashes, partitions, upgrades) against published SLOs for finality latency and missed blocks.
 - [ ] **9.3** Run an incentivized adversarial period and a bug bounty.
-- [ ] **9.4** Complete external audits of consensus, cryptography, P2P, state and storage, and economics. Every finding is fixed, or accepted with a written rationale, and the reports are published.
+- [ ] **9.4** Complete external audits of consensus, cryptography, P2P, state and storage, and economics. Publish the reports and dispositions. Require remediation and independent retest of every Critical and High issue. Document and approve residual lower-severity risks.
 - [ ] **9.5** Run continuous fuzzing (for example, OSS-Fuzz) on all decoders and state transitions.
 - [ ] **9.6** Measure throughput, block time, finality, sync time and hardware requirements on the public testnet.
 
 **Exit gate:**
+- Publish the tested commit, network profile, genesis hash, operator distribution, raw results, unresolved findings and independent reproductions for 9.1–9.6. Exclude synthetic fixtures and local-only runs from public testnet measurements.
 - No Critical or High finding is open.
 - The testnet met its SLOs for 90 consecutive days.
 - At least one upgrade has been executed on the testnet.
@@ -1018,20 +951,20 @@ These tracks start only if Phase 1 decided they are not needed at launch:
 
 ---
 
-## Foundations already in the code
+## Development capabilities and limits
 
-These were verified in the 2026-10-06 review. They are a starting point, not finished work: several items above reopen them.
+These facilities exist in the development profile. The open integration and safety requirements above limit what operators may infer from them.
 
 - Localnet pipeline: init, key creation, transaction submission, local block production (development profiles only), reload, chain audit.
 - Finalized block artifacts, manifest and storage-schema validation, and QC persistence under `sync/qc/`.
-- Two-phase PREVOTE/PRECOMMIT voting with BLS12-381 votes, QCs built from PRECOMMIT votes only, and a consensus recovery store.
-- Ed25519 user signatures, BLS validator signatures, signing domains, and a mandatory chain id in transactions.
+- Two-phase PREVOTE/PRECOMMIT voting with BLS12-381 votes, PRECOMMIT finality QCs, distinct PREVOTE justification certificates, and a consensus recovery store.
+- Ed25519 user signatures, BLS validator signatures, signing domains, and chain-ID checks in transaction authorization.
 - TCP transport with authenticated encrypted sessions, rate limits, temporary bans, an eclipse guard, peer exchange, and a reconnection policy.
 - Staking registry, validator lifecycle transactions, and slashing evidence for double votes and proposer equivocation with deterministic penalties.
 - Governance proposals, votes, decisions and execution with lifecycle audit; treasury policy and execution evidence.
 - JSON-RPC parsed by nlohmann/json on an Asio server; health and metrics; light-client RPC methods; an event stream.
 - Canonical domain codecs for snapshots, the testnet-candidate genesis ceremony, and a per-network key-safety gate.
-- 327 test executables, Python diagnostic scenarios, and CI on Linux, macOS and Windows with ASan/UBSan.
+- Grouped CTest runners, Python diagnostics, fuzz corpus replay and CI definitions for Linux, macOS and Windows. Platform and sanitizer coverage differ (0.12).
 
 ## Non-goals until the mainnet gate
 
@@ -1049,4 +982,4 @@ Nodo must not claim or enable any of the following before Phase 10 is complete:
 
 - Check an item only when its fix is merged with a regression test and updated documentation, and append the commit or pull request reference.
 - Add a newly found problem with the next free ID in the phase of the layer it affects, with its evidence (file and function) and a fix.
-- Re-run a full code review at every phase gate and update **Last full code review** at the top.
+- Re-run a full code review at every phase gate and update the repository audit date and revision at the top. Attach a failing regression on the prior revision and evidence from the real consuming path for each reopened item.
