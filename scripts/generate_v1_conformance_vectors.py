@@ -1,0 +1,433 @@
+"""Regenerate the v1 conformance vectors; requires `cryptography`.
+
+The object vectors (generate_v1_object_vectors.py) hold one example of every
+top-level kind. These vectors add what an independent implementation needs to
+check itself piece by piece: domain hashes, Merkle roots, identities, complete
+signing steps, every transaction payload, state domain, system record and
+network message, and inputs that MUST be rejected.
+
+No value here comes from the C++ code. scripts/verify_v1_vectors.py checks the
+file with a separate standard-library decoder, and the C++ tests check it with
+the node's codec.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from generate_v1_object_vectors import (
+    ZERO, blob, h, i64, items, make_vectors, merkle, nested, obj, pubkey, u8,
+    u16, u32, u64,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+OUTPUT = ROOT / "docs" / "spec" / "v1-conformance-vectors.json"
+
+ID_DOMAINS = {
+    "genesis": "GENESIS", "transaction": "TXID", "header": "BLOCK",
+    "block_body": "BODY", "receipt": "RECEIPT", "vote": "VOTE",
+    "proposal": "PROPOSAL", "quorum_certificate": "QC",
+    "evidence": "EVIDENCE", "validator_set": "VALSET",
+    "parameter_set": "PARAMS", "finalized_artifact": "ARTIFACT",
+    "state_snapshot": "SNAPSHOT", "network_envelope": "NET-MSG",
+}
+ORDER = 2 ** 252 + 27742317777372353535851937790883648493
+
+
+def i128(value: int) -> bytes:
+    return value.to_bytes(16, "big", signed=True)
+
+
+def fill(value: int) -> bytes:
+    return bytes([value]) * 32
+
+
+def make_conformance() -> dict[str, object]:
+    objects = make_vectors()
+    encoded = {name: bytes.fromhex(v["bytes_hex"])
+               for name, v in objects["vectors"].items()}
+    seeds = [bytes([n]) * 32 for n in range(1, 5)]
+    keys = [Ed25519PrivateKey.from_private_bytes(seed) for seed in seeds]
+    pubs = [pubkey(key) for key in keys]
+    chain = blob(b"test")
+    genesis_hash = h("GENESIS", encoded["genesis"])
+    account = h("ACCOUNT", pubs[0])
+    validator = h("VALIDATOR", pubs[0])
+    lot = fill(0x24)
+
+    # --- Every transaction payload -----------------------------------------
+    def action(kind: int, body: bytes) -> bytes:
+        return u8(kind) + fill(0x31) + blob(body) + u64(9)
+
+    payloads = [
+        (1, "transfer", 100, account),
+        (2, "burn", 100, b""),
+        (3, "stake_deposit", 100, validator),
+        (4, "stake_unlock", 100, fill(0x32)),
+        (5, "stake_withdraw", 100, fill(0x32)),
+        (6, "stake_top_up", 100, fill(0x32)),
+        (7, "validator_register", 0, pubs[1] + fill(0x32)),
+        (8, "validator_exit_request", 0, validator),
+        (9, "validator_unjail_request", 0, validator),
+        (10, "validator_key_rotate", 0, validator + pubs[1] + u64(5)),
+        (11, "governance_propose_parameter_change", 100,
+         action(1, u8(2) + u64(3) + u64(7))),
+        (11, "governance_propose_treasury_spend", 100,
+         action(2, account + u64(50))),
+        (11, "governance_propose_text", 100, action(3, b"")),
+        (11, "governance_propose_protocol_upgrade", 100,
+         action(4, u16(2) + u64(90001) + fill(0x11) + fill(0x22) + ZERO)),
+        (11, "governance_propose_upgrade_cancel", 100,
+         action(5, u64(90001) + fill(0x33))),
+        (12, "governance_vote", 0, fill(0x34) + u8(1) + validator),
+        (13, "governance_execute", 0, fill(0x34)),
+    ]
+
+    def transaction(kind: int, amount: int, payload: bytes, *,
+                    lots: list[bytes] | None = None, nonce: int = 1) -> bytes:
+        unsigned = obj(2, chain + genesis_hash + u8(kind) + pubs[0]
+                       + u64(nonce) + u64(3) + u64(amount) + u64(100)
+                       + items([lot] if lots is None else lots)
+                       + blob(payload))
+        return unsigned + keys[0].sign(h("SIGN/TX", unsigned))
+
+    transactions = []
+    for kind, name, amount, payload in payloads:
+        raw = transaction(kind, amount, payload)
+        transactions.append({
+            "type": kind, "name": name, "amount": amount,
+            "payload_hex": payload.hex(), "transaction_hex": raw.hex(),
+            "txid_hex": h("TXID", raw).hex(),
+        })
+
+    # --- Every state domain and system record ------------------------------
+    proposer = (fill(0xaa) + u64(1) + u64(6) + items(
+        [fill(n) + i128(p) for n, p in ((1, 1), (2, -3), (3, 1), (4, 1))],
+        structured=True))
+    suffix = [bytes(31) + bytes([n]) for n in range(0, 100)]
+    liveness = (suffix[99] + u64(0) + u64(0) + u64(0) + u64(10) + items(
+        [suffix[n] + u64(5 - n) + u64(0) for n in range(1, 5)],
+        structured=True))
+    leaves = [
+        (1, "account", account, u64(1) + u64(900) + pubs[0]),
+        (2, "coin_lot", lot,
+         fill(0x41) + account + u64(1000) + u64(1) + u8(1) + i64(0)),
+        (3, "stake", fill(0x32), account + validator + items([fill(0x21)])
+         + items([fill(0x22)]) + u64(2)),
+        (4, "validator", validator,
+         account + pubs[0] + u8(2) + u64(0) + u64(0) + i64(0)),
+        (5, "proposal", fill(0x34), u8(3) + blob(b"") + lot + u64(1) + u64(3)
+         + u64(5) + u8(1)),
+        (6, "governance_vote", fill(0x34) + validator, u8(1) + u64(100)),
+        (7, "treasury_execution", fill(0x34), account + u64(50) + u64(2)),
+        (8, "supply", ZERO, u64(1400) + u64(10) + u64(3) + u64(2)),
+        (9, "parameter_schedule", u64(2), encoded["parameter_set"]),
+        (10, "evidence", h("EVIDENCE", encoded["evidence"]),
+         u64(6) + validator + u64(5)),
+        (11, "upgrade_schedule", u64(90001),
+         u16(1) + u16(2) + fill(0x51) + fill(0x52) + fill(0x11) + fill(0x22)
+         + ZERO + u8(1)),
+        (12, "proposer_schedule", ZERO, proposer),
+        (13, "liveness_window", ZERO, liveness),
+    ]
+    state_leaves = []
+    for domain, name, key, value in leaves:
+        leaf = u8(domain) + blob(key) + blob(value)
+        state_leaves.append({
+            "domain": domain, "name": name, "leaf_hex": leaf.hex(),
+            "value_hash_hex": h("STATE-VALUE", value).hex(),
+        })
+
+    record_names = (
+        "slash", "stake_maturity", "validator_set_change",
+        "governance_decision", "treasury_execution", "epoch_issuance",
+        "parameter_change", "upgrade_schedule", "proposer_schedule",
+        "liveness_window",
+    )
+    record_values = [bytes([tag]) for tag in range(1, 8)] + [
+        leaves[10][3], h("STATE-VALUE", proposer), h("STATE-VALUE", liveness)]
+    system_records = []
+    for tag, (name, value) in enumerate(zip(record_names, record_values), 1):
+        record = u8(tag) + suffix[tag] + fill(0x21) + blob(value)
+        system_records.append({
+            "tag": tag, "name": name, "record_hex": record.hex(),
+            "record_id_hex": h("RECORD", record).hex(),
+        })
+
+    # --- Every network message ----------------------------------------------
+    def bare(name: str) -> bytes:  # schema bytes, without the 8-byte prefix
+        return encoded[name][8:]
+
+    block_id = h("BLOCK", encoded["header"])
+    rules = h("RULESET", u16(1) + fill(0x91) + fill(0x92) + ZERO)
+    set_root = h("VALSET", encoded["validator_set"])
+    peer = h("PEER", pubs[0])
+    peer_record = bytes.fromhex(objects["signed_peer_record"]["record_hex"])
+    ids = [fill(0x41), fill(0x42)]
+    messages = [
+        (1, "hello", peer + pubs[0] + fill(0xa1) + u32(1)),
+        (2, "challenge", peer + pubs[0] + fill(0xa2) + fill(0xa3)),
+        (3, "auth", fill(0xa3) + fill(0xa4) + bytes([0xa5]) * 64),
+        (4, "status", u64(1) + block_id
+         + h("QC", encoded["quorum_certificate"]) + set_root + u16(1) + rules
+         + u64(0) + u16(1) + rules + items([u16(1), u16(2)])),
+        (5, "tx_inv", items(ids)),
+        (6, "tx_request", u64(7) + items(ids)),
+        (7, "tx_body", u64(7) + items([bare("transaction")], structured=True)),
+        (8, "proposal", encoded["proposal"]),
+        (9, "vote", encoded["vote"]),
+        (10, "quorum_certificate", encoded["quorum_certificate"]),
+        (11, "finalized", encoded["finalized_artifact"]),
+        (12, "block_range_request", u64(9) + u64(1) + u8(2)),
+        (13, "block_range_response",
+         u64(9) + items([bare("finalized_artifact")], structured=True)),
+        (14, "checkpoint", u64(1) + block_id + u16(1) + rules + fill(0x61)
+         + nested(bare("quorum_certificate"))),
+        (15, "evidence_inv", items(ids)),
+        (16, "evidence_body",
+         u64(11) + items([bare("evidence")], structured=True)),
+        (17, "snapshot_manifest", u64(12) + u64(1) + block_id + u16(1) + rules
+         + fill(0x61) + items(ids)),
+        (18, "snapshot_chunk",
+         u64(12) + u32(0) + blob(bytes([1, 2, 3, 4])) + items(ids)),
+        (19, "peer_exchange", items([peer_record], structured=True)),
+        (20, "ping", u64(42)),
+        (21, "pong", u64(42)),
+    ]
+    network_messages = []
+    for kind, name, payload in messages:
+        unsigned = obj(14, chain + genesis_hash + u16(kind) + peer + u64(kind)
+                       + i64(1062) + u32(30) + blob(payload)
+                       + h("NET-PAYLOAD", payload))
+        envelope = unsigned + keys[0].sign(h("SIGN/ENVELOPE", unsigned))
+        network_messages.append({
+            "type": kind, "name": name, "payload_hex": payload.hex(),
+            "payload_hash_hex": h("NET-PAYLOAD", payload).hex(),
+            "envelope_hex": envelope.hex(),
+        })
+
+    # --- Complete signing steps ---------------------------------------------
+    preimages = {
+        "transaction": ("SIGN/TX", encoded["transaction"][:-64]),
+        "vote": ("SIGN/VOTE", encoded["vote"][:-64]),
+        "proposal": ("SIGN/PROPOSAL", encoded["proposal"][:-64]),
+        "network_envelope": ("SIGN/ENVELOPE", encoded["network_envelope"][:-64]),
+        "handshake": ("SIGN/HANDSHAKE", bytes.fromhex(
+            objects["handshake_transcript"]["preimage_hex"])),
+        "peer_record": ("SIGN/PEER", bytes.fromhex(
+            objects["signed_peer_record"]["preimage_hex"])),
+    }
+    signatures = []
+    for name, (domain, preimage) in preimages.items():
+        digest = h(domain, preimage)
+        signatures.append({
+            "name": name, "domain": domain, "preimage_hex": preimage.hex(),
+            "digest_hex": digest.hex(), "secret_seed_hex": seeds[0].hex(),
+            "public_key_hex": pubs[0].hex(),
+            "signature_hex": keys[0].sign(digest).hex(),
+        })
+
+    # Each entry differs from the valid transaction signature in one way.
+    tx_preimage = preimages["transaction"][1]
+    tx_signature = keys[0].sign(h("SIGN/TX", tx_preimage))
+    s = int.from_bytes(tx_signature[32:], "little")
+    invalid_signatures = []
+
+    def bad_signature(name: str, rule: str, *, domain: str = "SIGN/TX",
+                      preimage: bytes = tx_preimage, key: bytes = pubs[0],
+                      signature: bytes = tx_signature) -> None:
+        invalid_signatures.append({
+            "name": name, "rule": rule, "domain": domain,
+            "preimage_hex": preimage.hex(), "public_key_hex": key.hex(),
+            "signature_hex": signature.hex(),
+        })
+
+    bad_signature("high_s", "S must be below the group order",
+                  signature=tx_signature[:32] + (s + ORDER).to_bytes(32, "little"))
+    bad_signature("other_domain", "a signature is bound to its domain",
+                  domain="SIGN/VOTE")
+    bad_signature("unknown_domain", "the signing-domain registry is closed",
+                  domain="SIGN/NET",
+                  signature=keys[0].sign(h("SIGN/NET", tx_preimage)))
+    bad_signature("other_key", "a signature is bound to its key", key=pubs[1])
+    bad_signature("raw_preimage", "the signed message is the domain digest",
+                  signature=keys[0].sign(tx_preimage))
+    bad_signature("changed_r", "R is authenticated",
+                  signature=bytes([tx_signature[0] ^ 1]) + tx_signature[1:])
+    bad_signature("other_chain", "chain ID is signed",
+                  preimage=tx_preimage.replace(chain, blob(b"prod"), 1))
+
+    # --- Inputs every decoder MUST reject ------------------------------------
+    invalid = []
+
+    def reject(schema: str, name: str, rule: str, raw: bytes) -> None:
+        invalid.append({"schema": schema, "name": name, "rule": rule,
+                        "bytes_hex": raw.hex()})
+
+    def patch(raw: bytes, offset: int, value: bytes) -> bytes:
+        assert raw[offset:offset + len(value)] != value
+        return raw[:offset] + value + raw[offset + len(value):]
+
+    for name, raw in encoded.items():
+        reject("top_level", f"{name}_trailing_byte",
+               "input must be fully consumed", raw + b"\0")
+        reject("top_level", f"{name}_truncated",
+               "every field must be complete", raw[:-1])
+    time_at = 8 + len(chain)  # offset of genesis_time
+    reject("top_level", "genesis_zero_time", "timestamps are positive",
+           patch(encoded["genesis"], time_at, bytes(8)))
+    reject("top_level", "genesis_zero_rule_set_hash",
+           "rule_set_hash is nonzero",
+           patch(encoded["genesis"], time_at + 8, ZERO))
+    tx = encoded["transaction"]
+    type_at = 8 + len(chain) + 32  # offset of transaction type
+    lots_at = type_at + 1 + 32 + 32  # offset of the input-lot count
+    reject("top_level", "wrong_magic", "magic is NODO", patch(tx, 0, b"X"))
+    reject("top_level", "wrong_version", "version is 1", patch(tx, 5, u8(2)))
+    reject("top_level", "unknown_kind", "kinds are 1..14", patch(tx, 7, u8(15)))
+    reject("top_level", "other_kind", "a kind fixes its schema",
+           patch(tx, 7, u8(6)))
+    reject("top_level", "chain_id_uppercase", "chain_id is [a-z0-9_-]{1,64}",
+           patch(tx, 12, b"T"))
+    reject("top_level", "chain_id_length_overrun",
+           "lengths must fit the remaining input", patch(tx, 8, b"\xff" * 4))
+    reject("top_level", "transaction_type_unknown", "types are 1..13",
+           patch(tx, type_at, u8(14)))
+    reject("top_level", "transaction_zero_nonce", "nonce is positive",
+           transaction(1, 100, account, nonce=0))
+    reject("top_level", "transaction_list_count_overrun",
+           "counts must fit the remaining input before allocation",
+           patch(tx, lots_at, u32(2 ** 20)))
+    pair = [fill(0x21), fill(0x22)]
+    reject("top_level", "transaction_unsorted_lots", "input lots are sorted",
+           transaction(1, 100, account, lots=pair[::-1]))
+    reject("top_level", "transaction_duplicate_lots", "input lots are unique",
+           transaction(1, 100, account, lots=[pair[0]] * 2))
+    reject("top_level", "transaction_extra_payload",
+           "a payload has exactly its type's fields",
+           transaction(1, 100, account + b"\0"))
+    reject("top_level", "transaction_text_action_with_code",
+           "a TEXT proposal carries no action",
+           transaction(11, 100, action(3, b"\0asm")))
+    vote = encoded["vote"]
+    flag_at = 8 + len(chain) + 32 + 8 + 8 + 1  # optional flag of block_id
+    reject("top_level", "vote_step_unknown", "steps are 1 and 2",
+           patch(vote, flag_at - 1, u8(3)))
+    reject("top_level", "vote_optional_flag", "optional flags are 0 or 1",
+           patch(vote, flag_at, u8(2)))
+    qc = encoded["quorum_certificate"]
+    reject("top_level", "qc_below_quorum",
+           "signed weight reaches floor(2W/3)+1",
+           qc[:-16] + u64(266) + qc[-8:])
+    reject("top_level", "qc_wrong_required_weight",
+           "required weight is floor(2W/3)+1", qc[:-8] + u64(266))
+    votes_at = 8 + 8 + 8 + 1 + 1 + 32 + 32  # offset of the vote count
+    size = int.from_bytes(qc[votes_at + 4:votes_at + 8], "big") + 4
+    first = votes_at + 4
+    reject("top_level", "qc_unsorted_voters", "voters are sorted",
+           qc[:first] + qc[first + size:first + 2 * size]
+           + qc[first:first + size] + qc[first + 2 * size:])
+    reject("top_level", "qc_duplicate_voter", "voters are unique",
+           qc[:first + size] + qc[first:first + size] + qc[first + 2 * size:])
+    reject("top_level", "header_height_one_parent_qc",
+           "height 1 has an all-zero parent_qc_hash",
+           patch(encoded["header"], len(encoded["header"]) - 204, b"\1"))
+    proposal = encoded["proposal"]
+    reject("top_level", "proposal_body_commitment",
+           "the header commits to the body",
+           proposal.replace(bare("transaction"),
+                            bare("transaction")[:-1] + b"\0", 1))
+    reject("top_level", "snapshot_state_root",
+           "the state root commits to the leaves",
+           patch(encoded["state_snapshot"], 8 + 8 + 32 + 2 + 32, b"\0" * 32))
+    reject("top_level", "envelope_payload_hash",
+           "payload_hash is H(NET-PAYLOAD, payload)",
+           patch(encoded["network_envelope"], -96 + len(
+               encoded["network_envelope"]), b"\0" * 32))
+
+    leaf = {entry["name"]: bytes.fromhex(entry["leaf_hex"])
+            for entry in state_leaves}
+    reject("state_leaf", "unknown_domain", "domains are 1..13",
+           patch(leaf["account"], 0, u8(14)))
+    reject("state_leaf", "account_key_mismatch",
+           "the key is the account ID of the public key",
+           patch(leaf["account"], 5, b"\0"))
+    reject("state_leaf", "supply_nonzero_key", "singleton keys are zero",
+           patch(leaf["supply"], 5, b"\1"))
+    reject("state_leaf", "coin_lot_status", "lot statuses are 1..6",
+           patch(leaf["coin_lot"], len(leaf["coin_lot"]) - 9, u8(7)))
+    record = bytes.fromhex(system_records[8]["record_hex"])
+    reject("system_record", "unknown_tag", "tags are 1..10",
+           patch(record, 0, u8(11)))
+    reject("system_record", "proposer_hash_length",
+           "tag 9 carries a 32-byte hash",
+           record[:65] + blob(record[69:-1]))
+    reject("peer_record", "endpoint_nul", "strings contain no NUL",
+           peer_record.replace(b"127.0.0.1", b"127.0.0\0001", 1))
+    reject("peer_record", "endpoint_invalid_utf8", "strings are UTF-8",
+           peer_record.replace(b"127.0.0.1", b"127.0.0\xff1", 1))
+    reject("peer_record", "endpoint_not_nfc", "strings are in NFC",
+           peer_record.replace(blob(b"127.0.0.1:4242"),
+                               blob("e\u0301:4242".encode()), 1))
+    reject("peer_record", "peer_id_mismatch", "peer_id is H(PEER, key)",
+           patch(peer_record, len(chain) + 32, b"\0"))
+
+    hash_inputs = [("TXID", b""), ("BLOCK", b""), ("NET-PAYLOAD", b"\0\xff"),
+                   ("TREASURY", b""), ("PROPOSER-SCHEDULE", b""),
+                   ("UPGRADE-ID", u64(90001)), ("LOT", fill(0x24) + u32(0))]
+    trees = [("tx", []), ("tx", [b"\0\xff"]), ("tx", [b"a", b"b", b"c"]),
+             ("tx", [b"a", b"b", b"c", b"c"]), ("receipt", [b"a"]),
+             ("evidence", [b"a"]), ("state", [b"a"]),
+             ("state", [bytes([n]) for n in range(7)])]
+    return {
+        "format": "nodo-v1-conformance-vectors-1",
+        "note": "Published test keys and encoding fixtures; never use these "
+                "keys, and do not read them as valid chain state.",
+        "hashes": [{"domain": domain, "input_hex": data.hex(),
+                    "digest_hex": h(domain, data).hex()}
+                   for domain, data in hash_inputs],
+        "merkle_roots": [{"kind": kind,
+                          "elements_hex": [value.hex() for value in values],
+                          "root_hex": merkle(kind, values).hex()}
+                         for kind, values in trees],
+        "identities": [{"public_key_hex": pub.hex(),
+                        "account_id_hex": h("ACCOUNT", pub).hex(),
+                        "validator_id_hex": h("VALIDATOR", pub).hex(),
+                        "peer_id_hex": h("PEER", pub).hex()} for pub in pubs],
+        "object_ids": [{"object": name, "domain": ID_DOMAINS[name],
+                        "id_hex": h(ID_DOMAINS[name], raw).hex()}
+                       for name, raw in encoded.items()],
+        "signatures": signatures,
+        "invalid_signatures": invalid_signatures,
+        "transactions": transactions,
+        "state_leaves": state_leaves,
+        "system_records": system_records,
+        "network_messages": network_messages,
+        "invalid": invalid,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true",
+                        help="compare regenerated vectors with the committed file")
+    args = parser.parse_args()
+    vectors = make_conformance()
+    content = json.dumps(vectors, indent=1) + "\n"
+    counts = ", ".join(f"{len(value)} {name}" for name, value in vectors.items()
+                       if isinstance(value, list))
+    if args.check:
+        if OUTPUT.read_text(encoding="utf-8") != content:
+            raise SystemExit("v1 conformance vectors differ; regenerate them")
+        print(f"V1 conformance vectors match: {counts}.")
+    else:
+        OUTPUT.write_text(content, encoding="utf-8", newline="\n")
+        print(f"Wrote {OUTPUT}: {counts}.")
+
+
+if __name__ == "__main__":
+    main()

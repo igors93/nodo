@@ -537,8 +537,26 @@ contract is not wire-compatible with the current development runtime.
   *Fix:* Argon2id (or scrypt) with versioned parameters and a migration path.
   *Completed:* replaced PBKDF2-HMAC-SHA256 with Argon2id v1.3 (RFC 9106) in `KeyEncryptionService` (`NODO_ENC_V2:argon2id;v=19;m=<KiB>;t=<iters>;p=<lanes>:<lower_hex>`), using OpenSSL 3.2+ `EVP_KDF("ARGON2ID")` natively with a bit-for-bit verified RFC 9106 portable fallback for OpenSSL 3.0 toolchains, 32-byte CSPRNG salt, 12-byte CSPRNG GCM nonce, and length-prefixed GCM AAD binding both `keyId` and the versioned KDF header. Default parameters are `v=19, m=65536 KiB (64 MiB), t=3, p=1`, with strict minimum/maximum resource bounds (`m` in `[19456, 262144]` KiB, `t` in `[2, 16]`, `p` in `[1, 8]`, `MAX_ENVELOPE_BYTES = 16384`) enforced before any KDF allocation; all derived keys and working buffers live in `SecureBuffer` and are cleansed via `OPENSSL_cleanse`. All new encrypted envelopes and `KeyStore` key files exclusively use Argon2id (`NODO_ENC_V2`); legacy `NODO_ENC_V1` PBKDF2 files remain readable for compatibility and can be safely migrated in place via `KeyEncryptionService::migrateEnvelope`, `KeyStore::migrateKeyEncryption` (with pre-commit constant-time private-key verification and atomic file replacement), and the CLI command `nodo keys migrate --key-id <id>`. RFC 9106 reference vector, cross-backend equivalence, wrong-password, tampering, corruption, DoS-parameter resistance, legacy compatibility, safe migration, and secure-wipe tests pass; the full Windows CTest run passed all 360 applicable tests (eight preexisting POSIX-only real-TCP tests remain disabled).
 
-- [ ] **2.11 · High · No fuzzing or cross-implementation vectors.**
+- [x] **2.11 · High · No fuzzing or cross-implementation vectors.**
   *Fix:* add fuzz targets for every decoder that reads untrusted input: transactions, blocks, votes, QCs, network envelopes, encrypted frames, genesis documents, snapshots, JSON-RPC. Publish encoding and signing test vectors.
+  *Completed:* ten libFuzzer targets in `fuzz/` cover every decoder of
+  untrusted input: transactions, blocks and their economic payloads, votes and
+  evidence, quorum certificates, network and discovery messages, encrypted
+  frames, genesis documents, snapshots, archive objects, and JSON-RPC with its
+  HTTP and WebSocket framing. Beyond crashes they reject attacker-sized
+  allocations, non-canonical accepted input and broken v1 rules. CI runs each
+  target for 60 s under ASan, LSan and UBSan, with limits of 10 s, 2 GiB and
+  256 MiB per allocation for one input; seeds and 22 regression inputs also run
+  in CTest on every platform. `docs/spec/v1-conformance-vectors.json` publishes
+  hashing, identity, encoding, signing and rejection vectors, generated without
+  node code, verified by a standard-library Python implementation and compared
+  with the C++ codec on mutated inputs. Fixed on the way: exponential decoding
+  and stack overflow on nested v1 evidence, loops and allocations driven by
+  untrusted counts in snapshots, several decoders that accepted non-canonical
+  input, and a v1 NFC check that disagreed with Unicode. Validated on Windows:
+  all 374 applicable CTest tests (the eight POSIX-only real-TCP tests remain
+  disabled) and five sanitized minutes per target without findings. The new CI
+  jobs still require their first green run.
 
 - [ ] **2.12 · Medium · Hash-derived record identifiers are still hex text.**
   2.2 types every chain commitment, but identifiers that are fields of the
@@ -556,6 +574,22 @@ contract is not wire-compatible with the current development runtime.
   *Fix:* hold these identifiers as `crypto::Hash256` with typed references,
   render hex only inside their textual formats, and retire text preimages by
   moving the runtime onto the v1 binary codec (2.1) before the Phase 2 gate.
+
+- [ ] **2.13 · High · Double-proposal evidence can be too large to submit.**
+  Evidence of proposer equivocation carries both complete signed proposals,
+  but its size limit is far below the size of a proposal. In v1 the evidence
+  cap is 262144 bytes, while a body alone may reach 1048576 bytes and a
+  proposal 4194304 (ADR 0008). In `nodo/0.x`,
+  `ProposerEquivocationEvidence` and its gossip, sync and storage paths are
+  limited to 64 KiB (`MAX_SLASHING_EVIDENCE_GOSSIP_BYTES`), while a serialized
+  block may reach 1 MiB. A proposer that signs two conflicting blocks above
+  the limit leaves no admissible proof and is never slashed or jailed.
+  Raising the limit does not solve it: evidence must also fit in a block body.
+  *Fix:* make the proposal signature cover a fixed-size commitment (header,
+  valid round and prevote QC hash) instead of the whole object, so evidence
+  carries two signed headers. This also removes evidence nested in evidence.
+  Update ADR 0008, protocol v1 and the vectors, and test with two proposals of
+  the maximum size.
 
 **Exit gate:**
 - All consensus objects use the specified encoding and pass the published vectors.

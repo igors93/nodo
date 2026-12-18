@@ -48,7 +48,12 @@ two's-complement values, optional flags, UTF-8 NFC, enum ranges, sorted unique
 sets, type-specific payload shape and full input consumption. A nested object
 must consume **exactly** its declared length. Signature verification and
 state-dependent validation follow byte-level checks, never repair or normalize
-malformed input. The decoder does not accept unknown fields and never falls
+malformed input. DOUBLE_PROPOSAL evidence can carry proposals whose bodies
+carry evidence again; only the byte caps bound that nesting, so a decoder MUST
+validate all levels in work proportional to their size and without recursion
+that follows the input. The NFC check uses the real Unicode normalization
+algorithm; a character newer than the implementation's Unicode data counts as
+an ordinary starter. The decoder does not accept unknown fields and never falls
 back to the development text parser. Bytes used as identifiers obey the ASCII
 alphabet stated for that field. This is a hard fork from `nodo/0.8` text
 artifacts: v1 requires a new genesis and explicit activation, not a silent

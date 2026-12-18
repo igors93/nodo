@@ -90,6 +90,9 @@ jobs:
             --output-on-failure \
             --parallel $(nproc)
 
+      - name: Compare the v1 codec with the independent decoder
+        run: python3 scripts/verify_v1_vectors.py --probe build/cmake/nodo_v1_probe
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
@@ -511,10 +514,21 @@ jobs:
           name: nodo-coverage
           path: build/coverage.xml
 
-  fuzz-smoke:
-    name: Linux · network codec fuzz smoke
+  # ───────────────────────────────────────────────────────────────────────────
+  # Fuzzing (roadmap 2.11). Every decoder of untrusted input runs under
+  # libFuzzer with ASan, LSan and UBSan. Budget per run: ten targets, 60 s
+  # each, four at a time, with fixed time, memory and allocation limits per
+  # input (scripts/run_fuzzers.sh). The corpus is carried between runs.
+  # ───────────────────────────────────────────────────────────────────────────
+  fuzz:
+    name: Linux · Clang · Fuzzing (ASan + UBSan)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      FUZZ_SECONDS_PER_TARGET: 60
+      FUZZ_FLAGS: >-
+        -O1 -g -fno-omit-frame-pointer -D_GLIBCXX_ASSERTIONS
+        -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all
     steps:
       - uses: actions/checkout@v4
       - name: Install toolchain
@@ -527,15 +541,48 @@ jobs:
           mkdir -p "$HOME/.cache/nodo/blst/include" "$HOME/.cache/nodo/blst/lib"
           cp bindings/blst.h bindings/blst_aux.h "$HOME/.cache/nodo/blst/include/"
           cp libblst.a "$HOME/.cache/nodo/blst/lib/"
-      - name: Configure fuzz target
+      - name: Configure fuzz targets
         run: |
-          cmake -S . -B build/cmake-fuzz -DCMAKE_BUILD_TYPE=Debug \
+          cmake -S . -B build/cmake-fuzz -DCMAKE_BUILD_TYPE=None \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DBLST_ROOT="$HOME/.cache/nodo/blst" -DNODO_BUILD_FUZZERS=ON -DNODO_WARNINGS_AS_ERRORS=ON \
-            -DCMAKE_C_FLAGS="-fsanitize=address" \
-            -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address"
-      - name: Build and fuzz
+            -DCMAKE_C_FLAGS="$FUZZ_FLAGS" -DCMAKE_CXX_FLAGS="$FUZZ_FLAGS"
+      - name: Build fuzz targets
+        run: cmake --build build/cmake-fuzz --target nodo_fuzzers --parallel $(nproc)
+      - name: Restore corpus
+        uses: actions/cache@v4
+        with:
+          path: build/cmake-fuzz/fuzz-corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - name: Fuzz every target
+        run: bash scripts/run_fuzzers.sh build/cmake-fuzz "$FUZZ_SECONDS_PER_TARGET" 4
+      - name: Upload failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-findings
+          path: |
+            build/cmake-fuzz/fuzz-artifacts/
+            build/cmake-fuzz/fuzz-logs/
+          retention-days: 30
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # V1 vectors: the committed files must match their generators, and a second,
+  # standard-library-only implementation must accept and reject the same inputs.
+  # The comparison with the C++ codec runs in the Linux GCC job.
+  # ───────────────────────────────────────────────────────────────────────────
+  v1-vectors:
+    name: V1 conformance vectors
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python cryptography
+        run: sudo apt-get update -q && sudo apt-get install -y python3-cryptography
+      - name: Check that the published vectors are reproducible
         run: |
-          cmake --build build/cmake-fuzz --target nodo_fuzz_network_envelope nodo_fuzz_history_codecs --parallel $(nproc)
-          ./build/cmake-fuzz/nodo_fuzz_network_envelope -max_total_time=30
-          ./build/cmake-fuzz/nodo_fuzz_history_codecs -max_total_time=30
+          /usr/bin/python3 scripts/generate_v1_object_vectors.py --check
+          /usr/bin/python3 scripts/generate_v1_conformance_vectors.py --check
+      - name: Verify the vectors with the independent implementation
+        run: /usr/bin/python3 scripts/verify_v1_vectors.py

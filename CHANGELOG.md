@@ -6,6 +6,29 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ### Security
 
+- **Every decoder of untrusted input is fuzzed, and v1 has conformance vectors
+  (roadmap 2.11).** Ten libFuzzer targets run in CI under ASan, LSan and UBSan
+  with a fixed budget, and their seeds and regression inputs run in CTest on
+  every platform. They cover transactions, blocks, votes, quorum certificates,
+  network messages, encrypted frames, genesis documents, snapshots, archive
+  objects and JSON-RPC. New vectors publish v1 hashing, identities, signing
+  steps, all transaction, state, system-record and network payloads, and
+  inputs that must be rejected; a standard-library Python implementation
+  verifies them and is compared with the C++ codec. Problems found and fixed:
+  - nested double-proposal evidence took five times longer per level to
+    decode, so a 10 KB v1 object used seconds of CPU, and deep nesting
+    overflowed the stack; validation is now iterative and reads each level a
+    fixed number of times;
+  - account and domain counts in fast-sync snapshots, and entry counts in
+    state files, drove loops of up to 2^64-1 steps;
+  - list counts in the staking, governance and burn domains of a snapshot
+    reserved up to hundreds of gigabytes;
+  - encrypted frames and chain-status gossip accepted uppercase hex, and
+    ledger records, slashing evidence records, snapshot manifests and network
+    message types accepted input that did not re-encode to the same bytes;
+  - the v1 codec rejected valid NFC strings with combining marks, accepted
+    some that were not NFC, and could encode a block body with a system record
+    too large for its own decoder.
 - **Ordered, count-committed Merkle trees in development protocol `nodo/0.9`
   (roadmap 2.4).** The core tree keeps leaf order, uses the RFC 6962 split
   without odd-node duplication, separates leaf, node and root hash domains,

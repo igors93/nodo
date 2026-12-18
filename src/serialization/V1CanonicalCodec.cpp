@@ -1,9 +1,12 @@
 #include "serialization/V1CanonicalCodec.hpp"
 
+#include "serialization/UnicodeNfc.hpp"
+
 #include <openssl/evp.h>
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -34,6 +37,13 @@ constexpr std::size_t MAX_SUPPORTED_VERSIONS = 32U;
 constexpr std::size_t MAX_TX_INV_IDS = 128U;
 constexpr std::size_t MAX_EVIDENCE_INV_IDS = 64U;
 constexpr std::size_t MAX_PEER_EXCHANGE_RECORDS = 32U;
+// A nested record or leaf is its largest value plus its fixed fields, so that
+// every object the encoder accepts can also be decoded inside a container.
+constexpr std::size_t MAX_STATE_BYTES_VALUE = 262144U;
+constexpr std::size_t MAX_SYSTEM_RECORD_BYTES =
+    1U + 32U + 32U + 4U + MAX_STATE_BYTES_VALUE;
+constexpr std::size_t MAX_STATE_LEAF_BYTES =
+    1U + 4U + 64U + 4U + MAX_STATE_BYTES_VALUE;
 
 constexpr Digest ZERO_DIGEST{};
 
@@ -80,7 +90,7 @@ void validateUtf8NoNulNfc(std::string_view text) {
   const auto *bytes = reinterpret_cast<const unsigned char *>(text.data());
   const std::size_t len = text.size();
   std::size_t i = 0;
-  std::uint32_t prevCombiningClass = 0;
+  std::u32string codepoints;
   while (i < len) {
     const unsigned char b0 = bytes[i];
     if (b0 == 0x00U) {
@@ -146,17 +156,10 @@ void validateUtf8NoNulNfc(std::string_view text) {
       throw std::invalid_argument("invalid UTF-8 leading byte");
     }
 
-    // Reject Unicode NFC singleton exclusions and combining marks that
-    // canonically compose or violate canonical combining class order.
-    if ((codepoint >= 0x0300U && codepoint <= 0x036FU) ||
-        codepoint == 0x0340U || codepoint == 0x0341U || codepoint == 0x0343U ||
-        codepoint == 0x0344U || codepoint == 0x0374U || codepoint == 0x037EU ||
-        codepoint == 0x0387U || codepoint == 0x1F71U || codepoint == 0x2126U ||
-        codepoint == 0x212AU || codepoint == 0x212BU ||
-        (codepoint >= 0xF900U && codepoint <= 0xFAFFU)) {
-      throw std::invalid_argument("string is not in canonical Unicode NFC form");
-    }
-    (void)prevCombiningClass;
+    codepoints.push_back(static_cast<char32_t>(codepoint));
+  }
+  if (!isUnicodeNfc(codepoints)) {
+    throw std::invalid_argument("string is not in canonical Unicode NFC form");
   }
 }
 
@@ -1643,7 +1646,7 @@ V1CanonicalCodec::encodeSystemRecord(const SystemRecord &record) {
   if (record.tag < 1U || record.tag > 10U) {
     throw std::invalid_argument("unknown v1 system transition record tag");
   }
-  if (record.newValue.empty() || record.newValue.size() > 262144U) {
+  if (record.newValue.empty() || record.newValue.size() > MAX_STATE_BYTES_VALUE) {
     throw std::invalid_argument(
         "system transition new_value must contain 1..262144 bytes");
   }
@@ -1667,7 +1670,7 @@ V1CanonicalCodec::decodeSystemRecord(const std::vector<unsigned char> &bytes) {
   out.tag = cur.readU8();
   out.affectedId = cur.readDigest();
   out.previousValueHash = cur.readDigest();
-  out.newValue = cur.readBytes(262144U);
+  out.newValue = cur.readBytes(MAX_STATE_BYTES_VALUE);
   cur.requireExhausted();
   if (encodeSystemRecord(out) != bytes) {
     throw std::invalid_argument("noncanonical system transition record");
@@ -1677,50 +1680,40 @@ V1CanonicalCodec::decodeSystemRecord(const std::vector<unsigned char> &bytes) {
 
 // --- Kind 9: EVIDENCE ---
 
-std::vector<unsigned char>
-V1CanonicalCodec::encodeEvidence(const Evidence &evidence) {
+// DOUBLE_PROPOSAL evidence carries two complete proposals, and their bodies may
+// carry evidence again. The specification sets no nesting limit, so parsing an
+// object (its own fields and commitments) is separate from validating the
+// objects its evidence carries. The parse functions never look inside evidence,
+// and validateEvidence() walks all levels with a worklist: each level is read
+// a fixed number of times and the stack does not grow with the nesting.
+namespace {
+
+using Evidence = V1CanonicalCodec::Evidence;
+using Proposal = V1CanonicalCodec::Proposal;
+
+Proposal parseProposal(const std::vector<unsigned char> &bytes);
+
+std::vector<unsigned char> evidencePayloadBytes(const Evidence &evidence) {
+  if (evidence.kind != 1U && evidence.kind != 2U) {
+    throw std::invalid_argument("evidence kind must be 1 or 2");
+  }
   if (evidence.firstSignedObject >= evidence.secondSignedObject) {
     throw std::invalid_argument(
         "evidence signed objects must be distinct and strictly ordered");
   }
-  if (evidence.kind == 1U) {
-    const Vote v1 = decodeVote(evidence.firstSignedObject);
-    const Vote v2 = decodeVote(evidence.secondSignedObject);
-    if (v1.chainId != v2.chainId || v1.genesisHash != v2.genesisHash ||
-        v1.height != v2.height || v1.round != v2.round || v1.step != v2.step ||
-        v1.validatorId != v2.validatorId || v1.blockId == v2.blockId) {
-      throw std::invalid_argument(
-          "DOUBLE_VOTE evidence must carry two conflicting votes for the same "
-          "(chain, genesis, height, round, step, validator)");
-    }
-  } else if (evidence.kind == 2U) {
-    const Proposal p1 = decodeProposal(evidence.firstSignedObject);
-    const Proposal p2 = decodeProposal(evidence.secondSignedObject);
-    if (p1.header.chainId != p2.header.chainId ||
-        p1.header.genesisHash != p2.header.genesisHash ||
-        p1.header.height != p2.header.height ||
-        p1.header.round != p2.header.round ||
-        p1.header.proposer != p2.header.proposer ||
-        hashHeader(p1.header) == hashHeader(p2.header)) {
-      throw std::invalid_argument(
-          "DOUBLE_PROPOSAL evidence must carry two conflicting proposals for "
-          "the same (chain, genesis, height, round, proposer)");
-    }
-  } else {
-    throw std::invalid_argument("evidence kind must be 1 or 2");
-  }
-
   Buffer buf;
   buf.writeU8(evidence.kind);
   buf.writeBytes(evidence.firstSignedObject);
   buf.writeBytes(evidence.secondSignedObject);
-  return V1EncodingPrimitives::topLevel(Kind::EVIDENCE, buf.take());
+  return buf.take();
 }
 
-V1CanonicalCodec::Evidence
-V1CanonicalCodec::decodeEvidence(const std::vector<unsigned char> &bytes) {
-  const auto payload = unwrapTopLevel(Kind::EVIDENCE, bytes);
-  Cursor cur(payload);
+std::vector<unsigned char> evidenceBytes(const Evidence &evidence) {
+  return completeTopLevel(Kind::EVIDENCE, evidencePayloadBytes(evidence));
+}
+
+Evidence parseEvidencePayload(const std::vector<unsigned char> &bytes) {
+  Cursor cur(bytes);
   Evidence ev;
   ev.kind = cur.readU8();
   ev.firstSignedObject =
@@ -1728,16 +1721,72 @@ V1CanonicalCodec::decodeEvidence(const std::vector<unsigned char> &bytes) {
   ev.secondSignedObject =
       cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::PROPOSAL));
   cur.requireExhausted();
-  if (encodeEvidence(ev) != bytes) {
+  if (evidencePayloadBytes(ev) != bytes) {
     throw std::invalid_argument("noncanonical evidence encoding");
   }
   return ev;
 }
 
-// --- Kind 4: BLOCK_BODY ---
+void validateEvidence(std::vector<Evidence> pending) {
+  while (!pending.empty()) {
+    const Evidence evidence = std::move(pending.back());
+    pending.pop_back();
+    if (evidence.kind == 1U) {
+      const auto v1 = V1CanonicalCodec::decodeVote(evidence.firstSignedObject);
+      const auto v2 = V1CanonicalCodec::decodeVote(evidence.secondSignedObject);
+      if (v1.chainId != v2.chainId || v1.genesisHash != v2.genesisHash ||
+          v1.height != v2.height || v1.round != v2.round ||
+          v1.step != v2.step || v1.validatorId != v2.validatorId ||
+          v1.blockId == v2.blockId) {
+        throw std::invalid_argument(
+            "DOUBLE_VOTE evidence must carry two conflicting votes for the "
+            "same (chain, genesis, height, round, step, validator)");
+      }
+      continue;
+    }
+    Proposal p1 = parseProposal(evidence.firstSignedObject);
+    Proposal p2 = parseProposal(evidence.secondSignedObject);
+    if (p1.header.chainId != p2.header.chainId ||
+        p1.header.genesisHash != p2.header.genesisHash ||
+        p1.header.height != p2.header.height ||
+        p1.header.round != p2.header.round ||
+        p1.header.proposer != p2.header.proposer ||
+        V1CanonicalCodec::hashHeader(p1.header) ==
+            V1CanonicalCodec::hashHeader(p2.header)) {
+      throw std::invalid_argument(
+          "DOUBLE_PROPOSAL evidence must carry two conflicting proposals for "
+          "the same (chain, genesis, height, round, proposer)");
+    }
+    for (Proposal *proposal : {&p1, &p2}) {
+      std::move(proposal->body.evidence.begin(), proposal->body.evidence.end(),
+                std::back_inserter(pending));
+    }
+  }
+}
+
+} // namespace
 
 std::vector<unsigned char>
-V1CanonicalCodec::encodeBlockBodyPayload(const BlockBody &body) {
+V1CanonicalCodec::encodeEvidence(const Evidence &evidence) {
+  auto bytes = evidenceBytes(evidence);
+  validateEvidence({evidence});
+  return bytes;
+}
+
+V1CanonicalCodec::Evidence
+V1CanonicalCodec::decodeEvidence(const std::vector<unsigned char> &bytes) {
+  Evidence ev = parseEvidencePayload(unwrapTopLevel(Kind::EVIDENCE, bytes));
+  validateEvidence({ev});
+  return ev;
+}
+
+// --- Kind 4: BLOCK_BODY ---
+
+namespace {
+
+using BlockBody = V1CanonicalCodec::BlockBody;
+
+std::vector<unsigned char> blockBodyPayloadBytes(const BlockBody &body) {
   if (body.transactions.size() > MAX_BLOCK_TRANSACTIONS ||
       body.evidence.size() > MAX_BLOCK_EVIDENCE ||
       body.systemRecords.size() > MAX_BLOCK_SYSTEM_RECORDS) {
@@ -1748,7 +1797,7 @@ V1CanonicalCodec::encodeBlockBodyPayload(const BlockBody &body) {
   std::vector<Digest> txIds;
   txIds.reserve(body.transactions.size());
   for (const auto &tx : body.transactions) {
-    const auto txBytes = encodeTransaction(tx);
+    const auto txBytes = V1CanonicalCodec::encodeTransaction(tx);
     const Digest txId = V1EncodingPrimitives::hash("TXID", txBytes);
     if (std::find(txIds.begin(), txIds.end(), txId) != txIds.end()) {
       throw std::invalid_argument("duplicate transaction ID in block body");
@@ -1760,14 +1809,19 @@ V1CanonicalCodec::encodeBlockBodyPayload(const BlockBody &body) {
   buf.writeU32(static_cast<std::uint32_t>(body.evidence.size()));
   std::optional<Digest> prevEvId;
   for (const auto &ev : body.evidence) {
-    const auto evBytes = encodeEvidence(ev);
-    const Digest evId = V1EncodingPrimitives::hash("EVIDENCE", evBytes);
-    if (prevEvId.has_value() && !(*prevEvId < evId)) {
-      throw std::invalid_argument(
-          "block body evidence must be strictly sorted by evidence ID");
+    const auto evPayload = evidencePayloadBytes(ev);
+    // One proof has no order to check, and nested proofs are hashed once for
+    // every level above them, so skip the hash that nothing would read.
+    if (body.evidence.size() > 1) {
+      const Digest evId = V1EncodingPrimitives::hash(
+          "EVIDENCE", completeTopLevel(Kind::EVIDENCE, evPayload));
+      if (prevEvId.has_value() && !(*prevEvId < evId)) {
+        throw std::invalid_argument(
+            "block body evidence must be strictly sorted by evidence ID");
+      }
+      prevEvId = evId;
     }
-    prevEvId = evId;
-    buf.writeNested(unwrapTopLevel(Kind::EVIDENCE, evBytes));
+    buf.writeNested(evPayload);
   }
 
   buf.writeU32(static_cast<std::uint32_t>(body.systemRecords.size()));
@@ -1780,13 +1834,12 @@ V1CanonicalCodec::encodeBlockBodyPayload(const BlockBody &body) {
       throw std::invalid_argument(
           "block body system records must be strictly sorted by tag and affected_id");
     }
-    buf.writeNested(encodeSystemRecord(rec));
+    buf.writeNested(V1CanonicalCodec::encodeSystemRecord(rec));
   }
   return buf.take();
 }
 
-V1CanonicalCodec::BlockBody V1CanonicalCodec::decodeBlockBodyPayload(
-    const std::vector<unsigned char> &bytes) {
+BlockBody parseBlockBodyPayload(const std::vector<unsigned char> &bytes) {
   Cursor cur(bytes);
   BlockBody body;
   const std::uint32_t txCount =
@@ -1795,31 +1848,48 @@ V1CanonicalCodec::BlockBody V1CanonicalCodec::decodeBlockBodyPayload(
   for (std::uint32_t i = 0; i < txCount; ++i) {
     const auto txBytes = cur.readBytes(
         V1EncodingPrimitives::maxObjectBytes(Kind::TRANSACTION));
-    body.transactions.push_back(
-        decodeTransaction(completeTopLevel(Kind::TRANSACTION, txBytes)));
+    body.transactions.push_back(V1CanonicalCodec::decodeTransaction(
+        completeTopLevel(Kind::TRANSACTION, txBytes)));
   }
 
   const std::uint32_t evCount =
       cur.readListCount(MAX_BLOCK_EVIDENCE, 4U + 8U);
   body.evidence.reserve(evCount);
   for (std::uint32_t i = 0; i < evCount; ++i) {
-    const auto evBytes =
-        cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::EVIDENCE));
-    body.evidence.push_back(
-        decodeEvidence(completeTopLevel(Kind::EVIDENCE, evBytes)));
+    // The cap covers the complete object, including its eight-byte prefix.
+    body.evidence.push_back(parseEvidencePayload(
+        cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::EVIDENCE) -
+                      TOP_LEVEL_PREFIX_SIZE)));
   }
 
   const std::uint32_t sysCount =
       cur.readListCount(MAX_BLOCK_SYSTEM_RECORDS, 4U + 1U);
   body.systemRecords.reserve(sysCount);
   for (std::uint32_t i = 0; i < sysCount; ++i) {
-    const auto recBytes = cur.readBytes(65536U);
-    body.systemRecords.push_back(decodeSystemRecord(recBytes));
+    const auto recBytes = cur.readBytes(MAX_SYSTEM_RECORD_BYTES);
+    body.systemRecords.push_back(
+        V1CanonicalCodec::decodeSystemRecord(recBytes));
   }
   cur.requireExhausted();
-  if (encodeBlockBodyPayload(body) != bytes) {
+  if (blockBodyPayloadBytes(body) != bytes) {
     throw std::invalid_argument("noncanonical block body payload");
   }
+  return body;
+}
+
+} // namespace
+
+std::vector<unsigned char>
+V1CanonicalCodec::encodeBlockBodyPayload(const BlockBody &body) {
+  auto bytes = blockBodyPayloadBytes(body);
+  validateEvidence(body.evidence);
+  return bytes;
+}
+
+V1CanonicalCodec::BlockBody V1CanonicalCodec::decodeBlockBodyPayload(
+    const std::vector<unsigned char> &bytes) {
+  BlockBody body = parseBlockBodyPayload(bytes);
+  validateEvidence(body.evidence);
   return body;
 }
 
@@ -2042,8 +2112,9 @@ namespace {
 
 void validateHeaderAndBodyCommitments(
     const V1CanonicalCodec::Header &header,
-    const V1CanonicalCodec::BlockBody &body) {
-  const auto fullBodyBytes = V1CanonicalCodec::encodeBlockBody(body);
+    const V1CanonicalCodec::BlockBody &body,
+    const std::vector<unsigned char> &bodyPayload) {
+  const auto fullBodyBytes = completeTopLevel(Kind::BLOCK_BODY, bodyPayload);
   if (header.bodyBytes != fullBodyBytes.size()) {
     throw std::invalid_argument(
         "header.body_bytes does not match canonical BlockBody byte length");
@@ -2063,7 +2134,7 @@ void validateHeaderAndBodyCommitments(
   std::vector<std::vector<unsigned char>> evLeaves;
   evLeaves.reserve(body.evidence.size());
   for (const auto &ev : body.evidence) {
-    evLeaves.push_back(V1CanonicalCodec::encodeEvidence(ev));
+    evLeaves.push_back(evidenceBytes(ev));
   }
   if (header.evidenceRoot !=
       V1EncodingPrimitives::merkleRoot("evidence", evLeaves)) {
@@ -2072,14 +2143,12 @@ void validateHeaderAndBodyCommitments(
   }
 }
 
-} // namespace
-
-std::vector<unsigned char>
-V1CanonicalCodec::encodeProposalUnsignedPreimage(const Proposal &proposal) {
+std::vector<unsigned char> proposalPreimageBytes(const Proposal &proposal) {
   if (proposal.header.height == 0) {
     throw std::invalid_argument("proposal header height must be positive");
   }
-  validateHeaderAndBodyCommitments(proposal.header, proposal.body);
+  const auto bodyPayload = blockBodyPayloadBytes(proposal.body);
+  validateHeaderAndBodyCommitments(proposal.header, proposal.body, bodyPayload);
   if (proposal.validRound.has_value() != proposal.validPrevoteQc.has_value()) {
     throw std::invalid_argument(
         "proposal valid_round and valid_prevote_qc must have matching presence");
@@ -2095,8 +2164,8 @@ V1CanonicalCodec::encodeProposalUnsignedPreimage(const Proposal &proposal) {
     }
   }
   Buffer buf;
-  buf.writeNested(encodeHeaderPayload(proposal.header));
-  buf.writeNested(encodeBlockBodyPayload(proposal.body));
+  buf.writeNested(V1CanonicalCodec::encodeHeaderPayload(proposal.header));
+  buf.writeNested(bodyPayload);
   if (proposal.validRound.has_value()) {
     buf.writeU8(1U);
     buf.writeU64(*proposal.validRound);
@@ -2105,16 +2174,16 @@ V1CanonicalCodec::encodeProposalUnsignedPreimage(const Proposal &proposal) {
   }
   if (proposal.validPrevoteQc.has_value()) {
     buf.writeU8(1U);
-    buf.writeNested(encodeQuorumCertificatePayload(*proposal.validPrevoteQc));
+    buf.writeNested(V1CanonicalCodec::encodeQuorumCertificatePayload(
+        *proposal.validPrevoteQc));
   } else {
     buf.writeU8(0U);
   }
   return V1EncodingPrimitives::topLevel(Kind::PROPOSAL, buf.take());
 }
 
-std::vector<unsigned char>
-V1CanonicalCodec::encodeProposal(const Proposal &proposal) {
-  auto payload = encodeProposalUnsignedPreimage(proposal);
+std::vector<unsigned char> proposalBytes(const Proposal &proposal) {
+  auto payload = proposalPreimageBytes(proposal);
   payload.insert(payload.end(), proposal.signature.begin(),
                  proposal.signature.end());
   if (payload.size() >
@@ -2124,27 +2193,50 @@ V1CanonicalCodec::encodeProposal(const Proposal &proposal) {
   return payload;
 }
 
-V1CanonicalCodec::Proposal
-V1CanonicalCodec::decodeProposal(const std::vector<unsigned char> &bytes) {
+Proposal parseProposal(const std::vector<unsigned char> &bytes) {
   const auto payload = unwrapTopLevel(Kind::PROPOSAL, bytes);
   Cursor cur(payload);
   Proposal prop;
-  prop.header = decodeHeaderPayload(
+  prop.header = V1CanonicalCodec::decodeHeaderPayload(
       cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::HEADER)));
-  prop.body = decodeBlockBodyPayload(
+  prop.body = parseBlockBodyPayload(
       cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::BLOCK_BODY)));
   if (cur.readBool()) {
     prop.validRound = cur.readU64();
   }
   if (cur.readBool()) {
-    prop.validPrevoteQc = decodeQuorumCertificatePayload(cur.readBytes(
-        V1EncodingPrimitives::maxObjectBytes(Kind::QUORUM_CERTIFICATE)));
+    prop.validPrevoteQc =
+        V1CanonicalCodec::decodeQuorumCertificatePayload(cur.readBytes(
+            V1EncodingPrimitives::maxObjectBytes(Kind::QUORUM_CERTIFICATE)));
   }
   prop.signature = cur.readSignature();
   cur.requireExhausted();
-  if (encodeProposal(prop) != bytes) {
+  if (proposalBytes(prop) != bytes) {
     throw std::invalid_argument("noncanonical proposal encoding");
   }
+  return prop;
+}
+
+} // namespace
+
+std::vector<unsigned char>
+V1CanonicalCodec::encodeProposalUnsignedPreimage(const Proposal &proposal) {
+  auto bytes = proposalPreimageBytes(proposal);
+  validateEvidence(proposal.body.evidence);
+  return bytes;
+}
+
+std::vector<unsigned char>
+V1CanonicalCodec::encodeProposal(const Proposal &proposal) {
+  auto bytes = proposalBytes(proposal);
+  validateEvidence(proposal.body.evidence);
+  return bytes;
+}
+
+V1CanonicalCodec::Proposal
+V1CanonicalCodec::decodeProposal(const std::vector<unsigned char> &bytes) {
+  Proposal prop = parseProposal(bytes);
+  validateEvidence(prop.body.evidence);
   return prop;
 }
 
@@ -2167,7 +2259,8 @@ std::vector<unsigned char> V1CanonicalCodec::encodeFinalizedArtifact(
     throw std::invalid_argument(
         "finalized artifact header height must be positive");
   }
-  validateHeaderAndBodyCommitments(artifact.header, artifact.body);
+  const auto bodyPayload = blockBodyPayloadBytes(artifact.body);
+  validateHeaderAndBodyCommitments(artifact.header, artifact.body, bodyPayload);
 
   std::vector<std::vector<unsigned char>> receiptLeaves;
   receiptLeaves.reserve(artifact.receipts.size());
@@ -2211,7 +2304,7 @@ std::vector<unsigned char> V1CanonicalCodec::encodeFinalizedArtifact(
 
   Buffer buf;
   buf.writeNested(encodeHeaderPayload(artifact.header));
-  buf.writeNested(encodeBlockBodyPayload(artifact.body));
+  buf.writeNested(bodyPayload);
   buf.writeU32(static_cast<std::uint32_t>(artifact.receipts.size()));
   for (const auto &rcpt : artifact.receipts) {
     buf.writeNested(unwrapTopLevel(Kind::RECEIPT, encodeReceipt(rcpt)));
@@ -2223,6 +2316,7 @@ std::vector<unsigned char> V1CanonicalCodec::encodeFinalizedArtifact(
     buf.writeU8(0U);
   }
   buf.writeNested(encodeQuorumCertificatePayload(artifact.finalQc));
+  validateEvidence(artifact.body.evidence);
   return V1EncodingPrimitives::topLevel(Kind::FINALIZED_ARTIFACT, buf.take());
 }
 
@@ -2233,7 +2327,7 @@ V1CanonicalCodec::FinalizedArtifact V1CanonicalCodec::decodeFinalizedArtifact(
   FinalizedArtifact art;
   art.header = decodeHeaderPayload(
       cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::HEADER)));
-  art.body = decodeBlockBodyPayload(
+  art.body = parseBlockBodyPayload(
       cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::BLOCK_BODY)));
   const std::uint32_t rcptCount = cur.readListCount(MAX_LIST_ELEMENTS, 4U + 8U);
   art.receipts.reserve(rcptCount);
@@ -2779,7 +2873,7 @@ V1CanonicalCodec::decodeStateLeaf(const std::vector<unsigned char> &bytes) {
   StateLeaf leaf;
   leaf.domain = cur.readU8();
   leaf.key = cur.readBytes(64U);
-  leaf.valueBytes = cur.readBytes(262144U);
+  leaf.valueBytes = cur.readBytes(MAX_STATE_BYTES_VALUE);
   cur.requireExhausted();
   leaf.decodedValue = decodeStateValue(leaf.domain, leaf.key, leaf.valueBytes);
   if (encodeStateLeaf(leaf) != bytes) {
@@ -2857,7 +2951,7 @@ V1CanonicalCodec::StateSnapshot V1CanonicalCodec::decodeStateSnapshot(
       cur.readListCount(MAX_LIST_ELEMENTS, 4U + 37U);
   snap.stateLeaves.reserve(leafCount);
   for (std::uint32_t i = 0; i < leafCount; ++i) {
-    snap.stateLeaves.push_back(decodeStateLeaf(cur.readBytes(262144U)));
+    snap.stateLeaves.push_back(decodeStateLeaf(cur.readBytes(MAX_STATE_LEAF_BYTES)));
   }
 
   const std::uint32_t qcCount = cur.readListCount(MAX_LIST_ELEMENTS, 4U + 50U);

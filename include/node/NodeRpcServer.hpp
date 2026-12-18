@@ -2,6 +2,7 @@
 #define NODO_NODE_NODE_RPC_SERVER_HPP
 
 #include "node/HealthCheckService.hpp"
+#include "node/HttpRequestParser.hpp"
 #include "node/JsonRpcServer.hpp"
 #include "node/LightClientService.hpp"
 #include "node/NodeEventBus.hpp"
@@ -87,8 +88,10 @@ class NodeDataDirectoryConfig;
 class NodeRpcServer {
 public:
   static constexpr std::uint16_t DEFAULT_PORT = 8545;
-  static constexpr std::size_t MAX_REQUEST_LEN = 65536;
-  static constexpr std::size_t MAX_HEADER_LEN = 16384;
+  static constexpr std::size_t MAX_REQUEST_LEN =
+      HttpRequestParser::MAX_REQUEST_LEN;
+  static constexpr std::size_t MAX_HEADER_LEN =
+      HttpRequestParser::MAX_HEADER_LEN;
   static constexpr std::uint32_t MAX_REQUESTS_PER_WINDOW = 3000;
   static constexpr std::uint64_t RATE_LIMIT_WINDOW_SECONDS = 60;
 

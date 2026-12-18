@@ -1,0 +1,201 @@
+#ifndef NODO_FUZZ_V1_CHECKS_HPP
+#define NODO_FUZZ_V1_CHECKS_HPP
+
+#include "FuzzSupport.hpp"
+
+#include "serialization/V1CanonicalCodec.hpp"
+
+#include <optional>
+#include <variant>
+
+// Protocol v1 rules (docs/spec/protocol-v1.md, ADR 0008) that every accepted
+// object must satisfy. They are restated here from the specification instead
+// of reusing the codec's own validation, so a weakened codec check is found.
+namespace nodo::fuzz {
+
+using V1 = serialization::V1CanonicalCodec;
+using V1Primitives = serialization::V1EncodingPrimitives;
+
+inline bool strictlySorted(const std::vector<V1::Digest> &ids) {
+  for (std::size_t index = 1; index < ids.size(); ++index) {
+    if (!(ids[index - 1] < ids[index])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline void checkV1Rules(const V1::Transaction &tx) {
+  constexpr const char *kName = "v1 transaction";
+  require(tx.type >= 1 && tx.type <= 13, kName, "type is outside 1..13");
+  require(tx.nonce > 0 && tx.expiryHeight > 0, kName,
+          "nonce and expiry height must be positive");
+  require(tx.inputLots.size() <= 128 && strictlySorted(tx.inputLots), kName,
+          "input lots must be sorted, unique and at most 128");
+  if (V1::verifyTransactionSignature(tx)) {
+    V1::Transaction changed = tx;
+    changed.signature[0] ^= 1U;
+    require(!V1::verifyTransactionSignature(changed), kName,
+            "a changed signature must not verify");
+    changed = tx;
+    changed.genesisHash[0] ^= 1U;
+    require(!V1::verifyTransactionSignature(changed), kName,
+            "a signature must not be valid on another chain");
+  }
+}
+
+inline void checkV1Rules(const V1::Vote &vote) {
+  constexpr const char *kName = "v1 vote";
+  require(vote.height > 0 && vote.voteTime > 0, kName,
+          "height and time must be positive");
+  require(vote.step == 1 || vote.step == 2, kName, "step is outside 1..2");
+}
+
+inline void checkV1Rules(const V1::QuorumCertificate &qc) {
+  constexpr const char *kName = "v1 quorum certificate";
+  require(qc.height > 0 && (qc.step == 1 || qc.step == 2), kName,
+          "height or step is out of range");
+  require(!qc.votes.empty() && qc.votes.size() <= 1024, kName,
+          "vote count is outside 1..1024");
+  require(qc.totalWeight > 0 &&
+              qc.requiredWeight == qc.totalWeight - (qc.totalWeight - 1) / 3,
+          kName, "required weight is not floor(2W/3)+1");
+  require(qc.signedWeight >= qc.requiredWeight &&
+              qc.signedWeight <= qc.totalWeight,
+          kName, "signed weight does not reach quorum");
+  for (std::size_t index = 0; index < qc.votes.size(); ++index) {
+    const V1::Vote &vote = qc.votes[index];
+    checkV1Rules(vote);
+    require(vote.height == qc.height && vote.round == qc.round &&
+                vote.step == qc.step && vote.blockId == qc.blockId,
+            kName, "a vote is for another target");
+    require(index == 0 ||
+                qc.votes[index - 1].validatorId < vote.validatorId,
+            kName, "voters must be sorted and unique");
+  }
+}
+
+inline void checkV1Rules(const V1::BlockBody &body) {
+  constexpr const char *kName = "v1 block body";
+  require(body.transactions.size() <= 4096 && body.evidence.size() <= 32 &&
+              body.systemRecords.size() <= 4096,
+          kName, "a list exceeds its cap");
+  for (const V1::Transaction &tx : body.transactions) {
+    checkV1Rules(tx);
+  }
+}
+
+inline void checkV1Rules(const V1::Header &header) {
+  require(header.time > 0 && header.protocolVersion > 0 &&
+              header.nextProtocolVersion >= header.protocolVersion,
+          "v1 header", "time or protocol version is out of range");
+}
+
+inline void checkV1Commitments(const V1::Header &header,
+                               const V1::BlockBody &body) {
+  constexpr const char *kName = "v1 header commitments";
+  checkV1Rules(header);
+  checkV1Rules(body);
+  const Bytes bodyBytes = V1::encodeBlockBody(body);
+  require(header.bodyBytes == bodyBytes.size() &&
+              header.bodyRoot == V1Primitives::hash("BODY", bodyBytes),
+          kName, "the header does not commit to its body");
+  std::vector<Bytes> transactions;
+  for (const V1::Transaction &tx : body.transactions) {
+    transactions.push_back(V1::encodeTransaction(tx));
+  }
+  require(header.txRoot == V1Primitives::merkleRoot("tx", transactions), kName,
+          "the transaction root does not match");
+}
+
+inline void checkV1Rules(const V1::Proposal &proposal) {
+  checkV1Commitments(proposal.header, proposal.body);
+  require(proposal.validRound.has_value() ==
+              proposal.validPrevoteQc.has_value(),
+          "v1 proposal", "valid round and prevote QC must come together");
+  if (proposal.validPrevoteQc.has_value()) {
+    checkV1Rules(*proposal.validPrevoteQc);
+    require(proposal.validPrevoteQc->step == 1 &&
+                *proposal.validRound < proposal.header.round,
+            "v1 proposal", "proof of lock is not from an earlier prevote");
+  }
+}
+
+inline void checkV1Rules(const V1::FinalizedArtifact &artifact) {
+  checkV1Commitments(artifact.header, artifact.body);
+  checkV1Rules(artifact.finalQc);
+  require(artifact.finalQc.step == 2 &&
+              artifact.finalQc.blockId ==
+                  std::optional<V1::Digest>(V1::hashHeader(artifact.header)),
+          "v1 finalized artifact", "the final QC is for another block");
+}
+
+inline void checkV1Rules(const V1::StateSnapshot &snapshot) {
+  constexpr const char *kName = "v1 state snapshot";
+  std::vector<Bytes> leaves;
+  for (const V1::StateLeaf &leaf : snapshot.stateLeaves) {
+    leaves.push_back(V1::encodeStateLeaf(leaf));
+  }
+  require(snapshot.stateRoot == V1Primitives::merkleRoot("state", leaves),
+          kName, "the state root does not match its leaves");
+  require(!snapshot.finalityPath.empty() &&
+              snapshot.finalityPath.back().step == 2 &&
+              snapshot.finalityPath.back().blockId ==
+                  std::optional<V1::Digest>(snapshot.headerId),
+          kName, "the finality path does not end at the snapshot header");
+}
+
+inline void checkV1Rules(const V1::NetworkEnvelope &envelope) {
+  require(envelope.type >= 1 && envelope.type <= 21, "v1 network envelope",
+          "message type is outside 1..21");
+  require(envelope.payloadHash ==
+              V1Primitives::hash("NET-PAYLOAD", envelope.payloadBytes),
+          "v1 network envelope", "the payload hash does not match");
+}
+
+// The remaining kinds carry no rule beyond canonical encoding here.
+template <typename Other> void checkV1Rules(const Other &) {}
+
+// Decodes any of the 14 top-level kinds. `only` keeps a target on its kind.
+inline void checkV1TopLevel(const Bytes &bytes,
+                            std::optional<V1::Kind> only = std::nullopt) {
+  constexpr const char *kName = "V1CanonicalCodec::decodeTopLevel";
+  // The kind is the last two bytes of the eight-byte prefix.
+  if (only.has_value() && bytes.size() >= 8 &&
+      bytes[7] != static_cast<unsigned char>(*only)) {
+    return;
+  }
+  const auto object = canonical(
+      kName, bytes, [&] { return V1::decodeTopLevel(bytes); },
+      [](const auto &value) { return V1::encodeTopLevel(value); });
+
+  // The stage gate guards every pipeline entry: it must answer, never throw.
+  const auto gate = decode("V1CanonicalCodec::verifyCanonicalObjectForStage",
+                           [&] {
+                             return V1::verifyCanonicalObjectForStage(
+                                 V1::PipelineStage::SYNC, bytes,
+                                 V1::ValidatorSet{});
+                           });
+  require(gate.has_value(), "V1CanonicalCodec::verifyCanonicalObjectForStage",
+          "the gate must fail closed without throwing");
+  if (!object.has_value()) {
+    require(!*gate, kName, "the gate passed an undecodable object");
+    return;
+  }
+
+  require(bytes.size() <= V1Primitives::maxObjectBytes(object->kind), kName,
+          "an accepted object exceeds its byte cap");
+  std::visit([](const auto &value) { checkV1Rules(value); }, object->object);
+
+  Bytes changed = bytes;
+  changed.push_back(0);
+  require(!decode(kName, [&] { return V1::decodeTopLevel(changed); }), kName,
+          "a trailing byte was accepted");
+  changed.resize(bytes.size() - 1);
+  require(!decode(kName, [&] { return V1::decodeTopLevel(changed); }), kName,
+          "a truncated object was accepted");
+}
+
+} // namespace nodo::fuzz
+
+#endif

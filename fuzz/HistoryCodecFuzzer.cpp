@@ -1,50 +1,59 @@
+#include "FuzzSupport.hpp"
+
 #include "archive/ArchivalChallenge.hpp"
 #include "archive/ArchivalProof.hpp"
 #include "archive/ArchiveProvider.hpp"
 #include "archive/ArchiveSegment.hpp"
-#include "node/history/FinalizedStateCheckpoint.hpp"
-#include "node/history/FullProtocolStateSnapshot.hpp"
 #include "node/history/HistorySyncMessages.hpp"
 
-#include <cstddef>
-#include <cstdint>
-#include <exception>
-#include <vector>
+namespace {
 
-// Every decoder that reads untrusted bounded-history input (ADR 0013). The
-// first byte selects the decoder; malformed input must only ever throw.
+constexpr std::size_t kMaxProofBytes = 1U << 20U;
+
+} // namespace
+
+// Bounded-history and archival objects (ADR 0014). Checkpoints and state
+// snapshots belong to the snapshot target.
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
                                       std::size_t size) {
-  if (size < 1 || size > 1 << 20) {
+  using namespace nodo;
+  const auto input = fuzz::select(data, size, 5);
+  if (!input.has_value()) {
     return 0;
   }
-  const std::vector<unsigned char> bytes(data + 1, data + size);
-  try {
-    switch (data[0] % 7) {
-    case 0:
-      (void)nodo::node::FinalizedStateCheckpoint::decode(bytes);
-      break;
-    case 1:
-      (void)nodo::node::FullProtocolStateSnapshot::decode(bytes, 1 << 20);
-      break;
-    case 2:
-      (void)nodo::archive::ArchiveSegmentCommitment::decode(bytes);
-      break;
-    case 3:
-      (void)nodo::archive::ArchivalChallenge::decode(bytes);
-      break;
-    case 4:
-      (void)nodo::archive::ArchivalProof::decode(bytes, 1 << 20);
-      break;
-    case 5:
-      (void)nodo::archive::ArchiveProviderRegistration::decode(bytes);
-      break;
-    default:
-      (void)nodo::node::HistorySyncCodec::decode(bytes);
-      break;
-    }
-  } catch (const std::exception &) {
-    // Expected for malformed input; crashes and memory errors are not.
+  const fuzz::Bytes bytes = input->bytes();
+  const auto encode = [](const auto &value) { return value.encode(); };
+
+  switch (input->selector) {
+  case 0:
+    (void)fuzz::canonical(
+        "HistorySyncCodec::decode", bytes,
+        [&] { return node::HistorySyncCodec::decode(bytes); },
+        [](const auto &value) { return node::HistorySyncCodec::encode(value); });
+    break;
+  case 1:
+    (void)fuzz::canonical(
+        "ArchiveSegmentCommitment::decode", bytes,
+        [&] { return archive::ArchiveSegmentCommitment::decode(bytes); },
+        encode);
+    break;
+  case 2:
+    (void)fuzz::canonical(
+        "ArchivalChallenge::decode", bytes,
+        [&] { return archive::ArchivalChallenge::decode(bytes); }, encode);
+    break;
+  case 3:
+    (void)fuzz::canonical(
+        "ArchivalProof::decode", bytes,
+        [&] { return archive::ArchivalProof::decode(bytes, kMaxProofBytes); },
+        encode);
+    break;
+  default:
+    (void)fuzz::canonical(
+        "ArchiveProviderRegistration::decode", bytes,
+        [&] { return archive::ArchiveProviderRegistration::decode(bytes); },
+        encode);
+    break;
   }
   return 0;
 }

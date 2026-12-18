@@ -61,6 +61,19 @@ std::int64_t parseI64(const std::string &value, const std::string &field) {
   return static_cast<std::int64_t>(parsed);
 }
 
+// A count is untrusted until the document is known to hold that many entries:
+// every account or domain needs its own fields, so a larger count is refused
+// before any loop or allocation uses it.
+std::uint64_t parseCount(const serialization::KeyValueFileDocument &document,
+                         const std::string &field,
+                         std::uint64_t fieldsPerEntry) {
+  const std::uint64_t count = parseU64(document.requireField(field), field);
+  if (count > document.fields().size() / fieldsPerEntry) {
+    throw std::invalid_argument("count exceeds the snapshot fields: " + field);
+  }
+  return count;
+}
+
 std::vector<core::AccountState>
 sortedAccounts(std::vector<core::AccountState> accounts) {
   std::sort(
@@ -262,8 +275,7 @@ FastSyncSnapshot FastSyncSnapshot::deserialize(const std::string &serialized) {
   const serialization::KeyValueFileDocument doc =
       serialization::KeyValueFileCodec::parse(serialized, SCHEMA_VERSION);
 
-  const std::uint64_t accountCount =
-      parseU64(doc.requireField("accountCount"), "accountCount");
+  const std::uint64_t accountCount = parseCount(doc, "accountCount", 3);
 
   std::set<std::string> allowed = {"genesisConfigId", "chainId",
                                    "networkName",     "blockHeight",
@@ -281,7 +293,7 @@ FastSyncSnapshot FastSyncSnapshot::deserialize(const std::string &serialized) {
   std::uint64_t domainCount = 0;
   allowed.insert("domainCount");
   if (doc.hasField("domainCount")) {
-    domainCount = parseU64(doc.requireField("domainCount"), "domainCount");
+    domainCount = parseCount(doc, "domainCount", 2);
     for (std::uint64_t i = 0; i < domainCount; ++i) {
       const std::string prefix = "domain." + std::to_string(i) + ".";
       allowed.insert(prefix + "name");

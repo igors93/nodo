@@ -536,9 +536,13 @@ std::optional<LedgerRecord> LedgerRecord::deserialize(const std::string& text) {
     }
 
     try {
-        return LedgerRecord::fromPersistedFields(
+        LedgerRecord record = LedgerRecord::fromPersistedFields(
             *parsedId, type, sourceId, payload, *parsedPayloadHash, timestamp
         );
+        // The field scan above tolerates extra, repeated or reordered fields
+        // and trailing digits or text; only the canonical text is accepted.
+        if (record.serialize() != text) return std::nullopt;
+        return record;
     } catch (...) {
         return std::nullopt;
     }

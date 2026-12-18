@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -24,6 +26,24 @@ struct DiscoveryPeerInfo {
   bool isValid() const;
   std::string serialize() const;
   static DiscoveryPeerInfo deserialize(const std::string &serialized);
+};
+
+// One UDP discovery message with every field validated. The sender host is not
+// part of the message: the receiver takes it from the socket.
+struct DiscoveryDatagram {
+  enum class Type { PING, PONG, FIND_NODE, NEIGHBORS };
+
+  static constexpr std::size_t MAX_NEIGHBORS = 8;
+
+  Type type = Type::PING;
+  std::string senderId;
+  std::uint16_t senderUdpPort = 0;
+  std::uint16_t senderTcpPort = 0;
+  std::string targetId;                     // FIND_NODE only
+  std::vector<DiscoveryPeerInfo> neighbors; // NEIGHBORS only
+
+  // Returns nullopt for malformed or unsupported messages.
+  static std::optional<DiscoveryDatagram> parse(const std::string &message);
 };
 
 /*

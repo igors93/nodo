@@ -57,7 +57,47 @@ void testUdpDiscovery() {
   std::cout << "Kademlia UDP discovery network tests passed\n";
 }
 
+void testDatagramParsing() {
+  const std::string sender =
+      ";senderId=node-a;senderUdpPort=9001;senderTcpPort=8001";
+  const auto parse = [](const std::string &body) {
+    return DiscoveryDatagram::parse("KADEMLIA_MSG{" + body + "}");
+  };
+
+  const auto ping = parse("type=PING" + sender);
+  assert(ping.has_value() && ping->senderId == "node-a" &&
+         ping->senderUdpPort == 9001 && ping->senderTcpPort == 8001);
+  const auto find = parse("type=FIND_NODE" + sender + ";targetId=node-b");
+  assert(find.has_value() && find->targetId == "node-b");
+  assert(parse("type=NEIGHBORS" + sender + ";neighbors=")->neighbors.empty());
+
+  std::string neighbors;
+  for (std::size_t count = 1; count <= DiscoveryDatagram::MAX_NEIGHBORS + 1;
+       ++count) {
+    neighbors += (count == 1 ? "" : ",") + std::string("node-b|127.0.0.1|1|2");
+    const auto datagram =
+        parse("type=NEIGHBORS" + sender + ";neighbors=" + neighbors);
+    assert(datagram.has_value() ==
+           (count <= DiscoveryDatagram::MAX_NEIGHBORS));
+    assert(!datagram.has_value() || datagram->neighbors.size() == count);
+  }
+
+  for (const std::string &malformed :
+       {std::string(), "type=PING" + std::string(), "type=STORE" + sender,
+        "type=PING" + sender + ";extra=1", "type=PING;type=PONG" + sender,
+        "type=FIND_NODE" + sender, "type=FIND_NODE" + sender + ";targetId=a b",
+        "type=NEIGHBORS" + sender + ";neighbors=,",
+        "type=NEIGHBORS" + sender + ";neighbors=node-b|127.0.0.1|0|2",
+        std::string("type=PING;senderId=node-a;senderUdpPort=0;"
+                    "senderTcpPort=1")}) {
+    assert(!parse(malformed).has_value());
+  }
+  assert(!DiscoveryDatagram::parse("").has_value());
+  std::cout << "Discovery datagram parsing tests passed\n";
+}
+
 int main() {
+  testDatagramParsing();
   testRoutingTable();
   testUdpDiscovery();
   std::cout << "All DiscoveryService tests passed\n";

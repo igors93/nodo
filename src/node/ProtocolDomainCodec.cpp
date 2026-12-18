@@ -17,6 +17,19 @@ namespace {
 constexpr std::size_t MAX_DOMAIN_CODEC_FIELD_BYTES = 16 * 1024 * 1024;
 constexpr const char *DOMAIN_CODEC_VERSION = "NODO_PROTOCOL_DOMAIN_CODEC_V3";
 
+// Smallest wire size of one list element: its fixed-width fields plus a
+// four-byte length per string. Counts above what the input can hold are
+// refused before any memory is reserved for them.
+constexpr std::size_t MIN_BURN_BYTES = 4 * 4 + 3 * 8;
+constexpr std::size_t MIN_STAKE_ACCOUNT_BYTES = 4 + 2 * 8 + 2;
+constexpr std::size_t MIN_STAKE_POSITION_BYTES = 2 * 4 + 12 * 8 + 4;
+constexpr std::size_t MIN_STAKE_LIFECYCLE_BYTES = 7 * 4 + 8 * 8;
+constexpr std::size_t MIN_PARAMETER_CHANGE_BYTES = 4 * 4 + 2 * 8;
+constexpr std::size_t MIN_GOVERNANCE_VOTE_BYTES = 3 * 4 + 3 * 8;
+constexpr std::size_t MIN_GOVERNANCE_PROPOSAL_BYTES = 10 * 4 + 24 * 8 + 2 * 4 + 2;
+constexpr std::size_t MIN_VALIDATOR_BYTES = 7 * 4 + 6 * 8;
+constexpr std::size_t MIN_PENALTY_BYTES = 6 * 4 + 3 * 8;
+
 std::vector<unsigned char> hexToBytesStrict(const std::string &encodedHex,
                                             const char *domainName) {
   try {
@@ -79,7 +92,7 @@ void writeBurns(serialization::CanonicalWriter &writer,
 
 std::vector<economics::BurnRecord>
 readBurns(serialization::CanonicalReader &reader) {
-  const std::uint32_t count = reader.readUInt32();
+  const std::uint32_t count = reader.readCount(MIN_BURN_BYTES);
   std::vector<economics::BurnRecord> burns;
   burns.reserve(count);
   for (std::uint32_t i = 0; i < count; ++i) {
@@ -173,7 +186,7 @@ void writeStaking(serialization::CanonicalWriter &writer,
 }
 
 StakingRegistry readStaking(serialization::CanonicalReader &reader) {
-  const std::uint32_t accountCount = reader.readUInt32();
+  const std::uint32_t accountCount = reader.readCount(MIN_STAKE_ACCOUNT_BYTES);
   std::map<std::string, economics::StakeAccount> accounts;
   for (std::uint32_t i = 0; i < accountCount; ++i) {
     const std::string address = reader.readString();
@@ -193,7 +206,7 @@ StakingRegistry readStaking(serialization::CanonicalReader &reader) {
     }
   }
 
-  const std::uint32_t positionCount = reader.readUInt32();
+  const std::uint32_t positionCount = reader.readCount(MIN_STAKE_POSITION_BYTES);
   std::vector<StakePositionView> positions;
   positions.reserve(positionCount);
   for (std::uint32_t i = 0; i < positionCount; ++i) {
@@ -221,7 +234,8 @@ StakingRegistry readStaking(serialization::CanonicalReader &reader) {
     positions.push_back(std::move(view));
   }
 
-  const std::uint32_t lifecycleCount = reader.readUInt32();
+  const std::uint32_t lifecycleCount =
+      reader.readCount(MIN_STAKE_LIFECYCLE_BYTES);
   std::vector<StakeLifecycleRecord> lifecycle;
   lifecycle.reserve(lifecycleCount);
   for (std::uint32_t i = 0; i < lifecycleCount; ++i) {
@@ -426,7 +440,7 @@ readProposal(serialization::CanonicalReader &reader) {
   record.treasuryBalanceBeforeExecution =
       utils::Amount::fromRawUnits(reader.readInt64());
 
-  const std::uint32_t voteCount = reader.readUInt32();
+  const std::uint32_t voteCount = reader.readCount(MIN_GOVERNANCE_VOTE_BYTES);
   record.votes.reserve(voteCount);
   for (std::uint32_t i = 0; i < voteCount; ++i) {
     GovernanceExecutor::GovernanceVoteInfo vote;
@@ -470,21 +484,22 @@ void writeGovernance(serialization::CanonicalWriter &writer,
 }
 
 GovernanceExecutor readGovernance(serialization::CanonicalReader &reader) {
-  const std::uint32_t appliedCount = reader.readUInt32();
+  const std::uint32_t appliedCount = reader.readCount(MIN_PARAMETER_CHANGE_BYTES);
   std::vector<GovernanceParameterChange> applied;
   applied.reserve(appliedCount);
   for (std::uint32_t i = 0; i < appliedCount; ++i) {
     applied.push_back(readParameterChange(reader));
   }
 
-  const std::uint32_t pendingCount = reader.readUInt32();
+  const std::uint32_t pendingCount = reader.readCount(MIN_PARAMETER_CHANGE_BYTES);
   std::vector<GovernanceParameterChange> pending;
   pending.reserve(pendingCount);
   for (std::uint32_t i = 0; i < pendingCount; ++i) {
     pending.push_back(readParameterChange(reader));
   }
 
-  const std::uint32_t proposalCount = reader.readUInt32();
+  const std::uint32_t proposalCount =
+      reader.readCount(MIN_GOVERNANCE_PROPOSAL_BYTES);
   std::vector<GovernanceExecutor::ProposalRecord> proposals;
   proposals.reserve(proposalCount);
   for (std::uint32_t i = 0; i < proposalCount; ++i) {
@@ -531,7 +546,7 @@ void writeValidators(serialization::CanonicalWriter &writer,
 }
 
 core::ValidatorRegistry readValidators(serialization::CanonicalReader &reader) {
-  const std::uint32_t count = reader.readUInt32();
+  const std::uint32_t count = reader.readCount(MIN_VALIDATOR_BYTES);
   core::ValidatorRegistry registry;
   for (std::uint32_t i = 0; i < count; ++i) {
     const std::string validatorAddress = reader.readString();
@@ -594,7 +609,7 @@ void writeSlashing(serialization::CanonicalWriter &writer,
 
 consensus::ValidatorPenaltyLedger
 readSlashing(serialization::CanonicalReader &reader) {
-  const std::uint32_t count = reader.readUInt32();
+  const std::uint32_t count = reader.readCount(MIN_PENALTY_BYTES);
   consensus::ValidatorPenaltyLedger ledger;
   for (std::uint32_t i = 0; i < count; ++i) {
     const std::string penaltyId = reader.readString();

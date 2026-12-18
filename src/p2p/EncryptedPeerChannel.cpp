@@ -35,10 +35,10 @@ bool isHex(const std::string& value) {
     }
 
     for (const char character : value) {
+        // Lowercase only: a frame has exactly one spelling.
         const bool hex =
             (character >= '0' && character <= '9') ||
-            (character >= 'a' && character <= 'f') ||
-            (character >= 'A' && character <= 'F');
+            (character >= 'a' && character <= 'f');
         if (!hex) {
             return false;
         }
@@ -66,9 +66,6 @@ unsigned char hexValue(char character) {
     }
     if (character >= 'a' && character <= 'f') {
         return static_cast<unsigned char>(10 + character - 'a');
-    }
-    if (character >= 'A' && character <= 'F') {
-        return static_cast<unsigned char>(10 + character - 'A');
     }
     throw std::invalid_argument("Invalid hex character.");
 }

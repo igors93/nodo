@@ -355,8 +355,10 @@ SlashingEvidenceRecord SlashingEvidenceRecord::deserialize(
         parseI64Strict(fields.at("createdAt"), "createdAt")
     );
 
-    if (!record.isValid()) {
-        throw std::invalid_argument("Serialized slashing evidence record is invalid.");
+    if (!record.isValid() || record.serialize() != serialized) {
+        throw std::invalid_argument(
+            "Serialized slashing evidence record is invalid or non-canonical."
+        );
     }
 
     return record;

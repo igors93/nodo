@@ -50,7 +50,8 @@ std::optional<ChainStatusMessage> ChainStatusGossipCodec::decode(
             serialization::ProtocolMessageCodec::decodeChainStatusMessage(
                 crypto::hexDecode(encoded)
             );
-        if (!status.isValid()) {
+        // One spelling per status: uppercase hex is refused.
+        if (!status.isValid() || encode(status) != payload) {
             return std::nullopt;
         }
         return status;

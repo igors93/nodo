@@ -140,6 +140,83 @@ DiscoveryPeerInfo DiscoveryPeerInfo::deserialize(const std::string& serialized) 
     return peer;
 }
 
+// DiscoveryDatagram Implementation
+std::optional<DiscoveryDatagram> DiscoveryDatagram::parse(
+    const std::string& message
+) {
+    if (message.size() < 14 ||
+        message.rfind("KADEMLIA_MSG{", 0) != 0 ||
+        message.back() != '}') {
+        return std::nullopt;
+    }
+
+    std::map<std::string, std::string> fields;
+    if (!parseDiscoveryFields(message.substr(13, message.size() - 14), fields)) {
+        return std::nullopt;
+    }
+
+    const auto type = fields.find("type");
+    if (type == fields.end()) {
+        return std::nullopt;
+    }
+
+    DiscoveryDatagram datagram;
+    bool exactFields = false;
+    if (type->second == "PING" || type->second == "PONG") {
+        datagram.type = type->second == "PING" ? Type::PING : Type::PONG;
+        exactFields = hasExactDiscoveryFields(
+            fields, {"type", "senderId", "senderUdpPort", "senderTcpPort"});
+    } else if (type->second == "FIND_NODE") {
+        datagram.type = Type::FIND_NODE;
+        exactFields = hasExactDiscoveryFields(
+            fields,
+            {"type", "senderId", "senderUdpPort", "senderTcpPort", "targetId"});
+    } else if (type->second == "NEIGHBORS") {
+        datagram.type = Type::NEIGHBORS;
+        exactFields = hasExactDiscoveryFields(
+            fields,
+            {"type", "senderId", "senderUdpPort", "senderTcpPort", "neighbors"});
+    }
+    if (!exactFields) {
+        return std::nullopt;
+    }
+
+    datagram.senderId = fields.at("senderId");
+    if (!isSafeDiscoveryScalar(datagram.senderId, 160) ||
+        !parseDiscoveryPort(fields.at("senderUdpPort"), datagram.senderUdpPort) ||
+        !parseDiscoveryPort(fields.at("senderTcpPort"), datagram.senderTcpPort)) {
+        return std::nullopt;
+    }
+
+    if (datagram.type == Type::FIND_NODE) {
+        datagram.targetId = fields.at("targetId");
+        if (!isSafeDiscoveryScalar(datagram.targetId, 160)) {
+            return std::nullopt;
+        }
+    }
+
+    if (datagram.type == Type::NEIGHBORS && !fields.at("neighbors").empty()) {
+        const std::string& neighbors = fields.at("neighbors");
+        if (neighbors.front() == ',' || neighbors.back() == ',') {
+            return std::nullopt;
+        }
+        std::stringstream stream(neighbors);
+        std::string serializedPeer;
+        while (std::getline(stream, serializedPeer, ',')) {
+            if (datagram.neighbors.size() >= MAX_NEIGHBORS) {
+                return std::nullopt;
+            }
+            DiscoveryPeerInfo peer =
+                DiscoveryPeerInfo::deserialize(serializedPeer);
+            if (!peer.isValid()) {
+                return std::nullopt;
+            }
+            datagram.neighbors.push_back(std::move(peer));
+        }
+    }
+    return datagram;
+}
+
 // DiscoveryService Implementation
 DiscoveryService::DiscoveryService(
     const std::string& localNodeId,
@@ -359,100 +436,26 @@ void DiscoveryService::handleReceive(const asio::error_code& ec, std::size_t byt
     try {
         std::string message(m_recvBuffer.data(), bytesTransferred);
 
-        const auto processMessage = [&]() {
-            // Parse message envelope
-            if (message.size() < 14 ||
-                message.rfind("KADEMLIA_MSG{", 0) != 0 ||
-                message.back() != '}') {
-                return;
-            }
-
-            std::string body = message.substr(13, message.size() - 14);
-            std::map<std::string, std::string> fields;
-            if (!parseDiscoveryFields(body, fields)) {
-                return;
-            }
-
-            const auto typeIt = fields.find("type");
-            if (typeIt == fields.end()) {
-                return;
-            }
-            const std::string& type = typeIt->second;
-            const bool isBasicMessage = type == "PING" || type == "PONG";
-            const bool isFindNode = type == "FIND_NODE";
-            const bool isNeighbors = type == "NEIGHBORS";
-            if ((!isBasicMessage && !isFindNode && !isNeighbors) ||
-                (isBasicMessage && !hasExactDiscoveryFields(
-                    fields,
-                    {"type", "senderId", "senderUdpPort", "senderTcpPort"}
-                )) ||
-                (isFindNode && !hasExactDiscoveryFields(
-                    fields,
-                    {"type", "senderId", "senderUdpPort", "senderTcpPort", "targetId"}
-                )) ||
-                (isNeighbors && !hasExactDiscoveryFields(
-                    fields,
-                    {"type", "senderId", "senderUdpPort", "senderTcpPort", "neighbors"}
-                ))) {
-                return;
-            }
-
-            std::uint16_t senderUdpPort = 0;
-            std::uint16_t senderTcpPort = 0;
-            if (!parseDiscoveryPort(fields.at("senderUdpPort"), senderUdpPort) ||
-                !parseDiscoveryPort(fields.at("senderTcpPort"), senderTcpPort)) {
-                return;
-            }
-
-            const std::string& senderId = fields.at("senderId");
-            const std::string senderHost = m_recvEndpoint.address().to_string();
-            const DiscoveryPeerInfo sender{
-                senderId, senderHost, senderTcpPort, senderUdpPort, 0
-            };
-            if (senderId == m_localNodeId || !sender.isValid()) {
-                return;
-            }
-
-            std::vector<DiscoveryPeerInfo> neighbors;
-            if (isFindNode && !isSafeDiscoveryScalar(fields.at("targetId"), 160)) {
-                return;
-            }
-            if (isNeighbors && !fields.at("neighbors").empty()) {
-                if (fields.at("neighbors").front() == ',' ||
-                    fields.at("neighbors").back() == ',') {
-                    return;
-                }
-                std::stringstream neighborStream(fields.at("neighbors"));
-                std::string serializedPeer;
-                while (std::getline(neighborStream, serializedPeer, ',')) {
-                    if (neighbors.size() >= 8) {
-                        return;
-                    }
-                    DiscoveryPeerInfo peer =
-                        DiscoveryPeerInfo::deserialize(serializedPeer);
-                    if (!peer.isValid()) {
-                        return;
-                    }
-                    neighbors.push_back(std::move(peer));
-                }
-            }
-
+        const std::optional<DiscoveryDatagram> datagram =
+            DiscoveryDatagram::parse(message);
+        const std::string senderHost = m_recvEndpoint.address().to_string();
+        if (datagram.has_value() && datagram->senderId != m_localNodeId &&
+            isSafeDiscoveryScalar(senderHost, 255)) {
             // Promote only senders of fully validated, supported messages.
-            addPeer(senderId, senderHost, senderTcpPort, senderUdpPort);
+            addPeer(datagram->senderId, senderHost, datagram->senderTcpPort,
+                    datagram->senderUdpPort);
 
-            if (type == "PING") {
+            if (datagram->type == DiscoveryDatagram::Type::PING) {
                 sendPong(m_recvEndpoint);
-            } else if (type == "FIND_NODE") {
-                auto closest = findClosestPeers(fields.at("targetId"), 8);
-                sendNeighbors(m_recvEndpoint, closest);
-            } else if (type == "NEIGHBORS") {
-                for (const DiscoveryPeerInfo& peer : neighbors) {
-                    addPeer(peer.peerId, peer.host, peer.tcpPort, peer.udpPort);
-                }
+            } else if (datagram->type == DiscoveryDatagram::Type::FIND_NODE) {
+                sendNeighbors(m_recvEndpoint,
+                              findClosestPeers(datagram->targetId,
+                                               DiscoveryDatagram::MAX_NEIGHBORS));
             }
-        };
-
-        processMessage();
+            for (const DiscoveryPeerInfo& peer : datagram->neighbors) {
+                addPeer(peer.peerId, peer.host, peer.tcpPort, peer.udpPort);
+            }
+        }
     } catch (...) {
         // Ignore malformed messages safely
     }

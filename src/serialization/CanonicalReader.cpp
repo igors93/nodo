@@ -127,6 +127,19 @@ crypto::Hash256 CanonicalReader::readHash() {
     return crypto::Hash256(value);
 }
 
+std::uint32_t CanonicalReader::readCount(
+    std::size_t minElementBytes
+) {
+    if (minElementBytes == 0) {
+        throw std::invalid_argument("CanonicalReader element size must be positive.");
+    }
+    const std::uint32_t count = readUInt32();
+    if (count > remaining() / minElementBytes) {
+        throw std::runtime_error("Canonical list count exceeds the remaining input.");
+    }
+    return count;
+}
+
 std::size_t CanonicalReader::position() const {
     return m_position;
 }

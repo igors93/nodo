@@ -53,7 +53,7 @@ p2p::NetworkMessageType decodeMessageType(
 ) {
     if (value > static_cast<std::uint32_t>(
             p2p::NetworkMessageType::SLASHING_EVIDENCE_RESPONSE)) {
-        return p2p::NetworkMessageType::UNKNOWN;
+        throw std::runtime_error("Unknown canonical network message type.");
     }
 
     return static_cast<p2p::NetworkMessageType>(value);

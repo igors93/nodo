@@ -312,17 +312,79 @@ if(TEST node_CrossPlatformRealTcpHandshakeTests)
         PROPERTIES RUN_SERIAL TRUE TIMEOUT 90)
 endif()
 
+# Fuzz targets for every decoder that reads untrusted input (roadmap 2.11).
+# Each source in fuzz/ defines one target. All compilers build one replay
+# executable that runs the seeds and the regression inputs in CTest; Clang
+# additionally builds one libFuzzer executable per target.
+set(NODO_FUZZ_TARGETS
+    transaction:TransactionFuzzer
+    block:BlockFuzzer
+    vote:VoteFuzzer
+    quorum_certificate:QuorumCertificateFuzzer
+    network_message:NetworkMessageFuzzer
+    encrypted_frame:EncryptedFrameFuzzer
+    genesis:GenesisFuzzer
+    snapshot:SnapshotFuzzer
+    history:HistoryCodecFuzzer
+    json_rpc:JsonRpcFuzzer
+)
+set(NODO_FUZZ_SEEDS "${CMAKE_CURRENT_BINARY_DIR}/fuzz-seeds")
+
 option(NODO_BUILD_FUZZERS "Build libFuzzer targets (Clang only)" OFF)
-if(NODO_BUILD_FUZZERS)
-    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        message(FATAL_ERROR "NODO_BUILD_FUZZERS requires Clang")
-    endif()
-    add_executable(nodo_fuzz_network_envelope fuzz/NetworkEnvelopeFuzzer.cpp)
-    target_link_libraries(nodo_fuzz_network_envelope PRIVATE nodo_core)
-    target_compile_options(nodo_fuzz_network_envelope PRIVATE -fsanitize=fuzzer,address)
-    target_link_options(nodo_fuzz_network_envelope PRIVATE -fsanitize=fuzzer,address)
-    add_executable(nodo_fuzz_history_codecs fuzz/HistoryCodecFuzzer.cpp)
-    target_link_libraries(nodo_fuzz_history_codecs PRIVATE nodo_core)
-    target_compile_options(nodo_fuzz_history_codecs PRIVATE -fsanitize=fuzzer,address)
-    target_link_options(nodo_fuzz_history_codecs PRIVATE -fsanitize=fuzzer,address)
+set(NODO_FUZZ_ENGINE "-fsanitize=fuzzer" CACHE STRING
+    "Linker flag or library that provides the fuzzing engine")
+if(NODO_BUILD_FUZZERS AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "NODO_BUILD_FUZZERS requires Clang")
 endif()
+
+# Writes a fresh corpus of valid objects built by the production code, so
+# seeds never go stale when a development format version changes.
+add_executable(nodo_fuzz_seeds fuzz/SeedGenerator.cpp)
+target_link_libraries(nodo_fuzz_seeds PRIVATE nodo_core nlohmann_json::nlohmann_json)
+nodo_copy_mingw_runtime_dlls(nodo_fuzz_seeds)
+add_test(NAME fuzz_GenerateSeeds
+    COMMAND nodo_fuzz_seeds "${CMAKE_CURRENT_SOURCE_DIR}" "${NODO_FUZZ_SEEDS}")
+set_tests_properties(fuzz_GenerateSeeds PROPERTIES FIXTURES_SETUP nodo_fuzz_seeds)
+
+# Accept/reject decisions of the v1 codec, compared with the independent
+# Python decoder by scripts/verify_v1_vectors.py --probe.
+add_executable(nodo_v1_probe fuzz/V1Probe.cpp)
+target_link_libraries(nodo_v1_probe PRIVATE nodo_core)
+nodo_copy_mingw_runtime_dlls(nodo_v1_probe)
+
+add_executable(nodo_fuzz_replay fuzz/ReplayMain.cpp)
+nodo_copy_mingw_runtime_dlls(nodo_fuzz_replay)
+
+if(NODO_BUILD_FUZZERS)
+    add_custom_target(nodo_fuzzers DEPENDS nodo_fuzz_seeds)
+endif()
+
+foreach(NODO_FUZZ_ENTRY ${NODO_FUZZ_TARGETS})
+    string(REPLACE ":" ";" NODO_FUZZ_ENTRY "${NODO_FUZZ_ENTRY}")
+    list(GET NODO_FUZZ_ENTRY 0 NODO_FUZZ_NAME)
+    list(GET NODO_FUZZ_ENTRY 1 NODO_FUZZ_SOURCE)
+
+    add_library(nodo_fuzz_object_${NODO_FUZZ_NAME} OBJECT fuzz/${NODO_FUZZ_SOURCE}.cpp)
+    target_compile_definitions(nodo_fuzz_object_${NODO_FUZZ_NAME}
+        PRIVATE "LLVMFuzzerTestOneInput=nodo_fuzz_${NODO_FUZZ_NAME}")
+    target_link_libraries(nodo_fuzz_object_${NODO_FUZZ_NAME}
+        PRIVATE nodo_core nlohmann_json::nlohmann_json)
+    target_link_libraries(nodo_fuzz_replay PRIVATE nodo_fuzz_object_${NODO_FUZZ_NAME})
+
+    add_test(NAME fuzz_Replay_${NODO_FUZZ_NAME}
+        COMMAND nodo_fuzz_replay ${NODO_FUZZ_NAME}
+            "${NODO_FUZZ_SEEDS}/${NODO_FUZZ_NAME}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/regressions/${NODO_FUZZ_NAME}")
+    # The timeout is part of the check: hostile input must also be refused fast.
+    set_tests_properties(fuzz_Replay_${NODO_FUZZ_NAME} PROPERTIES
+        FIXTURES_REQUIRED nodo_fuzz_seeds
+        TIMEOUT 120)
+
+    if(NODO_BUILD_FUZZERS)
+        add_executable(nodo_fuzz_${NODO_FUZZ_NAME} fuzz/${NODO_FUZZ_SOURCE}.cpp)
+        target_link_libraries(nodo_fuzz_${NODO_FUZZ_NAME}
+            PRIVATE nodo_core nlohmann_json::nlohmann_json ${NODO_FUZZ_ENGINE})
+        add_dependencies(nodo_fuzzers nodo_fuzz_${NODO_FUZZ_NAME})
+    endif()
+endforeach()
+target_link_libraries(nodo_fuzz_replay PRIVATE nodo_core)

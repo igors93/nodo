@@ -551,16 +551,24 @@ State State::deserialize(
     const serialization::KeyValueFileDocument doc =
         serialization::KeyValueFileCodec::parse(serialized, kStateSchemaId);
 
-    const std::uint64_t accountCount =
-        parseU64Strict(doc.requireField("accountCount"), "accountCount");
-    const std::uint64_t mintRecordCount =
-        parseU64Strict(doc.requireField("mintRecordCount"), "mintRecordCount");
+    // Every entry needs at least one field, so a larger count is refused
+    // before any loop runs on it.
+    const auto parseCount = [&doc](const std::string& field) {
+        const std::uint64_t count =
+            parseU64Strict(doc.requireField(field), field);
+        if (count > doc.fields().size()) {
+            throw std::invalid_argument(
+                "State snapshot count exceeds its fields: " + field);
+        }
+        return count;
+    };
+    const std::uint64_t accountCount = parseCount("accountCount");
+    const std::uint64_t mintRecordCount = parseCount("mintRecordCount");
     const std::uint64_t rewardRecordCount =
-        parseU64Strict(doc.requireField("genesisRewardRecordCount"), "genesisRewardRecordCount");
-    const std::uint64_t coinLotCount =
-        parseU64Strict(doc.requireField("coinLotCount"), "coinLotCount");
+        parseCount("genesisRewardRecordCount");
+    const std::uint64_t coinLotCount = parseCount("coinLotCount");
     const std::uint64_t appliedTransactionCount =
-        parseU64Strict(doc.requireField("appliedTransactionCount"), "appliedTransactionCount");
+        parseCount("appliedTransactionCount");
 
     std::set<std::string> allowed = {
         "currentBlockIndex",

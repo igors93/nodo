@@ -37,6 +37,10 @@ public:
     std::vector<unsigned char> readBytes();
     // Fixed-width field written by CanonicalWriter::writeHash.
     crypto::Hash256 readHash();
+    // Element count of a list. A count is untrusted: it is refused unless that
+    // many elements of at least minElementBytes each still fit in the input, so
+    // callers may reserve memory for it.
+    std::uint32_t readCount(std::size_t minElementBytes);
 
     std::size_t position() const;
     std::size_t remaining() const;

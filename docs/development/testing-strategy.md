@@ -10,8 +10,12 @@ in Release test binaries.
 
 CI builds with warnings treated as errors and checks Linux GCC/Clang, Windows
 MinGW, and macOS. Linux also runs ASan/UBSan, TSan concurrency tests, a
-coverage-report subset, static analysis, and a short network-codec libFuzzer
-smoke run. `scripts/check_markdown_links.py` checks local documentation links.
+coverage-report subset, static analysis, and ten libFuzzer targets that cover
+every decoder of untrusted input, 60 seconds each under ASan, LSan and UBSan
+with fixed limits per input ([how to run them](../getting-started/testing.md#fuzzing)).
+The published v1 vectors are regenerated, verified by an independent Python
+implementation and compared with the C++ codec.
+`scripts/check_markdown_links.py` checks local documentation links.
 The cross-platform authenticated real-TCP handshake test runs on Windows too;
 the longer process-isolated multi-validator scenarios use POSIX `fork` and run
 on Linux and macOS.

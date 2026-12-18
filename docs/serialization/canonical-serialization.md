@@ -16,6 +16,13 @@ deserialize(serialize(object)).serialize() == serialize(object)
 
 If the round trip fails, the input must be rejected.
 
+A decoder must also treat every count in its input as untrusted: refuse a count
+that the remaining input cannot hold before using it for a loop or an
+allocation. `CanonicalReader::readCount` does this for binary formats.
+Decoding must not recurse, or repeat work, for each level of nesting an
+attacker can choose. The [fuzz targets](../getting-started/testing.md#fuzzing)
+check these rules for every decoder of untrusted input.
+
 ## Text format rule
 
 Current development serialization uses strict deterministic text for many protocol objects.

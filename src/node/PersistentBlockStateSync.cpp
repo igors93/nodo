@@ -789,9 +789,13 @@ PersistentSnapshotSyncManifest::deserialize(const std::string &serialized) {
   const std::int64_t createdAt =
       parseI64Strict(requireField(fields, "createdAt"), "createdAt");
 
-  return PersistentSnapshotSyncManifest(sourcePeerId, snapshotHeight,
-                                        snapshotBlockHash, snapshotStateRoot,
-                                        snapshotDigest, createdAt);
+  PersistentSnapshotSyncManifest manifest(sourcePeerId, snapshotHeight,
+                                          snapshotBlockHash, snapshotStateRoot,
+                                          snapshotDigest, createdAt);
+  if (manifest.serialize() != serialized) {
+    throw std::invalid_argument("Snapshot sync manifest is not canonical.");
+  }
+  return manifest;
 }
 
 std::string persistentSyncPlanStatusToString(PersistentSyncPlanStatus status) {

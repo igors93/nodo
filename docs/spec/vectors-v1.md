@@ -16,6 +16,33 @@ Run `python scripts/generate_v1_object_vectors.py --check` from the repository
 root to independently regenerate and verify them (requires the Python
 `cryptography` package).
 
+The [conformance vectors](v1-conformance-vectors.json) let an implementation
+check each part on its own. They are generated without any node code by
+`scripts/generate_v1_conformance_vectors.py`.
+
+| Section | Content |
+| --- | --- |
+| `hashes` | `H(domain, input)` digests |
+| `merkle_roots` | Roots of all four kinds, from empty to unbalanced trees |
+| `identities` | Account, validator and peer IDs of four public keys |
+| `object_ids` | Domain, and resulting ID, of each of the 14 top-level objects |
+| `signatures` | For all six signing domains: preimage, digest, secret seed, public key and Ed25519 signature |
+| `invalid_signatures` | High S, wrong or unknown domain, wrong key, other chain, unhashed preimage, changed R |
+| `transactions` | A signed transaction and ID for all 13 types and all five governance actions |
+| `state_leaves` | A leaf and value hash for all 13 state domains |
+| `system_records` | A record and ID for all ten tags |
+| `network_messages` | A signed envelope for all 21 message types |
+| `invalid` | Inputs a decoder MUST reject, each with the rule it breaks |
+
+All secret seeds in these files are public test values. Never use them.
+
+`python scripts/verify_v1_vectors.py` checks both files with a second
+implementation that uses only the Python standard library: its own strict
+decoder for every schema and its own RFC 8032 verifier. It shares no code with
+the generators or the node, so it can serve as a reference for a new client.
+Passing `--probe build/cmake/nodo_v1_probe` compares its decisions with the
+C++ codec on mutated inputs.
+
 | Input | Canonical bytes / SHA-256 digest |
 | --- | --- |
 | `u16(1)` | `0001` |
