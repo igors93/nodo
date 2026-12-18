@@ -1,5 +1,6 @@
 #include "serialization/V1CanonicalCodec.hpp"
 
+#include "economics/V1ResourceFee.hpp"
 #include "serialization/UnicodeNfc.hpp"
 
 #include <openssl/evp.h>
@@ -22,17 +23,20 @@ using PrivateKeyBytes = V1CanonicalCodec::PrivateKeyBytes;
 using SignatureBytes = V1CanonicalCodec::SignatureBytes;
 using Int128 = V1CanonicalCodec::Int128;
 using Kind = V1CanonicalCodec::Kind;
+using Meter = economics::V1ResourceFee;
 
 constexpr std::size_t MAX_LIST_ELEMENTS =
     V1EncodingPrimitives::kMaxListElements;
 constexpr std::size_t TOP_LEVEL_PREFIX_SIZE = 8U;
 constexpr std::size_t MAX_STRING_BYTES = 65536U;
-constexpr std::size_t MAX_TX_INPUT_LOTS = 128U;
+constexpr std::size_t MAX_TX_INPUT_LOTS = Meter::kMaxInputLots;
 constexpr std::size_t MAX_POSITION_LOTS = 256U;
-constexpr std::size_t MAX_RECEIPT_EFFECT_IDS = 256U;
-constexpr std::size_t MAX_BLOCK_TRANSACTIONS = 4096U;
-constexpr std::size_t MAX_BLOCK_EVIDENCE = 32U;
-constexpr std::size_t MAX_BLOCK_SYSTEM_RECORDS = 4096U;
+constexpr std::size_t MAX_RECEIPT_EFFECT_IDS = Meter::kMaxEffects;
+constexpr std::size_t MAX_BLOCK_TRANSACTIONS = Meter::kMaxTransactionsPerBlock;
+constexpr std::size_t MAX_BLOCK_EVIDENCE = Meter::kMaxEvidencePerBlock;
+constexpr std::size_t MAX_BLOCK_SYSTEM_RECORDS = Meter::kMaxSystemRecordsPerBlock;
+constexpr std::size_t MAX_RECEIPTS =
+    MAX_BLOCK_TRANSACTIONS + MAX_BLOCK_SYSTEM_RECORDS;
 constexpr std::size_t MAX_QC_VOTES = 1024U;
 constexpr std::size_t MAX_VALIDATOR_SET_ENTRIES = 1024U;
 constexpr std::size_t MAX_SUPPORTED_VERSIONS = 32U;
@@ -45,6 +49,7 @@ constexpr std::size_t MAX_STATE_BYTES_VALUE = 262144U;
 constexpr std::size_t UPGRADE_VALUE_BYTES = 2U + 2U + 5U * 32U + 1U;
 constexpr std::size_t MAX_SYSTEM_RECORD_BYTES =
     1U + 32U + 32U + 4U + UPGRADE_VALUE_BYTES;
+static_assert(MAX_SYSTEM_RECORD_BYTES + 4 == Meter::kUpgradeRecordBytes);
 constexpr std::size_t MAX_STATE_LEAF_BYTES =
     1U + 4U + 64U + 4U + MAX_STATE_BYTES_VALUE;
 
@@ -60,6 +65,11 @@ bool isV1SigningDomain(std::string_view domain) noexcept {
          domain == "SIGN/HANDSHAKE" || domain == "SIGN/PEER";
 }
 
+Meter::Parameters resources(const V1CanonicalCodec::ParameterSet &p) {
+  return {p.maxTxBytes, p.maxBlockBytes, p.maxTxUnits, p.maxBlockUnits,
+          p.feeBase, p.feePerUnit};
+}
+
 bool validStaticGovernanceParameter(std::uint8_t tag,
                                     std::uint64_t value) noexcept {
   switch (tag) {
@@ -68,13 +78,15 @@ bool validStaticGovernanceParameter(std::uint8_t tag,
   case 2U: // fee_per_unit
     return value > 0;
   case 3U: // max_tx_bytes
-    return value >= 256U && value <= 262144U;
+    return value >= Meter::kMinTxBytes && value <= Meter::kMaxTxBytes;
   case 4U: // max_block_bytes; relation to max_tx_bytes is state-dependent
-    return value >= 16384U && value <= 1048576U;
+    return value >= Meter::kMinTxBytes + Meter::kBodyOverhead &&
+           value <= Meter::kMaxBodyBytes;
   case 5U: // max_tx_units
-    return value >= 2048U && value <= 4194304U;
+    return value >= Meter::kMinTxBytes + Meter::kTxUnitOverhead &&
+           value <= Meter::kMaxTxUnits;
   case 6U: // max_block_units
-    return value >= 5000000U && value <= 16777216U;
+    return value >= Meter::kMinBlockUnits && value <= Meter::kMaxBlockUnits;
   case 7U: // max_treasury_spend_per_epoch
     return value > 0;
   default:
@@ -1126,18 +1138,8 @@ V1CanonicalCodec::encodeParameterSetPayload(const ParameterSet &params) {
       params.weakSubjectivitySeconds > 14U * 24U * 60U * 60U ||
       params.doubleVoteSlashBps == 0 || params.doubleVoteSlashBps > 10000U ||
       params.doubleProposalSlashBps == 0 ||
-      params.doubleProposalSlashBps > 10000U || params.maxTxBytes < 256U ||
-      params.maxTxBytes > 262144U || params.maxBlockBytes < 16384U ||
-      params.maxBlockBytes > 1048576U ||
-      static_cast<std::uint64_t>(params.maxBlockBytes) <
-          static_cast<std::uint64_t>(params.maxTxBytes) + 16U ||
-      params.maxBlockUnits < 5000000U ||
-      params.maxBlockUnits > 16777216U ||
-      params.maxTxUnits <
-          static_cast<std::uint64_t>(params.maxTxBytes) + 2048U ||
-      params.maxTxUnits > 4194304U ||
-      params.maxTxUnits > params.maxBlockUnits / 2U ||
-      params.feePerUnit == 0 ||
+      params.doubleProposalSlashBps > 10000U ||
+      !Meter::validParameters(resources(params)) ||
       params.minProposalDeposit == 0 ||
       params.maxTreasurySpendPerEpoch == 0 ||
       params.treasuryTimelockEpochs == 0 ||
@@ -1151,13 +1153,6 @@ V1CanonicalCodec::encodeParameterSetPayload(const ParameterSet &params) {
   if (epochDuration < 86400U || epochDuration > 604800U) {
     throw std::invalid_argument(
         "parameter set epoch duration L*T must be within 86400..604800 seconds");
-  }
-  const unsigned __int128 maximumFee =
-      static_cast<unsigned __int128>(params.feeBase) +
-      static_cast<unsigned __int128>(params.feePerUnit) * params.maxTxUnits;
-  if (maximumFee > std::numeric_limits<std::uint64_t>::max()) {
-    throw std::invalid_argument(
-        "parameter set maximum transaction fee overflows u64");
   }
   Buffer buf;
   buf.writeU64(params.epochLengthBlocks);
@@ -1226,6 +1221,32 @@ V1CanonicalCodec::ParameterSet
 V1CanonicalCodec::decodeParameterSet(const std::vector<unsigned char> &bytes) {
   const auto payload = unwrapTopLevel(Kind::PARAMETER_SET, bytes);
   return decodeParameterSetPayload(payload);
+}
+
+V1CanonicalCodec::ParameterSet V1CanonicalCodec::applyParameterChange(
+    const ParameterSet &lastScheduled, const ParameterChangeAction &change) {
+  (void)encodeParameterSetPayload(lastScheduled);
+  const auto value = change.newValue;
+  if (!change.activationEpoch ||
+      !validStaticGovernanceParameter(change.parameterTag, value)) {
+    throw std::invalid_argument("invalid parameter change");
+  }
+  auto next = lastScheduled;
+  switch (change.parameterTag) {
+  case 1: next.feeBase = value; break;
+  case 2: next.feePerUnit = value; break;
+  case 3: next.maxTxBytes = static_cast<std::uint32_t>(value); break;
+  case 4: next.maxBlockBytes = static_cast<std::uint32_t>(value); break;
+  case 5: next.maxTxUnits = value; break;
+  case 6: next.maxBlockUnits = value; break;
+  case 7: next.maxTreasurySpendPerEpoch = value; break;
+  default: throw std::invalid_argument("unknown parameter tag");
+  }
+  if (next == lastScheduled) {
+    throw std::invalid_argument("unchanged parameter");
+  }
+  (void)encodeParameterSetPayload(next);
+  return next;
 }
 
 // --- Kind 10: VALIDATOR_SET ---
@@ -2358,14 +2379,114 @@ bool V1CanonicalCodec::verifyProposalSignature(
 
 // --- Kind 12: FINALIZED_ARTIFACT ---
 
+namespace {
+
+// Reserve certificate space before a proposal can depend on the identities
+// or number of eventual signers. Use actual receipt framing, including the
+// outer length and excluding the standalone prefix.
+void checkReceiptBudget(std::size_t bodyBytes,
+                        const std::vector<V1CanonicalCodec::Receipt> &receipts) {
+  if (receipts.size() > MAX_RECEIPTS) {
+    throw std::invalid_argument("too many v1 receipts");
+  }
+  std::uint64_t nested = 0;
+  for (const auto &receipt : receipts) {
+    if (receipt.effectIds.size() > MAX_RECEIPT_EFFECT_IDS) {
+      throw std::invalid_argument("too many v1 receipt effects");
+    }
+    nested += Meter::kEmptyReceiptBytes - 4 + 32 * receipt.effectIds.size();
+  }
+  if (!Meter::fitsFinalizedArtifact(bodyBytes, nested)) {
+    throw std::invalid_argument("v1 receipts exceed finalized transport budget");
+  }
+}
+
+} // namespace
+
+std::uint64_t V1CanonicalCodec::validateBlockCapacity(
+    const ParameterSet &parameters, const BlockBody &body,
+    const std::vector<Receipt> &receipts, std::uint32_t accountedValidators,
+    std::span<const std::uint32_t> newLots) {
+  (void)encodeParameterSetPayload(parameters);
+  const auto limits = resources(parameters);
+  const auto bodyBytes = encodeBlockBody(body).size();
+  const auto users = body.transactions.size();
+  if (bodyBytes > limits.maxBlockBytes || users != newLots.size() ||
+      receipts.size() != users + body.systemRecords.size()) {
+    throw std::invalid_argument("invalid body size or execution result count");
+  }
+  checkReceiptBudget(bodyBytes, receipts);
+
+  std::vector<std::uint64_t> userUnits, proofUnits, systemUnits;
+  std::size_t actions = 0;
+  for (std::size_t i = 0; i < users; ++i) {
+    const auto &tx = body.transactions[i];
+    const auto &receipt = receipts[i];
+    const auto bytes = encodeTransaction(tx);
+    const auto units = Meter::transactionUnits(
+        limits, {tx.type, static_cast<std::uint32_t>(bytes.size()),
+                 static_cast<std::uint32_t>(encodeReceipt(receipt).size()),
+                 static_cast<std::uint32_t>(tx.inputLots.size()), newLots[i],
+                 static_cast<std::uint32_t>(receipt.effectIds.size())});
+    if (!units || *units != receipt.units || receipt.fee != tx.fee ||
+        receipt.txOrRecordId != V1EncodingPrimitives::hash("TXID", bytes)) {
+      throw std::invalid_argument("invalid metered transaction receipt");
+    }
+    userUnits.push_back(*units);
+    actions += tx.type == 13;
+  }
+  for (const auto &proof : body.evidence) {
+    const auto units = Meter::evidenceUnits(
+        static_cast<std::uint32_t>(encodeEvidence(proof).size()));
+    if (!units) {
+      throw std::invalid_argument("invalid metered evidence");
+    }
+    proofUnits.push_back(*units);
+  }
+  std::array<std::size_t, 11> counts{};
+  for (std::size_t i = 0; i < body.systemRecords.size(); ++i) {
+    const auto &record = body.systemRecords[i];
+    const auto &receipt = receipts[users + i];
+    const Meter::SystemRecordWork work{
+        static_cast<std::uint32_t>(4 + encodeSystemRecord(record).size()),
+        static_cast<std::uint32_t>(encodeReceipt(receipt).size()),
+        static_cast<std::uint32_t>(receipt.effectIds.size())};
+    const auto units = record.tag == 10
+                           ? Meter::livenessRecordUnits(work, accountedValidators)
+                           : Meter::systemRecordUnits(work);
+    if (!units || *units != receipt.units || receipt.fee != 0 ||
+        receipt.txOrRecordId != hashSystemRecord(record) ||
+        receipt.effectIds.front() != record.affectedId) {
+      throw std::invalid_argument("invalid metered system receipt");
+    }
+    ++counts.at(record.tag);
+    systemUnits.push_back(*units);
+  }
+  // Exact eligibility and completeness still require execution on the parent.
+  if (counts[1] != body.evidence.size() || counts[2] > 128 || counts[3] > 1 ||
+      counts[4] > 128 || counts[6] > 1 || counts[8] > 1 ||
+      counts[5] + counts[7] + counts[8] != actions ||
+      (counts[4] && (counts[2] || counts[3] || counts[6])) ||
+      counts[9] != 1 || counts[10] != 1) {
+    throw std::invalid_argument("invalid v1 system record counts");
+  }
+  const auto total = Meter::blockUnits(
+      limits, static_cast<std::uint32_t>(bodyBytes), userUnits, proofUnits,
+      systemUnits);
+  if (!total) {
+    throw std::invalid_argument("v1 execution exceeds block limits");
+  }
+  return *total;
+}
+
 std::vector<unsigned char> V1CanonicalCodec::encodeFinalizedArtifact(
     const FinalizedArtifact &artifact) {
-  if (artifact.header.height == 0 ||
-      artifact.receipts.size() > MAX_LIST_ELEMENTS) {
+  if (artifact.header.height == 0) {
     throw std::invalid_argument(
         "finalized artifact header height must be positive");
   }
   const auto bodyPayload = blockBodyPayloadBytes(artifact.body);
+  checkReceiptBudget(TOP_LEVEL_PREFIX_SIZE + bodyPayload.size(), artifact.receipts);
   validateHeaderAndBodyCommitments(artifact.header, artifact.body, bodyPayload);
 
   std::vector<std::vector<unsigned char>> receiptLeaves;
@@ -2434,7 +2555,7 @@ V1CanonicalCodec::FinalizedArtifact V1CanonicalCodec::decodeFinalizedArtifact(
       cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::HEADER)));
   art.body = parseBlockBodyPayload(
       cur.readBytes(V1EncodingPrimitives::maxObjectBytes(Kind::BLOCK_BODY)));
-  const std::uint32_t rcptCount = cur.readListCount(MAX_LIST_ELEMENTS, 4U + 8U);
+  const std::uint32_t rcptCount = cur.readListCount(MAX_RECEIPTS, 88U);
   art.receipts.reserve(rcptCount);
   for (std::uint32_t i = 0; i < rcptCount; ++i) {
     art.receipts.push_back(decodeReceipt(completeTopLevel(

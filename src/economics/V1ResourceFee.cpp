@@ -7,36 +7,30 @@ namespace nodo::economics {
 
 namespace {
 
-constexpr std::uint64_t kMinBlockUnits = 5'000'000;
-constexpr std::uint64_t kMinTxUnits = 2'048;
-constexpr std::uint32_t kMaxReceiptBytes = 65'536;
-constexpr std::uint32_t kMaxEvidenceBytes = 262'144;
-constexpr std::uint32_t kMaxInputLots = 128;
-constexpr std::uint32_t kMaxNewLots = 2;
-constexpr std::uint32_t kMaxEffectIds = 256;
-constexpr std::uint32_t kMaxSystemEffectIds = 2045;
-constexpr std::uint32_t kEmptyReceiptBytes = 92;
-constexpr std::uint64_t kSignatureUnits = 1'024;
-constexpr std::uint64_t kInputLotUnits = 128;
-constexpr std::uint64_t kNewLotUnits = 256;
-constexpr std::uint64_t kEffectUnits = 64;
+static_assert(V1ResourceFee::kReservedUnits <= V1ResourceFee::kMinBlockUnits / 2);
+static_assert(V1ResourceFee::kMaxBodyBytes + V1ResourceFee::kReservedNestedReceipts <=
+              V1ResourceFee::kMaxBodyAndNestedReceipts);
 constexpr unsigned __int128 kMaxU64 =
     std::numeric_limits<std::uint64_t>::max();
 
 } // namespace
 
+bool V1ResourceFee::fitsFinalizedArtifact(std::uint64_t bodyBytes,
+                                          std::uint64_t nestedReceiptBytes) {
+  return bodyBytes >= kBodyFramingBytes && bodyBytes <= kMaxBodyBytes &&
+         nestedReceiptBytes <= kMaxBodyAndNestedReceipts - bodyBytes;
+}
+
 bool V1ResourceFee::validParameters(const Parameters &parameters) {
-  if (parameters.maxTxBytes < 256 || parameters.maxTxBytes > 262'144 ||
-      parameters.maxBlockBytes < 16'384 ||
-      parameters.maxBlockBytes > 1'048'576 ||
-      parameters.maxBlockBytes < parameters.maxTxBytes + 16 ||
-      parameters.maxTxUnits < kMinTxUnits ||
+  if (parameters.maxTxBytes < kMinTxBytes || parameters.maxTxBytes > kMaxTxBytes ||
+      parameters.maxBlockBytes < parameters.maxTxBytes + kBodyOverhead ||
+      !fitsFinalizedArtifact(parameters.maxBlockBytes, kReservedNestedReceipts) ||
       parameters.maxTxUnits > kMaxTxUnits ||
-      parameters.maxTxUnits <
-          static_cast<std::uint64_t>(parameters.maxTxBytes) + 2'048 ||
+      parameters.maxTxUnits < parameters.maxTxBytes + kTxUnitOverhead ||
       parameters.maxBlockUnits < kMinBlockUnits ||
       parameters.maxBlockUnits > kMaxBlockUnits ||
       parameters.maxTxUnits > parameters.maxBlockUnits / 2 ||
+      parameters.maxTxUnits + kReservedUnits > parameters.maxBlockUnits ||
       parameters.feePerUnitFloor == 0) {
     return false;
   }
@@ -62,7 +56,7 @@ V1ResourceFee::typeSurcharge(std::uint8_t type) {
   case 10: return 768;  // VALIDATOR_KEY_ROTATE
   case 11: return 768;  // GOVERNANCE_PROPOSE
   case 12: return 512;  // GOVERNANCE_VOTE
-  case 13: return 1'536; // GOVERNANCE_EXECUTE
+  case 13: return kMaxSurcharge; // GOVERNANCE_EXECUTE
   }
   return std::nullopt;
 }
@@ -73,9 +67,8 @@ std::optional<std::uint64_t> V1ResourceFee::transactionUnits(
   if (!validParameters(parameters) || !surcharge ||
       work.transactionBytes < 8 ||
       work.transactionBytes > parameters.maxTxBytes ||
-      work.receiptBytes > kMaxReceiptBytes ||
       work.inputLots > kMaxInputLots || work.newLots > kMaxNewLots ||
-      work.effectIds > kMaxEffectIds ||
+      work.effectIds > kMaxEffects ||
       work.receiptBytes != kEmptyReceiptBytes + 32 * work.effectIds) {
     return std::nullopt;
   }
@@ -95,17 +88,14 @@ V1ResourceFee::evidenceUnits(std::uint32_t evidenceBytes) {
   if (evidenceBytes < 8 || evidenceBytes > kMaxEvidenceBytes) {
     return std::nullopt;
   }
-  return static_cast<std::uint64_t>(evidenceBytes) + 2 * kSignatureUnits +
-         512;
+  return static_cast<std::uint64_t>(evidenceBytes) + kEvidenceOverhead;
 }
 
 std::optional<std::uint64_t>
 V1ResourceFee::systemRecordUnits(const SystemRecordWork &work) {
-  if (work.nestedRecordBytes < 4 ||
-      work.nestedRecordBytes > 1'048'576 ||
-      work.receiptBytes > kMaxReceiptBytes ||
-      work.effectIds > kMaxSystemEffectIds ||
-      work.receiptBytes != kEmptyReceiptBytes + 32 * work.effectIds) {
+  if ((work.nestedRecordBytes != kRecordBytes &&
+       work.nestedRecordBytes != kUpgradeRecordBytes) ||
+      work.receiptBytes != kSystemReceiptBytes || work.effectIds != 1) {
     return std::nullopt;
   }
   return static_cast<std::uint64_t>(work.nestedRecordBytes) +
@@ -115,16 +105,17 @@ V1ResourceFee::systemRecordUnits(const SystemRecordWork &work) {
 
 std::optional<std::uint64_t> V1ResourceFee::livenessRecordUnits(
     const SystemRecordWork &work, std::uint32_t accountedValidators) {
-  if (accountedValidators < 4 || accountedValidators > 9'619 ||
-      work.nestedRecordBytes != 105 || work.receiptBytes != 124 ||
-      work.effectIds != 1) {
+  // Meter the actual nonempty set. Genesis and ordinary churn have stricter
+  // eligibility rules than an evidence-driven removal (ADR 0003).
+  if (accountedValidators == 0 || accountedValidators > kMaxAccountedValidators ||
+      work.nestedRecordBytes != kRecordBytes) {
     return std::nullopt;
   }
   const auto base = systemRecordUnits(work);
   if (!base) {
     return std::nullopt;
   }
-  return *base + 128ULL * accountedValidators;
+  return *base + kValidatorUnits * accountedValidators;
 }
 
 std::optional<std::uint64_t> V1ResourceFee::blockUnits(
@@ -132,9 +123,9 @@ std::optional<std::uint64_t> V1ResourceFee::blockUnits(
     std::span<const std::uint64_t> transactions,
     std::span<const std::uint64_t> evidence,
     std::span<const std::uint64_t> systemRecords) {
-  if (!validParameters(parameters) || bodyBytes < 20 ||
+  if (!validParameters(parameters) || bodyBytes < kBodyFramingBytes ||
       bodyBytes > parameters.maxBlockBytes ||
-      transactions.size() > 4096 ||
+      transactions.size() > kMaxTransactionsPerBlock ||
       evidence.size() > kMaxEvidencePerBlock ||
       systemRecords.size() > kMaxSystemRecordsPerBlock) {
     return std::nullopt;

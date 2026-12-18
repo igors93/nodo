@@ -361,9 +361,27 @@ phase gate. Each unresolved contradiction below blocks that gate.
 - [ ] **1.9 · High · Binary format and validation context disagree.**
   **Reopened.** [ADR 0008](spec/adr-0008-canonical-binary.md) defines 15 kinds. Kind 7 supplies a body and optional earlier PREVOTE QC. V1 §5 also requires the exact parent PRECOMMIT QC to check time and participation before voting. Its digest alone cannot supply the votes, and different valid parent QCs may exist. Kind 12 carries the parent QC after finalization. Specify its authenticated acquisition, availability deadline, caching and rejection before PREVOTE. Resolve the field and transport limits in 1.17 and proposal identity in 1.16. Add interoperable vectors with alternative parent QCs, missing data, boundary sets and nested objects. Depends on 1.1, 1.6–1.8 and 1.16–1.17. Required by 2.1.
 
-- [ ] **1.10 · Critical · Admissible budgets can exclude required work.**
-  **Reopened.** [ADR 0009](spec/adr-0009-resource-fees.md), `src/economics/V1ResourceFee.cpp` and `src/serialization/V1CanonicalCodec.cpp` now reserve at least 16,384 body bytes for bounded settlement (1.1). Above that floor the requirement still permits only 16 bytes above the maximum transaction size. The body prefix and three counts cost 20 bytes. One nested transaction saves four bytes after framing. Each mandatory tag 9 and 10 record costs another 105 bytes including its length (ADRs 0012–0013). A maximal transaction can still exclude mandatory work.
-  Derive minimum byte and unit budgets from actual encodings, including mandatory work, slash effects, viable user capacity, receipts and final artifact. Enforce feasibility at genesis and every parameter change. Extend `V1ResourceFeeTests` with serialized exact-fit and one-byte-over cases, maximal evidence and epoch settlement. Depends on 1.9 and 1.17. Blocks 3.10 and 3.12.
+- [ ] **1.10 · Critical · Prove mandatory work and user capacity together.**
+  **Reference limits implemented. Closure depends on 1.9 and 1.17.**
+  [ADR 0009](spec/adr-0009-resource-fees.md#joint-capacity-invariant)
+  derives the joint minimum from the encoded body, all 32 maximum proofs
+  and slash records, 132 settlement records, one full user and its longest
+  execution record. Reserve `max_tx_bytes + 61474` body bytes, up to
+  1574718 non-user units and the framed receipt budget for singleton sync.
+  [V1ResourceFee](../src/economics/V1ResourceFee.cpp) checks the complete
+  limits. [V1CanonicalCodec](../src/serialization/V1CanonicalCodec.cpp)
+  checks genesis, scheduled rows, action previews, locally executed
+  candidates and the aggregate receipt budget. Both reference transitions
+  check proposed and executed changes. [Capacity fixtures](spec/vectors-v1.md#joint-capacity-cases)
+  cover exact and over-limit cases, including full epoch work.
+
+  The proof reserves two entire legal 1 MiB certificates and charges up
+  to 9619 entries. It does not prove every eligible set can produce those
+  certificates or supply the exact parent before validation. Recheck the
+  final 1.9 acquisition path and 1.17 membership and container limits
+  against the same inequalities. Require a reproducible worst-case
+  settlement with the largest permitted historical and current sets and
+  verified parent data before closure. Blocks 3.10 and 3.12.
 
 - [x] **1.11 · High · There is no protocol upgrade mechanism.**
   [ADR 0010](spec/adr-0010-protocol-upgrades.md) fixes a governance-approved,
@@ -415,6 +433,13 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Separate the immutable certified value from round-specific proposer authorization or specify an equivalent unambiguous commitment. Bind votes, locks, both QC types, evidence and finality to the same value and network. Require a two-proposer, two-round trace with the original value, plus rejection of a different value under the same proof. Depends on 1.6 and 1.13. Blocks 1.9, 1.15, 2.13 and 4.1.
 
 - [ ] **1.17 · Critical · Membership and snapshot sizes exceed the specified formats.**
+  Reconcile the lower bound as well. `V1LivenessAccountability::validSet`
+  applies the four-member genesis minimum to every transition, while
+  ADR 0003 and the transition references distinguish mandatory evidence
+  removals from voluntary churn. Exercise the post-penalty window with
+  one to three remaining members. The 1.10 meter can price those counts
+  without deciding eligibility.
+
   ADRs 0012–0013 budget for 9,619 validators. With equal weights a quorum needs 6,413 signatures. Even with a one-byte chain ID each nested non-nil V1 vote costs 195 bytes including framing (`src/serialization/V1CanonicalCodec.cpp:1925–1948,1992–2040`). Votes alone exceed the 1 MiB QC cap. The codec independently limits sets and QCs to 1,024 and a state value to 262,144 bytes versus ADR 0013's 500,256. Item 1.1 fixes system receipts at one effect and transaction receipts at up to 256. Kind 13 still encodes all leaves and a finality path in 4 MiB even as spent lots accumulate. Chunk transport alone leaves that object limit intact.
   Reconcile membership with ADR 0001 without an arbitrary top-K cutoff. Prove worst-case quorum encodability for the longest chain ID and every allowed weight distribution. Specify bounded state pages, complete range proofs, canonical ordering and streaming snapshot verification. Test 1,024/1,025, the final supported boundary, a state over 4 MiB and receipt limits against independent encoders. Depends on 1.2–1.4 and 1.6. Blocks 1.9–1.10, 2.1 and 5.3.
 
@@ -661,6 +686,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   `NetworkParameters::maxTransactionsPerBlock` (500 on testnet-candidate) is applied only by the local producer. Validators accept up to `ProtocolLimits::MAX_BLOCK_RECORDS` (10,000 records, 1 MiB) from any proposer.
   *Fix:* enforce the byte, count, per-transaction, reserved user-work and
   total resource limits from 1.10 in both block production and validation.
+  Apply the equivalent of `V1CanonicalCodec::validateBlockCapacity` to
+  locally derived receipts, new lots and historical set counts. Check
+  singleton range transport before a final certificate exists.
   Compare `src/node/consensus/BlockProductionPhase.cpp:80–111` with `src/core/BlockStateTransitionValidator.cpp` and `src/node/RuntimeBlockPipeline.cpp`. Measure the complete serialized candidate after mandatory records are appended. Reject over-budget objects before signing, with identical outcomes on replay and import. Test limit minus one, exact limit and limit plus one for every dimension, including the finality artifact. Depends on 1.10, 1.17 and 2.1.
 
 - [ ] **3.11 · Medium · Amounts are signed.**
@@ -673,6 +701,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   development fee split with the v1 full burn and checked supply update.
   Simulate units at mempool admission, apply per-sender quotas and evict by
   fee rate. Verify worst-case mandatory epoch work fits the block budget.
+  Reserve exact action and slash records and charge both schedule updates.
+  Bound indexed access for treasury lot selection, maturity and membership
+  work. Benchmark worst-case execution independently of arithmetic units.
   Run production, replay and import against the same bounded transition on
   the same parent. Compare receipts, ordered changes and roots. A rejected
   preview must publish nothing. Preserve this V1 oracle for later upgrades.

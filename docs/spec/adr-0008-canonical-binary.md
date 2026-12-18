@@ -40,9 +40,12 @@ A signed proposal header is exactly 681 bytes.
 The transport frame is at most 5242880 bytes. Every list also has an absolute
 1048576-element bound and may have a lower field limit; count times minimum
 element size and length must fit the remaining input before allocating. A
-block must satisfy both `max_block_bytes` from genesis and the applicable
-container limits. A producer cannot create a block that its finalized
-artifact cannot represent.
+block must satisfy both the active `max_block_bytes` and the applicable
+container limits. [ADR 0009](adr-0009-resource-fees.md#finality-and-transport)
+limits the complete body plus nested receipts to 2096313 bytes before
+finalization. A kind 12 contains at most 8192 receipts, one per user and
+system record after execution. A block must fit both finalized gossip and
+a single-artifact range response for every admissible certificate pair.
 
 Decoding checks the prefix, exact version and kind, field and list caps,
 two's-complement values, optional flags, UTF-8 NFC, enum ranges, sorted unique

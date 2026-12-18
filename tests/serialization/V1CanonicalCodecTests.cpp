@@ -388,6 +388,46 @@ void testHeaderRuleCommitments() {
           "an active v1 rule hash cannot be zero");
 }
 
+void testCapacityAtGenesisAndChange() {
+  const auto vectors = parseTopLevelVectors(
+      nodo::test::readSpecFile("v1-object-vectors.json"));
+  auto genesis = Codec::decodeGenesis(nodo::crypto::hexDecode(
+      vectors.at(static_cast<std::size_t>(Kind::GENESIS) - 1U).bytesHex));
+  auto &p = genesis.parameters;
+  p.maxBlockBytes = p.maxTxBytes + 61'474;
+  p.maxTxUnits = p.maxTxBytes + 44'124;
+  require(Codec::decodeGenesis(Codec::encodeGenesis(genesis)) == genesis,
+          "genesis must admit exact joint capacity");
+  --p.maxBlockBytes;
+  require(rejects([&] { (void)Codec::encodeGenesis(genesis); }) &&
+              rejects([&] {
+                (void)Codec::encodeStateValue(
+                    9, Codec::ParameterScheduleStateValue{p});
+              }),
+          "genesis and scheduled parameter leaves share capacity limits");
+  ++p.maxBlockBytes;
+  --p.maxTxUnits;
+  require(rejects([&] { (void)Codec::encodeGenesis(genesis); }),
+          "genesis must reserve transaction work including effects");
+  ++p.maxTxUnits;
+  const auto change = [&](std::uint8_t tag, std::uint64_t value) {
+    return Codec::applyParameterChange(p, {tag, value, 2});
+  };
+  require(rejects([&] { (void)change(4, p.maxBlockBytes - 1); }) &&
+              rejects([&] { (void)change(5, p.maxTxUnits - 1); }) &&
+              rejects([&] { (void)change(3, 427); }) &&
+              rejects([&] { (void)change(4, (1ULL << 32) + 999'999); }) &&
+              rejects([&] { (void)change(2, ~std::uint64_t{0}); }),
+          "changing one field cannot invalidate capacity or wrap a fee");
+  const auto lower = change(3, 428);
+  const auto small = Codec::applyParameterChange(lower, {4, 61'902, 3});
+  require(small.maxTxBytes == 428 && small.maxBlockBytes == 61'902 &&
+              rejects([&] {
+                (void)Codec::applyParameterChange(small, {3, 429, 4});
+              }),
+          "validate each replacement against the last scheduled row");
+}
+
 void testValidatorKeyRotation() {
   using Stage = Codec::PipelineStage;
   const auto vectors = parseTopLevelVectors(
@@ -788,7 +828,7 @@ void testAllThirteenStateDomainsAndTenSystemRecords() {
   // Verify remaining Domains 1..11 round-trip cleanly.
   Codec::ParameterSet params{
       28800U, 3U,       10000U,   65536U,   1048576U, 5000000U,
-      100000U, 1U,      1U,       1000U,    100000U,  2U,
+      109660U, 1U,      1U,       1000U,    100000U,  2U,
       3333U,  2U,       2419200U, 1814400U, 1209600U, 6U,
       500U,   1000U,    2419200U};
   auto zeroBaseFee = params;
@@ -918,6 +958,7 @@ int main() {
     };
     run("published vectors", testPublishedFourteenKindAndHandshakeVectors);
     run("header rule commitments", testHeaderRuleCommitments);
+    run("genesis and scheduled capacity", testCapacityAtGenesisAndChange);
     run("validator key rotation", testValidatorKeyRotation);
     run("transaction payloads and governance actions",
         testAllThirteenTransactionPayloadsAndFiveGovernanceActions);

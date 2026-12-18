@@ -119,6 +119,8 @@ class Ledger:
         self.records = []
         self.units = 0
         self.body_size = 20
+        # Subtract each actual framed receipt from ADR 0009's transport budget.
+        self.remaining_artifact_bytes = 2096313
         require(
             len(self.block["transactions"]) <= 4096
             and len(self.block["evidence"]) <= 32,
@@ -255,12 +257,14 @@ class Ledger:
 
     def receipt(self, key, units, fee, effects, values):
         self.units = checked(self.units + units, "SIZE")
+        fields = key + u64(units) + u64(fee) + array(effects) + state_root(values)
+        self.remaining_artifact_bytes -= 4 + len(fields)
         require(
             self.units <= self.params.block_units
-            and self.body_size <= self.params.block_bytes,
+            and self.body_size <= self.params.block_bytes
+            and self.body_size <= self.remaining_artifact_bytes,
             "SIZE",
         )
-        fields = key + u64(units) + u64(fee) + array(effects) + state_root(values)
         self.receipts.append(obj(5, fields))
         self.previous = values
 

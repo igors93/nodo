@@ -4,6 +4,15 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### V1 resource capacity
+
+- [ADR 0009](docs/spec/adr-0009-resource-fees.md#joint-capacity-invariant)
+  reserves a full user transaction alongside epoch work, maximum evidence
+  and penalties. V1 genesis and parameter changes with insufficient bytes
+  or units are invalid. Candidate and finalized receipt limits preserve
+  space for both certificates and singleton sync. The development node,
+  wire protocol and storage schema remain unchanged.
+
 ### Protocol direction and V1 checks
 
 - [ADR 0017](docs/spec/adr-0017-programmable-l1.md) requires a programmable

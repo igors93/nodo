@@ -27,6 +27,7 @@ MAX_LIST = 1048576
 CAPS = {1: 1048576, 2: 262144, 3: 4096, 4: 1048576, 5: 65536, 6: 1024,
         7: 4194304, 8: 1048576, 9: 262144, 10: 1048576, 11: 1048576,
         12: 4194304, 13: 4194304, 14: 4194304, 15: 681}
+BODY_AND_RECEIPTS = CAPS[14] - 262 - 8 - 569 - 2 * CAPS[8]
 SIGN_DOMAINS = {"SIGN/TX", "SIGN/VOTE", "SIGN/PROPOSAL", "SIGN/ENVELOPE",
                 "SIGN/HANDSHAKE", "SIGN/PEER"}
 
@@ -227,8 +228,8 @@ def governance_action(kind: int, raw: bytes) -> None:
     r = Reader(raw)
     if kind == 1:
         tag, value, epoch = r.u8(), r.u64(), r.u64()
-        low, high = {1: (0, U64_MAX), 2: (1, U64_MAX), 3: (256, 262144),
-                     4: (16384, 1048576), 5: (2048, 4194304),
+        low, high = {1: (0, U64_MAX), 2: (1, U64_MAX), 3: (428, 262144),
+                     4: (61902, 1048576), 5: (44552, 4194304),
                      6: (5000000, 16777216), 7: (1, U64_MAX)}.get(tag, (1, 0))
         need(low <= value <= high and epoch > 0, "parameter out of range")
     elif kind == 2:
@@ -459,7 +460,9 @@ def proposal(r: Reader, raw: bytes) -> dict:
 def finalized_artifact(r: Reader, raw: bytes) -> dict:
     head = r.nested(CAPS[3], header)
     commitments(head, r.nested(CAPS[4], body))
-    receipts = r.items(MAX_LIST, lambda: r.blob(CAPS[5] - 8))
+    receipts = r.items(8192, lambda: r.blob(CAPS[5] - 8))
+    need(head["body_bytes"] + sum(4 + len(item) for item in receipts)
+         <= BODY_AND_RECEIPTS, "finalized artifact reserve")
     for item in receipts:
         receipt(item)
     need(head["receipt_root"] == merkle_root(
@@ -518,10 +521,10 @@ def parameter_set(r: Reader, raw: bytes) -> None:
          and jail >= unbonding and 0 < subjectivity <= 14 * DAY
          and 0 < skew <= 30, "accountability windows")
     need(1 <= vote_slash <= 10000 and 1 <= proposal_slash <= 10000, "slashes")
-    need(256 <= tx_bytes <= 262144 and max(16384, tx_bytes + 16) <= block_bytes <= 1048576,
+    need(428 <= tx_bytes <= 262144 and tx_bytes + 61474 <= block_bytes <= 1048576,
          "byte limits")
     need(5000000 <= block_units <= 16777216
-         and tx_bytes + 2048 <= tx_units <= min(4194304, block_units // 2),
+         and tx_bytes + 44124 <= tx_units <= min(4194304, block_units // 2),
          "unit limits")
     need(base + unit * tx_units <= U64_MAX, "fee overflow")
 
@@ -973,6 +976,8 @@ def transition_objects(vectors: dict) -> list[tuple[str, bytes]]:
                 signed_evidence(raw, ev, context, length)
             objects.update(("system_record", record) for record in records)
             receipts = list(map(x, result["receipts"]))
+            need(contents["size"] + sum(len(item) - 4 for item in receipts)
+                 <= BODY_AND_RECEIPTS, "transition artifact reserve")
             decoded = [complete(5, raw) for raw in receipts]
             ids = [h("TXID", tx) for tx in txs] + [h("RECORD", r) for r in records]
             need([r["id"] for r in decoded] == ids, "receipt order")

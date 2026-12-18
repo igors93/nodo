@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -982,6 +983,18 @@ public:
   decodeParameterSetPayload(const std::vector<unsigned char> &bytes);
   static std::vector<unsigned char> encodeParameterSet(const ParameterSet &params);
   static ParameterSet decodeParameterSet(const std::vector<unsigned char> &bytes);
+  // Preview one replacement against the last scheduled row, including
+  // earlier reservations in this block. Timing and authorization are external.
+  static ParameterSet applyParameterChange(const ParameterSet &lastScheduled,
+                                           const ParameterChangeAction &change);
+
+  // For a locally executed candidate, before a final QC exists. Execution
+  // supplies created lot counts per user and the larger active-set size.
+  // Throws if the canonical bytes, receipt meter or aggregate limits disagree.
+  static std::uint64_t validateBlockCapacity(
+      const ParameterSet &parameters, const BlockBody &body,
+      const std::vector<Receipt> &receipts, std::uint32_t accountedValidators,
+      std::span<const std::uint32_t> newLots);
 
   static std::vector<unsigned char>
   encodeValidatorSetPayload(const ValidatorSet &set);

@@ -308,6 +308,22 @@ def make_conformance() -> dict[str, object]:
     reject("top_level", "genesis_zero_rule_set_hash",
            "rule_set_hash is nonzero",
            patch(encoded["genesis"], time_at + 8, ZERO))
+    # One byte/unit below the joint bounds. Each field alone is in range.
+    params = encoded["parameter_set"]
+    block_at = 8 + 3 * 8 + 4
+    tx_units_at = block_at + 4 + 8
+    short_body = patch(params, block_at, u32(262144 + 61474 - 1))
+    short_units = patch(params, tx_units_at, u64(262144 + 44124 - 1))
+    reject("top_level", "parameters_body_one_byte_short",
+           "reserve maximal user, evidence and settlement", short_body)
+    reject("top_level", "parameters_tx_one_unit_short",
+           "reserve receipt effects and lot work", short_units)
+    reject("top_level", "genesis_body_one_byte_short",
+           "genesis enforces joint capacity",
+           encoded["genesis"].replace(params[8:], short_body[8:], 1))
+    reject("state_leaf", "scheduled_tx_one_unit_short",
+           "the complete scheduled parameter row must fit",
+           u8(9) + blob(u64(2)) + blob(short_units))
     registration_key = pubkey(Ed25519PrivateKey.from_private_bytes(fill(6)))
     reject("top_level", "genesis_validator_key_mismatch",
            "genesis validator IDs derive from registration keys",

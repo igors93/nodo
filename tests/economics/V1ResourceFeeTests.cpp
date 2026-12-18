@@ -32,16 +32,22 @@ void testParameterBounds() {
   require(!V1ResourceFee::validParameters(value),
           "a transaction cannot exceed half a block's unit limit");
   value = parameters();
-  value.maxBlockBytes = value.maxTxBytes + 15;
+  value.maxBlockBytes = value.maxTxBytes + 16;
   require(!V1ResourceFee::validParameters(value),
-          "a maximal transaction must fit in an empty body");
-  value.maxTxBytes = 256;
-  value.maxBlockBytes = 16'383;
+          "the former isolated-transaction bound omits mandatory work");
+  value.maxTxBytes = 427;
+  value.maxBlockBytes = 61'902;
   require(!V1ResourceFee::validParameters(value),
-          "an epoch needs space for all mandatory records");
-  value.maxBlockBytes = 16'384;
+          "even the longest one-input payload must remain reachable");
+  value.maxTxBytes = 428;
+  value.maxTxUnits = 44'552;
   require(V1ResourceFee::validParameters(value),
-          "the settlement reservation is inclusive");
+          "both lower bounds are inclusive");
+  --value.maxBlockBytes;
+  require(!V1ResourceFee::validParameters(value), "one body byte short");
+  ++value.maxBlockBytes;
+  --value.maxTxUnits;
+  require(!V1ResourceFee::validParameters(value), "one user unit short");
   value = parameters();
   value.feePerUnitFloor = 0;
   require(!V1ResourceFee::validParameters(value),
@@ -62,17 +68,22 @@ void testMeterAndFee() {
           "the base fee and per-unit floor must be charged exactly");
   require(V1ResourceFee::evidenceUnits(421) == 2'981,
           "two evidence signatures and validation work must be charged");
-  require(V1ResourceFee::systemRecordUnits({100, 156, 2}) == 1'408,
-          "system records must account for their receipt and effects");
-  require(V1ResourceFee::livenessRecordUnits({105, 124, 1}, 4) == 1'829 &&
+  require(V1ResourceFee::systemRecordUnits({238, 124, 1}) == 1'450 &&
+              !V1ResourceFee::systemRecordUnits({100, 156, 2}),
+          "only a canonical system record with one effect can be charged");
+  require(!V1ResourceFee::livenessRecordUnits({105, 124, 1}, 0) &&
+              V1ResourceFee::livenessRecordUnits({105, 124, 1}, 1) == 1'445 &&
+              V1ResourceFee::livenessRecordUnits({105, 124, 1}, 3) == 1'701 &&
+              V1ResourceFee::livenessRecordUnits({105, 124, 1}, 4) == 1'829 &&
               V1ResourceFee::livenessRecordUnits({105, 124, 1}, 9'619) ==
                   1'232'549 &&
               !V1ResourceFee::livenessRecordUnits({105, 124, 1}, 9'620) &&
               !V1ResourceFee::livenessRecordUnits({106, 124, 1}, 4),
           "liveness work must be charged by the complete active set");
-  require(V1ResourceFee::systemRecordUnits({100, 65'532, 2'045}) ==
-              197'536,
-          "the largest complete system receipt is an inclusive boundary");
+  require(!V1ResourceFee::systemRecordUnits({105, 65'532, 2'045}) &&
+              V1ResourceFee::evidenceUnits(1'379) == 3'939 &&
+              !V1ResourceFee::evidenceUnits(1'380),
+          "wire framing alone cannot authorize larger evidence or receipts");
   constexpr std::array<std::uint64_t, 13> surcharges = {
       256, 128, 512, 512, 512, 512, 1'024,
       384, 384, 768, 768, 512, 1'536};
@@ -95,17 +106,62 @@ void testMeterAndFee() {
           "dynamic base fees must not wrap a u64 transaction fee");
 }
 
+void testJointReservation() {
+  using Meter = V1ResourceFee;
+  const auto maximum = std::numeric_limits<std::uint64_t>::max();
+  require(Meter::kBodyOverhead == 61'474 && Meter::kReservedUnits == 1'574'718 &&
+              Meter::kReservedNestedReceipts == 28'080 &&
+              Meter::kMaxBodyAndNestedReceipts == 2'096'313,
+          "reconcile all four independently derived ADR 0009 limits");
+  require(Meter::fitsFinalizedArtifact(1'048'576, 1'047'737) &&
+              !Meter::fitsFinalizedArtifact(1'048'576, 1'047'738) &&
+              !Meter::fitsFinalizedArtifact(1'048'577, 0) &&
+              !Meter::fitsFinalizedArtifact(maximum, 1) &&
+              !Meter::fitsFinalizedArtifact(20, maximum),
+          "artifact reservation must include singleton sync and never wrap");
+
+  // For every transaction byte cap, use the least legal joint budgets.
+  // Larger block caps only increase capacity and tx units never exceed M/2.
+  auto p = parameters();
+  for (std::uint32_t bytes = 428; bytes <= 262'144; ++bytes) {
+    p.maxTxBytes = bytes;
+    p.maxBlockBytes = bytes + 61'474;
+    p.maxTxUnits = bytes + 44'124;
+    const auto units = Meter::transactionUnits(p, {13, bytes, 8284, 128, 2, 256});
+    require(units && *units == p.maxTxUnits &&
+                *units + 1'574'718 <= p.maxBlockUnits,
+            "maximum work must fit every transaction byte cap");
+    --p.maxBlockBytes;
+    require(!Meter::validParameters(p), "must reject every one-byte deficit");
+    ++p.maxBlockBytes;
+    --p.maxTxUnits;
+    require(!Meter::validParameters(p), "must reject every one-unit deficit");
+  }
+  p = parameters();
+  p.maxTxUnits = 2'500'000;
+  std::vector<std::uint64_t> records(164, 1317);
+  records.back() += 128 * 9619;
+  records.push_back(1450);
+  const std::vector<std::uint64_t> proofs(32, 3939);
+  std::array<std::uint64_t, 2> users{2'500'000, 925'282};
+  require(Meter::blockUnits(p, 1'048'576, users, proofs, records) == 5'000'000,
+          "joint unit limit including every mandatory and contingent record");
+  ++users.back();
+  require(!Meter::blockUnits(p, 1'048'576, users, proofs, records),
+          "one unit too many despite remaining user quota");
+}
+
 void testBlockBudget() {
   const auto policy = parameters();
   const std::array<std::uint64_t, 1> transactions{2'005};
   const std::array<std::uint64_t, 1> evidence{2'981};
-  const std::array<std::uint64_t, 1> system{1'408};
+  const std::array<std::uint64_t, 1> system{1'317};
   require(V1ResourceFee::blockUnits(policy, 300, transactions, evidence,
-                                    system) == 6'394,
+                                    system) == 6'303,
           "the header must commit the recomputed sum of every work class");
-  const std::array<std::uint64_t, 3> completeSystem{1'408, 1'317, 1'829};
+  const std::array<std::uint64_t, 3> completeSystem{1'317, 1'317, 1'829};
   require(V1ResourceFee::blockUnits(policy, 300, transactions, evidence,
-                                    completeSystem) == 9'540,
+                                    completeSystem) == 9'449,
           "both mandatory per-height transitions must enter the block total");
   require(V1ResourceFee::blockUnits(policy, 20, {}, {}, {}) == 0,
           "an empty body has zero execution units");
@@ -155,6 +211,7 @@ int main() {
   try {
     testParameterBounds();
     testMeterAndFee();
+    testJointReservation();
     testBlockBudget();
     testBaseFeeAdjustment();
     std::cout << "V1 resource and fee reference tests passed.\n";

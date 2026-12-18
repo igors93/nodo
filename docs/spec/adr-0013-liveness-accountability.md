@@ -120,8 +120,11 @@ record units plus `128*max(old_set_count,next_set_count)`. At the 9619-entry cap
 1,232,549 units for a 105-byte record and 124-byte receipt. V1 requires
 `max_block_units >= 5,000,000` so the mandatory tag-10 and proposer-schedule
 records fit within the reserved system quarter even at maximum membership;
-other already-committed work is reserved before optional transactions. A
-parameter or set transition that cannot reserve all required work is invalid.
+the [joint capacity proof](adr-0009-resource-fees.md#unit-proof) reserves
+all remaining work before optional transactions. The 9619 figure bounds
+the charge independently of the lower membership limits in the reference
+codec. [Item 1.17](../roadmap.md) tracks that discrepancy. A parameter or
+set transition that cannot reserve all required work is invalid.
 
 The [v1 codec](../../src/serialization/V1CanonicalCodec.cpp)
 encodes the tag-13 leaf and tag-10 record. Phase 4.8 must

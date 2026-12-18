@@ -27,8 +27,8 @@ cap, treasury timelock, evidence age, trust window and future skew. The genesis
 parameter record contains positive `epoch_length_blocks` (`L`)
 and `target_block_seconds` (`T`), with `T <= 300` and the checked product
 `86400 <= L*T <= 604800` (one to seven nominal days), plus `min_validator_stake`,
-`max_tx_bytes` (at most 262144),
-`max_block_bytes` (at least `max(16384,max_tx_bytes+16)` and at most 1048576),
+`max_tx_bytes` (428–262144),
+`max_block_bytes` (at least `max_tx_bytes+61474` and at most 1048576),
 `max_block_units`, `max_tx_units`, `fee_base`, `fee_per_unit`, `min_proposal_deposit`,
 `max_treasury_spend_per_epoch`, and `treasury_timelock_epochs`. Genesis MUST
 contain at least four active validators with positive weight. It also contains
@@ -488,8 +488,14 @@ the entire offered fee is burned. Validators re-execute and verify the
 receipt units and fee. Evidence and system transitions also consume block
 units, though their receipts have zero fee. User transactions may consume at
 most three quarters of `max_block_units`; all work together must fit that
-limit. A proposer cannot make an invalid transaction valid by claiming a
-different receipt or unit count.
+limit. Every complete parameter row MUST satisfy the
+[joint capacity invariant](adr-0009-resource-fees.md#joint-capacity-invariant),
+including `5000000 <= max_block_units <= 16777216` and
+`max_tx_bytes+44124 <= max_tx_units <= min(4194304,floor(max_block_units/2))`.
+Check both proposal and execution against the last scheduled row.
+The actual complete body plus all nested receipt bytes MUST be at most
+2096313 even before the final certificate is known. Recompute from local
+execution. A claimed receipt or unit count cannot authorize a violation.
 
 The following is the **closed** rejection-code registry. Use table order
 for applicable predicates at each stage, with early allocation guards,

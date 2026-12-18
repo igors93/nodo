@@ -215,10 +215,10 @@ class Parameters:
             0 < self.interval <= 300
             and min(self.minimum, self.deposit, self.spend_cap, self.timelock) > 0
             and 86400 <= self.interval * self.length <= 604800
-            and 256 <= self.tx_bytes <= 262144
-            and max(16384, self.tx_bytes + 16) <= self.block_bytes <= 1048576
+            and 428 <= self.tx_bytes <= 262144
+            and self.tx_bytes + 61474 <= self.block_bytes <= 1048576
             and 5000000 <= self.block_units <= 16777216
-            and self.tx_bytes + 2048
+            and self.tx_bytes + 44124
             <= self.tx_units
             <= min(4194304, self.block_units // 2)
             and self.fee_floor > 0

@@ -38,10 +38,11 @@ def slash(ledger):
         previous = eid
         kind, h = proof["kind"], proof["height"]
         require(kind in (1, 2), "TYPE")
-        require(len(proof["bytes"]) <= 2 * 262144, "SIZE")
+        max_size = 17 + 2 * (262 if kind == 1 else 681)
+        require(len(proof["bytes"]) <= 2 * max_size, "SIZE")
         raw = bytes.fromhex(proof["bytes"])
         size = len(raw)
-        require(0 < size <= 262144, "SIZE")
+        require(0 < size <= max_size, "SIZE")
         require(
             digest("EVIDENCE", raw) == eid
             and raw.startswith(obj(9, u8(kind)))

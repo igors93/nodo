@@ -161,7 +161,7 @@ void testInvalidInputs(const VectorFile &file) {
       {"peer_record",
        [](const Bytes &raw) { (void)Codec::decodeSignedPeerRecord(raw); }},
   };
-  for (const Record &v : file.section("invalid", 88)) {
+  for (const Record &v : file.section("invalid", 92)) {
     const Bytes raw = v.bytes("bytes_hex");
     require(rejects([&] { decoders.at(v.text("schema"))(raw); }),
             "invalid vector was accepted: " + v.text("name"));

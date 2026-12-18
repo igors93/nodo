@@ -25,6 +25,23 @@ inline bool strictlySorted(const std::vector<V1::Digest> &ids) {
   return true;
 }
 
+inline void checkV1Rules(const V1::ParameterSet &p) {
+  constexpr const char *kName = "v1 joint capacity";
+  require(p.maxTxBytes >= 428 && p.maxTxBytes <= 262144 &&
+              p.maxBlockBytes >= p.maxTxBytes + 61474 &&
+              p.maxBlockBytes <= 1048576,
+          kName, "mandatory records, evidence or one user cannot fit");
+  require(p.maxTxUnits >= p.maxTxBytes + 44124 &&
+              p.maxTxUnits <= 4194304 && p.maxBlockUnits >= 5000000 &&
+              p.maxBlockUnits <= 16777216 && p.maxTxUnits <= p.maxBlockUnits / 2 &&
+              p.maxBlockUnits - p.maxTxUnits >= 1574718,
+          kName, "insufficient execution headroom");
+}
+
+inline void checkV1Rules(const V1::Genesis &genesis) {
+  checkV1Rules(genesis.parameters);
+}
+
 inline void checkV1Rules(const V1::Transaction &tx) {
   constexpr const char *kName = "v1 transaction";
   require(tx.type >= 1 && tx.type <= 13, kName, "type is outside 1..13");
@@ -136,6 +153,12 @@ inline void checkV1Rules(const V1::Proposal &proposal) {
 
 inline void checkV1Rules(const V1::FinalizedArtifact &artifact) {
   checkV1Commitments(artifact.header, artifact.body);
+  std::uint64_t combined = artifact.header.bodyBytes;
+  for (const auto &r : artifact.receipts) {
+    combined += 88 + 32 * r.effectIds.size();
+  }
+  require(artifact.receipts.size() <= 8192 && combined <= 2096313,
+          "v1 artifact", "insufficient room for certificates and sync");
   checkV1Rules(artifact.finalQc);
   require(artifact.finalQc.step == 2 &&
               artifact.finalQc.blockId ==

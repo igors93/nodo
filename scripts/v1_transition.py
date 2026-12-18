@@ -30,6 +30,12 @@ MAX = 2**64 - 1
 TREASURY = h("TREASURY", b"").hex()
 SURCHARGE = (0, 256, 128, 512, 512, 512, 512, 1024, 384, 384, 768, 768, 512, 1536)
 PARAM_FIELDS = (None, 7, 8, 3, 4, 6, 5, 10)
+# ADR 0009, complete kind-4 bytes other than one maximal user transaction.
+# Count one long record for an executing action, even on a settlement height.
+BODY_RESERVE = 20 - 4 + 132 * 105 + 32 * (1379 - 4 + 105) + 238
+TX_OVERHEAD = 92 + 1024 + 128 * 128 + 2 * 256 + 256 * (32 + 64) + max(SURCHARGE)
+# Both maximal QCs, header, framing, singleton range and network envelope.
+BODY_AND_RECEIPTS = 4194304 - 2 * 1048576 - 569 - 8 - 262
 TABLES = (
     "accounts",
     "lots",
@@ -70,10 +76,10 @@ def valid_parameters(p):
         1 <= spacing <= 300
         and 86400 <= length * spacing <= 604800
         and min(minimum, floor, *p[9:12]) > 0
-        and 256 <= tx <= 262144
-        and max(16384, tx + 16) <= block <= 1048576
+        and 428 <= tx <= 262144
+        and tx + BODY_RESERVE <= block <= 1048576
         and 5000000 <= units <= 16777216
-        and tx + 2048 <= cap <= min(units // 2, 4194304)
+        and tx + TX_OVERHEAD <= cap <= min(units // 2, 4194304)
         and base + floor * cap <= MAX
         and 1 <= p[12] <= 3333
         and p[13] >= 2
@@ -402,6 +408,7 @@ class Block:
         )
         self.records, self.receipts, self.actions = [], [], []
         self.body_used = 20
+        self.nested_receipt_bytes = 0
         self.seen = set()
         self.units = 0
         self.txs = []
@@ -418,8 +425,10 @@ class Block:
 
     def receipt(self, identifier, units, fee, effects):
         self.units += units
+        self.nested_receipt_bytes += 88 + 32 * len(effects)
         require(
             self.body_used <= self.p[4]
+            and self.body_used + self.nested_receipt_bytes <= BODY_AND_RECEIPTS
             and self.units <= self.p[5]
             and len(self.records) <= 4096,
             "SIZE",
@@ -1084,10 +1093,11 @@ class Block:
         eid, vid, offense = ev["id"], ev["validator"], ev["height"]
         require(eid not in self.s["evidence"], "DUPLICATE")
         require(ev["kind"] in (1, 2), "TYPE")
-        require(len(ev["bytes"]) <= 2 * 262144, "SIZE")
+        limit = 541 if ev["kind"] == 1 else 1379
+        require(len(ev["bytes"]) <= 2 * limit, "SIZE")
         proof = raw(ev["bytes"])
         self.body_used += len(proof) - 4
-        require(0 < len(proof) <= 262144, "SIZE")
+        require(0 < len(proof) <= limit, "SIZE")
         require(
             h("EVIDENCE", proof).hex() == eid
             and len(proof) == ev["size"]
@@ -1130,7 +1140,7 @@ class Block:
         self.s["supply"][3] += penalty
         entry = [self.height, vid, penalty]
         self.s["evidence"][eid] = entry
-        self.units += 2560 + (1379 if ev["kind"] == 2 else ev["size"])
+        self.units += 2560 + len(proof)
         self.record(1, eid, None, encode_value("evidence", entry))
 
     def issue(self):
@@ -1343,7 +1353,7 @@ class Block:
             20
             + sum(len(x) - 4 for x in self.txs)
             + sum(len(x) + 4 for x in self.records)
-            + sum((1379 if ev["kind"] == 2 else ev["size"]) - 4 for ev in evidence)
+            + sum(ev["size"] - 4 for ev in evidence)
         )
         require(
             self.units <= self.p[5]
@@ -1360,6 +1370,10 @@ class Block:
             + items(self.records, structured=True),
         )
         require(len(body) == body_size == self.body_used, "SIZE")
+        require(
+            sum(len(r) - 4 for r in self.receipts) == self.nested_receipt_bytes,
+            "SIZE",
+        )
         activation = self.s["upgrades"].get(str(self.height + 1))
         next_version, next_rules = 1, self.ctx["rules"]
         if activation and activation[7] == 1:

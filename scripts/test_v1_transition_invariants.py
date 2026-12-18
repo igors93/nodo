@@ -17,6 +17,7 @@ from v1_transition_cases import (
     LOCKED,
     OPERATORS,
     OWNER,
+    PARAM_BYTES,
     POS,
     PUB,
     START,
@@ -24,11 +25,15 @@ from v1_transition_cases import (
     ZERO,
     L,
     T,
+    blob,
     cases,
     checkpoint,
     evidence,
     h,
+    hashes,
     lot_id,
+    prefix,
+    previous_proposal,
     proposal,
     tx,
 )
@@ -64,6 +69,16 @@ def change_proof(proof, data):
     )
 
 
+def set_genesis_limits(data, tx_bytes, block_bytes, tx_units):
+    """Bind custom resource parameters to both the row and the genesis bytes."""
+    params = data["state"]["parameters"]["0"]
+    params[3], params[4], params[6] = tx_bytes, block_bytes, tx_units
+    payload = pack(">QQQIIQQQQQQQHQQQQQHHQ", *params)
+    encoded = bytes.fromhex(data["genesis_bytes"]).replace(PARAM_BYTES, payload)
+    data.update(genesis_bytes=encoded.hex(), genesis=h("GENESIS", encoded))
+    return payload
+
+
 class TransitionInvariants(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -94,6 +109,129 @@ class TransitionInvariants(unittest.TestCase):
         self.assertEqual(leaves[1, OWNER[0]], pack(">QQ", 2, 969999) + PUB[0])
         self.assertEqual(leaves[1, OWNER[6]], pack(">QQ", 1, 0) + PUB[6])
         self.assertEqual(unpack(">4Q", leaves[8, ZERO]), (1054300, 0, 40000, 0))
+
+    def test_genesis_capacity_and_scheduled_changes(self):
+        for limits, code in (
+            ((428, 61902, 44552), ""),
+            ((427, 61902, 44552), "SUPPLY"),
+            ((428, 61901, 44552), "SUPPLY"),
+            ((428, 61902, 44551), "SUPPLY"),
+        ):
+            data = checkpoint()
+            set_genesis_limits(data, *limits)
+            self.execute(data, code)
+
+        for tag, field, minimum in ((3, 3, 428), (4, 4, 323618), (5, 6, 306268)):
+            for value in (minimum, minimum - 1):
+                with self.subTest(tag=tag, value=value):
+                    invalid = value < minimum
+                    action = pack(">BQQ", tag, value, 7)
+                    data = checkpoint()
+                    data["block"]["transactions"] = [
+                        tx(data, 11, proposal(1, action), amount=100)
+                    ]
+                    self.execute(data, "PROPOSAL" if invalid else "")
+                    data = checkpoint(5 * L + 1)
+                    pid = previous_proposal(data, 1, action, decision=2)
+                    data["block"]["transactions"] = [tx(data, 13, bytes.fromhex(pid))]
+                    self.execute(data, "DECISION" if invalid else "")
+                    data = checkpoint(2)
+                    rows = data["state"]["parameters"]
+                    rows["7"] = rows["0"].copy()
+                    rows["7"][field] = value
+                    self.execute(data, "SUPPLY" if invalid else "")
+
+    def test_aggregate_receipt_budget(self):
+        # Isolate the two incremental meters. A receipt fits its individual
+        # cap even when the aggregate can no longer fit the range response.
+        effects = [bytes([i]) * 32 for i in range(256)]
+        data = checkpoint()
+        first, second = v1_transition.Block(data), v1_replay.Ledger(data)
+        body_bytes = 4194304 - 262 - 8 - 569 - 2 * 1048576 - 200 * 8280
+        first.body_used = second.body_size = body_bytes + 1
+        for i in range(199):
+            key = i.to_bytes(32, "big")
+            first.receipt(key, 1, 1, effects)
+            second.receipt(key, 1, 1, effects, second.previous)
+        self.assertEqual(first.receipts, second.receipts)
+        key = bytes.fromhex("ff" * 32)
+        with self.assertRaisesRegex(v1_transition.Reject, "^SIZE$"):
+            deepcopy(first).receipt(key, 1, 1, effects)
+        with self.assertRaisesRegex(v1_replay.Reject, "^SIZE$"):
+            deepcopy(second).receipt(key, 1, 1, effects, second.previous)
+        first.body_used = second.body_size = body_bytes
+        first.receipt(key, 1, 1, effects)
+        second.receipt(key, 1, 1, effects, second.previous)
+        self.assertEqual(first.receipts, second.receipts)
+        self.assertEqual(sum(len(v) - 4 for v in first.receipts), 200 * 8280)
+
+    def test_evidence_size_limits(self):
+        for kind, maximum in ((1, 541), (2, 1379)):
+            data = checkpoint(2)
+            item = evidence(data, kind)
+            raw = bytes.fromhex(item["bytes"])
+            change_proof(item, raw.ljust(maximum + 1, b"\x00"))
+            data["block"]["evidence"] = [item]
+            self.execute(data, "SIZE")
+
+    def test_epoch_exact_fit_with_maximum_evidence_and_upgrade(self):
+        # At the last height of epoch 5 the entire issuance is still due.
+        data = checkpoint(6 * L, issue=True)
+        data["issuance"] = [[5, 5, 37]]
+        data["genesis_bytes"] = (
+            data["genesis_bytes"][:-48] + pack(">QQQ", 5, 5, 37).hex()
+        )
+        params = set_genesis_limits(data, 452, 61926, 44576)
+        action = pack(">HQ", 2, 12 * L + 1) + hashes(2)
+        pid = previous_proposal(data, 4, action, decision=2)
+        state, block = data["state"], data["block"]
+        for i in range(128):
+            pos = h("TEST-POSITION", bytes([i]))
+            lot = lot_id(pos, 0)
+            state["lots"][lot] = [pos, OWNER[0], 1, 1, 2, 0]
+            state["stakes"][pos] = [OWNER[0], VID[5], [lot], [], 2, 1, 2]
+        allocate(state, 128)
+        # Split six units from change to make a seven-input execution.
+        extra = [h("TEST-INPUT", bytes([i])) for i in range(6)]
+        for key in extra:
+            state["lots"][key] = [key, OWNER[0], 1, 1, 1, 0]
+        state["lots"]["ab" * 32][2] -= len(extra)
+        block["transactions"] = [
+            tx(data, 13, bytes.fromhex(pid), inputs=tuple(sorted(extra + [EXACT])))
+        ]
+        self.assertEqual(len(bytes.fromhex(block["transactions"][0])), 452)
+
+        # Sign 64 distinct body commitments under the fixture's historical key.
+        proof = evidence(data, 2)
+        template = bytes.fromhex(proof["bytes"])[13 : 13 + 681 - 64]
+        end = 12 + unpack_from(">I", template, 8)[0]
+        body_at = end - (5 * 32 + 4 + 8)
+        old = bytes.fromhex(h("PARAMS", prefix(11) + PARAM_BYTES))
+        new = bytes.fromhex(h("PARAMS", prefix(11) + params))
+        template = template.replace(old, new)
+        for i in range(32):
+            signed = []
+            for j in (2 * i, 2 * i + 1):
+                root = bytes.fromhex(h("TEST-BLOCK", bytes([j])))
+                msg = template[:body_at] + root + template[body_at + 32 :]
+                sig = OPERATORS[0].sign(bytes.fromhex(h("SIGN/PROPOSAL", msg)))
+                signed.append(msg + sig)
+            pair = prefix(9) + bytes([2]) + b"".join(map(blob, sorted(signed)))
+            self.assertEqual(len(pair), 1379)
+            item = proof.copy()
+            change_proof(item, pair)
+            block["evidence"].append(item)
+        block["evidence"].sort(key=lambda item: item["id"])
+        result = self.execute(data)
+        self.assertEqual(
+            [int(r[:2], 16) for r in result["records"]],
+            32 * [1] + [8, 6] + 128 * [2] + [3, 10, 9],
+        )
+        self.assertEqual(len(bytes.fromhex(result["body"])), 61926)
+        self.assertEqual(len(result["receipts"]), 166)
+        self.assertEqual(
+            result["units"], 5312 + 164 * 1317 + 1450 + 128 * 5 + 32 * 3939
+        )
 
     def test_chain_from_genesis_through_execution(self):
         """Link every receipt-bearing height, including an old-key proof after rotation."""

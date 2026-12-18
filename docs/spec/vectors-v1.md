@@ -208,12 +208,13 @@ of the encoding-only transaction above. Reference parameters are
 | TRANSFER, `tx_bytes=249`, `receipt_bytes=92`, `I=1`, `O=1`, `E=0` | `tx_units=2005` |
 | Same transaction at `base_fee_per_unit=1` | `min_fee=2006` |
 | Evidence with `complete_bytes=421` | `evidence_units=2981` |
-| System record with `nested_bytes=100`, `receipt_bytes=156`, `E=2` | `system_units=1408` |
+| Tag 8 with `nested_bytes=238`, `receipt_bytes=124`, `E=1` | `system_units=1450` |
+| System record with `nested_bytes=100`, `receipt_bytes=156`, `E=2` | Reject |
 | Mandatory proposer record with `nested_bytes=105`, `receipt_bytes=124`, `E=1` | `system_units=1317` |
 | Mandatory liveness record with the same byte sizes and 4 active validators | `liveness_units=1829` |
 | Same liveness record with 9619 active validators | `liveness_units=1232549` |
-| Arithmetic sum of the transfer, evidence and generic system record | `resource_units=6394` |
-| Same work plus both mandatory per-height records with 4 validators | `resource_units=9540` |
+| Arithmetic sum of the transfer, evidence and one slash record | `resource_units=6303` |
+| Same work plus both mandatory per-height records with 4 validators | `resource_units=9449` |
 | Parent `base_fee=100`, `M=5000000`, `U=2500000`, child floor 1 | Next base fee `100` |
 | Same parent with `U=5000000` | Next base fee `112` |
 | Same parent with `U=0` | Next base fee `88` |
@@ -225,6 +226,25 @@ of `3750001` user units is invalid even when the whole block is below
 `5000000`; adding evidence or system work must also keep the full sum at or
 below `5000000`. All multiplication and overflow checks precede comparison
 with an offered u64 fee.
+
+### Joint capacity cases
+
+The [wire tests](../../tests/serialization/V1BlockCapacityTests.cpp) and
+[independent transition tests](../../scripts/test_v1_transition_invariants.py)
+use separate fixtures for sizing and execution. The four negative vectors
+`parameters_body_one_byte_short`, `parameters_tx_one_unit_short`,
+`genesis_body_one_byte_short` and `scheduled_tx_one_unit_short` in the
+[conformance corpus](v1-conformance-vectors.json) exercise the same rule.
+
+| Input | Required result |
+| --- | --- |
+| `X=428`, `B=61902`, `U=44552`, `M=5000000` | Accept. Decreasing any field by one fails. |
+| `X=262144`, `B=323618`, `U=306268`, `M=5000000` | Accept. Decreasing B or U by one fails. |
+| 452-byte execution, 32 maximal proofs, 165 records including upgrade, issuance, 128 releases and changed set | 61926 body bytes, 166 receipts, 349438 units with five accounted validators |
+| 4373-byte execution, same maximum record counts | 65847 body bytes, including framing |
+| Same wire fixture plus 277-byte burn | 66120 body bytes. Reject with `X=4645`, `B=66119` even though each transaction individually fits. |
+| 267 users, two mandatory records, aggregate body and nested receipts | 2096313 fits. 2096314 fails even with small actual certificates. |
+| 9619-entry metering bound, maximal proof and record counts, 3425282 user units | Exactly 5000000 units. One more fails. |
 
 ## Liveness accountability vectors
 

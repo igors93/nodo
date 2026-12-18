@@ -197,8 +197,8 @@ failure rolls back even the flag.
 * Parameter change appends a complete kind 11 row, based on the last
   scheduled row, replacing exactly one allowed field in §3. Require a
   different value, activation at least e+2 and strictly later than every
-  scheduled epoch. Enforce §1 and ADR 0009 with the additional 16384-byte
-  body floor below. Key is the activation epoch encoded as u64. For any
+  scheduled epoch. Recheck all joint limits of §1 and ADR 0009 against
+  this replacement. Key is the activation epoch encoded as u64. For any
   epoch use the row with greatest key at or below that epoch. Selecting
   an already committed row creates no second record.
 * Treasury spend requires a positive amount and non-treasury recipient.
@@ -359,12 +359,12 @@ scheduled decisions and maturities above do not depend on user traffic.
 An epoch's first height and its boundary cannot coincide. At most 128
 maturities, one issuance, one set change and the two schedule records
 cost `20+132*105=13880` body bytes including framing in the absence of
-optional data. Require a body budget of at least 16384 bytes in addition
-to ADR 0009's inequalities. A candidate that exceeds a limit must be
-rejected, never repaired by omitting records. This reservation alone
-does not establish feasibility for every maximum user transaction, QC,
-evidence set or finalized artifact. [Roadmap 1.10](../roadmap.md)
-requires that separate proof.
+optional data. [ADR 0009](adr-0009-resource-fees.md#joint-capacity-invariant)
+also reserves 32 maximal proofs, their 32 slash records and a full user
+transaction with its longest execution record. Each extra action consumes
+its own record and receipt. Charge actual lengths and units incrementally.
+Reject `SIZE` if the complete body and nested receipts exceed 2096313 bytes
+or any other limit fails. Never omit a mandatory step to make a block fit.
 
 ## First failure
 

@@ -81,43 +81,157 @@ active counter, including nonsigners; it is never multiplied only by QC
 signers. At non-boundary heights the two set counts are equal; a boundary
 charges the larger set because both the old assessment and new vector reset
 must be processed. A system receipt has `fee = 0`, its computed `units`, and exactly
-one effect ID for each V1 record. The receipt framing alone can accommodate
-2045 IDs under 65536 bytes. That arithmetic limit does not authorize a
-different effect list. Count only newly created lots in each user step.
-A type 13 execution reserves its action. Treasury outputs belong to the
-later system step. The [transition function](state-transitions-v1.md)
-defines the zero-effect fee floor, dry run, effect order and record bytes. A block contains at most
-32 evidence objects, 4096 system records and 4096
-transactions. Any state transition requiring more work must be split into
-deterministic, replayable bounded steps; optional transactions and evidence
-cannot consume the budget reserved for already mandatory transitions.
+one effect ID for each V1 record. Count only newly created lots in each
+user step. A type 13 execution reserves its action. Treasury outputs belong
+to the later system step. The [transition function](state-transitions-v1.md)
+defines the zero-effect fee floor, dry run, effect order and record bytes.
 
-The header's `resource_units` equals the checked sum of all transaction,
-evidence and system-record units, not a proposer estimate. The complete
-top-level body must fit `max_block_bytes`; every transaction must fit both
-`max_tx_bytes` and `max_tx_units`. User transactions together may consume at
-most `floor(3*max_block_units/4)`, leaving a quarter available for evidence
-and system work. The total may not exceed `max_block_units`. The full
-finalized artifact and all nested objects must also obey ADR 0008 limits.
-Producer, voter, finalizer, import, replay, snapshot and sync validation must
-enforce the **same** historical parameter set and recomputed limits.
+## Joint capacity invariant
+
+A legal parameter row must leave room for **one full user transaction**
+alongside the largest mandatory phase, 32 full evidence objects, all 32
+slash steps and the longest action triggered by that transaction. This is
+a resource guarantee for otherwise admissible work. It is independent of
+account funds, price, eligibility, proposer selection and transaction order.
+
+Let `X=max_tx_bytes`, `B=max_block_bytes`, `U=max_tx_units` and
+`M=max_block_units`. Validate these inclusive inequalities as a group.
+
+| Field | Lower bound | Upper bound |
+| --- | ---: | ---: |
+| X | 428 | 262144 |
+| B | X + 61474 | 1048576 |
+| U | X + 44124 | min(4194304, floor(M/2)) |
+| M | 5000000 | 16777216 |
+
+All rows must also satisfy `U + 1574718 <= M` and
+`B + 28080 <= 2096313`. These follow from the current caps. Check them
+explicitly to catch inconsistent future changes. A syntactically valid
+single parameter is insufficient. At proposal and execution, substitute
+the change into the **last scheduled complete row**, including earlier
+reservations in the block. Reject before accepting the change if the
+result fails any inequality or fee check. Never narrow a proposed u64
+before checking its range. Apply the same checks to genesis, every
+stored or imported row and the row selected at activation. A later valid
+row cannot repair an invalid one. Do not combine maxima from different
+epochs to validate a single candidate.
+
+### Body and receipts
+
+Follow [ADR 0008](adr-0008-canonical-binary.md). A complete object of
+size `s` nested as a structured list element costs `s-8+4`. A raw system
+record has no top-level prefix. For chain ID length `C <= 64` the following
+bounds include all counts, length fields and optional flags where present.
+
+| Object | Derivation | Bytes charged to its container |
+| --- | --- | ---: |
+| Complete kind 4 body before elements | 8 prefix + 3 × 4 counts | 20 |
+| Kind 2 user transaction | Complete `181+C+32*I+payload_size` | complete − 4 |
+| Kind 9 evidence | Complete `8+1+2*(4+681)` with two **complete** signed headers. A signed kind 6 is at most 262, so the other variant costs at most 541 complete. | ≤ 1375 |
+| Ordinary system record | `4+1+32+32+4+32` including the list length field | 105 |
+| Tag 8 upgrade or cancellation | Replace the last 32 by `2+2+5*32+1=165` | 238 |
+| Kind 5 user receipt | Complete `92+32*E`, E ≤ 256 | ≤ 8280 |
+| Kind 5 system receipt | Exactly one effect | 120 |
+
+The minimum X supports every type with one fee input even on a 64-byte
+chain ID. The largest payload is the type 11 upgrade, `45+106=151` bytes,
+so `181+64+32+151=428`. With 128 inputs the largest current typed shape is
+4492 bytes. Reserve the entire configured X even when a particular type
+cannot fill it. The 262144-byte outer cap does not authorize padding.
+
+Since `L*T >= 86400` and `T <= 300`, epochs have at least 288 heights.
+The first height (up to 128 combined decisions and expiries) and the last
+(up to 128 releases, one issuance and one changed set) are disjoint.
+Add tags 10 and 9 at **every** height. At most 132 ordinary records
+are due before optional work. A key rotation or partial slash updates
+the committed state within its specified step. It creates no extra
+per-lot receipt. Each evidence adds one slash record even when the
+effective penalty is zero. Each eligible type 13 adds one execution
+record, with at most one tag 8 in the block.
+
+```text
+body reserve = 20 + (X - 4) + 132*105 + 32*(1375 + 105) + 238
+             = X + 61474
+framed receipt reserve = 8280 + (132 + 32 + 1)*120 = 28080
+```
+
+Thus the reserved case needs one user, 32 proofs, 165 records and 166
+receipts. The absolute caps are 4096 users, 32 proofs, 4096 records and
+8192 receipts. Additional transactions, effects and action records are
+admissible only after charging **all** actual counts, bytes and units.
+A producer must shorten the optional list if necessary and re-execute.
+Dropping a required effect, splitting a due phase across heights or
+repairing a received block is forbidden.
+
+### Unit proof
+
+The largest fee-meter overhead above X is bounded by
+`8284 + 1024 + 128*128 + 256*2 + 64*256 + 1536 = 44124`.
+This safely combines independent maxima. With `N=max(old_count,next_count)`
+an ordinary record costs 1317 units, a tag 8 costs 1450, and participation
+adds `128*N` once. The combined non-user bound including the triggered action is
+
+```text
+132*1317 + 32*(1379 + 2*1024 + 512 + 1317) + 1450 + 128*N
+= 343486 + 128*N <= 1574718 for N <= 9619.
+```
+
+At the smallest M, the two standing records alone cost at most 1233866,
+below the reserved quarter of 1250000. The whole settlement can exceed
+that quarter. Enforce **both** `user_units <= floor(3*M/4)` and
+`user_units + evidence_units + system_units <= M`. As `U <= floor(M/2)`
+and `1574718 <= floor(M/2)` for every M, even the most expensive permitted
+single user fits. Charge actual work to the header exactly once, never
+the unused reserve. A block with no users still pays its mandatory units.
+
+### Finality and transport
+
+Use complete body size `b`, total **nested** receipt bytes `r` and
+complete certificate sizes `Q`. The longest kind 3 payload is `500+64=564`
+bytes, 572 standalone and 568 nested. A kind 8 with `n` non-nil entries
+on the longest chain ID costs `118+258*n` bytes. Reserve the entire
+1048576-byte kind 8 cap for **each** certificate regardless of actual
+signers. No candidate may depend on later receiving a smaller certificate.
+
+- Kind 7 with both optional fields and a 64-byte signature costs at most
+  `8+568+(b-4)+9+1+(Q-4)+64 = b+642+Q`. The separately authenticated
+  parent certificate remains a dependency of 1.9. Even one additional
+  nested certificate fits within the proposal transport budget.
+- Kind 12 costs at most
+  `8+568+(b-4)+4+r+1+(Qparent-4)+(Qfinal-4)`.
+  This is `b+r+569+Qparent+Qfinal`. Keep the same reservation at height 1
+  even though it omits the parent certificate.
+- Kind 14 adds at most 262 bytes. A single-artifact range reply adds a
+  further `8+4+4-8=8`. Its 4-byte frame prefix is outside the 4194304-byte
+  envelope and within the 5242880-byte transport cap. Batch fewer artifacts
+  whenever necessary. Direct finalized gossip is smaller.
+
+Before signing, and again on finalization, replay and import, require
+`b+r <= 4194304-262-8-569-2*1048576 = 2096313`. Also enforce every individual
+object cap. Even at maximum B the guaranteed case uses at most
+`1048576+28080=1076656` combined bytes. Additional receipts can exhaust
+this limit before the body fills. Checking only the actual final artifact
+or checking receipts individually is insufficient.
+
+The meter prices any nonempty set, including a small set after mandatory
+penalties. Genesis and voluntary changes retain the distinct four-member
+requirements of [ADR 0003](adr-0003-epoch-validator-sets.md).
+The 9619 bound is a conservative **work** bound from ADR 0013. It
+does not grant permission to encode that many members in a certificate.
+The proof covers all legal certificates including unequal parent and
+child sizes. [Items 1.9 and 1.17](../roadmap.md) must still establish
+availability and encodability for every eligible set, including state
+pages. A change to the wire caps, membership bounds, receipt layout or
+mandatory phases requires re-derivation and fresh vectors.
 
 ## Fee price and parameter constraints
 
-The v1 parameter set adds `max_tx_units:u64` after `max_block_units:u64`.
-`max_tx_bytes` is 256–262144, `max_block_bytes` is at most 1048576 and at
-least `max(16384,max_tx_bytes+16)`. The 16384-byte floor reserves
-the bounded epoch settlement even when transaction capacity is small.
-The second term accounts for framing a maximal transaction alone.
-[Roadmap 1.10](../roadmap.md) still requires worst-case joint feasibility. `max_block_units` is 5000000–16777216 so the two mandatory per-height
-records fit even at 9619 validators. `max_tx_units` is at least
-`max_tx_bytes+2048`, at most 4194304 and at most half `max_block_units`.
-`fee_per_unit` is a positive u64 minimum and the genesis initial congestion
-price; `fee_base` is a nonnegative u64 per-transaction charge. A parameter
-set is invalid if `fee_base + fee_per_unit*max_tx_units` exceeds u64. These
-checks apply at genesis and to every scheduled governance change before it
-can become active. Fee and limit changes take effect only at a finalized
-epoch boundary under the committed parameter root.
+The v1 parameter set includes `max_tx_units:u64` after `max_block_units:u64`.
+`fee_per_unit` is a positive u64 minimum and the initial congestion price.
+`fee_base` is a nonnegative u64 per-transaction charge. Reject a row if
+`fee_base + fee_per_unit*max_tx_units` exceeds u64. Fee and limit changes
+take effect only at a finalized epoch boundary under the committed
+parameter root.
 
 The compact header adds `base_fee_per_unit:u64` immediately after
 `parameter_root`. At height 1 it equals the genesis `fee_per_unit`. At height
@@ -175,11 +289,16 @@ must show that the maximum admitted work fits the target block time and
 memory budget; otherwise the limits or versioned cost schedule must change
 before genesis.
 
-The reference performs arithmetic and limit checks only. It cannot validate
-typed bytes, infer state effects, verify signatures or replace the current
-runtime's `FeeEconomics`. The v1 codec supplies typed bytes. Items 3.10 and 3.12
-must meter every execution, enforce limits during production and validation,
-and replace absolute-fee mempool ordering. Phase 6 must replace fee splitting
+The [codec](../../src/serialization/V1CanonicalCodec.cpp) checks complete
+parameter rows through `V1ResourceFee`. `applyParameterChange` previews a
+replacement. `validateBlockCapacity` takes locally derived receipts, created
+lot counts and the larger set size. It checks ordered receipt bindings,
+system counts, canonical bytes and recomputed units. The arithmetic helper
+`blockUnits` alone cannot certify a candidate. State execution must still
+derive the exact mandatory effects, verify signatures and fees and compare
+the result with the header. Items 3.10 and 3.12 must use those checks in
+production, validation, sync, import and replay and replace absolute-fee
+mempool ordering. Phase 6 must replace fee splitting
 and reconcile burn/supply accounting. An incompatible v1 genesis and replay
 boundary are required. The development network must never claim these rules.
 
