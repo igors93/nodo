@@ -56,7 +56,7 @@ void syncAndCloseOrThrow(int descriptor, const std::string &description) {
 } // namespace
 
 void AtomicFile::writeTextFile(const std::filesystem::path &path,
-                               const std::string &contents) {
+                               std::string_view contents) {
   if (path.empty()) {
     throw std::invalid_argument("Atomic write path cannot be empty.");
   }
@@ -76,15 +76,19 @@ void AtomicFile::writeTextFile(const std::filesystem::path &path,
 
   try {
     {
-      std::ofstream output(temporaryPath,
-                           std::ios::out | std::ios::binary | std::ios::trunc);
+      std::ofstream output;
+      // Unbuffered: no stream-buffer copy of the contents outlives the call.
+      output.rdbuf()->pubsetbuf(nullptr, 0);
+      output.open(temporaryPath,
+                  std::ios::out | std::ios::binary | std::ios::trunc);
 
       if (!output) {
         throw std::runtime_error("Unable to open temporary file for writing: " +
                                  temporaryPath.string());
       }
 
-      output << contents;
+      output.write(contents.data(),
+                   static_cast<std::streamsize>(contents.size()));
       output.flush();
 
       if (!output) {
@@ -147,6 +151,42 @@ std::string AtomicFile::readTextFile(const std::filesystem::path &path) {
 
   if (!contents.empty()) {
     input.read(contents.data(), static_cast<std::streamsize>(contents.size()));
+
+    if (input.gcount() != static_cast<std::streamsize>(contents.size())) {
+      throw std::runtime_error("Unable to read complete file: " +
+                               path.string());
+    }
+  }
+
+  return contents;
+}
+
+crypto::SecureBuffer
+AtomicFile::readSensitiveFile(const std::filesystem::path &path) {
+  std::ifstream input;
+  // Unbuffered: the bytes go straight from the OS into secure memory.
+  input.rdbuf()->pubsetbuf(nullptr, 0);
+  input.open(path, std::ios::in | std::ios::binary);
+
+  if (!input) {
+    throw std::runtime_error("Unable to open file for reading: " +
+                             path.string());
+  }
+
+  input.seekg(0, std::ios::end);
+  const std::streampos end = input.tellg();
+
+  if (end < 0) {
+    throw std::runtime_error("Unable to determine file size: " + path.string());
+  }
+
+  crypto::SecureBuffer contents(static_cast<std::size_t>(end));
+
+  input.seekg(0, std::ios::beg);
+
+  if (!contents.empty()) {
+    input.read(reinterpret_cast<char *>(contents.data()),
+               static_cast<std::streamsize>(contents.size()));
 
     if (input.gcount() != static_cast<std::streamsize>(contents.size())) {
       throw std::runtime_error("Unable to read complete file: " +

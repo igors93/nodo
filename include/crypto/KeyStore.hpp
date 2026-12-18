@@ -5,11 +5,13 @@
 #include "crypto/KeyPair.hpp"
 #include "crypto/LocalIdentity.hpp"
 #include "crypto/KeyEncryptionPolicy.hpp"
+#include "crypto/SecureMemory.hpp"
 
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::crypto {
@@ -181,7 +183,7 @@ public:
         const std::string& keyId,
         const std::string& seed,
         std::int64_t createdAt,
-        const std::string& password = "",
+        std::string_view password = {},
         const std::string& networkProfile = LOCAL_NETWORK_PROFILE
     );
 
@@ -191,7 +193,7 @@ public:
         KeyStoreKeyType keyType,
         const std::string& seed,
         std::int64_t createdAt,
-        const std::string& password = "",
+        std::string_view password = {},
         const std::string& networkProfile = LOCAL_NETWORK_PROFILE
     );
 
@@ -203,14 +205,14 @@ public:
         const std::string& keyId,
         KeyStoreKeyType keyType,
         std::int64_t createdAt,
-        const std::string& password = "",
+        std::string_view password = {},
         const std::string& networkProfile = LOCAL_NETWORK_PROFILE
     );
 
     static KeyStoreLoadResult loadKey(
         const std::filesystem::path& keysDirectory,
         const std::string& keyId,
-        const std::string& password = "",
+        std::string_view password = {},
         bool metadataOnly = false
     );
 
@@ -238,23 +240,25 @@ private:
         KeyStoreKeyType keyType,
         const std::function<KeyPair()>& generateKeyPair,
         std::int64_t createdAt,
-        const std::string& password,
+        std::string_view password,
         const std::string& networkProfile
     );
 
-    static std::string keyFileContents(
+    // The serialized key file, assembled in secure memory: for a plaintext
+    // key it contains the private key.
+    static SecureBuffer keyFileContents(
         const std::string& keyId,
         KeyStoreKeyType keyType,
         const KeyPair& keyPair,
         std::int64_t createdAt,
-        const std::string& password = "",
+        std::string_view password = {},
         const std::string& networkProfile = LOCAL_NETWORK_PROFILE
     );
 
     static KeyStoreLoadResult decodeKeyFile(
         const std::string& keyId,
-        const std::string& contents,
-        const std::string& password = "",
+        std::string_view contents,
+        std::string_view password = {},
         bool metadataOnly = false
     );
 

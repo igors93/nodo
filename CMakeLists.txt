@@ -244,6 +244,18 @@ nodo_copy_mingw_runtime_dlls(nodo_hash_failure_injection)
 add_test(NAME crypto_HashFailureInjectionTests
     COMMAND nodo_hash_failure_injection)
 
+# Compile the real key-encryption service with interposed OpenSSL calls to
+# prove that derived keys and decrypted key material are wiped on every
+# failure path (roadmap 2.9). It replaces the library's definitions, so it
+# also gets its own executable.
+add_executable(nodo_secret_wipe_failure_injection
+    fault_tests/SecretWipeFailureInjectionTests.cpp)
+target_link_libraries(nodo_secret_wipe_failure_injection PRIVATE nodo_core)
+target_compile_options(nodo_secret_wipe_failure_injection PRIVATE -UNDEBUG)
+nodo_copy_mingw_runtime_dlls(nodo_secret_wipe_failure_injection)
+add_test(NAME crypto_SecretWipeFailureInjectionTests
+    COMMAND nodo_secret_wipe_failure_injection)
+
 if(TEST node_RealTcpThreeNodeEndToEndTests)
     if(WIN32)
         set_tests_properties(node_RealTcpThreeNodeEndToEndTests

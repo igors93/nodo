@@ -1,44 +1,84 @@
 #include "crypto/PrivateKey.hpp"
 
-#include "crypto/Hex.hpp"
-
+#include <stdexcept>
 #include <utility>
 
 namespace nodo::crypto {
 
-PrivateKey::PrivateKey()
+namespace {
+
+constexpr std::size_t ED25519_PRIVATE_KEY_SIZE = 32;
+constexpr std::size_t BLS12_381_PRIVATE_KEY_SIZE = 32;
+
+} // namespace
+
+PrivateKey::PrivateKey() noexcept
     : m_algorithm(CryptoAlgorithm::DEVELOPMENT_FAKE_SIGNATURE),
-      m_keyMaterial("") {}
+      m_keyBytes() {}
 
 PrivateKey::PrivateKey(
     CryptoAlgorithm algorithm,
-    std::string keyMaterial
-)
+    SecureBuffer keyBytes
+) noexcept
     : m_algorithm(algorithm),
-      m_keyMaterial(std::move(keyMaterial)) {}
+      m_keyBytes(std::move(keyBytes)) {}
 
-CryptoAlgorithm PrivateKey::algorithm() const {
+PrivateKey::PrivateKey(PrivateKey&& other) noexcept
+    : m_algorithm(other.m_algorithm),
+      m_keyBytes(std::move(other.m_keyBytes)) {
+    other.m_algorithm = CryptoAlgorithm::DEVELOPMENT_FAKE_SIGNATURE;
+}
+
+PrivateKey& PrivateKey::operator=(PrivateKey&& other) noexcept {
+    if (this != &other) {
+        m_algorithm = other.m_algorithm;
+        m_keyBytes = std::move(other.m_keyBytes);
+        other.m_algorithm = CryptoAlgorithm::DEVELOPMENT_FAKE_SIGNATURE;
+    }
+    return *this;
+}
+
+PrivateKey PrivateKey::fromHex(
+    CryptoAlgorithm algorithm,
+    std::string_view hex
+) {
+    try {
+        return PrivateKey(algorithm, SecureBuffer::fromHex(hex));
+    } catch (const std::invalid_argument&) {
+        return PrivateKey(algorithm, SecureBuffer());
+    }
+}
+
+CryptoAlgorithm PrivateKey::algorithm() const noexcept {
     return m_algorithm;
 }
 
-bool PrivateKey::isValid() const {
-    if (m_keyMaterial.empty()) {
+bool PrivateKey::isValid() const noexcept {
+    if (m_keyBytes.empty()) {
         return false;
     }
 
     if (m_algorithm == CryptoAlgorithm::CLASSIC_ED25519) {
-        return hasHexByteSize(m_keyMaterial, 32);
+        return m_keyBytes.size() == ED25519_PRIVATE_KEY_SIZE;
     }
 
     if (m_algorithm == CryptoAlgorithm::BLS12_381) {
-        return hasHexByteSize(m_keyMaterial, 32);
+        return m_keyBytes.size() == BLS12_381_PRIVATE_KEY_SIZE;
     }
 
-    return !m_keyMaterial.empty();
+    return true;
 }
 
-const std::string& PrivateKey::keyMaterialForSigningOnly() const {
-    return m_keyMaterial;
+const SecureBuffer& PrivateKey::keyBytesForSigningOnly() const noexcept {
+    return m_keyBytes;
+}
+
+SecureBuffer PrivateKey::hexForKeyStorageOnly() const {
+    return SecureBuffer::hexOf(m_keyBytes.data(), m_keyBytes.size());
+}
+
+void PrivateKey::wipe() noexcept {
+    m_keyBytes.wipe();
 }
 
 } // namespace nodo::crypto

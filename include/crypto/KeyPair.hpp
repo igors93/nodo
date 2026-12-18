@@ -9,6 +9,7 @@
 #include "crypto/SignatureProvider.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace nodo::crypto {
@@ -20,10 +21,11 @@ namespace nodo::crypto {
  *
  *   PrivateKey + PublicKey -> KeyPair -> Address + signatures
  *
- * Current status:
- * This is a development foundation. It does not store keys securely yet and it
- * does not implement a wallet. It creates one official place where code can
- * handle a public/private key pair before future secure key storage is added.
+ * Secret handling (roadmap 2.9):
+ * The private key lives in one immutable, non-copyable PrivateKey whose bytes
+ * sit in wiped-on-release secure memory. Copies of a KeyPair share that single
+ * PrivateKey rather than duplicating the secret, and it is wiped when the
+ * last copy is destroyed. KeyPair is not a wallet and not production custody.
  */
 class KeyPair {
 public:
@@ -53,7 +55,7 @@ public:
     /*
      * SECURITY WARNING:
      * This exposes the private key object only for signing/provider boundaries.
-     * Future production code should replace this with secure key storage.
+     * The reference stays valid while this KeyPair (or a copy of it) lives.
      */
     const PrivateKey& privateKeyForSigningOnly() const;
 
@@ -95,7 +97,7 @@ private:
     );
 
     PublicKey m_publicKey;
-    PrivateKey m_privateKey;
+    std::shared_ptr<const PrivateKey> m_privateKey;
 };
 
 } // namespace nodo::crypto

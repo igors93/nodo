@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 namespace nodo::p2p {
@@ -39,7 +40,7 @@ bool isSafeScalar(const std::string& value, std::size_t maximum = 256) {
 
 bool PeerEphemeralKeyPair::isValid() const {
     return PeerSessionKeyAgreement::isValidPublicKey(publicKeyHex) &&
-           PeerSessionKeyAgreement::isValidPrivateKey(privateKeyHex);
+           PeerSessionKeyAgreement::isValidPrivateKey(privateKey);
 }
 
 bool PeerSessionContext::isValid() const {
@@ -86,7 +87,7 @@ PeerSessionKeyAgreement::generateEphemeralKeyPair() {
     PkeyPtr key(generated, EVP_PKEY_free);
 
     std::array<unsigned char, KEY_BYTES> publicBytes = {};
-    std::array<unsigned char, KEY_BYTES> privateBytes = {};
+    crypto::SecureBuffer privateBytes(KEY_BYTES);
     std::size_t publicSize = publicBytes.size();
     std::size_t privateSize = privateBytes.size();
     if (EVP_PKEY_get_raw_public_key(
@@ -99,28 +100,28 @@ PeerSessionKeyAgreement::generateEphemeralKeyPair() {
 
     return PeerEphemeralKeyPair{
         crypto::hexEncode(publicBytes.data(), publicBytes.size()),
-        crypto::hexEncode(privateBytes.data(), privateBytes.size())
+        std::move(privateBytes)
     };
 }
 
-std::optional<std::string> PeerSessionKeyAgreement::deriveSessionSecret(
-    const std::string& localPrivateKeyHex,
+std::optional<crypto::SecureBuffer> PeerSessionKeyAgreement::deriveSessionSecret(
+    const crypto::SecureBuffer& localPrivateKey,
     const std::string& remotePublicKeyHex,
     const PeerSessionContext& context
 ) {
-    const auto privateBytes = decodeKey(localPrivateKeyHex);
     const auto publicBytes = decodeKey(remotePublicKeyHex);
-    if (!privateBytes.has_value() || !publicBytes.has_value() ||
+    if (!isValidPrivateKey(localPrivateKey) || !publicBytes.has_value() ||
         !context.isValid()) {
         return std::nullopt;
     }
 
+    // OpenSSL wipes its internal copy of the private key when `local` is freed.
     PkeyPtr local(
         EVP_PKEY_new_raw_private_key(
             EVP_PKEY_X25519,
             nullptr,
-            privateBytes->data(),
-            privateBytes->size()),
+            localPrivateKey.data(),
+            localPrivateKey.size()),
         EVP_PKEY_free
     );
     PkeyPtr remote(
@@ -137,14 +138,14 @@ std::optional<std::string> PeerSessionKeyAgreement::deriveSessionSecret(
         EVP_PKEY_CTX_new(local.get(), nullptr),
         EVP_PKEY_CTX_free
     );
-    std::array<unsigned char, KEY_BYTES> shared = {};
+    crypto::SecureBuffer shared(KEY_BYTES);
     std::size_t sharedSize = shared.size();
     if (!deriveContext || EVP_PKEY_derive_init(deriveContext.get()) != 1 ||
         EVP_PKEY_derive_set_peer(deriveContext.get(), remote.get()) != 1 ||
         EVP_PKEY_derive(
             deriveContext.get(), shared.data(), &sharedSize) != 1 ||
         sharedSize != KEY_BYTES ||
-        std::all_of(shared.begin(), shared.end(),
+        std::all_of(shared.data(), shared.data() + shared.size(),
                     [](unsigned char byte) { return byte == 0; })) {
         return std::nullopt;
     }
@@ -155,7 +156,7 @@ std::optional<std::string> PeerSessionKeyAgreement::deriveSessionSecret(
         EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, nullptr),
         EVP_PKEY_CTX_free
     );
-    std::array<unsigned char, KEY_BYTES> secret = {};
+    crypto::SecureBuffer secret(KEY_BYTES);
     std::size_t secretSize = secret.size();
     if (!hkdf || EVP_PKEY_derive_init(hkdf.get()) != 1 ||
         EVP_PKEY_CTX_set_hkdf_md(hkdf.get(), EVP_sha256()) != 1 ||
@@ -174,7 +175,7 @@ std::optional<std::string> PeerSessionKeyAgreement::deriveSessionSecret(
         return std::nullopt;
     }
 
-    return crypto::hexEncode(secret.data(), secret.size());
+    return crypto::SecureBuffer::hexOf(secret.data(), secret.size());
 }
 
 bool PeerSessionKeyAgreement::isValidPublicKey(
@@ -184,9 +185,9 @@ bool PeerSessionKeyAgreement::isValidPublicKey(
 }
 
 bool PeerSessionKeyAgreement::isValidPrivateKey(
-    const std::string& privateKeyHex
+    const crypto::SecureBuffer& privateKey
 ) {
-    return decodeKey(privateKeyHex).has_value();
+    return privateKey.size() == KEY_BYTES;
 }
 
 } // namespace nodo::p2p

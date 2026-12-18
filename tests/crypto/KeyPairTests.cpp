@@ -13,6 +13,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace {
 
@@ -139,8 +140,9 @@ void testPublicIdentityDoesNotExposePrivateKeyMaterial() {
     const std::string publicSerialization =
         keyPair.serializePublic();
 
-    const std::string privateMaterial =
-        keyPair.privateKeyForSigningOnly().keyMaterialForSigningOnly();
+    const nodo::crypto::SecureBuffer privateHex =
+        keyPair.privateKeyForSigningOnly().hexForKeyStorageOnly();
+    const std::string_view privateMaterial = privateHex.view();
 
     requireCondition(
         identity.find(privateMaterial) == std::string::npos,
@@ -181,9 +183,16 @@ void testMismatchedAlgorithmsAreRejected() {
     const KeyPair bls =
         KeyPair::createDeterministicBls12381KeyPair("mismatch-bls");
 
+    // PrivateKey is non-copyable; this test duplicates the BLS key on purpose.
     const KeyPair mismatched(
         ed25519.publicKey(),
-        bls.privateKeyForSigningOnly()
+        PrivateKey(
+            CryptoAlgorithm::BLS12_381,
+            nodo::crypto::SecureBuffer::copyOf(
+                bls.privateKeyForSigningOnly().keyBytesForSigningOnly().data(),
+                bls.privateKeyForSigningOnly().keyBytesForSigningOnly().size()
+            )
+        )
     );
 
     requireCondition(

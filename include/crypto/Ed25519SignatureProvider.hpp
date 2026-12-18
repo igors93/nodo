@@ -35,7 +35,7 @@ public:
     );
 
     static bool isValidPrivateKeyMaterial(
-        const std::string& keyMaterial
+        const PrivateKey& privateKey
     );
 };
 

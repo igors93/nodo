@@ -10,6 +10,7 @@
 #include "node/SlashingEvidenceMessages.hpp"
 #include "p2p/LoopbackTransport.hpp"
 #include "storage/SlashingEvidenceStore.hpp"
+#include "../common/RetainedTestKeys.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -59,7 +60,8 @@ public:
 
 struct TestKey {
     crypto::PublicKey publicKey;
-    crypto::PrivateKey privateKey;
+    // PrivateKey is non-copyable (roadmap 2.9): lend the retained key.
+    const crypto::PrivateKey& privateKey;
 
     std::string address() const {
         return crypto::AddressDerivation::deriveFromPublicKey(publicKey).value();
@@ -69,7 +71,7 @@ struct TestKey {
 TestKey validatorKey() {
     const auto pair = crypto::KeyPair::createDeterministicBls12381KeyPair(
         "sync-evidence-validator");
-    return {pair.publicKey(), pair.privateKeyForSigningOnly()};
+    return {pair.publicKey(), nodo::test::retainedPrivateKey(pair)};
 }
 
 consensus::DoubleVoteEvidence evidenceFor(

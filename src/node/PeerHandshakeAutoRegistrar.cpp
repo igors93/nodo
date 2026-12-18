@@ -88,7 +88,7 @@ PeerHandshakeAutoRegistrar::processInbox(
       continue;
     }
 
-    std::optional<std::string> inboundSessionSecret;
+    std::optional<crypto::SecureBuffer> inboundSessionSecret;
     if (authenticatedTransport != nullptr) {
       const p2p::PeerSessionContext context{
           gossip.config().networkId(),
@@ -99,9 +99,12 @@ PeerHandshakeAutoRegistrar::processInbox(
           expectedChallenge->nonce,
           expectedChallenge->ephemeralPublicKeyHex,
           p2p::PeerHandshakeManager::ephemeralPublicKeyFromHello(envelope)};
-      inboundSessionSecret = p2p::PeerSessionKeyAgreement::deriveSessionSecret(
-          expectedChallenge->ephemeralPrivateKeyHex,
-          context.challengedEphemeralPublicKeyHex, context);
+      if (expectedChallenge->ephemeralPrivateKey != nullptr) {
+        inboundSessionSecret =
+            p2p::PeerSessionKeyAgreement::deriveSessionSecret(
+                *expectedChallenge->ephemeralPrivateKey,
+                context.challengedEphemeralPublicKeyHex, context);
+      }
       if (!inboundSessionSecret.has_value()) {
         rejectPendingPeer(result.peerId);
         result.reason =
@@ -145,8 +148,8 @@ PeerHandshakeAutoRegistrar::processInbox(
 
     if (authenticatedTransport != nullptr &&
         !authenticatedTransport->establishInboundSession(
-            gossip.config().localNodeId(), result.peerId, *inboundSessionSecret,
-            now)) {
+            gossip.config().localNodeId(), result.peerId,
+            inboundSessionSecret->view(), now)) {
       rejectPendingPeer(result.peerId);
       result.registered = false;
       result.alreadyKnown = false;
@@ -195,7 +198,7 @@ PeerHandshakeAutoRegistrar::processInbox(
     if (!responseKeyPair.has_value())
       continue;
 
-    std::optional<std::string> outboundSessionSecret;
+    std::optional<crypto::SecureBuffer> outboundSessionSecret;
     if (authenticatedTransport != nullptr) {
       const p2p::PeerSessionContext context{
           gossip.config().networkId(),        gossip.config().chainId(),
@@ -203,12 +206,12 @@ PeerHandshakeAutoRegistrar::processInbox(
           gossip.config().localNodeId(),      challenge->nonce(),
           challenge->ephemeralPublicKeyHex(), responseKeyPair->publicKeyHex};
       outboundSessionSecret = p2p::PeerSessionKeyAgreement::deriveSessionSecret(
-          responseKeyPair->privateKeyHex, challenge->ephemeralPublicKeyHex(),
+          responseKeyPair->privateKey, challenge->ephemeralPublicKeyHex(),
           context);
       if (!outboundSessionSecret.has_value() ||
           !authenticatedTransport->stageOutboundSession(
               gossip.config().localNodeId(), challenge->challengerNodeId(),
-              *outboundSessionSecret, now)) {
+              outboundSessionSecret->view(), now)) {
         continue;
       }
     }

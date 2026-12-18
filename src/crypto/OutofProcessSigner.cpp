@@ -6,6 +6,7 @@
 #include "crypto/CryptoSuiteId.hpp"
 #include "crypto/Hex.hpp"
 #include "crypto/PrivateKey.hpp"
+#include "crypto/SecureMemory.hpp"
 #include "crypto/Signature.hpp"
 #include "crypto/SignatureBundle.hpp"
 #include "crypto/SigningDomain.hpp"
@@ -73,17 +74,17 @@ bool canSignAtWatermark(
     return true;
 }
 
-PublicKey publicKeyFromBlsPrivateKeyMaterial(
-    const std::string& privateKeyMaterial
+PublicKey publicKeyFromBlsPrivateKey(
+    const PrivateKey& privateKey
 ) {
-    if (!hasHexByteSize(privateKeyMaterial, BLS_PRIVATE_KEY_SIZE)) {
+    const SecureBuffer& privateBytes = privateKey.keyBytesForSigningOnly();
+    if (privateKey.algorithm() != CryptoAlgorithm::BLS12_381 ||
+        privateBytes.size() != BLS_PRIVATE_KEY_SIZE) {
         throw std::invalid_argument("Out-of-process signer requires a BLS12-381 private key.");
     }
 
-    const std::vector<unsigned char> privateBytes =
-        hexDecode(privateKeyMaterial);
-
     blst_scalar scalar;
+    const ScopedWipe scalarWipe(scalar);
     blst_scalar_from_bendian(&scalar, privateBytes.data());
 
     if (!blst_sk_check(&scalar)) {
@@ -103,17 +104,13 @@ PublicKey publicKeyFromBlsPrivateKeyMaterial(
 }
 
 bool signPayload(
-    const std::string& privateKeyMaterial,
+    const PrivateKey& privateKey,
     const PublicKey& publicKey,
     const SignatureRequest& request,
     SigningDomain domain,
     std::string& signatureHexOut
 ) {
     const Bls12381SignatureProvider provider;
-    const PrivateKey privateKey(
-        CryptoAlgorithm::BLS12_381,
-        privateKeyMaterial
-    );
 
     try {
         const SignatureBundle bundle =
@@ -149,7 +146,7 @@ bool signPayload(
 OutofProcessSigner::OutofProcessSigner(
     const std::string& keyId,
     const std::string& encryptedKeyEnvelope,
-    const std::string& password,
+    std::string_view password,
     std::filesystem::path stateFile,
     bool inMemoryTestMode
 ) : m_keyId(keyId),
@@ -168,7 +165,7 @@ OutofProcessSigner::OutofProcessSigner(
     }
 
     m_validatorPublicKey =
-        publicKeyFromBlsPrivateKeyMaterial(m_decryptedPrivateKey);
+        publicKeyFromBlsPrivateKey(m_privateKey);
     m_validatorAddress =
         AddressDerivation::deriveFromPublicKey(m_validatorPublicKey).value();
 
@@ -177,9 +174,16 @@ OutofProcessSigner::OutofProcessSigner(
     }
 }
 
-bool OutofProcessSigner::decryptKey(const std::string& envelope, const std::string& password) {
-    m_decryptedPrivateKey = KeyEncryptionService::decrypt(m_keyId, envelope, password);
-    return !m_decryptedPrivateKey.empty();
+bool OutofProcessSigner::decryptKey(const std::string& envelope, std::string_view password) {
+    // The envelope holds the key's hex text; it is decoded inside secure
+    // memory and the decrypted text is wiped on return.
+    const SecureBuffer decryptedHex =
+        KeyEncryptionService::decrypt(m_keyId, envelope, password);
+    if (decryptedHex.empty()) {
+        return false;
+    }
+    m_privateKey = PrivateKey::fromHex(CryptoAlgorithm::BLS12_381, decryptedHex.view());
+    return !m_privateKey.keyBytesForSigningOnly().empty();
 }
 
 bool OutofProcessSigner::signBlockProposal(const SignatureRequest& request, std::string& signatureOut) {
@@ -198,7 +202,7 @@ bool OutofProcessSigner::signBlockProposal(const SignatureRequest& request, std:
 
     std::string producedSignature;
     if (!signPayload(
-            m_decryptedPrivateKey,
+            m_privateKey,
             m_validatorPublicKey,
             request,
             SigningDomain::VALIDATOR_BLOCK_PROPOSAL,
@@ -241,7 +245,7 @@ bool OutofProcessSigner::signVote(const SignatureRequest& request, std::string& 
 
     std::string producedSignature;
     if (!signPayload(
-            m_decryptedPrivateKey,
+            m_privateKey,
             m_validatorPublicKey,
             request,
             SigningDomain::VALIDATOR_VOTE,

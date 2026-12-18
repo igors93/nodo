@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::p2p {
@@ -20,11 +21,11 @@ public:
 
   bool establishSession(const std::string &localNodeId,
                         const std::string &remoteNodeId,
-                        const std::string &sharedSecret, std::int64_t now);
+                        std::string_view sharedSecret, std::int64_t now);
 
   bool stageOutboundSession(const std::string &localNodeId,
                             const std::string &remoteNodeId,
-                            const std::string &sharedSecret,
+                            std::string_view sharedSecret,
                             std::int64_t now) override;
 
   bool activateOutboundSession(const std::string &localNodeId,
@@ -32,7 +33,7 @@ public:
 
   bool establishInboundSession(const std::string &localNodeId,
                                const std::string &remoteNodeId,
-                               const std::string &sharedSecret,
+                               std::string_view sharedSecret,
                                std::int64_t now) override;
 
   bool removeSession(const std::string &localNodeId,

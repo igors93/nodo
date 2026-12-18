@@ -1,9 +1,11 @@
 #ifndef NODO_SERIALIZATION_KEY_VALUE_FILE_CODEC_HPP
 #define NODO_SERIALIZATION_KEY_VALUE_FILE_CODEC_HPP
 
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -42,16 +44,72 @@ private:
     std::map<std::string, std::string> m_fields;
 };
 
+/*
+ * A parsed document whose values are views into the caller's buffer rather
+ * than copies. Files that hold secrets (key files) parse into a view so their
+ * values stay in the caller's wiped-on-release memory. The view is valid only
+ * while that buffer is alive and unchanged.
+ */
+class KeyValueFileView {
+public:
+    KeyValueFileView();
+
+    KeyValueFileView(
+        std::string version,
+        std::map<std::string, std::string_view> fields
+    );
+
+    const std::string& version() const;
+    const std::map<std::string, std::string_view>& fields() const;
+
+    bool hasField(
+        const std::string& key
+    ) const;
+
+    std::string_view requireField(
+        const std::string& key
+    ) const;
+
+    void requireOnlyFields(
+        const std::set<std::string>& allowedFields
+    ) const;
+
+private:
+    std::string m_version;
+    std::map<std::string, std::string_view> m_fields;
+};
+
 class KeyValueFileCodec {
 public:
+    using FieldViews =
+        std::vector<std::pair<std::string_view, std::string_view>>;
+
     static KeyValueFileDocument parse(
         const std::string& contents,
+        const std::string& expectedVersion
+    );
+
+    /* Same rules as parse(); values are views into `contents`. */
+    static KeyValueFileView parseView(
+        std::string_view contents,
         const std::string& expectedVersion
     );
 
     static std::string serialize(
         const std::string& version,
         const std::vector<std::pair<std::string, std::string>>& fields
+    );
+
+    /*
+     * Same output and rules as serialize(), delivered piece by piece to
+     * `sink`, so a caller can assemble a file holding secrets in its own
+     * secure buffer. No piece is kept or copied by the codec, and error
+     * messages name the field, never its value.
+     */
+    static void serializeTo(
+        std::string_view version,
+        const FieldViews& fields,
+        const std::function<void(std::string_view)>& sink
     );
 };
 

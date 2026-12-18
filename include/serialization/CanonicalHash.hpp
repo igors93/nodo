@@ -2,8 +2,11 @@
 #define NODO_SERIALIZATION_CANONICAL_HASH_HPP
 
 #include "crypto/Hash256.hpp"
+#include "crypto/SecureMemory.hpp"
 
+#include <initializer_list>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::serialization {
@@ -23,6 +26,22 @@ public:
 
     static crypto::Hash256 hashString(
         const std::string& value,
+        const std::string& domain
+    );
+
+    /*
+     * hashString(concatenation of parts, domain), without materializing the
+     * concatenation. Use it when a part is secret, so the secret is not
+     * copied into a temporary string.
+     */
+    static crypto::Hash256 hashStringParts(
+        std::initializer_list<std::string_view> parts,
+        const std::string& domain
+    );
+
+    /* The same digest, written directly into secure memory, for secret digests. */
+    static crypto::SecureBuffer hashStringPartsSecret(
+        std::initializer_list<std::string_view> parts,
         const std::string& domain
     );
 };

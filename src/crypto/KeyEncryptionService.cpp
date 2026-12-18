@@ -1,224 +1,230 @@
 #include "crypto/KeyEncryptionService.hpp"
 
+#include "crypto/Hex.hpp"
+
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 
-#include <cstring>
-#include <iomanip>
-#include <sstream>
-#include <stdexcept>
+#include <array>
+#include <climits>
+#include <memory>
 #include <vector>
 
 namespace nodo::crypto {
 
 namespace {
 
-// --- hex helpers -----------------------------------------------------------
+constexpr std::string_view ENVELOPE_PREFIX = "NODO_ENC_V1:";
 
-std::string bytesToHex(const unsigned char* data, std::size_t len) {
-    std::ostringstream oss;
-    oss << std::hex << std::setfill('0');
-    for (std::size_t i = 0; i < len; ++i) {
-        oss << std::setw(2) << static_cast<int>(data[i]);
-    }
-    return oss.str();
-}
+using CipherContextPtr =
+    std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
 
+// Decodes public envelope fields (salt, nonce, tag, ciphertext); none of
+// them is secret. Accepts either hex case, as earlier envelopes may.
 bool hexToBytes(
-    const std::string& hex,
+    std::string_view hex,
     std::vector<unsigned char>& out
 ) {
     if (hex.size() % 2 != 0) return false;
+    const auto toNibble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
     out.resize(hex.size() / 2);
     for (std::size_t i = 0; i < out.size(); ++i) {
-        unsigned int byte = 0;
-        const char hi = hex[i * 2];
-        const char lo = hex[i * 2 + 1];
-        auto toNibble = [](char c, bool& ok) -> unsigned int {
-            if (c >= '0' && c <= '9') return static_cast<unsigned int>(c - '0');
-            if (c >= 'a' && c <= 'f') return static_cast<unsigned int>(c - 'a' + 10);
-            if (c >= 'A' && c <= 'F') return static_cast<unsigned int>(c - 'A' + 10);
-            ok = false;
-            return 0;
-        };
-        bool ok = true;
-        byte = (toNibble(hi, ok) << 4) | toNibble(lo, ok);
-        if (!ok) return false;
-        out[i] = static_cast<unsigned char>(byte);
+        const int high = toNibble(hex[i * 2]);
+        const int low = toNibble(hex[i * 2 + 1]);
+        if (high < 0 || low < 0) return false;
+        out[i] = static_cast<unsigned char>((high << 4) | low);
     }
     return true;
 }
 
-// --- PBKDF2-HMAC-SHA256 key derivation ------------------------------------
-
+// PBKDF2-HMAC-SHA256 straight into secure memory: the derived AES key is
+// wiped when `key` is released, whichever path the caller leaves by.
 bool deriveKey(
-    const std::string& password,
+    std::string_view password,
     const unsigned char* salt,
-    int saltLen,
-    unsigned char* keyOut,
-    int keyLen
+    SecureBuffer& key
 ) {
+    if (password.empty() ||
+        password.size() > static_cast<std::size_t>(INT_MAX)) {
+        return false;
+    }
+    key = SecureBuffer(KeyEncryptionService::KEY_BYTES);
     return PKCS5_PBKDF2_HMAC(
-        password.c_str(),
+        password.data(),
         static_cast<int>(password.size()),
         salt,
-        saltLen,
+        KeyEncryptionService::SALT_BYTES,
         KeyEncryptionService::PBKDF2_ITERS,
         EVP_sha256(),
-        keyLen,
-        keyOut
+        static_cast<int>(key.size()),
+        key.data()
     ) == 1;
 }
 
-// --- AES-256-GCM encrypt/decrypt ------------------------------------------
-
-constexpr const char* ENVELOPE_PREFIX = "NODO_ENC_V1:";
+bool fitsOpenSslLength(std::size_t size) {
+    return size <= static_cast<std::size_t>(INT_MAX - EVP_MAX_BLOCK_LENGTH);
+}
 
 } // namespace
 
 std::string KeyEncryptionService::encrypt(
     const std::string& keyId,
-    const std::string& plaintext,
-    const std::string& password
+    std::string_view plaintext,
+    std::string_view password
 ) {
-    if (plaintext.empty() || password.empty() || keyId.empty()) {
+    if (plaintext.empty() || password.empty() || keyId.empty() ||
+        !fitsOpenSslLength(plaintext.size()) ||
+        !fitsOpenSslLength(keyId.size())) {
         return "";
     }
 
-    unsigned char salt[SALT_BYTES];
-    unsigned char nonce[NONCE_BYTES];
-    if (RAND_bytes(salt, SALT_BYTES) != 1 ||
-        RAND_bytes(nonce, NONCE_BYTES) != 1) {
+    std::array<unsigned char, SALT_BYTES> salt = {};
+    std::array<unsigned char, NONCE_BYTES> nonce = {};
+    if (RAND_bytes(salt.data(), SALT_BYTES) != 1 ||
+        RAND_bytes(nonce.data(), NONCE_BYTES) != 1) {
         return "";
     }
 
-    unsigned char key[KEY_BYTES];
-    if (!deriveKey(password, salt, SALT_BYTES, key, KEY_BYTES)) {
+    SecureBuffer key;
+    if (!deriveKey(password, salt.data(), key)) {
         return "";
     }
 
-    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    // Freeing the context also wipes the expanded AES key schedule.
+    const CipherContextPtr ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
     if (!ctx) return "";
 
     std::vector<unsigned char> ciphertext(plaintext.size() + EVP_MAX_BLOCK_LENGTH);
-    unsigned char tag[TAG_BYTES];
+    std::array<unsigned char, TAG_BYTES> tag = {};
     int outLen = 0;
     int totalLen = 0;
-    bool ok = false;
 
-    do {
-        if (EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1) break;
-        if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, NONCE_BYTES, nullptr) != 1) break;
-        if (EVP_EncryptInit_ex(ctx, nullptr, nullptr, key, nonce) != 1) break;
+    if (EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1 ||
+        EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN, NONCE_BYTES, nullptr) != 1 ||
+        EVP_EncryptInit_ex(ctx.get(), nullptr, nullptr, key.data(), nonce.data()) != 1) {
+        return "";
+    }
 
-        // AAD: bind ciphertext to keyId
-        if (EVP_EncryptUpdate(ctx, nullptr, &outLen,
-                reinterpret_cast<const unsigned char*>(keyId.c_str()),
-                static_cast<int>(keyId.size())) != 1) break;
+    // AAD: bind ciphertext to keyId
+    if (EVP_EncryptUpdate(ctx.get(), nullptr, &outLen,
+            reinterpret_cast<const unsigned char*>(keyId.data()),
+            static_cast<int>(keyId.size())) != 1) {
+        return "";
+    }
 
-        if (EVP_EncryptUpdate(ctx, ciphertext.data(), &outLen,
-                reinterpret_cast<const unsigned char*>(plaintext.c_str()),
-                static_cast<int>(plaintext.size())) != 1) break;
-        totalLen = outLen;
+    if (EVP_EncryptUpdate(ctx.get(), ciphertext.data(), &outLen,
+            reinterpret_cast<const unsigned char*>(plaintext.data()),
+            static_cast<int>(plaintext.size())) != 1) {
+        return "";
+    }
+    totalLen = outLen;
 
-        if (EVP_EncryptFinal_ex(ctx, ciphertext.data() + totalLen, &outLen) != 1) break;
-        totalLen += outLen;
+    if (EVP_EncryptFinal_ex(ctx.get(), ciphertext.data() + totalLen, &outLen) != 1) {
+        return "";
+    }
+    totalLen += outLen;
 
-        if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, TAG_BYTES, tag) != 1) break;
-        ok = true;
-    } while (false);
-
-    EVP_CIPHER_CTX_free(ctx);
-    std::memset(key, 0, sizeof(key));
-
-    if (!ok) return "";
+    if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, TAG_BYTES, tag.data()) != 1) {
+        return "";
+    }
 
     // Encode: prefix + hex(salt) + hex(nonce) + hex(tag) + hex(ciphertext)
     return std::string(ENVELOPE_PREFIX)
-        + bytesToHex(salt, SALT_BYTES)
-        + bytesToHex(nonce, NONCE_BYTES)
-        + bytesToHex(tag, TAG_BYTES)
-        + bytesToHex(ciphertext.data(), static_cast<std::size_t>(totalLen));
+        + hexEncode(salt.data(), salt.size())
+        + hexEncode(nonce.data(), nonce.size())
+        + hexEncode(tag.data(), tag.size())
+        + hexEncode(ciphertext.data(), static_cast<std::size_t>(totalLen));
 }
 
-std::string KeyEncryptionService::decrypt(
+SecureBuffer KeyEncryptionService::decrypt(
     const std::string& keyId,
     const std::string& envelope,
-    const std::string& password
+    std::string_view password
 ) {
-    if (!isEncryptedEnvelope(envelope)) return "";
-    if (password.empty() || keyId.empty()) return "";
+    if (!isEncryptedEnvelope(envelope)) return {};
+    if (password.empty() || keyId.empty() || !fitsOpenSslLength(keyId.size())) {
+        return {};
+    }
 
-    const std::string hex = envelope.substr(std::string(ENVELOPE_PREFIX).size());
+    const std::string_view hex =
+        std::string_view(envelope).substr(ENVELOPE_PREFIX.size());
 
-    // Minimum hex chars: salt(64) + nonce(24) + tag(32) + at least 2 for ciphertext
+    // Minimum hex chars: salt(64) + nonce(24) + tag(32)
     const std::size_t minHexLen = SALT_BYTES * 2 + NONCE_BYTES * 2 + TAG_BYTES * 2;
-    if (hex.size() < minHexLen) return "";
+    if (hex.size() < minHexLen) return {};
 
     std::size_t pos = 0;
     std::vector<unsigned char> salt, nonce, tag, ciphertext;
-    if (!hexToBytes(hex.substr(pos, SALT_BYTES * 2), salt)) return "";
+    if (!hexToBytes(hex.substr(pos, SALT_BYTES * 2), salt)) return {};
     pos += SALT_BYTES * 2;
-    if (!hexToBytes(hex.substr(pos, NONCE_BYTES * 2), nonce)) return "";
+    if (!hexToBytes(hex.substr(pos, NONCE_BYTES * 2), nonce)) return {};
     pos += NONCE_BYTES * 2;
-    if (!hexToBytes(hex.substr(pos, TAG_BYTES * 2), tag)) return "";
+    if (!hexToBytes(hex.substr(pos, TAG_BYTES * 2), tag)) return {};
     pos += TAG_BYTES * 2;
-    if (!hexToBytes(hex.substr(pos), ciphertext)) return "";
+    if (!hexToBytes(hex.substr(pos), ciphertext)) return {};
+    if (!fitsOpenSslLength(ciphertext.size())) return {};
 
-    unsigned char key[KEY_BYTES];
-    if (!deriveKey(password, salt.data(), SALT_BYTES, key, KEY_BYTES)) return "";
+    SecureBuffer key;
+    if (!deriveKey(password, salt.data(), key)) return {};
 
-    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
-    if (!ctx) { std::memset(key, 0, sizeof(key)); return ""; }
+    const CipherContextPtr ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+    if (!ctx) return {};
 
-    std::vector<unsigned char> plaintext(ciphertext.size() + EVP_MAX_BLOCK_LENGTH);
+    // GCM writes plaintext before the tag is checked. Keeping the output in
+    // secure memory means even unauthenticated plaintext is wiped on failure.
+    SecureBuffer plaintext(ciphertext.size() + EVP_MAX_BLOCK_LENGTH);
     int outLen = 0;
     int totalLen = 0;
-    bool ok = false;
 
-    do {
-        if (EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1) break;
-        if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, NONCE_BYTES, nullptr) != 1) break;
-        if (EVP_DecryptInit_ex(ctx, nullptr, nullptr, key, nonce.data()) != 1) break;
+    if (EVP_DecryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1 ||
+        EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN, NONCE_BYTES, nullptr) != 1 ||
+        EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr, key.data(), nonce.data()) != 1) {
+        return {};
+    }
 
-        // AAD
-        if (EVP_DecryptUpdate(ctx, nullptr, &outLen,
-                reinterpret_cast<const unsigned char*>(keyId.c_str()),
-                static_cast<int>(keyId.size())) != 1) break;
+    // AAD
+    if (EVP_DecryptUpdate(ctx.get(), nullptr, &outLen,
+            reinterpret_cast<const unsigned char*>(keyId.data()),
+            static_cast<int>(keyId.size())) != 1) {
+        return {};
+    }
 
-        if (EVP_DecryptUpdate(ctx, plaintext.data(), &outLen,
-                ciphertext.data(),
-                static_cast<int>(ciphertext.size())) != 1) break;
-        totalLen = outLen;
+    if (EVP_DecryptUpdate(ctx.get(), plaintext.data(), &outLen,
+            ciphertext.data(),
+            static_cast<int>(ciphertext.size())) != 1) {
+        return {};
+    }
+    totalLen = outLen;
 
-        if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, TAG_BYTES,
-                const_cast<unsigned char*>(tag.data())) != 1) break;
+    if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, TAG_BYTES,
+            tag.data()) != 1) {
+        return {};
+    }
 
-        if (EVP_DecryptFinal_ex(ctx, plaintext.data() + totalLen, &outLen) != 1) break;
-        totalLen += outLen;
-        ok = true;
-    } while (false);
+    if (EVP_DecryptFinal_ex(ctx.get(), plaintext.data() + totalLen, &outLen) != 1) {
+        return {};
+    }
+    totalLen += outLen;
 
-    EVP_CIPHER_CTX_free(ctx);
-    std::memset(key, 0, sizeof(key));
-
-    if (!ok) return "";
-    return std::string(
-        reinterpret_cast<char*>(plaintext.data()),
-        static_cast<std::size_t>(totalLen)
-    );
+    plaintext.resize(static_cast<std::size_t>(totalLen));
+    return plaintext;
 }
 
 bool KeyEncryptionService::verify(
     const std::string& keyId,
     const std::string& envelope,
-    const std::string& password
+    std::string_view password
 ) {
     return !decrypt(keyId, envelope, password).empty();
 }
 
-bool KeyEncryptionService::isEncryptedEnvelope(const std::string& value) {
-    return value.rfind(ENVELOPE_PREFIX, 0) == 0;
+bool KeyEncryptionService::isEncryptedEnvelope(std::string_view value) {
+    return value.substr(0, ENVELOPE_PREFIX.size()) == ENVELOPE_PREFIX;
 }
 
 } // namespace nodo::crypto

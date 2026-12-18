@@ -2,7 +2,7 @@
 
 #include "crypto/Hex.hpp"
 #include "crypto/SigningPayload.hpp"
-#include "crypto/CheckedHash.hpp"
+#include "crypto/SecureMemory.hpp"
 
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace nodo::crypto {
@@ -19,6 +21,10 @@ namespace {
 
 constexpr std::size_t ED25519_KEY_SIZE = 32;
 constexpr std::size_t ED25519_SIGNATURE_SIZE = 64;
+constexpr char ED25519_SEED_PREFIX[] = "NODO_ED25519_TEST_KEY_SEED_V1|";
+
+using PkeyPtr = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
+using MdContextPtr = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
 
 std::vector<unsigned char> requireHexBytes(
     const std::string& hex,
@@ -43,19 +49,39 @@ std::string bindMessage(
     ).canonicalMessage();
 }
 
-std::string publicKeyFromPrivateKey(
-    const std::vector<unsigned char>& privateKey
+const SecureBuffer& requirePrivateKeyBytes(
+    const PrivateKey& privateKey
 ) {
-    EVP_PKEY* key =
+    const SecureBuffer& bytes = privateKey.keyBytesForSigningOnly();
+    if (bytes.size() != ED25519_KEY_SIZE) {
+        throw std::invalid_argument("Ed25519 private key has invalid size.");
+    }
+    return bytes;
+}
+
+// OpenSSL keeps its own copy of the key inside the EVP_PKEY and wipes it when
+// the handle is freed.
+PkeyPtr privateKeyHandle(
+    const SecureBuffer& privateBytes
+) {
+    return PkeyPtr(
         EVP_PKEY_new_raw_private_key_ex(
             nullptr,
             "ED25519",
             nullptr,
-            privateKey.data(),
-            privateKey.size()
-        );
+            privateBytes.data(),
+            privateBytes.size()
+        ),
+        EVP_PKEY_free
+    );
+}
 
-    if (key == nullptr) {
+std::string publicKeyFromPrivateKey(
+    const SecureBuffer& privateBytes
+) {
+    const PkeyPtr key = privateKeyHandle(privateBytes);
+
+    if (!key) {
         throw std::runtime_error("OpenSSL rejected Ed25519 private key material.");
     }
 
@@ -63,40 +89,32 @@ std::string publicKeyFromPrivateKey(
     std::size_t publicSize = publicBytes.size();
 
     if (EVP_PKEY_get_raw_public_key(
-            key,
+            key.get(),
             publicBytes.data(),
             &publicSize
         ) != 1 ||
         publicSize != publicBytes.size()) {
-        EVP_PKEY_free(key);
         throw std::runtime_error("OpenSSL failed to derive Ed25519 public key.");
     }
 
-    EVP_PKEY_free(key);
     return hexEncode(publicBytes.data(), publicBytes.size());
 }
 
-std::array<unsigned char, ED25519_KEY_SIZE> seedToPrivateBytes(
-    const std::string& seed
+KeyPair keyPairFromPrivateBytes(
+    SecureBuffer privateBytes
 ) {
-    if (seed.empty()) {
-        throw std::invalid_argument("Ed25519 deterministic seed cannot be empty.");
-    }
-
-    const std::string material =
-        "NODO_ED25519_TEST_KEY_SEED_V1|" + seed;
-
-    const std::vector<unsigned char> bytes =
-        hexDecode(checkedHashCString(material));
-
-    std::array<unsigned char, ED25519_KEY_SIZE> output = {};
-    std::copy(
-        bytes.begin(),
-        bytes.begin() + static_cast<std::ptrdiff_t>(output.size()),
-        output.begin()
+    PublicKey publicKey(
+        CryptoAlgorithm::CLASSIC_ED25519,
+        publicKeyFromPrivateKey(privateBytes)
     );
 
-    return output;
+    return KeyPair(
+        std::move(publicKey),
+        PrivateKey(
+            CryptoAlgorithm::CLASSIC_ED25519,
+            std::move(privateBytes)
+        )
+    );
 }
 
 } // namespace
@@ -124,12 +142,14 @@ Signature Ed25519SignatureProvider::sign(
         throw std::invalid_argument("Ed25519 signature requires Ed25519 keys.");
     }
 
-    const std::vector<unsigned char> privateBytes =
-        requireHexBytes(
-            privateKey.keyMaterialForSigningOnly(),
-            ED25519_KEY_SIZE,
-            "Ed25519 private key"
-        );
+    const SecureBuffer& privateBytes =
+        requirePrivateKeyBytes(privateKey);
+
+    const PkeyPtr key = privateKeyHandle(privateBytes);
+
+    if (!key) {
+        throw std::runtime_error("OpenSSL rejected Ed25519 private key.");
+    }
 
     if (publicKey.keyMaterial() != publicKeyFromPrivateKey(privateBytes)) {
         throw std::invalid_argument("Ed25519 public key does not match private key.");
@@ -138,24 +158,9 @@ Signature Ed25519SignatureProvider::sign(
     const std::string canonicalMessage =
         bindMessage(message, domain);
 
-    EVP_PKEY* key =
-        EVP_PKEY_new_raw_private_key_ex(
-            nullptr,
-            "ED25519",
-            nullptr,
-            privateBytes.data(),
-            privateBytes.size()
-        );
+    const MdContextPtr context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
 
-    if (key == nullptr) {
-        throw std::runtime_error("OpenSSL rejected Ed25519 private key.");
-    }
-
-    EVP_MD_CTX* context =
-        EVP_MD_CTX_new();
-
-    if (context == nullptr) {
-        EVP_PKEY_free(key);
+    if (!context) {
         throw std::runtime_error("OpenSSL failed to allocate Ed25519 signing context.");
     }
 
@@ -163,18 +168,15 @@ Signature Ed25519SignatureProvider::sign(
     std::size_t signatureSize = signatureBytes.size();
 
     const int ok =
-        EVP_DigestSignInit(context, nullptr, nullptr, nullptr, key) == 1 &&
+        EVP_DigestSignInit(context.get(), nullptr, nullptr, nullptr, key.get()) == 1 &&
         EVP_DigestSign(
-            context,
+            context.get(),
             signatureBytes.data(),
             &signatureSize,
             reinterpret_cast<const unsigned char*>(canonicalMessage.data()),
             canonicalMessage.size()
         ) == 1 &&
         signatureSize == signatureBytes.size();
-
-    EVP_MD_CTX_free(context);
-    EVP_PKEY_free(key);
 
     if (!ok) {
         throw std::runtime_error("OpenSSL Ed25519 signing failed.");
@@ -276,49 +278,26 @@ SignatureVerificationResult Ed25519SignatureProvider::verify(
 }
 
 KeyPair Ed25519SignatureProvider::generateKeyPair() {
-    std::array<unsigned char, ED25519_KEY_SIZE> privateBytes = {};
+    SecureBuffer privateBytes(ED25519_KEY_SIZE);
 
     if (RAND_bytes(privateBytes.data(), static_cast<int>(privateBytes.size())) != 1) {
         throw std::runtime_error("OpenSSL RAND_bytes failed for Ed25519 key generation.");
     }
 
-    const std::vector<unsigned char> privateVector(
-        privateBytes.begin(),
-        privateBytes.end()
-    );
-
-    return KeyPair(
-        PublicKey(
-            CryptoAlgorithm::CLASSIC_ED25519,
-            publicKeyFromPrivateKey(privateVector)
-        ),
-        PrivateKey(
-            CryptoAlgorithm::CLASSIC_ED25519,
-            hexEncode(privateBytes.data(), privateBytes.size())
-        )
-    );
+    return keyPairFromPrivateBytes(std::move(privateBytes));
 }
 
 KeyPair Ed25519SignatureProvider::deriveKeyPairFromSeed(
     const std::string& seed
 ) {
-    const std::array<unsigned char, ED25519_KEY_SIZE> privateBytes =
-        seedToPrivateBytes(seed);
+    if (seed.empty()) {
+        throw std::invalid_argument("Ed25519 deterministic seed cannot be empty.");
+    }
 
-    const std::vector<unsigned char> privateVector(
-        privateBytes.begin(),
-        privateBytes.end()
-    );
-
-    return KeyPair(
-        PublicKey(
-            CryptoAlgorithm::CLASSIC_ED25519,
-            publicKeyFromPrivateKey(privateVector)
-        ),
-        PrivateKey(
-            CryptoAlgorithm::CLASSIC_ED25519,
-            hexEncode(privateBytes.data(), privateBytes.size())
-        )
+    // SHA-256("NODO_ED25519_TEST_KEY_SEED_V1|" || seed) under the original
+    // C-string semantics, hashed in parts straight into secure memory.
+    return keyPairFromPrivateBytes(
+        secureSha256({ED25519_SEED_PREFIX, cStringPrefix(seed)})
     );
 }
 
@@ -329,9 +308,10 @@ bool Ed25519SignatureProvider::isValidPublicKeyMaterial(
 }
 
 bool Ed25519SignatureProvider::isValidPrivateKeyMaterial(
-    const std::string& keyMaterial
+    const PrivateKey& privateKey
 ) {
-    return hasHexByteSize(keyMaterial, ED25519_KEY_SIZE);
+    return privateKey.algorithm() == CryptoAlgorithm::CLASSIC_ED25519 &&
+           privateKey.keyBytesForSigningOnly().size() == ED25519_KEY_SIZE;
 }
 
 } // namespace nodo::crypto

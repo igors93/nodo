@@ -1,6 +1,5 @@
 #include "serialization/KeyValueFileCodec.hpp"
 
-#include <sstream>
 #include <stdexcept>
 
 namespace nodo::serialization {
@@ -8,7 +7,7 @@ namespace nodo::serialization {
 namespace {
 
 bool isSafeKey(
-    const std::string& key
+    std::string_view key
 ) {
     if (key.empty()) {
         return false;
@@ -32,16 +31,18 @@ bool isSafeKey(
 }
 
 void validateValue(
-    const std::string& key,
-    const std::string& value
+    std::string_view key,
+    std::string_view value
 ) {
     if (value.empty()) {
-        throw std::invalid_argument("Empty value for key-value field: " + key);
+        throw std::invalid_argument(
+            "Empty value for key-value field: " + std::string(key));
     }
 
-    if (value.find('\n') != std::string::npos ||
-        value.find('\r') != std::string::npos) {
-        throw std::invalid_argument("Multiline value rejected for key-value field: " + key);
+    if (value.find('\n') != std::string_view::npos ||
+        value.find('\r') != std::string_view::npos) {
+        throw std::invalid_argument(
+            "Multiline value rejected for key-value field: " + std::string(key));
     }
 }
 
@@ -97,26 +98,100 @@ void KeyValueFileDocument::requireOnlyFields(
     }
 }
 
+KeyValueFileView::KeyValueFileView()
+    : m_version(""),
+      m_fields() {}
+
+KeyValueFileView::KeyValueFileView(
+    std::string version,
+    std::map<std::string, std::string_view> fields
+)
+    : m_version(std::move(version)),
+      m_fields(std::move(fields)) {}
+
+const std::string& KeyValueFileView::version() const {
+    return m_version;
+}
+
+const std::map<std::string, std::string_view>& KeyValueFileView::fields() const {
+    return m_fields;
+}
+
+bool KeyValueFileView::hasField(
+    const std::string& key
+) const {
+    return m_fields.find(key) != m_fields.end();
+}
+
+std::string_view KeyValueFileView::requireField(
+    const std::string& key
+) const {
+    const auto found =
+        m_fields.find(key);
+
+    if (found == m_fields.end()) {
+        throw std::invalid_argument("Missing key-value field: " + key);
+    }
+
+    return found->second;
+}
+
+void KeyValueFileView::requireOnlyFields(
+    const std::set<std::string>& allowedFields
+) const {
+    for (const auto& [key, ignored] : m_fields) {
+        (void)ignored;
+
+        if (allowedFields.find(key) == allowedFields.end()) {
+            throw std::invalid_argument("Unknown key-value field: " + key);
+        }
+    }
+}
+
 KeyValueFileDocument KeyValueFileCodec::parse(
     const std::string& contents,
+    const std::string& expectedVersion
+) {
+    const KeyValueFileView view =
+        parseView(contents, expectedVersion);
+
+    std::map<std::string, std::string> fields;
+    for (const auto& [key, value] : view.fields()) {
+        fields.emplace(key, std::string(value));
+    }
+
+    return KeyValueFileDocument(
+        view.version(),
+        std::move(fields)
+    );
+}
+
+KeyValueFileView KeyValueFileCodec::parseView(
+    std::string_view contents,
     const std::string& expectedVersion
 ) {
     if (expectedVersion.empty()) {
         throw std::invalid_argument("Expected key-value file version cannot be empty.");
     }
 
-    std::istringstream input(contents);
-    std::string line;
-    std::map<std::string, std::string> fields;
+    std::map<std::string, std::string_view> fields;
     bool sawVersion = false;
     std::size_t lineNumber = 0;
+    std::size_t position = 0;
 
-    while (std::getline(input, line)) {
+    // Line splitting matches std::getline on '\n': a final line without a
+    // terminator is still a line, and a trailing terminator adds none.
+    while (position < contents.size()) {
+        const std::size_t newline = contents.find('\n', position);
+        const std::size_t lineEnd =
+            newline == std::string_view::npos ? contents.size() : newline;
+        std::string_view line = contents.substr(position, lineEnd - position);
+        position = newline == std::string_view::npos ? contents.size() : newline + 1;
         ++lineNumber;
 
         if (!line.empty() &&
             line.back() == '\r') {
-            line.pop_back();
+            line.remove_suffix(1);
         }
 
         if (line.empty()) {
@@ -125,7 +200,8 @@ KeyValueFileDocument KeyValueFileCodec::parse(
 
         if (!sawVersion) {
             if (line != expectedVersion) {
-                throw std::invalid_argument("Unsupported key-value file version: " + line);
+                throw std::invalid_argument(
+                    "Unsupported key-value file version: " + std::string(line));
             }
 
             sawVersion = true;
@@ -135,26 +211,28 @@ KeyValueFileDocument KeyValueFileCodec::parse(
         const std::size_t separator =
             line.find('=');
 
-        if (separator == std::string::npos ||
+        if (separator == std::string_view::npos ||
             separator == 0 ||
             separator + 1 >= line.size()) {
             throw std::invalid_argument("Malformed key-value line: " + std::to_string(lineNumber));
         }
 
-        const std::string key =
+        const std::string_view key =
             line.substr(0, separator);
 
-        const std::string value =
+        const std::string_view value =
             line.substr(separator + 1);
 
         if (!isSafeKey(key)) {
-            throw std::invalid_argument("Unsafe key-value field name: " + key);
+            throw std::invalid_argument(
+                "Unsafe key-value field name: " + std::string(key));
         }
 
         validateValue(key, value);
 
-        if (!fields.emplace(key, value).second) {
-            throw std::invalid_argument("Duplicate key-value field: " + key);
+        if (!fields.emplace(std::string(key), value).second) {
+            throw std::invalid_argument(
+                "Duplicate key-value field: " + std::string(key));
         }
     }
 
@@ -162,7 +240,7 @@ KeyValueFileDocument KeyValueFileCodec::parse(
         throw std::invalid_argument("Missing key-value file version.");
     }
 
-    return KeyValueFileDocument(
+    return KeyValueFileView(
         expectedVersion,
         std::move(fields)
     );
@@ -172,32 +250,58 @@ std::string KeyValueFileCodec::serialize(
     const std::string& version,
     const std::vector<std::pair<std::string, std::string>>& fields
 ) {
+    FieldViews views;
+    views.reserve(fields.size());
+    for (const auto& [key, value] : fields) {
+        views.emplace_back(key, value);
+    }
+
+    std::string output;
+    serializeTo(
+        version,
+        views,
+        [&output](std::string_view piece) { output.append(piece); }
+    );
+    return output;
+}
+
+void KeyValueFileCodec::serializeTo(
+    std::string_view version,
+    const FieldViews& fields,
+    const std::function<void(std::string_view)>& sink
+) {
     if (version.empty() ||
-        version.find('\n') != std::string::npos ||
-        version.find('\r') != std::string::npos) {
+        version.find('\n') != std::string_view::npos ||
+        version.find('\r') != std::string_view::npos) {
         throw std::invalid_argument("Invalid key-value file version.");
     }
 
-    std::set<std::string> seen;
-    std::ostringstream output;
-
-    output << version << "\n";
-
+    // Validate every field before emitting anything, so a rejected document
+    // never leaves partial output (possibly secret) in the caller's sink.
+    std::set<std::string_view> seen;
     for (const auto& [key, value] : fields) {
         if (!isSafeKey(key)) {
-            throw std::invalid_argument("Unsafe key-value field name: " + key);
+            throw std::invalid_argument(
+                "Unsafe key-value field name: " + std::string(key));
         }
 
         validateValue(key, value);
 
         if (!seen.insert(key).second) {
-            throw std::invalid_argument("Duplicate key-value field: " + key);
+            throw std::invalid_argument(
+                "Duplicate key-value field: " + std::string(key));
         }
-
-        output << key << "=" << value << "\n";
     }
 
-    return output.str();
+    sink(version);
+    sink("\n");
+
+    for (const auto& [key, value] : fields) {
+        sink(key);
+        sink("=");
+        sink(value);
+        sink("\n");
+    }
 }
 
 } // namespace nodo::serialization

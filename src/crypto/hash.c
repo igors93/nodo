@@ -1,5 +1,6 @@
 #include "crypto/hash.h"
 
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
 
 #include <limits.h>
@@ -61,12 +62,13 @@ int nodo_hash_digest_parts(
 
     EVP_MD_CTX_free(context);
 
-    if (!ok) {
-        return 0;
+    if (ok) {
+        memcpy(output, digest, NODO_HASH_DIGEST_SIZE);
     }
 
-    memcpy(output, digest, NODO_HASH_DIGEST_SIZE);
-    return 1;
+    /* The digest may be secret (a seed-derived key); leave no stack copy. */
+    OPENSSL_cleanse(digest, sizeof(digest));
+    return ok ? 1 : 0;
 }
 
 int nodo_hash_digest(
@@ -116,6 +118,8 @@ int nodo_hash_bytes(
 
     hex[NODO_HASH_HEX_SIZE] = '\0';
     memcpy(output, hex, sizeof(hex));
+    OPENSSL_cleanse(digest, sizeof(digest));
+    OPENSSL_cleanse(hex, sizeof(hex));
     return 1;
 }
 

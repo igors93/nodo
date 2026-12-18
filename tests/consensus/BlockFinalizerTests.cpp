@@ -13,6 +13,7 @@
 #include "crypto/PrivateKey.hpp"
 #include "crypto/PublicKey.hpp"
 #include "economics/ValidationWorkRecord.hpp"
+#include "../common/RetainedTestKeys.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -70,10 +71,10 @@ PublicKey publicKey(
     return keyPair(suffix).publicKey();
 }
 
-PrivateKey privateKey(
+const PrivateKey& privateKey(
     const std::string& suffix
 ) {
-    return keyPair(suffix).privateKeyForSigningOnly();
+    return nodo::test::retainedPrivateKey(keyPair(suffix));
 }
 
 std::string addressFor(

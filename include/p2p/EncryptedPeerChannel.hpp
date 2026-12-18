@@ -2,11 +2,13 @@
 #define NODO_P2P_ENCRYPTED_PEER_CHANNEL_HPP
 
 #include "core/ProtocolLimits.hpp"
+#include "crypto/SecureMemory.hpp"
 #include "p2p/NetworkEnvelope.hpp"
 
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::p2p {
@@ -85,12 +87,23 @@ private:
   std::optional<NetworkEnvelope> m_envelope;
 };
 
+/*
+ * The session derives its AES-256-GCM key once, at construction, into secure
+ * memory and does not keep the shared secret (roadmap 2.9). It is move-only:
+ * the key is never duplicated, and it is wiped when the session is destroyed.
+ */
 class EncryptedPeerSession {
 public:
   EncryptedPeerSession();
 
   EncryptedPeerSession(std::string localNodeId, std::string remoteNodeId,
-                       std::string sharedSecret, std::int64_t establishedAt);
+                       std::string_view sharedSecret,
+                       std::int64_t establishedAt);
+
+  EncryptedPeerSession(const EncryptedPeerSession &) = delete;
+  EncryptedPeerSession &operator=(const EncryptedPeerSession &) = delete;
+  EncryptedPeerSession(EncryptedPeerSession &&) noexcept = default;
+  EncryptedPeerSession &operator=(EncryptedPeerSession &&) noexcept = default;
 
   const std::string &localNodeId() const;
   const std::string &remoteNodeId() const;
@@ -110,18 +123,19 @@ public:
 
   static std::string deriveSessionId(const std::string &leftNodeId,
                                      const std::string &rightNodeId,
-                                     const std::string &sharedSecret);
+                                     std::string_view sharedSecret);
 
 private:
   std::string m_localNodeId;
   std::string m_remoteNodeId;
-  std::string m_sharedSecret;
   std::string m_sessionId;
+  crypto::SecureBuffer m_sessionKey;
   std::uint64_t m_nextOutboundSequence;
   std::uint64_t m_lastInboundSequence;
   std::int64_t m_establishedAt;
 
-  std::string deriveKeyMaterial() const;
+  static crypto::SecureBuffer deriveSessionKey(const std::string &sessionId,
+                                               std::string_view sharedSecret);
 };
 
 class EncryptedPeerChannelCodec {

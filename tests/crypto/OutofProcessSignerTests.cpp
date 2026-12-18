@@ -57,7 +57,7 @@ std::string encryptedValidatorPrivateKey(
     const std::string envelope =
         KeyEncryptionService::encrypt(
             keyId,
-            keyPair.privateKeyForSigningOnly().keyMaterialForSigningOnly(),
+            keyPair.privateKeyForSigningOnly().hexForKeyStorageOnly().view(),
             password
         );
     requireCondition(!envelope.empty(), "Should encrypt private key content");

@@ -94,6 +94,38 @@ The normative protocol V1 codec remains separate: it specifies 32-byte
 Ed25519 consensus keys and no BLS fallback. These development BLS proofs and
 aggregate QCs do not change its canonical objects or vectors.
 
+## Secret key material in memory
+
+Since roadmap 2.9, secrets never live in `std::string`. `crypto::SecureBuffer`
+(`include/crypto/SecureMemory.hpp`) is a non-copyable, movable byte buffer
+whose allocator wipes every block it releases with `OPENSSL_cleanse`: on
+destruction, on growth, on a shrinking resize and on `wipe()`. A `memset`
+before `free` can be removed by the compiler as a dead store; `OPENSSL_cleanse`
+cannot.
+
+- `PrivateKey` holds raw key bytes in a `SecureBuffer` and cannot be copied.
+  `KeyPair` copies share one immutable `PrivateKey`, so a key exists once in
+  memory and is wiped when the last copy is destroyed.
+- The Ed25519 and BLS providers sign straight from those bytes. A
+  `blst_scalar` on the stack is wiped by a `ScopedWipe` guard on every exit,
+  including exceptions, and seed-derived keys are hashed directly into secure
+  memory.
+- `KeyEncryptionService` derives the AES key into secure memory and decrypts
+  into secure memory. AES-GCM writes plaintext before it checks the tag, so a
+  failed decryption also wipes that unauthenticated output. Passwords and
+  plaintext are borrowed as `std::string_view`, never copied.
+- `KeyStore` reads, builds, writes and compares key files inside secure
+  buffers. Its parser returns views into the buffer, and file I/O is
+  unbuffered, so no stream buffer keeps a copy.
+- `OutofProcessSigner` keeps its decrypted validator key in a `PrivateKey`.
+  The CLI reads passwords directly into secure memory.
+- Peer sessions keep X25519 ephemeral keys, the ECDH and HKDF outputs and the
+  per-session AES key in secure memory, and do not retain the shared secret
+  after deriving the session key.
+
+These changes are internal: key files, encrypted envelopes, derived keys,
+session ids and encrypted frames are byte-for-byte unchanged.
+
 ## Post-quantum boundary
 
 Post-quantum interfaces are architectural boundaries, not a claim that post-quantum production signatures are active. Any future post-quantum provider must be specified, audited, and compatibility-tested before activation.

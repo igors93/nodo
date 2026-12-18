@@ -63,7 +63,12 @@ public:
     );
 
     static bool isValidPrivateKeyMaterial(
-        const std::string& keyMaterial
+        const PrivateKey& privateKey
+    );
+
+    // Derives the compressed G1 public key; the scalar is wiped before return.
+    static PublicKey publicKeyFromPrivateKey(
+        const PrivateKey& privateKey
     );
 
     static bool isValidSignatureMaterial(

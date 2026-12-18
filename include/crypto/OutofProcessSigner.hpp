@@ -2,12 +2,14 @@
 #define NODO_CRYPTO_OUT_OF_PROCESS_SIGNER_HPP
 
 #include "crypto/KeyEncryptionService.hpp"
+#include "crypto/PrivateKey.hpp"
 #include "crypto/PublicKey.hpp"
 
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 namespace nodo::crypto {
 
@@ -23,7 +25,7 @@ public:
     OutofProcessSigner(
         const std::string& keyId,
         const std::string& encryptedKeyEnvelope,
-        const std::string& password,
+        std::string_view password,
         std::filesystem::path stateFile = {},
         bool inMemoryTestMode = false
     );
@@ -36,7 +38,8 @@ public:
 
 private:
     std::string m_keyId;
-    std::string m_decryptedPrivateKey;
+    // Decrypted once into secure memory; wiped when the signer is destroyed.
+    PrivateKey m_privateKey;
     std::string m_validatorAddress;
     PublicKey m_validatorPublicKey;
     std::filesystem::path m_stateFile;
@@ -50,7 +53,7 @@ private:
     uint32_t m_lastSignedVoteRound{0};
     std::string m_lastSignedVoteHash;
 
-    bool decryptKey(const std::string& envelope, const std::string& password);
+    bool decryptKey(const std::string& envelope, std::string_view password);
     bool loadSigningState();
     bool persistSigningState() const;
 };

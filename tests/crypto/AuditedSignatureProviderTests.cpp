@@ -9,6 +9,7 @@
 #include "crypto/SignatureVerificationResult.hpp"
 #include "crypto/SigningDomain.hpp"
 #include "crypto/CheckedHash.hpp"
+#include "../common/RetainedTestKeys.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -156,10 +157,10 @@ PublicKey classicPublicKey() {
     return KeyPair::createDeterministicEd25519KeyPair("audited-test-key").publicKey();
 }
 
-PrivateKey classicPrivateKey() {
-    return KeyPair::createDeterministicEd25519KeyPair(
-        "audited-test-key"
-    ).privateKeyForSigningOnly();
+const PrivateKey& classicPrivateKey() {
+    return nodo::test::retainedPrivateKey(
+        KeyPair::createDeterministicEd25519KeyPair("audited-test-key")
+    );
 }
 
 void testAuditedProfileValidation() {

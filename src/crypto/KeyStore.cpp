@@ -37,11 +37,13 @@ bool isSafeScalar(
   return utils::isSafeIdentifier(value, std::string::npos, "_-.:#");
 }
 
-serialization::KeyValueFileDocument parseKeyFileDocument(
-    const std::string& contents
+// Values are views into the caller's secure buffer; the private key field
+// is never copied out of it.
+serialization::KeyValueFileView parseKeyFileDocument(
+    std::string_view contents
 ) {
-    serialization::KeyValueFileDocument document =
-        serialization::KeyValueFileCodec::parse(
+    serialization::KeyValueFileView document =
+        serialization::KeyValueFileCodec::parseView(
             contents,
             KEY_FILE_VERSION_V3
         );
@@ -404,7 +406,7 @@ KeyStoreCreateResult KeyStore::createLocalKey(
     const std::string& keyId,
     const std::string& seed,
     std::int64_t createdAt,
-    const std::string& password,
+    std::string_view password,
     const std::string& networkProfile
 ) {
     return createLocalKey(
@@ -424,7 +426,7 @@ KeyStoreCreateResult KeyStore::createLocalKey(
     KeyStoreKeyType keyType,
     const std::string& seed,
     std::int64_t createdAt,
-    const std::string& password,
+    std::string_view password,
     const std::string& networkProfile
 ) {
     if (seed.empty()) {
@@ -454,7 +456,7 @@ KeyStoreCreateResult KeyStore::createRandomKey(
     const std::string& keyId,
     KeyStoreKeyType keyType,
     std::int64_t createdAt,
-    const std::string& password,
+    std::string_view password,
     const std::string& networkProfile
 ) {
     return storeNewKey(
@@ -478,7 +480,7 @@ KeyStoreCreateResult KeyStore::storeNewKey(
     KeyStoreKeyType keyType,
     const std::function<KeyPair()>& generateKeyPair,
     std::int64_t createdAt,
-    const std::string& password,
+    std::string_view password,
     const std::string& networkProfile
 ) {
     if (!isSafeKeyId(keyId) ||
@@ -533,8 +535,7 @@ KeyStoreCreateResult KeyStore::storeNewKey(
             );
         }
 
-        storage::AtomicFile::writeTextFile(
-            path,
+        const SecureBuffer contents =
             keyFileContents(
                 keyId,
                 keyType,
@@ -542,7 +543,11 @@ KeyStoreCreateResult KeyStore::storeNewKey(
                 createdAt,
                 password,
                 networkProfile
-            )
+            );
+
+        storage::AtomicFile::writeTextFile(
+            path,
+            contents.view()
         );
 
 #if defined(__unix__) || defined(__APPLE__)
@@ -575,7 +580,7 @@ KeyStoreCreateResult KeyStore::storeNewKey(
 KeyStoreLoadResult KeyStore::loadKey(
     const std::filesystem::path& keysDirectory,
     const std::string& keyId,
-    const std::string& password,
+    std::string_view password,
     bool metadataOnly
 ) {
     if (!isSafeKeyId(keyId)) {
@@ -625,10 +630,13 @@ KeyStoreLoadResult KeyStore::loadKey(
         }
 #endif
 
+        const SecureBuffer contents =
+            storage::AtomicFile::readSensitiveFile(path);
+
         const KeyStoreLoadResult loaded =
             decodeKeyFile(
                 keyId,
-                storage::AtomicFile::readTextFile(path),
+                contents.view(),
                 password,
                 metadataOnly
             );
@@ -761,12 +769,12 @@ bool KeyStore::isSafeKeyId(
     return true;
 }
 
-std::string KeyStore::keyFileContents(
+SecureBuffer KeyStore::keyFileContents(
     const std::string& keyId,
     KeyStoreKeyType keyType,
     const KeyPair& keyPair,
     std::int64_t createdAt,
-    const std::string& password,
+    std::string_view password,
     const std::string& networkProfile
 ) {
     const std::string provider =
@@ -774,35 +782,50 @@ std::string KeyStore::keyFileContents(
             ? VALIDATOR_PROVIDER
             : USER_PROVIDER;
 
-    std::string privateKeyMat = keyPair.privateKeyForSigningOnly().keyMaterialForSigningOnly();
+    const SecureBuffer privateKeyHex =
+        keyPair.privateKeyForSigningOnly().hexForKeyStorageOnly();
+
+    // The envelope is ciphertext, not a secret.
+    std::string envelope;
+    std::string_view privateKeyField = privateKeyHex.view();
     if (!password.empty()) {
-        privateKeyMat = KeyEncryptionService::encrypt(keyId, privateKeyMat, password);
+        envelope = KeyEncryptionService::encrypt(keyId, privateKeyHex.view(), password);
+        privateKeyField = envelope;
     }
 
-    return serialization::KeyValueFileCodec::serialize(
+    const std::string algorithm = cryptoAlgorithmToString(keyPair.algorithm());
+    const std::string suite = cryptoSuiteIdToString(CryptoSuiteId::NODO_CRYPTO_SUITE_V1);
+    const std::string keyTypeText = keyStoreKeyTypeToString(keyType);
+    const std::string address = keyPair.address().value();
+    const std::string createdAtText = std::to_string(createdAt);
+
+    SecureBuffer contents;
+    serialization::KeyValueFileCodec::serializeTo(
         KEY_FILE_VERSION_V3,
         {
             {"keyId", keyId},
-            {"algorithm", cryptoAlgorithmToString(keyPair.algorithm())},
-            {"suite", cryptoSuiteIdToString(CryptoSuiteId::NODO_CRYPTO_SUITE_V1)},
-            {"keyType", keyStoreKeyTypeToString(keyType)},
+            {"algorithm", algorithm},
+            {"suite", suite},
+            {"keyType", keyTypeText},
             {"provider", provider},
             {"networkProfile", networkProfile},
             {"publicKeyMaterial", keyPair.publicKey().keyMaterial()},
-            {"privateKeyMaterial", privateKeyMat},
-            {"address", keyPair.address().value()},
-            {"createdAt", std::to_string(createdAt)}
-        }
+            {"privateKeyMaterial", privateKeyField},
+            {"address", address},
+            {"createdAt", createdAtText}
+        },
+        [&contents](std::string_view piece) { contents.append(piece); }
     );
+    return contents;
 }
 
 KeyStoreLoadResult KeyStore::decodeKeyFile(
     const std::string& keyId,
-    const std::string& contents,
-    const std::string& password,
+    std::string_view contents,
+    std::string_view password,
     bool metadataOnly
 ) {
-    const serialization::KeyValueFileDocument document =
+    const serialization::KeyValueFileView document =
         parseKeyFileDocument(contents);
 
     if (document.requireField("keyId") != keyId) {
@@ -812,12 +835,11 @@ KeyStoreLoadResult KeyStore::decodeKeyFile(
         );
     }
 
+    const std::string algorithmText(document.requireField("algorithm"));
     const CryptoAlgorithm algorithm =
-        cryptoAlgorithmFromString(
-            document.requireField("algorithm")
-        );
+        cryptoAlgorithmFromString(algorithmText);
 
-    if (cryptoAlgorithmToString(algorithm) != document.requireField("algorithm")) {
+    if (cryptoAlgorithmToString(algorithm) != algorithmText) {
         return KeyStoreLoadResult::rejected(
             KeyStoreStatus::INVALID_INPUT,
             "Unknown key algorithm."
@@ -826,7 +848,7 @@ KeyStoreLoadResult KeyStore::decodeKeyFile(
 
     const CryptoSuiteId suite =
         cryptoSuiteIdFromString(
-            document.requireField("suite")
+            std::string(document.requireField("suite"))
         );
 
     if (!isSupportedCryptoSuite(suite)) {
@@ -836,57 +858,63 @@ KeyStoreLoadResult KeyStore::decodeKeyFile(
         );
     }
 
+    const std::string keyTypeText(document.requireField("keyType"));
     const KeyStoreKeyType keyType =
-        keyStoreKeyTypeFromString(
-            document.requireField("keyType")
-        );
+        keyStoreKeyTypeFromString(keyTypeText);
 
-    if (keyStoreKeyTypeToString(keyType) != document.requireField("keyType")) {
+    if (keyStoreKeyTypeToString(keyType) != keyTypeText) {
         return KeyStoreLoadResult::rejected(
             KeyStoreStatus::INVALID_INPUT,
             "Unknown key type."
         );
     }
 
-    const std::string rawPrivateKeyMaterial = document.requireField("privateKeyMaterial");
+    // A view into the caller's secure buffer: never copied into a std::string.
+    const std::string_view rawPrivateKeyMaterial = document.requireField("privateKeyMaterial");
     const bool isEncrypted = KeyEncryptionService::isEncryptedEnvelope(rawPrivateKeyMaterial);
     const KeyEncryptionLevel level = isEncrypted
         ? KeyEncryptionLevel::TESTNET_SAFE
         : KeyEncryptionLevel::PLAINTEXT;
 
-    std::string decryptedPrivateKeyMaterial;
+    PrivateKey privateKey;
     if (isEncrypted) {
-        if (metadataOnly) {
-            // Keep it empty/dummy since we don't need the private key
-            decryptedPrivateKeyMaterial = "";
-        } else {
+        // Listing metadata does not need the private key.
+        if (!metadataOnly) {
             if (password.empty()) {
                 return KeyStoreLoadResult::rejected(
                     KeyStoreStatus::INVALID_INPUT,
                     "Password required to load encrypted key."
                 );
             }
-            decryptedPrivateKeyMaterial = KeyEncryptionService::decrypt(keyId, rawPrivateKeyMaterial, password);
-            if (decryptedPrivateKeyMaterial.empty()) {
+            const SecureBuffer decryptedPrivateKeyHex =
+                KeyEncryptionService::decrypt(
+                    keyId, std::string(rawPrivateKeyMaterial), password);
+            if (decryptedPrivateKeyHex.empty()) {
                 return KeyStoreLoadResult::rejected(
                     KeyStoreStatus::INVALID_INPUT,
                     "Decryption failed (possibly wrong password)."
                 );
             }
+            privateKey = PrivateKey::fromHex(algorithm, decryptedPrivateKeyHex.view());
         }
     } else {
-        decryptedPrivateKeyMaterial = rawPrivateKeyMaterial;
+        // Plaintext keys are decoded even for metadata: the canonical-form
+        // check below re-serializes the whole file.
+        privateKey = PrivateKey::fromHex(algorithm, rawPrivateKeyMaterial);
+        if (!privateKey.isValid()) {
+            return KeyStoreLoadResult::rejected(
+                KeyStoreStatus::INVALID_INPUT,
+                "Parsed key file is invalid."
+            );
+        }
     }
 
     const KeyPair keyPair(
         PublicKey(
             algorithm,
-            document.requireField("publicKeyMaterial")
+            std::string(document.requireField("publicKeyMaterial"))
         ),
-        PrivateKey(
-            algorithm,
-            decryptedPrivateKeyMaterial
-        )
+        std::move(privateKey)
     );
 
     const StoredKeyMetadata metadata(
@@ -894,11 +922,11 @@ KeyStoreLoadResult KeyStore::decodeKeyFile(
         algorithm,
         suite,
         keyType,
-        document.requireField("provider"),
+        std::string(document.requireField("provider")),
         keyPair.publicKey(),
-        document.requireField("address"),
-        std::stoll(document.requireField("createdAt")),
-        document.requireField("networkProfile"),
+        std::string(document.requireField("address")),
+        std::stoll(std::string(document.requireField("createdAt"))),
+        std::string(document.requireField("networkProfile")),
         level
     );
 
@@ -917,14 +945,16 @@ KeyStoreLoadResult KeyStore::decodeKeyFile(
     }
 
     if (level == KeyEncryptionLevel::PLAINTEXT) {
-        if (contents != keyFileContents(
+        const SecureBuffer canonical =
+            keyFileContents(
                 keyId,
                 metadata.keyType(),
                 keyPair,
                 metadata.createdAt(),
-                "",
+                {},
                 metadata.networkProfile()
-            )) {
+            );
+        if (!canonical.constantTimeEquals(contents)) {
             return KeyStoreLoadResult::rejected(
                 KeyStoreStatus::INVALID_INPUT,
                 "Key file is not canonical."

@@ -7,14 +7,17 @@
 
 #include <array>
 #include <limits>
+#include <memory>
 #include <stdexcept>
+#include <utility>
 
 namespace nodo::p2p {
 
 bool PeerHandshakeChallengeMaterial::isValid() const {
     return PeerHandshakeReplayGuard::isValidNonce(nonce) &&
            PeerSessionKeyAgreement::isValidPublicKey(ephemeralPublicKeyHex) &&
-           PeerSessionKeyAgreement::isValidPrivateKey(ephemeralPrivateKeyHex);
+           ephemeralPrivateKey != nullptr &&
+           PeerSessionKeyAgreement::isValidPrivateKey(*ephemeralPrivateKey);
 }
 
 PeerHandshakeReplayGuard::PeerHandshakeReplayGuard(std::size_t maxEntries)
@@ -59,7 +62,7 @@ PeerHandshakeReplayGuard::issueChallengeMaterial(
     }
 
     for (int attempt = 0; attempt < 8; ++attempt) {
-        const auto keyPair =
+        auto keyPair =
             PeerSessionKeyAgreement::generateEphemeralKeyPair();
         std::array<unsigned char, NONCE_BYTES> nonceBytes = {};
         if (!keyPair.has_value() ||
@@ -86,7 +89,8 @@ PeerHandshakeReplayGuard::issueChallengeMaterial(
         const PeerHandshakeChallengeMaterial material{
             nonce,
             keyPair->publicKeyHex,
-            keyPair->privateKeyHex
+            std::make_shared<const crypto::SecureBuffer>(
+                std::move(keyPair->privateKey))
         };
         m_outstandingByPeer[peerNodeId] = ChallengeEntry{
             material,

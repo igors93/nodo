@@ -18,7 +18,7 @@ EncryptedPeerTransport::EncryptedPeerTransport(Transport& underlyingTransport)
 bool EncryptedPeerTransport::establishSession(
     const std::string& localNodeId,
     const std::string& remoteNodeId,
-    const std::string& sharedSecret,
+    std::string_view sharedSecret,
     std::int64_t now
 ) {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -38,7 +38,7 @@ bool EncryptedPeerTransport::establishSession(
 bool EncryptedPeerTransport::stageOutboundSession(
     const std::string& localNodeId,
     const std::string& remoteNodeId,
-    const std::string& sharedSecret,
+    std::string_view sharedSecret,
     std::int64_t now
 ) {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -66,7 +66,7 @@ bool EncryptedPeerTransport::activateOutboundSession(
 bool EncryptedPeerTransport::establishInboundSession(
     const std::string& localNodeId,
     const std::string& remoteNodeId,
-    const std::string& sharedSecret,
+    std::string_view sharedSecret,
     std::int64_t now
 ) {
     std::lock_guard<std::mutex> lock(m_mutex);

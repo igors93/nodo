@@ -1,4 +1,5 @@
 #include "app/CommandLineInterface.hpp"
+#include "app/CommandLineSecretInput.hpp"
 #include "app/ProtocolCommandPolicy.hpp"
 #include "node/NodeDaemon.hpp"
 
@@ -58,76 +59,10 @@
 #include <thread>
 #include <utility>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <termios.h>
-#include <unistd.h>
-#endif
 
 namespace nodo::app {
 
 namespace {
-
-std::string readPasswordNoEcho(const std::string &prompt) {
-  std::cout << prompt;
-  std::cout.flush();
-
-  std::string password;
-
-#ifdef _WIN32
-  HANDLE hStdin = GetStdHandle(STD_INPUT_HANDLE);
-  DWORD mode = 0;
-  GetConsoleMode(hStdin, &mode);
-  SetConsoleMode(hStdin, mode & (~ENABLE_ECHO_INPUT));
-
-  std::getline(std::cin, password);
-
-  SetConsoleMode(hStdin, mode);
-#else
-  termios oldt;
-  tcgetattr(STDIN_FILENO, &oldt);
-  termios newt = oldt;
-  newt.c_lflag &= ~ECHO;
-  tcsetattr(STDIN_FILENO, TCSANOW, &newt);
-
-  std::getline(std::cin, password);
-
-  tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
-#endif
-
-  std::cout << "\n";
-  return password;
-}
-
-crypto::KeyStoreLoadResult
-loadKeyWithPrompt(const std::filesystem::path &keysDir,
-                  const std::string &keyId) {
-  const crypto::KeyStoreLoadResult metaLoad =
-      crypto::KeyStore::loadKey(keysDir, keyId, "", true);
-
-  if (metaLoad.status() != crypto::KeyStoreStatus::OK) {
-    return metaLoad;
-  }
-
-  if (metaLoad.metadata().encryptionLevel() ==
-      crypto::KeyEncryptionLevel::PLAINTEXT) {
-    return crypto::KeyStore::loadKey(keysDir, keyId);
-  }
-
-  const char *envVal = std::getenv("NODO_KEY_PASSWORD");
-  std::string password;
-  if (envVal && std::strlen(envVal) > 0) {
-    password = envVal;
-  } else {
-    password = readPasswordNoEcho("Enter password for key '" + keyId + "': ");
-  }
-
-  return crypto::KeyStore::loadKey(keysDir, keyId, password);
-}
 
 std::string defaultLocalnetUserKeyId() { return "local-user"; }
 

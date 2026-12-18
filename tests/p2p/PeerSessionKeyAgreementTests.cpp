@@ -26,34 +26,34 @@ int main() {
     };
     const auto challengerSecret =
         PeerSessionKeyAgreement::deriveSessionSecret(
-            challenger->privateKeyHex,
+            challenger->privateKey,
             challenged->publicKeyHex,
             context
         );
     const auto challengedSecret =
         PeerSessionKeyAgreement::deriveSessionSecret(
-            challenged->privateKeyHex,
+            challenged->privateKey,
             challenger->publicKeyHex,
             context
         );
     assert(challengerSecret.has_value());
     assert(challengedSecret.has_value());
-    assert(*challengerSecret == *challengedSecret);
+    assert(challengerSecret->constantTimeEquals(*challengedSecret));
     assert(challengerSecret->size() == 64);
 
     PeerSessionContext tampered = context;
     tampered.challengedNodeId = "node-c";
     const auto tamperedSecret =
         PeerSessionKeyAgreement::deriveSessionSecret(
-            challenger->privateKeyHex,
+            challenger->privateKey,
             challenged->publicKeyHex,
             tampered
         );
     assert(tamperedSecret.has_value());
-    assert(*tamperedSecret != *challengerSecret);
+    assert(!tamperedSecret->constantTimeEquals(*challengerSecret));
 
     assert(!PeerSessionKeyAgreement::deriveSessionSecret(
-        "00",
+        nodo::crypto::SecureBuffer(1),
         challenged->publicKeyHex,
         context
     ).has_value());

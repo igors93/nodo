@@ -9,6 +9,7 @@
 #include "crypto/SignatureBundle.hpp"
 #include "crypto/SignatureVerificationResult.hpp"
 #include "crypto/SigningDomain.hpp"
+#include "../common/RetainedTestKeys.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -56,8 +57,8 @@ PublicKey userPublicKey() {
     return userKeyPair().publicKey();
 }
 
-PrivateKey userPrivateKey() {
-    return userKeyPair().privateKeyForSigningOnly();
+const PrivateKey& userPrivateKey() {
+    return nodo::test::retainedPrivateKey(userKeyPair());
 }
 
 void testEd25519ProviderSignsAndVerifies() {

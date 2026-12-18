@@ -15,6 +15,7 @@
 #include "economics/ValidationWorkRecord.hpp"
 #include "economics/ValidatorScoreRecord.hpp"
 #include "utils/Amount.hpp"
+#include "../common/RetainedTestKeys.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -155,8 +156,8 @@ PublicKey validatorPublicKey(const std::string& validator) {
     return validatorKeyPair(validator).publicKey();
 }
 
-PrivateKey validatorPrivateKey(const std::string& validator) {
-    return validatorKeyPair(validator).privateKeyForSigningOnly();
+const PrivateKey& validatorPrivateKey(const std::string& validator) {
+    return nodo::test::retainedPrivateKey(validatorKeyPair(validator));
 }
 
 ProtectionBlockProposal proposalFor(

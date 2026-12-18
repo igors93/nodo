@@ -1,4 +1,5 @@
 #include "app/CommandLineInterface.hpp"
+#include "app/CommandLineSecretInput.hpp"
 #include "app/ProtocolCommandPolicy.hpp"
 #include "node/NodeDaemon.hpp"
 
@@ -58,76 +59,10 @@
 #include <thread>
 #include <utility>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <termios.h>
-#include <unistd.h>
-#endif
 
 namespace nodo::app {
 
 namespace {
-
-std::string readPasswordNoEcho(const std::string &prompt) {
-  std::cout << prompt;
-  std::cout.flush();
-
-  std::string password;
-
-#ifdef _WIN32
-  HANDLE hStdin = GetStdHandle(STD_INPUT_HANDLE);
-  DWORD mode = 0;
-  GetConsoleMode(hStdin, &mode);
-  SetConsoleMode(hStdin, mode & (~ENABLE_ECHO_INPUT));
-
-  std::getline(std::cin, password);
-
-  SetConsoleMode(hStdin, mode);
-#else
-  termios oldt;
-  tcgetattr(STDIN_FILENO, &oldt);
-  termios newt = oldt;
-  newt.c_lflag &= ~ECHO;
-  tcsetattr(STDIN_FILENO, TCSANOW, &newt);
-
-  std::getline(std::cin, password);
-
-  tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
-#endif
-
-  std::cout << "\n";
-  return password;
-}
-
-crypto::KeyStoreLoadResult
-loadKeyWithPrompt(const std::filesystem::path &keysDir,
-                  const std::string &keyId) {
-  const crypto::KeyStoreLoadResult metaLoad =
-      crypto::KeyStore::loadKey(keysDir, keyId, "", true);
-
-  if (metaLoad.status() != crypto::KeyStoreStatus::OK) {
-    return metaLoad;
-  }
-
-  if (metaLoad.metadata().encryptionLevel() ==
-      crypto::KeyEncryptionLevel::PLAINTEXT) {
-    return crypto::KeyStore::loadKey(keysDir, keyId);
-  }
-
-  const char *envVal = std::getenv("NODO_KEY_PASSWORD");
-  std::string password;
-  if (envVal && std::strlen(envVal) > 0) {
-    password = envVal;
-  } else {
-    password = readPasswordNoEcho("Enter password for key '" + keyId + "': ");
-  }
-
-  return crypto::KeyStore::loadKey(keysDir, keyId, password);
-}
 
 std::int64_t nowUnixSeconds() {
   return std::chrono::duration_cast<std::chrono::seconds>(
@@ -1222,11 +1157,12 @@ CommandLineInterface::executeKeysCreate(const CommandLineOptions &options) {
            crypto::keyStoreKeyTypeToString(keyType) + "#" + keyId;
   };
 
-  std::string password;
+  // Held in secure memory and wiped on every return path.
+  crypto::SecureBuffer password;
   if (crypto::KeyEncryptionPolicy::isOfficialNetwork(options.networkName)) {
     const char *envVal = std::getenv("NODO_KEY_PASSWORD");
     if (envVal && std::strlen(envVal) > 0) {
-      password = envVal;
+      password = crypto::SecureBuffer::copyOf(std::string_view(envVal));
     } else {
       password = readPasswordNoEcho("Enter password to encrypt private key: ");
       if (password.size() < 8) {
@@ -1235,8 +1171,9 @@ CommandLineInterface::executeKeysCreate(const CommandLineOptions &options) {
             "Error: Password must be at least 8 characters for official "
             "networks.\n");
       }
-      std::string confirm = readPasswordNoEcho("Confirm password: ");
-      if (password != confirm) {
+      const crypto::SecureBuffer confirm =
+          readPasswordNoEcho("Confirm password: ");
+      if (!password.constantTimeEquals(confirm)) {
         return CommandLineResult::failure(CommandLineStatus::COMMAND_FAILED,
                                           "Error: Passwords do not match.\n");
       }
@@ -1254,12 +1191,12 @@ CommandLineInterface::executeKeysCreate(const CommandLineOptions &options) {
     if (randomKeys) {
       return crypto::KeyStore::createRandomKey(
           directoryConfig.keysDirectoryPath(), keyId, keyType,
-          options.timestamp, password, options.networkName);
+          options.timestamp, password.view(), options.networkName);
     }
 
     return crypto::KeyStore::createLocalKey(
         directoryConfig.keysDirectoryPath(), keyId, keyType,
-        seedFor(keyId, keyType), options.timestamp, password,
+        seedFor(keyId, keyType), options.timestamp, password.view(),
         options.networkName);
   };
 
@@ -1321,7 +1258,7 @@ CommandLineInterface::executeKeysCreate(const CommandLineOptions &options) {
     if (created.metadata().keyType() == crypto::KeyStoreKeyType::VALIDATOR) {
       const auto loaded = crypto::KeyStore::loadKey(
           directoryConfig.keysDirectoryPath(), created.metadata().keyId(),
-          password);
+          password.view());
       if (!loaded.loaded()) {
         return CommandLineResult::failure(CommandLineStatus::COMMAND_FAILED,
                                           "Cannot produce validator PoP: " +

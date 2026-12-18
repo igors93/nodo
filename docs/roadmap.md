@@ -505,9 +505,32 @@ contract is not wire-compatible with the current development runtime.
   performance tests pass; the full Windows CTest run passed all 352 applicable
   tests (eight preexisting POSIX-only real-TCP tests remain disabled).
 
-- [ ] **2.9 · Medium · Secrets are not wiped.**
+- [x] **2.9 · Medium · Secrets are not wiped.**
   Private keys are hex `std::string` values (`PrivateKey`) that get copied freely and are never wiped. `OPENSSL_cleanse` is used nowhere, and the `memset` calls in `KeyEncryptionService` can be optimized away.
   *Fix:* a non-copyable secure buffer type that cleanses on destruction.
+  *Completed:* `crypto::SecureBuffer` (`SecureMemory.hpp`) is a non-copyable,
+  movable buffer whose cleansing allocator wipes every block it releases with
+  `OPENSSL_cleanse`: on destruction, growth, shrinking resize and `wipe()`.
+  A `ScopedWipe` guard covers stack secrets on every exit, and secret digests
+  are written straight into secure memory (the hash boundary also cleanses its
+  stack digest copies). `PrivateKey` holds raw key bytes in a `SecureBuffer`
+  and is move-only; `KeyPair` copies share one immutable `PrivateKey` instead
+  of duplicating it. The Ed25519 and BLS providers sign from those bytes and
+  wipe `blst_scalar` temporaries. `KeyEncryptionService` keeps the derived
+  AES key and all decryption output, including the unauthenticated GCM
+  plaintext of a failed decryption, in secure memory and borrows passwords and
+  plaintext as `std::string_view`. `KeyStore` reads, assembles, writes
+  (unbuffered) and canonically compares key files in secure memory through a
+  view-based `KeyValueFileCodec` parser. `OutofProcessSigner` keeps its key
+  in a `PrivateKey`, the CLI reads passwords into secure memory, and peer
+  sessions keep X25519 ephemeral keys, ECDH and HKDF output and the session
+  AES key in secure memory without retaining the shared secret. Key files,
+  envelopes, derived keys, session ids and encrypted frames are byte-for-byte
+  unchanged against vectors captured before the change. Wipe-on-release, move,
+  key-sharing, golden-vector and fault-injection tests (every OpenSSL failure
+  stage of key encryption and decryption) pass; the full Windows CTest run
+  passed all 359 applicable tests (eight preexisting POSIX-only real-TCP tests
+  remain disabled).
 
 - [ ] **2.10 · Medium · The key-file KDF is weak.**
   Key files use PBKDF2-HMAC-SHA256 with 200,000 iterations (`KeyEncryptionService::PBKDF2_ITERS`).

@@ -2,7 +2,7 @@
 
 #include "crypto/Hex.hpp"
 #include "crypto/SigningPayload.hpp"
-#include "crypto/CheckedHash.hpp"
+#include "crypto/SecureMemory.hpp"
 
 #include <blst.h>
 #include <openssl/rand.h>
@@ -14,6 +14,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace nodo::crypto {
@@ -25,6 +26,7 @@ constexpr std::size_t BLS_PUBLIC_KEY_SIZE = 48;
 constexpr std::size_t BLS_SIGNATURE_SIZE = 96;
 constexpr char BLS_POP_DST[] =
     "NODO_BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_V1";
+constexpr char BLS_SEED_PREFIX[] = "NODO_BLS12381_TEST_KEY_SEED_V1|";
 
 std::vector<unsigned char> requireHexBytes(
     const std::string& hex,
@@ -60,17 +62,27 @@ std::string blsDst(
         + signingDomainToString(domain);
 }
 
-blst_scalar scalarFromPrivateKey(
-    const std::vector<unsigned char>& privateBytes
+const SecureBuffer& requirePrivateKeyBytes(
+    const PrivateKey& privateKey
 ) {
-    blst_scalar scalar;
+    const SecureBuffer& bytes = privateKey.keyBytesForSigningOnly();
+    if (bytes.size() != BLS_PRIVATE_KEY_SIZE) {
+        throw std::invalid_argument("BLS private key has invalid size.");
+    }
+    return bytes;
+}
+
+// Writes into a caller-owned scalar so the caller's ScopedWipe covers every
+// copy; returning the scalar by value could leave an unwiped temporary.
+void scalarFromPrivateKey(
+    const SecureBuffer& privateBytes,
+    blst_scalar& scalar
+) {
     blst_scalar_from_bendian(&scalar, privateBytes.data());
 
     if (!blst_sk_check(&scalar)) {
         throw std::invalid_argument("BLS12-381 private key is invalid.");
     }
-
-    return scalar;
 }
 
 std::string publicKeyFromScalar(
@@ -85,8 +97,8 @@ std::string publicKeyFromScalar(
     return hexEncode(output.data(), output.size());
 }
 
-std::array<unsigned char, BLS_PRIVATE_KEY_SIZE> randomIkm() {
-    std::array<unsigned char, BLS_PRIVATE_KEY_SIZE> ikm = {};
+SecureBuffer randomIkm() {
+    SecureBuffer ikm(BLS_PRIVATE_KEY_SIZE);
 
     if (RAND_bytes(ikm.data(), static_cast<int>(ikm.size())) != 1) {
         throw std::runtime_error("OpenSSL RAND_bytes failed for BLS key generation.");
@@ -95,36 +107,26 @@ std::array<unsigned char, BLS_PRIVATE_KEY_SIZE> randomIkm() {
     return ikm;
 }
 
-std::array<unsigned char, BLS_PRIVATE_KEY_SIZE> seedToIkm(
+SecureBuffer seedToIkm(
     const std::string& seed
 ) {
     if (seed.empty()) {
         throw std::invalid_argument("BLS deterministic seed cannot be empty.");
     }
 
-    const std::string material =
-        "NODO_BLS12381_TEST_KEY_SEED_V1|" + seed;
-
-    const std::vector<unsigned char> bytes =
-        hexDecode(checkedHashCString(material));
-
-    std::array<unsigned char, BLS_PRIVATE_KEY_SIZE> output = {};
-    std::copy(
-        bytes.begin(),
-        bytes.begin() + static_cast<std::ptrdiff_t>(output.size()),
-        output.begin()
-    );
-
-    return output;
+    // SHA-256("NODO_BLS12381_TEST_KEY_SEED_V1|" || seed) under the original
+    // C-string semantics, hashed in parts straight into secure memory.
+    return secureSha256({BLS_SEED_PREFIX, cStringPrefix(seed)});
 }
 
 KeyPair keyPairFromIkm(
-    const std::array<unsigned char, BLS_PRIVATE_KEY_SIZE>& ikm
+    const SecureBuffer& ikm
 ) {
     static constexpr unsigned char kInfo[] =
         "NODO_BLS12381_KEYGEN_V1";
 
     blst_scalar scalar;
+    const ScopedWipe scalarWipe(scalar);
     blst_keygen(
         &scalar,
         ikm.data(),
@@ -137,17 +139,19 @@ KeyPair keyPairFromIkm(
         throw std::runtime_error("blst generated an invalid BLS private key.");
     }
 
-    std::array<unsigned char, BLS_PRIVATE_KEY_SIZE> privateBytes = {};
+    SecureBuffer privateBytes(BLS_PRIVATE_KEY_SIZE);
     blst_bendian_from_scalar(privateBytes.data(), &scalar);
 
+    PublicKey publicKey(
+        CryptoAlgorithm::BLS12_381,
+        publicKeyFromScalar(scalar)
+    );
+
     return KeyPair(
-        PublicKey(
-            CryptoAlgorithm::BLS12_381,
-            publicKeyFromScalar(scalar)
-        ),
+        std::move(publicKey),
         PrivateKey(
             CryptoAlgorithm::BLS12_381,
-            hexEncode(privateBytes.data(), privateBytes.size())
+            std::move(privateBytes)
         )
     );
 }
@@ -188,15 +192,9 @@ Signature Bls12381SignatureProvider::sign(
         throw std::invalid_argument("BLS signature requires BLS12-381 keys.");
     }
 
-    const std::vector<unsigned char> privateBytes =
-        requireHexBytes(
-            privateKey.keyMaterialForSigningOnly(),
-            BLS_PRIVATE_KEY_SIZE,
-            "BLS private key"
-        );
-
-    const blst_scalar scalar =
-        scalarFromPrivateKey(privateBytes);
+    blst_scalar scalar;
+    const ScopedWipe scalarWipe(scalar);
+    scalarFromPrivateKey(requirePrivateKeyBytes(privateKey), scalar);
 
     if (publicKey.keyMaterial() != publicKeyFromScalar(scalar)) {
         throw std::invalid_argument("BLS public key does not match private key.");
@@ -391,20 +389,38 @@ bool Bls12381SignatureProvider::isValidPublicKeyMaterial(
 }
 
 bool Bls12381SignatureProvider::isValidPrivateKeyMaterial(
-    const std::string& keyMaterial
+    const PrivateKey& privateKey
 ) {
-    if (!hasHexByteSize(keyMaterial, BLS_PRIVATE_KEY_SIZE)) {
+    if (privateKey.algorithm() != CryptoAlgorithm::BLS12_381 ||
+        privateKey.keyBytesForSigningOnly().size() != BLS_PRIVATE_KEY_SIZE) {
         return false;
     }
 
+    blst_scalar scalar;
+    const ScopedWipe scalarWipe(scalar);
     try {
-        const std::vector<unsigned char> bytes =
-            hexDecode(keyMaterial);
-        (void)scalarFromPrivateKey(bytes);
+        scalarFromPrivateKey(privateKey.keyBytesForSigningOnly(), scalar);
         return true;
     } catch (...) {
         return false;
     }
+}
+
+PublicKey Bls12381SignatureProvider::publicKeyFromPrivateKey(
+    const PrivateKey& privateKey
+) {
+    if (privateKey.algorithm() != CryptoAlgorithm::BLS12_381) {
+        throw std::invalid_argument("BLS public key derivation requires a BLS12-381 private key.");
+    }
+
+    blst_scalar scalar;
+    const ScopedWipe scalarWipe(scalar);
+    scalarFromPrivateKey(requirePrivateKeyBytes(privateKey), scalar);
+
+    return PublicKey(
+        CryptoAlgorithm::BLS12_381,
+        publicKeyFromScalar(scalar)
+    );
 }
 
 bool Bls12381SignatureProvider::isValidSignatureMaterial(
@@ -436,9 +452,9 @@ std::string Bls12381SignatureProvider::createProofOfPossession(
         !isValidPublicKeyMaterial(publicKey.keyMaterial())) {
         throw std::invalid_argument("BLS proof requires a valid BLS public key and private key.");
     }
-    const auto privateBytes = requireHexBytes(
-        privateKey.keyMaterialForSigningOnly(), BLS_PRIVATE_KEY_SIZE, "BLS private key");
-    const blst_scalar scalar = scalarFromPrivateKey(privateBytes);
+    blst_scalar scalar;
+    const ScopedWipe scalarWipe(scalar);
+    scalarFromPrivateKey(requirePrivateKeyBytes(privateKey), scalar);
     if (publicKey.keyMaterial() != publicKeyFromScalar(scalar)) {
         throw std::invalid_argument("BLS proof public key does not match private key.");
     }

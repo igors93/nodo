@@ -17,6 +17,7 @@
 #include "crypto/PublicKey.hpp"
 #include "economics/ValidationWorkRecord.hpp"
 #include "utils/JsonText.hpp"
+#include "../common/RetainedTestKeys.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -44,8 +45,8 @@ crypto::PublicKey publicKeyFor(const std::string &suffix) {
   return keyPairFor(suffix).publicKey();
 }
 
-crypto::PrivateKey privateKeyFor(const std::string &suffix) {
-  return keyPairFor(suffix).privateKeyForSigningOnly();
+const crypto::PrivateKey &privateKeyFor(const std::string &suffix) {
+  return nodo::test::retainedPrivateKey(keyPairFor(suffix));
 }
 
 std::string addressFor(const crypto::PublicKey &key) {

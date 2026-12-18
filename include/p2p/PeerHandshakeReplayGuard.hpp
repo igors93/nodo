@@ -1,8 +1,11 @@
 #ifndef NODO_P2P_PEER_HANDSHAKE_REPLAY_GUARD_HPP
 #define NODO_P2P_PEER_HANDSHAKE_REPLAY_GUARD_HPP
 
+#include "crypto/SecureMemory.hpp"
+
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -12,7 +15,9 @@ namespace nodo::p2p {
 struct PeerHandshakeChallengeMaterial {
   std::string nonce;
   std::string ephemeralPublicKeyHex;
-  std::string ephemeralPrivateKeyHex;
+  // Copies of the material share one immutable ephemeral X25519 private key
+  // in secure memory; it is wiped when the last copy is released (2.9).
+  std::shared_ptr<const crypto::SecureBuffer> ephemeralPrivateKey;
 
   bool isValid() const;
 };

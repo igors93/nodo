@@ -110,7 +110,7 @@ struct SealedBytes {
 
 std::optional<SealedBytes> aesGcmSeal(
     const std::vector<unsigned char>& plaintext,
-    const std::vector<unsigned char>& key,
+    const crypto::SecureBuffer& key,
     const std::vector<unsigned char>& nonce,
     const std::string& aad
 ) {
@@ -162,7 +162,7 @@ std::optional<SealedBytes> aesGcmSeal(
 
 std::optional<std::vector<unsigned char>> aesGcmOpen(
     const std::vector<unsigned char>& ciphertext,
-    const std::vector<unsigned char>& key,
+    const crypto::SecureBuffer& key,
     const std::vector<unsigned char>& nonce,
     const std::vector<unsigned char>& tag,
     const std::string& aad
@@ -338,8 +338,8 @@ std::string EncryptedPeerOpenResult::serialize() const {
 EncryptedPeerSession::EncryptedPeerSession()
     : m_localNodeId(),
       m_remoteNodeId(),
-      m_sharedSecret(),
       m_sessionId(),
+      m_sessionKey(),
       m_nextOutboundSequence(1),
       m_lastInboundSequence(0),
       m_establishedAt(0) {}
@@ -347,12 +347,14 @@ EncryptedPeerSession::EncryptedPeerSession()
 EncryptedPeerSession::EncryptedPeerSession(
     std::string localNodeId,
     std::string remoteNodeId,
-    std::string sharedSecret,
+    std::string_view sharedSecret,
     std::int64_t establishedAt
 ) : m_localNodeId(std::move(localNodeId)),
     m_remoteNodeId(std::move(remoteNodeId)),
-    m_sharedSecret(std::move(sharedSecret)),
-    m_sessionId(deriveSessionId(m_localNodeId, m_remoteNodeId, m_sharedSecret)),
+    m_sessionId(deriveSessionId(m_localNodeId, m_remoteNodeId, sharedSecret)),
+    m_sessionKey(sharedSecret.empty()
+                     ? crypto::SecureBuffer()
+                     : deriveSessionKey(m_sessionId, sharedSecret)),
     m_nextOutboundSequence(1),
     m_lastInboundSequence(0),
     m_establishedAt(establishedAt) {}
@@ -368,7 +370,7 @@ bool EncryptedPeerSession::isValid() const {
     return isSafeScalar(m_localNodeId) &&
            isSafeScalar(m_remoteNodeId) &&
            m_localNodeId != m_remoteNodeId &&
-           !m_sharedSecret.empty() &&
+           m_sessionKey.size() == AES_KEY_BYTES &&
            isHex(m_sessionId) &&
            m_establishedAt > 0;
 }
@@ -404,7 +406,7 @@ EncryptedPeerChannelFrame EncryptedPeerSession::sealEnvelope(
     );
     const auto sealed = aesGcmSeal(
         plaintext,
-        hexDecode(deriveKeyMaterial()),
+        m_sessionKey,
         hexDecode(nonceHex),
         frameWithoutTag.aadPayload()
     );
@@ -474,7 +476,7 @@ EncryptedPeerOpenResult EncryptedPeerSession::openFrame(
         const std::vector<unsigned char> ciphertext = hexDecode(frame.ciphertextHex());
         const auto plaintext = aesGcmOpen(
             ciphertext,
-            hexDecode(deriveKeyMaterial()),
+            m_sessionKey,
             hexDecode(frame.nonceHex()),
             hexDecode(frame.authenticationTagHex()),
             frameWithoutTag.aadPayload()
@@ -529,18 +531,31 @@ std::string EncryptedPeerSession::serialize() const {
 std::string EncryptedPeerSession::deriveSessionId(
     const std::string& leftNodeId,
     const std::string& rightNodeId,
-    const std::string& sharedSecret
+    std::string_view sharedSecret
 ) {
-    std::string first = leftNodeId;
-    std::string second = rightNodeId;
+    std::string_view first = leftNodeId;
+    std::string_view second = rightNodeId;
     if (second < first) {
         std::swap(first, second);
     }
-    return hashText(first + "|" + second + "|" + sharedSecret, SESSION_DOMAIN);
+    // hashString(first|second|secret, SESSION_DOMAIN), hashed in parts so the
+    // secret is never copied into a temporary string. The id is public.
+    return serialization::CanonicalHash::hashStringParts(
+        {first, "|", second, "|", sharedSecret},
+        SESSION_DOMAIN
+    ).toHex();
 }
 
-std::string EncryptedPeerSession::deriveKeyMaterial() const {
-    return hashText(m_sessionId + "|" + m_sharedSecret, KEY_DOMAIN);
+crypto::SecureBuffer EncryptedPeerSession::deriveSessionKey(
+    const std::string& sessionId,
+    std::string_view sharedSecret
+) {
+    // The 32-byte digest of hashString(sessionId|secret, KEY_DOMAIN) is the
+    // AES-256 key; it goes straight into secure memory.
+    return serialization::CanonicalHash::hashStringPartsSecret(
+        {sessionId, "|", sharedSecret},
+        KEY_DOMAIN
+    );
 }
 
 std::vector<unsigned char> EncryptedPeerChannelCodec::encodeFrame(

@@ -10,6 +10,15 @@
 
 namespace nodo::crypto {
 
+namespace {
+
+const PrivateKey& emptyPrivateKey() {
+    static const PrivateKey empty;
+    return empty;
+}
+
+} // namespace
+
 KeyPair::KeyPair()
     : m_publicKey(),
       m_privateKey() {}
@@ -19,7 +28,7 @@ KeyPair::KeyPair(
     PrivateKey privateKey
 )
     : m_publicKey(std::move(publicKey)),
-      m_privateKey(std::move(privateKey)) {}
+      m_privateKey(std::make_shared<const PrivateKey>(std::move(privateKey))) {}
 
 KeyPair KeyPair::createEd25519KeyPair() {
     return Ed25519SignatureProvider::generateKeyPair();
@@ -54,7 +63,7 @@ const PublicKey& KeyPair::publicKey() const {
 }
 
 const PrivateKey& KeyPair::privateKeyForSigningOnly() const {
-    return m_privateKey;
+    return m_privateKey ? *m_privateKey : emptyPrivateKey();
 }
 
 Address KeyPair::address() const {
@@ -70,11 +79,13 @@ bool KeyPair::isValid() const {
         return false;
     }
 
-    if (!m_privateKey.isValid()) {
+    const PrivateKey& privateKey = privateKeyForSigningOnly();
+
+    if (!privateKey.isValid()) {
         return false;
     }
 
-    if (m_publicKey.algorithm() != m_privateKey.algorithm()) {
+    if (m_publicKey.algorithm() != privateKey.algorithm()) {
         return false;
     }
 
@@ -144,7 +155,7 @@ SignatureBundle KeyPair::sign(
     return SignatureBundle::createSignature(
         message,
         m_publicKey,
-        m_privateKey,
+        privateKeyForSigningOnly(),
         provider,
         domain
     );

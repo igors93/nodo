@@ -9,6 +9,7 @@
 #include "crypto/SignatureProvider.hpp"
 #include "storage/AtomicFile.hpp"
 #include "storage/SlashingEvidenceStore.hpp"
+#include "../common/RetainedTestKeys.hpp"
 
 #include <cassert>
 #include <filesystem>
@@ -56,7 +57,8 @@ public:
 
 struct TestKey {
     crypto::PublicKey publicKey;
-    crypto::PrivateKey privateKey;
+    // PrivateKey is non-copyable (roadmap 2.9): lend the retained key.
+    const crypto::PrivateKey& privateKey;
 
     std::string address() const {
         return crypto::AddressDerivation::deriveFromPublicKey(publicKey).value();
@@ -66,7 +68,7 @@ struct TestKey {
 TestKey key(char marker) {
     const auto pair = crypto::KeyPair::createDeterministicBls12381KeyPair(
         std::string("persistent-evidence-") + marker);
-    return {pair.publicKey(), pair.privateKeyForSigningOnly()};
+    return {pair.publicKey(), nodo::test::retainedPrivateKey(pair)};
 }
 
 consensus::DoubleVoteEvidence evidenceFor(
