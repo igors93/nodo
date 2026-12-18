@@ -1632,6 +1632,15 @@ bool NodeOrchestrator::attemptReconnectCandidate(
     return true;
   }
 
+  // A discovery hint can arrive before the next tick drains the inbound
+  // HELLO. Initiating a second handshake here replaces the challenge for
+  // this peer. Only defer while both the candidate and challenge are live.
+  if (m_tcpRuntime->transport().hasPendingCandidateForPeer(state.nodeId) &&
+      m_tcpRuntime->gossipMesh().handshakeReplayGuard()
+          .outstandingChallenge(state.nodeId, now).has_value()) {
+    return false;
+  }
+
   m_reconnectionPolicy.recordAttempt(state.nodeId, now);
   const p2p::TransportResult connected =
       m_tcpRuntime->connectUnverifiedPeer(state.nodeId, *endpoint, now);

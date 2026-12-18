@@ -22,6 +22,8 @@
 #include <future>
 #include <iostream>
 #include <iterator>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -187,7 +189,54 @@ void testConcurrentFinality(node::NodeDaemon &first, node::NodeDaemon &second,
   b.check();
 }
 
-void testAuthenticatedRealTcpBetweenTwoDaemons(bool discovery) {
+void testPendingHandshake(node::NodeOrchestrator &first, node::NodeDaemon &second,
+                          std::uint16_t peerPort) {
+  const auto now = unixTime();
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  auto &tcp = first.mutableTcpRuntime();
+  auto &replay = tcp.gossipMesh().handshakeReplayGuard();
+  std::optional<std::string> challenge;
+  // B's start() sent its challenge. Hold B's tick until A has answered
+  // it and issued its own challenge on the incoming connection.
+  while (std::chrono::steady_clock::now() < deadline) {
+    first.tick(now);
+    challenge = replay.outstandingChallenge("tcp-b", now);
+    if (challenge) break;
+    std::this_thread::sleep_for(5ms);
+  }
+  require(challenge && tcp.transport().hasPendingCandidateForPeer("tcp-b") &&
+              !tcp.hasAuthenticatedSession("tcp-b"),
+          "No live inbound challenge before the bootstrap hint.");
+  {
+    std::lock_guard<std::mutex> lock(first.runtimeMutex());
+    first.registerBootstrapPeer(
+        p2p::PeerMetadata("tcp-b", p2p::PeerEndpoint("127.0.0.1", peerPort),
+                          crypto::Hash256(), now, now, 0, false), now);
+    require(replay.outstandingChallenge("tcp-b", now) == challenge &&
+                tcp.transport().connectedOutboundCount() == 0,
+            "The bootstrap hint replaced an inbound challenge.");
+  }
+  while (std::chrono::steady_clock::now() < deadline) {
+    second.tick(now);
+    first.tick(now);
+    if (tcp.hasAuthenticatedSession("tcp-b") &&
+        second.orchestrator().tcpRuntime().hasAuthenticatedSession("tcp-a")) {
+      require(replay.wasChallengeConsumed("tcp-b", *challenge, now) &&
+                  !tcp.transport().hasPendingCandidateForPeer("tcp-b") &&
+                  tcp.transport().connectedInboundCount() == 1 &&
+                  tcp.transport().connectedOutboundCount() == 0,
+              "The original inbound connection was not promoted.");
+      return;
+    }
+    std::this_thread::sleep_for(5ms);
+  }
+  throw std::runtime_error("Handshake failed after a concurrent bootstrap hint.");
+}
+
+enum class Topology { Static, PendingInbound, Discovery };
+
+void testAuthenticatedRealTcp(Topology topology) {
+  const bool discovery = topology == Topology::Discovery;
   const std::int64_t genesisTime = unixTime() - 5;
   const std::uint16_t port = findPortBase();
   const auto root = std::filesystem::temp_directory_path() /
@@ -240,19 +289,33 @@ void testAuthenticatedRealTcpBetweenTwoDaemons(bool discovery) {
 
   const crypto::CryptoPolicy policy = crypto::CryptoPolicy::developmentPolicy();
   const crypto::Bls12381SignatureProvider provider;
-  node::NodeDaemon first(configFor("tcp-a", validatorA, port,
-                                   static_cast<std::uint16_t>(port + 2), "", 0),
-                         policy, provider);
+  const auto firstConfig = configFor("tcp-a", validatorA, port,
+                                     static_cast<std::uint16_t>(port + 2), "", 0);
   node::NodeDaemon second(
       configFor("tcp-b", validatorB, static_cast<std::uint16_t>(port + 4),
                 static_cast<std::uint16_t>(port + 6), "tcp-a", port),
       policy, provider);
-  first.setLocalSigner(crypto::Signer(validatorA, provider));
   second.setLocalSigner(crypto::Signer(validatorB, provider));
-  first.setLocalNodeIdentity(identityA);
   second.setLocalNodeIdentity(identityB);
 
   std::error_code cleanupError;
+  if (topology == Topology::PendingInbound) {
+    node::NodeOrchestrator first(firstConfig.orchestratorConfig, policy, provider);
+    first.setLocalNodeIdentity(identityA);
+    first.setLocalSigner(crypto::Signer(validatorA, provider));
+    const auto firstStart = first.start();
+    require(firstStart.running(), firstStart.reason);
+    const auto secondStart = second.start();
+    require(secondStart.running(), secondStart.reason);
+    testPendingHandshake(first, second, static_cast<std::uint16_t>(port + 4));
+    second.stop();
+    first.stop();
+    std::filesystem::remove_all(root, cleanupError);
+    return;
+  }
+  node::NodeDaemon first(firstConfig, policy, provider);
+  first.setLocalSigner(crypto::Signer(validatorA, provider));
+  first.setLocalNodeIdentity(identityA);
   try {
     const auto firstStart = first.start();
     require(firstStart.running(), "First TCP daemon failed: " + firstStart.reason);
@@ -290,8 +353,9 @@ void testAuthenticatedRealTcpBetweenTwoDaemons(bool discovery) {
 
 int main() {
   try {
-    testAuthenticatedRealTcpBetweenTwoDaemons(false);
-    testAuthenticatedRealTcpBetweenTwoDaemons(true);
+    testAuthenticatedRealTcp(Topology::Static);
+    testAuthenticatedRealTcp(Topology::PendingInbound);
+    testAuthenticatedRealTcp(Topology::Discovery);
     std::cout << "Cross-platform authenticated TCP, discovery and concurrent finality passed.\n";
     return 0;
   } catch (const std::exception &error) {

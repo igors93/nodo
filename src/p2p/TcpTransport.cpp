@@ -655,6 +655,11 @@ std::size_t TcpTransport::pendingCandidateCount() const {
   return m_candidateInboundConnections.size();
 }
 
+bool TcpTransport::hasPendingCandidateForPeer(const std::string &remoteNodeId) const {
+  std::lock_guard<std::recursive_mutex> lock(m_mutex);
+  return m_candidateByPeer.contains(remoteNodeId);
+}
+
 std::size_t
 TcpTransport::pendingCandidateCountForIp(const std::string &remoteIp) const {
   std::lock_guard<std::recursive_mutex> lock(m_mutex);

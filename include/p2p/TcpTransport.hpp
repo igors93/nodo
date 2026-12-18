@@ -161,6 +161,7 @@ public:
   std::size_t subnetRateLimitedConnectionCount() const;
 
   std::size_t pendingCandidateCount() const;
+  bool hasPendingCandidateForPeer(const std::string &remoteNodeId) const;
   std::size_t pendingCandidateCountForIp(const std::string &remoteIp) const;
   std::size_t
   pendingCandidateCountForSubnet(const std::string &subnetPrefix) const;
