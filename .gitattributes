@@ -2,3 +2,11 @@
 fuzz/regressions/** binary
 # Canonical legacy directory files have byte-sensitive line endings.
 tests/fixtures/storage/**/*.nodo -text
+# Keep the hashed build recipe and lock files identical across checkouts.
+cmake/dependencies.lock.json text eol=lf
+cmake/DependencyProbe.c text eol=lf
+scripts/build_dependencies.py text eol=lf
+scripts/prepare_dependencies.py text eol=lf
+tools/python/*.lock text eol=lf
+# A checkout shared with a Unix builder needs working shebangs.
+scripts/*.sh text eol=lf

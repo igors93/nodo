@@ -13,8 +13,8 @@ The same file also includes a role-bound handshake transcript, a signed peer
 record and verifiable signatures for both. Its synthetic traffic keys test
 the preimage only, not a key exchange implementation.
 Run `python scripts/generate_v1_object_vectors.py --check` from the repository
-root to independently regenerate and verify them (requires the Python
-`cryptography` package).
+root to independently regenerate and verify them (requires the
+[locked Python vector tools](../development/python-dependencies.md)).
 
 The [conformance vectors](v1-conformance-vectors.json) let an implementation
 check each part on its own. They are generated without any node code by

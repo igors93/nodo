@@ -70,7 +70,7 @@ needed for closure. These checks retain only the following scope.
 
 | Items | Evidence reviewed and limit of the conclusion |
 | --- | --- |
-| 0.1, 0.3, 0.4, 0.9–0.11 | `LICENSE`, contributor terms, tracked files and ignore rules, `VERSION` and CMake, source comments, named network configuration and compiler checks. Release provenance remains open in 0.5 and 8.5. |
+| 0.1, 0.3, 0.4, 0.9–0.11 | `LICENSE`, contributor terms, tracked files and ignore rules, `VERSION` and CMake, source comments, named network configuration and compiler checks. See 0.5 for dependency verification and 8.5 for outstanding release provenance. |
 | 0.6–0.8, 0.13, 0.14 | Logging, shared scalar utilities, dependency direction in `src/consensus`, orchestration in `src/node/consensus`, module test runners and `FourValidatorDevnetTests`. The network harness exercises TCP finality. CI breadth and sustained progress remain separate gates. |
 | 1.2–1.5 | ADRs 0001–0004, linear weights, strict quorum arithmetic, epoch projection and dual withdrawal deadlines in `ConsensusWeight`, `ValidatorSetSchedule` and `StakingRegistry`. Backing, valid vote admission, actual offense classification, inclusion and release require 3.16, 4.8–4.9, 4.13–4.14 and 6.3. |
 | 1.6–1.8 | ADRs 0005–0007, compact `BlockHeader`, `BftTime` and `EpochCadence` reference tests. Full header commitments, mandatory time checks and economic cadence remain in 4.8, 5.6 and 6.2. |
@@ -127,12 +127,26 @@ that calls a reference helper alone cannot close an integration requirement.
   The changelog, network storage label and file wrapper suffixes are
   independent of these compatibility checks. See [current status](status.md#compatibility).
 
-- [ ] **0.5 · Medium · Supply chain is partly unpinned.**
-  The original findings concerned unverified downloads and blst discovery.
-  Asio and nlohmann/json downloads now have SHA-256 checks. Local source
-  overrides also permit [offline configuration](getting-started/build.md#offline-configuration).
+- [x] **0.5 · Medium · Verify and trace external dependencies.**
+  The [native lock](../cmake/dependencies.lock.json) and [Python locks](development/python-dependencies.md)
+  pin downloads by SHA-256. [CI](../.github/workflows/ci.yml) pins Actions
+  by full commit and verifies the cppcheck source archive. The
+  [system package policy](development/dependencies.md) identifies the trusted
+  host tools and explains how to enforce a reviewed fingerprint.
 
-  **Reopened.** `cmake/NodoDependencies.cmake:40–125` locates blst headers and the linked library separately. Checking header digests cannot attest the library. CI also resolves mutable references in `.github/workflows/ci.yml`. Derive headers and binary from the same pinned source or verify both artifacts, document allowed system packages, pin actions by commit and exercise an offline clean build and a mismatched-library rejection. Required by 0.12 and 8.5.
+  [CMake](../cmake/NodoDependencies.cmake) builds BLST from the same verified
+  extraction as its headers, runs a [link probe](../cmake/DependencyProbe.c)
+  and rechecks staged files before compilation. [Regression tests](../scripts/test_dependencies.py)
+  reject missing or altered archives, shadow headers, incompatible libraries,
+  changed tool fingerprints and altered reports. [Python tests](../scripts/test_python_dependencies.py)
+  also reject a substituted wheel.
+
+  Two clean [offline builds](getting-started/build.md#offline-configuration)
+  on each of Ubuntu 24.04 and Windows UCRT64 produced identical SHA-256
+  digests within each pair for the CLI, BLST and libcrypto. Each CLI signed,
+  finalized and reloaded a local block. Ubuntu ran in a network namespace
+  without external interfaces. The full CI matrix in 0.12 and independent
+  release reproducibility in 8.5 remain open.
 
 - [x] **0.6 · Medium · No structured logging.**
   `src/` outside `src/app` contains 30 writes to `std::cout`/`std::cerr`, including `[DEBUG]` prints in `NodeDaemon`, `NodeOrchestrator`, `NodeRpcServer`, `Mempool` and `MempoolBlockProducer`. `ConsensusEventLoop` still has `// debug loop` leftovers.
@@ -176,7 +190,7 @@ that calls a reference helper alone cannot close an integration requirement.
   libFuzzer smoke target are configured. Windows now runs a real authenticated
   two-daemon TCP handshake test; process-isolated scenarios remain POSIX-only.
   The complete matrix remains an exit requirement.
-  **Reopened.** [The workflow](../.github/workflows/ci.yml) limits TSan to HTTP and socket delivery and coverage to quorum math and local import. The reports omit the concurrent daemon, discovery and consensus paths. Run representative concurrent workflows under TSan, report module coverage across the suite and include Python diagnostics. Require clean out-of-tree Debug and Release jobs with fixtures independent of working directory and umask. In particular `tests/crypto/KeyEncryptionServiceTests.cpp:449–463` must create private legacy fixtures compatible with `src/crypto/KeyStore.cpp:680–701` under ordinary and restrictive masks. Keep production permissions strict. Depends on 0.5 and 0.13.
+  **Reopened.** [The workflow](../.github/workflows/ci.yml) limits TSan to HTTP and socket delivery and coverage to quorum math and local import. The reports omit the concurrent daemon, discovery and consensus paths. Run representative concurrent workflows under TSan, report module coverage across the suite and include Python diagnostics. Require clean out-of-tree Debug and Release jobs with fixtures independent of working directory and umask. The [key encryption test](../tests/crypto/KeyEncryptionServiceTests.cpp) now sets private permissions on its legacy and malformed key fixtures. Linux GCC Debug exercises both `umask 022` and `077` without relaxing production checks. Extend this coverage to the wider suite and other Unix builders. Depends on 0.5 and 0.13.
 
 - [x] **0.13 · Low · No shared test framework.**
   All 327 test files define their own `main` and ad-hoc assertion helpers, and each builds a separate executable.
@@ -197,7 +211,7 @@ that calls a reference helper alone cannot close an integration requirement.
 - A license is present, dependencies are pinned, and logging is in place.
 - A devnet with at least 4 validators runs real networked consensus in CI.
 
-**Gate status** · Open on 0.5 and 0.12. Require archived multi-platform results for the same revision, including the POSIX four-validator TCP devnet and sanitizer/static-analysis jobs.
+**Gate status** · Open on 0.12. Require archived multi-platform results for the same revision, including the POSIX four-validator TCP devnet and sanitizer/static-analysis jobs.
 
 ---
 
@@ -917,7 +931,11 @@ phase gate. Each unresolved contradiction below blocks that gate.
   *Fix:* structured logs (0.6); metrics for consensus steps (round, step, votes, timeouts), P2P, storage and mempool; alerting rules; block-lifecycle tracing.
 
 - [ ] **8.5 · Medium · No release engineering.**
-  *Fix:* reproducible builds, signed release artifacts, an SBOM, container images, a compatibility matrix, and storage migrations on upgrade (3.15).
+  [Dependency verification](development/dependencies.md) and the comparison
+  of two development binaries on the same host cover only part of this work.
+  Require independently reproducible release builds, signed artifacts,
+  an SBOM, container images, a compatibility matrix and storage migrations
+  on upgrade (3.15). Preserve the build input reports from 0.5.
 
 - [ ] **8.6 · Medium · No runbooks.**
   *Fix:* runbooks for installation, the key ceremony, backup and restore, incident response, upgrades, recovery from a consensus halt (3.14), and hardware and network requirements.

@@ -4,6 +4,16 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### Build inputs
+
+- Native dependency archives now have a [reviewed lock](cmake/dependencies.lock.json).
+  CMake builds BLST from the same extraction as its headers and uses
+  static libcrypto. Configure in a fresh tree when upgrading. Windows
+  requires x86-64 MinGW UCRT. See [offline builds](docs/getting-started/build.md#offline-configuration).
+- CI uses immutable action revisions and verifies tool downloads. The
+  dependency job runs clean builds without network access and compares
+  binary digests. See the [trust boundary](docs/development/dependencies.md).
+
 ### Compatibility and documentation
 
 - See [current status](docs/status.md#compatibility) for the software, wire

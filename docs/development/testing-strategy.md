@@ -29,15 +29,18 @@ the enabled CTest suites from narrower checks.
 
 | Job | Scope |
 | --- | --- |
-| Linux GCC Debug and Release, Linux Clang Debug | Build, CLI smoke checks and enabled CTest suite |
+| Linux GCC Debug and Release, Linux Clang Debug | Build, CLI smoke checks and enabled CTest suite. GCC Debug repeats the key encryption test with `umask 022` and `077`. |
 | macOS AppleClang Debug | Build, CLI smoke check and enabled CTest suite, including POSIX multi-process TCP cases |
-| Windows MinGW Debug | Build, CLI smoke check and enabled CTest suite, including authenticated TCP handshake. Eight POSIX process tests are disabled. |
+| Windows MinGW UCRT64 Debug | Build, CLI smoke check and enabled CTest suite, including authenticated TCP handshake. Eight POSIX process tests are disabled. |
 | Linux GCC ASan and UBSan | Debug build and serial CTest with leak detection and halt on error |
 | Linux Clang TSan | `node_NodeRpcServerHttpTests` and `p2p_TcpTransportSocketDeliveryTests` |
 | Linux coverage | gcovr report for `consensus_QuorumSafeMathTests` and `node_LocalArtifactImportServiceTests` |
+| Linux offline dependencies | [Dependency checks](../getting-started/testing.md#dependency-checks) in a network namespace plus two independent CLI builds. Windows also tests archive and library rejection. |
 | Linux static analysis | cppcheck warning and portability checks on `src` |
 | Linux Clang libFuzzer | Ten [fuzz targets](../getting-started/testing.md#fuzzing), 60 seconds each, four concurrently, ASan and UBSan |
 | Vector checks | Reproduce published V1 and runtime fixtures, verify V1 independently in Python and compare deterministic mutations with the C++ probe in Linux GCC Debug |
+
+The [dependency policy](dependencies.md) describes the system tool inventory, artifact hashes and build reports.
 
 The TSan and coverage jobs use individual test binaries. Their results
 cannot establish race freedom in the daemon or coverage of the entire
@@ -47,7 +50,7 @@ See [roadmap item 0.12](../roadmap.md) for remaining validation work.
 ## Documentation checks
 
 The dedicated link job checks local files and anchors. Linux GCC Debug,
-Windows MinGW Debug and macOS Debug run the
+Windows MinGW UCRT64 Debug and macOS Debug run the
 [documented-command checks](../getting-started/testing.md#documentation-checks)
 against the built CLI. Changes to operator examples should preserve the
 markers in the [walkthrough](../getting-started/verified-commands.md)

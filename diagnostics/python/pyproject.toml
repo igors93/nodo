@@ -1,5 +1,6 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+# Keep these versions in sync with tools/python/build.lock.
+requires = ["setuptools==84.2.1", "wheel==0.48.0", "packaging==26.4"]
 build-backend = "setuptools.build_meta"
 
 [project]

@@ -76,7 +76,9 @@ The [V1 specification](docs/spec/protocol-v1.md) describes a future incompatible
 
 ## Quick Start
 
-Follow the [build guide](docs/getting-started/build.md) to install dependencies.
+Follow the [build guide](docs/getting-started/build.md) to select a toolchain.
+CMake verifies [locked dependencies](docs/development/dependencies.md) and
+supports a [fully offline configure](docs/getting-started/build.md#offline-configuration).
 From the repository root, use one of these single-configuration builds.
 
 ### Linux or macOS
@@ -86,9 +88,10 @@ From the repository root, use one of these single-configuration builds.
 ./build/nodo help
 ```
 
-### Windows PowerShell with MinGW
+### Windows PowerShell with MinGW UCRT64 and Ninja
 
 ```powershell
+$env:CMAKE_GENERATOR = "Ninja"
 .\scripts\cmake_test_all.bat
 .\build\nodo.exe help
 ```

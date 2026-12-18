@@ -26,7 +26,7 @@ SparseMerkleTree::defaults() {
     static const auto hashes = [] {
         std::array<crypto::Hash256, DEPTH + 1> result{};
         result[0] = crypto::taggedHash("SMT-EMPTY", std::string_view{});
-        for (int level = 1; level <= DEPTH; ++level)
+        for (std::size_t level = 1; level < result.size(); ++level)
             result[level] = hashNode(
                 result[level - 1], result[level - 1]);
         return result;

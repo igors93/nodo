@@ -82,6 +82,24 @@ python scripts/check_documented_commands.py
   POSIX runs check clean SIGTERM shutdown. Windows terminates the child
   and checks reload. Multi-party finality is tested separately.
 
+## Dependency checks
+
+From a checkout with a [prepared cache](build.md#offline-configuration), run
+
+```bash
+python scripts/check_dependency_pins.py
+python scripts/test_dependencies.py --cache build/archives --build
+```
+
+The [dependency tests](../../scripts/test_dependencies.py) use disposable
+CMake trees. They require rejection of missing or modified archives,
+a different toolchain fingerprint, unverified overrides, incompatible
+libraries and post-configuration changes to headers, static libraries
+and provenance. Without `--build` the tests stop after these checks.
+With it, two clean builds use the same system tools, sign and replay
+a local block and compare SHA-256 digests of the CLI, BLST and libcrypto.
+The Linux CI job cuts network access before the tests run.
+
 ## Diagnostic scenarios
 
 [Python diagnostics](../../diagnostics/python/README.md) are a separate
@@ -157,7 +175,7 @@ python scripts/verify_v1_vectors.py --probe build/cmake/nodo_v1_probe
 The second command compares accept and reject decisions on deterministic
 mutations of the [published V1 vectors](../spec/vectors-v1.md). To check
 reproducibility of the V1 and development runtime fixtures, install the
-Python `cryptography` package for the generators and run
+[locked Python tools](../development/python-dependencies.md) for the generators and run
 
 ```bash
 python scripts/generate_v1_object_vectors.py --check

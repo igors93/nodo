@@ -96,6 +96,14 @@ The separate normative protocol V1 codec specifies 32-byte
 Ed25519 consensus keys and no BLS fallback. These development BLS proofs and
 aggregate QCs do not change its canonical objects or vectors.
 
+## Build provenance
+
+The node links the [verified static libraries](../development/dependencies.md#native-inputs).
+The development BLS provider uses the headers from the same BLST archive
+as the C and assembly objects. The supported builds check OpenSSL header
+and library versions and availability of the Argon2id provider at configure
+time. Compare protocol vectors and both key types on each platform.
+
 ## Secret key material in memory
 
 `crypto::SecureBuffer`

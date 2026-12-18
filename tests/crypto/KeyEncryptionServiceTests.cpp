@@ -99,6 +99,17 @@ std::string createLegacyPbkdf2V1EnvelopeForTest(
            crypto::hexEncode(ciphertext.data(), static_cast<std::size_t>(totalLen));
 }
 
+// Match the permissions applied by KeyStore so a failure during migration
+// reflects the envelope being tested, independently of the runner's umask.
+void writeKeyFixture(const std::filesystem::path& path, std::string_view contents) {
+    storage::AtomicFile::writeTextFile(path, contents);
+#if defined(__unix__) || defined(__APPLE__)
+    using std::filesystem::perms;
+    std::filesystem::permissions(path, perms::owner_read | perms::owner_write,
+                                 std::filesystem::perm_options::replace);
+#endif
+}
+
 void writeLegacyKeyFileForTest(
     const std::filesystem::path& keysDir,
     const std::string& keyId,
@@ -130,7 +141,7 @@ void writeLegacyKeyFileForTest(
         << "address=" << keyPair.address().value() << "\n"
         << "createdAt=" << kTimestamp << "\n";
 
-    storage::AtomicFile::writeTextFile(KeyStore::keyFilePath(keysDir, keyId), oss.str());
+    writeKeyFixture(KeyStore::keyFilePath(keysDir, keyId), oss.str());
 }
 
 void setTestEnvVar(const char* name, const char* value) {
@@ -408,7 +419,7 @@ void testMaliciousParametersRejectedFastWithoutResourceAbuse() {
             << dummyPayload << "\n"
             << "address=" << kp.address().value() << "\n"
             << "createdAt=" << kTimestamp << "\n";
-        storage::AtomicFile::writeTextFile(KeyStore::keyFilePath(dir, "bad-dos-key"), oss.str());
+        writeKeyFixture(KeyStore::keyFilePath(dir, "bad-dos-key"), oss.str());
     }
     const auto metaLoad = KeyStore::loadKey(dir, "bad-dos-key", "", true);
     require(!metaLoad.loaded(),

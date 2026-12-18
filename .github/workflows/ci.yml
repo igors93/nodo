@@ -14,16 +14,6 @@ concurrency:
   group: nodo-ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  BLST_VERSION: v0.3.11
-  BLST_COMMIT: 3dd0f804b1819e5d03fb22ca2e6fac105932043a
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Shared blst installation logic is repeated per job (no composite action
-# needed at this scale). The cache key is stable: blst version + OS + arch.
-# On a cache hit, the clone + build step is skipped (~30 s saved per job).
-# ─────────────────────────────────────────────────────────────────────────────
-
 jobs:
 
   # ───────────────────────────────────────────────────────────────────────────
@@ -32,44 +22,29 @@ jobs:
   # ───────────────────────────────────────────────────────────────────────────
   linux-gcc:
     name: Linux · GCC · Debug
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install toolchain
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y build-essential cmake libssl-dev
-
-      - name: Cache blst
-        id: cache-blst
-        uses: actions/cache@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: ~/.cache/nodo/blst
-          key: blst-${{ env.BLST_VERSION }}-linux-gcc-${{ runner.arch }}
+          persist-credentials: false
 
-      - name: Build blst
-        if: steps.cache-blst.outputs.cache-hit != 'true'
+      # The hosted OS and its preinstalled system packages are the trust base.
+      # Record the exact image and toolchain used by each Linux build.
+      - &linux-tools
+        name: Record Linux system inputs
         run: |
-          git clone --depth 1 --branch ${{ env.BLST_VERSION }} \
-            https://github.com/supranational/blst.git /tmp/blst
-          test "$(git -C /tmp/blst rev-parse HEAD)" = "$BLST_COMMIT"
-          cd /tmp/blst && ./build.sh
-          mkdir -p ~/.cache/nodo/blst/include ~/.cache/nodo/blst/lib
-          cp bindings/blst.h bindings/blst_aux.h ~/.cache/nodo/blst/include/
-          cp libblst.a ~/.cache/nodo/blst/lib/
-
-      - name: Install blst
-        run: |
-          sudo mkdir -p /usr/local/include /usr/local/lib
-          sudo cp ~/.cache/nodo/blst/include/* /usr/local/include/
-          sudo cp ~/.cache/nodo/blst/lib/*     /usr/local/lib/
-          sudo ldconfig
-
-      - name: Show versions
-        run: gcc --version && g++ --version && cmake --version && openssl version
+          mkdir -p build/ci
+          exec > >(tee build/ci/system.txt) 2>&1
+          echo "$GITHUB_SHA $ImageOS $ImageVersion"
+          dpkg-query -W gcc-13 g++-13 clang-18 binutils libc6-dev make perl python3.12
+          cmake --version
+          sha256sum cmake/dependencies.lock.json tools/python/*.lock
+          sha256sum "$(command -v cmake)" "$(command -v ctest)" \
+            /usr/bin/{gcc-13,g++-13,gcov-13,clang-18,clang++-18,ar,ld,make,perl,python3.12}
+          echo "CC=gcc-13" >> "$GITHUB_ENV"
+          echo "CXX=g++-13" >> "$GITHUB_ENV"
 
       - name: Configure (Debug)
         run: cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Debug -DNODO_WARNINGS_AS_ERRORS=ON
@@ -93,16 +68,34 @@ jobs:
             --output-on-failure \
             --parallel $(nproc)
 
+      - name: Test the pinned crypto libraries with both fixture permission masks
+        run: |
+          for mask in 022 077; do
+            (umask "$mask" && ctest --test-dir build/cmake -R '^crypto_KeyEncryptionServiceTests$' --no-tests=error --output-on-failure)
+          done
+
       - name: Compare the v1 codec with the independent decoder
         run: python3 scripts/verify_v1_vectors.py --probe build/cmake/nodo_v1_probe
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ctest-linux-gcc
           path: build/cmake/Testing/
           retention-days: 7
+      - &archive-provenance
+        name: Archive build inputs and verification reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: inputs-${{ github.job }}
+          path: |
+            build/ci/
+            build/cmake*/dependency-provenance.json
+            build/cmake*/system-tools.sha256
+          retention-days: 30
+          if-no-files-found: error
 
   # ───────────────────────────────────────────────────────────────────────────
   # 2. Linux · Clang · Debug
@@ -111,51 +104,22 @@ jobs:
   # ───────────────────────────────────────────────────────────────────────────
   linux-clang:
     name: Linux · Clang · Debug
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install toolchain
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y clang cmake libssl-dev
-
-      - name: Cache blst
-        id: cache-blst
-        uses: actions/cache@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: ~/.cache/nodo/blst
-          key: blst-${{ env.BLST_VERSION }}-linux-clang-${{ runner.arch }}
+          persist-credentials: false
 
-      - name: Build blst
-        if: steps.cache-blst.outputs.cache-hit != 'true'
-        run: |
-          git clone --depth 1 --branch ${{ env.BLST_VERSION }} \
-            https://github.com/supranational/blst.git /tmp/blst
-          test "$(git -C /tmp/blst rev-parse HEAD)" = "$BLST_COMMIT"
-          cd /tmp/blst && CC=clang ./build.sh
-          mkdir -p ~/.cache/nodo/blst/include ~/.cache/nodo/blst/lib
-          cp bindings/blst.h bindings/blst_aux.h ~/.cache/nodo/blst/include/
-          cp libblst.a ~/.cache/nodo/blst/lib/
-
-      - name: Install blst
-        run: |
-          sudo mkdir -p /usr/local/include /usr/local/lib
-          sudo cp ~/.cache/nodo/blst/include/* /usr/local/include/
-          sudo cp ~/.cache/nodo/blst/lib/*     /usr/local/lib/
-          sudo ldconfig
-
-      - name: Show versions
-        run: clang --version && clang++ --version && cmake --version
+      - *linux-tools
 
       - name: Configure (Debug, Clang)
         run: |
           cmake -S . -B build/cmake \
             -DCMAKE_BUILD_TYPE=Debug -DNODO_WARNINGS_AS_ERRORS=ON \
-            -DCMAKE_C_COMPILER=clang \
-            -DCMAKE_CXX_COMPILER=clang++
+            -DCMAKE_C_COMPILER=clang-18 \
+            -DCMAKE_CXX_COMPILER=clang++-18
 
       - name: Build
         run: cmake --build build/cmake --parallel $(nproc)
@@ -168,50 +132,23 @@ jobs:
           ctest --test-dir build/cmake \
             --output-on-failure \
             --parallel $(nproc)
+      - *archive-provenance
 
   # ───────────────────────────────────────────────────────────────────────────
   # 3. Linux · GCC · Release
-  #    Ensures the Release build compiles cleanly (optimisations, LTO-safe
-  #    code, no debug-only includes). Does not run tests — the Debug jobs
-  #    cover correctness.
+  #    Compile optimized code and run the enabled CTest suite.
   # ───────────────────────────────────────────────────────────────────────────
   linux-release:
     name: Linux · GCC · Release
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install toolchain
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y build-essential cmake libssl-dev
-
-      - name: Cache blst
-        id: cache-blst
-        uses: actions/cache@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: ~/.cache/nodo/blst
-          key: blst-${{ env.BLST_VERSION }}-linux-gcc-${{ runner.arch }}
+          persist-credentials: false
 
-      - name: Build blst
-        if: steps.cache-blst.outputs.cache-hit != 'true'
-        run: |
-          git clone --depth 1 --branch ${{ env.BLST_VERSION }} \
-            https://github.com/supranational/blst.git /tmp/blst
-          test "$(git -C /tmp/blst rev-parse HEAD)" = "$BLST_COMMIT"
-          cd /tmp/blst && ./build.sh
-          mkdir -p ~/.cache/nodo/blst/include ~/.cache/nodo/blst/lib
-          cp bindings/blst.h bindings/blst_aux.h ~/.cache/nodo/blst/include/
-          cp libblst.a ~/.cache/nodo/blst/lib/
-
-      - name: Install blst
-        run: |
-          sudo mkdir -p /usr/local/include /usr/local/lib
-          sudo cp ~/.cache/nodo/blst/include/* /usr/local/include/
-          sudo cp ~/.cache/nodo/blst/lib/*     /usr/local/lib/
-          sudo ldconfig
+      - *linux-tools
 
       - name: Configure (Release)
         run: cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release -DNODO_WARNINGS_AS_ERRORS=ON
@@ -224,6 +161,7 @@ jobs:
 
       - name: Run Release CTest
         run: ctest --test-dir build/cmake --output-on-failure --parallel $(nproc)
+      - *archive-provenance
 
   # ───────────────────────────────────────────────────────────────────────────
   # 4. Linux · GCC · ASan + UBSan
@@ -233,41 +171,15 @@ jobs:
   # ───────────────────────────────────────────────────────────────────────────
   sanitizers:
     name: Linux · GCC · ASan + UBSan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install toolchain
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y build-essential cmake libssl-dev
-
-      - name: Cache blst
-        id: cache-blst
-        uses: actions/cache@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: ~/.cache/nodo/blst
-          key: blst-${{ env.BLST_VERSION }}-linux-sanitized-${{ runner.arch }}
+          persist-credentials: false
 
-      - name: Build blst
-        if: steps.cache-blst.outputs.cache-hit != 'true'
-        run: |
-          git clone --depth 1 --branch ${{ env.BLST_VERSION }} \
-            https://github.com/supranational/blst.git /tmp/blst
-          test "$(git -C /tmp/blst rev-parse HEAD)" = "$BLST_COMMIT"
-          cd /tmp/blst && ./build.sh
-          mkdir -p ~/.cache/nodo/blst/include ~/.cache/nodo/blst/lib
-          cp bindings/blst.h bindings/blst_aux.h ~/.cache/nodo/blst/include/
-          cp libblst.a ~/.cache/nodo/blst/lib/
-
-      - name: Install blst
-        run: |
-          sudo mkdir -p /usr/local/include /usr/local/lib
-          sudo cp ~/.cache/nodo/blst/include/* /usr/local/include/
-          sudo cp ~/.cache/nodo/blst/lib/*     /usr/local/lib/
-          sudo ldconfig
+      - *linux-tools
 
       - name: Configure (Debug + ASan + UBSan)
         run: |
@@ -288,6 +200,7 @@ jobs:
           ctest --test-dir build/cmake-san \
             --output-on-failure \
             --parallel 1
+      - *archive-provenance
 
   # ───────────────────────────────────────────────────────────────────────────
   # 5. Windows · MinGW · Debug
@@ -297,57 +210,53 @@ jobs:
   # ───────────────────────────────────────────────────────────────────────────
   windows:
     name: Windows · MinGW · Debug
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 45
 
-    defaults:
-      run:
-        shell: msys2 {0}
-
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: msys2/setup-msys2@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          msystem: MINGW64
-          install: >-
-            git
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-openssl
-            mingw-w64-x86_64-make
-          update: false
+          persist-credentials: false
 
-      - name: Show versions
-        run: gcc --version && g++ --version && cmake --version && openssl version
-
-      - name: Cache blst
-        id: cache-blst
-        uses: actions/cache@v4
-        with:
-          path: C:\nodo-deps\blst
-          key: blst-${{ env.BLST_VERSION }}-windows-mingw-${{ runner.arch }}
-
-      - name: Build blst
-        if: steps.cache-blst.outputs.cache-hit != 'true'
+      - name: Select the preinstalled 64-bit UCRT MinGW toolchain
         run: |
-          git clone --depth 1 --branch ${{ env.BLST_VERSION }} \
-            https://github.com/supranational/blst.git /tmp/blst
-          test "$(git -C /tmp/blst rev-parse HEAD)" = "$BLST_COMMIT"
-          cd /tmp/blst && ./build.sh
-          mkdir -p /c/nodo-deps/blst/include /c/nodo-deps/blst/lib
-          cp bindings/blst.h bindings/blst_aux.h /c/nodo-deps/blst/include/
-          cp libblst.a /c/nodo-deps/blst/lib/
+          "C:\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Record Windows system inputs
+        run: |
+          New-Item -ItemType Directory -Force -Path build/ci | Out-Null
+          Start-Transcript -LiteralPath build/ci/system.txt
+          Write-Output "$env:GITHUB_SHA $env:ImageOS $env:ImageVersion"
+          Write-Output (Get-FileHash -Algorithm SHA256 cmake/dependencies.lock.json).Hash
+          foreach ($name in "gcc", "g++", "ar", "ld", "cmake", "ctest", "ninja", "python") {
+            $tool = (Get-Command "$name.exe").Source
+            $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $tool).Hash
+            Write-Output "$digest $tool"
+            & $tool --version
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          if ((gcc -dumpmachine) -ne "x86_64-w64-mingw32") { throw "Expected MinGW x64" }
+          $macros = "#include <_mingw.h>" | gcc -dM -E -x c -
+          if (!($macros -match "^#define _UCRT\b")) { throw "Expected UCRT" }
+          Stop-Transcript
 
       - name: Configure (Debug, MinGW)
-        run: |
-          cmake -S . -B build/cmake \
-            -G "MinGW Makefiles" \
-            -DCMAKE_BUILD_TYPE=Debug -DNODO_WARNINGS_AS_ERRORS=ON \
-            -DBLST_ROOT=/c/nodo-deps/blst
+        run: cmake -S . -B build/cmake -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Debug -DNODO_WARNINGS_AS_ERRORS=ON
+
+      - name: Check the Windows dependency archives and reject incompatible libraries
+        env:
+          CMAKE_GENERATOR: Ninja
+          CC: gcc
+          CXX: g++
+        run: python scripts/test_dependencies.py --cache build/cmake/archives
 
       - name: Build
-        run: cmake --build build/cmake --parallel $(nproc)
+        run: |
+          cmake --build build/cmake --parallel $env:NUMBER_OF_PROCESSORS
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-ChildItem -Path build -File -Filter *.dll |
+            Get-FileHash -Algorithm SHA256 |
+            Export-Csv -NoTypeInformation -Path build/ci/runtime-dlls.csv
 
       - name: Verify CLI
         run: ./build/nodo.exe --help
@@ -357,67 +266,48 @@ jobs:
         run: python scripts/check_documented_commands.py
 
       - name: Run CTest
-        run: |
-          ctest --test-dir build/cmake \
-            --output-on-failure \
-            --parallel $(nproc)
+        run: ctest --test-dir build/cmake --output-on-failure --parallel $env:NUMBER_OF_PROCESSORS
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ctest-windows
           path: build/cmake/Testing/
           retention-days: 7
+      - *archive-provenance
 
   # ───────────────────────────────────────────────────────────────────────────
   # 6. macOS · AppleClang · Debug
-  #    Platform compatibility. Catches macOS-specific issues: different libc++,
-  #    Homebrew OpenSSL path, AppleClang C++20 edge cases.
+  #    AppleClang and libc++ compatibility.
   # ───────────────────────────────────────────────────────────────────────────
   macos:
     name: macOS · AppleClang · Debug
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 45
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install toolchain
-        run: brew install cmake openssl
-
-      - name: Cache blst
-        id: cache-blst
-        uses: actions/cache@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: ~/.cache/nodo/blst
-          key: blst-${{ env.BLST_VERSION }}-macos-${{ runner.arch }}
+          persist-credentials: false
 
-      - name: Build blst
-        if: steps.cache-blst.outputs.cache-hit != 'true'
+      - name: Record macOS system inputs
         run: |
-          git clone --depth 1 --branch ${{ env.BLST_VERSION }} \
-            https://github.com/supranational/blst.git /tmp/blst
-          test "$(git -C /tmp/blst rev-parse HEAD)" = "$BLST_COMMIT"
-          cd /tmp/blst && ./build.sh
-          mkdir -p ~/.cache/nodo/blst/include ~/.cache/nodo/blst/lib
-          cp bindings/blst.h bindings/blst_aux.h ~/.cache/nodo/blst/include/
-          cp libblst.a ~/.cache/nodo/blst/lib/
-
-      - name: Install blst
-        run: |
-          sudo mkdir -p /usr/local/include /usr/local/lib
-          sudo cp ~/.cache/nodo/blst/include/* /usr/local/include/
-          sudo cp ~/.cache/nodo/blst/lib/*     /usr/local/lib/
-
-      - name: Show versions
-        run: clang --version && cmake --version && openssl version
+          mkdir -p build/ci
+          exec > >(tee build/ci/system.txt) 2>&1
+          echo "$GITHUB_SHA $ImageOS $ImageVersion"
+          xcodebuild -version
+          clang --version
+          cmake --version
+          make --version
+          python3 --version
+          perl -V:version
+          shasum -a 256 cmake/dependencies.lock.json "$(xcrun -f clang)" "$(xcrun -f clang++)" "$(xcrun -f ld)" \
+            "$(command -v cmake)" "$(command -v ctest)" "$(command -v python3)" \
+            "$(command -v make)" "$(command -v perl)"
 
       - name: Configure (Debug)
-        run: |
-          cmake -S . -B build/cmake \
-            -DCMAKE_BUILD_TYPE=Debug -DNODO_WARNINGS_AS_ERRORS=ON \
-            -DOPENSSL_ROOT_DIR="$(brew --prefix openssl)"
+        run: cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Debug -DNODO_WARNINGS_AS_ERRORS=ON
 
       - name: Build
         run: cmake --build build/cmake --parallel $(sysctl -n hw.logicalcpu)
@@ -436,53 +326,95 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ctest-macos
           path: build/cmake/Testing/
           retention-days: 7
+      - *archive-provenance
+
+  offline-dependencies:
+    name: Offline clean build and dependency integrity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *linux-tools
+      - name: Check source, tool and action pins
+        run: python3 scripts/check_dependency_pins.py
+      - name: Prepare and verify source archives
+        run: python3 scripts/prepare_dependencies.py --cache "$RUNNER_TEMP/nodo-deps"
+      - name: Test offline builds and rejection paths without network access
+        run: |
+          # No network interfaces except loopback. Run all project code as
+          # the unprivileged runner with no credentials or ambient build flags.
+          mkdir "$RUNNER_TEMP/offline-home"
+          exec > >(tee build/ci/offline.txt) 2>&1
+          sudo /usr/bin/unshare --net -- /usr/bin/setpriv \
+            --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
+            /usr/bin/env -i HOME="$RUNNER_TEMP/offline-home" PATH="$PATH" \
+            CC=gcc-13 CXX=g++-13 LC_ALL=C.UTF-8 \
+            /bin/bash -eu -c '
+              python3 -c "import os, socket; assert os.geteuid() != 0 and socket.if_nameindex() == [(1, \"lo\")]"
+              python3 scripts/test_dependencies.py --cache "$1" --build
+            ' offline "$RUNNER_TEMP/nodo-deps"
+      - *archive-provenance
 
   markdown-links:
     name: Documentation links and anchors
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *linux-tools
       - name: Test the documentation checks
         run: python3 scripts/test_documentation.py
       - name: Check local Markdown links
         run: python3 scripts/check_markdown_links.py
+      - *archive-provenance
 
   static-analysis:
     name: C++ static analysis
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - name: Install cppcheck
-        run: sudo apt-get update -q && sudo apt-get install -y cppcheck
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *linux-tools
+      - name: Verify and build cppcheck 2.13.0 with bundled dependencies
+        working-directory: ${{ runner.temp }}
+        run: |
+          revision=da29903ffcbde465b6c2b47e8dc38277743f47ec
+          curl --fail --silent --show-error --retry 3 --proto '=https' \
+            "https://codeload.github.com/cppcheck-opensource/cppcheck/tar.gz/$revision" -o cppcheck.tar.gz
+          echo "5989c62289435eb1940a6f6aeb2f07b7d2a347eb654bdf4657cbaf9cfc657e9f  cppcheck.tar.gz" | sha256sum --check
+          mkdir cppcheck
+          tar -xzf cppcheck.tar.gz --strip-components=1 -C cppcheck
+          make -C cppcheck -j"$(nproc)" cppcheck CXX=g++-13 FILESDIR="$RUNNER_TEMP/cppcheck"
+          ./cppcheck/cppcheck --version
+          sha256sum cppcheck.tar.gz cppcheck/cppcheck > "$GITHUB_WORKSPACE/build/ci/cppcheck.txt"
+          echo "$RUNNER_TEMP/cppcheck" >> "$GITHUB_PATH"
       - name: Analyze project sources
         run: cppcheck --error-exitcode=1 --enable=warning,portability --inline-suppr --quiet --std=c++20 -Iinclude src
+      - *archive-provenance
 
   thread-sanitizer:
     name: Linux · Clang · TSan
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - name: Install toolchain
-        run: sudo apt-get update -q && sudo apt-get install -y clang cmake libssl-dev
-      - name: Build pinned blst
-        run: |
-          git clone --depth 1 --branch "$BLST_VERSION" https://github.com/supranational/blst.git /tmp/blst
-          test "$(git -C /tmp/blst rev-parse HEAD)" = "$BLST_COMMIT"
-          cd /tmp/blst && CC=clang ./build.sh
-          mkdir -p "$HOME/.cache/nodo/blst/include" "$HOME/.cache/nodo/blst/lib"
-          cp bindings/blst.h bindings/blst_aux.h "$HOME/.cache/nodo/blst/include/"
-          cp libblst.a "$HOME/.cache/nodo/blst/lib/"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *linux-tools
+
       - name: Configure TSan
         run: |
           cmake -S . -B build/cmake-tsan -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-            -DBLST_ROOT="$HOME/.cache/nodo/blst" \
+            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
             -DNODO_TESTS_GROUPED=OFF -DNODO_WARNINGS_AS_ERRORS=ON \
             -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
             -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
@@ -491,27 +423,33 @@ jobs:
         run: cmake --build build/cmake-tsan --target node_NodeRpcServerHttpTests p2p_TcpTransportSocketDeliveryTests --parallel $(nproc)
       - name: Run concurrent runtime tests
         run: ctest --test-dir build/cmake-tsan -R '^(node_NodeRpcServerHttpTests|p2p_TcpTransportSocketDeliveryTests)$' --output-on-failure --parallel 1
+      - *archive-provenance
 
   coverage:
     name: Linux · coverage report
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - name: Install toolchain
-        run: sudo apt-get update -q && sudo apt-get install -y build-essential cmake libssl-dev gcovr
-      - name: Build pinned blst
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *linux-tools
+
+      - &python-tools
+        name: Create a disposable environment and verify pip
         run: |
-          git clone --depth 1 --branch "$BLST_VERSION" https://github.com/supranational/blst.git /tmp/blst
-          test "$(git -C /tmp/blst rev-parse HEAD)" = "$BLST_COMMIT"
-          cd /tmp/blst && ./build.sh
-          mkdir -p "$HOME/.cache/nodo/blst/include" "$HOME/.cache/nodo/blst/lib"
-          cp bindings/blst.h bindings/blst_aux.h "$HOME/.cache/nodo/blst/include/"
-          cp libblst.a "$HOME/.cache/nodo/blst/lib/"
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/python" -m pip --disable-pip-version-check install \
+            --only-binary=:all: --require-hashes --force-reinstall --report build/ci/pip.json -r tools/python/pip.lock
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+      - name: Install locked coverage wheels
+        run: |
+          python -m pip --disable-pip-version-check install --only-binary=:all: --require-hashes \
+            --report build/ci/coverage.json -r tools/python/coverage.lock
+          python -m pip check
       - name: Configure coverage
         run: |
           cmake -S . -B build/cmake-coverage -DCMAKE_BUILD_TYPE=Debug \
-            -DBLST_ROOT="$HOME/.cache/nodo/blst" \
             -DNODO_TESTS_GROUPED=OFF -DNODO_WARNINGS_AS_ERRORS=ON \
             -DCMAKE_C_FLAGS=--coverage -DCMAKE_CXX_FLAGS=--coverage \
             -DCMAKE_EXE_LINKER_FLAGS=--coverage
@@ -520,21 +458,22 @@ jobs:
           cmake --build build/cmake-coverage --target consensus_QuorumSafeMathTests node_LocalArtifactImportServiceTests --parallel $(nproc)
           ctest --test-dir build/cmake-coverage -R '^(consensus_QuorumSafeMathTests|node_LocalArtifactImportServiceTests)$' --output-on-failure
       - name: Generate coverage report
-        run: gcovr --root . --filter src --xml-pretty -o build/coverage.xml build/cmake-coverage
-      - uses: actions/upload-artifact@v4
+        run: gcovr --gcov-executable gcov-13 --root . --filter src --xml-pretty -o build/coverage.xml build/cmake-coverage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nodo-coverage
           path: build/coverage.xml
+      - *archive-provenance
 
   # ───────────────────────────────────────────────────────────────────────────
-  # Fuzzing (roadmap 2.11). Every decoder of untrusted input runs under
+  # Fuzzing (roadmap 2.11). The selected decoder targets run under
   # libFuzzer with ASan, LSan and UBSan. Budget per run: ten targets, 60 s
   # each, four at a time, with fixed time, memory and allocation limits per
   # input (scripts/run_fuzzers.sh). The corpus is carried between runs.
   # ───────────────────────────────────────────────────────────────────────────
   fuzz:
     name: Linux · Clang · Fuzzing (ASan + UBSan)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       FUZZ_SECONDS_PER_TARGET: 60
@@ -542,27 +481,22 @@ jobs:
         -O1 -g -fno-omit-frame-pointer -D_GLIBCXX_ASSERTIONS
         -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all
     steps:
-      - uses: actions/checkout@v4
-      - name: Install toolchain
-        run: sudo apt-get update -q && sudo apt-get install -y clang cmake libssl-dev
-      - name: Build pinned blst
-        run: |
-          git clone --depth 1 --branch "$BLST_VERSION" https://github.com/supranational/blst.git /tmp/blst
-          test "$(git -C /tmp/blst rev-parse HEAD)" = "$BLST_COMMIT"
-          cd /tmp/blst && CC=clang ./build.sh
-          mkdir -p "$HOME/.cache/nodo/blst/include" "$HOME/.cache/nodo/blst/lib"
-          cp bindings/blst.h bindings/blst_aux.h "$HOME/.cache/nodo/blst/include/"
-          cp libblst.a "$HOME/.cache/nodo/blst/lib/"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *linux-tools
+
       - name: Configure fuzz targets
         run: |
           cmake -S . -B build/cmake-fuzz -DCMAKE_BUILD_TYPE=None \
-            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-            -DBLST_ROOT="$HOME/.cache/nodo/blst" -DNODO_BUILD_FUZZERS=ON -DNODO_WARNINGS_AS_ERRORS=ON \
+            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DNODO_BUILD_FUZZERS=ON -DNODO_WARNINGS_AS_ERRORS=ON \
             -DCMAKE_C_FLAGS="$FUZZ_FLAGS" -DCMAKE_CXX_FLAGS="$FUZZ_FLAGS"
       - name: Build fuzz targets
         run: cmake --build build/cmake-fuzz --target nodo_fuzzers --parallel $(nproc)
+      # Only untrusted fuzz inputs may be restored. No dependency or executable caches.
       - name: Restore corpus
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/cmake-fuzz/fuzz-corpus
           key: fuzz-corpus-${{ github.run_id }}
@@ -571,13 +505,14 @@ jobs:
         run: bash scripts/run_fuzzers.sh build/cmake-fuzz "$FUZZ_SECONDS_PER_TARGET" 4
       - name: Upload failing inputs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-findings
           path: |
             build/cmake-fuzz/fuzz-artifacts/
             build/cmake-fuzz/fuzz-logs/
           retention-days: 30
+      - *archive-provenance
 
   # ───────────────────────────────────────────────────────────────────────────
   # V1 vectors: the committed files must match their generators, and a second,
@@ -586,16 +521,32 @@ jobs:
   # ───────────────────────────────────────────────────────────────────────────
   v1-vectors:
     name: V1 conformance vectors
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - name: Install Python cryptography
-        run: sudo apt-get update -q && sudo apt-get install -y python3-cryptography
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *linux-tools
+      - *python-tools
+      - name: Install locked vector generation wheels
+        run: |
+          python -m pip --disable-pip-version-check install --only-binary=:all: --require-hashes \
+            --report build/ci/vectors.json -r tools/python/vectors.lock
+          python -m pip check
+      - name: Verify remaining tool wheels without installing them
+        run: |
+          python -m pip --disable-pip-version-check download --only-binary=:all: --require-hashes \
+            --dest "$RUNNER_TEMP/wheels" -r tools/python/diagnostics.lock -r tools/python/build.lock
+          sha256sum "$RUNNER_TEMP/wheels/"* > build/ci/wheels.txt
+      - name: Verify Python dependency locks and reject a tampered wheel
+        run: python scripts/test_python_dependencies.py
       - name: Check that the published vectors are reproducible
         run: |
-          /usr/bin/python3 scripts/generate_v1_object_vectors.py --check
-          /usr/bin/python3 scripts/generate_v1_conformance_vectors.py --check
-          /usr/bin/python3 scripts/generate_runtime_profile_vectors.py --check
+          python scripts/generate_unicode_nfc_data.py --check
+          python scripts/generate_v1_object_vectors.py --check
+          python scripts/generate_v1_conformance_vectors.py --check
+          python scripts/generate_runtime_profile_vectors.py --check
       - name: Verify the vectors with the independent implementation
-        run: /usr/bin/python3 scripts/verify_v1_vectors.py
+        run: python scripts/verify_v1_vectors.py
+      - *archive-provenance

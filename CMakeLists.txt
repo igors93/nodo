@@ -40,44 +40,11 @@ endif()
 include(cmake/NodoDependencies.cmake)
 
 function(nodo_copy_mingw_runtime_dlls target_name)
-    if(NOT MINGW)
-        return()
-    endif()
-
-    get_filename_component(NODO_MINGW_COMPILER_DIR
-        "${CMAKE_CXX_COMPILER}"
-        DIRECTORY
-    )
-
-    set(NODO_MINGW_RUNTIME_DLLS
-        libstdc++-6.dll
-        libgcc_s_seh-1.dll
-        libwinpthread-1.dll
-        libcrypto-3-x64.dll
-    )
-
-    foreach(NODO_MINGW_RUNTIME_DLL IN LISTS NODO_MINGW_RUNTIME_DLLS)
-        string(MAKE_C_IDENTIFIER
-            "${NODO_MINGW_RUNTIME_DLL}"
-            NODO_MINGW_RUNTIME_DLL_ID
-        )
-
-        find_file(NODO_MINGW_RUNTIME_DLL_${NODO_MINGW_RUNTIME_DLL_ID}
-            NAMES "${NODO_MINGW_RUNTIME_DLL}"
-            HINTS
-            "${NODO_MINGW_COMPILER_DIR}"
-            ENV PATH
-            NO_DEFAULT_PATH
-        )
-
-        if(NODO_MINGW_RUNTIME_DLL_${NODO_MINGW_RUNTIME_DLL_ID})
-            add_custom_command(TARGET ${target_name} POST_BUILD
-                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${NODO_MINGW_RUNTIME_DLL_${NODO_MINGW_RUNTIME_DLL_ID}}"
-                "$<TARGET_FILE_DIR:${target_name}>"
-                VERBATIM
-            )
-        endif()
+    foreach(dll IN LISTS nodo_runtime_dlls)
+        add_custom_command(TARGET ${target_name} POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${dll}" "$<TARGET_FILE_DIR:${target_name}>"
+            VERBATIM)
     endforeach()
 endfunction()
 
@@ -88,7 +55,7 @@ add_library(nodo_core STATIC
 target_include_directories(nodo_core
     PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${asio_SOURCE_DIR}/asio/include
+    ${NODO_VERIFIED}/asio/include
 )
 
 target_compile_definitions(nodo_core
@@ -137,9 +104,11 @@ add_executable(nodo
     apps/cli/main.cpp
 )
 
+set(NODO_CLI_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/build" CACHE PATH
+    "Location of the node executable (use a private directory for parallel builds)")
 set_target_properties(nodo
     PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/build"
+    RUNTIME_OUTPUT_DIRECTORY "${NODO_CLI_OUTPUT_DIRECTORY}"
 )
 
 target_link_libraries(nodo

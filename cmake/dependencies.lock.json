@@ -1,0 +1,29 @@
+{
+  "asio.tar.gz": {
+    "url": "https://codeload.github.com/chriskohlhoff/asio/tar.gz/12e0ce9e0500bf0f247dbd1ae894272656456079",
+    "sha256": "269344e5d51148a7da2e690bd6676b76257b2c636e94fec0ffe8f2acef3119d1",
+    "root": "asio-12e0ce9e0500bf0f247dbd1ae894272656456079"
+  },
+  "blst.tar.gz": {
+    "url": "https://codeload.github.com/supranational/blst/tar.gz/3dd0f804b1819e5d03fb22ca2e6fac105932043a",
+    "sha256": "132124c074e59ead77e1828cc54b587a182ea67b781b72198e802af4696d78fe",
+    "root": "blst-3dd0f804b1819e5d03fb22ca2e6fac105932043a"
+  },
+  "json.tar.xz": {
+    "url": "https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz",
+    "sha256": "42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa",
+    "root": "json"
+  },
+  "openssl.tar.gz": {
+    "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+    "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+    "root": "openssl-3.5.10",
+    "platform": "unix"
+  },
+  "openssl.pkg.tar.zst": {
+    "url": "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-openssl-3.6.5-1-any.pkg.tar.zst",
+    "sha256": "773e021ebad83f14b5c103db467411e8ff064663e1c7e7f730e2be72f4117064",
+    "root": "ucrt64",
+    "platform": "windows"
+  }
+}

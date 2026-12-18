@@ -1,18 +1,30 @@
-"""Regenerate src/serialization/UnicodeNfcData.inc from Python's unicodedata.
+"""Regenerate or verify the frozen Unicode normalization table."""
 
-Protocol v1 requires strings in Unicode NFC. Normalization is stable for every
-character assigned in the version below, so newer data only adds characters.
-"""
-
+import argparse
+import hashlib
 import sys
-import unicodedata
 from pathlib import Path
 
+UNICODE_VERSION = "16.0.0"
+TABLE_SHA256 = "6d40b2027d90a8a93585272eef50663aa2943ea611c7e4cf17259a98b5a508ad"
 OUTPUT = (Path(__file__).resolve().parent.parent / "src" / "serialization"
           / "UnicodeNfcData.inc")
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Compare without writing")
+    args = parser.parse_args()
+
+    import unicodedata
+    if unicodedata.unidata_version != UNICODE_VERSION:
+        try:
+            import unicodedata2 as unicodedata
+        except ImportError:
+            sys.exit(f"Unicode {UNICODE_VERSION} required. Install tools/python/vectors.lock.")
+    if unicodedata.unidata_version != UNICODE_VERSION:
+        sys.exit(f"Expected Unicode {UNICODE_VERSION}, found {unicodedata.unidata_version}.")
+
     decompositions, classes = [], []
     for point in range(sys.maxunicode + 1):
         char = chr(point)
@@ -43,8 +55,16 @@ def main() -> None:
           for p, a, b, c in decompositions),
         "};",
     ]
-    OUTPUT.write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")
-    print(f"Wrote {len(classes)} combining ranges and {len(decompositions)} "
+    data = "\n".join(lines) + "\n"
+    if hashlib.sha256(data.encode("ascii")).hexdigest() != TABLE_SHA256:
+        sys.exit("Generated NFC table does not match the pinned SHA-256.")
+    if args.check:
+        if OUTPUT.read_text(encoding="ascii") != data:
+            sys.exit(f"Mismatch in {OUTPUT.name}.")
+    else:
+        OUTPUT.write_text(data, encoding="ascii", newline="\n")
+    action = "Verified" if args.check else "Wrote"
+    print(f"{action} {len(classes)} combining ranges and {len(decompositions)} "
           f"decompositions (Unicode {unicodedata.unidata_version}).")
 
 

@@ -3,7 +3,9 @@
 Use Python 3.10 or newer, a configured [CMake build](../../docs/getting-started/build.md)
 and the development CLI. Run from the repository root. The commands below
 use `python` for the active interpreter. Use `python3` where appropriate.
-Install pytest in the development environment for the first command.
+Install the [locked diagnostic tools](../../docs/development/python-dependencies.md)
+for the first command. The two scenario and CTest scripts only need
+the standard library and the local package on the import path.
 
 ## Run the checks
 

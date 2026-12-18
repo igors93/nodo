@@ -1,159 +1,99 @@
-find_package(PkgConfig QUIET)
+# Never combine discovered libraries, headers or unverified source directories.
+include("${CMAKE_CURRENT_LIST_DIR}/CheckDependencyEnvironment.cmake")
+string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type)
+foreach(flags CMAKE_C_FLAGS CMAKE_CXX_FLAGS CMAKE_C_FLAGS_${build_type} CMAKE_CXX_FLAGS_${build_type})
+    if("${${flags}}" MATCHES "(^|[ \t])-(I|isystem|include|imacros)")
+        message(FATAL_ERROR "Unsupported dependency override ${flags}. Set include paths through verified targets.")
+    endif()
+endforeach()
+foreach(name BLST_ROOT BLST_LIBRARY BLST_INCLUDE_DIR BLST_SOURCE_DIR
+        NODO_ASIO_SOURCE_DIR NODO_JSON_SOURCE_DIR FETCHCONTENT_SOURCE_DIR_ASIO
+        FETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON FETCHCONTENT_SOURCE_DIR_BLST
+        OPENSSL_ROOT_DIR OPENSSL_INCLUDE_DIR OPENSSL_CRYPTO_LIBRARY)
+    if(DEFINED ${name} OR DEFINED ENV{${name}})
+        message(FATAL_ERROR "Unsupported dependency override ${name}. Use a clean build and NODO_DEPENDENCY_CACHE.")
+    endif()
+endforeach()
 
-find_package(OpenSSL QUIET COMPONENTS Crypto)
-if(OpenSSL_FOUND AND TARGET OpenSSL::Crypto)
-    set(NODO_CRYPTO_TARGET OpenSSL::Crypto)
-elseif(PkgConfig_FOUND)
-    pkg_check_modules(NODO_LIBCRYPTO REQUIRED IMPORTED_TARGET libcrypto)
-    set(NODO_CRYPTO_TARGET PkgConfig::NODO_LIBCRYPTO)
-else()
-    message(FATAL_ERROR
-        "Nodo requires OpenSSL libcrypto for SHA-256 and Ed25519. "
-        "Install OpenSSL development files or provide libcrypto through pkg-config."
-    )
+if(CMAKE_CROSSCOMPILING)
+    message(FATAL_ERROR "Dependency verification requires a native build to run the link probe")
 endif()
-
-set(BLST_ROOT "" CACHE PATH "Root directory for an external blst installation")
-
-set(NODO_BLST_PREFIX_HINTS)
-
-if(BLST_ROOT)
-    list(APPEND NODO_BLST_PREFIX_HINTS "${BLST_ROOT}")
-endif()
-
-if(DEFINED ENV{BLST_ROOT} AND NOT "$ENV{BLST_ROOT}" STREQUAL "")
-    list(APPEND NODO_BLST_PREFIX_HINTS "$ENV{BLST_ROOT}")
-endif()
-
-if(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
-    list(APPEND NODO_BLST_PREFIX_HINTS
-        "$ENV{HOME}/.nodo/deps/blst"
-        "$ENV{HOME}/.local/nodo/deps/blst"
-    )
-endif()
-
-unset(BLST_INCLUDE_DIR)
-unset(BLST_INCLUDE_DIR CACHE)
-unset(BLST_LIBRARY)
-unset(BLST_LIBRARY CACHE)
-
-find_path(BLST_INCLUDE_DIR
-    NAMES blst.h
-    HINTS ${NODO_BLST_PREFIX_HINTS}
-    PATH_SUFFIXES
-    include
-    include/blst
-    bindings
-    NO_DEFAULT_PATH
-)
-
-find_library(BLST_LIBRARY
-    NAMES blst libblst
-    HINTS ${NODO_BLST_PREFIX_HINTS}
-    PATH_SUFFIXES
-    lib
-    lib64
-    .
-    NO_DEFAULT_PATH
-)
-
-if(NOT BLST_INCLUDE_DIR OR NOT BLST_LIBRARY)
-    find_path(BLST_INCLUDE_DIR
-        NAMES blst.h
-        PATH_SUFFIXES
-        include
-        include/blst
-        bindings
-    )
-
-    find_library(BLST_LIBRARY
-        NAMES blst libblst
-        PATH_SUFFIXES
-        lib
-        lib64
-    )
-endif()
-
-if((NOT BLST_INCLUDE_DIR OR NOT BLST_LIBRARY) AND PkgConfig_FOUND)
-    pkg_check_modules(BLST_PKG QUIET blst)
-
-    if(BLST_PKG_FOUND)
-        find_path(BLST_INCLUDE_DIR
-            NAMES blst.h
-            HINTS ${BLST_PKG_INCLUDE_DIRS}
-            NO_DEFAULT_PATH
-        )
-
-        find_library(BLST_LIBRARY
-            NAMES blst libblst
-            HINTS ${BLST_PKG_LIBRARY_DIRS}
-            NO_DEFAULT_PATH
-        )
+if(WIN32)
+    include(CheckCSourceCompiles)
+    check_c_source_compiles("#include <_mingw.h>
+        #if !defined(_UCRT) || !defined(__x86_64__)
+        #error Wrong CRT
+        #endif
+        int main(void) {return 0;}" NODO_HAS_UCRT64)
+    if(NOT NODO_HAS_UCRT64)
+        message(FATAL_ERROR "Nodo requires x86-64 MinGW UCRT for the pinned Windows libcrypto")
     endif()
 endif()
 
-if(NOT BLST_INCLUDE_DIR OR NOT EXISTS "${BLST_INCLUDE_DIR}/blst.h"
-    OR NOT BLST_LIBRARY OR NOT EXISTS "${BLST_LIBRARY}")
-    message(FATAL_ERROR
-        "Nodo requires external blst for real BLS12-381 signatures, but CMake could not find blst.h and libblst. "
-        "Do not place blst inside the Nodo repository and do not create third_party/blst. "
-        "Install it outside the project with scripts/install_blst.sh, which installs to ~/.nodo/deps/blst, "
-        "or configure CMake with -DBLST_ROOT=/path/to/blst."
-    )
+find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+include("${CMAKE_CURRENT_LIST_DIR}/NodoSystemTools.cmake")
+set(NODO_DEPENDENCY_CACHE "${CMAKE_BINARY_DIR}/archives" CACHE PATH "SHA256-verified source archives")
+option(NODO_OFFLINE "Forbid downloads, including on a fresh configure" OFF)
+set(NODO_VERIFIED "${CMAKE_BINARY_DIR}/verified")
+set(prepare
+    "${Python3_EXECUTABLE}" -E -s "${CMAKE_SOURCE_DIR}/scripts/build_dependencies.py"
+    --cache "${NODO_DEPENDENCY_CACHE}" --stage "${NODO_VERIFIED}"
+    --cmake "${CMAKE_COMMAND}" --cc "${CMAKE_C_COMPILER}" --cxx "${CMAKE_CXX_COMPILER}"
+    --ar "${CMAKE_AR}" --builder "${CMAKE_MAKE_PROGRAM}")
+set(check_args)
+if(NODO_OFFLINE OR FETCHCONTENT_FULLY_DISCONNECTED)
+    list(APPEND check_args --offline)
 endif()
-
-# blst does not publish a version macro. Check the public headers against the
-# audited v0.3.11 release so an arbitrary system installation cannot silently
-# satisfy the dependency. The library must be installed from the same release.
-file(SHA256 "${BLST_INCLUDE_DIR}/blst.h" NODO_BLST_HEADER_SHA256)
-file(SHA256 "${BLST_INCLUDE_DIR}/blst_aux.h" NODO_BLST_AUX_SHA256)
-if(NOT NODO_BLST_HEADER_SHA256 STREQUAL
-        "e337c942c5b5ac4565048b39fd6d432ba6923a14d59d46e7dee43d664015c441"
-    OR NOT NODO_BLST_AUX_SHA256 STREQUAL
-        "af001093f836f0ad258b567444e1b066cd73392d2e1e982b6de5a9659c01be37")
-    message(FATAL_ERROR "blst headers must match pinned v0.3.11; reinstall with scripts/install_blst.sh")
+if(DEFINED NODO_DEPENDENCY_DIGEST)
+    list(APPEND check_args --expected "${NODO_DEPENDENCY_DIGEST}")
 endif()
-
-if(NOT TARGET blst::blst)
-    add_library(blst::blst UNKNOWN IMPORTED)
-    set_target_properties(blst::blst
-        PROPERTIES
-        IMPORTED_LOCATION "${BLST_LIBRARY}"
-        INTERFACE_INCLUDE_DIRECTORIES "${BLST_INCLUDE_DIR}"
-    )
+message(STATUS "Verifying locked Nodo dependencies")
+execute_process(COMMAND ${prepare} ${check_args}
+    RESULT_VARIABLE prepare_result OUTPUT_VARIABLE digest OUTPUT_STRIP_TRAILING_WHITESPACE)
+string(LENGTH "${digest}" digest_length)
+if(NOT prepare_result STREQUAL "0" OR NOT digest_length EQUAL 64 OR NOT digest MATCHES "^[0-9a-f]+$")
+    message(FATAL_ERROR "Dependency verification failed. Review diagnostics above.")
 endif()
+set(NODO_DEPENDENCY_DIGEST "${digest}" CACHE INTERNAL "Verified dependency and tool fingerprint")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/cmake/dependencies.lock.json"
+    "${CMAKE_SOURCE_DIR}/cmake/DependencyProbe.c"
+    "${CMAKE_SOURCE_DIR}/scripts/prepare_dependencies.py"
+    "${CMAKE_SOURCE_DIR}/scripts/build_dependencies.py")
 
-# Pass local source directories for an offline build. CMake's FetchContent
-# source-dir overrides also work with FETCHCONTENT_FULLY_DISCONNECTED=ON.
-set(NODO_ASIO_SOURCE_DIR "" CACHE PATH "Local Asio source tree")
-set(NODO_JSON_SOURCE_DIR "" CACHE PATH "Local nlohmann/json source tree")
-if(NODO_ASIO_SOURCE_DIR)
-    set(FETCHCONTENT_SOURCE_DIR_ASIO "${NODO_ASIO_SOURCE_DIR}")
+# Verify again even if the builder sees no timestamps that require a reconfigure.
+add_custom_target(nodo_verify_dependencies
+    COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/CheckDependencyEnvironment.cmake"
+    COMMAND ${prepare} --offline --expected "${digest}"
+    COMMENT "Checking cached inputs and staged libraries" VERBATIM)
+
+foreach(lib blst openssl)
+    add_library(nodo_${lib} STATIC IMPORTED GLOBAL)
+    add_dependencies(nodo_${lib} nodo_verify_dependencies)
+endforeach()
+set_target_properties(nodo_blst PROPERTIES
+    IMPORTED_LOCATION "${NODO_VERIFIED}/blst/libblst.a"
+    INTERFACE_INCLUDE_DIRECTORIES "${NODO_VERIFIED}/blst/bindings")
+add_library(blst::blst ALIAS nodo_blst)
+set_target_properties(nodo_openssl PROPERTIES
+    IMPORTED_LOCATION "${NODO_VERIFIED}/openssl/lib/libcrypto.a"
+    INTERFACE_INCLUDE_DIRECTORIES "${NODO_VERIFIED}/openssl/include")
+if(WIN32)
+    target_link_libraries(nodo_openssl INTERFACE ws2_32 gdi32 crypt32)
+else()
+    target_link_libraries(nodo_openssl INTERFACE ${CMAKE_DL_LIBS})
 endif()
-if(NODO_JSON_SOURCE_DIR)
-    set(FETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON "${NODO_JSON_SOURCE_DIR}")
+set(NODO_CRYPTO_TARGET nodo_openssl)
+add_library(nodo_json INTERFACE)
+target_include_directories(nodo_json SYSTEM INTERFACE "${NODO_VERIFIED}/json/include")
+target_compile_definitions(nodo_json INTERFACE JSON_USE_IMPLICIT_CONVERSIONS=0)
+add_library(nlohmann_json::nlohmann_json ALIAS nodo_json)
+
+# Stable file names in diagnostics, __FILE__ and debug info for equal toolchains.
+add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=/nodo"
+                    "-ffile-prefix-map=${CMAKE_BINARY_DIR}=/nodo-build")
+if(MINGW)
+    add_link_options("-Wl,--no-insert-timestamp")
+elseif(APPLE)
+    add_link_options("-Wl,-no_uuid")
 endif()
-
-# Standalone Asio Dependency
-include(FetchContent)
-FetchContent_Declare(
-    asio
-    GIT_REPOSITORY https://github.com/chriskohlhoff/asio.git
-    GIT_TAG 12e0ce9e0500bf0f247dbd1ae894272656456079
-)
-FetchContent_MakeAvailable(asio)
-
-# nlohmann/json parses untrusted JSON-RPC input. The release tarball is pinned
-# by SHA-256 so a moved tag or a tampered download fails the configure step.
-if(POLICY CMP0135)
-    cmake_policy(SET CMP0135 NEW)
-endif()
-set(JSON_ImplicitConversions OFF CACHE INTERNAL "Require explicit nlohmann::json conversions")
-set(JSON_SystemInclude ON CACHE INTERNAL "Treat nlohmann::json headers as system headers")
-FetchContent_Declare(
-    nlohmann_json
-    URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
-    URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
-)
-FetchContent_MakeAvailable(nlohmann_json)
-

@@ -6,8 +6,7 @@ CMAKE_BUILD_DIR="$ROOT_DIR/build/cmake"
 
 if ! command -v cmake >/dev/null 2>&1; then
     echo "Error: cmake was not found in PATH."
-    echo "Fedora: sudo dnf install cmake"
-    echo "MSYS2 UCRT64: pacman -S mingw-w64-ucrt-x86_64-cmake"
+    echo "See docs/getting-started/build.md for the supported system toolchain."
     exit 1
 fi
 

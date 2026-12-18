@@ -19,7 +19,7 @@ Nodo is security-first infrastructure. Contributions should make the protocol ea
 ## Build and Test
 
 Start at the repository root. Follow the [build guide](docs/getting-started/build.md)
-to install blst, select a C++20 toolchain and configure dependencies. The
+to select a C++20 toolchain and prepare the [verified dependencies](docs/development/dependencies.md). The
 [test guide](docs/getting-started/testing.md) covers filters, platform
 restrictions, sanitizers, V1 vectors and Python diagnostics.
 
@@ -38,7 +38,7 @@ On Linux or macOS use Bash.
 ./scripts/cmake_test_all.sh
 ```
 
-Check local Markdown links with Python 3. To verify the
+Check local Markdown links with Python 3.10 or newer. To verify the
 [operator examples](docs/getting-started/verified-commands.md) against the
 current CLI, run the second command after a regular build. Use `python3`
 if that is the interpreter name on your system.

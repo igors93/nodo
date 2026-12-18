@@ -103,6 +103,8 @@ Start here if you are new to the project:
 - [Contributing](development/contributing.md)
 - [Coding style](development/coding-style.md)
 - [Python diagnostics](../diagnostics/python/README.md)
+- [Native dependencies and system packages](development/dependencies.md)
+- [Python tool locks](development/python-dependencies.md)
 - [Testing strategy](development/testing-strategy.md)
 - [JSON-RPC public API](development/json-rpc-public-api.md)
 - [Metrics, health and observability](development/metrics-health-observability.md)

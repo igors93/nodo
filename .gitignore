@@ -56,9 +56,7 @@ Thumbs.db
 data/*
 !data/.gitkeep
 
-# Do not vendor the full blst repository inside Nodo.
-
-# blst must be installed as an external system dependency.
+# Unverified third-party source trees are never build inputs.
 
 third_party/blst/
 
