@@ -1,13 +1,11 @@
+#include "../common/SpecFile.hpp"
 #include "../common/TestFramework.hpp"
 #include "consensus/V1ConsensusFormalModel.hpp"
 
 #include <cstdint>
 #include <exception>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <limits>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -24,30 +22,6 @@ using ReproposalRule = V1ConsensusFormalModel::ReproposalRule;
 using Step = V1ConsensusFormalModel::Step;
 using UnlockRule = V1ConsensusFormalModel::UnlockRule;
 using ValidatorSpec = V1ConsensusFormalModel::ValidatorSpec;
-
-std::filesystem::path repoRoot() {
-  auto current = std::filesystem::current_path();
-  for (int depth = 0; depth < 6; ++depth) {
-    if (std::filesystem::exists(current / "docs" / "spec" /
-                                "NodoConsensusV1.tla")) {
-      return current;
-    }
-    if (!current.has_parent_path()) {
-      break;
-    }
-    current = current.parent_path();
-  }
-  return std::filesystem::current_path();
-}
-
-std::string readFileText(const std::filesystem::path &path) {
-  std::ifstream input(path, std::ios::binary);
-  require(input.is_open(), "expected specification file to exist: " +
-                               path.generic_string());
-  std::ostringstream buffer;
-  buffer << input.rdbuf();
-  return buffer.str();
-}
 
 void testQuorumAndConfigurationBoundaries() {
   require(!V1ConsensusFormalModel::quorumThreshold(0).has_value(),
@@ -508,13 +482,10 @@ void testCounterexamplesForRoadmap41And42AndUnsafeUnlock() {
 }
 
 void testTlaSpecificationArtifactsPresent() {
-  const auto root = repoRoot();
-  const std::string tla =
-      readFileText(root / "docs" / "spec" / "NodoConsensusV1.tla");
-  const std::string cfg =
-      readFileText(root / "docs" / "spec" / "NodoConsensusV1.cfg");
-  const std::string adr = readFileText(
-      root / "docs" / "spec" / "adr-0015-consensus-formal-model.md");
+  const std::string tla = nodo::test::readSpecFile("NodoConsensusV1.tla");
+  const std::string cfg = nodo::test::readSpecFile("NodoConsensusV1.cfg");
+  const std::string adr =
+      nodo::test::readSpecFile("adr-0015-consensus-formal-model.md");
 
   for (const std::string_view token : {
            "MODULE NodoConsensusV1",

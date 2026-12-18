@@ -4,7 +4,10 @@ from __future__ import annotations
 import json
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+from nodo_diag.cli_runner import report_directory
 from nodo_diag.artifact_audit import audit_artifacts
 from nodo_diag.ctest_runner import (
     classify_output,
@@ -129,7 +132,7 @@ def main() -> int:
     repo_root = find_repo_root()
     build_dir = find_ctest_build_dir(repo_root)
 
-    report_dir = repo_root / "diagnostics" / "reports"
+    report_dir = report_directory(repo_root)
     report_dir.mkdir(parents=True, exist_ok=True)
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")

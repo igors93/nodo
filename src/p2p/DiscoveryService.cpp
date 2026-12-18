@@ -204,7 +204,7 @@ void DiscoveryService::addPeer(
             std::rotate(it, it + 1, bucket.end());
         } else {
             DiscoveryPeerInfo newPeer{peerId, host, tcpPort, udpPort, now};
-            if (bucket.size() < 20) {
+            if (bucket.size() < BUCKET_SIZE) {
                 bucket.push_back(newPeer);
                 isNewPeer = true;
             } else {
@@ -265,7 +265,10 @@ void DiscoveryService::bootstrap(
     const std::vector<std::pair<std::string, std::pair<std::string, std::uint16_t>>>& seedPeers
 ) {
     // Initiates discovery by sending initial PING and FIND_NODE requests to known seed peers.
-    if (!m_socket) return;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_socket || !m_socket->is_open()) return;
+    }
 
     for (const auto& seed : seedPeers) {
         const std::string& seedHost = seed.second.first;
@@ -293,6 +296,7 @@ void DiscoveryService::registerPeerDiscoveredCallback(
 }
 
 std::uint16_t DiscoveryService::localUdpPort() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
     return m_localUdpPort;
 }
 
@@ -366,7 +370,7 @@ void DiscoveryService::send(
     DiscoveryDatagram datagram
 ) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_socket) return;
+    if (!m_socket || !m_socket->is_open()) return;
     datagram.senderId = m_localNodeId;
     datagram.senderUdpPort = m_localUdpPort;
     datagram.senderTcpPort = m_localTcpPort;
@@ -407,7 +411,7 @@ std::size_t DiscoveryService::getBucketIndex(const std::string& peerId) {
     std::array<unsigned char, 32> peerHash = idHash(peerId);
     std::array<unsigned char, 32> distance = xorDist(m_localIdHash, peerHash);
     std::size_t length = prefixLength(distance);
-    return (length >= 256) ? 255 : length;
+    return (length >= BUCKET_COUNT) ? BUCKET_COUNT - 1 : length;
 }
 
 std::array<unsigned char, 32> DiscoveryService::idHash(const std::string& id) {

@@ -390,8 +390,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build/cmake")
     options = parser.parse_args()
-    wire, schema = check_versions(options.build_dir / "CMakeCache.txt")
-    exe = ROOT / "build" / ("nodo.exe" if os.name == "nt" else "nodo")
+    cache = options.build_dir.resolve(strict=True) / "CMakeCache.txt"
+    wire, schema = check_versions(cache)
+    output = Path(field(read(cache), "NODO_CLI_OUTPUT_DIRECTORY:PATH", "="))
+    require(output.is_absolute(), "CMake must record an absolute CLI output directory")
+    exe = output / ("nodo.exe" if os.name == "nt" else "nodo")
+    require(exe.is_file(), f"Build the CLI in {output} before running this check")
     with tempfile.TemporaryDirectory(prefix="nodo docs ") as tmp:
         check = Walkthrough(exe, Path(tmp), wire, schema)
         signer = check.local()

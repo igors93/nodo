@@ -6,7 +6,8 @@ From the repository root use a clean, single-configuration CMake tree.
 
 ## Prerequisites
 
-- CMake and CTest 3.20 or later. Use a distribution with archive support
+- CMake and CTest 3.20 or later for local builds. The CI runner requires
+  CTest 3.21 or later for JUnit output. Use a distribution with archive support
   for gzip, xz and, on Windows, zstd.
 - A native C11 and C++20 toolchain with `unsigned __int128`, an assembler,
   archiver, linker and either Make or Ninja. CI uses GCC and Clang on Linux,
@@ -75,6 +76,27 @@ A normal build includes the CLI, CTest runners, seed generator, fuzz replay
 and V1 probe. Building only `--target nodo` skips the test tools. Run
 [the tests](testing.md) before using the [CLI walkthrough](verified-commands.md).
 
+## Reproduce a clean CI build
+
+The [native CI runner](../../scripts/ci_native.py) requires a **new directory
+outside the checkout** for each configuration. From the repository root,
+choose unused sibling paths. Use `python` on Windows in the
+[UCRT64 environment](#windows-build).
+
+```bash
+python3 scripts/ci_native.py --work ../nodo-debug --config Debug
+python3 scripts/ci_native.py --work ../nodo-release --config Release
+```
+
+Both jobs enable `-Werror`, keep test assertions active, build grouped
+test runners and check the CLI, vectors and [enabled suite](testing.md#run-all-c-tests).
+Each workspace contains the CMake tree in `build`, the CLI in
+`build/bin` and the inventories, JUnit results and build records in
+`reports`. Use `--parallel 2` to limit concurrent build and test jobs.
+With a [prepared cache](#offline-configuration), append
+`--offline-cache build/archives` to each command. This disables dependency
+downloads. The integration tests still require local network sockets.
+
 ## Offline configuration
 
 Prepare the archives once on a connected host. The first command below
@@ -109,7 +131,8 @@ for the isolated network test and reproducibility comparison.
 On Linux with Make and compiler sanitizer runtimes, the local wrapper
 creates a separate Debug tree for AddressSanitizer and UndefinedBehaviorSanitizer.
 Invoke it through Bash. It builds in parallel and leaves test execution
-to CTest. The equivalent CI job uses `build/cmake-san` for its own tree.
+to CTest. CI uses the [external runner](#reproduce-a-clean-ci-build)
+with `--mode asan` and runs the suite serially.
 
 ```bash
 bash scripts/cmake_build_sanitized.sh
@@ -122,11 +145,13 @@ ctest --test-dir build/cmake-sanitized --output-on-failure --parallel 1 --no-tes
 
 CMake caches the generator and compiler in the configured directory.
 Choose a fresh directory when switching toolchains or updating the dependency
-lock or preparation scripts. **The default CLI output is shared across build
-trees** at `build/nodo` or `build/nodo.exe`. For parallel builds select a
-separate `-DNODO_CLI_OUTPUT_DIRECTORY=/absolute/path` in each configuration.
-The documentation test runner expects the default output. A newer
-executable from another build can outlive an incremental rebuild.
+lock or preparation scripts. Trees under the checkout share the default
+CLI path `build/nodo` or `build/nodo.exe`. External trees default to
+`bin/nodo` or `bin/nodo.exe` inside their own CMake build directory.
+Use separate external trees or choose a distinct
+`-DNODO_CLI_OUTPUT_DIRECTORY=/absolute/path` for each parallel build.
+The [documentation checks](testing.md#documentation-checks) read the selected
+output directory from the CMake cache.
 
 [clean.sh](../../scripts/clean.sh) and [clean.bat](../../scripts/clean.bat)
 delete the entire `build` directory, including every build tree, downloaded

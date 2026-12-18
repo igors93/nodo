@@ -104,7 +104,15 @@ add_executable(nodo
     apps/cli/main.cpp
 )
 
-set(NODO_CLI_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/build" CACHE PATH
+# Keep the documented wrapper location for builds under the checkout. An
+# external binary tree must be self-contained even with the default options.
+cmake_path(IS_PREFIX CMAKE_CURRENT_SOURCE_DIR "${CMAKE_CURRENT_BINARY_DIR}" NORMALIZE nodo_in_checkout)
+if(nodo_in_checkout)
+    set(nodo_default_cli_dir "${CMAKE_CURRENT_SOURCE_DIR}/build")
+else()
+    set(nodo_default_cli_dir "${CMAKE_CURRENT_BINARY_DIR}/bin")
+endif()
+set(NODO_CLI_OUTPUT_DIRECTORY "${nodo_default_cli_dir}" CACHE PATH
     "Location of the node executable (use a private directory for parallel builds)")
 set_target_properties(nodo
     PROPERTIES
@@ -120,17 +128,23 @@ nodo_copy_mingw_runtime_dlls(nodo)
 
 enable_testing()
 option(NODO_TESTS_GROUPED "Link tests by module into a shared runner" ON)
+set(NODO_TEST_WORK_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-work" CACHE PATH
+    "Root of isolated CTest working and temporary directories")
+
+# Test executables keep assertions in Release. Only they need the location of
+# the reviewed vectors and formal model, independent of the invocation path.
+add_library(nodo_test_support INTERFACE)
+target_link_libraries(nodo_test_support INTERFACE nodo_core)
+target_compile_options(nodo_test_support INTERFACE -UNDEBUG)
+target_compile_definitions(nodo_test_support INTERFACE
+    NODO_TEST_SPEC_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/docs/spec")
 
 function(nodo_add_test test_name test_source)
     add_executable(${test_name}
         ${test_source}
     )
 
-    target_link_libraries(${test_name}
-        PRIVATE
-        nodo_core
-    )
-    target_compile_options(${test_name} PRIVATE -UNDEBUG)
+    target_link_libraries(${test_name} PRIVATE nodo_test_support)
 
     nodo_copy_mingw_runtime_dlls(${test_name})
 
@@ -193,8 +207,7 @@ if(NODO_TESTS_GROUPED)
         set(NODO_TEST_GROUP_TARGET "nodo_tests_${NODO_TEST_MODULE}")
         add_executable(${NODO_TEST_GROUP_TARGET}
             ${NODO_TEST_GROUP_${NODO_TEST_MODULE}} ${NODO_TEST_RUNNER})
-        target_link_libraries(${NODO_TEST_GROUP_TARGET} PRIVATE nodo_core)
-        target_compile_options(${NODO_TEST_GROUP_TARGET} PRIVATE -UNDEBUG)
+        target_link_libraries(${NODO_TEST_GROUP_TARGET} PRIVATE nodo_test_support)
         nodo_copy_mingw_runtime_dlls(${NODO_TEST_GROUP_TARGET})
         foreach(NODO_TEST_NAME ${NODO_TEST_NAMES_${NODO_TEST_MODULE}})
             add_test(NAME ${NODO_TEST_NAME}
@@ -207,8 +220,7 @@ endif()
 # executable. It must not share symbols with the normal grouped test runner.
 add_executable(nodo_hash_failure_injection
     fault_tests/HashFailureInjectionTests.cpp)
-target_link_libraries(nodo_hash_failure_injection PRIVATE nodo_core)
-target_compile_options(nodo_hash_failure_injection PRIVATE -UNDEBUG)
+target_link_libraries(nodo_hash_failure_injection PRIVATE nodo_test_support)
 nodo_copy_mingw_runtime_dlls(nodo_hash_failure_injection)
 add_test(NAME crypto_HashFailureInjectionTests
     COMMAND nodo_hash_failure_injection)
@@ -219,8 +231,7 @@ add_test(NAME crypto_HashFailureInjectionTests
 # also gets its own executable.
 add_executable(nodo_secret_wipe_failure_injection
     fault_tests/SecretWipeFailureInjectionTests.cpp)
-target_link_libraries(nodo_secret_wipe_failure_injection PRIVATE nodo_core)
-target_compile_options(nodo_secret_wipe_failure_injection PRIVATE -UNDEBUG)
+target_link_libraries(nodo_secret_wipe_failure_injection PRIVATE nodo_test_support)
 nodo_copy_mingw_runtime_dlls(nodo_secret_wipe_failure_injection)
 add_test(NAME crypto_SecretWipeFailureInjectionTests
     COMMAND nodo_secret_wipe_failure_injection)
@@ -278,7 +289,7 @@ endforeach()
 
 if(TEST node_CrossPlatformRealTcpHandshakeTests)
     set_tests_properties(node_CrossPlatformRealTcpHandshakeTests
-        PROPERTIES RUN_SERIAL TRUE TIMEOUT 90)
+        PROPERTIES RUN_SERIAL TRUE TIMEOUT 180)
 endif()
 
 # Fuzz targets for every decoder that reads untrusted input (roadmap 2.11).
@@ -357,3 +368,16 @@ foreach(NODO_FUZZ_ENTRY ${NODO_FUZZ_TARGETS})
     endif()
 endforeach()
 target_link_libraries(nodo_fuzz_replay PRIVATE nodo_core)
+
+# Exercise every test outside the source and executable directories. Keep
+# fixture paths short for Windows, even for long module and case names.
+get_property(nodo_tests DIRECTORY PROPERTY TESTS)
+foreach(test_name IN LISTS nodo_tests)
+    string(SHA256 work_id "${test_name}")
+    string(SUBSTRING "${work_id}" 0 12 work_id)
+    set(work_dir "${NODO_TEST_WORK_DIRECTORY}/${work_id}")
+    file(MAKE_DIRECTORY "${work_dir}")
+    set_tests_properties("${test_name}" PROPERTIES WORKING_DIRECTORY "${work_dir}")
+    set_property(TEST "${test_name}" APPEND PROPERTY ENVIRONMENT
+        "TMPDIR=${work_dir}" "TMP=${work_dir}" "TEMP=${work_dir}")
+endforeach()

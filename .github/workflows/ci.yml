@@ -15,21 +15,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-
-  # ───────────────────────────────────────────────────────────────────────────
-  # 1. Linux · GCC · Debug
-  #    Primary gate: full build + all CTest suites + CLI smoke.
-  # ───────────────────────────────────────────────────────────────────────────
   linux-gcc:
-    name: Linux · GCC · Debug
+    name: Linux · GCC · ${{ matrix.config }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Debug, Release]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
       # The hosted OS and its preinstalled system packages are the trust base.
       # Record the exact image and toolchain used by each Linux build.
       - &linux-tools
@@ -45,179 +42,57 @@ jobs:
             /usr/bin/{gcc-13,g++-13,gcov-13,clang-18,clang++-18,ar,ld,make,perl,python3.12}
           echo "CC=gcc-13" >> "$GITHUB_ENV"
           echo "CXX=g++-13" >> "$GITHUB_ENV"
-
-      - name: Configure (Debug)
-        run: cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Debug -DNODO_WARNINGS_AS_ERRORS=ON
-
-      - name: Build
-        run: cmake --build build/cmake --parallel $(nproc)
-
-      - name: Verify CLI
-        run: |
-          ./build/nodo --help
-          ./build/nodo --help | grep -q "node run"
-          ./build/nodo --help | grep -q "tx submit"
-          ./build/nodo --help | grep -q "chain audit"
-
-      - name: Run the Markdown CLI walkthrough and compatibility checks
-        run: python3 scripts/check_documented_commands.py
-
-      - name: Run CTest
-        run: |
-          ctest --test-dir build/cmake \
-            --output-on-failure \
-            --parallel $(nproc)
-
-      - name: Test the pinned crypto libraries with both fixture permission masks
-        run: |
-          for mask in 022 077; do
-            (umask "$mask" && ctest --test-dir build/cmake -R '^crypto_KeyEncryptionServiceTests$' --no-tests=error --output-on-failure)
-          done
-
-      - name: Compare the v1 codec with the independent decoder
-        run: python3 scripts/verify_v1_vectors.py --probe build/cmake/nodo_v1_probe
-
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ctest-linux-gcc
-          path: build/cmake/Testing/
-          retention-days: 7
+      - name: Clean build, CLI walkthrough, vectors and full CTest under umask 022 and 077
+        run: python3 scripts/ci_native.py --work "$RUNNER_TEMP/nodo" --config ${{ matrix.config }}
       - &archive-provenance
         name: Archive build inputs and verification reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: inputs-${{ github.job }}
+          name: inputs-${{ github.job }}-${{ strategy.job-index || '0' }}
           path: |
             build/ci/
-            build/cmake*/dependency-provenance.json
-            build/cmake*/system-tools.sha256
+            ${{ runner.temp }}/nodo/reports/
+            ${{ runner.temp }}/nodo/build/tsan.xml
+            ${{ runner.temp }}/nodo/build/Testing/Temporary/LastTest.log
+            ${{ runner.temp }}/nodo/build/openssl-build.log
+            ${{ runner.temp }}/nodo/build/dependency-provenance.json
+            ${{ runner.temp }}/nodo/build/system-tools.sha256
           retention-days: 30
           if-no-files-found: error
 
-  # ───────────────────────────────────────────────────────────────────────────
-  # 2. Linux · Clang · Debug
-  #    Compiler compatibility check. Clang is stricter on some C++20 rules
-  #    and catches issues GCC silently accepts.
-  # ───────────────────────────────────────────────────────────────────────────
   linux-clang:
-    name: Linux · Clang · Debug
+    name: Linux · Clang · ${{ matrix.config }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Debug, Release]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
       - *linux-tools
-
-      - name: Configure (Debug, Clang)
-        run: |
-          cmake -S . -B build/cmake \
-            -DCMAKE_BUILD_TYPE=Debug -DNODO_WARNINGS_AS_ERRORS=ON \
-            -DCMAKE_C_COMPILER=clang-18 \
-            -DCMAKE_CXX_COMPILER=clang++-18
-
-      - name: Build
-        run: cmake --build build/cmake --parallel $(nproc)
-
-      - name: Verify CLI
-        run: ./build/nodo --help
-
-      - name: Run CTest
-        run: |
-          ctest --test-dir build/cmake \
-            --output-on-failure \
-            --parallel $(nproc)
-      - *archive-provenance
-
-  # ───────────────────────────────────────────────────────────────────────────
-  # 3. Linux · GCC · Release
-  #    Compile optimized code and run the enabled CTest suite.
-  # ───────────────────────────────────────────────────────────────────────────
-  linux-release:
-    name: Linux · GCC · Release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - *linux-tools
-
-      - name: Configure (Release)
-        run: cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release -DNODO_WARNINGS_AS_ERRORS=ON
-
-      - name: Build
-        run: cmake --build build/cmake --parallel $(nproc)
-
-      - name: Verify CLI
-        run: ./build/nodo --help
-
-      - name: Run Release CTest
-        run: ctest --test-dir build/cmake --output-on-failure --parallel $(nproc)
-      - *archive-provenance
-
-  # ───────────────────────────────────────────────────────────────────────────
-  # 4. Linux · GCC · ASan + UBSan
-  #    Memory safety and undefined behaviour. Runs all tests under sanitizers.
-  #    Serial execution (--parallel 1) avoids address-space contention between
-  #    multiple sanitized processes.
-  # ───────────────────────────────────────────────────────────────────────────
-  sanitizers:
-    name: Linux · GCC · ASan + UBSan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - *linux-tools
-
-      - name: Configure (Debug + ASan + UBSan)
-        run: |
-          cmake -S . -B build/cmake-san \
-            -DCMAKE_BUILD_TYPE=Debug -DNODO_WARNINGS_AS_ERRORS=ON \
-            -DCMAKE_C_FLAGS_DEBUG="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
-            -DCMAKE_CXX_FLAGS_DEBUG="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
-            -DCMAKE_EXE_LINKER_FLAGS_DEBUG="-fsanitize=address,undefined"
-
-      - name: Build (sanitized)
-        run: cmake --build build/cmake-san --parallel $(nproc)
-
-      - name: Run CTest (sanitized, serial)
+      - name: Clean build, CLI walkthrough, vectors and full CTest under umask 022 and 077
         env:
-          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: |
-          ctest --test-dir build/cmake-san \
-            --output-on-failure \
-            --parallel 1
+          CC: clang-18
+          CXX: clang++-18
+        run: python3 scripts/ci_native.py --work "$RUNNER_TEMP/nodo" --config ${{ matrix.config }}
       - *archive-provenance
 
-  # ───────────────────────────────────────────────────────────────────────────
-  # 5. Windows · MinGW · Debug
-  #    Platform compatibility. Catches Windows-specific issues: Win32 socket
-  #    API (ws2_32), MinGW linker quirks, path-separator edge cases, and
-  #    runtime DLL copying for test executables.
-  # ───────────────────────────────────────────────────────────────────────────
   windows:
-    name: Windows · MinGW · Debug
+    name: Windows · MinGW UCRT64 · ${{ matrix.config }}
     runs-on: windows-2025
-    timeout-minutes: 45
-
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Debug, Release]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
       - name: Select the preinstalled 64-bit UCRT MinGW toolchain
         run: |
           "C:\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
@@ -239,58 +114,36 @@ jobs:
           $macros = "#include <_mingw.h>" | gcc -dM -E -x c -
           if (!($macros -match "^#define _UCRT\b")) { throw "Expected UCRT" }
           Stop-Transcript
-
-      - name: Configure (Debug, MinGW)
-        run: cmake -S . -B build/cmake -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Debug -DNODO_WARNINGS_AS_ERRORS=ON
-
-      - name: Check the Windows dependency archives and reject incompatible libraries
+      - name: Clean build, CLI walkthrough, vectors and full CTest
+        env:
+          CC: gcc
+          CXX: g++
+        run: python scripts/ci_native.py --work "$env:RUNNER_TEMP/nodo" --config ${{ matrix.config }}
+      - name: Reject incompatible archives and record runtime DLLs
         env:
           CMAKE_GENERATOR: Ninja
           CC: gcc
           CXX: g++
-        run: python scripts/test_dependencies.py --cache build/cmake/archives
-
-      - name: Build
         run: |
-          cmake --build build/cmake --parallel $env:NUMBER_OF_PROCESSORS
+          python scripts/test_dependencies.py --cache "$env:RUNNER_TEMP/nodo/build/archives"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Get-ChildItem -Path build -File -Filter *.dll |
+          Get-ChildItem -Path "$env:RUNNER_TEMP/nodo/build/bin" -File -Filter *.dll |
             Get-FileHash -Algorithm SHA256 |
             Export-Csv -NoTypeInformation -Path build/ci/runtime-dlls.csv
-
-      - name: Verify CLI
-        run: ./build/nodo.exe --help
-
-      - name: Run the Markdown CLI walkthrough and compatibility checks
-        shell: pwsh
-        run: python scripts/check_documented_commands.py
-
-      - name: Run CTest
-        run: ctest --test-dir build/cmake --output-on-failure --parallel $env:NUMBER_OF_PROCESSORS
-
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ctest-windows
-          path: build/cmake/Testing/
-          retention-days: 7
       - *archive-provenance
 
-  # ───────────────────────────────────────────────────────────────────────────
-  # 6. macOS · AppleClang · Debug
-  #    AppleClang and libc++ compatibility.
-  # ───────────────────────────────────────────────────────────────────────────
   macos:
-    name: macOS · AppleClang · Debug
+    name: macOS · AppleClang · ${{ matrix.config }}
     runs-on: macos-15
-    timeout-minutes: 45
-
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Debug, Release]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
       - name: Record macOS system inputs
         run: |
           mkdir -p build/ci
@@ -305,32 +158,8 @@ jobs:
           shasum -a 256 cmake/dependencies.lock.json "$(xcrun -f clang)" "$(xcrun -f clang++)" "$(xcrun -f ld)" \
             "$(command -v cmake)" "$(command -v ctest)" "$(command -v python3)" \
             "$(command -v make)" "$(command -v perl)"
-
-      - name: Configure (Debug)
-        run: cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Debug -DNODO_WARNINGS_AS_ERRORS=ON
-
-      - name: Build
-        run: cmake --build build/cmake --parallel $(sysctl -n hw.logicalcpu)
-
-      - name: Verify CLI
-        run: ./build/nodo --help
-
-      - name: Run the Markdown CLI walkthrough and compatibility checks
-        run: python3 scripts/check_documented_commands.py
-
-      - name: Run CTest
-        run: |
-          ctest --test-dir build/cmake \
-            --output-on-failure \
-            --parallel $(sysctl -n hw.logicalcpu)
-
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ctest-macos
-          path: build/cmake/Testing/
-          retention-days: 7
+      - name: Clean build, CLI walkthrough, vectors and full CTest under umask 022 and 077
+        run: python3 scripts/ci_native.py --work "$RUNNER_TEMP/nodo" --config ${{ matrix.config }}
       - *archive-provenance
 
   offline-dependencies:
@@ -371,7 +200,9 @@ jobs:
           persist-credentials: false
       - *linux-tools
       - name: Test the documentation checks
-        run: python3 scripts/test_documentation.py
+        run: |
+          python3 scripts/test_documentation.py
+          python3 scripts/test_ci_native.py
       - name: Check local Markdown links
         run: python3 scripts/check_markdown_links.py
       - *archive-provenance
@@ -401,34 +232,43 @@ jobs:
         run: cppcheck --error-exitcode=1 --enable=warning,portability --inline-suppr --quiet --std=c++20 -Iinclude src
       - *archive-provenance
 
-  thread-sanitizer:
-    name: Linux · Clang · TSan
+  sanitizers:
+    name: Linux · GCC · ASan + UBSan
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - *linux-tools
+      - name: Build and run the asan suite
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: python3 scripts/ci_native.py --work "$RUNNER_TEMP/nodo" --mode asan
+      - *archive-provenance
 
-      - name: Configure TSan
-        run: |
-          cmake -S . -B build/cmake-tsan -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
-            -DNODO_TESTS_GROUPED=OFF -DNODO_WARNINGS_AS_ERRORS=ON \
-            -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
-            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
-            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
-      - name: Build concurrent runtime tests
-        run: cmake --build build/cmake-tsan --target node_NodeRpcServerHttpTests p2p_TcpTransportSocketDeliveryTests --parallel $(nproc)
-      - name: Run concurrent runtime tests
-        run: ctest --test-dir build/cmake-tsan -R '^(node_NodeRpcServerHttpTests|p2p_TcpTransportSocketDeliveryTests)$' --output-on-failure --parallel 1
+  thread-sanitizer:
+    name: Linux · Clang · TSan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *linux-tools
+      - name: Build and run the tsan suite
+        env:
+          CC: clang-18
+          CXX: clang++-18
+          TSAN_OPTIONS: halt_on_error=1:exitcode=66
+        run: python3 scripts/ci_native.py --work "$RUNNER_TEMP/nodo" --mode tsan
       - *archive-provenance
 
   coverage:
     name: Linux · coverage report
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -442,30 +282,22 @@ jobs:
           "$RUNNER_TEMP/tools/bin/python" -m pip --disable-pip-version-check install \
             --only-binary=:all: --require-hashes --force-reinstall --report build/ci/pip.json -r tools/python/pip.lock
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
-      - name: Install locked coverage wheels
+      - name: Install locked coverage and diagnostic tools
         run: |
           python -m pip --disable-pip-version-check install --only-binary=:all: --require-hashes \
-            --report build/ci/coverage.json -r tools/python/coverage.lock
+            --report build/ci/coverage.json -r tools/python/coverage.lock -r tools/python/diagnostics.lock
           python -m pip check
-      - name: Configure coverage
+          python scripts/test_module_coverage.py
+      - name: Instrument all native targets and run the complete suite
+        run: python scripts/ci_native.py --work "$RUNNER_TEMP/nodo" --mode coverage
+      - name: Run Python diagnostics and report native and Python modules
         run: |
-          cmake -S . -B build/cmake-coverage -DCMAKE_BUILD_TYPE=Debug \
-            -DNODO_TESTS_GROUPED=OFF -DNODO_WARNINGS_AS_ERRORS=ON \
-            -DCMAKE_C_FLAGS=--coverage -DCMAKE_CXX_FLAGS=--coverage \
-            -DCMAKE_EXE_LINKER_FLAGS=--coverage
-      - name: Build and run representative tests
-        run: |
-          cmake --build build/cmake-coverage --target consensus_QuorumSafeMathTests node_LocalArtifactImportServiceTests --parallel $(nproc)
-          ctest --test-dir build/cmake-coverage -R '^(consensus_QuorumSafeMathTests|node_LocalArtifactImportServiceTests)$' --output-on-failure
-      - name: Generate coverage report
-        run: gcovr --gcov-executable gcov-13 --root . --filter src --xml-pretty -o build/coverage.xml build/cmake-coverage
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nodo-coverage
-          path: build/coverage.xml
+          python scripts/module_coverage.py --build-dir "$RUNNER_TEMP/nodo/build" \
+            --nodo "$RUNNER_TEMP/nodo/build/bin/nodo" --gcov gcov-13 \
+            --output "$RUNNER_TEMP/nodo/reports/coverage"
+          cat "$RUNNER_TEMP/nodo/reports/coverage/modules.md" >> "$GITHUB_STEP_SUMMARY"
       - *archive-provenance
 
-  # ───────────────────────────────────────────────────────────────────────────
   # Fuzzing (roadmap 2.11). The selected decoder targets run under
   # libFuzzer with ASan, LSan and UBSan. Budget per run: ten targets, 60 s
   # each, four at a time, with fixed time, memory and allocation limits per
@@ -474,43 +306,36 @@ jobs:
   fuzz:
     name: Linux · Clang · Fuzzing (ASan + UBSan)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       FUZZ_SECONDS_PER_TARGET: 60
-      FUZZ_FLAGS: >-
-        -O1 -g -fno-omit-frame-pointer -D_GLIBCXX_ASSERTIONS
-        -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - *linux-tools
-
-      - name: Configure fuzz targets
-        run: |
-          cmake -S . -B build/cmake-fuzz -DCMAKE_BUILD_TYPE=None \
-            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
-            -DNODO_BUILD_FUZZERS=ON -DNODO_WARNINGS_AS_ERRORS=ON \
-            -DCMAKE_C_FLAGS="$FUZZ_FLAGS" -DCMAKE_CXX_FLAGS="$FUZZ_FLAGS"
-      - name: Build fuzz targets
-        run: cmake --build build/cmake-fuzz --target nodo_fuzzers --parallel $(nproc)
+      - name: Build all instrumented fuzz targets
+        env:
+          CC: clang-18
+          CXX: clang++-18
+        run: python3 scripts/ci_native.py --work "$RUNNER_TEMP/nodo" --mode fuzz
       # Only untrusted fuzz inputs may be restored. No dependency or executable caches.
       - name: Restore corpus
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: build/cmake-fuzz/fuzz-corpus
+          path: ${{ runner.temp }}/nodo/build/fuzz-corpus
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
       - name: Fuzz every target
-        run: bash scripts/run_fuzzers.sh build/cmake-fuzz "$FUZZ_SECONDS_PER_TARGET" 4
-      - name: Upload failing inputs
-        if: failure()
+        run: bash scripts/run_fuzzers.sh "$RUNNER_TEMP/nodo/build" "$FUZZ_SECONDS_PER_TARGET" 4
+      - name: Upload fuzz logs and failing inputs
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-findings
           path: |
-            build/cmake-fuzz/fuzz-artifacts/
-            build/cmake-fuzz/fuzz-logs/
+            ${{ runner.temp }}/nodo/build/fuzz-artifacts/
+            ${{ runner.temp }}/nodo/build/fuzz-logs/
           retention-days: 30
       - *archive-provenance
 
@@ -550,3 +375,36 @@ jobs:
       - name: Verify the vectors with the independent implementation
         run: python scripts/verify_v1_vectors.py
       - *archive-provenance
+
+  matrix-result:
+    name: Verify the complete CI matrix
+    if: always()
+    needs:
+      - linux-gcc
+      - linux-clang
+      - windows
+      - macos
+      - offline-dependencies
+      - markdown-links
+      - static-analysis
+      - sanitizers
+      - thread-sanitizer
+      - coverage
+      - fuzz
+      - v1-vectors
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require successful results for this revision
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ["RESULTS"])
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print("## CI for", os.environ["GITHUB_SHA"], file=out)
+              for name, job in sorted(jobs.items()):
+                  print("-", name, job["result"], file=out)
+          if not jobs or any(job["result"] != "success" for job in jobs.values()):
+              raise SystemExit("Incomplete or failed CI matrix")
+          PY

@@ -31,15 +31,23 @@ class NodoCliResult:
 
 
 def find_repo_root(start: Path | None = None) -> Path:
-    current = (start or Path.cwd()).resolve()
-
-    for candidate in [current, *current.parents]:
-        if (candidate / "CMakeLists.txt").is_file() and (candidate / "src").is_dir():
-            return candidate
+    # Prefer the checkout containing the diagnostics. Installed packages can
+    # still discover the checkout from which the user invoked them.
+    origins = (start,) if start is not None else (Path(__file__).parent, Path.cwd())
+    for origin in origins:
+        current = origin.resolve()
+        for candidate in [current, *current.parents]:
+            if (candidate / "CMakeLists.txt").is_file() and (candidate / "src").is_dir():
+                return candidate
 
     raise RuntimeError(
         "Could not find Nodo repository root. Run this from inside the Nodo repository."
     )
+
+
+def report_directory(repo_root: Path) -> Path:
+    override = os.environ.get("NODO_DIAGNOSTICS_DIR")
+    return Path(override).expanduser().resolve() if override else repo_root / "diagnostics/reports"
 
 
 def find_nodo_binary(repo_root: Path | None = None) -> Path:

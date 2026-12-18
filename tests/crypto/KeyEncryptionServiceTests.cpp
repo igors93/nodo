@@ -23,6 +23,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -102,9 +103,14 @@ std::string createLegacyPbkdf2V1EnvelopeForTest(
 // Match the permissions applied by KeyStore so a failure during migration
 // reflects the envelope being tested, independently of the runner's umask.
 void writeKeyFixture(const std::filesystem::path& path, std::string_view contents) {
-    storage::AtomicFile::writeTextFile(path, contents);
 #if defined(__unix__) || defined(__APPLE__)
     using std::filesystem::perms;
+    // Keep even the temporary file inaccessible to other accounts.
+    std::filesystem::permissions(path.parent_path(), perms::owner_all,
+                                 std::filesystem::perm_options::replace);
+#endif
+    storage::AtomicFile::writeTextFile(path, contents);
+#if defined(__unix__) || defined(__APPLE__)
     std::filesystem::permissions(path, perms::owner_read | perms::owner_write,
                                  std::filesystem::perm_options::replace);
 #endif
@@ -422,13 +428,16 @@ void testMaliciousParametersRejectedFastWithoutResourceAbuse() {
         writeKeyFixture(KeyStore::keyFilePath(dir, "bad-dos-key"), oss.str());
     }
     const auto metaLoad = KeyStore::loadKey(dir, "bad-dos-key", "", true);
-    require(!metaLoad.loaded(),
+    require(!metaLoad.loaded() && metaLoad.status() == KeyStoreStatus::INVALID_INPUT &&
+                metaLoad.reason().find("out-of-bounds KDF") != std::string::npos,
             "KeyStore metadataOnly load must reject malicious out-of-bounds KDF parameters.");
     const auto fullLoad = KeyStore::loadKey(dir, "bad-dos-key", password, false);
-    require(!fullLoad.loaded(),
+    require(!fullLoad.loaded() && fullLoad.status() == KeyStoreStatus::INVALID_INPUT &&
+                fullLoad.reason().find("out-of-bounds KDF") != std::string::npos,
             "KeyStore full load must reject malicious out-of-bounds KDF parameters.");
     const auto migFail = KeyStore::migrateKeyEncryption(dir, "bad-dos-key", password);
-    require(!migFail.success(),
+    require(!migFail.success() && migFail.status() == KeyStoreStatus::INVALID_INPUT &&
+                migFail.reason().find("out-of-bounds encrypted envelope") != std::string::npos,
             "KeyStore migration must reject malicious out-of-bounds KDF parameters.");
     cleanDir(dir);
 }
@@ -465,6 +474,32 @@ void testLegacyPbkdf2CompatibilityAndSafeKeyStoreMigration() {
         require(KeyStore::keyNeedsEncryptionMigration(dir, spec.keyId),
                 "Legacy PBKDF2 key file must be flagged as needing migration.");
 
+#if defined(__unix__) || defined(__APPLE__)
+        // Deliberately expose each POSIX access class inside the private
+        // fixture directory. Even metadata reads must reject a public key file.
+        using std::filesystem::perms;
+        constexpr auto privateMode = perms::owner_read | perms::owner_write;
+        require(std::filesystem::status(filePath).permissions() == privateMode,
+                "Legacy key fixture must have mode 0600.");
+        for (const auto access : {perms::group_read, perms::others_read}) {
+            std::filesystem::permissions(filePath, privateMode | access);
+            for (const bool metadataOnly : {false, true}) {
+                const auto denied = KeyStore::loadKey(dir, spec.keyId, password, metadataOnly);
+                require(!denied.loaded() && denied.status() == KeyStoreStatus::INVALID_INPUT &&
+                            denied.reason().find("unsafe permissions") != std::string::npos,
+                        "Legacy key load must reject group or other access.");
+            }
+            const auto denied = KeyStore::migrateKeyEncryption(dir, spec.keyId, password);
+            require(!denied.success() && denied.status() == KeyStoreStatus::INVALID_INPUT &&
+                        denied.reason().find("unsafe permissions") != std::string::npos,
+                    "Migration must reject legacy key files with unsafe permissions.");
+            require(storage::AtomicFile::readTextFile(filePath) == originalDiskText &&
+                        std::filesystem::status(filePath).permissions() == (privateMode | access),
+                    "Refused migration must not rewrite the file or its permissions.");
+        }
+        std::filesystem::permissions(filePath, privateMode);
+#endif
+
         // 1. Legacy file remains readable & usable before migration.
         const auto loadedBefore = KeyStore::loadKey(dir, spec.keyId, password);
         require(loadedBefore.loaded() &&
@@ -496,6 +531,10 @@ void testLegacyPbkdf2CompatibilityAndSafeKeyStoreMigration() {
         const auto mig = KeyStore::migrateKeyEncryption(dir, spec.keyId, password);
         require(mig.success() && mig.migrated(),
                 "Legacy PBKDF2 key migration must succeed: " + mig.reason());
+#if defined(__unix__) || defined(__APPLE__)
+        require(std::filesystem::status(filePath).permissions() == privateMode,
+                "Migrated key file must have mode 0600.");
+#endif
         require(!KeyStore::keyNeedsEncryptionMigration(dir, spec.keyId),
                 "Migrated key must no longer need migration.");
 

@@ -28,7 +28,6 @@ namespace {
 
 constexpr const char *FINALIZATION_JOURNAL_SCHEMA =
     "NODO_FINALIZATION_COMMIT_V1";
-constexpr const char *MULTILINE_VALUE_HEX_PREFIX = "hex:";
 
 std::uint64_t parseJournalU64(const std::string &value,
                               const std::string &fieldName) {

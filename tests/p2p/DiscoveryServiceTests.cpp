@@ -1,8 +1,10 @@
 #include "p2p/DiscoveryService.hpp"
+#include "../common/TestFramework.hpp"
 #include <cassert>
 #include <chrono>
+#include <future>
 #include <iostream>
-#include <thread>
+#include <tuple>
 
 using namespace nodo::p2p;
 
@@ -17,6 +19,10 @@ void testRoutingTable() {
 }
 
 void testUdpDiscovery() {
+  // The callback runs on the UDP worker. Its result must outlive both
+  // services and become visible to the test through synchronization.
+  std::promise<std::tuple<std::string, std::string, std::uint16_t>> discovered;
+  auto result = discovered.get_future();
   DiscoveryService nodeA("node-a", 0, 8000);
   DiscoveryService nodeB("node-b", 0, 8001);
 
@@ -24,15 +30,10 @@ void testUdpDiscovery() {
   nodeB.start();
 
   // Register discovery callback on node B
-  std::string discoveredPeerId;
-  std::string discoveredHost;
-  std::uint16_t discoveredTcpPort = 0;
   nodeB.registerPeerDiscoveredCallback([&](const std::string &peerId,
                                            const std::string &host,
                                            std::uint16_t tcpPort) {
-    discoveredPeerId = peerId;
-    discoveredHost = host;
-    discoveredTcpPort = tcpPort;
+    discovered.set_value({peerId, host, tcpPort});
   });
 
   // Manually add B to A
@@ -43,10 +44,10 @@ void testUdpDiscovery() {
       seedPeers = {{"node-b", {"127.0.0.1", nodeB.localUdpPort()}}};
   nodeA.bootstrap(seedPeers);
 
-  // Wait for UDP packets to be sent and received
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
-
-  // Assert that B discovered A dynamically from the incoming UDP ping
+  nodo::test::require(result.wait_for(std::chrono::seconds(10)) ==
+                          std::future_status::ready,
+                      "UDP ping did not trigger peer discovery.");
+  const auto [discoveredPeerId, discoveredHost, discoveredTcpPort] = result.get();
   assert(discoveredPeerId == "node-a");
   assert(discoveredHost == "127.0.0.1");
   assert(discoveredTcpPort == 8000);

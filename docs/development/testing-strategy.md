@@ -24,34 +24,44 @@ also have separate CTest entries.
 
 ## CI coverage
 
-The native jobs enable `NODO_WARNINGS_AS_ERRORS`. The table distinguishes
-the enabled CTest suites from narrower checks.
+The [native driver](../../scripts/ci_native.py) refuses reused directories
+and builds outside the checkout. It keeps `NODO_WARNINGS_AS_ERRORS=ON` and
+uses the grouped runners from [item 0.13](../roadmap.md). Each case gets
+a separate working and temporary directory. The native matrix checks
+the CLI walkthrough, the independent V1 decoder and every enabled CTest
+case. A missing case, an unexpected disabled test, a skipped result or a
+duplicate JUnit result fails the job. Unix builders repeat the full suite
+with fresh directories under `umask 022` and `077`.
 
 | Job | Scope |
 | --- | --- |
-| Linux GCC Debug and Release, Linux Clang Debug | Build, CLI smoke checks and enabled CTest suite. GCC Debug repeats the key encryption test with `umask 022` and `077`. |
-| macOS AppleClang Debug | Build, CLI smoke check and enabled CTest suite, including POSIX multi-process TCP cases |
-| Windows MinGW UCRT64 Debug | Build, CLI smoke check and enabled CTest suite, including authenticated TCP handshake. Eight POSIX process tests are disabled. |
-| Linux GCC ASan and UBSan | Debug build and serial CTest with leak detection and halt on error |
-| Linux Clang TSan | `node_NodeRpcServerHttpTests` and `p2p_TcpTransportSocketDeliveryTests` |
-| Linux coverage | gcovr report for `consensus_QuorumSafeMathTests` and `node_LocalArtifactImportServiceTests` |
-| Linux offline dependencies | [Dependency checks](../getting-started/testing.md#dependency-checks) in a network namespace plus two independent CLI builds. Windows also tests archive and library rejection. |
+| Linux GCC and Clang, Debug and Release | Full native matrix including the four-validator TCP devnet |
+| macOS AppleClang, Debug and Release | Full native matrix including the POSIX process tests |
+| Windows MinGW UCRT64, Debug and Release | Full native matrix except eight fork-based tests. Two real daemons exercise static peers, UDP discovery, authenticated TCP, RPC and finality. |
+| Linux GCC ASan and UBSan | Serial full suite with leak detection and fatal sanitizer errors |
+| Linux Clang TSan | All consensus and P2P cases plus daemon proposals, concurrent finality, discovery, TCP runtime, relay and HTTP RPC |
+| Linux GCC coverage | All native targets, full CTest, pytest, diagnostic scenarios and focused reruns. [Reports by module](python-dependencies.md#module-coverage) include lines and branches. |
+| Linux offline dependencies | [Dependency checks](../getting-started/testing.md#dependency-checks) in a network namespace and two independent CLI builds. Windows also tests rejection. |
 | Linux static analysis | cppcheck warning and portability checks on `src` |
 | Linux Clang libFuzzer | Ten [fuzz targets](../getting-started/testing.md#fuzzing), 60 seconds each, four concurrently, ASan and UBSan |
-| Vector checks | Reproduce published V1 and runtime fixtures, verify V1 independently in Python and compare deterministic mutations with the C++ probe in Linux GCC Debug |
+| Vector checks | Regenerate V1, Unicode and runtime fixtures, check hashes and verify V1 independently in Python |
 
-The [dependency policy](dependencies.md) describes the system tool inventory, artifact hashes and build reports.
+The [TSan driver](../../scripts/run_tsan.py) checks both language flags
+and the JUnit results. Its [two-daemon test](../../tests/node/CrossPlatformRealTcpHandshakeTests.cpp)
+sends a signed transaction over HTTP during network activity and compares
+the finalized block on both nodes. TSan detects races on executed paths.
+The native and ASan jobs also exercise fork-based scenarios.
 
-The TSan and coverage jobs use individual test binaries. Their results
-cannot establish race freedom in the daemon or coverage of the entire
-protocol. The Python diagnostic scenarios run separately from these jobs.
-See [roadmap item 0.12](../roadmap.md) for remaining validation work.
+The final job requires successful results from all preceding jobs on the
+same revision. Inspect the per-job artifacts for the [verified build inputs](dependencies.md),
+test inventories and JUnit reports, and the coverage job for module reports.
+The legacy key tests include successful migration of privately stored keys
+and rejection of unsafe POSIX permissions.
 
 ## Documentation checks
 
-The dedicated link job checks local files and anchors. Linux GCC Debug,
-Windows MinGW UCRT64 Debug and macOS Debug run the
-[documented-command checks](../getting-started/testing.md#documentation-checks)
+The dedicated link job checks local files and anchors. Each native
+configuration runs the [documented commands](../getting-started/testing.md#documentation-checks)
 against the built CLI. Changes to operator examples should preserve the
 markers in the [walkthrough](../getting-started/verified-commands.md)
 and [genesis ceremony](../operations/networks-and-data-directory.md).

@@ -349,13 +349,10 @@ class NodoCliResultTests(unittest.TestCase):
 
 class FindRepoRootTests(unittest.TestCase):
     def test_find_repo_root_returns_path_with_cmakelists(self) -> None:
-        # This test must be run from within the Nodo repo.
-        try:
-            root = find_repo_root()
-            self.assertTrue((root / "CMakeLists.txt").is_file())
-            self.assertTrue((root / "src").is_dir())
-        except RuntimeError:
-            self.skipTest("Not running inside the Nodo repository")
+        root = find_repo_root()
+        self.assertEqual(root, _HERE.parents[2])
+        self.assertTrue((root / "CMakeLists.txt").is_file())
+        self.assertTrue((root / "src").is_dir())
 
     def test_find_repo_root_raises_outside_repo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

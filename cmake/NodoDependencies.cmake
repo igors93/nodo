@@ -89,9 +89,19 @@ target_include_directories(nodo_json SYSTEM INTERFACE "${NODO_VERIFIED}/json/inc
 target_compile_definitions(nodo_json INTERFACE JSON_USE_IMPLICIT_CONVERSIONS=0)
 add_library(nlohmann_json::nlohmann_json ALIAS nodo_json)
 
-# Stable file names in diagnostics, __FILE__ and debug info for equal toolchains.
-add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=/nodo"
-                    "-ffile-prefix-map=${CMAKE_BINARY_DIR}=/nodo-build")
+option(NODO_COVERAGE "Instrument project targets for GCC coverage" OFF)
+if(NODO_COVERAGE)
+    if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        message(FATAL_ERROR "NODO_COVERAGE requires GCC and matching gcov")
+    endif()
+    # gcovr must be able to open the recorded source paths from an external tree.
+    add_compile_options(--coverage -fprofile-abs-path -fprofile-update=atomic)
+    add_link_options(--coverage)
+else()
+    # Stable file names in diagnostics, __FILE__ and debug info for equal toolchains.
+    add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=/nodo"
+                        "-ffile-prefix-map=${CMAKE_BINARY_DIR}=/nodo-build")
+endif()
 if(MINGW)
     add_link_options("-Wl,--no-insert-timestamp")
 elseif(APPLE)

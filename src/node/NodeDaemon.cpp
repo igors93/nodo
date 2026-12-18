@@ -93,6 +93,8 @@ const NodeOrchestrator &NodeDaemon::orchestrator() const {
 }
 
 void NodeDaemon::registerStaticPeers(std::int64_t now) {
+  // RPC is already serving requests that can inspect and modify gossip state.
+  std::lock_guard<std::mutex> lock(m_orchestrator.runtimeMutex());
   for (const auto &peer : m_config.staticPeers) {
     if (!peer.isValid())
       continue;
@@ -435,6 +437,7 @@ void NodeDaemon::maintainPeerConnections(std::int64_t now) {
   }
   m_lastConnectionMaintenanceAt = now;
 
+  std::lock_guard<std::mutex> lock(m_orchestrator.runtimeMutex());
   auto &tcpRuntime = m_orchestrator.mutableTcpRuntime();
   auto &gossipMesh = tcpRuntime.gossipMesh();
   auto &transport = tcpRuntime.transport();

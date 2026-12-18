@@ -8,16 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-def find_repo_root(start: Path | None = None) -> Path:
-    current = (start or Path.cwd()).resolve()
-
-    for candidate in [current, *current.parents]:
-        if (candidate / "CMakeLists.txt").is_file() and (candidate / "src").is_dir():
-            return candidate
-
-    raise RuntimeError(
-        "Could not find Nodo repository root. Run this script from inside the Nodo repository."
-    )
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+from nodo_diag.cli_runner import find_repo_root, report_directory  # noqa: E402
 
 
 class JsonTestResult(unittest.TextTestResult):
@@ -114,7 +106,7 @@ def main() -> int:
         print(f"Scenario directory not found: {scenario_dir}")
         return 1
 
-    report_dir = repo_root / "diagnostics" / "reports"
+    report_dir = report_directory(repo_root)
     report_dir.mkdir(parents=True, exist_ok=True)
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")

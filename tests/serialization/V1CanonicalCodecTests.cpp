@@ -1,3 +1,4 @@
+#include "../common/SpecFile.hpp"
 #include "../common/TestFramework.hpp"
 #include "crypto/Hex.hpp"
 #include "serialization/V1CanonicalCodec.hpp"
@@ -8,11 +9,8 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <regex>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -53,23 +51,6 @@ SignatureBytes sigFromHex(const std::string &hex) {
   SignatureBytes out{};
   std::copy_n(raw.begin(), 64, out.begin());
   return out;
-}
-
-std::string loadVectorsJsonFile() {
-  const std::array<std::filesystem::path, 4> candidates{
-      "docs/spec/v1-object-vectors.json",
-      "../docs/spec/v1-object-vectors.json",
-      "../../docs/spec/v1-object-vectors.json",
-      "../../../docs/spec/v1-object-vectors.json"};
-  for (const auto &path : candidates) {
-    if (std::filesystem::exists(path)) {
-      std::ifstream in(path);
-      std::ostringstream ss;
-      ss << in.rdbuf();
-      return ss.str();
-    }
-  }
-  throw std::runtime_error("unable to locate docs/spec/v1-object-vectors.json");
 }
 
 struct VectorEntry {
@@ -139,7 +120,7 @@ std::string extractNamedSubfieldHex(const std::string &json,
 }
 
 void testPublishedFourteenKindAndHandshakeVectors() {
-  const std::string json = loadVectorsJsonFile();
+  const std::string json = nodo::test::readSpecFile("v1-object-vectors.json");
   const auto vectors = parseTopLevelVectors(json);
   require(vectors.size() == 15U,
           "v1-object-vectors.json must contain all 15 top-level kinds");
@@ -476,7 +457,7 @@ void testAllThirteenTransactionPayloadsAndFiveGovernanceActions() {
 }
 
 void testAllTwentyOneNetworkPayloadsAndFraming() {
-  const std::string json = loadVectorsJsonFile();
+  const std::string json = nodo::test::readSpecFile("v1-object-vectors.json");
   const auto vectors = parseTopLevelVectors(json);
   const auto proposalVec =
        Codec::decodeProposal(nodo::crypto::hexDecode(vectors[6].bytesHex));

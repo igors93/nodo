@@ -45,6 +45,8 @@ class PythonToolTests(unittest.TestCase):
                 self.assertEqual(packages.setdefault(name, line), line)
                 self.assertEqual(len(hashes.split()), len(set(hashes.split())))
             self.assertTrue(any(pin.startswith(primary + "==") for pin in pins))
+            if group == "coverage":
+                self.assertTrue(any(pin.startswith("coverage==") for pin in pins))
             if group == "build":
                 with (ROOT / "diagnostics/python/pyproject.toml").open("rb") as stream:
                     requirements = tomllib.load(stream)["build-system"]["requires"]

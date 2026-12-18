@@ -181,16 +181,23 @@ that calls a reference helper alone cannot close an integration requirement.
   `unsigned __int128` is used in consensus math (`ConsensusWeight`, `QuorumCertificateBuilder::requiredVotingWeight`), which builds on GCC and Clang only.
   *Fix:* use a portable checked 128-bit helper, or document the supported compilers.
 
-- [ ] **0.12 · High · CI does not catch whole classes of bugs.**
-  The original findings concerned concurrency checks, fuzzing, static
-  analysis, coverage, warning policy, Release runs and Windows networking.
-  See the [current job matrix](development/testing-strategy.md#ci-coverage).
+- [ ] **0.12 · High · Validate concurrency, memory safety and integration across the CI matrix.**
+  **Pending hosted validation.** [CI](../.github/workflows/ci.yml) requires
+  clean external Debug and Release builds with warnings as errors on Linux
+  GCC and Clang, macOS AppleClang and Windows UCRT64. [The driver](../scripts/ci_native.py)
+  checks each enabled CTest result, per-case directories, both Unix permission
+  masks and the documented CLI workflow. [Legacy key checks](../tests/crypto/KeyEncryptionServiceTests.cpp)
+  cover successful migration, invalid KDF parameters and rejection of unsafe
+  POSIX permissions.
 
-  *Scope delivered previously.* TSan, cppcheck, coverage, Release CTest, `-Werror`, and a
-  libFuzzer smoke target are configured. Windows now runs a real authenticated
-  two-daemon TCP handshake test; process-isolated scenarios remain POSIX-only.
-  The complete matrix remains an exit requirement.
-  **Reopened.** [The workflow](../.github/workflows/ci.yml) limits TSan to HTTP and socket delivery and coverage to quorum math and local import. The reports omit the concurrent daemon, discovery and consensus paths. Run representative concurrent workflows under TSan, report module coverage across the suite and include Python diagnostics. Require clean out-of-tree Debug and Release jobs with fixtures independent of working directory and umask. The [key encryption test](../tests/crypto/KeyEncryptionServiceTests.cpp) now sets private permissions on its legacy and malformed key fixtures. Linux GCC Debug exercises both `umask 022` and `077` without relaxing production checks. Extend this coverage to the wider suite and other Unix builders. Depends on 0.5 and 0.13.
+  [ThreadSanitizer](../scripts/run_tsan.py) exercises the consensus and
+  P2P suites, daemon proposals, discovery, RPC, transport and live finality.
+  [Coverage reports](development/python-dependencies.md#module-coverage)
+  include native modules and Python diagnostics. Require passing ASan, UBSan,
+  static analysis, fuzzing, offline verification, documentation and vector
+  checks on the same revision. Preserve the [four-validator devnet](../tests/node/FourValidatorDevnetTests.cpp)
+  results and [matrix evidence](development/testing-strategy.md#ci-coverage)
+  before closing this item. Depends on 0.5 and 0.13.
 
 - [x] **0.13 · Low · No shared test framework.**
   All 327 test files define their own `main` and ad-hoc assertion helpers, and each builds a separate executable.

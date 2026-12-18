@@ -272,6 +272,10 @@ private:
   std::string m_rpcStartError;
   std::unique_ptr<storage::SlashingEvidenceStore> m_slashingEvidenceStore;
   consensus::EvidencePool m_evidencePool;
+  // The UDP callback also runs synchronously when a tick seeds discovery.
+  // Hand off new endpoints without acquiring the caller's runtime mutex.
+  std::mutex m_discoveryMutex;
+  std::map<std::string, p2p::PeerEndpoint> m_pendingDiscovery;
   std::unique_ptr<p2p::DiscoveryService> m_discoveryService;
   p2p::PeerReconnectionPolicy m_reconnectionPolicy;
   p2p::PeerReputation m_peerReputation;
@@ -318,9 +322,6 @@ private:
 
   void seedDiscoveryPeer(const std::string &nodeId,
                          const p2p::PeerEndpoint &endpoint);
-
-  void handleDiscoveredPeer(const std::string &peerId, const std::string &host,
-                            std::uint16_t tcpPort, std::int64_t now);
 
   void processPeerExchangeMessages(std::int64_t now);
 

@@ -52,6 +52,10 @@ struct DiscoveryDatagram {
  */
 class DiscoveryService {
 public:
+  static constexpr std::size_t BUCKET_COUNT = 256;
+  static constexpr std::size_t BUCKET_SIZE = 20;
+  static constexpr std::size_t MAX_PEERS = BUCKET_COUNT * BUCKET_SIZE;
+
   DiscoveryService(const std::string &localNodeId, std::uint16_t udpPort,
                    std::uint16_t tcpPort);
   ~DiscoveryService();
@@ -82,8 +86,8 @@ private:
   std::uint16_t m_localTcpPort;
   std::array<unsigned char, 32> m_localIdHash;
 
-  std::mutex m_mutex;
-  std::array<std::vector<DiscoveryPeerInfo>, 256> m_buckets;
+  mutable std::mutex m_mutex;
+  std::array<std::vector<DiscoveryPeerInfo>, BUCKET_COUNT> m_buckets;
   std::function<void(const std::string &, const std::string &, std::uint16_t)>
       m_discoveredCallback;
 

@@ -375,8 +375,11 @@ void NodeOrchestrator::stop() {
 
   if (m_rpcServer)
     m_rpcServer->stop();
-  if (m_discoveryService)
+  if (m_discoveryService) {
     m_discoveryService->stop();
+    std::lock_guard<std::mutex> lock(m_discoveryMutex);
+    m_pendingDiscovery.clear();
+  }
   if (m_tcpRuntime)
     m_tcpRuntime->stop();
 }
@@ -1066,12 +1069,12 @@ bool NodeOrchestrator::startTransport() {
     m_discoveryService->registerPeerDiscoveredCallback(
         [this](const std::string &peerId, const std::string &host,
                std::uint16_t port) {
-          const auto nowSec =
-              std::chrono::duration_cast<std::chrono::seconds>(
-                  std::chrono::system_clock::now().time_since_epoch())
-                  .count();
-          handleDiscoveredPeer(peerId, host, port,
-                               static_cast<std::int64_t>(nowSec));
+          // The IO thread must never modify the maps being iterated by
+          // driveNetworkPeerPolicy. Bound the handoff to one routing table.
+          std::lock_guard<std::mutex> lock(m_discoveryMutex);
+          if (m_pendingDiscovery.size() < p2p::DiscoveryService::MAX_PEERS) {
+            m_pendingDiscovery.insert_or_assign(peerId, p2p::PeerEndpoint(host, port));
+          }
         });
 
     m_discoveryService->start();
@@ -1105,7 +1108,8 @@ bool NodeOrchestrator::startTransport() {
       continue;
     }
     trackPeerCandidate(entry.nodeId(), entry.endpoint(), now, true);
-    if (entry.endpoint().port() == std::numeric_limits<std::uint16_t>::max()) {
+    if (!m_discoveryService ||
+        entry.endpoint().port() == std::numeric_limits<std::uint16_t>::max()) {
       continue;
     }
     const std::uint16_t udpPort =
@@ -1439,14 +1443,6 @@ void NodeOrchestrator::seedDiscoveryPeer(const std::string &nodeId,
   m_discoveryService->bootstrap(seeds);
 }
 
-void NodeOrchestrator::handleDiscoveredPeer(const std::string &peerId,
-                                            const std::string &host,
-                                            std::uint16_t tcpPort,
-                                            std::int64_t now) {
-  const p2p::PeerEndpoint endpoint(host, tcpPort);
-  trackPeerCandidate(peerId, endpoint, now, true);
-}
-
 std::vector<p2p::PeerSubnetInfo> NodeOrchestrator::activePeerSubnets() const {
   std::vector<p2p::PeerSubnetInfo> subnets;
   if (!m_tcpRuntime) {
@@ -1663,6 +1659,17 @@ bool NodeOrchestrator::attemptReconnectCandidate(
 void NodeOrchestrator::driveNetworkPeerPolicy(std::int64_t now) {
   if (!m_tcpRuntime || now <= 0) {
     return;
+  }
+
+  if (m_discoveryService) {
+    decltype(m_pendingDiscovery) pending;
+    {
+      std::lock_guard<std::mutex> lock(m_discoveryMutex);
+      pending.swap(m_pendingDiscovery);
+    }
+    for (const auto &[peerId, endpoint] : pending) {
+      trackPeerCandidate(peerId, endpoint, now, true);
+    }
   }
 
   const std::vector<p2p::PeerMetadata> knownPeers =

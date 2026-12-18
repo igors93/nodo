@@ -2,6 +2,10 @@
 --require-hashes
 --only-binary=:all:
 
+coverage==7.18.0 \
+    --hash=sha256:511edacf9589f9df6dfe82bafa270bca89380da897bf4d431e27007b29b4c0dc \
+    --hash=sha256:d1a1a25e4b1090df14e09d75f6d9d72540533861ddc1c42e496aa00a92a49155 \
+    --hash=sha256:87d3f47400b417932abc384b4f9bc3de6e3f2850676efad14d9b634f25d1c5d1
 gcovr==8.9 \
     --hash=sha256:d57511c97b6e10bd0f9fabc19abf073be7e63087b5aa0e383a0bc4e5f9f125bc
 colorlog==6.12.0 \

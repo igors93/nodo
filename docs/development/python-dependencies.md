@@ -11,7 +11,7 @@ PyPI wheels, including transitive dependencies.
 | [pip](../../tools/python/pip.lock) | Installer used inside the disposable environment |
 | [vectors](../../tools/python/vectors.lock) | Ed25519 vector generation with cryptography and Unicode table generation with Unicode 16.0.0 |
 | [diagnostics](../../tools/python/diagnostics.lock) | pytest and its dependencies for the [diagnostic tests](../../diagnostics/python/README.md) |
-| [coverage](../../tools/python/coverage.lock) | gcovr and its dependencies. The coverage job selects the matching system gcov separately. |
+| [coverage](../../tools/python/coverage.lock) | gcovr, coverage.py and their dependencies. The coverage job selects the matching system gcov separately. |
 | [build](../../tools/python/build.lock) | Optional wheel build of the local diagnostic package, matching [pyproject.toml](../../diagnostics/python/pyproject.toml) |
 
 Use standard CPython 3.12 with its system-provided `venv` and bootstrap pip.
@@ -77,6 +77,43 @@ build lock, disable automatic build-environment downloads.
 ```bash
 python -m pip --isolated --disable-pip-version-check wheel --no-index --no-deps --no-build-isolation --wheel-dir build/python-packages diagnostics/python
 ```
+
+## Module coverage
+
+On Ubuntu 24.04 use GCC 13, matching gcov 13 and the CPython 3.12
+environment above with the coverage and diagnostics locks. Start with a
+new external directory. From the repository root in Bash run
+
+```bash
+work="$(mktemp -d)/nodo"
+CC=gcc-13 CXX=g++-13 python scripts/ci_native.py --mode coverage --work "$work"
+python scripts/test_module_coverage.py
+python scripts/module_coverage.py --build-dir "$work/build" --nodo "$work/build/bin/nodo" --output "$work/reports/coverage" --gcov gcov-13
+```
+
+The [native driver](../../scripts/ci_native.py) builds all targets with
+`NODO_COVERAGE=ON` and runs the full CTest suite. The
+[report command](../../scripts/module_coverage.py) runs pytest, the CLI
+scenarios and the focused CTest diagnostics from an unrelated directory.
+It directs them to the selected build and CLI. The instrumented node
+contributes native execution counts during the Python checks, so gcovr
+runs last. Do not reuse the report directory or merge counters from
+different builds.
+
+- `native.json` and `native.xml` contain the gcovr file summary and
+  Cobertura report for production C/C++ code, including instrumented
+  headers. Executable header lines count toward their owning source
+  directory. Nested modules such as `node/consensus` remain separate.
+- `python.json` and `python.xml` contain coverage.py results for the
+  diagnostics package and both entry points. The test cases themselves
+  do not count towards diagnostic coverage.
+- `modules.json` and `modules.md` aggregate executed and total line and
+  branch counts. The report includes files with no hits. Missing source
+  units, absent Python modules, empty execution data and skipped CLI
+  scenarios fail the job. A dash indicates no measurable lines or branches.
+  Native and Python branch counts use their respective tools' definitions.
+- `pytest.xml` and the [diagnostic reports](../../diagnostics/python/README.md)
+  accompany the coverage reports.
 
 ## Update a lock
 

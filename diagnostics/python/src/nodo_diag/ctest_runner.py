@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+from .cli_runner import find_repo_root as find_repo_root
+
 DEFAULT_FOCUSED_TESTS = [
     "app_CommandLineLocalFlowTests",
     "app_CommandLinePersistentMempoolTests",
@@ -29,18 +31,6 @@ class CommandResult:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
-
-
-def find_repo_root(start: Path | None = None) -> Path:
-    current = (start or Path.cwd()).resolve()
-
-    for candidate in [current, *current.parents]:
-        if (candidate / "CMakeLists.txt").is_file() and (candidate / "src").is_dir():
-            return candidate
-
-    raise RuntimeError(
-        "Could not find Nodo repository root. Run this script from inside the repository."
-    )
 
 
 def find_build_dirs(repo_root: Path) -> list[Path]:
@@ -66,17 +56,19 @@ def find_build_dirs(repo_root: Path) -> list[Path]:
 
 
 def find_ctest_build_dir(repo_root: Path) -> Path:
-    build_dirs = find_build_dirs(repo_root)
+    override = os.environ.get("NODO_CTEST_BUILD_DIR")
+    if override:
+        directory = Path(override).expanduser().resolve()
+        if not (directory / "CTestTestfile.cmake").is_file():
+            raise RuntimeError(f"NODO_CTEST_BUILD_DIR has no CTestTestfile.cmake: {directory}")
+        return directory
 
-    for build_dir in build_dirs:
+    for build_dir in find_build_dirs(repo_root):
         if (build_dir / "CTestTestfile.cmake").is_file():
             return build_dir
 
-    if build_dirs:
-        return build_dirs[0]
-
     raise RuntimeError(
-        "Could not find a CMake build directory. Run ./scripts/cmake_build.sh first."
+        "Could not find a CTest build. Set NODO_CTEST_BUILD_DIR to the configured tree."
     )
 
 
@@ -179,6 +171,7 @@ def run_failed_ctests(build_dir: Path, tests: Iterable[str] | None = None) -> li
                     "-R",
                     f"^{re.escape(test_name)}$",
                     "--output-on-failure",
+                    "--no-tests=error",
                     "-VV",
                 ],
                 cwd=build_dir,

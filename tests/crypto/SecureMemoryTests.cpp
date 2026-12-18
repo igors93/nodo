@@ -233,7 +233,8 @@ void testSecureWipeOfStdStringCoversCapacity() {
             "secureWipe left bytes in the small-string buffer.");
 
     std::vector<unsigned char> bytes(64, 0x5a);
-    bytes.resize(8);
+    // Leave secret bytes in spare capacity without taking resize's growth path.
+    bytes.erase(bytes.begin() + 8, bytes.end());
     const unsigned char* bytesData = bytes.data();
     const std::size_t bytesCapacity = bytes.capacity();
     nodo::crypto::secureWipe(bytes);

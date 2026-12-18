@@ -1,15 +1,13 @@
 #ifndef NODO_TESTS_COMMON_VECTOR_FILE_HPP
 #define NODO_TESTS_COMMON_VECTOR_FILE_HPP
 
+#include "SpecFile.hpp"
 #include "TestFramework.hpp"
 
 #include "crypto/Hex.hpp"
 
 #include <algorithm>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -135,18 +133,6 @@ private:
     expect(']');
   }
 };
-
-inline std::string readSpecFile(const std::string &name) {
-  std::filesystem::path prefix;
-  for (int depth = 0; depth < 6; ++depth, prefix /= "..") {
-    std::ifstream file(prefix / "docs" / "spec" / name, std::ios::binary);
-    if (file.is_open()) {
-      return std::string(std::istreambuf_iterator<char>(file),
-                         std::istreambuf_iterator<char>());
-    }
-  }
-  throw std::runtime_error("cannot find docs/spec/" + name);
-}
 
 } // namespace nodo::test
 

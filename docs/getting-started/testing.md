@@ -19,6 +19,19 @@ wrappers select Debug. The Bash wrapper defaults to one build job and
 one test at a time. Set `NODO_BUILD_JOBS` and `CTEST_PARALLEL_LEVEL` to
 change those settings. The batch wrapper uses a parallel build.
 
+CTest gives each case its own working and temporary directory under
+`<build-dir>/test-work`. Configure `-DNODO_TEST_WORK_DIRECTORY=/absolute/path`
+to select another root. Protocol vectors and the formal model are read
+from the configured checkout even when the caller runs elsewhere.
+
+The [clean native CI jobs](build.md#reproduce-a-clean-ci-build) run the
+enabled suite with `umask 022` and `077` on Unix, reusing compiled objects
+with fresh directories for each pass. Windows runs one pass. Each pass
+compares CTest's inventory against the JUnit results to catch omissions.
+The [key migration tests](../../tests/crypto/KeyEncryptionServiceTests.cpp)
+use private fixtures and check on POSIX that group or other access blocks
+loading and migration, and that a successful migration preserves mode `0600`.
+
 The [cross-platform TCP handshake test](../../tests/node/CrossPlatformRealTcpHandshakeTests.cpp)
 runs on Windows too. CMake disables eight process-based TCP tests on
 Windows. Linux and macOS run these serially, including the
@@ -64,8 +77,9 @@ python scripts/check_documented_commands.py
 - [The command runner](../../scripts/check_documented_commands.py)
   extracts marked examples from the [walkthrough](verified-commands.md)
   and [network guide](../operations/networks-and-data-directory.md).
-  It passes arguments to `build/nodo` or `build/nodo.exe` directly.
-  `--build-dir` changes the CMake cache location only.
+  It reads `NODO_CLI_OUTPUT_DIRECTORY` from the selected CMake cache and
+  invokes that build's `nodo` or `nodo.exe`. For the external Debug example
+  run `python scripts/check_documented_commands.py --build-dir ../nodo-debug/build`.
 - It compares the [published versions](../status.md#compatibility) to their
   sources and checks the CLI and generated files. It exercises fresh and
   populated directories, reload, audit, storage operations and candidate
@@ -102,10 +116,12 @@ The Linux CI job cuts network access before the tests run.
 
 ## Diagnostic scenarios
 
-[Python diagnostics](../../diagnostics/python/README.md) are a separate
-tool for local investigation. Use Python 3.10 or later and a built CLI.
-Review the individual failures and skipped cases in the generated
-reports. These scenarios are outside the CTest and CI suites.
+[Python diagnostics](../../diagnostics/python/README.md) run separately
+from CTest. CI includes the diagnostic unit tests and CLI scenarios in
+[module coverage](../development/python-dependencies.md#module-coverage).
+Use Python 3.10 or later and a built CLI for local scenarios. Set
+`NODO_BIN` to the absolute executable path for an external build.
+Review individual failures and skipped cases in the generated reports.
 
 ```bash
 PYTHONPATH=diagnostics/python/src python diagnostics/python/run_scenarios.py
