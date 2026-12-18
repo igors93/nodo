@@ -530,3 +530,11 @@ transactions, reward minting and supply accounting through a protocol
 upgrade, because the v1 registry of ADR 0011 is closed (6.9); live P2P
 wiring of the history messages (5.9); weak-subjectivity checkpoint
 distribution and authenticated validator-set transitions (5.3, 5.6).
+
+Use an isolated native-only successor to qualify the 6.9 rules without
+changing V1. Rehearse governed activation in 7.1 on that test network.
+Under [ADR 0017](adr-0017-programmable-l1.md), programmable V2 must qualify
+the same native checks again with executable history, code availability,
+storage changes, receipts and logs covered by the retention and recovery
+policy. A successful call or token transfer proves no archival work.
+Neither the reference calculators nor a contract may authorize a payout.

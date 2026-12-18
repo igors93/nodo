@@ -365,9 +365,38 @@ def make_conformance() -> dict[str, object]:
            + qc[first:first + size] + qc[first + 2 * size:])
     reject("top_level", "qc_duplicate_voter", "voters are unique",
            qc[:first + size] + qc[first:first + size] + qc[first + 2 * size:])
+    # Keep the prefix at V1. These checks need no authenticated chain history.
+    raw_header = encoded["header"]
+    height_at = 8 + len(chain) + 32
+    version_at = height_at + 8
+    next_at = version_at + 2 + 32
+    parent_at = next_at + 2 + 32 + 8
+    qc_at = len(raw_header) - 204
+    assert raw_header[version_at:parent_at - 8] == (u16(1) + rules) * 2
+    reject("top_level", "header_active_v2_inside_v1",
+           "active version matches the top-level prefix",
+           patch(raw_header, version_at, (u16(2) + rules) * 2))
+    reject("top_level", "header_missing_rules",
+           "V1 retains its nonzero genesis rule hash",
+           patch(raw_header, version_at, (u16(1) + ZERO) * 2))
+    reject("top_level", "header_hash_substitution",
+           "an unchanged version retains its rule hash",
+           patch(raw_header, next_at + 2, fill(0x42)))
+    reject("top_level", "header_skipped_version",
+           "only the immediate successor can be announced",
+           patch(raw_header, next_at, u16(3) + fill(0x42)))
+    genesis_parent = patch(raw_header, height_at, u64(0))
+    genesis_header = patch(genesis_parent, parent_at, ZERO)
+    reject("top_level", "genesis_header_parent",
+           "genesis has no parent", genesis_parent)
+    reject("top_level", "genesis_header_parent_qc",
+           "genesis has no parent QC", patch(genesis_header, qc_at, fill(1)))
+    reject("top_level", "genesis_header_upgrade",
+           "genesis cannot announce a successor",
+           patch(genesis_header, next_at, u16(2) + fill(0x42)))
     reject("top_level", "header_height_one_parent_qc",
            "height 1 has an all-zero parent_qc_hash",
-           patch(encoded["header"], len(encoded["header"]) - 204, b"\1"))
+           patch(raw_header, qc_at, b"\1"))
     proposal = encoded["proposal"]
     reject("top_level", "proposal_body_commitment",
            "the header commits to the body",

@@ -7,7 +7,7 @@ a mandatory implementation and release gate.
 
 ## Decision
 
-Genesis commits to protocol version 1 and its nonzero `rule_set_hash`. Each
+V1 genesis commits to protocol version 1 and its nonzero `rule_set_hash`. Each
 non-genesis header commits to `protocol_version`, `rule_set_hash`,
 `next_protocol_version` and `next_rule_set_hash`. All four are checked against
 the finalized upgrade schedule, never accepted as a peer's choice. A version
@@ -138,4 +138,15 @@ explicit social coordination; it is not an unrecorded rollback.
 The [V1UpgradeSchedule](../../src/consensus/V1UpgradeSchedule.cpp)
 C++ implementation is a Phase 1 arithmetic
 and commitment reference. It does not authorize governance actions, persist
-state or execute future versions.
+state or execute future versions. The V1 header codec checks the structural
+version pairs and genesis constraints. Only the authenticated schedule can
+prove the exact next hash and height. Cancellation is already too late
+while processing `A-1`, including before its QC has formed.
+
+## Release scope
+
+These rules govern an existing chain, including the required noncommercial
+V1 to V2 rehearsal. [ADR 0017](adr-0017-programmable-l1.md) requires a
+separate fresh commercial genesis under its own V2 specification. That
+genesis cannot reset an existing chain, authorize a version skip, or
+change the interpretation of a single V1 header.

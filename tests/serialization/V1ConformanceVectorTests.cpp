@@ -161,7 +161,7 @@ void testInvalidInputs(const VectorFile &file) {
       {"peer_record",
        [](const Bytes &raw) { (void)Codec::decodeSignedPeerRecord(raw); }},
   };
-  for (const Record &v : file.section("invalid", 81)) {
+  for (const Record &v : file.section("invalid", 88)) {
     const Bytes raw = v.bytes("bytes_hex");
     require(rejects([&] { decoders.at(v.text("schema"))(raw); }),
             "invalid vector was accepted: " + v.text("name"));
@@ -223,6 +223,8 @@ void testMaximumBodyEquivocation(const VectorFile &file) {
     auto &header = proposal.header;
     header.chainId = chainId;
     header.height = 2;
+    header.ruleSetHash.fill(0x91);
+    header.nextRuleSetHash = header.ruleSetHash;
     header.round = 1;
     header.time = 1;
     header.proposer = proposer;

@@ -2,7 +2,8 @@
 
 The development node runs a file-backed blockchain. The [module map](module-map.md)
 identifies the source responsible for each part. The [V1 design contract](../spec/protocol-v1.md)
-describes a future incompatible network.
+describes a future incompatible network. The [programmable Layer 1 review](programmable-l1.md)
+maps the boundaries below to V1 qualification and future V2 work.
 
 ## High-level flow
 

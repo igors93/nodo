@@ -2,7 +2,13 @@
 
 Nodo is in pre-mainnet development. The repository contains a working localnet pipeline, networked node runtime foundations, consensus and finality foundations, governance and treasury evidence foundations, staking and reward foundations, storage/reload hardening, and a large automated test suite.
 
-Nodo should still be treated as experimental software. Production custody, public mainnet activation, economic finalization, and external audit remain blocked by design.
+Treat Nodo as experimental software. Production custody and mainnet remain
+blocked. Economic parameters are provisional and independent audits are pending.
+
+Fixed-function V1 is for noncommercial test networks only. The
+[roadmap](roadmap.md) puts V1 qualification in Phase 9 and programmable
+V2 in Phases 9A–9D, including public testing and independent audits.
+Only Phase 10 can authorize a fresh commercial genesis under V2.
 
 ## Status matrix
 
@@ -48,18 +54,19 @@ See [what restart checks](architecture/storage-and-reload.md#what-restart-checks
 | Slashing and penalties | Experimental | Compact proposer proofs and double-vote records can lead to penalties. See 2.13, 4.9, 4.14 and 6.10 for incomplete admission, offense classification and supply reconciliation. |
 | Keys and custody | Development only | Signing on `testnet-candidate` requires keys meeting `TESTNET_SAFE`. `testnet` appears in policy code but is unavailable in the CLI. Production (mainnet) custody requires an external signer/HSM workflow, operator policy, and audit, and remains blocked. See [Key management](security/key-management.md). |
 | Fast sync and pruning | Partial | The daemon uses sequential block sync. Snapshot verification and pruning planning exist. Reload still needs full history and body deletion remains blocked. |
-| Public testnet | Planned | Requires public genesis, onboarding process, monitoring, runbooks, validator instructions, and soak criteria. |
-| Mainnet | Blocked | Must remain blocked until external security audit, custody policy, economic finalization, governance readiness, and operational runbooks are complete. |
+| Public testnet | Planned | Requires public genesis, operator onboarding, validator instructions, monitoring, runbooks and sustained testing with valueless assets. V1 and V2 each require their own evidence. |
+| Mainnet | Blocked | Requires a fully tested and independently audited programmable V2 release, final economic parameters, governance and custody policies, operational runbooks and Phase 10 approval. |
 
 ## Mainnet safety rule
 
-Mainnet must remain disabled until the project can prove the following:
+Keep mainnet disabled until all roadmap gates pass.
 
-- validators can run with production-shaped keys and safe custody;
-- finalized state can be rebuilt deterministically from genesis and canonical history;
-- consensus safety and liveness assumptions are documented and tested;
-- treasury execution cannot occur without governance-backed evidence;
-- monetary expansion cannot occur outside explicit policy;
-- slashing and penalties are evidence-backed and idempotent;
-- node operators have runbooks, metrics, alerts, and recovery procedures;
-- external review has been completed.
+- Independent operators have tested the programmable V2 release on a public testnet.
+- Independent auditors have reviewed V2, including contract execution, and retested fixes for every Critical and High finding.
+- Validators can run with production keys and safe custody.
+- Finalized state can be rebuilt deterministically from genesis and canonical history.
+- Consensus safety and liveness assumptions are documented and tested.
+- Treasury execution requires governance-backed evidence.
+- Monetary expansion follows explicit policy.
+- Slashing and penalties are evidence-backed and idempotent.
+- Node operators have runbooks, metrics, alerts and recovery procedures.

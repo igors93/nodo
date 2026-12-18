@@ -64,8 +64,8 @@ slashing, or governance require a new protocol version and an explicit
 activation height. [ADR 0010](adr-0010-protocol-upgrades.md) fixes the
 approved schedule, four-full-epoch notice, boundary commitment and
 fail-closed activation. Nodes MUST retain historical rule sets to replay old
-blocks. Unknown versions and unscheduled transitions are rejected. No v1
-mainnet genesis or activation height is defined by this repository.
+blocks. Unknown versions and unscheduled transitions are rejected. V1 is for
+noncommercial qualification under [ADR 0017](adr-0017-programmable-l1.md).
 
 Epoch membership depends only on height: at positive height `h`,
 `e = floor((h-1)/L)` and a finalized block is an epoch boundary exactly when
@@ -771,6 +771,17 @@ with prefix version 0, a different block header and BLS consensus
 signatures. It MUST NOT be treated as v1-compatible. The separate
 [v1 codec and vectors](adr-0008-canonical-binary.md#merkle-construction-and-implementation-boundary)
 do not activate this contract.
+
+The [fixed-function boundary](adr-0011-fixed-function-v1.md) applies to
+every V1 height, including replay after an upgrade. A V1 header MUST have
+active version 1 and the nonzero genesis rule hash. Its next pair MUST be
+identical or, at a positive height only, version 2 with the exact successor
+hash authorized for the next height by [ADR 0010](adr-0010-protocol-upgrades.md).
+Structural decoding alone cannot establish this authorization. Test both
+sides of the cancellation cutoff, substitution of the next hash, skipped
+versions, unsupported activation, boundary QC verification and historical
+replay on each validating path. V2 planning adds no valid V1 transaction,
+action, state domain, resource charge or extension point.
 
 Non-normative design references: the [Tendermint consensus
 specification](https://github.com/cometbft/cometbft/blob/main/spec/consensus/consensus.md)

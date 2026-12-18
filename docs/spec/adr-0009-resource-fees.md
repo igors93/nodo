@@ -182,3 +182,8 @@ must meter every execution, enforce limits during production and validation,
 and replace absolute-fee mempool ordering. Phase 6 must replace fee splitting
 and reconcile burn/supply accounting. An incompatible v1 genesis and replay
 boundary are required. The development network must never claim these rules.
+
+[Programmable V2](../architecture/programmable-l1.md#gas-identity-and-monetary-integrity)
+requires its own versioned gas, storage pricing and settlement rules.
+V1's full burn, transaction costs and reserved system capacity remain
+binding at every V1 height, including historical replay.

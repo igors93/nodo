@@ -291,8 +291,13 @@ def header(r: Reader, raw: bytes) -> dict:
          "parent_qc": r.id(), "body_root": r.id(), "tx_root": r.id(),
          "receipt_root": r.id(), "evidence_root": r.id(),
          "state_root": r.id(), "body_bytes": r.u32(), "units": r.u64()}
-    need(v["version"] > 0 and v["next_version"] >= v["version"]
-         and v["time"] > 0, "header versions and time")
+    need(v["version"] == 1 and any(v["rules"]) and v["time"] > 0,
+         "v1 header version, rules and time")
+    need((v["next_version"] == 1 and v["next_rules"] == v["rules"])
+         or (v["height"] > 0 and v["next_version"] == 2),
+         "header must retain its rules or announce the immediate successor")
+    need(v["height"] != 0 or not any(v["parent"] + v["parent_qc"]),
+         "genesis has no parent or parent QC")
     need(v["height"] != 1 or v["parent_qc"] == bytes(32),
          "height 1 has no parent QC")
     v["id"] = h("BLOCK", top(3, raw))

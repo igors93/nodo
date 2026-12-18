@@ -6,9 +6,17 @@ All source locations below refer to the reviewed revision unless stated otherwis
 > **Repository audit** · 2026-12-18 · `c5b788c` · development protocol `nodo/0.13`, storage schema 4.
 > **Current phase** · Phase 0 — Engineering base. No production gate has passed.
 
+**Release objective.** Complete and independently validate the entire
+fixed-function V1 foundation on noncommercial networks. Then qualify
+programmable V2 for commercial launch on Nodo's own Layer 1.
+[ADR 0017](spec/adr-0017-programmable-l1.md) and the
+[architecture review](architecture/programmable-l1.md) define the boundary.
+EVM is the preferred candidate pending evaluation. This planning decision
+opens no implementation phase and clears no safety gate.
+
 ## How this roadmap works
 
-- **Phases are strictly sequential.** Phase N+1 starts only when every item of phase N is resolved and the phase's exit gate is met. Lower phases are the layers that higher phases are built on, so fixing them later would force rework above them.
+- **Phases are strictly sequential.** Follow 0 through 9, then 9A, 9B, 9C, 9D and 10. Start a phase only after every earlier item and exit gate passes. Dependencies within a phase determine execution order. Reopen earlier gates for regressions.
 - **Resolved** means the fix is merged with a regression test and the documentation is updated. A design item is resolved by a written, reviewed decision in the specification. An item is never resolved by deleting a test or weakening a check.
 - **New problems** get the next free ID in the phase whose layer they affect. If that phase is already closed, the current phase's gate cannot close until the new item is fixed.
 - **Severity:**
@@ -31,8 +39,12 @@ All source locations below refer to the reviewed revision unless stated otherwis
 | 6 | Economics and validator accountability | Incentives depend on correct consensus, time, and stake rules. | Blocked by 5 |
 | 7 | Governance, treasury and protocol upgrades | Governance changes parameters and rules that Phases 1–6 define. | Blocked by 6 |
 | 8 | Keys, custody, RPC and node operations | Operators need a stable protocol before custody and runbooks can be finalized. | Blocked by 7 |
-| 9 | Public testnet and external audits | Only a complete system can be audited and run by independent operators. | Blocked by 8 |
-| 10 | Mainnet readiness | Launch only after everything above is proven. | Blocked by 9 |
+| 9 | V1 public testnet and external audits | Qualify native safety, stability, economics, recovery and scale. | Blocked by 8 |
+| 9A | V2 profile and specification | Select the engine and freeze the security and compatibility contract. | Blocked by 9 |
+| 9B | V2 execution, state and economics | Prove deterministic execution and native invariants together. | Blocked by 9A |
+| 9C | V2 network, clients and migration | Rehearse both upgrade and fresh genesis end to end. | Blocked by 9B |
+| 9D | V2 public qualification and audits | Test the integrated release independently under hostile load. | Blocked by 9C |
+| 10 | Commercial mainnet readiness | Launch with programmability available from the first user block. | Blocked by 9D |
 
 ## Audit of the implementation at `c5b788c`
 
@@ -365,17 +377,17 @@ phase gate. Each unresolved contradiction below blocks that gate.
   7.1 must enforce activation and replay on every validation path before v1
   is advertised or launched.
 
-- [x] **1.12 · Medium · Programmability is undecided.**
+- [x] **1.12 · Medium · Define the V1 execution boundary.**
   [ADR 0011](spec/adr-0011-fixed-function-v1.md) fixes v1 as a
   fixed-function L1 with exactly 13 transaction types, five typed governance
   actions and thirteen state domains. There is no VM, contract deployment,
-  arbitrary calldata execution, plugin fallback or user-defined storage at
-  launch. The `V1FixedFunctionPolicy` reference rejects unknown types,
-  noncanonical action shapes and extra bytes; its tests cover the closed
+  arbitrary calldata execution, plugin fallback or user-defined storage in
+  V1. The `V1FixedFunctionPolicy` reference rejects unknown types,
+  noncanonical action shapes and extra bytes. Its tests cover the closed
   registry. This closes the Phase 1 **decision**. The V1 codec has typed
   decoding. Items 2.1 and 3.12 must enforce the same closed dispatch in all
-  live execution paths before v1 activation. Any future VM requires a new
-  protocol version under 1.11, with separate metering, storage and review.
+  live execution paths before V1 activation. Programmable V2 requires a
+  separate rule set under 1.11 and must pass 9A–9D before commercial use.
 
 - [ ] **1.13 · High · V1 defines two proposer schedules.**
   **Reopened.** [Protocol V1](spec/protocol-v1.md) lines 555–566 and [ADR 0012](spec/adr-0012-proposer-selection.md) rank once per height and rotate through that order. Lines 628–635 instead update weighted priorities every round and normalize by the minimum. These can choose different signers after a failed round. Adopt one update, tie-break, fallback and rebase rule across normative text, `src/consensus/V1WeightedProposerSchedule.cpp`, model and vectors. Require identical schedules and post-height roots for unequal weights, skipped rounds and churn. Depends on 1.4. Blocks 1.16 and 4.8.
@@ -419,6 +431,10 @@ phase gate. Each unresolved contradiction below blocks that gate.
 **Goal:** implement the byte-level base defined in Phase 1. Every higher layer hashes, signs, and stores these bytes.
 
 - [ ] **2.1 · Critical · V1 codecs are isolated from admission and replay.**
+  The reference codec checks the V1 prefix, rule continuity and successor
+  version. Still require an authenticated schedule to reject a structurally
+  valid successor at the wrong height or with the wrong digest.
+
   **Reopened.** `src/serialization/V1CanonicalCodec.cpp:3925–4050` accepts a stage label but has no stage-specific state. It uses one supplied validator set for the parent QC, final QC, every historical offense and every snapshot QC. At an epoch change those sets can differ. The snapshot check at lines 2921–2970 recomputes a root and checks the final block ID without supplying the authenticated header linking them. Genesis encoding at lines 1292–1394 validates shapes without reconciling lot backing. The stage loop in `tests/serialization/V1CanonicalCodecTests.cpp:269` calls the same helper. The running node uses the distinct ADR 0016 profile.
   Define a typed verification context with pinned network, expected parent, authorized proposer, sets and rules by height, proven roots and stage-specific obligations. Require one version-selected validator on production, voting, finalization, storage, reload, import and sync. Preserve all 15 kinds, 13 transaction variants, five actions, 21 network messages and 13 state domains. Exercise the actual entry points with identical accepted and rejected inputs across key rotation, mixed historical sets and version boundaries. Keep signing and advertisement disabled until the downstream gates pass. Depends on 1.1, 1.9 and 1.16–1.17. Blocks 3.10, 4.8, 5.3 and 7.1.
 
@@ -657,6 +673,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   development fee split with the v1 full burn and checked supply update.
   Simulate units at mempool admission, apply per-sender quotas and evict by
   fee rate. Verify worst-case mandatory epoch work fits the block budget.
+  Run production, replay and import against the same bounded transition on
+  the same parent. Compare receipts, ordered changes and roots. A rejected
+  preview must publish nothing. Preserve this V1 oracle for later upgrades.
 
 - [ ] **3.13 · Medium · Pruning is undefined on a real store.**
   *Fix:* implement archive and pruned modes with the proofs each mode must keep (open item in [sync, pruning and snapshots](development/sync-pruning-snapshots.md)).
@@ -684,6 +703,11 @@ phase gate. Each unresolved contradiction below blocks that gate.
 - [ ] **3.17 · Critical · Bounded normal-node storage is not operational.**
   [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md) provides finalized checkpoints, full protocol snapshots, archive commitments and a crash-safe pruning planner. The normal runtime still replays every finalized block from genesis, keeps the whole chain in memory, and derives validator scores from old settlement blocks. The pruning engine therefore deliberately refuses to delete block bodies. A checkpoint bootstrap verifier and CLI check exist, but no verified snapshot is installed as the node's durable reload base.
   *Fix:* commit all replay-dependent state, including validator scores, at each checkpoint; install only a QC-verified, weak-subjectivity-anchored snapshot; persist a checkpoint base and bounded post-base block range atomically; reload and validate production, voting, RPC and reward settlement from that base; then enable body pruning only after verified distinct archive replicas and every retention floor. Test restart and crash injection after every deletion and a million-block bounded-memory run. Never remove the current safety blocker before these checks pass.
+
+  Exercise the pruning planner against verified retention inputs in an
+  isolated store. This cannot authorize V1 deletion without actual proofs.
+  Retain bodies whenever any proof or recovery condition is missing.
+  Test real provider settlement and recovery separately in 6.9 and 9B.4.
 
 - [ ] **3.18 · Critical · Canonical balances do not require a coin-lot ledger.**
   `src/core/StateTransitionPreview.cpp:208–211,434–437` and `src/core/TransactionExecutionRouter.cpp:173–193` make lot checks conditional. `src/node/ProtocolStateTransition.cpp:224–232,347–360` supplies no mandatory lot registry. `src/node/ProtocolDomainCodec.cpp:172–181` omits lots. The opt-in demonstrations in `tests/core/StateTransitionPreviewTests.cpp:581–665` do not establish live conservation.
@@ -857,6 +881,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
 - [ ] **6.4 · High · "Measurable protection work" is undefined.**
   *Fix:* define work metrics that a validator cannot generate by itself (votes included in QCs, finalized proposals, accepted evidence), use the authenticated 1.14 QC-participation counters, make the validator score a deterministic function of on-chain records, and cap rewards per epoch.
+  V1 issuance goes to the treasury as specified. Qualify any automatic
+  reward rule only in the separately versioned native experiment in 6.9.
 
 - [ ] **6.5 · High · No economic simulation or abuse analysis.**
   *Fix:* agent-based simulation of rewards, fees, slashing, stake splitting, cartel and censorship incentives, and treasury drain; publish the rationale for every parameter.
@@ -873,7 +899,17 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
 - [ ] **6.9 · Critical · Proof-of-Archival rewards are not part of canonical execution.**
   [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md) implements reference provider, challenge, proof, score, replication and capped reward calculations. Registrations, bonds, assignments, challenges and proof outcomes are not finalized transactions or committed protocol state; the runtime neither mints archival rewards nor accounts for them in supply audits. The current reward calculator accepts caller-provided tallies and must never be invoked for minting without replaying finalized evidence.
-  *Fix:* activate these objects through a versioned protocol upgrade; derive every challenge from a finalized seed and authenticated assignment; use the actual finalized proof inclusion height to prevent backdating; persist registry, bonds, challenge outcomes and closed-epoch summaries in the state root; derive rewards only from that replayed ledger, with one economic operator per segment, a bounded epoch allocation and supply-audit invariants. Test reorg/replay, Sybil splitting, forged/missing proofs, duplicate settlement and cap exhaustion.
+  *Fix:* specify and implement the complete native transition on an isolated
+  successor devnet with its own genesis, rule hash and test assets. Derive
+  each challenge from a finalized seed and authenticated assignment. Use
+  actual finalized inclusion heights to prevent backdating. Commit registry,
+  bonds, assignments, outcomes and closed-epoch summaries. Derive rewards
+  only from that replayed ledger, with one economic operator per segment, a
+  bounded allocation and supply audits. Test replay, Sybil splitting, forged
+  or missing proofs, duplicate settlement, cap exhaustion and restart.
+  Require independent block replay including actual settlement before exiting
+  Phase 6. V1 has no such transactions or payouts. Governed activation on a
+  separate rehearsal chain requires 7.1. Repeat integration under 9B.4.
 
 - [ ] **6.10 · Critical · The supply audit omits effective slashing burns.**
   `src/node/CanonicalSlashingTransition.cpp:141–164,405–447` caps cumulative slashing at bonded stake. `src/node/ProtocolTransactionDomainExecutor.cpp:399–431` applies the penalty to staking and validators without a corresponding supply debit. `src/node/RuntimeMonetaryValidation.cpp:157–178,214–231` counts fee and voluntary burns. Agreement with that calculation in `src/node/RuntimeBlockPipeline.cpp:438–443` cannot establish the V1 §3 live-lot invariant.
@@ -898,7 +934,12 @@ phase gate. Each unresolved contradiction below blocks that gate.
   finalized height in production, sync, snapshot import and light clients;
   retain historical codecs and evidence validation; halt signing on unknown
   rules. Rehearse reproducible releases, deterministic migrations, rollback
-  refusal and cancellation on a staged testnet before v1 activation.
+  refusal and cancellation on a staged testnet before public V1 activation.
+  Use the fixed-function successor rules from 6.9 on a separate chain.
+  Test cancellation through `A-2`, rejection at `A-1`, exact successor
+  commitments and refusal to sign at `A` without verified support.
+  Preserve a distinct V1 network for the programmable upgrade in 9C.1.
+  Never assign different rules to the same activated version on one chain.
 
 - [ ] **7.2 · Critical · Governance thresholds and voting power are not frozen by protocol.**
   `src/core/TransactionPayload.cpp:324–345` accepts proposal-supplied fractions and voting windows. `src/node/GovernanceExecutor.cpp:331–336,474–491,671–745` saves the total and evaluates the supplied thresholds. `src/node/ProtocolTransactionDomainExecutor.cpp:294–328,512–522` resolves the owner and voting weight from the mutable registry when voting. Voting power can diverge from the opening total.
@@ -971,50 +1012,204 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
 ---
 
-## Phase 9 — Public testnet and external audits
+## Phase 9 — V1 public testnet and external audits
 
-**Goal:** independent operators run the network under real conditions, and independent experts review the code.
+**Goal.** Qualify the fixed-function foundation with independent operators.
+Use test assets only. Require the V1 specification, genesis, parameters,
+threat model, BFT review and activation gates to pass before public use.
 
-- [ ] **9.1** Run a public testnet genesis ceremony with independent validators spread across operators, jurisdictions and hosting providers.
-- [ ] **9.2** Run a soak test of at least 90 days with scheduled chaos (validator crashes, partitions, upgrades) against published SLOs for finality latency and missed blocks.
+- [ ] **9.1** Run a public testnet genesis ceremony with independent validators spread across operators, jurisdictions and hosting providers. Publish the pinned V1 identity and retain a V1 network for 9C.1.
+- [ ] **9.2** Run a soak test of at least 90 days with scheduled chaos (validator crashes, partitions, upgrades) against published SLOs for finality latency and missed blocks. Execute the 7.1 fixed-function upgrade on a separate public rehearsal chain with independent operators. Publish both histories.
 - [ ] **9.3** Run an incentivized adversarial period and a bug bounty.
 - [ ] **9.4** Complete external audits of consensus, cryptography, P2P, state and storage, and economics. Publish the reports and dispositions. Require remediation and independent retest of every Critical and High issue. Document and approve residual lower-severity risks.
 - [ ] **9.5** Run continuous fuzzing (for example, OSS-Fuzz) on all decoders and state transitions.
-- [ ] **9.6** Measure throughput, block time, finality, sync time and hardware requirements on the public testnet.
+- [ ] **9.6** Measure throughput, block time, finality, sync time and hardware requirements on the public testnet. Predeclare limits for block validation, p95/p99 latency, state growth, checkpoint recovery and archive availability on minimum validator hardware. Include saturated blocks, validator churn and epoch boundaries.
 
-**Exit gate:**
+**Exit gate**
 - Publish the tested commit, network profile, genesis hash, operator distribution, raw results, unresolved findings and independent reproductions for 9.1–9.6. Exclude synthetic fixtures and local-only runs from public testnet measurements.
-- No Critical or High finding is open.
-- The testnet met its SLOs for 90 consecutive days.
-- At least one upgrade has been executed on the testnet.
+- No Critical or High finding is open. Independent replay agrees on roots, supply, evidence and live obligations.
+- The V1 testnet met its SLOs for 90 consecutive days and the 9.2 public upgrade succeeded. No VM implementation starts before this gate.
 
 ---
 
-## Phase 10 — Mainnet readiness
+## Phase 9A — V2 profile and specification
 
-**Goal:** launch only when every earlier gate is met.
+**Goal.** Select a programmable execution model and publish a testable V2
+contract. All items require the Phase 9 exit gate. The
+[architecture review](architecture/programmable-l1.md) defines the questions
+and candidate models. None of them is an activated rule.
 
-- [ ] **10.1** Define the mainnet network profile. Today `NetworkProfileRegistry` rejects `mainnet` and no profile exists; build it from the Phase 6 and Phase 7 parameters.
-- [ ] **10.2** Run the mainnet genesis ceremony and publish the genesis document.
-- [ ] **10.3** Prepare the launch checklist, go/no-go criteria, halt and rollback procedures, and disaster recovery.
-- [ ] **10.4** Complete a legal and compliance review of the token and the treasury.
-- [ ] **10.5** Give final approval only when all of the following are true:
-  - external audits are complete;
-  - independent validators run the network;
-  - economic parameters are stable;
-  - production custody is in place;
-  - the governance and treasury emergency processes are documented;
-  - state replay is deterministic;
-  - release and rollback procedures exist;
-  - disaster recovery has been rehearsed.
+- [ ] **9A.1 · Critical · Select the execution profile.** Compare EVM first,
+  deterministic WebAssembly and a custom engine under identical security,
+  interoperability, performance and maintenance criteria. Publish reference
+  hardware, workloads, pass thresholds, licensing and dependency risks.
+  Record an ADR with the selected fork, features, disabled operations, host
+  capabilities, maintenance policy and measurable reasons for each deviation.
+  An alternative to EVM requires a superseding ADR. Depends on 0.5, 8.5 and 9.6.
+- [ ] **9A.2 · Critical · Freeze semantics and trust boundaries.** Depends
+  on 9A.1. Publish versioned genesis, signatures, identifiers, transaction
+  envelopes, mixed block order, environment, gas and native quotas, state
+  commitments, receipts, logs, proof formats and validation error priority.
+  Specify one deterministic migration and historical dispatch under 1.11.
+  Model isolation, reentrancy, replay, censorship, resource exhaustion and
+  governance attacks. Specify exactly what a contract can read and write.
+- [ ] **9A.3 · Critical · Specify monetary and protection invariants.** Depends
+  on 9A.2, 3.16, 3.18 and Phase 6. Select denomination, reserve and withdrawal
+  semantics, fee distribution, dust, implicit value sinks, overflow and
+  growth pricing. Model worst-case fragmentation and abuse. Prove
+  conservation for all success,
+  failure and migration paths. Bind protection and archival budgets to
+  authenticated work. Prohibit contract authority over native privileges.
+- [ ] **9A.4 · High · Publish conformance and compatibility plans.** Depends
+  on 9A.2–9A.3. Version the API and token matrix, wallet and explorer
+  expectations, positive and negative vectors, attack corpus, supported
+  platforms, independent oracle and audit scope. Pin every upstream fixture
+  and tool. Include both fresh genesis and V1 upgrade inputs.
 
-### After mainnet
+**Exit gate.** Independent protocol, economics and security reviewers approve
+a complete specification, threat model, conformance fixtures and numerical
+budgets. Resolve every consensus ambiguity and blocking finding before
+implementation. Publish immutable artifacts and review decisions.
 
-These tracks start only if Phase 1 decided they are not needed at launch:
+---
 
-- optional programmability only through a later protocol version with a
-  complete VM, metering, contract-state and migration specification (1.12);
-- performance (parallel execution, larger validator sets with aggregated signatures).
+## Phase 9B — V2 execution, state and economics
+
+**Goal.** Implement the approved profile behind the V2 rules only. All
+items require 9A and the build, sanitizer and provenance gates of 0.5,
+0.12 and 8.5.
+
+- [ ] **9B.1 · Critical · Isolate and meter execution.** Implement canonical
+  decoding, signatures, nonces, the versioned engine, precompiles, bounded
+  host access and nested rollback. Meter computation, memory, I/O, state,
+  proofs and logs. Exercise depth and size limits, gas exhaustion, traps,
+  malicious code and engine failures. Verify no native privilege escape.
+- [ ] **9B.2 · Critical · Commit one transition.** Depends on 9B.1 and
+  3.6–3.19. Enforce deterministic order, reserved system work and atomic
+  state, code, storage, receipt and log commitments. Verify proofs, pruning
+  and crash recovery against full reconstruction. Compare producer, voter,
+  importer and replay at maximum limits including reverted calls.
+- [ ] **9B.3 · Critical · Reconcile native money and tokens.** Depends on
+  9B.2 and 9A.3. Validate backing, conversion, burns, refunds, tips and
+  lot lineage with an independent supply auditor. Exercise fungible,
+  non-fungible and multi-token contracts, malicious callbacks, duplicate
+  withdrawals and spoofed events. Reject double counting and unauthorized
+  minting under every execution outcome.
+- [ ] **9B.4 · Critical · Integrate native protection.** Depends on 9B.3,
+  6.4, 6.9 and 7.2–7.5. Reproduce finalized evidence, penalties, governance,
+  treasury, issuance and archival settlement with VM load. Verify timely
+  retrieval by distinct bonded operators, recoverability and bounded budgets
+  for executable history. Document the limits of physical replica claims.
+  Test proof withholding, fraudulent work, storage churn and starvation.
+
+**Exit gate.** Two independently implemented transitions agree on every
+specified acceptance, rejection, fee, write, receipt and root. Pass pinned
+upstream suites for all claimed features, adversarial differential fuzzing,
+cross-platform CI and worst-case resource budgets. Retain all V1 replay
+fixtures and publish discrepancies and resolutions. No open Critical or High
+finding or unexplained divergence.
+
+---
+
+## Phase 9C — V2 network, clients and migration
+
+**Goal.** Verify the full release through real nodes, clients and operators.
+All items require 9B. Use noncommercial assets throughout.
+
+- [ ] **9C.1 · Critical · Rehearse V1 to V2.** Depends on 3.15, 7.1 and
+  9.1. Execute the governed transition on the retained V1 chain with the
+  exact boundary QC and published migration digest. Test cancellation,
+  unsupported clients, interrupted writes, invalid roots, snapshot restore,
+  mempool revalidation, historical evidence and pending liabilities.
+  Compare upgraded, replayed and restored stores at each boundary.
+- [ ] **9C.2 · Critical · Qualify the network and storage paths.** Depends
+  on 9C.1 and Phase 5. Exercise version negotiation, gossip, fee admission,
+  maximum blocks, proposals, evidence, QC-anchored sync, light proofs and
+  pruning. Reconstruct contract state from archives after losing a node.
+  Test mixed versions, data withholding and malicious checkpoints.
+- [ ] **9C.3 · High · Deliver interoperable clients.** Depends on 9C.2 and
+  Phase 8. Verify the published RPC subset, chain IDs, signing, fee estimates,
+  simulations, event indexes and SDKs with independent wallets and explorers.
+  Verify finality and proof semantics. Bound expensive reads under load
+  without stalling consensus. Keep signing and administration isolated.
+- [ ] **9C.4 · Critical · Rehearse a fresh V2 genesis.** Depends on 9C.1–9C.3.
+  Use production-equivalent rules and limits with distinct test identities.
+  Reproduce the allocation, key ceremony, initial roots, first deployment,
+  calls, token transfers, archival recovery and later governed upgrade.
+  Reject wrong-network signatures, checkpoints and stores. Verify no test
+  allocation or provisioned operator key is reused for commercial genesis.
+
+**Exit gate.** Independent operators reproduce both paths from signed,
+reproducible releases. Publish the migration witness, recovery logs, client
+matrix, proofs, SBOM and release digests. Every tested crash recovers
+atomically. No rollback of finalized history or unresolved release blocker.
+
+---
+
+## Phase 9D — V2 public qualification and audits
+
+**Goal.** Produce independent evidence for the integrated programmable
+release. All items require 9C. V1 results cannot substitute for these runs.
+
+- [ ] **9D.1 · Critical · Run an independent public V2 testnet.** Apply
+  the operator, measurement and adversarial testing criteria of 9.1–9.6 to
+  a fresh V2 testnet with independent validators and archive providers.
+  Require 90 consecutive days within the 9A budgets on unchanged candidate
+  rules. Rehearse subsequent upgrades on a separate V2 network. Exercise
+  sustained mixed load, worst-case gas and storage, churn, partitions,
+  recovery, proof deadlines and adversarial contracts. Publish
+  raw time series, operator distribution and hardware profiles.
+- [ ] **9D.2 · Critical · Audit the exact release.** Commission independent
+  reviews of consensus, cryptography, P2P, VM and host, gas, monetary
+  backing, token interfaces, native protection, governance, state and
+  migrations, RPC, custody and supply chain. Run continuous fuzzing and a
+  public bounty. Publish reports, fixes, independent retests and residual
+  risk decisions tied to immutable builds.
+- [ ] **9D.3 · Critical · Reproduce and freeze the candidate.** Depends on
+  9D.1–9D.2. Independently reproduce builds, full replay, supply audits,
+  archive restoration, upgrade and genesis results. Map every requirement
+  to a test, result, digest and reviewer. Document incident drills and
+  operator sign-off.
+
+**Exit gate.** All specified tests, SLOs and independent reviews pass.
+No open Critical or High finding, unexplained divergence, missing history
+or unreviewed change. Approve lower risks explicitly. Reopen affected gates
+for changes. Material changes to rules, execution, storage, limits or
+security require renewed audits and a fresh 90-day qualification.
+
+---
+
+## Phase 10 — Commercial mainnet readiness
+
+**Goal.** Launch a fresh programmable V2 network only after 9D. Keep
+`mainnet` locked while preparing the reviewed profile. Execute 10.2 last.
+
+- [ ] **10.1** Define and independently reproduce the mainnet profile from
+  the qualified V2 rules, approved Phase 6 and 7 parameters and unique new
+  network identities. Compare every difference from the audited candidate.
+  Verify initial supply, stake backing, treasury, gas, protection and archival
+  budgets. Return material changes to 9D.
+- [ ] **10.2** After 10.5 approval, conduct the independent mainnet genesis
+  ceremony. Publish the signed document, hashes, initial commitments,
+  validators, release artifacts and proofs. Verify deployment and calls are
+  enabled from the first user block. Import no test assets or keys.
+- [ ] **10.3** Rehearse go/no-go, halt, disaster recovery, safe pre-activation
+  cancellation and forward repair after finality. Require production remote
+  signing, custody controls and tested governance and treasury emergency
+  procedures. Recovery must preserve finalized history.
+- [ ] **10.4** Complete legal and compliance review of the token, treasury,
+  contract platform, custody and launch procedures.
+- [ ] **10.5** Require recorded go/no-go approval after 10.1, 10.3 and 10.4.
+  Verify all prior phase evidence against the exact release, independent
+  validator and archive readiness, deterministic replay, stable economics,
+  audit closure and disaster recovery. No waiver can replace programmable
+  execution, public testing or independent audits.
+
+**Exit gate.** Publish approvals and ceremony evidence. Independent operators
+must agree on genesis and verify the initial finalized state with programmable
+execution available. Further optimizations such as parallel execution or
+larger validator sets must preserve the qualified behavior and follow the
+protocol upgrade process when consensus rules change.
 
 ---
 
@@ -1035,9 +1230,11 @@ These facilities exist in the development profile. The open integration and safe
 
 ## Non-goals until the mainnet gate
 
-Nodo must not claim or enable any of the following before Phase 10 is complete:
+Only the approved Phase 10 ceremony may establish the production network.
+Keep public use and real value disabled until its exit checks pass. Until
+then Nodo must not claim or enable any of the following:
 
-- production mainnet;
+- public commercial operation;
 - real treasury value;
 - custody of user funds;
 - permissionless public validator onboarding without safety gates;

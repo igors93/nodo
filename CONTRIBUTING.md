@@ -63,7 +63,8 @@ assertions when updating a command.
 - Do not remove protocol validation, P2P validation, storage validation, treasury validation, governance validation, or security gates.
 - Do not create fake transports, fake approvals, fake governance, or fake evidence in production code.
 - Keep comments in English and use them only when they clarify non-obvious behavior.
-- Keep mainnet blocked unless production readiness has been explicitly achieved and reviewed.
+- Preserve the [closed V1 transaction and governance registries](docs/spec/adr-0011-fixed-function-v1.md). V1 is for noncommercial testing only.
+- Keep mainnet blocked until programmable V2 passes independent public testing, external audits and the [Phase 10 release gate](docs/roadmap.md).
 
 ## Review Expectations
 

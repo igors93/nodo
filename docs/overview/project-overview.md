@@ -15,9 +15,13 @@ Nodo is an experimental blockchain foundation for:
 - localnet and testnet-candidate operation.
 
 The [development node](../status.md) runs its own binary protocol.
-The [V1 contract](../spec/protocol-v1.md) defines a future protocol.
-The goals below include work still open in the [roadmap](../roadmap.md),
-especially voting safety, coin-lot backing, treasury authorization and recovery.
+[Protocol V1](../spec/protocol-v1.md) limits execution to fixed operations
+so the project can stabilize voting, coin-lot backing, treasury authorization
+and recovery on noncommercial test networks.
+
+The [roadmap](../roadmap.md) requires programmable V2 for commercial launch.
+Independent operators must test V2 on a public testnet and external auditors
+must review it before the project can approve a fresh mainnet genesis.
 
 ## What Nodo is not yet
 

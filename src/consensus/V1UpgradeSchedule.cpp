@@ -109,12 +109,14 @@ std::optional<V1UpgradeSchedule::Rules> V1UpgradeSchedule::schedule(
 bool V1UpgradeSchedule::cancelPending(std::uint64_t executionHeight,
                                       std::uint64_t activationHeight,
                                       const Digest &ruleSetHash) {
-  if (executionHeight == 0 || executionHeight <= m_lastMutationHeight) {
+  // A-1 already commits the next rules, even before that block is finalized.
+  if (executionHeight == 0 || executionHeight <= m_lastMutationHeight ||
+      activationHeight <= executionHeight ||
+      activationHeight - executionHeight <= 1) {
     return false;
   }
   for (auto it = m_upgrades.rbegin(); it != m_upgrades.rend(); ++it) {
-    if (!it->canceled && it->activationHeight > executionHeight &&
-        it->activationHeight == activationHeight &&
+    if (!it->canceled && it->activationHeight == activationHeight &&
         it->rules.hash == ruleSetHash) {
       it->canceled = true;
       m_lastMutationHeight = executionHeight;

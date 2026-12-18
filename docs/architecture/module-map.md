@@ -28,6 +28,9 @@ The node layer connects the protocol components to storage and transport.
 The standalone `consensus` directory has no dependency on `node` headers.
 The daemon and `node/consensus` supply the runtime-facing adapters. The
 [architecture overview](architecture-overview.md) traces those calls.
+The [V1 and V2 boundary review](programmable-l1.md#what-v1-must-preserve)
+identifies which modules need version-aware validation, atomic state or
+bounded reads as the fixed-function foundation is completed.
 
 `crypto::taggedHash` in [Hash256.cpp](../../src/crypto/Hash256.cpp) hashes
 domain-separated bytes. `economics::MonetaryPolicy` holds monetary settings,

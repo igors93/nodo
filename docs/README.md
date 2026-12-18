@@ -3,7 +3,9 @@
 Nodo is an experimental C++20 blockchain protocol foundation focused on verifiable protection, auditable economics, controlled treasury execution, governance evidence, and rebuildable state.
 
 Use the [current status](status.md#compatibility) and operating guides
-for the development binary. V1 and its ADRs define a target protocol.
+for the development binary. V1 defines the fixed-function foundation.
+The [V2 architecture review](architecture/programmable-l1.md) covers
+programmable execution and the requirements for commercial launch.
 The [roadmap](roadmap.md) tracks gaps between the target and the runtime.
 Nodo is unsuitable for production custody, public mainnet or real treasury value.
 
@@ -38,6 +40,7 @@ Start here if you are new to the project:
 ### Architecture
 
 - [Architecture overview](architecture/architecture-overview.md)
+- [From fixed functions to a programmable Layer 1](architecture/programmable-l1.md)
 - [Module map](architecture/module-map.md)
 - [Incremental state commitment](architecture/incremental-state-commitment.md)
 - [Storage and reload](architecture/storage-and-reload.md)
@@ -62,6 +65,7 @@ Start here if you are new to the project:
 - [Bounded storage and Proof of Archival](spec/adr-0014-bounded-storage-and-proof-of-archival.md)
 - [Consensus formal model decision](spec/adr-0015-consensus-formal-model.md)
 - [Runtime binary profile](spec/adr-0016-runtime-binary-profile.md)
+- [Programmable Layer 1 and commercial launch](spec/adr-0017-programmable-l1.md)
 - [Protocol overview](protocol/protocol-overview.md)
 - [Consensus](protocol/consensus.md)
 - [Blocks and finalization](protocol/blocks-and-finalization.md)

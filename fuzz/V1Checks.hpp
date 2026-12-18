@@ -86,9 +86,22 @@ inline void checkV1Rules(const V1::BlockBody &body) {
 }
 
 inline void checkV1Rules(const V1::Header &header) {
-  require(header.time > 0 && header.protocolVersion > 0 &&
-              header.nextProtocolVersion >= header.protocolVersion,
-          "v1 header", "time or protocol version is out of range");
+  constexpr const char *kName = "v1 header";
+  require(header.time > 0 && header.protocolVersion == 1 &&
+              header.ruleSetHash != V1::Digest{},
+          kName, "invalid time or active rules");
+  require((header.nextProtocolVersion == 1 &&
+           header.nextRuleSetHash == header.ruleSetHash) ||
+              (header.height > 0 && header.nextProtocolVersion == 2),
+          kName, "invalid next rules");
+  require(header.height != 0 || header.parentId == V1::Digest{},
+          kName, "genesis has a parent");
+  require(header.height > 1 || header.parentQcHash == V1::Digest{},
+          kName, "genesis and height 1 have no parent QC");
+}
+
+inline void checkV1Rules(const V1::SignedProposalHeader &proposal) {
+  checkV1Rules(proposal.header);
 }
 
 inline void checkV1Commitments(const V1::Header &header,

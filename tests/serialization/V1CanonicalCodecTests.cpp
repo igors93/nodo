@@ -339,6 +339,55 @@ void testPublishedFourteenKindAndHandshakeVectors() {
           "SignedPeerRecord signature must verify");
 }
 
+void testHeaderRuleCommitments() {
+  Codec::Header genesis;
+  genesis.chainId = "test";
+  genesis.time = 1;
+  genesis.ruleSetHash = filledDigest(0x91);
+  genesis.nextRuleSetHash = genesis.ruleSetHash;
+  require(Codec::decodeHeader(Codec::encodeHeader(genesis)) == genesis,
+          "genesis must retain its v1 rules");
+
+  auto invalid = genesis;
+  invalid.parentId = filledDigest(0x11);
+  require(rejects([&] { (void)Codec::encodeHeader(invalid); }),
+          "genesis must not have a parent");
+  invalid = genesis;
+  invalid.parentQcHash = filledDigest(0x12);
+  require(rejects([&] { (void)Codec::encodeHeader(invalid); }),
+          "genesis must not have a parent QC");
+
+  auto boundary = genesis;
+  boundary.nextProtocolVersion = 2;
+  boundary.nextRuleSetHash = filledDigest(0x92);
+  require(rejects([&] { (void)Codec::encodeHeader(boundary); }),
+          "genesis cannot announce a protocol upgrade");
+  boundary.height = 3456;
+  boundary.parentId = filledDigest(0x11);
+  boundary.parentQcHash = filledDigest(0x12);
+  const auto encoded = Codec::encodeHeader(boundary);
+  require(Codec::decodeHeader(encoded) == boundary,
+          "the last v1 header can commit to version 2");
+
+  // The independent conformance corpus checks the corresponding wire inputs.
+  invalid = boundary;
+  invalid.protocolVersion = 2;
+  invalid.ruleSetHash = boundary.nextRuleSetHash;
+  require(rejects([&] { (void)Codec::encodeHeader(invalid); }),
+          "a v1 prefix cannot carry an active v2 header");
+  invalid = boundary;
+  invalid.nextProtocolVersion = 3;
+  require(rejects([&] { (void)Codec::encodeHeader(invalid); }),
+          "a v1 header cannot skip a version");
+  invalid.nextProtocolVersion = 1;
+  require(rejects([&] { (void)Codec::encodeHeader(invalid); }),
+          "a changed rule hash requires a new version");
+  invalid = boundary;
+  invalid.ruleSetHash = {};
+  require(rejects([&] { (void)Codec::encodeHeader(invalid); }),
+          "an active v1 rule hash cannot be zero");
+}
+
 void testValidatorKeyRotation() {
   using Stage = Codec::PipelineStage;
   const auto vectors = parseTopLevelVectors(
@@ -868,6 +917,7 @@ int main() {
       }
     };
     run("published vectors", testPublishedFourteenKindAndHandshakeVectors);
+    run("header rule commitments", testHeaderRuleCommitments);
     run("validator key rotation", testValidatorKeyRotation);
     run("transaction payloads and governance actions",
         testAllThirteenTransactionPayloadsAndFiveGovernanceActions);

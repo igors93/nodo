@@ -88,6 +88,13 @@ protocol v1 sections 4–6.
 
 ### Proposal commitment and equivocation evidence
 
+Every kind 3 header, including a nested header, uses the active version of
+its V1 container. Its current hash must be nonzero. An unchanged version
+retains the hash. Only a positive height may announce version 2. Genesis
+has zero parent and parent QC hashes. Decoding these fields does not prove
+the successor commitment. Verify both rule pairs against the finalized
+schedule under [ADR 0010](adr-0010-protocol-upgrades.md) before acceptance.
+
 In kind 15, `header_bytes` holds the canonical kind 3 field bytes without
 the top-level prefix. Its length and the exact number of zero bytes that
 follow are determined by the header encoding. The bytes and zero padding

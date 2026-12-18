@@ -128,14 +128,21 @@ vector digest and no migration, `rule_set_hash` is
 
 With genesis `L=10`, an upgrade executed at height 12 is in epoch 1 and
 cannot activate before height 61 (epoch 6). Heights 21–60 are the four
-complete intervening epochs. Header 59 commits current/next version 1;
+complete intervening epochs. Header 59 commits current/next version 1,
 header 60 commits current version 1 and next version 2 with the exact new
-rule hash; header 61 uses version 2. Height 60, 51, a skipped version or a
-second pending action is invalid. If a governed cancellation executes at
-height 60 before header finalization, header 60 instead commits version 1
-for both current and next, and height 61 remains version 1. Cancellation at
-height 61 is too late. These are consensus arithmetic fixtures independent
+rule hash and header 61 uses version 2. Activation at 60 or 51, a skipped
+version or a second pending action is invalid. Height 59 (`A-2`) is the
+last possible cancellation in this arithmetic fixture. If canceled then,
+header 60 commits version 1 for both current and next and 61 remains on
+version 1. Cancellation at 60 (`A-1`) or later fails even during execution
+of the boundary block. These are consensus arithmetic fixtures independent
 of governance signatures and the synthetic object bytes above.
+
+The [conformance corpus](v1-conformance-vectors.json) includes negative
+header fixtures for an active V2 inside V1, a zero current rules hash,
+same-version substitution, skipped versions and genesis with a parent,
+parent QC or upgrade. A structurally valid V1 announcement of version 2
+still requires the exact hash and activation boundary from finalized history.
 
 ## Weighted proposer vectors
 

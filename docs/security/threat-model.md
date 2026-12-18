@@ -63,6 +63,19 @@ This is a review checklist. See the [security model](security-model.md) for curr
 - parameter changes outside safe limits
 - historical validation using a different fee from live execution.
 
+## Programmable V2 review scope
+
+These are required test scenarios for [Phases 9A–9D](../roadmap.md).
+Neither the development node nor V1 executes contracts.
+
+| Threat | Required evidence |
+| --- | --- |
+| Engine divergence, host escape or unmetered work | Independent replay across architectures, bounded host capabilities, fuzzing and worst-case block measurements |
+| Reentrant withdrawal, fee rounding or forged token events | Nested rollback tests and independent reserve, lot and supply reconciliation |
+| Replay across signing domains or a substituted upgrade | Wrong-network vectors, boundary QC checks, unsupported-client halt and crash recovery |
+| State exhaustion, withheld code or archival starvation | Recovery from verified history and proof deadlines under saturated VM, RPC and sync load |
+| Contract control of native privileges | Negative calls against staking, slashing, protection rewards, governance, treasury and key access |
+
 ## Out of scope today
 
 The current repository does not yet claim production defense against nation-state actors, fully permissionless mainnet economics, or real-value custody risk.

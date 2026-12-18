@@ -28,7 +28,9 @@
 
 Nodo is an experimental C++20 blockchain protocol foundation focused on making security work measurable, state auditable, economics controlled, and finalized history rebuildable.
 
-The current repository is not a production mainnet. It contains a working localnet runtime, testnet-candidate foundations, strict storage/reload checks, P2P transport foundations, treasury execution evidence, governance vote evidence, and extensive tests. Mainnet remains intentionally blocked until custody, networking, economics, storage, and operational safety have been audited and hardened.
+The goal is a **programmable Layer 1** with native Proof of Protection, Proof of Archival, governance and auditable monetary rules. First, qualify a fixed-function V1 on noncommercial networks. Commercial mainnet requires a tested, independently audited V2 with contract deployment and execution available from the first user block. [EVM compatibility](docs/architecture/programmable-l1.md#execution-profile-selection) is the preferred option pending evaluation.
+
+The repository currently provides a development runtime with localnet, testnet-candidate tooling, P2P transport, storage and replay checks, and governance and treasury evidence. Mainnet is blocked. The node does not run smart contracts.
 
 ## Why Nodo
 
@@ -73,6 +75,7 @@ See [Proof of Protection](docs/overview/proof-of-protection.md) for the deeper m
 
 See [current capabilities and compatibility](docs/status.md) for operating limits.
 The [V1 specification](docs/spec/protocol-v1.md) describes a future incompatible protocol.
+[ADR 0017](docs/spec/adr-0017-programmable-l1.md) explains the transition to V2 and the fresh commercial genesis.
 
 ## Quick Start
 
@@ -184,8 +187,10 @@ The roadmap orders every known problem, from the engineering base up to mainnet,
 | 6 | Economics and validator accountability: genesis-defined monetary policy, correct time base, stake windows, simulations. |
 | 7 | Governance, treasury and protocol upgrades. |
 | 8 | Keys, custody, RPC and node operations. |
-| 9 | Public testnet and external audits. |
-| 10 | Mainnet readiness. |
+| 9 | Fixed-function V1 public testnet, scalability and external audits. |
+| 9A–9B | V2 specification, engine selection, execution, state and monetary integrity. |
+| 9C–9D | V2 integration, migration, public testing and independent audits. |
+| 10 | Commercial mainnet readiness with programmable V2. |
 
 The current phase is Phase 0. See [docs/roadmap.md](docs/roadmap.md) for every item, its evidence in the code, and the exit criteria of each phase.
 

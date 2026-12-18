@@ -4,6 +4,17 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### Protocol direction and V1 checks
+
+- [ADR 0017](docs/spec/adr-0017-programmable-l1.md) requires a programmable
+  V2 for commercial launch after full fixed-function V1 qualification.
+  [Phases 9A–9D](docs/roadmap.md) cover selection, implementation,
+  integration and independent testing. EVM support remains under evaluation.
+- The V1 reference schedule rejects cancellation at the last old-rule
+  height. The codec rejects inconsistent header versions, in-place changes
+  to the rules and invalid genesis parents. Valid V1 encodings and the
+  development network and storage versions are unchanged.
+
 ### Build inputs
 
 - Native dependency archives now have a [reviewed lock](cmake/dependencies.lock.json).
@@ -110,7 +121,7 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 - **V1 programmability is explicitly fixed-function.**
   [ADR 0011](docs/spec/adr-0011-fixed-function-v1.md) closes transaction,
   governance-action and state-domain registries, with no VM, arbitrary code
-  execution or contract storage at launch. A checked payload-shape reference
+  execution or contract storage in V1. A checked payload-shape reference
   rejects unknown types, extra bytes and unlisted actions. The v1 typed
   decoder is implemented; live execution dispatch remains a Phase 3 gate.
 - **V1 protocol upgrades have a height-gated design contract and checked

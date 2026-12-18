@@ -1550,10 +1550,25 @@ bool V1CanonicalCodec::verifyTransactionSignature(const Transaction &tx) {
 
 std::vector<unsigned char>
 V1CanonicalCodec::encodeHeaderPayload(const Header &header) {
-  if (header.protocolVersion == 0 ||
-      header.nextProtocolVersion < header.protocolVersion || header.time <= 0) {
+  if (header.protocolVersion != V1EncodingPrimitives::kVersion ||
+      isZeroDigest(header.ruleSetHash) || header.time <= 0) {
     throw std::invalid_argument(
-        "header requires valid protocol versions and positive time");
+        "v1 header requires version 1, a nonzero rule hash and positive time");
+  }
+  // ADR 0010. The finalized schedule must authenticate both commitments
+  // and the activation height separately.
+  if (header.nextProtocolVersion == header.protocolVersion) {
+    if (header.nextRuleSetHash != header.ruleSetHash) {
+      throw std::invalid_argument(
+          "unchanged header version requires the same rules");
+    }
+  } else if (header.height == 0 || header.nextProtocolVersion != 2U) {
+    throw std::invalid_argument("invalid v1 header version transition");
+  }
+  if (header.height == 0 &&
+      (!isZeroDigest(header.parentId) || !isZeroDigest(header.parentQcHash))) {
+    throw std::invalid_argument(
+        "genesis header must have zero parent and QC hashes");
   }
   if (header.height == 1U && !isZeroDigest(header.parentQcHash)) {
     throw std::invalid_argument(

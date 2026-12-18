@@ -8,12 +8,18 @@
 | Network protocol | [config::kProtocolVersion](../../include/config/ProtocolVersion.hpp) identifies the development wire protocol. |
 | Runtime binary objects | [ObjectCodec](../../include/serialization/ObjectCodec.hpp) uses the `NODO` prefix, profile version 0 and a kind tag. [ADR 0016](../spec/adr-0016-runtime-binary-profile.md) includes the signed proposal header and PREVOTE certificate extensions. |
 | Stored data | [StorageSchemaVersion](../../src/storage/StorageSchemaVersion.cpp) defines directory compatibility. Individual artifacts and [key files](../security/key-management.md) also have format identifiers. |
-| Target protocol | [Protocol V1](../spec/protocol-v1.md) and [ADR 0008](../spec/adr-0008-canonical-binary.md) use binary version 1. The V1 codec, reference models and vectors are separate from the running node. |
+| Fixed-function V1 | [Protocol V1](../spec/protocol-v1.md) and [ADR 0008](../spec/adr-0008-canonical-binary.md) use binary version 1. The V1 codec, reference models and vectors are separate from the running node. V1 is for noncommercial test networks only. |
+| Programmable V2 | Planned protocol for commercial genesis. The Ethereum Virtual Machine (EVM) is the preferred candidate pending evaluation. |
 
 A software release number does not establish wire or disk compatibility.
 An object version alone cannot identify a compatible network. Use the
 configured protocol, chain and genesis together. The development runtime
 uses BLS validator signatures. V1 specifies Ed25519 consensus signatures.
+
+The [upgrade rules](../spec/adr-0010-protocol-upgrades.md) govern a
+V1-to-V2 transition on a test network. Commercial mainnet requires a
+fresh V2 genesis with its own network identity after independent public
+testing, audits and [launch approval](../roadmap.md).
 
 ## Protocol objectives
 

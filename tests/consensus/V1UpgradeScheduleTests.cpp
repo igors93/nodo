@@ -64,12 +64,18 @@ void testActivationBoundaryAndNotice() {
           "only the authorized next version can be scheduled");
   require(!schedule->schedule(13, 71, 2, filled(0x11), filled(0x22), {}),
           "two simultaneous pending upgrades must fail");
+  require(!schedule->cancelPending(60, 61, next->hash) &&
+              !schedule->cancelPending(61, 61, next->hash) &&
+              !schedule->cancelPending(62, 61, next->hash),
+          "the last old block and later blocks cannot cancel activation");
   const auto before = schedule->headerRules(59);
   const auto boundary = schedule->headerRules(60);
   const auto after = schedule->headerRules(61);
   require(before && boundary && after &&
               before->current.version == 1 && before->next.version == 1 &&
               boundary->current.version == 1 && boundary->next.version == 2 &&
+              boundary->next.hash == next->hash &&
+              after->current.hash == next->hash &&
               after->current.version == 2 && after->next.version == 2,
           "the old-rule boundary must commit the exact next rules");
   require(!schedule->headerRules(std::numeric_limits<std::uint64_t>::max()),
@@ -87,8 +93,8 @@ void testCancellationAndHistoricalReplay() {
   require(!schedule->cancelPending(13, 71, ruleHash) &&
               !schedule->cancelPending(14, 61, filled(0x99)) &&
               !schedule->cancelPending(12, 61, ruleHash) &&
-              schedule->cancelPending(60, 61, ruleHash),
-          "cancellation must target the exact pending entry before activation");
+              schedule->cancelPending(59, 61, ruleHash),
+          "the last legal cancellation targets the exact plan at A-2");
   require(schedule->headerRules(60)->next.version == 1 &&
               schedule->activeAt(61).version == 1 &&
               !schedule->cancelPending(61, 61, ruleHash),
@@ -114,6 +120,15 @@ void testOverflow() {
   require(schedule && !schedule->earliestActivationHeight(1) &&
               !schedule->schedule(1, 2, 2, filled(0x11), filled(0x22), {}),
           "epoch arithmetic overflow must reject a plan before state mutation");
+  constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
+  auto last = V1UpgradeSchedule::create(1, filled(0x33));
+  require(last.has_value(), "one-block epochs must be valid");
+  const auto next =
+      last->schedule(1, maximum, 2, filled(0x11), filled(0x22), {});
+  require(next && !last->cancelPending(maximum, maximum, next->hash) &&
+              !last->cancelPending(maximum - 1, maximum, next->hash) &&
+              last->cancelPending(maximum - 2, maximum, next->hash),
+          "the cancellation cutoff must hold at the height limit");
 }
 
 void testCanceledHeightIsNeverReused() {

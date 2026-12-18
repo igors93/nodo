@@ -31,7 +31,8 @@ Important areas include:
 
 ## Current Security Status
 
-- Mainnet is blocked.
+- V1 is limited to fixed operations on noncommercial test networks.
+- Mainnet remains blocked. A fresh commercial genesis requires public testing of programmable V2 by independent operators, independent security audits and [Phase 10 approval](docs/roadmap.md).
 - Localnet keys are not production custody.
 - Testnet-candidate is still being hardened.
 - No external audit is claimed.

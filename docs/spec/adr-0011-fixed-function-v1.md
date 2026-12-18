@@ -7,17 +7,18 @@ and Phase 3 still require the full v1 contract in live execution.
 
 ## Decision
 
-Nodo v1 is a fixed-function ledger. Mainnet v1 does not require a virtual
-machine, smart-contract deployment, arbitrary bytecode, scripts, programmable
-accounts or user-defined state transitions. The only user transactions are the
-13 numbered types in protocol v1 section 4. The only governance actions are
+Nodo v1 is a fixed-function ledger for noncommercial qualification.
+It forbids virtual machines, smart-contract deployment, arbitrary code
+execution, scripts, programmable accounts and user-defined transitions.
+The only user transactions are the 13 numbered types in protocol v1
+section 4. The only governance actions are
 the five numbered kinds in section 3. An unknown type, action, enum, field,
 trailing byte or noncanonical payload is invalid. There is no reserved
 "contract call" type, opaque extension, fallback handler or plugin registry.
 Relayers, wallets and off-chain programs may construct and submit valid typed
 transactions but gain no new on-chain authority by doing so.
 
-This choice keeps the launch state machine finite and reviewable. A VM would
+This choice keeps the V1 state machine finite and reviewable. A VM would
 add a separate consensus surface for instruction semantics, gas accounting,
 storage growth and contract authority before the existing block, fee and
 state rules are implemented. The v1 implementation therefore concentrates
@@ -45,8 +46,8 @@ is no contract account, storage namespace, code hash, code cache, call stack,
 host function, event log or user-program-controlled privileged API. Every
 state mutation is a deterministic effect of a named v1 transaction, accepted
 evidence or required system transition. The proposer supplies data, never a
-new execution procedure. Validators replay every effect and its receipt;
-unknown effects invalidate the block. Coin creation, burn, staking, slashing,
+new execution procedure. Validators replay every effect and its receipt.
+Unknown effects invalidate the block. Coin creation, burn, staking, slashing,
 treasury use and governance cannot be delegated to an unmetered script or
 off-chain operator.
 
@@ -68,16 +69,19 @@ encoding and decoding. Signature, state, governance and fee validation
 remain separate requirements. Phase 3 must remove every permissive
 fallback in live execution before v1 activation.
 
-## Future programmable version
+## Boundary with programmable V2
 
-Programmability is a separate, optional protocol decision after v1 launch,
-not an implicit launch promise. If desired, it requires a new numbered
-protocol version approved and activated through ADR 0010. Its rule bundle
-must specify the VM/bytecode format or alternative execution model, exact
-deterministic instruction and host-function semantics, isolation from
-validator/treasury privileges, authorization and reentrancy rules, resource
-metering and worst-case bounds, code and contract-storage state domains,
-state-growth pricing, receipts/events, failure atomicity, migrations,
-historical replay, snapshot proofs and cross-implementation vectors. It must
-include adversarial fuzzing and independent security review before activation.
-No v1 client may guess or execute those future rules.
+[ADR 0017](adr-0017-programmable-l1.md) requires programmable V2 for
+commercial launch after V1 qualification. EVM compatibility is the preferred
+candidate. Neither a parameter vote nor a new binary can enable it in V1.
+A V1 header can commit to successor rules without authorizing V1 to execute
+them. On an existing network, only the finalized schedule under ADR 0010
+selects the version. Preserve historical V1 decoding, signatures, fees,
+failure semantics, receipts and roots even on a V2-capable node.
+
+Keep the [execution boundary](../architecture/programmable-l1.md#what-v1-must-preserve)
+at the level of a complete versioned state transition. A new engine needs
+separate schemas, deterministic metering, isolation, rollback semantics,
+state and history proofs, migration vectors and independent review.
+V1 clients must halt at an unsupported activation. No V1 object acquires
+a second interpretation by being read on a newer node.
