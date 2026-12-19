@@ -2,6 +2,8 @@
 #include "node/RuntimeStateLoader.hpp"
 
 #include "consensus/ConsensusRecoveryStore.hpp"
+#include "consensus/ProposerSchedule.hpp"
+#include "node/ValidatorSetSchedule.hpp"
 #include "config/NetworkParameters.hpp"
 #include "core/Transaction.hpp"
 #include "core/TransactionBuilder.hpp"
@@ -419,13 +421,26 @@ void testLoadsConsensusRecoveryRoundIntoRuntime() {
         "Data directory should initialize."
     );
 
+    const NodeRuntime baseline = startRuntime();
+    const std::string scheduledRound3Proposer =
+        nodo::consensus::ProposerSchedule::selectProposer(
+            baseline.validatorSetHistory().setAt(1),
+            genesisConfig().networkParameters().chainId(),
+            1,
+            3
+        );
+    requireCondition(
+        !scheduledRound3Proposer.empty(),
+        "Expected scheduled proposer for height 1 round 3."
+    );
+
     requireCondition(
         nodo::consensus::ConsensusRecoveryStore::save(
             directoryConfig.consensusRecoveryPath(),
             nodo::consensus::ConsensusRoundState(
                 1,
                 3,
-                "runtime-state-loader-recovered-proposer",
+                scheduledRound3Proposer,
                 kTimestamp + 56
             )
         ),
@@ -448,11 +463,126 @@ void testLoadsConsensusRecoveryRoundIntoRuntime() {
         loaded.runtime().consensusRoundManager().currentState().height() == 1 &&
         loaded.runtime().consensusRoundManager().currentState().round() == 3 &&
         loaded.runtime().consensusRoundManager().currentState().proposerAddress() ==
-            "runtime-state-loader-recovered-proposer",
+            scheduledRound3Proposer,
         "Runtime loader should restore persisted consensus round state."
     );
 
+    // R06: Tampering the stored proposerAddress must cause reload to fail.
+    requireCondition(
+        nodo::consensus::ConsensusRecoveryStore::save(
+            directoryConfig.consensusRecoveryPath(),
+            nodo::consensus::ConsensusRoundState(
+                1,
+                3,
+                "runtime-state-loader-tampered-proposer",
+                kTimestamp + 56
+            )
+        ),
+        "Tampered consensus recovery round should persist for negative test."
+    );
+
+    const auto rejectedReload =
+        RuntimeStateLoader::loadFromDataDirectory(
+            directoryConfig,
+            genesisConfig(),
+            localPeer()
+        );
+    requireCondition(
+        !rejectedReload.loaded() &&
+            rejectedReload.status() ==
+                nodo::node::RuntimeStateLoadStatus::MANIFEST_MISMATCH &&
+            rejectedReload.reason().find("proposer") != std::string::npos,
+        "Reload must reject a persisted consensus recovery proposer that differs from the frozen validator set."
+    );
+
     clean(path);
+}
+
+void testRecoveredProposerValidatedAcrossEpochBoundarySetChange() {
+    // R06: Verify proposer validation at the first height of a new epoch where
+    // the frozen validator set changes, for both round 1 and later rounds.
+    const std::string chainId = "nodo-r06-epoch-change";
+    const auto makeKey = [](const std::string& label) {
+        return KeyPair::createDeterministicBls12381KeyPair(label);
+    };
+    const auto registerVal = [](nodo::core::ValidatorRegistry& reg,
+                                const KeyPair& key, const std::string& meta,
+                                std::uint64_t stake) {
+        const std::string addr = key.address().value();
+        const nodo::core::ValidatorRegistrationRecord rec(
+            addr, key, 1, meta, kTimestamp);
+        const auto res = reg.registerValidator(rec, stake, addr);
+        requireCondition(res.success(), "Validator registration failed.");
+        return addr;
+    };
+
+    const KeyPair k1 = makeKey("r06-val-1");
+    const KeyPair k2 = makeKey("r06-val-2");
+    const KeyPair k3 = makeKey("r06-val-3");
+    const KeyPair k4 = makeKey("r06-val-4");
+    const KeyPair k5 = makeKey("r06-val-5");
+
+    nodo::core::ValidatorRegistry epoch1Set;
+    const std::uint64_t minStake =
+        nodo::core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS;
+    (void)registerVal(epoch1Set, k1, "r06-v1", minStake);
+    (void)registerVal(epoch1Set, k2, "r06-v2", minStake);
+    (void)registerVal(epoch1Set, k3, "r06-v3", minStake);
+    (void)registerVal(epoch1Set, k4, "r06-v4", minStake);
+
+    // Epoch 2 target adds v5 (within 33.33% churn of 4*minStake).
+    nodo::core::ValidatorRegistry epoch2Target = epoch1Set;
+    (void)registerVal(epoch2Target, k5, "r06-v5", minStake);
+
+    const std::uint64_t boundaryHeight = nodo::node::NODO_VALIDATOR_EPOCH_BLOCKS;
+    const std::uint64_t firstHeightNewEpoch = boundaryHeight + 1;
+    nodo::core::ValidatorSetHistory history;
+    requireCondition(history.recordSet(boundaryHeight, epoch1Set),
+                     "Recording epoch 1 boundary set failed.");
+    requireCondition(
+        nodo::node::ValidatorSetSchedule::recordNext(
+            boundaryHeight, epoch2Target, history),
+        "Recording projected epoch 2 set failed.");
+    requireCondition(
+        history.setAt(firstHeightNewEpoch).validatorSetRoot() !=
+            history.setAt(boundaryHeight).validatorSetRoot(),
+        "Test requires distinct validator sets across the epoch boundary.");
+
+    // Find a round where old epoch-1 set and new epoch-2 set pick different proposers.
+    std::uint64_t divergingRound = 0;
+    std::string oldProposer;
+    std::string newProposer;
+    for (std::uint64_t round = 1; round <= 64; ++round) {
+        const std::string pOld = nodo::consensus::ProposerSchedule::selectProposer(
+            history.setAt(boundaryHeight), chainId, firstHeightNewEpoch, round);
+        const std::string pNew = nodo::consensus::ProposerSchedule::selectProposer(
+            history.setAt(firstHeightNewEpoch), chainId, firstHeightNewEpoch, round);
+        if (!pOld.empty() && !pNew.empty() && pOld != pNew) {
+            divergingRound = round;
+            oldProposer = pOld;
+            newProposer = pNew;
+            break;
+        }
+    }
+    requireCondition(divergingRound > 0,
+                     "Expected a round where epoch-1 and epoch-2 proposers differ.");
+
+    std::string reason;
+    requireCondition(
+        !RuntimeStateLoader::validateRecoveredRoundProposer(
+            history, chainId,
+            nodo::consensus::ConsensusRoundState(
+                firstHeightNewEpoch, divergingRound, oldProposer, kTimestamp + 100),
+            &reason),
+        "Old epoch validator set proposer must be rejected at first height of new epoch.");
+
+    requireCondition(
+        RuntimeStateLoader::validateRecoveredRoundProposer(
+            history, chainId,
+            nodo::consensus::ConsensusRoundState(
+                firstHeightNewEpoch, divergingRound, newProposer, kTimestamp + 100),
+            &reason),
+        "New epoch frozen validator set proposer must be accepted at first height of new epoch.");
 }
 
 void testRejectsFinalizedBlockWithTamperedPostStateRoot() {
@@ -1104,6 +1234,7 @@ int main() {
         testRejectsFinalizedBlockWithDuplicateVote();
         testRejectsPersistentMempoolFutureNonce();
         testStatePrunerPopulatedAfterReload();
+        testRecoveredProposerValidatedAcrossEpochBoundarySetChange();
 
         std::cout << "Nodo runtime state loader tests passed.\n";
         return 0;

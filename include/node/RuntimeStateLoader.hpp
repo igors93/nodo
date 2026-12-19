@@ -87,6 +87,13 @@ public:
         const config::GenesisConfig& genesisConfig,
         const p2p::PeerInfo& localPeer
     );
+
+    static bool validateRecoveredRoundProposer(
+        const core::ValidatorSetHistory& validatorSetHistory,
+        const std::string& chainId,
+        const consensus::ConsensusRoundState& recoveredRound,
+        std::string* reason = nullptr
+    );
 private:
     static RuntimeStateLoadResult replay(const NodeDataDirectoryConfig& directory,
         const config::GenesisConfig& genesis, const p2p::PeerInfo& peer,

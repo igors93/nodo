@@ -288,6 +288,42 @@ RuntimeStateLoader::HistoricalProjection RuntimeStateLoader::verifyHistorical(
     return projection;
 }
 
+bool RuntimeStateLoader::validateRecoveredRoundProposer(
+    const core::ValidatorSetHistory& validatorSetHistory,
+    const std::string& chainId,
+    const consensus::ConsensusRoundState& recoveredRound,
+    std::string* reason
+) {
+    if (!validatorSetHistory.hasSet(recoveredRound.height())) {
+        if (reason != nullptr) {
+            *reason = "Frozen validator set is missing for recovered consensus height " +
+                      std::to_string(recoveredRound.height()) + ".";
+        }
+        return false;
+    }
+
+    const std::string expectedProposer =
+        consensus::ProposerSchedule::selectProposer(
+            validatorSetHistory.setAt(recoveredRound.height()),
+            chainId,
+            recoveredRound.height(),
+            recoveredRound.round()
+        );
+    if (expectedProposer.empty() ||
+        recoveredRound.proposerAddress() != expectedProposer) {
+        if (reason != nullptr) {
+            *reason = "Persisted consensus recovery proposer '" +
+                      recoveredRound.proposerAddress() +
+                      "' does not match scheduled proposer '" +
+                      expectedProposer + "' for height " +
+                      std::to_string(recoveredRound.height()) + " round " +
+                      std::to_string(recoveredRound.round()) + ".";
+        }
+        return false;
+    }
+    return true;
+}
+
 RuntimeStateLoadResult RuntimeStateLoader::replay(
     const NodeDataDirectoryConfig& directoryConfig, const config::GenesisConfig& genesisConfig,
     const p2p::PeerInfo& localPeer, const NodeRuntimeManifest& manifest,
@@ -486,11 +522,22 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
         );
     }
 
-    // Restore only the round coordinates for the next unfinalized height.
-    // NodeOrchestrator::startConsensus checks the saved proposer against
-    // the frozen set before loading locks and votes into the event loop.
+    // Restore only the round coordinates for the next unfinalized height,
+    // verifying the stored proposer against the frozen validator set before
+    // accepting the state as valid.
     if (recoveredRound.has_value() &&
         recoveredRound->height() == nextConsensusHeight) {
+        std::string proposerError;
+        if (!validateRecoveredRoundProposer(
+                runtime.validatorSetHistory(),
+                genesisConfig.networkParameters().chainId(),
+                *recoveredRound,
+                &proposerError)) {
+            return RuntimeStateLoadResult::rejected(
+                RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+                proposerError
+            );
+        }
         runtime.mutableConsensusRoundManager().advanceToHeight(
             recoveredRound->height(),
             recoveredRound->round(),

@@ -318,6 +318,14 @@ class Walkthrough:
             self.run(["node", "reload", "--data-dir", copy])
             self.run(["chain", "audit", "--data-dir", copy], f"{kind} report")
         self.run(["node", "reload", "--network", "localnet-soak", "--data-dir", "validator"], "genesis")
+        bad_proposer = shutil.copytree(self.work / "validator", self.work / "bad-proposer")
+        round_file = bad_proposer / "runtime/consensus_round.nodo"
+        round_text = read(round_file)
+        old_proposer = field(round_text, "proposerAddress", "=")
+        replace_once(round_file, f"proposerAddress={old_proposer}".encode(),
+                     b"proposerAddress=tampered-proposer")
+        for command in (["node", "reload"], ["chain", "audit"]):
+            self.run([*command, "--data-dir", bad_proposer], "proposer")
         self.run(["init", "--network", "mainnet", "--data-dir", "blocked"], "mainnet")
         self.run(["init", "--network", "testnet", "--data-dir", "unknown"], "testnet")
 
