@@ -166,41 +166,55 @@ def select(ledger, observed):
     due.update(
         v.position for v in registry.values() if v.status == EXITING and v.exit <= epoch
     )
-    # Reserve a slot for a split before picking the deterministic prefix.
-    due = {
-        pid
-        for pid in due
-        if len(state.stakes[pid].locked) + len(state.stakes[pid].unbonding) < 256
-    }
-    # Unbound and jailed positions have no charged weight to release.
-    releases = {pid: state.stakes[pid].amount for pid in sorted(due)[:128]}
-    for vid, v in registry.items():
-        if vid not in weights or v.position not in releases:
-            continue
-        locked = state.locked(state.stakes[v.position])
-        weight = weights[vid]
-        reducible = max(0, weight - params.minimum)
-        if v.status == EXITING and v.exit <= epoch:
-            cut = (
-                weight
-                if budget >= weight and len(weights) > 4
-                else min(budget, reducible)
-            )
-            releases[v.position] = locked - weight + cut
+    # Reserve a slot for a split and scan in ascending (validator, position)
+    # order until 128 positive releases are planned, skipping stalled zero-
+    # release requests so they cannot block later eligible releases.
+    candidates = sorted(
+        (
+            pid
+            for pid in due
+            if len(state.stakes[pid].locked) + len(state.stakes[pid].unbonding) < 256
+        ),
+        key=lambda pid: (state.stakes[pid].validator, pid),
+    )
+    releases = {}
+    for pid in candidates:
+        if len(releases) == 128:
+            break
+        pos = state.stakes[pid]
+        vid = pos.validator
+        v = registry.get(vid)
+        if v is not None and v.position == pid and vid in weights:
+            locked = state.locked(pos)
+            weight = weights[vid]
+            reducible = max(0, weight - params.minimum)
+            if v.status == EXITING and v.exit <= epoch:
+                cut = (
+                    weight
+                    if budget >= weight and len(weights) > 4
+                    else min(budget, reducible)
+                )
+                amount = locked - weight + cut
+            else:
+                cut = min(
+                    budget, reducible, max(0, pos.amount - (locked - weight))
+                )
+                amount = min(pos.amount, locked - weight + cut)
+            if not amount:
+                continue
+            budget -= cut
+            if cut == weight:
+                del weights[vid]
+                v.status = EXITED
+            else:
+                weights[vid] -= cut
         else:
-            cut = min(
-                budget, reducible, max(0, releases[v.position] - (locked - weight))
-            )
-            releases[v.position] = min(releases[v.position], locked - weight + cut)
-        budget -= cut
-        if cut == weight:
-            del weights[vid]
-            v.status = EXITED
-        else:
-            weights[vid] -= cut
-    for pid, amount in releases.items():
-        if amount:
-            release(ledger, pid, amount)
+            amount = pos.amount
+            if not amount:
+                continue
+        releases[pid] = amount
+    for pid in sorted(releases):
+        release(ledger, pid, releases[pid])
 
     for vid, v in registry.items():
         pos = state.stakes[v.position]

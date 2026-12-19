@@ -183,13 +183,12 @@ void V1Execution::select(const std::map<Digest, std::uint64_t> &counts) {
     }
   }
 
-  // Select the position-ID prefix first, reserving a slot for a split.
-  // Plan reductions by validator ID, then emit receipts in position order.
-  std::map<Digest, std::uint64_t> releases;
+  // Scan due non-saturated positions in ascending (validator ID, position ID)
+  // order, planning up to 128 positive releases so stalled zero-release exits
+  // cannot head-of-line block later eligible releases, then commit in
+  // ascending position ID order.
+  std::vector<std::pair<Digest, Digest>> candidates;
   for (const auto &[id, position] : state.stakes) {
-    if (releases.size() == 128) {
-      break;
-    }
     if (position.lockedLots.size() + position.unbondingLots.size() >= 256) {
       continue;
     }
@@ -199,42 +198,54 @@ void V1Execution::select(const std::map<Digest, std::uint64_t> &counts) {
                       validator->second.status == kExiting &&
                       validator->second.exitEpoch <= next;
     if (exit || (position.unlockAmount && position.unlockEpoch <= next)) {
-      releases.emplace(id, position.unlockAmount);
+      candidates.emplace_back(position.validatorId, id);
     }
   }
-  for (auto &[id, validator] : registry) {
-    const auto due = releases.find(validator.positionId);
-    const auto entry = weights.find(id);
-    if (due == releases.end() || entry == weights.end()) {
+  std::sort(candidates.begin(), candidates.end());
+
+  std::map<Digest, std::uint64_t> releases;
+  for (const auto &[vid, id] : candidates) {
+    if (releases.size() == 128) {
+      break;
+    }
+    const auto &position = state.stakes.at(id);
+    const auto validatorIt = registry.find(vid);
+    const auto entry = weights.find(vid);
+    std::uint64_t amount = position.unlockAmount;
+    if (validatorIt != registry.end() && validatorIt->second.positionId == id &&
+        entry != weights.end()) {
+      auto &validator = validatorIt->second;
+      const auto locked = state.locked(position);
+      const auto weight = entry->second;
+      require(locked >= weight && weight >= params.minValidatorStake, "SUPPLY");
+      const auto extra = locked - weight;
+      auto cut = std::min(budget, weight - params.minValidatorStake);
+      if (validator.status == kExiting && validator.exitEpoch <= next) {
+        if (weights.size() > 4 && weight <= budget) {
+          cut = weight;
+        }
+        amount = extra + cut;
+      } else {
+        cut = std::min(cut, amount > extra ? amount - extra : 0);
+        amount = std::min(amount, extra + cut);
+      }
+      if (!amount) {
+        continue;
+      }
+      budget -= cut;
+      if (cut == weight) {
+        weights.erase(entry);
+        validator.status = kExited;
+      } else {
+        entry->second -= cut;
+      }
+    } else if (!amount) {
       continue;
     }
-    const auto locked = state.locked(state.stakes.at(validator.positionId));
-    const auto weight = entry->second;
-    require(locked >= weight && weight >= params.minValidatorStake, "SUPPLY");
-    const auto extra = locked - weight;
-    auto cut = std::min(budget, weight - params.minValidatorStake);
-    auto &amount = due->second;
-    if (validator.status == kExiting && validator.exitEpoch <= next) {
-      if (weights.size() > 4 && weight <= budget) {
-        cut = weight;
-      }
-      amount = extra + cut;
-    } else {
-      cut = std::min(cut, amount > extra ? amount - extra : 0);
-      amount = std::min(amount, extra + cut);
-    }
-    budget -= cut;
-    if (cut == weight) {
-      weights.erase(entry);
-      validator.status = kExited;
-    } else {
-      entry->second -= cut;
-    }
+    releases.emplace(id, amount);
   }
   for (const auto &[id, amount] : releases) {
-    if (amount) {
-      release(id, amount);
-    }
+    release(id, amount);
   }
 
   for (auto &[id, validator] : registry) {

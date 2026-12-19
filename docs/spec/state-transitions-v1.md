@@ -275,17 +275,19 @@ these additional operations only when `h mod L == 0`.
 3. Determine positions due by n, either an unlock with positive amount and
    epoch at most n or a still EXITING owner's selected position with exit
    epoch at most n. Defer any position with 256 linked lots until withdrawal
-   frees capacity. Select the first 128 remaining position IDs ascending.
-   Keep every other request unchanged. Plan reductions within this prefix
-   by (validator ID, position ID) ascending. Let K be locked total and w
-   remaining voting weight for that position (zero if unbound or absent).
-   For an exit, cut w if w fits B and at least four validators would
-   remain. Otherwise cut `min(B,w-M)`. Release `K-w+cut`. A full exit
-   marks EXITED and preserves its exit epoch. For queued amount U, instead
-   cut `min(B,max(0,w-M),max(0,U-(K-w)))`, release
-   `min(U,K-w+cut)` and reduce U by that release. Deduct each cut from B
-   and w. Remove zero-weight IDs. An incomplete reduction or exit remains
-   pending. A zero release makes no maturity record.
+   frees capacity. Visit the remaining due positions in ascending
+   (validator ID, position ID) order, stopping once 128 positive releases
+   have been planned. Let K be locked total and w remaining voting weight
+   for that position (zero if unbound or absent). For an exit due by n, cut
+   w if w fits B and at least four validators would remain; otherwise cut
+   `min(B,w-M)`, and release `K-w+cut`. For queued amount U, instead cut
+   `min(B,max(0,w-M),max(0,U-(K-w)))`, release `min(U,K-w+cut)` and reduce U
+   by that release. If the computed release is zero, leave the position
+   pending without consuming a release slot, budget or weight, and continue
+   scanning. Otherwise record the positive release, deduct each cut from B
+   and w, remove zero-weight IDs (marking a full exit EXITED and preserving
+   its exit epoch), and leave every unselected or incomplete request pending.
+   A zero release makes no maturity record.
 4. Commit actual releases in **position ID** order. From the ascending
    original locked IDs move whole lots to UNBONDING. Set each new deadline
    to `t+unbonding_seconds`. A partial last lot becomes SPENT. With

@@ -1272,36 +1272,41 @@ class Block:
                 self.jail(registry[vid], 86400)
         ready = {k for k, p in stakes.items() if 0 < p[6] <= n}
         ready.update(v[6] for v in registry.values() if v[2] == 3 and v[4] <= n)
-        batch = [
-            k for k in sorted(ready) if len(stakes[k][2]) + len(stakes[k][3]) < 256
-        ][:128]
+        candidates = [
+            k
+            for k in sorted(ready, key=lambda k: (stakes[k][1], k))
+            if len(stakes[k][2]) + len(stakes[k][3]) < 256
+        ]
         release = {}
-        for pos in sorted(batch, key=lambda k: (stakes[k][1], k)):
+        for pos in candidates:
+            if len(release) == 128:
+                break
             stake = stakes[pos]
             vid = stake[1]
             val = registry.get(vid)
             w = weights.get(vid, 0) if val and val[6] == pos else 0
             locked = self.money(stake[2])
-            if w and val[2] == 3:
+            if w and val[2] == 3 and val[4] <= n:
                 reduction = (
                     w if len(weights) > 4 and budget >= w else min(w - floor, budget)
                 )
-                if reduction == w:
-                    val[2] = 5
                 amount = locked - w + reduction
             else:
                 reduction = min(
                     budget, max(w - floor, 0), max(0, stake[5] - (locked - w))
                 )
                 amount = min(stake[5], locked - w + reduction)
+            if not amount:
+                continue
             if reduction:
                 budget -= reduction
                 if reduction == w:
                     del weights[vid]
+                    if val and val[6] == pos and val[2] == 3 and val[4] <= n:
+                        val[2] = 5
                 else:
                     weights[vid] -= reduction
-            if amount:
-                release[pos] = amount
+            release[pos] = amount
         for pos in sorted(release):
             self.release(pos, release[pos])
         for vid, val in sorted(registry.items()):

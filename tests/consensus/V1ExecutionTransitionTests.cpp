@@ -233,6 +233,149 @@ int main() {
     }
     require(accepted == 58 && rejected == 55 && types.size() == 13,
             "missing V1 transition vector coverage");
+    // R03: 128 stalled zero-release exits must not head-of-line block an
+    // independent eligible position, while still capping actual releases at 128.
+    {
+      const auto &firstRow = vectors.at("cases").at(0);
+      const auto &baseCtx = vectors.at("contexts").at(firstRow.at("context").get<std::string>());
+      const auto baseGenesis = Codec::decodeGenesis(bytes(baseCtx.at("genesis_bytes")));
+
+      auto runStalledScenario = [&](std::size_t stalledExits,
+                                    std::size_t independentCount) {
+        Codec::Genesis genesis = baseGenesis;
+        genesis.parameters.maxWeightChurnBps = 1; // floor(128000 / 10000) = 12 < 1000
+        genesis.parameters.minValidatorStake = 1000;
+        genesis.validators.entries.clear();
+        genesis.initialAccounts.clear();
+        genesis.initialLots.clear();
+        genesis.initialStakes.clear();
+        genesis.issuanceRanges.clear();
+
+        const auto ownerSeed = baseGenesis.initialAccounts.front();
+        const auto ownerId = Codec::deriveAccountId(ownerSeed);
+        genesis.initialAccounts.push_back(ownerSeed);
+
+        Execution::State state;
+        state.accounts[ownerId] = {0, 0, ownerSeed};
+        state.parameters[0] = genesis.parameters;
+        std::uint64_t totalSupply = 0;
+
+        for (std::size_t i = 1; i <= 128; ++i) {
+          Codec::Digest keySeed{};
+          keySeed[0] = 0x52;
+          keySeed[1] = 0x03;
+          keySeed[31] = static_cast<unsigned char>(i);
+          const auto consensusKey = Codec::deriveEd25519PublicKey(keySeed);
+          const auto vid = Codec::deriveValidatorId(consensusKey);
+          Codec::Digest pid{};
+          pid[31] = static_cast<unsigned char>(i);
+          const std::array<unsigned char, 1> valTag{
+              static_cast<unsigned char>(i)};
+          Codec::Digest lid = Binary::hash("R03-VAL-LOT", valTag);
+          genesis.validators.entries.push_back({vid, ownerId, consensusKey, 1000, 2});
+          genesis.initialLots.push_back({lid, lid, ownerId, 1000, 2});
+          genesis.initialStakes.push_back({pid, ownerId, vid, {lid}});
+          state.lots[lid] = {lid, ownerId, 1000, 0, 2, 0};
+          state.stakes[pid] = {ownerId, vid, {lid}, {}, 0, 0, 0};
+          const bool exiting = i <= stalledExits;
+          state.validators[vid] = {ownerId, consensusKey,
+                                   static_cast<std::uint8_t>(exiting ? 3 : 2),
+                                   0, exiting ? 2ULL : 0ULL, 0, pid, {}, 0};
+          totalSupply += 1000;
+        }
+        std::sort(genesis.validators.entries.begin(), genesis.validators.entries.end(),
+                  [](const auto &a, const auto &b) { return a.validatorId < b.validatorId; });
+
+        const std::uint64_t cashAmount = independentCount * 1500ULL;
+        const std::array<unsigned char, 1> zeroTag{0};
+        const auto cashLot = Binary::hash("R03-CASH", zeroTag);
+        genesis.initialLots.push_back({cashLot, cashLot, ownerId, cashAmount, 1});
+        std::sort(genesis.initialLots.begin(), genesis.initialLots.end(),
+                  [](const auto &a, const auto &b) { return a.lotId < b.lotId; });
+        std::sort(genesis.initialStakes.begin(), genesis.initialStakes.end(),
+                  [](const auto &a, const auto &b) { return a.positionId < b.positionId; });
+        (void)Codec::encodeGenesis(genesis);
+        const auto genesisHash = Codec::hashGenesis(genesis);
+
+        // Spend cashLot into independent unbound due positions after the 128 exits.
+        state.lots[cashLot] = {cashLot, ownerId, cashAmount, 0, 5, 0};
+        Codec::Digest unboundVid{};
+        unboundVid.fill(0xff);
+        std::vector<Codec::Digest> indIds;
+        for (std::size_t j = 0; j < independentCount; ++j) {
+          Codec::Digest pid{};
+          pid[30] = static_cast<unsigned char>((1000 + j) >> 8);
+          pid[31] = static_cast<unsigned char>((1000 + j) & 0xff);
+          const std::array<unsigned char, 2> indTag{
+              static_cast<unsigned char>(j >> 8),
+              static_cast<unsigned char>(j & 0xff)};
+          const auto lid = Binary::hash("R03-IND-LOT", indTag);
+          state.lots[lid] = {lid, ownerId, 1500, 1, 2, 0};
+          state.stakes[pid] = {ownerId, unboundVid, {lid}, {}, 0, 1500, 2};
+          indIds.push_back(pid);
+          totalSupply += 1500;
+        }
+
+        state.supply = {totalSupply, 0, 0, 0};
+        state.active = genesis.validators;
+        const auto setRoot = Codec::hashValidatorSet(state.active);
+        const auto L = genesis.parameters.epochLengthBlocks;
+        const auto T = genesis.parameters.targetBlockSeconds;
+        const std::uint64_t h = 2 * L;
+        state.schedule = {setRoot, h - 1, 128000, {}};
+        state.live = {setRoot, h - 1, 1, L - 2, 128000, {}};
+        std::vector<Codec::Digest> signers;
+        for (const auto &m : state.active.entries) {
+          state.schedule.entries.push_back({m.validatorId, 0});
+          state.live.entries.push_back({m.validatorId, m.weight, L - 2});
+          signers.push_back(m.validatorId);
+        }
+
+        Codec::Header header;
+        header.chainId = genesis.chainId;
+        header.genesisHash = genesisHash;
+        header.height = h;
+        header.protocolVersion = 1;
+        header.ruleSetHash = genesis.ruleSetHash;
+        header.nextProtocolVersion = 1;
+        header.nextRuleSetHash = genesis.ruleSetHash;
+        header.time = genesis.genesisTime + static_cast<std::int64_t>(h * T);
+        header.proposer = state.active.entries.front().validatorId;
+        header.validatorSetRoot = setRoot;
+        header.nextValidatorSetRoot = setRoot;
+        header.parameterRoot = Codec::hashParameterSet(genesis.parameters);
+        header.baseFeePerUnit = genesis.parameters.feePerUnit;
+
+        Execution::History sets;
+        sets[0] = state.active;
+        sets[1] = state.active;
+        const Codec::BlockBody emptyBody{};
+        const auto built = Execution::build(state, sets, genesis, header, emptyBody, signers, {});
+        Codec::BlockBody fullBody = emptyBody;
+        fullBody.systemRecords = built.records;
+        const auto res = Execution::run(state, sets, genesis, header, fullBody, signers, {});
+        require(res.records == built.records, "R03: run and build records must match");
+        std::vector<Codec::Digest> matured;
+        for (const auto &rec : res.records) {
+          if (rec.tag == 2) {
+            matured.push_back(rec.affectedId);
+          }
+        }
+        return std::pair{matured, indIds};
+      };
+
+      for (std::size_t stalled : {std::size_t{127}, std::size_t{128}}) {
+        const auto [matured, indIds] = runStalledScenario(stalled, 1);
+        require(matured == indIds,
+                "R03: independent eligible position must release despite stalled exits");
+      }
+      {
+        const auto [matured, indIds] = runStalledScenario(128, 130);
+        require(matured.size() == 128 &&
+                    std::equal(matured.begin(), matured.end(), indIds.begin()),
+                "R03: positive releases must remain capped at 128 per epoch boundary");
+      }
+    }
     std::cout << "V1 native execution matched " << accepted << " transitions and "
               << rejected << " rejections.\n";
     return 0;

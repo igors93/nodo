@@ -912,6 +912,125 @@ class TransitionInvariants(unittest.TestCase):
         late["block"]["time"] = first_settlement + T
         self.execute(late, "HEIGHT")
 
+    def test_stalled_exits_do_not_block_independent_releases(self):
+        """R03: 128 zero-release stalled exits must not starve later eligible positions."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from v1_transition_cases import RULES, nested, validator_entries
+
+        def build_scenario(stalled_exits, independent_count):
+            data = checkpoint(2 * L)
+            state = data["state"]
+            params = state["parameters"]["0"]
+            params[12] = 1  # 1 bps churn -> floor(128000 / 10000) = 12 < 1000 minimum
+            p_bytes = pack(">QQQIIQQQQQQQHQQQQQHHQ", *params)
+
+            # Build 128 active validators with 1000 units each, position IDs 1..128.
+            state["lots"] = {}
+            state["stakes"] = {}
+            state["validators"] = {}
+            state["active"] = {}
+            owner = OWNER[0]
+            state["accounts"] = {owner: [0, 0, PUB[0].hex()]}
+            total_supply = 0
+            for i in range(1, 129):
+                key = Ed25519PrivateKey.from_private_bytes(
+                    bytes.fromhex(h("R03-VAL-KEY", pack(">I", i)))
+                )
+                pub = key.public_key().public_bytes_raw().hex()
+                vid = h("VALIDATOR", bytes.fromhex(pub))
+                pid = i.to_bytes(32, "big").hex()
+                lid = h("R03-VAL-LOT", pack(">I", i))
+                state["lots"][lid] = [lid, owner, 1000, 0, 2, 0]
+                state["stakes"][pid] = [owner, vid, [lid], [], 0, 0, 0]
+                status = 3 if i <= stalled_exits else 2
+                exit_epoch = 2 if i <= stalled_exits else 0
+                state["validators"][vid] = [
+                    owner,
+                    pub,
+                    status,
+                    0,
+                    exit_epoch,
+                    0,
+                    pid,
+                    ZERO,
+                    0,
+                ]
+                state["active"][vid] = [owner, pub, 1000]
+                total_supply += 1000
+
+            # Build genesis from the 128 validators plus cash for the independent positions.
+            cash_amount = independent_count * 1500
+            cash_lot = h("R03-CASH", b"0")
+            genesis_lots = dict(state["lots"])
+            genesis_lots[cash_lot] = [cash_lot, owner, cash_amount, 0, 1, 0]
+            genesis = (
+                prefix(1)
+                + blob(data["chain"].encode())
+                + pack(">q", START)
+                + bytes.fromhex(RULES)
+                + blob(p_bytes)
+                + blob(validator_entries(state["active"]))
+                + pack(">I", 1)
+                + PUB[0]
+                + nested(
+                    [
+                        bytes.fromhex(lid + origin + lot_owner) + pack(">QB", amt, st)
+                        for lid, (origin, lot_owner, amt, _, st, _) in genesis_lots.items()
+                    ]
+                )
+                + nested(
+                    [
+                        bytes.fromhex(pid + s_owner + vid)
+                        + pack(">I", 1)
+                        + bytes.fromhex(lids[0])
+                        for pid, (s_owner, vid, lids, *_) in state["stakes"].items()
+                    ]
+                )
+                + pack(">I", 0)
+            )
+            data.update(genesis_bytes=genesis.hex(), genesis=h("GENESIS", genesis))
+
+            # Spend cash_lot into `independent_count` later unbound positions due at epoch 2.
+            state["lots"][cash_lot] = [cash_lot, owner, cash_amount, 0, 5, 0]
+            independent_ids = []
+            unbound_vid = "ff" * 32
+            for j in range(independent_count):
+                pid = (1000 + j).to_bytes(32, "big").hex()
+                lid = h("R03-IND-LOT", pack(">I", j))
+                state["lots"][lid] = [lid, owner, 1500, 1, 2, 0]
+                state["stakes"][pid] = [owner, unbound_vid, [lid], [], 0, 1500, 2]
+                independent_ids.append(pid)
+                total_supply += 1500
+
+            state["supply"] = [total_supply, 0, 0, 0]
+            state["priority"] = dict.fromkeys(state["active"], 0)
+            state["live"] = dict.fromkeys(state["active"], L - 2)
+            data["block"]["signers"] = sorted(state["active"])
+            data["history"] = {"0": deepcopy(state["active"])}
+            return data, independent_ids
+
+        for stalled in (127, 128):
+            with self.subTest(stalled=stalled):
+                data, ind_ids = build_scenario(stalled, 1)
+                result = self.execute(data)
+                matured = [
+                    row[2:66] for row in result["records"] if row.startswith("02")
+                ]
+                self.assertEqual(matured, ind_ids)
+                leaves = decode_leaves(result)
+                self.assertEqual(leaves[3, ind_ids[0]][-16:], bytes(16))
+
+        # With 128 stalled exits and 130 independent eligible positions,
+        # exactly 128 positive releases occur and 2 remain pending for the next epoch.
+        data, ind_ids = build_scenario(128, 130)
+        result = self.execute(data)
+        matured = [row[2:66] for row in result["records"] if row.startswith("02")]
+        self.assertEqual(len(matured), 128)
+        self.assertEqual(matured, ind_ids[:128])
+        leaves = decode_leaves(result)
+        for deferred in ind_ids[128:]:
+            self.assertEqual(leaves[3, deferred][-16:], pack(">QQ", 1500, 2))
+
 
 if __name__ == "__main__":
     unittest.main()
