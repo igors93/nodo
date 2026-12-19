@@ -67,6 +67,8 @@ bool isPersistedRoundVote(
     return vote.blockIndex() == height &&
            vote.round() == round &&
            vote.decision() == decision &&
+           vote.reason().matches(decision, vote.isNil()) &&
+           vote.blockHash().has_value() == vote.previousHash().has_value() &&
            !vote.validatorAddress().empty();
 }
 
@@ -115,7 +117,7 @@ bool ConsensusRoundState::isValid() const {
         return false;
     }
 
-    if (m_votedPrecommit && (!m_votedPrevote || !hasLock)) {
+    if (m_votedPrecommit && !m_votedPrevote) {
         return false;
     }
 
@@ -128,15 +130,18 @@ bool ConsensusRoundState::isValid() const {
         if (!isPersistedRoundVote(*m_persistedPrecommit, m_height, m_round, ValidatorVoteDecision::PRECOMMIT)) {
             return false;
         }
-        if (m_persistedPrecommit->blockHash() != m_lockedBlockHash) {
+        // A nil PRECOMMIT creates no lock and preserves any previous lock.
+        if (!m_persistedPrecommit->isNil() &&
+            m_persistedPrecommit->blockHash() != m_lockedBlockHash) {
             return false;
         }
     }
 
     if (m_persistedPrevote.has_value() && m_persistedPrecommit.has_value()) {
-        if (m_persistedPrevote->blockHash() != m_persistedPrecommit->blockHash() ||
-            m_persistedPrevote->previousHash() != m_persistedPrecommit->previousHash() ||
-            m_persistedPrevote->validatorAddress() != m_persistedPrecommit->validatorAddress()) {
+        if (m_persistedPrevote->validatorAddress() != m_persistedPrecommit->validatorAddress() ||
+            (!m_persistedPrecommit->isNil() &&
+             (m_persistedPrevote->blockHash() != m_persistedPrecommit->blockHash() ||
+              m_persistedPrevote->previousHash() != m_persistedPrecommit->previousHash()))) {
             return false;
         }
     }

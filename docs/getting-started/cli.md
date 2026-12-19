@@ -53,7 +53,7 @@ block inclusion and execution.
 
 | Command group | Arguments and scope |
 | --- | --- |
-| `governance propose` | Choose `--proposal-type parameter-change`, `treasury-spend` or `text` and supply the corresponding action fields from `help`. |
+| `governance propose` | Use `--target`, `--value` and `--effective-height` for a parameter change or `--to` and `--amount` for a treasury spend. A `--proposal-type text` motion requires `--body` with 1 to 1024 bytes, excluding bytes below 0x20. The transaction commits `H("GOVERNANCE-MOTION", body)`. Distribute the exact text separately. The CLI omits `--title` and non-motion `--body` annotations from the signed data. |
 | `governance vote`, `governance execute` | Supply `--proposal-id` as 64 lowercase hexadecimal digits. For votes pass `--validator ADDRESS`, `--key-id ID` for the Ed25519 owner and `--vote YES\|NO\|ABSTAIN`. The default vote key ID `local-validator` normally selects a BLS key, unsuitable for signing user transactions. |
 | `governance status`, `list`, `show`, `audit` | Use `--proposal-id` for `show`. The audit runs the chain auditor on the reloaded runtime. |
 | `validator list`, `validator status` | Use `--validator ADDRESS` for `status`. |

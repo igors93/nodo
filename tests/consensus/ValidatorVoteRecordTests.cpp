@@ -106,7 +106,6 @@ ValidatorVoteRecord approveVote(
         previousHash,
         round,
         ValidatorVoteDecision::PRECOMMIT,
-        "NONE",
         timestamp,
         provider
     );
@@ -236,7 +235,7 @@ void testQuorumCertificateRequiresMoreThanTwoThirds() {
         registry.validatorSetRoot(),
         {0x03},
         {kTimestamp + 10, kTimestamp + 11},
-        "NONE",
+        nodo::consensus::VoteReason::precommit(),
         result.certificate().aggregateSignature()
     );
     requireCondition(
@@ -279,7 +278,7 @@ void testQuorumCertificateRejectsNoncanonicalHigherMetadata() {
         allWeight, allWeight, allWeight, registry.validatorSetRoot(),
         allFour.certificate().signerBitmap(),
         allFour.certificate().voteTimestamps(),
-        allFour.certificate().voteReasonHash(),
+        allFour.certificate().voteReason(),
         allFour.certificate().aggregateSignature());
     requireCondition(!forgedHighThreshold.isStructurallyValid() &&
                          !forgedHighThreshold.verify(

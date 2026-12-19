@@ -124,7 +124,6 @@ nodo::economics::BurnRecord validBurn() {
         1,
         "nodo1sender001",
         nodo::utils::Amount::fromRawUnits(100),
-        "transaction fee",
         nodo::economics::BurnType::FEE_BURN
     );
 }
@@ -142,7 +141,7 @@ void testValidBurnRecordIsValid() {
 void testBurnWithEmptyIdIsInvalid() {
     const nodo::economics::BurnRecord burn(
         nodo::crypto::Hash256(), 10, 1, "nodo1sender001",
-        nodo::utils::Amount::fromRawUnits(100), "fee", nodo::economics::BurnType::FEE_BURN
+        nodo::utils::Amount::fromRawUnits(100), nodo::economics::BurnType::FEE_BURN
     );
     assert(!burn.isValid());
     assert(!burn.rejectionReason().empty());
@@ -151,7 +150,7 @@ void testBurnWithEmptyIdIsInvalid() {
 void testBurnWithZeroAmountIsInvalid() {
     const nodo::economics::BurnRecord burn(
         nodo::test::testHash("burn-z"), 10, 1, "nodo1sender001",
-        nodo::utils::Amount::fromRawUnits(0), "fee", nodo::economics::BurnType::FEE_BURN
+        nodo::utils::Amount::fromRawUnits(0), nodo::economics::BurnType::FEE_BURN
     );
     assert(!burn.isValid());
 }
@@ -159,15 +158,15 @@ void testBurnWithZeroAmountIsInvalid() {
 void testBurnWithEmptySourceIsInvalid() {
     const nodo::economics::BurnRecord burn(
         nodo::test::testHash("burn-002"), 10, 1, "",
-        nodo::utils::Amount::fromRawUnits(100), "fee", nodo::economics::BurnType::FEE_BURN
+        nodo::utils::Amount::fromRawUnits(100), nodo::economics::BurnType::FEE_BURN
     );
     assert(!burn.isValid());
 }
 
-void testBurnWithEmptyReasonIsInvalid() {
+void testBurnWithUnknownTypeIsInvalid() {
     const nodo::economics::BurnRecord burn(
         nodo::test::testHash("burn-003"), 10, 1, "nodo1sender001",
-        nodo::utils::Amount::fromRawUnits(100), "", nodo::economics::BurnType::FEE_BURN
+        nodo::utils::Amount::fromRawUnits(100), static_cast<nodo::economics::BurnType>(255)
     );
     assert(!burn.isValid());
 }
@@ -198,6 +197,22 @@ void testBurnSerializationContainsKeyFields() {
     assert(!s.empty());
     assert(s.find(nodo::test::testHash("burn-001").toBytes()) != std::string::npos);
     assert(s.find("nodo1sender001") != std::string::npos);
+    // Historical tokens are fixed bytes derived exclusively from the type.
+    assert(s.find("fee burn") != std::string::npos);
+    assert(nodo::economics::BurnRecord::decode(s).encode() == s);
+    auto renamed = s;
+    renamed[renamed.find("fee burn")] = 'F';
+    auto mistyped = s;
+    mistyped.back() = static_cast<char>(nodo::economics::BurnType::VOLUNTARY_BURN);
+    for (const auto& altered : {renamed, mistyped}) {
+        bool rejected = false;
+        try {
+            (void)nodo::economics::BurnRecord::decode(altered);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        assert(rejected);
+    }
 }
 
 } // namespace
@@ -216,7 +231,7 @@ int main() {
     testBurnWithEmptyIdIsInvalid();
     testBurnWithZeroAmountIsInvalid();
     testBurnWithEmptySourceIsInvalid();
-    testBurnWithEmptyReasonIsInvalid();
+    testBurnWithUnknownTypeIsInvalid();
     testBurnTypeRoundtrip();
     testBurnTypeFromStringUnknownThrows();
     testBurnSerializationContainsKeyFields();

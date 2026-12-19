@@ -273,7 +273,8 @@ const p2p::PeerInfo &NodeRuntimeConfig::localPeer() const {
 std::size_t NodeRuntimeConfig::maxPeers() const { return m_maxPeers; }
 
 bool NodeRuntimeConfig::isValid() const {
-  return m_genesisConfig.isValid() && m_localPeer.isValid() && m_maxPeers > 0 &&
+  return m_historicalVerification == m_genesisConfig.networkParameters().isHistoricalReplay() &&
+         m_genesisConfig.isValid() && m_localPeer.isValid() && m_maxPeers > 0 &&
          m_maxPeers <= m_genesisConfig.networkParameters().maxPeerCount();
 }
 
@@ -303,6 +304,10 @@ NodeRuntime::NodeRuntime(NodeRuntimeConfig config, core::Blockchain blockchain,
       m_validatorSetHistory(), m_finalizationRegistry(),
       m_consensusRoundManager(), m_mempool(),
       m_peerManager(m_config.maxPeers()), m_validatorPenaltyLedger() {
+  if (m_config.genesisConfig().networkParameters().isHistoricalReplay()) {
+    m_stakingRegistry = StakingRegistry::historical();
+    m_governanceExecutor = GovernanceExecutor::historical();
+  }
   if (m_config.genesisConfig().isValid() && !m_blockchain.empty() &&
       m_validatorRegistry.isValid()) {
     for (const std::string &address :
@@ -458,15 +463,9 @@ GovernanceExecutor &NodeRuntime::mutableGovernanceExecutor() {
 }
 
 std::uint64_t NodeRuntime::effectiveMinimumFeeRawUnits() const {
-  const std::string governed = m_governanceExecutor.currentValueForTarget(
-      GovernanceParameterTarget::MINIMUM_FEE_RAW);
-  if (!governed.empty()) {
-    try {
-      return std::stoull(governed);
-    } catch (...) {
-      throw std::runtime_error("Malformed MINIMUM_FEE_RAW from governance: " +
-                               governed);
-    }
+  if (const auto governed = m_governanceExecutor.currentNumberForTarget(
+          GovernanceParameterTarget::MINIMUM_FEE_RAW)) {
+    return *governed;
   }
   return m_config.genesisConfig().networkParameters().minimumFeeRawUnits();
 }

@@ -160,7 +160,7 @@ VotePoolResult VotePool::submitVote(
         return VotePoolResult(VotePoolStatus::DUPLICATE, "Validator vote id already exists in pool.");
     }
 
-    const std::string validatorKey = validatorHeightRoundKey(vote);
+    const auto validatorKey = validatorHeightRoundKey(vote);
     const auto existing = m_voteByValidatorHeightRound.find(validatorKey);
 
     if (existing != m_voteByValidatorHeightRound.end()) {
@@ -270,14 +270,7 @@ const ValidatorVoteRecord* VotePool::firstVoteForValidator(
     std::uint64_t round,
     ValidatorVoteDecision decision
 ) const {
-    const std::string key =
-        validatorAddress
-        + "#"
-        + std::to_string(blockIndex)
-        + "#"
-        + std::to_string(round)
-        + "#"
-        + validatorVoteDecisionToString(decision);
+    const SigningSlot key{validatorAddress, blockIndex, round, decision};
     const auto it = m_voteByValidatorHeightRound.find(key);
     if (it == m_voteByValidatorHeightRound.end()) {
         return nullptr;
@@ -322,14 +315,8 @@ std::string VotePool::serialize() const {
     return output.str();
 }
 
-std::string VotePool::validatorHeightRoundKey(const ValidatorVoteRecord& vote) {
-    return vote.validatorAddress()
-        + "#"
-        + std::to_string(vote.blockIndex())
-        + "#"
-        + std::to_string(vote.round())
-        + "#"
-        + validatorVoteDecisionToString(vote.decision());
+VotePool::SigningSlot VotePool::validatorHeightRoundKey(const ValidatorVoteRecord& vote) {
+    return {vote.validatorAddress(), vote.blockIndex(), vote.round(), vote.decision()};
 }
 
 bool VotePool::sameVoteDecision(const ValidatorVoteRecord& left, const ValidatorVoteRecord& right) {
@@ -349,7 +336,7 @@ bool VotePool::isMinimallyValidVote(
     if (vote.validatorAddress().empty() ||
         vote.blockIndex() == 0 ||
         vote.round() == 0 ||
-        vote.decision() == ValidatorVoteDecision::UNKNOWN ||
+        !vote.reason().matches(vote.decision(), vote.isNil()) ||
         vote.createdAt() <= 0) {
         return false;
     }
@@ -423,25 +410,11 @@ void VotePool::prune(std::uint64_t currentHeight) {
     }
 
     for (auto it = m_conflictingVoteCounts.begin(); it != m_conflictingVoteCounts.end(); ) {
-        const std::string& key = it->first;
-        std::size_t firstHash = key.find('#');
-        if (firstHash != std::string::npos) {
-            std::size_t secondHash = key.find('#', firstHash + 1);
-            if (secondHash != std::string::npos) {
-                std::string heightStr = key.substr(firstHash + 1, secondHash - firstHash - 1);
-                try {
-                    std::uint64_t height = std::stoull(heightStr);
-                    if (height < currentHeight) {
-                        it = m_conflictingVoteCounts.erase(it);
-                        continue;
-                    }
-                } catch (...) {
-                    it = m_conflictingVoteCounts.erase(it);
-                    continue;
-                }
-            }
+        if (std::get<1>(it->first) < currentHeight) {
+            it = m_conflictingVoteCounts.erase(it);
+        } else {
+            ++it;
         }
-        ++it;
     }
 }
 

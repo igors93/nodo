@@ -226,10 +226,44 @@ class Walkthrough:
                 "Unexpected legacy fixture")
         self.reject_directory(old, "schema version 3 ")
 
-        # Historical schema files from d4877f1, 0539136 and b785d4b.
+        # A finalized one-block chain generated and audited by 2a6b452.
+        legacy = ROOT / "tests/fixtures/storage/schema-4"
+        old = shutil.copytree(legacy, self.work / "legacy-finalized")
+        manifest = read(old / "manifest.nodo")
+        require(field(manifest, "protocolVersion", "=") == "nodo/0.13"
+                and field(manifest, "latestBlockHeight", "=") == "1"
+                and (old / "blocks/block_1.nodo").is_file(), "Missing schema 4 history")
+        self.reject_directory(old, "schema version 4 ")
+        before = files(old)
+        genesis = "68ab3d70b3f42ff514aa3f4ccbebfed8cf4d4b6884872b50b4c079f7e1c265d1"
+        tip = "1e296a0e803b29f67330e30f07b3dcbf9a22e40856574523e0406e8c1949c647"
+        replay = self.run(["verify-history", genesis, tip, old])
+        require(replay.strip() == (
+            "Read-only historical replay height=1 "
+            "state_root=3b965a06a8eba34ba913ccd924cbe1c26417836f244ad5aeda252e0b0267e546 "
+            "projected_root=1df2255865647b9591090cd2ffea6a957c01f98d5f1f3c31677ac9684f9ebc99"),
+            "Unexpected schema 4 history projection: " + replay)
+        require(files(old) == before, "Historical verification changed the original directory")
+        self.run(["verify-history", genesis, "2" + tip[1:], old], "pinned chain")
+        self.run(["verify-history", "7" + genesis[1:], tip, old], "pinned network")
+        require(files(old) == before, "Rejected historical verification changed the original directory")
+        wrong_root = shutil.copytree(old, self.work / "legacy-bad-root")
+        replace_once(wrong_root / "manifest.nodo", b"latestStateRoot=3b96", b"latestStateRoot=4b96")
+        before_mismatch = files(wrong_root)
+        self.run(["verify-history", genesis, tip, wrong_root], "latestStateRoot does not match")
+        require(files(wrong_root) == before_mismatch, "Historical root mismatch modified the files")
+        inconsistent = shutil.copytree(old, self.work / "legacy-bad-floor")
+        replace_once(inconsistent / "storage_schema.nodo", b"minimumCompatibleVersion=4",
+                     b"minimumCompatibleVersion=3")
+        before = files(inconsistent)
+        self.run(["verify-history", genesis, tip, inconsistent], "intact schema-4")
+        require(files(inconsistent) == before, "Historical verification changed a rejected directory")
+
+        # Historical schema files from d4877f1, 0539136, b785d4b and 2a6b452.
         # Keep a populated root behind the gate to detect unintended writes.
-        for version, floor in ((1, 1), (2, 1), (3, 3), (self.schema + 1, self.schema + 1),
-                               ("04", 4), (None, None)):
+        for version, floor in ((1, 1), (2, 1), (3, 3), (4, 4),
+                               (self.schema + 1, self.schema + 1),
+                               (f"0{self.schema}", self.schema), (None, None)):
             name = f"schema-{version}"
             old = shutil.copytree(self.work / "validator", self.work / name)
             marker = old / "storage_schema.nodo"
@@ -247,14 +281,11 @@ class Walkthrough:
         replace_once(old / "storage_schema.nodo", b"NODO_NODE_DATA_DIRECTORY", b"OTHER_SCHEMA")
         self.reject_directory(old, "unsupported storage schema id")
 
-        for floor in (0, 1, self.schema + 1):
+        for floor in (0, 1, self.schema - 1, self.schema + 1):
             old = shutil.copytree(self.work / "validator", self.work / f"floor-{floor}")
             replace_once(old / "storage_schema.nodo", f"minimumCompatibleVersion={self.schema}".encode(),
                          f"minimumCompatibleVersion={floor}".encode())
-            if floor == 1:
-                self.run(["node", "reload", "--data-dir", old])
-            else:
-                self.reject_directory(old, "invalid")
+            self.reject_directory(old, "unsupported" if 0 < floor < self.schema else "invalid")
 
         old = shutil.copytree(self.work / "validator", self.work / "obsolete")
         replace_once(old / "keys/key_local-user.nodo", b"NODO_KEY_FILE_V4", b"NODO_KEY_FILE_V3")
@@ -263,15 +294,15 @@ class Walkthrough:
         replace_once(old / "blocks/block_1.nodo", b"NODO_FINALIZED_BLOCK_ARTIFACT\n",
                      b"NODO_FINALIZED_BLOCK_ARTIFACT_V1\n")
         self.run(["node", "reload", "--data-dir", "obsolete"], "artifact|schema|version")
-        old = shutil.copytree(self.work / "validator", self.work / "wire")
-        replace_once(old / "manifest.nodo", self.wire.encode(), b"nodo/0.12")
-        self.run(["status", "--data-dir", "wire"], "nodo/0.12")
-        self.run(["node", "run", "--data-dir", "wire"], "nodo/0.12")
-        # Keep the documented differences between profile checks and replay visible.
-        self.run(["node", "reload", "--data-dir", "wire"])
-        self.run(["chain", "audit", "--data-dir", "wire"])
+        for wire in ("nodo/0.12", "nodo/0.13"):
+            old = shutil.copytree(self.work / "validator", self.work / f"wire-{wire[-2:]}")
+            replace_once(old / "manifest.nodo", self.wire.encode(), wire.encode())
+            before = files(old)
+            for command in (["status"], ["node", "run"], ["node", "reload"], ["chain", "audit"]):
+                self.run([*command, "--data-dir", old], "protocol|" + re.escape(wire))
+            require(files(old) == before, "A protocol mismatch must not rewrite the data directory")
         old = shutil.copytree(self.work / "validator", self.work / "built-in")
-        replace_once(old / "genesis.nodo", self.wire.encode(), b"nodo/0.12")
+        replace_once(old / "genesis.nodo", self.wire.encode(), b"nodo/0.13")
         self.run(["genesis", "inspect", "--genesis-file", old / "genesis.nodo"], "protocol")
         self.run(["node", "reload", "--data-dir", old])
         for kind in ("monetary", "treasury"):
@@ -316,7 +347,7 @@ class Walkthrough:
         pinned = self.work / "candidate/genesis.nodo"
         require(source.read_bytes() == pinned.read_bytes(), "Pinned genesis differs")
         self.run(arguments(self.blocks["genesis"][0], triples), "overwrite")
-        replace_once(source, self.wire.encode(), b"nodo/0.12")
+        replace_once(source, self.wire.encode(), b"nodo/0.13")
         self.run(["genesis", "inspect", "--genesis-file", source], "protocol")
         replace_once(pinned, b"NODO_GENESIS_DOCUMENT_V2", b"NODO_GENESIS_DOCUMENT_V1")
         self.run(["node", "reload", "--network", "testnet-candidate", "--data-dir", "candidate"],

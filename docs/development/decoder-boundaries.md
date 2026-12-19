@@ -21,6 +21,14 @@ nothing by itself about authorization, execution or finality.
 | RPC and CLI | `json_rpc/0–4` exercise request parsing, dispatch with deterministic callbacks, parameter extraction, HTTP framing and WebSocket frames. `local/29` calls the [submit handler's parser](../../src/node/NodeRpcServerHandlers.cpp), including the hex-encoded transaction. `local/15` parses at most 256 newline-separated arguments without executing commands. `local/28` reads a test stream without touching a terminal or the environment. |
 | Storage and keys | `genesis/2` covers the common key-value grammar. `local/19` runs `KeyStore::loadKey` in metadata mode, including `parseView` and envelope checks. `local/27` tests both envelope versions directly, using dummy ciphertext. `local/24` loads a one-file mempool, including the transaction, acceptance timestamp and signature check. `journal/0–2` parse commit, pruning and signer records without deleting files or signing. |
 
+Historical validation uses `genesis/3` with a pinned schema 4 fixture,
+`record/14` for staking, `record/15` for governance and `transaction/8` for
+proposals. The current counterparts are `genesis/0`, `record/4`, `record/5`
+and `transaction/6`. CI checks every reachable outcome from the independent
+[governance vectors](../spec/governance-profile-vectors.json) through both
+state and action readers, including malformed current states. The signer
+metadata route covers both generations of [watermarks](../crypto/cryptography.md).
+
 [Local file fixtures](../../fuzz/LocalFixtures.hpp) create a private temporary
 directory. Input controls file contents only. File names, network configuration
 and the height expected by the fast snapshot reader come from test fixtures.

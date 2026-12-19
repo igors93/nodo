@@ -163,8 +163,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
         !m_votedPrevote && m_localSigner &&
         validators.isEligibleForConsensus(m_localSigner->address())) {
       const auto nilVote = m_localSigner->signValidatorVote(
-          height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::REJECT,
-          "nil",
+          height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::PREVOTE,
           now);
       m_runtime.submitConsensusVote(nilVote);
       m_persistedPrevote = nilVote;
@@ -178,8 +177,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
       if (m_localSigner &&
           validators.isEligibleForConsensus(m_localSigner->address())) {
         const auto nilPrecommit = m_localSigner->signValidatorVote(
-            height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::REJECT,
-          "nil",
+            height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::PRECOMMIT,
             now);
         m_runtime.submitConsensusVote(nilPrecommit);
         m_persistedPrecommit = nilPrecommit;
@@ -298,8 +296,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
                  static_cast<std::int64_t>(params.proposalTimeoutMs())) {
     if (validators.isEligibleForConsensus(m_localSigner->address())) {
       const auto nilVote = m_localSigner->signValidatorVote(
-          height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::REJECT,
-          "nil",
+          height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::PREVOTE,
           now);
       const VoteCastResult prevoteResult =
           BlockVotingPhase::submitAndBroadcastSignedVote(m_runtime, nilVote,
@@ -362,8 +359,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
                                            params.prevoteTimeoutMs())) {
     if (validators.isEligibleForConsensus(m_localSigner->address())) {
       const auto nilPrecommit = m_localSigner->signValidatorVote(
-          height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::REJECT,
-          "nil",
+          height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::PRECOMMIT,
           now);
       const VoteCastResult precommitResult =
           BlockVotingPhase::submitAndBroadcastSignedVote(

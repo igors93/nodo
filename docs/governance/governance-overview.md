@@ -19,7 +19,10 @@ using the block timestamp. After voting ends, insufficient quorum yields
 `EXPIRED` and insufficient approval with quorum yields `REJECTED`.
 Approved proposals take one of three paths.
 
-- **Text** is recorded on chain and marked `EXECUTED`.
+- **Text** records the motion commitment on chain and is marked `EXECUTED`.
+  The author distributes the motion body separately. The CLI and RPC
+  derive titles, descriptions and outcome text from typed data. Changing
+  a display label leaves the transaction and governance state unchanged.
 - **Parameter changes** are applied or queued until the effective height.
   The runtime reads the governed minimum fee, but some replay paths use
   the genesis fee. An execution record alone cannot show that every

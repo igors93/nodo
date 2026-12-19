@@ -49,17 +49,6 @@ std::string bindMessage(
     return std::string(digest.bytes().begin(), digest.bytes().end());
 }
 
-std::string blsDst(
-    SigningDomain domain
-) {
-    if (domain == SigningDomain::UNKNOWN) {
-        throw std::invalid_argument("BLS domain cannot be UNKNOWN.");
-    }
-
-    return "NODO_BLS12381G2_XMD:SHA-256_SSWU_RO_"
-        + signingDomainToString(domain);
-}
-
 const SecureBuffer& requirePrivateKeyBytes(
     const PrivateKey& privateKey
 ) {
@@ -201,7 +190,7 @@ Signature Bls12381SignatureProvider::sign(
     const std::string canonicalMessage =
         bindMessage(message, domain);
     const std::string dst =
-        blsDst(domain);
+        blsDomainSeparationTag(domain);
 
     blst_p2 hashPoint;
     blst_hash_to_g2(
@@ -284,7 +273,7 @@ SignatureVerificationResult Bls12381SignatureProvider::verify(
         const std::string canonicalMessage =
             bindMessage(message, signature.domain());
         const std::string dst =
-            blsDst(signature.domain());
+            blsDomainSeparationTag(signature.domain());
 
         const BLST_ERROR result =
             blst_core_verify_pk_in_g1(
@@ -808,7 +797,7 @@ SignatureVerificationResult Bls12381SignatureProvider::verifyAggregateSignatureV
             }
         }
 
-        const std::string dst = blsDst(domain);
+        const std::string dst = blsDomainSeparationTag(domain);
 
         if (groupedPublicKeys.size() == 1U) {
             const auto& [singleMessage, groupPk] = *groupedPublicKeys.begin();

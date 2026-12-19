@@ -34,7 +34,7 @@ makeVote(const std::string &blockHash, const std::string &previousHash,
       nodo::crypto::AddressDerivation::deriveFromPublicKey(testValidatorPublicKey()).value(),
       testValidatorPublicKey(), 7,
       nodo::test::testHash(blockHash), nodo::test::testHash(previousHash),
-      2, decision, "reason-hash-alpha", 100, testSignatureBundle());
+      2, decision, nodo::consensus::VoteReason::forDecision(decision, false), 100, testSignatureBundle());
 }
 
 } // namespace

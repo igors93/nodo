@@ -127,8 +127,7 @@ supportedTransaction(core::TransactionType type, const crypto::KeyPair &keyPair,
   if (type == core::TransactionType::GOVERNANCE_PROPOSE) {
     target = "nodo_governance";
     data = core::GovernanceProposalPayload::parameterChange(
-               "Minimum fee", "Set minimum fee through governance",
-               "MINIMUM_FEE_RAW", "10", 10)
+               nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 10, 10)
                .encode();
   }
   if (type == core::TransactionType::GOVERNANCE_VOTE) {
@@ -145,7 +144,7 @@ supportedTransaction(core::TransactionType type, const crypto::KeyPair &keyPair,
         crypto::AddressDerivation::deriveFromPublicKey(validator.publicKey())
             .value();
     data = core::ValidatorRegistrationPayload(validator.publicKey(),
-                                              "validator-metadata-hash",
+                                              nodo::core::ValidatorMetadataId{"validator-metadata-hash"},
                                               crypto::Bls12381SignatureProvider::createProofOfPossession(
                                                   validator.publicKey(), validator.privateKeyForSigningOnly()))
                .encode();
@@ -161,8 +160,8 @@ supportedTransaction(core::TransactionType type, const crypto::KeyPair &keyPair,
                  oldValidator.publicKey())
                  .value();
     data = core::ValidatorKeyRotationPayload(
-               target, newValidator.publicKey(), "validator-rotation-metadata",
-               1, "validator-rotation-reason",
+               target, newValidator.publicKey(), nodo::core::ValidatorMetadataId{"validator-rotation-metadata"},
+               1, nodo::core::RotationReasonId{"validator-rotation-reason"},
                crypto::Bls12381SignatureProvider::createProofOfPossession(
                    newValidator.publicKey(), newValidator.privateKeyForSigningOnly()))
                .encode();

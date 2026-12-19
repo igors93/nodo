@@ -55,8 +55,8 @@ void testValidatorKeyRotationPayloadRoundTrip() {
       AddressDerivation::deriveFromPublicKey(oldKey.publicKey()).value();
 
   const ValidatorKeyRotationPayload payload(oldAddress, newKey.publicKey(),
-                                            "rotation-metadata", 7,
-                                            "operator-approved-rotation",
+                                            nodo::core::ValidatorMetadataId{"rotation-metadata"}, 7,
+                                            nodo::core::RotationReasonId{"operator-approved-rotation"},
                                             Bls12381SignatureProvider::createProofOfPossession(
                                                 newKey.publicKey(), newKey.privateKeyForSigningOnly()));
 
@@ -68,6 +68,9 @@ void testValidatorKeyRotationPayloadRoundTrip() {
 
   const ValidatorKeyRotationPayload decoded =
       ValidatorKeyRotationPayload::decode(payload.encode());
+  require(decoded.metadataId().wire == "rotation-metadata" &&
+              decoded.rotationReasonId().wire == "operator-approved-rotation",
+          "Rotation identifiers must remain separate from each other and from hashes.");
   require(decoded.encode() == payload.encode(),
           "Rotation payload should serialize canonically.");
 }
@@ -145,7 +148,7 @@ void testBuilderCreatesSignedValidatorKeyRotationTransaction() {
   const Transaction tx = TransactionBuilder::buildSignedValidatorKeyRotation(
       TransactionBuildRequest(oldAddress, Amount(), Amount::fromRawUnits(100),
                               1, kNow),
-      newValidatorKey.publicKey(), "rotation-metadata", 4, "operator-approved",
+      newValidatorKey.publicKey(), nodo::core::ValidatorMetadataId{"rotation-metadata"}, 4, nodo::core::RotationReasonId{"operator-approved"},
       Bls12381SignatureProvider::createProofOfPossession(
           newValidatorKey.publicKey(), newValidatorKey.privateKeyForSigningOnly()),
       signer, "chain-test");

@@ -39,10 +39,23 @@ template <typename Corpus> void addJournalSeeds(Corpus &corpus) {
   manifest.lastPlanId = plan.planId;
   corpus.add("journal", 1, "pruning-plan", plan.toFileContents());
 
+  const std::string legacy = "NODO_OUT_OF_PROCESS_SIGNER_STATE_V1\n";
   corpus.add("journal", 2, "signer-empty",
-             crypto::SignerWatermarks{}.toFileContents());
-  const crypto::SignerWatermarks voted{20, 3, block.toHex(), 20, 3, block.toHex()};
-  corpus.add("journal", 2, "signer-voted", voted.toFileContents());
+             legacy + "proposalHeight=0\nproposalRound=0\nproposalHash=NONE\n"
+                      "voteHeight=0\nvoteRound=0\nvoteHash=NONE\n");
+  corpus.add("journal", 2, "signer-voted",
+             legacy + "proposalHeight=20\nproposalRound=3\nproposalHash=" +
+             block.toHex() + "\nvoteHeight=20\nvoteRound=3\nvoteHash=" + block.toHex() + "\n");
+  corpus.add("journal", 2, "signer-label",
+             legacy + "proposalHeight=0\nproposalRound=0\nproposalHash=NONE\n"
+                      "voteHeight=20\nvoteRound=3\nvoteHash=display-label\n");
+  const crypto::SignerWatermarks voted{
+      state, {20, 3, block, first}, {20, 3, block, second},
+      {20, 3, std::nullopt, crypto::sha256("journal-nil")}};
+  auto encoded = voted.toFileContents();
+  corpus.add("journal", 2, "signer-v2", encoded);
+  encoded.pop_back();
+  corpus.add("journal", 2, "signer-v2-truncated", encoded);
 }
 
 } // namespace nodo::fuzz

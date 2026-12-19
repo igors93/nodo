@@ -1,0 +1,12 @@
+NODO_RUNTIME_MANIFEST_V1
+chainId=nodo-localnet-1
+networkName=localnet
+protocolVersion=nodo/0.13
+genesisConfigId=68ab3d70b3f42ff514aa3f4ccbebfed8cf4d4b6884872b50b4c079f7e1c265d1
+latestBlockHeight=1
+latestBlockHash=1e296a0e803b29f67330e30f07b3dcbf9a22e40856574523e0406e8c1949c647
+latestStateRoot=3b965a06a8eba34ba913ccd924cbe1c26417836f244ad5aeda252e0b0267e546
+validatorCount=1
+peerCount=0
+createdAt=1900000000
+updatedAt=1900000022

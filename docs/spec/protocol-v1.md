@@ -487,7 +487,11 @@ For types 1–6 and 11, `amount` MUST be positive. For types 7–10 and 12–13,
 `min_proposal_deposit`. Its `action:bytes` must have the exact schema for its
 kind in section 3; the nested `bytes` length is checked before reading and
 trailing bytes are invalid. `TEXT` has an empty action, and its `title_hash`
-is inert metadata. No arbitrary code or opaque state-changing payload is
+is inert metadata. This field is an author-supplied 32-byte commitment.
+It is never recomputed from a rendered title, translation or RPC output.
+Changing the commitment changes the signed action. Display-only changes
+must preserve it. The development [runtime profile](adr-0016-runtime-binary-profile.md)
+uses separate kinds and replay rules. No arbitrary code or opaque state-changing payload is
 valid. The proposal deposit is refunded on approval and burned on
 rejection; its minimum is the genesis parameter. For stake unlock/withdraw,
 `amount` identifies the portion of the position, and only the fee is drawn

@@ -73,7 +73,6 @@ static consensus::FinalizedBlockRecord buildRecord(
             previousHash,
             kRound,
             consensus::ValidatorVoteDecision::PRECOMMIT,
-            "reason-" + blockLabel,
             kTimestamp,
             blsProvider
         );

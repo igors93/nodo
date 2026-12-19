@@ -5,14 +5,29 @@
 #include "crypto/Ed25519SignatureProvider.hpp"
 
 #include <stdexcept>
+#include <string_view>
 
 namespace nodo::archive {
 
 namespace {
 
 std::string signedMessage(const std::vector<unsigned char> &body,
-                          std::string_view purpose) {
-  return crypto::taggedHash(purpose, body).toBytes();
+                          ArchiveSignature::Purpose purpose) {
+  if (body.empty()) {
+    throw std::invalid_argument("Missing archival signing body.");
+  }
+  const auto bytes = std::string_view(
+      reinterpret_cast<const char *>(body.data()), body.size());
+  using Kind = serialization::ObjectKind;
+  if (purpose == ArchiveSignature::Purpose::REGISTRATION &&
+      serialization::isObject(Kind::ARCHIVE_PROVIDER_BODY, bytes)) {
+    return crypto::taggedHash("ARCHIVE/REGISTRATION", body).toBytes();
+  }
+  if (purpose == ArchiveSignature::Purpose::PROOF &&
+      serialization::isObject(Kind::ARCHIVAL_PROOF_BODY, bytes)) {
+    return crypto::taggedHash("ARCHIVE/PROOF", body).toBytes();
+  }
+  throw std::invalid_argument("Archival body and signature purpose differ.");
 }
 
 const crypto::Ed25519SignatureProvider &provider() {
@@ -23,7 +38,7 @@ const crypto::Ed25519SignatureProvider &provider() {
 } // namespace
 
 crypto::Signature ArchiveSignature::sign(const std::vector<unsigned char> &body,
-                                         std::string_view purpose,
+                                         Purpose purpose,
                                          const crypto::KeyPair &key) {
   if (key.algorithm() != crypto::CryptoAlgorithm::CLASSIC_ED25519) {
     throw std::invalid_argument("Archive providers sign with Ed25519 keys.");
@@ -34,13 +49,13 @@ crypto::Signature ArchiveSignature::sign(const std::vector<unsigned char> &body,
 }
 
 bool ArchiveSignature::verify(const std::vector<unsigned char> &body,
-                              std::string_view purpose,
+                              Purpose purpose,
                               const crypto::Signature &signature,
-                              const std::string &expectedPublicKeyHex) {
+                              const crypto::PublicKey &expectedPublicKey) {
   try {
     if (signature.domain() != crypto::SigningDomain::ARCHIVAL_PROOF ||
         signature.algorithm() != crypto::CryptoAlgorithm::CLASSIC_ED25519 ||
-        signature.publicKey().keyMaterial() != expectedPublicKeyHex) {
+        signature.publicKey() != expectedPublicKey) {
       return false;
     }
     return provider().verify(signedMessage(body, purpose), signature).success();

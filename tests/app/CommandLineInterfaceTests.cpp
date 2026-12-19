@@ -1,5 +1,6 @@
 #include "app/CommandLineInterface.hpp"
 
+#include "crypto/Hash256.hpp"
 #include "crypto/KeyStore.hpp"
 
 #include "../common/TestnetCandidateGenesisFixture.hpp"
@@ -82,6 +83,68 @@ void testHelpCommand() {
         result.message().find("nodo diagnostics") != std::string::npos,
         "Help command should succeed and include protocol command usage."
     );
+}
+
+void testGovernancePresentation() {
+    const auto emptyMotion = CommandLineInterface::execute(
+        {"governance", "propose", "--proposal-type", "text", "--title", "a label"});
+    requireCondition(!emptyMotion.success() &&
+                     emptyMotion.message().find("--body") != std::string::npos,
+                     "A title must never stand in for the motion.");
+    for (const std::string& body : {std::string(1025, 'm'), std::string("invalid\nmotion")}) {
+        const auto invalid = CommandLineInterface::execute(
+            {"governance", "propose", "--proposal-type", "text", "--body", body});
+        requireCondition(!invalid.success() && invalid.message().find("--body") != std::string::npos,
+                         "Invalid motion bytes must be rejected before signing.");
+    }
+    const auto submit = [](const std::string& type, bool decorate) {
+        const auto dir = tempPath(decorate ? "decorated" : "plain");
+        clean(dir);
+        const auto run = [&](std::vector<std::string> args) {
+            args.insert(args.end(), {"--data-dir", dir.string(),
+                                     "--timestamp", std::to_string(kTimestamp)});
+            const auto result = CommandLineInterface::execute(args);
+            requireCondition(result.success(), result.message());
+            return result.message();
+        };
+        run({"init"});
+        run({"keys", "create", "--type", "both"});
+        std::vector<std::string> args = {"governance", "propose", "--proposal-type", type};
+        std::string expected;
+        if (type == "parameter-change") {
+            args.insert(args.end(), {"--target", "MINIMUM_FEE_RAW", "--value", "220",
+                                     "--effective-height", "20"});
+            expected = "parameterValue=220";
+        } else if (type == "treasury-spend") {
+            args.insert(args.end(), {"--to", "recipient", "--amount", "20"});
+            expected = "treasuryRecipient=recipient";
+        } else {
+            args.insert(args.end(), {"--body", "actual motion"});
+            expected = "motionId=" + nodo::crypto::taggedHash("GOVERNANCE-MOTION", "actual motion").toHex();
+        }
+        if (decorate) {
+            args.insert(args.end(), {"--title", "display-only"});
+            if (type != "text") args.insert(args.end(), {"--body", "display-only"});
+        }
+        const auto message = run(args);
+        const std::string prefix = "Proposal id: ";
+        const auto start = message.find(prefix);
+        requireCondition(start != std::string::npos, "Missing proposal ID.");
+        const auto id = message.substr(start + prefix.size(), 64);
+        run({"block", "produce"});
+        const auto rendered = run({"governance", "show", "--proposal-id", id});
+        requireCondition(rendered.find("display-only") == std::string::npos &&
+                         rendered.find("actual motion") == std::string::npos &&
+                         rendered.find("outcomeCode=0") != std::string::npos &&
+                         rendered.find(expected) != std::string::npos,
+                         "Reloaded CLI detail must come from the typed proposal.");
+        clean(dir);
+        return id;
+    };
+    for (const auto* type : {"parameter-change", "treasury-spend", "text"}) {
+        requireCondition(submit(type, false) == submit(type, true),
+                         "CLI annotations must not change the signed proposal ID.");
+    }
 }
 
 void testInitStatusInspectFlow() {
@@ -492,6 +555,7 @@ void testStatusBeforeInitFails() {
 int main() {
     try {
         testHelpCommand();
+        testGovernancePresentation();
         testInitStatusInspectFlow();
         testNetworkProfileSelectionAndMainnetLock();
         testOfficialNetworkKeySafetyAndDiagnostics();

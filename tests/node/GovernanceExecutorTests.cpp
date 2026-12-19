@@ -24,8 +24,7 @@ void testProposalRequiresWeightedApprovalBeforeExecution() {
   std::string reason;
   const std::string payload =
       nodo::core::GovernanceProposalPayload::parameterChange(
-          "Minimum fee", "Set minimum fee after voting closes",
-          "MINIMUM_FEE_RAW", "500", 10, 1, 2)
+          nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 500, 10, 1, 2)
           .encode();
   require(executor.submitProposal(nodo::test::testHash("proposal-1"), "owner-1", payload, 5, 1000,
                                   100, reason),
@@ -68,18 +67,18 @@ void testProposalRequiresWeightedApprovalBeforeExecution() {
 void testDuplicateVoteAndInvalidPayloadAreRejected() {
   GovernanceExecutor executor;
   std::string reason;
-  require(!executor.submitProposal(
-              nodo::test::testHash("bad"), "owner",
-              nodo::core::GovernanceProposalPayload::parameterChange(
-                  "Bad target", "Invalid target", "UNKNOWN", "1", 1, 0, 1)
-                  .encode(),
-              1, 1000, 2, reason),
-          "Unknown governance target must be rejected.");
+  bool rejected = false;
+  try {
+    (void)nodo::core::GovernanceProposalPayload::parameterChange(
+        nodo::core::GovernanceParameterTarget::UNKNOWN, 1, 1, 0, 1).encode();
+  } catch (const std::invalid_argument &) {
+    rejected = true;
+  }
+  require(rejected, "Unknown target must fail before signing.");
   require(executor.submitProposal(
               nodo::test::testHash("proposal-2"), "owner",
               nodo::core::GovernanceProposalPayload::parameterChange(
-                  "Minimum validators", "Set validator count",
-                  "MINIMUM_VALIDATOR_COUNT", "4", 2, 0, 2)
+                  nodo::core::GovernanceParameterTarget::MINIMUM_VALIDATOR_COUNT, 4, 2, 0, 2)
                   .encode(),
               1, 1000, 2, reason),
           reason);
@@ -100,14 +99,14 @@ void testSerializationCommitsProposalAndVoteContents() {
   require(left.submitProposal(
               nodo::test::testHash("proposal-a"), "owner",
               nodo::core::GovernanceProposalPayload::parameterChange(
-                  "Fee A", "Set fee", "MINIMUM_FEE_RAW", "5", 5, 0, 1)
+                  nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 5, 5, 0, 1)
                   .encode(),
               1, 1000, 1, reason),
           reason);
   require(right.submitProposal(
               nodo::test::testHash("proposal-b"), "owner",
               nodo::core::GovernanceProposalPayload::parameterChange(
-                  "Fee B", "Set fee", "MINIMUM_FEE_RAW", "5", 5, 0, 1)
+                  nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 5, 5, 0, 1)
                   .encode(),
               1, 1000, 1, reason),
           reason);
@@ -127,7 +126,7 @@ void testTreasurySpendIsQueuedTimelockedAndVerifiable() {
   std::string reason;
   const std::string payload =
       nodo::core::GovernanceProposalPayload::treasurySpend(
-          "Fund grants", "Pay recipient-1", "recipient-1", 10000,
+          "recipient-1", 10000,
           /*votingStartDelayBlocks=*/1, /*votingPeriodBlocks=*/5)
           .encode();
 

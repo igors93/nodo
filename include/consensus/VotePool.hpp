@@ -11,6 +11,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace nodo::consensus {
@@ -154,14 +155,16 @@ public:
 
 private:
     std::map<VotePoolBlockKey, std::vector<ValidatorVoteRecord>> m_votesByBlock;
-    std::map<std::string, ValidatorVoteRecord> m_voteByValidatorHeightRound;
+    using SigningSlot = std::tuple<std::string, std::uint64_t, std::uint64_t,
+                                   ValidatorVoteDecision>;
+    std::map<SigningSlot, ValidatorVoteRecord> m_voteByValidatorHeightRound;
     std::set<crypto::Hash256> m_voteIds;
     std::vector<ValidatorVoteRecord> m_conflictingVotes;
-    std::map<std::string, std::size_t> m_conflictingVoteCounts;
+    std::map<SigningSlot, std::size_t> m_conflictingVoteCounts;
 
     static constexpr std::size_t kMaxConflictingVotesPerKey = 10;
 
-    static std::string validatorHeightRoundKey(const ValidatorVoteRecord& vote);
+    static SigningSlot validatorHeightRoundKey(const ValidatorVoteRecord& vote);
     static bool sameVoteDecision(const ValidatorVoteRecord& left, const ValidatorVoteRecord& right);
     static bool isMinimallyValidVote(
         const ValidatorVoteRecord& vote,

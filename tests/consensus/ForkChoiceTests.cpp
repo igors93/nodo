@@ -168,7 +168,6 @@ ValidatorVoteRecord voteFor(
         block.previousHash(),
         1,
         ValidatorVoteDecision::PRECOMMIT,
-        "NONE",
         timestamp,
         provider
     );

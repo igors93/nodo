@@ -85,7 +85,6 @@ consensus::DoubleVoteEvidence evidenceFor(
             nodo::test::testHash("previous-block"),
             1,
             consensus::ValidatorVoteDecision::PRECOMMIT,
-            "persistent-evidence-test",
             kNow - 2,
             provider
         );

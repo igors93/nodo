@@ -764,7 +764,7 @@ NodeDataDirectoryInitResult NodeDataDirectory::initialize(
         );
     }
 
-    if (!genesisConfig.isValid()) {
+    if (!genesisConfig.isValid() || genesisConfig.networkParameters().isHistoricalReplay()) {
         return NodeDataDirectoryInitResult::rejected(
             NodeDataDirectoryInitStatus::INVALID_GENESIS_CONFIG,
             "Genesis config is invalid."

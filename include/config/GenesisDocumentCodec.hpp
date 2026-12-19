@@ -35,10 +35,15 @@ public:
 
   // Throws std::invalid_argument on any malformed or inconsistent document.
   static GenesisConfig decode(const std::string &contents);
+  static GenesisConfig decodeHistorical(const std::string &contents,
+                                        const crypto::Hash256 &pinnedGenesis);
 
   // Reads and decodes a genesis document file.
   // Throws std::invalid_argument or std::runtime_error on failure.
   static GenesisConfig loadFile(const std::filesystem::path &path);
+
+private:
+  static GenesisConfig read(const std::string &contents, bool historical);
 };
 
 } // namespace nodo::config

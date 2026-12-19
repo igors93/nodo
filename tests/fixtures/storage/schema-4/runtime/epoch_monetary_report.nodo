@@ -1,0 +1,12 @@
+NODO_EPOCH_MONETARY_REPORT
+epoch=0
+startBlock=1
+endBlock=1
+startingSupplyRawUnits=1000000000000
+endingSupplyRawUnits=999999999980
+totalMintedRawUnits=0
+totalBurnedRawUnits=20
+deltaCount=1
+mintRecordCount=0
+burnRecordCount=1
+policyVersion=NODO_MONETARY_POLICY_V1

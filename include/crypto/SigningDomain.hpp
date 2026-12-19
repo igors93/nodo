@@ -27,6 +27,10 @@ enum class SigningDomain {
 std::string signingDomainToString(SigningDomain domain);
 SigningDomain signingDomainFromString(const std::string& value);
 
+// The historical BLS hash-to-curve domain separation tag is protocol data.
+// It is independent of the diagnostic spelling returned by signingDomainToString.
+std::string blsDomainSeparationTag(SigningDomain domain);
+
 // Fixed one-byte wire tag. signingDomainFromTag throws for unknown tags.
 std::uint8_t signingDomainTag(SigningDomain domain);
 SigningDomain signingDomainFromTag(std::uint8_t tag);

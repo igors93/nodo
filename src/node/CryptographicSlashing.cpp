@@ -18,9 +18,9 @@ bool votesConflict(
     return left.validatorAddress() == right.validatorAddress() &&
            left.blockIndex() == right.blockIndex() &&
            left.round() == right.round() &&
+           left.decision() == right.decision() &&
            (left.blockHash() != right.blockHash() ||
-            left.previousHash() != right.previousHash() ||
-            left.decision() != right.decision());
+            left.previousHash() != right.previousHash());
 }
 
 crypto::Hash256 conflictDigest(

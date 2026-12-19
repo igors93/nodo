@@ -7,100 +7,12 @@
 
 #include <algorithm>
 #include <limits>
-#include <sstream>
+#include <map>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
 namespace nodo::node {
-
-// ---------------------------------------------------------------------------
-// Free functions
-// ---------------------------------------------------------------------------
-
-std::string
-governanceParameterTargetToString(GovernanceParameterTarget target) {
-  switch (target) {
-  case GovernanceParameterTarget::EPOCH_DURATION_SECONDS:
-    return "EPOCH_DURATION_SECONDS";
-  case GovernanceParameterTarget::MINIMUM_VALIDATOR_COUNT:
-    return "MINIMUM_VALIDATOR_COUNT";
-  case GovernanceParameterTarget::QUORUM_THRESHOLD_NUMERATOR:
-    return "QUORUM_THRESHOLD_NUMERATOR";
-  case GovernanceParameterTarget::QUORUM_THRESHOLD_DENOMINATOR:
-    return "QUORUM_THRESHOLD_DENOMINATOR";
-  case GovernanceParameterTarget::MAX_TRANSACTIONS_PER_BLOCK:
-    return "MAX_TRANSACTIONS_PER_BLOCK";
-  case GovernanceParameterTarget::MINIMUM_FEE_RAW:
-    return "MINIMUM_FEE_RAW";
-  case GovernanceParameterTarget::TREASURY_ALLOCATION_BASIS_POINTS:
-    return "TREASURY_ALLOCATION_BASIS_POINTS";
-  case GovernanceParameterTarget::VALIDATOR_REWARD_BASIS_POINTS:
-    return "VALIDATOR_REWARD_BASIS_POINTS";
-  case GovernanceParameterTarget::UNKNOWN:
-    return "UNKNOWN";
-  }
-  return "UNKNOWN";
-}
-
-GovernanceParameterTarget
-governanceParameterTargetFromString(const std::string &s) {
-  if (s == "EPOCH_DURATION_SECONDS")
-    return GovernanceParameterTarget::EPOCH_DURATION_SECONDS;
-  if (s == "MINIMUM_VALIDATOR_COUNT")
-    return GovernanceParameterTarget::MINIMUM_VALIDATOR_COUNT;
-  if (s == "QUORUM_THRESHOLD_NUMERATOR")
-    return GovernanceParameterTarget::QUORUM_THRESHOLD_NUMERATOR;
-  if (s == "QUORUM_THRESHOLD_DENOMINATOR")
-    return GovernanceParameterTarget::QUORUM_THRESHOLD_DENOMINATOR;
-  if (s == "MAX_TRANSACTIONS_PER_BLOCK")
-    return GovernanceParameterTarget::MAX_TRANSACTIONS_PER_BLOCK;
-  if (s == "MINIMUM_FEE_RAW")
-    return GovernanceParameterTarget::MINIMUM_FEE_RAW;
-  if (s == "TREASURY_ALLOCATION_BASIS_POINTS")
-    return GovernanceParameterTarget::TREASURY_ALLOCATION_BASIS_POINTS;
-  if (s == "VALIDATOR_REWARD_BASIS_POINTS")
-    return GovernanceParameterTarget::VALIDATOR_REWARD_BASIS_POINTS;
-  return GovernanceParameterTarget::UNKNOWN;
-}
-
-std::string
-governanceExecutionStatusToString(GovernanceExecutionStatus status) {
-  switch (status) {
-  case GovernanceExecutionStatus::APPLIED:
-    return "APPLIED";
-  case GovernanceExecutionStatus::PENDING:
-    return "PENDING";
-  case GovernanceExecutionStatus::REJECTED_UNKNOWN_TARGET:
-    return "REJECTED_UNKNOWN_TARGET";
-  case GovernanceExecutionStatus::REJECTED_INVALID_VALUE:
-    return "REJECTED_INVALID_VALUE";
-  case GovernanceExecutionStatus::REJECTED_NOT_YET_EFFECTIVE:
-    return "REJECTED_NOT_YET_EFFECTIVE";
-  }
-  return "UNKNOWN";
-}
-
-std::string governanceProposalStatusToString(GovernanceProposalStatus status) {
-  switch (status) {
-  case GovernanceProposalStatus::PENDING:
-    return "PENDING";
-  case GovernanceProposalStatus::ACTIVE:
-    return "ACTIVE";
-  case GovernanceProposalStatus::APPROVED:
-    return "APPROVED";
-  case GovernanceProposalStatus::REJECTED:
-    return "REJECTED";
-  case GovernanceProposalStatus::EXPIRED:
-    return "EXPIRED";
-  case GovernanceProposalStatus::QUEUED_FOR_EXECUTION:
-    return "QUEUED_FOR_EXECUTION";
-  case GovernanceProposalStatus::EXECUTED:
-    return "EXECUTED";
-  case GovernanceProposalStatus::FAILED_EXECUTION:
-    return "FAILED_EXECUTION";
-  }
-  return "FAILED_EXECUTION";
-}
 
 GovernanceTallySnapshot::GovernanceTallySnapshot()
     : m_yesWeight(0), m_noWeight(0), m_abstainWeight(0),
@@ -159,12 +71,12 @@ std::string GovernanceTallySnapshot::encode() const {
 
 GovernanceParameterChange::GovernanceParameterChange()
     : m_proposalId(), m_target(GovernanceParameterTarget::UNKNOWN),
-      m_previousValue(""), m_newValue(""), m_effectiveAtHeight(0),
+      m_previousValue(), m_newValue(0), m_effectiveAtHeight(0),
       m_appliedAt(0) {}
 
 GovernanceParameterChange::GovernanceParameterChange(
     crypto::Hash256 proposalId, GovernanceParameterTarget target,
-    std::string previousValue, std::string newValue,
+    std::optional<std::uint64_t> previousValue, std::uint64_t newValue,
     std::uint64_t effectiveAtHeight, std::int64_t appliedAt)
     : m_proposalId(std::move(proposalId)), m_target(target),
       m_previousValue(std::move(previousValue)),
@@ -173,9 +85,9 @@ GovernanceParameterChange::GovernanceParameterChange(
 
 GovernanceParameterChange GovernanceParameterChange::pending(
     crypto::Hash256 proposalId, GovernanceParameterTarget target,
-    std::string newValue, std::uint64_t effectiveAtHeight) {
+    std::uint64_t newValue, std::uint64_t effectiveAtHeight) {
   return GovernanceParameterChange(std::move(proposalId), target,
-                                   "", // previousValue unknown until applied
+                                   std::nullopt,
                                    std::move(newValue), effectiveAtHeight,
                                    0 // 0 = not yet applied
   );
@@ -187,10 +99,10 @@ const crypto::Hash256&GovernanceParameterChange::proposalId() const {
 GovernanceParameterTarget GovernanceParameterChange::target() const {
   return m_target;
 }
-const std::string &GovernanceParameterChange::previousValue() const {
+std::optional<std::uint64_t> GovernanceParameterChange::previousValue() const {
   return m_previousValue;
 }
-const std::string &GovernanceParameterChange::newValue() const {
+std::uint64_t GovernanceParameterChange::newValue() const {
   return m_newValue;
 }
 std::uint64_t GovernanceParameterChange::effectiveAtHeight() const {
@@ -204,120 +116,38 @@ bool GovernanceParameterChange::isApplied() const { return m_appliedAt > 0; }
 
 bool GovernanceParameterChange::isValid() const {
   return !m_proposalId.isZero() &&
-         m_target != GovernanceParameterTarget::UNKNOWN &&
-         !m_newValue.empty() && m_effectiveAtHeight > 0;
+         m_target < GovernanceParameterTarget::UNKNOWN &&
+         m_effectiveAtHeight > 0 && m_appliedAt >= 0 && (isApplied() || !m_previousValue);
 }
 
 std::string GovernanceParameterChange::encode() const {
   serialization::CanonicalWriter writer;
   writer.writeHash(m_proposalId);
   writer.writeUInt8(static_cast<std::uint8_t>(m_target));
-  writer.writeString(m_previousValue);
-  writer.writeString(m_newValue);
+  writer.writeBool(m_previousValue.has_value());
+  if (m_previousValue) {
+    writer.writeUInt64(*m_previousValue);
+  }
+  writer.writeUInt64(m_newValue);
   writer.writeUInt64(m_effectiveAtHeight);
   writer.writeInt64(m_appliedAt);
   return writer.byteString();
 }
 
 // ---------------------------------------------------------------------------
-// GovernanceExecutionResult
-// ---------------------------------------------------------------------------
-
-GovernanceExecutionResult::GovernanceExecutionResult(
-    GovernanceExecutionStatus status, std::string detail,
-    GovernanceParameterChange change)
-    : m_status(status), m_detail(std::move(detail)),
-      m_change(std::move(change)) {}
-
-GovernanceExecutionResult
-GovernanceExecutionResult::applied(GovernanceParameterChange change) {
-  return GovernanceExecutionResult(
-      GovernanceExecutionStatus::APPLIED,
-      "Applied: " + governanceParameterTargetToString(change.target()) + " = " +
-          change.newValue(),
-      std::move(change));
+// Frozen nodo/0.13 fields are reconstructed only by the historical codec.
+std::string GovernanceParameterChange::encodeHistorical() const {
+  serialization::CanonicalWriter writer;
+  writer.writeHash(m_proposalId);
+  writer.writeUInt8(static_cast<std::uint8_t>(m_target));
+  writer.writeString(m_previousValue ? std::to_string(*m_previousValue) : "");
+  writer.writeString(std::to_string(m_newValue));
+  writer.writeUInt64(m_effectiveAtHeight);
+  writer.writeInt64(m_appliedAt);
+  return writer.byteString();
 }
-
-GovernanceExecutionResult
-GovernanceExecutionResult::applied(std::string detail) {
-  return GovernanceExecutionResult(GovernanceExecutionStatus::APPLIED,
-                                   std::move(detail),
-                                   GovernanceParameterChange{});
-}
-
-GovernanceExecutionResult
-GovernanceExecutionResult::pending(crypto::Hash256 proposalId,
-                                   std::uint64_t effectiveAtHeight,
-                                   std::uint64_t currentHeight) {
-  std::ostringstream detail;
-  detail << "Proposal " << proposalId.toHex() << " effective at height "
-         << effectiveAtHeight << " (current: " << currentHeight << ")";
-
-  return GovernanceExecutionResult(GovernanceExecutionStatus::PENDING,
-                                   detail.str(), GovernanceParameterChange{});
-}
-
-GovernanceExecutionResult
-GovernanceExecutionResult::rejected(GovernanceExecutionStatus reason,
-                                    std::string detail) {
-  return GovernanceExecutionResult(reason, std::move(detail),
-                                   GovernanceParameterChange{});
-}
-
-GovernanceExecutionStatus GovernanceExecutionResult::status() const {
-  return m_status;
-}
-const std::string &GovernanceExecutionResult::detail() const {
-  return m_detail;
-}
-bool GovernanceExecutionResult::isApplied() const {
-  return m_status == GovernanceExecutionStatus::APPLIED;
-}
-bool GovernanceExecutionResult::isPending() const {
-  return m_status == GovernanceExecutionStatus::PENDING;
-}
-const GovernanceParameterChange &GovernanceExecutionResult::change() const {
-  return m_change;
-}
-
-std::string GovernanceExecutionResult::serialize() const {
-  std::ostringstream oss;
-  oss << "GovernanceExecutionResult{"
-      << "status=" << governanceExecutionStatusToString(m_status)
-      << ";detail=" << m_detail << "}";
-  return oss.str();
-}
-
-// ---------------------------------------------------------------------------
-// GovernanceExecutor — private helpers
-// ---------------------------------------------------------------------------
 
 namespace {
-
-bool parseUint64Strict(const std::string &value, std::uint64_t &parsedValue) {
-  if (value.empty()) {
-    return false;
-  }
-  for (const char character : value) {
-    if (character < '0' || character > '9') {
-      return false;
-    }
-  }
-
-  try {
-    std::size_t parsedCharacters = 0;
-    const unsigned long long parsed = std::stoull(value, &parsedCharacters);
-    if (parsedCharacters != value.size() ||
-        parsed > std::numeric_limits<std::uint64_t>::max() ||
-        std::to_string(parsed) != value) {
-      return false;
-    }
-    parsedValue = static_cast<std::uint64_t>(parsed);
-    return true;
-  } catch (const std::exception &) {
-    return false;
-  }
-}
 
 bool checkedAddU64(std::uint64_t left, std::uint64_t right,
                    std::uint64_t &out) {
@@ -340,22 +170,8 @@ bool ratioMet(std::uint64_t value, std::uint64_t denominator,
 
 } // namespace
 
-GovernanceParameterTarget GovernanceExecutor::parseTarget(
-    const core::GovernanceProposalPayload &payload) {
-  return governanceParameterTargetFromString(payload.parameterTarget());
-}
-
 bool GovernanceExecutor::validateValue(GovernanceParameterTarget target,
-                                       const std::string &value) {
-  if (value.empty()) {
-    return false;
-  }
-
-  std::uint64_t numericValue = 0;
-  if (!parseUint64Strict(value, numericValue)) {
-    return false;
-  }
-
+                                       std::uint64_t numericValue) {
   switch (target) {
   case GovernanceParameterTarget::EPOCH_DURATION_SECONDS:
     return numericValue >= 60; // at least 1 minute
@@ -492,44 +308,28 @@ GovernanceExecutor::computeTally(const crypto::Hash256&proposalId,
                                  approvalMet);
 }
 
-GovernanceExecutionResult GovernanceExecutor::executeApprovedProposal(
-    const crypto::Hash256&proposalId, ProposalState &proposal,
+void GovernanceExecutor::executeApprovedProposal(
+    const crypto::Hash256 &proposalId, ProposalState &proposal,
     std::uint64_t currentHeight, std::int64_t now,
     [[maybe_unused]] core::AccountStateView *accounts) {
   if (proposal.status == GovernanceProposalStatus::EXECUTED) {
-    return GovernanceExecutionResult::rejected(
-        GovernanceExecutionStatus::REJECTED_INVALID_VALUE,
-        "Proposal " + proposalId.toHex() + " has already been executed.");
+    throw std::logic_error("Proposal has already executed.");
   }
-
   if (proposal.payload.type() == core::GovernanceProposalType::TEXT) {
     proposal.status = GovernanceProposalStatus::EXECUTED;
     proposal.executedAtHeight = currentHeight;
     proposal.executedAt = now;
-    proposal.executionDetail = "Text proposal recorded on-chain.";
-    return GovernanceExecutionResult::applied(proposal.executionDetail);
+    proposal.outcome = GovernanceOutcome::TEXT_RECORDED;
+    return;
   }
-
-  // Treasury spends never reach here: finalizeProposal queues them for
-  // execution instead of calling executeApprovedProposal (see
-  // executeQueuedTreasuryProposal), since they require an explicit,
-  // evidence-backed GOVERNANCE_EXECUTE transaction rather than immediate
-  // automatic execution.
-
-  const GovernanceParameterTarget target = parseTarget(proposal.payload);
-  if (target == GovernanceParameterTarget::UNKNOWN) {
-    return GovernanceExecutionResult::rejected(
-        GovernanceExecutionStatus::REJECTED_UNKNOWN_TARGET,
-        "Unknown governance parameter target in proposal " + proposalId.toHex());
+  const auto target = proposal.payload.target();
+  if (!validateValue(target, proposal.payload.value())) {
+    proposal.status = GovernanceProposalStatus::FAILED_EXECUTION;
+    proposal.outcome = target == GovernanceParameterTarget::UNKNOWN
+                           ? GovernanceOutcome::UNKNOWN_TARGET
+                           : GovernanceOutcome::INVALID_VALUE;
+    return;
   }
-
-  if (!validateValue(target, proposal.payload.parameterValue())) {
-    return GovernanceExecutionResult::rejected(
-        GovernanceExecutionStatus::REJECTED_INVALID_VALUE,
-        "Invalid value '" + proposal.payload.parameterValue() +
-            "' for target " + governanceParameterTargetToString(target));
-  }
-
   if (currentHeight < proposal.payload.parameterEffectiveHeight()) {
     bool alreadyPending = false;
     for (const auto &pc : m_pendingChanges) {
@@ -540,20 +340,17 @@ GovernanceExecutionResult GovernanceExecutor::executeApprovedProposal(
     }
     if (!alreadyPending) {
       m_pendingChanges.push_back(GovernanceParameterChange::pending(
-          proposalId, target, proposal.payload.parameterValue(),
+          proposalId, target, proposal.payload.value(),
           proposal.payload.parameterEffectiveHeight()));
     }
     proposal.status = GovernanceProposalStatus::QUEUED_FOR_EXECUTION;
-    proposal.executionDetail =
-        "Parameter change queued for height " +
-        std::to_string(proposal.payload.parameterEffectiveHeight());
-    return GovernanceExecutionResult::pending(
-        proposalId, proposal.payload.parameterEffectiveHeight(), currentHeight);
+    proposal.outcome = GovernanceOutcome::PARAMETER_QUEUED;
+    return;
   }
 
-  const std::string previousValue = currentValueForTarget(target);
+  const auto previousValue = currentNumberForTarget(target);
   GovernanceParameterChange appliedChange(
-      proposalId, target, previousValue, proposal.payload.parameterValue(),
+      proposalId, target, previousValue, proposal.payload.value(),
       proposal.payload.parameterEffectiveHeight(), now);
   m_appliedChanges.push_back(appliedChange);
   m_pendingChanges.erase(
@@ -565,9 +362,7 @@ GovernanceExecutionResult GovernanceExecutor::executeApprovedProposal(
   proposal.status = GovernanceProposalStatus::EXECUTED;
   proposal.executedAtHeight = currentHeight;
   proposal.executedAt = now;
-  proposal.executionDetail = governanceParameterTargetToString(target) + "=" +
-                             proposal.payload.parameterValue();
-  return GovernanceExecutionResult::applied(appliedChange);
+  proposal.outcome = GovernanceOutcome::PARAMETER_APPLIED;
 }
 
 void GovernanceExecutor::finalizeProposal(
@@ -580,14 +375,13 @@ void GovernanceExecutor::finalizeProposal(
 
   if (!proposal.finalTally.quorumMet()) {
     proposal.status = GovernanceProposalStatus::EXPIRED;
-    proposal.executionDetail = "Voting period ended without quorum.";
+    proposal.outcome = GovernanceOutcome::NO_QUORUM;
     return;
   }
 
   if (!proposal.finalTally.approvalThresholdMet()) {
     proposal.status = GovernanceProposalStatus::REJECTED;
-    proposal.executionDetail =
-        "Voting period ended without approval threshold.";
+    proposal.outcome = GovernanceOutcome::NOT_APPROVED;
     return;
   }
 
@@ -599,26 +393,16 @@ void GovernanceExecutor::finalizeProposal(
     // later, explicit GOVERNANCE_EXECUTE transaction (see
     // executeQueuedTreasuryProposal) so the spend is never silently
     // triggered by a block advance alone.
-    proposal.treasuryExecutableAtHeight =
-        currentHeight + treasuryTimelockBlocks;
+    if (!checkedAddU64(currentHeight, treasuryTimelockBlocks,
+                       proposal.treasuryExecutableAtHeight)) {
+      throw std::overflow_error("Treasury timelock height overflow.");
+    }
     proposal.status = GovernanceProposalStatus::QUEUED_FOR_EXECUTION;
-    proposal.executionDetail =
-        "Treasury spend approved; executable via governance execute at "
-        "height " +
-        std::to_string(proposal.treasuryExecutableAtHeight) + " or later.";
+    proposal.outcome = GovernanceOutcome::TREASURY_QUEUED;
     return;
   }
 
-  const GovernanceExecutionResult execution = executeApprovedProposal(
-      proposalId, proposal, currentHeight, now, accounts);
-  if (execution.isPending()) {
-    proposal.status = GovernanceProposalStatus::QUEUED_FOR_EXECUTION;
-    return;
-  }
-  if (!execution.isApplied()) {
-    proposal.status = GovernanceProposalStatus::FAILED_EXECUTION;
-    proposal.executionDetail = execution.detail();
-  }
+  executeApprovedProposal(proposalId, proposal, currentHeight, now, accounts);
 }
 
 // ---------------------------------------------------------------------------
@@ -629,13 +413,19 @@ GovernanceExecutor::GovernanceExecutor() = default;
 
 bool GovernanceExecutor::validateProposalPayload(
     const std::string &proposalPayload, std::string &reason) {
+  return validatePayload(proposalPayload, reason, false);
+}
+
+bool GovernanceExecutor::validatePayload(const std::string &proposalPayload,
+                                         std::string &reason, bool historical) {
   try {
-    const core::GovernanceProposalPayload payload =
-        core::GovernanceProposalPayload::decode(proposalPayload);
+    const auto payload = historical
+        ? core::GovernanceProposalPayload::decodeHistorical(proposalPayload)
+        : core::GovernanceProposalPayload::decode(proposalPayload);
     if (payload.type() == core::GovernanceProposalType::PARAMETER_CHANGE) {
-      const GovernanceParameterTarget target = parseTarget(payload);
+      const GovernanceParameterTarget target = payload.target();
       if (target == GovernanceParameterTarget::UNKNOWN ||
-          !validateValue(target, payload.parameterValue())) {
+          !validateValue(target, payload.value())) {
         reason = "Governance parameter change payload is invalid.";
         return false;
       }
@@ -662,12 +452,13 @@ bool GovernanceExecutor::submitProposal(
     reason = "Governance proposal already exists.";
     return false;
   }
-  if (!validateProposalPayload(proposalPayload, reason)) {
+  if (!validatePayload(proposalPayload, reason, m_historical)) {
     return false;
   }
 
-  const core::GovernanceProposalPayload payload =
-      core::GovernanceProposalPayload::decode(proposalPayload);
+  const auto payload = m_historical
+      ? core::GovernanceProposalPayload::decodeHistorical(proposalPayload)
+      : core::GovernanceProposalPayload::decode(proposalPayload);
   std::uint64_t votingStart = 0;
   if (!checkedAddU64(currentHeight, payload.votingStartDelayBlocks(),
                      votingStart)) {
@@ -809,93 +600,6 @@ GovernanceExecutor::tallyForProposal(const crypto::Hash256&proposalId) const {
   return computeTally(proposalId, proposal->second);
 }
 
-std::string
-GovernanceExecutor::proposalDetail(const crypto::Hash256&proposalId) const {
-  const auto proposalIt = m_proposals.find(proposalId);
-  if (proposalIt == m_proposals.end()) {
-    return "";
-  }
-
-  const ProposalState &proposal = proposalIt->second;
-  const core::GovernanceProposalPayload &payload = proposal.payload;
-  const GovernanceTallySnapshot tally = computeTally(proposalId, proposal);
-
-  std::ostringstream oss;
-  oss << "GovernanceProposal{"
-      << "id=" << proposalId.toHex() << ";proposer=" << proposal.proposerAddress
-      << ";type=" << core::governanceProposalTypeToString(payload.type())
-      << ";title=" << payload.title()
-      << ";description=" << payload.description()
-      << ";votingStartDelayBlocks=" << payload.votingStartDelayBlocks()
-      << ";votingPeriodBlocks=" << payload.votingPeriodBlocks()
-      << ";quorum=" << payload.quorumNumerator() << "/"
-      << payload.quorumDenominator()
-      << ";approval=" << payload.approvalNumerator() << "/"
-      << payload.approvalDenominator()
-      << ";parameterTarget=" << payload.parameterTarget()
-      << ";parameterValue=" << payload.parameterValue()
-      << ";parameterEffectiveHeight=" << payload.parameterEffectiveHeight()
-      << ";treasuryRecipient=" << payload.treasuryRecipient()
-      << ";treasuryAmountRaw=" << payload.treasuryAmountRaw()
-      << ";createdHeight=" << proposal.createdHeight
-      << ";createdAt=" << proposal.createdAt
-      << ";votingStartHeight=" << proposal.votingStartHeight
-      << ";votingEndHeight=" << proposal.votingEndHeight
-      << ";totalEligibleWeight=" << proposal.totalEligibleWeight
-      << ";status=" << governanceProposalStatusToString(proposal.status)
-      << ";decidedAtHeight=" << proposal.decidedAtHeight
-      << ";executedAtHeight=" << proposal.executedAtHeight
-      << ";yesWeight=" << tally.yesWeight()
-      << ";noWeight=" << tally.noWeight()
-      << ";abstainWeight=" << tally.abstainWeight()
-      << ";quorumMet=" << (tally.quorumMet() ? "true" : "false")
-      << ";approvalThresholdMet="
-      << (tally.approvalThresholdMet() ? "true" : "false")
-      << ";executionDetail=" << proposal.executionDetail << "}";
-  return oss.str();
-}
-
-std::string
-GovernanceExecutor::proposalVotes(const crypto::Hash256&proposalId) const {
-  const auto proposalIt = m_proposals.find(proposalId);
-  if (proposalIt == m_proposals.end()) {
-    return "";
-  }
-
-  std::ostringstream oss;
-  oss << "GovernanceVotes{proposalId=" << proposalId.toHex()
-      << ";count=" << proposalIt->second.votes.size();
-  for (const auto &[validator, vote] : proposalIt->second.votes) {
-    oss << ";vote={validator=" << validator
-        << ";choice=" << core::governanceVoteChoiceToString(vote.choice)
-        << ";weight=" << vote.weight << ";castHeight=" << vote.castHeight
-        << ";castAt=" << vote.castAt << ";transactionId=" << vote.transactionId.toHex()
-        << "}";
-  }
-  oss << "}";
-  return oss.str();
-}
-
-std::string GovernanceExecutor::proposalExecutionDetail(
-    const crypto::Hash256&proposalId) const {
-  const auto proposalIt = m_proposals.find(proposalId);
-  if (proposalIt == m_proposals.end()) {
-    return "";
-  }
-
-  std::ostringstream oss;
-  oss << "GovernanceExecution{"
-      << "proposalId=" << proposalId.toHex() << ";status="
-      << governanceProposalStatusToString(proposalIt->second.status)
-      << ";executed="
-      << (proposalIt->second.status == GovernanceProposalStatus::EXECUTED ? 1
-                                                                          : 0)
-      << ";executedAtHeight=" << proposalIt->second.executedAtHeight
-      << ";executedAt=" << proposalIt->second.executedAt
-      << ";detail=" << proposalIt->second.executionDetail << "}";
-  return oss.str();
-}
-
 std::size_t GovernanceExecutor::advanceToHeight(
     std::uint64_t currentHeight, std::int64_t now,
     core::AccountStateView *accounts, std::uint64_t treasuryTimelockBlocks) {
@@ -917,12 +621,7 @@ std::size_t GovernanceExecutor::advanceToHeight(
     } else if (proposal.status ==
                    GovernanceProposalStatus::QUEUED_FOR_EXECUTION &&
                proposalCanExecuteAt(proposal, currentHeight)) {
-      const GovernanceExecutionResult execution = executeApprovedProposal(
-          proposalId, proposal, currentHeight, now, accounts);
-      if (!execution.isApplied() && !execution.isPending()) {
-        proposal.status = GovernanceProposalStatus::FAILED_EXECUTION;
-        proposal.executionDetail = execution.detail();
-      }
+      executeApprovedProposal(proposalId, proposal, currentHeight, now, accounts);
     }
     if (before != GovernanceProposalStatus::EXECUTED &&
         proposal.status == GovernanceProposalStatus::EXECUTED) {
@@ -958,7 +657,7 @@ GovernanceExecutor::executeQueuedTreasuryProposal(
 
   const economics::TreasuryProposal treasuryProposal(
       proposalId, proposal.payload.treasuryRecipient(), amount,
-      proposal.payload.title(), proposal.decidedAtHeight, currentEpoch,
+      proposal.payload.treasuryPurpose(), proposal.decidedAtHeight, currentEpoch,
       proposal.proposerAddress);
 
   const economics::TreasuryAccount treasury(
@@ -995,9 +694,7 @@ GovernanceExecutor::executeQueuedTreasuryProposal(
   proposal.executedAtHeight = currentHeight;
   proposal.executedAt = now;
   proposal.treasuryBalanceBeforeExecution = treasuryAccount.balance();
-  proposal.executionDetail =
-      "Treasury spend executed to " + proposal.payload.treasuryRecipient() +
-      " amountRaw=" + std::to_string(proposal.payload.treasuryAmountRaw());
+  proposal.outcome = GovernanceOutcome::TREASURY_EXECUTED;
 
   outcome.applied = true;
   outcome.spendRecord = spendResult.spendRecord();
@@ -1023,6 +720,8 @@ GovernanceExecutor::proposalSnapshot(const crypto::Hash256&proposalId) const {
   snapshot.votingEndHeight = proposal.votingEndHeight;
   snapshot.totalEligibleWeight = proposal.totalEligibleWeight;
   snapshot.status = proposal.status;
+  snapshot.outcome = proposal.outcome;
+  snapshot.treasuryExecutableAtHeight = proposal.treasuryExecutableAtHeight;
   snapshot.tally = proposal.decidedAtHeight > 0
                        ? proposal.finalTally
                        : computeTally(proposalId, proposal);
@@ -1060,7 +759,7 @@ GovernanceExecutor::allProposalRecords() const {
     record.decidedAt = proposal.decidedAt;
     record.executedAtHeight = proposal.executedAtHeight;
     record.executedAt = proposal.executedAt;
-    record.executionDetail = proposal.executionDetail;
+    record.outcome = proposal.outcome;
     record.treasuryExecutableAtHeight = proposal.treasuryExecutableAtHeight;
     record.treasuryBalanceBeforeExecution =
         proposal.treasuryBalanceBeforeExecution;
@@ -1074,18 +773,60 @@ GovernanceExecutor::allProposalRecords() const {
   return records;
 }
 
+namespace {
+GovernanceOutcome outcomeFor(const GovernanceExecutor::ProposalRecord &record);
+}
+
 GovernanceExecutor GovernanceExecutor::restore(
     std::vector<GovernanceParameterChange> appliedChanges,
     std::vector<GovernanceParameterChange> pendingChanges,
     std::vector<ProposalRecord> proposals) {
+  return restoreProfile(std::move(appliedChanges), std::move(pendingChanges),
+                        proposals, false);
+}
+
+GovernanceExecutor GovernanceExecutor::restoreProfile(
+    std::vector<GovernanceParameterChange> appliedChanges,
+    std::vector<GovernanceParameterChange> pendingChanges,
+    const std::vector<ProposalRecord> &proposals, bool historical) {
   GovernanceExecutor executor;
+  executor.m_historical = historical;
   executor.m_appliedChanges = std::move(appliedChanges);
   executor.m_pendingChanges = std::move(pendingChanges);
 
   for (const ProposalRecord &record : proposals) {
-    if (record.proposalId.isZero()) {
-      throw std::invalid_argument(
-          "Restored governance proposal id is empty.");
+    using Status = GovernanceProposalStatus;
+    using Code = GovernanceOutcome;
+    const auto &payload = record.payload;
+    const bool decided = record.status != Status::PENDING && record.status != Status::ACTIVE;
+    const bool executed = record.status == Status::EXECUTED;
+    const bool treasury = record.outcome == Code::TREASURY_QUEUED ||
+                          record.outcome == Code::TREASURY_EXECUTED;
+    std::uint64_t start = 0, end = 0;
+    if (record.proposalId.isZero() || record.proposerAddress.empty() ||
+        !payload.isValid() || payload.isHistorical() != historical ||
+        record.createdHeight == 0 || record.createdAt <= 0 || record.totalEligibleWeight == 0 ||
+        !checkedAddU64(record.createdHeight, payload.votingStartDelayBlocks(), start) ||
+        !checkedAddU64(start, payload.votingPeriodBlocks() - 1, end) ||
+        start != record.votingStartHeight || end != record.votingEndHeight ||
+        (payload.type() == core::GovernanceProposalType::PARAMETER_CHANGE &&
+         !validateValue(payload.target(), payload.value())) ||
+        record.outcome != outcomeFor(record) ||
+        (decided ? record.decidedAtHeight <= end || record.decidedAt <= 0
+                 : record.decidedAtHeight || record.decidedAt) ||
+        (executed ? record.executedAtHeight < record.decidedAtHeight || record.executedAt <= 0
+                  : record.executedAtHeight || record.executedAt) ||
+        (record.outcome == Code::PARAMETER_APPLIED &&
+         record.executedAtHeight < payload.parameterEffectiveHeight()) ||
+        (record.outcome == Code::PARAMETER_QUEUED &&
+         record.decidedAtHeight >= payload.parameterEffectiveHeight()) ||
+        (treasury ? record.treasuryExecutableAtHeight < record.decidedAtHeight
+                  : record.treasuryExecutableAtHeight != 0) ||
+        (record.outcome == Code::TREASURY_EXECUTED
+             ? record.executedAtHeight < record.treasuryExecutableAtHeight ||
+                   record.treasuryBalanceBeforeExecution.rawUnits() < payload.treasuryAmountRaw()
+             : record.treasuryBalanceBeforeExecution.rawUnits() != 0)) {
+      throw std::invalid_argument("Inconsistent governance proposal fields.");
     }
 
     ProposalState state;
@@ -1102,7 +843,7 @@ GovernanceExecutor GovernanceExecutor::restore(
     state.decidedAt = record.decidedAt;
     state.executedAtHeight = record.executedAtHeight;
     state.executedAt = record.executedAt;
-    state.executionDetail = record.executionDetail;
+    state.outcome = record.outcome;
     state.treasuryExecutableAtHeight = record.treasuryExecutableAtHeight;
     state.treasuryBalanceBeforeExecution =
         record.treasuryBalanceBeforeExecution;
@@ -1114,7 +855,21 @@ GovernanceExecutor GovernanceExecutor::restore(
       voteState.castHeight = vote.castHeight;
       voteState.castAt = vote.castAt;
       voteState.transactionId = vote.transactionId;
-      state.votes.emplace(vote.validatorAddress, std::move(voteState));
+      if (record.status == Status::PENDING || vote.validatorAddress.empty() ||
+          vote.transactionId.isZero() || vote.weight == 0 || vote.weight > record.totalEligibleWeight ||
+          vote.castHeight < start || vote.castHeight > end || vote.castAt <= 0 ||
+          vote.choice > core::GovernanceVoteChoice::ABSTAIN ||
+          !state.votes.emplace(vote.validatorAddress, std::move(voteState)).second) {
+        throw std::invalid_argument("Inconsistent governance vote.");
+      }
+    }
+    const auto tally = decided ? executor.computeTally(record.proposalId, state)
+                               : GovernanceTallySnapshot{};
+    if (tally.encode() != record.finalTally.encode() ||
+        (decided && (!tally.quorumMet() ? record.status != Status::EXPIRED
+                     : !tally.approvalThresholdMet() ? record.status != Status::REJECTED
+                     : record.status != Status::EXECUTED && record.status != Status::QUEUED_FOR_EXECUTION))) {
+      throw std::invalid_argument("Governance tally disagrees with votes or outcome.");
     }
 
     if (!executor.m_proposals.emplace(record.proposalId, std::move(state))
@@ -1125,6 +880,37 @@ GovernanceExecutor GovernanceExecutor::restore(
     }
   }
 
+  // The change index repeats fields from the approved action. Reject a
+  // second source of authority, including spurious or missing predecessors.
+  std::set<crypto::Hash256> seen;
+  std::map<GovernanceParameterTarget, std::optional<std::uint64_t>> prior;
+  for (const auto *changes : {&executor.m_appliedChanges, &executor.m_pendingChanges}) {
+    const bool applied = changes == &executor.m_appliedChanges;
+    for (const auto &change : *changes) {
+      const auto it = executor.m_proposals.find(change.proposalId());
+      if (!change.isValid() || change.isApplied() != applied ||
+          it == executor.m_proposals.end() || !seen.insert(change.proposalId()).second) {
+        throw std::invalid_argument("Invalid governance change reference.");
+      }
+      const auto &proposal = it->second;
+      if (proposal.outcome != (applied ? GovernanceOutcome::PARAMETER_APPLIED
+                                      : GovernanceOutcome::PARAMETER_QUEUED) ||
+          proposal.payload.target() != change.target() ||
+          proposal.payload.value() != change.newValue() ||
+          proposal.payload.parameterEffectiveHeight() != change.effectiveAtHeight() ||
+          proposal.executedAt != change.appliedAt() ||
+          (applied && prior[change.target()] != change.previousValue())) {
+        throw std::invalid_argument("Governance change disagrees with approved action.");
+      }
+      if (applied) prior[change.target()] = change.newValue();
+    }
+  }
+  for (const auto &[id, proposal] : executor.m_proposals) {
+    if ((proposal.outcome == GovernanceOutcome::PARAMETER_APPLIED ||
+         proposal.outcome == GovernanceOutcome::PARAMETER_QUEUED) && !seen.contains(id)) {
+      throw std::invalid_argument("Missing approved parameter change.");
+    }
+  }
   return executor;
 }
 
@@ -1146,14 +932,19 @@ bool GovernanceExecutor::hasBeenExecuted(const crypto::Hash256&proposalId) const
 
 std::string GovernanceExecutor::currentValueForTarget(
     GovernanceParameterTarget target) const {
-  // Scan applied changes in reverse to get the most recent value
+  const auto value = currentNumberForTarget(target);
+  return value ? std::to_string(*value) : "";
+}
+
+std::optional<std::uint64_t> GovernanceExecutor::currentNumberForTarget(
+    GovernanceParameterTarget target) const {
   for (auto it = m_appliedChanges.rbegin(); it != m_appliedChanges.rend();
        ++it) {
     if (it->target() == target) {
       return it->newValue();
     }
   }
-  return "";
+  return std::nullopt;
 }
 
 std::size_t GovernanceExecutor::activeProposalCount() const {
@@ -1211,8 +1002,74 @@ std::vector<crypto::Hash256> GovernanceExecutor::proposalIds() const {
 
 namespace {
 
+using Record = GovernanceExecutor::ProposalRecord;
+using Outcome = GovernanceOutcome;
+using Status = GovernanceProposalStatus;
+using Action = core::GovernanceProposalType;
+
+Outcome outcomeFor(const Record &r) {
+  const auto type = r.payload.type();
+  switch (r.status) {
+  case Status::PENDING:
+  case Status::ACTIVE:
+    return Outcome::NONE;
+  case Status::EXPIRED:
+    return Outcome::NO_QUORUM;
+  case Status::REJECTED:
+    return Outcome::NOT_APPROVED;
+  case Status::QUEUED_FOR_EXECUTION:
+    if (type == Action::PARAMETER_CHANGE) return Outcome::PARAMETER_QUEUED;
+    if (type == Action::TREASURY_SPEND) return Outcome::TREASURY_QUEUED;
+    break;
+  case Status::EXECUTED:
+    if (type == Action::PARAMETER_CHANGE) return Outcome::PARAMETER_APPLIED;
+    if (type == Action::TREASURY_SPEND) return Outcome::TREASURY_EXECUTED;
+    return Outcome::TEXT_RECORDED;
+  case Status::FAILED_EXECUTION:
+    if (type == Action::PARAMETER_CHANGE) {
+      return r.payload.target() == GovernanceParameterTarget::UNKNOWN
+                 ? Outcome::UNKNOWN_TARGET : Outcome::INVALID_VALUE;
+    }
+    break;
+  case Status::APPROVED: // Transient while closing the vote, never persisted.
+    break;
+  }
+  throw std::invalid_argument("Inconsistent governance action and status.");
+}
+
+// These literals are immutable historical protocol bytes, never UI strings.
+// A historical application must reproduce them even if no snapshot is available.
+std::string historicalOutcome(const Record &r) {
+  const auto &p = r.payload;
+  switch (r.outcome) {
+  case Outcome::NONE: return {};
+  case Outcome::NO_QUORUM: return "Voting period ended without quorum.";
+  case Outcome::NOT_APPROVED: return "Voting period ended without approval threshold.";
+  case Outcome::TEXT_RECORDED: return "Text proposal recorded on-chain.";
+  case Outcome::PARAMETER_QUEUED:
+    return "Parameter change queued for height " + std::to_string(p.parameterEffectiveHeight());
+  case Outcome::PARAMETER_APPLIED:
+    return std::string(core::parameterKey(p.target())) + "=" + std::to_string(p.value());
+  case Outcome::TREASURY_QUEUED:
+    return "Treasury spend approved; executable via governance execute at height " +
+           std::to_string(r.treasuryExecutableAtHeight) + " or later.";
+  case Outcome::TREASURY_EXECUTED:
+    return "Treasury spend executed to " + p.treasuryRecipient() +
+           " amountRaw=" + std::to_string(p.treasuryAmountRaw());
+  case Outcome::UNKNOWN_TARGET:
+    return "Unknown governance parameter target in proposal " + r.proposalId.toHex();
+  case Outcome::INVALID_VALUE:
+    return "Invalid value '" + std::to_string(p.value()) + "' for target " +
+           std::string(core::parameterKey(p.target()));
+  }
+  throw std::invalid_argument("Unknown historical outcome.");
+}
+
 void writeProposalRecord(serialization::CanonicalWriter &writer,
-                         const GovernanceExecutor::ProposalRecord &record) {
+                         const Record &record, bool historical) {
+  if (record.payload.isHistorical() != historical || record.outcome != outcomeFor(record)) {
+    throw std::invalid_argument("Governance profile or outcome mismatch.");
+  }
   writer.writeHash(record.proposalId);
   serialization::writeAccount(writer, record.proposerAddress);
   writer.writeString(record.payload.encode());
@@ -1227,7 +1084,11 @@ void writeProposalRecord(serialization::CanonicalWriter &writer,
   writer.writeInt64(record.decidedAt);
   writer.writeUInt64(record.executedAtHeight);
   writer.writeInt64(record.executedAt);
-  writer.writeString(record.executionDetail);
+  if (historical) {
+    writer.writeString(historicalOutcome(record));
+  } else {
+    writer.writeUInt8(static_cast<std::uint8_t>(record.outcome));
+  }
   writer.writeUInt64(record.treasuryExecutableAtHeight);
   writer.writeInt64(record.treasuryBalanceBeforeExecution.rawUnits());
   writer.writeUInt32(static_cast<std::uint32_t>(record.votes.size()));
@@ -1241,13 +1102,21 @@ void writeProposalRecord(serialization::CanonicalWriter &writer,
   }
 }
 
-GovernanceParameterChange readParameterChange(const std::string &bytes) {
+GovernanceParameterChange readParameterChange(const std::string &bytes, bool historical) {
   serialization::CanonicalReader reader(bytes);
   const crypto::Hash256 proposalId = reader.readHash();
   const GovernanceParameterTarget target =
       serialization::readEnum(reader, GovernanceParameterTarget::UNKNOWN);
-  std::string previousValue = reader.readString();
-  std::string newValue = reader.readString();
+  std::optional<std::uint64_t> previousValue;
+  std::uint64_t newValue;
+  if (historical) {
+    const auto previous = reader.readString();
+    if (!previous.empty()) previousValue = core::parseParameterNumber(previous);
+    newValue = core::parseParameterNumber(reader.readString());
+  } else {
+    if (reader.readBool()) previousValue = reader.readUInt64();
+    newValue = reader.readUInt64();
+  }
   const std::uint64_t effectiveAtHeight = reader.readUInt64();
   const std::int64_t appliedAt = reader.readInt64();
   reader.requireFullyConsumed();
@@ -1276,11 +1145,13 @@ GovernanceTallySnapshot readTally(const std::string &bytes) {
 }
 
 GovernanceExecutor::ProposalRecord
-readProposalRecord(serialization::CanonicalReader &reader) {
+readProposalRecord(serialization::CanonicalReader &reader, bool historical) {
   GovernanceExecutor::ProposalRecord record;
   record.proposalId = reader.readHash();
   record.proposerAddress = serialization::readAccount(reader);
-  record.payload = core::GovernanceProposalPayload::decode(reader.readString());
+  const auto payload = reader.readString();
+  record.payload = historical ? core::GovernanceProposalPayload::decodeHistorical(payload)
+                              : core::GovernanceProposalPayload::decode(payload);
   record.createdHeight = reader.readUInt64();
   record.createdAt = reader.readInt64();
   record.votingStartHeight = reader.readUInt64();
@@ -1293,10 +1164,20 @@ readProposalRecord(serialization::CanonicalReader &reader) {
   record.decidedAt = reader.readInt64();
   record.executedAtHeight = reader.readUInt64();
   record.executedAt = reader.readInt64();
-  record.executionDetail = reader.readString();
+  std::string legacy;
+  if (historical) {
+    legacy = reader.readString();
+    record.outcome = outcomeFor(record);
+  } else {
+    record.outcome = serialization::readEnum(reader, Outcome::INVALID_VALUE);
+  }
   record.treasuryExecutableAtHeight = reader.readUInt64();
   record.treasuryBalanceBeforeExecution =
       utils::Amount::fromRawUnits(reader.readInt64());
+  if (record.outcome != outcomeFor(record) ||
+      (historical && legacy != historicalOutcome(record))) {
+    throw std::invalid_argument("Governance outcome disagrees with action and status.");
+  }
   // A vote holds at least its tags, three integers and a transaction ID.
   const std::uint32_t voteCount = reader.readCount(62);
   record.votes.reserve(voteCount);
@@ -1318,18 +1199,19 @@ readProposalRecord(serialization::CanonicalReader &reader) {
 
 std::string GovernanceExecutor::encode() const {
   serialization::CanonicalWriter writer = serialization::beginObject(
-      serialization::ObjectKind::GOVERNANCE_STATE);
+      m_historical ? serialization::ObjectKind::GOVERNANCE_STATE
+                   : serialization::ObjectKind::TYPED_GOVERNANCE_STATE);
   for (const std::vector<GovernanceParameterChange> *changes :
        {&m_appliedChanges, &m_pendingChanges}) {
     writer.writeUInt32(static_cast<std::uint32_t>(changes->size()));
     for (const GovernanceParameterChange &change : *changes) {
-      writer.writeString(change.encode());
+      writer.writeString(m_historical ? change.encodeHistorical() : change.encode());
     }
   }
   const std::vector<ProposalRecord> proposals = allProposalRecords();
   writer.writeUInt32(static_cast<std::uint32_t>(proposals.size()));
   for (const ProposalRecord &proposal : proposals) {
-    writeProposalRecord(writer, proposal);
+    writeProposalRecord(writer, proposal, m_historical);
   }
   return writer.byteString();
 }
@@ -1339,15 +1221,44 @@ crypto::Hash256 GovernanceExecutor::digest() const {
 }
 
 GovernanceExecutor GovernanceExecutor::decode(std::string_view bytes) {
-  serialization::CanonicalReader reader = serialization::openObject(
-      serialization::ObjectKind::GOVERNANCE_STATE, bytes);
+  return read(bytes, false);
+}
+
+GovernanceExecutor GovernanceExecutor::historical() {
+  GovernanceExecutor state;
+  state.m_historical = true;
+  return state;
+}
+
+GovernanceExecutor GovernanceExecutor::decodeHistorical(std::string_view bytes) {
+  return read(bytes, true);
+}
+
+void GovernanceExecutor::activateTypedEncoding() {
+  if (!m_historical) throw std::logic_error("Governance profile already activated.");
+  for (auto &entry : m_proposals) {
+    entry.second.payload = entry.second.payload.typed();
+  }
+  m_historical = false;
+}
+
+GovernanceExecutor GovernanceExecutor::read(std::string_view bytes, bool historical) {
+  auto reader = serialization::openObject(
+      historical ? serialization::ObjectKind::GOVERNANCE_STATE
+                 : serialization::ObjectKind::TYPED_GOVERNANCE_STATE, bytes);
   std::vector<GovernanceParameterChange> applied;
   std::vector<GovernanceParameterChange> pending;
   for (std::vector<GovernanceParameterChange> *changes : {&applied, &pending}) {
     const std::uint32_t count = reader.readCount(4);
     changes->reserve(count);
     for (std::uint32_t index = 0; index < count; ++index) {
-      changes->push_back(readParameterChange(reader.readString()));
+      auto change = readParameterChange(reader.readString(), historical);
+      if (change.isApplied() != (changes == &applied) ||
+          !validateValue(change.target(), change.newValue()) ||
+          (change.previousValue() && !validateValue(change.target(), *change.previousValue()))) {
+        throw std::invalid_argument("Inconsistent governance change.");
+      }
+      changes->push_back(std::move(change));
     }
   }
   // A proposal holds at least its fixed-width fields.
@@ -1355,11 +1266,11 @@ GovernanceExecutor GovernanceExecutor::decode(std::string_view bytes) {
   std::vector<ProposalRecord> proposals;
   proposals.reserve(proposalCount);
   for (std::uint32_t index = 0; index < proposalCount; ++index) {
-    proposals.push_back(readProposalRecord(reader));
+    proposals.push_back(readProposalRecord(reader, historical));
   }
   reader.requireFullyConsumed();
   GovernanceExecutor governance =
-      restore(std::move(applied), std::move(pending), std::move(proposals));
+      restoreProfile(std::move(applied), std::move(pending), proposals, historical);
   if (governance.encode() != bytes) {
     throw std::invalid_argument("Encoded governance state is not canonical.");
   }

@@ -117,7 +117,6 @@ nodo::economics::BurnRecord feeBurn(
         1,
         "nodo_fee_pool",
         nodo::utils::Amount::fromRawUnits(rawUnits),
-        "fee burn",
         nodo::economics::BurnType::FEE_BURN
     );
 }

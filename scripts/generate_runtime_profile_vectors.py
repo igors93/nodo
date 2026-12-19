@@ -279,7 +279,7 @@ def make_vectors() -> dict[str, object]:
                    + u64(2) + u8(decision) + text("vote-reason") + i64(TIME))
 
     envelope_header = (text("localnet") + text("nodo-localnet-1")
-                       + text("nodo/0.13") + u8(1) + text("node-a") + i64(TIME)
+                       + text("nodo/0.14") + u8(1) + text("node-a") + i64(TIME)
                        + u32(60))
     payload = b"\0payload\xff"
     envelope = obj(14, envelope_header + blob(payload))
@@ -307,7 +307,7 @@ def make_vectors() -> dict[str, object]:
     ]
     return {
         "format": "nodo-runtime-profile-vectors-1",
-        "note": "Encodings of the nodo/0.13 development runtime (ADR 0016). "
+        "note": "Encodings of the nodo/0.14 development runtime (ADR 0016). "
                 "All published seeds are exclusively for testing.",
         **bls,
         "merkle_roots": [

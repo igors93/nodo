@@ -115,8 +115,7 @@ void testCanonicalDomainHandlersAndDeterministicReplay() {
         tx(core::TransactionType::STAKE_UNLOCK, base.validatorAddress, 500, 4),
         tx(core::TransactionType::GOVERNANCE_PROPOSE, "nodo_governance", 0, 5,
            core::GovernanceProposalPayload::parameterChange(
-               "Minimum fee", "Set minimum fee through on-chain governance",
-               "MINIMUM_FEE_RAW", "250", 201, 0, 1)
+               nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 250, 201, 0, 1)
                .encode())};
 
     std::string proposalId;
@@ -256,7 +255,7 @@ void testValidatorRegistrationExitAndUnjail() {
       crypto::AddressDerivation::deriveFromPublicKey(newValidator.publicKey())
           .value();
   const core::ValidatorRegistrationPayload registration(
-      newValidator.publicKey(), "new-validator-meta",
+      newValidator.publicKey(), nodo::core::ValidatorMetadataId{"new-validator-meta"},
       crypto::Bls12381SignatureProvider::createProofOfPossession(
           newValidator.publicKey(), newValidator.privateKeyForSigningOnly()));
   const auto registered =

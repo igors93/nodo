@@ -22,7 +22,7 @@ struct DoubleVoteDetectionResult {
 
 /*
  * DoubleVoteDetector scans the VotePool for conflicting votes (same validator,
- * same height+round, different block hashes) and submits them to the
+ * height, round and phase, different targets) and submits them to the
  * EvidencePool.
  *
  * This wires the consensus safety check into the slashing pipeline.
@@ -36,7 +36,7 @@ public:
   /*
    * Scan the VotePool for double-votes and submit any found to the
    * EvidencePool. For each conflicting vote, pairs it with the original vote it
-   * conflicts with by matching validator+height+round. Returns a result
+   * conflicts with by matching validator, height, round and phase. Returns a result
    * describing what was submitted and what was skipped as duplicates.
    */
   static DoubleVoteDetectionResult detect(const consensus::VotePool &votePool,
@@ -46,9 +46,8 @@ public:
 
 private:
   /*
-   * Returns true if two votes constitute a double-vote pair: same validator,
-   * same height, same round, but different block hash. This is the slashable
-   * equivocation condition.
+   * Detects different targets, including nil, in the same validator,
+   * height, round and phase.
    */
   static bool isDoubleVotePair(const consensus::ValidatorVoteRecord &a,
                                const consensus::ValidatorVoteRecord &b);

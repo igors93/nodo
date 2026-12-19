@@ -38,7 +38,7 @@ SupplyDelta makeBurnDelta(
     const BurnRecord burn(
         nodo::test::testHash("burn-" + hash), h, 0, "fee_pool",
         Amount::fromRawUnits(burnRaw),
-        "fee burn", BurnType::FEE_BURN
+        BurnType::FEE_BURN
     );
     return SupplyDelta(
         h, nodo::test::testHash(hash), 0,

@@ -11,6 +11,7 @@
 
 #include "config/NetworkParameters.hpp"
 #include "crypto/CryptoSuiteId.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/KeyPair.hpp"
 #include "crypto/SignatureProvider.hpp"
 
@@ -64,11 +65,52 @@ evidenceFor(const crypto::KeyPair &key,
         key.address().value(), key.publicKey(), key.privateKeyForSigningOnly(),
         1, nodo::test::testHash(blockHash),
         nodo::test::testHash("previous-block"), 1,
-        consensus::ValidatorVoteDecision::PRECOMMIT, "double-vote-test",
+        consensus::ValidatorVoteDecision::PRECOMMIT,
         kTimestamp + 1, provider);
   };
   return consensus::DoubleVoteEvidence(makeVote("block-a"), makeVote("block-b"),
                                        kTimestamp + 2);
+}
+
+void testHistoricalDoubleVoteRuleIsRestrictedToHistoricalReplay() {
+  using Step = consensus::ValidatorVoteDecision;
+  const auto key = validatorKey();
+  const crypto::Bls12381SignatureProvider provider;
+  const auto vote = [&](Step step) {
+    return consensus::ValidatorVoteRecord::createVote(
+        key.address().value(), key.publicKey(), key.privateKeyForSigningOnly(),
+        1, nodo::test::testHash("same-block"), nodo::test::testHash("parent"), 1,
+        step, kTimestamp + 1, provider);
+  };
+  const consensus::DoubleVoteEvidence pair(vote(Step::PREVOTE), vote(Step::PRECOMMIT),
+                                            kTimestamp + 2);
+  require(!pair.isConflictPair(), "Different phases are separate signing slots.");
+  const auto record = core::LedgerRecord::fromSlashingEvidencePayload(
+      pair.evidenceId(), pair.encode(), kTimestamp + 3);
+  for (bool legacy : {false, true}) {
+    core::ValidatorRegistry validators;
+    require(validators.registerValidator(
+                {key.address().value(), key, 1, "profile", kTimestamp}).accepted(),
+            "Register historical validator.");
+    core::ValidatorSetHistory history;
+    require(history.recordSet(1, validators), "Register historical set.");
+    consensus::ValidatorPenaltyLedger ledger;
+    auto staking = legacy ? node::StakingRegistry::historical() : node::StakingRegistry{};
+    staking.setAccount(key.address().value(),
+                       economics::StakeAccount(key.address().value(), utils::Amount::fromRawUnits(
+                           core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS)));
+    bool applied = false;
+    try {
+      node::CanonicalSlashingTransition::applyEvidenceRecords(
+          {record}, 2, kTimestamp + 3, history, config::NetworkParameters::developmentLocal(),
+          nodo::test::testHash("genesis"), crypto::CryptoPolicy::developmentPolicy(),
+          provider, ledger, validators, staking);
+      applied = true;
+    } catch (const std::invalid_argument &) {
+    }
+    require(applied == legacy && ledger.containsEvidence(pair.evidenceId()) == legacy,
+            "Only historical replay may apply the original cross-phase rule.");
+  }
 }
 
 void testAppliesVerifiedEvidenceOnce() {
@@ -331,6 +373,7 @@ void testExpiredEvidenceCannotBeFinalized() {
 int main() {
   try {
     testAppliesVerifiedEvidenceOnce();
+    testHistoricalDoubleVoteRuleIsRestrictedToHistoricalReplay();
     testAppliesProposerEquivocationAsTombstoneAndStakeSlash();
     testHistoricalKeyRemainsSlashableAfterRotation();
     testExpiredEvidenceCannotBeFinalized();

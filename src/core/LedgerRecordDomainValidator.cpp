@@ -126,9 +126,11 @@ LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateSlashin
                 record.payload())) {
             const consensus::DoubleVoteEvidence evidence =
                 consensus::DoubleVoteEvidence::decode(record.payload());
+            // This format is shared by both versions. Only the state transition
+            // has the authenticated profile and can enforce its signing slots.
             const consensus::SlashingEvidenceValidationResult validation =
                 consensus::SlashingEvidenceVerifier::validateDoubleVoteStructure(
-                    evidence
+                    evidence, consensus::VoteProfile::HISTORICAL
                 );
             if (!validation.accepted() ||
                 record.sourceId() != evidence.evidenceId()) {

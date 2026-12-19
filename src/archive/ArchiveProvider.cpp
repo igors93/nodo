@@ -10,16 +10,30 @@
 
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace nodo::archive {
 
 namespace {
 
-constexpr const char *kSignaturePurpose = "ARCHIVE/REGISTRATION";
+constexpr auto kSignaturePurpose = ArchiveSignature::Purpose::REGISTRATION;
 
 bool isSafeId(const std::string &value) {
   return utils::isSafeIdentifier(value, 128, "_-.:");
+}
+
+// Frozen ARCHIVE/REGISTRY preimages for histories produced before 0.14.
+std::string_view removalToken(ArchiveRemovalReason reason) {
+  switch (reason) {
+  case ArchiveRemovalReason::NONE:
+    return "";
+  case ArchiveRemovalReason::INVALID_PROOF:
+    return "signed an invalid archival proof";
+  case ArchiveRemovalReason::REPEATED_FAILURE:
+    return "persistently failed archival challenges";
+  }
+  throw std::invalid_argument("Unknown archive removal reason.");
 }
 
 } // namespace
@@ -76,8 +90,10 @@ bool ArchiveProviderRegistration::isStructurallyValid() const {
 
 bool ArchiveProviderRegistration::verifySignature() const {
   return isStructurallyValid() &&
-         ArchiveSignature::verify(encodeBody(), kSignaturePurpose, m_signature,
-                                  m_fields.publicKeyHex);
+         ArchiveSignature::verify(
+             encodeBody(), kSignaturePurpose, m_signature,
+             crypto::PublicKey(crypto::CryptoAlgorithm::CLASSIC_ED25519,
+                               m_fields.publicKeyHex));
 }
 
 std::uint64_t ArchiveProviderRegistration::maxSlots(
@@ -232,7 +248,11 @@ std::size_t ArchiveProviderRegistry::activateAt(std::uint64_t height,
 
 bool ArchiveProviderRegistry::remove(const std::string &providerId,
                                      std::uint64_t height,
-                                     const std::string &reason) {
+                                     ArchiveRemovalReason reason) {
+  if (reason != ArchiveRemovalReason::INVALID_PROOF &&
+      reason != ArchiveRemovalReason::REPEATED_FAILURE) {
+    return false;
+  }
   ArchiveProviderRecord *record = find(providerId);
   if (record == nullptr || record->status == ArchiveProviderStatus::REMOVED) {
     return false;
@@ -283,7 +303,7 @@ crypto::Hash256 ArchiveProviderRegistry::digest() const {
     writer.writeUInt32(record.successfulEpochStreak);
     writer.writeUInt32(record.consecutiveFailedEpochs);
     writer.writeUInt64(record.removedAtHeight);
-    writer.writeString(record.removalReason);
+    writer.writeString(removalToken(record.removalReason));
   }
   return crypto::taggedHash("ARCHIVE/REGISTRY", writer.bytes());
 }

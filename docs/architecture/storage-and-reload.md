@@ -13,9 +13,9 @@ The version identifiers answer different questions.
 | Identifier | Current meaning | Authoritative source |
 | --- | --- | --- |
 | Software release | CMake reads the repository version at configuration | [VERSION](../../VERSION), [CMakeLists.txt](../../CMakeLists.txt) |
-| Wire protocol | `nodo/0.13` for the runnable network profiles | [config::kProtocolVersion](../../include/config/ProtocolVersion.hpp) |
+| Wire protocol | `nodo/0.14` for the runnable network profiles | [config::kProtocolVersion](../../include/config/ProtocolVersion.hpp) |
 | Network profile storage label | `NODO_STORAGE_V3` is checked by startup when validating network parameters | [NetworkParameters.hpp](../../include/config/NetworkParameters.hpp), [RuntimeStartupService.cpp](../../src/node/RuntimeStartupService.cpp) |
-| Data directory schema | Both the current version and minimum supported version are **4** | [StorageSchemaVersion.cpp](../../src/storage/StorageSchemaVersion.cpp) |
+| Data directory schema | Both the current version and minimum supported version are **5** | [StorageSchemaVersion.cpp](../../src/storage/StorageSchemaVersion.cpp) |
 | Binary object profile | Runtime version `0`. Protocol V1 uses a separate version `1` | [Canonical serialization](../serialization/canonical-serialization.md) |
 
 The file `storage_schema.nodo` written by a fresh initialization contains
@@ -23,23 +23,33 @@ The file `storage_schema.nodo` written by a fresh initialization contains
 ```text
 NODO_STORAGE_SCHEMA_VERSION_V1
 schemaId=NODO_NODE_DATA_DIRECTORY
-version=4
-minimumCompatibleVersion=4
+version=5
+minimumCompatibleVersion=5
 ```
 
-The first line identifies the key-value file format. Only directory
-`version=4` is supported. The reader also requires a positive
-`minimumCompatibleVersion` no greater than `version`, the expected schema
+The first line identifies the key-value file format. Normal startup
+supports only directory `version=5`. The reader also requires
+`minimumCompatibleVersion=5`, the expected schema
 ID and an exact canonical round trip. Missing, malformed, unsupported and
 future schema files prevent manifest loading.
 
 **There is no in-place directory upgrade.** Versions 1 and 2 predate the
 runtime binary profile. Version 3 used the previous proposal signature and
-evidence format. The shared rejection message about older text formats also
-appears for version 3. [StorageMigration::migrate](../../src/node/history/StorageMigration.cpp)
-checks the schema file alone. `nodo storage migrate` reports `4 -> 4` for
+evidence format. Version 4 committed governance descriptions in state roots.
+Version 5 commits typed outcomes. Historical validation must reproduce the
+original rules and bytes. Rewriting a version 4 marker changes neither the
+genesis binding nor the roots certified by the old signatures.
+[StorageMigration::migrate](../../src/node/history/StorageMigration.cpp)
+checks the schema file alone. `nodo storage migrate` reports `5 -> 5` for
 the current schema and rejects older versions. It does not validate the
 manifest, convert data, reconstruct missing files or create a history tree.
+
+For an intact schema 4 directory, `nodo verify-history GENESIS_HASH TIP_HASH DATA_DIR`
+requires independent pins of the historical genesis and final block. It
+replays the original history and reports the certified state root and its
+typed projection. The projected root is a calculation for inspection.
+Existing certificates still cover only the original root. This command
+leaves the directory unchanged. See [ADR 0016](../spec/adr-0016-runtime-binary-profile.md).
 
 Keep incompatible data intact. Initialize a **different** directory with
 a compatible genesis and obtain compatible finalized history from the
@@ -120,12 +130,10 @@ refresh these files. A node can replay successfully and fail the CLI audit
 because its reports are missing or stale. The [TCP test harness](../../tests/common/RealTcpNodeTestSupport.hpp)
 uses the development audit that skips persisted reports.
 
-For a **local profile**, a schema-4 manifest with only its protocol string
-changed to an older value can pass `node reload` and `chain audit` while
-`status` and `node run` reject it. The replay loader compares the genesis
-ID but lacks that separate profile comparison. Changing only the saved
-local genesis document also does not change the built-in genesis.
-Use both profile and replay checks. Treat disagreement as a startup failure.
+A manifest with a stale protocol is rejected by `status`, `node run`,
+`node reload` and `chain audit`. For a **local profile**, changing only
+the saved local genesis document does not change the built-in genesis.
+Use `genesis inspect` to validate that copy separately.
 
 [RuntimeStateLoader](../../src/node/RuntimeStateLoader.cpp) handles interrupted
 finalization, reads the manifest and checks the resolved genesis ID, then

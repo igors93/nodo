@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace nodo::consensus {
 
@@ -22,10 +23,35 @@ namespace nodo::consensus {
  * constructed objects cannot accidentally become valid.
  */
 enum class ValidatorVoteDecision {
-    UNKNOWN,
-    REJECT,
-    PREVOTE,
-    PRECOMMIT
+    UNKNOWN = 0,
+    REJECT = 1,
+    PREVOTE = 2,
+    PRECOMMIT = 3
+};
+
+// Only authenticated schema-4 replay may accept the previous vote reasons
+// and the previous cross-phase conflict predicate.
+enum class VoteProfile { CURRENT, HISTORICAL };
+
+// A protocol identifier, never a digest, UI explanation or external signing
+// target. New votes derive it from the decision and target presence. Historical
+// votes may carry other byte strings, which must be verified without rewriting.
+class VoteReason {
+public:
+    VoteReason() = default;
+    static VoteReason prevote();
+    static VoteReason precommit();
+    static VoteReason nil();
+    static VoteReason forDecision(ValidatorVoteDecision decision, bool nilTarget);
+    static VoteReason fromWire(std::string token);
+    bool matches(ValidatorVoteDecision decision, bool nilTarget) const;
+    const std::string& wire() const { return m_token; }
+    bool operator==(const VoteReason&) const = default;
+    bool operator<(const VoteReason& other) const { return m_token < other.m_token; }
+
+private:
+    explicit VoteReason(std::string token) : m_token(std::move(token)) {}
+    std::string m_token;
 };
 
 std::string validatorVoteDecisionToString(
@@ -68,7 +94,7 @@ public:
         VoteBlockHash previousHash,
         std::uint64_t round,
         ValidatorVoteDecision decision,
-        std::string reasonHash,
+        VoteReason reason,
         std::int64_t createdAt,
         crypto::SignatureBundle signatureBundle
     );
@@ -81,7 +107,7 @@ public:
     bool isNil() const;
     std::uint64_t round() const;
     ValidatorVoteDecision decision() const;
-    const std::string& reasonHash() const;
+    const VoteReason& reason() const;
     std::int64_t createdAt() const;
     const crypto::SignatureBundle& signatureBundle() const;
 
@@ -100,12 +126,14 @@ public:
     bool hasValidContent() const;
 
     bool isStructurallyValid(
-        const crypto::CryptoPolicy& policy
+        const crypto::CryptoPolicy& policy,
+        VoteProfile profile = VoteProfile::CURRENT
     ) const;
 
     bool verify(
         const crypto::CryptoPolicy& policy,
-        const crypto::SignatureProvider& provider
+        const crypto::SignatureProvider& provider,
+        VoteProfile profile = VoteProfile::CURRENT
     ) const;
 
     // Canonical bytes of the vote, its signer and its signature.
@@ -117,7 +145,7 @@ public:
         const VoteBlockHash& previousHash,
         std::uint64_t round,
         ValidatorVoteDecision decision,
-        const std::string& reasonHash,
+        const VoteReason& reason,
         std::int64_t createdAt
     );
 
@@ -129,7 +157,7 @@ public:
         const VoteBlockHash& previousHash,
         std::uint64_t round,
         ValidatorVoteDecision decision,
-        const std::string& reasonHash,
+        const VoteReason& reason,
         std::int64_t createdAt
     );
 
@@ -142,7 +170,6 @@ public:
         const VoteBlockHash& previousHash,
         std::uint64_t round,
         ValidatorVoteDecision decision,
-        const std::string& reasonHash,
         std::int64_t createdAt,
         const crypto::SignatureProvider& provider
     );
@@ -159,7 +186,7 @@ private:
     VoteBlockHash m_previousHash;
     std::uint64_t m_round;
     ValidatorVoteDecision m_decision;
-    std::string m_reasonHash;
+    VoteReason m_reason;
     std::int64_t m_createdAt;
     crypto::SignatureBundle m_signatureBundle;
 };

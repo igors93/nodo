@@ -16,7 +16,7 @@ DoubleVoteDetectionResult DoubleVoteDetector::detect(
 
     for (const consensus::ValidatorVoteRecord& conflicting : conflicts) {
         // Look up the original vote that this one conflicts with.
-        // The original is stored in the VotePool keyed by validator+height+round.
+        // The pool indexes a vote by validator, height, round and phase.
         const consensus::ValidatorVoteRecord* original =
             votePool.firstVoteForValidator(
                 conflicting.validatorAddress(),
@@ -63,10 +63,11 @@ bool DoubleVoteDetector::isDoubleVotePair(
     const consensus::ValidatorVoteRecord& a,
     const consensus::ValidatorVoteRecord& b
 ) {
-    // Double-vote: same validator, same height+round, but different block hash.
+    // Nil and a block are distinct targets within one phase.
     return a.validatorAddress() == b.validatorAddress()
         && a.blockIndex()       == b.blockIndex()
         && a.round()            == b.round()
+        && a.decision()         == b.decision()
         && a.blockHash()        != b.blockHash();
 }
 

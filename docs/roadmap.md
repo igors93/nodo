@@ -30,8 +30,8 @@ opens no implementation phase and clears no safety gate.
 
 | Phase | Name | Why it sits here | Status |
 | --- | --- | --- | --- |
-| 0 | Engineering base | Build, CI, docs and code structure must be trustworthy before protocol code is rewritten. | Current |
-| 1 | Protocol specification and design decisions | Several current design choices are unsafe; they must be decided on paper before bytes, state, consensus, or economics are re-implemented. | Blocked by 0 |
+| 0 | Engineering base | Build, CI, docs and code structure must be trustworthy before protocol code is rewritten. | Validated at [2a6b452](https://github.com/igors93/nodo/actions/runs/50488770876) |
+| 1 | Protocol specification and design decisions | Several current design choices are unsafe; they must be decided on paper before bytes, state, consensus, or economics are re-implemented. | Current, external BFT review required |
 | 2 | Encoding, hashing and cryptography | Every higher layer hashes, signs, and stores these bytes. | Blocked by 1 |
 | 3 | State, execution and storage engine | Consensus validates and commits through this layer; today it costs O(chain length) per block. | Blocked by 2 |
 | 4 | Consensus safety and liveness | The BFT protocol runs on top of state and storage and must be proven safe and live. | Blocked by 3 |
@@ -123,7 +123,7 @@ that calls a reference helper alone cannot close an integration requirement.
   They also exercise obsolete key, artifact and genesis formats.
 
   Local Windows validation passed the command and link checks, enabled
-  CTest suite and Python diagnostics. The full platform gate remains in
+  CTest suite and Python diagnostics. The platform evidence is in
   0.12. Differences between replay, CLI audit and profile checks are
   documented and tracked in 3.6 and 3.15.
 
@@ -157,8 +157,8 @@ that calls a reference helper alone cannot close an integration requirement.
   on each of Ubuntu 24.04 and Windows UCRT64 produced identical SHA-256
   digests within each pair for the CLI, BLST and libcrypto. Each CLI signed,
   finalized and reloaded a local block. Ubuntu ran in a network namespace
-  without external interfaces. The full CI matrix in 0.12 and independent
-  release reproducibility in 8.5 remain open.
+  without external interfaces. See the complete CI matrix in 0.12. Independent
+  release reproducibility remains open in 8.5.
 
 - [x] **0.6 · Medium · No structured logging.**
   `src/` outside `src/app` contains 30 writes to `std::cout`/`std::cerr`, including `[DEBUG]` prints in `NodeDaemon`, `NodeOrchestrator`, `NodeRpcServer`, `Mempool` and `MempoolBlockProducer`. `ConsensusEventLoop` still has `// debug loop` leftovers.
@@ -193,8 +193,8 @@ that calls a reference helper alone cannot close an integration requirement.
   `unsigned __int128` is used in consensus math (`ConsensusWeight`, `QuorumCertificateBuilder::requiredVotingWeight`), which builds on GCC and Clang only.
   *Fix:* use a portable checked 128-bit helper, or document the supported compilers.
 
-- [ ] **0.12 · High · Validate concurrency, memory safety and integration across the CI matrix.**
-  **Pending hosted validation.** [CI](../.github/workflows/ci.yml) requires
+- [x] **0.12 · High · Validate concurrency, memory safety and integration across the CI matrix.**
+  [CI](../.github/workflows/ci.yml) requires
   clean external Debug and Release builds with warnings as errors on Linux
   GCC and Clang, macOS AppleClang and Windows UCRT64. [The driver](../scripts/ci_native.py)
   checks each enabled CTest result, per-case directories, both Unix permission
@@ -209,7 +209,15 @@ that calls a reference helper alone cannot close an integration requirement.
   static analysis, fuzzing, offline verification, documentation and vector
   checks on the same revision. Preserve the [four-validator devnet](../tests/node/FourValidatorDevnetTests.cpp)
   results and [matrix evidence](development/testing-strategy.md#ci-coverage)
-  before closing this item. Depends on 0.5 and 0.13.
+  on each change. Depends on 0.5 and 0.13.
+
+  [All 18 jobs](https://github.com/igors93/nodo/actions/runs/50488770876)
+  passed on [2a6b452](https://github.com/igors93/nodo/commit/2a6b4528803a5a744ff6d9b2dfbc72a58ec6c91f).
+  The [ASan and UBSan run](https://github.com/igors93/nodo/actions/runs/50488770876/job/155786702766)
+  passed all 395 enabled cases, including the four-validator TCP devnet.
+  [TSan](https://github.com/igors93/nodo/actions/runs/50488770876/job/155786703077)
+  passed its 80 cases. The [coverage job](https://github.com/igors93/nodo/actions/runs/50488770876/job/155786703063)
+  records native modules and Python diagnostics.
 
 - [x] **0.13 · Low · No shared test framework.**
   All 327 test files define their own `main` and ad-hoc assertion helpers, and each builds a separate executable.
@@ -230,7 +238,7 @@ that calls a reference helper alone cannot close an integration requirement.
 - A license is present, dependencies are pinned, and logging is in place.
 - A devnet with at least 4 validators runs real networked consensus in CI.
 
-**Gate status** · Open on 0.12. Require archived multi-platform results for the same revision, including the POSIX four-validator TCP devnet and sanitizer/static-analysis jobs.
+**Gate status** · Passed at [2a6b452](https://github.com/igors93/nodo/actions/runs/50488770876). Reopen on any regression.
 
 ---
 
@@ -352,7 +360,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   arithmetic, while seconds-based accountability uses authenticated BFT time.
   There is no independent epoch-duration field or assumed 365 epochs per year
   in v1. The checked `EpochCadence` reference and boundary/overflow tests
-  anchor the rule. The `nodo/0.13` runtime still has an unused
+  anchor the rule. The development runtime still has an unused
   `epochDurationSeconds`, 43,200-block validator epochs, 525,600-block
   issuance windows and unenforced target cadence. Genesis parameter wiring,
   exact time enforcement and replay/import parity remain Phase 4 gates;
@@ -415,7 +423,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   commitment, governed cancellation, advisory client signalling and
   fail-closed historical replay. The `V1UpgradeSchedule` reference and vectors
   test the arithmetic and commitments. This closes the Phase 1 **decision**;
-  `nodo/0.13` has no v1 upgrade runtime. The reference codec encodes commitments
+  The development network has no v1 upgrade runtime. The reference codec encodes commitments
   and actions; 3.15 must make migrations crash recoverable, and
   7.1 must enforce activation and replay on every validation path before v1
   is advertised or launched.
@@ -589,7 +597,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   can express). Nil votes and absent roots are `std::nullopt`. Roots and IDs
   change, so the runtime is `nodo/0.8` and refuses `nodo/0.7` peers, genesis
   documents and data directories. The binary codec and schema versions are
-  bumped. Hash-derived IDs inside text records remain under 2.12.
+  bumped. The separate runtime commitments and signing interfaces are covered by 2.12.
 
 - [x] **2.3 · High · Hash failures are silent.**
   `nodo_hash_bytes` ([`hash.c`](../src/crypto/hash.c)) returns `void` and writes an empty string when OpenSSL fails. Callers can compare two empty "hashes" as equal.
@@ -710,24 +718,54 @@ phase gate. Each unresolved contradiction below blocks that gate.
   *Fix:* Argon2id (or scrypt) with versioned parameters and a migration path.
   *Completed:* replaced PBKDF2-HMAC-SHA256 with Argon2id v1.3 (RFC 9106) in `KeyEncryptionService` (`NODO_ENC_V2:argon2id;v=19;m=<KiB>;t=<iters>;p=<lanes>:<lower_hex>`), using OpenSSL 3.2+ `EVP_KDF("ARGON2ID")` natively with a bit-for-bit verified RFC 9106 portable fallback for OpenSSL 3.0 toolchains, 32-byte CSPRNG salt, 12-byte CSPRNG GCM nonce, and length-prefixed GCM AAD binding both `keyId` and the versioned KDF header. Default parameters are `v=19, m=65536 KiB (64 MiB), t=3, p=1`, with strict minimum/maximum resource bounds (`m` in `[19456, 262144]` KiB, `t` in `[2, 16]`, `p` in `[1, 8]`, `MAX_ENVELOPE_BYTES = 16384`) enforced before any KDF allocation; all derived keys and working buffers live in `SecureBuffer` and are cleansed via `OPENSSL_cleanse`. New password-encrypted key files use Argon2id (`NODO_ENC_V2`). Local development keys can be plaintext. A legacy `NODO_ENC_V1` PBKDF2 envelope inside a supported `NODO_KEY_FILE_V4` file can be migrated in place via `KeyEncryptionService::migrateEnvelope`, `KeyStore::migrateKeyEncryption` (with pre-commit constant-time private-key verification and atomic file replacement), and the CLI command `nodo keys migrate --key-id <id>`. RFC 9106 reference vector, cross-backend equivalence, wrong-password, tampering, corruption, DoS-parameter resistance, legacy compatibility, safe migration, and secure-wipe tests pass; the full Windows CTest run passed all 360 applicable tests (eight preexisting POSIX-only real-TCP tests remain disabled).
 
-- [ ] **2.11 · High · Decoder coverage and independent vectors have gaps.**
-  **Pending hosted verification.** [Decoder coverage](development/decoder-coverage.md)
+- [x] **2.11 · High · Verify decoder coverage and independent signatures.**
+  [Decoder coverage](development/decoder-coverage.md)
   maps corpus files to observed production calls and limits. The
   [boundary review](development/decoder-boundaries.md) includes indirect
   decoders. Preserve the truncated and header-only cases, canonical round
   trips, signed inconsistent certificates, compact evidence and atomic replay.
   [ADR 0016](spec/adr-0016-runtime-binary-profile.md) documents the independent
   BLS signatures, proofs of possession and aggregate PREVOTE and PRECOMMIT
-  certificates. Require archived replay results and sanitizer checks for
-  the same commit. Depends on 0.12, 2.1 and 2.7–2.8. Continuous fuzzing
+  certificates. [Instrumented fuzzing](https://github.com/igors93/nodo/actions/runs/50488770876/job/155786703208)
+  and [sanitizer replay](https://github.com/igors93/nodo/actions/runs/50488770876/job/155786702766)
+  each verified 542 inputs across 14 targets on commit
+  `2a6b4528803a5a744ff6d9b2dfbc72a58ec6c91f`. The archived reports
+  refer to that revision. CI checks the expanded corpus on each new commit.
+  Depends on 0.12, 2.1 and 2.7–2.8. Continuous fuzzing
   remains in 9.5.
 
-- [ ] **2.12 · High · Display strings still enter authenticated runtime state.**
-  **Reopened.** Typed identifiers and the version-0 binary wrappers in [ADR 0016](spec/adr-0016-runtime-binary-profile.md) are in place. `src/node/GovernanceExecutor.cpp:547–568,583–620,998–1001,1230` constructs execution descriptions containing formatted parameters, amounts or heights and serializes `executionDetail`. `src/node/ProtocolDomainCodec.cpp:172–181` and `src/core/StateRootCalculator.cpp:59–82` commit that governance encoding. Changing display wording can change a state root. Separately `src/crypto/Signer.cpp:41–52,85–90` still passes a text target to the external signing interface.
-  Encode consensus outcomes as typed codes and fields, render descriptions at presentation boundaries, and distinguish labels from actual digests in every signing interface. Specify the versioned migration and reproduce roots with an independent implementation. Require display-only changes to leave state roots and signing bytes invariant. Depends on 1.9, 2.1 and 2.2. Coordinate activation with 3.15 and 7.1.
+- [x] **2.12 · High · Separate authenticated fields from presentation.**
+  [ADR 0016](spec/adr-0016-runtime-binary-profile.md) fixes the typed
+  development profile and the read-only migration from schema 4 to the
+  schema 5 representation. [Governance](../src/node/GovernanceExecutor.cpp)
+  commits numeric actions, typed outcomes, tallies, votes and execution
+  fields. [Presentation](../src/node/GovernancePresentation.cpp) renders
+  labels in the CLI and RPC. The authored motion commitment is a semantic
+  input. [Artifact validation](../src/node/GovernanceArtifactValidator.cpp)
+  reconstructs the complete treasury section from replay.
+  [Signing coverage](crypto/cryptography.md#signing-and-replay-coverage)
+  distinguishes fixed identifiers, typed digests, optional vote targets
+  and local key aliases. External signer metadata has a separate version.
+
+  The [independent vectors](spec/governance-profile-vectors.json) cover
+  16 composite roots and signed headers across both profiles, actual
+  treasury payment and eight malformed states. [C++](../tests/serialization/GovernanceProfileVectorTests.cpp)
+  reproduces execution, migration and BLS verification.
+  [CLI](../tests/app/CommandLineInterfaceTests.cpp) and
+  [presentation tests](../tests/node/GovernancePresentationTests.cpp)
+  preserve signed bytes and roots across wording changes. [Replay tests](../scripts/check_documented_commands.py)
+  verify the pinned old installation without rewriting it and reject
+  incompatible versions, pins and roots. Windows Debug and Release each
+  passed 389 enabled tests and replayed 591 inputs across 14 targets.
+  Eight POSIX-only cases require hosted runners.
+
+  Depends on 1.9, 2.1 and 2.2. Production migration and activation remain
+  gated by 3.15 and 7.1. The projected root cannot replace a certified
+  root. Keep V1 signing and advertisement disabled. Durable signing and
+  remote custody remain in 4.2–4.3 and 8.1.
 
 - [ ] **2.13 · High · Compact evidence works, but complete proposal admission remains incomplete.**
-  **Reopened.** The two-header proofs under ADRs 0008 and 0016 are fixed at 1,459 bytes in V1 and 906 bytes in `nodo/0.13`. They authenticate the header, valid round and PREVOTE QC digest without nested bodies. Preserve the 1 MiB body, tampering, persistence, gossip and penalty regressions. The signature binds the supplied certificate bytes even if the certificate is inapplicable.
+  **Reopened.** The two-header proofs under ADRs 0008 and 0016 are fixed at 1,459 bytes in V1 and 906 bytes in the runtime since `nodo/0.13`. They authenticate the header, valid round and PREVOTE QC digest without nested bodies. Preserve the 1 MiB body, tampering, persistence, gossip and penalty regressions. The signature binds the supplied certificate bytes even if the certificate is inapplicable.
   Item 2.11 added [runtime certificate verification](../src/node/SignedBlockProposalMessage.cpp)
   before buffering a complete proposal, including when unlocked or already
   locked on its value. The [event loop](../src/node/consensus/ConsensusEventLoop.cpp)
@@ -845,11 +883,11 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
 - [ ] **3.15 · High · No general recoverable protocol migration.**
   [StorageMigration](../src/node/history/StorageMigration.cpp) only confirms
-  the current schema. Profile checks also differ across entry points. On
-  localnet a stale manifest protocol can pass reload and audit while failing
-  status and daemon startup. See [restart checks](architecture/storage-and-reload.md#what-restart-checks).
-  Define a shared compatibility check before replay, enforce it across
-  these commands and keep the rejection tests for older directories.
+  the current schema. [Read-only historical replay](architecture/storage-and-reload.md#what-restart-checks)
+  in 2.12 checks pinned schema 4 history and calculates its projected root.
+  Ordinary startup and reload reject obsolete schemas and protocol mismatches.
+  Preserve historical governance evidence, IDs and signed artifacts under
+  their original rules. Never regenerate an old proof from the projected state.
   *Fix:* implement atomic, crash-recoverable storage migrations keyed by
   finalized protocol version and rule-set hash. Persist old codec/migration
   metadata for replay; verify input/output state roots, reject partial
@@ -892,11 +930,11 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Persist the validated value, round and proof. Re-propose with the required justification and enforce `lockedRound < validRound < proposalRound` when switching. Test lost PRECOMMITs, delayed QCs, equal-round rejection, a new proposer and restart through eventual decision. Depends on 1.15–1.16, 2.13, 4.2 and 4.13.
 
 - [ ] **4.2 · Critical · Recovery does not cover every vote and height transition.**
-  `src/node/consensus/ConsensusEventLoop.cpp:165–187,267–310,324–375,402–412,797–812` persists ordinary votes before broadcast but nil paths submit or broadcast before checking persistence. Local finalization clears flags while retaining signed vote optionals used by the next save. `src/consensus/ConsensusRoundManager.cpp:61–70,118–141` requires matching height, round and step. Old PRECOMMIT state or an untyped nil decision can invalidate a new save.
+  `src/node/consensus/ConsensusEventLoop.cpp:165–187,267–310,324–375,402–412,797–812` persists ordinary votes before broadcast but nil paths submit or broadcast before checking persistence. Local finalization clears flags while retaining signed vote optionals used by the next save. `src/consensus/ConsensusRoundManager.cpp:61–70,118–141` requires matching height, round and step. Old PRECOMMIT state can invalidate a new save.
   Reserve signing intent durably, persist the exact result, lock and valid value before exposure, and stop signing on any uncertain write. Atomically advance and clear old slots on local and imported finality. Test consecutive first-round heights without timeouts, both nil steps, disk errors and restart on every transition. Depends on 3.6–3.7 and 4.10. Required by 4.1 and 4.3.
 
-- [ ] **4.3 · Critical · No double-sign guard in the signer.**
-  Nothing inside the signing boundary checks the last signed `(height, round, step)`. Safety depends on flags in the event loop.
+- [ ] **4.3 · Critical · Complete signer fencing across local and remote signers.**
+  The external adapter in 2.12 checks a durable watermark. Local signing still relies on event-loop flags and concurrent instances need independent fencing.
   *Fix:* a monotonic guard inside the signer, also used by the remote signer (8.1).
   Include proposals. `src/node/NodeDaemon.cpp:387–420` uses process-local state and `src/node/consensus/BlockProposalPhase.cpp:19–42` signs and broadcasts. Enforce network, key, height, round, step and exact digest inside every signer. Require idempotent retries, fencing of concurrent instances and failover tests after a lost response. Depends on 4.2. Required by 8.1.
 
@@ -943,8 +981,11 @@ phase gate. Each unresolved contradiction below blocks that gate.
   `include/core/ProtocolLimits.hpp` allows 4,096 pending proofs and 32 per block. `src/consensus/EvidencePool.cpp:193–218` and `src/node/NodeOrchestrator.cpp:1348–1359` select all earlier proofs. `src/node/consensus/BlockProductionPhase.cpp:105–111` rejects the entire oversized batch. Expired or already applied entries can also invalidate a candidate in `src/node/CanonicalSlashingTransition.cpp:374–387`. Admission in `src/node/VerifiedSlashingEvidenceAdmission.cpp:26–36,97–124` uses the next height even for older offenses. Header observations are discarded on round and height advance in `ConsensusEventLoop.cpp:658–681`.
   Select a deterministic subset by remaining bytes, units and count, revalidate against the actual inclusion height and penalty ledger, reconcile disk after restart and sync, and retain authenticated observations for delayed conflicts under bounded storage. Specify anti-censorship and checkpoint availability obligations. Test 32, 33 and mixed stale/valid entries, last admissible height, delayed second headers and restart until all eligible proofs settle exactly once. Depends on 1.5, 2.13, 3.10, 4.13 and 4.14.
 
-- [ ] **4.10 · High · Nil does not preserve its consensus step.**
-  `src/consensus/ValidatorVoteRecord.cpp:291–301` already writes optional binary hashes. The remaining issue is the shared `REJECT` decision for nil PREVOTE and PRECOMMIT in `src/node/consensus/ConsensusEventLoop.cpp:165–187,300–375`. The recovery slots expect distinct steps. Encode the step independently of the optional value and use the pair in signatures, pooling, recovery, evidence and quorum logic. Test nil in both steps at the same round across restart. Depends on 2.1. Blocks 4.2, 4.4 and 4.14.
+- [ ] **4.10 · High · Verify nil phase handling across restart and networking.**
+  Item 2.12 now signs explicit PREVOTE and PRECOMMIT phases with an optional
+  target. Prove nil handling end to end across pooling, recovery, evidence,
+  broadcast and quorum transitions. Test both steps at the same round across
+  a real restart. Depends on 2.1. Blocks 4.2, 4.4 and 4.14.
 
 - [ ] **4.11 · High · No deterministic consensus simulation.**
   Run N validators using the real consensus code in one process over
@@ -1114,7 +1155,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   and the old-rule boundary QC; dispatch the exact codec and state machine by
   finalized height in production, sync, snapshot import and light clients;
   retain historical codecs and evidence validation; halt signing on unknown
-  rules. Rehearse reproducible releases, deterministic migrations, rollback
+  rules. Require a certified boundary for the projected root in 2.12
+  and the crash-recoverable installation in 3.15. Rehearse reproducible releases, deterministic migrations, rollback
   refusal and cancellation on a staged testnet before public V1 activation.
   Use the fixed-function successor rules from 6.9 on a separate chain.
   Test cancellation through `A-2`, rejection at `A-1`, exact successor
@@ -1160,7 +1202,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
 - [ ] **8.1 · High · There is no remote signer.**
   `crypto::OutofProcessSigner` exists but is not wired into any command.
   *Fix:* a remote-signer protocol with an authenticated channel, the double-sign guard from 4.3 and an audit log, with HSM/KMS backends.
-  `src/crypto/Signer.cpp:41–93` still depends on a local key pair and separate caller metadata. Require a public-key-only validator process, independent payload decoding at the signer, authenticated policy and persistent fencing. Test stale replicas, duplicate requests, mismatched metadata, dropped replies, restart and rotation through the actual CLI and daemon. Depends on 4.3 and 4.14.
+  The [typed signing adapter](../src/crypto/Signer.cpp) derives request metadata but still depends on a local key pair. Require a public-key-only validator process, independent payload decoding at the signer, authenticated policy and persistent fencing. Test stale replicas, duplicate requests, mismatched metadata, dropped replies, restart and rotation through the actual CLI and daemon. Depends on 4.3 and 4.14.
 
 - [ ] **8.2 · High · Rotation and revocation workflows are incomplete.**
   *Fix:* define and document key rotation and revocation for validator, peer-identity and owner keys, with proof of possession (2.7).

@@ -35,7 +35,10 @@ namespace nodo::config {
 // rejected; there is no in-place migration.
 // nodo/0.13 (roadmap 2.13): fixed-size signed proposal headers and PREVOTE
 // proof-of-lock certificates replace the previous proposal and evidence bytes.
-inline constexpr const char *kProtocolVersion = "nodo/0.13";
+// nodo/0.14 starts new development histories with typed governance and
+// staking records. Only the explicit historical reader can select 0.13.
+inline constexpr const char *kHistoricalProtocolVersion = "nodo/0.13";
+inline constexpr const char *kProtocolVersion = "nodo/0.14";
 
 } // namespace nodo::config
 

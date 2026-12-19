@@ -50,7 +50,6 @@ ValidatorVoteRecord createVote(
         nodo::test::testHash("previous_block_hash"),
         1,
         ValidatorVoteDecision::PRECOMMIT,
-        "reason_hash",
         1900000000,
         provider
     );

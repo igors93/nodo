@@ -109,6 +109,9 @@ enum class ObjectKind : std::uint16_t {
   BLOCK_SYNC_BATCH = 317,
   SIGNED_PROPOSAL_HEADER = 318,
   PREVOTE_QUORUM_CERTIFICATE = 319,
+  TYPED_GOVERNANCE_STATE = 320,
+  TYPED_GOVERNANCE_PROPOSE_DATA = 321,
+  TYPED_STAKING_STATE = 322,
 };
 
 // A writer that already holds the object prefix.

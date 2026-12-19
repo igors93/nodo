@@ -301,12 +301,11 @@ ArchivalEpochSummary ArchivalScoreLedger::closeEpoch(
       }
       if (result.fraud) {
         result.removed = registry.remove(providerId, lastHeight,
-                                         "signed an invalid archival proof");
+                                         ArchiveRemovalReason::INVALID_PROOF);
       } else if (record->consecutiveFailedEpochs >=
                  m_parameters.archiveRemovalFailedEpochs()) {
         result.removed = registry.remove(providerId, lastHeight,
-                                         "persistently failed archival "
-                                         "challenges");
+                                         ArchiveRemovalReason::REPEATED_FAILURE);
       }
       result.reliabilityBasisPoints =
           reliabilityBasisPoints(record->successfulEpochStreak);

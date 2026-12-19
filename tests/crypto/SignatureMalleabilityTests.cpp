@@ -277,8 +277,7 @@ void testValidatorVoteRecordNonMalleability() {
 
   const consensus::ValidatorVoteRecord vote = consensus::ValidatorVoteRecord::createVote(
       address, key.publicKey(), key.privateKeyForSigningOnly(), 12, blockHash,
-      prevHash, 1, consensus::ValidatorVoteDecision::PRECOMMIT,
-      "runtime-block-pipeline-precommit", kBaseTime + 20, provider);
+      prevHash, 1, consensus::ValidatorVoteDecision::PRECOMMIT, kBaseTime + 20, provider);
 
   const std::string canonical = vote.encode();
   require(vote.verify(policy, provider), "Canonical vote must verify.");
@@ -307,20 +306,20 @@ void testValidatorVoteRecordNonMalleability() {
       },
       "Binary vote with trailing byte must fail deserialization.");
 
-  // Tampering reasonHash on a PRECOMMIT vote MUST invalidate signature verification!
+  // Tampering reason token on a PRECOMMIT vote MUST invalidate signature verification!
   const consensus::ValidatorVoteRecord tamperedReason(
       address, key.publicKey(), 12, blockHash, prevHash, 1,
-      consensus::ValidatorVoteDecision::PRECOMMIT, "malleated-reason-hash",
+      consensus::ValidatorVoteDecision::PRECOMMIT, nodo::consensus::VoteReason::fromWire("malleated-reason-hash"),
       kBaseTime + 20, vote.signatureBundle());
   require(!consensus::ValidatorVoteRecord::decode(tamperedReason.encode())
                .verify(policy, provider),
-          "Mutating reasonHash on a PRECOMMIT vote must invalidate its signature.");
+          "Mutating reason token on a PRECOMMIT vote must invalidate its signature.");
 
   // Tampering vote createdAt MUST invalidate signature verification!
   const consensus::ValidatorVoteRecord tamperedTime(
       address, key.publicKey(), 12, blockHash, prevHash, 1,
       consensus::ValidatorVoteDecision::PRECOMMIT,
-      "runtime-block-pipeline-precommit", kBaseTime + 21,
+      nodo::consensus::VoteReason::precommit(), kBaseTime + 21,
       vote.signatureBundle());
   require(!consensus::ValidatorVoteRecord::decode(tamperedTime.encode())
                .verify(policy, provider),
@@ -330,7 +329,7 @@ void testValidatorVoteRecordNonMalleability() {
   const consensus::ValidatorVoteRecord tamperedRound(
       address, key.publicKey(), 12, blockHash, prevHash, 2,
       consensus::ValidatorVoteDecision::PRECOMMIT,
-      "runtime-block-pipeline-precommit", kBaseTime + 20,
+      nodo::consensus::VoteReason::precommit(), kBaseTime + 20,
       vote.signatureBundle());
   require(!consensus::ValidatorVoteRecord::decode(tamperedRound.encode())
                .verify(policy, provider),
@@ -340,7 +339,7 @@ void testValidatorVoteRecordNonMalleability() {
   const consensus::ValidatorVoteRecord tamperedDecision(
       address, key.publicKey(), 12, blockHash, prevHash, 1,
       consensus::ValidatorVoteDecision::PREVOTE,
-      "runtime-block-pipeline-precommit", kBaseTime + 20,
+      nodo::consensus::VoteReason::precommit(), kBaseTime + 20,
       vote.signatureBundle());
   require(!consensus::ValidatorVoteRecord::decode(tamperedDecision.encode())
                .verify(policy, provider),
@@ -408,8 +407,7 @@ void testPersistentBlockStateSyncByteComparisonAndQcConsistency() {
     votes.push_back(consensus::ValidatorVoteRecord::createVote(
         validators[i].address().value(), validators[i].publicKey(),
         validators[i].privateKeyForSigningOnly(), block1.index(), block1.hash(),
-        block1.previousHash(), 1, consensus::ValidatorVoteDecision::PRECOMMIT,
-        "runtime-block-pipeline-precommit", kBaseTime + 3 + static_cast<std::int64_t>(i),
+        block1.previousHash(), 1, consensus::ValidatorVoteDecision::PRECOMMIT, kBaseTime + 3 + static_cast<std::int64_t>(i),
         blsProvider));
   }
   const auto qcForward = consensus::QuorumCertificateBuilder::buildFromVotes(
@@ -475,7 +473,7 @@ void testPersistentBlockStateSyncByteComparisonAndQcConsistency() {
       qcForward.certificate().signedVotingWeight(),
       qcForward.certificate().validatorSetRoot(),
       qcForward.certificate().signerBitmap(),
-      qcForward.certificate().voteTimestamps(), "tampered-sync-reason",
+      qcForward.certificate().voteTimestamps(), nodo::consensus::VoteReason::fromWire("tampered-sync-reason"),
       qcForward.certificate().aggregateSignature());
   const std::string tamperedReasonRecord =
       consensus::FinalizedBlockRecord(
@@ -499,7 +497,7 @@ void testPersistentBlockStateSyncByteComparisonAndQcConsistency() {
        std::vector<std::pair<std::string, std::string>>{
            {"trailing byte", trailingByteRecord},
            {"flipped aggregateSignature", flippedSigRecord},
-           {"tampered voteReasonHash", tamperedReasonRecord}}) {
+           {"tampered vote reason token", tamperedReasonRecord}}) {
     node::NodeRuntime runtimeCopy = runtimeB;
     const auto rejected =
         node::PersistentBlockStateSyncApplier::importFinalizedBatch(
@@ -658,10 +656,10 @@ void testArchiveV2NonMalleabilityAndV1Rejection() {
 }
 
 void testProtocolVersionAndV1NormativeIsolation() {
-  require(std::string(config::kProtocolVersion) == "nodo/0.13",
-          "Protocol version must advance to nodo/0.13 for item 2.13.");
+  require(std::string(config::kProtocolVersion) == "nodo/0.14",
+          "Protocol version must advance to nodo/0.14 for item 2.12.");
 
-  // Data directory compatibility must reject nodo/0.12 manifest against nodo/0.13 genesis.
+  // Data directory compatibility must reject nodo/0.12 manifest against nodo/0.14 genesis.
   const auto genesisLookup = config::GenesisRegistry::get("localnet");
   require(genesisLookup.found(), "Localnet genesis must exist.");
   const node::NodeRuntimeManifest legacyManifest(
@@ -677,7 +675,7 @@ void testProtocolVersionAndV1NormativeIsolation() {
   const auto compat = node::RuntimeStartupService::validateDataDirectoryCompatibility(
       legacyManifest, genesisLookup.genesis());
   require(!compat.valid(),
-          "nodo/0.13 node must reject a legacy nodo/0.12 data directory manifest.");
+          "nodo/0.14 node must reject a legacy nodo/0.12 data directory manifest.");
 
   // Normative Protocol V1 binary Transaction remains raw 64-byte signature without createdAt.
   serialization::V1CanonicalCodec::Transaction v1Tx;

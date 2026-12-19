@@ -19,8 +19,8 @@ nodo::consensus::ValidatorVoteRecord makeVote(
     nodo::consensus::ValidatorVoteDecision decision,
     std::uint64_t height,
     std::uint64_t round,
-    const nodo::crypto::Hash256& blockHash,
-    const nodo::crypto::Hash256& previousHash,
+    const nodo::consensus::VoteBlockHash& blockHash,
+    const nodo::consensus::VoteBlockHash& previousHash,
     std::int64_t createdAt
 ) {
     static const nodo::crypto::Bls12381SignatureProvider provider;
@@ -35,9 +35,6 @@ nodo::consensus::ValidatorVoteRecord makeVote(
         previousHash,
         round,
         decision,
-        decision == nodo::consensus::ValidatorVoteDecision::PREVOTE
-            ? "recovery-prevote"
-            : "recovery-precommit",
         createdAt
     );
 }
@@ -249,5 +246,32 @@ int main() {
         assert(!nodo::consensus::ConsensusRecoveryStore::save(path, unsafeState));
     }
 
+    // Nil votes retain both distinct signatures and never create a lock.
+    {
+        using namespace nodo::consensus;
+        const auto prevote = makeVote(ValidatorVoteDecision::PREVOTE, 61, 2,
+                                      std::nullopt, std::nullopt, 1900000041);
+        const auto precommit = makeVote(ValidatorVoteDecision::PRECOMMIT, 61, 2,
+                                        std::nullopt, std::nullopt, 1900000042);
+        for (bool priorLock : {false, true}) {
+            const VoteBlockHash locked = priorLock
+                ? VoteBlockHash(nodo::test::testHash("prior-lock")) : std::nullopt;
+            const ConsensusRoundState state(61, 2, "validator-g", 1900000040,
+                locked, priorLock ? 1 : 0, true, true, prevote, precommit);
+            assert(ConsensusRecoveryStore::save(path, state));
+            const auto restored = ConsensusRecoveryStore::load(path);
+            assert(restored && restored->lockedBlockHash() == locked);
+            assert(restored->persistedPrevote()->encode() == prevote.encode());
+            assert(restored->persistedPrecommit()->encode() == precommit.encode());
+        }
+        const ValidatorVoteRecord wrongToken(
+            prevote.validatorAddress(), prevote.validatorPublicKey(), 61,
+            std::nullopt, std::nullopt, 2, ValidatorVoteDecision::PREVOTE,
+            VoteReason::prevote(), prevote.createdAt(), prevote.signatureBundle());
+        const ConsensusRoundState invalid(61, 2, "validator-g", 1900000040,
+            std::nullopt, 0, true, false, wrongToken, std::nullopt);
+        assert(!ConsensusRecoveryStore::save(path, invalid));
+        assert(ConsensusRecoveryStore::remove(path));
+    }
     return 0;
 }

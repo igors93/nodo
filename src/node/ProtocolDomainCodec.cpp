@@ -170,6 +170,9 @@ bool ValidatorWeightsDomainCodec::validateRoot(
 
 std::map<std::string, std::string>
 ProtocolDomainCodec::encodeState(const ProtocolExecutionState &state) {
+  if (state.governance.isHistorical() != state.staking.isHistorical()) {
+    throw std::invalid_argument("Inconsistent state domain profiles.");
+  }
   return {{"burns", BurnsDomainCodec::encode(state.burns)},
           {"governance", GovernanceDomainCodec::encode(state.governance)},
           {"slashing", SlashingDomainCodec::encode(state.penaltyLedger)},
@@ -182,6 +185,16 @@ ProtocolDomainCodec::encodeState(const ProtocolExecutionState &state) {
 
 ProtocolExecutionState ProtocolDomainCodec::decodeState(
     const std::map<std::string, std::string> &domains) {
+  return read(domains, false);
+}
+
+ProtocolExecutionState ProtocolDomainCodec::decodeHistorical(
+    const std::map<std::string, std::string> &domains) {
+  return read(domains, true);
+}
+
+ProtocolExecutionState ProtocolDomainCodec::read(
+    const std::map<std::string, std::string> &domains, bool historical) {
   auto requireDomain = [&domains](const char *name) -> const std::string & {
     const auto found = domains.find(name);
     if (found == domains.end()) {
@@ -201,9 +214,11 @@ ProtocolExecutionState ProtocolDomainCodec::decodeState(
         "payload.");
   }
 
-  state.governance = GovernanceDomainCodec::decode(requireDomain("governance"));
+  state.governance = historical ? GovernanceExecutor::decodeHistorical(requireDomain("governance"))
+                                : GovernanceDomainCodec::decode(requireDomain("governance"));
   state.penaltyLedger = SlashingDomainCodec::decode(requireDomain("slashing"));
-  state.staking = StakingDomainCodec::decode(requireDomain("staking"));
+  state.staking = historical ? StakingRegistry::decodeHistorical(requireDomain("staking"))
+                             : StakingDomainCodec::decode(requireDomain("staking"));
   state.supply = SupplyDomainCodec::decode(requireDomain("supply"));
   state.burns = BurnsDomainCodec::decode(requireDomain("burns"));
   return state;

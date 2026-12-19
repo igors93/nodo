@@ -63,7 +63,7 @@ ValidatorVoteRecord makeVote(
         nodo::test::testHash("prev-hash-abc"),
         round,
         ValidatorVoteDecision::PRECOMMIT,
-        "reason-hash",
+        nodo::consensus::VoteReason::precommit(),
         1000,
         fakeSig(pk, 'b')
     );
@@ -92,7 +92,6 @@ ValidatorVoteRecord signedVote(
         nodo::test::testHash("previous-block-hash"),
         1,
         ValidatorVoteDecision::PRECOMMIT,
-        "reason-hash",
         createdAt,
         provider
     );

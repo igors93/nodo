@@ -8,6 +8,25 @@ positions and validator stake in the node layer. The
 handles deposits, top-ups, unlocks, withdrawals, registration and
 validator lifecycle operations.
 
+Runtime kind 322 replaces the action and explanation strings of kind 290
+with a single `u8` tag in each lifecycle record. Values 1 through 9 denote
+deposit, top-up, unlock, withdrawal, validator exit unbonding, activation,
+slash, slash with tombstoning and key rotation. The record then contains
+the optional transaction ID, owner and validator accounts and, for rotation
+only, the predecessor account. Five signed 64-bit amounts record the change,
+active stake, pending activation, pending unbonding and cumulative slash.
+Three unsigned 64-bit heights record the block, activation and withdrawal.
+
+The historical reader checks the exact legacy action and explanation
+grammar, including the old validator address for rotations. Profile
+conversion preserves balances, heights, rotation links and event order,
+then recomputes lifecycle IDs as
+`H("STAKE-LIFECYCLE", u64(index) || event)`. The index starts at zero.
+The event is the profile-specific byte sequence, excluding the enclosing
+length and the derived ID. Restoration always derives the ID again.
+[Migration tests](../../tests/node/StakingRegistryTests.cpp) compare all nine
+actions with direct execution and reject cross-profile input.
+
 ## Weight projection
 
 The development runtime projects linear eligible stake weight onto a

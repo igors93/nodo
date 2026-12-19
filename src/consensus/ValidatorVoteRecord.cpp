@@ -38,6 +38,34 @@ bool isValidatorAddressBoundToPublicKey(
 
 } // namespace
 
+VoteReason VoteReason::prevote() { return VoteReason("runtime-block-pipeline-prevote"); }
+VoteReason VoteReason::precommit() { return VoteReason("runtime-block-pipeline-precommit"); }
+VoteReason VoteReason::nil() { return VoteReason("nil"); }
+
+VoteReason VoteReason::forDecision(ValidatorVoteDecision decision, bool nilTarget) {
+    if (decision != ValidatorVoteDecision::PREVOTE &&
+        decision != ValidatorVoteDecision::PRECOMMIT) {
+        throw std::invalid_argument("Signing requires a vote phase.");
+    }
+    if (nilTarget) {
+        return nil();
+    }
+    return decision == ValidatorVoteDecision::PREVOTE ? prevote() : precommit();
+}
+
+VoteReason VoteReason::fromWire(std::string token) {
+    if (!isSafeScalar(token)) {
+        throw std::invalid_argument("Invalid vote reason identifier.");
+    }
+    return VoteReason(std::move(token));
+}
+
+bool VoteReason::matches(ValidatorVoteDecision decision, bool nilTarget) const {
+    return (decision == ValidatorVoteDecision::PREVOTE ||
+            decision == ValidatorVoteDecision::PRECOMMIT) &&
+           *this == forDecision(decision, nilTarget);
+}
+
 std::string voteBlockHashToText(const VoteBlockHash& hash) {
     return hash.has_value() ? hash->toHex() : std::string("nil");
 }
@@ -77,7 +105,7 @@ ValidatorVoteRecord::ValidatorVoteRecord()
       m_previousHash(std::nullopt),
       m_round(0),
       m_decision(ValidatorVoteDecision::UNKNOWN),
-      m_reasonHash(""),
+      m_reason(),
       m_createdAt(0),
       m_signatureBundle() {}
 
@@ -89,7 +117,7 @@ ValidatorVoteRecord::ValidatorVoteRecord(
     VoteBlockHash previousHash,
     std::uint64_t round,
     ValidatorVoteDecision decision,
-    std::string reasonHash,
+    VoteReason reason,
     std::int64_t createdAt,
     crypto::SignatureBundle signatureBundle
 )
@@ -100,7 +128,7 @@ ValidatorVoteRecord::ValidatorVoteRecord(
       m_previousHash(previousHash),
       m_round(round),
       m_decision(decision),
-      m_reasonHash(std::move(reasonHash)),
+      m_reason(std::move(reason)),
       m_createdAt(createdAt),
       m_signatureBundle(std::move(signatureBundle)) {}
 
@@ -136,8 +164,8 @@ ValidatorVoteDecision ValidatorVoteRecord::decision() const {
     return m_decision;
 }
 
-const std::string& ValidatorVoteRecord::reasonHash() const {
-    return m_reasonHash;
+const VoteReason& ValidatorVoteRecord::reason() const {
+    return m_reason;
 }
 
 std::int64_t ValidatorVoteRecord::createdAt() const {
@@ -161,7 +189,7 @@ std::string ValidatorVoteRecord::signingPayload() const {
         m_previousHash,
         m_round,
         m_decision,
-        m_reasonHash,
+        m_reason,
         m_createdAt
     );
 }
@@ -178,7 +206,7 @@ bool ValidatorVoteRecord::matchesBlock(
 
 bool ValidatorVoteRecord::hasValidContent() const {
     if (!isSafeScalar(m_validatorAddress) ||
-        !isSafeScalar(m_reasonHash)) {
+        !isSafeScalar(m_reason.wire())) {
         return false;
     }
 
@@ -219,9 +247,10 @@ bool ValidatorVoteRecord::hasValidContent() const {
 }
 
 bool ValidatorVoteRecord::isStructurallyValid(
-    const crypto::CryptoPolicy& policy
+    const crypto::CryptoPolicy& policy, VoteProfile profile
 ) const {
-    return hasValidContent() &&
+    return (profile == VoteProfile::HISTORICAL || m_reason.matches(m_decision, isNil())) &&
+           hasValidContent() &&
            m_signatureBundle.isValidForPolicy(
                policy,
                crypto::SecurityContext::VALIDATOR_OPERATION
@@ -230,9 +259,9 @@ bool ValidatorVoteRecord::isStructurallyValid(
 
 bool ValidatorVoteRecord::verify(
     const crypto::CryptoPolicy& policy,
-    const crypto::SignatureProvider& provider
+    const crypto::SignatureProvider& provider, VoteProfile profile
 ) const {
-    if (!isStructurallyValid(policy)) {
+    if (!isStructurallyValid(policy, profile)) {
         return false;
     }
 
@@ -252,7 +281,7 @@ std::string ValidatorVoteRecord::encode() const {
     serialization::writeOptionalHash(writer, m_previousHash);
     writer.writeUInt64(m_round);
     writer.writeUInt8(static_cast<std::uint8_t>(m_decision));
-    writer.writeString(m_reasonHash);
+    writer.writeString(m_reason.wire());
     writer.writeInt64(m_createdAt);
     serialization::writeAccount(writer, m_validatorAddress);
     serialization::writePublicKey(writer, m_validatorPublicKey);
@@ -266,11 +295,11 @@ std::string ValidatorVoteRecord::buildAggregateSigningPayload(
     const VoteBlockHash& previousHash,
     std::uint64_t round,
     ValidatorVoteDecision decision,
-    const std::string& reasonHash,
+    const VoteReason& reason,
     std::int64_t createdAt
 ) {
-    if (!isSafeScalar(reasonHash)) {
-        throw std::invalid_argument("Unsafe reasonHash rejected by ValidatorVoteRecord.");
+    if (!isSafeScalar(reason.wire())) {
+        throw std::invalid_argument("Unsafe reason rejected by ValidatorVoteRecord.");
     }
 
     if (blockIndex == 0 ||
@@ -296,7 +325,7 @@ std::string ValidatorVoteRecord::buildAggregateSigningPayload(
     serialization::writeOptionalHash(writer, previousHash);
     writer.writeUInt64(round);
     writer.writeUInt8(static_cast<std::uint8_t>(decision));
-    writer.writeString(reasonHash);
+    writer.writeString(reason.wire());
     writer.writeInt64(createdAt);
     return writer.byteString();
 }
@@ -309,11 +338,11 @@ std::string ValidatorVoteRecord::buildSigningPayload(
     const VoteBlockHash& previousHash,
     std::uint64_t round,
     ValidatorVoteDecision decision,
-    const std::string& reasonHash,
+    const VoteReason& reason,
     std::int64_t createdAt
 ) {
     if (!isSafeScalar(validatorAddress) ||
-        !isSafeScalar(reasonHash)) {
+        !isSafeScalar(reason.wire())) {
         throw std::invalid_argument("Unsafe scalar rejected by ValidatorVoteRecord.");
     }
 
@@ -334,7 +363,7 @@ std::string ValidatorVoteRecord::buildSigningPayload(
         previousHash,
         round,
         decision,
-        reasonHash,
+        reason,
         createdAt
     );
 }
@@ -348,10 +377,10 @@ ValidatorVoteRecord ValidatorVoteRecord::createVote(
     const VoteBlockHash& previousHash,
     std::uint64_t round,
     ValidatorVoteDecision decision,
-    const std::string& reasonHash,
     std::int64_t createdAt,
     const crypto::SignatureProvider& provider
 ) {
+    const VoteReason reason = VoteReason::forDecision(decision, !blockHash);
     const std::string payload =
         buildSigningPayload(
             validatorAddress,
@@ -361,7 +390,7 @@ ValidatorVoteRecord ValidatorVoteRecord::createVote(
             previousHash,
             round,
             decision,
-            reasonHash,
+            reason,
             createdAt
         );
 
@@ -382,7 +411,7 @@ ValidatorVoteRecord ValidatorVoteRecord::createVote(
         previousHash,
         round,
         decision,
-        reasonHash,
+        reason,
         createdAt,
         signatureBundle
     );
@@ -397,7 +426,7 @@ ValidatorVoteRecord ValidatorVoteRecord::decode(std::string_view bytes) {
     const std::uint64_t round = reader.readUInt64();
     const ValidatorVoteDecision decision =
         serialization::readEnum(reader, ValidatorVoteDecision::PRECOMMIT);
-    std::string reasonHash = reader.readString();
+    VoteReason reason = VoteReason::fromWire(reader.readString());
     const std::int64_t createdAt = reader.readInt64();
     std::string validatorAddress = serialization::readAccount(reader);
     crypto::PublicKey validatorPublicKey = serialization::readPublicKey(reader);
@@ -413,7 +442,7 @@ ValidatorVoteRecord ValidatorVoteRecord::decode(std::string_view bytes) {
         previousHash,
         round,
         decision,
-        std::move(reasonHash),
+        std::move(reason),
         createdAt,
         std::move(signatureBundle)
     );

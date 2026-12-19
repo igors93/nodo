@@ -209,7 +209,7 @@ std::string runTreasuryExecutionScenario(
   const core::Transaction proposal =
       core::TransactionBuilder::buildSignedGovernanceProposal(
           core::GovernanceProposalPayload::treasurySpend(
-              "Fund contributor", "Grant for ecosystem work", kRecipient,
+              kRecipient,
               spendAmount.rawUnits(), /*votingStartDelayBlocks=*/1,
               /*votingPeriodBlocks=*/3)
               .encode(),
@@ -352,6 +352,11 @@ void testTreasurySpendApprovedExecutedAndAuditedAfterFreshReload() {
   require(decided.has_value(), "Reloaded state must produce a decided "
                                "lifecycle record for the executed treasury "
                                "proposal.");
+  require(!reloaded.loadedArtifacts().empty(), "Reload must expose the execution artifact.");
+  const auto &evidence = reloaded.loadedArtifacts().back().treasurySection().executionEvidence();
+  require(evidence.size() == 1 && evidence.front().hasGovernanceContext() &&
+              evidence.front().governanceContext().governanceLifecycle.encode() == decided->encode(),
+          "Complete embedded treasury decision must match the lifecycle reconstructed from replay.");
   const economics::GovernanceLifecycleRecord executedLifecycle =
       node::GovernanceLifecycleRecordBuilder::buildExecuted(
           *decided, snapshot.executedAtHeight);
@@ -391,6 +396,45 @@ void testTamperedExecutionEvidenceRejectedAtReload() {
               std::string::npos,
           "Execution block artifact must embed the approving lifecycle "
           "decision verbatim before it can be tampered with.");
+
+  const auto genuine =
+      node::FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(original);
+  const auto requireReplayRejection = [&](const std::string &edited) {
+    const auto parsed =
+        node::FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(edited);
+    require(parsed.block().encode() == genuine.block().encode() &&
+                parsed.quorumCertificate().encode() == genuine.quorumCertificate().encode() &&
+                parsed.postStateRoot() == genuine.postStateRoot() &&
+                parsed.artifactDigest() != genuine.artifactDigest(),
+            "Only the attached evidence should change, leaving the certified block intact.");
+    writeFile(executionBlockPath, edited);
+    const auto result = node::RuntimeStateLoader::loadFromDataDirectory(
+        directoryConfig, genesisConfig(), localPeer());
+    require(!result.loaded() &&
+                result.reason().find("treasury execution evidence differs from governance replay") !=
+                    std::string::npos,
+            "Replay must reject internally consistent substitute evidence. " + result.reason());
+  };
+
+  // Change the proposal, spend record and embedded lifecycle together so
+  // comparing text fields to each other cannot detect the substitution.
+  std::string relabeled = original;
+  const std::string purpose = ".purpose=TREASURY_SPEND\n";
+  std::size_t count = 0;
+  for (auto offset = relabeled.find(purpose); offset != std::string::npos;
+       offset = relabeled.find(purpose, offset)) {
+    relabeled.replace(offset, purpose.size(), ".purpose=Translated grant\n");
+    ++count;
+  }
+  require(count >= 3, "The scenario must exercise all copies of the treasury purpose.");
+  requireReplayRejection(relabeled);
+
+  std::string described = original;
+  const std::string reason = "governanceLifecycle.transition.0.reason=-\n";
+  const auto position = described.find(reason);
+  require(position != std::string::npos, "Expected an empty transition reason.");
+  described.replace(position, reason.size(), "governanceLifecycle.transition.0.reason=Submitted\n");
+  requireReplayRejection(described);
 
   std::string tampered = original;
   const std::string needle =

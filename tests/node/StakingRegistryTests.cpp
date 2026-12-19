@@ -6,6 +6,8 @@
 #include "../common/HashTestSupport.hpp"
 
 #include <cassert>
+#include <set>
+#include <stdexcept>
 #include <string>
 
 namespace {
@@ -145,6 +147,99 @@ void testPenaltyStateSlashesActiveStakeAndBlocksWithdrawableAmount() {
     assert(reg.isValid());
 }
 
+void testHistoricalStakeMigration() {
+    using nodo::node::StakeAction;
+    const auto execute = [](StakingRegistry &reg) {
+        reg.deposit("owner", "old", Amount::fromRawUnits(1'000), 1, false);
+        reg.deposit("owner", "old", Amount::fromRawUnits(100), 2, true);
+        reg.deposit("other", "other-val", Amount::fromRawUnits(500), 2, false);
+        const auto height = nodo::node::ValidatorSetSchedule::activationHeight(2);
+        const bool activated = reg.activatePending(height);
+        assert(activated);
+        reg.rotateValidatorAddress("old", "new", "owner", height + 1);
+        reg.requestValidatorExit("other", "other-val", height + 2, 1'900'000'000);
+        reg.requestUnlock("owner", "new", Amount::fromRawUnits(100), height + 3, 1'900'000'000);
+        const auto mature = height + 3 + StakingRegistry::UNBONDING_DELAY_BLOCKS;
+        reg.withdraw("owner", "new", Amount::fromRawUnits(100), mature,
+                     1'900'000'000 + nodo::node::AccountabilityWindow::kUnbondingSeconds +
+                         nodo::node::AccountabilityWindow::kFutureBlockSkewSeconds);
+        reg.applyPenaltyState("new", Amount::fromRawUnits(100), true, false, mature + 1);
+        reg.applyPenaltyState("new", Amount::fromRawUnits(150), true, true, mature + 2);
+        assert(reg.isValid());
+    };
+    auto historical = StakingRegistry::historical();
+    StakingRegistry current;
+    execute(historical);
+    execute(current);
+    auto oldBytes = historical.encode();
+    const auto bytes = current.encode();
+    assert(oldBytes.find("stake deposit pending activation") != std::string::npos);
+    assert(bytes.find("stake deposit pending activation") == std::string::npos);
+    assert(bytes.find("validator key rotation from ") == std::string::npos);
+    auto restored = StakingRegistry::decodeHistorical(oldBytes);
+    assert(restored.isHistorical() && restored.encode() == oldBytes);
+    // Independent hashlib vectors for position zero, owner "owner", validator
+    // "old", absent tx, fields struct.pack(">5q3Q",1000,0,1000,0,0,1,86401,0).
+    const auto &oldDeposit = restored.lifecycleRecords().front();
+    assert(oldDeposit.encode().size() == 134);
+    assert(oldDeposit.recordId.toHex() ==
+           "b9da0594fd30ab4a0a62914f2fa5a74b4b3f91c3a1eb32447d2af0610af8fe5a");
+    assert(oldBytes.find(oldDeposit.encode()) != std::string::npos);
+    restored.activateTypedEncoding();
+    assert(!restored.isHistorical() && restored.encode() == bytes);
+    const auto &typedDeposit = restored.lifecycleRecords().front();
+    assert(typedDeposit.encode().size() == 84);
+    assert(typedDeposit.recordId.toHex() ==
+           "a4cd93b99413498e63ef204c37bc088f054dd57f0dac6f48a75aabfa6d17b889");
+    restored.activateTypedEncoding();
+    assert(restored.encode() == bytes && historical.encode() == oldBytes);
+    auto forged = historical.lifecycleRecords();
+    forged.front().recordId = {};
+    const auto imported = StakingRegistry::restore(
+        historical.accounts(), historical.positions(), std::move(forged));
+    assert(imported.encode() == bytes);
+    const auto reloaded = StakingRegistry::decode(bytes);
+    assert(reloaded.encode() == bytes && reloaded.currentAddressFor("old") == "new");
+    std::set<StakeAction> actions;
+    for (std::size_t i = 0; i < reloaded.lifecycleRecords().size(); ++i) {
+        const auto &record = reloaded.lifecycleRecords()[i];
+        actions.insert(record.action);
+        assert(record.recordId == restored.lifecycleRecords()[i].recordId);
+        assert(record.recordId == current.lifecycleRecords()[i].recordId);
+        assert(record.recordId == imported.lifecycleRecords()[i].recordId);
+        assert(record.recordId != historical.lifecycleRecords()[i].recordId);
+        // Independently prepend the big-endian zero-based log index.
+        std::string sequence(8, '\0');
+        sequence.back() = static_cast<char>(i);
+        for (const auto *registry : {&historical, &current}) {
+            const auto &entry = registry->lifecycleRecords()[i];
+            assert(nodo::crypto::taggedHash("STAKE-LIFECYCLE",
+                                           sequence + entry.encode()) == entry.recordId);
+        }
+        assert(static_cast<unsigned char>(record.encode()[0]) ==
+               static_cast<unsigned char>(record.action));
+    }
+    assert(actions.size() == 9);
+    const auto reject = [](const std::string &data, bool legacy) {
+        try {
+            if (legacy) {
+                (void)StakingRegistry::decodeHistorical(data);
+            } else {
+                (void)StakingRegistry::decode(data);
+            }
+            assert(false);
+        } catch (const std::invalid_argument &) {
+        }
+    };
+    reject(oldBytes, false);
+    reject(bytes, true);
+    oldBytes.back() ^= 1;
+    reject(oldBytes, true);
+    auto invalid = bytes;
+    invalid.at(invalid.find(current.lifecycleRecords().front().encode())) = 0;
+    reject(invalid, false);
+}
+
 } // namespace
 
 int main() {
@@ -159,5 +254,6 @@ int main() {
     testAccountsMapIsOrdered();
     testDepositActivationUnlockWithdrawLifecycle();
     testPenaltyStateSlashesActiveStakeAndBlocksWithdrawableAmount();
+    testHistoricalStakeMigration();
     return 0;
 }

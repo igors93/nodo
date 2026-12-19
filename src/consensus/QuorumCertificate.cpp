@@ -66,7 +66,7 @@ QuorumCertificate::QuorumCertificate()
     : m_blockIndex(0), m_blockHash(), m_previousHash(), m_round(0),
       m_requiredVotingWeight(0), m_totalVotingWeight(0),
       m_signedVotingWeight(0), m_validatorSetRoot(),
-      m_signerBitmap(), m_voteTimestamps(), m_voteReasonHash(""),
+      m_signerBitmap(), m_voteTimestamps(), m_voteReason(),
       m_aggregateSignature("") {}
 
 QuorumCertificate::QuorumCertificate(
@@ -75,7 +75,7 @@ QuorumCertificate::QuorumCertificate(
     std::uint64_t requiredVotingWeight, std::uint64_t totalVotingWeight,
     std::uint64_t signedVotingWeight, crypto::Hash256 validatorSetRoot,
     std::vector<std::uint8_t> signerBitmap,
-    std::vector<std::int64_t> voteTimestamps, std::string voteReasonHash,
+    std::vector<std::int64_t> voteTimestamps, VoteReason voteReason,
     std::string aggregateSignature, ValidatorVoteDecision decision)
     : m_blockIndex(blockIndex), m_blockHash(blockHash),
       m_previousHash(previousHash), m_round(round),
@@ -85,7 +85,7 @@ QuorumCertificate::QuorumCertificate(
       m_validatorSetRoot(validatorSetRoot),
       m_signerBitmap(std::move(signerBitmap)),
       m_voteTimestamps(std::move(voteTimestamps)),
-      m_voteReasonHash(std::move(voteReasonHash)),
+      m_voteReason(std::move(voteReason)),
       m_aggregateSignature(std::move(aggregateSignature)), m_decision(decision) {}
 
 std::uint64_t QuorumCertificate::blockIndex() const { return m_blockIndex; }
@@ -143,8 +143,8 @@ const std::vector<std::int64_t> &QuorumCertificate::voteTimestamps() const {
   return m_voteTimestamps;
 }
 
-const std::string &QuorumCertificate::voteReasonHash() const {
-  return m_voteReasonHash;
+const VoteReason &QuorumCertificate::voteReason() const {
+  return m_voteReason;
 }
 
 const std::string &QuorumCertificate::aggregateSignature() const {
@@ -294,7 +294,7 @@ bool QuorumCertificate::isStructurallyValid() const {
     }
   }
 
-  if (!utils::isSafeDelimitedText(m_voteReasonHash, std::string::npos,
+  if (!utils::isSafeDelimitedText(m_voteReason.wire(), std::string::npos,
                                   ";{}[]\n\r\t")) {
     return false;
   }
@@ -310,8 +310,11 @@ bool QuorumCertificate::isStructurallyValid() const {
 bool QuorumCertificate::verify(const core::ValidatorRegistry &validatorRegistry,
                                const crypto::CryptoPolicy &policy,
                                const crypto::SignatureProvider &provider,
-                               ValidatorVoteDecision expectedDecision) const {
-  if (m_decision != expectedDecision || !isStructurallyValid()) {
+                               ValidatorVoteDecision expectedDecision,
+                               VoteProfile profile) const {
+  if (m_decision != expectedDecision ||
+      (profile != VoteProfile::HISTORICAL && !m_voteReason.matches(m_decision, false)) ||
+      !isStructurallyValid()) {
     return false;
   }
 
@@ -394,7 +397,7 @@ bool QuorumCertificate::verify(const core::ValidatorRegistry &validatorRegistry,
 
       messages.push_back(ValidatorVoteRecord::buildAggregateSigningPayload(
           m_blockIndex, m_blockHash, m_previousHash, m_round,
-          m_decision, m_voteReasonHash,
+          m_decision, m_voteReason,
           m_voteTimestamps[position]));
       verifiedSigners.push_back(*verifiedKey);
     }
@@ -429,7 +432,7 @@ std::string QuorumCertificate::encode() const {
   for (const std::int64_t timestamp : m_voteTimestamps) {
     writer.writeInt64(timestamp);
   }
-  writer.writeString(m_voteReasonHash);
+  writer.writeString(m_voteReason.wire());
   serialization::writeHexBytes(writer, m_aggregateSignature);
   return writer.byteString();
 }
@@ -454,7 +457,7 @@ QuorumCertificate QuorumCertificate::decode(std::string_view bytes,
   for (std::uint32_t index = 0; index < timestampCount; ++index) {
     voteTimestamps.push_back(reader.readInt64());
   }
-  std::string voteReasonHash = reader.readString();
+  VoteReason voteReason = VoteReason::fromWire(reader.readString());
   std::string aggregateSignature = serialization::readHexBytes(
       reader, 96);
   reader.requireFullyConsumed();
@@ -463,7 +466,7 @@ QuorumCertificate QuorumCertificate::decode(std::string_view bytes,
       blockIndex, blockHash, previousHash, round, requiredVotingWeight,
       totalVotingWeight, signedVotingWeight, validatorSetRoot,
       std::move(signerBitmap), std::move(voteTimestamps),
-      std::move(voteReasonHash), std::move(aggregateSignature), expectedDecision);
+      std::move(voteReason), std::move(aggregateSignature), expectedDecision);
   if (!certificate.isStructurallyValid()) {
     throw std::invalid_argument(
         "Encoded QuorumCertificate is structurally invalid.");
@@ -612,7 +615,7 @@ QuorumCertificateBuildResult QuorumCertificateBuilder::buildFromVotes(
 
   std::map<std::size_t, AcceptedSigner> acceptedByIndex;
   std::uint64_t signedWeight = 0;
-  std::optional<std::string> commonReasonHash;
+  std::optional<VoteReason> commonReason;
 
   for (const auto &vote : candidateVotes) {
     if (!vote.verify(policy, provider)) {
@@ -636,12 +639,12 @@ QuorumCertificateBuildResult QuorumCertificateBuilder::buildFromVotes(
               : "Only PREVOTE votes can build a proof-of-lock certificate.");
     }
 
-    if (!commonReasonHash.has_value()) {
-      commonReasonHash = vote.reasonHash();
-    } else if (*commonReasonHash != vote.reasonHash()) {
+    if (!commonReason.has_value()) {
+      commonReason = vote.reason();
+    } else if (*commonReason != vote.reason()) {
       return QuorumCertificateBuildResult::rejected(
           QuorumCertificateBuildStatus::CONFLICTING_VOTE,
-          "Vote reasonHash conflicts with quorum certificate votes.");
+          "Vote reason conflicts with quorum certificate votes.");
     }
 
     if (!validatorRegistry.verifyValidatorIdentity(vote.validatorAddress(),
@@ -740,7 +743,7 @@ QuorumCertificateBuildResult QuorumCertificateBuilder::buildFromVotes(
       blockIndex, blockHash, previousHash, round, requiredWeight,
       totalVotingWeight, signedWeight, validatorRegistry.validatorSetRoot(),
       std::move(signerBitmap), std::move(voteTimestamps),
-      commonReasonHash.value_or(""), std::move(aggregateSignature), decision);
+      commonReason.value(), std::move(aggregateSignature), decision);
 
   if (!certificate.verify(validatorRegistry, policy, provider, decision)) {
     return QuorumCertificateBuildResult::rejected(

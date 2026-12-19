@@ -43,7 +43,7 @@ nodo::consensus::ValidatorVoteRecord makeVote(
         nodo::test::testHash("prev-hash"),
         round,
         decision,
-        "reason-hash",
+        nodo::consensus::VoteReason::forDecision(decision, false),
         1000,
         bundle
     );

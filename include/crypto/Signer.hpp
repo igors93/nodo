@@ -10,6 +10,10 @@
 #include <cstdint>
 #include <string>
 
+namespace nodo::consensus {
+struct SignedProposalHeader;
+}
+
 namespace nodo::crypto {
 
 /*
@@ -30,9 +34,7 @@ public:
   core::Transaction signTransaction(core::Transaction transaction) const;
 
   crypto::SignatureBundle
-  signValidatorPayload(const std::string &payload, std::uint64_t height,
-                       std::uint64_t round, const std::string &proposalHash,
-                       SigningDomain domain) const;
+  signValidatorProposal(const consensus::SignedProposalHeader &proposal) const;
 
   consensus::ValidatorVoteRecord
   signValidatorVote(std::uint64_t blockIndex,
@@ -40,7 +42,6 @@ public:
                     const consensus::VoteBlockHash &previousHash,
                     std::uint64_t round,
                     consensus::ValidatorVoteDecision decision,
-                    const std::string &reasonHash,
                     std::int64_t createdAt) const;
 
 private:

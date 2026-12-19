@@ -58,8 +58,7 @@ public:
         throw std::invalid_argument("Voluntary burn exceeds current supply.");
       m_state.supply = m_state.supply - tx.amount();
       m_burnRecords.emplace_back(tx.id(), height, 0, tx.fromAddress(),
-                                 tx.amount(), "voluntary burn",
-                                 economics::BurnType::VOLUNTARY_BURN);
+                                 tx.amount(), economics::BurnType::VOLUNTARY_BURN);
     });
   }
 
@@ -186,7 +185,7 @@ public:
       const core::ValidatorRegistrationRecord record(
           validatorAddress, payload.validatorPublicKey(),
           ValidatorSetSchedule::activationEpoch(height),
-          payload.metadataHash(), now, payload.proofOfPossession());
+          payload.metadataId().wire, now, payload.proofOfPossession());
       const auto registered = m_state.validators.registerPendingValidator(
           record, static_cast<std::uint64_t>(tx.amount().rawUnits()),
           tx.fromAddress());
@@ -271,7 +270,7 @@ public:
 
       const core::ValidatorRegistrationRecord rotatedRecord(
           newValidatorAddress, payload.newValidatorPublicKey(),
-          payload.activationEpoch(), payload.metadataHash(), now,
+          payload.activationEpoch(), payload.metadataId().wire, now,
           payload.proofOfPossession());
       const auto rotated = m_state.validators.rotateValidatorKey(
           tx.toAddress(), rotatedRecord, now);
@@ -407,8 +406,7 @@ public:
           if (fees.burnAmount().isPositive()) {
             m_burnRecords.emplace_back(
                 economics::BurnRecord::feeBurnId(blockHeight), blockHeight, 0,
-                "nodo_fee_pool", fees.burnAmount(), "fee burn",
-                economics::BurnType::FEE_BURN);
+                "nodo_fee_pool", fees.burnAmount(), economics::BurnType::FEE_BURN);
           }
           m_state.governance.advanceToHeight(
               blockHeight + 1, blockTimestamp, &settledAccounts,

@@ -61,6 +61,11 @@ private:
 };
 
 enum class ArchiveProviderStatus { PENDING, ACTIVE, REMOVED };
+enum class ArchiveRemovalReason : std::uint8_t {
+  NONE = 0,
+  INVALID_PROOF = 1,
+  REPEATED_FAILURE = 2
+};
 
 std::string archiveProviderStatusToString(ArchiveProviderStatus status);
 
@@ -75,7 +80,7 @@ struct ArchiveProviderRecord {
   std::uint32_t successfulEpochStreak = 0;
   std::uint32_t consecutiveFailedEpochs = 0;
   std::uint64_t removedAtHeight = 0;
-  std::string removalReason;
+  ArchiveRemovalReason removalReason = ArchiveRemovalReason::NONE;
 };
 
 enum class ArchiveRegistrationStatus {
@@ -108,7 +113,7 @@ public:
   std::size_t activateAt(std::uint64_t height, const crypto::Hash256 &blockHash);
 
   bool remove(const std::string &providerId, std::uint64_t height,
-              const std::string &reason);
+              ArchiveRemovalReason reason);
 
   ArchiveProviderRecord *find(const std::string &providerId);
   const ArchiveProviderRecord *find(const std::string &providerId) const;

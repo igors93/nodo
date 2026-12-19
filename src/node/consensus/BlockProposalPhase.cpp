@@ -16,13 +16,11 @@ BlockProposalResult BlockProposalPhase::propose(
   }
 
   try {
-    const std::string payload =
+    const auto header =
         node::SignedBlockProposalMessage::makeHeader(
             block, proposerAddress, round, now, gossip.config().genesisId(),
-            justification).signingPayload();
-    const crypto::SignatureBundle bundle = signer.signValidatorPayload(
-        payload, block.index(), round, block.hash().toHex(),
-        crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL);
+            justification);
+    const crypto::SignatureBundle bundle = signer.signValidatorProposal(header);
     const node::SignedBlockProposalMessage proposal =
         node::SignedBlockProposalMessage::fromSignatureBundle(
             block, proposerAddress, signer.keyPair().publicKey(), round, now,

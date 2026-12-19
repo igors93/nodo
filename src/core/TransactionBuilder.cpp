@@ -124,10 +124,10 @@ TransactionBuilder::buildSignedBurn(const TransactionBuildRequest &request,
 Transaction TransactionBuilder::buildSignedValidatorRegistration(
     const TransactionBuildRequest &request,
     const crypto::PublicKey &validatorPublicKey,
-    const std::string &metadataHash, const std::string &proofOfPossession,
+    const ValidatorMetadataId &metadataId, const std::string &proofOfPossession,
     const crypto::Signer &signer,
     const std::string &chainId) {
-  const ValidatorRegistrationPayload payload(validatorPublicKey, metadataHash,
+  const ValidatorRegistrationPayload payload(validatorPublicKey, metadataId,
                                              proofOfPossession);
   if (!request.isValid() || !payload.isValid() || chainId.empty() ||
       request.toAddress() !=
@@ -146,13 +146,13 @@ Transaction TransactionBuilder::buildSignedValidatorRegistration(
 Transaction TransactionBuilder::buildSignedValidatorKeyRotation(
     const TransactionBuildRequest &request,
     const crypto::PublicKey &newValidatorPublicKey,
-    const std::string &metadataHash, std::uint64_t activationEpoch,
-    const std::string &reasonHash, const std::string &proofOfPossession,
+    const ValidatorMetadataId &metadataId, std::uint64_t activationEpoch,
+    const RotationReasonId &rotationReasonId, const std::string &proofOfPossession,
     const crypto::Signer &signer,
     const std::string &chainId) {
   const ValidatorKeyRotationPayload payload(request.toAddress(),
-                                            newValidatorPublicKey, metadataHash,
-                                            activationEpoch, reasonHash,
+                                            newValidatorPublicKey, metadataId,
+                                            activationEpoch, rotationReasonId,
                                             proofOfPossession);
   if (request.toAddress().empty() || request.amount().rawUnits() != 0 ||
       request.fee().isNegative() || request.nonce() == 0 ||

@@ -19,7 +19,7 @@ nodo::economics::BurnRecord feeBurn(
     return nodo::economics::BurnRecord(
         nodo::test::testHash(id), blockHeight, 0, "nodo_fee_pool",
         Amount::fromRawUnits(rawUnits),
-        "fee burn", nodo::economics::BurnType::FEE_BURN
+        nodo::economics::BurnType::FEE_BURN
     );
 }
 

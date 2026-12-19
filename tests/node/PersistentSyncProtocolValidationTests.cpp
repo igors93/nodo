@@ -250,7 +250,6 @@ buildFinalizedRecord(const core::Block &block,
           validatorKp.privateKeyForSigningOnly(), block.index(), block.hash(),
           block.previousHash(), kRound,
           consensus::ValidatorVoteDecision::PRECOMMIT,
-          "reason-" + block.hash().toHex(),
           kTimestamp, blsProvider);
 
   const consensus::QuorumCertificateBuildResult qcResult =

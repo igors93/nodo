@@ -80,10 +80,7 @@ void testGovernanceOverrideChangesEffectiveFee() {
 
     const std::string proposalId = "gov-prop-fee-001";
     const std::string payload = core::GovernanceProposalPayload::parameterChange(
-        "Minimum fee",
-        "Set minimum fee",
-        "MINIMUM_FEE_RAW",
-        "500",
+        nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 500,
         1,
         0,
         1
@@ -103,10 +100,7 @@ void testGovernanceOverrideDoesNotAffectUnrelatedParams() {
     approve(runtime.mutableGovernanceExecutor(),
         "gov-prop-epoch-001",
         core::GovernanceProposalPayload::parameterChange(
-            "Epoch duration",
-            "Set epoch duration",
-            "EPOCH_DURATION_SECONDS",
-            "7200",
+            nodo::core::GovernanceParameterTarget::EPOCH_DURATION_SECONDS, 7200,
             1,
             0,
             1
@@ -126,10 +120,7 @@ void testDoubleGovernanceApplicationIsIdempotent() {
 
     const std::string proposalId = "gov-prop-fee-002";
     const std::string payload = core::GovernanceProposalPayload::parameterChange(
-        "Minimum fee",
-        "Set minimum fee",
-        "MINIMUM_FEE_RAW",
-        "1000",
+        nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 1000,
         1,
         0,
         1

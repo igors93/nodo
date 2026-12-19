@@ -28,6 +28,7 @@
 #include "node/history/HistoryStore.hpp"
 #include "node/history/StorageStatus.hpp"
 #include "serialization/KeyValueFileCodec.hpp"
+#include "serialization/ObjectCodec.hpp"
 #include "storage/AccountStateSnapshotStore.hpp"
 #include "storage/AtomicFile.hpp"
 
@@ -62,10 +63,39 @@ void addLocalSeeds(Corpus &corpus, const test::HistoryChainFixture &chain) {
                  artifact.postStateRoot(), {"accounts"}).encode());
   corpus.add("record", 3, "burn",
              economics::BurnRecord(tx.id(), 1, 0, tx.fromAddress(), tx.amount(),
-                                   "fee burn", economics::BurnType::FEE_BURN)
+                                   economics::BurnType::FEE_BURN)
                  .encode());
   corpus.add("record", 4, "staking", domains.staking.encode());
   corpus.add("record", 5, "governance", domains.governance.encode());
+  auto historicalStake = node::StakingRegistry::historical();
+  historicalStake.deposit(tx.fromAddress(), proposer, tx.amount(), 1, false, tx.id());
+  corpus.add("record", 14, "historical-staking", historicalStake.encode());
+  historicalStake.activateTypedEncoding();
+  corpus.add("record", 4, "typed-staking", historicalStake.encode());
+
+  // Retain the complete v0.13 layout, including text absent from new payloads.
+  auto old = serialization::beginObject(serialization::ObjectKind::GOVERNANCE_PROPOSE_DATA);
+  old.writeUInt8(static_cast<std::uint8_t>(core::GovernanceProposalType::PARAMETER_CHANGE));
+  old.writeString("Fee change");
+  old.writeString("Historical parameter change");
+  for (auto field : {1U, 3U, 1U, 2U, 2U, 3U}) {
+    old.writeUInt64(field);
+  }
+  old.writeString("MINIMUM_FEE_RAW");
+  old.writeString("100");
+  old.writeUInt64(50);
+  serialization::writeAccount(old, "");
+  old.writeInt64(0);
+  corpus.add("transaction", 8, "historical-proposal", old.byteString());
+  auto historicalGov = node::GovernanceExecutor::historical();
+  std::string reason;
+  if (!historicalGov.submitProposal(tx.id(), tx.fromAddress(), old.byteString(), 1, now, 1, reason)) {
+    throw std::runtime_error("Cannot build historical governance corpus: " + reason);
+  }
+  historicalGov.advanceToHeight(10, now + 10);
+  corpus.add("record", 15, "historical-governance", historicalGov.encode());
+  historicalGov.activateTypedEncoding();
+  corpus.add("record", 5, "typed-governance", historicalGov.encode());
   corpus.add("record", 6, "validators", domains.validators.encode());
   corpus.add("record", 7, "entry", entry.encode());
   corpus.add("record", 8, "registration", entry.registrationRecord().encode());

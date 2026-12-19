@@ -127,7 +127,7 @@ owner address. Continue with [genesis creation and inspection](../operations/net
 
 ## Check a copy of an incompatible directory
 
-Set `OLD` to a disposable copy of an initialized schema 1, 2 or 3 directory.
+Set `OLD` to a disposable copy of an initialized schema 1, 2, 3 or 4 directory.
 Each command below should exit unsuccessfully. Run them individually. Do
 not replace the version marker to try to recover an installation.
 

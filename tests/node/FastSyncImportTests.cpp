@@ -102,8 +102,7 @@ std::string admitGovernanceProposal(NodeRuntime &runtime, std::uint64_t nonce,
                                     std::int64_t timestamp) {
   Transaction tx = TransactionBuilder::buildSignedGovernanceProposal(
       GovernanceProposalPayload::parameterChange(
-          "Lower fee", "Reduce the minimum transaction fee",
-          "MINIMUM_FEE_RAW", "250", /*effectiveHeight=*/500,
+          nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 250, /*effectiveHeight=*/500,
           /*votingStartDelayBlocks=*/0, /*votingPeriodBlocks=*/1000)
           .encode(),
       nodo::utils::Amount::fromRawUnits(100), nonce, timestamp, userSigner(),

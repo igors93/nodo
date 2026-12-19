@@ -14,7 +14,7 @@
 // fields without first rebuilding an enclosing snapshot or envelope.
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data, std::size_t size) {
   using namespace nodo;
-  const auto input = fuzz::select(data, size, 14);
+  const auto input = fuzz::select(data, size, 16);
   if (!input || input->size > (1U << 20U) + 1) {
     return 0;
   }
@@ -96,6 +96,16 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data, std::size_t size
                     });
     break;
   }
+  case 14:
+    fuzz::canonical("StakingRegistry::decodeHistorical", text,
+                    [&] { return node::StakingRegistry::decodeHistorical(text); },
+                    [](const auto &value) { return value.encode(); });
+    break;
+  case 15:
+    fuzz::canonical("GovernanceExecutor::decodeHistorical", text,
+                    [&] { return node::GovernanceExecutor::decodeHistorical(text); },
+                    [](const auto &value) { return value.encode(); });
+    break;
   }
   return 0;
 }

@@ -1,6 +1,6 @@
 {
   "format": "nodo-runtime-profile-vectors-1",
-  "note": "Encodings of the nodo/0.13 development runtime (ADR 0016). All published seeds are exclusively for testing.",
+  "note": "Encodings of the nodo/0.14 development runtime (ADR 0016). All published seeds are exclusively for testing.",
   "bls_validators": [
     {
       "seed": "nodo-runtime-vector-3",
@@ -364,9 +364,9 @@
     {
       "name": "network_envelope",
       "kind": 14,
-      "bytes_hex": "4e4f444f0000000e000000086c6f63616c6e65740000000f6e6f646f2d6c6f63616c6e65742d31000000096e6f646f2f302e313301000000066e6f64652d6100000000713fb3000000003c00000009007061796c6f6164ff",
+      "bytes_hex": "4e4f444f0000000e000000086c6f63616c6e65740000000f6e6f646f2d6c6f63616c6e65742d31000000096e6f646f2f302e313401000000066e6f64652d6100000000713fb3000000003c00000009007061796c6f6164ff",
       "domain": "NET-MESSAGE",
-      "id_hex": "e7602f0fff54387b66ace7816fd8c37280147c088424e66698a16c44565f6527"
+      "id_hex": "cf936dded61ed574d23ff18a9aaeb7821fed153357de4c607578a2c6d4f10730"
     }
   ],
   "signing_digests": [

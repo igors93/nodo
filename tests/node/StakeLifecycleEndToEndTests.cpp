@@ -116,7 +116,7 @@ void testStakeLifecycleEndToEnd() {
         validatorA.address().value(), validatorA.publicKey(),
         validatorA.privateKeyForSigningOnly(), 2,
         nodo::test::testHash(blockHash), nodo::test::testHash("previous-block"),
-        1, consensus::ValidatorVoteDecision::PRECOMMIT, "stake-lifecycle-test",
+        1, consensus::ValidatorVoteDecision::PRECOMMIT,
         kTimestamp, provider);
   };
   consensus::DoubleVoteEvidence evidence(makeVote("block-a"),

@@ -17,12 +17,12 @@ namespace nodo::economics {
  * No coin can be burned without an explicit burn type. This prevents the
  * economic accounting layer from silently disappearing supply.
  */
-enum class BurnType {
-    FEE_BURN,
-    SLASH_BURN,
-    VOLUNTARY_BURN,
-    GOVERNANCE_DEPOSIT_BURN,
-    PENALTY_BURN
+enum class BurnType : std::uint8_t {
+    FEE_BURN = 0,
+    SLASH_BURN = 1,
+    VOLUNTARY_BURN = 2,
+    GOVERNANCE_DEPOSIT_BURN = 3,
+    PENALTY_BURN = 4
 };
 
 std::string burnTypeToString(BurnType burnType);
@@ -32,8 +32,8 @@ BurnType burnTypeFromString(const std::string& value);
  * BurnRecord records coins permanently removed from circulating supply.
  *
  * Core principle:
- * Every supply reduction must have a BurnRecord with an explicit reason,
- * source address, and burn type. A burn without these fields is rejected.
+ * Every supply reduction has a source and a typed reason. The runtime
+ * encoding derives its redundant compatibility token from the type.
  */
 class BurnRecord {
 public:
@@ -45,7 +45,6 @@ public:
         std::uint64_t epoch,
         std::string sourceAddress,
         utils::Amount amount,
-        std::string reason,
         BurnType burnType
     );
 
@@ -54,7 +53,7 @@ public:
     std::uint64_t epoch() const;
     const std::string& sourceAddress() const;
     utils::Amount amount() const;
-    const std::string& reason() const;
+    std::string_view wireReason() const;
     BurnType burnType() const;
 
     bool isValid() const;
@@ -75,7 +74,6 @@ private:
     std::uint64_t m_epoch;
     std::string m_sourceAddress;
     utils::Amount m_amount;
-    std::string m_reason;
     BurnType m_burnType;
 };
 

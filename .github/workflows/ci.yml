@@ -409,6 +409,7 @@ jobs:
           python scripts/test_v1_transition_inputs.py
           python scripts/test_v1_transition_invariants.py
           python scripts/generate_runtime_profile_vectors.py --check
+          python scripts/generate_governance_profile_vectors.py --check
       - name: Verify the vectors with the independent implementation
         run: |
           python scripts/verify_v1_vectors.py

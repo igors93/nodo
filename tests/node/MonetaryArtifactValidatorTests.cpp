@@ -56,7 +56,6 @@ nodo::economics::SupplyDelta makeBurnDelta() {
         0,
         "nodo_fee_pool",
         nodo::utils::Amount::fromRawUnits(20),
-        "fee burn",
         nodo::economics::BurnType::FEE_BURN
     );
 

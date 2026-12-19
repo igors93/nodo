@@ -230,8 +230,7 @@ makeSignedConsensusVote(const ValidatorFixture &validator,
       validator.keyPair.privateKeyForSigningOnly(), 1,
       nodo::test::testHash(blockHash),
       nodo::test::testHash("candidate-previous-hash"), 1,
-      consensus::ValidatorVoteDecision::PRECOMMIT,
-      "reason-hash", createdAt, provider);
+      consensus::ValidatorVoteDecision::PRECOMMIT, createdAt, provider);
 }
 
 void testConflictingVoteCreatesEvidenceImmediately() {

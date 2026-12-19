@@ -107,6 +107,8 @@ public:
   std::string serialize() const;
 
 private:
+  friend class RuntimeStateLoader;
+  bool m_historicalVerification = false;
   config::GenesisConfig m_genesisConfig;
   p2p::PeerInfo m_localPeer;
   std::size_t m_maxPeers;

@@ -81,7 +81,7 @@ vote(const std::string &validatorAddress, std::uint64_t height,
       validatorAddress, votePublicKey, height, blockHash,
       nodo::test::testHash("node-runtime-previous-hash"), round,
       nodo::consensus::ValidatorVoteDecision::PRECOMMIT,
-      "node-runtime-reason-hash", kTimestamp + 1, bundle);
+      nodo::consensus::VoteReason::precommit(), kTimestamp + 1, bundle);
 }
 
 void testNodeRuntimeStartsFromGenesis() {

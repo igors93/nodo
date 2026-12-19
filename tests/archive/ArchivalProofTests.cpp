@@ -2,6 +2,8 @@
 
 #include "archive/ArchivalScoreLedger.hpp"
 #include "archive/ArchiveAssignment.hpp"
+#include "archive/ArchiveSignature.hpp"
+#include "crypto/Ed25519SignatureProvider.hpp"
 #include "../common/HashTestSupport.hpp"
 
 #include <algorithm>
@@ -181,7 +183,13 @@ void testProofValidation() {
                                               honest, guard, honest.submittedHeight()),
                 ArchivalProofStatus::PROVIDER_UNKNOWN, "unregistered");
   ArchiveProviderRegistry removed = registry;
-  removed.remove(providerId, 9, "test");
+  require(!removed.remove(providerId, 9, ArchiveRemovalReason::NONE) &&
+              removed.digest() == registry.digest(),
+          "a removal must have a protocol reason");
+  removed.remove(providerId, 9, ArchiveRemovalReason::INVALID_PROOF);
+  ArchiveProviderRegistry missed = registry;
+  missed.remove(providerId, 9, ArchiveRemovalReason::REPEATED_FAILURE);
+  require(missed.digest() != removed.digest(), "removal reason is authenticated");
   requireStatus(ArchivalProofVerifier::verify(params, challenge, segment, removed,
                                               honest, guard, honest.submittedHeight()),
                 ArchivalProofStatus::PROVIDER_INACTIVE, "removed provider");
@@ -305,7 +313,11 @@ void testMissingDataAndFraudOutcomes() {
     }
   }
   require(registry.find(lazy)->status == ArchiveProviderStatus::REMOVED &&
+              registry.find(lazy)->removalReason ==
+                  ArchiveRemovalReason::REPEATED_FAILURE &&
               registry.find(cheat)->status == ArchiveProviderStatus::REMOVED &&
+              registry.find(cheat)->removalReason ==
+                  ArchiveRemovalReason::INVALID_PROOF &&
               registry.find(honest)->status == ArchiveProviderStatus::ACTIVE,
           "removal follows the rules");
   require(ledger.faultEvidence().size() == 1,
@@ -454,6 +466,22 @@ void testRegistrationRules() {
   fields.bondRawUnits = history.parameters().archiveMinBondPerSlotRawUnits();
   ArchiveProviderRegistration registration = ArchiveProviderRegistration::sign(
       fields, SyntheticHistory::key("p"));
+  const auto key = SyntheticHistory::key("p");
+  const auto body = registration.encodeBody();
+  const auto digest = crypto::taggedHash("ARCHIVE/REGISTRATION", body);
+  require(crypto::Ed25519SignatureProvider()
+              .verify(digest.toBytes(), registration.signature()).success(),
+          "Typed archive registration preserves the historical signing bytes");
+  require(!ArchiveSignature::verify(body, ArchiveSignature::Purpose::PROOF,
+                                    registration.signature(), key.publicKey()),
+          "An archive registration cannot verify as an archival proof");
+  bool rejected = false;
+  try {
+    (void)ArchiveSignature::sign(body, ArchiveSignature::Purpose::PROOF, key);
+  } catch (const std::invalid_argument &) {
+    rejected = true;
+  }
+  require(rejected, "Do not sign a registration under a proof purpose");
   ArchiveProviderRegistrationFields stolen = registration.fields();
   stolen.operatorId = "someone-else";
   require(registry.registerProvider(

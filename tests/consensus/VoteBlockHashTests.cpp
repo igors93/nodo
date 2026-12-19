@@ -1,4 +1,5 @@
 #include "consensus/ValidatorVoteRecord.hpp"
+#include "consensus/SlashingEvidence.hpp"
 #include "consensus/VotePool.hpp"
 #include "crypto/AddressDerivation.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
@@ -41,7 +42,7 @@ ValidatorVoteRecord signedVote(const VoteBlockHash &blockHash,
       nodo::crypto::AddressDerivation::deriveFromPublicKey(keys.publicKey())
           .value(),
       keys.publicKey(), keys.privateKeyForSigningOnly(), 9, blockHash,
-      previousHash, 2, decision, "vote-block-hash-test", kTimestamp,
+      previousHash, 2, decision, kTimestamp,
       provider);
 }
 
@@ -69,7 +70,15 @@ void testTextFormIsTypedAtTheBoundary() {
 
 void testNilVoteIsTypedAndRoundTrips() {
   const ValidatorVoteRecord nilVote = signedVote(
-      std::nullopt, std::nullopt, ValidatorVoteDecision::REJECT);
+      std::nullopt, std::nullopt, ValidatorVoteDecision::PREVOTE);
+  const ValidatorVoteRecord nilPrecommit = signedVote(
+      std::nullopt, std::nullopt, ValidatorVoteDecision::PRECOMMIT);
+  requireCondition(nilVote.reason() == nodo::consensus::VoteReason::nil() &&
+                       nilPrecommit.reason() == nilVote.reason() &&
+                       nilPrecommit.isNil() &&
+                       nilVote.signingPayload() != nilPrecommit.signingPayload() &&
+                       nilVote.deterministicId() != nilPrecommit.deterministicId(),
+                   "Nil votes must authenticate their own phase.");
   requireCondition(nilVote.isNil() && !nilVote.blockHash().has_value(),
                    "A nil vote carries no block hash.");
   requireCondition(nilVote.signingPayload().size() > 16 &&
@@ -82,6 +91,24 @@ void testNilVoteIsTypedAndRoundTrips() {
   requireCondition(
       nilVote.verify(nodo::crypto::CryptoPolicy::developmentPolicy(), provider),
       "A nil vote signature must verify.");
+  requireCondition(
+      nilPrecommit.verify(nodo::crypto::CryptoPolicy::developmentPolicy(), provider),
+      "A nil precommit signature must verify.");
+  const auto policy = nodo::crypto::CryptoPolicy::developmentPolicy();
+  nodo::consensus::VotePool pool;
+  requireCondition(pool.submitVote(nilVote, policy, provider).accepted() &&
+                       pool.submitVote(nilPrecommit, policy, provider).accepted(),
+                   "Signing slots distinguish nil votes in different phases.");
+  const nodo::consensus::DoubleVoteEvidence phases(nilVote, nilPrecommit, kTimestamp + 1);
+  requireCondition(!phases.isConflictPair() &&
+                       !nodo::consensus::SlashingEvidenceVerifier::verifyDoubleVoteEvidence(
+                           phases, policy, provider).accepted(),
+                   "An honest nil PREVOTE and PRECOMMIT cannot be slashed.");
+  const auto other = signedVote(label("block"), label("parent"), ValidatorVoteDecision::PREVOTE);
+  requireCondition(pool.submitVote(other, policy, provider).conflicting() &&
+                       nodo::consensus::DoubleVoteEvidence(nilVote, other, kTimestamp + 1)
+                           .isConflictPair(),
+                   "The same phase cannot vote nil and a block.");
   const ValidatorVoteRecord decoded =
       ValidatorVoteRecord::decode(nilVote.encode());
   requireCondition(decoded.isNil() && decoded.encode() == nilVote.encode(),

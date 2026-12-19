@@ -306,7 +306,7 @@ void addConsensusObjects(Corpus &corpus, const core::Block &block) {
     return consensus::ValidatorVoteRecord::createVote(
         address, key.publicKey(), key.privateKeyForSigningOnly(), 7, hash,
         crypto::sha256("previous"), 2,
-        consensus::ValidatorVoteDecision::PRECOMMIT, "fuzz-reason", kTime,
+        consensus::ValidatorVoteDecision::PRECOMMIT, kTime,
         provider);
   };
   const consensus::DoubleVoteEvidence evidence(
@@ -356,7 +356,7 @@ void addConsensusObjects(Corpus &corpus, const core::Block &block) {
     constexpr auto step = consensus::ValidatorVoteDecision::PREVOTE;
     const auto ballot = consensus::ValidatorVoteRecord::createVote(
         address, key.publicKey(), key.privateKeyForSigningOnly(),
-        target.index(), target.hash(), target.previousHash(), 1, step, "nil",
+        target.index(), target.hash(), target.previousHash(), 1, step,
         kTime + 1, provider);
     const auto result = consensus::QuorumCertificateBuilder::buildFromVotes(
         target.index(), target.hash(), target.previousHash(), 1, {ballot},
@@ -398,7 +398,7 @@ void addConsensusObjects(Corpus &corpus, const core::Block &block) {
       valid.blockIndex(), valid.blockHash(), valid.previousHash(),
       valid.round(), valid.requiredVotingWeight(), valid.totalVotingWeight(),
       valid.signedVotingWeight(), valid.validatorSetRoot(), valid.signerBitmap(),
-      valid.voteTimestamps(), valid.voteReasonHash(),
+      valid.voteTimestamps(), valid.voteReason(),
       wrong.aggregateSignature(), valid.decision());
   corpus.add("block", 4, "proposal-qc-bad-signature", certified(stale).encode());
 }
@@ -415,17 +415,17 @@ void addTransactionPayloads(Corpus &corpus) {
       crypto::Bls12381SignatureProvider::createProofOfPossession(
           key.publicKey(), key.privateKeyForSigningOnly());
   corpus.add("transaction", 4, "registration",
-             core::ValidatorRegistrationPayload(key.publicKey(), "fuzz-meta",
+             core::ValidatorRegistrationPayload(key.publicKey(), nodo::core::ValidatorMetadataId{"fuzz-meta"},
                                                 proof)
                  .encode());
   corpus.add("transaction", 5, "rotation",
              core::ValidatorKeyRotationPayload(address, key.publicKey(),
-                                               "fuzz-meta", 5, "fuzz-reason",
+                                               nodo::core::ValidatorMetadataId{"fuzz-meta"}, 5, nodo::core::RotationReasonId{"fuzz-reason"},
                                                proof)
                  .encode());
   corpus.add("transaction", 6, "proposal",
              core::GovernanceProposalPayload::parameterChange(
-                 "title", "description", "MINIMUM_FEE_RAW", "100", 50)
+                 nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 100, 50)
                  .encode());
   corpus.add("transaction", 7, "vote",
              core::GovernanceVotePayload(crypto::sha256("fuzz-proposal"), address,
@@ -574,6 +574,26 @@ void addChainObjects(Corpus &corpus) {
   corpus.add("history", 1, "segment", segment->encode());
 }
 
+void addGovernanceProfiles(Corpus &corpus, const std::filesystem::path &source) {
+  const auto profiles = readJson(source / "docs/spec/governance-profile-vectors.json");
+  for (const auto &row : profiles.at("states")) {
+    const auto version = row.at("profile").get<int>();
+    const auto name = "governance-" + std::to_string(version) + "-" +
+                      std::to_string(row.at("outcome").get<int>());
+    corpus.add("record", version == 13 ? 15 : 5, name, hexField(row, "governance"));
+    corpus.add("transaction", version == 13 ? 8 : 6, name, hexField(row, "payload"));
+  }
+  int index = 0;
+  for (const auto &row : profiles.at("rejected")) {
+    corpus.add("record", 5, "invalid-governance-" + std::to_string(index++),
+               hexField(row, "governance"));
+  }
+  std::ifstream genesis(source / "tests/fixtures/storage/schema-4/genesis.nodo",
+                        std::ios::binary);
+  corpus.add("genesis", 3, "schema-4",
+             std::string(std::istreambuf_iterator<char>(genesis), {}));
+}
+
 void addNetworkMessages(Corpus &corpus) {
   using Messages = serialization::ProtocolMessageCodec;
   const crypto::Hash256 hash = crypto::sha256("fuzz-tip");
@@ -720,6 +740,7 @@ int main(int argc, char **argv) {
     Corpus corpus(argv[2]);
     addV1Objects(corpus, argv[1]);
     addRuntimeSignatures(corpus, argv[1]);
+    addGovernanceProfiles(corpus, argv[1]);
     addNodeInputs(corpus, argv[1]);
     nodo::fuzz::addJournalSeeds(corpus);
     addTransactionPayloads(corpus);

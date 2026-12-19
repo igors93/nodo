@@ -1,262 +1,280 @@
-#include "crypto/OutofProcessSigner.hpp"
+#include "../common/VectorFile.hpp"
+#include "consensus/SignedProposalHeader.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
-#include "crypto/CryptoAlgorithm.hpp"
-#include "crypto/CryptoSuiteId.hpp"
 #include "crypto/KeyEncryptionService.hpp"
-#include "crypto/KeyPair.hpp"
-#include "crypto/Signature.hpp"
-#include "crypto/SigningDomain.hpp"
+#include "crypto/OutofProcessSigner.hpp"
+#include "crypto/Signer.hpp"
+#include "storage/AtomicFile.hpp"
 
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
 namespace {
+using namespace nodo;
+using test::require;
+using crypto::Hash256;
+using crypto::OutofProcessSigner;
+using crypto::SignatureBundle;
+using crypto::SignerWatermarks;
+using crypto::ValidatorVoteRequest;
+using Step = consensus::ValidatorVoteDecision;
+using Header = consensus::SignedProposalHeader;
+using File = storage::AtomicFile;
 
-using nodo::crypto::OutofProcessSigner;
-using nodo::crypto::Bls12381SignatureProvider;
-using nodo::crypto::CryptoAlgorithm;
-using nodo::crypto::CryptoSuiteId;
-using nodo::crypto::KeyPair;
-using nodo::crypto::KeyEncryptionService;
-using nodo::crypto::Signature;
-using nodo::crypto::SignatureRequest;
-using nodo::crypto::SigningDomain;
+constexpr std::string_view kPassword = "signer test password";
 
-void requireCondition(bool condition, const std::string& failureMessage) {
-    if (!condition) {
-        throw std::runtime_error(failureMessage);
+template <typename T>
+void reject(T operation, const char *message) {
+  try {
+    operation();
+  } catch (const std::exception &) {
+    return;
+  }
+  throw std::runtime_error(message);
+}
+
+std::string raw(const test::VectorRecord &record, const std::string &field) {
+  const auto bytes = record.bytes(field);
+  return std::string(bytes.begin(), bytes.end());
+}
+
+std::string envelope(const std::string &id, const crypto::KeyPair &key) {
+  return crypto::KeyEncryptionService::encrypt(
+      id, key.privateKeyForSigningOnly().hexForKeyStorageOnly().view(), kPassword);
+}
+
+std::filesystem::path pathFor(const std::string &name) {
+  const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+  return std::filesystem::temp_directory_path() /
+         ("nodo-oop-signer-" + name + "-" + std::to_string(now) + ".state");
+}
+
+struct Fixture {
+  const test::VectorFile vectors{test::readSpecFile("runtime-profile-vectors.json")};
+  const crypto::KeyPair key = crypto::KeyPair::createDeterministicBls12381KeyPair(
+      vectors.section("bls_validators", 4).front().text("seed"));
+  const std::string encrypted = envelope("validator", key);
+  const crypto::Bls12381SignatureProvider provider;
+
+  Header proposal(std::size_t index = 0) const {
+    return Header::decode(raw(vectors.section("bls_proposals", 2).at(index), "header_hex"));
+  }
+  consensus::ValidatorVoteRecord vote(std::size_t index) const {
+    return consensus::ValidatorVoteRecord::decode(
+        raw(vectors.section("bls_votes", 6).at(index), "bytes_hex"));
+  }
+};
+
+ValidatorVoteRequest request(const consensus::ValidatorVoteRecord &vote) {
+  return {vote.blockIndex(), vote.blockHash(), vote.previousHash(), vote.round(),
+          vote.decision(), vote.createdAt()};
+}
+
+Header unsignedHeader(Header header) {
+  header.signature = {};
+  return header;
+}
+
+void testSignedBytesAndRetries(const Fixture &f) {
+  const auto path = pathFor("persist");
+  const auto proposal = unsignedHeader(f.proposal());
+  const auto prevote = request(f.vote(0));
+  const auto precommit = request(f.vote(3));
+  {
+    OutofProcessSigner external("validator", f.encrypted, kPassword, path);
+    crypto::Signer signer(f.key, f.provider);
+    const auto local = signer.signValidatorProposal(proposal);
+    signer.setOutofProcessSigner(&external);
+    const auto remote = signer.signValidatorProposal(proposal);
+    require(local == remote && remote == f.proposal().signature,
+            "Both paths reproduce the independent proposal signature");
+    for (const auto index : {0, 3}) {
+      const auto expected = f.vote(index);
+      const auto signedVote = signer.signValidatorVote(
+          expected.blockIndex(), expected.blockHash(), expected.previousHash(),
+          expected.round(), expected.decision(), expected.createdAt());
+      require(signedVote.encode() == expected.encode() &&
+                  signedVote.verify(crypto::CryptoPolicy::developmentPolicy(), f.provider),
+              "Both vote steps reproduce independent signed bytes");
     }
+    const auto state = SignerWatermarks::fromFileContents(File::readTextFile(path));
+    require(state.validatorKeyId == f.key.publicKey().fingerprint() &&
+                state.proposal.target == proposal.header.blockId() &&
+                state.proposal.digest == crypto::signingDigest(
+                    crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL, proposal.signingPayload()) &&
+                state.prevote.target == prevote.blockHash &&
+                state.precommit.target == precommit.blockHash &&
+                state.prevote.digest != state.precommit.digest,
+            "Persist the exact signed target and phase digest");
+    auto other = crypto::KeyPair::createDeterministicBls12381KeyPair("different");
+    crypto::Signer unrelated(other, f.provider);
+    reject([&] { unrelated.setOutofProcessSigner(&external); }, "Signer key mismatch");
+    reject([&] { unrelated.signValidatorProposal(proposal); }, "Proposer key mismatch");
+  }
+
+  SignatureBundle sig;
+  OutofProcessSigner reopened("validator", f.encrypted, kPassword, path);
+  require(reopened.signBlockProposal(proposal, sig) && sig == f.proposal().signature &&
+              !reopened.signVote(prevote, sig) && sig.empty() &&
+              reopened.signVote(precommit, sig) && sig == f.vote(3).signatureBundle(),
+          "Retry only at the latest coordinate after restart");
+  require(!reopened.signBlockProposal(unsignedHeader(f.proposal(1)), sig) && sig.empty(),
+          "Reject a different block at the same coordinate");
+  auto modified = proposal;
+  ++modified.proposedAt;
+  require(!reopened.signBlockProposal(modified, sig), "Reject timestamp substitution");
+  modified = proposal;
+  modified.genesisId = crypto::sha256("different network");
+  require(!reopened.signBlockProposal(modified, sig), "Reject network substitution");
+  modified = proposal;
+  modified.prevoteQcHash = crypto::sha256("different QC");
+  require(!reopened.signBlockProposal(modified, sig), "Reject a different certificate digest");
+  auto changed = precommit;
+  changed.previousHash = crypto::sha256("different parent");
+  require(!reopened.signVote(changed, sig), "Reject a different signed parent");
+  changed = precommit;
+  ++changed.createdAt;
+  require(!reopened.signVote(changed, sig), "Reject a different signed timestamp");
+  changed = precommit;
+  changed.blockHash = crypto::sha256("different value");
+  require(!reopened.signVote(changed, sig), "Reject a different target");
+  const auto other = crypto::KeyPair::createDeterministicBls12381KeyPair("other");
+  reject([&] { OutofProcessSigner wrong("other", envelope("other", other), kPassword, path); },
+         "Do not reuse state for another key");
+
+  const ValidatorVoteRequest nilVote{prevote.height + 1, {}, {}, 1, Step::PREVOTE,
+                                      prevote.createdAt + 1};
+  auto nilCommit = nilVote;
+  nilCommit.decision = Step::PRECOMMIT;
+  SignatureBundle otherStep;
+  require(reopened.signVote(nilVote, sig) && reopened.signVote(nilCommit, otherStep) &&
+              sig != otherStep && !reopened.signVote(precommit, sig) && sig.empty(),
+          "Nil votes preserve their phase and cannot roll back the watermark");
+  changed = prevote;
+  changed.height = nilVote.height;
+  changed.round = nilVote.round;
+  require(!reopened.signVote(changed, sig), "Nil and a block are distinct targets");
+  require(!SignerWatermarks::fromFileContents(File::readTextFile(path)).prevote.target,
+          "Nil has no block digest");
+  std::filesystem::remove(path);
 }
 
-std::filesystem::path uniqueStatePath(
-    const std::string& name
-) {
-    const auto now =
-        std::chrono::steady_clock::now().time_since_epoch();
-
-    return std::filesystem::temp_directory_path() /
-        (
-            "nodo-oop-signer-" +
-            name +
-            "-" +
-            std::to_string(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(now).count()
-            ) +
-            ".state"
-        );
+void testRejectInvalidRequests(const Fixture &f) {
+  OutofProcessSigner signer("validator", f.encrypted, kPassword, {}, true);
+  SignatureBundle signature;
+  auto header = unsignedHeader(f.proposal());
+  header.proposerAddress = "operator label";
+  require(!signer.signBlockProposal(header, signature), "Reject display labels");
+  require(!signer.signBlockProposal(f.proposal(), signature), "Require unsigned header");
+  header = f.proposal();
+  require(!signer.signBlockProposal(header, header.signature) && header.signature.empty(),
+          "Reject an already signed input even if the output aliases its signature");
+  header = unsignedHeader(f.proposal());
+  header.validRound = header.round;
+  require(!signer.signBlockProposal(header, signature), "Reject equal valid round");
+  auto vote = request(f.vote(0));
+  vote.decision = Step::REJECT;
+  require(!signer.signVote(vote, signature), "A new vote requires a phase");
+  vote = request(f.vote(0));
+  vote.blockHash = Hash256{};
+  require(!signer.signVote(vote, signature), "Zero must never encode nil");
+  vote.blockHash.reset();
+  require(!signer.signVote(vote, signature), "Nil cannot carry a parent");
+  vote.previousHash.reset();
+  vote.round = std::numeric_limits<std::uint64_t>::max();
+  require(signer.signVote(vote, signature), "Signing preserves a 64-bit round");
+  vote.round = 1;
+  require(!signer.signVote(vote, signature), "Reject a lower round at the same height");
+  const auto proposal = unsignedHeader(f.proposal());
+  require(signer.signBlockProposal(proposal, signature) &&
+              !signer.signBlockProposal(unsignedHeader(f.proposal(1)), signature),
+          "In-memory proposal guard");
+  header = proposal;
+  ++header.round;
+  require(signer.signBlockProposal(header, signature), "Higher proposal round");
+  ++header.header.height;
+  header.round = 1;
+  header.validRound.reset();
+  header.prevoteQcHash = {};
+  require(signer.signBlockProposal(header, signature), "Higher proposal height");
 }
 
-std::string encryptedValidatorPrivateKey(
-    const std::string& keyId,
-    const KeyPair& keyPair,
-    const std::string& password
-) {
-    const std::string envelope =
-        KeyEncryptionService::encrypt(
-            keyId,
-            keyPair.privateKeyForSigningOnly().hexForKeyStorageOnly().view(),
-            password
-        );
-    requireCondition(!envelope.empty(), "Should encrypt private key content");
-    return envelope;
+void testLegacyMetadata(const Fixture &f) {
+  const auto path = pathFor("legacy");
+  const auto proposal = unsignedHeader(f.proposal());
+  const auto vote = request(f.vote(0));
+  const auto legacy = [&](const std::string &round, const std::string &target) {
+    return "NODO_OUT_OF_PROCESS_SIGNER_STATE_V1\nproposalHeight=" +
+        std::to_string(proposal.header.height) + "\nproposalRound=" +
+        std::to_string(proposal.round) + "\nproposalHash=" +
+        proposal.header.blockId().toHex() + "\nvoteHeight=" +
+        std::to_string(vote.height) + "\nvoteRound=" + round +
+        "\nvoteHash=" + target + "\n";
+  };
+  const auto valid = legacy(std::to_string(vote.round), vote.blockHash->toHex());
+  File::writeTextFile(path, valid);
+  OutofProcessSigner migrated("validator", f.encrypted, kPassword, path);
+  SignatureBundle sig;
+  auto sameRound = vote;
+  sameRound.decision = Step::PRECOMMIT;
+  require(!migrated.signVote(vote, sig) && !migrated.signVote(sameRound, sig) &&
+              !migrated.signBlockProposal(proposal, sig) && File::readTextFile(path) == valid,
+          "V1 has no signed digest or phase, so fence every occupied coordinate");
+  auto advanced = vote;
+  ++advanced.round;
+  require(migrated.signVote(advanced, sig), "Advance beyond the old watermark");
+  const auto saved = File::readTextFile(path);
+  require(saved.starts_with("NODO_OUT_OF_PROCESS_SIGNER_STATE_V2\n") &&
+              SignerWatermarks::fromFileContents(saved).toFileContents() == saved,
+          "First successful advance atomically writes canonical V2");
+  OutofProcessSigner restarted("validator", f.encrypted, kPassword, path);
+  require(!restarted.signBlockProposal(proposal, sig) && restarted.signVote(advanced, sig),
+          "Keep the other legacy fence across a V2 restart");
+  std::filesystem::remove(path);
+
+  const auto nil = SignerWatermarks::fromFileContents(legacy("1", "nil"));
+  require(!nil.prevote.target && !nil.precommit.target && nil.prevote.height == vote.height,
+          "Explicit legacy nil is distinct from an empty slot");
+  for (const auto &bad : {legacy("1", "pretty name"), legacy("1", "NONE"),
+                          legacy("1", std::string(64, 'F')), legacy("4294967296", "nil"),
+                          legacy("2x", "nil"), legacy("-1", "nil"), legacy("01", "nil"),
+                          saved.substr(0, saved.size() - 1), saved + "x"}) {
+    reject([&] { SignerWatermarks::fromFileContents(bad); }, "Malformed signer state accepted");
+  }
+  auto altered = saved;
+  altered.back() ^= 1;
+  reject([&] { SignerWatermarks::fromFileContents(altered); }, "Damaged checksum accepted");
 }
 
-bool verifySignature(
-    const OutofProcessSigner& signer,
-    const SignatureRequest& request,
-    const std::string& signatureHex,
-    SigningDomain domain
-) {
-    const Bls12381SignatureProvider provider;
-    const Signature signature(
-        CryptoSuiteId::NODO_CRYPTO_SUITE_V1,
-        domain,
-        CryptoAlgorithm::BLS12_381,
-        signer.validatorPublicKey(),
-        signatureHex
-    );
-
-    return provider.verify(
-        request.payloadToSign,
-        signature
-    ).success();
-}
-
-void testSignerInitializationAndRealSignatures() {
-    const std::string keyId = "val-key-1";
-    const std::string password = "strong-password-99";
-    const KeyPair keyPair =
-        KeyPair::createDeterministicBls12381KeyPair("oop-signer-real-signatures");
-    const std::string envelope =
-        encryptedValidatorPrivateKey(keyId, keyPair, password);
-
-    OutofProcessSigner signer(keyId, envelope, password, {}, true);
-    requireCondition(
-        signer.validatorAddress() == keyPair.address().value(),
-        "Validator address should be derived from the decrypted validator public key"
-    );
-
-    SignatureRequest req1{10, 0, "hashA", "block-payload-A"};
-    std::string sig1;
-    requireCondition(signer.signBlockProposal(req1, sig1), "Should sign first proposal");
-    requireCondition(!sig1.empty(), "Signature should not be empty");
-    requireCondition(
-        sig1 != "sig_proposal_hashA_val-key-1",
-        "Proposal signature must not be predictable string concatenation"
-    );
-    requireCondition(
-        verifySignature(
-            signer,
-            req1,
-            sig1,
-            SigningDomain::VALIDATOR_BLOCK_PROPOSAL
-        ),
-        "Proposal signature should verify with signer public key"
-    );
-
-    SignatureRequest req2{10, 1, "hashB", "block-payload-B"};
-    std::string sig2;
-    requireCondition(signer.signBlockProposal(req2, sig2), "Should sign higher-round proposal");
-    requireCondition(
-        sig1 != sig2,
-        "Different proposal payloads should produce different signatures"
-    );
-    requireCondition(
-        verifySignature(
-            signer,
-            req2,
-            sig2,
-            SigningDomain::VALIDATOR_BLOCK_PROPOSAL
-        ),
-        "Second proposal signature should verify"
-    );
-
-    SignatureRequest voteReq{11, 0, "voteHashA", "vote-payload-A"};
-    std::string voteSig;
-    requireCondition(signer.signVote(voteReq, voteSig), "Should sign first vote");
-    requireCondition(
-        voteSig != "sig_vote_voteHashA_val-key-1",
-        "Vote signature must not be predictable string concatenation"
-    );
-    requireCondition(
-        verifySignature(
-            signer,
-            voteReq,
-            voteSig,
-            SigningDomain::VALIDATOR_VOTE
-        ),
-        "Vote signature should verify with signer public key"
-    );
-}
-
-void testSignerBlocksDoubleSignInMemory() {
-    const std::string keyId = "val-key-memory";
-    const std::string password = "strong-password-99";
-    const KeyPair keyPair =
-        KeyPair::createDeterministicBls12381KeyPair("oop-signer-memory");
-    const std::string envelope =
-        encryptedValidatorPrivateKey(keyId, keyPair, password);
-
-    OutofProcessSigner signer(keyId, envelope, password, {}, true);
-
-    SignatureRequest req1{20, 0, "hashA", "block-payload-A"};
-    std::string sig1;
-    requireCondition(signer.signBlockProposal(req1, sig1), "Should sign first proposal");
-
-    std::string sig1_retry;
-    requireCondition(signer.signBlockProposal(req1, sig1_retry), "Should succeed on identical retry");
-    requireCondition(sig1 == sig1_retry, "Retry signature should be identical");
-
-    SignatureRequest doubleSignReq{20, 0, "hashB", "block-payload-B"};
-    std::string sigDouble;
-    requireCondition(!signer.signBlockProposal(doubleSignReq, sigDouble), "Signer should block double-signing request!");
-
-    SignatureRequest higherReq{21, 0, "hashC", "block-payload-C"};
-    std::string sigHigher;
-    requireCondition(signer.signBlockProposal(higherReq, sigHigher), "Should sign higher block height");
-}
-
-void testSignerPersistsDoubleSignProtectionAcrossRestart() {
-    const std::string keyId = "val-key-persist";
-    const std::string password = "strong-password-99";
-    const KeyPair keyPair =
-        KeyPair::createDeterministicBls12381KeyPair("oop-signer-persistent");
-    const std::string envelope =
-        encryptedValidatorPrivateKey(keyId, keyPair, password);
-    const std::filesystem::path statePath =
-        uniqueStatePath("persist");
-
-    std::filesystem::remove(statePath);
-
-    SignatureRequest proposalReq{30, 2, "proposalHashA", "proposal-payload-A"};
-    SignatureRequest voteReq{31, 1, "voteHashA", "vote-payload-A"};
-    std::string proposalSignature;
-    std::string voteSignature;
-
-    {
-        OutofProcessSigner signer(keyId, envelope, password, statePath);
-        requireCondition(
-            signer.signBlockProposal(proposalReq, proposalSignature),
-            "Initial signer should sign proposal"
-        );
-        requireCondition(
-            signer.signVote(voteReq, voteSignature),
-            "Initial signer should sign vote"
-        );
-    }
-
-    OutofProcessSigner restartedSigner(keyId, envelope, password, statePath);
-
-    SignatureRequest conflictingProposal{30, 2, "proposalHashB", "proposal-payload-B"};
-    std::string conflictingSignature;
-    requireCondition(
-        !restartedSigner.signBlockProposal(conflictingProposal, conflictingSignature),
-        "Restarted signer should reject conflicting proposal at same height/round"
-    );
-
-    SignatureRequest conflictingVote{31, 1, "voteHashB", "vote-payload-B"};
-    requireCondition(
-        !restartedSigner.signVote(conflictingVote, conflictingSignature),
-        "Restarted signer should reject conflicting vote at same height/round"
-    );
-
-    std::string proposalRetry;
-    requireCondition(
-        restartedSigner.signBlockProposal(proposalReq, proposalRetry),
-        "Restarted signer should allow identical proposal retry"
-    );
-    requireCondition(
-        proposalRetry == proposalSignature,
-        "Identical proposal retry should reproduce the same signature"
-    );
-
-    std::string voteRetry;
-    requireCondition(
-        restartedSigner.signVote(voteReq, voteRetry),
-        "Restarted signer should allow identical vote retry"
-    );
-    requireCondition(
-        voteRetry == voteSignature,
-        "Identical vote retry should reproduce the same signature"
-    );
-
-    std::filesystem::remove(statePath);
+void testWriteFailure(const Fixture &f) {
+  const auto path = pathFor("write-error");
+  OutofProcessSigner signer("validator", f.encrypted, kPassword, path);
+  std::filesystem::create_directory(path);
+  SignatureBundle sig;
+  require(!signer.signVote(request(f.vote(0)), sig) && sig.empty(),
+          "Failed persistence must not release the signature");
+  std::filesystem::remove(path);
+  require(!signer.signVote(request(f.vote(0)), sig) && sig.empty(),
+          "A failed durable write requires reopening the signing state");
 }
 
 } // namespace
 
 int main() {
-    try {
-        testSignerInitializationAndRealSignatures();
-        testSignerBlocksDoubleSignInMemory();
-        testSignerPersistsDoubleSignProtectionAcrossRestart();
-        std::cout << "Nodo out-of-process signer tests passed.\n";
-        return 0;
-    } catch (const std::exception& error) {
-        std::cerr << "Nodo out-of-process signer tests failed: " << error.what() << "\n";
-        return 1;
-    }
+  try {
+    const Fixture f;
+    testSignedBytesAndRetries(f);
+    testRejectInvalidRequests(f);
+    testLegacyMetadata(f);
+    testWriteFailure(f);
+    std::cout << "Nodo out-of-process signer tests passed.\n";
+    return 0;
+  } catch (const std::exception &error) {
+    std::cerr << "Nodo out-of-process signer tests failed: " << error.what() << '\n';
+    return 1;
+  }
 }

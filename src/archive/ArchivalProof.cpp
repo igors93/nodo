@@ -15,7 +15,7 @@ namespace nodo::archive {
 
 namespace {
 
-constexpr const char *kSignaturePurpose = "ARCHIVE/PROOF";
+constexpr auto kSignaturePurpose = ArchiveSignature::Purpose::PROOF;
 
 ArchivalProofVerdict
 verdict(ArchivalProofStatus status, std::string reason,
@@ -279,9 +279,10 @@ ArchivalProofVerdict ArchivalProofVerifier::verifyForRegistration(
     return verdict(Status::WRONG_CHALLENGE,
                    "proof does not answer this provider's challenge", proofId);
   }
-  if (!ArchiveSignature::verify(proof.encodeBody(), kSignaturePurpose,
-                                proof.signature(),
-                                registration.fields().publicKeyHex)) {
+  if (!ArchiveSignature::verify(
+          proof.encodeBody(), kSignaturePurpose, proof.signature(),
+          crypto::PublicKey(crypto::CryptoAlgorithm::CLASSIC_ED25519,
+                            registration.fields().publicKeyHex))) {
     return verdict(Status::BAD_SIGNATURE, "provider signature is invalid",
                    proofId);
   }

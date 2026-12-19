@@ -66,7 +66,7 @@ public:
   static Transaction
   buildSignedValidatorRegistration(const TransactionBuildRequest &request,
                                    const crypto::PublicKey &validatorPublicKey,
-                                   const std::string &metadataHash,
+                                   const ValidatorMetadataId &metadataId,
                                    const std::string &proofOfPossession,
                                    const crypto::Signer &signer,
                                    const std::string &chainId);
@@ -74,8 +74,8 @@ public:
   static Transaction buildSignedValidatorKeyRotation(
       const TransactionBuildRequest &request,
       const crypto::PublicKey &newValidatorPublicKey,
-      const std::string &metadataHash, std::uint64_t activationEpoch,
-      const std::string &reasonHash, const std::string &proofOfPossession,
+      const ValidatorMetadataId &metadataId, std::uint64_t activationEpoch,
+      const RotationReasonId &rotationReasonId, const std::string &proofOfPossession,
       const crypto::Signer &signer,
       const std::string &chainId);
 

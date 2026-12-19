@@ -57,7 +57,7 @@ public:
                     crypto::Hash256 validatorSetRoot,
                     std::vector<std::uint8_t> signerBitmap,
                     std::vector<std::int64_t> voteTimestamps,
-                    std::string voteReasonHash,
+                    VoteReason voteReason,
                     std::string aggregateSignature,
                     ValidatorVoteDecision decision = ValidatorVoteDecision::PRECOMMIT);
 
@@ -77,7 +77,7 @@ public:
   const std::vector<std::uint8_t> &signerBitmap() const;
   std::string signerBitmapHex() const;
   const std::vector<std::int64_t> &voteTimestamps() const;
-  const std::string &voteReasonHash() const;
+  const VoteReason &voteReason() const;
   const std::string &aggregateSignature() const;
 
   std::size_t signerCount() const;
@@ -100,7 +100,8 @@ public:
   bool verify(const core::ValidatorRegistry &validatorRegistry,
               const crypto::CryptoPolicy &policy,
               const crypto::SignatureProvider &provider,
-              ValidatorVoteDecision expectedDecision = ValidatorVoteDecision::PRECOMMIT) const;
+              ValidatorVoteDecision expectedDecision = ValidatorVoteDecision::PRECOMMIT,
+              VoteProfile profile = VoteProfile::CURRENT) const;
 
   // Canonical bytes: the signer bitmap and the 96-byte aggregate are raw bytes.
   std::string encode() const;
@@ -125,7 +126,7 @@ private:
   crypto::Hash256 m_validatorSetRoot;
   std::vector<std::uint8_t> m_signerBitmap;
   std::vector<std::int64_t> m_voteTimestamps;
-  std::string m_voteReasonHash;
+  VoteReason m_voteReason;
   std::string m_aggregateSignature;
   ValidatorVoteDecision m_decision = ValidatorVoteDecision::PRECOMMIT;
 };

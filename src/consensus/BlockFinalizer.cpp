@@ -97,7 +97,7 @@ bool FinalizedBlockRecord::isStructurallyValid() const {
 bool FinalizedBlockRecord::verify(
     const core::ValidatorRegistry& validatorRegistry,
     const crypto::CryptoPolicy& policy,
-    const crypto::SignatureProvider& provider
+    const crypto::SignatureProvider& provider, VoteProfile profile
 ) const {
     if (!isStructurallyValid()) {
         return false;
@@ -106,7 +106,8 @@ bool FinalizedBlockRecord::verify(
     return m_quorumCertificate.verify(
         validatorRegistry,
         policy,
-        provider
+        provider,
+        ValidatorVoteDecision::PRECOMMIT, profile
     );
 }
 
@@ -496,7 +497,7 @@ BlockFinalizationResult BlockFinalizer::finalizeBlock(
     BlockFinalizationRegistry& finalizationRegistry,
     const crypto::CryptoPolicy& policy,
     const crypto::SignatureProvider& provider,
-    std::int64_t finalizedAt
+    std::int64_t finalizedAt, VoteProfile profile
 ) {
     if (blockchain.empty() || !blockchain.isValid(false)) {
         return BlockFinalizationResult::rejected(
@@ -536,7 +537,8 @@ BlockFinalizationResult BlockFinalizer::finalizeBlock(
     if (!certificate.verify(
             validatorRegistry,
             policy,
-            provider
+            provider,
+            ValidatorVoteDecision::PRECOMMIT, profile
         )) {
         return BlockFinalizationResult::rejected(
             BlockFinalizationStatus::INVALID_CERTIFICATE,
@@ -573,7 +575,7 @@ BlockFinalizationResult BlockFinalizer::finalizeBlock(
     if (!record.verify(
             validatorRegistry,
             policy,
-            provider
+            provider, profile
         )) {
         return BlockFinalizationResult::rejected(
             BlockFinalizationStatus::INVALID_CERTIFICATE,

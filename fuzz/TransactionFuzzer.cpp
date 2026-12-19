@@ -43,7 +43,7 @@ void checkGossip(const std::string &bytes) {
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
                                       std::size_t size) {
-  const auto input = fuzz::select(data, size, 8);
+  const auto input = fuzz::select(data, size, 9);
   if (!input.has_value()) {
     return 0;
   }
@@ -73,10 +73,17 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
     checkObject<core::GovernanceProposalPayload>(
         "GovernanceProposalPayload::decode", input->text());
     break;
-  default:
+  case 7:
     checkObject<core::GovernanceVotePayload>(
         "GovernanceVotePayload::decode", input->text());
     break;
+  case 8: {
+    const auto text = input->text();
+    fuzz::canonical("GovernanceProposalPayload::decodeHistorical", text,
+                    [&] { return core::GovernanceProposalPayload::decodeHistorical(text); },
+                    [](const auto &value) { return value.encode(); });
+    break;
+  }
   }
   return 0;
 }

@@ -30,6 +30,7 @@
 #include "node/FinalizedBlockStore.hpp"
 #include "node/FinalizedTreasuryAudit.hpp"
 #include "node/GovernanceLifecycleRecordBuilder.hpp"
+#include "node/GovernancePresentation.hpp"
 #include "node/MonetaryFirewall.hpp"
 #include "node/NodeDataDirectory.hpp"
 #include "node/NodePruningService.hpp"
@@ -48,6 +49,7 @@
 #include "storage/AtomicFile.hpp"
 #include "utils/Amount.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <csignal>
 #include <cstring>
@@ -367,8 +369,7 @@ CommandLineOptions::CommandLineOptions()
       validatorKeyId(""), identityKeyId("local-user"), keyType("both"),
       toAddress("nodo-localnet-recipient"), validatorAddress(""),
       governanceProposalId(""), governanceProposalType("parameter-change"),
-      governanceProposalTitle("Governance proposal"),
-      governanceProposalBody("Submitted from Nodo CLI."), governanceTarget(""),
+      governanceProposalTitle(), governanceProposalBody(), governanceTarget(""),
       governanceValue(""), governanceVoteChoice("YES"), amountRaw(1000),
       feeRaw(100), nonce(0), timestamp(nowUnixSeconds()),
       governanceEffectiveHeight(0), governanceVotingPeriodBlocks(3),
@@ -440,6 +441,20 @@ int CommandLineInterface::run(int argc, char **argv) {
 CommandLineResult
 CommandLineInterface::execute(const std::vector<std::string> &args) {
   try {
+    if (!args.empty() && args.front() == "verify-history") {
+      if (args.size() != 4) {
+        return CommandLineResult::failure(CommandLineStatus::INVALID_ARGUMENTS,
+            "Expected verify-history GENESIS_HASH TIP_HASH DATA_DIR\n");
+      }
+      const auto result = node::RuntimeStateLoader::verifyHistorical(
+          node::NodeDataDirectoryConfig(args[3]),
+          crypto::Hash256::parseHex(args[1], "historical genesis"),
+          crypto::Hash256::parseHex(args[2], "historical tip"));
+      return CommandLineResult::success(
+          "Read-only historical replay height=" + std::to_string(result.height) +
+          " state_root=" + result.historicalRoot.toHex() +
+          " projected_root=" + result.typedRoot.toHex() + "\n");
+    }
     if (!args.empty() && args.front() == "verify-v1") {
       return verifyV1(args);
     }
@@ -1787,8 +1802,8 @@ CommandLineResult CommandLineInterface::executeGovernancePropose(
             "--effective-height.\n");
       }
       payload = core::GovernanceProposalPayload::parameterChange(
-          options.governanceProposalTitle, options.governanceProposalBody,
-          options.governanceTarget, options.governanceValue,
+          core::parseParameterKey(options.governanceTarget),
+          core::parseParameterNumber(options.governanceValue),
           options.governanceEffectiveHeight, 1,
           options.governanceVotingPeriodBlocks);
       break;
@@ -1799,13 +1814,21 @@ CommandLineResult CommandLineInterface::executeGovernancePropose(
             "Treasury spend proposal requires --to and positive --amount.\n");
       }
       payload = core::GovernanceProposalPayload::treasurySpend(
-          options.governanceProposalTitle, options.governanceProposalBody,
           options.toAddress, options.amountRaw, 1,
           options.governanceVotingPeriodBlocks);
       break;
     case core::GovernanceProposalType::TEXT:
-      payload = core::GovernanceProposalPayload::text(
-          options.governanceProposalTitle, options.governanceProposalBody, 1,
+      if (options.governanceProposalBody.empty() ||
+          options.governanceProposalBody.size() > 1024 ||
+          std::any_of(options.governanceProposalBody.begin(),
+                      options.governanceProposalBody.end(),
+                      [](unsigned char c) { return c < 0x20; })) {
+        return CommandLineResult::failure(
+            CommandLineStatus::INVALID_ARGUMENTS,
+            "A text motion requires --body with 1 to 1024 bytes and no control characters.\n");
+      }
+      payload = core::GovernanceProposalPayload::motion(
+          crypto::taggedHash("GOVERNANCE-MOTION", options.governanceProposalBody), 1,
           options.governanceVotingPeriodBlocks);
       break;
     }
@@ -1834,7 +1857,7 @@ CommandLineResult CommandLineInterface::executeGovernancePropose(
         "Invalid governance proposal payload: " + reason + "\n");
   }
 
-  return submitSignedTransactionToPersistentMempool(
+  const auto result = submitSignedTransactionToPersistentMempool(
       options, "Governance proposal", defaultLocalnetUserKeyId(),
       [encodedPayload, feeRaw = options.feeRaw,
        timestamp = options.timestamp](const crypto::Signer &signer,
@@ -1844,6 +1867,19 @@ CommandLineResult CommandLineInterface::executeGovernancePropose(
             encodedPayload, utils::Amount::fromRawUnits(feeRaw), nonce,
             timestamp + 10, signer, chainId);
       });
+  if (!result.success()) {
+    return result;
+  }
+  std::string message = result.message();
+  const bool motion = payload.type() == core::GovernanceProposalType::TEXT;
+  if (motion) {
+    message += "Motion ID: " + payload.motionId().toHex() + "\n";
+  }
+  if (!options.governanceProposalTitle.empty() ||
+      (!motion && !options.governanceProposalBody.empty())) {
+    message += "Display annotations are omitted from the signed transaction.\n";
+  }
+  return CommandLineResult::success(std::move(message));
 }
 
 CommandLineResult
@@ -2050,12 +2086,13 @@ CommandLineInterface::executeGovernanceShow(const CommandLineOptions &options) {
                                           options.governanceProposalId + "\n");
   }
 
+  const auto snapshot = governance.proposalSnapshot(*proposalId);
   std::ostringstream output;
   output << "Nodo governance proposal\n"
          << "------------------------\n"
-         << governance.proposalDetail(*proposalId) << "\n"
-         << governance.proposalVotes(*proposalId) << "\n"
-         << governance.proposalExecutionDetail(*proposalId)
+         << node::GovernancePresentation::proposal(snapshot) << "\n"
+         << node::GovernancePresentation::votes(snapshot) << "\n"
+         << node::GovernancePresentation::execution(snapshot)
          << "\n";
 
   return CommandLineResult::success(output.str());
@@ -2092,8 +2129,8 @@ CommandLineResult CommandLineInterface::executeGovernanceAudit(
   std::size_t lifecycleRecordsVerified = 0;
 
   for (const crypto::Hash256 &id : ids) {
-    if (governance.proposalDetail(id).empty() ||
-        governance.tallyForProposal(id).proposalId() != id) {
+    const auto snapshot = governance.proposalSnapshot(id);
+    if (snapshot.proposalId != id || snapshot.tally.proposalId() != id) {
       return CommandLineResult::failure(
           CommandLineStatus::COMMAND_FAILED,
           "Governance audit failed for proposal: " + id.toHex() + "\n");
@@ -2106,8 +2143,6 @@ CommandLineResult CommandLineInterface::executeGovernanceAudit(
     // synced from scratch as on one that decided it live) and independently
     // re-verified with GovernanceLifecycleVerifier, the same verification
     // FinalizedTreasurySectionValidator relies on when a spend executes.
-    const node::GovernanceExecutor::GovernanceProposalSnapshot snapshot =
-        governance.proposalSnapshot(id);
     const std::optional<economics::GovernanceLifecycleRecord> decided =
         node::GovernanceLifecycleRecordBuilder::buildDecided(snapshot);
     if (!decided.has_value()) {

@@ -2,13 +2,10 @@
 #include "../common/HashTestSupport.hpp"
 #include "node/SlashingEvidenceMessages.hpp"
 
-#include "crypto/AddressDerivation.hpp"
-#include "crypto/CryptoAlgorithm.hpp"
-#include "crypto/CryptoSuiteId.hpp"
-#include "crypto/PublicKey.hpp"
-#include "crypto/Signature.hpp"
-#include "crypto/SignatureBundle.hpp"
-#include "crypto/SigningDomain.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
+#include "crypto/CryptoPolicy.hpp"
+#include "crypto/KeyPair.hpp"
+#include "crypto/Signer.hpp"
 
 #include <cassert>
 #include <iostream>
@@ -17,39 +14,12 @@
 
 namespace {
 
-nodo::crypto::PublicKey publicKey() {
-    return nodo::crypto::PublicKey(
-        nodo::crypto::CryptoAlgorithm::BLS12_381,
-        std::string(96, 'a')
-    );
-}
-
-nodo::crypto::SignatureBundle signatureBundle() {
-    nodo::crypto::SignatureBundle bundle;
-    bundle.addSignature(
-        nodo::crypto::Signature(
-            nodo::crypto::CryptoSuiteId::NODO_CRYPTO_SUITE_V1,
-            nodo::crypto::SigningDomain::VALIDATOR_VOTE,
-            nodo::crypto::CryptoAlgorithm::BLS12_381,
-            publicKey(),
-            std::string(192, 'b'))
-    );
-    return bundle;
-}
-
 nodo::consensus::ValidatorVoteRecord vote(const std::string& blockHash) {
-    return nodo::consensus::ValidatorVoteRecord(
-        nodo::crypto::AddressDerivation::deriveFromPublicKey(publicKey()).value(),
-        publicKey(),
-        7,
-        nodo::test::testHash(blockHash),
-        nodo::test::testHash("previous-hash"),
-        2,
-        nodo::consensus::ValidatorVoteDecision::PRECOMMIT,
-        "reason-hash-alpha",
-        100,
-        signatureBundle()
-    );
+    const auto key = nodo::crypto::KeyPair::createDeterministicBls12381KeyPair("vote-evidence");
+    const nodo::crypto::Bls12381SignatureProvider provider;
+    return nodo::crypto::Signer(key, provider).signValidatorVote(
+        7, nodo::test::testHash(blockHash), nodo::test::testHash("previous-hash"),
+        2, nodo::consensus::ValidatorVoteDecision::PRECOMMIT, 100);
 }
 
 } // namespace
@@ -84,19 +54,39 @@ int main() {
          secondHash == nodo::test::testHash("block-hash-a"))
     );
 
-    std::string tampered = announcement.encode();
+    const auto policy = nodo::crypto::CryptoPolicy::developmentPolicy();
+    const nodo::crypto::Bls12381SignatureProvider provider;
+    assert(restored.evidence().firstVote().verify(policy, provider));
+    assert(restored.evidence().secondVote().verify(policy, provider));
+
+    // A duplicate target is structurally invalid, independent of the ordering
+    // of the two vote IDs. A third target can form a well-ordered pair, so
+    // separately require cryptographic rejection even after canonical sorting.
     const std::string signedBlockHash = nodo::test::testHash("block-hash-b").toBytes();
-    const std::size_t position = tampered.find(signedBlockHash);
-    assert(position != std::string::npos);
-    tampered.replace(position, signedBlockHash.size(),
-                     nodo::test::testHash("block-hash-c").toBytes());
-    bool tamperRejected = false;
+    auto replaceTarget = [&](std::string bytes, const std::string& target) {
+        const auto position = bytes.find(signedBlockHash);
+        assert(position != std::string::npos);
+        bytes.replace(position, signedBlockHash.size(), nodo::test::testHash(target).toBytes());
+        return bytes;
+    };
+    bool duplicateRejected = false;
     try {
-        (void)nodo::node::SlashingEvidenceAnnouncement::decode(tampered);
+        (void)nodo::node::SlashingEvidenceAnnouncement::decode(
+            replaceTarget(announcement.encode(), "block-hash-a"));
     } catch (const std::invalid_argument&) {
-        tamperRejected = true;
+        duplicateRejected = true;
     }
-    assert(tamperRejected);
+    assert(duplicateRejected);
+
+    const auto forged = nodo::consensus::ValidatorVoteRecord::decode(
+        replaceTarget(vote("block-hash-b").encode(), "block-hash-c"));
+    const nodo::node::SlashingEvidenceAnnouncement reordered(
+        "localnet", "chain-alpha", "node-alpha",
+        nodo::consensus::DoubleVoteEvidence(vote("block-hash-a"), forged, 200), 201);
+    const auto altered = nodo::node::SlashingEvidenceAnnouncement::decode(reordered.encode());
+    assert(altered.evidence().firstVote().verify(policy, provider) !=
+           altered.evidence().secondVote().verify(policy, provider));
+    assert(!forged.verify(policy, provider));
 
     const nodo::node::SlashingEvidenceInventory inventory(
         "localnet",

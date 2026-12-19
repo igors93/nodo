@@ -782,9 +782,8 @@ core::Transaction signedGovernanceProposal(
     std::uint64_t approvalDenominator) {
   const crypto::Ed25519SignatureProvider provider;
   const core::GovernanceProposalPayload payload =
-      core::GovernanceProposalPayload::text(
-          "E2E governance proposal",
-          "Submitted by the governance gossip E2E test.", 1, votingPeriodBlocks,
+      core::GovernanceProposalPayload::motion(
+          crypto::taggedHash("GOVERNANCE-MOTION", "E2E motion"), 1, votingPeriodBlocks,
           quorumNumerator, quorumDenominator, approvalNumerator,
           approvalDenominator);
   return core::TransactionBuilder::buildSignedGovernanceProposal(

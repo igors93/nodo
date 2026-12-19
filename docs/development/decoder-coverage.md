@@ -76,6 +76,7 @@ Inputs are relative to `fuzz-seeds/<target>/` in the build tree. `R/` denotes [r
 | [genesis](../../fuzz/GenesisFuzzer.cpp) | 1 | 1048578 | `+V1 kind 1`, `±V1CanonicalCodec::decodeTopLevel`, `+V1CanonicalCodec::verifyObjectSignatures` | `v1-genesis` |
 | [genesis](../../fuzz/GenesisFuzzer.cpp) | 1 | 1048578 | `−V1CanonicalCodec::decodeTopLevel`, `−V1CanonicalCodec::verifyObjectSignatures` | `R/v1-truncated` |
 | [genesis](../../fuzz/GenesisFuzzer.cpp) | 2 | 1048578 | `+KeyValueFileCodec::parse` | `document` |
+| [genesis](../../fuzz/GenesisFuzzer.cpp) | 3 | 1048578 | `+GenesisDocumentCodec::decodeHistorical`, `+Historical genesis document` | `schema-4` |
 | [history](../../fuzz/HistoryCodecFuzzer.cpp) | 0 | 4194306 | `+HistorySyncCodec::decode` | `message-1`, `message-10`, `message-11`, `message-12`, `message-13`, `message-14` |
 | [history](../../fuzz/HistoryCodecFuzzer.cpp) | 0 | 4194306 | `+HistorySyncCodec::decode` | `message-15`, `message-2`, `message-3`, `message-4`, `message-5`, `message-6` |
 | [history](../../fuzz/HistoryCodecFuzzer.cpp) | 0 | 4194306 | `+HistorySyncCodec::decode` | `message-7`, `message-8`, `message-9` |
@@ -89,8 +90,8 @@ Inputs are relative to `fuzz-seeds/<target>/` in the build tree. `R/` denotes [r
 | [journal](../../fuzz/JournalFuzzer.cpp) | 0 | 1048578 | `−FinalizationJournal::fromFileContents` | `R/finalization-count` |
 | [journal](../../fuzz/JournalFuzzer.cpp) | 1 | 1048578 | `+PruningJournal::fromFileContents` | `pruning-plan` |
 | [journal](../../fuzz/JournalFuzzer.cpp) | 1 | 1048578 | `−PruningJournal::fromFileContents` | `R/pruning-plan-id`, `R/pruning-target` |
-| [journal](../../fuzz/JournalFuzzer.cpp) | 2 | 1048578 | `+SignerWatermarks::fromFileContents` | `signer-empty`, `signer-voted` |
-| [journal](../../fuzz/JournalFuzzer.cpp) | 2 | 1048578 | `−SignerWatermarks::fromFileContents` | `R/signer-overflow` |
+| [journal](../../fuzz/JournalFuzzer.cpp) | 2 | 1048578 | `+SignerWatermarks::fromFileContents` | `signer-empty`, `signer-v2`, `signer-voted` |
+| [journal](../../fuzz/JournalFuzzer.cpp) | 2 | 1048578 | `−SignerWatermarks::fromFileContents` | `R/signer-overflow`, `signer-label`, `signer-v2-truncated` |
 | [json_rpc](../../fuzz/JsonRpcFuzzer.cpp) | 0 | 1048578 | `+JsonRpcRequest::params`, `+JsonRpcRequest::parse` | `request` |
 | [json_rpc](../../fuzz/JsonRpcFuzzer.cpp) | 1 | 1048578 | `+JsonRpcDispatcher::dispatch`, `+JsonRpcResponse::serialize` | `R/deep-nesting`, `R/duplicate-key`, `dispatch`, `dispatch-text` |
 | [json_rpc](../../fuzz/JsonRpcFuzzer.cpp) | 2 | 1048578 | `+JsonRpcDispatcher::extractParam` | `params` |
@@ -193,8 +194,11 @@ Inputs are relative to `fuzz-seeds/<target>/` in the build tree. `R/` denotes [r
 | [record](../../fuzz/RecordFuzzer.cpp) | 1 | 1048578 | `+EventLog::decode` | `event` |
 | [record](../../fuzz/RecordFuzzer.cpp) | 2 | 1048578 | `+TransactionReceipt::decode` | `receipt` |
 | [record](../../fuzz/RecordFuzzer.cpp) | 3 | 1048578 | `+BurnRecord::decode` | `burn` |
-| [record](../../fuzz/RecordFuzzer.cpp) | 4 | 1048578 | `+StakingRegistry::decode` | `staking` |
-| [record](../../fuzz/RecordFuzzer.cpp) | 5 | 1048578 | `+GovernanceExecutor::decode` | `governance` |
+| [record](../../fuzz/RecordFuzzer.cpp) | 4 | 1048578 | `+StakingRegistry::decode` | `staking`, `typed-staking` |
+| [record](../../fuzz/RecordFuzzer.cpp) | 5 | 1048578 | `+GovernanceExecutor::decode` | `governance`, `governance-14-0`, `governance-14-1`, `governance-14-2`, `governance-14-3`, `governance-14-4` |
+| [record](../../fuzz/RecordFuzzer.cpp) | 5 | 1048578 | `+GovernanceExecutor::decode` | `governance-14-5`, `governance-14-6`, `governance-14-7`, `typed-governance` |
+| [record](../../fuzz/RecordFuzzer.cpp) | 5 | 1048578 | `−GovernanceExecutor::decode` | `invalid-governance-0`, `invalid-governance-1`, `invalid-governance-2`, `invalid-governance-3`, `invalid-governance-4`, `invalid-governance-5` |
+| [record](../../fuzz/RecordFuzzer.cpp) | 5 | 1048578 | `−GovernanceExecutor::decode` | `invalid-governance-6`, `invalid-governance-7` |
 | [record](../../fuzz/RecordFuzzer.cpp) | 6 | 1048578 | `+ValidatorRegistry::decode` | `bls-registry`, `validators` |
 | [record](../../fuzz/RecordFuzzer.cpp) | 7 | 1048578 | `+ValidatorRegistryEntry::decode` | `entry` |
 | [record](../../fuzz/RecordFuzzer.cpp) | 8 | 1048578 | `+ValidatorRegistrationRecord::decode` | `bls-registration-0`, `bls-registration-1`, `bls-registration-2`, `bls-registration-3`, `registration` |
@@ -203,6 +207,9 @@ Inputs are relative to `fuzz-seeds/<target>/` in the build tree. `R/` denotes [r
 | [record](../../fuzz/RecordFuzzer.cpp) | 11 | 1048578 | `+PeerChallengeMessage::decode` | `challenge` |
 | [record](../../fuzz/RecordFuzzer.cpp) | 12 | 1048578 | `+PeerHelloMessage::decode` | `hello` |
 | [record](../../fuzz/RecordFuzzer.cpp) | 13 | 1048578 | `+PersistentBlockStateSyncCodec::decodeBlockSyncItem` | `item` |
+| [record](../../fuzz/RecordFuzzer.cpp) | 14 | 1048578 | `+StakingRegistry::decodeHistorical` | `historical-staking` |
+| [record](../../fuzz/RecordFuzzer.cpp) | 15 | 1048578 | `+GovernanceExecutor::decodeHistorical` | `governance-13-0`, `governance-13-1`, `governance-13-2`, `governance-13-3`, `governance-13-4`, `governance-13-5` |
+| [record](../../fuzz/RecordFuzzer.cpp) | 15 | 1048578 | `+GovernanceExecutor::decodeHistorical` | `governance-13-6`, `governance-13-7`, `historical-governance` |
 | [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 0 | 4194306 | `+FastSyncSnapshot::decode`, `+FastSyncSnapshot::verifiesProtocolStateRoot` | `state` |
 | [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 0 | 4194306 | `−FastSyncSnapshot::decode` | `R/account-count-loop`, `R/domain-count-loop` |
 | [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 1 | 4194306 | `+FullProtocolStateSnapshot::decode` | `full` |
@@ -255,8 +262,11 @@ Inputs are relative to `fuzz-seeds/<target>/` in the build tree. `R/` denotes [r
 | [transaction](../../fuzz/TransactionFuzzer.cpp) | 3 | 4194306 | `+PersistentMempoolStore::decodeGossip` | `height-1-gossip`, `height-8-gossip` |
 | [transaction](../../fuzz/TransactionFuzzer.cpp) | 4 | 4194306 | `+ValidatorRegistrationPayload::decode` | `registration` |
 | [transaction](../../fuzz/TransactionFuzzer.cpp) | 5 | 4194306 | `+ValidatorKeyRotationPayload::decode` | `rotation` |
-| [transaction](../../fuzz/TransactionFuzzer.cpp) | 6 | 4194306 | `+GovernanceProposalPayload::decode` | `proposal` |
+| [transaction](../../fuzz/TransactionFuzzer.cpp) | 6 | 4194306 | `+GovernanceProposalPayload::decode` | `governance-14-0`, `governance-14-1`, `governance-14-2`, `governance-14-3`, `governance-14-4`, `governance-14-5` |
+| [transaction](../../fuzz/TransactionFuzzer.cpp) | 6 | 4194306 | `+GovernanceProposalPayload::decode` | `governance-14-6`, `governance-14-7`, `proposal` |
 | [transaction](../../fuzz/TransactionFuzzer.cpp) | 7 | 4194306 | `+GovernanceVotePayload::decode` | `vote` |
+| [transaction](../../fuzz/TransactionFuzzer.cpp) | 8 | 4194306 | `+GovernanceProposalPayload::decodeHistorical` | `governance-13-0`, `governance-13-1`, `governance-13-2`, `governance-13-3`, `governance-13-4`, `governance-13-5` |
+| [transaction](../../fuzz/TransactionFuzzer.cpp) | 8 | 4194306 | `+GovernanceProposalPayload::decodeHistorical` | `governance-13-6`, `governance-13-7`, `historical-proposal` |
 | [v1_node](../../fuzz/V1NodeFuzzer.cpp) | 0 | 8388618 | `+V1CanonicalCodec::decodeGenesis`, `+V1GenesisState::derive` | `genesis` |
 | [v1_node](../../fuzz/V1NodeFuzzer.cpp) | 1 | 8388618 | `+BlockProductionPhase::produce`, `+BlockVotingPhase::validateForPrevote`, `+V1ValidationContext::verifyProposal` | `proposal` |
 | [v1_node](../../fuzz/V1NodeFuzzer.cpp) | 1 | 8388618 | `−BlockProductionPhase::produce`, `−BlockVotingPhase::validateForPrevote`, `−V1ValidationContext::verifyProposal` | `proposal-forged_next_set`, `proposal-forged_parent_qc`, `proposal-forged_price`, `proposal-forged_receipt`, `proposal-forged_record`, `proposal-forged_state` |

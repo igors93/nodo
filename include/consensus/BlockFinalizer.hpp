@@ -45,7 +45,8 @@ public:
 
   bool verify(const core::ValidatorRegistry &validatorRegistry,
               const crypto::CryptoPolicy &policy,
-              const crypto::SignatureProvider &provider) const;
+              const crypto::SignatureProvider &provider,
+              VoteProfile profile = VoteProfile::CURRENT) const;
 
   std::string encode() const;
 
@@ -189,7 +190,8 @@ public:
                 BlockFinalizationRegistry &finalizationRegistry,
                 const crypto::CryptoPolicy &policy,
                 const crypto::SignatureProvider &provider,
-                std::int64_t finalizedAt);
+                std::int64_t finalizedAt,
+                VoteProfile profile = VoteProfile::CURRENT);
 
   static bool certificateMatchesBlock(const core::Block &block,
                                       const QuorumCertificate &certificate);

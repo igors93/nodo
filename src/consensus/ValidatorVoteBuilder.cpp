@@ -34,7 +34,6 @@ ValidatorVoteRecord ValidatorVoteBuilder::buildPrevote(
         block.previousHash(),
         round,
         ValidatorVoteDecision::PREVOTE,
-        "runtime-block-pipeline-prevote",
         createdAt
     );
 }
@@ -69,7 +68,6 @@ ValidatorVoteRecord ValidatorVoteBuilder::buildPrecommit(
         block.previousHash(),
         round,
         ValidatorVoteDecision::PRECOMMIT,
-        "runtime-block-pipeline-precommit",
         createdAt
     );
 }

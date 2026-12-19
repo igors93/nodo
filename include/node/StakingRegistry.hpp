@@ -5,6 +5,7 @@
 #include "economics/StakeAccount.hpp"
 #include "node/AccountabilityWindow.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -47,9 +48,22 @@ struct StakePositionView {
   std::string encode() const;
 };
 
+enum class StakeAction : std::uint8_t {
+  UNKNOWN = 0,
+  DEPOSIT = 1,
+  TOP_UP = 2,
+  UNLOCK = 3,
+  WITHDRAW = 4,
+  VALIDATOR_EXIT_UNBOND = 5,
+  ACTIVATE = 6,
+  SLASH = 7,
+  SLASH_AND_TOMBSTONE = 8,
+  VALIDATOR_KEY_ROTATE = 9
+};
+
 struct StakeLifecycleRecord {
   crypto::Hash256 recordId;
-  std::string action;
+  StakeAction action = StakeAction::UNKNOWN;
   // The transaction that caused the change; absent for protocol actions.
   std::optional<crypto::Hash256> transactionId;
   std::string ownerAddress;
@@ -63,11 +77,15 @@ struct StakeLifecycleRecord {
   std::uint64_t blockHeight = 0;
   std::uint64_t activationHeight = 0;
   std::uint64_t withdrawableHeight = 0;
-  std::string reason;
 
   bool isValid() const;
-  // Canonical bytes of every field after the record ID.
+  // Canonical bytes used to derive the record ID in the owning registry.
   std::string encode() const;
+
+private:
+  friend class StakingRegistry;
+  void deriveId(std::size_t sequence, bool historical);
+  bool m_historical = false;
 };
 
 /*
@@ -110,8 +128,8 @@ public:
    * StakingDomainCodec to reconstruct a registry from a decoded canonical
    * payload (e.g. fast-sync snapshot import), where every account, position
    * and lifecycle record is already fully known. Positions are regrouped by
-   * (validatorAddress, ownerAddress); positionId is recomputed from that pair
-   * rather than trusted from the input. Throws std::invalid_argument if the
+   * (validatorAddress, ownerAddress). Position IDs and lifecycle IDs are
+   * recomputed for the typed profile. Throws std::invalid_argument if the
    * reconstructed registry fails isValid().
    */
   static StakingRegistry
@@ -216,8 +234,20 @@ public:
   std::string encode() const;
   // Throws for anything but the canonical bytes of one valid registry.
   static StakingRegistry decode(std::string_view bytes);
+  // Historical decoding is selected by the authenticated profile. A typed
+  // reader never retries the old format on failure.
+  static StakingRegistry historical();
+  static StakingRegistry decodeHistorical(std::string_view bytes);
+  bool isHistorical() const { return m_historical; }
+  void activateTypedEncoding();
 
 private:
+  static StakingRegistry decodeProfile(std::string_view bytes, bool historical);
+  static StakingRegistry restoreProfile(
+      std::map<std::string, economics::StakeAccount> accounts,
+      std::vector<StakePositionView> positions,
+      std::vector<StakeLifecycleRecord> lifecycleRecords, bool historical);
+  bool m_historical = false;
   std::map<std::string, economics::StakeAccount> m_accounts;
   std::map<std::string, std::map<std::string, Position>>
       m_positionsByValidatorAndOwner;
@@ -228,12 +258,12 @@ private:
                             const std::string &ownerAddress,
                             const Position &position) const;
 
-  void appendLifecycleRecord(std::string action,
+  void appendLifecycleRecord(StakeAction action,
                              const std::optional<crypto::Hash256> &transactionId,
                              const std::string &ownerAddress,
                              const std::string &validatorAddress,
                              utils::Amount amount, std::uint64_t blockHeight,
-                             const Position &position, std::string reason,
+                             const Position &position,
                              std::string previousValidatorAddress = "");
 
   void rewriteAccountFromPositions(const std::string &validatorAddress,

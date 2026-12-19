@@ -43,7 +43,7 @@ nodo::consensus::ValidatorVoteRecord makeVote(
         nodo::test::testHash(previousHash),
         2,
         decision,
-        "reason-hash-alpha",
+        nodo::consensus::VoteReason::forDecision(decision, false),
         100,
         testSignatureBundle()
     );

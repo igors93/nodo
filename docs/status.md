@@ -17,8 +17,8 @@ Only Phase 10 can authorize a fresh commercial genesis under V2.
 | Version | Current value | Authority and meaning |
 | --- | --- | --- |
 | Software | `0.1.3` | [VERSION](../VERSION) supplies the CMake project version. |
-| Wire | `nodo/0.13` | [kProtocolVersion](../include/config/ProtocolVersion.hpp) identifies the development peer and genesis protocol. |
-| Storage | `4` | [StorageSchemaVersion](../src/storage/StorageSchemaVersion.cpp) sets both the current and minimum supported directory version. |
+| Wire | `nodo/0.14` | [kProtocolVersion](../include/config/ProtocolVersion.hpp) identifies the development peer and genesis protocol. |
+| Storage | `5` | [StorageSchemaVersion](../src/storage/StorageSchemaVersion.cpp) sets both the current and minimum supported directory version. |
 
 The CLI prints the wire version in `status`. The software version is available
 in `VERSION` and the configured CMake cache. The directory version is reported
@@ -32,13 +32,14 @@ network pins and a dedicated directory. It runs native execution and replays
 signed artifacts locally. The daemon continues to use the development
 profile. V1 signing, advertisement and snapshot bootstrap remain disabled.
 
-Schema 1–3 installations and unknown newer versions are rejected. The
+Normal startup rejects schema 1–4 installations and unknown newer versions. The
 `storage migrate` command only confirms an already current version.
+For a pinned schema 4 chain, `verify-history` can replay and project its
+state without modifying the installation.
 Check [storage and reload](architecture/storage-and-reload.md) before
-restarting. A successful reload alone does not check every file's wire
-version. For example, with only the manifest protocol changed, localnet
-`status` and `node run` reject the mismatch while `node reload` can still
-replay the blocks. The saved local genesis copy does not override the built-in genesis. Explicit `genesis inspect` validates the file itself.
+restarting. Localnet `status`, `node run`, `node reload` and `chain audit`
+reject a stale manifest protocol. The saved local genesis copy does not
+override the built-in genesis. Explicit `genesis inspect` validates the file itself.
 
 See [what restart checks](architecture/storage-and-reload.md#what-restart-checks) for the different epoch report requirements of offline replay and audit.
 

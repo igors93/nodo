@@ -79,7 +79,7 @@ public:
   const ValidatorVoteRecord &secondVote() const;
   std::int64_t detectedAt() const;
 
-  bool isConflictPair() const;
+  bool isConflictPair(VoteProfile rule = VoteProfile::CURRENT) const;
   std::string validatorAddress() const;
   // Canonical bytes of the conflicting pair. The detection time is a local
   // observation, so it is not part of the payload or of the evidence ID.
@@ -170,10 +170,12 @@ public:
   static SlashingEvidenceValidationResult
   verifyDoubleVoteEvidence(const DoubleVoteEvidence &evidence,
                            const crypto::CryptoPolicy &policy,
-                           const crypto::SignatureProvider &provider);
+                           const crypto::SignatureProvider &provider,
+                           VoteProfile rule = VoteProfile::CURRENT);
 
   static SlashingEvidenceValidationResult
-  validateDoubleVoteStructure(const DoubleVoteEvidence &evidence);
+  validateDoubleVoteStructure(const DoubleVoteEvidence &evidence,
+                              VoteProfile rule = VoteProfile::CURRENT);
 
   static SlashingEvidenceValidationResult validateProposerEquivocationStructure(
       const ProposerEquivocationEvidence &evidence);
@@ -182,7 +184,8 @@ public:
       const DoubleVoteEvidence &evidence, std::uint64_t maximumOffenseHeight,
       const core::ValidatorSetHistory &validatorSetHistory,
       const crypto::CryptoPolicy &policy,
-      const crypto::SignatureProvider &provider);
+      const crypto::SignatureProvider &provider,
+      VoteProfile rule = VoteProfile::CURRENT);
 
   static SlashingEvidenceValidationResult verifyProposerEquivocationForHistory(
       const ProposerEquivocationEvidence &evidence,
@@ -195,7 +198,8 @@ public:
 private:
   static bool bothVotesVerify(const DoubleVoteEvidence &evidence,
                               const crypto::CryptoPolicy &policy,
-                              const crypto::SignatureProvider &provider);
+                              const crypto::SignatureProvider &provider,
+                              VoteProfile profile);
 };
 
 } // namespace nodo::consensus

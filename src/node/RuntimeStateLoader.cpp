@@ -1,4 +1,9 @@
 #include "node/RuntimeStateLoader.hpp"
+#include "config/GenesisDocumentCodec.hpp"
+#include "core/StateRootCalculator.hpp"
+#include "node/ProtocolDomainCodec.hpp"
+#include "storage/AtomicFile.hpp"
+#include "storage/StorageSchemaVersion.hpp"
 
 #include "consensus/ConsensusRecoveryStore.hpp"
 #include "core/TransactionType.hpp"
@@ -186,18 +191,9 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectory(
     const p2p::PeerInfo& localPeer
 ) {
     if (!directoryConfig.isValid() ||
-        !genesisConfig.isValid() ||
+        !genesisConfig.isValid() || genesisConfig.networkParameters().isHistoricalReplay() ||
         !localPeer.isValid()) {
         return RuntimeStateLoadResult::rejected(RuntimeStateLoadStatus::INVALID_CONFIG, "Runtime loader config is invalid.");
-    }
-
-    try {
-        FinalizedBlockStore::recoverInterruptedCommit(directoryConfig);
-    } catch (const std::exception& error) {
-        return RuntimeStateLoadResult::rejected(
-            RuntimeStateLoadStatus::MANIFEST_MISMATCH,
-            std::string("Unable to recover interrupted finalization commit: ") + error.what()
-        );
     }
 
     const NodeDataDirectoryReadResult manifestResult =
@@ -214,8 +210,21 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectory(
 
     const NodeRuntimeManifest manifest = manifestResult.manifest();
 
+    if (manifest.protocolVersion() != genesisConfig.networkParameters().protocolVersion()) {
+        return RuntimeStateLoadResult::rejected(RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+                                                "Manifest protocol version mismatch.");
+    }
     if (manifest.genesisConfigId() != genesisConfig.deterministicId()) {
         return RuntimeStateLoadResult::rejected(RuntimeStateLoadStatus::GENESIS_MISMATCH, "Data directory genesis does not match loader genesis config.");
+    }
+
+    try {
+        FinalizedBlockStore::recoverInterruptedCommit(directoryConfig);
+    } catch (const std::exception& error) {
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+            std::string("Unable to recover interrupted finalization commit: ") + error.what()
+        );
     }
 
     // Finish (or quarantine) a pruning run interrupted by a crash before the
@@ -246,7 +255,45 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectory(
         );
     }
 
-    const NodeRuntimeConfig runtimeConfig(genesisConfig, localPeer, genesisConfig.networkParameters().maxPeerCount());
+    return replay(directoryConfig, genesisConfig, localPeer, manifest, nullptr);
+}
+
+RuntimeStateLoader::HistoricalProjection RuntimeStateLoader::verifyHistorical(
+    const NodeDataDirectoryConfig& directory, const crypto::Hash256& genesis,
+    const crypto::Hash256& tip) {
+    using storage::AtomicFile;
+    const auto schema = storage::StorageSchemaVersion::fromFileContents(
+        AtomicFile::readTextFile(directory.storageSchemaVersionPath()));
+    if (!directory.isValid() || schema.schemaId() != storage::StorageSchemaVersion::nodeDataDirectorySchemaId() ||
+        schema.version() != 4 || schema.minimumCompatibleVersion() != 4 ||
+        !schema.isStructurallyValid() || std::filesystem::exists(directory.rootPath() / "history.v1")) {
+        throw std::invalid_argument("Expected an intact schema-4 development history.");
+    }
+    const auto config = config::GenesisDocumentCodec::decodeHistorical(
+        AtomicFile::readTextFile(directory.genesisConfigPath()), genesis);
+    const auto manifest = NodeRuntimeManifest::fromFileContents(
+        AtomicFile::readTextFile(directory.manifestPath()));
+    const auto& params = config.networkParameters();
+    if (!manifest.isValid() || manifest.genesisConfigId() != genesis ||
+        manifest.networkName() != params.networkName() || manifest.chainId() != params.chainId() ||
+        manifest.protocolVersion() != params.protocolVersion() || tip.isZero() ||
+        manifest.latestBlockHash() != tip) {
+        throw std::invalid_argument("Historical manifest differs from the pinned chain.");
+    }
+    const p2p::PeerInfo peer("historical-audit", "127.0.0.1:1", params.protocolVersion(),
+                             0, config.genesisTimestamp());
+    HistoricalProjection projection;
+    const auto result = replay(directory, config, peer, manifest, &projection);
+    if (!result.loaded()) throw std::runtime_error(result.reason());
+    return projection;
+}
+
+RuntimeStateLoadResult RuntimeStateLoader::replay(
+    const NodeDataDirectoryConfig& directoryConfig, const config::GenesisConfig& genesisConfig,
+    const p2p::PeerInfo& localPeer, const NodeRuntimeManifest& manifest,
+    HistoricalProjection* projection) {
+    NodeRuntimeConfig runtimeConfig(genesisConfig, localPeer, genesisConfig.networkParameters().maxPeerCount());
+    runtimeConfig.m_historicalVerification = projection != nullptr;
     const NodeRuntimeStartResult start = NodeRuntimeFactory::startFromGenesis(runtimeConfig);
 
     if (!start.started()) {
@@ -260,7 +307,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectory(
     // the validator-set history has entries for that height, causing
     // NodeRuntime::isValid() to return false during artifact validation.
     const std::optional<consensus::ConsensusRoundState> recoveredRound =
-        consensus::ConsensusRecoveryStore::load(
+        projection ? std::nullopt : consensus::ConsensusRecoveryStore::load(
             directoryConfig.consensusRecoveryPath()
         );
 
@@ -472,6 +519,23 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectory(
             RuntimeStateLoadStatus::MANIFEST_MISMATCH,
             "Manifest latestStateRoot does not match rebuilt protocol state."
         );
+    }
+
+    if (projection) {
+        // Work on a private copy after every old root and QC has passed.
+        // There is no rewrite of old headers, signatures, IDs or files.
+        auto migrated = replayState.execution;
+        migrated.governance.activateTypedEncoding();
+        migrated.staking.activateTypedEncoding();
+        const auto domains = ProtocolDomainCodec::encodeState(migrated);
+        if (ProtocolDomainCodec::encodeState(ProtocolDomainCodec::decodeState(domains)) != domains) {
+            throw std::logic_error("Noncanonical typed state projection.");
+        }
+        projection->height = manifest.latestBlockHeight();
+        projection->historicalRoot = *computedStateRoot;
+        projection->typedRoot = core::StateRootCalculator::calculateProtocolStateRoot(
+            tipAccountState, domains).value();
+        return RuntimeStateLoadResult::loaded(runtime, manifest, loadedBlockCount, 0);
     }
 
     const std::uint64_t effectiveMinimumFeeRaw =

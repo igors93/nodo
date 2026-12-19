@@ -110,7 +110,6 @@ node::RuntimeStateLoadResult runtimeWithOneDelta(
     const economics::BurnRecord burn(
         nodo::test::testHash("per-record-audit-test"), 1, 0, "fee_pool",
         utils::Amount::fromRawUnits(100),
-        "fee burn",
         economics::BurnType::FEE_BURN
     );
 

@@ -10,31 +10,22 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace nodo::node {
 
-/*
- * GovernanceParameterTarget identifies which protocol parameter a governance
- * proposal is requesting to change.
- */
-enum class GovernanceParameterTarget {
-  EPOCH_DURATION_SECONDS,
-  MINIMUM_VALIDATOR_COUNT,
-  QUORUM_THRESHOLD_NUMERATOR,
-  QUORUM_THRESHOLD_DENOMINATOR,
-  MAX_TRANSACTIONS_PER_BLOCK,
-  MINIMUM_FEE_RAW,
-  TREASURY_ALLOCATION_BASIS_POINTS,
-  VALIDATOR_REWARD_BASIS_POINTS,
-  UNKNOWN
-};
+using GovernanceParameterTarget = core::GovernanceParameterTarget;
 
-std::string governanceParameterTargetToString(GovernanceParameterTarget target);
-GovernanceParameterTarget
-governanceParameterTargetFromString(const std::string &s);
+// Wire values for kind 320. Parameters, amounts, recipients and heights are
+// committed exactly once in the action and the decision/execution fields.
+enum class GovernanceOutcome : std::uint8_t {
+  NONE = 0, NO_QUORUM = 1, NOT_APPROVED = 2, TEXT_RECORDED = 3,
+  PARAMETER_QUEUED = 4, PARAMETER_APPLIED = 5, TREASURY_QUEUED = 6,
+  TREASURY_EXECUTED = 7, UNKNOWN_TARGET = 8, INVALID_VALUE = 9
+};
 
 /*
  * GovernanceParameterChange is an immutable audit record of one applied or
@@ -51,19 +42,19 @@ public:
 
   GovernanceParameterChange(crypto::Hash256 proposalId,
                             GovernanceParameterTarget target,
-                            std::string previousValue, std::string newValue,
+                            std::optional<std::uint64_t> previousValue, std::uint64_t newValue,
                             std::uint64_t effectiveAtHeight,
                             std::int64_t appliedAt);
 
   static GovernanceParameterChange pending(crypto::Hash256 proposalId,
                                            GovernanceParameterTarget target,
-                                           std::string newValue,
+                                           std::uint64_t newValue,
                                            std::uint64_t effectiveAtHeight);
 
   const crypto::Hash256&proposalId() const;
   GovernanceParameterTarget target() const;
-  const std::string &previousValue() const;
-  const std::string &newValue() const;
+  std::optional<std::uint64_t> previousValue() const;
+  std::uint64_t newValue() const;
   std::uint64_t effectiveAtHeight() const;
   std::int64_t appliedAt() const;
 
@@ -71,35 +62,26 @@ public:
   bool isValid() const;
   // Canonical bytes of every field, in declaration order.
   std::string encode() const;
+  std::string encodeHistorical() const;
 
 private:
   crypto::Hash256 m_proposalId;
   GovernanceParameterTarget m_target;
-  std::string m_previousValue;
-  std::string m_newValue;
+  std::optional<std::uint64_t> m_previousValue;
+  std::uint64_t m_newValue;
   std::uint64_t m_effectiveAtHeight;
   std::int64_t m_appliedAt; // 0 = pending (not yet applied)
 };
 
-enum class GovernanceExecutionStatus {
-  APPLIED,
-  PENDING,
-  REJECTED_UNKNOWN_TARGET,
-  REJECTED_INVALID_VALUE,
-  REJECTED_NOT_YET_EFFECTIVE
-};
-
-std::string governanceExecutionStatusToString(GovernanceExecutionStatus status);
-
-enum class GovernanceProposalStatus {
-  PENDING,
-  ACTIVE,
-  APPROVED,
-  REJECTED,
-  EXPIRED,
-  QUEUED_FOR_EXECUTION,
-  EXECUTED,
-  FAILED_EXECUTION
+enum class GovernanceProposalStatus : std::uint8_t {
+  PENDING = 0,
+  ACTIVE = 1,
+  APPROVED = 2,
+  REJECTED = 3,
+  EXPIRED = 4,
+  QUEUED_FOR_EXECUTION = 5,
+  EXECUTED = 6,
+  FAILED_EXECUTION = 7
 };
 
 std::string governanceProposalStatusToString(GovernanceProposalStatus status);
@@ -135,33 +117,6 @@ private:
   std::uint64_t m_totalEligibleWeight;
   bool m_quorumMet;
   bool m_approvalThresholdMet;
-};
-
-class GovernanceExecutionResult {
-public:
-  static GovernanceExecutionResult applied(GovernanceParameterChange change);
-  static GovernanceExecutionResult applied(std::string detail);
-  static GovernanceExecutionResult pending(crypto::Hash256 proposalId,
-                                           std::uint64_t effectiveAtHeight,
-                                           std::uint64_t currentHeight);
-  static GovernanceExecutionResult rejected(GovernanceExecutionStatus reason,
-                                            std::string detail);
-
-  GovernanceExecutionStatus status() const;
-  const std::string &detail() const;
-  bool isApplied() const;
-  bool isPending() const;
-  const GovernanceParameterChange &change() const;
-  std::string serialize() const;
-
-private:
-  GovernanceExecutionStatus m_status;
-  std::string m_detail;
-  GovernanceParameterChange m_change;
-
-  GovernanceExecutionResult(GovernanceExecutionStatus status,
-                            std::string detail,
-                            GovernanceParameterChange change);
 };
 
 /*
@@ -202,16 +157,7 @@ public:
   std::uint64_t proposalVotingEndHeight(const crypto::Hash256&proposalId) const;
   GovernanceProposalStatus proposalStatus(const crypto::Hash256&proposalId) const;
   GovernanceTallySnapshot tallyForProposal(const crypto::Hash256&proposalId) const;
-  std::string proposalDetail(const crypto::Hash256&proposalId) const;
-  std::string proposalVotes(const crypto::Hash256&proposalId) const;
-  std::string proposalExecutionDetail(const crypto::Hash256&proposalId) const;
-
-  /*
-   * GovernanceVoteInfo / GovernanceProposalSnapshot expose a proposal's raw
-   * data in structured form, so callers outside GovernanceExecutor (audit
-   * evidence builders, treasury execution) do not need to string-parse
-   * proposalDetail()/proposalVotes().
-   */
+  // Structured snapshots serve evidence builders, treasury execution, CLI and RPC.
   struct GovernanceVoteInfo {
     std::string validatorAddress;
     core::GovernanceVoteChoice choice = core::GovernanceVoteChoice::NO;
@@ -232,6 +178,8 @@ public:
     std::uint64_t totalEligibleWeight = 0;
     GovernanceProposalStatus status = GovernanceProposalStatus::PENDING;
     GovernanceTallySnapshot tally;
+    GovernanceOutcome outcome = GovernanceOutcome::NONE;
+    std::uint64_t treasuryExecutableAtHeight = 0;
     std::uint64_t decidedAtHeight = 0;
     std::int64_t decidedAt = 0;
     std::uint64_t executedAtHeight = 0;
@@ -247,8 +195,7 @@ public:
   /*
    * ProposalRecord is the byte-faithful counterpart to
    * GovernanceProposalSnapshot: it carries every field of the private
-   * ProposalState, including the two GovernanceProposalSnapshot does not
-   * expose (executionDetail, treasuryExecutableAtHeight). It exists solely so
+   * ProposalState, including the frozen tally. It exists solely so
    * GovernanceDomainCodec can save and exactly restore governance state
    * across encode/decode (e.g. fast-sync snapshot import), which
    * proposalSnapshot()'s display-oriented, dynamically-recomputed tally is
@@ -269,7 +216,7 @@ public:
     std::int64_t decidedAt = 0;
     std::uint64_t executedAtHeight = 0;
     std::int64_t executedAt = 0;
-    std::string executionDetail;
+    GovernanceOutcome outcome = GovernanceOutcome::NONE;
     std::uint64_t treasuryExecutableAtHeight = 0;
     utils::Amount treasuryBalanceBeforeExecution;
     std::vector<GovernanceVoteInfo> votes;
@@ -358,6 +305,7 @@ public:
   // Get the current effective value for a parameter target.
   // Returns empty string if no governance change has been applied for this
   // target.
+  std::optional<std::uint64_t> currentNumberForTarget(GovernanceParameterTarget target) const;
   std::string currentValueForTarget(GovernanceParameterTarget target) const;
 
   std::size_t activeProposalCount() const;
@@ -374,6 +322,10 @@ public:
   crypto::Hash256 digest() const;
   // Throws for anything but the canonical bytes of one governance state.
   static GovernanceExecutor decode(std::string_view bytes);
+  static GovernanceExecutor decodeHistorical(std::string_view bytes);
+  static GovernanceExecutor historical();
+  bool isHistorical() const { return m_historical; }
+  void activateTypedEncoding();
 
 private:
   struct VoteState {
@@ -397,7 +349,7 @@ private:
     std::int64_t decidedAt = 0;
     std::uint64_t executedAtHeight = 0;
     std::int64_t executedAt = 0;
-    std::string executionDetail;
+    GovernanceOutcome outcome = GovernanceOutcome::NONE;
     std::map<std::string, VoteState> votes;
 
     // Treasury-spend-only: the height at which a QUEUED_FOR_EXECUTION
@@ -411,8 +363,7 @@ private:
   std::vector<GovernanceParameterChange> m_pendingChanges;
   std::map<crypto::Hash256, ProposalState> m_proposals;
 
-  GovernanceExecutionResult
-  executeApprovedProposal(const crypto::Hash256&proposalId,
+  void executeApprovedProposal(const crypto::Hash256&proposalId,
                           ProposalState &proposal, std::uint64_t currentHeight,
                           std::int64_t now, core::AccountStateView *accounts);
 
@@ -424,10 +375,14 @@ private:
                         core::AccountStateView *accounts,
                         std::uint64_t treasuryTimelockBlocks);
 
-  static GovernanceParameterTarget
-  parseTarget(const core::GovernanceProposalPayload &payload);
-  static bool validateValue(GovernanceParameterTarget target,
-                            const std::string &value);
+  bool m_historical = false;
+  static GovernanceExecutor read(std::string_view bytes, bool historical);
+  static GovernanceExecutor restoreProfile(
+      std::vector<GovernanceParameterChange> applied,
+      std::vector<GovernanceParameterChange> pending,
+      const std::vector<ProposalRecord> &records, bool historical);
+  static bool validatePayload(const std::string &bytes, std::string &reason, bool historical);
+  static bool validateValue(GovernanceParameterTarget target, std::uint64_t value);
   static bool proposalCanExecuteAt(const ProposalState &proposal,
                                    std::uint64_t currentHeight);
 };

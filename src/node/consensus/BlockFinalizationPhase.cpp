@@ -49,19 +49,19 @@ BlockFinalizationPhaseResult BlockFinalizationPhase::tryFinalize(
     const core::ValidatorRegistry& finalizingValidatorSet =
         runtime.validatorSetHistory().setAt(blockIndex);
 
-    // Group PRECOMMIT votes by authenticated reasonHash so a minority of
-    // Byzantine votes with a conflicting reasonHash cannot stall QC assembly.
-    std::map<std::string, std::vector<ValidatorVoteRecord>> votesByReason;
+    // Group PRECOMMIT votes by authenticated reason so a minority of
+    // Byzantine votes with a conflicting reason cannot stall QC assembly.
+    std::map<VoteReason, std::vector<ValidatorVoteRecord>> votesByReason;
     for (const auto& v : allVotes) {
         if (v.decision() == ValidatorVoteDecision::PRECOMMIT) {
-            votesByReason[v.reasonHash()].push_back(v);
+            votesByReason[v.reason()].push_back(v);
         }
     }
 
     std::vector<ValidatorVoteRecord> certificateVotes;
     std::uint64_t bestGroupWeight = 0;
-    for (const auto& [reasonHash, groupVotes] : votesByReason) {
-        (void)reasonHash;
+    for (const auto& [reason, groupVotes] : votesByReason) {
+        (void)reason;
         std::set<std::string> seenAddresses;
         std::uint64_t groupWeight = 0;
         for (const auto& v : groupVotes) {

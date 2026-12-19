@@ -84,7 +84,7 @@ nodo::consensus::ValidatorVoteRecord makeVote(
         nodo::test::testHash("previous-hash"),
         1,
         decision,
-        "reason-hash",
+        nodo::consensus::VoteReason::forDecision(decision, false),
         createdAt,
         fakeSignatureBundle(publicKey, 'b')
     );

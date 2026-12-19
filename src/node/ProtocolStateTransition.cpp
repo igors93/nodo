@@ -103,10 +103,11 @@ ProtocolExecutionState ProtocolStateTransition::initialExecutionState(
         genesis.reason());
   }
 
-  StakingRegistry staking;
+  const bool historical = genesisConfig.networkParameters().isHistoricalReplay();
+  auto staking = historical ? StakingRegistry::historical() : StakingRegistry();
   seedGenesisStakeAccounts(staking, genesis.validatorRegistry());
 
-  return ProtocolExecutionState{GovernanceExecutor(),
+  return ProtocolExecutionState{historical ? GovernanceExecutor::historical() : GovernanceExecutor(),
                                 genesis.validatorRegistry(),
                                 consensus::ValidatorPenaltyLedger(),
                                 staking,
@@ -208,7 +209,10 @@ ProtocolStateTransition::contextFromReplayState(
     throw std::invalid_argument(
         "Cannot build protocol replay context from invalid account state.");
   }
-  if (!state.execution.validators.isValid() ||
+  const bool historical = genesisConfig.networkParameters().isHistoricalReplay();
+  if (state.execution.governance.isHistorical() != historical ||
+      state.execution.staking.isHistorical() != historical ||
+      !state.execution.validators.isValid() ||
       !state.execution.penaltyLedger.isValid() ||
       !state.validatorSetHistory.changesOnlyAtBoundaries(
           NODO_VALIDATOR_EPOCH_BLOCKS)) {
@@ -387,6 +391,12 @@ ProtocolReplayState ProtocolStateTransition::replayStateFromRuntime(
 
 void ProtocolStateTransition::applyReplayDomainsToRuntime(
     NodeRuntime &runtime, const ProtocolReplayState &state) {
+  const auto historical =
+      runtime.config().genesisConfig().networkParameters().isHistoricalReplay();
+  if (state.execution.governance.isHistorical() != historical ||
+      state.execution.staking.isHistorical() != historical) {
+    throw std::invalid_argument("Replay domains do not match the runtime profile.");
+  }
   runtime.mutableGovernanceExecutor() = state.execution.governance;
   runtime.mutableValidatorRegistry() = state.execution.validators;
   runtime.mutableValidatorPenaltyLedger() = state.execution.penaltyLedger;

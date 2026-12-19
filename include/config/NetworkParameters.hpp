@@ -126,8 +126,13 @@ public:
   static NetworkParameters developmentLocal();
   static NetworkParameters developmentSoak();
   static NetworkParameters testnetCandidate();
+  // A replay context can only be derived from a complete current profile.
+  // A peer or a genesis document cannot select historical consensus rules.
+  NetworkParameters historicalReplay() const;
+  bool isHistoricalReplay() const { return m_historicalReplay; }
 
 private:
+  bool m_historicalReplay = false;
   std::string m_chainId;
   std::string m_networkName;
   std::string m_protocolVersion;
@@ -180,20 +185,20 @@ public:
   BootstrapValidatorConfig(crypto::PublicKey validatorPublicKey,
                            std::uint64_t activationEpoch,
                            std::uint32_t bootstrapWeight,
-                           std::string metadataHash,
+                           std::string metadataId,
                            std::string ownerAddress,
                            std::string proofOfPossession);
 
   BootstrapValidatorConfig(const crypto::KeyPair &validatorKeyPair,
                            std::uint64_t activationEpoch,
                            std::uint32_t bootstrapWeight,
-                           std::string metadataHash,
+                           std::string metadataId,
                            std::string ownerAddress = "");
 
   const crypto::PublicKey &validatorPublicKey() const;
   std::uint64_t activationEpoch() const;
   std::uint32_t bootstrapWeight() const;
-  const std::string &metadataHash() const;
+  const std::string &metadataId() const;
   const std::string &ownerAddress() const;
   const std::string &proofOfPossession() const;
 
@@ -211,7 +216,7 @@ private:
   crypto::PublicKey m_validatorPublicKey;
   std::uint64_t m_activationEpoch;
   std::uint32_t m_bootstrapWeight;
-  std::string m_metadataHash;
+  std::string m_metadataId;
   std::string m_ownerAddress;
   std::string m_proofOfPossession;
   // Verified at construction and copied only with the immutable key/proof.

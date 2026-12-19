@@ -103,6 +103,16 @@ governance_submitExecution
 The five `governance_get*` methods require `proposalId`. The decision
 method returns the same data as the proposal lookup.
 
+Proposal, decision and execution results include the numeric `outcomeCode`
+from [GovernanceOutcome](../../include/node/GovernanceExecutor.hpp),
+`proposalType`, `decidedAtHeight`, `executedAtHeight` and `executedAt`.
+Parameter changes add `parameterTag`, `parameterValue` and
+`parameterEffectiveHeight`. Payments add `treasuryRecipient`,
+`treasuryAmountRaw` and `treasuryExecutableAtHeight`. Text motions add the
+32-byte `motionId` in lowercase hexadecimal. Use the structured fields
+for application logic. The [display text](../../src/node/GovernancePresentation.cpp)
+in `detail` and `votes` may change with UI wording.
+
 ## Staking methods
 
 ```text

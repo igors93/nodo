@@ -102,8 +102,7 @@ finalizedRecordFor(const core::Block &block,
       consensus::ValidatorVoteRecord::createVote(
           key.address().value(), key.publicKey(),
           key.privateKeyForSigningOnly(), block.index(), block.hash(),
-          block.previousHash(), 1, consensus::ValidatorVoteDecision::PRECOMMIT,
-          "finalized-artifact-gossip-test", kFinalizedAt - 1, provider);
+          block.previousHash(), 1, consensus::ValidatorVoteDecision::PRECOMMIT, kFinalizedAt - 1, provider);
   const consensus::QuorumCertificateBuildResult qc =
       consensus::QuorumCertificateBuilder::buildFromVotes(
           block.index(), block.hash(), block.previousHash(), 1, {vote},
@@ -154,7 +153,7 @@ std::string tamperSignature(const consensus::FinalizedBlockRecord &record,
       qc.blockIndex(), qc.blockHash(), qc.previousHash(), qc.round(),
       qc.requiredVotingWeight(), qc.totalVotingWeight(),
       qc.signedVotingWeight(), qc.validatorSetRoot(), qc.signerBitmap(),
-      qc.voteTimestamps(), qc.voteReasonHash(), replacementSignature);
+      qc.voteTimestamps(), qc.voteReason(), replacementSignature);
   return consensus::FinalizedBlockRecord(
              record.blockIndex(), record.blockHash(), record.previousHash(),
              record.round(), record.finalizedAt(), tamperedQc)

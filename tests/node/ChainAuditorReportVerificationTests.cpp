@@ -98,7 +98,7 @@ node::RuntimeStateLoadResult genesisLoadWithOneDelta() {
     const BurnRecord burn(
         nodo::test::testHash("burn-audit-test"), 1, 0, "fee_pool",
         Amount::fromRawUnits(burnAmount),
-        "fee burn", BurnType::FEE_BURN
+        BurnType::FEE_BURN
     );
     const SupplyDelta delta(
         1, nodo::test::testHash("test-block-hash-for-audit"), 0,

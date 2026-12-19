@@ -77,14 +77,11 @@ void testSupplyDomainRoundTrip() {
 void testBurnsDomainRoundTrip() {
   const std::vector<economics::BurnRecord> burns = {
       economics::BurnRecord(nodo::test::testHash("burn-b"), 10, 1, "addr-1",
-                            utils::Amount::fromRawUnits(500), "fee burn",
-                            economics::BurnType::FEE_BURN),
+                            utils::Amount::fromRawUnits(500), economics::BurnType::FEE_BURN),
       economics::BurnRecord(nodo::test::testHash("burn-a"), 20, 2, "addr-2",
-                            utils::Amount::fromRawUnits(750), "slash burn",
-                            economics::BurnType::SLASH_BURN),
+                            utils::Amount::fromRawUnits(750), economics::BurnType::SLASH_BURN),
       economics::BurnRecord(nodo::test::testHash("burn-c"), 30, 3, "addr-3",
                             utils::Amount::fromRawUnits(250),
-                            "voluntary burn",
                             economics::BurnType::VOLUNTARY_BURN)};
 
   const std::string encoded = node::BurnsDomainCodec::encode(burns);
@@ -153,7 +150,7 @@ node::StakingRegistry buildStakingFixture() {
 
   node::StakeLifecycleRecord record;
   record.recordId = nodo::test::testHash("lifecycle-1");
-  record.action = "deposit";
+  record.action = node::StakeAction::DEPOSIT;
   record.transactionId = nodo::test::testHash("tx-1");
   record.ownerAddress = "owner-1";
   record.validatorAddress = "validator-1";
@@ -161,7 +158,6 @@ node::StakingRegistry buildStakingFixture() {
   record.activeAfter = utils::Amount::fromRawUnits(1000);
   record.blockHeight = 10;
   record.activationHeight = 11;
-  record.reason = "initial deposit";
 
   return node::StakingRegistry::restore(
       std::move(accounts), {active, unbonding}, {record});
@@ -218,24 +214,23 @@ void testStakingDomainRoundTrip() {
 node::GovernanceExecutor buildGovernanceFixture() {
   std::vector<node::GovernanceParameterChange> applied = {
       node::GovernanceParameterChange(
-          nodo::test::testHash("proposal-applied"), node::GovernanceParameterTarget::MINIMUM_FEE_RAW,
-          "100", "250", 500, kTimestamp)};
+          nodo::test::testHash("proposal-executed"), node::GovernanceParameterTarget::MINIMUM_FEE_RAW,
+          std::nullopt, 250, 201, kTimestamp + 201)};
   std::vector<node::GovernanceParameterChange> pending = {
       node::GovernanceParameterChange::pending(
           nodo::test::testHash("proposal-pending"),
-          node::GovernanceParameterTarget::MINIMUM_VALIDATOR_COUNT, "5",
+          node::GovernanceParameterTarget::MINIMUM_VALIDATOR_COUNT, 5,
           900)};
 
   node::GovernanceExecutor::ProposalRecord parameterProposal;
   parameterProposal.proposalId = nodo::test::testHash("proposal-executed");
   parameterProposal.proposerAddress = "proposer-1";
   parameterProposal.payload = core::GovernanceProposalPayload::parameterChange(
-      "Lower fee", "Reduce the minimum transaction fee", "MINIMUM_FEE_RAW",
-      "250", 500);
+      nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 250, 201, 1, 99);
   parameterProposal.createdHeight = 100;
   parameterProposal.createdAt = kTimestamp;
   parameterProposal.votingStartHeight = 101;
-  parameterProposal.votingEndHeight = 200;
+  parameterProposal.votingEndHeight = 199;
   parameterProposal.totalEligibleWeight = 1000;
   parameterProposal.status = node::GovernanceProposalStatus::EXECUTED;
   parameterProposal.finalTally = node::GovernanceTallySnapshot(
@@ -244,9 +239,9 @@ node::GovernanceExecutor buildGovernanceFixture() {
   parameterProposal.decidedAt = kTimestamp + 200;
   parameterProposal.executedAtHeight = 201;
   parameterProposal.executedAt = kTimestamp + 201;
-  parameterProposal.executionDetail = "applied at height 201";
+  parameterProposal.outcome = node::GovernanceOutcome::PARAMETER_APPLIED;
   parameterProposal.votes = {
-      {"validator-a", core::GovernanceVoteChoice::YES, 400, 150,
+      {"validator-a", core::GovernanceVoteChoice::YES, 700, 150,
        kTimestamp + 150, nodo::test::testHash("tx-vote-a")},
       {"validator-b", core::GovernanceVoteChoice::NO, 100, 160,
        kTimestamp + 160, nodo::test::testHash("tx-vote-b")},
@@ -257,26 +252,34 @@ node::GovernanceExecutor buildGovernanceFixture() {
   treasuryProposal.proposalId = nodo::test::testHash("proposal-treasury");
   treasuryProposal.proposerAddress = "proposer-2";
   treasuryProposal.payload = core::GovernanceProposalPayload::treasurySpend(
-      "Fund grant", "Pay a community grant", "recipient-address", 5000);
+      "recipient-address", 5000, 1, 99);
   treasuryProposal.createdHeight = 300;
   treasuryProposal.createdAt = kTimestamp + 300;
   treasuryProposal.votingStartHeight = 301;
-  treasuryProposal.votingEndHeight = 400;
+  treasuryProposal.votingEndHeight = 399;
   treasuryProposal.totalEligibleWeight = 1000;
   treasuryProposal.status = node::GovernanceProposalStatus::QUEUED_FOR_EXECUTION;
   treasuryProposal.finalTally = node::GovernanceTallySnapshot(
       nodo::test::testHash("proposal-treasury"), 900, 0, 0, 900, 1000, true, true);
   treasuryProposal.decidedAtHeight = 400;
   treasuryProposal.decidedAt = kTimestamp + 400;
+  treasuryProposal.outcome = node::GovernanceOutcome::TREASURY_QUEUED;
   treasuryProposal.treasuryExecutableAtHeight = 500;
-  treasuryProposal.treasuryBalanceBeforeExecution =
-      utils::Amount::fromRawUnits(1'000'000);
   treasuryProposal.votes = {{"validator-a", core::GovernanceVoteChoice::YES,
                              900, 350, kTimestamp + 350, nodo::test::testHash("tx-vote-d")}};
 
+  auto queued = treasuryProposal;
+  queued.proposalId = pending.front().proposalId();
+  queued.payload = core::GovernanceProposalPayload::parameterChange(
+      core::GovernanceParameterTarget::MINIMUM_VALIDATOR_COUNT, 5, 900, 1, 99);
+  queued.outcome = node::GovernanceOutcome::PARAMETER_QUEUED;
+  queued.treasuryExecutableAtHeight = 0;
+  queued.finalTally = node::GovernanceTallySnapshot(
+      queued.proposalId, 900, 0, 0, 900, 1000, true, true);
+  queued.votes.front().transactionId = nodo::test::testHash("tx-vote-e");
   return node::GovernanceExecutor::restore(
       std::move(applied), std::move(pending),
-      {parameterProposal, treasuryProposal});
+      {parameterProposal, treasuryProposal, queued});
 }
 
 void testGovernanceDomainRoundTrip() {
@@ -294,17 +297,30 @@ void testGovernanceDomainRoundTrip() {
 
   const std::vector<node::GovernanceExecutor::ProposalRecord> proposals =
       decoded.allProposalRecords();
-  require(proposals.size() == 2,
+  require(proposals.size() == 3,
           "governance round-trip must preserve every proposal");
+
+  for (const auto &changes : {
+           std::vector<node::GovernanceParameterChange>{},
+           std::vector<node::GovernanceParameterChange>{node::GovernanceParameterChange::pending(
+               decoded.pendingChanges().front().proposalId(),
+               node::GovernanceParameterTarget::MINIMUM_VALIDATOR_COUNT, 6, 900)}}) {
+    bool rejected = false;
+    try {
+      (void)node::GovernanceExecutor::restore(decoded.appliedChanges(), changes, proposals);
+    } catch (const std::invalid_argument &) {
+      rejected = true;
+    }
+    require(rejected, "missing or altered approved action must be rejected");
+  }
 
   bool foundExecuted = false;
   bool foundTreasury = false;
   for (const auto &proposal : proposals) {
     if (proposal.proposalId == nodo::test::testHash("proposal-executed")) {
       foundExecuted = true;
-      require(proposal.executionDetail == "applied at height 201",
-              "executionDetail must survive round-trip (dropped by the old "
-              "text serialize())");
+      require(proposal.outcome == node::GovernanceOutcome::PARAMETER_APPLIED,
+              "typed outcome must survive a round trip");
       require(proposal.executedAt == kTimestamp + 201,
               "executedAt must survive round-trip (dropped by the old text "
               "serialize())");
@@ -325,7 +341,7 @@ void testGovernanceDomainRoundTrip() {
       require(proposal.treasuryExecutableAtHeight == 500,
               "treasuryExecutableAtHeight must survive round-trip (absent "
               "from the old text serialize())");
-      require(proposal.treasuryBalanceBeforeExecution.rawUnits() == 1'000'000,
+      require(proposal.treasuryBalanceBeforeExecution.rawUnits() == 0,
               "treasuryBalanceBeforeExecution must survive round-trip");
     }
   }
@@ -514,8 +530,7 @@ void testProtocolDomainCodecFullStateRoundTrip() {
   state.supply = utils::Amount::fromRawUnits(987654321);
   state.burns = {economics::BurnRecord(
       nodo::test::testHash("full-state-burn"), 5, 0, "addr-full",
-      utils::Amount::fromRawUnits(42), "fee burn",
-      economics::BurnType::FEE_BURN)};
+      utils::Amount::fromRawUnits(42), economics::BurnType::FEE_BURN)};
 
   const std::map<std::string, std::string> domains =
       node::ProtocolDomainCodec::encodeState(state);

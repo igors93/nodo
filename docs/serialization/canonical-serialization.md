@@ -57,10 +57,45 @@ schemas reserve space even for absent fields.
 | `02` | 32-byte object ID |
 | `00` | Length-prefixed development label. An address or canonical hex digest encoded this way is rejected. |
 
-Some text still affects authenticated runtime data. For example,
-[GovernanceExecutor](../../src/node/GovernanceExecutor.cpp) produces
-descriptions that enter state. Treat changes to such text as potentially
-consensus-sensitive (roadmap 2.12).
+Protocol identifiers, fixed domain separators and frozen compatibility
+tokens have exact wire bytes. Human-readable descriptions of governance
+outcomes do not enter the current runtime state.
+
+### Governance and staking encodings
+
+The [current proposal payload](../../src/core/TransactionPayload.cpp)
+(kind 321) begins with a `u8` variant and six `u64` fields in order, starting with
+start delay, voting period, quorum numerator and denominator, approval
+numerator and denominator. Exactly one variant follows.
+
+| Variant | Additional fields in wire order |
+| --- | --- |
+| 0, parameter change | `u8` target, `u64` new value, `u64` effective height |
+| 1, treasury spend | Account reference, `i64` raw amount |
+| 2, motion | 32-byte motion commitment |
+
+Changing the motion commitment changes what validators vote on. A
+display title or localized explanation is outside the payload.
+[Governance state](../../src/node/GovernanceExecutor.cpp) (kind 320)
+commits the proposal, status, tally, heights, times, balance, votes and
+a single `u8` outcome code. The [code table](../../include/node/GovernanceExecutor.hpp)
+assigns 0–9. Decoding checks that the outcome agrees with the record.
+Parameter changes use a presence bit for the previous `u64` value and
+a required `u64` new value. [Staking state](../../src/node/StakingRegistry.cpp)
+(kind 322) commits a `u8` action and structured event fields, including
+the previous validator account on key rotation.
+
+[Burn records](../../src/economics/BurnRecord.cpp) preserve an older
+length-prefixed token followed by a `u8` type. Types 0–4 determine the
+exact tokens `fee burn`, `slash burn`, `voluntary burn`,
+`governance deposit burn` and `penalty burn`, respectively. Binary and
+saved-artifact readers reject a token inconsistent with its type.
+
+The [archive registry digest](../../src/archive/ArchiveProvider.cpp)
+maps the removal code to an empty token for an active or pending provider,
+`signed an invalid archival proof` for invalid proof, and
+`persistently failed archival challenges` for repeated failure. These
+compatibility bytes are fixed independently of the display language.
 
 ## Domain-separated hashing and signing
 
@@ -86,9 +121,32 @@ The hash prefix alone cannot identify the protocol. In particular,
   raw child digests and commits a `u32` count at the root. See also the
   [sparse account and stake trees](../architecture/incremental-state-commitment.md).
 - Runtime [aggregate votes](../../src/consensus/ValidatorVoteRecord.cpp)
-  sign the height, optional block and parent IDs, round, decision, reason
+  sign the height, optional block and parent IDs, round, decision, reason identifier
   and timestamp. Their shared signing payload omits the chain ID and
   genesis hash required in V1 votes.
+
+### Wire identifiers
+
+The vote and QC reason is an authenticated protocol token. Runtime signers
+derive it from the step and target presence. A block PREVOTE uses
+`runtime-block-pipeline-prevote`, a block PRECOMMIT uses
+`runtime-block-pipeline-precommit`, and both nil steps use `nil`. The
+phase byte remains 2 or 3 respectively. Only the optional hash fields
+select a target. Current vote admission, evidence verification, QC assembly
+and QC verification enforce this mapping even when the BLS signature over
+a different token is authentic. The binary decoders and raw preimage
+helpers preserve the exact reason bytes so the pinned historical reader
+can verify old signatures under `VoteProfile::HISTORICAL`. These helpers
+neither sign nor confer validity. The current signer derives the token
+internally.
+
+[Validator registration and rotation](../../include/core/TransactionPayload.hpp)
+carry `ValidatorMetadataId` and, for rotation, `RotationReasonId`. Each is
+a length-prefixed nonempty ASCII identifier of at most 256 bytes using
+letters, digits, underscore, hyphen, period and colon. The genesis document
+retains its historical field name `metadataHash`. No digest conversion or
+localized annotation occurs in those fields. Changing an identifier changes
+the authenticated request.
 
 ## Proposal signatures and evidence
 
@@ -115,8 +173,21 @@ proposed value. Contextual checks remain incomplete (roadmap 2.13).
 [ProtocolVersion.hpp](../../include/config/ProtocolVersion.hpp) defines the
 wire version and records prior compatibility breaks. The runtime binary
 profile began with `nodo/0.12`. Fixed-size proposal commitments changed the
-wire version to `nodo/0.13` and the directory schema to 4. Binary prefix
-version 0 stayed the same. See [Storage and reload](../architecture/storage-and-reload.md)
+wire version to `nodo/0.13` and the directory schema to 4. The current
+`nodo/0.14` uses [directory schema 5](../../src/storage/StorageSchemaVersion.cpp)
+and the typed records above. Binary prefix version 0 stayed the same.
+
+[Historical verification](../../src/node/RuntimeStateLoader.cpp) requires
+a pinned genesis and tip for an intact schema-4 history. It replays
+proposal kind 297, governance state kind 291 and staking state kind 290
+with the historical bytes, checks the old roots, and computes a separate
+typed root from the verified state. This read-only projection preserves
+the original signatures and block IDs. It cannot authorize a new tip or
+enable live admission of historical payloads. Readers select the profile
+from the verified chain context. They never retry with a different codec
+after a decode failure.
+
+See [Storage and reload](../architecture/storage-and-reload.md)
 for compatibility checks and the limits of `storage migrate`.
 
 ## Normative V1 binary format
@@ -127,7 +198,8 @@ Ed25519 signatures, a 721-byte signed proposal header (kind 15) and
 1,459-byte double-proposal evidence (kind 9). Every proposal carries the
 [exact parent certificate](../spec/adr-0008-canonical-binary.md#the-exact-parent-certificate),
 and the block ID is stable across rounds. The live block pipeline and replay
-use the runtime profile. V1 activation remains open in roadmap item 2.1.
+use the runtime profile. Item 2.1 provides isolated V1 verification.
+Signing and advertisement remain disabled pending the activation gates.
 
 The [V1 vector guide](../spec/vectors-v1.md) covers
 [object bytes](../spec/v1-object-vectors.json),

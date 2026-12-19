@@ -1,33 +1,54 @@
 #ifndef NODO_CRYPTO_OUT_OF_PROCESS_SIGNER_HPP
 #define NODO_CRYPTO_OUT_OF_PROCESS_SIGNER_HPP
 
-#include "crypto/KeyEncryptionService.hpp"
+#include "consensus/ValidatorVoteRecord.hpp"
+#include "crypto/Hash256.hpp"
 #include "crypto/PrivateKey.hpp"
 #include "crypto/PublicKey.hpp"
+#include "crypto/SignatureBundle.hpp"
 
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 
+namespace nodo::consensus {
+struct SignedProposalHeader;
+}
+
 namespace nodo::crypto {
 
-struct SignatureRequest {
-    uint64_t height;
-    uint32_t round;
-    std::string proposalHash;
-    std::string payloadToSign;
+// The signer derives the domain, vote reason, preimage and target from one
+// typed request. A nil target still has a specific PREVOTE or PRECOMMIT step.
+struct ValidatorVoteRequest {
+    std::uint64_t height;
+    consensus::VoteBlockHash blockHash;
+    consensus::VoteBlockHash previousHash;
+    std::uint64_t round;
+    consensus::ValidatorVoteDecision decision;
+    std::int64_t createdAt;
+
+    std::string signingPayload(const PublicKey& key) const;
+};
+
+struct SigningWatermark {
+    std::uint64_t height = 0;
+    std::uint64_t round = 0;
+    std::optional<Hash256> target;
+    // Non-empty V1 slots lack a signed digest. Only a higher coordinate
+    // can advance such a slot, even if the block ID has not changed.
+    std::optional<Hash256> digest;
+    bool operator==(const SigningWatermark&) const = default;
 };
 
 // Persistent metadata only. Decoding never opens a key or requests a signature.
 struct SignerWatermarks {
-    std::uint64_t proposalHeight = 0;
-    std::uint32_t proposalRound = 0;
-    std::string proposalHash;
-    std::uint64_t voteHeight = 0;
-    std::uint32_t voteRound = 0;
-    std::string voteHash;
+    std::optional<Hash256> validatorKeyId;
+    SigningWatermark proposal;
+    SigningWatermark prevote;
+    SigningWatermark precommit;
 
     static SignerWatermarks fromFileContents(const std::string& contents);
     std::string toFileContents() const;
@@ -44,32 +65,28 @@ public:
         bool inMemoryTestMode = false
     );
 
-    bool signBlockProposal(const SignatureRequest& request, std::string& signatureOut);
-    bool signVote(const SignatureRequest& request, std::string& signatureOut);
+    bool signBlockProposal(const consensus::SignedProposalHeader& proposal,
+                           SignatureBundle& signatureOut);
+    bool signVote(const ValidatorVoteRequest& vote, SignatureBundle& signatureOut);
 
     const std::string& validatorAddress() const;
     const PublicKey& validatorPublicKey() const;
 
 private:
     std::string m_keyId;
-    // Decrypted once into secure memory; wiped when the signer is destroyed.
     PrivateKey m_privateKey;
     std::string m_validatorAddress;
     PublicKey m_validatorPublicKey;
     std::filesystem::path m_stateFile;
     mutable std::mutex m_mutex;
-
-    uint64_t m_lastSignedProposalHeight{0};
-    uint32_t m_lastSignedProposalRound{0};
-    std::string m_lastSignedProposalHash;
-
-    uint64_t m_lastSignedVoteHeight{0};
-    uint32_t m_lastSignedVoteRound{0};
-    std::string m_lastSignedVoteHash;
+    SignerWatermarks m_state;
+    bool m_storageFailed = false;
 
     bool decryptKey(const std::string& envelope, std::string_view password);
-    bool loadSigningState();
-    bool persistSigningState() const;
+    void loadSigningState();
+    bool signAndPersist(SigningWatermark& slot, SigningWatermark next,
+                        const std::string& payload, SigningDomain domain,
+                        SignatureBundle& signatureOut);
 };
 
 } // namespace nodo::crypto

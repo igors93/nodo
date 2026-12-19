@@ -911,7 +911,7 @@ void testRejectsFinalizedBlockWithDuplicateVote() {
         pipeline.certificate().validatorSetRoot(),
         std::move(tamperedBitmap),
         pipeline.certificate().voteTimestamps(),
-        pipeline.certificate().voteReasonHash(),
+        pipeline.certificate().voteReason(),
         pipeline.certificate().aggregateSignature()
     );
     const std::string originalQcEncoded = pipeline.certificate().encode();

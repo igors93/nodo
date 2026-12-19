@@ -1,11 +1,26 @@
 #include "crypto/Signer.hpp"
+
+#include "consensus/SignedProposalHeader.hpp"
 #include "crypto/OutofProcessSigner.hpp"
 
-#include <limits>
 #include <stdexcept>
 #include <utility>
 
 namespace nodo::crypto {
+namespace {
+
+void verifyReply(const SignatureBundle &reply, const std::string &payload,
+                 SigningDomain domain, const PublicKey &expected,
+                 const SignatureProvider &provider) {
+  const auto &signatures = reply.signatures();
+  if (signatures.size() != 1 || signatures.front().publicKey() != expected ||
+      signatures.front().domain() != domain ||
+      !provider.verify(payload, signatures.front()).success()) {
+    throw std::runtime_error("Invalid external validator signature.");
+  }
+}
+
+} // namespace
 
 Signer::Signer(KeyPair keyPair, const SignatureProvider &provider)
     : m_keyPair(std::move(keyPair)), m_provider(&provider) {
@@ -13,14 +28,16 @@ Signer::Signer(KeyPair keyPair, const SignatureProvider &provider)
     throw std::invalid_argument("Signer requires a valid KeyPair.");
   }
 
-  if (m_provider == nullptr ||
-      m_provider->algorithm() != m_keyPair.algorithm()) {
+  if (m_provider->algorithm() != m_keyPair.algorithm()) {
     throw std::invalid_argument(
         "Signer provider does not match KeyPair algorithm.");
   }
 }
 
 void Signer::setOutofProcessSigner(OutofProcessSigner *oopSigner) {
+  if (oopSigner && oopSigner->validatorPublicKey() != m_keyPair.publicKey()) {
+    throw std::invalid_argument("External signer key does not match validator.");
+  }
   m_oopSigner = oopSigner;
 }
 
@@ -36,68 +53,48 @@ core::Transaction Signer::signTransaction(core::Transaction transaction) const {
   return transaction;
 }
 
-crypto::SignatureBundle Signer::signValidatorPayload(
-    const std::string &payload, std::uint64_t height, std::uint64_t round,
-    const std::string &proposalHash, SigningDomain domain) const {
-  if (payload.empty() || height == 0 ||
-      round > static_cast<std::uint64_t>(
-                  std::numeric_limits<std::uint32_t>::max()) ||
-      proposalHash.empty()) {
-    throw std::invalid_argument(
-        "Validator signing payload request is invalid.");
+SignatureBundle Signer::signValidatorProposal(
+    const consensus::SignedProposalHeader &proposal) const {
+  if (!proposal.signature.empty() || !proposal.hasValidSigningFields() ||
+      proposal.proposerAddress != address() ||
+      m_keyPair.algorithm() != CryptoAlgorithm::BLS12_381) {
+    throw std::invalid_argument("Invalid validator proposal request.");
   }
-
-  if (m_oopSigner != nullptr) {
-    crypto::SignatureRequest req{height, static_cast<std::uint32_t>(round),
-                                 proposalHash, payload};
-    std::string sigHex;
-    bool signedOk = false;
-    if (domain == SigningDomain::VALIDATOR_BLOCK_PROPOSAL) {
-      signedOk = m_oopSigner->signBlockProposal(req, sigHex);
-    } else if (domain == SigningDomain::VALIDATOR_VOTE) {
-      signedOk = m_oopSigner->signVote(req, sigHex);
-    } else {
-      throw std::invalid_argument(
-          "Unsupported external validator signing domain.");
-    }
-    if (!signedOk) {
-      throw std::runtime_error(
-          "External validator signer rejected signing request.");
-    }
-    crypto::Signature signature(crypto::CryptoSuiteId::NODO_CRYPTO_SUITE_V1,
-                                domain, m_keyPair.publicKey().algorithm(),
-                                m_keyPair.publicKey(), sigHex);
-    crypto::SignatureBundle bundle;
-    bundle.addSignature(signature);
-    return bundle;
+  const auto payload = proposal.signingPayload();
+  constexpr auto domain = SigningDomain::VALIDATOR_BLOCK_PROPOSAL;
+  if (!m_oopSigner) {
+    return m_keyPair.sign(payload, *m_provider, domain);
   }
-
-  return m_keyPair.sign(payload, *m_provider, domain);
+  SignatureBundle bundle;
+  if (!m_oopSigner->signBlockProposal(proposal, bundle)) {
+    throw std::runtime_error("External signer rejected proposal.");
+  }
+  verifyReply(bundle, payload, domain, m_keyPair.publicKey(), *m_provider);
+  return bundle;
 }
 
 consensus::ValidatorVoteRecord Signer::signValidatorVote(
     std::uint64_t blockIndex, const consensus::VoteBlockHash &blockHash,
     const consensus::VoteBlockHash &previousHash, std::uint64_t round,
-    consensus::ValidatorVoteDecision decision, const std::string &reasonHash,
-    std::int64_t createdAt) const {
+    consensus::ValidatorVoteDecision decision, std::int64_t createdAt) const {
+  const ValidatorVoteRequest vote{
+      blockIndex, blockHash, previousHash, round, decision, createdAt};
+  const auto payload = vote.signingPayload(m_keyPair.publicKey());
+  constexpr auto domain = SigningDomain::VALIDATOR_VOTE;
+  SignatureBundle bundle;
   if (m_oopSigner) {
-    std::string payload = consensus::ValidatorVoteRecord::buildSigningPayload(
-        address(), m_keyPair.publicKey(), blockIndex, blockHash, previousHash,
-        round, decision, reasonHash, createdAt);
-    crypto::SignatureBundle bundle =
-        signValidatorPayload(payload, blockIndex, round,
-                             consensus::voteBlockHashToText(blockHash),
-                             SigningDomain::VALIDATOR_VOTE);
-
-    return consensus::ValidatorVoteRecord(
-        address(), m_keyPair.publicKey(), blockIndex, blockHash, previousHash,
-        round, decision, reasonHash, createdAt, bundle);
+    if (!m_oopSigner->signVote(vote, bundle)) {
+      throw std::runtime_error("External signer rejected vote.");
+    }
+    verifyReply(bundle, payload, domain, m_keyPair.publicKey(), *m_provider);
+  } else {
+    bundle = m_keyPair.sign(payload, *m_provider, domain);
   }
 
-  return consensus::ValidatorVoteRecord::createVote(
-      address(), m_keyPair.publicKey(), m_keyPair.privateKeyForSigningOnly(),
-      blockIndex, blockHash, previousHash, round, decision, reasonHash,
-      createdAt, *m_provider);
+  return consensus::ValidatorVoteRecord(
+      address(), m_keyPair.publicKey(), blockIndex, blockHash, previousHash,
+      round, decision, consensus::VoteReason::forDecision(decision, !blockHash),
+      createdAt, std::move(bundle));
 }
 
 } // namespace nodo::crypto

@@ -1,7 +1,6 @@
 #include "economics/BurnRecord.hpp"
 #include "serialization/ObjectCodec.hpp"
 
-#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -33,7 +32,6 @@ BurnRecord::BurnRecord()
       m_epoch(0),
       m_sourceAddress(""),
       m_amount(utils::Amount::fromRawUnits(0)),
-      m_reason(""),
       m_burnType(BurnType::FEE_BURN) {}
 
 BurnRecord::BurnRecord(
@@ -42,7 +40,6 @@ BurnRecord::BurnRecord(
     std::uint64_t epoch,
     std::string sourceAddress,
     utils::Amount amount,
-    std::string reason,
     BurnType burnType
 )
     : m_burnId(std::move(burnId)),
@@ -50,7 +47,6 @@ BurnRecord::BurnRecord(
       m_epoch(epoch),
       m_sourceAddress(std::move(sourceAddress)),
       m_amount(amount),
-      m_reason(std::move(reason)),
       m_burnType(burnType) {}
 
 const crypto::Hash256& BurnRecord::burnId() const { return m_burnId; }
@@ -58,8 +54,19 @@ std::uint64_t BurnRecord::blockHeight() const { return m_blockHeight; }
 std::uint64_t BurnRecord::epoch() const { return m_epoch; }
 const std::string& BurnRecord::sourceAddress() const { return m_sourceAddress; }
 utils::Amount BurnRecord::amount() const { return m_amount; }
-const std::string& BurnRecord::reason() const { return m_reason; }
 BurnType BurnRecord::burnType() const { return m_burnType; }
+
+std::string_view BurnRecord::wireReason() const {
+    // Frozen binary-profile tokens. Changing these bytes requires a fork.
+    switch (m_burnType) {
+        case BurnType::FEE_BURN:                return "fee burn";
+        case BurnType::SLASH_BURN:              return "slash burn";
+        case BurnType::VOLUNTARY_BURN:          return "voluntary burn";
+        case BurnType::GOVERNANCE_DEPOSIT_BURN: return "governance deposit burn";
+        case BurnType::PENALTY_BURN:            return "penalty burn";
+    }
+    throw std::invalid_argument("Unknown burn type.");
+}
 
 bool BurnRecord::isValid() const {
     return rejectionReason().empty();
@@ -76,8 +83,8 @@ std::string BurnRecord::rejectionReason() const {
         return "BurnRecord rejected: amount must be positive, got " +
                std::to_string(m_amount.rawUnits()) + ".";
     }
-    if (m_reason.empty()) {
-        return "BurnRecord rejected: reason is empty.";
+    if (m_burnType > BurnType::PENALTY_BURN) {
+        return "BurnRecord rejected: burn type is unknown.";
     }
     return "";
 }
@@ -90,7 +97,7 @@ std::string BurnRecord::encode() const {
   writer.writeUInt64(m_epoch);
   serialization::writeAccount(writer, m_sourceAddress);
   writer.writeInt64(m_amount.rawUnits());
-  writer.writeString(m_reason);
+  writer.writeString(wireReason());
   writer.writeUInt8(static_cast<std::uint8_t>(m_burnType));
   return writer.byteString();
 }
@@ -108,8 +115,8 @@ BurnRecord BurnRecord::decode(std::string_view bytes) {
   const BurnType burnType =
       serialization::readEnum(reader, BurnType::PENALTY_BURN);
   reader.requireFullyConsumed();
-  BurnRecord value(burnId, blockHeight, epoch, std::move(sourceAddress), amount, std::move(reason), burnType);
-  if (!value.isValid()) {
+  BurnRecord value(burnId, blockHeight, epoch, std::move(sourceAddress), amount, burnType);
+  if (!value.isValid() || value.wireReason() != reason) {
     throw std::invalid_argument("Encoded BurnRecord is invalid.");
   }
   return value;

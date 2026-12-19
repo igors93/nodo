@@ -164,7 +164,7 @@ voteFor(const ValidatorFixture &validator, const core::Block &block,
   return consensus::ValidatorVoteRecord::createVote(
       validator.keyPair.address().value(), validator.keyPair.publicKey(),
       validator.keyPair.privateKeyForSigningOnly(), block.index(), block.hash(),
-      block.previousHash(), round, decision, "nil", timestamp, provider);
+      block.previousHash(), round, decision, timestamp, provider);
 }
 
 // A vote that *claims* to be `validator` (correct, self-consistent address +
@@ -184,12 +184,11 @@ forgedVoteFor(const ValidatorFixture &validator, const core::Block &block,
       consensus::ValidatorVoteRecord::createVote(
           decoy.address().value(), decoy.publicKey(),
           decoy.privateKeyForSigningOnly(), block.index(), block.hash(),
-          block.previousHash(), round, consensus::ValidatorVoteDecision::PREVOTE,
-          "nil", timestamp, provider);
+          block.previousHash(), round, consensus::ValidatorVoteDecision::PREVOTE, timestamp, provider);
   return consensus::ValidatorVoteRecord(
       validator.keyPair.address().value(), validator.keyPair.publicKey(),
       block.index(), block.hash(), block.previousHash(), round,
-      consensus::ValidatorVoteDecision::PREVOTE, "nil", timestamp,
+      consensus::ValidatorVoteDecision::PREVOTE, nodo::consensus::VoteReason::prevote(), timestamp,
       decoyVote.signatureBundle());
 }
 
@@ -206,7 +205,7 @@ consensus::QuorumCertificate buildQCForTarget(
     const auto &key = validator.keyPair;
     votes.push_back(consensus::ValidatorVoteRecord::createVote(
         key.address().value(), key.publicKey(), key.privateKeyForSigningOnly(),
-        height, hash, parent, round, decision, "nil", voteTimestamp, provider));
+        height, hash, parent, round, decision, voteTimestamp, provider));
   }
   const auto result = consensus::QuorumCertificateBuilder::buildFromVotes(
       height, hash, parent, round, votes,
@@ -357,7 +356,7 @@ void testPermitsUnlockTable() {
   const consensus::QuorumCertificate underweightQc(
       blockA.index(), blockA.hash(), blockA.previousHash(), 2, requiredWeight,
       totalWeight, oneVoterWeight, registry.validatorSetRoot(),
-      {0x01}, {singleVote.createdAt()}, singleVote.reasonHash(),
+      {0x01}, {singleVote.createdAt()}, singleVote.reason(),
       singleVote.signatureBundle().signatures().front().signatureHex(),
       consensus::ValidatorVoteDecision::PREVOTE);
   require(!underweightQc.isStructurallyValid(),
@@ -410,7 +409,7 @@ void testPermitsUnlockTable() {
   const consensus::QuorumCertificate forgedQc(
       blockA.index(), blockA.hash(), blockA.previousHash(), 2, requiredWeight,
       totalWeight, totalWeight, registry.validatorSetRoot(), allBitmap,
-      forgedTimes, "nil", forgedAggSig, consensus::ValidatorVoteDecision::PREVOTE);
+      forgedTimes, nodo::consensus::VoteReason::prevote(), forgedAggSig, consensus::ValidatorVoteDecision::PREVOTE);
   require(forgedQc.isStructurallyValid(),
           "a QC with a forged-but-consistent aggregate signature must still be "
           "structurally well-formed");
@@ -546,7 +545,7 @@ void testAttachedPrevoteAtIngress(bool locked) {
       valid.blockIndex(), valid.blockHash(), valid.previousHash(), valid.round(),
       valid.requiredVotingWeight(), valid.totalVotingWeight(),
       valid.signedVotingWeight(), valid.validatorSetRoot(), valid.signerBitmap(),
-      valid.voteTimestamps(), valid.voteReasonHash(),
+      valid.voteTimestamps(), valid.voteReason(),
       wrongValue.aggregateSignature(), step);
   const auto submit = [&](const QC &qc, bool accept) {
     const auto proposal = Proposal::sign(

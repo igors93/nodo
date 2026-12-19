@@ -1,0 +1,4 @@
+NODO_STORAGE_SCHEMA_VERSION_V1
+schemaId=NODO_NODE_DATA_DIRECTORY
+version=4
+minimumCompatibleVersion=4

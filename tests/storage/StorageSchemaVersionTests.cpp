@@ -97,6 +97,29 @@ void testRejectsUnknownFutureSchemaVersion() {
   clean(path);
 }
 
+void testRejectsPreGovernanceDirectoriesAndFalseFloors() {
+  const auto path = tempPath("old-governance");
+  clean(path);
+  std::filesystem::create_directories(path);
+  const auto marker = StorageSchemaVersionFile::pathForRoot(path);
+  const auto current = StorageSchemaVersion::currentNodeDataDirectoryVersion();
+  const auto floor = StorageSchemaVersion::minimumSupportedNodeDataDirectoryVersion();
+  requireCondition(current >= 5 && floor >= 5, "Typed state requires schema 5 or later");
+  for (const auto &schema : {
+           StorageSchemaVersion(StorageSchemaVersion::nodeDataDirectorySchemaId(), 4, 4),
+           StorageSchemaVersion(StorageSchemaVersion::nodeDataDirectorySchemaId(), current, 4)}) {
+    writeFile(marker, schema.toFileContents());
+    const auto result = StorageSchemaVersionFile::validateNodeDataDirectoryRoot(path);
+    const auto expected = schema.version() < floor
+                              ? StorageSchemaValidationStatus::DOWNGRADE_REJECTED
+                              : StorageSchemaValidationStatus::UNSUPPORTED_VERSION;
+    requireCondition(!result.accepted() && result.status() == expected &&
+                         !schema.isSupportedNodeDataDirectoryVersion(),
+                     "Reject schema 4 and any claim of wire-compatible old state");
+  }
+  clean(path);
+}
+
 } // namespace
 
 int main() {
@@ -104,6 +127,7 @@ int main() {
     testWritesAndLoadsCurrentNodeDataDirectorySchema();
     testRejectsMissingSchemaVersionFile();
     testRejectsUnknownFutureSchemaVersion();
+    testRejectsPreGovernanceDirectoriesAndFalseFloors();
 
     std::cout << "Nodo storage schema version tests passed.\n";
     return 0;

@@ -60,7 +60,7 @@ evidenceFor(const crypto::KeyPair &key,
         key.address().value(), key.publicKey(), key.privateKeyForSigningOnly(),
         1, nodo::test::testHash(blockHash),
         nodo::test::testHash("previous-block"), 1,
-        consensus::ValidatorVoteDecision::PRECOMMIT, "audit-test",
+        consensus::ValidatorVoteDecision::PRECOMMIT,
         kTimestamp + 1, provider);
   };
   return consensus::DoubleVoteEvidence(makeVote("block-a"), makeVote("block-b"),

@@ -60,7 +60,7 @@ nodo::economics::BurnRecord makeBurn(
     return nodo::economics::BurnRecord(
         nodo::test::testHash(burnId), blockHeight, 1, "nodo1sender001",
         nodo::utils::Amount::fromRawUnits(rawUnits),
-        "fee", nodo::economics::BurnType::FEE_BURN
+        nodo::economics::BurnType::FEE_BURN
     );
 }
 

@@ -187,7 +187,7 @@ void testGateRejectsSupplyDeltaWithMismatchedBlockHash() {
             nodo::test::testHash("burn-mismatch"), 5, 2,  // epoch=2, but delta epoch=1 â†’ mismatch
             "nodo_fee_pool",
             Amount::fromRawUnits(50),
-            "fee", nodo::economics::BurnType::FEE_BURN
+            nodo::economics::BurnType::FEE_BURN
         )}
     );
     assert(!mismatchedDelta.isValid());  // delta itself is invalid (epoch mismatch)

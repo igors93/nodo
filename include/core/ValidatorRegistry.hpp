@@ -48,20 +48,20 @@ public:
   ValidatorRegistrationRecord(std::string validatorAddress,
                               crypto::PublicKey validatorPublicKey,
                               std::uint64_t activationEpoch,
-                              std::string metadataHash,
+                              std::string metadataId,
                               std::int64_t registeredAt,
                               std::string proofOfPossession);
 
   ValidatorRegistrationRecord(std::string validatorAddress,
                               const crypto::KeyPair &validatorKeyPair,
                               std::uint64_t activationEpoch,
-                              std::string metadataHash,
+                              std::string metadataId,
                               std::int64_t registeredAt);
 
   const std::string &validatorAddress() const;
   const crypto::PublicKey &validatorPublicKey() const;
   std::uint64_t activationEpoch() const;
-  const std::string &metadataHash() const;
+  const std::string &metadataId() const;
   std::int64_t registeredAt() const;
   const std::string &proofOfPossession() const;
   const std::optional<crypto::VerifiedBlsPublicKey> &verifiedBlsKey() const;
@@ -81,7 +81,7 @@ private:
   std::string m_validatorAddress;
   crypto::PublicKey m_validatorPublicKey;
   std::uint64_t m_activationEpoch;
-  std::string m_metadataHash;
+  std::string m_metadataId;
   std::int64_t m_registeredAt;
   std::string m_proofOfPossession;
   // Fields have no mutators; copies carry the PoP witness verified at construction.

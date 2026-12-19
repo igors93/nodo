@@ -129,7 +129,7 @@ std::string GenesisDocumentCodec::encode(const GenesisConfig &genesis) {
     fields.emplace_back(validatorField(index, "bootstrapWeight"),
                         std::to_string(validator.bootstrapWeight()));
     fields.emplace_back(validatorField(index, "metadataHash"),
-                        validator.metadataHash());
+                        validator.metadataId());
 
     if (!validator.ownerAddress().empty()) {
       fields.emplace_back(validatorField(index, "ownerAddress"),
@@ -155,6 +155,19 @@ std::string GenesisDocumentCodec::encode(const GenesisConfig &genesis) {
 }
 
 GenesisConfig GenesisDocumentCodec::decode(const std::string &contents) {
+  return read(contents, false);
+}
+
+GenesisConfig GenesisDocumentCodec::decodeHistorical(
+    const std::string &contents, const crypto::Hash256 &pinnedGenesis) {
+  auto genesis = read(contents, true);
+  if (pinnedGenesis.isZero() || genesis.deterministicId() != pinnedGenesis) {
+    throw std::invalid_argument("Historical genesis does not match the pinned network.");
+  }
+  return genesis;
+}
+
+GenesisConfig GenesisDocumentCodec::read(const std::string &contents, bool historical) {
   const serialization::KeyValueFileDocument document =
       serialization::KeyValueFileCodec::parse(contents, VERSION);
 
@@ -165,7 +178,8 @@ GenesisConfig GenesisDocumentCodec::decode(const std::string &contents) {
                                 network + "'.");
   }
 
-  const NetworkParameters params = NetworkProfileRegistry::get(network);
+  const auto current = NetworkProfileRegistry::get(network);
+  const NetworkParameters params = historical ? current.historicalReplay() : current;
 
   if (document.requireField("chainId") != params.chainId()) {
     throw std::invalid_argument(

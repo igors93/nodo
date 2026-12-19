@@ -88,7 +88,6 @@ consensus::DoubleVoteEvidence makeEvidence(
             nodo::test::testHash("previous-block"),
             1,
             consensus::ValidatorVoteDecision::PRECOMMIT,
-            "gossip-admission-test",
             kNow - 2,
             provider
         );

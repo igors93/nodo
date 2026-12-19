@@ -86,7 +86,8 @@ consensus::SlashingEvidenceValidationResult verifyEvidenceForHistory(
     const std::string& chainId,
     const crypto::Hash256& genesisId,
     const crypto::CryptoPolicy& policy,
-    const crypto::SignatureProvider& provider
+    const crypto::SignatureProvider& provider,
+    consensus::VoteProfile rule
 ) {
     return std::visit([&](const auto& value) {
         using T = std::decay_t<decltype(value)>;
@@ -96,7 +97,8 @@ consensus::SlashingEvidenceValidationResult verifyEvidenceForHistory(
                 maximumOffenseHeight,
                 validatorSetHistory,
                 policy,
-                provider
+                provider,
+                rule
             );
         } else {
             return consensus::SlashingEvidenceVerifier::verifyProposerEquivocationForHistory(
@@ -394,7 +396,9 @@ void CanonicalSlashingTransition::applyEvidenceRecords(
                 networkParameters.chainId(),
                 genesisId,
                 policy,
-                provider
+                provider,
+                staking.isHistorical() ? consensus::VoteProfile::HISTORICAL
+                                       : consensus::VoteProfile::CURRENT
             );
         if (!verified.accepted()) {
             throw std::invalid_argument(

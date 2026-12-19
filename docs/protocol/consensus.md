@@ -97,9 +97,13 @@ round, proposer and start time after replay. For a stale round at an
 already finalized height it can save the current state instead.
 The loop restores locks and signed votes and can rebroadcast matching votes.
 Normal non-nil votes are saved before broadcast when recovery is configured.
-The nil paths use a shared `REJECT` decision, have different persistence
-ordering and can submit locally without broadcasting. Proposal signing
-also lacks a durable signer-level double-sign guard.
+Nil votes now sign the specific PREVOTE or PRECOMMIT step with absent block
+and parent IDs. The vote pool indexes each step separately. Current evidence
+verification checks for a conflict within the same phase. Historical replay
+retains the old predicate and the decoder preserves the former `REJECT`
+decision. The nil paths still have different persistence ordering and can
+submit locally without broadcasting. The [signing boundary](../crypto/cryptography.md)
+and the consensus loop have separate persistence responsibilities.
 
 [Roadmap Phase 4](../roadmap.md) tracks authentication before locking,
 conflict classification, evidence backlog, lock changes, round catch-up,

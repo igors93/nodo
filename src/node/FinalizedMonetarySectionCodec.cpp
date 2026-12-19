@@ -279,11 +279,13 @@ economics::SupplyDelta FinalizedMonetarySectionCodec::decodeSupplyDelta(
                 document.requireField(prefix + "amountRawUnits"),
                 prefix + "amountRawUnits"
             ),
-            document.requireField(prefix + "reason"),
             economics::burnTypeFromString(
                 document.requireField(prefix + "burnType")
             )
         );
+        if (document.requireField(prefix + "reason") != burnRecords.back().wireReason()) {
+            throw std::invalid_argument("Inconsistent persisted burn reason.");
+        }
     }
 
     economics::SupplyDelta supplyDelta(
@@ -407,7 +409,7 @@ void FinalizedMonetarySectionCodec::appendSupplyDeltaFields(
             prefix + "amountRawUnits",
             std::to_string(burn.amount().rawUnits())
         );
-        fields.emplace_back(prefix + "reason", burn.reason());
+        fields.emplace_back(prefix + "reason", burn.wireReason());
         fields.emplace_back(
             prefix + "burnType",
             economics::burnTypeToString(burn.burnType())

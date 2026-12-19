@@ -63,17 +63,17 @@ validatorRegistrationStatusFromString(const std::string &value) {
 
 ValidatorRegistrationRecord::ValidatorRegistrationRecord()
     : m_validatorAddress(""), m_validatorPublicKey(), m_activationEpoch(0),
-      m_metadataHash(""), m_registeredAt(0), m_proofOfPossession(""),
+      m_metadataId(""), m_registeredAt(0), m_proofOfPossession(""),
       m_verifiedBlsKey(std::nullopt) {}
 
 ValidatorRegistrationRecord::ValidatorRegistrationRecord(
     std::string validatorAddress, crypto::PublicKey validatorPublicKey,
-    std::uint64_t activationEpoch, std::string metadataHash,
+    std::uint64_t activationEpoch, std::string metadataId,
     std::int64_t registeredAt, std::string proofOfPossession)
     : m_validatorAddress(std::move(validatorAddress)),
       m_validatorPublicKey(std::move(validatorPublicKey)),
       m_activationEpoch(activationEpoch),
-      m_metadataHash(std::move(metadataHash)), m_registeredAt(registeredAt),
+      m_metadataId(std::move(metadataId)), m_registeredAt(registeredAt),
       m_proofOfPossession(std::move(proofOfPossession)),
       m_verifiedBlsKey(
           crypto::VerifiedBlsPublicKey::tryVerify(
@@ -81,11 +81,11 @@ ValidatorRegistrationRecord::ValidatorRegistrationRecord(
 
 ValidatorRegistrationRecord::ValidatorRegistrationRecord(
     std::string validatorAddress, const crypto::KeyPair &validatorKeyPair,
-    std::uint64_t activationEpoch, std::string metadataHash,
+    std::uint64_t activationEpoch, std::string metadataId,
     std::int64_t registeredAt)
     : ValidatorRegistrationRecord(
           std::move(validatorAddress), validatorKeyPair.publicKey(),
-          activationEpoch, std::move(metadataHash), registeredAt,
+          activationEpoch, std::move(metadataId), registeredAt,
           crypto::Bls12381SignatureProvider::createProofOfPossession(
               validatorKeyPair.publicKey(), validatorKeyPair.privateKeyForSigningOnly())) {}
 
@@ -102,8 +102,8 @@ std::uint64_t ValidatorRegistrationRecord::activationEpoch() const {
   return m_activationEpoch;
 }
 
-const std::string &ValidatorRegistrationRecord::metadataHash() const {
-  return m_metadataHash;
+const std::string &ValidatorRegistrationRecord::metadataId() const {
+  return m_metadataId;
 }
 
 std::int64_t ValidatorRegistrationRecord::registeredAt() const {
@@ -124,7 +124,7 @@ crypto::Hash256 ValidatorRegistrationRecord::publicKeyFingerprint() const {
 }
 
 bool ValidatorRegistrationRecord::isValid() const {
-  if (!isSafeScalar(m_validatorAddress) || !isSafeScalar(m_metadataHash)) {
+  if (!isSafeScalar(m_validatorAddress) || !isSafeScalar(m_metadataId)) {
     return false;
   }
 
@@ -172,7 +172,7 @@ std::string ValidatorRegistrationRecord::encode() const {
   serialization::writeAccount(writer, m_validatorAddress);
   serialization::writePublicKey(writer, m_validatorPublicKey);
   writer.writeUInt64(m_activationEpoch);
-  writer.writeString(m_metadataHash);
+  writer.writeString(m_metadataId);
   writer.writeInt64(m_registeredAt);
   serialization::writeHexBytes(writer, m_proofOfPossession);
   return writer.byteString();
@@ -185,12 +185,12 @@ ValidatorRegistrationRecord::decode(std::string_view bytes) {
   std::string address = serialization::readAccount(reader);
   crypto::PublicKey key = serialization::readPublicKey(reader);
   const std::uint64_t activationEpoch = reader.readUInt64();
-  std::string metadataHash = reader.readString();
+  std::string metadataId = reader.readString();
   const std::int64_t registeredAt = reader.readInt64();
   std::string proof = serialization::readHexBytes(reader, 4096);
   reader.requireFullyConsumed();
   ValidatorRegistrationRecord record(std::move(address), std::move(key),
-                                     activationEpoch, std::move(metadataHash),
+                                     activationEpoch, std::move(metadataId),
                                      registeredAt, std::move(proof));
   if (!record.isValid()) {
     throw std::invalid_argument("Encoded validator registration is invalid.");

@@ -1,8 +1,9 @@
 # ADR 0016: Runtime binary profile and binary hash identifiers
 
 **Status.** The development network introduced this profile at
-`nodo/0.12` and extended it at `nodo/0.13`. [Roadmap 2.12 and 2.13](../roadmap.md)
-remain open for text in committed values and proposal verification.
+`nodo/0.12`, extended signed headers at `nodo/0.13` and separated
+governance commitments from presentation at `nodo/0.14`. [Roadmap 2.13](../roadmap.md)
+tracks the outstanding proposal admission checks.
 See [version sources](../protocol/protocol-overview.md#which-version-runs)
 for the running build.
 
@@ -43,10 +44,9 @@ the following boundaries.
    explicitly use `writeAccount` distinguish an address payload
    (`01 || 20 bytes`), an object ID (`02 || 32 bytes`) and a development
    label (`00 || u32(length) || label`). A label that spells a valid
-   address or canonical digest is rejected. Some formatted text still
-   enters committed state, including execution details in
-   [GovernanceExecutor](../../src/node/GovernanceExecutor.cpp). A display
-   change there can affect the state root.
+   address or canonical digest is rejected. Development account names
+   identify ledger entries. Translating an account name changes its identity.
+   UI labels, localized summaries and diagnostic messages are excluded.
 
 3. **Preimages.** The runtime uses `crypto::taggedHash` for transaction
    and block IDs, Merkle commitments and
@@ -100,11 +100,109 @@ framing. Eligibility for a slash and tombstone also depends on the genesis
 ID, historical validator set, proposer schedule, signatures, offense age
 and prior application.
 
-Wire version `nodo/0.13` and storage schema version 4 identify these changed
-bytes. Nodes reject proposals and evidence written under the prior
-signature schema.
+Wire version `nodo/0.13` and storage schema version 4 introduced these
+bytes. The signed header layout continues in the following profile.
+
+## Typed commitments in `nodo/0.14`
+
+All integers use big-endian order. A blob is a `u32` length and exactly
+that many bytes. The [action table](../serialization/canonical-serialization.md#governance-and-staking-encodings)
+defines kind 321. The target byte is the ordinal in this fixed list,
+starting at zero, with no other valid byte.
+
+| Code | Parameter |
+| --- | --- |
+| 0 | EPOCH_DURATION_SECONDS |
+| 1 | MINIMUM_VALIDATOR_COUNT |
+| 2 | QUORUM_THRESHOLD_NUMERATOR |
+| 3 | QUORUM_THRESHOLD_DENOMINATOR |
+| 4 | MAX_TRANSACTIONS_PER_BLOCK |
+| 5 | MINIMUM_FEE_RAW |
+| 6 | TREASURY_ALLOCATION_BASIS_POINTS |
+| 7 | VALIDATOR_REWARD_BASIS_POINTS |
+
+Parameter and treasury actions commit only their voting terms and operands.
+A motion commits to the author's substantive bytes with
+`H("GOVERNANCE-MOTION", body)`. A different motion must produce a different
+transaction. Local titles, translations and explanations have no wire field.
+The [presentation code](../../src/node/GovernancePresentation.cpp) renders
+the structured snapshot at the CLI and RPC boundaries.
+
+Kind 320 stores three consecutive `u32`-counted sequences. Applied changes
+in execution order and pending changes in insertion order each contain blobs
+of `proposal_id:hash, target:u8, has_previous:bool, [previous:u64], new:u64,
+effective_height:u64, applied_time:i64`. The boolean distinguishes absence
+from zero. A pending entry has neither a previous value nor a nonzero time.
+
+The third sequence holds proposals in increasing binary ID order. Each
+contains ID, proposer account, action blob, creation height and time, voting
+start and end, eligible weight, status byte, tally blob, decision height and
+time, execution height and time, outcome byte, treasury unlock height,
+pre-spend balance, then a `u32`-counted vote sequence in validator account
+order. Heights and weights are `u64`. Times and the balance are `i64`.
+The tally holds ID, yes, no, abstain, participating and eligible weights
+and quorum and approval booleans. Each vote holds validator account,
+choice byte, weight, height, time and transaction ID.
+
+| Outcome byte | Stored status | Meaning |
+| --- | --- | --- |
+| 0 | 0 pending or 1 active | No decision |
+| 1 | 4 expired | No quorum |
+| 2 | 3 rejected | Approval threshold missed |
+| 3 | 6 executed | Motion recorded |
+| 4 | 5 queued | Parameter pending |
+| 5 | 6 executed | Parameter applied |
+| 6 | 5 queued | Treasury payment authorized |
+| 7 | 6 executed | Treasury payment made |
+
+Status 2 is transient. Internal failures 8 and 9 (unknown target and
+invalid value) have no admissible proposal and cannot be persisted as
+successful decisions. The decoder checks the action, voting window, votes,
+recomputed tally, outcome and execution fields. The treasury purpose is
+the fixed identifier `TREASURY_SPEND`. [Lifecycle policy 2](../governance/lifecycle-audit.md)
+orders events at the same height independently of their displayed names.
+Staking kind 322 commits numeric lifecycle actions and structured arguments.
+Existing identifiers for burns and archival removals are frozen by type.
+
+The [signing boundary](../crypto/cryptography.md) derives proposal and
+vote preimages and optional 32-byte targets from a single typed request.
+Nil retains its PREVOTE or PRECOMMIT step. Fixed purpose identifiers and
+BLS domain separation bytes have no dependency on diagnostic names.
+Signer key aliases locate keys. The verification key binds the watermark.
+
+## Replay and migration
+
+1. Normal startup requires schema 5/5 and the current protocol. A mismatch
+   stops admission. There is no retry with the older decoder.
+2. For schema 4/4, [verify-history](../architecture/storage-and-reload.md)
+   requires trusted genesis and tip IDs from outside the directory. It checks
+   the historical network and manifest and replays finalized blocks under
+   the original rules. Historical kind 297 retains the original proposal
+   bytes and treasury purpose. Kind 291 reproduces the old outcome bytes
+   exactly, including their frozen punctuation and numeric formatting.
+   Historical staking kind 290 and lifecycle policy 1 keep their old IDs.
+3. Only after replay agrees with the pinned history, project a private copy.
+   Keep proposal IDs and references. Parse canonical numbers, drop presentation
+   fields, commit motion bodies, derive typed events and recompute their IDs.
+   Encode and round-trip the projected domains and recompute the composite
+   root. Preserve the old files, proofs and signatures byte for byte.
+4. The projected root has no finality certificate. Item 3.15 must persist
+   the rule selection and both roots with crash recovery. Item 7.1 must
+   authorize the boundary under the old rules and check the new root before
+   live activation. Keep historical evidence under its original policy.
+   This development migration cannot enable V1 signing or advertisement.
 
 ## Verification
+
+Run `python scripts/generate_governance_profile_vectors.py --check` using
+the [locked vector tools](../development/python-dependencies.md). The
+[Python reference](../../scripts/generate_governance_profile_vectors.py)
+constructs [both profiles](governance-profile-vectors.json) independently
+of the node. [C++ verification](../../tests/serialization/GovernanceProfileVectorTests.cpp)
+reproduces the governance bytes, complete protocol roots, signed header
+preimages and BLS checks, including rejection and projected-root cases.
+[Presentation tests](../../tests/node/GovernancePresentationTests.cpp)
+exercise translated titles, changed actions, signed transactions and roots.
 
 The [runtime vectors](runtime-profile-vectors.json) publish four deterministic
 test seeds. Never use these keys for a node. The [Python generator](../../scripts/generate_runtime_profile_vectors.py)

@@ -29,7 +29,7 @@ bool sameVoteTarget(const ValidatorVoteRecord& left, const ValidatorVoteRecord& 
     return left.blockHash() == right.blockHash() &&
            left.previousHash() == right.previousHash() &&
            left.decision() == right.decision() &&
-           left.reasonHash() == right.reasonHash();
+           left.reason() == right.reason();
 }
 
 } // namespace
@@ -220,14 +220,18 @@ std::int64_t DoubleVoteEvidence::detectedAt() const {
     return m_detectedAt;
 }
 
-bool DoubleVoteEvidence::isConflictPair() const {
+bool DoubleVoteEvidence::isConflictPair(VoteProfile rule) const {
     return m_detectedAt > 0 &&
            sameValidatorHeightRound(m_firstVote, m_secondVote) &&
+           (rule == VoteProfile::HISTORICAL ||
+            (m_firstVote.decision() == m_secondVote.decision() &&
+             m_firstVote.reason().matches(m_firstVote.decision(), m_firstVote.isNil()) &&
+             m_secondVote.reason().matches(m_secondVote.decision(), m_secondVote.isNil()))) &&
            !sameVoteTarget(m_firstVote, m_secondVote);
 }
 
 std::string DoubleVoteEvidence::validatorAddress() const {
-    return isConflictPair() ? m_firstVote.validatorAddress() : "";
+    return isConflictPair(VoteProfile::HISTORICAL) ? m_firstVote.validatorAddress() : "";
 }
 
 std::string DoubleVoteEvidence::payload() const {
@@ -278,7 +282,7 @@ DoubleVoteEvidence DoubleVoteEvidence::decode(std::string_view bytes) {
         std::move(firstVote), std::move(secondVote), detectedAt
     );
     // The constructor sorts the pair, so a swapped one differs here.
-    if (!evidence.isConflictPair() || evidence.encode() != bytes) {
+    if (!evidence.isConflictPair(VoteProfile::HISTORICAL) || evidence.encode() != bytes) {
         throw std::invalid_argument(
             "Encoded double-vote evidence is invalid or non-canonical.");
     }
@@ -445,9 +449,9 @@ std::string SlashingEvidenceValidationResult::serialize() const {
 }
 
 SlashingEvidenceValidationResult SlashingEvidenceVerifier::validateDoubleVoteStructure(
-    const DoubleVoteEvidence& evidence
+    const DoubleVoteEvidence& evidence, VoteProfile rule
 ) {
-    if (!evidence.isConflictPair()) {
+    if (!evidence.isConflictPair(rule)) {
         return SlashingEvidenceValidationResult(
             SlashingEvidenceValidationStatus::REJECTED,
             "Votes do not form a same-validator same-height same-round conflict.",
@@ -536,16 +540,16 @@ SlashingEvidenceVerifier::verifyProposerEquivocationForHistory(
 SlashingEvidenceValidationResult SlashingEvidenceVerifier::verifyDoubleVoteEvidence(
     const DoubleVoteEvidence& evidence,
     const crypto::CryptoPolicy& policy,
-    const crypto::SignatureProvider& provider
+    const crypto::SignatureProvider& provider, VoteProfile rule
 ) {
     const SlashingEvidenceValidationResult structural =
-        validateDoubleVoteStructure(evidence);
+        validateDoubleVoteStructure(evidence, rule);
 
     if (!structural.accepted()) {
         return structural;
     }
 
-    if (!bothVotesVerify(evidence, policy, provider)) {
+    if (!bothVotesVerify(evidence, policy, provider, rule)) {
         return SlashingEvidenceValidationResult(
             SlashingEvidenceValidationStatus::REJECTED,
             "Double-vote evidence contains at least one vote with an invalid signature.",
@@ -566,10 +570,10 @@ SlashingEvidenceVerifier::verifyDoubleVoteEvidenceForHistory(
     std::uint64_t maximumOffenseHeight,
     const core::ValidatorSetHistory& validatorSetHistory,
     const crypto::CryptoPolicy& policy,
-    const crypto::SignatureProvider& provider
+    const crypto::SignatureProvider& provider, VoteProfile rule
 ) {
     const SlashingEvidenceValidationResult structural =
-        validateDoubleVoteStructure(evidence);
+        validateDoubleVoteStructure(evidence, rule);
     if (!structural.accepted()) {
         return structural;
     }
@@ -606,16 +610,16 @@ SlashingEvidenceVerifier::verifyDoubleVoteEvidenceForHistory(
         );
     }
 
-    return verifyDoubleVoteEvidence(evidence, policy, provider);
+    return verifyDoubleVoteEvidence(evidence, policy, provider, rule);
 }
 
 bool SlashingEvidenceVerifier::bothVotesVerify(
     const DoubleVoteEvidence& evidence,
     const crypto::CryptoPolicy& policy,
-    const crypto::SignatureProvider& provider
+    const crypto::SignatureProvider& provider, VoteProfile profile
 ) {
-    return evidence.firstVote().verify(policy, provider) &&
-           evidence.secondVote().verify(policy, provider);
+    return evidence.firstVote().verify(policy, provider, profile) &&
+           evidence.secondVote().verify(policy, provider, profile);
 }
 
 } // namespace nodo::consensus

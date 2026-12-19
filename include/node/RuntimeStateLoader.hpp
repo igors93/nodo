@@ -71,11 +71,26 @@ private:
 
 class RuntimeStateLoader {
 public:
+    struct HistoricalProjection {
+        std::uint64_t height = 0;
+        crypto::Hash256 historicalRoot;
+        crypto::Hash256 typedRoot;
+    };
+    // Returns commitments only. No historical runtime or migrated directory
+    // is released for production, voting, P2P or transaction submission.
+    static HistoricalProjection verifyHistorical(
+        const NodeDataDirectoryConfig& directory,
+        const crypto::Hash256& genesis, const crypto::Hash256& tip);
+
     static RuntimeStateLoadResult loadFromDataDirectory(
         const NodeDataDirectoryConfig& directoryConfig,
         const config::GenesisConfig& genesisConfig,
         const p2p::PeerInfo& localPeer
     );
+private:
+    static RuntimeStateLoadResult replay(const NodeDataDirectoryConfig& directory,
+        const config::GenesisConfig& genesis, const p2p::PeerInfo& peer,
+        const NodeRuntimeManifest& manifest, HistoricalProjection* projection);
 };
 
 } // namespace nodo::node

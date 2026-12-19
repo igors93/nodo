@@ -27,6 +27,7 @@ struct SignedProposalHeader {
   crypto::Hash256 prevoteQcHash;
   crypto::SignatureBundle signature;
 
+  bool hasValidSigningFields() const;
   bool isValid() const;
   std::string signingPayload() const;
   std::string encode() const;

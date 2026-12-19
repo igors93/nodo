@@ -92,7 +92,7 @@ void testGateAcceptsBurnOnlyDelta() {
         {nodo::economics::BurnRecord(
             nodo::test::testHash("gate-burn-001"), 8, 2, "nodo1burner001",
             nodo::utils::Amount::fromRawUnits(200),
-            "fee", nodo::economics::BurnType::FEE_BURN
+            nodo::economics::BurnType::FEE_BURN
         )}
     );
     const auto result = nodo::economics::MonetaryValidationGate::validate(

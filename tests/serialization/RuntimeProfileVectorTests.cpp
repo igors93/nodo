@@ -178,13 +178,14 @@ consensus::QuorumCertificate checkCertificate(
     const auto &pair = context.keys.at(address);
     const auto vote = Vote::createVote(
         address, pair.publicKey(), pair.privateKeyForSigningOnly(), 1,
-        block.hash(), testHash("parent"), round, step, item.text("reason"),
+        block.hash(), testHash("parent"), round, step,
         item.number("vote_time"), context.provider);
     const auto digest = crypto::signingDigest(crypto::SigningDomain::VALIDATOR_VOTE,
                                               vote.signingPayload());
     const auto &bundle = vote.signatureBundle();
     require(item.number("round") == round &&
                 item.number("decision") == static_cast<unsigned>(step) &&
+                item.text("reason") == vote.reason().wire() &&
                 vote.signingPayload() == raw(item, "preimage_hex") &&
                 digest.toHex() == item.text("digest_hex") &&
                 bundle.encode() == raw(item, "bundle_hex") &&
@@ -314,7 +315,7 @@ Samples buildSamples(const VectorFile &file) {
   const core::Block block(1, testHash("parent"), {workRecord, mintRecord},
                           kTime, testHash("state"), testHash("receipts"));
   const p2p::NetworkEnvelope envelope(
-      "localnet", "nodo-localnet-1", "nodo/0.13", p2p::NetworkMessageType::PING,
+      "localnet", "nodo-localnet-1", "nodo/0.14", p2p::NetworkMessageType::PING,
       "node-a", kTime, 60, std::string("\0payload\xff", 9));
 
   BlsContext context;
@@ -374,7 +375,8 @@ Samples buildSamples(const VectorFile &file) {
   const auto votePayload = [](const consensus::VoteBlockHash &hash,
                               consensus::ValidatorVoteDecision decision) {
     return consensus::ValidatorVoteRecord::buildAggregateSigningPayload(
-        12, hash, testHash("parent"), 2, decision, "vote-reason", kTime);
+        12, hash, testHash("parent"), 2, decision,
+        consensus::VoteReason::fromWire("vote-reason"), kTime);
   };
   samples.preimages = {
       {"transfer", transfer.signingPayload()},

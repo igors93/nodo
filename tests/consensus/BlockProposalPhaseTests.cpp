@@ -4,7 +4,9 @@
 #include "node/consensus/BlockProductionPhase.hpp"
 #include "config/NetworkParameters.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
+#include "crypto/KeyEncryptionService.hpp"
 #include "crypto/KeyPair.hpp"
+#include "crypto/OutofProcessSigner.hpp"
 #include "crypto/Signer.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
@@ -85,7 +87,7 @@ void testProposalSucceedsWithValidBlock() {
     const crypto::KeyPair kp =
         crypto::KeyPair::createDeterministicBls12381KeyPair("prop-val");
     const crypto::Bls12381SignatureProvider provider;
-    const crypto::Signer signer(kp, provider);
+    crypto::Signer signer(kp, provider);
 
     const consensus::BlockProposalResult result =
         consensus::BlockProposalPhase::propose(
@@ -100,6 +102,21 @@ void testProposalSucceedsWithValidBlock() {
 
     require(result.proposed(),
             "Proposal phase must return proposed() for a valid block and signer.");
+
+    const auto envelope = crypto::KeyEncryptionService::encrypt(
+        "proposal-signer", kp.privateKeyForSigningOnly().hexForKeyStorageOnly().view(),
+        "test password");
+    crypto::OutofProcessSigner external(
+        "proposal-signer", envelope, "test password", {}, true);
+    signer.setOutofProcessSigner(&external);
+    const auto remote = consensus::BlockProposalPhase::propose(
+        candidate.block(), signer.address(), 1, kTs + 3, signer, tgm.mesh, provider);
+    require(remote.proposed() && remote.serializedProposal() == result.serializedProposal(),
+            "Typed external signing must produce the same broadcast bytes.");
+    require(!consensus::BlockProposalPhase::propose(
+                 candidate.block(), signer.address(), 1, kTs + 4, signer, tgm.mesh, provider)
+                 .proposed(),
+            "The same block ID cannot authorize a rewritten proposal timestamp.");
 }
 
 void testProposalHasNoSideEffectsOnChain() {

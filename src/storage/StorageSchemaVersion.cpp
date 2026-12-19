@@ -120,7 +120,7 @@ bool StorageSchemaVersion::isSupportedNodeDataDirectoryVersion() const {
   return isStructurallyValid() && m_schemaId == nodeDataDirectorySchemaId() &&
          m_version >= minimumSupportedNodeDataDirectoryVersion() &&
          m_version <= currentNodeDataDirectoryVersion() &&
-         m_minimumCompatibleVersion <= currentNodeDataDirectoryVersion();
+         m_minimumCompatibleVersion == minimumSupportedNodeDataDirectoryVersion();
 }
 
 std::string StorageSchemaVersion::serialize() const {
@@ -155,14 +155,14 @@ std::string StorageSchemaVersion::nodeDataDirectorySchemaId() {
   return "NODO_NODE_DATA_DIRECTORY";
 }
 
-// Version 4 stores equivocation evidence as two signed proposal headers.
-// Version 3 used signatures over a different proposal preimage.
+// Version 5 commits typed governance outcomes. Version 4 committed display
+// strings, so older roots may only be reconstructed by historical replay.
 std::uint64_t StorageSchemaVersion::currentNodeDataDirectoryVersion() {
-  return 4;
+  return 5;
 }
 
 std::uint64_t StorageSchemaVersion::minimumSupportedNodeDataDirectoryVersion() {
-  return 4;
+  return 5;
 }
 
 StorageSchemaVersion StorageSchemaVersion::currentNodeDataDirectorySchema() {
@@ -316,15 +316,15 @@ StorageSchemaVersionFile::validateNodeDataDirectoryRoot(
       return StorageSchemaValidationResult::rejected(
           StorageSchemaValidationStatus::DOWNGRADE_REJECTED,
           "Storage schema version " + std::to_string(schema.version()) +
-              " holds the text formats of nodo/0.11 or earlier, which this "
-              "runtime does not read. Initialize a new data directory and "
-              "sync it again.");
+              " predates the current authenticated state format. Preserve "
+              "the original directory and initialize a separate compatible "
+              "directory.");
     }
 
     if (!schema.isSupportedNodeDataDirectoryVersion()) {
       return StorageSchemaValidationResult::rejected(
           StorageSchemaValidationStatus::UNSUPPORTED_VERSION,
-          "Storage schema version is unsupported.");
+          "Storage schema compatibility range is unsupported.");
     }
 
     return StorageSchemaValidationResult::accepted(schema);

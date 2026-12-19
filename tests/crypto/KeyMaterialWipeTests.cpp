@@ -258,8 +258,11 @@ void testOutOfProcessSignerKeepsKeyInSecureMemory() {
                 validator.publicKey().keyMaterial(),
             "The signer derived the wrong public key.");
 
-    std::string signature;
-    require(signer.signVote({1, 0, "block-hash", "vote-payload"}, signature) &&
+    nodo::crypto::SignatureBundle signature;
+    require(signer.signVote({1, nodo::crypto::sha256("block"),
+                             nodo::crypto::sha256("parent"), 1,
+                             nodo::consensus::ValidatorVoteDecision::PREVOTE,
+                             1900000000}, signature) &&
                 !signature.empty(),
             "The signer could not sign from secure memory.");
 

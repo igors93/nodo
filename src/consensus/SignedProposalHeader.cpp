@@ -14,14 +14,18 @@ constexpr std::size_t kBundleBytes = 166;
 
 } // namespace
 
-bool SignedProposalHeader::isValid() const {
-  const auto &signatures = signature.signatures();
+bool SignedProposalHeader::hasValidSigningFields() const {
   return header.isValid() && header.height > 0 && !genesisId.isZero() &&
          round > 0 && proposedAt > 0 &&
          crypto::Address(proposerAddress).isValid() &&
          (validRound ? *validRound > 0 && *validRound < round &&
                            !prevoteQcHash.isZero()
-                     : prevoteQcHash.isZero()) &&
+                     : prevoteQcHash.isZero());
+}
+
+bool SignedProposalHeader::isValid() const {
+  const auto &signatures = signature.signatures();
+  return hasValidSigningFields() &&
          signatures.size() == 1 &&
          signatures.front().domain() == crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL &&
          signatures.front().algorithm() == crypto::CryptoAlgorithm::BLS12_381 &&

@@ -187,8 +187,7 @@ void testGovernanceProposalIsCommittedWithoutPrematureExecution() {
   const core::Transaction proposal =
       core::TransactionBuilder::buildSignedGovernanceProposal(
           core::GovernanceProposalPayload::parameterChange(
-              "Minimum fee", "Set minimum fee after governance approval",
-              "MINIMUM_FEE_RAW", "250", 1)
+              nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 250, 1)
               .encode(),
           utils::Amount::fromRawUnits(100), 1, kTimestamp + 1,
           crypto::Signer(userKey(), provider),

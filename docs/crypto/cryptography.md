@@ -58,6 +58,91 @@ payload binds height, optional block and parent hashes, round, decision,
 reason and timestamp. It has no explicit chain or genesis field. See
 [consensus verification limits](../protocol/consensus.md).
 
+### Protocol identifiers and signed bytes
+
+The [domain table](../../src/crypto/SigningDomain.cpp) maps a typed domain to
+a binary tag, a hash domain and an immutable BLS suffix. The BLS DST is
+`NODO_BLS12381G2_XMD:SHA-256_SSWU_RO_` followed by those exact suffix bytes.
+The display name returned by `signingDomainToString` has no role in either
+signing or verification. Changing a protocol identifier requires a versioned
+compatibility decision even when the identifier happens to be printable.
+
+| Development path | Inputs authenticated by the signer |
+| --- | --- |
+| [Transaction](../../src/core/Transaction.cpp) | Chain ID, numeric type, tagged source and destination, nonce, time, raw amount and fee, ordered lot hashes and authored data bytes. Changing the data changes the signature. |
+| [Protection proposal](../../src/core/ValidatorBlockProposalSignature.cpp) | Tagged account, public key, height, block and parent hashes, prior chain size, expected parent, ordered record IDs and time. |
+| [Peer HELLO](../../src/p2p/PeerHandshakeManager.cpp) | Peer IDs, endpoint host and numeric port, fingerprint, observation times, network, chain and protocol IDs, genesis hash, encoded status, raw challenge and ephemeral keys, and creation time. |
+| [Archival registration and proof](../../src/archive/ArchiveSignature.cpp) | The purpose enum selects `ARCHIVE/REGISTRATION` or `ARCHIVE/PROOF` and must match the encoded object kind. Ed25519 signs the inner digest under `SIGN/ARCHIVE`. Proof bodies carry raw challenge and Merkle hashes. |
+
+The [account codec](../../src/serialization/ObjectCodec.cpp) distinguishes
+a development label, a 20-byte address and a 32-byte object reference by
+tag. Such labels identify protocol objects and remain significant. CLI
+descriptions of governance outcomes and localized status messages never
+substitute for these fields. The [V1 verification profile](../protocol/v1-verification.md)
+uses its own domain preimages and remains disabled for signing.
+
+### Signing and replay coverage
+
+The development rows cover the current wire profile. The schema 4 replay
+reader verifies original bytes and selects historical vote, governance and
+staking rules. Existing signatures are never regenerated during projection.
+
+| Signed object | Producer and check | Persistence or use | Negative coverage |
+| --- | --- | --- | --- |
+| User transaction including governance, registration and rotation | [Builder](../../src/core/TransactionBuilder.cpp), [signer](../../src/crypto/Signer.cpp) and [admission](../../src/node/TransactionAdmissionValidator.cpp) | [Mempool](../../src/node/PersistentMempoolStore.cpp) and [replay](../../src/node/ProtocolStateTransition.cpp) | [Changed operands and translated labels](../../tests/node/GovernancePresentationTests.cpp), [signature checks](../../tests/crypto/SignatureMalleabilityTests.cpp) |
+| Validator proof of possession | [BLS provider](../../src/crypto/Bls12381SignatureProvider.cpp) and [registry](../../src/core/ValidatorRegistry.cpp) | Genesis and validator state | [Wrong key and missing proof](../../tests/crypto/BlsProofOfPossessionTests.cpp) |
+| Validator proposal, vote and external request | [Signer](../../src/crypto/Signer.cpp), [adapter](../../src/crypto/OutofProcessSigner.cpp), [header](../../src/consensus/SignedProposalHeader.cpp) and [vote](../../src/consensus/ValidatorVoteRecord.cpp) | Signer watermarks, [round recovery](../../src/consensus/ConsensusRoundManager.cpp) and [evidence](../../src/consensus/SlashingEvidence.cpp) | [Retries and restart](../../tests/crypto/OutofProcessSignerTests.cpp), [mutated targets](../../tests/node/SlashingEvidenceMessageTests.cpp) and [independent headers](../../tests/serialization/GovernanceProfileVectorTests.cpp) |
+| PREVOTE and PRECOMMIT certificates | [Vote aggregation and verification](../../src/consensus/QuorumCertificate.cpp) | [Proposal justification](../../src/consensus/ProposalJustification.cpp) and [finality replay](../../src/node/FinalityArtifactValidator.cpp) | [Phase, reason and signer changes](../../tests/consensus/AggregateQuorumCertificateTests.cpp) |
+| Protection proposal | [Creation and verification](../../src/core/ValidatorBlockProposalSignature.cpp) | Protection record commitment | [Field changes](../../tests/core/ValidatorBlockProposalSignatureTests.cpp) |
+| Peer HELLO | [Handshake manager](../../src/p2p/PeerHandshakeManager.cpp) | Session authentication | [Handshake tests](../../tests/p2p/PeerHandshakeManagerTests.cpp) |
+| Archival registration and proof | [Purpose and signature](../../src/archive/ArchiveSignature.cpp) | [Provider](../../src/archive/ArchiveProvider.cpp) and [proof validation](../../src/archive/ArchivalProof.cpp) | [Archival tests](../../tests/archive/ArchivalProofTests.cpp) |
+| Protocol V1 transaction, vote and proposal | [Reference vectors](../spec/vectors-v1.md) and [block pipeline](../../src/node/V1BlockPipeline.cpp) | [Verified artifact stream](../../src/node/V1ArtifactStream.cpp) | [Independent inputs](../../scripts/test_v1_node.py) and [admission](../../tests/consensus/V1ProposalAdmissionTests.cpp) |
+| Protocol V1 handshake, envelope and peer record | [Conformance vectors](../spec/v1-conformance-vectors.json) and [network admission](../../src/node/V1NetworkAdmission.cpp) | Verification only | [Network rejection tests](../../tests/node/V1NetworkAdmissionTests.cpp) |
+
+Domain registration alone does not enable a producer. Runtime governance
+actions use the user transaction signature. Runtime certificates aggregate
+individual vote signatures. Neither the old directory reader nor the V1
+verification entry points grant authority to sign for those profiles.
+
+### Validator signing requests and recovery
+
+[Signer](../../src/crypto/Signer.cpp) and the
+[external signer adapter](../../src/crypto/OutofProcessSigner.cpp) take an
+unsigned proposal header or a typed vote. The proposal target is the ID of
+the embedded block header. Its proposer must match the signing key. Votes
+use an explicit PREVOTE or PRECOMMIT step and optional 32-byte block and
+parent hashes. A nil vote omits both. The signing code derives the wire
+reason identifier from the step and target presence. There is no caller
+parameter for a rendered description, a separate target label or an
+arbitrary preimage. The adapter rebuilds the signing bytes and returns a
+signature bundle checked against the expected domain, key and payload.
+
+The adapter stores local metadata with prefix
+`NODO_OUT_OF_PROCESS_SIGNER_STATE_V2` followed by LF, an optional public
+key fingerprint, and slots for proposal, PREVOTE and PRECOMMIT in that order.
+Each slot stores a big-endian u64 height and round, an optional block ID and
+an optional domain-separated signing digest. Optional hashes use one byte
+0 or 1 and exactly 32 bytes when present. An empty slot has two zero
+coordinates and no hashes. A final raw SHA-256 over all preceding bytes
+detects accidental corruption. The state file requires trusted local storage.
+
+On first use of a legacy V1 file the reader checks canonical decimal fields,
+the old 32-bit round limit and lowercase hash spellings. It accepts `NONE`
+only for an unused slot and `nil` only for an occupied vote slot.
+An occupied legacy slot lacks an exact signing digest, so the adapter refuses
+any retry at that height and round. The old vote slot fences both phases.
+The first successful advance writes V2 atomically with the validator key
+fingerprint and retains any other legacy fences. Never reset a failed or
+ambiguous file to an empty state. Preserve it for investigation.
+
+An exact retry at the latest signed coordinate reproduces the signature.
+A changed timestamp, certificate, parent or other signed field at the same
+step and coordinate fails. Neither vote phase may regress below the latest
+vote coordinate. A storage failure suppresses the signature and stops further
+signing until restart. These are single-instance checks. The authenticated
+remote service, independent custody and multi-writer fencing remain under
+[roadmap items 4.3 and 8.1](../roadmap.md).
+
 ### BLS validator proof of possession
 
 The development BLS12-381 validator path requires a 96-byte G2 proof of

@@ -217,9 +217,19 @@ NetworkClass NetworkParameters::networkClass() const {
   return NetworkClass::LOCKED_PRODUCTION;
 }
 
+NetworkParameters NetworkParameters::historicalReplay() const {
+  if (!isValid() || m_historicalReplay) {
+    throw std::invalid_argument("Expected a current network profile.");
+  }
+  auto copy = *this;
+  copy.m_historicalReplay = true;
+  copy.m_protocolVersion = kHistoricalProtocolVersion;
+  return copy;
+}
+
 bool NetworkParameters::isValid() const {
   if (!isSafeScalar(m_chainId) || !isSafeScalar(m_networkName) ||
-      m_protocolVersion != kProtocolVersion ||
+      m_protocolVersion != (m_historicalReplay ? kHistoricalProtocolVersion : kProtocolVersion) ||
       !isSafeScalar(m_signatureAlgorithm) ||
       !isSafeScalar(m_storageFormatVersion)) {
     return false;
@@ -341,16 +351,16 @@ NetworkParameters NetworkParameters::testnetCandidate() {
 
 BootstrapValidatorConfig::BootstrapValidatorConfig()
     : m_validatorPublicKey(), m_activationEpoch(0), m_bootstrapWeight(0),
-      m_metadataHash(""), m_ownerAddress(""), m_proofOfPossession(""),
+      m_metadataId(""), m_ownerAddress(""), m_proofOfPossession(""),
       m_verifiedPossession(false) {}
 
 BootstrapValidatorConfig::BootstrapValidatorConfig(
     crypto::PublicKey validatorPublicKey, std::uint64_t activationEpoch,
-    std::uint32_t bootstrapWeight, std::string metadataHash,
+    std::uint32_t bootstrapWeight, std::string metadataId,
     std::string ownerAddress, std::string proofOfPossession)
     : m_validatorPublicKey(std::move(validatorPublicKey)),
       m_activationEpoch(activationEpoch), m_bootstrapWeight(bootstrapWeight),
-      m_metadataHash(std::move(metadataHash)),
+      m_metadataId(std::move(metadataId)),
       m_ownerAddress(std::move(ownerAddress)),
       m_proofOfPossession(std::move(proofOfPossession)),
       m_verifiedPossession(
@@ -359,11 +369,11 @@ BootstrapValidatorConfig::BootstrapValidatorConfig(
 
 BootstrapValidatorConfig::BootstrapValidatorConfig(
     const crypto::KeyPair &validatorKeyPair, std::uint64_t activationEpoch,
-    std::uint32_t bootstrapWeight, std::string metadataHash,
+    std::uint32_t bootstrapWeight, std::string metadataId,
     std::string ownerAddress)
     : BootstrapValidatorConfig(
           validatorKeyPair.publicKey(), activationEpoch, bootstrapWeight,
-          std::move(metadataHash), std::move(ownerAddress),
+          std::move(metadataId), std::move(ownerAddress),
           crypto::Bls12381SignatureProvider::createProofOfPossession(
               validatorKeyPair.publicKey(), validatorKeyPair.privateKeyForSigningOnly())) {}
 
@@ -379,8 +389,8 @@ std::uint32_t BootstrapValidatorConfig::bootstrapWeight() const {
   return m_bootstrapWeight;
 }
 
-const std::string &BootstrapValidatorConfig::metadataHash() const {
-  return m_metadataHash;
+const std::string &BootstrapValidatorConfig::metadataId() const {
+  return m_metadataId;
 }
 
 const std::string &BootstrapValidatorConfig::ownerAddress() const {
@@ -406,7 +416,7 @@ std::string BootstrapValidatorConfig::effectiveOwnerAddress() const {
 
 bool BootstrapValidatorConfig::isValid() const {
   return m_validatorPublicKey.isValid() && m_activationEpoch > 0 &&
-         m_bootstrapWeight > 0 && isSafeScalar(m_metadataHash) &&
+         m_bootstrapWeight > 0 && isSafeScalar(m_metadataId) &&
          m_verifiedPossession &&
          (m_ownerAddress.empty() || isSafeScalar(m_ownerAddress)) &&
          !validatorAddress().empty();
@@ -418,7 +428,7 @@ std::string BootstrapValidatorConfig::encode() const {
   serialization::writePublicKey(writer, m_validatorPublicKey);
   writer.writeUInt64(m_activationEpoch);
   writer.writeUInt32(m_bootstrapWeight);
-  writer.writeString(m_metadataHash);
+  writer.writeString(m_metadataId);
   writer.writeString(m_ownerAddress);
   serialization::writeHexBytes(writer, m_proofOfPossession);
   return writer.byteString();
@@ -633,7 +643,7 @@ GenesisBuildResult GenesisBuilder::build(const GenesisConfig &genesisConfig) {
   for (const auto &validator : genesisConfig.bootstrapValidators()) {
     const core::ValidatorRegistrationRecord registration(
         validator.validatorAddress(), validator.validatorPublicKey(),
-        validator.activationEpoch(), validator.metadataHash(),
+        validator.activationEpoch(), validator.metadataId(),
         genesisConfig.genesisTimestamp(), validator.proofOfPossession());
 
     const std::uint64_t bootstrapStake =

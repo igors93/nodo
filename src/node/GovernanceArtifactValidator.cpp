@@ -1,7 +1,9 @@
 #include "node/GovernanceArtifactValidator.hpp"
 
+#include "node/FinalizedTreasurySection.hpp"
 #include "node/Governance.hpp"
 #include "node/ProtocolStateTransition.hpp"
+#include "node/TreasuryExecutionEvidenceBuilder.hpp"
 
 #include <exception>
 #include <vector>
@@ -60,6 +62,22 @@ ArtifactValidationResult GovernanceArtifactValidator::validate(
         if (!Governance::sameSummary(expectedGovernanceSummary, artifact.governanceSummary())) {
             return ArtifactValidationResult::rejected(
                 prefix + "Persisted governance summary does not match governance guards."
+            );
+        }
+
+        // Internal agreement between the proposal, spend and lifecycle fields
+        // is insufficient. Rebuild exactly what this block executed, using the
+        // proposal's original profile for historical replay.
+        const FinalizedTreasurySection expectedTreasury(
+            TreasuryExecutionEvidenceBuilder::buildForNewlyExecuted(
+                TreasuryExecutionEvidenceBuilder::snapshotStatuses(previous.execution.governance),
+                replayed.execution.governance, context.genesisConfig().networkParameters()
+            )
+        );
+        if (!expectedTreasury.isValid() ||
+            expectedTreasury.encode() != artifact.treasurySection().encode()) {
+            return ArtifactValidationResult::rejected(
+                prefix + "Persisted treasury execution evidence differs from governance replay."
             );
         }
     } catch (const std::exception& error) {

@@ -77,27 +77,27 @@ void testProofAndPayloads() {
       a.publicKey(), b.privateKeyForSigningOnly()); },
       "Owner cannot prove possession of another validator's key.");
 
-  const core::ValidatorRegistrationPayload valid(a.publicKey(), "metadata", pa);
+  const core::ValidatorRegistrationPayload valid(a.publicKey(), core::ValidatorMetadataId{"metadata"}, pa);
   require(valid.isValid() &&
           core::ValidatorRegistrationPayload::decode(valid.encode())
               .proofOfPossession() == pa,
           "Registration PoP must be canonical and round-trip.");
-  require(!core::ValidatorRegistrationPayload(a.publicKey(), "metadata", "").isValid(),
+  require(!core::ValidatorRegistrationPayload(a.publicKey(), core::ValidatorMetadataId{"metadata"}, "").isValid(),
           "Registration without PoP must fail.");
-  require(!core::ValidatorRegistrationPayload(a.publicKey(), "metadata", proof(b)).isValid(),
+  require(!core::ValidatorRegistrationPayload(a.publicKey(), core::ValidatorMetadataId{"metadata"}, proof(b)).isValid(),
           "Registration with false PoP must fail.");
   const auto oldAddress = crypto::AddressDerivation::deriveFromPublicKey(a.publicKey()).value();
   const core::ValidatorKeyRotationPayload rotation(oldAddress, b.publicKey(),
-                                                   "metadata", 2, "reason", proof(b));
+                                                   core::ValidatorMetadataId{"metadata"}, 2, core::RotationReasonId{"reason"}, proof(b));
   require(rotation.isValid() &&
           core::ValidatorKeyRotationPayload::decode(rotation.encode())
               .proofOfPossession() == proof(b),
           "Rotation PoP must be canonical and round-trip.");
   require(!core::ValidatorKeyRotationPayload(oldAddress, b.publicKey(),
-                                             "metadata", 2, "reason", pa).isValid(),
+                                             core::ValidatorMetadataId{"metadata"}, 2, core::RotationReasonId{"reason"}, pa).isValid(),
           "Rotation with old key's PoP must fail.");
   require(!core::ValidatorKeyRotationPayload(oldAddress, b.publicKey(),
-                                             "metadata", 2, "reason", "").isValid(),
+                                             core::ValidatorMetadataId{"metadata"}, 2, core::RotationReasonId{"reason"}, "").isValid(),
           "Rotation without PoP must fail.");
 
   const core::ValidatorRegistrationRecord record(oldAddress, a.publicKey(), 1,
@@ -144,23 +144,40 @@ void testBuilderAndAggregation() {
   const core::TransactionBuildRequest request(address,
       utils::Amount::fromRawUnits(1000000), utils::Amount::fromRawUnits(1), 1, kNow);
   requireThrows([&] { (void)core::TransactionBuilder::buildSignedValidatorRegistration(
-      request, a.publicKey(), "metadata", "", signer, "chain"); },
+      request, a.publicKey(), core::ValidatorMetadataId{"metadata"}, "", signer, "chain"); },
       "Owner signature alone cannot register a BLS key.");
   requireThrows([&] { (void)core::TransactionBuilder::buildSignedValidatorRegistration(
-      request, a.publicKey(), "metadata", proof(b), signer, "chain"); },
+      request, a.publicKey(), core::ValidatorMetadataId{"metadata"}, proof(b), signer, "chain"); },
       "Owner cannot register another BLS key using a different PoP.");
   const auto tx = core::TransactionBuilder::buildSignedValidatorRegistration(
-      request, a.publicKey(), "metadata", proof(a), signer, "chain");
+      request, a.publicKey(), core::ValidatorMetadataId{"metadata"}, proof(a), signer, "chain");
   require(core::ValidatorRegistrationPayload::decode(tx.data())
               .proofOfPossession() == proof(a), "Signed transaction binds PoP.");
   const core::TransactionBuildRequest rotateRequest(address, utils::Amount(),
       utils::Amount::fromRawUnits(1), 2, kNow + 1);
   requireThrows([&] { (void)core::TransactionBuilder::buildSignedValidatorKeyRotation(
-      rotateRequest, b.publicKey(), "metadata", 2, "reason", "", signer, "chain"); },
+      rotateRequest, b.publicKey(), core::ValidatorMetadataId{"metadata"}, 2, core::RotationReasonId{"reason"}, "", signer, "chain"); },
       "Owner signature alone cannot rotate to an unproven BLS key.");
   requireThrows([&] { (void)core::TransactionBuilder::buildSignedValidatorKeyRotation(
-      rotateRequest, b.publicKey(), "metadata", 2, "reason", proof(a),
+      rotateRequest, b.publicKey(), core::ValidatorMetadataId{"metadata"}, 2, core::RotationReasonId{"reason"}, proof(a),
       signer, "chain"); }, "Rotation rejects a different key's PoP.");
+
+  auto rotate = [&](const std::string &metadata, const std::string &reason) {
+    return core::TransactionBuilder::buildSignedValidatorKeyRotation(
+        rotateRequest, b.publicKey(), core::ValidatorMetadataId{metadata},
+        2, core::RotationReasonId{reason}, proof(b), signer, "chain");
+  };
+  const auto rotation = rotate("key:1", "scheduled");
+  const auto decoded = core::ValidatorKeyRotationPayload::decode(rotation.data());
+  require(decoded.metadataId().wire == "key:1" &&
+              decoded.rotationReasonId().wire == "scheduled" &&
+              rotation.signingPayload() != rotate("key:2", "scheduled").signingPayload() &&
+              rotation.signingPayload() != rotate("key:1", "recovery").signingPayload(),
+          "The owner authenticates both distinct protocol identifiers.");
+  requireThrows([&] { (void)rotate("key:1", "Human readable reason"); },
+                "A display description cannot replace the rotation identifier.");
+  requireThrows([&] { (void)rotate(std::string(257, 'x'), "scheduled"); },
+                "Oversized metadata identifiers fail before signing.");
 
   const Bls12381SignatureProvider bls;
   const auto sa = bls.sign("same-message", a.publicKey(),

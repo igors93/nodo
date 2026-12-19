@@ -88,6 +88,14 @@ def expect(report, seed, check, accepted=True):
 
 
 def verify_contract(reports, events):
+    expect(reports["genesis"], "schema-4", "GenesisDocumentCodec::decodeHistorical")
+    for version, suffix in [(13, "Historical"), (14, "")]:
+        for outcome in range(8):
+            seed = f"governance-{version}-{outcome}"
+            expect(reports["record"], seed, "GovernanceExecutor::decode" + suffix)
+            expect(reports["transaction"], seed, "GovernanceProposalPayload::decode" + suffix)
+    for index in range(8):
+        expect(reports["record"], f"invalid-governance-{index}", "GovernanceExecutor::decode", False)
     for kind, count in {"kind": 15, "transaction": 13, "domain": 13,
                         "message": 21, "record": 10}.items():
         for index in range(1, count + 1):

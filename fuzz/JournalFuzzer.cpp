@@ -7,8 +7,8 @@
 namespace {
 using namespace nodo;
 
-// Finalization and signer metadata use text files that accept different field
-// orders and line endings. Their canonical output must preserve every value.
+// Finalization and legacy signer metadata accept different text field orders.
+// Their canonical output must preserve every value.
 void checkFinalization(const std::string &text) {
   using Journal = node::FinalizationJournal;
   const auto parsed = fuzz::decode("FinalizationJournal::fromFileContents", [&] {

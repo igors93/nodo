@@ -458,9 +458,12 @@ history/pruning/journal.nodo
 ```
 
 [StorageSchemaVersion](../../src/storage/StorageSchemaVersion.cpp)
-sets both current and minimum data-directory schema to 4. Schemas 1,
-2 and 3 are rejected. [StorageMigration](../../src/node/history/StorageMigration.cpp)
-checks the schema and reports an already-current directory for `4 -> 4`.
+sets both current and minimum data-directory schema to 5 for `nodo/0.14`.
+Normal startup rejects schemas 1 through 4. Preserve historical roots and
+the corresponding execution and validation rules. Replacing the text of
+schema 4 governance outcomes with typed fields would invalidate certified history.
+[StorageMigration](../../src/node/history/StorageMigration.cpp)
+checks the schema and reports an already-current directory for `5 -> 5`.
 `storage migrate` performs no conversion, history backfill or manifest
 repair. It cannot establish protocol compatibility. Preserve the original
 directory and consult [storage and reload](../architecture/storage-and-reload.md)

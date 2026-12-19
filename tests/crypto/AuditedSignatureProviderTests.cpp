@@ -40,6 +40,31 @@ void requireCondition(
     }
 }
 
+void testBlsDomainSeparationTags() {
+    const char* suffixes[] = {
+        "NODO_TX_V1", "NODO_VALIDATOR_VOTE_V1", "NODO_VALIDATOR_BLOCK_PROPOSAL_V1",
+        "NODO_PEER_HANDSHAKE_V1", "NODO_QUORUM_CERTIFICATE_V1",
+        "NODO_MINT_AUTHORIZATION_V1", "NODO_TREASURY_PROPOSAL_V1",
+        "NODO_GOVERNANCE_VOTE_V1", "NODO_ARCHIVAL_PROOF_V1"
+    };
+    std::uint8_t tag = 1;
+    for (const char* suffix : suffixes) {
+        const auto domain = nodo::crypto::signingDomainFromTag(tag++);
+        requireCondition(
+            nodo::crypto::blsDomainSeparationTag(domain) ==
+                std::string("NODO_BLS12381G2_XMD:SHA-256_SSWU_RO_") + suffix,
+            "BLS protocol domain changed."
+        );
+    }
+    bool refused = false;
+    try {
+        (void)nodo::crypto::blsDomainSeparationTag(SigningDomain::UNKNOWN);
+    } catch (const std::invalid_argument&) {
+        refused = true;
+    }
+    requireCondition(refused, "An unknown signing domain must have no BLS DST.");
+}
+
 std::string testOnlySignatureHex(
     const std::string& message,
     const PublicKey& publicKey,
@@ -47,10 +72,7 @@ std::string testOnlySignatureHex(
 ) {
     const std::string payload =
         "NODO_TEST_ONLY_AUDITED_PROVIDER_V1|" +
-        nodo::crypto::signingDomainToString(domain) +
-        "|" +
-        message +
-        "|" +
+        nodo::crypto::signingDigest(domain, message).toBytes() +
         publicKey.encode();
 
     return nodo::crypto::sha256(payload).toHex();
@@ -283,6 +305,7 @@ void testProviderReadinessGate() {
 
 int main() {
     try {
+        testBlsDomainSeparationTags();
         testAuditedProfileValidation();
         testDevelopmentAlgorithmIsRejected();
         testUnverifiedProfileIsNotProductionReady();

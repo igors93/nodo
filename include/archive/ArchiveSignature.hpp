@@ -8,7 +8,6 @@
 
 #include <cstdint>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace nodo::archive {
@@ -22,14 +21,16 @@ namespace nodo::archive {
  */
 class ArchiveSignature {
 public:
+  enum class Purpose { REGISTRATION, PROOF };
+
   static crypto::Signature sign(const std::vector<unsigned char> &body,
-                                std::string_view purpose,
+                                Purpose purpose,
                                 const crypto::KeyPair &key);
 
   static bool verify(const std::vector<unsigned char> &body,
-                     std::string_view purpose,
+                     Purpose purpose,
                      const crypto::Signature &signature,
-                     const std::string &expectedPublicKeyHex);
+                     const crypto::PublicKey &expectedPublicKey);
 
   static void write(serialization::CanonicalWriter &writer,
                     const crypto::Signature &signature);

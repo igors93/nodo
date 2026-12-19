@@ -70,10 +70,13 @@ ArtifactValidationResult FinalityArtifactValidator::validate(
             );
         }
 
+        const auto profile = parameters.isHistoricalReplay()
+            ? consensus::VoteProfile::HISTORICAL : consensus::VoteProfile::CURRENT;
         if (!artifact.quorumCertificate().verify(
                 historicalValidatorSet,
                 context.cryptoContext().policy(),
-                context.cryptoContext().signatureProvider()
+                context.cryptoContext().signatureProvider(),
+                consensus::ValidatorVoteDecision::PRECOMMIT, profile
             )) {
             return ArtifactValidationResult::rejected(
                 prefix + "quorum certificate failed validator vote audit."
@@ -83,7 +86,7 @@ ArtifactValidationResult FinalityArtifactValidator::validate(
         if (!artifact.finalizedRecord().verify(
                 historicalValidatorSet,
                 context.cryptoContext().policy(),
-                context.cryptoContext().signatureProvider()
+                context.cryptoContext().signatureProvider(), profile
             )) {
             return ArtifactValidationResult::rejected(
                 prefix + "finalized block record failed audit."
@@ -123,7 +126,9 @@ ArtifactValidationResult FinalityArtifactValidator::applyFinalization(
                 context.runtime().mutableFinalizationRegistry(),
                 context.cryptoContext().policy(),
                 context.cryptoContext().signatureProvider(),
-                artifact.finalizedRecord().finalizedAt()
+                artifact.finalizedRecord().finalizedAt(),
+                context.genesisConfig().networkParameters().isHistoricalReplay()
+                    ? consensus::VoteProfile::HISTORICAL : consensus::VoteProfile::CURRENT
             );
 
         if (!finalization.finalized() && !finalization.duplicate()) {

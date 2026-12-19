@@ -68,7 +68,7 @@ Fixture fixture(const std::array<std::uint64_t, 4> &weights,
     votes.push_back(consensus::ValidatorVoteRecord::createVote(
         address, key.publicKey(), key.privateKeyForSigningOnly(),
         result.parent.index(), result.parent.hash(), result.parent.previousHash(),
-        1, consensus::ValidatorVoteDecision::PRECOMMIT, "NONE", times[i],
+        1, consensus::ValidatorVoteDecision::PRECOMMIT, times[i],
         result.provider));
   }
   const auto built = consensus::QuorumCertificateBuilder::buildFromVotes(
@@ -119,7 +119,7 @@ void testWeightedMedianAndLowerTie() {
         address, key.publicKey(), key.privateKeyForSigningOnly(),
         weighted.parent.index(), weighted.parent.hash(),
         weighted.parent.previousHash(), 1,
-        consensus::ValidatorVoteDecision::PRECOMMIT, "NONE", times[i],
+        consensus::ValidatorVoteDecision::PRECOMMIT, times[i],
         weighted.provider));
   }
   std::reverse(reorderedVotes.begin(), reorderedVotes.end());

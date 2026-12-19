@@ -1,5 +1,6 @@
 #include "utils/Logger.hpp"
 #include "node/NodeRpcServer.hpp"
+#include "node/GovernancePresentation.hpp"
 
 #include "node/HealthCheckService.hpp"
 #include "node/NodeMetrics.hpp"
@@ -84,6 +85,32 @@ bool parseUint64Strict(const std::string &value, std::uint64_t &out) {
     return true;
   } catch (...) {
     return false;
+  }
+}
+
+// Expose machine-readable fields independently of the localized detail.
+void writeGovernanceFields(std::ostream &out,
+                           const GovernancePresentation::Snapshot &snapshot) {
+  const auto &payload = snapshot.payload;
+  out << ",\"outcomeCode\":" << static_cast<unsigned>(snapshot.outcome)
+      << ",\"decidedAtHeight\":" << snapshot.decidedAtHeight
+      << ",\"executedAtHeight\":" << snapshot.executedAtHeight
+      << ",\"executedAt\":" << snapshot.executedAt
+      << ",\"proposalType\":" << jsonString(core::governanceProposalTypeToString(payload.type()));
+  switch (payload.type()) {
+  case core::GovernanceProposalType::PARAMETER_CHANGE:
+    out << ",\"parameterTag\":" << static_cast<unsigned>(payload.target())
+        << ",\"parameterValue\":" << payload.value()
+        << ",\"parameterEffectiveHeight\":" << payload.parameterEffectiveHeight();
+    break;
+  case core::GovernanceProposalType::TREASURY_SPEND:
+    out << ",\"treasuryRecipient\":" << jsonString(payload.treasuryRecipient())
+        << ",\"treasuryAmountRaw\":" << payload.treasuryAmountRaw()
+        << ",\"treasuryExecutableAtHeight\":" << snapshot.treasuryExecutableAtHeight;
+    break;
+  case core::GovernanceProposalType::TEXT:
+    out << ",\"motionId\":" << jsonString(payload.motionId().toHex());
+    break;
   }
 }
 
@@ -592,17 +619,15 @@ NodeRpcServer::handleGovernanceProposal(const std::string &proposalId) const {
   if (!id.has_value() || !governance.hasProposal(*id)) {
     return jsonError("Governance proposal not found: " + proposalId);
   }
+  const auto snapshot = governance.proposalSnapshot(*id);
   std::ostringstream oss;
-  oss << "{"
-      << "\"proposalId\":" << jsonString(proposalId)
-      << ",\"detail\":" << jsonString(governance.proposalDetail(*id))
+  oss << "{\"proposalId\":" << jsonString(proposalId);
+  writeGovernanceFields(oss, snapshot);
+  oss << ",\"detail\":" << jsonString(GovernancePresentation::proposal(snapshot))
       << ",\"status\":"
-      << jsonString(governanceProposalStatusToString(
-             governance.proposalStatus(*id)))
-      << ",\"votingStartHeight\":"
-      << governance.proposalVotingStartHeight(*id)
-      << ",\"votingEndHeight\":"
-      << governance.proposalVotingEndHeight(*id) << ",\"approved\":"
+      << jsonString(governanceProposalStatusToString(snapshot.status))
+      << ",\"votingStartHeight\":" << snapshot.votingStartHeight
+      << ",\"votingEndHeight\":" << snapshot.votingEndHeight << ",\"approved\":"
       << (governance.proposalApproved(*id) ? "true" : "false")
       << ",\"executed\":"
       << (governance.hasBeenExecuted(*id) ? "true" : "false") << "}";
@@ -619,7 +644,7 @@ NodeRpcServer::handleGovernanceVotes(const std::string &proposalId) const {
   std::ostringstream oss;
   oss << "{"
       << "\"proposalId\":" << jsonString(proposalId)
-      << ",\"votes\":" << jsonString(governance.proposalVotes(*id))
+      << ",\"votes\":" << jsonString(GovernancePresentation::votes(governance.proposalSnapshot(*id)))
       << "}";
   return oss.str();
 }
@@ -659,15 +684,15 @@ NodeRpcServer::handleGovernanceExecution(const std::string &proposalId) const {
   if (!id.has_value() || !governance.hasProposal(*id)) {
     return jsonError("Governance proposal not found: " + proposalId);
   }
+  const auto snapshot = governance.proposalSnapshot(*id);
   std::ostringstream oss;
-  oss << "{"
-      << "\"proposalId\":" << jsonString(proposalId) << ",\"status\":"
-      << jsonString(governanceProposalStatusToString(
-             governance.proposalStatus(*id)))
+  oss << "{\"proposalId\":" << jsonString(proposalId);
+  writeGovernanceFields(oss, snapshot);
+  oss << ",\"status\":" << jsonString(governanceProposalStatusToString(snapshot.status))
       << ",\"executed\":"
       << (governance.hasBeenExecuted(*id) ? "true" : "false")
       << ",\"detail\":"
-      << jsonString(governance.proposalExecutionDetail(*id)) << "}";
+      << jsonString(GovernancePresentation::execution(snapshot)) << "}";
   return oss.str();
 }
 

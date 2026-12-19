@@ -18,12 +18,12 @@ void testValidatorRegistrationPayloadIsCanonical() {
     const crypto::KeyPair validator =
         crypto::KeyPair::createDeterministicBls12381KeyPair("payload-validator");
     const core::ValidatorRegistrationPayload payload(
-        validator.publicKey(), "metadata-hash-1",
+        validator.publicKey(), nodo::core::ValidatorMetadataId{"metadata-hash-1"},
         crypto::Bls12381SignatureProvider::createProofOfPossession(
             validator.publicKey(), validator.privateKeyForSigningOnly()));
     const auto decoded = core::ValidatorRegistrationPayload::decode(payload.encode());
     require(decoded.validatorPublicKey().encode() == validator.publicKey().encode() &&
-            decoded.metadataHash() == "metadata-hash-1",
+            decoded.metadataId().wire == "metadata-hash-1",
         "Validator registration payload must round-trip all required identity data.");
 
     const std::string address =
@@ -51,10 +51,7 @@ void testGovernanceVotePayloadIsCanonical() {
 void testGovernanceProposalPayloadIsCanonical() {
     const core::GovernanceProposalPayload payload =
         core::GovernanceProposalPayload::parameterChange(
-            "Minimum fee",
-            "Raise minimum fee after approval",
-            "MINIMUM_FEE_RAW",
-            "250",
+            nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 250,
             10,
             0,
             2

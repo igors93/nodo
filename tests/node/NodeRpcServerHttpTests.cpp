@@ -6,10 +6,12 @@
 #include "node/NodeRpcServer.hpp"
 
 #include "config/GenesisRegistry.hpp"
+#include "config/ProtocolVersion.hpp"
 #include "node/NodeRuntime.hpp"
 #include "p2p/PeerMessage.hpp"
 
 #include <asio.hpp>
+#include <nlohmann/json.hpp>
 
 #include <array>
 #include <chrono>
@@ -40,7 +42,7 @@ NodeRuntime startRuntime() {
   const auto started = nodo::node::NodeRuntimeFactory::startFromGenesis(
       nodo::node::NodeRuntimeConfig(
           nodo::config::GenesisRegistry::get("localnet").genesis(),
-          nodo::p2p::PeerInfo("rpc-http-test", "127.0.0.1:29990", "nodo/0.11", 0,
+          nodo::p2p::PeerInfo("rpc-http-test", "127.0.0.1:29990", nodo::config::kProtocolVersion, 0,
                               1900000000),
           16));
   requireCondition(started.started(), "Runtime must start from genesis.");
@@ -169,6 +171,71 @@ void testServesRestAndJsonRpc() {
     requireCondition(statusOf(roundTrip(port, get("/status")).response) == 200,
                      "Sequential request " + std::to_string(index) + " failed.");
   }
+}
+
+void testGovernanceViews() {
+  using Payload = nodo::core::GovernanceProposalPayload;
+  Node node;
+  const auto id = nodo::crypto::sha256("rpc-proposal");
+  const auto parameterId = nodo::crypto::sha256("rpc-parameter");
+  const auto treasuryId = nodo::crypto::sha256("rpc-treasury");
+  const auto motion = Payload::motion(
+      nodo::crypto::taggedHash("GOVERNANCE-MOTION", "motion committed by ID"), 0, 1);
+  nodo::crypto::Hash256 original;
+  {
+    std::lock_guard lock(node.runtimeMutex);
+    auto &gov = node.runtime.mutableGovernanceExecutor();
+    std::string reason;
+    const auto approve = [&](const nodo::crypto::Hash256 &proposalId, const Payload &payload) {
+      requireCondition(gov.submitProposal(proposalId, "proposer", payload.encode(),
+                                          1, 1900000000, 1, reason),
+                       "RPC fixture submission failed.");
+      requireCondition(gov.castVote(proposalId, "validator", nodo::core::GovernanceVoteChoice::YES,
+                                    1, 1, 1900000001, nodo::crypto::sha256(proposalId.span()), reason),
+                       "RPC fixture vote failed.");
+    };
+    approve(id, motion);
+    approve(parameterId, Payload::parameterChange(
+        nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 220, 2, 0, 1));
+    approve(treasuryId, Payload::treasurySpend("recipient", 20, 0, 1));
+    requireCondition(gov.advanceToHeight(2, 1900000002, nullptr, 4) == 2,
+                     "Expected executed motion, applied parameter and queued treasury spend.");
+    original = gov.digest();
+  }
+  const auto query = [&](const std::string &request) {
+    const auto response = roundTrip(node.server.port(), request).response;
+    requireCondition(statusOf(response) == 200 &&
+                         response.find("motion committed by ID") == std::string::npos,
+                     "Governance view failed or exposed the motion body.");
+    return nlohmann::json::parse(bodyOf(response));
+  };
+  const auto proposal = query(get("/governance/proposal/" + id.toHex()));
+  const auto votes = query(get("/governance/votes/" + id.toHex()));
+  const auto execution = query(get("/governance/execution/" + id.toHex()));
+  const auto rpc = query(post("/rpc", R"({"jsonrpc":"2.0","method":"governance_getExecution",)"
+                                      R"("params":{"proposalId":")" + id.toHex() + R"("},"id":10})"));
+  requireCondition(proposal.at("motionId") == motion.motionId().toHex() &&
+                       proposal.at("status") == "EXECUTED" &&
+                       proposal.at("outcomeCode") == 3 &&
+                       proposal.at("executedAtHeight") == 2 &&
+                       votes.at("votes").get<std::string>().find("choice=YES") != std::string::npos &&
+                       execution.at("detail").get<std::string>().find(motion.motionId().toHex()) !=
+                           std::string::npos &&
+                       execution == rpc.at("result"),
+                   "REST and JSON-RPC must expose the same typed governance decision.");
+  const auto parameter = query(get("/governance/proposal/" + parameterId.toHex()));
+  const auto treasury = query(get("/governance/execution/" + treasuryId.toHex()));
+  requireCondition(parameter.at("parameterTag") == 5 && parameter.at("parameterValue") == 220 &&
+                       parameter.at("parameterEffectiveHeight") == 2 &&
+                       parameter.at("outcomeCode") == 5 && !parameter.contains("motionId") &&
+                       treasury.at("treasuryRecipient") == "recipient" &&
+                       treasury.at("treasuryAmountRaw") == 20 &&
+                       treasury.at("treasuryExecutableAtHeight") == 6 &&
+                       treasury.at("outcomeCode") == 6 && !treasury.contains("parameterValue"),
+                   "Governance actions must expose only their applicable structured fields.");
+  std::lock_guard lock(node.runtimeMutex);
+  requireCondition(original == node.runtime.governanceExecutor().digest(),
+                   "RPC reads changed authenticated state.");
 }
 
 void testMalformedRequestsGetStatusCodes() {
@@ -385,6 +452,7 @@ void testBindingAndLifecycle() {
 int main() {
   try {
     testServesRestAndJsonRpc();
+    testGovernanceViews();
     testMalformedRequestsGetStatusCodes();
     testSlowClientIsDisconnected();
     testConnectionCapAndRelease();

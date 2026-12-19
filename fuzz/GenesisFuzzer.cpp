@@ -13,7 +13,7 @@
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
                                       std::size_t size) {
   using namespace nodo;
-  const auto input = fuzz::select(data, size, 3);
+  const auto input = fuzz::select(data, size, 4);
   if (!input.has_value()) {
     return 0;
   }
@@ -47,6 +47,20 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
     fuzz::checkV1TopLevel(input->bytes(),
                           serialization::V1CanonicalCodec::Kind::GENESIS);
     break;
+  case 3: {
+    const auto pin = crypto::Hash256::fromHex(
+        "68ab3d70b3f42ff514aa3f4ccbebfed8cf4d4b6884872b50b4c079f7e1c265d1").value();
+    const auto value = fuzz::decode("GenesisDocumentCodec::decodeHistorical", [&] {
+      return config::GenesisDocumentCodec::decodeHistorical(input->text(), pin);
+    });
+    if (value) {
+      const auto document = config::GenesisDocumentCodec::encode(*value);
+      fuzz::canonical("Historical genesis document", document,
+                      [&] { return config::GenesisDocumentCodec::decodeHistorical(document, pin); },
+                      [](const auto &v) { return config::GenesisDocumentCodec::encode(v); });
+    }
+    break;
+  }
   default:
     (void)fuzz::decode("KeyValueFileCodec::parse", [&] {
       return serialization::KeyValueFileCodec::parse(input->text(), "V");

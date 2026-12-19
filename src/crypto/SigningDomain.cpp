@@ -111,19 +111,20 @@ struct DomainEntry {
     SigningDomain domain;
     std::uint8_t tag;
     std::string_view hashDomain;
+    std::string_view blsSuffix;
 };
 
 // The first four hash domains are the v1 names for the same purpose.
 constexpr DomainEntry kDomains[] = {
-    {SigningDomain::USER_TRANSACTION, 1, "SIGN/TX"},
-    {SigningDomain::VALIDATOR_VOTE, 2, "SIGN/VOTE"},
-    {SigningDomain::VALIDATOR_BLOCK_PROPOSAL, 3, "SIGN/PROPOSAL"},
-    {SigningDomain::PEER_HANDSHAKE, 4, "SIGN/HANDSHAKE"},
-    {SigningDomain::QUORUM_CERTIFICATE, 5, "SIGN/QC"},
-    {SigningDomain::MINT_AUTHORIZATION, 6, "SIGN/MINT-AUTHORIZATION"},
-    {SigningDomain::TREASURY_PROPOSAL, 7, "SIGN/TREASURY-PROPOSAL"},
-    {SigningDomain::GOVERNANCE_VOTE, 8, "SIGN/GOVERNANCE-VOTE"},
-    {SigningDomain::ARCHIVAL_PROOF, 9, "SIGN/ARCHIVE"},
+    {SigningDomain::USER_TRANSACTION, 1, "SIGN/TX", "NODO_TX_V1"},
+    {SigningDomain::VALIDATOR_VOTE, 2, "SIGN/VOTE", "NODO_VALIDATOR_VOTE_V1"},
+    {SigningDomain::VALIDATOR_BLOCK_PROPOSAL, 3, "SIGN/PROPOSAL", "NODO_VALIDATOR_BLOCK_PROPOSAL_V1"},
+    {SigningDomain::PEER_HANDSHAKE, 4, "SIGN/HANDSHAKE", "NODO_PEER_HANDSHAKE_V1"},
+    {SigningDomain::QUORUM_CERTIFICATE, 5, "SIGN/QC", "NODO_QUORUM_CERTIFICATE_V1"},
+    {SigningDomain::MINT_AUTHORIZATION, 6, "SIGN/MINT-AUTHORIZATION", "NODO_MINT_AUTHORIZATION_V1"},
+    {SigningDomain::TREASURY_PROPOSAL, 7, "SIGN/TREASURY-PROPOSAL", "NODO_TREASURY_PROPOSAL_V1"},
+    {SigningDomain::GOVERNANCE_VOTE, 8, "SIGN/GOVERNANCE-VOTE", "NODO_GOVERNANCE_VOTE_V1"},
+    {SigningDomain::ARCHIVAL_PROOF, 9, "SIGN/ARCHIVE", "NODO_ARCHIVAL_PROOF_V1"},
 };
 
 const DomainEntry& entryFor(SigningDomain domain) {
@@ -134,6 +135,12 @@ const DomainEntry& entryFor(SigningDomain domain) {
 }
 
 } // namespace
+
+std::string blsDomainSeparationTag(SigningDomain domain) {
+    std::string tag = "NODO_BLS12381G2_XMD:SHA-256_SSWU_RO_";
+    tag += entryFor(domain).blsSuffix;
+    return tag;
+}
 
 std::uint8_t signingDomainTag(SigningDomain domain) {
     return entryFor(domain).tag;

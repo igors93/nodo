@@ -111,8 +111,7 @@ consensus::DoubleVoteEvidence doubleVoteEvidence() {
         key.address().value(), key.publicKey(), key.privateKeyForSigningOnly(),
         1, nodo::test::testHash(blockHash),
         nodo::test::testHash("genesis-parent-hash"), 1,
-        consensus::ValidatorVoteDecision::PRECOMMIT,
-        "canonical-slashing-reason", kTimestamp + 10, provider);
+        consensus::ValidatorVoteDecision::PRECOMMIT, kTimestamp + 10, provider);
   };
 
   return consensus::DoubleVoteEvidence(makeVote("conflicting-block-a"),

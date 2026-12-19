@@ -158,8 +158,7 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
     if (feeBurnAmount.isPositive()) {
         burnRecords.emplace_back(
             economics::BurnRecord::feeBurnId(blockHeight), blockHeight,
-            deltaEpoch, "nodo_fee_pool", feeBurnAmount, "fee burn",
-            economics::BurnType::FEE_BURN
+            deltaEpoch, "nodo_fee_pool", feeBurnAmount, economics::BurnType::FEE_BURN
         );
     }
     try {
@@ -169,7 +168,7 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
             if (tx.type() != core::TransactionType::BURN) continue;
             burnRecords.emplace_back(
                 tx.id(), blockHeight, deltaEpoch, tx.fromAddress(), tx.amount(),
-                "voluntary burn", economics::BurnType::VOLUNTARY_BURN
+                economics::BurnType::VOLUNTARY_BURN
             );
         }
     } catch (const std::exception& error) {

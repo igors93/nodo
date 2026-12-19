@@ -105,7 +105,6 @@ ValidatorVoteRecord voteFor(
         block.previousHash(),
         1,
         decision,
-        "qc-precommit-only-reason",
         createdAt,
         provider
     );

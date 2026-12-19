@@ -74,7 +74,7 @@ TreasuryExecutionEvidenceBuilder::buildForNewlyExecuted(
     const economics::TreasuryProposal treasuryProposal(
         proposalId, snapshot.payload.treasuryRecipient(),
         utils::Amount::fromRawUnits(snapshot.payload.treasuryAmountRaw()),
-        snapshot.payload.title(), snapshot.decidedAtHeight, currentEpoch,
+        snapshot.payload.treasuryPurpose(), snapshot.decidedAtHeight, currentEpoch,
         snapshot.proposerAddress);
 
     const economics::TreasuryAccount treasuryBefore(

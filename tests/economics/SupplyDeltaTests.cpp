@@ -35,7 +35,7 @@ nodo::economics::BurnRecord makeBurn(
     return nodo::economics::BurnRecord(
         nodo::test::testHash(id), blockHeight, epoch, "nodo1sender001",
         nodo::utils::Amount::fromRawUnits(rawUnits),
-        "fee", nodo::economics::BurnType::FEE_BURN
+        nodo::economics::BurnType::FEE_BURN
     );
 }
 
@@ -171,7 +171,7 @@ void testInvalidBurnRecordCausesDeltaRejection() {
     const nodo::economics::BurnRecord badBurn(
         nodo::crypto::Hash256(), 13, 1, "nodo1s",
         nodo::utils::Amount::fromRawUnits(50),
-        "fee", nodo::economics::BurnType::FEE_BURN
+        nodo::economics::BurnType::FEE_BURN
     );
     const nodo::economics::SupplyDelta delta(
         13, nodo::test::testHash("block-hash-I"), 1,

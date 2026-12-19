@@ -121,6 +121,12 @@ public:
   // `validator_weights` root.
   static ProtocolExecutionState
   decodeState(const std::map<std::string, std::string> &domains);
+  static ProtocolExecutionState
+  decodeHistorical(const std::map<std::string, std::string> &domains);
+
+private:
+  static ProtocolExecutionState read(const std::map<std::string, std::string> &domains,
+                                     bool historical);
 };
 
 } // namespace nodo::node
