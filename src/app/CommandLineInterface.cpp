@@ -2507,21 +2507,24 @@ CommandLineInterface::executeNodeRun(const CommandLineOptions &options) {
   const node::NodeDataDirectoryConfig directoryConfig(options.dataDirectory);
 
   // If already initialized, verify data-dir belongs to the same genesis.
-  if (node::NodeDataDirectory::isInitialized(directoryConfig)) {
-    const node::NodeDataDirectoryReadResult manifest =
-        node::NodeDataDirectory::loadManifest(directoryConfig);
+  // Reject damaged or incompatible directories before loading keys or sockets.
+  const node::NodeDataDirectoryReadResult existingManifest =
+      node::NodeDataDirectory::loadManifest(directoryConfig);
+  if (existingManifest.loaded()) {
+    const std::optional<std::string> mismatch =
+        manifestNetworkMismatch(existingManifest.manifest(), options);
 
-    if (manifest.loaded()) {
-      const std::optional<std::string> mismatch =
-          manifestNetworkMismatch(manifest.manifest(), options);
-
-      if (mismatch.has_value()) {
-        return CommandLineResult::failure(
-            CommandLineStatus::COMMAND_FAILED,
-            "node run: data directory belongs to a different genesis: " +
-                *mismatch + "\n");
-      }
+    if (mismatch.has_value()) {
+      return CommandLineResult::failure(
+          CommandLineStatus::COMMAND_FAILED,
+          "node run: data directory belongs to a different genesis: " +
+              *mismatch + "\n");
     }
+  } else if (existingManifest.status() !=
+             node::NodeDataDirectoryReadStatus::NOT_INITIALIZED) {
+    return CommandLineResult::failure(
+        CommandLineStatus::COMMAND_FAILED,
+        "node run: " + existingManifest.reason() + "\n");
   }
 
   // Route through the same crypto policy gate every other signing command

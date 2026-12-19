@@ -234,6 +234,13 @@ class Walkthrough:
                 and field(manifest, "latestBlockHeight", "=") == "1"
                 and (old / "blocks/block_1.nodo").is_file(), "Missing schema 4 history")
         self.reject_directory(old, "schema version 4 ")
+        missing_manifest = shutil.copytree(legacy, self.work / "legacy-missing-manifest")
+        (missing_manifest / "manifest.nodo").unlink()
+        before_missing = files(missing_manifest)
+        for command in (["init"], ["status"], ["node", "run"], ["node", "reload"], ["chain", "audit"]):
+            self.run([*command, "--data-dir", missing_manifest], "manifest\\.nodo")
+        require(files(missing_manifest) == before_missing,
+                "Missing-manifest installation was modified by rejected commands")
         before = files(old)
         genesis = "68ab3d70b3f42ff514aa3f4ccbebfed8cf4d4b6884872b50b4c079f7e1c265d1"
         tip = "1e296a0e803b29f67330e30f07b3dcbf9a22e40856574523e0406e8c1949c647"

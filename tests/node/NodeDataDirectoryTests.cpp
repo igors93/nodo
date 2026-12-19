@@ -3,6 +3,7 @@
 #include "config/ProtocolVersion.hpp"
 #include "consensus/ConsensusRecoveryStore.hpp"
 #include "crypto/KeyPair.hpp"
+#include "crypto/KeyStore.hpp"
 #include "crypto/PublicKey.hpp"
 #include "node/NodeDataDirectory.hpp"
 #include "storage/StorageSchemaVersion.hpp"
@@ -10,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -23,6 +25,7 @@ using nodo::crypto::PublicKey;
 using nodo::node::NodeDataDirectory;
 using nodo::node::NodeDataDirectoryConfig;
 using nodo::node::NodeDataDirectoryInitStatus;
+using nodo::node::NodeDataDirectoryReadStatus;
 using nodo::p2p::PeerInfo;
 
 constexpr std::int64_t kTimestamp = 1900000000;
@@ -239,9 +242,136 @@ void testMissingDirectoryStatusFailsSafely() {
 
   clean(path);
 
+  const auto loaded =
+      NodeDataDirectory::loadManifest(NodeDataDirectoryConfig(path));
   requireCondition(
-      !NodeDataDirectory::loadManifest(NodeDataDirectoryConfig(path)).loaded(),
-      "Missing directory should not load manifest.");
+      !loaded.loaded() &&
+          loaded.status() == NodeDataDirectoryReadStatus::NOT_INITIALIZED,
+      "Missing directory should report NOT_INITIALIZED.");
+}
+
+std::map<std::string, std::string>
+snapshotDirectoryBytes(const std::filesystem::path &root) {
+  std::map<std::string, std::string> snapshot;
+  if (!std::filesystem::exists(root)) {
+    return snapshot;
+  }
+  for (const auto &entry :
+       std::filesystem::recursive_directory_iterator(root)) {
+    const std::string rel =
+        std::filesystem::relative(entry.path(), root).generic_string();
+    if (entry.is_directory()) {
+      snapshot.emplace(rel + "/", "<DIR>");
+      continue;
+    }
+    std::ifstream in(entry.path(), std::ios::binary);
+    std::string contents((std::istreambuf_iterator<char>(in)),
+                         std::istreambuf_iterator<char>());
+    snapshot.emplace(rel, std::move(contents));
+  }
+  return snapshot;
+}
+
+void testMissingManifestRejectsReinitWithHistoryOrOlderSchema() {
+  // Case 1: Existing installation missing manifest.nodo and running older schema 4.
+  {
+    const std::filesystem::path path = tempPath("missing-manifest-schema-4");
+    clean(path);
+    const NodeDataDirectoryConfig config(path);
+    requireCondition(NodeDataDirectory::initialize(config, genesisConfig(),
+                                                   localPeer(), kTimestamp + 40)
+                         .initialized(),
+                     "Initial directory setup should succeed.");
+    {
+      std::ofstream schemaFile(config.storageSchemaVersionPath(),
+                               std::ios::binary | std::ios::trunc);
+      schemaFile << "NODO_STORAGE_SCHEMA_VERSION_V1\n"
+                 << "schemaId=NODO_NODE_DATA_DIRECTORY\n"
+                 << "version=4\n"
+                 << "minimumCompatibleVersion=4\n";
+    }
+    {
+      std::ofstream blockFile(config.blocksDirectoryPath() / "block_1.nodo",
+                              std::ios::binary | std::ios::trunc);
+      blockFile << "synthetic-block-1-history";
+    }
+    std::filesystem::remove(config.manifestPath());
+
+    const auto before = snapshotDirectoryBytes(path);
+    const auto readRes = NodeDataDirectory::loadManifest(config);
+    requireCondition(
+        !readRes.loaded() &&
+            readRes.status() == NodeDataDirectoryReadStatus::INVALID_MANIFEST &&
+            readRes.reason().find("manifest.nodo") != std::string::npos,
+        "Directory with schema 4 and missing manifest must fail as INVALID_MANIFEST.");
+
+    const auto initRes = NodeDataDirectory::initialize(
+        config, genesisConfig(), localPeer(), kTimestamp + 41);
+    requireCondition(
+        !initRes.success() &&
+            initRes.reason().find("manifest.nodo") != std::string::npos,
+        "Initialize must refuse to overwrite an older schema directory missing manifest.");
+    requireCondition(snapshotDirectoryBytes(path) == before,
+                     "Rejected initialize must not modify or create any files.");
+    clean(path);
+  }
+
+  // Case 2: Directory containing only blocks history without manifest or schema.
+  {
+    const std::filesystem::path path = tempPath("missing-manifest-blocks-only");
+    clean(path);
+    const NodeDataDirectoryConfig config(path);
+    std::filesystem::create_directories(config.blocksDirectoryPath());
+    {
+      std::ofstream blockFile(config.blocksDirectoryPath() / "block_1.nodo",
+                              std::ios::binary | std::ios::trunc);
+      blockFile << "persisted-block-history";
+    }
+
+    const auto before = snapshotDirectoryBytes(path);
+    const auto readRes = NodeDataDirectory::loadManifest(config);
+    requireCondition(
+        !readRes.loaded() &&
+            readRes.status() == NodeDataDirectoryReadStatus::INVALID_MANIFEST,
+        "Directory with blocks/ and missing manifest must report INVALID_MANIFEST.");
+
+    const auto initRes = NodeDataDirectory::initialize(
+        config, genesisConfig(), localPeer(), kTimestamp + 42);
+    requireCondition(
+        !initRes.success(),
+        "Initialize must reject a directory with existing blocks/ history.");
+    requireCondition(snapshotDirectoryBytes(path) == before,
+                     "Blocks-only directory must remain intact after rejected init.");
+    clean(path);
+  }
+
+  // Case 3: Pre-genesis ceremony directory containing only keys/ must still initialize.
+  {
+    const std::filesystem::path path = tempPath("pre-genesis-keys-only");
+    clean(path);
+    const NodeDataDirectoryConfig config(path);
+    const auto keyCreated = nodo::crypto::KeyStore::createLocalKey(
+        config.keysDirectoryPath(), "owner",
+        nodo::crypto::KeyStoreKeyType::USER, "ceremony-owner-seed",
+        kTimestamp + 43, {}, "localnet");
+    requireCondition(keyCreated.success(),
+                     "Pre-genesis key creation should succeed.");
+
+    const auto readBefore = NodeDataDirectory::loadManifest(config);
+    requireCondition(
+        !readBefore.loaded() &&
+            readBefore.status() == NodeDataDirectoryReadStatus::NOT_INITIALIZED,
+        "Keys-only directory should be reported as NOT_INITIALIZED.");
+
+    const auto initRes = NodeDataDirectory::initialize(
+        config, genesisConfig(), localPeer(), kTimestamp + 44);
+    requireCondition(
+        initRes.initialized(),
+        "Initialize must succeed in a directory containing only pre-genesis keys.");
+    requireCondition(std::filesystem::exists(keyCreated.path()),
+                     "Pre-genesis key file must be preserved during initialization.");
+    clean(path);
+  }
 }
 
 } // namespace
@@ -254,6 +384,7 @@ int main() {
     testInitializeRejectsGenesisVerifierFailure();
     testRejectsDifferentGenesisInExistingDirectory();
     testMissingDirectoryStatusFailsSafely();
+    testMissingManifestRejectsReinitWithHistoryOrOlderSchema();
 
     std::cout << "Nodo node data directory tests passed.\n";
     return 0;

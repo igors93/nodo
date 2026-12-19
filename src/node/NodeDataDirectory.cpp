@@ -11,6 +11,7 @@
 #include "storage/AtomicFile.hpp"
 #include "storage/StorageSchemaVersion.hpp"
 
+#include <array>
 #include <limits>
 #include <map>
 #include <set>
@@ -161,6 +162,79 @@ crypto::Hash256 latestStateRootForRuntime(
     }
 
     return *stateRoot;
+}
+
+std::optional<std::string> detectExistingInstallationWithoutManifest(
+    const NodeDataDirectoryConfig& directoryConfig
+) {
+    std::error_code statusError;
+    const std::filesystem::file_status rootStatus =
+        std::filesystem::symlink_status(directoryConfig.rootPath(), statusError);
+    if (statusError && rootStatus.type() != std::filesystem::file_type::not_found) {
+        return "Failed to inspect node data directory '" +
+               directoryConfig.rootPath().string() + "': " +
+               statusError.message();
+    }
+    if (!std::filesystem::exists(rootStatus)) {
+        return std::nullopt;
+    }
+    if (!std::filesystem::is_directory(rootStatus)) {
+        return "Node data directory path exists and is not a directory: " +
+               directoryConfig.rootPath().string();
+    }
+
+    std::error_code schemaStatusError;
+    const std::filesystem::file_status schemaStatus =
+        std::filesystem::symlink_status(
+            directoryConfig.storageSchemaVersionPath(),
+            schemaStatusError
+        );
+    if (schemaStatusError &&
+        schemaStatus.type() != std::filesystem::file_type::not_found) {
+        return "Failed to inspect storage schema marker: " +
+               schemaStatusError.message();
+    }
+    if (std::filesystem::exists(schemaStatus)) {
+        const storage::StorageSchemaValidationResult schemaValidation =
+            storage::StorageSchemaVersionFile::validateNodeDataDirectoryRoot(
+                directoryConfig.rootPath()
+            );
+        if (!schemaValidation.accepted()) {
+            return "Existing node data directory is missing manifest.nodo and "
+                   "has an invalid or unsupported storage schema: " +
+                   schemaValidation.reason();
+        }
+        return "Existing node data directory is missing manifest.nodo but "
+               "contains storage_schema.nodo; refusing to reinitialize.";
+    }
+
+    const std::array<std::filesystem::path, 6> installationArtifacts = {
+        directoryConfig.genesisConfigPath(),
+        directoryConfig.blocksDirectoryPath(),
+        directoryConfig.peersDirectoryPath(),
+        directoryConfig.mempoolDirectoryPath(),
+        directoryConfig.runtimeDirectoryPath(),
+        directoryConfig.historyDirectoryPath(),
+    };
+    for (const auto& artifactPath : installationArtifacts) {
+        std::error_code artifactError;
+        const std::filesystem::file_status artifactStatus =
+            std::filesystem::symlink_status(artifactPath, artifactError);
+        if (artifactError &&
+            artifactStatus.type() != std::filesystem::file_type::not_found) {
+            return "Failed to inspect existing node data path '" +
+                   artifactPath.filename().string() + "': " +
+                   artifactError.message();
+        }
+        if (std::filesystem::exists(artifactStatus)) {
+            return "Existing node data directory is missing manifest.nodo and "
+                   "already contains '" +
+                   artifactPath.filename().string() +
+                   "'; refusing to reinitialize existing data.";
+        }
+    }
+
+    return std::nullopt;
 }
 
 } // namespace
@@ -785,7 +859,21 @@ NodeDataDirectoryInitResult NodeDataDirectory::initialize(
         );
     }
 
-    if (std::filesystem::exists(directoryConfig.manifestPath())) {
+    std::error_code manifestStatusError;
+    const std::filesystem::file_status manifestStatus =
+        std::filesystem::symlink_status(
+            directoryConfig.manifestPath(),
+            manifestStatusError
+        );
+    if (manifestStatusError &&
+        manifestStatus.type() != std::filesystem::file_type::not_found) {
+        return NodeDataDirectoryInitResult::rejected(
+            NodeDataDirectoryInitStatus::IO_ERROR,
+            "Failed to inspect manifest path: " + manifestStatusError.message()
+        );
+    }
+
+    if (std::filesystem::exists(manifestStatus)) {
         const NodeDataDirectoryReadResult loaded =
             loadManifest(directoryConfig);
 
@@ -806,6 +894,15 @@ NodeDataDirectoryInitResult NodeDataDirectory::initialize(
 
         return NodeDataDirectoryInitResult::alreadyInitialized(
             loaded.manifest()
+        );
+    }
+
+    if (const std::optional<std::string> existingInstallation =
+            detectExistingInstallationWithoutManifest(directoryConfig);
+        existingInstallation.has_value()) {
+        return NodeDataDirectoryInitResult::rejected(
+            NodeDataDirectoryInitStatus::IO_ERROR,
+            *existingInstallation
         );
     }
 
@@ -907,7 +1004,29 @@ NodeDataDirectoryReadResult NodeDataDirectory::loadManifest(
         );
     }
 
-    if (!std::filesystem::exists(directoryConfig.manifestPath())) {
+    std::error_code manifestStatusError;
+    const std::filesystem::file_status manifestStatus =
+        std::filesystem::symlink_status(
+            directoryConfig.manifestPath(),
+            manifestStatusError
+        );
+    if (manifestStatusError &&
+        manifestStatus.type() != std::filesystem::file_type::not_found) {
+        return NodeDataDirectoryReadResult::rejected(
+            NodeDataDirectoryReadStatus::IO_ERROR,
+            "Failed to inspect manifest path: " + manifestStatusError.message()
+        );
+    }
+
+    if (!std::filesystem::exists(manifestStatus)) {
+        if (const std::optional<std::string> existingInstallation =
+                detectExistingInstallationWithoutManifest(directoryConfig);
+            existingInstallation.has_value()) {
+            return NodeDataDirectoryReadResult::rejected(
+                NodeDataDirectoryReadStatus::INVALID_MANIFEST,
+                *existingInstallation
+            );
+        }
         return NodeDataDirectoryReadResult::rejected(
             NodeDataDirectoryReadStatus::NOT_INITIALIZED,
             "Node data directory is not initialized."

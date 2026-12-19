@@ -969,9 +969,9 @@ NodeOrchestratorStartResult NodeOrchestrator::initOrLoad() {
   m_slashingEvidenceStore.reset();
   bool freshGenesis = false;
 
-  if (!NodeDataDirectory::isInitialized(m_config.dataDirectory())) {
-    // isInitialized() requires a readable manifest. Keys can already exist
-    // before genesis, and a failed manifest read also reaches this branch.
+  const auto manifestRead =
+      NodeDataDirectory::loadManifest(m_config.dataDirectory());
+  if (manifestRead.status() == NodeDataDirectoryReadStatus::NOT_INITIALIZED) {
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(
                          std::chrono::system_clock::now().time_since_epoch())
                          .count();
@@ -982,7 +982,7 @@ NodeOrchestratorStartResult NodeOrchestrator::initOrLoad() {
 
     if (!initResult.initialized() && !initResult.alreadyInitialized()) {
       return {NodeOrchestratorStartStatus::INIT_FAILED,
-              "NodeDataDirectory::initialize failed"};
+              "NodeDataDirectory::initialize failed: " + initResult.reason()};
     }
 
     NodeRuntimeConfig runtimeConfig(m_config.genesisConfig(),
@@ -997,6 +997,10 @@ NodeOrchestratorStartResult NodeOrchestrator::initOrLoad() {
 
     m_runtime = std::make_unique<NodeRuntime>(std::move(startResult.runtime()));
     freshGenesis = true;
+  } else if (!manifestRead.loaded()) {
+    return {NodeOrchestratorStartStatus::STATE_LOAD_FAILED,
+            "Failed to read node data directory manifest: " +
+                manifestRead.reason()};
   } else {
     const auto loadResult = RuntimeStateLoader::loadFromDataDirectory(
         m_config.dataDirectory(), m_config.genesisConfig(),
