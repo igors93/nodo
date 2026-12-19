@@ -107,6 +107,7 @@ When a readable manifest exists, [NodeDataDirectory::initialize](../../src/node/
 - **Reproduction.** In copies of a schema 5 localnet, keep `genesisConfigId` unchanged and modify one manifest field at a time. Test `protocolVersion=nodo/0.13`, `chainId=nodo-localnet-2` and `networkName=localnet-soak`.
 - **Result.** In all three cases, `init` reported `already initialized` and returned 0. The `status`, `node reload` and `chain audit` commands returned 1. A script that repeats `init` to confirm compatibility receives a false positive.
 - **Regression criterion.** Include `init` in the incompatibility cases in [check_documented_commands.py](../../scripts/check_documented_commands.py#L295). Repeated initialization must remain idempotent for the intact copy, and mismatched copies must fail without any writes.
+- **Resolution (fixed).** Updated [NodeDataDirectory::initialize](../../src/node/NodeDataDirectory.cpp) to verify `chainId`, `networkName` and `protocolVersion` alongside `genesisConfigId` before returning `ALREADY_INITIALIZED`, rejecting any mismatch with `EXISTS_WITH_DIFFERENT_GENESIS` without writing. Verified with unit tests in [NodeDataDirectoryTests.cpp](../../tests/node/NodeDataDirectoryTests.cpp) and CLI incompatibility checks (including `init` for `protocolVersion`, `chainId` and `networkName` mismatches plus idempotent intact repeat `init`) in [check_documented_commands.py](../../scripts/check_documented_commands.py).
 
 ### R08 · Key creation mistakes a manifest read error for the pre-genesis stage
 

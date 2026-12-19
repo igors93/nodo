@@ -374,6 +374,68 @@ void testMissingManifestRejectsReinitWithHistoryOrOlderSchema() {
   }
 }
 
+void testRepeatInitRejectsMismatchedNetworkIdentifiersWithoutWrites() {
+  struct Mutation {
+    const char *label;
+    const char *from;
+    const char *to;
+  };
+  const std::string protoFrom =
+      std::string("protocolVersion=") + nodo::config::kProtocolVersion;
+  const std::vector<Mutation> mutations = {
+      {"protocolVersion", protoFrom.c_str(), "protocolVersion=nodo/0.13"},
+      {"chainId", "chainId=nodo-data-dir-test", "chainId=nodo-data-dir-other"},
+      {"networkName", "networkName=nodo-data-dir-network",
+       "networkName=localnet-soak"},
+  };
+
+  for (const auto &m : mutations) {
+    const std::filesystem::path path =
+        tempPath(std::string("repeat-init-mismatch-") + m.label);
+    clean(path);
+    const NodeDataDirectoryConfig config(path);
+    requireCondition(NodeDataDirectory::initialize(config, genesisConfig(),
+                                                   localPeer(), kTimestamp + 50)
+                         .initialized(),
+                     "Initial directory setup should succeed.");
+
+    // Intact repeat init must remain idempotent.
+    requireCondition(NodeDataDirectory::initialize(config, genesisConfig(),
+                                                   localPeer(), kTimestamp + 51)
+                         .alreadyInitialized(),
+                     "Repeat init on intact directory must remain idempotent.");
+
+    // Modify one network identifier in manifest while preserving genesisConfigId.
+    std::string contents;
+    {
+      std::ifstream in(config.manifestPath(), std::ios::binary);
+      contents.assign((std::istreambuf_iterator<char>(in)),
+                      std::istreambuf_iterator<char>());
+    }
+    const std::size_t pos = contents.find(m.from);
+    requireCondition(pos != std::string::npos,
+                     std::string("Expected field in manifest: ") + m.from);
+    contents.replace(pos, std::string(m.from).size(), m.to);
+    {
+      std::ofstream out(config.manifestPath(),
+                        std::ios::binary | std::ios::trunc);
+      out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+    }
+
+    const auto before = snapshotDirectoryBytes(path);
+    const auto res = NodeDataDirectory::initialize(
+        config, genesisConfig(), localPeer(), kTimestamp + 52);
+    requireCondition(
+        res.status() ==
+            NodeDataDirectoryInitStatus::EXISTS_WITH_DIFFERENT_GENESIS,
+        std::string("Repeat init must reject mismatched ") + m.label);
+    requireCondition(snapshotDirectoryBytes(path) == before,
+                     std::string("Rejected repeat init modified files for ") +
+                         m.label);
+    clean(path);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -385,6 +447,7 @@ int main() {
     testRejectsDifferentGenesisInExistingDirectory();
     testMissingDirectoryStatusFailsSafely();
     testMissingManifestRejectsReinitWithHistoryOrOlderSchema();
+    testRepeatInitRejectsMismatchedNetworkIdentifiersWithoutWrites();
 
     std::cout << "Nodo node data directory tests passed.\n";
     return 0;

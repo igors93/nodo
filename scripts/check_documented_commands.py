@@ -305,9 +305,21 @@ class Walkthrough:
             old = shutil.copytree(self.work / "validator", self.work / f"wire-{wire[-2:]}")
             replace_once(old / "manifest.nodo", self.wire.encode(), wire.encode())
             before = files(old)
-            for command in (["status"], ["node", "run"], ["node", "reload"], ["chain", "audit"]):
+            for command in (["init"], ["status"], ["node", "run"], ["node", "reload"], ["chain", "audit"]):
                 self.run([*command, "--data-dir", old], "protocol|" + re.escape(wire))
             require(files(old) == before, "A protocol mismatch must not rewrite the data directory")
+        # R07: mismatched chainId or networkName with identical genesisConfigId
+        # must also be rejected by repeated init without any writes.
+        for label, needle, repl, pattern in (
+            ("chain-id", b"chainId=nodo-localnet-1", b"chainId=nodo-localnet-2", "chainId|chain"),
+            ("net-name", b"networkName=localnet", b"networkName=localnet-soak", "networkName|network"),
+        ):
+            bad = shutil.copytree(self.work / "validator", self.work / f"mismatch-{label}")
+            replace_once(bad / "manifest.nodo", needle, repl)
+            before = files(bad)
+            for command in (["init"], ["status"], ["node", "reload"], ["chain", "audit"]):
+                self.run([*command, "--data-dir", bad], pattern)
+            require(files(bad) == before, f"A {label} mismatch must not rewrite the data directory")
         old = shutil.copytree(self.work / "validator", self.work / "built-in")
         replace_once(old / "genesis.nodo", self.wire.encode(), b"nodo/0.13")
         self.run(["genesis", "inspect", "--genesis-file", old / "genesis.nodo"], "protocol")

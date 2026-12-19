@@ -892,6 +892,37 @@ NodeDataDirectoryInitResult NodeDataDirectory::initialize(
             );
         }
 
+        const auto& expectedParams = genesisConfig.networkParameters();
+        if (loaded.manifest().chainId() != expectedParams.chainId()) {
+            return NodeDataDirectoryInitResult::rejected(
+                NodeDataDirectoryInitStatus::EXISTS_WITH_DIFFERENT_GENESIS,
+                "Existing manifest chainId '" + loaded.manifest().chainId() +
+                    "' does not match expected chainId '" +
+                    expectedParams.chainId() + "'."
+            );
+        }
+
+        if (loaded.manifest().networkName() != expectedParams.networkName()) {
+            return NodeDataDirectoryInitResult::rejected(
+                NodeDataDirectoryInitStatus::EXISTS_WITH_DIFFERENT_GENESIS,
+                "Existing manifest networkName '" +
+                    loaded.manifest().networkName() +
+                    "' does not match expected networkName '" +
+                    expectedParams.networkName() + "'."
+            );
+        }
+
+        if (loaded.manifest().protocolVersion() !=
+            expectedParams.protocolVersion()) {
+            return NodeDataDirectoryInitResult::rejected(
+                NodeDataDirectoryInitStatus::EXISTS_WITH_DIFFERENT_GENESIS,
+                "Existing manifest protocolVersion '" +
+                    loaded.manifest().protocolVersion() +
+                    "' does not match expected protocolVersion '" +
+                    expectedParams.protocolVersion() + "'."
+            );
+        }
+
         return NodeDataDirectoryInitResult::alreadyInitialized(
             loaded.manifest()
         );
