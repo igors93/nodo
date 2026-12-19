@@ -1,6 +1,7 @@
 #include "../common/TestFramework.hpp"
 #include "../common/VectorFile.hpp"
 
+#include "consensus/V1ConsensusFormalModel.hpp"
 #include "consensus/V1ProposalAdmission.hpp"
 #include "serialization/V1CanonicalCodec.hpp"
 
@@ -177,6 +178,71 @@ void testHistoricalSetsInObjectGate(const VectorFile &file) {
   require(checked == 4, "boundary cases are present");
 }
 
+// Project the signed 1.16 trace into a concrete two-round model execution.
+// The fixture omits local timeouts, so choose nil precommits in round zero.
+void checkModelTrace(const Admission::Context &history,
+                     const Codec::Proposal &created, const Codec::Proposal &again,
+                     const Codec::QuorumCertificate &pv,
+                     const Codec::QuorumCertificate &pc) {
+  using Model = nodo::consensus::V1ConsensusFormalModel;
+  using Kind = Model::Kind;
+  constexpr auto value = Model::BlockId::VALID_B1;
+  const auto &members = history.validators.entries;
+  Model::ModelConfig config;
+  config.roundCount = 2;
+  for (std::size_t i = 0; i < members.size(); ++i) {
+    config.validators.push_back({members[i].weight, false,
+                                 history.schedule.entries.at(i).priority});
+  }
+  auto s = Model::initialState(config).value();
+  const auto primary = s.proposer(0).value();
+  const auto backup = s.proposer(1).value();
+  require(members[primary].validatorId == created.proposer &&
+              members[backup].validatorId == again.proposer &&
+              created.body == again.body && created.parentQc == again.parentQc &&
+              again.validPrevoteQc == pv && again.validRound == 0 &&
+              Codec::verifySignedProposalHeader(Codec::signedProposalHeader(created),
+                                                members[primary]) &&
+              Codec::verifySignedProposalHeader(Codec::signedProposalHeader(again),
+                                                members[backup]) &&
+              Codec::verifyQuorumCertificate(pv, history.validators) &&
+              Codec::verifyQuorumCertificate(pc, history.validators),
+          "authenticated envelopes and QCs must use the modeled signers");
+  const auto take = [&](Model::Event event) {
+    require(Model::apply(s, config, event) &&
+                Model::checkInvariants(s, config) == Model::InvariantViolation::NONE,
+            "disabled or unsafe event in signed proposal trace");
+  };
+  take({Kind::SignProposal, primary, 0, value});
+  take({Kind::SendProposal, primary, 0, value});
+  for (std::size_t i = 0; i < members.size(); ++i) {
+    take({Kind::ReceiveProposal, i, 0, value});
+    take({Kind::Prevote, i, 0, value});
+    take({Kind::SendPrevote, i, 0, value});
+    take({Kind::PrecommitTimeout, i});
+    take({Kind::SendPrecommit, i, 0, Model::BlockId::NIL});
+    take({Kind::Advance, i});
+  }
+  require(Model::prevoteSignerWeight(s, config, 0, value) == pv.signedWeight,
+          "round-zero signer weight");
+  take({Kind::ReceivePrevoteQc, backup, 0, value});
+  take({Kind::Observe, backup, 0, value});
+  const auto witness = Model::postGstPath(s, config);
+  require(witness.has_value(), "round-one continuation");
+  for (const auto &event : witness->path) {
+    take(event);
+  }
+  require(s == witness->finalState &&
+              s.proposals.back() == Model::Proposal{
+                  1, static_cast<std::uint8_t>(backup), value, 0} &&
+              Model::precommitSignerWeight(s, config, 1, value) == pc.signedWeight &&
+              std::all_of(s.validators.begin(), s.validators.end(),
+                          [](const auto &v) {
+                            return v.decided == value && v.decidedRound == 1;
+                          }),
+          "the signed block ID remains the decision through a new proposer");
+}
+
 void testRoundTrace(const VectorFile &file) {
   std::map<std::string, Codec::TopLevelObject> objects;
   std::string value;
@@ -212,6 +278,8 @@ void testRoundTrace(const VectorFile &file) {
               precommits.round == 1 && artifact.header == created.header &&
               child.header.parentId == id && child.parentQc == precommits,
           "one value must survive both proposers, both certificates and finality");
+  checkModelTrace(context(file.section("contexts", 7).front()), created,
+                  again, prevotes, precommits);
   const auto &offense =
       std::get<Codec::Evidence>(objects.at("second_value_in_round").object);
   const auto first = Codec::decodeSignedProposalHeader(offense.firstSignedObject);

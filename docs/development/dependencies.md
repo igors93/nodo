@@ -72,7 +72,7 @@ require the same primitives and are outside the CI matrix.
 | Platform | Permitted build and CI facilities |
 | --- | --- |
 | All | OS kernel, SDK, C/C++ runtimes, headers, assembler, linker, archiver, TLS root certificates, Git, CMake/CTest, Make or Ninja, Python 3.10+ standard library. CPython 3.12 with venv and bootstrap pip for [locked optional tools](python-dependencies.md). |
-| Ubuntu 24.04 | build-essential, GCC/G++ 13, binutils, libc6-dev, Make, Perl, GCC gcov 13 and sanitizers. Clang 18, its runtime, sanitizers and libFuzzer for the Clang jobs. Bash, coreutils, curl, tar, gzip, xz, util-linux and sudo for CI setup and network isolation. |
+| Ubuntu 24.04 | build-essential, GCC/G++ 13, binutils, libc6-dev, Make, Perl, GCC gcov 13 and sanitizers. Clang 18, its runtime, sanitizers and libFuzzer for the Clang jobs. Bash, coreutils, curl, tar, gzip, xz, util-linux and sudo for CI setup and network isolation. The formal verification job uses the preinstalled Java 21 runtime. |
 | macOS 15 | Xcode and command line tools including AppleClang, platform SDK, Make, Perl, Bash and shasum. |
 | Windows 2025 CI or local Windows | Native MinGW UCRT64 GCC/G++, binutils, Ninja, PowerShell and the compiler's libstdc++, libgcc and winpthreads DLLs. The UCRT target is checked at configure time. |
 
@@ -105,6 +105,17 @@ from a pinned, SHA-256-verified source archive. Python tools and transitive
 wheels use [hash locks](python-dependencies.md). The fuzz cache contains
 untrusted corpus inputs only. [Declaration checks](../../scripts/check_dependency_pins.py)
 reject floating action references and unexpected native input declarations.
+
+The [TLA+ Tools lock](../../tools/tlc.lock.json) records the 1.8.0 release
+asset, source revision and SHA-256. The
+[TLC runner](../../scripts/check_v1_models.py) uses a private copy and
+checks the digest and embedded revision before starting Java. The CI job
+records the Java version and hashes the launcher and runtime modules.
+For an offline run, provision Java 21 and the locked JAR, then run
+`python scripts/check_v1_models.py --jar /path/to/tla2tools.jar --output build/model-report`
+from the checkout root with a fresh output directory. The node build has
+no Java dependency. See [ADR 0015](../spec/adr-0015-consensus-formal-model.md)
+for model boundaries and how to read the evidence.
 
 The Linux offline job prepares the archives, then uses a network namespace
 with only loopback and drops privileges. The [test script](../../scripts/test_dependencies.py)

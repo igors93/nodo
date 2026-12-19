@@ -614,7 +614,13 @@ delay bound. Liveness is conditional on partial synchrony: after an unknown
 GST, honest-to-honest messages have a finite unknown delay bound, timeouts
 eventually exceed it, an honest proposer eventually gets a round, and proposal
 data is available. No progress is promised during a partition or when
-`3B >= W`. A set change cannot retroactively alter `W` or an old QC. The
+`3B >= W`. The [bounded progress check](adr-0015-consensus-formal-model.md#conditional-post-gst-progress)
+assumes enough overlap for both voting phases and durable writes. In its
+successful window the honest leader receives the value and proof for the
+highest surviving lock before proposing, or a peer relays an existing
+decision proof. These are sufficient delivery assumptions for the model.
+Validators act only on authenticated local evidence.
+A set change cannot retroactively alter `W` or an old QC. The
 [fault-model decision](adr-0002-fault-model-and-quorum.md) records the proof
 obligations and implementation boundary. New nodes
 MUST obtain a trusted finalized checkpoint no older than
@@ -863,6 +869,8 @@ specification](https://github.com/cometbft/cometbft/blob/main/spec/light-client/
 explains trusted checkpoints and validator-set verification. Nodo's v1
 single-height consensus rules have a bounded model in
 [ADR 0015](adr-0015-consensus-formal-model.md) and
-[`NodoConsensusV1.tla`](NodoConsensusV1.tla). The model checks leave
-post-stabilization progress open. Phase 4 runtime replacement and
+[`NodoConsensusV1.tla`](NodoConsensusV1.tla). The bounded checks include
+a path through both quorums to decision and conditional temporal checks
+under an explicit successful-round assumption. Establishing that the
+live synchronizer reaches such rounds, verifying changing sets and
 independent external BFT review remain mandatory before launch.

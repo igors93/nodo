@@ -468,9 +468,25 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Phase 2.1; consensus integration (4.8), sync proofs (5.3) and suspension/reward
   execution (6.3–6.4) remain mandatory before activation.
 
-- [ ] **1.15 · High · Model checks do not establish the claimed progress property.**
-  **Reopened.** [ADR 0015](spec/adr-0015-consensus-formal-model.md) requires post-GST finality reachability. `src/consensus/V1ConsensusFormalModel.cpp:721–816,923–956,1002–1007,1140–1178` estimates possible PREVOTE weight, selects one active round and orders honest transitions with synchronized advances. This omits independent delivery and crash schedules unless equivalence is proved. [The TLC configuration](spec/NodoConsensusV1.cfg) lists safety invariants. `tests/consensus/V1ConsensusFormalModelTests.cpp:511–554` searches the model files for strings.
-  Run a pinned model checker in CI, publish bounds, explored states and counterexample traces, and justify reductions. Cover staggered rounds, delayed QCs, durable writes, restarts and the actual re-proposal identity. Exhibit a path through PRECOMMIT to decision after GST under explicit fairness assumptions. Track stronger liveness and changing sets separately in 4.8 and 4.11. Depends on 1.3, 1.13 and 1.16.
+- [x] **1.15 · High · Model checks do not establish the claimed progress property.**
+  [ADR 0015](spec/adr-0015-consensus-formal-model.md) records the bounded
+  result, reductions and assumptions. The [C++ model](../src/consensus/V1ConsensusFormalModel.cpp)
+  now executes independent deliveries, journal writes, crashes, restarts
+  and real PREVOTE, PRECOMMIT and decision steps. The
+  [signed trace](../tests/consensus/V1ProposalAdmissionTests.cpp) binds
+  1.3 quorum arithmetic and the 1.13 ranking to the immutable 1.16 value.
+  [Negative controls](../tests/consensus/V1ModelCounterexampleTests.cpp)
+  reproduce failures of the signing and lock rules.
+
+  [Pinned TLC](../scripts/check_v1_models.py) explored 113069 distinct
+  states for asynchronous safety and 6028 and 450 for the two fair
+  recovery configurations. The [decision witness](spec/adr-0015-consensus-formal-model.md#decision-witness)
+  reaches unanimous decision at state 45. Removing fairness admits
+  indefinite stuttering. The required CI job publishes bounds, counts,
+  input hashes, logs and available traces even on failure. This closes
+  the single-height reachability check. It assumes synchronization and
+  leaves general progress, changing sets and daemon behavior to 4.8 and
+  4.11.
 
 - [x] **1.16 · Critical · Locked V1 values have no stable identity across rounds.**
   The header is now the immutable value. Its round and proposer record who
@@ -886,6 +902,12 @@ phase gate. Each unresolved contradiction below blocks that gate.
   once with finality. Reject wrong signatures and root mismatches.
   Exercise the 1.13 and 1.16 traces across the last old-set QC, key
   rotation and first new-set proposal on live nodes and after recovery.
+  Discharge the assumptions of 1.15. Show that after GST the actual
+  synchronizer eventually gives an honest leader an unused round with
+  sufficient overlap, data and the highest necessary lock proof. Include
+  durable recovery, delayed certificates, Byzantine withholding and
+  transitions between authenticated sets. Establish safety and progress
+  beyond the two-round model before enabling V1 signing.
 
 - [ ] **4.9 · Critical · Evidence backlog can prevent production.**
   `include/core/ProtocolLimits.hpp` allows 4,096 pending proofs and 32 per block. `src/consensus/EvidencePool.cpp:193–218` and `src/node/NodeOrchestrator.cpp:1348–1359` select all earlier proofs. `src/node/consensus/BlockProductionPhase.cpp:105–111` rejects the entire oversized batch. Expired or already applied entries can also invalidate a candidate in `src/node/CanonicalSlashingTransition.cpp:374–387`. Admission in `src/node/VerifiedSlashingEvidenceAdmission.cpp:26–36,97–124` uses the next height even for older offenses. Header observations are discarded on round and height advance in `ConsensusEventLoop.cpp:658–681`.
@@ -895,7 +917,15 @@ phase gate. Each unresolved contradiction below blocks that gate.
   `src/consensus/ValidatorVoteRecord.cpp:291–301` already writes optional binary hashes. The remaining issue is the shared `REJECT` decision for nil PREVOTE and PRECOMMIT in `src/node/consensus/ConsensusEventLoop.cpp:165–187,300–375`. The recovery slots expect distinct steps. Encode the step independently of the optional value and use the pair in signatures, pooling, recovery, evidence and quorum logic. Test nil in both steps at the same round across restart. Depends on 2.1. Blocks 4.2, 4.4 and 4.14.
 
 - [ ] **4.11 · High · No deterministic consensus simulation.**
-  *Fix:* a harness that runs N validators in one process over a controllable network (delay, drop, reorder, partition) with Byzantine behaviors (equivocation, withholding, invalid proposals), run in CI with randomized seeds.
+  Run N validators using the real consensus code in one process over
+  a controllable network with delay, drop, reordering, partitions,
+  equivocation, withholding and invalid proposals. Replay the 1.15
+  recovery and negative traces, inject crashes around each durable write
+  and broadcast, and vary stabilization, timeouts and membership over
+  many heights. Check agreement, lock safety and actual decisions when
+  progress assumptions hold. Run randomized seeds in CI and publish a
+  reproducible seed and event log for each failure. Use 1.15 as the
+  reference while exercising the implementation paths in 4.1–4.8.
 
 - [ ] **4.12 · Medium · Consensus is polled, not event-driven.**
   `NodeDaemon::runBlocking` calls `tick()` and sleeps, so consensus reacts only at tick granularity.

@@ -37,7 +37,7 @@ jobs:
           echo "$GITHUB_SHA $ImageOS $ImageVersion"
           dpkg-query -W gcc-13 g++-13 clang-18 binutils libc6-dev make perl python3.12
           cmake --version
-          sha256sum cmake/dependencies.lock.json tools/python/*.lock
+          sha256sum cmake/dependencies.lock.json tools/tlc.lock.json tools/python/*.lock
           sha256sum "$(command -v cmake)" "$(command -v ctest)" \
             /usr/bin/{gcc-13,g++-13,gcov-13,clang-18,clang++-18,ar,ld,make,perl,python3.12}
           echo "CC=gcc-13" >> "$GITHUB_ENV"
@@ -398,6 +398,30 @@ jobs:
           python scripts/verify_v1_proposal_vectors.py
       - *archive-provenance
 
+  v1-models:
+    name: V1 bounded consensus and proposer models
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *linux-tools
+      - name: Select the system Java 21 runtime and test the TLC runner
+        run: |
+          sha256sum "$JAVA_HOME_21_X64/bin/java" "$JAVA_HOME_21_X64/lib/modules" > build/ci/java.txt
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          python3 scripts/test_v1_models.py
+      - name: Check all pinned TLC configurations and retain any counterexamples
+        run: python3 scripts/check_v1_models.py --download --output build/ci/tlc
+      - name: Publish the explored state counts and verdicts
+        if: always()
+        run: |
+          if test -f build/ci/tlc/summary.md; then
+            cat build/ci/tlc/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - *archive-provenance
+
   matrix-result:
     name: Verify the complete CI matrix
     if: always()
@@ -414,6 +438,7 @@ jobs:
       - coverage
       - fuzz
       - v1-vectors
+      - v1-models
     runs-on: ubuntu-24.04
     steps:
       - name: Require successful results for this revision

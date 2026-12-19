@@ -25,6 +25,7 @@ public:
     VALID_B1 = 2,
     VALID_B2 = 3,
     INVALID_BAD = 4,
+    // Each subsequent round adds three distinct header IDs, via fresh().
   };
 
   enum class Step : std::uint8_t {
@@ -59,7 +60,7 @@ public:
     // Normative v1 rule: persist every intended PREVOTE/PRECOMMIT (including
     // NIL) before placing the vote on the wire.
     V1_PERSIST_BEFORE_BROADCAST = 0,
-    // Legacy nodo/0.7 defect (Roadmap 4.2): broadcast NIL votes before durable
+    // Negative control (Roadmap 4.2): broadcast NIL votes before durable
     // persistence completes, allowing crash recovery to double-sign.
     LEGACY_NIL_PERSIST_AFTER_BROADCAST = 1,
   };
@@ -92,6 +93,7 @@ public:
     bool enableInvalidBlockProposals{true};
     bool enableCrashRecovery{true};
     std::size_t maxExploredStates{50'000};
+    std::size_t maxDepth{4}; // Exact event prefix, independent of round count.
   };
 
   struct Proposal {
@@ -103,26 +105,35 @@ public:
     bool operator==(const Proposal &) const = default;
   };
 
+  using Mask = std::uint16_t;
+  using Ballots = std::array<Mask, kMaxRounds>;
+  struct Inbox {
+    std::vector<Proposal> proposals;
+    std::array<Ballots, kMaxValidators> prevotes{}, precommits{};
+    Ballots prevoteProofs{}, precommitProofs{};
+    bool operator==(const Inbox &) const = default;
+  };
+
   struct ValidatorState {
+    bool online{true};
+    Inbox inbox{}; // Lost on crash. Durable lock and valid proof include data.
     std::uint8_t round{0};
     Step step{Step::PROPOSE};
     BlockId lockedValue{BlockId::NIL};
     std::int8_t lockedRound{-1};
     BlockId validValue{BlockId::NIL};
     std::int8_t validRound{-1};
-    std::array<BlockId, kMaxRounds> persistedPrevote{
-        BlockId::NONE, BlockId::NONE, BlockId::NONE, BlockId::NONE};
-    std::array<BlockId, kMaxRounds> persistedPrecommit{
-        BlockId::NONE, BlockId::NONE, BlockId::NONE, BlockId::NONE};
-    std::array<std::uint8_t, kMaxRounds> wirePrevotes{0, 0, 0, 0};
-    std::array<std::uint8_t, kMaxRounds> wirePrecommits{0, 0, 0, 0};
+    std::array<BlockId, kMaxRounds> persistedPrevote{}, persistedPrecommit{};
+    Ballots wirePrevotes{}, wirePrecommits{}; // Already sent, survives crash.
     BlockId decided{BlockId::NIL};
+    std::int8_t decidedRound{-1};
 
     bool operator==(const ValidatorState &) const = default;
   };
 
   struct State {
     std::vector<ValidatorState> validators{};
+    std::vector<Proposal> signedProposals{}; // Durable, before exposure.
     std::vector<Proposal> proposals{};
 
     std::optional<std::size_t> proposer(std::uint64_t round) const noexcept {
@@ -140,6 +151,31 @@ public:
     std::array<std::size_t, kMaxValidators> ranking{};
   };
 
+  enum class Kind : std::uint8_t {
+    SignProposal, SendProposal, ReceiveProposal,
+    ByzantineProposal, ByzantinePrevote, ByzantinePrecommit,
+    Prevote, PrevoteTimeout, SendPrevote, ReceivePrevote, ReceivePrevoteQc,
+    Observe, LockAndPrecommit, PrecommitTimeout,
+    SendPrecommit, ReceivePrecommit, ReceivePrecommitQc, Decide,
+    Advance, Crash, Restart
+  };
+
+  // actor is the recipient for deliveries. source identifies a vote signer.
+  struct Event {
+    Kind kind;
+    std::size_t actor;
+    std::uint8_t round{0};
+    BlockId block{BlockId::NONE};
+    std::size_t source{0};
+    std::int8_t validRound{-1};
+    bool operator==(const Event &) const = default;
+  };
+
+  struct Witness {
+    std::vector<Event> path;
+    State finalState;
+  };
+
   struct ExplorationReport {
     bool configValid{false};
     std::uint64_t totalWeight{0};
@@ -150,26 +186,34 @@ public:
     std::size_t exploredStates{0};
     std::size_t transitionCount{0};
     std::size_t finalizedStates{0};
-    std::size_t postGstDeadlockStates{0};
+    std::size_t depthFrontier{0};
+    bool stateLimitHit{false};
+    std::size_t maxDepthReached{0};
+    std::vector<Event> counterexample{};
     InvariantViolation firstViolation{InvariantViolation::NONE};
     std::optional<State> violatingState{};
-    std::optional<State> deadlockWitness{};
   };
 
-  static constexpr bool isValidBlock(BlockId block) noexcept {
-    return block == BlockId::VALID_B1 || block == BlockId::VALID_B2;
+  // The creation round determines the scheduled creator. Each payload
+  // class stands for a complete immutable header/body/parent certificate.
+  static constexpr BlockId fresh(std::uint8_t round, BlockId base) {
+    return static_cast<BlockId>(3U * round + static_cast<unsigned>(base));
   }
-
-  static constexpr bool isCandidateBlock(BlockId block) noexcept {
-    return isValidBlock(block) || block == BlockId::INVALID_BAD;
+  static constexpr unsigned creationRound(BlockId b) {
+    return (static_cast<unsigned>(b) - 2U) / 3U;
   }
-
-  static constexpr bool isVoteTarget(BlockId block) noexcept {
-    return block == BlockId::NIL || isCandidateBlock(block);
+  static constexpr bool isCandidateBlock(BlockId b) {
+    return b >= BlockId::VALID_B1 && creationRound(b) < kMaxRounds;
   }
-
-  static constexpr std::uint8_t targetMask(BlockId target) noexcept {
-    return static_cast<std::uint8_t>(1U << static_cast<unsigned>(target));
+  static constexpr bool isValidBlock(BlockId b) {
+    return isCandidateBlock(b) && (static_cast<unsigned>(b) - 2U) % 3U != 2U;
+  }
+  static constexpr bool isVoteTarget(BlockId b) {
+    return b == BlockId::NIL || isCandidateBlock(b);
+  }
+  static constexpr Mask targetMask(BlockId b) {
+    static_assert(3 * kMaxRounds + 2 <= 16);
+    return isVoteTarget(b) ? static_cast<Mask>(1U << static_cast<unsigned>(b)) : 0;
   }
 
   static bool isConfigValid(const ModelConfig &config) noexcept;
@@ -211,50 +255,23 @@ public:
                                     std::size_t validatorIndex,
                                     const Proposal &proposal) noexcept;
 
-  // Atomic step transitions matching docs/spec/NodoConsensusV1.tla.
-  static bool honestPropose(State &state, const ModelConfig &config,
-                            std::size_t validatorIndex,
-                            BlockId freshBlock) noexcept;
-  static bool byzantinePropose(State &state, const ModelConfig &config,
-                               std::size_t validatorIndex, std::uint8_t round,
-                               BlockId block, std::int8_t validRound);
-  static bool byzantineVote(State &state, const ModelConfig &config,
-                            std::size_t validatorIndex, std::uint8_t round,
-                            bool isPrecommit, BlockId target) noexcept;
-  static bool honestPrevoteProposal(State &state, const ModelConfig &config,
-                                    std::size_t validatorIndex,
-                                    const Proposal &proposal) noexcept;
-  static bool honestPrevoteTimeout(State &state, const ModelConfig &config,
-                                   std::size_t validatorIndex,
-                                   bool crashBeforePersist = false) noexcept;
-  static bool honestObserveValidPrevoteQc(State &state,
-                                          const ModelConfig &config,
-                                          std::size_t validatorIndex,
-                                          std::uint8_t qcRound,
-                                          BlockId block) noexcept;
-  static bool honestLockAndPrecommit(State &state, const ModelConfig &config,
-                                     std::size_t validatorIndex,
-                                     BlockId block) noexcept;
-  static bool honestPrecommitNil(State &state, const ModelConfig &config,
-                                 std::size_t validatorIndex,
-                                 bool crashBeforePersist = false) noexcept;
-  static bool honestAdvanceRound(State &state, const ModelConfig &config,
-                                 std::size_t validatorIndex,
-                                 std::uint8_t nextRound) noexcept;
-  static bool honestCrashRestart(State &state, const ModelConfig &config,
-                                 std::size_t validatorIndex) noexcept;
-  static bool honestFinalize(State &state, const ModelConfig &config,
-                             std::size_t validatorIndex, std::uint8_t qcRound,
-                             BlockId block) noexcept;
+  // One event only. A disabled event leaves the entire state unchanged.
+  static bool apply(State &state, const ModelConfig &config, const Event &event);
+  static bool knowsQc(const State &state, const ModelConfig &config,
+                      std::size_t recipient, std::uint8_t round,
+                      BlockId block, bool precommit) noexcept;
 
   static InvariantViolation checkInvariants(const State &state,
                                             const ModelConfig &config) noexcept;
 
-  // Checks whether a synchronized post-GST round with an honest proposer can
-  // reach a valid PRECOMMIT QC and finalize from the given state using only
-  // honest validator participation.
+  // Construct a legal suffix at a synchronized, open, honest-led round.
+  // A missing witness says nothing about alternative timing or later rounds.
+  static std::optional<Witness> postGstPath(const State &state,
+                                            const ModelConfig &config);
   static bool canReachPostGstFinality(const State &state,
-                                      const ModelConfig &config) noexcept;
+                                      const ModelConfig &config) {
+    return postGstPath(state, config).has_value();
+  }
 
   static ExplorationReport exploreModel(const ModelConfig &config);
   static std::string serializeStateKey(const State &state);

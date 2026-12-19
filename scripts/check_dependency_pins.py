@@ -31,6 +31,17 @@ def check_sources():
             raise ValueError(f"Unexpected platform for {name}")
 
 
+def tlc_pin():
+    entry = json.loads((ROOT / "tools/tlc.lock.json").read_text(encoding="utf-8"))
+    release = "https://github.com/tlaplus/tlaplus/releases/download/"
+    if not (re.fullmatch(r"\d+\.\d+\.\d+", entry["version"])
+            and entry["url"] == f"{release}v{entry['version']}/tla2tools.jar"
+            and re.fullmatch("[0-9a-f]{40}", entry["revision"])
+            and re.fullmatch("[0-9a-f]{64}", entry["sha256"])):
+        raise ValueError("Missing immutable TLA+ Tools release, revision or digest")
+    return entry
+
+
 def check_workflow(source, actions):
     for number, line in enumerate(source.splitlines(), 1):
         line = line.split("#", 1)[0].strip()
@@ -48,6 +59,8 @@ def check_workflow(source, actions):
 
 def main():
     check_sources()
+    tlc = tlc_pin()
+    print("TLA+ Tools", tlc["version"], tlc["revision"], tlc["sha256"])
     actions = {}
     for workflow in (ROOT / ".github/workflows").glob("*.y*ml"):
         check_workflow(workflow.read_text(encoding="utf-8"), actions)

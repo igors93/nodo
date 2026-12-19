@@ -108,10 +108,14 @@ liveness claims under the target Byzantine bound `3B < W`.
 
 [ADR 0015](../spec/adr-0015-consensus-formal-model.md) and
 [NodoConsensusV1.tla](../spec/NodoConsensusV1.tla) describe a bounded
-single-height model. The C++ checker explores a reduced schedule and uses
-an estimate of possible post-stabilization PREVOTE weight. Its tests also
-check names in the TLA+ files. Those checks do not establish all live
-message interleavings or a path to finality after every restart.
+single-height model. [The C++ checker](../../src/consensus/V1ConsensusFormalModel.cpp)
+replays individual delivery, persistence, restart and decision events.
+The [TLC job](../../scripts/check_v1_models.py) checks asynchronous
+safety and conditional progress in separate configurations. Its
+[decision witness](../spec/adr-0015-consensus-formal-model.md#decision-witness)
+keeps the original block ID through a crash and a change of proposer.
+The model assumes a successful synchronization window and durable signing.
+The live node still has to establish those conditions under Phase 4.
 
 ## What Proof of Protection does not replace
 

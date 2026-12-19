@@ -1,4 +1,3 @@
-#include "../common/SpecFile.hpp"
 #include "../common/TestFramework.hpp"
 #include "consensus/V1ConsensusFormalModel.hpp"
 #include "consensus/V1WeightedProposerSchedule.hpp"
@@ -18,7 +17,9 @@ using BlockId = V1ConsensusFormalModel::BlockId;
 using InvariantViolation = V1ConsensusFormalModel::InvariantViolation;
 using ModelConfig = V1ConsensusFormalModel::ModelConfig;
 using PersistenceRule = V1ConsensusFormalModel::PersistenceRule;
-using Proposal = V1ConsensusFormalModel::Proposal;
+using Model = V1ConsensusFormalModel;
+using Kind = Model::Kind;
+using Event = Model::Event;
 using ReproposalRule = V1ConsensusFormalModel::ReproposalRule;
 using Step = V1ConsensusFormalModel::Step;
 using UnlockRule = V1ConsensusFormalModel::UnlockRule;
@@ -99,14 +100,16 @@ void testDerivedProposerOrder() {
     return *state;
   };
   auto state = compare(1, 4);
-  require(!V1ConsensusFormalModel::honestPropose(state, config, 0,
-                                                  BlockId::VALID_B1),
+  require(!Model::apply(state, config, {Kind::SignProposal, 0, 0, BlockId::VALID_B1}),
           "a non-primary cannot propose at round zero");
   for (std::uint8_t r = 0; r < 3; ++r) {
-    require(V1ConsensusFormalModel::honestPrevoteTimeout(state, config, 0) &&
-                V1ConsensusFormalModel::honestPrecommitNil(state, config, 0) &&
-                V1ConsensusFormalModel::honestAdvanceRound(state, config, 0, r + 1) &&
-                V1ConsensusFormalModel::honestCrashRestart(state, config, 0) &&
+    require(Model::apply(state, config, {Kind::PrevoteTimeout, 0, r}) &&
+                Model::apply(state, config, {Kind::SendPrevote, 0, r, BlockId::NIL}) &&
+                Model::apply(state, config, {Kind::PrecommitTimeout, 0, r}) &&
+                Model::apply(state, config, {Kind::SendPrecommit, 0, r, BlockId::NIL}) &&
+                Model::apply(state, config, {Kind::Advance, 0, r}) &&
+                Model::apply(state, config, {Kind::Crash, 0}) &&
+                Model::apply(state, config, {Kind::Restart, 0}) &&
                 state.proposer(0) == 1 && state.proposer(3) == 3,
             "timeouts, nil rounds and restarts must preserve the ranking");
   }
@@ -122,472 +125,251 @@ void testDerivedProposerOrder() {
   compare(3, 5);
 }
 
-void testExhaustiveV1SafetyValidityAndLiveness() {
-  // Configuration 1: weighted 4-validator set matching NodoConsensusV1.cfg
-  // (W = 9, B = 2, Q = 7, MinIntersection = 5, 3B = 6 < 9).
-  ModelConfig weightedConfig{};
-  weightedConfig.validators = {
-      {3, false, 0},
-      {2, false, -3},
-      {2, false, -3},
-      {2, true, 6},
-  };
-  weightedConfig.roundCount = 3;
-
-  const auto weightedReport =
-      V1ConsensusFormalModel::exploreModel(weightedConfig);
-  require(weightedReport.configValid && weightedReport.faultBoundHolds,
-          "weighted v1 model configuration must satisfy 3B < W");
-  require(weightedReport.totalWeight == 9 &&
-              weightedReport.byzantineWeight == 2 &&
-              weightedReport.quorumWeight == 7 &&
-              weightedReport.minQuorumIntersection == 5,
-          "weighted v1 model arithmetic must match NodoConsensusV1.cfg");
-  require(weightedReport.exploredStates > 200 &&
-              weightedReport.finalizedStates > 0,
-          "model checker must explore non-trivial reachable and finalized "
-          "states");
-  require(weightedReport.firstViolation == InvariantViolation::NONE,
-          "all safety, validity, persistence, and accountability invariants "
-          "must hold across every reachable state");
-  require(weightedReport.postGstDeadlockStates == 0,
-          "every reachable v1 state must preserve post-GST finality "
-          "reachability");
-
-  // Configuration 2: equal-weight 4-validator set {1, 1, 1, 1} (W = 4, B = 1,
-  // Q = 3).
-  ModelConfig equalWeightConfig{};
-  equalWeightConfig.validators = {
-      {1, false, -1},
-      {1, false, -1},
-      {1, false, -1},
-      {1, true, 3},
-  };
-  equalWeightConfig.roundCount = 3;
-  const auto equalReport =
-      V1ConsensusFormalModel::exploreModel(equalWeightConfig);
-  require(equalReport.configValid && equalReport.faultBoundHolds &&
-              equalReport.firstViolation == InvariantViolation::NONE &&
-              equalReport.postGstDeadlockStates == 0 &&
-              equalReport.finalizedStates > 0,
-          "equal-weight 4-validator model must pass all invariants and "
-          "liveness checks");
-
-  // Configuration 3: Sybil split-stake 5-validator set {2, 2, 2, 1, 1} where
-  // Byzantine weight 2 is split across two identities (W = 8, B = 2, Q = 6).
-  ModelConfig splitByzantineConfig{};
-  splitByzantineConfig.validators = {
-      {2, false, -2},
-      {2, false, -2},
-      {2, false, -2},
-      {1, true, 3},
-      {1, true, 3},
-  };
-  splitByzantineConfig.roundCount = 3;
-  splitByzantineConfig.enableInvalidBlockProposals = false;
-  const auto splitReport =
-      V1ConsensusFormalModel::exploreModel(splitByzantineConfig);
-  require(splitReport.configValid && splitReport.faultBoundHolds &&
-              splitReport.firstViolation == InvariantViolation::NONE &&
-              splitReport.postGstDeadlockStates == 0 &&
-              splitReport.finalizedStates > 0,
-          "splitting Byzantine stake across multiple keys cannot break v1 "
-          "safety or liveness");
+void step(Model::State &s, const ModelConfig &c, Event e) {
+  require(Model::apply(s, c, e), "expected enabled event " +
+              std::to_string(static_cast<unsigned>(e.kind)));
+  require(Model::checkInvariants(s, c) == InvariantViolation::NONE,
+          "every intermediate state must satisfy all safety invariants");
 }
 
-void testStepByStepHigherPrevoteQcUnlockAndReproposal() {
-  // W = 7 (v0=2, v1=2, v2=2 honest; v3=1 Byzantine), Q = 5.
-  ModelConfig config{};
-  config.validators = {
-      {2, false, 1},
-      {2, false, -1},
-      {2, false, -1},
-      {1, true, 1},
-  };
+void refuse(Model::State &s, const ModelConfig &c, Event e) {
+  const auto before = s;
+  require(!Model::apply(s, c, e) && before == s,
+          "disabled event changed state or succeeded");
+}
+
+ModelConfig weighted() {
+  ModelConfig config;
+  config.validators = {{3, false, 0}, {2, false, -3}, {2, false, -3}, {2, true, 6}};
   config.roundCount = 3;
-
-  auto stateOpt = V1ConsensusFormalModel::initialState(config);
-  require(stateOpt.has_value(), "initial state must construct");
-  auto state = *stateOpt;
-
-  // Round 0: v0 proposes VALID_B1; v0, v1, and Byzantine v3 prevote VALID_B1
-  // (weight 2 + 2 + 1 = 5 >= Q), while v2 times out and prevotes NIL.
-  require(V1ConsensusFormalModel::honestPropose(state, config, 0,
-                                                BlockId::VALID_B1),
-          "v0 must propose VALID_B1 in round 0");
-  const Proposal r0Proposal{0, 0, BlockId::VALID_B1, -1};
-  require(
-      V1ConsensusFormalModel::honestPrevoteProposal(state, config, 0,
-                                                    r0Proposal) &&
-          V1ConsensusFormalModel::honestPrevoteProposal(state, config, 1,
-                                                        r0Proposal) &&
-          V1ConsensusFormalModel::honestPrevoteTimeout(state, config, 2) &&
-          V1ConsensusFormalModel::byzantineVote(state, config, 3, 0, false,
-                                                BlockId::VALID_B1),
-      "round 0 prevotes must form a PREVOTE QC for VALID_B1");
-  require(V1ConsensusFormalModel::hasPrevoteQc(state, config, 0,
-                                               BlockId::VALID_B1),
-          "VALID_B1 must have a round-0 PREVOTE QC");
-
-  // Only v0 sees the round-0 PREVOTE QC in time and locks on (VALID_B1, 0);
-  // v1 and v2 time out in PREVOTE and precommit NIL.
-  require(
-      V1ConsensusFormalModel::honestLockAndPrecommit(state, config, 0,
-                                                     BlockId::VALID_B1) &&
-          V1ConsensusFormalModel::honestPrecommitNil(state, config, 1) &&
-          V1ConsensusFormalModel::honestPrecommitNil(state, config, 2),
-      "v0 locks on VALID_B1 while v1 and v2 precommit NIL");
-  require(!V1ConsensusFormalModel::hasPrecommitQc(state, config, 0,
-                                                  BlockId::VALID_B1),
-          "no PRECOMMIT QC formed in round 0");
-  require(state.validators[0].lockedValue == BlockId::VALID_B1 &&
-              state.validators[0].lockedRound == 0 &&
-              state.validators[1].lockedValue == BlockId::NIL &&
-              state.validators[2].lockedValue == BlockId::NIL,
-          "only v0 holds a round-0 lock on VALID_B1");
-
-  // Advance all honest validators to round 1.
-  for (std::size_t i = 0; i < 3; ++i) {
-    require(V1ConsensusFormalModel::honestAdvanceRound(state, config, i, 1),
-            "honest validators must advance to round 1");
-  }
-
-  // Round 1: Byzantine proposer v3 proposes VALID_B2 with validRound = -1 and
-  // also attempts an invalid block proposal INVALID_BAD.
-  require(
-      V1ConsensusFormalModel::byzantinePropose(state, config, 3, 1,
-                                               BlockId::VALID_B2, -1) &&
-          V1ConsensusFormalModel::byzantinePropose(state, config, 3, 1,
-                                                   BlockId::INVALID_BAD, -1),
-      "Byzantine leader proposes VALID_B2 and INVALID_BAD in round 1");
-  const Proposal r1ValidProposal{1, 3, BlockId::VALID_B2, -1};
-  const Proposal r1InvalidProposal{1, 3, BlockId::INVALID_BAD, -1};
-
-  // No honest validator can prevote INVALID_BAD.
-  require(!V1ConsensusFormalModel::canHonestPrevoteBlock(state, config, 1,
-                                                         r1InvalidProposal),
-          "honest validators must reject invalid block proposals");
-
-  // v0 is locked on (VALID_B1, 0), so on seeing r1ValidProposal (validRound=-1)
-  // v0 prevotes NIL; unlocked v1 and v2 prevote VALID_B2, and v3 prevotes
-  // VALID_B2 (weight 2 + 2 + 1 = 5 >= Q).
-  require(
-      V1ConsensusFormalModel::honestPrevoteProposal(state, config, 0,
-                                                    r1ValidProposal) &&
-          V1ConsensusFormalModel::honestPrevoteProposal(state, config, 1,
-                                                        r1ValidProposal) &&
-          V1ConsensusFormalModel::honestPrevoteProposal(state, config, 2,
-                                                        r1ValidProposal) &&
-          V1ConsensusFormalModel::byzantineVote(state, config, 3, 1, false,
-                                                BlockId::VALID_B2),
-      "round 1 prevotes must execute");
-  require(state.validators[0].persistedPrevote[1] == BlockId::NIL &&
-              V1ConsensusFormalModel::hasPrevoteQc(state, config, 1,
-                                                   BlockId::VALID_B2),
-          "v0 prevoted NIL while v1, v2, v3 formed a round-1 PREVOTE QC for "
-          "VALID_B2");
-
-  // v1 and v2 lock on (VALID_B2, 1), while v0 precommits NIL and v3 withholds
-  // its precommit so round 1 also fails to reach a PRECOMMIT QC (weight 4 < 5).
-  require(
-      V1ConsensusFormalModel::honestPrecommitNil(state, config, 0) &&
-          V1ConsensusFormalModel::honestLockAndPrecommit(state, config, 1,
-                                                         BlockId::VALID_B2) &&
-          V1ConsensusFormalModel::honestLockAndPrecommit(state, config, 2,
-                                                         BlockId::VALID_B2),
-      "v1 and v2 lock on VALID_B2 in round 1 while v0 stays locked on "
-      "VALID_B1");
-  require(!V1ConsensusFormalModel::hasPrecommitQc(state, config, 1,
-                                                  BlockId::VALID_B2),
-          "withheld Byzantine precommit prevents round-1 finality");
-
-  // Advance all honest validators to round 2 (post-GST, v3 silent).
-  for (std::size_t i = 0; i < 3; ++i) {
-    require(V1ConsensusFormalModel::honestAdvanceRound(state, config, i, 2),
-            "honest validators must advance to round 2");
-  }
-
-  // Honest proposer v1 has validValue = VALID_B2, validRound = 1, and
-  // re-proposes VALID_B2 with validRound = 1.
-  require(V1ConsensusFormalModel::honestPropose(state, config, 1,
-                                                BlockId::VALID_B1),
-          "v1 must re-propose its validValue VALID_B2 with validRound = 1");
-  const Proposal r2Proposal{2, 1, BlockId::VALID_B2, 1};
-  require(
-      V1ConsensusFormalModel::canHonestPrevoteBlock(state, config, 0,
-                                                    r2Proposal),
-      "v0 locked at round 0 must unlock for VALID_B2 justified by round-1 "
-      "PREVOTE QC");
-
-  for (std::size_t i = 0; i < 3; ++i) {
-    require(V1ConsensusFormalModel::honestPrevoteProposal(state, config, i,
-                                                          r2Proposal),
-            "all honest validators must prevote VALID_B2 in round 2");
-  }
-  require(V1ConsensusFormalModel::hasPrevoteQc(state, config, 2,
-                                               BlockId::VALID_B2),
-          "honest validators alone form a round-2 PREVOTE QC");
-
-  for (std::size_t i = 0; i < 3; ++i) {
-    require(V1ConsensusFormalModel::honestLockAndPrecommit(state, config, i,
-                                                           BlockId::VALID_B2),
-            "all honest validators must precommit VALID_B2 in round 2");
-  }
-  require(V1ConsensusFormalModel::hasPrecommitQc(state, config, 2,
-                                                 BlockId::VALID_B2),
-          "honest precommits must form a round-2 PRECOMMIT QC");
-  for (std::size_t i = 0; i < 3; ++i) {
-    require(V1ConsensusFormalModel::honestFinalize(state, config, i, 2,
-                                                   BlockId::VALID_B2),
-            "all honest validators must finalize VALID_B2 in round 2");
-  }
-  require(V1ConsensusFormalModel::checkInvariants(state, config) ==
-              InvariantViolation::NONE,
-          "all invariants must hold after higher-round unlock and finality");
+  return config;
 }
 
-void testCounterexamplesForRoadmap41And42AndUnsafeUnlock() {
-  // 1. Roadmap 4.1 (Part A): LEGACY_PRECOMMIT_QC_ONLY unlock rule deadlocks
-  // when honest validators hold split locks from unfinalized PREVOTE QCs.
-  ModelConfig legacyUnlockConfig{};
-  legacyUnlockConfig.validators = {
-      {2, false, 1},
-      {2, false, -1},
-      {2, false, -1},
-      {1, true, 1},
-  };
-  legacyUnlockConfig.roundCount = 3;
-  legacyUnlockConfig.unlockRule = UnlockRule::LEGACY_PRECOMMIT_QC_ONLY;
-  legacyUnlockConfig.enableInvalidBlockProposals = false;
-  legacyUnlockConfig.enableCrashRecovery = false;
+constexpr auto A = BlockId::VALID_B1;
+constexpr auto B = BlockId::VALID_B2;
 
-  const auto legacyUnlockReport =
-      V1ConsensusFormalModel::exploreModel(legacyUnlockConfig);
-  require(legacyUnlockReport.configValid &&
-              legacyUnlockReport.faultBoundHolds &&
-              legacyUnlockReport.postGstDeadlockStates > 0 &&
-              legacyUnlockReport.deadlockWitness.has_value(),
-          "requiring a PRECOMMIT QC to unlock (Roadmap 4.1) must produce "
-          "reachable post-GST deadlock states");
-
-  // 2. Roadmap 4.1 (Part B): LEGACY_FRESH_BLOCK_ONLY reproposal rule deadlocks
-  // when a quorum of honest weight is locked on B1 and future proposers only
-  // propose fresh B2.
-  ModelConfig legacyReproposeConfig{};
-  legacyReproposeConfig.validators = {
-      {3, false},
-      {2, false},
-      {2, false},
-      {2, true},
-  };
-  legacyReproposeConfig.roundCount = 2;
-  legacyReproposeConfig.reproposalRule =
-      ReproposalRule::LEGACY_FRESH_BLOCK_ONLY;
-  legacyReproposeConfig.enableInvalidBlockProposals = false;
-  legacyReproposeConfig.enableCrashRecovery = false;
-
-  const auto legacyReproposeReport =
-      V1ConsensusFormalModel::exploreModel(legacyReproposeConfig);
-  require(legacyReproposeReport.configValid &&
-              legacyReproposeReport.faultBoundHolds &&
-              legacyReproposeReport.postGstDeadlockStates > 0 &&
-              legacyReproposeReport.deadlockWitness.has_value(),
-          "ignoring validValue during re-proposal (Roadmap 4.1) must produce "
-          "reachable post-GST deadlock states");
-
-  // 3. Roadmap 4.2: LEGACY_NIL_PERSIST_AFTER_BROADCAST allows an honest
-  // validator that crashes after broadcasting NIL to double-sign after restart.
-  ModelConfig legacyPersistConfig{};
-  legacyPersistConfig.validators = {
-      {3, false},
-      {2, false},
-      {2, false},
-      {2, true},
-  };
-  legacyPersistConfig.roundCount = 2;
-  legacyPersistConfig.persistenceRule =
-      PersistenceRule::LEGACY_NIL_PERSIST_AFTER_BROADCAST;
-  legacyPersistConfig.enableInvalidBlockProposals = false;
-  legacyPersistConfig.enableCrashRecovery = true;
-
-  const auto legacyPersistReport =
-      V1ConsensusFormalModel::exploreModel(legacyPersistConfig);
-  require(legacyPersistReport.firstViolation ==
-                  InvariantViolation::PERSISTED_BEFORE_EXPOSED ||
-              legacyPersistReport.firstViolation ==
-                  InvariantViolation::HONEST_VOTE_EXCLUSIVITY,
-          "broadcasting NIL votes before durable persistence (Roadmap 4.2) "
-          "must violate persistence and vote-exclusivity invariants");
-
-  // Verify the exact two-step crash-and-double-vote transition on a state.
-  auto crashState = *V1ConsensusFormalModel::initialState(legacyPersistConfig);
-  require(V1ConsensusFormalModel::honestPropose(crashState, legacyPersistConfig,
-                                                0, BlockId::VALID_B1),
-          "round-0 proposal must succeed");
-  require(V1ConsensusFormalModel::honestPrevoteTimeout(
-              crashState, legacyPersistConfig, 1, true),
-          "unpersisted NIL prevote broadcast must occur under legacy rule");
-  require(V1ConsensusFormalModel::checkInvariants(crashState,
-                                                  legacyPersistConfig) ==
-              InvariantViolation::PERSISTED_BEFORE_EXPOSED,
-          "unpersisted wire vote must immediately fail "
-          "PersistedBeforeExposed");
-  require(V1ConsensusFormalModel::honestCrashRestart(
-              crashState, legacyPersistConfig, 1) &&
-              V1ConsensusFormalModel::honestPrevoteProposal(
-                  crashState, legacyPersistConfig, 1,
-                  Proposal{0, 0, BlockId::VALID_B1, -1}),
-          "restarted validator without persisted NIL vote signs conflicting "
-          "block proposal");
-  require(V1ConsensusFormalModel::checkInvariants(crashState,
-                                                  legacyPersistConfig) ==
-              InvariantViolation::HONEST_VOTE_EXCLUSIVITY,
-          "double-signing after crash recovery must fail "
-          "HonestVoteExclusivity");
-
-  // 4. Unsafe unconditional unlock in higher rounds violates LockMonotonicity
-  // and Agreement under 3B < W.
-  ModelConfig unsafeUnlockConfig{};
-  unsafeUnlockConfig.validators = {
-      {3, false, 1},
-      {2, false, -1},
-      {2, false, -1},
-      {2, true, 1},
-  };
-  unsafeUnlockConfig.roundCount = 2;
-  unsafeUnlockConfig.unlockRule =
-      UnlockRule::UNSAFE_UNCONDITIONAL_HIGHER_ROUND;
-  unsafeUnlockConfig.enableInvalidBlockProposals = false;
-  unsafeUnlockConfig.enableCrashRecovery = false;
-
-  const auto unsafeUnlockReport =
-      V1ConsensusFormalModel::exploreModel(unsafeUnlockConfig);
-  require(unsafeUnlockReport.firstViolation ==
-                  InvariantViolation::AGREEMENT ||
-              unsafeUnlockReport.firstViolation ==
-                  InvariantViolation::LOCK_MONOTONICITY,
-          "unlocking without a higher-round PREVOTE QC must violate safety");
-
-  // 5. Fault-bound violation (3B >= W) with accountable quorum intersection:
-  // W = 7 (v0=2, v1=2 honest; v2=3 Byzantine), Q = 5, 2Q - W = 3.
-  ModelConfig overFaultBoundConfig{};
-  overFaultBoundConfig.validators = {
-      {2, false},
-      {2, false},
-      {3, true},
-  };
-  overFaultBoundConfig.roundCount = 4;
-  require(!V1ConsensusFormalModel::faultBoundHolds(7, 3),
-          "3B = 9 >= W = 7 must violate the fault bound");
-
-  auto byzState = *V1ConsensusFormalModel::initialState(overFaultBoundConfig);
-  require(
-      V1ConsensusFormalModel::byzantinePropose(byzState, overFaultBoundConfig,
-                                               2, 0, BlockId::VALID_B1, -1) &&
-          V1ConsensusFormalModel::honestPrevoteProposal(
-              byzState, overFaultBoundConfig, 0,
-              Proposal{0, 2, BlockId::VALID_B1, -1}) &&
-          V1ConsensusFormalModel::honestPrevoteTimeout(
-              byzState, overFaultBoundConfig, 1) &&
-          V1ConsensusFormalModel::byzantineVote(byzState, overFaultBoundConfig,
-                                                2, 0, false,
-                                                BlockId::VALID_B1) &&
-          V1ConsensusFormalModel::honestLockAndPrecommit(
-              byzState, overFaultBoundConfig, 0, BlockId::VALID_B1) &&
-          V1ConsensusFormalModel::honestPrecommitNil(
-              byzState, overFaultBoundConfig, 1) &&
-          V1ConsensusFormalModel::byzantineVote(byzState, overFaultBoundConfig,
-                                                2, 0, true, BlockId::VALID_B1),
-      "partition 1 (v0 + v2) certifies VALID_B1 in round 0");
-  require(V1ConsensusFormalModel::hasPrecommitQc(byzState, overFaultBoundConfig,
-                                                 0, BlockId::VALID_B1),
-          "round 0 PRECOMMIT QC for VALID_B1 must form");
-
-  // The Byzantine ID's next slot is round 3, after one whole cycle.
-  require(
-      V1ConsensusFormalModel::honestAdvanceRound(byzState, overFaultBoundConfig,
-                                                 0, 3) &&
-          V1ConsensusFormalModel::honestAdvanceRound(
-              byzState, overFaultBoundConfig, 1, 3) &&
-          V1ConsensusFormalModel::byzantinePropose(
-              byzState, overFaultBoundConfig, 2, 3, BlockId::VALID_B2, -1) &&
-          V1ConsensusFormalModel::honestPrevoteProposal(
-              byzState, overFaultBoundConfig, 0,
-              Proposal{3, 2, BlockId::VALID_B2, -1}) &&
-          V1ConsensusFormalModel::honestPrevoteProposal(
-              byzState, overFaultBoundConfig, 1,
-              Proposal{3, 2, BlockId::VALID_B2, -1}) &&
-          V1ConsensusFormalModel::byzantineVote(byzState, overFaultBoundConfig,
-                                                2, 3, false,
-                                                BlockId::VALID_B2) &&
-          V1ConsensusFormalModel::honestPrecommitNil(
-              byzState, overFaultBoundConfig, 0) &&
-          V1ConsensusFormalModel::honestLockAndPrecommit(
-              byzState, overFaultBoundConfig, 1, BlockId::VALID_B2) &&
-          V1ConsensusFormalModel::byzantineVote(byzState, overFaultBoundConfig,
-                                                2, 3, true, BlockId::VALID_B2),
-      "partition 2 (v1 + v2) certifies VALID_B2 in round 3");
-  require(V1ConsensusFormalModel::hasPrecommitQc(byzState, overFaultBoundConfig,
-                                                 3, BlockId::VALID_B2),
-          "round 3 PRECOMMIT QC for VALID_B2 must form when 3B >= W");
-  require(V1ConsensusFormalModel::conflictingPrecommitIntersectionWeight(
-              byzState, overFaultBoundConfig, 0, BlockId::VALID_B1, 3,
-              BlockId::VALID_B2) == 3 &&
-              V1ConsensusFormalModel::minimumQuorumIntersection(7, 5) == 3,
-          "conflicting PRECOMMIT QCs must intersect in >= 2Q - W slashable "
-          "Byzantine weight");
-  require(V1ConsensusFormalModel::checkInvariants(byzState,
-                                                  overFaultBoundConfig) ==
-              InvariantViolation::NONE,
-          "AccountableConflict invariant must hold even when 3B >= W");
+// Same W=9, Q=7 adverse prefix as NodoConsensusRecoveryV1.cfg. Model indices
+// are zero based here. The Byzantine primary is silent after the proposal.
+Model::State recoveryPrefix(const ModelConfig &c) {
+  auto s = *Model::initialState(c);
+  step(s, c, {Kind::ByzantineProposal, 3, 0, A});
+  refuse(s, c, {Kind::Prevote, 1, 0, A});
+  for (auto i : {0U, 1U, 2U}) {
+    step(s, c, {Kind::ReceiveProposal, i, 0, A});
+    step(s, c, {Kind::Prevote, i, 0, A});
+    step(s, c, {Kind::SendPrevote, i, 0, A});
+  }
+  require(Model::hasPrevoteQc(s, c, 0, A) &&
+              !Model::knowsQc(s, c, 0, 0, A, false),
+          "available weight is not local knowledge");
+  refuse(s, c, {Kind::LockAndPrecommit, 0, 0, A});
+  step(s, c, {Kind::ReceivePrevoteQc, 1, 0, A});
+  step(s, c, {Kind::LockAndPrecommit, 1, 0, A});
+  require(!s.validators[1].wirePrecommits[0], "unsigned network slot");
+  step(s, c, {Kind::Crash, 1});
+  refuse(s, c, {Kind::SendPrecommit, 1, 0, A});
+  for (auto i : {0U, 2U}) {
+    step(s, c, {Kind::PrecommitTimeout, i});
+    step(s, c, {Kind::SendPrecommit, i, 0, BlockId::NIL});
+    if (i == 0) {
+      step(s, c, {Kind::Advance, i});
+    }
+  }
+  require(s.validators[0].round == 1 && s.validators[2].round == 0 &&
+              !s.validators[1].online && !Model::canReachPostGstFinality(s, c),
+          "a staggered prefix is outside the synchronized cut");
+  step(s, c, {Kind::Restart, 1});
+  require(s.validators[1].lockedValue == A && s.validators[1].validValue == A &&
+              s.validators[1].inbox == Model::Inbox{},
+          "a crash clears fragments and restores the durable value and proof");
+  refuse(s, c, {Kind::SendPrecommit, 1, 0, B});
+  refuse(s, c, {Kind::PrecommitTimeout, 1});
+  step(s, c, {Kind::SendPrecommit, 1, 0, A});
+  require(!Model::hasPrecommitQc(s, c, 0, A), "round zero did not finalize");
+  return s;
 }
 
-void testTlaSpecificationArtifactsPresent() {
-  const std::string tla = nodo::test::readSpecFile("NodoConsensusV1.tla");
-  const std::string cfg = nodo::test::readSpecFile("NodoConsensusV1.cfg");
-  const std::string adr =
-      nodo::test::readSpecFile("adr-0015-consensus-formal-model.md");
+void testRecoveryAndExactWitness() {
+  const auto c = weighted();
+  auto s = recoveryPrefix(c);
+  auto alternative = s;
+  // In this branch the highest proof remains only with the honest holder.
+  step(alternative, c, {Kind::Advance, 1});
+  step(alternative, c, {Kind::Advance, 2});
+  const auto relay = Model::postGstPath(alternative, c);
+  require(relay && relay->path.front().kind == Kind::ReceivePrevoteQc &&
+              relay->finalState.validators[0].decided == A,
+          "an existing honest proof is explicitly relayed before proposing");
 
-  for (const std::string_view token : {
-           "MODULE NodoConsensusV1",
-           "Order == Ranking(Weight, Priority)",
-           "ProposerAt(Order,r)",
-           "QuorumWeight == TotalWeight - ((TotalWeight - 1) \\div 3)",
-           "CanHonestPrevoteBlock(u, p)",
-           "HonestPropose(u, r, b)",
-           "HonestPrevoteProposal(u, p)",
-           "HonestLockAndPrecommit(u, b)",
-           "HonestCrashRestart(u)",
-           "Agreement ==",
-           "Validity ==",
-           "LockMonotonicity ==",
-           "HonestVoteExclusivity ==",
-           "PersistedBeforeExposed ==",
-           "AccountableConflict ==",
-       }) {
-    require(tla.find(token) != std::string::npos,
-            "NodoConsensusV1.tla is missing expected definition: " +
-                std::string(token));
+  step(s, c, {Kind::ReceivePrevoteQc, 0, 0, A});
+  step(s, c, {Kind::Observe, 0, 0, A});
+  require(s.validators[0].validRound == 0 && s.validators[0].lockedRound == -1 &&
+              s.validators[0].persistedPrecommit[0] == BlockId::NIL,
+          "a late proof cannot change an old lock or a durable nil vote");
+  step(s, c, {Kind::Advance, 1});
+  step(s, c, {Kind::Advance, 2});
+  refuse(s, c, {Kind::SignProposal, 0, 1, Model::fresh(1, A)});
+  refuse(s, c, {Kind::SignProposal, 0, 1, A});
+  refuse(s, c, {Kind::SignProposal, 0, 1, B, 0, 0});
+  refuse(s, c, {Kind::SignProposal, 0, 1, A, 0, 1});
+  const auto original = s;
+  const auto proof = Model::postGstPath(s, c);
+  require(proof && s == original && proof->path.size() == 38,
+          "a complete post-GST suffix must be returned without mutating the cut");
+  auto missing = s;
+  bool blocked = false;
+  for (const auto &event : proof->path) {
+    require(event.actor < 3 && event.round == 1 && event.block == A,
+            "same header across rounds with no new Byzantine action");
+    step(s, c, event);
+    if (event.kind == Kind::ReceivePrecommit && event.actor == 2 && event.source == 0) {
+      continue;
+    }
+    if (event.kind == Kind::Decide && event.actor == 2) {
+      refuse(missing, c, event);
+      blocked = true;
+    } else {
+      step(missing, c, event);
+    }
   }
-
-  for (const std::string_view invariant : {
-           "TypeOK",
-           "Agreement",
-           "Validity",
-           "LockMonotonicity",
-           "HonestVoteExclusivity",
-           "PersistedBeforeExposed",
-           "AccountableConflict",
-       }) {
-    require(cfg.find(invariant) != std::string::npos,
-            "NodoConsensusV1.cfg is missing invariant: " +
-                std::string(invariant));
+  require(blocked && s == proof->finalState &&
+              Model::prevoteSignerWeight(s, c, 1, A) == 7 &&
+              Model::precommitSignerWeight(s, c, 1, A) == 7,
+          "replayed witness must include both authenticated quorums");
+  for (auto i : {0U, 1U, 2U}) {
+    require(s.validators[i].decided == A && s.validators[i].decidedRound == 1,
+            "every honest validator must decide in the reproposal round");
   }
+  // Old PC QC reaches the straggler only after it advances. Other decisions
+  // and a global QC cannot act as a local decision.
+  step(missing, c, {Kind::Advance, 2, 1});
+  refuse(missing, c, {Kind::Decide, 2, 1, A});
+  const auto catchup = Model::postGstPath(missing, c);
+  require(catchup && catchup->path.size() == 2, "a final proof still needs delivery");
+  for (const auto &event : catchup->path) {
+    step(missing, c, event);
+  }
+  step(missing, c, {Kind::Crash, 2});
+  step(missing, c, {Kind::Restart, 2});
+  require(missing.validators[2].step == Step::DECIDED &&
+              missing.validators[2].decided == A &&
+              missing.validators[2].decidedRound == 1, "durable late decision");
+  refuse(missing, c, {Kind::PrevoteTimeout, 2, 2});
+}
 
-  require(adr.find("NodoConsensusV1.tla") != std::string::npos &&
-              adr.find("V1ConsensusFormalModel") != std::string::npos,
-          "ADR 0015 must cross-reference both the TLA+ module and C++ model "
-          "checker");
+void testIndependentInboxesAndCrashes() {
+  auto c = weighted();
+  c.validators = {{3, false}, {2, false}, {2, false}, {2, true}};
+  auto s = *Model::initialState(c);
+  step(s, c, {Kind::SignProposal, 0, 0, A});
+  refuse(s, c, {Kind::ReceiveProposal, 2, 0, A});
+  step(s, c, {Kind::Crash, 0});
+  step(s, c, {Kind::Restart, 0});
+  refuse(s, c, {Kind::SignProposal, 0, 0, B});
+  step(s, c, {Kind::SendProposal, 0, 0, A});
+  step(s, c, {Kind::ReceiveProposal, 1, 0, A});
+  step(s, c, {Kind::Prevote, 1, 0, A});
+  refuse(s, c, {Kind::ReceivePrevote, 0, 0, A, 1});
+  step(s, c, {Kind::Crash, 1});
+  step(s, c, {Kind::Restart, 1});
+  refuse(s, c, {Kind::PrevoteTimeout, 1});
+  step(s, c, {Kind::SendPrevote, 1, 0, A});
+  auto other = s;
+  step(s, c, {Kind::ReceivePrevote, 0, 0, A, 1});
+  step(other, c, {Kind::ReceivePrevote, 2, 0, A, 1});
+  require(Model::serializeStateKey(s) != Model::serializeStateKey(other),
+          "different recipients are distinct reachable states");
+  refuse(s, c, {Kind::ReceivePrevote, 0, 0, A, 1});
+  refuse(s, c, {Kind::ReceivePrecommit, 0, 0, A, 1});
+  refuse(s, c, {Kind::ReceivePrevoteQc, 0, 0, A});
+  step(s, c, {Kind::Crash, 0});
+  step(s, c, {Kind::Restart, 0});
+  step(s, c, {Kind::ReceivePrevote, 0, 0, A, 1});
+  step(s, c, {Kind::PrevoteTimeout, 2});
+  step(s, c, {Kind::Crash, 2});
+  step(s, c, {Kind::Restart, 2});
+  refuse(s, c, {Kind::SendPrevote, 2, 0, A});
+  step(s, c, {Kind::SendPrevote, 2, 0, BlockId::NIL});
+  refuse(s, c, {Kind::Decide, 2, 0, BlockId::NIL});
+}
+
+void testBoundedExploration() {
+  auto c = weighted();
+  // A two-round asynchronous prefix. Full longer suffixes are separately
+  // replayed above and checked by TLC. No depth frontier counts as a proof.
+  c.roundCount = 2;
+  c.maxDepth = 3;
+  const auto report = Model::exploreModel(c);
+  require(report.configValid && report.faultBoundHolds && report.totalWeight == 9 &&
+              report.byzantineWeight == 2 && report.quorumWeight == 7 &&
+              report.minQuorumIntersection == 5 && report.exploredStates == 7428 &&
+              !report.stateLimitHit && report.maxDepthReached == c.maxDepth &&
+              report.transitionCount == 19300 && report.depthFrontier == 6853 &&
+              report.firstViolation == InvariantViolation::NONE,
+          "check every event ordering through the declared prefix depth");
+  std::cout << "Weighted depth-3 prefix: " << report.exploredStates << " states, "
+            << report.transitionCount << " edges, " << report.depthFrontier << " frontier\n";
+
+  c.maxExploredStates = 2;
+  require(Model::exploreModel(c).stateLimitHit, "a truncated run cannot pass");
+  c.maxExploredStates = 1000;
+  c.persistenceRule = PersistenceRule::LEGACY_NIL_PERSIST_AFTER_BROADCAST;
+  const auto broken = Model::exploreModel(c);
+  require(broken.firstViolation == InvariantViolation::PERSISTED_BEFORE_EXPOSED &&
+              !broken.counterexample.empty(), "a legacy failure needs a concrete path");
+  auto replay = *Model::initialState(c);
+  for (auto event : broken.counterexample) {
+    require(Model::apply(replay, c, event), "replay the emitted counterexample");
+  }
+  require(replay == broken.violatingState, "counterexample must reproduce the violation");
+
+  // Complete a whole graph with no depth restriction for one surviving
+  // validator. This checks the closure and cut-off accounting independently.
+  ModelConfig one;
+  one.validators = {{1, false}};
+  one.roundCount = 1;
+  one.maxDepth = std::numeric_limits<std::size_t>::max();
+  const auto complete = Model::exploreModel(one);
+  require(complete.firstViolation == InvariantViolation::NONE && !complete.stateLimitHit &&
+              !complete.depthFrontier && complete.exploredStates == 549 &&
+              complete.transitionCount == 1897 && complete.finalizedStates == 66,
+          "the small graph must exhaust with actual decisions");
+  std::cout << "Singleton graph: " << complete.exploredStates << " states, "
+            << complete.transitionCount << " edges, " << complete.finalizedStates
+            << " decided states\n";
+}
+
+void testWeightedAndSplitStakeCuts() {
+  const std::vector<std::vector<ValidatorSpec>> sets{
+      weighted().validators,
+      {{1, false, -1}, {1, false, -1}, {1, false, -1}, {1, true, 3}},
+      {{2, false, -2}, {2, false, -2}, {2, false, -2}, {1, true, 3}, {1, true, 3}}};
+  for (const auto &set : sets) {
+    auto c = weighted();
+    c.validators = set;
+    auto s = *Model::initialState(c);
+    for (std::uint8_t r = 0; r < c.roundCount; ++r) {
+      if (!set[*s.proposer(r)].byzantine) {
+        const auto witness = Model::postGstPath(s, c);
+        require(witness && witness->path.front().block == Model::fresh(r, A),
+                "a fresh value carries its own creation round");
+        for (const auto &e : witness->path) {
+          step(s, c, e);
+        }
+        break;
+      }
+      require(!Model::canReachPostGstFinality(s, c), "no hypothetical honest leader");
+      for (auto i : {0U, 1U, 2U}) {
+        step(s, c, {Kind::PrevoteTimeout, i, r});
+        step(s, c, {Kind::SendPrevote, i, r, BlockId::NIL});
+        step(s, c, {Kind::PrecommitTimeout, i, r});
+        step(s, c, {Kind::SendPrecommit, i, r, BlockId::NIL});
+        step(s, c, {Kind::Advance, i, r});
+      }
+    }
+    require(s.validators[0].decided == Model::fresh(set.size() == 5 ? 2 : 1, A),
+            "decision with silent Byzantine stake, including split identities");
+  }
 }
 
 } // namespace
@@ -596,15 +378,14 @@ int main() {
   try {
     testQuorumAndConfigurationBoundaries();
     testDerivedProposerOrder();
-    testExhaustiveV1SafetyValidityAndLiveness();
-    testStepByStepHigherPrevoteQcUnlockAndReproposal();
-    testCounterexamplesForRoadmap41And42AndUnsafeUnlock();
-    testTlaSpecificationArtifactsPresent();
-    std::cout << "V1 consensus formal model tests passed.\n";
+    testBoundedExploration();
+    testIndependentInboxesAndCrashes();
+    testRecoveryAndExactWitness();
+    testWeightedAndSplitStakeCuts();
+    std::cout << "V1 bounded consensus checks passed.\n";
+    return 0;
   } catch (const std::exception &error) {
-    std::cerr << "V1 consensus formal model tests failed: " << error.what()
-              << '\n';
+    std::cerr << error.what() << '\n';
     return 1;
   }
-  return 0;
 }

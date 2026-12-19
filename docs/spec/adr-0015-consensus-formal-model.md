@@ -1,223 +1,301 @@
-# ADR 0015: Formal model of v1 voting, locking and round progression
+# ADR 0015: Formal model of V1 voting, locking and round progression
 
-**Status.** Accepted v1 design decision. [Roadmap 1.15](../roadmap.md)
-is open. The [TLA+ specification](NodoConsensusV1.tla), its
-[TLC configuration](NodoConsensusV1.cfg) and the
-[V1ConsensusFormalModel](../../src/consensus/V1ConsensusFormalModel.cpp)
-C++ checker describe a bounded single height. The current checks do
-not demonstrate post-stabilization finality reachability or establish
-the safety of the [running daemon](../protocol/consensus.md).
+**Status.** Accepted for the Phase 1 single-height checks in
+[roadmap 1.15](../roadmap.md). The [TLA+ model](NodoConsensusV1.tla)
+and the [C++ transition system](../../src/consensus/V1ConsensusFormalModel.cpp)
+demonstrate a recovery path to a durable decision. TLC also checks
+conditional progress over two finite graphs with a successful synchronizer.
+General partial-synchrony liveness, changing sets and conformance of the
+[running daemon](../protocol/consensus.md) remain open.
 
-## Scope and modeled state machine
+## Decision and assumptions
 
-[ADR 0001](adr-0001-validator-weight.md),
-[ADR 0002](adr-0002-fault-model-and-quorum.md),
-[ADR 0003](adr-0003-epoch-validator-sets.md) and
-[ADR 0012](adr-0012-proposer-selection.md) fix the per-height validator set,
-linear stake weight, strict `Q = floor(2W/3) + 1 = W - (W - 1) / 3` quorum
-threshold and deterministic round proposer assignment. Arithmetic quorum
-intersection (`2Q - W > W/3`) is necessary but not sufficient for BFT safety or
-liveness: the voting, locking, unlocking, re-proposal and crash-recovery state
-machine must prevent honest validators from signing conflicting quorum
-certificates across rounds while still allowing progress after a failed round.
+Fix one network, height, parent and authenticated validator snapshot under
+[ADR 0003](adr-0003-epoch-validator-sets.md). Follow [ADR 0001](adr-0001-validator-weight.md)
+and [ADR 0002](adr-0002-fault-model-and-quorum.md). For positive integer
+total stake `W` and Byzantine stake `B` use
 
-[`NodoConsensusV1.tla`](NodoConsensusV1.tla) and `V1ConsensusFormalModel`
-model a single consensus height over a frozen validator set `Validators` with
-positive weights `Weight[v]`, total weight `W`, Byzantine subset `Byzantine`
-of total weight `B`, disjoint `ValidBlocks` and `InvalidBlocks`, an explicit
-absent-target sentinel `Nil`, bounded rounds `0 .. MaxRound` and the signed
-priorities `Priority[v]` from the previous finalized state. Integer validator
-IDs in TLA+ and array positions in C++ preserve ascending raw ID order.
-Both models check for zero sum and a range of at most `2W + 1`. Each derives
-the frozen rank by counting validators with higher `Priority[v] + Weight[v]`
-or equal score and smaller ID. `Proposer[r]` selects zero-based rank
-`r mod n` for the height's `n` validators. Timeout, round skip and restart
-leave the order unchanged.
+```text
+3B < W
+Q = floor(2W/3) + 1 = W - floor((W-1)/3)
+H = W - B >= Q
+weight(S intersect T) >= weight(S) + weight(T) - W >= 2Q - W > W/3
+```
 
-The voting model uses [NodoProposerV1](NodoProposerV1.tla) for selection.
-Its [multi-height companion](NodoProposerTraceV1.tla) checks the same
-selection and the separate transition after finality. That transition
-adds each weight, subtracts the old total once from the primary, rebases
-membership by ID and normalizes against the next total as in ADR 0012.
-It takes no round or signer argument. The companion assumes that each
-change of membership or stake has already been authorized at a boundary.
+Here `H` is all honest weight and `S,T` are signer sets of quorums.
+The intersection contains an honest signer. Exclusivity therefore rules
+out two PREVOTE certificates for different values in the same round.
+Across rounds an honest signer can vote again. The intersection argument
+alone gives neither agreement across rounds nor message delivery.
 
-Each validator `u` maintains:
+Both models derive the order from [ADR 0012](adr-0012-proposer-selection.md).
+The zero-based rank of ID `i` counts entries with larger `priority + weight`
+and equal-score entries with smaller raw ID. Each pair has exactly one
+predecessor, so these counts give a permutation. Round `r` uses entry
+`r mod n`. Retries and recovery never debit the vector. Integer IDs in
+TLA+ and zero-based indices in C++ preserve raw ID order. The
+[proposer model](NodoProposerV1.tla) separately checks the transition on
+finalization.
 
-- `round[u]` and `step[u] in {"PROPOSE", "PREVOTE", "PRECOMMIT", "DECIDED"}`;
-- safety lock `(lockedValue[u], lockedRound[u])`, initially `(Nil, -1)`;
-- known valid-block certificate `(validValue[u], validRound[u])`, initially
-  `(Nil, -1)`;
-- durable vote records `persistedPrevote[u][r]` and `persistedPrecommit[u][r]`
-  written atomically **before** any vote is placed on the network;
-- local finality decision `decided[u]`.
+### How model values map to V1 objects
 
-The TLA+ network state consists of shared sets of `proposals`, `prevotes`
-and `precommits`. Byzantine validators can equivocate in both voting
-phases and propose conflicting or invalid blocks in their rounds. The
-model abstracts message delivery. It has no separate inbox at each validator.
+Each value represents one immutable kind-3 header, the exact committed
+body and the exact parent PRECOMMIT certificate under
+[ADR 0008](adr-0008-canonical-binary.md#one-value-across-rounds).
+Signatures are assumed unforgeable, validation deterministic and block
+IDs collision-free. A faulty validator may sign conflicting or invalid
+values with its own key. It cannot impersonate another signer.
 
-## Normative v1 transition rules
-
-1. **Proposal admissibility and re-proposal.** A proposal
-   `(round = r, proposer = p, block = b, validRound = vr)` is admissible only
-   when `p = Proposer[r]` and either `vr = -1` or `0 <= vr < r` with a valid
-   `PREVOTE` QC for `b` at round `vr` (`HasPrevoteQC(vr, b)`). An honest
-   proposer at round `r` with `validValue[u] != Nil` MUST propose
-   `validValue[u]` carrying `validRound = validRound[u]`; only when
-   `validValue[u] = Nil` may it propose a fresh valid block with
-   `validRound = -1`.
-2. **Prevote and unlock rule.** An honest validator in round `r` casts at most
-   one `PREVOTE`. It prevotes for a proposed block `b` if and only if `b` is
-   valid, the proposal is admissible, and either:
-   - `lockedValue[u] = Nil`, or
-   - `lockedValue[u] = b`, or
-   - `vr > lockedRound[u]` and `HasPrevoteQC(vr, b)`.
-   Otherwise (invalid block, missing/lower `PREVOTE` QC while locked on another
-   block, or proposal timeout), the honest validator prevotes `Nil`. A
-   validator NEVER unlocks on a `PRECOMMIT` QC for a different block.
-3. **Locking, valid-value tracking and precommit rule.** An honest validator in
-   round `r` casts at most one `PRECOMMIT`:
-   - Upon observing `HasPrevoteQC(r, b)` for `b in ValidBlocks` at any round
-     `r > validRound[u]`, an honest validator updates
-     `(validValue[u], validRound[u]) := (b, r)`.
-   - When `r = round[u]` and `u` has not yet precommitted in `r`, observing
-     `HasPrevoteQC(r, b)` for `b in ValidBlocks` atomically sets
-     `(lockedValue[u], lockedRound[u]) := (b, r)`,
-     `(validValue[u], validRound[u]) := (b, r)`, persists `PRECOMMIT(r, b)` and
-     broadcasts `PRECOMMIT(r, b)`.
-   - On prevote timeout or `HasPrevoteQC(r, Nil)` in `round[u]`, an honest
-     validator preserves `(lockedValue[u], lockedRound[u])`, persists
-     `PRECOMMIT(r, Nil)` and broadcasts `PRECOMMIT(r, Nil)`.
-4. **Persist-before-broadcast and crash recovery.** Every honest `PREVOTE` and
-   `PRECOMMIT` transition updates durable storage (`persistedPrevote`,
-   `persistedPrecommit`, `lockedValue`, `lockedRound`, `validValue`,
-   `validRound`, `round`) before exposing the signed message on the network. An
-   `HonestCrashRestart(u)` transition reloads durable state, restores `step[u]`
-   from the persisted records for `round[u]`, may re-send only the already
-   persisted vote for `round[u]`, and cannot clear a lock or sign a second
-   target in `round[u]`.
-5. **Finality.** Any validator observing `HasPrecommitQC(r, b)` with
-   `b in ValidBlocks` finalizes `b` (`decided[u] = b`). A `Nil` `PRECOMMIT` QC
-   may advance rounds but never finalizes a block.
-
-## How model values map to V1 objects
-
-A model block `b` is one V1 block ID. The header behind it is immutable for
-the height and records only the round that created it, so `b` keeps its
-identity in every later round ([ADR 0008](adr-0008-canonical-binary.md#one-value-across-rounds)).
-
-| Model | V1 field |
+| Abstract component | V1 interpretation |
 | --- | --- |
-| Proposal `round`, `proposer` | `round`, `proposer` of kinds 7 and 15 |
-| Proposal `block` | `H("BLOCK", header)` |
-| `validRound = -1` | `valid_round` absent, with `header.round = round` |
-| `validRound = vr >= 0` | `valid_round = vr`, with `header.round <= vr < round` |
-| `HasPrevoteQC(vr, b)` | `valid_prevote_qc` for that block ID at `vr` |
+| `Value(creation,creator,payload,parent)` | One `H("BLOCK", header)`. The payload distinguishes all other commitments. `P` fixes the parent certificate for these executions. |
+| `Envelope(r,b,vr)` | Kinds 7 and 15 authorize signer `Proposer[r]` over that value and proof. |
+| `vr = -1` | No proof. Creation round and proposer must equal this round and its leader. |
+| `0 <= vr < r` | The original creation round is at most `vr`. The attached PREVOTE QC certifies exactly `b` at `vr`. |
+| `Vote(r,u,b)` | One authenticated vote by `u`. PREVOTE and PRECOMMIT belong to separate sets and durable slots. |
+| `NoValue`, `Nil` | An empty slot and a signed absent block ID are distinct. A nil QC never finalizes. |
+| `Proof(r,b)` | A verified certificate for this step, round and value, retained with the complete data when locked, learned or decided. |
 
-V1 is stricter in one respect. A fresh value always names its own round, so
-two fresh proposals in different rounds are different model blocks. The
-[round trace](vectors-v1.md#proposal-and-certificate-vectors) shows the
-mapping on signed objects. It is one execution, not a proof. [Roadmap
-1.15](../roadmap.md) still tracks the progress property.
+In C++ the ID code for a fresh payload class `k` at round `r` is
+`2 + 3r + k`, with `k` in `{0,1,2}` and class 2 invalid. The creation round
+determines the original signer. A reproposal reuses the ID and separately
+records its authorizing round, proposer and proof round. The
+[signed trace test](../../tests/consensus/V1ProposalAdmissionTests.cpp)
+verifies the signatures and QCs in the [1.16 vectors](v1-proposal-vectors.json),
+then projects them onto a legal execution with round-zero nil precommits.
+The alternate signer, PREVOTE proof, final PRECOMMIT and child all refer
+to the same header. This tests the abstraction boundary on those objects.
 
-## Safety invariants and progress requirement
+## Local transitions
 
-The voting TLC configuration selects four validators with weights `3,2,2,2`
-and priorities `0,-3,-3,6` after the first three primaries. Validators
-4, 1 and 2 lead rounds 0 through 2 respectively. Validator 4 is Byzantine.
-The model includes two valid blocks
-and one invalid block. It lists seven invariants.
+1. Each honest process owns its round, proposal journal, vote slots,
+   lock, highest valid proof, volatile inbox and durable decision.
+   A proposer uses its highest valid proof, including any proof needed
+   to switch away from its lock. Without one it signs a fresh value.
+   It journals the exact envelope before publication. A restart can
+   retransmit it without selecting another value.
+2. A recipient validates the envelope and any attached proof. It persists
+   a PREVOTE for a valid block if unlocked, locked on that ID, or justified
+   by a PREVOTE QC strictly newer than its different lock. Otherwise it
+   persists nil. A proposal timeout also produces nil. A PRECOMMIT proof
+   cannot justify unlocking.
+3. In the current round, after sending its PREVOTE, the validator can
+   process a non-nil PREVOTE QC with the value. One durable operation
+   records the lock, proof and PRECOMMIT intent for the same ID. A timeout
+   or nil quorum instead records a nil PRECOMMIT without clearing a lock.
+   A late PREVOTE proof can raise the known valid round after a precommit
+   or round advance. It cannot lower that round or rewrite any vote.
+4. Each vote becomes visible in a separate send step, only from its durable
+   slot. A crash clears partial deliveries. Restart restores the phase from
+   durable slots, including nil, and retains the lock, proof, proposal,
+   round and decision. Atomic durable writes are an assumption. Torn writes,
+   filesystem ordering and rollback of the journal require runtime tests.
+5. Validators advance independently after sending a precommit in a failed
+   round. Receipt of a non-nil PRECOMMIT QC with the validated value
+   permits a durable decision even for an earlier round. Another process
+   can relay that exact decision proof. A global set of sent votes does
+   not by itself make any process decide.
 
-- **TypeOK** limits variables to their declared domains.
-- Under `3B < W`, **Agreement** requires matching honest decisions and
-  matching block targets for PRECOMMIT QCs across rounds. **Validity**
-  requires honest decisions and block PRECOMMIT QCs to name valid blocks.
-  **LockMonotonicity** excludes a later PREVOTE QC for another block
-  after a block PRECOMMIT QC.
-- **HonestVoteExclusivity** limits each honest validator to one target
-  per step and round, including across crash recovery.
-  **PersistedBeforeExposed** requires a matching durable vote for every
-  exposed honest vote.
-- **AccountableConflict** requires conflicting PRECOMMIT QCs to intersect
-  in at least `2Q - W > W/3` weight, regardless of the fault bound. Proving
-  an individual slashable offense requires separate evidence checks.
+## Bounds and reductions
 
-**PostGstFinalityReachable** remains a conditional progress requirement.
-From every reachable state under `3B < W`, including an earlier lock
-without finality, a synchronized round led by an honest proposer with
-access to existing messages must be able to reach a valid PRECOMMIT QC
-and decision after global stabilization. The configuration specifies no
-temporal property for that requirement.
+TLC covers rounds 0 and 1. The small post-genesis set has weights
+`[2,1,1]`, priorities `[0,-2,2]`, `W=4, B=1, Q=3` and leaders 3 then 1.
+The recovery set has weights `[3,2,2,2]`, priorities `[0,-3,-3,6]`,
+`W=9, B=2, Q=7` and leaders 4 then 1. These priorities follow two and
+three primary debits respectively from zero. The last validator is
+Byzantine. The smaller set is an arithmetic snapshot after membership
+changes. V1 still requires at least four genesis validators.
+
+The [safety graph](NodoConsensusSafetyV1.cfg) lets one process start round 1
+while another remains in round 0. It permits crashes of any undecided
+process, restarts, proposal timeouts, conflicting round-zero proposals
+`A` and `B`, an invalid proposal and independent receipt of delayed proofs.
+An honest leader can propose fresh `C` or reuse a justified ID. There is
+no fairness condition or progress assertion when the round bound is spent.
+The following abstractions delimit the result.
+
+- **Set delivery.** For a fixed signer, round, step and target,
+  `S union {i} union {i} = S union {i}`. Distinct sender insertions commute.
+  Deduplication therefore preserves each quorum test. Each receiver still
+  chooses which votes to receive and when to act. TLC counts its own
+  published vote locally. A per-recipient sender set suffices within one
+  step because an honest sender has only one immutable target there.
+  The inbox is cleared at the step change, round change and crash.
+  The C++ inbox retains separate sender, step, target and round masks.
+- **Late delivery.** A queued proposal or complete proof has no effect
+  until consumed. TLC combines its receipt and local action. Unconsumed
+  packets may be delayed or delivered again from the archive. Losing
+  partial packets on a crash is permitted before stabilization. A nil
+  quorum and the corresponding timeout have the same local successor.
+  This projection does not bound queues or model clock durations.
+- **Byzantine votes.** For a given target and step, any real certificate
+  has at most `B` faulty weight. Making every faulty signature available
+  to an aggregate sender admits every such quorum whenever exposed honest
+  weight plus `B` reaches `Q`. Delivery of the aggregate remains optional
+  and independent for each receiver. Withholding is represented by
+  omitting delivery. This overapproximates support for safety checks.
+  After stabilization the fresh quorum uses only individually delivered
+  honest signatures. A previously decided peer may relay its exact QC.
+- **Values and orders.** Replacing authenticated byte strings by distinct
+  atoms preserves equality, validity and signed positions within the
+  chosen input set. The two rounds and finite payload classes are explicit
+  bounds. They are not a cutoff theorem for arbitrary validators, rounds
+  or blocks. The fixed recovery prefix selects one adverse history.
+  Independent voting orders remain enabled in the safety configuration.
+- **Crashes.** Each durable write is indivisible. A crash before it leaves
+  the old state, and a crash after it leaves the new intent available
+  for transmission. Repeated deliveries of a published signature leave
+  its set membership unchanged. This argument requires the same durable
+  value and key on recovery and no conflicting signer replica.
+
+## Conditional post-GST progress
+
+Network GST is unknown to the processes. `StartGST` marks a later
+successful synchronization window in the abstraction. It assumes all
+honest processes are online, all undecided ones have independently entered
+an unused round with the scheduled honest leader, and each earlier lock's
+proof and value have reached that leader. If a process already decided,
+its complete proof can instead be relayed. No new crash or timeout
+interrupts this window. Durable writes finish and authenticated data is
+available. Byzantine validators need do nothing.
+
+A sufficient timing assumption for the constructive path is a window
+longer than `skew + relay + 3D + 7L`, where `skew` bounds the difference
+in round entry, `relay` covers an initial proof and data exchange, `D`
+bounds each honest broadcast including its complete data, and `L` bounds
+one local stage including verification, scheduling and any durable I/O.
+The stages are prepare proposal, send proposal, prepare and send PREVOTE,
+prepare and send PRECOMMIT, then verify and persist the decision. Processes
+can work in parallel within a stage. The construction uses three broadcasts.
+These are sufficient symbolic bounds for this path. The model does not
+derive timeout values or prove that the production synchronizer creates
+such a window.
+
+There are two claims with different quantifiers.
+
+1. **Reachability.** From the recovery cut there exists a finite execution
+   to decision. If the leader has the highest surviving valid proof, every
+   honest lock is either on its value or strictly older by same-round
+   quorum intersection. With no proof there can be no honest lock.
+   Consequently honest processes can PREVOTE one value, deliver at least
+   `H >= Q` stake, lock it, persist and send PRECOMMITs, deliver those
+   signatures and decide. This is a legal ordering of events. The C++
+   `postGstPath` constructs and replays individual transitions on a copy,
+   including any necessary relay from a surviving honest holder. Its
+   failure means the chosen continuation did not succeed. It is not
+   evidence of a permanent deadlock.
+2. **Conditional temporal checks.** With `FairSpec = Spec /\ WF_vars(Work)`,
+   TLC checks `gst ~> AllDecided` on both progress graphs. It also checks
+   `<> (gst /\ AllDecided)` on the fixed recovery graph and
+   `(<>[](offline = {})) => <> (gst /\ AllDecided)` on the
+   [asynchronous graph](NodoConsensusV1.cfg). The latter lets processes
+   independently fail, restart and finish round 0 before opening the
+   synchronized round. `CanContinue` requires an enabled work action
+   until decision. A crash-free continuation exists from each reachable
+   asynchronous state by restarting offline processes and allowing work.
+
+Weak fairness of the disjunction `Work` suffices **in these finite graphs**.
+Once crashes stop, each restart removes an offline process. Durable slots
+fill at most once, rounds and proof rounds increase, published sets grow,
+and a sender enters each recipient's current inbox at most once before
+a phase change. After the forced prefix, each clearing of an inbox requires
+a phase advance or a decision. Thus a crash-free execution contains only
+finitely many nonstuttering work actions before decision. With `CanContinue`,
+stuttering forever in an undecided state would contradict weak fairness.
+This argument fails with repeated crashes, unbounded competing work or an
+unbounded sequence of failed rounds. No result here proves that an arbitrary
+partial-synchrony implementation eventually reaches the assumed cut.
 
 ## What the tests establish
 
-[The C++ tests](../../tests/consensus/V1ConsensusFormalModelTests.cpp)
-exercise the bounded explorer and selected step-by-step traces. They
-compare derived proposer IDs with the reference schedule across three
-heights, including failed rounds, restart and validator replacement.
-The artifact test checks names and cross-references only.
+The [runner](../../scripts/check_v1_models.py) checks the
+[pinned TLA+ Tools 1.8.0](../../tools/tlc.lock.json) digest and embedded
+revision before running TLC. It uses one worker, breadth-first search,
+seed 115, fingerprint polynomial 0, a 2 GiB heap and a 480-second timeout
+per configuration. Results for the checked-in models follow. Counts include
+the initial state. TLC uses fingerprints, so finite exploration remains
+subject to its reported collision estimate.
 
-The [companion module](NodoProposerTraceV1.tla) first checks the
-[generated assertions](NodoProposerVectorsV1.tla) against `Ranking` and
-`AdvancePriority`. The [generator](../../scripts/check_v1_proposers.py)
-reads weights and signed priorities from the canonical bytes and maps
-the union of both ID sets to increasing integers. This covers the 13
-small arithmetic vectors. The full-width `u64` total exceeds TLC's
-integer range and is checked in C++ and both Python engines.
+| Configuration | Generated | Distinct | Pending | Depth | Outcome |
+| --- | ---: | ---: | ---: | ---: | --- |
+| [Proposer](NodoProposerTraceV1.cfg) | 835 | 155 | 0 | 4 | Schedule checks |
+| [Independent rounds](NodoConsensusSafetyV1.cfg) | 400167 | 113069 | 0 | 26 | Safety |
+| [Asynchronous recovery](NodoConsensusV1.cfg) | 18372 | 6028 | 0 | 28 | Safety and two temporal properties |
+| [Fixed recovery](NodoConsensusRecoveryV1.cfg) | 1268 | 450 | 0 | 47 | Safety and two temporal properties |
+| [No fairness](NodoConsensusUnfairV1.cfg) | 1268 | 450 | 0 | 47 | Expected post-GST stuttering counterexample |
+| [Decision witness](NodoConsensusWitnessV1.cfg) | 1097 | 422 | 36 | 45 | Stops at the first unanimous decision |
 
-The [companion configuration](NodoProposerTraceV1.cfg) enables exhaustive
-TLC checks against independent expected priorities and proposer orders
-for three finalizations with rounds 0 through 9. It covers unchanged
-weights, a weight reduction requiring rescaling, a departure, a swap
-and full replacement. All paths, including consecutive failures and
-skips, must converge on the expected priorities at each height.
-The bounded run visits 155 distinct states (835 generated, zero pending).
-These checks cover schedule arithmetic, excluding state encoding and
-the voting model's safety and progress properties. The
-[native vector check](vectors-v1.md#weighted-proposer-vectors) separately
-compares the C++ model's ranking with the schedule used by admission
-and checks finalized state roots against both transition engines.
+The safety invariants check type domains, agreement of decisions and
+non-nil commit quorums, validity, lock and proof monotonicity, honest vote
+exclusivity, persist-before-exposure, quorum intersection and value
+identity. Intersection alone cannot establish a slashable offense.
+The [proposer companion](NodoProposerTraceV1.tla) covers five scenarios,
+three finalizations and rounds 0 through 9. It checks
+[13 generated projections](NodoProposerVectorsV1.tla) from the
+[shared schedules](vectors-v1.md#weighted-proposer-vectors). The full
+`u64` case runs in C++ and both Python engines outside TLC's integer range.
 
-To reproduce both model runs, copy the `Nodo*.tla` and `Nodo*.cfg` files
-from this directory into a temporary directory. Run the following there
-with a local TLA+ tools 1.8.0 `tla2tools.jar` verified against SHA-256
-`b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7`.
-The second command only samples the larger voting model.
+### Decision witness
 
-```text
-java -cp tla2tools.jar tlc2.TLC -workers 1 NodoProposerTraceV1
-java -cp tla2tools.jar tlc2.TLC -workers 1 -simulate num=100 -depth 10 -seed 113 NodoConsensusV1
+The recovery prefix consists of 19 model transitions from the initial
+state. The witness intentionally checks the false invariant
+`NoDecisionWitness == ~AllDecided`. Only that violation, the expected
+checker exit and the validated sequence of states count as success.
+This search stops early. The separate fair recovery run exhausts its graph.
+
+| TLC state | Observable result |
+| ---: | --- |
+| 1–7 | Validator 4 supplies A. Validators 1, 2 and 3 each persist then publish a round-0 PREVOTE. |
+| 8–9 | Only 2 receives the proof, locks A, persists a PRECOMMIT and crashes before publication. |
+| 10–13 | 1 and 3 prepare nil precommits. At state 12, 1 has advanced while 2 is down and 3 is still in round 0. |
+| 14–17 | 2 restarts and publishes its stored vote. 1 learns the delayed PREVOTE QC after advancing. The old block PRECOMMIT weight is only 2. |
+| 18–22 | 2 and 3 join round 1. State 20 opens the window. 1 journals then publishes the same A with proof round 0. |
+| 30 | All three honest round-1 PREVOTEs are exposed, weight `3+2+2=7`. |
+| 41 | After vote deliveries, locks, durable writes and sends, round-1 PRECOMMIT weight reaches 7. |
+| 43–45 | The first validator decides A and the exact final proof reaches every honest validator. |
+
+The [C++ tests](../../tests/consensus/V1ConsensusFormalModelTests.cpp)
+exercise the same adverse history with separate receipt and processing.
+Their 38-event suffix delivers individual votes to every recipient.
+Removing one indispensable delivery blocks that local decision until
+the delayed final QC arrives. The BFS enumerates all enabled actions
+through depth 3 in the four-validator, two-round prefix (7428 states,
+19300 transitions and 6853 depth-frontier states). A separate single
+survivor graph exhausts 549 states and 1897 transitions with 66 decided
+states. A state-count
+cutoff is reported separately. Equal and split-stake scenarios,
+post-write crashes, restarts, higher-round unlocks and replayable
+[negative controls](../../tests/consensus/V1ModelCounterexampleTests.cpp)
+exercise additional histories. Legacy nil exposure, unsafe unlocking,
+fresh-only reproposals and PRECOMMIT-only unlocks each have concrete
+failure traces. Shortfalls in a particular round do not imply deadlock
+in all future rounds.
+
+### Reproduction and CI
+
+With Java 21, Python 3.12 and a fresh output directory, run from the
+checkout root
+
+```sh
+python scripts/test_v1_models.py
+python scripts/check_v1_models.py --download --output build/ci/tlc
 ```
 
-`exploreModel` selects an active round, orders honest transitions and
-synchronizes round advancement. Equivalence to independent message
-delivery and crash schedules has not been established.
-`canReachPostGstFinality` accepts an existing valid-block PRECOMMIT QC.
-Otherwise it estimates whether honest PREVOTE weight could reach quorum
-in a hypothetical synchronized round above the explored history. This
-calculation stops before PRECOMMIT and decision. A zero count of reported
-deadlocks therefore cannot prove the progress requirement.
-
-## Counterexamples anchoring Phase 4 gates
-
-1. The legacy PRECOMMIT-only unlock and fresh-block-only re-proposal
-   variants separately produce states that fail the PREVOTE estimate.
-2. Under the delayed nil persistence variant, the test exposes an
-   unpersisted nil PREVOTE and restarts the validator. It can then
-   PREVOTE a block in the same round, violating exclusivity.
-3. The unconditional higher-round unlock variant triggers an agreement
-   or lock-monotonicity violation.
-4. In a constructed case with `W = 7`, `Q = 5` and `B = 3`, two
-   conflicting PRECOMMIT QCs intersect in weight 3. The case exceeds
-   the fault bound.
+For offline use replace `--download` with `--jar /path/to/tla2tools.jar`.
+The required `v1-models` job publishes `summary.md` in the job summary
+and archives `build/ci/tlc` in `inputs-v1-models-0` even on failure.
+Inspect `summary.json` for bounds, input hashes, coverage and verdicts,
+and each configuration's `tlc.log` and any `trace.json` for the underlying
+evidence. The unfair control must show an undecided post-GST state with
+a stuttering suffix. Missing properties, incomplete normal runs, an
+unexpected error or a malformed witness fail the check.
 
 ## Consequences and remaining gates
 
-The [development implementation](../protocol/consensus.md) now checks
-a PREVOTE justification when switching locks. Its comparison allows
-equality with the lock round. Ordinary production still builds a fresh
-candidate. The negative variants above are model experiments and do not
-describe every live transition. Phase 4 still requires correct lock
-changes and re-proposals, durable signing and recovery, timeout and
-round progression rules, and integration of the full v1 state machine.
+[Roadmap 4.8](../roadmap.md) must establish safety across changing sets,
+implement lock transfer and show that the live synchronizer, persistence
+and delivery rules achieve the required window. Item 4.11 must exercise
+the real consensus code under deterministic delay, partition, withholding,
+crash and recovery schedules. The model abstracts cryptography, storage
+and state execution. It cannot certify the daemon, universal liveness
+or readiness for mainnet. Independent BFT review remains required.

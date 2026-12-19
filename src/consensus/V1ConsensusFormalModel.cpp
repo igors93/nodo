@@ -10,23 +10,14 @@ namespace nodo::consensus {
 
 namespace {
 
-constexpr std::array<V1ConsensusFormalModel::BlockId, 2> kValidBlocks{
-    V1ConsensusFormalModel::BlockId::VALID_B1,
-    V1ConsensusFormalModel::BlockId::VALID_B2,
-};
-
-constexpr std::array<V1ConsensusFormalModel::BlockId, 3> kCandidateBlocks{
-    V1ConsensusFormalModel::BlockId::VALID_B1,
-    V1ConsensusFormalModel::BlockId::VALID_B2,
-    V1ConsensusFormalModel::BlockId::INVALID_BAD,
-};
-
-constexpr std::array<V1ConsensusFormalModel::BlockId, 4> kVoteTargets{
-    V1ConsensusFormalModel::BlockId::NIL,
-    V1ConsensusFormalModel::BlockId::VALID_B1,
-    V1ConsensusFormalModel::BlockId::VALID_B2,
-    V1ConsensusFormalModel::BlockId::INVALID_BAD,
-};
+constexpr auto kCandidateBlocks = [] {
+  using Model = V1ConsensusFormalModel;
+  std::array<Model::BlockId, 3 * Model::kMaxRounds> ids{};
+  for (std::size_t i = 0; i < ids.size(); ++i) {
+    ids[i] = static_cast<Model::BlockId>(2 + i);
+  }
+  return ids;
+}();
 
 bool proposalLess(const V1ConsensusFormalModel::Proposal &lhs,
                   const V1ConsensusFormalModel::Proposal &rhs) noexcept {
@@ -160,11 +151,11 @@ V1ConsensusFormalModel::initialState(const ModelConfig &config) {
 std::uint64_t V1ConsensusFormalModel::prevoteSignerWeight(
     const State &state, const ModelConfig &config, std::uint8_t round,
     BlockId target) noexcept {
-  if (round >= config.roundCount || !isVoteTarget(target) ||
+  if (round >= config.roundCount || round >= kMaxRounds || !isVoteTarget(target) ||
       state.validators.size() != config.validators.size()) {
     return 0;
   }
-  const std::uint8_t mask = targetMask(target);
+  const auto mask = targetMask(target);
   std::uint64_t sum = 0;
   for (std::size_t i = 0; i < state.validators.size(); ++i) {
     if ((state.validators[i].wirePrevotes[round] & mask) != 0U) {
@@ -177,11 +168,11 @@ std::uint64_t V1ConsensusFormalModel::prevoteSignerWeight(
 std::uint64_t V1ConsensusFormalModel::precommitSignerWeight(
     const State &state, const ModelConfig &config, std::uint8_t round,
     BlockId target) noexcept {
-  if (round >= config.roundCount || !isVoteTarget(target) ||
+  if (round >= config.roundCount || round >= kMaxRounds || !isVoteTarget(target) ||
       state.validators.size() != config.validators.size()) {
     return 0;
   }
-  const std::uint8_t mask = targetMask(target);
+  const auto mask = targetMask(target);
   std::uint64_t sum = 0;
   for (std::size_t i = 0; i < state.validators.size(); ++i) {
     if ((state.validators[i].wirePrecommits[round] & mask) != 0U) {
@@ -220,14 +211,14 @@ bool V1ConsensusFormalModel::hasPrecommitQc(const State &state,
 std::uint64_t V1ConsensusFormalModel::conflictingPrecommitIntersectionWeight(
     const State &state, const ModelConfig &config, std::uint8_t roundA,
     BlockId blockA, std::uint8_t roundB, BlockId blockB) noexcept {
-  if (roundA >= config.roundCount ||
+  if (roundA >= kMaxRounds || roundB >= kMaxRounds || roundA >= config.roundCount ||
       roundB >= config.roundCount || !isCandidateBlock(blockA) ||
       !isCandidateBlock(blockB) ||
       state.validators.size() != config.validators.size()) {
     return 0;
   }
-  const std::uint8_t maskA = targetMask(blockA);
-  const std::uint8_t maskB = targetMask(blockB);
+  const auto maskA = targetMask(blockA);
+  const auto maskB = targetMask(blockB);
   std::uint64_t intersection = 0;
   for (std::size_t i = 0; i < state.validators.size(); ++i) {
     const bool signedA =
@@ -250,9 +241,10 @@ bool V1ConsensusFormalModel::isProposalAdmissible(
     return false;
   }
   if (proposal.validRound == -1) {
-    return true;
+    return creationRound(proposal.block) == proposal.round;
   }
   if (proposal.validRound < 0 ||
+      creationRound(proposal.block) > static_cast<unsigned>(proposal.validRound) ||
       static_cast<std::uint8_t>(proposal.validRound) >= proposal.round) {
     return false;
   }
@@ -270,6 +262,11 @@ bool V1ConsensusFormalModel::canHonestPrevoteBlock(
     return false;
   }
   const auto &validator = state.validators[validatorIndex];
+  if (!validator.online || validator.round != proposal.round ||
+      !std::binary_search(validator.inbox.proposals.begin(),
+                          validator.inbox.proposals.end(), proposal, proposalLess)) {
+    return false;
+  }
   if (validator.lockedValue == BlockId::NIL ||
       validator.lockedValue == proposal.block) {
     return true;
@@ -284,311 +281,255 @@ bool V1ConsensusFormalModel::canHonestPrevoteBlock(
   case UnlockRule::LEGACY_PRECOMMIT_QC_ONLY:
     return proposal.validRound > validator.lockedRound &&
            proposal.validRound >= 0 &&
-           hasPrecommitQc(state, config,
-                          static_cast<std::uint8_t>(proposal.validRound),
-                          proposal.block);
+           knowsQc(state, config, validatorIndex,
+                   static_cast<std::uint8_t>(proposal.validRound), proposal.block, true);
   case UnlockRule::UNSAFE_UNCONDITIONAL_HIGHER_ROUND:
     return static_cast<std::int8_t>(proposal.round) > validator.lockedRound;
   }
   return false;
 }
 
-bool V1ConsensusFormalModel::honestPropose(State &state,
-                                           const ModelConfig &config,
-                                           std::size_t validatorIndex,
-                                           BlockId freshBlock) noexcept {
-  if (validatorIndex >= state.validators.size() ||
-      config.validators[validatorIndex].byzantine ||
-      !isValidBlock(freshBlock)) {
+namespace {
+using Model = V1ConsensusFormalModel;
+using Id = Model::BlockId;
+using Kind = Model::Kind;
+using Event = Model::Event;
+using State = Model::State;
+using Config = Model::ModelConfig;
+
+bool contains(const std::vector<Model::Proposal> &list,
+              const Model::Proposal &proposal) {
+  return std::binary_search(list.begin(), list.end(), proposal, proposalLess);
+}
+
+bool hasValue(const Model::ValidatorState &v, Id block) {
+  return v.lockedValue == block || v.validValue == block || v.decided == block ||
+         std::any_of(v.inbox.proposals.begin(), v.inbox.proposals.end(),
+                     [block](const auto &p) { return p.block == block; });
+}
+
+bool addBallot(Model::Mask &slot, Id block) {
+  const auto bit = Model::targetMask(block);
+  if (!bit || (slot & bit)) {
     return false;
   }
-  const auto &validator = state.validators[validatorIndex];
-  const std::uint8_t r = validator.round;
-  if (r >= config.roundCount || validator.step != Step::PROPOSE ||
-      state.proposer(r) != validatorIndex) {
+  slot |= bit;
+  return true;
+}
+} // namespace
+
+bool V1ConsensusFormalModel::knowsQc(
+    const State &state, const ModelConfig &config, std::size_t recipient,
+    std::uint8_t round, BlockId block, bool precommit) noexcept {
+  if (recipient >= state.validators.size() || round >= config.roundCount ||
+      round >= kMaxRounds || !isVoteTarget(block) ||
+      state.validators.size() != config.validators.size()) {
     return false;
   }
-  for (const auto &existing : state.proposals) {
-    if (existing.round == r && existing.proposer == validatorIndex) {
-      return false;
+  const auto total = checkedTotalWeight(config.validators);
+  if (!total) {
+    return false;
+  }
+  const auto &v = state.validators[recipient];
+  const auto &inbox = v.inbox;
+  const auto mask = targetMask(block);
+  if (precommit) {
+    if ((v.decidedRound == round && v.decided == block) ||
+        (inbox.precommitProofs[round] & mask)) {
+      return true;
+    }
+  } else if ((v.validRound == round && v.validValue == block) ||
+             (v.lockedRound == round && v.lockedValue == block) ||
+             (inbox.prevoteProofs[round] & mask)) {
+    return true;
+  }
+  const auto &votes = precommit ? inbox.precommits : inbox.prevotes;
+  std::uint64_t weight = 0;
+  for (std::size_t i = 0; i < config.validators.size(); ++i) {
+    if (votes[i][round] & mask) {
+      weight += config.validators[i].weight;
     }
   }
-  BlockId chosenBlock = freshBlock;
-  std::int8_t chosenValidRound = -1;
-  if (config.reproposalRule == ReproposalRule::V1_REPROPOSE_VALID_VALUE &&
-      validator.validValue != BlockId::NIL) {
-    chosenBlock = validator.validValue;
-    chosenValidRound = validator.validRound;
-  }
-  const Proposal proposal{
-      r,
-      static_cast<std::uint8_t>(validatorIndex),
-      chosenBlock,
-      chosenValidRound,
-  };
-  if (!isProposalAdmissible(state, config, proposal)) {
-    return false;
-  }
-  insertProposalSorted(state.proposals, proposal);
-  return true;
+  return weight >= *quorumThreshold(*total);
 }
 
-bool V1ConsensusFormalModel::byzantinePropose(State &state,
-                                              const ModelConfig &config,
-                                              std::size_t validatorIndex,
-                                              std::uint8_t round,
-                                              BlockId block,
-                                              std::int8_t validRound) {
-  if (validatorIndex >= state.validators.size() ||
-      !config.validators[validatorIndex].byzantine ||
-      round >= config.roundCount ||
-      state.proposer(round) != validatorIndex ||
-      !isCandidateBlock(block)) {
+bool V1ConsensusFormalModel::apply(State &state, const ModelConfig &config,
+                                    const Event &e) {
+  const auto i = e.actor;
+  const auto r = e.round;
+  const auto b = e.block;
+  if (i >= state.validators.size() || r >= config.roundCount ||
+      state.validators.size() != config.validators.size() ||
+      !isConfigValid(config)) {
     return false;
   }
-  if (block == BlockId::INVALID_BAD && !config.enableInvalidBlockProposals) {
+  auto &v = state.validators[i];
+  const bool faulty = config.validators[i].byzantine;
+  const bool current = v.round == r && v.decided == Id::NIL;
+  const bool target = b == Id::NIL || (isCandidateBlock(b) && creationRound(b) <= r);
+  const auto leader = *state.proposer(r);
+  const Proposal p{r, static_cast<std::uint8_t>(leader), b, e.validRound};
+  if (e.kind == Kind::Crash || e.kind == Kind::Restart) {
+    if (faulty || !config.enableCrashRecovery ||
+        v.online != (e.kind == Kind::Crash)) {
+      return false;
+    }
+    v.online = !v.online;
+    if (!v.online) {
+      v.inbox = {};
+      v.step = Step::PROPOSE;
+    } else if (v.decided != Id::NIL) {
+      v.step = Step::DECIDED;
+    } else if (v.persistedPrecommit[v.round] != Id::NONE) {
+      v.step = Step::PRECOMMIT;
+    } else if (v.persistedPrevote[v.round] != Id::NONE) {
+      v.step = Step::PREVOTE;
+    }
+    return true;
+  }
+  if (!v.online) {
     return false;
   }
-  const Proposal proposal{
-      round,
-      static_cast<std::uint8_t>(validatorIndex),
-      block,
-      validRound,
-  };
-  if (!isProposalAdmissible(state, config, proposal)) {
+  if (faulty) {
+    if (e.kind == Kind::ByzantineProposal && i == leader &&
+        (config.enableInvalidBlockProposals || isValidBlock(b)) &&
+        isProposalAdmissible(state, config, p) && !contains(state.proposals, p)) {
+      insertProposalSorted(state.proposals, p);
+      return true;
+    }
+    if (!target) {
+      return false;
+    }
+    if (e.kind == Kind::ByzantinePrevote) {
+      return addBallot(v.wirePrevotes[r], b);
+    }
+    if (e.kind == Kind::ByzantinePrecommit) {
+      return addBallot(v.wirePrecommits[r], b);
+    }
     return false;
   }
-  const std::size_t before = state.proposals.size();
-  insertProposalSorted(state.proposals, proposal);
-  return state.proposals.size() > before;
-}
 
-bool V1ConsensusFormalModel::byzantineVote(State &state,
-                                           const ModelConfig &config,
-                                           std::size_t validatorIndex,
-                                           std::uint8_t round,
-                                           bool isPrecommit,
-                                           BlockId target) noexcept {
-  if (validatorIndex >= state.validators.size() ||
-      !config.validators[validatorIndex].byzantine ||
-      round >= config.roundCount || !isVoteTarget(target)) {
+  switch (e.kind) {
+  case Kind::SignProposal: {
+    if (!current || i != leader || v.step != Step::PROPOSE ||
+        !isValidBlock(b) || !isProposalAdmissible(state, config, p) ||
+        std::any_of(state.signedProposals.begin(), state.signedProposals.end(),
+                    [r](const auto &entry) { return entry.round == r; })) {
+      return false;
+    }
+    const bool reuse = config.reproposalRule == ReproposalRule::V1_REPROPOSE_VALID_VALUE &&
+                       v.validRound >= 0;
+    if (reuse ? (b != v.validValue || e.validRound != v.validRound)
+              : e.validRound != -1) {
+      return false;
+    }
+    insertProposalSorted(state.signedProposals, p);
+    return true;
+  }
+  case Kind::SendProposal:
+    if (leader != i || !contains(state.signedProposals, p) ||
+        contains(state.proposals, p)) {
+      return false;
+    }
+    insertProposalSorted(state.proposals, p);
+    return true;
+  case Kind::ReceiveProposal:
+    if (!contains(state.proposals, p) || contains(v.inbox.proposals, p) ||
+        !isProposalAdmissible(state, config, p)) {
+      return false;
+    }
+    insertProposalSorted(v.inbox.proposals, p);
+    if (p.validRound >= 0) {
+      // The PREVOTE proof travels with the immutable value (kinds 7/15).
+      addBallot(v.inbox.prevoteProofs[static_cast<std::size_t>(p.validRound)], b);
+    }
+    return true;
+  case Kind::Prevote:
+  case Kind::PrevoteTimeout: {
+    if (!current || v.step != Step::PROPOSE || v.persistedPrevote[r] != Id::NONE ||
+        (e.kind == Kind::Prevote && !contains(v.inbox.proposals, p))) {
+      return false;
+    }
+    const auto vote = e.kind == Kind::Prevote && canHonestPrevoteBlock(state, config, i, p)
+                          ? b : Id::NIL;
+    if (vote == Id::NIL && config.persistenceRule ==
+                               PersistenceRule::LEGACY_NIL_PERSIST_AFTER_BROADCAST) {
+      addBallot(v.wirePrevotes[r], Id::NIL);
+    } else {
+      v.persistedPrevote[r] = vote;
+    }
+    v.step = Step::PREVOTE;
+    return true;
+  }
+  case Kind::SendPrevote:
+    return target && v.persistedPrevote[r] == b && addBallot(v.wirePrevotes[r], b);
+  case Kind::SendPrecommit:
+    return target && v.persistedPrecommit[r] == b && addBallot(v.wirePrecommits[r], b);
+  case Kind::ReceivePrevote:
+  case Kind::ReceivePrecommit: {
+    if (!target || e.source >= state.validators.size()) {
+      return false;
+    }
+    const bool pc = e.kind == Kind::ReceivePrecommit;
+    const auto &sender = state.validators[e.source];
+    const auto &wire = pc ? sender.wirePrecommits : sender.wirePrevotes;
+    auto &inbox = pc ? v.inbox.precommits : v.inbox.prevotes;
+    return (wire[r] & targetMask(b)) && addBallot(inbox[e.source][r], b);
+  }
+  case Kind::ReceivePrevoteQc:
+    return hasPrevoteQc(state, config, r, b) && addBallot(v.inbox.prevoteProofs[r], b);
+  case Kind::ReceivePrecommitQc:
+    return hasPrecommitQc(state, config, r, b) && addBallot(v.inbox.precommitProofs[r], b);
+  case Kind::Observe:
+    if (v.decided != Id::NIL || r > v.round || v.validRound >= r ||
+        (r == v.round && v.persistedPrecommit[r] == Id::NONE) ||
+        !isValidBlock(b) || !hasValue(v, b) || !knowsQc(state, config, i, r, b, false)) {
+      return false;
+    }
+    v.validRound = static_cast<std::int8_t>(r);
+    v.validValue = b;
+    return true;
+  case Kind::LockAndPrecommit:
+  case Kind::PrecommitTimeout: {
+    if (!current || v.step != Step::PREVOTE || v.persistedPrevote[r] == Id::NONE ||
+        v.wirePrevotes[r] == 0 ||
+        v.persistedPrecommit[r] != Id::NONE) {
+      return false;
+    }
+    if (e.kind == Kind::LockAndPrecommit) {
+      if (!isValidBlock(b) || !hasValue(v, b) || !knowsQc(state, config, i, r, b, false)) {
+        return false;
+      }
+      v.lockedValue = v.validValue = v.persistedPrecommit[r] = b;
+      v.lockedRound = v.validRound = static_cast<std::int8_t>(r);
+    } else if (config.persistenceRule == PersistenceRule::LEGACY_NIL_PERSIST_AFTER_BROADCAST) {
+      addBallot(v.wirePrecommits[r], Id::NIL);
+    } else {
+      v.persistedPrecommit[r] = Id::NIL;
+    }
+    v.step = Step::PRECOMMIT;
+    return true;
+  }
+  case Kind::Advance:
+    if (!current || r + 1 >= config.roundCount || v.step != Step::PRECOMMIT ||
+        v.persistedPrecommit[r] == Id::NONE || v.wirePrecommits[r] == 0) {
+      return false;
+    }
+    ++v.round;
+    v.step = Step::PROPOSE;
+    return true;
+  case Kind::Decide:
+    if (v.decided != Id::NIL || !isValidBlock(b) || !hasValue(v, b) ||
+        !knowsQc(state, config, i, r, b, true)) {
+      return false;
+    }
+    v.decided = b;
+    v.decidedRound = static_cast<std::int8_t>(r);
+    v.step = Step::DECIDED;
+    return true;
+  default:
     return false;
   }
-  if (target == BlockId::INVALID_BAD && !config.enableInvalidBlockProposals) {
-    return false;
-  }
-  auto &validator = state.validators[validatorIndex];
-  const std::uint8_t mask = targetMask(target);
-  auto &slot =
-      isPrecommit ? validator.wirePrecommits[round] : validator.wirePrevotes[round];
-  if ((slot & mask) != 0U) {
-    return false;
-  }
-  slot = static_cast<std::uint8_t>(slot | mask);
-  return true;
-}
-
-bool V1ConsensusFormalModel::honestPrevoteProposal(
-    State &state, const ModelConfig &config, std::size_t validatorIndex,
-    const Proposal &proposal) noexcept {
-  if (validatorIndex >= state.validators.size() ||
-      config.validators[validatorIndex].byzantine) {
-    return false;
-  }
-  const auto it = std::lower_bound(state.proposals.begin(),
-                                   state.proposals.end(), proposal,
-                                   proposalLess);
-  if (it == state.proposals.end() || !(*it == proposal)) {
-    return false;
-  }
-  auto &validator = state.validators[validatorIndex];
-  const std::uint8_t r = validator.round;
-  if (r != proposal.round || r >= config.roundCount ||
-      (validator.step != Step::PROPOSE && validator.step != Step::PREVOTE) ||
-      validator.persistedPrevote[r] != BlockId::NONE) {
-    return false;
-  }
-  const BlockId voteTarget =
-      canHonestPrevoteBlock(state, config, validatorIndex, proposal)
-          ? proposal.block
-          : BlockId::NIL;
-  validator.persistedPrevote[r] = voteTarget;
-  validator.wirePrevotes[r] =
-      static_cast<std::uint8_t>(validator.wirePrevotes[r] | targetMask(voteTarget));
-  validator.step = Step::PREVOTE;
-  return true;
-}
-
-bool V1ConsensusFormalModel::honestPrevoteTimeout(
-    State &state, const ModelConfig &config, std::size_t validatorIndex,
-    bool crashBeforePersist) noexcept {
-  if (validatorIndex >= state.validators.size() ||
-      config.validators[validatorIndex].byzantine) {
-    return false;
-  }
-  if (crashBeforePersist &&
-      config.persistenceRule !=
-          PersistenceRule::LEGACY_NIL_PERSIST_AFTER_BROADCAST) {
-    return false;
-  }
-  auto &validator = state.validators[validatorIndex];
-  const std::uint8_t r = validator.round;
-  if (r >= config.roundCount ||
-      (validator.step != Step::PROPOSE && validator.step != Step::PREVOTE) ||
-      validator.persistedPrevote[r] != BlockId::NONE) {
-    return false;
-  }
-  if (!crashBeforePersist) {
-    validator.persistedPrevote[r] = BlockId::NIL;
-  }
-  validator.wirePrevotes[r] =
-      static_cast<std::uint8_t>(validator.wirePrevotes[r] | targetMask(BlockId::NIL));
-  validator.step = Step::PREVOTE;
-  return true;
-}
-
-bool V1ConsensusFormalModel::honestObserveValidPrevoteQc(
-    State &state, const ModelConfig &config, std::size_t validatorIndex,
-    std::uint8_t qcRound, BlockId block) noexcept {
-  if (validatorIndex >= state.validators.size() ||
-      config.validators[validatorIndex].byzantine ||
-      qcRound >= config.roundCount || !isValidBlock(block)) {
-    return false;
-  }
-  auto &validator = state.validators[validatorIndex];
-  if (static_cast<std::int8_t>(qcRound) <= validator.validRound ||
-      !hasPrevoteQc(state, config, qcRound, block)) {
-    return false;
-  }
-  validator.validValue = block;
-  validator.validRound = static_cast<std::int8_t>(qcRound);
-  return true;
-}
-
-bool V1ConsensusFormalModel::honestLockAndPrecommit(
-    State &state, const ModelConfig &config, std::size_t validatorIndex,
-    BlockId block) noexcept {
-  if (validatorIndex >= state.validators.size() ||
-      config.validators[validatorIndex].byzantine || !isValidBlock(block)) {
-    return false;
-  }
-  auto &validator = state.validators[validatorIndex];
-  const std::uint8_t r = validator.round;
-  if (r >= config.roundCount ||
-      (validator.step != Step::PROPOSE && validator.step != Step::PREVOTE) ||
-      validator.persistedPrevote[r] == BlockId::NONE ||
-      validator.persistedPrecommit[r] != BlockId::NONE ||
-      !hasPrevoteQc(state, config, r, block)) {
-    return false;
-  }
-  validator.lockedValue = block;
-  validator.lockedRound = static_cast<std::int8_t>(r);
-  validator.validValue = block;
-  validator.validRound = static_cast<std::int8_t>(r);
-  validator.persistedPrecommit[r] = block;
-  validator.wirePrecommits[r] =
-      static_cast<std::uint8_t>(validator.wirePrecommits[r] | targetMask(block));
-  validator.step = Step::PRECOMMIT;
-  return true;
-}
-
-bool V1ConsensusFormalModel::honestPrecommitNil(
-    State &state, const ModelConfig &config, std::size_t validatorIndex,
-    bool crashBeforePersist) noexcept {
-  if (validatorIndex >= state.validators.size() ||
-      config.validators[validatorIndex].byzantine) {
-    return false;
-  }
-  if (crashBeforePersist &&
-      config.persistenceRule !=
-          PersistenceRule::LEGACY_NIL_PERSIST_AFTER_BROADCAST) {
-    return false;
-  }
-  auto &validator = state.validators[validatorIndex];
-  const std::uint8_t r = validator.round;
-  if (r >= config.roundCount ||
-      (validator.step != Step::PROPOSE && validator.step != Step::PREVOTE) ||
-      validator.persistedPrevote[r] == BlockId::NONE ||
-      validator.persistedPrecommit[r] != BlockId::NONE) {
-    return false;
-  }
-  if (!crashBeforePersist) {
-    validator.persistedPrecommit[r] = BlockId::NIL;
-  }
-  validator.wirePrecommits[r] =
-      static_cast<std::uint8_t>(validator.wirePrecommits[r] | targetMask(BlockId::NIL));
-  validator.step = Step::PRECOMMIT;
-  return true;
-}
-
-bool V1ConsensusFormalModel::honestAdvanceRound(
-    State &state, const ModelConfig &config, std::size_t validatorIndex,
-    std::uint8_t nextRound) noexcept {
-  if (validatorIndex >= state.validators.size() ||
-      config.validators[validatorIndex].byzantine ||
-      nextRound >= config.roundCount) {
-    return false;
-  }
-  auto &validator = state.validators[validatorIndex];
-  const std::uint8_t r = validator.round;
-  if (nextRound <= r || validator.step != Step::PRECOMMIT ||
-      validator.persistedPrecommit[r] == BlockId::NONE) {
-    return false;
-  }
-  validator.round = nextRound;
-  validator.step = Step::PROPOSE;
-  return true;
-}
-
-bool V1ConsensusFormalModel::honestCrashRestart(
-    State &state, const ModelConfig &config,
-    std::size_t validatorIndex) noexcept {
-  if (validatorIndex >= state.validators.size() ||
-      config.validators[validatorIndex].byzantine) {
-    return false;
-  }
-  auto &validator = state.validators[validatorIndex];
-  if (validator.decided != BlockId::NIL) {
-    return false;
-  }
-  const std::uint8_t r = validator.round;
-  if (r >= config.roundCount) {
-    return false;
-  }
-  const BlockId pv = validator.persistedPrevote[r];
-  const BlockId pc = validator.persistedPrecommit[r];
-  if (pc != BlockId::NONE) {
-    validator.step = Step::PRECOMMIT;
-    validator.wirePrecommits[r] =
-        static_cast<std::uint8_t>(validator.wirePrecommits[r] | targetMask(pc));
-  } else if (pv != BlockId::NONE) {
-    validator.step = Step::PREVOTE;
-    validator.wirePrevotes[r] =
-        static_cast<std::uint8_t>(validator.wirePrevotes[r] | targetMask(pv));
-  } else {
-    validator.step = Step::PROPOSE;
-  }
-  return true;
-}
-
-bool V1ConsensusFormalModel::honestFinalize(State &state,
-                                            const ModelConfig &config,
-                                            std::size_t validatorIndex,
-                                            std::uint8_t qcRound,
-                                            BlockId block) noexcept {
-  if (validatorIndex >= state.validators.size() ||
-      config.validators[validatorIndex].byzantine ||
-      qcRound >= config.roundCount || !isValidBlock(block)) {
-    return false;
-  }
-  auto &validator = state.validators[validatorIndex];
-  if (validator.decided != BlockId::NIL ||
-      !hasPrecommitQc(state, config, qcRound, block)) {
-    return false;
-  }
-  validator.decided = block;
-  validator.step = Step::DECIDED;
-  return true;
 }
 
 V1ConsensusFormalModel::InvariantViolation
@@ -609,6 +550,21 @@ V1ConsensusFormalModel::checkInvariants(const State &state,
       minimumQuorumIntersection(*total, *quorum);
   const std::uint8_t numRounds = config.roundCount;
 
+  for (const auto &p : state.signedProposals) {
+    if (!isProposalAdmissible(state, config, p) ||
+        config.validators[p.proposer].byzantine || !isValidBlock(p.block)) {
+      return InvariantViolation::TYPE_DOMAIN;
+    }
+  }
+  for (const auto &p : state.proposals) {
+    if (!isProposalAdmissible(state, config, p)) {
+      return InvariantViolation::TYPE_DOMAIN;
+    }
+    if (!config.validators[p.proposer].byzantine &&
+        !contains(state.signedProposals, p)) {
+      return InvariantViolation::PERSISTED_BEFORE_EXPOSED;
+    }
+  }
   // 1. TypeOK, HonestVoteExclusivity, and PersistedBeforeExposed
   for (std::size_t i = 0; i < state.validators.size(); ++i) {
     const auto &v = state.validators[i];
@@ -626,6 +582,18 @@ V1ConsensusFormalModel::checkInvariants(const State &state,
       return InvariantViolation::TYPE_DOMAIN;
     }
     if (!config.validators[i].byzantine) {
+      if ((v.lockedRound == -1) != (v.lockedValue == Id::NIL) ||
+          (v.validRound == -1) != (v.validValue == Id::NIL) ||
+          (v.decidedRound == -1) != (v.decided == Id::NIL) ||
+          v.validRound < v.lockedRound || v.validRound > v.round ||
+          (v.validRound >= 0 && !hasPrevoteQc(state, config, v.validRound, v.validValue)) ||
+          (v.lockedRound >= 0 &&
+           (!hasPrevoteQc(state, config, v.lockedRound, v.lockedValue) ||
+            v.persistedPrecommit[v.lockedRound] != v.lockedValue)) ||
+          (v.decided != Id::NIL &&
+           !hasPrecommitQc(state, config, v.decidedRound, v.decided))) {
+        return InvariantViolation::TYPE_DOMAIN;
+      }
       for (std::uint8_t r = 0; r < numRounds; ++r) {
         if (std::popcount(v.wirePrevotes[r]) > 1 ||
             std::popcount(v.wirePrecommits[r]) > 1) {
@@ -642,6 +610,13 @@ V1ConsensusFormalModel::checkInvariants(const State &state,
               v.wirePrecommits[r] != targetMask(v.persistedPrecommit[r])) {
             return InvariantViolation::PERSISTED_BEFORE_EXPOSED;
           }
+        }
+        const auto pc = v.persistedPrecommit[r];
+        if (pc != Id::NONE &&
+            (!v.wirePrevotes[r] ||
+             (pc != Id::NIL &&
+              (!isValidBlock(pc) || !hasPrevoteQc(state, config, r, pc))))) {
+          return InvariantViolation::TYPE_DOMAIN;
         }
       }
     }
@@ -680,9 +655,11 @@ V1ConsensusFormalModel::checkInvariants(const State &state,
     }
   }
   for (std::uint8_t r = 0; r < numRounds; ++r) {
-    if (hasPrecommitQc(state, config, r, BlockId::INVALID_BAD) ||
-        hasPrevoteQc(state, config, r, BlockId::INVALID_BAD)) {
-      return InvariantViolation::VALIDITY;
+    for (const auto b : kCandidateBlocks) {
+      if (!isValidBlock(b) && (hasPrecommitQc(state, config, r, b) ||
+                               hasPrevoteQc(state, config, r, b))) {
+        return InvariantViolation::VALIDITY;
+      }
     }
   }
 
@@ -734,462 +711,330 @@ V1ConsensusFormalModel::checkInvariants(const State &state,
   return InvariantViolation::NONE;
 }
 
-bool V1ConsensusFormalModel::canReachPostGstFinality(
-    const State &state, const ModelConfig &config) noexcept {
-  if (!isConfigValid(config) ||
-      state.validators.size() != config.validators.size()) {
-    return false;
-  }
+std::optional<V1ConsensusFormalModel::Witness>
+V1ConsensusFormalModel::postGstPath(const State &state,
+                                     const ModelConfig &config) {
   const auto total = checkedTotalWeight(config.validators);
-  const auto quorum = quorumThreshold(total.value_or(0));
-  if (!total.has_value() || !quorum.has_value()) {
-    return false;
+  if (!total || !faultBoundHolds(*total, byzantineWeight(config.validators)) ||
+      checkInvariants(state, config) != InvariantViolation::NONE) {
+    return std::nullopt;
   }
-  const std::uint8_t numRounds = config.roundCount;
-
-  // If a valid PRECOMMIT QC already exists on the wire, finality is reached.
-  for (std::uint8_t r = 0; r < numRounds; ++r) {
-    for (const BlockId b : kValidBlocks) {
-      if (hasPrecommitQc(state, config, r, b)) {
-        return true;
-      }
+  Witness witness{{}, state};
+  auto &s = witness.finalState;
+  auto record = [&](Event event) {
+    if (!apply(s, config, event) ||
+        checkInvariants(s, config) != InvariantViolation::NONE) {
+      return false;
     }
-  }
+    witness.path.push_back(event);
+    return true;
+  };
 
-  // Find the highest-round valid PREVOTE QC currently on the wire (if any).
-  std::int8_t highestQcRound = -1;
-  BlockId highestQcBlock = BlockId::NIL;
-  for (std::uint8_t r = 0; r < numRounds; ++r) {
-    for (const BlockId b : kValidBlocks) {
-      if (hasPrevoteQc(state, config, r, b) &&
-          static_cast<std::int8_t>(r) >= highestQcRound) {
-        highestQcRound = static_cast<std::int8_t>(r);
-        highestQcBlock = b;
-      }
-    }
-  }
-
-  // Determine the block and validRound an honest post-GST proposer will propose.
-  BlockId proposedBlock = BlockId::VALID_B1;
-  std::int8_t proposedValidRound = -1;
-  if (config.reproposalRule == ReproposalRule::V1_REPROPOSE_VALID_VALUE &&
-      highestQcBlock != BlockId::NIL) {
-    proposedBlock = highestQcBlock;
-    proposedValidRound = highestQcRound;
-  } else if (config.reproposalRule == ReproposalRule::LEGACY_FRESH_BLOCK_ONLY) {
-    // Under LEGACY_FRESH_BLOCK_ONLY, proposers ignore prior PREVOTE QCs and may
-    // propose a fresh block different from an existing lock.
-    bool anyLockedOnB1 = false;
-    for (std::size_t i = 0; i < state.validators.size(); ++i) {
-      if (!config.validators[i].byzantine &&
-          state.validators[i].lockedValue == BlockId::VALID_B1) {
-        anyLockedOnB1 = true;
-        break;
-      }
-    }
-    proposedBlock = anyLockedOnB1 ? BlockId::VALID_B2 : BlockId::VALID_B1;
-    proposedValidRound = -1;
-  }
-
-  // Evaluate honest prevote weight in a synchronized post-GST round strictly
-  // above all rounds in the bounded history.
-  std::uint64_t honestPrevoteWeight = 0;
-  for (std::size_t i = 0; i < state.validators.size(); ++i) {
+  std::vector<std::size_t> honest;
+  std::int8_t highest = -1;
+  Id value = Id::NIL;
+  std::optional<std::size_t> decided;
+  for (std::size_t i = 0; i < s.validators.size(); ++i) {
     if (config.validators[i].byzantine) {
       continue;
     }
-    const auto &v = state.validators[i];
-    bool canPrevote = false;
-    if (v.lockedValue == BlockId::NIL || v.lockedValue == proposedBlock) {
-      canPrevote = true;
-    } else {
-      switch (config.unlockRule) {
-      case UnlockRule::V1_HIGHER_PREVOTE_QC:
-        canPrevote =
-            proposedValidRound > v.lockedRound && proposedValidRound >= 0 &&
-            hasPrevoteQc(state, config,
-                         static_cast<std::uint8_t>(proposedValidRound),
-                         proposedBlock);
-        break;
-      case UnlockRule::LEGACY_PRECOMMIT_QC_ONLY:
-        canPrevote =
-            proposedValidRound > v.lockedRound && proposedValidRound >= 0 &&
-            hasPrecommitQc(state, config,
-                           static_cast<std::uint8_t>(proposedValidRound),
-                           proposedBlock);
-        break;
-      case UnlockRule::UNSAFE_UNCONDITIONAL_HIGHER_ROUND:
-        canPrevote = true;
-        break;
+    const auto &v = s.validators[i];
+    if (!v.online && !record({Kind::Restart, i})) {
+      return std::nullopt;
+    }
+    honest.push_back(i);
+    if (v.validRound > highest) {
+      highest = v.validRound;
+      value = v.validValue;
+    }
+    if (v.decided != Id::NIL) {
+      decided = i;
+    }
+  }
+  // An honest holder can relay the authenticated value and proof. A global
+  // quorum that depends on unseen Byzantine messages is not a relay source.
+  auto relayValue = [&](std::size_t to, Id block) {
+    if (hasValue(s.validators[to], block)) {
+      return true;
+    }
+    for (const auto &p : s.proposals) {
+      if (p.block == block) {
+        return record({Kind::ReceiveProposal, to, p.round, block, 0, p.validRound});
       }
     }
-    if (canPrevote) {
-      honestPrevoteWeight += config.validators[i].weight;
+    return false;
+  };
+  if (decided) {
+    const auto &holder = s.validators[*decided];
+    const auto r = static_cast<std::uint8_t>(holder.decidedRound);
+    for (auto i : honest) {
+      if (s.validators[i].decided != Id::NIL) {
+        continue;
+      }
+      if (!relayValue(i, holder.decided) ||
+          (!knowsQc(s, config, i, r, holder.decided, true) &&
+           !record({Kind::ReceivePrecommitQc, i, r, holder.decided})) ||
+          !record({Kind::Decide, i, r, holder.decided})) {
+        return std::nullopt;
+      }
     }
+    return witness;
   }
 
-  return honestPrevoteWeight >= *quorum;
+  // Check the cut. Do not advance anybody, erase earlier votes, create a
+  // hypothetical extra round, or ask a Byzantine voter for help.
+  const auto r = s.validators[honest.front()].round;
+  const auto leader = *s.proposer(r);
+  if (config.validators[leader].byzantine || highest >= r) {
+    return std::nullopt;
+  }
+  for (auto i : honest) {
+    const auto &v = s.validators[i];
+    if (v.round != r || v.step != Step::PROPOSE ||
+        v.persistedPrevote[r] != Id::NONE || v.persistedPrecommit[r] != Id::NONE) {
+      return std::nullopt;
+    }
+  }
+  if (highest >= 0 && s.validators[leader].validRound < highest) {
+    const auto proofRound = static_cast<std::uint8_t>(highest);
+    if (!relayValue(leader, value) ||
+        (!knowsQc(s, config, leader, proofRound, value, false) &&
+         !record({Kind::ReceivePrevoteQc, leader, proofRound, value})) ||
+        !record({Kind::Observe, leader, proofRound, value})) {
+      return std::nullopt;
+    }
+  }
+  if (highest < 0 || config.reproposalRule == ReproposalRule::LEGACY_FRESH_BLOCK_ONLY) {
+    value = fresh(r, Id::VALID_B1);
+    highest = -1;
+  }
+  if (!record({Kind::SignProposal, leader, r, value, 0, highest}) ||
+      !record({Kind::SendProposal, leader, r, value, 0, highest})) {
+    return std::nullopt;
+  }
+  for (auto i : honest) {
+    if (!record({Kind::ReceiveProposal, i, r, value, 0, highest}) ||
+        !record({Kind::Prevote, i, r, value, 0, highest}) ||
+        !record({Kind::SendPrevote, i, r, s.validators[i].persistedPrevote[r]})) {
+      return std::nullopt;
+    }
+  }
+  for (auto i : honest) {
+    for (auto signer : honest) {
+      if (!record({Kind::ReceivePrevote, i, r,
+                   s.validators[signer].persistedPrevote[r], signer})) {
+        return std::nullopt;
+      }
+    }
+    if (!record({Kind::LockAndPrecommit, i, r, value}) ||
+        !record({Kind::SendPrecommit, i, r, value})) {
+      return std::nullopt;
+    }
+  }
+  for (auto i : honest) {
+    for (auto signer : honest) {
+      if (!record({Kind::ReceivePrecommit, i, r, value, signer})) {
+        return std::nullopt;
+      }
+    }
+    if (!record({Kind::Decide, i, r, value})) {
+      return std::nullopt;
+    }
+  }
+  return witness;
 }
 
-std::string V1ConsensusFormalModel::serializeStateKey(const State &state) {
+// Fixed-width fields and sorted, length-delimited lists. The frozen ranking
+// is a pure function of the fixed configuration for this exploration.
+std::string V1ConsensusFormalModel::serializeStateKey(const State &s) {
   std::string key;
-  key.reserve(state.validators.size() * (6U + 4U * kMaxRounds) +
-              state.proposals.size() * 4U + 4U);
-  for (const auto &v : state.validators) {
-    key.push_back(static_cast<char>(v.round));
-    key.push_back(static_cast<char>(v.step));
-    key.push_back(static_cast<char>(v.lockedValue));
-    key.push_back(static_cast<char>(v.lockedRound));
-    key.push_back(static_cast<char>(v.validValue));
-    key.push_back(static_cast<char>(v.validRound));
-    key.push_back(static_cast<char>(v.decided));
-    for (std::size_t r = 0; r < kMaxRounds; ++r) {
-      key.push_back(static_cast<char>(v.persistedPrevote[r]));
-      key.push_back(static_cast<char>(v.persistedPrecommit[r]));
-      key.push_back(static_cast<char>(v.wirePrevotes[r]));
-      key.push_back(static_cast<char>(v.wirePrecommits[r]));
+  auto byte = [&](auto x) { key.push_back(static_cast<char>(x)); };
+  auto word = [&](std::size_t x) { byte(x >> 8U); byte(x & 255U); };
+  auto proposals = [&](const auto &list) {
+    word(list.size());
+    for (const auto &p : list) {
+      byte(p.round);
+      byte(p.proposer);
+      byte(p.block);
+      byte(p.validRound);
     }
-  }
-  key.push_back('|');
-  for (const auto &p : state.proposals) {
-    key.push_back(static_cast<char>(p.round));
-    key.push_back(static_cast<char>(p.proposer));
-    key.push_back(static_cast<char>(p.block));
-    key.push_back(static_cast<char>(p.validRound));
+  };
+  proposals(s.signedProposals);
+  proposals(s.proposals);
+  for (const auto &v : s.validators) {
+    byte(v.online);
+    byte(v.round);
+    byte(v.step);
+    byte(v.lockedValue);
+    byte(v.lockedRound);
+    byte(v.validValue);
+    byte(v.validRound);
+    byte(v.decided);
+    byte(v.decidedRound);
+    proposals(v.inbox.proposals);
+    for (std::size_t r = 0; r < kMaxRounds; ++r) {
+      byte(v.persistedPrevote[r]);
+      byte(v.persistedPrecommit[r]);
+      word(v.wirePrevotes[r]);
+      word(v.wirePrecommits[r]);
+      word(v.inbox.prevoteProofs[r]);
+      word(v.inbox.precommitProofs[r]);
+      for (std::size_t i = 0; i < s.validators.size(); ++i) {
+        word(v.inbox.prevotes[i][r]);
+        word(v.inbox.precommits[i][r]);
+      }
+    }
   }
   return key;
 }
 
+namespace {
+// Generate the entire event alphabet for this state. Only apply() enables
+// a transition. No active-round selection, signer ordering or forced lockstep.
+template <class Emit>
+void enumerate(const State &s, const Config &config, Emit emit) {
+  for (std::size_t i = 0; i < s.validators.size(); ++i) {
+    const auto &v = s.validators[i];
+    const bool faulty = config.validators[i].byzantine;
+    if (!faulty) {
+      emit(Event{v.online ? Kind::Crash : Kind::Restart, i});
+      if (!v.online) {
+        continue;
+      }
+      emit(Event{Kind::PrevoteTimeout, i, v.round});
+      emit(Event{Kind::PrecommitTimeout, i, v.round});
+      emit(Event{Kind::Advance, i, v.round});
+      for (const auto &p : s.signedProposals) {
+        if (p.proposer == i) {
+          emit(Event{Kind::SendProposal, i, p.round, p.block, 0, p.validRound});
+        }
+      }
+      for (const auto &p : s.proposals) {
+        emit(Event{Kind::ReceiveProposal, i, p.round, p.block, 0, p.validRound});
+      }
+      for (const auto &p : v.inbox.proposals) {
+        emit(Event{Kind::Prevote, i, p.round, p.block, 0, p.validRound});
+      }
+    }
+    for (std::uint8_t r = 0; r < config.roundCount; ++r) {
+      if (!faulty) {
+        if (v.persistedPrevote[r] != Id::NONE) {
+          emit(Event{Kind::SendPrevote, i, r, v.persistedPrevote[r]});
+        }
+        if (v.persistedPrecommit[r] != Id::NONE) {
+          emit(Event{Kind::SendPrecommit, i, r, v.persistedPrecommit[r]});
+        }
+      }
+      for (unsigned code = 1; code <= 4U + 3U * r; ++code) {
+        const auto b = static_cast<Id>(code);
+        if (b != Id::NIL && s.proposer(r) == i && (faulty || v.round == r)) {
+          const auto kind = faulty ? Kind::ByzantineProposal : Kind::SignProposal;
+          if (Model::creationRound(b) == r) {
+            emit(Event{kind, i, r, b});
+          }
+          for (unsigned proof = Model::creationRound(b); proof < r; ++proof) {
+            emit(Event{kind, i, r, b, 0, static_cast<std::int8_t>(proof)});
+          }
+        }
+        if (faulty) {
+          emit(Event{Kind::ByzantinePrevote, i, r, b});
+          emit(Event{Kind::ByzantinePrecommit, i, r, b});
+          continue;
+        }
+        for (std::size_t j = 0; j < s.validators.size(); ++j) {
+          const auto &sender = s.validators[j];
+          if (sender.wirePrevotes[r] & Model::targetMask(b)) {
+            emit(Event{Kind::ReceivePrevote, i, r, b, j});
+          }
+          if (sender.wirePrecommits[r] & Model::targetMask(b)) {
+            emit(Event{Kind::ReceivePrecommit, i, r, b, j});
+          }
+        }
+        if (Model::hasPrevoteQc(s, config, r, b)) {
+          emit(Event{Kind::ReceivePrevoteQc, i, r, b});
+          emit(Event{Kind::Observe, i, r, b});
+          emit(Event{Kind::LockAndPrecommit, i, r, b});
+        }
+        if (Model::hasPrecommitQc(s, config, r, b)) {
+          emit(Event{Kind::ReceivePrecommitQc, i, r, b});
+          emit(Event{Kind::Decide, i, r, b});
+        }
+      }
+    }
+  }
+}
+} // namespace
+
 V1ConsensusFormalModel::ExplorationReport
 V1ConsensusFormalModel::exploreModel(const ModelConfig &config) {
-  ExplorationReport report{};
-  if (!isConfigValid(config)) {
-    return report;
-  }
-  const auto total = checkedTotalWeight(config.validators);
-  const auto quorum = quorumThreshold(total.value_or(0));
-  if (!total.has_value() || !quorum.has_value()) {
+  ExplorationReport report;
+  auto initial = initialState(config);
+  if (!initial) {
     return report;
   }
   report.configValid = true;
-  report.totalWeight = *total;
+  report.totalWeight = *checkedTotalWeight(config.validators);
   report.byzantineWeight = byzantineWeight(config.validators);
-  report.quorumWeight = *quorum;
+  report.quorumWeight = *quorumThreshold(report.totalWeight);
   report.minQuorumIntersection =
       minimumQuorumIntersection(report.totalWeight, report.quorumWeight);
-  report.faultBoundHolds =
-      faultBoundHolds(report.totalWeight, report.byzantineWeight);
+  report.faultBoundHolds = faultBoundHolds(report.totalWeight, report.byzantineWeight);
 
-  const auto init = initialState(config);
-  if (!init.has_value()) {
-    return report;
-  }
-
-  std::deque<State> queue;
-  std::unordered_set<std::string> visited;
-  queue.push_back(*init);
-  visited.insert(serializeStateKey(*init));
-
-  const auto enqueue = [&](const State &next) {
-    ++report.transitionCount;
-    if (visited.size() >= config.maxExploredStates) {
-      return;
-    }
-    std::string key = serializeStateKey(next);
-    if (visited.insert(std::move(key)).second) {
-      queue.push_back(next);
-    }
+  struct Node {
+    State state;
+    std::size_t index;
+    std::size_t depth;
   };
-
-  const std::uint8_t numRounds = config.roundCount;
-
-  while (!queue.empty()) {
-    const State current = queue.front();
-    queue.pop_front();
+  std::deque<Node> pending;
+  std::vector<std::pair<std::size_t, Event>> parents;
+  std::unordered_set<std::string> seen;
+  seen.insert(serializeStateKey(*initial));
+  pending.push_back({std::move(*initial), 0, 0});
+  while (!pending.empty()) {
+    Node node = std::move(pending.front());
+    pending.pop_front();
     ++report.exploredStates;
-
-    const InvariantViolation violation = checkInvariants(current, config);
-    if (violation != InvariantViolation::NONE &&
-        report.firstViolation == InvariantViolation::NONE) {
-      report.firstViolation = violation;
-      report.violatingState = current;
-    }
-
-    bool anyPrecommitQc = false;
-    for (std::uint8_t r = 0; r < numRounds; ++r) {
-      for (const BlockId b : kValidBlocks) {
-        if (hasPrecommitQc(current, config, r, b)) {
-          anyPrecommitQc = true;
-        }
+    report.maxDepthReached = node.depth;
+    report.firstViolation = checkInvariants(node.state, config);
+    if (report.firstViolation != InvariantViolation::NONE) {
+      report.violatingState = node.state;
+      for (auto at = node.index; at; at = parents[at - 1].first) {
+        report.counterexample.push_back(parents[at - 1].second);
       }
+      std::reverse(report.counterexample.begin(), report.counterexample.end());
+      break;
     }
-    if (anyPrecommitQc) {
+    if (std::any_of(node.state.validators.begin(), node.state.validators.end(),
+                    [](const auto &v) { return v.decided != Id::NIL; })) {
       ++report.finalizedStates;
     }
-
-    if (report.faultBoundHolds && !canReachPostGstFinality(current, config)) {
-      ++report.postGstDeadlockStates;
-      if (!report.deadlockWitness.has_value()) {
-        report.deadlockWitness = current;
-      }
-    }
-
-    // Find current active round across honest validators.
-    std::optional<std::uint8_t> activeRound;
-    for (std::size_t i = 0; i < current.validators.size(); ++i) {
-      if (!config.validators[i].byzantine) {
-        activeRound = current.validators[i].round;
-        break;
-      }
-    }
-    if (!activeRound.has_value()) {
+    if (node.depth == config.maxDepth) {
+      ++report.depthFrontier;
       continue;
     }
-    const std::uint8_t r = *activeRound;
-
-    // 1. Ensure proposals exist for round r.
-    const std::size_t proposerIdx = *current.proposer(r);
-    bool hasProposalInRound = false;
-    for (const auto &p : current.proposals) {
-      if (p.round == r) {
-        hasProposalInRound = true;
-        break;
+    enumerate(node.state, config, [&](const Event &event) {
+      if (report.stateLimitHit) {
+        return;
       }
-    }
-
-    if (!hasProposalInRound) {
-      if (!config.validators[proposerIdx].byzantine) {
-        // Honest proposer: may first observe any higher-round PREVOTE QC on the
-        // wire, then propose.
-        State synced = current;
-        for (std::uint8_t qr = 0; qr < r; ++qr) {
-          for (const BlockId b : kValidBlocks) {
-            if (hasPrevoteQc(synced, config, qr, b)) {
-              honestObserveValidPrevoteQc(synced, config, proposerIdx, qr, b);
-            }
-          }
-        }
-        State nextB1 = synced;
-        if (honestPropose(nextB1, config, proposerIdx, BlockId::VALID_B1)) {
-          enqueue(nextB1);
-        }
-        if (synced.validators[proposerIdx].validValue == BlockId::NIL) {
-          State nextB2 = synced;
-          if (honestPropose(nextB2, config, proposerIdx, BlockId::VALID_B2)) {
-            enqueue(nextB2);
-          }
-        }
-      } else {
-        // Byzantine proposer: can propose single valid/invalid blocks or
-        // equivocate with conflicting proposals and validRound justifications.
-        for (const BlockId b : kCandidateBlocks) {
-          if (b == BlockId::INVALID_BAD && !config.enableInvalidBlockProposals) {
-            continue;
-          }
-          State single = current;
-          if (byzantinePropose(single, config, proposerIdx, r, b, -1)) {
-            enqueue(single);
-          }
-          for (std::uint8_t qr = 0; qr < r; ++qr) {
-            if (hasPrevoteQc(current, config, qr, b)) {
-              State justified = current;
-              if (byzantinePropose(justified, config, proposerIdx, r, b,
-                                   static_cast<std::int8_t>(qr))) {
-                enqueue(justified);
-              }
-            }
-          }
-        }
-        // Equivocating Byzantine proposer: proposes both VALID_B1 and VALID_B2
-        // in the same round.
-        State equiv = current;
-        if (byzantinePropose(equiv, config, proposerIdx, r, BlockId::VALID_B1,
-                             -1) &&
-            byzantinePropose(equiv, config, proposerIdx, r, BlockId::VALID_B2,
-                             -1)) {
-          enqueue(equiv);
-        }
+      State next = node.state;
+      if (!apply(next, config, event)) {
+        return;
       }
-      continue;
-    }
-
-    // 2. Honest PREVOTE phase (lowest-indexed honest validator without a
-    // persisted prevote in round r).
-    std::optional<std::size_t> nextPrevoteValidator;
-    for (std::size_t i = 0; i < current.validators.size(); ++i) {
-      if (!config.validators[i].byzantine &&
-          current.validators[i].persistedPrevote[r] == BlockId::NONE) {
-        nextPrevoteValidator = i;
-        break;
+      ++report.transitionCount;
+      if (!seen.insert(serializeStateKey(next)).second) {
+        return;
       }
-    }
-
-    if (nextPrevoteValidator.has_value()) {
-      const std::size_t u = *nextPrevoteValidator;
-      for (const auto &p : current.proposals) {
-        if (p.round != r) {
-          continue;
-        }
-        State voted = current;
-        if (honestPrevoteProposal(voted, config, u, p)) {
-          enqueue(voted);
-          if (config.enableCrashRecovery) {
-            State crashed = voted;
-            if (honestCrashRestart(crashed, config, u)) {
-              enqueue(crashed);
-            }
-          }
-        }
+      if (seen.size() > config.maxExploredStates) {
+        report.stateLimitHit = true;
+        return;
       }
-      State timedOut = current;
-      if (honestPrevoteTimeout(timedOut, config, u, false)) {
-        enqueue(timedOut);
-      }
-      if (config.enableCrashRecovery &&
-          config.persistenceRule ==
-              PersistenceRule::LEGACY_NIL_PERSIST_AFTER_BROADCAST) {
-        State unpersistedNil = current;
-        if (honestPrevoteTimeout(unpersistedNil, config, u, true)) {
-          enqueue(unpersistedNil);
-          State restarted = unpersistedNil;
-          if (honestCrashRestart(restarted, config, u)) {
-            for (const auto &p : restarted.proposals) {
-              if (p.round == r) {
-                State doubleVoted = restarted;
-                if (honestPrevoteProposal(doubleVoted, config, u, p)) {
-                  enqueue(doubleVoted);
-                }
-              }
-            }
-          }
-        }
-      }
-      continue;
-    }
-
-    // 3. Inject Byzantine prevotes for round r if not yet present so QCs that
-    // depend on Byzantine participation are explored alongside Byzantine silence.
-    bool byzantinePrevoteInjected = false;
-    for (std::size_t i = 0; i < current.validators.size(); ++i) {
-      if (config.validators[i].byzantine &&
-          current.validators[i].wirePrevotes[r] == 0U) {
-        byzantinePrevoteInjected = true;
-        for (const BlockId target : kVoteTargets) {
-          if (target == BlockId::INVALID_BAD &&
-              !config.enableInvalidBlockProposals) {
-            continue;
-          }
-          State withByzVote = current;
-          if (byzantineVote(withByzVote, config, i, r, false, target)) {
-            enqueue(withByzVote);
-          }
-        }
-        State withByzEquiv = current;
-        if (byzantineVote(withByzEquiv, config, i, r, false,
-                          BlockId::VALID_B1) &&
-            byzantineVote(withByzEquiv, config, i, r, false,
-                          BlockId::VALID_B2)) {
-          enqueue(withByzEquiv);
-        }
-        break;
-      }
-    }
-    (void)byzantinePrevoteInjected;
-
-    // 4. Honest PRECOMMIT phase (lowest-indexed honest validator without a
-    // persisted precommit in round r).
-    std::optional<std::size_t> nextPrecommitValidator;
-    for (std::size_t i = 0; i < current.validators.size(); ++i) {
-      if (!config.validators[i].byzantine &&
-          current.validators[i].persistedPrecommit[r] == BlockId::NONE) {
-        nextPrecommitValidator = i;
-        break;
-      }
-    }
-
-    if (nextPrecommitValidator.has_value()) {
-      const std::size_t u = *nextPrecommitValidator;
-      for (const BlockId b : kValidBlocks) {
-        if (hasPrevoteQc(current, config, r, b)) {
-          State locked = current;
-          if (honestLockAndPrecommit(locked, config, u, b)) {
-            enqueue(locked);
-            if (config.enableCrashRecovery) {
-              State crashed = locked;
-              if (honestCrashRestart(crashed, config, u)) {
-                enqueue(crashed);
-              }
-            }
-          }
-        }
-      }
-      State precommitNil = current;
-      if (honestPrecommitNil(precommitNil, config, u, false)) {
-        enqueue(precommitNil);
-      }
-      continue;
-    }
-
-    // 5. All honest validators have precommitted in round r: explore Byzantine
-    // precommits, finalization, and advancement to round r + 1.
-    for (std::size_t i = 0; i < current.validators.size(); ++i) {
-      if (config.validators[i].byzantine &&
-          current.validators[i].wirePrecommits[r] == 0U) {
-        for (const BlockId b : kValidBlocks) {
-          State withByzPrecommit = current;
-          if (byzantineVote(withByzPrecommit, config, i, r, true, b)) {
-            enqueue(withByzPrecommit);
-          }
-        }
-        State withByzEquiv = current;
-        if (byzantineVote(withByzEquiv, config, i, r, true,
-                          BlockId::VALID_B1) &&
-            byzantineVote(withByzEquiv, config, i, r, true,
-                          BlockId::VALID_B2)) {
-          enqueue(withByzEquiv);
-        }
-      }
-    }
-
-    for (const BlockId b : kValidBlocks) {
-      if (hasPrecommitQc(current, config, r, b)) {
-        State finalized = current;
-        bool anyChanged = false;
-        for (std::size_t i = 0; i < finalized.validators.size(); ++i) {
-          if (!config.validators[i].byzantine &&
-              finalized.validators[i].decided == BlockId::NIL) {
-            anyChanged =
-                honestFinalize(finalized, config, i, r, b) || anyChanged;
-          }
-        }
-        if (anyChanged) {
-          enqueue(finalized);
-        }
-      }
-    }
-
-    if (r + 1U < config.roundCount) {
-      State advanced = current;
-      bool allAdvanced = true;
-      for (std::size_t i = 0; i < advanced.validators.size(); ++i) {
-        if (!config.validators[i].byzantine) {
-          if (advanced.validators[i].decided != BlockId::NIL) {
-            allAdvanced = false;
-            break;
-          }
-          if (!honestAdvanceRound(advanced, config, i,
-                                  static_cast<std::uint8_t>(r + 1U))) {
-            allAdvanced = false;
-            break;
-          }
-        }
-      }
-      if (allAdvanced) {
-        enqueue(advanced);
-      }
+      parents.emplace_back(node.index, event);
+      pending.push_back({std::move(next), parents.size(), node.depth + 1});
+    });
+    if (report.stateLimitHit) {
+      break;
     }
   }
-
   return report;
 }
 
