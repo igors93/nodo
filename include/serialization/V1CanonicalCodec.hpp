@@ -937,10 +937,11 @@ public:
   static bool verifyVoteSignature(const Vote &vote,
                                   const PublicKeyBytes &registrationKey);
   static bool verifyVoteSignature(const Vote &vote, const ValidatorEntry &signer);
-  static bool verifyProposalSignature(const Proposal &proposal,
-                                      const PublicKeyBytes &registrationKey);
-  static bool verifyProposalSignature(const Proposal &proposal,
-                                      const ValidatorEntry &signer);
+  // A single proposer key authenticates only a detached commitment.
+  // Admission first anchors the header and parent in finalized history,
+  // then verifies the optional PREVOTE against the set of this height.
+  static bool verifyProposalPrevote(const Proposal &proposal,
+                                    const ValidatorSet &validators);
   static bool verifySignedProposalHeader(const SignedProposalHeader &header,
                                          const PublicKeyBytes &registrationKey);
   static bool verifySignedProposalHeader(const SignedProposalHeader &header,

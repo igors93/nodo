@@ -1,4 +1,5 @@
 #include "../common/TestFramework.hpp"
+#include "../common/V1ProposalContext.hpp"
 #include "../common/VectorFile.hpp"
 
 #include "consensus/V1ConsensusFormalModel.hpp"
@@ -27,7 +28,7 @@ using Outcome = Admission::Outcome;
 using nodo::test::Bytes;
 using nodo::test::require;
 using nodo::test::VectorFile;
-using nodo::test::VectorRecord;
+using nodo::test::v1::proposalContext;
 
 bool decodes(const Bytes &raw) {
   try {
@@ -46,30 +47,11 @@ std::vector<std::string> hex(const std::vector<Digest> &ids) {
   return result;
 }
 
-Admission::Context context(const VectorRecord &v) {
-  Admission::Context c;
-  c.chainId = v.text("chain_id");
-  c.genesisHash = v.array<Digest>("genesis_hash_hex");
-  c.ruleSetHash = v.array<Digest>("rule_set_hash_hex");
-  c.genesisTime = static_cast<std::int64_t>(v.number("genesis_time"));
-  if (!v.text("parent_header_hex").empty()) {
-    c.parent = Codec::decodeHeader(v.bytes("parent_header_hex"));
-  }
-  if (!v.text("parent_set_hex").empty()) {
-    c.parentValidators = Codec::decodeValidatorSet(v.bytes("parent_set_hex"));
-  }
-  c.validators = Codec::decodeValidatorSet(v.bytes("active_set_hex"));
-  c.parameters = Codec::decodeParameterSet(v.bytes("parameters_hex"));
-  c.schedule = std::get<Codec::ProposerScheduleStateValue>(
-      Codec::decodeStateValue(12, Bytes(32, 0), v.bytes("schedule_hex")));
-  return c;
-}
-
 void testPublishedDecisions(const VectorFile &file) {
   std::map<std::string, Admission::Context> contexts;
   for (const auto &v : file.section("contexts", 7)) {
     const auto &entry =
-        contexts.emplace(v.text("name"), context(v)).first->second;
+        contexts.emplace(v.text("name"), proposalContext(v)).first->second;
     require(Admission::create(entry).has_value() == (v.number("usable") == 1),
             "context " + v.text("name"));
   }
@@ -112,7 +94,7 @@ void testCertificateCache(const VectorFile &file) {
       std::find_if(contexts.begin(), contexts.end(), [](const auto &v) {
         return v.text("name") == "epoch_interior";
       });
-  auto admission = Admission::create(context(*interior));
+  auto admission = Admission::create(proposalContext(*interior));
   require(admission.has_value(), "the interior context is usable");
   for (int pass = 0; pass < 2; ++pass) {
     for (const auto &v : file.section("proposals", 53)) {
@@ -132,7 +114,7 @@ void testCertificateCache(const VectorFile &file) {
           "six valid certificates fill the bounded cache");
 
   // A failed certificate is never stored, whatever was verified before it.
-  auto fresh = Admission::create(context(*interior));
+  auto fresh = Admission::create(proposalContext(*interior));
   for (const auto &v : file.section("proposals", 53)) {
     if (v.text("context") == "epoch_interior" && v.text("outcome") == "B_QC") {
       require(fresh->admit(v.bytes("bytes_hex")).outcome == Outcome::B_QC &&
@@ -148,7 +130,7 @@ void testHistoricalSetsInObjectGate(const VectorFile &file) {
   const auto edge =
       std::find_if(contexts.begin(), contexts.end(),
                    [](const auto &v) { return v.text("name") == "epoch_start"; });
-  const auto c = context(*edge);
+  const auto c = proposalContext(*edge);
   const auto history = [&](std::uint64_t height) {
     return height == 1440   ? &c.parentValidators
            : height == 1441 ? &c.validators
@@ -277,7 +259,7 @@ void testRoundTrace(const VectorFile &file) {
               precommits.round == 1 && artifact.header == created.header &&
               child.header.parentId == id && child.parentQc == precommits,
           "one value must survive both proposers, both certificates and finality");
-  checkModelTrace(context(file.section("contexts", 7).front()), created,
+  checkModelTrace(proposalContext(file.section("contexts", 7).front()), created,
                   again, prevotes, precommits);
   const auto &offense =
       std::get<Codec::Evidence>(objects.at("second_value_in_round").object);
@@ -291,7 +273,7 @@ void testRoundTrace(const VectorFile &file) {
 // B_SIZE needs a body above the smallest legal limit of 64,462 bytes, which is
 // too large to publish. Everything else in the proposal is valid.
 void testActiveBlockLimit(const VectorFile &file) {
-  auto c = context(file.section("contexts", 7).front());
+  auto c = proposalContext(file.section("contexts", 7).front());
   c.parameters.maxTxBytes = 428;
   c.parameters.maxBlockBytes = 64'462;
   c.parameters.maxTxUnits = 44'552;
@@ -344,7 +326,7 @@ void testActiveBlockLimit(const VectorFile &file) {
 }
 
 void testContextMustMatchFinalizedHistory(const VectorFile &file) {
-  const auto good = context(file.section("contexts", 7).at(2));
+  const auto good = proposalContext(file.section("contexts", 7).at(2));
   require(good.parent && good.parent->height == 1440 &&
               Admission::create(good).has_value(),
           "the epoch start context is usable");
@@ -369,7 +351,7 @@ void testContextMustMatchFinalizedHistory(const VectorFile &file) {
     c.schedule.entries.front().priority += c.schedule.totalWeight * 3;
     c.schedule.entries.back().priority -= c.schedule.totalWeight * 3;
   });
-  auto genesis = context(file.section("contexts", 7).at(0));
+  auto genesis = proposalContext(file.section("contexts", 7).at(0));
   ++genesis.schedule.entries.front().priority;
   --genesis.schedule.entries.back().priority;
   require(!Admission::create(genesis),
@@ -380,7 +362,7 @@ void testContextMustMatchFinalizedHistory(const VectorFile &file) {
     c.parent->height = std::numeric_limits<std::uint64_t>::max();
   });
   // Parameters can differ from the parent's only after an epoch boundary.
-  auto interior = context(file.section("contexts", 7).at(1));
+  auto interior = proposalContext(file.section("contexts", 7).at(1));
   auto midEpochChange = interior;
   ++midEpochChange.parentValidators.entries.front().weight;
   midEpochChange.parent->validatorSetRoot =

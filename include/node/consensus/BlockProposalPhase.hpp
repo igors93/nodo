@@ -11,6 +11,10 @@
 #include <string>
 #include <utility>
 
+namespace nodo::node {
+class NodeRuntime;
+}
+
 namespace nodo::consensus {
 
 struct BlockProposalResult {
@@ -50,13 +54,14 @@ class BlockProposalPhase {
 public:
   /*
    * Sign the block as a proposal for (round, now) and broadcast via gossip.
-   * The caller must ensure this node is the designated proposer for the
-   * current height+round before calling.
+   * Check the scheduled key, tip and any PREVOTE proof before requesting
+   * a signature. The live runtime supplies the frozen validator set.
    *
    * Returns ok() on successful broadcast; skipped() with a reason otherwise.
    */
   static BlockProposalResult
-  propose(const core::Block &block, const std::string &proposerAddress,
+  propose(const node::NodeRuntime &runtime, const core::Block &block,
+          const std::string &proposerAddress,
           std::uint64_t round, std::int64_t proposedAt,
           const crypto::Signer &signer, p2p::GossipMesh &gossip,
           const crypto::SignatureProvider &provider,

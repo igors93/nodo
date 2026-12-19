@@ -33,7 +33,10 @@ use private fixtures and check on POSIX that group or other access blocks
 loading and migration, and that a successful migration preserves mode `0600`.
 
 The [cross-platform TCP handshake test](../../tests/node/CrossPlatformRealTcpHandshakeTests.cpp)
-runs on Windows too. CMake disables eight process-based TCP tests on
+runs on Windows too. So does the [proposal evidence test](../../tests/node/RealTcpProposalTests.cpp),
+which sends two 1 MiB proposals between two nodes and follows the resulting
+proof through a restart, a key rotation, inclusion, replay and block sync to
+a single penalty. CMake disables eight process-based TCP tests on
 Windows. Linux and macOS run these serially, including the
 [four-validator devnet](../operations/local-testnet.md). Inspect the
 disabled and failed test lists when comparing platforms.

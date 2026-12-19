@@ -203,8 +203,9 @@ void testPublishedFourteenKindAndHandshakeVectors() {
               "deterministic Ed25519 signing must reproduce vote vector signature");
     } else if (decoded.kind == Kind::PROPOSAL) {
       const auto &prop = std::get<Codec::Proposal>(decoded.object);
-      require(Codec::verifyProposalSignature(prop, pub1) &&
-                  !Codec::verifyProposalSignature(prop, pub0),
+      const auto commitment = Codec::signedProposalHeader(prop);
+      require(Codec::verifySignedProposalHeader(commitment, pub1) &&
+                  !Codec::verifySignedProposalHeader(commitment, pub0),
               "published proposal vector signature must verify");
       const auto expectedSig = Codec::signDomainPreimage(
           "SIGN/PROPOSAL", Codec::encodeProposalUnsignedPreimage(prop), seed1);
@@ -515,8 +516,9 @@ void testValidatorKeyRotation() {
       "SIGN/PROPOSAL", Codec::encodeProposalUnsignedPreimage(proposal), seed);
   const auto header = Codec::encodeSignedProposalHeader(
       Codec::signedProposalHeader(proposal));
-  require(Codec::verifyProposalSignature(proposal, *entry) &&
-              !Codec::verifyProposalSignature(proposal, entry->consensusKey),
+  const auto commitment = Codec::signedProposalHeader(proposal);
+  require(Codec::verifySignedProposalHeader(commitment, *entry) &&
+              !Codec::verifySignedProposalHeader(commitment, entry->consensusKey),
           "a rotated proposal requires the historical identity binding");
   require(Codec::verifyObjectSignatures(
               Codec::encodeProposal(proposal), always(rotated)) &&

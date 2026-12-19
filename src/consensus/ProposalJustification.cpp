@@ -26,13 +26,8 @@ ProposalJustification ProposalJustification::none() {
 
 ProposalJustification
 ProposalJustification::unlockQuorumCertificate(QuorumCertificate certificate) {
-  // Deliberately does not validate: QuorumCertificate itself separates
-  // construction from validity (isStructurallyValid()/verify() are queries,
-  // not constructor checks), and permitsUnlock() below is the actual
-  // enforcement point. A malicious proposer is not bound by this factory
-  // anyway — the real adversarial input path is decode(), which already
-  // goes through QuorumCertificate::decode()'s own strict validation
-  // before ever reaching here.
+  // Construction preserves the received bytes. Only validFor() checks
+  // the certified value and electorate against the candidate.
   ProposalJustification justification;
   justification.m_type = ProposalJustificationType::UNLOCK_QUORUM_CERTIFICATE;
   justification.m_certificate = std::move(certificate);
@@ -87,9 +82,24 @@ ProposalJustification ProposalJustification::decode(std::string_view bytes) {
   return justification;
 }
 
+bool ProposalJustification::validFor(
+    const core::BlockHeader &header, std::uint64_t proposalRound,
+    const core::ValidatorRegistry &validators, const crypto::CryptoPolicy &policy,
+    const crypto::SignatureProvider &provider) const {
+  if (!isValid() || !header.isValid() || header.height == 0 || proposalRound == 0)
+    return false;
+  if (!hasUnlockCertificate())
+    return true;
+  return m_certificate.blockIndex() == header.height &&
+         m_certificate.previousHash() == header.parentId &&
+         m_certificate.blockHash() == header.blockId() &&
+         m_certificate.round() > 0 && m_certificate.round() < proposalRound &&
+         m_certificate.verify(validators, policy, provider, ValidatorVoteDecision::PREVOTE);
+}
+
 bool ProposalJustification::permitsUnlock(
     const ProposalJustification &justification, std::uint64_t lockedRound,
-    const crypto::Hash256 &candidateBlockHash, std::uint64_t round,
+    const core::BlockHeader &candidate, std::uint64_t round,
     const core::ValidatorRegistry &validators, const crypto::CryptoPolicy &policy,
     const crypto::SignatureProvider &provider, std::string *reason) {
   if (round <= lockedRound) {
@@ -107,25 +117,13 @@ bool ProposalJustification::permitsUnlock(
 
   const QuorumCertificate &certificate = justification.unlockCertificate();
 
-  if (!certificate.isStructurallyValid()) {
-    if (reason != nullptr)
-      *reason = "unlock quorum certificate is structurally invalid";
-    return false;
-  }
-
-  if (!certificate.verify(validators, policy, provider, ValidatorVoteDecision::PREVOTE)) {
-    if (reason != nullptr)
-      *reason = "unlock quorum certificate failed cryptographic verification";
-    return false;
-  }
-
-  if (certificate.round() < lockedRound || certificate.round() >= round) {
+  if (certificate.round() <= lockedRound || certificate.round() >= round) {
     if (reason != nullptr)
       *reason = "unlock quorum certificate round is outside the lock-to-proposal window";
     return false;
   }
 
-  if (certificate.blockHash() != candidateBlockHash) {
+  if (!justification.validFor(candidate, round, validators, policy, provider)) {
     if (reason != nullptr)
       *reason = "unlock quorum certificate does not certify the candidate "
                 "block";

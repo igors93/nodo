@@ -407,7 +407,7 @@ void NodeDaemon::maybeProposeBlock(std::int64_t now) {
       if (candidateOpt.has_value()) {
         consensus::BlockProposalResult proposal =
             consensus::BlockProposalPhase::propose(
-                *candidateOpt, m_localSigner->address(), round, now,
+                runtime, *candidateOpt, m_localSigner->address(), round, now,
                 *m_localSigner, m_orchestrator.mutableTcpRuntime().gossipMesh(),
                 m_provider);
 

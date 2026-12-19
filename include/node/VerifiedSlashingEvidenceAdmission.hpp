@@ -34,6 +34,19 @@ public:
         const crypto::SignatureProvider& provider,
         consensus::EvidencePool& evidencePool
     );
+
+    // The checks of admit() without storing anything. admit() records the
+    // local detection time; a restored proof must keep the stored one.
+    static consensus::SlashingEvidenceValidationResult verify(
+        const consensus::ProposerEquivocationEvidence& evidence,
+        std::uint64_t currentConsensusHeight,
+        std::int64_t now,
+        const core::ValidatorSetHistory& validatorSetHistory,
+        const std::string& chainId,
+        const crypto::Hash256& genesisId,
+        const crypto::CryptoPolicy& policy,
+        const crypto::SignatureProvider& provider
+    );
 };
 
 } // namespace nodo::node

@@ -103,6 +103,37 @@ VerifiedSlashingEvidenceAdmission::admit(
         );
     }
 
+    const auto verified = verify(evidence, currentConsensusHeight, now,
+                                 validatorSetHistory, chainId, genesisId,
+                                 policy, provider);
+    if (!verified.accepted()) {
+        return verified;
+    }
+
+    return evidencePool.submitProposerEquivocationEvidence(
+        consensus::ProposerEquivocationEvidence(
+            evidence.firstHeader(), evidence.secondHeader(), now));
+}
+
+consensus::SlashingEvidenceValidationResult
+VerifiedSlashingEvidenceAdmission::verify(
+    const consensus::ProposerEquivocationEvidence& evidence,
+    std::uint64_t currentConsensusHeight,
+    std::int64_t now,
+    const core::ValidatorSetHistory& validatorSetHistory,
+    const std::string& chainId,
+    const crypto::Hash256& genesisId,
+    const crypto::CryptoPolicy& policy,
+    const crypto::SignatureProvider& provider
+) {
+    const consensus::SlashingEvidenceValidationResult structural =
+        consensus::SlashingEvidenceVerifier::validateProposerEquivocationStructure(
+            evidence
+        );
+    if (!structural.accepted()) {
+        return structural;
+    }
+
     const std::int64_t skew =
         core::ProtocolLimits::MAX_SLASHING_EVIDENCE_CLOCK_SKEW_SECONDS;
     const std::int64_t maximumTimestamp =
@@ -128,15 +159,8 @@ VerifiedSlashingEvidenceAdmission::admit(
             structural.record()
         );
     }
-    const auto verified = consensus::SlashingEvidenceVerifier::verifyProposerEquivocationForHistory(
+    return consensus::SlashingEvidenceVerifier::verifyProposerEquivocationForHistory(
         evidence, currentConsensusHeight, validatorSetHistory, chainId, genesisId, policy, provider);
-    if (!verified.accepted()) {
-        return verified;
-    }
-
-    return evidencePool.submitProposerEquivocationEvidence(
-        consensus::ProposerEquivocationEvidence(
-            evidence.firstHeader(), evidence.secondHeader(), now));
 }
 
 } // namespace nodo::node

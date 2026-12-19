@@ -57,7 +57,7 @@ See [what restart checks](architecture/storage-and-reload.md#what-restart-checks
 | Treasury | Implemented foundation | Policy checks and execution evidence exist. Real treasury use is not allowed until governance, custody, and operations mature. |
 | Staking | Implemented foundation | Stake lifecycle and epoch weight projection exist. Final validator economics are still subject to testnet hardening. |
 | Rewards | Implemented foundation | Epoch settlement and reward evidence foundations exist. Final monetary parameters are not locked. |
-| Slashing and penalties | Experimental | Compact proposer proofs and double-vote records can lead to penalties. See 2.13, 4.9, 4.14 and 6.10 for incomplete admission, offense classification and supply reconciliation. |
+| Slashing and penalties | Experimental | Compact proposer proofs and double-vote records can lead to penalties. See 4.9, 4.14 and 6.10 for evidence selection, offense classification and supply reconciliation. |
 | Keys and custody | Development only | Signing on `testnet-candidate` requires keys meeting `TESTNET_SAFE`. `testnet` appears in policy code but is unavailable in the CLI. Production (mainnet) custody requires an external signer/HSM workflow, operator policy, and audit, and remains blocked. See [Key management](security/key-management.md). |
 | Fast sync and pruning | Partial | The daemon uses sequential block sync. Snapshot verification and pruning planning exist. Reload still needs full history and body deletion remains blocked. |
 | Public testnet | Planned | Requires public genesis, operator onboarding, validator instructions, monitoring, runbooks and sustained testing with valueless assets. V1 and V2 each require their own evidence. |

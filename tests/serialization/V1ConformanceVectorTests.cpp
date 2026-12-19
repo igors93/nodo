@@ -1,4 +1,5 @@
 #include "../common/TestFramework.hpp"
+#include "../common/V1ProposalContext.hpp"
 #include "../common/VectorFile.hpp"
 
 #include "crypto/Hex.hpp"
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -35,7 +37,7 @@ template <typename Action> bool rejects(Action &&action) {
   }
 }
 
-// These fixtures stay inside one epoch, so one set is the whole history.
+// Use only for fixtures within one epoch or to test a wrong historical key.
 Codec::ValidatorSetAt always(const Codec::ValidatorSet &set) {
   return [&set](std::uint64_t) { return &set; };
 }
@@ -188,6 +190,88 @@ void testInvalidInputs(const VectorFile &file) {
   }
 }
 
+void testSignedPrevoteAttachments() {
+  using Admission = nodo::consensus::V1ProposalAdmission;
+  const VectorFile file(readSpecFile("v1-proposal-vectors.json"));
+  const auto &contexts = file.section("contexts", 7);
+  const auto edge = std::find_if(contexts.begin(), contexts.end(), [](const auto &v) {
+    return v.text("name") == "epoch_start";
+  });
+  require(edge != contexts.end(), "missing key rotation context");
+  const auto history = nodo::test::v1::proposalContext(*edge);
+  auto admission = Admission::create(history);
+  require(admission && history.parent, "authenticated rotation boundary");
+  const auto height = history.parent->height + 1;
+  const auto at = [&](std::uint64_t h) -> const Codec::ValidatorSet * {
+    if (h == height) return &history.validators;
+    if (h == height - 1) return &history.parentValidators;
+    return nullptr;
+  };
+  // The proof needs only the signing set at the offense height. A parent QC
+  // or a current certificate could be unavailable during delayed reporting.
+  const auto offense = [&](std::uint64_t h) {
+    return h == height ? &history.validators : nullptr;
+  };
+
+  std::set<Codec::Digest> ids;
+  for (const auto &row : file.section("prevote_attachments", 18)) {
+    const auto &name = row.text("name");
+    const auto raw = row.bytes("bytes_hex");
+    const auto p = Codec::decodeProposalFields(raw);
+    const auto header = Codec::signedProposalHeader(p);
+    const auto signedBytes = Codec::encodeSignedProposalHeader(header);
+    const auto expected = name == "creation_round" || name == "previous_round";
+    require(p.header.height == height && p.parentQc && p.validRound &&
+                p.validPrevoteQc && header.prevoteQcHash ==
+                    Codec::hashQuorumCertificate(*p.validPrevoteQc) &&
+                Codec::verifyObjectSignatures(signedBytes, offense) &&
+                !Codec::verifyObjectSignatures(signedBytes, always(history.parentValidators)),
+            name + ": rotated signer must authenticate the actual attachment");
+    require(Codec::verifyQuorumCertificate(*p.parentQc, history.parentValidators) &&
+                Codec::verifyQuorumCertificate(*p.validPrevoteQc, history.validators) ==
+                    (row.number("active_quorum") == 1),
+            name + ": each certificate must use the set for its own height");
+    if (name == "previous_set") {
+      require(Codec::verifyQuorumCertificate(*p.validPrevoteQc, history.parentValidators),
+              "the old set genuinely signed this inapplicable certificate");
+    }
+    if (!row.text("other_header_hex").empty()) {
+      const auto other = Codec::decodeHeader(row.bytes("other_header_hex"));
+      require(p.validPrevoteQc->blockId == Codec::hashHeader(other) &&
+                  Codec::hashHeader(other) != Codec::hashHeader(p.header),
+              name + ": a different value has a valid quorum");
+      auto changed = p.header;
+      if (name == "different_parent") changed.parentId = other.parentId;
+      if (name == "different_parent_qc") changed.parentQcHash = other.parentQcHash;
+      require(name == "different_value" || changed == other,
+              name + ": only one parent commitment differs");
+    }
+    const auto result = admission->admit(raw);
+    require(Admission::name(result.outcome) == row.text("outcome") &&
+                result.outcome == (expected ? Admission::Outcome::ADMITTED
+                                            : Admission::Outcome::B_QC) &&
+                Codec::verifyProposalPrevote(p, history.validators) == expected &&
+                Codec::verifyObjectSignatures(raw, at) == expected &&
+                !Codec::verifyObjectSignatures(raw, offense),
+            name + ": admission must check the attachment after authenticating the signer");
+
+    const auto bytes = row.bytes("evidence_hex");
+    const auto proof = Codec::decodeEvidence(bytes);
+    const auto id = Codec::hashEvidence(proof);
+    require(bytes.size() == 1459 && proof.kind == 2 &&
+                proof.firstSignedObject.size() == 721 && proof.secondSignedObject.size() == 721 &&
+                (proof.firstSignedObject == signedBytes || proof.secondSignedObject == signedBytes) &&
+                Codec::encodeEvidence(proof) == bytes && Primitives::hex(id) == row.text("evidence_id_hex") &&
+                ids.insert(id).second && Codec::verifyObjectSignatures(bytes, offense) &&
+                !Codec::verifyObjectSignatures(bytes, always(history.parentValidators)),
+            name + ": an invalid attachment cannot suppress independently signed evidence");
+    auto replaced = header;
+    replaced.prevoteQcHash.front() ^= 1;
+    require(!Codec::verifyObjectSignatures(Codec::encodeSignedProposalHeader(replaced), offense),
+            name + ": a substituted certificate digest invalidates the signature");
+  }
+}
+
 void testMaximumBodyEquivocation(const VectorFile &file) {
   using Kind = Primitives::Kind;
   const auto published = Codec::decodeValidatorSet(
@@ -297,7 +381,7 @@ void testMaximumBodyEquivocation(const VectorFile &file) {
           "changing the block contents must invalidate the signed body commitment");
   auto changedHeader = a;
   changedHeader.header.stateRoot.front() ^= 1;
-  require(!Codec::verifyProposalSignature(changedHeader, key),
+  require(!Codec::verifySignedProposalHeader(Codec::signedProposalHeader(changedHeader), key),
           "changing a header commitment must invalidate the signature");
 }
 
@@ -324,6 +408,7 @@ int main() {
     testTypedObjects(file);
     testStatePages(file);
     testInvalidInputs(file);
+    testSignedPrevoteAttachments();
     testMaximumBodyEquivocation(file);
     testLargestSystemRecordDecodesInABlockBody();
     std::cout << "V1 conformance vector tests passed\n";

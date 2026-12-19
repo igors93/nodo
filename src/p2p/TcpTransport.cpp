@@ -950,7 +950,9 @@ TcpTransport::poll(const std::string &localNodeId) {
   for (auto iterator = m_connectionsByPeer.begin();
        iterator != m_connectionsByPeer.end();) {
     const SocketHandle fd = iterator->second.fd;
-    PollFdResult result = pollFd(fd, false);
+    PollFdResult result = iterator->second.authenticated
+                              ? pollAuthenticated(iterator->second)
+                              : pollFd(fd);
 
     if (result.status == PollFdResult::Status::MESSAGE) {
       // An active socket may never change the identity it authenticated.
@@ -981,7 +983,7 @@ TcpTransport::poll(const std::string &localNodeId) {
   for (auto iterator = m_candidateInboundConnections.begin();
        iterator != m_candidateInboundConnections.end();) {
     const SocketHandle fd = iterator->second.fd;
-    PollFdResult result = pollFd(fd, true);
+    PollFdResult result = pollFd(fd);
 
     if (result.status == PollFdResult::Status::MESSAGE) {
       const std::string fromId = result.message->fromNodeId();
@@ -1063,7 +1065,8 @@ bool TcpTransport::authenticateConnection(TransportConnectionId connectionId,
                                    TcpConnectionDirection::INBOUND,
                                    candidate->second.remoteIp,
                                    candidate->second.remoteSubnet,
-                                   m_clock()};
+                                   m_clock(),
+                                   {}};
   if (active != m_connectionsByPeer.end()) {
     SocketHandle oldFd = active->second.fd;
     closeSocket(oldFd);
@@ -1247,10 +1250,9 @@ TcpTransport::PollFdResult::received(TransportMessage message) {
   return result;
 }
 
-TcpTransport::PollFdResult TcpTransport::pollFd(SocketHandle fd,
-                                                bool unidentified) {
-  (void)unidentified;
-
+// Handshake traffic only. An unauthenticated peer gets no memory of ours: its
+// frame must already be complete in the bounded receive buffer of the kernel.
+TcpTransport::PollFdResult TcpTransport::pollFd(SocketHandle fd) {
   const bool hasData = socketHasReadableData(fd);
   if (fd == INVALID_FD || !hasData) {
     return PollFdResult::none();
@@ -1305,6 +1307,54 @@ TcpTransport::PollFdResult TcpTransport::pollFd(SocketHandle fd,
     return PollFdResult::closed();
   }
 
+  return decodeFrame(frame);
+}
+
+// A legal frame can exceed the kernel receive buffer, which only drains when
+// this side reads. Take the bytes that have arrived and return, so a large or
+// slow frame needs several polls and never delays the other connections.
+TcpTransport::PollFdResult
+TcpTransport::pollAuthenticated(ManagedConnection &connection) {
+  constexpr std::size_t kPrefixBytes = 4;
+  std::array<unsigned char, 64 * 1024> chunk;
+  auto &frame = connection.incomingFrame;
+
+  while (true) {
+    std::size_t expected = kPrefixBytes;
+    if (frame.size() >= kPrefixBytes) {
+      const std::uint32_t frameSize = decodeU32BigEndian(frame.data());
+      if (frameSize == 0 || frameSize > MAX_WIRE_FRAME_BYTES) {
+        return PollFdResult::closed();
+      }
+      expected += frameSize;
+      if (frame.size() == expected) {
+        std::vector<unsigned char> complete;
+        complete.swap(frame);
+        complete.erase(complete.begin(), complete.begin() + kPrefixBytes);
+        return decodeFrame(complete);
+      }
+    }
+
+    const int received =
+        ::recv(static_cast<NativeSocket>(connection.fd),
+               reinterpret_cast<char *>(chunk.data()),
+               static_cast<int>(std::min(expected - frame.size(), chunk.size())), 0);
+    if (received == 0) {
+      return PollFdResult::closed();
+    }
+    if (received < 0) {
+      if (isInterruptedSocketError()) {
+        continue;
+      }
+      return isWouldBlockSocketError() ? PollFdResult::none()
+                                       : PollFdResult::closed();
+    }
+    frame.insert(frame.end(), chunk.begin(), chunk.begin() + received);
+  }
+}
+
+TcpTransport::PollFdResult
+TcpTransport::decodeFrame(const std::vector<unsigned char> &frame) const {
   try {
     TransportMessage message =
         TcpTransportFrameCodec::decodeTransportMessage(frame);
@@ -1353,7 +1403,8 @@ void TcpTransport::rememberConnection(const std::string &remoteNodeId,
                         direction,
                         std::move(remoteIp),
                         subnet,
-                        m_clock()};
+                        m_clock(),
+                        {}};
 }
 
 TransportConnectionId TcpTransport::nextConnectionId() {

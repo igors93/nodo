@@ -36,15 +36,22 @@ valid round and PREVOTE certificate hash. Full proposal decoding compares
 the block header and attached justification with those commitments. The
 two-header proof carries no block bodies or certificates.
 
-Full proposal verification always checks any attached PREVOTE certificate
-against the validator registry, block ID, height, parent and earlier round.
-This also applies when the validator is unlocked or already locked on
-the proposed block. To switch a lock the runtime additionally calls
-`ProposalJustification::permitsUnlock`, which checks a PREVOTE QC for
-the candidate at a round at least as high as the lock and below the
-proposal round.
+Every complete proposal is tied to the local network, genesis and finalized
+tip. Any attached PREVOTE certificate must then certify exactly that block
+ID, height and parent, in an earlier round, with a quorum of the validator
+set frozen for the height. The check runs before the node buffers, relays or
+votes on the proposal. It does not depend on the validator's lock: an
+unlocked validator and one already locked on the same block reject the same
+attachments. The local proposer applies it before signing. A rejected
+attachment does not cancel the signed header, which still counts as a
+proposal of its signer for equivocation.
+
+To switch a lock the runtime additionally calls
+`ProposalJustification::permitsUnlock`. The certificate round must be
+strictly above the lock and below the proposal round, as in
+[ADR 0015](../spec/adr-0015-consensus-formal-model.md).
 Ordinary daemon production builds a fresh candidate without a valid-value
-re-proposal path. See roadmap 2.13 and 4.1.
+re-proposal path. See roadmap 4.1.
 
 ## Quorum rule
 

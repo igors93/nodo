@@ -282,14 +282,10 @@ V1ProposalAdmission::Result V1ProposalAdmission::check(
     return reject(Outcome::B_QC);
   }
   result.blockId = Codec::hashHeader(header);
-  if (p.validPrevoteQc) {
-    const auto &qc = *p.validPrevoteQc;
-    if (qc.chainId != header.chainId || qc.genesisHash != header.genesisHash ||
-        qc.height != m_height || qc.round != *p.validRound || qc.step != 1U ||
-        qc.blockId != std::optional<Digest>(result.blockId) ||
-        !Codec::verifyQuorumCertificate(qc, m_context.validators)) {
-      return reject(Outcome::B_QC);
-    }
+  // Always check a reproposal before execution. A local lock is irrelevant
+  // here. The authenticated parent may have a different signing set.
+  if (!Codec::verifyProposalPrevote(p, m_context.validators)) {
+    return reject(Outcome::B_QC);
   }
 
   const std::int64_t parentTime =

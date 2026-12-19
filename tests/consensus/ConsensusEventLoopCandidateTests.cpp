@@ -192,7 +192,7 @@ void injectProposal(node::NodeRuntime &runtime, p2p::GossipMesh &mesh,
 
   static const crypto::Bls12381SignatureProvider provider;
   const consensus::BlockProposalResult proposal =
-      consensus::BlockProposalPhase::propose(candidate.block(),
+      consensus::BlockProposalPhase::propose(runtime, candidate.block(),
                                              signer.address(), round, now,
                                              signer, mesh, provider);
   require(proposal.proposed(), "Block proposal must be successful.");

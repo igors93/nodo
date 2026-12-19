@@ -7,6 +7,11 @@ gossip, peer exchange, rate limits, temporary penalties and reconnection.
 The development transport uses X25519, HKDF and AES-GCM. Its binary frame
 codec writes raw bytes for the nonce, ciphertext and authentication tag.
 Synchronous transport work shares the daemon tick with consensus.
+From an authenticated peer each poll takes only the bytes that have arrived
+and keeps one incomplete frame, up to the 5 MiB frame limit. A block of the
+maximum size therefore arrives over several ticks, whatever the size of the
+kernel buffer, while other peers are served. An unauthenticated peer gets no
+such buffer. Writes can still wait up to 250 ms for a peer that stops reading.
 Transport review and nonblocking I/O remain open in [Phase 5](../roadmap.md).
 
 ## Peer admission

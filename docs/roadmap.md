@@ -67,7 +67,7 @@ different encodings, signatures and state machines. Keep V1 activation disabled.
 | Risk | Where the release is blocked |
 | --- | --- |
 | Voting weight affects locks before full authentication, and honest votes from different steps can satisfy the penalty predicate. | 4.13, 4.14, 6.10 |
-| The runtime and voting model must preserve one locked value across scheduled signers, restarts and epoch changes. The V1 schedule and wire identity were resolved in 1.13 and 1.16. | 1.15, 2.13, 4.1, 4.8 |
+| The runtime and voting model must preserve one locked value across scheduled signers, restarts and epoch changes. The V1 schedule and wire identity were resolved in 1.13 and 1.16. | 1.15, 4.1, 4.8 |
 | Signing, recovery, evidence selection and empty heights can prevent safe progress across rounds and restarts. | 4.2–4.6, 4.9, 4.15 |
 | Balances, locked lots, penalties and the treasury lack one independent conservation check. | 3.16, 3.18, 6.1–6.3, 6.10, 7.7 |
 | Governance can change the acceptance rule used by the running node without equivalent historical replay. | 7.2, 7.3, 7.8 |
@@ -514,7 +514,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   respective rounds. The [boundary vectors](spec/v1-proposal-vectors.json)
   keep one block ID through rounds 0, 1, 6 and `u64::MAX`, rejecting
   an unscheduled signer or creator without changing the wire format.
-  Runtime locks and reproposals remain in 2.13 and 4.1.
+  Runtime locks and reproposals remain in 4.1.
 
 - [x] **1.17 · Critical · Membership and snapshot sizes exceed the specified formats.**
   Genesis is valid only if its complete supply divided by the minimum stake
@@ -764,14 +764,47 @@ phase gate. Each unresolved contradiction below blocks that gate.
   root. Keep V1 signing and advertisement disabled. Durable signing and
   remote custody remain in 4.2–4.3 and 8.1.
 
-- [ ] **2.13 · High · Compact evidence works, but complete proposal admission remains incomplete.**
-  **Reopened.** The two-header proofs under ADRs 0008 and 0016 are fixed at 1,459 bytes in V1 and 906 bytes in the runtime since `nodo/0.13`. They authenticate the header, valid round and PREVOTE QC digest without nested bodies. Preserve the 1 MiB body, tampering, persistence, gossip and penalty regressions. The signature binds the supplied certificate bytes even if the certificate is inapplicable.
-  Item 2.11 added [runtime certificate verification](../src/node/SignedBlockProposalMessage.cpp)
-  before buffering a complete proposal, including when unlocked or already
-  locked on its value. The [event loop](../src/node/consensus/ConsensusEventLoop.cpp)
-  still observes the signed header independently. Keep the V1 historical
-  context and end-to-end rotation and TCP evidence requirements below.
-  For every complete proposal verify any attached PREVOTE QC against the expected network, historical set, height, certified value, parent context and legal round, including unlocked and same-lock voters. Keep stand-alone evidence verifiable with only two signed headers plus authenticated historical context. Extend `V1ConformanceVectorTests` and real TCP tests with a correctly signed commitment to an unrelated or invalid QC, delayed evidence across rotation, and two maximum bodies through detection, inclusion, reload, sync and one penalty. Depends on 1.16, 2.1 and 2.8. Queue progress belongs to 4.9.
+- [x] **2.13 · High · Complete proposal admission and compact evidence.**
+  The two-header proofs under ADRs 0008 and 0016 remain fixed at 1,459 bytes
+  in V1 and 906 bytes in the runtime. They need only both signed headers and
+  the authenticated validator set of the offense height. The signature binds
+  the supplied certificate bytes even if the certificate is inapplicable.
+
+  *Completed:* every complete proposal is tied to the local network and tip,
+  and [any attached PREVOTE certificate](protocol/consensus.md#proposals-and-locks)
+  must certify that block, height and parent in an earlier round with the
+  historical set, whatever the local lock.
+  [One runtime check](../src/consensus/ProposalJustification.cpp) serves
+  ingress, unlocking and the local proposer before it signs.
+  [V1 admission](../src/consensus/V1ProposalAdmission.cpp) and the object
+  verifier share the equivalent codec check and run it before execution.
+
+  [Eighteen signed attachments](spec/vectors-v1.md#signed-prevote-attachments-and-detached-evidence)
+  at a key rotation cover network, height, round, value, both parent
+  commitments, step, set, weight and signature. Python and C++ decide them
+  independently, and each rejected proposal still yields a valid proof.
+  The [TCP test](../tests/node/RealTcpProposalTests.cpp) sends two 1 MiB
+  proposals between two nodes. Both sign a genuine certificate that
+  certifies only one of them. It
+  follows the proof through detection, gossip, restart, key rotation,
+  inclusion, finality, replay and block sync to one 10% penalty, and shows
+  that an unlocked validator votes only for the certified proposal.
+
+  That test exposed two defects, both fixed. `TcpTransport` waited for a
+  whole frame in the kernel buffer, so a maximum proposal never arrived on
+  Windows or Linux. [Authenticated reads](../src/p2p/TcpTransport.cpp) are
+  now incremental within the same frame limit. Restoring a pending proposer
+  proof rewrote its detection time, conflicted with the stored file and
+  stopped the node from starting.
+
+  Linux GCC and ASan with UBSan each passed all 398 tests, including the
+  eight process-based TCP scenarios, and TSan passed its 81. Windows Debug
+  passed all 390 enabled tests. Each of two Release runs passed 389, with
+  one intermittent file replacement error in a different test that passed
+  alone (3.7). Reverting each of 16 checks or fixes made a test fail.
+
+  Queue selection and expiry remain in 4.9, reproposals in 4.1 and blocking
+  writes in 5.1. Depends on 1.16, 2.1 and 2.8.
 
 **Exit gate:**
 - Publish a per-version matrix linking every signed object to its producer, verifier, negative vectors and durable consumers. Keep development and V1 fixtures separate.
@@ -838,7 +871,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Commit state, block, QC, indexes and manifest under one durable transaction. Distinguish failed preparation, durable publication and retryable maintenance. Reconcile memory and disk before any new vote. Kill and restart after each write, rename, journal removal and post-commit error for single and batch paths. Assert one tip, one QC and correct mempool membership. Depends on 3.1–3.4. Required by 3.7, 3.14–3.17 and 4.2.
 
 - [ ] **3.7 · High · No durability on Windows.**
-  `AtomicFile::writeTextFile` only fsyncs on `__unix__`/`__APPLE__`. Windows gets no `FlushFileBuffers` and no directory sync. This is resolved by 3.6 if the engine handles durability; otherwise fix it directly.
+  `AtomicFile::writeTextFile` only fsyncs on `__unix__`/`__APPLE__`. Windows gets no `FlushFileBuffers` and no directory sync. Replacing a file there also fails intermittently with "Permission denied", without a retry, which can abort block persistence. The cause is unconfirmed. This is resolved by 3.6 if the engine handles durability; otherwise fix it directly.
 
 - [ ] **3.8 · High · No indexes.**
   Transaction-by-id and block-by-hash RPC lookups scan every block in `NodeRpcServer` while holding the global runtime mutex.
@@ -926,7 +959,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
 **Goal:** a BFT consensus that is safe while Byzantine weight is below 1/3 and live after GST, shown by model checking and by adversarial simulation.
 
 - [ ] **4.1 · Critical · Locked values lack a complete re-proposal path.**
-  `src/consensus/ProposalJustification.cpp:104–133` already verifies PREVOTE certificates but permits a certificate at the lock round. V1 §5 requires a strictly later proof for switching values. `src/node/NodeDaemon.cpp:384–420` builds a fresh proposal. The event loop lacks durable valid-value and proof recovery.
+  Item 2.13 verifies every attached PREVOTE certificate and requires one strictly later than the lock for switching values. `NodeDaemon::maybeProposeBlock` still builds a fresh proposal. The event loop lacks durable valid-value and proof recovery.
   Persist the validated value, round and proof. Re-propose with the required justification and enforce `lockedRound < validRound < proposalRound` when switching. Test lost PRECOMMITs, delayed QCs, equal-round rejection, a new proposer and restart through eventual decision. Depends on 1.15–1.16, 2.13, 4.2 and 4.13.
 
 - [ ] **4.2 · Critical · Recovery does not cover every vote and height transition.**
@@ -979,6 +1012,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
 - [ ] **4.9 · Critical · Evidence backlog can prevent production.**
   `include/core/ProtocolLimits.hpp` allows 4,096 pending proofs and 32 per block. `src/consensus/EvidencePool.cpp:193–218` and `src/node/NodeOrchestrator.cpp:1348–1359` select all earlier proofs. `src/node/consensus/BlockProductionPhase.cpp:105–111` rejects the entire oversized batch. Expired or already applied entries can also invalidate a candidate in `src/node/CanonicalSlashingTransition.cpp:374–387`. Admission in `src/node/VerifiedSlashingEvidenceAdmission.cpp:26–36,97–124` uses the next height even for older offenses. Header observations are discarded on round and height advance in `ConsensusEventLoop.cpp:658–681`.
+  Item 2.13 settles one proof end to end and keeps it unchanged across a restart. A stored proof that expired while the node was down still stops its start, because the restore applies the admission window.
   Select a deterministic subset by remaining bytes, units and count, revalidate against the actual inclusion height and penalty ledger, reconcile disk after restart and sync, and retain authenticated observations for delayed conflicts under bounded storage. Specify anti-censorship and checkpoint availability obligations. Test 32, 33 and mixed stale/valid entries, last admissible height, delayed second headers and restart until all eligible proofs settle exactly once. Depends on 1.5, 2.13, 3.10, 4.13 and 4.14.
 
 - [ ] **4.10 · High · Verify nil phase handling across restart and networking.**
@@ -1026,7 +1060,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
 **Goal:** a peer-to-peer layer that a hostile peer cannot stall, and sync paths that accept only data anchored to finality evidence.
 
 - [ ] **5.1 · Critical · One slow peer stalls the whole node.**
-  `TcpTransport` reads frames with `readAll`/`writeAll` helpers ([`TcpTransport.cpp`](../src/p2p/TcpTransport.cpp)). They wait up to 250 ms per partial read and keep looping while bytes trickle in, all inside the single daemon tick. A peer that sends one byte every ~200 ms can block consensus for as long as a 5 MiB frame takes. `FD_SET` is also used without an `FD_SETSIZE` guard, which is undefined behavior above 1,024 descriptors on Linux; Windows is limited to 64 sockets per `select`.
+  Item 2.13 made reads from authenticated peers incremental and nonblocking, because a frame above the kernel buffer never arrived. `TcpTransport` still writes frames with the `writeAll` helper ([`TcpTransport.cpp`](../src/p2p/TcpTransport.cpp)), which waits up to 250 ms per stalled write inside the single daemon tick and then drops the connection. A peer that reads a few bytes every ~200 ms can block consensus for as long as a 5 MiB frame takes, and two peers that send each other large frames at once can both stall. `FD_SET` is also used without an `FD_SETSIZE` guard, which is undefined behavior above 1,024 descriptors on Linux; Windows is limited to 64 sockets per `select`.
   *Fix:* rewrite P2P I/O on Asio (as the RPC server already is), with per-peer buffers and deadlines.
 
 - [ ] **5.2 · High · The transport cryptography is home-made.**

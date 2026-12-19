@@ -2477,15 +2477,22 @@ bool V1CanonicalCodec::verifySignedProposalHeader(
                               signer.consensusKey, header.signature);
 }
 
-bool V1CanonicalCodec::verifyProposalSignature(
-    const Proposal &proposal, const PublicKeyBytes &registrationKey) {
-  return verifyProposalSignature(proposal, registrationSigner(registrationKey));
-}
-
-bool V1CanonicalCodec::verifyProposalSignature(
-    const Proposal &proposal, const ValidatorEntry &signer) {
-  requireProposalBindings(proposal);
-  return verifySignedProposalHeader(signedProposalHeader(proposal), signer);
+bool V1CanonicalCodec::verifyProposalPrevote(
+    const Proposal &proposal, const ValidatorSet &validators) {
+  try {
+    if (!proposal.validPrevoteQc) {
+      return !proposal.validRound && proposal.round == proposal.header.round &&
+             proposal.proposer == proposal.header.proposer;
+    }
+    const auto &qc = *proposal.validPrevoteQc;
+    // The block ID includes both parent_id and parent_qc_hash. A quorum
+    // for another parent certificate cannot authorize this reproposal.
+    requireValueCertificate(proposal.header, qc, 1U);
+    return proposal.validRound == qc.round && qc.round < proposal.round &&
+           verifyQuorumCertificate(qc, validators);
+  } catch (const std::exception &) {
+    return false;
+  }
 }
 
 // --- Kind 12: FINALIZED_ARTIFACT ---
@@ -4285,11 +4292,11 @@ bool V1CanonicalCodec::verifyObjectSignatures(
         return false;
       }
       const auto *proposer = findValidator(*active, prop.proposer);
-      return proposer != nullptr && verifyProposalSignature(prop, *proposer) &&
+      return proposer != nullptr &&
+             verifySignedProposalHeader(signedProposalHeader(prop), *proposer) &&
              (!prop.parentQc ||
               verifyCertificateAt(*prop.parentQc, validatorsAt)) &&
-             (!prop.validPrevoteQc ||
-              verifyCertificateAt(*prop.validPrevoteQc, validatorsAt)) &&
+             verifyProposalPrevote(prop, *active) &&
              verifyBodySignatures(prop.body, validatorsAt, &prop.header.chainId,
                                   &prop.header.genesisHash);
     }

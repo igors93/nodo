@@ -2,8 +2,7 @@
 
 **Status.** The development network introduced this profile at
 `nodo/0.12`, extended signed headers at `nodo/0.13` and separated
-governance commitments from presentation at `nodo/0.14`. [Roadmap 2.13](../roadmap.md)
-tracks the outstanding proposal admission checks.
+governance commitments from presentation at `nodo/0.14`.
 See [version sources](../protocol/protocol-overview.md#which-version-runs)
 for the running build.
 
@@ -88,15 +87,17 @@ QC to the signed round and hash and the reconstructed block header to
 the signed header. Consensus authenticates the header separately before
 decoding the body, so an invalid attachment cannot suppress evidence.
 Accepting the complete proposal also requires checking any attached
-PREVOTE certificate against the proposed block and validator set,
-even when the receiver has no lock. See [proposal and lock
+PREVOTE certificate against the proposed block, its parent and height, an
+earlier round and the validator set of that height, even when the receiver
+has no lock. See [proposal and lock
 checks](../protocol/consensus.md#proposals-and-locks).
 
 Kind 269 evidence contains two complete kind 318 objects in ascending block ID
 order, followed by an eight-byte detection time excluded from the evidence ID.
 The resulting 906-byte proof is independent of both block sizes. Gossip,
 sync, persistent evidence files and ledger records may add their own
-framing. Eligibility for a slash and tombstone also depends on the genesis
+framing. A node records its own detection time when it detects or receives a
+proof, and keeps the stored proof unchanged when it restarts. Eligibility for a slash and tombstone also depends on the genesis
 ID, historical validator set, proposer schedule, signatures, offense age
 and prior application.
 

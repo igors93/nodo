@@ -455,6 +455,58 @@ def proposal_cases(c: Chain) -> dict[str, list[dict]]:
          c.proposal(value, 1, turn[1], parent=None, valid_round=0, lock=proof),
          "B_QC", decodes=False)
 
+    # Round 4 returns to the validator whose key just rotated. Every row
+    # signs its actual attachment, even when that attachment cannot justify
+    # this proposal. A second signature at that position is enough to prove
+    # the conflict without either body or either certificate.
+    attachments = []
+    retry, signer = len(turn), turn[0]
+    assert signer.id == old[1].id and signer.public != old[1].public
+    alternate = opening(exact, signer, retry)
+    alternate_preimage = obj(15, proposal_commitment(alternate, retry, signer.id))
+    second = alternate_preimage + signer.key.sign(h("SIGN/PROPOSAL", alternate_preimage))
+
+    def attach(name: str, qc: bytes, *, round_: int = 0, candidate: bytes = value,
+               certified: bytes | None = None, active_quorum: bool = True,
+               admitted: bool = False) -> None:
+        raw = c.proposal(candidate, retry, signer, parent=exact, valid_round=round_, lock=qc)
+        first = obj(15, proposal_commitment(candidate, retry, signer.id, round_, qc)) + raw[-64:]
+        left, right = sorted((first, second))
+        evidence = obj(9, u8(2) + blob(left) + blob(right))
+        attachments.append({
+            "name": name, "outcome": "ADMITTED" if admitted else "B_QC",
+            "active_quorum": int(active_quorum), "bytes_hex": raw.hex(),
+            "other_header_hex": obj(3, certified).hex() if certified else "",
+            "evidence_hex": evidence.hex(), "evidence_id_hex": h("EVIDENCE", evidence).hex(),
+        })
+
+    attach("creation_round", proof, admitted=True)
+    attach("previous_round", prevotes(round_=retry - 1), round_=retry - 1, admitted=True)
+    attach("different_value", prevotes(target=block_id(alternate)), certified=alternate)
+    # Same body, creator, timestamp and set. Vary a single parent commitment.
+    foreign_parent = value.replace(edge_id, bytes([0x44]) * 32, 1)
+    different_qc = opening(boundary(edge_votes[1:]))
+    attach("different_parent", prevotes(target=block_id(foreign_parent)), certified=foreign_parent)
+    attach("different_parent_qc", prevotes(target=block_id(different_qc)), certified=different_qc)
+    attach("wrong_height", prevotes(height=LENGTH))
+    attach("wrong_chain", prevotes(network=blob(b"prod") + c.genesis))
+    attach("wrong_genesis", prevotes(network=c.chain + bytes([0x41]) * 32))
+    attach("precommit", prevotes(step=2))
+    attach("nil", prevotes(target=None))
+    attach("different_round", prevotes(round_=1))
+    attach("current_round", prevotes(round_=retry))
+    later = opening(exact, turn[1], 1)
+    attach("before_creation", prevotes(target=block_id(later)), candidate=later, round_=1)
+    attach("wrong_root", prevotes(root=set_root(old)), active_quorum=False)
+    attach("previous_set", prevotes(members=old, signers=[(m, edge_time + SPACING)
+                                                         for m in old]), active_quorum=False)
+    stale = [(old[1] if member.id == old[1].id else member, stamp) for member, stamp in locks]
+    attach("retired_key", prevotes(signers=stale, weights=(450, 450)), active_quorum=False)
+    attach("inflated_weight", prevotes(signers=locks[:2], weights=(450, 450)), active_quorum=False)
+    malformed = bytearray(proof)
+    malformed[-25] ^= 1  # Final signature byte immediately before the three weights.
+    attach("bad_vote_signature", bytes(malformed), active_quorum=False)
+
     # Contexts that do not authenticate the parent height cannot decide.
     context("missing_parent_header", parent=None, before=None, members=old,
             priorities=skew, height=3, usable=False)
@@ -474,7 +526,7 @@ def proposal_cases(c: Chain) -> dict[str, list[dict]]:
          "a node without authenticated history signs nothing",
          c.proposal(header, 0, order[0], parent=full), "CONTEXT", decodes=True)
     return {"contexts": contexts, "certificates": certificates,
-            "proposals": proposals}
+            "proposals": proposals, "prevote_attachments": attachments}
 
 
 def round_trace(c: Chain) -> list[dict]:

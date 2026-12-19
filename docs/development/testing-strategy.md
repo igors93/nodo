@@ -39,7 +39,7 @@ with fresh directories under `umask 022` and `077`.
 | macOS AppleClang, Debug and Release | Full native matrix including the POSIX process tests |
 | Windows MinGW UCRT64, Debug and Release | Full native matrix except eight fork-based tests. Two real daemons exercise static peers, UDP discovery, authenticated TCP, RPC and finality. |
 | Linux GCC ASan and UBSan | Serial full suite with leak detection and fatal sanitizer errors |
-| Linux Clang TSan | All consensus and P2P cases plus daemon proposals, concurrent finality, discovery, TCP runtime, relay and HTTP RPC |
+| Linux Clang TSan | All consensus and P2P cases plus daemon proposals, proposal evidence over TCP, concurrent finality, discovery, TCP runtime, relay and HTTP RPC |
 | Linux GCC coverage | All native targets, full CTest, pytest, diagnostic scenarios and focused reruns. [Reports by module](python-dependencies.md#module-coverage) include lines and branches. |
 | Linux offline dependencies | [Dependency checks](../getting-started/testing.md#dependency-checks) in a network namespace and two independent CLI builds. Windows also tests rejection. |
 | Linux static analysis | cppcheck warning and portability checks on `src` |

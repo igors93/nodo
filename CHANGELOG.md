@@ -13,6 +13,21 @@ Nodo does not yet publish versioned production releases. This changelog starts a
   histories. The development daemon retains its binary profile. V1 signing
   and advertisement remain disabled.
 
+### Proposal admission and equivocation evidence
+
+- A PREVOTE certificate attached to a proposal is now always checked against
+  the [network, height, parent, block, round and validator set](docs/protocol/consensus.md#proposals-and-locks),
+  also by validators without a lock and before the local proposer signs.
+  Switching a lock requires a certificate from a strictly later round.
+- TCP delivers frames larger than the kernel receive buffer. Previously a
+  block near the 1 MiB limit never reached a peer whose buffer was smaller.
+- A node with a pending double-proposal proof restarts. Previously the
+  restore replaced the recorded detection time, conflicted with the stored
+  file and stopped the start.
+- Added 18 [signed attachment vectors](docs/spec/vectors-v1.md#signed-prevote-attachments-and-detached-evidence)
+  with their independent 1,459-byte proofs across a key rotation. Wire and
+  storage formats are unchanged.
+
 ### V1 proposals, certificates and state pages
 
 - Every V1 proposal carries the [exact parent certificate](docs/spec/adr-0008-canonical-binary.md#the-exact-parent-certificate).
@@ -66,8 +81,7 @@ Nodo does not yet publish versioned production releases. This changelog starts a
   proposal header, valid round and PREVOTE certificate hash. Two fixed-size
   signed headers replace recursive proposal evidence. The current runtime
   rejects older directories and has no in-place upgrade. See
-  [ADR 0016](docs/spec/adr-0016-runtime-binary-profile.md) and the open
-  integration criteria for [2.12 and 2.13](docs/roadmap.md).
+  [ADR 0016](docs/spec/adr-0016-runtime-binary-profile.md).
 - The documentation checks run [CLI examples](docs/getting-started/verified-commands.md)
   against temporary directories, check compatibility and restart real
   observer and validator processes. A separate job checks local links.

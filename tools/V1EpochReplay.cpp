@@ -114,7 +114,8 @@ void rotation(Receiver &node, const VectorRecord &before,
   require(oldSigner.consensusKey != newSigner.consensusKey &&
               Codec::verifyVoteSignature(badVote, oldSigner) &&
               !Codec::verifyVoteSignature(badVote, newSigner) &&
-              Codec::verifyProposalSignature(Codec::decodeProposal(badProposal), oldSigner) &&
+              Codec::verifySignedProposalHeader(
+                  Codec::signedProposalHeader(Codec::decodeProposal(badProposal)), oldSigner) &&
               Codec::verifyQuorumCertificate(current.finalQc, *oldSet) &&
               !Codec::verifyQuorumCertificate(current.finalQc, *newSet) &&
               stale.finalQc.setRoot == Codec::hashValidatorSet(*newSet),

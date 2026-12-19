@@ -251,13 +251,13 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
     } else if (round > m_lockedRound) {
       // A locked validator may only switch its vote to a different block if
       // the proposal proves — via a real, cryptographically verified
-      // QuorumCertificate for a round at least as recent as the lock — that
+      // QuorumCertificate for a round strictly after the lock — that
       // 2/3+ voting weight already prevoted for this exact block. See
       // ProposalJustification::permitsUnlock for the full rule and its
       // dedicated tests in tests/consensus/ConsensusLockUnlockTests.cpp.
       safeToVote = ProposalJustification::permitsUnlock(
           m_pendingCandidate->justification(), m_lockedRound,
-          blockHash, round, validators, m_policy, m_provider);
+          candidate.header(), round, validators, m_policy, m_provider);
     }
 
     if (safeToVote) {
@@ -670,10 +670,16 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
   if (validators.totalConsensusWeight() == 0)
     return;
 
-  const std::string chainId =
-      m_runtime.config().genesisConfig().networkParameters().chainId();
+  const auto &genesis = m_runtime.config().genesisConfig();
+  const auto &chainId = genesis.networkParameters().chainId();
+  const auto genesisId = genesis.deterministicId();
+  if (m_gossip.config().genesisId() != genesisId ||
+      m_gossip.config().chainId() != chainId ||
+      m_gossip.config().networkId() != genesis.networkParameters().networkName())
+    return;
   for (const auto &envelope : messages) {
-    if (envelope.payload().empty())
+    if (envelope.payload().empty() || envelope.chainId() != chainId ||
+        envelope.networkId() != genesis.networkParameters().networkName())
       continue;
 
     try {
@@ -681,7 +687,7 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
           node::SignedBlockProposalMessage::decodeHeader(envelope.payload());
 
       if (header.header.height != state.height() ||
-          header.genesisId != m_gossip.config().genesisId() || now <= 0 ||
+          header.genesisId != genesisId || now <= 0 ||
           (header.proposedAt > now && header.proposedAt - now >
               core::ProtocolLimits::MAX_SLASHING_EVIDENCE_CLOCK_SKEW_SECONDS)) {
         continue;
@@ -712,15 +718,17 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
         admitAndBroadcastProposerEquivocationEvidence(evidence, now, result);
       }
 
-      if (forCurrentRound && m_pendingCandidate.has_value()) {
+      // Additional proposals at an occupied coordinate are evidence input
+      // only. Do not admit their bodies or spend another QC verification.
+      if (forCurrentRound && m_pendingCandidate.has_value())
         continue;
-      }
       auto proposal =
           node::SignedBlockProposalMessage::decode(envelope.payload());
       const core::Block &block = proposal.block();
       // A bad attachment cannot undo the signed-header observation above.
       // It must prevent buffering, relaying and voting regardless of lock.
-      if (!chain.canAppendBlock(block) ||
+      if (block.previousHash() != chain.latestBlock().hash() ||
+          !chain.canAppendBlock(block) ||
           !proposal.verifyAttachedPrevote(validators, m_policy, m_provider)) {
         continue;
       }

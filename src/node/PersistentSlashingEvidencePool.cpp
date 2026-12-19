@@ -176,21 +176,8 @@ PersistentSlashingEvidencePool::restore(
             continue;
         }
 
-        const std::int64_t maximumProposalTimestamp =
-            now > std::numeric_limits<std::int64_t>::max() -
-                    core::ProtocolLimits::MAX_SLASHING_EVIDENCE_CLOCK_SKEW_SECONDS
-                ? std::numeric_limits<std::int64_t>::max()
-                : now +
-                    core::ProtocolLimits::MAX_SLASHING_EVIDENCE_CLOCK_SKEW_SECONDS;
-        if (evidence.detectedAt() > maximumProposalTimestamp) {
-            return PersistentSlashingEvidencePoolLoadResult::rejected(
-                PersistentSlashingEvidencePoolLoadStatus::INVALID_EVIDENCE,
-                "Stored proposer-equivocation evidence contains a future timestamp."
-            );
-        }
-
-        const consensus::SlashingEvidenceValidationResult verified =
-            VerifiedSlashingEvidenceAdmission::admit(
+        consensus::SlashingEvidenceValidationResult restored =
+            VerifiedSlashingEvidenceAdmission::verify(
                 evidence,
                 currentConsensusHeight,
                 now,
@@ -198,14 +185,16 @@ PersistentSlashingEvidencePool::restore(
                 chainId,
                 genesisId,
                 policy,
-                provider,
-                evidencePool
+                provider
             );
-        if (!verified.accepted()) {
+        if (restored.accepted()) {
+            restored = evidencePool.submitProposerEquivocationEvidence(evidence);
+        }
+        if (!restored.accepted()) {
             return PersistentSlashingEvidencePoolLoadResult::rejected(
                 PersistentSlashingEvidencePoolLoadStatus::INVALID_EVIDENCE,
                 "Stored proposer-equivocation evidence could not be restored: " +
-                    verified.reason()
+                    restored.reason()
             );
         }
         ++loadedCount;

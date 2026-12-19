@@ -260,7 +260,7 @@ void testLineTopologyFinalizesThroughRelay() {
   require(candidate.produced(), "Proposer failed to produce a candidate.");
   const consensus::BlockProposalResult proposal =
       consensus::BlockProposalPhase::propose(
-          candidate.block(), proposer.signer.address(), round, proposedAt,
+          proposer.runtime, candidate.block(), proposer.signer.address(), round, proposedAt,
           proposer.signer, proposer.mesh, provider);
   require(proposal.proposed(), "Proposer failed to broadcast its proposal.");
   proposer.mesh.injectLocalMessage(p2p::NetworkMessageType::BLOCK_PROPOSAL,

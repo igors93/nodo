@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NODE_TESTS = {
     "node_CrossPlatformRealTcpHandshakeTests",
     "node_NodeDaemonProposerTests",
+    "node_RealTcpProposalTests",
     "node_NodeRpcServerHttpTests",
     "node_ConsensusRelayLineTopologyTests",
     "node_TcpTestnetNodeRuntimeTests",

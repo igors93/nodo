@@ -299,6 +299,12 @@ foreach(NODO_REAL_TCP_TEST ${NODO_REAL_TCP_MULTI_NODE_TESTS})
     endif()
 endforeach()
 
+# In-process nodes over loopback TCP, so this one also runs on Windows.
+if(TEST node_RealTcpProposalTests)
+    set_tests_properties(node_RealTcpProposalTests
+        PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+endif()
+
 if(TEST node_CrossPlatformRealTcpHandshakeTests)
     set_tests_properties(node_CrossPlatformRealTcpHandshakeTests
         PROPERTIES RUN_SERIAL TRUE TIMEOUT 180)

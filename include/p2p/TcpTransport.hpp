@@ -222,6 +222,8 @@ private:
     std::string remoteIp;
     std::string remoteSubnet;
     std::chrono::steady_clock::time_point establishedAt;
+    // Bytes of one incomplete incoming frame, including its length prefix.
+    std::vector<unsigned char> incomingFrame;
   };
 
   struct CandidateConnection {
@@ -280,7 +282,9 @@ private:
   };
 
   TransportResult acceptAvailableConnections();
-  PollFdResult pollFd(SocketHandle fd, bool unidentified);
+  PollFdResult pollFd(SocketHandle fd);
+  PollFdResult pollAuthenticated(ManagedConnection &connection);
+  PollFdResult decodeFrame(const std::vector<unsigned char> &frame) const;
 
   void rememberConnection(const std::string &remoteNodeId, SocketHandle fd,
                           bool authenticated, TcpConnectionDirection direction,

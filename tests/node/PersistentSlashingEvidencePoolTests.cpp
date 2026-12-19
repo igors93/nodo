@@ -6,6 +6,7 @@
 #include "crypto/KeyPair.hpp"
 #include "crypto/CryptoSuiteId.hpp"
 #include "crypto/PrivateKey.hpp"
+#include "crypto/SignatureBundle.hpp"
 #include "crypto/SignatureProvider.hpp"
 #include "storage/AtomicFile.hpp"
 #include "storage/SlashingEvidenceStore.hpp"
@@ -175,6 +176,66 @@ void testRestoresVerifiedEvidenceAfterRestart() {
     clean(directory);
 }
 
+consensus::ProposerEquivocationEvidence proposalEvidenceFor(
+    const TestKey& validator,
+    const TestBlsSignatureProvider& provider
+) {
+    const auto sign = [&](const std::string& label) {
+        consensus::SignedProposalHeader header;
+        header.header = {1, nodo::test::testHash("previous-block"), kNow - 2, 1,
+                         nodo::test::testHash(label), std::nullopt, std::nullopt};
+        header.genesisId = nodo::test::testHash("genesis");
+        header.proposerAddress = validator.address();
+        header.round = 1;
+        header.proposedAt = kNow - 2;
+        header.signature = crypto::SignatureBundle::createSignature(
+            header.signingPayload(), validator.publicKey, validator.privateKey,
+            provider, crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL);
+        return header;
+    };
+    return {sign("block-a"), sign("block-b"), kNow - 1};
+}
+
+// A node restarts later than it detected the offense. Its pending proof must
+// neither block the start nor lose the recorded detection time.
+void testRestartKeepsStoredProposerEvidence() {
+    const std::filesystem::path directory = testDirectory("proposer-restart");
+    clean(directory);
+
+    const TestBlsSignatureProvider provider;
+    const TestKey validator = key('a');
+    const auto evidence = proposalEvidenceFor(validator, provider);
+    const core::ValidatorSetHistory history = historyFor(validator);
+    const consensus::ValidatorPenaltyLedger penalties;
+    storage::SlashingEvidenceStore store(directory);
+    store.persist(evidence);
+
+    const auto restore = [&](consensus::EvidencePool& pool, std::int64_t now) {
+        return node::PersistentSlashingEvidencePool::restore(
+            pool, store, 2, now, history, "test-chain",
+            nodo::test::testHash("genesis"),
+            crypto::CryptoPolicy::developmentPolicy(), provider, penalties);
+    };
+    for (const std::int64_t now : {kNow, kNow + 1, kNow + 86'400}) {
+        consensus::EvidencePool pool;
+        assert(restore(pool, now).success());
+        const auto* restored =
+            pool.proposerEquivocationEvidenceById(evidence.evidenceId());
+        assert(restored != nullptr && restored->encode() == evidence.encode());
+        assert(store.count() == 1 &&
+               store.loadProposerEquivocation(evidence.evidenceId()).encode() ==
+                   evidence.encode());
+    }
+
+    // Restoring still applies every admission check.
+    consensus::EvidencePool early;
+    assert(restore(early, kNow - 3'600).status() ==
+           node::PersistentSlashingEvidencePoolLoadStatus::INVALID_EVIDENCE);
+    assert(early.size() == 0 && store.count() == 1);
+
+    clean(directory);
+}
+
 void testReconcilesEvidenceFinalizedBeforeCleanup() {
     const std::filesystem::path directory = testDirectory("finalized");
     clean(directory);
@@ -280,6 +341,7 @@ void testRejectsCorruptedAndUnauthorizedEvidence() {
 
 int main() {
     testRestoresVerifiedEvidenceAfterRestart();
+    testRestartKeepsStoredProposerEvidence();
     testReconcilesEvidenceFinalizedBeforeCleanup();
     testRejectsCorruptedAndUnauthorizedEvidence();
     return 0;

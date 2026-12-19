@@ -172,6 +172,36 @@ from the wrong backup or with an unscheduled creator.
 `B_SIZE` has no published case, because its smallest body exceeds 64 KiB. The
 C++ tests build one.
 
+### Signed PREVOTE attachments and detached evidence
+
+The 18 entries in `prevote_attachments` use `epoch_start`. At height
+1,441 the validator scheduled for round 4 retains its validator ID and
+uses its new consensus key. Every entry contains a complete proposal in
+`bytes_hex`. The signature covers the hash of the exact attached QC,
+including in the rejection cases. The parent PRECOMMIT still uses the
+set at height 1,440.
+
+1. Decode the fields and verify the kind 15 commitment first. Verify
+   `active_quorum` independently with the height 1,441 set. A genuine
+   quorum can certify a different network, height, round or value.
+   `other_header_hex` supplies the alternative target when present.
+   Two targets differ from the proposed header only in `parent_id` or
+   `parent_qc_hash`, respectively.
+2. Compare admission with `outcome`. Only the creation round and the
+   immediately previous round are accepted in these examples. Other
+   examples include a nil target, PRECOMMIT in place of PREVOTE,
+   incorrect set and weight claims, a retired signing key and an
+   invalid vote signature.
+3. Verify `evidence_hex` and its `evidence_id_hex` at the offense height.
+   Every 1,459-byte proof contains two conflicting 721-byte signed
+   headers, one from the proposal above. A rejected proposal can still
+   prove equivocation. No body or QC is needed to verify the proof.
+
+The [C++ conformance tests](../../tests/serialization/V1ConformanceVectorTests.cpp)
+and [Python verifier](../../scripts/verify_v1_proposal_vectors.py) check
+the commitments and decisions separately. The C++ tests also construct
+two proposals with 1 MiB bodies to check the constant evidence size.
+
 `round_trace` follows one value. Round 0 creates it and PREVOTEs certify it.
 Round 1's proposer signs the same header with that proof. PRECOMMITs of round
 1 finalize it, and the child cites it. The negative steps present another

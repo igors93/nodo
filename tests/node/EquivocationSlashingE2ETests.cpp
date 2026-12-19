@@ -170,7 +170,7 @@ int runEquivocatingProposerChild(std::size_t nodeIndex, const NodeSpecs &specs,
           blockA->hash() != blockB->hash()) {
         const consensus::BlockProposalResult proposalA =
             consensus::BlockProposalPhase::propose(
-                *blockA, local.validatorKey.address().value(),
+                orchestrator.mutableRuntime(), *blockA, local.validatorKey.address().value(),
                 equivocationRound, now, localSigner,
                 orchestrator.mutableTcpRuntime().gossipMesh(),
                 validatorProvider);
@@ -185,7 +185,7 @@ int runEquivocatingProposerChild(std::size_t nodeIndex, const NodeSpecs &specs,
 
         const consensus::BlockProposalResult proposalB =
             consensus::BlockProposalPhase::propose(
-                *blockB, local.validatorKey.address().value(),
+                orchestrator.mutableRuntime(), *blockB, local.validatorKey.address().value(),
                 equivocationRound, now + 1, localSigner,
                 orchestrator.mutableTcpRuntime().gossipMesh(),
                 validatorProvider);

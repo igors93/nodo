@@ -93,11 +93,14 @@ namespace nodo::consensus {
 std::vector<unsigned char> BlockProductionPhase::produce(
     const node::V1ValidationContext &chain, const std::vector<unsigned char> &proposal) {
   using Codec = node::V1ValidationContext::Codec;
+  // Authenticate both QCs before executing a peer-supplied candidate.
+  if (!chain.verifyProposal(proposal)) {
+    return {};
+  }
   const auto p = Codec::decodeProposal(proposal);
   const auto value = chain.buildCandidate(p.header.round, p.parentQc,
                                            p.body.transactions, p.body.evidence);
-  if (value.header != p.header || value.body != p.body ||
-      !chain.verifyProposal(proposal)) {
+  if (value.header != p.header || value.body != p.body) {
     return {};
   }
   return Codec::encodeHeader(value.header);

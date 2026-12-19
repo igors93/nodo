@@ -505,7 +505,7 @@ void testThreeNodeProtocolJourney() {
 
   const consensus::BlockProposalResult proposal =
       consensus::BlockProposalPhase::propose(
-          candidate.block(), producer.validatorSigner->address(), round, now,
+          producer.runtime, candidate.block(), producer.validatorSigner->address(), round, now,
           *producer.validatorSigner, producer.mesh, validatorProvider);
   require(proposal.proposed(),
           "Test producer failed to broadcast its proposal.");

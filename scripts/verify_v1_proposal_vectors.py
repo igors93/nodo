@@ -259,8 +259,87 @@ def check_proposals(vectors: dict) -> int:
              and {p for p, _ in retries.values()} == heights["epoch_start"].members.keys()
              and len({value for _, value in retries.values()}) == 1,
              "one boundary value survives each distinct backup")
+    check_attachments(vectors["prevote_attachments"], heights["epoch_start"])
     check_trace(vectors["round_trace"], heights["genesis_child"])
     return len(vectors["proposals"])
+
+
+def check_attachments(cases: list[dict], height: Height) -> None:
+    """Separate the signed authorization, the PREVOTE quorum and its applicability."""
+    x = bytes.fromhex
+    accepted = {"creation_round", "previous_round"}
+    invalid_quorum = {"wrong_root", "previous_set", "retired_key",
+                      "inflated_weight", "bad_vote_signature"}
+    wrong_context = {"different_value", "different_parent", "different_parent_qc",
+                     "wrong_height", "wrong_chain", "wrong_genesis", "precommit",
+                     "nil", "different_round", "current_round", "before_creation"}
+    names = {v["name"] for v in cases}
+    v1.check(len(names) == len(cases) and names == accepted | invalid_quorum | wrong_context,
+             "PREVOTE attachment cases")
+    ids = set()
+    for row in cases:
+        name, raw = row["name"], x(row["bytes_hex"])
+        p = v1.proposal_fields(raw[8:])
+        qc, head = p["lock"], p["header"]
+        proposer = height.proposer(p["round"])
+        active, retired = height.members[proposer][1], height.before[proposer][1]
+        v1.check(p["proposer"] == proposer and active != retired
+                 and p["preimage"][-32:] == qc["id"]
+                 and verify_signature("SIGN/PROPOSAL", p["preimage"], active, p["signature"])
+                 and not verify_signature("SIGN/PROPOSAL", p["preimage"], retired, p["signature"]),
+                 f"{name}: authorization commits to the actual QC after key rotation")
+        v1.parent_certificate(head, p["parent"])
+        v1.commitments(head, p["body"])
+        v1.check(authentic(p["parent"], height.before, height.before_root)
+                 and head["parent"] == height.parent_id
+                 and authentic(qc, height.members, height.root)
+                 == bool(row["active_quorum"]) == (name not in invalid_quorum),
+                 f"{name}: independent certification by height")
+        if name == "previous_set":
+            v1.check(authentic(qc, height.before, height.before_root),
+                     "previous set really signed the attached certificate")
+        if name == "retired_key":
+            voter, time, signature = next(v for v in qc["votes"] if v[0] == proposer)
+            preimage = v1.vote_preimage(qc, voter, time)
+            v1.check(verify_signature("SIGN/VOTE", preimage, retired, signature)
+                     and not verify_signature("SIGN/VOTE", preimage, active, signature),
+                     "the retired key really signed this vote at the new height")
+        if row["other_header_hex"]:
+            other = v1.top_level(x(row["other_header_hex"]), 3)
+            v1.check(qc["block"] == other["id"] != head["id"], f"{name}: distinct target")
+            if name in {"different_parent", "different_parent_qc"}:
+                field = "parent" if name == "different_parent" else "parent_qc"
+                v1.check({k for k in head if head[k] != other[k]} == {field, "id"},
+                         f"{name}: only one parent commitment changed")
+        try:
+            height.admit(raw)
+            outcome = "ADMITTED"
+        except Fault as failure:
+            outcome = str(failure)
+        v1.check(outcome == row["outcome"] == ("ADMITTED" if name in accepted else "B_QC"),
+                 f"{name}: attachment decision")
+
+        # A detached proof can be checked without consulting a certificate,
+        # body, or the set currently responsible for subsequent heights.
+        encoded = x(row["evidence_hex"])
+        evidence = v1.top_level(encoded, 9)
+        v1.check(len(encoded) == 1459 and evidence["kind"] == 2
+                 and evidence["id"] == x(row["evidence_id_hex"])
+                 and p["preimage"] + p["signature"] in evidence["objects"],
+                 f"{name}: signed attachment available as independent evidence")
+        for signed in evidence["objects"]:
+            entry = v1.top_level(signed, 15)
+            value = entry["header"]
+            v1.check(len(signed) == 721 and value["height"] == height.height
+                     and value["chain"] == height.chain and value["genesis"] == height.genesis
+                     and value["parent"] == height.parent_id and value["set_root"] == height.root
+                     and value["proposer"] == height.proposer(value["round"])
+                     and entry["proposer"] == height.proposer(entry["round"])
+                     and verify_signature("SIGN/PROPOSAL", signed[:-64],
+                                          height.members[entry["proposer"]][1], signed[-64:]),
+                     f"{name}: historical verification of both detached headers")
+        ids.add(evidence["id"])
+    v1.check(len(ids) == len(cases), "each change to signed attachment bytes changes the proof")
 
 
 def check_trace(trace: list[dict], genesis: Height) -> None:
@@ -374,6 +453,7 @@ def main() -> None:
     check_documents()
     print(f"Decided {decided} proposals in {len(vectors['contexts'])} contexts, "
           f"{len(vectors['certificates'])} parent certificates, "
+          f"{len(vectors['prevote_attachments'])} PREVOTE attachments and proofs, "
           f"{len(vectors['round_trace'])} trace steps and "
           f"{len(vectors['limits'])} size limits.")
 
