@@ -16,14 +16,14 @@
 (*     Vote Exclusivity, and Accountable Quorum Intersection.              *)
 (***************************************************************************)
 
-EXTENDS Integers, FiniteSets
+EXTENDS NodoProposerV1
 
 CONSTANTS
-  \* @type: Set(Str);
+  \* @type: Set(Int);
   Validators,
-  \* @type: Set(Str);
+  \* @type: Set(Int);
   Byzantine,
-  \* @type: Str -> Int;
+  \* @type: Int -> Int;
   Weight,
   \* @type: Set(Str);
   ValidBlocks,
@@ -33,33 +33,33 @@ CONSTANTS
   Nil,
   \* @type: Int;
   MaxRound,
-  \* @type: Int -> Str;
-  Proposer
+  \* @type: Int -> Int;
+  Priority
 
 VARIABLES
-  \* @type: Str -> Int;
+  \* @type: Int -> Int;
   round,
-  \* @type: Str -> Str;
+  \* @type: Int -> Str;
   step,
-  \* @type: Str -> Str;
+  \* @type: Int -> Str;
   lockedValue,
-  \* @type: Str -> Int;
+  \* @type: Int -> Int;
   lockedRound,
-  \* @type: Str -> Str;
+  \* @type: Int -> Str;
   validValue,
-  \* @type: Str -> Int;
+  \* @type: Int -> Int;
   validRound,
-  \* @type: (Str, Int) -> Str;
+  \* @type: (Int, Int) -> Str;
   persistedPrevote,
-  \* @type: (Str, Int) -> Str;
+  \* @type: (Int, Int) -> Str;
   persistedPrecommit,
-  \* @type: Set([round: Int, proposer: Str, block: Str, validRound: Int]);
+  \* @type: Set([round: Int, proposer: Int, block: Str, validRound: Int]);
   proposals,
-  \* @type: Set([round: Int, voter: Str, target: Str]);
+  \* @type: Set([round: Int, voter: Int, target: Str]);
   prevotes,
-  \* @type: Set([round: Int, voter: Str, target: Str]);
+  \* @type: Set([round: Int, voter: Int, target: Str]);
   precommits,
-  \* @type: Str -> Str;
+  \* @type: Int -> Str;
   decided
 
 vars ==
@@ -74,6 +74,12 @@ Rounds == 0 .. MaxRound
 ValidRounds == {-1} \cup Rounds
 Steps == {"PROPOSE", "PREVOTE", "PRECOMMIT", "DECIDED"}
 NoneVote == "NONE"
+
+\* Configured fixture at height 4 after three unequal-weight primaries.
+FixtureWeight == <<3, 2, 2, 2>>
+FixturePriority == <<0, -3, -3, 6>>
+Order == Ranking(Weight, Priority)
+Proposer == [r \in Rounds |-> ProposerAt(Order,r)]
 
 RECURSIVE SumWeight(_)
 SumWeight(S) ==
@@ -92,6 +98,9 @@ FaultBoundHolds == (3 * ByzantineWeight) < TotalWeight
 
 ASSUME
   /\ Validators /= {}
+  /\ Validators \subseteq Nat
+  /\ DOMAIN Weight = Validators
+  /\ CanonicalPriority(Weight,Priority)
   /\ Byzantine \subseteq Validators
   /\ ValidBlocks /= {}
   /\ ValidBlocks \cap InvalidBlocks = {}

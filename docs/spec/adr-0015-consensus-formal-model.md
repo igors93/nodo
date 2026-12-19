@@ -25,8 +25,22 @@ certificates across rounds while still allowing progress after a failed round.
 model a single consensus height over a frozen validator set `Validators` with
 positive weights `Weight[v]`, total weight `W`, Byzantine subset `Byzantine`
 of total weight `B`, disjoint `ValidBlocks` and `InvalidBlocks`, an explicit
-absent-target sentinel `Nil`, bounded rounds `0 .. MaxRound` and a deterministic
-proposer function `Proposer[r]`.
+absent-target sentinel `Nil`, bounded rounds `0 .. MaxRound` and the signed
+priorities `Priority[v]` from the previous finalized state. Integer validator
+IDs in TLA+ and array positions in C++ preserve ascending raw ID order.
+Both models check for zero sum and a range of at most `2W + 1`. Each derives
+the frozen rank by counting validators with higher `Priority[v] + Weight[v]`
+or equal score and smaller ID. `Proposer[r]` selects zero-based rank
+`r mod n` for the height's `n` validators. Timeout, round skip and restart
+leave the order unchanged.
+
+The voting model uses [NodoProposerV1](NodoProposerV1.tla) for selection.
+Its [multi-height companion](NodoProposerTraceV1.tla) checks the same
+selection and the separate transition after finality. That transition
+adds each weight, subtracts the old total once from the primary, rebases
+membership by ID and normalizes against the next total as in ADR 0012.
+It takes no round or signer argument. The companion assumes that each
+change of membership or stake has already been authorized at a boundary.
 
 Each validator `u` maintains:
 
@@ -109,8 +123,10 @@ mapping on signed objects. It is one execution, not a proof. [Roadmap
 
 ## Safety invariants and progress requirement
 
-The TLC configuration selects four validators with weights `3,2,2,2`,
-one Byzantine validator of weight 2, rounds 0 through 2, two valid blocks
+The voting TLC configuration selects four validators with weights `3,2,2,2`
+and priorities `0,-3,-3,6` after the first three primaries. Validators
+4, 1 and 2 lead rounds 0 through 2 respectively. Validator 4 is Byzantine.
+The model includes two valid blocks
 and one invalid block. It lists seven invariants.
 
 - **TypeOK** limits variables to their declared domains.
@@ -137,9 +153,42 @@ temporal property for that requirement.
 ## What the tests establish
 
 [The C++ tests](../../tests/consensus/V1ConsensusFormalModelTests.cpp)
-exercise the bounded explorer and selected step-by-step traces. The
-artifact test searches the TLA+ module and configuration for expected
-names and the ADR for cross-references. It does not run TLC or Apalache.
+exercise the bounded explorer and selected step-by-step traces. They
+compare derived proposer IDs with the reference schedule across three
+heights, including failed rounds, restart and validator replacement.
+The artifact test checks names and cross-references only.
+
+The [companion module](NodoProposerTraceV1.tla) first checks the
+[generated assertions](NodoProposerVectorsV1.tla) against `Ranking` and
+`AdvancePriority`. The [generator](../../scripts/check_v1_proposers.py)
+reads weights and signed priorities from the canonical bytes and maps
+the union of both ID sets to increasing integers. This covers the 13
+small arithmetic vectors. The full-width `u64` total exceeds TLC's
+integer range and is checked in C++ and both Python engines.
+
+The [companion configuration](NodoProposerTraceV1.cfg) enables exhaustive
+TLC checks against independent expected priorities and proposer orders
+for three finalizations with rounds 0 through 9. It covers unchanged
+weights, a weight reduction requiring rescaling, a departure, a swap
+and full replacement. All paths, including consecutive failures and
+skips, must converge on the expected priorities at each height.
+The bounded run visits 155 distinct states (835 generated, zero pending).
+These checks cover schedule arithmetic, excluding state encoding and
+the voting model's safety and progress properties. The
+[native vector check](vectors-v1.md#weighted-proposer-vectors) separately
+compares the C++ model's ranking with the schedule used by admission
+and checks finalized state roots against both transition engines.
+
+To reproduce both model runs, copy the `Nodo*.tla` and `Nodo*.cfg` files
+from this directory into a temporary directory. Run the following there
+with a local TLA+ tools 1.8.0 `tla2tools.jar` verified against SHA-256
+`b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7`.
+The second command only samples the larger voting model.
+
+```text
+java -cp tla2tools.jar tlc2.TLC -workers 1 NodoProposerTraceV1
+java -cp tla2tools.jar tlc2.TLC -workers 1 -simulate num=100 -depth 10 -seed 113 NodoConsensusV1
+```
 
 `exploreModel` selects an active round, orders honest transitions and
 synchronizes round advancement. Equivalence to independent message

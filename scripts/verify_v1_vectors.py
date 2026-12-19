@@ -625,7 +625,8 @@ def genesis(r: Reader, raw: bytes) -> dict:
     rules = r.id()
     need(rules != bytes(32), "rule_set_hash is nonzero")
     minimum_stake = r.nested(142, parameter_set)
-    validators = r.nested(inner(10), validator_set)
+    frozen = r.blob(inner(10))
+    validators = validator_set(frozen)
     need(len(validators) >= 4 and all(
         status == 2 and validator == h("VALIDATOR", key)
         for validator, _, key, status in validators), "genesis validators")
@@ -666,7 +667,7 @@ def genesis(r: Reader, raw: bytes) -> dict:
     need(supply <= U64_MAX, "the complete issuance schedule fits u64")
     # Every active entry needs this much distinct live stake (ADR 0001).
     need(supply // minimum_stake <= MAX_SET, "membership bound")
-    return {"chain": chain, "rules": rules}
+    return {"chain": chain, "rules": rules, "set_root": h("VALSET", top(10, frozen))}
 
 
 def state_value(domain: int, key: bytes, raw: bytes) -> tuple[bytes, ...]:
@@ -908,6 +909,48 @@ def check(condition: bool, what: str) -> None:
         raise SystemExit(f"V1 vector mismatch: {what}")
 
 
+def verify_proposal_signers(objects: dict, vectors: dict) -> None:
+    """Bind the complete proposal, compact proof and conflict to genesis slots."""
+    def encoded(name):
+        return bytes.fromhex(objects["vectors"][name]["bytes_hex"])
+
+    members = encoded("validator_set")
+    order = sorted(top_level(members, 10), key=lambda m: (-m[1], m[0]))
+    root = h("VALSET", members)
+    genesis_hash = h("GENESIS", encoded("genesis"))
+    check(root == top_level(encoded("genesis"), 1)["set_root"], "genesis validator set")
+    key = bytes.fromhex(objects["proposal_signer_public_key_hex"])
+
+    def verify_header(signed: bytes):
+        fields = top_level(signed, 15)
+        head = fields["header"]
+        signer = order[fields["round"] % len(order)]
+        check(head["height"] == 1 and head["set_root"] == root
+              and head["genesis"] == head["parent"] == genesis_hash
+              and head["proposer"] == order[head["round"] % len(order)][0]
+              and fields["proposer"] == signer[0] and key == signer[2]
+              and verify_domain("SIGN/PROPOSAL", signed[:-64], key, signed[-64:]),
+              "genesis proposer, creator and signature")
+
+    proposal = top_level(encoded("proposal"), 7)
+    compact = encoded("signed_proposal_header")
+    check(proposal["header"] == top_level(encoded("header"), 3)
+          and compact == proposal["preimage"] + proposal["signature"]
+          and proposal["signature"].hex() == objects["signatures_hex"]["proposal"],
+          "one signed header in kinds 3, 7 and 15")
+    verify_header(compact)
+    for v in vectors["double_proposal_evidence"]:
+        proof = top_level(bytes.fromhex(v["bytes_hex"]), 9)
+        check(proof["id"].hex() == v["id_hex"] and compact in proof["objects"],
+              "double-proposal evidence ID and signed header")
+        for signed in proof["objects"]:
+            verify_header(signed)
+    signatures = [v for v in vectors["signatures"] if v["name"] == "proposal"]
+    check(len(signatures) == 1 and signatures[0]["public_key_hex"] == key.hex()
+          and signatures[0]["preimage_hex"] + signatures[0]["signature_hex"]
+          == compact.hex(), "proposal signing fixture")
+
+
 def verify_files(objects: dict, vectors: dict) -> list[tuple[str, bytes]]:
     """Checks both files; returns every valid (schema, bytes) pair."""
     x = bytes.fromhex
@@ -966,14 +1009,8 @@ def verify_files(objects: dict, vectors: dict) -> list[tuple[str, bytes]]:
     for v in vectors["system_records"]:
         check(h("RECORD", x(v["record_hex"])).hex() == v["record_id_hex"],
               f"system record {v['name']}")
+    verify_proposal_signers(objects, vectors)
     signer = x(objects["signer_public_key_hex"])
-    for v in vectors["double_proposal_evidence"]:
-        raw = x(v["bytes_hex"])
-        check(h("EVIDENCE", raw).hex() == v["id_hex"], "double-proposal evidence ID")
-        r = Reader(raw[9:])
-        for signed_header in (r.blob(CAPS[15]), r.blob(CAPS[15])):
-            check(verify_domain("SIGN/PROPOSAL", signed_header[:-64], signer,
-                                signed_header[-64:]), "double-proposal evidence signature")
     for v in vectors["network_messages"]:
         raw, payload = x(v["envelope_hex"]), x(v["payload_hex"])
         check(h("NET-PAYLOAD", payload).hex() == v["payload_hash_hex"]

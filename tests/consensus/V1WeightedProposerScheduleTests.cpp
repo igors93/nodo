@@ -177,6 +177,68 @@ void testScalingAndUnchangedBoundary() {
           "large old priorities must scale and center under the new weight");
 }
 
+void testRestoreAndRepeatedTimeouts() {
+  const auto members = validators({1, 3, 1, 1});
+  const auto root = filled(0xaa);
+  const std::vector<Schedule::Priority> pre{1, -3, 1, 1};
+  auto resumed = Schedule::restore(2, 1, root, members, pre);
+  auto direct = Schedule::create(2, root, members);
+  require(resumed && direct && direct->finalize(1, 0, filled(2)) &&
+              direct->stateValueBytes() == resumed->stateValueBytes(),
+          "a restored schedule must match uninterrupted finalization");
+  const auto before = resumed->stateValueBytes();
+  const std::array<unsigned char, 4> expected{1, 3, 4, 2};
+  for (std::uint64_t r = 0; r < 31; ++r) {
+    require(resumed->proposer(2, r) == filled(expected[r % 4]) &&
+                !resumed->finalize(2, r, filled(expected[(r + 1) % 4])) &&
+                resumed->stateValueBytes() == before,
+            "failed or unauthorized rounds leave the frozen order untouched");
+  }
+  const Schedule::NextSet rotation{filled(0xbb), members};
+  const auto last = std::numeric_limits<std::uint64_t>::max();
+  require(resumed->finalize(2, last, filled(2), rotation) &&
+              direct->finalize(2, 0, filled(1), rotation) &&
+              resumed->stateValueBytes() == direct->stateValueBytes() &&
+              resumed->proposer(3, 0) == filled(2) &&
+              !resumed->finalize(2, last, filled(2), rotation),
+          "key rotation preserves credit and every height advances once");
+
+  const auto high = std::numeric_limits<Schedule::Priority>::max();
+  const auto low = std::numeric_limits<Schedule::Priority>::min();
+  require(!Schedule::restore(2, 0, root, members, pre) &&
+              !Schedule::restore(2, last, root, members, pre) &&
+              !Schedule::restore(2, 1, root, members, {1, 0, 0, 0}) &&
+              !Schedule::restore(2, 1, root, members, {7, -7, 0, 0}) &&
+              !Schedule::select(members, {low, high, 1, 0}, 0) &&
+              !Schedule::select(members, {low, low, low, low}, 0) &&
+              !Schedule::select(members, {0, 0}, 0) &&
+              !Schedule::select(validators({0, 1, 1, 1}), pre, 0),
+          "invalid checkpoints and arithmetic extremes must fail closed");
+}
+
+void testMaximumSetFallback() {
+  std::vector<Schedule::Validator> members;
+  for (std::size_t i = 1; i <= Schedule::kMaxValidators; ++i) {
+    Schedule::Digest id{};
+    id[30] = static_cast<unsigned char>(i >> 8);
+    id[31] = static_cast<unsigned char>(i);
+    members.push_back({id, 1});
+  }
+  auto state = Schedule::create(1440, filled(0xaa), members);
+  require(state.has_value(), "maximum frozen set must fit");
+  for (std::size_t i = 0; i < 2 * members.size(); ++i) {
+    require(state->proposer(1, i) == members[i % members.size()].id,
+            "ties use all 32 unsigned bytes through repeated timeouts");
+  }
+  auto backup = *state;
+  const auto last = std::numeric_limits<std::uint64_t>::max();
+  require(state->finalize(1, 0, members.front().id) &&
+              backup.finalize(1, last, members[last % members.size()].id) &&
+              state->stateValueBytes() == backup.stateValueBytes() &&
+              backup.proposer(2, 0) == members[1].id,
+          "late maximum-set finality must debit the primary exactly once");
+}
+
 void testSingleSurvivorStillChangesState() {
   auto schedule = Schedule::create(1, filled(0xaa), validators({1, 1, 1, 1}));
   require(schedule.has_value(), "four validators are required at genesis");
@@ -227,6 +289,8 @@ int main() {
     testEpochRebaseAndInvalidTransitions();
     testSplittingDoesNotIncreaseAggregatePrimaryWeight();
     testScalingAndUnchangedBoundary();
+    testRestoreAndRepeatedTimeouts();
+    testMaximumSetFallback();
     testSingleSurvivorStillChangesState();
     testStableWeightQuotasAcrossManySets();
     std::cout << "V1 weighted proposer schedule tests passed.\n";

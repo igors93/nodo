@@ -68,17 +68,20 @@ void testHashesAndIdentities(const VectorFile &file) {
   }
 }
 
+Bytes objectBytes(const std::string &objects, const std::string &name) {
+  const std::size_t entry = objects.find("\"" + name + "\": {");
+  require(entry != std::string::npos, "missing object vector " + name);
+  const std::string field = "\"bytes_hex\": \"";
+  const std::size_t start = objects.find(field, entry) + field.size();
+  return nodo::crypto::hexDecode(
+      objects.substr(start, objects.find('"', start) - start));
+}
+
 void testObjectIds(const VectorFile &file) {
-  // The object bytes live in the older file; take them by name.
   const std::string objects = readSpecFile("v1-object-vectors.json");
   for (const Record &v : file.section("object_ids", 15)) {
     const std::string &name = v.text("object");
-    const std::size_t entry = objects.find("\"" + name + "\": {");
-    require(entry != std::string::npos, "missing object vector " + name);
-    const std::string field = "\"bytes_hex\": \"";
-    const std::size_t start = objects.find(field, entry) + field.size();
-    const Bytes raw = nodo::crypto::hexDecode(
-        objects.substr(start, objects.find('"', start) - start));
+    const Bytes raw = objectBytes(objects, name);
     require(Primitives::hex(Primitives::hash(
                 v.text("domain"),
                 Codec::encodeTopLevel(Codec::decodeTopLevel(raw)))) ==
@@ -188,19 +191,21 @@ void testInvalidInputs(const VectorFile &file) {
 void testMaximumBodyEquivocation(const VectorFile &file) {
   using Kind = Primitives::Kind;
   using Stage = Codec::PipelineStage;
+  const auto published = Codec::decodeValidatorSet(
+      objectBytes(readSpecFile("v1-object-vectors.json"), "validator_set"));
+  for (const Record &v : file.section("double_proposal_evidence", 1)) {
+    const auto raw = v.bytes("bytes_hex");
+    const auto proof = Codec::decodeEvidence(raw);
+    require(Primitives::hex(Codec::hashEvidence(proof)) == v.text("id_hex") &&
+                Codec::verifyCanonicalObjectForStage(Stage::SYNC, raw, always(published)),
+            "published double-proposal proof must verify on sync");
+  }
+
   Codec::PrivateKeyBytes secret{};
   secret.fill(1);
   const auto key = Codec::deriveEd25519PublicKey(secret);
   const auto proposer = Codec::deriveValidatorId(key);
   const Codec::ValidatorSet validators{{{proposer, {}, key, 100, 2}}};
-
-  for (const Record &v : file.section("double_proposal_evidence", 1)) {
-    const auto raw = v.bytes("bytes_hex");
-    const auto proof = Codec::decodeEvidence(raw);
-    require(Primitives::hex(Codec::hashEvidence(proof)) == v.text("id_hex") &&
-                Codec::verifyCanonicalObjectForStage(Stage::SYNC, raw, always(validators)),
-            "published double-proposal proof must verify on sync");
-  }
 
   const auto maxBodySize = Primitives::maxObjectBytes(Kind::BLOCK_BODY);
   // 20 framing bytes, two nested digest records (105 bytes each) and 250

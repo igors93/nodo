@@ -1,6 +1,7 @@
 #ifndef NODO_CONSENSUS_V1_PROPOSAL_ADMISSION_HPP
 #define NODO_CONSENSUS_V1_PROPOSAL_ADMISSION_HPP
 
+#include "consensus/V1WeightedProposerSchedule.hpp"
 #include "serialization/V1CanonicalCodec.hpp"
 
 #include <cstddef>
@@ -79,12 +80,12 @@ private:
 
   explicit V1ProposalAdmission(Context context);
 
-  std::optional<Digest> scheduledProposer(std::uint64_t round) const;
   // The certificate, if it is an authentic PRECOMMIT quorum for the parent.
   std::optional<ParentCertificate>
   authenticateParent(const Codec::QuorumCertificate &qc);
 
   Context m_context;
+  std::optional<V1WeightedProposerSchedule> m_schedule;
   std::uint64_t m_height = 1;
   Digest m_parentId{};
   Digest m_parentSetRoot{};

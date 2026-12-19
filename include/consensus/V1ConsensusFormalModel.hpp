@@ -78,11 +78,13 @@ public:
   struct ValidatorSpec {
     std::uint64_t weight{0};
     bool byzantine{false};
+    __int128 priority{0};
   };
 
   struct ModelConfig {
+    // Model indices stand for raw validator IDs in increasing byte order.
     std::vector<ValidatorSpec> validators{};
-    std::vector<std::size_t> roundProposers{};
+    std::uint8_t roundCount{0};
     UnlockRule unlockRule{UnlockRule::V1_HIGHER_PREVOTE_QC};
     ReproposalRule reproposalRule{ReproposalRule::V1_REPROPOSE_VALID_VALUE};
     PersistenceRule persistenceRule{
@@ -123,7 +125,19 @@ public:
     std::vector<ValidatorState> validators{};
     std::vector<Proposal> proposals{};
 
+    std::optional<std::size_t> proposer(std::uint64_t round) const noexcept {
+      if (validators.empty() || validators.size() > kMaxValidators) {
+        return std::nullopt;
+      }
+      return ranking[round % validators.size()];
+    }
+
     bool operator==(const State &) const = default;
+
+  private:
+    // Frozen on entry to this height, also across timeouts and restarts.
+    friend class V1ConsensusFormalModel;
+    std::array<std::size_t, kMaxValidators> ranking{};
   };
 
   struct ExplorationReport {

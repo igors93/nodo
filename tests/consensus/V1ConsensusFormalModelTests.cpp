@@ -1,6 +1,7 @@
 #include "../common/SpecFile.hpp"
 #include "../common/TestFramework.hpp"
 #include "consensus/V1ConsensusFormalModel.hpp"
+#include "consensus/V1WeightedProposerSchedule.hpp"
 
 #include <cstdint>
 #include <exception>
@@ -47,7 +48,7 @@ void testQuorumAndConfigurationBoundaries() {
           "empty model configuration must be rejected");
 
   invalid.validators = {{0, false}, {2, false}};
-  invalid.roundProposers = {0};
+  invalid.roundCount = 1;
   require(!V1ConsensusFormalModel::isConfigValid(invalid),
           "zero-weight validator must be rejected");
 
@@ -57,9 +58,68 @@ void testQuorumAndConfigurationBoundaries() {
           "weight sum overflow must be rejected");
 
   invalid.validators = {{2, false}, {2, false}};
-  invalid.roundProposers = {2};
+  invalid.roundCount = V1ConsensusFormalModel::kMaxRounds + 1;
   require(!V1ConsensusFormalModel::isConfigValid(invalid),
-          "out-of-range proposer index must be rejected");
+          "out-of-range round bound must be rejected");
+  invalid.roundCount = 1;
+  invalid.validators.front().priority = 1;
+  require(!V1ConsensusFormalModel::initialState(invalid),
+          "priorities must sum to zero");
+  invalid.validators = {{2, false, 5}, {2, false, -5}};
+  require(!V1ConsensusFormalModel::initialState(invalid),
+          "a zero-sum vector can still exceed the normalized range");
+  invalid.validators.front().priority = std::numeric_limits<__int128>::min();
+  require(!V1ConsensusFormalModel::initialState(invalid),
+          "invalid priority cannot overflow score arithmetic");
+}
+
+void testDerivedProposerOrder() {
+  using Schedule = nodo::consensus::V1WeightedProposerSchedule;
+  auto id = [](unsigned char byte) {
+    Schedule::Digest digest{};
+    digest.fill(byte);
+    return digest;
+  };
+  auto schedule = Schedule::create(
+      2, id(0xaa), {{id(1), 1}, {id(2), 3}, {id(3), 1}, {id(4), 1}});
+  require(schedule.has_value(), "ADR 0012 reference set");
+  ModelConfig config{};
+  config.validators = {{1, false}, {3, false}, {1, false}, {1, false}};
+  config.roundCount = 4;
+  auto compare = [&](std::uint64_t height, unsigned char lastId) {
+    auto state = V1ConsensusFormalModel::initialState(config);
+    require(state.has_value(), "model must accept normalized priorities");
+    for (std::uint64_t round = 0; round < 12; ++round) {
+      const auto slot = state->proposer(round);
+      require(slot && *slot < 4 &&
+                  schedule->proposer(height, round) ==
+                      id(*slot == 3 ? lastId : static_cast<unsigned char>(*slot + 1)),
+              "derived rank must agree for all wraparound rounds");
+    }
+    return *state;
+  };
+  auto state = compare(1, 4);
+  require(!V1ConsensusFormalModel::honestPropose(state, config, 0,
+                                                  BlockId::VALID_B1),
+          "a non-primary cannot propose at round zero");
+  for (std::uint8_t r = 0; r < 3; ++r) {
+    require(V1ConsensusFormalModel::honestPrevoteTimeout(state, config, 0) &&
+                V1ConsensusFormalModel::honestPrecommitNil(state, config, 0) &&
+                V1ConsensusFormalModel::honestAdvanceRound(state, config, 0, r + 1) &&
+                V1ConsensusFormalModel::honestCrashRestart(state, config, 0) &&
+                state.proposer(0) == 1 && state.proposer(3) == 3,
+            "timeouts, nil rounds and restarts must preserve the ranking");
+  }
+  require(schedule->finalize(1, 3, id(4)), "late signer");
+  config.validators = {{1, false, 1}, {3, false, -3}, {1, false, 1},
+                       {1, false, 1}};
+  compare(2, 4);
+  Schedule::NextSet next{id(0xbb), {{id(1), 1}, {id(2), 3},
+                                    {id(3), 1}, {id(5), 1}}};
+  require(schedule->finalize(2, 0, id(1), next), "boundary signer");
+  config.validators = {{1, false, -1}, {3, false, 3}, {1, false, 5},
+                       {1, false, -7}};
+  compare(3, 5);
 }
 
 void testExhaustiveV1SafetyValidityAndLiveness() {
@@ -67,12 +127,12 @@ void testExhaustiveV1SafetyValidityAndLiveness() {
   // (W = 9, B = 2, Q = 7, MinIntersection = 5, 3B = 6 < 9).
   ModelConfig weightedConfig{};
   weightedConfig.validators = {
-      {3, false},
-      {2, false},
-      {2, false},
-      {2, true},
+      {3, false, 0},
+      {2, false, -3},
+      {2, false, -3},
+      {2, true, 6},
   };
-  weightedConfig.roundProposers = {3, 0, 1};
+  weightedConfig.roundCount = 3;
 
   const auto weightedReport =
       V1ConsensusFormalModel::exploreModel(weightedConfig);
@@ -98,12 +158,12 @@ void testExhaustiveV1SafetyValidityAndLiveness() {
   // Q = 3).
   ModelConfig equalWeightConfig{};
   equalWeightConfig.validators = {
-      {1, false},
-      {1, false},
-      {1, false},
-      {1, true},
+      {1, false, -1},
+      {1, false, -1},
+      {1, false, -1},
+      {1, true, 3},
   };
-  equalWeightConfig.roundProposers = {3, 0, 1};
+  equalWeightConfig.roundCount = 3;
   const auto equalReport =
       V1ConsensusFormalModel::exploreModel(equalWeightConfig);
   require(equalReport.configValid && equalReport.faultBoundHolds &&
@@ -117,13 +177,13 @@ void testExhaustiveV1SafetyValidityAndLiveness() {
   // Byzantine weight 2 is split across two identities (W = 8, B = 2, Q = 6).
   ModelConfig splitByzantineConfig{};
   splitByzantineConfig.validators = {
-      {2, false},
-      {2, false},
-      {2, false},
-      {1, true},
-      {1, true},
+      {2, false, -2},
+      {2, false, -2},
+      {2, false, -2},
+      {1, true, 3},
+      {1, true, 3},
   };
-  splitByzantineConfig.roundProposers = {3, 4, 0};
+  splitByzantineConfig.roundCount = 3;
   splitByzantineConfig.enableInvalidBlockProposals = false;
   const auto splitReport =
       V1ConsensusFormalModel::exploreModel(splitByzantineConfig);
@@ -139,12 +199,12 @@ void testStepByStepHigherPrevoteQcUnlockAndReproposal() {
   // W = 7 (v0=2, v1=2, v2=2 honest; v3=1 Byzantine), Q = 5.
   ModelConfig config{};
   config.validators = {
-      {2, false},
-      {2, false},
-      {2, false},
-      {1, true},
+      {2, false, 1},
+      {2, false, -1},
+      {2, false, -1},
+      {1, true, 1},
   };
-  config.roundProposers = {0, 3, 1};
+  config.roundCount = 3;
 
   auto stateOpt = V1ConsensusFormalModel::initialState(config);
   require(stateOpt.has_value(), "initial state must construct");
@@ -291,12 +351,12 @@ void testCounterexamplesForRoadmap41And42AndUnsafeUnlock() {
   // when honest validators hold split locks from unfinalized PREVOTE QCs.
   ModelConfig legacyUnlockConfig{};
   legacyUnlockConfig.validators = {
-      {2, false},
-      {2, false},
-      {2, false},
-      {1, true},
+      {2, false, 1},
+      {2, false, -1},
+      {2, false, -1},
+      {1, true, 1},
   };
-  legacyUnlockConfig.roundProposers = {0, 3, 1};
+  legacyUnlockConfig.roundCount = 3;
   legacyUnlockConfig.unlockRule = UnlockRule::LEGACY_PRECOMMIT_QC_ONLY;
   legacyUnlockConfig.enableInvalidBlockProposals = false;
   legacyUnlockConfig.enableCrashRecovery = false;
@@ -320,7 +380,7 @@ void testCounterexamplesForRoadmap41And42AndUnsafeUnlock() {
       {2, false},
       {2, true},
   };
-  legacyReproposeConfig.roundProposers = {0, 1};
+  legacyReproposeConfig.roundCount = 2;
   legacyReproposeConfig.reproposalRule =
       ReproposalRule::LEGACY_FRESH_BLOCK_ONLY;
   legacyReproposeConfig.enableInvalidBlockProposals = false;
@@ -344,7 +404,7 @@ void testCounterexamplesForRoadmap41And42AndUnsafeUnlock() {
       {2, false},
       {2, true},
   };
-  legacyPersistConfig.roundProposers = {0, 1};
+  legacyPersistConfig.roundCount = 2;
   legacyPersistConfig.persistenceRule =
       PersistenceRule::LEGACY_NIL_PERSIST_AFTER_BROADCAST;
   legacyPersistConfig.enableInvalidBlockProposals = false;
@@ -389,12 +449,12 @@ void testCounterexamplesForRoadmap41And42AndUnsafeUnlock() {
   // and Agreement under 3B < W.
   ModelConfig unsafeUnlockConfig{};
   unsafeUnlockConfig.validators = {
-      {3, false},
-      {2, false},
-      {2, false},
-      {2, true},
+      {3, false, 1},
+      {2, false, -1},
+      {2, false, -1},
+      {2, true, 1},
   };
-  unsafeUnlockConfig.roundProposers = {0, 3};
+  unsafeUnlockConfig.roundCount = 2;
   unsafeUnlockConfig.unlockRule =
       UnlockRule::UNSAFE_UNCONDITIONAL_HIGHER_ROUND;
   unsafeUnlockConfig.enableInvalidBlockProposals = false;
@@ -416,7 +476,7 @@ void testCounterexamplesForRoadmap41And42AndUnsafeUnlock() {
       {2, false},
       {3, true},
   };
-  overFaultBoundConfig.roundProposers = {2, 2};
+  overFaultBoundConfig.roundCount = 4;
   require(!V1ConsensusFormalModel::faultBoundHolds(7, 3),
           "3B = 9 >= W = 7 must violate the fault bound");
 
@@ -443,34 +503,35 @@ void testCounterexamplesForRoadmap41And42AndUnsafeUnlock() {
                                                  0, BlockId::VALID_B1),
           "round 0 PRECOMMIT QC for VALID_B1 must form");
 
+  // The Byzantine ID's next slot is round 3, after one whole cycle.
   require(
       V1ConsensusFormalModel::honestAdvanceRound(byzState, overFaultBoundConfig,
-                                                 0, 1) &&
+                                                 0, 3) &&
           V1ConsensusFormalModel::honestAdvanceRound(
-              byzState, overFaultBoundConfig, 1, 1) &&
+              byzState, overFaultBoundConfig, 1, 3) &&
           V1ConsensusFormalModel::byzantinePropose(
-              byzState, overFaultBoundConfig, 2, 1, BlockId::VALID_B2, -1) &&
+              byzState, overFaultBoundConfig, 2, 3, BlockId::VALID_B2, -1) &&
           V1ConsensusFormalModel::honestPrevoteProposal(
               byzState, overFaultBoundConfig, 0,
-              Proposal{1, 2, BlockId::VALID_B2, -1}) &&
+              Proposal{3, 2, BlockId::VALID_B2, -1}) &&
           V1ConsensusFormalModel::honestPrevoteProposal(
               byzState, overFaultBoundConfig, 1,
-              Proposal{1, 2, BlockId::VALID_B2, -1}) &&
+              Proposal{3, 2, BlockId::VALID_B2, -1}) &&
           V1ConsensusFormalModel::byzantineVote(byzState, overFaultBoundConfig,
-                                                2, 1, false,
+                                                2, 3, false,
                                                 BlockId::VALID_B2) &&
           V1ConsensusFormalModel::honestPrecommitNil(
               byzState, overFaultBoundConfig, 0) &&
           V1ConsensusFormalModel::honestLockAndPrecommit(
               byzState, overFaultBoundConfig, 1, BlockId::VALID_B2) &&
           V1ConsensusFormalModel::byzantineVote(byzState, overFaultBoundConfig,
-                                                2, 1, true, BlockId::VALID_B2),
-      "partition 2 (v1 + v2) certifies VALID_B2 in round 1");
+                                                2, 3, true, BlockId::VALID_B2),
+      "partition 2 (v1 + v2) certifies VALID_B2 in round 3");
   require(V1ConsensusFormalModel::hasPrecommitQc(byzState, overFaultBoundConfig,
-                                                 1, BlockId::VALID_B2),
-          "round 1 PRECOMMIT QC for VALID_B2 must form when 3B >= W");
+                                                 3, BlockId::VALID_B2),
+          "round 3 PRECOMMIT QC for VALID_B2 must form when 3B >= W");
   require(V1ConsensusFormalModel::conflictingPrecommitIntersectionWeight(
-              byzState, overFaultBoundConfig, 0, BlockId::VALID_B1, 1,
+              byzState, overFaultBoundConfig, 0, BlockId::VALID_B1, 3,
               BlockId::VALID_B2) == 3 &&
               V1ConsensusFormalModel::minimumQuorumIntersection(7, 5) == 3,
           "conflicting PRECOMMIT QCs must intersect in >= 2Q - W slashable "
@@ -489,6 +550,8 @@ void testTlaSpecificationArtifactsPresent() {
 
   for (const std::string_view token : {
            "MODULE NodoConsensusV1",
+           "Order == Ranking(Weight, Priority)",
+           "ProposerAt(Order,r)",
            "QuorumWeight == TotalWeight - ((TotalWeight - 1) \\div 3)",
            "CanHonestPrevoteBlock(u, p)",
            "HonestPropose(u, r, b)",
@@ -532,6 +595,7 @@ void testTlaSpecificationArtifactsPresent() {
 int main() {
   try {
     testQuorumAndConfigurationBoundaries();
+    testDerivedProposerOrder();
     testExhaustiveV1SafetyValidityAndLiveness();
     testStepByStepHigherPrevoteQcUnlockAndReproposal();
     testCounterexamplesForRoadmap41And42AndUnsafeUnlock();

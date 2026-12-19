@@ -41,13 +41,6 @@ void appendI128(std::vector<unsigned char> &bytes, Priority value) {
 
 } // namespace
 
-V1WeightedProposerSchedule::V1WeightedProposerSchedule(
-    std::uint64_t epochLengthBlocks, const Digest &root,
-    const std::vector<Validator> &validators, std::uint64_t totalWeight)
-    : m_epochLengthBlocks(epochLengthBlocks), m_setRoot(root),
-      m_totalWeight(totalWeight), m_validators(validators),
-      m_priorities(validators.size(), 0) {}
-
 bool V1WeightedProposerSchedule::validSet(
     const std::vector<Validator> &validators,
     std::uint64_t &totalWeight) {
@@ -72,30 +65,70 @@ std::optional<V1WeightedProposerSchedule>
 V1WeightedProposerSchedule::create(
     std::uint64_t epochLengthBlocks, const Digest &genesisSetRoot,
     const std::vector<Validator> &genesisValidators) {
-  std::uint64_t totalWeight = 0;
-  if (epochLengthBlocks == 0 || genesisValidators.size() < 4 ||
-      !validSet(genesisValidators, totalWeight)) {
+  if (genesisValidators.size() > kMaxValidators) {
     return std::nullopt;
   }
-  return V1WeightedProposerSchedule(epochLengthBlocks, genesisSetRoot,
-                                    genesisValidators, totalWeight);
+  return restore(epochLengthBlocks, 0, genesisSetRoot, genesisValidators,
+                 std::vector<Priority>(genesisValidators.size(), 0));
+}
+
+std::optional<V1WeightedProposerSchedule>
+V1WeightedProposerSchedule::restore(
+    std::uint64_t epochLengthBlocks, std::uint64_t lastFinalizedHeight,
+    const Digest &setRoot, const std::vector<Validator> &validators,
+    const std::vector<Priority> &priorities) {
+  V1WeightedProposerSchedule state;
+  if (epochLengthBlocks == 0 ||
+      lastFinalizedHeight == std::numeric_limits<std::uint64_t>::max() ||
+      !validSet(validators, state.m_totalWeight) ||
+      validators.size() != priorities.size() ||
+      (lastFinalizedHeight == 0 &&
+       (validators.size() < 4 ||
+        std::any_of(priorities.begin(), priorities.end(),
+                    [](Priority value) { return value != 0; })))) {
+    return std::nullopt;
+  }
+  auto ranked = rank(validators, priorities, state.m_totalWeight);
+  if (!ranked) {
+    return std::nullopt;
+  }
+  state.m_epochLengthBlocks = epochLengthBlocks;
+  state.m_nextHeight = lastFinalizedHeight + 1;
+  state.m_setRoot = setRoot;
+  state.m_validators = validators;
+  state.m_priorities = priorities;
+  state.m_ranking = std::move(*ranked);
+  return state;
 }
 
 std::optional<V1WeightedProposerSchedule::Ranking>
 V1WeightedProposerSchedule::rank(const std::vector<Validator> &validators,
-                                 const std::vector<Priority> &priorities) {
-  if (validators.empty() || validators.size() != priorities.size()) {
+                                 const std::vector<Priority> &priorities,
+                                 std::uint64_t totalWeight) {
+  if (validators.size() != priorities.size()) {
     return std::nullopt;
   }
+  const auto [low, high] =
+      std::minmax_element(priorities.begin(), priorities.end());
+  Priority range = 0;
+  if (!subtract(*high, *low, range) ||
+      range > 2 * static_cast<Priority>(totalWeight) + 1) {
+    return std::nullopt;
+  }
+  Priority sum = 0;
   Ranking result;
   result.scores.reserve(validators.size());
   for (std::size_t i = 0; i < validators.size(); ++i) {
     Priority score = 0;
-    if (!add(priorities[i], static_cast<Priority>(validators[i].weight),
+    if (!add(sum, priorities[i], sum) ||
+        !add(priorities[i], static_cast<Priority>(validators[i].weight),
              score)) {
       return std::nullopt;
     }
     result.scores.push_back(score);
+  }
+  if (sum != 0) {
+    return std::nullopt;
   }
   result.order.resize(validators.size());
   std::iota(result.order.begin(), result.order.end(), 0);
@@ -113,7 +146,11 @@ std::optional<V1WeightedProposerSchedule::Digest>
 V1WeightedProposerSchedule::select(const std::vector<Validator> &validators,
                                    const std::vector<Priority> &priorities,
                                    std::uint64_t round) {
-  const auto ranked = rank(validators, priorities);
+  std::uint64_t totalWeight = 0;
+  if (!validSet(validators, totalWeight)) {
+    return std::nullopt;
+  }
+  const auto ranked = rank(validators, priorities, totalWeight);
   if (!ranked) {
     return std::nullopt;
   }
@@ -126,7 +163,7 @@ V1WeightedProposerSchedule::proposer(std::uint64_t height,
   if (height != m_nextHeight) {
     return std::nullopt;
   }
-  return select(m_validators, m_priorities, round);
+  return m_validators[m_ranking.order[round % m_ranking.order.size()]].id;
 }
 
 bool V1WeightedProposerSchedule::rebase(
@@ -164,7 +201,7 @@ bool V1WeightedProposerSchedule::rebase(
     }
   }
 
-  return normalize(result, newWeight);
+  return true;
 }
 
 bool V1WeightedProposerSchedule::normalize(
@@ -232,47 +269,42 @@ bool V1WeightedProposerSchedule::finalize(
       (nextSet && height % m_epochLengthBlocks != 0)) {
     return false;
   }
-  std::uint64_t nextWeight = 0;
+  std::uint64_t nextWeight = m_totalWeight;
   if (nextSet && !validSet(nextSet->validators, nextWeight)) {
     return false;
   }
-  std::vector<Validator> nextValidators;
-  if (nextSet) {
-    nextValidators = nextSet->validators;
-  }
-  const auto ranked = rank(m_validators, m_priorities);
-  if (!ranked || signedProposer !=
-                     m_validators[ranked->order[round % ranked->order.size()]]
-                         .id) {
+  if (proposer(height, round) != signedProposer) {
     return false;
   }
-  std::vector<Priority> nextPriorities = ranked->scores;
-  const std::size_t primary = ranked->order.front();
+  std::vector<Priority> nextPriorities = m_ranking.scores;
+  const std::size_t primary = m_ranking.order.front();
   if (!subtract(nextPriorities[primary],
                 static_cast<Priority>(m_totalWeight),
                 nextPriorities[primary])) {
     return false;
   }
-  if (nextSet) {
-    if (nextSet->validators != m_validators) {
-      std::vector<Priority> rebased;
-      if (!rebase(m_validators, nextPriorities, nextSet->validators, nextWeight,
-                  rebased)) {
-        return false;
-      }
-      nextPriorities = std::move(rebased);
-    } else if (!normalize(nextPriorities, nextWeight)) {
+  const auto &members = nextSet ? nextSet->validators : m_validators;
+  if (nextSet && members != m_validators) {
+    std::vector<Priority> rebased;
+    if (!rebase(m_validators, nextPriorities, members, nextWeight, rebased)) {
       return false;
     }
-  } else if (!normalize(nextPriorities, m_totalWeight)) {
+    nextPriorities = std::move(rebased);
+  }
+  if (!normalize(nextPriorities, nextWeight)) {
     return false;
   }
-  m_priorities = std::move(nextPriorities);
+  auto ranked = rank(members, nextPriorities, nextWeight);
+  if (!ranked) {
+    return false;
+  }
   if (nextSet) {
-    m_validators = std::move(nextValidators);
+    m_validators = members;
     m_setRoot = nextSet->root;
     m_totalWeight = nextWeight;
   }
+  m_priorities = std::move(nextPriorities);
+  m_ranking = std::move(*ranked);
   ++m_nextHeight;
   return true;
 }

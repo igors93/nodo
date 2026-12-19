@@ -20,7 +20,7 @@ from .state import (
     schedule,
     set_bytes,
 )
-from .wire import ZERO, checked, digest, obj, require, u8, u64
+from .wire import U64_MAX, ZERO, checked, digest, obj, require, u8, u64
 
 
 def jail(v, until):
@@ -230,16 +230,70 @@ def select(ledger, observed):
         ledger.record(3, digest("VALIDATOR-SET"), None, set_pair=pair)
 
 
-def priorities(old, vector, new):
-    """ADR 0012 updates the primary once, irrespective of the successful round."""
+def _weights(members):
+    require(members, "SUPPLY")
+    require(len(members) <= 9619, "SIZE")
+    total = 0
+    for vid, member in members.items():
+        require(isinstance(vid, bytes) and len(vid) == 32, "SUPPLY")
+        require(type(member.weight) is int and member.weight > 0, "SUPPLY")
+        total = checked(total + member.weight)
+    return total
+
+
+class Ranking:
+    """An immutable sequence of scores for one height, indexed by round."""
+
+    def __init__(self, members, vector):
+        self.total = _weights(members)
+        require(vector.keys() == members.keys(), "SUPPLY")
+        entries = []
+        for vid in sorted(members):
+            credit = vector[vid]
+            require(type(credit) is int and -(1 << 127) <= credit < 1 << 127, "SUPPLY")
+            entries.append((vid, credit + members[vid].weight))
+        require(
+            sum(vector.values()) == 0
+            and max(vector.values()) - min(vector.values()) <= 2 * self.total + 1,
+            "SUPPLY",
+        )
+        # Python's stable descending sort preserves raw ID order on ties.
+        self.ranked = tuple(sorted(entries, key=lambda pair: pair[1], reverse=True))
+
+    def at(self, number):
+        require(type(number) is int and 0 <= number <= U64_MAX, "B_ENCODING")
+        return self.ranked[number % len(self.ranked)][0]
+
+    def check(self, proposal):
+        created, creator, current, signer = proposal
+        pair = self.at(created).hex(), self.at(current).hex()
+        require(created <= current, "B_ENCODING")
+        require(pair == (creator, signer), "B_PROPOSER")
+
+    def advance(self, new):
+        scores = dict(self.ranked)
+        scores[self.at(0)] -= self.total
+        return _rebase(scores, new)
+
+
+def proposer_order(active, priority):
+    return [k for k, _ in Ranking(active, priority).ranked]
+
+
+def proposer_at(active, priority, round_number):
+    return Ranking(active, priority).at(round_number)
+
+
+def advance_priorities(active, priority, next_active):
+    return Ranking(active, priority).advance(next_active)
+
+
+def _rebase(scores, new):
 
     def trunc(value, divisor):
         return value // divisor if value >= 0 else -((-value) // divisor)
 
-    scores = {k: vector[k] + m.weight for k, m in old.items()}
-    primary = min(scores, key=lambda k: (-scores[k], k))
-    scores[primary] -= sum(m.weight for m in old.values())
-    total = checked(sum(m.weight for m in new.values()))
+    total = _weights(new)
     carried = [scores[k] for k in new if k in scores]
     initial = min(carried) - total if carried else 0
     next_vector = {k: scores.get(k, initial) for k in sorted(new)}
@@ -255,7 +309,7 @@ def priorities(old, vector, new):
     }
 
 
-def advance(ledger):
+def advance(ledger, ranking):
     state = ledger.state
     old = state.active
     counts = state.live.copy()
@@ -275,6 +329,6 @@ def advance(ledger):
         (13, ZERO),
         surcharge=128 * max(len(old), len(state.active)),
     )
-    vector = priorities(old, state.priority, state.active)
-    state.proposer_bytes = schedule(state.active, ledger.height, vector)
+    state.priority = ranking.advance(state.active)
+    state.proposer_bytes = schedule(state.active, ledger.height, state.priority)
     ledger.record(9, digest("PROPOSER-SCHEDULE"), (12, ZERO))

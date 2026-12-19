@@ -67,11 +67,11 @@ different encodings, signatures and state machines. Keep V1 activation disabled.
 | Risk | Where the release is blocked |
 | --- | --- |
 | Voting weight affects locks before full authentication, and honest votes from different steps can satisfy the penalty predicate. | 4.13, 4.14, 6.10 |
-| The same locked value cannot be identified consistently across V1 rounds. The executable model assumes stable abstract values. | 1.13, 1.15, 1.16, 2.13, 4.1 |
+| The runtime and voting model must preserve one locked value across scheduled signers, restarts and epoch changes. The V1 schedule and wire identity were resolved in 1.13 and 1.16. | 1.15, 2.13, 4.1, 4.8 |
 | Signing, recovery, evidence selection and empty heights can prevent safe progress across rounds and restarts. | 4.2–4.6, 4.9, 4.15 |
 | Balances, locked lots, penalties and the treasury lack one independent conservation check. | 3.16, 3.18, 6.1–6.3, 6.10, 7.7 |
 | Governance can change the acceptance rule used by the running node without equivalent historical replay. | 7.2, 7.3, 7.8 |
-| Valid V1 membership and work can exceed certificate, state, receipt and transfer limits. | 1.9, 1.10, 1.17, 2.1 |
+| The node must enforce the V1 membership, certificate, receipt and transfer bounds resolved in 1.9, 1.10 and 1.17. | 2.1, 3.10, 3.12, 4.8, 5.3 |
 | Recovery, pruning and light proofs lack a common durable, authenticated base. Whole-history work survives the incremental trees. | 3.1–3.9, 3.17, 3.19, 5.3, 5.6, 5.10 |
 | Synchronous peer I/O and runtime contention can stall the validator. | 3.9, 5.1, 5.5, 8.3 |
 
@@ -294,7 +294,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   registry into the next height, so stake and status changes could alter
   consensus membership in the middle of an epoch.
   *Decision and implementation:* [ADR 0003](spec/adr-0003-epoch-validator-sets.md)
-  fixes consensus sets for all 43200 heights of an epoch. The final block
+  freezes consensus sets for the genesis-defined epoch length (43200
+  heights in the development schedule). The final block
   deterministically projects the next set with two-boundary activation delay
   and at most 3333 basis points of changed voting weight; excess changes are
   staged. Proposal and QC paths use the historical set. History stores full
@@ -433,8 +434,25 @@ phase gate. Each unresolved contradiction below blocks that gate.
   live execution paths before V1 activation. Programmable V2 requires a
   separate rule set under 1.11 and must pass 9A–9D before commercial use.
 
-- [ ] **1.13 · High · V1 defines two proposer schedules.**
-  **Reopened.** [Protocol V1](spec/protocol-v1.md) lines 555–566 and [ADR 0012](spec/adr-0012-proposer-selection.md) rank once per height and rotate through that order. Lines 628–635 instead update weighted priorities every round and normalize by the minimum. These can choose different signers after a failed round. Adopt one update, tie-break, fallback and rebase rule across normative text, `src/consensus/V1WeightedProposerSchedule.cpp`, model and vectors. Require identical schedules and post-height roots for unequal weights, skipped rounds and churn. Depends on 1.4. Blocks 1.16 and 4.8.
+- [x] **1.13 · High · V1 defines two proposer schedules.**
+  [Protocol V1](spec/protocol-v1.md) and [ADR 0012](spec/adr-0012-proposer-selection.md)
+  now define one ranking per height using the frozen set from 1.4.
+  [The C++ schedule](../src/consensus/V1WeightedProposerSchedule.cpp)
+  restores normalized priorities, adds stake, breaks ties by ascending
+  raw ID and cycles through that order. [Admission](../src/consensus/V1ProposalAdmission.cpp)
+  checks creator and signer separately. Debit the old primary only once,
+  carry surviving IDs across key and weight changes, initialize entrants
+  and normalize for the next height, including after consecutive failures.
+
+  [Shared vectors](spec/vectors-v1.md#weighted-proposer-vectors) compare
+  14 schedules and 58 accepted transitions with two Python engines and
+  native ranking, domain-12 bytes and recomputed state roots. The
+  [bounded models](spec/adr-0015-consensus-formal-model.md#what-the-tests-establish)
+  derive the rank independently. TLC checks the 13 small projections
+  and exhausts 155 distinct states across five multi-height scenarios.
+  The full-width case runs in Python and C++. The same value survives
+  four scheduled signers under 1.16. Consensus progress and runtime
+  activation remain separate gates in 1.15 and 4.8.
 
 - [x] **1.14 · Medium · Liveness faults have no accountability.**
   [ADR 0013](spec/adr-0013-liveness-accountability.md) defines a complete
@@ -470,10 +488,11 @@ phase gate. Each unresolved contradiction below blocks that gate.
   it. [ADR 0015](spec/adr-0015-consensus-formal-model.md#how-model-values-map-to-v1-objects)
   maps model values to these fields.
 
-  The binding uses only the proposer that V1 §5 and ADR 0012 assign to a
-  round. That text has one rule since 1.1. The remaining 1.13 evidence on
-  churn and the model does not change these bytes. Runtime locks and
-  reproposals remain in 2.13 and 4.1.
+  The 1.13 ranking authorizes the creator and each later signer at their
+  respective rounds. The [boundary vectors](spec/v1-proposal-vectors.json)
+  keep one block ID through rounds 0, 1, 6 and `u64::MAX`, rejecting
+  an unscheduled signer or creator without changing the wire format.
+  Runtime locks and reproposals remain in 2.13 and 4.1.
 
 - [x] **1.17 · Critical · Membership and snapshot sizes exceed the specified formats.**
   Genesis is valid only if its complete supply divided by the minimum stake
@@ -859,9 +878,14 @@ phase gate. Each unresolved contradiction below blocks that gate.
   evidence-driven jail exception, BFT time (1.7), genesis-bound epoch and
   block cadence (1.8), the priority/fallback/rebase proposer rule (1.13),
   and verified-parent-QC liveness accounting (1.14).
-  Production, voting, finalization, replay and import must share the same
-  checked cadence and proposer state. Reject wrong-signature proposals and
-  state-root mismatches across heights and epoch boundaries.
+  Production, voting, finalization, replay, sync and import must share
+  the same authenticated domain-12 state and cadence. Replace the
+  [development ticket draw](../src/consensus/ProposerSchedule.cpp) on
+  every activated V1 path. Check creator and signer separately, preserve
+  the ranking over timeout and restart, and install the derived schedule
+  once with finality. Reject wrong signatures and root mismatches.
+  Exercise the 1.13 and 1.16 traces across the last old-set QC, key
+  rotation and first new-set proposal on live nodes and after recovery.
 
 - [ ] **4.9 · Critical · Evidence backlog can prevent production.**
   `include/core/ProtocolLimits.hpp` allows 4,096 pending proofs and 32 per block. `src/consensus/EvidencePool.cpp:193–218` and `src/node/NodeOrchestrator.cpp:1348–1359` select all earlier proofs. `src/node/consensus/BlockProductionPhase.cpp:105–111` rejects the entire oversized batch. Expired or already applied entries can also invalidate a candidate in `src/node/CanonicalSlashingTransition.cpp:374–387`. Admission in `src/node/VerifiedSlashingEvidenceAdmission.cpp:26–36,97–124` uses the next height even for older offenses. Header observations are discarded on round and height advance in `ConsensusEventLoop.cpp:658–681`.

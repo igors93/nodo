@@ -143,12 +143,14 @@ void testPublishedFourteenKindAndHandshakeVectors() {
   const PrivateKeyBytes seed1 = filledDigest(0x02);
 
   const PublicKeyBytes pub0 = Codec::deriveEd25519PublicKey(seed0);
-  const PublicKeyBytes respPub = Codec::deriveEd25519PublicKey(seed1);
+  const PublicKeyBytes pub1 = Codec::deriveEd25519PublicKey(seed1);
 
   require(Primitives::hex(pub0) ==
               extractHexField(json, "signer_public_key_hex"),
           "Ed25519 public key derivation for seed0 must match vector");
-  require(Primitives::hex(respPub) ==
+  require(Primitives::hex(pub1) ==
+              extractHexField(json, "proposal_signer_public_key_hex") &&
+              Primitives::hex(pub1) ==
               extractNamedSubfieldHex(json, "handshake_transcript",
                                       "responder_public_key_hex"),
           "Ed25519 public key derivation for seed1 must match vector");
@@ -201,16 +203,17 @@ void testPublishedFourteenKindAndHandshakeVectors() {
               "deterministic Ed25519 signing must reproduce vote vector signature");
     } else if (decoded.kind == Kind::PROPOSAL) {
       const auto &prop = std::get<Codec::Proposal>(decoded.object);
-      require(Codec::verifyProposalSignature(prop, pub0),
+      require(Codec::verifyProposalSignature(prop, pub1) &&
+                  !Codec::verifyProposalSignature(prop, pub0),
               "published proposal vector signature must verify");
       const auto expectedSig = Codec::signDomainPreimage(
-          "SIGN/PROPOSAL", Codec::encodeProposalUnsignedPreimage(prop), seed0);
+          "SIGN/PROPOSAL", Codec::encodeProposalUnsignedPreimage(prop), seed1);
       require(
           expectedSig == prop.signature,
           "deterministic Ed25519 signing must reproduce proposal vector signature");
     } else if (decoded.kind == Kind::SIGNED_PROPOSAL_HEADER) {
       require(Codec::verifySignedProposalHeader(
-                  std::get<Codec::SignedProposalHeader>(decoded.object), pub0),
+                  std::get<Codec::SignedProposalHeader>(decoded.object), pub1),
               "published compact proposal signature must verify");
     } else if (decoded.kind == Kind::NETWORK_ENVELOPE) {
       const auto &env = std::get<Codec::NetworkEnvelope>(decoded.object);
@@ -274,7 +277,7 @@ void testPublishedFourteenKindAndHandshakeVectors() {
           "network admission must fail closed without an authenticated peer key");
   require(!Codec::verifyCanonicalObjectForStage(
               Codec::PipelineStage::SYNC, envelopeBytes, always(activeSet),
-              &respPub),
+              &pub1),
           "network admission must reject an envelope signed by another peer");
   auto tamperedEnvelopeBytes = envelopeBytes;
   tamperedEnvelopeBytes.back() ^= 0x01U;
@@ -319,7 +322,7 @@ void testPublishedFourteenKindAndHandshakeVectors() {
       expectedTranscriptSig};
   require(Codec::verifyHandshakeAuth(transcript, authMsg, pub0),
           "verifyHandshakeAuth must accept initiator signature");
-  require(!Codec::verifyHandshakeAuth(transcript, authMsg, respPub),
+  require(!Codec::verifyHandshakeAuth(transcript, authMsg, pub1),
           "verifyHandshakeAuth must reject wrong signer key");
 
   // SignedPeerRecord vector verification.
@@ -505,12 +508,16 @@ void testValidatorKeyRotation() {
 
   auto proposal = Codec::decodeProposal(bytes(Kind::PROPOSAL));
   require(proposal.header.round == 0 && proposal.round == 1 &&
-              proposal.header.proposer != proposal.proposer,
-          "the fixture reproposes another validator's value");
+              proposal.header.proposer == original.entries.at(0).validatorId &&
+              proposal.proposer == original.entries.at(1).validatorId,
+          "equal genesis weights break both round ties by validator ID");
   proposal.validRound.reset();
   proposal.validPrevoteQc.reset();
   require(rejects([&] { (void)Codec::encodeProposalUnsignedPreimage(proposal); }),
           "an earlier value needs its PREVOTE certificate");
+  // A fresh value in the rotated validator's own slot.
+  proposal.round = static_cast<std::uint64_t>(entry - rotated.entries.begin());
+  proposal.proposer = entry->validatorId;
   proposal.header.round = proposal.round;
   proposal.header.proposer = proposal.proposer;
   proposal.header.validatorSetRoot = rotatedRoot;

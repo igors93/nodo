@@ -177,12 +177,13 @@ def make_vectors() -> dict[str, object]:
     leaf = u8(1) + blob(owners[0]) + blob(account_value)
     state_root = merkle("state", [leaf])
     receipt = tx_id + u64(100) + u64(100) + items([]) + state_root
-    # Validator 1 creates the value in round 0. Validator 0 proposes the same
-    # header again in round 1, so every object below names one block ID.
+    # Equal stake and zero credits put the two lowest IDs in rounds 0 and 1.
+    creator, backup = sorted(validators)[:2]
+    backup_index = validators.index(backup)
     header = b"".join((
         chain, genesis_hash, u64(1), u16(1), initial_rule_set_hash,
         u16(1), initial_rule_set_hash, u64(0), genesis_hash,
-        i64(1060), validators[1], set_root, set_root, param_root, u64(1), ZERO,
+        i64(1060), creator, set_root, set_root, param_root, u64(1), ZERO,
         h("BODY", body_bytes), merkle("tx", [tx_bytes]),
         merkle("receipt", [obj(5, receipt)]), merkle("evidence", []),
         state_root, u32(len(body_bytes)), u64(100),
@@ -205,9 +206,9 @@ def make_vectors() -> dict[str, object]:
     prevote_qc = certificate(1, 0)
     signed_header, proposal_signature = signed(
         15, "SIGN/PROPOSAL",
-        proposal_commitment(header, 1, validators[0], 0, prevote_qc), keys[0]
+        proposal_commitment(header, 1, backup, 0, prevote_qc), keys[backup_index]
     )
-    proposal = (nested(header) + nested(body) + u64(1) + validators[0]
+    proposal = (nested(header) + nested(body) + u64(1) + backup
                 + optional(None) + optional(u64(0))
                 + optional(nested(prevote_qc)) + proposal_signature)
     alternate_block = h("BLOCK", b"conflict")
@@ -266,6 +267,7 @@ def make_vectors() -> dict[str, object]:
         "format": "nodo-v1-encoding-fixtures-1",
         "note": "Signed fields have valid Ed25519 signatures; full chain-state validity is not asserted.",
         "signer_public_key_hex": pubs[0].hex(),
+        "proposal_signer_public_key_hex": pubs[backup_index].hex(),
         "signatures_hex": {
             "transaction": tx_signature.hex(),
             "vote": vote[-64:].hex(),
@@ -300,6 +302,9 @@ def main() -> None:
     signer = Ed25519PublicKey.from_public_bytes(
         bytes.fromhex(result["signer_public_key_hex"])
     )
+    backup = Ed25519PublicKey.from_public_bytes(
+        bytes.fromhex(result["proposal_signer_public_key_hex"])
+    )
     domains = {
         "transaction": "SIGN/TX",
         "vote": "SIGN/VOTE",
@@ -315,7 +320,8 @@ def main() -> None:
             assert encoded[-64:].hex() == result["signatures_hex"][name]
             preimage = (bytes.fromhex(result["vectors"]["signed_proposal_header"]["bytes_hex"])[:-64]
                         if name == "proposal" else encoded[:-64])
-            signer.verify(encoded[-64:], h(domains[name], preimage))
+            key = backup if name == "proposal" else signer
+            key.verify(encoded[-64:], h(domains[name], preimage))
     handshake = result["handshake_transcript"]
     signer.verify(bytes.fromhex(handshake["signature_hex"]),
                   h("SIGN/HANDSHAKE", bytes.fromhex(handshake["preimage_hex"])))

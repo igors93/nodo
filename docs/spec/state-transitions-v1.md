@@ -312,7 +312,12 @@ these additional operations only when `h mod L == 0`.
    old priority vector exactly once, debit only the old round-zero primary,
    carry and rebase on the next set and normalize **every height** by
    [ADR 0012](adr-0012-proposer-selection.md). Signed division truncates
-   toward zero, with residual corrections in lowest-ID order.
+   toward zero, with residual corrections in lowest-ID order. Match by
+   permanent ID across key and stake changes. The successful round and
+   signer are checked against the same ranking as the value's creator.
+   Neither enters the priority update. Compute the record and receipt
+   from the parent state on each candidate and persist the result only
+   once on finalization, even after repeated failed rounds.
 
 ## Commitments and order
 

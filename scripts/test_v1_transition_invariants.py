@@ -7,6 +7,8 @@ from struct import pack, unpack, unpack_from
 
 import v1_replay
 import v1_transition
+from v1_replay import settlement
+from v1_replay.state import decode_set
 from v1_transition_cases import (
     CASH,
     CONSENSUS,
@@ -84,12 +86,12 @@ class TransitionInvariants(unittest.TestCase):
     def setUpClass(cls):
         cls.inputs = {c["name"]: c["input"] for c in cases()}
 
-    def execute(self, source, error=""):
+    def execute(self, source, error="", *, proposal=None):
         data = self.inputs[source] if isinstance(source, str) else source
         outputs = []
         for engine in (v1_transition, v1_replay):
             candidate = deepcopy(data)
-            result = engine.run(candidate)
+            result = engine.run(candidate, proposal=proposal)
             self.assertEqual(candidate, data, f"{engine.__name__} changed its input")
             self.assertEqual(result["error"], error, engine.__name__)
             if error:
@@ -99,6 +101,112 @@ class TransitionInvariants(unittest.TestCase):
             outputs.append(result)
         self.assertEqual(*outputs)
         return outputs[0]
+
+    def test_proposer_rounds_reuse_the_frozen_order(self):
+        # Stakes 4001, 2999, 2000, 2000, 1000. IDs 2 and 3 tie on score.
+        data = checkpoint()
+        state = data["state"]
+        active = dict(reversed(state["active"].items()))
+        vector = state["priority"]
+        expected = VID[:5]
+        self.assertLess(VID[2], VID[3])
+        native = decode_set(active)
+        priorities = dict.fromkeys(native, 0)
+        self.assertEqual(v1_transition.proposer_order(active, vector), expected)
+        self.assertEqual(
+            settlement.proposer_order(native, priorities), list(map(bytes.fromhex, expected))
+        )
+        reference = self.execute(data)
+        for r in (*range(13), 101, 2**64 - 1):
+            signer = expected[r % 5]
+            self.assertEqual(v1_transition.proposer_at(active, vector, r), signer)
+            self.assertEqual(settlement.proposer_at(native, priorities, r).hex(), signer)
+            # A fresh value and a later reproposal both use the old ranking.
+            # The complete execution result includes the receipt and state roots.
+            for created in (0, r):
+                proposal = (created, expected[created % 5], r, signer)
+                self.assertEqual(self.execute(data, proposal=proposal), reference)
+        self.assertEqual(active, state["active"])
+        self.assertEqual(vector, dict.fromkeys(expected, 0))
+        for proposal in ((0, VID[1], 1, VID[1]), (0, VID[0], 1, VID[0])):
+            self.execute(data, "B_PROPOSER", proposal=proposal)
+        for r in (-1, 2**64, True):
+            self.execute(data, "B_ENCODING", proposal=(0, VID[0], r, VID[0]))
+        self.execute(data, "B_ENCODING", proposal=(1, VID[1], 0, VID[0]))
+
+    def test_proposer_roots_at_epoch_changes(self):
+        # Expected priorities indexed by the fixture's permanent validator ID.
+        # The outgoing set authorizes even the last backup before the boundary.
+        for name, priorities in (
+            ("admit_and_rebase", [-4416, 6582, 5584, 5583, 4583, -17916]),
+            ("exit_full_unbond", [-7499, 3499, None, 2500, 1500]),
+            ("issuance_unlock_and_rotation", [-7999, 2999, 2000, 2000, 1000]),
+        ):
+            with self.subTest(case=name):
+                reference = self.execute(name, proposal=(0, VID[0], 0, VID[0]))
+                for signing_round in (2, 7, 22):
+                    later = self.execute(
+                        name, proposal=(0, VID[0], signing_round, VID[2])
+                    )
+                    self.assertEqual(later, reference)
+                leaf = decode_leaves(reference)[12, ZERO]
+                expected = {
+                    VID[i]: v for i, v in enumerate(priorities) if v is not None
+                }
+                rows = b"".join(
+                    blob(bytes.fromhex(k) + v.to_bytes(16, "big", signed=True))
+                    for k, v in sorted(expected.items())
+                )
+                self.assertEqual(leaf[:32].hex(), reference["next_set_root"])
+                self.assertEqual(unpack_from(">Q", leaf, 32)[0], 2 * L)
+                self.assertEqual(leaf[48:], pack(">I", len(expected)) + rows)
+                self.assertEqual(reference["receipts"][-1][-64:], reference["root"])
+                self.assertEqual(reference["records"][-1][-64:], h("STATE-VALUE", leaf))
+        self.execute("admit_and_rebase", "B_PROPOSER", proposal=(0, VID[0], 5, VID[5]))
+
+    def test_proposer_rejects_inconsistent_priorities(self):
+        for kind in ("missing", "extra", "nonzero_sum", "spread", "out_of_range"):
+            data = checkpoint(2)
+            p = data["state"]["priority"]
+            if kind == "missing":
+                del p[VID[0]]
+            elif kind == "extra":
+                p[VID[5]] = 0
+            elif kind == "nonzero_sum":
+                p[VID[0]] += 1
+            else:
+                value = 12001 if kind == "spread" else 1 << 127
+                p.update(dict.fromkeys(p, 0))
+                p[VID[0]], p[VID[1]] = value, -value
+            with self.subTest(kind=kind):
+                self.execute(data, "SUPPLY")
+
+    def test_proposer_rebase_rounding_and_no_survivors(self):
+        # Consecutive byte IDs expose residual assignment exactly.
+        def ordinal(weights):
+            return {
+                (bytes([i + 1]) * 32).hex(): [ZERO, ZERO, w]
+                for i, w in enumerate(weights)
+                if w
+            }
+
+        for weights, before, after, expected in (
+            # 3,3,3,-9 -> scale by two -> 1,1,1,-4. Residual -1.
+            ([1, 1, 1, 100], [2, 2, 2, -6], [1, 1, 1, 1], [2, 1, 1, -4]),
+            # Exit the primary. Carried 3,2,1,1 has residual +3.
+            ([5, 3, 2, 1, 1], [0] * 5, [0, 3, 2, 1, 1], [1, 0, -1, 0]),
+            ([1] * 4, [0] * 4, [0] * 4 + [2, 3, 1, 1], [0] * 4),
+        ):
+            old, new = ordinal(weights), ordinal(after)
+            vector = dict(zip(old, before, strict=True))
+            first = v1_transition.advance_priorities(old, vector, new)
+            second = settlement.advance_priorities(
+                decode_set(old),
+                {bytes.fromhex(k): v for k, v in vector.items()},
+                decode_set(new),
+            )
+            self.assertEqual(first, dict(zip(new, expected, strict=True)))
+            self.assertEqual(first, {k.hex(): v for k, v in second.items()})
 
     def test_exact_fee_and_account_binding(self):
         result = self.execute("transfer_exact_fee")
@@ -296,11 +404,18 @@ class TransitionInvariants(unittest.TestCase):
                     tx(context, 13, bytes.fromhex(pid), nonce=5, inputs=(change,))
                 ]
 
-            # Exchange one state only after matching every encoded leaf, record and root.
+            # Finalize immediately in one engine and after a long round skip in
+            # the other. Carry state only after matching every leaf, record and root.
             signers = sorted(snapshot["active"])
+            order = sorted(
+                signers,
+                key=lambda v: -(snapshot["active"][v][2] + snapshot["priority"][v]),
+            )
+            r = 2**64 - 1 - height
             step = v1_transition.Block(context)
-            result = step.apply()
-            self.assertEqual(result, v1_replay.run(context), f"height {height}")
+            result = step.apply(proposal=(0, order[0], 0, order[0]))
+            later = (0, order[0], r, order[r % len(order)])
+            self.assertEqual(result, v1_replay.run(context, proposal=later), f"height {height}")
             if last:
                 self.assertEqual(result["pre_root"], last)
             last = result["root"]

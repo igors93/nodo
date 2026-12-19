@@ -113,21 +113,24 @@ std::uint64_t V1ConsensusFormalModel::minimumQuorumIntersection(
 }
 
 bool V1ConsensusFormalModel::isConfigValid(const ModelConfig &config) noexcept {
-  if (config.validators.empty() || config.validators.size() > kMaxValidators ||
-      config.roundProposers.empty() ||
-      config.roundProposers.size() > kMaxRounds ||
+  const auto total = checkedTotalWeight(config.validators);
+  if (!total || config.roundCount == 0 || config.roundCount > kMaxRounds ||
       config.maxExploredStates == 0) {
     return false;
   }
-  if (!checkedTotalWeight(config.validators).has_value()) {
-    return false;
-  }
-  for (const std::size_t proposer : config.roundProposers) {
-    if (proposer >= config.validators.size()) {
+  // A zero-sum vector of range D has every entry in [-D,D]. Check this
+  // first, so even hostile i128 inputs cannot overflow the sum or scores.
+  const __int128 limit = 2 * static_cast<__int128>(*total) + 1;
+  __int128 sum = 0, low = 0, high = 0;
+  for (const auto &v : config.validators) {
+    if (v.priority < -limit || v.priority > limit) {
       return false;
     }
+    sum += v.priority;
+    low = std::min(low, v.priority);
+    high = std::max(high, v.priority);
   }
-  return true;
+  return sum == 0 && high - low <= limit;
 }
 
 std::optional<V1ConsensusFormalModel::State>
@@ -137,13 +140,27 @@ V1ConsensusFormalModel::initialState(const ModelConfig &config) {
   }
   State state{};
   state.validators.resize(config.validators.size());
+  // Independently derive ADR 0012's strict rank by counting predecessors.
+  // The caller cannot select a favorable sequence of round proposers.
+  const auto &set = config.validators;
+  for (std::size_t i = 0; i < set.size(); ++i) {
+    const auto score = set[i].priority + set[i].weight;
+    std::size_t rank = 0;
+    for (std::size_t j = 0; j < set.size(); ++j) {
+      const auto other = set[j].priority + set[j].weight;
+      if (other > score || (other == score && j < i)) {
+        ++rank;
+      }
+    }
+    state.ranking[rank] = i;
+  }
   return state;
 }
 
 std::uint64_t V1ConsensusFormalModel::prevoteSignerWeight(
     const State &state, const ModelConfig &config, std::uint8_t round,
     BlockId target) noexcept {
-  if (round >= config.roundProposers.size() || !isVoteTarget(target) ||
+  if (round >= config.roundCount || !isVoteTarget(target) ||
       state.validators.size() != config.validators.size()) {
     return 0;
   }
@@ -160,7 +177,7 @@ std::uint64_t V1ConsensusFormalModel::prevoteSignerWeight(
 std::uint64_t V1ConsensusFormalModel::precommitSignerWeight(
     const State &state, const ModelConfig &config, std::uint8_t round,
     BlockId target) noexcept {
-  if (round >= config.roundProposers.size() || !isVoteTarget(target) ||
+  if (round >= config.roundCount || !isVoteTarget(target) ||
       state.validators.size() != config.validators.size()) {
     return 0;
   }
@@ -203,8 +220,8 @@ bool V1ConsensusFormalModel::hasPrecommitQc(const State &state,
 std::uint64_t V1ConsensusFormalModel::conflictingPrecommitIntersectionWeight(
     const State &state, const ModelConfig &config, std::uint8_t roundA,
     BlockId blockA, std::uint8_t roundB, BlockId blockB) noexcept {
-  if (roundA >= config.roundProposers.size() ||
-      roundB >= config.roundProposers.size() || !isCandidateBlock(blockA) ||
+  if (roundA >= config.roundCount ||
+      roundB >= config.roundCount || !isCandidateBlock(blockA) ||
       !isCandidateBlock(blockB) ||
       state.validators.size() != config.validators.size()) {
     return 0;
@@ -227,8 +244,8 @@ std::uint64_t V1ConsensusFormalModel::conflictingPrecommitIntersectionWeight(
 bool V1ConsensusFormalModel::isProposalAdmissible(
     const State &state, const ModelConfig &config,
     const Proposal &proposal) noexcept {
-  if (proposal.round >= config.roundProposers.size() ||
-      proposal.proposer != config.roundProposers[proposal.round] ||
+  if (proposal.round >= config.roundCount ||
+      proposal.proposer != state.proposer(proposal.round) ||
       !isCandidateBlock(proposal.block)) {
     return false;
   }
@@ -287,8 +304,8 @@ bool V1ConsensusFormalModel::honestPropose(State &state,
   }
   const auto &validator = state.validators[validatorIndex];
   const std::uint8_t r = validator.round;
-  if (r >= config.roundProposers.size() || validator.step != Step::PROPOSE ||
-      config.roundProposers[r] != validatorIndex) {
+  if (r >= config.roundCount || validator.step != Step::PROPOSE ||
+      state.proposer(r) != validatorIndex) {
     return false;
   }
   for (const auto &existing : state.proposals) {
@@ -324,8 +341,8 @@ bool V1ConsensusFormalModel::byzantinePropose(State &state,
                                               std::int8_t validRound) {
   if (validatorIndex >= state.validators.size() ||
       !config.validators[validatorIndex].byzantine ||
-      round >= config.roundProposers.size() ||
-      config.roundProposers[round] != validatorIndex ||
+      round >= config.roundCount ||
+      state.proposer(round) != validatorIndex ||
       !isCandidateBlock(block)) {
     return false;
   }
@@ -354,7 +371,7 @@ bool V1ConsensusFormalModel::byzantineVote(State &state,
                                            BlockId target) noexcept {
   if (validatorIndex >= state.validators.size() ||
       !config.validators[validatorIndex].byzantine ||
-      round >= config.roundProposers.size() || !isVoteTarget(target)) {
+      round >= config.roundCount || !isVoteTarget(target)) {
     return false;
   }
   if (target == BlockId::INVALID_BAD && !config.enableInvalidBlockProposals) {
@@ -386,7 +403,7 @@ bool V1ConsensusFormalModel::honestPrevoteProposal(
   }
   auto &validator = state.validators[validatorIndex];
   const std::uint8_t r = validator.round;
-  if (r != proposal.round || r >= config.roundProposers.size() ||
+  if (r != proposal.round || r >= config.roundCount ||
       (validator.step != Step::PROPOSE && validator.step != Step::PREVOTE) ||
       validator.persistedPrevote[r] != BlockId::NONE) {
     return false;
@@ -416,7 +433,7 @@ bool V1ConsensusFormalModel::honestPrevoteTimeout(
   }
   auto &validator = state.validators[validatorIndex];
   const std::uint8_t r = validator.round;
-  if (r >= config.roundProposers.size() ||
+  if (r >= config.roundCount ||
       (validator.step != Step::PROPOSE && validator.step != Step::PREVOTE) ||
       validator.persistedPrevote[r] != BlockId::NONE) {
     return false;
@@ -435,7 +452,7 @@ bool V1ConsensusFormalModel::honestObserveValidPrevoteQc(
     std::uint8_t qcRound, BlockId block) noexcept {
   if (validatorIndex >= state.validators.size() ||
       config.validators[validatorIndex].byzantine ||
-      qcRound >= config.roundProposers.size() || !isValidBlock(block)) {
+      qcRound >= config.roundCount || !isValidBlock(block)) {
     return false;
   }
   auto &validator = state.validators[validatorIndex];
@@ -457,7 +474,7 @@ bool V1ConsensusFormalModel::honestLockAndPrecommit(
   }
   auto &validator = state.validators[validatorIndex];
   const std::uint8_t r = validator.round;
-  if (r >= config.roundProposers.size() ||
+  if (r >= config.roundCount ||
       (validator.step != Step::PROPOSE && validator.step != Step::PREVOTE) ||
       validator.persistedPrevote[r] == BlockId::NONE ||
       validator.persistedPrecommit[r] != BlockId::NONE ||
@@ -489,7 +506,7 @@ bool V1ConsensusFormalModel::honestPrecommitNil(
   }
   auto &validator = state.validators[validatorIndex];
   const std::uint8_t r = validator.round;
-  if (r >= config.roundProposers.size() ||
+  if (r >= config.roundCount ||
       (validator.step != Step::PROPOSE && validator.step != Step::PREVOTE) ||
       validator.persistedPrevote[r] == BlockId::NONE ||
       validator.persistedPrecommit[r] != BlockId::NONE) {
@@ -509,7 +526,7 @@ bool V1ConsensusFormalModel::honestAdvanceRound(
     std::uint8_t nextRound) noexcept {
   if (validatorIndex >= state.validators.size() ||
       config.validators[validatorIndex].byzantine ||
-      nextRound >= config.roundProposers.size()) {
+      nextRound >= config.roundCount) {
     return false;
   }
   auto &validator = state.validators[validatorIndex];
@@ -535,7 +552,7 @@ bool V1ConsensusFormalModel::honestCrashRestart(
     return false;
   }
   const std::uint8_t r = validator.round;
-  if (r >= config.roundProposers.size()) {
+  if (r >= config.roundCount) {
     return false;
   }
   const BlockId pv = validator.persistedPrevote[r];
@@ -561,7 +578,7 @@ bool V1ConsensusFormalModel::honestFinalize(State &state,
                                             BlockId block) noexcept {
   if (validatorIndex >= state.validators.size() ||
       config.validators[validatorIndex].byzantine ||
-      qcRound >= config.roundProposers.size() || !isValidBlock(block)) {
+      qcRound >= config.roundCount || !isValidBlock(block)) {
     return false;
   }
   auto &validator = state.validators[validatorIndex];
@@ -590,8 +607,7 @@ V1ConsensusFormalModel::checkInvariants(const State &state,
   const bool underFaultBound = faultBoundHolds(*total, byzWeight);
   const std::uint64_t minIntersection =
       minimumQuorumIntersection(*total, *quorum);
-  const std::uint8_t numRounds =
-      static_cast<std::uint8_t>(config.roundProposers.size());
+  const std::uint8_t numRounds = config.roundCount;
 
   // 1. TypeOK, HonestVoteExclusivity, and PersistedBeforeExposed
   for (std::size_t i = 0; i < state.validators.size(); ++i) {
@@ -729,8 +745,7 @@ bool V1ConsensusFormalModel::canReachPostGstFinality(
   if (!total.has_value() || !quorum.has_value()) {
     return false;
   }
-  const std::uint8_t numRounds =
-      static_cast<std::uint8_t>(config.roundProposers.size());
+  const std::uint8_t numRounds = config.roundCount;
 
   // If a valid PRECOMMIT QC already exists on the wire, finality is reached.
   for (std::uint8_t r = 0; r < numRounds; ++r) {
@@ -886,8 +901,7 @@ V1ConsensusFormalModel::exploreModel(const ModelConfig &config) {
     }
   };
 
-  const std::uint8_t numRounds =
-      static_cast<std::uint8_t>(config.roundProposers.size());
+  const std::uint8_t numRounds = config.roundCount;
 
   while (!queue.empty()) {
     const State current = queue.front();
@@ -934,7 +948,7 @@ V1ConsensusFormalModel::exploreModel(const ModelConfig &config) {
     const std::uint8_t r = *activeRound;
 
     // 1. Ensure proposals exist for round r.
-    const std::size_t proposerIdx = config.roundProposers[r];
+    const std::size_t proposerIdx = *current.proposer(r);
     bool hasProposalInRound = false;
     for (const auto &p : current.proposals) {
       if (p.round == r) {
@@ -1154,7 +1168,7 @@ V1ConsensusFormalModel::exploreModel(const ModelConfig &config) {
       }
     }
 
-    if (static_cast<std::size_t>(r + 1U) < config.roundProposers.size()) {
+    if (r + 1U < config.roundCount) {
       State advanced = current;
       bool allAdvanced = true;
       for (std::size_t i = 0; i < advanced.validators.size(); ++i) {

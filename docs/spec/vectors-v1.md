@@ -98,6 +98,10 @@ still use the domain-separated `H` rule above. The full proposal and its
 compact header share the same Ed25519 signature.
 The proposal fixture proposes in round 1 a value that another validator
 created in round 0, with its PREVOTE QC. At height 1 it has no parent QC.
+With equal stakes and zero priorities, the first two raw IDs are derived
+from seeds `04*32` (creator) and `02*32` (backup). Use
+`proposal_signer_public_key_hex` for the proposal and the conflicting
+signed headers. The transaction, vote and envelope use `signer_public_key_hex`.
 Nested objects have the same
 schema bytes with a `u32` length and without a second eight-byte prefix.
 
@@ -105,19 +109,19 @@ schema bytes with a `u32` length and without a second eight-byte prefix.
 | ---: | --- | ---: | --- |
 | 1 | genesis | 1907 | `f3a85a24c4adf46dc25c52f7cb3752defde18b7630dd6c5ea81851a0e4546d96` |
 | 2 | transaction | 249 | `83cebde2e915140b0171a11a465a57126bfee3fa8bf5d60ce69db97bbe84871e` |
-| 3 | header | 512 | `5dca89e04be7073301624ffcf4d8fb2aacb35141d44ec85044d4e15caa41e9ab` |
+| 3 | header | 512 | `ff00224cfa38da315fa92c6140f51cd1405d6eda74ba62a129498becc5910c9a` |
 | 4 | block body | 265 | `af8b065d5f6ec46e66e169b63e2b7a0ac22ed8f780aa6e7b32bb43303208a9dc` |
 | 5 | receipt | 92 | `1e6fdd8115d12573028ac90a47e481351bd6f13a7d25a6f6ff417c674587915e` |
-| 6 | vote | 202 | `4d8c9f38d52843426c9ff12062061ec71525172757585de2695bae0ac8971d4f` |
-| 7 | proposal | 1478 | `0ab6b162e07f411f54c7eb395d18b894b84b3d15f031238993165e8c80ff4d75` |
-| 8 | quorum certificate | 590 | `05516247db22d7a45bc5b75ea05b7b4244f8a41d3395756d811d614ddeaa3b9e` |
-| 9 | evidence | 421 | `039b39cd52b22fc055730196c58630645522a6b83345f9fb770738e6564c5d06` |
+| 6 | vote | 202 | `84a27a81227ce4313bbe793ccea339c48c1b3840b643c40604b27975453c8083` |
+| 7 | proposal | 1478 | `c3a977447287c27164b2617c9dd68c6f73bd7e38d9c4af43899947524c8a4564` |
+| 8 | quorum certificate | 590 | `d7cec9562f6341ad1b1440943fee8077d9b3a3aa18f8e6683e3971bb419fe5bf` |
+| 9 | evidence | 421 | `9c9077e8f49555990ddb94c18e6f4a191c7293bd8912f08c7b8060397d939526` |
 | 10 | validator set | 448 | `32ff9166c940091bb17a58c7d203aed81b966b316e1aee3b47d20d12a46fa381` |
 | 11 | parameter set | 150 | `1414a5633f1f08be6dd72080df277b1f4b606380c9216de38f715e85bbd56cee` |
-| 12 | finalized artifact | 1456 | `d744396485e867b566f73a3de83f491bbff4fdb9808b0f2f7357368323581854` |
-| 13 | state snapshot | 625 | `42f797ee47f0668d5da83505a4562733cd7cedccaca68a5daea69e3f14f26b2d` |
-| 14 | network envelope | 404 | `2b4385fca255e51aa936de7f33cad8efb321bcfb4cd79d827e8cc748c60aae03` |
-| 15 | signed proposal header | 721 | `44ff38bab433aa39d4210e244fc81b7ae3d1349a1e7a8b04948b32a3b41ac435` |
+| 12 | finalized artifact | 1456 | `df5f8f82d3df59e413002f0a653d9bbbb2698e345c71e3459bed5741d0b3b192` |
+| 13 | state snapshot | 625 | `727707e0698d27bbd207d05002b3b97abc236ee6b85dc7ef5da962c0892ff508` |
+| 14 | network envelope | 404 | `aa8a886605d599077f56f6646fe4dfea1eff49036f2b8108bf0e46a56338153f` |
+| 15 | signed proposal header | 721 | `9a87c41cd2b7eabb8768734e95fe9550e5b1c70f5667350eb2bafefd5a99ceb6` |
 
 ## Proposal and certificate vectors
 
@@ -146,7 +150,15 @@ decide the same cases with the node's reference.
    `decodes` is 1 if the object alone satisfies every rule that needs no
    history. A strict decoder may therefore reject sooner than admission.
 3. Check `certificates` the same way. They are six valid PRECOMMIT
-   certificates for one parent: different signers, times and rounds.
+   certificates for one parent with different signers, times and rounds.
+
+The 53 proposal cases use seven history contexts. Derive the interior
+priority vector by advancing the four equal weights twice from genesis.
+Continue through the old set's last block at height 1440, then remove one
+member, add another and retain the rotated validator's ID and credit.
+Rounds 0, 1, 6 and `u64::MAX` of height 1441 cover all four signers of the
+new set with one unchanged block ID. Reject a correctly signed proposal
+from the wrong backup or with an unscheduled creator.
 
 | Group | What it fixes |
 | --- | --- |
@@ -252,6 +264,36 @@ The old primary advances first; carried IDs retain their priorities; ID
 invalid. Over seven stable heights, a weight-4 ID receives four primary
 slots; splitting its stake into two weight-2 IDs still gives the pair four
 slots. These are schedule and byte vectors, not complete executable blocks.
+
+The [machine-readable schedules](v1-proposer-vectors.json) link each
+case to the exact kind-10 objects by set root. For each case restore
+`pre_schedule_hex` from domain 12, check `order` and `proposer_at_round`,
+then derive `post_schedule_hex` and the final tag-9 `record_hex`.
+The 14 cases include a full weighted cycle, equal scores across different
+stakes, rotation, shrinkage, both residual signs, primary exit, entry,
+complete replacement and the maximum `u64` total. These projections test
+arithmetic independently of the epoch churn policy.
+
+Run the following from the repository root with the locked vector tools
+and the built `nodo_v1_probe`.
+
+```sh
+python scripts/check_v1_proposers.py --check --probe "$BUILD/nodo_v1_probe"
+```
+
+The [cross-check](../../scripts/check_v1_proposers.py) also reads every
+accepted [transition vector](v1-transition-vectors.json). Two Python
+engines replay identical execution inputs with different finalizing
+rounds. The C++ schedule checks every fallback through two cycles and
+`u64::MAX` against the bounded C++ model for sets within its bound.
+It derives the same post-state bytes on every branch. The native probe
+substitutes those bytes into the executed leaves and recomputes the full
+state root for comparison with the last receipt. The separately executable
+[TLA+ traces](adr-0015-consensus-formal-model.md#what-the-tests-establish)
+test timeout and membership histories and load the
+[13 small projections](NodoProposerVectorsV1.tla). Omitting `--check`
+regenerates the JSON and TLA+ inputs. The full-width integer projection
+is checked in the C++ and Python implementations.
 
 ## Fixed-function payload vectors
 

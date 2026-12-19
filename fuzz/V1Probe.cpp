@@ -1,11 +1,14 @@
+#include "consensus/V1ConsensusFormalModel.hpp"
 #include "consensus/V1ProposalAdmission.hpp"
 #include "crypto/Hex.hpp"
 #include "serialization/V1CanonicalCodec.hpp"
+#include "serialization/V1EncodingPrimitives.hpp"
 
 #include <array>
 #include <exception>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -71,6 +74,116 @@ int settlement() {
   return 0;
 }
 
+// Replace domain 12 in the supplied post-execution leaves with the bytes
+// produced by C++. Return the recomputed full state root to the two engines.
+void checkStateRoot(const Bytes &schedule) {
+  using Encoding = nodo::serialization::V1EncodingPrimitives;
+  std::size_t count = 0;
+  if (!(std::cin >> count)) {
+    throw std::invalid_argument("missing leaf count");
+  }
+  if (count == 0) {
+    return; // Standalone arithmetic case.
+  }
+  std::vector<Bytes> leaves;
+  bool found = false;
+  for (std::size_t i = 0; i < count; ++i) {
+    auto leaf = Codec::decodeStateLeaf(readObject());
+    if (leaf.domain == 12) {
+      if (found) {
+        throw std::invalid_argument("duplicate schedule");
+      }
+      found = true;
+      leaf.valueBytes = schedule;
+      leaf.decodedValue = Codec::decodeStateValue(12, leaf.key, schedule);
+    }
+    leaves.push_back(Codec::encodeStateLeaf(leaf));
+  }
+  if (!found) {
+    throw std::invalid_argument("missing schedule");
+  }
+  std::cout << ' ' << Encoding::hex(Encoding::merkleRoot("state", leaves));
+}
+
+// One frozen pre-state per line. Replay each finalizing round independently
+// from that checkpoint, including after complete cycles of timeouts.
+int schedules() {
+  using Schedule = nodo::consensus::V1WeightedProposerSchedule;
+  auto validators = [](const Codec::ValidatorSet &set) {
+    std::vector<Schedule::Validator> result;
+    for (const auto &entry : set.entries) {
+      result.push_back({entry.validatorId, entry.weight});
+    }
+    return result;
+  };
+  std::uint64_t length = 0;
+  while (std::cin >> length) {
+    const auto current = Codec::decodeValidatorSet(readObject());
+    const auto before = readObject();
+    const auto leaf = std::get<Codec::ProposerScheduleStateValue>(
+        Codec::decodeStateValue(12, Bytes(32), before));
+    const auto next = Codec::decodeValidatorSet(readObject());
+    std::vector<Schedule::Priority> priorities;
+    for (const auto &entry : leaf.entries) {
+      priorities.push_back(entry.priority);
+    }
+    const auto state = Schedule::restore(
+        length, leaf.lastFinalizedHeight, Codec::hashValidatorSet(current),
+        validators(current), priorities);
+    if (!state || state->stateValueBytes() != before) {
+      throw std::invalid_argument("schedule does not match current set");
+    }
+    const auto height = state->nextHeight();
+    std::optional<Schedule::NextSet> change;
+    if (height % length == 0 || current != next) {
+      change = Schedule::NextSet{Codec::hashValidatorSet(next), validators(next)};
+    }
+    const auto n = current.entries.size();
+    using Model = nodo::consensus::V1ConsensusFormalModel;
+    std::optional<Model::State> model;
+    if (n <= Model::kMaxValidators) {
+      Model::ModelConfig config;
+      config.roundCount = Model::kMaxRounds;
+      for (std::size_t i = 0; i < n; ++i) {
+        config.validators.push_back({current.entries[i].weight, false, priorities[i]});
+      }
+      model = Model::initialState(config);
+      if (!model) {
+        throw std::invalid_argument("model rejected schedule");
+      }
+    }
+    std::vector<Schedule::Digest> order;
+    for (std::size_t i = 0; i < n; ++i) {
+      const auto id = state->proposer(height, i).value();
+      order.push_back(id);
+      std::cout << (i ? "," : "") << nodo::crypto::hexEncode(id.data(), id.size());
+    }
+    Bytes after;
+    auto check = [&](std::uint64_t round) {
+      auto branch = *state;
+      const auto signer = order[round % n];
+      if ((model && current.entries.at(model->proposer(round).value()).validatorId != signer) ||
+          branch.proposer(height, round) != signer ||
+          !branch.finalize(height, round, signer, change)) {
+        throw std::invalid_argument("incorrect fallback or invalid transition");
+      }
+      if (after.empty()) {
+        after = branch.stateValueBytes();
+      } else if (after != branch.stateValueBytes()) {
+        throw std::invalid_argument("finalizing round changed domain 12");
+      }
+    };
+    for (std::size_t i = 0; i < 2 * n + 2; ++i) {
+      check(i);
+    }
+    check(std::numeric_limits<std::uint64_t>::max());
+    std::cout << ' ' << nodo::crypto::hexEncode(after);
+    checkStateRoot(after);
+    std::cout << '\n';
+  }
+  return std::cin.eof() ? 0 : 2;
+}
+
 } // namespace
 
 // Prints the C++ codec's decision for each "<schema> <hex>" line of standard
@@ -81,6 +194,9 @@ int main(int argc, char **argv) {
     try {
       if (argc == 2 && std::string(argv[1]) == "--settlement") {
         return settlement();
+      }
+      if (argc == 2 && std::string(argv[1]) == "--schedule") {
+        return schedules();
       }
       return 2;
     } catch (const std::exception &e) {

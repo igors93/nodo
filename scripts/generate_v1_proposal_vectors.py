@@ -22,6 +22,7 @@ from generate_v1_object_vectors import (
     ZERO, blob, h, i64, items, make_vectors, merkle, nested, obj, optional,
     proposal_commitment, pubkey, quorum_certificate, u8, u16, u32, u64,
 )
+from v1_replay.settlement import advance_priorities, proposer_order
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "docs" / "spec" / "v1-proposal-vectors.json"
@@ -127,7 +128,14 @@ class Chain:
 
 
 def ranked(members: list[Member], priorities: dict[bytes, int]) -> list[Member]:
-    return sorted(members, key=lambda m: (-(priorities[m.id] + m.weight), m.id))
+    active = {m.id: m for m in members}
+    return [active[vid] for vid in proposer_order(active, priorities)]
+
+
+def advance(members: list[Member], priorities: dict[bytes, int],
+            following: list[Member]) -> dict[bytes, int]:
+    return advance_priorities({m.id: m for m in members}, priorities,
+                              {m.id: m for m in following})
 
 
 def schedule(members: list[Member], priorities: dict[bytes, int],
@@ -206,14 +214,14 @@ def proposal_cases(c: Chain) -> dict[str, list[dict]]:
 
     # --- An ordinary height with several valid parent certificates. -----------
     # Signers vote at 1200, 1260, 1320 and 1380. The floor is 1120 + 60.
+    after_one = advance(old, level, old)
     parent_time = 1120
     parent = c.header(height=2, round_=0, parent=block_id(one), time=parent_time,
-                      proposer=first[1].id, members=old, following=old,
+                      proposer=ranked(old, after_one)[0].id, members=old, following=old,
                       parent_qc=bytes([0x51]) * 32)
     parent_id = block_id(parent)
     votes = [(m, 1200 + 60 * n) for n, m in enumerate(old)]
-    # Unequal priorities with zero sum, so rank differs from ID order.
-    skew = dict(zip((m.id for m in old), (-90, 30, 80, -20)))
+    skew = advance(old, after_one, old)
     order = ranked(old, skew)
     context("epoch_interior", parent=parent, before=old, members=old,
             priorities=skew, height=3)
@@ -226,7 +234,7 @@ def proposal_cases(c: Chain) -> dict[str, list[dict]]:
     def child(qc: bytes, time: int, *, round_: int = 0,
               proposer: Member | None = None, **changes) -> bytes:
         fields = {"height": 3, "round_": round_, "parent": parent_id,
-                  "time": time, "proposer": (proposer or order[round_]).id,
+                  "time": time, "proposer": (proposer or order[round_ % len(order)]).id,
                   "members": old, "following": old,
                   "parent_qc": qc_hash(qc)} | changes
         return c.header(**fields)
@@ -342,13 +350,16 @@ def proposal_cases(c: Chain) -> dict[str, list[dict]]:
     # --- The first height of an epoch: old signers, new proposer. -------------
     # Member 4 leaves, member 5 enters and member 2 rotates its key.
     new = [old[0], Member(2, 150, consensus=22), old[2], Member(5, 100)]
+    before_edge = skew
+    for _height in range(3, LENGTH):
+        before_edge = advance(old, before_edge, old)
     edge_time = 90000
     edge = c.header(height=LENGTH, round_=1, parent=bytes([0x52]) * 32,
-                    time=edge_time, proposer=first[2].id, members=old,
+                    time=edge_time, proposer=ranked(old, before_edge)[1].id, members=old,
                     following=new, parent_qc=bytes([0x53]) * 32)
     edge_id = block_id(edge)
     edge_votes = [(m, edge_time + 10 * n) for n, m in enumerate(old)]
-    moved = dict(zip((m.id for m in new), (40, -10, 10, -40)))
+    moved = advance(old, before_edge, new)
     turn = ranked(new, moved)
     context("epoch_start", parent=edge, before=old, members=new,
             priorities=moved, height=LENGTH + 1)
@@ -398,7 +409,7 @@ def proposal_cases(c: Chain) -> dict[str, list[dict]]:
                 boundary(edge_votes, round_=0), "B_QC")
     at_boundary("boundary_retired_proposer_key",
                 "the new set's key signs the first proposal", exact, "B_PROPOSER",
-                signing_key=(key(2) if turn[0] is new[1] else key(9)))
+                signing_key=key(2))
 
     # A value certified in round 0 of the new epoch is proposed again.
     value = opening(exact)
@@ -415,6 +426,23 @@ def proposal_cases(c: Chain) -> dict[str, list[dict]]:
          c.proposal(value, 1, turn[1], parent=exact, valid_round=0, lock=proof),
          "ADMITTED", decodes=True, header=value, time=edge_time + SPACING,
          signers=[m.id for m, _ in edge_votes])
+    for name, r in (("after_skips", 6), ("max_round", 2**64 - 1)):
+        case("boundary_reproposal_" + name, "epoch_start",
+             "later rounds cycle through the frozen order with the original proof",
+             c.proposal(value, r, turn[r % len(turn)], parent=exact,
+                        valid_round=0, lock=proof),
+             "ADMITTED", decodes=True, header=value, time=edge_time + SPACING,
+             signers=[m.id for m, _ in edge_votes])
+    case("boundary_wrong_backup", "epoch_start",
+         "a valid proof cannot authorize the wrong backup after a cycle",
+         c.proposal(value, 6, turn[1], parent=exact, valid_round=0, lock=proof),
+         "B_PROPOSER", decodes=True)
+    wrong = opening(exact, signer=turn[1])
+    case("boundary_wrong_creator", "epoch_start",
+         "a scheduled backup and matching proof cannot replace the original creator",
+         c.proposal(wrong, 6, turn[2], parent=exact, valid_round=0,
+                    lock=prevotes(target=block_id(wrong))),
+         "B_PROPOSER", decodes=True)
     case("boundary_proof_by_old_set", "epoch_start",
          "the parent's set cannot certify the child",
          c.proposal(value, 1, turn[1], parent=exact, valid_round=0,
@@ -435,7 +463,7 @@ def proposal_cases(c: Chain) -> dict[str, list[dict]]:
     context("current_set_as_parent_set", parent=edge, before=new, members=new,
             priorities=moved, height=LENGTH + 1, usable=False)
     context("old_set_as_current_set", parent=edge, before=old, members=old,
-            priorities=level, height=LENGTH + 1, usable=False)
+            priorities=advance(old, before_edge, old), height=LENGTH + 1, usable=False)
     for where in ("missing_parent_set", "current_set_as_parent_set",
                   "old_set_as_current_set"):
         case(f"undecided_{where}", where,
@@ -452,7 +480,8 @@ def proposal_cases(c: Chain) -> dict[str, list[dict]]:
 def round_trace(c: Chain) -> list[dict]:
     """One value, two proposers, two rounds, finality and its child."""
     members = [Member(seed, 100) for seed in (1, 2, 3, 4)]
-    order = ranked(members, {m.id: 0 for m in members})
+    initial = {m.id: 0 for m in members}
+    order = ranked(members, initial)
     creator, successor = order[:2]
     receipt = h("TXID", obj(2, c.body[8:-8])) + u64(100) + u64(100) + items([]) + ZERO
     header = c.header(height=1, round_=0, parent=c.genesis,
@@ -503,11 +532,12 @@ def round_trace(c: Chain) -> list[dict]:
                 + nested(precommits))
     add("finalized", 12, obj(12, artifact), target, 1, None,
         "the artifact keeps the creating header")
+    child_creator = ranked(members, advance(members, initial, members))[0]
     grand = c.header(height=2, round_=0, parent=target, time=1120,
-                     proposer=order[1].id, members=members, following=members,
+                     proposer=child_creator.id, members=members, following=members,
                      parent_qc=qc_hash(precommits))
-    add("child", 7, c.proposal(grand, 0, order[1], parent=precommits),
-        block_id(grand), 0, order[1], "the child cites the same value")
+    add("child", 7, c.proposal(grand, 0, child_creator, parent=precommits),
+        block_id(grand), 0, child_creator, "the child cites the same value")
     pair = sorted((signed_header(header, 1, successor, 0, prevotes),
                    signed_header(other, 1, successor)))
     add("second_value_in_round", 9, obj(9, u8(2) + blob(pair[0]) + blob(pair[1])),
@@ -520,11 +550,10 @@ def round_trace(c: Chain) -> list[dict]:
                             state=bytes([0x63]) * 32),
                    1, successor, parent=None, valid_round=0, lock=prevotes),
         target, 1, successor, "the proof certifies another value", False)
-    moved = header[:len(c.network) + 8 + 68] + u64(1) + header[
-        len(c.network) + 8 + 76:]
+    moved = other[:at] + header[at:]
     add("rewritten_round", 7,
-        c.proposal(moved, 2, successor, parent=None, valid_round=1,
-                   lock=votes(1, 1)), target, 2, successor,
+        c.proposal(moved, 2, order[2], parent=None, valid_round=1,
+                   lock=votes(1, 1)), target, 2, order[2],
         "a header with another round is another value", False)
     honest = sorted((signed_header(header, 0, creator),
                      signed_header(header, 1, successor, 0, prevotes)))

@@ -577,20 +577,21 @@ genesis `fee_per_unit`. A finalized artifact contains
 the header, body, receipts, state-transition records, parent QC and the new
 PRECOMMIT QC, all canonically encoded.
 
-The header's `round` is zero based. The sole authorized proposer for `(h,r)`
-is selected from the frozen height-`h` set and the authenticated
-proposer-priority vector in the state finalized at `h-1`, according to
-[ADR 0012](adr-0012-proposer-selection.md). Rank validators by
-`priority + weight` descending and validator ID ascending; select index
-`r mod active_validator_count`. A valid signature from a different validator
-does not authorize the proposal. `header.round` and `header.proposer` MUST
-match this rule for the round that created the value, and the proposal's own
-`round` and `proposer` for the round that proposes it. Finalization advances the weighted primary
-priority once, regardless of the successful round; failed rounds do not
-change persistent state. Boundary set changes rebase priorities as specified
-in ADR 0012. Validators, importers and light clients must verify this rule
-from an authenticated set and schedule state, not from the header's claimed
-proposer alone.
+For height `h`, use the frozen set for `h` and the authenticated domain-12
+value at `h-1`. Apply the [single schedule in ADR 0012](adr-0012-proposer-selection.md#decision).
+Require the exact sorted IDs, set root, total `W` and prior height, zero
+priority sum and spread at most `2W+1`. Genesis priorities are all zero.
+Compute `score[i] = priority[i] + weight[i]` once. Sort by decreasing
+score, breaking ties by increasing unsigned bytewise validator ID.
+The sole proposer of zero-based round `r:u64` is `order[r mod n]` for
+`n` active validators. Timeouts, skipped rounds, nil certificates and
+restarts leave that order unchanged.
+
+Check `header.proposer` at `header.round` and the proposal signer at its
+own `round` against that same order. For an otherwise identical transition,
+every authorized finalizing round MUST yield the same domain-12 bytes,
+tag-9 record, receipts and post-state root. Reproposing an existing value
+also preserves its header and block ID under the rules below.
 
 At height `h`, the active set is the immutable set committed for `h` by the
 last finalized boundary. Its checked total weight `W` MUST be positive. If
@@ -652,9 +653,13 @@ of honest signed times. Consensus timeouts use local monotonic milliseconds
 and never enter block hashes. Economic deadlines, evidence age and unbonding
 use authenticated BFT header time, not a proposer or receiver's wall clock.
 
-Only the round-zero primary is debited, once per finalized height. Carry,
-rebase and normalize priorities as specified in ADR 0012, including its
-signed rounding and residual rule.
+To derive the next state, copy the frozen scores and subtract the old `W`
+from `order[0]` exactly once, even when a backup succeeds. At a boundary,
+drop exits, carry surviving IDs across stake or key changes and initialize
+each entrant to the minimum carried value minus the new total, or zero if
+none survive. Normalize at every height using the next total, truncation
+toward zero and lowest-ID residual correction as defined in ADR 0012.
+Commit only on finalization. The next height reads the committed vector.
 
 The block ID names one value for the whole height. A signed proposal carries
 the header, body, its own round and proposer, the exact parent PRECOMMIT QC
@@ -694,8 +699,10 @@ advances. Conflicting finalized blocks at one height are a safety fault; a
 node halts signing and preserves both proofs. Fork choice is the greatest
 verified finalized height extending the trusted checkpoint; no longest-chain
 override exists. [ADR 0015](adr-0015-consensus-formal-model.md) and
-[`NodoConsensusV1.tla`](NodoConsensusV1.tla) formalize and model-check this
-single-height voting, locking, re-proposal and crash-recovery state machine.
+[`NodoConsensusV1.tla`](NodoConsensusV1.tla) formalize this single-height
+voting, locking, re-proposal and crash-recovery state machine. The
+[bounded schedule model](NodoProposerTraceV1.tla) checks several heights
+independently of voting safety and liveness.
 
 ### Admission before PREVOTE
 

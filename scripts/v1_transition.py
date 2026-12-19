@@ -370,11 +370,63 @@ def verify_pair(context, proof, key):
     require(len(identities) == 1 and len(targets) == 2, "AUTH")
 
 
-def normalize(old, active, priorities):
-    scores = {k: priorities[k] + v[2] for k, v in old.items()}
-    primary = min(scores, key=lambda k: (-scores[k], k))
-    scores[primary] -= total(old)
-    w = total(active)
+def _schedule_weight(active):
+    require(len(active) <= 9619, "SIZE")
+    require(
+        active
+        and all(
+            isinstance(k, str)
+            and re.fullmatch(r"[0-9a-f]{64}", k)
+            and type(row[2]) is int
+            and row[2] > 0
+            for k, row in active.items()
+        ),
+        "SUPPLY",
+    )
+    weight = total(active)
+    require(weight <= MAX, "SUPPLY")
+    return weight
+
+
+def _ranking(active, priority):
+    """Freeze the ranking and pre-debit scores for this height (ADR 0012)."""
+    weight = _schedule_weight(active)
+    require(
+        priority.keys() == active.keys()
+        and all(type(p) is int and -(1 << 127) <= p < 1 << 127 for p in priority.values())
+        and sum(priority.values()) == 0
+        and max(priority.values()) - min(priority.values()) <= 2 * weight + 1,
+        "SUPPLY",
+    )
+    # Centered priorities are within 2W+1 of zero. Even the sum of
+    # 9619 rebased scores fits i128 for a checked u64 total weight.
+    scores = {k: priority[k] + row[2] for k, row in active.items()}
+    order = sorted(scores, key=lambda k: (-scores[k], raw(k)))
+    return order, scores, weight
+
+
+def proposer_order(active, priority):
+    return _ranking(active, priority)[0]
+
+
+def _at_round(order, round_number):
+    require(type(round_number) is int and 0 <= round_number <= MAX, "B_ENCODING")
+    return order[round_number % len(order)]
+
+
+def proposer_at(active, priority, round_number):
+    return _at_round(proposer_order(active, priority), round_number)
+
+
+def advance_priorities(active, priority, next_active):
+    return _advance_ranking(_ranking(active, priority), next_active)
+
+
+def _advance_ranking(ranking, active):
+    order, frozen, old_weight = ranking
+    scores = frozen.copy()
+    scores[order[0]] -= old_weight
+    w = _schedule_weight(active)
     start = min((scores[k] for k in active if k in scores), default=w) - w
     scores = {k: scores.get(k, start) for k in sorted(active)}
     spread = max(scores.values()) - min(scores.values())
@@ -1268,7 +1320,7 @@ class Block:
                 validator_set(nxt),
             )
 
-    def advance(self):
+    def advance(self, ranking):
         counted = self.s["live"].copy()
         if self.height % self.length != 1:
             for vid in self.b["signers"]:
@@ -1283,7 +1335,7 @@ class Block:
         self.live = vector(active, counted, self.height, self.length, True)
         self.record(10, h("LIVENESS-WINDOW", b"").hex(), previous, self.live)
         previous = self.priority
-        self.s["priority"] = normalize(self.old, active, self.s["priority"])
+        self.s["priority"] = _advance_ranking(ranking, active)
         self.priority = vector(
             active, self.s["priority"], self.height, self.length, False
         )
@@ -1316,10 +1368,20 @@ class Block:
                 require(len(changed) == 1 and changed[0] in PARAM_FIELDS, "SUPPLY")
             previous = params
 
-    def apply(self):
+    def apply(self, *, proposal=None):
         self.check_schedules()
         self.check(self.height == 1)
         self.chain()
+        ranking = _ranking(self.old, self.s["priority"])
+        if proposal is not None:
+            origin, creator, current, proposer = proposal
+            expected_creator = _at_round(ranking[0], origin)
+            expected_proposer = _at_round(ranking[0], current)
+            require(origin <= current, "B_ENCODING")
+            require(
+                creator == expected_creator and proposer == expected_proposer,
+                "B_PROPOSER",
+            )
         signers = self.b["signers"]
         require(
             signers == sorted(set(signers)) and (self.height > 1 or not signers), "AUTH"
@@ -1357,7 +1419,7 @@ class Block:
             self.slash(ev)
         self.decide()
         self.execute()
-        self.advance()
+        self.advance(ranking)
         self.check()
         body_size = (
             20
@@ -1408,8 +1470,11 @@ class Block:
         }
 
 
-def run(data):
+def run(data, *, proposal=None):
+    """Optionally recheck (creation round, creator ID, proposal round, signer ID)
+    from the authenticated header and proposal. Both IDs are lowercase hex.
+    """
     try:
-        return Block(data).apply()
+        return Block(data).apply(proposal=proposal)
     except Reject as exc:
         return {"error": str(exc)}

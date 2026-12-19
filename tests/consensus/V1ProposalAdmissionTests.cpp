@@ -75,7 +75,7 @@ void testPublishedDecisions(const VectorFile &file) {
 
   std::set<std::string> outcomes;
   std::set<std::string> candidates;
-  for (const auto &v : file.section("proposals", 49)) {
+  for (const auto &v : file.section("proposals", 53)) {
     const auto &name = v.text("name");
     const Bytes raw = v.bytes("bytes_hex");
     require(decodes(raw) == (v.number("decodes") == 1),
@@ -114,7 +114,7 @@ void testCertificateCache(const VectorFile &file) {
   auto admission = Admission::create(context(*interior));
   require(admission.has_value(), "the interior context is usable");
   for (int pass = 0; pass < 2; ++pass) {
-    for (const auto &v : file.section("proposals", 49)) {
+    for (const auto &v : file.section("proposals", 53)) {
       if (v.text("context") != "epoch_interior") {
         continue;
       }
@@ -132,7 +132,7 @@ void testCertificateCache(const VectorFile &file) {
 
   // A failed certificate is never stored, whatever was verified before it.
   auto fresh = Admission::create(context(*interior));
-  for (const auto &v : file.section("proposals", 49)) {
+  for (const auto &v : file.section("proposals", 53)) {
     if (v.text("context") == "epoch_interior" && v.text("outcome") == "B_QC") {
       require(fresh->admit(v.bytes("bytes_hex")).outcome == Outcome::B_QC &&
                   fresh->cachedParentCertificates() == 0,
@@ -161,7 +161,7 @@ void testHistoricalSetsInObjectGate(const VectorFile &file) {
                                                 raw, sets);
   };
   std::size_t checked = 0;
-  for (const auto &v : file.section("proposals", 49)) {
+  for (const auto &v : file.section("proposals", 53)) {
     const auto &name = v.text("name");
     if (name != "boundary_old_set" && name != "boundary_reproposal" &&
         name != "boundary_new_set" && name != "boundary_rotated_key") {
@@ -229,7 +229,7 @@ void testActiveBlockLimit(const VectorFile &file) {
   c.parameters.maxBlockBytes = 64'462;
   c.parameters.maxTxUnits = 44'552;
   auto proposal = Codec::decodeProposal(
-      file.section("proposals", 49).front().bytes("bytes_hex"));
+      file.section("proposals", 53).front().bytes("bytes_hex"));
   std::optional<Codec::PrivateKeyBytes> proposer;
   for (unsigned char n = 1; n <= 4; ++n) {
     Codec::PrivateKeyBytes seed{};
@@ -296,6 +296,17 @@ void testContextMustMatchFinalizedHistory(const VectorFile &file) {
           [](auto &c) { c.schedule.entries.front().validatorId.fill(0); });
   refused("a schedule with another total",
           [](auto &c) { ++c.schedule.totalWeight; });
+  refused("nonzero priority sum",
+          [](auto &c) { ++c.schedule.entries.front().priority; });
+  refused("excessive priority spread", [](auto &c) {
+    c.schedule.entries.front().priority += c.schedule.totalWeight * 3;
+    c.schedule.entries.back().priority -= c.schedule.totalWeight * 3;
+  });
+  auto genesis = context(file.section("contexts", 7).at(0));
+  ++genesis.schedule.entries.front().priority;
+  --genesis.schedule.entries.back().priority;
+  require(!Admission::create(genesis),
+          "genesis requires all zero priorities, even for a centered vector");
   refused("a changed historical weight",
           [](auto &c) { ++c.parentValidators.entries.front().weight; });
   refused("no further height", [](auto &c) {
@@ -303,6 +314,12 @@ void testContextMustMatchFinalizedHistory(const VectorFile &file) {
   });
   // Parameters can differ from the parent's only after an epoch boundary.
   auto interior = context(file.section("contexts", 7).at(1));
+  auto midEpochChange = interior;
+  ++midEpochChange.parentValidators.entries.front().weight;
+  midEpochChange.parent->validatorSetRoot =
+      Codec::hashValidatorSet(midEpochChange.parentValidators);
+  require(!Admission::create(midEpochChange),
+          "a matching pair of set commitments cannot bypass a frozen epoch");
   ++interior.parameters.feeBase;
   require(!Admission::create(interior).has_value(),
           "parameters cannot change inside an epoch");

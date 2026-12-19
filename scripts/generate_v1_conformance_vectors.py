@@ -217,8 +217,11 @@ def make_conformance() -> dict[str, object]:
             "envelope_hex": envelope.hex(),
         })
 
-    # Validator 0 signs two values in round 1: the certified one that validator
-    # 1 created in round 0, and a new one of its own.
+    # The round-one backup signs both the certified value and a new value.
+    members = [h("VALIDATOR", pub) for pub in pubs]
+    order = sorted(members)
+    backup = order[1]
+    backup_index = members.index(backup)
     header = encoded["header"][8:]
     round_at = len(chain) + 32 + 8 + 2 + 32 + 2 + 32
     stamp_at = round_at + 8 + 32
@@ -229,10 +232,10 @@ def make_conformance() -> dict[str, object]:
                 + header[round_at + 8:stamp_at] + i64(time) + proposer
                 + header[proposer_at + 32:])
 
-    alternate_header = new_value(1, validator)
+    alternate_header = new_value(1, backup)
     alternate_signed, _ = signed(
         15, "SIGN/PROPOSAL",
-        proposal_commitment(alternate_header, 1, validator), keys[0])
+        proposal_commitment(alternate_header, 1, backup), keys[backup_index])
     first_header, second_header = sorted((encoded["signed_proposal_header"], obj(15, alternate_signed)))
     double_proposal = obj(9, u8(2) + blob(first_header) + blob(second_header))
 
@@ -250,11 +253,12 @@ def make_conformance() -> dict[str, object]:
     signatures = []
     for name, (domain, preimage) in preimages.items():
         digest = h(domain, preimage)
+        index = backup_index if name == "proposal" else 0
         signatures.append({
             "name": name, "domain": domain, "preimage_hex": preimage.hex(),
-            "digest_hex": digest.hex(), "secret_seed_hex": seeds[0].hex(),
-            "public_key_hex": pubs[0].hex(),
-            "signature_hex": keys[0].sign(digest).hex(),
+            "digest_hex": digest.hex(), "secret_seed_hex": seeds[index].hex(),
+            "public_key_hex": pubs[index].hex(),
+            "signature_hex": keys[index].sign(digest).hex(),
         })
 
     # Each entry differs from the valid transaction signature in one way.
@@ -288,12 +292,12 @@ def make_conformance() -> dict[str, object]:
                   preimage=tx_preimage.replace(chain, blob(b"prod"), 1))
 
     proposal_preimage = preimages["proposal"][1]
-    proposal_signature = keys[0].sign(h("SIGN/PROPOSAL", proposal_preimage))
+    proposal_signature = encoded["proposal"][-64:]
     bad_signature("proposal_changed_valid_round", "valid_round is signed",
-                  domain="SIGN/PROPOSAL", signature=proposal_signature,
+                  domain="SIGN/PROPOSAL", key=pubs[backup_index], signature=proposal_signature,
                   preimage=proposal_preimage[:-33] + b"\x01" + proposal_preimage[-32:])
     bad_signature("proposal_changed_qc_hash", "the PREVOTE QC hash is signed",
-                  domain="SIGN/PROPOSAL", signature=proposal_signature,
+                  domain="SIGN/PROPOSAL", key=pubs[backup_index], signature=proposal_signature,
                   preimage=proposal_preimage[:-1] + bytes([proposal_preimage[-1] ^ 1]))
 
     # --- Inputs every decoder MUST reject ------------------------------------
@@ -441,8 +445,6 @@ def make_conformance() -> dict[str, object]:
                             bare("transaction")[:-1] + b"\0", 1))
 
     # Every variant is correctly signed, so only the named rule can fail.
-    members = [h("VALIDATOR", pub) for pub in pubs]
-
     def certificate(step: int, round_: int, target: bytes | None, *,
                     height: int = 1, network: bytes = chain + genesis_hash,
                     root: bytes = set_root) -> bytes:
@@ -457,9 +459,9 @@ def make_conformance() -> dict[str, object]:
 
     def propose(head: bytes, round_: int, *, parent: bytes | None = None,
                 valid_round: int | None = None, lock: bytes | None = None,
-                proposer: bytes = validator) -> bytes:
+                proposer: bytes = backup) -> bytes:
         _, signature = signed(15, "SIGN/PROPOSAL", proposal_commitment(
-            head, round_, proposer, valid_round, lock), keys[0])
+            head, round_, proposer, valid_round, lock), keys[members.index(proposer)])
         return obj(7, nested(head) + nested(bare("block_body")) + u64(round_)
                    + proposer + optional(parent and nested(parent))
                    + optional(None if valid_round is None else u64(valid_round))
@@ -475,17 +477,18 @@ def make_conformance() -> dict[str, object]:
     reject("top_level", "proposal_missing_parent_qc",
            "every height above 1 carries its parent QC",
            propose(second[:round_at] + u64(1) + second[round_at + 8:proposer_at]
-                   + validator + second[proposer_at + 32:], 1))
+                   + order[2] + second[proposer_at + 32:], 1, proposer=order[2]))
     reject("top_level", "proposal_new_value_from_earlier_round",
            "a value without proof belongs to its own round",
            propose(header, 1))
     reject("top_level", "proposal_new_value_by_other_creator",
            "a new value names its signer as proposer",
-           propose(new_value(1, members[1]), 1))
+           propose(new_value(1, order[0]), 1))
+    late = new_value(2, order[2])
     reject("top_level", "proposal_proof_before_value",
            "a value cannot be certified before its round",
-           propose(new_value(2, members[1]), 3, valid_round=1,
-                   lock=certificate(1, 1, block_id)))
+           propose(late, 3, proposer=order[3], valid_round=1,
+                   lock=certificate(1, 1, h("BLOCK", obj(3, late)))))
     reject("top_level", "proposal_proof_not_earlier",
            "valid_round is below the proposal round",
            propose(header, 1, valid_round=1, lock=certificate(1, 1, block_id)))
@@ -510,7 +513,6 @@ def make_conformance() -> dict[str, object]:
            "the final certificate belongs to this network",
            artifact[:-len(final)] + nested(certificate(
                2, 1, block_id, network=blob(b"prod") + genesis_hash)))
-    late = new_value(2, validator)
     reject("top_level", "artifact_final_qc_before_value",
            "a value cannot be final before its round",
            obj(12, nested(late) + artifact[12 + len(header):-len(final)]
@@ -526,22 +528,22 @@ def make_conformance() -> dict[str, object]:
            obj(9, u8(2) + blob(second_header) + blob(first_header)))
     for name, rule, round_, proposer, proof in (
             ("other_round", "a new value belongs to its own round",
-             2, validator, bytes(41)),
+             2, backup, bytes(41)),
             ("other_creator", "a new value names its signer as proposer",
-             1, members[1], bytes(41)),
+             1, order[0], bytes(41)),
             ("proof_before_value", "a value cannot be certified before its round",
-             5, validator, u8(1) + u64(0) + fill(0x77)),
+             5, backup, u8(1) + u64(0) + fill(0x77)),
             ("proof_not_earlier", "valid_round is below the proposal round",
-             5, validator, u8(1) + u64(5) + fill(0x77)),
+             5, backup, u8(1) + u64(5) + fill(0x77)),
             ("missing_proof_hash", "proof fields are present together",
-             5, validator, u8(1) + u64(1) + ZERO),
+             5, backup, u8(1) + u64(1) + ZERO),
             ("hidden_proof_hash", "absent proof fields are zero",
-             1, validator, u8(0) + u64(0) + fill(0x77))):
+             1, backup, u8(0) + u64(0) + fill(0x77))):
         unsigned = obj(15, blob(alternate_header)
                        + bytes(564 - len(alternate_header)) + u64(round_)
                        + proposer + proof)
         reject("top_level", f"signed_header_{name}", rule,
-               unsigned + keys[0].sign(h("SIGN/PROPOSAL", unsigned)))
+               unsigned + keys[members.index(proposer)].sign(h("SIGN/PROPOSAL", unsigned)))
 
     # Range pages. The state has seven leaves and a page proves three of them.
     page_leaves = [u8(2) + blob(fill(0x30 + n)) + blob(

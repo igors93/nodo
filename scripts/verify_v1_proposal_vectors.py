@@ -75,7 +75,7 @@ class Height:
         v1.top_level(parameters, 11)
         self.parameter_root = v1.h("PARAMS", parameters)
         fields = v1.Reader(parameters[8:])
-        length, self.spacing = fields.u64(), fields.u64()
+        self.length, self.spacing = fields.u64(), fields.u64()
         fields.take(8 + 4)
         self.block_bytes = fields.u32()
 
@@ -88,8 +88,12 @@ class Height:
             entry = r.blob(48)
             self.priorities[entry[:32]] = int.from_bytes(
                 entry[32:], "big", signed=True)
+        r.end()
+        credits = self.priorities.values()
         v1.need(root == self.root and self.priorities.keys() == self.members.keys()
-                and total == sum(w for w, _ in self.members.values()), "schedule")
+                and total == sum(w for w, _ in self.members.values())
+                and sum(credits) == 0 and max(credits) - min(credits) <= 2 * total + 1,
+                "schedule")
 
         self.parent, self.height = None, 1
         self.parent_id, self.parent_time = self.genesis, context["genesis_time"]
@@ -99,20 +103,23 @@ class Height:
             self.before, self.before_root = members_of(before), v1.h("VALSET", before)
             self.height = parent["height"] + 1
             self.parent_id, self.parent_time = parent["id"], parent["time"]
-            v1.need(parent["height"] > 0 and parent["chain"] == self.chain
+            v1.need(0 < parent["height"] < v1.U64_MAX and parent["chain"] == self.chain
                     and parent["genesis"] == self.genesis
                     and (parent["next_version"], parent["next_rules"]) == (1, self.rules)
                     and parent["set_root"] == self.before_root
                     and parent["next_set_root"] == self.root, "parent commitments")
-            v1.need(parent["height"] % length == 0
-                    or parent["parameter_root"] == self.parameter_root,
-                    "parameters change only at a boundary")
+            v1.need(parent["height"] % self.length == 0
+                    or (parent["parameter_root"] == self.parameter_root
+                        and self.before_root == self.root),
+                    "parameters and validators change only at a boundary")
+        else:
+            v1.need(len(self.members) >= 4 and not any(credits), "genesis priorities")
         v1.need(last == self.height - 1, "schedule height")
+        self.order = tuple(sorted(self.members, key=lambda m: (
+            -(self.priorities[m] + self.members[m][0]), m)))
 
     def proposer(self, round_: int) -> bytes:
-        ranked = sorted(self.members, key=lambda m: (
-            -(self.priorities[m] + self.members[m][0]), m))
-        return ranked[round_ % len(ranked)]
+        return self.order[round_ % len(self.order)]
 
     def admit(self, raw: bytes) -> dict:
         try:
@@ -165,6 +172,40 @@ class Height:
                 "signers": [v for v, _, _ in parent["votes"]] if parent else []}
 
 
+def check_history(heights: dict) -> None:
+    """Independent closed form for these fixtures' equal-weight first epoch."""
+    first, middle, edge = (heights[key] for key in
+                           ("genesis_child", "epoch_interior", "epoch_start"))
+    ids = sorted(first.members)
+    n = len(ids)
+    weights = {w for w, _ in first.members.values()}
+    v1.check(len(weights) == 1 and first.members == middle.members
+             == middle.before == edge.before, "unchanged first epoch")
+    weight = weights.pop()
+    for context in (middle, edge):
+        parent = context.parent
+        # Each primary moves to the back. Every complete cycle returns to zero.
+        slot = (parent["height"] - 1 + parent["round"]) % n
+        v1.check(parent["proposer"] == ids[slot], "scheduled parent creator")
+    completed = (middle.height - 1) % n
+    expected = {k: weight * (completed - n * (i < completed))
+                for i, k in enumerate(ids)}
+    v1.check(middle.priorities == expected, "interior priorities")
+    v1.check(edge.height == first.length + 1 and first.length % n == 0,
+             "the first epoch ends with a complete cycle")
+    # The outgoing credits are all zero. A new ID receives -W_next and
+    # survivors retain zero, so scaling is unnecessary in this fixture.
+    following = sorted(edge.members)
+    total = sum(w for w, _ in edge.members.values())
+    entrants = edge.members.keys() - first.members.keys()
+    delta, remainder = divmod(len(entrants) * total, len(following))
+    expected = {k: delta + (i < remainder) - total * (k in entrants)
+                for i, k in enumerate(following)}
+    v1.check(edge.priorities == expected and edge.order[0] in first.members
+             and edge.members[edge.order[0]][1] != first.members[edge.order[0]][1],
+             "boundary priorities and rotated primary")
+
+
 def check_proposals(vectors: dict) -> int:
     x = bytes.fromhex
     heights = {}
@@ -175,6 +216,7 @@ def check_proposals(vectors: dict) -> int:
             heights[context["name"]] = None
         v1.check((heights[context["name"]] is not None) == bool(context["usable"]),
                  f"context {context['name']}")
+    check_history(heights)
     for case in vectors["certificates"]:
         height, raw = heights[case["context"]], x(case["bytes_hex"])
         qc = v1.top_level(raw, 8)
@@ -185,7 +227,7 @@ def check_proposals(vectors: dict) -> int:
                  and median == case["median_time"]
                  and max(median, height.parent_time + height.spacing)
                  == case["child_time"], f"certificate {case['name']}")
-    outcomes, values = set(), set()
+    outcomes, values, retries = set(), set(), {}
     for case in vectors["proposals"]:
         raw, height = x(case["bytes_hex"]), heights[case["context"]]
         result = {"block_id": b"", "time": 0, "signers": []}
@@ -206,13 +248,22 @@ def check_proposals(vectors: dict) -> int:
         outcomes.add(outcome)
         if outcome == "ADMITTED" and case["context"] == "epoch_interior":
             values.add(result["block_id"])
+        if outcome == "ADMITTED" and (case["name"] == "boundary_old_set"
+                                      or case["name"].startswith("boundary_reproposal")):
+            p = v1.top_level(raw, 7)
+            retries[p["round"]] = (p["proposer"], p["block"])
     v1.check(outcomes == set(ORDER) - {"B_SIZE"}, "every outcome is exercised")
     v1.check(len(values) == len(vectors["certificates"]),
              "each parent certificate makes a distinct candidate")
+    v1.check(retries.keys() == {0, 1, 6, v1.U64_MAX}
+             and {p for p, _ in retries.values()} == heights["epoch_start"].members.keys()
+             and len({value for _, value in retries.values()}) == 1,
+             "one boundary value survives each distinct backup")
+    check_trace(vectors["round_trace"], heights["genesis_child"])
     return len(vectors["proposals"])
 
 
-def check_trace(trace: list[dict]) -> None:
+def check_trace(trace: list[dict], genesis: Height) -> None:
     """One block ID survives both proposers and both certificate types."""
     valid = {}
     for step in trace:
@@ -221,11 +272,21 @@ def check_trace(trace: list[dict]) -> None:
                  f"trace {step['name']}")
         if step["valid"]:
             valid[step["name"]] = v1.top_level(raw, step["kind"])
+            if step["name"] in ("new_value", "reproposal"):
+                genesis.admit(raw)
     first, again = valid["new_value"], valid["reproposal"]
     prevotes, precommits = (valid["prevote_certificate"],
                             valid["precommit_certificate"])
     offense = valid["second_value_in_round"]
     target = first["block"]
+    # With equal weights the round-one signer remains the next primary
+    # because only the round-zero primary moves to the back.
+    child = valid["child"]
+    v1.check(child["round"] == child["header"]["round"] == 0
+             and child["header"]["proposer"] == child["proposer"] == genesis.proposer(1)
+             and verify_signature("SIGN/PROPOSAL", child["preimage"],
+                                  genesis.members[child["proposer"]][1], child["signature"]),
+             "the child debits only the original primary")
     v1.check({again["block"], prevotes["block"], precommits["block"],
               valid["child"]["header"]["parent"],
               bytes.fromhex(trace[0]["block_id_hex"])} == {target}
@@ -309,7 +370,6 @@ def main() -> None:
     vectors = json.loads((SPEC / "v1-proposal-vectors.json").read_text(
         encoding="utf-8"))
     decided = check_proposals(vectors)
-    check_trace(vectors["round_trace"])
     check_limits(vectors)
     check_documents()
     print(f"Decided {decided} proposals in {len(vectors['contexts'])} contexts, "

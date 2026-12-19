@@ -1,7 +1,5 @@
 #include "consensus/V1ProposalAdmission.hpp"
 
-#include "consensus/V1WeightedProposerSchedule.hpp"
-
 #include <algorithm>
 #include <exception>
 #include <limits>
@@ -43,19 +41,33 @@ std::int64_t medianVote(const Codec::QuorumCertificate &qc,
   return times.back().first;
 }
 
-bool scheduleMatchesSet(const Codec::ProposerScheduleStateValue &schedule,
-                        const Codec::ValidatorSet &validators,
-                        const Digest &setRoot) {
-  std::uint64_t total = 0;
-  for (const auto &entry : validators.entries) {
-    total += entry.weight; // The encoded set already fits u64.
+std::optional<V1WeightedProposerSchedule>
+restoreSchedule(const V1ProposalAdmission::Context &context,
+                const Digest &setRoot) {
+  using Schedule = V1WeightedProposerSchedule;
+  const auto &schedule = context.schedule;
+  const auto &members = context.validators.entries;
+  if (schedule.setRoot != setRoot || schedule.entries.size() != members.size()) {
+    return std::nullopt;
   }
-  return schedule.setRoot == setRoot && schedule.totalWeight == total &&
-         std::equal(schedule.entries.begin(), schedule.entries.end(),
-                    validators.entries.begin(), validators.entries.end(),
-                    [](const auto &priority, const auto &validator) {
-                      return priority.validatorId == validator.validatorId;
-                    });
+  std::vector<Schedule::Validator> validators;
+  std::vector<Schedule::Priority> priorities;
+  validators.reserve(members.size());
+  priorities.reserve(members.size());
+  for (std::size_t i = 0; i < members.size(); ++i) {
+    if (members[i].validatorId != schedule.entries[i].validatorId) {
+      return std::nullopt;
+    }
+    validators.push_back({members[i].validatorId, members[i].weight});
+    priorities.push_back(schedule.entries[i].priority);
+  }
+  auto restored = Schedule::restore(context.parameters.epochLengthBlocks,
+                                    schedule.lastFinalizedHeight, setRoot,
+                                    validators, priorities);
+  if (!restored || restored->totalWeight() != schedule.totalWeight) {
+    return std::nullopt;
+  }
+  return restored;
 }
 
 } // namespace
@@ -98,8 +110,9 @@ V1ProposalAdmission::create(Context context) {
     }
     V1ProposalAdmission admission(std::move(context));
     const auto &c = admission.m_context;
-    if (!scheduleMatchesSet(c.schedule, c.validators, admission.m_setRoot) ||
-        c.schedule.lastFinalizedHeight != admission.m_height - 1U ||
+    admission.m_schedule = restoreSchedule(c, admission.m_setRoot);
+    if (!admission.m_schedule ||
+        admission.m_schedule->nextHeight() != admission.m_height ||
         c.genesisTime <= 0 || c.ruleSetHash == Digest{}) {
       return std::nullopt;
     }
@@ -111,7 +124,8 @@ V1ProposalAdmission::create(Context context) {
           parent.nextRuleSetHash != c.ruleSetHash ||
           parent.validatorSetRoot != admission.m_parentSetRoot ||
           parent.nextValidatorSetRoot != admission.m_setRoot ||
-          (sameEpoch && parent.parameterRoot != admission.m_parameterRoot)) {
+          (sameEpoch && (parent.parameterRoot != admission.m_parameterRoot ||
+                         admission.m_parentSetRoot != admission.m_setRoot))) {
         return std::nullopt;
       }
     }
@@ -119,21 +133,6 @@ V1ProposalAdmission::create(Context context) {
   } catch (const std::exception &) {
     return std::nullopt; // An unencodable set, header or parameter set.
   }
-}
-
-std::optional<Digest>
-V1ProposalAdmission::scheduledProposer(std::uint64_t round) const {
-  std::vector<V1WeightedProposerSchedule::Validator> validators;
-  std::vector<V1WeightedProposerSchedule::Priority> priorities;
-  validators.reserve(m_context.validators.entries.size());
-  priorities.reserve(validators.capacity());
-  for (const auto &entry : m_context.validators.entries) {
-    validators.push_back({entry.validatorId, entry.weight});
-  }
-  for (const auto &entry : m_context.schedule.entries) {
-    priorities.push_back(entry.priority);
-  }
-  return V1WeightedProposerSchedule::select(validators, priorities, round);
 }
 
 std::optional<V1ProposalAdmission::ParentCertificate>
@@ -203,8 +202,9 @@ V1ProposalAdmission::Result V1ProposalAdmission::admit(
 
   // One signature authorizes this round before any certificate costs work.
   const auto *signer = find(m_context.validators, p.proposer);
-  if (signer == nullptr || scheduledProposer(p.round) != p.proposer ||
-      scheduledProposer(header.round) != header.proposer ||
+  if (signer == nullptr ||
+      m_schedule->proposer(m_height, p.round) != p.proposer ||
+      m_schedule->proposer(m_height, header.round) != header.proposer ||
       !Codec::verifySignedProposalHeader(Codec::signedProposalHeader(p),
                                          *signer)) {
     return reject(Outcome::B_PROPOSER);

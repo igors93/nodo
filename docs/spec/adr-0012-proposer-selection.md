@@ -30,14 +30,21 @@ big-endian two's-complement encoding. The canonical vector is
 `set_root:hash, last_finalized_height:u64, total_weight:u64,
 entries:list<proposer_entry>`, where an
 entry is `validator_id:validator, priority:i128` inside a `u32` byte-length
-prefix of exactly 48; IDs are strictly sorted.
+prefix of exactly 48. IDs are strictly sorted. When restoring a checkpoint
+or admitting a proposal require `last_finalized_height = h-1`, a sum of zero
+and `max(priority)-min(priority) <= 2W+1`. Reject a malformed input before
+ranking. Never repair an input by normalizing it. Genesis requires at
+least four validators and zero credit for every ID. A later duly selected
+set can be smaller after mandatory penalties.
 The 1 MiB validator-set cap bounds this list to 9619 entries in v1, and
 [genesis](adr-0001-validator-weight.md#membership-bound) ensures that no set
 can pass it.
 
 For each active validator `i`, compute `score_i = priority_i + weight_i`
 using the prior finalized vector. Sort all validators by descending score,
-breaking ties by ascending 32-byte validator ID. Rounds are zero based. At
+breaking ties by ascending 32-byte validator ID in unsigned lexicographic
+order. The resulting order and scores are frozen for the entire height,
+including after timeout, nil QC, skipped rounds or restart. Rounds are zero based. At
 round `r:u64`, the sole valid proposer is sorted entry `r mod n`, where `n`
 is the positive active-validator count. This remainder cycles through an
 already ordered list; it is not random sampling and has no modulo lottery
@@ -58,10 +65,19 @@ failed round. Thus a validator cannot manipulate future primary allocation
 by delaying finality to a chosen round. The advanced vector has the same
 checked sum as the prior vector (zero at genesis and after every valid set
 transition). An unfinalized height never changes persisted priorities.
+Execution previews this transition on a private copy to compute the
+candidate state root. Finalization installs the result once. Replaying
+the same parent state, execution inputs and parent certificate at a
+different authorized round must give identical schedule bytes, receipt
+root and state root. A different creation round changes the header and
+block ID. A later signature over the same value leaves that ID intact.
 
-The last block of an epoch uses the old set and advances its priorities as
-above. If it commits a changed set for the next height, remove exited
-entries; carry priorities for IDs that remain; initialize each new ID to
+The last block of an epoch (`h mod L = 0`, with `L` fixed by genesis) uses
+the old set for ranking, signing, quorum and the debit above. The
+[epoch transition](adr-0003-epoch-validator-sets.md) selects the next
+set independently of priority. Remove exited entries. Carry the debited
+vector by permanent validator ID, including across key rotations and
+weight changes. Initialize each new ID to
 `min(carried_priorities) - W_next`, or zero when no ID remains. This penalty
 prevents an exit/rejoin or split identity from gaining an immediate priority
 reset advantage. No set change or rebase is legal at a non-boundary height.
@@ -78,8 +94,35 @@ is at most `2*W_next+1` after integer rounding. With positive checked
 and sum inside signed `i128`; all arithmetic is still checked. A set
 unchanged at the boundary gets no set-change reinitialization. The next
 block uses the committed new set and normalized vector. Historical replay
-must use the vector as it existed at that height,
-never the latest one.
+must use the vector as it existed at that height.
+
+The following equivalent integer procedure fixes the order of operations.
+`id_order` enumerates next-set IDs in ascending byte order. `trunc` rounds
+toward zero. `sign(0) = 0`. Use signed `i128` for intermediate arithmetic
+including `2*W_next` and all sums.
+
+```text
+advanced = copy(score)
+advanced[order[0]] -= W
+kept = old_ids intersect next_ids
+entry = min(advanced[i] for i in kept) - W_next if kept else 0
+v[i] = advanced[i] if i in kept else entry
+d = max(v) - min(v)
+t = 2 * W_next
+factor = max(1, (d div t) + (1 if d mod t != 0 else 0))
+v[i] = trunc(v[i] / factor)
+mean = trunc(sum(v) / len(v))
+v[i] -= mean
+residual = sum(v)
+for i in first abs(residual) IDs of id_order:
+    v[i] -= sign(residual)
+```
+
+Here each indexed assignment applies to every next-set ID unless it
+names a single index. Truncation bounds the absolute residual below the
+entry count. No rounding depends on iteration order. See the
+[published checks](vectors-v1.md#weighted-proposer-vectors) and
+[bounded models](adr-0015-consensus-formal-model.md#what-the-tests-establish).
 
 State domain 12 stores this single proposer-schedule value under a 32-byte
 zero key. Genesis sets `last_finalized_height=0`; finalizing height `h`

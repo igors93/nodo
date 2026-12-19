@@ -90,6 +90,11 @@ jobs:
             --report build/ci/settlement-vectors.json -r tools/python/vectors.lock
           "$py" -m pip check
           "$py" scripts/check_v1_capacity.py --probe "$RUNNER_TEMP/nodo/build/nodo_v1_probe"
+      - name: Compare V1 proposer order and finalized state across implementations
+        if: matrix.config == 'Release'
+        run: |
+          "$RUNNER_TEMP/settlement/bin/python" scripts/check_v1_proposers.py --check \
+            --probe "$RUNNER_TEMP/nodo/build/nodo_v1_probe"
       - *archive-provenance
 
   windows:
