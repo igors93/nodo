@@ -268,10 +268,8 @@ BlockProductionResult produceCandidateBlockImpl(
         LedgerRecord::fromTransaction(transaction, policy, context, timestamp));
   }
 
-  // Bound selection by the serialized block limit as well as transaction
-  // count. Reserve the exact commitment-root widths used by the final block
-  // so a draft that fits cannot overflow after roots are calculated. Any
-  // present root renders as exactly Hash256::HEX_SIZE characters.
+  // Both optional roots must be present in the size probe. The binary header
+  // reserves 32 bytes per digest even though execution computes them later.
   while (ledgerRecords.size() >= config.minTransactionsPerBlock()) {
     try {
       const Block sizeProbe(blockchain.size(), blockchain.latestBlock().hash(),
@@ -306,11 +304,8 @@ BlockProductionResult produceCandidateBlockImpl(
         "Block production plan failed audit.");
   }
 
-  // A non-genesis protocol block must be produced with a real AccountStateView.
-  // Without one, the state-transition preview runs on an empty account state
-  // and produces stateRoot/receiptsRoot values that do not match the real
-  // economic state.  Such a block would be rejected by every other validator
-  // and must never leave the producer as a finalized protocol block.
+  // Preview must start from the parent's accounts so validators can reproduce
+  // both commitments when they replay the selected transactions.
   if (accountStateView == nullptr && plan.blockIndex() > 0) {
     return BlockProductionResult::rejected(
         BlockProductionStatus::BLOCK_AUDIT_FAILED,

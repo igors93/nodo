@@ -250,11 +250,9 @@ bool ConsensusRecoveryStore::save(
             }
         }
 
-        // AtomicFile uses fsync() + rename so the state is durable even on
-        // an OS crash between the two steps.  This is critical because the
-        // recovery store is written after every BFT vote — losing it would
-        // allow a validator to vote for a different block in the same round
-        // after restart, breaking the equivocation-free invariant.
+        // On POSIX, AtomicFile syncs the temporary file before rename and
+        // the directory afterwards. A failed directory sync can report an
+        // error even though the new round is already visible at this path.
         storage::AtomicFile::writeTextFile(path, content);
         return true;
     } catch (...) {

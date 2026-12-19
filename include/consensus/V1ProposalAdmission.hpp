@@ -21,7 +21,8 @@ public:
   using Codec = serialization::V1CanonicalCodec;
   using Digest = Codec::Digest;
 
-  // Everything except `genesisTime` at height 1 comes from finalized history.
+  // Pinned genesis supplies the initial set, parameters and schedule.
+  // At later heights replay supplies the parent and both frozen sets.
   struct Context {
     std::string chainId;
     Digest genesisHash{};
@@ -50,7 +51,8 @@ public:
   };
   static std::string_view name(Outcome outcome);
 
-  // `parentSigners` are the participants that execution must count.
+  // The parent QC supplies signers for BFT time. At an epoch transition
+  // these signers count toward neither participation window.
   struct Result {
     Outcome outcome = Outcome::B_ENCODING;
     Digest blockId{};

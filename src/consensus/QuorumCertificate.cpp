@@ -722,6 +722,8 @@ QuorumCertificateBuildResult QuorumCertificateBuilder::buildFromVotes(
   orderedSignatures.reserve(acceptedByIndex.size());
   orderedVerifiedSigners.reserve(acceptedByIndex.size());
 
+  // Verification pairs each timestamp with the next set bit. Iterate by
+  // validator index here even when votes arrived in a different order.
   for (const auto &[validatorIndex, accepted] : acceptedByIndex) {
     signerBitmap[validatorIndex / 8U] |=
         static_cast<std::uint8_t>(1U << (validatorIndex % 8U));

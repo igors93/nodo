@@ -39,6 +39,8 @@ crypto::Hash256 StateRootCalculator::accountLeafHash(const AccountState &account
 
 crypto::Hash256 StateRootCalculator::validatorLeafHash(
     const ValidatorRegistryEntry &entry) {
+  // This tree tracks stake-derived weight even for inactive entries.
+  // The frozen voting set has its own commitment in validatorSetRoot().
   serialization::CanonicalWriter writer;
   serialization::writeAccount(writer,
                               entry.registrationRecord().validatorAddress());

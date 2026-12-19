@@ -526,6 +526,8 @@ bool NodeRuntime::advanceConsensusRoundIfTimedOut(std::int64_t now) {
   const std::uint64_t newRound =
       m_consensusRoundManager.currentState().round() + 1;
 
+  // A timeout changes only the round. Stake and key changes in the live
+  // registry cannot change the electorate frozen for this height.
   const std::string proposer = consensus::ProposerSchedule::selectProposer(
       m_validatorSetHistory.setAt(m_consensusRoundManager.currentState().height()),
       m_config.genesisConfig().networkParameters().chainId(),

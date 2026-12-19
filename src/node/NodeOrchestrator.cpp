@@ -970,7 +970,8 @@ NodeOrchestratorStartResult NodeOrchestrator::initOrLoad() {
   bool freshGenesis = false;
 
   if (!NodeDataDirectory::isInitialized(m_config.dataDirectory())) {
-    // First boot: initialize from genesis.
+    // isInitialized() requires a readable manifest. Keys can already exist
+    // before genesis, and a failed manifest read also reaches this branch.
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(
                          std::chrono::system_clock::now().time_since_epoch())
                          .count();
@@ -984,7 +985,6 @@ NodeOrchestratorStartResult NodeOrchestrator::initOrLoad() {
               "NodeDataDirectory::initialize failed"};
     }
 
-    // Start runtime from genesis.
     NodeRuntimeConfig runtimeConfig(m_config.genesisConfig(),
                                     m_config.localPeer(), 128);
 
@@ -998,7 +998,6 @@ NodeOrchestratorStartResult NodeOrchestrator::initOrLoad() {
     m_runtime = std::make_unique<NodeRuntime>(std::move(startResult.runtime()));
     freshGenesis = true;
   } else {
-    // Subsequent boot: reload from disk.
     const auto loadResult = RuntimeStateLoader::loadFromDataDirectory(
         m_config.dataDirectory(), m_config.genesisConfig(),
         m_config.localPeer());
@@ -1133,20 +1132,19 @@ bool NodeOrchestrator::startConsensus() {
       *m_runtime, m_tcpRuntime->gossipMesh(), m_validatedInbox, m_policy,
       m_provider);
 
-  // Wire the local validator address so the loop knows when to propose.
   m_consensusLoop->setLocalValidatorAddress(m_config.localValidatorAddress());
 
   if (m_localSigner.has_value()) {
     m_consensusLoop->setLocalSigner(&m_localSigner.value());
   }
 
-  // Wire the consensus recovery path for BFT lock/vote persistence.
   const std::filesystem::path recoveryPath =
       m_config.dataDirectory().consensusRecoveryPath();
   m_consensusLoop->setRecoveryPath(recoveryPath);
   m_consensusLoop->setDataDirectoryConfig(&m_config.dataDirectory());
 
-  // Restore lock/vote state from disk so we don't double-vote after restart.
+  // The loader restores round coordinates only. Check the saved proposer
+  // against the replayed set before restoring locks and votes to the loop.
   const auto storedRecoveryState =
       consensus::ConsensusRecoveryStore::load(recoveryPath);
   if (!storedRecoveryState.has_value()) {
@@ -1195,13 +1193,10 @@ bool NodeOrchestrator::startConsensus() {
         return this->produceBlock(height, round, now);
       });
 
-  // Wire the evidence pool for double-vote detection.
   m_consensusLoop->setEvidencePool(&m_evidencePool);
 
-  // Wire a finalized-block callback that broadcasts the block to peers.
-  // The authoritative
-  // block artifact and runtime manifest are already committed atomically by
-  // RuntimeBlockPipeline before this callback runs.
+  // RuntimeBlockPipeline persists the artifact and manifest before this
+  // callback. A broadcast failure here does not undo local finalization.
   m_consensusLoop->setFinalizedCallback([this](const consensus::
                                                    FinalizedBlockRecord &rec) {
     if (!m_tcpRuntime || m_runtime->blockchain().empty())

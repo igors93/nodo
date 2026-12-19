@@ -846,8 +846,8 @@ NodeDataDirectoryInitResult NodeDataDirectory::initialize(
             );
         }
 
-        // The genesis document is what later commands load for networks
-        // that require an operator genesis; the manifest's genesis id pins it.
+        // Later commands read the installed genesis document. Publish the
+        // manifest containing its ID last, after saving the recovery round.
         writeTextFile(
             directoryConfig.genesisConfigPath(),
             config::GenesisDocumentCodec::encode(genesisConfig)
@@ -1024,7 +1024,6 @@ bool NodeDataDirectory::isInitialized(
     return loadManifest(directoryConfig).loaded();
 }
 
-// static
 std::optional<PersistentSnapshotSyncManifest>
 NodeDataDirectory::loadEpochSnapshotManifest(
     const NodeDataDirectoryConfig& directoryConfig

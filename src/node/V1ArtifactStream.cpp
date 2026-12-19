@@ -177,6 +177,8 @@ bool V1ValidationContext::commit(const std::vector<Bytes> &batch) {
   } catch (const std::exception &error) {
     m_headers.resize(height);
     m_log.resize(length);
+    // apply() adds a set when a boundary block executes. A later failure
+    // in this batch must leave the same epoch available for a retry.
     m_sets.erase(m_sets.upper_bound(previousEpoch), m_sets.end());
     m_state = std::move(initial);
     m_root = root;

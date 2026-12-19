@@ -807,6 +807,8 @@ void StakingRegistry::rotateValidatorAddress(
       economics::StakeAccount(newValidatorAddress, oldAccount.bondedAmount(),
                               oldAccount.slashedAmount(), oldAccount.jailed(),
                               oldAccount.tombstoned()));
+  // Evidence still names the historical key. Keep the predecessor reserved
+  // so each past address resolves to exactly one live staking account.
   m_rotationSuccessors.emplace(oldValidatorAddress, newValidatorAddress);
 
   if (!isValid()) {

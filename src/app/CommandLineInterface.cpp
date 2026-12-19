@@ -136,8 +136,8 @@ CommandLineResult validateSelectedNetwork(const CommandLineOptions &options) {
   return CommandLineResult::success("");
 }
 
-// Every command resolves its genesis here, so networks that require an
-// operator genesis read it from --genesis-file or the data directory.
+// Commands that need a genesis resolve the selected network here. Operator
+// networks can supply a document at init and reuse the installed copy later.
 config::GenesisLookupResult
 resolveGenesisForOptions(const CommandLineOptions &options) {
   return node::RuntimeStartupService::resolveAndVerify(
@@ -905,7 +905,6 @@ CommandLineResult CommandLineInterface::executeTestnetReadiness(
       manifest.loaded() ? manifest.manifest().validatorCount()
                         : genesisConfig.bootstrapValidators().size();
 
-  // Attempt runtime load and chain audit to derive real chain safety facts.
   bool chainAuditPassed = false;
   bool treasuryReportVerified = false;
   if (manifest.loaded() && finalizedHeight > 0) {
@@ -921,13 +920,12 @@ CommandLineResult CommandLineInterface::executeTestnetReadiness(
       treasuryReportVerified = auditResult.passed();
     }
   } else {
-    // No finalized blocks yet: chain audit and treasury report are vacuously
-    // valid.
+    // This branch also runs when the manifest could not be read. These
+    // flags then indicate a skipped audit, even if files exist on disk.
     chainAuditPassed = true;
     treasuryReportVerified = true;
   }
 
-  // Build the readiness context from real runtime inspection.
   const crypto::StoredKeyMetadata keyMetadata =
       key.loaded() ? key.metadata() : crypto::StoredKeyMetadata();
   node::ReadinessContextBuilder ctxBuilder(directoryConfig, params,
@@ -952,7 +950,7 @@ CommandLineResult CommandLineInterface::executeTestnetReadiness(
 
   const node::ReadinessContext readinessCtx = ctxBuilder.build();
 
-  // Propagate any safety state warnings back to warnings list.
+  // The context already contains the caller's warnings. Merge only new ones.
   for (const auto &w : readinessCtx.warnings) {
     bool alreadyPresent = false;
     for (const auto &existing : warnings) {
@@ -1135,9 +1133,8 @@ CommandLineInterface::executeKeysCreate(const CommandLineOptions &options) {
   const node::NodeDataDirectoryReadResult manifest =
       node::NodeDataDirectory::loadManifest(directoryConfig);
 
-  // A genesis ceremony needs validator and owner public keys before the
-  // genesis exists, so networks that require an operator genesis may create
-  // keys in a data directory that has not been initialized yet.
+  // Operators need owner and validator keys to assemble genesis. A failed
+  // manifest read alone cannot distinguish that stage from a damaged root.
   if (!manifest.loaded() &&
       !config::GenesisRegistry::requiresOperatorGenesis(options.networkName)) {
     return CommandLineResult::failure(

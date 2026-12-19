@@ -4,22 +4,8 @@
 /*
  * Shared harness for real multi-node TCP end-to-end tests.
  *
- * Each node runs as a real, separate OS process (fork of
- * the current test binary's own daemon-child routine), bound to real
- * loopback TCP ports, communicating exclusively over the same TcpTransport /
- * GossipMesh / NodeRpcServer stack a production node uses. Nothing here
- * simulates the network layer.
- *
- * This header is included (not compiled standalone) by multiple test .cpp
- * files. Everything lives inside an anonymous namespace, so each including
- * translation unit gets its own private copy â€” safe to include from several
- * test executables without ODR conflicts.
- *
- * Adapted from the proven pattern in
- * tests/node/RealTcpThreeNodeEndToEndTests.cpp, generalized so callers can
- * control static-peer topology (needed for multi-hop propagation tests) and
- * the (height, round) used to look up the scheduled proposer (needed for
- * view-change / proposer-failover tests).
+ * Each child runs the daemon on loopback with its own data directory.
+ * The topology is explicit so tests can force relays or stop a proposer.
  */
 
 #include "config/NetworkParameters.hpp"
@@ -430,6 +416,8 @@ public:
                              " did not stop gracefully.");
   }
 
+  // Best-effort cleanup also runs during exception unwinding. Use stop(index)
+  // when the test needs to assert a clean exit for a particular child.
   void stopAll() noexcept {
     for (std::size_t index = 0; index < m_pids.size(); ++index) {
       if (m_pids[index] == 0) {
@@ -710,10 +698,8 @@ std::string blockHashAt(const NodeSpec &spec, std::uint64_t height) {
 
 bool governanceProposalVisible(const NodeSpec &spec,
                                const std::string &proposalId) {
-  // The governance RPC routes always answer with HTTP 200, including for an
-  // unknown proposal id (the body carries a {"error":...} payload instead of
-  // a 4xx status), so the body must be inspected â€” a bare status check would
-  // report "visible" the instant the RPC server itself is reachable.
+  // Unknown proposals can return HTTP 200 with an error in the body.
+  // Wait for the proposal itself before treating it as visible.
   const auto response =
       httpRequest(spec.rpcPort, "GET", "/governance/proposal/" + proposalId);
   return response.has_value() && response->statusCode == 200 &&
@@ -726,10 +712,8 @@ std::optional<HttpResponse> governanceTally(const NodeSpec &spec,
   return httpRequest(spec.rpcPort, "GET", "/governance/tally/" + proposalId);
 }
 
-// Looks up the scheduled proposer for (height, round) without starting a
-// networked node: builds an ephemeral in-memory runtime purely to read its
-// derived validator registry, matching the same deterministic schedule real
-// nodes use.
+// This fixture derives the set from genesis and replays no blocks.
+// Use it only while the scheduled validator set is unchanged.
 std::size_t scheduledProposerIndexAt(const NodeSpecs &specs,
                                      const config::GenesisConfig &genesis,
                                      std::uint64_t height,

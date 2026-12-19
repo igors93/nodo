@@ -249,6 +249,8 @@ void V1ValidationContext::apply(Validated validated) {
     }
   }
   auto &next = validated.result.state;
+  // A boundary block is certified by the old set. Retain it for parent
+  // certificates and evidence when the next height starts a new epoch.
   if (epoch(header.height) != epoch(header.height + 1)) {
     check(m_sets.emplace(epoch(header.height + 1), next.active).second, "SET_HISTORY");
   }

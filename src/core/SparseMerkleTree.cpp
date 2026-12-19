@@ -68,6 +68,8 @@ crypto::Hash256 SparseMerkleTree::hashAtDepth(
     if (depth > nodeDepth)
         throw std::logic_error("Sparse Merkle node depth is invalid.");
     crypto::Hash256 current = node->leaf ? node->value : node->hash;
+    // Paths are compressed in memory. Restore each skipped level with its
+    // empty sibling so the root matches a full 256-level tree.
     for (int bit = nodeDepth - 1; bit >= depth; --bit) {
         const auto& empty = defaults()[DEPTH - bit - 1];
         current = keyBit(node->key, bit)
@@ -220,6 +222,8 @@ MerkleProof SparseMerkleTree::generateProof(
         crypto::Hash256 sibling = defaults()[DEPTH - bit - 1];
         if (node && (node->leaf || node->splitBit > bit)) {
             if (right != keyBit(node->key, bit)) {
+                // The query leaves the compressed path here. The whole
+                // subtree is its sibling and every deeper step is empty.
                 sibling = hashAtDepth(node, bit + 1);
                 node.reset();
             }

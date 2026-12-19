@@ -49,7 +49,8 @@ bool proofShapeValid(std::size_t count, std::size_t index,
     return remaining == 0;
 }
 
-// Siblings are leaf-first; consume them root-first to check the exact shape.
+// Proofs store siblings leaf first. Walk backwards while descending by
+// index, then combine hashes as the recursion returns to the root.
 crypto::Hash256 rebuild(MerkleKind kind, std::size_t count,
                         std::size_t index,
                         const crypto::Hash256& leaf,

@@ -14,7 +14,6 @@
 
 namespace nodo::core {
 
-// static
 LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateMint(
     const LedgerRecord& record
 ) {
@@ -35,7 +34,6 @@ LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateMint(
     return Result::ok();
 }
 
-// static
 LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateValidationWork(
     const LedgerRecord& record
 ) {
@@ -49,7 +47,6 @@ LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateValidat
     }
 }
 
-// static
 LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateValidatorScore(
     const LedgerRecord& record
 ) {
@@ -63,7 +60,6 @@ LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateValidat
     }
 }
 
-// static
 LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateProtectionEpoch(
     const LedgerRecord& record
 ) {
@@ -77,7 +73,6 @@ LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateProtect
     }
 }
 
-// static
 LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateGenesisReward(
     const LedgerRecord& record
 ) {
@@ -97,7 +92,6 @@ LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateGenesis
     return Result::ok();
 }
 
-// static
 LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateValidatorPenalty(
     const LedgerRecord& record
 ) {
@@ -170,7 +164,6 @@ LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validateSlashin
     }
 }
 
-// static
 LedgerRecordDomainValidator::Result LedgerRecordDomainValidator::validate(
     const LedgerRecord& record
 ) {

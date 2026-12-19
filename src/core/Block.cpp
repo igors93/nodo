@@ -121,7 +121,6 @@ bool Block::isGenesisBlock() const {
 
 bool Block::isSnapshotBase() const { return m_parent.isSnapshotBase(); }
 
-// static
 bool Block::isCanonicalCommitmentRoot(const std::string &root) {
   return crypto::Hash256::isCanonicalHex(root);
 }

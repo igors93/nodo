@@ -39,8 +39,8 @@ bool isSafeScalar(
   return utils::isSafeIdentifier(value, std::string::npos, "_-.:#");
 }
 
-// Values are views into the caller's secure buffer; the private key field
-// is never copied out of it.
+// The returned views borrow the caller's secure buffer. Keep it alive until
+// every field has been consumed, including during a metadata-only read.
 serialization::KeyValueFileView parseKeyFileDocument(
     std::string_view contents
 ) {
@@ -673,9 +673,9 @@ KeyStoreLoadResult KeyStore::loadKey(
     }
 
     try {
-        // Plaintext keys require permissions validation.
-        // We only enforce this check if metadataOnly is false, or if it is localnet.
 #if defined(__unix__) || defined(__APPLE__)
+        // Even metadata queries read the entire file, which may hold a
+        // plaintext key. Check the file type and permissions before opening it.
         {
             struct ::stat info{};
             if (::lstat(path.c_str(), &info) != 0) {
@@ -927,8 +927,8 @@ KeyStoreMigrateResult KeyStore::migrateKeyEncryption(
             targetParameters
         );
 
-        // Verify the newly encrypted key file decrypts back to the exact same
-        // private key and metadata BEFORE atomically replacing the file on disk.
+        // Compare the decrypted key bytes, public key and address before
+        // replacing the original. Fresh salts and nonces change the envelope.
         const KeyStoreLoadResult verified =
             decodeKeyFile(keyId, migratedContents.view(), password, false);
         if (!verified.loaded()) {
@@ -1116,7 +1116,8 @@ KeyStoreLoadResult KeyStore::decodeKeyFile(
         );
     }
 
-    // A view into the caller's secure buffer: never copied into a std::string.
+    // Borrow the field until its format is known. Only encrypted envelopes
+    // go through the string-based decryption interface.
     const std::string_view rawPrivateKeyMaterial = document.requireField("privateKeyMaterial");
     const bool isEncrypted = KeyEncryptionService::isEncryptedEnvelope(rawPrivateKeyMaterial);
     const KeyEncryptionLevel level = isEncrypted

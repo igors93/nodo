@@ -236,8 +236,8 @@ bool V1NetworkAdmission::chunk(const Codec::SnapshotChunkMessage &m) {
       !m_chain.verifySnapshot(m.page)) {
     return false;
   }
-  // Reject a dishonest manifest before advancing the reader. It allocates
-  // nothing proportional to either count supplied by the peer.
+  // Each remaining page needs at least one leaf. Check the counts before
+  // add() advances the reader so a rejected page can be retried.
   const auto end = static_cast<std::uint64_t>(m.page.firstIndex) +
                    m.page.leaves.size();
   const auto pagesLeft = m_snapshot->pageCount - m.index - 1U;

@@ -486,9 +486,9 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
         );
     }
 
-    // Apply the deferred consensus recovery now that the validator-set history
-    // is fully populated. Only restore the round if it targets the current
-    // working height; a lower height means those blocks are already finalized.
+    // Restore only the round coordinates for the next unfinalized height.
+    // NodeOrchestrator::startConsensus checks the saved proposer against
+    // the frozen set before loading locks and votes into the event loop.
     if (recoveredRound.has_value() &&
         recoveredRound->height() == nextConsensusHeight) {
         runtime.mutableConsensusRoundManager().advanceToHeight(

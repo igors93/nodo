@@ -87,7 +87,6 @@ SecureBuffer::SecureBuffer(std::size_t size)
 
 SecureBuffer::SecureBuffer(SecureBuffer&& other) noexcept
     : m_bytes(std::move(other.m_bytes)) {
-    // A moved-from std::vector is guaranteed empty after move construction.
 }
 
 SecureBuffer& SecureBuffer::operator=(SecureBuffer&& other) noexcept {

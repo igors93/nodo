@@ -93,7 +93,8 @@ namespace nodo::consensus {
 std::vector<unsigned char> BlockProductionPhase::produce(
     const node::V1ValidationContext &chain, const std::vector<unsigned char> &proposal) {
   using Codec = node::V1ValidationContext::Codec;
-  // Authenticate both QCs before executing a peer-supplied candidate.
+  // Verify the signed round first. Rebuild the value using its creation
+  // round, which can precede the envelope round on a reproposal.
   if (!chain.verifyProposal(proposal)) {
     return {};
   }
