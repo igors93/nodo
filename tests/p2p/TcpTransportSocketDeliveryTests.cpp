@@ -107,11 +107,11 @@ void testPartialFrameDoesNotBlockOtherPeers() {
     const auto wire = [](const p2p::TransportMessage& message) {
         const auto frame =
             p2p::TcpTransportFrameCodec::encodeTransportMessage(message);
-        std::vector<unsigned char> bytes;
-        for (int shift = 24; shift >= 0; shift -= 8) {
-            bytes.push_back(static_cast<unsigned char>(frame.size() >> shift));
+        std::vector<unsigned char> bytes(4 + frame.size());
+        for (std::size_t i = 0; i < 4; ++i) {
+            bytes[i] = static_cast<unsigned char>(frame.size() >> (24 - 8 * i));
         }
-        bytes.insert(bytes.end(), frame.begin(), frame.end());
+        std::copy(frame.begin(), frame.end(), bytes.begin() + 4);
         return bytes;
     };
     const auto join = [&](asio::ip::tcp::socket& socket, const std::string& id) {
