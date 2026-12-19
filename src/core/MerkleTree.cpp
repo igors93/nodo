@@ -11,6 +11,8 @@
 
 namespace nodo::core {
 namespace {
+constexpr std::size_t kMaxLeafCount = std::numeric_limits<std::uint32_t>::max();
+
 std::string domain(std::string_view label, MerkleKind kind) {
     switch (kind) {
     case MerkleKind::RECORD:
@@ -31,7 +33,7 @@ std::size_t splitPoint(std::size_t count) {
 
 bool proofShapeValid(std::size_t count, std::size_t index,
                      const std::vector<MerkleProofStep>& steps) {
-    if (count == 0 || index >= count ||
+    if (count == 0 || count > kMaxLeafCount || index >= count ||
         steps.size() > std::numeric_limits<std::size_t>::digits) return false;
     std::size_t remaining = steps.size();
     while (count > 1) {
@@ -77,7 +79,7 @@ crypto::Hash256 rebuild(MerkleKind kind, std::size_t count,
 
 crypto::Hash256 MerkleTree::hashLeaf(MerkleKind kind, std::size_t index,
                                      std::string_view element) {
-    if (index >= std::numeric_limits<std::uint32_t>::max())
+    if (index >= kMaxLeafCount)
         throw std::length_error("Merkle leaf index is out of range.");
     serialization::CanonicalWriter writer;
     writer.writeUInt32(static_cast<std::uint32_t>(index));
@@ -101,6 +103,8 @@ crypto::Hash256 MerkleTree::emptyRoot(MerkleKind kind) {
 
 crypto::Hash256 MerkleTree::countedRoot(
     MerkleKind kind, std::size_t count, const crypto::Hash256& treeHash) {
+    if (count > kMaxLeafCount)
+        throw std::length_error("Merkle leaf count is out of range.");
     serialization::CanonicalWriter writer;
     writer.writeUInt32(static_cast<std::uint32_t>(count));
     writer.writeHash(treeHash);
@@ -120,6 +124,8 @@ crypto::Hash256 MerkleTree::hashTree(
 namespace {
 std::vector<crypto::Hash256> leafHashes(
     MerkleKind kind, const std::vector<std::string>& elements) {
+    if (elements.size() > kMaxLeafCount)
+        throw std::length_error("Merkle leaf count is out of range.");
     std::vector<crypto::Hash256> leaves;
     leaves.reserve(elements.size());
     for (std::size_t i = 0; i < elements.size(); ++i)

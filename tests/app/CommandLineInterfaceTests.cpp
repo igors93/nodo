@@ -414,6 +414,26 @@ void testOfficialNetworkKeySafetyAndDiagnostics() {
         "Localnet readiness path should accept a local key policy."
     );
 
+    requireCondition(std::filesystem::remove(localPath / "manifest.nodo"),
+                     "Expected a manifest after init.");
+    for (const char* key : {"local-validator", "missing-validator"}) {
+        const auto unavailable = CommandLineInterface::execute(
+            {"testnet", "readiness", "--network", "localnet",
+             "--data-dir", localPath.string(), "--key-id", key});
+        const auto& report = unavailable.message();
+        requireCondition(
+            unavailable.success() &&
+            report.find("Readiness: NOT_READY") != std::string::npos &&
+            report.find("Manifest unavailable") != std::string::npos &&
+            report.find("Finalized height: unavailable") != std::string::npos &&
+            report.find("[FAIL] chain_initialized") != std::string::npos &&
+            report.find("[FAIL] chain_audit_completed") != std::string::npos &&
+            report.find("[FAIL] treasury_report_consistent") != std::string::npos &&
+            report.find("No finalized blocks") == std::string::npos,
+            "A missing manifest must fail readiness checks. " + report
+        );
+    }
+
     const std::filesystem::path testnetGenesis =
         nodo::tests::writeTestnetCandidateTestGenesis(
             testnetPath / "operator-genesis.nodo"

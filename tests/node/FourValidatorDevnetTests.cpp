@@ -5,6 +5,45 @@
 namespace {
 
 #ifndef _WIN32
+void testShutdownFailure(const NodeSpecs &specs,
+                         const config::GenesisConfig &genesis, bool hang) {
+  std::array<pid_t, 2> pids{};
+  std::string error;
+  try {
+    ChildProcesses children(specs, genesis, {});
+    for (std::size_t i = 0; i < pids.size(); ++i) {
+      pids[i] = children.start(i, [i, hang] {
+        // Handshake with the parent so SIGTERM cannot arrive before SIG_IGN.
+        std::signal(SIGTERM, SIG_IGN);
+        std::raise(SIGSTOP);
+        if (i == 1) return 0;
+        while (hang) ::pause();
+        return 2;
+      });
+      int status = 0;
+      pid_t waited;
+      do {
+        waited = ::waitpid(pids[i], &status, WUNTRACED);
+      } while (waited < 0 && errno == EINTR);
+      require(waited == pids[i] && WIFSTOPPED(status),
+              "Shutdown test child did not become ready.");
+    }
+    children.stopAllChecked(hang ? 100ms : 5s);
+  } catch (const std::runtime_error &failure) {
+    error = failure.what();
+  }
+
+  const auto expected = hang ? " did not stop gracefully." : " exited with code 2.";
+  require(error == specs[0].nodeId + expected,
+          "Unexpected shutdown result: " + error);
+  for (const pid_t pid : pids) {
+    int status = 0;
+    const pid_t waited = ::waitpid(pid, &status, WNOHANG);
+    const bool reaped = waited == -1 && errno == ECHILD;
+    require(reaped, "Shutdown failure left an unreaped child.");
+  }
+}
+
 void testFourValidatorDevnet() {
   const std::filesystem::path root =
       std::filesystem::temp_directory_path() /
@@ -15,6 +54,8 @@ void testFourValidatorDevnet() {
   const NodeSpecs specs = makeNodeSpecs(root, "fourval");
   const config::GenesisConfig genesis =
       makeGenesis(specs, unixTime() - 5, "fourval");
+  testShutdownFailure(specs, genesis, false);
+  testShutdownFailure(specs, genesis, true);
   const Topology topology = fullMeshTopology();
   ChildProcesses nodes(specs, genesis, topology);
 
@@ -45,7 +86,7 @@ void testFourValidatorDevnet() {
       require(blockHashAt(spec, 1) == hash,
               "Four-validator devnet finalized divergent block hashes.");
     }
-    nodes.stopAll();
+    nodes.stopAllChecked();
     for (const NodeSpec &spec : specs) requireChainAuditPasses(spec, genesis);
     std::filesystem::remove_all(root, error);
   } catch (...) {

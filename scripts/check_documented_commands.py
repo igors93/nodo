@@ -139,6 +139,7 @@ class Walkthrough:
         self.env = os.environ.copy()
         self.env.pop("NODO_KEY_PASSWORD", None)
         self.calls = 0
+        self.daemon_sessions = 0
 
     def run(self, args, reject=None):
         self.calls += 1
@@ -350,6 +351,18 @@ class Walkthrough:
     def ceremony(self):
         self.run(["init", "--network", "testnet-candidate", "--data-dir", "candidate"], "genesis")
         self.env["NODO_KEY_PASSWORD"] = secrets.token_hex(24)
+        damaged = shutil.copytree(self.work / "validator", self.work / "damaged-manifest")
+        (damaged / "manifest.nodo").write_bytes(b"incomplete\n")
+        for directory in (damaged, self.work / "legacy-finalized", self.work / "legacy-missing-manifest"):
+            before = files(directory)
+            self.run(["keys", "create", "--network", "testnet-candidate", "--data-dir", directory,
+                      "--type", "user", "--key-id", "peer"], "manifest|schema")
+            report = self.run(["testnet", "readiness", "--data-dir", directory])
+            require(all(line in report for line in (
+                "Finalized height: unavailable", "Readiness: NOT_READY", "[FAIL] chain_initialized",
+                "[FAIL] chain_audit_completed", "[FAIL] treasury_report_consistent",
+            )), report)
+            require(before == files(directory), f"Unexpected changes to {directory.name}")
         triples = {}
         for i in range(1, 5):
             owner, signer, migrate = self.group("operator", OPERATOR=f"operator {i}")
@@ -369,17 +382,30 @@ class Walkthrough:
             args = [*command, "--network", "testnet-candidate", "--data-dir", "operator 1"]
             self.run(args, "--key-id")
             self.run([*args, "--key-id", "signer"])
-        # R05: testnet-candidate observer (maxPeerCount=64) must start and restart
-        # cleanly without an explicit init, preserving the same genesis.
+        # The ceremony initialized candidate explicitly. Let node run initialize
+        # a second observer, then verify that both preserve the same genesis.
+        for directory in ("candidate", "candidate-observer"):
+            self.candidate_observer(directory, field(create, "Genesis id"))
+        del self.env["NODO_KEY_PASSWORD"]
+        source = self.work / "candidate.nodo"
+        pinned = self.work / "candidate/genesis.nodo"
+        require(source.read_bytes() == pinned.read_bytes(), "Pinned genesis differs")
+        self.run(arguments(self.blocks["genesis"][0], triples), "overwrite")
+        replace_once(source, self.wire.encode(), b"nodo/0.13")
+        self.run(["genesis", "inspect", "--genesis-file", source], "protocol")
+        replace_once(pinned, b"NODO_GENESIS_DOCUMENT_V2", b"NODO_GENESIS_DOCUMENT_V1")
+        self.run(["node", "reload", "--network", "testnet-candidate", "--data-dir", "candidate"],
+                 "genesis")
+
+    def candidate_observer(self, directory, expected_genesis_id):
         self.run(["keys", "create", "--network", "testnet-candidate",
-                  "--data-dir", "candidate-observer", "--type", "user",
+                  "--data-dir", directory, "--type", "user",
                   "--key-id", "local-user"])
-        expected_genesis_id = field(create, "Genesis id")
         for attempt in range(2):
-            print(f"testnet-candidate observer {'restart' if attempt else 'start'}", flush=True)
+            print(f"{directory} {'restart' if attempt else 'start'}", flush=True)
             port, peer = daemon_ports()
             cmd = [self.exe, "node", "run", "--network", "testnet-candidate",
-                   "--data-dir", "candidate-observer",
+                   "--data-dir", directory,
                    "--genesis-file", "candidate.nodo",
                    "--identity-key", "local-user",
                    "--listen", f"127.0.0.1:{peer}",
@@ -418,18 +444,11 @@ class Walkthrough:
                         raise
                 require(b"Nodo daemon running" in log,
                         "testnet-candidate daemon startup message missing")
+                if os.name != "nt":
+                    require(child.returncode == 0 and b"Nodo daemon stopped" in log, "SIGTERM stop failed")
+                self.daemon_sessions += 1
         self.run(["node", "reload", "--network", "testnet-candidate",
-                  "--data-dir", "candidate-observer"])
-        del self.env["NODO_KEY_PASSWORD"]
-        source = self.work / "candidate.nodo"
-        pinned = self.work / "candidate/genesis.nodo"
-        require(source.read_bytes() == pinned.read_bytes(), "Pinned genesis differs")
-        self.run(arguments(self.blocks["genesis"][0], triples), "overwrite")
-        replace_once(source, self.wire.encode(), b"nodo/0.13")
-        self.run(["genesis", "inspect", "--genesis-file", source], "protocol")
-        replace_once(pinned, b"NODO_GENESIS_DOCUMENT_V2", b"NODO_GENESIS_DOCUMENT_V1")
-        self.run(["node", "reload", "--network", "testnet-candidate", "--data-dir", "candidate"],
-                 "genesis")
+                  "--data-dir", directory])
 
     def daemon(self, role, signer=None):
         line, = self.blocks[role + "-run"]
@@ -474,6 +493,7 @@ class Walkthrough:
                 require(b"Nodo daemon running" in log, "Daemon startup message missing")
                 if os.name != "nt":
                     require(child.returncode == 0 and b"Nodo daemon stopped" in log, "SIGTERM stop failed")
+                self.daemon_sessions += 1
             self.run(["node", "reload", "--data-dir", role])
 
     def check_rpc(self, port, manifest, signer):
@@ -518,7 +538,7 @@ def main():
             check.run(["node", "run", "--data-dir", role, "--identity-key", identity], "Ed25519")
         check.daemon("observer")
         check.daemon("validator", signer)
-        print(f"Passed {check.calls} CLI calls and 4 daemon sessions with live RPC queries.")
+        print(f"Passed {check.calls} CLI calls and {check.daemon_sessions} daemon sessions with live RPC queries.")
 
 
 if __name__ == "__main__":

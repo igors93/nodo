@@ -2,6 +2,7 @@
 #define NODO_UTILS_LOGGER_HPP
 
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <iostream>
 #include <mutex>
@@ -39,10 +40,41 @@ inline LogLevel configuredLogLevel() {
   return level;
 }
 
+namespace detail {
+// Return zero for malformed or incomplete multibyte sequences. The caller
+// escapes one offending byte and resumes at the next possible character.
+inline std::size_t logUtf8Length(std::string_view text) {
+  const auto lead = static_cast<unsigned char>(text.front());
+  if (lead < 0xc2 || lead > 0xf4) return 0;
+  const std::size_t length = lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+  if (text.size() < length) return 0;
+  for (std::size_t i = 1; i < length; ++i) {
+    if ((static_cast<unsigned char>(text[i]) & 0xc0) != 0x80) return 0;
+  }
+  // Exclude overlong encodings, surrogate code points and values above U+10FFFF.
+  const auto second = static_cast<unsigned char>(text[1]);
+  if ((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second >= 0xa0) ||
+      (lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second >= 0x90)) {
+    return 0;
+  }
+  return length;
+}
+} // namespace detail
+
 inline std::string escapeLogField(std::string_view value) {
   constexpr char digits[] = "0123456789abcdef";
   std::string escaped;
-  for (const unsigned char c : value) {
+  escaped.reserve(value.size());
+  while (!value.empty()) {
+    const auto c = static_cast<unsigned char>(value.front());
+    if (c >= 0x80) {
+      if (const auto length = detail::logUtf8Length(value)) {
+        escaped.append(value.substr(0, length));
+        value.remove_prefix(length);
+        continue;
+      }
+    }
+    value.remove_prefix(1);
     if (c == '"' || c == '\\') {
       escaped += '\\';
       escaped += static_cast<char>(c);

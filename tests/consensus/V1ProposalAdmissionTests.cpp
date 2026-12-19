@@ -58,6 +58,7 @@ void testPublishedDecisions(const VectorFile &file) {
 
   std::set<std::string> outcomes;
   std::set<std::string> candidates;
+  std::size_t parentRejections = 0;
   for (const auto &v : file.section("proposals", 53)) {
     const auto &name = v.text("name");
     const Bytes raw = v.bytes("bytes_hex");
@@ -70,6 +71,15 @@ void testPublishedDecisions(const VectorFile &file) {
     require(outcome == v.text("outcome"),
             name + ": " + outcome + ", expected " + v.text("outcome"));
     outcomes.insert(outcome);
+    if (name == "parent_vote_before_block" || name == "parent_invalid_signature") {
+      const auto proposal = Codec::decodeProposalFields(raw);
+      try {
+        (void)admission.value().candidate(proposal.header.round, proposal.parentQc);
+      } catch (const std::invalid_argument &error) {
+        require(outcome == error.what(), "candidate rejection of " + name);
+        ++parentRejections;
+      }
+    }
     if (outcome != "ADMITTED") {
       require(result.parentSigners.empty() && result.time == 0,
               name + " leaked execution inputs");
@@ -83,6 +93,7 @@ void testPublishedDecisions(const VectorFile &file) {
       candidates.insert(v.text("block_id_hex"));
     }
   }
+  require(parentRejections == 2, "candidate rejects both invalid parents");
   require(outcomes.size() == 11 && candidates.size() == 6,
           "every outcome and each alternative certificate is covered");
 }

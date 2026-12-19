@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -352,6 +353,12 @@ public:
   ~ChildProcesses() { stopAll(); }
 
   void start(std::size_t index) {
+    start(index, [this, index] {
+      return runDaemonChild(index, m_specs, m_genesis, m_topology);
+    });
+  }
+
+  pid_t start(std::size_t index, const std::function<int()> &child) {
     require(index < m_pids.size(), "Child process index is invalid.");
     require(m_pids[index] == 0, "Child process is already running.");
 
@@ -360,10 +367,10 @@ public:
       throw std::runtime_error("fork() failed for daemon child.");
     }
     if (pid == 0) {
-      const int result = runDaemonChild(index, m_specs, m_genesis, m_topology);
-      ::_exit(result);
+      ::_exit(child());
     }
     m_pids[index] = pid;
+    return pid;
   }
 
   void startAll() {
@@ -389,58 +396,57 @@ public:
     }
   }
 
-  void stop(std::size_t index) {
+  void stop(std::size_t index, std::chrono::milliseconds timeout = 5s) {
     if (index >= m_pids.size() || m_pids[index] == 0) {
       return;
     }
 
     const pid_t pid = m_pids[index];
+    const auto &label = m_specs[index].nodeId;
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    // A paused validator cannot handle SIGTERM until it resumes.
+    (void)::kill(pid, SIGCONT);
     (void)::kill(pid, SIGTERM);
-    for (int attempt = 0; attempt < 100; ++attempt) {
+    bool timedOut = false;
+    for (;;) {
       int status = 0;
-      const pid_t waited = ::waitpid(pid, &status, WNOHANG);
+      const pid_t waited = ::waitpid(pid, &status, timedOut ? 0 : WNOHANG);
       if (waited == pid) {
         m_pids[index] = 0;
-        require(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-                m_specs[index].nodeId + " exited with an error.");
+        require(!timedOut, label + " did not stop gracefully.");
+        require(WIFEXITED(status), label + " terminated abnormally.");
+        const int code = WEXITSTATUS(status);
+        require(code == 0, label + " exited with code " + std::to_string(code) + ".");
         return;
       }
-      std::this_thread::sleep_for(50ms);
-    }
-
-    (void)::kill(pid, SIGKILL);
-    int status = 0;
-    (void)::waitpid(pid, &status, 0);
-    m_pids[index] = 0;
-    throw std::runtime_error(m_specs[index].nodeId +
-                             " did not stop gracefully.");
-  }
-
-  // Best-effort cleanup also runs during exception unwinding. Use stop(index)
-  // when the test needs to assert a clean exit for a particular child.
-  void stopAll() noexcept {
-    for (std::size_t index = 0; index < m_pids.size(); ++index) {
-      if (m_pids[index] == 0) {
-        continue;
+      if (waited < 0) {
+        if (errno == EINTR) continue;
+        if (errno == ECHILD) m_pids[index] = 0;
+        throw std::runtime_error("waitpid() failed for " + label + ".");
       }
-      const pid_t pid = m_pids[index];
-      // Resume in case the process is currently SIGSTOPped: a stopped
-      // process does not act on SIGTERM until continued.
-      (void)::kill(pid, SIGCONT);
-      (void)::kill(pid, SIGTERM);
-      for (int attempt = 0; attempt < 40; ++attempt) {
-        int status = 0;
-        if (::waitpid(pid, &status, WNOHANG) == pid) {
-          m_pids[index] = 0;
-          break;
+      if (std::chrono::steady_clock::now() >= deadline) {
+        timedOut = true;
+        if (::kill(pid, SIGKILL) != 0 && errno != ESRCH) {
+          throw std::runtime_error("Failed to terminate " + label + ".");
         }
+      } else {
         std::this_thread::sleep_for(50ms);
       }
-      if (m_pids[index] != 0) {
-        (void)::kill(pid, SIGKILL);
-        int status = 0;
-        (void)::waitpid(pid, &status, 0);
-        m_pids[index] = 0;
+    }
+  }
+
+  void stopAllChecked(std::chrono::milliseconds timeout = 5s) {
+    for (std::size_t index = 0; index < m_pids.size(); ++index) {
+      stop(index, timeout);
+    }
+  }
+
+  void stopAll() noexcept {
+    for (std::size_t index = 0; index < m_pids.size(); ++index) {
+      try {
+        stop(index, 2s);
+      } catch (...) {
+        // Reap the remaining children without masking an earlier failure.
       }
     }
   }

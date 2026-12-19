@@ -11,15 +11,18 @@ run the following from the repository root.
 
 The [wrapper](../../scripts/devnet_real_four_node.sh) selects
 `node_FourValidatorDevnetTests` in CTest. It uses `build/cmake` unless
-`NODO_CMAKE_DIR` selects another configured build. Check that CTest reports
-one executed and passing test. The process harness requires POSIX `fork`
-and is disabled on Windows.
+`NODO_CMAKE_DIR` selects another configured build. The wrapper requires
+CTest 3.21 or later and Python 3 (default `python3`, configurable with
+`PYTHON`) to verify that the JUnit report contains exactly one passing
+execution of the scenario. The process harness requires POSIX
+`fork` and is disabled on Windows.
 
 The [test](../../tests/node/FourValidatorDevnetTests.cpp) starts four
 validator processes with a shared fixture genesis a few seconds before the
 current time. Each node must authenticate three peers on loopback TCP. The
 test submits a signed transfer to one node, waits for height 1 on all four,
-compares block hashes, stops the processes and audits every persisted chain.
+compares block hashes and requires each validator to exit with code zero
+before auditing every persisted chain. A forced shutdown fails the test.
 The [test harness](../../tests/common/RealTcpNodeTestSupport.hpp) uses
 `auditLoadedRuntimeDevMode`, which skips the CLI's [persisted report checks](../architecture/storage-and-reload.md#what-restart-checks).
 It removes its temporary directories. This exercises one height of network

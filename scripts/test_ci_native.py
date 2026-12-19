@@ -1,6 +1,10 @@
 """Regression checks for enforcing clean builds and complete test reports."""
 
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -69,6 +73,40 @@ class NativeChecks(unittest.TestCase):
             path.write_text("<testsuite>" + case.format("") + "</testsuite>", encoding="utf-8")
             ci.check_results(path, {"one"})
             tsan.check_report(path)
+
+    @unittest.skipUnless(shutil.which("ctest") and shutil.which("cmake"),
+                         "The devnet wrapper requires CTest and CMake")
+    def test_four_validator_wrapper_requires_one_pass(self):
+        bash = shutil.which("bash")
+        if os.name == "nt":
+            # Windows may resolve bash to the WSL launcher. Git Bash can run
+            # the wrapper against the native CTest build directory.
+            git = shutil.which("git")
+            git_bash = Path(git).parents[1] / "bin/bash.exe" if git else None
+            if git_bash and git_bash.is_file():
+                bash = git_bash
+        if not bash:
+            self.skipTest("The devnet wrapper requires Bash")
+        env = {**os.environ, "NODO_CMAKE_DIR": str(self.work), "PYTHON": sys.executable}
+        name = "node_FourValidatorDevnetTests"
+        passing = f'add_test({name} "cmake" "-E" "true")\n'
+        failing = f'add_test({name} "cmake" "-E" "false")\n'
+        for case, inventory in (
+            ("absent", ""),
+            ("disabled", passing + f"set_tests_properties({name} PROPERTIES DISABLED TRUE)\n"),
+            ("skipped", failing + f"set_tests_properties({name} PROPERTIES SKIP_RETURN_CODE 1)\n"),
+            ("failed", failing),
+            ("duplicate", passing * 2),
+            ("passed", passing),
+        ):
+            with self.subTest(case=case):
+                (self.work / "CTestTestfile.cmake").write_text(inventory, encoding="utf-8")
+                result = subprocess.run(
+                    [bash, ci.ROOT / "scripts/devnet_real_four_node.sh"],
+                    cwd=self.root, env=env,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                )
+                self.assertEqual(result.returncode == 0, case == "passed", result.stdout)
 
 
 if __name__ == "__main__":

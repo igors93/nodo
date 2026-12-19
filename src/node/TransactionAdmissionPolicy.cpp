@@ -202,6 +202,7 @@ bool TransactionAdmissionPolicy::validateDomain(
               .value();
       if (transaction.toAddress() != address ||
           context.validators().hasValidator(address) ||
+          context.staking().isSupersededAddress(address) ||
           transaction.amount().rawUnits() <
               static_cast<std::int64_t>(
                   core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS)) {
@@ -280,6 +281,7 @@ bool TransactionAdmissionPolicy::validateDomain(
           entry->status() == core::ValidatorRegistrationStatus::EXIT_REQUESTED ||
           newValidatorAddress.empty() ||
           context.validators().hasValidator(newValidatorAddress) ||
+          context.staking().isSupersededAddress(newValidatorAddress) ||
           context.staking().hasAccount(newValidatorAddress)) {
         reason = "Validator key rotation ownership, state, or uniqueness is invalid.";
         return false;

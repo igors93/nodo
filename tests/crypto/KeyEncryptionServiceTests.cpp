@@ -649,6 +649,26 @@ void testCliKeysMigrateCommand() {
                 res2.message().find("Status: ALREADY_UP_TO_DATE") != std::string::npos,
             "Second CLI 'keys migrate' must report ALREADY_UP_TO_DATE.");
 
+    const auto keys = dataDir / "keys";
+    const auto path = KeyStore::keyFilePath(keys, "cli-legacy-key");
+    const auto original = storage::AtomicFile::readTextFile(path);
+    const std::string field = "createdAt=" + std::to_string(kTimestamp);
+    const auto offset = original.find(field);
+    require(offset != std::string::npos, "Fixture must have a creation time.");
+    for (const char* value : {"1900000000oops", "01900000000", "+1900000000",
+                              " 1900000000", "1900000000 ", "0", "-1",
+                              "9223372036854775808", ""}) {
+        auto changed = original;
+        changed.replace(offset, field.size(), std::string("createdAt=") + value);
+        writeKeyFixture(path, changed);
+        require(!KeyStore::loadKey(keys, "cli-legacy-key", password).loaded(),
+                "Reading must reject a noncanonical creation time.");
+        require(!KeyStore::migrateKeyEncryption(keys, "cli-legacy-key", password).success(),
+                "Migration must reject a noncanonical creation time.");
+        require(storage::AtomicFile::readTextFile(path) == changed,
+                "Invalid metadata must leave the entire file unchanged.");
+    }
+
     cleanDir(dataDir);
 }
 

@@ -2,7 +2,9 @@
 #include "core/MerkleTree.hpp"
 #include "serialization/CanonicalWriter.hpp"
 
+#include <cstdint>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -64,6 +66,30 @@ void testOrderAndCount() {
           "the last leaf must have one left sibling covering two leaves");
   require(proof.verify(root),
           "RFC 6962 split proof must reconstruct the counted root");
+}
+
+void testCountEncodingLimit() {
+  constexpr std::size_t maximum = std::numeric_limits<std::uint32_t>::max();
+  const auto leaf = MerkleTree::hashLeaf(kKind, 0, "leaf");
+  const auto sibling = MerkleTree::hashLeaf(kKind, 1, "sibling");
+  // Index zero has only right siblings, even for a partially filled tree.
+  std::vector<MerkleProofStep> path(32, {sibling, false});
+  const MerkleProof largest(leaf, path, kKind, maximum, 0);
+  const auto root = largest.reconstructRoot();
+  require(largest.isValid() && largest.verify(root), "u32 maximum is valid");
+  if constexpr (std::numeric_limits<std::size_t>::digits > 32) {
+    for (const auto count : {maximum + 1, maximum + 2}) {
+      const MerkleProof oversized(leaf, path, kKind, count, 0);
+      require(!oversized.isValid() && !oversized.verify(root),
+              "an ordered proof must have a representable count");
+      try {
+        (void)oversized.reconstructRoot();
+        throw std::runtime_error("oversized proof reconstructed a root");
+      } catch (const std::invalid_argument&) {
+      }
+      path.push_back({sibling, false});
+    }
+  }
 }
 
 void testProofs() {
@@ -135,6 +161,7 @@ void testProofs() {
 int main() {
   try {
     testOrderAndCount();
+    testCountEncodingLimit();
     testProofs();
     std::cout << "Merkle shape tests passed.\n";
     return 0;

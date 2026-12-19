@@ -173,6 +173,68 @@ void testBuilderCreatesSignedValidatorKeyRotationTransaction() {
           "Rotation transaction should be signed by owner key.");
 }
 
+void testAdmissionReservesSupersededValidatorKeys() {
+  const auto owner = KeyPair::createDeterministicEd25519KeyPair("rotation-owner");
+  const Ed25519SignatureProvider provider;
+  const Signer signer(owner, provider);
+  const auto oldKey = KeyPair::createDeterministicBls12381KeyPair("rotation-old");
+  const auto current = KeyPair::createDeterministicBls12381KeyPair("rotation-current");
+  const auto fresh = KeyPair::createDeterministicBls12381KeyPair("rotation-fresh");
+  const auto oldAddress = oldKey.address().value();
+  const auto currentAddress = current.address().value();
+  constexpr auto minimum = ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS;
+  const auto stake = Amount::fromRawUnits(minimum);
+  const auto activation = nodo::node::ValidatorSetSchedule::activationHeight(1);
+  const auto rotationEpoch = nodo::node::ValidatorSetSchedule::activationEpoch(activation + 1);
+  ValidatorRegistry validators;
+  require(validators.registerValidator(recordFor(oldKey, 1, "old", kNow),
+                                       minimum, signer.address()).accepted(),
+          "Original validator should register.");
+  const auto rotated = validators.rotateValidatorKey(
+      oldAddress, recordFor(current, rotationEpoch, "current", kNow + 1), kNow + 1);
+  require(rotated.success(),
+          "Validator should rotate to its current key.");
+  StakingRegistry staking;
+  staking.deposit(signer.address(), oldAddress, stake, 1, false,
+                  nodo::test::testHash("admission-deposit"));
+  staking.activatePending(activation);
+  staking.rotateValidatorAddress(oldAddress, currentAddress, signer.address(),
+                                 activation + 1, nodo::test::testHash("admission-rotate"));
+  const auto restored = StakingRegistry::decode(staking.encode());
+  require(!validators.hasValidator(oldAddress) && !restored.hasAccount(oldAddress) &&
+              restored.isSupersededAddress(oldAddress),
+          "Only the staking history should reserve the old key after reload.");
+
+  const nodo::core::AccountStateView accounts;
+  const nodo::mempool::Mempool mempool;
+  const nodo::node::GovernanceExecutor governance;
+  const nodo::node::TransactionAdmissionContext context(
+      accounts, mempool, restored, validators, governance, activation + 2, kNow + 2);
+  const auto checkTarget = [&](const KeyPair &target, bool allowed) {
+    const auto proof = Bls12381SignatureProvider::createProofOfPossession(
+        target.publicKey(), target.privateKeyForSigningOnly());
+    const auto fee = Amount::fromRawUnits(100);
+    const nodo::core::ValidatorMetadataId metadata{"target"};
+    const auto registration = TransactionBuilder::buildSignedValidatorRegistration(
+        TransactionBuildRequest(target.address().value(), stake, fee, 1, kNow + 2),
+        target.publicKey(), metadata, proof, signer, "chain-test");
+    const auto rotation = TransactionBuilder::buildSignedValidatorKeyRotation(
+        TransactionBuildRequest(currentAddress, Amount(), fee, 1, kNow + 2),
+        target.publicKey(), metadata,
+        nodo::node::ValidatorSetSchedule::activationEpoch(context.nextBlockHeight()),
+        nodo::core::RotationReasonId{"replacement"}, proof, signer, "chain-test");
+    std::string reason;
+    require(nodo::node::TransactionAdmissionPolicy::validateDomain(
+                registration, context, reason) == allowed,
+            "Registration must accept fresh keys and reject superseded keys.");
+    require(nodo::node::TransactionAdmissionPolicy::validateDomain(
+                rotation, context, reason) == allowed,
+            "Rotation must accept fresh keys and reject superseded keys.");
+  };
+  checkTarget(fresh, true);
+  checkTarget(oldKey, false);
+}
+
 void testDepositToSupersededAddressRejectedAcrossRotationChainAndReload() {
   // R04: deposit at A -> activate -> rotate A -> B -> deposit at A must fail
   // without mutating state; deposit at B succeeds; rotate B -> C -> deposits at
@@ -326,6 +388,7 @@ int main() {
     testValidatorRegistryRotatesKeyAndPreservesOwnerStakeAndStatus();
     testStakingRegistryRotatesValidatorAddress();
     testBuilderCreatesSignedValidatorKeyRotationTransaction();
+    testAdmissionReservesSupersededValidatorKeys();
     testDepositToSupersededAddressRejectedAcrossRotationChainAndReload();
     std::cout << "Nodo validator key rotation tests passed.\n";
     return 0;

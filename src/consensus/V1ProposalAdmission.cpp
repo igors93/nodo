@@ -185,15 +185,16 @@ Codec::Header V1ProposalAdmission::candidate(
   h.proposer = m_schedule->proposer(m_height, round).value();
   h.validatorSetRoot = m_setRoot;
   h.parameterRoot = m_parameterRoot;
+  const auto proof = parent ? authenticateParent(*parent) : std::nullopt;
+  if (parent && !proof) {
+    throw std::invalid_argument("B_QC");
+  }
   const auto time = parent ? m_context.parent->time : m_context.genesisTime;
-  if (__builtin_add_overflow(time, m_context.parameters.targetBlockSeconds, &h.time)) {
+  if ((proof && proof->earliestVote < time) ||
+      __builtin_add_overflow(time, m_context.parameters.targetBlockSeconds, &h.time)) {
     throw std::invalid_argument("B_TIME");
   }
-  if (parent) {
-    const auto proof = authenticateParent(*parent);
-    if (!proof || proof->earliestVote < time) {
-      throw std::invalid_argument("B_QC");
-    }
+  if (proof) {
     h.parentQcHash = proof->hash;
     h.time = std::max(h.time, proof->medianVote);
   }

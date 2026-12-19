@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -1082,6 +1083,18 @@ KeyStoreLoadResult KeyStore::decodeKeyFile(
         );
     }
 
+    const auto timestamp = document.requireField("createdAt");
+    std::int64_t createdAt = 0;
+    const auto end = timestamp.data() + timestamp.size();
+    const auto parsed = std::from_chars(timestamp.data(), end, createdAt);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || createdAt <= 0 ||
+        timestamp.front() == '0') {
+        return KeyStoreLoadResult::rejected(
+            KeyStoreStatus::INVALID_INPUT,
+            "Key creation time must be a canonical positive decimal integer."
+        );
+    }
+
     const std::string algorithmText(document.requireField("algorithm"));
     const CryptoAlgorithm algorithm =
         cryptoAlgorithmFromString(algorithmText);
@@ -1179,7 +1192,7 @@ KeyStoreLoadResult KeyStore::decodeKeyFile(
         std::string(document.requireField("provider")),
         keyPair.publicKey(),
         std::string(document.requireField("address")),
-        std::stoll(std::string(document.requireField("createdAt"))),
+        createdAt,
         std::string(document.requireField("networkProfile")),
         level
     );

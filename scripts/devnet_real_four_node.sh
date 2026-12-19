@@ -9,7 +9,19 @@ if [ ! -f "$BUILD_DIR/CTestTestfile.cmake" ]; then
     exit 2
 fi
 
-# The test launches four independent validator processes, joins them over
-# authenticated loopback TCP, finalizes a block and audits every chain.
+# CTest can exit successfully when the only matching test is skipped.
+report="$(mktemp "${TMPDIR:-/tmp}/nodo-four-validator.XXXXXXXX")"
+trap 'rm -f -- "$report"' EXIT
 ctest --test-dir "$BUILD_DIR" -R '^node_FourValidatorDevnetTests$' \
-    --output-on-failure --parallel 1
+    --no-tests=error --output-on-failure --parallel 1 --output-junit "$report"
+
+"${PYTHON:-python3}" - "$ROOT_DIR/scripts" "$report" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from ci_native import check_results
+
+try:
+    check_results(sys.argv[2], {"node_FourValidatorDevnetTests"})
+except ValueError as error:
+    sys.exit(str(error))
+PY
