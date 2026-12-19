@@ -40,7 +40,7 @@ std::string ReadinessDiagnostic::serialize() const {
 TestnetReadinessCheckerConfig::TestnetReadinessCheckerConfig()
     : m_connectedPeers(0),
       m_genesisVerified(false),
-      m_finalizedHeight(0),
+      m_finalizedHeight(std::nullopt),
       m_governanceLifecycleVerifierWired(false),
       m_defenseModeInactive(true),
       m_legacyPathsBlockedOnOfficialNetworks(false),
@@ -60,7 +60,7 @@ TestnetReadinessCheckerConfig::TestnetReadinessCheckerConfig()
 TestnetReadinessCheckerConfig::TestnetReadinessCheckerConfig(
     std::size_t connectedPeers,
     bool genesisVerified,
-    std::uint64_t finalizedHeight,
+    std::optional<std::uint64_t> finalizedHeight,
     bool governanceLifecycleVerifierWired,
     bool defenseModeInactive,
     bool legacyPathsBlockedOnOfficialNetworks,
@@ -98,7 +98,7 @@ TestnetReadinessCheckerConfig::TestnetReadinessCheckerConfig(
 
 std::size_t TestnetReadinessCheckerConfig::connectedPeers() const { return m_connectedPeers; }
 bool TestnetReadinessCheckerConfig::genesisVerified() const { return m_genesisVerified; }
-std::uint64_t TestnetReadinessCheckerConfig::finalizedHeight() const { return m_finalizedHeight; }
+std::optional<std::uint64_t> TestnetReadinessCheckerConfig::finalizedHeight() const { return m_finalizedHeight; }
 bool TestnetReadinessCheckerConfig::governanceLifecycleVerifierWired() const { return m_governanceLifecycleVerifierWired; }
 bool TestnetReadinessCheckerConfig::defenseModeInactive() const { return m_defenseModeInactive; }
 bool TestnetReadinessCheckerConfig::legacyPathsBlockedOnOfficialNetworks() const { return m_legacyPathsBlockedOnOfficialNetworks; }
@@ -123,7 +123,7 @@ void addBaseChecks(
     const crypto::StoredKeyMetadata& validatorKey,
     std::size_t connectedPeers,
     bool genesisVerified,
-    std::uint64_t finalizedHeight
+    std::optional<std::uint64_t> finalizedHeight
 ) {
     {
         const bool ok = params.isValid();
@@ -135,7 +135,9 @@ void addBaseChecks(
         );
     }
 
-    {
+    if (validatorKey.keyId().empty()) {
+        checks.emplace_back("key_policy", false, "Validator key metadata is unavailable.");
+    } else {
         const bool isOfficial = crypto::KeyEncryptionPolicy::isOfficialNetwork(params.networkName());
         const bool keyOk = !isOfficial || !validatorKey.isLocalnetOnly();
         checks.emplace_back(
@@ -175,11 +177,11 @@ void addBaseChecks(
         checks.emplace_back("peers_connected", hasPeers, detail.str());
     }
 
-    {
-        std::ostringstream detail;
-        detail << "Finalized height is " << finalizedHeight << ".";
-        checks.emplace_back("chain_initialized", true, detail.str());
-    }
+    checks.emplace_back(
+        "chain_initialized", finalizedHeight.has_value(),
+        finalizedHeight ? "Finalized height is " + std::to_string(*finalizedHeight) + "."
+                        : "Cannot confirm the finalized height without a readable manifest."
+    );
 }
 
 void addProtocolSafetyGates(
@@ -257,8 +259,11 @@ void addProtocolSafetyGates(
     }
 
     // Treasury report consistency must be verified when finalized blocks exist.
-    {
-        const bool hasBlocks = config.finalizedHeight() > 0;
+    if (!config.finalizedHeight()) {
+        checks.emplace_back("treasury_report_consistent", false,
+                            "Treasury report verification unavailable without a readable manifest.");
+    } else {
+        const bool hasBlocks = *config.finalizedHeight() > 0;
         const bool ok = !hasBlocks || config.treasuryReportConsistencyVerified();
         checks.emplace_back(
             "treasury_report_consistent",
@@ -289,16 +294,20 @@ void addProtocolSafetyGates(
     // Without a successful audit, supply continuity, monetary reports, reward evidence,
     // and treasury integrity are unverified. A node that skipped audit may carry
     // corrupted or inconsistent state into the network.
-    {
+    if (!config.finalizedHeight()) {
+        checks.emplace_back("chain_audit_completed", false,
+                            "Chain audit unavailable without a readable manifest.");
+    } else {
         const bool isOfficial = crypto::KeyEncryptionPolicy::isOfficialNetwork(params.networkName());
-        const bool hasBlocks  = config.finalizedHeight() > 0;
+        const bool hasBlocks  = *config.finalizedHeight() > 0;
         const bool ok         = !isOfficial || !hasBlocks || config.chainAuditCompleted();
         checks.emplace_back(
             "chain_audit_completed",
             ok,
-            ok ? (hasBlocks
-                      ? "Chain audit has been completed and all integrity checks passed."
-                      : "No finalized blocks; chain audit check skipped.")
+            ok ? (!hasBlocks ? "No finalized blocks. Chain audit check skipped."
+                             : config.chainAuditCompleted()
+                                   ? "Chain audit has been completed and all integrity checks passed."
+                                   : "Chain audit has not passed. It is optional on this network.")
                : "Chain audit has NOT been completed for this official network with finalized blocks. "
                  "Run 'nodo chain audit' before starting. An unaudited node must not "
                  "join '" + params.networkName() + "'."
@@ -381,7 +390,7 @@ std::vector<ReadinessDiagnostic> TestnetReadinessChecker::check(
     const crypto::StoredKeyMetadata& validatorKey,
     std::size_t connectedPeers,
     bool genesisVerified,
-    std::uint64_t finalizedHeight
+    std::optional<std::uint64_t> finalizedHeight
 ) {
     std::vector<ReadinessDiagnostic> checks;
     addBaseChecks(checks, params, validatorKey, connectedPeers, genesisVerified, finalizedHeight);

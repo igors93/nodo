@@ -275,6 +275,51 @@ void testProtocolSafetyGateNamesArePresent() {
     }
 }
 
+void testUnavailableManifestFailsInitializationAndAuditChecks() {
+    const auto params = nodo::config::NetworkParameters::developmentLocal();
+    const auto key = makeKey("localnet");
+
+    const nodo::node::TestnetReadinessCheckerConfig unavailableConfig(
+        /*connectedPeers*/                   3,
+        /*genesisVerified*/                  true,
+        /*finalizedHeight*/                  std::nullopt,
+        /*governanceLifecycleVerifierWired*/ true,
+        /*defenseModeInactive*/              true,
+        /*legacyPathsBlockedOnOfficial*/     true,
+        /*treasuryReportConsistencyVerified*/false,
+        /*evidenceCaptureHealthy*/           true,
+        /*chainAuditCompleted*/              false,
+        /*genesisRegistered*/                true,
+        /*networkClass*/                     "DEVELOPMENT_LOCAL"
+    );
+
+    const auto checks = nodo::node::TestnetReadinessChecker::checkWithProtocolSafetyGates(
+        params, key, unavailableConfig
+    );
+    assert(nodo::node::TestnetReadinessChecker::summarize(checks) ==
+           nodo::node::ReadinessStatus::NOT_READY);
+
+    auto findCheck = [&](const std::string& name) {
+        for (const auto& c : checks) {
+            if (c.checkName() == name) return c;
+        }
+        assert(false && "Expected check missing");
+        return checks.front();
+    };
+
+    const auto initCheck = findCheck("chain_initialized");
+    assert(!initCheck.passed());
+    assert(initCheck.detail().find("manifest") != std::string::npos);
+
+    const auto auditCheck = findCheck("chain_audit_completed");
+    assert(!auditCheck.passed());
+    assert(auditCheck.detail().find("manifest") != std::string::npos);
+
+    const auto treasuryCheck = findCheck("treasury_report_consistent");
+    assert(!treasuryCheck.passed());
+    assert(treasuryCheck.detail().find("manifest") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -290,5 +335,6 @@ int main() {
     testChainAuditGateSkippedWithNoBlocks();
     testEvidenceCaptureUnhealthyBlocksReadiness();
     testProtocolSafetyGateNamesArePresent();
+    testUnavailableManifestFailsInitializationAndAuditChecks();
     return 0;
 }

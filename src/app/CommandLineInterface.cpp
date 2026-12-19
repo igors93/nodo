@@ -895,19 +895,13 @@ CommandLineResult CommandLineInterface::executeTestnetReadiness(
 
   const bool genesisVerified = true; // resolveAndVerify() already verified
 
-  const std::size_t connectedPeers =
-      manifest.loaded() ? manifest.manifest().peerCount() : 0;
-
-  const std::uint64_t finalizedHeight =
-      manifest.loaded() ? manifest.manifest().latestBlockHeight() : 0;
-
   const std::size_t validatorCount =
       manifest.loaded() ? manifest.manifest().validatorCount()
                         : genesisConfig.bootstrapValidators().size();
 
   bool chainAuditPassed = false;
   bool treasuryReportVerified = false;
-  if (manifest.loaded() && finalizedHeight > 0) {
+  if (manifest.loaded() && manifest.manifest().latestBlockHeight() > 0) {
     const node::RuntimeStateLoadResult rtLoad =
         node::RuntimeStateLoader::loadFromDataDirectory(
             directoryConfig, genesisConfig, localPeerFromOptions(options));
@@ -919,11 +913,6 @@ CommandLineResult CommandLineInterface::executeTestnetReadiness(
       chainAuditPassed = auditResult.passed();
       treasuryReportVerified = auditResult.passed();
     }
-  } else {
-    // This branch also runs when the manifest could not be read. These
-    // flags then indicate a skipped audit, even if files exist on disk.
-    chainAuditPassed = true;
-    treasuryReportVerified = true;
   }
 
   const crypto::StoredKeyMetadata keyMetadata =
@@ -950,46 +939,20 @@ CommandLineResult CommandLineInterface::executeTestnetReadiness(
 
   const node::ReadinessContext readinessCtx = ctxBuilder.build();
 
-  // The context already contains the caller's warnings. Merge only new ones.
-  for (const auto &w : readinessCtx.warnings) {
-    bool alreadyPresent = false;
-    for (const auto &existing : warnings) {
-      if (existing == w) {
-        alreadyPresent = true;
-        break;
-      }
-    }
-    if (!alreadyPresent) {
-      warnings.push_back(w);
-    }
-  }
-
-  std::vector<node::ReadinessDiagnostic> checks;
-
-  if (key.loaded()) {
-    const node::TestnetReadinessCheckerConfig readinessConfig(
-        readinessCtx.connectedPeers, readinessCtx.genesisVerified,
-        readinessCtx.finalizedHeight,
-        readinessCtx.governanceLifecycleIntegrated,
-        readinessCtx.defenseModeInactive, readinessCtx.legacyCommandsBlocked,
-        readinessCtx.treasuryReportVerified,
-        readinessCtx.evidenceCaptureHealthy, readinessCtx.chainAuditPassed,
-        readinessCtx.genesisRegistered, readinessCtx.networkClass);
-    checks = node::TestnetReadinessChecker::checkWithProtocolSafetyGates(
-        params, key.metadata(), readinessConfig);
-  } else {
+  const node::TestnetReadinessCheckerConfig readinessConfig(
+      readinessCtx.connectedPeers, readinessCtx.genesisVerified,
+      readinessCtx.finalizedHeight,
+      readinessCtx.governanceLifecycleIntegrated,
+      readinessCtx.defenseModeInactive, readinessCtx.legacyCommandsBlocked,
+      readinessCtx.treasuryReportVerified,
+      readinessCtx.evidenceCaptureHealthy, readinessCtx.chainAuditPassed,
+      readinessCtx.genesisRegistered, readinessCtx.networkClass);
+  auto checks = node::TestnetReadinessChecker::checkWithProtocolSafetyGates(
+      params, keyMetadata, readinessConfig);
+  if (!key.loaded()) {
     checks.emplace_back("validator_key_loaded", false,
                         "Validator key '" + validatorKeyId +
                             "' is missing or unreadable.");
-    checks.emplace_back("network_parameters_valid", params.isValid(),
-                        params.isValid() ? "Network parameters are valid for " +
-                                               params.networkName()
-                                         : "Network parameters are invalid.");
-    checks.emplace_back("genesis_verified", genesisVerified,
-                        genesisVerified ? "Genesis has been verified."
-                                        : "Genesis verification failed.");
-    checks.emplace_back("peers_connected", connectedPeers > 0,
-                        std::to_string(connectedPeers) + " peer(s) connected.");
   }
 
   const node::ReadinessStatus status =
@@ -1014,14 +977,17 @@ CommandLineResult CommandLineInterface::executeTestnetReadiness(
          << "\n"
          << "Peers: " << readinessCtx.connectedPeers << "\n"
          << "Validators: " << validatorCount << "\n"
-         << "Finalized height: " << readinessCtx.finalizedHeight << "\n"
+         << "Finalized height: "
+         << (readinessCtx.finalizedHeight
+                 ? std::to_string(*readinessCtx.finalizedHeight)
+                 : "unavailable") << "\n"
          << "Readiness: " << node::readinessStatusToString(status) << "\n";
 
   for (const node::ReadinessDiagnostic &check : checks) {
     output << check.serialize() << "\n";
   }
 
-  for (const std::string &warning : warnings) {
+  for (const std::string &warning : readinessCtx.warnings) {
     output << "NOT_READY: " << warning;
     if (warning.empty() || warning.back() != '\n') {
       output << "\n";

@@ -50,7 +50,8 @@ ReadinessContextBuilder& ReadinessContextBuilder::withManifest(
         m_context.finalizedHeight = manifest.manifest().latestBlockHeight();
     } else {
         m_context.connectedPeers = 0;
-        m_context.finalizedHeight = 0;
+        m_context.finalizedHeight.reset();
+        m_context.warnings.push_back("Manifest unavailable. " + manifest.reason());
     }
     return *this;
 }

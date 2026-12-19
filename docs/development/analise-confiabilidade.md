@@ -50,6 +50,7 @@ The [genesis limits](../spec/protocol-v1.md#1-network-identity-activation-and-li
 - **Observed impact.** The [`v1_transition`](../../scripts/v1_transition.py) and [`v1_replay`](../../scripts/v1_replay/) reference implementations agreed through height 2,879. Both returned `HEIGHT` at height 2,880, at timestamp 1,700,172,800 and again 60 seconds later. Waiting longer cannot make the sum representable. This case requires a nondefault configuration. The sequence ran without generating consensus certificates for each height.
 - **Regression criterion.** The network definition must reject durations that already make a valid deadline impossible at genesis. Preserve the valid 28-day case, rejection of values below the minimum and overflow handling during execution.
 - **Resolution (fixed).** Updated [protocol-v1.md](../spec/protocol-v1.md#1-network-identity-activation-and-limits), [V1CanonicalCodec.cpp](../../src/serialization/V1CanonicalCodec.cpp), [v1_transition.py](../../scripts/v1_transition.py), [v1_replay/state.py](../../scripts/v1_replay/state.py) and [v1_replay/ledger.py](../../scripts/v1_replay/ledger.py) so standalone parameter sets enforce `1 + activation_delay_epochs * L * T + jail_seconds <= 2^63 - 1` and genesis enforces `genesis_time + activation_delay_epochs * L * T + jail_seconds <= 2^63 - 1` (with `jail_seconds >= unbonding_seconds >= 28 days`). Runtime `deadline()` overflow handling (`HEIGHT`) is preserved unchanged. Verified with new regression tests in [V1CanonicalCodecTests.cpp](../../tests/serialization/V1CanonicalCodecTests.cpp), [test_v1_transition_invariants.py](../../scripts/test_v1_transition_invariants.py) (both Python engines, including exact boundary and runtime `HEIGHT` overflow), and native CLI `verify-v1 ... reload` checks in [test_v1_node.py](../../scripts/test_v1_node.py).
+- **Follow-up verification.** The independent [vector decoder](../../scripts/verify_v1_vectors.py) also checks both bounds. It accepts the last representable second and rejects the next second for standalone parameters and a concrete genesis.
 
 ### R03 · Stalled exits occupy the entire V1 release queue
 
@@ -62,6 +63,7 @@ The [settlement rule](../spec/state-transitions-v1.md#evidence-and-epoch-work) a
 - **Evidence limit.** The local verifier accepted genesis. Height 1 and epoch boundaries 1,440, 2,880, 4,320 and 5,760 were evaluated with [v1_transition.py](../../scripts/v1_transition.py#L1266) and [v1_replay/settlement.py](../../scripts/v1_replay/settlement.py#L169). Intermediate heights were not replayed.
 - **Regression criterion.** Compare 127 and 128 stalled requests. An independent eligible position must make progress within a defined bound while preserving deterministic execution and the maximum work budget. The specification and both engines must agree on the rule.
 - **Resolution (fixed).** Updated [state-transitions-v1.md](../spec/state-transitions-v1.md#evidence-and-epoch-work), [V1ExecutionSettlement.cpp](../../src/consensus/V1ExecutionSettlement.cpp), [v1_transition.py](../../scripts/v1_transition.py) and [v1_replay/settlement.py](../../scripts/v1_replay/settlement.py) to scan due non-saturated positions in ascending `(validator ID, position ID)` order and count only positive releases toward the 128-release epoch cap, skipping zero-release stalled requests without consuming a slot or churn budget, then committing the planned positive releases in ascending position ID order. Verified with matching 127- vs 128-stalled-exit and 130-eligible-release-cap regression tests across both Python engines ([test_v1_transition_invariants.py](../../scripts/test_v1_transition_invariants.py)), the native C++ execution engine ([V1ExecutionTransitionTests.cpp](../../tests/consensus/V1ExecutionTransitionTests.cpp)), and [test_v1_maximum_settlement.py](../../scripts/test_v1_maximum_settlement.py).
+- **Follow-up verification.** The native and Python regression tests put the largest position ID first in the validator ordering. They verify that selection includes that position in the 128 releases and emits its receipt last.
 
 ### R04 · A deposit to the previous address after key rotation creates a registry that cannot be reloaded
 
@@ -73,6 +75,7 @@ The [settlement rule](../spec/state-transitions-v1.md#evidence-and-epoch-work) a
 - **Observed impact.** After rotation and after the deposit at B, `isValid()` remained true and the registry survived an encode/decode round trip unchanged. At A, `deposit` completed without error, `isValid()` became false and `decode(encode())` failed with `Restored StakingRegistry failed structural validation.` [Weight reconciliation](../../src/node/ValidatorStakeWeightUpdater.cpp#L48) also rejects this state. The test isolated the staking component. It did not establish that a block containing this registry could reach finality.
 - **Regression criterion.** A deposit to the superseded address must be rejected without changing state. Cover A → B → C, deposits to the current successor and resolution of historical liabilities after reload.
 - **Resolution (fixed).** Added `StakingRegistry::isSupersededAddress` in [StakingRegistry.hpp](../../include/node/StakingRegistry.hpp) and [StakingRegistry.cpp](../../src/node/StakingRegistry.cpp), and enforced rejection of superseded rotated addresses in `StakingRegistry::deposit`, `StakingRegistry::setAccount`, [TransactionAdmissionPolicy::validateDomain](../../src/node/TransactionAdmissionPolicy.cpp) (`STAKE_DEPOSIT` and `STAKE_TOP_UP`) and [ProtocolTransactionDomainExecutor::stakeDeposit](../../src/node/ProtocolTransactionDomainExecutor.cpp). Verified with regression tests in [ValidatorKeyRotationTests.cpp](../../tests/node/ValidatorKeyRotationTests.cpp) covering A → B and A → B → C rotations, state-preserving rejection of deposits to superseded addresses, valid deposits to current successors, canonical `decode(encode())` reload, historical slashing resolution after reload, and admission/executor rejection.
+- **Follow-up verification.** [Transaction admission](../../src/node/TransactionAdmissionPolicy.cpp) also rejects registration and rotation to a superseded address. The [rotation tests](../../tests/node/ValidatorKeyRotationTests.cpp) reload the staking registry and check that a fresh address still works for both operations.
 
 ## Medium severity
 
@@ -86,6 +89,7 @@ The [settlement rule](../spec/state-transitions-v1.md#evidence-and-epoch-work) a
 - **Result.** The process exited with code 1 and `Node runtime config is invalid.` The manifest had been created, and `node reload` on the same directory returned 0. The operator receives a failure after the installation has already changed.
 - **Regression criterion.** Initial startup and restart must use the limit of 64, retain the same genesis and work with or without an explicit `init`.
 - **Resolution (fixed).** Updated [NodeOrchestrator::initOrLoad](../../src/node/NodeOrchestrator.cpp) to build `NodeRuntimeConfig` with `m_config.genesisConfig().networkParameters().maxPeerCount()` instead of hardcoded `128`, and to validate `runtimeConfig.isValid()` before calling `NodeDataDirectory::initialize`. Verified with a live `testnet-candidate` observer startup and restart test (without prior `init`, confirming `networkName == "testnet-candidate"` and matching `genesisConfigId` over live RPC, plus `node reload`) in [check_documented_commands.py](../../scripts/check_documented_commands.py).
+- **Follow-up verification.** The [CLI walkthrough](../../scripts/check_documented_commands.py) now starts and restarts both an explicitly initialized candidate observer and one initialized automatically. Live RPC checks confirm the genesis ID and finalized height in all four sessions.
 
 ### R06 · Reload accepts a proposer that differs from the one selected by the frozen validator set
 
@@ -119,6 +123,7 @@ When a readable manifest exists, [NodeDataDirectory::initialize](../../src/node/
 - **Impact.** The latter two directories received `keys/key_peer.nodo` and `keys/index.nodo` from the other network. An operator can mix key material from different networks in an installation with existing history.
 - **Regression criterion.** Preserve the pre-genesis ceremony in a new directory or one containing only compatible keys. A failure to read an existing installation must prevent all writes.
 - **Resolution (fixed).** Updated [CommandLineInterface::executeKeysCreate](../../src/app/CommandLineInterface.cpp) so pre-genesis key creation is allowed only when `NodeDataDirectory::loadManifest` returns `NodeDataDirectoryReadStatus::NOT_INITIALIZED` (never on `INVALID_MANIFEST`, `INVALID_CONFIG`, or `IO_ERROR`, including unreadable manifests, schema-4 directories, and missing-manifest installations with existing history), and also verifies that any existing pre-genesis keys belong to the same network profile before writing. Verified with regression tests in [CommandLineGenesisCeremonyTests.cpp](../../tests/app/CommandLineGenesisCeremonyTests.cpp) covering fresh pre-genesis ceremony, intact localnet, unreadable manifest, schema-4 copy, missing-manifest installation, and cross-network keys-only directory.
+- **Follow-up verification.** The CLI walkthrough also compares every file before and after rejection on a damaged current installation and on copies of the finalized schema 4 fixture with and without its manifest.
 
 ### R09 · Readiness checks report an initialized chain without a readable manifest
 
@@ -129,6 +134,8 @@ When a readable manifest exists, [NodeDataDirectory::initialize](../../src/node/
 - **Reproduction.** On localnet, run `init`, `keys create --type both` and `testnet readiness`. In a copy, replace the manifest with the single line `incomplete`. Run `testnet readiness` again and check `status`.
 - **Result.** The `status` command rejected the manifest. The readiness report was byte-for-byte identical to the report for the intact installation, including `[PASS] chain_initialized` at height 0. Both installations remained `NOT_READY` because they had no peers. The individual check incorrectly passed and the report omitted the cause.
 - **Regression criterion.** Distinguish a confirmed height of zero from an unavailable height. The report must explicitly indicate when audit evidence is missing.
+- **Resolution (fixed).** Changed `finalizedHeight` to `std::optional<std::uint64_t>` across [ReadinessContext.hpp](../../include/node/ReadinessContext.hpp), [ReadinessContext.cpp](../../src/node/ReadinessContext.cpp), [TestnetReadinessChecker.hpp](../../include/node/TestnetReadinessChecker.hpp), [TestnetReadinessChecker.cpp](../../src/node/TestnetReadinessChecker.cpp) and [CommandLineInterface.cpp](../../src/app/CommandLineInterface.cpp). When no readable manifest is present, `finalizedHeight` is `std::nullopt` (`Finalized height: unavailable`), `chain_initialized`, `chain_audit_completed` and `treasury_report_consistent` fail explicitly, skipped audits are no longer marked as passed, and the manifest read failure is recorded in the readiness warnings. Verified with regression tests in [TestnetReadinessCheckerTests.cpp](../../tests/node/TestnetReadinessCheckerTests.cpp) and [CommandLineLocalFlowTests.cpp](../../tests/app/CommandLineLocalFlowTests.cpp).
+- **Resolution (fixed).** [Readiness](../../src/node/TestnetReadinessChecker.cpp) carries an optional finalized height from the manifest. An absent or invalid manifest produces `NOT_READY`, an unavailable height, the read error and failed checks for initialization, chain audit and treasury consistency. The [CLI tests](../../tests/app/CommandLineInterfaceTests.cpp) cover confirmed height zero and missing evidence with and without a validator key.
 
 ### R10 · Transition verifiers accept an incorrect vote weight when the opening electorate is missing
 
@@ -139,6 +146,7 @@ The [input rule](../spec/state-transitions-v1.md#inputs-and-atomicity) requires 
 - **Reproduction.** Obtain `proposal_expiry` from `v1_transition_cases.governance()`. In `state.votes`, add 1 to the weight field of the entry with the smallest key. Run `generate_v1_transition_vectors.execute` to recalculate the input leaves and root. Then remove only `history["1"]` and repeat.
 - **Result.** Both engines accepted the original control, rejected the altered weight with `SUPPLY` and accepted the same incorrect weight after the history entry was removed. Agreement between the two engines can mask an inconsistent checkpoint. The test did not establish whether native synchronization from genesis would accept it.
 - **Regression criterion.** Test a valid vote, a mismatched weight, a missing electorate and both defects together as separate cases. Include cases after voting has closed.
+- **Resolution (fixed).** [Native execution](../../src/consensus/V1ExecutionGovernance.cpp) and both Python implementations now require the opening electorate and matching weight for each stored vote. The [native](../../tests/consensus/V1ExecutionTransitionTests.cpp) and [Python](../../scripts/test_v1_transition_invariants.py) tests check the valid case, each defect separately and both defects together at voting close and after settlement.
 
 ### R11 · The four-validator devnet script can succeed without running any tests
 
@@ -149,6 +157,7 @@ The [input rule](../spec/state-transitions-v1.md#inputs-and-atomicity) requires 
 - **Reproduction.** In temporary directories, use an empty test inventory first, then an inventory containing only a disabled `node_FourValidatorDevnetTests`. Run the `ctest` command from lines 14–15 in each directory.
 - **Result.** CTest 4.4.3 exited with code 0 in both cases without running the scenario. The local script can report success without evidence of finalization. Native CI checks results separately.
 - **Regression criterion.** The script must require exactly one successful test execution. Cover all three inventories with the test enabled, absent and disabled.
+- **Resolution (fixed).** [The wrapper](../../scripts/devnet_real_four_node.sh) requires a single passing execution in CTest's JUnit report. [Regression tests](../../scripts/test_ci_native.py) verify that only the passing inventory succeeds. Missing, disabled, skipped, failed and duplicate cases all fail.
 
 ### R12 · The four-validator test can overlook shutdown failures
 
@@ -158,6 +167,7 @@ The [input rule](../spec/state-transitions-v1.md#inputs-and-atomicity) requires 
 
 - **Potential effect.** A child that has already written the block can exit with an error or hang during shutdown. The subsequent audit can approve the files and conceal the process failure. The POSIX scenario was not run on this machine.
 - **Regression criterion.** On POSIX, verify that a child exiting with code 2 and a child that fails to shut down each cause the test to fail. Exception cleanup must still reap all child processes.
+- **Resolution (fixed).** [The devnet test](../../tests/node/FourValidatorDevnetTests.cpp) checks each exit before auditing. The [process helper](../../tests/common/RealTcpNodeTestSupport.hpp) reports nonzero exits, signals and forced shutdowns and continues cleanup during exception handling. An isolated MSYS2 POSIX test used real child processes with a stand-in daemon and configuration. Three runs confirmed exit code 2 and timeout detection, cleanup of remaining children and normal shutdown. The full four-daemon scenario remains unverified on this Windows host.
 
 ## Low severity
 
@@ -169,6 +179,7 @@ The [input rule](../spec/state-transitions-v1.md#inputs-and-atomicity) requires 
 
 - **Reproduction and effect.** Construct synthetic ordered proofs for index 0 with nonzero right siblings and a depth appropriate for each tree size. Both `isValid()` and `reconstructRoot()` accepted 4,294,967,295, 4,294,967,296 and 4,294,967,297 leaves. The last two counts are serialized as 0 and 1. The test exercised the generic API. Actual block limits are lower, and the test did not demonstrate acceptance against a block root.
 - **Regression criterion.** Reject sizes above `UINT32_MAX` before calculation while preserving support for the exact upper bound and valid test vectors.
+- **Resolution (fixed).** [Ordered Merkle trees](../../src/core/MerkleTree.cpp) now bound the leaf count before building a tree, accepting a proof or writing a 32-bit count. [Shape tests](../../tests/core/MerkleTreeShapeTests.cpp) reconstruct the maximum supported size and reject both larger examples.
 
 ### R14 · The migration command accepts partially numeric timestamps in key files
 
@@ -178,6 +189,7 @@ The [input rule](../spec/state-transitions-v1.md#inputs-and-atomicity) requires 
 
 - **Reproduction and effect.** Create a password-protected test key using the current envelope format. In copies, change only `createdAt`. The `keys migrate` command reported `ALREADY_UP_TO_DATE` for both the original file and `1900000000oops`. It rejected an entirely nonnumeric value. The command accepts corrupted metadata. No change to the secret was observed.
 - **Regression criterion.** Require canonical decimal representation and full consumption of the field during both reading and migration. Verify that rejected input leaves the file byte-for-byte unchanged.
+- **Resolution (fixed).** [The key reader](../../src/crypto/KeyStore.cpp) checks the entire positive decimal timestamp before loading key material. [Tests](../../tests/crypto/KeyEncryptionServiceTests.cpp) exercise loading and migration with suffixes, leading zeros, signs, whitespace, zero, empty input and overflow. Each rejected file remains byte-for-byte unchanged.
 
 ### R15 · The same vote predating the block receives two different diagnostics
 
@@ -187,6 +199,7 @@ The `parent_vote_before_block` vector in [v1-proposal-vectors.json](../spec/v1-p
 
 - **Reproduction and effect.** With the context and certificate from this vector, [candidate](../../src/consensus/V1ProposalAdmission.cpp#L192) threw `B_QC`. [admit](../../src/consensus/V1ProposalAdmission.cpp#L291) returned `B_TIME`. Both paths rejected the proposal. The discrepancy makes it harder to distinguish a timing error from a certificate failure.
 - **Regression criterion.** Check both paths with the same vector. An early vote must produce `B_TIME`, and an unauthenticated certificate must continue to produce `B_QC`.
+- **Resolution (fixed).** [Candidate construction](../../src/consensus/V1ProposalAdmission.cpp) authenticates the parent before checking vote times. [Published-vector tests](../../tests/consensus/V1ProposalAdmissionTests.cpp) confirm that both paths return `B_TIME` for an authenticated early vote and `B_QC` for an invalid signature.
 
 ### R16 · UTF-8 messages lose accented characters when parsed as JSON
 
@@ -196,8 +209,11 @@ The `parent_vote_before_block` vector in [v1-proposal-vectors.json](../spec/v1-p
 
 - **Reproduction and effect.** Log `ação` in UTF-8 using `log(ERROR, "rpc")`, capture the line and read `message` with `json.loads`. The resulting text was `aÃ§Ã£o`. The JSON document remains readable, but searching for the original text fails.
 - **Regression criterion.** Confirm that accented and multibyte characters survive a round trip unchanged. Retain the checks for invalid bytes, quotation marks, slashes and line breaks.
+- **Resolution (fixed).** [The logger](../../include/utils/Logger.hpp) preserves valid UTF-8 sequences and escapes malformed bytes individually. [JSON round-trip tests](../../tests/utils/LoggerTests.cpp) cover accented text, three- and four-byte characters, quotes, backslashes, line breaks and malformed input.
 
 ## Validation performed
+
+### Original review
 
 Tests that modified data used disposable directories, test keys and copies of test fixtures. The Windows Debug build used GCC 16.2 UCRT64, Ninja, warnings treated as errors and verified local dependencies. An integrity mismatch caused the build system to reject an earlier build directory. The clean build and dependency checks passed with verification enabled.
 
@@ -216,3 +232,11 @@ Tests that modified data used disposable directories, test keys and copies of te
 The published tests and the targeted checks answer different questions. For example, the capacity test confirms that a maximum-size settlement fits within the budget. R03 examines whether an eligible position can enter the batch. Passing the first test leaves the second question open.
 
 This review did not rerun the Linux/macOS matrix or sanitizers, conduct continuous fuzzing, perform an independent BFT review or run sustained load tests. The results identify reproducible failures and one shutdown risk found by inspection. They do not certify production readiness.
+
+### Verification after the R01–R16 fixes
+
+The Windows Debug build passed all 390 enabled native tests and all 67 Python tests. The CLI walkthrough passed 195 calls and eight daemon sessions using live loopback RPC. It checked that rejected operations preserved every file in the affected directories. Both candidate observers retained the expected genesis and height across restarts.
+
+The V1 verifier passed 214 invocations through height 2,881. The maximum settlement case passed with 9,619 signers and 1,613,615 work units. Native proposer checks covered 14 schedules and 58 finalized blocks. The corpus replay covered 591 inputs across 14 targets.
+
+Eight POSIX integration tests were disabled on Windows. R11 was exercised with six CTest inventories. R12 was exercised separately with real child processes as described above. A full four-validator run on a supported POSIX host remains outstanding.

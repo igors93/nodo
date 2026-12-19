@@ -5,6 +5,7 @@
 #include "crypto/KeyStore.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -51,7 +52,7 @@ public:
     TestnetReadinessCheckerConfig(
         std::size_t connectedPeers,
         bool genesisVerified,
-        std::uint64_t finalizedHeight,
+        std::optional<std::uint64_t> finalizedHeight,
         bool governanceLifecycleVerifierWired,
         bool defenseModeInactive,
         bool legacyPathsBlockedOnOfficialNetworks,
@@ -71,7 +72,7 @@ public:
 
     std::size_t connectedPeers() const;
     bool genesisVerified() const;
-    std::uint64_t finalizedHeight() const;
+    std::optional<std::uint64_t> finalizedHeight() const;
     bool governanceLifecycleVerifierWired() const;
     bool defenseModeInactive() const;
     bool legacyPathsBlockedOnOfficialNetworks() const;
@@ -91,7 +92,7 @@ public:
 private:
     std::size_t m_connectedPeers;
     bool m_genesisVerified;
-    std::uint64_t m_finalizedHeight;
+    std::optional<std::uint64_t> m_finalizedHeight;
     bool m_governanceLifecycleVerifierWired;
     bool m_defenseModeInactive;
     bool m_legacyPathsBlockedOnOfficialNetworks;
@@ -117,7 +118,7 @@ public:
         const crypto::StoredKeyMetadata& validatorKey,
         std::size_t connectedPeers,
         bool genesisVerified,
-        std::uint64_t finalizedHeight
+        std::optional<std::uint64_t> finalizedHeight
     );
 
     // Full protocol safety checks: base checks plus defense mode, governance,

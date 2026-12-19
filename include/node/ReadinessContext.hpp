@@ -30,7 +30,8 @@ struct ReadinessContext {
     bool genesisRegistered = false;
     std::string genesisId;
     std::string networkClass;
-    std::uint64_t finalizedHeight = 0;
+    // Height zero is a confirmed genesis state. Absence means no readable manifest.
+    std::optional<std::uint64_t> finalizedHeight;
     bool chainAuditPassed = false;
     bool monetaryReportVerified = false;
     bool treasuryReportVerified = false;

@@ -1,6 +1,7 @@
 #include "app/CommandLineInterface.hpp"
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -208,11 +209,71 @@ void testLocalRuntimeFlow() {
     clean(path);
 }
 
+void testReadinessReportsUnavailableHeightWhenManifestCorrupt() {
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "nodo-r09-readiness-corrupt-manifest";
+    clean(path);
+
+    requireCondition(
+        CommandLineInterface::execute({
+            "init", "--network", "localnet", "--data-dir", path.string(),
+            "--timestamp", std::to_string(kTimestamp)
+        }).success(),
+        "init should succeed for R09 readiness test."
+    );
+    requireCondition(
+        CommandLineInterface::execute({
+            "keys", "create", "--network", "localnet", "--data-dir", path.string(),
+            "--type", "both", "--timestamp", std::to_string(kTimestamp)
+        }).success(),
+        "keys create should succeed for R09 readiness test."
+    );
+
+    const auto intactReadiness = CommandLineInterface::execute({
+        "testnet", "readiness", "--network", "localnet", "--data-dir", path.string()
+    });
+    requireCondition(
+        intactReadiness.success() &&
+            intactReadiness.message().find("Finalized height: 0\n") != std::string::npos &&
+            intactReadiness.message().find("[PASS] chain_initialized") != std::string::npos,
+        "Intact genesis readiness should report confirmed height 0 and pass chain_initialized: " +
+            intactReadiness.message()
+    );
+
+    {
+        std::ofstream corrupt(path / "manifest.nodo", std::ios::binary | std::ios::trunc);
+        corrupt << "incomplete\n";
+    }
+
+    const auto badStatus = CommandLineInterface::execute({
+        "status", "--network", "localnet", "--data-dir", path.string()
+    });
+    requireCondition(!badStatus.success(),
+                     "status must reject the corrupted manifest.");
+
+    const auto corruptReadiness = CommandLineInterface::execute({
+        "testnet", "readiness", "--network", "localnet", "--data-dir", path.string()
+    });
+    requireCondition(
+        corruptReadiness.success() &&
+            corruptReadiness.message().find("Finalized height: unavailable\n") != std::string::npos &&
+            corruptReadiness.message().find("[FAIL] chain_initialized") != std::string::npos &&
+            corruptReadiness.message().find("[FAIL] chain_audit_completed") != std::string::npos &&
+            corruptReadiness.message().find("[FAIL] treasury_report_consistent") != std::string::npos &&
+            corruptReadiness.message().find("Manifest unavailable") != std::string::npos,
+        "Corrupt manifest readiness must report unavailable height, failed checks, and cause: " +
+            corruptReadiness.message()
+    );
+
+    clean(path);
+}
+
 } // namespace
 
 int main() {
     try {
         testLocalRuntimeFlow();
+        testReadinessReportsUnavailableHeightWhenManifestCorrupt();
 
         std::cout << "Nodo command line local flow tests passed.\n";
         return 0;
