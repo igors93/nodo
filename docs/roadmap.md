@@ -86,7 +86,7 @@ needed for closure. These checks retain only the following scope.
 | 0.6–0.8, 0.13, 0.14 | Logging, shared scalar utilities, dependency direction in `src/consensus`, orchestration in `src/node/consensus`, module test runners and `FourValidatorDevnetTests`. The network harness exercises TCP finality. CI breadth and sustained progress remain separate gates. |
 | 1.2–1.5 | ADRs 0001–0004, linear weights, strict quorum arithmetic, epoch projection and dual withdrawal deadlines in `ConsensusWeight`, `ValidatorSetSchedule` and `StakingRegistry`. Backing, valid vote admission, actual offense classification, inclusion and release require 3.16, 4.8–4.9, 4.13–4.14 and 6.3. |
 | 1.6–1.8 | ADRs 0005–0007, compact `BlockHeader`, `BftTime` and `EpochCadence` reference tests. Full header commitments, mandatory time checks and economic cadence remain in 4.8, 5.6 and 6.2. |
-| 1.11, 1.12, 1.14 | ADRs 0010, 0011, 0013 and the schedule, closed-registry and participation reference tests. Historical dispatch, executable liveness accounting and upgrade rehearsal remain in 4.8, 6.3 and 7.1. The common size contract is reopened in 1.9–1.10. |
+| 1.9–1.12, 1.14 | The canonical wire and joint resource bounds, upgrade schedule, closed registry and participation have reference tests. Runtime metering, dispatch, liveness accounting and upgrade rehearsal remain in 3.10, 3.12, 4.8, 6.3 and 7.1. |
 | 2.2–2.5 | Typed chain hashes and parents, checked SHA-256, ordered Merkle paths and cached SMT updates are present in `Hash256`, `hash.c`, `MerkleTree`, `AccountStateView` and `ValidatorRegistry`. Whole-state cost and proof composition remain open in 3.19 and 5.10. |
 | 2.6–2.10 | Signature timestamp removal, PoP checks in the registry and BLS provider, aggregated QCs, secure buffers and versioned KDF migration have focused tests. Aggregates still carry one timestamp per signer. Network binding, authorization before counting, operator custody and durable replacement require 4.13–4.14, 8.1–8.2 and 3.7. |
 | 4.7 | `NodeRuntime::advanceConsensusRoundIfTimedOut`, `NodeDaemon`, `RuntimeBlockPipeline`, `RuntimeStateLoader` and `LocalArtifactImportService` select from the scheduled height's frozen set. This addresses set selection only. V1 priority and authenticated set transitions remain open. |
@@ -382,7 +382,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   and 1.17. No node path uses V1 admission. 2.1, 4.2, 4.8 and 5.3 still
   require it in production, storage, recovery and sync.
 
-- [ ] **1.10 · Critical · Prove mandatory work and user capacity together.**
+- [x] **1.10 · Critical · Prove mandatory work and user capacity together.**
   **Reference limits implemented. 1.9 and 1.17 are resolved.**
   [ADR 0009](spec/adr-0009-resource-fees.md#joint-capacity-invariant)
   derives the joint minimum from the encoded body, all 32 maximum proofs
@@ -399,11 +399,15 @@ phase gate. Each unresolved contradiction below blocks that gate.
   The proof reserves two entire legal 1 MiB certificates and charges up
   to 9619 entries. 1.17 proves that every eligible set can produce those
   certificates, and 1.9 supplies the exact parent before validation. The
-  figures above include the larger signed header. The wire fixture now uses
-  two certificates of 9619 entries with synthetic signatures. Before closure
-  still require a reproducible worst-case settlement that **executes** with
-  the largest permitted historical and current sets and verified parent
-  data. Blocks 3.10 and 3.12.
+  figures above include the larger signed header. The
+  [maximum settlement](../scripts/test_v1_maximum_settlement.py) executes
+  from a certified test checkpoint in both reference engines with 9619
+  historical and current validators, 32 maximum proofs and one 128-input
+  transaction. The two results match at 68407 body bytes, 166 receipts
+  and 1613615 units. The [native check](../scripts/check_v1_capacity.py)
+  validates both full certificates, exact metering and rejection of a
+  re-signed proposal carrying a corrupt parent signature. Runtime
+  integration remains in 3.10 and 3.12.
 
 - [x] **1.11 · High · There is no protocol upgrade mechanism.**
   [ADR 0010](spec/adr-0010-protocol-upgrades.md) fixes a governance-approved,

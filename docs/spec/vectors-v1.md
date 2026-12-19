@@ -330,6 +330,26 @@ use separate fixtures for sizing and execution. The four negative vectors
 | 267 users, two mandatory records, aggregate body and nested receipts | 2096313 fits. 2096314 fails even with small actual certificates. |
 | 9619-entry metering bound, maximal proof and record counts, 3422722 user units | Exactly 5000000 units. One more fails. |
 
+To exercise these dimensions together, build `nodo_v1_probe` and use the
+Python environment from `tools/python/vectors.lock`. From the repository
+root, with `BUILD` pointing to the build directory, run
+
+```sh
+python scripts/check_v1_capacity.py --probe "$BUILD/nodo_v1_probe"
+```
+
+The [fixture](../../scripts/test_v1_maximum_settlement.py) constructs a
+funded genesis and a synthetic historical checkpoint. It executes height
+115200, without replaying intervening history. Both engines verify 32
+signed 1459-byte conflicts at height 105581. A 128-input execution with
+one change lot, upgrade, 128 releases, issuance, penalties and both
+standing records fill the 68407-byte body exactly. Expect 165 records,
+166 receipts, 36337 user units plus 1577278 mandatory units and 9618
+validators for the next height. The parent and final certificates each
+carry 9619 signatures in 1039070 bytes. The C++ check verifies admission,
+metering and finality encoding and rejects an altered parent certificate.
+Linux Clang Release runs the same command.
+
 ## Liveness accountability vectors
 
 For a synthetic four-validator set sorted by 32-byte ID suffixes `01` to

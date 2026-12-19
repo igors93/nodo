@@ -214,6 +214,19 @@ object cap. Even at maximum B the guaranteed case uses at most
 this limit before the body fills. Checking only the actual final artifact
 or checking receipts individually is insufficient.
 
+The [maximum settlement](../../scripts/test_v1_maximum_settlement.py)
+exercises the bound at a boundary with 9619 validators in the historical
+and signing sets, a 64-byte chain ID and a 4373-byte governance execution.
+Its parent PRECOMMIT certificate authenticates the checkpoint before
+participation is counted. Both reference executions must agree on all
+effects, receipts, roots and units. The
+[native check](../../scripts/check_v1_capacity.py) admits that proposal,
+verifies the finalized artifact with both full certificates and checks
+the exact charge. Replacing a parent signature and signing the changed
+proposal again must fail with `B_QC`, even after a cache hit would have
+been possible for the original parent certificate. See the
+[reproduction command](vectors-v1.md#joint-capacity-cases).
+
 The meter prices any nonempty set, including a small set after mandatory
 penalties. Genesis and voluntary changes retain the distinct four-member
 requirements of [ADR 0003](adr-0003-epoch-validator-sets.md).

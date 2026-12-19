@@ -79,6 +79,17 @@ jobs:
           CC: clang-18
           CXX: clang++-18
         run: python3 scripts/ci_native.py --work "$RUNNER_TEMP/nodo" --config ${{ matrix.config }}
+      - name: Execute maximum V1 settlement and verify both full certificates
+        if: matrix.config == 'Release'
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/settlement"
+          py="$RUNNER_TEMP/settlement/bin/python"
+          "$py" -m pip --disable-pip-version-check install --only-binary=:all: --require-hashes \
+            --force-reinstall --report build/ci/settlement-pip.json -r tools/python/pip.lock
+          "$py" -m pip --disable-pip-version-check install --only-binary=:all: --require-hashes \
+            --report build/ci/settlement-vectors.json -r tools/python/vectors.lock
+          "$py" -m pip check
+          "$py" scripts/check_v1_capacity.py --probe "$RUNNER_TEMP/nodo/build/nodo_v1_probe"
       - *archive-provenance
 
   windows:
