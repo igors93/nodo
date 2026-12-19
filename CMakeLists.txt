@@ -37,6 +37,12 @@ if(NODO_WARNINGS_AS_ERRORS)
                         $<$<COMPILE_LANGUAGE:CXX>:-Werror>)
 endif()
 
+# Every inline function gets its own COFF sections. Large translation units
+# pass the 16-bit section limit, and older assemblers need to be told.
+if(MINGW)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wa,-mbig-obj>)
+endif()
+
 include(cmake/NodoDependencies.cmake)
 
 function(nodo_copy_mingw_runtime_dlls target_name)

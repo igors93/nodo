@@ -4,6 +4,7 @@
 
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 namespace nodo::serialization {
@@ -26,7 +27,8 @@ bool V1SnapshotReader::add(const Codec::StateSnapshot &page) {
     const bool started = m_leafCount != 0;
     if (page.header != m_header || page.firstIndex != m_nextIndex ||
         (started && (page.leafCount != m_leafCount ||
-                     m_lastKey >= std::pair(first.domain, first.key) ||
+                     std::tie(m_lastKey.first, m_lastKey.second) >=
+                         std::tie(first.domain, first.key) ||
                      m_pageBytes + framedSize(first) <= kLimit))) {
       return false;
     }
