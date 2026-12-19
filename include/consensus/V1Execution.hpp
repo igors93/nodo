@@ -109,6 +109,7 @@ private:
   void setRecord(const Codec::ValidatorSet &oldSet);
   void appendRecord(Codec::SystemRecord record, std::uint64_t surcharge);
   void transaction(const Codec::Transaction &tx);
+  void validateStoredVotes() const;
   void governance(const Codec::Transaction &tx, const Digest &sender,
                   const Digest &id, const Digest &deposit);
   void settle();

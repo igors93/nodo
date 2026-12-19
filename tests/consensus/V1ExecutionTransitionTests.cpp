@@ -202,6 +202,29 @@ void replay(const Json &row, const Json &context, std::set<std::uint8_t> &types)
                 ", got " + failure.what());
   }
   require(state.leaves() == pre, "execution mutated the authenticated pre-state");
+
+  if (row.at("name") == "abstain_counts_for_quorum" ||
+      row.at("name") == "proposal_expiry") {
+    // The original vector above is the valid control. Check each defect
+    // separately and together, both at the close and after settlement.
+    require(!state.votes.empty(), "expected stored votes");
+    const auto opening = state.proposals.at(state.votes.begin()->first.first).openEpoch;
+    const auto reject = [&](const Execution::State &input, const Execution::History &history) {
+      try {
+        (void)Execution::run(input, history, genesis, header, body, signers, offenses);
+      } catch (const std::invalid_argument &failure) {
+        require(std::string(failure.what()) == "SUPPLY", "unexpected vote rejection");
+        return;
+      }
+      throw std::runtime_error("accepted stored vote without a matching opening weight");
+    };
+    auto wrongWeight = state;
+    ++wrongWeight.votes.begin()->second.snapshotWeight;
+    reject(wrongWeight, sets);
+    require(sets.erase(opening) == 1, "missing opening electorate in control");
+    reject(state, sets);
+    reject(wrongWeight, sets);
+  }
 }
 
 } // namespace
@@ -315,6 +338,10 @@ int main() {
           indIds.push_back(pid);
           totalSupply += 1500;
         }
+        if (indIds.size() > 128) {
+          // Select the largest position ID first but emit its receipt last.
+          state.stakes.at(indIds.back()).validatorId.back() = 0xfe;
+        }
 
         state.supply = {totalSupply, 0, 0, 0};
         state.active = genesis.validators;
@@ -372,8 +399,9 @@ int main() {
       {
         const auto [matured, indIds] = runStalledScenario(128, 130);
         require(matured.size() == 128 &&
-                    std::equal(matured.begin(), matured.end(), indIds.begin()),
-                "R03: positive releases must remain capped at 128 per epoch boundary");
+                    std::equal(matured.begin(), matured.end() - 1, indIds.begin()) &&
+                    matured.back() == indIds.back(),
+                "R03: select 128 releases by validator, emit them by position");
       }
     }
     std::cout << "V1 native execution matched " << accepted << " transitions and "

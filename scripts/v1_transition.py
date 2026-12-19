@@ -743,9 +743,8 @@ class Block:
         for key, (choice, weight) in s["votes"].items():
             prop = s["proposals"].get(key[:64])
             require(prop and choice in (1, 2, 3) and weight > 0, valid)
-            members = self.ctx["history"].get(str(prop[3]))
-            if members is not None:
-                require(key[64:] in members and members[key[64:]][2] == weight, valid)
+            member = self.electorate(prop).get(key[64:])
+            require(member and member[2] == weight, valid)
 
     def credit(self, owner, amount):
         self.s["accounts"].setdefault(owner, [0, 0, ZERO])[1] += amount

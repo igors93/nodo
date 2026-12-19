@@ -248,9 +248,8 @@ class Ledger:
         for key, (choice, weight) in s.votes.items():
             p = s.proposals.get(key[:32])
             require(p and choice in (1, 2, 3) and weight > 0, "SUPPLY")
-            if p.opens in self.history:
-                voter = self.history[p.opens].get(key[32:])
-                require(voter and voter.weight == weight, "SUPPLY")
+            voter = self.history.get(p.opens, {}).get(key[32:])
+            require(voter and voter.weight == weight, "SUPPLY")
 
     def deadline(self, duration):
         require(self.now + duration <= I64_MAX, "HEIGHT")

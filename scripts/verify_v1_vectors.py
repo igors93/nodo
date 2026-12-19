@@ -593,7 +593,7 @@ def validator_set(r: Reader, raw: bytes) -> list:
 
 
 @reader
-def parameter_set(r: Reader, raw: bytes) -> int:
+def parameter_set(r: Reader, raw: bytes) -> tuple[int, int]:
     length, target, stake = r.u64(), r.u64(), r.u64()
     tx_bytes, block_bytes = r.u32(), r.u32()
     block_units, tx_units, base, unit, deposit, spend, timelock = (
@@ -608,6 +608,9 @@ def parameter_set(r: Reader, raw: bytes) -> int:
     need(0 < age <= 21 * DAY and unbonding >= 28 * DAY and unbonding > age
          and jail >= unbonding and 0 < subjectivity <= 14 * DAY
          and 0 < skew <= 30, "accountability windows")
+    # Jail is at least as long as unbonding, so its deadline bounds both.
+    latest_genesis = 2**63 - 1 - delay * length * target - jail
+    need(latest_genesis >= 1, "no positive genesis time permits a valid deadline")
     need(1 <= vote_slash <= 10000 and 1 <= proposal_slash <= 10000, "slashes")
     need(428 <= tx_bytes <= 262144 and tx_bytes + 64034 <= block_bytes <= 1048576,
          "byte limits")
@@ -615,16 +618,18 @@ def parameter_set(r: Reader, raw: bytes) -> int:
          and tx_bytes + 44124 <= tx_units <= min(4194304, block_units // 2),
          "unit limits")
     need(base + unit * tx_units <= U64_MAX, "fee overflow")
-    return stake
+    return stake, latest_genesis
 
 
 @reader
 def genesis(r: Reader, raw: bytes) -> dict:
     chain = r.chain()
-    need(r.i64() > 0, "timestamps are positive")
+    timestamp = r.i64()
+    need(timestamp > 0, "timestamps are positive")
     rules = r.id()
     need(rules != bytes(32), "rule_set_hash is nonzero")
-    minimum_stake = r.nested(142, parameter_set)
+    minimum_stake, latest_genesis = r.nested(142, parameter_set)
+    need(timestamp <= latest_genesis, "first settlement deadline exceeds i64")
     frozen = r.blob(inner(10))
     validators = validator_set(frozen)
     need(len(validators) >= 4 and all(

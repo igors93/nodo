@@ -31,6 +31,7 @@ V1Execution::V1Execution(const State &initial, const History &sets,
       offset((height - 1) % genesis.parameters.epochLengthBlocks), now(header.time),
       params(state.parametersAt(epoch)), boundary(offset + 1 == params.epochLengthBlocks),
       previous(state.leaves()), scheduled(state.parameters), upgrades(state.upgrades) {
+  validateStoredVotes();
   for (const auto &[id, lot] : state.lots) {
     if (lot.status == 4) {
       remaining = add(remaining, lot.amount);

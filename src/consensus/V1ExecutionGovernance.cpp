@@ -37,6 +37,19 @@ Digest treasuryLot(const Digest &proposal, unsigned char index) {
 
 } // namespace
 
+void V1Execution::validateStoredVotes() const {
+  // Votes remain in the checkpoint after settlement, when no tally will
+  // consult their opening electorate again.
+  for (const auto &[key, vote] : state.votes) {
+    const auto proposal = state.proposals.find(key.first);
+    require(proposal != state.proposals.end(), "SUPPLY");
+    const auto snapshot = history.find(proposal->second.openEpoch);
+    require(snapshot != history.end(), "SUPPLY");
+    const auto *member = voter(snapshot->second, key.second);
+    require(member && member->weight == vote.snapshotWeight, "SUPPLY");
+  }
+}
+
 void V1Execution::governance(const Codec::Transaction &tx, const Digest &sender,
                              const Digest &id, const Digest &deposit) {
   if (tx.type == 12) {

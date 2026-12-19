@@ -561,6 +561,21 @@ class TransitionInvariants(unittest.TestCase):
         data["history"].clear()
         self.execute(data, "SUPPLY")
 
+    def test_stored_votes_require_opening_electorate_even_after_close(self):
+        for name in ("abstain_counts_for_quorum", "proposal_expiry"):
+            for missing in (False, True):
+                for wrong_weight in (False, True):
+                    with self.subTest(name=name, missing=missing, wrong_weight=wrong_weight):
+                        data = deepcopy(self.inputs[name])
+                        votes = data["state"]["votes"]
+                        key = min(votes)
+                        opened = data["state"]["proposals"][key[:64]][3]
+                        if missing:
+                            del data["history"][str(opened)]
+                        if wrong_weight:
+                            votes[key][1] += 1
+                        self.execute(data, "SUPPLY" if missing or wrong_weight else "")
+
     def test_cancellations(self):
         canceled = decode_leaves(self.execute("cancel_pending_registration"))
         self.assertEqual(canceled[4, VID[5]][64], 5)
@@ -861,6 +876,23 @@ class TransitionInvariants(unittest.TestCase):
                 self.assertEqual(unpack_from(">I", schedule, 48)[0], remaining)
                 self.assertEqual(window[:32], schedule[:32])
 
+    def test_vector_decoder_deadline_boundaries(self):
+        from verify_v1_vectors import accepts
+
+        genesis = bytes.fromhex(checkpoint()["genesis_bytes"])
+        # Standalone parameters use the earliest legal genesis time.
+        for start in (1, START):
+            limit = 2**63 - 1 - start - 2 * L * T
+            for jail in (limit, limit + 1):
+                with self.subTest(start=start, jail=jail):
+                    payload = PARAM_BYTES[:-8] + pack(">Q", jail)
+                    encoded = (
+                        prefix(11) + payload
+                        if start == 1
+                        else genesis.replace(PARAM_BYTES, payload)
+                    )
+                    self.assertEqual(accepts("top_level", encoded), jail == limit)
+
     def test_genesis_rejects_impossible_deadline_durations(self):
         """R02: reject durations that make a valid i64 deadline impossible at genesis."""
         i64_max = 2**63 - 1
@@ -1020,15 +1052,15 @@ class TransitionInvariants(unittest.TestCase):
                 leaves = decode_leaves(result)
                 self.assertEqual(leaves[3, ind_ids[0]][-16:], bytes(16))
 
-        # With 128 stalled exits and 130 independent eligible positions,
-        # exactly 128 positive releases occur and 2 remain pending for the next epoch.
         data, ind_ids = build_scenario(128, 130)
+        # Select the largest position ID first but emit its receipt last.
+        data["state"]["stakes"][ind_ids[-1]][1] = "ff" * 31 + "fe"
         result = self.execute(data)
         matured = [row[2:66] for row in result["records"] if row.startswith("02")]
         self.assertEqual(len(matured), 128)
-        self.assertEqual(matured, ind_ids[:128])
+        self.assertEqual(matured, ind_ids[:127] + [ind_ids[-1]])
         leaves = decode_leaves(result)
-        for deferred in ind_ids[128:]:
+        for deferred in ind_ids[127:-1]:
             self.assertEqual(leaves[3, deferred][-16:], pack(">QQ", 1500, 2))
 
 
