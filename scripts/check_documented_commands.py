@@ -349,6 +349,57 @@ class Walkthrough:
             args = [*command, "--network", "testnet-candidate", "--data-dir", "operator 1"]
             self.run(args, "--key-id")
             self.run([*args, "--key-id", "signer"])
+        # R05: testnet-candidate observer (maxPeerCount=64) must start and restart
+        # cleanly without an explicit init, preserving the same genesis.
+        self.run(["keys", "create", "--network", "testnet-candidate",
+                  "--data-dir", "candidate-observer", "--type", "user",
+                  "--key-id", "local-user"])
+        expected_genesis_id = field(create, "Genesis id")
+        for attempt in range(2):
+            print(f"testnet-candidate observer {'restart' if attempt else 'start'}", flush=True)
+            port, peer = daemon_ports()
+            cmd = [self.exe, "node", "run", "--network", "testnet-candidate",
+                   "--data-dir", "candidate-observer",
+                   "--genesis-file", "candidate.nodo",
+                   "--identity-key", "local-user",
+                   "--listen", f"127.0.0.1:{peer}",
+                   "--rpc-listen", f"127.0.0.1:{port}"]
+            with subprocess.Popen(cmd, cwd=self.work, env=self.env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+                try:
+                    deadline = time.monotonic() + 15
+                    while True:
+                        if child.poll() is not None:
+                            raise RuntimeError(child.stdout.read().decode(errors="replace"))
+                        try:
+                            health = request(port, "/health")
+                            break
+                        except OSError:
+                            if time.monotonic() >= deadline:
+                                raise
+                            time.sleep(0.1)
+                    require(health["metrics"]["runtime"]["running"],
+                            "testnet-candidate runtime is stopped")
+                    require(request(port, "/metrics")["metrics"]["networkName"] == "testnet-candidate",
+                            "testnet-candidate metrics network mismatch")
+                    payload = json.dumps({"method": "nodo_getChainInfo", "jsonrpc": "2.0",
+                                          "params": {}, "id": 1})
+                    info = request(port, "/rpc", payload)["result"]
+                    require(info["genesisConfigId"] == expected_genesis_id
+                            and info["finalizedHeight"] == 0, info)
+                finally:
+                    if child.poll() is None:
+                        child.terminate()
+                    try:
+                        log = child.communicate(timeout=10)[0]
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.communicate()
+                        raise
+                require(b"Nodo daemon running" in log,
+                        "testnet-candidate daemon startup message missing")
+        self.run(["node", "reload", "--network", "testnet-candidate",
+                  "--data-dir", "candidate-observer"])
         del self.env["NODO_KEY_PASSWORD"]
         source = self.work / "candidate.nodo"
         pinned = self.work / "candidate/genesis.nodo"

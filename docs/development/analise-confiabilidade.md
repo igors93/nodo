@@ -85,6 +85,7 @@ The [settlement rule](../spec/state-transitions-v1.md#evidence-and-epoch-work) a
 - **Reproduction.** Generate the genesis document for four operators as shown in the [verified commands](../getting-started/verified-commands.md). Start `node run` on `testnet-candidate` with that document as `--genesis-file`, loopback ports and an observer directory containing only the `local-user` key. Skip the initial `init` command.
 - **Result.** The process exited with code 1 and `Node runtime config is invalid.` The manifest had been created, and `node reload` on the same directory returned 0. The operator receives a failure after the installation has already changed.
 - **Regression criterion.** Initial startup and restart must use the limit of 64, retain the same genesis and work with or without an explicit `init`.
+- **Resolution (fixed).** Updated [NodeOrchestrator::initOrLoad](../../src/node/NodeOrchestrator.cpp) to build `NodeRuntimeConfig` with `m_config.genesisConfig().networkParameters().maxPeerCount()` instead of hardcoded `128`, and to validate `runtimeConfig.isValid()` before calling `NodeDataDirectory::initialize`. Verified with a live `testnet-candidate` observer startup and restart test (without prior `init`, confirming `networkName == "testnet-candidate"` and matching `genesisConfigId` over live RPC, plus `node reload`) in [check_documented_commands.py](../../scripts/check_documented_commands.py).
 
 ### R06 · Reload accepts a proposer that differs from the one selected by the frozen validator set
 

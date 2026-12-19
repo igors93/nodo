@@ -972,6 +972,14 @@ NodeOrchestratorStartResult NodeOrchestrator::initOrLoad() {
   const auto manifestRead =
       NodeDataDirectory::loadManifest(m_config.dataDirectory());
   if (manifestRead.status() == NodeDataDirectoryReadStatus::NOT_INITIALIZED) {
+    NodeRuntimeConfig runtimeConfig(
+        m_config.genesisConfig(), m_config.localPeer(),
+        m_config.genesisConfig().networkParameters().maxPeerCount());
+    if (!runtimeConfig.isValid()) {
+      return {NodeOrchestratorStartStatus::INIT_FAILED,
+              "Node runtime config is invalid."};
+    }
+
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(
                          std::chrono::system_clock::now().time_since_epoch())
                          .count();
@@ -984,9 +992,6 @@ NodeOrchestratorStartResult NodeOrchestrator::initOrLoad() {
       return {NodeOrchestratorStartStatus::INIT_FAILED,
               "NodeDataDirectory::initialize failed: " + initResult.reason()};
     }
-
-    NodeRuntimeConfig runtimeConfig(m_config.genesisConfig(),
-                                    m_config.localPeer(), 128);
 
     auto startResult = NodeRuntimeFactory::startFromGenesis(runtimeConfig);
     if (!startResult.started()) {
