@@ -483,6 +483,10 @@ private:
                const core::AccountStateView &accounts, std::uint64_t height,
                bool topUp) {
     return atomically(accounts, [&] {
+      if (m_state.staking.isSupersededAddress(tx.toAddress())) {
+        throw std::invalid_argument(
+            "Cannot add stake to a superseded rotated validator address.");
+      }
       if (m_state.staking.accountOrDefault(tx.toAddress()).tombstoned()) {
         throw std::invalid_argument(
             "Cannot add stake to a tombstoned validator.");

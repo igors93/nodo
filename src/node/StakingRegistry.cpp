@@ -308,6 +308,10 @@ void StakingRegistry::setAccount(const std::string &validatorAddress,
     throw std::invalid_argument(
         "Staking registry key does not match a valid stake account.");
   }
+  if (isSupersededAddress(validatorAddress)) {
+    throw std::invalid_argument(
+        "Cannot modify staking state for a superseded rotated validator address.");
+  }
   m_accounts[validatorAddress] = std::move(account);
 
   auto &positions = m_positionsByValidatorAndOwner[validatorAddress];
@@ -351,6 +355,10 @@ void StakingRegistry::deposit(const std::string &ownerAddress,
                               const std::optional<crypto::Hash256> &transactionId) {
   requireValidOperationInput(ownerAddress, validatorAddress, amount,
                              blockHeight);
+  if (isSupersededAddress(validatorAddress)) {
+    throw std::invalid_argument(
+        "Cannot deposit into a superseded rotated validator address.");
+  }
   const std::uint64_t activationHeight =
       ValidatorSetSchedule::activationHeight(blockHeight);
 
@@ -826,6 +834,11 @@ std::string StakingRegistry::currentAddressFor(
     current = found->second;
   }
   throw std::logic_error("Validator key-rotation chain contains a cycle.");
+}
+
+bool StakingRegistry::isSupersededAddress(
+    const std::string &validatorAddress) const {
+  return m_rotationSuccessors.contains(validatorAddress);
 }
 
 const std::map<std::string, economics::StakeAccount> &

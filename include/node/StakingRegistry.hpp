@@ -219,6 +219,7 @@ public:
   // Follow the canonical key-rotation chain to the staking account that now
   // backs votes signed by a historical validator key.
   std::string currentAddressFor(const std::string &historicalAddress) const;
+  bool isSupersededAddress(const std::string &validatorAddress) const;
 
   const std::map<std::string, economics::StakeAccount> &accounts() const;
   std::vector<StakePositionView> positions() const;

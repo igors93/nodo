@@ -8,7 +8,12 @@
 #include "crypto/KeyPair.hpp"
 #include "crypto/Signer.hpp"
 #include "node/StakingRegistry.hpp"
+#include "node/TransactionAdmissionPolicy.hpp"
+#include "node/ProtocolTransactionDomainExecutor.hpp"
 #include "node/ValidatorSetSchedule.hpp"
+#include "node/ValidatorStakeWeightUpdater.hpp"
+#include "core/AccountStateView.hpp"
+#include "mempool/Mempool.hpp"
 #include "utils/Amount.hpp"
 #include "../common/HashTestSupport.hpp"
 
@@ -168,6 +173,151 @@ void testBuilderCreatesSignedValidatorKeyRotationTransaction() {
           "Rotation transaction should be signed by owner key.");
 }
 
+void testDepositToSupersededAddressRejectedAcrossRotationChainAndReload() {
+  // R04: deposit at A -> activate -> rotate A -> B -> deposit at A must fail
+  // without mutating state; deposit at B succeeds; rotate B -> C -> deposits at
+  // A and B fail, deposit at C succeeds, encode/decode reload preserves chain
+  // and historical liability resolution.
+  StakingRegistry staking;
+  staking.deposit("owner-a", "validator-a", Amount::fromRawUnits(2'000'000), 10,
+                  false, nodo::test::testHash("r04-deposit-a"));
+  const std::uint64_t act1 =
+      nodo::node::ValidatorSetSchedule::activationHeight(10);
+  staking.activatePending(act1);
+
+  staking.rotateValidatorAddress("validator-a", "validator-b", "owner-a",
+                                 act1 + 1, nodo::test::testHash("r04-rot-ab"));
+  require(staking.isValid(), "Registry must be valid after A -> B rotation.");
+  require(staking.isSupersededAddress("validator-a") &&
+              !staking.isSupersededAddress("validator-b"),
+          "Only A should be marked superseded after A -> B.");
+
+  const std::string encodedAfterAB = staking.encode();
+  bool rejectedDepositA = false;
+  try {
+    staking.deposit("owner-a", "validator-a", Amount::fromRawUnits(500'000),
+                    act1 + 2, false, nodo::test::testHash("r04-bad-dep-a"));
+  } catch (const std::invalid_argument &) {
+    rejectedDepositA = true;
+  }
+  require(rejectedDepositA,
+          "Deposit to superseded address A must be rejected.");
+  require(staking.isValid() && staking.encode() == encodedAfterAB,
+          "Rejected deposit to A must leave staking state byte-identical.");
+
+  // Deposit to current successor B must succeed and survive encode/decode.
+  staking.deposit("owner-a", "validator-b", Amount::fromRawUnits(500'000),
+                  act1 + 2, false, nodo::test::testHash("r04-dep-b"));
+  require(staking.isValid(), "Deposit to current successor B must remain valid.");
+  const StakingRegistry reloadedAfterB =
+      StakingRegistry::decode(staking.encode());
+  require(reloadedAfterB.isValid() &&
+              reloadedAfterB.encode() == staking.encode(),
+          "Registry with deposit at B must survive encode/decode round trip.");
+
+  // Activate and rotate B -> C.
+  const std::uint64_t act2 =
+      nodo::node::ValidatorSetSchedule::activationHeight(act1 + 2);
+  staking.activatePending(act2);
+  staking.rotateValidatorAddress("validator-b", "validator-c", "owner-a",
+                                 act2 + 1, nodo::test::testHash("r04-rot-bc"));
+  require(staking.isValid(), "Registry must be valid after B -> C rotation.");
+  require(staking.isSupersededAddress("validator-a") &&
+              staking.isSupersededAddress("validator-b") &&
+              !staking.isSupersededAddress("validator-c"),
+          "Both A and B must be superseded after A -> B -> C.");
+  require(staking.currentAddressFor("validator-a") == "validator-c" &&
+              staking.currentAddressFor("validator-b") == "validator-c" &&
+              staking.currentAddressFor("validator-c") == "validator-c",
+          "Rotation chain A -> B -> C must resolve to C.");
+
+  const std::string encodedAfterBC = staking.encode();
+  for (const std::string &oldAddr :
+       std::vector<std::string>{"validator-a", "validator-b"}) {
+    bool rejected = false;
+    try {
+      staking.deposit("owner-a", oldAddr, Amount::fromRawUnits(100'000),
+                      act2 + 2, false,
+                      nodo::test::testHash("r04-bad-dep-" + oldAddr));
+    } catch (const std::invalid_argument &) {
+      rejected = true;
+    }
+    require(rejected, "Deposit to superseded address " + oldAddr +
+                          " must be rejected after A -> B -> C.");
+    require(staking.encode() == encodedAfterBC,
+            "Rejected deposit after A -> B -> C must not change state.");
+  }
+
+  // Deposit to current successor C succeeds.
+  staking.deposit("owner-a", "validator-c", Amount::fromRawUnits(250'000),
+                  act2 + 2, false, nodo::test::testHash("r04-dep-c"));
+  require(staking.isValid(), "Deposit to C must keep registry valid.");
+
+  // Reload from canonical encoding and resolve historical liability targeting A.
+  StakingRegistry reloaded = StakingRegistry::decode(staking.encode());
+  require(reloaded.isValid(), "Reloaded A -> B -> C registry must be valid.");
+  require(reloaded.currentAddressFor("validator-a") == "validator-c" &&
+              reloaded.currentAddressFor("validator-b") == "validator-c",
+          "Reloaded registry must preserve A -> B -> C resolution.");
+
+  const std::string liableAddress = reloaded.currentAddressFor("validator-a");
+  reloaded.applyPenaltyState(liableAddress, Amount::fromRawUnits(100'000), true,
+                             false, act2 + 3);
+  require(reloaded.isValid(),
+          "Historical slashing resolved via A -> C must keep registry valid.");
+  require(reloaded.accountOrDefault("validator-c").slashedAmount().rawUnits() ==
+              100'000,
+          "Slashing resolved from historical address A must apply to C.");
+  require(StakingRegistry::decode(reloaded.encode()).isValid(),
+          "Slashed reloaded registry must survive another encode/decode.");
+
+  // Admission policy and domain executor must also reject STAKE_DEPOSIT to A.
+  const KeyPair ownerKey =
+      KeyPair::createDeterministicEd25519KeyPair("r04-admission-owner");
+  const Ed25519SignatureProvider edProvider;
+  const Signer ownerSigner(ownerKey, edProvider);
+  const std::string ownerAddr =
+      AddressDerivation::deriveFromPublicKey(ownerKey.publicKey()).value();
+
+  nodo::core::AccountStateView accounts;
+  accounts.putAccount(
+      nodo::core::AccountState(ownerAddr, Amount::fromRawUnits(10'000'000), 0));
+  nodo::mempool::Mempool mempool;
+  nodo::core::ValidatorRegistry valRegistry;
+  nodo::node::GovernanceExecutor governance;
+  const nodo::config::NetworkParameters params =
+      nodo::config::NetworkParameters::developmentLocal();
+
+  const Transaction badDeposit = TransactionBuilder::buildSignedStakeDeposit(
+      TransactionBuildRequest("validator-a", Amount::fromRawUnits(500'000),
+                              Amount::fromRawUnits(100), 1, kNow),
+      ownerSigner, params.chainId());
+  const nodo::node::TransactionAdmissionContext admissionCtx(
+      accounts, mempool, reloaded, valRegistry, governance, act2 + 4, kNow);
+  std::string rejectReason;
+  require(!nodo::node::TransactionAdmissionPolicy::validateDomain(
+              badDeposit, admissionCtx, rejectReason),
+          "TransactionAdmissionPolicy must reject STAKE_DEPOSIT to superseded A.");
+
+  nodo::node::ProtocolExecutionState initialState;
+  initialState.staking = reloaded;
+  initialState.validators = valRegistry;
+  initialState.governance = governance;
+  initialState.supply = Amount::fromRawUnits(10'000'000);
+  auto tracker = std::make_shared<nodo::node::ProtocolExecutionState>();
+  const auto factory = nodo::node::makeProtocolDomainExecutorFactory(
+      initialState, nodo::core::ValidatorSetHistory(), params,
+      nodo::test::testHash("r04-genesis"), tracker);
+  auto executor = factory();
+  const std::string beforeExec = reloaded.encode();
+  const auto execRes =
+      executor->applyStakeDeposit(badDeposit, accounts, act2 + 4, kNow + 100);
+  require(!execRes.applied(),
+          "ProtocolTransactionDomainExecutor must reject STAKE_DEPOSIT to superseded A.");
+  require(tracker->staking.encode() == beforeExec,
+          "Rejected executor STAKE_DEPOSIT must leave staking state unchanged.");
+}
+
 } // namespace
 
 int main() {
@@ -176,6 +326,7 @@ int main() {
     testValidatorRegistryRotatesKeyAndPreservesOwnerStakeAndStatus();
     testStakingRegistryRotatesValidatorAddress();
     testBuilderCreatesSignedValidatorKeyRotationTransaction();
+    testDepositToSupersededAddressRejectedAcrossRotationChainAndReload();
     std::cout << "Nodo validator key rotation tests passed.\n";
     return 0;
   } catch (const std::exception &e) {

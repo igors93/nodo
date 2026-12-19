@@ -97,6 +97,10 @@ bool TransactionAdmissionPolicy::validateDomain(
         context.mempool().transactionsForBlock(context.mempool().size());
     switch (transaction.type()) {
     case core::TransactionType::STAKE_DEPOSIT:
+      if (context.staking().isSupersededAddress(transaction.toAddress())) {
+        reason = "Cannot add stake to a superseded rotated validator address.";
+        return false;
+      }
       if (context.staking()
               .accountOrDefault(transaction.toAddress())
               .tombstoned()) {
@@ -105,6 +109,10 @@ bool TransactionAdmissionPolicy::validateDomain(
       }
       break;
     case core::TransactionType::STAKE_TOP_UP:
+      if (context.staking().isSupersededAddress(transaction.toAddress())) {
+        reason = "Cannot add stake to a superseded rotated validator address.";
+        return false;
+      }
       if (!context.staking()
                .ownedStake(transaction.fromAddress(), transaction.toAddress())
                .isPositive() ||
