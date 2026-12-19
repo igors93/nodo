@@ -1133,13 +1133,42 @@ CommandLineInterface::executeKeysCreate(const CommandLineOptions &options) {
   const node::NodeDataDirectoryReadResult manifest =
       node::NodeDataDirectory::loadManifest(directoryConfig);
 
-  // Operators need owner and validator keys to assemble genesis. A failed
-  // manifest read alone cannot distinguish that stage from a damaged root.
-  if (!manifest.loaded() &&
-      !config::GenesisRegistry::requiresOperatorGenesis(options.networkName)) {
-    return CommandLineResult::failure(
-        CommandLineStatus::COMMAND_FAILED,
-        "Cannot create key before init: " + manifest.reason() + "\n");
+  // Operators need owner and validator keys to assemble genesis. Allow
+  // pre-genesis key creation only when the directory is genuinely
+  // uninitialized (NOT_INITIALIZED), never when an existing installation's
+  // manifest or storage schema failed to load.
+  if (!manifest.loaded()) {
+    if (manifest.status() != node::NodeDataDirectoryReadStatus::NOT_INITIALIZED) {
+      return CommandLineResult::failure(
+          CommandLineStatus::COMMAND_FAILED,
+          "Cannot create key in damaged or incompatible data directory: " +
+              manifest.reason() + "\n");
+    }
+    if (!config::GenesisRegistry::requiresOperatorGenesis(options.networkName)) {
+      return CommandLineResult::failure(
+          CommandLineStatus::COMMAND_FAILED,
+          "Cannot create key before init: " + manifest.reason() + "\n");
+    }
+    if (std::filesystem::exists(directoryConfig.keysDirectoryPath())) {
+      const crypto::KeyStoreListResult existingKeys =
+          crypto::KeyStore::listKeys(directoryConfig.keysDirectoryPath());
+      if (!existingKeys.loaded()) {
+        return CommandLineResult::failure(
+            CommandLineStatus::COMMAND_FAILED,
+            "Cannot read existing pre-genesis keys: " + existingKeys.reason() +
+                "\n");
+      }
+      for (const crypto::StoredKeyMetadata &existingKey : existingKeys.keys()) {
+        if (existingKey.networkProfile() != options.networkName) {
+          return CommandLineResult::failure(
+              CommandLineStatus::COMMAND_FAILED,
+              "Cannot mix keys across networks: existing key '" +
+                  existingKey.keyId() + "' belongs to '" +
+                  existingKey.networkProfile() + "', not '" +
+                  options.networkName + "'.\n");
+        }
+      }
+    }
   }
 
   if (manifest.loaded()) {

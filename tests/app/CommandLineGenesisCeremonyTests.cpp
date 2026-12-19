@@ -336,6 +336,129 @@ void testTamperedPinnedGenesisRejected() {
   clean(root);
 }
 
+void testKeysCreateRejectsDamagedOrIncompatibleExistingDirectory() {
+  const std::filesystem::path root = tempPath("r08-keys-create-guard");
+  clean(root);
+  setTestEnvVar("NODO_KEY_PASSWORD", kPassword);
+
+  // 1. Fresh directory + compatible pre-genesis keys ceremony must still work.
+  const std::filesystem::path freshDir = root / "fresh";
+  requireCondition(
+      CommandLineInterface::execute(
+          {"keys", "create", "--network", "testnet-candidate", "--data-dir",
+           freshDir.string(), "--type", "user", "--key-id", "owner",
+           "--timestamp", std::to_string(kTimestamp)})
+          .success(),
+      "First pre-genesis key in empty directory should succeed.");
+  requireCondition(
+      CommandLineInterface::execute(
+          {"keys", "create", "--network", "testnet-candidate", "--data-dir",
+           freshDir.string(), "--type", "validator", "--key-id", "signer",
+           "--timestamp", std::to_string(kTimestamp)})
+          .success(),
+      "Second compatible pre-genesis key should succeed.");
+
+  // 2. Intact schema-5 localnet directory must reject testnet-candidate key creation without writes.
+  const std::filesystem::path intactLocal = root / "intact-localnet";
+  requireCondition(
+      CommandLineInterface::execute(
+          {"init", "--network", "localnet", "--data-dir", intactLocal.string(),
+           "--timestamp", std::to_string(kTimestamp)})
+          .success(),
+      "Localnet init should succeed.");
+  const CommandLineResult intactReject = CommandLineInterface::execute(
+      {"keys", "create", "--network", "testnet-candidate", "--data-dir",
+       intactLocal.string(), "--type", "user", "--key-id", "peer",
+       "--timestamp", std::to_string(kTimestamp)});
+  requireCondition(!intactReject.success(),
+                   "Intact localnet must reject testnet-candidate key creation.");
+  requireCondition(
+      !std::filesystem::exists(intactLocal / "keys" / "key_peer.nodo"),
+      "Rejected key creation on intact localnet must not write key files.");
+
+  // 3. Schema-5 copy with unreadable/corrupt manifest must reject without writes.
+  const std::filesystem::path badManifest = root / "bad-manifest";
+  std::filesystem::copy(intactLocal, badManifest,
+                        std::filesystem::copy_options::recursive);
+  nodo::storage::AtomicFile::writeTextFile(badManifest / "manifest.nodo",
+                                           "corrupted-manifest\n");
+  const CommandLineResult badManifestReject = CommandLineInterface::execute(
+      {"keys", "create", "--network", "testnet-candidate", "--data-dir",
+       badManifest.string(), "--type", "user", "--key-id", "peer",
+       "--timestamp", std::to_string(kTimestamp)});
+  requireCondition(
+      !badManifestReject.success(),
+      "Unreadable manifest must reject testnet-candidate key creation.");
+  requireCondition(
+      !std::filesystem::exists(badManifest / "keys" / "key_peer.nodo") &&
+          !std::filesystem::exists(badManifest / "keys" / "index.nodo"),
+      "Rejected key creation on corrupt manifest must not write any key files.");
+
+  // 4. Intact schema-4 copy must reject without writes.
+  const std::filesystem::path schema4Dir = root / "schema-4";
+  std::filesystem::copy(intactLocal, schema4Dir,
+                        std::filesystem::copy_options::recursive);
+  nodo::storage::AtomicFile::writeTextFile(
+      schema4Dir / "storage_schema.nodo",
+      "NODO_STORAGE_SCHEMA_VERSION_V1\nschemaId=NODO_NODE_DATA_DIRECTORY\n"
+      "version=4\nminimumCompatibleVersion=4\n");
+  const CommandLineResult schema4Reject = CommandLineInterface::execute(
+      {"keys", "create", "--network", "testnet-candidate", "--data-dir",
+       schema4Dir.string(), "--type", "user", "--key-id", "peer",
+       "--timestamp", std::to_string(kTimestamp)});
+  requireCondition(!schema4Reject.success(),
+                   "Schema-4 directory must reject testnet-candidate key creation.");
+  requireCondition(
+      !std::filesystem::exists(schema4Dir / "keys" / "key_peer.nodo") &&
+          !std::filesystem::exists(schema4Dir / "keys" / "index.nodo"),
+      "Rejected key creation on schema-4 directory must not write any key files.");
+
+  // 5. Missing manifest with existing installation history must reject without writes.
+  const std::filesystem::path missingManifest = root / "missing-manifest";
+  std::filesystem::copy(intactLocal, missingManifest,
+                        std::filesystem::copy_options::recursive);
+  std::filesystem::remove(missingManifest / "manifest.nodo");
+  const CommandLineResult missingManifestReject = CommandLineInterface::execute(
+      {"keys", "create", "--network", "testnet-candidate", "--data-dir",
+       missingManifest.string(), "--type", "user", "--key-id", "peer",
+       "--timestamp", std::to_string(kTimestamp)});
+  requireCondition(
+      !missingManifestReject.success(),
+      "Missing manifest with existing installation must reject key creation.");
+  requireCondition(
+      !std::filesystem::exists(missingManifest / "keys" / "key_peer.nodo") &&
+          !std::filesystem::exists(missingManifest / "keys" / "index.nodo"),
+      "Rejected key creation on missing-manifest installation must not write key files.");
+
+  // 6. Keys-only directory from localnet must reject mixing testnet-candidate keys.
+  const std::filesystem::path mixedKeysDir = root / "mixed-keys";
+  requireCondition(
+      CommandLineInterface::execute(
+          {"keys", "create", "--network", "localnet", "--data-dir",
+           intactLocal.string(), "--type", "user", "--key-id", "local-u",
+           "--timestamp", std::to_string(kTimestamp)})
+          .success(),
+      "Localnet key creation in intact localnet should succeed.");
+  std::filesystem::create_directories(mixedKeysDir);
+  std::filesystem::copy(intactLocal / "keys", mixedKeysDir / "keys",
+                        std::filesystem::copy_options::recursive);
+  const CommandLineResult mixedReject = CommandLineInterface::execute(
+      {"keys", "create", "--network", "testnet-candidate", "--data-dir",
+       mixedKeysDir.string(), "--type", "user", "--key-id", "peer",
+       "--timestamp", std::to_string(kTimestamp)});
+  requireCondition(
+      !mixedReject.success() &&
+          mixedReject.message().find("Cannot mix keys across networks") !=
+              std::string::npos,
+      "Pre-genesis keys-only directory from another network must reject key creation.");
+  requireCondition(
+      !std::filesystem::exists(mixedKeysDir / "keys" / "key_peer.nodo"),
+      "Rejected cross-network key creation must not write key files.");
+
+  unsetTestEnvVar("NODO_KEY_PASSWORD");
+  clean(root);
+}
+
 } // namespace
 
 int main() {
@@ -344,6 +467,7 @@ int main() {
     testGenesisCreateRejections();
     testInitRequiresOperatorGenesisOnlyWhereNeeded();
     testTamperedPinnedGenesisRejected();
+    testKeysCreateRejectsDamagedOrIncompatibleExistingDirectory();
 
     std::cout << "Nodo genesis ceremony CLI tests passed.\n";
     return 0;
