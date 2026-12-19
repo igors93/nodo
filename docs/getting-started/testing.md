@@ -129,12 +129,13 @@ PYTHONPATH=diagnostics/python/src python diagnostics/python/run_scenarios.py
 
 ## Fuzzing
 
-A regular build registers a seed generator and ten replay tests. CTest
+A regular build registers a seed generator and fourteen replay tests. CTest
 replays generated seeds and inputs in [fuzz/regressions](../../fuzz/regressions)
 without libFuzzer.
 
 ```bash
 ctest --test-dir build/cmake -R '^fuzz_' --output-on-failure --no-tests=error
+python scripts/check_fuzz_coverage.py --build-dir build/cmake
 ```
 
 | Target | Examples of inputs |
@@ -149,12 +150,21 @@ ctest --test-dir build/cmake -R '^fuzz_' --output-on-failure --no-tests=error
 | `snapshot` | Snapshots, state leaves, checkpoints and manifests |
 | `history` | Archive segments, challenges, proofs and providers |
 | `json_rpc` | JSON-RPC requests, HTTP and WebSocket frames |
+| `local` | CLI, RPC submission, key envelopes, storage, recovery, snapshots and peer files |
+| `journal` | Finalization and pruning journals, persisted signing watermarks |
+| `record` | Embedded ledger, governance, validator, handshake and sync records |
+| `v1_node` | Authenticated proposal, vote, finalization, import, reload, snapshot and peer admission |
 
 [Shared checks](../../fuzz/FuzzSupport.hpp) treat allocation failure as a
 finding and require byte-for-byte round trips for decoders using
 `canonical`. [V1Checks.hpp](../../fuzz/V1Checks.hpp) adds protocol
-invariants for selected inputs. Review the decoder selection in each
-target when adding formats.
+invariants for selected inputs. The [decoder inventory](../development/decoder-coverage.md)
+lists each route, outcome, seed, regression, byte budget and CI job. See
+[decoder boundaries](../development/decoder-boundaries.md) for indirect calls.
+After adding a format, run the replay tests, inspect `fuzz-replay/*.json`,
+then update the table with `python scripts/check_fuzz_coverage.py --build-dir build/cmake --write`.
+Review the diff before committing. CI checks the committed table and
+binds the actual input hashes and outcomes to the checked-out revision.
 
 For active fuzzing on Linux use Clang with libFuzzer, ASan and UBSan,
 the normal native dependencies, Bash and GNU `timeout`. The following
@@ -168,10 +178,11 @@ cmake -S . -B build/cmake-fuzz -DCMAKE_BUILD_TYPE=None \
   -DCMAKE_C_FLAGS="$FLAGS" -DCMAKE_CXX_FLAGS="$FLAGS"
 cmake --build build/cmake-fuzz --target nodo_fuzzers --parallel 2
 bash scripts/run_fuzzers.sh build/cmake-fuzz 60 4
+python scripts/check_fuzz_coverage.py --build-dir build/cmake-fuzz --mode fuzz
 ```
 
-[run_fuzzers.sh](../../scripts/run_fuzzers.sh) sets a 65,536-byte input
-limit, 10 seconds per input, a 2,048 MiB process RSS limit and 256 MiB
+[run_fuzzers.sh](../../scripts/run_fuzzers.sh) uses the per-target byte budgets
+exported by CMake in `fuzz-targets.tsv`, 10 seconds per input, a 2,048 MiB process RSS limit and 256 MiB
 per allocation. It keeps `fuzz-corpus` but clears `fuzz-artifacts` in the
 selected build tree on startup. Save findings before rerunning. After a
 fix, add the input under `fuzz/regressions/<target>/` with a descriptive

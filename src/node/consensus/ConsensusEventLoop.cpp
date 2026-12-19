@@ -254,7 +254,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
       // A locked validator may only switch its vote to a different block if
       // the proposal proves — via a real, cryptographically verified
       // QuorumCertificate for a round at least as recent as the lock — that
-      // 2/3+ voting weight already precommitted to this exact block. See
+      // 2/3+ voting weight already prevoted for this exact block. See
       // ProposalJustification::permitsUnlock for the full rule and its
       // dedicated tests in tests/consensus/ConsensusLockUnlockTests.cpp.
       safeToVote = ProposalJustification::permitsUnlock(
@@ -722,7 +722,10 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
       auto proposal =
           node::SignedBlockProposalMessage::decode(envelope.payload());
       const core::Block &block = proposal.block();
-      if (!chain.canAppendBlock(block)) {
+      // A bad attachment cannot undo the signed-header observation above.
+      // It must prevent buffering, relaying and voting regardless of lock.
+      if (!chain.canAppendBlock(block) ||
+          !proposal.verifyAttachedPrevote(validators, m_policy, m_provider)) {
         continue;
       }
 

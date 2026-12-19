@@ -116,16 +116,13 @@ std::filesystem::path relativeLegacySnapshot(std::uint64_t height) {
          (std::to_string(height) + ".fastsnap");
 }
 
-struct Journal {
-  crypto::Hash256 planId;
-  std::vector<std::filesystem::path> targets;
-  PruningManifestV2 manifest;
-};
+} // namespace
 
 // The plan ID covers every target and every manifest field except the plan ID
 // itself, in their binary form.
-crypto::Hash256 planIdFor(const std::vector<std::filesystem::path> &targets,
-                          const PruningManifestV2 &manifest) {
+crypto::Hash256 PruningJournal::planIdFor(
+    const std::vector<std::filesystem::path> &targets,
+    const PruningManifestV2 &manifest) {
   serialization::CanonicalWriter writer;
   writer.writeUInt32(static_cast<std::uint32_t>(targets.size()));
   for (const auto &target : targets) {
@@ -147,25 +144,25 @@ crypto::Hash256 planIdFor(const std::vector<std::filesystem::path> &targets,
   return crypto::taggedHash("HISTORY/PRUNING-PLAN", writer.bytes());
 }
 
-std::string encodeJournal(const Journal &journal) {
+std::string PruningJournal::toFileContents() const {
   std::vector<std::pair<std::string, std::string>> fields;
-  fields.emplace_back("planId", journal.planId.toHex());
-  fields.emplace_back("targetCount", std::to_string(journal.targets.size()));
-  for (std::size_t index = 0; index < journal.targets.size(); ++index) {
+  fields.emplace_back("planId", planId.toHex());
+  fields.emplace_back("targetCount", std::to_string(targets.size()));
+  for (std::size_t index = 0; index < targets.size(); ++index) {
     fields.emplace_back("target." + std::to_string(index),
-                        journal.targets[index].generic_string());
+                        targets[index].generic_string());
   }
-  for (const auto &[key, value] : journal.manifest.fields()) {
+  for (const auto &[key, value] : manifest.fields()) {
     fields.emplace_back("manifest." + key, value);
   }
   return serialization::KeyValueFileCodec::serialize(kJournalSchema, fields);
 }
 
-Journal decodeJournal(const std::string &contents) {
+PruningJournal PruningJournal::fromFileContents(const std::string &contents) {
   const serialization::KeyValueFileDocument document =
       serialization::KeyValueFileCodec::parse(contents, kJournalSchema);
   const std::map<std::string, std::string> &fields = document.fields();
-  Journal journal;
+  PruningJournal journal;
   journal.planId = document.requireHash("planId");
   const std::uint64_t count = parseU64(fields, "targetCount");
   if (count > kMaxJournalTargets) {
@@ -189,11 +186,13 @@ Journal decodeJournal(const std::string &contents) {
   document.requireOnlyFields(allowed);
   if (journal.manifest.lastPlanId != journal.planId ||
       planIdFor(journal.targets, journal.manifest) != journal.planId ||
-      encodeJournal(journal) != contents) {
+      journal.toFileContents() != contents) {
     throw std::invalid_argument("Pruning journal is not self-consistent.");
   }
   return journal;
 }
+
+namespace {
 
 // Removes one allow-listed target. Missing files are already done.
 void removeTarget(const NodeDataDirectoryConfig &directory,
@@ -395,7 +394,7 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
         std::max(manifest.lastPrunedHeight, plan.blockBodySafeBelowHeight);
   }
   manifest.updatedAt = now;
-  manifest.lastPlanId = planIdFor(planned.targets, manifest);
+  manifest.lastPlanId = PruningJournal::planIdFor(planned.targets, manifest);
   planned.result.status = PruningRunStatus::DRY_RUN;
   planned.result.manifest = manifest;
   for (const auto &target : planned.targets) {
@@ -599,9 +598,10 @@ HistoryPruningEngine::recover(const NodeDataDirectoryConfig &directory) {
   if (!std::filesystem::exists(journalPath, ec)) {
     return result;
   }
-  Journal journal;
+  PruningJournal journal;
   try {
-    journal = decodeJournal(storage::AtomicFile::readTextFile(journalPath));
+    journal = PruningJournal::fromFileContents(
+        storage::AtomicFile::readTextFile(journalPath));
   } catch (const std::exception &error) {
     // Never act on a journal we cannot fully trust: keep it for inspection.
     const auto quarantine =
@@ -676,11 +676,11 @@ PruningRunResult HistoryPruningEngine::run(const NodeDataDirectoryConfig &direct
     }
 
     // PREPARE
-    const Journal journal{*planned.manifest.lastPlanId, planned.targets,
-                          planned.manifest};
+    const PruningJournal journal{*planned.manifest.lastPlanId, planned.targets,
+                                  planned.manifest};
     std::filesystem::create_directories(directory.historyPruningDirectoryPath());
     storage::AtomicFile::writeTextFile(directory.pruningJournalPath(),
-                                       encodeJournal(journal));
+                                       journal.toFileContents());
     if (options.crashPoint == PruningCrashPoint::AFTER_PREPARE) {
       throw std::runtime_error("simulated crash after PREPARE");
     }

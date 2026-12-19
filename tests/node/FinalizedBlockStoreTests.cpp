@@ -1,4 +1,5 @@
 #include "../common/HashTestSupport.hpp"
+#include "node/FinalizationJournal.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/FinalizedArtifactSchema.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
@@ -17,6 +18,8 @@
 #include "crypto/Signer.hpp"
 #include "crypto/SignatureBundle.hpp"
 #include "node/NodeRuntime.hpp"
+#include "node/PersistentMempoolStore.hpp"
+#include "storage/AtomicFile.hpp"
 #include "utils/Amount.hpp"
 
 #include <filesystem>
@@ -270,6 +273,46 @@ void admitTransaction(
     );
 }
 
+void checkInterruptedCommit(
+    const NodeDataDirectoryConfig& directory,
+    const nodo::node::RuntimeBlockPipelineResult& pipeline
+) {
+    using nodo::node::FinalizationJournal;
+    using nodo::node::PersistentMempoolStore;
+    using nodo::storage::AtomicFile;
+    const auto& ids = pipeline.finalizedTransactionIds();
+    requireCondition(ids.size() == 1, "Expected a single finalized transaction.");
+    const auto pending = FinalizedBlockStore::commitJournalPath(directory);
+    const auto entry = PersistentMempoolStore::transactionFilePath(directory, ids[0]);
+    std::filesystem::create_directories(entry.parent_path());
+    AtomicFile::writeTextFile(entry, "interrupted mempool cleanup");
+    const auto published = FinalizationJournal::serialize(
+        pipeline.block().index(), pipeline.block().hash(), pipeline.postStateRoot(), ids);
+    const auto malformed = replaceFirst(published, "transaction.0=", "transaction.0=x");
+
+    // An unpublished target rolls back without consuming any transaction ID.
+    AtomicFile::writeTextFile(pending, replaceFirst(malformed, "targetHeight=1", "targetHeight=2"));
+    FinalizedBlockStore::recoverInterruptedCommit(directory);
+    requireCondition(!std::filesystem::exists(pending) && std::filesystem::exists(entry),
+                     "An unpublished target must preserve the mempool.");
+
+    AtomicFile::writeTextFile(pending, malformed);
+    bool refused = false;
+    try {
+        FinalizedBlockStore::recoverInterruptedCommit(directory);
+    } catch (const std::invalid_argument&) {
+        refused = true;
+    }
+    requireCondition(refused && std::filesystem::exists(pending) &&
+                         std::filesystem::exists(entry),
+                     "A malformed published ID must stop cleanup and keep the journal.");
+
+    AtomicFile::writeTextFile(pending, published);
+    FinalizedBlockStore::recoverInterruptedCommit(directory);
+    requireCondition(!std::filesystem::exists(pending) && !std::filesystem::exists(entry),
+                     "A published target must finish cleanup.");
+}
+
 void testPersistsFinalizedBlockAndUpdatesManifest() {
     const std::filesystem::path path =
         tempPath("persist");
@@ -445,6 +488,8 @@ void testPersistsFinalizedBlockAndUpdatesManifest() {
         ),
         "Successful finalization must clear its durable commit journal."
     );
+
+    checkInterruptedCommit(directoryConfig, pipeline);
 
     requireCondition(
         std::filesystem::exists(persisted.blockPath()),

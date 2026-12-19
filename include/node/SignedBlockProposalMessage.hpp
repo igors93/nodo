@@ -26,10 +26,15 @@ public:
               const core::ValidatorRegistry &validatorRegistry,
               const crypto::CryptoPolicy &policy,
               const crypto::SignatureProvider &provider) const;
+  // For consensus after it has separately authenticated the fixed header.
+  bool verifyAttachedPrevote(const core::ValidatorRegistry &validatorRegistry,
+                             const crypto::CryptoPolicy &policy,
+                             const crypto::SignatureProvider &provider) const;
 
   std::string encode() const;
   static consensus::SignedProposalHeader decodeHeader(std::string_view bytes);
-  // Checks the block and QC commitments. verify() checks the signature.
+  // Checks the block and QC commitments. verify() authenticates the
+  // proposer and verifies any PREVOTE certificate for this exact block.
   static SignedBlockProposalMessage decode(std::string_view bytes);
 
   static consensus::SignedProposalHeader makeHeader(

@@ -1,6 +1,7 @@
 #include "FuzzSupport.hpp"
 
 #include "EncryptedFrameFixture.hpp"
+#include "core/ProtocolLimits.hpp"
 
 #include <string>
 
@@ -28,6 +29,7 @@ void tamperedFrameIsRejected(const fuzz::Selected &input) {
   }
   p2p::EncryptedPeerSession receiver = fuzz::fuzzSession(fuzz::kBob, fuzz::kAlice);
   const bool opened = receiver.openFrame(*frame).opened();
+  fuzz::observed("EncryptedPeerSession::openFrame", opened);
   fuzz::require(opened == (frameBytes == original), "openFrame",
                 "only the exact sealed frame may open");
   if (opened) {
@@ -38,8 +40,12 @@ void tamperedFrameIsRejected(const fuzz::Selected &input) {
 
 // An authenticated peer controls the plaintext but not its framing.
 void sealedPayloadRoundTrips(const std::string &payload) {
+  if (payload.size() > core::ProtocolLimits::MAX_NETWORK_PAYLOAD_BYTES) {
+    return;
+  }
   p2p::EncryptedPeerSession receiver = fuzz::fuzzSession(fuzz::kBob, fuzz::kAlice);
   const auto opened = receiver.openFrame(fuzz::sealedFrame(payload));
+  fuzz::observed("EncryptedPeerSession::openFrame", opened.opened());
   fuzz::require(opened.opened() && opened.envelope()->payload() == payload,
                 "openFrame", "a sealed payload must round-trip");
 }

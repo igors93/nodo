@@ -6,8 +6,10 @@
 #include "crypto/KeyPair.hpp"
 
 #include <cassert>
+#include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <thread>
 
 using namespace nodo;
 
@@ -64,14 +66,17 @@ int main() {
                nodeA.gossipMesh(), "node-b", 1000)
                .allAccepted());
 
-    for (std::int64_t attempt = 0;
-         attempt < 20 &&
+    // Loopback delivery is asynchronous. Advancing simulated seconds on
+    // every nonblocking poll can exhaust the challenge TTL in milliseconds.
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    while (Clock::now() - started < std::chrono::seconds(5) &&
          (!nodeA.gossipMesh().peerRegistry().contains("node-b") ||
           !nodeB.gossipMesh().peerRegistry().contains("node-a") ||
           !nodeA.hasAuthenticatedSession("node-b") ||
-          !nodeB.hasAuthenticatedSession("node-a"));
-         ++attempt) {
-      const std::int64_t now = 1000 + attempt;
+          !nodeB.hasAuthenticatedSession("node-a"))) {
+      const std::int64_t now = 1000 + std::chrono::duration_cast<std::chrono::seconds>(
+                                          Clock::now() - started).count();
       (void)nodeB.tick(now);
       (void)node::PeerHandshakeAutoRegistrar::processInbox(
           nodeB.gossipMesh(),
@@ -86,6 +91,7 @@ int main() {
           nodeA.gossipMesh().drainInbox(
               p2p::NetworkMessageType::PEER_CHALLENGE),
           peerA, status, identityA, now);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
     assert(nodeA.gossipMesh().peerRegistry().contains("node-b"));
@@ -98,11 +104,11 @@ int main() {
 
     (void)nodeA.tick(3000);
 
-    for (int attempt = 0;
-         attempt < 1000 && nodeB.gossipMesh().inbox().countForType(
-                               p2p::NetworkMessageType::CHAIN_STATUS) == 0;
-         ++attempt) {
+    const auto deadline = Clock::now() + std::chrono::seconds(5);
+    while (Clock::now() < deadline && nodeB.gossipMesh().inbox().countForType(
+                               p2p::NetworkMessageType::CHAIN_STATUS) == 0) {
       (void)nodeB.tick(3000);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
     const auto manualStatuses =

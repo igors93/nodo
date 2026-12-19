@@ -156,6 +156,9 @@ def main():
             probe = build / ("nodo_v1_probe.exe" if os.name == "nt" else "nodo_v1_probe")
             run(sys.executable, ROOT / "scripts/verify_v1_vectors.py", "--probe", probe, cwd=work)
         full_suite(build, work, reports, label, 1 if args.mode == "asan" else args.parallel)
+        run(sys.executable, ROOT / "scripts/check_fuzz_coverage.py",
+            "--build-dir", build, "--mode", args.mode,
+            "--output", reports / f"decoder-replay-{label}.json", cwd=work)
 
 
 if __name__ == "__main__":

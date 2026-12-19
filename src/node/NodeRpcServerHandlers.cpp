@@ -4,6 +4,7 @@
 #include "node/HealthCheckService.hpp"
 #include "node/NodeMetrics.hpp"
 #include "node/PrometheusExporter.hpp"
+#include "node/RpcTransactionSubmission.hpp"
 
 #include "core/LedgerRecord.hpp"
 #include "core/StateRootCalculator.hpp"
@@ -111,6 +112,8 @@ std::string jsonStakePosition(const StakePositionView &position) {
   return oss.str();
 }
 
+} // namespace
+
 core::Transaction parseSignedTransactionSubmission(const std::string &body) {
   const serialization::KeyValueFileDocument fields =
       serialization::KeyValueFileCodec::parse(body, kRpcSubmitSchemaId);
@@ -120,8 +123,6 @@ core::Transaction parseSignedTransactionSubmission(const std::string &body) {
   // The envelope is text: it carries the hex of the canonical transaction.
   return core::Transaction::decode(fields.requireBytes("transaction"));
 }
-
-} // namespace
 
 // ---------------------------------------------------------------------------
 // Route handlers

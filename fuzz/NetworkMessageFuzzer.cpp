@@ -28,12 +28,15 @@ void checkV1Payload(const fuzz::Selected &input) {
   }
   const std::uint16_t type = input.data[0];
   const fuzz::Bytes bytes(input.data + 1, input.data + input.size);
-  (void)fuzz::canonical(
+  const auto payload = fuzz::canonical(
       "V1CanonicalCodec::decodeNetworkPayload", bytes,
       [&] { return fuzz::V1::decodeNetworkPayload(type, bytes); },
       [&](const auto &value) {
         return fuzz::V1::encodeNetworkPayload(type, value);
       });
+  if (payload && fuzz::observer) {
+    fuzz::observed(("V1 message " + std::to_string(type)).c_str());
+  }
 }
 
 // The development handshake reads both of its messages from the payload of a
@@ -47,11 +50,12 @@ void checkHandshake(const std::string &payload) {
                                 config::kProtocolVersion, type, "fuzz-peer",
                                 fuzz::kHandshakeTime, 60, payload);
   };
-  const auto accepted = fuzz::decode("PeerHandshakeManager", [&] {
+  const auto accepted = fuzz::decode("PeerHandshakeManager::validateHello", [&] {
     using Manager = p2p::PeerHandshakeManager;
     const auto challenge = Manager::challengeFromEnvelope(
         config, envelope(p2p::NetworkMessageType::PEER_CHALLENGE),
         fuzz::kHandshakeTime);
+    fuzz::observed("PeerHandshakeManager::challengeFromEnvelope", challenge.has_value());
     fuzz::require(!challenge.has_value() || challenge->encode() == payload,
                   "PeerHandshakeManager::challengeFromEnvelope",
                   "accepted input is not canonical");
@@ -114,12 +118,16 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
           return fuzz::V1::encodeHandshakeTranscript(value);
         });
     break;
-  case 5:
-    (void)fuzz::canonical(
+  case 5: {
+    const auto record = fuzz::canonical(
         "V1CanonicalCodec::decodeSystemRecord", bytes,
         [&] { return fuzz::V1::decodeSystemRecord(bytes); },
         [](const auto &value) { return fuzz::V1::encodeSystemRecord(value); });
+    if (record && fuzz::observer) {
+      fuzz::observed(("V1 record " + std::to_string(record->tag)).c_str());
+    }
     break;
+  }
   case 6:
     (void)fuzz::canonical(
         "ProtocolMessageCodec::decodeNetworkEnvelope", bytes,

@@ -136,5 +136,7 @@ The [V1 vector guide](../spec/vectors-v1.md) covers
 The separate [runtime vectors](../spec/runtime-profile-vectors.json)
 are checked by the [Python generator](../../scripts/generate_runtime_profile_vectors.py)
 with `--check` and [C++ tests](../../tests/serialization/RuntimeProfileVectorTests.cpp).
-Their synthetic BLS proposal bytes test framing. Validating a real proposer
-signature requires a cryptographic test with the corresponding key.
+The generator uses py-ecc and the C++ tests use BLST to reproduce the same
+BLS keys, proofs of possession, signed votes, aggregate certificates and
+signed proposal headers. See [ADR 0016](../spec/adr-0016-runtime-binary-profile.md#verification)
+for the test identities and historical evidence check.

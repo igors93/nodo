@@ -50,6 +50,20 @@ struct PruningManifestV2 {
   std::string serializeJson() const;
 };
 
+// Pure journal codec. Targets are relative names checked lexically. Only the
+// pruning engine can resolve a validated plan against the data directory.
+struct PruningJournal {
+  crypto::Hash256 planId;
+  std::vector<std::filesystem::path> targets;
+  PruningManifestV2 manifest;
+
+  static crypto::Hash256
+  planIdFor(const std::vector<std::filesystem::path> &targets,
+            const PruningManifestV2 &manifest);
+  static PruningJournal fromFileContents(const std::string &contents);
+  std::string toFileContents() const;
+};
+
 // Test-only crash simulation points for the two-phase protocol.
 enum class PruningCrashPoint {
   NONE,

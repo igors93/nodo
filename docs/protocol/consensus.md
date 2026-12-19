@@ -36,11 +36,13 @@ valid round and PREVOTE certificate hash. Full proposal decoding compares
 the block header and attached justification with those commitments. The
 two-header proof carries no block bodies or certificates.
 
-An eligible validator can PREVOTE a candidate while unlocked or when
-locked on that block. To switch a lock the runtime calls
+Full proposal verification always checks any attached PREVOTE certificate
+against the validator registry, block ID, height, parent and earlier round.
+This also applies when the validator is unlocked or already locked on
+the proposed block. To switch a lock the runtime additionally calls
 `ProposalJustification::permitsUnlock`, which checks a PREVOTE QC for
 the candidate at a round at least as high as the lock and below the
-proposal round. That check does not run for every other proposal.
+proposal round.
 Ordinary daemon production builds a fresh candidate without a valid-value
 re-proposal path. See roadmap 2.13 and 4.1.
 

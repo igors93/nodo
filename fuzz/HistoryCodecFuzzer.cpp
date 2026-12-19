@@ -8,7 +8,7 @@
 
 namespace {
 
-constexpr std::size_t kMaxProofBytes = 1U << 20U;
+constexpr std::size_t kMaxProofBytes = nodo::node::HistorySyncLimits::kMaxArchivalProofBytes;
 
 } // namespace
 

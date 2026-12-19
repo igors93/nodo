@@ -9,7 +9,7 @@ PyPI wheels, including transitive dependencies.
 | Lock | Purpose |
 | --- | --- |
 | [pip](../../tools/python/pip.lock) | Installer used inside the disposable environment |
-| [vectors](../../tools/python/vectors.lock) | Ed25519 vector generation with cryptography and Unicode table generation with Unicode 16.0.0 |
+| [vectors](../../tools/python/vectors.lock) | Ed25519 generation with cryptography, runtime BLS12-381 signing and verification with py-ecc, and Unicode table generation with Unicode 16.0.0 |
 | [diagnostics](../../tools/python/diagnostics.lock) | pytest and its dependencies for the [diagnostic tests](../../diagnostics/python/README.md) |
 | [coverage](../../tools/python/coverage.lock) | gcovr, coverage.py and their dependencies. The coverage job selects the matching system gcov separately. |
 | [build](../../tools/python/build.lock) | Optional wheel build of the local diagnostic package, matching [pyproject.toml](../../diagnostics/python/pyproject.toml) |
@@ -67,8 +67,13 @@ The [Unicode generator](../../scripts/generate_unicode_nfc_data.py)
 uses the standard database when it matches Unicode 16.0.0 and otherwise
 requires the matching unicodedata2 wheel. It checks the generated table's
 SHA-256 before writing. With `--check` it compares the committed table
-without modifying the checkout. The separate [vector verifier](../../scripts/verify_v1_vectors.py)
+without modifying the checkout. The [V1 vector verifier](../../scripts/verify_v1_vectors.py)
 uses only the standard library, including the interpreter's NFC checks.
+The [runtime profile generator](../../scripts/generate_runtime_profile_vectors.py)
+uses py-ecc to check the proof of possession, vote, proposal and aggregate
+signatures independently of BLST. Run
+`python scripts/generate_runtime_profile_vectors.py --check` in the locked
+environment to verify the [published bytes](../spec/runtime-profile-vectors.json).
 
 The [diagnostics](../../diagnostics/python/README.md) can run directly
 from source. To build the package separately after installing the

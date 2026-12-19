@@ -280,6 +280,37 @@ const PublicKey& OutofProcessSigner::validatorPublicKey() const {
     return m_validatorPublicKey;
 }
 
+SignerWatermarks SignerWatermarks::fromFileContents(const std::string& contents) {
+    const auto document =
+        serialization::KeyValueFileCodec::parse(contents, SIGNER_STATE_VERSION);
+    document.requireOnlyFields({
+        "proposalHeight", "proposalRound", "proposalHash",
+        "voteHeight", "voteRound", "voteHash"
+    });
+    return {
+        static_cast<std::uint64_t>(std::stoull(document.requireField("proposalHeight"))),
+        static_cast<std::uint32_t>(std::stoul(document.requireField("proposalRound"))),
+        decodeStoredHash(document.requireField("proposalHash")),
+        static_cast<std::uint64_t>(std::stoull(document.requireField("voteHeight"))),
+        static_cast<std::uint32_t>(std::stoul(document.requireField("voteRound"))),
+        decodeStoredHash(document.requireField("voteHash"))
+    };
+}
+
+std::string SignerWatermarks::toFileContents() const {
+    return serialization::KeyValueFileCodec::serialize(
+        SIGNER_STATE_VERSION,
+        {
+            {"proposalHeight", std::to_string(proposalHeight)},
+            {"proposalRound", std::to_string(proposalRound)},
+            {"proposalHash", encodeStoredHash(proposalHash)},
+            {"voteHeight", std::to_string(voteHeight)},
+            {"voteRound", std::to_string(voteRound)},
+            {"voteHash", encodeStoredHash(voteHash)}
+        }
+    );
+}
+
 bool OutofProcessSigner::loadSigningState() {
     if (m_stateFile.empty()) {
         return true;
@@ -290,35 +321,14 @@ bool OutofProcessSigner::loadSigningState() {
     }
 
     try {
-        const serialization::KeyValueFileDocument document =
-            serialization::KeyValueFileCodec::parse(
-                storage::AtomicFile::readTextFile(m_stateFile),
-                SIGNER_STATE_VERSION
-            );
-
-        document.requireOnlyFields(
-            {
-                "proposalHeight",
-                "proposalRound",
-                "proposalHash",
-                "voteHeight",
-                "voteRound",
-                "voteHash"
-            }
-        );
-
-        m_lastSignedProposalHeight =
-            static_cast<std::uint64_t>(std::stoull(document.requireField("proposalHeight")));
-        m_lastSignedProposalRound =
-            static_cast<std::uint32_t>(std::stoul(document.requireField("proposalRound")));
-        m_lastSignedProposalHash =
-            decodeStoredHash(document.requireField("proposalHash"));
-        m_lastSignedVoteHeight =
-            static_cast<std::uint64_t>(std::stoull(document.requireField("voteHeight")));
-        m_lastSignedVoteRound =
-            static_cast<std::uint32_t>(std::stoul(document.requireField("voteRound")));
-        m_lastSignedVoteHash =
-            decodeStoredHash(document.requireField("voteHash"));
+        auto state = SignerWatermarks::fromFileContents(
+            storage::AtomicFile::readTextFile(m_stateFile));
+        m_lastSignedProposalHeight = state.proposalHeight;
+        m_lastSignedProposalRound = state.proposalRound;
+        m_lastSignedProposalHash = std::move(state.proposalHash);
+        m_lastSignedVoteHeight = state.voteHeight;
+        m_lastSignedVoteRound = state.voteRound;
+        m_lastSignedVoteHash = std::move(state.voteHash);
     } catch (...) {
         return false;
     }
@@ -332,20 +342,12 @@ bool OutofProcessSigner::persistSigningState() const {
     }
 
     try {
-        storage::AtomicFile::writeTextFile(
-            m_stateFile,
-            serialization::KeyValueFileCodec::serialize(
-                SIGNER_STATE_VERSION,
-                {
-                    {"proposalHeight", std::to_string(m_lastSignedProposalHeight)},
-                    {"proposalRound", std::to_string(m_lastSignedProposalRound)},
-                    {"proposalHash", encodeStoredHash(m_lastSignedProposalHash)},
-                    {"voteHeight", std::to_string(m_lastSignedVoteHeight)},
-                    {"voteRound", std::to_string(m_lastSignedVoteRound)},
-                    {"voteHash", encodeStoredHash(m_lastSignedVoteHash)}
-                }
-            )
-        );
+        const SignerWatermarks state{
+            m_lastSignedProposalHeight, m_lastSignedProposalRound,
+            m_lastSignedProposalHash, m_lastSignedVoteHeight,
+            m_lastSignedVoteRound, m_lastSignedVoteHash
+        };
+        storage::AtomicFile::writeTextFile(m_stateFile, state.toFileContents());
     } catch (...) {
         return false;
     }

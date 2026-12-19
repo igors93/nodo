@@ -36,7 +36,7 @@ cffi==2.1.1 \
     --hash=sha256:3222ba5d678f80a030e6afbcc33dc1ae5cb45facabb61cee2c7016b8432fde48
 pycparser==3.0 \
     --hash=sha256:b727414169a36b7d524c1c3e31839a521725078d7b2ff038656844266160a992
-typing-extensions==4.16.0 ; python_version < "3.11" \
+typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
 unicodedata2==16.0.0 ; python_version < "3.14" \
     --hash=sha256:9bae42b4f00a612dae3d26d0a69ddae77976158062824ea8ddd97f09556ffe72 \
@@ -55,3 +55,19 @@ unicodedata2==16.0.0 ; python_version < "3.14" \
     --hash=sha256:82d88dbf353dd3b785249278d6c4b4f9bbe10f65f3b60619ad94e5d3012802ac \
     --hash=sha256:64fc29fd4ea52946d6105bcf1fdb42198658de2ec0bd13b996390396454437a6 \
     --hash=sha256:4c31fd7ac232a742e14afd03c77077eb0b4b48958ed7b2ceb304c030f221613d
+
+# Independent BLS verifier for the development profile.
+py-ecc==8.0.0 \
+    --hash=sha256:c0b2dfc4bde67a55122a392591a10e851a986d5128f680628c80b405f7663e13
+eth-utils==4.1.1 \
+    --hash=sha256:ccbbac68a6d65cb6e294c5bcb6c6a5cec79a241c56dc5d9c345ed788c30f8534
+eth-typing==6.0.0 \
+    --hash=sha256:ee74fb641eb36dd885e1c42c2a3055314efa532b3e71480816df70a94d35cfb9
+cytoolz==1.2.0 \
+    --hash=sha256:8750d01346b2daee5084766b5b0e306c105e877b8bbe74a8e68682c4c29bbebc \
+    --hash=sha256:f99e8e1f1e84522257c4c762ed194106b6b40eeca5a5d181b180fdeb3e927ef5 \
+    --hash=sha256:8b67af224d2d5530abf5dcfc5b869628d8cabd69d969ba7efbb03495cf157160
+eth-hash==0.8.0 \
+    --hash=sha256:523718a51b369ab89866b929a5c93c52978cd866ea309192ad980dd8271f9fac
+toolz==1.2.0 \
+    --hash=sha256:890f820b1cb8152785aaf9386d8707770110809035800985ca65cb24ce1120ef

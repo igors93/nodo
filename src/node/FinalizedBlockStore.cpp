@@ -2,6 +2,7 @@
 
 #include "crypto/Hex.hpp"
 #include "economics/SupplyDelta.hpp"
+#include "node/FinalizationJournal.hpp"
 #include "node/FinalizedArtifactSchema.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/FinalizedMonetarySectionCodec.hpp"
@@ -61,19 +62,9 @@ void removeJournalFile(const std::filesystem::path &path) {
 }
 
 std::string commitJournalContents(const RuntimeBlockPipelineResult &result) {
-  std::vector<std::pair<std::string, std::string>> fields = {
-      {"targetHeight", std::to_string(result.block().index())},
-      {"targetBlockHash", result.block().hash().toHex()},
-      {"targetStateRoot", result.postStateRoot().toHex()},
-      {"transactionCount",
-       std::to_string(result.finalizedTransactionIds().size())}};
-  for (std::size_t index = 0; index < result.finalizedTransactionIds().size();
-       ++index) {
-    fields.emplace_back("transaction." + std::to_string(index),
-                        result.finalizedTransactionIds()[index].toHex());
-  }
-  return serialization::KeyValueFileCodec::serialize(
-      FINALIZATION_JOURNAL_SCHEMA, fields);
+  return FinalizationJournal::serialize(
+      result.block().index(), result.block().hash(), result.postStateRoot(),
+      result.finalizedTransactionIds());
 }
 
 std::string
@@ -88,10 +79,20 @@ commitJournalContents(const std::vector<RuntimeBlockPipelineResult> &results) {
                           result.finalizedTransactionIds().end());
   }
   const auto &last = results.back();
+  return FinalizationJournal::serialize(last.block().index(), last.block().hash(),
+                                        last.postStateRoot(), transactionIds);
+}
+
+} // namespace
+
+std::string FinalizationJournal::serialize(
+    std::uint64_t height, const crypto::Hash256 &blockHash,
+    const crypto::Hash256 &stateRoot,
+    const std::vector<crypto::Hash256> &transactionIds) {
   std::vector<std::pair<std::string, std::string>> fields = {
-      {"targetHeight", std::to_string(last.block().index())},
-      {"targetBlockHash", last.block().hash().toHex()},
-      {"targetStateRoot", last.postStateRoot().toHex()},
+      {"targetHeight", std::to_string(height)},
+      {"targetBlockHash", blockHash.toHex()},
+      {"targetStateRoot", stateRoot.toHex()},
       {"transactionCount", std::to_string(transactionIds.size())}};
   for (std::size_t index = 0; index < transactionIds.size(); ++index) {
     fields.emplace_back("transaction." + std::to_string(index),
@@ -100,8 +101,6 @@ commitJournalContents(const std::vector<RuntimeBlockPipelineResult> &results) {
   return serialization::KeyValueFileCodec::serialize(
       FINALIZATION_JOURNAL_SCHEMA, fields);
 }
-
-} // namespace
 
 std::string
 finalizedBlockStoreStatusToString(FinalizedBlockStoreStatus status) {
@@ -561,27 +560,21 @@ std::filesystem::path FinalizedBlockStore::commitJournalPath(
   return directoryConfig.rootPath() / "finalization.commit.pending";
 }
 
-void FinalizedBlockStore::recoverInterruptedCommit(
-    const NodeDataDirectoryConfig &directoryConfig) {
-  const std::filesystem::path journalPath = commitJournalPath(directoryConfig);
-  if (!std::filesystem::exists(journalPath)) {
-    return;
-  }
-
-  const serialization::KeyValueFileDocument journal =
-      serialization::KeyValueFileCodec::parse(
-          storage::AtomicFile::readTextFile(journalPath),
-          FINALIZATION_JOURNAL_SCHEMA);
-  const std::uint64_t targetHeight =
+FinalizationJournal
+FinalizationJournal::fromFileContents(const std::string &contents) {
+  FinalizationJournal result;
+  result.m_document = serialization::KeyValueFileCodec::parse(
+      contents, FINALIZATION_JOURNAL_SCHEMA);
+  const auto &journal = result.m_document;
+  result.targetHeight =
       parseJournalU64(journal.requireField("targetHeight"), "targetHeight");
-  const std::optional<crypto::Hash256> targetHash =
+  const auto hash =
       crypto::Hash256::fromHex(journal.requireField("targetBlockHash"));
-  const std::optional<crypto::Hash256> targetStateRoot =
+  const auto root =
       crypto::Hash256::fromHex(journal.requireField("targetStateRoot"));
   const std::uint64_t rawTransactionCount = parseJournalU64(
       journal.requireField("transactionCount"), "transactionCount");
-  if (targetHeight == 0 || !targetHash.has_value() ||
-      !targetStateRoot.has_value() ||
+  if (result.targetHeight == 0 || !hash || !root ||
       rawTransactionCount > journal.fields().size() ||
       rawTransactionCount > std::numeric_limits<std::size_t>::max()) {
     throw std::invalid_argument("Finalization journal bounds are invalid.");
@@ -599,6 +592,31 @@ void FinalizedBlockStore::recoverInterruptedCommit(
     expectedFields.insert("transaction." + std::to_string(index));
   }
   journal.requireOnlyFields(expectedFields);
+  result.targetHash = *hash;
+  result.targetStateRoot = *root;
+  result.m_transactionCount = transactionCount;
+  return result;
+}
+
+std::vector<crypto::Hash256> FinalizationJournal::transactionIds() const {
+  std::vector<crypto::Hash256> ids;
+  ids.reserve(m_transactionCount);
+  for (std::size_t index = 0; index < m_transactionCount; ++index) {
+    ids.push_back(crypto::Hash256::parseHex(
+        m_document.requireField("transaction." + std::to_string(index)),
+        "transaction"));
+  }
+  return ids;
+}
+
+void FinalizedBlockStore::recoverInterruptedCommit(
+    const NodeDataDirectoryConfig &directoryConfig) {
+  const std::filesystem::path journalPath = commitJournalPath(directoryConfig);
+  if (!std::filesystem::exists(journalPath)) {
+    return;
+  }
+  const auto journal = FinalizationJournal::fromFileContents(
+      storage::AtomicFile::readTextFile(journalPath));
 
   const NodeDataDirectoryReadResult manifestResult =
       NodeDataDirectory::loadManifest(directoryConfig);
@@ -608,26 +626,20 @@ void FinalizedBlockStore::recoverInterruptedCommit(
   }
 
   bool published = false;
-  if (manifestResult.manifest().latestBlockHeight() == targetHeight) {
-    published = manifestResult.manifest().latestBlockHash() == *targetHash &&
-                manifestResult.manifest().latestStateRoot() == *targetStateRoot;
-  } else if (manifestResult.manifest().latestBlockHeight() > targetHeight) {
+  if (manifestResult.manifest().latestBlockHeight() == journal.targetHeight) {
+    published = manifestResult.manifest().latestBlockHash() == journal.targetHash &&
+                manifestResult.manifest().latestStateRoot() == journal.targetStateRoot;
+  } else if (manifestResult.manifest().latestBlockHeight() > journal.targetHeight) {
     const FinalizedBlockArtifact targetArtifact =
         FinalizedBlockArtifactCodec::readBlockArtifactFile(
-            blockFilePath(directoryConfig, targetHeight));
-    published = targetArtifact.block().hash() == *targetHash &&
-                targetArtifact.postStateRoot() == *targetStateRoot;
+            blockFilePath(directoryConfig, journal.targetHeight));
+    published = targetArtifact.block().hash() == journal.targetHash &&
+                targetArtifact.postStateRoot() == journal.targetStateRoot;
   }
 
   if (published) {
-    std::vector<crypto::Hash256> transactionIds;
-    transactionIds.reserve(transactionCount);
-    for (std::size_t index = 0; index < transactionCount; ++index) {
-      transactionIds.push_back(crypto::Hash256::parseHex(
-          journal.requireField("transaction." + std::to_string(index)),
-          "transaction"));
-    }
-    PersistentMempoolStore::removeTransactions(directoryConfig, transactionIds);
+    PersistentMempoolStore::removeTransactions(directoryConfig,
+                                               journal.transactionIds());
   }
 
   removeJournalFile(journalPath);

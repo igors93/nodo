@@ -711,8 +711,16 @@ phase gate. Each unresolved contradiction below blocks that gate.
   *Completed:* replaced PBKDF2-HMAC-SHA256 with Argon2id v1.3 (RFC 9106) in `KeyEncryptionService` (`NODO_ENC_V2:argon2id;v=19;m=<KiB>;t=<iters>;p=<lanes>:<lower_hex>`), using OpenSSL 3.2+ `EVP_KDF("ARGON2ID")` natively with a bit-for-bit verified RFC 9106 portable fallback for OpenSSL 3.0 toolchains, 32-byte CSPRNG salt, 12-byte CSPRNG GCM nonce, and length-prefixed GCM AAD binding both `keyId` and the versioned KDF header. Default parameters are `v=19, m=65536 KiB (64 MiB), t=3, p=1`, with strict minimum/maximum resource bounds (`m` in `[19456, 262144]` KiB, `t` in `[2, 16]`, `p` in `[1, 8]`, `MAX_ENVELOPE_BYTES = 16384`) enforced before any KDF allocation; all derived keys and working buffers live in `SecureBuffer` and are cleansed via `OPENSSL_cleanse`. New password-encrypted key files use Argon2id (`NODO_ENC_V2`). Local development keys can be plaintext. A legacy `NODO_ENC_V1` PBKDF2 envelope inside a supported `NODO_KEY_FILE_V4` file can be migrated in place via `KeyEncryptionService::migrateEnvelope`, `KeyStore::migrateKeyEncryption` (with pre-commit constant-time private-key verification and atomic file replacement), and the CLI command `nodo keys migrate --key-id <id>`. RFC 9106 reference vector, cross-backend equivalence, wrong-password, tampering, corruption, DoS-parameter resistance, legacy compatibility, safe migration, and secure-wipe tests pass; the full Windows CTest run passed all 360 applicable tests (eight preexisting POSIX-only real-TCP tests remain disabled).
 
 - [ ] **2.11 · High · Decoder coverage and independent vectors have gaps.**
-  **Reopened.** The fuzz targets, corpus replay and independent V1 comparisons are useful evidence. `fuzz/BlockFuzzer.cpp:119–140` calls full proposal decoding. The earlier, independent `SignedBlockProposalMessage::decodeHeader` used by `src/node/consensus/ConsensusEventLoop.cpp:684–719` has a different acceptance boundary. `scripts/generate_runtime_profile_vectors.py:127–140` uses synthetic BLS bytes and a placeholder QC hash. Those fixtures check framing only.
-  Map every untrusted entry point to a fuzz target, seed, size limit and CI run. Exercise header-only observation, truncated bodies, valid signed headers with inconsistent QCs and canonical re-encoding, without requiring a body for evidence. Publish independently verifiable runtime BLS signatures, PoPs and aggregate PREVOTE/PRECOMMIT QCs alongside the existing V1 vectors. Require sanitizer and replay results on the audited commit. Depends on 0.12, 2.1 and 2.7–2.8. Continuous fuzzing remains in 9.5.
+  **Pending hosted verification.** [Decoder coverage](development/decoder-coverage.md)
+  maps corpus files to observed production calls and limits. The
+  [boundary review](development/decoder-boundaries.md) includes indirect
+  decoders. Preserve the truncated and header-only cases, canonical round
+  trips, signed inconsistent certificates, compact evidence and atomic replay.
+  [ADR 0016](spec/adr-0016-runtime-binary-profile.md) documents the independent
+  BLS signatures, proofs of possession and aggregate PREVOTE and PRECOMMIT
+  certificates. Require archived replay results and sanitizer checks for
+  the same commit. Depends on 0.12, 2.1 and 2.7–2.8. Continuous fuzzing
+  remains in 9.5.
 
 - [ ] **2.12 · High · Display strings still enter authenticated runtime state.**
   **Reopened.** Typed identifiers and the version-0 binary wrappers in [ADR 0016](spec/adr-0016-runtime-binary-profile.md) are in place. `src/node/GovernanceExecutor.cpp:547–568,583–620,998–1001,1230` constructs execution descriptions containing formatted parameters, amounts or heights and serializes `executionDetail`. `src/node/ProtocolDomainCodec.cpp:172–181` and `src/core/StateRootCalculator.cpp:59–82` commit that governance encoding. Changing display wording can change a state root. Separately `src/crypto/Signer.cpp:41–52,85–90` still passes a text target to the external signing interface.
@@ -720,7 +728,11 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
 - [ ] **2.13 · High · Compact evidence works, but complete proposal admission remains incomplete.**
   **Reopened.** The two-header proofs under ADRs 0008 and 0016 are fixed at 1,459 bytes in V1 and 906 bytes in `nodo/0.13`. They authenticate the header, valid round and PREVOTE QC digest without nested bodies. Preserve the 1 MiB body, tampering, persistence, gossip and penalty regressions. The signature binds the supplied certificate bytes even if the certificate is inapplicable.
-  `src/node/SignedBlockProposalMessage.cpp:67–86` compares the attached QC round and hash. `src/node/consensus/ConsensusEventLoop.cpp:250–263,684–726` invokes full unlock verification only when changing a lock. `src/serialization/V1CanonicalCodec.cpp:2124–2145,4005–4023` checks a non-nil target and signatures without matching the certified value. V1 evidence also resolves the proposer against the supplied current set at lines 3951–3964.
+  Item 2.11 added [runtime certificate verification](../src/node/SignedBlockProposalMessage.cpp)
+  before buffering a complete proposal, including when unlocked or already
+  locked on its value. The [event loop](../src/node/consensus/ConsensusEventLoop.cpp)
+  still observes the signed header independently. Keep the V1 historical
+  context and end-to-end rotation and TCP evidence requirements below.
   For every complete proposal verify any attached PREVOTE QC against the expected network, historical set, height, certified value, parent context and legal round, including unlocked and same-lock voters. Keep stand-alone evidence verifiable with only two signed headers plus authenticated historical context. Extend `V1ConformanceVectorTests` and real TCP tests with a correctly signed commitment to an unrelated or invalid QC, delayed evidence across rotation, and two maximum bodies through detection, inclusion, reload, sync and one penalty. Depends on 1.16, 2.1 and 2.8. Queue progress belongs to 4.9.
 
 **Exit gate:**

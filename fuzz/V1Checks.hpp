@@ -268,6 +268,12 @@ inline void checkV1TopLevel(const Bytes &bytes,
     require(!*gate, kName, "the gate passed an undecodable object");
     return;
   }
+  if (observer) {
+    observed(("V1 kind " + std::to_string(static_cast<unsigned>(object->kind))).c_str());
+    if (const auto *tx = std::get_if<V1::Transaction>(&object->object)) {
+      observed(("V1 transaction " + std::to_string(tx->type)).c_str());
+    }
+  }
 
   require(bytes.size() <= V1Primitives::maxObjectBytes(object->kind), kName,
           "an accepted object exceeds its byte cap");

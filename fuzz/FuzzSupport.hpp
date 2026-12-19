@@ -22,6 +22,22 @@ namespace nodo::fuzz {
 
 using Bytes = std::vector<unsigned char>;
 
+// Installed by the corpus runner only. Record actual decoder calls, including
+// rejected inputs, without calling another parser in the exception handler.
+struct ReplayObserver {
+  virtual void selected(unsigned selector, unsigned count) = 0;
+  virtual void checked(const char *decoder, bool accepted) = 0;
+protected:
+  ReplayObserver() = default;
+};
+inline thread_local ReplayObserver *observer = nullptr;
+
+inline void observed(const char *decoder, bool accepted = true) {
+  if (observer) {
+    observer->checked(decoder, accepted);
+  }
+}
+
 // Aborts so that libFuzzer, and the replay runner, record the input.
 [[noreturn]] inline void violation(const char *decoder, const char *rule) {
   std::fprintf(stderr, "NODO fuzz invariant violated: %s: %s\n", decoder, rule);
@@ -43,10 +59,19 @@ template <typename Decode>
 auto decode(const char *decoder, Decode &&run)
     -> std::optional<std::decay_t<std::invoke_result_t<Decode>>> {
   try {
-    return std::forward<Decode>(run)();
+    auto result = std::forward<Decode>(run)();
+    if constexpr (std::is_same_v<decltype(result), bool>) {
+      observed(decoder, result);
+    } else if constexpr (requires { result.has_value(); }) {
+      observed(decoder, result.has_value());
+    } else {
+      observed(decoder);
+    }
+    return result;
   } catch (const std::bad_alloc &) {
     violation(decoder, "allocation sized by untrusted input");
   } catch (const std::exception &) {
+    observed(decoder, false);
     return std::nullopt;
   }
 }
@@ -85,6 +110,9 @@ inline std::optional<Selected> select(const std::uint8_t *data,
                                       std::uint8_t decoderCount) {
   if (size == 0) {
     return std::nullopt;
+  }
+  if (observer) {
+    observer->selected(data[0] % decoderCount, decoderCount);
   }
   return Selected{static_cast<std::uint8_t>(data[0] % decoderCount), data + 1,
                   size - 1};

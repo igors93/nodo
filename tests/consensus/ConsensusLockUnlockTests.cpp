@@ -193,23 +193,37 @@ forgedVoteFor(const ValidatorFixture &validator, const core::Block &block,
       decoyVote.signatureBundle());
 }
 
-consensus::QuorumCertificate
-buildQC(const std::vector<ValidatorFixture> &validators,
-                 const core::Block &block, std::uint64_t round,
-                 std::int64_t voteTimestamp, const node::NodeRuntime &runtime,
-                 const crypto::Bls12381SignatureProvider &provider,
-                 consensus::ValidatorVoteDecision decision = consensus::ValidatorVoteDecision::PREVOTE) {
+consensus::QuorumCertificate buildQCForTarget(
+    const std::vector<ValidatorFixture> &validators, std::uint64_t height,
+    const crypto::Hash256 &hash, const crypto::Hash256 &parent,
+    std::uint64_t round, std::int64_t voteTimestamp,
+    const node::NodeRuntime &runtime,
+    const crypto::Bls12381SignatureProvider &provider,
+    consensus::ValidatorVoteDecision decision) {
   std::vector<consensus::ValidatorVoteRecord> votes;
   votes.reserve(validators.size());
   for (const ValidatorFixture &validator : validators) {
-    votes.push_back(voteFor(validator, block, round,
-                            decision, voteTimestamp, provider));
+    const auto &key = validator.keyPair;
+    votes.push_back(consensus::ValidatorVoteRecord::createVote(
+        key.address().value(), key.publicKey(), key.privateKeyForSigningOnly(),
+        height, hash, parent, round, decision, "nil", voteTimestamp, provider));
   }
   const auto result = consensus::QuorumCertificateBuilder::buildFromVotes(
-      block.index(), block.hash(), block.previousHash(), round, votes,
+      height, hash, parent, round, votes,
       runtime.validatorRegistry(), developmentPolicy(), provider, 2, 3, decision);
   require(result.certified(), "QC fixture must certify: " + result.reason());
   return result.certificate();
+}
+
+consensus::QuorumCertificate buildQC(
+    const std::vector<ValidatorFixture> &validators,
+    const core::Block &block, std::uint64_t round, std::int64_t voteTimestamp,
+    const node::NodeRuntime &runtime,
+    const crypto::Bls12381SignatureProvider &provider,
+    consensus::ValidatorVoteDecision decision = consensus::ValidatorVoteDecision::PREVOTE) {
+  return buildQCForTarget(validators, block.index(), block.hash(),
+                          block.previousHash(), round, voteTimestamp, runtime,
+                          provider, decision);
 }
 
 core::Block produceBlock(node::NodeRuntime &runtime, std::uint64_t round,
@@ -476,6 +490,100 @@ bool persistedPrevoteMatches(const std::filesystem::path &recoveryPath,
   const auto stored = consensus::ConsensusRecoveryStore::load(recoveryPath);
   return stored.has_value() && stored->persistedPrevote().has_value() &&
         stored->persistedPrevote()->blockHash() == blockHash;
+}
+
+// Even without a lock change, consensus must check the signed attachment
+// before retaining the first candidate and signing a vote for the round.
+void testAttachedPrevoteAtIngress(bool locked) {
+  using Proposal = node::SignedBlockProposalMessage;
+  using QC = consensus::QuorumCertificate;
+  constexpr auto step = consensus::ValidatorVoteDecision::PREVOTE;
+  const auto validators = makeValidators(4);
+  const std::string id = locked ? "qc-same-lock" : "qc-unlocked";
+  const auto genesis = makeGenesis(validators, id);
+  auto runtime = startRuntime(genesis);
+  TestNetwork network(genesis);
+  const crypto::Bls12381SignatureProvider provider;
+  const crypto::Signer signer(validators.front().keyPair, provider);
+  const auto recoveryPath = std::filesystem::temp_directory_path() /
+                            ("nodo-consensus-" + id + ".state");
+  std::filesystem::remove(recoveryPath);
+  consensus::ConsensusEventLoop loop(runtime, network.mesh, network.validatedInbox,
+                                     developmentPolicy(), provider);
+  loop.setRecoveryPath(recoveryPath);
+  const auto block = [&] {
+    if (locked) {
+      configureProducer(loop, signer);
+      return lockLocalValidatorOnBlockA(runtime, network, loop, validators,
+                                        provider).blockA;
+    }
+    auto candidate = produceBlock(runtime, 1, 1, kTimestamp + 1, kTimestamp + 2);
+    const auto expires = runtime.consensusRoundManager().roundTimeout().expiresAt();
+    require(loop.tick(expires + 1).roundAdvanced, "Expected a second round");
+    configureProducer(loop, signer);
+    return candidate;
+  }();
+  const auto &state = runtime.consensusRoundManager().currentState();
+  require(state.round() == 2, "The test must start at round two");
+  const auto now = state.roundStartedAt();
+  const auto &registry = runtime.validatorSetHistory().setAt(block.index());
+  const auto address = consensus::ProposerSchedule::selectProposer(
+      registry, genesis.networkParameters().chainId(), block.index(), 2);
+  const auto &key = validators[indexOfValidator(validators, address)].keyPair;
+  const auto certify = [&](std::uint64_t height, const crypto::Hash256 &hash,
+                           const crypto::Hash256 &parent) {
+    return buildQCForTarget(validators, height, hash, parent, 1, kTimestamp + 4,
+                            runtime, provider, step);
+  };
+  const auto valid = certify(block.index(), block.hash(), block.previousHash());
+  const auto wrongValue = certify(block.index(), test::testHash("other-value"),
+                                  block.previousHash());
+  const auto wrongHeight = certify(block.index() + 1, block.hash(),
+                                   block.previousHash());
+  const auto wrongParent = certify(block.index(), block.hash(),
+                                   test::testHash("other-parent"));
+  const QC badAggregate(
+      valid.blockIndex(), valid.blockHash(), valid.previousHash(), valid.round(),
+      valid.requiredVotingWeight(), valid.totalVotingWeight(),
+      valid.signedVotingWeight(), valid.validatorSetRoot(), valid.signerBitmap(),
+      valid.voteTimestamps(), valid.voteReasonHash(),
+      wrongValue.aggregateSignature(), step);
+  const auto submit = [&](const QC &qc, bool accept) {
+    const auto proposal = Proposal::sign(
+        block, address, key.publicKey(), key.privateKeyForSigningOnly(), 2,
+        now, provider, genesis.deterministicId(),
+        consensus::ProposalJustification::unlockQuorumCertificate(qc));
+    const auto bytes = proposal.encode();
+    const auto header = Proposal::decodeHeader(bytes);
+    require(header.verify(address, registry, developmentPolicy(), provider) &&
+                header.validRound == 1 && header.prevoteQcHash == qc.certificateHash(),
+            "Each independently signed header must commit to its actual QC");
+    const auto decoded = Proposal::decode(bytes);
+    require(decoded.encode() == bytes &&
+                decoded.verify(address, registry, developmentPolicy(), provider) == accept,
+            "Only a genuine PREVOTE for the exact candidate is admissible");
+    network.mesh.injectLocalMessage(p2p::NetworkMessageType::BLOCK_PROPOSAL,
+                                    bytes, now);
+    network.routeMessages();
+    const auto result = loop.tick(now);
+    require(!result.hasError() && !result.roundAdvanced && !result.blockFinalized,
+            "Processing a proposal must leave the same round open");
+    const auto stored = consensus::ConsensusRecoveryStore::load(recoveryPath);
+    const bool voted = stored && stored->persistedPrevote() &&
+                       stored->persistedPrevote()->round() == 2;
+    require(voted == accept, "Invalid attachments cannot trigger a local vote");
+    if (voted) {
+      require(stored->persistedPrevote()->decision() == step &&
+                  stored->persistedPrevote()->blockHash() == block.hash(),
+              "A valid proposal after rejected attachments must still get a PREVOTE");
+    }
+  };
+  submit(wrongValue, false);
+  submit(wrongHeight, false);
+  submit(wrongParent, false);
+  submit(badAggregate, false);
+  submit(valid, true);
+  std::filesystem::remove(recoveryPath);
 }
 
 // ---------------------------------------------------------------------------
@@ -776,6 +884,8 @@ void testNeverFinalizesConflictingBlocksAtSameHeight() {
 int main() {
   try {
     testPermitsUnlockTable();
+    testAttachedPrevoteAtIngress(false);
+    testAttachedPrevoteAtIngress(true);
     testLockedValidatorDoesNotVoteForDifferentBlockWithoutJustification();
     testLockedValidatorRejectsInvalidQCJustification();
     testLockedValidatorAcceptsSafeQCJustification();

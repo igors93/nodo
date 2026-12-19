@@ -1,8 +1,12 @@
 #include "EncryptedFrameFixture.hpp"
 #include "HandshakeFixture.hpp"
+#include "JournalSeeds.hpp"
+#include "LocalSeeds.hpp"
+#include "ProposalFixture.hpp"
 
 #include "../tests/archive/ArchiveTestSupport.hpp"
 #include "../tests/common/HistoryChainFixture.hpp"
+#include "../tests/common/V1AuthenticatedPeer.hpp"
 #include "../tests/common/TestnetCandidateGenesisFixture.hpp"
 
 #include "config/GenesisDocumentCodec.hpp"
@@ -70,6 +74,9 @@ public:
     if (m_targets.insert(target).second) {
       std::filesystem::remove_all(directory);
       std::filesystem::create_directories(directory);
+    }
+    if (std::filesystem::exists(directory / name)) {
+      throw std::runtime_error("duplicate seed: " + target + "/" + name);
     }
     std::ofstream file(directory / name, std::ios::binary);
     file.put(static_cast<char>(decoder));
@@ -150,7 +157,8 @@ void addV1Objects(Corpus &corpus, const std::filesystem::path &source) {
       readJson(source / "docs/spec/v1-conformance-vectors.json");
   for (const Json &vector : vectors.at("transactions")) {
     corpus.add("transaction", 0,
-               "v1-type-" + std::to_string(vector.at("type").get<int>()),
+               "v1-type-" + std::to_string(vector.at("type").get<int>()) +
+                   "-" + vector.at("name").get<std::string>(),
                hexField(vector, "transaction_hex"));
   }
   for (const Json &vector : vectors.at("state_leaves")) {
@@ -164,8 +172,22 @@ void addV1Objects(Corpus &corpus, const std::filesystem::path &source) {
                hexField(vector, "record_hex"));
   }
   for (const Json &vector : vectors.at("double_proposal_evidence")) {
-    corpus.add("network_message", 1, "v1-double-proposal-evidence",
+    corpus.add("vote", 1, "v1-double-proposal-evidence",
                hexField(vector, "bytes_hex"));
+  }
+  for (const auto &item : vectors.at("invalid")) {
+    const auto &schema = item.at("schema");
+    const auto name = "invalid-" + item.at("name").get<std::string>();
+    const auto raw = hexField(item, "bytes_hex");
+    if (schema == "top_level") {
+      corpus.add("block", 0, name, raw);
+    } else if (schema == "state_leaf") {
+      corpus.add("snapshot", 3, name, raw);
+    } else if (schema == "peer_record" || schema == "system_record") {
+      corpus.add("network_message", schema == "peer_record" ? 3 : 5, name, raw);
+    } else {
+      throw std::runtime_error("unmapped conformance vector " + name);
+    }
   }
   for (const Json &vector : vectors.at("state_pages")) {
     corpus.add("snapshot", 2, "v1-page-" + vector.at("name").get<std::string>(),
@@ -194,13 +216,92 @@ void addV1Objects(Corpus &corpus, const std::filesystem::path &source) {
   }
 }
 
+void addRuntimeSignatures(Corpus &corpus, const std::filesystem::path &source) {
+  const Json data = readJson(source / "docs/spec/runtime-profile-vectors.json");
+  const auto name = [](const Json &row) {
+    return "bls-" + row.at("name").get<std::string>();
+  };
+  int signer = 0;
+  for (const auto &vote : data.at("bls_votes")) {
+    const auto id = name(vote) + "-" + std::to_string(signer++);
+    corpus.add("vote", 2, id, hexField(vote, "bytes_hex"));
+    corpus.add("transaction", 2, id, hexField(vote, "bundle_hex"));
+  }
+  for (const auto &qc : data.at("bls_certificates")) {
+    corpus.add("quorum_certificate", qc.at("name") == "prevote" ? 3 : 1,
+               name(qc), hexField(qc, "bytes_hex"));
+  }
+  for (const auto &p : data.at("bls_proposals")) {
+    corpus.add("block", 4, name(p), hexField(p, "bytes_hex"));
+    corpus.add("block", 9, name(p) + "-header", hexField(p, "header_hex"));
+  }
+  for (const auto &row : data.at("objects")) {
+    if (row.at("kind") == 269) {
+      corpus.add("vote", 4, "bls-conflict", hexField(row, "bytes_hex"));
+    }
+  }
+  corpus.add("record", 6, "bls-registry", hexField(data.at("bls_registry").at(0), "bytes_hex"));
+  int index = 0;
+  for (const auto &v : data.at("bls_validators")) {
+    corpus.add("record", 8, "bls-registration-" + std::to_string(index++),
+               hexField(v, "registration_hex"));
+  }
+}
+
+Bytes frames(const std::vector<Bytes> &items) {
+  Bytes result;
+  for (const auto &item : items) {
+    for (int shift : {24, 16, 8, 0}) {
+      result.push_back(static_cast<unsigned char>(item.size() >> shift));
+    }
+    result.insert(result.end(), item.begin(), item.end());
+  }
+  return result;
+}
+
+void addNodeInputs(Corpus &corpus, const std::filesystem::path &source) {
+  const Json data = readJson(source / "docs/spec/v1-node-vectors.json");
+  const auto &genesis = data.at("genesis").at(0);
+  const auto &one = data.at("blocks").at(0);
+  const auto &two = data.at("blocks").at(1);
+  const auto first = hexField(one, "artifact_hex");
+  corpus.add("v1_node", 0, "genesis", hexField(genesis, "genesis_hex"));
+  corpus.add("v1_node", 1, "proposal", hexField(two, "proposal_hex"));
+  corpus.add("v1_node", 2, "artifact", hexField(two, "artifact_hex"));
+  corpus.add("v1_node", 3, "ledger", frames({first, hexField(two, "artifact_hex")}));
+  corpus.add("v1_node", 4, "snapshot", hexField(one, "snapshot_hex"));
+  corpus.add("v1_node", 5, "evidence", hexField(two, "evidence_hex"));
+  corpus.add("v1_node", 6, "transaction", hexField(two, "transaction_hex"));
+  test::v1::Peer peer{genesis.at("chain").get<std::string>(),
+                      V1::hashGenesis(V1::decodeGenesis(hexField(genesis, "genesis_hex")))};
+  test::v1::Connection session(peer);
+  const auto transcript = V1::encodeHandshakeTranscript(session.transcript);
+  const auto auth = peer.frame(session.auth);
+  const auto frame = peer.frame(V1::FinalizedMessage{V1::decodeFinalizedArtifact(first)});
+  const auto pin = serialization::V1EncodingPrimitives::hash("SIGN/HANDSHAKE", transcript);
+  auto captured = frames({transcript, auth, frame});
+  captured.insert(captured.begin(), pin.begin(), pin.end());
+  corpus.add("v1_node", 7, "capture", captured);
+  corpus.add("v1_node", 8, "peer", frame);
+  corpus.add("v1_node", 9, "finalize",
+             frames({hexField(two, "proposal_hex"), hexField(two, "certificate_hex")}));
+  corpus.add("v1_node", 10, "reload", frames({first, hexField(two, "artifact_hex")}));
+  auto truncated = frames({first, hexField(two, "artifact_hex")});
+  truncated.pop_back();
+  corpus.add("v1_node", 10, "reload-truncated", truncated);
+  for (const auto &invalid : data.at("invalid")) {
+    const auto name = invalid.at("name").get<std::string>();
+    corpus.add("v1_node", 1, "proposal-" + name, hexField(invalid, "proposal_hex"));
+    corpus.add("v1_node", 2, "artifact-" + name, hexField(invalid, "artifact_hex"));
+  }
+}
+
 // Votes, evidence and proposals signed by real development keys.
 void addConsensusObjects(Corpus &corpus, const core::Block &block) {
-  const crypto::Bls12381SignatureProvider provider;
-  const auto key =
-      crypto::KeyPair::createDeterministicBls12381KeyPair("fuzz-validator");
-  const std::string address =
-      crypto::AddressDerivation::deriveFromPublicKey(key.publicKey()).value();
+  const fuzz::ProposalFixture fixture;
+  const auto &provider = fixture.provider;
+  const auto &key = fixture.key;
+  const auto &address = fixture.address;
   const auto vote = [&](const crypto::Hash256 &hash) {
     return consensus::ValidatorVoteRecord::createVote(
         address, key.publicKey(), key.privateKeyForSigningOnly(), 7, hash,
@@ -250,6 +351,56 @@ void addConsensusObjects(Corpus &corpus, const core::Block &block) {
                                                 "node-a", equivocation, kTime + 2)
                  .encode());
   corpus.add("block", 4, "proposal", first.encode());
+
+  const auto prevote = [&](const core::Block &target) {
+    constexpr auto step = consensus::ValidatorVoteDecision::PREVOTE;
+    const auto ballot = consensus::ValidatorVoteRecord::createVote(
+        address, key.publicKey(), key.privateKeyForSigningOnly(),
+        target.index(), target.hash(), target.previousHash(), 1, step, "nil",
+        kTime + 1, provider);
+    const auto result = consensus::QuorumCertificateBuilder::buildFromVotes(
+        target.index(), target.hash(), target.previousHash(), 1, {ballot},
+        fixture.validators, fixture.policy, provider, 2, 3, step);
+    if (!result.certified()) {
+      throw std::runtime_error("Cannot create PREVOTE seed: " + result.reason());
+    }
+    return result.certificate();
+  };
+  const auto certified = [&](const consensus::QuorumCertificate &qc) {
+    return node::SignedBlockProposalMessage::sign(
+        block, address, key.publicKey(), key.privateKeyForSigningOnly(), 2,
+        kTime + 2, provider, crypto::sha256("fuzz-genesis"),
+        consensus::ProposalJustification::unlockQuorumCertificate(qc));
+  };
+  const auto valid = prevote(block);
+  const auto wrong = prevote(alternate);
+  const auto proposalWithQc = certified(valid);
+  const auto bytes = proposalWithQc.encode();
+  const auto header = proposalWithQc.signedHeader().encode();
+  constexpr std::size_t prefix = 8;
+  corpus.add("block", 9, "proposal-signed-header", header);
+  corpus.add("block", 4, "proposal-header-only",
+             bytes.substr(0, prefix + header.size()));
+  corpus.add("block", 4, "proposal-header-truncated",
+             bytes.substr(0, prefix + header.size() - 1));
+  corpus.add("block", 4, "proposal-body-truncated",
+             bytes.substr(0, bytes.size() - 1));
+  corpus.add("block", 6, "unlock-prevote", proposalWithQc.justification().encode());
+  corpus.add("block", 4, "proposal-pre-vote", bytes);
+
+  // Distinguish substitution after signing from a correctly signed header
+  // committing to a QC for another value or an invalid aggregate.
+  auto other = certified(wrong).encode();
+  corpus.add("block", 4, "proposal-qc-wrong-value", other);
+  other.replace(prefix, header.size(), header);
+  corpus.add("block", 4, "proposal-qc-substitution", other);
+  const consensus::QuorumCertificate stale(
+      valid.blockIndex(), valid.blockHash(), valid.previousHash(),
+      valid.round(), valid.requiredVotingWeight(), valid.totalVotingWeight(),
+      valid.signedVotingWeight(), valid.validatorSetRoot(), valid.signerBitmap(),
+      valid.voteTimestamps(), valid.voteReasonHash(),
+      wrong.aggregateSignature(), valid.decision());
+  corpus.add("block", 4, "proposal-qc-bad-signature", certified(stale).encode());
 }
 
 void addTransactionPayloads(Corpus &corpus) {
@@ -338,6 +489,7 @@ void addLedgerPayloads(Corpus &corpus) {
 void addChainObjects(Corpus &corpus) {
   test::HistoryChainFixture chain("fuzz-seeds-" + std::to_string(kTime));
   chain.produce(8);
+  nodo::fuzz::addLocalSeeds(corpus, chain);
   const node::HistoryStore store(chain.directory());
 
   for (const std::uint64_t height : {1, 8}) {
@@ -567,6 +719,9 @@ int main(int argc, char **argv) {
   try {
     Corpus corpus(argv[2]);
     addV1Objects(corpus, argv[1]);
+    addRuntimeSignatures(corpus, argv[1]);
+    addNodeInputs(corpus, argv[1]);
+    nodo::fuzz::addJournalSeeds(corpus);
     addTransactionPayloads(corpus);
     addLedgerPayloads(corpus);
     addChainObjects(corpus);

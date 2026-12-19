@@ -1,8 +1,11 @@
 #include "FuzzSupport.hpp"
+#include "ProposalFixture.hpp"
+#include "RuntimeVectors.hpp"
 #include "V1Checks.hpp"
 
 #include "core/Block.hpp"
 #include "core/LedgerRecord.hpp"
+#include "core/ProtocolLimits.hpp"
 #include "crypto/Hash256.hpp"
 #include "economics/GenesisRewardRecord.hpp"
 #include "economics/MintRecord.hpp"
@@ -14,6 +17,7 @@
 #include "node/CanonicalSlashingTransition.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/SignedBlockProposalMessage.hpp"
+#include "serialization/ObjectCodec.hpp"
 #include "serialization/ProtocolMessageCodec.hpp"
 
 #include <string>
@@ -21,6 +25,69 @@
 namespace {
 
 using namespace nodo;
+
+// The consensus loop observes the signed header before it can trust either
+// attachment. Its acceptance and bytes must be independent of the tail.
+void checkProposal(const std::string &text) {
+  using Header = consensus::SignedProposalHeader;
+  using Proposal = node::SignedBlockProposalMessage;
+  constexpr auto decoder = "SignedBlockProposalMessage::decodeHeader";
+  const auto observed = fuzz::decode(decoder, [&] {
+    return Proposal::decodeHeader(text);
+  });
+  static const auto prefix =
+      serialization::beginObject(serialization::ObjectKind::PROPOSAL).byteString();
+  const auto encode = [](const auto &value) { return value.encode(); };
+  bool hasHeader = false;
+  if (text.starts_with(prefix) &&
+      text.size() <= core::ProtocolLimits::MAX_NETWORK_PAYLOAD_BYTES &&
+      text.size() >= prefix.size() + Header::kEncodedBytes) {
+    const auto bytes = text.substr(prefix.size(), Header::kEncodedBytes);
+    hasHeader = fuzz::canonical("SignedProposalHeader::decode", bytes,
+                                [&] { return Header::decode(bytes); }, encode)
+                    .has_value();
+    fuzz::require(!observed || observed->encode() == bytes, decoder,
+                  "observation must preserve the signed bytes");
+  }
+  fuzz::require(observed.has_value() == hasHeader, decoder,
+                "only the envelope limit, prefix and fixed header matter");
+
+  static const fuzz::ProposalFixture fixture;
+  const auto &vectors = fuzz::RuntimeVectors::get();
+  const bool authenticated = observed && observed->verify(
+      fixture.address, fixture.validators, fixture.policy, fixture.provider);
+  if (observed) {
+    fuzz::observed("SignedProposalHeader::verify", authenticated);
+    fuzz::observed("SignedProposalHeader::verify(BLS)", observed->verify(
+        vectors.address, vectors.validators, fixture.policy, fixture.provider));
+  }
+  const auto proposal = fuzz::canonical(
+      "SignedBlockProposalMessage::decode", text,
+      [&] { return Proposal::decode(text); }, encode);
+  if (!proposal) {
+    return;
+  }
+  fuzz::require(observed && observed->encode() == proposal->signedHeader().encode(),
+                decoder, "full proposal must contain the observed header");
+  bool justified = true;
+  if (proposal->justification().hasUnlockCertificate()) {
+    const auto &qc = proposal->justification().unlockCertificate();
+    justified = qc.blockHash() == proposal->block().hash() &&
+                qc.previousHash() == proposal->block().previousHash() &&
+                qc.blockIndex() == proposal->block().index() &&
+                qc.round() < proposal->round() &&
+                qc.verify(fixture.validators, fixture.policy, fixture.provider,
+                          consensus::ValidatorVoteDecision::PREVOTE);
+  }
+  const bool verified = proposal->verify(
+      fixture.address, fixture.validators, fixture.policy, fixture.provider);
+  fuzz::observed("SignedBlockProposalMessage::verify", verified);
+  fuzz::observed("SignedBlockProposalMessage::verify(BLS)", proposal->verify(
+      vectors.address, vectors.validators, fixture.policy, fixture.provider));
+  fuzz::require(verified == (authenticated && justified),
+                "SignedBlockProposalMessage::verify",
+                "every attached PREVOTE must certify the proposed block");
+}
 
 template <typename Record>
 void checkPayload(const char *decoder, const std::string &text) {
@@ -71,7 +138,7 @@ void checkLedgerPayload(const fuzz::Selected &outer) {
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
                                       std::size_t size) {
-  const auto input = fuzz::select(data, size, 9);
+  const auto input = fuzz::select(data, size, 10);
   if (!input.has_value()) {
     return 0;
   }
@@ -113,14 +180,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
         [&] { return core::LedgerRecord::decode(text); }, encode);
     break;
   }
-  case 4: {
-    const std::string text = input->text();
-    (void)fuzz::canonical(
-        "SignedBlockProposalMessage::decode", text,
-        [&] { return node::SignedBlockProposalMessage::decode(text); },
-        encode);
+  case 4:
+    checkProposal(input->text());
     break;
-  }
   case 5: {
     const fuzz::Bytes bytes = input->bytes();
     (void)fuzz::canonical(
@@ -136,7 +198,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
   case 6: {
     const std::string text = input->text();
     (void)fuzz::canonical(
-        "SignedBlockProposalMessage justification", text,
+        "ProposalJustification::decode", text,
         [&] { return consensus::ProposalJustification::decode(text); },
         encode);
     break;
@@ -148,8 +210,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
               decodeBlockArtifactFileContents(input->text());
         });
     break;
-  default:
+  case 8:
     checkLedgerPayload(*input);
+    break;
+  case 9:
+    checkPayload<consensus::SignedProposalHeader>(
+        "SignedProposalHeader::decode", input->text());
     break;
   }
   return 0;

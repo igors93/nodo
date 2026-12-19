@@ -35,8 +35,7 @@ void appendFrame(std::string &log, const Bytes &frame) {
 }
 
 template <typename Consume>
-void readFrames(const std::filesystem::path &path, std::size_t limit, Consume consume) {
-  std::ifstream input(path, std::ios::binary);
+void readFrames(std::istream &input, std::size_t limit, Consume consume) {
   if (!input) {
     throw std::runtime_error("Cannot open V1 stream");
   }
@@ -67,8 +66,13 @@ void readFrames(const std::filesystem::path &path, std::size_t limit, Consume co
 } // namespace
 
 std::vector<Bytes> readV1Frames(const std::filesystem::path &path, std::size_t maxFrames) {
+  std::ifstream input(path, std::ios::binary);
+  return readV1Frames(input, maxFrames);
+}
+
+std::vector<Bytes> readV1Frames(std::istream &input, std::size_t maxFrames) {
   std::vector<Bytes> frames;
-  readFrames(path, maxFrames, [&](Bytes frame) { frames.push_back(std::move(frame)); });
+  readFrames(input, maxFrames, [&](Bytes frame) { frames.push_back(std::move(frame)); });
   return frames;
 }
 
@@ -122,7 +126,8 @@ void FinalizedBlockStore::reload(Chain &chain, const std::filesystem::path &dire
     // Validate in isolation. A malformed tail must never install a prefix.
     Chain replay(chain.chainId(), chain.genesisHash(), chain.m_genesis.ruleSetHash,
                  Chain::Codec::encodeGenesis(chain.m_genesis));
-    readFrames(path, std::numeric_limits<std::size_t>::max(), [&](const Bytes &bytes) {
+    std::ifstream input(path, std::ios::binary);
+    readFrames(input, std::numeric_limits<std::size_t>::max(), [&](const Bytes &bytes) {
       replay.apply(replay.checkArtifact(bytes));
       appendFrame(replay.m_log, bytes);
     });

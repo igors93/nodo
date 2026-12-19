@@ -20,6 +20,20 @@ struct SignatureRequest {
     std::string payloadToSign;
 };
 
+// Persistent metadata only. Decoding never opens a key or requests a signature.
+struct SignerWatermarks {
+    std::uint64_t proposalHeight = 0;
+    std::uint32_t proposalRound = 0;
+    std::string proposalHash;
+    std::uint64_t voteHeight = 0;
+    std::uint32_t voteRound = 0;
+    std::string voteHash;
+
+    static SignerWatermarks fromFileContents(const std::string& contents);
+    std::string toFileContents() const;
+    bool operator==(const SignerWatermarks&) const = default;
+};
+
 class OutofProcessSigner {
 public:
     OutofProcessSigner(

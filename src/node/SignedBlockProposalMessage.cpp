@@ -83,7 +83,24 @@ bool SignedBlockProposalMessage::verify(
     const core::ValidatorRegistry &validatorRegistry,
     const crypto::CryptoPolicy &policy,
     const crypto::SignatureProvider &provider) const {
-  return m_header.verify(expectedProposer, validatorRegistry, policy, provider);
+  return m_header.verify(expectedProposer, validatorRegistry, policy, provider) &&
+         verifyAttachedPrevote(validatorRegistry, policy, provider);
+}
+
+bool SignedBlockProposalMessage::verifyAttachedPrevote(
+    const core::ValidatorRegistry &validatorRegistry,
+    const crypto::CryptoPolicy &policy,
+    const crypto::SignatureProvider &provider) const {
+  if (!m_justification.hasUnlockCertificate()) {
+    return true;
+  }
+  // Construction binds the certificate bytes and round to the signature.
+  // Check the certified value and electorate even for an unlocked validator.
+  const auto &qc = m_justification.unlockCertificate();
+  return qc.blockIndex() == blockIndex() && qc.blockHash() == blockHash() &&
+         qc.previousHash() == m_block.previousHash() && qc.round() < round() &&
+         qc.verify(validatorRegistry, policy, provider,
+                   consensus::ValidatorVoteDecision::PREVOTE);
 }
 
 std::string SignedBlockProposalMessage::encode() const {

@@ -1,9 +1,9 @@
 """Regenerate the vectors of the nodo/0.x runtime profile (ADR 0016).
 
 The runtime encodes its own objects with the v1 binary rules under version 0 of
-the object prefix. These vectors are computed here from the written rules, with
-the Python standard library only, so the C++ encoders are checked against an
-independent implementation and cannot change a byte unnoticed.
+the object prefix. This generator uses the written rules, hashlib and py-ecc.
+The C++ implementation uses BLST. Both implementations sign and verify the
+published test-only BLS messages, proofs and certificates.
 
 They are not v1 vectors: no v1 decoder may accept any of them.
 """
@@ -14,6 +14,8 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+
+from py_ecc.bls import G2ProofOfPossession
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "docs" / "spec" / "runtime-profile-vectors.json"
@@ -92,6 +94,141 @@ def address(algorithm: int, key: bytes) -> tuple[bytes, str]:
     return payload, "nodo1" + payload.hex() + checksum.hex()
 
 
+class VoteBLS(G2ProofOfPossession):
+    DST = b"NODO_BLS12381G2_XMD:SHA-256_SSWU_RO_NODO_VALIDATOR_VOTE_V1"
+    POP_TAG = b"NODO_BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_V1"
+
+
+class ProposalBLS(VoteBLS):
+    DST = b"NODO_BLS12381G2_XMD:SHA-256_SSWU_RO_NODO_VALIDATOR_BLOCK_PROPOSAL_V1"
+
+
+def require(ok: bool, detail: str) -> None:
+    if not ok:
+        raise ValueError("Invalid runtime BLS vector: " + detail)
+
+
+def bls_vectors(header: bytes, alternate: bytes, body_records: bytes) -> dict[str, list[dict]]:
+    # These public seeds reproduce the runtime test key generator. Never use
+    # these keys outside the fixtures. Bitmap indices follow address order.
+    validators, scalars, entries = [], {}, []
+    for i in range(4):
+        seed = f"nodo-runtime-vector-{i}"
+        ikm = label("NODO_BLS12381_TEST_KEY_SEED_V1|" + seed)
+        sk = VoteBLS.KeyGen(ikm, b"NODO_BLS12381_KEYGEN_V1")
+        public = VoteBLS.SkToPk(sk)
+        proof = VoteBLS.PopProve(sk)
+        require(VoteBLS.PopVerify(public, proof), "proof of possession")
+        payload, account = address(BLS12_381, public)
+        scalars[account] = sk
+        validators.append(dict(seed=seed, address=account, payload_hex=payload.hex(),
+                               public_key_hex=public.hex(), pop_hex=proof.hex()))
+    validators.sort(key=lambda row: row["address"])
+    require(len(scalars) == len(validators), "unique public keys")
+    require(not VoteBLS.PopVerify(bytes.fromhex(validators[0]["public_key_hex"]),
+                                  bytes.fromhex(validators[-1]["pop_hex"])),
+            "proof from another key accepted")
+    for i, member in enumerate(validators):
+        weight = (4 - i) * 1_000_000
+        record = obj(272, u8(1) + bytes.fromhex(member["payload_hex"])
+                     + u8(BLS12_381) + blob(bytes.fromhex(member["public_key_hex"]))
+                     + u64(1) + text("runtime-vector") + i64(TIME - 1)
+                     + blob(bytes.fromhex(member["pop_hex"])))
+        member.update(weight=weight, registration_hex=record.hex())
+        entries.append(blob(u8(2) + i64(TIME - 1) + u64(weight) + u64(0) + u64(0)
+                            + text(member["address"]) + blob(record)))
+    registry = obj(10, u32(len(entries)) + b"".join(entries))
+    root = h("VALSET", registry)
+    total = sum(row["weight"] for row in validators)
+    required = (2 * total) // 3 + 1
+
+    def bundle(tag: int, public: bytes, signature: bytes) -> bytes:
+        return obj(267, u32(1) + u8(tag) + u8(BLS12_381) + blob(public) + blob(signature))
+
+    votes, certificates, proposals = [], [], []
+    target = h("BLOCK", header)
+    for name, decision, qc_kind, round_number, bitmap, times in (
+        ("prevote", 2, 319, 1, 0x0d, [TIME + 1, TIME + 2, TIME + 1]),
+        ("precommit", 3, 8, 2, 0x0b, [TIME + 4, TIME + 5, TIME + 6]),
+    ):
+        # The first aggregate contains two equal messages. The second has
+        # three distinct timestamps. Every participating key passed PoP.
+        reason = "runtime-block-pipeline-" + name
+        signed = 0
+        public_keys, digests, signatures = [], [], []
+        for i, member in enumerate(validators):
+            if not bitmap & (1 << i):
+                continue
+            signed += member["weight"]
+            public = bytes.fromhex(member["public_key_hex"])
+            at = times[len(signatures)]
+            preimage = obj(6, u64(1) + optional(target) + optional(label("parent"))
+                           + u64(round_number) + u8(decision) + text(reason) + i64(at))
+            digest = h("SIGN/VOTE", preimage)
+            sig = VoteBLS.Sign(scalars[member["address"]], digest)
+            require(VoteBLS.Verify(public, digest, sig), "vote signature")
+            public_keys.append(public)
+            digests.append(digest)
+            signatures.append(sig)
+            wrapped = bundle(2, public, sig)
+            wire = (preimage + u8(1) + bytes.fromhex(member["payload_hex"])
+                    + u8(BLS12_381) + blob(public) + blob(wrapped))
+            votes.append(dict(name=name, decision=decision, address=member["address"],
+                              round=round_number, vote_time=at, reason=reason,
+                              preimage_hex=preimage.hex(), digest_hex=digest.hex(),
+                              signature_hex=sig.hex(), bundle_hex=wrapped.hex(),
+                              bytes_hex=wire.hex(), id_hex=h("VOTE", wire).hex()))
+        require(required <= signed <= total, "quorum weight")
+        aggregate = VoteBLS.Aggregate(signatures)
+        require(VoteBLS.AggregateVerify(public_keys, digests, aggregate), "aggregate " + name)
+        require(not VoteBLS.AggregateVerify(public_keys, digests[1:] + digests[:1], aggregate),
+                "misassigned vote timestamps accepted")
+        qc = obj(qc_kind, u64(1) + target + label("parent") + u64(round_number)
+                 + u64(required) + u64(total) + u64(signed) + root
+                 + blob(u8(bitmap)) + u32(len(times)) + b"".join(map(i64, times))
+                 + text(reason) + blob(aggregate))
+        certificates.append(dict(name=name, kind=qc_kind, round=round_number, decision=decision,
+                                 bitmap_hex=u8(bitmap).hex(), signed_weight=signed,
+                                 aggregate_hex=aggregate.hex(), bytes_hex=qc.hex(),
+                                 id_hex=h("QC", qc).hex()))
+
+    # The runtime schedule draws a weighted ticket per (chain, height, round).
+    selection = h("PROPOSER-TICKET", text("nodo-localnet-1") + u64(1) + u64(2))
+    ticket = int.from_bytes(selection[:8], "big") % total
+    require(ticket < validators[0]["weight"], "unexpected scheduled validator")
+    creator = validators[0]
+    public = bytes.fromhex(creator["public_key_hex"])
+    prevote = bytes.fromhex(certificates[0]["bytes_hex"])
+    for name, value, proof in (("reproposal", header, prevote), ("alternate", alternate, b"")):
+        qc_hash = h("QC", proof) if proof else bytes(32)
+        preimage = obj(318, blob(value) + bytes(158 - len(value))
+                       + label("genesis") + bytes.fromhex(creator["payload_hex"])
+                       + u64(2) + i64(TIME + 3) + u8(bool(proof))
+                       + u64(1 if proof else 0) + qc_hash)
+        digest = h("SIGN/PROPOSAL", preimage)
+        signature = ProposalBLS.Sign(scalars[creator["address"]], digest)
+        require(ProposalBLS.Verify(public, digest, signature), "proposal signature")
+        signed_header = preimage + bundle(3, public, signature)
+        justification = obj(268, optional(blob(proof) if proof else None))
+        body = obj(4, blob(value) + body_records)
+        proposal = obj(7, signed_header + blob(justification) + blob(body))
+        proposals.append(dict(name=name, address=creator["address"], preimage_hex=preimage.hex(),
+                              digest_hex=digest.hex(), signature_hex=signature.hex(),
+                              header_hex=signed_header.hex(), prevote_qc_hex=proof.hex(),
+                              block_hex=body.hex(), bytes_hex=proposal.hex()))
+    require(not ProposalBLS.Verify(public, bytes.fromhex(proposals[0]["digest_hex"]),
+                                   bytes.fromhex(proposals[1]["signature_hex"])),
+            "conflicting header signature accepted")
+    return {
+        "bls_validators": validators,
+        "bls_registry": [dict(bytes_hex=registry.hex(), root_hex=root.hex(),
+                              total_weight=total, required_weight=required)],
+        "bls_votes": votes,
+        "bls_certificates": certificates,
+        "bls_proposals": proposals,
+    }
+
+
 def make_vectors() -> dict[str, object]:
     keys = [bytes.fromhex(identity["public_key_hex"]) for identity in KEYS[:2]]
     accounts = [address(ED25519, key) for key in keys]
@@ -119,25 +256,23 @@ def make_vectors() -> dict[str, object]:
     work_record = record(3, h("VALIDATION-WORK", work), work)
     mint_record = record(1, label("mint"), mint)
     records = [work_record, mint_record]
-    header = obj(3, u64(1) + label("parent") + i64(TIME) + u32(len(records))
-                 + merkle("record", records) + optional(label("state"))
-                 + optional(label("receipts")))
-    block = obj(4, blob(header) + b"".join(blob(item) for item in records))
 
-    def proposal_preimage(block_header: bytes, valid_round: int | None) -> bytes:
-        return obj(318, blob(block_header) + bytes(158 - len(block_header))
-                   + label("genesis") + accounts[0][0] + u64(2) + i64(TIME) + u8(valid_round is not None)
-                   + u64(valid_round or 0) + (label("prevote-qc") if valid_round else bytes(32)))
+    def block_header(timestamp: int) -> bytes:
+        return obj(3, u64(1) + label("parent") + i64(timestamp) + u32(len(records))
+                   + merkle("record", records) + optional(label("state"))
+                   + optional(label("receipts")))
 
-    # Synthetic BLS key and signature bytes exercise framing independently.
-    bundle = obj(267, u32(1) + u8(3) + u8(3) + blob(bytes([0x8a]) * 48)
-                 + blob(bytes([0x9b]) * 96))
-    alternate_header = header[:48] + i64(TIME + 1) + header[56:]
-    first_preimage = proposal_preimage(header, 1)
-    signed_header = first_preimage + bundle
-    other_signed_header = proposal_preimage(alternate_header, None) + bundle
-    proof = obj(269, b"".join(sorted((signed_header, other_signed_header),
-                                   key=lambda raw: h("BLOCK", raw[12:170]))))
+    header, alternate = block_header(TIME), block_header(TIME + 1)
+    body_records = b"".join(blob(item) for item in records)
+    block = obj(4, blob(header) + body_records)
+    bls = bls_vectors(header, alternate, body_records)
+    first, other = bls["bls_proposals"]
+    first_preimage = bytes.fromhex(first["preimage_hex"])
+    signed_header = bytes.fromhex(first["header_hex"])
+    other_signed_header = bytes.fromhex(other["header_hex"])
+    ordered = sorted([(h("BLOCK", header), signed_header),
+                      (h("BLOCK", alternate), other_signed_header)])
+    proof = obj(269, b"".join(signed for _, signed in ordered))
 
     def vote(block_id: bytes | None, decision: int) -> bytes:
         return obj(6, u64(12) + optional(block_id) + optional(label("parent"))
@@ -173,7 +308,8 @@ def make_vectors() -> dict[str, object]:
     return {
         "format": "nodo-runtime-profile-vectors-1",
         "note": "Encodings of the nodo/0.13 development runtime (ADR 0016). "
-                "They are not v1 objects.",
+                "All published seeds are exclusively for testing.",
+        **bls,
         "merkle_roots": [
             {"kind": kind, "elements_hex": [item.hex() for item in elements],
              "root_hex": merkle(kind, elements).hex()}
@@ -194,7 +330,7 @@ def make_vectors() -> dict[str, object]:
             example("mint_record", 256, mint_record, "RECORD"),
             example("block_header", 3, header, "BLOCK"),
             example("signed_proposal_header", 318, signed_header, "PROPOSAL-HEADER"),
-            example("double_proposal_evidence", 269, proof + i64(TIME + 2), "EVIDENCE",
+            example("double_proposal_evidence", 269, proof + i64(TIME + 7), "EVIDENCE",
                     h("EVIDENCE", proof)),
             # A block is identified by its header.
             example("block", 4, block, "BLOCK", h("BLOCK", header)),
@@ -230,7 +366,8 @@ def main() -> int:
     if OUTPUT.read_text(encoding="utf-8") != rendered:
         print("runtime-profile-vectors.json is not what this script generates")
         return 1
-    print("runtime profile vectors match")
+    print("Runtime profile vectors match. Verified 4 BLS PoPs, 6 votes, "
+          "2 signed proposals and both PREVOTE and PRECOMMIT aggregates.")
     return 0
 
 

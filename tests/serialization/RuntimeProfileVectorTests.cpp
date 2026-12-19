@@ -2,17 +2,23 @@
 #include "../common/TestFramework.hpp"
 #include "../common/VectorFile.hpp"
 
-#include "consensus/ValidatorVoteRecord.hpp"
+#include "consensus/QuorumCertificate.hpp"
 #include "consensus/SlashingEvidence.hpp"
+#include "consensus/ValidatorVoteRecord.hpp"
 #include "core/Block.hpp"
 #include "core/LedgerRecord.hpp"
 #include "core/MerkleTree.hpp"
 #include "core/Transaction.hpp"
 #include "core/TransactionPayload.hpp"
+#include "core/ValidatorRegistry.hpp"
 #include "crypto/AddressDerivation.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
+#include "crypto/CryptoPolicy.hpp"
+#include "crypto/KeyPair.hpp"
 #include "crypto/SigningDomain.hpp"
 #include "economics/MintRecord.hpp"
 #include "economics/ValidationWorkRecord.hpp"
+#include "node/SignedBlockProposalMessage.hpp"
 #include "p2p/NetworkEnvelope.hpp"
 #include "serialization/ObjectCodec.hpp"
 #include "serialization/V1CanonicalCodec.hpp"
@@ -99,6 +105,166 @@ struct Samples {
   std::map<std::string, crypto::Hash256> digests;
 };
 
+// Reproduce the py-ecc fixtures through the native BLST signer, then feed
+// their wire bytes into the same decoders and verifiers used by consensus.
+struct BlsContext {
+  crypto::Bls12381SignatureProvider provider;
+  crypto::CryptoPolicy policy = crypto::CryptoPolicy::developmentPolicy();
+  core::ValidatorRegistry registry;
+  std::map<std::string, crypto::KeyPair> keys;
+};
+
+void checkValidatorSet(const VectorFile &file, BlsContext &context) {
+  using BLS = crypto::Bls12381SignatureProvider;
+  const auto &validators = file.section("bls_validators", 4);
+  for (const auto &member : validators) {
+    const auto pair = crypto::KeyPair::createDeterministicBls12381KeyPair(
+        member.text("seed"));
+    const auto &key = pair.publicKey();
+    const auto address = crypto::AddressDerivation::deriveFromPublicKey(key);
+    const auto pop = BLS::createProofOfPossession(
+        key, pair.privateKeyForSigningOnly());
+    const auto payload = member.array<crypto::Address::Payload>("payload_hex");
+    require(key.keyMaterial() == member.text("public_key_hex") &&
+                address.value() == member.text("address") &&
+                address.payload() == payload && pop == member.text("pop_hex") &&
+                BLS::verifyProofOfPossession(key, pop),
+            "BLS identity and proof of possession");
+    const core::ValidatorRegistrationRecord record(
+        address.value(), key, 1, "runtime-vector", kTime - 1, pop);
+    const auto wire = raw(member, "registration_hex");
+    require(record.encode() == wire &&
+                core::ValidatorRegistrationRecord::decode(wire).encode() == wire &&
+                context.registry
+                    .registerValidator(record, member.number("weight"), address.value())
+                    .accepted(),
+            "registration with authenticated BLS key");
+    context.keys.emplace(address.value(), pair);
+  }
+  require(!BLS::verifyProofOfPossession(context.keys.begin()->second.publicKey(),
+                                        validators.back().text("pop_hex")),
+          "a proof for a different BLS key must fail");
+  const auto &expected = file.section("bls_registry", 1).front();
+  const auto wire = raw(expected, "bytes_hex");
+  require(context.registry.encode() == wire &&
+              core::ValidatorRegistry::decode(wire).encode() == wire &&
+              context.registry.validatorSetRoot().toHex() ==
+                  expected.text("root_hex") &&
+              context.registry.totalConsensusWeight() ==
+                  expected.number("total_weight"),
+          "canonical validator set and voting weights");
+}
+
+consensus::QuorumCertificate checkCertificate(
+    const VectorFile &file, const BlsContext &context, const core::Block &block,
+    consensus::ValidatorVoteDecision step) {
+  using Step = consensus::ValidatorVoteDecision;
+  using Vote = consensus::ValidatorVoteRecord;
+  using QC = consensus::QuorumCertificate;
+  const bool prevote = step == Step::PREVOTE;
+  const auto &certificates = file.section("bls_certificates", 2);
+  const auto &expected = certificates[prevote ? 0 : 1];
+  const auto round = expected.number("round");
+  require(expected.text("name") == (prevote ? "prevote" : "precommit") &&
+              expected.number("decision") == static_cast<unsigned>(step) &&
+              round == (prevote ? 1u : 2u),
+          "certificate phase and round");
+  std::vector<Vote> votes;
+  for (const auto &item : file.section("bls_votes", 6)) {
+    if (item.text("name") != expected.text("name")) {
+      continue;
+    }
+    const auto &address = item.text("address");
+    const auto &pair = context.keys.at(address);
+    const auto vote = Vote::createVote(
+        address, pair.publicKey(), pair.privateKeyForSigningOnly(), 1,
+        block.hash(), testHash("parent"), round, step, item.text("reason"),
+        item.number("vote_time"), context.provider);
+    const auto digest = crypto::signingDigest(crypto::SigningDomain::VALIDATOR_VOTE,
+                                              vote.signingPayload());
+    const auto &bundle = vote.signatureBundle();
+    require(item.number("round") == round &&
+                item.number("decision") == static_cast<unsigned>(step) &&
+                vote.signingPayload() == raw(item, "preimage_hex") &&
+                digest.toHex() == item.text("digest_hex") &&
+                bundle.encode() == raw(item, "bundle_hex") &&
+                bundle.signatures().size() == 1 &&
+                bundle.signatures().front().signatureHex() ==
+                    item.text("signature_hex"),
+            "native vote signature under the vote domain");
+    const auto wire = raw(item, "bytes_hex");
+    votes.push_back(Vote::decode(wire));
+    require(vote.encode() == wire && votes.back().encode() == wire &&
+                votes.back().deterministicId().toHex() == item.text("id_hex") &&
+                votes.back().verify(context.policy, context.provider),
+            "signed vote canonical bytes and verification");
+  }
+  const auto result = consensus::QuorumCertificateBuilder::buildFromVotes(
+      1, block.hash(), testHash("parent"), round, votes, context.registry,
+      context.policy, context.provider, 2, 3, step);
+  require(votes.size() == 3 && result.certified(),
+          "build weighted QC: " + result.reason());
+  const auto &registry = file.section("bls_registry", 1).front();
+  const auto wire = raw(expected, "bytes_hex");
+  const auto qc = QC::decode(wire, step);
+  require(result.certificate().encode() == wire && qc.encode() == wire &&
+              qc.certificateHash().toHex() == expected.text("id_hex") &&
+              serialization::objectKindOf(wire) == expected.number("kind") &&
+              qc.signerBitmapHex() == expected.text("bitmap_hex") &&
+              qc.aggregateSignature() == expected.text("aggregate_hex") &&
+              qc.signedVotingWeight() == expected.number("signed_weight") &&
+              qc.requiredVotingWeight() == registry.number("required_weight") &&
+              qc.verify(context.registry, context.policy, context.provider, step),
+          "canonical aggregate and authenticated QC");
+  const auto otherStep = prevote ? Step::PRECOMMIT : Step::PREVOTE;
+  require(!decodes([&] { (void)QC::decode(wire, otherStep); }) &&
+              !qc.verify(context.registry, context.policy, context.provider, otherStep),
+          "certificate cannot be reused for a different phase");
+  auto substituted = wire;
+  const auto other = raw(certificates[prevote ? 1 : 0], "aggregate_hex");
+  substituted.replace(wire.size() - other.size(), other.size(), other);
+  require(!QC::decode(substituted, step).verify(
+              context.registry, context.policy, context.provider, step),
+          "a valid aggregate over different votes must fail");
+  return qc;
+}
+
+consensus::SignedProposalHeader checkProposal(
+    const VectorRecord &item, const BlsContext &context, const core::Block &block,
+    const consensus::ProposalJustification &proof) {
+  using Proposal = node::SignedBlockProposalMessage;
+  const auto &address = item.text("address");
+  const auto &pair = context.keys.at(address);
+  const auto proposal = Proposal::sign(
+      block, address, pair.publicKey(), pair.privateKeyForSigningOnly(), 2,
+      kTime + 3, context.provider, testHash("genesis"), proof);
+  const auto wire = raw(item, "bytes_hex");
+  const auto header = Proposal::decodeHeader(wire);
+  const auto digest = crypto::signingDigest(
+      crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL, header.signingPayload());
+  require(header.encode() == raw(item, "header_hex") &&
+              header.signingPayload() == raw(item, "preimage_hex") &&
+              digest.toHex() == item.text("digest_hex") &&
+              header.signature.signatures().size() == 1 &&
+              header.signature.signatures().front().signatureHex() ==
+                  item.text("signature_hex") &&
+              header.verify(address, context.registry, context.policy,
+                            context.provider),
+          "isolated signed proposal header");
+  const auto decoded = Proposal::decode(wire);
+  const bool justified = proof.hasUnlockCertificate();
+  const auto qc = justified ? proof.unlockCertificate().encode() : "";
+  require(item.text("name") == (justified ? "reproposal" : "alternate") &&
+              raw(item, "prevote_qc_hex") == qc &&
+              decoded.blockBytes() == raw(item, "block_hex") &&
+              decoded.signedHeader().encode() == header.encode() &&
+              decoded.encode() == wire && proposal.encode() == wire &&
+              decoded.verify(address, context.registry, context.policy,
+                             context.provider),
+          "signed proposal, body and attached PREVOTE commitment");
+  return header;
+}
+
 Samples buildSamples(const VectorFile &file) {
   Samples samples;
   std::vector<std::string> addresses;
@@ -151,21 +317,38 @@ Samples buildSamples(const VectorFile &file) {
       "localnet", "nodo-localnet-1", "nodo/0.13", p2p::NetworkMessageType::PING,
       "node-a", kTime, 60, std::string("\0payload\xff", 9));
 
-  const crypto::PublicKey fixtureKey = crypto::PublicKey::fromMaterialBytes(
-      crypto::CryptoAlgorithm::BLS12_381, test::Bytes(48, 0x8a));
-  crypto::SignatureBundle fixtureSignature;
-  fixtureSignature.addSignature(crypto::Signature(
-      crypto::CryptoSuiteId::NODO_CRYPTO_SUITE_V1, crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL,
-      crypto::CryptoAlgorithm::BLS12_381, fixtureKey, crypto::hexEncode(test::Bytes(96, 0x9b))));
-  const consensus::SignedProposalHeader header{
-      block.header(), testHash("genesis"), samples.sender, 2, kTime, 1, testHash("prevote-qc"), fixtureSignature};
-  auto alternate = header;
-  ++alternate.header.timestamp;
-  alternate.validRound.reset();
-  alternate.prevoteQcHash = {};
-  const consensus::ProposerEquivocationEvidence evidence(header, alternate, kTime + 2);
-  require(consensus::ProposerEquivocationEvidence::decode(evidence.encode()).encode() == evidence.encode(),
-          "runtime double-proposal vector must round-trip");
+  BlsContext context;
+  checkValidatorSet(file, context);
+  const auto prevote = checkCertificate(
+      file, context, block, consensus::ValidatorVoteDecision::PREVOTE);
+  checkCertificate(file, context, block, consensus::ValidatorVoteDecision::PRECOMMIT);
+  const auto &proposals = file.section("bls_proposals", 2);
+  const auto header = checkProposal(
+      proposals[0], context, block,
+      consensus::ProposalJustification::unlockQuorumCertificate(prevote));
+  const core::Block otherBlock(1, testHash("parent"), {workRecord, mintRecord},
+                               kTime + 1, testHash("state"), testHash("receipts"));
+  const auto alternate = checkProposal(proposals[1], context, otherBlock,
+                                        consensus::ProposalJustification::none());
+  const consensus::ProposerEquivocationEvidence evidence(header, alternate, kTime + 7);
+  const auto decoded =
+      consensus::ProposerEquivocationEvidence::decode(evidence.encode());
+  core::ValidatorSetHistory history;
+  require(decoded.encode() == evidence.encode() &&
+              history.recordSet(1, context.registry),
+          "canonical evidence and historical validator set");
+  const auto verified = [&](const consensus::ProposerEquivocationEvidence &pair) {
+    return consensus::SlashingEvidenceVerifier::verifyProposerEquivocationForHistory(
+               pair, 1, history, "nodo-localnet-1", testHash("genesis"),
+               context.policy, context.provider)
+        .accepted();
+  };
+  require(verified(decoded), "body-free evidence authenticates both headers");
+  auto forged = header;
+  forged.signature = alternate.signature;
+  require(!verified(consensus::ProposerEquivocationEvidence(
+              forged, alternate, kTime + 7)),
+          "a header cannot borrow the conflicting signature");
 
   samples.bytes = {{"transfer", transfer.signingPayload()},
                    {"governance_vote", vote.signingPayload()},

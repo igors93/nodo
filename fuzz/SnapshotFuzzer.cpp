@@ -14,7 +14,7 @@ namespace {
 
 using namespace nodo;
 
-constexpr std::uint64_t kMaxSnapshotBytes = 1U << 20U;
+constexpr std::uint64_t kMaxSnapshotBytes = 4U << 20U;
 
 // The protocol domains a snapshot carries, one codec per domain.
 template <typename Codec>
@@ -98,10 +98,13 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
     break;
   case 3: {
     const fuzz::Bytes bytes = input->bytes();
-    (void)fuzz::canonical(
+    const auto leafValue = fuzz::canonical(
         "V1CanonicalCodec::decodeStateLeaf", bytes,
         [&] { return fuzz::V1::decodeStateLeaf(bytes); },
         [](const auto &leaf) { return fuzz::V1::encodeStateLeaf(leaf); });
+    if (leafValue && fuzz::observer) {
+      fuzz::observed(("V1 domain " + std::to_string(leafValue->domain)).c_str());
+    }
     break;
   }
   case 4: {

@@ -8,6 +8,7 @@
 #include "consensus/ConsensusRecoveryStore.hpp"
 #include "consensus/ProposerSchedule.hpp"
 #include "consensus/ValidatorVoteRecord.hpp"
+#include "core/ProtocolLimits.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/CryptoPolicy.hpp"
 #include "crypto/KeyPair.hpp"
@@ -360,6 +361,93 @@ void testMaximumProposalsProduceCompactGossipEvidence() {
           "the compact proof must be gossiped to peers");
 }
 
+void testHeaderObservationWithoutCompleteBodies() {
+  using Proposal = node::SignedBlockProposalMessage;
+  using Evidence = consensus::ProposerEquivocationEvidence;
+  const auto validators = makeValidators(1);
+  const auto genesis = makeGenesis(validators, "incomplete-proposal-evidence");
+  auto runtime = startRuntime(genesis);
+  TwoPeerConsensusNetwork network(genesis);
+  const crypto::Bls12381SignatureProvider provider;
+  consensus::EvidencePool pool;
+  consensus::ConsensusEventLoop loop(runtime, network.consensusMesh,
+                                     network.validatedInbox,
+                                     developmentPolicy(), provider);
+  loop.setEvidencePool(&pool);
+  const auto &key = proposerFixture(validators, runtime).keyPair;
+  test::admitConsensusTestTransfer(runtime, userKey(), 1, kTimestamp + 1);
+  const auto candidate = consensus::BlockProductionPhase::produce(
+      runtime, node::RuntimeBlockPipelineConfig(16, 1, 1, kTimestamp + 2));
+  require(candidate.produced(), "Expected a valid candidate before truncation");
+  const auto &block = candidate.block();
+  const core::Block other(block.index(), block.parent(), block.records(),
+                          block.timestamp() + 1, block.stateRoot(),
+                          block.receiptsRoot());
+  const auto sign = [&](const core::Block &value) {
+    return Proposal::sign(value, key.address().value(), key.publicKey(),
+                          key.privateKeyForSigningOnly(), 1, kTimestamp + 3,
+                          provider, genesis.deterministicId());
+  };
+  const auto a = sign(block);
+  const auto b = sign(other);
+  constexpr auto size = 8 + consensus::SignedProposalHeader::kEncodedBytes;
+  const auto headerOnly = a.encode().substr(0, size);
+  auto truncated = b.encode();
+  truncated.pop_back();
+  const auto rejectsHeader = [](const std::string &bytes) {
+    try {
+      (void)Proposal::decodeHeader(bytes);
+      return false;
+    } catch (const std::invalid_argument &) {
+      return true;
+    }
+  };
+  auto padded = headerOnly;
+  padded.resize(core::ProtocolLimits::MAX_NETWORK_PAYLOAD_BYTES, '\0');
+  require(Proposal::decodeHeader(padded).encode() == a.signedHeader().encode() &&
+              rejectsHeader(padded + 'x') &&
+              rejectsHeader(headerOnly.substr(0, size - 1)) &&
+              rejectsHeader("x" + headerOnly.substr(1)),
+          "Isolated header decoding must enforce prefix, length and network cap");
+
+  const auto send = [&](const std::string &bytes, const Proposal &original) {
+    const auto header = Proposal::decodeHeader(bytes);
+    require(header.encode() == original.signedHeader().encode() &&
+                header.verify(key.address().value(),
+                              runtime.validatorSetHistory().setAt(1),
+                              developmentPolicy(), provider),
+            "The complete signed header must remain independently authentic");
+    bool truncatedPayload = false;
+    try {
+      (void)Proposal::decode(bytes);
+    } catch (const std::runtime_error &) {
+      truncatedPayload = true;
+    }
+    require(truncatedPayload, "Incomplete proposal accepted for voting");
+    constexpr auto now = kTimestamp + 4;
+    constexpr auto type = p2p::NetworkMessageType::BLOCK_PROPOSAL;
+    require(network.peerMesh.broadcast(type, bytes, now).acceptedCount() == 1 &&
+                network.peerMesh.flushOutbound(now).acceptedCount() == 1 &&
+                network.consensusMesh.receiveAvailable(now).acceptedCount() == 1,
+            "Incomplete payload must reach the consensus inbox");
+    network.routeMessages();
+    const auto result = loop.tick(now);
+    require(!result.hasError() && !result.blockFinalized &&
+                result.proposalsRelayed == 0 && runtime.blockchain().size() == 1,
+            "Incomplete bodies cannot be relayed or finalized");
+    return result.evidenceAccepted;
+  };
+  require(send(headerOnly, a) == 0 && send(truncated, b) == 1,
+          "Conflicting signed headers alone must trigger one observation");
+  const auto proofs = pool.allProposerEquivocationEvidence();
+  require(proofs.size() == 1, "Missing body-independent evidence");
+  const auto bytes = proofs.front().encode();
+  const Evidence expected(a.signedHeader(), b.signedHeader(), kTimestamp + 4);
+  require(bytes.size() == Evidence::kEncodedBytes && bytes == expected.encode() &&
+              Evidence::decode(bytes).encode() == bytes,
+          "The resulting evidence must be canonical and contain only headers");
+}
+
 void testCandidateDoesNotEnterChainWithoutQuorum() {
   const auto validators = makeValidators(2);
   const config::GenesisConfig genesis =
@@ -499,6 +587,7 @@ int main() {
     testSingleValidatorCandidateAppendsOnlyDuringFinalization();
     testConflictingVoteCreatesEvidenceImmediately();
     testMaximumProposalsProduceCompactGossipEvidence();
+    testHeaderObservationWithoutCompleteBodies();
     testMissingProposalStillAdvancesRound();
     testConsensusLoopPersistsSignedPrevoteBeforeBroadcast();
     std::cout << "Consensus event loop candidate tests passed.\n";

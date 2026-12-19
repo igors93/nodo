@@ -1,4 +1,5 @@
 #include "FuzzSupport.hpp"
+#include "RuntimeVectors.hpp"
 #include "V1Checks.hpp"
 
 #include "consensus/BlockFinalizer.hpp"
@@ -12,7 +13,7 @@
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
                                       std::size_t size) {
   using namespace nodo;
-  const auto input = fuzz::select(data, size, 3);
+  const auto input = fuzz::select(data, size, 4);
   if (!input.has_value()) {
     return 0;
   }
@@ -23,11 +24,14 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
     fuzz::checkV1TopLevel(input->bytes(),
                           fuzz::V1::Kind::QUORUM_CERTIFICATE);
     break;
-  case 1: {
+  case 1:
+  case 3: {
+    using Step = consensus::ValidatorVoteDecision;
+    const auto step = input->selector == 3 ? Step::PREVOTE : Step::PRECOMMIT;
     const std::string text = input->text();
     const auto certificate = fuzz::canonical(
         "QuorumCertificate::decode", text,
-        [&] { return consensus::QuorumCertificate::decode(text); },
+        [&] { return consensus::QuorumCertificate::decode(text, step); },
         encode);
     if (certificate.has_value()) {
       fuzz::require(certificate->isStructurallyValid(),
@@ -38,11 +42,15 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
       const auto verified = fuzz::decode("QuorumCertificate::verify", [&] {
         return certificate->verify(core::ValidatorRegistry(),
                                    crypto::CryptoPolicy::developmentPolicy(),
-                                   provider);
+                                   provider, step);
       });
       fuzz::require(verified.has_value() && !*verified,
                     "QuorumCertificate::verify",
                     "a certificate without eligible signers must fail closed");
+      const auto &registry = fuzz::RuntimeVectors::get().validators;
+      fuzz::observed("QuorumCertificate::verify(BLS)",
+                     certificate->verify(registry, crypto::CryptoPolicy::developmentPolicy(),
+                                         provider, step));
     }
     break;
   }

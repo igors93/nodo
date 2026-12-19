@@ -2,6 +2,7 @@
 #define NODO_NODE_V1_ARTIFACT_STREAM_HPP
 
 #include <filesystem>
+#include <iosfwd>
 #include <vector>
 
 namespace nodo::node {
@@ -15,6 +16,8 @@ inline bool hasV1History(const std::filesystem::path &root) {
 // No trust is associated with the file framing.
 std::vector<std::vector<unsigned char>>
 readV1Frames(const std::filesystem::path &path, std::size_t maxFrames);
+std::vector<std::vector<unsigned char>>
+readV1Frames(std::istream &input, std::size_t maxFrames);
 
 } // namespace nodo::node
 #endif

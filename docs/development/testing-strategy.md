@@ -43,7 +43,7 @@ with fresh directories under `umask 022` and `077`.
 | Linux GCC coverage | All native targets, full CTest, pytest, diagnostic scenarios and focused reruns. [Reports by module](python-dependencies.md#module-coverage) include lines and branches. |
 | Linux offline dependencies | [Dependency checks](../getting-started/testing.md#dependency-checks) in a network namespace and two independent CLI builds. Windows also tests rejection. |
 | Linux static analysis | cppcheck warning and portability checks on `src` |
-| Linux Clang libFuzzer | Ten [fuzz targets](../getting-started/testing.md#fuzzing), 60 seconds each, four concurrently, ASan and UBSan |
+| Linux Clang libFuzzer | Fourteen [fuzz targets](../getting-started/testing.md#fuzzing), instrumented replay then 60 seconds each, four concurrently, ASan, LSan and UBSan |
 | Vector checks | Regenerate V1, Unicode and runtime fixtures, check hashes and verify V1 independently in Python |
 
 The [TSan driver](../../scripts/run_tsan.py) checks both language flags

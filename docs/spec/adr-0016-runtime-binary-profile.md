@@ -85,8 +85,11 @@ signature. Its canonical signature bundle gives kind 318 a fixed length of
 445 bytes. The full kind 7 proposal supplies this signed header followed by
 the length-prefixed justification and block. Decoding compares the attached
 QC to the signed round and hash and the reconstructed block header to
-the signed header. These checks bind the bytes. The live path does not
-verify the authority of every attached QC. See [proposal and lock
+the signed header. Consensus authenticates the header separately before
+decoding the body, so an invalid attachment cannot suppress evidence.
+Accepting the complete proposal also requires checking any attached
+PREVOTE certificate against the proposed block and validator set,
+even when the receiver has no lock. See [proposal and lock
 checks](../protocol/consensus.md#proposals-and-locks).
 
 Kind 269 evidence contains two complete kind 318 objects in ascending block ID
@@ -103,13 +106,30 @@ signature schema.
 
 ## Verification
 
-- Independent standard-library Python vectors live in
-  [runtime-profile-vectors.json](runtime-profile-vectors.json) and are checked
-  by `scripts/generate_runtime_profile_vectors.py --check` and
-  [RuntimeProfileVectorTests](../../tests/serialization/RuntimeProfileVectorTests.cpp).
-  Synthetic BLS bytes exercise framing. A valid proposer signature
-  requires the corresponding key and cryptographic checks.
-- Normative Protocol V1 vectors ([v1-object-vectors.json](v1-object-vectors.json),
-  [v1-conformance-vectors.json](v1-conformance-vectors.json)) remain intact and
-  isolated from the runtime profile, verified by `scripts/verify_v1_vectors.py`
-  and `nodo_v1_probe`.
+The [runtime vectors](runtime-profile-vectors.json) publish four deterministic
+test seeds. Never use these keys for a node. The [Python generator](../../scripts/generate_runtime_profile_vectors.py)
+uses the BLS12-381 proof-of-possession suite in py-ecc with the runtime's
+domain tags. After installing the [locked vector tools](../development/python-dependencies.md),
+run `python scripts/generate_runtime_profile_vectors.py --check`. This
+reconstructs the binary objects, verifies each signature and aggregate,
+and compares the result with the committed file.
+
+The active registry sorts the four validators by address. Their respective
+weights are 4, 3, 2 and 1 million raw units. Each registration carries a
+verified proof of possession. At height 1, a round 1 PREVOTE certificate
+selects bitmap `0d` with two equal vote timestamps. A round 2 PRECOMMIT
+certificate selects bitmap `0b` with three distinct timestamps. Both exceed
+two thirds of the weight and identify the same block. The round 2 proposer
+signs one header committing to that PREVOTE certificate and a conflicting
+header with no justification.
+
+[RuntimeProfileVectorTests](../../tests/serialization/RuntimeProfileVectorTests.cpp)
+independently sign and aggregate with BLST, decode the published bytes and
+verify the votes, both certificate phases and both proposals. They also
+check the 906-byte evidence against the historical set and scheduled
+proposer for `nodo-localnet-1` using only the two headers and detection time.
+The block is a codec fixture and does not attest to a ledger transition.
+
+Normative Protocol V1 vectors ([v1-object-vectors.json](v1-object-vectors.json),
+[v1-conformance-vectors.json](v1-conformance-vectors.json)) remain separate.
+`scripts/verify_v1_vectors.py` and `nodo_v1_probe` verify those bytes.
