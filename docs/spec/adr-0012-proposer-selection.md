@@ -2,7 +2,8 @@
 
 **Status.** Accepted v1 design decision.
 [V1WeightedProposerSchedule](../../src/consensus/V1WeightedProposerSchedule.cpp)
-is a checked reference. The runtime [ProposerSchedule](../../src/consensus/ProposerSchedule.cpp)
+drives the [V1 verifier](../protocol/v1-verification.md) across creation,
+voting checks, finalization and replay. The development [ProposerSchedule](../../src/consensus/ProposerSchedule.cpp)
 draws a deterministic weighted ticket from chain ID, height and round.
 See [live consensus](../protocol/consensus.md#current-model). Phase 4.8
 must integrate v1 selection in production, validation, replay, sync

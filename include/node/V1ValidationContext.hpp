@@ -1,0 +1,95 @@
+#ifndef NODO_NODE_V1_VALIDATION_CONTEXT_HPP
+#define NODO_NODE_V1_VALIDATION_CONTEXT_HPP
+
+#include "consensus/V1Execution.hpp"
+#include "consensus/V1ProposalAdmission.hpp"
+
+#include <filesystem>
+#include <memory>
+
+namespace nodo::consensus {
+class BlockProductionPhase;
+}
+
+namespace nodo::node {
+
+// Verification-only node profile. History is constructed exclusively by
+// replay from an independently pinned network. No key or signing service.
+class V1ValidationContext {
+public:
+  using Execution = consensus::V1Execution;
+  using Codec = Execution::Codec;
+  using Digest = Codec::Digest;
+  using Bytes = Execution::Bytes;
+
+  V1ValidationContext(const std::string &chain, const Digest &genesisHash,
+                      const Digest &rules, const Bytes &genesis);
+  V1ValidationContext(const V1ValidationContext &) = delete;
+  V1ValidationContext &operator=(const V1ValidationContext &) = delete;
+
+  const std::string &chainId() const { return m_genesis.chainId; }
+  const Digest &genesisHash() const { return m_hash; }
+  std::uint64_t nextHeight() const { return m_headers.size() + 1; }
+  const Digest &stateRoot() const { return m_root; }
+  const Codec::Header *finalizedHeader(std::uint64_t height) const;
+  const Codec::ValidatorSet *validatorsAt(std::uint64_t height) const;
+  bool verifySnapshot(const Codec::StateSnapshot &page) const;
+  bool verifyStatus(const Codec::StatusMessage &status) const;
+  bool verifyTransaction(const Codec::Transaction &tx) const;
+  bool verifyEvidence(const Codec::Evidence &evidence) const;
+  bool verifyProposal(const Bytes &proposal) const;
+  // Unsigned block value. The round envelope and vote remain disabled.
+  Codec::Proposal buildCandidate(std::uint64_t round,
+      const std::optional<Codec::QuorumCertificate> &parentQc,
+      const std::vector<Codec::Transaction> &transactions,
+      const std::vector<Codec::Evidence> &evidence,
+      std::vector<Codec::Receipt> *receipts = nullptr) const;
+  bool sync(const std::vector<Bytes> &artifacts);
+  const std::string &error() const { return m_error; }
+
+private:
+  friend class consensus::BlockProductionPhase;
+  friend class RuntimeBlockPipeline;
+  friend class PersistentBlockStateSyncApplier;
+  friend class FinalizedBlockStore;
+  using Admission = consensus::V1ProposalAdmission;
+  struct Finalized {
+    Codec::Header header;
+    Digest certificate;
+    std::uint64_t pendingHeight = 0;
+    Digest pendingRules{};
+    std::vector<std::uint16_t> order;
+  };
+  struct Validated {
+    Codec::Header header;
+    Digest certificate;
+    Execution::Result result;
+    std::vector<std::uint16_t> order;
+  };
+  const Codec::Genesis m_genesis;
+  const Digest m_hash;
+  Digest m_root;
+  Execution::State m_state;
+  Execution::History m_sets;
+  std::vector<Finalized> m_headers;
+  std::filesystem::path m_directory;
+  struct WriterLock;
+  std::shared_ptr<WriterLock> m_lock;
+  bool m_storageFailed = false;
+  std::string m_log;
+  std::string m_error;
+
+  std::uint64_t epoch(std::uint64_t height) const;
+  Admission selectValidator() const;
+  std::uint64_t nextPrice() const;
+  Execution::Offense authenticate(const Codec::Evidence &, std::int64_t now) const;
+  Execution::Result execute(const Codec::Proposal &, const Admission::Result &) const;
+  Execution::Result checkProposal(const Bytes &) const;
+  Validated checkArtifact(const Bytes &) const;
+  void apply(Validated validated);
+  bool commit(const std::vector<Bytes> &batch);
+};
+
+} // namespace nodo::node
+
+#endif

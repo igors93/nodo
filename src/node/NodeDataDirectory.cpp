@@ -1,5 +1,6 @@
 #include "utils/SafeScalar.hpp"
 #include "node/NodeDataDirectory.hpp"
+#include "node/V1ArtifactStream.hpp"
 
 #include "config/GenesisDocumentCodec.hpp"
 #include "consensus/ConsensusRecoveryStore.hpp"
@@ -741,6 +742,13 @@ NodeDataDirectoryInitResult NodeDataDirectory::initialize(
         );
     }
 
+    if (hasV1History(directoryConfig.rootPath())) {
+        return NodeDataDirectoryInitResult::rejected(
+            NodeDataDirectoryInitStatus::INVALID_CONFIG,
+            "V1 verification data cannot initialize a development node."
+        );
+    }
+
     const core::GenesisVerificationResult genesisVerification =
         core::GenesisVerifier::verify(genesisConfig);
 
@@ -889,6 +897,13 @@ NodeDataDirectoryReadResult NodeDataDirectory::loadManifest(
         return NodeDataDirectoryReadResult::rejected(
             NodeDataDirectoryReadStatus::INVALID_CONFIG,
             "Node data directory config is invalid."
+        );
+    }
+
+    if (hasV1History(directoryConfig.rootPath())) {
+        return NodeDataDirectoryReadResult::rejected(
+            NodeDataDirectoryReadStatus::INVALID_CONFIG,
+            "V1 verification data cannot be read as a development node."
         );
     }
 

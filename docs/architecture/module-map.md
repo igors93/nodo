@@ -8,7 +8,7 @@ entry gives a repository path. The executable starts in `apps/cli/`.
 | `app` | Command parsing, command policy, CLI execution, history and staking commands, password input. |
 | `config` | Genesis documents and registry, network profiles, protocol version, network and history parameters. |
 | `core` | Accounts, transaction and payload types, blocks, ledger records, execution routing, state preview, Merkle trees, validator registry and set history. |
-| `consensus` | Votes, vote pool, quorum certificates, proposer selection, finalization records, evidence, penalty ledger, recovery store and separate V1 reference models. |
+| `consensus` | Votes, vote pool, quorum certificates, proposer selection, finalization records, evidence, penalty ledger, recovery store, V1 genesis derivation, deterministic execution and reference models. |
 | `crypto` | Hashes, addresses, secure memory, key files, signer interfaces, signature providers and policy. |
 | `economics` | Monetary policy, emission, score and reward calculations, governance and treasury evidence types, audits and policy validators. |
 | `mempool` | In-memory pending transactions, fee ranking and replacement rules. |
@@ -25,6 +25,8 @@ entry gives a repository path. The executable starts in `apps/cli/`.
 ## Dependency direction
 
 The node layer connects the protocol components to storage and transport.
+Its [V1 verification profile](../protocol/v1-verification.md) owns the
+authenticated history and passes typed inputs to the execution overlay.
 The standalone `consensus` directory has no dependency on `node` headers.
 The daemon and `node/consensus` supply the runtime-facing adapters. The
 [architecture overview](architecture-overview.md) traces those calls.

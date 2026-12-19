@@ -68,9 +68,17 @@ public:
 
   Result admit(const std::vector<unsigned char> &proposalBytes);
 
+  // Artifacts carry a final certificate instead of a round envelope.
+  Result admitFinalized(const Codec::FinalizedArtifact &artifact);
+  // Derive the immutable creation fields and BFT time before execution.
+  Codec::Header candidate(std::uint64_t round,
+                          const std::optional<Codec::QuorumCertificate> &parent);
+  std::vector<std::uint16_t> order() const { return m_schedule.value().order(); }
+
   std::size_t cachedParentCertificates() const { return m_parents.size(); }
 
 private:
+  Result check(const Codec::Proposal &proposal, bool signedEnvelope);
   struct ParentCertificate {
     Digest hash{};
     std::int64_t earliestVote = 0;

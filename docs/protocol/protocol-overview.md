@@ -8,7 +8,7 @@
 | Network protocol | [config::kProtocolVersion](../../include/config/ProtocolVersion.hpp) identifies the development wire protocol. |
 | Runtime binary objects | [ObjectCodec](../../include/serialization/ObjectCodec.hpp) uses the `NODO` prefix, profile version 0 and a kind tag. [ADR 0016](../spec/adr-0016-runtime-binary-profile.md) includes the signed proposal header and PREVOTE certificate extensions. |
 | Stored data | [StorageSchemaVersion](../../src/storage/StorageSchemaVersion.cpp) defines directory compatibility. Individual artifacts and [key files](../security/key-management.md) also have format identifiers. |
-| Fixed-function V1 | [Protocol V1](../spec/protocol-v1.md) and [ADR 0008](../spec/adr-0008-canonical-binary.md) use binary version 1. The V1 codec, reference models and vectors are separate from the running node. V1 is for noncommercial test networks only. |
+| Fixed-function V1 | [Protocol V1](../spec/protocol-v1.md) and [ADR 0008](../spec/adr-0008-canonical-binary.md) use binary version 1. The [node verifier](v1-verification.md) runs these rules on pinned local history. V1 is for noncommercial test networks only. Signing and advertisement remain disabled. |
 | Programmable V2 | Planned protocol for commercial genesis. The Ethereum Virtual Machine (EVM) is the preferred candidate pending evaluation. |
 
 A software release number does not establish wire or disk compatibility.

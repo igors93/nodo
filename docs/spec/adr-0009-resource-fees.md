@@ -1,7 +1,8 @@
 # ADR 0009: Deterministic v1 resource units and congestion fee
 
 **Status.** Accepted v1 design decision. [V1ResourceFee](../../src/economics/V1ResourceFee.cpp)
-is a checked arithmetic reference. The development node still uses
+meters the [V1 verifier](../protocol/v1-verification.md) using the executed
+body, created lots, actual receipts and both validator counts. The development node still uses
 absolute fees and [fee splitting](../economics/monetary-policy.md#fees).
 [Canonical limits](../../include/core/ProtocolLimits.hpp) already bound
 block bytes and record counts. The configured transaction-count policy

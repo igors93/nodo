@@ -25,7 +25,12 @@ in `VERSION` and the configured CMake cache. The directory version is reported
 by `storage status --json`. The schema wrapper's `V1` suffix, the network
 parameter label `NODO_STORAGE_V3`, the key file format `NODO_KEY_FILE_V4` and
 the runtime binary prefix version 0 are independent identifiers. None
-selects the future [V1 protocol](spec/protocol-v1.md).
+selects the [V1 protocol](spec/protocol-v1.md).
+
+The [V1 verification command](protocol/v1-verification.md) requires explicit
+network pins and a dedicated directory. It runs native execution and replays
+signed artifacts locally. The daemon continues to use the development
+profile. V1 signing, advertisement and snapshot bootstrap remain disabled.
 
 Schema 1–3 installations and unknown newer versions are rejected. The
 `storage migrate` command only confirms an already current version.

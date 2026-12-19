@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <exception>
 #include <limits>
+#include <stdexcept>
 #include <utility>
 
 namespace nodo::consensus {
@@ -169,6 +170,36 @@ V1ProposalAdmission::authenticateParent(const Codec::QuorumCertificate &qc) {
   return verified;
 }
 
+Codec::Header V1ProposalAdmission::candidate(
+    std::uint64_t round, const std::optional<Codec::QuorumCertificate> &parent) {
+  if (parent.has_value() != m_context.parent.has_value()) {
+    throw std::invalid_argument("B_QC");
+  }
+  Codec::Header h;
+  h.chainId = m_context.chainId;
+  h.genesisHash = m_context.genesisHash;
+  h.ruleSetHash = h.nextRuleSetHash = m_context.ruleSetHash;
+  h.height = m_height;
+  h.parentId = m_parentId;
+  h.round = round;
+  h.proposer = m_schedule->proposer(m_height, round).value();
+  h.validatorSetRoot = m_setRoot;
+  h.parameterRoot = m_parameterRoot;
+  const auto time = parent ? m_context.parent->time : m_context.genesisTime;
+  if (__builtin_add_overflow(time, m_context.parameters.targetBlockSeconds, &h.time)) {
+    throw std::invalid_argument("B_TIME");
+  }
+  if (parent) {
+    const auto proof = authenticateParent(*parent);
+    if (!proof || proof->earliestVote < time) {
+      throw std::invalid_argument("B_QC");
+    }
+    h.parentQcHash = proof->hash;
+    h.time = std::max(h.time, proof->medianVote);
+  }
+  return h;
+}
+
 V1ProposalAdmission::Result V1ProposalAdmission::admit(
     const std::vector<unsigned char> &proposalBytes) {
   Result result;
@@ -178,6 +209,35 @@ V1ProposalAdmission::Result V1ProposalAdmission::admit(
   } catch (const std::exception &) {
     return result;
   }
+  return check(p, true);
+}
+
+V1ProposalAdmission::Result V1ProposalAdmission::admitFinalized(
+    const Codec::FinalizedArtifact &artifact) {
+  try {
+    (void)Codec::encodeFinalizedArtifact(artifact);
+    if (!Codec::verifyQuorumCertificate(artifact.finalQc, m_context.validators) ||
+        std::any_of(artifact.finalQc.votes.begin(), artifact.finalQc.votes.end(),
+                    [&](const auto &v) { return v.voteTime < artifact.header.time; })) {
+      Result failed;
+      failed.outcome = Outcome::B_QC;
+      return failed;
+    }
+    Codec::Proposal p;
+    p.header = artifact.header;
+    p.body = artifact.body;
+    p.parentQc = artifact.parentQc;
+    p.round = p.header.round;
+    p.proposer = p.header.proposer;
+    return check(p, false);
+  } catch (const std::exception &) {
+    return {};
+  }
+}
+
+V1ProposalAdmission::Result V1ProposalAdmission::check(
+    const Codec::Proposal &p, bool signedEnvelope) {
+  Result result;
   const auto &header = p.header;
   const auto reject = [&](Outcome outcome) {
     result.outcome = outcome;
@@ -205,8 +265,8 @@ V1ProposalAdmission::Result V1ProposalAdmission::admit(
   if (signer == nullptr ||
       m_schedule->proposer(m_height, p.round) != p.proposer ||
       m_schedule->proposer(m_height, header.round) != header.proposer ||
-      !Codec::verifySignedProposalHeader(Codec::signedProposalHeader(p),
-                                         *signer)) {
+      (signedEnvelope &&
+       !Codec::verifySignedProposalHeader(Codec::signedProposalHeader(p), *signer))) {
     return reject(Outcome::B_PROPOSER);
   }
 
@@ -253,7 +313,9 @@ V1ProposalAdmission::Result V1ProposalAdmission::admit(
   }
   try {
     // Only the body commitments remain of the object-level bindings.
-    (void)Codec::encodeProposal(p);
+    if (signedEnvelope) {
+      (void)Codec::encodeProposal(p);
+    }
   } catch (const std::exception &) {
     return reject(Outcome::B_ROOT);
   }

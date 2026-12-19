@@ -847,7 +847,10 @@ node uses the [runtime binary profile](adr-0016-runtime-binary-profile.md)
 with prefix version 0, a different block header and BLS consensus
 signatures. It MUST NOT be treated as v1-compatible. The separate
 [v1 codec and vectors](adr-0008-canonical-binary.md#merkle-construction-and-implementation-boundary)
-do not activate this contract.
+are integrated in the [node verification profile](../protocol/v1-verification.md).
+That profile starts from independently pinned genesis, verifies every height
+and compares all locally executed outputs before committing. It has no V1
+signing or advertisement path.
 
 The [fixed-function boundary](adr-0011-fixed-function-v1.md) applies to
 every V1 height, including replay after an upgrade. A V1 header MUST have

@@ -4,6 +4,15 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### V1 node verification
+
+- Added [`nodo verify-v1`](docs/protocol/v1-verification.md) for genesis-backed
+  execution, proposal checks, certified finalization, import, sync and
+  historical replay. It authenticates snapshot pages and captured messages.
+- Added native transition, activation and cross-epoch checks against signed
+  histories. The development daemon retains its binary profile. V1 signing
+  and advertisement remain disabled.
+
 ### V1 proposals, certificates and state pages
 
 - Every V1 proposal carries the [exact parent certificate](docs/spec/adr-0008-canonical-binary.md#the-exact-parent-certificate).

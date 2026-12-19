@@ -190,14 +190,13 @@ void testInvalidInputs(const VectorFile &file) {
 
 void testMaximumBodyEquivocation(const VectorFile &file) {
   using Kind = Primitives::Kind;
-  using Stage = Codec::PipelineStage;
   const auto published = Codec::decodeValidatorSet(
       objectBytes(readSpecFile("v1-object-vectors.json"), "validator_set"));
   for (const Record &v : file.section("double_proposal_evidence", 1)) {
     const auto raw = v.bytes("bytes_hex");
     const auto proof = Codec::decodeEvidence(raw);
     require(Primitives::hex(Codec::hashEvidence(proof)) == v.text("id_hex") &&
-                Codec::verifyCanonicalObjectForStage(Stage::SYNC, raw, always(published)),
+                Codec::verifyObjectSignatures(raw, always(published)),
             "published double-proposal proof must verify on sync");
   }
 
@@ -265,8 +264,8 @@ void testMaximumBodyEquivocation(const VectorFile &file) {
   const auto b = makeProposal(2);
   require(a.header.bodyBytes == maxBodySize && b.header.bodyBytes == maxBodySize,
           "both proposal bodies must reach the wire limit");
-  require(Codec::verifyCanonicalObjectForStage(Stage::VOTING, Codec::encodeProposal(a), always(validators)) &&
-              Codec::verifyCanonicalObjectForStage(Stage::VOTING, Codec::encodeProposal(b), always(validators)),
+  require(Codec::verifyObjectSignatures(Codec::encodeProposal(a), always(validators)) &&
+              Codec::verifyObjectSignatures(Codec::encodeProposal(b), always(validators)),
           "both maximum-body proposals must verify");
 
   auto first = Codec::encodeSignedProposalHeader(Codec::signedProposalHeader(a));
@@ -280,14 +279,12 @@ void testMaximumBodyEquivocation(const VectorFile &file) {
           "two maximum-size proposals must produce constant-size evidence");
   Codec::BlockBody inclusion;
   inclusion.evidence.push_back(proof);
-  require(Codec::verifyCanonicalObjectForStage(Stage::REPLAY,
-                                               Codec::encodeBlockBody(inclusion), always(validators)),
+  require(Codec::verifyObjectSignatures(Codec::encodeBlockBody(inclusion), always(validators)),
           "evidence must fit and verify in a subsequent block body");
 
   auto adulterated = proof;
   adulterated.firstSignedObject.back() ^= 1;
-  require(!Codec::verifyCanonicalObjectForStage(Stage::SYNC,
-                                               Codec::encodeEvidence(adulterated), always(validators)),
+  require(!Codec::verifyObjectSignatures(Codec::encodeEvidence(adulterated), always(validators)),
           "a structurally canonical proof with an invalid signature must fail");
   adulterated = proof;
   adulterated.firstSignedObject = Codec::encodeProposal(a);

@@ -252,17 +252,17 @@ inline void checkV1TopLevel(const Bytes &bytes,
       kName, bytes, [&] { return V1::decodeTopLevel(bytes); },
       [](const auto &value) { return V1::encodeTopLevel(value); });
 
-  // The stage gate guards every pipeline entry: it must answer, never throw.
-  const auto gate = decode("V1CanonicalCodec::verifyCanonicalObjectForStage",
+  // Malformed input must never escape the signature checker as an exception.
+  const auto gate = decode("V1CanonicalCodec::verifyObjectSignatures",
                            [&] {
-                             return V1::verifyCanonicalObjectForStage(
-                                 V1::PipelineStage::SYNC, bytes,
+                             return V1::verifyObjectSignatures(
+                                 bytes,
                                  [](std::uint64_t) {
                                    return static_cast<const V1::ValidatorSet *>(
                                        nullptr);
                                  });
                            });
-  require(gate.has_value(), "V1CanonicalCodec::verifyCanonicalObjectForStage",
+  require(gate.has_value(), "V1CanonicalCodec::verifyObjectSignatures",
           "the gate must fail closed without throwing");
   if (!object.has_value()) {
     require(!*gate, kName, "the gate passed an undecodable object");

@@ -255,8 +255,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   implementations reproduce canonical leaves, records, receipts, commitments
   and first errors. [CI checks](spec/vectors-v1.md#state-transition-vectors)
   include an uninterrupted 7,201-height replay and comparison with the C++
-  codec. This resolves the design decision only. Authenticated historical
-  context (1.9), production backing and ledger integration (3.16, 3.18)
+  codec. The verification profile in 2.1 supplies historical context.
+  Production backing and ledger integration (3.16, 3.18)
   and governance enforcement (7.2) remain open. The development runtime
   continues to use its existing rules.
 
@@ -324,10 +324,10 @@ phase gate. Each unresolved contradiction below blocks that gate.
   record count, receipt and state roots; the serialized body carries records
   separately. Snapshot parsing, block decoding and indexed light-client record
   proofs use the new split. Reordering or substituting records changes the block ID
-  or fails decoding. The v1-only chain ID, protocol version, proposer, active
-  and next set roots, parameter root, parent QC and evidence root remain the
-  explicit implementation gates in 2.1, 4.8 and 5.6; `nodo/0.6` does not
-  claim a production-ready light client.
+  or fails decoding. The V1 verifier checks chain ID, protocol version,
+  proposer, active and next set roots, parameter root, parent QC and
+  evidence root. Live consensus (4.8) and light clients (5.6) must still
+  enforce them.
 
 - [x] **1.7 · High · There is no time model.**
   [ADR 0006](spec/adr-0006-bft-time.md) fixes v1 time as a checked function of
@@ -376,12 +376,10 @@ phase gate. Each unresolved contradiction below blocks that gate.
   alternative certificates, missing data, epoch transitions and nested
   objects. The verifier also compares the documented caps with the ones it
   enforces and requires both documents to state the same container schemas.
-  `verifyCanonicalObjectForStage` now asks for the
-  set of each height and has no single-set form.
-
-  This resolves the format and its reference checks. Closed together with 1.16
-  and 1.17. No node path uses V1 admission. 2.1, 4.2, 4.8 and 5.3 still
-  require it in production, storage, recovery and sync.
+  `verifyObjectSignatures` resolves the set of each height. The node's
+  [validation context](../src/node/V1ValidationContext.cpp) provides that
+  history and checks the executed commitments. Live voting and recovery
+  (4.2, 4.8) and network bootstrap (5.3) remain open.
 
 - [x] **1.10 · Critical · Prove mandatory work and user capacity together.**
   **Reference limits implemented. 1.9 and 1.17 are resolved.**
@@ -430,8 +428,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   V1. The `V1FixedFunctionPolicy` reference rejects unknown types,
   noncanonical action shapes and extra bytes. Its tests cover the closed
   registry. This closes the Phase 1 **decision**. The V1 codec has typed
-  decoding. Items 2.1 and 3.12 must enforce the same closed dispatch in all
-  live execution paths before V1 activation. Programmable V2 requires a
+  decoding. The verifier enforces closed dispatch. Item 3.12 must retain
+  it in live execution before V1 activation. Programmable V2 requires a
   separate rule set under 1.11 and must pass 9A–9D before commercial use.
 
 - [x] **1.13 · High · V1 defines two proposer schedules.**
@@ -464,8 +462,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   The `V1LivenessAccountability` reference and adversarial tests cover
   missing, duplicate, subquorum and wrong-set QCs, boundary resets and set
   transitions.
-  This closes the Phase 1 **decision**. The v1 state/record codecs are in
-  Phase 2.1; consensus integration (4.8), sync proofs (5.3) and suspension/reward
+  This closes the Phase 1 **decision**. Item 2.1 verifies V1 state and
+  records. Live consensus (4.8), sync proofs (5.3) and suspension/reward
   execution (6.3–6.4) remain mandatory before activation.
 
 - [x] **1.15 · High · Model checks do not establish the claimed progress property.**
@@ -548,18 +546,35 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
 **Goal:** implement the byte-level base defined in Phase 1. Every higher layer hashes, signs, and stores these bytes.
 
-- [ ] **2.1 · Critical · V1 codecs are isolated from admission and replay.**
-  The reference codec checks the V1 prefix, rule continuity and successor
-  version. Still require an authenticated schedule to reject a structurally
-  valid successor at the wrong height or with the wrong digest.
+- [x] **2.1 · Critical · Integrate V1 codecs with node admission and historical replay.**
+  Resolved in the [verification-only node profile](protocol/v1-verification.md).
+  The [typed context](../src/node/V1ValidationContext.cpp) starts from a
+  pinned chain, genesis and rule digest. [Genesis derivation](../src/consensus/V1GenesisState.cpp)
+  reconciles lots, balances and validator backing. Only executed and certified
+  history advances the parent, sets, parameters, proposer order and upgrade
+  schedule. The node uses the offense, parent and current heights separately.
+  Snapshot pages require an exact finalized header and a valid range proof.
 
-  1.9 added historical sets by height and a reference admission for one
-  height before execution. The text below describes the reviewed revision.
-  All its requirements still apply to the actual node paths, including the
-  genesis lot backing that the codec does not check.
+  [Production, PREVOTE checks and finalization](../src/node/V1BlockPipeline.cpp)
+  and [storage, reload, import and sync](../src/node/V1ArtifactStream.cpp)
+  share the selected validator and [native execution](../src/consensus/V1Execution.cpp).
+  The [peer receiver](../src/node/V1NetworkAdmission.cpp) checks sessions,
+  requests and nested objects. The closed registry retains all 15 kinds,
+  13 transaction types, five actions, 21 messages and 13 state domains.
 
-  **Reopened.** `src/serialization/V1CanonicalCodec.cpp:3925–4050` accepts a stage label but has no stage-specific state. It uses one supplied validator set for the parent QC, final QC, every historical offense and every snapshot QC. At an epoch change those sets can differ. The snapshot check at lines 2921–2970 recomputes a root and checks the final block ID without supplying the authenticated header linking them. Genesis encoding at lines 1292–1394 validates shapes without reconciling lot backing. The stage loop in `tests/serialization/V1CanonicalCodecTests.cpp:269` calls the same helper. The running node uses the distinct ADR 0016 profile.
-  Define a typed verification context with pinned network, expected parent, authorized proposer, sets and rules by height, proven roots and stage-specific obligations. Require one version-selected validator on production, voting, finalization, storage, reload, import and sync. Preserve all 15 kinds, 13 transaction variants, five actions, 21 network messages and 13 state domains. Exercise the actual entry points with identical accepted and rejected inputs across key rotation, mixed historical sets and version boundaries. Keep signing and advertisement disabled until the downstream gates pass. Depends on 1.1, 1.9 and 1.16–1.17. Blocks 3.10, 4.8, 5.3 and 7.1.
+  [Two reference engines](../scripts/generate_v1_node_vectors.py) generate
+  2881 consecutive certified heights. [Native replay](../tools/V1EpochReplay.cpp)
+  and [CLI integration](../scripts/test_v1_node.py) exercise key rotation,
+  delayed QCs, old-key evidence, wrong parents, invalid signatures, false
+  execution commitments, atomic batch failure and restart. The
+  [activation test](../tests/node/V1ActivationTests.cpp) executes a governed
+  successor announcement through height 2592, rejects a false digest and
+  stops at the unsupported version before and after durable reload.
+
+  Dependencies 1.1, 1.9 and 1.16–1.17 are resolved. Keep V1 signing and
+  advertisement disabled. The development daemon stays on [ADR 0016](spec/adr-0016-runtime-binary-profile.md).
+  This supplies the validation path for 3.10, 4.8, 5.3 and 7.1. Their
+  production limits, live consensus, fast sync and migration gates remain open.
 
 - [x] **2.2 · High · Hashes are strings.**
   Hashes travel as 64-character hex `std::string`. `MerkleTree::hashNode` hashes the concatenation of two hex strings, which doubles the input. The magic strings `"GENESIS"` and `"SNAPSHOT"` stand in for hashes.
@@ -722,6 +737,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
 **Goal:** a state machine and storage layer whose cost per block does not grow with chain length, and that survives a crash at any instruction.
 
 - [ ] **3.1 · Critical · The whole runtime is copied on every commit.**
+  Include the V1 verifier's full state overlay, retained header and proposer
+  history and atomic history-file replacement in 3.1–3.3. Replace these
+  costs before live activation without allowing unverified state shortcuts.
   `RuntimeBlockPipeline::commitCertifiedBlock` executes `NodeRuntime stagedRuntime = runtime;` ([`RuntimeBlockPipeline.cpp`](../src/node/RuntimeBlockPipeline.cpp)). That copies every block, the validator-set history, every registry, and the mempool on each block, so the cost is O(chain length) per block with double the memory.
   *Fix:* a write batch or overlay on top of the state store.
 
@@ -963,6 +981,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   *Fix:* adopt an analyzed handshake (Noise XX/IK, or TLS 1.3 with peer-key pinning) and preserve bounded binary framing. Verify both roles, session expiry, replay rejection across restarts and key rotation. Depends on 1.9 and 2.1.
 
 - [ ] **5.3 · Critical · Fast sync is not anchored to finality.**
+  The V1 verifier checks pages against a fully replayed local history. It
+  cannot bootstrap a node from a checkpoint. The following finding applies
+  to the development network.
   `FastSyncSnapshotVerifier` checks only the genesis id, the chain id, and that the snapshot matches a manifest supplied by the source peer. Nothing checks a quorum certificate for the snapshot height or a validator-set chain from genesis. `PersistentBlockStateSyncApplier::importSnapshot` is called only from tests.
   *Fix:* state sync that verifies a light-client chain of QCs and validator-set
   transitions (or a weak-subjectivity checkpoint) up to the snapshot header,

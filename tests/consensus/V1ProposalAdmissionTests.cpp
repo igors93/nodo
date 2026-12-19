@@ -158,8 +158,7 @@ void testHistoricalSetsInObjectGate(const VectorFile &file) {
     return height == 1441 ? &c.validators : nullptr;
   };
   const auto verify = [](const Bytes &raw, const Codec::ValidatorSetAt &sets) {
-    return Codec::verifyCanonicalObjectForStage(Codec::PipelineStage::VOTING,
-                                                raw, sets);
+    return Codec::verifyObjectSignatures(raw, sets);
   };
   std::size_t checked = 0;
   for (const auto &v : file.section("proposals", 53)) {

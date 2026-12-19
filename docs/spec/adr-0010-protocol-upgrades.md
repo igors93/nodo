@@ -124,8 +124,12 @@ decode and MUST reject unknown versions without weakening validation.
 
 The [reference codec](../../src/serialization/V1CanonicalCodec.cpp)
 covers the genesis, header, snapshot, governance actions, state leaves,
-system records and STATUS fields. Integration in actual validation paths
-remains open in 2.1. Phase 3.15 must make migrations atomic and crash recoverable. Phase
+system records and STATUS fields. The [V1 verifier](../protocol/v1-verification.md)
+executes scheduling and cancellation, checks both commitments against
+the resulting schedule and stops before an unsupported successor. The
+[activation test](../../tests/node/V1ActivationTests.cpp) reaches that
+boundary from genesis through governance and replays it. Phase 3.15 must
+make migrations atomic and crash recoverable. Phase
 7.1 must enforce proposal authorization, scheduling, cancellation, the
 boundary QC, activation, historical dispatch, fail-closed signing and
 independent replay in every path (producer, validator, sync, snapshot import

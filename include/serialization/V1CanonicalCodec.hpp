@@ -1094,23 +1094,16 @@ public:
   static TopLevelObject
   decodeTopLevel(const std::vector<unsigned char> &bytes);
 
-  enum class PipelineStage : std::uint8_t {
-    PRODUCTION = 1,
-    VOTING = 2,
-    REPLAY = 3,
-    IMPORT = 4,
-    STORAGE = 5,
-    SYNC = 6,
-  };
-
   // Returns the authenticated frozen set of a height, or null if it is
   // unknown. Parent certificates and evidence are older than their container,
   // so no single set can stand in for this history: across an epoch boundary
   // it would let new members certify the parent.
   using ValidatorSetAt = std::function<const ValidatorSet *(std::uint64_t)>;
 
-  static bool verifyCanonicalObjectForStage(
-      PipelineStage stage, const std::vector<unsigned char> &canonicalBytes,
+  // Checks only syntax and signatures. Even a successful result conveys
+  // no chain authority. Node admission requires V1ValidationContext.
+  static bool verifyObjectSignatures(
+      const std::vector<unsigned char> &canonicalBytes,
       const ValidatorSetAt &validatorsAt,
       const PublicKeyBytes *authenticatedPeerKey = nullptr);
 };

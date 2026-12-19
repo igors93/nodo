@@ -1,4 +1,5 @@
 #include "app/CommandLineInterface.hpp"
+#include "app/VerifyV1.hpp"
 #include "app/CommandLineSecretInput.hpp"
 #include "app/ProtocolCommandPolicy.hpp"
 #include "node/NodeDaemon.hpp"
@@ -439,6 +440,9 @@ int CommandLineInterface::run(int argc, char **argv) {
 CommandLineResult
 CommandLineInterface::execute(const std::vector<std::string> &args) {
   try {
+    if (!args.empty() && args.front() == "verify-v1") {
+      return verifyV1(args);
+    }
     const CommandLineOptions options = parse(args);
 
     if (options.showHelp || options.command == "help") {

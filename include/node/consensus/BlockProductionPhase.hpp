@@ -76,6 +76,10 @@ private:
  */
 class BlockProductionPhase {
 public:
+  // Rebuild a candidate without access to a signer.
+  static std::vector<unsigned char> produce(
+      const node::V1ValidationContext &chain, const std::vector<unsigned char> &proposal);
+
   /*
    * Build and validate a candidate block for the current consensus height.
    *

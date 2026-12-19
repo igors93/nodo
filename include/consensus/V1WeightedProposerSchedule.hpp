@@ -62,6 +62,10 @@ public:
   std::vector<unsigned char> stateValueBytes() const;
   std::uint64_t nextHeight() const { return m_nextHeight; }
   std::uint64_t totalWeight() const { return m_totalWeight; }
+  std::vector<std::uint16_t> order() const {
+    static_assert(kMaxValidators <= 65535);
+    return {m_ranking.order.begin(), m_ranking.order.end()};
+  }
 
 private:
   struct Ranking {

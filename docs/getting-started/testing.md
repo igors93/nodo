@@ -201,6 +201,7 @@ python scripts/generate_v1_object_vectors.py --check
 python scripts/generate_v1_conformance_vectors.py --check
 python scripts/generate_v1_proposal_vectors.py --check
 python scripts/generate_v1_transition_vectors.py --check
+python scripts/generate_v1_node_vectors.py --check
 python scripts/test_v1_transition_inputs.py
 python scripts/test_v1_transition_invariants.py
 python scripts/generate_runtime_profile_vectors.py --check
@@ -210,3 +211,9 @@ The [transition vectors](../spec/vectors-v1.md#state-transition-vectors)
 compare two independent execution references on the same signed inputs.
 The additional tests check evidence, ledger invariants and a sequence of
 7,201 heights from genesis through governance execution.
+
+The [node replay checks](../protocol/v1-verification.md#reproduction)
+also exercise the compiled CLI, durable reload, historical signatures,
+authenticated packet processing, cross-epoch synchronization and refusal
+of unsupported rules. They run in the Linux Release job. CTest includes
+native genesis, transition, session and upgrade activation tests.

@@ -2,8 +2,9 @@
 
 **Status.** Accepted for v1. The development runtime uses its own
 [transaction and execution paths](../protocol/transactions-and-state.md).
-The v1 reference codec enforces the closed type registry. Roadmap 2.1
-and Phase 3 still require the full v1 contract in live execution.
+The [V1 verifier](../protocol/v1-verification.md) applies the closed
+registry during native execution and historical replay. Phase 3 still
+requires production execution and storage before live activation.
 
 ## Decision
 

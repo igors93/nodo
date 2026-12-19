@@ -2,8 +2,9 @@
 
 **Status.** Accepted v1 design decision. The
 [BftTime reference](../../src/consensus/BftTime.cpp) calculates authenticated
-time. Binding every produced and imported block to that calculation
-remains a Phase 4 gate.
+time. The [V1 verification profile](../protocol/v1-verification.md)
+enforces the same time rule for production, admission and replay. Binding
+every live validator and its local signing clock remains a Phase 4 gate.
 
 ## Decision
 

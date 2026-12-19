@@ -439,10 +439,17 @@ takes the finalized parent, both frozen sets, the parameters and the priority
 state, and returns the first failing code or the block ID, time and parent
 signers that [execution](state-transitions-v1.md#inputs-and-atomicity) needs.
 
-`verifyCanonicalObjectForStage` offers re-encoding and signature checks for
-six stage labels. It asks its caller for the set of each height, so parent
-certificates and evidence use their own history and fail if it is unknown. It
-cannot establish that history, the expected parent or the executed roots.
-[Roadmap 2.1](../roadmap.md) requires a common contextual validation gate in
-the actual node paths. No node path uses either reference. The running node
-uses [ADR 0016](adr-0016-runtime-binary-profile.md).
+`verifyObjectSignatures` checks canonical bytes and signatures only. Its
+caller supplies the frozen sets. A positive result grants no authority to
+vote, finalize, store, install a snapshot or update the chain.
+
+The [node verifier](../protocol/v1-verification.md) derives the initial
+state from pinned genesis and selects a validator from previously executed
+history. It authenticates the creator, proposer, parent QC, final QC and
+evidence with the appropriate sets before installing a new state. Full
+proposals require the signed envelope and any attached valid-round proof.
+A finalized artifact instead proves the immutable value with a PRECOMMIT
+QC, potentially from a later round. Local execution must reproduce every
+record, receipt and root in either path. A proven page is usable only when
+its whole header matches a previously authenticated finalized header.
+The development daemon uses [ADR 0016](adr-0016-runtime-binary-profile.md).

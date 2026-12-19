@@ -95,6 +95,13 @@ jobs:
         run: |
           "$RUNNER_TEMP/settlement/bin/python" scripts/check_v1_proposers.py --check \
             --probe "$RUNNER_TEMP/nodo/build/nodo_v1_probe"
+      - name: Replay signed V1 history across node entry points and key rotation
+        if: matrix.config == 'Release'
+        run: |
+          py="$RUNNER_TEMP/settlement/bin/python"
+          "$py" scripts/generate_v1_node_vectors.py --check --chain-dir "$RUNNER_TEMP/v1-chain"
+          "$RUNNER_TEMP/nodo/build/nodo_v1_epoch_replay" "$RUNNER_TEMP/v1-chain/chain.bin"
+          "$py" scripts/test_v1_node.py --node "$RUNNER_TEMP/nodo/build/bin/nodo"
       - *archive-provenance
 
   windows:

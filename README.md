@@ -74,7 +74,8 @@ See [Proof of Protection](docs/overview/proof-of-protection.md) for the deeper m
 | Keys | Uses Ed25519 user and peer identities and BLS12-381 validator signatures with proofs of possession. Localnet keys are deterministic. Production custody is unavailable. |
 
 See [current capabilities and compatibility](docs/status.md) for operating limits.
-The [V1 specification](docs/spec/protocol-v1.md) describes a future incompatible protocol.
+The [V1 specification](docs/spec/protocol-v1.md) describes a separate fixed-function protocol.
+Use [`nodo verify-v1`](docs/protocol/v1-verification.md) to execute and replay signed V1 data locally. V1 signing and advertisement remain disabled.
 [ADR 0017](docs/spec/adr-0017-programmable-l1.md) explains the transition to V2 and the fresh commercial genesis.
 
 ## Quick Start

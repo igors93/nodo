@@ -37,6 +37,7 @@ namespace nodo::node {
 
 class RuntimeBlockPipeline;
 class NodeDataDirectoryConfig;
+class V1ValidationContext;
 
 /*
  * RuntimeBlockPipelineConfig controls one local block production/finalization
@@ -556,6 +557,10 @@ private:
  */
 class RuntimeBlockPipeline {
 public:
+  static bool commitCertifiedBlock(V1ValidationContext &chain,
+                                   const std::vector<unsigned char> &proposal,
+                                   const std::vector<unsigned char> &certificate);
+
   /*
    * Apply every deterministic post-quorum effect as one transaction.
    * The live runtime is replaced only after state validation and optional

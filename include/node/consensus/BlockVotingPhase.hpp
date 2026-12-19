@@ -9,6 +9,11 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
+
+namespace nodo::node {
+class V1ValidationContext;
+}
 
 namespace nodo::consensus {
 
@@ -48,6 +53,9 @@ private:
  */
 class BlockVotingPhase {
 public:
+  static bool validateForPrevote(const node::V1ValidationContext &chain,
+                                const std::vector<unsigned char> &proposal);
+
   /*
    * Submit an already signed vote to the local VotePool and broadcast that
    * exact serialized record. This is the recovery-safe entry point: callers

@@ -256,33 +256,24 @@ void testPublishedFourteenKindAndHandshakeVectors() {
             "truncated byte must be rejected for top-level kind " + vec.name);
   }
 
-  // Verify the unified pipeline gate for every vector object at each stage.
-  const std::array<Codec::PipelineStage, 6> stages{
-      Codec::PipelineStage::PRODUCTION, Codec::PipelineStage::VOTING,
-      Codec::PipelineStage::REPLAY,     Codec::PipelineStage::IMPORT,
-      Codec::PipelineStage::STORAGE,    Codec::PipelineStage::SYNC};
   for (const auto &vec : vectors) {
     const auto raw = nodo::crypto::hexDecode(vec.bytesHex);
-    for (const auto stage : stages) {
-      require(Codec::verifyCanonicalObjectForStage(stage, raw, always(activeSet),
-                                                   &pub0),
-              "pipeline stage verification must accept valid vector " +
-                  vec.name);
-    }
+    require(Codec::verifyObjectSignatures(raw, always(activeSet), &pub0),
+            "invalid signatures for vector " + vec.name);
   }
   const auto envelopeBytes =
       nodo::crypto::hexDecode(vectors.at(static_cast<std::size_t>(Kind::NETWORK_ENVELOPE) - 1).bytesHex);
-  require(!Codec::verifyCanonicalObjectForStage(
-              Codec::PipelineStage::SYNC, envelopeBytes, always(activeSet)),
+  require(!Codec::verifyObjectSignatures(
+              envelopeBytes, always(activeSet)),
           "network admission must fail closed without an authenticated peer key");
-  require(!Codec::verifyCanonicalObjectForStage(
-              Codec::PipelineStage::SYNC, envelopeBytes, always(activeSet),
+  require(!Codec::verifyObjectSignatures(
+              envelopeBytes, always(activeSet),
               &pub1),
           "network admission must reject an envelope signed by another peer");
   auto tamperedEnvelopeBytes = envelopeBytes;
   tamperedEnvelopeBytes.back() ^= 0x01U;
-  require(!Codec::verifyCanonicalObjectForStage(
-              Codec::PipelineStage::SYNC, tamperedEnvelopeBytes, always(activeSet),
+  require(!Codec::verifyObjectSignatures(
+              tamperedEnvelopeBytes, always(activeSet),
               &pub0),
           "network admission must reject a corrupted envelope signature");
 
@@ -437,7 +428,6 @@ void testCapacityAtGenesisAndChange() {
 }
 
 void testValidatorKeyRotation() {
-  using Stage = Codec::PipelineStage;
   const auto vectors = parseTopLevelVectors(
       nodo::test::readSpecFile("v1-object-vectors.json"));
   const auto bytes = [&](Kind kind) {
@@ -473,37 +463,37 @@ void testValidatorKeyRotation() {
   require(Codec::verifyVoteSignature(vote, *entry) &&
               !Codec::verifyVoteSignature(vote, entry->consensusKey),
           "a key alone cannot authenticate a different registration ID");
-  require(Codec::verifyCanonicalObjectForStage(
-              Stage::VOTING, signedVote, always(rotated)) &&
-              !Codec::verifyCanonicalObjectForStage(
-                  Stage::VOTING, signedVote, always(original)) &&
-              !Codec::verifyCanonicalObjectForStage(
-                  Stage::VOTING, bytes(Kind::VOTE), always(rotated)),
+  require(Codec::verifyObjectSignatures(
+              signedVote, always(rotated)) &&
+              !Codec::verifyObjectSignatures(
+                  signedVote, always(original)) &&
+              !Codec::verifyObjectSignatures(
+                  bytes(Kind::VOTE), always(rotated)),
           "votes must use the consensus key authorized at that height");
   auto qc = Codec::decodeQuorumCertificate(bytes(Kind::QUORUM_CERTIFICATE));
   qc.setRoot = rotatedRoot;
-  require(!Codec::verifyCanonicalObjectForStage(
-              Stage::REPLAY, Codec::encodeQuorumCertificate(qc), always(rotated)),
+  require(!Codec::verifyObjectSignatures(
+              Codec::encodeQuorumCertificate(qc), always(rotated)),
           "a new set root alone cannot authorize an old signature");
   for (auto &member : qc.votes) {
     if (member.validatorId == vote.validatorId) {
       member = {vote.validatorId, vote.voteTime, vote.signature};
     }
   }
-  require(Codec::verifyCanonicalObjectForStage(
-              Stage::REPLAY, Codec::encodeQuorumCertificate(qc), always(rotated)),
+  require(Codec::verifyObjectSignatures(
+              Codec::encodeQuorumCertificate(qc), always(rotated)),
           "QC verification must resolve the rotated key by stable ID");
   auto duplicate = rotated;
   duplicate.entries[1].consensusKey = duplicate.entries[0].consensusKey;
-  require(!Codec::verifyCanonicalObjectForStage(
-              Stage::VOTING, signedVote, always(duplicate)),
+  require(!Codec::verifyObjectSignatures(
+              signedVote, always(duplicate)),
           "an ambiguous key assignment cannot authenticate a vote");
   vote.validatorId = Codec::deriveValidatorId(entry->consensusKey);
   vote.signature = Codec::signDomainPreimage(
       "SIGN/VOTE", Codec::encodeVoteUnsignedPreimage(vote), seed);
   require(!Codec::verifyVoteSignature(vote, *entry) &&
-              !Codec::verifyCanonicalObjectForStage(
-                  Stage::VOTING, Codec::encodeVote(vote), always(rotated)),
+              !Codec::verifyObjectSignatures(
+                  Codec::encodeVote(vote), always(rotated)),
           "rotation does not authorize the ID derived from the new key");
 
   auto proposal = Codec::decodeProposal(bytes(Kind::PROPOSAL));
@@ -528,10 +518,10 @@ void testValidatorKeyRotation() {
   require(Codec::verifyProposalSignature(proposal, *entry) &&
               !Codec::verifyProposalSignature(proposal, entry->consensusKey),
           "a rotated proposal requires the historical identity binding");
-  require(Codec::verifyCanonicalObjectForStage(
-              Stage::VOTING, Codec::encodeProposal(proposal), always(rotated)) &&
-              Codec::verifyCanonicalObjectForStage(Stage::REPLAY, header, always(rotated)) &&
-              !Codec::verifyCanonicalObjectForStage(Stage::REPLAY, header, always(original)),
+  require(Codec::verifyObjectSignatures(
+              Codec::encodeProposal(proposal), always(rotated)) &&
+              Codec::verifyObjectSignatures(header, always(rotated)) &&
+              !Codec::verifyObjectSignatures(header, always(original)),
           "proposals and compact headers use the rotated consensus key");
 
   auto snapshot = Codec::decodeStateSnapshot(bytes(Kind::STATE_SNAPSHOT));

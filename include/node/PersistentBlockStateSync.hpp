@@ -25,6 +25,7 @@ namespace nodo::node {
 
 class NodeRuntime;
 class NodeDataDirectoryConfig;
+class V1ValidationContext;
 
 constexpr std::uint64_t NODO_PERSISTENT_SYNC_MAX_BLOCK_BATCH =
     core::ProtocolLimits::MAX_PERSISTENT_SYNC_BLOCK_BATCH;
@@ -339,6 +340,10 @@ private:
 
 class PersistentBlockStateSyncApplier {
 public:
+  static bool importFinalizedBatch(V1ValidationContext &chain,
+      const std::vector<std::vector<unsigned char>> &artifacts);
+  static bool verifySnapshot(V1ValidationContext &chain, const std::vector<unsigned char> &page);
+
   /*
    * Import a validated finalized batch into the runtime.
    *

@@ -10,6 +10,8 @@
 
 namespace nodo::node {
 
+class V1ValidationContext;
+
 enum class FinalizedBlockStoreStatus {
   STORED,
   ALREADY_STORED,
@@ -67,6 +69,9 @@ private:
  */
 class FinalizedBlockStore {
 public:
+  static void reload(V1ValidationContext &chain, const std::filesystem::path &directory);
+  static bool persist(V1ValidationContext &chain, const std::vector<unsigned char> &artifact);
+
   /* Completes or rolls back cleanup for a commit interrupted by a crash. */
   static void
   recoverInterruptedCommit(const NodeDataDirectoryConfig &directoryConfig);

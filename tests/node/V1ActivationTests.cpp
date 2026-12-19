@@ -1,0 +1,303 @@
+#include "../common/VectorFile.hpp"
+#include "consensus/V1UpgradeSchedule.hpp"
+#include "node/FinalizedBlockStore.hpp"
+#include "node/PersistentBlockStateSync.hpp"
+#include "node/V1ValidationContext.hpp"
+#include "node/consensus/BlockProductionPhase.hpp"
+#include "node/consensus/BlockVotingPhase.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using Chain = nodo::node::V1ValidationContext;
+using Codec = Chain::Codec;
+using Bytes = Chain::Bytes;
+using Digest = Chain::Digest;
+using Schedule = nodo::consensus::V1UpgradeSchedule;
+using Voting = nodo::consensus::BlockVotingPhase;
+using Store = nodo::node::FinalizedBlockStore;
+using Pipeline = nodo::node::RuntimeBlockPipeline;
+using Import = nodo::node::PersistentBlockStateSyncApplier;
+using Produce = nodo::consensus::BlockProductionPhase;
+namespace fs = std::filesystem;
+using nodo::test::require;
+
+constexpr std::uint64_t length = 288; // 300 seconds per block, one nominal day.
+constexpr std::uint64_t votingHeight = length + 1;
+constexpr std::uint64_t executionHeight = 4 * length + 1;
+constexpr std::uint64_t activation = 9 * length + 1;
+constexpr std::uint64_t fee = 10'000;
+constexpr std::uint64_t deposit = 100;
+constexpr Codec::PrivateKeyBytes payer{11};
+constexpr Codec::PrivateKeyBytes quorumSigner{21};
+constexpr Codec::ProtocolUpgradeAction upgrade{2, activation, {31}, {32}, {33}};
+
+Digest validator(const Codec::PrivateKeyBytes &seed) {
+  return Codec::deriveValidatorId(Codec::deriveEd25519PublicKey(seed));
+}
+
+// Four independently keyed positions. One position holds 70% of the backed
+// weight so a single test signature is a strict quorum, including governance.
+struct Fixture {
+  Codec::Genesis genesis;
+  std::map<Digest, Codec::PrivateKeyBytes> signingKeys;
+  Digest rules = Schedule::ruleSetHash(2, upgrade.ruleBundleHash,
+                                      upgrade.vectorsHash, upgrade.migrationHash);
+
+  Fixture() {
+    const nodo::test::VectorFile vectors(nodo::test::readSpecFile("v1-node-vectors.json"));
+    const auto &record = vectors.section("genesis", 1).front();
+    genesis.parameters = Codec::decodeParameterSet(record.bytes("parameters_hex"));
+    genesis.parameters.epochLengthBlocks = length;
+    genesis.parameters.targetBlockSeconds = 300;
+    genesis.parameters.treasuryTimelockEpochs = 1;
+    genesis.chainId = "upgrade-test";
+    genesis.genesisTime = 1'700'000'000;
+    genesis.ruleSetHash = {99};
+    const auto key = Codec::deriveEd25519PublicKey(payer);
+    const auto owner = Codec::deriveAccountId(key);
+    genesis.initialAccounts.push_back(key);
+    genesis.initialLots = {{{1}, {1}, owner, fee + deposit, 1},
+                           {{2}, {2}, owner, fee, 1},
+                           {{3}, {3}, owner, fee, 1}};
+    auto &entries = genesis.validators.entries;
+    for (unsigned char i = 21; i <= 24; ++i) {
+      const Codec::PrivateKeyBytes seed{i};
+      const auto id = validator(seed);
+      const auto weight = seed == quorumSigner ? 7000U : 1000U;
+      genesis.initialLots.push_back({{i}, {i}, owner, weight, 2});
+      genesis.initialStakes.push_back({{i}, owner, id, {{i}}});
+      entries.push_back({id, owner, Codec::deriveEd25519PublicKey(seed), weight, 2});
+      signingKeys.emplace(id, seed);
+    }
+    std::sort(entries.begin(), entries.end(),
+              [](const auto &a, const auto &b) { return a.validatorId < b.validatorId; });
+  }
+
+  Chain start() const {
+    return {genesis.chainId, Codec::hashGenesis(genesis), genesis.ruleSetHash,
+            Codec::encodeGenesis(genesis)};
+  }
+
+  std::map<std::uint64_t, Codec::Transaction> transactions() const {
+    const auto make = [&](unsigned char nonce, std::uint64_t height,
+                          Codec::TransactionPayloadVariant payload) {
+      Codec::Transaction tx;
+      tx.chainId = genesis.chainId;
+      tx.genesisHash = Codec::hashGenesis(genesis);
+      tx.type = static_cast<std::uint8_t>(10 + nonce);
+      tx.senderKey = Codec::deriveEd25519PublicKey(payer);
+      tx.nonce = nonce;
+      tx.expiryHeight = height;
+      tx.amount = nonce == 1 ? deposit : 0;
+      tx.fee = fee;
+      tx.inputLots = {{nonce}};
+      tx.decodedPayload = std::move(payload);
+      tx.signature = Codec::signDomainPreimage(
+          "SIGN/TX", Codec::encodeTransactionUnsignedPreimage(tx), payer);
+      return tx;
+    };
+    const auto proposal = make(1, 1, Codec::GovernanceProposePayload{
+        4, {41}, {}, {4, upgrade}, 7});
+    const auto id = Codec::hashTransaction(proposal);
+    const auto vote = make(2, votingHeight,
+                           Codec::GovernanceVotePayload{id, 1, validator(quorumSigner)});
+    const auto execute = make(3, executionHeight, Codec::GovernanceExecutePayload{id});
+    return {{1, proposal}, {votingHeight, vote}, {executionHeight, execute}};
+  }
+
+  Bytes signedProposal(Codec::Proposal p) const {
+    p.signature = Codec::signDomainPreimage("SIGN/PROPOSAL",
+        Codec::encodeProposalUnsignedPreimage(p), signingKeys.at(p.proposer));
+    return Codec::encodeProposal(p);
+  }
+};
+
+Codec::QuorumCertificate certify(const Codec::Header &header) {
+  Codec::QuorumCertificate qc{header.chainId, header.genesisHash, header.height,
+      header.round, 2, Codec::hashHeader(header), header.validatorSetRoot,
+      {{validator(quorumSigner), header.time, {}}}, 10'000, 7000, 6667};
+  auto &vote = qc.votes.front();
+  vote.signature = Codec::signDomainPreimage(
+      "SIGN/VOTE", Codec::encodeVoteUnsignedPreimage(Codec::certificateVote(qc, vote)),
+      quorumSigner);
+  return qc;
+}
+
+void rejectAnnouncement(Chain &chain, const Fixture &fixture, const Codec::Proposal &p,
+                        const std::vector<Codec::Receipt> &receipts) {
+  // Re-sign and re-certify the changed header so only the authorized schedule
+  // can distinguish it from the correct value.
+  const auto root = chain.stateRoot();
+  const auto qc = certify(p.header);
+  const auto forged = Codec::encodeFinalizedArtifact({p.header, p.body, receipts,
+                                                      p.parentQc, qc});
+  require(Codec::verifyQuorumCertificate(qc, fixture.genesis.validators),
+          "tampered header must still have an authentic quorum");
+  require(!Voting::validateForPrevote(chain, fixture.signedProposal(p)) &&
+              !chain.sync({forged}) && chain.error() == "NEXT_RULES" &&
+              chain.nextHeight() == p.header.height && chain.stateRoot() == root,
+          "unauthorized upgrade announcement accepted or advanced state");
+}
+
+void requireStopped(Chain &chain, const Fixture &fixture, const Bytes &last) {
+  require(chain.nextHeight() == activation && !chain.validatorsAt(activation) &&
+              chain.validatorsAt(activation - 1),
+          "unsupported successor must halt new work and preserve V1 history");
+  // A structurally valid V1 continuation signed by the previous electorate
+  // must fail version dispatch before executing any of its records.
+  auto fallback = Codec::decodeFinalizedArtifact(last);
+  const auto parent = fallback.finalQc;
+  auto &h = fallback.header;
+  h.height = activation;
+  h.time += 300;
+  h.parentId = parent.blockId.value();
+  h.parentQcHash = Codec::hashQuorumCertificate(parent);
+  h.nextProtocolVersion = 1;
+  h.nextRuleSetHash = h.ruleSetHash;
+  fallback.parentQc = parent;
+  fallback.finalQc = certify(h);
+  Codec::Proposal p;
+  p.header = h;
+  p.body = fallback.body;
+  p.parentQc = parent;
+  p.proposer = h.proposer;
+  const auto root = chain.stateRoot();
+  const auto signedValue = fixture.signedProposal(p);
+  const auto artifact = Codec::encodeFinalizedArtifact(fallback);
+  const auto certificate = Codec::encodeQuorumCertificate(fallback.finalQc);
+  require(!Voting::validateForPrevote(chain, signedValue) &&
+              !Pipeline::commitCertifiedBlock(chain, signedValue, certificate) &&
+              !Import::importFinalizedBatch(chain, {artifact}) &&
+              !Store::persist(chain, artifact) &&
+              !chain.sync({artifact}) &&
+              chain.error() == "UNSUPPORTED_RULES" &&
+              chain.nextHeight() == activation && chain.stateRoot() == root,
+          "old-version proposal or sync bypassed activation");
+  try {
+    (void)chain.buildCandidate(0, parent, {}, {});
+  } catch (const std::invalid_argument &e) {
+    require(std::string(e.what()) == "UNSUPPORTED_RULES", "unexpected activation error");
+    return;
+  }
+  throw std::runtime_error("V1 production continued through V2 activation");
+}
+
+void checkActivation() {
+  const Fixture fixture;
+  auto chain = fixture.start();
+  const auto actions = fixture.transactions();
+  std::optional<Codec::QuorumCertificate> parent;
+  std::vector<Bytes> history;
+  for (std::uint64_t h = 1; h < activation; ++h) {
+    std::vector<Codec::Transaction> txs;
+    if (actions.contains(h)) {
+      txs.push_back(actions.at(h));
+    }
+    std::vector<Codec::Receipt> receipts;
+    const auto p = chain.buildCandidate(0, parent, txs, {}, &receipts);
+    const bool announce = h == activation - 1;
+    require(p.header.height == h && p.header.protocolVersion == 1 &&
+                p.header.ruleSetHash == fixture.genesis.ruleSetHash &&
+                p.header.nextProtocolVersion == (announce ? 2 : 1) &&
+                p.header.nextRuleSetHash ==
+                    (announce ? fixture.rules : fixture.genesis.ruleSetHash),
+            "wrong upgrade height, version or rule commitment");
+    if (h == activation - 2) {
+      auto early = p;
+      early.header.nextProtocolVersion = 2;
+      early.header.nextRuleSetHash = fixture.rules;
+      rejectAnnouncement(chain, fixture, early, receipts);
+    }
+    if (announce) {
+      auto forged = p;
+      forged.header.nextRuleSetHash.front() ^= 1;
+      rejectAnnouncement(chain, fixture, forged, receipts);
+      forged.header.nextProtocolVersion = 1;
+      forged.header.nextRuleSetHash = fixture.genesis.ruleSetHash;
+      rejectAnnouncement(chain, fixture, forged, receipts);
+    }
+    const auto qc = certify(p.header);
+    history.push_back(Codec::encodeFinalizedArtifact({p.header, p.body, receipts,
+                                                     p.parentQc, qc}));
+    if (actions.contains(h) || announce) {
+      require(Voting::validateForPrevote(chain, fixture.signedProposal(p)),
+              "governance block failed prevote validation");
+    }
+    if (!chain.sync({history.back()})) {
+      throw std::runtime_error("failed at height " + std::to_string(h) +
+                               " with " + chain.error());
+    }
+    parent = qc;
+  }
+  requireStopped(chain, fixture, history.back());
+  const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto directory = fs::temp_directory_path() /
+                         ("nodo-v1-activation-" + std::to_string(nonce));
+  require(fs::create_directory(directory), "fresh activation directory");
+  {
+    auto imported = fixture.start();
+    Store::reload(imported, directory);
+    require(Import::importFinalizedBatch(imported, {history.begin(), history.end() - 1}),
+            "historical import failed before upgrade");
+    const auto final = Codec::decodeFinalizedArtifact(history.back());
+    Codec::Proposal p;
+    p.header = final.header;
+    p.round = final.header.round;
+    p.proposer = final.header.proposer;
+    p.body = final.body;
+    p.parentQc = final.parentQc;
+    auto forged = p;
+    forged.header.nextRuleSetHash[0] ^= 1;
+    const auto bad = certify(forged.header);
+    require(Produce::produce(imported, fixture.signedProposal(forged)).empty() &&
+                !Pipeline::commitCertifiedBlock(imported, fixture.signedProposal(forged),
+                                                 Codec::encodeQuorumCertificate(bad)) &&
+                !Store::persist(imported, Codec::encodeFinalizedArtifact(
+                    {forged.header, p.body, final.receipts, p.parentQc, bad})) &&
+                imported.nextHeight() == activation - 1, "stored unauthorized successor");
+    const auto announcement = fixture.signedProposal(p);
+    require(Produce::produce(imported, announcement) == Codec::encodeHeader(p.header) &&
+                Pipeline::commitCertifiedBlock(imported, announcement,
+                    Codec::encodeQuorumCertificate(final.finalQc)),
+            "authorized upgrade failed durable finalization");
+    requireStopped(imported, fixture, history.back());
+  }
+  {
+    auto replay = fixture.start();
+    Store::reload(replay, directory);
+    require(replay.stateRoot() == chain.stateRoot() &&
+              replay.finalizedHeader(activation - 1) && chain.finalizedHeader(activation - 1) &&
+              *replay.finalizedHeader(activation - 1) ==
+                  *chain.finalizedHeader(activation - 1),
+          "fresh replay lost the authorized upgrade or changed its state");
+    requireStopped(replay, fixture, history.back());
+  }
+  fs::remove(directory / "history.v1");
+  fs::remove(directory / "writer.v1.lock");
+  fs::remove(directory);
+}
+
+} // namespace
+
+int main() {
+  try {
+    checkActivation();
+    std::cout << "V1 governance activation and replay passed.\n";
+    return 0;
+  } catch (const std::exception &e) {
+    std::cerr << "V1 governance activation failed: " << e.what() << '\n';
+    return 1;
+  }
+}

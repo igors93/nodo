@@ -4240,8 +4240,8 @@ bool verifyBodySignatures(
 
 } // namespace
 
-bool V1CanonicalCodec::verifyCanonicalObjectForStage(
-    PipelineStage stage, const std::vector<unsigned char> &canonicalBytes,
+bool V1CanonicalCodec::verifyObjectSignatures(
+    const std::vector<unsigned char> &canonicalBytes,
     const ValidatorSetAt &validatorsAt,
     const PublicKeyBytes *authenticatedPeerKey) {
   try {
@@ -4317,7 +4317,7 @@ bool V1CanonicalCodec::verifyCanonicalObjectForStage(
         return chainId == env.chainId && genesisHash == env.genesisHash;
       };
       const auto verifyNested = [&](const std::vector<unsigned char> &bytes) {
-        return verifyCanonicalObjectForStage(stage, bytes, validatorsAt,
+        return verifyObjectSignatures(bytes, validatorsAt,
                                              authenticatedPeerKey);
       };
       if (env.type == 1U) {
