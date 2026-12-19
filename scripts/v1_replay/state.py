@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from .wire import (
+    I64_MAX,
     ZERO,
     array,
     blob,
@@ -231,7 +232,8 @@ class Parameters:
             and 0 < self.skew <= 30
             and 1 <= self.vote_bps <= 10000
             and 1 <= self.proposal_bps <= 10000
-            and self.jail >= self.unbonding,
+            and self.jail >= self.unbonding
+            and 1 + self.delay * self.length * self.interval + self.jail <= I64_MAX,
             code,
         )
 

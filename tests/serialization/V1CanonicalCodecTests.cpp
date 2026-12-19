@@ -951,6 +951,72 @@ void testAllThirteenStateDomainsAndTenSystemRecords() {
           "slash records must be sorted by evidence ID");
 }
 
+void testGenesisUnbondingAndJailDurationBounds() {
+  const auto vectors = parseTopLevelVectors(
+      nodo::test::readSpecFile("v1-object-vectors.json"));
+  const auto genesisBytes = nodo::crypto::hexDecode(
+      vectors.at(static_cast<std::size_t>(Kind::GENESIS) - 1U).bytesHex);
+  const auto base = Codec::decodeGenesis(genesisBytes);
+
+  // Valid 28-day case must remain accepted.
+  auto valid28 = base;
+  valid28.parameters.unbondingSeconds = 2419200U;
+  valid28.parameters.jailSeconds = 2419200U;
+  require(Codec::decodeGenesis(Codec::encodeGenesis(valid28)) == valid28,
+          "28-day unbonding and jail durations must remain accepted");
+
+  // Values below the 28-day minimum must remain rejected.
+  auto belowMin = valid28;
+  belowMin.parameters.unbondingSeconds = 2419199U;
+  require(rejects([&] { (void)Codec::encodeParameterSet(belowMin.parameters); }) &&
+              rejects([&] { (void)Codec::encodeGenesis(belowMin); }),
+          "unbonding duration below 28 days must be rejected");
+
+  // INT64_MAX durations cannot produce a valid positive signed deadline.
+  auto impossible = valid28;
+  impossible.parameters.unbondingSeconds =
+      static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+  impossible.parameters.jailSeconds = impossible.parameters.unbondingSeconds;
+  require(rejects([&] { (void)Codec::encodeParameterSet(impossible.parameters); }) &&
+              rejects([&] { (void)Codec::encodeGenesis(impossible); }),
+          "INT64_MAX unbonding/jail durations must be rejected");
+
+  // Exact genesis deadline boundary: genesisTime + activationDelay * L * T + jail <= INT64_MAX.
+  const std::uint64_t epochDuration =
+      base.parameters.epochLengthBlocks * base.parameters.targetBlockSeconds;
+  const std::uint64_t firstSettlementTime =
+      static_cast<std::uint64_t>(base.genesisTime) +
+      base.parameters.activationDelayEpochs * epochDuration;
+  const std::uint64_t maxRepresentableDuration =
+      static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) -
+      firstSettlementTime;
+
+  auto exactBoundary = valid28;
+  exactBoundary.parameters.unbondingSeconds = maxRepresentableDuration;
+  exactBoundary.parameters.jailSeconds = maxRepresentableDuration;
+  require(Codec::decodeGenesis(Codec::encodeGenesis(exactBoundary)) ==
+              exactBoundary,
+          "exact representable genesis deadline bound must be accepted");
+
+  auto onePastGenesisBound = exactBoundary;
+  onePastGenesisBound.parameters.jailSeconds = maxRepresentableDuration + 1U;
+  require(rejects([&] { (void)Codec::encodeGenesis(onePastGenesisBound); }),
+          "jail duration overflowing signed 64-bit time at first settlement must be rejected at genesis");
+
+  auto onePastUnbondingBound = exactBoundary;
+  onePastUnbondingBound.parameters.unbondingSeconds = maxRepresentableDuration + 1U;
+  onePastUnbondingBound.parameters.jailSeconds = maxRepresentableDuration + 1U;
+  require(rejects([&] { (void)Codec::encodeGenesis(onePastUnbondingBound); }),
+          "unbonding duration overflowing signed 64-bit time at first settlement must be rejected at genesis");
+
+  // Even 28-day durations must be rejected when genesisTime is too close to INT64_MAX.
+  auto lateGenesis = valid28;
+  lateGenesis.genesisTime =
+      std::numeric_limits<std::int64_t>::max() - 100;
+  require(rejects([&] { (void)Codec::encodeGenesis(lateGenesis); }),
+          "genesis time leaving no room for 28-day deadline must be rejected");
+}
+
 } // namespace
 
 int main() {
@@ -972,6 +1038,8 @@ int main() {
         testAllTwentyOneNetworkPayloadsAndFraming);
     run("state domains and system records",
         testAllThirteenStateDomainsAndTenSystemRecords);
+    run("genesis unbonding and jail duration bounds",
+        testGenesisUnbondingAndJailDurationBounds);
     std::cout << "V1 canonical codec tests passed.\n";
     return 0;
   } catch (const std::exception &error) {

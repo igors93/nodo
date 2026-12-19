@@ -84,6 +84,7 @@ def valid_parameters(p):
         and 1 <= p[12] <= 3333
         and p[13] >= 2
         and p[20] >= p[14] >= 28 * 86400
+        and 1 + p[13] * length * spacing + p[20] <= 2**63 - 1
         and 0 < p[15] <= 21 * 86400
         and 0 < p[16] <= 14 * 86400
         and 0 < p[17] <= 30
@@ -531,9 +532,15 @@ class Block:
         require(
             r.take(8) == obj(1, b"") and r.field() == data["chain"].encode(), "NETWORK"
         )
-        require(0 < r.number() < 2**63, "NETWORK")
+        genesis_time = r.number()
+        require(0 < genesis_time < 2**63, "NETWORK")
         require(r.digest() == data["rules"], "NETWORK")
-        require(r.field() == parameters(self.s["parameters"]["0"])[8:], "NETWORK")
+        p0 = self.s["parameters"]["0"]
+        require(r.field() == parameters(p0)[8:], "NETWORK")
+        require(
+            genesis_time + p0[13] * p0[0] * p0[1] + p0[20] <= 2**63 - 1,
+            "NETWORK",
+        )
         members = r.field()
         keys = [r.digest() for _ in range(r.number(4))]
         lots = [r.field() for _ in range(r.number(4))]

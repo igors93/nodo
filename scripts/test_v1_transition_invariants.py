@@ -861,6 +861,57 @@ class TransitionInvariants(unittest.TestCase):
                 self.assertEqual(unpack_from(">I", schedule, 48)[0], remaining)
                 self.assertEqual(window[:32], schedule[:32])
 
+    def test_genesis_rejects_impossible_deadline_durations(self):
+        """R02: reject durations that make a valid i64 deadline impossible at genesis."""
+        i64_max = 2**63 - 1
+        first_settlement = START + 2 * L * T
+        max_duration = i64_max - first_settlement
+
+        def with_durations(base, unbonding, jail):
+            changed = deepcopy(base)
+            params = changed["state"]["parameters"]["0"]
+            params[14], params[20] = unbonding, jail
+            payload = pack(">QQQIIQQQQQQQHQQQQQHHQ", *params)
+            encoded = bytes.fromhex(changed["genesis_bytes"]).replace(
+                PARAM_BYTES, payload
+            )
+            changed.update(genesis_bytes=encoded.hex(), genesis=h("GENESIS", encoded))
+            return changed
+
+        base = checkpoint()
+        # Preserve valid 28-day case and below-minimum rejection.
+        self.execute(with_durations(base, 28 * DAY, 28 * DAY), "")
+        self.execute(with_durations(base, 28 * DAY - 1, 28 * DAY), "SUPPLY")
+        # Reject 2^63 - 1 and any duration overflowing i64 at the first unlock epoch.
+        self.execute(with_durations(base, i64_max, i64_max), "SUPPLY")
+        self.execute(with_durations(base, max_duration + 1, max_duration + 1), "NETWORK")
+        self.execute(with_durations(base, 28 * DAY, max_duration + 1), "NETWORK")
+        # Exact boundary is accepted at genesis and at first_settlement, but execution
+        # still enforces runtime deadline overflow (HEIGHT) once BFT time advances further.
+        self.execute(with_durations(base, max_duration, max_duration), "")
+
+        boundary_unlock = with_durations(
+            checkpoint(2 * L), max_duration, max_duration
+        )
+        # Attach a due unregistered unlock of 1500 units at epoch boundary 2*L.
+        allocate(boundary_unlock["state"], 1500)
+        r02_lot = h("R02-LOT", b"1")
+        boundary_unlock["state"]["lots"][r02_lot] = [r02_lot, OWNER[0], 1500, 1, 2, 0]
+        boundary_unlock["state"]["stakes"][POS[5]] = [
+            OWNER[0],
+            VID[5],
+            [r02_lot],
+            [],
+            0,
+            1500,
+            2,
+        ]
+        boundary_unlock["block"]["time"] = first_settlement
+        self.execute(boundary_unlock, "")
+        late = deepcopy(boundary_unlock)
+        late["block"]["time"] = first_settlement + T
+        self.execute(late, "HEIGHT")
+
 
 if __name__ == "__main__":
     unittest.main()

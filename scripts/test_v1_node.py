@@ -13,7 +13,7 @@ import v1_transition as state
 from generate_v1_node_vectors import certify, flip_last, genesis, make_vectors
 from generate_v1_object_vectors import blob, h, i64, obj, pubkey, signed, u8, u16, u32, u64
 from v1_transition_cases import (
-    LOCKED, OPERATORS, OWNER, PARAMS, START, T, VID, WEIGHTS, checkpoint, evidence, keys,
+    LOCKED, OPERATORS, OWNER, PARAM_BYTES, PARAMS, START, T, VID, WEIGHTS, checkpoint, evidence, keys,
 )
 from verify_v1_vectors import top_level
 
@@ -103,6 +103,23 @@ def genesis_checks(node):
     for name, value in (("backing", wrong), ("version", data[:4] + u16(2) + data[6:])):
         node.origin.write_bytes(value)
         node.run("reload", None, directory=name, genesis_hash=h("GENESIS", value).hex())
+    # R02: reject unbonding/jail durations that cannot yield a valid i64 deadline at genesis.
+    from struct import pack
+    i64_max = 2**63 - 1
+    max_duration = i64_max - (START + PARAMS[13] * PARAMS[0] * PARAMS[1])
+    for name, unbonding, jail in (
+        ("below-min-unbonding", 2419199, PARAMS[20]),
+        ("max-i64-duration", i64_max, i64_max),
+        ("past-genesis-deadline-bound", max_duration + 1, max_duration + 1),
+    ):
+        altered_params = list(PARAMS)
+        altered_params[14], altered_params[20] = unbonding, jail
+        altered_payload = pack(">QQQIIQQQQQQQHQQQQQHHQ", *altered_params)
+        altered = data.replace(PARAM_BYTES, altered_payload)
+        if altered == data:
+            raise AssertionError("no matching genesis parameter block")
+        node.origin.write_bytes(altered)
+        node.run("reload", None, directory=name, genesis_hash=h("GENESIS", altered).hex())
     node.origin.write_bytes(data)
 
 

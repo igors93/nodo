@@ -36,7 +36,11 @@ contain at least four active validators with positive weight. It also contains
 `activation_delay_epochs` (at least 2), `unbonding_seconds` (at least 28 days),
 `evidence_max_age_seconds` (at most 21 days and strictly less than unbonding),
 `weak_subjectivity_seconds` (at most 14 days), and
-`max_future_skew_seconds` (at most 30). Resource and fee parameters obey
+`max_future_skew_seconds` (at most 30). `jail_seconds` MUST be at least
+`unbonding_seconds`, and both durations MUST admit checked signed 64-bit BFT
+deadlines from genesis: a parameter set requires
+`1 + activation_delay_epochs * L * T + jail_seconds <= 2^63 - 1`, and genesis
+requires `genesis_time + activation_delay_epochs * L * T + jail_seconds <= 2^63 - 1`. Resource and fee parameters obey
 [ADR 0009](adr-0009-resource-fees.md), including a positive `fee_per_unit`
 floor and a checked, finite per-transaction fee. All amounts and costs are unsigned
 raw units (1 NODO = 100000000 raw units); checked arithmetic MUST reject

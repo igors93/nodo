@@ -133,13 +133,21 @@ class Ledger:
         s = self.state
         r = Reader(raw, "NETWORK")
         r.prefix(1)
+        chain = r.blob()
+        genesis_time = r.number(signed=True)
+        rules = r.take()
         require(
-            r.blob() == self.chain
-            and r.number(signed=True) > 0
-            and r.take() == self.rules,
+            chain == self.chain
+            and genesis_time > 0
+            and rules == self.rules,
             "NETWORK",
         )
-        require(r.blob() == s.parameters[0].wire()[8:], "NETWORK")
+        p0 = s.parameters[0]
+        require(r.blob() == p0.wire()[8:], "NETWORK")
+        require(
+            genesis_time + p0.delay * p0.length * p0.interval + p0.jail <= I64_MAX,
+            "NETWORK",
+        )
         validators = r.blob()
         accounts = r.take(32 * r.count(32))
         lots = [r.blob() for _ in range(r.count(109))]

@@ -1163,6 +1163,17 @@ V1CanonicalCodec::encodeParameterSetPayload(const ParameterSet &params) {
     throw std::invalid_argument(
         "parameter set epoch duration L*T must be within 86400..604800 seconds");
   }
+  const unsigned __int128 maxSignedTime =
+      static_cast<unsigned __int128>(std::numeric_limits<std::int64_t>::max());
+  const unsigned __int128 minimumEarliestDeadline =
+      static_cast<unsigned __int128>(1U) +
+      static_cast<unsigned __int128>(params.activationDelayEpochs) *
+          epochDuration +
+      static_cast<unsigned __int128>(params.jailSeconds);
+  if (minimumEarliestDeadline > maxSignedTime) {
+    throw std::invalid_argument(
+        "parameter set unbonding/jail duration cannot fit signed 64-bit BFT time");
+  }
   Buffer buf;
   buf.writeU64(params.epochLengthBlocks);
   buf.writeU64(params.targetBlockSeconds);
@@ -1345,6 +1356,20 @@ V1CanonicalCodec::encodeGenesis(const Genesis &genesis) {
   buf.writeI64(genesis.genesisTime);
   buf.writeDigest(genesis.ruleSetHash);
   buf.writeNested(encodeParameterSetPayload(genesis.parameters));
+  const unsigned __int128 epochDuration =
+      static_cast<unsigned __int128>(genesis.parameters.epochLengthBlocks) *
+      static_cast<unsigned __int128>(genesis.parameters.targetBlockSeconds);
+  const unsigned __int128 maxSignedTime =
+      static_cast<unsigned __int128>(std::numeric_limits<std::int64_t>::max());
+  const unsigned __int128 genesisEarliestDeadline =
+      static_cast<unsigned __int128>(genesis.genesisTime) +
+      static_cast<unsigned __int128>(genesis.parameters.activationDelayEpochs) *
+          epochDuration +
+      static_cast<unsigned __int128>(genesis.parameters.jailSeconds);
+  if (genesisEarliestDeadline > maxSignedTime) {
+    throw std::invalid_argument(
+        "genesis time and unbonding/jail durations cannot produce a valid signed 64-bit deadline");
+  }
   buf.writeNested(encodeValidatorSetPayload(genesis.validators));
   for (const auto &entry : genesis.validators.entries) {
     if (entry.status != 2U ||
