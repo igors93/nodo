@@ -342,7 +342,7 @@ void testEachNodeProducesAndReloadsIndependently() {
 
     // Node 0 reloads from its own data directory.
     const auto loaded0 = node::RuntimeStateLoader::loadFromDataDirectory(
-        dir0, genesis0, peerInfo(node0)
+        dir0, genesis0, peerInfo(node0), /*retainLoadedArtifacts=*/true
     );
     require(loaded0.loaded(),
         "Node 0 should reload. Reason=" + loaded0.reason()
@@ -354,7 +354,7 @@ void testEachNodeProducesAndReloadsIndependently() {
 
     // Node 1 reloads from its own data directory.
     const auto loaded1 = node::RuntimeStateLoader::loadFromDataDirectory(
-        dir1, genesis1, peerInfo(node1)
+        dir1, genesis1, peerInfo(node1), /*retainLoadedArtifacts=*/true
     );
     require(loaded1.loaded(),
         "Node 1 should reload. Reason=" + loaded1.reason()

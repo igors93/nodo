@@ -72,13 +72,16 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::commitCertifiedBlock(
   }
 
   if (directoryConfig != nullptr) {
-    const FinalizedBlockStoreResult persisted = FinalizedBlockStore::persist(
+    const FinalizedBlockStoreResult persisted = FinalizedBlockStore::persistStaged(
         *directoryConfig, stagedRuntime, result, finalizedAt);
 
     if (!persisted.success()) {
       return RuntimeBlockPipelineResult::rejected(
           RuntimeBlockPipelineStatus::PERSISTENCE_FAILED,
           "Canonical block persistence failed: " + persisted.reason());
+    }
+    if (persisted.stored() && !persisted.reason().empty()) {
+      result.m_reason = persisted.reason();
     }
   }
 

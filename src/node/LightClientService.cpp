@@ -118,9 +118,9 @@ LightClientService::headerAt(const NodeRuntime &runtime, std::uint64_t height) {
   if (!blockOpt.has_value()) {
     return std::nullopt;
   }
-  const consensus::FinalizedBlockRecord *record =
-      runtime.finalizationRegistry().recordForHeight(height);
-  if (record == nullptr || !record->matchesBlock(blockOpt.value()) ||
+  const std::optional<consensus::FinalizedBlockRecord> record =
+      runtime.finalizationRegistry().findRecordForHeight(height);
+  if (!record.has_value() || !record->matchesBlock(blockOpt.value()) ||
       !record->isStructurallyValid()) {
     return std::nullopt;
   }
@@ -240,7 +240,8 @@ LightClientService::transactionProofJson(const NodeRuntime &runtime,
   if (!requestedId.has_value()) {
     return jsonError("Transaction id must be 64 lowercase hex characters.");
   }
-  for (const auto &block : runtime.blockchain().blocks()) {
+  std::optional<std::string> foundJson;
+  runtime.blockchain().forEachBlock([&](const core::Block &block) {
     for (std::size_t recordIndex = 0; recordIndex < block.records().size();
          ++recordIndex) {
       const auto &record = block.records()[recordIndex];
@@ -250,7 +251,8 @@ LightClientService::transactionProofJson(const NodeRuntime &runtime,
       }
       const auto header = headerAt(runtime, block.index());
       if (!header.has_value()) {
-        return jsonError("Transaction block is not finalized or lacks a QC.");
+        foundJson = jsonError("Transaction block is not finalized or lacks a QC.");
+        return false;
       }
       std::vector<std::string> payloads;
       payloads.reserve(block.records().size());
@@ -261,13 +263,19 @@ LightClientService::transactionProofJson(const NodeRuntime &runtime,
           core::MerkleTree::prove(core::MerkleKind::RECORD, payloads,
                                   recordIndex);
       if (!proof.isValid()) {
-        return jsonError("Failed to build transaction inclusion proof.");
+        foundJson = jsonError("Failed to build transaction inclusion proof.");
+        return false;
       }
       const LightClientTransactionProof bundle(
           *header, *requestedId, recordJson(record),
           block.recordsRoot(), proof, recordIndex, record.encode());
-      return bundle.serializeJson();
+      foundJson = bundle.serializeJson();
+      return false;
     }
+    return true;
+  });
+  if (foundJson.has_value()) {
+    return *foundJson;
   }
   return jsonError("Transaction not found: " + transactionId);
 }

@@ -308,10 +308,10 @@ ChainForkSummary ForkChoicePolicy::summarizeChain(
         );
     }
 
-    const FinalizedBlockRecord* record =
-        finalizationRegistry.recordForHeight(highestFinalizedHeight);
+    const std::optional<FinalizedBlockRecord> record =
+        finalizationRegistry.findRecordForHeight(highestFinalizedHeight);
 
-    if (record == nullptr ||
+    if (!record.has_value() ||
         !record->isStructurallyValid()) {
         return ChainForkSummary();
     }
@@ -344,15 +344,14 @@ bool ForkChoicePolicy::checkpointMatchesChain(
         return false;
     }
 
-    if (checkpoint.blockIndex() >= chain.blocks().size()) {
+    const std::optional<core::Block> block =
+        chain.blockByHeight(checkpoint.blockIndex());
+    if (!block.has_value()) {
         return false;
     }
 
-    const core::Block& block =
-        chain.blocks()[static_cast<std::size_t>(checkpoint.blockIndex())];
-
-    return block.hash() == checkpoint.blockHash() &&
-           block.previousHash() == checkpoint.previousHash();
+    return block->hash() == checkpoint.blockHash() &&
+           block->previousHash() == checkpoint.previousHash();
 }
 
 bool ForkChoicePolicy::candidateContainsLocalFinality(

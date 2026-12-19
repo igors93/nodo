@@ -25,9 +25,49 @@
 #include <string>
 #include <vector>
 
+namespace nodo::storage {
+class PersistentChainStore;
+}
+
 namespace nodo::node {
 
 struct EncodedProtocolState;
+
+struct RuntimeStorageCacheConfig {
+  std::size_t maxCachedBlocks = core::Blockchain::DEFAULT_BLOCK_CACHE_CAPACITY;
+  std::size_t maxCachedBlockHashes =
+      core::Blockchain::DEFAULT_HASH_CACHE_CAPACITY;
+  std::size_t maxCachedFinalizationRecords =
+      consensus::BlockFinalizationRegistry::DEFAULT_CACHE_CAPACITY;
+  std::size_t maxCachedValidatorSets =
+      core::ValidatorSetHistory::DEFAULT_CACHE_CAPACITY;
+  std::size_t maxCachedStateRoots =
+      core::StatePruner::DEFAULT_HISTORICAL_CACHE_CAPACITY;
+  std::size_t maxCachedSupplyDeltas =
+      RuntimeSupplyState::DEFAULT_CACHE_CAPACITY;
+};
+
+struct RuntimeStorageMemoryStats {
+  bool diskBacked = false;
+  std::size_t cachedBlocks = 0;
+  std::size_t maxCachedBlocks = 0;
+  std::size_t uncommittedBlocks = 0;
+  std::size_t cachedHashes = 0;
+  std::size_t maxCachedHashes = 0;
+  std::size_t cachedFinalizationRecords = 0;
+  std::size_t maxCachedFinalizationRecords = 0;
+  std::size_t uncommittedFinalizationRecords = 0;
+  std::size_t cachedValidatorSets = 0;
+  std::size_t maxCachedValidatorSets = 0;
+  std::size_t uncommittedValidatorSets = 0;
+  std::size_t statePrunerWindowSize = 0;
+  std::size_t cachedHistoricalStateRoots = 0;
+  std::size_t maxCachedHistoricalStateRoots = 0;
+  std::size_t uncommittedStateRoots = 0;
+  std::size_t cachedSupplyDeltas = 0;
+  std::size_t maxCachedSupplyDeltas = 0;
+  std::size_t uncommittedSupplyDeltas = 0;
+};
 
 enum class PeerUpdateStatus {
   ACCEPTED,
@@ -171,6 +211,19 @@ public:
   const std::shared_ptr<const EncodedProtocolState> &encodedState() const;
   void setEncodedState(std::shared_ptr<const EncodedProtocolState> state);
 
+  // Attach a persistent indexed disk store and bounded caches across
+  // blockchain, finalization registry, validator-set history, state pruner,
+  // and supply state. Mutations remain in transactional overlays until
+  // flushPersistentChainStoreOverlays() is invoked on durable commit.
+  void attachPersistentChainStore(
+      std::shared_ptr<storage::PersistentChainStore> store,
+      RuntimeStorageCacheConfig cacheConfig = {});
+  void flushPersistentChainStoreOverlays();
+  std::shared_ptr<storage::PersistentChainStore> persistentChainStore() const;
+  bool isDiskBacked() const;
+  const RuntimeStorageCacheConfig &storageCacheConfig() const;
+  RuntimeStorageMemoryStats storageMemoryStats() const;
+
   // Access the governance executor that tracks applied parameter changes.
   const GovernanceExecutor &governanceExecutor() const;
   GovernanceExecutor &mutableGovernanceExecutor();
@@ -228,6 +281,9 @@ private:
   // Account-state cache: rebuilt lazily when the chain tip advances.
   mutable std::optional<core::AccountStateView> m_accountStateCache;
   mutable std::uint64_t m_accountStateCacheHeight = 0;
+
+  std::shared_ptr<storage::PersistentChainStore> m_chainStore;
+  RuntimeStorageCacheConfig m_storageCacheConfig;
 };
 
 enum class NodeRuntimeStartStatus {

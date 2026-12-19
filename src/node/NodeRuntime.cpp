@@ -13,8 +13,10 @@
 #include "node/ProtocolInvariantChecker.hpp"
 #include "node/RuntimeAccountStateBuilder.hpp"
 #include "node/ValidatorLifecycle.hpp"
+#include "storage/PersistentChainStore.hpp"
 
 #include <sstream>
+#include <stdexcept>
 #include <utility>
 
 namespace nodo::node {
@@ -464,6 +466,100 @@ void NodeRuntime::setEncodedState(
   m_encodedState = std::move(state);
 }
 
+void NodeRuntime::attachPersistentChainStore(
+    std::shared_ptr<storage::PersistentChainStore> store,
+    RuntimeStorageCacheConfig cacheConfig) {
+  if (!store) {
+    throw std::invalid_argument("A runtime history store is required.");
+  }
+  if (m_chainStore && m_chainStore != store) {
+    throw std::invalid_argument("Cannot switch a running node to another history store.");
+  }
+  // Prepare all views together. A failed attachment must leave the old
+  // runtime and its caches usable.
+  auto chain = m_blockchain;
+  auto finality = m_finalizationRegistry;
+  auto sets = m_validatorSetHistory;
+  auto roots = m_statePruner;
+  auto supply = m_supplyState;
+  chain.attachBackingStore(store, cacheConfig.maxCachedBlocks,
+                           cacheConfig.maxCachedBlockHashes);
+  finality.attachBackingStore(store, cacheConfig.maxCachedFinalizationRecords);
+  sets.attachBackingStore(store, cacheConfig.maxCachedValidatorSets);
+  roots.attachBackingStore(store, cacheConfig.maxCachedStateRoots);
+  if (!m_statePruner.isDiskBacked()) {
+    // A formerly in-memory runtime may have already pruned old roots.
+    // Reconstruct the cold index from its finalized blocks on first attachment.
+    m_blockchain.forEachBlock([&](const core::Block &block) {
+      if (block.stateRoot()) {
+        roots.recordStateRoot(block.index(), *block.stateRoot());
+      }
+      return true;
+    }, 1);
+  }
+  supply.attachBackingStore(store, cacheConfig.maxCachedSupplyDeltas);
+  m_blockchain = std::move(chain);
+  m_finalizationRegistry = std::move(finality);
+  m_validatorSetHistory = std::move(sets);
+  m_statePruner = std::move(roots);
+  m_supplyState = std::move(supply);
+  m_chainStore = std::move(store);
+  m_storageCacheConfig = cacheConfig;
+}
+
+void NodeRuntime::flushPersistentChainStoreOverlays() {
+  if (!m_chainStore) {
+    return;
+  }
+  m_blockchain.flushToBackingStore();
+  m_finalizationRegistry.flushToBackingStore();
+  m_validatorSetHistory.flushToBackingStore();
+  m_statePruner.flushToBackingStore();
+  m_supplyState.flushToBackingStore();
+}
+
+std::shared_ptr<storage::PersistentChainStore>
+NodeRuntime::persistentChainStore() const {
+  return m_chainStore;
+}
+
+bool NodeRuntime::isDiskBacked() const {
+  return m_chainStore && m_blockchain.isDiskBacked() &&
+         m_finalizationRegistry.isDiskBacked() &&
+         m_validatorSetHistory.isDiskBacked() && m_statePruner.isDiskBacked() &&
+         m_supplyState.isDiskBacked();
+}
+
+const RuntimeStorageCacheConfig &NodeRuntime::storageCacheConfig() const {
+  return m_storageCacheConfig;
+}
+
+RuntimeStorageMemoryStats NodeRuntime::storageMemoryStats() const {
+  RuntimeStorageMemoryStats stats;
+  stats.diskBacked = isDiskBacked();
+  stats.cachedBlocks = m_blockchain.cachedBlockCount();
+  stats.maxCachedBlocks = m_blockchain.maxCachedBlocks();
+  stats.uncommittedBlocks = m_blockchain.uncommittedBlockCount();
+  stats.cachedHashes = m_blockchain.cachedHashCount();
+  stats.maxCachedHashes = m_blockchain.maxCachedHashes();
+  stats.cachedFinalizationRecords = m_finalizationRegistry.cachedRecordCount();
+  stats.maxCachedFinalizationRecords = m_finalizationRegistry.maxCachedRecords();
+  stats.uncommittedFinalizationRecords =
+      m_finalizationRegistry.uncommittedRecordCount();
+  stats.cachedValidatorSets = m_validatorSetHistory.cachedSetCount();
+  stats.maxCachedValidatorSets = m_validatorSetHistory.maxCachedSets();
+  stats.uncommittedValidatorSets =
+      m_validatorSetHistory.uncommittedChangeCount();
+  stats.statePrunerWindowSize = m_statePruner.cachedWindowSize();
+  stats.cachedHistoricalStateRoots = m_statePruner.historicalCacheSize();
+  stats.maxCachedHistoricalStateRoots = m_statePruner.maxHistoricalCacheSize();
+  stats.uncommittedStateRoots = m_statePruner.uncommittedCount();
+  stats.cachedSupplyDeltas = m_supplyState.cachedDeltaCount();
+  stats.maxCachedSupplyDeltas = m_supplyState.maxCachedDeltas();
+  stats.uncommittedSupplyDeltas = m_supplyState.uncommittedDeltaCount();
+  return stats;
+}
+
 const GovernanceExecutor &NodeRuntime::governanceExecutor() const {
   return m_governanceExecutor;
 }
@@ -504,11 +600,25 @@ bool NodeRuntime::isValid() const {
 }
 
 bool NodeRuntime::isHistoryValid() const {
-  return isValid() && m_blockchain.isValid(false) &&
-         m_validatorPenaltyLedger.isValid() &&
-         m_finalizationRegistry.isValid() &&
-         m_validatorSetHistory.changesOnlyAtBoundaries(
-             NODO_VALIDATOR_EPOCH_BLOCKS);
+  try {
+    if (!isValid() || !m_blockchain.isValid(false) ||
+        !m_validatorPenaltyLedger.isValid() || !m_finalizationRegistry.isValid() ||
+        !m_validatorSetHistory.changesOnlyAtBoundaries(NODO_VALIDATOR_EPOCH_BLOCKS) ||
+        !m_supplyState.forEachFinalizedDelta(
+            [](const economics::SupplyDelta &) { return true; })) {
+      return false;
+    }
+    // A full audit must also reach the persisted roots behind the warm window.
+    if (isDiskBacked() && m_statePruner.uncommittedCount() == 0) {
+      return m_blockchain.forEachBlock([&](const core::Block &block) {
+        return block.stateRoot() &&
+               m_chainStore->loadStateRoot(block.index()) == block.stateRoot();
+      }, 1);
+    }
+    return true;
+  } catch (const std::exception &) {
+    return false;
+  }
 }
 
 void NodeRuntime::halt() { m_status = NodeRuntimeStatus::HALTED; }

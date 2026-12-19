@@ -25,8 +25,10 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <psapi.h>
 #else
 #include <fstream>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -63,6 +65,25 @@ std::uint64_t bytesWritten() {
     if (name == "wchar:") {
       return value;
     }
+  }
+  return 0;
+#endif
+}
+
+std::uint64_t residentBytes() {
+#ifdef _WIN32
+  PROCESS_MEMORY_COUNTERS counters{};
+  counters.cb = sizeof(counters);
+  return K32GetProcessMemoryInfo(GetCurrentProcess(), &counters,
+                                 sizeof(counters))
+             ? static_cast<std::uint64_t>(counters.WorkingSetSize)
+             : 0;
+#else
+  std::ifstream input("/proc/self/statm");
+  std::uint64_t sizePages = 0, rssPages = 0;
+  if (input >> sizePages >> rssPages) {
+    const long pageSize = ::sysconf(_SC_PAGESIZE);
+    return pageSize > 0 ? rssPages * static_cast<std::uint64_t>(pageSize) : 0;
   }
   return 0;
 #endif
@@ -134,7 +155,7 @@ int main(int argc, char **argv) {
       genesis.networkParameters().networkName());
   constexpr std::size_t kWindow = 15;
   std::vector<Sample> window;
-  std::printf("height commit_ms produce_ms alloc_kib written_kib\n");
+  std::printf("height commit_ms produce_ms alloc_kib written_kib rss_mib blk_mem fin_mem val_mem sup_mem lookup_us\n");
   for (std::uint64_t height = 1; height <= limit; ++height) {
     const auto now = kTime + static_cast<std::int64_t>(height) * 10;
     test::admitConsensusTestTransfer(runtime, user, height, now);
@@ -166,11 +187,29 @@ int main(int argc, char **argv) {
       window.erase(window.begin());
     }
     if (power && height >= 16) {
-      std::printf("%6llu %9.3f %10.3f %9.0f %11.1f\n",
+      const auto lookupStart = Clock::now();
+      const auto oldest = runtime.blockchain().blockByHeight(1);
+      const auto byHash =
+          oldest.has_value() ? runtime.blockchain().blockByHash(oldest->hash())
+                             : std::optional<core::Block>{};
+      const double lookupUs =
+          std::chrono::duration<double, std::micro>(Clock::now() - lookupStart)
+              .count();
+      check(oldest.has_value() && byHash.has_value() && byHash->index() == 1,
+            "historical block lookup failed during benchmark");
+      const double rssMib =
+          static_cast<double>(residentBytes()) / (1024.0 * 1024.0);
+      std::printf("%6llu %9.3f %10.3f %9.0f %11.1f %7.1f %7zu %7zu %7zu %7zu %9.1f\n",
                   static_cast<unsigned long long>(height),
                   median(window, &Sample::commitMs), median(window, &Sample::produceMs),
                   static_cast<double>(median(window, &Sample::allocated)) / 1024,
-                  static_cast<double>(median(window, &Sample::written)) / 1024);
+                  static_cast<double>(median(window, &Sample::written)) / 1024,
+                  rssMib,
+                  runtime.blockchain().inMemoryBlockCount(),
+                  runtime.finalizationRegistry().inMemoryRecordCount(),
+                  runtime.validatorSetHistory().inMemorySetCount(),
+                  runtime.supplyState().inMemoryDeltaCount(),
+                  lookupUs);
       std::fflush(stdout);
     }
   }

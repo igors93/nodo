@@ -1,6 +1,7 @@
 #include "node/FinalizedSupplyAudit.hpp"
 
-#include "economics/SupplyAudit.hpp"
+#include "economics/EpochMonetaryReport.hpp"
+#include "node/RuntimeSupplyState.hpp"
 
 #include <exception>
 #include <sstream>
@@ -10,87 +11,62 @@ namespace nodo::node {
 
 namespace {
 
-// Finalized artifacts start at block height 1. The genesis block (height 0)
-// is handled separately during node bootstrap and is NOT stored as a
-// FinalizedBlockArtifact. Any sequence that starts at height 0 is therefore
-// invalid in this audit context.
-FinalizedSupplyAuditResult validateDeltaHeights(
-    const std::vector<economics::SupplyDelta>& deltas
+// Finalized artifacts start at height one. Track the supply on either side
+// of the first discontinuity while checking heights, without retaining deltas.
+template<class Scan>
+FinalizedSupplyAuditResult auditSequence(
+    const economics::MonetaryPolicy& policy,
+    Scan scan,
+    economics::EpochMonetaryReport* report = nullptr
 ) {
+    economics::EpochMonetaryReportBuilder builder(policy, 0);
+    const auto& audit = builder.supplyAudit();
+    if (!audit.isValid()) {
+        return FinalizedSupplyAuditResult::failed(
+            "FinalizedSupplyAudit: " + audit.reason(), 0);
+    }
+
     std::uint64_t expectedHeight = 1;
-
-    for (const auto& delta : deltas) {
+    utils::Amount expectedSupply;
+    utils::Amount actualSupply;
+    FinalizedSupplyAuditResult heightFailure;
+    const auto consume = [&](const economics::SupplyDelta& delta) {
         if (delta.blockHeight() != expectedHeight) {
-            return FinalizedSupplyAuditResult::failed(
+            heightFailure = FinalizedSupplyAuditResult::failed(
                 "FinalizedSupplyAudit: out-of-order or non-contiguous "
-                "SupplyDelta height: expected " +
-                std::to_string(expectedHeight) + " got " +
-                std::to_string(delta.blockHeight()) + ".",
-                delta.blockHeight(),
-                utils::Amount::fromRawUnits(0),
-                utils::Amount::fromRawUnits(0)
-            );
+                "SupplyDelta height: expected " + std::to_string(expectedHeight) +
+                " got " + std::to_string(delta.blockHeight()) + ".",
+                delta.blockHeight());
+            return false;
         }
-
-        ++expectedHeight;
-    }
-
-    return FinalizedSupplyAuditResult::passed(
-        utils::Amount::fromRawUnits(0),
-        deltas.size()
-    );
-}
-
-// For a continuity failure at blockHeight H, the expected supply is supplyAfter
-// of delta H-1; the actual supply is supplyBefore of delta H.
-FinalizedSupplyAuditResult withSupplyContext(
-    FinalizedSupplyAuditResult base,
-    const std::vector<economics::SupplyDelta>& deltas
-) {
-    if (base.passed() || base.failedBlockHeight() == 0) {
-        return base;
-    }
-
-    const std::uint64_t failedH = base.failedBlockHeight();
-    utils::Amount expected = utils::Amount::fromRawUnits(0);
-    utils::Amount actual   = utils::Amount::fromRawUnits(0);
-
-    for (std::size_t i = 0; i < deltas.size(); ++i) {
-        if (deltas[i].blockHeight() == failedH) {
-            actual = deltas[i].supplyBefore();
-            if (i > 0) {
-                expected = deltas[i - 1].supplyAfter();
+        if (audit.isValid()) {
+            if (expectedHeight > 1) {
+                expectedSupply = audit.finalSupply();
             }
-            break;
+            actualSupply = delta.supplyBefore();
+            builder.append(delta);
         }
+        ++expectedHeight;
+        return true;
+    };
+    try {
+        if (!scan(consume)) {
+            return heightFailure;
+        }
+    } catch (const std::exception& error) {
+        return FinalizedSupplyAuditResult::failed(
+            std::string("FinalizedSupplyAudit: cannot read supply history: ") +
+                error.what(), expectedHeight);
     }
-
-    return FinalizedSupplyAuditResult::failed(
-        base.reason(),
-        failedH,
-        expected,
-        actual
-    );
-}
-
-FinalizedSupplyAuditResult fromSequenceAudit(
-    const economics::SupplySequenceAuditResult& audit,
-    const std::vector<economics::SupplyDelta>& deltas
-) {
-    if (audit.isValid()) {
-        return FinalizedSupplyAuditResult::passed(
-            audit.finalSupply(),
-            audit.deltaCount()
-        );
-    }
-
-    return withSupplyContext(
-        FinalizedSupplyAuditResult::failed(
+    if (!audit.isValid()) {
+        return FinalizedSupplyAuditResult::failed(
             "FinalizedSupplyAudit: " + audit.reason(),
-            audit.failedBlockHeight()
-        ),
-        deltas
-    );
+            audit.failedBlockHeight(), expectedSupply, actualSupply);
+    }
+    if (report) {
+        *report = builder.report();
+    }
+    return FinalizedSupplyAuditResult::passed(audit.finalSupply(), audit.deltaCount());
 }
 
 } // namespace
@@ -178,9 +154,6 @@ FinalizedSupplyAuditResult FinalizedSupplyAudit::auditArtifacts(
     const economics::MonetaryPolicy& policy,
     const std::vector<FinalizedBlockArtifact>& artifacts
 ) {
-    std::vector<economics::SupplyDelta> deltas;
-    deltas.reserve(artifacts.size());
-
     std::uint64_t expectedHeight = 1;
 
     for (const auto& artifact : artifacts) {
@@ -232,35 +205,41 @@ FinalizedSupplyAuditResult FinalizedSupplyAudit::auditArtifacts(
                 utils::Amount::fromRawUnits(0)
             );
         }
-
-        deltas.push_back(delta);
     }
 
-    return auditDeltas(policy, deltas);
+    return auditSequence(policy, [&](const auto& consume) {
+        for (const auto& artifact : artifacts) {
+            if (!consume(artifact.supplyDelta())) {
+                return false;
+            }
+        }
+        return true;
+    });
 }
 
 FinalizedSupplyAuditResult FinalizedSupplyAudit::auditDeltas(
     const economics::MonetaryPolicy& policy,
     const std::vector<economics::SupplyDelta>& deltas
 ) {
-    if (!policy.isValid()) {
-        return fromSequenceAudit(
-            economics::SupplyAudit::auditDeltaSequence(policy, deltas),
-            deltas
-        );
-    }
+    return auditSequence(policy, [&](const auto& consume) {
+        for (const auto& delta : deltas) {
+            if (!consume(delta)) {
+                return false;
+            }
+        }
+        return true;
+    });
+}
 
-    const FinalizedSupplyAuditResult heightAudit =
-        validateDeltaHeights(deltas);
-
-    if (!heightAudit.passed()) {
-        return heightAudit;
-    }
-
-    return fromSequenceAudit(
-        economics::SupplyAudit::auditDeltaSequence(policy, deltas),
-        deltas
-    );
+FinalizedSupplyAuditResult FinalizedSupplyAudit::auditAndRebuildReport(
+    const economics::MonetaryPolicy& policy,
+    const RuntimeSupplyState& supply,
+    economics::EpochMonetaryReport& report
+) {
+    report = {};
+    return auditSequence(policy, [&](const auto& consume) {
+        return supply.forEachFinalizedDelta(consume);
+    }, &report);
 }
 
 } // namespace nodo::node

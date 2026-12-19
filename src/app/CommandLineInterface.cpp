@@ -812,7 +812,7 @@ CommandLineInterface::executeChainAudit(const CommandLineOptions &options) {
 
   const node::RuntimeStateLoadResult load =
       node::RuntimeStateLoader::loadFromDataDirectory(
-          directoryConfig, genesisConfig, localPeerFromOptions(options));
+          directoryConfig, genesisConfig, localPeerFromOptions(options), /*retainLoadedArtifacts=*/true);
 
   const node::ChainAuditResult audit = node::ChainAuditor::auditLoadedRuntime(
       load, directoryConfig.epochMonetaryReportPath(),
@@ -904,7 +904,7 @@ CommandLineResult CommandLineInterface::executeTestnetReadiness(
   if (manifest.loaded() && manifest.manifest().latestBlockHeight() > 0) {
     const node::RuntimeStateLoadResult rtLoad =
         node::RuntimeStateLoader::loadFromDataDirectory(
-            directoryConfig, genesisConfig, localPeerFromOptions(options));
+            directoryConfig, genesisConfig, localPeerFromOptions(options), /*retainLoadedArtifacts=*/true);
     if (rtLoad.loaded()) {
       const node::ChainAuditResult auditResult =
           node::ChainAuditor::auditLoadedRuntime(
@@ -2104,7 +2104,7 @@ CommandLineResult CommandLineInterface::executeGovernanceAudit(
   const node::RuntimeStateLoadResult load =
       node::RuntimeStateLoader::loadFromDataDirectory(
           directoryConfig, genesisLookup.genesis(),
-          localPeerFromOptions(options));
+          localPeerFromOptions(options), /*retainLoadedArtifacts=*/true);
 
   const node::ChainAuditResult audit = node::ChainAuditor::auditLoadedRuntime(
       load, directoryConfig.epochMonetaryReportPath(),
@@ -2264,8 +2264,8 @@ CommandLineInterface::executeProduceBlock(const CommandLineOptions &options) {
             genesisConfig.networkParameters().chainId(), genesisSupply);
 
     const auto reportResult =
-        node::RuntimeMonetaryReportService::buildAndPersist(
-            reportPolicy, runtime.supplyState().finalizedDeltas(), 0,
+        node::RuntimeMonetaryReportService::buildAndPersistFromRuntime(
+            reportPolicy, runtime.supplyState(), 0,
             directoryConfig.epochMonetaryReportPath());
 
     if (!reportResult.succeeded()) {

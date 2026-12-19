@@ -3,9 +3,12 @@
 
 #include "consensus/V1Execution.hpp"
 #include "consensus/V1ProposalAdmission.hpp"
+#include "storage/VerifiedHistory.hpp"
+#include "utils/BoundedLruCache.hpp"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <filesystem>
 #include <memory>
 
@@ -33,8 +36,13 @@ public:
   const Digest &genesisHash() const { return m_hash; }
   std::uint64_t nextHeight() const { return m_headers.size() + 1; }
   const Digest &stateRoot() const { return m_root; }
-  const Codec::Header *finalizedHeader(std::uint64_t height) const;
-  const Codec::ValidatorSet *validatorsAt(std::uint64_t height) const;
+  // A returned header remains valid across further commits and cache eviction.
+  std::shared_ptr<const Codec::Header> finalizedHeader(std::uint64_t height) const;
+  static constexpr std::size_t kHeaderWindow = 32;
+  std::size_t cachedHeaderCount() const;
+  static constexpr std::size_t kValidatorSetWindow = 4;
+  std::size_t cachedValidatorSetCount() const { return m_setCache.size(); }
+  Execution::SetHandle validatorsAt(std::uint64_t height) const;
   bool verifySnapshot(const Codec::StateSnapshot &page) const;
   bool verifyStatus(const Codec::StatusMessage &status) const;
   bool verifyTransaction(const Codec::Transaction &tx) const;
@@ -72,10 +80,15 @@ private:
   const Digest m_hash;
   Digest m_root;
   Execution::State m_state;
-  Execution::History m_sets;
-  // Appending never relocates earlier headers returned by finalizedHeader().
-  std::deque<Finalized> m_headers;
-  std::size_t m_firstOrder = 0;
+  storage::VerifiedHistory m_sets;
+  mutable utils::BoundedLruCache<std::uint64_t, Execution::SetHandle>
+      m_setCache{kValidatorSetWindow};
+  Execution::SetHandle setForEpoch(std::uint64_t epoch) const;
+  Execution::HistoryView validatorHistory() const;
+  // Scratch records are built only from already verified artifacts. Retain
+  // a fixed window in memory, including during replay and speculative batches.
+  storage::VerifiedHistory m_headers;
+  std::array<std::shared_ptr<const Finalized>, kHeaderWindow> m_recentHeaders{};
   std::filesystem::path m_directory;
   struct WriterLock;
   std::shared_ptr<WriterLock> m_lock;
@@ -91,7 +104,8 @@ private:
   Execution::Result checkProposal(const Bytes &) const;
   Validated checkArtifact(const Bytes &) const;
   void apply(Validated validated);
-  void discardExpiredOrders() noexcept;
+  void appendFinalized(Finalized entry);
+  std::shared_ptr<const Finalized> finalizedAt(std::uint64_t height) const;
   bool commit(const std::vector<Bytes> &batch);
 };
 

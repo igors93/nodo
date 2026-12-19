@@ -43,9 +43,9 @@ void V1Execution::validateStoredVotes() const {
   for (const auto &[key, vote] : state.votes) {
     const auto proposal = state.proposals.find(key.first);
     require(proposal != state.proposals.end(), "SUPPLY");
-    const auto snapshot = history.find(proposal->second.openEpoch);
-    require(snapshot != history.end(), "SUPPLY");
-    const auto *member = voter(snapshot->second, key.second);
+    const auto snapshot = history(proposal->second.openEpoch);
+    require(snapshot != nullptr, "SUPPLY");
+    const auto *member = voter(*snapshot, key.second);
     require(member && member->weight == vote.snapshotWeight, "SUPPLY");
   }
 }
@@ -58,9 +58,9 @@ void V1Execution::governance(const Codec::Transaction &tx, const Digest &sender,
     require(p != state.proposals.end() && p->second.decision == open &&
                 p->second.openEpoch <= epoch && epoch < p->second.closeEpoch,
             "VOTE");
-    const auto snapshot = history.find(p->second.openEpoch);
-    require(snapshot != history.end(), "SUPPLY");
-    const auto *member = voter(snapshot->second, vote.validator);
+    const auto snapshot = history(p->second.openEpoch);
+    require(snapshot != nullptr, "SUPPLY");
+    const auto *member = voter(*snapshot, vote.validator);
     require(member && member->owner == sender, "VOTE");
     require(state.votes.emplace(VoteKey{vote.proposal, vote.validator},
                                 Codec::GovernanceVoteStateValue{
@@ -192,16 +192,16 @@ void V1Execution::settle() {
     for (const auto &[pid, proposal] : proposals) {
       std::uint8_t decision;
       if (proposal.decision == open && proposal.closeEpoch == epoch) {
-        const auto snapshot = history.find(proposal.openEpoch);
-        require(snapshot != history.end(), "SUPPLY");
+        const auto snapshot = history(proposal.openEpoch);
+        require(snapshot != nullptr, "SUPPLY");
         std::uint64_t total = 0;
-        for (const auto &member : snapshot->second.entries) {
+        for (const auto &member : snapshot->entries) {
           total = add(total, member.weight);
         }
         std::array<Codec::Int128, 4> tally{};
         for (auto it = state.votes.lower_bound({pid, {}});
              it != state.votes.end() && it->first.first == pid; ++it) {
-          const auto *entry = voter(snapshot->second, it->first.second);
+          const auto *entry = voter(*snapshot, it->first.second);
           const auto &vote = it->second;
           require(entry && entry->weight == vote.snapshotWeight &&
                       vote.choice >= 1 && vote.choice <= 3,

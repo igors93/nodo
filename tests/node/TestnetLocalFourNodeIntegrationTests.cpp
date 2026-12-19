@@ -360,7 +360,7 @@ void testFourNodesReloadAndAuditAfterBlocks() {
         const node::NodeDataDirectoryConfig dir(n.dataDir);
 
         const auto loaded = node::RuntimeStateLoader::loadFromDataDirectory(
-            dir, genesis, peerInfo(n)
+            dir, genesis, peerInfo(n), /*retainLoadedArtifacts=*/true
         );
         require(loaded.loaded(),
             "Node " + n.id + " must reload. Reason=" + loaded.reason()

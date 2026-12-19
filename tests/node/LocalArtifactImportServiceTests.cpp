@@ -170,7 +170,7 @@ void testNodeBImportsValidArtifactFromNodeA() {
     require(result.manifest().latestBlockHeight() == 1, "Manifest should show height 1.");
 
     // Node B can reload from disk and pass chain audit.
-    const auto loaded = node::RuntimeStateLoader::loadFromDataDirectory(cfgB, genesis, peerInfo("nodeB", "127.0.0.1:19902"));
+    const auto loaded = node::RuntimeStateLoader::loadFromDataDirectory(cfgB, genesis, peerInfo("nodeB", "127.0.0.1:19902"), /*retainLoadedArtifacts=*/true);
     require(loaded.loaded(), "Node B should reload after import. Reason=" + loaded.reason());
     require(loaded.loadedBlockCount() == 1, "Node B should have 1 imported block.");
 

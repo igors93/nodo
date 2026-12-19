@@ -1270,13 +1270,92 @@ ValidatorRegistry ValidatorRegistry::decode(std::string_view bytes) {
   return registry;
 }
 
+void ValidatorSetHistory::attachBackingStore(
+    std::shared_ptr<ValidatorSetBackingStore> backingStore,
+    std::size_t maxCachedSets) {
+  if (!backingStore) {
+    return;
+  }
+  if (m_backingStore && m_backingStore != backingStore) {
+    throw std::invalid_argument("Rebuild validator history before changing stores.");
+  }
+  m_cache = std::make_shared<utils::BoundedLruCache<
+      std::uint64_t, std::shared_ptr<const ValidatorRegistry>>>(maxCachedSets);
+  m_backingStore = std::move(backingStore);
+}
+
+void ValidatorSetHistory::flushToBackingStore() {
+  if (!m_backingStore || m_setsByHeight.empty()) {
+    return;
+  }
+  for (const auto &[height, registry] : m_setsByHeight) {
+    m_backingStore->putValidatorSetChange(height, registry);
+  }
+  m_persistedChangeHeight = m_latestChangeHeight;
+  m_setsByHeight.clear();
+}
+
+bool ValidatorSetHistory::isDiskBacked() const {
+  return m_backingStore != nullptr;
+}
+
+std::size_t ValidatorSetHistory::cachedSetCount() const {
+  return m_cache ? m_cache->size() : 0;
+}
+
+std::size_t ValidatorSetHistory::maxCachedSets() const {
+  return m_cache ? m_cache->capacity() : 0;
+}
+
+std::size_t ValidatorSetHistory::uncommittedChangeCount() const {
+  return m_setsByHeight.size();
+}
+
+std::size_t ValidatorSetHistory::inMemorySetCount() const {
+  if (!m_backingStore) {
+    return m_setsByHeight.size();
+  }
+  return cachedSetCount() + m_setsByHeight.size();
+}
+
+std::uint64_t ValidatorSetHistory::totalChangeCount() const {
+  return m_changeCount;
+}
+
+std::shared_ptr<const ValidatorRegistry>
+ValidatorSetHistory::loadDiskChange(std::uint64_t changeHeight) const {
+  if (!m_backingStore) {
+    return nullptr;
+  }
+  if (m_cache) {
+    if (const auto cached = m_cache->get(changeHeight);
+        cached.has_value() && *cached) {
+      return *cached;
+    }
+  }
+  const auto loaded = m_backingStore->loadValidatorSetChange(changeHeight);
+  if (!loaded.has_value()) {
+    return nullptr;
+  }
+  auto shared = std::make_shared<const ValidatorRegistry>(*loaded);
+  if (m_cache && m_cache->capacity() > 0) {
+    m_cache->put(changeHeight, shared);
+  }
+  return shared;
+}
+
 void ValidatorSetHistory::appendChange(std::uint64_t height,
                                        const ValidatorRegistry &registry) {
-  m_setsByHeight.emplace(height, registry);
-  if (m_setsByHeight.size() == 1)
+  if (!m_setsByHeight.emplace(height, registry)) {
+    throw std::logic_error("Duplicate validator set activation height.");
+  }
+  ++m_changeCount;
+  if (m_changeCount == 1)
     m_firstHeight = height;
   else
     m_changeOffsetGcd = std::gcd(m_changeOffsetGcd, height - 1);
+  m_latestChangeHeight = height;
+  m_latestSet = registry;
 }
 
 bool ValidatorSetHistory::recordSet(std::uint64_t height,
@@ -1284,8 +1363,8 @@ bool ValidatorSetHistory::recordSet(std::uint64_t height,
   if (height == 0) {
     return false;
   }
-  const bool alreadyStored = !m_setsByHeight.empty() &&
-                             m_setsByHeight.rbegin()->second.sharesWith(registry);
+  const bool alreadyStored =
+      m_latestSet.has_value() && m_latestSet->sharesWith(registry);
   if (!alreadyStored && !registry.isValid())
     return false;
   if (hasSet(height)) {
@@ -1299,7 +1378,7 @@ bool ValidatorSetHistory::recordSet(std::uint64_t height,
     return false;
   }
   if (m_firstHeight == 0 ||
-      (!alreadyStored && m_setsByHeight.rbegin()->second.encode() != registry.encode())) {
+      (!alreadyStored && m_latestSet->encode() != registry.encode())) {
     appendChange(height, registry);
   }
   m_highestHeight = height;
@@ -1311,51 +1390,133 @@ bool ValidatorSetHistory::hasSet(std::uint64_t height) const {
          height <= m_highestHeight;
 }
 
-const ValidatorRegistry &
-ValidatorSetHistory::setAt(std::uint64_t height) const {
+std::shared_ptr<const ValidatorRegistry>
+ValidatorSetHistory::setAtShared(std::uint64_t height) const {
+  return std::make_shared<const ValidatorRegistry>(setAt(height));
+}
+
+ValidatorRegistry ValidatorSetHistory::setAt(std::uint64_t height) const {
   if (!hasSet(height)) {
     throw std::out_of_range("No validator set recorded for block height.");
   }
-  return std::prev(m_setsByHeight.upper_bound(height))->second;
+  if (m_latestSet && height >= m_latestChangeHeight) {
+    return *m_latestSet;
+  }
+  // New changes are a strictly increasing suffix. Never consult records
+  // written by another version beyond our last successfully flushed change.
+  auto it = m_setsByHeight.upper_bound(height);
+  if (it != m_setsByHeight.begin()) {
+    return std::prev(it)->second;
+  }
+  if (m_backingStore && m_persistedChangeHeight) {
+    const auto limit = std::min(height, m_persistedChangeHeight);
+    const auto floor = m_backingStore->findFloorValidatorSetChangeHeight(limit);
+    if (floor && *floor >= m_firstHeight && *floor <= limit) {
+      if (auto loaded = loadDiskChange(*floor)) {
+        return *loaded;
+      }
+    }
+  }
+  throw std::runtime_error("Missing persisted validator set at height " +
+                           std::to_string(height));
 }
 
 std::uint64_t ValidatorSetHistory::highestRecordedHeight() const {
   return m_highestHeight;
 }
 
-bool ValidatorSetHistory::isValid() const {
-  if (m_firstHeight == 0)
-    return m_highestHeight == 0 && m_setsByHeight.empty() && m_changeOffsetGcd == 0;
-  if (m_setsByHeight.empty() || m_setsByHeight.begin()->first != m_firstHeight ||
-      m_highestHeight < m_firstHeight ||
-      m_setsByHeight.rbegin()->first > m_highestHeight)
-    return false;
-  const ValidatorRegistry *previous = nullptr;
-  std::uint64_t changeOffsetGcd = 0;
-  for (const auto &[height, registry] : m_setsByHeight) {
-    if (height > m_highestHeight || !registry.isValid() ||
-        (previous != nullptr && previous->encode() == registry.encode())) {
+bool ValidatorSetHistory::forEachChange(
+    const std::function<bool(std::uint64_t, const ValidatorRegistry &)>
+        &visitor) const {
+  return visitChangesAfter(0, visitor);
+}
+
+bool ValidatorSetHistory::visitChangesAfter(
+    std::uint64_t after,
+    const std::function<bool(std::uint64_t, const ValidatorRegistry &)>
+        &visitor) const {
+  if (!m_changeCount || after >= m_latestChangeHeight) {
+    return true;
+  }
+  std::uint64_t cursor = std::max(after, m_firstHeight - 1);
+  std::uint64_t count = 0;
+  // Stream audits from durable records, without warming the LRU or masking
+  // a missing index entry behind a cached set.
+  while (cursor < m_persistedChangeHeight) {
+    const auto next = m_backingStore->findNextValidatorSetChangeHeight(cursor);
+    if (!next || *next <= cursor || *next > m_persistedChangeHeight) {
+      throw std::runtime_error("Missing or unordered validator history index.");
+    }
+    const auto loaded = m_backingStore->loadValidatorSetChange(*next);
+    if (!loaded) {
+      throw std::runtime_error("Missing persisted validator set at height " +
+                               std::to_string(*next));
+    }
+    if (!visitor(*next, *loaded)) {
       return false;
     }
-    if (previous != nullptr)
-      changeOffsetGcd = std::gcd(changeOffsetGcd, height - 1);
-    previous = &registry;
+    cursor = *next;
+    ++count;
   }
-  return changeOffsetGcd == m_changeOffsetGcd;
+  for (auto it = m_setsByHeight.upper_bound(after); it != m_setsByHeight.end(); ++it) {
+    if (!visitor(it->first, it->second)) {
+      return false;
+    }
+    ++count;
+  }
+  if (after < m_firstHeight && count != m_changeCount) {
+    throw std::runtime_error("Incomplete validator set history.");
+  }
+  return true;
+}
+
+bool ValidatorSetHistory::isValid() const {
+  if (m_firstHeight == 0)
+    return m_highestHeight == 0 && m_changeCount == 0 &&
+           m_setsByHeight.empty() && m_changeOffsetGcd == 0;
+  if (m_changeCount == 0 || m_highestHeight < m_firstHeight)
+    return false;
+  try {
+    std::optional<std::string> previousEncoded;
+    std::uint64_t firstSeen = 0;
+    std::uint64_t lastSeen = 0;
+    std::uint64_t seenCount = 0;
+    std::uint64_t changeOffsetGcd = 0;
+    bool ok = true;
+    forEachChange([&](std::uint64_t height, const ValidatorRegistry &registry) {
+      if (seenCount == 0) {
+        firstSeen = height;
+      }
+      if (height > m_highestHeight || !registry.isValid()) {
+        ok = false;
+        return false;
+      }
+      const std::string encoded = registry.encode();
+      if (previousEncoded.has_value() && *previousEncoded == encoded) {
+        ok = false;
+        return false;
+      }
+      if (seenCount > 0) {
+        changeOffsetGcd = std::gcd(changeOffsetGcd, height - 1);
+      }
+      previousEncoded = encoded;
+      lastSeen = height;
+      ++seenCount;
+      return true;
+    });
+    return ok && seenCount == m_changeCount && firstSeen == m_firstHeight &&
+           lastSeen == m_latestChangeHeight && m_latestSet &&
+           previousEncoded == m_latestSet->encode() &&
+           changeOffsetGcd == m_changeOffsetGcd;
+  } catch (...) {
+    return false;
+  }
 }
 
 bool ValidatorSetHistory::changesOnlyAtBoundaries(
     std::uint64_t epochLength) const {
-  if (epochLength == 0 || !isValid())
-    return false;
-  if (m_setsByHeight.empty())
-    return true;
-  for (auto it = std::next(m_setsByHeight.begin());
-       it != m_setsByHeight.end(); ++it) {
-    if ((it->first - 1) % epochLength != 0)
-      return false;
-  }
-  return true;
+  // isValid() recomputes the GCD from every change, including disk records.
+  return epochLength != 0 && isValid() && m_changeOffsetGcd % epochLength == 0;
 }
 
 bool ValidatorSetHistory::isLatestChangeValid(std::uint64_t epochLength) const {
@@ -1363,17 +1524,27 @@ bool ValidatorSetHistory::isLatestChangeValid(std::uint64_t epochLength) const {
     return false;
   if (m_firstHeight == 0)
     return isValid();
-  return !m_setsByHeight.empty() && m_setsByHeight.begin()->first == m_firstHeight &&
-         m_setsByHeight.rbegin()->first <= m_highestHeight;
+  // recordSet validates each new set and restore validates the full history.
+  // Checking the immutable tip must stay independent of the validator count.
+  return m_changeCount > 0 && m_latestSet.has_value() &&
+         m_latestChangeHeight >= m_firstHeight &&
+         m_latestChangeHeight <= m_highestHeight;
 }
 
 std::uint64_t ValidatorSetHistory::firstRecordedHeight() const {
   return m_firstHeight;
 }
 
-const ValidatorSetHistory::Changes &
-ValidatorSetHistory::recordedChanges() const {
-  return m_setsByHeight;
+ValidatorSetHistory::Changes ValidatorSetHistory::recordedChanges() const {
+  if (!m_backingStore) {
+    return m_setsByHeight;
+  }
+  Changes materialized;
+  forEachChange([&](std::uint64_t height, const ValidatorRegistry &registry) {
+    materialized.emplace(height, registry);
+    return true;
+  });
+  return materialized;
 }
 
 ValidatorSetHistory
@@ -1384,10 +1555,10 @@ ValidatorSetHistory::windowFrom(std::uint64_t fromHeight) const {
   ValidatorSetHistory window;
   window.m_highestHeight = m_highestHeight;
   window.appendChange(fromHeight, setAt(fromHeight));
-  for (auto it = m_setsByHeight.upper_bound(fromHeight);
-       it != m_setsByHeight.end(); ++it) {
-    window.appendChange(it->first, it->second);
-  }
+  visitChangesAfter(fromHeight, [&](std::uint64_t height, const ValidatorRegistry &registry) {
+    window.appendChange(height, registry);
+    return true;
+  });
   return window;
 }
 
@@ -1409,7 +1580,7 @@ std::string ValidatorSetHistory::summary() const {
   std::ostringstream output;
   output << "ValidatorSetHistory{firstHeight=" << m_firstHeight
          << ";highestHeight=" << m_highestHeight
-         << ";snapshotCount=" << m_setsByHeight.size() << "}";
+         << ";snapshotCount=" << m_changeCount << "}";
   return output.str();
 }
 
@@ -1417,9 +1588,9 @@ std::string ValidatorSetHistory::serialize() const {
   std::ostringstream output;
   output << "ValidatorSetHistory{firstHeight=" << m_firstHeight
          << ";highestHeight=" << m_highestHeight
-         << ";snapshotCount=" << m_setsByHeight.size() << ";sets=[";
+         << ";snapshotCount=" << m_changeCount << ";sets=[";
   bool first = true;
-  for (const auto &[height, registry] : m_setsByHeight) {
+  forEachChange([&](std::uint64_t height, const ValidatorRegistry &registry) {
     if (!first)
       output << ",";
     output << "ValidatorSet{height=" << height
@@ -1427,7 +1598,8 @@ std::string ValidatorSetHistory::serialize() const {
            << ";totalConsensusWeight=" << registry.totalConsensusWeight()
            << ";validatorCount=" << registry.size() << "}";
     first = false;
-  }
+    return true;
+  });
   output << "]}";
   return output.str();
 }

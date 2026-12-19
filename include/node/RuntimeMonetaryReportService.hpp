@@ -11,6 +11,8 @@
 
 namespace nodo::node {
 
+class RuntimeSupplyState;
+
 enum class MonetaryReportServiceStatus {
     PERSISTED,
     EMPTY_DELTAS,
@@ -63,10 +65,24 @@ private:
  */
 class RuntimeMonetaryReportService {
 public:
+    static MonetaryReportServiceResult buildAndPersistFromRuntime(
+        const economics::MonetaryPolicy& policy,
+        const RuntimeSupplyState& supply,
+        std::uint64_t epoch,
+        const std::filesystem::path& reportPath
+    );
+
     static MonetaryReportServiceResult buildAndPersist(
         const economics::MonetaryPolicy& policy,
         const std::vector<economics::SupplyDelta>& finalizedDeltas,
         std::uint64_t epoch,
+        const std::filesystem::path& reportPath
+    );
+
+private:
+    static MonetaryReportServiceResult persist(
+        const economics::MonetaryPolicy& policy,
+        const economics::EpochMonetaryReport& report,
         const std::filesystem::path& reportPath
     );
 };

@@ -262,7 +262,6 @@ void FinalizedBlockStore::reload(Chain &chain, const std::filesystem::path &dire
                  Chain::Codec::encodeGenesis(chain.m_genesis));
     const auto verify = [&](const Bytes &bytes) {
       replay.apply(replay.checkArtifact(bytes));
-      replay.discardExpiredOrders();
     };
     constexpr auto unlimited = std::numeric_limits<std::size_t>::max();
     if (offset) {
@@ -276,14 +275,15 @@ void FinalizedBlockStore::reload(Chain &chain, const std::filesystem::path &dire
       journal.close();
       clearJournal(pending);
     }
-    if (replay.m_headers.empty()) {
+    if (!replay.m_headers.size()) {
       throw std::invalid_argument("Empty V1 history");
     }
     chain.m_state = std::move(replay.m_state);
     chain.m_root = replay.m_root;
     chain.m_headers = std::move(replay.m_headers);
     chain.m_sets = std::move(replay.m_sets);
-    chain.m_firstOrder = replay.m_firstOrder;
+    chain.m_setCache.clear();
+    chain.m_recentHeaders = std::move(replay.m_recentHeaders);
     chain.m_historyBytes = offset + length;
   }
   chain.m_directory = std::filesystem::absolute(directory);
@@ -302,7 +302,7 @@ bool V1ValidationContext::commit(const std::vector<Bytes> &batch) {
   auto initial = m_state;
   const auto root = m_root;
   const auto height = m_headers.size();
-  const auto previousEpoch = epoch(nextHeight());
+  const auto originalSets = m_sets.size();
   m_error.clear();
   try {
     for (const auto &bytes : batch) {
@@ -339,13 +339,22 @@ bool V1ValidationContext::commit(const std::vector<Bytes> &batch) {
       m_historyBytes += length;
       m_storageFailed = false;
     }
-    discardExpiredOrders();
     return true;
   } catch (const std::exception &error) {
-    m_headers.resize(height);
+    m_headers.truncate(height);
+    // Older entries evicted during this batch are still readable from the
+    // verified prefix. Never leave an aborted height in a reusable slot.
+    for (auto &entry : m_recentHeaders) {
+      if (entry && entry->header.height > height) {
+        entry.reset();
+      }
+    }
     // apply() adds a set when a boundary block executes. A later failure
     // in this batch must leave the same epoch available for a retry.
-    m_sets.erase(m_sets.upper_bound(previousEpoch), m_sets.end());
+    if (m_sets.size() != originalSets) {
+      m_sets.truncate(originalSets);
+      m_setCache.clear();
+    }
     m_state = std::move(initial);
     m_root = root;
     m_error = error.what();

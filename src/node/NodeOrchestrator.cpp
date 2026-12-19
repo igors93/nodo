@@ -29,6 +29,8 @@
 #include "p2p/DiscoveryService.hpp"
 #include "serialization/ProtocolMessageCodec.hpp"
 #include "storage/AccountStateSnapshotStore.hpp"
+#include "storage/HistoryWriteLock.hpp"
+#include "storage/PersistentChainStore.hpp"
 #include "storage/AtomicFile.hpp"
 #include "storage/SlashingEvidenceStore.hpp"
 
@@ -233,28 +235,31 @@ buildSyncResponseBatch(const core::Blockchain &blockchain,
                        std::uint64_t maxItems, std::int64_t now) {
   std::vector<PersistentBlockSyncItem> items;
   items.reserve(static_cast<std::size_t>(maxItems));
-  for (const auto &block : blockchain.blocks()) {
-    if (block.index() < fromHeight)
-      continue;
-    if (items.size() >= static_cast<std::size_t>(maxItems))
-      break;
+  blockchain.forEachBlock(
+      [&](const core::Block &block) {
+        if (items.size() >= static_cast<std::size_t>(maxItems)) {
+          return false;
+        }
 
-    const FinalizedBlockArtifact artifact =
-        FinalizedBlockArtifactCodec::readBlockArtifactFile(
-            FinalizedBlockStore::blockFilePath(directoryConfig, block.index()));
-    if (artifact.block().hash() != block.hash()) {
-      throw std::runtime_error(
-          "Canonical sync artifact does not match runtime chain.");
-    }
+        const FinalizedBlockArtifact artifact =
+            FinalizedBlockArtifactCodec::readBlockArtifactFile(
+                FinalizedBlockStore::blockFilePath(directoryConfig,
+                                                   block.index()));
+        if (artifact.block().hash() != block.hash()) {
+          throw std::runtime_error(
+              "Canonical sync artifact does not match runtime chain.");
+        }
 
-    if (!block.stateRoot().has_value()) {
-      throw std::runtime_error(
-          "Canonical sync block has no committed state root.");
-    }
-    items.emplace_back(block.index(), block.hash(), block.previousHash(),
-                       block.encode(), *block.stateRoot(), now,
-                       artifact.finalizedRecord().encode());
-  }
+        if (!block.stateRoot().has_value()) {
+          throw std::runtime_error(
+              "Canonical sync block has no committed state root.");
+        }
+        items.emplace_back(block.index(), block.hash(), block.previousHash(),
+                           block.encode(), *block.stateRoot(), now,
+                           artifact.finalizedRecord().encode());
+        return items.size() < static_cast<std::size_t>(maxItems);
+      },
+      fromHeight);
   if (items.empty())
     return PersistentBlockSyncBatch{};
   const std::uint64_t firstHeight = items.front().height();
@@ -1000,7 +1005,18 @@ NodeOrchestratorStartResult NodeOrchestrator::initOrLoad() {
                   startResult.reason()};
     }
 
-    m_runtime = std::make_unique<NodeRuntime>(std::move(startResult.runtime()));
+    try {
+      const storage::HistoryWriteLock historyLock(m_config.dataDirectory().rootPath());
+      auto runtime = std::make_unique<NodeRuntime>(std::move(startResult.runtime()));
+      auto chainStore = std::make_shared<storage::PersistentChainStore>(
+          m_config.dataDirectory().chainStoreDirectoryPath());
+      runtime->attachPersistentChainStore(std::move(chainStore));
+      runtime->flushPersistentChainStoreOverlays();
+      m_runtime = std::move(runtime);
+    } catch (const std::exception &error) {
+      return {NodeOrchestratorStartStatus::INIT_FAILED,
+              std::string("Failed to initialize persistent history: ") + error.what()};
+    }
     freshGenesis = true;
   } else if (!manifestRead.loaded()) {
     return {NodeOrchestratorStartStatus::STATE_LOAD_FAILED,
@@ -1009,7 +1025,7 @@ NodeOrchestratorStartResult NodeOrchestrator::initOrLoad() {
   } else {
     const auto loadResult = RuntimeStateLoader::loadFromDataDirectory(
         m_config.dataDirectory(), m_config.genesisConfig(),
-        m_config.localPeer());
+        m_config.localPeer(), false);
 
     if (!loadResult.loaded()) {
       return {NodeOrchestratorStartStatus::STATE_LOAD_FAILED,
@@ -1211,12 +1227,12 @@ bool NodeOrchestrator::startConsensus() {
     if (!m_tcpRuntime || m_runtime->blockchain().empty())
       return;
 
-    const auto &blocks = m_runtime->blockchain().blocks();
-    if (rec.blockIndex() >= blocks.size())
+    const std::optional<core::Block> blockOpt =
+        m_runtime->blockchain().blockByHeight(rec.blockIndex());
+    if (!blockOpt.has_value())
       return;
 
-    const core::Block &block =
-        blocks[static_cast<std::size_t>(rec.blockIndex())];
+    const core::Block &block = *blockOpt;
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(
                          std::chrono::system_clock::now().time_since_epoch())
                          .count();
@@ -1390,10 +1406,9 @@ ChainStatusMessage NodeOrchestrator::currentChainStatus() const {
 
   const auto &finReg = m_runtime->finalizationRegistry();
   const std::uint64_t finalizedHeight = finReg.highestFinalizedHeight();
+  const auto finalizedRecord = finReg.findRecordForHeight(finalizedHeight);
   const crypto::Hash256 finalizedHash =
-      finReg.recordForHeight(finalizedHeight)
-          ? finReg.recordForHeight(finalizedHeight)->blockHash()
-          : latestHash;
+      finalizedRecord.has_value() ? finalizedRecord->blockHash() : latestHash;
 
   const std::string chainId =
       m_config.genesisConfig().networkParameters().chainId();

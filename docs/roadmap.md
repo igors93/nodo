@@ -826,19 +826,24 @@ phase gate. Each unresolved contradiction below blocks that gate.
   fast-sync snapshots are built automatically at validator epoch boundaries.
   [V1 execution](../src/consensus/V1ExecutionState.cpp) shares unchanged
   state and Merkle paths. [V1 storage](../src/node/V1ArtifactStream.cpp)
-  appends verified batches with a recovery journal. Expired proposer orders
-  are released after commit.
+  appends verified batches with a recovery journal.
   *Remaining verification* includes profiling large live account sets and
   long histories with the [commit benchmark](development/testing-strategy.md#certified-block-benchmark)
-  and independent replay. Track full header retention and restart replay
-  in 3.2–3.3, and growing domain commitments in 3.19.
+  and independent replay. Track restart replay in 3.3 and growing domain
+  commitments in 3.19.
 
-- [ ] **3.2 · Critical · The whole chain lives in memory.**
-  `Blockchain` still holds every `Block` in a persistent sequence, so memory grows
-  with chain length. `ValidatorSetHistory` now stores full registries only at
-  actual set changes, but the block and state caches remain unbounded.
-  *Fix:* keep blocks on disk behind a bounded cache and use transactional
-  state overlays instead of copying the whole runtime.
+- [ ] **3.2 · Critical · Bound the memory used by finalized history.**
+  The [persistent store](../src/storage/PersistentChainStore.cpp) backs
+  block, hash, finality, validator-set, state-root and supply lookups with
+  bounded caches. Staged versions share immutable history and publish
+  pending entries before the manifest. Normal restart streams verified
+  artifacts. Explicit full artifact audits can retain the complete list.
+  [V1 verification](protocol/v1-verification.md) uses private temporary
+  files for older headers, proposer orders and validator sets.
+  [Regression tests](../tests/node/BoundedHistoryStorageTests.cpp) exercise
+  eviction, historical reads, interrupted publication, reload and sync.
+  *Remaining verification* includes the Phase 3 long-history run. Track
+  durable checkpoint installation separately in 3.5 and 3.17.
 
 - [ ] **3.3 · Critical · Hot paths replay from genesis.**
   On a cache miss `RuntimeAccountStateBuilder` can replay to the tip.
@@ -869,7 +874,11 @@ phase gate. Each unresolved contradiction below blocks that gate.
   *Fix:* encode a trusted base header separately from a block. Prove the local checkpoint installation and restart path with a pinned fixture in Phase 3. Phase 5.3 supplies the authenticated network source.
 
 - [ ] **3.6 · Critical · Finalized state is published across multiple durability boundaries.**
-  `src/node/FinalizedBlockStore.cpp:388–441,502–551,565–635` has a journal. Recovery compares the target against the manifest, conditionally removes mempool entries and clears the journal. It does not reconstruct every partially written component. Post-publication snapshot or pruning errors can still return failure to `src/node/RuntimeBlockPipeline.cpp:63–86`, which publishes the staged runtime only on success.
+  [FinalizedBlockStore](../src/node/FinalizedBlockStore.cpp) uses a journal
+  and a shared directory lock for recovery and publication. After publication,
+  maintenance errors are reported with the committed result. Recovery can
+  trim unpublished indices and discard a matching uncommitted artifact.
+  It cannot reconstruct every partially written component.
   CLI block production writes both epoch reports after committing. Daemon
   finalization and sync omit these writes. With finalized deltas, missing or
   stale reports can fail [CLI audit](../src/node/ChainAuditor.cpp) after a
@@ -938,7 +947,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   *Fix:* encode exact bootstrap stake amounts and unique stake-lot commitments in genesis; reject missing, duplicated, underfunded or mismatched allocations; derive each initial validator's weight only from the locked lots. Apply the same one-to-one invariant to later registrations, stake changes, state replay and snapshots, with adversarial conservation tests.
 
 - [ ] **3.17 · Critical · Bounded normal-node storage is not operational.**
-  [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md) provides finalized checkpoints, full protocol snapshots, archive commitments and a crash-safe pruning planner. The normal runtime still replays every finalized block from genesis, keeps the whole chain in memory, and derives validator scores from old settlement blocks. The pruning engine therefore deliberately refuses to delete block bodies. A checkpoint bootstrap verifier and CLI check exist, but no verified snapshot is installed as the node's durable reload base.
+  [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md) provides finalized checkpoints, full protocol snapshots, archive commitments and a crash-safe pruning planner. The normal runtime still replays every finalized block from genesis and derives validator scores from old settlement blocks. The pruning engine therefore deliberately refuses to delete block bodies. A checkpoint bootstrap verifier and CLI check exist, but no verified snapshot is installed as the node's durable reload base.
   *Fix:* commit all replay-dependent state, including validator scores, at each checkpoint; install only a QC-verified, weak-subjectivity-anchored snapshot; persist a checkpoint base and bounded post-base block range atomically; reload and validate production, voting, RPC and reward settlement from that base; then enable body pruning only after verified distinct archive replicas and every retention floor. Test restart and crash injection after every deletion and a million-block bounded-memory run. Never remove the current safety blocker before these checks pass.
 
   Exercise the pruning planner against verified retention inputs in an

@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::economics {
@@ -69,6 +70,8 @@ public:
     std::string rejectionReason() const;
     // Canonical bytes of every field, in declaration order.
     std::string encode() const;
+    // Throws for anything but the canonical bytes of one valid SupplyDelta.
+    static SupplyDelta decode(std::string_view bytes);
 
 private:
     std::uint64_t m_blockHeight;

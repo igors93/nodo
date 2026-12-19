@@ -144,14 +144,14 @@ SyncServeDecision SyncRecoveryPolicy::evaluateServeRequest(
         "Responder is not ahead at the requested sync height.");
   }
 
-  if (fromHeight >= localBlockchain.blocks().size()) {
+  const std::optional<core::Block> ancestorOpt =
+      localBlockchain.blockByHeight(fromHeight - 1);
+  if (!ancestorOpt.has_value() || !localBlockchain.blockByHeight(fromHeight).has_value()) {
     return SyncServeDecision::stale(
         "Requested sync height is not present in the responder chain yet.");
   }
 
-  const core::Block &ancestor =
-      localBlockchain.blocks()[static_cast<std::size_t>(fromHeight - 1)];
-  const crypto::Hash256 &expectedAncestorHash = ancestor.hash();
+  const crypto::Hash256 &expectedAncestorHash = ancestorOpt->hash();
   const auto &knownAncestors = request.locator().knownAncestorHashes();
   if (std::find(knownAncestors.begin(), knownAncestors.end(),
                 expectedAncestorHash) == knownAncestors.end()) {
@@ -217,7 +217,6 @@ SyncBatchDecision SyncRecoveryPolicy::evaluateResponseBatch(
         "BLOCK_SYNC_RESPONSE starts after the next expected local height.");
   }
 
-  const auto &localBlocks = localBlockchain.blocks();
   std::size_t firstNewItemIndex = 0;
   for (; firstNewItemIndex < batch.items().size(); ++firstNewItemIndex) {
     const PersistentBlockSyncItem &item = batch.items()[firstNewItemIndex];
@@ -225,15 +224,15 @@ SyncBatchDecision SyncRecoveryPolicy::evaluateResponseBatch(
       break;
     }
 
-    if (item.height() >= localBlocks.size()) {
+    const std::optional<core::Block> localBlock =
+        localBlockchain.blockByHeight(item.height());
+    if (!localBlock.has_value()) {
       return SyncBatchDecision::rejected(
           "BLOCK_SYNC_RESPONSE overlaps a height that is not present in the "
           "local canonical chain.");
     }
 
-    const core::Block &localBlock =
-        localBlocks[static_cast<std::size_t>(item.height())];
-    if (localBlock.hash() != item.blockHash()) {
+    if (localBlock->hash() != item.blockHash()) {
       return SyncBatchDecision::rejected(
           "BLOCK_SYNC_RESPONSE conflicts with the local canonical chain at "
           "already-finalized height " +
@@ -277,12 +276,13 @@ bool SyncRecoveryPolicy::targetReached(const core::Blockchain &localBlockchain,
     return true;
   }
 
-  if (targetHeight >= localBlockchain.blocks().size()) {
+  const std::optional<core::Block> targetBlock =
+      localBlockchain.blockByHeight(targetHeight);
+  if (!targetBlock.has_value()) {
     return false;
   }
 
-  return localBlockchain.blocks()[static_cast<std::size_t>(targetHeight)]
-             .hash() == *targetBlockHash;
+  return targetBlock->hash() == *targetBlockHash;
 }
 
 } // namespace nodo::node

@@ -76,9 +76,11 @@ remain. Never use `init` to repair a damaged directory.
 | `keys/key_<id>.nodo`, `keys/index.nodo` | Local key files and index created separately from initialization. |
 | `mempool/tx_<id>.nodo` | Persisted pending transactions. |
 | `blocks/block_<height>.nodo` | Finalized artifacts from height 1, including the block, QC, finality record and execution data. Genesis has no height-0 artifact. |
+| `blocks/store/` | Disk indices and records for blocks by height and hash, finalization, validator changes, state roots and supply deltas. Reload verifies them against the canonical artifacts. |
+| `history.write.lock` | A persistent file used for an exclusive OS lock during initialization, recovery, replay or publication. The OS releases ownership when the process exits. Leave the file in place. |
 | `finalization.commit.pending` | Temporary finalization journal. |
 | `runtime/fast_sync_snapshots/<height>.fastsnap`, `runtime/fast_sync_snapshots/latest` | Derived cache and latest-height pointer. Automatic publication occurs at validator epoch boundaries and uses the finalized block timestamp. |
-| `runtime/epoch_snapshot_manifest.nodo` | Written when the single-block store receives an epoch snapshot digest. |
+| `runtime/epoch_snapshot_manifest.nodo` | Written when the published tip includes an epoch snapshot digest. |
 | `runtime/epoch_monetary_report.nodo`, `runtime/epoch_treasury_report.nodo` | Reports written after CLI block production. |
 | `runtime/governance_lifecycle/`, `runtime/pruned_blocks/` | Created at initialization. Their presence alone indicates neither lifecycle persistence nor body deletion. |
 | `runtime/pending_slashing_evidence/<id>.evidence` | Evidence awaiting inclusion. |
@@ -96,14 +98,20 @@ See [Networks and data directory](../operations/networks-and-data-directory.md).
 ## Finalized block persistence
 
 [FinalizedBlockStore](../../src/node/FinalizedBlockStore.cpp) journals the
-target, writes the artifact and asks the data directory to update the
-runtime summary, fast-sync cache, consensus recovery state and manifest.
-It then removes finalized mempool entries and clears the journal. The
-checkpoint and configured pruning paths run after publication.
+target and writes the artifact. The runtime stages changes in private
+overlays, flushes the five history tables and synchronizes the store before
+updating the runtime summary, fast-sync cache, consensus recovery state
+and manifest. The new runtime becomes visible after publication. A failed
+publication rolls the indices back to the height visible in the manifest.
+The next recovery discards an unpublished artifact only when its height,
+hash and state root match the pending journal. A maintenance failure after
+publication leaves the committed tip in place and carries a diagnostic.
 
 [AtomicFile](../../src/storage/AtomicFile.cpp) uses a temporary file and
 rename for individual replacements, with file and directory `fsync` on
-Unix and Apple platforms. Windows lacks equivalent explicit flushes here.
+Unix and Apple platforms. Windows requests write-through replacement and
+retries transient sharing errors for at most 126 ms of scheduled delays.
+It does not provide the same file and directory sync sequence.
 The writes span multiple files. Recovery checks whether the manifest
 published the journal target, conditionally completes mempool cleanup and
 removes the journal. It cannot restore every interrupted write. A pruning
@@ -142,6 +150,15 @@ validates and replays every finalized artifact through the manifest height
 and checks the resulting tip hash and protocol state root. Missing artifacts,
 invalid finality data and replay mismatches fail the load. Checkpoints and
 snapshots cannot replace this history.
+
+The normal loader releases each verified artifact and flushes pending
+history every 32 blocks and at the tip. The default block and hash caches
+hold up to 256 and 512 entries respectively. The chain also pins the base,
+tip and previous block. Older records load on demand. Full artifact audits explicitly
+request the complete artifact list and can require memory proportional
+to chain length. Monetary reports traverse supply deltas incrementally.
+If another process holds the history lock, retry the operation after it
+finishes. A concurrent reload must never truncate an active writer's batch.
 
 The loader applies a recovered round only at the working height.
 [NodeOrchestrator](../../src/node/NodeOrchestrator.cpp) additionally requires

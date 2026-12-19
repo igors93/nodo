@@ -42,6 +42,7 @@ public:
   std::filesystem::path consensusRecoveryPath() const;
   std::filesystem::path pendingSlashingEvidenceDirectoryPath() const;
   std::filesystem::path blocksDirectoryPath() const;
+  std::filesystem::path chainStoreDirectoryPath() const;
   std::filesystem::path keysDirectoryPath() const;
   std::filesystem::path peersDirectoryPath() const;
   std::filesystem::path mempoolDirectoryPath() const;
@@ -217,6 +218,12 @@ public:
   static NodeDataDirectoryReadResult
   writeRuntimeSnapshot(const NodeDataDirectoryConfig &directoryConfig,
                        const NodeRuntime &runtime, std::int64_t updatedAt);
+
+  // Flush the staged history once, then publish its manifest. Discard the
+  // staged runtime on failure. The caller retains the last published version.
+  static NodeDataDirectoryReadResult
+  publishStagedRuntime(const NodeDataDirectoryConfig &directoryConfig,
+                       NodeRuntime &staged, std::int64_t updatedAt);
 
   static bool isInitialized(const NodeDataDirectoryConfig &directoryConfig);
 

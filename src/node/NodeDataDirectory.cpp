@@ -10,6 +10,8 @@
 #include "node/ValidatorSetSchedule.hpp"
 #include "serialization/KeyValueFileCodec.hpp"
 #include "storage/AtomicFile.hpp"
+#include "storage/HistoryWriteLock.hpp"
+#include "storage/PersistentChainStore.hpp"
 #include "storage/StorageSchemaVersion.hpp"
 
 #include <array>
@@ -299,6 +301,10 @@ NodeDataDirectoryConfig::pendingSlashingEvidenceDirectoryPath() const {
 
 std::filesystem::path NodeDataDirectoryConfig::blocksDirectoryPath() const {
     return m_rootPath / "blocks";
+}
+
+std::filesystem::path NodeDataDirectoryConfig::chainStoreDirectoryPath() const {
+    return blocksDirectoryPath() / "store";
 }
 
 std::filesystem::path NodeDataDirectoryConfig::keysDirectoryPath() const {
@@ -939,6 +945,15 @@ NodeDataDirectoryInitResult NodeDataDirectory::initialize(
     }
 
     try {
+        std::filesystem::create_directories(directoryConfig.rootPath());
+        const storage::HistoryWriteLock historyLock(directoryConfig.rootPath());
+        if (std::filesystem::exists(directoryConfig.manifestPath()) ||
+            detectExistingInstallationWithoutManifest(directoryConfig)) {
+            return NodeDataDirectoryInitResult::rejected(
+                NodeDataDirectoryInitStatus::IO_ERROR,
+                "The data directory changed during initialization."
+            );
+        }
         ensureDirectoryTree(directoryConfig);
 
         storage::StorageSchemaVersion::writeCurrentNodeDataDirectoryVersionFile(
@@ -993,6 +1008,19 @@ NodeDataDirectoryInitResult NodeDataDirectory::initialize(
             directoryConfig.runtimeSnapshotPath(),
             runtimeStart.runtime().serialize() + "\n"
         );
+
+        {
+            storage::PersistentChainStore chainStore(
+                directoryConfig.chainStoreDirectoryPath()
+            );
+            chainStore.putBlock(runtimeStart.runtime().blockchain().genesisBlock());
+            if (runtimeStart.runtime().validatorSetHistory().hasSet(1)) {
+                chainStore.putValidatorSetChange(
+                    1, runtimeStart.runtime().validatorSetHistory().setAt(1)
+                );
+            }
+            chainStore.sync();
+        }
 
         if (!consensus::ConsensusRecoveryStore::save(
                 directoryConfig.consensusRecoveryPath(),
@@ -1094,6 +1122,80 @@ NodeDataDirectoryReadResult NodeDataDirectory::loadManifest(
             + error.what()
         );
     }
+}
+
+NodeDataDirectoryReadResult NodeDataDirectory::publishStagedRuntime(
+    const NodeDataDirectoryConfig& directoryConfig, NodeRuntime& staged,
+    std::int64_t updatedAt
+) {
+    const auto before = loadManifest(directoryConfig);
+    if (!before.loaded()) {
+        return before;
+    }
+    const auto reject = [](std::string reason) {
+        return NodeDataDirectoryReadResult::rejected(
+            NodeDataDirectoryReadStatus::IO_ERROR, std::move(reason));
+    };
+    if (updatedAt <= 0 || !staged.isValid() ||
+        before.manifest().genesisConfigId() != staged.config().genesisConfig().deterministicId()) {
+        return reject("Staged runtime does not match this data directory.");
+    }
+    const auto& tip = staged.blockchain().latestBlock();
+    const auto height = before.manifest().latestBlockHeight();
+    if (tip.index() < height ||
+        (tip.index() == height && tip.hash() != before.manifest().latestBlockHash())) {
+        return reject("Staged history conflicts with the published tip.");
+    }
+
+    auto store = staged.persistentChainStore();
+    bool writing = false;
+    std::string reason;
+    try {
+        const auto directory = directoryConfig.chainStoreDirectoryPath();
+        if (!store) {
+            store = std::make_shared<storage::PersistentChainStore>(directory);
+        } else if (!std::filesystem::equivalent(store->directory(), directory)) {
+            return reject("Staged history belongs to another data directory.");
+        }
+        if (!staged.isDiskBacked()) {
+            staged.attachPersistentChainStore(store, staged.storageCacheConfig());
+        }
+
+        // All five indices refer to the same staged version. A single sync
+        // covers the batch before the manifest can advertise its height.
+        writing = true;
+        store->setDurableSync(false);
+        staged.flushPersistentChainStoreOverlays();
+        store->setDurableSync(true);
+        store->sync();
+        const auto result = writeRuntimeSnapshot(directoryConfig, staged, updatedAt);
+        if (result.loaded()) {
+            return result;
+        }
+        reason = result.reason();
+    } catch (const std::exception& error) {
+        reason = error.what();
+    }
+    if (writing) {
+        try {
+            store->setDurableSync(true);
+            // A failed directory sync may follow a successful rename. Never
+            // truncate a tip that the current manifest already references.
+            const auto actual = loadManifest(directoryConfig);
+            if (!actual.loaded()) {
+                return reject(reason + " Cannot determine the published history height.");
+            }
+            if (tip.index() > height && actual.manifest().latestBlockHeight() == tip.index() &&
+                actual.manifest().latestBlockHash() == tip.hash() &&
+                actual.manifest().latestStateRoot() == tip.stateRoot()) {
+                return actual;
+            }
+            store->recoverToCommittedHeight(actual.manifest().latestBlockHeight());
+        } catch (const std::exception& error) {
+            reason += std::string(" History recovery failed: ") + error.what();
+        }
+    }
+    return reject(std::move(reason));
 }
 
 NodeDataDirectoryReadResult NodeDataDirectory::writeRuntimeSnapshot(

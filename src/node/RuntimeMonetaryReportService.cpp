@@ -2,6 +2,7 @@
 
 #include "node/EpochMonetaryReportStore.hpp"
 #include "node/MonetaryReportVerifier.hpp"
+#include "node/RuntimeSupplyState.hpp"
 
 #include <sstream>
 #include <stdexcept>
@@ -106,6 +107,28 @@ std::string MonetaryReportServiceResult::serialize() const {
     return oss.str();
 }
 
+MonetaryReportServiceResult RuntimeMonetaryReportService::buildAndPersistFromRuntime(
+    const economics::MonetaryPolicy& policy,
+    const RuntimeSupplyState& supply,
+    std::uint64_t epoch,
+    const std::filesystem::path& reportPath
+) {
+    if (!supply.finalizedDeltaCount()) {
+        return MonetaryReportServiceResult::emptyDeltas();
+    }
+    economics::EpochMonetaryReportBuilder builder(policy, epoch);
+    try {
+        supply.forEachFinalizedDelta([&](const economics::SupplyDelta& delta) {
+            builder.append(delta);
+            return true;
+        });
+    } catch (const std::exception& error) {
+        return MonetaryReportServiceResult::reportInvalid(
+            std::string("cannot read finalized supply history: ") + error.what());
+    }
+    return persist(policy, builder.report(), reportPath);
+}
+
 MonetaryReportServiceResult RuntimeMonetaryReportService::buildAndPersist(
     const economics::MonetaryPolicy& policy,
     const std::vector<economics::SupplyDelta>& finalizedDeltas,
@@ -125,6 +148,14 @@ MonetaryReportServiceResult RuntimeMonetaryReportService::buildAndPersist(
             finalizedDeltas
         );
 
+    return persist(policy, report, reportPath);
+}
+
+MonetaryReportServiceResult RuntimeMonetaryReportService::persist(
+    const economics::MonetaryPolicy& policy,
+    const economics::EpochMonetaryReport& report,
+    const std::filesystem::path& reportPath
+) {
     if (!report.isValid()) {
         return MonetaryReportServiceResult::reportInvalid(
             "report generation failed: " + report.rejectionReason()

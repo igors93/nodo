@@ -34,8 +34,8 @@ using nodo::test::v1::Receiver;
 
 void checkTip(const Receiver &node, const VectorRecord &expected) {
   const auto height = expected.number("height");
-  const auto *header = node.chain.finalizedHeader(height);
-  const auto *set = node.chain.validatorsAt(height);
+  const auto header = node.chain.finalizedHeader(height);
+  const auto set = node.chain.validatorsAt(height);
   require(node.chain.nextHeight() == height + 1 && header && set &&
               Codec::encodeHeader(*header) == expected.bytes("header_hex") &&
               Codec::encodeValidatorSet(*set) == expected.bytes("set_hex") &&
@@ -98,8 +98,8 @@ void rotation(Receiver &node, const VectorRecord &before,
                                          boundary.bytes("certificate_hex")),
           "valid boundary rejected");
   checkTip(node, boundary);
-  const auto *oldSet = chain.validatorsAt(height);
-  const auto *newSet = chain.validatorsAt(height + 1);
+  const auto oldSet = chain.validatorsAt(height);
+  const auto newSet = chain.validatorsAt(height + 1);
   require(oldSet && newSet && *oldSet != *newSet &&
               Codec::encodeValidatorSet(*newSet) == after.bytes("set_hex"),
           "boundary must install a distinct active set");

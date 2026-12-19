@@ -57,27 +57,28 @@ ProtocolInvariantCheckResult checkFinalizedRecordsConnect(
     }
 
     for (std::uint64_t height = 1; height <= highestFinalizedHeight; ++height) {
-        const consensus::FinalizedBlockRecord* record =
-            finality.recordForHeight(height);
+        const std::optional<consensus::FinalizedBlockRecord> record =
+            finality.findRecordForHeight(height);
 
         audit.checked();
-        if (record == nullptr) {
+        if (!record.has_value()) {
             return audit.fail("Finalization registry has a gap before its highest finalized height.");
         }
 
-        if (height >= chain.blocks().size()) {
+        const std::optional<core::Block> blockOpt = chain.blockByHeight(height);
+        if (!blockOpt.has_value()) {
             return audit.fail("Finalized record height is outside the local chain.");
         }
 
-        const core::Block& block =
-            chain.blocks()[static_cast<std::size_t>(height)];
+        const core::Block& block = *blockOpt;
 
         if (!record->isStructurallyValid() ||
             !record->matchesBlock(block)) {
             return audit.fail("Finalized record does not match its local chain block.");
         }
 
-        if (block.previousHash() != chain.blocks()[static_cast<std::size_t>(height - 1)].hash()) {
+        const std::optional<core::Block> prevOpt = chain.blockByHeight(height - 1);
+        if (!prevOpt.has_value() || block.previousHash() != prevOpt->hash()) {
             return audit.fail("Finalized block does not connect to its previous local block.");
         }
     }
@@ -139,6 +140,12 @@ std::string ProtocolInvariantCheckResult::serialize() const {
 
 ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntime(
     const NodeRuntime& runtime
+) {
+    return checkRuntimeImpl(runtime, nullptr);
+}
+
+ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntimeImpl(
+    const NodeRuntime& runtime, const crypto::Hash256* replayedRoot
 ) {
     InvariantAudit audit;
 
@@ -223,11 +230,10 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntime(
     }
 
     try {
-        const std::optional<crypto::Hash256> latestStateRoot =
-            RuntimeStateVerifier::calculateLatestStateRoot(
-                runtime.config().genesisConfig(),
-                chain
-            );
+        const std::optional<crypto::Hash256> latestStateRoot = replayedRoot
+            ? std::optional<crypto::Hash256>(*replayedRoot)
+            : RuntimeStateVerifier::calculateLatestStateRoot(
+                  runtime.config().genesisConfig(), chain);
 
         audit.checked();
         if (!latestStateRoot.has_value()) {
@@ -251,8 +257,18 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntimeAgainstManife
     const NodeRuntime& runtime,
     const NodeRuntimeManifest& manifest
 ) {
+    return checkManifestImpl(runtime, manifest, nullptr);
+}
+
+ProtocolInvariantCheckResult ProtocolInvariantChecker::checkManifestImpl(
+    const NodeRuntime& runtime, const NodeRuntimeManifest& manifest,
+    const crypto::Hash256* replayedRoot
+) {
+    if (replayedRoot && *replayedRoot != manifest.latestStateRoot()) {
+        return ProtocolInvariantCheckResult::failed("Replayed root differs from manifest.", 1);
+    }
     ProtocolInvariantCheckResult runtimeCheck =
-        checkRuntime(runtime);
+        checkRuntimeImpl(runtime, replayedRoot);
 
     if (!runtimeCheck.passed()) {
         return runtimeCheck;

@@ -217,7 +217,7 @@ void testLocalReadinessPassesWithFinalizedBlocks() {
     );
 
     const auto loaded = node::RuntimeStateLoader::loadFromDataDirectory(
-        dir, genesis, localPeer()
+        dir, genesis, localPeer(), /*retainLoadedArtifacts=*/true
     );
     require(loaded.loaded(), "Runtime should reload.");
 

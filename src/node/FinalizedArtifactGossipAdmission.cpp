@@ -108,14 +108,15 @@ FinalizedArtifactGossipAdmissionResult FinalizedArtifactGossipAdmission::admit(
   }
 
   const std::uint64_t blockIndex = record.blockIndex();
-  const auto &blocks = runtime.blockchain().blocks();
-  if (blockIndex >= blocks.size()) {
+  const std::optional<core::Block> localBlock =
+      runtime.blockchain().blockByHeight(blockIndex);
+  if (!localBlock.has_value()) {
     return FinalizedArtifactGossipAdmissionResult::rejected(
         FinalizedArtifactGossipAdmissionStatus::BLOCK_UNAVAILABLE,
         "Finalized artifact block is not present in the local canonical "
         "chain.");
   }
-  if (!record.matchesBlock(blocks[static_cast<std::size_t>(blockIndex)])) {
+  if (!record.matchesBlock(*localBlock)) {
     return FinalizedArtifactGossipAdmissionResult::rejected(
         FinalizedArtifactGossipAdmissionStatus::BLOCK_MISMATCH,
         "Finalized artifact does not match the local canonical block.");
@@ -141,9 +142,9 @@ FinalizedArtifactGossipAdmissionResult FinalizedArtifactGossipAdmission::admit(
 
   consensus::BlockFinalizationRegistry &registry =
       runtime.mutableFinalizationRegistry();
-  const consensus::FinalizedBlockRecord *existing =
-      registry.recordForHeight(blockIndex);
-  if (existing != nullptr) {
+  const std::optional<consensus::FinalizedBlockRecord> existing =
+      registry.findRecordForHeight(blockIndex);
+  if (existing.has_value()) {
     // Finality identity is the block, not the proof bytes: two honest nodes
     // finalizing the same block legitimately produce records that differ in
     // finalizedAt and in which quorum votes they collected. Only a different

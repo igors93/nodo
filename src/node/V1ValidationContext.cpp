@@ -2,6 +2,8 @@
 
 #include "consensus/V1GenesisState.hpp"
 #include "economics/V1ResourceFee.hpp"
+#include "serialization/CanonicalReader.hpp"
+#include "serialization/CanonicalWriter.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -40,9 +42,9 @@ template <class Check> bool accepts(Check verify) {
 V1ValidationContext::V1ValidationContext(
     const std::string &chain, const Digest &hash, const Digest &rules, const Bytes &genesis)
     : m_genesis(pinnedGenesis(chain, hash, rules, genesis)), m_hash(hash),
-      m_state(Execution::State::restore(Genesis::derive(m_genesis))),
-      m_sets{{0, m_genesis.validators}} {
+      m_state(Execution::State::restore(Genesis::derive(m_genesis))) {
   check(m_state.active == m_genesis.validators, "GENESIS_SET");
+  m_sets.append(Codec::encodeValidatorSet(m_genesis.validators));
   m_root = m_state.root();
   (void)selectValidator();
 }
@@ -51,25 +53,107 @@ std::uint64_t V1ValidationContext::epoch(std::uint64_t height) const {
   return (height - 1) / m_genesis.parameters.epochLengthBlocks;
 }
 
-const Codec::Header *V1ValidationContext::finalizedHeader(std::uint64_t height) const {
-  return height && height < nextHeight() ? &m_headers.at(height - 1).header : nullptr;
+std::size_t V1ValidationContext::cachedHeaderCount() const {
+  return static_cast<std::size_t>(std::count_if(
+      m_recentHeaders.begin(), m_recentHeaders.end(),
+      [](const auto &entry) { return entry != nullptr; }));
 }
 
-const Codec::ValidatorSet *V1ValidationContext::validatorsAt(std::uint64_t height) const {
-  if (!height || height > nextHeight() ||
-      (height == nextHeight() && !m_headers.empty() &&
-       m_headers.back().header.nextProtocolVersion != Encoding::kVersion)) {
+void V1ValidationContext::appendFinalized(Finalized entry) {
+  check(entry.header.height == nextHeight() && !entry.order.empty() &&
+            entry.order.size() <= Codec::MAX_VALIDATORS, "HEADER_HISTORY");
+  serialization::CanonicalWriter writer;
+  writer.writeBytes(Codec::encodeHeader(entry.header));
+  writer.writeHash(crypto::Hash256(entry.certificate));
+  writer.writeUInt64(entry.pendingHeight);
+  writer.writeHash(crypto::Hash256(entry.pendingRules));
+  writer.writeUInt32(static_cast<std::uint32_t>(entry.order.size()));
+  for (const auto rank : entry.order) {
+    writer.writeUInt16(rank);
+  }
+  const auto slot = m_headers.size() % kHeaderWindow;
+  auto cached = std::make_shared<const Finalized>(std::move(entry));
+  m_headers.append(writer.bytes());
+  m_recentHeaders[slot] = std::move(cached);
+}
+
+std::shared_ptr<const Chain::Finalized>
+V1ValidationContext::finalizedAt(std::uint64_t height) const {
+  if (height == 0 || height >= nextHeight()) {
     return nullptr;
   }
-  const auto it = m_sets.find(epoch(height));
-  return it == m_sets.end() ? nullptr : &it->second;
+  const auto &cached = m_recentHeaders[(height - 1) % kHeaderWindow];
+  if (cached && cached->header.height == height) {
+    return cached;
+  }
+  // Old queries cannot displace the recent window used by admission. Recheck
+  // the position and network in addition to scratch-file integrity.
+  serialization::CanonicalReader reader(m_headers.at(height - 1),
+      Encoding::maxObjectBytes(Encoding::Kind::HEADER));
+  auto entry = std::make_shared<Finalized>();
+  entry->header = Codec::decodeHeader(reader.readBytes());
+  check(entry->header.height == height && entry->header.chainId == chainId() &&
+            entry->header.genesisHash == m_hash &&
+            entry->header.ruleSetHash == m_genesis.ruleSetHash, "HEADER_HISTORY");
+  entry->certificate = reader.readHash().bytes();
+  entry->pendingHeight = reader.readUInt64();
+  entry->pendingRules = reader.readHash().bytes();
+  const auto count = reader.readCount(2);
+  check(count && count <= Codec::MAX_VALIDATORS, "PROPOSER_HISTORY");
+  std::vector<bool> seen(count);
+  entry->order.reserve(count);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const auto rank = reader.readUInt16();
+    check(rank < count && !seen[rank], "PROPOSER_HISTORY");
+    seen[rank] = true;
+    entry->order.push_back(rank);
+  }
+  reader.requireFullyConsumed();
+  return entry;
+}
+
+std::shared_ptr<const Codec::Header>
+V1ValidationContext::finalizedHeader(std::uint64_t height) const {
+  const auto entry = finalizedAt(height);
+  if (!entry) {
+    return nullptr;
+  }
+  return {entry, &entry->header};
+}
+
+Chain::Execution::SetHandle V1ValidationContext::setForEpoch(std::uint64_t index) const {
+  if (index >= m_sets.size()) {
+    return nullptr;
+  }
+  if (const auto cached = m_setCache.get(index)) {
+    return *cached;
+  }
+  auto result = std::make_shared<const Codec::ValidatorSet>(
+      Codec::decodeValidatorSet(m_sets.at(index)));
+  m_setCache.put(index, result);
+  return result;
+}
+
+Chain::Execution::HistoryView V1ValidationContext::validatorHistory() const {
+  return Execution::HistoryView([this](std::uint64_t index) {
+    return setForEpoch(index);
+  });
+}
+
+Chain::Execution::SetHandle V1ValidationContext::validatorsAt(std::uint64_t height) const {
+  if (!height || height > nextHeight() ||
+      (height == nextHeight() && height > 1 &&
+       finalizedAt(height - 1)->header.nextProtocolVersion != Encoding::kVersion)) {
+    return nullptr;
+  }
+  return setForEpoch(epoch(height));
 }
 
 V1ValidationContext::Admission V1ValidationContext::selectValidator() const {
   // Dispatch by the previously executed schedule, never by an incoming prefix.
   // No fallback to ADR 0016 or to V1 at a successor's activation height.
   const auto height = nextHeight();
-  const auto *set = validatorsAt(height);
+  const auto set = validatorsAt(height);
   check(!m_storageFailed && set && *set == m_state.active, "UNSUPPORTED_RULES");
   Admission::Context c;
   c.chainId = chainId();
@@ -79,10 +163,12 @@ V1ValidationContext::Admission V1ValidationContext::selectValidator() const {
   c.validators = *set;
   c.parameters = m_state.parametersAt(epoch(height));
   c.schedule = m_state.schedule;
-  if (const auto *parent = finalizedHeader(height - 1)) {
+  if (const auto parent = finalizedHeader(height - 1)) {
     check(parent->stateRoot == m_root, "PARENT_STATE");
     c.parent = *parent;
-    c.parentValidators = m_sets.at(epoch(height - 1));
+    const auto previous = validatorsAt(height - 1);
+    check(previous != nullptr, "SET_HISTORY");
+    c.parentValidators = *previous;
   }
   auto validator = Admission::create(std::move(c));
   check(validator.has_value(), "UNSUPPORTED_RULES");
@@ -91,28 +177,28 @@ V1ValidationContext::Admission V1ValidationContext::selectValidator() const {
 
 bool V1ValidationContext::verifySnapshot(const Codec::StateSnapshot &page) const {
   return accepts([&] {
-    const auto *header = finalizedHeader(page.header.height);
+    const auto header = finalizedHeader(page.header.height);
     check(header && *header == page.header, "SNAPSHOT_ANCHOR");
     (void)Codec::encodeStateSnapshot(page);
   });
 }
 
 bool V1ValidationContext::verifyStatus(const Codec::StatusMessage &s) const {
-  const auto *h = finalizedHeader(s.height);
-  if (!h) {
+  const auto entry = finalizedAt(s.height);
+  if (!entry) {
     return false;
   }
-  const auto &entry = m_headers.at(s.height - 1);
-  return s.blockId == Codec::hashHeader(*h) && s.qcHash == entry.certificate &&
-         s.setRoot == h->validatorSetRoot && s.protocolVersion == h->protocolVersion &&
-         s.ruleSetHash == h->ruleSetHash && s.nextActivationHeight == entry.pendingHeight &&
-         s.nextProtocolVersion == (entry.pendingHeight ? 2 : h->protocolVersion) &&
-         s.nextRuleSetHash == (entry.pendingHeight ? entry.pendingRules : h->ruleSetHash);
+  const auto &h = entry->header;
+  return s.blockId == Codec::hashHeader(h) && s.qcHash == entry->certificate &&
+         s.setRoot == h.validatorSetRoot && s.protocolVersion == h.protocolVersion &&
+         s.ruleSetHash == h.ruleSetHash && s.nextActivationHeight == entry->pendingHeight &&
+         s.nextProtocolVersion == (entry->pendingHeight ? 2 : h.protocolVersion) &&
+         s.nextRuleSetHash == (entry->pendingHeight ? entry->pendingRules : h.ruleSetHash);
 }
 
 bool V1ValidationContext::verifyTransaction(const Codec::Transaction &tx) const {
   return accepts([&] {
-    const auto *parent = finalizedHeader(nextHeight() - 1);
+    const auto parent = finalizedHeader(nextHeight() - 1);
     Codec::Header h;
     h.height = nextHeight();
     h.chainId = chainId();
@@ -122,7 +208,7 @@ bool V1ValidationContext::verifyTransaction(const Codec::Transaction &tx) const 
     check(!m_storageFailed && validatorsAt(h.height) &&
               !__builtin_add_overflow(start, m_genesis.parameters.targetBlockSeconds, &h.time),
           "TX_CONTEXT");
-    Execution::previewTransaction(m_state, m_sets, m_genesis, h, tx);
+    Execution::previewTransaction(m_state, validatorHistory(), m_genesis, h, tx);
   });
 }
 
@@ -130,8 +216,13 @@ Chain::Execution::Offense V1ValidationContext::authenticate(
     const Codec::Evidence &proof, std::int64_t now) const {
   const auto wire = Codec::encodeEvidence(proof);
   const auto id = Codec::hashEvidence(proof);
+  // The codec borrows raw pointers for this verification only.
+  std::vector<Execution::SetHandle> pinned;
   check(!m_state.evidence.contains(id) &&
-            Codec::verifyObjectSignatures(wire, [this](auto h) { return validatorsAt(h); }),
+            Codec::verifyObjectSignatures(wire, [&](auto h) {
+              pinned.push_back(validatorsAt(h));
+              return pinned.back().get();
+            }),
         "EVIDENCE_AUTH");
   Execution::Offense offense{id, {}, 0, proof.kind};
   if (proof.kind == 1) {
@@ -143,14 +234,16 @@ Chain::Execution::Offense V1ValidationContext::authenticate(
     for (const auto *object : {&proof.firstSignedObject, &proof.secondSignedObject}) {
       const auto p = Codec::decodeSignedProposalHeader(*object);
       const auto &h = p.header;
-      const auto *canonical = finalizedHeader(h.height);
-      check(canonical && h.chainId == chainId() && h.genesisHash == m_hash &&
-                h.ruleSetHash == canonical->ruleSetHash && h.parentId == canonical->parentId &&
-                h.validatorSetRoot == canonical->validatorSetRoot &&
-                h.parameterRoot == canonical->parameterRoot, "EVIDENCE_PARENT");
-      const auto &order = m_headers.at(h.height - 1).order;
+      const auto entry = finalizedAt(h.height);
+      check(entry && h.chainId == chainId() && h.genesisHash == m_hash &&
+                h.ruleSetHash == entry->header.ruleSetHash && h.parentId == entry->header.parentId &&
+                h.validatorSetRoot == entry->header.validatorSetRoot &&
+                h.parameterRoot == entry->header.parameterRoot, "EVIDENCE_PARENT");
+      const auto &order = entry->order;
       check(!order.empty(), "EVIDENCE_AGE");
-      const auto &members = m_sets.at(epoch(h.height)).entries;
+      const auto electorate = validatorsAt(h.height);
+      check(electorate != nullptr, "SET_HISTORY");
+      const auto &members = electorate->entries;
       const auto authorized = [&](std::uint64_t round) {
         return members.at(order.at(round % order.size())).validatorId;
       };
@@ -162,7 +255,7 @@ Chain::Execution::Offense V1ValidationContext::authenticate(
   }
   check(finalizedHeader(offense.height) != nullptr, "EVIDENCE_HEIGHT");
   const auto start = offense.height == 1 ? m_genesis.genesisTime :
-                     m_headers.at(offense.height - 2).header.time;
+                     finalizedAt(offense.height - 1)->header.time;
   check(start > 0 && now >= start &&
             static_cast<std::uint64_t>(now - start) <= m_genesis.parameters.evidenceMaxAgeSeconds,
         "EVIDENCE_AGE");
@@ -171,10 +264,10 @@ Chain::Execution::Offense V1ValidationContext::authenticate(
 
 bool V1ValidationContext::verifyEvidence(const Codec::Evidence &proof) const {
   return accepts([&] {
-    check(validatorsAt(nextHeight()) && !m_headers.empty(), "EVIDENCE_HISTORY");
+    check(validatorsAt(nextHeight()) && m_headers.size() != 0, "EVIDENCE_HISTORY");
     // Earliest possible inclusion. Check again with the actual QC-derived time.
     std::int64_t earliest = 0;
-    check(!__builtin_add_overflow(m_headers.back().header.time,
+    check(!__builtin_add_overflow(finalizedAt(nextHeight() - 1)->header.time,
                                   m_genesis.parameters.targetBlockSeconds, &earliest),
           "B_TIME");
     (void)authenticate(proof, earliest);
@@ -183,7 +276,7 @@ bool V1ValidationContext::verifyEvidence(const Codec::Evidence &proof) const {
 
 std::uint64_t V1ValidationContext::nextPrice() const {
   auto price = m_state.parametersAt(epoch(nextHeight())).feePerUnit;
-  if (const auto *parent = finalizedHeader(nextHeight() - 1)) {
+  if (const auto parent = finalizedHeader(nextHeight() - 1)) {
     price = Meter::nextBaseFee(parent->baseFeePerUnit, parent->resourceUnits,
         m_state.parametersAt(epoch(parent->height)).maxBlockUnits, price).value();
   }
@@ -199,7 +292,7 @@ Chain::Execution::Result V1ValidationContext::execute(
   for (const auto &proof : p.body.evidence) {
     offenses.push_back(authenticate(proof, admission.time));
   }
-  auto result = Execution::run(m_state, m_sets, m_genesis, h, p.body,
+  auto result = Execution::run(m_state, validatorHistory(), m_genesis, h, p.body,
                                admission.parentSigners, offenses);
   const auto next = result.state.upgrades.find(Execution::add(h.height, 1));
   const bool activate = next != result.state.upgrades.end() && next->second.status == 1;
@@ -253,30 +346,12 @@ void V1ValidationContext::apply(Validated validated) {
   // A boundary block is certified by the old set. Retain it for parent
   // certificates and evidence when the next height starts a new epoch.
   if (epoch(header.height) != epoch(header.height + 1)) {
-    check(m_sets.emplace(epoch(header.height + 1), next.active).second, "SET_HISTORY");
+    check(m_sets.size() == epoch(header.height + 1), "SET_HISTORY");
+    m_sets.append(Codec::encodeValidatorSet(next.active));
   }
-  m_headers.push_back(std::move(entry));
+  appendFinalized(std::move(entry));
   m_state = std::move(next);
   m_root = header.stateRoot;
-}
-
-void V1ValidationContext::discardExpiredOrders() noexcept {
-  // Only signed-proposal evidence needs historical proposer permutations.
-  // Valid block times increase. Keep the inclusive age boundary, and never
-  // discard orders while a batch can still roll back to an earlier time.
-  if (m_headers.empty()) {
-    return;
-  }
-  const auto now = m_headers.back().header.time;
-  while (m_firstOrder < m_headers.size()) {
-    const auto start = m_firstOrder == 0 ? m_genesis.genesisTime
-                                         : m_headers[m_firstOrder - 1].header.time;
-    if (now <= start || static_cast<std::uint64_t>(now - start) <=
-                            m_genesis.parameters.evidenceMaxAgeSeconds) {
-      break;
-    }
-    std::vector<std::uint16_t>().swap(m_headers[m_firstOrder++].order);
-  }
 }
 
 } // namespace nodo::node

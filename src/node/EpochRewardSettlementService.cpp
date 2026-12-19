@@ -189,6 +189,11 @@ EpochRewardSettlement EpochRewardSettlementService::buildFromFinalizedHistory(
         runtime.blockchain(), runtime.validatorSetHistory(),
         runtime.finalizationRegistry(), candidateTimestamp
     );
+    const std::optional<core::Block> endBlockOpt =
+        runtime.blockchain().blockByHeight(endBlock);
+    if (!endBlockOpt.has_value()) {
+        throw std::logic_error("Epoch end block is missing from blockchain.");
+    }
     const economics::EpochRewardDistribution distribution =
         economics::EpochRewardDistributor::distribute(
             epoch, startBlock, endBlock,
@@ -196,7 +201,7 @@ EpochRewardSettlement EpochRewardSettlementService::buildFromFinalizedHistory(
             participation.targetWorkWeight(),
             economics::EpochEmissionPolicy::developmentDefaultPolicy(),
             participation.workRecords(), participation.scoreRecords(),
-            runtime.blockchain().blocks().at(endBlock).hash(),
+            endBlockOpt->hash(),
             candidateTimestamp
         );
 

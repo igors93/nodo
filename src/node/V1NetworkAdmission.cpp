@@ -219,7 +219,7 @@ bool V1NetworkAdmission::manifest(const Codec::SnapshotManifestMessage &m) {
       m_snapshot->requestId != m.requestId) {
     return false;
   }
-  const auto *header = m_chain.finalizedHeader(m_snapshot->height);
+  const auto header = m_chain.finalizedHeader(m_snapshot->height);
   if (!header || *header != m.header) {
     return false;
   }
@@ -304,7 +304,7 @@ bool V1NetworkAdmission::dispatch(const Codec::NetworkEnvelope &env,
     return m_chain.verifyProposal(env.payloadBytes);
   case 9: {
     const auto &vote = std::get<Codec::VoteMessage>(payload).vote;
-    const auto *set = m_chain.validatorsAt(vote.height);
+    const auto set = m_chain.validatorsAt(vote.height);
     return sameNetwork(m_chain, vote) && set &&
            std::any_of(set->entries.begin(), set->entries.end(),
                        [&](const auto &v) {
@@ -314,7 +314,7 @@ bool V1NetworkAdmission::dispatch(const Codec::NetworkEnvelope &env,
   }
   case 10: {
     const auto &qc = std::get<Codec::QcMessage>(payload).qc;
-    const auto *set = m_chain.validatorsAt(qc.height);
+    const auto set = m_chain.validatorsAt(qc.height);
     return sameNetwork(m_chain, qc) && set &&
            Codec::verifyQuorumCertificate(qc, *set);
   }
@@ -347,8 +347,8 @@ bool V1NetworkAdmission::dispatch(const Codec::NetworkEnvelope &env,
   }
   case 14: {
     const auto &m = std::get<Codec::CheckpointMessage>(payload);
-    const auto *header = m_chain.finalizedHeader(m.header.height);
-    const auto *set = m_chain.validatorsAt(m.header.height);
+    const auto header = m_chain.finalizedHeader(m.header.height);
+    const auto set = m_chain.validatorsAt(m.header.height);
     // The codec already binds the PRECOMMIT tuple to the supplied header.
     // A valid signature under the supplied set alone conveys no authority.
     return header && *header == m.header && set && *set == m.validators &&

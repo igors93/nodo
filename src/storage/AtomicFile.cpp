@@ -1,4 +1,5 @@
 #include "storage/AtomicFile.hpp"
+#include "FileReplacement.hpp"
 
 #include <cerrno>
 #include <chrono>
@@ -90,6 +91,7 @@ void AtomicFile::writeTextFile(const std::filesystem::path &path,
       output.write(contents.data(),
                    static_cast<std::streamsize>(contents.size()));
       output.flush();
+      output.close();
 
       if (!output) {
         throw std::runtime_error("Unable to write temporary file: " +
@@ -102,14 +104,7 @@ void AtomicFile::writeTextFile(const std::filesystem::path &path,
 #endif
     }
 
-    std::error_code renameError;
-
-    std::filesystem::rename(temporaryPath, path, renameError);
-
-    if (renameError) {
-      throw std::runtime_error("Atomic file replacement failed: " +
-                               renameError.message());
-    }
+    detail::replaceFile(temporaryPath, path);
 
 #if defined(__unix__) || defined(__APPLE__)
     {

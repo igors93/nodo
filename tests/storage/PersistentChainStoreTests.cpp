@@ -1,0 +1,437 @@
+#include "consensus/BlockFinalizer.hpp"
+#include "consensus/QuorumCertificate.hpp"
+#include "consensus/ValidatorVoteBuilder.hpp"
+#include "core/Block.hpp"
+#include "core/ValidatorRegistry.hpp"
+#include "crypto/AddressDerivation.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
+#include "crypto/CryptoPolicy.hpp"
+#include "crypto/KeyPair.hpp"
+#include "crypto/Signer.hpp"
+#include "economics/MintRecord.hpp"
+#include "economics/SupplyDelta.hpp"
+#include "storage/PersistentChainStore.hpp"
+
+#include <array>
+#include <cassert>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nodo;
+
+template <class Action>
+void expectFailure(Action action) {
+  bool failed = false;
+  try {
+    action();
+  } catch (const std::exception &) {
+    failed = true;
+  }
+  assert(failed);
+}
+
+std::filesystem::path makeTempStoreDir(const std::string &tag) {
+  const auto suffix =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto dir = std::filesystem::temp_directory_path() /
+                   ("nodo-persistent-chain-store-test-" + tag + "-" +
+                    std::to_string(suffix));
+  std::filesystem::create_directories(dir);
+  return dir;
+}
+
+core::Block makeChainBlock(std::uint64_t height,
+                           const crypto::Hash256 &parentHash,
+                           std::int64_t timestamp) {
+  const crypto::Hash256 stateRoot =
+      crypto::sha256("state-root-" + std::to_string(height));
+  const crypto::Hash256 receiptsRoot =
+      crypto::sha256("receipts-root-" + std::to_string(height));
+  const economics::MintRecord mint(
+      crypto::sha256("mint-" + std::to_string(height)),
+      crypto::sha256("auth-" + std::to_string(height)),
+      "validator-1",
+      utils::Amount::fromRawUnits(100),
+      economics::MintReason::GENESIS_ALLOCATION,
+      1,
+      height,
+      crypto::sha256("src-" + std::to_string(height)),
+      timestamp);
+  const std::vector<core::LedgerRecord> records = {
+      core::LedgerRecord::fromMintRecord(mint, timestamp)};
+  if (height == 0) {
+    return core::Block::createGenesisBlock(records, timestamp, stateRoot);
+  }
+  return core::Block(height, core::BlockParent::block(parentHash), records,
+                     timestamp, stateRoot, receiptsRoot);
+}
+
+void testBlocksHeightAndHashIndexWithResizeAndReopen() {
+  const auto dir = makeTempStoreDir("blocks-resize");
+  constexpr std::uint64_t kCount = 2600; // Forces hash table resize 4096 -> 8192
+  std::vector<crypto::Hash256> hashes;
+  hashes.reserve(kCount);
+
+  {
+    storage::PersistentChainStore store(dir, /*durableSync=*/false);
+    crypto::Hash256 parentHash = crypto::Hash256::zero();
+    std::vector<core::Block> batch;
+    batch.reserve(128);
+    for (std::uint64_t h = 0; h < kCount; ++h) {
+      const core::Block block =
+          makeChainBlock(h, parentHash, 1700000000 + static_cast<std::int64_t>(h));
+      hashes.push_back(block.hash());
+      parentHash = block.hash();
+      batch.push_back(block);
+      if (batch.size() == 128 || h + 1 == kCount) {
+        store.putBlocks(batch);
+        batch.clear();
+      }
+    }
+    store.setDurableSync(true);
+    store.sync();
+    assert(store.storedBlockCount() == kCount);
+    assert(store.highestStoredBlockHeight() == kCount - 1);
+    assert(store.blockHashIndexBucketCount() >= 8192);
+  }
+
+  // Reopen fresh instance and verify O(1) height and hash lookups across range.
+  {
+    storage::PersistentChainStore reopened(dir);
+    assert(reopened.storedBlockCount() == kCount);
+    assert(reopened.highestStoredBlockHeight() == kCount - 1);
+    assert(reopened.blockHashIndexBucketCount() >= 8192);
+
+    for (std::uint64_t h : std::array<std::uint64_t, 7>{
+             0, 1, 17, 511, 1299, 2048, kCount - 1}) {
+      const auto byHeight = reopened.loadBlockByHeight(h);
+      assert(byHeight.has_value());
+      assert(byHeight->index() == h);
+      assert(byHeight->hash() == hashes[h]);
+
+      const auto foundHeight = reopened.findBlockHeightByHash(hashes[h]);
+      assert(foundHeight.has_value() && *foundHeight == h);
+    }
+
+    // Absent hash and out-of-range height return nullopt.
+    assert(!reopened.loadBlockByHeight(kCount).has_value());
+    assert(!reopened.findBlockHeightByHash(crypto::sha256("missing")).has_value());
+
+    // Idempotent put succeeds; conflicting block at existing height throws.
+    const auto b10 = reopened.loadBlockByHeight(10);
+    assert(b10.has_value());
+    reopened.putBlock(*b10);
+    expectFailure([&] {
+      reopened.putBlock(core::Block::createSnapshotBase(10, b10->hash(), *b10->stateRoot()));
+    });
+    expectFailure([&] {
+      reopened.putBlock(core::Block::createSnapshotBase(kCount, b10->hash(), *b10->stateRoot()));
+    });
+    assert(reopened.storedBlockCount() == kCount);
+
+    const core::Block conflicting =
+        makeChainBlock(10, hashes[9], 1800000000);
+    assert(conflicting.hash() != hashes[10]);
+    bool threwConflict = false;
+    try {
+      reopened.putBlock(conflicting);
+    } catch (const std::runtime_error &) {
+      threwConflict = true;
+    }
+    assert(threwConflict);
+
+    // Truncate after height 100 and verify hash index purges truncated blocks.
+    reopened.truncateBlocksAfterHeight(100);
+    assert(reopened.storedBlockCount() == 101);
+    assert(reopened.highestStoredBlockHeight() == 100);
+    assert(reopened.loadBlockByHeight(100).has_value());
+    assert(!reopened.loadBlockByHeight(101).has_value());
+    assert(reopened.findBlockHeightByHash(hashes[100]) == 100);
+    assert(!reopened.findBlockHeightByHash(hashes[101]).has_value());
+    assert(!reopened.findBlockHeightByHash(hashes[kCount - 1]).has_value());
+  }
+
+  std::filesystem::remove_all(dir);
+}
+
+void testCorruptionDetection() {
+  const auto dir = makeTempStoreDir("corruption");
+  {
+    storage::PersistentChainStore store(dir);
+    const core::Block genesis = makeChainBlock(0, crypto::Hash256::zero(), 1700000000);
+    const core::Block b1 = makeChainBlock(1, genesis.hash(), 1700000005);
+    store.putBlocks({genesis, b1});
+  }
+
+  // Flip a byte at the end of blocks.dat (inside block 1 payload).
+  {
+    const auto dataPath = dir / "blocks.dat";
+    std::fstream f(dataPath, std::ios::in | std::ios::out | std::ios::binary);
+    assert(f.good());
+    f.seekg(-1, std::ios::end);
+    char byte = 0;
+    f.read(&byte, 1);
+    byte ^= 0x55;
+    f.seekp(-1, std::ios::end);
+    f.write(&byte, 1);
+    f.flush();
+  }
+
+  {
+    storage::PersistentChainStore reopened(dir);
+    // Block 0 is still intact.
+    assert(reopened.loadBlockByHeight(0).has_value());
+    // Block 1 fails SHA-256 verification.
+    bool threwCorrupt = false;
+    try {
+      (void)reopened.loadBlockByHeight(1);
+    } catch (const std::runtime_error &) {
+      threwCorrupt = true;
+    }
+    assert(threwCorrupt);
+    const auto genesis = makeChainBlock(0, crypto::Hash256::zero(), 1700000000);
+    const auto b1 = makeChainBlock(1, genesis.hash(), 1700000005);
+    expectFailure([&] { reopened.putBlock(b1); });
+  }
+
+  std::filesystem::remove_all(dir);
+}
+
+void testInterruptedWriteAndInvalidIndexes() {
+  const auto dir = makeTempStoreDir("interrupted");
+  const auto genesis = makeChainBlock(0, crypto::Hash256::zero(), 1700000000);
+  const auto b1 = makeChainBlock(1, genesis.hash(), 1700000005);
+  const auto data = dir / "blocks.dat";
+  const auto heights = dir / "blocks.hidx";
+  const auto hashes = dir / "blocks.hashidx";
+  const auto roots = dir / "stateroots.hidx";
+  {
+    storage::PersistentChainStore store(dir, false);
+    store.putBlocks({genesis, b1});
+    store.putStateRoot(0, *genesis.stateRoot());
+    store.putStateRoot(1, *b1.stateRoot());
+    store.sync();
+  }
+  const auto expectedData = std::filesystem::file_size(data);
+  const auto expectedIndex = std::filesystem::file_size(heights);
+  {
+    std::ofstream(data, std::ios::binary | std::ios::app) << "partial data";
+    std::ofstream(heights, std::ios::binary | std::ios::app) << "partial slot";
+    // A zeroed bucket array with an intact header must be rebuilt.
+    const auto bytes = std::filesystem::file_size(hashes);
+    std::filesystem::resize_file(hashes, 32);
+    std::filesystem::resize_file(hashes, bytes);
+  }
+  {
+    storage::PersistentChainStore store(dir);
+    assert(std::filesystem::file_size(data) == expectedData);
+    assert(std::filesystem::file_size(heights) == expectedIndex);
+    assert(store.findBlockHeightByHash(genesis.hash()) == 0);
+    assert(store.findBlockHeightByHash(b1.hash()) == 1);
+    assert(store.storedBlockCount() == 2);
+    // Multiplication by the slot width would wrap these lookups to height 0.
+    constexpr auto large = std::uint64_t{1} << 62;
+    assert(!store.loadStateRoot(large));
+    assert(!store.loadBlockByHeight(large));
+    expectFailure([&] { store.putStateRoot(large, *b1.stateRoot()); });
+    assert(store.loadStateRoot(0) == genesis.stateRoot());
+    store.recoverToCommittedHeight(std::numeric_limits<std::uint64_t>::max());
+    assert(store.storedStateRootCount() == 2);
+    assert(store.loadStateRoot(1) == b1.stateRoot());
+  }
+  // An occupied slot with a damaged presence flag is never a writable hole.
+  {
+    std::fstream index(roots, std::ios::binary | std::ios::in | std::ios::out);
+    index.seekp(24);
+    index.put(0);
+  }
+  expectFailure([&] { storage::PersistentChainStore invalid(dir); });
+  assert(std::filesystem::file_size(data) == expectedData);
+  std::filesystem::remove_all(dir);
+}
+
+void testFinalityValidatorSetsStateRootsSupplyAndRecovery() {
+  const auto dir = makeTempStoreDir("all-tables");
+  const crypto::Bls12381SignatureProvider provider;
+  const crypto::CryptoPolicy policy = crypto::CryptoPolicy::developmentPolicy();
+  const auto valKey =
+      crypto::KeyPair::createDeterministicBls12381KeyPair("store-test-val");
+  const crypto::Signer signer(valKey, provider);
+
+  std::vector<crypto::Hash256> roots;
+  {
+    storage::PersistentChainStore store(dir, /*durableSync=*/false);
+    const core::Block genesis = makeChainBlock(0, crypto::Hash256::zero(), 1700000000);
+    store.putBlock(genesis);
+
+    const std::string valAddr =
+        crypto::AddressDerivation::deriveFromPublicKey(valKey.publicKey()).value();
+    auto makeValReg = [&](std::uint64_t stake, const std::string &meta) {
+      core::ValidatorRegistrationRecord rec(valAddr, valKey, 1, meta, 1700000000);
+      core::ValidatorRegistryEntry entry(
+          rec, core::ValidatorRegistrationStatus::ACTIVE, 1700000000, stake, 0,
+          0, valAddr);
+      core::ValidatorRegistry reg;
+      assert(reg.restoreEntry(entry));
+      return reg;
+    };
+
+    // Insert a middle epoch last to exercise crash-safe index backfilling.
+    for (std::uint64_t epoch = 0; epoch < 120; ++epoch) {
+      if (epoch == 55) {
+        continue;
+      }
+      core::ValidatorRegistry reg =
+          makeValReg(1000000 + epoch * 1000, "v-" + std::to_string(epoch));
+      store.putValidatorSetChange(epoch * 100 + 1, reg);
+    }
+    store.putValidatorSetChange(5501, makeValReg(1000000 + 55 * 1000, "v-55"));
+
+    core::ValidatorRegistry activeSet = makeValReg(1000000, "v-0");
+
+    crypto::Hash256 parent = genesis.hash();
+    utils::Amount supply = utils::Amount::fromRawUnits(100000000);
+    for (std::uint64_t h = 1; h <= 40; ++h) {
+      const core::Block b =
+          makeChainBlock(h, parent, 1700000000 + static_cast<std::int64_t>(h) * 5);
+      parent = b.hash();
+      store.putBlock(b);
+      const auto vote = consensus::ValidatorVoteBuilder::buildPrecommit(
+          activeSet, b, 1, b.timestamp() + 1, signer);
+      const auto qc = consensus::QuorumCertificateBuilder::buildFromVotes(
+          h, b.hash(), b.previousHash(), 1, {vote}, activeSet, policy, provider,
+          2, 3);
+      assert(qc.certified());
+      const consensus::FinalizedBlockRecord rec(h, b.hash(), b.previousHash(),
+                                                1, b.timestamp() + 2,
+                                                qc.certificate());
+      store.putFinalizationRecord(rec);
+      store.putStateRoot(h, *b.stateRoot());
+      if (h == 1) {
+        store.putFinalizationRecord(rec);
+        store.putStateRoot(h, *b.stateRoot());
+        const consensus::FinalizedBlockRecord conflicting(
+            h, b.hash(), b.previousHash(), 1, b.timestamp() + 3, qc.certificate());
+        expectFailure([&] { store.putFinalizationRecord(conflicting); });
+        expectFailure([&] { store.putStateRoot(h, crypto::sha256("other")); });
+        assert(store.loadFinalizationRecord(h)->encode() == rec.encode());
+        assert(store.loadStateRoot(h) == b.stateRoot());
+      }
+      roots.push_back(*b.stateRoot());
+      store.putSupplyDelta(
+          economics::SupplyDelta::noOp(h, b.hash(), 0, supply));
+    }
+    store.setDurableSync(true);
+    store.sync();
+  }
+
+  // Reopen, verify binary search on validator sets, streaming supply deltas,
+  // and crash recovery truncation to height 20.
+  {
+    storage::PersistentChainStore reopened(dir);
+    assert(reopened.storedBlockCount() == 41);
+    assert(reopened.storedFinalizationRecordCount() == 40);
+    assert(reopened.highestStoredFinalizationHeight() == 40);
+    assert(reopened.storedValidatorSetChangeCount() == 120);
+    assert(reopened.storedStateRootCount() == 40);
+    assert(reopened.storedSupplyDeltaCount() == 40);
+
+    assert(reopened.findFloorValidatorSetChangeHeight(1) == 1);
+    assert(reopened.findFloorValidatorSetChangeHeight(100) == 1);
+    assert(reopened.findFloorValidatorSetChangeHeight(101) == 101);
+    assert(reopened.findFloorValidatorSetChangeHeight(5550) == 5501);
+    assert(reopened.findNextValidatorSetChangeHeight(5501) == 5601);
+    const auto set5501 = reopened.loadValidatorSetChange(5501);
+    assert(set5501.has_value());
+    assert(set5501->totalConsensusWeight() ==
+           core::ValidatorRegistry::consensusWeightFromStake(1000000 +
+                                                             55 * 1000));
+
+    std::uint64_t streamed = 0;
+    reopened.forEachSupplyDelta([&](const economics::SupplyDelta &delta) {
+      ++streamed;
+      assert(delta.blockHeight() == streamed);
+      assert(reopened.loadSupplyDelta(streamed)->encode() == delta.encode());
+      return true;
+    });
+    assert(streamed == 40);
+    assert(!reopened.forEachSupplyDelta([](const auto &) { return false; }));
+    expectFailure([&] {
+      reopened.forEachSupplyDelta([](const auto &) -> bool {
+        throw std::runtime_error("stop the scan");
+      });
+    });
+    assert(reopened.loadSupplyDelta(1));
+    constexpr auto large = (std::uint64_t{1} << 62) + 1;
+    assert(!reopened.loadFinalizationRecord(large));
+    assert(!reopened.hasFinalizationRecord(large));
+    assert(!reopened.loadSupplyDelta(large));
+
+    // Recover back to committed height 20.
+    const auto oldBlocks = std::filesystem::file_size(dir / "blocks.dat");
+    const auto oldFinality = std::filesystem::file_size(dir / "finality.dat");
+    const auto oldSupply = std::filesystem::file_size(dir / "supply.dat");
+    const auto oldSets = std::filesystem::file_size(dir / "valsets.dat");
+    reopened.recoverToCommittedHeight(20);
+    assert(std::filesystem::file_size(dir / "blocks.dat") < oldBlocks);
+    assert(std::filesystem::file_size(dir / "finality.dat") < oldFinality);
+    assert(std::filesystem::file_size(dir / "supply.dat") < oldSupply);
+    assert(std::filesystem::file_size(dir / "valsets.dat") < oldSets);
+    assert(reopened.loadFinalizationRecord(20)->blockIndex() == 20);
+    assert(reopened.loadSupplyDelta(20)->blockHeight() == 20);
+    assert(reopened.loadValidatorSetChange(1));
+    assert(reopened.storedBlockCount() == 21);
+    assert(reopened.highestStoredBlockHeight() == 20);
+    assert(reopened.storedFinalizationRecordCount() == 20);
+    assert(reopened.highestStoredFinalizationHeight() == 20);
+    assert(reopened.storedStateRootCount() == 20);
+    assert(reopened.storedSupplyDeltaCount() == 20);
+    assert(reopened.storedValidatorSetChangeCount() == 1); // Only height 1 <= 21
+    assert(reopened.loadStateRoot(20) == roots[19]);
+    assert(!reopened.loadStateRoot(21).has_value());
+    assert(!reopened.loadFinalizationRecord(21).has_value());
+    assert(!reopened.loadSupplyDelta(21).has_value());
+  }
+
+  // Verify snapshot-base block round-trip.
+  {
+    storage::PersistentChainStore store(dir);
+    store.clearAll();
+    const core::Block snap = core::Block::createSnapshotBase(
+        500, crypto::sha256("snap-hash"), crypto::sha256("snap-state"));
+    store.putBlock(snap);
+    store.putBlock(snap);
+    expectFailure([&] {
+      store.putBlock(core::Block::createSnapshotBase(500, snap.hash(), crypto::sha256("other")));
+    });
+    const auto loaded = store.loadBlockByHeight(500);
+    assert(loaded.has_value());
+    assert(loaded->isSnapshotBase());
+    assert(loaded->index() == 500);
+    assert(loaded->hash() == snap.hash());
+    assert(loaded->stateRoot() == snap.stateRoot());
+    assert(store.findBlockHeightByHash(snap.hash()) == 500);
+  }
+
+  std::filesystem::remove_all(dir);
+}
+
+} // namespace
+
+int main() {
+  testBlocksHeightAndHashIndexWithResizeAndReopen();
+  testCorruptionDetection();
+  testInterruptedWriteAndInvalidIndexes();
+  testFinalityValidatorSetsStateRootsSupplyAndRecovery();
+  std::cout << "PersistentChainStoreTests passed.\n";
+  return 0;
+}

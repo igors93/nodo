@@ -1,0 +1,1985 @@
+#include "storage/PersistentChainStore.hpp"
+#include "FileReplacement.hpp"
+
+#include "serialization/CanonicalReader.hpp"
+#include "serialization/CanonicalWriter.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+namespace nodo::storage {
+
+namespace {
+
+constexpr std::uint64_t kNoBaseHeight = std::numeric_limits<std::uint64_t>::max();
+constexpr std::uint32_t kFormatVersion = 1;
+constexpr std::uint32_t kFlagPresent = 1;
+
+constexpr std::size_t kDataHeaderSize = 16;
+constexpr std::size_t kBaseIndexHeaderSize = 24;
+constexpr std::size_t kHashIndexHeaderSize = 32;
+
+constexpr std::size_t kBlockIndexSlotSize = 56;
+constexpr std::size_t kHashIndexSlotSize = 48;
+constexpr std::size_t kSimpleIndexSlotSize = 24;
+constexpr std::size_t kValSetIndexSlotSize = 32;
+constexpr std::size_t kStateRootIndexSlotSize = 48;
+
+constexpr std::uint64_t kInitialHashBuckets = 4096;
+constexpr std::size_t kMaxPayloadBytes = 64U * 1024U * 1024U;
+
+constexpr std::uint32_t kBlockFrameMagic = 0x4B4C424EU;    // "NBLK"
+constexpr std::uint32_t kFinalityFrameMagic = 0x4E49464EU; // "NFIN"
+constexpr std::uint32_t kValSetFrameMagic = 0x4C41564EU;   // "NVAL"
+constexpr std::uint32_t kSupplyFrameMagic = 0x5055534EU;   // "NSUP"
+
+constexpr std::uint32_t kBlockKindCanonical = 1;
+constexpr std::uint32_t kBlockKindSnapshotBase = 2;
+
+constexpr std::size_t kBlockFrameHeaderSize = 56;  // magic(4)+kind(4)+height(8)+size(4)+reserved(4)+sha256(32)
+constexpr std::size_t kCommonFrameHeaderSize = 48; // magic(4)+height(8)+size(4)+sha256(32)
+
+void putU32LE(std::uint8_t *dst, std::uint32_t v) noexcept {
+  dst[0] = static_cast<std::uint8_t>(v & 0xFFU);
+  dst[1] = static_cast<std::uint8_t>((v >> 8) & 0xFFU);
+  dst[2] = static_cast<std::uint8_t>((v >> 16) & 0xFFU);
+  dst[3] = static_cast<std::uint8_t>((v >> 24) & 0xFFU);
+}
+
+void putU64LE(std::uint8_t *dst, std::uint64_t v) noexcept {
+  for (std::size_t i = 0; i < 8; ++i) {
+    dst[i] = static_cast<std::uint8_t>((v >> (i * 8)) & 0xFFU);
+  }
+}
+
+std::uint32_t getU32LE(const std::uint8_t *src) noexcept {
+  return static_cast<std::uint32_t>(src[0]) |
+         (static_cast<std::uint32_t>(src[1]) << 8) |
+         (static_cast<std::uint32_t>(src[2]) << 16) |
+         (static_cast<std::uint32_t>(src[3]) << 24);
+}
+
+std::uint64_t getU64LE(const std::uint8_t *src) noexcept {
+  std::uint64_t v = 0;
+  for (std::size_t i = 0; i < 8; ++i) {
+    v |= static_cast<std::uint64_t>(src[i]) << (i * 8);
+  }
+  return v;
+}
+
+std::uint64_t fnv1a64(const std::uint8_t *data, std::size_t len,
+                      std::uint64_t seed = 14695981039346656037ULL) noexcept {
+  std::uint64_t hash = seed;
+  for (std::size_t i = 0; i < len; ++i) {
+    hash ^= static_cast<std::uint64_t>(data[i]);
+    hash *= 1099511628211ULL;
+  }
+  return hash;
+}
+
+void writeMagicHeader(std::uint8_t *buf, const char magic[8],
+                      std::uint32_t version = kFormatVersion) noexcept {
+  std::memcpy(buf, magic, 8);
+  putU32LE(buf + 8, version);
+  putU32LE(buf + 12, 0);
+}
+
+void verifyMagicHeader(const std::uint8_t *buf, const char magic[8],
+                       const char *fileLabel) {
+  if (std::memcmp(buf, magic, 8) != 0) {
+    throw std::runtime_error(std::string("Corrupt chain store header magic in ") +
+                             fileLabel);
+  }
+  if (getU32LE(buf + 8) != kFormatVersion) {
+    throw std::runtime_error(std::string("Unsupported chain store version in ") +
+                             fileLabel);
+  }
+}
+
+crypto::Hash256 readHashBytes(const std::uint8_t *src) {
+  crypto::Hash256::Bytes bytes{};
+  std::memcpy(bytes.data(), src, crypto::Hash256::SIZE);
+  return crypto::Hash256(bytes);
+}
+
+std::string encodeSnapshotBaseBlock(const core::Block &block) {
+  if (!block.stateRoot().has_value()) {
+    throw std::invalid_argument("Snapshot base block has no state root.");
+  }
+  serialization::CanonicalWriter writer;
+  writer.writeUInt64(block.index());
+  writer.writeHash(block.hash());
+  writer.writeHash(*block.stateRoot());
+  return writer.byteString();
+}
+
+core::Block decodeSnapshotBaseBlock(std::string_view bytes) {
+  serialization::CanonicalReader reader{std::string(bytes)};
+  const std::uint64_t height = reader.readUInt64();
+  const crypto::Hash256 hash = reader.readHash();
+  const crypto::Hash256 stateRoot = reader.readHash();
+  reader.requireFullyConsumed();
+  return core::Block::createSnapshotBase(height, hash, stateRoot);
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// BinaryFile RAII helper
+// ---------------------------------------------------------------------------
+
+PersistentChainStore::BinaryFile::~BinaryFile() { close(); }
+
+void PersistentChainStore::BinaryFile::setPath(
+    const std::filesystem::path &filePath) {
+  close();
+  path = filePath;
+}
+
+void PersistentChainStore::BinaryFile::openOrCreate(
+    const std::filesystem::path &filePath) {
+  close();
+  path = filePath;
+  if (!std::filesystem::exists(std::filesystem::symlink_status(path))) {
+#ifdef _WIN32
+    handle = _wfopen(path.c_str(), L"w+bx");
+#else
+    handle = std::fopen(path.c_str(), "w+bx");
+#endif
+  }
+  ensureOpen();
+}
+
+void PersistentChainStore::BinaryFile::ensureOpen() {
+  if (handle != nullptr) {
+    return;
+  }
+  if (path.empty()) {
+    throw std::runtime_error("Chain store file path is empty.");
+  }
+  if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path))) {
+    throw std::runtime_error("Missing or invalid chain store file: " + path.string());
+  }
+#ifdef _WIN32
+  handle = _wfopen(path.c_str(), L"r+b");
+#else
+  handle = std::fopen(path.c_str(), "r+b");
+#endif
+  if (handle == nullptr) {
+    throw std::runtime_error("Unable to open chain store file: " +
+                             path.string());
+  }
+}
+
+PersistentChainStore::ScopedClose::~ScopedClose() {
+  if (store != nullptr) {
+    store->closeAllHandlesLocked();
+  }
+}
+
+void PersistentChainStore::closeAllHandlesLocked() const {
+  m_blocksData.close();
+  m_blocksHeightIdx.close();
+  m_blocksHashIdx.close();
+  m_finalityData.close();
+  m_finalityIdx.close();
+  m_valsetsData.close();
+  m_valsetsIdx.close();
+  m_stateRootsIdx.close();
+  m_supplyData.close();
+  m_supplyIdx.close();
+}
+
+void PersistentChainStore::BinaryFile::close() {
+  if (handle != nullptr) {
+    std::fflush(handle);
+    std::fclose(handle);
+    handle = nullptr;
+  }
+}
+
+bool PersistentChainStore::BinaryFile::isOpen() const {
+  return handle != nullptr;
+}
+
+std::uint64_t PersistentChainStore::BinaryFile::size() const {
+  if (handle == nullptr) {
+    return 0;
+  }
+#ifdef _WIN32
+  if (_fseeki64(handle, 0, SEEK_END) != 0) {
+    throw std::runtime_error("Unable to seek end of chain store file: " +
+                             path.string());
+  }
+  const __int64 pos = _ftelli64(handle);
+#else
+  if (fseeko(handle, 0, SEEK_END) != 0) {
+    throw std::runtime_error("Unable to seek end of chain store file: " +
+                             path.string());
+  }
+  const off_t pos = ftello(handle);
+#endif
+  if (pos < 0) {
+    throw std::runtime_error("Unable to determine size of chain store file: " +
+                             path.string());
+  }
+  return static_cast<std::uint64_t>(pos);
+}
+
+void PersistentChainStore::BinaryFile::seek(std::uint64_t offset) const {
+  if (offset > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+    throw std::runtime_error("Chain store file offset is out of range.");
+  }
+  if (handle == nullptr) {
+    throw std::runtime_error("Chain store file is closed: " + path.string());
+  }
+#ifdef _WIN32
+  if (_fseeki64(handle, static_cast<__int64>(offset), SEEK_SET) != 0) {
+    throw std::runtime_error("Unable to seek chain store file: " +
+                             path.string());
+  }
+#else
+  if (fseeko(handle, static_cast<off_t>(offset), SEEK_SET) != 0) {
+    throw std::runtime_error("Unable to seek chain store file: " +
+                             path.string());
+  }
+#endif
+}
+
+void PersistentChainStore::BinaryFile::readExact(void *dest,
+                                                 std::size_t bytes) const {
+  if (bytes == 0) {
+    return;
+  }
+  if (handle == nullptr) {
+    throw std::runtime_error("Chain store file is closed: " + path.string());
+  }
+  if (std::fread(dest, 1, bytes, handle) != bytes) {
+    throw std::runtime_error("Short read in chain store file: " +
+                             path.string());
+  }
+}
+
+void PersistentChainStore::BinaryFile::writeExact(const void *src,
+                                                  std::size_t bytes) {
+  if (bytes == 0) {
+    return;
+  }
+  if (handle == nullptr) {
+    throw std::runtime_error("Chain store file is closed: " + path.string());
+  }
+  if (std::fwrite(src, 1, bytes, handle) != bytes) {
+    throw std::runtime_error("Short write in chain store file: " +
+                             path.string());
+  }
+  dirty = true;
+}
+
+void PersistentChainStore::BinaryFile::truncate(std::uint64_t newSize) {
+  if (handle == nullptr) {
+    throw std::runtime_error("Chain store file is closed: " + path.string());
+  }
+  flush(false);
+#ifdef _WIN32
+  if (_chsize_s(_fileno(handle), static_cast<__int64>(newSize)) != 0) {
+    throw std::runtime_error("Unable to truncate chain store file: " +
+                             path.string());
+  }
+#else
+  if (ftruncate(fileno(handle), static_cast<off_t>(newSize)) != 0) {
+    throw std::runtime_error("Unable to truncate chain store file: " +
+                             path.string());
+  }
+#endif
+  dirty = true;
+}
+
+void PersistentChainStore::BinaryFile::flush(bool durableSync) {
+  if (handle == nullptr) {
+    return;
+  }
+  if (std::fflush(handle) != 0) {
+    throw std::runtime_error("Unable to flush chain store file: " +
+                             path.string());
+  }
+  if (durableSync && dirty) {
+#ifdef _WIN32
+    if (_commit(_fileno(handle)) != 0) {
+      throw std::runtime_error("Unable to commit chain store file: " +
+                               path.string());
+    }
+#else
+    if (fsync(fileno(handle)) != 0) {
+      throw std::runtime_error("Unable to fsync chain store file: " +
+                               path.string());
+    }
+#endif
+    dirty = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PersistentChainStore lifecycle
+// ---------------------------------------------------------------------------
+
+PersistentChainStore::PersistentChainStore(std::filesystem::path storeDirectory,
+                                           bool durableSync)
+    : m_directory(std::move(storeDirectory)), m_durableSync(durableSync) {
+  if (m_directory.empty()) {
+    throw std::invalid_argument("PersistentChainStore directory cannot be empty.");
+  }
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  openAllLocked();
+}
+
+PersistentChainStore::~PersistentChainStore() {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  closeAllHandlesLocked();
+}
+
+const std::filesystem::path &PersistentChainStore::directory() const {
+  return m_directory;
+}
+
+void PersistentChainStore::sync() {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  syncLocked();
+}
+
+void PersistentChainStore::setDurableSync(bool enabled) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  m_durableSync = enabled;
+}
+
+void PersistentChainStore::syncLocked() {
+  // Explicit sync is a durability barrier even during a bulk load.
+  const auto syncFile = [](BinaryFile &file) {
+    if (file.dirty) {
+      file.ensureOpen();
+      file.flush(true);
+    }
+  };
+  syncFile(m_blocksData);
+  syncFile(m_blocksHeightIdx);
+  syncFile(m_blocksHashIdx);
+  syncFile(m_finalityData);
+  syncFile(m_finalityIdx);
+  syncFile(m_valsetsData);
+  syncFile(m_valsetsIdx);
+  syncFile(m_stateRootsIdx);
+  syncFile(m_supplyData);
+  syncFile(m_supplyIdx);
+#ifndef _WIN32
+  const int fd = ::open(m_directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) {
+    throw std::runtime_error("Cannot open the chain store directory for sync.");
+  }
+  const int result = ::fsync(fd);
+  if (::close(fd) != 0 || result != 0) {
+    throw std::runtime_error("Cannot sync the chain store directory.");
+  }
+#endif
+}
+
+void PersistentChainStore::close() {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  syncLocked();
+}
+
+void PersistentChainStore::openAllLocked() {
+  std::filesystem::create_directories(m_directory);
+  ensureBlockFilesLocked();
+  ensureFinalityFilesLocked();
+  ensureValidatorSetFilesLocked();
+  ensureStateRootFilesLocked();
+  ensureSupplyFilesLocked();
+}
+
+namespace {
+
+struct ValSetIndexEntry {
+  std::uint64_t changeHeight = 0;
+  std::uint64_t dataOffset = 0;
+  std::uint32_t payloadSize = 0;
+  std::uint32_t flags = 0;
+};
+
+ValSetIndexEntry decodeValSetSlot(const std::uint8_t *slot) {
+  if (getU64LE(slot + 24) != fnv1a64(slot, 24)) {
+    throw std::runtime_error("Corrupt valsets.idx slot checksum.");
+  }
+  ValSetIndexEntry entry;
+  entry.changeHeight = getU64LE(slot);
+  entry.dataOffset = getU64LE(slot + 8);
+  entry.payloadSize = getU32LE(slot + 16);
+  entry.flags = getU32LE(slot + 20);
+  if (!entry.changeHeight || entry.flags != kFlagPresent) {
+    throw std::runtime_error("Invalid validator set index entry.");
+  }
+  return entry;
+}
+
+void encodeValSetSlot(std::uint8_t *slot, const ValSetIndexEntry &entry) {
+  putU64LE(slot, entry.changeHeight);
+  putU64LE(slot + 8, entry.dataOffset);
+  putU32LE(slot + 16, entry.payloadSize);
+  putU32LE(slot + 20, entry.flags);
+  putU64LE(slot + 24, fnv1a64(slot, 24));
+}
+
+std::uint32_t hashSlotChecksum(const std::uint8_t *slot, std::uint64_t index) {
+  return static_cast<std::uint32_t>(fnv1a64(slot + 8, kHashIndexSlotSize - 8, index)) | 1U;
+}
+
+bool hashSlotPresent(const std::uint8_t *slot, std::uint64_t index) {
+  if (!getU32LE(slot) && std::all_of(slot, slot + kHashIndexSlotSize,
+                                     [](auto b) { return b == 0; })) {
+    return false;
+  }
+  if (getU32LE(slot) != kFlagPresent ||
+      getU32LE(slot + 4) != hashSlotChecksum(slot, index)) {
+    throw std::runtime_error("Corrupt block hash index entry.");
+  }
+  return true;
+}
+
+constexpr std::uint64_t kMaxOffset = std::numeric_limits<std::int64_t>::max();
+
+std::uint64_t slotOffsetFor(std::uint64_t index, std::size_t width) {
+  if (index >= (kMaxOffset - kBaseIndexHeaderSize) / width) {
+    throw std::out_of_range("Height exceeds the chain store index range.");
+  }
+  return kBaseIndexHeaderSize + index * width;
+}
+
+bool validFrame(std::uint64_t fileSize, std::uint64_t offset, std::size_t header,
+                std::uint32_t bytes) {
+  return offset >= kDataHeaderSize && bytes != 0 && bytes <= kMaxPayloadBytes &&
+         offset <= fileSize && header + bytes <= fileSize - offset;
+}
+
+template <std::size_t Width>
+bool present(const std::array<std::uint8_t, Width> &slot) {
+  // Only an all-zero slot represents a gap. A damaged flag cannot turn an
+  // existing record into an absent record that a retry could overwrite.
+  if (getU32LE(slot.data()) == 0 &&
+      std::all_of(slot.begin(), slot.end(), [](auto byte) { return byte == 0; })) {
+    return false;
+  }
+  if (getU32LE(slot.data()) != kFlagPresent ||
+      getU64LE(slot.data() + Width - 8) != fnv1a64(slot.data(), Width - 8)) {
+    throw std::runtime_error("Invalid chain store height index entry.");
+  }
+  return true;
+}
+
+void setIndexBase(auto &index, std::uint64_t value) {
+  // Use the reserved header word to detect a torn base-height/count write.
+  // Existing version-one files with an unused (zero) word remain readable.
+  std::array<std::uint8_t, 12> bytes{};
+  putU64LE(bytes.data() + 4, value);
+  putU32LE(bytes.data(), static_cast<std::uint32_t>(fnv1a64(bytes.data() + 4, 8)) | 1U);
+  index.seek(12);
+  index.writeExact(bytes.data(), bytes.size());
+}
+
+void startHeightIndex(auto &index, std::uint64_t height, std::uint64_t &base, bool &active) {
+  if (active) {
+    if (height < base) {
+      throw std::out_of_range("Cannot write below the chain store base height.");
+    }
+    return;
+  }
+  if (height == kNoBaseHeight) {
+    throw std::out_of_range("Reserved chain store base height.");
+  }
+  setIndexBase(index, height);
+  base = height;
+  active = true;
+}
+
+void openData(auto &file, const std::filesystem::path &path,
+              const char *magic, bool durable) {
+  file.openOrCreate(path);
+  std::array<std::uint8_t, kDataHeaderSize> header{};
+  const auto size = file.size();
+  file.seek(0);
+  if (!size) {
+    writeMagicHeader(header.data(), magic);
+    file.writeExact(header.data(), header.size());
+    file.flush(durable);
+  } else {
+    file.readExact(header.data(), header.size());
+    verifyMagicHeader(header.data(), magic, path.filename().string().c_str());
+  }
+}
+
+struct IndexInfo {
+  std::uint64_t base;
+  std::uint64_t slots;
+};
+
+IndexInfo openIndex(auto &file, const std::filesystem::path &path,
+                    const char *magic, std::size_t width, bool durable,
+                    std::uint64_t empty = kNoBaseHeight) {
+  file.openOrCreate(path);
+  std::array<std::uint8_t, kBaseIndexHeaderSize> header{};
+  const auto size = file.size();
+  file.seek(0);
+  if (!size) {
+    writeMagicHeader(header.data(), magic);
+    putU64LE(header.data() + 16, empty);
+    file.writeExact(header.data(), header.size());
+    file.flush(durable);
+    return {empty, 0};
+  }
+  file.readExact(header.data(), header.size());
+  verifyMagicHeader(header.data(), magic, path.filename().string().c_str());
+  const auto checksum = getU32LE(header.data() + 12);
+  if (checksum && checksum !=
+      (static_cast<std::uint32_t>(fnv1a64(header.data() + 16, 8)) | 1U)) {
+    throw std::runtime_error("Corrupt chain store index header: " + path.string());
+  }
+  const auto base = getU64LE(header.data() + 16);
+  const auto slots = (size - header.size()) / width;
+  if (empty == kNoBaseHeight && slots && (base == kNoBaseHeight ||
+                                          slots - 1 > kNoBaseHeight - base)) {
+    throw std::runtime_error("Invalid chain store height range.");
+  }
+  return {base, slots};
+}
+
+// Trim only unindexed trailing data. Fail if any indexed frame is incomplete.
+void trimTail(auto &file, std::uint64_t end, bool durable) {
+  const auto size = file.size();
+  if (size < end) {
+    throw std::runtime_error("Incomplete indexed data in " + file.path.string());
+  }
+  if (size > end) {
+    file.truncate(end);
+    file.flush(durable);
+  }
+}
+
+struct HeightRange {
+  std::uint64_t count = 0;
+  std::uint64_t highest = 0;
+  std::uint64_t end = kDataHeaderSize;
+};
+
+template <std::size_t Width>
+HeightRange scanHeights(auto &index, IndexInfo info, std::uint64_t dataSize) {
+  HeightRange result;
+  std::array<std::uint8_t, Width> slot{};
+  index.seek(kBaseIndexHeaderSize);
+  for (std::uint64_t i = 0; i < info.slots; ++i) {
+    index.readExact(slot.data(), slot.size());
+    if (!present(slot)) {
+      if (i == 0) {
+        throw std::runtime_error("Missing first slot in " + index.path.string());
+      }
+      continue;
+    }
+    if constexpr (Width != kStateRootIndexSlotSize) {
+      const auto offset = getU64LE(slot.data() + 8);
+      const auto bytes = getU32LE(slot.data() + 4);
+      constexpr auto header = Width == kBlockIndexSlotSize
+                                  ? kBlockFrameHeaderSize : kCommonFrameHeaderSize;
+      if (!validFrame(dataSize, offset, header, bytes)) {
+        throw std::runtime_error("Corrupt frame range in " + index.path.string());
+      }
+      // Entries may have been filled out of height order.
+      result.end = std::max(result.end, offset + header + bytes);
+    }
+    ++result.count;
+    result.highest = info.base + i;
+  }
+  return result;
+}
+
+void trimIndex(auto &index, IndexInfo info, std::size_t width, bool durable) {
+  trimTail(index, kBaseIndexHeaderSize + info.slots * width, durable);
+  if (info.slots == 0 && info.base != kNoBaseHeight) {
+    setIndexBase(index, kNoBaseHeight);
+    index.flush(durable);
+  }
+}
+
+template <std::size_t Width>
+HeightRange restoreTable(auto &index, auto &data, IndexInfo info, bool durable) {
+  const auto range = scanHeights<Width>(index, info, data.size());
+  if (!info.slots && info.base == kNoBaseHeight &&
+      data.size() > kDataHeaderSize) {
+    throw std::runtime_error("Missing height index for " + data.path.string());
+  }
+  trimIndex(index, info, Width, durable);
+  trimTail(data, range.end, durable);
+  return range;
+}
+
+} // namespace
+
+void PersistentChainStore::ensureBlockFilesLocked() {
+  openData(m_blocksData, m_directory / "blocks.dat", "NODOBLK1", m_durableSync);
+  const auto info = openIndex(m_blocksHeightIdx, m_directory / "blocks.hidx",
+                              "NODOHIDX", kBlockIndexSlotSize, m_durableSync);
+  const auto range = restoreTable<kBlockIndexSlotSize>(
+      m_blocksHeightIdx, m_blocksData, info, m_durableSync);
+  m_blocksCount = range.count;
+  m_blocksHasBase = range.count > 0;
+  m_blocksBaseHeight = m_blocksHasBase ? info.base : 0;
+  m_blocksHighestHeight = range.highest;
+
+  m_blocksHashIdx.openOrCreate(m_directory / "blocks.hashidx");
+  // The hash index is derived. Rebuild a torn or legacy table only from
+  // checked height slots. Count checks alone miss damaged occupied buckets.
+  bool usable = false;
+  const auto indexSize = m_blocksHashIdx.size();
+  if (indexSize >= kHashIndexHeaderSize) {
+    std::array<std::uint8_t, kHashIndexHeaderSize> hdr{};
+    m_blocksHashIdx.seek(0);
+    m_blocksHashIdx.readExact(hdr.data(), hdr.size());
+    m_hashBucketCount = getU64LE(hdr.data() + 16);
+    m_hashEntryCount = getU64LE(hdr.data() + 24);
+    usable = std::memcmp(hdr.data(), "NODHHIDX", 8) == 0 &&
+             getU32LE(hdr.data() + 8) == kFormatVersion &&
+             m_hashBucketCount >= 64 &&
+             (m_hashBucketCount & (m_hashBucketCount - 1)) == 0 &&
+             m_hashBucketCount <= (kMaxOffset - kHashIndexHeaderSize) / kHashIndexSlotSize &&
+             indexSize == kHashIndexHeaderSize + m_hashBucketCount * kHashIndexSlotSize &&
+             m_hashEntryCount == m_blocksCount && m_hashEntryCount < m_hashBucketCount;
+    std::uint64_t found = 0;
+    std::array<std::uint8_t, kHashIndexSlotSize> slot{};
+    for (std::uint64_t i = 0; usable && i < m_hashBucketCount; ++i) {
+      m_blocksHashIdx.readExact(slot.data(), slot.size());
+      try {
+        if (hashSlotPresent(slot.data(), i)) {
+          ++found;
+        }
+      } catch (const std::runtime_error &) {
+        usable = false;
+      }
+    }
+    usable = usable && found == m_blocksCount;
+  }
+  if (!usable) {
+    rebuildHashIndexLocked(m_blocksCount * 4);
+  }
+}
+
+void PersistentChainStore::ensureFinalityFilesLocked() {
+  openData(m_finalityData, m_directory / "finality.dat", "NODOFIN1", m_durableSync);
+  const auto info = openIndex(m_finalityIdx, m_directory / "finality.hidx",
+                              "NODOFIDX", kSimpleIndexSlotSize, m_durableSync);
+  const auto range = restoreTable<kSimpleIndexSlotSize>(
+      m_finalityIdx, m_finalityData, info, m_durableSync);
+  m_finalityCount = range.count;
+  m_finalityHasBase = range.count > 0;
+  m_finalityBaseHeight = m_finalityHasBase ? info.base : 0;
+  m_finalityHighestHeight = range.highest;
+}
+
+void PersistentChainStore::ensureValidatorSetFilesLocked() {
+  openData(m_valsetsData, m_directory / "valsets.dat", "NODOVAL1", m_durableSync);
+  const auto path = m_directory / "valsets.idx";
+  if (m_valsetsData.size() > kDataHeaderSize &&
+      (!std::filesystem::exists(path) || !std::filesystem::file_size(path))) {
+    throw std::runtime_error("Missing validator set index.");
+  }
+  const auto info = openIndex(m_valsetsIdx, path,
+                              "NODOVIDX", kValSetIndexSlotSize, m_durableSync, 0);
+  if (info.base > info.slots) {
+    throw std::runtime_error("Truncated validator set index.");
+  }
+  std::array<std::uint8_t, kValSetIndexSlotSize> slot{};
+  const auto size = m_valsetsData.size();
+  std::uint64_t last = 0, end = kDataHeaderSize;
+  m_valsetsIdx.seek(kBaseIndexHeaderSize);
+  for (std::uint64_t i = 0; i < info.base; ++i) {
+    m_valsetsIdx.readExact(slot.data(), slot.size());
+    const auto entry = decodeValSetSlot(slot.data());
+    if (entry.changeHeight <= last || !validFrame(size, entry.dataOffset,
+             kCommonFrameHeaderSize, entry.payloadSize)) {
+      throw std::runtime_error("Invalid validator set change index.");
+    }
+    end = std::max(end, entry.dataOffset + kCommonFrameHeaderSize + entry.payloadSize);
+    last = entry.changeHeight;
+  }
+  m_valsetsCount = info.base;
+  trimTail(m_valsetsIdx, kBaseIndexHeaderSize + m_valsetsCount * kValSetIndexSlotSize,
+           m_durableSync);
+  trimTail(m_valsetsData, end, m_durableSync);
+}
+
+void PersistentChainStore::ensureStateRootFilesLocked() {
+  const auto info = openIndex(m_stateRootsIdx, m_directory / "stateroots.hidx",
+                              "NODOSIDX", kStateRootIndexSlotSize, m_durableSync);
+  const auto range = scanHeights<kStateRootIndexSlotSize>(m_stateRootsIdx, info, 0);
+  trimIndex(m_stateRootsIdx, info, kStateRootIndexSlotSize, m_durableSync);
+  m_stateRootsCount = range.count;
+  m_stateRootsHasBase = range.count > 0;
+  m_stateRootsBaseHeight = m_stateRootsHasBase ? info.base : 0;
+}
+
+void PersistentChainStore::ensureSupplyFilesLocked() {
+  openData(m_supplyData, m_directory / "supply.dat", "NODOSUP1", m_durableSync);
+  const auto info = openIndex(m_supplyIdx, m_directory / "supply.hidx",
+                              "NODOPIDX", kSimpleIndexSlotSize, m_durableSync);
+  const auto range = restoreTable<kSimpleIndexSlotSize>(
+      m_supplyIdx, m_supplyData, info, m_durableSync);
+  m_supplyCount = range.count;
+  m_supplyHasBase = range.count > 0;
+  m_supplyBaseHeight = m_supplyHasBase ? info.base : 0;
+  m_supplyHighestHeight = range.highest;
+}
+
+void PersistentChainStore::recoverToCommittedHeight(
+    std::uint64_t committedBlockHeight) {
+  truncateBlocksAfterHeight(committedBlockHeight);
+  truncateFinalizationRecordsAfterHeight(committedBlockHeight);
+  truncateStateRootsAfterHeight(committedBlockHeight);
+  truncateSupplyDeltasAfterHeight(committedBlockHeight);
+  const std::uint64_t maxValSetHeight =
+      committedBlockHeight == std::numeric_limits<std::uint64_t>::max()
+          ? committedBlockHeight
+          : committedBlockHeight + 1;
+  truncateValidatorSetChangesAfterHeight(maxValSetHeight);
+  sync();
+}
+
+void PersistentChainStore::clearAll() {
+  clearBlocks();
+  clearFinalizationRecords();
+  clearValidatorSetChanges();
+  clearStateRoots();
+  clearSupplyDeltas();
+}
+
+// ---------------------------------------------------------------------------
+// Blocks (height-indexed + on-disk open-addressed hash index)
+// ---------------------------------------------------------------------------
+
+void PersistentChainStore::rebuildHashIndexLocked(
+    std::uint64_t targetBucketCount) {
+  std::uint64_t buckets = kInitialHashBuckets;
+  while (buckets < targetBucketCount) {
+    if (buckets > (kMaxOffset - kHashIndexHeaderSize) / (2 * kHashIndexSlotSize)) {
+      throw std::length_error("Block hash index exceeds storage limits.");
+    }
+    buckets <<= 1;
+  }
+
+  const std::filesystem::path targetPath = m_directory / "blocks.hashidx";
+  const std::filesystem::path tempPath = m_directory / "blocks.hashidx.tmp";
+
+  {
+    BinaryFile tmp;
+    tmp.openOrCreate(tempPath);
+    tmp.truncate(0);
+    std::array<std::uint8_t, kHashIndexHeaderSize> hdr{};
+    writeMagicHeader(hdr.data(), "NODHHIDX");
+    putU64LE(hdr.data() + 16, buckets);
+    putU64LE(hdr.data() + 24, 0);
+    tmp.seek(0);
+    tmp.writeExact(hdr.data(), hdr.size());
+
+    // Zero-initialize bucket table in 64 KiB chunks.
+    std::vector<std::uint8_t> zeros(64U * 1024U, 0);
+    std::uint64_t remaining = buckets * kHashIndexSlotSize;
+    while (remaining > 0) {
+      const std::size_t chunk =
+          static_cast<std::size_t>(std::min<std::uint64_t>(remaining, zeros.size()));
+      tmp.writeExact(zeros.data(), chunk);
+      remaining -= chunk;
+    }
+
+    std::uint64_t inserted = 0;
+    if (m_blocksHasBase && m_blocksHeightIdx.size() > kBaseIndexHeaderSize) {
+      const std::uint64_t slotCount =
+          (m_blocksHeightIdx.size() - kBaseIndexHeaderSize) / kBlockIndexSlotSize;
+      std::array<std::uint8_t, kBlockIndexSlotSize> bslot{};
+      std::array<std::uint8_t, kHashIndexSlotSize> hslot{};
+      for (std::uint64_t i = 0; i < slotCount; ++i) {
+        m_blocksHeightIdx.seek(kBaseIndexHeaderSize + i * kBlockIndexSlotSize);
+        m_blocksHeightIdx.readExact(bslot.data(), bslot.size());
+        if (!present(bslot)) {
+          continue;
+        }
+        const std::uint64_t height = m_blocksBaseHeight + i;
+        const crypto::Hash256 hash = readHashBytes(bslot.data() + 16);
+        std::uint64_t idx = getU64LE(hash.data()) & (buckets - 1);
+        for (std::uint64_t probe = 0; probe < buckets; ++probe) {
+          const std::uint64_t pos =
+              kHashIndexHeaderSize + idx * kHashIndexSlotSize;
+          tmp.seek(pos);
+          tmp.readExact(hslot.data(), hslot.size());
+          if (getU32LE(hslot.data()) == 0) {
+            putU32LE(hslot.data(), kFlagPresent);
+            putU32LE(hslot.data() + 4, 0);
+            putU64LE(hslot.data() + 8, height);
+            std::memcpy(hslot.data() + 16, hash.data(), crypto::Hash256::SIZE);
+            putU32LE(hslot.data() + 4, hashSlotChecksum(hslot.data(), idx));
+            tmp.seek(pos);
+            tmp.writeExact(hslot.data(), hslot.size());
+            ++inserted;
+            break;
+          }
+          if (readHashBytes(hslot.data() + 16) == hash) {
+            throw std::runtime_error("Block hash appears at multiple heights.");
+          }
+          idx = (idx + 1) & (buckets - 1);
+        }
+      }
+    }
+
+    if (inserted != m_blocksCount) {
+      throw std::runtime_error("Incomplete block hash index rebuild.");
+    }
+    putU64LE(hdr.data() + 24, inserted);
+    tmp.seek(0);
+    tmp.writeExact(hdr.data(), hdr.size());
+    tmp.flush(m_durableSync);
+    tmp.close();
+  }
+
+  m_blocksHashIdx.close();
+  try {
+    detail::replaceFile(tempPath, targetPath);
+  } catch (...) {
+    m_blocksHashIdx.openOrCreate(targetPath);
+    throw;
+  }
+  m_hashBucketCount = buckets;
+  m_hashEntryCount = m_blocksCount;
+  m_blocksHashIdx.openOrCreate(targetPath);
+  m_blocksHashIdx.dirty = !m_durableSync;
+}
+
+void PersistentChainStore::insertHashIndexLocked(const crypto::Hash256 &hash,
+                                                 std::uint64_t height) {
+  if ((m_hashEntryCount + 1) * 2 >= m_hashBucketCount) {
+    rebuildHashIndexLocked(m_hashBucketCount * 2);
+  }
+  std::uint64_t idx = getU64LE(hash.data()) & (m_hashBucketCount - 1);
+  std::array<std::uint8_t, kHashIndexSlotSize> slot{};
+  for (std::uint64_t probe = 0; probe < m_hashBucketCount; ++probe) {
+    const std::uint64_t pos = kHashIndexHeaderSize + idx * kHashIndexSlotSize;
+    m_blocksHashIdx.seek(pos);
+    m_blocksHashIdx.readExact(slot.data(), slot.size());
+    if (!hashSlotPresent(slot.data(), idx)) {
+      putU32LE(slot.data(), kFlagPresent);
+      putU32LE(slot.data() + 4, 0);
+      putU64LE(slot.data() + 8, height);
+      std::memcpy(slot.data() + 16, hash.data(), crypto::Hash256::SIZE);
+      putU32LE(slot.data() + 4, hashSlotChecksum(slot.data(), idx));
+      m_blocksHashIdx.seek(pos);
+      m_blocksHashIdx.writeExact(slot.data(), slot.size());
+      ++m_hashEntryCount;
+      std::array<std::uint8_t, 8> cntBuf{};
+      putU64LE(cntBuf.data(), m_hashEntryCount);
+      m_blocksHashIdx.seek(24);
+      m_blocksHashIdx.writeExact(cntBuf.data(), cntBuf.size());
+      return;
+    }
+    if (readHashBytes(slot.data() + 16) == hash) {
+      if (getU64LE(slot.data() + 8) != height) {
+        throw std::runtime_error("Conflicting block hash index entry.");
+      }
+      return;
+    }
+    idx = (idx + 1) & (m_hashBucketCount - 1);
+  }
+  throw std::runtime_error("blocks.hashidx table is unexpectedly full.");
+}
+
+std::optional<std::uint64_t>
+PersistentChainStore::findBlockHeightByHashLocked(
+    const crypto::Hash256 &hash) const {
+  if (!m_blocksHasBase || m_blocksCount == 0 || m_hashBucketCount == 0) {
+    return std::nullopt;
+  }
+  constexpr std::uint64_t kProbeChunk = 8;
+  std::array<std::uint8_t, kHashIndexSlotSize * kProbeChunk> chunk{};
+  std::uint64_t idx = getU64LE(hash.data()) & (m_hashBucketCount - 1);
+  std::uint64_t probed = 0;
+  while (probed < m_hashBucketCount) {
+    const std::uint64_t contiguous =
+        std::min<std::uint64_t>({kProbeChunk, m_hashBucketCount - idx,
+                                 m_hashBucketCount - probed});
+    m_blocksHashIdx.seek(kHashIndexHeaderSize + idx * kHashIndexSlotSize);
+    m_blocksHashIdx.readExact(chunk.data(),
+                              static_cast<std::size_t>(contiguous) *
+                                  kHashIndexSlotSize);
+    for (std::uint64_t i = 0; i < contiguous; ++i) {
+      const std::uint8_t *slot = chunk.data() + i * kHashIndexSlotSize;
+      if (!hashSlotPresent(slot, idx + i)) {
+        return std::nullopt;
+      }
+      if (readHashBytes(slot + 16) == hash) {
+        const auto height = getU64LE(slot + 8);
+        if (height < m_blocksBaseHeight || height > m_blocksHighestHeight) {
+          throw std::runtime_error("Block hash index points outside the stored range.");
+        }
+        std::array<std::uint8_t, kBlockIndexSlotSize> byHeight{};
+        m_blocksHeightIdx.ensureOpen();
+        m_blocksHeightIdx.seek(slotOffsetFor(height - m_blocksBaseHeight, kBlockIndexSlotSize));
+        m_blocksHeightIdx.readExact(byHeight.data(), byHeight.size());
+        if (!present(byHeight) || readHashBytes(byHeight.data() + 16) != hash) {
+          throw std::runtime_error("Block hash and height indexes disagree.");
+        }
+        return height;
+      }
+    }
+    probed += contiguous;
+    idx = (idx + contiguous) & (m_hashBucketCount - 1);
+  }
+  return std::nullopt;
+}
+
+std::optional<core::Block>
+PersistentChainStore::loadBlockByHeightLocked(std::uint64_t height) const {
+  if (!m_blocksHasBase || height < m_blocksBaseHeight) {
+    return std::nullopt;
+  }
+  if (height > m_blocksHighestHeight || !m_blocksCount) {
+    return std::nullopt;
+  }
+  const auto slotOffset = slotOffsetFor(height - m_blocksBaseHeight, kBlockIndexSlotSize);
+  std::array<std::uint8_t, kBlockIndexSlotSize> slot{};
+  m_blocksHeightIdx.seek(slotOffset);
+  m_blocksHeightIdx.readExact(slot.data(), slot.size());
+  if (!present(slot)) {
+    return std::nullopt;
+  }
+  const std::uint32_t payloadSize = getU32LE(slot.data() + 4);
+  const std::uint64_t dataOffset = getU64LE(slot.data() + 8);
+  const crypto::Hash256 expectedBlockHash = readHashBytes(slot.data() + 16);
+
+  if (!validFrame(m_blocksData.size(), dataOffset, kBlockFrameHeaderSize, payloadSize)) {
+    throw std::runtime_error("Block data offset out of range at height " +
+                             std::to_string(height));
+  }
+  std::array<std::uint8_t, kBlockFrameHeaderSize> frameHdr{};
+  m_blocksData.seek(dataOffset);
+  m_blocksData.readExact(frameHdr.data(), frameHdr.size());
+  if (getU32LE(frameHdr.data()) != kBlockFrameMagic) {
+    throw std::runtime_error("Invalid block frame magic at height " +
+                             std::to_string(height));
+  }
+  const std::uint32_t kind = getU32LE(frameHdr.data() + 4);
+  const std::uint64_t frameHeight = getU64LE(frameHdr.data() + 8);
+  const std::uint32_t framePayloadSize = getU32LE(frameHdr.data() + 16);
+  const crypto::Hash256 frameSha256 = readHashBytes(frameHdr.data() + 24);
+  if (frameHeight != height || framePayloadSize != payloadSize || getU32LE(frameHdr.data() + 20)) {
+    throw std::runtime_error("Block frame metadata mismatch at height " +
+                             std::to_string(height));
+  }
+
+  std::string payload(payloadSize, '\0');
+  m_blocksData.readExact(payload.data(), payloadSize);
+  if (crypto::sha256(payload) != frameSha256) {
+    throw std::runtime_error("Block payload SHA-256 mismatch at height " +
+                             std::to_string(height));
+  }
+
+  core::Block block =
+      kind == kBlockKindSnapshotBase
+          ? decodeSnapshotBaseBlock(payload)
+          : (kind == kBlockKindCanonical
+                 ? core::Block::decode(payload)
+                 : throw std::runtime_error("Unknown block frame kind."));
+  if (block.index() != height || block.hash() != expectedBlockHash) {
+    throw std::runtime_error("Decoded block identity mismatch at height " +
+                             std::to_string(height));
+  }
+  return block;
+}
+
+void PersistentChainStore::putBlockLocked(const core::Block &block) {
+  const std::uint64_t height = block.index();
+  if (block.hash().isZero() || !block.isValid(false)) {
+    throw std::invalid_argument("Invalid block for chain store.");
+  }
+  const std::uint32_t kind =
+      block.isSnapshotBase() ? kBlockKindSnapshotBase : kBlockKindCanonical;
+  const std::string payload =
+      block.isSnapshotBase() ? encodeSnapshotBaseBlock(block) : block.encode();
+  if (payload.size() > kMaxPayloadBytes) {
+    throw std::invalid_argument("Block exceeds maximum store size.");
+  }
+  startHeightIndex(m_blocksHeightIdx, height, m_blocksBaseHeight, m_blocksHasBase);
+  const auto slotOffset = slotOffsetFor(height - m_blocksBaseHeight, kBlockIndexSlotSize);
+  if (const auto prior = loadBlockByHeightLocked(height)) {
+    if (prior->isSnapshotBase() == block.isSnapshotBase() && prior->hash() == block.hash() &&
+        (prior->isSnapshotBase() ? encodeSnapshotBaseBlock(*prior) : prior->encode()) == payload &&
+        findBlockHeightByHashLocked(block.hash()) == height) {
+      return;
+    }
+    throw std::runtime_error("Conflicting Block at height " + std::to_string(height));
+  }
+  if (findBlockHeightByHashLocked(block.hash())) {
+    throw std::runtime_error("Block hash already persisted at another height.");
+  }
+  const crypto::Hash256 payloadDigest = crypto::sha256(payload);
+
+  const std::uint64_t dataOffset = m_blocksData.size();
+  std::array<std::uint8_t, kBlockFrameHeaderSize> frameHdr{};
+  putU32LE(frameHdr.data(), kBlockFrameMagic);
+  putU32LE(frameHdr.data() + 4, kind);
+  putU64LE(frameHdr.data() + 8, height);
+  putU32LE(frameHdr.data() + 16, static_cast<std::uint32_t>(payload.size()));
+  putU32LE(frameHdr.data() + 20, 0);
+  std::memcpy(frameHdr.data() + 24, payloadDigest.data(), crypto::Hash256::SIZE);
+
+  m_blocksData.seek(dataOffset);
+  m_blocksData.writeExact(frameHdr.data(), frameHdr.size());
+  m_blocksData.writeExact(payload.data(), payload.size());
+  m_blocksData.flush(false);
+
+  std::array<std::uint8_t, kBlockIndexSlotSize> slot{};
+  putU32LE(slot.data(), kFlagPresent);
+  putU32LE(slot.data() + 4, static_cast<std::uint32_t>(payload.size()));
+  putU64LE(slot.data() + 8, dataOffset);
+  std::memcpy(slot.data() + 16, block.hash().data(), crypto::Hash256::SIZE);
+  putU64LE(slot.data() + 48, fnv1a64(slot.data(), 48));
+
+  m_blocksHeightIdx.seek(slotOffset);
+  m_blocksHeightIdx.writeExact(slot.data(), slot.size());
+  m_blocksHeightIdx.flush(false);
+
+  ++m_blocksCount;
+  if (m_blocksCount == 1 || height > m_blocksHighestHeight) {
+    m_blocksHighestHeight = height;
+  }
+
+  insertHashIndexLocked(block.hash(), height);
+  m_blocksHashIdx.flush(false);
+}
+
+std::optional<core::Block>
+PersistentChainStore::loadBlockByHeight(std::uint64_t height) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_blocksHeightIdx.ensureOpen();
+  m_blocksData.ensureOpen();
+  return loadBlockByHeightLocked(height);
+}
+
+std::optional<std::uint64_t>
+PersistentChainStore::findBlockHeightByHash(const crypto::Hash256 &hash) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_blocksHashIdx.ensureOpen();
+  return findBlockHeightByHashLocked(hash);
+}
+
+void PersistentChainStore::putBlock(const core::Block &block) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_blocksData.ensureOpen();
+  m_blocksHeightIdx.ensureOpen();
+  m_blocksHashIdx.ensureOpen();
+  putBlockLocked(block);
+  m_blocksData.flush(m_durableSync);
+  m_blocksHeightIdx.flush(m_durableSync);
+  m_blocksHashIdx.flush(m_durableSync);
+}
+
+void PersistentChainStore::putBlocks(const std::vector<core::Block> &blocks) {
+  if (blocks.empty()) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_blocksData.ensureOpen();
+  m_blocksHeightIdx.ensureOpen();
+  m_blocksHashIdx.ensureOpen();
+  for (const auto &block : blocks) {
+    putBlockLocked(block);
+  }
+  m_blocksData.flush(m_durableSync);
+  m_blocksHeightIdx.flush(m_durableSync);
+  m_blocksHashIdx.flush(m_durableSync);
+}
+
+void PersistentChainStore::truncateBlocksAfterHeight(
+    std::uint64_t height) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  if (!m_blocksHasBase || !m_blocksCount || height >= m_blocksHighestHeight) {
+    return;
+  }
+  m_blocksHeightIdx.ensureOpen();
+  m_blocksData.ensureOpen();
+  if (height < m_blocksBaseHeight) {
+    m_blocksHeightIdx.truncate(kBaseIndexHeaderSize);
+    m_blocksData.truncate(kDataHeaderSize);
+    m_blocksData.flush(m_durableSync);
+    setIndexBase(m_blocksHeightIdx, kNoBaseHeight);
+    m_blocksHeightIdx.flush(m_durableSync);
+    m_blocksHasBase = false;
+    m_blocksBaseHeight = 0;
+    m_blocksCount = 0;
+    m_blocksHighestHeight = 0;
+    rebuildHashIndexLocked(m_blocksCount * 4);
+    return;
+  }
+  const IndexInfo retained{m_blocksBaseHeight, height - m_blocksBaseHeight + 1};
+  const auto range = scanHeights<kBlockIndexSlotSize>(m_blocksHeightIdx, retained, m_blocksData.size());
+  trimIndex(m_blocksHeightIdx, retained, kBlockIndexSlotSize, m_durableSync);
+  trimTail(m_blocksData, range.end, m_durableSync);
+  m_blocksHighestHeight = range.highest;
+  m_blocksCount = range.count;
+  m_blocksHasBase = range.count > 0;
+  rebuildHashIndexLocked(m_blocksCount * 4);
+}
+
+void PersistentChainStore::clearBlocks() {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_blocksHeightIdx.ensureOpen();
+  m_blocksData.ensureOpen();
+  m_blocksHeightIdx.truncate(kBaseIndexHeaderSize);
+  m_blocksData.truncate(kDataHeaderSize);
+  m_blocksData.flush(m_durableSync);
+  setIndexBase(m_blocksHeightIdx, kNoBaseHeight);
+  m_blocksHeightIdx.flush(m_durableSync);
+  m_blocksHasBase = false;
+  m_blocksBaseHeight = 0;
+  m_blocksCount = 0;
+  m_blocksHighestHeight = 0;
+  rebuildHashIndexLocked(m_blocksCount * 4);
+}
+
+std::uint64_t PersistentChainStore::storedBlockCount() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_blocksCount;
+}
+
+std::optional<std::uint64_t>
+PersistentChainStore::highestStoredBlockHeight() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  if (!m_blocksHasBase || m_blocksCount == 0) {
+    return std::nullopt;
+  }
+  return m_blocksHighestHeight;
+}
+
+std::uint64_t PersistentChainStore::blockHashIndexBucketCount() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_hashBucketCount;
+}
+
+// ---------------------------------------------------------------------------
+// Finalization records
+// ---------------------------------------------------------------------------
+
+std::optional<consensus::FinalizedBlockRecord>
+PersistentChainStore::loadFinalizationRecordLocked(std::uint64_t height) const {
+  if (!m_finalityHasBase || height < m_finalityBaseHeight) {
+    return std::nullopt;
+  }
+  if (height > m_finalityHighestHeight || !m_finalityCount) {
+    return std::nullopt;
+  }
+  const auto slotOffset = slotOffsetFor(height - m_finalityBaseHeight, kSimpleIndexSlotSize);
+  std::array<std::uint8_t, kSimpleIndexSlotSize> slot{};
+  m_finalityIdx.seek(slotOffset);
+  m_finalityIdx.readExact(slot.data(), slot.size());
+  if (!present(slot)) {
+    return std::nullopt;
+  }
+  const std::uint32_t payloadSize = getU32LE(slot.data() + 4);
+  const std::uint64_t dataOffset = getU64LE(slot.data() + 8);
+  if (!validFrame(m_finalityData.size(), dataOffset, kCommonFrameHeaderSize, payloadSize)) {
+    throw std::runtime_error("Finalization record offset out of range.");
+  }
+  std::array<std::uint8_t, kCommonFrameHeaderSize> frameHdr{};
+  m_finalityData.seek(dataOffset);
+  m_finalityData.readExact(frameHdr.data(), frameHdr.size());
+  if (getU32LE(frameHdr.data()) != kFinalityFrameMagic ||
+      getU64LE(frameHdr.data() + 4) != height ||
+      getU32LE(frameHdr.data() + 12) != payloadSize) {
+    throw std::runtime_error("Corrupt finality.dat frame at height " +
+                             std::to_string(height));
+  }
+  const crypto::Hash256 expectedSha = readHashBytes(frameHdr.data() + 16);
+  std::string payload(payloadSize, '\0');
+  m_finalityData.readExact(payload.data(), payloadSize);
+  if (crypto::sha256(payload) != expectedSha) {
+    throw std::runtime_error("Finalization payload SHA-256 mismatch at height " +
+                             std::to_string(height));
+  }
+  auto result = consensus::FinalizedBlockRecord::decode(payload);
+  if (result.blockIndex() != height) {
+    throw std::runtime_error("Finalization payload height does not match its index.");
+  }
+  return result;
+}
+
+void PersistentChainStore::putFinalizationRecordLocked(
+    const consensus::FinalizedBlockRecord &record) {
+  const std::uint64_t height = record.blockIndex();
+  if (!record.isStructurallyValid()) {
+    throw std::invalid_argument("Invalid Finalization record.");
+  }
+  const std::string payload = record.encode();
+  if (payload.size() > kMaxPayloadBytes) {
+    throw std::invalid_argument("Finalization exceeds maximum store size.");
+  }
+  startHeightIndex(m_finalityIdx, height, m_finalityBaseHeight, m_finalityHasBase);
+  const auto slotOffset = slotOffsetFor(height - m_finalityBaseHeight, kSimpleIndexSlotSize);
+  if (const auto prior = loadFinalizationRecordLocked(height)) {
+    if (prior->encode() == payload) {
+      return;
+    }
+    throw std::runtime_error("Conflicting Finalization at height " + std::to_string(height));
+  }
+  const crypto::Hash256 payloadSha = crypto::sha256(payload);
+  const std::uint64_t dataOffset = m_finalityData.size();
+  std::array<std::uint8_t, kCommonFrameHeaderSize> frameHdr{};
+  putU32LE(frameHdr.data(), kFinalityFrameMagic);
+  putU64LE(frameHdr.data() + 4, height);
+  putU32LE(frameHdr.data() + 12, static_cast<std::uint32_t>(payload.size()));
+  std::memcpy(frameHdr.data() + 16, payloadSha.data(), crypto::Hash256::SIZE);
+  m_finalityData.seek(dataOffset);
+  m_finalityData.writeExact(frameHdr.data(), frameHdr.size());
+  m_finalityData.writeExact(payload.data(), payload.size());
+  m_finalityData.flush(false);
+
+  std::array<std::uint8_t, kSimpleIndexSlotSize> slot{};
+  putU32LE(slot.data(), kFlagPresent);
+  putU32LE(slot.data() + 4, static_cast<std::uint32_t>(payload.size()));
+  putU64LE(slot.data() + 8, dataOffset);
+  putU64LE(slot.data() + 16, fnv1a64(slot.data(), 16));
+  m_finalityIdx.seek(slotOffset);
+  m_finalityIdx.writeExact(slot.data(), slot.size());
+  m_finalityIdx.flush(false);
+
+  ++m_finalityCount;
+  if (m_finalityCount == 1 || height > m_finalityHighestHeight) {
+    m_finalityHighestHeight = height;
+  }
+}
+
+std::optional<consensus::FinalizedBlockRecord>
+PersistentChainStore::loadFinalizationRecord(std::uint64_t height) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_finalityIdx.ensureOpen();
+  m_finalityData.ensureOpen();
+  return loadFinalizationRecordLocked(height);
+}
+
+bool PersistentChainStore::hasFinalizationRecord(std::uint64_t height) const {
+  return loadFinalizationRecord(height).has_value();
+}
+
+void PersistentChainStore::putFinalizationRecord(
+    const consensus::FinalizedBlockRecord &record) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_finalityData.ensureOpen();
+  m_finalityIdx.ensureOpen();
+  putFinalizationRecordLocked(record);
+  m_finalityData.flush(m_durableSync);
+  m_finalityIdx.flush(m_durableSync);
+}
+
+void PersistentChainStore::putFinalizationRecords(
+    const std::vector<consensus::FinalizedBlockRecord> &records) {
+  if (records.empty()) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_finalityData.ensureOpen();
+  m_finalityIdx.ensureOpen();
+  for (const auto &record : records) {
+    putFinalizationRecordLocked(record);
+  }
+  m_finalityData.flush(m_durableSync);
+  m_finalityIdx.flush(m_durableSync);
+}
+
+void PersistentChainStore::truncateFinalizationRecordsAfterHeight(
+    std::uint64_t height) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  if (!m_finalityHasBase || !m_finalityCount || height >= m_finalityHighestHeight) {
+    return;
+  }
+  m_finalityIdx.ensureOpen();
+  m_finalityData.ensureOpen();
+  if (height < m_finalityBaseHeight) {
+    m_finalityIdx.truncate(kBaseIndexHeaderSize);
+    m_finalityData.truncate(kDataHeaderSize);
+    m_finalityData.flush(m_durableSync);
+    setIndexBase(m_finalityIdx, kNoBaseHeight);
+    m_finalityIdx.flush(m_durableSync);
+    m_finalityHasBase = false;
+    m_finalityBaseHeight = 0;
+    m_finalityCount = 0;
+    m_finalityHighestHeight = 0;
+    return;
+  }
+  const IndexInfo retained{m_finalityBaseHeight, height - m_finalityBaseHeight + 1};
+  const auto range = scanHeights<kSimpleIndexSlotSize>(m_finalityIdx, retained, m_finalityData.size());
+  trimIndex(m_finalityIdx, retained, kSimpleIndexSlotSize, m_durableSync);
+  trimTail(m_finalityData, range.end, m_durableSync);
+  m_finalityHighestHeight = range.highest;
+  m_finalityCount = range.count;
+  m_finalityHasBase = range.count > 0;
+}
+
+void PersistentChainStore::clearFinalizationRecords() {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_finalityIdx.ensureOpen();
+  m_finalityData.ensureOpen();
+  m_finalityIdx.truncate(kBaseIndexHeaderSize);
+  m_finalityData.truncate(kDataHeaderSize);
+  m_finalityData.flush(m_durableSync);
+  setIndexBase(m_finalityIdx, kNoBaseHeight);
+  m_finalityIdx.flush(m_durableSync);
+  m_finalityHasBase = false;
+  m_finalityBaseHeight = 0;
+  m_finalityCount = 0;
+  m_finalityHighestHeight = 0;
+}
+
+std::uint64_t PersistentChainStore::storedFinalizationRecordCount() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_finalityCount;
+}
+
+std::uint64_t PersistentChainStore::highestStoredFinalizationHeight() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_finalityHighestHeight;
+}
+
+// ---------------------------------------------------------------------------
+// Validator set changes (sorted on-disk index with O(log K) binary search)
+// ---------------------------------------------------------------------------
+
+std::optional<core::ValidatorRegistry>
+PersistentChainStore::loadValidatorSetChangeLocked(
+    std::uint64_t changeHeight) const {
+  if (m_valsetsCount == 0) {
+    return std::nullopt;
+  }
+  std::uint64_t lo = 0;
+  std::uint64_t hi = m_valsetsCount;
+  std::array<std::uint8_t, kValSetIndexSlotSize> slot{};
+  while (lo < hi) {
+    const std::uint64_t mid = lo + (hi - lo) / 2;
+    m_valsetsIdx.seek(kBaseIndexHeaderSize + mid * kValSetIndexSlotSize);
+    m_valsetsIdx.readExact(slot.data(), slot.size());
+    const ValSetIndexEntry entry = decodeValSetSlot(slot.data());
+    if (entry.changeHeight < changeHeight) {
+      lo = mid + 1;
+    } else if (entry.changeHeight > changeHeight) {
+      hi = mid;
+    } else {
+      if (!validFrame(m_valsetsData.size(), entry.dataOffset,
+                      kCommonFrameHeaderSize, entry.payloadSize)) {
+        throw std::runtime_error("Corrupt validator set data offset.");
+      }
+      std::array<std::uint8_t, kCommonFrameHeaderSize> frameHdr{};
+      m_valsetsData.seek(entry.dataOffset);
+      m_valsetsData.readExact(frameHdr.data(), frameHdr.size());
+      if (getU32LE(frameHdr.data()) != kValSetFrameMagic ||
+          getU64LE(frameHdr.data() + 4) != changeHeight ||
+          getU32LE(frameHdr.data() + 12) != entry.payloadSize) {
+        throw std::runtime_error("Corrupt valsets.dat frame.");
+      }
+      const crypto::Hash256 expectedSha = readHashBytes(frameHdr.data() + 16);
+      std::string payload(entry.payloadSize, '\0');
+      m_valsetsData.readExact(payload.data(), entry.payloadSize);
+      if (crypto::sha256(payload) != expectedSha) {
+        throw std::runtime_error("Validator set payload SHA-256 mismatch.");
+      }
+      return core::ValidatorRegistry::decode(payload);
+    }
+  }
+  return std::nullopt;
+}
+
+void PersistentChainStore::putValidatorSetChangeLocked(
+    std::uint64_t changeHeight, const core::ValidatorRegistry &registry) {
+  if (!changeHeight || !registry.isValid()) {
+    throw std::invalid_argument("Invalid validator set change.");
+  }
+  const std::string payload = registry.encode();
+  if (payload.size() > kMaxPayloadBytes) {
+    throw std::invalid_argument("Validator set exceeds maximum store size.");
+  }
+
+  // Binary search insertion position in sorted valsets.idx.
+  std::uint64_t lo = 0;
+  std::uint64_t hi = m_valsetsCount;
+  std::array<std::uint8_t, kValSetIndexSlotSize> slot{};
+  while (lo < hi) {
+    const std::uint64_t mid = lo + (hi - lo) / 2;
+    m_valsetsIdx.seek(kBaseIndexHeaderSize + mid * kValSetIndexSlotSize);
+    m_valsetsIdx.readExact(slot.data(), slot.size());
+    const ValSetIndexEntry entry = decodeValSetSlot(slot.data());
+    if (entry.changeHeight < changeHeight) {
+      lo = mid + 1;
+    } else if (entry.changeHeight > changeHeight) {
+      hi = mid;
+    } else {
+      const auto existing = loadValidatorSetChangeLocked(changeHeight);
+      if (existing.has_value() && existing->encode() == payload) {
+        return; // Idempotent
+      }
+      throw std::runtime_error(
+          "Conflicting validator set change already persisted at height " +
+          std::to_string(changeHeight));
+    }
+  }
+
+  const crypto::Hash256 payloadSha = crypto::sha256(payload);
+  const std::uint64_t dataOffset = m_valsetsData.size();
+  std::array<std::uint8_t, kCommonFrameHeaderSize> frameHdr{};
+  putU32LE(frameHdr.data(), kValSetFrameMagic);
+  putU64LE(frameHdr.data() + 4, changeHeight);
+  putU32LE(frameHdr.data() + 12, static_cast<std::uint32_t>(payload.size()));
+  std::memcpy(frameHdr.data() + 16, payloadSha.data(), crypto::Hash256::SIZE);
+  m_valsetsData.seek(dataOffset);
+  m_valsetsData.writeExact(frameHdr.data(), frameHdr.size());
+  m_valsetsData.writeExact(payload.data(), payload.size());
+  m_valsetsData.flush(false);
+
+  ValSetIndexEntry newEntry{changeHeight, dataOffset,
+                            static_cast<std::uint32_t>(payload.size()),
+                            kFlagPresent};
+  encodeValSetSlot(slot.data(), newEntry);
+  if (lo < m_valsetsCount) {
+    // Backfilling an earlier set changes the positions of later entries.
+    // Stream a replacement index so a crash cannot lose the old suffix.
+    BinaryFile replacement;
+    replacement.openOrCreate(m_directory / "valsets.idx.tmp");
+    replacement.truncate(0);
+    std::array<std::uint8_t, kBaseIndexHeaderSize> header{};
+    writeMagicHeader(header.data(), "NODOVIDX");
+    replacement.seek(0);
+    replacement.writeExact(header.data(), header.size());
+    setIndexBase(replacement, m_valsetsCount + 1);
+    m_valsetsIdx.seek(kBaseIndexHeaderSize);
+    std::array<std::uint8_t, kValSetIndexSlotSize> previous{};
+    for (std::uint64_t pos = 0; pos < m_valsetsCount; ++pos) {
+      if (pos == lo) {
+        replacement.writeExact(slot.data(), slot.size());
+      }
+      m_valsetsIdx.readExact(previous.data(), previous.size());
+      (void)decodeValSetSlot(previous.data());
+      replacement.writeExact(previous.data(), previous.size());
+    }
+    m_valsetsData.flush(m_durableSync);
+    replacement.flush(m_durableSync);
+    replacement.close();
+    m_valsetsIdx.close();
+    detail::replaceFile(replacement.path, m_valsetsIdx.path);
+    m_valsetsIdx.dirty = !m_durableSync;
+    ++m_valsetsCount;
+    return;
+  }
+
+  m_valsetsIdx.seek(kBaseIndexHeaderSize + lo * kValSetIndexSlotSize);
+  m_valsetsIdx.writeExact(slot.data(), slot.size());
+
+  setIndexBase(m_valsetsIdx, m_valsetsCount + 1);
+  m_valsetsIdx.flush(false);
+  ++m_valsetsCount;
+}
+
+std::optional<core::ValidatorRegistry>
+PersistentChainStore::loadValidatorSetChange(std::uint64_t changeHeight) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  if (m_valsetsCount == 0) {
+    return std::nullopt;
+  }
+  m_valsetsIdx.ensureOpen();
+  m_valsetsData.ensureOpen();
+  return loadValidatorSetChangeLocked(changeHeight);
+}
+
+std::optional<std::uint64_t>
+PersistentChainStore::findFloorValidatorSetChangeHeight(
+    std::uint64_t height) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  if (m_valsetsCount == 0) {
+    return std::nullopt;
+  }
+  m_valsetsIdx.ensureOpen();
+  // Find first entry strictly greater than height, then step back by 1.
+  std::uint64_t lo = 0;
+  std::uint64_t hi = m_valsetsCount;
+  std::array<std::uint8_t, kValSetIndexSlotSize> slot{};
+  while (lo < hi) {
+    const std::uint64_t mid = lo + (hi - lo) / 2;
+    m_valsetsIdx.seek(kBaseIndexHeaderSize + mid * kValSetIndexSlotSize);
+    m_valsetsIdx.readExact(slot.data(), slot.size());
+    const ValSetIndexEntry entry = decodeValSetSlot(slot.data());
+    if (entry.changeHeight <= height) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  if (lo == 0) {
+    return std::nullopt;
+  }
+  m_valsetsIdx.seek(kBaseIndexHeaderSize + (lo - 1) * kValSetIndexSlotSize);
+  m_valsetsIdx.readExact(slot.data(), slot.size());
+  return decodeValSetSlot(slot.data()).changeHeight;
+}
+
+std::optional<std::uint64_t>
+PersistentChainStore::findNextValidatorSetChangeHeight(
+    std::uint64_t afterHeight) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  if (m_valsetsCount == 0) {
+    return std::nullopt;
+  }
+  m_valsetsIdx.ensureOpen();
+  std::uint64_t lo = 0;
+  std::uint64_t hi = m_valsetsCount;
+  std::array<std::uint8_t, kValSetIndexSlotSize> slot{};
+  while (lo < hi) {
+    const std::uint64_t mid = lo + (hi - lo) / 2;
+    m_valsetsIdx.seek(kBaseIndexHeaderSize + mid * kValSetIndexSlotSize);
+    m_valsetsIdx.readExact(slot.data(), slot.size());
+    const ValSetIndexEntry entry = decodeValSetSlot(slot.data());
+    if (entry.changeHeight <= afterHeight) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  if (lo >= m_valsetsCount) {
+    return std::nullopt;
+  }
+  m_valsetsIdx.seek(kBaseIndexHeaderSize + lo * kValSetIndexSlotSize);
+  m_valsetsIdx.readExact(slot.data(), slot.size());
+  return decodeValSetSlot(slot.data()).changeHeight;
+}
+
+void PersistentChainStore::putValidatorSetChange(
+    std::uint64_t changeHeight, const core::ValidatorRegistry &registry) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_valsetsData.ensureOpen();
+  m_valsetsIdx.ensureOpen();
+  putValidatorSetChangeLocked(changeHeight, registry);
+  m_valsetsData.flush(m_durableSync);
+  m_valsetsIdx.flush(m_durableSync);
+}
+
+void PersistentChainStore::truncateValidatorSetChangesAfterHeight(
+    std::uint64_t height) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  if (m_valsetsCount == 0) {
+    return;
+  }
+  m_valsetsIdx.ensureOpen();
+  std::uint64_t lo = 0;
+  std::uint64_t hi = m_valsetsCount;
+  std::array<std::uint8_t, kValSetIndexSlotSize> slot{};
+  while (lo < hi) {
+    const std::uint64_t mid = lo + (hi - lo) / 2;
+    m_valsetsIdx.seek(kBaseIndexHeaderSize + mid * kValSetIndexSlotSize);
+    m_valsetsIdx.readExact(slot.data(), slot.size());
+    const ValSetIndexEntry entry = decodeValSetSlot(slot.data());
+    if (entry.changeHeight <= height) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  if (lo == m_valsetsCount) {
+    return;
+  }
+  m_valsetsData.ensureOpen();
+  std::uint64_t end = kDataHeaderSize;
+  const auto size = m_valsetsData.size();
+  m_valsetsIdx.seek(kBaseIndexHeaderSize);
+  for (std::uint64_t i = 0; i < lo; ++i) {
+    m_valsetsIdx.readExact(slot.data(), slot.size());
+    const auto entry = decodeValSetSlot(slot.data());
+    if (!validFrame(size, entry.dataOffset, kCommonFrameHeaderSize, entry.payloadSize)) {
+      throw std::runtime_error("Invalid retained validator-set change.");
+    }
+    end = std::max(end, entry.dataOffset + kCommonFrameHeaderSize + entry.payloadSize);
+  }
+  setIndexBase(m_valsetsIdx, lo);
+  m_valsetsIdx.flush(m_durableSync);
+  trimTail(m_valsetsIdx, kBaseIndexHeaderSize + lo * kValSetIndexSlotSize, m_durableSync);
+  trimTail(m_valsetsData, end, m_durableSync);
+  m_valsetsCount = lo;
+}
+
+void PersistentChainStore::clearValidatorSetChanges() {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_valsetsData.ensureOpen();
+  m_valsetsIdx.ensureOpen();
+  setIndexBase(m_valsetsIdx, 0);
+  m_valsetsIdx.flush(m_durableSync);
+  m_valsetsIdx.truncate(kBaseIndexHeaderSize);
+  m_valsetsData.truncate(kDataHeaderSize);
+  m_valsetsCount = 0;
+  m_valsetsData.flush(m_durableSync);
+  m_valsetsIdx.flush(m_durableSync);
+}
+
+std::uint64_t PersistentChainStore::storedValidatorSetChangeCount() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_valsetsCount;
+}
+
+// ---------------------------------------------------------------------------
+// State roots
+// ---------------------------------------------------------------------------
+
+std::optional<crypto::Hash256>
+PersistentChainStore::loadStateRoot(std::uint64_t height) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  if (!m_stateRootsHasBase || height < m_stateRootsBaseHeight) {
+    return std::nullopt;
+  }
+  m_stateRootsIdx.ensureOpen();
+  const auto relative = height - m_stateRootsBaseHeight;
+  const auto size = m_stateRootsIdx.size();
+  if (size < kBaseIndexHeaderSize) {
+    throw std::runtime_error("Incomplete state root index.");
+  }
+  if (relative >= (size - kBaseIndexHeaderSize) / kStateRootIndexSlotSize) {
+    return std::nullopt;
+  }
+  std::array<std::uint8_t, kStateRootIndexSlotSize> slot{};
+  m_stateRootsIdx.seek(slotOffsetFor(relative, slot.size()));
+  m_stateRootsIdx.readExact(slot.data(), slot.size());
+  if (!present(slot)) {
+    return std::nullopt;
+  }
+  return readHashBytes(slot.data() + 8);
+}
+
+void PersistentChainStore::putStateRoot(std::uint64_t height,
+                                        const crypto::Hash256 &stateRoot) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_stateRootsIdx.ensureOpen();
+  startHeightIndex(m_stateRootsIdx, height, m_stateRootsBaseHeight, m_stateRootsHasBase);
+  const auto slotOffset = slotOffsetFor(height - m_stateRootsBaseHeight, kStateRootIndexSlotSize);
+  std::array<std::uint8_t, kStateRootIndexSlotSize> slot{};
+  if (slotOffset + slot.size() <= m_stateRootsIdx.size()) {
+    m_stateRootsIdx.seek(slotOffset);
+    m_stateRootsIdx.readExact(slot.data(), slot.size());
+    if (present(slot)) {
+      if (readHashBytes(slot.data() + 8) != stateRoot) {
+        throw std::runtime_error("Conflicting state root at height " + std::to_string(height));
+      }
+      return;
+    }
+  }
+  putU32LE(slot.data(), kFlagPresent);
+  putU32LE(slot.data() + 4, 0);
+  std::memcpy(slot.data() + 8, stateRoot.data(), crypto::Hash256::SIZE);
+  putU64LE(slot.data() + 40, fnv1a64(slot.data(), 40));
+  m_stateRootsIdx.seek(slotOffset);
+  m_stateRootsIdx.writeExact(slot.data(), slot.size());
+  m_stateRootsIdx.flush(m_durableSync);
+  ++m_stateRootsCount;
+}
+
+void PersistentChainStore::truncateStateRootsAfterHeight(
+    std::uint64_t height) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  if (!m_stateRootsHasBase || !m_stateRootsCount) {
+    return;
+  }
+  m_stateRootsIdx.ensureOpen();
+  if (height < m_stateRootsBaseHeight) {
+    m_stateRootsIdx.truncate(kBaseIndexHeaderSize);
+    setIndexBase(m_stateRootsIdx, kNoBaseHeight);
+    m_stateRootsIdx.flush(m_durableSync);
+    m_stateRootsHasBase = false;
+    m_stateRootsBaseHeight = 0;
+    m_stateRootsCount = 0;
+    return;
+  }
+  const auto size = m_stateRootsIdx.size();
+  if (size < kBaseIndexHeaderSize) {
+    throw std::runtime_error("Truncated state root index.");
+  }
+  const auto slots = (size - kBaseIndexHeaderSize) / kStateRootIndexSlotSize;
+  if (height - m_stateRootsBaseHeight >= slots) {
+    return;
+  }
+  const IndexInfo retained{m_stateRootsBaseHeight, height - m_stateRootsBaseHeight + 1};
+  const auto range = scanHeights<kStateRootIndexSlotSize>(m_stateRootsIdx, retained, 0);
+  trimIndex(m_stateRootsIdx, retained, kStateRootIndexSlotSize, m_durableSync);
+  m_stateRootsCount = range.count;
+  m_stateRootsHasBase = range.count > 0;
+}
+
+void PersistentChainStore::clearStateRoots() {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_stateRootsIdx.ensureOpen();
+  m_stateRootsIdx.truncate(kBaseIndexHeaderSize);
+  setIndexBase(m_stateRootsIdx, kNoBaseHeight);
+  m_stateRootsIdx.flush(m_durableSync);
+  m_stateRootsHasBase = false;
+  m_stateRootsBaseHeight = 0;
+  m_stateRootsCount = 0;
+}
+
+std::uint64_t PersistentChainStore::storedStateRootCount() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_stateRootsCount;
+}
+
+// ---------------------------------------------------------------------------
+// Supply deltas
+// ---------------------------------------------------------------------------
+
+std::optional<economics::SupplyDelta>
+PersistentChainStore::loadSupplyDeltaLocked(std::uint64_t blockHeight) const {
+  if (!m_supplyHasBase || blockHeight < m_supplyBaseHeight) {
+    return std::nullopt;
+  }
+  if (blockHeight > m_supplyHighestHeight || !m_supplyCount) {
+    return std::nullopt;
+  }
+  const auto slotOffset = slotOffsetFor(blockHeight - m_supplyBaseHeight, kSimpleIndexSlotSize);
+  std::array<std::uint8_t, kSimpleIndexSlotSize> slot{};
+  m_supplyIdx.seek(slotOffset);
+  m_supplyIdx.readExact(slot.data(), slot.size());
+  if (!present(slot)) {
+    return std::nullopt;
+  }
+  const std::uint32_t payloadSize = getU32LE(slot.data() + 4);
+  const std::uint64_t dataOffset = getU64LE(slot.data() + 8);
+  if (!validFrame(m_supplyData.size(), dataOffset, kCommonFrameHeaderSize, payloadSize)) {
+    throw std::runtime_error("SupplyDelta offset out of range.");
+  }
+  std::array<std::uint8_t, kCommonFrameHeaderSize> frameHdr{};
+  m_supplyData.seek(dataOffset);
+  m_supplyData.readExact(frameHdr.data(), frameHdr.size());
+  if (getU32LE(frameHdr.data()) != kSupplyFrameMagic ||
+      getU64LE(frameHdr.data() + 4) != blockHeight ||
+      getU32LE(frameHdr.data() + 12) != payloadSize) {
+    throw std::runtime_error("Corrupt supply.dat frame at height " +
+                             std::to_string(blockHeight));
+  }
+  const crypto::Hash256 expectedSha = readHashBytes(frameHdr.data() + 16);
+  std::string payload(payloadSize, '\0');
+  m_supplyData.readExact(payload.data(), payloadSize);
+  if (crypto::sha256(payload) != expectedSha) {
+    throw std::runtime_error("SupplyDelta payload SHA-256 mismatch.");
+  }
+  auto result = economics::SupplyDelta::decode(payload);
+  if (result.blockHeight() != blockHeight) {
+    throw std::runtime_error("SupplyDelta payload height does not match its index.");
+  }
+  return result;
+}
+
+void PersistentChainStore::putSupplyDeltaLocked(
+    const economics::SupplyDelta &delta) {
+  const std::uint64_t height = delta.blockHeight();
+  if (!delta.isValid()) {
+    throw std::invalid_argument("Invalid SupplyDelta record.");
+  }
+  const std::string payload = delta.encode();
+  if (payload.size() > kMaxPayloadBytes) {
+    throw std::invalid_argument("SupplyDelta exceeds maximum store size.");
+  }
+  startHeightIndex(m_supplyIdx, height, m_supplyBaseHeight, m_supplyHasBase);
+  const auto slotOffset = slotOffsetFor(height - m_supplyBaseHeight, kSimpleIndexSlotSize);
+  if (const auto prior = loadSupplyDeltaLocked(height)) {
+    if (prior->encode() == payload) {
+      return;
+    }
+    throw std::runtime_error("Conflicting SupplyDelta at height " + std::to_string(height));
+  }
+  const crypto::Hash256 payloadSha = crypto::sha256(payload);
+  const std::uint64_t dataOffset = m_supplyData.size();
+  std::array<std::uint8_t, kCommonFrameHeaderSize> frameHdr{};
+  putU32LE(frameHdr.data(), kSupplyFrameMagic);
+  putU64LE(frameHdr.data() + 4, height);
+  putU32LE(frameHdr.data() + 12, static_cast<std::uint32_t>(payload.size()));
+  std::memcpy(frameHdr.data() + 16, payloadSha.data(), crypto::Hash256::SIZE);
+  m_supplyData.seek(dataOffset);
+  m_supplyData.writeExact(frameHdr.data(), frameHdr.size());
+  m_supplyData.writeExact(payload.data(), payload.size());
+  m_supplyData.flush(false);
+
+  std::array<std::uint8_t, kSimpleIndexSlotSize> slot{};
+  putU32LE(slot.data(), kFlagPresent);
+  putU32LE(slot.data() + 4, static_cast<std::uint32_t>(payload.size()));
+  putU64LE(slot.data() + 8, dataOffset);
+  putU64LE(slot.data() + 16, fnv1a64(slot.data(), 16));
+  m_supplyIdx.seek(slotOffset);
+  m_supplyIdx.writeExact(slot.data(), slot.size());
+  m_supplyIdx.flush(false);
+
+  ++m_supplyCount;
+  if (m_supplyCount == 1 || height > m_supplyHighestHeight) {
+    m_supplyHighestHeight = height;
+  }
+}
+
+std::optional<economics::SupplyDelta>
+PersistentChainStore::loadSupplyDelta(std::uint64_t blockHeight) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  if (!m_supplyHasBase || blockHeight < m_supplyBaseHeight) {
+    return std::nullopt;
+  }
+  m_supplyIdx.ensureOpen();
+  m_supplyData.ensureOpen();
+  return loadSupplyDeltaLocked(blockHeight);
+}
+
+void PersistentChainStore::putSupplyDelta(const economics::SupplyDelta &delta) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_supplyData.ensureOpen();
+  m_supplyIdx.ensureOpen();
+  putSupplyDeltaLocked(delta);
+  m_supplyData.flush(m_durableSync);
+  m_supplyIdx.flush(m_durableSync);
+}
+
+void PersistentChainStore::putSupplyDeltas(
+    const std::vector<economics::SupplyDelta> &deltas) {
+  if (deltas.empty()) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_supplyData.ensureOpen();
+  m_supplyIdx.ensureOpen();
+  for (const auto &delta : deltas) {
+    putSupplyDeltaLocked(delta);
+  }
+  m_supplyData.flush(m_durableSync);
+  m_supplyIdx.flush(m_durableSync);
+}
+
+void PersistentChainStore::truncateSupplyDeltasAfterHeight(
+    std::uint64_t height) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  if (!m_supplyHasBase || !m_supplyCount || height >= m_supplyHighestHeight) {
+    return;
+  }
+  m_supplyIdx.ensureOpen();
+  m_supplyData.ensureOpen();
+  if (height < m_supplyBaseHeight) {
+    m_supplyIdx.truncate(kBaseIndexHeaderSize);
+    m_supplyData.truncate(kDataHeaderSize);
+    m_supplyData.flush(m_durableSync);
+    setIndexBase(m_supplyIdx, kNoBaseHeight);
+    m_supplyIdx.flush(m_durableSync);
+    m_supplyHasBase = false;
+    m_supplyBaseHeight = 0;
+    m_supplyCount = 0;
+    m_supplyHighestHeight = 0;
+    return;
+  }
+  const IndexInfo retained{m_supplyBaseHeight, height - m_supplyBaseHeight + 1};
+  const auto range = scanHeights<kSimpleIndexSlotSize>(m_supplyIdx, retained, m_supplyData.size());
+  trimIndex(m_supplyIdx, retained, kSimpleIndexSlotSize, m_durableSync);
+  trimTail(m_supplyData, range.end, m_durableSync);
+  m_supplyHighestHeight = range.highest;
+  m_supplyCount = range.count;
+  m_supplyHasBase = range.count > 0;
+}
+
+void PersistentChainStore::clearSupplyDeltas() {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  m_supplyIdx.ensureOpen();
+  m_supplyData.ensureOpen();
+  m_supplyIdx.truncate(kBaseIndexHeaderSize);
+  m_supplyData.truncate(kDataHeaderSize);
+  m_supplyData.flush(m_durableSync);
+  setIndexBase(m_supplyIdx, kNoBaseHeight);
+  m_supplyIdx.flush(m_durableSync);
+  m_supplyHasBase = false;
+  m_supplyBaseHeight = 0;
+  m_supplyCount = 0;
+  m_supplyHighestHeight = 0;
+}
+
+std::uint64_t PersistentChainStore::storedSupplyDeltaCount() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_supplyCount;
+}
+
+bool PersistentChainStore::forEachSupplyDelta(
+    const std::function<bool(const economics::SupplyDelta &)> &visitor) const {
+  // Do not invoke a caller-supplied callback under the store mutex. The
+  // captured range also prevents appends from extending a scan indefinitely.
+  std::unique_lock lock(m_mutex);
+  ScopedClose closer{this};
+  if (!m_supplyHasBase || !m_supplyCount) {
+    return true;
+  }
+  const auto last = m_supplyHighestHeight;
+  for (auto height = m_supplyBaseHeight;; ++height) {
+    // Reentrant reads may have closed the handles. Uncontended scans can
+    // keep both files open throughout the traversal.
+    m_supplyIdx.ensureOpen();
+    m_supplyData.ensureOpen();
+    if (const auto delta = loadSupplyDeltaLocked(height)) {
+      bool keepGoing;
+      lock.unlock();
+      try {
+        keepGoing = visitor(*delta);
+      } catch (...) {
+        lock.lock();
+        throw;
+      }
+      lock.lock();
+      if (!keepGoing) {
+        return false;
+      }
+    }
+    if (height == last) {
+      return true;
+    }
+  }
+}
+
+} // namespace nodo::storage

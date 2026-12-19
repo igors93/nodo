@@ -14,9 +14,12 @@
 #include "node/history/CheckpointService.hpp"
 #include "serialization/KeyValueFileCodec.hpp"
 #include "storage/AtomicFile.hpp"
+#include "storage/HistoryWriteLock.hpp"
+#include "storage/PersistentChainStore.hpp"
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -83,6 +86,52 @@ commitJournalContents(const std::vector<RuntimeBlockPipelineResult> &results) {
                                         last.postStateRoot(), transactionIds);
 }
 
+bool matchesHistoryDirectory(const NodeRuntime &runtime,
+                             const NodeDataDirectoryConfig &config) {
+  const auto store = runtime.persistentChainStore();
+  std::error_code error;
+  return !store || std::filesystem::equivalent(
+                       store->directory(), config.chainStoreDirectoryPath(), error);
+}
+
+// Once the manifest has advanced, reporting rejection would leave the live
+// runtime behind disk. Keep the journal until mempool cleanup has succeeded.
+FinalizedBlockStoreResult finishPublishedCommit(
+    const NodeDataDirectoryConfig &config, const NodeRuntime &runtime,
+    const NodeRuntimeManifest &manifest, const std::filesystem::path &path,
+    const RuntimeBlockPipelineResult &tip,
+    const std::vector<crypto::Hash256> &transactions, std::int64_t updatedAt,
+    bool retry = false) {
+  std::string warning;
+  try {
+    PersistentMempoolStore::removeTransactions(config, transactions);
+    if (tip.snapshotDigest()) {
+      const PersistentSnapshotSyncManifest epochManifest(
+          runtime.config().genesisConfig().networkParameters().chainId(),
+          tip.block().index(), tip.block().hash(), tip.postStateRoot(),
+          *tip.snapshotDigest(), updatedAt);
+      if (epochManifest.isValid()) {
+        storage::AtomicFile::writeTextFile(config.epochSnapshotManifestPath(),
+                                           epochManifest.serialize());
+      }
+    }
+    removeJournalFile(FinalizedBlockStore::commitJournalPath(config));
+    CheckpointService::onBlockFinalized(config, runtime);
+    const auto pruning =
+        NodePruningService::applyConfiguredPolicy(config, manifest, updatedAt);
+    if (!pruning.success()) {
+      warning = "Finalized block published. Pruning failed: " + pruning.reason();
+    }
+  } catch (const std::exception &error) {
+    warning = std::string("Finalized block published. Maintenance failed: ") +
+              error.what();
+  }
+  if (retry && warning.empty()) {
+    return FinalizedBlockStoreResult::alreadyStored(manifest, path);
+  }
+  return FinalizedBlockStoreResult::stored(manifest, path, std::move(warning));
+}
+
 } // namespace
 
 std::string FinalizationJournal::serialize(
@@ -133,10 +182,11 @@ FinalizedBlockStoreResult::FinalizedBlockStoreResult()
 
 FinalizedBlockStoreResult
 FinalizedBlockStoreResult::stored(NodeRuntimeManifest manifest,
-                                  std::filesystem::path blockPath) {
+                                  std::filesystem::path blockPath,
+                                  std::string warning) {
   FinalizedBlockStoreResult result;
   result.m_status = FinalizedBlockStoreStatus::STORED;
-  result.m_reason = "";
+  result.m_reason = std::move(warning);
   result.m_manifest = std::move(manifest);
   result.m_blockPath = std::move(blockPath);
   return result;
@@ -206,13 +256,22 @@ std::string FinalizedBlockStoreResult::serialize() const {
 FinalizedBlockStoreResult FinalizedBlockStore::persist(
     const NodeDataDirectoryConfig &directoryConfig, const NodeRuntime &runtime,
     const RuntimeBlockPipelineResult &pipelineResult, std::int64_t updatedAt) {
+  NodeRuntime staged = runtime;
+  return persistStaged(directoryConfig, staged, pipelineResult, updatedAt);
+}
+
+FinalizedBlockStoreResult FinalizedBlockStore::persistStaged(
+    const NodeDataDirectoryConfig &directoryConfig, NodeRuntime &runtime,
+    const RuntimeBlockPipelineResult &pipelineResult, std::int64_t updatedAt) {
   if (!directoryConfig.isValid()) {
     return FinalizedBlockStoreResult::rejected(
         FinalizedBlockStoreStatus::INVALID_CONFIG,
         "Node data directory config is invalid.");
   }
 
+  std::optional<storage::HistoryWriteLock> historyLock;
   try {
+    historyLock.emplace(directoryConfig.rootPath());
     recoverInterruptedCommit(directoryConfig);
   } catch (const std::exception &error) {
     return FinalizedBlockStoreResult::rejected(
@@ -318,11 +377,26 @@ FinalizedBlockStoreResult FinalizedBlockStore::persist(
         FinalizedBlockStoreStatus::NOT_INITIALIZED, existingManifest.reason());
   }
 
-  if (existingManifest.manifest().genesisConfigId() !=
-      runtime.config().genesisConfig().deterministicId()) {
+  if (updatedAt <= 0 || !matchesHistoryDirectory(runtime, directoryConfig) ||
+      existingManifest.manifest().genesisConfigId() !=
+          runtime.config().genesisConfig().deterministicId()) {
     return FinalizedBlockStoreResult::rejected(
         FinalizedBlockStoreStatus::INVALID_RUNTIME,
-        "Runtime genesis does not match data directory manifest.");
+        "Runtime, history store or timestamp does not match the data directory.");
+  }
+
+  const auto &tip = runtime.blockchain().latestBlock();
+  const auto &previous = existingManifest.manifest();
+  const bool retry = tip.index() == previous.latestBlockHeight() &&
+                     tip.hash() == previous.latestBlockHash();
+  if (tip.hash() != pipelineResult.block().hash() ||
+      tip.index() != pipelineResult.block().index() ||
+      tip.stateRoot() != pipelineResult.postStateRoot() ||
+      (!retry && (tip.index() == 0 || tip.index() - 1 != previous.latestBlockHeight() ||
+                  !tip.parent().references(previous.latestBlockHash())))) {
+    return FinalizedBlockStoreResult::rejected(
+        FinalizedBlockStoreStatus::INVALID_PIPELINE_RESULT,
+        "Finalized block does not match the staged runtime and manifest.");
   }
 
   const std::filesystem::path path =
@@ -333,110 +407,28 @@ FinalizedBlockStoreResult FinalizedBlockStore::persist(
   try {
     std::filesystem::create_directories(directoryConfig.blocksDirectoryPath());
 
+    const bool exists = std::filesystem::exists(path);
+    if (exists && readTextFile(path) != contents) {
+      return FinalizedBlockStoreResult::rejected(
+          FinalizedBlockStoreStatus::CONFLICTING_BLOCK_FILE,
+          "A different finalized block artifact already exists at this height.");
+    }
     storage::AtomicFile::writeTextFile(commitJournalPath(directoryConfig),
                                        commitJournalContents(pipelineResult));
-
-    if (std::filesystem::exists(path)) {
-      const std::string existingContents = readTextFile(path);
-
-      if (existingContents != contents) {
-        return FinalizedBlockStoreResult::rejected(
-            FinalizedBlockStoreStatus::CONFLICTING_BLOCK_FILE,
-            "A different finalized block artifact already exists at this "
-            "height.");
-      }
-
-      const NodeDataDirectoryReadResult snapshot =
-          NodeDataDirectory::writeRuntimeSnapshot(directoryConfig, runtime,
-                                                  updatedAt);
-
-      if (!snapshot.loaded()) {
-        return FinalizedBlockStoreResult::rejected(
-            FinalizedBlockStoreStatus::IO_ERROR, snapshot.reason());
-      }
-
-      if (snapshot.manifest().latestStateRoot() !=
-          pipelineResult.postStateRoot()) {
-        return FinalizedBlockStoreResult::rejected(
-            FinalizedBlockStoreStatus::IO_ERROR,
-            "Runtime snapshot latestStateRoot does not match finalized block "
-            "postStateRoot.");
-      }
-
-      PersistentMempoolStore::removeTransactions(
-          directoryConfig, pipelineResult.finalizedTransactionIds());
-      removeJournalFile(commitJournalPath(directoryConfig));
-      CheckpointService::onBlockFinalized(directoryConfig, runtime);
-
-      const NodePruningResult pruning =
-          NodePruningService::applyConfiguredPolicy(directoryConfig,
-                                                    snapshot.manifest(),
-                                                    updatedAt);
-      if (!pruning.success()) {
-        return FinalizedBlockStoreResult::rejected(
-            FinalizedBlockStoreStatus::IO_ERROR,
-            "Configured pruning policy failed after idempotent block store: " +
-                pruning.reason());
-      }
-
-      return FinalizedBlockStoreResult::alreadyStored(snapshot.manifest(),
-                                                      path);
+    if (!exists) {
+      writeTextFile(path, contents);
     }
-
-    writeTextFile(path, contents);
-
-    const NodeDataDirectoryReadResult snapshot =
-        NodeDataDirectory::writeRuntimeSnapshot(directoryConfig, runtime,
-                                                updatedAt);
-
+    const auto snapshot = NodeDataDirectory::publishStagedRuntime(
+        directoryConfig, runtime, updatedAt);
     if (!snapshot.loaded()) {
       return FinalizedBlockStoreResult::rejected(
           FinalizedBlockStoreStatus::IO_ERROR, snapshot.reason());
     }
 
-    if (snapshot.manifest().latestStateRoot() !=
-        pipelineResult.postStateRoot()) {
-      return FinalizedBlockStoreResult::rejected(
-          FinalizedBlockStoreStatus::IO_ERROR,
-          "Runtime snapshot latestStateRoot does not match finalized block "
-          "postStateRoot.");
-    }
-
-    PersistentMempoolStore::removeTransactions(
-        directoryConfig, pipelineResult.finalizedTransactionIds());
-
-    // At epoch boundaries, persist the snapshot commitment manifest so that
-    // syncing peers can request and verify this epoch's state snapshot.
-    if (pipelineResult.snapshotDigest().has_value()) {
-      const PersistentSnapshotSyncManifest epochManifest(
-          runtime.config().genesisConfig().networkParameters().chainId(),
-          pipelineResult.block().index(), pipelineResult.block().hash(),
-          pipelineResult.postStateRoot(), *pipelineResult.snapshotDigest(),
-          updatedAt);
-      if (epochManifest.isValid()) {
-        storage::AtomicFile::writeTextFile(
-            directoryConfig.epochSnapshotManifestPath(),
-            epochManifest.serialize());
-      }
-    }
-
-    removeJournalFile(commitJournalPath(directoryConfig));
-    // Checkpoints are derived from the block that is now durably final; a
-    // checkpoint failure is reported by the service and never undoes it.
-    CheckpointService::onBlockFinalized(directoryConfig, runtime);
-
-    const NodePruningResult pruning =
-        NodePruningService::applyConfiguredPolicy(directoryConfig,
-                                                  snapshot.manifest(),
-                                                  updatedAt);
-    if (!pruning.success()) {
-      return FinalizedBlockStoreResult::rejected(
-          FinalizedBlockStoreStatus::IO_ERROR,
-          "Configured pruning policy failed after finalized block store: " +
-              pruning.reason());
-    }
-
-    return FinalizedBlockStoreResult::stored(snapshot.manifest(), path);
+    return finishPublishedCommit(directoryConfig, runtime, snapshot.manifest(),
+                                 path, pipelineResult,
+                                 pipelineResult.finalizedTransactionIds(),
+                                 updatedAt, retry && exists);
   } catch (const std::exception &error) {
     return FinalizedBlockStoreResult::rejected(
         FinalizedBlockStoreStatus::IO_ERROR, error.what());
@@ -445,7 +437,7 @@ FinalizedBlockStoreResult FinalizedBlockStore::persist(
 
 FinalizedBlockStoreResult FinalizedBlockStore::persistBatch(
     const NodeDataDirectoryConfig &directoryConfig,
-    const NodeRuntime &finalRuntime,
+    NodeRuntime &finalRuntime,
     const std::vector<RuntimeBlockPipelineResult> &results,
     std::int64_t updatedAt) {
   if (!directoryConfig.isValid() || !finalRuntime.isValid() ||
@@ -456,6 +448,7 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistBatch(
   }
 
   try {
+    const storage::HistoryWriteLock historyLock(directoryConfig.rootPath());
     recoverInterruptedCommit(directoryConfig);
     const NodeDataDirectoryReadResult current =
         NodeDataDirectory::loadManifest(directoryConfig);
@@ -464,19 +457,19 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistBatch(
           FinalizedBlockStoreStatus::NOT_INITIALIZED, current.reason());
     }
 
+    if (!matchesHistoryDirectory(finalRuntime, directoryConfig) ||
+        current.manifest().genesisConfigId() !=
+            finalRuntime.config().genesisConfig().deterministicId()) {
+      return FinalizedBlockStoreResult::rejected(
+          FinalizedBlockStoreStatus::INVALID_RUNTIME,
+          "Finalized batch belongs to another data directory.");
+    }
     std::uint64_t expectedHeight = current.manifest().latestBlockHeight() + 1;
     crypto::Hash256 expectedParent = current.manifest().latestBlockHash();
     std::vector<crypto::Hash256> finalizedTransactionIds;
-    bool isSnapshotTip = false;
-    if (!finalRuntime.blockchain().empty() &&
-        finalRuntime.blockchain().latestBlock().isSnapshotBase()) {
-      isSnapshotTip = true;
-    }
     for (const auto &result : results) {
-      bool validParent = result.block().parent().references(expectedParent) ||
-                         (isSnapshotTip && result.block().index() == current.manifest().latestBlockHeight() + 1);
       if (!result.finalized() || result.block().index() != expectedHeight ||
-          !validParent ||
+          !result.block().parent().references(expectedParent) ||
           result.block().stateRoot() != result.postStateRoot()) {
         return FinalizedBlockStoreResult::rejected(
             FinalizedBlockStoreStatus::INVALID_PIPELINE_RESULT,
@@ -515,40 +508,17 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistBatch(
       }
     }
 
-    const NodeDataDirectoryReadResult snapshot =
-        NodeDataDirectory::writeRuntimeSnapshot(directoryConfig, finalRuntime,
-                                                updatedAt);
-    if (!snapshot.loaded() || snapshot.manifest().latestStateRoot() !=
-                                  results.back().postStateRoot()) {
+    const auto snapshot = NodeDataDirectory::publishStagedRuntime(
+        directoryConfig, finalRuntime, updatedAt);
+    if (!snapshot.loaded()) {
       return FinalizedBlockStoreResult::rejected(
-          FinalizedBlockStoreStatus::IO_ERROR,
-          snapshot.loaded()
-              ? "Batch manifest state root does not match batch tip."
-              : snapshot.reason());
+          FinalizedBlockStoreStatus::IO_ERROR, snapshot.reason());
     }
 
-    PersistentMempoolStore::removeTransactions(directoryConfig,
-                                               finalizedTransactionIds);
-    removeJournalFile(commitJournalPath(directoryConfig));
-    // Only the batch tip state is available here. Batches are one block today
-    // (MAX_PERSISTENT_SYNC_BLOCK_BATCH); a checkpoint height inside a larger
-    // batch is recovered by `nodo checkpoint backfill`.
-    CheckpointService::onBlockFinalized(directoryConfig, finalRuntime);
-
-    const NodePruningResult pruning =
-        NodePruningService::applyConfiguredPolicy(directoryConfig,
-                                                  snapshot.manifest(),
-                                                  updatedAt);
-    if (!pruning.success()) {
-      return FinalizedBlockStoreResult::rejected(
-          FinalizedBlockStoreStatus::IO_ERROR,
-          "Configured pruning policy failed after finalized batch store: " +
-              pruning.reason());
-    }
-
-    return FinalizedBlockStoreResult::stored(
-        snapshot.manifest(),
-        blockFilePath(directoryConfig, results.back().block().index()));
+    return finishPublishedCommit(
+        directoryConfig, finalRuntime, snapshot.manifest(),
+        blockFilePath(directoryConfig, results.back().block().index()),
+        results.back(), finalizedTransactionIds, updatedAt);
   } catch (const std::exception &error) {
     return FinalizedBlockStoreResult::rejected(
         FinalizedBlockStoreStatus::IO_ERROR, error.what());
@@ -640,6 +610,26 @@ void FinalizedBlockStore::recoverInterruptedCommit(
   if (published) {
     PersistentMempoolStore::removeTransactions(directoryConfig,
                                                journal.transactionIds());
+  } else if (journal.targetHeight > manifestResult.manifest().latestBlockHeight()) {
+    // The artifact precedes publication. A retry may use a new finalization
+    // time, so discard only the unpublished file identified by this journal.
+    const auto path = blockFilePath(directoryConfig, journal.targetHeight);
+    if (std::filesystem::exists(path)) {
+      const auto artifact = FinalizedBlockArtifactCodec::readBlockArtifactFile(path);
+      if (artifact.block().index() != journal.targetHeight ||
+          artifact.block().hash() != journal.targetHash ||
+          artifact.postStateRoot() != journal.targetStateRoot) {
+        throw std::runtime_error("Unpublished artifact conflicts with finalization journal.");
+      }
+      std::filesystem::remove(path);
+    }
+  }
+
+  if (std::filesystem::exists(directoryConfig.chainStoreDirectoryPath())) {
+    storage::PersistentChainStore chainStore(
+        directoryConfig.chainStoreDirectoryPath());
+    chainStore.recoverToCommittedHeight(
+        manifestResult.manifest().latestBlockHeight());
   }
 
   removeJournalFile(journalPath);

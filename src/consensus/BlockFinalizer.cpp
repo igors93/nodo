@@ -240,6 +240,64 @@ std::string BlockFinalizationRegistryResult::serialize() const {
 BlockFinalizationRegistry::BlockFinalizationRegistry()
     : m_recordsByHeight() {}
 
+void BlockFinalizationRegistry::attachBackingStore(
+    std::shared_ptr<FinalizationBackingStore> backingStore,
+    std::size_t maxCachedRecords) {
+    if (!backingStore) {
+        return;
+    }
+    if (m_backingStore && m_backingStore != backingStore) {
+        throw std::invalid_argument("Rebuild finality history before changing stores.");
+    }
+    m_recordCache = std::make_shared<utils::BoundedLruCache<
+        std::uint64_t, std::shared_ptr<const FinalizedBlockRecord>>>(maxCachedRecords);
+    m_backingStore = std::move(backingStore);
+}
+
+void BlockFinalizationRegistry::flushToBackingStore() {
+    if (!m_backingStore || m_recordsByHeight.empty()) {
+        return;
+    }
+    constexpr std::size_t batchSize = 32;
+    std::vector<FinalizedBlockRecord> batch;
+    for (const auto& [height, record] : m_recordsByHeight) {
+        (void)height;
+        batch.push_back(record);
+        if (batch.size() == batchSize) {
+            m_backingStore->putFinalizationRecords(batch);
+            batch.clear();
+        }
+    }
+    if (!batch.empty()) {
+        m_backingStore->putFinalizationRecords(batch);
+    }
+    m_persistedHeight = m_highestHeight;
+    m_recordsByHeight.clear();
+}
+
+bool BlockFinalizationRegistry::isDiskBacked() const {
+    return m_backingStore != nullptr;
+}
+
+std::size_t BlockFinalizationRegistry::cachedRecordCount() const {
+    return m_recordCache ? m_recordCache->size() : 0;
+}
+
+std::size_t BlockFinalizationRegistry::maxCachedRecords() const {
+    return m_recordCache ? m_recordCache->capacity() : 0;
+}
+
+std::size_t BlockFinalizationRegistry::uncommittedRecordCount() const {
+    return m_recordsByHeight.size();
+}
+
+std::size_t BlockFinalizationRegistry::inMemoryRecordCount() const {
+    if (!m_backingStore) {
+        return m_recordsByHeight.size();
+    }
+    return cachedRecordCount() + m_recordsByHeight.size();
+}
+
 bool BlockFinalizationRegistry::canRegister(
     const FinalizedBlockRecord& record
 ) const {
@@ -247,14 +305,14 @@ bool BlockFinalizationRegistry::canRegister(
         return false;
     }
 
-    const auto existing =
-        m_recordsByHeight.find(record.blockIndex());
+    const std::optional<FinalizedBlockRecord> existing =
+        findRecordForHeight(record.blockIndex());
 
-    if (existing == m_recordsByHeight.end()) {
-        return true;
+    if (!existing.has_value()) {
+        return record.blockIndex() > m_persistedHeight;
     }
 
-    return existing->second.blockHash() == record.blockHash();
+    return existing->blockHash() == record.blockHash();
 }
 
 BlockFinalizationRegistryResult BlockFinalizationRegistry::registerFinalizedBlock(
@@ -267,20 +325,20 @@ BlockFinalizationRegistryResult BlockFinalizationRegistry::registerFinalizedBloc
         );
     }
 
-    const auto existing =
-        m_recordsByHeight.find(record.blockIndex());
+    const std::optional<FinalizedBlockRecord> existing =
+        findRecordForHeight(record.blockIndex());
 
-    if (existing != m_recordsByHeight.end()) {
-        if (!existing->second.isStructurallyValid()) {
+    if (existing.has_value()) {
+        if (!existing->isStructurallyValid()) {
             return BlockFinalizationRegistryResult::rejected(
                 BlockFinalizationRegistryStatus::INVALID_REGISTRY,
                 "Existing finalized block record is invalid."
             );
         }
 
-        if (existing->second.blockHash() == record.blockHash()) {
+        if (existing->blockHash() == record.blockHash()) {
             return BlockFinalizationRegistryResult::duplicate(
-                existing->second
+                *existing
             );
         }
 
@@ -290,10 +348,21 @@ BlockFinalizationRegistryResult BlockFinalizationRegistry::registerFinalizedBloc
         );
     }
 
-    m_recordsByHeight.emplace(
-        record.blockIndex(),
-        record
-    );
+    if (record.blockIndex() <= m_persistedHeight) {
+        return BlockFinalizationRegistryResult::rejected(
+            BlockFinalizationRegistryStatus::INVALID_REGISTRY,
+            "Cannot register a missing height in the persisted finality prefix."
+        );
+    }
+    const auto latest = record.blockIndex() > m_highestHeight
+        ? std::make_shared<const FinalizedBlockRecord>(record) : m_latestRecord;
+    m_recordsByHeight.emplace(record.blockIndex(), record);
+    ++m_recordCount;
+    if (m_firstHeight == 0 || record.blockIndex() < m_firstHeight) {
+        m_firstHeight = record.blockIndex();
+    }
+    m_highestHeight = std::max(m_highestHeight, record.blockIndex());
+    m_latestRecord = latest;
 
     return BlockFinalizationRegistryResult::registered(record);
 }
@@ -301,87 +370,158 @@ BlockFinalizationRegistryResult BlockFinalizationRegistry::registerFinalizedBloc
 bool BlockFinalizationRegistry::hasFinalizedHeight(
     std::uint64_t blockIndex
 ) const {
-    return m_recordsByHeight.find(blockIndex) != m_recordsByHeight.end();
+    return findRecordForHeight(blockIndex).has_value();
 }
 
 bool BlockFinalizationRegistry::isFinalizedBlock(
     std::uint64_t blockIndex,
     const crypto::Hash256& blockHash
 ) const {
-    const auto existing =
-        m_recordsByHeight.find(blockIndex);
+    const std::optional<FinalizedBlockRecord> existing =
+        findRecordForHeight(blockIndex);
 
-    if (existing == m_recordsByHeight.end()) {
+    if (!existing.has_value()) {
         return false;
     }
 
-    return existing->second.blockHash() == blockHash;
+    return existing->blockHash() == blockHash;
+}
+
+std::optional<FinalizedBlockRecord>
+BlockFinalizationRegistry::findRecordForHeight(
+    std::uint64_t blockIndex
+) const {
+    if (m_recordCount == 0 || blockIndex < m_firstHeight || blockIndex > m_highestHeight) {
+        return std::nullopt;
+    }
+    if (m_latestRecord && m_latestRecord->blockIndex() == blockIndex) {
+        return *m_latestRecord;
+    }
+    if (const FinalizedBlockRecord* staged = m_recordsByHeight.get(blockIndex)) {
+        return *staged;
+    }
+    if (!m_backingStore || blockIndex > m_persistedHeight) {
+        return std::nullopt;
+    }
+    if (m_recordCache) {
+        if (const auto cached = m_recordCache->get(blockIndex);
+            cached.has_value() && *cached) {
+            return **cached;
+        }
+    }
+    const auto loaded = m_backingStore->loadFinalizationRecord(blockIndex);
+    if (!loaded) {
+        if (m_recordCount == m_highestHeight - m_firstHeight + 1) {
+            throw std::runtime_error("Missing persisted finalization record.");
+        }
+        return std::nullopt;
+    }
+    if (loaded->blockIndex() != blockIndex || !loaded->isStructurallyValid()) {
+        throw std::runtime_error("Invalid persisted finalization record.");
+    }
+    if (m_recordCache && m_recordCache->capacity()) {
+        m_recordCache->put(blockIndex, std::make_shared<const FinalizedBlockRecord>(*loaded));
+    }
+    return loaded;
 }
 
 const FinalizedBlockRecord* BlockFinalizationRegistry::recordForHeight(
     std::uint64_t blockIndex
 ) const {
-    const auto existing =
-        m_recordsByHeight.find(blockIndex);
-
-    if (existing == m_recordsByHeight.end()) {
-        return nullptr;
-    }
-
-    return &existing->second;
+    auto record = findRecordForHeight(blockIndex);
+    m_pinnedLastRecord = record
+        ? std::make_shared<const FinalizedBlockRecord>(std::move(*record)) : nullptr;
+    return m_pinnedLastRecord.get();
 }
 
 std::uint64_t BlockFinalizationRegistry::highestFinalizedHeight() const {
-    if (m_recordsByHeight.empty()) {
-        return 0;
-    }
-
-    return m_recordsByHeight.rbegin()->first;
+    return m_highestHeight;
 }
 
 std::size_t BlockFinalizationRegistry::size() const {
-    return m_recordsByHeight.size();
+    return static_cast<std::size_t>(m_recordCount);
+}
+
+void BlockFinalizationRegistry::visitRecords(
+    const std::function<void(const FinalizedBlockRecord&)>& visitor
+) const {
+    std::uint64_t count = 0;
+    auto inspect = [&](std::uint64_t height, const FinalizedBlockRecord& record) {
+        if (height == 0 || record.blockIndex() != height ||
+            !record.isStructurallyValid() ||
+            (count == 0 && height != m_firstHeight) ||
+            (height == m_highestHeight &&
+             (!m_latestRecord || m_latestRecord->encode() != record.encode()))) {
+            throw std::runtime_error("Inconsistent finalized block history.");
+        }
+        ++count;
+        visitor(record);
+    };
+
+    // Audit the actual persisted prefix, even if the tip or LRU is warm.
+    // A separate overlay may extend a shared store past this version's tip.
+    if (m_persistedHeight) {
+        for (auto height = m_firstHeight; ; ++height) {
+            if (const auto record = m_backingStore->loadFinalizationRecord(height)) {
+                inspect(height, *record);
+            }
+            if (height == m_persistedHeight) {
+                break;
+            }
+        }
+    }
+    for (const auto& [height, record] : m_recordsByHeight) {
+        inspect(height, record);
+    }
+    if (count != m_recordCount) {
+        throw std::runtime_error("Incomplete finalized block history.");
+    }
 }
 
 bool BlockFinalizationRegistry::isValid() const {
-    for (const auto& [height, record] : m_recordsByHeight) {
-        if (height == 0 ||
-            record.blockIndex() != height ||
-            !record.isStructurallyValid()) {
-            return false;
-        }
+    if (m_recordCount == 0) {
+        return m_highestHeight == 0 && m_firstHeight == 0 && m_recordsByHeight.empty();
     }
-
-    return true;
+    if (m_firstHeight == 0 || m_firstHeight > m_highestHeight ||
+        m_persistedHeight > m_highestHeight || !isTipValid()) {
+        return false;
+    }
+    try {
+        visitRecords([](const FinalizedBlockRecord&) {});
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
 }
 
 bool BlockFinalizationRegistry::isTipValid() const {
-    if (m_recordsByHeight.empty()) {
+    if (m_recordCount == 0) {
         return true;
     }
-    const auto tip = std::prev(m_recordsByHeight.end());
-    return tip->first != 0 && tip->second.blockIndex() == tip->first &&
-           tip->second.isStructurallyValid();
+    if (!m_latestRecord) {
+        return false;
+    }
+    return m_highestHeight != 0 &&
+           m_latestRecord->blockIndex() == m_highestHeight &&
+           m_latestRecord->isStructurallyValid();
 }
 
 std::string BlockFinalizationRegistry::serialize() const {
     std::ostringstream oss;
 
     oss << "BlockFinalizationRegistry{"
-        << "size=" << m_recordsByHeight.size()
+        << "size=" << m_recordCount
         << ";highestFinalizedHeight=" << highestFinalizedHeight()
         << ";records=[";
 
     bool first = true;
-
-    for (const auto& [_, record] : m_recordsByHeight) {
+    visitRecords([&](const FinalizedBlockRecord& record) {
         if (!first) {
             oss << ",";
         }
-
         oss << record.blockHash().toHex();
         first = false;
-    }
+    });
 
     oss << "]}";
 

@@ -1,15 +1,21 @@
 #ifndef NODO_CONSENSUS_BLOCK_FINALIZER_HPP
 #define NODO_CONSENSUS_BLOCK_FINALIZER_HPP
 
+#include "consensus/FinalizationBackingStore.hpp"
 #include "consensus/QuorumCertificate.hpp"
 #include "core/Block.hpp"
 #include "core/Blockchain.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/CryptoPolicy.hpp"
 #include "crypto/SignatureProvider.hpp"
+#include "utils/BoundedLruCache.hpp"
 #include "utils/PersistentMap.hpp"
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -110,7 +116,20 @@ private:
  */
 class BlockFinalizationRegistry {
 public:
+  static constexpr std::size_t DEFAULT_CACHE_CAPACITY = 256;
+
   BlockFinalizationRegistry();
+
+  void attachBackingStore(
+      std::shared_ptr<FinalizationBackingStore> backingStore,
+      std::size_t maxCachedRecords = DEFAULT_CACHE_CAPACITY);
+  void flushToBackingStore();
+
+  bool isDiskBacked() const;
+  std::size_t cachedRecordCount() const;
+  std::size_t maxCachedRecords() const;
+  std::size_t uncommittedRecordCount() const;
+  std::size_t inMemoryRecordCount() const;
 
   bool canRegister(const FinalizedBlockRecord &record) const;
 
@@ -122,20 +141,38 @@ public:
   bool isFinalizedBlock(std::uint64_t blockIndex,
                         const crypto::Hash256 &blockHash) const;
 
+  std::optional<FinalizedBlockRecord>
+  findRecordForHeight(std::uint64_t blockIndex) const;
+
+  // Compatibility accessor. The pointer expires at the next call on this
+  // registry. Prefer findRecordForHeight() for a result with its own lifetime.
   const FinalizedBlockRecord *recordForHeight(std::uint64_t blockIndex) const;
 
   std::uint64_t highestFinalizedHeight() const;
   std::size_t size() const;
 
   // Audits every record. registerFinalizedBlock() is the only writer and
-    // checks each record once, so finalizing a block uses isTipValid().
-    bool isValid() const;
-    bool isTipValid() const;
+  // checks each record once, so finalizing a block uses isTipValid().
+  bool isValid() const;
+  bool isTipValid() const;
 
   std::string serialize() const;
 
 private:
+  void visitRecords(const std::function<void(const FinalizedBlockRecord &)> &visitor) const;
+  // In standalone mode holds all records; in disk-backed mode holds only
+  // uncommitted transactional overlay records until flushToBackingStore().
   utils::PersistentMap<std::uint64_t, FinalizedBlockRecord> m_recordsByHeight;
+  std::uint64_t m_recordCount = 0;
+  std::uint64_t m_firstHeight = 0;
+  std::uint64_t m_highestHeight = 0;
+  std::uint64_t m_persistedHeight = 0;
+  std::shared_ptr<const FinalizedBlockRecord> m_latestRecord;
+  std::shared_ptr<FinalizationBackingStore> m_backingStore;
+  std::shared_ptr<utils::BoundedLruCache<
+      std::uint64_t, std::shared_ptr<const FinalizedBlockRecord>>>
+      m_recordCache;
+  mutable std::shared_ptr<const FinalizedBlockRecord> m_pinnedLastRecord;
 };
 
 enum class BlockFinalizationStatus {

@@ -84,10 +84,12 @@ and [storage and synchronization](../../src/node/V1ArtifactStream.cpp)
 use these same checks. State versions share immutable entries. Replacing
 an existing value updates the affected Merkle paths. Inserting or removing
 a key also changes the indices of later leaves, which must be recomputed.
-The verifier releases proposer orders after their evidence window expires.
-It still retains finalized headers and validator sets and replays from
-genesis on restart. Bounded production storage, live consensus and
-network bootstrap still require Phases 3 through 5.
+The verifier caches up to 32 finalized headers with proposer orders and
+four validator sets. It reads older entries from private, checksummed
+[temporary files](../../src/storage/VerifiedHistory.cpp) built from verified
+history. A rejected batch restores the previous ranges. Closing the context
+discards the files. Restart rebuilds them by replaying canonical artifacts
+from genesis. Live consensus and network bootstrap remain in Phases 4 and 5.
 
 ## Authenticated peer traffic
 

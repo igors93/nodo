@@ -11,7 +11,7 @@ namespace nodo::consensus {
 
 namespace {
 
-const core::ValidatorRegistry& validatorSetForBlock(
+core::ValidatorRegistry validatorSetForBlock(
     const node::NodeRuntime& runtime,
     const core::Block& block
 ) {

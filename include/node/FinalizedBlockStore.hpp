@@ -30,7 +30,8 @@ public:
   FinalizedBlockStoreResult();
 
   static FinalizedBlockStoreResult stored(NodeRuntimeManifest manifest,
-                                          std::filesystem::path blockPath);
+                                          std::filesystem::path blockPath,
+                                          std::string warning = {});
 
   static FinalizedBlockStoreResult
   alreadyStored(NodeRuntimeManifest manifest, std::filesystem::path blockPath);
@@ -62,7 +63,9 @@ private:
  *
  * The write order is intentional:
  *   1. write block artifact
- *   2. update runtime snapshot and manifest
+ *   2. flush and sync the staged history indices
+ *   3. update runtime snapshot and manifest
+ *   4. run maintenance, reporting any warning in the successful result
  *
  * This avoids claiming a new height in the manifest before the block artifact
  * exists on disk.
@@ -83,8 +86,13 @@ public:
           std::int64_t updatedAt);
 
   static FinalizedBlockStoreResult
+  persistStaged(const NodeDataDirectoryConfig &directoryConfig,
+                NodeRuntime &staged, const RuntimeBlockPipelineResult &pipelineResult,
+                std::int64_t updatedAt);
+
+  static FinalizedBlockStoreResult
   persistBatch(const NodeDataDirectoryConfig &directoryConfig,
-               const NodeRuntime &finalRuntime,
+               NodeRuntime &finalRuntime,
                const std::vector<RuntimeBlockPipelineResult> &results,
                std::int64_t updatedAt);
 

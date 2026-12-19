@@ -187,7 +187,7 @@ void testFullLifecycleInitThroughAudit() {
     );
 
     const auto loaded = node::RuntimeStateLoader::loadFromDataDirectory(
-        dir, genesis, localPeer()
+        dir, genesis, localPeer(), /*retainLoadedArtifacts=*/true
     );
     require(loaded.loaded(),
         "Reloaded runtime should succeed. Status=" +
@@ -352,7 +352,7 @@ void testChainAuditFailsOnSupplyDeltaTampering() {
     }
 
     // The loader must detect the supply continuity break and reject the artifact.
-    const auto loaded = node::RuntimeStateLoader::loadFromDataDirectory(dir, genesis, localPeer());
+    const auto loaded = node::RuntimeStateLoader::loadFromDataDirectory(dir, genesis, localPeer(), /*retainLoadedArtifacts=*/true);
     if (loaded.loaded()) {
         // If the loader somehow accepted it, the chain audit must catch the inconsistency.
         const auto audit = node::ChainAuditor::auditLoadedRuntimeDevMode(loaded);
@@ -392,7 +392,7 @@ void testRestartedNodeReloadsAndRemainsAuditable() {
         }
     }
 
-    const auto loaded = node::RuntimeStateLoader::loadFromDataDirectory(dir, genesis, localPeer());
+    const auto loaded = node::RuntimeStateLoader::loadFromDataDirectory(dir, genesis, localPeer(), /*retainLoadedArtifacts=*/true);
     require(loaded.loaded(), "Reloaded runtime after restart should succeed. Reason=" + loaded.reason());
     require(loaded.loadedBlockCount() == 2, "Reloaded runtime should have 2 blocks from first session.");
 
@@ -483,7 +483,7 @@ void testArtifactDigestIsStableAcrossRecomputations() {
     const auto stored = node::FinalizedBlockStore::persist(dir, runtime, pipeline, kTimestamp + 30);
     require(stored.stored(), "Block should persist.");
 
-    const auto loaded = node::RuntimeStateLoader::loadFromDataDirectory(dir, genesis, localPeer());
+    const auto loaded = node::RuntimeStateLoader::loadFromDataDirectory(dir, genesis, localPeer(), /*retainLoadedArtifacts=*/true);
     require(loaded.loaded(), "Runtime should reload. Reason=" + loaded.reason());
 
     require(!loaded.loadedArtifacts().empty(), "Loaded artifacts must not be empty.");

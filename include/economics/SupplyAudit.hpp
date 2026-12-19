@@ -83,6 +83,9 @@ public:
         std::uint64_t failedBlockHeight
     );
 
+    // Extend a verified prefix, keeping the first failure sticky.
+    void append(const SupplyDelta& delta);
+
     bool isValid() const;
     SupplyAuditStatus status() const;
     const std::string& reason() const;

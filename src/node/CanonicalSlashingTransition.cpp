@@ -406,8 +406,9 @@ void CanonicalSlashingTransition::applyEvidenceRecords(
             );
         }
 
-        const auto *offenderAtHeight = validatorSetHistory.setAt(offenseHeight)
-            .entryForAddress(record.validatorAddress());
+        const auto historicalSet = validatorSetHistory.setAt(offenseHeight);
+        const auto *offenderAtHeight =
+            historicalSet.entryForAddress(record.validatorAddress());
         if (offenderAtHeight == nullptr)
             throw std::invalid_argument("Offender is absent from historical validator set.");
         const std::uint64_t bondedStake = offenderAtHeight->stakeAmount();

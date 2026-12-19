@@ -10,7 +10,7 @@ using Meter = economics::V1ResourceFee;
 using Codec = V1Execution::Codec;
 } // namespace
 
-V1Execution::V1Execution(const State &initial, const History &sets,
+V1Execution::V1Execution(const State &initial, const HistoryView &sets,
                          const Codec::Genesis &origin, const Codec::Header &block,
                          const std::vector<Digest> &participants,
                          const std::vector<Offense> &proofs)
@@ -107,7 +107,7 @@ void V1Execution::appendRecord(Codec::SystemRecord record, std::uint64_t surchar
 }
 
 void V1Execution::previewTransaction(
-    const State &initial, const History &history, const Codec::Genesis &genesis,
+    const State &initial, const HistoryView &history, const Codec::Genesis &genesis,
     const Codec::Header &h, const Codec::Transaction &tx) {
   require(genesis.parameters.epochLengthBlocks && h.height &&
               tx.chainId == h.chainId && tx.genesisHash == h.genesisHash &&
@@ -119,7 +119,7 @@ void V1Execution::previewTransaction(
 }
 
 V1Execution::Result V1Execution::run(
-    const State &initial, const History &history, const Codec::Genesis &genesis,
+    const State &initial, const HistoryView &history, const Codec::Genesis &genesis,
     const Codec::Header &header, const Codec::BlockBody &body,
     const std::vector<Digest> &signers, const std::vector<Offense> &offenses) {
   auto result = build(initial, history, genesis, header, body, signers, offenses);
@@ -128,7 +128,7 @@ V1Execution::Result V1Execution::run(
 }
 
 V1Execution::Result V1Execution::build(
-    const State &initial, const History &history, const Codec::Genesis &genesis,
+    const State &initial, const HistoryView &history, const Codec::Genesis &genesis,
     const Codec::Header &header, const Codec::BlockBody &body,
     const std::vector<Digest> &signers, const std::vector<Offense> &offenses) {
   require(header.height && header.time > 0 && genesis.parameters.epochLengthBlocks &&
@@ -155,7 +155,8 @@ V1Execution::Result V1Execution::build(
     }
   }
   require(supply == initial.supply.genesis && issued == initial.supply.minted, "SUPPLY");
-  require(history.at(e.epoch) == initial.active, "FROZEN_SET");
+  const auto active = history(e.epoch);
+  require(active && *active == initial.active, "FROZEN_SET");
   std::vector<std::uint32_t> outputs;
   std::set<Digest> ids;
   for (const auto &tx : body.transactions) {

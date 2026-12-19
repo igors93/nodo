@@ -39,6 +39,11 @@ ChainAuditResult auditImpl(const RuntimeStateLoadResult &load,
   if (!load.loaded()) {
     return ChainAuditResult::failed(load.reason());
   }
+  if (load.loadedBlockCount() > 0 &&
+      load.loadedArtifacts().size() != load.loadedBlockCount()) {
+    return ChainAuditResult::failed(
+        "Full audit requires all verified artifacts. Reload with artifact retention enabled.");
+  }
 
   const NodeRuntimeManifest &manifest = load.manifest();
   const NodeRuntime &runtime = load.runtime();
@@ -80,12 +85,12 @@ ChainAuditResult auditImpl(const RuntimeStateLoadResult &load,
         "manifest validatorCount does not match runtime validator registry");
   }
 
-  const auto &finalizedDeltas = runtime.supplyState().finalizedDeltas();
+  const auto &supplyState = runtime.supplyState();
 
   economics::MonetaryPolicy policy;
   utils::Amount genesisSupply;
 
-  if (!finalizedDeltas.empty()) {
+  if (supplyState.finalizedDeltaCount() != 0) {
     try {
       genesisSupply =
           MonetaryFirewall::genesisSupply(runtime.config().genesisConfig());
@@ -99,10 +104,11 @@ ChainAuditResult auditImpl(const RuntimeStateLoadResult &load,
         runtime.config().genesisConfig().networkParameters().chainId(),
         genesisSupply);
 
-    // Supply continuity audit: verify finalized SupplyDeltas form a valid
-    // chain.
+    // Check the persisted deltas and rebuild the report in the same pass.
+    economics::EpochMonetaryReport rebuiltReport;
     const FinalizedSupplyAuditResult supplyAudit =
-        FinalizedSupplyAudit::auditDeltas(policy, finalizedDeltas);
+        FinalizedSupplyAudit::auditAndRebuildReport(policy, supplyState,
+                                                    rebuiltReport);
 
     if (!supplyAudit.passed()) {
       const MonetaryAuditDiagnostic diag =
@@ -114,13 +120,6 @@ ChainAuditResult auditImpl(const RuntimeStateLoadResult &load,
           "chain audit: monetary supply continuity failure: " +
           supplyAudit.reason() + " | " + diag.serialize());
     }
-
-    // Epoch monetary report verification: rebuild the report from finalized
-    // deltas. This proves the delta sequence is self-consistent.
-    const economics::EpochMonetaryReport rebuiltReport =
-        economics::EpochMonetaryReport::fromDeltas(
-            policy, 0, finalizedDeltas.front().blockHeight(),
-            finalizedDeltas.back().blockHeight(), finalizedDeltas);
 
     if (!rebuiltReport.isValid()) {
       const MonetaryAuditDiagnostic diag =

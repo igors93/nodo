@@ -234,8 +234,13 @@ public:
         if (rest.expand()) {
           continue;
         }
-        const value_type *entry = rest.entry();
-        a.done() ? visit(kAbsent, entry) : visit(entry, kAbsent);
+        if (const value_type *entry = rest.entry()) {
+          if (a.done()) {
+            visit(kAbsent, entry);
+          } else {
+            visit(entry, kAbsent);
+          }
+        }
         rest.pop();
         continue;
       }

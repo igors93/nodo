@@ -875,10 +875,9 @@ void ConsensusEventLoop::broadcastRoundAdvancement(std::int64_t now) {
 
   const auto &registry = m_runtime.finalizationRegistry();
   const std::uint64_t finalizedHeight = registry.highestFinalizedHeight();
-  const FinalizedBlockRecord *finalizedRecord =
-      registry.recordForHeight(finalizedHeight);
+  const auto finalizedRecord = registry.findRecordForHeight(finalizedHeight);
   const crypto::Hash256 finalizedHash =
-      finalizedRecord != nullptr ? finalizedRecord->blockHash() : latestHash;
+      finalizedRecord ? finalizedRecord->blockHash() : latestHash;
 
   const auto &network = m_runtime.config().genesisConfig().networkParameters();
   const node::ChainStatusMessage status(

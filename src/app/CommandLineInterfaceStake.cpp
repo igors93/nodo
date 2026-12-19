@@ -526,7 +526,7 @@ CommandLineInterface::executeRewardsStatus(const CommandLineOptions &options) {
   const node::RuntimeStateLoadResult load =
       node::RuntimeStateLoader::loadFromDataDirectory(
           node::NodeDataDirectoryConfig(options.dataDirectory),
-          genesisLookup.genesis(), localPeerFromOptions(options));
+          genesisLookup.genesis(), localPeerFromOptions(options), /*retainLoadedArtifacts=*/true);
   if (!load.loaded()) {
     return CommandLineResult::failure(
         CommandLineStatus::COMMAND_FAILED,
@@ -588,7 +588,7 @@ CommandLineResult CommandLineInterface::executeSlashingEvidence(
   const node::RuntimeStateLoadResult load =
       node::RuntimeStateLoader::loadFromDataDirectory(
           node::NodeDataDirectoryConfig(options.dataDirectory),
-          genesisLookup.genesis(), localPeerFromOptions(options));
+          genesisLookup.genesis(), localPeerFromOptions(options), /*retainLoadedArtifacts=*/true);
   if (!load.loaded()) {
     return CommandLineResult::failure(
         CommandLineStatus::COMMAND_FAILED,

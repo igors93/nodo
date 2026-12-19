@@ -208,39 +208,42 @@ SupplyAudit::auditDeltaSequence(const MonetaryPolicy &policy,
         "MonetaryPolicy is invalid: " + policy.rejectionReason(), 0);
   }
 
-  utils::Amount expectedSupply = policy.initialSupply();
-
+  auto audit = SupplySequenceAuditResult::valid(policy.initialSupply(), 0);
   for (const auto &delta : deltas) {
-    if (!delta.isValid()) {
-      return SupplySequenceAuditResult::invalid(
-          SupplyAuditStatus::INVALID_DELTA,
-          "SupplyDelta at block " + std::to_string(delta.blockHeight()) +
-              " is invalid: " + delta.rejectionReason(),
-          delta.blockHeight());
+    audit.append(delta);
+    if (!audit.isValid()) {
+      break;
     }
-
-    if (delta.supplyBefore() != expectedSupply) {
-      return SupplySequenceAuditResult::invalid(
-          SupplyAuditStatus::SUPPLY_CONTINUITY_FAILURE,
-          "Supply continuity failure at block " +
-              std::to_string(delta.blockHeight()) + ": expected supplyBefore=" +
-              std::to_string(expectedSupply.rawUnits()) + " but got " +
-              std::to_string(delta.supplyBefore().rawUnits()) + ".",
-          delta.blockHeight());
-    }
-
-    if (delta.supplyAfter().isNegative()) {
-      return SupplySequenceAuditResult::invalid(
-          SupplyAuditStatus::SUPPLY_UNDERFLOW,
-          "Supply underflow at block " + std::to_string(delta.blockHeight()) +
-              ".",
-          delta.blockHeight());
-    }
-
-    expectedSupply = delta.supplyAfter();
   }
+  return audit;
+}
 
-  return SupplySequenceAuditResult::valid(expectedSupply, deltas.size());
+void SupplySequenceAuditResult::append(const SupplyDelta &delta) {
+  if (!m_valid) {
+    return;
+  }
+  if (!delta.isValid()) {
+    *this = invalid(SupplyAuditStatus::INVALID_DELTA,
+                    "SupplyDelta at block " + std::to_string(delta.blockHeight()) +
+                        " is invalid: " + delta.rejectionReason(),
+                    delta.blockHeight());
+  } else if (delta.supplyBefore() != m_finalSupply) {
+    *this = invalid(
+        SupplyAuditStatus::SUPPLY_CONTINUITY_FAILURE,
+        "Supply continuity failure at block " +
+            std::to_string(delta.blockHeight()) + ": expected supplyBefore=" +
+            std::to_string(m_finalSupply.rawUnits()) + " but got " +
+            std::to_string(delta.supplyBefore().rawUnits()) + ".",
+        delta.blockHeight());
+  } else if (delta.supplyAfter().isNegative()) {
+    *this = invalid(SupplyAuditStatus::SUPPLY_UNDERFLOW,
+                    "Supply underflow at block " +
+                        std::to_string(delta.blockHeight()) + ".",
+                    delta.blockHeight());
+  } else {
+    m_finalSupply = delta.supplyAfter();
+    ++m_deltaCount;
+  }
 }
 
 } // namespace nodo::economics

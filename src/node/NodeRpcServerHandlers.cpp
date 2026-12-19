@@ -193,12 +193,13 @@ std::string NodeRpcServer::handleBlock(const std::string &heightStr) const {
     return jsonError("Invalid height: " + heightStr);
   }
 
-  const auto &blocks = m_runtime.blockchain().blocks();
-  if (height >= blocks.size()) {
+  const std::optional<core::Block> blockOpt =
+      m_runtime.blockchain().blockByHeight(height);
+  if (!blockOpt.has_value()) {
     return jsonError("Block not found at height " + heightStr);
   }
 
-  const core::Block &block = blocks[static_cast<std::size_t>(height)];
+  const core::Block &block = *blockOpt;
   std::ostringstream oss;
   oss << "{"
       << "\"height\":" << block.index()
@@ -220,17 +221,18 @@ NodeRpcServer::handleBlockByHash(const std::string &blockHash) const {
     return jsonError("Block hash must be 64 lowercase hex characters.");
   }
 
-  for (const auto &block : m_runtime.blockchain().blocks()) {
-    if (block.hash() == *requestedHash) {
-      std::ostringstream oss;
-      oss << "{"
-          << "\"height\":" << block.index()
-          << ",\"hash\":" << jsonString(block.hash().toHex())
-          << ",\"previousHash\":" << jsonString(block.parent().toText())
-          << ",\"timestamp\":" << block.timestamp()
-          << ",\"recordCount\":" << block.records().size() << "}";
-      return oss.str();
-    }
+  const std::optional<core::Block> blockOpt =
+      m_runtime.blockchain().blockByHash(*requestedHash);
+  if (blockOpt.has_value()) {
+    const core::Block &block = *blockOpt;
+    std::ostringstream oss;
+    oss << "{"
+        << "\"height\":" << block.index()
+        << ",\"hash\":" << jsonString(block.hash().toHex())
+        << ",\"previousHash\":" << jsonString(block.parent().toText())
+        << ",\"timestamp\":" << block.timestamp()
+        << ",\"recordCount\":" << block.records().size() << "}";
+    return oss.str();
   }
   return jsonError("Block not found for hash " + blockHash);
 }
@@ -240,13 +242,16 @@ std::string NodeRpcServer::handleTx(const std::string &txId) const {
   // the object they were made from (evidence, economic records).
   const std::optional<crypto::Hash256> requestedId =
       crypto::Hash256::fromHex(txId);
-  for (const auto &block : m_runtime.blockchain().blocks()) {
+  if (!requestedId.has_value()) {
+    return jsonError("Transaction not found: " + txId);
+  }
+  std::optional<std::string> foundJson;
+  m_runtime.blockchain().forEachBlock([&](const core::Block &block) {
     for (const auto &record : block.records()) {
       const bool matchesId =
-          requestedId.has_value() &&
-          (record.id() == *requestedId ||
-           record.sourceTransactionId() == *requestedId ||
-           record.sourceId() == *requestedId);
+          record.id() == *requestedId ||
+          record.sourceTransactionId() == *requestedId ||
+          record.sourceId() == *requestedId;
       if (matchesId) {
         std::ostringstream oss;
         oss << "{"
@@ -255,9 +260,14 @@ std::string NodeRpcServer::handleTx(const std::string &txId) const {
             << jsonString(core::ledgerRecordTypeToString(record.type()))
             << ",\"blockHeight\":" << block.index()
             << ",\"timestamp\":" << record.timestamp() << "}";
-        return oss.str();
+        foundJson = oss.str();
+        return false;
       }
     }
+    return true;
+  });
+  if (foundJson.has_value()) {
+    return *foundJson;
   }
   return jsonError("Transaction not found: " + txId);
 }

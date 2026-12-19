@@ -19,6 +19,7 @@
 #include "serialization/CanonicalReader.hpp"
 #include "serialization/CanonicalWriter.hpp"
 #include "storage/AtomicFile.hpp"
+#include "storage/HistoryWriteLock.hpp"
 #include "storage/SlashingEvidenceStore.hpp"
 
 #include <algorithm>
@@ -1042,6 +1043,7 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::applyValidatedBatch(
           std::nullopt);
     }
 
+    std::optional<core::ValidatorRegistry> historicalSet;
     const core::ValidatorRegistry *qcValidatorSet = &validatorRegistry;
     if (effectiveValidatorSetHistory != nullptr) {
       if (!effectiveValidatorSetHistory->hasSet(item.height())) {
@@ -1051,7 +1053,8 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::applyValidatedBatch(
                 std::to_string(item.height()) + ".",
             std::nullopt);
       }
-      qcValidatorSet = &effectiveValidatorSetHistory->setAt(item.height());
+      historicalSet = effectiveValidatorSetHistory->setAt(item.height());
+      qcValidatorSet = &(*historicalSet);
     }
 
     if (!record.verify(*qcValidatorSet, policy, provider)) {
@@ -1223,7 +1226,6 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
   // Every overlapping item must describe the exact block already on the
   // local chain (batch item heights are contiguous, so the overlap is a
   // prefix); only the remainder is imported.
-  const auto &localBlocks = runtime.blockchain().blocks();
   std::size_t firstNewItemIndex = 0;
   for (; firstNewItemIndex < batch.items().size(); ++firstNewItemIndex) {
     const PersistentBlockSyncItem &overlapping =
@@ -1231,9 +1233,10 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
     if (overlapping.height() > localFinalizedHeight) {
       break;
     }
-    const core::Block &localBlock =
-        localBlocks[static_cast<std::size_t>(overlapping.height())];
-    if (localBlock.hash() != overlapping.blockHash()) {
+    const std::optional<core::Block> localBlock =
+        runtime.blockchain().blockByHeight(overlapping.height());
+    if (!localBlock.has_value() ||
+        localBlock->hash() != overlapping.blockHash()) {
       return PersistentSyncApplyResult(
           PersistentSyncApplyStatus::REJECTED,
           "Finalized sync batch disagrees with the local chain at "
@@ -1352,15 +1355,6 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
     }
   }
 
-  const FinalizedBlockStoreResult persisted = FinalizedBlockStore::persistBatch(
-      directoryConfig, stagedRuntime, stagedResults, now);
-  if (!persisted.success()) {
-    return PersistentSyncApplyResult(
-        PersistentSyncApplyStatus::REJECTED,
-        "Finalized sync batch persistence failed: " + persisted.reason(),
-        std::nullopt);
-  }
-
   const PersistentBlockSyncItem &last = batch.items().back();
   PersistentSyncCheckpoint updated(
       PersistentSyncCheckpoint::SCHEMA_VERSION, last.height(), last.blockHash(),
@@ -1372,33 +1366,38 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
         "Finalized sync batch produced an invalid checkpoint.", std::nullopt);
   }
 
+  const FinalizedBlockStoreResult persisted = FinalizedBlockStore::persistBatch(
+      directoryConfig, stagedRuntime, stagedResults, now);
+  if (!persisted.success()) {
+    return PersistentSyncApplyResult(
+        PersistentSyncApplyStatus::REJECTED,
+        "Finalized sync batch persistence failed: " + persisted.reason(),
+        std::nullopt);
+  }
+  // The manifest is now durable. Keep the in-memory tip aligned even if
+  // auxiliary cleanup or checkpoint persistence needs to be retried.
+  runtime = std::move(stagedRuntime);
+  std::string message = "Finalized sync batch was atomically imported and published.";
+  if (!persisted.reason().empty()) {
+    message += " " + persisted.reason();
+  }
   std::string evidenceCleanupReason;
   if (!removeFinalizedSlashingEvidenceFromPendingStores(
           stagedImportedBlocks, pendingEvidencePool, pendingEvidenceStore,
           evidenceCleanupReason)) {
-    return PersistentSyncApplyResult(PersistentSyncApplyStatus::REJECTED,
-                                     evidenceCleanupReason, std::nullopt);
+    message += " " + evidenceCleanupReason;
   }
 
-  // Persist checkpoint to disk BEFORE mutating in-memory runtime.
-  // If the process crashes after this write but before the runtime swap,
-  // the on-disk state is consistent: blocks and checkpoint agree.
   if (checkpointStore != nullptr) {
     const PersistentSyncCheckpointWriteResult writeResult =
         checkpointStore->save(updated);
     if (!writeResult.isSaved()) {
-      return PersistentSyncApplyResult(
-          PersistentSyncApplyStatus::REJECTED,
-          "Checkpoint persistence failed before runtime commit: " +
-              writeResult.reason(),
-          std::nullopt);
+      message += " Committed batch requires checkpoint retry: " + writeResult.reason();
     }
   }
 
-  runtime = std::move(stagedRuntime);
-  return PersistentSyncApplyResult(
-      PersistentSyncApplyStatus::APPLIED,
-      "Finalized sync batch was atomically imported and published.", updated);
+  return PersistentSyncApplyResult(PersistentSyncApplyStatus::APPLIED,
+                                   std::move(message), updated);
 }
 
 PersistentSyncApplyResult PersistentBlockStateSyncApplier::importSnapshot(
@@ -1473,40 +1472,55 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importSnapshot(
                                      verification.reason(), std::nullopt);
   }
 
-  // Hydrate the protocol domains from the snapshot
-  auto executionState =
-      ProtocolExecutionStateParser::parse(snapshot->protocolDomains());
+  std::optional<storage::HistoryWriteLock> historyLock;
+  NodeRuntime staged = runtime;
+  try {
+    historyLock.emplace(directoryConfig.rootPath());
+    FinalizedBlockStore::recoverInterruptedCommit(directoryConfig);
+    const auto current = NodeDataDirectory::loadManifest(directoryConfig);
+    if (!current.loaded() ||
+        current.manifest().latestBlockHeight() != checkpoint.finalizedHeight() ||
+        current.manifest().latestBlockHash() != checkpoint.finalizedBlockHash()) {
+      throw std::runtime_error("Snapshot checkpoint does not match the published tip.");
+    }
+    ProtocolReplayState tip;
+    tip.accounts = snapshot->accountStateView();
+    tip.execution = ProtocolExecutionStateParser::parse(snapshot->protocolDomains());
 
-  ProtocolReplayState tip;
-  tip.accounts = snapshot->accountStateView();
-  tip.execution = executionState;
+    core::ValidatorSetHistory validatorSetHistory;
+    if (!validatorSetHistory.recordSet(snapshot->blockHeight() + 1,
+                                      runtime.validatorSetHistory().setAt(checkpointNextHeight))) {
+      throw std::logic_error("Unable to retain the verified validator set.");
+    }
+    ProtocolStateTransition::applyReplayDomainsToRuntime(staged, tip);
+    staged.mutableSupplyState() = RuntimeSupplyState(tip.execution.supply);
+    staged.mutableValidatorSetHistory() = std::move(validatorSetHistory);
+    // Create a new logical window before attaching it. Clearing a shared store
+    // would invalidate the live runtime and other readers before publication.
+    staged.mutableFinalizationRegistry() = consensus::BlockFinalizationRegistry{};
+    staged.mutableStatePruner() = core::StatePruner{};
+    staged.mutableStatePruner().recordStateRoot(snapshot->blockHeight(), snapshot->stateRoot());
+    staged.mutableBlockchain() = core::Blockchain{};
+    staged.mutableBlockchain().resetFromSnapshot(
+        snapshot->blockHeight(), snapshot->blockHash(), snapshot->stateRoot());
+    staged.setCachedAccountStateAtTip(tip.accounts);
 
-  core::ValidatorSetHistory validatorSetHistory;
-  validatorSetHistory.recordSet(snapshot->blockHeight() + 1,
-                                runtime.validatorSetHistory().setAt(
-                                    checkpointNextHeight));
-  tip.validatorSetHistory = validatorSetHistory;
-
-  ProtocolStateTransition::applyReplayDomainsToRuntime(runtime, tip);
-  runtime.mutableSupplyState() = RuntimeSupplyState(tip.execution.supply);
-  runtime.mutableValidatorSetHistory() = validatorSetHistory;
-  runtime.mutableBlockchain().resetFromSnapshot(
-      snapshot->blockHeight(), snapshot->blockHash(), snapshot->stateRoot());
-  runtime.setCachedAccountStateAtTip(tip.accounts);
-
-  const std::string proposer = consensus::ProposerSchedule::selectProposer(
-      runtime.validatorSetHistory().setAt(snapshot->blockHeight() + 1),
-      runtime.config().genesisConfig().networkParameters().chainId(),
-      snapshot->blockHeight() + 1, 1);
-  runtime.mutableConsensusRoundManager().advanceToHeight(
-      snapshot->blockHeight() + 1, 1, proposer, now,
-      runtime.config()
-          .genesisConfig()
-          .networkParameters()
-          .targetBlockTimeSeconds());
-
-  const NodeDataDirectoryReadResult manifestWrite =
-      NodeDataDirectory::writeRuntimeSnapshot(directoryConfig, runtime, now);
+    const std::string proposer = consensus::ProposerSchedule::selectProposer(
+        staged.validatorSetHistory().setAt(snapshot->blockHeight() + 1),
+        runtime.config().genesisConfig().networkParameters().chainId(),
+        snapshot->blockHeight() + 1, 1);
+    staged.mutableConsensusRoundManager().advanceToHeight(
+        snapshot->blockHeight() + 1, 1, proposer, now,
+        runtime.config()
+            .genesisConfig()
+            .networkParameters()
+            .targetBlockTimeSeconds());
+  } catch (const std::exception &error) {
+    return PersistentSyncApplyResult(PersistentSyncApplyStatus::REJECTED,
+                                     error.what(), std::nullopt);
+  }
+  const auto manifestWrite =
+      NodeDataDirectory::publishStagedRuntime(directoryConfig, staged, now);
   if (!manifestWrite.loaded()) {
     return PersistentSyncApplyResult(
         PersistentSyncApplyStatus::REJECTED,
@@ -1514,15 +1528,17 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importSnapshot(
         std::nullopt);
   }
 
+  runtime = std::move(staged);
+
   if (checkpointStore != nullptr) {
     const PersistentSyncCheckpointWriteResult write =
         checkpointStore->save(*verification.checkpoint());
     if (!write.isSaved()) {
       return PersistentSyncApplyResult(
-          PersistentSyncApplyStatus::REJECTED,
-          "Checkpoint persistence failed after snapshot verification: " +
+          PersistentSyncApplyStatus::APPLIED,
+          "Committed snapshot requires checkpoint retry: " +
               write.reason(),
-          std::nullopt);
+          verification.checkpoint());
     }
   }
 

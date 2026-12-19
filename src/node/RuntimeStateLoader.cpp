@@ -3,6 +3,8 @@
 #include "core/StateRootCalculator.hpp"
 #include "node/ProtocolDomainCodec.hpp"
 #include "storage/AtomicFile.hpp"
+#include "storage/HistoryWriteLock.hpp"
+#include "storage/PersistentChainStore.hpp"
 #include "storage/StorageSchemaVersion.hpp"
 
 #include "consensus/ConsensusRecoveryStore.hpp"
@@ -188,7 +190,9 @@ std::string RuntimeStateLoadResult::serialize() const {
 RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectory(
     const NodeDataDirectoryConfig& directoryConfig,
     const config::GenesisConfig& genesisConfig,
-    const p2p::PeerInfo& localPeer
+    const p2p::PeerInfo& localPeer,
+    bool retainLoadedArtifacts,
+    RuntimeStorageCacheConfig cacheConfig
 ) {
     if (!directoryConfig.isValid() ||
         !genesisConfig.isValid() || genesisConfig.networkParameters().isHistoricalReplay() ||
@@ -208,7 +212,21 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectory(
         return RuntimeStateLoadResult::rejected(status, manifestResult.reason());
     }
 
-    const NodeRuntimeManifest manifest = manifestResult.manifest();
+    // Recovery can truncate a tail. Pin the manifest under the same lock
+    // as the writer and keep it through replay and the last index flush.
+    std::optional<storage::HistoryWriteLock> historyLock;
+    try {
+        historyLock.emplace(directoryConfig.rootPath());
+    } catch (const std::exception& error) {
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::RUNTIME_START_FAILED, error.what());
+    }
+    const auto pinned = NodeDataDirectory::loadManifest(directoryConfig);
+    if (!pinned.loaded()) {
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::MANIFEST_MISMATCH, pinned.reason());
+    }
+    const NodeRuntimeManifest manifest = pinned.manifest();
 
     if (manifest.protocolVersion() != genesisConfig.networkParameters().protocolVersion()) {
         return RuntimeStateLoadResult::rejected(RuntimeStateLoadStatus::MANIFEST_MISMATCH,
@@ -255,7 +273,14 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectory(
         );
     }
 
-    return replay(directoryConfig, genesisConfig, localPeer, manifest, nullptr);
+    try {
+        return replay(directoryConfig, genesisConfig, localPeer, manifest, nullptr,
+                      retainLoadedArtifacts, cacheConfig);
+    } catch (const std::exception& error) {
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::RUNTIME_START_FAILED,
+            std::string("Failed to replay persistent history: ") + error.what());
+    }
 }
 
 RuntimeStateLoader::HistoricalProjection RuntimeStateLoader::verifyHistorical(
@@ -327,7 +352,8 @@ bool RuntimeStateLoader::validateRecoveredRoundProposer(
 RuntimeStateLoadResult RuntimeStateLoader::replay(
     const NodeDataDirectoryConfig& directoryConfig, const config::GenesisConfig& genesisConfig,
     const p2p::PeerInfo& localPeer, const NodeRuntimeManifest& manifest,
-    HistoricalProjection* projection) {
+    HistoricalProjection* projection, bool retainLoadedArtifacts,
+    RuntimeStorageCacheConfig cacheConfig) {
     NodeRuntimeConfig runtimeConfig(genesisConfig, localPeer, genesisConfig.networkParameters().maxPeerCount());
     runtimeConfig.m_historicalVerification = projection != nullptr;
     const NodeRuntimeStartResult start = NodeRuntimeFactory::startFromGenesis(runtimeConfig);
@@ -337,6 +363,29 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
     }
 
     NodeRuntime runtime = start.runtime();
+
+    std::shared_ptr<storage::PersistentChainStore> chainStore;
+    if (projection == nullptr) {
+        try {
+            chainStore = std::make_shared<storage::PersistentChainStore>(
+                directoryConfig.chainStoreDirectoryPath(), false);
+            const auto storedGenesis = chainStore->loadBlockByHeight(0);
+            if ((storedGenesis && storedGenesis->hash() != runtime.blockchain().genesisBlock().hash()) ||
+                (!storedGenesis && chainStore->storedBlockCount() != 0)) {
+                throw std::runtime_error("Persistent history does not match the configured genesis.");
+            }
+            // The indices are independent. Other tables can have a pending
+            // tail even if the first block write never completed.
+            chainStore->recoverToCommittedHeight(manifest.latestBlockHeight());
+            runtime.attachPersistentChainStore(chainStore, cacheConfig);
+            runtime.flushPersistentChainStoreOverlays();
+        } catch (const std::exception& error) {
+            return RuntimeStateLoadResult::rejected(
+                RuntimeStateLoadStatus::RUNTIME_START_FAILED,
+                std::string("Unable to initialize persistent chain store: ") + error.what()
+            );
+        }
+    }
 
     // Load the persisted consensus round but defer its application until after
     // block replay. Applying it here would advance the consensus height before
@@ -364,6 +413,7 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
 
     try {
         replayState = ProtocolStateTransition::initialReplayState(genesisConfig);
+        replayState.validatorSetHistory = runtime.validatorSetHistory();
     } catch (const std::exception& error) {
         return RuntimeStateLoadResult::rejected(
             RuntimeStateLoadStatus::RUNTIME_START_FAILED,
@@ -494,9 +544,24 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
             artifact.block().index(),
             artifact.postStateRoot()
         );
+        runtime.mutableStatePruner().pruneHistory(artifact.block().index());
 
-        loadedArtifacts.push_back(artifact);
+        if (chainStore && (height % 32 == 0 || height == manifest.latestBlockHeight())) {
+            runtime.flushPersistentChainStoreOverlays();
+            // Drop the replay cursor's own changes as well as the runtime's.
+            replayState.validatorSetHistory = runtime.validatorSetHistory();
+        }
+
+        if (retainLoadedArtifacts) {
+            loadedArtifacts.push_back(std::move(artifact));
+        }
         ++loadedBlockCount;
+    }
+
+    if (chainStore) {
+        runtime.flushPersistentChainStoreOverlays();
+        chainStore->setDurableSync(true);
+        chainStore->sync();
     }
 
     if (manifest.latestBlockHeight() > 0) {
@@ -598,7 +663,7 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
     const TransactionAdmissionContext admissionContext(
         tipAccountState, runtime.mempool(), runtime.stakingRegistry(),
         runtime.validatorRegistry(), runtime.governanceExecutor(),
-        runtime.blockchain().size(),
+        runtime.blockchain().latestBlock().index() + 1,
         runtime.blockchain().latestBlock().timestamp()
     );
     const PersistentMempoolLoadResult mempoolLoad =
@@ -618,9 +683,8 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
     }
 
     const ProtocolInvariantCheckResult invariantCheck =
-        ProtocolInvariantChecker::checkRuntimeAgainstManifest(
-            runtime,
-            manifest
+        ProtocolInvariantChecker::checkManifestImpl(
+            runtime, manifest, &*computedStateRoot
         );
 
     if (!invariantCheck.passed()) {

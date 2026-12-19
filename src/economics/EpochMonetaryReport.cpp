@@ -46,62 +46,74 @@ EpochMonetaryReport EpochMonetaryReport::fromDeltas(
         return report;
     }
 
-    report.m_epoch = epoch;
+    EpochMonetaryReportBuilder builder(policy, epoch);
+    for (const auto& delta : deltas) {
+        builder.append(delta);
+    }
+    report = builder.report();
+    // A caller may request a wider epoch window than the supplied sequence.
     report.m_startBlock = startBlock;
     report.m_endBlock = endBlock;
-    report.m_policyVersion = policy.policyVersion();
     report.m_deltaCount = deltas.size();
-
-    // For an empty sequence use the policy's initial supply as the baseline.
-    report.m_startingSupply = policy.initialSupply();
-
-    const SupplySequenceAuditResult supplyAudit =
-        SupplyAudit::auditDeltaSequence(policy, deltas);
-
-    if (!supplyAudit.isValid()) {
-        report.m_rejectionReason = "EpochMonetaryReport: " +
-                                    supplyAudit.reason();
-        return report;
-    }
-
-    report.m_endingSupply = supplyAudit.finalSupply();
-
-    if (deltas.empty()) {
-        report.m_valid = true;
-        report.m_rejectionReason = "";
-        return report;
-    }
-
-    // For a non-empty validated sequence, startingSupply comes from the first
-    // delta's supplyBefore, not from the policy constant. This is the canonical
-    // supply at the start of the reporting window.
-    report.m_startingSupply = deltas.front().supplyBefore();
-
-    std::int64_t totalMintedRaw = 0;
-    std::int64_t totalBurnedRaw = 0;
-
-    for (const auto& delta : deltas) {
-        if (delta.mintedAmount().rawUnits() > 0 &&
-            totalMintedRaw > INT64_MAX - delta.mintedAmount().rawUnits()) {
-            report.m_rejectionReason = "EpochMonetaryReport: totalMinted overflow.";
-            return report;
-        }
-        if (delta.burnedAmount().rawUnits() > 0 &&
-            totalBurnedRaw > INT64_MAX - delta.burnedAmount().rawUnits()) {
-            report.m_rejectionReason = "EpochMonetaryReport: totalBurned overflow.";
-            return report;
-        }
-        totalMintedRaw += delta.mintedAmount().rawUnits();
-        totalBurnedRaw += delta.burnedAmount().rawUnits();
-        report.m_mintRecordCount += delta.mintRecords().size();
-        report.m_burnRecordCount += delta.burnRecords().size();
-    }
-
-    report.m_totalMinted = utils::Amount::fromRawUnits(totalMintedRaw);
-    report.m_totalBurned = utils::Amount::fromRawUnits(totalBurnedRaw);
-    report.m_valid = true;
-    report.m_rejectionReason = "";
     return report;
+}
+
+EpochMonetaryReportBuilder::EpochMonetaryReportBuilder(
+    const MonetaryPolicy& policy, std::uint64_t epoch
+) : m_audit(SupplyAudit::auditDeltaSequence(policy, {})) {
+    if (!m_audit.isValid()) {
+        m_report.m_rejectionReason =
+            "EpochMonetaryReport: invalid policy: " + policy.rejectionReason();
+        return;
+    }
+    m_report.m_epoch = epoch;
+    m_report.m_policyVersion = policy.policyVersion();
+    m_report.m_startingSupply = policy.initialSupply();
+    m_report.m_endingSupply = policy.initialSupply();
+    m_report.m_valid = true;
+    m_report.m_rejectionReason.clear();
+}
+
+void EpochMonetaryReportBuilder::append(const SupplyDelta& delta) {
+    if (!m_audit.isValid()) {
+        return;
+    }
+    m_audit.append(delta);
+    if (!m_audit.isValid()) {
+        m_report.m_valid = false;
+        m_report.m_rejectionReason = "EpochMonetaryReport: " + m_audit.reason();
+        return;
+    }
+    if (!m_report.m_valid) {
+        return;
+    }
+    if (m_report.m_deltaCount == 0) {
+        m_report.m_startBlock = delta.blockHeight();
+    }
+    m_report.m_endBlock = delta.blockHeight();
+    m_report.m_deltaCount = m_audit.deltaCount();
+    m_report.m_endingSupply = m_audit.finalSupply();
+    const auto minted = delta.mintedAmount().rawUnits();
+    const auto burned = delta.burnedAmount().rawUnits();
+    const auto maxCount = std::numeric_limits<std::size_t>::max();
+    if (minted > INT64_MAX - m_report.m_totalMinted.rawUnits()) {
+        m_report.m_valid = false;
+        m_report.m_rejectionReason = "EpochMonetaryReport: totalMinted overflow.";
+    } else if (burned > INT64_MAX - m_report.m_totalBurned.rawUnits()) {
+        m_report.m_valid = false;
+        m_report.m_rejectionReason = "EpochMonetaryReport: totalBurned overflow.";
+    } else if (delta.mintRecords().size() > maxCount - m_report.m_mintRecordCount ||
+               delta.burnRecords().size() > maxCount - m_report.m_burnRecordCount) {
+        m_report.m_valid = false;
+        m_report.m_rejectionReason = "EpochMonetaryReport: record count overflow.";
+    } else {
+        m_report.m_totalMinted =
+            utils::Amount::fromRawUnits(m_report.m_totalMinted.rawUnits() + minted);
+        m_report.m_totalBurned =
+            utils::Amount::fromRawUnits(m_report.m_totalBurned.rawUnits() + burned);
+        m_report.m_mintRecordCount += delta.mintRecords().size();
+        m_report.m_burnRecordCount += delta.burnRecords().size();
+    }
 }
 
 EpochMonetaryReport EpochMonetaryReport::fromStoredFields(

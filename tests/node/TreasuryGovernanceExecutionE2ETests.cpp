@@ -314,7 +314,7 @@ void testTreasurySpendApprovedExecutedAndAuditedAfterFreshReload() {
   // regardless of how the artifacts arrived.
   const node::RuntimeStateLoadResult reloaded =
       node::RuntimeStateLoader::loadFromDataDirectory(
-          directoryConfig, genesisConfig(), localPeer());
+          directoryConfig, genesisConfig(), localPeer(), /*retainLoadedArtifacts=*/true);
   require(reloaded.loaded(), "Fresh reload must succeed: " + reloaded.reason());
   require(reloaded.runtime().governanceExecutor().proposalStatus(nodo::crypto::Hash256::parseHex(proposalId)) ==
               node::GovernanceProposalStatus::EXECUTED,

@@ -111,7 +111,9 @@ struct V1Execution::State::Commitment {
       }
       Map::difference(before, after, [&](const auto *prior, const auto *next) {
         if (!next) {
-          tree.erase(changes, domain, leafKey(prior->first));
+          if (prior) {
+            tree.erase(changes, domain, leafKey(prior->first));
+          }
         } else if constexpr (std::is_same_v<typename Map::mapped_type, Codec::ParameterSet>) {
           put(domain, leafKey(next->first), Codec::ParameterScheduleStateValue{next->second});
         } else {

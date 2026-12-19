@@ -10,7 +10,10 @@
 #include <string>
 #include <vector>
 
+namespace nodo::economics { class EpochMonetaryReport; }
+
 namespace nodo::node {
+class RuntimeSupplyState;
 
 class FinalizedSupplyAuditResult {
 public:
@@ -46,6 +49,12 @@ private:
 
 class FinalizedSupplyAudit {
 public:
+  // Rebuild the chain-wide report (epoch zero) during the uncached audit.
+  static FinalizedSupplyAuditResult
+  auditAndRebuildReport(const economics::MonetaryPolicy &policy,
+                        const RuntimeSupplyState &supply,
+                        economics::EpochMonetaryReport &report);
+
   static FinalizedSupplyAuditResult
   auditArtifacts(const economics::MonetaryPolicy &policy,
                  const std::vector<FinalizedBlockArtifact> &artifacts);

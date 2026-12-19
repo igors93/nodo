@@ -49,6 +49,19 @@ public:
     static ProtocolInvariantCheckResult checkPenaltyLedger(
         const consensus::ValidatorPenaltyLedger& ledger
     );
+
+private:
+    // Only the loader has just verified every transition in this exact version.
+    friend class RuntimeStateLoader;
+    static ProtocolInvariantCheckResult checkRuntimeImpl(
+        const NodeRuntime& runtime,
+        const crypto::Hash256* replayedRoot
+    );
+    static ProtocolInvariantCheckResult checkManifestImpl(
+        const NodeRuntime& runtime,
+        const NodeRuntimeManifest& manifest,
+        const crypto::Hash256* replayedRoot
+    );
 };
 
 } // namespace nodo::node

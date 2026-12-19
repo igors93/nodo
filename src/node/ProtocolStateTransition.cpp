@@ -295,19 +295,20 @@ ProtocolStateTransition::replayToTip(const config::GenesisConfig &genesisConfig,
                                 genesis.reason());
   }
   if (genesis.blockchain().latestBlock().hash() !=
-      blockchain.blocks().front().hash()) {
+      blockchain.genesisBlock().hash()) {
     throw std::invalid_argument(
         "Blockchain genesis block does not match genesis config.");
   }
 
   ProtocolReplayState state = initialReplayState(genesisConfig);
-  for (const core::Block &block : blockchain.blocks()) {
+  blockchain.forEachBlock([&](const core::Block &block) {
     if (block.isGenesisBlock()) {
-      continue;
+      return true;
     }
     state = replayBlock(genesisConfig, state, block, minimumFeeRawUnits,
                         block.timestamp());
-  }
+    return true;
+  });
   return state;
 }
 

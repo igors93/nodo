@@ -26,17 +26,30 @@ also have separate CTest entries.
 
 Build the optional [benchmark](../../tools/FinalizationBenchmark.cpp)
 with `cmake --build "$BUILD" --target nodo_finalization_benchmark`.
-Run `"$BUILD/nodo_finalization_benchmark" 256 disk` for 256 certified
+Run `"$BUILD/nodo_finalization_benchmark" 512 disk` for 512 certified
 blocks with local persistence. Omit `disk` for the in-memory path.
 
 Each block transfers funds on the same development chain. At powers of
 two from height 16, the tool reports the median of the last 15 samples
 for commit time, candidate production time, bytes requested through
-scalar C++ allocation and process write counters. The last two columns
-cover the commit interval. Peak resident memory and durable device writes
-require separate instrumentation. The workload exercises
+scalar C++ allocation and process write counters. It also samples resident
+memory, counts retained blocks, finalizations, validator sets and supply
+deltas, and times a lookup of block 1. Peak memory and durable device
+writes require separate instrumentation. The workload exercises
 growing history with a small fixed account set. It does not cover the
 million-account or crash-injection requirements of Phase 3.
+
+Run `ctest --test-dir "$BUILD" -R 'BoundedHistoryStorage|HistoryVersionIsolation|BlockchainBackingStore|PersistentChainStore|HistoryWriteLock|VerifiedHistory|V1Activation'`
+to check cache eviction, version isolation, failed publications, restart,
+cross-process locking and V1 rollback. These tests use small cache limits
+so that old records must be fetched from disk.
+
+In a Windows Debug run with `1024 disk` and the default cache capacities,
+the runtime retained 257 distinct blocks at heights 256, 512 and 1,024.
+Sampled resident memory at those heights was 12.6, 12.7 and 13.2 MiB.
+Block 1 remained readable at height 1,024. These measurements describe
+the fixed-account workload on one machine. Use the cache counts as the
+regression check and measure process memory separately on each platform.
 
 ## CI coverage
 

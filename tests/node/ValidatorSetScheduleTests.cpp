@@ -36,7 +36,7 @@ void testFrozenUntilFinalizedBoundary() {
   core::ValidatorSetHistory history;
   assert(history.recordSet(1, old));
   assert(node::ValidatorSetSchedule::recordNext(1, target, history));
-  assert(&history.setAt(1) == &history.setAt(2));
+  assert(history.setAt(1).sharesWith(history.setAt(2)));
   assert(history.setAt(2).validatorSetRoot() == old.validatorSetRoot());
   assert(history.serialize().find("snapshotCount=1") != std::string::npos);
   assert(history.changesOnlyAtBoundaries(node::NODO_VALIDATOR_EPOCH_BLOCKS));

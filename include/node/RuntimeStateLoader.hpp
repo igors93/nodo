@@ -82,10 +82,14 @@ public:
         const NodeDataDirectoryConfig& directory,
         const crypto::Hash256& genesis, const crypto::Hash256& tip);
 
+    // Normal loads verify artifacts as a stream. Full audit and reporting
+    // callers can explicitly retain the verified artifacts for a second pass.
     static RuntimeStateLoadResult loadFromDataDirectory(
         const NodeDataDirectoryConfig& directoryConfig,
         const config::GenesisConfig& genesisConfig,
-        const p2p::PeerInfo& localPeer
+        const p2p::PeerInfo& localPeer,
+        bool retainLoadedArtifacts = false,
+        RuntimeStorageCacheConfig cacheConfig = {}
     );
 
     static bool validateRecoveredRoundProposer(
@@ -97,7 +101,9 @@ public:
 private:
     static RuntimeStateLoadResult replay(const NodeDataDirectoryConfig& directory,
         const config::GenesisConfig& genesis, const p2p::PeerInfo& peer,
-        const NodeRuntimeManifest& manifest, HistoricalProjection* projection);
+        const NodeRuntimeManifest& manifest, HistoricalProjection* projection,
+        bool retainLoadedArtifacts = false,
+        RuntimeStorageCacheConfig cacheConfig = {});
 };
 
 } // namespace nodo::node

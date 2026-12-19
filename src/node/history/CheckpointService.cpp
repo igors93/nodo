@@ -267,9 +267,8 @@ CheckpointService::onBlockFinalized(const NodeDataDirectoryConfig &directory,
                       "previous checkpoint is missing; run `nodo checkpoint "
                       "backfill`");
     }
-    const consensus::FinalizedBlockRecord *record =
-        runtime.finalizationRegistry().recordForHeight(tip.index());
-    if (record == nullptr || !record->matchesBlock(tip)) {
+    const auto record = runtime.finalizationRegistry().findRecordForHeight(tip.index());
+    if (!record || !record->matchesBlock(tip)) {
       return creation(CheckpointCreationStatus::FAILED,
                       "finalized record for the checkpoint block is missing");
     }

@@ -46,7 +46,7 @@ Codec::Proposal V1ValidationContext::buildCandidate(
   for (const auto &proof : evidence) {
     offenses.push_back(authenticate(proof, h.time));
   }
-  auto result = Execution::build(m_state, m_sets, m_genesis, h, p.body, signers, offenses);
+  auto result = Execution::build(m_state, validatorHistory(), m_genesis, h, p.body, signers, offenses);
   p.body.systemRecords = std::move(result.records);
   h.bodyBytes = static_cast<std::uint32_t>(Codec::encodeBlockBody(p.body).size());
   h.bodyRoot = Codec::hashBlockBody(p.body);

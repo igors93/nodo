@@ -16,7 +16,24 @@ ProtectionEconomicsState ProtectionEconomicsRebuilder::rebuildFromBlockchain(
         "Cannot rebuild protection economy from invalid blockchain.");
   }
 
-  return rebuildFromBlocks(blockchain.blocks().toVector());
+  ProtectionEconomicsState state;
+  blockchain.forEachBlock([&](const core::Block &block) {
+    if (!block.isValid(false)) {
+      throw std::invalid_argument(
+          "Cannot rebuild protection economy from invalid block.");
+    }
+    for (const auto &record : block.records()) {
+      applyLedgerRecord(state, record, block.index());
+    }
+    return true;
+  });
+
+  if (!state.isValid()) {
+    throw std::logic_error(
+        "Protection economy rebuild produced invalid state.");
+  }
+
+  return state;
 }
 
 ProtectionEconomicsState ProtectionEconomicsRebuilder::rebuildFromBlocks(

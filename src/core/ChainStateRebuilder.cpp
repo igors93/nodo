@@ -157,10 +157,12 @@ StateRebuildReport ChainStateRebuilder::auditBlockchain(
 
     report.setBlockCount(blockchain.size());
 
-    for (const auto& block : blockchain.blocks()) {
+    bool auditFailed = false;
+    blockchain.forEachBlock([&](const Block& block) {
         if (!block.isValid(false)) {
             report.markFailure("Invalid block found during rebuild audit.");
-            return report;
+            auditFailed = true;
+            return false;
         }
 
         for (const auto& record : block.records()) {
@@ -182,9 +184,14 @@ StateRebuildReport ChainStateRebuilder::auditBlockchain(
                 report.incrementProtectionMetadataRecordCount();
             } else {
                 report.markFailure("Unknown LedgerRecord type found during rebuild audit.");
-                return report;
+                auditFailed = true;
+                return false;
             }
         }
+        return true;
+    });
+    if (auditFailed) {
+        return report;
     }
 
     return report;
@@ -204,7 +211,7 @@ State ChainStateRebuilder::rebuildStateFromGenesisRewardRecords(
 
     State rebuiltState;
 
-    for (const auto& block : blockchain.blocks()) {
+    blockchain.forEachBlock([&](const Block& block) {
         if (rebuiltState.currentBlockIndex() != block.index()) {
             throw std::logic_error("State block index does not match Blockchain block index.");
         }
@@ -223,7 +230,8 @@ State ChainStateRebuilder::rebuildStateFromGenesisRewardRecords(
         if (block.index() + 1 < blockchain.size()) {
             rebuiltState.advanceBlock();
         }
-    }
+        return true;
+    });
 
     if (!rebuiltState.isSupplyAuditable()) {
         throw std::logic_error("Rebuilt GenesisReward State failed supply audit.");
@@ -246,7 +254,7 @@ State ChainStateRebuilder::rebuildStateFromLedgerRecords(
 
     State rebuiltState;
 
-    for (const auto& block : blockchain.blocks()) {
+    blockchain.forEachBlock([&](const Block& block) {
         if (rebuiltState.currentBlockIndex() != block.index()) {
             throw std::logic_error("State block index does not match Blockchain block index.");
         }
@@ -298,7 +306,8 @@ State ChainStateRebuilder::rebuildStateFromLedgerRecords(
         if (block.index() + 1 < blockchain.size()) {
             rebuiltState.advanceBlock();
         }
-    }
+        return true;
+    });
 
     if (!rebuiltState.isSupplyAuditable()) {
         throw std::logic_error("Rebuilt State failed supply audit.");
@@ -328,11 +337,16 @@ StateRebuildReport ChainStateRebuilder::rebuildAndVerifyViaEngine(
     // that the engine-computed stateRoot and receiptsRoot match the block's
     // declared values.
     Blockchain partialChain;
-    partialChain.addGenesisBlock(blockchain.blocks().front());
+    partialChain.addGenesisBlock(blockchain.genesisBlock());
 
-    const auto& allBlocks = blockchain.blocks();
-    for (std::size_t i = 1; i < allBlocks.size(); ++i) {
-        const Block& candidate = allBlocks[i];
+    for (std::uint64_t i = 1; i < blockchain.size(); ++i) {
+        const std::optional<Block> candidateOpt =
+            blockchain.blockByHeight(blockchain.baseHeight() + i);
+        if (!candidateOpt.has_value()) {
+            report.markFailure("Missing block during engine commitment verification.");
+            return report;
+        }
+        const Block& candidate = *candidateOpt;
 
         const StateTransitionPreviewContext ctx = contextBuilder(partialChain);
 

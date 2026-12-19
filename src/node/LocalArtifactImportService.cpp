@@ -15,6 +15,10 @@
 #include "node/ProtocolStateTransition.hpp"
 #include "node/ValidatorSetSchedule.hpp"
 #include "storage/AtomicFile.hpp"
+#include "storage/HistoryWriteLock.hpp"
+#include "storage/PersistentChainStore.hpp"
+
+#include <optional>
 
 #include <exception>
 #include <filesystem>
@@ -135,6 +139,22 @@ FinalizedArtifactImportResult importImpl(
         );
     }
 
+    std::optional<storage::HistoryWriteLock> historyLock;
+    try {
+        historyLock.emplace(targetDir.rootPath());
+        const auto store = runtime.persistentChainStore();
+        if (store && !std::filesystem::equivalent(
+                         store->directory(), targetDir.chainStoreDirectoryPath())) {
+            return FinalizedArtifactImportResult::rejected(
+                ArtifactImportRejectionReason::INVALID_CONFIG,
+                "The runtime history belongs to another data directory.");
+        }
+        FinalizedBlockStore::recoverInterruptedCommit(targetDir);
+    } catch (const std::exception& error) {
+        return FinalizedArtifactImportResult::rejected(
+            ArtifactImportRejectionReason::PERSIST_FAILED, error.what());
+    }
+
     // Verify genesis identity matches.
     const NodeDataDirectoryReadResult manifestResult =
         NodeDataDirectory::loadManifest(targetDir);
@@ -209,13 +229,10 @@ FinalizedArtifactImportResult importImpl(
         }
 
         if (runtime.blockchain().latestBlock().index() >= artifact.block().index()) {
-            bool applied = false;
-            for (const core::Block& block : runtime.blockchain().blocks()) {
-                if (block.index() == artifact.block().index()) {
-                    applied = block.hash() == artifact.block().hash();
-                    break;
-                }
-            }
+            const std::optional<core::Block> existingBlock =
+                runtime.blockchain().blockByHeight(artifact.block().index());
+            const bool applied = existingBlock.has_value() &&
+                                 existingBlock->hash() == artifact.block().hash();
             if (!applied) {
                 return FinalizedArtifactImportResult::rejected(
                     ArtifactImportRejectionReason::CONFLICTING_ARTIFACT,
@@ -272,7 +289,7 @@ FinalizedArtifactImportResult importImpl(
                 );
             }
             const NodeDataDirectoryReadResult snapshot =
-                NodeDataDirectory::writeRuntimeSnapshot(
+                NodeDataDirectory::publishStagedRuntime(
                     targetDir, stagedRuntime, importedAt
                 );
             if (!snapshot.loaded()) {
@@ -472,7 +489,7 @@ FinalizedArtifactImportResult importImpl(
 
     // The manifest is published last. An orphaned block file is safe to retry.
     const NodeDataDirectoryReadResult snapshot =
-        NodeDataDirectory::writeRuntimeSnapshot(targetDir, stagedRuntime, importedAt);
+        NodeDataDirectory::publishStagedRuntime(targetDir, stagedRuntime, importedAt);
 
     if (!snapshot.loaded()) {
         return FinalizedArtifactImportResult::rejected(

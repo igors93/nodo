@@ -195,4 +195,45 @@ std::string SupplyDelta::encode() const {
   return writer.byteString();
 }
 
+SupplyDelta SupplyDelta::decode(std::string_view bytes) {
+  serialization::CanonicalReader reader{std::string(bytes)};
+  const std::uint64_t blockHeight = reader.readUInt64();
+  const crypto::Hash256 blockHash = reader.readHash();
+  const std::uint64_t epoch = reader.readUInt64();
+  const utils::Amount supplyBefore = utils::Amount::fromRawUnits(reader.readInt64());
+  const utils::Amount mintedAmount = utils::Amount::fromRawUnits(reader.readInt64());
+  const utils::Amount burnedAmount = utils::Amount::fromRawUnits(reader.readInt64());
+  const utils::Amount supplyAfter = utils::Amount::fromRawUnits(reader.readInt64());
+  const std::uint32_t mintCount = reader.readCount(4);
+  if (mintCount > 65536U) {
+    throw std::invalid_argument("SupplyDelta mint record count exceeds limit.");
+  }
+  std::vector<MintRecord> mintRecords;
+  mintRecords.reserve(mintCount);
+  for (std::uint32_t i = 0; i < mintCount; ++i) {
+    mintRecords.push_back(MintRecord::decode(reader.readString()));
+  }
+  const std::uint32_t burnCount = reader.readCount(4);
+  if (burnCount > 65536U) {
+    throw std::invalid_argument("SupplyDelta burn record count exceeds limit.");
+  }
+  std::vector<BurnRecord> burnRecords;
+  burnRecords.reserve(burnCount);
+  for (std::uint32_t i = 0; i < burnCount; ++i) {
+    burnRecords.push_back(BurnRecord::decode(reader.readString()));
+  }
+  reader.requireFullyConsumed();
+  SupplyDelta delta(blockHeight, blockHash, epoch, supplyBefore, mintedAmount,
+                    burnedAmount, supplyAfter, std::move(mintRecords),
+                    std::move(burnRecords));
+  if (!delta.isValid()) {
+    throw std::invalid_argument("Decoded SupplyDelta is invalid: " +
+                                delta.rejectionReason());
+  }
+  if (delta.encode() != bytes) {
+    throw std::invalid_argument("Non-canonical SupplyDelta encoding.");
+  }
+  return delta;
+}
+
 } // namespace nodo::economics

@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -194,11 +195,59 @@ void requireStopped(Chain &chain, const Fixture &fixture, const Bytes &last) {
   throw std::runtime_error("V1 production continued through V2 activation");
 }
 
+void checkColdHistory(const Chain &chain, const Fixture &fixture,
+                      const std::vector<Bytes> &history) {
+  require(chain.cachedHeaderCount() == Chain::kHeaderWindow &&
+              !chain.finalizedHeader(0) && !chain.finalizedHeader(activation),
+          "Only the bounded verified header window should be resident.");
+  const auto initial = chain.validatorsAt(1);
+  require(initial && *initial == fixture.genesis.validators,
+          "The initial electorate must match the pinned genesis.");
+  std::size_t epochs = 0;
+  for (std::uint64_t height = 1; height < activation; height += length) {
+    const auto electorate = chain.validatorsAt(height);
+    const auto header = chain.finalizedHeader(height);
+    require(electorate && header && Codec::hashValidatorSet(*electorate) ==
+                header->validatorSetRoot &&
+                chain.cachedValidatorSetCount() <= Chain::kValidatorSetWindow,
+            "Historical electorates must match their headers within the cache bound.");
+    ++epochs;
+  }
+  const auto recovered = chain.validatorsAt(1);
+  require(epochs > Chain::kValidatorSetWindow && recovered &&
+              *recovered == fixture.genesis.validators && *initial == *recovered &&
+              chain.cachedValidatorSetCount() <= Chain::kValidatorSetWindow,
+          "Eviction must preserve existing handles and recover the original electorate.");
+  for (const auto height : {std::uint64_t{1}, votingHeight, executionHeight,
+                            activation - Chain::kHeaderWindow - 1}) {
+    const auto artifact = Codec::decodeFinalizedArtifact(history.at(height - 1));
+    const auto header = chain.finalizedHeader(height);
+    require(header && *header == artifact.header,
+            "Cold replay must preserve each canonical finalized header.");
+    const bool pending = height >= executionHeight;
+    Codec::StatusMessage status;
+    status.height = height;
+    status.blockId = Codec::hashHeader(*header);
+    status.qcHash = Codec::hashQuorumCertificate(artifact.finalQc);
+    status.setRoot = header->validatorSetRoot;
+    status.ruleSetHash = header->ruleSetHash;
+    status.nextActivationHeight = pending ? activation : 0;
+    status.nextProtocolVersion = pending ? 2 : 1;
+    status.nextRuleSetHash = pending ? fixture.rules : header->ruleSetHash;
+    require(chain.verifyStatus(status), "Cold history lost QC or upgrade metadata.");
+    status.qcHash[0] ^= 1;
+    require(!chain.verifyStatus(status), "Cold history accepted a different QC.");
+  }
+  require(chain.cachedHeaderCount() == Chain::kHeaderWindow,
+          "Cold queries must not grow the resident header window.");
+}
+
 void checkActivation() {
   const Fixture fixture;
   auto chain = fixture.start();
   const auto actions = fixture.transactions();
   std::optional<Codec::QuorumCertificate> parent;
+  std::shared_ptr<const Codec::Header> first;
   std::vector<Bytes> history;
   for (std::uint64_t h = 1; h < activation; ++h) {
     std::vector<Codec::Transaction> txs;
@@ -239,8 +288,16 @@ void checkActivation() {
       throw std::runtime_error("failed at height " + std::to_string(h) +
                                " with " + chain.error());
     }
+    if (h == 1) {
+      first = chain.finalizedHeader(1);
+    }
+    require(chain.cachedHeaderCount() <= Chain::kHeaderWindow,
+            "Header window exceeded its capacity during normal sync.");
     parent = qc;
   }
+  require(first && *first == Codec::decodeFinalizedArtifact(history.front()).header,
+          "Header handles must survive eviction and later commits.");
+  checkColdHistory(chain, fixture, history);
   requireStopped(chain, fixture, history.back());
   const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
   const auto directory = fs::temp_directory_path() /
@@ -249,7 +306,22 @@ void checkActivation() {
   {
     auto imported = fixture.start();
     Store::reload(imported, directory);
-    require(Import::importFinalizedBatch(imported, {history.begin(), history.end() - 1}),
+    require(Store::persist(imported, history.front()), "Initial import failed.");
+    const auto priorRoot = imported.stateRoot();
+    constexpr auto rollbackHeight = length * (Chain::kValidatorSetWindow + 1);
+    static_assert(rollbackHeight > Chain::kHeaderWindow && rollbackHeight < activation);
+    std::vector<Bytes> partial(history.begin() + 1, history.begin() + rollbackHeight);
+    partial.push_back(history.front());
+    require(!imported.sync(partial) && imported.nextHeight() == 2 &&
+                imported.stateRoot() == priorRoot && !imported.finalizedHeader(2) &&
+                imported.finalizedHeader(1) && *imported.finalizedHeader(1) == *first,
+            "Rollback after eviction must recover exactly the committed prefix.");
+    const auto restored = imported.validatorsAt(1);
+    require(restored && *restored == fixture.genesis.validators &&
+                !imported.validatorsAt(rollbackHeight) &&
+                imported.cachedValidatorSetCount() <= Chain::kValidatorSetWindow,
+            "Rollback must discard future electorates and recover the genesis set.");
+    require(Import::importFinalizedBatch(imported, {history.begin() + 1, history.end() - 1}),
             "historical import failed before upgrade");
     const auto final = Codec::decodeFinalizedArtifact(history.back());
     Codec::Proposal p;
@@ -272,6 +344,7 @@ void checkActivation() {
                 Pipeline::commitCertifiedBlock(imported, announcement,
                     Codec::encodeQuorumCertificate(final.finalQc)),
             "authorized upgrade failed durable finalization");
+    checkColdHistory(imported, fixture, history);
     requireStopped(imported, fixture, history.back());
   }
   {
@@ -282,6 +355,7 @@ void checkActivation() {
               *replay.finalizedHeader(activation - 1) ==
                   *chain.finalizedHeader(activation - 1),
           "fresh replay lost the authorized upgrade or changed its state");
+    checkColdHistory(replay, fixture, history);
     requireStopped(replay, fixture, history.back());
   }
   fs::remove(directory / "history.v1");

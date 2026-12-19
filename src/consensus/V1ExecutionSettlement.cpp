@@ -52,10 +52,10 @@ void V1Execution::slash() {
     last = proof.id;
     require(proof.kind == 1 || proof.kind == 2, "TYPE");
     require(proof.height > 0 && proof.height < height, "HEIGHT");
-    const auto old = history.find((proof.height - 1) / params.epochLengthBlocks);
-    require(old != history.end() && state.validators.contains(proof.validator),
+    const auto old = history((proof.height - 1) / params.epochLengthBlocks);
+    require(old && state.validators.contains(proof.validator),
             "HEIGHT");
-    const auto &entries = old->second.entries;
+    const auto &entries = old->entries;
     const auto signer = std::ranges::lower_bound(
         entries, proof.validator, {}, &Codec::ValidatorEntry::validatorId);
     require(signer != entries.end() && signer->validatorId == proof.validator,

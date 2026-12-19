@@ -347,10 +347,9 @@ public:
   /*
    * Import a validated finalized batch into the runtime.
    *
-   * If `checkpointStore` is non-null, the updated checkpoint is persisted
-   * to disk BEFORE the in-memory runtime is mutated. This ensures that a
-   * crash between FinalizedBlockStore::persistBatch and the runtime update
-   * does not leave the checkpoint behind the on-disk block state.
+   * Publishing the manifest commits the batch. A failure to update the
+   * derived checkpoint afterwards returns APPLIED with the committed
+   * checkpoint and a reason describing the maintenance still needed.
    */
   static PersistentSyncApplyResult importFinalizedBatch(
       const PersistentSyncCheckpoint &checkpoint,

@@ -4,6 +4,7 @@
 #include "serialization/V1CanonicalCodec.hpp"
 #include "utils/PersistentMap.hpp"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -20,6 +21,21 @@ public:
   using Digest = Codec::Digest;
   using Bytes = std::vector<unsigned char>;
   using History = std::map<std::uint64_t, Codec::ValidatorSet>; // Epoch -> set.
+  using SetHandle = std::shared_ptr<const Codec::ValidatorSet>;
+  // A verifier can page in an earlier electorate. The handle keeps its
+  // entries alive across nested lookups and cache eviction.
+  class HistoryView {
+  public:
+    using Lookup = std::function<SetHandle(std::uint64_t)>;
+    explicit HistoryView(Lookup lookup) : m_lookup(std::move(lookup)) {}
+    HistoryView(const History &sets) : m_lookup([&sets](std::uint64_t epoch) -> SetHandle {
+      const auto it = sets.find(epoch);
+      return it == sets.end() ? nullptr : std::make_shared<const Codec::ValidatorSet>(it->second);
+    }) {}
+    SetHandle operator()(std::uint64_t epoch) const { return m_lookup(epoch); }
+  private:
+    Lookup m_lookup;
+  };
   using VoteKey = std::pair<Digest, Digest>;
   // A checkpoint keeps the immutable table roots. A write replaces only
   // the path to the affected entry in the execution's own version.
@@ -69,16 +85,16 @@ public:
     std::uint64_t units = 0;
   };
 
-  static Result run(const State &initial, const History &history,
+  static Result run(const State &initial, const HistoryView &history,
                     const Codec::Genesis &genesis, const Codec::Header &header,
                     const Codec::BlockBody &body, const std::vector<Digest> &signers,
                     const std::vector<Offense> &offenses);
-  static Result build(const State &initial, const History &history,
+  static Result build(const State &initial, const HistoryView &history,
                       const Codec::Genesis &genesis, const Codec::Header &header,
                       const Codec::BlockBody &inputs, const std::vector<Digest> &signers,
                       const std::vector<Offense> &offenses);
   static Digest root(const std::vector<Codec::StateLeaf> &leaves);
-  static void previewTransaction(const State &, const History &, const Codec::Genesis &,
+  static void previewTransaction(const State &, const HistoryView &, const Codec::Genesis &,
                                  const Codec::Header &, const Codec::Transaction &);
 
   static void require(bool ok, std::string_view code);
@@ -89,11 +105,11 @@ public:
   static Digest digest(std::string_view domain, const Digest &a, const Digest &b);
 
 private:
-  V1Execution(const State &, const History &, const Codec::Genesis &,
+  V1Execution(const State &, const HistoryView &, const Codec::Genesis &,
               const Codec::Header &, const std::vector<Digest> &,
               const std::vector<Offense> &);
   State state;
-  const History &history;
+  const HistoryView &history;
   const Codec::Genesis &genesis;
   const Codec::Header &header;
   const std::vector<Digest> &signers;

@@ -18,6 +18,8 @@
 #include "node/PersistentBlockStateSync.hpp"
 #include "node/ValidatorSetSchedule.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
+#include "node/RuntimeStateLoader.hpp"
+#include "storage/PersistentChainStore.hpp"
 
 #include <cassert>
 #include <filesystem>
@@ -210,7 +212,13 @@ int main() {
         snapshot.stateRoot(), snapshot.digest(), snapshot.createdAt());
 
     // 3. Setup Empty Target Node
-    NodeRuntime targetNode = startRuntime();
+    const auto loaded = RuntimeStateLoader::loadFromDataDirectory(
+        targetConfig, genesisConfig(),
+        PeerInfo("local_target", "127.0.0.1:29997", "nodo/test", 0, kTimestamp));
+    require(loaded.loaded(), "Target reload failed: " + loaded.reason());
+    NodeRuntime targetNode = loaded.runtime();
+    const auto history = targetNode.persistentChainStore();
+    require(history && targetNode.isDiskBacked(), "Expected a persistent target.");
     require(targetNode.blockchain().latestBlock().index() == 0,
             "Target node must start at genesis");
 
@@ -244,6 +252,20 @@ int main() {
                     std::string::npos,
             "Snapshot import must reject an unverified epoch transition.");
 
+    const auto targetPath = targetConfig.runtimeSnapshotPath();
+    const auto saved = dirTarget / "saved-runtime";
+    std::filesystem::rename(targetPath, saved);
+    std::filesystem::create_directory(targetPath);
+    const auto interrupted = PersistentBlockStateSyncApplier::importSnapshot(
+        localCheckpoint, manifest, targetNode, targetConfig, nullptr,
+        kTimestamp + 5);
+    std::filesystem::remove(targetPath);
+    std::filesystem::rename(saved, targetPath);
+    require(!interrupted.applied() && targetNode.blockchain().size() == 1 &&
+                history->storedBlockCount() == 1 && history->loadBlockByHeight(0) &&
+                !history->loadBlockByHeight(2) && !history->loadStateRoot(2),
+            "An interrupted snapshot import must preserve the old history.");
+
     // 5. Positive Test: Import Snapshot
     auto result = PersistentBlockStateSyncApplier::importSnapshot(
         localCheckpoint, manifest, targetNode, targetConfig, nullptr,
@@ -252,6 +274,12 @@ int main() {
             "Valid snapshot must be imported successfully: " + result.reason());
     require(targetNode.blockchain().latestBlock().index() == 2,
             "Target node should jump to height 2");
+    require(targetNode.isDiskBacked() && targetNode.persistentChainStore() == history &&
+                history->loadStateRoot(2) == snapshot.stateRoot() && history->loadBlockByHeight(0) &&
+                history->loadBlockByHeight(0)->hash() ==
+                    loaded.runtime().blockchain().genesisBlock().hash() &&
+                !loaded.runtime().blockchain().blockByHeight(2),
+            "Snapshot import must isolate existing readers and retain genesis.");
 
     // 5b. Governance and staking fidelity: the fast-synced target must
     // reconstruct the exact same proposal/vote/stake state the source node
@@ -350,6 +378,10 @@ int main() {
                                        blockResult.reason());
     require(targetNode.blockchain().latestBlock().index() == 3,
             "Target node should reach height 3");
+    require(history->loadSupplyDelta(3) && history->loadBlockByHeight(3) &&
+                targetNode.storageMemoryStats().uncommittedStateRoots == 0 &&
+                targetNode.storageMemoryStats().uncommittedSupplyDeltas == 0,
+            "Sync after a snapshot must flush all staged indices.");
 
     // 8. Negative Test: Invalid Manifest Hash
     PersistentSnapshotSyncManifest invalidManifest(

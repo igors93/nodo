@@ -7,10 +7,15 @@
 #include "crypto/KeyPair.hpp"
 #include "crypto/SignatureProvider.hpp"
 #include "core/SparseMerkleTree.hpp"
+#include "core/ValidatorSetBackingStore.hpp"
+#include "utils/BoundedLruCache.hpp"
 #include "utils/PersistentMap.hpp"
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -327,10 +332,27 @@ private:
 class ValidatorSetHistory {
 public:
   using Changes = utils::PersistentMap<std::uint64_t, ValidatorRegistry>;
+  static constexpr std::size_t DEFAULT_CACHE_CAPACITY = 64;
+
+  void attachBackingStore(
+      std::shared_ptr<ValidatorSetBackingStore> backingStore,
+      std::size_t maxCachedSets = DEFAULT_CACHE_CAPACITY);
+  void flushToBackingStore();
+
+  bool isDiskBacked() const;
+  std::size_t cachedSetCount() const;
+  std::size_t maxCachedSets() const;
+  std::size_t uncommittedChangeCount() const;
+  std::size_t inMemorySetCount() const;
+  std::uint64_t totalChangeCount() const;
 
   bool recordSet(std::uint64_t height, const ValidatorRegistry &registry);
   bool hasSet(std::uint64_t height) const;
-  const ValidatorRegistry &setAt(std::uint64_t height) const;
+  // A registry shares immutable roots. The returned version survives eviction
+  // and later commits even when the cache capacity is zero.
+  ValidatorRegistry setAt(std::uint64_t height) const;
+  std::shared_ptr<const ValidatorRegistry>
+  setAtShared(std::uint64_t height) const;
   std::uint64_t highestRecordedHeight() const;
   // Full audit of every recorded set, for loading and chain audits.
   bool isValid() const;
@@ -341,10 +363,16 @@ public:
   std::string summary() const;
   std::string serialize() const;
 
+  // Stream every recorded validator-set change in ascending height order
+  // without materializing all historical sets in memory.
+  bool forEachChange(
+      const std::function<bool(std::uint64_t, const ValidatorRegistry &)>
+          &visitor) const;
+
   // Exact stored representation: the first height plus one registry for
   // every height at which the set changed.
   std::uint64_t firstRecordedHeight() const;
-  const Changes &recordedChanges() const;
+  Changes recordedChanges() const;
 
   // The same history restricted to heights >= fromHeight. Lookups for every
   // retained height return exactly the registry the full history returns.
@@ -359,14 +387,28 @@ public:
 
 private:
   void appendChange(std::uint64_t height, const ValidatorRegistry &registry);
+  bool visitChangesAfter(
+      std::uint64_t after,
+      const std::function<bool(std::uint64_t, const ValidatorRegistry &)> &visitor) const;
+  std::shared_ptr<const ValidatorRegistry>
+  loadDiskChange(std::uint64_t changeHeight) const;
+
   std::uint64_t m_firstHeight = 0;
   std::uint64_t m_highestHeight = 0;
   // An epoch length divides every change offset (height - 1) iff it divides
   // their GCD. The first snapshot is a baseline, even in a mid-epoch window.
   std::uint64_t m_changeOffsetGcd = 0;
-  // A registry is stored only when it changes. Every intervening height uses
-  // the most recent snapshot, so historical QC lookup stays exact.
+  std::uint64_t m_changeCount = 0;
+  std::uint64_t m_latestChangeHeight = 0;
+  std::uint64_t m_persistedChangeHeight = 0;
+  std::optional<ValidatorRegistry> m_latestSet;
+  // In standalone mode holds every change; in disk-backed mode holds only
+  // uncommitted transactional overlay changes until flushToBackingStore().
   Changes m_setsByHeight;
+  std::shared_ptr<ValidatorSetBackingStore> m_backingStore;
+  std::shared_ptr<utils::BoundedLruCache<
+      std::uint64_t, std::shared_ptr<const ValidatorRegistry>>>
+      m_cache;
 };
 
 } // namespace nodo::core

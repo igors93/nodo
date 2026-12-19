@@ -1,0 +1,241 @@
+#ifndef NODO_STORAGE_PERSISTENT_CHAIN_STORE_HPP
+#define NODO_STORAGE_PERSISTENT_CHAIN_STORE_HPP
+
+#include "consensus/BlockFinalizer.hpp"
+#include "consensus/FinalizationBackingStore.hpp"
+#include "core/Block.hpp"
+#include "core/BlockBackingStore.hpp"
+#include "core/StateRootBackingStore.hpp"
+#include "core/ValidatorRegistry.hpp"
+#include "core/ValidatorSetBackingStore.hpp"
+#include "crypto/Hash256.hpp"
+#include "economics/SupplyDelta.hpp"
+#include "economics/SupplyDeltaBackingStore.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <vector>
+
+namespace nodo::storage {
+
+/*
+ * PersistentChainStore provides O(1)-RAM persistent, checksummed, indexed disk
+ * storage for blockchain history:
+ *
+ *   - blocks.dat + blocks.hidx + blocks.hashidx (height & hash indexed blocks)
+ *   - finality.dat + finality.hidx              (height-indexed QC records)
+ *   - valsets.dat + valsets.idx                 (sorted disk binary-search set changes)
+ *   - stateroots.hidx                           (height-indexed post-state roots)
+ *   - supply.dat + supply.hidx                  (height-indexed SupplyDelta log)
+ *
+ * No per-block map or vector is retained in RAM; all lookups perform bounded
+ * O(1) or O(log K) direct disk seeks with SHA-256 payload verification.
+ */
+class PersistentChainStore final
+    : public core::BlockBackingStore,
+      public consensus::FinalizationBackingStore,
+      public core::ValidatorSetBackingStore,
+      public core::StateRootBackingStore,
+      public economics::SupplyDeltaBackingStore {
+public:
+  explicit PersistentChainStore(std::filesystem::path storeDirectory,
+                                bool durableSync = true);
+  ~PersistentChainStore() override;
+
+  PersistentChainStore(const PersistentChainStore &) = delete;
+  PersistentChainStore &operator=(const PersistentChainStore &) = delete;
+
+  const std::filesystem::path &directory() const;
+
+  // Flush OS buffers and sync modified files to storage.
+  void sync();
+
+  // Toggle per-write durable fsync/_commit (call sync() after bulk loads).
+  void setDurableSync(bool enabled);
+
+  // Flush and close all file handles cleanly.
+  void close();
+
+  // Recover/truncate all indices so no uncommitted entries above
+  // committedBlockHeight (or committedBlockHeight + 1 for next-height
+  // validator sets) remain visible after an interrupted commit.
+  void recoverToCommittedHeight(std::uint64_t committedBlockHeight);
+
+  // Clear every table in the store (e.g. before installing a snapshot base or
+  // reinitializing genesis).
+  void clearAll();
+
+  // core::BlockBackingStore
+  std::optional<core::Block>
+  loadBlockByHeight(std::uint64_t height) const override;
+  std::optional<std::uint64_t>
+  findBlockHeightByHash(const crypto::Hash256 &hash) const override;
+  void putBlock(const core::Block &block) override;
+  void putBlocks(const std::vector<core::Block> &blocks) override;
+  void truncateBlocksAfterHeight(std::uint64_t height) override;
+  void clearBlocks() override;
+  std::uint64_t storedBlockCount() const override;
+  std::optional<std::uint64_t> highestStoredBlockHeight() const override;
+
+  // consensus::FinalizationBackingStore
+  std::optional<consensus::FinalizedBlockRecord>
+  loadFinalizationRecord(std::uint64_t height) const override;
+  bool hasFinalizationRecord(std::uint64_t height) const override;
+  void putFinalizationRecord(
+      const consensus::FinalizedBlockRecord &record) override;
+  void putFinalizationRecords(
+      const std::vector<consensus::FinalizedBlockRecord> &records) override;
+  void truncateFinalizationRecordsAfterHeight(std::uint64_t height) override;
+  void clearFinalizationRecords() override;
+  std::uint64_t storedFinalizationRecordCount() const override;
+  std::uint64_t highestStoredFinalizationHeight() const override;
+
+  // core::ValidatorSetBackingStore
+  std::optional<core::ValidatorRegistry>
+  loadValidatorSetChange(std::uint64_t changeHeight) const override;
+  std::optional<std::uint64_t>
+  findFloorValidatorSetChangeHeight(std::uint64_t height) const override;
+  std::optional<std::uint64_t>
+  findNextValidatorSetChangeHeight(std::uint64_t afterHeight) const override;
+  void putValidatorSetChange(std::uint64_t changeHeight,
+                             const core::ValidatorRegistry &registry) override;
+  void truncateValidatorSetChangesAfterHeight(std::uint64_t height) override;
+  void clearValidatorSetChanges() override;
+  std::uint64_t storedValidatorSetChangeCount() const override;
+
+  // core::StateRootBackingStore
+  std::optional<crypto::Hash256>
+  loadStateRoot(std::uint64_t height) const override;
+  void putStateRoot(std::uint64_t height,
+                    const crypto::Hash256 &stateRoot) override;
+  void truncateStateRootsAfterHeight(std::uint64_t height) override;
+  void clearStateRoots() override;
+  std::uint64_t storedStateRootCount() const override;
+
+  // economics::SupplyDeltaBackingStore
+  std::optional<economics::SupplyDelta>
+  loadSupplyDelta(std::uint64_t blockHeight) const override;
+  void putSupplyDelta(const economics::SupplyDelta &delta) override;
+  void putSupplyDeltas(
+      const std::vector<economics::SupplyDelta> &deltas) override;
+  void truncateSupplyDeltasAfterHeight(std::uint64_t height) override;
+  void clearSupplyDeltas() override;
+  std::uint64_t storedSupplyDeltaCount() const override;
+  bool forEachSupplyDelta(
+      const std::function<bool(const economics::SupplyDelta &)> &visitor)
+      const override;
+
+  // On-disk hash table bucket count (for diagnostics and tests).
+  std::uint64_t blockHashIndexBucketCount() const;
+
+private:
+  struct BinaryFile {
+    std::filesystem::path path;
+    std::FILE *handle = nullptr;
+    bool dirty = false;
+
+    BinaryFile() = default;
+    ~BinaryFile();
+    BinaryFile(const BinaryFile &) = delete;
+    BinaryFile &operator=(const BinaryFile &) = delete;
+
+    void setPath(const std::filesystem::path &filePath);
+    void openOrCreate(const std::filesystem::path &filePath);
+    void ensureOpen();
+    void close();
+    bool isOpen() const;
+    std::uint64_t size() const;
+    void seek(std::uint64_t offset) const;
+    void readExact(void *dest, std::size_t bytes) const;
+    void writeExact(const void *src, std::size_t bytes);
+    void truncate(std::uint64_t newSize);
+    void flush(bool durableSync);
+  };
+
+  struct ScopedClose {
+    const PersistentChainStore *store;
+    ~ScopedClose();
+  };
+
+  void closeAllHandlesLocked() const;
+
+  void openAllLocked();
+  void ensureBlockFilesLocked();
+  void ensureFinalityFilesLocked();
+  void ensureValidatorSetFilesLocked();
+  void ensureStateRootFilesLocked();
+  void ensureSupplyFilesLocked();
+
+  void putBlockLocked(const core::Block &block);
+  void insertHashIndexLocked(const crypto::Hash256 &hash, std::uint64_t height);
+  void rebuildHashIndexLocked(std::uint64_t targetBucketCount);
+  std::optional<std::uint64_t>
+  findBlockHeightByHashLocked(const crypto::Hash256 &hash) const;
+  std::optional<core::Block> loadBlockByHeightLocked(std::uint64_t height) const;
+
+  void putFinalizationRecordLocked(const consensus::FinalizedBlockRecord &record);
+  std::optional<consensus::FinalizedBlockRecord>
+  loadFinalizationRecordLocked(std::uint64_t height) const;
+
+  void putValidatorSetChangeLocked(std::uint64_t changeHeight,
+                                   const core::ValidatorRegistry &registry);
+  std::optional<core::ValidatorRegistry>
+  loadValidatorSetChangeLocked(std::uint64_t changeHeight) const;
+
+  void putSupplyDeltaLocked(const economics::SupplyDelta &delta);
+  std::optional<economics::SupplyDelta>
+  loadSupplyDeltaLocked(std::uint64_t blockHeight) const;
+
+  void syncLocked();
+
+  std::filesystem::path m_directory;
+  bool m_durableSync = true;
+  mutable std::mutex m_mutex;
+
+  // Blocks
+  mutable BinaryFile m_blocksData;
+  mutable BinaryFile m_blocksHeightIdx;
+  mutable BinaryFile m_blocksHashIdx;
+  std::uint64_t m_blocksBaseHeight = 0;
+  bool m_blocksHasBase = false;
+  std::uint64_t m_blocksCount = 0;
+  std::uint64_t m_blocksHighestHeight = 0;
+  std::uint64_t m_hashBucketCount = 0;
+  std::uint64_t m_hashEntryCount = 0;
+
+  // Finalization records
+  mutable BinaryFile m_finalityData;
+  mutable BinaryFile m_finalityIdx;
+  std::uint64_t m_finalityBaseHeight = 0;
+  bool m_finalityHasBase = false;
+  std::uint64_t m_finalityCount = 0;
+  std::uint64_t m_finalityHighestHeight = 0;
+
+  // Validator set changes
+  mutable BinaryFile m_valsetsData;
+  mutable BinaryFile m_valsetsIdx;
+  std::uint64_t m_valsetsCount = 0;
+
+  // State roots
+  mutable BinaryFile m_stateRootsIdx;
+  std::uint64_t m_stateRootsBaseHeight = 0;
+  bool m_stateRootsHasBase = false;
+  std::uint64_t m_stateRootsCount = 0;
+
+  // Supply deltas
+  mutable BinaryFile m_supplyData;
+  mutable BinaryFile m_supplyIdx;
+  std::uint64_t m_supplyBaseHeight = 0;
+  bool m_supplyHasBase = false;
+  std::uint64_t m_supplyCount = 0;
+  std::uint64_t m_supplyHighestHeight = 0;
+};
+
+} // namespace nodo::storage
+
+#endif
