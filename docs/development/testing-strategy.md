@@ -22,6 +22,22 @@ throws on failure. The crypto failure-injection tests have dedicated
 executables in both modes. Fuzz seed generation and regression replay
 also have separate CTest entries.
 
+## Certified block benchmark
+
+Build the optional [benchmark](../../tools/FinalizationBenchmark.cpp)
+with `cmake --build "$BUILD" --target nodo_finalization_benchmark`.
+Run `"$BUILD/nodo_finalization_benchmark" 256 disk` for 256 certified
+blocks with local persistence. Omit `disk` for the in-memory path.
+
+Each block transfers funds on the same development chain. At powers of
+two from height 16, the tool reports the median of the last 15 samples
+for commit time, candidate production time, bytes requested through
+scalar C++ allocation and process write counters. The last two columns
+cover the commit interval. Peak resident memory and durable device writes
+require separate instrumentation. The workload exercises
+growing history with a small fixed account set. It does not cover the
+million-account or crash-injection requirements of Phase 3.
+
 ## CI coverage
 
 The [native driver](../../scripts/ci_native.py) refuses reused directories

@@ -9,6 +9,7 @@
 
 #include <limits>
 #include <iterator>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -682,7 +683,7 @@ ValidatorRegistry::deactivateValidator(const std::string &validatorAddress,
         "Deactivated validator entry would be invalid.");
   }
 
-  existing->second = updatedEntry;
+  m_entries.insert_or_assign(validatorAddress, updatedEntry);
 
   if (!isValid()) {
     return ValidatorRegistryUpdateResult::rejected(
@@ -873,9 +874,9 @@ ValidatorRegistry::activateValidator(const std::string &validatorAddress,
       timestamp, existing.stakeAmount(), existing.jailUntilEpoch(),
       existing.exitRequestHeight(), existing.ownerAddress());
 
-  it->second = updated;
+  m_entries.insert_or_assign(validatorAddress, updated);
   if (!isValid()) {
-    it->second = existing;
+    m_entries.insert_or_assign(validatorAddress, existing);
     return ValidatorRegistryUpdateResult::rejected(
         ValidatorRegistryUpdateStatus::INVALID_REGISTRY,
         "Activation would overflow the total consensus voting weight.");
@@ -913,7 +914,7 @@ ValidatorRegistry::jailValidator(const std::string &validatorAddress,
       timestamp, existing.stakeAmount(), jailUntilEpoch,
       existing.exitRequestHeight(), existing.ownerAddress());
 
-  it->second = updated;
+  m_entries.insert_or_assign(validatorAddress, updated);
   return ValidatorRegistryUpdateResult::jailed(updated);
 }
 
@@ -955,9 +956,9 @@ ValidatorRegistry::unjailValidator(const std::string &validatorAddress,
       timestamp, existing.stakeAmount(), 0, existing.exitRequestHeight(),
       existing.ownerAddress());
 
-  it->second = updated;
+  m_entries.insert_or_assign(validatorAddress, updated);
   if (!isValid()) {
-    it->second = existing;
+    m_entries.insert_or_assign(validatorAddress, existing);
     return ValidatorRegistryUpdateResult::rejected(
         ValidatorRegistryUpdateStatus::INVALID_REGISTRY,
         "Unjailing would overflow the total consensus voting weight.");
@@ -994,7 +995,7 @@ ValidatorRegistry::requestExit(const std::string &validatorAddress,
                                  existing.jailUntilEpoch(), requestHeight,
                                  existing.ownerAddress());
 
-  it->second = updated;
+  m_entries.insert_or_assign(validatorAddress, updated);
   return ValidatorRegistryUpdateResult::exitRequested(updated);
 }
 
@@ -1021,7 +1022,7 @@ ValidatorRegistry::completeExit(const std::string &validatorAddress,
       timestamp, existing.stakeAmount(), existing.jailUntilEpoch(),
       existing.exitRequestHeight(), existing.ownerAddress());
 
-  it->second = updated;
+  m_entries.insert_or_assign(validatorAddress, updated);
   return ValidatorRegistryUpdateResult::deactivated(updated);
 }
 
@@ -1052,9 +1053,9 @@ ValidatorRegistry::updateStake(const std::string &validatorAddress,
   SparseMerkleTree updatedTree = m_stateTree;
   updatedTree.update(StateRootCalculator::addressKey(validatorAddress),
                      StateRootCalculator::validatorLeafHash(updated));
-  it->second = updated;
+  m_entries.insert_or_assign(validatorAddress, updated);
   if (!isValid()) {
-    it->second = existing;
+    m_entries.insert_or_assign(validatorAddress, existing);
     return ValidatorRegistryUpdateResult::rejected(
         ValidatorRegistryUpdateStatus::INVALID_REGISTRY,
         "Stake update would overflow the total consensus voting weight.");
@@ -1127,7 +1128,7 @@ ValidatorRegistryUpdateResult ValidatorRegistry::rotateValidatorKey(
     throw std::logic_error("Validator state commitment is inconsistent.");
   updatedTree.update(StateRootCalculator::addressKey(newValidatorAddress),
                      StateRootCalculator::validatorLeafHash(rotated));
-  m_entries.erase(existing);
+  m_entries.erase(oldValidatorAddress);
   m_entries.emplace(newValidatorAddress, rotated);
 
   if (!isValid()) {
@@ -1269,18 +1270,27 @@ ValidatorRegistry ValidatorRegistry::decode(std::string_view bytes) {
   return registry;
 }
 
+void ValidatorSetHistory::appendChange(std::uint64_t height,
+                                       const ValidatorRegistry &registry) {
+  m_setsByHeight.emplace(height, registry);
+  if (m_setsByHeight.size() == 1)
+    m_firstHeight = height;
+  else
+    m_changeOffsetGcd = std::gcd(m_changeOffsetGcd, height - 1);
+}
+
 bool ValidatorSetHistory::recordSet(std::uint64_t height,
                                     const ValidatorRegistry &registry) {
   if (height == 0) {
     return false;
   }
   const bool alreadyStored = !m_setsByHeight.empty() &&
-                             &m_setsByHeight.rbegin()->second == &registry;
+                             m_setsByHeight.rbegin()->second.sharesWith(registry);
   if (!alreadyStored && !registry.isValid())
     return false;
   if (hasSet(height)) {
     const ValidatorRegistry &existing = setAt(height);
-    return &existing == &registry ||
+    return existing.sharesWith(registry) ||
            existing.encode() == registry.encode();
   }
   if (m_firstHeight != 0 &&
@@ -1288,12 +1298,9 @@ bool ValidatorSetHistory::recordSet(std::uint64_t height,
        height != m_highestHeight + 1)) {
     return false;
   }
-  if (m_firstHeight == 0) {
-    m_firstHeight = height;
-    m_setsByHeight.emplace(height, registry);
-  } else if (!alreadyStored &&
-             m_setsByHeight.rbegin()->second.encode() != registry.encode()) {
-    m_setsByHeight.emplace(height, registry);
+  if (m_firstHeight == 0 ||
+      (!alreadyStored && m_setsByHeight.rbegin()->second.encode() != registry.encode())) {
+    appendChange(height, registry);
   }
   m_highestHeight = height;
   return true;
@@ -1318,20 +1325,23 @@ std::uint64_t ValidatorSetHistory::highestRecordedHeight() const {
 
 bool ValidatorSetHistory::isValid() const {
   if (m_firstHeight == 0)
-    return m_highestHeight == 0 && m_setsByHeight.empty();
+    return m_highestHeight == 0 && m_setsByHeight.empty() && m_changeOffsetGcd == 0;
   if (m_setsByHeight.empty() || m_setsByHeight.begin()->first != m_firstHeight ||
       m_highestHeight < m_firstHeight ||
       m_setsByHeight.rbegin()->first > m_highestHeight)
     return false;
   const ValidatorRegistry *previous = nullptr;
+  std::uint64_t changeOffsetGcd = 0;
   for (const auto &[height, registry] : m_setsByHeight) {
     if (height > m_highestHeight || !registry.isValid() ||
         (previous != nullptr && previous->encode() == registry.encode())) {
       return false;
     }
+    if (previous != nullptr)
+      changeOffsetGcd = std::gcd(changeOffsetGcd, height - 1);
     previous = &registry;
   }
-  return true;
+  return changeOffsetGcd == m_changeOffsetGcd;
 }
 
 bool ValidatorSetHistory::changesOnlyAtBoundaries(
@@ -1348,11 +1358,20 @@ bool ValidatorSetHistory::changesOnlyAtBoundaries(
   return true;
 }
 
+bool ValidatorSetHistory::isLatestChangeValid(std::uint64_t epochLength) const {
+  if (epochLength == 0 || m_changeOffsetGcd % epochLength != 0)
+    return false;
+  if (m_firstHeight == 0)
+    return isValid();
+  return !m_setsByHeight.empty() && m_setsByHeight.begin()->first == m_firstHeight &&
+         m_setsByHeight.rbegin()->first <= m_highestHeight;
+}
+
 std::uint64_t ValidatorSetHistory::firstRecordedHeight() const {
   return m_firstHeight;
 }
 
-const std::map<std::uint64_t, ValidatorRegistry> &
+const ValidatorSetHistory::Changes &
 ValidatorSetHistory::recordedChanges() const {
   return m_setsByHeight;
 }
@@ -1363,12 +1382,11 @@ ValidatorSetHistory::windowFrom(std::uint64_t fromHeight) const {
     throw std::out_of_range("Validator-set window start is not recorded.");
   }
   ValidatorSetHistory window;
-  window.m_firstHeight = fromHeight;
   window.m_highestHeight = m_highestHeight;
-  window.m_setsByHeight.emplace(fromHeight, setAt(fromHeight));
+  window.appendChange(fromHeight, setAt(fromHeight));
   for (auto it = m_setsByHeight.upper_bound(fromHeight);
        it != m_setsByHeight.end(); ++it) {
-    window.m_setsByHeight.emplace(it->first, it->second);
+    window.appendChange(it->first, it->second);
   }
   return window;
 }
@@ -1378,13 +1396,21 @@ ValidatorSetHistory::restore(std::uint64_t firstHeight,
                              std::uint64_t highestHeight,
                              std::map<std::uint64_t, ValidatorRegistry> changes) {
   ValidatorSetHistory history;
-  history.m_firstHeight = firstHeight;
   history.m_highestHeight = highestHeight;
-  history.m_setsByHeight = std::move(changes);
-  if (firstHeight == 0 || !history.isValid()) {
+  for (const auto &[height, registry] : changes)
+    history.appendChange(height, registry);
+  if (firstHeight == 0 || history.m_firstHeight != firstHeight || !history.isValid()) {
     return std::nullopt;
   }
   return history;
+}
+
+std::string ValidatorSetHistory::summary() const {
+  std::ostringstream output;
+  output << "ValidatorSetHistory{firstHeight=" << m_firstHeight
+         << ";highestHeight=" << m_highestHeight
+         << ";snapshotCount=" << m_setsByHeight.size() << "}";
+  return output.str();
 }
 
 std::string ValidatorSetHistory::serialize() const {

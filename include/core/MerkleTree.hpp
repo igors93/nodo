@@ -33,6 +33,9 @@ class MerkleTree {
 public:
     static crypto::Hash256 hashLeaf(MerkleKind kind, std::size_t index,
                                     std::string_view element);
+    // The leaf of the element head || tail.
+    static crypto::Hash256 hashLeaf(MerkleKind kind, std::size_t index,
+                                    std::string_view head, std::string_view tail);
     static crypto::Hash256 hashNode(MerkleKind kind,
                                     const crypto::Hash256& left,
                                     const crypto::Hash256& right);
@@ -41,6 +44,9 @@ public:
     // The supplied order is consensus significant.
     static crypto::Hash256 buildRoot(MerkleKind kind,
                                      const std::vector<std::string>& elements);
+    // The same root over leaf hashes that the caller keeps between versions.
+    static crypto::Hash256 rootOfLeaves(MerkleKind kind,
+                                        const std::vector<crypto::Hash256>& leaves);
 
     // Inclusion proofs bind the kind, the leaf position and the leaf count.
     // An index outside the list yields an empty, invalid proof.

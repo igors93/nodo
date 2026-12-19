@@ -3,6 +3,7 @@
 
 #include "economics/SupplyDelta.hpp"
 #include "utils/Amount.hpp"
+#include "utils/PersistentVector.hpp"
 
 #include <string>
 #include <vector>
@@ -29,7 +30,8 @@ public:
 
     utils::Amount latestSupply() const;
     std::uint64_t finalizedDeltaCount() const;
-    const std::vector<economics::SupplyDelta>& finalizedDeltas() const;
+    // Contiguous copy of the whole history, for reports and audits.
+    std::vector<economics::SupplyDelta> finalizedDeltas() const;
 
     /*
      * Advance the supply state with the SupplyDelta from a newly finalized block.
@@ -43,7 +45,7 @@ public:
 
 private:
     utils::Amount m_latestSupply;
-    std::vector<economics::SupplyDelta> m_finalizedDeltas;
+    utils::PersistentVector<economics::SupplyDelta> m_finalizedDeltas;
 };
 
 } // namespace nodo::node

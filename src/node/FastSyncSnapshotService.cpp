@@ -58,7 +58,7 @@ bool FastSyncSnapshotService::persistSnapshot(
     const NodeDataDirectoryConfig& directoryConfig,
     const FastSyncSnapshot& snapshot
 ) {
-    if (!directoryConfig.isValid() || !snapshot.isValid()) {
+    if (!directoryConfig.isValid()) {
         return false;
     }
     const FastSyncSnapshotStore store(

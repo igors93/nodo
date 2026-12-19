@@ -440,6 +440,7 @@ FinalizedArtifactImportResult importImpl(
         stagedRuntime.mutableStatePruner().recordStateRoot(
             artifact.block().index(), artifact.postStateRoot()
         );
+        stagedRuntime.mutableStatePruner().pruneHistory(artifact.block().index());
         constexpr std::uint64_t nextRound = 1;
         const std::string nextProposer = consensus::ProposerSchedule::selectProposer(
             stagedRuntime.validatorSetHistory().setAt(nextHeight),

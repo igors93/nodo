@@ -64,7 +64,7 @@ void V1Execution::governance(const Codec::Transaction &tx, const Digest &sender,
     require(member && member->owner == sender, "VOTE");
     require(state.votes.emplace(VoteKey{vote.proposal, vote.validator},
                                 Codec::GovernanceVoteStateValue{
-                                    vote.choice, member->weight}).second,
+                                    vote.choice, member->weight}),
             "VOTE");
     return;
   }
@@ -127,9 +127,9 @@ void V1Execution::governance(const Codec::Transaction &tx, const Digest &sender,
                                           a.migrationHash);
       require(next.has_value(), code);
       if (execute) {
-        upgrades[a.activationHeight] = {
+        upgrades.insert_or_assign(a.activationHeight, {
             header.protocolVersion, next->version, header.ruleSetHash, next->hash,
-            a.ruleBundleHash, a.vectorsHash, a.migrationHash, pending};
+            a.ruleBundleHash, a.vectorsHash, a.migrationHash, pending});
       }
     } else {
       require(action.kind == cancel, code);
@@ -141,7 +141,7 @@ void V1Execution::governance(const Codec::Transaction &tx, const Digest &sender,
                   a.activationHeight > height && a.activationHeight - height > 1,
               code);
       if (execute) {
-        it->second.status = canceled;
+        upgrades.update(a.activationHeight, [](auto &entry) { entry.status = canceled; });
       }
     }
     upgradeAction = execute;
@@ -165,7 +165,7 @@ void V1Execution::governance(const Codec::Transaction &tx, const Digest &sender,
     const Codec::ProposalStateValue proposal{
         p.kind, Codec::encodeGovernanceAction(p.decodedAction), p.decodedAction,
         deposit, add(epoch, 1), close, p.expiryEpoch, open};
-    require(state.proposals.emplace(id, proposal).second, "DUPLICATE");
+    require(state.proposals.emplace(id, proposal), "DUPLICATE");
     return;
   }
 
@@ -173,7 +173,7 @@ void V1Execution::governance(const Codec::Transaction &tx, const Digest &sender,
       std::get<Codec::GovernanceExecutePayload>(tx.decodedPayload).proposal;
   const auto it = state.proposals.find(pid);
   require(it != state.proposals.end(), "DECISION");
-  auto &proposal = it->second;
+  const auto &proposal = it->second;
   require(proposal.decision == approved && proposal.kind != text &&
               epoch >= proposal.closeEpoch &&
               epoch - proposal.closeEpoch >= params.treasuryTimelockEpochs &&
@@ -181,14 +181,16 @@ void V1Execution::governance(const Codec::Transaction &tx, const Digest &sender,
           "DECISION");
   validate(proposal.decodedAction, pid);
   queue.push_back(pid);
-  proposal.decision = executed;
+  state.proposals.update(pid, [](auto &entry) { entry.decision = executed; });
 }
 
 void V1Execution::settle() {
   if (offset == 0) {
     // Proposal order is the byte order of the IDs. A vote's owner and weight
     // come from the opening electorate, even after a set change.
-    for (auto &[pid, proposal] : state.proposals) {
+    const auto proposals = state.proposals;
+    for (const auto &[pid, proposal] : proposals) {
+      std::uint8_t decision;
       if (proposal.decision == open && proposal.closeEpoch == epoch) {
         const auto snapshot = history.find(proposal.openEpoch);
         require(snapshot != history.end(), "SUPPLY");
@@ -209,22 +211,24 @@ void V1Execution::settle() {
         const auto participation = tally[1] + tally[2] + tally[3];
         const bool passed = 3 * participation > 2 * Codec::Int128(total) &&
                             tally[1] > 2 * tally[2];
-        auto &lot = state.lots.at(proposal.depositLotId);
+        auto lot = state.lots.at(proposal.depositLotId);
         require(lot.status == lockedDeposit, "SUPPLY");
         if (passed) {
-          proposal.decision = approved;
+          decision = approved;
           lot.status = available;
           credit(lot.owner, lot.amount);
         } else {
-          proposal.decision = rejected;
+          decision = rejected;
           lot.status = burned;
           state.supply.burned = add(state.supply.burned, lot.amount);
         }
+        state.lots.insert_or_assign(proposal.depositLotId, lot);
       } else if (proposal.decision == approved && proposal.expiryEpoch == epoch) {
-        proposal.decision = expired;
+        decision = expired;
       } else {
         continue;
       }
+      state.proposals.update(pid, [decision](auto &entry) { entry.decision = decision; });
       record(4, pid, 5, bytes(pid));
     }
   }
@@ -235,9 +239,10 @@ void V1Execution::settle() {
     if (proposal.kind == spend) {
       const auto &pay = std::get<Codec::TreasurySpendAction>(action);
       std::uint64_t selected = 0;
-      for (auto &[lotId, lot] : state.lots) {
+      const auto lots = state.lots;
+      for (const auto &[lotId, lot] : lots) {
         if (lot.status == treasury) {
-          lot.status = consumed;
+          state.lots.update(lotId, [](auto &entry) { entry.status = consumed; });
           selected = add(selected, lot.amount);
           if (selected >= pay.amount) {
             break;
@@ -251,17 +256,17 @@ void V1Execution::settle() {
         output(treasuryLot(pid, 1), pid, digest("TREASURY"),
                selected - pay.amount, treasury);
       }
-      state.spends[pid] = {pay.recipient, pay.amount, epoch};
+      state.spends.insert_or_assign(pid, {pay.recipient, pay.amount, epoch});
       record(5, pid, 7, bytes(pid));
     } else if (proposal.kind == parameter) {
       const auto key = std::get<Codec::ParameterChangeAction>(action).activationEpoch;
-      state.parameters[key] = scheduled.at(key);
+      state.parameters.insert_or_assign(key, scheduled.at(key));
       record(7, digest("PARAMETER-ID", u64(key)), 9, u64(key));
     } else {
       const auto key = proposal.kind == upgrade
                            ? std::get<Codec::ProtocolUpgradeAction>(action).activationHeight
                            : std::get<Codec::UpgradeCancelAction>(action).activationHeight;
-      state.upgrades[key] = upgrades.at(key);
+      state.upgrades.insert_or_assign(key, upgrades.at(key));
       record(8, digest("UPGRADE-ID", u64(key)), 11, u64(key));
     }
   }

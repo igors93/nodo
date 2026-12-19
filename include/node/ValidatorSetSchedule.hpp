@@ -187,13 +187,10 @@ public:
         !history.hasSet(finalizedHeight))
       return false;
     const core::ValidatorRegistry &previous = history.setAt(finalizedHeight);
-    return history.recordSet(finalizedHeight + 1,
-                             isBoundary(finalizedHeight)
-                                 ? project(previous, target,
-                                           finalizedHeight /
-                                                   NODO_VALIDATOR_EPOCH_BLOCKS +
-                                               1)
-                                 : previous);
+    if (!isBoundary(finalizedHeight))
+      return history.recordSet(finalizedHeight + 1, previous);
+    const auto nextEpoch = finalizedHeight / NODO_VALIDATOR_EPOCH_BLOCKS + 1;
+    return history.recordSet(finalizedHeight + 1, project(previous, target, nextEpoch));
   }
 
 private:

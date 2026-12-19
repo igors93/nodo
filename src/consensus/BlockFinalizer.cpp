@@ -295,15 +295,6 @@ BlockFinalizationRegistryResult BlockFinalizationRegistry::registerFinalizedBloc
         record
     );
 
-    if (!isValid()) {
-        m_recordsByHeight.erase(record.blockIndex());
-
-        return BlockFinalizationRegistryResult::rejected(
-            BlockFinalizationRegistryStatus::INVALID_REGISTRY,
-            "Finalization registry failed post-registration audit."
-        );
-    }
-
     return BlockFinalizationRegistryResult::registered(record);
 }
 
@@ -362,6 +353,15 @@ bool BlockFinalizationRegistry::isValid() const {
     }
 
     return true;
+}
+
+bool BlockFinalizationRegistry::isTipValid() const {
+    if (m_recordsByHeight.empty()) {
+        return true;
+    }
+    const auto tip = std::prev(m_recordsByHeight.end());
+    return tip->first != 0 && tip->second.blockIndex() == tip->first &&
+           tip->second.isStructurallyValid();
 }
 
 std::string BlockFinalizationRegistry::serialize() const {
@@ -499,14 +499,14 @@ BlockFinalizationResult BlockFinalizer::finalizeBlock(
     const crypto::SignatureProvider& provider,
     std::int64_t finalizedAt, VoteProfile profile
 ) {
-    if (blockchain.empty() || !blockchain.isValid(false)) {
+    if (blockchain.empty() || !blockchain.isTipValid()) {
         return BlockFinalizationResult::rejected(
             BlockFinalizationStatus::INVALID_BLOCKCHAIN,
             "Blockchain is empty or invalid."
         );
     }
 
-    if (!finalizationRegistry.isValid()) {
+    if (!finalizationRegistry.isTipValid()) {
         return BlockFinalizationResult::rejected(
             BlockFinalizationStatus::INVALID_FINALIZATION_REGISTRY,
             "Block finalization registry is invalid."

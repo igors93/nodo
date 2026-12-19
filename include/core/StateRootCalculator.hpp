@@ -3,10 +3,10 @@
 
 #include "core/AccountStateView.hpp"
 #include "core/MerkleTree.hpp"
+#include "core/StateDomains.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/Hash256.hpp"
 
-#include <map>
 #include <optional>
 #include <string>
 
@@ -29,7 +29,7 @@ public:
   // leaf is the account root. Without domains it is the account root itself.
   static std::optional<crypto::Hash256> calculateProtocolStateRoot(
       const AccountStateView &view,
-      const std::map<std::string, std::string> &deterministicDomains);
+      const StateDomains &deterministicDomains);
 
   // Sparse-Merkle key of an account or validator: H("SMT-KEY", account).
   static crypto::Hash256 addressKey(const std::string &address);

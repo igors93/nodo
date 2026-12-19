@@ -819,15 +819,22 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
 **Goal:** a state machine and storage layer whose cost per block does not grow with chain length, and that survives a crash at any instruction.
 
-- [ ] **3.1 · Critical · The whole runtime is copied on every commit.**
-  Include the V1 verifier's full state overlay, retained header and proposer
-  history and atomic history-file replacement in 3.1–3.3. Replace these
-  costs before live activation without allowing unverified state shortcuts.
-  `RuntimeBlockPipeline::commitCertifiedBlock` executes `NodeRuntime stagedRuntime = runtime;` ([`RuntimeBlockPipeline.cpp`](../src/node/RuntimeBlockPipeline.cpp)). That copies every block, the validator-set history, every registry, and the mempool on each block, so the cost is O(chain length) per block with double the memory.
-  *Fix:* a write batch or overlay on top of the state store.
+- [ ] **3.1 · Critical · Stage commits without copying the whole runtime.**
+  [Certified commits](../src/node/RuntimeBlockPipeline.cpp) now stage a
+  runtime whose growing collections share immutable entries. Publication
+  follows validation and, when configured, successful persistence. Full
+  fast-sync snapshots are built automatically at validator epoch boundaries.
+  [V1 execution](../src/consensus/V1ExecutionState.cpp) shares unchanged
+  state and Merkle paths. [V1 storage](../src/node/V1ArtifactStream.cpp)
+  appends verified batches with a recovery journal. Expired proposer orders
+  are released after commit.
+  *Remaining verification* includes profiling large live account sets and
+  long histories with the [commit benchmark](development/testing-strategy.md#certified-block-benchmark)
+  and independent replay. Track full header retention and restart replay
+  in 3.2–3.3, and growing domain commitments in 3.19.
 
 - [ ] **3.2 · Critical · The whole chain lives in memory.**
-  `Blockchain` still holds every `Block` in a `std::vector`, so memory grows
+  `Blockchain` still holds every `Block` in a persistent sequence, so memory grows
   with chain length. `ValidatorSetHistory` now stores full registries only at
   actual set changes, but the block and state caches remain unbounded.
   *Fix:* keep blocks on disk behind a bounded cache and use transactional
@@ -944,7 +951,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Require one committed ledger for transfers, fees, issuance, stake, unbonding, penalties, deposits and treasury flows. Independently reconcile owner balances, active and pending stake, treasury and live supply. Exercise absent, spent, repeated and wrong-owner inputs through proposal validation, restart, snapshots and peer import. Depends on 1.1, 2.1, 3.6 and 3.16. Blocks 6.3, 6.10 and 7.7.
 
 - [ ] **3.19 · Critical · State commitment work still grows with historical events.**
-  `src/node/ProtocolTransactionDomainExecutor.cpp:447–478` copies execution state and accumulated burns around mutations and refreshes entire domains. `src/node/ProtocolDomainCodec.cpp:36–52,172–181` copies, sorts and encodes the burn history. `src/core/StateRootCalculator.cpp:59–82` hashes full domain values. Cached account and validator SMT roots in 2.5 cover only part of that work. V1 §2 also binds ordered leaf indices, so a sorted insertion may change a suffix of hashes.
+  [Domain versions](../src/node/ProtocolTransactionDomainExecutor.cpp) reuse unchanged commitments. [Burn history](../src/economics/BurnHistory.cpp) shares records in canonical order, but a new burn still requires assembling and hashing the full domain. Other changed domains can also grow with historical activity. V1 §2 binds ordered leaf indices, so a sorted insertion may change a suffix of hashes.
   Specify an authenticated update and history-retention strategy compatible with the normative root, or version the commitment change. Persist per-domain changes and bounded summaries. Benchmark end-to-end mutation, preview, commitment and proof cost with equal live state, increasing burn history and insertions at both ends of the key order. Verify roots against full replay. Depends on 1.17, 2.5, 3.1 and 3.6. Blocks 3.17 and 5.3.
 
 **Exit gate:**

@@ -2,12 +2,15 @@
 #include "core/SparseMerkleTree.hpp"
 #include "crypto/AddressDerivation.hpp"
 #include "crypto/KeyPair.hpp"
+#include "serialization/CanonicalWriter.hpp"
 
 #include "utils/Amount.hpp"
 
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -216,6 +219,59 @@ void testIncrementalValidatorMutations() {
                      "Validator snapshot was not independent.");
 }
 
+void testDomainCacheMatchesCanonicalTree() {
+    using namespace nodo::core;
+    AccountStateView accounts;
+    accounts.putAccount(account("a", 10, 1));
+    StateDomains domains;
+    std::map<std::string, std::string> values;
+    const auto check = [&] {
+        std::vector<std::string> leaves;
+        const auto append = [&](const std::string& name, const std::string& bytes) {
+            nodo::serialization::CanonicalWriter writer;
+            writer.writeString(name);
+            writer.writeString(bytes);
+            leaves.push_back(writer.byteString());
+        };
+        append("accounts", accounts.stateRoot().toBytes());
+        for (const auto& [name, bytes] : values) {
+            append(name, bytes);
+        }
+        requireCondition(domains.values() == values &&
+            StateRootCalculator::calculateProtocolStateRoot(accounts, domains) ==
+                MerkleTree::buildRoot(MerkleKind::STATE_DOMAIN, leaves),
+            "Cached domains diverged from the full canonical tree.");
+    };
+    const auto set = [&](const std::string& name, const std::string& bytes) {
+        values[name] = bytes;
+        domains.set(name, bytes);
+        check();
+    };
+    set("staking", "shared");
+    const auto original = domains;
+    const auto oldLeaf = original.entries().at("staking");
+    set("supply", "shared");
+    set("burns", "shared");
+    set("slashing", "shared");
+    requireCondition(domains.entries().at("staking").bytes == oldLeaf.bytes &&
+                     domains.entries().at("staking").leafHash != oldLeaf.leafHash,
+                     "Reindexing must reuse bytes and recompute the shifted leaf.");
+    set("staking", std::string("new\0bytes", 9));
+    requireCondition(original.entries().at("staking").leafHash == oldLeaf.leafHash &&
+                     *original.entries().at("staking").bytes == "shared",
+                     "A domain replacement changed an older version.");
+    StateDomains renamed;
+    renamed.set("supply", "shared");
+    requireCondition(renamed.entries().at("supply").leafHash != oldLeaf.leafHash,
+                     "A same-index leaf must bind the domain name.");
+    for (const std::string name : {"", "accounts", "staking"}) {
+        auto invalid = domains;
+        invalid.set(name, name == "staking" ? "" : "value");
+        requireCondition(!StateRootCalculator::calculateProtocolStateRoot(accounts, invalid),
+                         "Invalid domain was committed.");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -227,6 +283,7 @@ int main() {
         testEmptyRootIsExplicit();
         testIncrementalAccountMutations();
         testIncrementalValidatorMutations();
+        testDomainCacheMatchesCanonicalTree();
 
         std::cout << "Nodo state root calculator tests passed.\n";
         return 0;

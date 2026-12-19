@@ -7,6 +7,7 @@
 #include "crypto/KeyPair.hpp"
 #include "crypto/SignatureProvider.hpp"
 #include "core/SparseMerkleTree.hpp"
+#include "utils/PersistentMap.hpp"
 
 #include <cstdint>
 #include <map>
@@ -302,6 +303,11 @@ public:
 
   bool isValid() const;
 
+  // True only if both hold the same immutable entries, hence equal bytes.
+  bool sharesWith(const ValidatorRegistry &other) const {
+    return m_entries.sharesWith(other.m_entries);
+  }
+
   // Canonical bytes of every entry in address order, including its lifecycle
   // status; validatorSetRoot() is their digest.
   std::string encode() const;
@@ -309,7 +315,7 @@ public:
   static ValidatorRegistry decode(std::string_view bytes);
 
 private:
-  std::map<std::string, ValidatorRegistryEntry> m_entries;
+  utils::PersistentMap<std::string, ValidatorRegistryEntry> m_entries;
   SparseMerkleTree m_stateTree;
 };
 
@@ -320,18 +326,25 @@ private:
  */
 class ValidatorSetHistory {
 public:
+  using Changes = utils::PersistentMap<std::uint64_t, ValidatorRegistry>;
+
   bool recordSet(std::uint64_t height, const ValidatorRegistry &registry);
   bool hasSet(std::uint64_t height) const;
   const ValidatorRegistry &setAt(std::uint64_t height) const;
   std::uint64_t highestRecordedHeight() const;
+  // Full audit of every recorded set, for loading and chain audits.
   bool isValid() const;
   bool changesOnlyAtBoundaries(std::uint64_t epochLength) const;
+  // All sets are validated on entry. The cached change offsets also cover
+  // older transitions when checking a new block against an epoch length.
+  bool isLatestChangeValid(std::uint64_t epochLength) const;
+  std::string summary() const;
   std::string serialize() const;
 
   // Exact stored representation: the first height plus one registry for
   // every height at which the set changed.
   std::uint64_t firstRecordedHeight() const;
-  const std::map<std::uint64_t, ValidatorRegistry> &recordedChanges() const;
+  const Changes &recordedChanges() const;
 
   // The same history restricted to heights >= fromHeight. Lookups for every
   // retained height return exactly the registry the full history returns.
@@ -345,11 +358,15 @@ public:
           std::map<std::uint64_t, ValidatorRegistry> changes);
 
 private:
+  void appendChange(std::uint64_t height, const ValidatorRegistry &registry);
   std::uint64_t m_firstHeight = 0;
   std::uint64_t m_highestHeight = 0;
+  // An epoch length divides every change offset (height - 1) iff it divides
+  // their GCD. The first snapshot is a baseline, even in a mid-epoch window.
+  std::uint64_t m_changeOffsetGcd = 0;
   // A registry is stored only when it changes. Every intervening height uses
   // the most recent snapshot, so historical QC lookup stays exact.
-  std::map<std::uint64_t, ValidatorRegistry> m_setsByHeight;
+  Changes m_setsByHeight;
 };
 
 } // namespace nodo::core

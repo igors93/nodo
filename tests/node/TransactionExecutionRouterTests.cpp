@@ -62,7 +62,7 @@ public:
                                                             m_domains);
   }
 
-  const std::map<std::string, std::string> &domains() const override {
+  nodo::core::StateDomains domains() const override {
     return m_domains;
   }
 

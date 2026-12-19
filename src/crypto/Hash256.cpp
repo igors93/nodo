@@ -119,7 +119,7 @@ Hash256 sha256Concat(
 }
 
 Hash256 taggedHash(std::string_view domain,
-                   std::span<const std::uint8_t> bytes) {
+                   std::initializer_list<std::string_view> parts) {
   if (domain.empty() || domain.size() > 64 ||
       !std::all_of(domain.begin(), domain.end(), [](unsigned char character) {
         return character >= 0x21 && character <= 0x7e;
@@ -127,19 +127,34 @@ Hash256 taggedHash(std::string_view domain,
     throw std::invalid_argument("Invalid hash domain.");
   }
   constexpr std::string_view kPrefix = "NODO/V1/";
-  constexpr std::uint8_t kSeparator[1] = {0};
-  const auto view = [](std::string_view text) {
-    return std::span<const std::uint8_t>(
-        reinterpret_cast<const std::uint8_t *>(text.data()), text.size());
+  constexpr std::string_view kSeparator("\0", 1);
+  std::vector<const unsigned char *> pointers;
+  std::vector<unsigned long long> sizes;
+  pointers.reserve(parts.size() + 3);
+  sizes.reserve(parts.size() + 3);
+  const auto append = [&](std::string_view part) {
+    pointers.push_back(reinterpret_cast<const unsigned char *>(part.data()));
+    sizes.push_back(static_cast<unsigned long long>(part.size()));
   };
-  return sha256Concat({view(kPrefix), view(domain), kSeparator, bytes});
+  append(kPrefix);
+  append(domain);
+  append(kSeparator);
+  for (const std::string_view part : parts) {
+    append(part);
+  }
+  return digestParts(pointers.data(), sizes.data(),
+                     static_cast<unsigned int>(pointers.size()));
 }
 
 Hash256 taggedHash(std::string_view domain, std::string_view bytes) {
-  return taggedHash(domain,
-                    std::span<const std::uint8_t>(
-                        reinterpret_cast<const std::uint8_t *>(bytes.data()),
-                        bytes.size()));
+  return taggedHash(domain, {bytes});
+}
+
+Hash256 taggedHash(std::string_view domain,
+                   std::span<const std::uint8_t> bytes) {
+  return taggedHash(domain, std::string_view(
+                                reinterpret_cast<const char *>(bytes.data()),
+                                bytes.size()));
 }
 
 } // namespace nodo::crypto

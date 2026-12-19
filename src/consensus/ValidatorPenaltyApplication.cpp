@@ -436,10 +436,19 @@ std::string ValidatorPenaltyApplicationResult::serialize() const {
     return output.str();
 }
 
-ValidatorPenaltyLedger::ValidatorPenaltyLedger()
-    : m_decisionsByPenaltyId(),
-      m_penaltyIdByEvidenceId(),
-      m_penaltyIdsByValidator() {}
+ValidatorPenaltyLedger::ValidatorPenaltyLedger() = default;
+
+void ValidatorPenaltyLedger::PenaltyTotals::include(
+    const ValidatorPenaltyDecision& decision
+) {
+    // Valid decisions have nonnegative amounts, so saturation is independent
+    // of the order in which canonical decoding replays the decisions.
+    constexpr auto limit = std::numeric_limits<std::int64_t>::max();
+    const auto amount = decision.slashAmountRawUnits();
+    slash = slash > limit - amount ? limit : slash + amount;
+    jailed |= decision.jailsValidator();
+    tombstoned |= decision.tombstonesValidator();
+}
 
 ValidatorPenaltyApplicationResult ValidatorPenaltyLedger::applyEvidence(
     const SlashingEvidenceRecord& evidence,
@@ -562,18 +571,16 @@ ValidatorPenaltyApplicationResult ValidatorPenaltyLedger::applyDecision(
         );
     }
 
-    m_decisionsByPenaltyId.emplace(decision.penaltyId(), decision);
-    m_penaltyIdByEvidenceId.emplace(decision.evidenceId(), decision.penaltyId());
-    m_penaltyIdsByValidator[decision.validatorAddress()].push_back(decision.penaltyId());
+    ValidatorPenaltyLedger next = *this;
+    const auto* previous = m_byValidator.get(decision.validatorAddress());
+    ValidatorPenalties updated = previous ? *previous : ValidatorPenalties{};
+    updated.ids.push_back(decision.penaltyId());
+    updated.totals.include(decision);
+    next.m_byValidator.insert_or_assign(decision.validatorAddress(), std::move(updated));
 
-    if (!isValid()) {
-        m_penaltyIdsByValidator[decision.validatorAddress()].pop_back();
-        if (m_penaltyIdsByValidator[decision.validatorAddress()].empty()) {
-            m_penaltyIdsByValidator.erase(decision.validatorAddress());
-        }
-        m_penaltyIdByEvidenceId.erase(decision.evidenceId());
-        m_decisionsByPenaltyId.erase(decision.penaltyId());
-
+    if (!next.m_decisionsByPenaltyId.emplace(decision.penaltyId(), decision) ||
+        !next.m_penaltyIdByEvidenceId.emplace(decision.evidenceId(), decision.penaltyId()) ||
+        !next.isConsistent()) {
         return ValidatorPenaltyApplicationResult(
             ValidatorPenaltyApplicationStatus::REJECTED,
             "Penalty ledger failed post-apply audit.",
@@ -581,6 +588,7 @@ ValidatorPenaltyApplicationResult ValidatorPenaltyLedger::applyDecision(
         );
     }
 
+    *this = std::move(next);
     return ValidatorPenaltyApplicationResult(
         ValidatorPenaltyApplicationStatus::APPLIED,
         "Penalty decision applied.",
@@ -627,13 +635,13 @@ std::vector<ValidatorPenaltyDecision> ValidatorPenaltyLedger::decisionsForValida
     const std::string& validatorAddress
 ) const {
     std::vector<ValidatorPenaltyDecision> decisions;
-    const auto found = m_penaltyIdsByValidator.find(validatorAddress);
-    if (found == m_penaltyIdsByValidator.end()) {
+    const auto* found = m_byValidator.get(validatorAddress);
+    if (!found) {
         return decisions;
     }
 
-    decisions.reserve(found->second.size());
-    for (const auto& penaltyId : found->second) {
+    decisions.reserve(found->ids.size());
+    for (const auto& penaltyId : found->ids) {
         const ValidatorPenaltyDecision* decision = decisionByPenaltyId(penaltyId);
         if (decision != nullptr) {
             decisions.push_back(*decision);
@@ -645,40 +653,34 @@ std::vector<ValidatorPenaltyDecision> ValidatorPenaltyLedger::decisionsForValida
 std::int64_t ValidatorPenaltyLedger::totalSlashAmountForValidator(
     const std::string& validatorAddress
 ) const {
-    std::int64_t total = 0;
-    for (const auto& decision : decisionsForValidator(validatorAddress)) {
-        const std::int64_t slash = decision.slashAmountRawUnits();
-        if (slash > 0 && total > std::numeric_limits<std::int64_t>::max() - slash) {
-            return std::numeric_limits<std::int64_t>::max();
-        }
-        total += slash;
-    }
-    return total;
+    const auto* found = m_byValidator.get(validatorAddress);
+    return found ? found->totals.slash : 0;
 }
 
 bool ValidatorPenaltyLedger::validatorIsJailed(const std::string& validatorAddress) const {
-    for (const auto& decision : decisionsForValidator(validatorAddress)) {
-        if (decision.jailsValidator()) {
-            return true;
-        }
-    }
-    return false;
+    const auto* found = m_byValidator.get(validatorAddress);
+    return found && found->totals.jailed;
 }
 
 bool ValidatorPenaltyLedger::validatorIsTombstoned(const std::string& validatorAddress) const {
-    for (const auto& decision : decisionsForValidator(validatorAddress)) {
-        if (decision.tombstonesValidator()) {
-            return true;
-        }
-    }
-    return false;
+    const auto* found = m_byValidator.get(validatorAddress);
+    return found && found->totals.tombstoned;
 }
 
 std::size_t ValidatorPenaltyLedger::size() const {
     return m_decisionsByPenaltyId.size();
 }
 
+bool ValidatorPenaltyLedger::isConsistent() const {
+    return m_penaltyIdByEvidenceId.size() == size() &&
+           m_byValidator.size() <= size() &&
+           m_byValidator.empty() == m_decisionsByPenaltyId.empty();
+}
+
 bool ValidatorPenaltyLedger::isValid() const {
+    if (!isConsistent()) {
+        return false;
+    }
     for (const auto& [penaltyId, decision] : m_decisionsByPenaltyId) {
         if (penaltyId != decision.penaltyId() || !decision.isValid()) {
             return false;
@@ -690,27 +692,27 @@ bool ValidatorPenaltyLedger::isValid() const {
         }
     }
 
-    for (const auto& [evidenceId, penaltyId] : m_penaltyIdByEvidenceId) {
-        (void)evidenceId;
-        if (m_decisionsByPenaltyId.find(penaltyId) == m_decisionsByPenaltyId.end()) {
-            return false;
-        }
-    }
-
-    for (const auto& [validatorAddress, penaltyIds] : m_penaltyIdsByValidator) {
-        if (!isSafeScalar(validatorAddress) || penaltyIds.empty()) {
+    std::set<crypto::Hash256> seen;
+    for (const auto& [validatorAddress, penalties] : m_byValidator) {
+        if (!isSafeScalar(validatorAddress) || penalties.ids.empty()) {
             return false;
         }
 
-        for (const auto& penaltyId : penaltyIds) {
+        PenaltyTotals totals;
+        for (const auto& penaltyId : penalties.ids) {
             const ValidatorPenaltyDecision* decision = decisionByPenaltyId(penaltyId);
-            if (decision == nullptr || decision->validatorAddress() != validatorAddress) {
+            if (decision == nullptr || decision->validatorAddress() != validatorAddress ||
+                !seen.insert(penaltyId).second) {
                 return false;
             }
+            totals.include(*decision);
+        }
+        if (totals != penalties.totals) {
+            return false;
         }
     }
 
-    return true;
+    return seen.size() == size();
 }
 
 std::string ValidatorPenaltyLedger::encode() const {
@@ -740,7 +742,7 @@ ValidatorPenaltyLedger ValidatorPenaltyLedger::decode(std::string_view bytes) {
         }
     }
     reader.requireFullyConsumed();
-    if (ledger.encode() != bytes) {
+    if (!ledger.isValid() || ledger.encode() != bytes) {
         throw std::invalid_argument("Encoded penalty ledger is not canonical.");
     }
     return ledger;

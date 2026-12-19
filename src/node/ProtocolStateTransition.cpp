@@ -33,17 +33,6 @@ core::AccountStateView credit(core::AccountStateView accounts,
   return accounts;
 }
 
-core::AccountStateView
-accountViewFromAccounts(const std::vector<core::AccountState> &accounts) {
-  core::AccountStateView view;
-  for (const core::AccountState &account : accounts) {
-    if (!view.putAccount(account)) {
-      throw std::logic_error("State replay produced an invalid account view.");
-    }
-  }
-  return view;
-}
-
 core::ValidatorSetHistory
 initialValidatorSetHistory(const core::ValidatorRegistry &validators) {
   core::ValidatorSetHistory history;
@@ -112,7 +101,8 @@ ProtocolExecutionState ProtocolStateTransition::initialExecutionState(
                                 consensus::ValidatorPenaltyLedger(),
                                 staking,
                                 MonetaryFirewall::genesisSupply(genesisConfig),
-                                {}};
+                                {},
+                                nullptr};
 }
 
 ProtocolReplayState ProtocolStateTransition::initialReplayState(
@@ -205,7 +195,7 @@ ProtocolStateTransition::contextFromReplayState(
     throw std::invalid_argument(
         "Cannot build protocol replay context from invalid genesis config.");
   }
-  if (!state.accounts.isValid()) {
+  if (!state.accounts.isConsistent()) {
     throw std::invalid_argument(
         "Cannot build protocol replay context from invalid account state.");
   }
@@ -213,8 +203,8 @@ ProtocolStateTransition::contextFromReplayState(
   if (state.execution.governance.isHistorical() != historical ||
       state.execution.staking.isHistorical() != historical ||
       !state.execution.validators.isValid() ||
-      !state.execution.penaltyLedger.isValid() ||
-      !state.validatorSetHistory.changesOnlyAtBoundaries(
+      !state.execution.penaltyLedger.isConsistent() ||
+      !state.validatorSetHistory.isLatestChangeValid(
           NODO_VALIDATOR_EPOCH_BLOCKS)) {
     throw std::invalid_argument(
         "Cannot build protocol replay context from invalid protocol domains.");
@@ -225,11 +215,13 @@ ProtocolStateTransition::contextFromReplayState(
   }
 
   const auto &params = genesisConfig.networkParameters();
+  ProtocolExecutionState execution = state.execution;
+  const core::StateDomains domains = encodeChangedDomains(execution);
   return core::StateTransitionPreviewContext(
       minimumFeeRawUnits, state.accounts, false, true, "", wallClockNow,
       params.chainId(), params.networkName(),
-      protocolExecutionDomains(state.execution), {},
-      makeProtocolDomainExecutorFactory(state.execution,
+      domains, {},
+      makeProtocolDomainExecutorFactory(std::move(execution),
                                         state.validatorSetHistory, params,
                                         genesisConfig.deterministicId(),
                                         std::move(resultTracker)),
@@ -263,7 +255,7 @@ ProtocolReplayState ProtocolStateTransition::replayBlock(
   }
 
   ProtocolReplayState next;
-  next.accounts = accountViewFromAccounts(execution.resultingAccounts());
+  next.accounts = execution.accountState();
   next.execution = *tracker;
   next.validatorSetHistory = previousState.validatorSetHistory;
   if (!ValidatorSetSchedule::recordNext(block.index(),
@@ -357,6 +349,7 @@ ProtocolStateTransition::contextForNextBlockWithState(
   tip.execution.governance = runtime.governanceExecutor();
   tip.execution.supply = runtime.supplyState().latestSupply();
   tip.execution.burns = runtime.burnRecords();
+  tip.execution.encoded = runtime.encodedState();
   tip.validatorSetHistory = runtime.validatorSetHistory();
 
   auto tracker = std::make_shared<ProtocolExecutionState>(tip.execution);
@@ -385,6 +378,7 @@ ProtocolReplayState ProtocolStateTransition::replayStateFromRuntime(
   tip.execution.governance = runtime.governanceExecutor();
   tip.execution.supply = runtime.supplyState().latestSupply();
   tip.execution.burns = runtime.burnRecords();
+  tip.execution.encoded = runtime.encodedState();
   tip.validatorSetHistory = runtime.validatorSetHistory();
   return tip;
 }
@@ -402,6 +396,7 @@ void ProtocolStateTransition::applyReplayDomainsToRuntime(
   runtime.mutableValidatorPenaltyLedger() = state.execution.penaltyLedger;
   runtime.mutableStakingRegistry() = state.execution.staking;
   runtime.mutableBurnRecords() = state.execution.burns;
+  runtime.setEncodedState(state.execution.encoded);
   runtime.invalidateAccountStateCache();
 }
 

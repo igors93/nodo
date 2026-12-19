@@ -4,11 +4,12 @@
 #include "crypto/Hash256.hpp"
 #include "consensus/SlashingEvidence.hpp"
 #include "core/ValidatorRegistry.hpp"
+#include "utils/PersistentMap.hpp"
+#include "utils/PersistentVector.hpp"
 
 #include <string_view>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -218,6 +219,15 @@ public:
     bool validatorIsTombstoned(const std::string& validatorAddress) const;
 
     std::size_t size() const;
+    // True only if both hold the same immutable decisions, hence equal bytes.
+    bool sharesWith(const ValidatorPenaltyLedger& other) const {
+        return m_decisionsByPenaltyId.sharesWith(other.m_decisionsByPenaltyId);
+    }
+
+    // The sole writer validates each decision and updates all indexes together.
+    // Per-block checks only need their cardinalities. Loading and explicit
+    // audits use isValid() to verify every entry and recompute all totals.
+    bool isConsistent() const;
     bool isValid() const;
     // Canonical bytes of every decision, in penalty ID order: the slashing
     // domain of the protocol state.
@@ -226,9 +236,23 @@ public:
     static ValidatorPenaltyLedger decode(std::string_view bytes);
 
 private:
-    std::map<crypto::Hash256, ValidatorPenaltyDecision> m_decisionsByPenaltyId;
-    std::map<crypto::Hash256, crypto::Hash256> m_penaltyIdByEvidenceId;
-    std::map<std::string, std::vector<crypto::Hash256>> m_penaltyIdsByValidator;
+    struct PenaltyTotals {
+        std::int64_t slash = 0;
+        bool jailed = false;
+        bool tombstoned = false;
+
+        void include(const ValidatorPenaltyDecision& decision);
+        bool operator==(const PenaltyTotals&) const = default;
+    };
+
+    struct ValidatorPenalties {
+        utils::PersistentVector<crypto::Hash256> ids;
+        PenaltyTotals totals;
+    };
+
+    utils::PersistentMap<crypto::Hash256, ValidatorPenaltyDecision> m_decisionsByPenaltyId;
+    utils::PersistentMap<crypto::Hash256, crypto::Hash256> m_penaltyIdByEvidenceId;
+    utils::PersistentMap<std::string, ValidatorPenalties> m_byValidator;
 };
 
 } // namespace nodo::consensus

@@ -52,7 +52,7 @@ StateTransitionPreviewResult::StateTransitionPreviewResult()
       m_touchedAccounts(),
       m_touchedDomains(),
       m_transactionIds(),
-      m_resultingAccounts(),
+      m_accountState(),
       m_stateRoot(),
       m_receipts(),
       m_receiptsRoot() {}
@@ -63,7 +63,7 @@ StateTransitionPreviewResult StateTransitionPreviewResult::valid(
     std::vector<std::string> touchedAccounts,
     std::vector<std::string> touchedDomains,
     std::vector<crypto::Hash256> transactionIds,
-    std::vector<AccountState> resultingAccounts,
+    AccountStateView accountState,
     crypto::Hash256 stateRoot,
     std::vector<TransactionReceipt> receipts,
     crypto::Hash256 receiptsRoot
@@ -76,7 +76,7 @@ StateTransitionPreviewResult StateTransitionPreviewResult::valid(
     result.m_touchedAccounts = std::move(touchedAccounts);
     result.m_touchedDomains = std::move(touchedDomains);
     result.m_transactionIds = std::move(transactionIds);
-    result.m_resultingAccounts = std::move(resultingAccounts);
+    result.m_accountState = std::move(accountState);
     result.m_stateRoot = stateRoot;
     result.m_receipts = std::move(receipts);
     result.m_receiptsRoot = receiptsRoot;
@@ -127,8 +127,12 @@ const std::vector<crypto::Hash256>& StateTransitionPreviewResult::transactionIds
     return m_transactionIds;
 }
 
-const std::vector<AccountState>& StateTransitionPreviewResult::resultingAccounts() const {
-    return m_resultingAccounts;
+const AccountStateView& StateTransitionPreviewResult::accountState() const {
+    return m_accountState;
+}
+
+std::vector<AccountState> StateTransitionPreviewResult::resultingAccounts() const {
+    return m_accountState.accounts();
 }
 
 const crypto::Hash256& StateTransitionPreviewResult::stateRoot() const {
@@ -154,7 +158,7 @@ std::string StateTransitionPreviewResult::serialize() const {
         << ";touchedAccountCount=" << m_touchedAccounts.size()
         << ";touchedDomainCount=" << m_touchedDomains.size()
         << ";transactionCount=" << m_transactionIds.size()
-        << ";resultingAccountCount=" << m_resultingAccounts.size()
+        << ";resultingAccountCount=" << m_accountState.accountCount()
         << ";stateRoot=" << m_stateRoot.toHex()
         << ";receiptCount=" << m_receipts.size()
         << ";receiptsRoot=" << m_receiptsRoot.toHex()
@@ -415,8 +419,12 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
     }
 
     if (!protocolTransition.valid()) {
+        // An invalid commitment from the executor is a context failure.
+        // Explicit transaction rejections carry no output domains.
         return StateTransitionPreviewResult::rejected(
-            StateTransitionPreviewStatus::INVALID_TRANSACTION,
+            protocolTransition.domains().isComplete()
+                ? StateTransitionPreviewStatus::INVALID_TRANSACTION
+                : StateTransitionPreviewStatus::INVALID_CONTEXT,
             protocolTransition.reason(),
             processedTransactionCount
         );
@@ -430,10 +438,10 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
         touchedDomainSet.insert("supply");
     }
 
-    std::map<std::string, std::string> stateRootDomains = protocolTransition.domains();
+    StateDomains stateRootDomains = protocolTransition.domains();
     if (workingCoinLotRegistry.has_value()) {
-        stateRootDomains["coin_lots"] =
-            workingCoinLotRegistry->digest().toBytes();
+        stateRootDomains.set("coin_lots",
+                             workingCoinLotRegistry->digest().toBytes());
     }
 
     const std::optional<crypto::Hash256> combinedStateRoot =
@@ -461,7 +469,7 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
             touchedDomainSet.end()
         ),
         orderedTransactionIds,
-        workingAccountState.accounts(),
+        std::move(workingAccountState),
         *combinedStateRoot,
         std::move(receipts),
         MerkleTree::buildRoot(MerkleKind::RECEIPT, receiptPayloads)

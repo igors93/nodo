@@ -5,18 +5,16 @@
 namespace nodo::core {
 
 TransactionDomainExecutionResult TransactionDomainExecutionResult::accepted(
-    AccountStateView accounts, std::map<std::string, std::string> domains) {
+    AccountStateView accounts, StateDomains domains) {
   TransactionDomainExecutionResult result;
-  result.m_applied = accounts.isValid();
+  result.m_applied = accounts.isConsistent();
   result.m_accounts = std::move(accounts);
   result.m_domains = std::move(domains);
   if (!result.m_applied)
     result.m_reason = "Domain handler produced invalid account state.";
-  for (const auto &[name, payload] : result.m_domains) {
-    if (name.empty() || payload.empty()) {
-      result.m_applied = false;
-      result.m_reason = "Domain handler produced invalid commitment data.";
-    }
+  if (!result.m_domains.isComplete()) {
+    result.m_applied = false;
+    result.m_reason = "Domain handler produced invalid commitment data.";
   }
   return result;
 }
@@ -40,8 +38,7 @@ const std::string &TransactionDomainExecutionResult::reason() const {
 const AccountStateView &TransactionDomainExecutionResult::accounts() const {
   return m_accounts;
 }
-const std::map<std::string, std::string> &
-TransactionDomainExecutionResult::domains() const {
+const StateDomains &TransactionDomainExecutionResult::domains() const {
   return m_domains;
 }
 

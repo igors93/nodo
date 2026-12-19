@@ -40,7 +40,7 @@ public:
   static BlockValidationResult
   valid(std::optional<crypto::Hash256> stateRoot, utils::Amount totalFee,
         std::optional<crypto::Hash256> receiptsRoot = std::nullopt,
-        std::vector<AccountState> resultingAccounts = {});
+        AccountStateView accountState = {});
 
   static BlockValidationResult rejected(BlockValidationStatus status,
                                         std::string reason);
@@ -51,7 +51,7 @@ public:
   const std::optional<crypto::Hash256> &stateRoot() const;
   utils::Amount totalFee() const;
   const std::optional<crypto::Hash256> &receiptsRoot() const;
-  const std::vector<AccountState> &resultingAccounts() const;
+  const AccountStateView &accountState() const;
   bool accepted() const;
 
   std::string serialize() const;
@@ -62,7 +62,7 @@ private:
   std::optional<crypto::Hash256> m_stateRoot;
   utils::Amount m_totalFee;
   std::optional<crypto::Hash256> m_receiptsRoot;
-  std::vector<AccountState> m_resultingAccounts;
+  AccountStateView m_accountState;
 };
 
 /*

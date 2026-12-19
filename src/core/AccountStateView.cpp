@@ -60,7 +60,7 @@ bool AccountStateView::eraseAccount(const std::string& address) {
     SparseMerkleTree updated = m_stateTree;
     if (!updated.erase(StateRootCalculator::addressKey(address)))
         throw std::logic_error("Account state commitment is inconsistent.");
-    m_accountsByAddress.erase(found);
+    m_accountsByAddress.erase(address);
     m_stateTree = std::move(updated);
     return true;
 }
@@ -101,8 +101,12 @@ std::vector<AccountState> AccountStateView::accounts() const {
     return result;
 }
 
+bool AccountStateView::isConsistent() const {
+    return m_stateTree.size() == m_accountsByAddress.size();
+}
+
 bool AccountStateView::isValid() const {
-    if (m_stateTree.size() != m_accountsByAddress.size()) return false;
+    if (!isConsistent()) return false;
     for (const auto& [address, account] : m_accountsByAddress) {
         if (address.empty() ||
             address != account.address() ||

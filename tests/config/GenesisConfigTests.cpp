@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -130,6 +131,35 @@ void testGenesisAccountAllocationChangesDeterministicId() {
                                                 withAccount.deterministicId(),
                    "Genesis account allocation should participate in "
                    "deterministic genesis id.");
+  auto staged = withAccount;
+  requireCondition(&staged.genesisAccounts() == &withAccount.genesisAccounts() &&
+                       &staged.bootstrapValidators() == &withAccount.bootstrapValidators() &&
+                       staged.deterministicId() == nodo::crypto::taggedHash("GENESIS", staged.encode()) &&
+                       staged.initialSupply().rawUnits() == 1000 &&
+                       staged.balanceAtGenesis("genesis-account-a").rawUnits() == 1000,
+                   "Copies must share a complete, independently verifiable document.");
+  staged = withoutAccount;
+  requireCondition(staged.balanceAtGenesis("genesis-account-a").rawUnits() == 0 &&
+                       staged.initialSupply().rawUnits() == 0 &&
+                       withAccount.initialSupply().rawUnits() == 1000,
+                   "Replacing the document must also replace its derived balances.");
+}
+
+void testOverflowNeverPublishesPartialGenesisSupply() {
+  const GenesisConfig config(
+      NetworkParameters::developmentLocal(), kTimestamp, {validator("a"), validator("b")},
+      {GenesisAccountConfig("a", Amount::fromRawUnits(std::numeric_limits<std::int64_t>::max()), 0),
+       GenesisAccountConfig("b", Amount::fromRawUnits(1), 0)},
+      "genesis-overflow");
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    bool rejected = false;
+    try {
+      (void)config.initialSupply();
+    } catch (const std::overflow_error &) {
+      rejected = true;
+    }
+    requireCondition(rejected, "A failed supply calculation must fail again on retry.");
+  }
 }
 
 void testGenesisRejectsDuplicateAccountAllocation() {
@@ -201,6 +231,7 @@ int main() {
     testGenesisRejectsTooFewValidators();
     testGenesisRejectsDuplicateBootstrapValidator();
     testGenesisAccountAllocationChangesDeterministicId();
+    testOverflowNeverPublishesPartialGenesisSupply();
     testGenesisRejectsDuplicateAccountAllocation();
     testBootstrapValidatorOwnerDefaultsToSelf();
     testBootstrapValidatorOwnerRegistersDistinctOwner();

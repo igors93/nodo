@@ -8,19 +8,16 @@ namespace nodo::core {
 
 DeterministicStateTransitionResult DeterministicStateTransitionResult::accepted(
     AccountStateView accounts,
-    std::map<std::string, std::string> domains
+    StateDomains domains
 ) {
     DeterministicStateTransitionResult result;
-    result.m_valid = accounts.isValid();
+    result.m_valid = accounts.isConsistent();
     result.m_reason = result.m_valid ? "" : "Protocol transition produced invalid accounts.";
     result.m_accounts = std::move(accounts);
     result.m_domains = std::move(domains);
-    for (const auto& [domain, payload] : result.m_domains) {
-        if (domain.empty() || payload.empty()) {
-            result.m_valid = false;
-            result.m_reason = "Protocol transition produced an invalid state domain.";
-            break;
-        }
+    if (!result.m_domains.isComplete()) {
+        result.m_valid = false;
+        result.m_reason = "Protocol transition produced an invalid state domain.";
     }
     return result;
 }
@@ -36,7 +33,7 @@ DeterministicStateTransitionResult DeterministicStateTransitionResult::rejected(
 bool DeterministicStateTransitionResult::valid() const { return m_valid; }
 const std::string& DeterministicStateTransitionResult::reason() const { return m_reason; }
 const AccountStateView& DeterministicStateTransitionResult::accounts() const { return m_accounts; }
-const std::map<std::string, std::string>& DeterministicStateTransitionResult::domains() const {
+const StateDomains& DeterministicStateTransitionResult::domains() const {
     return m_domains;
 }
 
@@ -64,7 +61,7 @@ StateTransitionPreviewContext::StateTransitionPreviewContext(
     std::int64_t wallClockNow,
     std::string expectedChainId,
     std::string networkName,
-    std::map<std::string, std::string> deterministicStateDomains,
+    StateDomains deterministicStateDomains,
     DeterministicStateDomainTransition stateDomainTransition,
     TransactionDomainExecutorFactory domainExecutorFactory,
     bool requireDomainExecutor
@@ -139,7 +136,7 @@ const crypto::ProtocolCryptoContext& StateTransitionPreviewContext::cryptoContex
     return m_cryptoContext.value();
 }
 
-const std::map<std::string, std::string>&
+const StateDomains&
 StateTransitionPreviewContext::deterministicStateDomains() const {
     return m_deterministicStateDomains;
 }
@@ -200,7 +197,7 @@ void StateTransitionPreviewContext::enableCoinLotPreview(CoinLotRegistry registr
 
 bool StateTransitionPreviewContext::isValid() const {
     if (m_minimumFeeRawUnits < 0 ||
-        !m_accountStateView.isValid()) {
+        !m_accountStateView.isConsistent()) {
         return false;
     }
 
@@ -217,10 +214,8 @@ bool StateTransitionPreviewContext::isValid() const {
         return false;
     }
 
-    for (const auto& [domain, payload] : m_deterministicStateDomains) {
-        if (domain.empty() || payload.empty()) {
-            return false;
-        }
+    if (!m_deterministicStateDomains.isComplete()) {
+        return false;
     }
 
     if (m_requireDomainExecutor && !m_domainExecutorFactory) return false;

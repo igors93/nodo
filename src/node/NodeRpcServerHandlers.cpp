@@ -743,10 +743,8 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
     return jsonError("Network minimum fee exceeds supported Amount range.");
   }
 
-  const core::AccountStateView accountState =
-      RuntimeAccountStateBuilder::accountStateViewAtTip(
-          genesisConfig, m_runtime.blockchain(),
-          static_cast<std::int64_t>(networkParameters.minimumFeeRawUnits()));
+  const core::AccountStateView accountState = m_runtime.cachedAccountStateAtTip(
+      static_cast<std::int64_t>(networkParameters.minimumFeeRawUnits()));
 
   const TransactionAdmissionContext admissionContext(
       accountState, m_runtime.mempool(), m_runtime.stakingRegistry(),

@@ -209,7 +209,7 @@ BlockProductionResult produceCandidateBlockImpl(
         "Block production config is invalid.");
   }
 
-  if (blockchain.empty() || !blockchain.isValid(false)) {
+  if (blockchain.empty() || !blockchain.isTipValid()) {
     return BlockProductionResult::rejected(
         BlockProductionStatus::INVALID_BLOCKCHAIN,
         "Blockchain is empty or invalid.");

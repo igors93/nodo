@@ -19,8 +19,7 @@ dispatchDomain(const Transaction &tx, const AccountStateView &accounts,
   TransactionDomainExecutor *domain = context.domainExecutor();
   if (handler == TransactionHandler::TRANSFER) {
     return TransactionDomainExecutionResult::accepted(
-        accounts, domain == nullptr ? std::map<std::string, std::string>{}
-                                    : domain->domains());
+        accounts, domain == nullptr ? StateDomains{} : domain->domains());
   }
   if (domain == nullptr) {
     return context.requireDomainExecutor()
@@ -187,9 +186,9 @@ TransactionExecutionResult TransactionExecutionRouter::execute(
     }
     accounts = domain.accounts();
     std::vector<std::string> domains = policy.touchedDomains;
-    std::map<std::string, std::string> commitmentDomains = domain.domains();
+    StateDomains commitmentDomains = domain.domains();
     if (context.coinLots() != nullptr) {
-      commitmentDomains["coin_lots"] = context.coinLots()->digest().toBytes();
+      commitmentDomains.set("coin_lots", context.coinLots()->digest().toBytes());
       if (policy.handler == TransactionHandler::TRANSFER) {
         domains.push_back("coin_lots");
       }

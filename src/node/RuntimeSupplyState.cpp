@@ -20,8 +20,8 @@ std::uint64_t RuntimeSupplyState::finalizedDeltaCount() const {
     return static_cast<std::uint64_t>(m_finalizedDeltas.size());
 }
 
-const std::vector<economics::SupplyDelta>& RuntimeSupplyState::finalizedDeltas() const {
-    return m_finalizedDeltas;
+std::vector<economics::SupplyDelta> RuntimeSupplyState::finalizedDeltas() const {
+    return m_finalizedDeltas.toVector();
 }
 
 void RuntimeSupplyState::applyFinalizedDelta(economics::SupplyDelta delta) {

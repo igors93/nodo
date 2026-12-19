@@ -3,13 +3,15 @@
 
 #include "core/AccountState.hpp"
 #include "core/SparseMerkleTree.hpp"
+#include "utils/PersistentMap.hpp"
 
-#include <map>
 #include <string>
 #include <vector>
 
 namespace nodo::core {
 
+// Accounts and their commitment. Copies share unchanged accounts, so a block
+// overlay costs only the accounts that it touches.
 class AccountStateView {
 public:
     AccountStateView();
@@ -33,11 +35,15 @@ public:
     std::vector<std::string> knownAddresses() const;
     std::vector<AccountState> accounts() const;
 
+    // Audits every account again, for loading and chain audits.
     bool isValid() const;
+    // putAccount() is the only writer and checks each account, so an overlay
+    // only has to confirm that the commitment covers the same accounts.
+    bool isConsistent() const;
     std::string serialize() const;
 
 private:
-    std::map<std::string, AccountState> m_accountsByAddress;
+    utils::PersistentMap<std::string, AccountState> m_accountsByAddress;
     SparseMerkleTree m_stateTree;
 };
 

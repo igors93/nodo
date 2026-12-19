@@ -410,11 +410,11 @@ StakingRegistry &NodeRuntime::mutableStakingRegistry() {
   return m_stakingRegistry;
 }
 
-const std::vector<economics::BurnRecord> &NodeRuntime::burnRecords() const {
+const economics::BurnHistory &NodeRuntime::burnRecords() const {
   return m_burns;
 }
 
-std::vector<economics::BurnRecord> &NodeRuntime::mutableBurnRecords() {
+economics::BurnHistory &NodeRuntime::mutableBurnRecords() {
   return m_burns;
 }
 
@@ -454,6 +454,16 @@ void NodeRuntime::setCachedAccountStateAtTip(core::AccountStateView view) {
       m_blockchain.empty() ? 0 : m_blockchain.latestBlock().index();
 }
 
+const std::shared_ptr<const EncodedProtocolState> &
+NodeRuntime::encodedState() const {
+  return m_encodedState;
+}
+
+void NodeRuntime::setEncodedState(
+    std::shared_ptr<const EncodedProtocolState> state) {
+  m_encodedState = std::move(state);
+}
+
 const GovernanceExecutor &NodeRuntime::governanceExecutor() const {
   return m_governanceExecutor;
 }
@@ -482,15 +492,23 @@ bool NodeRuntime::isHalted() const {
 
 bool NodeRuntime::isValid() const {
   return isRunning() && m_config.isValid() && !m_blockchain.empty() &&
-         m_blockchain.isValid(false) && m_validatorRegistry.isValid() &&
-         m_validatorPenaltyLedger.isValid() &&
-         m_validatorSetHistory.changesOnlyAtBoundaries(
+         m_blockchain.isTipValid() && m_validatorRegistry.isValid() &&
+         m_validatorPenaltyLedger.isConsistent() &&
+         m_validatorSetHistory.isLatestChangeValid(
              NODO_VALIDATOR_EPOCH_BLOCKS) &&
          m_validatorSetHistory.hasSet(
              m_consensusRoundManager.currentState().height()) &&
-         m_finalizationRegistry.isValid() &&
+         m_finalizationRegistry.isTipValid() &&
          m_consensusRoundManager.currentState().isValid() &&
          m_peerManager.isValid();
+}
+
+bool NodeRuntime::isHistoryValid() const {
+  return isValid() && m_blockchain.isValid(false) &&
+         m_validatorPenaltyLedger.isValid() &&
+         m_finalizationRegistry.isValid() &&
+         m_validatorSetHistory.changesOnlyAtBoundaries(
+             NODO_VALIDATOR_EPOCH_BLOCKS);
 }
 
 void NodeRuntime::halt() { m_status = NodeRuntimeStatus::HALTED; }
@@ -563,7 +581,7 @@ std::string NodeRuntime::serialize() const {
       << ";config=" << m_config.serialize()
       << ";blockchainSize=" << m_blockchain.size()
       << ";validatorRegistrySize=" << m_validatorRegistry.size()
-      << ";validatorSetHistory=" << m_validatorSetHistory.serialize()
+      << ";validatorSetHistory=" << m_validatorSetHistory.summary()
       << ";validatorPenaltyCount=" << m_validatorPenaltyLedger.size()
       << ";finalizationRegistrySize=" << m_finalizationRegistry.size()
       << ";consensusRound="
@@ -672,7 +690,7 @@ NodeRuntimeFactory::startFromGenesis(const NodeRuntimeConfig &config) {
     // RuntimeMonetaryValidation will handle unavailability gracefully.
   }
 
-  if (!runtime.isValid()) {
+  if (!runtime.isHistoryValid()) {
     return NodeRuntimeStartResult::rejected(
         NodeRuntimeStartStatus::GENESIS_BUILD_FAILED,
         "Started runtime failed audit.");

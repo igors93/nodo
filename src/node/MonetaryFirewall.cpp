@@ -289,25 +289,7 @@ crypto::Hash256 MonetaryFirewallAudit::digest() const {
 utils::Amount MonetaryFirewall::genesisSupply(
     const config::GenesisConfig& genesisConfig
 ) {
-    if (!genesisConfig.isValid()) {
-        throw std::invalid_argument("Cannot calculate supply from invalid genesis config.");
-    }
-
-    utils::Amount total;
-
-    for (const config::GenesisAccountConfig& account : genesisConfig.genesisAccounts()) {
-        if (!account.isValid()) {
-            throw std::invalid_argument("Cannot calculate supply from invalid genesis account.");
-        }
-
-        total = total + account.balance();
-    }
-
-    if (total.isNegative()) {
-        throw std::invalid_argument("Genesis supply cannot be negative.");
-    }
-
-    return total;
+    return genesisConfig.initialSupply();
 }
 
 utils::Amount MonetaryFirewall::annualMintLimit(

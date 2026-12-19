@@ -2,8 +2,10 @@
 #define NODO_CONSENSUS_V1_EXECUTION_HPP
 
 #include "serialization/V1CanonicalCodec.hpp"
+#include "utils/PersistentMap.hpp"
 
 #include <map>
+#include <memory>
 #include <set>
 #include <string_view>
 #include <utility>
@@ -19,27 +21,39 @@ public:
   using Bytes = std::vector<unsigned char>;
   using History = std::map<std::uint64_t, Codec::ValidatorSet>; // Epoch -> set.
   using VoteKey = std::pair<Digest, Digest>;
-  struct State {
-    std::map<Digest, Codec::AccountStateValue> accounts;
-    std::map<Digest, Codec::CoinLotStateValue> lots;
-    std::map<Digest, Codec::StakeStateValue> stakes;
-    std::map<Digest, Codec::ValidatorStateValue> validators;
-    std::map<Digest, Codec::ProposalStateValue> proposals;
-    std::map<VoteKey, Codec::GovernanceVoteStateValue> votes;
-    std::map<Digest, Codec::TreasuryExecutionStateValue> spends;
+  // A checkpoint keeps the immutable table roots. A write replaces only
+  // the path to the affected entry in the execution's own version.
+  struct Tables {
+    utils::PersistentMap<Digest, Codec::AccountStateValue> accounts;
+    utils::PersistentMap<Digest, Codec::CoinLotStateValue> lots;
+    utils::PersistentMap<Digest, Codec::StakeStateValue> stakes;
+    utils::PersistentMap<Digest, Codec::ValidatorStateValue> validators;
+    utils::PersistentMap<Digest, Codec::ProposalStateValue> proposals;
+    utils::PersistentMap<VoteKey, Codec::GovernanceVoteStateValue> votes;
+    utils::PersistentMap<Digest, Codec::TreasuryExecutionStateValue> spends;
+    utils::PersistentMap<std::uint64_t, Codec::ParameterSet> parameters;
+    utils::PersistentMap<Digest, Codec::EvidenceStateValue> evidence;
+    utils::PersistentMap<std::uint64_t, Codec::UpgradeScheduleStateValue> upgrades;
+  };
+  struct State : Tables {
     Codec::SupplyStateValue supply;
-    std::map<std::uint64_t, Codec::ParameterSet> parameters;
-    std::map<Digest, Codec::EvidenceStateValue> evidence;
-    std::map<std::uint64_t, Codec::UpgradeScheduleStateValue> upgrades;
     Codec::ProposerScheduleStateValue schedule;
     Codec::LivenessWindowStateValue live;
     Codec::ValidatorSet active;
 
     static State restore(const std::vector<Codec::StateLeaf> &leaves);
     std::vector<Codec::StateLeaf> leaves() const;
+    Digest root() const;
     const Codec::ParameterSet &parametersAt(std::uint64_t epoch) const;
     std::uint64_t locked(const Codec::StakeStateValue &position) const;
     void audit() const;
+
+  private:
+    friend class V1Execution;
+    struct Commitment;
+    std::shared_ptr<const Commitment> committed;
+    Digest checkpoint(std::vector<Digest> *effects = nullptr);
+    Bytes committedValue(std::uint8_t domain, const Bytes &key) const;
   };
 
   struct Offense {
@@ -88,13 +102,12 @@ private:
   const std::int64_t now;
   const Codec::ParameterSet params;
   const bool boundary;
-  std::vector<Codec::StateLeaf> previous;
   std::vector<Codec::Receipt> receipts;
   std::vector<Codec::SystemRecord> records;
   std::uint64_t units = 0;
 
-  std::map<std::uint64_t, Codec::ParameterSet> scheduled;
-  std::map<std::uint64_t, Codec::UpgradeScheduleStateValue> upgrades;
+  decltype(Tables::parameters) scheduled;
+  decltype(Tables::upgrades) upgrades;
   std::vector<Digest> queue;
   std::uint64_t remaining = 0, spent = 0;
   bool upgradeAction = false;
@@ -107,7 +120,8 @@ private:
   void record(std::uint8_t tag, const Digest &affected, std::uint8_t domain,
               const Bytes &key, std::uint64_t surcharge = 0);
   void setRecord(const Codec::ValidatorSet &oldSet);
-  void appendRecord(Codec::SystemRecord record, std::uint64_t surcharge);
+  void appendRecord(Codec::SystemRecord record, std::uint64_t surcharge,
+                    const Digest &postRoot);
   void transaction(const Codec::Transaction &tx);
   void validateStoredVotes() const;
   void governance(const Codec::Transaction &tx, const Digest &sender,

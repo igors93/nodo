@@ -49,6 +49,8 @@ public:
     bool isValid() const;
     std::string serialize() const;
 
+    bool operator==(const StakeAccount&) const = default;
+
 private:
     std::string m_validatorAddress;
     utils::Amount m_bondedAmount;

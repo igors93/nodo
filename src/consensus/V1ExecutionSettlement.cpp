@@ -64,8 +64,8 @@ void V1Execution::slash() {
                                       : params.doubleProposalSlashBps;
     const auto target = static_cast<std::uint64_t>(
         (static_cast<Wide>(signer->weight) * rate + 9999) / 10000);
-    auto &validator = state.validators.at(proof.validator);
-    auto &stake = state.stakes.at(validator.positionId);
+    auto validator = state.validators.at(proof.validator);
+    auto stake = state.stakes.at(validator.positionId);
     auto collateral = stake.lockedLots;
     collateral.insert(collateral.end(), stake.unbondingLots.begin(),
                       stake.unbondingLots.end());
@@ -75,7 +75,7 @@ void V1Execution::slash() {
       if (burned == target) {
         break;
       }
-      auto &lot = state.lots.at(id);
+      auto lot = state.lots.at(id);
       auto &ids = lot.status == kStaked ? stake.lockedLots : stake.unbondingLots;
       const auto index = std::lower_bound(ids.begin(), ids.end(), id);
       require(index != ids.end() && *index == id, "SUPPLY");
@@ -90,13 +90,16 @@ void V1Execution::slash() {
         insertLot(ids, rest);
         lot.status = kSpent;
       }
+      state.lots.insert_or_assign(id, lot);
       burned += amount; // Capped by both the target and remaining collateral.
     }
     stake.unlockAmount = 0;
     stake.unlockEpoch = 0;
     jail(validator, deadline(params.jailSeconds));
+    state.stakes.insert_or_assign(validator.positionId, std::move(stake));
+    state.validators.insert_or_assign(proof.validator, validator);
     state.supply.slashedBurned = add(state.supply.slashedBurned, burned);
-    state.evidence[proof.id] = {height, proof.validator, burned};
+    state.evidence.insert_or_assign(proof.id, {height, proof.validator, burned});
     record(1, proof.id, 10, bytes(proof.id));
   }
 }
@@ -119,7 +122,7 @@ void V1Execution::issue() {
 }
 
 void V1Execution::release(const Digest &id, std::uint64_t amount) {
-  auto &position = state.stakes.at(id);
+  auto position = state.stakes.at(id);
   const auto unlock = deadline(params.unbondingSeconds);
   if (position.unlockAmount != 0) {
     require(position.unlockAmount >= amount, "SUPPLY");
@@ -132,7 +135,7 @@ void V1Execution::release(const Digest &id, std::uint64_t amount) {
     require(!position.lockedLots.empty(), "SUPPLY");
     const Digest key = position.lockedLots.front();
     position.lockedLots.erase(position.lockedLots.begin());
-    auto &lot = state.lots.at(key);
+    auto lot = state.lots.at(key);
     if (lot.amount <= amount) {
       amount -= lot.amount;
       lot.status = kUnbonding;
@@ -154,7 +157,9 @@ void V1Execution::release(const Digest &id, std::uint64_t amount) {
       insertLot(position.lockedLots, rest);
       amount = 0;
     }
+    state.lots.insert_or_assign(key, lot);
   }
+  state.stakes.insert_or_assign(id, std::move(position));
   record(2, id, 3, bytes(id));
 }
 
@@ -176,7 +181,7 @@ void V1Execution::select(const std::map<Digest, std::uint64_t> &counts) {
     if (weights.size() > 4 && it->second <= budget &&
         4 * counts.at(it->first) < 3 * (params.epochLengthBlocks - 1)) {
       budget -= it->second;
-      jail(registry.at(it->first), deadline(86400));
+      registry.update(it->first, [&](auto &validator) { jail(validator, deadline(86400)); });
       it = weights.erase(it);
     } else {
       ++it;
@@ -214,7 +219,7 @@ void V1Execution::select(const std::map<Digest, std::uint64_t> &counts) {
     std::uint64_t amount = position.unlockAmount;
     if (validatorIt != registry.end() && validatorIt->second.positionId == id &&
         entry != weights.end()) {
-      auto &validator = validatorIt->second;
+      const auto &validator = validatorIt->second;
       const auto locked = state.locked(position);
       const auto weight = entry->second;
       require(locked >= weight && weight >= params.minValidatorStake, "SUPPLY");
@@ -235,7 +240,7 @@ void V1Execution::select(const std::map<Digest, std::uint64_t> &counts) {
       budget -= cut;
       if (cut == weight) {
         weights.erase(entry);
-        validator.status = kExited;
+        registry.update(vid, [](auto &entry) { entry.status = kExited; });
       } else {
         entry->second -= cut;
       }
@@ -248,7 +253,9 @@ void V1Execution::select(const std::map<Digest, std::uint64_t> &counts) {
     release(id, amount);
   }
 
-  for (auto &[id, validator] : registry) {
+  const auto beforeActivations = registry;
+  for (const auto &[id, previousValidator] : beforeActivations) {
+    auto validator = previousValidator;
     const auto &position = state.stakes.at(validator.positionId);
     if ((validator.status == kPending || validator.status == kActive) &&
         validator.activationEpoch <= next && position.eligibleEpoch <= next &&
@@ -267,6 +274,9 @@ void V1Execution::select(const std::map<Digest, std::uint64_t> &counts) {
       validator.consensusKey = validator.pendingKey;
       validator.pendingKey = {};
       validator.rotationEpoch = 0;
+    }
+    if (validator != previousValidator) {
+      registry.insert_or_assign(id, validator);
     }
   }
   require(!weights.empty(), "VALIDATOR_STATE");

@@ -10,7 +10,9 @@
 
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::config {
@@ -264,6 +266,8 @@ public:
   const std::vector<BootstrapValidatorConfig> &bootstrapValidators() const;
   const std::vector<GenesisAccountConfig> &genesisAccounts() const;
   const std::string &genesisMemo() const;
+  utils::Amount balanceAtGenesis(std::string_view address) const;
+  utils::Amount initialSupply() const;
 
   bool isValid() const;
 
@@ -274,11 +278,10 @@ public:
   std::string encode() const;
 
 private:
-  NetworkParameters m_networkParameters;
-  std::int64_t m_genesisTimestamp;
-  std::vector<BootstrapValidatorConfig> m_bootstrapValidators;
-  std::vector<GenesisAccountConfig> m_genesisAccounts;
-  std::string m_genesisMemo;
+  // Every staged runtime shares one immutable document and its derived data.
+  struct Data;
+  const Data &data() const;
+  std::shared_ptr<const Data> m_data;
 };
 
 enum class GenesisBuildStatus {

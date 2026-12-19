@@ -2,12 +2,12 @@
 #define NODO_CORE_BLOCKCHAIN_HPP
 
 #include "core/Block.hpp"
+#include "utils/PersistentMap.hpp"
+#include "utils/PersistentVector.hpp"
 
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <string>
-#include <vector>
 
 namespace nodo::core {
 
@@ -17,6 +17,10 @@ namespace nodo::core {
  * Security principle:
  * Blocks are not trusted individually. The entire chain must be validated
  * from genesis to the latest block.
+ *
+ * Stored blocks are immutable and every one was checked against its parent
+ * before it was appended. Copies share them, so a copy is an overlay whose
+ * appends never reach the chain it started from.
  */
 class Blockchain {
 public:
@@ -34,13 +38,19 @@ public:
 
   const Block &genesisBlock() const;
   const Block &latestBlock() const;
-  const std::vector<Block> &blocks() const;
+  const utils::PersistentVector<Block> &blocks() const;
 
   std::optional<Block> blockByHash(const crypto::Hash256 &hash) const;
   std::optional<Block> blockByHeight(std::uint64_t height) const;
 
+  // Audits every block again, for loading and chain audits.
   bool isValid() const;
   bool isValid(bool requireProtocolCommitments) const;
+
+  // Audits the latest block and its link to the parent. With the checks
+  // made by every append this covers the chain, at a cost that does not
+  // depend on its length.
+  bool isTipValid() const;
 
   /*
    * Returns true when the given block can be appended to the current chain.
@@ -55,8 +65,8 @@ public:
   std::string serialize() const;
 
 private:
-  std::vector<Block> m_blocks;
-  std::map<crypto::Hash256, std::size_t> m_blockIndicesByHash;
+  utils::PersistentVector<Block> m_blocks;
+  utils::PersistentMap<crypto::Hash256, std::size_t> m_blockIndicesByHash;
 
   bool isValidGenesisBlock(const Block &block) const;
 

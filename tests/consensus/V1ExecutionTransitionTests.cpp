@@ -82,6 +82,8 @@ void checkResult(const Execution::Result &result, const Codec::BlockBody &body,
   const auto after = result.state.leaves();
   require(after == leaves(expected.at("leaves")), "post-state leaves mismatch");
   require(Execution::root(after) == digest(expected.at("root")), "post-root mismatch");
+  require(result.state.root() == Execution::root(after),
+          "incremental state root differs from full reconstruction");
   require(Codec::hashValidatorSet(result.state.active) ==
               digest(expected.at("next_set_root")) &&
               Codec::hashParameterSet(result.state.parametersAt(nextEpoch)) ==
@@ -117,6 +119,66 @@ void checkResult(const Execution::Result &result, const Codec::BlockBody &body,
   }
   require(Binary::merkleRoot("receipt", encoded) == digest(expected.at("receipt_root")),
           "receipt root mismatch");
+}
+
+void checkOverlay(const Execution::State &parent, const Execution::State &child) {
+  const auto original = parent.root();
+  auto branch = parent;
+  require(branch.accounts.sharesWith(parent.accounts) &&
+              branch.lots.sharesWith(parent.lots) &&
+              branch.stakes.sharesWith(parent.stakes) &&
+              branch.validators.sharesWith(parent.validators) &&
+              branch.proposals.sharesWith(parent.proposals) &&
+              branch.votes.sharesWith(parent.votes) &&
+              branch.spends.sharesWith(parent.spends) &&
+              branch.parameters.sharesWith(parent.parameters) &&
+              branch.evidence.sharesWith(parent.evidence) &&
+              branch.upgrades.sharesWith(parent.upgrades),
+          "state snapshot copied a table");
+  require(!child.accounts.sharesWith(parent.accounts) &&
+              !child.lots.sharesWith(parent.lots) &&
+              child.validators.sharesWith(parent.validators) &&
+              child.stakes.sharesWith(parent.stakes) &&
+              child.parameters.sharesWith(parent.parameters),
+          "transfer detached the wrong tables");
+
+  // Force tree growth and shrinkage across multiple powers of two. Each
+  // cached result must match the independent, full ADR 0008 computation.
+  std::vector<Digest> inserted;
+  for (std::uint8_t i = 1; i <= 97; ++i) {
+    Digest id{};
+    id.front() = i;
+    require(branch.accounts.emplace(id, Codec::AccountStateValue{}),
+            "expected unused overlay account ID");
+    inserted.push_back(id);
+  }
+  require(branch.root() != original && branch.root() == Execution::root(branch.leaves()),
+          "inserted keys failed to reindex state leaves");
+  branch = Execution::State::restore(branch.leaves());
+  branch.accounts.update(inserted.front(), [](auto &a) { ++a.available; });
+  branch.accounts.update(inserted.back(), [](auto &a) { ++a.available; });
+  require(branch.root() == Execution::root(branch.leaves()),
+          "noncontiguous value replacements changed the wrong paths");
+  for (const auto &id : inserted) {
+    require(branch.accounts.erase(id), "missing overlay account");
+  }
+  require(branch.root() == original && parent.root() == original,
+          "removing inserted keys failed to restore the original root");
+  ++branch.supply.burned;
+  require(branch.root() != original && branch.root() == Execution::root(branch.leaves()),
+          "singleton replacement reused the old root");
+
+  // A cache hit in every other domain must not mask malformed new leaves.
+  auto malformed = parent;
+  malformed.accounts.insert_or_assign(inserted.front(), {1, 0, {}});
+  bool rejected = false;
+  try {
+    (void)malformed.root();
+  } catch (const std::invalid_argument &) {
+    rejected = true;
+  }
+  require(rejected && parent.root() == original,
+          "invalid leaf accepted or committed to the parent");
 }
 
 // These are isolated execution vectors. Their pre-state and signer IDs stand
@@ -191,6 +253,23 @@ void replay(const Json &row, const Json &context, std::set<std::uint8_t> &types)
                                         offenses);
     require(error.empty(), "accepted invalid transition");
     checkResult(result, body, expected, header.height / length, header);
+    if (row.at("name") == "transfer") {
+      checkOverlay(state, result.state);
+      auto incomplete = body;
+      require(!incomplete.systemRecords.empty(), "missing control system records");
+      incomplete.systemRecords.pop_back();
+      bool rejected = false;
+      try {
+        (void)Execution::run(state, sets, genesis, header, incomplete, signers, offenses);
+      } catch (const std::invalid_argument &failure) {
+        rejected = std::string(failure.what()) == "SYSTEM_RECORDS";
+      }
+      require(rejected && state.root() == Execution::root(pre),
+              "late rejection modified the checkpoint");
+      const auto retry = Execution::run(state, sets, genesis, header, body, signers, offenses);
+      require(retry.receipts == result.receipts && retry.state.root() == result.state.root(),
+              "retry after rollback changed receipts or state");
+    }
     for (const auto &tx : body.transactions) {
       types.insert(tx.type);
     }
@@ -219,7 +298,8 @@ void replay(const Json &row, const Json &context, std::set<std::uint8_t> &types)
       throw std::runtime_error("accepted stored vote without a matching opening weight");
     };
     auto wrongWeight = state;
-    ++wrongWeight.votes.begin()->second.snapshotWeight;
+    wrongWeight.votes.update(state.votes.begin()->first,
+                             [](auto &vote) { ++vote.snapshotWeight; });
     reject(wrongWeight, sets);
     require(sets.erase(opening) == 1, "missing opening electorate in control");
     reject(state, sets);
@@ -279,8 +359,8 @@ int main() {
         genesis.initialAccounts.push_back(ownerSeed);
 
         Execution::State state;
-        state.accounts[ownerId] = {0, 0, ownerSeed};
-        state.parameters[0] = genesis.parameters;
+        state.accounts.insert_or_assign(ownerId, {0, 0, ownerSeed});
+        state.parameters.insert_or_assign(0, genesis.parameters);
         std::uint64_t totalSupply = 0;
 
         for (std::size_t i = 1; i <= 128; ++i) {
@@ -298,12 +378,12 @@ int main() {
           genesis.validators.entries.push_back({vid, ownerId, consensusKey, 1000, 2});
           genesis.initialLots.push_back({lid, lid, ownerId, 1000, 2});
           genesis.initialStakes.push_back({pid, ownerId, vid, {lid}});
-          state.lots[lid] = {lid, ownerId, 1000, 0, 2, 0};
-          state.stakes[pid] = {ownerId, vid, {lid}, {}, 0, 0, 0};
+          state.lots.insert_or_assign(lid, {lid, ownerId, 1000, 0, 2, 0});
+          state.stakes.insert_or_assign(pid, {ownerId, vid, {lid}, {}, 0, 0, 0});
           const bool exiting = i <= stalledExits;
-          state.validators[vid] = {ownerId, consensusKey,
-                                   static_cast<std::uint8_t>(exiting ? 3 : 2),
-                                   0, exiting ? 2ULL : 0ULL, 0, pid, {}, 0};
+          state.validators.insert_or_assign(
+              vid, {ownerId, consensusKey, static_cast<std::uint8_t>(exiting ? 3 : 2),
+                    0, exiting ? 2ULL : 0ULL, 0, pid, {}, 0});
           totalSupply += 1000;
         }
         std::sort(genesis.validators.entries.begin(), genesis.validators.entries.end(),
@@ -321,7 +401,7 @@ int main() {
         const auto genesisHash = Codec::hashGenesis(genesis);
 
         // Spend cashLot into independent unbound due positions after the 128 exits.
-        state.lots[cashLot] = {cashLot, ownerId, cashAmount, 0, 5, 0};
+        state.lots.insert_or_assign(cashLot, {cashLot, ownerId, cashAmount, 0, 5, 0});
         Codec::Digest unboundVid{};
         unboundVid.fill(0xff);
         std::vector<Codec::Digest> indIds;
@@ -333,14 +413,14 @@ int main() {
               static_cast<unsigned char>(j >> 8),
               static_cast<unsigned char>(j & 0xff)};
           const auto lid = Binary::hash("R03-IND-LOT", indTag);
-          state.lots[lid] = {lid, ownerId, 1500, 1, 2, 0};
-          state.stakes[pid] = {ownerId, unboundVid, {lid}, {}, 0, 1500, 2};
+          state.lots.insert_or_assign(lid, {lid, ownerId, 1500, 1, 2, 0});
+          state.stakes.insert_or_assign(pid, {ownerId, unboundVid, {lid}, {}, 0, 1500, 2});
           indIds.push_back(pid);
           totalSupply += 1500;
         }
         if (indIds.size() > 128) {
           // Select the largest position ID first but emit its receipt last.
-          state.stakes.at(indIds.back()).validatorId.back() = 0xfe;
+          state.stakes.update(indIds.back(), [](auto &stake) { stake.validatorId.back() = 0xfe; });
         }
 
         state.supply = {totalSupply, 0, 0, 0};

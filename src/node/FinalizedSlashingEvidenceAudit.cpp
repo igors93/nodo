@@ -68,13 +68,14 @@ FinalizedSlashingEvidenceAuditResult auditEvidenceRecord(
     const std::uint64_t bonded = static_cast<std::uint64_t>(
         stakeAccount->bondedAmount().rawUnits());
     std::uint64_t expectedSlashedRaw = 0;
-    for (const auto &historicalDecision : penaltyLedger.allDecisions()) {
-        if (staking.currentAddressFor(historicalDecision.validatorAddress()) !=
-            stakeAddress)
-            continue;
+    // The ledger indexes penalties by signing key. Only the keys backed by
+    // this account contribute to its bounded total, including rotated keys.
+    for (const auto& address : staking.addressesForStake(stakeAddress)) {
         const std::uint64_t slash = static_cast<std::uint64_t>(
-            std::max<std::int64_t>(historicalDecision.slashAmountRawUnits(), 0));
+            penaltyLedger.totalSlashAmountForValidator(address));
         expectedSlashedRaw += std::min(slash, bonded - expectedSlashedRaw);
+        if (expectedSlashedRaw == bonded)
+            break;
     }
     if (static_cast<std::uint64_t>(stakeAccount->slashedAmount().rawUnits()) !=
         expectedSlashedRaw) {

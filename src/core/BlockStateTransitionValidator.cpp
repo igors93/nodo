@@ -49,14 +49,14 @@ BlockValidationResult
 BlockValidationResult::valid(std::optional<crypto::Hash256> stateRoot,
                              utils::Amount totalFee,
                              std::optional<crypto::Hash256> receiptsRoot,
-                             std::vector<AccountState> resultingAccounts) {
+                             AccountStateView accountState) {
   BlockValidationResult result;
   result.m_status = BlockValidationStatus::VALID;
   result.m_reason = "";
   result.m_stateRoot = stateRoot;
   result.m_totalFee = totalFee;
   result.m_receiptsRoot = receiptsRoot;
-  result.m_resultingAccounts = std::move(resultingAccounts);
+  result.m_accountState = std::move(accountState);
   return result;
 }
 
@@ -84,9 +84,8 @@ BlockValidationResult::receiptsRoot() const {
   return m_receiptsRoot;
 }
 
-const std::vector<AccountState> &
-BlockValidationResult::resultingAccounts() const {
-  return m_resultingAccounts;
+const AccountStateView &BlockValidationResult::accountState() const {
+  return m_accountState;
 }
 
 bool BlockValidationResult::accepted() const {
@@ -123,7 +122,7 @@ BlockValidationResult BlockStateTransitionValidator::validateCandidateBlock(
 BlockValidationResult BlockStateTransitionValidator::validateCandidateBlock(
     const Blockchain &blockchain, const Block &candidateBlock,
     const StateTransitionPreviewContext &context, BlockValidationMode mode) {
-  if (blockchain.empty() || !blockchain.isValid(false)) {
+  if (blockchain.empty() || !blockchain.isTipValid()) {
     return BlockValidationResult::rejected(
         BlockValidationStatus::INVALID_BLOCKCHAIN,
         "Blockchain is empty or invalid.");
@@ -227,7 +226,7 @@ BlockValidationResult BlockStateTransitionValidator::validateCandidateBlock(
 
   return BlockValidationResult::valid(preview.stateRoot(), preview.totalFee(),
                                       preview.receiptsRoot(),
-                                      preview.resultingAccounts());
+                                      preview.accountState());
 }
 
 } // namespace nodo::core

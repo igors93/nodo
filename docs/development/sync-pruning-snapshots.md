@@ -117,6 +117,10 @@ considers confirmation, reward settlement, governance, treasury and replica
 requirements. Block-body deletion stays **blocked** because reload still
 starts at genesis. The separate [fast-sync cache](../../src/node/FastSyncSnapshotStore.cpp)
 normally retains only the latest `.fastsnap`, even in archive mode.
+Automatic writes occur at the end of each validator epoch. The snapshot
+uses the block timestamp so a delayed write produces the same digest.
+Between boundaries the runtime manifest advances while the cache keeps
+the previous snapshot. A new directory may have no cached snapshot yet.
 
 `nodo pruning status` reports a plan. `nodo pruning run --mode normal --dry-run`
 previews it without applying changes. A real run records the selected policy,

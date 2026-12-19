@@ -57,14 +57,22 @@ nodo verify-v1 CHAIN GENESIS_HASH RULES_HASH GENESIS_FILE DATA_DIR OP [INPUT_FIL
 | `vote` | Kind 7. Run the PREVOTE validation path, including execution and the valid-round proof. |
 | `finalize` | A length-prefixed kind 7 followed by a length-prefixed kind 8 PRECOMMIT QC. Compute receipts locally and commit the resulting kind 12. |
 | `store` | One complete kind 12. Verify the final QC and replay the artifact before committing. |
-| `import`, `sync` | One or more length-prefixed kind 12 objects in consecutive height order. The local command accepts up to 4096 objects and 64 MiB per batch. A failure rejects the batch. |
+| `import`, `sync` | One or more length-prefixed kind 12 objects in consecutive height order. The local command accepts up to 4096 objects and 64 MiB per batch. A validation failure rejects the entire batch. After a storage failure, reload to determine the durable tip. |
 | `snapshot` | One kind 13 page. Check the exact previously finalized header and its range proof. This verifies one page and installs no state. |
 
 Each local length is a big-endian `u32` counting the following bytes,
 including the object's prefix. The history file uses the same framing
-as `import`. The verification profile atomically replaces the file after
-validation. If publication or durability fails, reopen and replay. A
-truncated frame or invalid tail is an error. A shorter valid history can
+as `import`. Under the writer lock, the verifier validates the entire batch
+and atomically publishes `history.v1.pending` before appending to history.
+The journal holds the previous file size and batch length as big-endian
+`u64` values followed by the framed batch. It is removed after the append
+has been flushed.
+
+If a write fails, reopen and replay. When the journal exists, replay checks
+the complete prefix from genesis and revalidates the entire pending batch.
+Any bytes already appended must match the batch exactly. Recovery appends
+only the missing bytes. A mismatched journal, an invalid batch or a
+truncated frame without a journal is an error. A shorter valid history can
 only establish its own tip. Detecting removal of a complete suffix requires
 an independent tip commitment. There is no fast path from snapshot to tip.
 
@@ -73,9 +81,12 @@ records, per-operation receipts, effects, metered work and roots from the
 previous state. It checks the actual body, receipt budget, price, next set
 and conservation of supply. The [production and voting phases](../../src/node/V1BlockPipeline.cpp)
 and [storage and synchronization](../../src/node/V1ArtifactStream.cpp)
-use these same checks. The verifier currently materializes state, recomputes
-trees, retains historical context and rewrites the local history. This is a
-verification workload. Bounded production storage, live consensus and
+use these same checks. State versions share immutable entries. Replacing
+an existing value updates the affected Merkle paths. Inserting or removing
+a key also changes the indices of later leaves, which must be recomputed.
+The verifier releases proposer orders after their evidence window expires.
+It still retains finalized headers and validator sets and replays from
+genesis on restart. Bounded production storage, live consensus and
 network bootstrap still require Phases 3 through 5.
 
 ## Authenticated peer traffic

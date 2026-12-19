@@ -49,13 +49,13 @@ withdraw(State &state, Codec::StakeStateValue &position, std::uint64_t amount,
   auto &ids = position.unbondingLots;
   auto it = ids.begin();
   while (it != ids.end() && amount != 0) {
-    auto &lot = state.lots.at(*it);
+    const auto lot = state.lots.at(*it);
     if (lot.unlockTime > now) {
       ++it;
       continue;
     }
+    state.lots.update(*it, [](auto &entry) { entry.status = spentLot; });
     it = ids.erase(it);
-    lot.status = spentLot;
     if (lot.amount > amount) {
       auto remainder = lot;
       remainder.amount -= amount;
@@ -121,7 +121,7 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
                 it->second.status == available,
             "LOT");
     total = add(total, it->second.amount);
-    it->second.status = spentLot;
+    state.lots.update(key, [](auto &lot) { lot.status = spentLot; });
   }
   const auto &payload = tx.decodedPayload;
   if (tx.type == 1) {
@@ -131,7 +131,8 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
   require(account != state.accounts.end() && total >= debit &&
               account->second.available >= total,
           "BALANCE");
-  account->second = {tx.nonce, account->second.available - total, tx.senderKey};
+  state.accounts.insert_or_assign(sender, {tx.nonce, account->second.available - total,
+                                           tx.senderKey});
   state.supply.burned = add(state.supply.burned, tx.type == 2 ? debit : tx.fee);
   const auto change = total - debit;
   const auto id = digest("TXID", wire);
@@ -144,7 +145,7 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
     ++outputs;
     return output(lotId(id, index), id, owner, amount, status);
   };
-  const auto owned = [&](const Digest &key) -> Codec::StakeStateValue & {
+  const auto owned = [&](const Digest &key) -> const Codec::StakeStateValue & {
     auto it = state.stakes.find(key);
     require(it != state.stakes.end() && it->second.owner == sender, "STAKE_OWNER");
     return it->second;
@@ -156,7 +157,7 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
                ? &it->second
                : nullptr;
   };
-  const auto validator = [&](const Digest &key) -> Codec::ValidatorStateValue & {
+  const auto validator = [&](const Digest &key) {
     auto it = state.validators.find(key);
     require(it != state.validators.end() && it->second.owner == sender,
             "VALIDATOR_STATE");
@@ -181,7 +182,7 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
   }
   case 4: {
     const auto &key = std::get<Codec::StakeUnlockPayload>(payload).position;
-    auto &stake = owned(key);
+    auto stake = owned(key);
     const auto locked = state.locked(stake);
     require(!stake.unlockAmount && locked >= tx.amount, "STAKE_STATE");
     if (const auto *v = bound(key, stake)) {
@@ -191,11 +192,12 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
     }
     stake.unlockAmount = tx.amount;
     stake.unlockEpoch = due;
+    state.stakes.insert_or_assign(key, std::move(stake));
     break;
   }
   case 5: {
     const auto &key = std::get<Codec::StakeWithdrawPayload>(payload).position;
-    auto &stake = owned(key);
+    auto stake = owned(key);
     if (bound(key, stake)) {
       for (const auto &offense : offenses) {
         require(offense.validator != stake.validatorId, "STAKE_STATE");
@@ -209,11 +211,12 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
                 output(lotId(id, 1), remainder->originId, sender, remainder->amount,
                        unbonding, remainder->unlockTime));
     }
+    state.stakes.insert_or_assign(key, std::move(stake));
     break;
   }
   case 6: {
     const auto &key = std::get<Codec::StakeTopUpPayload>(payload).position;
-    auto &stake = owned(key);
+    auto stake = owned(key);
     const auto *v = bound(key, stake);
     require(!stake.unlockAmount &&
                 stake.lockedLots.size() + stake.unbondingLots.size() < 128 &&
@@ -221,6 +224,7 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
             "STAKE_STATE");
     insertLot(stake.lockedLots, create(0, tx.amount, staked, sender));
     stake.eligibleEpoch = due;
+    state.stakes.insert_or_assign(key, std::move(stake));
     break;
   }
   case 7: {
@@ -236,8 +240,9 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
     break;
   }
   case 8: {
-    auto &v = validator(std::get<Codec::ValidatorExitRequestPayload>(payload).validator);
-    auto &stake = state.stakes.at(v.positionId);
+    const auto &key = std::get<Codec::ValidatorExitRequestPayload>(payload).validator;
+    auto v = validator(key);
+    auto stake = state.stakes.at(v.positionId);
     require((v.status == pending || v.status == active) && !stake.unlockAmount,
             "VALIDATOR_STATE");
     v.exitEpoch = due;
@@ -245,16 +250,18 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
       v.status = exited;
       stake.unlockAmount = state.locked(stake);
       stake.unlockEpoch = due;
+      state.stakes.insert_or_assign(v.positionId, std::move(stake));
     } else {
       v.status = exiting;
     }
     v.pendingKey = {};
     v.rotationEpoch = 0;
+    state.validators.insert_or_assign(key, v);
     break;
   }
   case 9: {
     const auto &key = std::get<Codec::ValidatorUnjailRequestPayload>(payload).validator;
-    auto &v = validator(key);
+    auto v = validator(key);
     const auto &stake = state.stakes.at(v.positionId);
     const auto &set = state.active.entries;
     require(v.status == jailed && v.jailedUntil <= now && !stake.unlockAmount &&
@@ -265,17 +272,19 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
     v.status = pending;
     v.activationEpoch = due;
     v.jailedUntil = 0;
+    state.validators.insert_or_assign(key, v);
     break;
   }
   case 10: {
     const auto &p = std::get<Codec::ValidatorKeyRotatePayload>(payload);
     checkUnusedKey(state, p.newKey);
-    auto &v = validator(p.validator);
+    auto v = validator(p.validator);
     require(v.status == active && v.pendingKey == Digest{} && representable &&
                 due <= p.activationEpoch && p.activationEpoch < lastEpoch,
             "VALIDATOR_STATE");
     v.pendingKey = p.newKey;
     v.rotationEpoch = p.activationEpoch;
+    state.validators.insert_or_assign(p.validator, v);
     break;
   }
   case 11:

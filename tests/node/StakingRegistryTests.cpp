@@ -130,6 +130,43 @@ void testDepositActivationUnlockWithdrawLifecycle() {
     assert(reg.isValid());
 }
 
+void testActivationSkipsValidatorsWithLaterDeposits() {
+    StakingRegistry reg;
+    const auto later = nodo::node::NODO_VALIDATOR_EPOCH_BLOCKS + 1;
+    reg.deposit("owner-a", "val-a", Amount::fromRawUnits(100), 1, false);
+    reg.deposit("owner-b", "val-b", Amount::fromRawUnits(200), later, false);
+    const auto before = reg;
+    const auto first = nodo::node::ValidatorSetSchedule::activationHeight(1);
+    assert(reg.activatePending(first));
+    assert(reg.activeStakeFor("val-a").rawUnits() == 100);
+    assert(reg.pendingActivationStake("owner-b", "val-b").rawUnits() == 200);
+    assert(reg.lifecycleRecords().size() == before.lifecycleRecords().size() + 1);
+    assert(before.activeStakeFor("val-a").isZero());
+    const auto activated = reg;
+    assert(!reg.activatePending(first));
+    assert(reg.sharesWith(activated));
+    assert(reg.activatePending(nodo::node::ValidatorSetSchedule::activationHeight(later)));
+    assert(reg.activeStakeFor("val-b").rawUnits() == 200);
+    assert(reg.isValid());
+}
+
+void testActivationAfterRescheduleAndRestore() {
+    StakingRegistry reg;
+    const auto later = nodo::node::NODO_VALIDATOR_EPOCH_BLOCKS + 1;
+    reg.deposit("owner", "val", Amount::fromRawUnits(100), 1, false);
+    reg.deposit("owner", "val", Amount::fromRawUnits(25), later, true);
+    auto restored = StakingRegistry::decode(reg.encode());
+    const auto original = nodo::node::ValidatorSetSchedule::activationHeight(1);
+    const auto due = nodo::node::ValidatorSetSchedule::activationHeight(later);
+    assert(!reg.activatePending(original));
+    assert(!restored.activatePending(due - 1));
+    assert(reg.activatePending(due));
+    assert(restored.activatePending(due));
+    assert(reg.activeStakeFor("val").rawUnits() == 125);
+    assert(restored.encode() == reg.encode());
+    assert(!restored.activatePending(due + 1));
+}
+
 void testPenaltyStateSlashesActiveStakeAndBlocksWithdrawableAmount() {
     StakingRegistry reg;
     reg.deposit("owner-a", "val-a", Amount::fromRawUnits(1'000), 10, false);
@@ -144,6 +181,23 @@ void testPenaltyStateSlashesActiveStakeAndBlocksWithdrawableAmount() {
     assert(account.jailed());
     assert(reg.activeStakeFor("val-a").isZero());
     assert(reg.activeStake("owner-a", "val-a").rawUnits() == 750);
+    assert(reg.isValid());
+
+    const auto unchanged = reg;
+    reg.applyPenaltyState("val-a", account.slashedAmount(), true, false, activation + 2);
+    assert(reg.sharesWith(unchanged));
+    bool rejected = false;
+    try {
+        reg.applyPenaltyState("val-a", account.slashedAmount(), true, false, 0);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    assert(rejected && reg.sharesWith(unchanged));
+    reg.applyPenaltyState("val-a", account.slashedAmount(), false, false, activation + 3);
+    assert(!reg.accountOrDefault("val-a").jailed());
+    reg.applyPenaltyState("val-a", account.slashedAmount(), false, true, activation + 4);
+    assert(reg.accountOrDefault("val-a").jailed());
+    assert(reg.accountOrDefault("val-a").tombstoned());
     assert(reg.isValid());
 }
 
@@ -193,10 +247,11 @@ void testHistoricalStakeMigration() {
            "a4cd93b99413498e63ef204c37bc088f054dd57f0dac6f48a75aabfa6d17b889");
     restored.activateTypedEncoding();
     assert(restored.encode() == bytes && historical.encode() == oldBytes);
-    auto forged = historical.lifecycleRecords();
+    auto forged = historical.lifecycleRecords().toVector();
     forged.front().recordId = {};
     const auto imported = StakingRegistry::restore(
-        historical.accounts(), historical.positions(), std::move(forged));
+        {historical.accounts().begin(), historical.accounts().end()},
+        historical.positions(), std::move(forged));
     assert(imported.encode() == bytes);
     const auto reloaded = StakingRegistry::decode(bytes);
     assert(reloaded.encode() == bytes && reloaded.currentAddressFor("old") == "new");
@@ -253,6 +308,8 @@ int main() {
     testSerializeNonEmpty();
     testAccountsMapIsOrdered();
     testDepositActivationUnlockWithdrawLifecycle();
+    testActivationSkipsValidatorsWithLaterDeposits();
+    testActivationAfterRescheduleAndRestore();
     testPenaltyStateSlashesActiveStakeAndBlocksWithdrawableAmount();
     testHistoricalStakeMigration();
     return 0;

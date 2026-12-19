@@ -15,7 +15,7 @@ void Blockchain::addGenesisBlock(const Block &block) {
   if (!isValidGenesisBlock(block)) {
     throw std::invalid_argument("Invalid genesis block.");
   }
-  m_blockIndicesByHash[block.hash()] = m_blocks.size();
+  m_blockIndicesByHash.insert_or_assign(block.hash(), m_blocks.size());
   m_blocks.push_back(block);
 }
 
@@ -26,7 +26,7 @@ void Blockchain::addBlock(const Block &block) {
   if (!canAppendBlock(block)) {
     throw std::invalid_argument("Invalid block rejected by Blockchain.");
   }
-  m_blockIndicesByHash[block.hash()] = m_blocks.size();
+  m_blockIndicesByHash.insert_or_assign(block.hash(), m_blocks.size());
   m_blocks.push_back(block);
 }
 
@@ -39,7 +39,7 @@ void Blockchain::resetFromSnapshot(std::uint64_t height,
   // BlockParent kind is SNAPSHOT_BASE, which no text parser can produce.
   Block base = Block::createSnapshotBase(height, hash, stateRoot);
   m_blocks.push_back(base);
-  m_blockIndicesByHash[hash] = 0;
+  m_blockIndicesByHash.insert_or_assign(hash, 0);
 }
 
 bool Blockchain::empty() const { return m_blocks.empty(); }
@@ -62,7 +62,9 @@ const Block &Blockchain::latestBlock() const {
   return m_blocks.back();
 }
 
-const std::vector<Block> &Blockchain::blocks() const { return m_blocks; }
+const utils::PersistentVector<Block> &Blockchain::blocks() const {
+  return m_blocks;
+}
 
 std::optional<Block> Blockchain::blockByHash(const crypto::Hash256 &hash) const {
   auto it = m_blockIndicesByHash.find(hash);
@@ -103,6 +105,17 @@ bool Blockchain::isValid(bool requireProtocolCommitments) const {
   }
 
   return true;
+}
+
+bool Blockchain::isTipValid() const {
+  if (m_blocks.empty()) {
+    return false;
+  }
+  if (m_blocks.size() == 1) {
+    return m_blocks.front().isSnapshotBase() ||
+           isValidGenesisBlock(m_blocks.front());
+  }
+  return isValidNextBlock(m_blocks[m_blocks.size() - 2], m_blocks.back(), false);
 }
 
 bool Blockchain::canAppendBlock(const Block &block) const {

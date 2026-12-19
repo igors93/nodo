@@ -54,7 +54,7 @@ Codec::Proposal V1ValidationContext::buildCandidate(
   h.evidenceRoot = commitment("evidence", evidence, Codec::encodeEvidence);
   h.receiptRoot = commitment("receipt", result.receipts, Codec::encodeReceipt);
   h.resourceUnits = result.units;
-  h.stateRoot = Execution::root(result.state.leaves());
+  h.stateRoot = result.state.root();
   h.nextValidatorSetRoot = Codec::hashValidatorSet(result.state.active);
   const auto next = result.state.upgrades.find(Execution::add(h.height, 1));
   if (next != result.state.upgrades.end() && next->second.status == 1) {
@@ -75,11 +75,11 @@ bool RuntimeBlockPipeline::commitCertifiedBlock(
     const auto qc = Codec::decodeQuorumCertificate(certificate);
     // A delayed QC may come from a different round for this immutable
     // value. The artifact codec binds its height, block ID and creation round.
-    auto result = chain.checkProposal(proposal);
+    auto receipts = chain.checkProposal(proposal).receipts;
     // Only locally generated receipts go into the record. The same validator
     // authenticates the PRECOMMIT proof and replays it before installation.
     return FinalizedBlockStore::persist(chain, Codec::encodeFinalizedArtifact(
-        {p.header, p.body, std::move(result.receipts), p.parentQc, qc}));
+        {p.header, p.body, std::move(receipts), p.parentQc, qc}));
   } catch (const std::exception &e) {
     chain.m_error = e.what();
     return false;

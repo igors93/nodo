@@ -5,8 +5,6 @@
 #include "economics/TreasuryExecutionEvidence.hpp"
 #include "node/GovernanceExecutor.hpp"
 
-#include <map>
-#include <string>
 #include <vector>
 
 namespace nodo::node {
@@ -28,12 +26,6 @@ namespace nodo::node {
  */
 class TreasuryExecutionEvidenceBuilder {
 public:
-  // Snapshots every proposal's status before a block is applied, so
-  // newly-executed treasury spends can be detected afterward by diffing
-  // against GovernanceExecutor's post-block state.
-  static std::map<crypto::Hash256, GovernanceProposalStatus>
-  snapshotStatuses(const GovernanceExecutor &governance);
-
   // Returns evidence for every treasury-spend proposal that transitioned to
   // EXECUTED while this block was applied. Proposals unrelated to treasury
   // spends, or unchanged this block, are skipped. A proposal that executed
@@ -44,7 +36,7 @@ public:
   // consensus-critical state.
   static std::vector<economics::TreasuryExecutionEvidence>
   buildForNewlyExecuted(
-      const std::map<crypto::Hash256, GovernanceProposalStatus> &statusesBefore,
+      const GovernanceExecutor &governanceBefore,
       const GovernanceExecutor &governanceAfter,
       const config::NetworkParameters &networkParameters);
 };

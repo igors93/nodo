@@ -113,6 +113,9 @@ Hash256 sha256Concat(
 Hash256 taggedHash(std::string_view domain,
                    std::span<const std::uint8_t> bytes);
 Hash256 taggedHash(std::string_view domain, std::string_view bytes);
+// The same digest over bytes held in several places, without joining them.
+Hash256 taggedHash(std::string_view domain,
+                   std::initializer_list<std::string_view> parts);
 
 } // namespace nodo::crypto
 

@@ -56,7 +56,7 @@ ArtifactValidationResult GovernanceArtifactValidator::validate(
                 static_cast<std::uint64_t>(replayed.execution.governance.approvedProposalCount()),
                 static_cast<std::uint64_t>(replayed.execution.governance.executableProposalCount(block.index() + 1)),
                 static_cast<std::uint64_t>(replayed.execution.governance.executedProposalCount()),
-                replayed.execution.governance.digest()
+                replayed.execution.governanceDigest()
             );
 
         if (!Governance::sameSummary(expectedGovernanceSummary, artifact.governanceSummary())) {
@@ -70,7 +70,7 @@ ArtifactValidationResult GovernanceArtifactValidator::validate(
         // proposal's original profile for historical replay.
         const FinalizedTreasurySection expectedTreasury(
             TreasuryExecutionEvidenceBuilder::buildForNewlyExecuted(
-                TreasuryExecutionEvidenceBuilder::snapshotStatuses(previous.execution.governance),
+                previous.execution.governance,
                 replayed.execution.governance, context.genesisConfig().networkParameters()
             )
         );

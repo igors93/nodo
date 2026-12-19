@@ -5,14 +5,18 @@
 #include "core/AccountStateView.hpp"
 #include "core/TransactionPayload.hpp"
 #include "economics/TreasurySpendValidator.hpp"
+#include "utils/PersistentMap.hpp"
+#include "utils/PersistentVector.hpp"
 #include "utils/Amount.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nodo::node {
@@ -249,7 +253,7 @@ public:
   // than executed immediately: they require an explicit GOVERNANCE_EXECUTE
   // transaction once treasuryTimelockBlocks has elapsed, so anyone can
   // observe an approved spend before it moves funds.
-  // Returns the number of changes activated in deterministic insertion order.
+  // Activations run in proposal ID order. Returns the number executed.
   std::size_t advanceToHeight(std::uint64_t currentHeight, std::int64_t now,
                               core::AccountStateView *accounts = nullptr,
                               std::uint64_t treasuryTimelockBlocks = 0);
@@ -294,7 +298,7 @@ public:
                           const crypto::Hash256 &excludingProposalId) const;
 
   // Returns all applied changes in chronological order.
-  const std::vector<GovernanceParameterChange> &appliedChanges() const;
+  std::vector<GovernanceParameterChange> appliedChanges() const;
 
   // Returns pending changes not yet effective.
   std::vector<GovernanceParameterChange> pendingChanges() const;
@@ -314,6 +318,18 @@ public:
   std::size_t executedProposalCount() const;
 
   std::vector<crypto::Hash256> proposalIds() const;
+  // Only treasury spends that became executed between these two versions,
+  // in proposal ID order, including when the versions share no storage.
+  std::vector<crypto::Hash256>
+  newlyExecutedTreasuryProposals(const GovernanceExecutor &before) const;
+
+  // True only if both are the same immutable version, hence equal bytes.
+  bool sharesWith(const GovernanceExecutor &other) const {
+    return m_historical == other.m_historical &&
+           m_appliedChanges.sharesWith(other.m_appliedChanges) &&
+           m_pendingChanges.sharesWith(other.m_pendingChanges) &&
+           m_proposals.sharesWith(other.m_proposals);
+  }
 
   // Canonical bytes of every change, proposal and vote: the governance domain
   // of the protocol state.
@@ -350,7 +366,7 @@ private:
     std::uint64_t executedAtHeight = 0;
     std::int64_t executedAt = 0;
     GovernanceOutcome outcome = GovernanceOutcome::NONE;
-    std::map<std::string, VoteState> votes;
+    utils::PersistentMap<std::string, VoteState> votes;
 
     // Treasury-spend-only: the height at which a QUEUED_FOR_EXECUTION
     // spend becomes eligible for an explicit GOVERNANCE_EXECUTE
@@ -359,9 +375,21 @@ private:
     std::uint64_t treasuryExecutableAtHeight = 0;
     utils::Amount treasuryBalanceBeforeExecution;
   };
-  std::vector<GovernanceParameterChange> m_appliedChanges;
-  std::vector<GovernanceParameterChange> m_pendingChanges;
-  std::map<crypto::Hash256, ProposalState> m_proposals;
+  utils::PersistentVector<GovernanceParameterChange> m_appliedChanges;
+  utils::PersistentVector<GovernanceParameterChange> m_pendingChanges;
+  utils::PersistentMap<crypto::Hash256, ProposalState> m_proposals;
+
+  // Derived from m_proposals on both live writes and restore. These indexes
+  // never contribute extra fields to a governance commitment.
+  using TransitionKey = std::pair<std::uint64_t, crypto::Hash256>;
+  utils::PersistentMap<TransitionKey, GovernanceProposalStatus> m_transitions;
+  std::array<std::size_t,
+             static_cast<std::size_t>(GovernanceProposalStatus::FAILED_EXECUTION) + 1>
+      m_statusCounts{};
+  std::size_t statusCount(GovernanceProposalStatus status) const;
+  static std::optional<std::uint64_t>
+  nextTransitionHeight(const ProposalState &proposal);
+  void storeProposal(const crypto::Hash256 &proposalId, ProposalState proposal);
 
   void executeApprovedProposal(const crypto::Hash256&proposalId,
                           ProposalState &proposal, std::uint64_t currentHeight,

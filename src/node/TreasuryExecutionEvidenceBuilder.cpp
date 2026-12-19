@@ -24,34 +24,15 @@ treasuryPolicyFrom(const config::NetworkParameters &networkParameters) {
 
 } // namespace
 
-std::map<crypto::Hash256, GovernanceProposalStatus>
-TreasuryExecutionEvidenceBuilder::snapshotStatuses(
-    const GovernanceExecutor &governance) {
-  std::map<crypto::Hash256, GovernanceProposalStatus> statuses;
-  for (const auto &proposalId : governance.proposalIds()) {
-    statuses[proposalId] = governance.proposalStatus(proposalId);
-  }
-  return statuses;
-}
-
 std::vector<economics::TreasuryExecutionEvidence>
 TreasuryExecutionEvidenceBuilder::buildForNewlyExecuted(
-    const std::map<crypto::Hash256, GovernanceProposalStatus> &statusesBefore,
+    const GovernanceExecutor &governanceBefore,
     const GovernanceExecutor &governanceAfter,
     const config::NetworkParameters &networkParameters) {
   std::vector<economics::TreasuryExecutionEvidence> evidence;
 
-  for (const auto &proposalId : governanceAfter.proposalIds()) {
-    if (governanceAfter.proposalStatus(proposalId) !=
-        GovernanceProposalStatus::EXECUTED) {
-      continue;
-    }
-    const auto beforeIt = statusesBefore.find(proposalId);
-    if (beforeIt != statusesBefore.end() &&
-        beforeIt->second == GovernanceProposalStatus::EXECUTED) {
-      continue; // executed in a previous block, not this one
-    }
-
+  for (const auto &proposalId :
+       governanceAfter.newlyExecutedTreasuryProposals(governanceBefore)) {
     const GovernanceExecutor::GovernanceProposalSnapshot snapshot =
         governanceAfter.proposalSnapshot(proposalId);
 

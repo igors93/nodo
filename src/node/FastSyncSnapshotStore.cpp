@@ -62,9 +62,9 @@ bool FastSyncSnapshotStore::save(const FastSyncSnapshot &snapshot) const {
   try {
     std::filesystem::create_directories(m_directoryPath);
     // digest || object: the digest detects a damaged file.
-    storage::AtomicFile::writeTextFile(snapshotPath(snapshot.blockHeight()),
-                                       snapshot.digest().toBytes() +
-                                           snapshot.encode());
+    auto bytes = snapshot.encode();
+    bytes.insert(0, crypto::taggedHash("SNAPSHOT", bytes).toBytes());
+    storage::AtomicFile::writeTextFile(snapshotPath(snapshot.blockHeight()), bytes);
     storage::AtomicFile::writeTextFile(
         latestPointerPath(), std::to_string(snapshot.blockHeight()) + "\n");
     pruneSupersededSnapshots(snapshot.blockHeight());

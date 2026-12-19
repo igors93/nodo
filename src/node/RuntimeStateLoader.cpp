@@ -631,7 +631,7 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
         );
     }
 
-    if (!runtime.isValid()) {
+    if (!runtime.isHistoryValid()) {
         return RuntimeStateLoadResult::rejected(RuntimeStateLoadStatus::RUNTIME_START_FAILED, "Rebuilt runtime failed final audit.");
     }
 

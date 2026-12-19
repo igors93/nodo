@@ -19,11 +19,27 @@
 
 #include <algorithm>
 #include <limits>
+#include <mutex>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
 
 namespace nodo::node {
+
+// Only encodeChangedDomains can publish a cache. Keep the inputs and their
+// commitments together so an overlay cannot supply unrelated cached hashes.
+struct EncodedProtocolState {
+  // Intermediate transaction versions need a state root, but only the
+  // final version of the block normally needs a governance summary.
+  struct GovernanceDigest {
+    std::mutex mutex;
+    std::optional<crypto::Hash256> value;
+  };
+  ProtocolExecutionState state;
+  core::StateDomains domains;
+  std::shared_ptr<GovernanceDigest> governanceDigest;
+};
 
 namespace {
 
@@ -45,8 +61,7 @@ public:
       : m_state(std::move(state)),
         m_validatorSetHistory(std::move(validatorSetHistory)),
         m_networkParameters(std::move(networkParameters)), m_genesisId(genesisId),
-        m_tracker(std::move(tracker)), m_blockSupplyBefore(m_state.supply),
-        m_burnRecords(m_state.burns) {
+        m_tracker(std::move(tracker)), m_blockSupplyBefore(m_state.supply) {
     refreshDomains();
   }
 
@@ -57,8 +72,9 @@ public:
       if (tx.amount() > m_state.supply)
         throw std::invalid_argument("Voluntary burn exceeds current supply.");
       m_state.supply = m_state.supply - tx.amount();
-      m_burnRecords.emplace_back(tx.id(), height, 0, tx.fromAddress(),
-                                 tx.amount(), economics::BurnType::VOLUNTARY_BURN);
+      m_state.burns.add(economics::BurnRecord(
+          tx.id(), height, 0, tx.fromAddress(), tx.amount(),
+          economics::BurnType::VOLUNTARY_BURN));
     });
   }
 
@@ -404,9 +420,9 @@ public:
             m_state.supply = m_state.supply + epochSettlement.totalMinted();
           }
           if (fees.burnAmount().isPositive()) {
-            m_burnRecords.emplace_back(
+            m_state.burns.add(economics::BurnRecord(
                 economics::BurnRecord::feeBurnId(blockHeight), blockHeight, 0,
-                "nodo_fee_pool", fees.burnAmount(), economics::BurnType::FEE_BURN);
+                "nodo_fee_pool", fees.burnAmount(), economics::BurnType::FEE_BURN));
           }
           m_state.governance.advanceToHeight(
               blockHeight + 1, blockTimestamp, &settledAccounts,
@@ -431,9 +447,7 @@ public:
         settledAccounts);
   }
 
-  const std::map<std::string, std::string> &domains() const override {
-    return m_domains;
-  }
+  core::StateDomains domains() const override { return m_state.encoded->domains; }
 
 private:
   ProtocolExecutionState m_state;
@@ -442,12 +456,9 @@ private:
   crypto::Hash256 m_genesisId;
   std::shared_ptr<ProtocolExecutionState> m_tracker;
   utils::Amount m_blockSupplyBefore;
-  std::vector<economics::BurnRecord> m_burnRecords;
-  std::map<std::string, std::string> m_domains;
 
   void refreshDomains() {
-    m_state.burns = m_burnRecords;
-    m_domains = protocolExecutionDomains(m_state);
+    encodeChangedDomains(m_state);
     if (m_tracker)
       *m_tracker = m_state;
   }
@@ -463,15 +474,13 @@ private:
   atomically(const core::AccountStateView &, Mutation mutation,
              const core::AccountStateView &resultingAccounts) {
     const ProtocolExecutionState before = m_state;
-    const auto burnsBefore = m_burnRecords;
     try {
       mutation();
       refreshDomains();
       return core::TransactionDomainExecutionResult::accepted(resultingAccounts,
-                                                              m_domains);
+                                                              domains());
     } catch (const std::exception &error) {
       m_state = before;
-      m_burnRecords = burnsBefore;
       refreshDomains();
       return core::TransactionDomainExecutionResult::rejected(
           "DOMAIN_RULE_VIOLATION", error.what());
@@ -539,7 +548,9 @@ private:
   }
 
   void synchronizePenaltyState(std::uint64_t blockHeight) {
-    for (const auto &[address, current] : m_state.staking.accounts()) {
+    // applyPenaltyState replaces the live root as we walk the old version.
+    const auto accounts = m_state.staking.accounts();
+    for (const auto &[address, current] : accounts) {
       const std::int64_t totalSlash =
           m_state.penaltyLedger.totalSlashAmountForValidator(address);
       const std::int64_t boundedSlash =
@@ -562,6 +573,66 @@ private:
 std::map<std::string, std::string>
 protocolExecutionDomains(const ProtocolExecutionState &state) {
   return ProtocolDomainCodec::encodeState(state);
+}
+
+crypto::Hash256 ProtocolExecutionState::governanceDigest() const {
+  if (!encoded || !governance.sharesWith(encoded->state.governance)) {
+    return governance.digest();
+  }
+  auto &digest = *encoded->governanceDigest;
+  const std::lock_guard guard(digest.mutex);
+  if (!digest.value) {
+    const auto &entry = encoded->domains.entries().at("governance");
+    digest.value = crypto::taggedHash("GOVERNANCE-STATE", *entry.bytes);
+  }
+  return *digest.value;
+}
+
+const core::StateDomains &encodeChangedDomains(ProtocolExecutionState &state) {
+  if (state.governance.isHistorical() != state.staking.isHistorical()) {
+    throw std::invalid_argument("Inconsistent state domain profiles.");
+  }
+  const auto previous = state.encoded;
+  std::shared_ptr<EncodedProtocolState> version;
+  const auto add = [&](const char *name, bool shared, const auto &encode) {
+    if (previous && shared) {
+      return;
+    }
+    if (!version) {
+      version = std::make_shared<EncodedProtocolState>();
+      if (previous) {
+        version->domains = previous->domains;
+      }
+    }
+    version->domains.set(name, encode());
+  };
+  const ProtocolExecutionState none;
+  const ProtocolExecutionState &old = previous ? previous->state : none;
+  const bool sameValidators = state.validators.sharesWith(old.validators);
+  const bool sameGovernance = previous && state.governance.sharesWith(old.governance);
+  add("burns", state.burns.sharesWith(old.burns), [&] { return state.burns.encode(); });
+  add("governance", sameGovernance,
+      [&] { return GovernanceDomainCodec::encode(state.governance); });
+  add("slashing", state.penaltyLedger.sharesWith(old.penaltyLedger),
+      [&] { return SlashingDomainCodec::encode(state.penaltyLedger); });
+  add("staking", state.staking.sharesWith(old.staking),
+      [&] { return StakingDomainCodec::encode(state.staking); });
+  add("supply", state.supply == old.supply,
+      [&] { return SupplyDomainCodec::encode(state.supply); });
+  add("validator_weights", sameValidators, [&] {
+    return ValidatorWeightsDomainCodec::calculateRoot(state.validators).toBytes();
+  });
+  add("validators", sameValidators,
+      [&] { return ValidatorsDomainCodec::encode(state.validators); });
+  if (version) {
+    version->governanceDigest =
+        sameGovernance ? previous->governanceDigest
+                       : std::make_shared<EncodedProtocolState::GovernanceDigest>();
+    version->state = state;
+    version->state.encoded.reset(); // Keep one version, not a chain.
+    state.encoded = std::move(version);
+  }
+  return state.encoded->domains;
 }
 
 core::TransactionDomainExecutorFactory makeProtocolDomainExecutorFactory(

@@ -1,8 +1,11 @@
 #include "consensus/V1Execution.hpp"
+#include "V1ExecutionTree.hpp"
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <stdexcept>
+#include <type_traits>
 
 namespace nodo::consensus {
 
@@ -26,6 +29,14 @@ std::uint64_t readNumber(const Bytes &key) {
     n = (n << 8) | b;
   }
   return n;
+}
+
+Bytes leafKey(const Digest &id) { return E::bytes(id); }
+Bytes leafKey(std::uint64_t number) { return E::u64(number); }
+Bytes leafKey(const E::VoteKey &vote) {
+  auto key = E::bytes(vote.first);
+  key.insert(key.end(), vote.second.begin(), vote.second.end());
+  return key;
 }
 } // namespace
 
@@ -72,6 +83,88 @@ Digest V1Execution::root(const std::vector<Codec::StateLeaf> &leaves) {
   return serialization::V1EncodingPrimitives::merkleRoot("state", encoded);
 }
 
+// Keep the exact versions that produced the tree. Public state fields may
+// change even outside execution, so a cached root alone is never sufficient.
+// The cache has no link to previous commitments or to a caller-owned root.
+struct V1Execution::State::Commitment {
+  Tables tables;
+  std::optional<Codec::SupplyStateValue> supply;
+  std::shared_ptr<const Codec::ProposerScheduleStateValue> schedule;
+  std::shared_ptr<const Codec::LivenessWindowStateValue> live;
+  detail::V1ExecutionTree tree;
+
+  void refresh(const State &state, std::vector<Digest> *effects) {
+    detail::V1ExecutionTree::Changes changes;
+    const auto put = [&](std::uint8_t domain, const Bytes &key,
+                         Codec::StateValueVariant value) {
+      auto encoded = Codec::encodeStateLeaf({domain, key, {}, std::move(value)});
+      if (tree.put(changes, domain, key, std::move(encoded)) && effects) {
+        Bytes id{domain, 0, 0, 0, static_cast<unsigned char>(key.size())};
+        id.insert(id.end(), key.begin(), key.end());
+        effects->push_back(digest("EFFECT", id));
+      }
+    };
+    const auto rows = [&]<class Map>(std::uint8_t domain, const Map &before,
+                                     const Map &after) {
+      if (before.sharesWith(after)) {
+        return;
+      }
+      Map::difference(before, after, [&](const auto *prior, const auto *next) {
+        if (!next) {
+          tree.erase(changes, domain, leafKey(prior->first));
+        } else if constexpr (std::is_same_v<typename Map::mapped_type, Codec::ParameterSet>) {
+          put(domain, leafKey(next->first), Codec::ParameterScheduleStateValue{next->second});
+        } else {
+          put(domain, leafKey(next->first), next->second);
+        }
+      });
+    };
+    rows(1, tables.accounts, state.accounts);
+    rows(2, tables.lots, state.lots);
+    rows(3, tables.stakes, state.stakes);
+    rows(4, tables.validators, state.validators);
+    rows(5, tables.proposals, state.proposals);
+    rows(6, tables.votes, state.votes);
+    rows(7, tables.spends, state.spends);
+    if (supply != state.supply) {
+      supply = state.supply;
+      put(8, bytes({}), *supply);
+    }
+    rows(9, tables.parameters, state.parameters);
+    rows(10, tables.evidence, state.evidence);
+    rows(11, tables.upgrades, state.upgrades);
+    if (!schedule || *schedule != state.schedule) {
+      schedule = std::make_shared<const Codec::ProposerScheduleStateValue>(state.schedule);
+      put(12, bytes({}), *schedule);
+    }
+    if (!live || *live != state.live) {
+      live = std::make_shared<const Codec::LivenessWindowStateValue>(state.live);
+      put(13, bytes({}), *live);
+    }
+    tree.finish(changes);
+    tables = state;
+  }
+};
+
+Digest V1Execution::State::checkpoint(std::vector<Digest> *effects) {
+  auto next = committed ? std::make_shared<Commitment>(*committed)
+                        : std::make_shared<Commitment>();
+  next->refresh(*this, effects);
+  committed = std::move(next);
+  return committed->tree.root();
+}
+
+Digest V1Execution::State::root() const {
+  auto next = committed ? *committed : Commitment{};
+  next.refresh(*this, nullptr);
+  return next.tree.root();
+}
+
+Bytes V1Execution::State::committedValue(std::uint8_t domain, const Bytes &key) const {
+  const auto *encoded = committed->tree.get(domain, key);
+  return encoded ? Codec::decodeStateLeaf(*encoded).valueBytes : Bytes{};
+}
+
 V1Execution::State V1Execution::State::restore(
     const std::vector<Codec::StateLeaf> &leaves) {
   State s;
@@ -102,6 +195,7 @@ V1Execution::State V1Execution::State::restore(
   }
   require(s.leaves() == leaves, "STATE_ORDER");
   s.audit();
+  s.checkpoint();
   return s;
 }
 

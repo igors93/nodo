@@ -3,6 +3,7 @@
 #include "consensus/ProposerSchedule.hpp"
 #include "crypto/Hash256.hpp"
 #include "node/ProtectionRewards.hpp"
+#include "node/ValidatorLifecycle.hpp"
 #include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
@@ -70,8 +71,12 @@ std::map<std::string, PreviousScore> previousScores(
     std::uint64_t beforeEpoch
 ) {
     std::map<std::string, PreviousScore> result;
-    for (const core::Block& block : blockchain.blocks()) {
-        for (const core::LedgerRecord& ledgerRecord : block.records()) {
+    // Score records are valid only in the block that settles an epoch, so the
+    // other blocks of the chain cannot hold one.
+    for (std::uint64_t height = NODO_VALIDATOR_EPOCH_BLOCKS + 1;
+         height < blockchain.blocks().size(); height += NODO_VALIDATOR_EPOCH_BLOCKS) {
+        for (const core::LedgerRecord& ledgerRecord :
+             blockchain.blocks()[height].records()) {
             if (ledgerRecord.type() != core::LedgerRecordType::VALIDATOR_SCORE) continue;
             const economics::ValidatorScoreRecord record =
                 economics::ValidatorScoreRecord::decode(ledgerRecord.payload());
@@ -187,8 +192,8 @@ EpochParticipationSnapshot EpochParticipation::build(
     std::int64_t settlementTimestamp
 ) {
     if (epoch == 0 || startBlock == 0 || endBlock < startBlock || chainId.empty() ||
-        settlementTimestamp <= 0 || blockchain.empty() || !blockchain.isValid(false) ||
-        !validatorSetHistory.isValid() || !finalizationRegistry.isValid() ||
+        settlementTimestamp <= 0 || blockchain.empty() || !blockchain.isTipValid() ||
+        !validatorSetHistory.isValid() || !finalizationRegistry.isTipValid() ||
         blockchain.latestBlock().index() < endBlock) {
         throw std::invalid_argument("Invalid context for epoch participation reconstruction.");
     }

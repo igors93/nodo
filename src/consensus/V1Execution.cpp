@@ -8,17 +8,6 @@ namespace nodo::consensus {
 namespace {
 using Meter = economics::V1ResourceFee;
 using Codec = V1Execution::Codec;
-using Bytes = V1Execution::Bytes;
-
-const Codec::StateLeaf *lookup(const std::vector<Codec::StateLeaf> &values,
-                               std::uint8_t domain, const Bytes &key) {
-  const auto target = std::tie(domain, key);
-  const auto it = std::lower_bound(
-      values.begin(), values.end(), target, [](const auto &item, const auto &id) {
-        return std::tie(item.domain, item.key) < id;
-      });
-  return it != values.end() && std::tie(it->domain, it->key) == target ? &*it : nullptr;
-}
 } // namespace
 
 V1Execution::V1Execution(const State &initial, const History &sets,
@@ -30,7 +19,8 @@ V1Execution::V1Execution(const State &initial, const History &sets,
       epoch((height - 1) / genesis.parameters.epochLengthBlocks),
       offset((height - 1) % genesis.parameters.epochLengthBlocks), now(header.time),
       params(state.parametersAt(epoch)), boundary(offset + 1 == params.epochLengthBlocks),
-      previous(state.leaves()), scheduled(state.parameters), upgrades(state.upgrades) {
+      scheduled(state.parameters), upgrades(state.upgrades) {
+  state.checkpoint();
   validateStoredVotes();
   for (const auto &[id, lot] : state.lots) {
     if (lot.status == 4) {
@@ -51,32 +41,26 @@ std::int64_t V1Execution::deadline(std::uint64_t duration) const {
 }
 
 void V1Execution::credit(const Digest &owner, std::uint64_t amount) {
-  auto &balance = state.accounts[owner].available;
-  balance = add(balance, amount);
+  const auto *prior = state.accounts.get(owner);
+  auto account = prior ? *prior : Codec::AccountStateValue{};
+  account.available = add(account.available, amount);
+  state.accounts.insert_or_assign(owner, account);
 }
 
 V1Execution::Digest V1Execution::output(const Digest &key, const Digest &origin,
                                         const Digest &owner, std::uint64_t amount,
                                         std::uint8_t status, std::int64_t unlock) {
   require(amount && state.lots.emplace(key, Codec::CoinLotStateValue{
-      origin, owner, amount, height, status, unlock}).second, "LOT");
+      origin, owner, amount, height, status, unlock}), "LOT");
   return key;
 }
 
 void V1Execution::transactionReceipt(const Codec::Transaction &tx,
                                       std::uint32_t outputs) {
-  auto values = state.leaves();
   Codec::Receipt receipt;
   receipt.txOrRecordId = Codec::hashTransaction(tx);
   receipt.fee = tx.fee;
-  for (const auto &v : values) {
-    const auto *prior = lookup(previous, v.domain, v.key);
-    if (!prior || prior->valueBytes != v.valueBytes) {
-      Bytes key{v.domain, 0, 0, 0, static_cast<unsigned char>(v.key.size())};
-      key.insert(key.end(), v.key.begin(), v.key.end());
-      receipt.effectIds.push_back(digest("EFFECT", key));
-    }
-  }
+  receipt.postStateRoot = state.checkpoint(&receipt.effectIds);
   const Meter::Parameters limits{params.maxTxBytes, params.maxBlockBytes, params.maxTxUnits,
                                  params.maxBlockUnits, params.feeBase, params.feePerUnit};
   receipt.units = Meter::transactionUnits(
@@ -88,37 +72,37 @@ void V1Execution::transactionReceipt(const Codec::Transaction &tx,
           "FEE");
   units = add(units, receipt.units);
   require(units <= 3 * params.maxBlockUnits / 4, "USER_UNITS");
-  receipt.postStateRoot = root(values);
   receipts.push_back(std::move(receipt));
-  previous = std::move(values);
 }
 
 void V1Execution::record(std::uint8_t tag, const Digest &affected,
                          std::uint8_t domain, const Bytes &key, std::uint64_t surcharge) {
-  const auto *prior = lookup(previous, domain, key);
-  const auto before = prior ? Codec::hashStateValue(prior->valueBytes) : Digest{};
-  previous = state.leaves();
-  const auto *after = lookup(previous, domain, key);
-  require(after != nullptr, "RECORD_KEY");
+  const auto prior = state.committedValue(domain, key);
+  const auto before = prior.empty() ? Digest{} : Codec::hashStateValue(prior);
+  const auto postRoot = state.checkpoint();
+  const auto after = state.committedValue(domain, key);
+  require(!after.empty(), "RECORD_KEY");
   appendRecord({tag, affected, before,
-                tag == 8 ? after->valueBytes : bytes(Codec::hashStateValue(after->valueBytes))},
-               surcharge);
+                tag == 8 ? after : bytes(Codec::hashStateValue(after))},
+               surcharge, postRoot);
 }
 
 void V1Execution::setRecord(const Codec::ValidatorSet &oldSet) {
-  previous = state.leaves();
+  const auto postRoot = state.checkpoint();
   appendRecord({3, digest("VALIDATOR-SET"), Codec::hashStateValue(Codec::encodeValidatorSet(oldSet)),
-                bytes(Codec::hashStateValue(Codec::encodeValidatorSet(state.active)))}, 0);
+                bytes(Codec::hashStateValue(Codec::encodeValidatorSet(state.active)))},
+               0, postRoot);
 }
 
-void V1Execution::appendRecord(Codec::SystemRecord record, std::uint64_t surcharge) {
+void V1Execution::appendRecord(Codec::SystemRecord record, std::uint64_t surcharge,
+                               const Digest &postRoot) {
   const auto size = static_cast<std::uint32_t>(4 + Codec::encodeSystemRecord(record).size());
   const auto cost = add(Meter::systemRecordUnits({size, Meter::kSystemReceiptBytes, 1}).value(),
                         surcharge);
   units = add(units, cost);
   require(units <= params.maxBlockUnits, "UNITS");
   receipts.push_back({Codec::hashSystemRecord(record), cost, 0, {record.affectedId},
-                      root(previous)});
+                      postRoot});
   records.push_back(std::move(record));
 }
 

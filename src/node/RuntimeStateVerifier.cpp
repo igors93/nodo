@@ -79,7 +79,7 @@ RuntimeStateVerificationResult RuntimeStateVerifier::verifyManifestMatchesRuntim
         return RuntimeStateVerificationResult::failed("manifest genesisConfigId is empty");
     }
 
-    if (!runtime.isValid()) {
+    if (!runtime.isHistoryValid()) {
         return RuntimeStateVerificationResult::failed("rebuilt runtime is invalid");
     }
 

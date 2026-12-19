@@ -4,12 +4,12 @@
 #include "core/AccountStateView.hpp"
 #include "core/CoinLotRegistry.hpp"
 #include "core/LedgerRecord.hpp"
+#include "core/StateDomains.hpp"
 #include "core/Transaction.hpp"
 #include "utils/Amount.hpp"
 
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -20,7 +20,7 @@ class TransactionDomainExecutionResult {
 public:
   static TransactionDomainExecutionResult
   accepted(AccountStateView accounts,
-           std::map<std::string, std::string> domains);
+           StateDomains domains);
   static TransactionDomainExecutionResult rejected(std::string code,
                                                    std::string reason);
 
@@ -28,14 +28,14 @@ public:
   const std::string &code() const;
   const std::string &reason() const;
   const AccountStateView &accounts() const;
-  const std::map<std::string, std::string> &domains() const;
+  const StateDomains &domains() const;
 
 private:
   bool m_applied = false;
   std::string m_code;
   std::string m_reason;
   AccountStateView m_accounts;
-  std::map<std::string, std::string> m_domains;
+  StateDomains m_domains;
 };
 
 class TransactionDomainExecutor {
@@ -85,7 +85,7 @@ public:
                 const std::vector<LedgerRecord> &protocolRecords,
                 std::uint64_t blockHeight, std::int64_t blockTimestamp) = 0;
 
-  virtual const std::map<std::string, std::string> &domains() const = 0;
+  virtual StateDomains domains() const = 0;
 };
 
 class TransactionExecutionContext {

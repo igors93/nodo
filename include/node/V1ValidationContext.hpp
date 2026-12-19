@@ -4,6 +4,8 @@
 #include "consensus/V1Execution.hpp"
 #include "consensus/V1ProposalAdmission.hpp"
 
+#include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <memory>
 
@@ -71,12 +73,14 @@ private:
   Digest m_root;
   Execution::State m_state;
   Execution::History m_sets;
-  std::vector<Finalized> m_headers;
+  // Appending never relocates earlier headers returned by finalizedHeader().
+  std::deque<Finalized> m_headers;
+  std::size_t m_firstOrder = 0;
   std::filesystem::path m_directory;
   struct WriterLock;
   std::shared_ptr<WriterLock> m_lock;
   bool m_storageFailed = false;
-  std::string m_log;
+  std::uintmax_t m_historyBytes = 0;
   std::string m_error;
 
   std::uint64_t epoch(std::uint64_t height) const;
@@ -87,6 +91,7 @@ private:
   Execution::Result checkProposal(const Bytes &) const;
   Validated checkArtifact(const Bytes &) const;
   void apply(Validated validated);
+  void discardExpiredOrders() noexcept;
   bool commit(const std::vector<Bytes> &batch);
 };
 

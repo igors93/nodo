@@ -5,6 +5,7 @@
 #include "core/Transaction.hpp"
 #include "crypto/CryptoPolicy.hpp"
 #include "utils/Amount.hpp"
+#include "utils/PersistentMap.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -242,8 +243,8 @@ public:
 
 private:
     MempoolConfig m_config;
-    std::map<crypto::Hash256, MempoolEntry> m_entriesById;
-    std::map<std::string, crypto::Hash256> m_transactionIdBySenderNonce;
+    utils::PersistentMap<crypto::Hash256, MempoolEntry> m_entriesById;
+    utils::PersistentMap<std::string, crypto::Hash256> m_transactionIdBySenderNonce;
     std::size_t m_currentMempoolSizeBytes{0};
 
     static std::string senderNonceKey(

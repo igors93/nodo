@@ -429,6 +429,8 @@ void testImportingSameArtifactTwiceIsIdempotent() {
 
     auto rtB = startRuntime(genesis, "nB", "127.0.0.1:19902");
 
+    // A zero-length history retains the tip and no earlier state roots.
+    rtB.mutableStatePruner() = core::StatePruner(0);
     // First import.
     const auto r1 = LocalArtifactImportService::importArtifactFromFile(cfgB, rtB, genesis, sA.blockPath(), kTimestamp + 70);
     require(r1.accepted(), "first import should succeed. " + r1.detail());
@@ -436,6 +438,20 @@ void testImportingSameArtifactTwiceIsIdempotent() {
     // Second import of the same artifact (already on disk) â€” should be idempotent.
     const auto r2 = LocalArtifactImportService::importArtifactFromFile(cfgB, rtB, genesis, sA.blockPath(), kTimestamp + 80);
     require(r2.accepted(), "second import (idempotent) should succeed. " + r2.detail());
+    require(rtB.statePruner().getStateRoot(1) == pA.postStateRoot(),
+            "A repeated import must retain the current root.");
+
+    const auto next = produceBlock(rtA, vk, uk, kTimestamp + 100, 2);
+    require(next.finalized(), "second block finalize. " + next.reason());
+    const auto stored = node::FinalizedBlockStore::persist(cfgA, rtA, next, kTimestamp + 110);
+    require(stored.stored(), "second block persist");
+    const auto advanced = LocalArtifactImportService::importArtifactFromFile(
+        cfgB, rtB, genesis, stored.blockPath(), kTimestamp + 120);
+    require(advanced.accepted(), "next import should succeed. " + advanced.detail());
+    require(!rtB.statePruner().hasStateRoot(1) &&
+                rtB.statePruner().getStateRoot(2) == next.postStateRoot() &&
+                rtB.statePruner().prunedCount() == 1,
+            "A local import must prune roots outside the configured window.");
 
     clean(dirA);
     clean(dirB);

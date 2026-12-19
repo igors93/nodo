@@ -269,7 +269,7 @@ void testRebuildFromBlocksMatchesBlockchainRebuild() {
         ProtectionEconomicsRebuilder::rebuildFromBlockchain(blockchain);
 
     const ProtectionEconomicsState fromBlocks =
-        ProtectionEconomicsRebuilder::rebuildFromBlocks(blockchain.blocks());
+        ProtectionEconomicsRebuilder::rebuildFromBlocks(blockchain.blocks().toVector());
 
     requireCondition(
         fromBlockchain.serialize() == fromBlocks.serialize(),

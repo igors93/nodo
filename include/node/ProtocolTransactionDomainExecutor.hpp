@@ -3,9 +3,10 @@
 
 #include "config/NetworkParameters.hpp"
 #include "consensus/ValidatorPenaltyApplication.hpp"
+#include "core/StateDomains.hpp"
 #include "core/TransactionExecutionContext.hpp"
 #include "core/ValidatorRegistry.hpp"
-#include "economics/BurnRecord.hpp"
+#include "economics/BurnHistory.hpp"
 #include "node/GovernanceExecutor.hpp"
 #include "node/StakingRegistry.hpp"
 #include "utils/Amount.hpp"
@@ -17,13 +18,23 @@
 
 namespace nodo::node {
 
+struct EncodedProtocolState;
+
+// Copies share their contents, so each one is an overlay that stores only
+// the entries it changes.
 struct ProtocolExecutionState {
   GovernanceExecutor governance;
   core::ValidatorRegistry validators;
   consensus::ValidatorPenaltyLedger penaltyLedger;
   StakingRegistry staking;
   utils::Amount supply;
-  std::vector<economics::BurnRecord> burns;
+  economics::BurnHistory burns;
+  // The last version that was encoded. Domains that still share their
+  // storage with it keep their bytes and hash. See encodeChangedDomains().
+  std::shared_ptr<const EncodedProtocolState> encoded;
+
+  // Uses the already encoded version only while its governance roots match.
+  crypto::Hash256 governanceDigest() const;
 };
 
 core::TransactionDomainExecutorFactory makeProtocolDomainExecutorFactory(
@@ -35,6 +46,10 @@ core::TransactionDomainExecutorFactory makeProtocolDomainExecutorFactory(
 
 std::map<std::string, std::string>
 protocolExecutionDomains(const ProtocolExecutionState &state);
+
+// The same commitment input. Encodes and hashes only the domains that differ
+// from state.encoded, then records this version there.
+const core::StateDomains &encodeChangedDomains(ProtocolExecutionState &state);
 
 } // namespace nodo::node
 

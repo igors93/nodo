@@ -3,6 +3,7 @@
 
 #include <cassert>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 using namespace nodo::consensus;
@@ -33,6 +34,7 @@ SlashingEvidenceRecord evidence(
 
 int main() {
     ValidatorPenaltyLedger ledger;
+    assert(ledger.isConsistent() && ledger.isValid());
     const ValidatorPenaltyPolicy policy =
         ValidatorPenaltyPolicy::conservativeTestnetPolicy();
 
@@ -75,12 +77,15 @@ int main() {
     }
     assert(rejectedTamperedPenaltyId);
 
+    const auto snapshot = ledger;
     const auto duplicate = ledger.applyEvidence(firstEvidence, policy, 1800000001);
     assert(duplicate.duplicate());
     assert(ledger.size() == 1);
 
     const auto duplicateDecision = ledger.applyDecision(*first.decision());
     assert(duplicateDecision.duplicate());
+    assert(!ledger.applyDecision(ValidatorPenaltyDecision{}).applied());
+    assert(snapshot.sharesWith(ledger));
     assert(ledger.size() == 1);
 
     const auto secondEvidence = evidence(
@@ -97,7 +102,35 @@ int main() {
     assert(ledger.validatorIsTombstoned("validator-alpha"));
     assert(ledger.totalSlashAmountForValidator("validator-alpha") == 600000000);
     assert(ledger.decisionsForValidator("validator-alpha").size() == 2);
-    assert(ledger.isValid());
+    assert(ledger.validatorIsJailed("validator-alpha"));
+    assert(snapshot.totalSlashAmountForValidator("validator-alpha") == 100000000);
+    assert(!snapshot.validatorIsTombstoned("validator-alpha"));
+    assert(ledger.isConsistent() && ledger.isValid());
+
+    const auto warning = evidence(
+        'c', "validator-beta", SlashingEvidenceType::INVALID_SIGNATURE,
+        SlashingEvidenceSeverity::WARNING);
+    assert(ledger.applyEvidence(warning, policy, 1800000003).applied());
+    constexpr auto limit = std::numeric_limits<std::int64_t>::max();
+    const ValidatorPenaltyPolicy highPenalty(limit, limit, 64, true);
+    const auto third = evidence(
+        'd', "validator-alpha", SlashingEvidenceType::DOUBLE_VOTE,
+        SlashingEvidenceSeverity::SLASHABLE);
+    assert(ledger.applyEvidence(third, highPenalty, 1800000004).applied());
+    const auto bytes = ledger.encode();
+    const auto restored = ValidatorPenaltyLedger::decode(bytes);
+    assert(restored.encode() == bytes);
+    for (const auto& state : {restored, ledger}) {
+        assert(state.isConsistent() && state.isValid());
+        assert(state.totalSlashAmountForValidator("validator-alpha") == limit);
+        assert(state.validatorIsJailed("validator-alpha"));
+        assert(state.validatorIsTombstoned("validator-alpha"));
+        assert(state.decisionsForValidator("validator-alpha").size() == 3);
+        assert(state.totalSlashAmountForValidator("validator-beta") == 0);
+        assert(!state.validatorIsJailed("validator-beta"));
+        assert(!state.validatorIsTombstoned("validator-beta"));
+        assert(state.decisionsForValidator("validator-beta").size() == 1);
+    }
 
     std::cout << "Validator penalty application tests passed.\n";
     return 0;

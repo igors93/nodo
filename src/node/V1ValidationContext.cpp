@@ -43,7 +43,7 @@ V1ValidationContext::V1ValidationContext(
       m_state(Execution::State::restore(Genesis::derive(m_genesis))),
       m_sets{{0, m_genesis.validators}} {
   check(m_state.active == m_genesis.validators, "GENESIS_SET");
-  m_root = Execution::root(m_state.leaves());
+  m_root = m_state.root();
   (void)selectValidator();
 }
 
@@ -149,6 +149,7 @@ Chain::Execution::Offense V1ValidationContext::authenticate(
                 h.validatorSetRoot == canonical->validatorSetRoot &&
                 h.parameterRoot == canonical->parameterRoot, "EVIDENCE_PARENT");
       const auto &order = m_headers.at(h.height - 1).order;
+      check(!order.empty(), "EVIDENCE_AGE");
       const auto &members = m_sets.at(epoch(h.height)).entries;
       const auto authorized = [&](std::uint64_t round) {
         return members.at(order.at(round % order.size())).validatorId;
@@ -212,7 +213,7 @@ Chain::Execution::Result V1ValidationContext::execute(
     receipts.push_back(Codec::encodeReceipt(receipt));
   }
   check(Encoding::merkleRoot("receipt", receipts) == h.receiptRoot, "RECEIPT_ROOT");
-  check(Execution::root(result.state.leaves()) == h.stateRoot, "STATE_ROOT");
+  check(result.state.root() == h.stateRoot, "STATE_ROOT");
   return result;
 }
 
@@ -257,6 +258,25 @@ void V1ValidationContext::apply(Validated validated) {
   m_headers.push_back(std::move(entry));
   m_state = std::move(next);
   m_root = header.stateRoot;
+}
+
+void V1ValidationContext::discardExpiredOrders() noexcept {
+  // Only signed-proposal evidence needs historical proposer permutations.
+  // Valid block times increase. Keep the inclusive age boundary, and never
+  // discard orders while a batch can still roll back to an earlier time.
+  if (m_headers.empty()) {
+    return;
+  }
+  const auto now = m_headers.back().header.time;
+  while (m_firstOrder < m_headers.size()) {
+    const auto start = m_firstOrder == 0 ? m_genesis.genesisTime
+                                         : m_headers[m_firstOrder - 1].header.time;
+    if (now <= start || static_cast<std::uint64_t>(now - start) <=
+                            m_genesis.parameters.evidenceMaxAgeSeconds) {
+      break;
+    }
+    std::vector<std::uint16_t>().swap(m_headers[m_firstOrder++].order);
+  }
 }
 
 } // namespace nodo::node

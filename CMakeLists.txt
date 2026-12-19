@@ -151,6 +151,10 @@ add_executable(nodo_v1_epoch_replay tools/V1EpochReplay.cpp)
 target_link_libraries(nodo_v1_epoch_replay PRIVATE nodo_test_support)
 nodo_copy_mingw_runtime_dlls(nodo_v1_epoch_replay)
 
+add_executable(nodo_finalization_benchmark EXCLUDE_FROM_ALL tools/FinalizationBenchmark.cpp)
+target_link_libraries(nodo_finalization_benchmark PRIVATE nodo_test_support)
+nodo_copy_mingw_runtime_dlls(nodo_finalization_benchmark)
+
 function(nodo_add_test test_name test_source)
     add_executable(${test_name}
         ${test_source}

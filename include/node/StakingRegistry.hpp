@@ -4,6 +4,8 @@
 #include "crypto/Hash256.hpp"
 #include "economics/StakeAccount.hpp"
 #include "node/AccountabilityWindow.hpp"
+#include "utils/PersistentMap.hpp"
+#include "utils/PersistentVector.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -118,7 +120,11 @@ public:
     std::int64_t unbondingStartTime = 0;
     std::int64_t withdrawableTime = 0;
     StakePositionStatus status = StakePositionStatus::PENDING_ACTIVATION;
+
+    bool operator==(const Position &) const = default;
   };
+  using Accounts = utils::PersistentMap<std::string, economics::StakeAccount>;
+  using Positions = utils::PersistentMap<std::string, Position>; // By owner.
 
   StakingRegistry() = default;
 
@@ -219,17 +225,29 @@ public:
   // Follow the canonical key-rotation chain to the staking account that now
   // backs votes signed by a historical validator key.
   std::string currentAddressFor(const std::string &historicalAddress) const;
+  // Include the live key and each earlier key whose penalties it backs.
+  std::vector<std::string>
+  addressesForStake(const std::string &currentAddress) const;
   bool isSupersededAddress(const std::string &validatorAddress) const;
 
-  const std::map<std::string, economics::StakeAccount> &accounts() const;
+  const Accounts &accounts() const;
   std::vector<StakePositionView> positions() const;
   std::vector<StakePositionView>
   positionsForOwner(const std::string &ownerAddress) const;
-  const std::vector<StakeLifecycleRecord> &lifecycleRecords() const;
+  const utils::PersistentVector<StakeLifecycleRecord> &lifecycleRecords() const;
 
   std::size_t size() const;
 
   bool isValid() const;
+
+  // True only if both are the same immutable version, hence equal bytes.
+  bool sharesWith(const StakingRegistry &other) const {
+    return m_historical == other.m_historical &&
+           m_accounts.sharesWith(other.m_accounts) &&
+           m_positionsByValidatorAndOwner.sharesWith(
+               other.m_positionsByValidatorAndOwner) &&
+           m_lifecycleRecords.sharesWith(other.m_lifecycleRecords);
+  }
 
   // Canonical bytes of every account, position and lifecycle record.
   std::string encode() const;
@@ -249,11 +267,20 @@ private:
       std::vector<StakePositionView> positions,
       std::vector<StakeLifecycleRecord> lifecycleRecords, bool historical);
   bool m_historical = false;
-  std::map<std::string, economics::StakeAccount> m_accounts;
-  std::map<std::string, std::map<std::string, Position>>
-      m_positionsByValidatorAndOwner;
-  std::vector<StakeLifecycleRecord> m_lifecycleRecords;
-  std::map<std::string, std::string> m_rotationSuccessors;
+  Accounts m_accounts;
+  utils::PersistentMap<std::string, Positions> m_positionsByValidatorAndOwner;
+  // Earliest possible activation. Top-ups and slashing can leave this bound
+  // early. The next due scan recalculates it from the remaining positions.
+  std::optional<std::uint64_t> m_nextActivation;
+  void noteActivation(std::uint64_t height);
+  utils::PersistentVector<StakeLifecycleRecord> m_lifecycleRecords;
+  utils::PersistentMap<std::string, std::string> m_rotationSuccessors;
+  utils::PersistentMap<std::string, utils::PersistentVector<std::string>>
+      m_rotationPredecessors;
+  void indexRotation(const std::string &previous, const std::string &successor);
+
+  // An empty set if the validator has none. A change must be stored back.
+  Positions positionsFor(const std::string &validatorAddress) const;
 
   StakePositionView viewFor(const std::string &validatorAddress,
                             const std::string &ownerAddress,

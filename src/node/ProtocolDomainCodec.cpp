@@ -35,19 +35,7 @@ bool SupplyDomainCodec::validateRoot(const utils::Amount &value,
 
 std::string BurnsDomainCodec::encode(const std::vector<economics::BurnRecord> &value) {
   // Burn ID order, so the encoding does not depend on insertion order.
-  std::vector<economics::BurnRecord> sorted = value;
-  std::sort(sorted.begin(), sorted.end(),
-            [](const economics::BurnRecord &left,
-               const economics::BurnRecord &right) {
-              return left.burnId() < right.burnId();
-            });
-  serialization::CanonicalWriter writer =
-      serialization::beginObject(serialization::ObjectKind::BURN_STATE);
-  writer.writeUInt32(static_cast<std::uint32_t>(sorted.size()));
-  for (const economics::BurnRecord &burn : sorted) {
-    writer.writeString(burn.encode());
-  }
-  return writer.byteString();
+  return economics::BurnHistory(value).encode();
 }
 
 std::vector<economics::BurnRecord> BurnsDomainCodec::decode(std::string_view bytes) {
@@ -173,7 +161,7 @@ ProtocolDomainCodec::encodeState(const ProtocolExecutionState &state) {
   if (state.governance.isHistorical() != state.staking.isHistorical()) {
     throw std::invalid_argument("Inconsistent state domain profiles.");
   }
-  return {{"burns", BurnsDomainCodec::encode(state.burns)},
+  return {{"burns", state.burns.encode()},
           {"governance", GovernanceDomainCodec::encode(state.governance)},
           {"slashing", SlashingDomainCodec::encode(state.penaltyLedger)},
           {"staking", StakingDomainCodec::encode(state.staking)},
@@ -220,7 +208,7 @@ ProtocolExecutionState ProtocolDomainCodec::read(
   state.staking = historical ? StakingRegistry::decodeHistorical(requireDomain("staking"))
                              : StakingDomainCodec::decode(requireDomain("staking"));
   state.supply = SupplyDomainCodec::decode(requireDomain("supply"));
-  state.burns = BurnsDomainCodec::decode(requireDomain("burns"));
+  state.burns = economics::BurnHistory(BurnsDomainCodec::decode(requireDomain("burns")));
   return state;
 }
 

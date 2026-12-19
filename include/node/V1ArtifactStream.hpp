@@ -9,7 +9,8 @@ namespace nodo::node {
 
 inline bool hasV1History(const std::filesystem::path &root) {
   return std::filesystem::exists(root / "writer.v1.lock") ||
-         std::filesystem::exists(root / "history.v1");
+         std::filesystem::exists(root / "history.v1") ||
+         std::filesystem::exists(root / "history.v1.pending");
 }
 
 // A local sequence of u32 big-endian lengths and complete canonical objects.

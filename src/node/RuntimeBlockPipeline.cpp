@@ -28,7 +28,6 @@
 #include "node/RuntimeAccountStateBuilder.hpp"
 
 #include <limits>
-#include <map>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -174,15 +173,13 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
   }
 
   std::shared_ptr<ProtocolExecutionState> executionTracker;
-  std::map<crypto::Hash256, GovernanceProposalStatus> governanceStatusesBeforeBlock;
+  GovernanceExecutor governanceBeforeBlock;
   try {
     auto [protocolContext, tracker] =
         ProtocolStateTransition::contextForNextBlockWithState(
             runtime, minimumFeeRawUnitsForRuntime(runtime), finalizedAt);
     executionTracker = tracker;
-    governanceStatusesBeforeBlock =
-        TreasuryExecutionEvidenceBuilder::snapshotStatuses(
-            executionTracker->governance);
+    governanceBeforeBlock = executionTracker->governance;
     transitionValidation =
         core::BlockStateTransitionValidator::validateCandidateBlock(
             runtime.blockchain(), block, std::move(protocolContext),
@@ -355,10 +352,10 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
                                                                  1)),
         static_cast<std::uint64_t>(
             executionTracker->governance.executedProposalCount()),
-        executionTracker->governance.digest());
+        executionTracker->governanceDigest());
     treasuryExecutionEvidence =
         TreasuryExecutionEvidenceBuilder::buildForNewlyExecuted(
-            governanceStatusesBeforeBlock, executionTracker->governance,
+            governanceBeforeBlock, executionTracker->governance,
             runtime.config().genesisConfig().networkParameters());
   } catch (const std::exception &error) {
     return RuntimeBlockPipelineResult::rejected(
@@ -447,6 +444,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
     runtime.mutableValidatorPenaltyLedger() = executionTracker->penaltyLedger;
     runtime.mutableStakingRegistry() = executionTracker->staking;
     runtime.mutableBurnRecords() = executionTracker->burns;
+    runtime.setEncodedState(executionTracker->encoded);
 
     const FinalizedSlashingEvidenceAuditResult slashingAudit =
         FinalizedSlashingEvidenceAudit::auditBlockEffects(
@@ -458,11 +456,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
     }
 
     removeFinalizedTransactionsFromMempool(runtime, finalizedTransactionIds);
-    core::AccountStateView newAccounts;
-    for (const auto &account : transitionValidation.resultingAccounts()) {
-      newAccounts.putAccount(account);
-    }
-    runtime.setCachedAccountStateAtTip(std::move(newAccounts));
+    runtime.setCachedAccountStateAtTip(transitionValidation.accountState());
 
     finalResult.m_receiptsRoot = transitionValidation.receiptsRoot();
 
@@ -470,7 +464,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
                                                  finalResult.postStateRoot());
     runtime.mutableStatePruner().pruneHistory(block.index());
 
-    if (block.index() > 0 && block.index() % NODO_VALIDATOR_EPOCH_BLOCKS == 0) {
+    if (ValidatorSetSchedule::isBoundary(block.index())) {
       const std::int64_t boundaryTimestamp = block.timestamp();
       try {
         const FastSyncSnapshot epochSnapshot =

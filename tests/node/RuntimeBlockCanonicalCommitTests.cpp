@@ -15,6 +15,7 @@
 #include "node/NodeDataDirectory.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/ProtectionTreasury.hpp"
+#include "node/ProtocolStateTransition.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
 #include "p2p/GossipMesh.hpp"
 #include "p2p/LoopbackTransport.hpp"
@@ -130,11 +131,29 @@ void testLocalAndDistributedPipelinesProduceEquivalentState() {
   test::admitConsensusTestTransfer(distributedRuntime, userKey(), 1,
                                    kTimestamp + 1);
 
+  const auto before = localRuntime;
+  const auto balances = before.cachedAccountStateAtTip(1).serialize();
+  require(before.blockchain().blocks().sharesWith(localRuntime.blockchain().blocks()) &&
+              before.validatorRegistry().sharesWith(localRuntime.validatorRegistry()),
+          "Staging must share the original chain and validator entries.");
+
   const node::RuntimeBlockPipelineConfig config(10, 1, 1, kTimestamp + 2);
   const node::RuntimeBlockPipelineResult localResult =
       node::RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
           localRuntime, config, validatorSigner());
   require(localResult.finalized(), "Local pipeline must finalize.");
+  require(before.blockchain().size() == 1 && before.mempool().size() == 1 &&
+              before.cachedAccountStateAtTip(1).serialize() == balances &&
+              &before.blockchain().latestBlock() == &localRuntime.blockchain().blocks().front(),
+          "Publishing a block must leave the previous version intact and share its prefix.");
+  const auto replay = node::ProtocolStateTransition::replayToTip(
+      localRuntime.config().genesisConfig(), localRuntime.blockchain(), 1);
+  const auto published = node::ProtocolStateTransition::replayStateFromRuntime(localRuntime, 1);
+  require(replay.stateRoot == localResult.postStateRoot() &&
+              replay.accounts.serialize() == published.accounts.serialize() &&
+              node::protocolExecutionDomains(replay.execution) ==
+                  node::protocolExecutionDomains(published.execution),
+          "Published accounts and domains must match replay from genesis.");
 
   const consensus::BlockCandidateResult candidate =
       consensus::BlockProductionPhase::produce(distributedRuntime, config);
@@ -242,11 +261,23 @@ void testPersistenceFailureDoesNotPartiallyCommitRuntime() {
   const std::uint64_t consensusHeightBefore =
       runtime.consensusRoundManager().currentState().height();
   const node::NodeDataDirectoryConfig invalidDirectory;
+  const auto before = node::ProtocolStateTransition::replayStateFromRuntime(runtime, 1);
+  const auto domains = node::protocolExecutionDomains(before.execution);
+  const auto balances = before.accounts.serialize();
+  const auto chain = runtime.blockchain().blocks();
 
   const consensus::BlockFinalizationPhaseResult result =
       finalizeThroughConsensus(runtime, candidate.block(), &invalidDirectory);
 
   require(!result.finalized(), "Invalid persistence must reject finalization.");
+  const auto after = node::ProtocolStateTransition::replayStateFromRuntime(runtime, 1);
+  require(chain.sharesWith(runtime.blockchain().blocks()) &&
+              before.stateRoot == after.stateRoot &&
+              after.accounts.serialize() == balances &&
+              node::protocolExecutionDomains(after.execution) == domains &&
+              before.validatorSetHistory.serialize() == after.validatorSetHistory.serialize() &&
+              !runtime.statePruner().hasStateRoot(candidate.block().index()),
+          "Failed persistence must leave every published state domain and root unchanged.");
   require(runtime.blockchain().size() == chainSizeBefore,
           "Persistence failure must not append the block.");
   require(runtime.mempool().size() == mempoolSizeBefore,

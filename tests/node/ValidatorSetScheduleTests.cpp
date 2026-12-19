@@ -36,6 +36,7 @@ void testFrozenUntilFinalizedBoundary() {
   core::ValidatorSetHistory history;
   assert(history.recordSet(1, old));
   assert(node::ValidatorSetSchedule::recordNext(1, target, history));
+  assert(&history.setAt(1) == &history.setAt(2));
   assert(history.setAt(2).validatorSetRoot() == old.validatorSetRoot());
   assert(history.serialize().find("snapshotCount=1") != std::string::npos);
   assert(history.changesOnlyAtBoundaries(node::NODO_VALIDATOR_EPOCH_BLOCKS));
@@ -57,6 +58,45 @@ void testFrozenUntilFinalizedBoundary() {
   assert(invalidTiming.recordSet(2, target));
   assert(!invalidTiming.changesOnlyAtBoundaries(
       node::NODO_VALIDATOR_EPOCH_BLOCKS));
+}
+
+void testEarlierOffBoundaryChangeSurvivesLaterValidChange() {
+  core::ValidatorRegistry initial;
+  const auto address = add(initial, "history", 4'000'000);
+  auto changed = initial;
+  assert(changed.updateStake(address, 5'000'000, 1900000001).success());
+
+  // With four blocks per epoch the transition at 3 is invalid, even though
+  // the latest transition at 5 is valid. Both fit epochs of two blocks.
+  core::ValidatorSetHistory history;
+  assert(history.recordSet(1, initial));
+  assert(history.recordSet(2, initial));
+  const auto prefix = history;
+  assert(history.recordSet(3, changed));
+  assert(history.recordSet(4, changed));
+  assert(history.recordSet(5, initial));
+  assert(history.recordSet(6, initial));
+  assert(prefix.isLatestChangeValid(4));
+  assert(history.isValid());
+  assert(!history.isLatestChangeValid(4));
+  assert(history.isLatestChangeValid(2));
+  assert(history.summary() ==
+         "ValidatorSetHistory{firstHeight=1;highestHeight=6;snapshotCount=3}");
+
+  const auto restored = core::ValidatorSetHistory::restore(
+      1, 6, {{1, initial}, {3, changed}, {5, initial}});
+  assert(restored && !restored->isLatestChangeValid(4));
+  assert(!restored->windowFrom(2).isLatestChangeValid(4));
+  assert(restored->windowFrom(3).isLatestChangeValid(4));
+  assert(restored->windowFrom(4).isLatestChangeValid(4));
+  for (std::uint64_t start = 1; start <= 6; ++start) {
+    const auto window = restored->windowFrom(start);
+    for (std::uint64_t length = 0; length <= 6; ++length)
+      assert(window.isLatestChangeValid(length) ==
+             window.changesOnlyAtBoundaries(length));
+  }
+  assert(!core::ValidatorSetHistory::restore(2, 6, {{1, initial}}));
+  assert(!core::ValidatorSetHistory::restore(1, 6, {{1, initial}, {3, initial}}));
 }
 
 void testChurnBudgetStagesLargeChangesAndIsSybilNeutral() {
@@ -158,6 +198,7 @@ void testRotationNeverAssignsOneOwnersStakeToBothKeys() {
 
 int main() {
   testFrozenUntilFinalizedBoundary();
+  testEarlierOffBoundaryChangeSurvivesLaterValidChange();
   testChurnBudgetStagesLargeChangesAndIsSybilNeutral();
   testPendingIdentityDoesNotEnterConsensusSnapshot();
   testActivationDelayAndOverflow();

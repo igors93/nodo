@@ -79,12 +79,18 @@ crypto::Hash256 rebuild(MerkleKind kind, std::size_t count,
 
 crypto::Hash256 MerkleTree::hashLeaf(MerkleKind kind, std::size_t index,
                                      std::string_view element) {
+    return hashLeaf(kind, index, element, {});
+}
+
+crypto::Hash256 MerkleTree::hashLeaf(MerkleKind kind, std::size_t index,
+                                     std::string_view head,
+                                     std::string_view tail) {
     if (index >= kMaxLeafCount)
         throw std::length_error("Merkle leaf index is out of range.");
     serialization::CanonicalWriter writer;
     writer.writeUInt32(static_cast<std::uint32_t>(index));
-    writer.writeRaw(element);
-    return crypto::taggedHash(domain("MERKLE-LEAF/", kind), writer.bytes());
+    return crypto::taggedHash(domain("MERKLE-LEAF/", kind),
+                              {writer.byteString(), head, tail});
 }
 
 crypto::Hash256 MerkleTree::hashNode(MerkleKind kind,
@@ -136,8 +142,12 @@ std::vector<crypto::Hash256> leafHashes(
 
 crypto::Hash256 MerkleTree::buildRoot(
     MerkleKind kind, const std::vector<std::string>& elements) {
-    if (elements.empty()) return emptyRoot(kind);
-    const auto leaves = leafHashes(kind, elements);
+    return rootOfLeaves(kind, leafHashes(kind, elements));
+}
+
+crypto::Hash256 MerkleTree::rootOfLeaves(
+    MerkleKind kind, const std::vector<crypto::Hash256>& leaves) {
+    if (leaves.empty()) return emptyRoot(kind);
     return countedRoot(kind, leaves.size(),
                        hashTree(kind, leaves, 0, leaves.size()));
 }

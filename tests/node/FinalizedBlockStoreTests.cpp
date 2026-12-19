@@ -483,6 +483,13 @@ void testPersistsFinalizedBlockAndUpdatesManifest() {
     );
 
     requireCondition(
+        !pipeline.snapshotDigest() &&
+        !std::filesystem::exists(directoryConfig.fastSyncSnapshotsDirectoryPath() / "1.fastsnap") &&
+        !std::filesystem::exists(directoryConfig.fastSyncSnapshotsDirectoryPath() / "latest"),
+        "An ordinary commit must not materialize a full fast-sync snapshot."
+    );
+
+    requireCondition(
         !std::filesystem::exists(
             FinalizedBlockStore::commitJournalPath(directoryConfig)
         ),

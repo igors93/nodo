@@ -292,8 +292,8 @@ ChainForkSummary ForkChoicePolicy::summarizeChain(
     const BlockFinalizationRegistry& finalizationRegistry
 ) {
     if (chain.empty() ||
-        !chain.isValid(false) ||
-        !finalizationRegistry.isValid()) {
+        !chain.isTipValid() ||
+        !finalizationRegistry.isTipValid()) {
         return ChainForkSummary();
     }
 
@@ -340,7 +340,7 @@ bool ForkChoicePolicy::checkpointMatchesChain(
 ) {
     if (!checkpoint.isValid() ||
         chain.empty() ||
-        !chain.isValid(false)) {
+        !chain.isTipValid()) {
         return false;
     }
 

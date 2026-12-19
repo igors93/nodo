@@ -11,6 +11,9 @@
 #include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
+#include <map>
+#include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -460,9 +463,59 @@ std::string GenesisAccountConfig::encode() const {
   return writer.byteString();
 }
 
-GenesisConfig::GenesisConfig()
-    : m_networkParameters(), m_genesisTimestamp(0), m_bootstrapValidators(),
-      m_genesisAccounts(), m_genesisMemo("") {}
+struct GenesisConfig::Data {
+  NetworkParameters network;
+  std::int64_t timestamp = 0;
+  std::vector<BootstrapValidatorConfig> validators;
+  std::vector<GenesisAccountConfig> accounts;
+  std::string memo;
+  // The keys refer to the immutable account vector above.
+  std::map<std::string_view, utils::Amount> balances;
+  bool valid = false;
+  std::optional<utils::Amount> supply = utils::Amount{};
+  mutable std::mutex idMutex;
+  mutable std::optional<crypto::Hash256> id;
+
+  Data() = default;
+  Data(const NetworkParameters &parameters, std::int64_t time,
+       const std::vector<BootstrapValidatorConfig> &bootstrap,
+       const std::vector<GenesisAccountConfig> &allocations,
+       const std::string &description)
+      : network(parameters), timestamp(time), validators(bootstrap),
+        accounts(allocations), memo(description) {
+    if (!network.isValid() || timestamp <= 0 || !isSafeScalar(memo) ||
+        validators.size() < network.minimumValidatorCount()) {
+      return;
+    }
+    std::set<std::string> addresses;
+    for (const auto &validator : validators) {
+      if (!validator.isValid() || !addresses.insert(validator.validatorAddress()).second) {
+        return;
+      }
+    }
+    for (const auto &account : accounts) {
+      if (!account.isValid() || !balances.emplace(account.address(), account.balance()).second) {
+        return;
+      }
+      // An overflowing supply is reported by initialSupply(), as before.
+      // Preserve validation and the canonical ID of the document itself.
+      if (supply && account.balance().rawUnits() >
+                        std::numeric_limits<std::int64_t>::max() - supply->rawUnits()) {
+        supply.reset();
+      } else if (supply) {
+        supply = *supply + account.balance();
+      }
+    }
+    valid = true;
+  }
+};
+
+GenesisConfig::GenesisConfig() = default;
+
+const GenesisConfig::Data &GenesisConfig::data() const {
+  static const Data empty;
+  return m_data ? *m_data : empty;
+}
 
 GenesisConfig::GenesisConfig(
     NetworkParameters networkParameters, std::int64_t genesisTimestamp,
@@ -476,91 +529,76 @@ GenesisConfig::GenesisConfig(
     NetworkParameters networkParameters, std::int64_t genesisTimestamp,
     std::vector<BootstrapValidatorConfig> bootstrapValidators,
     std::vector<GenesisAccountConfig> genesisAccounts, std::string genesisMemo)
-    : m_networkParameters(std::move(networkParameters)),
-      m_genesisTimestamp(genesisTimestamp),
-      m_bootstrapValidators(std::move(bootstrapValidators)),
-      m_genesisAccounts(std::move(genesisAccounts)),
-      m_genesisMemo(std::move(genesisMemo)) {}
+    : m_data(std::make_shared<const Data>(networkParameters, genesisTimestamp,
+                                          bootstrapValidators, genesisAccounts,
+                                          genesisMemo)) {}
 
 const NetworkParameters &GenesisConfig::networkParameters() const {
-  return m_networkParameters;
+  return data().network;
 }
 
 std::int64_t GenesisConfig::genesisTimestamp() const {
-  return m_genesisTimestamp;
+  return data().timestamp;
 }
 
 const std::vector<BootstrapValidatorConfig> &
 GenesisConfig::bootstrapValidators() const {
-  return m_bootstrapValidators;
+  return data().validators;
 }
 
 const std::vector<GenesisAccountConfig> &
 GenesisConfig::genesisAccounts() const {
-  return m_genesisAccounts;
+  return data().accounts;
 }
 
-const std::string &GenesisConfig::genesisMemo() const { return m_genesisMemo; }
+const std::string &GenesisConfig::genesisMemo() const { return data().memo; }
 
-bool GenesisConfig::isValid() const {
-  if (!m_networkParameters.isValid() || m_genesisTimestamp <= 0 ||
-      !isSafeScalar(m_genesisMemo)) {
-    return false;
+bool GenesisConfig::isValid() const { return data().valid; }
+
+utils::Amount GenesisConfig::balanceAtGenesis(std::string_view address) const {
+  if (!isValid()) {
+    throw std::invalid_argument("Cannot read a balance from invalid genesis.");
   }
+  const auto it = data().balances.find(address);
+  return it == data().balances.end() ? utils::Amount{} : it->second;
+}
 
-  if (m_bootstrapValidators.size() <
-      m_networkParameters.minimumValidatorCount()) {
-    return false;
+utils::Amount GenesisConfig::initialSupply() const {
+  if (!isValid()) {
+    throw std::invalid_argument("Cannot calculate supply from invalid genesis config.");
   }
-
-  std::set<std::string> seenAddresses;
-
-  for (const auto &validator : m_bootstrapValidators) {
-    if (!validator.isValid()) {
-      return false;
-    }
-
-    if (!seenAddresses.insert(validator.validatorAddress()).second) {
-      return false;
-    }
+  if (!data().supply) {
+    throw std::overflow_error("Amount addition overflow.");
   }
-
-  std::set<std::string> seenGenesisAccounts;
-
-  for (const auto &account : m_genesisAccounts) {
-    if (!account.isValid()) {
-      return false;
-    }
-
-    if (!seenGenesisAccounts.insert(account.address()).second) {
-      return false;
-    }
-  }
-
-  return true;
+  return *data().supply;
 }
 
 crypto::Hash256 GenesisConfig::deterministicId() const {
   if (!isValid()) {
     throw std::logic_error("An invalid GenesisConfig has no identifier.");
   }
-  return crypto::taggedHash("GENESIS", encode());
+  const auto &document = data();
+  const std::lock_guard guard(document.idMutex);
+  if (!document.id) {
+    document.id = crypto::taggedHash("GENESIS", encode());
+  }
+  return *document.id;
 }
 
 std::string GenesisConfig::encode() const {
   serialization::CanonicalWriter writer =
       serialization::beginObject(serialization::ObjectKind::GENESIS);
-  writer.writeString(m_networkParameters.encode());
-  writer.writeInt64(m_genesisTimestamp);
-  writer.writeUInt32(static_cast<std::uint32_t>(m_bootstrapValidators.size()));
-  for (const auto &item : m_bootstrapValidators) {
+  writer.writeString(networkParameters().encode());
+  writer.writeInt64(genesisTimestamp());
+  writer.writeUInt32(static_cast<std::uint32_t>(bootstrapValidators().size()));
+  for (const auto &item : bootstrapValidators()) {
     writer.writeString(item.encode());
   }
-  writer.writeUInt32(static_cast<std::uint32_t>(m_genesisAccounts.size()));
-  for (const auto &item : m_genesisAccounts) {
+  writer.writeUInt32(static_cast<std::uint32_t>(genesisAccounts().size()));
+  for (const auto &item : genesisAccounts()) {
     writer.writeString(item.encode());
   }
-  writer.writeString(m_genesisMemo);
+  writer.writeString(genesisMemo());
   return writer.byteString();
 }
 

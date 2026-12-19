@@ -1,6 +1,7 @@
 #include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "consensus/ValidatorPenaltyApplication.hpp"
+#include "core/StateRootCalculator.hpp"
 #include "core/TransactionPayload.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/AddressDerivation.hpp"
@@ -9,6 +10,7 @@
 #include "node/GovernanceExecutor.hpp"
 #include "node/ProtocolDomainCodec.hpp"
 #include "node/StakingRegistry.hpp"
+#include "serialization/ObjectCodec.hpp"
 #include "utils/Amount.hpp"
 
 #include <algorithm>
@@ -85,6 +87,27 @@ void testBurnsDomainRoundTrip() {
                             economics::BurnType::VOLUNTARY_BURN)};
 
   const std::string encoded = node::BurnsDomainCodec::encode(burns);
+  auto reference = serialization::beginObject(serialization::ObjectKind::BURN_STATE);
+  reference.writeUInt32(3);
+  for (const auto index : {1, 0, 2}) {
+    reference.writeString(burns[index].encode());
+  }
+  economics::BurnHistory history{burns[0]};
+  const auto original = history;
+  history.add(burns[2]);
+  history.add(burns[1]);
+  require(encoded == reference.byteString() && history.encode() == encoded &&
+              node::BurnsDomainCodec::encode(history.records()) == encoded &&
+              original.size() == 1 && original.records().front().burnId() == burns[0].burnId(),
+          "inserting at both ends must preserve canonical bytes and the original version");
+  bool duplicate = false;
+  try {
+    history.add(burns[0]);
+  } catch (const std::invalid_argument &) {
+    duplicate = true;
+  }
+  require(duplicate && history.encode() == encoded,
+          "a duplicate burn must leave the domain unchanged");
   const std::vector<economics::BurnRecord> decoded =
       node::BurnsDomainCodec::decode(encoded);
   require(decoded.size() == 3, "burns round-trip must preserve record count");
@@ -521,6 +544,79 @@ void testSlashingDomainRoundTrip() {
 // full ProtocolExecutionState + validator_weights cross-validation
 // ---------------------------------------------------------------------------
 
+void testIncrementalDomainVersions() {
+  node::ProtocolExecutionState state;
+  core::AccountStateView accounts;
+  const auto check = [&] {
+    const auto full = node::ProtocolDomainCodec::encodeState(state);
+    const auto expectedDigest = crypto::taggedHash("GOVERNANCE-STATE", full.at("governance"));
+    require(state.governanceDigest() == expectedDigest,
+            "an overlay must not use its predecessor's governance digest");
+    const auto &cached = node::encodeChangedDomains(state);
+    require(cached.values() == full && state.governanceDigest() == expectedDigest,
+            "cached bytes and governance digest must match a full encoding");
+    require(core::StateRootCalculator::calculateProtocolStateRoot(accounts, cached) ==
+                core::StateRootCalculator::calculateProtocolStateRoot(accounts, full),
+            "cached protocol commitment must match a full rebuild");
+  };
+  state.governance = node::GovernanceExecutor::historical();
+  state.staking = node::StakingRegistry::historical();
+  check();
+  const auto historical = state;
+  state.governance.activateTypedEncoding();
+  state.staking.activateTypedEncoding();
+  check();
+  require(historical.governanceDigest() != state.governanceDigest(),
+          "changing profiles must invalidate even an empty governance domain");
+  state.governance = buildGovernanceFixture();
+  check();
+  const auto original = state;
+  const auto previous = node::encodeChangedDomains(state);
+  require(state.encoded == original.encoded,
+          "an unchanged overlay should retain the entire encoded version");
+  state.supply = utils::Amount::fromRawUnits(12345);
+  check();
+  const auto &changed = node::encodeChangedDomains(state);
+  for (const auto &[name, entry] : previous.entries()) {
+    require((entry.bytes == changed.entries().at(name).bytes) == (name != "supply"),
+            "a supply change must replace only the supply domain");
+  }
+  require(state.governance.advanceToHeight(900, kTimestamp + 900) == 1,
+          "expected one queued parameter change");
+  check();
+  require(original.governanceDigest() == original.governance.digest() &&
+              original.governanceDigest() != state.governanceDigest(),
+          "advancing governance must preserve the prior version's digest");
+  require(state.governance.newlyExecutedTreasuryProposals(original.governance).empty(),
+          "a parameter change must not generate treasury evidence");
+}
+
+void testNewlyExecutedTreasuryProposals() {
+  const auto before = buildGovernanceFixture();
+  auto records = before.allProposalRecords();
+  const auto id = nodo::test::testHash("proposal-treasury");
+  for (auto &record : records) {
+    if (record.proposalId == id) {
+      record.status = node::GovernanceProposalStatus::EXECUTED;
+      record.outcome = node::GovernanceOutcome::TREASURY_EXECUTED;
+      record.executedAtHeight = 500;
+      record.executedAt = kTimestamp + 500;
+      record.treasuryBalanceBeforeExecution = utils::Amount::fromRawUnits(10000);
+    }
+  }
+  const auto after = node::GovernanceExecutor::restore(
+      before.appliedChanges(), before.pendingChanges(), std::move(records));
+  const std::vector<crypto::Hash256> expected{id};
+  require(after.newlyExecutedTreasuryProposals(before) == expected &&
+              after.newlyExecutedTreasuryProposals({}) == expected,
+          "treasury execution must be detected across independent versions");
+  const auto restored = node::GovernanceExecutor::decode(after.encode());
+  require(after.newlyExecutedTreasuryProposals(after).empty() &&
+              restored.newlyExecutedTreasuryProposals(after).empty() &&
+              before.newlyExecutedTreasuryProposals(after).empty(),
+          "unchanged or previously executed proposals must not be emitted");
+}
+
 void testProtocolDomainCodecFullStateRoundTrip() {
   node::ProtocolExecutionState state;
   state.validators = buildValidatorsFixture();
@@ -582,6 +678,8 @@ int main() {
     testGovernanceDomainRoundTrip();
     testValidatorsDomainRoundTrip();
     testSlashingDomainRoundTrip();
+    testIncrementalDomainVersions();
+    testNewlyExecutedTreasuryProposals();
     testProtocolDomainCodecFullStateRoundTrip();
     std::cout << "Protocol domain codec tests passed.\n";
     return 0;

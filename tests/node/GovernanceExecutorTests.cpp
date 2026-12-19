@@ -10,9 +10,11 @@
 #include "../common/HashTestSupport.hpp"
 
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -62,6 +64,78 @@ void testProposalRequiresWeightedApprovalBeforeExecution() {
   require(executor.currentValueForTarget(
               GovernanceParameterTarget::MINIMUM_FEE_RAW) == "500",
           "Approved change must become effective deterministically.");
+}
+
+void testTransitionIndexSurvivesRestoreAndHeightJumps() {
+  using Payload = nodo::core::GovernanceProposalPayload;
+  constexpr auto target = GovernanceParameterTarget::MINIMUM_FEE_RAW;
+  GovernanceExecutor executor;
+  std::string reason;
+  auto first = nodo::test::testHash("first");
+  auto second = nodo::test::testHash("second");
+  if (second < first) std::swap(first, second);
+  const auto pending = nodo::test::testHash("no-votes");
+  const auto submit = [&](const auto &id, std::uint64_t value,
+                          std::uint64_t effective, std::uint64_t delay) {
+    const auto payload = Payload::parameterChange(target, value, effective, delay, 2);
+    require(executor.submitProposal(id, "owner", payload.encode(), 5, 1000,
+                                    100, reason), reason);
+  };
+  // ID order is deliberately the reverse of the two activation heights.
+  submit(second, 600, 10, 1);
+  submit(first, 500, 20, 1);
+  submit(pending, 700, 30, 8);
+  const auto submitted = executor;
+  require(executor.advanceToHeight(5, 1001) == 0 && executor.sharesWith(submitted),
+          "a height with no transitions must retain the proposal version");
+  require(executor.advanceToHeight(6, 1002) == 0 &&
+              executor.proposalStatus(first) == GovernanceProposalStatus::ACTIVE &&
+              executor.activeProposalCount() == 3,
+          "opening a vote must keep both pending and active proposals counted");
+  for (const auto &id : {first, second}) {
+    require(executor.castVote(id, "validator", nodo::core::GovernanceVoteChoice::YES,
+                              100, 6, 1003, id, reason), reason);
+  }
+  require(executor.advanceToHeight(8, 1004) == 0 &&
+              executor.activeProposalCount() == 1 &&
+              executor.approvedProposalCount() == 2,
+          "two decisions must queue exactly two changes");
+  auto restored = GovernanceExecutor::decode(executor.encode());
+  require(restored.executableProposalCount(9) == 0 &&
+              restored.executableProposalCount(10) == 1 &&
+              restored.executableProposalCount(20) == 2 &&
+              restored.executedProposalCount() == 0,
+          "restore must rebuild executable heights without treating votes as executions");
+  require(restored.advanceToHeight(25, 1005) == 2 &&
+              restored.activeProposalCount() == 0 &&
+              restored.approvedProposalCount() == 2 &&
+              restored.executedProposalCount() == 2 &&
+              restored.executableProposalCount(25) == 0 &&
+              restored.proposalStatus(pending) == GovernanceProposalStatus::EXPIRED,
+          "jumping across vote windows must expire unvoted proposals and execute due changes");
+  const auto applied = restored.appliedChanges();
+  require(applied.size() == 2 && applied[0].proposalId() == first &&
+              applied[1].proposalId() == second && applied[1].previousValue() == 500 &&
+              restored.currentNumberForTarget(target) == 600,
+          "a height jump must preserve the canonical proposal ID order");
+  const auto finished = restored;
+  require(restored.advanceToHeight(30, 1006) == 0 && restored.sharesWith(finished) &&
+              executor.executedProposalCount() == 0 && executor.activeProposalCount() == 1,
+          "an unchanged version must not execute again or alter its predecessor");
+}
+
+void testMaximumVotingEndHasNoSuccessor() {
+  GovernanceExecutor executor;
+  std::string reason;
+  constexpr auto last = std::numeric_limits<std::uint64_t>::max();
+  const auto payload = nodo::core::GovernanceProposalPayload::parameterChange(
+      GovernanceParameterTarget::MINIMUM_FEE_RAW, 50, last, 0, 1);
+  require(executor.submitProposal(nodo::test::testHash("final-height"), "owner",
+                                  payload.encode(), last, 1000, 100, reason), reason);
+  const auto previous = executor;
+  require(executor.advanceToHeight(last, 1001) == 0 && executor.sharesWith(previous) &&
+              executor.activeProposalCount() == 1,
+          "the close of a vote ending at the final height must not wrap to zero");
 }
 
 void testDuplicateVoteAndInvalidPayloadAreRejected() {
@@ -192,6 +266,10 @@ void testTreasurySpendIsQueuedTimelockedAndVerifiable() {
           "Execution before the timelock elapses must be rejected.");
 
   const std::uint64_t executableHeight = 7 + treasuryTimelockBlocks;
+  const auto queued = executor;
+  require(executor.advanceToHeight(executableHeight, 1400) == 0 &&
+              executor.sharesWith(queued) && executor.executableProposalCount(executableHeight) == 0,
+          "treasury spends must never be scheduled for automatic execution");
   const GovernanceExecutor::TreasuryExecutionOutcome outcome =
       executor.executeQueuedTreasuryProposal(
           nodo::test::testHash("treasury-1"), executableHeight, 1500, policy,
@@ -199,6 +277,9 @@ void testTreasurySpendIsQueuedTimelockedAndVerifiable() {
   require(outcome.applied,
           "Treasury execution after the timelock must succeed: " +
               outcome.reason);
+  require(executor.approvedProposalCount() == 1 && executor.executedProposalCount() == 1 &&
+              executor.newlyExecutedTreasuryProposals(queued).size() == 1,
+          "explicit execution must update the counts and treasury evidence once");
   require(executor.proposalStatus(nodo::test::testHash("treasury-1")) ==
               GovernanceProposalStatus::EXECUTED,
           "Executed treasury spend must reach EXECUTED status.");
@@ -226,6 +307,8 @@ void testTreasurySpendIsQueuedTimelockedAndVerifiable() {
 int main() {
   try {
     testProposalRequiresWeightedApprovalBeforeExecution();
+    testTransitionIndexSurvivesRestoreAndHeightJumps();
+    testMaximumVotingEndHasNoSuccessor();
     testDuplicateVoteAndInvalidPayloadAreRejected();
     testSerializationCommitsProposalAndVoteContents();
     testTreasurySpendIsQueuedTimelockedAndVerifiable();

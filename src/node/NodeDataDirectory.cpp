@@ -7,6 +7,7 @@
 #include "core/GenesisVerifier.hpp"
 #include "node/ProtocolStateTransition.hpp"
 #include "node/FastSyncSnapshotService.hpp"
+#include "node/ValidatorSetSchedule.hpp"
 #include "serialization/KeyValueFileCodec.hpp"
 #include "storage/AtomicFile.hpp"
 #include "storage/StorageSchemaVersion.hpp"
@@ -1127,10 +1128,13 @@ NodeDataDirectoryReadResult NodeDataDirectory::writeRuntimeSnapshot(
             runtime.serialize() + "\n"
         );
 
-        if (runtime.blockchain().latestBlock().index() > 0) {
+        // Only epoch boundaries advertise a full snapshot. Its bytes must
+        // match the pipeline commitment even if persistence happens later.
+        const auto& tip = runtime.blockchain().latestBlock();
+        if (ValidatorSetSchedule::isBoundary(tip.index())) {
             try {
                 const FastSyncSnapshot snapshot =
-                    FastSyncSnapshotService::buildSnapshot(runtime, updatedAt);
+                    FastSyncSnapshotService::buildSnapshot(runtime, tip.timestamp());
                 if (!FastSyncSnapshotService::persistSnapshot(directoryConfig, snapshot)) {
                     return NodeDataDirectoryReadResult::rejected(
                         NodeDataDirectoryReadStatus::IO_ERROR,

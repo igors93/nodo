@@ -10,17 +10,6 @@
 
 namespace nodo::core {
 
-namespace {
-
-std::string domainLeaf(std::string_view domain, std::string_view value) {
-  serialization::CanonicalWriter writer;
-  writer.writeString(domain);
-  writer.writeString(value);
-  return writer.byteString();
-}
-
-} // namespace
-
 crypto::Hash256 StateRootCalculator::addressKey(const std::string &address) {
   if (address.find('\0') != std::string::npos)
     throw std::invalid_argument("State address contains NUL.");
@@ -60,7 +49,7 @@ std::optional<crypto::Hash256> StateRootCalculator::calculateValidatorStateRoot(
 
 std::optional<crypto::Hash256> StateRootCalculator::calculateProtocolStateRoot(
     const AccountStateView &view,
-    const std::map<std::string, std::string> &deterministicDomains) {
+    const StateDomains &deterministicDomains) {
   const std::optional<crypto::Hash256> accountRoot =
       calculateAccountStateRoot(view);
   if (!accountRoot.has_value()) {
@@ -71,17 +60,16 @@ std::optional<crypto::Hash256> StateRootCalculator::calculateProtocolStateRoot(
     return accountRoot;
   }
 
-  std::vector<std::string> leaves;
-  leaves.push_back(domainLeaf("accounts", accountRoot->toBytes()));
-
-  for (const auto &[domain, value] : deterministicDomains) {
-    if (domain.empty() || domain == "accounts" || value.empty()) {
-      return std::nullopt;
-    }
-    leaves.push_back(domainLeaf(domain, value));
+  if (!deterministicDomains.isComplete()) {
+    return std::nullopt;
   }
-
-  return MerkleTree::buildRoot(MerkleKind::STATE_DOMAIN, leaves);
+  std::vector<crypto::Hash256> leaves;
+  leaves.reserve(deterministicDomains.size() + 1);
+  leaves.push_back(StateDomains::leafHash("accounts", accountRoot->toBytes(), 0));
+  for (const auto &[name, domain] : deterministicDomains.entries()) {
+    leaves.push_back(domain.leafHash);
+  }
+  return MerkleTree::rootOfLeaves(MerkleKind::STATE_DOMAIN, leaves);
 }
 
 MerkleProof

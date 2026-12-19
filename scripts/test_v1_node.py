@@ -176,6 +176,41 @@ def admission_checks(node, vectors):
     history.write_bytes(original)
     node.run("reload", third)
 
+    # Simulate interruption before append, inside a frame, between frames,
+    # and after flushing history but before removing the redo file.
+    pending = history.with_name("history.v1.pending")
+    prefix, batch = framed(first), framed(second, third)
+    for n in (0, 1, len(framed(second)), len(batch) - 1, len(batch)):
+        history.write_bytes(prefix + batch[:n])
+        pending.write_bytes(u64(len(prefix)) + u64(len(batch)) + batch)
+        node.run("reload", third, reason=f"recover append at byte {n}")
+        if history.read_bytes() != original or pending.exists():
+            raise AssertionError("V1 recovery must append missing bytes exactly once")
+
+    history.unlink()
+    pending.write_bytes(u64(0) + u64(len(original)) + original)
+    node.run("reload", third, reason="interrupted first batch")
+    if history.read_bytes() != original or pending.exists():
+        raise AssertionError("first batch was not recovered")
+
+    bad_batch = framed(alternate, third)
+    for reason, existing, offset, declared, data in (
+        ("wrong append offset", prefix, len(prefix) - 1, len(batch), batch),
+        ("conflicting tail", prefix + flip_last(batch[:40]), len(prefix), len(batch), batch),
+        ("truncated journal", prefix, len(prefix), len(batch), framed(second)),
+        ("invalid pending execution", prefix, len(prefix), len(bad_batch), bad_batch),
+        ("invalid final frame", prefix, len(prefix), len(batch), flip_last(batch)),
+    ):
+        journal = u64(offset) + u64(declared) + data
+        history.write_bytes(existing)
+        pending.write_bytes(journal)
+        node.run("reload", None, reason=reason)
+        if history.read_bytes() != existing or pending.read_bytes() != journal:
+            raise AssertionError("rejected V1 recovery modified storage")
+    pending.unlink()
+    history.write_bytes(original)
+    node.run("reload", third)
+
 
 def peer_capture(initial, row):
     """One captured initiator session with deterministic public test keys."""

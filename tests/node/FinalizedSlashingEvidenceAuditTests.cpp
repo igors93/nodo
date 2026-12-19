@@ -115,6 +115,37 @@ void testFinalizedEvidenceMustHavePenaltyAndDomainEffects() {
   require(audit.passed() && audit.evidenceCount() == 1,
           "Finalized evidence must audit after penalty, registry and staking "
           "effects.");
+
+  // Only this stake's previous signing keys contribute after rotation. Two
+  // owners produce two lifecycle records per rotation, but each key counts once.
+  const std::string current = key.address().value();
+  const auto currentSlash = ledger.totalSlashAmountForValidator(current);
+  node::StakingRegistry rotated;
+  rotated.setAccount("first", economics::StakeAccount(
+      "first", utils::Amount::fromRawUnits(1'000'000)));
+  rotated.deposit("another-owner", "first", utils::Amount::fromRawUnits(50), 1, false);
+  rotated.rotateValidatorAddress("first", "middle", "first", 1);
+  rotated.rotateValidatorAddress("middle", current, "first", 2);
+  rotated = node::StakingRegistry::decode(rotated.encode());
+  const consensus::ValidatorPenaltyPolicy policy(7, 7, 2, false);
+  for (const std::string address : {"first", "middle", "unrelated"}) {
+    const consensus::SlashingEvidenceRecord previous(
+        nodo::test::testHash(address), consensus::SlashingEvidenceType::DOUBLE_VOTE,
+        address, nodo::test::testHash("earlier-penalty"),
+        consensus::SlashingEvidenceSeverity::SLASHABLE, kTimestamp);
+    require(ledger.applyEvidence(previous, policy, kTimestamp + 1).applied(),
+            "The earlier penalty must be recorded.");
+  }
+  rotated.applyPenaltyState(current, utils::Amount::fromRawUnits(currentSlash),
+                            true, false, 2);
+  require(!node::FinalizedSlashingEvidenceAudit::auditBlockEffects(
+              block, ledger, validators, rotated).passed(),
+          "Ignoring prior signing keys must fail the finalized audit.");
+  rotated.applyPenaltyState(current, utils::Amount::fromRawUnits(currentSlash + 14),
+                            true, false, 2);
+  require(node::FinalizedSlashingEvidenceAudit::auditBlockEffects(
+              block, ledger, validators, rotated).passed(),
+          "Each earlier signing key must contribute once after reload.");
 }
 
 void testFinalizedEvidenceWithoutPenaltyIsRejected() {

@@ -1275,9 +1275,10 @@ bool NodeOrchestrator::startConsensus() {
                 ? std::numeric_limits<std::int64_t>::max()
                 : static_cast<std::int64_t>(minFeeRaw);
 
+        // The commit that led here proved this view against the state root
+        // of the block.
         const core::AccountStateView view =
-            RuntimeAccountStateBuilder::accountStateViewAtTip(
-                genesisConfig, m_runtime->blockchain(), minFee);
+            m_runtime->cachedAccountStateAtTip(minFee);
 
         storage::AccountStateSnapshotStore snapshotStore(
             m_config.dataDirectory().rootPath());

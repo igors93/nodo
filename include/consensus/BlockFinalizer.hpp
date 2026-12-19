@@ -7,9 +7,9 @@
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/CryptoPolicy.hpp"
 #include "crypto/SignatureProvider.hpp"
+#include "utils/PersistentMap.hpp"
 
 #include <cstdint>
-#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -127,12 +127,15 @@ public:
   std::uint64_t highestFinalizedHeight() const;
   std::size_t size() const;
 
-  bool isValid() const;
+  // Audits every record. registerFinalizedBlock() is the only writer and
+    // checks each record once, so finalizing a block uses isTipValid().
+    bool isValid() const;
+    bool isTipValid() const;
 
   std::string serialize() const;
 
 private:
-  std::map<std::uint64_t, FinalizedBlockRecord> m_recordsByHeight;
+  utils::PersistentMap<std::uint64_t, FinalizedBlockRecord> m_recordsByHeight;
 };
 
 enum class BlockFinalizationStatus {

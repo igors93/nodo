@@ -14,17 +14,20 @@
 #include "node/GovernanceExecutor.hpp"
 #include "node/RuntimeSupplyState.hpp"
 #include "node/StakingRegistry.hpp"
-#include "economics/BurnRecord.hpp"
+#include "economics/BurnHistory.hpp"
 #include "p2p/LocalNodeSync.hpp"
 #include "p2p/PeerMessage.hpp"
 
 #include <cstddef>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace nodo::node {
+
+struct EncodedProtocolState;
 
 enum class PeerUpdateStatus {
   ACCEPTED,
@@ -145,8 +148,8 @@ public:
   consensus::ValidatorPenaltyLedger &mutableValidatorPenaltyLedger();
   const StakingRegistry &stakingRegistry() const;
   StakingRegistry &mutableStakingRegistry();
-  const std::vector<economics::BurnRecord> &burnRecords() const;
-  std::vector<economics::BurnRecord> &mutableBurnRecords();
+  const economics::BurnHistory &burnRecords() const;
+  economics::BurnHistory &mutableBurnRecords();
 
   // Return a lazily-built account state view for the current chain tip.
   // The view is cached by tip height; adding a block via mutableBlockchain()
@@ -163,6 +166,11 @@ public:
   // This allows maintaining the cache without replaying from genesis.
   void setCachedAccountStateAtTip(core::AccountStateView view);
 
+  // The last encoding of the protocol domains, if any. Only a hint: a domain
+  // that changed since then no longer shares its storage and is encoded again.
+  const std::shared_ptr<const EncodedProtocolState> &encodedState() const;
+  void setEncodedState(std::shared_ptr<const EncodedProtocolState> state);
+
   // Access the governance executor that tracks applied parameter changes.
   const GovernanceExecutor &governanceExecutor() const;
   GovernanceExecutor &mutableGovernanceExecutor();
@@ -173,7 +181,13 @@ public:
 
   bool isRunning() const;
   bool isHalted() const;
+  // Checks every component at the tip. Each history only accepts entries that
+  // it verifies, so this covers the runtime at a cost that does not depend on
+  // the chain length.
   bool isValid() const;
+  // Also audits every stored block, finality record and validator set again.
+  // Startup and chain audits use it.
+  bool isHistoryValid() const;
   void halt();
 
   consensus::ChainForkSummary chainSummary() const;
@@ -208,7 +222,8 @@ private:
   GovernanceExecutor m_governanceExecutor;
   consensus::ValidatorPenaltyLedger m_validatorPenaltyLedger;
   StakingRegistry m_stakingRegistry;
-  std::vector<economics::BurnRecord> m_burns;
+  economics::BurnHistory m_burns;
+  std::shared_ptr<const EncodedProtocolState> m_encodedState;
 
   // Account-state cache: rebuilt lazily when the chain tip advances.
   mutable std::optional<core::AccountStateView> m_accountStateCache;

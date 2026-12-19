@@ -4,6 +4,7 @@
 #include "core/AccountStateView.hpp"
 #include "core/CoinLotRegistry.hpp"
 #include "core/LedgerRecord.hpp"
+#include "core/StateDomains.hpp"
 #include "core/Transaction.hpp"
 #include "core/TransactionExecutionContext.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
@@ -11,7 +12,6 @@
 
 #include <cstdint>
 #include <optional>
-#include <map>
 #include <functional>
 #include <string>
 
@@ -21,7 +21,7 @@ class DeterministicStateTransitionResult {
 public:
     static DeterministicStateTransitionResult accepted(
         AccountStateView accounts,
-        std::map<std::string, std::string> domains
+        StateDomains domains
     );
 
     static DeterministicStateTransitionResult rejected(std::string reason);
@@ -29,13 +29,13 @@ public:
     bool valid() const;
     const std::string& reason() const;
     const AccountStateView& accounts() const;
-    const std::map<std::string, std::string>& domains() const;
+    const StateDomains& domains() const;
 
 private:
     bool m_valid = false;
     std::string m_reason;
     AccountStateView m_accounts;
-    std::map<std::string, std::string> m_domains;
+    StateDomains m_domains;
 };
 
 using DeterministicStateDomainTransition = std::function<
@@ -61,7 +61,7 @@ public:
         std::int64_t wallClockNow = 0,
         std::string expectedChainId = "",
         std::string networkName = "",
-        std::map<std::string, std::string> deterministicStateDomains = {},
+        StateDomains deterministicStateDomains = {},
         DeterministicStateDomainTransition stateDomainTransition = {},
         TransactionDomainExecutorFactory domainExecutorFactory = {},
         bool requireDomainExecutor = false
@@ -80,7 +80,7 @@ public:
     const std::string& expectedChainId() const;
     bool protocolAuthorizationEnabled() const;
     const crypto::ProtocolCryptoContext& cryptoContext() const;
-    const std::map<std::string, std::string>& deterministicStateDomains() const;
+    const StateDomains& deterministicStateDomains() const;
     DeterministicStateTransitionResult transitionProtocolState(
         const AccountStateView& accounts,
         utils::Amount totalFee,
@@ -112,7 +112,7 @@ private:
     std::int64_t m_wallClockNow;
     std::string m_expectedChainId;
     std::optional<crypto::ProtocolCryptoContext> m_cryptoContext;
-    std::map<std::string, std::string> m_deterministicStateDomains;
+    StateDomains m_deterministicStateDomains;
     DeterministicStateDomainTransition m_stateDomainTransition;
     TransactionDomainExecutorFactory m_domainExecutorFactory;
     bool m_requireDomainExecutor;

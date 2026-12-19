@@ -16,7 +16,7 @@ ProtectionEconomicsState ProtectionEconomicsRebuilder::rebuildFromBlockchain(
         "Cannot rebuild protection economy from invalid blockchain.");
   }
 
-  return rebuildFromBlocks(blockchain.blocks());
+  return rebuildFromBlocks(blockchain.blocks().toVector());
 }
 
 ProtectionEconomicsState ProtectionEconomicsRebuilder::rebuildFromBlocks(

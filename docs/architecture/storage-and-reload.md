@@ -77,7 +77,7 @@ remain. Never use `init` to repair a damaged directory.
 | `mempool/tx_<id>.nodo` | Persisted pending transactions. |
 | `blocks/block_<height>.nodo` | Finalized artifacts from height 1, including the block, QC, finality record and execution data. Genesis has no height-0 artifact. |
 | `finalization.commit.pending` | Temporary finalization journal. |
-| `runtime/fast_sync_snapshots/<height>.fastsnap`, `runtime/fast_sync_snapshots/latest` | Derived cache and latest-height pointer after a positive-height runtime snapshot write. |
+| `runtime/fast_sync_snapshots/<height>.fastsnap`, `runtime/fast_sync_snapshots/latest` | Derived cache and latest-height pointer. Automatic publication occurs at validator epoch boundaries and uses the finalized block timestamp. |
 | `runtime/epoch_snapshot_manifest.nodo` | Written when the single-block store receives an epoch snapshot digest. |
 | `runtime/epoch_monetary_report.nodo`, `runtime/epoch_treasury_report.nodo` | Reports written after CLI block production. |
 | `runtime/governance_lifecycle/`, `runtime/pruned_blocks/` | Created at initialization. Their presence alone indicates neither lifecycle persistence nor body deletion. |

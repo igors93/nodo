@@ -17,7 +17,7 @@ namespace nodo::mempool {
 namespace {
 
 std::vector<MempoolEntry> sortedEntriesByPriority(
-    const std::map<crypto::Hash256, MempoolEntry> &entriesById) {
+    const utils::PersistentMap<crypto::Hash256, MempoolEntry> &entriesById) {
   std::vector<MempoolEntry> entries;
 
   for (const auto &[_, entry] : entriesById) {
@@ -473,7 +473,7 @@ const MempoolEntry *Mempool::entry(const crypto::Hash256 &transactionId) const {
 }
 
 bool Mempool::removeTransaction(const crypto::Hash256 &transactionId) {
-  auto found = m_entriesById.find(transactionId);
+  const auto found = m_entriesById.find(transactionId);
 
   if (found == m_entriesById.end()) {
     return false;
@@ -484,7 +484,7 @@ bool Mempool::removeTransaction(const crypto::Hash256 &transactionId) {
 
   m_currentMempoolSizeBytes -= found->second.transaction().encode().size();
   removeIndexesForEntry(found->second);
-  m_entriesById.erase(found);
+  m_entriesById.erase(transactionId);
 
   return true;
 }

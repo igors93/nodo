@@ -369,13 +369,7 @@ utils::Amount ProtectionTreasury::treasuryBalanceFromGenesis(
         throw std::invalid_argument("Cannot calculate genesis treasury balance from invalid genesis config.");
     }
 
-    utils::Amount balance;
-
-    for (const config::GenesisAccountConfig& account : genesisConfig.genesisAccounts()) {
-        if (account.address() == TREASURY_ADDRESS) {
-            balance = balance + account.balance();
-        }
-    }
+    const utils::Amount balance = genesisConfig.balanceAtGenesis(TREASURY_ADDRESS);
 
     if (balance.isNegative()) {
         throw std::invalid_argument("Genesis treasury balance cannot be negative.");
