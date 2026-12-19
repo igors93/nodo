@@ -16,7 +16,7 @@ Only Phase 10 can authorize a fresh commercial genesis under V2.
 
 | Version | Current value | Authority and meaning |
 | --- | --- | --- |
-| Software | `0.1.3` | [VERSION](../VERSION) supplies the CMake project version. |
+| Software | `0.2.0` | [VERSION](../VERSION) supplies the CMake project version. |
 | Wire | `nodo/0.14` | [kProtocolVersion](../include/config/ProtocolVersion.hpp) identifies the development peer and genesis protocol. |
 | Storage | `5` | [StorageSchemaVersion](../src/storage/StorageSchemaVersion.cpp) sets both the current and minimum supported directory version. |
 

@@ -4,6 +4,54 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+## v0.2.0 — 2026-12-19
+
+### Upgrade notes
+
+- There is no in-place upgrade from v0.1.3. The development wire protocol
+  moves from `nodo/0.1` to `nodo/0.14`, the data directory from schema 1 to
+  schema 5 and key files from `NODO_KEY_FILE_V3` to `NODO_KEY_FILE_V4`. Older
+  peers, genesis documents, directories and key files are rejected. Keep old
+  data separate, create new keys and initialize a new directory.
+- Configure CMake in a fresh build tree. Dependencies are now locked by
+  digest, and Windows requires x86-64 MinGW UCRT.
+- Nodo remains experimental pre-mainnet software. V1 signing and
+  advertisement are disabled, and mainnet stays blocked.
+
+### Reliability review
+
+The [review of completed roadmap items](docs/development/analise-confiabilidade.md)
+found 16 issues, all fixed with regression tests:
+
+- `init` and startup refuse a directory that holds chain data but has no
+  manifest. Previously they could start a new history over the old one (R01).
+- Repeating `init` checks the chain, network and protocol identity. Key
+  creation and readiness checks no longer treat an unreadable manifest as a
+  new or healthy installation (R07, R08, R09).
+- The first `testnet-candidate` start uses the network's own peer limit and no
+  longer fails after creating the directory (R05).
+- Stake deposits to an address replaced by key rotation are rejected. They
+  could leave a registry that did not reload (R04).
+- Reload rejects a recovered round whose proposer differs from the one
+  selected by the frozen validator set (R06).
+- V1 rules bound unbonding and jail durations, skip stalled exits when filling
+  an epoch's releases, require the opening electorate for every stored
+  governance vote and report early votes consistently (R02, R03, R10, R15).
+- Merkle proofs bound the leaf count, key files reject malformed timestamps
+  and logs preserve valid UTF-8 (R13, R14, R16).
+- The four-validator devnet script and test fail when no test runs or a node
+  does not shut down cleanly (R11, R12).
+
+### Signatures, certificates and keys
+
+- Quorum certificates carry one BLS12-381 [aggregate signature](docs/crypto/cryptography.md#bls-aggregate-quorum-certificates)
+  and a signer bitmap instead of individual votes. Validator keys must be
+  registered with a proof of possession.
+- Password-protected keys use [Argon2id](docs/crypto/cryptography.md#key-file-encryption-argon2id).
+  Secrets are held in buffers that are wiped after use.
+- Public keys and signatures have a single accepted encoding, and unsigned
+  timestamps were removed from signatures.
+
 ### V1 node verification
 
 - Added [`nodo verify-v1`](docs/protocol/v1-verification.md) for genesis-backed
@@ -82,6 +130,8 @@ Nodo does not yet publish versioned production releases. This changelog starts a
   signed headers replace recursive proposal evidence. The current runtime
   rejects older directories and has no in-place upgrade. See
   [ADR 0016](docs/spec/adr-0016-runtime-binary-profile.md).
+- `nodo/0.14` uses schema 5 with typed governance and staking records.
+  `verify-history` can replay a pinned schema 4 chain without modifying it.
 - The documentation checks run [CLI examples](docs/getting-started/verified-commands.md)
   against temporary directories, check compatibility and restart real
   observer and validator processes. A separate job checks local links.
