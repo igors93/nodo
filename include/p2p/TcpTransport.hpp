@@ -126,8 +126,13 @@ private:
 class TcpTransport final : public Transport,
                            public AuthenticatedConnectionTransport {
 public:
+  // Time source for rate limits, backoff and authentication timeouts. Tests
+  // supply their own, so a slow host cannot change their outcome.
+  using Clock = std::function<std::chrono::steady_clock::time_point()>;
+
   TcpTransport();
-  explicit TcpTransport(TcpCandidatePolicy candidatePolicy);
+  explicit TcpTransport(TcpCandidatePolicy candidatePolicy,
+                        Clock clock = std::chrono::steady_clock::now);
   ~TcpTransport() override;
 
   TcpTransport(const TcpTransport &) = delete;
@@ -250,6 +255,7 @@ private:
   std::map<std::string, IpAdmissionState> m_ipAdmissionByAddress;
   std::map<std::string, IpAdmissionState> m_subnetAdmissionByPrefix;
   TcpCandidatePolicy m_candidatePolicy;
+  Clock m_clock;
   std::size_t m_expiredCandidateCount;
   std::size_t m_rateLimitedCandidateCount;
   std::size_t m_temporalRateLimitedConnectionCount;

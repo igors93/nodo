@@ -431,18 +431,22 @@ bool TcpCandidatePolicy::isValid() const {
 
 TcpTransport::TcpTransport() : TcpTransport(TcpCandidatePolicy()) {}
 
-TcpTransport::TcpTransport(TcpCandidatePolicy candidatePolicy)
+TcpTransport::TcpTransport(TcpCandidatePolicy candidatePolicy, Clock clock)
     : m_listenFd(INVALID_FD), m_socketRuntimeReady(false), m_localNodeId(),
       m_localEndpoint(), m_peerEndpoints(), m_connectionsByPeer(),
       m_candidateInboundConnections(), m_candidateByPeer(),
       m_candidateCountByIp(), m_candidateCountBySubnet(),
       m_ipAdmissionByAddress(), m_subnetAdmissionByPrefix(),
-      m_candidatePolicy(std::move(candidatePolicy)), m_expiredCandidateCount(0),
+      m_candidatePolicy(std::move(candidatePolicy)),
+      m_clock(std::move(clock)), m_expiredCandidateCount(0),
       m_rateLimitedCandidateCount(0), m_temporalRateLimitedConnectionCount(0),
       m_subnetRateLimitedConnectionCount(0), m_evictedConnectionCount(0),
       m_slotRejectedConnectionCount(0), m_nextConnectionId(1) {
   if (!m_candidatePolicy.isValid()) {
     throw std::invalid_argument("TCP candidate policy is invalid.");
+  }
+  if (!m_clock) {
+    throw std::invalid_argument("TCP transport requires a clock.");
   }
   m_socketRuntimeReady = startupSocketRuntime();
 }
@@ -698,21 +702,21 @@ bool TcpTransport::ipBackedOff(const std::string &remoteIp) const {
   std::lock_guard<std::recursive_mutex> lock(m_mutex);
   const auto found = m_ipAdmissionByAddress.find(remoteIp);
   return found != m_ipAdmissionByAddress.end() &&
-         std::chrono::steady_clock::now() < found->second.blockedUntil;
+         m_clock() < found->second.blockedUntil;
 }
 
 bool TcpTransport::subnetBackedOff(const std::string &subnetPrefix) const {
   std::lock_guard<std::recursive_mutex> lock(m_mutex);
   const auto found = m_subnetAdmissionByPrefix.find(subnetPrefix);
   return found != m_subnetAdmissionByPrefix.end() &&
-         std::chrono::steady_clock::now() < found->second.blockedUntil;
+         m_clock() < found->second.blockedUntil;
 }
 
 std::chrono::milliseconds
 TcpTransport::ipBackoffRemaining(const std::string &remoteIp) const {
   std::lock_guard<std::recursive_mutex> lock(m_mutex);
   const auto found = m_ipAdmissionByAddress.find(remoteIp);
-  const auto now = std::chrono::steady_clock::now();
+  const auto now = m_clock();
   if (found == m_ipAdmissionByAddress.end() ||
       now >= found->second.blockedUntil) {
     return std::chrono::milliseconds(0);
@@ -727,7 +731,7 @@ std::chrono::milliseconds
 TcpTransport::subnetBackoffRemaining(const std::string &subnetPrefix) const {
   std::lock_guard<std::recursive_mutex> lock(m_mutex);
   const auto found = m_subnetAdmissionByPrefix.find(subnetPrefix);
-  const auto now = std::chrono::steady_clock::now();
+  const auto now = m_clock();
   if (found == m_subnetAdmissionByPrefix.end() ||
       now >= found->second.blockedUntil) {
     return std::chrono::milliseconds(0);
@@ -770,7 +774,7 @@ TransportResult TcpTransport::connect(const std::string &localNodeId,
 
   const std::string remoteIp = endpoint->second.host();
   const std::string remoteSubnet = subnetPrefixForIp(remoteIp);
-  const auto admissionNow = std::chrono::steady_clock::now();
+  const auto admissionNow = m_clock();
   if (remoteSubnet.empty() ||
       !consumeIpAdmissionToken(remoteIp, admissionNow) ||
       !consumeSubnetAdmissionToken(remoteSubnet, admissionNow)) {
@@ -1048,7 +1052,7 @@ bool TcpTransport::authenticateConnection(TransportConnectionId connectionId,
 
   if (!ensureConnectionSlotFor(remoteNodeId, candidate->second.remoteIp,
                                TcpConnectionDirection::INBOUND,
-                               std::chrono::steady_clock::now())) {
+                               m_clock())) {
     closeCandidateConnection(connectionId);
     return false;
   }
@@ -1059,7 +1063,7 @@ bool TcpTransport::authenticateConnection(TransportConnectionId connectionId,
                                    TcpConnectionDirection::INBOUND,
                                    candidate->second.remoteIp,
                                    candidate->second.remoteSubnet,
-                                   std::chrono::steady_clock::now()};
+                                   m_clock()};
   if (active != m_connectionsByPeer.end()) {
     SocketHandle oldFd = active->second.fd;
     closeSocket(oldFd);
@@ -1138,7 +1142,7 @@ TransportResult TcpTransport::acceptAvailableConnections() {
                            "TCP listener is not bound.");
   }
 
-  const auto admissionNow = std::chrono::steady_clock::now();
+  const auto admissionNow = m_clock();
   pruneExpiredCandidateConnections(admissionNow);
   pruneIdleIpAdmissionStates(admissionNow);
 
@@ -1186,7 +1190,7 @@ TransportResult TcpTransport::acceptAvailableConnections() {
     }
 
     const std::string remoteSubnet = subnetPrefixForIp(remoteIp);
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = m_clock();
     if (remoteSubnet.empty() || !consumeIpAdmissionToken(remoteIp, now) ||
         !consumeSubnetAdmissionToken(remoteSubnet, now)) {
       ++m_temporalRateLimitedConnectionCount;
@@ -1349,7 +1353,7 @@ void TcpTransport::rememberConnection(const std::string &remoteNodeId,
                         direction,
                         std::move(remoteIp),
                         subnet,
-                        std::chrono::steady_clock::now()};
+                        m_clock()};
 }
 
 TransportConnectionId TcpTransport::nextConnectionId() {
@@ -1561,7 +1565,7 @@ void TcpTransport::recordSuccessfulIpAuthentication(
   const auto found = m_ipAdmissionByAddress.find(remoteIp);
   if (found == m_ipAdmissionByAddress.end())
     return;
-  const auto now = std::chrono::steady_clock::now();
+  const auto now = m_clock();
   found->second.consecutiveLimitHits = 0;
   found->second.blockedUntil = now;
   found->second.lastActivityAt = now;
@@ -1572,7 +1576,7 @@ void TcpTransport::recordSuccessfulSubnetAuthentication(
   const auto found = m_subnetAdmissionByPrefix.find(subnetPrefix);
   if (found == m_subnetAdmissionByPrefix.end())
     return;
-  const auto now = std::chrono::steady_clock::now();
+  const auto now = m_clock();
   found->second.consecutiveLimitHits = 0;
   found->second.blockedUntil = now;
   found->second.lastActivityAt = now;

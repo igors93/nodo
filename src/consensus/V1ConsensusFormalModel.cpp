@@ -10,7 +10,8 @@ namespace nodo::consensus {
 
 namespace {
 
-constexpr auto kCandidateBlocks = [] {
+// Keep the empty parameter list: cppcheck 2.13 cannot parse this without it.
+constexpr auto kCandidateBlocks = []() {
   using Model = V1ConsensusFormalModel;
   std::array<Model::BlockId, 3 * Model::kMaxRounds> ids{};
   for (std::size_t i = 0; i < ids.size(); ++i) {
