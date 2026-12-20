@@ -173,7 +173,28 @@ private:
 
     bool matchesStorage(const NodeDataDirectoryConfig &directory) const;
   };
+#if defined(__cpp_lib_atomic_shared_ptr)
   std::atomic<std::shared_ptr<const ReadView>> m_published;
+#else
+  // Some libc++ versions lack atomic<shared_ptr>. Only copying or swapping
+  // the pointer holds this lock. Queries and old-view destruction run outside.
+  class PublishedView {
+  public:
+    std::shared_ptr<const ReadView> load(std::memory_order) const {
+      std::lock_guard lock(m_mutex);
+      return m_view;
+    }
+    void store(std::shared_ptr<const ReadView> next,
+               std::memory_order = std::memory_order_seq_cst) {
+      std::lock_guard lock(m_mutex);
+      m_view.swap(next);
+    }
+
+  private:
+    mutable std::mutex m_mutex;
+    std::shared_ptr<const ReadView> m_view;
+  } m_published;
+#endif
   std::function<void()> m_readHook;
   std::mutex m_submissionGate;
   std::shared_ptr<const ReadView> readView() const;

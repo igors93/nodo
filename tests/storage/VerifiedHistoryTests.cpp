@@ -94,7 +94,7 @@ void testIndependentReaders() {
       ok.store(false);
     }
   };
-  std::jthread reader(read, 0);
+  std::thread reader(read, 0);
   read(47);
   reader.join();
   require(ok.load(), "Concurrent readers must use independent record positions.");

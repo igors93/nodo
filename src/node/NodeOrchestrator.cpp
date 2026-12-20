@@ -41,11 +41,6 @@
 #include <filesystem>
 #include <thread>
 
-// The Windows socket headers expose ERROR as a macro.
-#ifdef ERROR
-#undef ERROR
-#endif
-
 namespace nodo::node {
 
 // ---------------------------------------------------------------------------
@@ -702,7 +697,7 @@ void NodeOrchestrator::tickLocked(std::int64_t now) {
                 &cpStore, now, &m_evidencePool, m_slashingEvidenceStore.get());
 
         if (!m_runtime->isRunning()) {
-          utils::log(utils::LogLevel::ERROR, "NodeOrchestrator")
+          utils::log(utils::LogLevel::ERR, "NodeOrchestrator")
               << "Finalized batch requires recovery. Signing halted. "
               << applyResult.reason() << std::endl;
           return;
@@ -740,7 +735,7 @@ void NodeOrchestrator::tickLocked(std::int64_t now) {
             "BLOCK_SYNC_RESPONSE unknown import error.", now);
       }
       if (!m_runtime->isRunning()) {
-        utils::log(utils::LogLevel::ERROR, "NodeOrchestrator")
+        utils::log(utils::LogLevel::ERR, "NodeOrchestrator")
             << "Finalization interrupted. Recover the data directory before signing."
             << std::endl;
         return;
@@ -759,7 +754,7 @@ void NodeOrchestrator::tickLocked(std::int64_t now) {
   if (m_consensusLoop && m_consensusLoop->isRunning()) {
     const auto tick = m_consensusLoop->tick(now);
     if (!m_runtime->isRunning()) {
-      utils::log(utils::LogLevel::ERROR, "NodeOrchestrator")
+      utils::log(utils::LogLevel::ERR, "NodeOrchestrator")
           << "Consensus halted. Restart with verified history before signing. "
           << tick.errorMessage << std::endl;
     } else if (tick.hasError()) {

@@ -28,11 +28,6 @@
 #include "p2p/NetworkEnvelope.hpp"
 #include "p2p/Peer.hpp"
 
-// The Windows socket headers expose ERROR as a macro.
-#ifdef ERROR
-#undef ERROR
-#endif
-
 namespace nodo::node {
 
 NodeDaemon::NodeDaemon(NodeDaemonConfig config,
@@ -448,7 +443,7 @@ void NodeDaemon::maybeProposeBlock(std::int64_t now) {
           }
         } catch (const std::exception &error) {
           runtime.halt();
-          utils::log(utils::LogLevel::ERROR, "NodeDaemon")
+          utils::log(utils::LogLevel::ERR, "NodeDaemon")
               << "Proposal signing halted until recovery. " << error.what() << std::endl;
           return;
         }

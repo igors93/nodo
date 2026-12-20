@@ -1406,7 +1406,7 @@ ValidatorSetHistory::loadDiskChange(std::uint64_t changeHeight) const {
   }
   if (m_cache) {
     if (const auto cached = m_cache->get(changeHeight);
-        cached.has_value() && *cached) {
+        cached && cached->get() != nullptr) {
       return *cached;
     }
   }

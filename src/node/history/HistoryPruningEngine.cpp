@@ -598,7 +598,7 @@ HistoryPruningEngine::recover(const NodeDataDirectoryConfig &directory) {
     storage::AtomicFile::removeDurable(journalPath);
     result.status = PruningRecoveryStatus::QUARANTINED;
     result.reason = std::string("pruning journal rejected: ") + error.what();
-    utils::log(utils::LogLevel::ERROR, "HistoryPruningEngine")
+    utils::log(utils::LogLevel::ERR, "HistoryPruningEngine")
         << result.reason << std::endl;
     return result;
   }

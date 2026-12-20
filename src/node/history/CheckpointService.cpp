@@ -330,7 +330,7 @@ CheckpointService::onBlockFinalized(const NodeDataDirectoryConfig &directory,
       }
     }
     if (result.status == CheckpointCreationStatus::CONFLICT) {
-      utils::log(utils::LogLevel::ERROR, "CheckpointService")
+      utils::log(utils::LogLevel::ERR, "CheckpointService")
           << "conflicting checkpoint at height " << tip.index() << ": "
           << result.reason << std::endl;
     }

@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -33,7 +34,10 @@
 
 namespace nodo::storage {
 namespace {
-using File = std::unique_ptr<std::FILE, decltype(&std::fclose)>;
+struct FileCloser {
+  void operator()(std::FILE *file) const noexcept { std::fclose(file); }
+};
+using File = std::unique_ptr<std::FILE, FileCloser>;
 using Bytes = std::vector<unsigned char>;
 constexpr std::uint64_t kMaxRecordBytes = 64ULL * 1024 * 1024;
 constexpr std::uint64_t kMaxOffset = std::numeric_limits<std::int64_t>::max();
@@ -58,13 +62,13 @@ File privateFile() {
       break;
     }
     if (auto *file = _wfdopen(fd, L"w+b")) {
-      return File(file, &std::fclose);
+      return File(file);
     }
     _close(fd);
     break;
   }
 #else
-  File file(std::tmpfile(), &std::fclose);
+  File file(std::tmpfile());
   if (file && ::fcntl(::fileno(file.get()), F_SETFD, FD_CLOEXEC) == 0) {
     return file;
   }
@@ -145,8 +149,8 @@ Row readRow(std::FILE *file, std::uint64_t index) {
 
 struct VerifiedHistory::Impl {
   std::mutex mutex;
-  File index{nullptr, &std::fclose};
-  File data{nullptr, &std::fclose};
+  File index;
+  File data;
   std::uint64_t count = 0;
   std::optional<std::uint64_t> end = 0;
 };

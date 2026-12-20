@@ -13,7 +13,7 @@
 
 namespace nodo::utils {
 
-enum class LogLevel { TRACE, DEBUG, INFO, WARN, ERROR };
+enum class LogLevel { TRACE, DEBUG, INFO, WARN, ERR };
 
 inline const char *logLevelName(LogLevel level) {
   switch (level) {
@@ -21,7 +21,7 @@ inline const char *logLevelName(LogLevel level) {
   case LogLevel::DEBUG: return "DEBUG";
   case LogLevel::INFO: return "INFO";
   case LogLevel::WARN: return "WARN";
-  case LogLevel::ERROR: return "ERROR";
+  case LogLevel::ERR: return "ERROR";
   }
   return "ERROR";
 }
@@ -34,7 +34,7 @@ inline LogLevel configuredLogLevel() {
     if (name == "TRACE") return LogLevel::TRACE;
     if (name == "DEBUG") return LogLevel::DEBUG;
     if (name == "INFO") return LogLevel::INFO;
-    if (name == "ERROR") return LogLevel::ERROR;
+    if (name == "ERROR") return LogLevel::ERR;
     return LogLevel::WARN;
   }();
   return level;

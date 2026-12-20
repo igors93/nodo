@@ -4,6 +4,7 @@
 #include <cassert>
 #include <chrono>
 #include <filesystem>
+#include <future>
 #include <latch>
 #include <stdexcept>
 #include <string>
@@ -170,10 +171,11 @@ void testConcurrentReplacement() {
   AtomicFile::writeTextFile(file, first);
 
   std::atomic<bool> failed{false};
+  std::atomic<bool> stop{false};
   std::latch started{2};
-  const auto read = [&](std::stop_token stop) {
+  const auto read = [&] {
     started.count_down();
-    while (!stop.stop_requested()) {
+    while (!stop.load()) {
       try {
         const auto bytes = AtomicFile::readTextFile(file);
         if (bytes != first && bytes != second) failed = true;
@@ -184,13 +186,22 @@ void testConcurrentReplacement() {
       std::this_thread::sleep_for(std::chrono::microseconds(110));
     }
   };
-  {
-    std::jthread one(read), two(read);
+  auto one = std::async(std::launch::async, read);
+  std::future<void> two;
+  try {
+    two = std::async(std::launch::async, read);
     started.wait();
     for (unsigned i = 0; i < 200; ++i) {
       AtomicFile::writeTextFile(file, i % 2 ? first : second);
     }
+  } catch (...) {
+    // The futures wait for their readers during unwinding.
+    stop = true;
+    throw;
   }
+  stop = true;
+  one.get();
+  two.get();
   assert(!failed && AtomicFile::readTextFile(file) == first);
   assert(AtomicFile::listTemporaryWriteFiles(root).empty());
   std::filesystem::remove_all(root);

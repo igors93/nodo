@@ -10,13 +10,13 @@
 int main() {
   std::ostringstream captured;
   std::streambuf *original = std::clog.rdbuf(captured.rdbuf());
-  nodo::utils::log(nodo::utils::LogLevel::ERROR, "rpc\"worker")
+  nodo::utils::log(nodo::utils::LogLevel::ERR, "rpc\"worker")
       << "bad\nrequest";
   const std::string line = captured.str();
   captured.str("");
   const std::string component = "a\xc3\xa7\xc3\xa3o";
   const std::string message = component + " \xe2\x82\xac \xf0\x9f\x8c\x8d\\\"\n";
-  nodo::utils::log(nodo::utils::LogLevel::ERROR, component) << message;
+  nodo::utils::log(nodo::utils::LogLevel::ERR, component) << message;
   std::clog.rdbuf(original);
 
   const auto parsed = nlohmann::json::parse(captured.str());
