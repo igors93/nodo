@@ -18,6 +18,7 @@ namespace nodo::consensus {
 void requirePublishedTip(const node::NodeRuntime &runtime,
                          const node::NodeDataDirectoryConfig &directory) {
   if (!runtime.isRunning() ||
+      std::filesystem::exists(std::filesystem::symlink_status(directory.pruningJournalPath())) ||
       std::filesystem::exists(std::filesystem::symlink_status(
           node::FinalizedBlockStore::commitJournalPath(directory)))) {
     throw std::runtime_error("Finalization recovery is required before signing.");

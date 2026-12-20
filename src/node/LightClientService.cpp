@@ -257,7 +257,17 @@ std::string LightClientService::transactionProofJson(
   if (!found || !history.contains(found->height)) {
     return jsonError("Transaction not found: " + transactionId);
   }
-  const auto &block = *found->block;
+  return proofForRecord(history, *requestedId, *found);
+}
+
+std::string LightClientService::proofForRecord(
+    const FinalizedHistoryView &history, const crypto::Hash256 &requestedId,
+    const core::LocatedRecord &found) {
+  const auto &block = *found.block;
+  if (!history.contains(found.height) || block.index() != found.height ||
+      !core::matchesRecordId(found.record(), requestedId, false)) {
+    return jsonError("Transaction record does not match the finalized view.");
+  }
   const auto header = buildHeader(history.genesis, history.finality, block);
   if (!header) {
     return jsonError("Transaction block is not finalized or lacks a QC.");
@@ -268,13 +278,13 @@ std::string LightClientService::transactionProofJson(
     payloads.push_back(candidate.encode());
   }
   const auto proof = core::MerkleTree::prove(core::MerkleKind::RECORD, payloads,
-                                             found->index);
+                                             found.index);
   if (!proof.isValid()) {
     return jsonError("Failed to build transaction inclusion proof.");
   }
   const LightClientTransactionProof bundle(
-      *header, *requestedId, recordJson(found->record()), block.recordsRoot(),
-      proof, found->index, payloads.at(found->index));
+      *header, requestedId, recordJson(found.record()), block.recordsRoot(),
+      proof, found.index, payloads.at(found.index));
   return bundle.serializeJson();
 }
 

@@ -103,6 +103,33 @@ The pass criteria use actual reads and probe counts so timing variations
 cannot hide a history scan. Crash tests check both lookup tables and the
 pending transaction set at each publication boundary.
 
+## Storage mode checks
+
+```bash
+ctest --test-dir build/cmake --no-tests=error --output-on-failure -V -R '^(app_CommandLineHistory|storage_PersistentChainStore|node_(NodePruningService|IndexedRpc|history_(AuthenticatedHeight|Checkpoint|Pruning|RetainedHistory)))Tests$'
+```
+
+[Batch recovery](../../tests/node/history/RetainedHistoryTests.cpp) publishes
+27 localnet blocks under `NORMAL` and interrupts the removal of snapshot 8
+while both journals are present. A successful restart keeps checkpoints
+8, 16 and 24, snapshots 16 and 24 and all finalized bodies and certificates.
+The 16-block window begins at height 12 and advances to 13 on the next
+commit. The previous reader must still see height 12. A missing body
+outside the window must fail full replay. Removing both derived indexes
+must preserve the policy upon reconstruction. The test widens the window,
+returns to `ARCHIVE` and reconstructs the removed snapshot from verified
+history. Substituting a different aggregate signature leaves the
+checkpoint ID unchanged but must fail the independent certificate check.
+
+[Pruning tests](../../tests/node/history/PruningTests.cpp) terminate a
+child process at deletion, manifest replacement and journal retirement.
+Recovery must preserve the pinned snapshot, avoid duplicate removals and
+reject altered or stale plans. Windows also exercises write-through
+retirement. [RPC tests](../../tests/node/IndexedRpcTests.cpp) distinguish
+a known excluded record from an unknown ID without reading either body.
+See the [operator guide](../development/sync-pruning-snapshots.md#change-or-inspect-the-policy)
+for the equivalent local commands.
+
 ## RPC concurrency checks
 
 ```bash

@@ -44,6 +44,14 @@ public:
                                           const std::string &transactionId);
   static std::string transactionProofJson(const FinalizedHistoryView &history,
                                           const std::string &transactionId);
+
+private:
+  // The server resolves the ID once against the pinned retention window.
+  // Reuse that exact body when constructing the proof.
+  friend class NodeRpcServer;
+  static std::string proofForRecord(const FinalizedHistoryView &history,
+                                    const crypto::Hash256 &requestedId,
+                                    const core::LocatedRecord &found);
 };
 
 } // namespace nodo::node

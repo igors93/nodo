@@ -57,9 +57,11 @@ struct RetentionInputs {
   // Proven distinct replicas per sealed segment, from Proof of Archival.
   // Empty means the archival layer has not measured replication.
   std::vector<std::uint32_t> provenReplicasBySegment;
-  // True only when the runtime can reload from a checkpoint base instead of
-  // replaying from genesis (roadmap 3.17).
+  // Simulation only. A live node must also prove all settlement history
+  // and recovery invariants in item 3.17 before body removal can be enabled.
   bool checkpointBaseReloadSupported = false;
+  std::uint64_t installedCheckpointHeight = 0;
+  std::uint64_t protectedLegacySnapshot = 0;
 };
 
 struct RetentionRule {

@@ -3,14 +3,19 @@
 #include "serialization/ObjectCodec.hpp"
 #include "crypto/Hash256.hpp"
 #include "node/ProtocolDomainCodec.hpp"
+#include "node/FastSyncSnapshotStore.hpp"
+#include "node/FinalizedBlockStore.hpp"
+#include "node/FinalizedBlockArtifactCodec.hpp"
+#include "node/NodePruningManifest.hpp"
+#include "node/RuntimeStartupService.hpp"
 #include "node/history/CheckpointService.hpp"
 #include "node/history/HistoryStore.hpp"
 #include "node/history/StorageMigration.hpp"
 #include "serialization/CanonicalWriter.hpp"
 #include "serialization/KeyValueFileCodec.hpp"
 #include "storage/AtomicFile.hpp"
+#include "storage/HistoryWriteLock.hpp"
 #include "utils/JsonText.hpp"
-#include "utils/Logger.hpp"
 #include "utils/SafeScalar.hpp"
 
 #include <algorithm>
@@ -20,11 +25,19 @@
 #include <sstream>
 #include <stdexcept>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace nodo::node {
 
 namespace {
 
-constexpr const char *kJournalSchema = "NODO_PRUNING_JOURNAL_V1";
+constexpr const char *kJournalSchema = "NODO_PRUNING_JOURNAL_V2";
+constexpr const char *kLegacyJournalSchema = "NODO_PRUNING_JOURNAL_V1";
 constexpr const char *kNone = "NONE";
 constexpr std::size_t kMaxJournalTargets = 1'000'000;
 
@@ -70,18 +83,88 @@ std::string requireField(const std::map<std::string, std::string> &fields,
   return found->second;
 }
 
-bool isNumbered(const std::string &name, const std::string &prefix,
-                const std::string &suffix) {
-  if (name.size() <= prefix.size() + suffix.size() ||
-      name.compare(0, prefix.size(), prefix) != 0 ||
-      name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
-    return false;
+namespace fs = std::filesystem;
+using Atomic = storage::AtomicFile;
+
+void checkPath(const fs::path &path, bool directory) {
+  const auto status = fs::symlink_status(path);
+  if (!fs::exists(status)) return;
+  if (directory ? !fs::is_directory(status) : !fs::is_regular_file(status))
+    throw std::runtime_error("Unsafe pruning path: " + path.string());
+#ifdef _WIN32
+  const auto attrs = ::GetFileAttributesW(path.c_str());
+  if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT))
+    throw std::runtime_error("Unsafe pruning path: " + path.string());
+#endif
+}
+
+void checkPruningPaths(const NodeDataDirectoryConfig &dir) {
+  checkPath(dir.historyDirectoryPath(), true);
+  checkPath(dir.historyPruningDirectoryPath(), true);
+  checkPath(dir.historyPruningManifestPath(), false);
+  checkPath(dir.pruningJournalPath(), false);
+}
+
+// A process can stop between AtomicFile's Windows retirement rename
+// and unlink. Sweep only the exact retired names from the verified plan.
+// Never treat an arbitrary file containing ".tmp." as a pruning target.
+void clearRetiredNames(const fs::path &directory, const std::set<std::string> &names) {
+  for (const auto &path : Atomic::listTemporaryWriteFiles(directory)) {
+    const auto name = path.filename().string();
+    auto pos = name.find(".tmp.");
+    if (pos == std::string::npos || !names.contains(name.substr(0, pos))) continue;
+    do {
+      pos += 5;
+      for (unsigned part = 0; part < 3; ++part) {
+        const auto next = name.find_first_not_of("0123456789", pos);
+        if (next == pos || pos >= name.size() || (part < 2 &&
+            (next == std::string::npos || name[next] != '.'))) {
+          pos = std::string::npos;
+          break;
+        }
+        pos = next == std::string::npos ? name.size() : next + (part < 2 ? 1 : 0);
+      }
+    } while (pos < name.size() && name.compare(pos, 5, ".tmp.") == 0);
+    if (pos != name.size()) continue;
+    checkPath(path, false);
+    Atomic::removeDurable(path);
   }
-  const std::string digits =
-      name.substr(prefix.size(), name.size() - prefix.size() - suffix.size());
-  return digits.size() <= 20 &&
-         digits.find_first_not_of("0123456789") == std::string::npos &&
-         (digits.size() == 1 || digits.front() != '0');
+}
+
+void clearPruningTemps(const NodeDataDirectoryConfig &dir) {
+  clearRetiredNames(dir.historyPruningDirectoryPath(),
+                    {dir.historyPruningManifestPath().filename().string(),
+                     dir.pruningJournalPath().filename().string()});
+}
+
+void checkSnapshotPaths(const NodeDataDirectoryConfig &dir) {
+  checkPath(dir.checkpointSnapshotsDirectoryPath(), true);
+  checkPath(dir.checkpointsDirectoryPath(), true);
+  checkPath(dir.runtimeDirectoryPath(), true);
+  checkPath(dir.fastSyncSnapshotsDirectoryPath(), true);
+}
+
+std::uint64_t checkedCount(std::uint64_t previous, std::size_t count) {
+  if (count > UINT64_MAX - previous)
+    throw std::overflow_error("Pruning counter overflow.");
+  return previous + count;
+}
+
+void mergeSnapshotHeights(PruningManifestV2 &manifest,
+                          const std::vector<std::uint64_t> &heights) {
+  auto &ranges = manifest.snapshotRanges;
+  for (const auto h : heights) ranges.emplace_back(h, h);
+  std::sort(ranges.begin(), ranges.end());
+  std::size_t used = 0;
+  for (const auto &[first, last] : ranges) {
+    if (used > 0 && (first <= ranges[used - 1].second ||
+        first - ranges[used - 1].second == manifest.checkpointInterval)) {
+      ranges[used - 1].second = std::max(ranges[used - 1].second, last);
+    } else {
+      ranges[used++] = {first, last};
+    }
+  }
+  ranges.resize(used);
 }
 
 std::vector<std::uint64_t>
@@ -140,6 +223,16 @@ crypto::Hash256 PruningJournal::planIdFor(
   writer.writeUInt64(manifest.prunedCheckpointSnapshots);
   writer.writeUInt64(manifest.prunedLegacySnapshots);
   writer.writeInt64(manifest.updatedAt);
+  if (!manifest.legacy) {
+    writer.writeHash(manifest.tipHash);
+    serialization::writeOptionalHash(writer, manifest.previousPublication);
+    writer.writeUInt64(manifest.checkpointInterval);
+    writer.writeUInt64(manifest.snapshotRanges.size());
+    for (const auto &[first, last] : manifest.snapshotRanges) {
+      writer.writeUInt64(first);
+      writer.writeUInt64(last);
+    }
+  }
   return crypto::taggedHash("HISTORY/PRUNING-PLAN", writer.bytes());
 }
 
@@ -154,12 +247,15 @@ std::string PruningJournal::toFileContents() const {
   for (const auto &[key, value] : manifest.fields()) {
     fields.emplace_back("manifest." + key, value);
   }
-  return serialization::KeyValueFileCodec::serialize(kJournalSchema, fields);
+  return serialization::KeyValueFileCodec::serialize(
+      manifest.legacy ? kLegacyJournalSchema : kJournalSchema, fields);
 }
 
 PruningJournal PruningJournal::fromFileContents(const std::string &contents) {
   const serialization::KeyValueFileDocument document =
-      serialization::KeyValueFileCodec::parse(contents, kJournalSchema);
+      serialization::KeyValueFileCodec::parse(
+          contents, contents.starts_with(kLegacyJournalSchema) ? kLegacyJournalSchema
+                                                              : kJournalSchema);
   const std::map<std::string, std::string> &fields = document.fields();
   PruningJournal journal;
   journal.planId = document.requireHash("planId");
@@ -175,6 +271,8 @@ PruningJournal PruningJournal::fromFileContents(const std::string &contents) {
     if (!HistoryPruningEngine::isAllowedTarget(target)) {
       throw std::invalid_argument("Pruning journal names a forbidden path.");
     }
+    if (!journal.targets.empty() && !(journal.targets.back() < target))
+      throw std::invalid_argument("Unordered or duplicate pruning target.");
     journal.targets.push_back(target);
   }
   journal.manifest = PruningManifestV2::fromFields(fields, "manifest.");
@@ -199,8 +297,13 @@ void removeTarget(const NodeDataDirectoryConfig &directory,
   if (!HistoryPruningEngine::isAllowedTarget(relative)) {
     throw std::runtime_error("Refusing to remove a non-allow-listed path.");
   }
-  const std::filesystem::path path = directory.rootPath() / relative;
-  storage::AtomicFile::removeDurable(path);
+  const auto path = directory.rootPath() / relative;
+  checkPath(path.parent_path().parent_path(), true);
+  checkPath(path.parent_path(), true);
+  checkPath(path, false);
+  // On POSIX the process may have died after unlink but before the
+  // directory barrier. An absent name still requires that barrier.
+  if (!Atomic::removeDurable(path)) Atomic::syncParent(path);
 }
 
 void commitManifest(const NodeDataDirectoryConfig &directory,
@@ -245,15 +348,22 @@ struct PlannedRun {
 
 PlannedRun planRun(const NodeDataDirectoryConfig &directory,
                    const config::GenesisConfig &genesisConfig,
-                   const PruningOptions &options, std::int64_t now) {
+                   const PruningOptions &options, std::int64_t now,
+                   const PruningJournal *prepared = nullptr) {
   PlannedRun planned;
+  checkPruningPaths(directory);
+  checkSnapshotPaths(directory);
   if (!StorageMigration::supportsHistoryLayout(directory)) {
     planned.result = rejectedRun("storage schema is missing or unsupported");
     return planned;
   }
   const NodeDataDirectoryReadResult runtime =
       NodeDataDirectory::loadManifest(directory);
-  if (!runtime.loaded() ||
+  const auto &network = genesisConfig.networkParameters();
+  if (!runtime.loaded() || !genesisConfig.isValid() ||
+      runtime.manifest().chainId() != network.chainId() ||
+      runtime.manifest().networkName() != network.networkName() ||
+      runtime.manifest().protocolVersion() != network.protocolVersion() ||
       runtime.manifest().genesisConfigId() != genesisConfig.deterministicId()) {
     planned.result =
         rejectedRun("data directory manifest is missing or for another genesis");
@@ -273,15 +383,34 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
   inputs.checkpointSnapshotHeights = store.snapshotHeights();
   inputs.legacyFastSyncSnapshotHeights = legacySnapshotHeights(directory);
 
-  // Only the base candidate is re-verified: newest checkpoint past the
-  // confirmation depth whose snapshot, id and QC check out.
-  const std::vector<std::uint64_t> checkpoints = store.checkpointHeights();
-  for (auto it = checkpoints.rbegin(); it != checkpoints.rend(); ++it) {
-    if (*it + parameters.checkpointConfirmationBlocks() > tip) {
-      continue;
+  inputs.installedCheckpointHeight = runtime.manifest().checkpointHeight();
+  if (fs::exists(directory.pruningManifestPath())) {
+    const auto legacy = NodePruningManifest::fromFileContents(
+        Atomic::readTextFile(directory.pruningManifestPath()));
+    inputs.protectedLegacySnapshot = legacy.snapshotBoundaryHeight();
+  }
+  // Restore the original inventory for interrupted unlinks. No target
+  // grants permission by itself. Recompute the release set from the
+  // complete inventory and the verified material still on disk.
+  if (prepared) {
+    for (const auto &target : prepared->targets) {
+      if (const auto h = HistoryStore::parseNumberedFileName(target, ".snapshot"))
+        inputs.checkpointSnapshotHeights.push_back(*h);
+      else
+        inputs.legacyFastSyncSnapshotHeights.push_back(
+            HistoryStore::parseNumberedFileName(target, ".fastsnap").value());
     }
-    if (CheckpointService::verifyStored(directory, genesisConfig, *it)
-            .isAccepted()) {
+    for (auto *values : {&inputs.checkpointSnapshotHeights,
+                         &inputs.legacyFastSyncSnapshotHeights}) {
+      std::sort(values->begin(), values->end());
+      values->erase(std::unique(values->begin(), values->end()), values->end());
+    }
+  }
+  const auto checkpoints = store.checkpointHeights();
+  for (auto it = inputs.checkpointSnapshotHeights.rbegin();
+       it != inputs.checkpointSnapshotHeights.rend(); ++it) {
+    if (*it > tip || tip - *it < parameters.checkpointConfirmationBlocks()) continue;
+    if (CheckpointService::verifyStored(directory, genesisConfig, *it).isAccepted()) {
       inputs.verifiedCheckpointHeights.push_back(*it);
       break;
     }
@@ -304,7 +433,7 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
       }
     } catch (const std::exception &) {
       // Unknown governance state forbids body pruning below the snapshot.
-      inputs.earliestOpenGovernanceHeight = checkpoints.back();
+      inputs.earliestOpenGovernanceHeight = 0;
     }
   }
 
@@ -316,33 +445,45 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
   for (const std::uint64_t height : plan.legacySnapshotsToPrune) {
     planned.targets.push_back(relativeLegacySnapshot(height));
   }
-  // Block bodies are removed only when every rule and the runtime allow it.
-  if (plan.blockBodyPruningAllowed) {
-    for (const auto &entry :
-         std::filesystem::directory_iterator(directory.blocksDirectoryPath())) {
-      const std::string name = entry.path().filename().string();
-      const std::size_t separator = name.find('_', 6);
-      if (name.rfind("block_", 0) != 0 || separator == std::string::npos) {
+  // The production engine never constructs a body deletion, even if a
+  // simulated policy could satisfy the future 3.17 retention floors.
+  if (plan.blockBodyPruningAllowed || planned.targets.size() > kMaxJournalTargets)
+    throw std::runtime_error("Unsupported pruning plan.");
+  std::sort(planned.targets.begin(), planned.targets.end());
+  if (!plan.checkpointSnapshotsToPrune.empty()) {
+    if (!plan.baseCheckpointHeight)
+      throw std::runtime_error("Snapshot pruning requires a confirmed checkpoint.");
+    for (const auto height : inputs.checkpointSnapshotHeights) {
+      if (height > tip || !parameters.isCheckpointHeight(height) ||
+          !std::binary_search(checkpoints.begin(), checkpoints.end(), height))
+        throw std::runtime_error("Snapshot lacks a scheduled finalized checkpoint.");
+      const bool released = std::binary_search(plan.checkpointSnapshotsToPrune.begin(),
+                                              plan.checkpointSnapshotsToPrune.end(), height);
+      if (released && prepared && !fs::exists(fs::symlink_status(store.snapshotPath(height))))
         continue;
-      }
-      const auto height = HistoryStore::parseNumberedFileName(
-          std::filesystem::path(name.substr(6, separator - 6) + ".nodo"),
-          ".nodo");
-      if (height && *height > 0 && *height < plan.blockBodySafeBelowHeight) {
-        planned.targets.push_back(std::filesystem::path("blocks") / name);
-      }
+      const auto verified = CheckpointService::verifyStored(directory, genesisConfig, height);
+      if (!verified.isAccepted())
+        throw std::runtime_error("Checkpoint needed for pruning failed verification: " +
+                                 verified.reason());
+      if (height <= inputs.installedCheckpointHeight) continue;
+      const auto block = FinalizedBlockArtifactCodec::readBlockFile(
+          FinalizedBlockStore::blockFilePath(directory, height));
+      const auto checkpoint = store.loadCheckpoint(height);
+      if (!checkpoint || block.index() != height || block.hash() != checkpoint->fields().blockHash ||
+          block.stateRoot() != checkpoint->fields().stateRoot)
+        throw std::runtime_error("Checkpoint does not match its local finalized block.");
     }
   }
-  std::sort(planned.targets.begin(), planned.targets.end());
-
-  std::optional<PruningManifestV2> previous;
-  try {
-    previous = HistoryPruningEngine::loadManifest(directory);
-  } catch (const std::exception &error) {
-    planned.result = rejectedRun(std::string("pruning manifest is corrupt: ") +
-                                 error.what());
-    return planned;
+  if (!plan.legacySnapshotsToPrune.empty()) {
+    const FastSyncSnapshotStore cache(directory.fastSyncSnapshotsDirectoryPath());
+    const auto newest = cache.loadLatest();
+    if (!newest || newest->blockHeight() != inputs.legacyFastSyncSnapshotHeights.back() ||
+        newest->blockHeight() > tip || newest->genesisConfigId() != genesisConfig.deterministicId() ||
+        !newest->verifiesProtocolStateRoot())
+      throw std::runtime_error("Refusing to remove snapshots without a valid fast-sync cache.");
   }
+
+  const auto previous = HistoryPruningEngine::loadManifest(directory);
   PruningManifestV2 &manifest = planned.manifest;
   manifest.mode = options.mode;
   manifest.chainId = runtime.manifest().chainId();
@@ -359,26 +500,23 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
   manifest.retainedCheckpointSnapshots =
       std::max(options.retainedCheckpointSnapshots,
                parameters.minimumRetainedCheckpointSnapshots());
-  manifest.lastPrunedHeight = previous ? previous->lastPrunedHeight : 0;
-  manifest.prunedBlockBodies = previous ? previous->prunedBlockBodies : 0;
-  manifest.prunedCheckpointSnapshots =
-      (previous ? previous->prunedCheckpointSnapshots : 0) +
-      plan.checkpointSnapshotsToPrune.size();
-  manifest.prunedLegacySnapshots =
-      (previous ? previous->prunedLegacySnapshots : 0) +
-      plan.legacySnapshotsToPrune.size();
-  if (plan.blockBodyPruningAllowed) {
-    const std::size_t bodies = std::count_if(
-        planned.targets.begin(), planned.targets.end(),
-        [](const std::filesystem::path &p) {
-          return p.begin() != p.end() && *p.begin() == "blocks";
-        });
-    manifest.prunedBlockBodies += bodies;
-    manifest.lastPrunedHeight =
-        std::max(manifest.lastPrunedHeight, plan.blockBodySafeBelowHeight);
+  manifest.prunedCheckpointSnapshots = checkedCount(
+      previous ? previous->prunedCheckpointSnapshots : 0, plan.checkpointSnapshotsToPrune.size());
+  manifest.prunedLegacySnapshots = checkedCount(
+      previous ? previous->prunedLegacySnapshots : 0, plan.legacySnapshotsToPrune.size());
+  manifest.legacy = prepared && prepared->manifest.legacy;
+  if (!manifest.legacy) {
+    manifest.tipHash = runtime.manifest().latestBlockHash();
+    manifest.checkpointInterval = parameters.checkpointIntervalBlocks();
+    if (previous) {
+      manifest.previousPublication = crypto::sha256(previous->toFileContents());
+      manifest.snapshotRanges = previous->snapshotRanges;
+    }
+    mergeSnapshotHeights(manifest, plan.checkpointSnapshotsToPrune);
   }
   manifest.updatedAt = now;
   manifest.lastPlanId = PruningJournal::planIdFor(planned.targets, manifest);
+  if (!manifest.isValid()) throw std::runtime_error("Proposed retention manifest is invalid.");
   planned.result.status = PruningRunStatus::DRY_RUN;
   planned.result.manifest = manifest;
   for (const auto &target : planned.targets) {
@@ -389,17 +527,50 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
 
 } // namespace
 
+bool PruningManifestV2::includesPrunedSnapshot(std::uint64_t height) const {
+  if (!checkpointInterval || !height || height % checkpointInterval) return false;
+  const auto it = std::lower_bound(snapshotRanges.begin(), snapshotRanges.end(), height,
+      [](const auto &range, auto key) { return range.second < key; });
+  return it != snapshotRanges.end() && it->first <= height;
+}
+
 bool PruningManifestV2::isValid() const {
-  return utils::isSafeIdentifier(chainId, 128, "_-.:") &&
-         !genesisConfigId.isZero() &&
-         lastCheckpointHeight <= lastFinalizedHeight &&
-         lastPrunedHeight <= lastFinalizedHeight + 1 &&
-         (lastPrunedHeight == 0 || lastCheckpointHeight > 0) && updatedAt > 0;
+  const bool archiveDefault = legacy && mode == NodeStorageMode::ARCHIVE &&
+      !retentionBlocks && !retainedCheckpointSnapshots && !prunedCheckpointSnapshots &&
+      !prunedLegacySnapshots && !lastPlanId && !lastCheckpointHeight;
+  if (!utils::isSafeIdentifier(chainId, 128, "_-.:") || genesisConfigId.isZero() ||
+      mode > NodeStorageMode::LIGHT || updatedAt <= 0 ||
+      lastFinalizedHeight == UINT64_MAX || lastCheckpointHeight > lastFinalizedHeight ||
+      (lastCheckpointHeight != 0) != lastCheckpointId.has_value() ||
+      (lastCheckpointId && lastCheckpointId->isZero()) ||
+      lastPrunedHeight || prunedBlockBodies ||
+      (!archiveDefault && (!lastPlanId || lastPlanId->isZero() || !retentionBlocks ||
+       retainedCheckpointSnapshots < config::HistoryParameters::kMinRetainedCheckpointSnapshots)))
+    return false;
+  if (legacy)
+    return !checkpointInterval && snapshotRanges.empty() &&
+           tipHash.isZero() && !previousPublication;
+  if (!checkpointInterval || lastCheckpointHeight % checkpointInterval ||
+      tipHash.isZero() || (previousPublication && previousPublication->isZero()) ||
+      snapshotRanges.size() > kMaxJournalTargets) return false;
+  std::uint64_t previous = 0;
+  auto remaining = prunedCheckpointSnapshots;
+  for (const auto &[first, last] : snapshotRanges) {
+    if (!first || first > last || last > lastCheckpointHeight ||
+        first % checkpointInterval || last % checkpointInterval ||
+        (previous && (first <= previous || first - previous <= checkpointInterval)))
+      return false;
+    const auto count = 1 + (last - first) / checkpointInterval;
+    if (count > remaining) return false;
+    remaining -= count;
+    previous = last;
+  }
+  return true;
 }
 
 std::vector<std::pair<std::string, std::string>>
 PruningManifestV2::fields() const {
-  return {
+  std::vector<std::pair<std::string, std::string>> result{
       {"mode", nodeStorageModeToString(mode)},
       {"chainId", chainId},
       {"genesisConfigId", genesisConfigId.toHex()},
@@ -416,6 +587,21 @@ PruningManifestV2::fields() const {
       {"lastPlanId", orNone(lastPlanId)},
       {"updatedAt", std::to_string(updatedAt)},
   };
+  if (!legacy) {
+    result.emplace_back("tipHash", tipHash.toHex());
+    result.emplace_back("previousPublication", orNone(previousPublication));
+    result.emplace_back("checkpointInterval", std::to_string(checkpointInterval));
+    result.emplace_back("snapshotRuns", std::to_string(snapshotRanges.size()));
+    std::size_t index = 0;
+    for (const auto &[first, last] : snapshotRanges) {
+      const auto prefix = "run." + std::to_string(index++);
+      result.emplace_back(prefix + ".first", std::to_string(first));
+      result.emplace_back(prefix + ".last", std::to_string(last));
+    }
+    const auto body = serialization::KeyValueFileCodec::serialize(SCHEMA, result);
+    result.emplace_back("checksum", crypto::taggedHash("HISTORY/RETENTION", body).toHex());
+  }
+  return result;
 }
 
 PruningManifestV2
@@ -453,6 +639,22 @@ PruningManifestV2::fromFields(const std::map<std::string, std::string> &fields,
       parseU64(fields, prefix + "prunedLegacySnapshots");
   manifest.lastPlanId = fromNone(field("lastPlanId"), "lastPlanId");
   manifest.updatedAt = parseI64(fields, prefix + "updatedAt");
+  manifest.legacy = !fields.contains(prefix + "tipHash");
+  if (!manifest.legacy) {
+    manifest.tipHash = crypto::Hash256::parseHex(field("tipHash"), "tipHash");
+    manifest.previousPublication = fromNone(field("previousPublication"), "previousPublication");
+    manifest.checkpointInterval = parseU64(fields, prefix + "checkpointInterval");
+    const auto count = parseU64(fields, prefix + "snapshotRuns");
+    if (count > kMaxJournalTargets || count > fields.size() / 2)
+      throw std::invalid_argument("Too many pruning ranges.");
+    for (std::uint64_t i = 0; i < count; ++i) {
+      const auto key = prefix + "run." + std::to_string(i);
+      manifest.snapshotRanges.emplace_back(parseU64(fields, key + ".first"),
+                                           parseU64(fields, key + ".last"));
+    }
+    if (field("checksum") != manifest.fields().back().second)
+      throw std::invalid_argument("Pruning manifest checksum mismatch.");
+  }
   if (!manifest.isValid()) {
     throw std::invalid_argument("Pruning manifest is inconsistent.");
   }
@@ -463,13 +665,14 @@ std::string PruningManifestV2::toFileContents() const {
   if (!isValid()) {
     throw std::logic_error("Refusing to write an invalid pruning manifest.");
   }
-  return serialization::KeyValueFileCodec::serialize(SCHEMA, fields());
+  return serialization::KeyValueFileCodec::serialize(legacy ? LEGACY_SCHEMA : SCHEMA, fields());
 }
 
 PruningManifestV2
 PruningManifestV2::fromFileContents(const std::string &contents) {
   const serialization::KeyValueFileDocument document =
-      serialization::KeyValueFileCodec::parse(contents, SCHEMA);
+      serialization::KeyValueFileCodec::parse(
+          contents, contents.starts_with(LEGACY_SCHEMA) ? LEGACY_SCHEMA : SCHEMA);
   std::set<std::string> allowed;
   PruningManifestV2 manifest = fromFields(document.fields(), "");
   for (const auto &[key, value] : manifest.fields()) {
@@ -531,36 +734,49 @@ bool HistoryPruningEngine::isAllowedTarget(const std::filesystem::path &relative
     }
     parts.push_back(text);
   }
-  if (parts.size() == 3 && parts[0] == "history" && parts[1] == "snapshots") {
-    return isNumbered(parts[2], "", ".snapshot");
-  }
-  if (parts.size() == 3 && parts[0] == "runtime" &&
-      parts[1] == "fast_sync_snapshots") {
-    return isNumbered(parts[2], "", ".fastsnap");
-  }
-  if (parts.size() == 2 && parts[0] == "blocks") {
-    // block_<height>_<64 hex>.nodo
-    const std::string &name = parts[1];
-    const std::size_t separator = name.find('_', 6);
-    if (name.rfind("block_", 0) != 0 || separator == std::string::npos ||
-        name.size() != separator + 1 + 64 + 5 ||
-        name.compare(name.size() - 5, 5, ".nodo") != 0) {
-      return false;
-    }
-    return isNumbered(name.substr(0, separator), "block_", "") &&
-           crypto::Hash256::isCanonicalHex(name.substr(separator + 1, 64));
-  }
+  if (parts.size() != 3) return false;
+  if (parts[0] == "history" && parts[1] == "snapshots")
+    return HistoryStore::parseNumberedFileName(relative, ".snapshot").value_or(0) > 0;
+  if (parts[0] == "runtime" && parts[1] == "fast_sync_snapshots")
+    return HistoryStore::parseNumberedFileName(relative, ".fastsnap").value_or(0) > 0;
   return false;
 }
 
 std::optional<PruningManifestV2>
 HistoryPruningEngine::loadManifest(const NodeDataDirectoryConfig &directory) {
+  checkPruningPaths(directory);
   const auto path = directory.historyPruningManifestPath();
-  if (!std::filesystem::exists(path)) {
-    return std::nullopt;
+  if (!fs::exists(path)) return std::nullopt;
+  const auto manifest = PruningManifestV2::fromFileContents(Atomic::readTextFile(path));
+  const auto runtime = NodeDataDirectory::loadManifest(directory);
+  if (!runtime.loaded()) throw std::runtime_error("Cannot validate pruning manifest identity.");
+  const auto &tip = runtime.manifest();
+  const auto network = config::HistoryParameters::forNetwork(tip.networkName());
+  if (manifest.chainId != tip.chainId() || manifest.genesisConfigId != tip.genesisConfigId() ||
+      manifest.lastFinalizedHeight > tip.latestBlockHeight() ||
+      (!manifest.legacy && manifest.lastFinalizedHeight == tip.latestBlockHeight() &&
+       manifest.tipHash != tip.latestBlockHash()) ||
+      (!(manifest.legacy && !manifest.lastPlanId) &&
+       (manifest.retentionBlocks < network.minimumPruningRetentionBlocks() ||
+        manifest.retainedCheckpointSnapshots < network.minimumRetainedCheckpointSnapshots())) ||
+      (!manifest.legacy && manifest.checkpointInterval != network.checkpointIntervalBlocks()) ||
+      (manifest.lastCheckpointHeight &&
+       !network.isCheckpointHeight(manifest.lastCheckpointHeight)))
+    throw std::runtime_error("Pruning manifest disagrees with the local chain or retention floors.");
+  return manifest;
+}
+
+bool HistoryPruningEngine::snapshotPruned(const NodeDataDirectoryConfig &directory,
+                                          std::uint64_t height) {
+  const auto pending = directory.pruningJournalPath();
+  const auto manifest = loadManifest(directory);
+  if (fs::exists(pending)) {
+    const auto journal = PruningJournal::fromFileContents(Atomic::readTextFile(pending));
+    if (!manifest || manifest->lastPlanId != journal.planId)
+      throw std::runtime_error("Pending pruning recovery.");
   }
-  return PruningManifestV2::fromFileContents(
-      storage::AtomicFile::readTextFile(path));
+  return manifest && manifest->includesPrunedSnapshot(height) &&
+         !fs::exists(fs::symlink_status(HistoryStore(directory).snapshotPath(height)));
 }
 
 bool HistoryPruningEngine::shouldRunAutomatically(
@@ -573,45 +789,112 @@ bool HistoryPruningEngine::shouldRunAutomatically(
                                        parameters.checkpointConfirmationBlocks());
 }
 
+namespace {
+
+void requireSettledFinalization(const NodeDataDirectoryConfig &dir) {
+  if (fs::exists(fs::symlink_status(FinalizedBlockStore::commitJournalPath(dir))))
+    throw std::runtime_error("Recover pending finalization before changing retention.");
+}
+
+PruningRecoveryResult quarantine(const fs::path &path, const std::string &bytes,
+                                  const std::string &reason) {
+  const auto suffix = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  Atomic::writeTextFile(path.parent_path() / ("journal.quarantined." + std::to_string(suffix)),
+                        bytes);
+  Atomic::removeDurable(path);
+  return {PruningRecoveryStatus::QUARANTINED, "pruning journal rejected: " + reason, 0};
+}
+
+} // namespace
+
 PruningRecoveryResult
 HistoryPruningEngine::recover(const NodeDataDirectoryConfig &directory) {
-  PruningRecoveryResult result;
-  const std::filesystem::path journalPath = directory.pruningJournalPath();
-  if (!std::filesystem::exists(journalPath)) {
-    return result;
+  const storage::HistoryWriteLock lock(directory.rootPath());
+  requireSettledFinalization(directory);
+  checkPruningPaths(directory);
+  if (!fs::exists(directory.pruningJournalPath())) {
+    clearPruningTemps(directory);
+    return {};
   }
-  // A sharing violation or other read error must leave valid recovery
-  // instructions in place. Only malformed bytes warrant quarantine.
-  const auto bytes = storage::AtomicFile::readTextFile(journalPath);
+  const auto runtime = NodeDataDirectory::loadManifest(directory);
+  if (!runtime.loaded()) throw std::runtime_error("Missing runtime manifest for pruning.");
+  const auto genesis = RuntimeStartupService::resolveGenesis(
+      runtime.manifest().networkName(), directory.rootPath(), {});
+  if (!genesis.found()) throw std::runtime_error(genesis.reason());
+  return recoverUnderLock(directory, genesis.genesis());
+}
+
+PruningRecoveryResult HistoryPruningEngine::recover(
+    const NodeDataDirectoryConfig &directory, const config::GenesisConfig &genesisConfig) {
+  const storage::HistoryWriteLock lock(directory.rootPath());
+  requireSettledFinalization(directory);
+  return recoverUnderLock(directory, genesisConfig);
+}
+
+PruningRecoveryResult HistoryPruningEngine::recoverUnderLock(
+    const NodeDataDirectoryConfig &directory, const config::GenesisConfig &genesisConfig) {
+  checkPruningPaths(directory);
+  const auto path = directory.pruningJournalPath();
+  if (!fs::exists(path)) {
+    clearPruningTemps(directory);
+    return {};
+  }
+  const auto runtime = NodeDataDirectory::loadManifest(directory);
+  if (!runtime.loaded() || !genesisConfig.isValid() ||
+      runtime.manifest().genesisConfigId() != genesisConfig.deterministicId())
+    throw std::runtime_error("Pruning recovery needs a matching local genesis.");
+
+  // A blocked read, a missing proof or a failed durability barrier can be
+  // retried. Only malformed bytes or a proven conflict warrant quarantine.
+  const auto bytes = Atomic::readTextFile(path);
   PruningJournal journal;
   try {
     journal = PruningJournal::fromFileContents(bytes);
-  } catch (const std::exception &error) {
-    // Never act on a journal we cannot fully trust: keep it for inspection.
-    const auto quarantine =
-        journalPath.parent_path() /
-        ("journal.quarantined." +
-         std::to_string(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                            std::chrono::system_clock::now().time_since_epoch())
-                            .count()));
-    storage::AtomicFile::writeTextFile(quarantine, bytes);
-    storage::AtomicFile::removeDurable(journalPath);
-    result.status = PruningRecoveryStatus::QUARANTINED;
-    result.reason = std::string("pruning journal rejected: ") + error.what();
-    utils::log(utils::LogLevel::ERR, "HistoryPruningEngine")
-        << result.reason << std::endl;
-    return result;
+  } catch (const std::logic_error &error) {
+    return quarantine(path, bytes, error.what());
   }
+  const auto &m = journal.manifest;
+  const auto &tip = runtime.manifest();
+  if (tip.chainId() != m.chainId || m.genesisConfigId != tip.genesisConfigId() ||
+      m.lastFinalizedHeight != tip.latestBlockHeight() ||
+      (!m.legacy && m.tipHash != tip.latestBlockHash()))
+    return quarantine(path, bytes, "chain identity or finalized tip changed");
+  const auto previous = loadManifest(directory);
+  if (previous && previous->toFileContents() == m.toFileContents()) {
+    // The publication rename succeeded. Never repeat a deletion on a file
+    // restored since that publication.
+    Atomic::syncParent(directory.historyPruningManifestPath());
+    clearPruningTemps(directory);
+    Atomic::removeDurable(path);
+    return {PruningRecoveryStatus::RECOVERED, "retired committed pruning journal", 0};
+  }
+  std::optional<crypto::Hash256> predecessor;
+  if (previous) predecessor = crypto::sha256(previous->toFileContents());
+  if ((!m.legacy && predecessor != m.previousPublication) ||
+      (m.legacy && previous && !previous->legacy))
+    return quarantine(path, bytes, "stale pruning publication");
+
+  PruningOptions options;
+  options.mode = m.mode;
+  options.retentionBlocks = m.retentionBlocks;
+  options.retainedCheckpointSnapshots = m.retainedCheckpointSnapshots;
+  const auto recomputed = planRun(directory, genesisConfig, options, m.updatedAt, &journal);
+  if (!recomputed.result.success()) throw std::runtime_error(recomputed.result.reason);
+  if (recomputed.targets != journal.targets || recomputed.manifest.toFileContents() != m.toFileContents())
+    return quarantine(path, bytes, "release set disagrees with verified checkpoint policy");
+
+  std::map<fs::path, std::set<std::string>> retired;
   for (const auto &target : journal.targets) {
     removeTarget(directory, target);
-    ++result.completedDeletes;
+    retired[directory.rootPath() / target.parent_path()].insert(target.filename().string());
   }
-  commitManifest(directory, journal.manifest);
-  storage::AtomicFile::removeDurable(journalPath);
-  result.status = PruningRecoveryStatus::RECOVERED;
-  result.reason = "rolled interrupted pruning run " + journal.planId.toHex() +
-                  " forward";
-  return result;
+  for (const auto &[folder, names] : retired) clearRetiredNames(folder, names);
+  clearPruningTemps(directory);
+  commitManifest(directory, m);
+  Atomic::removeDurable(path);
+  return {PruningRecoveryStatus::RECOVERED, "recovered pruning plan " + journal.planId.toHex(),
+          journal.targets.size()};
 }
 
 PruningRunResult
@@ -633,12 +916,26 @@ PruningRunResult HistoryPruningEngine::run(const NodeDataDirectoryConfig &direct
                                            const config::GenesisConfig &genesisConfig,
                                            const PruningOptions &options,
                                            std::int64_t now) {
+  try {
+    if (options.dryRun) return planRun(directory, genesisConfig, options, now).result;
+    const storage::HistoryWriteLock lock(directory.rootPath());
+    requireSettledFinalization(directory);
+    return runUnderLock(directory, genesisConfig, options, now);
+  } catch (const std::exception &error) {
+    return rejectedRun(error.what());
+  }
+}
+
+PruningRunResult HistoryPruningEngine::runUnderLock(
+    const NodeDataDirectoryConfig &directory, const config::GenesisConfig &genesisConfig,
+    const PruningOptions &options, std::int64_t now) {
   if (now <= 0) {
     return rejectedRun("pruning timestamp must be positive");
   }
   bool recovered = false;
   try {
-    const PruningRecoveryResult recovery = recover(directory);
+    if (options.dryRun) return planRun(directory, genesisConfig, options, now).result;
+    const auto recovery = recoverUnderLock(directory, genesisConfig);
     if (recovery.status == PruningRecoveryStatus::QUARANTINED) {
       return rejectedRun(recovery.reason);
     }
@@ -646,21 +943,31 @@ PruningRunResult HistoryPruningEngine::run(const NodeDataDirectoryConfig &direct
 
     PlannedRun planned = planRun(directory, genesisConfig, options, now);
     planned.result.recoveredInterruptedRun = recovered;
-    if (planned.result.status == PruningRunStatus::REJECTED || options.dryRun) {
-      return planned.result;
-    }
+    if (!planned.result.success()) return planned.result;
+    // Maintenance can be retried after recovery has already published
+    // this exact run. Do not replace the committed plan or double-count.
     if (planned.targets.empty()) {
-      commitManifest(directory, planned.manifest);
-      planned.result.status = PruningRunStatus::NOOP;
-      planned.result.reason = "pruning policy recorded; nothing is eligible";
-      return planned.result;
+      const auto current = loadManifest(directory);
+      const auto &next = planned.manifest;
+      if (current && !current->legacy && current->tipHash == next.tipHash &&
+          current->lastFinalizedHeight == next.lastFinalizedHeight &&
+          current->lastCheckpointId == next.lastCheckpointId &&
+          current->mode == next.mode && current->retentionBlocks == next.retentionBlocks &&
+          current->retainedCheckpointSnapshots == next.retainedCheckpointSnapshots) {
+        planned.result.manifest = current;
+        planned.result.status = PruningRunStatus::NOOP;
+        planned.result.reason = "retention policy already published";
+        return planned.result;
+      }
     }
-
+    // A mode-only change publishes a new lookup range even when no
+    // snapshot files are released. It follows the same recovery protocol.
     // PREPARE
     const PruningJournal journal{*planned.manifest.lastPlanId, planned.targets,
                                   planned.manifest};
-    storage::AtomicFile::writeTextFile(directory.pruningJournalPath(),
-                                       journal.toFileContents());
+    const auto prepared = journal.toFileContents();
+    (void)PruningJournal::fromFileContents(prepared);
+    Atomic::writeTextFile(directory.pruningJournalPath(), prepared);
     if (options.crashPoint == PruningCrashPoint::AFTER_PREPARE) {
       throw std::runtime_error("simulated crash after PREPARE");
     }
@@ -678,7 +985,16 @@ PruningRunResult HistoryPruningEngine::run(const NodeDataDirectoryConfig &direct
     }
     // COMMIT
     commitManifest(directory, planned.manifest);
-    storage::AtomicFile::removeDurable(directory.pruningJournalPath());
+    if (options.crashPoint == PruningCrashPoint::AFTER_COMMIT)
+      throw std::runtime_error("simulated crash after COMMIT");
+    Atomic::removeDurable(directory.pruningJournalPath());
+    if (options.crashPoint == PruningCrashPoint::AFTER_JOURNAL_REMOVAL)
+      throw std::runtime_error("simulated crash after journal removal");
+    if (planned.targets.empty()) {
+      planned.result.status = PruningRunStatus::NOOP;
+      planned.result.reason = "pruning policy recorded; nothing is eligible";
+      return planned.result;
+    }
     planned.result.status = PruningRunStatus::APPLIED;
     planned.result.reason = "removed " +
                             std::to_string(planned.targets.size()) +

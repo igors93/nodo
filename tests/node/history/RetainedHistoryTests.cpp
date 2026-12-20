@@ -1,0 +1,265 @@
+#include "../../common/ConsensusPhaseTestFixtures.hpp"
+#include "../../common/TestFramework.hpp"
+
+#include "crypto/Bls12381SignatureProvider.hpp"
+#include "node/FinalizedBlockStore.hpp"
+#include "node/RuntimeStateLoader.hpp"
+#include "node/consensus/DurableVote.hpp"
+#include "node/history/CheckpointService.hpp"
+#include "node/history/RetainedHistory.hpp"
+#include "storage/AtomicFile.hpp"
+#include "storage/HistoryWriteLock.hpp"
+#include "storage/PersistentChainStore.hpp"
+
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+#include <vector>
+
+namespace {
+namespace fs = std::filesystem;
+using namespace nodo;
+using namespace nodo::node;
+using storage::AtomicFile;
+using test::require;
+using Status = HistoryLookupStatus;
+constexpr std::int64_t start = 1910000000;
+
+struct Fixture {
+  const fs::path root = fs::temp_directory_path() /
+      ("nodo-retained-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  const NodeDataDirectoryConfig dir{root};
+  const crypto::KeyPair validator =
+      crypto::KeyPair::createDeterministicBls12381KeyPair("retention-validator");
+  const crypto::KeyPair user = test::consensusTestUserKey("retention-user");
+  const config::GenesisConfig genesis{
+      config::NetworkParameters::developmentLocal(), start,
+      {config::BootstrapValidatorConfig(validator, 1, 1, "v1")},
+      {test::fundedConsensusTestAccount(user)}, "retention-genesis"};
+  const p2p::PeerInfo peer{"retention-peer", "127.0.0.1:29912",
+                           genesis.networkParameters().protocolVersion(), 0, start};
+
+  Fixture() {
+    const auto init = NodeDataDirectory::initialize(dir, genesis, peer, start);
+    require(init.initialized(), init.reason());
+  }
+
+  ~Fixture() {
+    std::error_code ignored;
+    fs::remove_all(root, ignored);
+  }
+
+  RuntimeStateLoadResult load(bool full = false) const {
+    auto result = RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer, full);
+    require(result.loaded(), "Retention restart failed: " + result.reason());
+    return result;
+  }
+
+  RuntimeBlockPipelineResult produce(NodeRuntime &runtime) const {
+    const auto height = runtime.blockchain().nextHeight();
+    const auto now = start + 10 * static_cast<std::int64_t>(height);
+    test::admitConsensusTestTransfer(runtime, user, height, now - 1);
+    const crypto::Bls12381SignatureProvider provider;
+    auto result = RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
+        runtime, RuntimeBlockPipelineConfig(1, 1, 1, now), crypto::Signer(validator, provider));
+    require(result.finalized() && result.finalizedTransactionIds().size() == 1,
+            "Production failed: " + result.reason());
+    return result;
+  }
+};
+
+template <class F> void mustReject(F check, std::string_view reason) {
+  try {
+    check();
+  } catch (const std::exception &) {
+    return;
+  }
+  throw std::runtime_error(std::string(reason));
+}
+
+void interruptSnapshotRemoval(std::string_view event, const fs::path &path) {
+  if (event == "atomic.remove" && path.filename() == "8.snapshot")
+    throw std::runtime_error("interrupted after retiring the first checkpoint snapshot");
+}
+
+void run() {
+  const Fixture f;
+  const auto &dir = f.dir;
+  const HistoryStore history(dir);
+  PruningOptions normal;
+  normal.mode = NodeStorageMode::NORMAL;
+  const auto initial = HistoryPruningEngine::run(dir, f.genesis, normal, start + 1);
+  require(initial.success(), "Cannot select NORMAL: " + initial.reason);
+  std::vector<crypto::Hash256> ids, hashes;
+  {
+    auto staged = f.load().runtime();
+    const RetainedHistory before(staged.blockchain(), &dir);
+    std::vector<RuntimeBlockPipelineResult> batch;
+    // Cross three checkpoints and end beyond (not on) the confirmation boundary.
+    for (unsigned height = 1; height <= 27; ++height) {
+      batch.push_back(f.produce(staged));
+      ids.push_back(batch.back().finalizedTransactionIds().front());
+      hashes.push_back(staged.blockchain().tipHash());
+    }
+    AtomicFile::setFaultHookForTesting(interruptSnapshotRemoval);
+    const auto result = FinalizedBlockStore::persistBatch(dir, staged, batch, start + 271);
+    AtomicFile::setFaultHookForTesting(nullptr);
+    require(result.success() && result.maintenancePending(),
+            "Expected committed batch with pending maintenance: " + result.reason());
+    require(fs::exists(dir.pruningJournalPath()) &&
+                fs::exists(FinalizedBlockStore::commitJournalPath(dir)) &&
+                !fs::exists(history.snapshotPath(8)),
+            "did not reach the nested pruning transaction");
+    require(before.tipHeight() == 0 && before.blockByHash(hashes[0]).status == Status::NOT_FOUND,
+            "earlier view observed the batch");
+    mustReject([&] { (void)RetainedHistory(staged.blockchain(), &dir); },
+               "partially published retention view");
+    const storage::HistoryWriteLock lock(dir.rootPath());
+    mustReject([&] { consensus::requirePublishedTip(staged, dir); },
+               "signing allowed while recovering");
+  }
+  {
+    auto recovered = f.load();
+    const auto &runtime = recovered.runtime();
+    const auto &chain = runtime.blockchain();
+    const auto policy = HistoryPruningEngine::loadManifest(dir);
+    require(!fs::exists(dir.pruningJournalPath()) &&
+                !fs::exists(FinalizedBlockStore::commitJournalPath(dir)) &&
+                policy && policy->lastFinalizedHeight == 27 && policy->tipHash == hashes.back() &&
+                policy->prunedCheckpointSnapshots == 1 && policy->includesPrunedSnapshot(8) &&
+                !policy->prunedBlockBodies && !policy->lastPrunedHeight,
+            "nested recovery was not exactly once");
+    require(history.checkpointHeights() == std::vector<std::uint64_t>{8, 16, 24} &&
+                history.snapshotHeights() == std::vector<std::uint64_t>{16, 24} &&
+                history.contiguousSegmentCommitmentCount() == 6,
+            "checkpoint cadence, commitments or survivors differ from single-block production");
+    const RetainedHistory window(chain, &dir);
+    require(window.firstRetainedHeight() == 12 &&
+                window.blockByHeight(0).status == Status::FOUND &&
+                window.blockByHeight(28).status == Status::NOT_FOUND,
+            "bad NORMAL bounds");
+    for (std::uint64_t h = 1; h <= 27; ++h) {
+      const auto expected = h < 12 ? Status::PRUNED : Status::FOUND;
+      require(window.blockByHeight(h).status == expected &&
+                  window.blockByHash(hashes[h - 1]).status == expected &&
+                  window.recordById(ids[h - 1]).status == expected,
+              "height, hash and record windows diverged");
+      const auto block = chain.blockByHash(hashes[h - 1]);
+      const auto qc = runtime.finalizationRegistry().findRecordForHeight(h);
+      require(fs::is_regular_file(FinalizedBlockStore::blockFilePath(dir, h)) &&
+                  block && block->index() == h && qc && qc->matchesBlock(*block) &&
+                  chain.recordById(ids[h - 1]).has_value(),
+              "audit history was removed");
+    }
+    require(runtime.persistentChainStore()->verifyLookupIndexes(), "invalid audit indexes");
+    const auto last = chain.indexedRecordLocation(ids.back());
+    require(last.has_value(), "last transfer was not indexed");
+    mustReject([&] { (void)chain.recordAt(ids.front(), true, *last); },
+               "location of a different record was trusted");
+    mustReject([&] { (void)chain.recordAt(ids.back(), true, {28, 0}); },
+               "read beyond the selected tip");
+    auto staged = runtime;
+    const auto next = f.produce(staged);
+    const auto commit = FinalizedBlockStore::persistStaged(dir, staged, next, start + 281);
+    require(commit.success() && !commit.maintenancePending(), commit.reason());
+    const RetainedHistory moved(staged.blockchain(), &dir);
+    require(moved.firstRetainedHeight() == 13 && window.firstRetainedHeight() == 12 &&
+                moved.recordById(ids[11]).status == Status::PRUNED &&
+                window.recordById(ids[11]).status == Status::FOUND &&
+                HistoryPruningEngine::loadManifest(dir)->lastPlanId == policy->lastPlanId,
+            "ordinary finalization did not slide the immutable index window");
+  }
+
+  // The canonical checkpoint ID excludes the QC. Swap only the BLS
+  // signature for another structurally valid one from this fixture.
+  const auto cpPath = history.checkpointPath(8);
+  const auto cpBytes = AtomicFile::readTextFile(cpPath);
+  const auto another = AtomicFile::readTextFile(history.checkpointPath(16));
+  const auto id = history.loadCheckpoint(8)->checkpointId();
+  constexpr std::size_t signatureSize = 96;
+  auto mismatched = cpBytes;
+  mismatched.replace(mismatched.size() - signatureSize, signatureSize,
+                     another, another.size() - signatureSize, signatureSize);
+  AtomicFile::writeTextFile(cpPath, mismatched);
+  const auto altered = history.loadCheckpoint(8);
+  require(altered && altered->checkpointId() == id &&
+              !CheckpointService::auditRetained(dir, f.genesis).success,
+          "audit accepted an invalid certificate on an otherwise valid pruned checkpoint");
+  AtomicFile::writeTextFile(cpPath, cpBytes);
+  require(CheckpointService::auditRetained(dir, f.genesis).success &&
+              !fs::exists(history.snapshotPath(8)),
+          "audit of the restored certificate changed the snapshot inventory");
+
+  // Neither a valid checksum on a different historical anchor nor a
+  // missing body outside the RPC window is evidence of authorized pruning.
+  const auto policyPath = dir.historyPruningManifestPath();
+  const auto original = AtomicFile::readTextFile(policyPath);
+  auto inconsistent = PruningManifestV2::fromFileContents(original);
+  inconsistent.tipHash = hashes.front();
+  AtomicFile::writeTextFile(policyPath, inconsistent.toFileContents());
+  require(!RuntimeStateLoader::loadFromDataDirectory(dir, f.genesis, f.peer).loaded(),
+          "restart trusted a policy published against a different block");
+  require(!CheckpointService::auditRetained(dir, f.genesis).success,
+          "audit did not bind the retention policy to its real historical height");
+  AtomicFile::writeTextFile(policyPath, original);
+  const auto body = FinalizedBlockStore::blockFilePath(dir, 1);
+  const auto backup = f.root / "saved-first-block";
+  fs::rename(body, backup);
+  require(!RuntimeStateLoader::loadFromDataDirectory(dir, f.genesis, f.peer, true).loaded(),
+          "full audit accepted a missing block outside the RPC window");
+  fs::rename(backup, body);
+  require(f.load(true).runtime().blockchain().tipHeight() == 28,
+          "restoring the original finalized artifact did not restore auditability");
+
+  // Lose both derived files independently of the body and QC journal.
+  for (const auto *name : {"blocks.hashidx", "records.hashidx"})
+    require(AtomicFile::removeDurable(dir.chainStoreDirectoryPath() / name), name);
+  {
+    const auto reopened = f.load();
+    const auto &chain = reopened.runtime().blockchain();
+    const RetainedHistory narrow(chain, &dir);
+    require(reopened.runtime().persistentChainStore()->verifyLookupIndexes() &&
+                narrow.blockByHash(hashes[11]).status == Status::PRUNED &&
+                narrow.recordById(ids[12]).status == Status::FOUND,
+            "rebuilt indexes forgot the published window");
+
+    normal.retentionBlocks = 24;
+    const auto changed = HistoryPruningEngine::run(dir, f.genesis, normal, start + 282);
+    require(changed.success(), changed.reason);
+    const RetainedHistory wide(chain, &dir);
+    require(wide.matchesStorage(dir) && !narrow.matchesStorage(dir) &&
+                wide.firstRetainedHeight() == 5 &&
+                wide.blockByHash(hashes[4]).status == Status::FOUND &&
+                wide.recordById(ids[4]).status == Status::FOUND &&
+                narrow.recordById(ids[4]).status == Status::PRUNED,
+            "widening changed the old reader or missed an index");
+    PruningOptions archive;
+    archive.mode = NodeStorageMode::ARCHIVE;
+    const auto all = HistoryPruningEngine::run(dir, f.genesis, archive, start + 283);
+    require(all.success(), all.reason);
+    require(!fs::exists(history.snapshotPath(8)), "mode switch invented a snapshot");
+  }
+  const auto backfill = CheckpointService::backfill(dir, f.genesis);
+  require(backfill.success && CheckpointService::verifyStored(dir, f.genesis, 8).isAccepted(),
+          "verified snapshot recovery failed: " + backfill.reason);
+  const auto audit = f.load(true);
+  const RetainedHistory archive(audit.runtime().blockchain(), &dir);
+  require(archive.mode() == NodeStorageMode::ARCHIVE && archive.firstRetainedHeight() == 0 &&
+              archive.tipHeight() == 28 && archive.blockByHash(hashes.front()).status == Status::FOUND &&
+              archive.recordById(ids.front()).status == Status::FOUND &&
+              history.snapshotHeights() == std::vector<std::uint64_t>{8, 16, 24},
+          "archive reopening or independent replay lost history");
+}
+} // namespace
+
+int main() {
+  try {
+    run();
+    return 0;
+  } catch (const std::exception &error) {
+    std::cerr << "Retained history tests failed: " << error.what() << '\n';
+    return 1;
+  }
+}

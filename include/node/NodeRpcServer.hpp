@@ -28,6 +28,7 @@
 namespace nodo::node {
 
 class NodeDataDirectoryConfig;
+class RetainedHistory;
 
 /*
  * NodeRpcServer is the node HTTP surface. JSON-RPC is the official public
@@ -150,7 +151,9 @@ public:
 
   // Called under the writer mutex after a transaction completes, including
   // imports and sync. On failure the last authenticated version stays visible.
-  bool publishCommittedView() noexcept;
+  // Explicit publication also picks up a mode change at the same height.
+  // Repeated operational updates may defer this check until the next poll.
+  bool publishCommittedView(bool refreshRetention = true) noexcept;
   void setReadHookForTesting(std::function<void()> hook);
 
   std::uint16_t port() const;
@@ -163,6 +166,7 @@ private:
     // Only a new authenticated height replaces finalized. Operational data
     // can change between heights without copying the committed state.
     std::shared_ptr<const NodeRuntime> finalized;
+    std::shared_ptr<const RetainedHistory> history;
     crypto::Hash256 stateRoot;
     mempool::Mempool pool;
     std::vector<p2p::PeerInfo> peers;
@@ -197,6 +201,7 @@ private:
 #endif
   std::function<void()> m_readHook;
   std::mutex m_submissionGate;
+  std::chrono::steady_clock::time_point m_nextRetentionCheck{};
   std::shared_ptr<const ReadView> readView() const;
   NodeMetricsSnapshot metricsFor(const ReadView &view, bool storage) const;
 

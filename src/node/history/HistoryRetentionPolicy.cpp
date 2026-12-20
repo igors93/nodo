@@ -94,6 +94,9 @@ RetentionPlan HistoryRetentionPolicy::plan(
   if (!parameters.isValid()) {
     throw std::invalid_argument("Retention planning needs valid parameters.");
   }
+  if (in.tipHeight == UINT64_MAX) {
+    throw std::invalid_argument("Retention tip has no successor height.");
+  }
   RetentionPlan plan;
   plan.mode = in.mode;
   plan.tipHeight = in.tipHeight;
@@ -125,21 +128,21 @@ RetentionPlan HistoryRetentionPolicy::plan(
   // whose snapshot is present.
   const std::set<std::uint64_t> snapshots(in.checkpointSnapshotHeights.begin(),
                                           in.checkpointSnapshotHeights.end());
-  for (auto it = in.verifiedCheckpointHeights.rbegin();
-       it != in.verifiedCheckpointHeights.rend(); ++it) {
-    if (*it + parameters.checkpointConfirmationBlocks() <= in.tipHeight &&
-        snapshots.count(*it) != 0) {
-      plan.baseCheckpointHeight = *it;
-      break;
+  for (const auto h : in.verifiedCheckpointHeights) {
+    if (h > plan.baseCheckpointHeight.value_or(0) && h <= in.tipHeight &&
+        in.tipHeight - h >= parameters.checkpointConfirmationBlocks() &&
+        snapshots.contains(h)) {
+      plan.baseCheckpointHeight = h;
     }
   }
 
   // Block bodies: the minimum over every category that still needs them.
   std::uint64_t safeBelow = floorBelowWindow(in.tipHeight, retention);
-  std::string windowRuleText =
-      "keep the last " + std::to_string(retention) + " full blocks";
-  plan.rules.push_back(
-      windowRule(RetentionCategory::BLOCK_BODIES, safeBelow, windowRuleText));
+  plan.rules.push_back(archive
+      ? permanentRule(RetentionCategory::BLOCK_BODIES, "keep every installed block body")
+      : windowRule(RetentionCategory::BLOCK_BODIES, safeBelow,
+                   "keep the last " + std::to_string(retention) +
+                       " blocks in the RPC window and all bodies for audit until 3.17"));
 
   const std::uint64_t replayFloor =
       plan.baseCheckpointHeight ? *plan.baseCheckpointHeight + 1 : 0;
@@ -219,8 +222,8 @@ RetentionPlan HistoryRetentionPolicy::plan(
   }
   if (!in.checkpointBaseReloadSupported) {
     plan.blockBodyBlockers.push_back(
-        "the runtime still reloads by replaying from genesis; block bodies "
-        "stay until checkpoint-base reload lands (roadmap 3.17)");
+        "body deletion requires checkpoint recovery, complete settlement "
+        "evidence and verified archival coverage (roadmap 3.17)");
   }
   if (plan.blockBodySafeBelowHeight <= 1) {
     plan.blockBodyBlockers.push_back("no block is below every retention floor");
@@ -232,30 +235,32 @@ RetentionPlan HistoryRetentionPolicy::plan(
     std::vector<std::uint64_t> ordered(snapshots.begin(), snapshots.end());
     std::sort(ordered.rbegin(), ordered.rend());
     for (std::size_t index = keepSnapshots; index < ordered.size(); ++index) {
-      if (!plan.baseCheckpointHeight || ordered[index] != *plan.baseCheckpointHeight) {
+      if (ordered[index] != in.installedCheckpointHeight &&
+          (!plan.baseCheckpointHeight || ordered[index] != *plan.baseCheckpointHeight)) {
         plan.checkpointSnapshotsToPrune.push_back(ordered[index]);
       }
     }
     std::sort(plan.checkpointSnapshotsToPrune.begin(),
               plan.checkpointSnapshotsToPrune.end());
 
-    // Legacy fast-sync snapshots are superseded by checkpoint snapshots and
-    // never read by reload; keep only the newest.
+    // Legacy reload can still require a specific cache file even after
+    // newer checkpoint snapshots are available.
     std::vector<std::uint64_t> legacy = in.legacyFastSyncSnapshotHeights;
     std::sort(legacy.begin(), legacy.end());
     if (legacy.size() > 1) {
       plan.legacySnapshotsToPrune.assign(legacy.begin(), legacy.end() - 1);
+      std::erase(plan.legacySnapshotsToPrune, in.protectedLegacySnapshot);
     }
   }
-  plan.rules.push_back(windowRule(
-      RetentionCategory::CHECKPOINT_SNAPSHOTS, 0,
-      archive ? "archive mode keeps every checkpoint snapshot"
-              : "keep the newest " + std::to_string(keepSnapshots) +
-                    " checkpoint snapshots and the pruning base"));
+  plan.rules.push_back(archive
+      ? permanentRule(RetentionCategory::CHECKPOINT_SNAPSHOTS, "keep every checkpoint snapshot")
+      : windowRule(RetentionCategory::CHECKPOINT_SNAPSHOTS, 0,
+                   "keep the newest " + std::to_string(keepSnapshots) +
+                       " checkpoint snapshots, the confirmed base and the installed checkpoint"));
   plan.rules.push_back(windowRule(
       RetentionCategory::LEGACY_FAST_SYNC_SNAPSHOTS, 0,
-      archive ? "archive mode keeps every legacy snapshot"
-              : "keep only the newest legacy fast-sync snapshot"));
+      archive ? "leave the derived fast-sync cache to its own rotation policy"
+              : "keep the newest fast-sync cache and any legacy reload boundary"));
   return plan;
 }
 

@@ -1,13 +1,13 @@
 #include "node/FastSyncSnapshotStore.hpp"
 
-#include <string_view>
+#include "node/NodePruningManifest.hpp"
 #include "storage/AtomicFile.hpp"
 
 #include <algorithm>
 #include <filesystem>
-#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace nodo::node {
@@ -36,6 +36,33 @@ bool parseU64Strict(const std::string &value, std::uint64_t &out) {
   }
 }
 
+// A migrated node still validates the boundary named by the V1 manifest
+// on every restart. Standalone caches have no associated runtime manifest.
+std::uint64_t protectedBoundary(const std::filesystem::path &directory,
+                                const FastSyncSnapshot &snapshot,
+                                const crypto::Hash256 &digest) {
+  namespace fs = std::filesystem;
+  auto cache = fs::absolute(directory).lexically_normal();
+  if (!cache.has_filename()) cache = cache.parent_path();
+  const NodeDataDirectoryConfig config(cache.parent_path().parent_path());
+  if (cache != config.fastSyncSnapshotsDirectoryPath()) return 0;
+
+  const auto path = config.pruningManifestPath();
+  const auto status = fs::symlink_status(path);
+  if (!fs::exists(status)) return 0;
+  if (!fs::is_regular_file(status))
+    throw std::runtime_error("Unsafe legacy pruning manifest.");
+  const auto manifest = NodePruningManifest::fromFileContents(
+      storage::AtomicFile::readTextFile(path));
+  if (manifest.isArchive()) return 0;
+  if (snapshot.genesisConfigId() != manifest.genesisConfigId() ||
+      snapshot.chainId() != manifest.chainId() ||
+      (snapshot.blockHeight() == manifest.snapshotBoundaryHeight() &&
+       digest != manifest.snapshotBoundaryDigest()))
+    throw std::runtime_error("Snapshot conflicts with legacy pruning boundary.");
+  return manifest.snapshotBoundaryHeight();
+}
+
 } // namespace
 
 FastSyncSnapshotStore::FastSyncSnapshotStore(
@@ -62,11 +89,13 @@ bool FastSyncSnapshotStore::save(const FastSyncSnapshot &snapshot) const {
   try {
     // digest || object: the digest detects a damaged file.
     auto bytes = snapshot.encode();
-    bytes.insert(0, crypto::taggedHash("SNAPSHOT", bytes).toBytes());
+    const auto digest = crypto::taggedHash("SNAPSHOT", bytes);
+    const auto boundary = protectedBoundary(m_directoryPath, snapshot, digest);
+    bytes.insert(0, digest.toBytes());
     storage::AtomicFile::writeTextFile(snapshotPath(snapshot.blockHeight()), bytes);
     storage::AtomicFile::writeTextFile(
         latestPointerPath(), std::to_string(snapshot.blockHeight()) + "\n");
-    pruneSupersededSnapshots(snapshot.blockHeight());
+    pruneSupersededSnapshots(snapshot.blockHeight(), boundary);
     return true;
   } catch (...) {
     return false;
@@ -74,11 +103,9 @@ bool FastSyncSnapshotStore::save(const FastSyncSnapshot &snapshot) const {
 }
 
 void FastSyncSnapshotStore::pruneSupersededSnapshots(
-    std::uint64_t keptHeight) const {
-  // Legacy fast-sync snapshots are a per-block cache of derived state, not
-  // history: reload never reads them and finalized state checkpoints are the
-  // durable snapshots (ADR 0014). Keeping every one grew storage with every
-  // block, so only the snapshot just written and the newest one survive.
+    std::uint64_t keptHeight, std::uint64_t boundary) const {
+  // Outside the V1 boundary this derived cache retains the latest write
+  // and the highest available snapshot, even for out-of-order imports.
   std::vector<std::uint64_t> heights;
   for (const auto &entry :
        std::filesystem::directory_iterator(m_directoryPath)) {
@@ -96,7 +123,7 @@ void FastSyncSnapshotStore::pruneSupersededSnapshots(
   const std::uint64_t newest =
       *std::max_element(heights.begin(), heights.end());
   for (const std::uint64_t height : heights) {
-    if (height != keptHeight && height != newest) {
+    if (height != boundary && height != keptHeight && height != newest) {
       storage::AtomicFile::removeDurable(snapshotPath(height));
     }
   }

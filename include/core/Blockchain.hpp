@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -126,10 +127,22 @@ public:
   std::optional<Block> blockByHash(const crypto::Hash256 &hash) const;
   std::optional<Block> blockBodyByHash(const crypto::Hash256 &hash) const;
   std::optional<Block> blockByHeight(std::uint64_t height) const;
+  // Position-only queries never decode a body. Both are capped by the
+  // captured tip, even while another chain version extends the store.
+  std::optional<std::uint64_t> indexedBlockHeight(const crypto::Hash256 &hash) const;
+  std::optional<RecordLocation> indexedRecordLocation(
+      const crypto::Hash256 &id, bool includeSourceIds = true,
+      std::uint64_t firstHeight = 0) const;
   // Return the first visible match in chain order. Pass false to restrict
   // the search to record and transaction IDs for inclusion proofs.
   std::optional<LocatedRecord> recordById(const crypto::Hash256 &id,
-                                          bool includeSourceIds = true) const;
+                                         bool includeSourceIds = true,
+                                         std::uint64_t firstHeight = 0) const;
+
+  // Resolve a position from this version only after checking the ID in the
+  // selected body. An index hit alone is never proof of membership.
+  LocatedRecord recordAt(const crypto::Hash256 &id, bool includeSourceIds,
+                         RecordLocation location) const;
 
   // Audits every block again, for loading and chain audits.
   bool isValid() const;
@@ -160,11 +173,10 @@ private:
   // awaiting persistence. Attaching a store needs no second copy of the chain.
   utils::PersistentVector<BlockPtr> m_blocks;
   utils::PersistentMap<crypto::Hash256, std::uint64_t> m_blockHeightsByHash;
-  struct RecordMatches {
-    RecordLocation first;
-    std::optional<RecordLocation> proof;
-  };
-  utils::PersistentMap<crypto::Hash256, RecordMatches> m_recordLocations;
+  // One earliest ordinal per (ID, alias predicate, height). A retained
+  // suffix can start between two occurrences of the very same ID.
+  using PendingRecordKey = std::tuple<crypto::Hash256, bool, std::uint64_t>;
+  utils::PersistentMap<PendingRecordKey, std::uint32_t> m_recordLocations;
 
   std::shared_ptr<const AuthenticatedCheckpointHeader> m_checkpoint;
   // Pin the first body, parent and tip even with a zero-size cache.

@@ -26,6 +26,7 @@
 #include "node/NodeDataDirectory.hpp"
 #include "node/history/HistoryPruningEngine.hpp"
 #include "node/history/HistoryStore.hpp"
+#include "node/history/RetainedHistory.hpp"
 #include "node/history/StorageStatus.hpp"
 #include "node/PersistentMempoolStore.hpp"
 #include "node/RuntimeAccountStateBuilder.hpp"
@@ -44,6 +45,7 @@
 #include <array>
 #include <chrono>
 #include <deque>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -103,7 +105,24 @@ std::string blockJson(const core::Block &block) {
   return oss.str();
 }
 
-void writeChainHeights(std::ostream &out, const NodeRuntime &runtime) {
+// Existing clients expect a result containing "error" for a lookup miss.
+// Classify misses without converting an index exception into a negative hit.
+std::string historyError(HistoryLookupStatus status, const std::string &missing) {
+  switch (status) {
+  case HistoryLookupStatus::PRUNED:
+    return R"({"status":"PRUNED","error":"History pruned from the local query window."})";
+  case HistoryLookupStatus::UNAVAILABLE:
+    return R"({"status":"UNAVAILABLE","error":"History unavailable at this node."})";
+  case HistoryLookupStatus::NOT_FOUND:
+    return R"({"status":"NOT_FOUND","error":)" + jsonString(missing) + "}";
+  case HistoryLookupStatus::FOUND:
+    break;
+  }
+  throw std::logic_error("History lookup returned an inconsistent result.");
+}
+
+void writeChainHeights(std::ostream &out, const NodeRuntime &runtime,
+                       const RetainedHistory &history) {
   const auto &chain = runtime.blockchain();
   const auto finalized = runtime.finalizationRegistry().highestFinalizedHeight();
   const auto finalizedHash = chain.hashAtHeight(finalized);
@@ -120,6 +139,8 @@ void writeChainHeights(std::ostream &out, const NodeRuntime &runtime) {
       << (chain.replayBase() ? std::to_string(chain.baseHeight()) : "null")
       << ",\"firstAvailableBlockHeight\":"
       << (firstAvailable ? std::to_string(*firstAvailable) : "null")
+      << ",\"storageMode\":" << jsonString(nodeStorageModeToString(history.mode()))
+      << ",\"firstRetainedHeight\":" << history.firstRetainedHeight()
       << ",\"latestHash\":"
       << jsonString(chain.empty() ? std::string() : chain.tipHash().toHex());
 }
@@ -201,7 +222,7 @@ std::string NodeRpcServer::handleStatus() const {
 
   std::ostringstream oss;
   oss << "{";
-  writeChainHeights(oss, *pinned->finalized);
+  writeChainHeights(oss, *pinned->finalized, *pinned->history);
   oss << ",\"stateRoot\":" << jsonString(pinned->stateRoot.toHex());
   oss << ",\"round\":" << round
       << ",\"peerCount\":" << peers.size()
@@ -219,13 +240,9 @@ std::string NodeRpcServer::handleBlock(const std::string &heightStr) const {
   }
 
   const auto pinned = readView();
-  const FinalizedHistoryView history(*pinned->finalized);
-  if (history.contains(height)) {
-    if (const auto block = history.chain.blockByHeight(height)) {
-      return blockJson(*block);
-    }
-  }
-  return jsonError("Block not found at height " + heightStr);
+  const auto block = pinned->history->blockByHeight(height);
+  if (block.value) return blockJson(*block.value);
+  return historyError(block.status, "Block not found at height " + heightStr);
 }
 
 std::string
@@ -240,12 +257,9 @@ NodeRpcServer::handleBlockByHash(const std::string &blockHash) const {
   }
 
   const auto pinned = readView();
-  const FinalizedHistoryView history(*pinned->finalized);
-  const auto block = history.chain.blockBodyByHash(*requestedHash);
-  if (block && history.contains(block->index())) {
-    return blockJson(*block);
-  }
-  return jsonError("Block not found for hash " + blockHash);
+  const auto block = pinned->history->blockByHash(*requestedHash);
+  if (block.value) return blockJson(*block.value);
+  return historyError(block.status, "Block not found for hash " + blockHash);
 }
 
 std::string NodeRpcServer::handleTx(const std::string &txId) const {
@@ -254,21 +268,18 @@ std::string NodeRpcServer::handleTx(const std::string &txId) const {
   const std::optional<crypto::Hash256> requestedId =
       crypto::Hash256::fromHex(txId);
   if (!requestedId.has_value()) {
-    return jsonError("Transaction not found: " + txId);
+    return jsonError("Transaction id must be 64 lowercase hex characters.");
   }
   const auto pinned = readView();
-  const FinalizedHistoryView history(*pinned->finalized);
-  const auto found = history.chain.recordById(*requestedId);
-  if (!found || !history.contains(found->height)) {
-    return jsonError("Transaction not found: " + txId);
-  }
-  const auto &record = found->record();
+  const auto found = pinned->history->recordById(*requestedId);
+  if (!found.value) return historyError(found.status, "Transaction not found: " + txId);
+  const auto &record = found.value->record();
   std::ostringstream oss;
   oss << "{"
       << "\"id\":" << jsonString(record.id().toHex())
       << ",\"sourceId\":" << jsonString(record.sourceId().toHex())
       << ",\"type\":" << jsonString(core::ledgerRecordTypeToString(record.type()))
-      << ",\"blockHeight\":" << found->height
+      << ",\"blockHeight\":" << found.value->height
       << ",\"timestamp\":" << record.timestamp() << "}";
   return oss.str();
 }
@@ -610,7 +621,7 @@ std::string NodeRpcServer::handleChainInfo() const {
       << ",\"chainId\":" << jsonString(network.chainId())
       << ",\"genesisConfigId\":" << jsonString(genesis.deterministicId().toHex())
       << ",";
-  writeChainHeights(oss, *pinned->finalized);
+  writeChainHeights(oss, *pinned->finalized, *pinned->history);
   oss << ",\"stateRoot\":" << jsonString(pinned->stateRoot.toHex());
   oss << ",\"minimumFeeRawUnits\":" << pinned->finalized->effectiveMinimumFeeRawUnits()
       << ",\"nextBaseFeePerUnit\":" << pinned->finalized->nextBaseFeePerUnit()
@@ -856,7 +867,7 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
           tx, cryptoContext.policy(), crypto::SecurityContext::USER_TRANSACTION,
           now);
 
-  if (result.success()) publishCommittedView();
+  if (result.success()) publishCommittedView(false);
   // Broadcast the same self-contained schema consumed by NodeDaemon peers.
   if (m_gossip != nullptr && result.success()) {
     m_gossip->broadcast(p2p::NetworkMessageType::TRANSACTION_GOSSIP,
@@ -923,8 +934,13 @@ NodeRpcServer::handleLightAccountProof(const std::string &address) const {
 
 std::string
 NodeRpcServer::handleLightTransactionProof(const std::string &txId) const {
+  const auto requestedId = crypto::Hash256::fromHex(txId);
+  if (!requestedId) return jsonError("Transaction id must be 64 lowercase hex characters.");
   const auto pinned = readView();
-  return LightClientService::transactionProofJson(*pinned->finalized, txId);
+  const auto found = pinned->history->recordById(*requestedId, false);
+  if (!found.value) return historyError(found.status, "Transaction not found: " + txId);
+  return LightClientService::proofForRecord(FinalizedHistoryView(*pinned->finalized),
+                                            *requestedId, *found.value);
 }
 
 std::string NodeRpcServer::handleEvents(const std::string &afterSequence,
@@ -1006,7 +1022,7 @@ std::string NodeRpcServer::handleCheckpoint(const std::string &height) const {
   if (height.empty()) {
     const std::vector<std::uint64_t> heights = store.checkpointHeights();
     if (heights.empty() && !base) {
-      return jsonError("No checkpoint has been created yet.");
+      return historyError(HistoryLookupStatus::NOT_FOUND, "No checkpoint has been created yet.");
     }
     if (!heights.empty()) {
       target = heights.back();
@@ -1020,7 +1036,12 @@ std::string NodeRpcServer::handleCheckpoint(const std::string &height) const {
   try {
     // The pinned proof lives outside the rolling history archive.
     const auto &chain = pinned->finalized->blockchain();
-    if (target > chain.tipHeight()) return jsonError("Checkpoint is not finalized.");
+    if (target > chain.tipHeight()) {
+      return historyError(HistoryLookupStatus::NOT_FOUND, "Checkpoint is not finalized.");
+    }
+    if (target < chain.baseHeight()) {
+      return historyError(HistoryLookupStatus::UNAVAILABLE, {});
+    }
     const bool atBase = base && target == base->checkpoint().height();
     const HistoryStore selected(atBase
         ? NodeDataDirectoryConfig(m_dataDirectory->checkpointDirectoryPath(
@@ -1028,20 +1049,45 @@ std::string NodeRpcServer::handleCheckpoint(const std::string &height) const {
         : *m_dataDirectory);
     const auto checkpoint = selected.loadCheckpoint(target);
     if (!checkpoint) {
-      return jsonError("No checkpoint at height " + std::to_string(target) + ".");
+      return historyError(atBase ? HistoryLookupStatus::UNAVAILABLE : HistoryLookupStatus::NOT_FOUND,
+                          "No checkpoint at height " + std::to_string(target) + ".");
     }
-    if (atBase && checkpoint->checkpointId() != base->checkpoint().checkpointId()) {
+    if (atBase && checkpoint->encode() != base->checkpoint().encode()) {
       return jsonError("Stored checkpoint differs from the authenticated base.");
     }
-    const std::vector<std::uint64_t> snapshots = selected.snapshotHeights();
-    if (chain.hashAtHeight(target) != checkpoint->fields().blockHash ||
-        !pinned->matchesStorage(*m_dataDirectory)) {
+    const auto &genesis = pinned->finalized->config().genesisConfig();
+    const auto params = config::HistoryParameters::forNetwork(genesis.networkParameters().networkName());
+    if (!FinalizedStateCheckpointVerifier::verifyIdentity(*checkpoint, genesis, params).isAccepted() ||
+        (genesis.networkParameters().metered() && !checkpoint->fields().blockHeader) ||
+        chain.hashAtHeight(target) != checkpoint->fields().blockHash) {
       return jsonError("Checkpoint does not match the committed RPC view.");
     }
-    const bool snapshot =
-        std::find(snapshots.begin(), snapshots.end(), target) != snapshots.end();
+    if (!atBase) {
+      const auto record = pinned->finalized->finalizationRegistry().findRecordForHeight(target);
+      if (!record || record->quorumCertificate().encode() != checkpoint->quorumCertificate().encode()) {
+        return jsonError("Checkpoint does not match the retained finality certificate.");
+      }
+    }
+    // A snapshot may be absent while its checkpoint remains verifiable.
+    // Check one path and the committed removal log, never scan all snapshots
+    // or allocate the snapshot payload just to advertise availability.
+    const auto path = selected.snapshotPath(target);
+    const auto status = std::filesystem::symlink_status(path);
+    const bool snapshot = std::filesystem::is_regular_file(status);
+    if (std::filesystem::exists(status) && !snapshot)
+      return jsonError("Invalid checkpoint snapshot path.");
+    if (snapshot) {
+      const auto size = std::filesystem::file_size(path);
+      if (!size || size > params.maxSnapshotBytes()) return jsonError("Invalid snapshot size.");
+    }
+    const bool pruned = !snapshot && !atBase &&
+                        HistoryPruningEngine::snapshotPruned(*m_dataDirectory, target);
+    if (!pinned->matchesStorage(*m_dataDirectory))
+      return jsonError("Storage changed during the query.");
+    const char *availability = snapshot ? "FOUND" : pruned ? "PRUNED" : "NOT_FOUND";
     return std::string("{\"checkpoint\":") + checkpoint->serializeJson() +
-           ",\"snapshotAvailable\":" + (snapshot ? "true" : "false") + "}";
+           ",\"snapshotAvailable\":" + (snapshot ? "true" : "false") +
+           ",\"snapshotStatus\":" + jsonString(availability) + "}";
   } catch (const std::exception &error) {
     return jsonError(std::string("Stored checkpoint is unreadable: ") +
                      error.what());
@@ -1081,6 +1127,7 @@ std::string NodeRpcServer::handlePruningStatus() const {
       << ",\"status\":" << jsonString(pruningRunStatusToString(planned.status))
       << ",\"reason\":" << jsonString(planned.reason)
       << ",\"mode\":" << jsonString(nodeStorageModeToString(plan.mode))
+      << ",\"firstRetainedHeight\":" << pinned->history->firstRetainedHeight()
       << ",\"tipHeight\":" << plan.tipHeight << ",\"baseCheckpointHeight\":"
       << (plan.baseCheckpointHeight ? std::to_string(*plan.baseCheckpointHeight)
                                     : std::string("null"))

@@ -127,6 +127,12 @@ void testBlocksHeightAndHashIndexWithResizeAndReopen() {
     assert(after.blockReads == byId.blockReads);
     assert(after.hashProbes > byId.hashProbes && after.hashProbes - byId.hashProbes <= 64);
     assert(after.recordProbes > byId.recordProbes && after.recordProbes - byId.recordProbes <= 64);
+    // A caller can classify known but hidden IDs without loading the body.
+    assert(chain->indexedBlockHeight(hashes[height]) == height);
+    assert(!chain->indexedRecordLocation(ids[height], false, height + 1));
+    assert(chain->indexedRecordLocation(ids[height], false)->height == height);
+    assert(!chain->indexedBlockHeight(missing) && !chain->indexedRecordLocation(missing));
+    assert(reader->lookupStats().blockReads == after.blockReads);
     std::cout << count << " retained blocks used " << byHash.hashProbes - before.hashProbes
               << " hash probes and " << byId.recordProbes - byHash.recordProbes
               << " record probes for cold hits, " << after.hashProbes - byId.hashProbes
@@ -306,6 +312,13 @@ void testSparseRecordAliasesAtMaximumHeight() {
     assert(store.findRecordLocation(mint.id(), false) == broad);
     assert(store.findRecordLocation(tx.id(), false) == proof);
     assert(store.findRecordLocation(transfer.id()) == proof);
+    const core::RecordLocation finalMatch{last, 0};
+    assert(store.findRecordLocation(tx.id(), false, last) == finalMatch);
+    assert(store.findRecordLocation(tx.id(), true, last) == finalMatch);
+    assert(store.findRecordLocation(tx.id(), false, last - 1) == proof);
+    assert((store.findRecordLocation(tx.id(), true, last - 1) ==
+            core::RecordLocation{proof.height, 0}));
+    assert(!store.findRecordLocation(mint.id(), true, last));
     assert(store.findBlockHeightByHash(tip.hash()) == last);
     assert(store.loadBlockByHeight(last)->hash() == tip.hash());
     assert(store.verifyLookupIndexes());
@@ -336,6 +349,108 @@ void testSparseRecordAliasesAtMaximumHeight() {
     assert(!audit.findRecordLocation(transfer.id()) && !audit.findBlockHeightByHash(tip.hash()));
     audit.clearBlocks();
     assert(!audit.findRecordLocation(tx.id()) && audit.verifyLookupIndexes());
+  }
+  std::filesystem::remove_all(dir);
+}
+
+void testRetentionRangesAcrossRebuildAndRollback() {
+  using Store = storage::PersistentChainStore;
+  using Location = core::RecordLocation;
+  const auto dir = makeTempStoreDir("retention-ranges");
+  const auto path = dir / "records.hashidx";
+  constexpr std::int64_t start = 1700000000;
+  const auto genesis = makeChainBlock(0, {}, start);
+  const auto record = genesis.records().front();
+  const auto id = record.id();
+  const auto body = [&](std::uint64_t height, const crypto::Hash256 &parent) {
+    return core::Block(height, parent, {record, record}, start + height,
+                       crypto::sha256("state"), crypto::sha256("receipts"));
+  };
+  constexpr std::uint64_t tip = 256;
+  const auto check = [&](const Store &store) {
+    for (std::uint64_t floor : {0U, 1U, 127U, 128U, 255U, 256U}) {
+      const auto before = store.lookupStats();
+      assert((store.findRecordLocation(id, false, floor) == Location{floor, 0}));
+      const auto after = store.lookupStats();
+      assert(after.blockReads == before.blockReads &&
+             after.recordProbes - before.recordProbes < 64);
+      assert((store.findRecordLocation(record.sourceId(), true, floor) == Location{floor, 0}));
+      assert(!store.findRecordLocation(record.sourceId(), false, floor));
+    }
+    assert(!store.findRecordLocation(id, true, tip + 1) && store.verifyLookupIndexes());
+  };
+  {
+    auto writer = std::make_shared<Store>(dir, false);
+    std::vector<core::Block> batch{genesis};
+    for (std::uint64_t h = 1; h <= tip; ++h) batch.push_back(body(h, batch.back().hash()));
+    writer->putBlocks(batch);
+    writer->sync();
+    check(*writer);
+    const auto old = core::Blockchain::openFromBackingStore(writer, tip, 0, 0);
+    assert(old);
+    const auto undo = Store::captureAppendUndo(dir, tip);
+    const auto appended = body(tip + 1, old->tipHash());
+    writer->putBlock(appended);
+    assert(!old->indexedBlockHeight(appended.hash()) &&
+           !old->indexedRecordLocation(id, false, tip + 1));
+    assert((writer->findRecordLocation(id, false, tip + 1) == Location{tip + 1, 0}));
+    writer->rollbackAppend(tip, undo);
+    assert(!writer->findBlockHeightByHash(appended.hash()));
+    check(*writer);
+    // An old append journal stores the physical tables' frontiers and
+    // the hash layout, never pointers into a particular record table.
+    // Retry rollback with either derived table missing or obsolete.
+    for (bool obsolete : {false, true}) {
+      writer->putBlock(appended);
+      writer->sync();
+      assert(std::filesystem::remove(dir / "blocks.hashidx"));
+      if (obsolete) {
+        std::ofstream(path, std::ios::binary | std::ios::trunc) << "NODTXI01";
+      } else {
+        assert(std::filesystem::remove(path));
+      }
+      writer->rollbackAppend(tip, undo);
+      Store::restoreAppendUndo(dir, tip, undo);
+      assert(Store::captureAppendUndo(dir, tip) == undo);
+      assert(!writer->findBlockHeightByHash(appended.hash()) &&
+             !old->indexedRecordLocation(id, false, tip + 1));
+      check(*writer);
+    }
+  }
+  {
+    // An old, first-only lookup table must be discarded on open.
+    std::ofstream(path, std::ios::binary | std::ios::trunc) << "NODTXI01";
+    Store migrated(dir, false);
+    assert(migrated.lookupIndexesRebuilt());
+    check(migrated);
+    migrated.sync();
+  }
+  {
+    Store reader(dir, false);
+    // Corrupt a later occurrence while retaining a valid rank zero. A
+    // damaged window lookup must never look like an excluded occurrence.
+    std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
+    const std::string bytes(std::istreambuf_iterator<char>(file), {});
+    std::size_t damaged = 0;
+    for (auto pos = bytes.find(reinterpret_cast<const char *>(id.data()), 0, id.SIZE);
+         pos != std::string::npos;
+         pos = bytes.find(reinterpret_cast<const char *>(id.data()), pos + id.SIZE, id.SIZE)) {
+      // Nonzero rank, stored little endian at offset 56 of NODTXI02.
+      if (bytes.at(pos + 56) || bytes.at(pos + 57)) {
+        file.seekp(static_cast<std::streamoff>(pos));
+        file.put(static_cast<char>(bytes[pos] ^ 1));
+        ++damaged;
+      }
+    }
+    file.close();
+    assert(file.good() && damaged == 2 * tip);
+    expectFailure([&] { (void)reader.findRecordLocation(id, true, 127); });
+    assert(!reader.verifyLookupIndexes());
+  }
+  {
+    Store recovered(dir, false, Store::OpenMode::FULL_SCAN);
+    assert(recovered.lookupIndexesRebuilt());
+    check(recovered);
   }
   std::filesystem::remove_all(dir);
 }
@@ -1222,6 +1337,7 @@ int main() {
 #endif
   testBlocksHeightAndHashIndexWithResizeAndReopen();
   testSparseRecordAliasesAtMaximumHeight();
+  testRetentionRangesAcrossRebuildAndRollback();
   testBoundedCleanOpenAndFallback();
   testLookupIndexRepairAndInterruptedPublication();
   testCorruptionDetection();

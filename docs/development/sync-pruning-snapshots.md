@@ -3,9 +3,9 @@
 The running node catches up by importing finalized **blocks**. A local
 installation can restart from genesis or from an independently pinned
 checkpoint plus the finalized blocks above it. [ADR 0014](../spec/adr-0014-bounded-storage-and-proof-of-archival.md)
-describes the intended bounded-storage design. The checkpoint verifier
-and pruning planner implement parts of that design. See [Storage and
-reload](../architecture/storage-and-reload.md) for directory schema 5
+describes the storage contract. `NORMAL` bounds historical RPC queries
+and can release old snapshots. Both modes still keep all local block
+bodies. See [Storage and reload](../architecture/storage-and-reload.md) for directory schema 5
 and [Inspect storage](../getting-started/verified-commands.md#inspect-storage)
 for executable examples.
 
@@ -38,8 +38,12 @@ peer's state.
 ## Finalized state checkpoints
 
 [CheckpointService](../../src/node/history/CheckpointService.cpp) runs
-after a finalized block or batch is stored. At a scheduled height it
-attempts to create a linked checkpoint, snapshot and archive commitments.
+after a finalized block or batch is stored. It recreates the intermediate
+scheduled states from the authenticated parent and the confirmed blocks.
+Each scheduled height gets a linked checkpoint, snapshot and archive
+commitments when the required history is present. A batch crossing the
+confirmation threshold triggers maintenance even if the tip itself is
+between thresholds.
 The checkpoint carries the block's PRECOMMIT QC. That QC authenticates
 the block hash, whose header commits the state root. It does not separately
 sign every checkpoint field. Missing earlier checkpoints can prevent new
@@ -63,7 +67,7 @@ with the daemon stopped.
 | `nodo checkpoint status` | Shows interval, counts, latest checkpoint, age and next height. With `--json` returns the storage report. |
 | `nodo checkpoint list` | Lists local checkpoint IDs and snapshot availability. With `--json` returns the checkpoint list. |
 | `nodo checkpoint show` | Prints the newest checkpoint as JSON. Use `--height H` to select another. |
-| `nodo checkpoint verify` | Checks all stored checkpoints or the one selected by `--height H`. Requires the corresponding snapshots and validates identity, state, QC, predecessor link and archive index. Verification fails if a requested snapshot was pruned. |
+| `nodo checkpoint verify` | Checks all stored checkpoints or the one selected by `--height H`. Verifies snapshot contents, checkpoint identity, QC, predecessor link and archive index. For a recorded snapshot removal it verifies the checkpoint and QC by replay without writing a snapshot. An unexplained gap fails verification. |
 | `nodo checkpoint backfill` | Replays stored blocks from the active base and writes scheduled artifacts. Building the next archive index requires authenticated segment commitments for the earlier range. |
 | `nodo checkpoint install` | Verifies a local source against an independent pin and publishes the selected base into an initialized genesis directory. |
 | `nodo checkpoint audit-suffix` | Replays the retained range and audits its finality, state, receipts, supply and reward evidence. |
@@ -140,40 +144,129 @@ sync cursor unchanged.
 
 ## Retention and pruning
 
-Storage modes select retention rules. They do not change validator or
-observer roles or start a header-only client.
+Storage mode determines which local history a client can query and which
+snapshots the node can retire. Both modes support validators and observers.
 
-| Mode | Current behavior |
+| Data | `ARCHIVE` (default) | `NORMAL` |
+| --- | --- | --- |
+| Blocks by height or hash, transactions and transaction proofs over RPC | Every local body | Latest configured number of blocks, subject to the network minimum, plus genesis when present |
+| Headers, QCs, checkpoint records, archive commitments and installed replay proof | Keep all | Keep all |
+| Bodies, receipts, evidence, epoch reports and physical lookup indexes | Keep all local history | Keep all local history for recovery, audit and validation pending 3.17 |
+| Scheduled checkpoint snapshots | Keep all available snapshots | Keep the newest configured count, the verified pruning base and the installed checkpoint |
+
+`FULL` is an alias for `NORMAL`. `LIGHT` selects the minimum block
+window and uses the same snapshot policy as `NORMAL`. Signing roles are
+unchanged. The separate [fast-sync cache](../../src/node/FastSyncSnapshotStore.cpp)
+keeps the latest write and the highest `.fastsnap` even in archive mode. A V1 reload boundary also protects the file at that height. Automatic
+writes occur at validator epoch boundaries using the block timestamp.
+Between boundaries the cache can lag the finalized tip.
+
+### Change or inspect the policy
+
+These examples use an initialized localnet directory named `validator`.
+Stop the daemon for offline changes. Review the planned file removals and
+preserve a backup before applying the policy.
+
+```sh
+nodo storage status --data-dir validator --json
+nodo pruning status --data-dir validator
+nodo pruning run --data-dir validator --mode normal --retain-blocks 16 --retain-snapshots 2 --dry-run
+```
+
+`pruning status` and `--dry-run` only calculate a plan. A real run can
+delete snapshot files. The network raises either count to its minimum
+when needed. To keep the current mode and change one count, omit
+`--mode`. Supplying a mode explicitly selects the network defaults for
+any omitted counts.
+
+```sh
+nodo pruning run --data-dir validator --mode normal --retain-blocks 16 --retain-snapshots 2
+nodo node reload --network localnet --data-dir validator
+nodo storage status --data-dir validator --json
+nodo checkpoint list --data-dir validator --json
+```
+
+`NOOP` can mean that the policy was recorded with no files eligible
+for removal. Check `mode` and the `pruning` fields in `storage status`.
+
+| Field | Interpretation |
 | --- | --- |
-| `ARCHIVE` (default) | Keeps all finalized blocks and scheduled checkpoint snapshots. |
-| `NORMAL` | Keeps all finalized blocks, the newest configured checkpoint snapshots and the verified base snapshot. The network minimums apply. |
-| `LIGHT` | Uses the minimum block window for planning and the same snapshot rules as normal. Still needs every finalized block. |
+| `retentionBlocks` | Effective RPC window length. Zero means all local bodies. |
+| `firstRetainedHeight` | Inclusive lower bound of the RPC body window. The upper bound is `finalizedHeight`. |
+| `prunedHeight`, `bodyDeletionBlocked` | Physical body deletion stays blocked with `prunedHeight` equal to zero. |
+| `journalPending` | A pruning journal remains on disk. Reload to recover before relying on the inventory. |
 
-[HistoryRetentionPolicy](../../src/node/history/HistoryRetentionPolicy.cpp)
-considers confirmation, reward settlement, governance, treasury and replica
-requirements. Block-body deletion stays **blocked** because reload still
-starts at genesis. The separate [fast-sync cache](../../src/node/FastSyncSnapshotStore.cpp)
-normally retains only the latest `.fastsnap`, even in archive mode.
-Automatic writes occur at the end of each validator epoch. The snapshot
-uses the block timestamp so a delayed write produces the same digest.
-Between boundaries the runtime manifest advances while the cache keeps
-the previous snapshot. A new directory may have no cached snapshot yet.
+At localnet height 40, a 16-block window includes heights 25 through 40.
+With a genesis installation, height 0 also remains queryable. A query for
+block 24 by height or hash returns `PRUNED`, and height 41 returns
+`NOT_FOUND`. At height 41 the window advances to 26 through 41. For an
+installation pinned at 32 the first local body is 33, and the checkpoint
+body at 32 is `UNAVAILABLE`. An unknown hash or transaction ID proves
+only a local miss. See [historical availability](json-rpc-public-api.md#historical-availability)
+for transaction proof and header queries.
 
-`nodo pruning status` reports a plan. `nodo pruning run --mode normal --dry-run`
-previews it without applying changes. A real run records the selected policy,
-even if no snapshot is eligible. `--retain-blocks N` and
-`--retain-snapshots N` adjust the plan. The configured non-archive policy
-can run again when a checkpoint reaches confirmation depth.
-`nodo archive enable` records archive mode for future retention. It cannot
-restore files already pruned.
+The [retained history view](../../src/node/history/RetainedHistory.cpp)
+applies one window to both indexes at a finalized tip. A request already
+in progress keeps the previous view. A mode change at an unchanged tip
+publishes the new range through a single pruning manifest. To expose all
+local bodies again and retain future checkpoint snapshots, run the following.
+
+```sh
+nodo archive enable --data-dir validator
+nodo storage status --data-dir validator --json
+```
+
+Switching to archive mode cannot recover removed snapshots or the prefix
+omitted during checkpoint installation. `nodo checkpoint backfill` can
+regenerate scheduled artifacts where the required history and earlier
+commitments remain available.
+
+### What can be deleted
+
+The [planner](../../src/node/history/HistoryRetentionPolicy.cpp) can
+run again when finalization crosses a checkpoint confirmation threshold.
+Snapshot removal requires a confirmed, locally verified pruning base.
+This base may differ from the installed checkpoint. Both stay protected.
+The plan also checks settlement, governance, treasury and archive replica
+requirements for a prospective block boundary. **Physical body deletion
+remains blocked under [3.17](../roadmap.md)**. Recovery from a pinned
+checkpoint alone cannot establish all validator scores, earlier epoch
+participation and independent archival coverage.
+
+### Interruption and migration
 
 [HistoryPruningEngine](../../src/node/history/HistoryPruningEngine.cpp)
-journals planned snapshot removals under `history/pruning/`, deletes
-allowed files, writes the pruning manifest and removes the journal.
-Reload can finish an interrupted run. It rejects a malformed journal,
-attempts to quarantine it and fails that startup. A legacy
-`runtime/pruning_manifest.nodo` uses a separate format and suppresses
-automatic application of the history policy.
+and finalization share the history writer lock. A run durably records
+`history/pruning/journal.nodo` before removing eligible `.snapshot`
+or `.fastsnap` files. It atomically publishes `history/pruning/manifest.nodo`
+and then retires the journal. Recovery rejects block and index paths.
+
+After interruption, keep both journals and run `nodo node reload` with
+the original network and directory. Recovery resolves finalization first,
+rechecks an unpublished deletion plan against the surviving proofs, and
+finishes eligible removals. If the policy was already published, recovery
+retires the journal without deleting restored files. An I/O failure can
+be retried. A malformed or conflicting journal triggers quarantine and
+fails that startup. Preserve the directory and investigate before retrying.
+
+Valid **V2 pruning manifests** remain readable. The next new publication
+writes **V3** automatically. To publish the existing settings explicitly,
+preview `nodo pruning run --data-dir validator --dry-run` and then run
+the same command without `--dry-run`. This can remove eligible snapshots.
+The directory stays at schema 5. `storage migrate` does not convert the
+pruning policy.
+
+V3 records exact checkpoint snapshot removals. V2 stored only a count,
+so older gaps remain of unknown origin. `checkpoint list --json` reports
+`AVAILABLE`, `PRUNED` or `UNAVAILABLE` in `snapshotStatus`. A restored
+snapshot takes precedence over a prior removal record. Use
+`checkpoint verify --height H` to verify its contents. For a recorded
+removal the command reports `VERIFIED_BY_REPLAY (snapshot PRUNED)` only
+after replaying available history, checking the reconstructed commitment
+and verifying the stored QC. This does not provide a bootstrap snapshot.
+A separate legacy `runtime/pruning_manifest.nodo` can still require its
+original fast-sync boundary on reload. It never enables automatic deletion.
+Only a published history policy can enable automatic snapshot pruning.
 
 ## Archive segments and Proof of Archival
 

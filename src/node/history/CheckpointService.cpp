@@ -8,7 +8,10 @@
 #include "node/NodeRuntime.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "node/history/FullProtocolStateSnapshot.hpp"
+#include "node/history/HistoryPruningEngine.hpp"
 #include "node/history/StorageMigration.hpp"
+#include "storage/HistoryWriteLock.hpp"
+#include "storage/PersistentChainStore.hpp"
 #include "utils/Logger.hpp"
 
 #include <limits>
@@ -45,6 +48,23 @@ void requireAccepted(const CheckpointVerificationResult &result,
                                result.status()) +
                            "): " + result.reason());
   }
+}
+
+void verifyReplayedCheckpoint(const HistoryStore &history,
+                              const CheckpointArtifacts &artifacts,
+                              const ProtocolReplayState &replay,
+                              const crypto::ProtocolCryptoContext &context) {
+  const auto height = artifacts.checkpoint.height();
+  const auto stored = history.loadCheckpoint(height);
+  if (!stored || stored->checkpointId() != artifacts.checkpoint.checkpointId() ||
+      !artifacts.newSegments.empty())
+    throw std::runtime_error("Missing or inconsistent checkpoint material at height " +
+                             std::to_string(height));
+  // The checkpoint identifier excludes its QC. Authenticate the stored
+  // certificate independently, even if a different valid QC finalized the block.
+  requireAccepted(FinalizedStateCheckpointVerifier::verifyCertificate(
+                      *stored, replay.validatorSetHistory.setAt(height), context),
+                  "retained certificate verification");
 }
 
 } // namespace
@@ -266,6 +286,80 @@ CheckpointService::persist(const HistoryStore &store,
   return result;
 }
 
+void CheckpointService::persistIntermediateCheckpoints(
+    const NodeDataDirectoryConfig &directory, const NodeRuntime &runtime,
+    std::uint64_t previousHeight) {
+  const auto &chain = runtime.blockchain();
+  const auto tip = chain.tipHeight();
+  if (!tip || previousHeight >= tip - 1) return;
+  const auto &genesis = runtime.config().genesisConfig();
+  const auto params = config::HistoryParameters::forNetwork(
+      genesis.networkParameters().networkName());
+  const auto last = params.checkpointHeightAtOrBelow(tip - 1);
+  if (last <= previousHeight || !StorageMigration::supportsHistoryLayout(directory)) return;
+  const auto base = chain.replayBase();
+  const HistoryStore history(directory);
+  if (base && history.contiguousSegmentCommitmentCount() <
+                  base->checkpoint().fields().archiveSealedSegmentCount) {
+    // A locally installed pin need not include the earlier archive index.
+    // Never manufacture an archive prefix from the post-checkpoint suffix.
+    return;
+  }
+
+  // The two tip slots preserve the pre-batch version. Its validator
+  // history must stop at parent + 1 even if this batch rotated the set.
+  const auto store = runtime.persistentChainStore();
+  if (!store) throw std::runtime_error("Checkpoint range requires durable history.");
+  const auto policy = HistoryPruningEngine::loadManifest(directory);
+  const auto parent = store->loadTipState(previousHeight);
+  auto cursor = chain.baseHeight();
+  ProtocolReplayState replay;
+  if (parent) {
+    const auto sets = core::ValidatorSetHistory::openFromBackingStore(
+        store, previousHeight + 1, core::ValidatorSetHistory::DEFAULT_CACHE_CAPACITY,
+        runtime.validatorSetHistory().firstRecordedHeight());
+    if (!sets) throw std::runtime_error("Missing pre-batch validator history.");
+    replay = ProtocolStateTransition::authenticatePersistedTipState(
+        genesis, *parent, chain, &*sets);
+    cursor = previousHeight;
+  } else {
+    // Full replay recovery can replace both cached states.
+    replay = base ? base->state() : ProtocolStateTransition::initialReplayState(genesis);
+  }
+  const auto source = runtimeBlockSource(runtime);
+  const auto context = crypto::ProtocolCryptoContext::fromNetworkName(params.networkName());
+  for (auto height = cursor + 1; height <= last; ++height) {
+    const auto block = chain.blockByHeight(height);
+    if (!block || block->index() != height || chain.hashAtHeight(height - 1) != block->previousHash())
+      throw std::runtime_error("Missing linked block during checkpoint recovery.");
+    replay = ProtocolStateTransition::replayBlock(
+        genesis, replay, *block, checkedMinimumFee(genesis), block->timestamp());
+    if (height <= previousHeight || !params.isCheckpointHeight(height)) continue;
+    const auto record = runtime.finalizationRegistry().findRecordForHeight(height);
+    if (!record || !record->matchesBlock(*block) ||
+        !record->verify(replay.validatorSetHistory.setAt(height),
+                        context.policy(), context.validatorSignatureProvider()))
+      throw std::runtime_error("Missing verified finality at intermediate checkpoint.");
+    const auto artifacts = build(genesis, params, height, block->hash(), block->previousHash(),
+                                 block->timestamp(), replay, record->quorumCertificate(),
+                                 history, source, base.get());
+    // A crash can leave both journals. Recovery finishes the snapshot
+    // removals first. Recheck the checkpoint against replay without
+    // recreating a snapshot already retired by this very batch.
+    if (policy && policy->lastFinalizedHeight == tip &&
+        policy->includesPrunedSnapshot(height) &&
+        !std::filesystem::exists(std::filesystem::symlink_status(history.snapshotPath(height)))) {
+      verifyReplayedCheckpoint(history, artifacts, replay, context);
+      continue;
+    }
+    const auto saved = persist(history, artifacts);
+    if (saved.status != CheckpointCreationStatus::CREATED &&
+        saved.status != CheckpointCreationStatus::ALREADY_PRESENT)
+      throw std::runtime_error("Intermediate checkpoint failed: " + saved.reason);
+    requireAccepted(verifyStored(directory, genesis, height), "batch recovery");
+  }
+}
+
 CheckpointCreationResult
 CheckpointService::onBlockFinalized(const NodeDataDirectoryConfig &directory,
                                     const NodeRuntime &runtime) {
@@ -350,8 +444,28 @@ CheckpointService::onBlockFinalized(const NodeDataDirectoryConfig &directory,
 CheckpointBackfillResult
 CheckpointService::backfill(const NodeDataDirectoryConfig &directory,
                             const config::GenesisConfig &genesisConfig) {
+  return replayCheckpoints(directory, genesisConfig, ReplayAction::BACKFILL);
+}
+
+CheckpointBackfillResult
+CheckpointService::auditRetained(const NodeDataDirectoryConfig &directory,
+                                 const config::GenesisConfig &genesisConfig) {
+  return replayCheckpoints(directory, genesisConfig, ReplayAction::VERIFY);
+}
+
+CheckpointBackfillResult CheckpointService::replayCheckpoints(
+    const NodeDataDirectoryConfig &directory,
+    const config::GenesisConfig &genesisConfig, ReplayAction action) {
   CheckpointBackfillResult result;
   try {
+    const storage::HistoryWriteLock lock(directory.rootPath());
+    for (const auto &path : {directory.pruningJournalPath(),
+                             FinalizedBlockStore::commitJournalPath(directory)}) {
+      if (std::filesystem::exists(std::filesystem::symlink_status(path))) {
+        result.reason = "Reload pending history transactions before checkpoint replay.";
+        return result;
+      }
+    }
     if (!StorageMigration::supportsHistoryLayout(directory)) {
       result.reason = "storage schema is missing or unsupported";
       return result;
@@ -370,6 +484,7 @@ CheckpointService::backfill(const NodeDataDirectoryConfig &directory,
             genesisConfig.networkParameters().networkName());
     const HistoryStore store(directory);
     const std::int64_t minimumFee = checkedMinimumFee(genesisConfig);
+    const auto policy = HistoryPruningEngine::loadManifest(directory);
     const auto &target = manifest.manifest();
     const auto base = AuthenticatedReplayBase::load(directory, genesisConfig, target);
     ProtocolReplayState replay = base ? base->state()
@@ -391,6 +506,10 @@ CheckpointService::backfill(const NodeDataDirectoryConfig &directory,
       parentHash = genesis.blockchain().genesisBlock().hash();
       parentTimestamp = genesis.blockchain().genesisBlock().timestamp();
     }
+    if (policy && !policy->legacy && policy->lastFinalizedHeight <= result.replayedHeight &&
+        !(base && !policy->lastFinalizedHeight) &&
+        (policy->lastFinalizedHeight != result.replayedHeight || policy->tipHash != parentHash))
+      throw std::runtime_error("Retention policy disagrees with the replay base.");
     const archive::ArchivedBlockSource source = blockFileSource(directory);
 
     while (result.replayedHeight < target.latestBlockHeight()) {
@@ -400,7 +519,8 @@ CheckpointService::backfill(const NodeDataDirectoryConfig &directory,
               FinalizedBlockStore::blockFilePath(directory, height));
       const core::Block &block = artifact.block();
       const auto &record = artifact.finalizedRecord();
-      if (block.index() != height || !block.parent().references(parentHash) ||
+      if (block.index() != height || !record.matchesBlock(block) ||
+          !block.parent().references(parentHash) ||
           block.timestamp() <= parentTimestamp ||
           !BlockTransportCapacity::fitsFinalized(
               block, replay.validatorSetHistory.setAt(height).size(), record) ||
@@ -420,6 +540,9 @@ CheckpointService::backfill(const NodeDataDirectoryConfig &directory,
       }
       result.replayedHeight = height;
       parentHash = block.hash();
+      if (policy && !policy->legacy && height == policy->lastFinalizedHeight &&
+          policy->tipHash != parentHash)
+        throw std::runtime_error("Retention policy disagrees with replayed history.");
       parentTimestamp = block.timestamp();
       if (!parameters.isCheckpointHeight(height)) {
         continue;
@@ -428,6 +551,18 @@ CheckpointService::backfill(const NodeDataDirectoryConfig &directory,
           build(genesisConfig, parameters, height, block.hash(),
                 block.previousHash(), block.timestamp(), replay,
                 record.quorumCertificate(), store, source, base.get());
+      if (action == ReplayAction::VERIFY) {
+        verifyReplayedCheckpoint(store, artifacts, replay, context);
+        if (!std::filesystem::exists(std::filesystem::symlink_status(store.snapshotPath(height)))) {
+          if (!policy || !policy->includesPrunedSnapshot(height))
+            throw std::runtime_error("Unexplained missing checkpoint snapshot at height " +
+                                     std::to_string(height));
+        } else {
+          requireAccepted(verifyStored(directory, genesisConfig, height), "snapshot audit");
+        }
+        ++result.existingCheckpoints;
+        continue;
+      }
       const CheckpointCreationResult persisted = persist(store, artifacts);
       if (persisted.status == CheckpointCreationStatus::CREATED) {
         ++result.createdCheckpoints;

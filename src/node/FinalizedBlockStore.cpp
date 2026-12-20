@@ -210,10 +210,11 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistStaged(
   std::optional<storage::HistoryWriteLock> historyLock;
   try {
     historyLock.emplace(directoryConfig.rootPath());
-    if (std::filesystem::exists(std::filesystem::symlink_status(commitJournalPath(directoryConfig)))) {
+    if (std::filesystem::exists(std::filesystem::symlink_status(directoryConfig.pruningJournalPath())) ||
+        std::filesystem::exists(std::filesystem::symlink_status(commitJournalPath(directoryConfig)))) {
       return FinalizedBlockStoreResult::rejected(
           FinalizedBlockStoreStatus::RECOVERY_REQUIRED,
-          "Pending finalization requires reloading the data directory.");
+          "Pending history transaction requires reloading the data directory.");
     }
   } catch (const std::exception &error) {
     return FinalizedBlockStoreResult::rejected(
@@ -375,10 +376,11 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistBatch(
 
   try {
     const storage::HistoryWriteLock historyLock(directoryConfig.rootPath());
-    if (std::filesystem::exists(std::filesystem::symlink_status(commitJournalPath(directoryConfig)))) {
+    if (std::filesystem::exists(std::filesystem::symlink_status(directoryConfig.pruningJournalPath())) ||
+        std::filesystem::exists(std::filesystem::symlink_status(commitJournalPath(directoryConfig)))) {
       return FinalizedBlockStoreResult::rejected(
           FinalizedBlockStoreStatus::RECOVERY_REQUIRED,
-          "Pending finalization requires reloading the data directory.");
+          "Pending history transaction requires reloading the data directory.");
     }
     const NodeDataDirectoryReadResult current =
         NodeDataDirectory::loadManifest(directoryConfig);

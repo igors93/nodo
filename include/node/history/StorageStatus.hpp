@@ -53,6 +53,11 @@ struct StorageStatusReport {
   std::uint64_t checkpointConflicts = 0;
   std::uint64_t checkpointSnapshots = 0;
 
+  // The selected RPC range is reversible. Physical removal has a
+  // separate counter which stays zero until the 3.17 safety gate opens.
+  std::uint64_t firstRetainedHeight = 0;
+  std::uint64_t retentionBlocks = 0;
+  bool bodyDeletionBlocked = true;
   std::uint64_t prunedHeight = 0;
   bool pruningJournalPending = false;
 

@@ -18,8 +18,7 @@ template <typename Corpus> void addJournalSeeds(Corpus &corpus) {
              node::FinalizationJournal::serialize(20, block, state, {}));
 
   node::PruningJournal plan;
-  plan.targets = {"blocks/block_2_" + block.toHex() + ".nodo",
-                  "history/snapshots/2.snapshot",
+  plan.targets = {"history/snapshots/5.snapshot",
                   "runtime/fast_sync_snapshots/2.fastsnap"};
   auto &manifest = plan.manifest;
   manifest.mode = node::NodeStorageMode::NORMAL;
@@ -28,10 +27,11 @@ template <typename Corpus> void addJournalSeeds(Corpus &corpus) {
   manifest.lastFinalizedHeight = 20;
   manifest.lastCheckpointHeight = 15;
   manifest.lastCheckpointId = crypto::sha256("journal-checkpoint");
-  manifest.lastPrunedHeight = 3;
+  manifest.tipHash = block;
+  manifest.checkpointInterval = 5;
+  manifest.snapshotRanges = {{5, 5}};
   manifest.retentionBlocks = 17;
   manifest.retainedCheckpointSnapshots = 2;
-  manifest.prunedBlockBodies = 1;
   manifest.prunedCheckpointSnapshots = 1;
   manifest.prunedLegacySnapshots = 1;
   manifest.updatedAt = 1900000000;

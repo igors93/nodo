@@ -60,7 +60,7 @@ See [what restart checks](architecture/storage-and-reload.md#what-restart-checks
 | Rewards | Implemented foundation | Epoch settlement and reward evidence foundations exist. Final monetary parameters are not locked. |
 | Slashing and penalties | Experimental | Compact proposer proofs and double-vote records can lead to penalties. See 4.9, 4.14 and 6.10 for evidence selection, offense classification and supply reconciliation. |
 | Keys and custody | Development only | Signing on `testnet-candidate` requires keys meeting `TESTNET_SAFE`. `testnet` appears in policy code but is unavailable in the CLI. Production (mainnet) custody requires an external signer/HSM workflow, operator policy, and audit, and remains blocked. See [Key management](security/key-management.md). |
-| Fast sync and pruning | Partial | The daemon uses sequential block sync. Snapshot verification and pruning planning exist. Reload still needs full history and body deletion remains blocked. |
+| Fast sync and pruning | Partial | Sequential sync and pinned checkpoint reload work locally. [ARCHIVE and NORMAL](development/sync-pruning-snapshots.md#change-or-inspect-the-policy) publish indexed history windows and recover interrupted snapshot pruning. Every installed block body remains available to audit pending 3.17. |
 | Public testnet | Planned | Requires public genesis, operator onboarding, validator instructions, monitoring, runbooks and sustained testing with valueless assets. V1 and V2 each require their own evidence. |
 | Mainnet | Blocked | Requires a fully tested and independently audited programmable V2 release, final economic parameters, governance and custody policies, operational runbooks and Phase 10 approval. |
 

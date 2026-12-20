@@ -146,7 +146,9 @@ FinalizedArtifactImportResult importImpl(
                 ArtifactImportRejectionReason::INVALID_CONFIG,
                 "The runtime history belongs to another data directory.");
         }
-        if (std::filesystem::exists(FinalizedBlockStore::commitJournalPath(targetDir))) {
+        if (std::filesystem::exists(std::filesystem::symlink_status(targetDir.pruningJournalPath())) ||
+            std::filesystem::exists(std::filesystem::symlink_status(
+                FinalizedBlockStore::commitJournalPath(targetDir)))) {
             runtime.halt();
             throw std::runtime_error("Reload required before importing another artifact.");
         }

@@ -32,13 +32,14 @@ namespace nodo::storage {
  * storage for blockchain history:
  *
  *   - blocks.dat + blocks.hidx + blocks.hashidx (height & hash indexed blocks)
- *   - records.hashidx                         (ID to height and record ordinal)
+ *   - records.hashidx                         (ID and occurrence to height and ordinal)
  *   - finality.dat + finality.hidx              (height-indexed QC records)
  *   - valsets.dat + valsets.idx                 (sorted disk binary-search set changes)
  *   - stateroots.hidx                           (height-indexed post-state roots)
  *   - supply.dat + supply.hidx                  (height-indexed SupplyDelta log)
  *
- * Height slots use direct seeks. Hash tables take expected constant time.
+ * Height slots use direct seeks. Unique hash lookups take expected constant
+ * time. Repeated aliases within a retention window use binary search.
  * Validator set changes use binary search. Payload reads verify their digest.
  * No per-block map or vector is retained in RAM.
  */
@@ -99,7 +100,8 @@ public:
   std::optional<std::uint64_t>
   findBlockHeightByHash(const crypto::Hash256 &hash) const override;
   std::optional<core::RecordLocation>
-  findRecordLocation(const crypto::Hash256 &id, bool includeSourceIds = true) const override;
+  findRecordLocation(const crypto::Hash256 &id, bool includeSourceIds = true,
+                     std::uint64_t firstHeight = 0) const override;
   struct LookupStats {
     std::uint64_t blockReads = 0;
     std::uint64_t hashProbes = 0;

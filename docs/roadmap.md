@@ -1002,7 +1002,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   resolve to a height and a position within that block. The store verifies
   both mappings during append and flushes them before manifest publication
   under 3.6. [Recovery](architecture/storage-and-reload.md#block-and-transaction-indexes)
-  checks retained bodies and first matches, rebuilds missing or damaged tables
+  checks retained bodies and indexed occurrences, rebuilds missing or damaged tables
   and respects the authenticated base from 3.4. A checkpoint has no body row.
 
   [RPC and light proof queries](../tests/node/IndexedRpcTests.cpp) use the
@@ -1095,10 +1095,28 @@ phase gate. Each unresolved contradiction below blocks that gate.
   upgrades. Whole-state Merkle costs and live V1 signing remain in
   3.19 and 4.8.
 
-- [ ] **3.13 · Medium · Pruning is undefined on a real store.**
-  Item 3.8 indexes retained bodies only. Any future change to the retained
-  range must update both lookup tables with the same publication boundary.
-  *Fix:* implement archive and pruned modes with the proofs each mode must keep (open item in [sync, pruning and snapshots](development/sync-pruning-snapshots.md)).
+- [x] **3.13 · Medium · Publish persistent ARCHIVE and NORMAL retention policies.**
+  [Storage modes](development/sync-pruning-snapshots.md#retention-and-pruning)
+  preserve the installed proof, headers, QCs, checkpoint records, archive
+  commitments and local history needed for replay, settlement and audit.
+  ARCHIVE keeps every local body queryable and preserves available
+  checkpoint snapshots. NORMAL limits historical queries and can retire
+  eligible snapshots. **Body deletion stays blocked under 3.17.**
+
+  The [retained history view](../src/node/history/RetainedHistory.cpp)
+  applies one interval to height, hash and transaction lookups. The 3.6
+  manifest moves the upper bound and a journaled policy publication can
+  resize the window at the same height. The 3.8 tables retain all local
+  positions, including repeated record aliases. [RPC](development/json-rpc-public-api.md#historical-availability)
+  distinguishes a known excluded entry from a local miss or an unavailable
+  prefix. A reader already in progress keeps its original interval.
+
+  [Recovery tests](getting-started/testing.md#storage-mode-checks) cover
+  eight forced process interruptions on Windows, a 27-block batch with
+  both journals pending, loss of both indexes, widening and restoration
+  of snapshots from verified history. Replay rejects a substituted QC
+  even when the checkpoint ID is unchanged. All 416 enabled Windows tests
+  passed. Eight multi-node tests are disabled on that platform.
 
 - [ ] **3.14 · Critical · Retain operator alarms for locally rejected certified blocks.**
   The [runtime](../src/node/RuntimeBlockPipeline.cpp) and

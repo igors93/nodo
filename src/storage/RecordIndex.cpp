@@ -23,7 +23,7 @@ using detail::readHashBytes;
 using Location = core::RecordLocation;
 using Hash = crypto::Hash256;
 using Header = std::array<std::uint8_t, 96>;
-using Slot = std::array<std::uint8_t, 64>;
+using Slot = std::array<std::uint8_t, 88>;
 
 constexpr auto noBase = std::numeric_limits<std::uint64_t>::max();
 // Every absolute height can occur in a retained suffix. Reserve an
@@ -52,7 +52,9 @@ Directory readDirectory(auto &file) {
   Directory d{getU64LE(data.data() + 8), getU64LE(data.data() + 16),
               getU64LE(data.data() + 24), getU64LE(data.data() + 32),
               getU64LE(data.data() + 40), readHashBytes(data.data() + 48)};
-  if (std::memcmp(data.data(), "NODTXI01", 8) ||
+  // Version 1 retained only the first occurrence of each alias. It is
+  // rebuilt from checked bodies before opening a version 2 reader.
+  if (std::memcmp(data.data(), "NODTXI02", 8) ||
       getU64LE(data.data() + 80) != 0 ||
       getU64LE(data.data() + 88) != fnv1a64(data.data(), 88) ||
       d.buckets < minBuckets || d.buckets > maxBuckets ||
@@ -68,7 +70,7 @@ Directory readDirectory(auto &file) {
 
 void writeDirectory(auto &file, const Directory &d) {
   Header data{};
-  std::memcpy(data.data(), "NODTXI01", 8);
+  std::memcpy(data.data(), "NODTXI02", 8);
   putU64LE(data.data() + 8, d.buckets);
   putU64LE(data.data() + 16, d.entries);
   putU64LE(data.data() + 24, d.blocks);
@@ -80,12 +82,18 @@ void writeDirectory(auto &file, const Directory &d) {
   file.writeExact(data.data(), data.size());
 }
 
-// One key can identify a source object and a different ledger record.
-// Keep the first match in chain order for each of the two RPC predicates.
+// One ID can be a source alias before it occurs as a transaction ID.
+// Each row contains the nth match in each namespace, in chain order.
+// Only rank zero has counts. This allows a lower bound on either list
+// without walking aliases, reading excluded bodies or rewriting history
+// when a reader's retention window advances.
 struct Entry {
   Hash key;
   Location first{0, absent};
   Location proof{0, absent};
+  std::uint64_t rank = 0;
+  std::uint64_t occurrences = 0;
+  std::uint64_t proofs = 0;
 };
 
 bool earlier(Location a, Location b) {
@@ -101,19 +109,28 @@ Slot pack(const Entry &entry, std::uint64_t bucket) {
   putU32LE(bytes.data() + 40, entry.first.index);
   putU32LE(bytes.data() + 44, entry.proof.index);
   putU64LE(bytes.data() + 48, entry.proof.height);
-  putU64LE(bytes.data() + 56, fnv1a64(bytes.data(), 56, bucket) | 1);
+  putU64LE(bytes.data() + 56, entry.rank);
+  putU64LE(bytes.data() + 64, entry.occurrences);
+  putU64LE(bytes.data() + 72, entry.proofs);
+  putU64LE(bytes.data() + 80, fnv1a64(bytes.data(), 80, bucket) | 1);
   return bytes;
 }
 
 Entry unpack(const Slot &bytes, std::uint64_t bucket) {
   Entry entry{readHashBytes(bytes.data()),
               {getU64LE(bytes.data() + 32), getU32LE(bytes.data() + 40)},
-              {getU64LE(bytes.data() + 48), getU32LE(bytes.data() + 44)}};
+              {getU64LE(bytes.data() + 48), getU32LE(bytes.data() + 44)},
+              getU64LE(bytes.data() + 56), getU64LE(bytes.data() + 64),
+              getU64LE(bytes.data() + 72)};
   // Even an empty slot is checksummed. A zero-filled hole must never
   // terminate a probe before a later colliding key.
-  if (getU64LE(bytes.data() + 56) != (fnv1a64(bytes.data(), 56, bucket) | 1) ||
+  if (getU64LE(bytes.data() + 80) != (fnv1a64(bytes.data(), 80, bucket) | 1) ||
+      entry.proofs > entry.occurrences ||
+      (entry.rank && entry.occurrences) ||
+      (!entry.rank && ((entry.first.index != absent) != (entry.occurrences != 0) ||
+                       (entry.proof.index != absent) != (entry.proofs != 0))) ||
       earlier(entry.proof, entry.first) ||
-      (entry.first.index == absent ? (!entry.key.isZero() || entry.first.height)
+      (entry.first.index == absent ? (!entry.key.isZero() || entry.first.height || entry.rank)
                                    : entry.first.index >= core::Block::MAX_RECORDS) ||
       (entry.proof.index == absent ? entry.proof.height != 0
                                    : entry.proof.index >= core::Block::MAX_RECORDS)) {
@@ -127,9 +144,10 @@ struct Probe {
   Entry entry;
 };
 
-Probe locate(auto &file, const Directory &d, const Hash &id,
+Probe locate(auto &file, const Directory &d, const Hash &id, std::uint64_t rank,
              std::uint64_t *probes = nullptr) {
-  auto bucket = getU64LE(id.data()) & (d.buckets - 1);
+  // The odd factor distributes ranks of one key across the power-of-two table.
+  auto bucket = (getU64LE(id.data()) ^ (rank * 0x9e3779b97f4a7c15ULL)) & (d.buckets - 1);
   // Double hashing with an odd stride visits every bucket of a power-of-two
   // table. Only the key is compared, never a truncated hash prefix.
   const auto stride = getU64LE(id.data() + 8) | 1;
@@ -139,25 +157,92 @@ Probe locate(auto &file, const Directory &d, const Hash &id,
     file.readExact(bytes.data(), bytes.size());
     if (probes) ++*probes;
     auto entry = unpack(bytes, bucket);
-    if (entry.first.index == absent || entry.key == id) return {bucket, entry};
+    if (entry.first.index == absent || (entry.key == id && entry.rank == rank))
+      return {bucket, entry};
     bucket = (bucket + stride) & (d.buckets - 1);
   }
   throw std::runtime_error("Record index probe exhausted the table.");
 }
 
-void insert(auto &file, Directory &d, const Entry &value) {
-  auto [bucket, existing] = locate(file, d, value.key);
-  if (existing.first.index == absent) {
-    existing = value;
-    ++d.entries;
-  } else {
-    if (!earlier(value.first, existing.first) && !earlier(value.proof, existing.proof)) return;
-    if (earlier(value.first, existing.first)) existing.first = value.first;
-    if (earlier(value.proof, existing.proof)) existing.proof = value.proof;
-  }
-  const auto data = pack(existing, bucket);
+void writeEntry(auto &file, std::uint64_t bucket, const Entry &entry) {
+  const auto data = pack(entry, bucket);
   file.seek(sizeof(Header) + bucket * sizeof(Slot));
   file.writeExact(data.data(), data.size());
+}
+
+void insert(auto &file, Directory &d, const Entry &value) {
+  const auto slot = locate(file, d, value.key, value.rank);
+  if (slot.entry.first.index != absent)
+    throw std::runtime_error("Duplicate record index occurrence.");
+  writeEntry(file, slot.bucket, value);
+  ++d.entries;
+}
+
+void appendOccurrence(auto &file, Directory &d, const Hash &id,
+                      Location position, bool proof) {
+  auto [bucket, head] = locate(file, d, id, 0);
+  if (head.first.index == absent) {
+    head.key = id;
+    head.first = position;
+    if (proof) head.proof = position;
+    ++d.entries;
+  } else {
+    if (head.occurrences > d.entries || !earlier(head.first, position))
+      throw std::runtime_error("Invalid record index append order.");
+    Entry next{id, position, {0, absent}, head.occurrences};
+    if (proof) {
+      if (head.proofs == head.occurrences) {
+        next.proof = position;
+      } else if (!head.proofs) {
+        head.proof = position;
+      } else {
+        auto row = locate(file, d, id, head.proofs);
+        if (row.entry.first.index == absent || row.entry.proof.index != absent ||
+            !earlier(row.entry.first, position))
+          throw std::runtime_error("Invalid record index proof cursor.");
+        row.entry.proof = position;
+        writeEntry(file, row.bucket, row.entry);
+      }
+    }
+    insert(file, d, next);
+  }
+  ++head.occurrences;
+  if (proof) ++head.proofs;
+  writeEntry(file, bucket, head);
+}
+
+Location firstAtOrAfter(auto &file, const Directory &d, const Entry &head,
+                        bool includeSourceIds, Location cursor,
+                        std::uint64_t *probes = nullptr) {
+  const auto count = includeSourceIds ? head.occurrences : head.proofs;
+  if (head.occurrences > d.entries)
+    throw std::runtime_error("Invalid record index occurrence count.");
+  const auto get = [&](const Entry &entry) {
+    const auto result = includeSourceIds ? entry.first : entry.proof;
+    if (result.index == absent || result.height < d.first || result.height > d.last)
+      throw std::runtime_error("Missing or invalid record index occurrence.");
+    return result;
+  };
+  const Location missing{0, absent};
+  if (!count) return missing;
+  auto lower = get(head);
+  if (!earlier(lower, cursor)) return lower;
+  auto upper = missing;
+  std::uint64_t lo = 1, hi = count;
+  while (lo < hi) {
+    const auto mid = lo + (hi - lo) / 2;
+    const auto value = get(locate(file, d, head.key, mid, probes).entry);
+    if (!earlier(lower, value) || !earlier(value, upper))
+      throw std::runtime_error("Out-of-order record index occurrence.");
+    if (earlier(value, cursor)) {
+      lo = mid + 1;
+      lower = value;
+    } else {
+      hi = mid;
+      upper = value;
+    }
+  }
+  return upper;
 }
 
 void indexBlock(auto &file, Directory &d, const core::Block &block) {
@@ -166,7 +251,7 @@ void indexBlock(auto &file, Directory &d, const core::Block &block) {
     const Location position{block.index(), ordinal++};
     core::forEachRecordId(record, [&](const Hash &id) {
       const bool proof = core::matchesRecordId(record, id, false);
-      insert(file, d, {id, position, proof ? position : Location{0, absent}});
+      appendOccurrence(file, d, id, position, proof);
     });
   }
   if (!d.blocks || block.index() > d.last) {
@@ -182,8 +267,8 @@ struct Witnesses {
   std::uint64_t proof = 0;
 };
 
-// A shared ID can resolve to an earlier occurrence. Reject absent or later
-// entries even during an append. A full audit also counts every first match.
+// Every indexed occurrence must have a witness, including occurrences
+// hidden by the current policy or by an earlier occurrence of the same ID.
 bool checkRecords(auto &file, const Directory &d, const core::Block &block,
                   Witnesses &counts) {
   std::uint32_t index = 0;
@@ -191,12 +276,12 @@ bool checkRecords(auto &file, const Directory &d, const core::Block &block,
     const Location cursor{block.index(), index++};
     bool valid = true;
     core::forEachRecordId(record, [&](const Hash &key) {
-      const auto entry = locate(file, d, key).entry;
-      if (earlier(cursor, entry.first) || entry.first.height < d.first) valid = false;
-      if (cursor == entry.first) ++counts.first;
+      const auto entry = locate(file, d, key, 0).entry;
+      if (cursor != firstAtOrAfter(file, d, entry, true, cursor)) valid = false;
+      ++counts.first;
       if (core::matchesRecordId(record, key, false)) {
-        if (earlier(cursor, entry.proof)) valid = false;
-        if (cursor == entry.proof) ++counts.proof;
+        if (cursor != firstAtOrAfter(file, d, entry, false, cursor)) valid = false;
+        ++counts.proof;
       }
     });
     if (!valid) return false;
@@ -206,22 +291,27 @@ bool checkRecords(auto &file, const Directory &d, const core::Block &block,
 
 void scan(auto &file, const Directory &d, auto visit) {
   std::array<Slot, 256> buffer{};
-  std::uint64_t count = 0;
+  std::uint64_t count = 0, occurrences = 0, proofs = 0, proofRows = 0;
   for (std::uint64_t i = 0; i < d.buckets; i += buffer.size()) {
     file.seek(sizeof(Header) + i * sizeof(Slot));
     file.readExact(buffer.data(), sizeof(buffer));
     for (std::size_t j = 0; j < buffer.size(); ++j) {
       const auto row = unpack(buffer[j], i + j);
       if (row.first.index == absent) continue;
-      if (row.first.height < d.first || row.first.height > d.last ||
+      if (row.rank >= d.entries || row.occurrences > d.entries - occurrences ||
+          row.first.height < d.first || row.first.height > d.last ||
           (row.proof.index != absent && row.proof.height > d.last)) {
         throw std::runtime_error("Record index points outside retained heights.");
       }
       ++count;
+      occurrences += row.occurrences;
+      proofs += row.proofs;
+      if (row.proof.index != absent) ++proofRows;
       visit(row);
     }
   }
-  if (count != d.entries) throw std::runtime_error("Incomplete record index.");
+  if (count != d.entries || occurrences != count || proofs != proofRows)
+    throw std::runtime_error("Incomplete record index.");
 }
 
 std::uint64_t capacity(std::uint64_t keys) {
@@ -288,6 +378,14 @@ void PersistentChainStore::indexBlockRecordsLocked(const core::Block &block) {
   if (d.blocks != m_blocksCount - 1 || (d.blocks && d.first != m_blocksBaseHeight)) {
     throw std::runtime_error("Record index and block append cursors disagree.");
   }
+  if (d.blocks && block.index() <= d.last) {
+    // Repairing a hole in a sparse import can insert aliases before every
+    // previously stored occurrence. Rebuild in absolute height order.
+    rebuildRecordIndexLocked();
+    if (!verifyLookupIndexesLocked())
+      throw std::runtime_error("Record index failed verification after backfill.");
+    return;
+  }
   // At most two keys per record. Rehash from the old table without
   // decoding historical bodies or retaining a chain-sized map in memory.
   const auto needed = capacity(d.entries + 2 * block.records().size());
@@ -343,22 +441,21 @@ void PersistentChainStore::rebuildRecordIndexLocked() {
 }
 
 std::optional<core::RecordLocation>
-PersistentChainStore::findRecordLocation(const Hash &id, bool includeSourceIds) const {
+PersistentChainStore::findRecordLocation(const Hash &id, bool includeSourceIds,
+                                         std::uint64_t firstHeight) const {
   auto lock = lockForLookup();
   ScopedClose closer{this};
-  if (!m_blocksCount) return std::nullopt;
+  if (!m_blocksCount || firstHeight > m_blocksHighestHeight) return std::nullopt;
   m_recordIdx.ensureOpen(true);
   // Read the layout from this handle. Another writer may have completed
   // a resize since a reader pinned an earlier immutable chain view.
   const auto d = readDirectory(m_recordIdx);
   if (d.blocks < m_blocksCount || d.first != m_blocksBaseHeight || d.last < m_blocksHighestHeight)
     throw std::runtime_error("Stale record index.");
-  const auto row = locate(m_recordIdx, d, id, &m_lookupStats.recordProbes).entry;
-  const auto position = includeSourceIds ? row.first : row.proof;
+  const auto row = locate(m_recordIdx, d, id, 0, &m_lookupStats.recordProbes).entry;
+  const auto position = firstAtOrAfter(m_recordIdx, d, row, includeSourceIds,
+                                       {firstHeight, 0}, &m_lookupStats.recordProbes);
   if (position.index == absent) return std::nullopt;
-  if (position.height < d.first || position.height > d.last) {
-    throw std::runtime_error("Invalid record index height.");
-  }
   if (position.height > m_blocksHighestHeight) return std::nullopt;
   return position;
 }
@@ -392,8 +489,7 @@ bool PersistentChainStore::verifyLookupIndexesLocked() const try {
   scan(m_recordIdx, d, [&](const Entry &entry) {
     if (entry.proof.index != absent) ++proofCount;
   });
-  // Each claimed first occurrence must have exactly one witness. A later
-  // alias cannot hide a missing, earlier or fabricated location.
+  // Each indexed occurrence must have exactly one witness.
   std::uint64_t bodies = 0;
   Witnesses counts;
   if (d.blocks) {

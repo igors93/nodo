@@ -53,10 +53,20 @@ public:
     return it->second;
   }
   std::optional<core::RecordLocation>
-  findRecordLocation(const crypto::Hash256 &id, bool includeSourceIds) const override {
+  findRecordLocation(const crypto::Hash256 &id, bool includeSourceIds,
+                     std::uint64_t firstHeight) const override {
     ++recordProbes;
     const auto it = records.find({id, includeSourceIds});
     if (it == records.end()) return std::nullopt;
+    if (it->second.height < firstHeight) {
+      for (auto body = rows.lower_bound(firstHeight); body != rows.end(); ++body) {
+        const auto &entries = body->second.records();
+        for (std::uint32_t i = 0; i < entries.size(); ++i)
+          if (core::matchesRecordId(entries[i], id, includeSourceIds))
+            return core::RecordLocation{body->first, i};
+      }
+      return std::nullopt;
+    }
     return it->second;
   }
   void putBlock(const Block &block) override {
@@ -161,7 +171,8 @@ void testIndexedAliasesAndSnapshots() {
   const auto alias = test::rawLedgerRecord(core::LedgerRecordType::VALIDATION_WORK,
                                           tx.id(), "alias", header.timestamp() + 1);
   auto chain = Blockchain::fromCheckpoint(header);
-  require(!chain.recordById(tx.id()), "An empty suffix must have no indexed records.");
+  require(!chain.recordById(tx.id()) && !chain.indexedBlockHeight(header.hash()),
+          "An empty suffix must have no indexed records or checkpoint body.");
   const auto append = [](Blockchain &target, const core::LedgerRecord &item) {
     target.addBlock(Block(target.nextHeight(), target.tipHash(), {record(), item, item},
                           target.tipTimestamp() + 1, crypto::sha256("state"),
@@ -174,11 +185,16 @@ void testIndexedAliasesAndSnapshots() {
     const auto broad = view.recordById(tx.id());
     const auto strict = view.recordById(tx.id(), false);
     const auto byRecord = view.recordById(transfer.id(), false);
+    const auto retained = view.recordById(tx.id(), true, base + 2);
     require(broad && broad->height == base + 1 && broad->index == 1 &&
                 broad->record().id() == alias.id() && strict && strict->height == base + 2 &&
                 strict->index == 1 && strict->record().id() == transfer.id() &&
                 byRecord && byRecord->height == strict->height && byRecord->index == strict->index &&
-                byRecord->record().sourceTransactionId() == tx.id(),
+                byRecord->record().sourceTransactionId() == tx.id() &&
+                retained && retained->record().id() == transfer.id() &&
+                retained->height == base + 2 && retained->index == 1 &&
+                view.indexedBlockHeight(retained->block->hash()) == retained->height &&
+                !view.indexedRecordLocation(alias.id(), true, base + 2),
             "Lookup must preserve absolute heights, slot order and the proof namespace.");
   };
   verify(chain);
@@ -205,9 +221,21 @@ void testIndexedAliasesAndSnapshots() {
           "The other branch must not leak a record from the same height.");
   append(*restored, transfer);
   verify(*restored);
+  const auto tip = restored->tipHash();
+  require(restored->indexedRecordLocation(tx.id(), false, base + 3) ==
+              core::RecordLocation{base + 3, 1} &&
+              restored->indexedBlockHeight(tip) == base + 3 &&
+              !chain.indexedRecordLocation(tx.id(), true, base + 3) &&
+              !chain.indexedBlockHeight(tip),
+          "The retained suffix must find staged occurrences only in its own version.");
   restored->flushToBackingStore();
   verify(*restored);
   verify(chain);
+  require(!chain.indexedRecordLocation(tx.id(), false, base + 3) &&
+              !chain.indexedBlockHeight(tip) &&
+              restored->indexedRecordLocation(tx.id(), true, base + 3) ==
+                  core::RecordLocation{base + 3, 1},
+          "A shared store extended an older reader's retention window.");
 }
 
 void testRecordLookupCostAndCorruption() {

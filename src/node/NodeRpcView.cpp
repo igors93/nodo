@@ -7,6 +7,7 @@
 #include "node/NodeDataDirectory.hpp"
 #include "node/ProtocolStateTransition.hpp"
 #include "node/ProtocolTransactionDomainExecutor.hpp"
+#include "node/history/RetainedHistory.hpp"
 #include "node/history/StorageStatus.hpp"
 #include "p2p/EncryptedPeerTransport.hpp"
 #include "storage/PersistentChainStore.hpp"
@@ -82,7 +83,9 @@ bool NodeRpcServer::ReadView::matchesStorage(const NodeDataDirectoryConfig &dire
   // A journal can outlive the manifest rename. The writer might still have
   // to roll back, confirm durability or finish maintenance.
   const auto pending = FinalizedBlockStore::commitJournalPath(directory);
-  if (std::filesystem::exists(std::filesystem::symlink_status(pending))) return false;
+  if (std::filesystem::exists(std::filesystem::symlink_status(pending)) ||
+      std::filesystem::exists(std::filesystem::symlink_status(directory.pruningJournalPath())) ||
+      !history->matchesStorage(directory)) return false;
   const auto loaded = NodeDataDirectory::loadManifest(directory);
   if (!loaded.loaded()) return false;
   const auto &manifest = loaded.manifest();
@@ -103,7 +106,7 @@ bool NodeRpcServer::ReadView::matchesStorage(const NodeDataDirectoryConfig &dire
          manifest.latestStateRoot() == stateRoot;
 }
 
-bool NodeRpcServer::publishCommittedView() noexcept {
+bool NodeRpcServer::publishCommittedView(bool refreshRetention) noexcept {
   try {
     const auto prior = m_published.load(std::memory_order_acquire);
     const auto &chain = m_runtime.blockchain();
@@ -129,6 +132,7 @@ bool NodeRpcServer::publishCommittedView() noexcept {
               m_runtime.config().genesisConfig().deterministicId()) return false;
       next->finalized = prior->finalized;
       next->stateRoot = prior->stateRoot;
+      next->history = prior->history;
     } else {
       if (prior) {
         const auto &old = prior->finalized->blockchain();
@@ -139,19 +143,29 @@ bool NodeRpcServer::publishCommittedView() noexcept {
       // nodes. No serialization, account enumeration or historical replay.
       next->finalized = std::make_shared<const NodeRuntime>(m_runtime);
       next->stateRoot = authenticate(*next->finalized);
+    }
+
+    // Resolve both indexes against the same immutable tip and policy. Keep
+    // storage I/O off the read path and avoid polling on every daemon tick.
+    const auto now = std::chrono::steady_clock::now();
+    if (!next->history || refreshRetention || now >= m_nextRetentionCheck) {
+      const auto &pinned = next->finalized->blockchain();
       if (const auto store = m_runtime.persistentChainStore()) {
         // Embedded callers need not enable the diagnostic routes. Still bind
         // disk-backed state to the manifest owning this exact history store.
         const auto parent = store->directory().parent_path().parent_path();
         const NodeDataDirectoryConfig inferred(chain.hasSnapshotBase() ? parent.parent_path() : parent);
         const auto &directory = m_dataDirectory ? *m_dataDirectory : inferred;
+        next->history = std::make_shared<const RetainedHistory>(pinned, &directory);
         if (!next->matchesStorage(directory) ||
             !std::filesystem::equivalent(store->directory(), directory.chainStoreDirectoryPath())) {
           return false;
         }
-      } else if (m_dataDirectory && !next->matchesStorage(*m_dataDirectory)) {
-        return false;
+      } else {
+        next->history = std::make_shared<const RetainedHistory>(pinned, m_dataDirectory);
+        if (m_dataDirectory && !next->matchesStorage(*m_dataDirectory)) return false;
       }
+      m_nextRetentionCheck = now + std::chrono::seconds(5);
     }
     next->status = m_runtime.status();
     next->pool = m_runtime.mempool();

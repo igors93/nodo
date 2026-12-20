@@ -59,6 +59,13 @@ struct CheckpointBackfillResult {
  */
 class CheckpointService {
 public:
+  // Caller holds the history lock after publishing a range. Replaying
+  // just the interior of a batch keeps the same checkpoint cadence as
+  // single-block finalization. The tip is handled by onBlockFinalized.
+  static void persistIntermediateCheckpoints(const NodeDataDirectoryConfig &directory,
+                                             const NodeRuntime &runtime,
+                                             std::uint64_t previousHeight);
+
   // Builds and self-verifies the checkpoint, its snapshot and any newly
   // sealed archive segment commitments. Throws on any inconsistency.
   static CheckpointArtifacts
@@ -72,8 +79,8 @@ public:
         const archive::ArchivedBlockSource &blockSource,
         const AuthenticatedReplayBase *base = nullptr);
 
-  // Segment commitments first, then the snapshot, then the checkpoint, so an
-  // existing checkpoint file always implies its snapshot exists.
+  // Publish the checkpoint only after its segments and snapshot. Later
+  // retention transactions may retire the snapshot independently.
   static CheckpointCreationResult persist(const HistoryStore &store,
                                           const CheckpointArtifacts &artifacts);
 
@@ -89,6 +96,13 @@ public:
   backfill(const NodeDataDirectoryConfig &directory,
            const config::GenesisConfig &genesisConfig);
 
+  // Read-only replay checks every retained checkpoint and its own QC.
+  // A recorded snapshot removal requires rebuilding its digest in memory.
+  // This cannot supply a snapshot for bootstrap or for pruning another file.
+  static CheckpointBackfillResult
+  auditRetained(const NodeDataDirectoryConfig &directory,
+                const config::GenesisConfig &genesisConfig);
+
   // Re-verifies a stored checkpoint: identity, snapshot, QC signatures
   // against the committed set, link to the previous stored checkpoint and,
   // when all segment commitments are local, the archive index root.
@@ -101,6 +115,12 @@ public:
   runtimeBlockSource(const NodeRuntime &runtime);
   static archive::ArchivedBlockSource
   blockFileSource(const NodeDataDirectoryConfig &directory);
+
+private:
+  enum class ReplayAction { VERIFY, BACKFILL };
+  static CheckpointBackfillResult replayCheckpoints(
+      const NodeDataDirectoryConfig &directory,
+      const config::GenesisConfig &genesisConfig, ReplayAction action);
 };
 
 } // namespace nodo::node

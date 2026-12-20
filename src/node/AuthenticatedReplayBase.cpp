@@ -176,7 +176,9 @@ NodeRuntime AuthenticatedReplayBase::install(
   if (!current.loaded() || current.manifest().latestBlockHeight() != 0 ||
       current.manifest().genesisConfigId() != checkpoint.fields().genesisConfigId ||
       now < current.manifest().createdAt() ||
-      std::filesystem::exists(FinalizedBlockStore::commitJournalPath(directory))) {
+      std::filesystem::exists(std::filesystem::symlink_status(directory.pruningJournalPath())) ||
+      std::filesystem::exists(std::filesystem::symlink_status(
+          FinalizedBlockStore::commitJournalPath(directory)))) {
     throw std::invalid_argument("Checkpoint installation requires an initialized genesis directory.");
   }
   const HistoryStore proof(NodeDataDirectoryConfig(

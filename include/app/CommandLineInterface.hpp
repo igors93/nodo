@@ -49,6 +49,7 @@ public:
   bool validatorKeyIdProvided;
   bool outputJson;
   std::string pruningMode;
+  bool pruningModeProvided = false;
   std::uint64_t pruningRetainEpochs;
   std::filesystem::path genesisFile; // --genesis-file PATH (operator genesis)
   std::vector<std::string> genesisValidators; // --genesis-validator (repeatable)

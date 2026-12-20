@@ -12,6 +12,7 @@
 #include "node/ProtocolStateTransition.hpp"
 #include "node/ValidatorSetSchedule.hpp"
 #include "node/history/CheckpointService.hpp"
+#include "node/history/RetainedHistory.hpp"
 #include "serialization/CanonicalReader.hpp"
 #include "serialization/CanonicalWriter.hpp"
 #include "storage/AtomicFile.hpp"
@@ -191,7 +192,7 @@ struct FinalizedTransactions {
 };
 
 void maintenance(const NodeDataDirectoryConfig &dir, const NodeRuntime &runtime,
-                 const NodeRuntimeManifest &manifest) {
+                 const NodeRuntimeManifest &manifest, std::uint64_t previousHeight) {
   CommittedEpochReports::refresh(dir, runtime, manifest);
   const auto &chain = runtime.blockchain();
   if (ValidatorSetSchedule::isBoundary(chain.tipHeight())) {
@@ -204,12 +205,14 @@ void maintenance(const NodeDataDirectoryConfig &dir, const NodeRuntime &runtime,
     }
     AtomicFile::writeTextFile(dir.epochSnapshotManifestPath(), epoch.serialize());
   }
+  CheckpointService::persistIntermediateCheckpoints(dir, runtime, previousHeight);
   const auto cp = CheckpointService::onBlockFinalized(dir, runtime);
   if (cp.status == CheckpointCreationStatus::FAILED ||
       cp.status == CheckpointCreationStatus::CONFLICT) {
     throw std::runtime_error("Checkpoint creation failed: " + cp.reason);
   }
-  const auto pruning = NodePruningService::applyConfiguredPolicy(dir, manifest, manifest.updatedAt());
+  const auto pruning = NodePruningService::applyAfterFinalizationUnderLock(
+      dir, manifest, runtime.config().genesisConfig(), previousHeight);
   if (!pruning.success()) throw std::runtime_error("Pruning failed: " + pruning.reason());
   AtomicFile::removeDurable(FinalizedBlockStore::commitJournalPath(dir));
 }
@@ -225,9 +228,20 @@ Result publish(const NodeDataDirectoryConfig &dir, NodeRuntime &runtime,
                const std::vector<std::string> &artifacts) {
   const auto pending = FinalizedBlockStore::commitJournalPath(dir);
   const auto &chain = runtime.blockchain();
-  if (std::filesystem::exists(pending)) {
+  if (std::filesystem::exists(std::filesystem::symlink_status(dir.pruningJournalPath())) ||
+      std::filesystem::exists(std::filesystem::symlink_status(pending))) {
     return Result::rejected(Status::RECOVERY_REQUIRED,
-                            "Pending finalization requires recovery before publication.");
+                            "Pending history transaction requires recovery before publication.");
+  }
+
+  // The history writer lock also excludes policy changes. A single manifest
+  // rename advances the height fence of both logical index ranges.
+  try {
+    const auto policy = HistoryPruningEngine::loadManifest(dir);
+    (void)RetainedHistory::firstHeight(parent, policy);
+    RetainedHistory::checkAnchor(chain, policy);
+  } catch (const std::exception &error) {
+    return Result::rejected(Status::RECOVERY_REQUIRED, error.what());
   }
   if (!runtime.isValid() || artifacts.empty() ||
       artifacts.size() > std::numeric_limits<std::uint32_t>::max() ||
@@ -360,7 +374,7 @@ Result publish(const NodeDataDirectoryConfig &dir, NodeRuntime &runtime,
   }
   try {
     transactions.cleanup(dir);
-    maintenance(dir, runtime, journal.target);
+    maintenance(dir, runtime, journal.target, journal.parent.latestBlockHeight());
   } catch (const std::exception &error) {
     return Result::stored(journal.target, tipPath,
         std::string("Finalized block published. Maintenance failed: ") + error.what());
@@ -430,7 +444,7 @@ void finishRecovery(const NodeDataDirectoryConfig &dir, const NodeRuntime &runti
   if (journal.target.toFileContents() != manifest.toFileContents()) {
     throw std::runtime_error("Finalization journal changed during reload.");
   }
-  maintenance(dir, runtime, manifest);
+  maintenance(dir, runtime, manifest, journal.parent.latestBlockHeight());
 }
 
 } // namespace nodo::node::finalization

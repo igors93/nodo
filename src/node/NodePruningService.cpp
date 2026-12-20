@@ -4,7 +4,12 @@
 #include "node/RuntimeStartupService.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "node/history/HistoryPruningEngine.hpp"
+#include "node/history/RetainedHistory.hpp"
 #include "storage/AtomicFile.hpp"
+#include "storage/HistoryWriteLock.hpp"
+#include "node/FinalizedBlockStore.hpp"
+
+#include <limits>
 
 #include <algorithm>
 #include <filesystem>
@@ -210,10 +215,8 @@ NodePruningService::buildPlan(const NodeDataDirectoryConfig &directoryConfig,
                                std::to_string(requiredSnapshotHeight));
   }
 
-  // Finalized block files are never listed: reload replays from genesis and
-  // needs every one of them. Block-body pruning belongs to
-  // HistoryPruningEngine and stays blocked until checkpoint-base reload
-  // exists (ADR 0014, roadmap 3.17).
+  // Replay and audit need all installed bodies, even with a pinned base.
+  // The legacy planner cannot bypass the retention gates in item 3.17.
   std::vector<std::filesystem::path> blockArtifactsToPrune;
 
   std::vector<std::filesystem::path> snapshotsToPrune;
@@ -260,6 +263,9 @@ NodePruningService::apply(const NodeDataDirectoryConfig &directoryConfig,
     options.mode = NodeStorageMode::ARCHIVE;
     break;
   case NodePruningMode::FULL:
+    if (pruningConfig.retainEpochs() >
+        std::numeric_limits<std::uint64_t>::max() / NODO_VALIDATOR_EPOCH_BLOCKS)
+      return NodePruningResult::rejected("Retention interval exceeds the height range.");
     options.mode = NodeStorageMode::NORMAL;
     options.retentionBlocks =
         static_cast<std::uint64_t>(pruningConfig.retainEpochs()) *
@@ -273,15 +279,12 @@ NodePruningService::apply(const NodeDataDirectoryConfig &directoryConfig,
       directoryConfig, genesis.genesis(), options, now));
 }
 
-NodePruningResult NodePruningService::applyConfiguredPolicy(
+static NodePruningResult applyConfigured(
     const NodeDataDirectoryConfig &directoryConfig,
-    const NodeRuntimeManifest &runtimeManifest, std::int64_t now) {
-  if (loadManifest(directoryConfig).has_value()) {
-    // A legacy policy could delete block files; it is never re-applied.
-    return NodePruningResult::noop(
-        NodePruningManifest::archive(runtimeManifest, now), NodePruningPlan(),
-        "legacy pruning manifest present; use the history pruning commands");
-  }
+    const NodeRuntimeManifest &runtimeManifest, std::int64_t now,
+    std::uint64_t previousHeight, const config::GenesisConfig *genesis) {
+  // Only an explicit history policy enables automatic pruning. A legacy
+  // runtime manifest may still pin a cache file but never enables deletion.
   std::optional<PruningManifestV2> configured;
   try {
     configured = HistoryPruningEngine::loadManifest(directoryConfig);
@@ -297,58 +300,72 @@ NodePruningResult NodePruningService::applyConfiguredPolicy(
   try {
     const config::HistoryParameters parameters =
         config::HistoryParameters::forNetwork(runtimeManifest.networkName());
-    if (!HistoryPruningEngine::shouldRunAutomatically(
-            parameters, runtimeManifest.latestBlockHeight())) {
+    const auto confirmations = parameters.checkpointConfirmationBlocks();
+    const auto confirmed = [&](std::uint64_t h) {
+      return h < confirmations ? 0 : parameters.checkpointHeightAtOrBelow(h - confirmations);
+    };
+    if (confirmed(previousHeight) == confirmed(runtimeManifest.latestBlockHeight())) {
       return NodePruningResult::noop(
           NodePruningManifest::archive(runtimeManifest, now),
           NodePruningPlan(), "no newly confirmed checkpoint");
     }
   } catch (const std::exception &error) {
-    return NodePruningResult::noop(
-        NodePruningManifest::archive(runtimeManifest, now), NodePruningPlan(),
-        error.what());
-  }
-  const config::GenesisLookupResult genesis =
-      RuntimeStartupService::resolveGenesis(runtimeManifest.networkName(),
-                                            directoryConfig.rootPath(), {});
-  if (!genesis.found()) {
-    return NodePruningResult::rejected("cannot resolve genesis: " +
-                                       genesis.reason());
+    return NodePruningResult::rejected(error.what());
   }
   PruningOptions options;
   options.mode = configured->mode;
   options.retentionBlocks = configured->retentionBlocks;
   options.retainedCheckpointSnapshots = configured->retainedCheckpointSnapshots;
-  return NodePruningResult::fromRun(HistoryPruningEngine::run(
-      directoryConfig, genesis.genesis(), options, now));
+  if (genesis) {
+    return NodePruningResult::fromRun(HistoryPruningEngine::runUnderLock(
+        directoryConfig, *genesis, options, now));
+  }
+  const auto resolved = RuntimeStartupService::resolveGenesis(
+      runtimeManifest.networkName(), directoryConfig.rootPath(), {});
+  if (!resolved.found()) {
+    return NodePruningResult::rejected("cannot resolve genesis: " + resolved.reason());
+  }
+  return NodePruningResult::fromRun(HistoryPruningEngine::runUnderLock(
+      directoryConfig, resolved.genesis(), options, now));
+}
+
+NodePruningResult NodePruningService::applyConfiguredPolicy(
+    const NodeDataDirectoryConfig &directory, const NodeRuntimeManifest &manifest,
+    std::int64_t now) {
+  try {
+    const storage::HistoryWriteLock lock(directory.rootPath());
+    if (std::filesystem::exists(std::filesystem::symlink_status(
+            FinalizedBlockStore::commitJournalPath(directory))))
+      return NodePruningResult::rejected("Finalization recovery required before pruning.");
+    const auto tip = manifest.latestBlockHeight();
+    return applyConfigured(directory, manifest, now, tip ? tip - 1 : 0, nullptr);
+  } catch (const std::exception &error) {
+    return NodePruningResult::rejected(error.what());
+  }
+}
+
+NodePruningResult NodePruningService::applyAfterFinalizationUnderLock(
+    const NodeDataDirectoryConfig &directory, const NodeRuntimeManifest &manifest,
+    const config::GenesisConfig &genesis, std::uint64_t previousHeight) {
+  return applyConfigured(directory, manifest, manifest.updatedAt(), previousHeight, &genesis);
 }
 
 bool NodePruningService::validateManifestAgainstRuntime(
     const NodeDataDirectoryConfig &directoryConfig,
     const NodeRuntimeManifest &runtimeManifest, std::string &reason) {
-  std::optional<PruningManifestV2> history;
+  std::optional<NodePruningManifest> manifest;
   try {
-    history = HistoryPruningEngine::loadManifest(directoryConfig);
+    const auto history = HistoryPruningEngine::loadManifest(directoryConfig);
+    (void)RetainedHistory::firstHeight(runtimeManifest, history);
+    const auto path = directoryConfig.pruningManifestPath();
+    const auto status = std::filesystem::symlink_status(path);
+    if (!std::filesystem::exists(status)) return true;
+    if (!std::filesystem::is_regular_file(status))
+      throw std::runtime_error("Unsafe legacy pruning manifest.");
+    manifest = NodePruningManifest::fromFileContents(storage::AtomicFile::readTextFile(path));
   } catch (const std::exception &error) {
     reason = std::string("pruning manifest is corrupt: ") + error.what();
     return false;
-  }
-  if (history.has_value()) {
-    if (history->chainId != runtimeManifest.chainId() ||
-        history->genesisConfigId != runtimeManifest.genesisConfigId()) {
-      reason = "pruning manifest does not match runtime chain/genesis";
-      return false;
-    }
-    if (history->lastFinalizedHeight > runtimeManifest.latestBlockHeight()) {
-      reason = "pruning manifest is ahead of the runtime manifest";
-      return false;
-    }
-  }
-
-  const std::optional<NodePruningManifest> manifest =
-      loadManifest(directoryConfig);
-  if (!manifest.has_value()) {
-    return true;
   }
 
   if (manifest->chainId() != runtimeManifest.chainId() ||

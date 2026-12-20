@@ -172,6 +172,8 @@ CommandLineResult checkpointList(const CommandLineOptions &options,
                                  const DirectoryContext &context) {
   const node::HistoryStore store(context.directory);
   const std::vector<std::uint64_t> snapshots = store.snapshotHeights();
+  const auto retention = node::HistoryPruningEngine::loadManifest(context.directory);
+  const bool pending = std::filesystem::exists(context.directory.pruningJournalPath());
   std::ostringstream out;
   if (options.outputJson) {
     out << "{\"checkpoints\":[";
@@ -189,14 +191,18 @@ CommandLineResult checkpointList(const CommandLineOptions &options,
     }
     const bool hasSnapshot = height == context.manifest.checkpointHeight()
         ? std::filesystem::is_regular_file(checkpointStore(context, height).snapshotPath(height))
-        : std::find(snapshots.begin(), snapshots.end(), height) != snapshots.end();
+        : std::binary_search(snapshots.begin(), snapshots.end(), height);
+    const bool pruned = !hasSnapshot && height != context.manifest.checkpointHeight() &&
+                        !pending && retention && retention->includesPrunedSnapshot(height);
+    const std::string availability = hasSnapshot ? "AVAILABLE" : pruned ? "PRUNED" : "UNAVAILABLE";
     if (options.outputJson) {
       out << (first ? "" : ",") << "{\"height\":" << height
           << ",\"checkpointId\":" << jsonString(id)
           << ",\"stateRoot\":" << jsonString(stateRoot)
-          << ",\"snapshot\":" << (hasSnapshot ? "true" : "false") << "}";
+          << ",\"snapshot\":" << (hasSnapshot ? "true" : "false")
+          << ",\"snapshotStatus\":" << jsonString(availability) << "}";
     } else {
-      out << height << " " << id << " snapshot=" << (hasSnapshot ? "yes" : "pruned")
+      out << height << " " << id << " snapshot=" << (hasSnapshot ? "yes" : pruned ? "pruned" : "unavailable")
           << "\n";
     }
     first = false;
@@ -237,6 +243,9 @@ CommandLineResult checkpointVerify(const CommandLineOptions &options,
   }
   std::ostringstream out;
   bool allAccepted = true;
+  bool replayVerified = false;
+  const auto policy = node::HistoryPruningEngine::loadManifest(context.directory);
+  const node::HistoryStore history(context.directory);
   for (const std::uint64_t height : heights) {
     if (height && height == context.manifest.checkpointHeight()) {
       try {
@@ -245,6 +254,18 @@ CommandLineResult checkpointVerify(const CommandLineOptions &options,
       } catch (const std::exception &error) {
         return failure(error.what());
       }
+      continue;
+    }
+    if (policy && height > context.manifest.checkpointHeight() &&
+        height <= context.manifest.latestBlockHeight() &&
+        policy->includesPrunedSnapshot(height) &&
+        !std::filesystem::exists(std::filesystem::symlink_status(history.snapshotPath(height)))) {
+      if (!replayVerified) {
+        const auto audit = node::CheckpointService::auditRetained(context.directory, context.genesis);
+        if (!audit.success) return failure("Checkpoint audit failed: " + audit.reason);
+        replayVerified = true;
+      }
+      out << "Checkpoint " << height << ": VERIFIED_BY_REPLAY (snapshot PRUNED)\n";
       continue;
     }
     const node::CheckpointVerificationResult result =
@@ -377,11 +398,11 @@ CommandLineResult storageMigrate(const CommandLineOptions &options) {
 CommandLineResult pruning(const CommandLineOptions &options,
                           const DirectoryContext &context, bool run) {
   std::optional<node::NodeStorageMode> mode = modeFromOptions(options);
-  // `pruning status` without --mode reports the configured policy.
-  if (!run && options.pruningMode == "archive") {
+  std::optional<node::PruningManifestV2> configured;
+  if (!options.pruningModeProvided) {
     try {
-      if (const auto configured =
-              node::HistoryPruningEngine::loadManifest(context.directory)) {
+      configured = node::HistoryPruningEngine::loadManifest(context.directory);
+      if (configured) {
         mode = configured->mode;
       }
     } catch (const std::exception &error) {
@@ -393,6 +414,11 @@ CommandLineResult pruning(const CommandLineOptions &options,
                                       "Unknown storage mode.\n");
   }
   node::PruningOptions pruning = pruningOptions(options, *mode);
+  if (configured) {
+    if (!options.retainBlocks) pruning.retentionBlocks = configured->retentionBlocks;
+    if (!options.retainSnapshots)
+      pruning.retainedCheckpointSnapshots = configured->retainedCheckpointSnapshots;
+  }
   const node::PruningRunResult result =
       run && !options.dryRun
           ? node::HistoryPruningEngine::run(context.directory, context.genesis,
@@ -675,6 +701,13 @@ CommandLineInterface::executeHistoryCommand(const CommandLineOptions &options) {
   if (command == "archive enable") {
     node::PruningOptions archiveOnly;
     archiveOnly.mode = node::NodeStorageMode::ARCHIVE;
+    if (options.dryRun) {
+      const auto plan = node::HistoryPruningEngine::plan(
+          context->directory, context->genesis, archiveOnly);
+      return plan.success()
+                 ? CommandLineResult::success("Pruning: DRY_RUN\n" + describePlan(plan))
+                 : failure("Cannot plan archive mode: " + plan.reason);
+    }
     const node::PruningRunResult result = node::HistoryPruningEngine::run(
         context->directory, context->genesis, archiveOnly, options.timestamp);
     return result.success()

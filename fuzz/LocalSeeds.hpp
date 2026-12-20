@@ -128,6 +128,11 @@ void addLocalSeeds(Corpus &corpus, const test::HistoryChainFixture &chain) {
   retention.genesisConfigId = manifest.genesisConfigId();
   retention.lastFinalizedHeight = manifest.latestBlockHeight();
   retention.updatedAt = now;
+  retention.tipHash = manifest.latestBlockHash();
+  retention.retentionBlocks = 16;
+  retention.retainedCheckpointSnapshots = 2;
+  retention.checkpointInterval = 8;
+  retention.lastPlanId = node::PruningJournal::planIdFor({}, retention);
   corpus.add("local", 4, "retention", retention.toFileContents());
   corpus.add("local", 5, "counters",
              node::ArchivalSelfAuditCounters{1, 1, 0, 0, now}.toFileContents());

@@ -22,6 +22,7 @@
 #include "node/PersistentMempoolStore.hpp"
 #include "node/NodePruningService.hpp"
 #include "node/history/HistoryPruningEngine.hpp"
+#include "node/history/RetainedHistory.hpp"
 #include "node/ProtocolInvariantChecker.hpp"
 #include "node/ProtocolStateTransition.hpp"
 #include "node/RuntimeStateVerifier.hpp"
@@ -288,8 +289,9 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectoryWithMode(
     // pruning manifest is trusted; the manifest only advances on COMMIT.
     try {
         const PruningRecoveryResult recovery =
-            HistoryPruningEngine::recover(directoryConfig);
-        if (recovery.status == PruningRecoveryStatus::QUARANTINED) {
+            HistoryPruningEngine::recoverUnderLock(directoryConfig, genesisConfig);
+        if (recovery.status != PruningRecoveryStatus::NOTHING_TO_RECOVER &&
+            recovery.status != PruningRecoveryStatus::RECOVERED) {
             return RuntimeStateLoadResult::rejected(
                 RuntimeStateLoadStatus::MANIFEST_MISMATCH,
                 "Unable to recover interrupted pruning run: " + recovery.reason
@@ -318,6 +320,8 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectoryWithMode(
             : replay(directoryConfig, genesisConfig, localPeer, manifest, nullptr,
                      retainLoadedArtifacts, cacheConfig);
         if (result.loaded()) {
+            RetainedHistory::checkAnchor(result.runtime().blockchain(),
+                                         HistoryPruningEngine::loadManifest(directoryConfig));
             finalization::finishRecovery(directoryConfig, result.runtime(), manifest);
         }
         return result;

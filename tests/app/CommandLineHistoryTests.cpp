@@ -74,6 +74,20 @@ int main() {
     require(contains(pruned, "Pruning: APPLIED") || contains(pruned, "Pruning: NOOP"),
             "pruning runs with the safe engine");
 
+    require(contains(run(chain, {"pruning", "run", "--retain-blocks", "20",
+                                "--retain-snapshots", "3"}), "Mode: NORMAL") &&
+                contains(run(chain, {"pruning", "status"}), "Mode: NORMAL"),
+            "omitted mode preserves the active policy");
+    const auto status = run(chain, {"storage", "status", "--json"});
+    require(contains(status, "\"mode\":\"NORMAL\"") &&
+                contains(status, "\"prunedHeight\":0") &&
+                contains(status, "\"firstRetainedHeight\":0") &&
+                contains(status, "\"retentionBlocks\":20") &&
+                contains(status, "\"bodyDeletionBlocked\":true"),
+            "physical history must be reported separately from the RPC window");
+    require(contains(run(chain, {"archive", "enable", "--dry-run"}), "DRY_RUN") &&
+                contains(run(chain, {"pruning", "status"}), "Mode: NORMAL"),
+            "dry run must not commit archive mode");
     require(contains(run(chain, {"archive", "status"}), "Committed segments: 4"),
             "archive status reports sealed segments");
     require(contains(run(chain, {"archive", "segments"}), "heights 13-16"),
@@ -106,6 +120,7 @@ int main() {
             "an unanchored checkpoint is rejected");
 
     require(verifier.height() == 0, "verification must remain read-only");
+    run(verifier, {"pruning", "run", "--mode", "normal"});
     const std::vector<std::string> install{
         "checkpoint", "install", "--source-dir", chain.path().string(),
         "--trusted-checkpoint", "8:" + id8.toHex(), "--timestamp", now};
@@ -121,6 +136,12 @@ int main() {
     require(verifier.height() == 0, "missing or mismatched source header changed the target");
     require(contains(run(verifier, install), "at height 8") && verifier.height() == 8,
             "installation must publish only the independently selected base");
+    const auto pinned = run(verifier, {"storage", "status", "--json"});
+    require(contains(pinned, "\"mode\":\"NORMAL\"") &&
+                contains(pinned, "\"firstRetainedHeight\":9"),
+            "a preselected policy must keep the installed proof separate from bodies");
+    run(verifier, {"node", "reload", "--network", "localnet"});
+    run(verifier, {"pruning", "run", "--mode", "normal"});
     require(contains(run(verifier, {"checkpoint", "status"}), "Latest checkpoint height: 8") &&
                 contains(run(verifier, {"checkpoint", "show"}), id8.toHex()) &&
                 contains(run(verifier, {"checkpoint", "list"}), id8.toHex()) &&
@@ -130,6 +151,14 @@ int main() {
             "the CLI must explicitly scope the verified height range");
     run(verifier, {"chain", "audit"}, false);
     run(verifier, install, false);
+
+    chain.produce(8);
+    run(chain, {"pruning", "run", "--mode", "normal"});
+    const auto verifiedHistory = run(chain, {"checkpoint", "verify"});
+    require(contains(verifiedHistory, "Checkpoint 8: VERIFIED_BY_REPLAY (snapshot PRUNED)") &&
+                contains(verifiedHistory, "Checkpoint 24: ACCEPTED") &&
+                !std::filesystem::exists(store.snapshotPath(8)),
+            "checkpoint verification must audit pruned history without restoring it");
 
     // The legacy commands still work through the safe engine.
     run(chain, {"node", "pruning-status"});

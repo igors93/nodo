@@ -441,7 +441,7 @@ void NodeOrchestrator::tick(std::int64_t now) {
 }
 
 void NodeOrchestrator::publishRpcView() noexcept {
-  if (m_rpcServer) m_rpcServer->publishCommittedView();
+  if (m_rpcServer) m_rpcServer->publishCommittedView(false);
 }
 
 void NodeOrchestrator::tickLocked(std::int64_t now) {

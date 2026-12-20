@@ -123,7 +123,8 @@ takes the same lock before opening the history tables.
    flush the inactive A/B state slot and the store. Replace the runtime summary
    and next-height consensus state. Replace the manifest **last**.
 4. Remove finalized transactions and superseded sender nonces. Refresh the
-   reports, any due snapshot and checkpoint, and the configured pruning policy.
+   reports, each due checkpoint in the batch, the latest epoch snapshot when
+   due and the configured pruning policy.
    Retire the journal after these operations succeed.
 
 | Visible outcome | Recovery and signing |
@@ -132,6 +133,17 @@ takes the same lock before opening the history tables.
 | Publication or rollback remains uncertain | Halt the signer. Even if the target manifest is visible, its durability may still be unknown. Preserve the directory and reload. |
 | New manifest is durable but maintenance failed | Keep the new tip in memory and report the committed result with a warning. Suspend signing. Reload verifies the committed records, removes spent transactions before admission and retries maintenance. |
 | Corrupt journal, conflicting artifacts or unexpected manifest | Refuse startup. Preserve the journal, history and signing record together for diagnosis. |
+
+An automatic snapshot removal can leave **two pending journals**. The
+[loader](../../src/node/RuntimeStateLoader.cpp) resolves the finalization
+boundary first. Under the same history writer lock it finishes or rejects
+the pruning transaction, checks its published anchor against the chain
+and then retries post-commit work. Repeating a batch checks every
+intermediate checkpoint against replay. For an already retired snapshot,
+the node reconstructs the commitment in memory and verifies the stored
+certificate separately. A second removal cannot inflate the counter.
+An interrupted policy-only change follows the same recovery path without
+requiring a new finalized block. Signing waits for both journals to clear.
 
 Run `nodo node reload` with the daemon stopped, then `nodo chain audit`
 before restarting a halted signer. Never delete a journal to force startup.
@@ -287,13 +299,33 @@ rows.
 | File | Key | Result |
 | --- | --- | --- |
 | `blocks.hashidx` | Full block hash | Absolute height, checked against the height slot and block frame |
-| `records.hashidx` | Ledger record ID or source ID | Absolute height and zero-based position in that block's records |
+| `records.hashidx` | Ledger record ID or source ID and occurrence number | Absolute height and zero-based position in that block's records |
 
-The [record index](../../src/storage/RecordIndex.cpp) preserves two first
-matches in chain order. Ordinary lookup accepts any source ID. Proof lookup
-accepts a record ID or a transaction's own ID. A system record referring to
-that transaction cannot mask it in a proof. The chain checks the position and
-identity against the selected body before returning the record.
+The [record index](../../src/storage/RecordIndex.cpp) preserves two ordered
+lists of occurrences for each key. Ordinary lookup accepts any source ID.
+Proof lookup accepts a record ID or a transaction's own ID. A system record
+referring to that transaction cannot mask it in a proof. An ID with several
+occurrences uses binary search to find the first match inside the reader's
+window. The chain checks the position and identity against the selected body
+before returning the record. The derived table format `NODTXI02` replaces
+the first-match-only `NODTXI01`. On upgrade, opening the store rebuilds the
+table from the checked block bodies without changing the canonical ledger.
+
+The [retained history view](../../src/node/history/RetainedHistory.cpp)
+applies the same published lower boundary and finalized tip to both tables.
+It can identify a known excluded object from its indexed position without
+decoding that body. Earlier positions remain available to pinned readers,
+replay and audit while body deletion is blocked by roadmap item 3.17.
+
+For a window of `W` blocks at finalized height `H`, the first positive
+queryable height is the greater of the first local body above the base
+and `H - W + 1`, with subtraction bounded at zero. Genesis remains
+independently addressable on a genesis-based chain. At a fixed height,
+replacing the pruning manifest changes both lookup ranges together.
+Between policy changes, replacing the finalization manifest moves both
+ranges with the tip. No partially rewritten table can expose a different
+height interval. See [storage mode checks](../getting-started/testing.md#storage-mode-checks)
+for rollback, widening, recovery and independent replay.
 
 Each append updates both tables under the history writer lock. Finalization
 flushes them with the other history files before publishing the manifest.
@@ -313,8 +345,8 @@ marker. A failed read never triggers an RPC scan or an online repair.
 For an explicit audit, stop the daemon and run `nodo chain audit` on a full
 history or `nodo checkpoint audit-suffix` on a checkpoint installation.
 The store checks every bucket, verifies each retained body and reconciles
-all keys and first occurrences. Rebuilding takes time proportional to retained
-history and temporary disk space for the replacement table. A checkpoint or
+all keys and occurrences. A rebuild streams retained history in height
+order and uses temporary disk space for the replacement table. A checkpoint or
 a gap in storage supplies no body, record or transaction proof for that height.
 The [lookup checks](../getting-started/testing.md#indexed-history-checks)
 exercise growth, rollback, corruption and restart.

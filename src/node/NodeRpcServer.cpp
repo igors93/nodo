@@ -968,6 +968,8 @@ NodeRpcServer::dispatch(const std::string &method, const std::string &path,
   if (route == "block" && method == "GET") {
     if (param.empty())
       return {400, jsonError("Missing block height")};
+    if (param == "hash")
+      return {200, handleBlockByHash(pathSegment(cleanPath, 3))};
     return {200, handleBlock(param)};
   }
   if (route == "tx" && method == "GET") {

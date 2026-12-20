@@ -22,7 +22,8 @@ namespace nodo::node {
  * believes an interrupted run completed.
  */
 struct PruningManifestV2 {
-  static constexpr const char *SCHEMA = "NODO_PRUNING_MANIFEST_V2";
+  static constexpr const char *SCHEMA = "NODO_PRUNING_MANIFEST_V3";
+  static constexpr const char *LEGACY_SCHEMA = "NODO_PRUNING_MANIFEST_V2";
 
   NodeStorageMode mode = NodeStorageMode::ARCHIVE;
   std::string chainId;
@@ -39,6 +40,17 @@ struct PruningManifestV2 {
   std::uint64_t prunedLegacySnapshots = 0;
   std::optional<crypto::Hash256> lastPlanId;
   std::int64_t updatedAt = 0;
+
+  // V3 binds a publication to its finalized tip and predecessor. Exact
+  // snapshot removals are compressed as inclusive runs at the network
+  // checkpoint cadence. V2 only stored a count, so its gaps remain unknown.
+  crypto::Hash256 tipHash;
+  std::optional<crypto::Hash256> previousPublication;
+  std::uint64_t checkpointInterval = 0;
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> snapshotRanges;
+  bool legacy = false;
+
+  bool includesPrunedSnapshot(std::uint64_t height) const;
 
   bool isValid() const;
   std::vector<std::pair<std::string, std::string>> fields() const;
@@ -69,7 +81,9 @@ enum class PruningCrashPoint {
   NONE,
   AFTER_PREPARE,
   AFTER_FIRST_DELETE,
-  BEFORE_COMMIT
+  BEFORE_COMMIT,
+  AFTER_COMMIT,
+  AFTER_JOURNAL_REMOVAL
 };
 
 struct PruningOptions {
@@ -111,10 +125,10 @@ struct PruningRecoveryResult {
  *   DELETE   remove each target (idempotent)
  *   COMMIT   atomically write the manifest, then remove the journal
  *
- * Recovery rolls an interrupted run forward: removals are only ever planned
- * for data every retention rule already released, and that never becomes
- * unsafe as the chain grows. A journal that fails strict parsing or names a
- * path outside the allow-list is quarantined and nothing is deleted.
+ * Recovery validates the journal against the network, finalized tip,
+ * previous policy, surviving proofs and recomputed release set before any
+ * unlink. A corrupt journal is quarantined. I/O errors leave it retryable.
+ * No journal schema authorizes removal of a block or an index file.
  */
 class HistoryPruningEngine {
 public:
@@ -123,6 +137,20 @@ public:
                               const PruningOptions &options, std::int64_t now);
 
   static PruningRecoveryResult recover(const NodeDataDirectoryConfig &directory);
+  static PruningRecoveryResult recover(const NodeDataDirectoryConfig &directory,
+                                       const config::GenesisConfig &genesisConfig);
+
+  // RuntimeStateLoader and finalization maintenance already own the
+  // cross-process history write lock.
+  static PruningRunResult runUnderLock(const NodeDataDirectoryConfig &directory,
+                                       const config::GenesisConfig &genesisConfig,
+                                       const PruningOptions &options, std::int64_t now);
+  static PruningRecoveryResult recoverUnderLock(
+      const NodeDataDirectoryConfig &directory, const config::GenesisConfig &genesisConfig);
+
+  // For missing snapshot files only. An unpublished journal is transient.
+  static bool snapshotPruned(const NodeDataDirectoryConfig &directory,
+                             std::uint64_t height);
 
   // Plans without touching anything (status and dry runs).
   static PruningRunResult plan(const NodeDataDirectoryConfig &directory,

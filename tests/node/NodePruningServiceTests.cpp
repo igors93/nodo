@@ -143,11 +143,61 @@ void testLegacyLightManifestNeverDeletesBlocks() {
   clean(dir);
 }
 
+void testFastSyncCachePreservesLegacyRestartBoundary() {
+  using namespace nodo::node;
+  const auto dir = tempDir("pinned-fast-sync");
+  clean(dir);
+  const NodeDataDirectoryConfig config(dir);
+  const auto path = config.fastSyncSnapshotsDirectoryPath();
+  std::filesystem::create_directories(path);
+  const auto boundary = snapshotAt(12);
+  const FastSyncSnapshotStore store(path);
+  assert(store.save(boundary));
+  const auto tip = runtimeManifest(12);
+  const NodePruningManifest legacy(
+      NodePruningConfig::lightMode(), tip.chainId(), tip.genesisConfigId(),
+      tip.latestBlockHeight(), tip.latestBlockHash(), tip.latestStateRoot(),
+      12, 12, boundary.digest(), 0, 0, tip.updatedAt());
+  nodo::storage::AtomicFile::writeTextFile(config.pruningManifestPath(),
+                                          legacy.toFileContents());
+  assert(store.save(snapshotAt(13)));
+  assert(store.save(snapshotAt(15)));
+  assert(!store.exists(13));
+  assert(store.save(snapshotAt(14)));
+  assert(store.exists(15));
+  assert(store.latestHeight() == 14);
+  const FastSyncSnapshot conflicting(
+      boundary.genesisConfigId(), boundary.chainId(), boundary.networkName(),
+      12, boundary.blockHash(), boundary.stateRoot(), boundary.accountRoot(),
+      boundary.protocolDomainDigest(), boundary.accounts(), boundary.createdAt() + 1);
+  assert(conflicting.isValid());
+  assert(!store.save(conflicting));
+  const FastSyncSnapshotStore reopened(path);
+  const auto pinned = reopened.load(12);
+  assert(pinned && pinned->digest() == boundary.digest());
+  std::string reason;
+  assert(NodePruningService::validateManifestAgainstRuntime(
+      config, runtimeManifest(15), reason));
+
+  // An unreadable policy cannot grant permission to discard the boundary.
+  nodo::storage::AtomicFile::writeTextFile(config.pruningManifestPath(), "broken");
+  assert(!reopened.save(snapshotAt(16)));
+  assert(reopened.exists(12) && reopened.latestHeight() == 14 && !reopened.exists(16));
+  nodo::storage::AtomicFile::writeTextFile(
+      config.pruningManifestPath(),
+      NodePruningManifest::archive(runtimeManifest(15), 1900000100).toFileContents());
+  assert(reopened.save(snapshotAt(16)));
+  assert(!reopened.exists(12) && !reopened.exists(14) && !reopened.exists(15));
+  assert(reopened.latestHeight() == 16);
+  clean(dir);
+}
+
 } // namespace
 
 int main() {
   testManifestRoundTrip();
   testPruningRequiresTheHistoryLayout();
   testLegacyLightManifestNeverDeletesBlocks();
+  testFastSyncCachePreservesLegacyRestartBoundary();
   return 0;
 }

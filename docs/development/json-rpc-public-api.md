@@ -90,6 +90,46 @@ match. A transaction proof requires the record ID or the ID of its originating
 transaction. Lookups cover retained finalized bodies only. A checkpoint
 header cannot supply the corresponding block or a transaction proof.
 
+### Historical availability
+
+`nodo_getStatus`, `nodo_getChainInfo` and `GET /status` include the
+`storageMode`, physical `firstAvailableBlockHeight` and logical
+`firstRetainedHeight`. The last field starts the inclusive window for
+body queries, which ends at `finalizedHeight`. Genesis is always queryable
+if locally present. A checkpoint installation starts its body window at
+the next height, even before a successor arrives. The physical first
+height is null when no body is available.
+
+In `ARCHIVE` the window includes every local body. In `NORMAL` it follows
+the selected retention length and network minimum. The server publishes
+one window for both indexes at each finalized height. At an unchanged
+height, explicit publication or restart loads the policy immediately.
+The daemon also checks on its first tick after the five-second polling
+interval. A request already running keeps its original window. These
+limits affect queries. The [safety gate](sync-pruning-snapshots.md#retention-and-pruning)
+continues to protect physical bodies for replay and audit.
+
+Check `result.status` together with `result.error` for an unsuccessful
+block, transaction or transaction proof lookup. The operational routes
+`GET /block/{height}`, `GET /block/hash/{hash}`, `GET /tx/{id}` and
+`GET /light/tx/{id}` return the same JSON directly. Lookup outcomes keep
+HTTP 200 for compatibility.
+
+| Status | Meaning |
+| --- | --- |
+| `PRUNED` | The indexed body or record is outside the local query window. An archive node can serve it. |
+| `NOT_FOUND` | No matching entry exists in the local finalized index or the requested height exceeds the pinned tip. This supplies no proof about history omitted by a checkpoint installation. |
+| `UNAVAILABLE` | The requested height lies in an uninstalled prefix, or the hash identifies a checkpoint with no local body. |
+
+An index read or integrity failure produces a JSON-RPC internal error.
+It cannot establish a negative lookup. `light_getHeaders` continues to
+serve local finalized headers and their certificates across the window
+boundary. Transaction proofs require the retained body.
+When a source ID occurs more than once, the transaction lookup selects
+its earliest visible record. Proofs only consider record IDs and actual
+transaction IDs. An economic source ID alone yields `NOT_FOUND` for a
+proof, even if its record is outside the query window.
+
 ## Operations and history methods
 
 ```text
@@ -107,7 +147,23 @@ nodo_getArchiveReplication
 See [metrics and health](metrics-health-observability.md) for live status
 and its limitations. Event queries accept optional `afterSequence`, `type`
 and `limit`. The checkpoint query selects the latest stored checkpoint
-unless given `height`. An empty checkpoint store yields a lookup error.
+unless given `height`. An empty checkpoint store yields `NOT_FOUND`.
+A checkpoint can remain accessible after snapshot removal. Check
+`snapshotStatus` in its result alongside `snapshotAvailable`. A local
+regular snapshot file within the configured size bounds gives `FOUND`.
+An absent snapshot recorded in the committed pruning manifest gives
+`PRUNED`. Any other missing snapshot gives `NOT_FOUND`, including gaps
+from older manifests that only recorded a count. Availability reports
+file presence. Snapshot installation still requires full verification.
+
+`nodo_getStorageStatus` reports the active window in
+`pruning.firstRetainedHeight` and `pruning.retentionBlocks`. A zero
+retention length means all available history. Physical deletion is
+reported separately through `pruning.prunedHeight` and
+`pruning.bodyDeletionBlocked`. `nodo_getPruningStatus` includes the same
+window start and the reasons for blocking body deletion. Storage and
+checkpoint requests can return a retry error while a journal is pending
+or a policy change awaits publication.
 
 ## Light client methods
 

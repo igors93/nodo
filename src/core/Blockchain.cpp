@@ -31,16 +31,10 @@ void Blockchain::appendChecked(const Block &block) {
   static_assert(Block::MAX_RECORDS <= std::numeric_limits<std::uint32_t>::max());
   for (std::uint32_t index = 0; index < block.records().size(); ++index) {
     const auto &record = block.records()[index];
-    const RecordLocation location{block.index(), index};
     forEachRecordId(record, [&](const auto &id) {
-      const bool proof = matchesRecordId(record, id, false);
-      if (const auto *prior = records.get(id)) {
-        if (proof && !prior->proof) {
-          records.insert_or_assign(id, {prior->first, location});
-        }
-      } else {
-        records.insert_or_assign(id, {location, proof ? std::optional(location) : std::nullopt});
-      }
+      records.emplace(PendingRecordKey{id, true, block.index()}, index);
+      if (matchesRecordId(record, id, false))
+        records.emplace(PendingRecordKey{id, false, block.index()}, index);
     });
   }
   if (!m_blockHeightsByHash.emplace(block.hash(), block.index())) {
@@ -392,6 +386,16 @@ bool Blockchain::isPending(std::uint64_t height) const {
          height - m_blocks.front()->index() < m_blocks.size();
 }
 
+std::optional<std::uint64_t>
+Blockchain::indexedBlockHeight(const crypto::Hash256 &hash) const {
+  if (!m_firstBlock || (m_checkpoint && hash == m_checkpoint->hash())) return std::nullopt;
+  if (const auto *height = m_blockHeightsByHash.get(hash)) return *height;
+  if (!m_backingStore || m_blocks.size() == size()) return std::nullopt;
+  const auto height = m_backingStore->findBlockHeightByHash(hash);
+  if (!height || !isBlockAvailable(*height) || isPending(*height)) return std::nullopt;
+  return height;
+}
+
 std::optional<Block>
 Blockchain::blockByHash(const crypto::Hash256 &hash) const {
   if (!m_firstBlock || (m_checkpoint && hash == m_checkpoint->hash())) {
@@ -493,29 +497,45 @@ std::optional<Block> Blockchain::blockByHeight(std::uint64_t height) const {
   return *readBlock(height, false);
 }
 
-std::optional<LocatedRecord>
-Blockchain::recordById(const crypto::Hash256 &id, bool includeSourceIds) const {
+std::optional<RecordLocation>
+Blockchain::indexedRecordLocation(const crypto::Hash256 &id, bool includeSourceIds,
+                                  std::uint64_t firstHeight) const {
   // The store may already contain a later committed tip or the prefix of
   // a failed flush. Only the persisted interval of this version is visible.
-  std::optional<RecordLocation> location;
-  if (m_backingStore && m_blocks.size() < size()) {
-    const auto stored = m_backingStore->findRecordLocation(id, includeSourceIds);
+  if (!m_firstBlock || firstHeight > tipHeight()) return std::nullopt;
+  if (m_backingStore && m_blocks.size() < size() && !isPending(firstHeight)) {
+    const auto stored = m_backingStore->findRecordLocation(id, includeSourceIds, firstHeight);
     if (stored && isBlockAvailable(stored->height) && !isPending(stored->height)) {
-      location = stored;
+      if (stored->height < firstHeight)
+        throw std::runtime_error("Record index returned a location below the retention floor.");
+      return stored;
     }
   }
-  if (!location) {
-    const auto *pending = m_recordLocations.get(id);
-    if (!pending) return std::nullopt;
-    location = includeSourceIds ? std::optional(pending->first) : pending->proof;
-    if (!location) return std::nullopt;
-  }
-  const auto block = readBlock(location->height, false);
-  if (location->index >= block->records().size() ||
-      !matchesRecordId(block->records()[location->index], id, includeSourceIds)) {
+  const auto it = m_recordLocations.lower_bound({id, includeSourceIds, firstHeight});
+  if (it == m_recordLocations.end()) return std::nullopt;
+  const auto &[key, aliases, height] = it->first;
+  if (key != id || aliases != includeSourceIds) return std::nullopt;
+  return RecordLocation{height, it->second};
+}
+
+std::optional<LocatedRecord>
+Blockchain::recordById(const crypto::Hash256 &id, bool includeSourceIds,
+                       std::uint64_t firstHeight) const {
+  const auto location = indexedRecordLocation(id, includeSourceIds, firstHeight);
+  if (!location) return std::nullopt;
+  return recordAt(id, includeSourceIds, *location);
+}
+
+LocatedRecord Blockchain::recordAt(const crypto::Hash256 &id, bool includeSourceIds,
+                                   RecordLocation location) const {
+  if (!isBlockAvailable(location.height))
+    throw std::runtime_error("Record location is outside the captured history.");
+  const auto block = readBlock(location.height, false);
+  if (location.index >= block->records().size() ||
+      !matchesRecordId(block->records()[location.index], id, includeSourceIds)) {
     throw std::runtime_error("Record index disagrees with the stored block.");
   }
-  return LocatedRecord{location->height, location->index, block};
+  return LocatedRecord{location.height, location.index, block};
 }
 
 bool Blockchain::isValid() const { return isValid(true); }

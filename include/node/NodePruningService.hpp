@@ -75,6 +75,12 @@ public:
                         const NodeRuntimeManifest &runtimeManifest,
                         std::int64_t now);
 
+  // Finalization maintenance runs under the same HistoryWriteLock as
+  // manifest publication, including when a batch crosses a checkpoint.
+  static NodePruningResult applyAfterFinalizationUnderLock(
+      const NodeDataDirectoryConfig &directory, const NodeRuntimeManifest &manifest,
+      const config::GenesisConfig &genesis, std::uint64_t previousHeight);
+
   static bool
   validateManifestAgainstRuntime(const NodeDataDirectoryConfig &directoryConfig,
                                  const NodeRuntimeManifest &runtimeManifest,

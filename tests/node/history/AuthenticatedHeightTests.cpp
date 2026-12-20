@@ -8,6 +8,7 @@
 #include "node/RuntimeStateLoader.hpp"
 #include "node/ValidatorSetSchedule.hpp"
 #include "node/history/HistoryStore.hpp"
+#include "node/history/RetainedHistory.hpp"
 #include "storage/AtomicFile.hpp"
 #include "storage/PersistentChainStore.hpp"
 
@@ -66,6 +67,13 @@ void checkWindow(const RuntimeStateLoadResult &load, std::uint64_t base,
                   (tip == base ? std::nullopt : std::optional(base + 1)),
           "body count, checkpoint or real height mismatch");
   mustReject([&] { (void)chain.genesisBlock(); }, "checkpoint exposed as genesis");
+  const RetainedHistory available(chain);
+  require(available.firstRetainedHeight() == base + 1 &&
+              available.blockByHeight(base).status == HistoryLookupStatus::UNAVAILABLE &&
+              available.blockByHash(chain.baseHash()).status == HistoryLookupStatus::UNAVAILABLE &&
+              available.blockByHeight(0).status == HistoryLookupStatus::UNAVAILABLE &&
+              available.blockByHeight(tip + 1).status == HistoryLookupStatus::NOT_FOUND,
+          "an uninstalled prefix or checkpoint is not a pruned body");
   const auto storage = runtime.persistentChainStore();
   require(storage && !storage->loadBlockByHeight(base) &&
               storage->storedBlockCount() == tip - base &&

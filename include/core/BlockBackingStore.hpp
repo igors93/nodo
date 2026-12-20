@@ -51,9 +51,11 @@ public:
   virtual std::optional<Block> loadBlockByHeight(std::uint64_t height) const = 0;
   virtual std::optional<std::uint64_t>
   findBlockHeightByHash(const crypto::Hash256 &hash) const = 0;
-  // Return the first matching record in retained chain order.
+  // Return the first match at or above an inclusive absolute height. The
+  // backing index retains earlier occurrences for pinned readers and audits.
   virtual std::optional<RecordLocation>
-  findRecordLocation(const crypto::Hash256 &id, bool includeSourceIds = true) const = 0;
+  findRecordLocation(const crypto::Hash256 &id, bool includeSourceIds = true,
+                     std::uint64_t firstHeight = 0) const = 0;
   virtual void putBlock(const Block &block) = 0;
   virtual void putBlocks(const std::vector<Block> &blocks) = 0;
   virtual void truncateBlocksAfterHeight(std::uint64_t height) = 0;

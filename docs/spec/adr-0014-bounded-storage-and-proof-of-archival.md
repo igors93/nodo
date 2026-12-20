@@ -2,13 +2,13 @@
 
 **Status.** Accepted design decision. The development node can create and
 verify scheduled checkpoints, full protocol snapshots and archive segment
-commitments. It can prune selected snapshots. The [CLI and retention
-guide](../development/sync-pruning-snapshots.md) documents the operational
-paths. The [roadmap](../roadmap.md) still requires durable checkpoint-based
-reload and block-body pruning (3.17), live peer distribution and verified
-installation (5.3 and 5.9), and on-chain archival registration, proofs and
-rewards (6.9). The bootstrap verifier, message codecs and archival
-calculations below describe reference components where these gates apply.
+commitments. It can restart from a locally pinned checkpoint, apply a
+shared query window to both history indexes and remove selected snapshots
+(3.13). The [CLI and retention guide](../development/sync-pruning-snapshots.md)
+describes these operations. The [roadmap](../roadmap.md) keeps physical
+block-body deletion blocked pending safe recovery from bounded history
+(3.17). Live peer retrieval and verified installation (5.3 and 5.9) and
+on-chain archival registration, proofs and rewards (6.9) remain open.
 
 ## Problem
 
@@ -29,17 +29,25 @@ prove it and be paid for it.
 
 ## Node storage modes
 
-The table describes the target roles. Today the mode selects a retention
-policy. Every mode still needs all finalized blocks for restart. Selecting
-`LIGHT` does not start a light client or disable signing.
+Storage mode controls local retention and historical queries. Validation,
+voting, synchronization and audit use the same finalized history in both
+modes. A node installed at checkpoint `B` holds an authenticated header,
+QC and state proof at `B`, with bodies beginning at `B + 1`. Switching
+mode cannot supply an omitted prefix.
 
-| Mode | Keeps | Duties |
+| Material or operation | `ARCHIVE` (default) | `NORMAL` |
 | --- | --- | --- |
-| `LIGHT` | Headers, QCs, checkpoints, proofs, minimum window | Verifies finality evidence and inclusion proofs. Does not validate new blocks. |
-| `NORMAL` | Current state, checkpoints, every header and QC, a bounded window of full blocks after a verified checkpoint, mempool, recent evidence | Validates and votes. May prune old block bodies once every rule below allows it. |
-| `ARCHIVE` | Every finalized block, record, QC, checkpoint and snapshot | Serves full history, runs the genesis-to-tip audit and may take part in Proof of Archival. |
+| Genesis, chain identity, current authenticated state and installed checkpoint proof | Preserve | Preserve |
+| Local finalized headers, QCs, state roots, checkpoint records and archive segment commitments | Preserve all | Preserve all |
+| Local bodies, records, receipts, evidence, historical validator sets and epoch reports used for replay or settlement | Preserve all | Preserve all while 3.17 blocks body deletion |
+| Persistent block-hash and record-ID indexes | Index every local body | Keep the same physical entries for validation, recovery and audit |
+| Block, transaction and transaction inclusion proof queries | All local bodies | Rolling window of local bodies plus genesis when present |
+| Scheduled full checkpoint snapshots | Keep all available snapshots | Keep at least the newest configured count, the verified pruning base and the installed checkpoint |
+| Derived fast-sync cache | Rotated by the cache writer | Same rotation, with eligible older cache files also removable by the planner |
 
-`ARCHIVE` is the default. The legacy pruning name `FULL` maps to `NORMAL`.
+The legacy name `FULL` maps to `NORMAL`. `LIGHT` selects the minimum
+block window and the normal snapshot rules. It leaves validator roles
+unchanged. A header-only client remains a separate design.
 
 ## Finalized state checkpoints
 
@@ -148,10 +156,12 @@ balances.
 
 ## Bootstrap from a checkpoint
 
-This is the target verification flow. The [bootstrap verifier](../../src/node/history/CheckpointBootstrap.cpp)
+The [bootstrap verifier](../../src/node/history/CheckpointBootstrap.cpp)
 checks a supplied anchor, checkpoint, snapshot and contiguous suffix.
-The CLI reads local files and can stop at a gap. Its verified height
-covers only the blocks supplied. It does not install a new replay base.
+`nodo checkpoint verify-bootstrap` reads local files and can stop at a gap.
+Its verified height covers only the supplied suffix. The separate
+[local installation command](../development/sync-pruning-snapshots.md#installing-an-authenticated-base)
+publishes the selected base and its proof in a fresh genesis directory.
 
 ```text
 trusted anchor "<height>:<checkpointId>" (out of band, ADR 0004)
@@ -179,64 +189,96 @@ and verification before durable installation remain open.
 
 ## Retention and pruning
 
-Pruning is never "delete blocks older than X". Each category has its own
-rule; block bodies may go only below the **minimum** over all of them:
+### Query window and publication
+
+[RetainedHistory](../../src/node/history/RetainedHistory.cpp) pins the
+finalized tip `T` and one retention publication. Let `F` be zero for a
+genesis installation or `B + 1` for a pinned checkpoint. `ARCHIVE` starts
+at `F`. In `NORMAL`, let `W` be the greater of the requested block count
+and the network minimum. The first height is `F` when `T <= W`, otherwise
+`max(F, T - W + 1)`. Both ends are inclusive. Genesis stays queryable
+when present. The window is empty immediately after installing `B`.
+
+The [finalization transaction](../architecture/storage-and-reload.md#finalized-block-persistence)
+advances the tip for both indexes. A policy change at the same tip
+publishes one pruning manifest under the same history writer lock.
+Both operations change the logical range of the two
+[persistent indexes](../architecture/storage-and-reload.md#block-and-transaction-indexes)
+together. An in-flight query keeps its original range. A repeated ID
+resolves to the first eligible occurrence in that range. A matching
+occurrence exclusively outside the window yields `PRUNED`. Readers
+distinguish a local miss, an unavailable checkpoint prefix and an index
+failure as specified by the [RPC contract](../development/json-rpc-public-api.md#historical-availability).
+
+### Physical retention
+
+The [planner](../../src/node/history/HistoryRetentionPolicy.cpp) computes
+a candidate body boundary below the **minimum** of the applicable floors.
+The query window alone grants no deletion authority.
 
 | Category | Rule |
 | --- | --- |
 | Genesis, network identity, protocol version, schema | Permanent |
 | Checkpoint records with QCs, archive segment commitments | Permanent |
 | Finalized headers and QCs | Permanent (light clients and audits) |
-| Block bodies | Last `pruningRetentionBlocks` (at least the network minimum) |
+| Block bodies | Preserve every local body until 3.17, then apply all floors including the configured block window and network minimum |
 | Replay base | Bodies above the verified checkpoint base stay |
 | Reward settlement | Every block of the epoch whose settlement is pending |
 | Governance in progress | From the creation of the oldest open proposal |
 | Treasury timelocks | From the oldest approved or queued action |
 | Archive availability | Only segments proven by `archiveMinProvenReplicasBeforePrune` distinct operators |
 | Validator-set history, slashing evidence | Evidence admission window (ADR 0004), carried by the snapshot window |
-| Checkpoint snapshots | Newest `minimumRetainedCheckpointSnapshots` and the base; archives keep all |
-| Legacy fast-sync snapshots | A per-block derived cache: only the newest are kept |
+| Checkpoint snapshots | Protect the installed base, the verified pruning base and at least the larger of the configured count and `minimumRetainedCheckpointSnapshots` in `NORMAL` |
+| Legacy fast-sync snapshots | Keep the newest cache entry and protect any legacy boundary needed by the loader when planning removals |
 
-The base is the newest checkpoint past `checkpointConfirmationBlocks` whose
-id, snapshot and QC re-verify locally.
+The pruning base is the newest checkpoint at least
+`checkpointConfirmationBlocks` deep whose identity, snapshot and QC
+re-verify locally. Selecting it leaves the installed replay base unchanged.
+To release scheduled snapshots the engine requires a verified pruning
+base and checks the scheduled snapshots against their checkpoints and
+the corresponding local finalized blocks above the installed base.
 
-**Block bodies are not deleted yet.** The runtime still reloads by replaying
-every block from genesis, keeps the chain in memory and indexes blocks by
-height, and validator scores are derived by scanning every past settlement
-block instead of being committed in the state root. Deleting bodies today
-would leave a node unable to restart or diverging on the next reward
-settlement. The engine therefore keeps a hard blocker until checkpoint-base
-reload lands (roadmap 3.17). The legacy `LIGHT` policy, which deleted block
-files and broke restarts, is never re-applied.
+**Physical body deletion remains blocked under 3.17.** Validator scores
+still depend on prior settlement records and a partial epoch can lack
+participation evidence. Enabling deletion requires complete authenticated
+replay state, atomic replacement of the base and suffix, safe recovery
+and settlement from bounded history, and verified independent archive
+replicas. A prospective floor or a successful local self-audit cannot
+satisfy these gates.
+
+### Snapshot removal and recovery
 
 [HistoryPruningEngine](../../src/node/history/HistoryPruningEngine.cpp)
-uses a journal to recover interrupted snapshot removals.
+journals snapshot removals and policy-only changes. Only positive numbered
+regular files under `history/snapshots/<n>.snapshot` and
+`runtime/fast_sync_snapshots/<n>.fastsnap` qualify. The engine rejects
+symlinks, block files, proof directories and index files even on recovery.
 
 ```text
-PREPARE  journal.nodo: plan id, every target, the manifest to commit
-DELETE   remove each target (idempotent; regular files only, no symlinks)
-COMMIT   write manifest.nodo atomically, then remove the journal
+PREPARE  durably publish journal.nodo with plan ID, targets and next manifest
+DELETE   remove each authorized file durably and idempotently
+COMMIT   atomically replace manifest.nodo, then durably retire the journal
 ```
 
-Reload attempts to finish a valid journal by repeating the removals and
-committing the pruning manifest. Invalid journals trigger an attempted
-quarantine and a failed reload. The path allow-list recognizes
-`history/snapshots/<n>.snapshot`, `runtime/fast_sync_snapshots/<n>.fastsnap`
-and `blocks/block_<n>_<hash>.nodo`. The planner blocks body deletion.
-The journal is local recovery data. Its self-hash cannot authenticate a
-writer with access to the data directory. The separate finalization
-journal has [its own recovery limits](../architecture/storage-and-reload.md).
+Reload resolves the finalization boundary before pruning recovery. For
+an unpublished plan, it checks chain identity, tip and prior publication,
+reconstructs the pre-removal inventory and recomputes the plan against
+surviving proofs. Targets and the proposed manifest must agree. If the
+manifest was already committed, recovery only retires the journal so a
+restored snapshot survives. Malformed or conflicting journals trigger
+quarantine and fail that reload. I/O errors keep recovery retryable.
+The journal hash detects local inconsistency. It cannot authenticate a
+writer with access to the data directory.
 
 ## Audit modes
 
-- **Full historical audit** (archive nodes): genesis to tip.
-  `nodo checkpoint backfill` replays every stored block and re-derives every
-  checkpoint; independent nodes obtain identical checkpoint ids.
-- **Checkpoint-forward audit** is a target for normal nodes. From a verified checkpoint to
-  the tip, apply the same QC and state-root checks for every block.
-  It proves that the current state follows from the checkpoint; it does not
-  re-prove history before it. Reward settlement cross-checks for an epoch
-  need that epoch's blocks, which the retention rules keep.
+- **Full historical audit.** `nodo chain audit` requires history and
+  reports from genesis. Either storage mode can audit a complete local
+  history across its RPC window boundary.
+- **Checkpoint-forward audit.** `nodo checkpoint audit-suffix` verifies
+  the locally installed base and subsequent finalized history. Its claims
+  start at that base. A full audit of earlier epochs still requires the
+  original prefix and its settlement evidence.
 
 ## Archive segments
 
@@ -457,6 +499,16 @@ history/pruning/manifest.nodo
 history/pruning/journal.nodo
 ```
 
+The pruning manifest has a separate version from the data directory.
+Valid `NODO_PRUNING_MANIFEST_V2` files remain readable. The next new
+policy publication writes `NODO_PRUNING_MANIFEST_V3`, retaining counters
+and recording the tip hash, the previous publication digest when present,
+the checkpoint interval and exact snapshot removals as inclusive runs
+at that interval. V2 counts cannot identify individual missing snapshots.
+Recovery accepts a compatible pending V1 pruning journal only after
+validation. New publications use `NODO_PRUNING_JOURNAL_V2`. Both
+manifest formats require zero deleted block bodies.
+
 [StorageSchemaVersion](../../src/storage/StorageSchemaVersion.cpp)
 sets both current and minimum data-directory schema to 5 for `nodo/0.15`.
 Normal startup rejects schemas 1 through 4. Preserve historical roots and
@@ -526,13 +578,13 @@ peer retrieval, archival bonds and bounded storage that remain open.
 ## Consequences and gates
 
 The BFT consensus and its quorum certificates remain the only source of
-finality; Proof of Archival protects history and never votes. Remaining
-gates, all in the roadmap: checkpoint-base reload and committed validator
-scores before block bodies are deleted (3.17); on-chain archival
-transactions, reward minting and supply accounting through a protocol
-upgrade, because the v1 registry of ADR 0011 is closed (6.9); live P2P
-wiring of the history messages (5.9); weak-subjectivity checkpoint
-distribution and authenticated validator-set transitions (5.3, 5.6).
+finality. Proof of Archival protects history and never votes. Roadmap
+3.17 gates body deletion on bounded recovery, settlement and availability
+proofs. On-chain archival transactions, reward minting and supply accounting
+need a protocol upgrade because the V1 registry of ADR 0011 is closed
+(6.9). Live P2P history messages (5.9), weak-subjectivity checkpoint
+distribution and authenticated validator-set transitions (5.3, 5.6)
+remain open.
 
 Use an isolated native-only successor to qualify the 6.9 rules without
 changing V1. Rehearse governed activation in 7.1 on that test network.

@@ -566,8 +566,9 @@ CommandLineInterface::parse(const std::vector<std::string> &args) {
 
     if (option == "--pruning-mode" || option == "--mode") {
       if (index + 1 >= args.size()) {
-        throw std::invalid_argument(option + " requires archive, full, or light.");
+        throw std::invalid_argument(option + " requires archive, normal, full, or light.");
       }
+      options.pruningModeProvided = true;
       options.pruningMode = args[index + 1];
       if (options.pruningMode != "archive" && options.pruningMode != "full" &&
           options.pruningMode != "light" && options.pruningMode != "ARCHIVE" &&

@@ -4,11 +4,13 @@
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "node/AuthenticatedReplayBase.hpp"
 #include "node/JsonRpcServer.hpp"
+#include "node/LightClientService.hpp"
 #include "node/LocalArtifactImportService.hpp"
 #include "node/NodeRpcServer.hpp"
 #include "node/PersistentBlockStateSync.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
 #include "node/RuntimeStateLoader.hpp"
+#include "node/history/HistoryPruningEngine.hpp"
 #include "node/history/HistoryStore.hpp"
 #include "storage/AtomicFile.hpp"
 #include "storage/PersistentChainStore.hpp"
@@ -19,7 +21,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <iostream>
 #include <mutex>
@@ -56,10 +60,17 @@ struct Rpc {
   std::mutex runtimeMutex;
   NodeRpcServer server;
 
-  Rpc(NodeRuntime &runtime, const NodeDataDirectoryConfig &directory)
+  Rpc(NodeRuntime &runtime, const NodeDataDirectoryConfig &directory,
+      const std::function<void()> &hook = {}, bool attach = true)
       : server(runtime, runtimeMutex, nullptr, 0) {
-    server.attachDataDirectory(&directory);
+    if (attach) server.attachDataDirectory(&directory);
+    if (hook) server.setReadHookForTesting(hook);
     server.start();
+  }
+
+  bool publish() {
+    std::lock_guard lock(runtimeMutex);
+    return server.publishCommittedView();
   }
 
   Json request(const std::string &path, const std::string &body = {}) const {
@@ -113,6 +124,7 @@ void verifyRoutes(const Rpc &rpc, const core::Block &block) {
   const auto byHash = rpc.block(block.hash());
   require(byHash.at("height") == block.index() && byHash.at("hash") == block.hash().toHex() &&
               byHash == rpc.request("/block/" + std::to_string(block.index())) &&
+              byHash == rpc.request("/block/hash/" + block.hash().toHex()) &&
               byHash == rpc.call("nodo_getBlockByHeight", {{"height", block.index()}}),
           "Height and hash routes disagree on the committed block");
   for (std::size_t i = 0; i < block.records().size(); ++i) {
@@ -269,7 +281,10 @@ void checkSuffix(const HistoryChainFixture &source) {
   const auto last = source.artifact(base + 4).block();
   const auto now = source.timestampFor(base + 4) + 30;
   const auto checkUnavailable = [&](const Rpc &rpc) {
-    require(rpc.block(boundary.hash()).contains("error") &&
+    require(rpc.block(boundary.hash()).at("status") == "UNAVAILABLE" &&
+                rpc.request("/block/8").at("status") == "UNAVAILABLE" &&
+                rpc.request("/block/7").at("status") == "UNAVAILABLE" &&
+                rpc.call("nodo_getCheckpoint", {{"height", base}}).at("snapshotStatus") == "FOUND" &&
                 rpc.transaction(transfer(boundary).sourceId().toHex()).contains("error") &&
                 rpc.proof(transfer(boundary).id().toHex()).contains("error"),
             "Checkpoint commitments were exposed as locally available records");
@@ -364,6 +379,141 @@ void checkIndexRecovery(const HistoryChainFixture &source) {
   restart();
 }
 
+void checkRetentionPublication(const HistoryChainFixture &source) {
+  const auto dir = source.directory();
+  const auto genesis = source.genesis();
+  const auto now = source.timestampFor(32) + 1;
+  const auto retired = source.artifact(16).block();
+  const auto retained = source.artifact(17).block();
+  const auto id = transfer(retired).sourceId().toHex();
+  const auto record = transfer(retired).id().toHex();
+  const std::string missing = crypto::sha256("missing historical record").toHex();
+  const auto checkpoint = [](const Rpc &rpc, std::uint64_t height) {
+    return rpc.call("nodo_getCheckpoint", {{"height", height}});
+  };
+  const auto checkNormal = [&](const Rpc &rpc, const storage::PersistentChainStore &store) {
+    const auto info = rpc.call("nodo_getChainInfo", Json::object());
+    require(info.at("storageMode") == "NORMAL" && info.at("firstRetainedHeight") == 17 &&
+                info.at("firstAvailableBlockHeight") == 0 && info.at("finalizedHeight") == 32,
+            "Logical retention changed the physical history range");
+    const auto reads = store.lookupStats().blockReads;
+    for (const auto &reply : {rpc.block(retired.hash()), rpc.request("/block/16"),
+             rpc.call("nodo_getBlockByHeight", {{"height", 16}}),
+             rpc.request("/block/hash/" + retired.hash().toHex()),
+             rpc.request("/tx/" + id), rpc.request("/light/tx/" + record)}) {
+      require(reply.at("status") == "PRUNED" && reply.contains("error") &&
+                  !reply.contains("record") && !reply.contains("proof"),
+              "Retired body was exposed or reported as unknown");
+    }
+    for (const auto &entry : retired.records()) {
+      const auto key = entry.id().toHex();
+      const auto sourceKey = entry.sourceId().toHex();
+      require(rpc.transaction(key).at("status") == "PRUNED" &&
+                  rpc.transaction(sourceKey).at("status") == "PRUNED" &&
+                  rpc.proof(key).at("status") == "PRUNED" &&
+                  rpc.proof(sourceKey).at("status") ==
+                      (entry.sourceTransactionId() ? "PRUNED" : "NOT_FOUND"),
+              "A retired record or alias bypassed transaction or proof retention");
+    }
+    for (const auto &reply : {rpc.request("/block/33"), rpc.request("/block/hash/" + missing),
+             rpc.transaction(missing), rpc.proof(missing), rpc.request("/tx/" + missing)}) {
+      require(reply.at("status") == "NOT_FOUND", "Unknown object was reported as pruned");
+    }
+    require(store.lookupStats().blockReads == reads,
+            "A pruned or unknown lookup opened a historical body");
+    const auto headers = rpc.call("light_getHeaders", {{"fromHeight", 16}, {"maxHeaders", 2}});
+    require(headers.at("verified") == true && headers.at("count") == 2 &&
+                headers.at("headers")[0].at("blockHash") == retired.hash().toHex(),
+            "The retention floor removed a header or its certificate");
+    verifyRoutes(rpc, retained);
+    require(rpc.request("/block/0").at("height") == 0, "Genesis was logically pruned");
+  };
+
+  {
+    auto runtime = reload(dir);
+    std::binary_semaphore entered{0}, resume{0};
+    std::atomic<bool> pause{false};
+    Rpc rpc(runtime, dir, [&] {
+      if (pause.exchange(false)) {
+        entered.release();
+        require(resume.try_acquire_for(8s), "Retention reader was not released");
+      }
+    });
+    const auto old = checkpoint(rpc, 8);
+    require(old.at("snapshotStatus") == "FOUND" && old.at("snapshotAvailable") == true,
+            "Archive checkpoint is unavailable");
+    const auto path = HistoryStore(dir).snapshotPath(8);
+    const auto saved = path.string() + ".saved";
+    std::filesystem::rename(path, saved);
+    const auto absent = checkpoint(rpc, 8);
+    std::filesystem::rename(saved, path);
+    require(absent.at("snapshotStatus") == "NOT_FOUND" && absent.at("snapshotAvailable") == false,
+            "An unexplained gap was called a policy deletion");
+
+    PruningOptions options;
+    options.mode = NodeStorageMode::NORMAL;
+    options.retentionBlocks = 16;
+    options.retainedCheckpointSnapshots = 2;
+    options.crashPoint = PruningCrashPoint::AFTER_FIRST_DELETE;
+    const auto interrupted = HistoryPruningEngine::run(dir, genesis, options, now);
+    require(!interrupted.success() && std::filesystem::exists(dir.pruningJournalPath()) &&
+                !rpc.publish() && checkpoint(rpc, 8).contains("error") &&
+                rpc.transaction(id).at("blockHeight") == 16,
+            "A prepared deletion became visible before recovery");
+    const auto recovered = HistoryPruningEngine::recover(dir, genesis);
+    require(recovered.status == PruningRecoveryStatus::RECOVERED, recovered.reason);
+    pause = true;
+    auto oldQuery = std::async(std::launch::async, [&] { return rpc.proof(id); });
+    const bool paused = entered.try_acquire_for(5s);
+    const bool published = rpc.publish();
+    resume.release();
+    require(paused && published && oldQuery.get().at("verified") == true,
+            "An in-flight reader lost its old retention view");
+    checkNormal(rpc, *runtime.persistentChainStore());
+    const auto storage = rpc.call("nodo_getStorageStatus", Json::object());
+    const auto plan = rpc.call("nodo_getPruningStatus", Json::object());
+    require(storage.at("mode") == "NORMAL" &&
+                storage.at("pruning").at("firstRetainedHeight") == 17 &&
+                storage.at("pruning").at("retentionBlocks") == 16 &&
+                storage.at("pruning").at("prunedHeight") == 0 &&
+                storage.at("pruning").at("bodyDeletionBlocked") == true &&
+                plan.at("firstRetainedHeight") == 17 && plan.at("blockBodyPruningAllowed") == false,
+            "Storage and RPC disagree about the retained window or physical deletion");
+    const auto after = checkpoint(rpc, 8);
+    require(after.at("checkpoint") == old.at("checkpoint") &&
+                after.at("snapshotStatus") == "PRUNED" && after.at("snapshotAvailable") == false &&
+                checkpoint(rpc, 24).at("snapshotStatus") == "FOUND" &&
+                checkpoint(rpc, 15).at("status") == "NOT_FOUND",
+            "Snapshot deletion lost the checkpoint or mislabeled other history");
+  }
+  {
+    auto runtime = reload(dir);
+    Rpc rpc(runtime, dir);
+    checkNormal(rpc, *runtime.persistentChainStore());
+    Rpc inferred(runtime, dir, {}, false);
+    checkNormal(inferred, *runtime.persistentChainStore());
+    const auto audit = Json::parse(LightClientService::transactionProofJson(runtime, id));
+    require(runtime.blockchain().blockByHash(retired.hash()).has_value() &&
+                runtime.blockchain().recordById(transfer(retired).id()).has_value() &&
+                audit.at("verified") == true && audit.at("record").at("id") == record,
+            "Audit history was physically pruned");
+    PruningOptions options;
+    options.mode = NodeStorageMode::NORMAL;
+    options.retentionBlocks = 17;
+    auto widened = HistoryPruningEngine::run(dir, genesis, options, now + 1);
+    require(widened.success() && rpc.publish(), widened.reason);
+    verifyRoutes(rpc, retired);
+    require(rpc.request("/block/15").at("status") == "PRUNED", "Window did not widen by one");
+    options.mode = NodeStorageMode::ARCHIVE;
+    auto archived = HistoryPruningEngine::run(dir, genesis, options, now + 2);
+    require(archived.success() && rpc.publish(), archived.reason);
+    verifyRoutes(rpc, source.artifact(8).block());
+    require(checkpoint(rpc, 8).at("snapshotStatus") == "PRUNED" &&
+                rpc.request("/status").at("firstRetainedHeight") == 0,
+            "Returning to archive mode fabricated a deleted snapshot");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -376,6 +526,7 @@ int main() {
       if (height == 12) checkSuffix(source);
     }
     checkIndexRecovery(source);
+    checkRetentionPublication(source);
     return 0;
   } catch (const std::exception &error) {
     std::cerr << "Indexed RPC failed: " << error.what() << '\n';

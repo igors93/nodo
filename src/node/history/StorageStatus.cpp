@@ -3,6 +3,7 @@
 #include "config/HistoryParameters.hpp"
 #include "node/history/HistoryPruningEngine.hpp"
 #include "node/history/HistoryStore.hpp"
+#include "node/history/RetainedHistory.hpp"
 #include "node/history/StorageMigration.hpp"
 #include "serialization/KeyValueFileCodec.hpp"
 #include "storage/AtomicFile.hpp"
@@ -184,7 +185,16 @@ StorageStatusReport::collect(const NodeDataDirectoryConfig &directory) {
     }
   }
   try {
-    if (const auto manifestV2 = HistoryPruningEngine::loadManifest(directory)) {
+    const auto manifestV2 = HistoryPruningEngine::loadManifest(directory);
+    if (manifest.loaded()) {
+      report.firstRetainedHeight = RetainedHistory::firstHeight(manifest.manifest(), manifestV2);
+    }
+    if (manifestV2) {
+      if (manifestV2->mode != NodeStorageMode::ARCHIVE) {
+        report.retentionBlocks = manifestV2->mode == NodeStorageMode::NORMAL
+            ? manifestV2->retentionBlocks
+            : config::HistoryParameters::forNetwork(report.networkName).minimumPruningRetentionBlocks();
+      }
       report.mode = nodeStorageModeToString(manifestV2->mode);
       report.prunedHeight = manifestV2->lastPrunedHeight;
     }
@@ -239,6 +249,9 @@ std::string StorageStatusReport::serializeJson() const {
       << ",\"snapshots\":" << checkpointSnapshots
       << ",\"conflicts\":" << checkpointConflicts << "}"
       << ",\"pruning\":{\"prunedHeight\":" << prunedHeight
+      << ",\"firstRetainedHeight\":" << firstRetainedHeight
+      << ",\"retentionBlocks\":" << retentionBlocks
+      << ",\"bodyDeletionBlocked\":" << (bodyDeletionBlocked ? "true" : "false")
       << ",\"journalPending\":" << (pruningJournalPending ? "true" : "false")
       << "}"
       << ",\"archive\":{\"segments\":" << archiveSegments
@@ -272,6 +285,9 @@ std::string StorageStatusReport::serializeText() const {
       << (latestCheckpointId.empty() ? "NONE" : latestCheckpointId) << "\n"
       << "Checkpoint snapshots: " << checkpointSnapshots << "\n"
       << "Checkpoint conflicts: " << checkpointConflicts << "\n"
+      << "First height in RPC history window: " << firstRetainedHeight << "\n"
+      << "RPC body retention (0 = all available): " << retentionBlocks << "\n"
+      << "Physical block body deletion: BLOCKED (3.17)\n"
       << "Pruned block bodies below height: " << prunedHeight << "\n"
       << "Pruning journal pending: " << (pruningJournalPending ? "yes" : "no")
       << "\n"

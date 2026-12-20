@@ -2308,6 +2308,13 @@ CommandLineResult CommandLineInterface::executeNodePrune(
                                       manifest.reason() + "\n");
   }
 
+  if (!options.pruningModeProvided || options.pruningMode == "normal" ||
+      options.pruningMode == "NORMAL" ||
+      options.retainBlocks || options.retainSnapshots || options.dryRun) {
+    auto current = options;
+    current.command = "pruning run";
+    return executeHistoryCommand(current);
+  }
   const node::NodePruningConfig pruningConfig = pruningConfigFromOptions(options);
   const node::NodePruningResult result = node::NodePruningService::apply(
       directoryConfig, manifest.manifest(), pruningConfig, nowUnixSeconds());
@@ -2340,6 +2347,11 @@ CommandLineResult CommandLineInterface::executeNodePruningStatus(
                                       manifest.reason() + "\n");
   }
 
+  if (std::filesystem::exists(directoryConfig.historyPruningManifestPath())) {
+    auto current = options;
+    current.command = "pruning status";
+    return executeHistoryCommand(current);
+  }
   const std::optional<node::NodePruningManifest> pruningManifest =
       node::NodePruningService::loadManifest(directoryConfig);
 
