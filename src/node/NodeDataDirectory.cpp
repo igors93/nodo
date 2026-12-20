@@ -1019,6 +1019,11 @@ NodeDataDirectoryInitResult NodeDataDirectory::initialize(
                     1, runtimeStart.runtime().validatorSetHistory().setAt(1)
                 );
             }
+            chainStore.putTipState(
+                ProtocolStateTransition::buildPersistedTipState(
+                    runtimeStart.runtime()
+                )
+            );
             chainStore.sync();
         }
 
@@ -1126,7 +1131,7 @@ NodeDataDirectoryReadResult NodeDataDirectory::loadManifest(
 
 NodeDataDirectoryReadResult NodeDataDirectory::publishStagedRuntime(
     const NodeDataDirectoryConfig& directoryConfig, NodeRuntime& staged,
-    std::int64_t updatedAt
+    std::int64_t updatedAt, const crypto::Hash256& tipArtifactFileHash
 ) {
     const auto before = loadManifest(directoryConfig);
     if (!before.loaded()) {
@@ -1161,11 +1166,17 @@ NodeDataDirectoryReadResult NodeDataDirectory::publishStagedRuntime(
             staged.attachPersistentChainStore(store, staged.storageCacheConfig());
         }
 
-        // All five indices refer to the same staged version. A single sync
-        // covers the batch before the manifest can advertise its height.
+        const storage::PersistedTipState persistedTip =
+            ProtocolStateTransition::buildPersistedTipState(
+                staged, tipArtifactFileHash);
+
+        // All five indices and the authenticated tip state refer to the same
+        // staged version. A single sync covers the batch before the manifest
+        // can advertise its height.
         writing = true;
         store->setDurableSync(false);
         staged.flushPersistentChainStoreOverlays();
+        store->putTipState(persistedTip);
         store->setDurableSync(true);
         store->sync();
         const auto result = writeRuntimeSnapshot(directoryConfig, staged, updatedAt);

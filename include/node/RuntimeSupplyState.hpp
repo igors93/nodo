@@ -36,6 +36,11 @@ public:
   void attachBackingStore(
       std::shared_ptr<economics::SupplyDeltaBackingStore> backingStore,
       std::size_t maxCachedDeltas = DEFAULT_CACHE_CAPACITY);
+  static std::optional<RuntimeSupplyState> openFromBackingStore(
+      std::shared_ptr<economics::SupplyDeltaBackingStore> backingStore,
+      utils::Amount genesisSupply,
+      std::uint64_t tipHeight,
+      std::size_t maxCachedDeltas = DEFAULT_CACHE_CAPACITY);
   void flushToBackingStore();
 
   bool isDiskBacked() const;

@@ -419,7 +419,7 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistStaged(
       writeTextFile(path, contents);
     }
     const auto snapshot = NodeDataDirectory::publishStagedRuntime(
-        directoryConfig, runtime, updatedAt);
+        directoryConfig, runtime, updatedAt, crypto::sha256(contents));
     if (!snapshot.loaded()) {
       return FinalizedBlockStoreResult::rejected(
           FinalizedBlockStoreStatus::IO_ERROR, snapshot.reason());
@@ -493,6 +493,7 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistBatch(
     storage::AtomicFile::writeTextFile(commitJournalPath(directoryConfig),
                                        commitJournalContents(results));
 
+    crypto::Hash256 tipArtifactFileHash;
     for (const auto &result : results) {
       const std::filesystem::path path =
           blockFilePath(directoryConfig, result.block().index());
@@ -506,10 +507,13 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistBatch(
       } else {
         writeTextFile(path, contents);
       }
+      if (result.block().index() == results.back().block().index()) {
+        tipArtifactFileHash = crypto::sha256(contents);
+      }
     }
 
     const auto snapshot = NodeDataDirectory::publishStagedRuntime(
-        directoryConfig, finalRuntime, updatedAt);
+        directoryConfig, finalRuntime, updatedAt, tipArtifactFileHash);
     if (!snapshot.loaded()) {
       return FinalizedBlockStoreResult::rejected(
           FinalizedBlockStoreStatus::IO_ERROR, snapshot.reason());
@@ -627,7 +631,8 @@ void FinalizedBlockStore::recoverInterruptedCommit(
 
   if (std::filesystem::exists(directoryConfig.chainStoreDirectoryPath())) {
     storage::PersistentChainStore chainStore(
-        directoryConfig.chainStoreDirectoryPath());
+        directoryConfig.chainStoreDirectoryPath(), true,
+        storage::PersistentChainStore::OpenMode::FULL_SCAN);
     chainStore.recoverToCommittedHeight(
         manifestResult.manifest().latestBlockHeight());
   }

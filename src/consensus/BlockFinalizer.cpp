@@ -254,6 +254,39 @@ void BlockFinalizationRegistry::attachBackingStore(
     m_backingStore = std::move(backingStore);
 }
 
+std::optional<BlockFinalizationRegistry>
+BlockFinalizationRegistry::openFromBackingStore(
+    std::shared_ptr<FinalizationBackingStore> backingStore,
+    std::uint64_t tipHeight, std::size_t maxCachedRecords) {
+    if (!backingStore) {
+        return std::nullopt;
+    }
+    BlockFinalizationRegistry registry;
+    registry.attachBackingStore(backingStore, maxCachedRecords);
+    const auto highest = backingStore->highestStoredFinalizationHeight();
+    if (highest < tipHeight || backingStore->storedFinalizationRecordCount() != highest) {
+        return std::nullopt;
+    }
+    if (tipHeight == 0) {
+        return registry;
+    }
+    const auto tipRecord = backingStore->loadFinalizationRecord(tipHeight);
+    if (!tipRecord.has_value() || !tipRecord->isStructurallyValid() ||
+        tipRecord->blockIndex() != tipHeight) {
+        return std::nullopt;
+    }
+    registry.m_firstHeight = 1;
+    registry.m_highestHeight = tipHeight;
+    registry.m_persistedHeight = tipHeight;
+    registry.m_recordCount = tipHeight;
+    registry.m_latestRecord =
+        std::make_shared<const FinalizedBlockRecord>(*tipRecord);
+    if (maxCachedRecords > 0) {
+        registry.m_recordCache->put(tipHeight, registry.m_latestRecord);
+    }
+    return registry;
+}
+
 void BlockFinalizationRegistry::flushToBackingStore() {
     if (!m_backingStore || m_recordsByHeight.empty()) {
         return;

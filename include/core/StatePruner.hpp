@@ -30,6 +30,11 @@ public:
   void attachBackingStore(
       std::shared_ptr<StateRootBackingStore> backingStore,
       std::size_t maxHistoricalCache = DEFAULT_HISTORICAL_CACHE_CAPACITY);
+  static std::optional<StatePruner> openFromBackingStore(
+      std::shared_ptr<StateRootBackingStore> backingStore,
+      std::uint64_t tipHeight,
+      std::size_t keepRecentStatesCount = 100,
+      std::size_t maxHistoricalCache = DEFAULT_HISTORICAL_CACHE_CAPACITY);
   void flushToBackingStore();
 
   bool isDiskBacked() const;

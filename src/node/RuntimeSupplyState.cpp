@@ -28,6 +28,37 @@ void RuntimeSupplyState::attachBackingStore(
   m_backingStore = std::move(backingStore);
 }
 
+std::optional<RuntimeSupplyState> RuntimeSupplyState::openFromBackingStore(
+    std::shared_ptr<economics::SupplyDeltaBackingStore> backingStore,
+    utils::Amount genesisSupply, std::uint64_t tipHeight,
+    std::size_t maxCachedDeltas) {
+  if (!backingStore) {
+    return std::nullopt;
+  }
+  RuntimeSupplyState state(genesisSupply);
+  state.attachBackingStore(backingStore, maxCachedDeltas);
+  const auto count = backingStore->storedSupplyDeltaCount();
+  const auto highest = backingStore->highestStoredSupplyHeight();
+  if (count < tipHeight || (highest && *highest != count)) {
+    return std::nullopt;
+  }
+  if (tipHeight == 0) {
+    return state;
+  }
+  const auto tipDelta = backingStore->loadSupplyDelta(tipHeight);
+  if (!tipDelta.has_value() || !tipDelta->isValid() ||
+      tipDelta->blockHeight() != tipHeight) {
+    return std::nullopt;
+  }
+  state.m_firstHeight = 1;
+  state.m_deltaCount = tipHeight;
+  state.m_latestSupply = tipDelta->supplyAfter();
+  if (maxCachedDeltas > 0) {
+    state.m_deltaCache->put(tipHeight, *tipDelta);
+  }
+  return state;
+}
+
 void RuntimeSupplyState::flushToBackingStore() {
   if (!m_backingStore || m_finalizedDeltas.empty()) {
     return;

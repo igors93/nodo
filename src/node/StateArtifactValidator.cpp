@@ -16,8 +16,8 @@ ArtifactValidationResult StateArtifactValidator::validate(
         context.rejectionPrefix();
 
     try {
-        core::StateTransitionPreviewContext previewContext =
-            ProtocolStateTransition::contextForNextBlock(
+        auto [previewContext, executionTracker] =
+            ProtocolStateTransition::contextForNextBlockWithState(
                 context.runtime(),
                 context.minimumFeeRawUnits()
             );
@@ -62,6 +62,9 @@ ArtifactValidationResult StateArtifactValidator::validate(
             std::move(previewContext),
             std::move(preview)
         );
+        if (executionTracker) {
+            context.setPostExecutionState(*executionTracker);
+        }
     } catch (const std::exception& error) {
         return ArtifactValidationResult::rejected(
             prefix + error.what()

@@ -453,6 +453,20 @@ void testImportingSameArtifactTwiceIsIdempotent() {
                 rtB.statePruner().prunedCount() == 1,
             "A local import must prune roots outside the configured window.");
 
+    const auto priorManifest = readFile(cfgB.manifestPath());
+    const auto oldDuplicate = LocalArtifactImportService::importArtifactFromFile(
+        cfgB, rtB, genesis, sA.blockPath(), kTimestamp + 130);
+    require(oldDuplicate.accepted() && oldDuplicate.manifest().latestBlockHeight() == 2 &&
+                readFile(cfgB.manifestPath()) == priorManifest,
+            "Reimporting block 1 after block 2 must leave the manifest unchanged.");
+    const auto reload = node::RuntimeStateLoader::loadFromDataDirectory(
+        cfgB, genesis, peerInfo("nB", "127.0.0.1:19902"));
+    require(reload.loaded() && reload.restoredFromPersistedTipState() &&
+                reload.replayedBlockCount() == 0 &&
+                reload.runtime().blockchain().latestBlock().hash() == next.block().hash(),
+            "An older duplicate must preserve the current tip artifact digest: " +
+                reload.reason());
+
     clean(dirA);
     clean(dirB);
 }

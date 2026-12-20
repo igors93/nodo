@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -30,6 +31,17 @@ constexpr std::uint64_t kNoBaseHeight = std::numeric_limits<std::uint64_t>::max(
 constexpr std::uint32_t kFormatVersion = 1;
 constexpr std::uint32_t kFlagPresent = 1;
 
+// A synchronized cache of index metadata. Header and boundary records are
+// still checked on open, and record checksums are always checked on access.
+constexpr std::array<const char *, 10> kTableFiles = {
+    "blocks.dat", "blocks.hidx", "blocks.hashidx", "finality.dat",
+    "finality.hidx", "valsets.dat", "valsets.idx", "stateroots.hidx",
+    "supply.dat", "supply.hidx"};
+constexpr auto kCleanMarker = "indices.clean";
+constexpr std::size_t kStampStart = 24; // magic, version, reserved, GCD
+constexpr auto kMarkerBody = kStampStart + 16 * kTableFiles.size();
+using Marker = std::array<std::uint8_t, kMarkerBody + crypto::Hash256::SIZE>;
+
 constexpr std::size_t kDataHeaderSize = 16;
 constexpr std::size_t kBaseIndexHeaderSize = 24;
 constexpr std::size_t kHashIndexHeaderSize = 32;
@@ -47,6 +59,8 @@ constexpr std::uint32_t kBlockFrameMagic = 0x4B4C424EU;    // "NBLK"
 constexpr std::uint32_t kFinalityFrameMagic = 0x4E49464EU; // "NFIN"
 constexpr std::uint32_t kValSetFrameMagic = 0x4C41564EU;   // "NVAL"
 constexpr std::uint32_t kSupplyFrameMagic = 0x5055534EU;   // "NSUP"
+constexpr char kTipStateMagic[8] = {'N', 'T', 'I', 'P', 'S', 'T', '0', '1'};
+constexpr std::size_t kTipStateHeaderSize = 64; // magic(8)+ver(4)+res(4)+height(8)+size(4)+res2(4)+sha256(32)
 
 constexpr std::uint32_t kBlockKindCanonical = 1;
 constexpr std::uint32_t kBlockKindSnapshotBase = 2;
@@ -115,6 +129,27 @@ crypto::Hash256 readHashBytes(const std::uint8_t *src) {
   crypto::Hash256::Bytes bytes{};
   std::memcpy(bytes.data(), src, crypto::Hash256::SIZE);
   return crypto::Hash256(bytes);
+}
+
+Marker indexMarker(const std::filesystem::path &directory, std::uint64_t gcd) {
+  Marker bytes{};
+  writeMagicHeader(bytes.data(), "NODCLEAN");
+  putU64LE(bytes.data() + 16, gcd);
+  auto *stamp = bytes.data() + kStampStart;
+  for (const auto *name : kTableFiles) {
+    const auto path = directory / name;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path))) {
+      throw std::runtime_error("Missing chain store file: " + path.string());
+    }
+    putU64LE(stamp, std::filesystem::file_size(path));
+    const auto modified = std::filesystem::last_write_time(path);
+    putU64LE(stamp + 8, static_cast<std::uint64_t>(modified.time_since_epoch().count()));
+    stamp += 16;
+  }
+  const auto hash = crypto::sha256(std::string_view(
+      reinterpret_cast<const char *>(bytes.data()), kMarkerBody));
+  std::memcpy(bytes.data() + kMarkerBody, hash.data(), crypto::Hash256::SIZE);
+  return bytes;
 }
 
 std::string encodeSnapshotBaseBlock(const core::Block &block) {
@@ -269,6 +304,9 @@ void PersistentChainStore::BinaryFile::readExact(void *dest,
   if (handle == nullptr) {
     throw std::runtime_error("Chain store file is closed: " + path.string());
   }
+  if (owner && owner->m_opening) {
+    ++owner->m_openingReadCount;
+  }
   if (std::fread(dest, 1, bytes, handle) != bytes) {
     throw std::runtime_error("Short read in chain store file: " +
                              path.string());
@@ -283,6 +321,9 @@ void PersistentChainStore::BinaryFile::writeExact(const void *src,
   if (handle == nullptr) {
     throw std::runtime_error("Chain store file is closed: " + path.string());
   }
+  if (owner) {
+    owner->invalidateCleanMarkerLocked();
+  }
   if (std::fwrite(src, 1, bytes, handle) != bytes) {
     throw std::runtime_error("Short write in chain store file: " +
                              path.string());
@@ -293,6 +334,9 @@ void PersistentChainStore::BinaryFile::writeExact(const void *src,
 void PersistentChainStore::BinaryFile::truncate(std::uint64_t newSize) {
   if (handle == nullptr) {
     throw std::runtime_error("Chain store file is closed: " + path.string());
+  }
+  if (owner) {
+    owner->invalidateCleanMarkerLocked();
   }
   flush(false);
 #ifdef _WIN32
@@ -338,14 +382,15 @@ void PersistentChainStore::BinaryFile::flush(bool durableSync) {
 // ---------------------------------------------------------------------------
 
 PersistentChainStore::PersistentChainStore(std::filesystem::path storeDirectory,
-                                           bool durableSync)
+                                           bool durableSync, OpenMode mode)
     : m_directory(std::move(storeDirectory)), m_durableSync(durableSync) {
   if (m_directory.empty()) {
     throw std::invalid_argument("PersistentChainStore directory cannot be empty.");
   }
   std::lock_guard<std::mutex> lock(m_mutex);
   ScopedClose closer{this};
-  openAllLocked();
+  openAllLocked(mode);
+  m_opening = false;
 }
 
 PersistentChainStore::~PersistentChainStore() {
@@ -368,6 +413,23 @@ void PersistentChainStore::setDurableSync(bool enabled) {
   m_durableSync = enabled;
 }
 
+namespace {
+void syncStoreDirectory(const std::filesystem::path &directory) {
+#ifndef _WIN32
+  const int fd = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) {
+    throw std::runtime_error("Cannot open the chain store directory for sync.");
+  }
+  const int result = ::fsync(fd);
+  if (::close(fd) != 0 || result != 0) {
+    throw std::runtime_error("Cannot sync the chain store directory.");
+  }
+#else
+  (void)directory;
+#endif
+}
+} // namespace
+
 void PersistentChainStore::syncLocked() {
   // Explicit sync is a durability barrier even during a bulk load.
   const auto syncFile = [](BinaryFile &file) {
@@ -386,16 +448,13 @@ void PersistentChainStore::syncLocked() {
   syncFile(m_stateRootsIdx);
   syncFile(m_supplyData);
   syncFile(m_supplyIdx);
-#ifndef _WIN32
-  const int fd = ::open(m_directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (fd < 0) {
-    throw std::runtime_error("Cannot open the chain store directory for sync.");
+  // Windows publishes the final modification time when the last write
+  // handle closes. Capture stamps only after those handles are gone.
+  closeAllHandlesLocked();
+  if (!m_hasCleanMarker) {
+    writeCleanMarkerLocked();
   }
-  const int result = ::fsync(fd);
-  if (::close(fd) != 0 || result != 0) {
-    throw std::runtime_error("Cannot sync the chain store directory.");
-  }
-#endif
+  syncStoreDirectory(m_directory);
 }
 
 void PersistentChainStore::close() {
@@ -404,8 +463,97 @@ void PersistentChainStore::close() {
   syncLocked();
 }
 
-void PersistentChainStore::openAllLocked() {
+void PersistentChainStore::invalidateCleanMarkerLocked() {
+  if (!m_hasCleanMarker) {
+    return;
+  }
+  // Invalidate before the first change of a batch, including writes that
+  // keep a file's size and may not change a coarse modification timestamp.
+  std::filesystem::remove(m_directory / kCleanMarker);
+  syncStoreDirectory(m_directory);
+  m_hasCleanMarker = false;
+}
+
+bool PersistentChainStore::readCleanMarkerLocked() {
+  BinaryFile file;
+  file.owner = this;
+  file.setPath(m_directory / kCleanMarker);
+  file.ensureOpen();
+  Marker bytes{};
+  if (file.size() != bytes.size()) {
+    return false;
+  }
+  file.seek(0);
+  file.readExact(bytes.data(), bytes.size());
+  const auto gcd = getU64LE(bytes.data() + 16);
+  if (bytes != indexMarker(m_directory, gcd)) {
+    return false;
+  }
+  m_valsetsOffsetGcd = gcd;
+  return true;
+}
+
+void PersistentChainStore::writeCleanMarkerLocked() {
+  // Dense ranges can recover their counts from the index lengths. Sparse
+  // imports must always take the scan path, even after successful sync.
+  const auto dense = [](const BinaryFile &index, std::size_t width,
+                        std::uint64_t count) {
+    return std::filesystem::file_size(index.path) ==
+           kBaseIndexHeaderSize + count * width;
+  };
+  if (!dense(m_blocksHeightIdx, kBlockIndexSlotSize, m_blocksCount) ||
+      !dense(m_finalityIdx, kSimpleIndexSlotSize, m_finalityCount) ||
+      !dense(m_supplyIdx, kSimpleIndexSlotSize, m_supplyCount) ||
+      !dense(m_stateRootsIdx, kStateRootIndexSlotSize, m_stateRootsCount) ||
+      !dense(m_valsetsIdx, kValSetIndexSlotSize, m_valsetsCount)) {
+    return;
+  }
+  const auto marker = indexMarker(m_directory, m_valsetsOffsetGcd);
+  const auto temporary = m_directory / "indices.clean.tmp";
+  BinaryFile file;
+  file.openOrCreate(temporary);
+  file.truncate(0);
+  file.seek(0);
+  file.writeExact(marker.data(), marker.size());
+  file.flush(true);
+  file.close();
+  detail::replaceFile(temporary, m_directory / kCleanMarker);
+  m_hasCleanMarker = true;
+}
+
+void PersistentChainStore::openAllLocked(OpenMode mode) {
   std::filesystem::create_directories(m_directory);
+  for (auto *file : {&m_blocksData, &m_blocksHeightIdx, &m_blocksHashIdx,
+                     &m_finalityData, &m_finalityIdx, &m_valsetsData,
+                     &m_valsetsIdx, &m_stateRootsIdx, &m_supplyData, &m_supplyIdx}) {
+    file->owner = this;
+  }
+  const auto status = std::filesystem::symlink_status(m_directory / kCleanMarker);
+  if (std::filesystem::exists(status)) {
+    if (!std::filesystem::is_regular_file(status)) {
+      throw std::runtime_error("Invalid chain store clean marker path.");
+    }
+    m_hasCleanMarker = true;
+    if (mode == OpenMode::FAST_IF_CLEAN) {
+      try {
+        if (readCleanMarkerLocked()) {
+          m_usedCleanOpen = true;
+          openTablesLocked();
+          return;
+        }
+      } catch (const std::runtime_error &) {
+        // Inconsistent metadata or a bad edge. Only the full scan can
+        // distinguish a recoverable tail from a corrupt committed index.
+        closeAllHandlesLocked();
+      }
+    }
+    invalidateCleanMarkerLocked();
+  }
+  m_usedCleanOpen = false;
+  openTablesLocked();
+}
+
+void PersistentChainStore::openTablesLocked() {
   ensureBlockFilesLocked();
   ensureFinalityFilesLocked();
   ensureValidatorSetFilesLocked();
@@ -586,14 +734,25 @@ struct HeightRange {
 };
 
 template <std::size_t Width>
-HeightRange scanHeights(auto &index, IndexInfo info, std::uint64_t dataSize) {
+HeightRange scanHeights(auto &index, IndexInfo info, std::uint64_t dataSize,
+                        bool clean = false) {
   HeightRange result;
   std::array<std::uint8_t, Width> slot{};
+  if (clean && (index.size() != kBaseIndexHeaderSize + info.slots * Width ||
+                (!info.slots && info.base != kNoBaseHeight))) {
+    throw std::runtime_error("Incomplete height index during clean open.");
+  }
   index.seek(kBaseIndexHeaderSize);
   for (std::uint64_t i = 0; i < info.slots; ++i) {
+    if (clean && i == 1 && info.slots > 2) {
+      // A clean marker certifies a dense index. Read its first and last
+      // records; inner records still pass their usual checks on access.
+      i = info.slots - 1;
+      index.seek(slotOffsetFor(i, Width));
+    }
     index.readExact(slot.data(), slot.size());
     if (!present(slot)) {
-      if (i == 0) {
+      if (clean || i == 0) {
         throw std::runtime_error("Missing first slot in " + index.path.string());
       }
       continue;
@@ -609,7 +768,7 @@ HeightRange scanHeights(auto &index, IndexInfo info, std::uint64_t dataSize) {
       // Entries may have been filled out of height order.
       result.end = std::max(result.end, offset + header + bytes);
     }
-    ++result.count;
+    result.count = clean ? info.slots : result.count + 1;
     result.highest = info.base + i;
   }
   return result;
@@ -624,8 +783,15 @@ void trimIndex(auto &index, IndexInfo info, std::size_t width, bool durable) {
 }
 
 template <std::size_t Width>
-HeightRange restoreTable(auto &index, auto &data, IndexInfo info, bool durable) {
-  const auto range = scanHeights<Width>(index, info, data.size());
+HeightRange restoreTable(auto &index, auto &data, IndexInfo info, bool durable,
+                         bool clean) {
+  const auto range = scanHeights<Width>(index, info, data.size(), clean);
+  if (clean) {
+    if (range.end != data.size()) {
+      throw std::runtime_error("Chain store data tail needs a full scan.");
+    }
+    return range;
+  }
   if (!info.slots && info.base == kNoBaseHeight &&
       data.size() > kDataHeaderSize) {
     throw std::runtime_error("Missing height index for " + data.path.string());
@@ -642,7 +808,7 @@ void PersistentChainStore::ensureBlockFilesLocked() {
   const auto info = openIndex(m_blocksHeightIdx, m_directory / "blocks.hidx",
                               "NODOHIDX", kBlockIndexSlotSize, m_durableSync);
   const auto range = restoreTable<kBlockIndexSlotSize>(
-      m_blocksHeightIdx, m_blocksData, info, m_durableSync);
+      m_blocksHeightIdx, m_blocksData, info, m_durableSync, m_usedCleanOpen);
   m_blocksCount = range.count;
   m_blocksHasBase = range.count > 0;
   m_blocksBaseHeight = m_blocksHasBase ? info.base : 0;
@@ -666,6 +832,20 @@ void PersistentChainStore::ensureBlockFilesLocked() {
              m_hashBucketCount <= (kMaxOffset - kHashIndexHeaderSize) / kHashIndexSlotSize &&
              indexSize == kHashIndexHeaderSize + m_hashBucketCount * kHashIndexSlotSize &&
              m_hashEntryCount == m_blocksCount && m_hashEntryCount < m_hashBucketCount;
+    if (usable && m_usedCleanOpen) {
+      std::array<std::uint8_t, kBlockIndexSlotSize> edge{};
+      if (m_blocksCount != 0) {
+        for (const auto h : {m_blocksBaseHeight, m_blocksHighestHeight}) {
+          m_blocksHeightIdx.seek(slotOffsetFor(h - m_blocksBaseHeight, edge.size()));
+          m_blocksHeightIdx.readExact(edge.data(), edge.size());
+          if (!present(edge) ||
+              findBlockHeightByHashLocked(readHashBytes(edge.data() + 16)) != h) {
+            throw std::runtime_error("Missing block hash at clean index boundary.");
+          }
+        }
+      }
+      return;
+    }
     std::uint64_t found = 0;
     std::array<std::uint8_t, kHashIndexSlotSize> slot{};
     for (std::uint64_t i = 0; usable && i < m_hashBucketCount; ++i) {
@@ -681,6 +861,9 @@ void PersistentChainStore::ensureBlockFilesLocked() {
     usable = usable && found == m_blocksCount;
   }
   if (!usable) {
+    if (m_usedCleanOpen) {
+      throw std::runtime_error("Invalid block hash header during clean open.");
+    }
     rebuildHashIndexLocked(m_blocksCount * 4);
   }
 }
@@ -690,7 +873,7 @@ void PersistentChainStore::ensureFinalityFilesLocked() {
   const auto info = openIndex(m_finalityIdx, m_directory / "finality.hidx",
                               "NODOFIDX", kSimpleIndexSlotSize, m_durableSync);
   const auto range = restoreTable<kSimpleIndexSlotSize>(
-      m_finalityIdx, m_finalityData, info, m_durableSync);
+      m_finalityIdx, m_finalityData, info, m_durableSync, m_usedCleanOpen);
   m_finalityCount = range.count;
   m_finalityHasBase = range.count > 0;
   m_finalityBaseHeight = m_finalityHasBase ? info.base : 0;
@@ -712,8 +895,19 @@ void PersistentChainStore::ensureValidatorSetFilesLocked() {
   std::array<std::uint8_t, kValSetIndexSlotSize> slot{};
   const auto size = m_valsetsData.size();
   std::uint64_t last = 0, end = kDataHeaderSize;
+  if (!m_usedCleanOpen) {
+    m_valsetsOffsetGcd = 0;
+  } else if (m_valsetsIdx.size() !=
+                 kBaseIndexHeaderSize + info.base * kValSetIndexSlotSize ||
+             (info.base < 2 && m_valsetsOffsetGcd != 0)) {
+    throw std::runtime_error("Inconsistent validator set summary.");
+  }
   m_valsetsIdx.seek(kBaseIndexHeaderSize);
   for (std::uint64_t i = 0; i < info.base; ++i) {
+    if (m_usedCleanOpen && i == 1 && info.base > 2) {
+      i = info.base - 1;
+      m_valsetsIdx.seek(slotOffsetFor(i, kValSetIndexSlotSize));
+    }
     m_valsetsIdx.readExact(slot.data(), slot.size());
     const auto entry = decodeValSetSlot(slot.data());
     if (entry.changeHeight <= last || !validFrame(size, entry.dataOffset,
@@ -721,9 +915,19 @@ void PersistentChainStore::ensureValidatorSetFilesLocked() {
       throw std::runtime_error("Invalid validator set change index.");
     }
     end = std::max(end, entry.dataOffset + kCommonFrameHeaderSize + entry.payloadSize);
+    if (i != 0) {
+      if (m_usedCleanOpen && (!m_valsetsOffsetGcd ||
+                              (entry.changeHeight - 1) % m_valsetsOffsetGcd)) {
+        throw std::runtime_error("Invalid validator set offset summary.");
+      }
+      m_valsetsOffsetGcd = std::gcd(m_valsetsOffsetGcd, entry.changeHeight - 1);
+    }
     last = entry.changeHeight;
   }
   m_valsetsCount = info.base;
+  if (m_usedCleanOpen) {
+    return; // Backfilled sets can have an interior entry at the end of the file.
+  }
   trimTail(m_valsetsIdx, kBaseIndexHeaderSize + m_valsetsCount * kValSetIndexSlotSize,
            m_durableSync);
   trimTail(m_valsetsData, end, m_durableSync);
@@ -732,9 +936,11 @@ void PersistentChainStore::ensureValidatorSetFilesLocked() {
 void PersistentChainStore::ensureStateRootFilesLocked() {
   const auto info = openIndex(m_stateRootsIdx, m_directory / "stateroots.hidx",
                               "NODOSIDX", kStateRootIndexSlotSize, m_durableSync);
-  const auto range = scanHeights<kStateRootIndexSlotSize>(m_stateRootsIdx, info, 0);
+  const auto range = scanHeights<kStateRootIndexSlotSize>(
+      m_stateRootsIdx, info, 0, m_usedCleanOpen);
   trimIndex(m_stateRootsIdx, info, kStateRootIndexSlotSize, m_durableSync);
   m_stateRootsCount = range.count;
+  m_stateRootsHighestHeight = range.highest;
   m_stateRootsHasBase = range.count > 0;
   m_stateRootsBaseHeight = m_stateRootsHasBase ? info.base : 0;
 }
@@ -744,7 +950,7 @@ void PersistentChainStore::ensureSupplyFilesLocked() {
   const auto info = openIndex(m_supplyIdx, m_directory / "supply.hidx",
                               "NODOPIDX", kSimpleIndexSlotSize, m_durableSync);
   const auto range = restoreTable<kSimpleIndexSlotSize>(
-      m_supplyIdx, m_supplyData, info, m_durableSync);
+      m_supplyIdx, m_supplyData, info, m_durableSync, m_usedCleanOpen);
   m_supplyCount = range.count;
   m_supplyHasBase = range.count > 0;
   m_supplyBaseHeight = m_supplyHasBase ? info.base : 0;
@@ -762,6 +968,7 @@ void PersistentChainStore::recoverToCommittedHeight(
           ? committedBlockHeight
           : committedBlockHeight + 1;
   truncateValidatorSetChangesAfterHeight(maxValSetHeight);
+  truncateTipStatesAfterHeight(committedBlockHeight);
   sync();
 }
 
@@ -771,6 +978,7 @@ void PersistentChainStore::clearAll() {
   clearValidatorSetChanges();
   clearStateRoots();
   clearSupplyDeltas();
+  clearTipState();
 }
 
 // ---------------------------------------------------------------------------
@@ -921,6 +1129,9 @@ PersistentChainStore::findBlockHeightByHashLocked(
   std::uint64_t idx = getU64LE(hash.data()) & (m_hashBucketCount - 1);
   std::uint64_t probed = 0;
   while (probed < m_hashBucketCount) {
+    if (m_opening && m_usedCleanOpen && probed >= 64) {
+      throw std::runtime_error("Long hash probe requires full scan.");
+    }
     const std::uint64_t contiguous =
         std::min<std::uint64_t>({kProbeChunk, m_hashBucketCount - idx,
                                  m_hashBucketCount - probed});
@@ -1486,12 +1697,20 @@ void PersistentChainStore::putValidatorSetChangeLocked(
     setIndexBase(replacement, m_valsetsCount + 1);
     m_valsetsIdx.seek(kBaseIndexHeaderSize);
     std::array<std::uint8_t, kValSetIndexSlotSize> previous{};
+    auto newGcd = m_valsetsOffsetGcd;
+    if (lo > 0) {
+      newGcd = std::gcd(newGcd, changeHeight - 1);
+    }
     for (std::uint64_t pos = 0; pos < m_valsetsCount; ++pos) {
       if (pos == lo) {
         replacement.writeExact(slot.data(), slot.size());
       }
       m_valsetsIdx.readExact(previous.data(), previous.size());
-      (void)decodeValSetSlot(previous.data());
+      const auto prior = decodeValSetSlot(previous.data());
+      if (lo == 0 && pos == 0) {
+        // Backfilling a new baseline promotes the previous first set to a change.
+        newGcd = std::gcd(newGcd, prior.changeHeight - 1);
+      }
       replacement.writeExact(previous.data(), previous.size());
     }
     m_valsetsData.flush(m_durableSync);
@@ -1500,6 +1719,7 @@ void PersistentChainStore::putValidatorSetChangeLocked(
     m_valsetsIdx.close();
     detail::replaceFile(replacement.path, m_valsetsIdx.path);
     m_valsetsIdx.dirty = !m_durableSync;
+    m_valsetsOffsetGcd = newGcd;
     ++m_valsetsCount;
     return;
   }
@@ -1509,6 +1729,9 @@ void PersistentChainStore::putValidatorSetChangeLocked(
 
   setIndexBase(m_valsetsIdx, m_valsetsCount + 1);
   m_valsetsIdx.flush(false);
+  if (m_valsetsCount) {
+    m_valsetsOffsetGcd = std::gcd(m_valsetsOffsetGcd, changeHeight - 1);
+  }
   ++m_valsetsCount;
 }
 
@@ -1524,19 +1747,20 @@ PersistentChainStore::loadValidatorSetChange(std::uint64_t changeHeight) const {
   return loadValidatorSetChangeLocked(changeHeight);
 }
 
-std::optional<std::uint64_t>
-PersistentChainStore::findFloorValidatorSetChangeHeight(
+std::uint64_t PersistentChainStore::validatorSetCountThroughLocked(
     std::uint64_t height) const {
-  std::lock_guard<std::mutex> lock(m_mutex);
-  ScopedClose closer{this};
   if (m_valsetsCount == 0) {
-    return std::nullopt;
+    return 0;
   }
   m_valsetsIdx.ensureOpen();
-  // Find first entry strictly greater than height, then step back by 1.
-  std::uint64_t lo = 0;
-  std::uint64_t hi = m_valsetsCount;
   std::array<std::uint8_t, kValSetIndexSlotSize> slot{};
+  m_valsetsIdx.seek(slotOffsetFor(m_valsetsCount - 1, slot.size()));
+  m_valsetsIdx.readExact(slot.data(), slot.size());
+  if (decodeValSetSlot(slot.data()).changeHeight <= height) {
+    return m_valsetsCount;
+  }
+  std::uint64_t lo = 0;
+  std::uint64_t hi = m_valsetsCount - 1;
   while (lo < hi) {
     const std::uint64_t mid = lo + (hi - lo) / 2;
     m_valsetsIdx.seek(kBaseIndexHeaderSize + mid * kValSetIndexSlotSize);
@@ -1548,9 +1772,19 @@ PersistentChainStore::findFloorValidatorSetChangeHeight(
       hi = mid;
     }
   }
+  return lo;
+}
+
+std::optional<std::uint64_t>
+PersistentChainStore::findFloorValidatorSetChangeHeight(
+    std::uint64_t height) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  const auto lo = validatorSetCountThroughLocked(height);
   if (lo == 0) {
     return std::nullopt;
   }
+  std::array<std::uint8_t, kValSetIndexSlotSize> slot{};
   m_valsetsIdx.seek(kBaseIndexHeaderSize + (lo - 1) * kValSetIndexSlotSize);
   m_valsetsIdx.readExact(slot.data(), slot.size());
   return decodeValSetSlot(slot.data()).changeHeight;
@@ -1561,27 +1795,11 @@ PersistentChainStore::findNextValidatorSetChangeHeight(
     std::uint64_t afterHeight) const {
   std::lock_guard<std::mutex> lock(m_mutex);
   ScopedClose closer{this};
-  if (m_valsetsCount == 0) {
-    return std::nullopt;
-  }
-  m_valsetsIdx.ensureOpen();
-  std::uint64_t lo = 0;
-  std::uint64_t hi = m_valsetsCount;
-  std::array<std::uint8_t, kValSetIndexSlotSize> slot{};
-  while (lo < hi) {
-    const std::uint64_t mid = lo + (hi - lo) / 2;
-    m_valsetsIdx.seek(kBaseIndexHeaderSize + mid * kValSetIndexSlotSize);
-    m_valsetsIdx.readExact(slot.data(), slot.size());
-    const ValSetIndexEntry entry = decodeValSetSlot(slot.data());
-    if (entry.changeHeight <= afterHeight) {
-      lo = mid + 1;
-    } else {
-      hi = mid;
-    }
-  }
+  const auto lo = validatorSetCountThroughLocked(afterHeight);
   if (lo >= m_valsetsCount) {
     return std::nullopt;
   }
+  std::array<std::uint8_t, kValSetIndexSlotSize> slot{};
   m_valsetsIdx.seek(kBaseIndexHeaderSize + lo * kValSetIndexSlotSize);
   m_valsetsIdx.readExact(slot.data(), slot.size());
   return decodeValSetSlot(slot.data()).changeHeight;
@@ -1602,29 +1820,14 @@ void PersistentChainStore::truncateValidatorSetChangesAfterHeight(
     std::uint64_t height) {
   std::lock_guard<std::mutex> lock(m_mutex);
   ScopedClose closer{this};
-  if (m_valsetsCount == 0) {
-    return;
-  }
-  m_valsetsIdx.ensureOpen();
-  std::uint64_t lo = 0;
-  std::uint64_t hi = m_valsetsCount;
-  std::array<std::uint8_t, kValSetIndexSlotSize> slot{};
-  while (lo < hi) {
-    const std::uint64_t mid = lo + (hi - lo) / 2;
-    m_valsetsIdx.seek(kBaseIndexHeaderSize + mid * kValSetIndexSlotSize);
-    m_valsetsIdx.readExact(slot.data(), slot.size());
-    const ValSetIndexEntry entry = decodeValSetSlot(slot.data());
-    if (entry.changeHeight <= height) {
-      lo = mid + 1;
-    } else {
-      hi = mid;
-    }
-  }
+  const auto lo = validatorSetCountThroughLocked(height);
   if (lo == m_valsetsCount) {
     return;
   }
   m_valsetsData.ensureOpen();
+  std::array<std::uint8_t, kValSetIndexSlotSize> slot{};
   std::uint64_t end = kDataHeaderSize;
+  std::uint64_t gcd = 0;
   const auto size = m_valsetsData.size();
   m_valsetsIdx.seek(kBaseIndexHeaderSize);
   for (std::uint64_t i = 0; i < lo; ++i) {
@@ -1633,6 +1836,9 @@ void PersistentChainStore::truncateValidatorSetChangesAfterHeight(
     if (!validFrame(size, entry.dataOffset, kCommonFrameHeaderSize, entry.payloadSize)) {
       throw std::runtime_error("Invalid retained validator-set change.");
     }
+    if (i) {
+      gcd = std::gcd(gcd, entry.changeHeight - 1);
+    }
     end = std::max(end, entry.dataOffset + kCommonFrameHeaderSize + entry.payloadSize);
   }
   setIndexBase(m_valsetsIdx, lo);
@@ -1640,6 +1846,7 @@ void PersistentChainStore::truncateValidatorSetChangesAfterHeight(
   trimTail(m_valsetsIdx, kBaseIndexHeaderSize + lo * kValSetIndexSlotSize, m_durableSync);
   trimTail(m_valsetsData, end, m_durableSync);
   m_valsetsCount = lo;
+  m_valsetsOffsetGcd = gcd;
 }
 
 void PersistentChainStore::clearValidatorSetChanges() {
@@ -1652,6 +1859,7 @@ void PersistentChainStore::clearValidatorSetChanges() {
   m_valsetsIdx.truncate(kBaseIndexHeaderSize);
   m_valsetsData.truncate(kDataHeaderSize);
   m_valsetsCount = 0;
+  m_valsetsOffsetGcd = 0;
   m_valsetsData.flush(m_durableSync);
   m_valsetsIdx.flush(m_durableSync);
 }
@@ -1659,6 +1867,19 @@ void PersistentChainStore::clearValidatorSetChanges() {
 std::uint64_t PersistentChainStore::storedValidatorSetChangeCount() const {
   std::lock_guard<std::mutex> lock(m_mutex);
   return m_valsetsCount;
+}
+
+std::uint64_t PersistentChainStore::storedValidatorSetChangeCountThrough(
+    std::uint64_t height) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  return validatorSetCountThroughLocked(height);
+}
+
+std::optional<std::uint64_t>
+PersistentChainStore::storedValidatorSetChangeOffsetGcd() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_valsetsOffsetGcd;
 }
 
 // ---------------------------------------------------------------------------
@@ -1716,6 +1937,7 @@ void PersistentChainStore::putStateRoot(std::uint64_t height,
   m_stateRootsIdx.writeExact(slot.data(), slot.size());
   m_stateRootsIdx.flush(m_durableSync);
   ++m_stateRootsCount;
+  m_stateRootsHighestHeight = std::max(m_stateRootsHighestHeight, height);
 }
 
 void PersistentChainStore::truncateStateRootsAfterHeight(
@@ -1733,6 +1955,7 @@ void PersistentChainStore::truncateStateRootsAfterHeight(
     m_stateRootsHasBase = false;
     m_stateRootsBaseHeight = 0;
     m_stateRootsCount = 0;
+    m_stateRootsHighestHeight = 0;
     return;
   }
   const auto size = m_stateRootsIdx.size();
@@ -1740,13 +1963,14 @@ void PersistentChainStore::truncateStateRootsAfterHeight(
     throw std::runtime_error("Truncated state root index.");
   }
   const auto slots = (size - kBaseIndexHeaderSize) / kStateRootIndexSlotSize;
-  if (height - m_stateRootsBaseHeight >= slots) {
+  if (!slots || height - m_stateRootsBaseHeight >= slots - 1) {
     return;
   }
   const IndexInfo retained{m_stateRootsBaseHeight, height - m_stateRootsBaseHeight + 1};
   const auto range = scanHeights<kStateRootIndexSlotSize>(m_stateRootsIdx, retained, 0);
   trimIndex(m_stateRootsIdx, retained, kStateRootIndexSlotSize, m_durableSync);
   m_stateRootsCount = range.count;
+  m_stateRootsHighestHeight = range.highest;
   m_stateRootsHasBase = range.count > 0;
 }
 
@@ -1760,11 +1984,20 @@ void PersistentChainStore::clearStateRoots() {
   m_stateRootsHasBase = false;
   m_stateRootsBaseHeight = 0;
   m_stateRootsCount = 0;
+  m_stateRootsHighestHeight = 0;
 }
 
 std::uint64_t PersistentChainStore::storedStateRootCount() const {
   std::lock_guard<std::mutex> lock(m_mutex);
   return m_stateRootsCount;
+}
+
+std::optional<std::uint64_t> PersistentChainStore::highestStoredStateRootHeight() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  if (!m_stateRootsCount) {
+    return std::nullopt;
+  }
+  return m_stateRootsHighestHeight;
 }
 
 // ---------------------------------------------------------------------------
@@ -1947,6 +2180,14 @@ std::uint64_t PersistentChainStore::storedSupplyDeltaCount() const {
   return m_supplyCount;
 }
 
+std::optional<std::uint64_t> PersistentChainStore::highestStoredSupplyHeight() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  if (!m_supplyCount) {
+    return std::nullopt;
+  }
+  return m_supplyHighestHeight;
+}
+
 bool PersistentChainStore::forEachSupplyDelta(
     const std::function<bool(const economics::SupplyDelta &)> &visitor) const {
   // Do not invoke a caller-supplied callback under the store mutex. The
@@ -1979,6 +2220,276 @@ bool PersistentChainStore::forEachSupplyDelta(
     if (height == last) {
       return true;
     }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Authenticated persisted tip state (crash-safe A/B slots)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct TipStateSlotRead {
+  bool exists = false;
+  PersistedTipState state;
+};
+
+std::array<std::filesystem::path, 2>
+tipStateSlotPaths(const std::filesystem::path &directory) {
+  return {directory / "tipstate.a", directory / "tipstate.b"};
+}
+
+TipStateSlotRead readTipStateSlot(const std::filesystem::path &path) {
+  std::error_code statusErr;
+  const auto status = std::filesystem::symlink_status(path, statusErr);
+  if (statusErr && status.type() != std::filesystem::file_type::not_found) {
+    throw std::runtime_error("Unable to inspect persisted tip state file: " +
+                             path.string());
+  }
+  if (!std::filesystem::exists(status)) {
+    return {};
+  }
+  if (!std::filesystem::is_regular_file(status)) {
+    throw std::runtime_error("Persisted tip state path is not a regular file: " +
+                             path.string());
+  }
+
+#ifdef _WIN32
+  std::FILE *file = _wfopen(path.c_str(), L"rb");
+#else
+  std::FILE *file = std::fopen(path.c_str(), "rb");
+#endif
+  if (file == nullptr) {
+    throw std::runtime_error("Unable to open persisted tip state file: " +
+                             path.string());
+  }
+  struct FileCloser {
+    std::FILE *handle;
+    ~FileCloser() {
+      if (handle != nullptr) {
+        std::fclose(handle);
+      }
+    }
+  } closer{file};
+
+  const std::uint64_t fileSize = std::filesystem::file_size(path);
+  if (fileSize < kTipStateHeaderSize) {
+    throw std::runtime_error("Corrupt persisted tip state file (truncated header): " +
+                             path.string());
+  }
+
+  std::array<std::uint8_t, kTipStateHeaderSize> header{};
+  if (std::fread(header.data(), 1, header.size(), file) != header.size()) {
+    throw std::runtime_error("Short read on persisted tip state header: " +
+                             path.string());
+  }
+  if (std::memcmp(header.data(), kTipStateMagic, 8) != 0) {
+    throw std::runtime_error("Corrupt persisted tip state magic in " +
+                             path.string());
+  }
+  if (getU32LE(header.data() + 8) != kFormatVersion ||
+      getU32LE(header.data() + 12) != 0 ||
+      getU32LE(header.data() + 28) != 0) {
+    throw std::runtime_error("Unsupported or corrupt persisted tip state header in " +
+                             path.string());
+  }
+  const std::uint64_t headerHeight = getU64LE(header.data() + 16);
+  const std::uint32_t payloadSize = getU32LE(header.data() + 24);
+  if (payloadSize == 0 || payloadSize > PersistedTipState::kMaxEncodedBytes ||
+      fileSize != kTipStateHeaderSize + payloadSize) {
+    throw std::runtime_error("Corrupt persisted tip state payload length in " +
+                             path.string());
+  }
+  const crypto::Hash256 expectedSha = readHashBytes(header.data() + 32);
+
+  std::string payload(payloadSize, '\0');
+  if (std::fread(payload.data(), 1, payloadSize, file) != payloadSize) {
+    throw std::runtime_error("Short read on persisted tip state payload: " +
+                             path.string());
+  }
+  if (crypto::sha256(payload) != expectedSha) {
+    throw std::runtime_error("Persisted tip state SHA-256 checksum mismatch in " +
+                             path.string());
+  }
+
+  PersistedTipState decoded;
+  try {
+    decoded = PersistedTipState::decode(payload);
+  } catch (const std::logic_error &error) {
+    throw std::runtime_error(std::string("Invalid persisted tip state: ") + error.what());
+  }
+  if (decoded.height != headerHeight) {
+    throw std::runtime_error("Persisted tip state height mismatch in " +
+                             path.string());
+  }
+
+  TipStateSlotRead result;
+  result.exists = true;
+  result.state = std::move(decoded);
+  return result;
+}
+
+} // namespace
+
+void PersistentChainStore::putTipState(const PersistedTipState &state) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  putTipStateLocked(state, false);
+}
+
+void PersistentChainStore::repairTipStateAfterReplay(const PersistedTipState &state) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  putTipStateLocked(state, true);
+}
+
+void PersistentChainStore::putTipStateLocked(const PersistedTipState &state,
+                                              bool afterReplay) {
+  const std::string payload = state.encode();
+  const crypto::Hash256 payloadSha = crypto::sha256(payload);
+
+  const auto slots = tipStateSlotPaths(m_directory);
+  std::array<std::optional<std::uint64_t>, 2> heights;
+  std::array<bool, 2> damaged{};
+  for (std::size_t i = 0; i < 2; ++i) {
+    try {
+      const auto slot = readTipStateSlot(slots[i]);
+      if (slot.exists) {
+        heights[i] = slot.state.height;
+      }
+    } catch (const std::runtime_error &) {
+      if (!afterReplay ||
+          !std::filesystem::is_regular_file(std::filesystem::symlink_status(slots[i]))) {
+        throw;
+      }
+      damaged[i] = true;
+    }
+  }
+
+  // Choose target slot without overwriting the most recent prior committed slot:
+  // 1. Reuse a slot already holding this exact height (idempotent retry).
+  // 2. Otherwise use an empty slot.
+  // 3. Otherwise replace any slot with height > state.height, else the older slot.
+  std::size_t targetIndex = 0;
+  if (heights[0].has_value() && *heights[0] == state.height) {
+    targetIndex = 0;
+  } else if (heights[1].has_value() && *heights[1] == state.height) {
+    targetIndex = 1;
+  } else if (!heights[0].has_value()) {
+    targetIndex = 0;
+  } else if (!heights[1].has_value()) {
+    targetIndex = 1;
+  } else if (*heights[0] > state.height) {
+    targetIndex = 0;
+  } else if (*heights[1] > state.height) {
+    targetIndex = 1;
+  } else {
+    targetIndex = (*heights[0] <= *heights[1]) ? 0 : 1;
+  }
+
+  const std::filesystem::path &targetPath = slots[targetIndex];
+  auto tempPath = targetPath;
+  tempPath += ".tmp";
+
+  std::array<std::uint8_t, kTipStateHeaderSize> header{};
+  std::memcpy(header.data(), kTipStateMagic, 8);
+  putU32LE(header.data() + 8, kFormatVersion);
+  putU32LE(header.data() + 12, 0);
+  putU64LE(header.data() + 16, state.height);
+  putU32LE(header.data() + 24, static_cast<std::uint32_t>(payload.size()));
+  putU32LE(header.data() + 28, 0);
+  std::memcpy(header.data() + 32, payloadSha.data(), crypto::Hash256::SIZE);
+
+  {
+    std::error_code removeErr;
+    std::filesystem::remove(tempPath, removeErr);
+    BinaryFile tmp;
+    tmp.openOrCreate(tempPath);
+    tmp.truncate(0);
+    tmp.seek(0);
+    tmp.writeExact(header.data(), header.size());
+    tmp.writeExact(payload.data(), payload.size());
+    tmp.flush(true);
+    tmp.close();
+  }
+
+  detail::replaceFile(tempPath, targetPath);
+  // An older damaged slot also blocks strict reads. Only a verified replay
+  // may discard it, and only after the replacement is durable.
+  if (damaged[1 - targetIndex]) {
+    syncStoreDirectory(m_directory);
+    std::filesystem::remove(slots[1 - targetIndex]);
+  }
+  if (m_durableSync) {
+    syncLocked();
+  }
+}
+
+std::optional<PersistedTipState>
+PersistentChainStore::loadTipState(std::uint64_t height) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  const auto slots = tipStateSlotPaths(m_directory);
+  std::optional<PersistedTipState> matched;
+  for (const auto &path : slots) {
+    TipStateSlotRead slot = readTipStateSlot(path);
+    if (slot.exists && slot.state.height == height) {
+      matched = std::move(slot.state);
+    }
+  }
+  return matched;
+}
+
+std::optional<PersistedTipState>
+PersistentChainStore::loadLatestTipState(std::uint64_t maxHeight) const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  const auto slots = tipStateSlotPaths(m_directory);
+  std::optional<PersistedTipState> best;
+  for (const auto &path : slots) {
+    TipStateSlotRead slot = readTipStateSlot(path);
+    if (!slot.exists || slot.state.height > maxHeight) {
+      continue;
+    }
+    if (!best.has_value() || slot.state.height > best->height) {
+      best = std::move(slot.state);
+    }
+  }
+  return best;
+}
+
+void PersistentChainStore::truncateTipStatesAfterHeight(std::uint64_t height) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  const auto slots = tipStateSlotPaths(m_directory);
+  for (const auto &path : slots) {
+    std::error_code tmpErr;
+    auto temporary = path;
+    temporary += ".tmp";
+    std::filesystem::remove(temporary, tmpErr);
+
+    std::error_code statusErr;
+    const auto status = std::filesystem::symlink_status(path, statusErr);
+    if (statusErr || !std::filesystem::exists(status)) {
+      continue;
+    }
+    TipStateSlotRead slot;
+    try {
+      slot = readTipStateSlot(path);
+    } catch (const std::runtime_error &) {
+      // A corrupt slot has no trustworthy height. Keep it for explicit repair.
+      continue;
+    }
+    if (slot.exists && slot.state.height > height) {
+      std::filesystem::remove(path);
+    }
+  }
+}
+
+void PersistentChainStore::clearTipState() {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  const auto slots = tipStateSlotPaths(m_directory);
+  for (const auto &path : slots) {
+    std::error_code ec;
+    auto temporary = path;
+    temporary += ".tmp";
+    std::filesystem::remove(temporary, ec);
+    std::filesystem::remove(path, ec);
   }
 }
 

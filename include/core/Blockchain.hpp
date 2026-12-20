@@ -57,6 +57,15 @@ public:
       std::size_t maxCachedBlocks = DEFAULT_BLOCK_CACHE_CAPACITY,
       std::size_t maxCachedHashes = DEFAULT_HASH_CACHE_CAPACITY);
 
+  // Hydrate a disk-backed blockchain directly at `tipHeight` in O(1) without
+  // scanning or replaying blocks 1..(tipHeight-1). Reads only genesis (0),
+  // previous (tipHeight-1, if tipHeight >= 1), and tip (tipHeight).
+  static std::optional<Blockchain> openFromBackingStore(
+      std::shared_ptr<BlockBackingStore> backingStore,
+      std::uint64_t tipHeight,
+      std::size_t maxCachedBlocks = DEFAULT_BLOCK_CACHE_CAPACITY,
+      std::size_t maxCachedHashes = DEFAULT_HASH_CACHE_CAPACITY);
+
   // Durably write all uncommitted overlay blocks into the attached backing
   // store and release them from the overlay into the bounded LRU cache.
   void flushToBackingStore();

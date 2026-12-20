@@ -37,6 +37,7 @@ FinalizedArtifactValidationContext::FinalizedArtifactValidationContext(
       m_minimumFeeRawUnits(minimumFeeRawUnits),
       m_previewContext(std::nullopt),
       m_preview(std::nullopt),
+      m_postExecutionState(std::nullopt),
       m_expectedFeeBalance(std::nullopt),
       m_expectedRewards(std::nullopt),
       m_expectedLockedStakePositions(std::nullopt),
@@ -96,6 +97,20 @@ const core::StateTransitionPreviewContext& FinalizedArtifactValidationContext::s
 
 const core::StateTransitionPreviewResult& FinalizedArtifactValidationContext::statePreview() const {
     return requireCachedValue(m_preview, "statePreview");
+}
+
+void FinalizedArtifactValidationContext::setPostExecutionState(
+    ProtocolExecutionState state
+) {
+    m_postExecutionState = std::move(state);
+}
+
+bool FinalizedArtifactValidationContext::hasPostExecutionState() const {
+    return m_postExecutionState.has_value();
+}
+
+const ProtocolExecutionState& FinalizedArtifactValidationContext::postExecutionState() const {
+    return requireCachedValue(m_postExecutionState, "postExecutionState");
 }
 
 void FinalizedArtifactValidationContext::setExpectedFeeEconomicBalance(

@@ -845,11 +845,44 @@ phase gate. Each unresolved contradiction below blocks that gate.
   *Remaining verification* includes the Phase 3 long-history run. Track
   durable checkpoint installation separately in 3.5 and 3.17.
 
-- [ ] **3.3 · Critical · Hot paths replay from genesis.**
-  On a cache miss `RuntimeAccountStateBuilder` can replay to the tip.
-  `RuntimeStateVerifier` also invokes `ProtocolStateTransition::replayToTip`.
-  `GovernanceArtifactValidator` now uses `replayStateFromRuntime` and `replayBlock`.
-  *Fix:* validate from the persisted tip state, and keep full replay for audit only.
+- [x] **3.3 · Critical · Hot paths replay from genesis.**
+  [PersistentChainStore](../src/storage/PersistentChainStore.cpp) now persists
+  an authenticated, SHA-256-checksummed tip protocol state
+  ([PersistedTipState](../include/storage/PersistedTipState.hpp)) in
+  crash-safe A/B double-buffered slots (`tipstate.a` / `tipstate.b`) alongside
+  the five history tables from 3.2, reusing 3.1's incremental domain encodings.
+  [NodeDataDirectory](../src/node/NodeDataDirectory.cpp),
+  [FinalizedBlockStore](../src/node/FinalizedBlockStore.cpp) and
+  [LocalArtifactImportService](../src/node/LocalArtifactImportService.cpp)
+  commit the tip state together with the staged indices and bind the tip
+  artifact file SHA-256; interrupted publications roll back uncommitted slots
+  above the manifest height while preserving the prior committed slot.
+  [RuntimeAccountStateBuilder](../src/node/RuntimeAccountStateBuilder.cpp),
+  [NodeRuntime::cachedAccountStateAtTip](../src/node/NodeRuntime.cpp),
+  [RuntimeStateVerifier](../src/node/RuntimeStateVerifier.cpp),
+  [ProtocolInvariantChecker](../src/node/ProtocolInvariantChecker.cpp),
+  [ProtocolStateTransition::replayNextBlock](../src/node/ProtocolStateTransition.cpp),
+  [GovernanceArtifactValidator](../src/node/GovernanceArtifactValidator.cpp)
+  (reusing `StateArtifactValidator`'s verified incremental execution via
+  `FinalizedArtifactValidationContext`), CLI submission paths and
+  [RuntimeStateLoader](../src/node/RuntimeStateLoader.cpp) now operate from the
+  persisted, cryptographically authenticated tip state and apply only
+  incremental deltas when needed. Full replay from genesis is preserved for
+  [ChainAuditor](../src/node/ChainAuditor.cpp),
+  `RuntimeStateLoadMode::FULL_REPLAY_AUDIT`, `verifyHistorical`,
+  `replayAccountStateViewFromGenesis`, `calculateLatestStateRootFromGenesis`
+  and controlled recovery.
+  Normal opens check synchronized index metadata and boundary records.
+  Sparse or unclean tables and full audits retain the index scan.
+  [IncrementalStateHotPathTests](../tests/node/IncrementalStateHotPathTests.cpp)
+  and [PersistentChainStoreTests](../tests/storage/PersistentChainStoreTests.cpp)
+  check bounded opening reads, state, receipts and fee parity, recovery of
+  damaged slots after verified replay, and preservation of published indices
+  during interrupted catch-up. [Local import](../tests/node/LocalArtifactImportServiceTests.cpp)
+  and [CLI tests](../tests/app/CommandLineStakeTests.cpp) cover duplicate
+  older blocks and tip-only rewards and slashing queries. Decoding the live
+  accounts and protocol domains still depends on their size. Growing domain
+  encodings remain tracked in 3.19 and unified durability in 3.6–3.7.
 
 - [ ] **3.4 · Critical · Height is used as a vector index.**
   After `Blockchain::resetFromSnapshot`, the vector starts with a placeholder block at height H. Audit direct indexes and uses of vector size as the next height in the following paths. Include `src/node/consensus/BlockProductionPhase.cpp:80` and `src/node/NodeOrchestrator.cpp:1376` in snapshot-base tests.
@@ -960,6 +993,11 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Require one committed ledger for transfers, fees, issuance, stake, unbonding, penalties, deposits and treasury flows. Independently reconcile owner balances, active and pending stake, treasury and live supply. Exercise absent, spent, repeated and wrong-owner inputs through proposal validation, restart, snapshots and peer import. Depends on 1.1, 2.1, 3.6 and 3.16. Blocks 6.3, 6.10 and 7.7.
 
 - [ ] **3.19 · Critical · State commitment work still grows with historical events.**
+  Include restart compatibility at the size limits. The [tip state](../include/storage/PersistedTipState.hpp)
+  permits 64 MiB in total. Individual [domain decoders](../src/node/ProtocolDomainCodec.cpp)
+  such as burn history use the [16 MiB object limit](../include/serialization/ObjectCodec.hpp).
+  A growing domain can therefore exceed its read limit before the complete
+  state reaches its write limit. Cover these boundaries during retention work.
   [Domain versions](../src/node/ProtocolTransactionDomainExecutor.cpp) reuse unchanged commitments. [Burn history](../src/economics/BurnHistory.cpp) shares records in canonical order, but a new burn still requires assembling and hashing the full domain. Other changed domains can also grow with historical activity. V1 §2 binds ordered leaf indices, so a sorted insertion may change a suffix of hashes.
   Specify an authenticated update and history-retention strategy compatible with the normative root, or version the commitment change. Persist per-domain changes and bounded summaries. Benchmark end-to-end mutation, preview, commitment and proof cost with equal live state, increasing burn history and insertions at both ends of the key order. Verify roots against full replay. Depends on 1.17, 2.5, 3.1 and 3.6. Blocks 3.17 and 5.3.
 

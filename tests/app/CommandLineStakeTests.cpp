@@ -1,4 +1,6 @@
+#include "../common/HistoryChainFixture.hpp"
 #include "app/CommandLineInterface.hpp"
+#include "storage/AtomicFile.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -85,12 +87,52 @@ void testStakeLockAndStatusFlow() {
     clean(path);
 }
 
+void testValidatorQueriesReadOnlyTheAuthenticatedTip() {
+    nodo::test::HistoryChainFixture chain("validator-tip-queries");
+    const auto validator = chain.genesis().bootstrapValidators().front().validatorAddress();
+    const auto query = [&](const std::string& group, const std::string& command) {
+        return chain.cli({group, command, "--data-dir", chain.path().string(),
+                          "--validator", validator});
+    };
+    const auto empty = query("rewards", "status");
+    requireCondition(empty.success() &&
+                         empty.message().find("Chain height: 0") != std::string::npos,
+                     "Genesis has no tip artifact: " + empty.message());
+
+    chain.produce(2);
+    const auto first = nodo::node::FinalizedBlockStore::blockFilePath(chain.directory(), 1);
+    const auto second = nodo::node::FinalizedBlockStore::blockFilePath(chain.directory(), 2);
+    const auto saved = chain.path() / "first.nodo";
+    // A full replay would fail here. Both queries should still read block 2.
+    std::filesystem::rename(first, saved);
+    const auto rewards = query("rewards", "status");
+    const auto evidence = query("slashing", "evidence");
+    requireCondition(rewards.success() &&
+                         rewards.message().find("Chain height: 2") != std::string::npos &&
+                         rewards.message().find("Total liquid rewards at tip:") != std::string::npos,
+                     "Reward status must only read the tip: " + rewards.message());
+    requireCondition(evidence.success() &&
+                         evidence.message().find("Chain height: 2") != std::string::npos &&
+                         evidence.message().find("No slashing evidence found at current tip.") !=
+                             std::string::npos,
+                     "Evidence query must only read the tip: " + evidence.message());
+    std::filesystem::rename(saved, first);
+
+    // A valid artifact from another height must still be rejected as the tip.
+    nodo::storage::AtomicFile::writeTextFile(
+        second, nodo::storage::AtomicFile::readTextFile(first));
+    requireCondition(!query("rewards", "status").success() &&
+                         !query("slashing", "evidence").success(),
+                     "Validator queries must reject a mismatched tip artifact.");
+}
+
 } // namespace
 
 int main() {
     try {
         testStakeOptionSemantics();
         testStakeLockAndStatusFlow();
+        testValidatorQueriesReadOnlyTheAuthenticatedTip();
         std::cout << "Command line stake tests passed.\n";
         return 0;
     } catch (const std::exception& error) {

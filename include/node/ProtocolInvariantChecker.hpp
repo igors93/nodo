@@ -37,6 +37,19 @@ private:
 
 class ProtocolInvariantChecker {
 public:
+    // Hot path: verifies tip block, tip finality, validator identity bindings,
+    // penalty ledger, and authenticated tip protocol state root in O(1) with
+    // respect to chain length.
+    static ProtocolInvariantCheckResult checkRuntimeAtTip(
+        const NodeRuntime& runtime
+    );
+
+    static ProtocolInvariantCheckResult checkRuntimeAgainstManifestAtTip(
+        const NodeRuntime& runtime,
+        const NodeRuntimeManifest& manifest
+    );
+
+    // Full-history invariant audit (blocks, finality links, and tip state root).
     static ProtocolInvariantCheckResult checkRuntime(
         const NodeRuntime& runtime
     );

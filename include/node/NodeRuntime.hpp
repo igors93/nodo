@@ -211,6 +211,25 @@ public:
   const std::shared_ptr<const EncodedProtocolState> &encodedState() const;
   void setEncodedState(std::shared_ptr<const EncodedProtocolState> state);
 
+  // Hydrate a running disk-backed NodeRuntime directly from an authenticated
+  // PersistentChainStore and tip state without replaying from genesis.
+  static NodeRuntime openAuthenticatedFromStore(
+      NodeRuntimeConfig config,
+      core::Blockchain blockchain,
+      consensus::BlockFinalizationRegistry finalizationRegistry,
+      core::ValidatorSetHistory validatorSetHistory,
+      core::StatePruner statePruner,
+      RuntimeSupplyState supplyState,
+      core::AccountStateView tipAccountState,
+      core::ValidatorRegistry validatorRegistry,
+      consensus::ValidatorPenaltyLedger penaltyLedger,
+      StakingRegistry stakingRegistry,
+      GovernanceExecutor governanceExecutor,
+      economics::BurnHistory burns,
+      std::shared_ptr<const EncodedProtocolState> encodedState,
+      std::shared_ptr<storage::PersistentChainStore> store,
+      RuntimeStorageCacheConfig cacheConfig);
+
   // Attach a persistent indexed disk store and bounded caches across
   // blockchain, finalization registry, validator-set history, state pruner,
   // and supply state. Mutations remain in transactional overlays until

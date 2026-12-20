@@ -123,6 +123,10 @@ public:
   void attachBackingStore(
       std::shared_ptr<FinalizationBackingStore> backingStore,
       std::size_t maxCachedRecords = DEFAULT_CACHE_CAPACITY);
+  static std::optional<BlockFinalizationRegistry> openFromBackingStore(
+      std::shared_ptr<FinalizationBackingStore> backingStore,
+      std::uint64_t tipHeight,
+      std::size_t maxCachedRecords = DEFAULT_CACHE_CAPACITY);
   void flushToBackingStore();
 
   bool isDiskBacked() const;

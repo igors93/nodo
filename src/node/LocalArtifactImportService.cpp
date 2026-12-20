@@ -261,6 +261,21 @@ FinalizedArtifactImportResult importImpl(
                         "runtime protocol domains do not match the finalized tip"
                     );
                 }
+                const auto& tip = stagedRuntime.blockchain().latestBlock();
+                if (artifact.block().index() < tip.index()) {
+                    // An older duplicate cannot publish a newer state. Its
+                    // file digest belongs to the old height, never to the tip.
+                    const auto& published = manifestResult.manifest();
+                    if (published.latestBlockHeight() != tip.index() ||
+                        published.latestBlockHash() != tip.hash() ||
+                        published.latestStateRoot() != currentRoot) {
+                        return FinalizedArtifactImportResult::rejected(
+                            ArtifactImportRejectionReason::CONFLICTING_ARTIFACT,
+                            "runtime tip differs from the published history"
+                        );
+                    }
+                    return FinalizedArtifactImportResult::accepted(published);
+                }
                 if (stagedRuntime.blockchain().latestBlock().index() ==
                     std::numeric_limits<std::uint64_t>::max()) {
                     throw std::overflow_error(
@@ -290,7 +305,8 @@ FinalizedArtifactImportResult importImpl(
             }
             const NodeDataDirectoryReadResult snapshot =
                 NodeDataDirectory::publishStagedRuntime(
-                    targetDir, stagedRuntime, importedAt
+                    targetDir, stagedRuntime, importedAt,
+                    crypto::sha256(existingContents)
                 );
             if (!snapshot.loaded()) {
                 return FinalizedArtifactImportResult::rejected(
@@ -401,20 +417,30 @@ FinalizedArtifactImportResult importImpl(
     }
 
     // Prepare the complete next runtime before publishing either the block file
-    // or the live runtime. A failed replay cannot leave a partially applied tip.
+    // or the live runtime. Reuse the single incremental transition verified
+    // above instead of re-executing the block.
     NodeRuntime stagedRuntime = runtime;
     try {
         const std::int64_t minFee = minimumFeeRawUnits(genesisConfig);
-        const ProtocolReplayState previous =
-            ProtocolStateTransition::replayStateFromRuntime(stagedRuntime, minFee);
-        const ProtocolReplayState replayed =
-            ProtocolStateTransition::replayBlock(
+        ProtocolReplayState replayed;
+        if (validationContext.hasStatePreview() &&
+            validationContext.hasPostExecutionState()) {
+            replayed.accounts = validationContext.statePreview().accountState();
+            replayed.execution = validationContext.postExecutionState();
+            replayed.stateRoot = validationContext.statePreview().stateRoot();
+            replayed.receiptsRoot = validationContext.statePreview().receiptsRoot();
+            replayed.totalFee = validationContext.statePreview().totalFee();
+        } else {
+            const ProtocolReplayState previous =
+                ProtocolStateTransition::replayStateFromRuntime(stagedRuntime, minFee);
+            replayed = ProtocolStateTransition::replayBlock(
                 genesisConfig,
                 previous,
                 artifact.block(),
                 minFee,
                 artifact.block().timestamp()
             );
+        }
         if (replayed.stateRoot != artifact.postStateRoot() ||
             replayed.receiptsRoot != artifact.block().receiptsRoot() ||
             replayed.execution.supply != artifact.supplyDelta().supplyAfter()) {
@@ -489,7 +515,9 @@ FinalizedArtifactImportResult importImpl(
 
     // The manifest is published last. An orphaned block file is safe to retry.
     const NodeDataDirectoryReadResult snapshot =
-        NodeDataDirectory::publishStagedRuntime(targetDir, stagedRuntime, importedAt);
+        NodeDataDirectory::publishStagedRuntime(
+            targetDir, stagedRuntime, importedAt, crypto::sha256(rawContents)
+        );
 
     if (!snapshot.loaded()) {
         return FinalizedArtifactImportResult::rejected(

@@ -51,6 +51,18 @@ Block 1 remained readable at height 1,024. These measurements describe
 the fixed-account workload on one machine. Use the cache counts as the
 regression check and measure process memory separately on each platform.
 
+## Incremental reload
+
+Run `ctest --test-dir "$BUILD" -V -R 'IncrementalStateHotPath|PersistentChainStore|LocalArtifactImportService|CommandLineStake'`
+to compare the restored state against replay and exercise recovery and CLI
+queries. The incremental test reports the number of reads while opening
+the store separately from elapsed reload time. On Windows Debug, one run
+used 26 reads at both heights 16 and 256. This count excludes loading and
+decoding the tip state, checking the recent root window and applying a
+missing suffix. Hash collisions can change the number of index probes.
+The test checks a fixed read budget for dense, synchronized indices.
+Full audits still inspect the history.
+
 ## CI coverage
 
 The [native driver](../../scripts/ci_native.py) refuses reused directories

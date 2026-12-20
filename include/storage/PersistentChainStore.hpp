@@ -11,12 +11,14 @@
 #include "crypto/Hash256.hpp"
 #include "economics/SupplyDelta.hpp"
 #include "economics/SupplyDeltaBackingStore.hpp"
+#include "storage/PersistedTipState.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -43,8 +45,11 @@ class PersistentChainStore final
       public core::StateRootBackingStore,
       public economics::SupplyDeltaBackingStore {
 public:
+  enum class OpenMode { FAST_IF_CLEAN, FULL_SCAN };
+
   explicit PersistentChainStore(std::filesystem::path storeDirectory,
-                                bool durableSync = true);
+                                bool durableSync = true,
+                                OpenMode mode = OpenMode::FAST_IF_CLEAN);
   ~PersistentChainStore() override;
 
   PersistentChainStore(const PersistentChainStore &) = delete;
@@ -107,6 +112,9 @@ public:
   void truncateValidatorSetChangesAfterHeight(std::uint64_t height) override;
   void clearValidatorSetChanges() override;
   std::uint64_t storedValidatorSetChangeCount() const override;
+  std::uint64_t storedValidatorSetChangeCountThrough(
+      std::uint64_t height) const override;
+  std::optional<std::uint64_t> storedValidatorSetChangeOffsetGcd() const override;
 
   // core::StateRootBackingStore
   std::optional<crypto::Hash256>
@@ -116,6 +124,7 @@ public:
   void truncateStateRootsAfterHeight(std::uint64_t height) override;
   void clearStateRoots() override;
   std::uint64_t storedStateRootCount() const override;
+  std::optional<std::uint64_t> highestStoredStateRootHeight() const override;
 
   // economics::SupplyDeltaBackingStore
   std::optional<economics::SupplyDelta>
@@ -126,18 +135,36 @@ public:
   void truncateSupplyDeltasAfterHeight(std::uint64_t height) override;
   void clearSupplyDeltas() override;
   std::uint64_t storedSupplyDeltaCount() const override;
+  std::optional<std::uint64_t> highestStoredSupplyHeight() const override;
   bool forEachSupplyDelta(
       const std::function<bool(const economics::SupplyDelta &)> &visitor)
       const override;
 
+  // Authenticated persisted tip state (crash-safe A/B double-buffered slots:
+  // tipstate.a / tipstate.b). Writing height H never overwrites the previously
+  // committed height H-1 slot; recoverToCommittedHeight() removes any slot
+  // above the committed manifest height while keeping the prior committed slot.
+  void putTipState(const PersistedTipState &state);
+  // Only after full replay has matched the published manifest. Replace
+  // damaged slots without discarding the last usable copy on write failure.
+  void repairTipStateAfterReplay(const PersistedTipState &state);
+  std::optional<PersistedTipState> loadTipState(std::uint64_t height) const;
+  std::optional<PersistedTipState> loadLatestTipState(
+      std::uint64_t maxHeight = std::numeric_limits<std::uint64_t>::max()) const;
+  void truncateTipStatesAfterHeight(std::uint64_t height);
+  void clearTipState();
+
   // On-disk hash table bucket count (for diagnostics and tests).
   std::uint64_t blockHashIndexBucketCount() const;
+  bool usedCleanOpen() const { return m_usedCleanOpen; }
+  std::uint64_t openingReadCount() const { return m_openingReadCount; }
 
 private:
   struct BinaryFile {
     std::filesystem::path path;
     std::FILE *handle = nullptr;
     bool dirty = false;
+    PersistentChainStore *owner = nullptr;
 
     BinaryFile() = default;
     ~BinaryFile();
@@ -164,7 +191,12 @@ private:
 
   void closeAllHandlesLocked() const;
 
-  void openAllLocked();
+  void openAllLocked(OpenMode mode);
+  void openTablesLocked();
+  bool readCleanMarkerLocked();
+  void writeCleanMarkerLocked();
+  void invalidateCleanMarkerLocked();
+  void putTipStateLocked(const PersistedTipState &state, bool afterReplay);
   void ensureBlockFilesLocked();
   void ensureFinalityFilesLocked();
   void ensureValidatorSetFilesLocked();
@@ -184,6 +216,7 @@ private:
 
   void putValidatorSetChangeLocked(std::uint64_t changeHeight,
                                    const core::ValidatorRegistry &registry);
+  std::uint64_t validatorSetCountThroughLocked(std::uint64_t height) const;
   std::optional<core::ValidatorRegistry>
   loadValidatorSetChangeLocked(std::uint64_t changeHeight) const;
 
@@ -196,6 +229,10 @@ private:
   std::filesystem::path m_directory;
   bool m_durableSync = true;
   mutable std::mutex m_mutex;
+  bool m_hasCleanMarker = false;
+  bool m_usedCleanOpen = false;
+  bool m_opening = true;
+  std::uint64_t m_openingReadCount = 0;
 
   // Blocks
   mutable BinaryFile m_blocksData;
@@ -220,12 +257,14 @@ private:
   mutable BinaryFile m_valsetsData;
   mutable BinaryFile m_valsetsIdx;
   std::uint64_t m_valsetsCount = 0;
+  std::uint64_t m_valsetsOffsetGcd = 0;
 
   // State roots
   mutable BinaryFile m_stateRootsIdx;
   std::uint64_t m_stateRootsBaseHeight = 0;
   bool m_stateRootsHasBase = false;
   std::uint64_t m_stateRootsCount = 0;
+  std::uint64_t m_stateRootsHighestHeight = 0;
 
   // Supply deltas
   mutable BinaryFile m_supplyData;

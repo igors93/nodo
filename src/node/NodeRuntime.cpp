@@ -11,6 +11,7 @@
 #include "economics/StakeAccount.hpp"
 #include "node/MonetaryFirewall.hpp"
 #include "node/ProtocolInvariantChecker.hpp"
+#include "node/ProtocolStateTransition.hpp"
 #include "node/RuntimeAccountStateBuilder.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "storage/PersistentChainStore.hpp"
@@ -328,6 +329,11 @@ NodeRuntime::NodeRuntime(NodeRuntimeConfig config, core::Blockchain blockchain,
     initializeConsensusRound(m_consensusRoundManager, m_config.genesisConfig(),
                              m_blockchain, m_validatorRegistry);
     m_validatorSetHistory.recordSet(1, m_validatorRegistry);
+    if (m_blockchain.size() == 1 && m_blockchain.latestBlock().isGenesisBlock()) {
+      m_accountStateCache = ProtocolStateTransition::initialAccountStateView(
+          m_config.genesisConfig());
+      m_accountStateCacheHeight = 0;
+    }
   }
 }
 
@@ -431,12 +437,33 @@ NodeRuntime::cachedAccountStateAtTip(std::int64_t minimumFeeRawUnits) const {
     return *m_accountStateCache;
   }
 
+  if (m_blockchain.empty() ||
+      (tipHeight == 0 && m_blockchain.latestBlock().isGenesisBlock())) {
+    m_accountStateCache = ProtocolStateTransition::initialAccountStateView(
+        m_config.genesisConfig());
+    m_accountStateCacheHeight = tipHeight;
+    return *m_accountStateCache;
+  }
+
   const std::uint64_t genesisMinimumFee =
       m_config.genesisConfig().networkParameters().minimumFeeRawUnits();
   if (genesisMinimumFee >
       static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
     throw std::overflow_error(
         "Genesis minimum fee exceeds supported Amount range.");
+  }
+
+  // Hot path on cache miss: restore from persisted authenticated tip state
+  // (applying only blocks above the persisted height if needed) rather than
+  // replaying from genesis.
+  if (const auto persisted =
+          ProtocolStateTransition::tryReplayStateFromPersistedChainStore(
+              m_config.genesisConfig(), m_blockchain,
+              static_cast<std::int64_t>(genesisMinimumFee));
+      persisted.has_value()) {
+    m_accountStateCache = persisted->accounts;
+    m_accountStateCacheHeight = tipHeight;
+    return *m_accountStateCache;
   }
 
   m_accountStateCache = RuntimeAccountStateBuilder::accountStateViewAtTip(
@@ -464,6 +491,66 @@ NodeRuntime::encodedState() const {
 void NodeRuntime::setEncodedState(
     std::shared_ptr<const EncodedProtocolState> state) {
   m_encodedState = std::move(state);
+}
+
+NodeRuntime NodeRuntime::openAuthenticatedFromStore(
+    NodeRuntimeConfig config,
+    core::Blockchain blockchain,
+    consensus::BlockFinalizationRegistry finalizationRegistry,
+    core::ValidatorSetHistory validatorSetHistory,
+    core::StatePruner statePruner,
+    RuntimeSupplyState supplyState,
+    core::AccountStateView tipAccountState,
+    core::ValidatorRegistry validatorRegistry,
+    consensus::ValidatorPenaltyLedger penaltyLedger,
+    StakingRegistry stakingRegistry,
+    GovernanceExecutor governanceExecutor,
+    economics::BurnHistory burns,
+    std::shared_ptr<const EncodedProtocolState> encodedState,
+    std::shared_ptr<storage::PersistentChainStore> store,
+    RuntimeStorageCacheConfig cacheConfig) {
+  NodeRuntime runtime;
+  runtime.m_config = std::move(config);
+  runtime.m_status = NodeRuntimeStatus::RUNNING;
+  runtime.m_blockchain = std::move(blockchain);
+  runtime.m_finalizationRegistry = std::move(finalizationRegistry);
+  runtime.m_validatorSetHistory = std::move(validatorSetHistory);
+  runtime.m_statePruner = std::move(statePruner);
+  runtime.m_supplyState = std::move(supplyState);
+  runtime.m_validatorRegistry = std::move(validatorRegistry);
+  runtime.m_validatorPenaltyLedger = std::move(penaltyLedger);
+  runtime.m_stakingRegistry = std::move(stakingRegistry);
+  runtime.m_governanceExecutor = std::move(governanceExecutor);
+  runtime.m_burns = std::move(burns);
+  runtime.m_encodedState = std::move(encodedState);
+  runtime.m_peerManager = LocalPeerManager(runtime.m_config.maxPeers());
+  runtime.m_chainStore = std::move(store);
+  runtime.m_storageCacheConfig = cacheConfig;
+
+  const std::uint64_t tipHeight = runtime.m_blockchain.empty()
+                                      ? 0
+                                      : runtime.m_blockchain.latestBlock().index();
+  runtime.m_accountStateCache = std::move(tipAccountState);
+  runtime.m_accountStateCacheHeight = tipHeight;
+
+  if (!runtime.m_blockchain.empty() &&
+      runtime.m_validatorSetHistory.hasSet(tipHeight + 1)) {
+    const std::uint64_t nextHeight = tipHeight + 1;
+    constexpr std::uint64_t initialRound = 1;
+    const std::string proposer = consensus::ProposerSchedule::selectProposer(
+        runtime.m_validatorSetHistory.setAt(nextHeight),
+        runtime.m_config.genesisConfig().networkParameters().chainId(),
+        nextHeight, initialRound);
+    const std::int64_t roundStart =
+        tipHeight == 0 ? runtime.m_config.genesisConfig().genesisTimestamp()
+                       : runtime.m_blockchain.latestBlock().timestamp() + 1;
+    runtime.m_consensusRoundManager.advanceToHeight(
+        nextHeight, initialRound, proposer, roundStart,
+        runtime.m_config.genesisConfig()
+            .networkParameters()
+            .targetBlockTimeSeconds());
+  }
+  return runtime;
 }
 
 void NodeRuntime::attachPersistentChainStore(

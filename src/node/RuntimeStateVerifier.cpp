@@ -1,6 +1,8 @@
 #include "node/RuntimeStateVerifier.hpp"
 
+#include "core/StateRootCalculator.hpp"
 #include "node/ProtocolStateTransition.hpp"
+#include "storage/PersistentChainStore.hpp"
 
 #include <cstdint>
 #include <exception>
@@ -63,7 +65,7 @@ const std::optional<crypto::Hash256>& RuntimeStateVerificationResult::latestStat
     return m_latestStateRoot;
 }
 
-RuntimeStateVerificationResult RuntimeStateVerifier::verifyManifestMatchesRuntime(
+RuntimeStateVerificationResult RuntimeStateVerifier::verifyLiveManifest(
     const NodeRuntimeManifest& manifest,
     const NodeRuntime& runtime
 ) {
@@ -79,12 +81,12 @@ RuntimeStateVerificationResult RuntimeStateVerifier::verifyManifestMatchesRuntim
         return RuntimeStateVerificationResult::failed("manifest genesisConfigId is empty");
     }
 
-    if (!runtime.isHistoryValid()) {
+    if (!runtime.isValid()) {
         return RuntimeStateVerificationResult::failed("rebuilt runtime is invalid");
     }
 
-    if (!runtime.blockchain().isValid()) {
-        return RuntimeStateVerificationResult::failed("rebuilt blockchain is invalid");
+    if (!runtime.blockchain().isTipValid()) {
+        return RuntimeStateVerificationResult::failed("rebuilt blockchain tip is invalid");
     }
 
     if (runtime.config().genesisConfig().networkParameters().chainId() != manifest.chainId()) {
@@ -99,18 +101,31 @@ RuntimeStateVerificationResult RuntimeStateVerifier::verifyManifestMatchesRuntim
         return RuntimeStateVerificationResult::failed("manifest genesisConfigId does not match runtime genesis config");
     }
 
-    if (runtime.blockchain().latestBlock().index() != manifest.latestBlockHeight()) {
+    const core::Block& tipBlock = runtime.blockchain().latestBlock();
+    if (tipBlock.index() != manifest.latestBlockHeight()) {
         return RuntimeStateVerificationResult::failed("manifest latestBlockHeight does not match rebuilt blockchain");
     }
 
-    if (runtime.blockchain().latestBlock().hash() != manifest.latestBlockHash()) {
+    if (tipBlock.hash() != manifest.latestBlockHash()) {
         return RuntimeStateVerificationResult::failed("manifest latestBlockHash does not match rebuilt blockchain");
     }
 
-    std::optional<crypto::Hash256> latestStateRoot =
-        runtime.blockchain().latestBlock().stateRoot();
-    if (!latestStateRoot.has_value() && runtime.blockchain().size() == 1 && runtime.blockchain().latestBlock().isGenesisBlock()) {
-        latestStateRoot = ProtocolStateTransition::initialReplayState(runtime.config().genesisConfig()).stateRoot;
+    if (tipBlock.index() > 0) {
+        const auto tipFinality =
+            runtime.finalizationRegistry().findRecordForHeight(tipBlock.index());
+        if (!tipFinality.has_value() || !tipFinality->isStructurallyValid() ||
+            !tipFinality->matchesBlock(tipBlock)) {
+            return RuntimeStateVerificationResult::failed(
+                "latest finalized block record is missing or does not match tip block"
+            );
+        }
+    }
+
+    std::optional<crypto::Hash256> latestStateRoot;
+    try {
+        latestStateRoot = calculateLatestStateRoot(runtime);
+    } catch (const std::exception& error) {
+        return RuntimeStateVerificationResult::failed(error.what());
     }
 
     if (!latestStateRoot.has_value()) {
@@ -122,6 +137,80 @@ RuntimeStateVerificationResult RuntimeStateVerifier::verifyManifestMatchesRuntim
     }
 
     return RuntimeStateVerificationResult::passed(*latestStateRoot);
+}
+
+RuntimeStateVerificationResult RuntimeStateVerifier::verifyManifestMatchesRuntime(
+    const NodeRuntimeManifest& manifest, const NodeRuntime& runtime
+) {
+    const auto verified = verifyLiveManifest(manifest, runtime);
+    if (!verified.verified()) {
+        return verified;
+    }
+    if (const auto store = runtime.persistentChainStore()) {
+        try {
+            if (const auto persisted = store->loadTipState(manifest.latestBlockHeight());
+                persisted.has_value()) {
+                if (persisted->genesisConfigId != manifest.genesisConfigId() ||
+                    persisted->blockHash != manifest.latestBlockHash() ||
+                    persisted->stateRoot != manifest.latestStateRoot()) {
+                    return RuntimeStateVerificationResult::failed(
+                        "persisted tip state does not match manifest and authenticated runtime"
+                    );
+                }
+            }
+        } catch (const std::exception& error) {
+            return RuntimeStateVerificationResult::failed(error.what());
+        }
+    }
+
+    return verified;
+}
+
+RuntimeStateVerificationResult RuntimeStateVerifier::verifyManifestMatchesRuntimeFromGenesis(
+    const NodeRuntimeManifest& manifest,
+    const NodeRuntime& runtime
+) {
+    const RuntimeStateVerificationResult tipCheck =
+        verifyManifestMatchesRuntime(manifest, runtime);
+    if (!tipCheck.verified()) {
+        return tipCheck;
+    }
+
+    if (!runtime.isHistoryValid()) {
+        return RuntimeStateVerificationResult::failed("rebuilt runtime history is invalid");
+    }
+
+    if (!runtime.blockchain().isValid()) {
+        return RuntimeStateVerificationResult::failed("rebuilt blockchain is invalid");
+    }
+
+    return verifyLatestStateRootFromGenesis(
+        runtime.config().genesisConfig(),
+        runtime.blockchain(),
+        manifest.latestStateRoot()
+    );
+}
+
+RuntimeStateVerificationResult RuntimeStateVerifier::verifyLatestStateRoot(
+    const NodeRuntime& runtime,
+    const crypto::Hash256& expectedLatestStateRoot
+) {
+    try {
+        const std::optional<crypto::Hash256> latestStateRoot =
+            calculateLatestStateRoot(runtime);
+
+        if (!latestStateRoot.has_value()) {
+            return RuntimeStateVerificationResult::failed("rebuilt latestStateRoot is absent");
+        }
+
+        if (*latestStateRoot != expectedLatestStateRoot) {
+            return RuntimeStateVerificationResult::failed("Manifest latestStateRoot does not match rebuilt protocol state.");
+        }
+
+        return RuntimeStateVerificationResult::passed(*latestStateRoot);
+    } catch (const std::exception& error) {
+        return RuntimeStateVerificationResult::failed(error.what());
+    }
 }
 
 RuntimeStateVerificationResult RuntimeStateVerifier::verifyLatestStateRoot(
@@ -150,7 +239,91 @@ RuntimeStateVerificationResult RuntimeStateVerifier::verifyLatestStateRoot(
     }
 }
 
+RuntimeStateVerificationResult RuntimeStateVerifier::verifyLatestStateRootFromGenesis(
+    const config::GenesisConfig& genesisConfig,
+    const core::Blockchain& blockchain,
+    const crypto::Hash256& expectedLatestStateRoot
+) {
+    try {
+        const std::optional<crypto::Hash256> latestStateRoot =
+            calculateLatestStateRootFromGenesis(
+                genesisConfig,
+                blockchain
+            );
+
+        if (!latestStateRoot.has_value()) {
+            return RuntimeStateVerificationResult::failed("rebuilt latestStateRoot is absent");
+        }
+
+        if (*latestStateRoot != expectedLatestStateRoot) {
+            return RuntimeStateVerificationResult::failed("Manifest latestStateRoot does not match rebuilt protocol state.");
+        }
+
+        return RuntimeStateVerificationResult::passed(*latestStateRoot);
+    } catch (const std::exception& error) {
+        return RuntimeStateVerificationResult::failed(error.what());
+    }
+}
+
 std::optional<crypto::Hash256> RuntimeStateVerifier::calculateLatestStateRoot(
+    const NodeRuntime& runtime
+) {
+    if (!runtime.isValid()) {
+        return std::nullopt;
+    }
+
+    const config::GenesisConfig& genesisConfig = runtime.config().genesisConfig();
+    const core::Block& tipBlock = runtime.blockchain().latestBlock();
+    if (!tipBlock.stateRoot().has_value() && runtime.blockchain().size() == 1 &&
+        tipBlock.isGenesisBlock()) {
+        return ProtocolStateTransition::initialReplayState(genesisConfig).stateRoot;
+    }
+
+    ProtocolReplayState tip = ProtocolStateTransition::replayStateFromRuntime(
+        runtime,
+        minimumFeeRawUnits(genesisConfig)
+    );
+    const core::StateDomains& domains = encodeChangedDomains(tip.execution);
+    const std::optional<crypto::Hash256> computedRoot =
+        core::StateRootCalculator::calculateProtocolStateRoot(
+            tip.accounts,
+            domains
+        );
+    if (!computedRoot.has_value()) {
+        return std::nullopt;
+    }
+
+    if (tipBlock.stateRoot().has_value() && *tipBlock.stateRoot() != *computedRoot) {
+        throw std::logic_error(
+            "Authenticated tip state root differs from latest block header stateRoot."
+        );
+    }
+    return computedRoot;
+}
+
+std::optional<crypto::Hash256> RuntimeStateVerifier::calculateLatestStateRoot(
+    const config::GenesisConfig& genesisConfig,
+    const core::Blockchain& blockchain
+) {
+    if (const auto persisted =
+            ProtocolStateTransition::tryReplayStateFromPersistedChainStore(
+                genesisConfig,
+                blockchain,
+                minimumFeeRawUnits(genesisConfig)
+            );
+        persisted.has_value()) {
+        return persisted->stateRoot;
+    }
+
+    if (!blockchain.empty() && blockchain.size() == 1 &&
+        blockchain.latestBlock().isGenesisBlock()) {
+        return ProtocolStateTransition::initialReplayState(genesisConfig).stateRoot;
+    }
+
+    return calculateLatestStateRootFromGenesis(genesisConfig, blockchain);
+}
+
+std::optional<crypto::Hash256> RuntimeStateVerifier::calculateLatestStateRootFromGenesis(
     const config::GenesisConfig& genesisConfig,
     const core::Blockchain& blockchain
 ) {

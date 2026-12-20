@@ -15,6 +15,7 @@
 #include "node/FinalizedSlashingEvidenceAudit.hpp"
 #include "node/FinalityArtifactValidator.hpp"
 #include "node/FinalizedBlockStore.hpp"
+#include "node/MonetaryFirewall.hpp"
 #include "node/PersistentMempoolStore.hpp"
 #include "node/NodePruningService.hpp"
 #include "node/history/HistoryPruningEngine.hpp"
@@ -22,6 +23,7 @@
 #include "node/ProtocolStateTransition.hpp"
 #include "node/RuntimeStateVerifier.hpp"
 #include "node/TransactionAdmissionPolicy.hpp"
+#include "node/ValidatorLifecycle.hpp"
 #include "node/ValidatorSetSchedule.hpp"
 #include "consensus/QuorumCertificate.hpp"
 #include "consensus/ProposerSchedule.hpp"
@@ -116,7 +118,9 @@ RuntimeStateLoadResult RuntimeStateLoadResult::loaded(
     NodeRuntimeManifest manifest,
     std::size_t loadedBlockCount,
     std::size_t loadedMempoolTransactionCount,
-    std::vector<FinalizedBlockArtifact> loadedArtifacts
+    std::vector<FinalizedBlockArtifact> loadedArtifacts,
+    bool restoredFromPersistedTipState,
+    std::size_t replayedBlockCount
 ) {
     RuntimeStateLoadResult result;
     result.m_status = RuntimeStateLoadStatus::LOADED;
@@ -126,6 +130,8 @@ RuntimeStateLoadResult RuntimeStateLoadResult::loaded(
     result.m_loadedBlockCount = loadedBlockCount;
     result.m_loadedMempoolTransactionCount = loadedMempoolTransactionCount;
     result.m_loadedArtifacts = std::move(loadedArtifacts);
+    result.m_restoredFromPersistedTipState = restoredFromPersistedTipState;
+    result.m_replayedBlockCount = replayedBlockCount;
     return result;
 }
 
@@ -173,6 +179,14 @@ const std::vector<FinalizedBlockArtifact>& RuntimeStateLoadResult::loadedArtifac
     return m_loadedArtifacts;
 }
 
+bool RuntimeStateLoadResult::restoredFromPersistedTipState() const {
+    return m_restoredFromPersistedTipState;
+}
+
+std::size_t RuntimeStateLoadResult::replayedBlockCount() const {
+    return m_replayedBlockCount;
+}
+
 std::string RuntimeStateLoadResult::serialize() const {
     std::ostringstream oss;
 
@@ -191,6 +205,23 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectory(
     const NodeDataDirectoryConfig& directoryConfig,
     const config::GenesisConfig& genesisConfig,
     const p2p::PeerInfo& localPeer,
+    bool retainLoadedArtifacts,
+    RuntimeStorageCacheConfig cacheConfig
+) {
+    const RuntimeStateLoadMode mode =
+        retainLoadedArtifacts ? RuntimeStateLoadMode::FULL_REPLAY_AUDIT
+                              : RuntimeStateLoadMode::AUTHENTICATED_TIP;
+    return loadFromDataDirectoryWithMode(
+        directoryConfig, genesisConfig, localPeer, mode, retainLoadedArtifacts,
+        cacheConfig
+    );
+}
+
+RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectoryWithMode(
+    const NodeDataDirectoryConfig& directoryConfig,
+    const config::GenesisConfig& genesisConfig,
+    const p2p::PeerInfo& localPeer,
+    RuntimeStateLoadMode mode,
     bool retainLoadedArtifacts,
     RuntimeStorageCacheConfig cacheConfig
 ) {
@@ -213,7 +244,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectory(
     }
 
     // Recovery can truncate a tail. Pin the manifest under the same lock
-    // as the writer and keep it through replay and the last index flush.
+    // as the writer and keep it through reload and the last index flush.
     std::optional<storage::HistoryWriteLock> historyLock;
     try {
         historyLock.emplace(directoryConfig.rootPath());
@@ -274,12 +305,18 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectory(
     }
 
     try {
+        if (mode == RuntimeStateLoadMode::AUTHENTICATED_TIP &&
+            !retainLoadedArtifacts) {
+            return loadAuthenticatedTip(
+                directoryConfig, genesisConfig, localPeer, manifest, cacheConfig
+            );
+        }
         return replay(directoryConfig, genesisConfig, localPeer, manifest, nullptr,
                       retainLoadedArtifacts, cacheConfig);
     } catch (const std::exception& error) {
         return RuntimeStateLoadResult::rejected(
             RuntimeStateLoadStatus::RUNTIME_START_FAILED,
-            std::string("Failed to replay persistent history: ") + error.what());
+            std::string("Failed to load persistent history: ") + error.what());
     }
 }
 
@@ -349,6 +386,522 @@ bool RuntimeStateLoader::validateRecoveredRoundProposer(
     return true;
 }
 
+RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
+    const NodeDataDirectoryConfig& directoryConfig,
+    const config::GenesisConfig& genesisConfig,
+    const p2p::PeerInfo& localPeer,
+    const NodeRuntimeManifest& manifest,
+    RuntimeStorageCacheConfig cacheConfig
+) {
+    const crypto::ProtocolCryptoContext cryptoContext =
+        crypto::ProtocolCryptoContext::fromNetworkName(manifest.networkName());
+    if (!cryptoContext.isValid()) {
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+            "Manifest network has invalid crypto context: " + cryptoContext.rejectionReason()
+        );
+    }
+
+    const config::GenesisBuildResult genesisBuild =
+        config::GenesisBuilder::build(genesisConfig);
+    if (!genesisBuild.built()) {
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::RUNTIME_START_FAILED,
+            "Unable to build genesis for authenticated reload: " + genesisBuild.reason()
+        );
+    }
+
+    std::shared_ptr<storage::PersistentChainStore> chainStore;
+    try {
+        chainStore = std::make_shared<storage::PersistentChainStore>(
+            directoryConfig.chainStoreDirectoryPath(), false);
+        const auto storedGenesis = chainStore->loadBlockByHeight(0);
+        if (storedGenesis.has_value() &&
+            storedGenesis->hash() != genesisBuild.blockchain().genesisBlock().hash()) {
+            return RuntimeStateLoadResult::rejected(
+                RuntimeStateLoadStatus::RUNTIME_START_FAILED,
+                "Persistent history does not match the configured genesis."
+            );
+        }
+        if (!storedGenesis.has_value()) {
+            if (chainStore->storedBlockCount() != 0) {
+                return RuntimeStateLoadResult::rejected(
+                    RuntimeStateLoadStatus::RUNTIME_START_FAILED,
+                    "Persistent history does not match the configured genesis."
+                );
+            }
+            // Empty/cleared store: rebuild cleanly via full replay and refresh persisted state.
+            return replay(directoryConfig, genesisConfig, localPeer, manifest, nullptr,
+                          false, cacheConfig);
+        }
+        chainStore->recoverToCommittedHeight(manifest.latestBlockHeight());
+    } catch (const std::exception& error) {
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::RUNTIME_START_FAILED,
+            std::string("Unable to open persistent chain store: ") + error.what()
+        );
+    }
+
+    const std::uint64_t targetHeight = manifest.latestBlockHeight();
+    std::optional<storage::PersistedTipState> persistedTip;
+    try {
+        persistedTip = chainStore->loadLatestTipState(targetHeight);
+    } catch (const std::exception& error) {
+        // Fail closed on corrupt persisted tip state; operators must run
+        // explicit full-replay audit/recovery rather than silently ignoring tampering.
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+            std::string("Persisted authenticated tip state is corrupt: ") + error.what()
+        );
+    }
+
+    if (!persistedTip.has_value()) {
+        // Legacy or unmigrated directory without tipstate yet: rebuild via full
+        // replay, which also persists the authenticated tip state on completion.
+        return replay(directoryConfig, genesisConfig, localPeer, manifest, nullptr,
+                      false, cacheConfig);
+    }
+
+    const std::uint64_t baseHeight = persistedTip->height;
+    // The state cache can lag the manifest. Open a logical prefix for replay
+    // and keep published rows intact even if a later artifact is unavailable.
+    auto chainOpt = core::Blockchain::openFromBackingStore(
+        chainStore, baseHeight, cacheConfig.maxCachedBlocks,
+        cacheConfig.maxCachedBlockHashes);
+    auto finalityOpt = consensus::BlockFinalizationRegistry::openFromBackingStore(
+        chainStore, baseHeight, cacheConfig.maxCachedFinalizationRecords);
+    auto valSetOpt = core::ValidatorSetHistory::openFromBackingStore(
+        chainStore, baseHeight + 1, cacheConfig.maxCachedValidatorSets);
+    auto prunerOpt = core::StatePruner::openFromBackingStore(
+        chainStore, baseHeight, 100, cacheConfig.maxCachedStateRoots);
+    const utils::Amount genesisSupply =
+        MonetaryFirewall::genesisSupply(genesisConfig);
+    auto supplyOpt = RuntimeSupplyState::openFromBackingStore(
+        chainStore, genesisSupply, baseHeight, cacheConfig.maxCachedSupplyDeltas);
+
+    if (!chainOpt.has_value() || !finalityOpt.has_value() ||
+        !valSetOpt.has_value() || !prunerOpt.has_value() ||
+        !supplyOpt.has_value()) {
+        if (baseHeight == 0) {
+            return replay(directoryConfig, genesisConfig, localPeer, manifest, nullptr,
+                          false, cacheConfig);
+        }
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+            "Persistent chain store indices are incomplete for persisted tip height " +
+                std::to_string(baseHeight) + "."
+        );
+    }
+
+    // Cryptographically authenticate persistedTip against genesis, block header,
+    // all 7 protocol domains, BLS quorum certificate, supply delta, state root,
+    // and deterministic next-validator-set projection.
+    ProtocolReplayState baseState;
+    try {
+        if (valSetOpt->setAt(1).encode() != genesisBuild.validatorRegistry().encode()) {
+            return RuntimeStateLoadResult::rejected(
+                RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+                "Initial validator set differs from the configured genesis.");
+        }
+        baseState = ProtocolStateTransition::authenticatePersistedTipState(
+            genesisConfig, *persistedTip, chainOpt->latestBlock(), &*valSetOpt);
+
+        if (baseHeight >= 1) {
+            const auto tipFinality = finalityOpt->findRecordForHeight(baseHeight);
+            if (!tipFinality.has_value() ||
+                !tipFinality->matchesBlock(chainOpt->latestBlock()) ||
+                !tipFinality->verify(
+                    valSetOpt->setAt(baseHeight), cryptoContext.policy(),
+                    cryptoContext.signatureProvider())) {
+                return RuntimeStateLoadResult::rejected(
+                    RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+                    "Persisted tip finality certificate failed cryptographic verification."
+                );
+            }
+
+            const auto tipSupplyDelta = supplyOpt->deltaAtHeight(baseHeight);
+            if (!tipSupplyDelta.has_value() ||
+                tipSupplyDelta->blockHash() != chainOpt->latestBlock().hash() ||
+                tipSupplyDelta->supplyAfter() != baseState.execution.supply) {
+                return RuntimeStateLoadResult::rejected(
+                    RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+                    "Persisted tip supply delta does not match authenticated supply domain."
+                );
+            }
+
+            const core::ValidatorRegistry& setAtBase = valSetOpt->setAt(baseHeight);
+            const core::ValidatorRegistry expectedNextSet =
+                ValidatorSetSchedule::isBoundary(baseHeight)
+                    ? ValidatorSetSchedule::project(
+                          setAtBase, baseState.execution.validators,
+                          baseHeight / NODO_VALIDATOR_EPOCH_BLOCKS + 1)
+                    : setAtBase;
+            if (valSetOpt->setAt(baseHeight + 1).encode() != expectedNextSet.encode()) {
+                return RuntimeStateLoadResult::rejected(
+                    RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+                    "Persisted next-height validator set does not match deterministic projection."
+                );
+            }
+
+            if (prunerOpt->getStateRoot(baseHeight) != persistedTip->stateRoot) {
+                return RuntimeStateLoadResult::rejected(
+                    RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+                    "Persisted state root index does not match authenticated tip stateRoot."
+                );
+            }
+        }
+    } catch (const std::exception& error) {
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+            std::string("Persisted tip state authentication failed: ") + error.what()
+        );
+    }
+
+    const NodeRuntimeConfig runtimeConfig(
+        genesisConfig, localPeer, genesisConfig.networkParameters().maxPeerCount());
+    NodeRuntime runtime = NodeRuntime::openAuthenticatedFromStore(
+        runtimeConfig, std::move(*chainOpt), std::move(*finalityOpt),
+        std::move(*valSetOpt), std::move(*prunerOpt), std::move(*supplyOpt),
+        baseState.accounts, baseState.execution.validators,
+        baseState.execution.penaltyLedger, baseState.execution.staking,
+        baseState.execution.governance, baseState.execution.burns,
+        baseState.execution.encoded, chainStore, cacheConfig);
+
+    // The saved state must identify its own artifact, including during catch-up.
+    if (baseHeight >= 1) {
+        const std::filesystem::path tipBlockPath =
+            FinalizedBlockStore::blockFilePath(directoryConfig, baseHeight);
+        if (!std::filesystem::exists(tipBlockPath)) {
+            return RuntimeStateLoadResult::rejected(
+                RuntimeStateLoadStatus::BLOCK_FILE_MISSING,
+                "Missing finalized block file: " + tipBlockPath.string()
+            );
+        }
+
+        std::string rawTipContents;
+        try {
+            rawTipContents = storage::AtomicFile::readTextFile(tipBlockPath);
+        } catch (const std::exception& error) {
+            return RuntimeStateLoadResult::rejected(
+                RuntimeStateLoadStatus::BLOCK_FILE_INVALID,
+                "Invalid finalized block file " + tipBlockPath.string() + ": " + error.what()
+            );
+        }
+
+        const crypto::Hash256 actualFileHash = crypto::sha256(rawTipContents);
+        if (persistedTip->tipArtifactFileHash.isZero() ||
+            actualFileHash != persistedTip->tipArtifactFileHash) {
+            if (baseHeight != targetHeight) {
+                return RuntimeStateLoadResult::rejected(
+                    RuntimeStateLoadStatus::BLOCK_FILE_INVALID,
+                    "Catch-up base artifact does not match the persisted state.");
+            }
+            // Decode and validate the tip artifact against the prior state (H-1)
+            // so any tampering yields the exact canonical artifact rejection.
+            FinalizedBlockArtifact decodedTip;
+            try {
+                decodedTip =
+                    FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
+                        rawTipContents);
+            } catch (const std::exception& error) {
+                return RuntimeStateLoadResult::rejected(
+                    RuntimeStateLoadStatus::BLOCK_FILE_INVALID,
+                    "Invalid finalized block file " + tipBlockPath.string() + ": " + error.what()
+                );
+            }
+
+            std::optional<NodeRuntime> probeRuntime;
+            if (targetHeight == 1) {
+                const auto started = NodeRuntimeFactory::startFromGenesis(runtimeConfig);
+                if (started.started()) {
+                    probeRuntime = started.runtime();
+                }
+            } else {
+                try {
+                    const auto prevTip = chainStore->loadTipState(targetHeight - 1);
+                    const auto prevBlock = chainStore->loadBlockByHeight(targetHeight - 1);
+                    if (prevTip.has_value() && prevBlock.has_value() &&
+                        prevBlock->stateRoot().has_value()) {
+                        const ProtocolReplayState prevState =
+                            ProtocolStateTransition::authenticatePersistedTipState(
+                                genesisConfig, *prevTip, *prevBlock);
+                        core::Blockchain probeChain;
+                        probeChain.resetFromSnapshot(
+                            targetHeight - 1, prevBlock->hash(),
+                            *prevBlock->stateRoot());
+                        probeRuntime = NodeRuntime::openAuthenticatedFromStore(
+                            runtimeConfig, std::move(probeChain),
+                            consensus::BlockFinalizationRegistry(),
+                            runtime.validatorSetHistory(), core::StatePruner(),
+                            RuntimeSupplyState(prevState.execution.supply),
+                            prevState.accounts, prevState.execution.validators,
+                            prevState.execution.penaltyLedger,
+                            prevState.execution.staking,
+                            prevState.execution.governance,
+                            prevState.execution.burns,
+                            prevState.execution.encoded, nullptr, cacheConfig);
+                    }
+                } catch (const std::exception&) {
+                    probeRuntime.reset();
+                }
+            }
+
+            if (probeRuntime.has_value()) {
+                FinalizedArtifactValidationContext probeContext(
+                    genesisConfig, *probeRuntime, cryptoContext, tipBlockPath,
+                    expectedQuorumVotingWeight(genesisConfig, probeRuntime->validatorRegistry()),
+                    minimumFeeRawUnits(genesisConfig)
+                );
+                const ArtifactValidationResult validation =
+                    FinalizedArtifactValidator::validate(probeContext, decodedTip);
+                if (!validation.accepted()) {
+                    return RuntimeStateLoadResult::rejected(
+                        statusForArtifactValidation(validation),
+                        validation.reason()
+                    );
+                }
+            }
+            // A diagnostic replay could overwrite a conflicting digest before
+            // reporting rejection. Only migrate a genuinely unbound legacy tip.
+            if (!persistedTip->tipArtifactFileHash.isZero()) {
+                return RuntimeStateLoadResult::rejected(
+                    RuntimeStateLoadStatus::BLOCK_FILE_INVALID,
+                    "Invalid finalized block file " + tipBlockPath.string() +
+                        ": artifact file digest does not match authenticated persisted state."
+                );
+            }
+            return replay(directoryConfig, genesisConfig, localPeer, manifest,
+                          nullptr, false, cacheConfig);
+        }
+    }
+
+    // Incremental catch-up when persisted tip state lags the manifest tip:
+    // validate and apply ONLY blocks (baseHeight + 1) .. targetHeight.
+    const std::int64_t minFee = minimumFeeRawUnits(genesisConfig);
+    ProtocolReplayState replayState = std::move(baseState);
+    std::size_t replayedDeltaCount = 0;
+    crypto::Hash256 lastArtifactFileHash = persistedTip->tipArtifactFileHash;
+
+    for (std::uint64_t height = baseHeight + 1; height <= targetHeight; ++height) {
+        const std::filesystem::path blockPath =
+            FinalizedBlockStore::blockFilePath(directoryConfig, height);
+        if (!std::filesystem::exists(blockPath)) {
+            return RuntimeStateLoadResult::rejected(
+                RuntimeStateLoadStatus::BLOCK_FILE_MISSING,
+                "Missing finalized block file: " + blockPath.string()
+            );
+        }
+
+        std::string rawContents;
+        FinalizedBlockArtifact artifact;
+        try {
+            rawContents = storage::AtomicFile::readTextFile(blockPath);
+            artifact = FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
+                rawContents);
+        } catch (const std::exception& error) {
+            return RuntimeStateLoadResult::rejected(
+                RuntimeStateLoadStatus::BLOCK_FILE_INVALID,
+                "Invalid finalized block file " + blockPath.string() + ": " + error.what()
+            );
+        }
+
+        FinalizedArtifactValidationContext validationContext(
+            genesisConfig, runtime, cryptoContext, blockPath,
+            expectedQuorumVotingWeight(genesisConfig, runtime.validatorRegistry()),
+            minFee
+        );
+
+        const ArtifactValidationResult validation =
+            FinalizedArtifactValidator::validate(validationContext, artifact);
+        if (!validation.accepted()) {
+            return RuntimeStateLoadResult::rejected(
+                statusForArtifactValidation(validation),
+                validation.reason()
+            );
+        }
+
+        const ArtifactValidationResult finalization =
+            FinalityArtifactValidator::applyFinalization(validationContext, artifact);
+        if (!finalization.accepted()) {
+            return RuntimeStateLoadResult::rejected(
+                statusForArtifactValidation(finalization),
+                finalization.reason()
+            );
+        }
+
+        if (artifact.isValid()) {
+            const crypto::Hash256 firstDigest = artifact.artifactDigest();
+            if (artifact.artifactDigest() != firstDigest) {
+                return RuntimeStateLoadResult::rejected(
+                    RuntimeStateLoadStatus::BLOCK_FILE_INVALID,
+                    "Failed to reload Nodo runtime: non-deterministic artifact digest at block " +
+                        std::to_string(height) + ". Storage integrity cannot be guaranteed."
+                );
+            }
+        }
+
+        try {
+            if (validationContext.hasStatePreview() &&
+                validationContext.hasPostExecutionState()) {
+                replayState.accounts = validationContext.statePreview().accountState();
+                replayState.execution = validationContext.postExecutionState();
+                replayState.stateRoot = validationContext.statePreview().stateRoot();
+                replayState.receiptsRoot = validationContext.statePreview().receiptsRoot();
+                replayState.totalFee = validationContext.statePreview().totalFee();
+            } else {
+                replayState = ProtocolStateTransition::replayBlock(
+                    genesisConfig, replayState, artifact.block(), minFee,
+                    artifact.block().timestamp()
+                );
+            }
+            if (replayState.execution.supply != artifact.supplyDelta().supplyAfter()) {
+                throw std::logic_error("Replayed transaction supply differs from persisted delta.");
+            }
+            runtime.mutableSupplyState().applyFinalizedDelta(artifact.supplyDelta());
+            ProtocolStateTransition::applyReplayDomainsToRuntime(runtime, replayState);
+            runtime.setCachedAccountStateAtTip(replayState.accounts);
+
+            const FinalizedSlashingEvidenceAuditResult slashingAudit =
+                FinalizedSlashingEvidenceAudit::auditBlockEffects(
+                    artifact.block(), runtime.validatorPenaltyLedger(),
+                    runtime.validatorRegistry(), runtime.stakingRegistry()
+                );
+            if (!slashingAudit.passed()) {
+                throw std::logic_error(slashingAudit.reason());
+            }
+        } catch (const std::exception& error) {
+            return RuntimeStateLoadResult::rejected(
+                RuntimeStateLoadStatus::BLOCK_FILE_INVALID,
+                "Protocol state replay failed at block " +
+                    std::to_string(artifact.block().index()) + ": " + error.what()
+            );
+        }
+
+        if (!ValidatorSetSchedule::recordNext(
+                artifact.block().index(), runtime.validatorRegistry(),
+                runtime.mutableValidatorSetHistory())) {
+            return RuntimeStateLoadResult::rejected(
+                RuntimeStateLoadStatus::BLOCK_FILE_INVALID,
+                "Validator set history conflict while replaying block " +
+                    std::to_string(artifact.block().index())
+            );
+        }
+        replayState.validatorSetHistory = runtime.validatorSetHistory();
+
+        runtime.mutableStatePruner().recordStateRoot(
+            artifact.block().index(), artifact.postStateRoot());
+        runtime.mutableStatePruner().pruneHistory(artifact.block().index());
+
+        lastArtifactFileHash = crypto::sha256(rawContents);
+        if (height % 32 == 0 || height == targetHeight) {
+            runtime.flushPersistentChainStoreOverlays();
+            replayState.validatorSetHistory = runtime.validatorSetHistory();
+        }
+        ++replayedDeltaCount;
+    }
+
+    chainStore->setDurableSync(true);
+    chainStore->sync();
+
+    const std::uint64_t nextConsensusHeight =
+        runtime.blockchain().latestBlock().index() + 1;
+    if (runtime.consensusRoundManager().currentState().height() != nextConsensusHeight) {
+        constexpr std::uint64_t nextRound = 1;
+        const std::string proposer = consensus::ProposerSchedule::selectProposer(
+            runtime.validatorSetHistory().setAt(nextConsensusHeight),
+            genesisConfig.networkParameters().chainId(),
+            nextConsensusHeight, nextRound);
+        runtime.mutableConsensusRoundManager().advanceToHeight(
+            nextConsensusHeight, nextRound, proposer,
+            runtime.blockchain().latestBlock().timestamp() + 1,
+            genesisConfig.networkParameters().targetBlockTimeSeconds());
+    }
+
+    const std::optional<consensus::ConsensusRoundState> recoveredRound =
+        consensus::ConsensusRecoveryStore::load(
+            directoryConfig.consensusRecoveryPath());
+    if (recoveredRound.has_value() &&
+        recoveredRound->height() == nextConsensusHeight) {
+        std::string proposerError;
+        if (!validateRecoveredRoundProposer(
+                runtime.validatorSetHistory(),
+                genesisConfig.networkParameters().chainId(),
+                *recoveredRound, &proposerError)) {
+            return RuntimeStateLoadResult::rejected(
+                RuntimeStateLoadStatus::MANIFEST_MISMATCH, proposerError);
+        }
+        runtime.mutableConsensusRoundManager().advanceToHeight(
+            recoveredRound->height(), recoveredRound->round(),
+            recoveredRound->proposerAddress(), recoveredRound->roundStartedAt(),
+            genesisConfig.networkParameters().targetBlockTimeSeconds());
+    }
+
+    if (runtime.blockchain().latestBlock().index() != manifest.latestBlockHeight() ||
+        runtime.blockchain().latestBlock().hash() != manifest.latestBlockHash()) {
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+            "Authenticated chain latest block does not match manifest.");
+    }
+
+    const core::AccountStateView tipAccountState = replayState.accounts;
+    const std::optional<crypto::Hash256> computedStateRoot = replayState.stateRoot;
+    if (!computedStateRoot.has_value() ||
+        *computedStateRoot != manifest.latestStateRoot()) {
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+            "Manifest latestStateRoot does not match authenticated protocol state.");
+    }
+
+    const std::uint64_t effectiveMinimumFeeRaw =
+        runtime.effectiveMinimumFeeRawUnits();
+    if (effectiveMinimumFeeRaw > static_cast<std::uint64_t>(
+            std::numeric_limits<std::int64_t>::max())) {
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::MEMPOOL_LOAD_FAILED,
+            "Governed minimum fee exceeds supported Amount range.");
+    }
+
+    const TransactionAdmissionContext admissionContext(
+        tipAccountState, runtime.mempool(), runtime.stakingRegistry(),
+        runtime.validatorRegistry(), runtime.governanceExecutor(),
+        runtime.blockchain().latestBlock().index() + 1,
+        runtime.blockchain().latestBlock().timestamp());
+    const PersistentMempoolLoadResult mempoolLoad =
+        PersistentMempoolStore::loadIntoMempool(
+            directoryConfig, runtime.mutableMempool(), cryptoContext.policy(),
+            crypto::SecurityContext::USER_TRANSACTION, tipAccountState,
+            static_cast<std::int64_t>(effectiveMinimumFeeRaw),
+            cryptoContext.userSignatureProvider(), &admissionContext);
+    if (!mempoolLoad.loaded()) {
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::MEMPOOL_LOAD_FAILED, mempoolLoad.reason());
+    }
+
+    const ProtocolInvariantCheckResult invariantCheck =
+        ProtocolInvariantChecker::checkRuntimeAgainstManifestAtTip(
+            runtime, manifest);
+    if (!invariantCheck.passed()) {
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::RUNTIME_START_FAILED,
+            "Authenticated runtime failed tip protocol invariant check: " +
+                invariantCheck.reason());
+    }
+
+    if (!runtime.isValid()) {
+        return RuntimeStateLoadResult::rejected(
+            RuntimeStateLoadStatus::RUNTIME_START_FAILED,
+            "Authenticated runtime failed final tip validation.");
+    }
+
+    if (replayedDeltaCount > 0) {
+        chainStore->putTipState(
+            ProtocolStateTransition::buildPersistedTipState(runtime, lastArtifactFileHash));
+    }
+    return RuntimeStateLoadResult::loaded(
+        runtime, manifest, static_cast<std::size_t>(targetHeight),
+        mempoolLoad.loadedTransactionCount(), {}, true, replayedDeltaCount);
+}
+
 RuntimeStateLoadResult RuntimeStateLoader::replay(
     const NodeDataDirectoryConfig& directoryConfig, const config::GenesisConfig& genesisConfig,
     const p2p::PeerInfo& localPeer, const NodeRuntimeManifest& manifest,
@@ -368,7 +921,8 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
     if (projection == nullptr) {
         try {
             chainStore = std::make_shared<storage::PersistentChainStore>(
-                directoryConfig.chainStoreDirectoryPath(), false);
+                directoryConfig.chainStoreDirectoryPath(), false,
+                storage::PersistentChainStore::OpenMode::FULL_SCAN);
             const auto storedGenesis = chainStore->loadBlockByHeight(0);
             if ((storedGenesis && storedGenesis->hash() != runtime.blockchain().genesisBlock().hash()) ||
                 (!storedGenesis && chainStore->storedBlockCount() != 0)) {
@@ -410,6 +964,7 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
     std::vector<FinalizedBlockArtifact> loadedArtifacts;
     const std::int64_t minFee = minimumFeeRawUnits(genesisConfig);
     ProtocolReplayState replayState;
+    crypto::Hash256 lastArtifactFileHash;
 
     try {
         replayState = ProtocolStateTransition::initialReplayState(genesisConfig);
@@ -432,10 +987,13 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
             );
         }
 
+        std::string rawContents;
         FinalizedBlockArtifact artifact;
 
         try {
-            artifact = FinalizedBlockArtifactCodec::readBlockArtifactFile(blockPath);
+            rawContents = storage::AtomicFile::readTextFile(blockPath);
+            artifact = FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
+                rawContents);
         } catch (const std::exception& error) {
             return RuntimeStateLoadResult::rejected(
                 RuntimeStateLoadStatus::BLOCK_FILE_INVALID,
@@ -497,13 +1055,22 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
         }
 
         try {
-            replayState = ProtocolStateTransition::replayBlock(
-                genesisConfig,
-                replayState,
-                artifact.block(),
-                minFee,
-                artifact.block().timestamp()
-            );
+            if (validationContext.hasStatePreview() &&
+                validationContext.hasPostExecutionState()) {
+                replayState.accounts = validationContext.statePreview().accountState();
+                replayState.execution = validationContext.postExecutionState();
+                replayState.stateRoot = validationContext.statePreview().stateRoot();
+                replayState.receiptsRoot = validationContext.statePreview().receiptsRoot();
+                replayState.totalFee = validationContext.statePreview().totalFee();
+            } else {
+                replayState = ProtocolStateTransition::replayBlock(
+                    genesisConfig,
+                    replayState,
+                    artifact.block(),
+                    minFee,
+                    artifact.block().timestamp()
+                );
+            }
             if (replayState.execution.supply != artifact.supplyDelta().supplyAfter()) {
                 throw std::logic_error("Replayed transaction supply differs from persisted delta.");
             }
@@ -546,6 +1113,7 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
         );
         runtime.mutableStatePruner().pruneHistory(artifact.block().index());
 
+        lastArtifactFileHash = crypto::sha256(rawContents);
         if (chainStore && (height % 32 == 0 || height == manifest.latestBlockHeight())) {
             runtime.flushPersistentChainStoreOverlays();
             // Drop the replay cursor's own changes as well as the runtime's.
@@ -699,10 +1267,17 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
         return RuntimeStateLoadResult::rejected(RuntimeStateLoadStatus::RUNTIME_START_FAILED, "Rebuilt runtime failed final audit.");
     }
 
+    // Only a successfully validated canonical replay may repair a damaged
+    // slot. A failed audit leaves both files available for diagnosis.
+    chainStore->repairTipStateAfterReplay(
+        ProtocolStateTransition::buildPersistedTipState(runtime, lastArtifactFileHash));
+
     return RuntimeStateLoadResult::loaded(
         runtime, manifest,
         loadedBlockCount, mempoolLoad.loadedTransactionCount(),
-        std::move(loadedArtifacts)
+        std::move(loadedArtifacts),
+        false,
+        loadedBlockCount
     );
 }
 

@@ -107,6 +107,8 @@ void testBlocksHeightAndHashIndexWithResizeAndReopen() {
   // Reopen fresh instance and verify O(1) height and hash lookups across range.
   {
     storage::PersistentChainStore reopened(dir);
+    assert(reopened.usedCleanOpen());
+    assert(reopened.openingReadCount() < 64);
     assert(reopened.storedBlockCount() == kCount);
     assert(reopened.highestStoredBlockHeight() == kCount - 1);
     assert(reopened.blockHashIndexBucketCount() >= 8192);
@@ -160,6 +162,83 @@ void testBlocksHeightAndHashIndexWithResizeAndReopen() {
     assert(!reopened.findBlockHeightByHash(hashes[kCount - 1]).has_value());
   }
 
+  std::filesystem::remove_all(dir);
+}
+
+void testBoundedCleanOpenAndFallback() {
+  using Store = storage::PersistentChainStore;
+  const auto dir = makeTempStoreDir("clean-open");
+  const auto marker = dir / "indices.clean";
+  const auto roots = dir / "stateroots.hidx";
+  std::uint64_t openedReads = 0;
+  crypto::Hash256 parent;
+  // Count physical read calls rather than timing OS cache hits. The same
+  // tables at 16 and 512 entries require a constant number of edge checks.
+  for (const auto count : {16U, 512U}) {
+    {
+      Store store(dir, false);
+      const auto base = store.storedBlockCount();
+      for (auto h = base; h < count; ++h) {
+        const auto block = makeChainBlock(h, parent, 1700000000 + h);
+        store.putBlock(block);
+        store.putStateRoot(h, *block.stateRoot());
+        parent = block.hash();
+        assert(!std::filesystem::exists(marker));
+      }
+      store.sync();
+    }
+    {
+      Store store(dir, false);
+      assert(store.usedCleanOpen());
+      assert(store.openingReadCount() > 0 && store.openingReadCount() < 64);
+      if (openedReads) {
+        // Hash collisions may require a few additional probe reads.
+        assert(store.openingReadCount() <= openedReads + 16);
+      }
+      openedReads = store.openingReadCount();
+      assert(store.loadBlockByHeight(count / 2)->stateRoot() ==
+             store.loadStateRoot(count / 2));
+      store.recoverToCommittedHeight(count - 1);
+    }
+  }
+  {
+    Store audit(dir, false, Store::OpenMode::FULL_SCAN);
+    assert(!audit.usedCleanOpen() && audit.openingReadCount() >= 1024);
+    audit.sync();
+  }
+  // Unreadable summary data must fall back to scanning the tables.
+  {
+    std::ofstream(marker, std::ios::binary | std::ios::trunc) << "partial";
+    Store store(dir, false);
+    assert(!store.usedCleanOpen() && store.openingReadCount() >= 1024);
+    store.sync();
+  }
+  {
+    Store writer(dir, false);
+    assert(writer.usedCleanOpen());
+    writer.putStateRoot(512, crypto::sha256("next"));
+    assert(!std::filesystem::exists(marker));
+    // Simulate a process that closed its handles before the next barrier.
+  }
+  {
+    Store recovered(dir, false);
+    assert(!recovered.usedCleanOpen());
+    assert(recovered.highestStoredStateRootHeight() == 512);
+    recovered.recoverToCommittedHeight(511);
+  }
+  {
+    Store clean(dir);
+    assert(clean.usedCleanOpen());
+    // Damage a cold slot after open. Reads still verify each index entry.
+    std::fstream file(roots, std::ios::binary | std::ios::in | std::ios::out);
+    file.seekp(24 + 160 * 48 + 8);
+    file.write("corrupt", 7);
+    file.close();
+    expectFailure([&] { (void)clean.loadStateRoot(160); });
+  }
+  std::filesystem::last_write_time(
+      roots, std::filesystem::last_write_time(roots) - std::chrono::seconds(3));
+  expectFailure([&] { Store invalid(dir); });
   std::filesystem::remove_all(dir);
 }
 
@@ -338,12 +417,20 @@ void testFinalityValidatorSetsStateRootsSupplyAndRecovery() {
   // and crash recovery truncation to height 20.
   {
     storage::PersistentChainStore reopened(dir);
+    assert(reopened.usedCleanOpen() && reopened.openingReadCount() < 64);
     assert(reopened.storedBlockCount() == 41);
     assert(reopened.storedFinalizationRecordCount() == 40);
     assert(reopened.highestStoredFinalizationHeight() == 40);
     assert(reopened.storedValidatorSetChangeCount() == 120);
     assert(reopened.storedStateRootCount() == 40);
     assert(reopened.storedSupplyDeltaCount() == 40);
+    assert(reopened.highestStoredStateRootHeight() == 40);
+    assert(reopened.highestStoredSupplyHeight() == 40);
+    assert(reopened.storedValidatorSetChangeCountThrough(0) == 0);
+    assert(reopened.storedValidatorSetChangeCountThrough(5500) == 55);
+    assert(reopened.storedValidatorSetChangeCountThrough(5501) == 56);
+    assert(reopened.storedValidatorSetChangeCountThrough(12001) == 120);
+    assert(reopened.storedValidatorSetChangeOffsetGcd() == 100);
 
     assert(reopened.findFloorValidatorSetChangeHeight(1) == 1);
     assert(reopened.findFloorValidatorSetChangeHeight(100) == 1);
@@ -396,6 +483,9 @@ void testFinalityValidatorSetsStateRootsSupplyAndRecovery() {
     assert(reopened.storedStateRootCount() == 20);
     assert(reopened.storedSupplyDeltaCount() == 20);
     assert(reopened.storedValidatorSetChangeCount() == 1); // Only height 1 <= 21
+    assert(reopened.storedValidatorSetChangeOffsetGcd() == 0);
+    assert(reopened.highestStoredStateRootHeight() == 20);
+    assert(reopened.highestStoredSupplyHeight() == 20);
     assert(reopened.loadStateRoot(20) == roots[19]);
     assert(!reopened.loadStateRoot(21).has_value());
     assert(!reopened.loadFinalizationRecord(21).has_value());
@@ -425,13 +515,105 @@ void testFinalityValidatorSetsStateRootsSupplyAndRecovery() {
   std::filesystem::remove_all(dir);
 }
 
+void testPersistedTipStateSlotsRecoveryAndCorruption() {
+  const auto dir = makeTempStoreDir("tipstate");
+  auto makeState = [](std::uint64_t height) {
+    storage::PersistedTipState s;
+    s.genesisConfigId = crypto::sha256("tip-genesis");
+    s.height = height;
+    s.blockHash = crypto::sha256("tip-block-" + std::to_string(height));
+    s.stateRoot = crypto::sha256("tip-state-" + std::to_string(height));
+    s.accountRoot = crypto::sha256("tip-acct-" + std::to_string(height));
+    s.tipArtifactFileHash =
+        height == 0 ? crypto::Hash256{}
+                    : crypto::sha256("tip-file-" + std::to_string(height));
+    s.accounts.emplace_back("alice", utils::Amount::fromRawUnits(1000 + height),
+                            height);
+    s.accounts.emplace_back("bob", utils::Amount::fromRawUnits(2000), 0);
+    s.protocolDomains.emplace("supply", "supply-" + std::to_string(height));
+    s.protocolDomains.emplace("validators", "val-" + std::to_string(height));
+    return s;
+  };
+
+  {
+    storage::PersistentChainStore store(dir);
+    assert(!store.loadLatestTipState().has_value());
+
+    store.putTipState(makeState(0));
+    store.putTipState(makeState(1));
+    assert(store.loadTipState(0).has_value());
+    assert(store.loadTipState(1).has_value());
+    assert(store.loadLatestTipState()->height == 1);
+
+    // Writing height 2 replaces the older slot (0) and preserves committed 1.
+    store.putTipState(makeState(2));
+    assert(!store.loadTipState(0).has_value());
+    assert(store.loadTipState(1).has_value());
+    assert(store.loadTipState(2).has_value());
+    assert(store.loadLatestTipState()->height == 2);
+
+    // Rollback to committed height 1 drops 2 and keeps 1 intact.
+    store.recoverToCommittedHeight(1);
+    assert(!store.loadTipState(2).has_value());
+    const auto retained = store.loadTipState(1);
+    assert(retained.has_value());
+    assert(retained->blockHash == makeState(1).blockHash);
+    assert(retained->accounts.size() == 2);
+    assert(retained->protocolDomains.at("supply") == "supply-1");
+  }
+
+  // Flip a byte in the remaining tipstate slot -> load must fail closed.
+  const auto slotA = dir / "tipstate.a";
+  const auto slotB = dir / "tipstate.b";
+  const auto activeSlot = std::filesystem::exists(slotA) ? slotA : slotB;
+  assert(std::filesystem::exists(activeSlot));
+  {
+    std::string bytes;
+    {
+      std::ifstream in(activeSlot, std::ios::binary);
+      bytes.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    assert(bytes.size() > 64);
+    bytes.back() ^= static_cast<char>(0x01);
+    std::ofstream out(activeSlot, std::ios::binary | std::ios::trunc);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  }
+  {
+    storage::PersistentChainStore reopened(dir);
+    expectFailure([&] { (void)reopened.loadTipState(1); });
+    expectFailure([&] { (void)reopened.loadLatestTipState(); });
+    reopened.repairTipStateAfterReplay(makeState(1));
+    assert(reopened.loadLatestTipState()->height == 1);
+    reopened.putTipState(makeState(2));
+
+    // The *secondary* slot can be damaged while the published one remains
+    // valid. An ordinary write must not conceal this. Verified replay can heal
+    // the pair, preserving strict reads and the next rollback.
+    std::ofstream(slotA, std::ios::binary | std::ios::trunc) << "torn";
+    expectFailure([&] { (void)reopened.loadTipState(2); });
+    expectFailure([&] { reopened.putTipState(makeState(2)); });
+    reopened.repairTipStateAfterReplay(makeState(2));
+    assert(reopened.loadLatestTipState()->height == 2);
+    assert(!reopened.loadTipState(1));
+    reopened.putTipState(makeState(3));
+    reopened.recoverToCommittedHeight(2);
+    assert(reopened.loadLatestTipState()->height == 2);
+    reopened.clearAll();
+    assert(!reopened.loadLatestTipState().has_value());
+  }
+
+  std::filesystem::remove_all(dir);
+}
+
 } // namespace
 
 int main() {
   testBlocksHeightAndHashIndexWithResizeAndReopen();
+  testBoundedCleanOpenAndFallback();
   testCorruptionDetection();
   testInterruptedWriteAndInvalidIndexes();
   testFinalityValidatorSetsStateRootsSupplyAndRecovery();
+  testPersistedTipStateSlotsRecoveryAndCorruption();
   std::cout << "PersistentChainStoreTests passed.\n";
   return 0;
 }

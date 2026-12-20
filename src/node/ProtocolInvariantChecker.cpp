@@ -138,6 +138,164 @@ std::string ProtocolInvariantCheckResult::serialize() const {
     return oss.str();
 }
 
+ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntimeAtTip(
+    const NodeRuntime& runtime
+) {
+    InvariantAudit audit;
+
+    audit.checked();
+    if (!runtime.isRunning()) {
+        return audit.fail("Runtime is not running.");
+    }
+
+    audit.checked();
+    if (!runtime.config().isValid()) {
+        return audit.fail("Runtime config is invalid.");
+    }
+
+    const core::Blockchain& chain = runtime.blockchain();
+
+    audit.checked();
+    if (chain.empty() || !chain.isTipValid()) {
+        return audit.fail("Runtime blockchain tip is empty or invalid.");
+    }
+
+    audit.checked();
+    if (chain.baseHeight() == 0 && chain.latestBlock().index() + 1 != chain.size()) {
+        return audit.fail("Chain tip height does not match local chain length.");
+    }
+
+    audit.checked();
+    if (chain.latestBlock().hash().isZero()) {
+        return audit.fail("Chain tip hash is unset.");
+    }
+
+    audit.checked();
+    if (!runtime.validatorRegistry().isValid()) {
+        return audit.fail("Validator registry is invalid.");
+    }
+
+    const ProtocolInvariantCheckResult penaltyLedgerCheck =
+        checkPenaltyLedger(runtime.validatorPenaltyLedger());
+    if (!penaltyLedgerCheck.passed()) {
+        return penaltyLedgerCheck;
+    }
+
+    audit.checked();
+    if (runtime.validatorRegistry().activeCount() <
+        runtime.config().genesisConfig().networkParameters().minimumValidatorCount()) {
+        return audit.fail("Active validator count is below the network minimum.");
+    }
+
+    for (const std::string& validatorAddress :
+         runtime.validatorRegistry().activeValidatorAddresses()) {
+        const core::ValidatorRegistryEntry* entry =
+            runtime.validatorRegistry().entryForAddress(validatorAddress);
+
+        audit.checked();
+        if (entry == nullptr || !entry->isValid() || !entry->active()) {
+            return audit.fail("Invalid validator appears in the active validator set.");
+        }
+
+        if (!runtime.validatorRegistry().verifyValidatorIdentity(
+                validatorAddress,
+                entry->registrationRecord().validatorPublicKey())) {
+            return audit.fail("Active validator identity binding failed.");
+        }
+    }
+
+    audit.checked();
+    if (!runtime.finalizationRegistry().isTipValid()) {
+        return audit.fail("Finalization registry tip is invalid.");
+    }
+
+    const std::uint64_t highestFinalizedHeight =
+        runtime.finalizationRegistry().highestFinalizedHeight();
+    audit.checked();
+    if (highestFinalizedHeight > chain.latestBlock().index()) {
+        return audit.fail("Finalized height exceeds latest chain height.");
+    }
+
+    if (highestFinalizedHeight > 0) {
+        const auto tipRecord =
+            runtime.finalizationRegistry().findRecordForHeight(highestFinalizedHeight);
+        const auto tipBlock = chain.blockByHeight(highestFinalizedHeight);
+        audit.checked();
+        if (!tipRecord.has_value() || !tipBlock.has_value() ||
+            !tipRecord->isStructurallyValid() ||
+            !tipRecord->matchesBlock(*tipBlock)) {
+            return audit.fail("Latest finalized record does not match its local chain block.");
+        }
+        if (highestFinalizedHeight > chain.baseHeight()) {
+            const auto prevBlock = chain.blockByHeight(highestFinalizedHeight - 1);
+            if (!prevBlock.has_value() ||
+                tipBlock->previousHash() != prevBlock->hash()) {
+                return audit.fail("Latest finalized block does not connect to its parent block.");
+            }
+        }
+    }
+
+    try {
+        const std::optional<crypto::Hash256> latestStateRoot =
+            RuntimeStateVerifier::calculateLatestStateRoot(runtime);
+        audit.checked();
+        if (!latestStateRoot.has_value()) {
+            return audit.fail("Latest state root is absent.");
+        }
+    } catch (const std::exception& error) {
+        return audit.fail(std::string("Latest state root calculation failed: ") + error.what());
+    }
+
+    audit.checked();
+    if (!runtime.peerManager().isValid()) {
+        return audit.fail("Peer manager is invalid.");
+    }
+
+    return ProtocolInvariantCheckResult::passed(
+        audit.count() + penaltyLedgerCheck.checkedInvariantCount()
+    );
+}
+
+ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntimeAgainstManifestAtTip(
+    const NodeRuntime& runtime,
+    const NodeRuntimeManifest& manifest
+) {
+    ProtocolInvariantCheckResult runtimeCheck = checkRuntimeAtTip(runtime);
+    if (!runtimeCheck.passed()) {
+        return runtimeCheck;
+    }
+
+    InvariantAudit audit;
+
+    const RuntimeStateVerificationResult manifestVerification =
+        RuntimeStateVerifier::verifyManifestMatchesRuntime(manifest, runtime);
+
+    audit.checked();
+    if (!manifestVerification.verified()) {
+        return audit.fail(manifestVerification.reason());
+    }
+
+    audit.checked();
+    if (manifest.validatorCount() != runtime.validatorRegistry().activeCount()) {
+        return audit.fail("Manifest validator count does not match active registry count.");
+    }
+
+    audit.checked();
+    if (manifest.peerCount() != runtime.peerManager().size()) {
+        return audit.fail("Manifest peer count does not match peer manager.");
+    }
+
+    audit.checked();
+    if (runtime.finalizationRegistry().highestFinalizedHeight() >
+        manifest.latestBlockHeight()) {
+        return audit.fail("Finalized height exceeds manifest latest height.");
+    }
+
+    return ProtocolInvariantCheckResult::passed(
+        runtimeCheck.checkedInvariantCount() + audit.count()
+    );
+}
+
 ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntime(
     const NodeRuntime& runtime
 ) {
@@ -232,8 +390,7 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntimeImpl(
     try {
         const std::optional<crypto::Hash256> latestStateRoot = replayedRoot
             ? std::optional<crypto::Hash256>(*replayedRoot)
-            : RuntimeStateVerifier::calculateLatestStateRoot(
-                  runtime.config().genesisConfig(), chain);
+            : RuntimeStateVerifier::calculateLatestStateRoot(runtime);
 
         audit.checked();
         if (!latestStateRoot.has_value()) {
@@ -276,11 +433,9 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkManifestImpl(
 
     InvariantAudit audit;
 
-    const RuntimeStateVerificationResult manifestVerification =
-        RuntimeStateVerifier::verifyManifestMatchesRuntime(
-            manifest,
-            runtime
-        );
+    const RuntimeStateVerificationResult manifestVerification = replayedRoot
+        ? RuntimeStateVerifier::verifyLiveManifest(manifest, runtime)
+        : RuntimeStateVerifier::verifyManifestMatchesRuntime(manifest, runtime);
 
     audit.checked();
     if (!manifestVerification.verified()) {

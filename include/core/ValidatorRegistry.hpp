@@ -337,6 +337,10 @@ public:
   void attachBackingStore(
       std::shared_ptr<ValidatorSetBackingStore> backingStore,
       std::size_t maxCachedSets = DEFAULT_CACHE_CAPACITY);
+  static std::optional<ValidatorSetHistory> openFromBackingStore(
+      std::shared_ptr<ValidatorSetBackingStore> backingStore,
+      std::uint64_t highestHeight,
+      std::size_t maxCachedSets = DEFAULT_CACHE_CAPACITY);
   void flushToBackingStore();
 
   bool isDiskBacked() const;
@@ -354,11 +358,11 @@ public:
   std::shared_ptr<const ValidatorRegistry>
   setAtShared(std::uint64_t height) const;
   std::uint64_t highestRecordedHeight() const;
-  // Full audit of every recorded set, for loading and chain audits.
+  // Full audit of every recorded set, including the durable prefix.
   bool isValid() const;
   bool changesOnlyAtBoundaries(std::uint64_t epochLength) const;
-  // All sets are validated on entry. The cached change offsets also cover
-  // older transitions when checking a new block against an epoch length.
+  // Check the opened tip and changes since then, including older offsets
+  // whenever the backing store supplied a summary for this exact version.
   bool isLatestChangeValid(std::uint64_t epochLength) const;
   std::string summary() const;
   std::string serialize() const;
@@ -386,6 +390,7 @@ public:
           std::map<std::uint64_t, ValidatorRegistry> changes);
 
 private:
+  bool auditChanges(std::uint64_t epochLength) const;
   void appendChange(std::uint64_t height, const ValidatorRegistry &registry);
   bool visitChangesAfter(
       std::uint64_t after,
@@ -398,6 +403,7 @@ private:
   // An epoch length divides every change offset (height - 1) iff it divides
   // their GCD. The first snapshot is a baseline, even in a mid-epoch window.
   std::uint64_t m_changeOffsetGcd = 0;
+  bool m_completeOffsetGcd = true;
   std::uint64_t m_changeCount = 0;
   std::uint64_t m_latestChangeHeight = 0;
   std::uint64_t m_persistedChangeHeight = 0;

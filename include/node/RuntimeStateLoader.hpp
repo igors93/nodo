@@ -13,6 +13,16 @@
 
 namespace nodo::node {
 
+enum class RuntimeStateLoadMode {
+    // Hot path: hydrate from the authenticated persisted tip state in
+    // PersistentChainStore, applying only incremental delta blocks if the
+    // persisted state lags the manifest.
+    AUTHENTICATED_TIP,
+    // Audit / independent verification / controlled recovery: replay every
+    // finalized block artifact from genesis through the manifest tip.
+    FULL_REPLAY_AUDIT
+};
+
 enum class RuntimeStateLoadStatus {
     LOADED,
     INVALID_CONFIG,
@@ -39,7 +49,9 @@ public:
         NodeRuntimeManifest manifest,
         std::size_t loadedBlockCount,
         std::size_t loadedMempoolTransactionCount,
-        std::vector<FinalizedBlockArtifact> loadedArtifacts = {}
+        std::vector<FinalizedBlockArtifact> loadedArtifacts = {},
+        bool restoredFromPersistedTipState = false,
+        std::size_t replayedBlockCount = 0
     );
 
     static RuntimeStateLoadResult rejected(
@@ -56,6 +68,8 @@ public:
     std::size_t loadedBlockCount() const;
     std::size_t loadedMempoolTransactionCount() const;
     const std::vector<FinalizedBlockArtifact>& loadedArtifacts() const;
+    bool restoredFromPersistedTipState() const;
+    std::size_t replayedBlockCount() const;
 
     std::string serialize() const;
 
@@ -67,6 +81,8 @@ private:
     std::size_t m_loadedBlockCount;
     std::size_t m_loadedMempoolTransactionCount;
     std::vector<FinalizedBlockArtifact> m_loadedArtifacts;
+    bool m_restoredFromPersistedTipState = false;
+    std::size_t m_replayedBlockCount = 0;
 };
 
 class RuntimeStateLoader {
@@ -82,12 +98,25 @@ public:
         const NodeDataDirectoryConfig& directory,
         const crypto::Hash256& genesis, const crypto::Hash256& tip);
 
-    // Normal loads verify artifacts as a stream. Full audit and reporting
-    // callers can explicitly retain the verified artifacts for a second pass.
+    // Normal loads verify the persisted state and apply only its missing
+    // suffix. Legacy directories without a saved state require a full replay.
+    // Full audit callers (retainLoadedArtifacts == true) run full replay from
+    // genesis and retain the verified artifacts.
     static RuntimeStateLoadResult loadFromDataDirectory(
         const NodeDataDirectoryConfig& directoryConfig,
         const config::GenesisConfig& genesisConfig,
         const p2p::PeerInfo& localPeer,
+        bool retainLoadedArtifacts = false,
+        RuntimeStorageCacheConfig cacheConfig = {}
+    );
+
+    // Explicit load mode entry point for audits, independent verification, and
+    // controlled full-replay recovery.
+    static RuntimeStateLoadResult loadFromDataDirectoryWithMode(
+        const NodeDataDirectoryConfig& directoryConfig,
+        const config::GenesisConfig& genesisConfig,
+        const p2p::PeerInfo& localPeer,
+        RuntimeStateLoadMode mode,
         bool retainLoadedArtifacts = false,
         RuntimeStorageCacheConfig cacheConfig = {}
     );
@@ -99,6 +128,14 @@ public:
         std::string* reason = nullptr
     );
 private:
+    static RuntimeStateLoadResult loadAuthenticatedTip(
+        const NodeDataDirectoryConfig& directory,
+        const config::GenesisConfig& genesis,
+        const p2p::PeerInfo& peer,
+        const NodeRuntimeManifest& manifest,
+        RuntimeStorageCacheConfig cacheConfig
+    );
+
     static RuntimeStateLoadResult replay(const NodeDataDirectoryConfig& directory,
         const config::GenesisConfig& genesis, const p2p::PeerInfo& peer,
         const NodeRuntimeManifest& manifest, HistoricalProjection* projection,

@@ -15,6 +15,35 @@ core::AccountStateView RuntimeAccountStateBuilder::initialAccountStateView(
 }
 
 core::AccountStateView RuntimeAccountStateBuilder::accountStateViewAtTip(
+    const NodeRuntime& runtime,
+    std::int64_t minimumFeeRawUnits
+) {
+    return runtime.cachedAccountStateAtTip(minimumFeeRawUnits);
+}
+
+core::AccountStateView RuntimeAccountStateBuilder::accountStateViewAtTip(
+    const config::GenesisConfig& genesisConfig,
+    const core::Blockchain& blockchain,
+    std::int64_t minimumFeeRawUnits
+) {
+    if (const auto persisted =
+            ProtocolStateTransition::tryReplayStateFromPersistedChainStore(
+                genesisConfig, blockchain, minimumFeeRawUnits);
+        persisted.has_value()) {
+        return persisted->accounts;
+    }
+    if (!blockchain.empty() && blockchain.size() == 1 &&
+        blockchain.latestBlock().isGenesisBlock()) {
+        return initialAccountStateView(genesisConfig);
+    }
+    return replayAccountStateViewFromGenesis(
+        genesisConfig,
+        blockchain,
+        minimumFeeRawUnits
+    );
+}
+
+core::AccountStateView RuntimeAccountStateBuilder::replayAccountStateViewFromGenesis(
     const config::GenesisConfig& genesisConfig,
     const core::Blockchain& blockchain,
     std::int64_t minimumFeeRawUnits
@@ -26,6 +55,22 @@ core::AccountStateView RuntimeAccountStateBuilder::accountStateViewAtTip(
     ).accounts;
 }
 
+core::AccountStateView RuntimeAccountStateBuilder::accountStateViewFromReplayState(
+    const config::GenesisConfig& genesisConfig,
+    const ProtocolReplayState& baseState,
+    const core::Blockchain& blockchain,
+    std::uint64_t baseHeight,
+    std::int64_t minimumFeeRawUnits
+) {
+    return ProtocolStateTransition::replayFromState(
+        genesisConfig,
+        baseState,
+        blockchain,
+        baseHeight,
+        minimumFeeRawUnits
+    ).accounts;
+}
+
 core::AccountStateView RuntimeAccountStateBuilder::accountStateViewFromSnapshot(
     const config::GenesisConfig& genesisConfig,
     const core::AccountStateView& snapshotView,
@@ -33,15 +78,26 @@ core::AccountStateView RuntimeAccountStateBuilder::accountStateViewFromSnapshot(
     std::uint64_t snapshotHeight,
     std::int64_t minimumFeeRawUnits
 ) {
-    (void)snapshotView;
-    (void)snapshotHeight;
+    if (const auto persisted =
+            ProtocolStateTransition::tryReplayStateFromPersistedChainStore(
+                genesisConfig, blockchain, minimumFeeRawUnits);
+        persisted.has_value()) {
+        return persisted->accounts;
+    }
+    if (snapshotHeight == 0 && !blockchain.empty() && blockchain.size() == 1 &&
+        blockchain.latestBlock().isGenesisBlock()) {
+        const core::AccountStateView genesisView =
+            initialAccountStateView(genesisConfig);
+        if (snapshotView.isConsistent() &&
+            snapshotView.stateRoot() == genesisView.stateRoot()) {
+            return snapshotView;
+        }
+    }
 
-    // Account-only snapshots do not contain governance, staking, validator,
-    // supply or slashing domains.  A trusted protocol state root can therefore
-    // only be rebuilt through the unified replay path that advances accounts and
-    // domains together from genesis.  The snapshot parameters are retained for
-    // callers that still use this helper as an account cache hint, but they are
-    // never allowed to bypass canonical replay.
+    // Account-only snapshots do not carry non-account protocol domains
+    // (governance, staking, validators, supply, slashing, burns). When no
+    // authenticated persisted tip state exists in a backing store, rebuild
+    // through the unified protocol transition path.
     return accountStateViewAtTip(
         genesisConfig,
         blockchain,
@@ -50,6 +106,34 @@ core::AccountStateView RuntimeAccountStateBuilder::accountStateViewFromSnapshot(
 }
 
 core::StateTransitionPreviewContext RuntimeAccountStateBuilder::previewContextAtTip(
+    const config::GenesisConfig& genesisConfig,
+    const core::Blockchain& blockchain,
+    std::int64_t minimumFeeRawUnits,
+    std::int64_t wallClockNow
+) {
+    if (auto persisted =
+            ProtocolStateTransition::tryReplayStateFromPersistedChainStore(
+                genesisConfig, blockchain, minimumFeeRawUnits);
+        persisted.has_value()) {
+        auto tracker =
+            std::make_shared<ProtocolExecutionState>(persisted->execution);
+        return ProtocolStateTransition::contextFromReplayState(
+            genesisConfig,
+            *persisted,
+            minimumFeeRawUnits,
+            tracker,
+            wallClockNow
+        );
+    }
+    return replayPreviewContextFromGenesis(
+        genesisConfig,
+        blockchain,
+        minimumFeeRawUnits,
+        wallClockNow
+    );
+}
+
+core::StateTransitionPreviewContext RuntimeAccountStateBuilder::replayPreviewContextFromGenesis(
     const config::GenesisConfig& genesisConfig,
     const core::Blockchain& blockchain,
     std::int64_t minimumFeeRawUnits,

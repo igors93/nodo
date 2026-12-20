@@ -103,6 +103,69 @@ void Blockchain::attachBackingStore(
   m_hashCache = std::move(hashes);
 }
 
+std::optional<Blockchain> Blockchain::openFromBackingStore(
+    std::shared_ptr<BlockBackingStore> backingStore,
+    std::uint64_t tipHeight, std::size_t maxCachedBlocks,
+    std::size_t maxCachedHashes) {
+  if (!backingStore || tipHeight >= std::numeric_limits<std::size_t>::max()) {
+    return std::nullopt;
+  }
+  const std::optional<std::uint64_t> highest =
+      backingStore->highestStoredBlockHeight();
+  // A persisted state can lag the published history. Keep the complete
+  // table intact and expose only the authenticated prefix to this version.
+  const auto count = backingStore->storedBlockCount();
+  if (!highest || *highest < tipHeight || !count || count - 1 != *highest) {
+    return std::nullopt;
+  }
+
+  const std::optional<Block> genesis = backingStore->loadBlockByHeight(0);
+  if (!genesis.has_value() || !genesis->isGenesisBlock() || !genesis->isValid()) {
+    return std::nullopt;
+  }
+
+  Blockchain chain;
+  chain.m_baseHeight = 0;
+  chain.m_blockCount = tipHeight + 1;
+  chain.m_genesisBlock = std::make_shared<const Block>(*genesis);
+  if (tipHeight == 0) {
+    chain.m_latestBlock = chain.m_genesisBlock;
+  } else {
+    const std::optional<Block> tip = backingStore->loadBlockByHeight(tipHeight);
+    if (!tip.has_value() || tip->index() != tipHeight) {
+      return std::nullopt;
+    }
+    const std::optional<Block> prev =
+        (tipHeight == 1) ? genesis : backingStore->loadBlockByHeight(tipHeight - 1);
+    if (!prev.has_value() || prev->index() != tipHeight - 1) {
+      return std::nullopt;
+    }
+    if (!chain.isValidNextBlock(*prev, *tip, false)) {
+      return std::nullopt;
+    }
+    chain.m_previousBlock =
+        (tipHeight == 1) ? chain.m_genesisBlock
+                         : std::make_shared<const Block>(*prev);
+    chain.m_latestBlock = std::make_shared<const Block>(*tip);
+  }
+
+  chain.m_storeCurrent = std::make_shared<std::atomic_bool>(true);
+  chain.m_backingStore = std::move(backingStore);
+  chain.m_blockCache = std::make_shared<BlockCache>(maxCachedBlocks);
+  chain.m_hashCache = std::make_shared<HashCache>(maxCachedHashes);
+  if (maxCachedBlocks > 0) {
+    chain.m_blockCache->put(chain.m_latestBlock->index(), chain.m_latestBlock);
+  }
+  if (maxCachedHashes > 0) {
+    chain.m_hashCache->put(chain.m_latestBlock->hash(),
+                           chain.m_latestBlock->index());
+  }
+  if (!chain.isTipValid()) {
+    return std::nullopt;
+  }
+  return chain;
+}
+
 void Blockchain::flushToBackingStore() {
   if (!m_backingStore || m_blocks.empty()) {
     return;

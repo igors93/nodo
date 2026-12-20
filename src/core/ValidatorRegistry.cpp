@@ -1284,9 +1284,83 @@ void ValidatorSetHistory::attachBackingStore(
   m_backingStore = std::move(backingStore);
 }
 
+std::optional<ValidatorSetHistory> ValidatorSetHistory::openFromBackingStore(
+    std::shared_ptr<ValidatorSetBackingStore> backingStore,
+    std::uint64_t highestHeight, std::size_t maxCachedSets) {
+  if (!backingStore || highestHeight == 0) {
+    return std::nullopt;
+  }
+  const std::uint64_t storedChanges = backingStore->storedValidatorSetChangeCount();
+  if (storedChanges == 0) {
+    return std::nullopt;
+  }
+  const std::optional<std::uint64_t> firstChange =
+      backingStore->findFloorValidatorSetChangeHeight(1);
+  if (!firstChange.has_value() || *firstChange != 1) {
+    return std::nullopt;
+  }
+  // A newer activation can already be durable when an older tip state is
+  // restored. Its registry and activation count belong to the later version.
+  const auto latestChange =
+      backingStore->findFloorValidatorSetChangeHeight(highestHeight);
+  const auto count = backingStore->storedValidatorSetChangeCountThrough(highestHeight);
+  if (!latestChange || *latestChange == 0 || *latestChange > highestHeight ||
+      !count || count > storedChanges || count > *latestChange ||
+      (count == 1) != (*latestChange == 1)) {
+    return std::nullopt;
+  }
+
+  const auto latestRegistry = backingStore->loadValidatorSetChange(*latestChange);
+  if (!latestRegistry.has_value() || !latestRegistry->isValid()) {
+    return std::nullopt;
+  }
+
+  // A whole-table GCD cannot describe a shorter prefix. In that case, check
+  // the latest offset here and validate all earlier changes on a full audit.
+  const auto offsetGcd = count == storedChanges
+      ? backingStore->storedValidatorSetChangeOffsetGcd()
+      : std::nullopt;
+  if (offsetGcd && ((*offsetGcd == 0) != (count == 1) ||
+                    (*offsetGcd && ((*latestChange - 1) % *offsetGcd != 0 ||
+                                    (*latestChange - 1) / *offsetGcd < count - 1)))) {
+    return std::nullopt;
+  }
+
+  ValidatorSetHistory history;
+  history.m_firstHeight = 1;
+  history.m_highestHeight = highestHeight;
+  history.m_changeOffsetGcd = offsetGcd.value_or(*latestChange - 1);
+  history.m_completeOffsetGcd = offsetGcd.has_value() || count <= 2;
+  history.m_changeCount = count;
+  history.m_latestChangeHeight = *latestChange;
+  history.m_persistedChangeHeight = *latestChange;
+  history.m_latestSet = *latestRegistry;
+  history.attachBackingStore(backingStore, maxCachedSets);
+  if (maxCachedSets > 0) {
+    history.m_cache->put(
+        *latestChange, std::make_shared<const ValidatorRegistry>(*latestRegistry));
+  }
+  return history;
+}
+
 void ValidatorSetHistory::flushToBackingStore() {
-  if (!m_backingStore || m_setsByHeight.empty()) {
+  if (!m_backingStore || !m_firstHeight) {
     return;
+  }
+  // A replayed height with no set change issues no put. Reject any extra
+  // persisted activation in that interval before advancing the prefix.
+  if (m_backingStore->storedValidatorSetChangeCount() >
+      m_changeCount - m_setsByHeight.size()) {
+    auto cursor = std::max(m_firstHeight - 1, m_persistedChangeHeight);
+    while (const auto next = m_backingStore->findNextValidatorSetChangeHeight(cursor)) {
+      if (*next > m_highestHeight) {
+        break;
+      }
+      if (*next <= cursor || !m_setsByHeight.contains(*next)) {
+        throw std::runtime_error("Unexpected persisted validator set activation.");
+      }
+      cursor = *next;
+    }
   }
   for (const auto &[height, registry] : m_setsByHeight) {
     m_backingStore->putValidatorSetChange(height, registry);
@@ -1471,6 +1545,10 @@ bool ValidatorSetHistory::visitChangesAfter(
 }
 
 bool ValidatorSetHistory::isValid() const {
+  return auditChanges(1);
+}
+
+bool ValidatorSetHistory::auditChanges(std::uint64_t epochLength) const {
   if (m_firstHeight == 0)
     return m_highestHeight == 0 && m_changeCount == 0 &&
            m_setsByHeight.empty() && m_changeOffsetGcd == 0;
@@ -1507,7 +1585,8 @@ bool ValidatorSetHistory::isValid() const {
     return ok && seenCount == m_changeCount && firstSeen == m_firstHeight &&
            lastSeen == m_latestChangeHeight && m_latestSet &&
            previousEncoded == m_latestSet->encode() &&
-           changeOffsetGcd == m_changeOffsetGcd;
+           changeOffsetGcd % epochLength == 0 &&
+           (!m_completeOffsetGcd || changeOffsetGcd == m_changeOffsetGcd);
   } catch (...) {
     return false;
   }
@@ -1515,8 +1594,7 @@ bool ValidatorSetHistory::isValid() const {
 
 bool ValidatorSetHistory::changesOnlyAtBoundaries(
     std::uint64_t epochLength) const {
-  // isValid() recomputes the GCD from every change, including disk records.
-  return epochLength != 0 && isValid() && m_changeOffsetGcd % epochLength == 0;
+  return epochLength != 0 && auditChanges(epochLength);
 }
 
 bool ValidatorSetHistory::isLatestChangeValid(std::uint64_t epochLength) const {
@@ -1524,8 +1602,6 @@ bool ValidatorSetHistory::isLatestChangeValid(std::uint64_t epochLength) const {
     return false;
   if (m_firstHeight == 0)
     return isValid();
-  // recordSet validates each new set and restore validates the full history.
-  // Checking the immutable tip must stay independent of the validator count.
   return m_changeCount > 0 && m_latestSet.has_value() &&
          m_latestChangeHeight >= m_firstHeight &&
          m_latestChangeHeight <= m_highestHeight;

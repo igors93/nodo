@@ -31,6 +31,50 @@ void StatePruner::attachBackingStore(
   }
 }
 
+std::optional<StatePruner> StatePruner::openFromBackingStore(
+    std::shared_ptr<StateRootBackingStore> backingStore,
+    std::uint64_t tipHeight, std::size_t keepRecentStatesCount,
+    std::size_t maxHistoricalCache) {
+  if (!backingStore) {
+    return std::nullopt;
+  }
+  StatePruner pruner(keepRecentStatesCount);
+  pruner.m_backingStore = backingStore;
+  pruner.m_historicalCache =
+      std::make_shared<utils::BoundedLruCache<std::uint64_t, crypto::Hash256>>(
+          maxHistoricalCache);
+  const auto count = backingStore->storedStateRootCount();
+  const auto highest = backingStore->highestStoredStateRootHeight();
+  // Canonical history starts at height 1. Rows beyond this prefix cannot
+  // compensate for a gap inside the visible range.
+  if (count < tipHeight || (highest && *highest != count) ||
+      (count && backingStore->loadStateRoot(0))) {
+    return std::nullopt;
+  }
+  if (tipHeight == 0) {
+    return pruner;
+  }
+  pruner.m_firstPersistedHeight = 1;
+  pruner.m_highestPersistedHeight = tipHeight;
+  pruner.m_contiguousRoots = true;
+
+  // Populate only the bounded recent window matching pruneHistory(tipHeight).
+  const std::uint64_t windowStart =
+      tipHeight > keepRecentStatesCount ? (tipHeight - keepRecentStatesCount) : 1;
+  for (std::uint64_t h = windowStart;; ++h) {
+    const auto root = backingStore->loadStateRoot(h);
+    if (!root.has_value()) {
+      return std::nullopt;
+    }
+    pruner.m_historicalStateRoots.insert_or_assign(h, *root);
+    if (h == tipHeight) {
+      break;
+    }
+  }
+  pruner.m_prunedCount = static_cast<std::size_t>(windowStart - 1);
+  return pruner;
+}
+
 void StatePruner::flushToBackingStore() {
   if (!m_backingStore || m_uncommittedStateRoots.empty()) {
     return;

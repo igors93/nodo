@@ -280,7 +280,7 @@ CommandLineResult submitSignedTransactionToPersistentMempool(
 
   const core::AccountStateView accountState =
       node::RuntimeAccountStateBuilder::accountStateViewAtTip(
-          genesisConfig, load.runtime().blockchain(),
+          load.runtime(),
           static_cast<std::int64_t>(networkParameters.minimumFeeRawUnits()));
 
   if (!accountState.hasAccount(key.metadata().address())) {
@@ -1709,7 +1709,7 @@ CommandLineResult CommandLineInterface::executeSubmitTransaction(
 
   const core::AccountStateView accountState =
       node::RuntimeAccountStateBuilder::accountStateViewAtTip(
-          genesisConfig, load.runtime().blockchain(),
+          load.runtime(),
           static_cast<std::int64_t>(networkParameters.minimumFeeRawUnits()));
 
   if (!accountState.hasAccount(key.metadata().address())) {
@@ -2797,7 +2797,7 @@ CommandLineInterface::executeValidatorExit(const CommandLineOptions &options) {
 
   const core::AccountStateView accountState =
       node::RuntimeAccountStateBuilder::accountStateViewAtTip(
-          genesisConfig, load.runtime().blockchain(),
+          load.runtime(),
           static_cast<std::int64_t>(networkParameters.minimumFeeRawUnits()));
   if (!accountState.hasAccount(key.metadata().address())) {
     return CommandLineResult::failure(
@@ -2926,7 +2926,7 @@ CommandLineResult CommandLineInterface::executeValidatorUnjail(
 
   const core::AccountStateView accountState =
       node::RuntimeAccountStateBuilder::accountStateViewAtTip(
-          genesisConfig, load.runtime().blockchain(),
+          load.runtime(),
           static_cast<std::int64_t>(networkParameters.minimumFeeRawUnits()));
   if (!accountState.hasAccount(key.metadata().address())) {
     return CommandLineResult::failure(

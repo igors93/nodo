@@ -49,7 +49,8 @@ ChainAuditResult auditImpl(const RuntimeStateLoadResult &load,
   const NodeRuntime &runtime = load.runtime();
 
   const RuntimeStateVerificationResult runtimeVerification =
-      RuntimeStateVerifier::verifyManifestMatchesRuntime(manifest, runtime);
+      RuntimeStateVerifier::verifyManifestMatchesRuntimeFromGenesis(manifest,
+                                                                    runtime);
 
   if (!runtimeVerification.verified()) {
     return ChainAuditResult::failed(runtimeVerification.reason());

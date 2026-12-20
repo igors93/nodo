@@ -9,10 +9,12 @@
 #include "core/ValidatorRegistry.hpp"
 #include "node/StakingRegistry.hpp"
 #include "node/ProtocolTransactionDomainExecutor.hpp"
+#include "storage/PersistedTipState.hpp"
 #include "utils/Amount.hpp"
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -68,6 +70,45 @@ public:
         const config::GenesisConfig& genesisConfig,
         const core::Blockchain& blockchain,
         std::int64_t minimumFeeRawUnits
+    );
+
+    // Apply only blocks strictly above `baseHeight` onto an already
+    // authenticated protocol state. When `baseHeight` equals the chain tip,
+    // zero blocks are replayed.
+    static ProtocolReplayState replayFromState(
+        const config::GenesisConfig& genesisConfig,
+        ProtocolReplayState baseState,
+        const core::Blockchain& blockchain,
+        std::uint64_t baseHeight,
+        std::int64_t minimumFeeRawUnits
+    );
+
+    // Cryptographically authenticate a PersistedTipState against genesis and
+    // its committed block header (recomputing account SMT root, decoding all 7
+    // protocol domains, and verifying the full protocol state root).
+    static ProtocolReplayState authenticatePersistedTipState(
+        const config::GenesisConfig& genesisConfig,
+        const storage::PersistedTipState& persisted,
+        const core::Block& expectedBlock,
+        const core::ValidatorSetHistory* validatorSetHistory = nullptr
+    );
+
+    // If `blockchain` is backed by a PersistentChainStore carrying an
+    // authenticated tip state at height S <= tipHeight, authenticate it and
+    // apply only blocks (S+1)..tipHeight. Returns std::nullopt when no
+    // persisted tip state exists. Throws if stored tip state is corrupt or
+    // fails cryptographic authentication.
+    static std::optional<ProtocolReplayState> tryReplayStateFromPersistedChainStore(
+        const config::GenesisConfig& genesisConfig,
+        const core::Blockchain& blockchain,
+        std::int64_t minimumFeeRawUnits
+    );
+
+    // Snapshot the runtime's current authenticated tip state into a
+    // PersistedTipState suitable for PersistentChainStore::putTipState().
+    static storage::PersistedTipState buildPersistedTipState(
+        const NodeRuntime& runtime,
+        const crypto::Hash256& tipArtifactFileHash = {}
     );
 
     static ProtocolReplayState replayNextBlock(

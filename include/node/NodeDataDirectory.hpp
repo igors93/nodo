@@ -223,7 +223,8 @@ public:
   // staged runtime on failure. The caller retains the last published version.
   static NodeDataDirectoryReadResult
   publishStagedRuntime(const NodeDataDirectoryConfig &directoryConfig,
-                       NodeRuntime &staged, std::int64_t updatedAt);
+                       NodeRuntime &staged, std::int64_t updatedAt,
+                       const crypto::Hash256 &tipArtifactFileHash = {});
 
   static bool isInitialized(const NodeDataDirectoryConfig &directoryConfig);
 

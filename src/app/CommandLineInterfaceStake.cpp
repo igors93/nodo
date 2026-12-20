@@ -45,6 +45,7 @@
 #include "node/TestnetReadinessChecker.hpp"
 #include "node/TransactionAdmissionValidator.hpp"
 #include "storage/AtomicFile.hpp"
+#include "storage/PersistentChainStore.hpp"
 #include "utils/Amount.hpp"
 
 #include <atomic>
@@ -70,6 +71,57 @@ config::GenesisLookupResult
 resolveGenesisForOptions(const CommandLineOptions &options) {
   return node::RuntimeStartupService::resolveAndVerify(
       options.networkName, options.dataDirectory, options.genesisFile);
+}
+
+// These queries need only the finalized tip. Check the exact bytes decoded
+// here because another process can publish after the loader releases its lock.
+std::optional<CommandLineResult> loadValidatorQueryTip(
+    const CommandLineOptions &options,
+    std::optional<node::FinalizedBlockArtifact> &artifact) {
+  const auto genesis = resolveGenesisForOptions(options);
+  if (!genesis.found()) {
+    return CommandLineResult::failure(CommandLineStatus::COMMAND_FAILED,
+                                      genesis.reason() + "\n");
+  }
+  const node::NodeDataDirectoryConfig directory(options.dataDirectory);
+  const auto load = node::RuntimeStateLoader::loadFromDataDirectory(
+      directory, genesis.genesis(), CommandLineInterface::localPeerFromOptions(options));
+  if (!load.loaded()) {
+    return CommandLineResult::failure(
+        CommandLineStatus::COMMAND_FAILED,
+        "Cannot load runtime state: " + load.reason() + "\n");
+  }
+  const auto &manifest = load.manifest();
+  const auto height = manifest.latestBlockHeight();
+  if (height == 0) {
+    artifact.reset();
+    return std::nullopt;
+  }
+  try {
+    const auto store = load.runtime().persistentChainStore();
+    if (!store) {
+      throw std::runtime_error("Missing persistent history.");
+    }
+    const auto tip = store->loadTipState(height);
+    const auto contents = storage::AtomicFile::readTextFile(
+        node::FinalizedBlockStore::blockFilePath(directory, height));
+    if (!tip || tip->blockHash != manifest.latestBlockHash() ||
+        tip->stateRoot != manifest.latestStateRoot() ||
+        tip->tipArtifactFileHash != crypto::sha256(contents)) {
+      throw std::runtime_error("Tip artifact does not match the authenticated state.");
+    }
+    artifact = node::FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(contents);
+    if (!artifact->isValid() || artifact->block().index() != height ||
+        artifact->block().hash() != manifest.latestBlockHash() ||
+        artifact->postStateRoot() != manifest.latestStateRoot()) {
+      throw std::runtime_error("Finalized artifact does not match the loaded tip.");
+    }
+  } catch (const std::exception &error) {
+    return CommandLineResult::failure(
+        CommandLineStatus::COMMAND_FAILED,
+        std::string("Cannot read finalized tip: ") + error.what() + "\n");
+  }
+  return std::nullopt;
 }
 
 } // namespace
@@ -175,7 +227,7 @@ CommandLineInterface::executeStakeLock(const CommandLineOptions &options) {
 
   const core::AccountStateView accountState =
       node::RuntimeAccountStateBuilder::accountStateViewAtTip(
-          genesisConfig, load.runtime().blockchain(),
+          load.runtime(),
           static_cast<std::int64_t>(networkParameters.minimumFeeRawUnits()));
   if (!accountState.hasAccount(key.metadata().address())) {
     return CommandLineResult::failure(
@@ -516,28 +568,11 @@ CommandLineInterface::executeRewardsStatus(const CommandLineOptions &options) {
                                         ? options.toAddress
                                         : options.validatorAddress;
 
-  const config::GenesisLookupResult genesisLookup =
-      resolveGenesisForOptions(options);
-  if (!genesisLookup.found()) {
-    return CommandLineResult::failure(CommandLineStatus::COMMAND_FAILED,
-                                      genesisLookup.reason() + "\n");
+  std::optional<node::FinalizedBlockArtifact> tipArtifact;
+  if (const auto error = loadValidatorQueryTip(options, tipArtifact)) {
+    return *error;
   }
-
-  const node::RuntimeStateLoadResult load =
-      node::RuntimeStateLoader::loadFromDataDirectory(
-          node::NodeDataDirectoryConfig(options.dataDirectory),
-          genesisLookup.genesis(), localPeerFromOptions(options), /*retainLoadedArtifacts=*/true);
-  if (!load.loaded()) {
-    return CommandLineResult::failure(
-        CommandLineStatus::COMMAND_FAILED,
-        "Cannot load runtime state: " + load.reason() + "\n");
-  }
-
-  const core::Blockchain &blockchain = load.runtime().blockchain();
-  const std::uint64_t chainHeight =
-      blockchain.empty() ? 0u : blockchain.latestBlock().index();
-  const std::vector<node::FinalizedBlockArtifact> &artifacts =
-      load.loadedArtifacts();
+  const auto chainHeight = tipArtifact ? tipArtifact->block().index() : 0;
 
   std::ostringstream output;
   output << "Nodo rewards status\n"
@@ -547,11 +582,10 @@ CommandLineInterface::executeRewardsStatus(const CommandLineOptions &options) {
   if (!validatorAddr.empty()) {
     output << "Validator: " << validatorAddr << "\n";
 
-    if (!artifacts.empty()) {
-      const node::FinalizedBlockArtifact &tipArtifact = artifacts.back();
+    if (tipArtifact) {
       std::int64_t totalReward = 0;
 
-      for (const auto &dist : tipArtifact.rewardDistributions()) {
+      for (const auto &dist : tipArtifact->rewardDistributions()) {
         if (dist.validatorAddress() == validatorAddr) {
           totalReward += dist.liquidReward().rawUnits();
           output << "  Block " << dist.blockHeight()
@@ -578,28 +612,11 @@ CommandLineResult CommandLineInterface::executeSlashingEvidence(
                                         ? options.toAddress
                                         : options.validatorAddress;
 
-  const config::GenesisLookupResult genesisLookup =
-      resolveGenesisForOptions(options);
-  if (!genesisLookup.found()) {
-    return CommandLineResult::failure(CommandLineStatus::COMMAND_FAILED,
-                                      genesisLookup.reason() + "\n");
+  std::optional<node::FinalizedBlockArtifact> tipArtifact;
+  if (const auto error = loadValidatorQueryTip(options, tipArtifact)) {
+    return *error;
   }
-
-  const node::RuntimeStateLoadResult load =
-      node::RuntimeStateLoader::loadFromDataDirectory(
-          node::NodeDataDirectoryConfig(options.dataDirectory),
-          genesisLookup.genesis(), localPeerFromOptions(options), /*retainLoadedArtifacts=*/true);
-  if (!load.loaded()) {
-    return CommandLineResult::failure(
-        CommandLineStatus::COMMAND_FAILED,
-        "Cannot load runtime state: " + load.reason() + "\n");
-  }
-
-  const core::Blockchain &blockchain = load.runtime().blockchain();
-  const std::uint64_t chainHeight =
-      blockchain.empty() ? 0u : blockchain.latestBlock().index();
-  const std::vector<node::FinalizedBlockArtifact> &artifacts =
-      load.loadedArtifacts();
+  const auto chainHeight = tipArtifact ? tipArtifact->block().index() : 0;
 
   std::ostringstream output;
   output << "Nodo slashing evidence\n"
@@ -609,19 +626,18 @@ CommandLineResult CommandLineInterface::executeSlashingEvidence(
   if (!validatorAddr.empty()) {
     output << "Validator: " << validatorAddr << "\n";
 
-    if (!artifacts.empty()) {
-      const node::FinalizedBlockArtifact &tipArtifact = artifacts.back();
+    if (tipArtifact) {
       std::size_t evidenceCount = 0;
 
       for (const auto &rec :
-           tipArtifact.cryptographicSlashingEvidenceRecords()) {
+           tipArtifact->cryptographicSlashingEvidenceRecords()) {
         if (rec.validatorAddress() == validatorAddr) {
           output << "  Evidence at block " << rec.blockHeight() << " round "
                  << rec.round() << " severity " << rec.severityScore() << "\n";
           ++evidenceCount;
         }
       }
-      for (const auto &pen : tipArtifact.stakePenaltyRecords()) {
+      for (const auto &pen : tipArtifact->stakePenaltyRecords()) {
         if (pen.validatorAddress() == validatorAddr) {
           output << "  Stake penalty: before="
                  << pen.lockedStakeBefore().rawUnits()

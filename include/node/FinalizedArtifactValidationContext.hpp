@@ -7,6 +7,7 @@
 #include "node/FeeEconomics.hpp"
 #include "node/FinalizedBlockArtifact.hpp"
 #include "node/NodeRuntime.hpp"
+#include "node/ProtocolTransactionDomainExecutor.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -40,6 +41,10 @@ public:
   bool hasStatePreview() const;
   const core::StateTransitionPreviewContext &statePreviewContext() const;
   const core::StateTransitionPreviewResult &statePreview() const;
+
+  void setPostExecutionState(ProtocolExecutionState state);
+  bool hasPostExecutionState() const;
+  const ProtocolExecutionState &postExecutionState() const;
 
   void setExpectedFeeEconomicBalance(FeeEconomicBalance balance);
 
@@ -90,6 +95,7 @@ private:
   std::int64_t m_minimumFeeRawUnits;
   std::optional<core::StateTransitionPreviewContext> m_previewContext;
   std::optional<core::StateTransitionPreviewResult> m_preview;
+  std::optional<ProtocolExecutionState> m_postExecutionState;
   std::optional<FeeEconomicBalance> m_expectedFeeBalance;
   std::optional<std::vector<RewardDistribution>> m_expectedRewards;
   std::optional<std::vector<LockedStakePosition>>

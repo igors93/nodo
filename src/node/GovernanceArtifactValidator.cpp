@@ -6,6 +6,7 @@
 #include "node/TreasuryExecutionEvidenceBuilder.hpp"
 
 #include <exception>
+#include <optional>
 #include <vector>
 
 namespace nodo::node {
@@ -39,24 +40,36 @@ ArtifactValidationResult GovernanceArtifactValidator::validate(
             );
         }
 
-        const ProtocolReplayState previous =
-            ProtocolStateTransition::replayStateFromRuntime(
-                context.runtime(), context.minimumFeeRawUnits()
-            );
-        const ProtocolReplayState replayed =
-            ProtocolStateTransition::replayBlock(
+        const GovernanceExecutor& previousGovernance =
+            context.runtime().governanceExecutor();
+        std::optional<ProtocolReplayState> incrementalReplay;
+        const ProtocolExecutionState* postExecution = nullptr;
+        if (context.hasPostExecutionState()) {
+            // Reuse the single incremental block execution already verified by
+            // StateArtifactValidator against the authenticated tip state.
+            postExecution = &context.postExecutionState();
+        } else {
+            // Standalone call: apply only this single block incrementally on
+            // top of the runtime's authenticated tip state.
+            const ProtocolReplayState previous =
+                ProtocolStateTransition::replayStateFromRuntime(
+                    context.runtime(), context.minimumFeeRawUnits()
+                );
+            incrementalReplay = ProtocolStateTransition::replayBlock(
                 context.genesisConfig(), previous, block,
                 context.minimumFeeRawUnits(), block.timestamp()
             );
+            postExecution = &incrementalReplay->execution;
+        }
         const GovernanceSummary expectedGovernanceSummary =
             Governance::buildSummary(
                 block.index(),
                 expectedGovernanceGuards,
-                static_cast<std::uint64_t>(replayed.execution.governance.activeProposalCount()),
-                static_cast<std::uint64_t>(replayed.execution.governance.approvedProposalCount()),
-                static_cast<std::uint64_t>(replayed.execution.governance.executableProposalCount(block.index() + 1)),
-                static_cast<std::uint64_t>(replayed.execution.governance.executedProposalCount()),
-                replayed.execution.governanceDigest()
+                static_cast<std::uint64_t>(postExecution->governance.activeProposalCount()),
+                static_cast<std::uint64_t>(postExecution->governance.approvedProposalCount()),
+                static_cast<std::uint64_t>(postExecution->governance.executableProposalCount(block.index() + 1)),
+                static_cast<std::uint64_t>(postExecution->governance.executedProposalCount()),
+                postExecution->governanceDigest()
             );
 
         if (!Governance::sameSummary(expectedGovernanceSummary, artifact.governanceSummary())) {
@@ -70,8 +83,8 @@ ArtifactValidationResult GovernanceArtifactValidator::validate(
         // proposal's original profile for historical replay.
         const FinalizedTreasurySection expectedTreasury(
             TreasuryExecutionEvidenceBuilder::buildForNewlyExecuted(
-                previous.execution.governance,
-                replayed.execution.governance, context.genesisConfig().networkParameters()
+                previousGovernance,
+                postExecution->governance, context.genesisConfig().networkParameters()
             )
         );
         if (!expectedTreasury.isValid() ||
