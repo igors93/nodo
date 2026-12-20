@@ -971,12 +971,29 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Depends on 3.1–3.4. Required by 3.7, 3.14–3.17 and 4.2.
 
 - [ ] **3.7 · High · Validate durable file replacement on Windows.**
-  [AtomicFile](../src/storage/AtomicFile.cpp) uses `FlushFileBuffers`,
-  write-through replacement and retirement, and bounded retries for transient
-  sharing errors. [Tests](../tests/storage/AtomicFileSecurityTests.cpp) cover
-  file contention. Item 3.6 covers process termination. Verify the supported
-  filesystems and storage cache settings under power interruption, including
-  metadata persistence without a portable directory fsync on Windows.
+  [File publication](../src/storage/AtomicFile.cpp), [chain storage](../src/storage/PersistentChainStore.cpp)
+  and [V1 appends](../src/node/V1ArtifactStream.cpp) now flush the original
+  writing handle with `FlushFileBuffers` on Windows. A write-through rename
+  publishes a sibling temporary file. [Bounded retries](../src/storage/FileReplacement.hpp)
+  distinguish sharing and byte-range locks from permanent permission errors.
+  Local readers coordinate with replacement. An inaccessible journal or
+  state slot cannot be classified as corrupt solely because opening it failed.
+
+  Windows NTFS tests cover [concurrent readers and read-only destinations](../tests/storage/AtomicFileSecurityTests.cpp),
+  [locked tables and state slots](../tests/storage/PersistentChainStoreTests.cpp),
+  [pruning recovery](../tests/node/history/PruningTests.cpp),
+  [interrupted V1 appends](../tests/node/V1ActivationTests.cpp) and
+  [finalized single and batch commits](../tests/node/FinalizationCrashTests.cpp).
+  Exclusive temporary creation eliminated two truncate operations per commit
+  from the 3.6 trace. The new Windows trace covered 94 and 121 forced process
+  terminations respectively, plus four publication and restart scenarios
+  with real file access restrictions.
+
+  **Open evidence.** Run the [storage checks](getting-started/testing.md#storage-durability-checks)
+  on Linux and macOS at the same revision and compare their recovered states
+  with the Windows results. Validate power interruption on supported
+  filesystems and storage cache settings, including metadata durability
+  without a portable Windows directory fsync.
 
 - [ ] **3.8 · High · No indexes.**
   Transaction-by-id and block-by-hash RPC lookups scan every block in `NodeRpcServer` while holding the global runtime mutex.

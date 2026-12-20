@@ -5,10 +5,8 @@
 #include "storage/AtomicFile.hpp"
 
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -304,22 +302,12 @@ std::optional<ConsensusRoundState> ConsensusRecoveryStore::load(
         return std::nullopt;
     }
 
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        return std::nullopt;
-    }
-
-    std::ostringstream content;
-    content << in.rdbuf();
-    if (!content || content.str().empty()) {
-        return std::nullopt;
-    }
-
-    const auto bytes = content.str();
-    if (!bytes.starts_with(kIntentSchemaId)) {
-        return parseState(bytes);
-    }
     try {
+        const auto bytes = storage::AtomicFile::readTextFile(path);
+        if (bytes.empty() || bytes.size() > 1024 * 1024) return std::nullopt;
+        if (!bytes.starts_with(kIntentSchemaId)) {
+            return parseState(bytes);
+        }
         const auto doc = serialization::KeyValueFileCodec::parse(bytes, kIntentSchemaId);
         const auto state = parseState(doc.requireBytes("roundState"));
         VoteIntent pending{doc.requireHash("digest"), 0};
@@ -339,14 +327,12 @@ std::optional<ConsensusRoundState> ConsensusRecoveryStore::load(
 bool ConsensusRecoveryStore::remove(
     const std::filesystem::path& path
 ) {
-    std::error_code existsError;
-    if (!std::filesystem::exists(path, existsError)) {
-        return !existsError;
+    try {
+        storage::AtomicFile::removeDurable(path);
+        return true;
+    } catch (const std::exception&) {
+        return false;
     }
-
-    std::error_code removeError;
-    std::filesystem::remove(path, removeError);
-    return !removeError;
 }
 
 } // namespace nodo::consensus

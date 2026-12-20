@@ -10,7 +10,7 @@ summarizes current controls and their limits.
 | User input | Transaction authorization, chain, fee, nonce and pending debit checks. | Full coin-lot backing and resource metering remain open. |
 | Network | Signed peer identity, encrypted sessions, message policy, rate limits and peer penalties. | Blocking peer I/O shares a tick with consensus. RPC access needs external restrictions. |
 | Consensus | Signed proposals, registered BLS proofs of possession, historical sets and aggregate PRECOMMIT verification. | Earlier vote admission, lock changes, nil voting and durable signing have known gaps. |
-| Storage | Directory schema, manifest, canonical artifact and replay checks, individual file replacement and a finalization journal. | Multiple files do not form one atomic transaction. Windows durability and full crash recovery remain open. |
+| Storage | Schema and replay checks, a journaled finalization transaction and [durable file replacement](../architecture/storage-and-reload.md#durable-file-replacement). | Cross-platform power-loss evidence remains open in roadmap 3.7. |
 | Economics | Supply deltas, governance summaries, treasury evidence and recorded slashing decisions. | These checks do not establish conservation across all balances, lots and penalties or a frozen governance electorate. |
 | Keys | Network-specific local-key policy and encrypted candidate-network keys. | The daemon uses local signing material. See [key management](key-management.md). |
 

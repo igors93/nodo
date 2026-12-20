@@ -16,6 +16,13 @@
 #include <algorithm>
 #include <iostream>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 using nodo::test::HistoryChainFixture;
 using nodo::test::require;
 using namespace nodo;
@@ -257,6 +264,42 @@ void testCrashRecovery(const HistoryChainFixture &chain) {
   }
 }
 
+#ifdef _WIN32
+void testLockedPruningJournal(const HistoryChainFixture &chain) {
+  const DirectoryCopy copy(chain, "locked-journal");
+  const auto &dir = copy.directory();
+  const auto journal = dir.pruningJournalPath();
+  auto options = normalOptions();
+  options.crashPoint = PruningCrashPoint::AFTER_PREPARE;
+  const auto interrupted = HistoryPruningEngine::run(
+      dir, HistoryChainFixture::genesis(), options,
+      HistoryChainFixture::kBaseTimestamp + 25000);
+  require(!interrupted.success(), "Pruning must leave an active journal");
+  const auto original = storage::AtomicFile::readTextFile(journal);
+
+  // First deny reads, then allow replay but deny retirement. Neither
+  // failure can justify discarding or quarantining a valid journal.
+  for (const DWORD share : {DWORD{0}, DWORD{FILE_SHARE_READ}}) {
+    const HANDLE reader = ::CreateFileW(journal.c_str(), GENERIC_READ, share,
+                                        nullptr, OPEN_EXISTING, 0, nullptr);
+    require(reader != INVALID_HANDLE_VALUE, "Cannot lock pruning journal");
+    bool refused = false;
+    try {
+      (void)HistoryPruningEngine::recover(dir);
+    } catch (const std::filesystem::filesystem_error &) {
+      refused = true;
+    }
+    ::CloseHandle(reader);
+    require(refused && storage::AtomicFile::readTextFile(journal) == original,
+            "Blocked recovery must preserve the pruning journal");
+  }
+  require(HistoryPruningEngine::recover(dir).status == PruningRecoveryStatus::RECOVERED &&
+              !std::filesystem::exists(journal) &&
+              HistoryStore(dir).snapshotHeights() == std::vector<std::uint64_t>({16, 24}),
+          "Unlocking must allow an idempotent retry");
+}
+#endif
+
 void testTamperedJournalIsQuarantined(const HistoryChainFixture &chain) {
   const DirectoryCopy copy(chain, "journal");
   PruningOptions options = normalOptions();
@@ -363,6 +406,9 @@ int main() {
             "fixture has three checkpoints");
     testSafetyKeepsEveryBlock(chain);
     testCrashRecovery(chain);
+#ifdef _WIN32
+    testLockedPruningJournal(chain);
+#endif
     testTamperedJournalIsQuarantined(chain);
     testLegacyLightPolicyIsNeutralized(chain);
     testExplicitMigration(chain);

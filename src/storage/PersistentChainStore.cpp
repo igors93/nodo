@@ -9,6 +9,7 @@
 #include <array>
 #include <cerrno>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -17,9 +18,7 @@
 #include <system_error>
 #include <utility>
 
-#ifdef _WIN32
-#include <io.h>
-#else
+#ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
 #endif
@@ -154,13 +153,50 @@ Marker indexMarker(const std::filesystem::path &directory, std::uint64_t gcd) {
   return bytes;
 }
 
+#ifdef _WIN32
+[[noreturn]] void failTableIo(const char *message, const std::filesystem::path &path) {
+  const auto code = static_cast<int>(::GetLastError());
+  throw std::filesystem::filesystem_error(message, path, {code, std::system_category()});
+}
+
+HANDLE openTable(const std::filesystem::path &path, DWORD disposition, bool readOnly = false) {
+  HANDLE result = INVALID_HANDLE_VALUE;
+  // CRT streams deny delete sharing, so an ordinary reader can block an
+  // otherwise atomic index, marker or state-slot replacement. Pin the opened
+  // file for this operation even if a writer replaces its directory entry.
+  const DWORD access = readOnly ? GENERIC_READ : GENERIC_READ | GENERIC_WRITE;
+  const DWORD share = disposition == CREATE_NEW ? 0 :
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+  if (!detail::retryWindowsIo([&] {
+        result = ::CreateFileW(path.c_str(), access, share, nullptr, disposition,
+                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                               nullptr);
+        return result != INVALID_HANDLE_VALUE;
+      }, path)) {
+    failTableIo("Cannot open chain store file", path);
+  }
+  BY_HANDLE_FILE_INFORMATION info{};
+  if (!::GetFileInformationByHandle(result, &info)) {
+    const auto error = ::GetLastError();
+    ::CloseHandle(result);
+    ::SetLastError(error);
+    failTableIo("Cannot inspect chain store file", path);
+  }
+  if (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) {
+    ::CloseHandle(result);
+    throw std::runtime_error("Expected an ordinary chain store file: " + path.string());
+  }
+  return result;
+}
+#endif
+
 } // namespace
 
 // ---------------------------------------------------------------------------
 // BinaryFile RAII helper
 // ---------------------------------------------------------------------------
 
-PersistentChainStore::BinaryFile::~BinaryFile() { close(); }
+PersistentChainStore::BinaryFile::~BinaryFile() { release(); }
 
 void PersistentChainStore::BinaryFile::setPath(
     const std::filesystem::path &filePath) {
@@ -172,61 +208,89 @@ void PersistentChainStore::BinaryFile::openOrCreate(
     const std::filesystem::path &filePath) {
   close();
   path = filePath;
-  if (!std::filesystem::exists(std::filesystem::symlink_status(path))) {
 #ifdef _WIN32
-    handle = _wfopen(path.c_str(), L"w+bx");
+  handle = openTable(path, OPEN_ALWAYS);
 #else
+  if (!std::filesystem::exists(std::filesystem::symlink_status(path))) {
     handle = std::fopen(path.c_str(), "w+bx");
-#endif
   }
   ensureOpen();
+#endif
 }
 
-void PersistentChainStore::BinaryFile::ensureOpen() {
+void PersistentChainStore::BinaryFile::createTemporary(
+    const std::filesystem::path &filePath) {
+  // Under the writer lock only an interrupted writer can own a stale name.
+  // Never truncate a pre-existing file, including an alias of a live table.
+  setPath(filePath);
+  AtomicFile::removeDurable(path);
+#ifdef _WIN32
+  handle = openTable(path, CREATE_NEW);
+#else
+  handle = std::fopen(path.c_str(), "w+bx");
+  if (!handle) {
+    throw std::filesystem::filesystem_error("Cannot create temporary table", path,
+                                             {errno, std::generic_category()});
+  }
+#endif
+}
+
+void PersistentChainStore::BinaryFile::ensureOpen(bool readOnly) {
   if (handle != nullptr) {
     return;
   }
   if (path.empty()) {
     throw std::runtime_error("Chain store file path is empty.");
   }
+#ifdef _WIN32
+  handle = openTable(path, OPEN_EXISTING, readOnly);
+#else
   if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path))) {
     throw std::runtime_error("Missing or invalid chain store file: " + path.string());
   }
-#ifdef _WIN32
-  handle = _wfopen(path.c_str(), L"r+b");
-#else
-  handle = std::fopen(path.c_str(), "r+b");
-#endif
+  handle = std::fopen(path.c_str(), readOnly ? "rb" : "r+b");
   if (handle == nullptr) {
-    throw std::runtime_error("Unable to open chain store file: " +
-                             path.string());
+    throw std::filesystem::filesystem_error("Cannot open chain store file", path,
+                                             {errno, std::generic_category()});
+  }
+#endif
+}
+
+PersistentChainStore::ScopedClose::~ScopedClose() noexcept(false) {
+  // Keep dirty bulk handles until sync() can flush those same files.
+  // Propagate a close failure only if there is no earlier exception.
+  store->closeAllHandlesLocked(false);
+}
+
+void PersistentChainStore::closeAllHandlesLocked(bool includeDirty) const {
+  for (auto *file : {&m_blocksData, &m_blocksHeightIdx, &m_blocksHashIdx,
+                     &m_finalityData, &m_finalityIdx, &m_valsetsData,
+                     &m_valsetsIdx, &m_stateRootsIdx, &m_supplyData, &m_supplyIdx}) {
+    if (includeDirty || !file->dirty) {
+      if (std::uncaught_exceptions()) file->release();
+      else file->close();
+    }
   }
 }
 
-PersistentChainStore::ScopedClose::~ScopedClose() {
-  if (store != nullptr) {
-    store->closeAllHandlesLocked();
-  }
-}
-
-void PersistentChainStore::closeAllHandlesLocked() const {
-  m_blocksData.close();
-  m_blocksHeightIdx.close();
-  m_blocksHashIdx.close();
-  m_finalityData.close();
-  m_finalityIdx.close();
-  m_valsetsData.close();
-  m_valsetsIdx.close();
-  m_stateRootsIdx.close();
-  m_supplyData.close();
-  m_supplyIdx.close();
+bool PersistentChainStore::BinaryFile::release() noexcept {
+  const auto file = std::exchange(handle, nullptr);
+  if (!file) return true;
+#ifdef _WIN32
+  return ::CloseHandle(file) != FALSE;
+#else
+  return std::fclose(file) == 0;
+#endif
 }
 
 void PersistentChainStore::BinaryFile::close() {
-  if (handle != nullptr) {
-    std::fflush(handle);
-    std::fclose(handle);
-    handle = nullptr;
+  if (!release()) {
+#ifdef _WIN32
+    failTableIo("Cannot close chain store file", path);
+#else
+    throw std::filesystem::filesystem_error("Cannot close chain store file", path,
+                                             {errno, std::generic_category()});
+#endif
   }
 }
 
@@ -239,11 +303,11 @@ std::uint64_t PersistentChainStore::BinaryFile::size() const {
     return 0;
   }
 #ifdef _WIN32
-  if (_fseeki64(handle, 0, SEEK_END) != 0) {
-    throw std::runtime_error("Unable to seek end of chain store file: " +
-                             path.string());
+  LARGE_INTEGER length{};
+  if (!::GetFileSizeEx(handle, &length)) {
+    failTableIo("Cannot determine chain store file size", path);
   }
-  const __int64 pos = _ftelli64(handle);
+  const auto pos = length.QuadPart;
 #else
   if (fseeko(handle, 0, SEEK_END) != 0) {
     throw std::runtime_error("Unable to seek end of chain store file: " +
@@ -266,9 +330,10 @@ void PersistentChainStore::BinaryFile::seek(std::uint64_t offset) const {
     throw std::runtime_error("Chain store file is closed: " + path.string());
   }
 #ifdef _WIN32
-  if (_fseeki64(handle, static_cast<__int64>(offset), SEEK_SET) != 0) {
-    throw std::runtime_error("Unable to seek chain store file: " +
-                             path.string());
+  LARGE_INTEGER position{};
+  position.QuadPart = static_cast<LONGLONG>(offset);
+  if (!::SetFilePointerEx(handle, position, nullptr, FILE_BEGIN)) {
+    failTableIo("Cannot seek chain store file", path);
   }
 #else
   if (fseeko(handle, static_cast<off_t>(offset), SEEK_SET) != 0) {
@@ -289,7 +354,24 @@ void PersistentChainStore::BinaryFile::readExact(void *dest,
   if (owner && owner->m_opening) {
     ++owner->m_openingReadCount;
   }
+#ifdef _WIN32
+  DWORD count = 0;
+  if (bytes > std::numeric_limits<DWORD>::max()) {
+    throw std::length_error("Chain store read exceeds the native transfer limit.");
+  }
+  if (!detail::retryWindowsIo([&] {
+        return ::ReadFile(handle, dest, static_cast<DWORD>(bytes), &count, nullptr) != FALSE;
+      }, path)) {
+    failTableIo("Cannot read chain store file", path);
+  }
+  if (count != bytes) {
+#else
   if (std::fread(dest, 1, bytes, handle) != bytes) {
+    if (std::ferror(handle)) {
+      throw std::filesystem::filesystem_error("Cannot read chain store file", path,
+                                               {errno, std::generic_category()});
+    }
+#endif
     throw std::runtime_error("Short read in chain store file: " +
                              path.string());
   }
@@ -306,7 +388,20 @@ void PersistentChainStore::BinaryFile::writeExact(const void *src,
   if (owner) {
     owner->invalidateCleanMarkerLocked();
   }
+#ifdef _WIN32
+  DWORD count = 0;
+  if (bytes > std::numeric_limits<DWORD>::max()) {
+    throw std::length_error("Chain store write exceeds the native transfer limit.");
+  }
+  if (!detail::retryWindowsIo([&] {
+        return ::WriteFile(handle, src, static_cast<DWORD>(bytes), &count, nullptr) != FALSE;
+      }, path)) {
+    failTableIo("Cannot write chain store file", path);
+  }
+  if (count != bytes) {
+#else
   if (std::fwrite(src, 1, bytes, handle) != bytes) {
+#endif
     throw std::runtime_error("Short write in chain store file: " +
                              path.string());
   }
@@ -323,9 +418,9 @@ void PersistentChainStore::BinaryFile::truncate(std::uint64_t newSize) {
   }
   flush(false);
 #ifdef _WIN32
-  if (_chsize_s(_fileno(handle), static_cast<__int64>(newSize)) != 0) {
-    throw std::runtime_error("Unable to truncate chain store file: " +
-                             path.string());
+  seek(newSize);
+  if (!detail::retryWindowsIo([&] { return ::SetEndOfFile(handle) != FALSE; }, path)) {
+    failTableIo("Cannot truncate chain store file", path);
   }
 #else
   if (ftruncate(fileno(handle), static_cast<off_t>(newSize)) != 0) {
@@ -341,24 +436,20 @@ void PersistentChainStore::BinaryFile::flush(bool durableSync) {
   if (handle == nullptr) {
     return;
   }
+#ifndef _WIN32
   if (std::fflush(handle) != 0) {
     throw std::runtime_error("Unable to flush chain store file: " +
                              path.string());
   }
+#endif
   if (dirty) {
     AtomicFile::notifyFaultHookForTesting("store.flush", path);
   }
   if (durableSync && dirty) {
 #ifdef _WIN32
-    if (_commit(_fileno(handle)) != 0) {
-      throw std::runtime_error("Unable to commit chain store file: " +
-                               path.string());
-    }
+    detail::flushFile(handle, path);
 #else
-    if (fsync(fileno(handle)) != 0) {
-      throw std::runtime_error("Unable to fsync chain store file: " +
-                               path.string());
-    }
+    detail::flushFile(fileno(handle), path);
 #endif
     dirty = false;
     AtomicFile::notifyFaultHookForTesting("store.sync", path);
@@ -381,10 +472,9 @@ PersistentChainStore::PersistentChainStore(std::filesystem::path storeDirectory,
   m_opening = false;
 }
 
-PersistentChainStore::~PersistentChainStore() {
-  std::lock_guard<std::mutex> lock(m_mutex);
-  closeAllHandlesLocked();
-}
+// BinaryFile destructors release handles on unwind. Only an explicit
+// sync() or close() reports a successful durability barrier.
+PersistentChainStore::~PersistentChainStore() = default;
 
 const std::filesystem::path &PersistentChainStore::directory() const {
   return m_directory;
@@ -497,8 +587,7 @@ void PersistentChainStore::writeCleanMarkerLocked() {
   const auto marker = indexMarker(m_directory, m_valsetsOffsetGcd);
   const auto temporary = m_directory / "indices.clean.tmp";
   BinaryFile file;
-  file.openOrCreate(temporary);
-  file.truncate(0);
+  file.createTemporary(temporary);
   file.seek(0);
   file.writeExact(marker.data(), marker.size());
   file.flush(true);
@@ -532,6 +621,9 @@ void PersistentChainStore::openAllLocked(OpenMode mode) {
           openTablesLocked();
           return;
         }
+      } catch (const std::system_error &) {
+        // A sharing or permission error is no evidence of table corruption.
+        throw;
       } catch (const std::runtime_error &) {
         // Inconsistent metadata or a bad edge. Only the full scan can
         // distinguish a recoverable tail from a corrupt committed index.
@@ -1013,8 +1105,7 @@ namespace {
 void writeHashTable(auto &tmp, const std::filesystem::path &tempPath,
                     auto &heights, std::uint64_t baseHeight,
                     std::uint64_t blockCount, std::uint64_t buckets) {
-  tmp.openOrCreate(tempPath);
-  tmp.truncate(0);
+  tmp.createTemporary(tempPath);
   std::array<std::uint8_t, kHashIndexHeaderSize> hdr{};
   writeMagicHeader(hdr.data(), "NODHHIDX");
   putU64LE(hdr.data() + 16, buckets);
@@ -1710,8 +1801,7 @@ void PersistentChainStore::putValidatorSetChangeLocked(
     // Backfilling an earlier set changes the positions of later entries.
     // Stream a replacement index so a crash cannot lose the old suffix.
     BinaryFile replacement;
-    replacement.openOrCreate(m_directory / "valsets.idx.tmp");
-    replacement.truncate(0);
+    replacement.createTemporary(m_directory / "valsets.idx.tmp");
     std::array<std::uint8_t, kBaseIndexHeaderSize> header{};
     writeMagicHeader(header.data(), "NODOVIDX");
     replacement.seek(0);
@@ -2274,13 +2364,12 @@ tipStateSlotPaths(const std::filesystem::path &directory) {
   return {directory / "tipstate.a", directory / "tipstate.b"};
 }
 
+template <class File>
 TipStateSlotRead readTipStateSlot(const std::filesystem::path &path) {
-  std::error_code statusErr;
-  const auto status = std::filesystem::symlink_status(path, statusErr);
-  if (statusErr && status.type() != std::filesystem::file_type::not_found) {
-    throw std::runtime_error("Unable to inspect persisted tip state file: " +
-                             path.string());
-  }
+#ifdef _WIN32
+  std::shared_lock lock(detail::publicationGate(path));
+#endif
+  const auto status = std::filesystem::symlink_status(path);
   if (!std::filesystem::exists(status)) {
     return {};
   }
@@ -2289,35 +2378,20 @@ TipStateSlotRead readTipStateSlot(const std::filesystem::path &path) {
                              path.string());
   }
 
-#ifdef _WIN32
-  std::FILE *file = _wfopen(path.c_str(), L"rb");
-#else
-  std::FILE *file = std::fopen(path.c_str(), "rb");
-#endif
-  if (file == nullptr) {
-    throw std::runtime_error("Unable to open persisted tip state file: " +
-                             path.string());
-  }
-  struct FileCloser {
-    std::FILE *handle;
-    ~FileCloser() {
-      if (handle != nullptr) {
-        std::fclose(handle);
-      }
-    }
-  } closer{file};
-
-  const std::uint64_t fileSize = std::filesystem::file_size(path);
+  // Header, length and payload must refer to the same opened slot even
+  // if a concurrent publication replaces the path.
+  File file;
+  file.setPath(path);
+  file.ensureOpen(true);
+  const auto fileSize = file.size();
+  file.seek(0);
   if (fileSize < kTipStateHeaderSize) {
     throw std::runtime_error("Corrupt persisted tip state file (truncated header): " +
                              path.string());
   }
 
   std::array<std::uint8_t, kTipStateHeaderSize> header{};
-  if (std::fread(header.data(), 1, header.size(), file) != header.size()) {
-    throw std::runtime_error("Short read on persisted tip state header: " +
-                             path.string());
-  }
+  file.readExact(header.data(), header.size());
   if (std::memcmp(header.data(), kTipStateMagic, 8) != 0) {
     throw std::runtime_error("Corrupt persisted tip state magic in " +
                              path.string());
@@ -2338,10 +2412,8 @@ TipStateSlotRead readTipStateSlot(const std::filesystem::path &path) {
   const crypto::Hash256 expectedSha = readHashBytes(header.data() + 32);
 
   std::string payload(payloadSize, '\0');
-  if (std::fread(payload.data(), 1, payloadSize, file) != payloadSize) {
-    throw std::runtime_error("Short read on persisted tip state payload: " +
-                             path.string());
-  }
+  file.readExact(payload.data(), payloadSize);
+  file.close();
   if (crypto::sha256(payload) != expectedSha) {
     throw std::runtime_error("Persisted tip state SHA-256 checksum mismatch in " +
                              path.string());
@@ -2588,7 +2660,7 @@ void PersistentChainStore::restoreAppendUndo(const std::filesystem::path &direct
     auto temporary = path;
     temporary += ".tmp";
     AtomicFile::removeDurable(temporary);
-    const auto slot = readTipStateSlot(path);
+    const auto slot = readTipStateSlot<BinaryFile>(path);
     if (slot.exists && slot.state.height > height) {
       AtomicFile::removeDurable(path);
     }
@@ -2628,10 +2700,12 @@ void PersistentChainStore::putTipStateLocked(const PersistedTipState &state,
   std::array<bool, 2> damaged{};
   for (std::size_t i = 0; i < 2; ++i) {
     try {
-      const auto slot = readTipStateSlot(slots[i]);
+      const auto slot = readTipStateSlot<BinaryFile>(slots[i]);
       if (slot.exists) {
         heights[i] = slot.state.height;
       }
+    } catch (const std::system_error &) {
+      throw;
     } catch (const std::runtime_error &) {
       if (!afterReplay ||
           !std::filesystem::is_regular_file(std::filesystem::symlink_status(slots[i]))) {
@@ -2676,11 +2750,8 @@ void PersistentChainStore::putTipStateLocked(const PersistedTipState &state,
   std::memcpy(header.data() + 32, payloadSha.data(), crypto::Hash256::SIZE);
 
   {
-    std::error_code removeErr;
-    std::filesystem::remove(tempPath, removeErr);
     BinaryFile tmp;
-    tmp.openOrCreate(tempPath);
-    tmp.truncate(0);
+    tmp.createTemporary(tempPath);
     tmp.seek(0);
     tmp.writeExact(header.data(), header.size());
     tmp.writeExact(payload.data(), payload.size());
@@ -2707,7 +2778,7 @@ PersistentChainStore::loadTipState(std::uint64_t height) const {
   const auto slots = tipStateSlotPaths(m_directory);
   std::optional<PersistedTipState> matched;
   for (const auto &path : slots) {
-    TipStateSlotRead slot = readTipStateSlot(path);
+    TipStateSlotRead slot = readTipStateSlot<BinaryFile>(path);
     if (slot.exists && slot.state.height == height) {
       matched = std::move(slot.state);
     }
@@ -2721,7 +2792,7 @@ PersistentChainStore::loadLatestTipState(std::uint64_t maxHeight) const {
   const auto slots = tipStateSlotPaths(m_directory);
   std::optional<PersistedTipState> best;
   for (const auto &path : slots) {
-    TipStateSlotRead slot = readTipStateSlot(path);
+    TipStateSlotRead slot = readTipStateSlot<BinaryFile>(path);
     if (!slot.exists || slot.state.height > maxHeight) {
       continue;
     }
@@ -2736,19 +2807,14 @@ void PersistentChainStore::truncateTipStatesAfterHeight(std::uint64_t height) {
   std::lock_guard<std::mutex> lock(m_mutex);
   const auto slots = tipStateSlotPaths(m_directory);
   for (const auto &path : slots) {
-    std::error_code tmpErr;
     auto temporary = path;
     temporary += ".tmp";
-    std::filesystem::remove(temporary, tmpErr);
-
-    std::error_code statusErr;
-    const auto status = std::filesystem::symlink_status(path, statusErr);
-    if (statusErr || !std::filesystem::exists(status)) {
-      continue;
-    }
+    AtomicFile::removeDurable(temporary);
     TipStateSlotRead slot;
     try {
-      slot = readTipStateSlot(path);
+      slot = readTipStateSlot<BinaryFile>(path);
+    } catch (const std::system_error &) {
+      throw;
     } catch (const std::runtime_error &) {
       // A corrupt slot has no trustworthy height. Keep it for explicit repair.
       continue;
@@ -2763,10 +2829,9 @@ void PersistentChainStore::clearTipState() {
   std::lock_guard<std::mutex> lock(m_mutex);
   const auto slots = tipStateSlotPaths(m_directory);
   for (const auto &path : slots) {
-    std::error_code ec;
     auto temporary = path;
     temporary += ".tmp";
-    std::filesystem::remove(temporary, ec);
+    AtomicFile::removeDurable(temporary);
     AtomicFile::removeDurable(path);
   }
 }

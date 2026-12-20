@@ -756,6 +756,115 @@ void testAppendUndoRepairsTornTablesAndCanBeRetried() {
   std::filesystem::remove_all(dir);
 }
 
+#ifdef _WIN32
+void testWindowsNativeTableDurabilityAndContention() {
+  using Store = storage::PersistentChainStore;
+  using storage::AtomicFile;
+  const auto dir = makeTempStoreDir("windows-native");
+  const auto data = dir / "blocks.dat";
+  const auto index = dir / "blocks.hidx";
+  const auto genesis = makeChainBlock(0, {}, 1700000000);
+  const auto first = makeChainBlock(1, genesis.hash(), 1700000001);
+  const auto second = makeChainBlock(2, first.hash(), 1700000002);
+  const auto third = makeChainBlock(3, second.hash(), 1700000003);
+  static HANDLE reader;
+  static std::filesystem::path busy;
+  static unsigned retries;
+  static unsigned releaseOn;
+  static unsigned dataBarriers;
+  static OVERLAPPED range{};
+  static bool locked;
+  const auto observe = [](std::string_view step, const auto &path) {
+    if (step == "store.sync" && path.filename() == "blocks.dat") ++dataBarriers;
+    if (step != "windows.retry" || path != busy || ++retries != releaseOn) return;
+    if (locked) {
+      const auto unlocked = ::UnlockFileEx(reader, 0, 1, 0, &range);
+      assert(unlocked);
+      locked = false;
+    }
+    ::CloseHandle(reader);
+    reader = INVALID_HANDLE_VALUE;
+  };
+  {
+    Store store(dir, false);
+    store.putBlock(genesis);
+    store.sync();
+
+    // Drop an incompatible reader during a bounded retry, without relying
+    // on the scheduling of an arbitrary timer or another thread.
+    busy = index;
+    reader = ::CreateFileW(index.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    assert(reader != INVALID_HANDLE_VALUE);
+    releaseOn = 2;
+    AtomicFile::setFaultHookForTesting(observe);
+    store.putBlock(first);
+    assert(retries == 2 && reader == INVALID_HANDLE_VALUE && !dataBarriers);
+
+    // A byte-range lock beyond EOF allows open but rejects the append.
+    // Only the failed WriteFile may be retried.
+    retries = 0;
+    busy = data;
+    reader = ::CreateFileW(data.c_str(), GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    assert(reader != INVALID_HANDLE_VALUE);
+    range.Offset = static_cast<DWORD>(std::filesystem::file_size(data));
+    locked = ::LockFileEx(reader, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                          0, 1, 0, &range) != FALSE;
+    assert(locked);
+    store.putBlock(second);
+    assert(!locked && retries == 2 && reader == INVALID_HANDLE_VALUE);
+    // The original writer stays open until its own FlushFileBuffers.
+    reader = ::CreateFileW(data.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    assert(reader == INVALID_HANDLE_VALUE && ::GetLastError() == ERROR_SHARING_VIOLATION);
+    store.sync();
+    assert(dataBarriers == 1 && store.storedBlockCount() == 3);
+
+    // A permanent sharing conflict exhausts the retry budget and must not
+    // remove the clean marker or alter the published height.
+    retries = 0;
+    releaseOn = 0;
+    reader = ::CreateFileW(data.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    assert(reader != INVALID_HANDLE_VALUE);
+    const auto expectNativeFailure = [&](int code) {
+      try {
+        store.putBlock(third);
+        assert(false);
+      } catch (const std::filesystem::filesystem_error &error) {
+        assert(error.path1() == busy && error.code().value() == code);
+      }
+      assert(store.storedBlockCount() == 3 && std::filesystem::exists(dir / "indices.clean"));
+    };
+    expectNativeFailure(ERROR_SHARING_VIOLATION);
+    assert(retries == 6);
+    ::CloseHandle(reader);
+
+    // A read-only attribute must fail immediately with the native error.
+    retries = 0;
+    const auto original = ::GetFileAttributesW(data.c_str());
+    const auto changed = ::SetFileAttributesW(data.c_str(), original | FILE_ATTRIBUTE_READONLY);
+    assert(changed);
+    expectNativeFailure(ERROR_ACCESS_DENIED);
+    const auto restored = ::SetFileAttributesW(data.c_str(), original);
+    assert(restored && !retries);
+    AtomicFile::setFaultHookForTesting(nullptr);
+  }
+  {
+    Store reopened(dir, true, Store::OpenMode::FULL_SCAN);
+    assert(reopened.storedBlockCount() == 3 && !reopened.loadBlockByHeight(3));
+    assert(reopened.loadBlockByHeight(1)->hash() == first.hash());
+    assert(reopened.findBlockHeightByHash(second.hash()) == 2);
+    reopened.putBlock(third);
+    reopened.sync();
+  }
+  assert(Store(dir).findBlockHeightByHash(third.hash()) == 3);
+  std::filesystem::remove_all(dir);
+}
+#endif
+
 void testPersistedTipStateSlotsRecoveryAndCorruption() {
   const auto dir = makeTempStoreDir("tipstate");
   auto makeState = [](std::uint64_t height) {
@@ -786,6 +895,16 @@ void testPersistedTipStateSlotsRecoveryAndCorruption() {
     assert(store.loadTipState(1).has_value());
     assert(store.loadLatestTipState()->height == 1);
 
+#ifdef _WIN32
+    // Failure to open a slot is not a damaged slot that replay can delete.
+    const auto held = dir / "tipstate.b";
+    const auto blocker = ::CreateFileW(held.c_str(), GENERIC_READ, 0, nullptr,
+                                       OPEN_EXISTING, 0, nullptr);
+    assert(blocker != INVALID_HANDLE_VALUE);
+    expectFailure([&] { store.repairTipStateAfterReplay(makeState(2)); });
+    ::CloseHandle(blocker);
+    assert(store.loadTipState(0) && store.loadTipState(1) && !store.loadTipState(2));
+#endif
     const auto undo = storage::PersistentChainStore::captureAppendUndo(dir, 1);
     // Writing height 2 replaces the older slot (0) and preserves committed 1.
     store.putTipState(makeState(2));
@@ -854,6 +973,9 @@ void testPersistedTipStateSlotsRecoveryAndCorruption() {
 } // namespace
 
 int main() {
+#ifdef _WIN32
+  testWindowsNativeTableDurabilityAndContention();
+#endif
   testBlocksHeightAndHashIndexWithResizeAndReopen();
   testBoundedCleanOpenAndFallback();
   testCorruptionDetection();

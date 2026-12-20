@@ -4,14 +4,18 @@
 #include "node/PersistentBlockStateSync.hpp"
 #include "node/V1ValidationContext.hpp"
 #include "storage/AtomicFile.hpp"
+#include "../storage/FileReplacement.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <fstream>
 #include <limits>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
+#include <utility>
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -109,32 +113,107 @@ std::optional<std::uintmax_t> localSize(const std::filesystem::path &path) {
   return std::filesystem::file_size(path);
 }
 
-void syncPath(const std::filesystem::path &path) {
+// Keep the same file open across prefix comparison, append and the flush.
+// The writer lock excludes another V1 process. Never truncate a conflicting
+// tail or replay a partially successful write from its original offset.
+class HistoryAppend {
+public:
+  explicit HistoryAppend(const std::filesystem::path &path) : m_path(path) {
 #ifdef _WIN32
-  const int fd = _wopen(path.c_str(), _O_BINARY | _O_RDWR | _O_NOINHERIT);
-  if (fd >= 0) {
-    const int result = _commit(fd);
-    if (_close(fd) == 0 && result == 0) {
-      return;
+    if (!storage::detail::retryWindowsIo([&] {
+          m_file = ::CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                  FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                  FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+          return m_file != INVALID_HANDLE_VALUE;
+        }, path)) {
+      fail("Cannot open V1 history");
     }
-  }
 #else
-  const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  if (fd >= 0) {
-    const int result = ::fsync(fd);
-    if (::close(fd) == 0 && result == 0) {
-      return;
+    m_file = ::open(path.c_str(), O_RDWR | O_APPEND | O_CLOEXEC | O_NOFOLLOW);
+    if (m_file < 0) fail("Cannot open V1 history");
+#endif
+  }
+  HistoryAppend(const HistoryAppend &) = delete;
+  HistoryAppend &operator=(const HistoryAppend &) = delete;
+  ~HistoryAppend() { close(); }
+
+  void seek(std::uintmax_t offset) {
+    if (offset > static_cast<std::uintmax_t>(std::numeric_limits<std::int64_t>::max())) {
+      throw std::invalid_argument("V1 history offset exceeds the file API");
+    }
+#ifdef _WIN32
+    LARGE_INTEGER distance{};
+    distance.QuadPart = static_cast<LONGLONG>(offset);
+    if (!::SetFilePointerEx(m_file, distance, nullptr, FILE_BEGIN)) {
+      fail("Cannot seek V1 history");
+    }
+#else
+    if (::lseek(m_file, static_cast<off_t>(offset), SEEK_SET) < 0) fail("Cannot seek V1 history");
+#endif
+  }
+
+  void transfer(char *data, std::size_t length, bool append) {
+    while (length) {
+#ifdef _WIN32
+      DWORD count = 0;
+      if (!storage::detail::retryWindowsIo([&] {
+            return append ? ::WriteFile(m_file, data, static_cast<DWORD>(length), &count, nullptr)
+                          : ::ReadFile(m_file, data, static_cast<DWORD>(length), &count, nullptr);
+          }, m_path)) {
+        fail("Cannot transfer V1 history bytes");
+      }
+#else
+      const auto count = append ? ::write(m_file, data, length) : ::read(m_file, data, length);
+      if (count < 0) {
+        if (errno == EINTR) continue;
+        fail("Cannot transfer V1 history bytes");
+      }
+#endif
+      if (count == 0) throw std::runtime_error("Short V1 history transfer");
+      data += count;
+      length -= static_cast<std::size_t>(count);
+      if (append) storage::AtomicFile::notifyFaultHookForTesting("v1.write", m_path);
     }
   }
+
+  void finish() {
+    storage::detail::flushFile(m_file, m_path);
+    storage::AtomicFile::notifyFaultHookForTesting("v1.sync", m_path);
+    if (!close()) fail("Cannot close V1 history");
+  }
+
+private:
+  [[noreturn]] void fail(const char *message) const {
+#ifdef _WIN32
+    const std::error_code error(static_cast<int>(::GetLastError()), std::system_category());
+#else
+    const std::error_code error(errno, std::generic_category());
 #endif
-  throw std::runtime_error("Cannot sync V1 storage");
-}
+    throw std::filesystem::filesystem_error(message, m_path, error);
+  }
+  bool close() noexcept {
+#ifdef _WIN32
+    return m_file == INVALID_HANDLE_VALUE ||
+           ::CloseHandle(std::exchange(m_file, INVALID_HANDLE_VALUE));
+#else
+    return m_file < 0 || ::close(std::exchange(m_file, -1)) == 0;
+#endif
+  }
+
+  const std::filesystem::path &m_path;
+#ifdef _WIN32
+  HANDLE m_file = INVALID_HANDLE_VALUE;
+#else
+  int m_file = -1;
+#endif
+};
 
 // Called under the exclusive directory lock only after verifying the entire
 // batch. A partial append must match byte for byte. Never truncate history.
 void finishAppend(const std::filesystem::path &path, std::istream &batch,
                   std::uintmax_t offset, std::uintmax_t length) {
-  const auto size = localSize(path).value_or(0);
+  const auto prior = localSize(path);
+  const auto size = prior.value_or(0);
   if (size < offset || size - offset > length || length == 0 ||
       length > std::numeric_limits<std::uintmax_t>::max() - offset) {
     throw std::invalid_argument("Inconsistent V1 append journal");
@@ -143,50 +222,45 @@ void finishAppend(const std::filesystem::path &path, std::istream &batch,
   const auto chunk = [&](std::uintmax_t bytes) {
     return static_cast<std::streamsize>(std::min<std::uintmax_t>(bytes, buffer.size()));
   };
+  // Publish even a first creation by a durable sibling rename. Until the
+  // journal is retired, a zero-length file is an interrupted first append.
+  if (!prior) storage::AtomicFile::writeTextFile(path, {});
+  HistoryAppend history(path);
+  if (localSize(path) != size) throw std::runtime_error("V1 history changed during recovery");
+  history.seek(offset);
   auto written = size - offset;
   if (written) {
-    std::ifstream history(path, std::ios::binary);
-    history.seekg(static_cast<std::streamoff>(offset));
     std::array<char, 32768> existing;
     for (auto left = written; left;) {
       const auto n = chunk(left);
-      if (!history.read(existing.data(), n) || !batch.read(buffer.data(), n) ||
+      history.transfer(existing.data(), static_cast<std::size_t>(n), false);
+      if (!batch.read(buffer.data(), n) ||
           !std::equal(buffer.begin(), buffer.begin() + n, existing.begin())) {
         throw std::invalid_argument("V1 history disagrees with pending batch");
       }
       left -= n;
     }
   }
-  if (written < length) {
-    std::ofstream history(path, std::ios::binary | std::ios::app);
-    while (written < length) {
-      const auto n = chunk(length - written);
-      if (!batch.read(buffer.data(), n) || !history.write(buffer.data(), n)) {
-        throw std::runtime_error("Failed to append V1 history");
-      }
-      written += n;
-    }
-    history.close();
-    if (!history || localSize(path) != offset + length) {
-      throw std::runtime_error("Incomplete V1 history append");
-    }
+  while (written < length) {
+    const auto n = chunk(length - written);
+    if (!batch.read(buffer.data(), n)) throw std::runtime_error("Incomplete V1 redo entry");
+    history.transfer(buffer.data(), static_cast<std::size_t>(n), true);
+    written += n;
   }
-  syncPath(path);
+  // Recovery may find all bytes present after a crash before the flush.
+  history.finish();
+  if (localSize(path) != offset + length) {
+    throw std::runtime_error("Incomplete V1 history append");
+  }
 #ifndef _WIN32
-  // A first append can create the history file.
-  if (!offset) {
-    syncPath(path.parent_path());
-  }
+  if (!offset) storage::AtomicFile::syncParent(path);
 #endif
 }
 
 void clearJournal(const std::filesystem::path &pending) {
-  if (!std::filesystem::remove(pending)) {
+  if (!storage::AtomicFile::removeDurable(pending)) {
     throw std::runtime_error("Cannot clear V1 append journal");
   }
-#ifndef _WIN32
-  syncPath(pending.parent_path());
-#endif
 }
 } // namespace
 
@@ -333,9 +407,6 @@ bool V1ValidationContext::commit(const std::vector<Bytes> &batch) {
         throw std::runtime_error("V1 history changed since replay");
       }
       storage::AtomicFile::writeTextFile(pending, journal);
-#ifdef _WIN32
-      syncPath(pending);
-#endif
       std::istringstream frames(std::move(journal));
       frames.seekg(kJournalHeaderBytes);
       finishAppend(path, frames, m_historyBytes, length);

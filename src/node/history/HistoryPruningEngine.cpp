@@ -87,9 +87,8 @@ bool isNumbered(const std::string &name, const std::string &prefix,
 std::vector<std::uint64_t>
 legacySnapshotHeights(const NodeDataDirectoryConfig &directory) {
   std::vector<std::uint64_t> heights;
-  std::error_code ec;
   const auto path = directory.fastSyncSnapshotsDirectoryPath();
-  if (!std::filesystem::is_directory(path, ec)) {
+  if (!std::filesystem::is_directory(path)) {
     return heights;
   }
   for (const auto &entry : std::filesystem::directory_iterator(path)) {
@@ -201,25 +200,11 @@ void removeTarget(const NodeDataDirectoryConfig &directory,
     throw std::runtime_error("Refusing to remove a non-allow-listed path.");
   }
   const std::filesystem::path path = directory.rootPath() / relative;
-  std::error_code ec;
-  const auto status = std::filesystem::symlink_status(path, ec);
-  if (ec || status.type() == std::filesystem::file_type::not_found) {
-    return;
-  }
-  if (status.type() != std::filesystem::file_type::regular) {
-    throw std::runtime_error("Pruning target is not a regular file: " +
-                             relative.generic_string());
-  }
-  std::filesystem::remove(path, ec);
-  if (ec) {
-    throw std::runtime_error("Failed to remove " + relative.generic_string() +
-                             ": " + ec.message());
-  }
+  storage::AtomicFile::removeDurable(path);
 }
 
 void commitManifest(const NodeDataDirectoryConfig &directory,
                     const PruningManifestV2 &manifest) {
-  std::filesystem::create_directories(directory.historyPruningDirectoryPath());
   storage::AtomicFile::writeTextFile(directory.historyPruningManifestPath(),
                                      manifest.toFileContents());
 }
@@ -333,9 +318,8 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
   }
   // Block bodies are removed only when every rule and the runtime allow it.
   if (plan.blockBodyPruningAllowed) {
-    std::error_code ec;
     for (const auto &entry :
-         std::filesystem::directory_iterator(directory.blocksDirectoryPath(), ec)) {
+         std::filesystem::directory_iterator(directory.blocksDirectoryPath())) {
       const std::string name = entry.path().filename().string();
       const std::size_t separator = name.find('_', 6);
       if (name.rfind("block_", 0) != 0 || separator == std::string::npos) {
@@ -572,8 +556,7 @@ bool HistoryPruningEngine::isAllowedTarget(const std::filesystem::path &relative
 std::optional<PruningManifestV2>
 HistoryPruningEngine::loadManifest(const NodeDataDirectoryConfig &directory) {
   const auto path = directory.historyPruningManifestPath();
-  std::error_code ec;
-  if (!std::filesystem::exists(path, ec)) {
+  if (!std::filesystem::exists(path)) {
     return std::nullopt;
   }
   return PruningManifestV2::fromFileContents(
@@ -594,23 +577,25 @@ PruningRecoveryResult
 HistoryPruningEngine::recover(const NodeDataDirectoryConfig &directory) {
   PruningRecoveryResult result;
   const std::filesystem::path journalPath = directory.pruningJournalPath();
-  std::error_code ec;
-  if (!std::filesystem::exists(journalPath, ec)) {
+  if (!std::filesystem::exists(journalPath)) {
     return result;
   }
+  // A sharing violation or other read error must leave valid recovery
+  // instructions in place. Only malformed bytes warrant quarantine.
+  const auto bytes = storage::AtomicFile::readTextFile(journalPath);
   PruningJournal journal;
   try {
-    journal = PruningJournal::fromFileContents(
-        storage::AtomicFile::readTextFile(journalPath));
+    journal = PruningJournal::fromFileContents(bytes);
   } catch (const std::exception &error) {
     // Never act on a journal we cannot fully trust: keep it for inspection.
     const auto quarantine =
         journalPath.parent_path() /
         ("journal.quarantined." +
-         std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
+         std::to_string(std::chrono::duration_cast<std::chrono::nanoseconds>(
                             std::chrono::system_clock::now().time_since_epoch())
                             .count()));
-    std::filesystem::rename(journalPath, quarantine, ec);
+    storage::AtomicFile::writeTextFile(quarantine, bytes);
+    storage::AtomicFile::removeDurable(journalPath);
     result.status = PruningRecoveryStatus::QUARANTINED;
     result.reason = std::string("pruning journal rejected: ") + error.what();
     utils::log(utils::LogLevel::ERROR, "HistoryPruningEngine")
@@ -622,11 +607,7 @@ HistoryPruningEngine::recover(const NodeDataDirectoryConfig &directory) {
     ++result.completedDeletes;
   }
   commitManifest(directory, journal.manifest);
-  std::filesystem::remove(journalPath, ec);
-  if (ec) {
-    throw std::runtime_error("Unable to remove completed pruning journal: " +
-                             ec.message());
-  }
+  storage::AtomicFile::removeDurable(journalPath);
   result.status = PruningRecoveryStatus::RECOVERED;
   result.reason = "rolled interrupted pruning run " + journal.planId.toHex() +
                   " forward";
@@ -678,7 +659,6 @@ PruningRunResult HistoryPruningEngine::run(const NodeDataDirectoryConfig &direct
     // PREPARE
     const PruningJournal journal{*planned.manifest.lastPlanId, planned.targets,
                                   planned.manifest};
-    std::filesystem::create_directories(directory.historyPruningDirectoryPath());
     storage::AtomicFile::writeTextFile(directory.pruningJournalPath(),
                                        journal.toFileContents());
     if (options.crashPoint == PruningCrashPoint::AFTER_PREPARE) {
@@ -698,8 +678,7 @@ PruningRunResult HistoryPruningEngine::run(const NodeDataDirectoryConfig &direct
     }
     // COMMIT
     commitManifest(directory, planned.manifest);
-    std::error_code ec;
-    std::filesystem::remove(directory.pruningJournalPath(), ec);
+    storage::AtomicFile::removeDurable(directory.pruningJournalPath());
     planned.result.status = PruningRunStatus::APPLIED;
     planned.result.reason = "removed " +
                             std::to_string(planned.targets.size()) +

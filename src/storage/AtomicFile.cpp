@@ -5,13 +5,14 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <fstream>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <system_error>
 
 #ifndef _WIN32
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -37,29 +38,37 @@ std::string monotonicSuffix() {
 }
 
 bool hasTemporaryWriteMarker(const std::filesystem::path &path) {
-  const std::string filename = path.filename().string();
-
-  return filename.find(TEMPORARY_WRITE_MARKER) != std::string::npos;
+  const auto filename = path.filename();
+  return filename.native().find(std::filesystem::path(TEMPORARY_WRITE_MARKER).native()) !=
+         std::filesystem::path::string_type::npos;
 }
 
 // Keep the descriptor used for writing open until the durability barrier.
 // Reopening by name leaves an interval where a replacement could be flushed.
 class DurableFile {
 public:
-  explicit DurableFile(const std::filesystem::path &path, bool create)
+  enum class Mode { Create, Barrier, Read };
+  explicit DurableFile(const std::filesystem::path &path, Mode mode)
       : m_path(path) {
+    const bool create = mode == Mode::Create;
 #ifdef _WIN32
-    m_handle = ::CreateFileW(path.c_str(), GENERIC_WRITE,
-                             create ? 0 : FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                             nullptr, create ? CREATE_NEW : OPEN_EXISTING,
-                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
-                             nullptr);
-    if (m_handle == INVALID_HANDLE_VALUE) {
-      fail("Cannot open file for durable publication");
+    const DWORD access = mode == Mode::Read ? GENERIC_READ : GENERIC_WRITE;
+    const DWORD share = create ? 0 : FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    const DWORD flags = create ? FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT
+                               : mode == Mode::Barrier ? FILE_FLAG_OPEN_REPARSE_POINT
+                                                       : FILE_ATTRIBUTE_NORMAL;
+    if (!detail::retryWindowsIo([&] {
+          m_handle = ::CreateFileW(path.c_str(), access, share, nullptr,
+                                   create ? CREATE_NEW : OPEN_EXISTING, flags, nullptr);
+          return m_handle != INVALID_HANDLE_VALUE;
+        }, path)) {
+      fail(mode == Mode::Read ? "Unable to open file for reading"
+                              : "Cannot open file for durable publication");
     }
 #else
-    m_fd = ::open(path.c_str(), create ? O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC
-                                      : O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0600);
+    const int flags = create ? O_WRONLY | O_CREAT | O_EXCL
+                             : mode == Mode::Barrier ? O_RDONLY | O_DIRECTORY : O_RDONLY;
+    m_fd = ::open(path.c_str(), flags | O_CLOEXEC, 0600);
     if (m_fd < 0) {
       fail("Cannot open file for durable publication");
     }
@@ -75,7 +84,9 @@ public:
       DWORD count = 0;
       const auto chunk = static_cast<DWORD>(std::min<std::size_t>(
           bytes.size(), std::numeric_limits<DWORD>::max()));
-      if (!::WriteFile(m_handle, bytes.data(), chunk, &count, nullptr)) {
+      if (!detail::retryWindowsIo([&] {
+            return ::WriteFile(m_handle, bytes.data(), chunk, &count, nullptr);
+          }, m_path)) {
         fail("Cannot write temporary file");
       }
 #else
@@ -94,14 +105,55 @@ public:
     }
   }
 
+  // Read the size and bytes from one opened version. In particular, no
+  // intermediate std::string may contain a sensitive file's contents.
+  template <typename Buffer> Buffer read() {
+#ifdef _WIN32
+    LARGE_INTEGER size{};
+    if (!::GetFileSizeEx(m_handle, &size)) fail("Cannot determine file size");
+    const auto length = size.QuadPart;
+#else
+    struct stat info{};
+    if (::fstat(m_fd, &info) != 0) fail("Cannot determine file size");
+    if (!S_ISREG(info.st_mode)) throw std::runtime_error("Expected a regular file");
+    const auto length = info.st_size;
+#endif
+    if (length < 0 || static_cast<std::uintmax_t>(length) >
+                          std::numeric_limits<std::size_t>::max()) {
+      throw std::runtime_error("Invalid file size");
+    }
+    Buffer data;
+    data.resize(static_cast<std::size_t>(length));
+    for (std::size_t offset = 0; offset < data.size();) {
+      const auto remaining = data.size() - offset;
+#ifdef _WIN32
+      const auto chunk = static_cast<DWORD>(std::min<std::size_t>(
+          remaining, std::numeric_limits<DWORD>::max()));
+      DWORD count = 0;
+      if (!detail::retryWindowsIo([&] {
+            return ::ReadFile(m_handle, data.data() + offset, chunk, &count, nullptr);
+          }, m_path)) {
+        fail("Cannot read file");
+      }
+#else
+      const auto count = ::read(m_fd, data.data() + offset, remaining);
+      if (count < 0) {
+        if (errno == EINTR) continue;
+        fail("Cannot read file");
+      }
+#endif
+      if (count == 0) throw std::runtime_error("Unexpected end of file");
+      offset += static_cast<std::size_t>(count);
+    }
+    return data;
+  }
+
   void syncAndClose() {
 #ifdef _WIN32
-    if (!::FlushFileBuffers(m_handle)) {
+    detail::flushFile(m_handle, m_path);
 #else
-    if (::fsync(m_fd) != 0) {
+    detail::flushFile(m_fd, m_path);
 #endif
-      fail("Cannot sync file");
-    }
     if (!close()) {
       fail("Cannot close file after sync");
     }
@@ -139,7 +191,7 @@ private:
 void syncRename(const std::filesystem::path &path) {
 #ifndef _WIN32
   const auto parent = path.has_parent_path() ? path.parent_path() : std::filesystem::path(".");
-  DurableFile(parent, false).syncAndClose();
+  DurableFile(parent, DurableFile::Mode::Barrier).syncAndClose();
 #endif
   // Windows replacements use MoveFileExW with MOVEFILE_WRITE_THROUGH.
   AtomicFile::notifyFaultHookForTesting("atomic.sync-parent", path);
@@ -176,7 +228,7 @@ void AtomicFile::syncParent(const std::filesystem::path &path) {
   // Win32 has no portable directory fsync. After a write-through rename,
   // retrying the barrier also flushes the file currently owning the name.
   if (std::filesystem::exists(path)) {
-    DurableFile(path, false).syncAndClose();
+    DurableFile(path, DurableFile::Mode::Barrier).syncAndClose();
   }
 #endif
   syncRename(path);
@@ -191,12 +243,27 @@ bool AtomicFile::removeDurable(const std::filesystem::path &path) {
     throw std::runtime_error("Refusing to remove a non-regular file: " + path.string());
   }
 #ifdef _WIN32
+  // A read-only file can sometimes be renamed even though DeleteFileW
+  // would fail afterwards. Refuse it before changing the published name.
+  const DWORD attributes = ::GetFileAttributesW(path.c_str());
+  if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_READONLY)) {
+    const auto code = attributes == INVALID_FILE_ATTRIBUTES ? ::GetLastError()
+                                                            : ERROR_ACCESS_DENIED;
+    throw std::filesystem::filesystem_error(
+        "Cannot retire file", path, {static_cast<int>(code), std::system_category()});
+  }
   // A write-through rename retires the published name before deletion.
   // Interruption here can leave only a disposable temporary file.
   const auto retired = makeTemporaryPath(path);
-  detail::replaceFile(path, retired);
+  detail::replaceFile(path, retired, true);
   notifyFaultHookForTesting("atomic.retire", path);
-  std::filesystem::remove(retired);
+  if (!detail::retryWindowsIo([&] { return ::DeleteFileW(retired.c_str()); },
+                              retired, true)) {
+    const std::error_code error(static_cast<int>(::GetLastError()), std::system_category());
+    if (error.value() != ERROR_FILE_NOT_FOUND) {
+      throw std::filesystem::filesystem_error("Cannot remove retired file", retired, error);
+    }
+  }
 #else
   std::filesystem::remove(path);
 #endif
@@ -214,7 +281,7 @@ void AtomicFile::writeTextFile(const std::filesystem::path &path,
   const auto temporaryPath = makeTemporaryPath(path);
   bool created = false;
   try {
-    DurableFile output(temporaryPath, true);
+    DurableFile output(temporaryPath, DurableFile::Mode::Create);
     created = true;
     output.write(contents);
     notifyFaultHookForTesting("atomic.write", path);
@@ -234,71 +301,18 @@ void AtomicFile::writeTextFile(const std::filesystem::path &path,
 }
 
 std::string AtomicFile::readTextFile(const std::filesystem::path &path) {
-  std::ifstream input(path, std::ios::in | std::ios::binary);
-
-  if (!input) {
-    throw std::runtime_error("Unable to open file for reading: " +
-                             path.string());
-  }
-
-  input.seekg(0, std::ios::end);
-  const std::streampos end = input.tellg();
-
-  if (end < 0) {
-    throw std::runtime_error("Unable to determine file size: " + path.string());
-  }
-
-  std::string contents;
-  contents.resize(static_cast<std::size_t>(end));
-
-  input.seekg(0, std::ios::beg);
-
-  if (!contents.empty()) {
-    input.read(contents.data(), static_cast<std::streamsize>(contents.size()));
-
-    if (input.gcount() != static_cast<std::streamsize>(contents.size())) {
-      throw std::runtime_error("Unable to read complete file: " +
-                               path.string());
-    }
-  }
-
-  return contents;
+#ifdef _WIN32
+  std::shared_lock lock(detail::publicationGate(path));
+#endif
+  return DurableFile(path, DurableFile::Mode::Read).read<std::string>();
 }
 
 crypto::SecureBuffer
 AtomicFile::readSensitiveFile(const std::filesystem::path &path) {
-  std::ifstream input;
-  // Unbuffered: the bytes go straight from the OS into secure memory.
-  input.rdbuf()->pubsetbuf(nullptr, 0);
-  input.open(path, std::ios::in | std::ios::binary);
-
-  if (!input) {
-    throw std::runtime_error("Unable to open file for reading: " +
-                             path.string());
-  }
-
-  input.seekg(0, std::ios::end);
-  const std::streampos end = input.tellg();
-
-  if (end < 0) {
-    throw std::runtime_error("Unable to determine file size: " + path.string());
-  }
-
-  crypto::SecureBuffer contents(static_cast<std::size_t>(end));
-
-  input.seekg(0, std::ios::beg);
-
-  if (!contents.empty()) {
-    input.read(reinterpret_cast<char *>(contents.data()),
-               static_cast<std::streamsize>(contents.size()));
-
-    if (input.gcount() != static_cast<std::streamsize>(contents.size())) {
-      throw std::runtime_error("Unable to read complete file: " +
-                               path.string());
-    }
-  }
-
-  return contents;
+#ifdef _WIN32
+  std::shared_lock lock(detail::publicationGate(path));
+#endif
+  return DurableFile(path, DurableFile::Mode::Read).read<crypto::SecureBuffer>();
 }
 
 bool AtomicFile::isTemporaryWriteFile(const std::filesystem::path &path) {

@@ -132,13 +132,47 @@ before restarting a halted signer. Never delete a journal to force startup.
 A legacy V1 pending journal uses its original compatibility reader. New
 publications always use V2.
 
-[AtomicFile](../../src/storage/AtomicFile.cpp) synchronizes file contents before
-replacement. POSIX also synchronizes the parent directory. Windows uses
-`FlushFileBuffers` and write-through renames with bounded retries for sharing
-errors. A write-through rename retires a name before deletion on Windows.
-[Crash tests](../../tests/node/FinalizationCrashTests.cpp) terminate a child
-process at the observed write, flush, replacement and deletion boundaries.
-Physical power loss and device write-cache behavior require separate testing.
+### Durable file replacement
+
+[AtomicFile](../../src/storage/AtomicFile.cpp) writes an exclusively created
+temporary file in the destination directory. The writing handle stays open
+through the flush. A failed write, flush or close prevents publication.
+[Chain tables](../../src/storage/PersistentChainStore.cpp) keep their dirty
+handles until the batch barrier. The separate [V1 history stream](../../src/node/V1ArtifactStream.cpp)
+checks any existing append prefix, appends only the missing bytes and
+flushes that handle before retiring its redo journal.
+
+| Operation | Windows | Linux and macOS |
+| --- | --- | --- |
+| Flush a regular file | [FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers) on the writing handle | `fsync` on the writing descriptor |
+| Replace an existing name | [MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw) with `MOVEFILE_REPLACE_EXISTING` and `MOVEFILE_WRITE_THROUGH` within one directory | Rename within one directory, then synchronize the parent directory |
+| Retire a journal | Write-through rename to a fresh temporary name, then delete the retired file | Unlink and synchronize the parent directory |
+
+No path removes an existing destination to make a replacement succeed.
+A process interrupted during retirement on Windows can leave a disposable
+temporary file. The published name determines whether recovery is pending.
+
+An open destination on Windows can cause either a sharing error or
+`ERROR_ACCESS_DENIED`. The latter also occurs for read-only files. Readers
+use [delete sharing](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
+and coordinate with rename attempts within one process. This coordination
+is independent of the exclusive history lock. The [retry policy](../../src/storage/FileReplacement.hpp)
+retries sharing and byte-range lock failures. For an ambiguous access denial
+during replacement it checks the file type, attributes and delete access
+without modifying the file. A reader may already have closed by then.
+A read-only destination or denied delete permission fails immediately.
+
+Each failed operation can wait 2, 4, 8, 16, 32 and 64 ms before retrying.
+This bounds scheduled backoff to 126 ms per call, excluding operating
+system I/O and scheduling time. Exhaustion returns the native error and
+paths. A read failure cannot justify replacing a damaged state slot or
+quarantining an unreadable pruning journal.
+
+Windows has no portable equivalent of POSIX directory `fsync`. The
+[recovery tests](../getting-started/testing.md#storage-durability-checks)
+check complete old or new versions after process interruption. Device
+write caches, controller firmware and power failure require separate
+validation for each supported filesystem.
 
 ## What restart checks
 

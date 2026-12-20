@@ -3,10 +3,8 @@
 #include "serialization/KeyValueFileCodec.hpp"
 #include "storage/AtomicFile.hpp"
 
-#include <fstream>
 #include <limits>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -32,18 +30,6 @@ const std::set<std::string> kAllowedFields = {
     "burnRecordCount",
     "policyVersion"
 };
-
-std::string readFile(const std::filesystem::path& path) {
-    std::ifstream file(path);
-    if (!file.is_open()) {
-        throw std::runtime_error(
-            "EpochMonetaryReportStore: cannot open file: " + path.string()
-        );
-    }
-    std::ostringstream oss;
-    oss << file.rdbuf();
-    return oss.str();
-}
 
 void writeFile(const std::filesystem::path& path, const std::string& contents) {
     storage::AtomicFile::writeTextFile(path, contents);
@@ -270,7 +256,7 @@ economics::EpochMonetaryReport EpochMonetaryReportStore::read(
     const std::filesystem::path& filePath,
     const economics::MonetaryPolicy& policy
 ) {
-    return decode(readFile(filePath), policy);
+    return decode(storage::AtomicFile::readTextFile(filePath), policy);
 }
 
 } // namespace nodo::node

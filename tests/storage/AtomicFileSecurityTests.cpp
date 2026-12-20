@@ -1,13 +1,15 @@
 #include "storage/AtomicFile.hpp"
 
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <filesystem>
+#include <latch>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 #ifdef _WIN32
-#include <thread>
 #include <windows.h>
 #endif
 
@@ -69,17 +71,130 @@ void testReplacementWithAnOpenReader() {
   assert(refused && AtomicFile::readTextFile(file) == "published");
   assert(AtomicFile::listTemporaryWriteFiles(root).empty());
 
-  std::jthread reader([handle = openReader()] {
-    std::this_thread::sleep_for(std::chrono::milliseconds(15));
-    ::CloseHandle(handle);
-  });
   AtomicFile::writeTextFile(file, "next");
-  reader.join();
   assert(AtomicFile::readTextFile(file) == "next");
   assert(AtomicFile::listTemporaryWriteFiles(root).empty());
   std::filesystem::remove_all(root);
 }
+
+void testWindowsSharingAndRangeLocks() {
+  using nodo::storage::AtomicFile;
+  const auto root = tempRoot();
+  const auto file = root / L"round-\u03b2.nodo";
+  const std::string payload("abc\0def", 7);
+  AtomicFile::writeTextFile(file, payload);
+  static HANDLE blocker;
+  static unsigned retries;
+  const auto release = [](std::string_view step, const std::filesystem::path &) {
+    if (step != "windows.retry") return;
+    ++retries;
+    if (blocker != INVALID_HANDLE_VALUE) {
+      const auto closed = ::CloseHandle(blocker);
+      assert(closed);
+      blocker = INVALID_HANDLE_VALUE;
+    }
+  };
+  for (int scenario = 0; scenario != 4; ++scenario) {
+    retries = 0;
+    const bool range = scenario == 1;
+    blocker = ::CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE,
+                            range ? FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE : 0,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    assert(blocker != INVALID_HANDLE_VALUE);
+    OVERLAPPED overlap{};
+    if (range) {
+      const auto locked = ::LockFileEx(blocker, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                                       0, 1, 0, &overlap);
+      assert(locked);
+    }
+    AtomicFile::setFaultHookForTesting(release);
+    if (scenario == 0) {
+      const auto data = AtomicFile::readTextFile(file);
+      assert(data == payload);
+    } else if (range) {
+      const auto data = AtomicFile::readSensitiveFile(file);
+      assert(data.view() == payload);
+    } else if (scenario == 2) {
+      AtomicFile::syncParent(file);
+    } else {
+      const bool removed = AtomicFile::removeDurable(file);
+      assert(removed && !std::filesystem::exists(file));
+    }
+    AtomicFile::setFaultHookForTesting(nullptr);
+    assert(retries == 1 && blocker == INVALID_HANDLE_VALUE);
+  }
+  assert(AtomicFile::listTemporaryWriteFiles(root).empty());
+  std::filesystem::remove_all(root);
+}
+
+void testPermanentErrorsAreReported() {
+  using nodo::storage::AtomicFile;
+  const auto root = tempRoot();
+  const auto file = root / "metadata";
+  AtomicFile::writeTextFile(file, "published");
+  const auto attributes = ::GetFileAttributesW(file.c_str());
+  const auto set = ::SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_READONLY);
+  assert(set);
+  static unsigned retries;
+  AtomicFile::setFaultHookForTesting([](std::string_view step, const auto &) {
+    if (step == "windows.retry") ++retries;
+  });
+  bool refused = false;
+  try {
+    AtomicFile::writeTextFile(file, "not authorized");
+  } catch (const std::filesystem::filesystem_error &error) {
+    refused = error.code() == std::error_code(ERROR_ACCESS_DENIED, std::system_category()) &&
+              error.path2() == file;
+  }
+  bool kept = false;
+  try {
+    AtomicFile::removeDurable(file);
+  } catch (const std::filesystem::filesystem_error &error) {
+    kept = error.code().value() == ERROR_ACCESS_DENIED && error.path1() == file;
+  }
+  AtomicFile::setFaultHookForTesting(nullptr);
+  const auto restored = ::SetFileAttributesW(file.c_str(), attributes);
+  assert(refused && kept && restored && retries == 0);
+  assert(AtomicFile::readTextFile(file) == "published");
+  assert(AtomicFile::listTemporaryWriteFiles(root).empty());
+  std::filesystem::remove_all(root);
+}
 #endif
+
+void testConcurrentReplacement() {
+  using nodo::storage::AtomicFile;
+  const auto root = tempRoot();
+  const auto file = root / "published";
+  const std::string first(128 * 1024, 'a');
+  const std::string second(96 * 1024, 'b');
+  AtomicFile::writeTextFile(file, first);
+
+  std::atomic<bool> failed{false};
+  std::latch started{2};
+  const auto read = [&](std::stop_token stop) {
+    started.count_down();
+    while (!stop.stop_requested()) {
+      try {
+        const auto bytes = AtomicFile::readTextFile(file);
+        if (bytes != first && bytes != second) failed = true;
+      } catch (...) {
+        failed = true;
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::microseconds(110));
+    }
+  };
+  {
+    std::jthread one(read), two(read);
+    started.wait();
+    for (unsigned i = 0; i < 200; ++i) {
+      AtomicFile::writeTextFile(file, i % 2 ? first : second);
+    }
+  }
+  assert(!failed && AtomicFile::readTextFile(file) == first);
+  assert(AtomicFile::listTemporaryWriteFiles(root).empty());
+  std::filesystem::remove_all(root);
+}
 
 void testPublicationFailureBoundaries() {
   using nodo::storage::AtomicFile;
@@ -183,7 +298,10 @@ void testRemoveTemporaryWriteFiles() {
 int main() {
 #ifdef _WIN32
   testReplacementWithAnOpenReader();
+  testWindowsSharingAndRangeLocks();
+  testPermanentErrorsAreReported();
 #endif
+  testConcurrentReplacement();
   testPublicationFailureBoundaries();
   testNewFileCreated();
   testOverwriteReplacesContent();

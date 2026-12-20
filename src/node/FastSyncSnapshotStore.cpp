@@ -60,7 +60,6 @@ bool FastSyncSnapshotStore::save(const FastSyncSnapshot &snapshot) const {
     return false;
   }
   try {
-    std::filesystem::create_directories(m_directoryPath);
     // digest || object: the digest detects a damaged file.
     auto bytes = snapshot.encode();
     bytes.insert(0, crypto::taggedHash("SNAPSHOT", bytes).toBytes());
@@ -98,8 +97,7 @@ void FastSyncSnapshotStore::pruneSupersededSnapshots(
       *std::max_element(heights.begin(), heights.end());
   for (const std::uint64_t height : heights) {
     if (height != keptHeight && height != newest) {
-      std::error_code ec;
-      std::filesystem::remove(snapshotPath(height), ec);
+      storage::AtomicFile::removeDurable(snapshotPath(height));
     }
   }
 }

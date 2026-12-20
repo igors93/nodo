@@ -5,6 +5,7 @@
 #include "node/V1ValidationContext.hpp"
 #include "node/consensus/BlockProductionPhase.hpp"
 #include "node/consensus/BlockVotingPhase.hpp"
+#include "storage/AtomicFile.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -16,6 +17,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -242,6 +244,46 @@ void checkColdHistory(const Chain &chain, const Fixture &fixture,
           "Cold queries must not grow the resident header window.");
 }
 
+void checkInterruptedAppend(const Fixture &fixture, const std::vector<Bytes> &history,
+                            const fs::path &directory) {
+  using nodo::storage::AtomicFile;
+  const auto path = directory / "history.v1";
+  const auto journal = directory / "history.v1.pending";
+  const std::vector<Bytes> batch{history.at(0), history.at(1)};
+  static std::string_view stop;
+  const auto interrupt = [](std::string_view event, const fs::path &) {
+    if (event == stop) throw std::runtime_error("Interrupted V1 append");
+  };
+  for (const auto step : {"v1.write", "v1.sync", "atomic.remove"}) {
+    {
+      auto writer = fixture.start();
+      Store::reload(writer, directory);
+      stop = step;
+      AtomicFile::setFaultHookForTesting(interrupt);
+      const bool committed = writer.sync(batch);
+      AtomicFile::setFaultHookForTesting(nullptr);
+      require(!committed && writer.finalizedHeight() == 0 && !writer.sync(batch),
+              "Uncertain V1 writer must wait for a fresh replay.");
+    }
+    const auto complete = AtomicFile::readTextFile(path);
+    require(complete.size() == 8 + batch[0].size() + batch[1].size() &&
+                fs::exists(journal) == (stop != "atomic.remove"),
+            "V1 failure occurred outside the intended publication boundary.");
+    if (stop == "v1.write") {
+      // Leave a partial frame to check that only the missing suffix is appended.
+      fs::resize_file(path, complete.size() - 1);
+    }
+    for (int restart = 0; restart < 2; ++restart) {
+      auto replay = fixture.start();
+      Store::reload(replay, directory);
+      require(replay.finalizedHeight() == 2 && !fs::exists(journal) &&
+                  AtomicFile::readTextFile(path) == complete,
+              "V1 restart did not recover the exact batch once.");
+    }
+    fs::remove(path);
+  }
+}
+
 void checkActivation() {
   const Fixture fixture;
   auto chain = fixture.start();
@@ -303,6 +345,7 @@ void checkActivation() {
   const auto directory = fs::temp_directory_path() /
                          ("nodo-v1-activation-" + std::to_string(nonce));
   require(fs::create_directory(directory), "fresh activation directory");
+  checkInterruptedAppend(fixture, history, directory);
   {
     auto imported = fixture.start();
     Store::reload(imported, directory);

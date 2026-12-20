@@ -271,19 +271,12 @@ SlashingEvidenceStore::loadAllProposerEquivocation() const {
 }
 
 bool SlashingEvidenceStore::erase(const crypto::Hash256& evidenceId) {
-  std::error_code existsError;
-  const std::filesystem::path path = pathForEvidenceId(evidenceId);
-  const bool exists = std::filesystem::exists(path, existsError);
-  if (existsError) {
+  try {
+    AtomicFile::removeDurable(pathForEvidenceId(evidenceId));
+    return true;
+  } catch (const std::exception &) {
     return false;
   }
-  if (!exists) {
-    return true;
-  }
-
-  std::error_code removeError;
-  const bool removed = std::filesystem::remove(path, removeError);
-  return removed && !removeError;
 }
 
 std::size_t SlashingEvidenceStore::count() const {

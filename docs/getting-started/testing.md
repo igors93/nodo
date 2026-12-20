@@ -59,6 +59,32 @@ expression. For an individual test executable configure with
 `-DNODO_TESTS_GROUPED=OFF`. The [testing strategy](../development/testing-strategy.md)
 explains the default runners and CI subsets.
 
+## Storage durability checks
+
+Run the same compiled tests on Windows, Linux and macOS. Select the
+build directory used by that platform and keep the verbose test output.
+
+```bash
+ctest --test-dir build/cmake --no-tests=error --output-on-failure -V -R '^(storage_(AtomicFileSecurity|PersistentChainStore)|node_(FinalizationCrash|V1Activation|history_Pruning))Tests$'
+```
+
+[FinalizationCrashTests](../../tests/node/FinalizationCrashTests.cpp)
+records the operations of a successful commit and terminates a child at
+each observed boundary. Every child must reach the requested operation
+and filename. The counts for single blocks and batches can differ across
+platforms. Both authenticated reload and full replay must identify the
+same manifest, block, state root, QC, indices, vote slots and pending
+transactions. On Windows the test also exercises a released and a held
+manifest reader, a read-only manifest and a journal held after publication.
+
+The [native CI jobs](../../.github/workflows/ci.yml) archive CTest logs and
+JUnit results. Compare the same revision across the three operating systems.
+Record the filesystem, cache settings and storage device for separate
+power-interruption tests on disposable installations. After each interruption,
+use the [recovery procedure](../architecture/storage-and-reload.md#finalized-block-persistence)
+and compare the recovered version against both reference versions.
+Process termination alone leaves the operating system's cache intact.
+
 ## Documentation checks
 
 Run the documentation checks separately from CTest. The link check needs only the

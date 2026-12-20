@@ -39,8 +39,8 @@ using storage::AtomicFile;
 using test::require;
 using Directory = NodeDataDirectoryConfig;
 constexpr std::int64_t start = 1910000000;
-constexpr int killed = 92;
 #ifdef _WIN32
+constexpr int killed = 92;
 constexpr wchar_t child[] = L"NodoCrashProbe node_FinalizationCrashTests";
 #endif
 
@@ -94,17 +94,28 @@ struct Fixture {
 
 std::vector<std::string> events;
 std::size_t stop = 0;
+std::string expectedCut;
 
 void observe(std::string_view step, const fs::path &path) {
-  events.push_back(std::string(step) + " " + path.filename().string());
+  // Contention depends on the other processes running during a probe. A
+  // failed sharing attempt does not write anything or advance publication.
+  if (step == "windows.retry") return;
+  // Paths differ between the reference and the isolated child. Compare
+  // logical filenames, ignoring only generated temporary-file suffixes.
+  auto name = path.filename().string();
+  if (const auto suffix = name.rfind(".tmp."); suffix != std::string::npos) {
+    name.resize(suffix + 4);
+  }
+  events.push_back(std::string(step) + " " + name);
   if (stop != events.size()) return;
+  if (events.back() != expectedCut) std::_Exit(3);
   // No C++ unwinding, file closes, user-space flushes or lock release.
 #ifdef _WIN32
-  ::TerminateProcess(::GetCurrentProcess(), killed);
+  if (!::TerminateProcess(::GetCurrentProcess(), killed)) std::_Exit(2);
 #else
   ::kill(::getpid(), SIGKILL);
 #endif
-  std::_Exit(killed);
+  std::_Exit(2);
 }
 
 void append(const Directory &dir, unsigned count, std::size_t step) {
@@ -143,8 +154,10 @@ void append(const Directory &dir, unsigned count, std::size_t step) {
 int childRun() {
   unsigned count = 0;
   std::size_t step = 0;
-  std::ifstream("plan") >> count >> step;
-  require((count == 1 || count == 2) && step, "Missing crash plan");
+  std::ifstream plan("plan");
+  require((plan >> count >> step >> std::ws) && std::getline(plan, expectedCut) &&
+              (count == 1 || count == 2) && step && !expectedCut.empty(),
+          "Missing crash plan");
   append(Directory(fs::current_path() / "data"), count, step);
   return 1;
 }
@@ -370,6 +383,129 @@ void testError(Fault fault) {
           "Fault recovery or idempotent retry diverged: " + audit.reason());
 }
 
+#ifdef _WIN32
+enum class Obstacle { transientReader, heldReader, readOnly, heldJournal };
+
+// Interfere immediately before replacing the manifest. Holding a handle
+// without FILE_SHARE_DELETE still allows the node to read the visible tip.
+class PublicationBlocker {
+public:
+  PublicationBlocker(const Directory &dir, Obstacle obstacle)
+      : manifest(dir.manifestPath()), kind(obstacle),
+        target(kind == Obstacle::heldJournal ? FinalizedBlockStore::commitJournalPath(dir)
+                                             : manifest) {
+    current = this;
+    AtomicFile::setFaultHookForTesting(observePublication);
+  }
+  ~PublicationBlocker() {
+    AtomicFile::setFaultHookForTesting(nullptr);
+    current = nullptr;
+    releaseReader();
+    if (armed && kind == Obstacle::readOnly) ::SetFileAttributesW(target.c_str(), previous);
+  }
+  PublicationBlocker(const PublicationBlocker &) = delete;
+  PublicationBlocker &operator=(const PublicationBlocker &) = delete;
+
+  bool armed = false;
+  unsigned retries = 0;
+
+private:
+  void releaseReader() {
+    if (handle != INVALID_HANDLE_VALUE) {
+      ::CloseHandle(handle);
+      handle = INVALID_HANDLE_VALUE;
+    }
+  }
+
+  static void observePublication(std::string_view step, const fs::path &path) {
+    auto &gate = *current;
+    if (step == "windows.retry" && gate.armed && path == gate.target) {
+      ++gate.retries;
+      // Release at a real failed attempt, independent of scheduler timing.
+      if (gate.kind == Obstacle::transientReader) gate.releaseReader();
+    }
+    if (step != "atomic.sync" || path != gate.manifest || gate.armed) return;
+    if (gate.kind == Obstacle::readOnly) {
+      gate.previous = ::GetFileAttributesW(path.c_str());
+      gate.armed = gate.previous != INVALID_FILE_ATTRIBUTES &&
+                   ::SetFileAttributesW(path.c_str(), gate.previous | FILE_ATTRIBUTE_READONLY);
+    } else {
+      gate.handle = ::CreateFileW(gate.target.c_str(), GENERIC_READ,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      gate.armed = gate.handle != INVALID_HANDLE_VALUE;
+    }
+    require(gate.armed, "Unable to obstruct publication");
+  }
+
+  static inline PublicationBlocker *current = nullptr;
+  const fs::path manifest;
+  const Obstacle kind;
+  const fs::path target;
+  HANDLE handle = INVALID_HANDLE_VALUE;
+  DWORD previous = INVALID_FILE_ATTRIBUTES;
+};
+
+void testWindowsPublication() {
+  Scratch scratch;
+  const Fixture fixture;
+  const Directory original(scratch.root / "original");
+  const Directory complete(scratch.root / "complete");
+  fixture.initialize(original);
+  const crypto::Bls12381SignatureProvider provider;
+  const crypto::Signer signer(fixture.validator, provider);
+  const auto commit = [&](const Directory &dir, NodeRuntime &runtime) {
+    return RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
+        runtime, RuntimeBlockPipelineConfig(1, 1, 1, start + 20), signer, &dir);
+  };
+  fs::copy(original.rootPath(), complete.rootPath(), fs::copy_options::recursive);
+  auto control = fixture.load(complete).runtime();
+  require(commit(complete, control).finalized(), "Cannot create unlocked reference");
+  for (const auto kind : {Obstacle::transientReader, Obstacle::heldReader,
+                          Obstacle::readOnly, Obstacle::heldJournal}) {
+    const Directory dir(scratch.root / std::to_string(static_cast<int>(kind)));
+    fs::copy(original.rootPath(), dir.rootPath(), fs::copy_options::recursive);
+    auto live = fixture.load(dir).runtime();
+    const auto journal = FinalizedBlockStore::commitJournalPath(dir);
+    const bool pending = kind == Obstacle::heldJournal;
+    const bool published = pending || kind == Obstacle::transientReader;
+    {
+      PublicationBlocker gate(dir, kind);
+      const auto result = commit(dir, live);
+      const bool validRetries = kind == Obstacle::readOnly ? gate.retries == 0
+          : kind == Obstacle::transientReader ? gate.retries >= 1 && gate.retries <= 6
+                                              : gate.retries == 6;
+      require(gate.armed && validRetries,
+              "Incorrect Windows retry policy for case " + std::to_string(static_cast<int>(kind)) +
+                  " after " + std::to_string(gate.retries) + " retries: " + result.reason());
+      require(result.finalized() == published && result.maintenancePending() == pending &&
+                  result.recoveryRequired() == pending && live.isHalted() == pending &&
+                  fs::exists(journal) == pending && live.mempool().size() == (published ? 2u : 3u) &&
+                  live.blockchain().tipHash() == (published ? control.blockchain().tipHash()
+                      : NodeDataDirectory::loadManifest(original).manifest().latestBlockHash()),
+              "Blocked publication diverged from the durable tip: " + result.reason());
+      if (pending) {
+        require(!RuntimeStateLoader::loadFromDataDirectory(dir, fixture.genesis, fixture.peer).loaded()
+                    && fs::exists(journal),
+                "Restart ignored an unresolved journal");
+      }
+    }
+    if (!published) {
+      auto restarted = fixture.load(dir).runtime();
+      const auto slots = consensus::ConsensusRecoveryStore::load(dir.consensusRecoveryPath());
+      require(restarted.blockchain().tipHeight() == 1 && restarted.mempool().size() == 3 &&
+                  restarted.persistentChainStore()->storedFinalizationRecordCount() == 1 &&
+                  slots && slots->persistedPrecommit() &&
+                  slots->persistedPrecommit()->blockHash() == control.blockchain().tipHash(),
+              "Failed replacement lost the previous state or the signed vote");
+      require(commit(dir, restarted).finalized(), "Exact retry after releasing manifest failed");
+    }
+    check(dir, complete, 1);
+  }
+  std::cout << "Verified 4 Windows publication and recovery cases.\n";
+}
+#endif
+
 void suite(unsigned count) {
   Scratch scratch;
   const Directory original(scratch.root / "original");
@@ -388,7 +524,7 @@ void suite(unsigned count) {
     if (event == "atomic.rename " + data.manifestPath().filename().string()) published = true;
     if (event == "atomic.remove finalization.commit.pending") removed = true;
     try {
-      std::ofstream(cwd / "plan") << count << " " << step << "\n";
+      std::ofstream(cwd / "plan") << count << " " << step << " " << event << "\n";
       fs::copy(original.rootPath(), data.rootPath(), fs::copy_options::recursive);
       interrupt(cwd);
       check(data, published ? complete : original, count);
@@ -408,6 +544,7 @@ int main() {
   try {
 #ifdef _WIN32
     if (std::wstring_view(::GetCommandLineW()) == child) return childRun();
+    testWindowsPublication();
 #endif
     for (const auto fault : {Fault::prepare, Fault::table, Fault::cursor, Fault::rollback,
                              Fault::manifest, Fault::barrier, Fault::report, Fault::removal}) {

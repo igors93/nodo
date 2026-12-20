@@ -62,7 +62,7 @@ public:
   // Flush OS buffers and sync modified files to storage.
   void sync();
 
-  // Toggle per-write durable fsync/_commit (call sync() after bulk loads).
+  // Toggle per-write durability barriers (call sync() after bulk loads).
   void setDurableSync(bool enabled);
 
   // Flush and close all file handles cleanly.
@@ -179,7 +179,11 @@ public:
 private:
   struct BinaryFile {
     std::filesystem::path path;
+#ifdef _WIN32
+    void *handle = nullptr; // HANDLE without exposing Windows macros to callers.
+#else
     std::FILE *handle = nullptr;
+#endif
     bool dirty = false;
     PersistentChainStore *owner = nullptr;
 
@@ -190,7 +194,9 @@ private:
 
     void setPath(const std::filesystem::path &filePath);
     void openOrCreate(const std::filesystem::path &filePath);
-    void ensureOpen();
+    void createTemporary(const std::filesystem::path &filePath);
+    void ensureOpen(bool readOnly = false);
+    bool release() noexcept;
     void close();
     bool isOpen() const;
     std::uint64_t size() const;
@@ -203,10 +209,10 @@ private:
 
   struct ScopedClose {
     const PersistentChainStore *store;
-    ~ScopedClose();
+    ~ScopedClose() noexcept(false);
   };
 
-  void closeAllHandlesLocked() const;
+  void closeAllHandlesLocked(bool includeDirty = true) const;
 
   void openAllLocked(OpenMode mode);
   void openTablesLocked();

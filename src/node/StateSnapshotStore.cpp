@@ -160,9 +160,7 @@ bool StateSnapshotStore::exists() const {
 }
 
 void StateSnapshotStore::remove() {
-    if (std::filesystem::exists(m_path)) {
-        std::filesystem::remove(m_path);
-    }
+    storage::AtomicFile::removeDurable(m_path);
 }
 
 std::uint64_t StateSnapshotStore::snapshotHeight() const {
