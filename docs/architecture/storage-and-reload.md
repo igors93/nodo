@@ -13,7 +13,7 @@ The version identifiers answer different questions.
 | Identifier | Current meaning | Authoritative source |
 | --- | --- | --- |
 | Software release | CMake reads the repository version at configuration | [VERSION](../../VERSION), [CMakeLists.txt](../../CMakeLists.txt) |
-| Wire protocol | `nodo/0.14` for the runnable network profiles | [config::kProtocolVersion](../../include/config/ProtocolVersion.hpp) |
+| Wire protocol | `nodo/0.15` for the runnable network profiles | [config::kProtocolVersion](../../include/config/ProtocolVersion.hpp) |
 | Network profile storage label | `NODO_STORAGE_V3` is checked by startup when validating network parameters | [NetworkParameters.hpp](../../include/config/NetworkParameters.hpp), [RuntimeStartupService.cpp](../../src/node/RuntimeStartupService.cpp) |
 | Data directory schema | Both the current version and minimum supported version are **5** | [StorageSchemaVersion.cpp](../../src/storage/StorageSchemaVersion.cpp) |
 | Binary object profile | Runtime version `0`. Protocol V1 uses a separate version `1` | [Canonical serialization](../serialization/canonical-serialization.md) |
@@ -32,6 +32,12 @@ supports only directory `version=5`. The reader also requires
 `minimumCompatibleVersion=5`, the expected schema
 ID and an exact canonical round trip. Missing, malformed, unsupported and
 future schema files prevent manifest loading.
+
+The `nodo/0.14` and `nodo/0.15` profiles both use schema 5. A matching
+directory schema alone cannot authorize a change in fee rules. Startup
+checks the wire protocol in the manifest separately. Preserve old histories
+with the corresponding binary and initialize a fresh development directory
+for the metered profile.
 
 **There is no in-place directory upgrade.** Versions 1 and 2 predate the
 runtime binary profile. Version 3 used the previous proposal signature and
@@ -356,8 +362,11 @@ such as peer counts and pending transactions are local to the node.
 
 [PersistentMempoolStore](../../src/node/PersistentMempoolStore.cpp) reads
 the pending `.nodo` files separately, checks signatures and chain binding,
-then applies admission rules against the rebuilt accounts, effective fee
-and pending transactions. Invalid files or rejected transactions can fail
-reload. An absent mempool directory counts as empty. See
+then applies admission against the rebuilt accounts, historical flat fee
+and next price from the finalized parent. It stages the new queue before
+publishing it. Stale nonces, underpriced offers and dependent nonce suffixes
+can be dropped during repricing. A cleanup failure leaves those files for
+a later retry. Invalid files can still fail reload. An absent mempool
+directory counts as empty. See
 [Sync, pruning and snapshots](../development/sync-pruning-snapshots.md)
 for retention limits.

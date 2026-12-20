@@ -379,16 +379,18 @@ std::string ProposerEquivocationEvidence::encode() const {
 ProposerEquivocationEvidence ProposerEquivocationEvidence::decode(
     std::string_view bytes
 ) {
-    if (bytes.size() != kEncodedBytes) {
+    constexpr auto legacy = SignedProposalHeader::kHistoricalBytes;
+    if (bytes.size() != kEncodedBytes && bytes.size() != 16 + 2 * legacy) {
         throw std::invalid_argument("Invalid proposer-equivocation evidence length.");
     }
     auto reader = serialization::openObject(
         serialization::ObjectKind::PROPOSER_EQUIVOCATION_EVIDENCE, bytes,
         kEncodedBytes);
+    const auto width = bytes.size() == kEncodedBytes ? SignedProposalHeader::kEncodedBytes : legacy;
     auto first = SignedProposalHeader::decode(
-        reader.readRaw(SignedProposalHeader::kEncodedBytes));
+        reader.readRaw(width));
     auto second = SignedProposalHeader::decode(
-        reader.readRaw(SignedProposalHeader::kEncodedBytes));
+        reader.readRaw(width));
     const auto detectedAt = reader.readInt64();
     reader.requireFullyConsumed();
     if (!(first.header.blockId() < second.header.blockId())) {

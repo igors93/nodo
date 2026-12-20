@@ -4,6 +4,7 @@
 #include "config/NetworkParameters.hpp"
 #include "core/AccountStateView.hpp"
 #include "core/Block.hpp"
+#include "core/TransactionReceipt.hpp"
 #include "core/Blockchain.hpp"
 #include "core/StateTransitionPreviewContext.hpp"
 #include "core/ValidatorRegistry.hpp"
@@ -38,6 +39,8 @@ struct ProtocolReplayState {
     std::optional<crypto::Hash256> stateRoot;
     std::optional<crypto::Hash256> receiptsRoot;
     utils::Amount totalFee;
+    std::optional<core::BlockHeader> parentHeader;
+    std::vector<core::TransactionReceipt> receipts;
 };
 
 /*
@@ -151,10 +154,7 @@ public:
         std::int64_t minimumFeeRawUnits
     );
 
-    static core::DeterministicStateDomainTransition accountSettlementForReplay(
-        std::uint64_t blockHeight
-    );
-
+    // Historical fee split only. Current fees are burned in the domain executor.
     static core::AccountStateView settleFees(
         const core::AccountStateView& accounts,
         std::uint64_t blockHeight,

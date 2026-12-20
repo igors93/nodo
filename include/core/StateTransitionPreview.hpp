@@ -44,7 +44,8 @@ public:
         AccountStateView accountState,
         crypto::Hash256 stateRoot,
         std::vector<TransactionReceipt> receipts,
-        crypto::Hash256 receiptsRoot
+        crypto::Hash256 receiptsRoot,
+        BlockResources resources = {}
     );
 
     static StateTransitionPreviewResult rejected(
@@ -53,6 +54,7 @@ public:
         std::size_t processedTransactionCount
     );
 
+    const BlockResources& resources() const { return m_resources; }
     StateTransitionPreviewStatus status() const;
     const std::string& reason() const;
     bool accepted() const;
@@ -71,6 +73,7 @@ public:
     std::string serialize() const;
 
 private:
+    BlockResources m_resources{};
     StateTransitionPreviewStatus m_status;
     std::string m_reason;
     std::size_t m_processedTransactionCount;

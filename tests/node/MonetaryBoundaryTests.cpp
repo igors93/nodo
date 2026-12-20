@@ -37,7 +37,7 @@ template <class Operation> void rejects(Operation operation, const char *message
 
 void checkFeesAndRewards() {
   for (const auto fee : {Amount{}, one, Amount(9), Amount(10), maximum - one, maximum}) {
-    const auto split = FeeEconomics::buildFeeEconomicBalance(1, fee);
+    const auto split = FeeEconomics::buildFeeEconomicBalance(1, fee, false);
     const auto burn = FeeEconomics::buildFeeBurnRecord(split, maximum);
     const auto grants = RewardDistributionCalculator::buildForVoters(
         split.validatorRewardAmount(), {"third", "second", "first"}, 1);
@@ -61,7 +61,7 @@ void checkFeesAndRewards() {
                               FeeSplitPolicy::protocolDefault().digest(),
                               FeeEconomics::FEE_BALANCE_REASON).isValid(),
           "Overflowing fee sum accepted");
-  const auto split = FeeEconomics::buildFeeEconomicBalance(1, maximum);
+  const auto split = FeeEconomics::buildFeeEconomicBalance(1, maximum, false);
   rejects([&] { FeeEconomics::buildFeeBurnRecord(split, split.burnAmount() - one); },
           "Burn beyond available supply accepted");
 }

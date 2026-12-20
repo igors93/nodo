@@ -168,7 +168,8 @@ BlockValidationResult BlockStateTransitionValidator::validateCandidateBlock(
           : StateTransitionPreview::previewBlock(candidateBlock, context);
 
   if (!preview.accepted()) {
-    if (preview.status() == StateTransitionPreviewStatus::CAPACITY_EXCEEDED) {
+    if (preview.status() == StateTransitionPreviewStatus::INVALID_BLOCK ||
+        preview.status() == StateTransitionPreviewStatus::CAPACITY_EXCEEDED) {
       return BlockValidationResult::rejected(
           BlockValidationStatus::INVALID_BLOCK, preview.reason());
     }

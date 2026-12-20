@@ -86,7 +86,7 @@ void checkEpochCapacity() {
   constexpr auto user = crypto::SecurityContext::USER_TRANSACTION;
   const auto sender = test::consensusTestUserKey(config::GenesisRegistry::localnetUserKeySeed());
   const auto amount = utils::Amount::fromRawUnits(1000);
-  const auto fee = utils::Amount::fromRawUnits(100);
+  const auto fee = utils::Amount::fromRawUnits(10'000);
   const crypto::Ed25519SignatureProvider provider;
   const auto transfer = core::TransactionBuilder::buildSignedTransfer(
       core::TransactionBuildRequest("epoch-recipient", amount, fee, 1, now - 2),
@@ -123,7 +123,7 @@ void checkEpochCapacity() {
   auto appended = chain;
   appended.addBlock(core::Block::decode(block.encode()));
   const auto replayed = Protocol::replayToTip(genesis, appended, 0);
-  const auto burn = node::FeeEconomics::buildFeeEconomicBalance(height, fee).burnAmount();
+  const auto burn = node::FeeEconomics::buildFeeEconomicBalance(height, fee, block.metered()).burnAmount();
   require(replayed.stateRoot == block.stateRoot() && replayed.receiptsRoot == block.receiptsRoot() &&
           replayed.accounts.accountOrDefault(sender.address().value()).nonce() == 1 &&
           replayed.accounts.accountOrDefault("epoch-recipient").balance() == amount &&
@@ -151,7 +151,9 @@ void checkEpochCapacity() {
             "Missing settlement step escaped execution or failed before processing the user");
     bool rejected = false;
     try {
-      (void)Protocol::replayBlock(genesis, state, draft, 0, now);
+      const core::Block forged(height, header.hash(), incomplete, now, block.stateRoot(),
+                               block.receiptsRoot(), block.resources());
+      (void)Protocol::replayBlock(genesis, state, forged, 0, now);
     } catch (const std::logic_error &error) {
       rejected = std::string(error.what()).find("EPOCH_REWARD_RULE_VIOLATION") != std::string::npos;
     }

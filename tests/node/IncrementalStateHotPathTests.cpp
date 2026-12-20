@@ -51,7 +51,7 @@ using Clock = std::chrono::steady_clock;
 using nodo::test::require;
 
 constexpr std::int64_t kBaseTime = 1920000000;
-constexpr std::int64_t kFee = 100;
+constexpr std::int64_t kFee = 10'000;
 
 std::filesystem::path makeTempDir(const std::string &tag) {
   const auto suffix = Clock::now().time_since_epoch().count();

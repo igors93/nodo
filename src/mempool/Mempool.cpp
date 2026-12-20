@@ -1,14 +1,13 @@
-#include "utils/Logger.hpp"
+#include "core/BlockCapacity.hpp"
 #include "mempool/Mempool.hpp"
 #include "core/TransactionTypePolicy.hpp"
 
 #include <algorithm>
 #include <limits>
 #include <map>
-#include <numeric>
-#include <set>
+#include <queue>
 #include <sstream>
-#include <iostream>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -16,46 +15,52 @@ namespace nodo::mempool {
 
 namespace {
 
-bool higherPriority(const MempoolEntry &left, const MempoolEntry &right) {
-  if (left.priorityFeeRaw() != right.priorityFeeRaw()) {
-    return left.priorityFeeRaw() > right.priorityFeeRaw();
-  }
-  if (left.acceptedAt() != right.acceptedAt()) {
-    return left.acceptedAt() < right.acceptedAt();
-  }
-  return left.transaction().id() < right.transaction().id();
+using Wide = unsigned __int128;
+
+// No division or floating point. Each validated denominator is positive
+// and at most maxTxUnits, so even the replacement bump fits in 128 bits.
+bool betterRate(std::uint64_t leftFee, std::uint64_t leftUnits,
+                std::uint64_t rightFee, std::uint64_t rightUnits) {
+  return static_cast<Wide>(leftFee) * rightUnits >
+         static_cast<Wide>(rightFee) * leftUnits;
 }
 
-std::vector<MempoolEntry> sortedEntriesByPriority(
-    const utils::PersistentMap<crypto::Hash256, MempoolEntry> &entriesById) {
-  std::vector<MempoolEntry> entries;
-
-  for (const auto &[_, entry] : entriesById) {
-    entries.push_back(entry);
-  }
-
-  std::sort(entries.begin(), entries.end(), higherPriority);
-  return entries;
+bool covers(const MempoolEntry &entry, std::uint64_t feeBase,
+            std::uint64_t price) {
+  if (!entry.units()) return false;
+  if (!price) return entry.priorityFeeRaw() >= feeBase;
+  return core::BlockCapacity::feeCovered(entry.transaction(), entry.units(), price, feeBase);
 }
 
 } // namespace
 
-MempoolConfig::MempoolConfig()
-    : m_maxTransactions(5000), m_minimumFeeRaw(0), m_replaceByHigherFee(true),
-      m_maxTransactionAgeSeconds(3600), m_maxMempoolSizeBytes(50 * 1024 * 1024),
-      m_maxTransactionSizeBytes(131072) {}
+bool Mempool::Priority::operator<(const Priority &other) const {
+  if (betterRate(fee, units, other.fee, other.units)) return true;
+  if (betterRate(other.fee, other.units, fee, units)) return false;
+  if (arrival != other.arrival) return arrival < other.arrival;
+  return id < other.id;
+}
+
+Mempool::Priority Mempool::priority(const MempoolEntry &entry) {
+  return {entry.priorityFeeRaw(), entry.units(), entry.acceptedAt(), entry.transaction().id()};
+}
+
+MempoolConfig::MempoolConfig() : MempoolConfig(5000, 0, true, 3600) {}
 
 MempoolConfig::MempoolConfig(std::size_t maxTransactions,
                              std::int64_t minimumFeeRaw,
                              bool replaceByHigherFee,
                              std::int64_t maxTransactionAgeSeconds,
                              std::size_t maxMempoolSizeBytes,
-                             std::size_t maxTransactionSizeBytes)
+                             std::size_t maxTransactionSizeBytes,
+                             std::size_t maxPendingPerSender,
+                             std::uint64_t maxUnitsPerSender)
     : m_maxTransactions(maxTransactions), m_minimumFeeRaw(minimumFeeRaw),
       m_replaceByHigherFee(replaceByHigherFee),
       m_maxTransactionAgeSeconds(maxTransactionAgeSeconds),
       m_maxMempoolSizeBytes(maxMempoolSizeBytes),
-      m_maxTransactionSizeBytes(maxTransactionSizeBytes) {}
+      m_maxTransactionSizeBytes(maxTransactionSizeBytes),
+      m_maxPendingPerSender(maxPendingPerSender), m_maxUnitsPerSender(maxUnitsPerSender) {}
 
 std::size_t MempoolConfig::maxTransactions() const { return m_maxTransactions; }
 
@@ -78,12 +83,14 @@ std::size_t MempoolConfig::maxTransactionSizeBytes() const {
 bool MempoolConfig::isValid() const {
   return m_maxTransactions > 0 && m_minimumFeeRaw >= 0 &&
          m_maxTransactionAgeSeconds > 0 && m_maxMempoolSizeBytes > 0 &&
-         m_maxTransactionSizeBytes > 0;
+         m_maxTransactionSizeBytes > 0 && m_maxPendingPerSender > 0 && m_maxUnitsPerSender > 0;
 }
 
 MempoolEntry::MempoolEntry(core::Transaction transaction,
                            std::int64_t acceptedAt)
-    : m_transaction(std::move(transaction)), m_acceptedAt(acceptedAt) {}
+    : m_transaction(std::move(transaction)), m_acceptedAt(acceptedAt),
+      m_units(core::BlockCapacity::estimate(m_transaction).value_or(0)),
+      m_size(m_transaction.encode().size()) {}
 
 const core::Transaction &MempoolEntry::transaction() const {
   return m_transaction;
@@ -102,7 +109,9 @@ std::string MempoolEntry::senderNonceKey() const {
 
 bool MempoolEntry::isValid(const crypto::CryptoPolicy &policy,
                            crypto::SecurityContext context) const {
-  if (m_acceptedAt <= 0) {
+  if (m_acceptedAt <= 0 || m_units == 0 ||
+      core::BlockCapacity::estimate(m_transaction) != m_units ||
+      m_size != m_transaction.encode().size()) {
     return false;
   }
 
@@ -114,7 +123,7 @@ std::string MempoolEntry::serialize() const {
 
   oss << "MempoolEntry{"
       << "acceptedAt=" << m_acceptedAt << ";priorityFeeRaw=" << priorityFeeRaw()
-      << ";transactionId=" << m_transaction.id().toHex() << "}";
+      << ";units=" << m_units << ";transactionId=" << m_transaction.id().toHex() << "}";
 
   return oss.str();
 }
@@ -254,9 +263,60 @@ std::string MempoolStats::serialize() const {
 
 // Mempool
 
-Mempool::Mempool(MempoolConfig config)
-    : m_config(config), m_entriesById(), m_transactionIdBySenderNonce(),
-      m_currentMempoolSizeBytes(0) {}
+Mempool::Mempool(MempoolConfig config) : m_config(config) {}
+
+bool Mempool::coversPrice(const core::Transaction &transaction,
+                          std::uint64_t feeBase, std::uint64_t baseFeePerUnit) {
+  const auto units = core::BlockCapacity::estimate(transaction);
+  return units && (baseFeePerUnit
+                       ? core::BlockCapacity::feeCovered(transaction, *units, baseFeePerUnit, feeBase)
+                       : transaction.fee().rawUnits() >= feeBase);
+}
+
+std::size_t Mempool::reprice(std::uint64_t feeBase, std::uint64_t baseFeePerUnit) {
+  if (m_feeBase == feeBase && m_baseFeePerUnit == baseFeePerUnit) return 0;
+  Mempool updated = *this;
+  updated.m_feeBase = feeBase;
+  updated.m_baseFeePerUnit = baseFeePerUnit;
+  // A missing predecessor makes its whole suffix ineligible until resubmission.
+  for (const auto &[sender, usage] : m_usage) {
+    bool stale = false;
+    for (const auto *entry : pendingForSender(sender)) {
+      stale = stale || !covers(*entry, feeBase, baseFeePerUnit);
+      if (stale) updated.removeTransaction(entry->transaction().id());
+    }
+  }
+  const auto removed = size() - updated.size();
+  *this = std::move(updated);
+  return removed;
+}
+
+const MempoolEntry *Mempool::tail(const std::string &sender) const {
+  auto it = m_bySenderNonce.upper_bound({sender, UINT64_MAX});
+  if (it == m_bySenderNonce.begin()) return nullptr;
+  --it;
+  return it->first.first == sender ? entry(it->second) : nullptr;
+}
+
+std::vector<const MempoolEntry *>
+Mempool::pendingForSender(const std::string &sender) const {
+  std::vector<const MempoolEntry *> result;
+  for (auto it = m_bySenderNonce.lower_bound({sender, 0});
+       it != m_bySenderNonce.end() && it->first.first == sender; ++it) {
+    result.push_back(&m_entriesById.at(it->second));
+  }
+  return result;
+}
+
+std::vector<const MempoolEntry *>
+Mempool::pendingForType(core::TransactionType type) const {
+  std::vector<const MempoolEntry *> result;
+  for (auto it = m_byType.lower_bound({type, {}});
+       it != m_byType.end() && it->first.first == type; ++it) {
+    result.push_back(&m_entriesById.at(it->first.second));
+  }
+  return result;
+}
 
 std::uint64_t Mempool::minimumReplacementFee(std::uint64_t existingFeeRaw) {
   const auto fee = utils::Amount::fromRawUnits(existingFeeRaw);
@@ -316,7 +376,9 @@ MempoolAdmissionResult Mempool::admitTransaction(
         "Transaction fee is below mempool minimum.");
   }
 
-  if (transaction.fee().rawUnits() > 1000000000000LL) {
+  // A congested metered chain can legitimately require more than the
+  // original flat-fee guard. Never truncate a valid congestion price.
+  if (!m_baseFeePerUnit && transaction.fee().rawUnits() > 1'000'000'000'000ULL) {
     return MempoolAdmissionResult::rejected(
         MempoolAdmissionStatus::INVALID_TRANSACTION,
         "Transaction fee is absurdly high (Fat-Finger protection limit).");
@@ -332,7 +394,8 @@ MempoolAdmissionResult Mempool::admitTransaction(
     return MempoolAdmissionResult::duplicate(transaction.id());
   }
 
-  std::size_t incomingSize = transaction.encode().size();
+  MempoolEntry incoming(transaction, acceptedAt);
+  const auto incomingSize = incoming.encodedSize();
   if (incomingSize > m_config.maxTransactionSizeBytes()) {
     return MempoolAdmissionResult::rejected(
         MempoolAdmissionStatus::TRANSACTION_TOO_LARGE,
@@ -345,115 +408,86 @@ MempoolAdmissionResult Mempool::admitTransaction(
         "Transaction size exceeds maximum mempool capacity.");
   }
 
-  const std::string senderNonce = senderNonceKey(transaction);
-
-  const auto existingByNonce = m_transactionIdBySenderNonce.find(senderNonce);
-
-  bool replacesExistingTransaction = false;
-  std::optional<crypto::Hash256> replacedTransactionId;
-  std::size_t replacedTransactionSize = 0;
-
-  if (existingByNonce != m_transactionIdBySenderNonce.end()) {
-    replacedTransactionId = existingByNonce->second;
-    auto existingEntry = m_entriesById.find(*replacedTransactionId);
-    if (existingEntry == m_entriesById.end()) {
-      return MempoolAdmissionResult::rejected(
-          MempoolAdmissionStatus::INVALID_TRANSACTION,
-          "Mempool nonce index is inconsistent.");
-    }
-
-    if (!m_config.replaceByHigherFee()) {
-      return MempoolAdmissionResult::rejected(
-          MempoolAdmissionStatus::CONFLICTING_NONCE,
-          "Another transaction with the same sender nonce is already in "
-          "mempool.");
-    }
-
-    if (!meetsReplacementFee(existingEntry->second.transaction().fee(), transaction.fee())) {
-      return MempoolAdmissionResult::rejected(
-          MempoolAdmissionStatus::CONFLICTING_NONCE,
-          "Replacement transaction must pay at least 10% more than the "
-          "existing fee.");
-    }
-
-    replacesExistingTransaction = true;
-    replacedTransactionSize =
-        existingEntry->second.transaction().encode().size();
-  }
-
-  if (!replacesExistingTransaction &&
-      m_entriesById.size() >= m_config.maxTransactions()) {
+  if (!incoming.units()) {
     return MempoolAdmissionResult::rejected(
-        MempoolAdmissionStatus::CAPACITY_REACHED, "Mempool capacity reached.");
+        MempoolAdmissionStatus::INVALID_TRANSACTION,
+        "Transaction exceeds resource limits.");
+  }
+  if (!covers(incoming, m_feeBase, m_baseFeePerUnit)) {
+    return MempoolAdmissionResult::rejected(
+        MempoolAdmissionStatus::FEE_TOO_LOW,
+        "Transaction fee is below the next block resource price.");
   }
 
-  std::size_t projectedSize =
-      m_currentMempoolSizeBytes - replacedTransactionSize;
-  std::set<crypto::Hash256> plannedEvictions;
-  std::vector<crypto::Hash256> evictionOrder;
-
-  while (projectedSize + incomingSize > m_config.maxMempoolSizeBytes()) {
-    std::optional<crypto::Hash256> lowestFeeTxId;
-    std::uint64_t lowestFee = utils::Amount::MAX_RAW_UNITS;
-    std::int64_t oldestAcceptedAt = std::numeric_limits<std::int64_t>::max();
-    std::size_t lowestFeeTxSize = 0;
-
-    for (const auto &[id, entry] : m_entriesById) {
-      if (id == replacedTransactionId ||
-          plannedEvictions.find(id) != plannedEvictions.end()) {
-        continue;
-      }
-
-      const auto fee = entry.priorityFeeRaw();
-      if (fee < lowestFee ||
-          (fee == lowestFee && entry.acceptedAt() < oldestAcceptedAt)) {
-        lowestFee = fee;
-        lowestFeeTxId = id;
-        oldestAcceptedAt = entry.acceptedAt();
-        lowestFeeTxSize = entry.transaction().encode().size();
-      }
-    }
-
-    if (!lowestFeeTxId.has_value()) {
+  // All indices are persistent trees. Mutate a private version so a failed
+  // replacement, quota check or multi-entry eviction cannot leak a write.
+  Mempool staged = *this;
+  const auto &sender = transaction.fromAddress();
+  const auto *replaced = m_bySenderNonce.get({sender, transaction.nonce()});
+  if (replaced) {
+    const auto &old = m_entriesById.at(*replaced);
+    if (!m_config.replaceByHigherFee() ||
+        !meetsReplacementFee(old.transaction().fee(), transaction.fee()) ||
+        static_cast<Wide>(incoming.priorityFeeRaw()) * old.units() * REPLACEMENT_DENOMINATOR <
+            static_cast<Wide>(old.priorityFeeRaw()) * incoming.units() * REPLACEMENT_NUMERATOR) {
       return MempoolAdmissionResult::rejected(
-          MempoolAdmissionStatus::CAPACITY_REACHED,
-          "Mempool cannot make enough room for incoming transaction.");
+          MempoolAdmissionStatus::CONFLICTING_NONCE,
+          "Replacement must be enabled and raise both fee and fee rate by at least 10%.");
     }
+    staged.removeTransaction(*replaced);
+  }
 
-    if (transaction.fee().rawUnits() <= lowestFee) {
+  const auto *used = staged.m_usage.get(sender);
+  if ((used && used->count >= m_config.maxPendingPerSender()) ||
+      incoming.units() > m_config.maxUnitsPerSender() - (used ? used->units : 0)) {
+    return MempoolAdmissionResult::rejected(
+        MempoolAdmissionStatus::CAPACITY_REACHED, "Sender pending count or resource quota exceeded.");
+  }
+
+  while (staged.size() >= m_config.maxTransactions() ||
+         staged.currentMempoolSizeBytes() > m_config.maxMempoolSizeBytes() - incomingSize) {
+    auto victim = staged.m_tails.rbegin();
+    const auto last = staged.m_tails.rend();
+    if (victim != last) {
+      const auto &tx = staged.m_entriesById.at(victim->first.id).transaction();
+      if (tx.fromAddress() == sender && tx.nonce() < transaction.nonce()) ++victim;
+    }
+    if (victim == last ||
+        !betterRate(incoming.priorityFeeRaw(), incoming.units(), victim->first.fee,
+                    victim->first.units)) {
       return MempoolAdmissionResult::rejected(
-          MempoolAdmissionStatus::FEE_TOO_LOW,
-          "Mempool is full and incoming transaction fee is too low to trigger "
-          "eviction.");
+          staged.size() >= m_config.maxTransactions()
+              ? MempoolAdmissionStatus::CAPACITY_REACHED
+              : MempoolAdmissionStatus::FEE_TOO_LOW,
+          "No lower-rate transaction can be evicted without breaking a nonce chain.");
     }
-
-    plannedEvictions.insert(*lowestFeeTxId);
-    evictionOrder.push_back(*lowestFeeTxId);
-    projectedSize -= lowestFeeTxSize;
+    staged.removeTransaction(victim->first.id);
   }
 
-  for (const crypto::Hash256 &transactionId : evictionOrder) {
-    removeTransaction(transactionId);
+  staged.insertEntry(std::move(incoming));
+  auto result = replaced ? MempoolAdmissionResult::replaced(transaction.id(), *replaced)
+                         : MempoolAdmissionResult::accepted(transaction.id());
+  *this = std::move(staged);
+  return result;
+}
+
+void Mempool::insertEntry(MempoolEntry incoming) {
+  const auto &tx = incoming.transaction();
+  const auto &sender = tx.fromAddress();
+  const auto *oldTail = tail(sender);
+  if (!oldTail || oldTail->transaction().nonce() < tx.nonce()) {
+    if (oldTail) m_tails.erase(priority(*oldTail));
+    m_tails.emplace(priority(incoming), true);
   }
-
-  if (replacesExistingTransaction) {
-    removeTransaction(*replacedTransactionId);
-  }
-
-  MempoolEntry entry(transaction, acceptedAt);
-
-  m_transactionIdBySenderNonce.emplace(entry.senderNonceKey(),
-                                       transaction.id());
-
-  m_entriesById.emplace(transaction.id(), entry);
-  m_currentMempoolSizeBytes += incomingSize;
-
-  if (replacesExistingTransaction) {
-    return MempoolAdmissionResult::replaced(transaction.id(),
-                                            *replacedTransactionId);
-  }
-
-  return MempoolAdmissionResult::accepted(transaction.id());
+  auto usage = m_usage.contains(sender) ? m_usage.at(sender) : SenderUsage{};
+  ++usage.count;
+  usage.units += incoming.units();
+  m_usage.insert_or_assign(sender, usage);
+  m_bySenderNonce.emplace({sender, tx.nonce()}, tx.id());
+  m_byType.emplace({tx.type(), tx.id()}, true);
+  m_currentMempoolSizeBytes += incoming.encodedSize();
+  const auto id = tx.id();
+  m_entriesById.emplace(id, std::move(incoming));
 }
 
 bool Mempool::contains(const crypto::Hash256 &transactionId) const {
@@ -477,11 +511,20 @@ bool Mempool::removeTransaction(const crypto::Hash256 &transactionId) {
     return false;
   }
 
-  utils::log(utils::LogLevel::DEBUG, "Mempool") << "Mempool::removeTransaction called for " << transactionId.toHex()
-            << std::endl;
-
-  m_currentMempoolSizeBytes -= found->second.transaction().encode().size();
-  removeIndexesForEntry(found->second);
+  const auto &entry = found->second;
+  const auto &tx = entry.transaction();
+  const auto &sender = tx.fromAddress();
+  m_currentMempoolSizeBytes -= entry.encodedSize();
+  m_bySenderNonce.erase({sender, tx.nonce()});
+  m_byType.erase({tx.type(), tx.id()});
+  auto usage = m_usage.at(sender);
+  --usage.count;
+  usage.units -= entry.units();
+  if (usage.count) m_usage.insert_or_assign(sender, usage);
+  else m_usage.erase(sender);
+  if (m_tails.erase(priority(entry))) {
+    if (const auto *next = tail(sender)) m_tails.emplace(priority(*next), true);
+  }
   m_entriesById.erase(transactionId);
 
   return true;
@@ -492,38 +535,39 @@ std::size_t Mempool::pruneExpired(std::int64_t currentTime) {
     return 0;
   }
 
-  std::vector<crypto::Hash256> expiredIds;
-
+  std::map<std::string, std::uint64_t> expired;
   for (const auto &[transactionId, entry] : m_entriesById) {
     if (currentTime > entry.acceptedAt() &&
         currentTime - entry.acceptedAt() >
             m_config.maxTransactionAgeSeconds()) {
-      expiredIds.push_back(transactionId);
+      const auto &tx = entry.transaction();
+      const auto [first, inserted] = expired.emplace(tx.fromAddress(), tx.nonce());
+      if (!inserted) first->second = std::min(first->second, tx.nonce());
     }
   }
 
-  for (const auto &transactionId : expiredIds) {
-    removeTransaction(transactionId);
+  // A younger successor cannot execute after its predecessor expires. Free
+  // its quota as well, so a full queue can resubmit the missing nonce.
+  std::size_t removed = 0;
+  for (const auto &[sender, nonce] : expired) {
+    for (auto it = m_bySenderNonce.lower_bound({sender, nonce});
+         it != m_bySenderNonce.end() && it->first.first == sender; ++it) {
+      if (removeTransaction(it->second)) ++removed;
+    }
   }
-
-  return expiredIds.size();
+  return removed;
 }
 
 std::size_t Mempool::removeConflicting(const std::string &sender,
                                        std::uint64_t upToNonce) {
-  std::vector<crypto::Hash256> conflictingIds;
-  for (const auto &[id, entry] : m_entriesById) {
-    if (entry.transaction().fromAddress() == sender &&
-        entry.transaction().nonce() <= upToNonce) {
-      conflictingIds.push_back(id);
-    }
+  std::size_t removed = 0;
+  // The iterator pins the old version, even as the live queue advances.
+  for (auto it = m_bySenderNonce.lower_bound({sender, 0});
+       it != m_bySenderNonce.end() && it->first.first == sender && it->first.second <= upToNonce;
+       ++it) {
+    if (removeTransaction(it->second)) ++removed;
   }
-
-  for (const crypto::Hash256 &id : conflictingIds) {
-    removeTransaction(id);
-  }
-
-  return conflictingIds.size();
+  return removed;
 }
 
 std::vector<core::Transaction>
@@ -534,11 +578,11 @@ Mempool::transactionsForBlock(std::size_t maxCount) const {
   std::vector<const MempoolEntry *> selected;
   selected.reserve(std::min(maxCount, size()));
   const auto before = [](const auto *left, const auto *right) {
-    return higherPriority(*left, *right);
+    return priority(*left) < priority(*right);
   };
   for (const auto &[id, entry] : m_entriesById) {
     if (selected.size() == maxCount) {
-      if (!higherPriority(entry, *selected.front())) continue;
+      if (!(priority(entry) < priority(*selected.front()))) continue;
       std::pop_heap(selected.begin(), selected.end(), before);
       selected.pop_back();
     }
@@ -555,117 +599,35 @@ Mempool::transactionsForBlock(std::size_t maxCount) const {
 std::vector<core::Transaction> Mempool::transactionsForBlock(
     std::size_t maxCount,
     const core::AccountStateView &accountStateView) const {
-  if (maxCount == 0 || !accountStateView.isValid()) {
-    return {};
-  }
-
-  const std::vector<MempoolEntry> entries =
-      sortedEntriesByPriority(m_entriesById);
-
-  std::map<std::string, std::uint64_t> nextNonceBySender;
-  std::set<crypto::Hash256> selectedTransactionIds;
-  std::vector<core::Transaction> transactions;
-
-  bool selectedInPass = true;
-  while (selectedInPass && transactions.size() < maxCount) {
-    selectedInPass = false;
-
-    for (const auto &entry : entries) {
-      const core::Transaction &transaction = entry.transaction();
-
-      if (selectedTransactionIds.find(transaction.id()) !=
-          selectedTransactionIds.end()) {
-        continue;
-      }
-
-      auto nextNonce = nextNonceBySender.find(transaction.fromAddress());
-      if (nextNonce == nextNonceBySender.end()) {
-        const core::AccountState account =
-            accountStateView.accountOrDefault(transaction.fromAddress());
-        if (account.nonce() == std::numeric_limits<std::uint64_t>::max()) {
-          continue;
-        }
-
-        nextNonce = nextNonceBySender
-                        .emplace(transaction.fromAddress(), account.nonce() + 1)
-                        .first;
-      }
-
-      if (transaction.nonce() != nextNonce->second) {
-        continue;
-      }
-
-      transactions.push_back(transaction);
-      selectedTransactionIds.insert(transaction.id());
-      ++nextNonce->second;
-      selectedInPass = true;
-      break;
-    }
-  }
-
-  return transactions;
+  return transactionsForBlockByFee(maxCount, accountStateView);
 }
 
 std::vector<core::Transaction> Mempool::transactionsForBlockByFee(
     std::size_t maxCount,
     const core::AccountStateView &accountStateView) const {
-  if (maxCount == 0 || !accountStateView.isValid()) {
-    return {};
+  if (!maxCount || !accountStateView.isConsistent()) return {};
+
+  // Only the sender's next nonce competes. Pop one head and expose at most
+  // one successor. No repeated scan of the entire pool per selected user.
+  auto lower = [](const auto *a, const auto *b) { return priority(*b) < priority(*a); };
+  std::priority_queue<const MempoolEntry *, std::vector<const MempoolEntry *>,
+                      decltype(lower)> ready(lower);
+  const auto enqueue = [&](const std::string &sender, std::uint64_t previous) {
+    if (previous == UINT64_MAX) return;
+    const auto *id = m_bySenderNonce.get({sender, previous + 1});
+    if (id) ready.push(&m_entriesById.at(*id));
+  };
+  for (const auto &[sender, usage] : m_usage) {
+    enqueue(sender, accountStateView.accountOrDefault(sender).nonce());
   }
-
-  // Get all entries sorted by fee descending (already deterministic via
-  // sortedEntriesByPriority: fee desc, then acceptedAt asc, then id asc)
-  const std::vector<MempoolEntry> entries =
-      sortedEntriesByPriority(m_entriesById);
-
-  std::map<std::string, std::uint64_t> nextNonceBySender;
-  std::set<crypto::Hash256> selectedTransactionIds;
   std::vector<core::Transaction> transactions;
-
-  // Multi-pass: each pass selects one transaction per sender (the highest-fee
-  // one whose nonce is next). This preserves nonce continuity while still
-  // honouring fee ordering globally.
-  bool selectedInPass = true;
-  while (selectedInPass && transactions.size() < maxCount) {
-    selectedInPass = false;
-
-    for (const auto &entry : entries) {
-      if (transactions.size() >= maxCount) {
-        break;
-      }
-
-      const core::Transaction &transaction = entry.transaction();
-
-      if (selectedTransactionIds.count(transaction.id())) {
-        continue;
-      }
-
-      auto nextNonce = nextNonceBySender.find(transaction.fromAddress());
-      if (nextNonce == nextNonceBySender.end()) {
-        const core::AccountState account =
-            accountStateView.accountOrDefault(transaction.fromAddress());
-
-        if (account.nonce() == std::numeric_limits<std::uint64_t>::max()) {
-          continue;
-        }
-
-        nextNonce = nextNonceBySender
-                        .emplace(transaction.fromAddress(), account.nonce() + 1)
-                        .first;
-      }
-
-      if (transaction.nonce() != nextNonce->second) {
-        continue;
-      }
-
-      transactions.push_back(transaction);
-      selectedTransactionIds.insert(transaction.id());
-      ++nextNonce->second;
-      selectedInPass = true;
-      break;
-    }
+  transactions.reserve(std::min(size(), maxCount));
+  while (!ready.empty() && transactions.size() < maxCount) {
+    const auto &tx = ready.top()->transaction();
+    ready.pop();
+    transactions.push_back(tx);
+    enqueue(tx.fromAddress(), tx.nonce());
   }
-
   return transactions;
 }
 
@@ -693,6 +655,7 @@ MempoolStats Mempool::stats() const {
     sum += fee;
 
     result.countPerSender[entry.transaction().fromAddress()]++;
+    result.unitsPerSender[entry.transaction().fromAddress()] += entry.units();
   }
 
   result.highestFee = utils::Amount::fromRawUnits(highest);
@@ -716,7 +679,8 @@ bool Mempool::isValid(const crypto::CryptoPolicy &policy,
     return false;
   }
 
-  if (m_entriesById.size() != m_transactionIdBySenderNonce.size()) {
+  if (size() != m_bySenderNonce.size() || size() != m_byType.size() ||
+      m_usage.size() != m_tails.size()) {
     return false;
   }
 
@@ -725,6 +689,7 @@ bool Mempool::isValid(const crypto::CryptoPolicy &policy,
   }
 
   std::size_t calculatedSize = 0;
+  std::map<std::string, SenderUsage> measured;
   for (const auto &[transactionId, entry] : m_entriesById) {
     if (transactionId != entry.transaction().id()) {
       return false;
@@ -734,14 +699,21 @@ bool Mempool::isValid(const crypto::CryptoPolicy &policy,
       return false;
     }
 
-    const auto indexed =
-        m_transactionIdBySenderNonce.find(entry.senderNonceKey());
-
-    if (indexed == m_transactionIdBySenderNonce.end() ||
-        indexed->second != transactionId) {
-      return false;
-    }
-    calculatedSize += entry.transaction().encode().size();
+    const auto &tx = entry.transaction();
+    const auto *indexed = m_bySenderNonce.get({tx.fromAddress(), tx.nonce()});
+    if (!indexed || *indexed != transactionId || !m_byType.contains({tx.type(), transactionId}) ||
+        !covers(entry, m_feeBase, m_baseFeePerUnit)) return false;
+    auto &usage = measured[tx.fromAddress()];
+    if (++usage.count > m_config.maxPendingPerSender() ||
+        entry.units() > m_config.maxUnitsPerSender() - usage.units) return false;
+    usage.units += entry.units();
+    calculatedSize += entry.encodedSize();
+  }
+  if (m_usage.size() != measured.size()) return false;
+  for (const auto &[sender, usage] : measured) {
+    const auto *expected = m_usage.get(sender);
+    const auto *last = tail(sender);
+    if (!expected || *expected != usage || !last || !m_tails.contains(priority(*last))) return false;
   }
 
   if (m_currentMempoolSizeBytes != calculatedSize) {
@@ -775,14 +747,6 @@ std::string Mempool::serialize() const {
   oss << "]}";
 
   return oss.str();
-}
-
-std::string Mempool::senderNonceKey(const core::Transaction &transaction) {
-  return transaction.fromAddress() + "#" + std::to_string(transaction.nonce());
-}
-
-void Mempool::removeIndexesForEntry(const MempoolEntry &entry) {
-  m_transactionIdBySenderNonce.erase(entry.senderNonceKey());
 }
 
 } // namespace nodo::mempool

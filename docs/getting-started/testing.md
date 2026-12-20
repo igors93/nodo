@@ -129,8 +129,9 @@ Run these checks after the regular CMake build. The two Python checks
 use the pinned V1 vector environment and the native probe.
 
 ```bash
-ctest --test-dir build/cmake --no-tests=error --output-on-failure -R 'Capacity|V1ResourceFee|PersistentSyncProtocolValidation|FinalizedArtifactGossipAdmission'
-cmake --build build/cmake --target nodo_v1_probe
+ctest --test-dir build/cmake --no-tests=error --output-on-failure -R 'Capacity|V1ResourceFee|PersistentSyncProtocolValidation|FinalizedArtifactGossipAdmission|MeteredAdmission|MempoolTests|TreasuryGovernanceExecutionE2ETests'
+cmake --build build/cmake --target nodo_v1_probe nodo_tests_consensus
+ctest --test-dir build/cmake -V -R V1ExecutionTransitionTests
 python scripts/test_v1_maximum_settlement.py
 python scripts/check_v1_capacity.py --probe build/cmake/nodo_v1_probe
 ```
@@ -147,6 +148,40 @@ the same proposals across production and validation, including local history
 and peer artifacts. See the [capacity rules](../protocol/block-capacity.md)
 for the two profiles and the expected maximum settlement result.
 
+### Resource metering measurements
+
+Use a Release build for timing. The [native probe](../../fuzz/V1Probe.cpp)
+authenticates the parent and final certificates, restores the parent
+from 29,263 leaves and checks a re-signed invalid proposal. Its timers
+cover only native execution, after input generation, decoding, proof
+authentication and initial restore. The two Python implementations agree
+on the input and expected outcome. Native construction and replay must
+agree on all resulting leaves, and both must match the reference ordered
+records, receipts, state root and units. Times are diagnostic only.
+
+One Windows x64 run on a Ryzen 7 5700X with GCC 16.2.0, without concurrent
+tests, gave the following results. The probe's sampled peak working set
+was about 131 MiB, including both executions and the input fixture.
+
+| Fixture | Build | Replay | Units |
+| --- | ---: | ---: | ---: |
+| 9,619 validators, 32 proofs, 128 transaction inputs, 166 receipts | 522.205 ms | 514.234 ms | 1,613,615 |
+| 4,096 spent lots before 500 live treasury inputs | 2.689 ms | checked | 8,015 |
+| 4,096 spent lots before 700 live treasury inputs | 4.054 ms | checked | 13,108 |
+| 128 stalled exits, 130 eligible requests | 4.582 ms | checked | 187,594 |
+| Same exits and requests plus 4,096 deferred requests | 5.696 ms | checked | 187,594 |
+
+The [transition tests](../../tests/consensus/V1ExecutionTransitionTests.cpp)
+also assert that rejected operations preserve the parent. The
+[governance test](../../tests/node/TreasuryGovernanceExecutionE2ETests.cpp)
+increases the fixed component from 0 to 20,000 and reduces it to 100,
+comparing replay and restart at each of six finalized heights. The
+[admission checks](../../tests/node/MeteredAdmissionTests.cpp) exercise
+the exact fee threshold, pending nonce dependencies and recovery.
+These measurements cover the specified fixtures. They do not establish
+a production latency bound for all live treasury fragmentation or state
+sizes.
+
 ## Monetary arithmetic checks
 
 ```bash
@@ -158,7 +193,7 @@ deterministic cases with a wider sum and reconcile changes in both
 directions. The [ledger tests](../../tests/core/MonetaryBoundsTests.cpp)
 check that an invalid mint, split or transfer leaves the previous state
 intact. The [node tests](../../tests/node/MonetaryBoundaryTests.cpp)
-cover fee splits, issuance, historical and current stake, and report reload.
+cover full fee burns, historical fee splits, issuance, stake history and report reload.
 The [compatibility test](../../tests/node/AmountCompatibilityTests.cpp)
 spends the maximum balance in a signed transfer including its fee. It
 checks the sum of all balances plus the burn, then compares production,

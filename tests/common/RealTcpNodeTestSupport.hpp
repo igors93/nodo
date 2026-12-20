@@ -748,6 +748,10 @@ std::size_t scheduledProposerIndex(const NodeSpecs &specs,
   return scheduledProposerIndexAt(specs, genesis, 1, 1);
 }
 
+// Recipients include new governance voters. Fund their next signed vote
+// and leave a positive balance after its full fee has been burned.
+constexpr std::uint64_t kTcpTransactionFee = 10'000;
+
 core::Transaction signedTransfer(const config::GenesisConfig &genesis,
                                  const std::string &seedPrefix,
                                  const std::string &recipientAddress,
@@ -755,8 +759,8 @@ core::Transaction signedTransfer(const config::GenesisConfig &genesis,
   const crypto::Ed25519SignatureProvider provider;
   return core::TransactionBuilder::buildSignedTransfer(
       core::TransactionBuildRequest(
-          recipientAddress, utils::Amount::fromRawUnits(1'000),
-          utils::Amount::fromRawUnits(100), nonce, timestamp),
+          recipientAddress, utils::Amount::fromRawUnits(2 * kTcpTransactionFee),
+          utils::Amount::fromRawUnits(kTcpTransactionFee), nonce, timestamp),
       crypto::Signer(testUserKey(seedPrefix), provider),
       genesis.networkParameters().chainId());
 }
@@ -777,7 +781,7 @@ core::Transaction signedGovernanceProposal(
           quorumNumerator, quorumDenominator, approvalNumerator,
           approvalDenominator);
   return core::TransactionBuilder::buildSignedGovernanceProposal(
-      payload.encode(), utils::Amount::fromRawUnits(100), nonce, timestamp,
+      payload.encode(), utils::Amount::fromRawUnits(kTcpTransactionFee), nonce, timestamp,
       crypto::Signer(testUserKey(seedPrefix), provider),
       genesis.networkParameters().chainId());
 }
@@ -798,7 +802,7 @@ core::Transaction signedGovernanceVote(const config::GenesisConfig &genesis,
   const auto id = crypto::Hash256::parseHex(proposalId, "governance proposal ID");
   const core::GovernanceVotePayload vote(id, validatorAddress, choice);
   return core::TransactionBuilder::buildSignedGovernanceVote(
-      id, vote, utils::Amount::fromRawUnits(100), nonce, timestamp,
+      id, vote, utils::Amount::fromRawUnits(kTcpTransactionFee), nonce, timestamp,
       crypto::Signer(validatorOwnerKey, provider),
       genesis.networkParameters().chainId());
 }

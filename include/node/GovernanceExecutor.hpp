@@ -306,9 +306,10 @@ public:
   // Check if a proposal has already been executed (prevents double-execution).
   bool hasBeenExecuted(const crypto::Hash256&proposalId) const;
 
-  // Get the current effective value for a parameter target.
-  // Returns empty string if no governance change has been applied for this
-  // target.
+  // Use the actual execution height. A requested effective height can
+  // precede the close of voting.
+  std::optional<std::uint64_t> numberForTargetAtHeight(
+      GovernanceParameterTarget target, std::uint64_t height) const;
   std::optional<std::uint64_t> currentNumberForTarget(GovernanceParameterTarget target) const;
   std::string currentValueForTarget(GovernanceParameterTarget target) const;
 
@@ -381,6 +382,8 @@ private:
 
   // Derived from m_proposals on both live writes and restore. These indexes
   // never contribute extra fields to a governance commitment.
+  using ParameterKey = std::pair<GovernanceParameterTarget, std::uint64_t>;
+  utils::PersistentMap<ParameterKey, std::uint64_t> m_effectiveParameters;
   using TransitionKey = std::pair<std::uint64_t, crypto::Hash256>;
   utils::PersistentMap<TransitionKey, GovernanceProposalStatus> m_transitions;
   std::array<std::size_t,

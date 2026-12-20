@@ -8,6 +8,9 @@
 #include <cstdint>
 #include <string>
 
+namespace nodo::core { class Block; }
+namespace nodo::economics { class SupplyDelta; }
+
 namespace nodo::node {
 
 constexpr std::uint32_t NODO_FEE_VALIDATOR_REWARD_BASIS_POINTS = 5000;
@@ -35,7 +38,8 @@ public:
   // H("AUDIT/FeeSplitPolicy", encode()).
   crypto::Hash256 digest() const;
 
-  static FeeSplitPolicy protocolDefault();
+  static FeeSplitPolicy protocolDefault(); // Historical development blocks.
+  static FeeSplitPolicy fullBurn();
 
 private:
   std::uint32_t m_validatorRewardBasisPoints;
@@ -160,6 +164,8 @@ public:
   static constexpr const char *FEE_BALANCE_REASON = "FEE_ECONOMIC_BALANCE";
 
   static constexpr const char *FEE_BURN_REASON = "PARTIAL_FEE_BURN";
+  static constexpr const char *FULL_BURN_REASON = "FULL_FEE_BURN";
+  static constexpr const char *NO_TREASURY_FEE_REASON = "NO_TREASURY_FEE";
 
   static constexpr const char *TREASURY_FEE_REASON = "TREASURY_FEE_ALLOCATION";
 
@@ -167,7 +173,18 @@ public:
       "FEE_ECONOMICS_NOT_EVALUATED";
 
   static FeeEconomicBalance buildFeeEconomicBalance(std::uint64_t blockHeight,
-                                                    utils::Amount totalFee);
+                                                    utils::Amount totalFee,
+                                                    bool metered);
+
+  // Derive the accounting epoch from height so both the burn domain and the
+  // supply delta assign a settlement block to the completed epoch.
+  static std::uint64_t accountingEpoch(std::uint64_t blockHeight);
+
+  static bool matchesBlock(const core::Block &block, utils::Amount totalFee,
+                           const FeeEconomicBalance &balance,
+                           const FeeBurnRecord &burn,
+                           const TreasuryFeeRecord &treasury,
+                           const economics::SupplyDelta &delta);
 
   static FeeBurnRecord buildFeeBurnRecord(const FeeEconomicBalance &feeBalance,
                                           utils::Amount supplyBefore);

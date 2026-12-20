@@ -49,12 +49,15 @@ nodo::economics::MintRecord makeMint(
     );
 }
 
-nodo::economics::SupplyDelta makeBurnDelta() {
+nodo::economics::SupplyDelta makeBurnDelta(
+    const std::string& source = "nodo_fee_pool",
+    std::uint64_t idHeight = 10
+) {
     const nodo::economics::BurnRecord burn(
-        nodo::test::testHash("artifact-fee-burn-001"),
+        nodo::economics::BurnRecord::feeBurnId(idHeight),
         10,
         0,
-        "nodo_fee_pool",
+        source,
         nodo::utils::Amount::fromRawUnits(20),
         nodo::economics::BurnType::FEE_BURN
     );
@@ -223,6 +226,15 @@ void testValidateSupplyDeltaAcceptsFeeBurnMatch() {
         );
 
     assert(result.accepted());
+    using Validator = nodo::node::MonetaryArtifactValidator;
+    assert(!Validator::validateSupplyDeltaConsistencyWithFeeBurn(
+        makeBurnDelta("other_pool"), makeFeeBurnRecord(20)).accepted());
+    assert(!Validator::validateSupplyDeltaConsistencyWithFeeBurn(
+        makeBurnDelta("nodo_fee_pool", 9), makeFeeBurnRecord(20)).accepted());
+    assert(!Validator::validateSupplyDeltaConsistencyWithFeeBurn(
+        delta, makeFeeBurnRecord(0)).accepted());
+    assert(!Validator::validateSupplyDeltaConsistencyWithFeeBurn(
+        delta, nodo::node::FeeBurnRecord::notEvaluated()).accepted());
 }
 
 void testValidateSupplyDeltaRejectsSupplyExpansionMismatch() {

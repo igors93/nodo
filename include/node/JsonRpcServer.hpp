@@ -69,7 +69,7 @@ struct JsonRpcError {
  *   nodo_getAccountState       params: {"address": "..."}
  *   nodo_sendTransaction       params: {"tx": "<serialized tx>"}
  *   nodo_getMempoolStats       params: {}
- *   nodo_estimateFee           params: {"urgency": "LOW"|"MEDIUM"|"HIGH"}
+ *   nodo_estimateFee           params: urgency and optional signed tx envelope
  *   nodo_getChainInfo          params: {}
  *   nodo_getValidators         params: {}
  *   stake_status               params: {"validator": "..."}
@@ -98,7 +98,7 @@ public:
       std::function<std::string(const std::string &)> getAccountState,
       std::function<std::string(const std::string &)> sendTransaction,
       std::function<std::string()> getMempoolStats,
-      std::function<std::string(const std::string &)> estimateFee,
+      std::function<std::string(const std::string &, const std::string &)> estimateFee,
       std::function<std::string()> getChainInfo,
       std::function<std::string()> getValidators);
 

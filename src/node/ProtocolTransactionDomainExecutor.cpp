@@ -64,7 +64,7 @@ public:
         m_validatorSetHistory(std::move(validatorSetHistory)),
         m_networkParameters(std::move(networkParameters)), m_genesisId(genesisId),
         m_tracker(std::move(tracker)), m_blockSupplyBefore(m_state.supply) {
-    refreshDomains();
+    encodeChangedDomains(m_state);
   }
 
   std::uint64_t maxTransactionsPerBlock() const override {
@@ -92,7 +92,7 @@ public:
         throw std::invalid_argument("Voluntary burn exceeds current supply.");
       m_state.supply = m_state.supply - tx.amount();
       m_state.burns.add(economics::BurnRecord(
-          tx.id(), height, 0, tx.fromAddress(), tx.amount(),
+          tx.id(), height, burnEpoch(height), tx.fromAddress(), tx.amount(),
           economics::BurnType::VOLUNTARY_BURN));
     });
   }
@@ -417,8 +417,11 @@ public:
                 const std::vector<core::LedgerRecord> &protocolRecords,
                 std::uint64_t blockHeight,
                 std::int64_t blockTimestamp) override {
-    core::AccountStateView settledAccounts =
-        ProtocolStateTransition::settleFees(accounts, blockHeight, totalFee);
+    // The transaction router has already debited the offered fee. Only the
+    // historical policy credits part of that debit back to protocol accounts.
+    core::AccountStateView settledAccounts = m_networkParameters.metered()
+        ? accounts
+        : ProtocolStateTransition::settleFees(accounts, blockHeight, totalFee);
     EpochRewardSettlement epochSettlement;
     try {
       epochSettlement = EpochRewardSettlementService::settleCanonicalRecords(
@@ -435,7 +438,8 @@ public:
         accounts,
         [&] {
           const FeeEconomicBalance fees =
-              FeeEconomics::buildFeeEconomicBalance(blockHeight, totalFee);
+              FeeEconomics::buildFeeEconomicBalance(
+                  blockHeight, totalFee, m_networkParameters.metered());
           if (fees.burnAmount() > m_state.supply)
             throw std::invalid_argument("Fee burn exceeds current supply.");
           // SupplyDelta validates gross issuance against the parent, even
@@ -446,7 +450,7 @@ public:
           m_state.supply = m_state.supply + minted - fees.burnAmount();
           if (fees.burnAmount().isPositive()) {
             m_state.burns.add(economics::BurnRecord(
-                economics::BurnRecord::feeBurnId(blockHeight), blockHeight, 0,
+                economics::BurnRecord::feeBurnId(blockHeight), blockHeight, burnEpoch(blockHeight),
                 "nodo_fee_pool", fees.burnAmount(), economics::BurnType::FEE_BURN));
           }
           m_state.governance.advanceToHeight(
@@ -479,6 +483,13 @@ public:
 
   core::StateDomains domains() const override { return m_state.encoded->domains; }
 
+  void publish() override {
+    if (m_tracker) {
+      auto result = m_state;
+      *m_tracker = std::move(result);
+    }
+  }
+
 private:
   ProtocolExecutionState m_state;
   core::ValidatorSetHistory m_validatorSetHistory;
@@ -487,10 +498,9 @@ private:
   std::shared_ptr<ProtocolExecutionState> m_tracker;
   utils::Amount m_blockSupplyBefore;
 
-  void refreshDomains() {
-    encodeChangedDomains(m_state);
-    if (m_tracker)
-      *m_tracker = m_state;
+  std::uint64_t burnEpoch(std::uint64_t height) const {
+    // Legacy roots were computed with epoch zero in the state domain.
+    return m_networkParameters.metered() ? FeeEconomics::accountingEpoch(height) : 0;
   }
 
   template <typename Mutation>
@@ -506,12 +516,11 @@ private:
     const ProtocolExecutionState before = m_state;
     try {
       mutation();
-      refreshDomains();
+      encodeChangedDomains(m_state);
       return core::TransactionDomainExecutionResult::accepted(resultingAccounts,
                                                               domains());
     } catch (const std::exception &error) {
       m_state = before;
-      refreshDomains();
       return core::TransactionDomainExecutionResult::rejected(
           "DOMAIN_RULE_VIOLATION", error.what());
     }

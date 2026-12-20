@@ -16,7 +16,8 @@
 namespace nodo::consensus {
 
 struct SignedProposalHeader {
-  static constexpr std::size_t kEncodedBytes = 445;
+  static constexpr std::size_t kHistoricalBytes = 445;
+  static constexpr std::size_t kEncodedBytes = kHistoricalBytes + 3 * 8;
 
   core::BlockHeader header;
   crypto::Hash256 genesisId;
@@ -26,6 +27,8 @@ struct SignedProposalHeader {
   std::optional<std::uint64_t> validRound;
   crypto::Hash256 prevoteQcHash;
   crypto::SignatureBundle signature;
+  // Only previously signed evidence can use the pre-meter padding.
+  bool historicalPadding = false;
 
   bool hasValidSigningFields() const;
   bool isValid() const;

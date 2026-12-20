@@ -1,4 +1,5 @@
 #include "node/RuntimeBlockPipeline.hpp"
+#include "node/RuntimeMonetaryValidation.hpp"
 #include "node/NodeRuntime.hpp"
 #include "config/NetworkParameters.hpp"
 #include "core/Transaction.hpp"
@@ -78,7 +79,7 @@ NodeRuntime startRuntime() {
 void admitTransfer(NodeRuntime& runtime, std::uint64_t nonce) {
     const auto tx = nodo::core::TransactionBuilder::buildSignedTransfer(
         nodo::core::TransactionBuildRequest(
-            "sd-recipient", Amount::fromRawUnits(1000), Amount::fromRawUnits(100),
+            "sd-recipient", Amount::fromRawUnits(1000), Amount::fromRawUnits(10000),
             nonce, kTimestamp + 10
         ),
         userSigner(),
@@ -93,7 +94,7 @@ void admitTransfer(NodeRuntime& runtime, std::uint64_t nonce) {
 void admitBurn(NodeRuntime& runtime, std::uint64_t nonce, std::int64_t amount) {
     const auto tx = nodo::core::TransactionBuilder::buildSignedBurn(
         nodo::core::TransactionBuildRequest(
-            "nodo_burn", Amount::fromRawUnits(amount), Amount::fromRawUnits(100),
+            "nodo_burn", Amount::fromRawUnits(amount), Amount::fromRawUnits(10000),
             nonce, kTimestamp + 10
         ),
         userSigner(), "nodo-localnet-1"
@@ -129,8 +130,28 @@ void testPipelineDeltaHasNonZeroBurnForFeeBlock() {
         validatorSigner()
     );
     assert(result.finalized());
-    // Fee=100 raw, burn split=20%, so burnedAmount=20.
-    assert(!result.supplyDelta().burnedAmount().isZero());
+    const auto offered = Amount(10000);
+    assert(result.totalFee() == offered);
+    assert(result.supplyDelta().burnedAmount() == offered);
+    assert(result.feeBurnRecord().burnAmount() == offered);
+    assert(result.supplyDelta().burnRecords().size() == 1);
+    assert(result.supplyDelta().burnRecords().front().burnId() ==
+           nodo::economics::BurnRecord::feeBurnId(result.block().index()));
+    assert(result.rewardDistributions().empty());
+    assert(result.treasuryFeeRecord().treasuryAmount().isZero());
+
+    // The monetary gate independently recomputes the charge from the block.
+    const auto validate = [&](Amount declared, Amount parentSupply) {
+        return nodo::node::RuntimeMonetaryValidation::validateCandidate(
+            runtime.config().genesisConfig(), result.block(), declared, parentSupply);
+    };
+    const auto parentSupply = result.supplyDelta().supplyBefore();
+    assert(!validate(Amount(9999), parentSupply).isAccepted());
+    assert(!validate(Amount(10001), parentSupply).isAccepted());
+    assert(!validate(offered, Amount(9999)).isAccepted());
+    const auto rebuilt = validate(offered, parentSupply);
+    assert(rebuilt.isAccepted() && rebuilt.supplyDelta().encode() == result.supplyDelta().encode());
+    assert(runtime.supplyState().latestSupply() == parentSupply - offered);
 }
 
 // 3. Two blocks do not reset supplyBefore to genesis on second block.
@@ -206,13 +227,15 @@ void testVoluntaryBurnChangesAccountsAndCanonicalSupply() {
         runtime, RuntimeBlockPipelineConfig(100, 1, 1, kTimestamp + 20),
         validatorSigner());
     assert(result.finalized());
-    // Voluntary burn 5000 plus the 20% fee burn (20).
-    assert(result.supplyDelta().burnedAmount().rawUnits() == 5020);
+    // The voluntary burn is distinct from the entire signed fee.
+    assert(result.supplyDelta().burnRecords().size() == 2);
+    assert(result.feeBurnRecord().burnAmount() == Amount(10000));
+    assert(result.supplyDelta().burnedAmount().rawUnits() == 15000);
     assert(runtime.supplyState().latestSupply().rawUnits() ==
-        beforeSupply.rawUnits() - 5020);
+        beforeSupply.rawUnits() - 15000);
     const Amount afterBalance = runtime.cachedAccountStateAtTip(0)
         .accountOrDefault(userKeyPair().address().value()).balance();
-    assert(afterBalance.rawUnits() == beforeBalance.rawUnits() - 5100);
+    assert(afterBalance.rawUnits() == beforeBalance.rawUnits() - 15000);
 }
 
 } // namespace

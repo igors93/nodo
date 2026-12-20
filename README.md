@@ -70,7 +70,7 @@ See [Proof of Protection](docs/overview/proof-of-protection.md) for the deeper m
 | Accounts and blocks | Executes transactions and protocol records, commits state and receipt roots, persists finalized artifacts and replays history. Coin-lot checks are optional preview functionality. The live commitment omits a complete lot ledger. |
 | Consensus | Uses a frozen validator set, linear voting weight, PREVOTE and PRECOMMIT. Finality requires strictly more than two thirds of the weight in PRECOMMITs. Locks, vote admission, crash recovery and progress under faults still require work. |
 | Networking | Runs authenticated TCP peer sessions, gossip, sequential block sync and a local RPC service. Public deployment, snapshot installation and bounded history remain open. |
-| Economics | Includes development issuance, fee splits, validator penalties, governance and treasury execution records. The supply, governance and penalty invariants have known gaps. |
+| Economics | Meters block work, prices transactions from the parent and burns the entire offered fee. Includes development issuance, validator penalties, governance and treasury execution records. The supply, governance and penalty invariants have known gaps. |
 | Keys | Uses Ed25519 user and peer identities and BLS12-381 validator signatures with proofs of possession. Localnet keys are deterministic. Production custody is unavailable. |
 
 See [current capabilities and compatibility](docs/status.md) for operating limits.

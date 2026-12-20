@@ -96,6 +96,8 @@ AuthenticatedReplayBase::Ptr AuthenticatedReplayBase::verify(
       checked.state->stateRoot != checkpoint.fields().stateRoot) {
     throw std::invalid_argument("Checkpoint verification failed: " + checked.reason);
   }
+  if (checked.state->parentHeader != blockHeader)
+    throw std::invalid_argument("Checkpoint resource header mismatch.");
   checked.state->receiptsRoot = blockHeader.receiptsRoot;
   return Ptr(new AuthenticatedReplayBase(checkpoint, std::move(*checked.state), now, blockHeader));
 }

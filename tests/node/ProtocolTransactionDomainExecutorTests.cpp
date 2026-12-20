@@ -6,7 +6,6 @@
 #include "crypto/AddressDerivation.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/KeyPair.hpp"
-#include "node/FeeEconomics.hpp"
 #include "node/ProtocolTransactionDomainExecutor.hpp"
 #include "node/ValidatorSetSchedule.hpp"
 
@@ -156,11 +155,11 @@ void testCanonicalDomainHandlersAndDeterministicReplay() {
                 finalized.reason());
     view = finalized.accounts();
 
-    const utils::Amount expectedSupply =
-        base.state.supply - utils::Amount::fromRawUnits(100) -
-        node::FeeEconomics::buildFeeEconomicBalance(
-            200, utils::Amount::fromRawUnits(60))
-            .burnAmount();
+    require(tracker->supply == base.state.supply &&
+                tracker->burns.empty() && tracker->governance.encode() == base.state.governance.encode(),
+            "A block preview published its effects before acceptance");
+    executor->publish();
+    const utils::Amount expectedSupply = base.state.supply - utils::Amount(160);
     require(tracker->supply == expectedSupply,
             "voluntary and fee burns must reduce canonical supply");
     require(
@@ -265,6 +264,9 @@ void testValidatorRegistrationExitAndUnjail() {
               view, *executor, 100);
   require(registered.success(),
           "validator registration must execute: " + registered.reason());
+  require(tracker->validators.entryForAddress(newAddress) == nullptr,
+          "Preview must not publish a pending validator.");
+  executor->publish();
   require(tracker->validators.entryForAddress(newAddress) != nullptr &&
               tracker->validators.entryForAddress(newAddress)->ownerAddress() ==
                   kOwner,
@@ -274,6 +276,7 @@ void testValidatorRegistrationExitAndUnjail() {
   const auto exit = execute(tx(core::TransactionType::VALIDATOR_EXIT_REQUEST,
                                base.validatorAddress, 0, 2),
                             registered.accounts(), *executor, 100);
+  executor->publish();
   require(exit.success() &&
               tracker->validators.entryForAddress(base.validatorAddress)
                       ->status() ==
@@ -298,6 +301,7 @@ void testValidatorRegistrationExitAndUnjail() {
       execute(tx(core::TransactionType::VALIDATOR_UNJAIL_REQUEST,
                  jailed.validatorAddress, 0, 1),
               accounts(), *jailedExecutor, 100);
+  jailedExecutor->publish();
   require(
       unjailed.success() &&
           !jailedTracker->validators.entryForAddress(jailed.validatorAddress)

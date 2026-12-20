@@ -75,7 +75,7 @@ void admit(NodeRuntime &runtime, std::uint64_t nonce, std::int64_t timestamp) {
   Transaction tx = TransactionBuilder::buildSignedTransfer(
       TransactionBuildRequest("light-client-service-recipient",
                               utils::Amount::fromRawUnits(1000),
-                              utils::Amount::fromRawUnits(100), nonce, timestamp),
+                              utils::Amount::fromRawUnits(10'000), nonce, timestamp),
       userSigner(), genesisConfig().networkParameters().chainId());
   auto result = runtime.mutableMempool().admitTransaction(
       tx, CryptoPolicy::developmentPolicy(), SecurityContext::USER_TRANSACTION,

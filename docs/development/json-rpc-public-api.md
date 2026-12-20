@@ -63,7 +63,25 @@ nodo_sendRawTransaction
 Use `height` or `hash` for the corresponding block lookup, `id` inside
 `params` for transaction lookup and `address` for account queries. Fee
 estimation requires `urgency` set to `low`, `medium` or `high` (uppercase
-also accepted).
+also accepted). An optional `tx` parameter takes the same signed envelope
+as `nodo_sendTransaction`. Estimation reads the transaction shape without
+admitting it, reserving funds or verifying its signature.
+
+The quote identifies the candidate `height` and `parentHash`. For a metered
+chain it returns `resourceUnits`, `baseFeePerUnit` and `feeBaseRawUnits`.
+The required `minimumFeeRawUnits` equals the fixed fee plus the product of
+price and units. The `estimatedFeeRawUnits` field applies a local urgency
+multiplier of 1, 2 or 4 to this minimum. The entire offered fee is burned,
+including any premium. A changed parent may require a new quote.
+
+If `tx` is omitted, `upperBound` is true and the calculation uses the
+maximum units for one transaction. Use this value for budgeting only.
+Include `tx` to price a concrete operation. Changing only its fixed-width
+fee and signature leaves the estimated units unchanged. Repeat estimation
+after changing the input lots, recipient, payload or transaction type.
+The block lookup exposes the committed `baseFeePerUnit` and `resourceUnits`.
+The chain info method reports `nextBaseFeePerUnit` and retains its
+`minimumFeeRawUnits` field for the fixed fee alone.
 
 The [history indexes](../architecture/storage-and-reload.md#block-and-transaction-indexes)
 resolve full block hashes and transaction or ledger record IDs. For a
@@ -214,3 +232,12 @@ error while a malformed envelope can yield `result.error`, both with HTTP
 200. The node validates network admission, admits successful submissions
 to its in-memory mempool and broadcasts them when gossip is attached.
 Admission does not guarantee persistence or finalization.
+
+The default local queue allows 256 pending transactions and 4,000,000
+estimated units per sender. Submit consecutive nonces. For replacement,
+increase both the fee and the fee per estimated unit by at least 10%.
+The producer compares the next executable nonce of each sender by fee
+per unit. Under pressure the node evicts lower-rate queue tails first.
+When a pending transaction expires or falls below the next block price,
+its dependent nonces also leave the queue. Check the confirmed nonce and
+request a fresh estimate before resubmitting.

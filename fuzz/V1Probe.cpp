@@ -1,5 +1,9 @@
 #include "consensus/V1ConsensusFormalModel.hpp"
 #include "consensus/V1ProposalAdmission.hpp"
+#include "consensus/V1Execution.hpp"
+#include "economics/V1ResourceFee.hpp"
+
+#include <chrono>
 #include "crypto/Hex.hpp"
 #include "serialization/V1CanonicalCodec.hpp"
 #include "serialization/V1EncodingPrimitives.hpp"
@@ -69,6 +73,54 @@ int settlement() {
   if (admission->admit(readObject()).outcome != Admission::Outcome::B_QC) {
     throw std::invalid_argument("altered parent certificate was not rejected");
   }
+  using Engine = nodo::consensus::V1Execution;
+  using Clock = std::chrono::steady_clock;
+  const auto electorate = Codec::decodeValidatorSet(readObject());
+  std::size_t count = 0;
+  if (!(std::cin >> count) || count == 0 || count > 100000)
+    throw std::invalid_argument("invalid maximum settlement parent size");
+  std::vector<Codec::StateLeaf> checkpoint;
+  checkpoint.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    checkpoint.push_back(Codec::decodeStateLeaf(readObject()));
+  }
+  const auto initial = Engine::State::restore(checkpoint);
+  const auto length = parameters.epochLengthBlocks;
+  const auto price = nodo::economics::V1ResourceFee::nextBaseFee(
+      parent.baseFeePerUnit, parent.resourceUnits, parameters.maxBlockUnits, parameters.feePerUnit);
+  if (initial.root() != parent.stateRoot || price != p.header.baseFeePerUnit ||
+      initial.active != members || !length)
+    throw std::invalid_argument("maximum settlement pre-state or price mismatch");
+  Engine::History history{{1, electorate}, {(p.header.height - 1) / length, members}};
+  std::vector<Engine::Offense> offenses;
+  for (const auto &proof : p.body.evidence) {
+    const auto first = Codec::decodeSignedProposalHeader(proof.firstSignedObject);
+    history.try_emplace((first.header.height - 1) / length, members);
+    if (!Codec::verifyObjectSignatures(Codec::encodeEvidence(proof),
+          [&](std::uint64_t h) { return &history.at((h - 1) / length); }))
+      throw std::invalid_argument("invalid settlement evidence");
+    offenses.push_back({Codec::hashEvidence(proof), first.proposer, first.header.height, proof.kind});
+  }
+  auto inputs = p.body;
+  inputs.systemRecords.clear();
+  const auto start = Clock::now();
+  const auto produced = Engine::build(initial, history, genesis, p.header,
+                                       inputs, accepted.parentSigners, offenses);
+  const auto middle = Clock::now();
+  const auto replay = Engine::run(initial, history, genesis, a.header,
+                                   a.body, accepted.parentSigners, offenses);
+  const auto end = Clock::now();
+  if (initial.root() != parent.stateRoot || produced.state.root() != a.header.stateRoot ||
+      replay.state.root() != a.header.stateRoot || produced.receipts != a.receipts ||
+      replay.receipts != a.receipts || produced.records != a.body.systemRecords ||
+      replay.records != a.body.systemRecords || produced.units != a.header.resourceUnits ||
+      replay.units != a.header.resourceUnits || produced.state.leaves() != replay.state.leaves())
+    throw std::invalid_argument("native maximum settlement differs from oracle");
+  using Millis = std::chrono::duration<double, std::milli>;
+  std::cout << "Native settlement from " << checkpoint.size() << " leaves, "
+            << members.entries.size() << " validators, " << offenses.size() << " proofs, "
+            << replay.receipts.size() << " receipts. Build " << Millis(middle - start).count()
+            << " ms, replay " << Millis(end - middle).count() << " ms.\n";
   std::cout << "Verified proposal, parent and final certificates, receipts and "
             << a.header.resourceUnits << " units.\n";
   return 0;

@@ -232,7 +232,7 @@ Transaction signedTransfer() {
         nodo::core::TransactionBuildRequest(
             "store-recipient",
             Amount::fromRawUnits(1000),
-            Amount::fromRawUnits(100),
+            Amount::fromRawUnits(10000),
             1,
             kTimestamp + 10
         ),
@@ -354,84 +354,35 @@ void testPersistsFinalizedBlockAndUpdatesManifest() {
     );
 
     requireCondition(
-        pipeline.totalFee().rawUnits() == 100,
+        pipeline.totalFee().rawUnits() == 10000,
         "Pipeline should report total transaction fees for the finalized block."
     );
 
     requireCondition(
-        pipeline.feeEconomicBalance().active() &&
-        pipeline.feeEconomicBalance().totalFee().rawUnits() == 100 &&
-        pipeline.feeEconomicBalance().validatorRewardAmount().rawUnits() == 50 &&
-        pipeline.feeEconomicBalance().treasuryAmount().rawUnits() == 30 &&
-        pipeline.feeEconomicBalance().burnAmount().rawUnits() == 20,
-        "Pipeline should split total block fees into validator reward, treasury and burn."
+        pipeline.block().metered() && pipeline.feeEconomicBalance().active() &&
+        pipeline.feeEconomicBalance().totalFee() == pipeline.totalFee() &&
+        pipeline.feeEconomicBalance().validatorRewardAmount().isZero() &&
+        pipeline.feeEconomicBalance().treasuryAmount().isZero() &&
+        pipeline.feeEconomicBalance().burnAmount() == pipeline.totalFee(),
+        "The complete transaction fee must be burned."
     );
 
     requireCondition(
-        pipeline.rewardDistributions().size() == 1U &&
-        pipeline.rewardDistributions().front().totalReward().rawUnits() == 50 &&
-        pipeline.rewardDistributions().front().liquidReward().rawUnits() == 45 &&
-        pipeline.rewardDistributions().front().lockedReward().rawUnits() == 5,
-        "Pipeline should create validator reward distribution from the validator fee allocation."
-    );
-
-    requireCondition(
-        pipeline.lockedStakePositions().size() == 1U &&
-        pipeline.lockedStakePositions().front().amount().rawUnits() == 5 &&
-        pipeline.lockedStakePositions().front().createdAtHeight() == 1U &&
-        pipeline.lockedStakePositions().front().unlockAtHeight() > 1U &&
-        pipeline.lockedStakePositions().front().slashable(),
-        "Pipeline should convert locked rewards into locked stake positions."
-    );
-
-    requireCondition(
-        pipeline.securityScoreRecords().size() == 1U &&
-        pipeline.securityScoreRecords().front().score() == 4 &&
-        pipeline.securityScoreRecords().front().lockedStakeScore() == 1 &&
-        pipeline.securityScoreRecords().front().participationScore() == 2,
-        "Pipeline should calculate security score records from locked stake positions."
-    );
-
-    requireCondition(
-        pipeline.securityCheckpoints().size() == 1U &&
-        pipeline.securityCheckpoints().front().score() == 4 &&
-        pipeline.securityCheckpoints().front().band() == "BUILDING" &&
-        pipeline.securityCheckpoints().front().lockedStake().rawUnits() == 5,
-        "Pipeline should consolidate security score records into validator checkpoints."
-    );
-
-    requireCondition(
-        pipeline.validatorRiskAssessments().size() == 1U &&
-        pipeline.validatorRiskAssessments().front().riskScore() == 996 &&
-        pipeline.validatorRiskAssessments().front().riskLevel() == "HIGH" &&
-        pipeline.validatorRiskAssessments().front().recommendedAction() == "QUARANTINE_REVIEW",
-        "Pipeline should derive validator risk assessments from security checkpoints."
-    );
-
-    requireCondition(
-        pipeline.validatorContainmentDecisions().size() == 1U &&
-        pipeline.validatorContainmentDecisions().front().containmentMode() == "REVIEW_QUARANTINE" &&
-        pipeline.validatorContainmentDecisions().front().peerTrustState() == "QUARANTINE_CANDIDATE" &&
-        pipeline.validatorContainmentDecisions().front().networkAdmissionState() == "REQUIRE_REVIEW",
-        "Pipeline should derive containment decisions from validator risk assessments."
-    );
-
-    requireCondition(
-        pipeline.validatorNetworkPolicies().size() == 1U &&
-        pipeline.validatorNetworkPolicies().front().connectionPolicy() == "MANUAL_REVIEW_ONLY" &&
-        pipeline.validatorNetworkPolicies().front().messagePolicy() == "BLOCK_UNTIL_REVIEW" &&
-        pipeline.validatorNetworkPolicies().front().consensusPolicy() == "HOLD_FOR_REVIEW" &&
-        pipeline.validatorNetworkPolicies().front().requiresManualReview(),
-        "Pipeline should derive network policies from containment decisions."
+        pipeline.rewardDistributions().empty() && pipeline.lockedStakePositions().empty() &&
+        pipeline.securityScoreRecords().empty() && pipeline.securityCheckpoints().empty() &&
+        pipeline.validatorRiskAssessments().empty() &&
+        pipeline.validatorContainmentDecisions().empty() &&
+        pipeline.validatorNetworkPolicies().empty(),
+        "A metered fee must not create a validator reward or derivative records."
     );
 
     requireCondition(
         pipeline.monetaryFirewallAudit().passed() &&
         pipeline.monetaryFirewallAudit().supplyLedger().minted().rawUnits() == 0 &&
-        pipeline.monetaryFirewallAudit().supplyLedger().burned().rawUnits() == 20 &&
+        pipeline.monetaryFirewallAudit().supplyLedger().burned() == pipeline.totalFee() &&
         pipeline.feeBurnRecord().active() &&
         pipeline.treasuryFeeRecord().active(),
-        "Pipeline should pass the monetary firewall audit with partial fee burn."
+        "Pipeline should pass the monetary firewall audit with full fee burn."
     );
 
     requireCondition(
@@ -441,10 +392,10 @@ void testPersistsFinalizedBlockAndUpdatesManifest() {
     );
 
     requireCondition(
-        pipeline.protectionRewardSummary().active() &&
+        pipeline.protectionRewardSummary().active() && pipeline.protectionRewardGrants().empty() &&
         pipeline.protectionWorkRecords().size() == pipeline.protectionRewardGrants().size() &&
         pipeline.protectionRewardSettlements().size() == pipeline.protectionRewardGrants().size(),
-        "Pipeline should build real protection reward records."
+        "Fee burning must not issue protection grants."
     );
 
     requireCondition(
@@ -535,77 +486,26 @@ void testPersistsFinalizedBlockAndUpdatesManifest() {
     );
 
     requireCondition(
-        blockContents.find("totalFeeRawUnits=100") != std::string::npos,
+        blockContents.find("totalFeeRawUnits=10000\n") != std::string::npos,
         "Finalized block file should persist total block fees."
     );
 
     requireCondition(
-        blockContents.find("rewardDistributionCount=1") != std::string::npos &&
-        blockContents.find("reward.0.totalRewardRawUnits=50") != std::string::npos &&
-        blockContents.find("reward.0.liquidRewardRawUnits=45") != std::string::npos &&
-        blockContents.find("reward.0.lockedRewardRawUnits=5") != std::string::npos,
-        "Finalized block file should persist validator reward distribution."
-    );
-
-    requireCondition(
-        blockContents.find("lockedStakePositionCount=1") != std::string::npos &&
-        blockContents.find("lockedStake.0.amountRawUnits=5") != std::string::npos &&
-        blockContents.find("lockedStake.0.createdAtHeight=1") != std::string::npos &&
-        blockContents.find("lockedStake.0.slashable=true") != std::string::npos,
-        "Finalized block file should persist locked stake position."
-    );
-
-    requireCondition(
-        blockContents.find("securityScoreRecordCount=1") != std::string::npos &&
-        blockContents.find("securityScore.0.score=4") != std::string::npos &&
-        blockContents.find("securityScore.0.lockedStakeScore=1") != std::string::npos &&
-        blockContents.find("securityScore.0.participationScore=2") != std::string::npos &&
-        blockContents.find("securityScore.0.reason=LOCKED_STAKE_REWARD") != std::string::npos,
-        "Finalized block file should persist security score records."
-    );
-
-    requireCondition(
-        blockContents.find("securityCheckpointCount=1") != std::string::npos &&
-        blockContents.find("securityCheckpoint.0.score=4") != std::string::npos &&
-        blockContents.find("securityCheckpoint.0.band=BUILDING") != std::string::npos &&
-        blockContents.find("securityCheckpoint.0.lockedStakeRawUnits=5") != std::string::npos &&
-        blockContents.find("securityCheckpoint.0.reason=SECURITY_SCORE_CHECKPOINT") != std::string::npos,
-        "Finalized block file should persist validator security checkpoints."
-    );
-
-    requireCondition(
-        blockContents.find("validatorRiskAssessmentCount=1") != std::string::npos &&
-        blockContents.find("validatorRisk.0.riskScore=996") != std::string::npos &&
-        blockContents.find("validatorRisk.0.riskLevel=HIGH") != std::string::npos &&
-        blockContents.find("validatorRisk.0.recommendedAction=QUARANTINE_REVIEW") != std::string::npos &&
-        blockContents.find("validatorRisk.0.reason=VALIDATOR_SECURITY_RISK_ASSESSMENT") != std::string::npos,
-        "Finalized block file should persist validator risk assessments."
-    );
-
-    requireCondition(
-        blockContents.find("validatorContainmentDecisionCount=1") != std::string::npos &&
-        blockContents.find("validatorContainment.0.containmentMode=REVIEW_QUARANTINE") != std::string::npos &&
-        blockContents.find("validatorContainment.0.peerTrustState=QUARANTINE_CANDIDATE") != std::string::npos &&
-        blockContents.find("validatorContainment.0.networkAdmissionState=REQUIRE_REVIEW") != std::string::npos &&
-        blockContents.find("validatorContainment.0.reason=VALIDATOR_CONTAINMENT_DECISION") != std::string::npos,
-        "Finalized block file should persist validator containment decisions."
-    );
-
-    requireCondition(
-        blockContents.find("validatorNetworkPolicyCount=1") != std::string::npos &&
-        blockContents.find("validatorNetworkPolicy.0.connectionPolicy=MANUAL_REVIEW_ONLY") != std::string::npos &&
-        blockContents.find("validatorNetworkPolicy.0.messagePolicy=BLOCK_UNTIL_REVIEW") != std::string::npos &&
-        blockContents.find("validatorNetworkPolicy.0.consensusPolicy=HOLD_FOR_REVIEW") != std::string::npos &&
-        blockContents.find("validatorNetworkPolicy.0.requiresManualReview=true") != std::string::npos &&
-        blockContents.find("validatorNetworkPolicy.0.reason=VALIDATOR_NETWORK_POLICY") != std::string::npos,
-        "Finalized block file should persist validator network policies."
+        blockContents.find("rewardDistributionCount=0") != std::string::npos &&
+        blockContents.find("lockedStakePositionCount=0") != std::string::npos &&
+        blockContents.find("securityScoreRecordCount=0") != std::string::npos &&
+        blockContents.find("securityCheckpointCount=0") != std::string::npos &&
+        blockContents.find("validatorRiskAssessmentCount=0") != std::string::npos &&
+        blockContents.find("validatorContainmentDecisionCount=0") != std::string::npos &&
+        blockContents.find("validatorNetworkPolicyCount=0") != std::string::npos,
+        "Metered artifacts must not persist a validator subsidy or derivative records."
     );
 
     requireCondition(
         blockContents.find("monetaryFirewallStatus=PASS") != std::string::npos &&
         blockContents.find("monetary.mintedRawUnits=0") != std::string::npos &&
-        blockContents.find("monetary.burnedRawUnits=20") != std::string::npos &&
-        blockContents.find("monetary.treasuryDeltaRawUnits=30") != std::string::npos &&
+        blockContents.find("monetary.burnedRawUnits=10000\n") != std::string::npos &&
+        blockContents.find("monetary.treasuryDeltaRawUnits=0\n") != std::string::npos &&
         blockContents.find("monetary.reason=MONETARY_FIREWALL_ZERO_MINT") != std::string::npos,
         "Finalized block file should persist monetary firewall audit with fee burn."
     );
@@ -615,13 +515,33 @@ void testPersistsFinalizedBlockAndUpdatesManifest() {
         blockContents.find("supplyDelta.blockHash=" + pipeline.block().hash().toHex()) != std::string::npos &&
         blockContents.find("supplyDelta.supplyBeforeRawUnits=1000000000000") != std::string::npos &&
         blockContents.find("supplyDelta.mintedAmountRawUnits=0") != std::string::npos &&
-        blockContents.find("supplyDelta.burnedAmountRawUnits=20") != std::string::npos &&
-        blockContents.find("supplyDelta.supplyAfterRawUnits=999999999980") != std::string::npos &&
+        blockContents.find("supplyDelta.burnedAmountRawUnits=10000\n") != std::string::npos &&
+        blockContents.find("supplyDelta.supplyAfterRawUnits=999999990000\n") != std::string::npos &&
         blockContents.find("supplyDelta.mintRecordCount=0") != std::string::npos &&
         blockContents.find("supplyDelta.burnRecordCount=1") != std::string::npos &&
-        blockContents.find("supplyDelta.burn.0.amountRawUnits=20") != std::string::npos &&
+        blockContents.find("supplyDelta.burn.0.amountRawUnits=10000\n") != std::string::npos &&
         blockContents.find("supplyDelta.burn.0.burnType=FEE_BURN") != std::string::npos,
         "Finalized block file should persist canonical SupplyDelta fields."
+    );
+
+    expectDecodeRejected(
+        replaceFirst(blockContents, "totalFeeRawUnits=10000\n", "totalFeeRawUnits=9999\n"),
+        "The finalized total must equal the signed offers."
+    );
+    expectDecodeRejected(
+        replaceFirst(blockContents, "feeBurn.reason=FULL_FEE_BURN",
+                     "feeBurn.reason=PARTIAL_FEE_BURN"),
+        "A historical burn policy must not be substituted for a metered burn."
+    );
+    expectDecodeRejected(
+        replaceFirst(blockContents, "supplyDelta.burn.0.burnType=FEE_BURN",
+                     "supplyDelta.burn.0.burnType=VOLUNTARY_BURN"),
+        "A voluntary burn cannot replace the mandatory fee burn."
+    );
+    expectDecodeRejected(
+        replaceFirst(blockContents, "feeBalance.treasuryRawUnits=0",
+                     "feeBalance.treasuryRawUnits=3000"),
+        "The treasury cannot claim a metered fee."
     );
 
     const auto decodedArtifact =
@@ -684,14 +604,16 @@ void testPersistsFinalizedBlockAndUpdatesManifest() {
 
     requireCondition(
         blockContents.find("feeEconomicBalanceStatus=ACTIVE") != std::string::npos &&
-        blockContents.find("feeBalance.totalFeeRawUnits=100") != std::string::npos &&
-        blockContents.find("feeBalance.validatorRewardRawUnits=50") != std::string::npos &&
-        blockContents.find("feeBalance.treasuryRawUnits=30") != std::string::npos &&
-        blockContents.find("feeBalance.burnRawUnits=20") != std::string::npos &&
+        blockContents.find("feeBalance.totalFeeRawUnits=10000\n") != std::string::npos &&
+        blockContents.find("feeBalance.validatorRewardRawUnits=0\n") != std::string::npos &&
+        blockContents.find("feeBalance.treasuryRawUnits=0\n") != std::string::npos &&
+        blockContents.find("feeBalance.burnRawUnits=10000\n") != std::string::npos &&
+        blockContents.find("feeBurn.reason=FULL_FEE_BURN") != std::string::npos &&
+        blockContents.find("treasuryFee.reason=NO_TREASURY_FEE") != std::string::npos &&
         blockContents.find("feeBurnStatus=ACTIVE") != std::string::npos &&
-        blockContents.find("feeBurn.burnAmountRawUnits=20") != std::string::npos &&
+        blockContents.find("feeBurn.burnAmountRawUnits=10000\n") != std::string::npos &&
         blockContents.find("treasuryFeeStatus=ACTIVE") != std::string::npos &&
-        blockContents.find("treasuryFee.treasuryAmountRawUnits=30") != std::string::npos,
+        blockContents.find("treasuryFee.treasuryAmountRawUnits=0\n") != std::string::npos,
         "Finalized block file should persist fee economics records."
     );
 
@@ -704,11 +626,10 @@ void testPersistsFinalizedBlockAndUpdatesManifest() {
     );
 
     requireCondition(
-        blockContents.find("protectionWorkRecordCount=1") != std::string::npos &&
+        blockContents.find("protectionWorkRecordCount=0\n") != std::string::npos &&
         blockContents.find("protectionRewardSummaryStatus=ACTIVE") != std::string::npos &&
-        blockContents.find("protectionRewardSettlementCount=1") != std::string::npos &&
-        blockContents.find("protectionSummary.reason=REAL_PROTECTION_REWARD_SUMMARY") != std::string::npos &&
-        blockContents.find("protectionSettlement.0.reason=PROTECTION_REWARD_SETTLEMENT") != std::string::npos,
+        blockContents.find("protectionRewardSettlementCount=0\n") != std::string::npos &&
+        blockContents.find("protectionSummary.reason=REAL_PROTECTION_REWARD_SUMMARY") != std::string::npos,
         "Finalized block file should persist real protection reward records."
     );
 
@@ -724,10 +645,8 @@ void testPersistsFinalizedBlockAndUpdatesManifest() {
 
     requireCondition(
         blockContents.find("slashingEvidenceSummaryStatus=ACTIVE") != std::string::npos &&
-        blockContents.find("slashingEvidenceRecordCount=1") != std::string::npos &&
-        blockContents.find("slashingPreparationRecordCount=1") != std::string::npos &&
-        blockContents.find("slashingEvidence.0.reason=RISK_CONTAINMENT_EVIDENCE") != std::string::npos &&
-        blockContents.find("slashingPreparation.0.reason=SLASHING_PREPARATION_REVIEW") != std::string::npos &&
+        blockContents.find("slashingEvidenceRecordCount=0\n") != std::string::npos &&
+        blockContents.find("slashingPreparationRecordCount=0\n") != std::string::npos &&
         blockContents.find("slashingSummary.reason=SLASHING_EVIDENCE_SUMMARY") != std::string::npos,
         "Finalized block file should persist slashing evidence preparation records."
     );
@@ -751,14 +670,13 @@ void testPersistsFinalizedBlockAndUpdatesManifest() {
     );
 
     requireCondition(
-        blockContents.find("validatorLifecycleRecordCount=1") != std::string::npos &&
-        blockContents.find("validatorLifecycle.0.lifecycleStatus=JAILED") != std::string::npos &&
+        blockContents.find("validatorLifecycleRecordCount=0\n") != std::string::npos &&
         blockContents.find("epochAccountingStatus=ACTIVE") != std::string::npos &&
         blockContents.find("epochAccounting.activeValidatorCount=0") != std::string::npos &&
         blockContents.find("epochAccounting.epochIndex=1") != std::string::npos &&
         blockContents.find("validatorLifecycleSummaryStatus=ACTIVE") != std::string::npos &&
         blockContents.find("validatorLifecycleSummary.activeValidatorCount=0") != std::string::npos &&
-        blockContents.find("validatorLifecycleSummary.jailedValidatorCount=1") != std::string::npos &&
+        blockContents.find("validatorLifecycleSummary.jailedValidatorCount=0\n") != std::string::npos &&
         blockContents.find("validatorLifecycleSummary.reason=VALIDATOR_LIFECYCLE_SUMMARY") != std::string::npos,
         "Finalized block file should persist validator lifecycle and epoch accounting."
     );

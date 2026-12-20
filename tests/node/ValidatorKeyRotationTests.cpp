@@ -151,7 +151,7 @@ void testBuilderCreatesSignedValidatorKeyRotationTransaction() {
           .value();
 
   const Transaction tx = TransactionBuilder::buildSignedValidatorKeyRotation(
-      TransactionBuildRequest(oldAddress, Amount(), Amount::fromRawUnits(100),
+      TransactionBuildRequest(oldAddress, Amount(), Amount::fromRawUnits(10'000),
                               1, kNow),
       newValidatorKey.publicKey(), nodo::core::ValidatorMetadataId{"rotation-metadata"}, 4, nodo::core::RotationReasonId{"operator-approved"},
       Bls12381SignatureProvider::createProofOfPossession(
@@ -213,7 +213,7 @@ void testAdmissionReservesSupersededValidatorKeys() {
   const auto checkTarget = [&](const KeyPair &target, bool allowed) {
     const auto proof = Bls12381SignatureProvider::createProofOfPossession(
         target.publicKey(), target.privateKeyForSigningOnly());
-    const auto fee = Amount::fromRawUnits(100);
+    const auto fee = Amount::fromRawUnits(10'000);
     const nodo::core::ValidatorMetadataId metadata{"target"};
     const auto registration = TransactionBuilder::buildSignedValidatorRegistration(
         TransactionBuildRequest(target.address().value(), stake, fee, 1, kNow + 2),
@@ -352,7 +352,7 @@ void testDepositToSupersededAddressRejectedAcrossRotationChainAndReload() {
 
   const Transaction badDeposit = TransactionBuilder::buildSignedStakeDeposit(
       TransactionBuildRequest("validator-a", Amount::fromRawUnits(500'000),
-                              Amount::fromRawUnits(100), 1, kNow),
+                              Amount::fromRawUnits(10'000), 1, kNow),
       ownerSigner, params.chainId());
   const nodo::node::TransactionAdmissionContext admissionCtx(
       accounts, mempool, reloaded, valRegistry, governance, act2 + 4, kNow);
@@ -366,7 +366,7 @@ void testDepositToSupersededAddressRejectedAcrossRotationChainAndReload() {
   initialState.validators = valRegistry;
   initialState.governance = governance;
   initialState.supply = Amount::fromRawUnits(10'000'000);
-  auto tracker = std::make_shared<nodo::node::ProtocolExecutionState>();
+  auto tracker = std::make_shared<nodo::node::ProtocolExecutionState>(initialState);
   const auto factory = nodo::node::makeProtocolDomainExecutorFactory(
       initialState, nodo::core::ValidatorSetHistory(), params,
       nodo::test::testHash("r04-genesis"), tracker);

@@ -165,6 +165,12 @@ CheckpointBootstrapResult CheckpointBootstrapVerifier::verify(
   ProtocolReplayState replay;
   try {
     replay = snapshot.toReplayState();
+    if (genesisConfig.networkParameters().metered()) {
+      if (!fields.blockHeader || fields.blockHeader->blockId() != fields.blockHash)
+        return rejected(Status::STATE_MISMATCH, "missing authenticated resource commitments");
+      replay.parentHeader = fields.blockHeader;
+      replay.receiptsRoot = fields.blockHeader->receiptsRoot;
+    }
     if (fields.height == std::numeric_limits<std::uint64_t>::max() ||
         !core::BlockCapacity::supportsEpoch(replay.validatorSetHistory.setAt(fields.height).size()) ||
         !core::BlockCapacity::supportsEpoch(replay.validatorSetHistory.setAt(fields.height + 1).size())) {

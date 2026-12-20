@@ -277,7 +277,7 @@ void run() {
   for (std::uint64_t h = 1; h <= blocks; ++h) {
     const auto tx = core::TransactionBuilder::buildSignedTransfer(
         core::TransactionBuildRequest("recipient", utils::Amount::fromRawUnits(1'000),
-                                      utils::Amount::fromRawUnits(100), h, now),
+                                      utils::Amount::fromRawUnits(10'000), h, now),
         crypto::Signer(sender, ed), genesis.networkParameters().chainId());
     advance(daemon, rpc, tx, now);
   }

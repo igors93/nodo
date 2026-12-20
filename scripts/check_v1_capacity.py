@@ -9,7 +9,7 @@ from generate_v1_object_vectors import (
     quorum_certificate, u8, u16, u32, u64,
 )
 from test_v1_maximum_settlement import run_case
-from v1_transition import at, parameters, set_root, validator_set, vector
+from v1_transition import Block, at, leaves, parameters, set_root, validator_set, vector
 
 raw = bytes.fromhex
 
@@ -68,14 +68,24 @@ def native_inputs(data, keys, result, parent, parent_qc):
             candidate, artifact, tampered)
 
 
+def benchmark_input(case):
+    """The native execution starts at the same authenticated parent as both oracles."""
+    data = case[0]
+    before = leaves(Block(data).tree())
+    inputs = native_inputs(*case)
+    return ("".join(b.hex() + "\n" for b in inputs)
+            + validator_set(data["history"]["1"]).hex() + "\n"
+            + str(len(before)) + "\n"
+            + "".join(b.hex() + "\n" for b in before))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", type=Path, required=True)
     args = parser.parse_args()
-    inputs = native_inputs(*run_case())
+    case = run_case()
     subprocess.run([str(args.probe.resolve(strict=True)), "--settlement"],
-                   input="".join(b.hex() + "\n" for b in inputs),
-                   text=True, check=True)
+                   input=benchmark_input(case), text=True, check=True)
 
 
 if __name__ == "__main__":

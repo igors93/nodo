@@ -30,13 +30,16 @@ namespace {
 // finalized block alone, including after a restart or a cache miss.
 void restoreTipOutcome(ProtocolReplayState &state, const core::Block &block,
                        core::BlockCapacity *capacity = nullptr) {
+  state.parentHeader = block.header();
   state.receiptsRoot = block.receiptsRoot();
   state.totalFee = utils::Amount::fromRawUnits(0);
   if (block.isGenesisBlock()) return;
   for (const auto &record : block.records()) {
     if (record.sourceTransactionId()) {
       const auto transaction = core::Transaction::decode(record.payload());
-      if (capacity && !capacity->chargeCached(transaction)) {
+      if (capacity && (!capacity->chargeCached(transaction, block.metered()) ||
+          (block.metered() && !core::BlockCapacity::feeCovered(
+              transaction, capacity->lastUnits(), block.baseFeePerUnit(), block.resources().feeBase)))) {
         throw std::runtime_error("Block capacity exceeded by a cached transaction.");
       }
       state.totalFee = state.totalFee + transaction.fee();
@@ -182,26 +185,11 @@ ProtocolStateTransition::settleFees(const core::AccountStateView &accounts,
                                     std::uint64_t blockHeight,
                                     utils::Amount totalFee) {
   const FeeEconomicBalance balance =
-      FeeEconomics::buildFeeEconomicBalance(blockHeight, totalFee);
+      FeeEconomics::buildFeeEconomicBalance(blockHeight, totalFee, false);
   core::AccountStateView settled = credit(
       accounts, core::State::feePoolAddress(), balance.validatorRewardAmount());
   return credit(std::move(settled), ProtectionTreasury::TREASURY_ADDRESS,
                 balance.treasuryAmount());
-}
-
-core::DeterministicStateDomainTransition
-ProtocolStateTransition::accountSettlementForReplay(std::uint64_t blockHeight) {
-  return [blockHeight](const core::AccountStateView &accounts,
-                       utils::Amount totalFee,
-                       const std::vector<core::Transaction> &,
-                       const std::vector<core::LedgerRecord> &, std::int64_t) {
-    try {
-      return core::DeterministicStateTransitionResult::accepted(
-          settleFees(accounts, blockHeight, totalFee), {});
-    } catch (const std::exception &error) {
-      return core::DeterministicStateTransitionResult::rejected(error.what());
-    }
-  };
 }
 
 core::StateTransitionPreviewContext
@@ -238,6 +226,17 @@ ProtocolStateTransition::contextFromReplayState(
   }
 
   const auto &params = genesisConfig.networkParameters();
+  std::uint64_t price = 0;
+  if (params.metered()) {
+    // The parent's governance state is authenticated by its state root.
+    // Neither a current operator setting nor a future governance action
+    // may change the price of the block being replayed.
+    const auto feeBase = state.execution.governance.currentNumberForTarget(
+        GovernanceParameterTarget::MINIMUM_FEE_RAW).value_or(params.minimumFeeRawUnits());
+    minimumFeeRawUnits = utils::Amount(feeBase).signedRawUnits();
+    price = state.parentHeader ? core::BlockCapacity::nextPrice(*state.parentHeader)
+                               : core::BlockCapacity::limits.feePerUnitFloor;
+  }
   ProtocolExecutionState execution = state.execution;
   const core::StateDomains domains = encodeChangedDomains(execution);
   return core::StateTransitionPreviewContext(
@@ -248,20 +247,24 @@ ProtocolStateTransition::contextFromReplayState(
                                         state.validatorSetHistory, params,
                                         genesisConfig.deterministicId(),
                                         std::move(resultTracker)),
-      true);
+      true, price);
 }
 
 ProtocolReplayState ProtocolStateTransition::replayBlock(
     const config::GenesisConfig &genesisConfig,
     const ProtocolReplayState &previousState, const core::Block &block,
     std::int64_t minimumFeeRawUnits, std::int64_t wallClockNow) {
-  if (block.isGenesisBlock()) {
-    throw std::invalid_argument("Protocol replayBlock cannot replay a chain base as "
-                                "a finalized transition.");
+  if (block.isGenesisBlock() || !block.isValid()) {
+    throw std::invalid_argument("Protocol replayBlock requires a committed non-genesis block.");
   }
 
   auto tracker =
       std::make_shared<ProtocolExecutionState>(previousState.execution);
+  if (genesisConfig.networkParameters().metered() &&
+      (block.index() - 1 != (previousState.parentHeader ? previousState.parentHeader->height : 0) ||
+       (previousState.parentHeader && !block.parent().references(previousState.parentHeader->blockId())))) {
+    throw std::invalid_argument("Missing or mismatched resource price parent.");
+  }
   const core::StateTransitionPreviewContext context = contextFromReplayState(
       genesisConfig, previousState, minimumFeeRawUnits, tracker, wallClockNow);
 
@@ -291,6 +294,8 @@ ProtocolReplayState ProtocolStateTransition::replayBlock(
   next.stateRoot = execution.stateRoot();
   next.receiptsRoot = execution.receiptsRoot();
   next.totalFee = execution.totalFee();
+  next.parentHeader = block.header();
+  next.receipts = execution.receipts();
   return next;
 }
 
@@ -379,6 +384,12 @@ ProtocolReplayState ProtocolStateTransition::replayFromState(
         throw std::invalid_argument("Incremental replay state differs from its block.");
       }
     }
+  }
+  if (baseHeight && !(blockchain.hasSnapshotBase() && baseHeight == blockchain.baseHeight())) {
+    const auto base = blockchain.blockByHeight(baseHeight);
+    if (!base || base->stateRoot() != baseState.stateRoot)
+      throw std::invalid_argument("Incremental replay lacks the authenticated parent.");
+    baseState.parentHeader = base->header();
   }
   if (baseHeight == tipHeight) {
     return baseState;
@@ -510,7 +521,29 @@ ProtocolReplayState ProtocolStateTransition::authenticatePersistedTipState(
         ? ValidatorSetSchedule::project(current, state.execution.validators,
                                        persisted.height / NODO_VALIDATOR_EPOCH_BLOCKS + 1)
         : current;
-    if (!capacity.finish(*expectedBlock, std::max(current.size(), next.size()))) {
+    const auto measured = capacity.finish(*expectedBlock, std::max(current.size(), next.size()));
+    if (genesisConfig.networkParameters().metered()) {
+      const auto parentHeight = persisted.height - 1;
+      core::BlockHeader parent;
+      if (blockchain.hasSnapshotBase() && parentHeight == blockchain.baseHeight()) {
+        parent = blockchain.checkpointHeader()->blockHeader();
+      } else {
+        const auto previous = blockchain.blockByHeight(parentHeight);
+        if (!previous) throw std::runtime_error("Missing fee parent for cached block.");
+        parent = previous->header();
+      }
+      // Governance has already advanced to height + 1 on this snapshot.
+      // Look up the last activation that could price the cached block itself.
+      const auto fixed = state.execution.governance.numberForTargetAtHeight(
+          GovernanceParameterTarget::MINIMUM_FEE_RAW, persisted.height)
+              .value_or(genesisConfig.networkParameters().minimumFeeRawUnits());
+      if (!expectedBlock->parent().references(parent.blockId()) ||
+          expectedBlock->resources().feeBase != fixed ||
+          expectedBlock->baseFeePerUnit() != core::BlockCapacity::nextPrice(parent) ||
+          measured != expectedBlock->resourceUnits())
+        throw std::runtime_error("Invalid resource commitments at cached tip.");
+    }
+    if (!measured) {
       throw std::runtime_error("Block capacity exceeded by the persisted tip.");
     }
   } else {
@@ -669,6 +702,9 @@ ProtocolStateTransition::contextForNextBlockWithState(
 
   ProtocolReplayState tip;
   tip.stateRoot = runtime.blockchain().tipStateRoot();
+  tip.parentHeader = runtime.blockchain().tipIsCheckpoint()
+      ? runtime.blockchain().checkpointHeader()->blockHeader()
+      : runtime.blockchain().latestBlock().header();
   tip.accounts = runtime.cachedAccountStateAtTip(minimumFeeRawUnits);
   tip.execution.validators = runtime.validatorRegistry();
   tip.execution.penaltyLedger = runtime.validatorPenaltyLedger();
@@ -700,7 +736,8 @@ ProtocolReplayState ProtocolStateTransition::replayStateFromRuntime(
   const auto &chain = runtime.blockchain();
   tip.stateRoot = chain.tipStateRoot();
   if (chain.tipIsCheckpoint()) {
-    tip.receiptsRoot = chain.checkpointHeader()->blockHeader().receiptsRoot;
+    tip.parentHeader = chain.checkpointHeader()->blockHeader();
+    tip.receiptsRoot = tip.parentHeader->receiptsRoot;
   } else {
     restoreTipOutcome(tip, chain.latestBlock());
   }
@@ -731,6 +768,10 @@ void ProtocolStateTransition::applyReplayDomainsToRuntime(
   runtime.mutableBurnRecords() = state.execution.burns;
   runtime.setEncodedState(state.execution.encoded);
   runtime.invalidateAccountStateCache();
+  // Import first removes every nonce spent by the committed batch, then
+  // reprices in FinalizationTransaction. Repricing here could evict a valid
+  // suffix behind a now-spent, underpriced local replacement. Reload uses
+  // the same parent price when it reconstructs the pending queues.
 }
 
 } // namespace nodo::node

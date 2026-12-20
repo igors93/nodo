@@ -395,6 +395,8 @@ void GovernanceExecutor::executeApprovedProposal(
       proposalId, target, previousValue, proposal.payload.value(),
       proposal.payload.parameterEffectiveHeight(), now);
   m_appliedChanges.push_back(appliedChange);
+  m_effectiveParameters.insert_or_assign(ParameterKey{target, currentHeight},
+                                         appliedChange.newValue());
   auto pending = m_pendingChanges.toVector();
   if (std::erase_if(pending, [&proposalId](const GovernanceParameterChange &pc) {
         return pc.proposalId() == proposalId;
@@ -975,7 +977,11 @@ GovernanceExecutor GovernanceExecutor::restoreProfile(
           (applied && prior[change.target()] != change.previousValue())) {
         throw std::invalid_argument("Governance change disagrees with approved action.");
       }
-      if (applied) prior[change.target()] = change.newValue();
+      if (applied) {
+        prior[change.target()] = change.newValue();
+        executor.m_effectiveParameters.insert_or_assign(
+            ParameterKey{change.target(), proposal.executedAtHeight}, change.newValue());
+      }
     }
   }
   for (const auto &[id, proposal] : executor.m_proposals) {
@@ -1011,13 +1017,16 @@ std::string GovernanceExecutor::currentValueForTarget(
 
 std::optional<std::uint64_t> GovernanceExecutor::currentNumberForTarget(
     GovernanceParameterTarget target) const {
-  for (auto it = m_appliedChanges.rbegin(); it != m_appliedChanges.rend();
-       ++it) {
-    if (it->target() == target) {
-      return it->newValue();
-    }
-  }
-  return std::nullopt;
+  return numberForTargetAtHeight(target, std::numeric_limits<std::uint64_t>::max());
+}
+
+std::optional<std::uint64_t> GovernanceExecutor::numberForTargetAtHeight(
+    GovernanceParameterTarget target, std::uint64_t height) const {
+  auto it = m_effectiveParameters.upper_bound({target, height});
+  if (it == m_effectiveParameters.begin()) return std::nullopt;
+  --it;
+  if (it->first.first != target) return std::nullopt;
+  return it->second;
 }
 
 std::size_t GovernanceExecutor::statusCount(GovernanceProposalStatus status) const {

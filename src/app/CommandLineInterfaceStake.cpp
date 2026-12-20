@@ -1,4 +1,5 @@
 #include "app/CommandLineInterface.hpp"
+#include "CommandLineOffer.hpp"
 #include "app/CommandLineSecretInput.hpp"
 #include "app/ProtocolCommandPolicy.hpp"
 #include "node/NodeDaemon.hpp"
@@ -240,28 +241,20 @@ CommandLineInterface::executeStakeLock(const CommandLineOptions &options) {
           ? accountState.accountOrDefault(key.metadata().address()).nonce() + 1
           : options.nonce;
 
-  const core::TransactionBuildRequest stakeRequest(
-      validatorAddr, utils::Amount::fromRawUnits(options.amountRaw),
-      utils::Amount::fromRawUnits(options.feeRaw), nextNonce,
-      options.timestamp + 10);
-  core::Transaction tx =
-      options.command == "stake top-up"
-          ? core::TransactionBuilder::buildSignedStakeTopUp(
-                stakeRequest, signer, networkParameters.chainId())
-      : options.command == "stake unlock"
-          ? core::TransactionBuilder::buildSignedStakeUnlock(
-                stakeRequest, signer, networkParameters.chainId())
-      : options.command == "stake withdraw"
-          ? core::TransactionBuilder::buildSignedStakeWithdraw(
-                stakeRequest, signer, networkParameters.chainId())
-          : core::TransactionBuilder::buildSignedStakeDeposit(
-                stakeRequest, signer, networkParameters.chainId());
+  const auto tx = pricedTransaction(options, load.runtime(), [&](utils::Amount fee) {
+    const core::TransactionBuildRequest stakeRequest(
+        validatorAddr, utils::Amount(options.amountRaw), fee, nextNonce, options.timestamp + 10);
+    const auto &chain = networkParameters.chainId();
+    if (options.command == "stake top-up")
+      return core::TransactionBuilder::buildSignedStakeTopUp(stakeRequest, signer, chain);
+    if (options.command == "stake unlock")
+      return core::TransactionBuilder::buildSignedStakeUnlock(stakeRequest, signer, chain);
+    if (options.command == "stake withdraw")
+      return core::TransactionBuilder::buildSignedStakeWithdraw(stakeRequest, signer, chain);
+    return core::TransactionBuilder::buildSignedStakeDeposit(stakeRequest, signer, chain);
+  });
 
-  const node::TransactionAdmissionContext admissionContext(
-      accountState, load.runtime().mempool(), load.runtime().stakingRegistry(),
-      load.runtime().validatorRegistry(), load.runtime().governanceExecutor(),
-      load.runtime().blockchain().nextHeight(),
-      load.runtime().blockchain().tipTimestamp());
+  const node::TransactionAdmissionContext admissionContext(accountState, load.runtime());
 
   const node::TransactionAdmissionResult admission =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(
@@ -277,7 +270,7 @@ CommandLineInterface::executeStakeLock(const CommandLineOptions &options) {
 
   const node::PersistentMempoolWriteResult persisted =
       node::PersistentMempoolStore::persistTransaction(
-          directoryConfig, tx, key.metadata().publicKey(), tx.timestamp() + 1);
+          directoryConfig, tx, key.metadata().publicKey(), tx.timestamp() + 1, &admissionContext);
   if (!persisted.success()) {
     return CommandLineResult::failure(
         CommandLineStatus::COMMAND_FAILED,
@@ -296,6 +289,7 @@ CommandLineInterface::executeStakeLock(const CommandLineOptions &options) {
         << "  \"command\": \"" << label << "\",\n"
         << "  \"validator\": \"" << validatorAddr << "\",\n"
         << "  \"amount\": " << options.amountRaw << ",\n"
+        << "  \"fee\": " << tx.fee().rawUnits() << ",\n"
         << "  \"type\": \"" << core::transactionTypeToString(tx.type())
         << "\",\n"
         << "  \"transactionId\": \"" << core::optionalRootToText(persisted.transactionId()) << "\"\n"
@@ -304,6 +298,7 @@ CommandLineInterface::executeStakeLock(const CommandLineOptions &options) {
     out << label << " submitted.\n"
         << "Validator: " << validatorAddr << "\n"
         << "Amount: " << options.amountRaw << " raw units\n"
+        << "Fee raw units: " << tx.fee().rawUnits() << "\n"
         << "Type: " << core::transactionTypeToString(tx.type()) << "\n"
         << "Transaction id: " << core::optionalRootToText(persisted.transactionId()) << "\n";
   }

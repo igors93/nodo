@@ -185,7 +185,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
 
   const FeeEconomicBalance preMintFeeBalance =
       FeeEconomics::buildFeeEconomicBalance(block.index(),
-                                            transitionValidation.totalFee());
+                                            transitionValidation.totalFee(), block.metered());
   const RuntimeMonetaryValidationResult monetaryValidationResult =
       RuntimeMonetaryValidation::validateCandidate(
           runtime.config().genesisConfig(), block,
@@ -232,7 +232,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
 
   try {
     feeEconomicBalance = FeeEconomics::buildFeeEconomicBalance(
-        block.index(), transitionValidation.totalFee());
+        block.index(), transitionValidation.totalFee(), block.metered());
     rewardDistributions =
         RewardDistributionCalculator::buildFromQuorumCertificate(
             feeEconomicBalance.validatorRewardAmount(), certificate,
@@ -459,6 +459,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
     }
 
     removeFinalizedTransactionsFromMempool(runtime, finalizedTransactionIds);
+    runtime.mutableMempool().reprice(runtime.effectiveMinimumFeeRawUnits(), runtime.nextBaseFeePerUnit());
     runtime.setCachedAccountStateAtTip(transitionValidation.accountState());
 
     finalResult.m_receiptsRoot = transitionValidation.receiptsRoot();
@@ -670,8 +671,22 @@ RuntimeBlockPipeline::buildLocalnetPrecommitVotes(
 
 void RuntimeBlockPipeline::removeFinalizedTransactionsFromMempool(
     NodeRuntime &runtime, const std::vector<crypto::Hash256> &transactionIds) {
-  for (const crypto::Hash256 &transactionId : transactionIds) {
-    runtime.mutableMempool().removeTransaction(transactionId);
+  auto &pool = runtime.mutableMempool();
+  if (pool.empty()) return;
+  std::size_t matched = 0;
+  for (const auto &id : transactionIds) {
+    if (pool.removeTransaction(id)) ++matched;
+  }
+  if (pool.empty() || matched == transactionIds.size()) return;
+
+  // A peer may finalize a different payment at a locally queued nonce.
+  // In-memory finalization has no journal to remove those conflicts.
+  // Retain higher nonces before repricing the remaining queue.
+  for (const auto &record : runtime.blockchain().latestBlock().records()) {
+    if (!record.sourceTransactionId()) continue;
+    const auto tx = core::Transaction::decode(record.payload());
+    pool.removeConflicting(tx.fromAddress(), tx.nonce());
+    if (pool.empty()) break;
   }
 }
 

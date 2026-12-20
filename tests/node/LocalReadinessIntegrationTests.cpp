@@ -139,7 +139,7 @@ node::RuntimeBlockPipelineResult produceBlock(
         core::TransactionBuildRequest(
             "readiness-recipient",
             Amount::fromRawUnits(1000),
-            Amount::fromRawUnits(100),
+            Amount::fromRawUnits(10'000),
             nonce, ts - 10
         ),
         userSigner(),

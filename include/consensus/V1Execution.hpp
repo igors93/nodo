@@ -11,11 +11,23 @@
 #include <string_view>
 #include <utility>
 
+namespace nodo::node {
+class V1ValidationContext;
+}
+
 namespace nodo::consensus {
+namespace detail {
+struct V1ExecutionIndex;
+}
 
 // One disposable execution overlay. Only the node's authenticated chain owns
 // the committed state and can advance it after comparing all commitments.
 class V1Execution {
+  friend class node::V1ValidationContext;
+  struct HistoryLineage;
+  static std::shared_ptr<const HistoryLineage>
+  indexGenesis(const serialization::V1CanonicalCodec::Genesis &);
+
 public:
   using Codec = serialization::V1CanonicalCodec;
   using Digest = Codec::Digest;
@@ -34,7 +46,16 @@ public:
     }) {}
     SetHandle operator()(std::uint64_t epoch) const { return m_lookup(epoch); }
   private:
+    friend class V1Execution;
+    friend class node::V1ValidationContext;
+    // Only the context which replays the authenticated history can vouch
+    // for its earlier electorate checks. Public callbacks have no identity.
+    HistoryView(Lookup lookup, const Codec::Genesis &origin,
+                std::shared_ptr<const HistoryLineage> lineage)
+        : m_lookup(std::move(lookup)), m_origin(&origin), m_lineage(std::move(lineage)) {}
     Lookup m_lookup;
+    const Codec::Genesis *m_origin = nullptr;
+    std::shared_ptr<const HistoryLineage> m_lineage;
   };
   using VoteKey = std::pair<Digest, Digest>;
   // A checkpoint keeps the immutable table roots. A write replaces only
@@ -66,8 +87,14 @@ public:
 
   private:
     friend class V1Execution;
+    friend class node::V1ValidationContext;
     struct Commitment;
     std::shared_ptr<const Commitment> committed;
+    std::shared_ptr<const HistoryLineage> checkedHistory;
+    bool matchesCommitment() const;
+    const detail::V1ExecutionIndex &index() const;
+    std::uint64_t pendingUpgradeHeight() const;
+    void auditMembership() const;
     Digest checkpoint(std::vector<Digest> *effects = nullptr);
     Bytes committedValue(std::uint8_t domain, const Bytes &key) const;
   };
@@ -94,6 +121,9 @@ public:
                       const Codec::BlockBody &inputs, const std::vector<Digest> &signers,
                       const std::vector<Offense> &offenses);
   static Digest root(const std::vector<Codec::StateLeaf> &leaves);
+  static std::vector<Codec::Receipt> previewTransactions(
+      const State &, const HistoryView &, const Codec::Genesis &, const Codec::Header &,
+      const std::vector<Codec::Transaction> &);
   static void previewTransaction(const State &, const HistoryView &, const Codec::Genesis &,
                                  const Codec::Header &, const Codec::Transaction &);
 
@@ -121,6 +151,9 @@ private:
   std::vector<Codec::Receipt> receipts;
   std::vector<Codec::SystemRecord> records;
   std::uint64_t units = 0;
+  std::uint64_t bodyBytes = 0, nestedReceiptBytes = 0;
+  std::uint64_t reservedUnits = 0, scheduleSurcharge = 0;
+  std::uint32_t recordCount = 0;
 
   decltype(Tables::parameters) scheduled;
   decltype(Tables::upgrades) upgrades;
@@ -132,7 +165,10 @@ private:
   void credit(const Digest &owner, std::uint64_t amount);
   Digest output(const Digest &key, const Digest &origin, const Digest &owner,
                 std::uint64_t amount, std::uint8_t status, std::int64_t unlock = 0);
-  void transactionReceipt(const Codec::Transaction &tx, std::uint32_t outputs);
+  void checkCapacity() const;
+  void reserveRecord(bool extended, std::uint64_t surcharge = 0);
+  void transactionReceipt(const Codec::Transaction &tx, std::uint32_t outputs,
+                          std::uint32_t txBytes);
   void record(std::uint8_t tag, const Digest &affected, std::uint8_t domain,
               const Bytes &key, std::uint64_t surcharge = 0);
   void setRecord(const Codec::ValidatorSet &oldSet);

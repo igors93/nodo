@@ -29,12 +29,12 @@ void testDefaultFeeSplitPolicy() {
                        policy.validatorRewardBasisPoints() == 5000 &&
                        policy.treasuryBasisPoints() == 3000 &&
                        policy.burnBasisPoints() == 2000,
-                   "Default fee split policy should allocate 50/30/20.");
+                   "Historical fee split policy should allocate 50/30/20.");
 }
 
 void testBuildsFeeEconomicBalance() {
   const FeeEconomicBalance balance =
-      FeeEconomics::buildFeeEconomicBalance(1, Amount::fromRawUnits(100));
+      FeeEconomics::buildFeeEconomicBalance(1, Amount::fromRawUnits(100), false);
 
   requireCondition(balance.active() && balance.totalFee().rawUnits() == 100 &&
                        balance.validatorRewardAmount().rawUnits() == 50 &&
@@ -46,7 +46,7 @@ void testBuildsFeeEconomicBalance() {
 
 void testBuildsBurnAndTreasuryRecords() {
   const FeeEconomicBalance balance =
-      FeeEconomics::buildFeeEconomicBalance(1, Amount::fromRawUnits(100));
+      FeeEconomics::buildFeeEconomicBalance(1, Amount::fromRawUnits(100), false);
 
   const FeeBurnRecord burn =
       FeeEconomics::buildFeeBurnRecord(balance, Amount::fromRawUnits(1000));
@@ -68,9 +68,46 @@ void testBuildsBurnAndTreasuryRecords() {
                    "the protocol treasury.");
 }
 
+void testMeteredOffersAreFullyBurned() {
+  const auto policy = FeeSplitPolicy::fullBurn();
+  requireCondition(policy.isValid() && policy.burnBasisPoints() == 10000 &&
+                       policy.digest() != FeeSplitPolicy::protocolDefault().digest(),
+                   "Metered fee policy needs a distinct identity.");
+  for (auto fee : {Amount{}, Amount(1), Amount(9), Amount(10), Amount(100),
+                   Amount(Amount::MAX_RAW_UNITS)}) {
+    const auto balance = FeeEconomics::buildFeeEconomicBalance(1, fee, true);
+    const auto burn = FeeEconomics::buildFeeBurnRecord(balance, fee);
+    const auto treasury = FeeEconomics::buildTreasuryFeeRecord(balance);
+    requireCondition(balance.active() && balance.policyId() == policy.digest() &&
+                         balance.totalFee() == fee && balance.burnAmount() == fee &&
+                         balance.treasuryAmount().isZero() &&
+                         balance.validatorRewardAmount().isZero() &&
+                         burn.active() && burn.supplyAfter().isZero() &&
+                         burn.reason() == FeeEconomics::FULL_BURN_REASON &&
+                         treasury.active() && treasury.treasuryAmount().isZero() &&
+                         treasury.reason() == FeeEconomics::NO_TREASURY_FEE_REASON,
+                     "An offered fee left an unburned residual.");
+    requireCondition(!FeeEconomics::sameBalance(
+                         balance, FeeEconomics::buildFeeEconomicBalance(1, fee, false)),
+                     "An old split was indistinguishable from metered settlement.");
+  }
+  bool rejected = false;
+  try {
+    FeeEconomics::buildFeeBurnRecord(
+        FeeEconomics::buildFeeEconomicBalance(2, Amount(10), true), Amount(9));
+  } catch (const std::invalid_argument &) {
+    rejected = true;
+  }
+  requireCondition(rejected, "Fee burn exhausted the available supply.");
+  requireCondition(!FeeEconomicBalance("ACTIVE", 2, Amount(10), Amount(5), Amount(3),
+                                       Amount(2), policy.digest(), FeeEconomics::FEE_BALANCE_REASON)
+                        .isValid(),
+                   "A partial fee burn claimed the metered policy.");
+}
+
 void testZeroFeesRemainValid() {
   const FeeEconomicBalance balance =
-      FeeEconomics::buildFeeEconomicBalance(1, Amount::fromRawUnits(0));
+      FeeEconomics::buildFeeEconomicBalance(1, Amount::fromRawUnits(0), false);
 
   requireCondition(
       balance.active() && balance.validatorRewardAmount().rawUnits() == 0 &&
@@ -87,6 +124,7 @@ int main() {
     testBuildsFeeEconomicBalance();
     testBuildsBurnAndTreasuryRecords();
     testZeroFeesRemainValid();
+    testMeteredOffersAreFullyBurned();
 
     std::cout << "Nodo fee economics tests passed.\\n";
     return 0;

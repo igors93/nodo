@@ -1,4 +1,5 @@
 #include "consensus/V1Execution.hpp"
+#include "V1ExecutionIndex.hpp"
 #include "V1ExecutionTree.hpp"
 
 #include <algorithm>
@@ -88,12 +89,13 @@ Digest V1Execution::root(const std::vector<Codec::StateLeaf> &leaves) {
 // The cache has no link to previous commitments or to a caller-owned root.
 struct V1Execution::State::Commitment {
   Tables tables;
+  detail::V1ExecutionIndex index;
   std::optional<Codec::SupplyStateValue> supply;
   std::shared_ptr<const Codec::ProposerScheduleStateValue> schedule;
   std::shared_ptr<const Codec::LivenessWindowStateValue> live;
   detail::V1ExecutionTree tree;
 
-  void refresh(const State &state, std::vector<Digest> *effects) {
+  void refresh(const State &state, std::vector<Digest> *effects, bool executing = false) {
     detail::V1ExecutionTree::Changes changes;
     const auto put = [&](std::uint8_t domain, const Bytes &key,
                          Codec::StateValueVariant value) {
@@ -135,11 +137,16 @@ struct V1Execution::State::Commitment {
     rows(9, tables.parameters, state.parameters);
     rows(10, tables.evidence, state.evidence);
     rows(11, tables.upgrades, state.upgrades);
-    if (!schedule || *schedule != state.schedule) {
+    // During execution a schedule changes once, at its own height advance.
+    // Comparing two vectors on every user receipt would multiply validator
+    // work by transaction count. Public root() still checks every field.
+    if (!schedule || schedule->lastFinalizedHeight != state.schedule.lastFinalizedHeight ||
+        (!executing && *schedule != state.schedule)) {
       schedule = std::make_shared<const Codec::ProposerScheduleStateValue>(state.schedule);
       put(12, bytes({}), *schedule);
     }
-    if (!live || *live != state.live) {
+    if (!live || live->lastFinalizedHeight != state.live.lastFinalizedHeight ||
+        (!executing && *live != state.live)) {
       live = std::make_shared<const Codec::LivenessWindowStateValue>(state.live);
       put(13, bytes({}), *live);
     }
@@ -151,9 +158,35 @@ struct V1Execution::State::Commitment {
 Digest V1Execution::State::checkpoint(std::vector<Digest> *effects) {
   auto next = committed ? std::make_shared<Commitment>(*committed)
                         : std::make_shared<Commitment>();
-  next->refresh(*this, effects);
+  next->index.update(next->tables, *this);
+  next->refresh(*this, effects, true);
   committed = std::move(next);
   return committed->tree.root();
+}
+
+bool V1Execution::State::matchesCommitment() const {
+  if (!committed) return false;
+  const auto &t = committed->tables;
+  return accounts.sharesWith(t.accounts) && lots.sharesWith(t.lots) &&
+         stakes.sharesWith(t.stakes) && validators.sharesWith(t.validators) &&
+         proposals.sharesWith(t.proposals) && votes.sharesWith(t.votes) &&
+         spends.sharesWith(t.spends) && parameters.sharesWith(t.parameters) &&
+         evidence.sharesWith(t.evidence) && upgrades.sharesWith(t.upgrades) &&
+         supply == committed->supply && schedule == *committed->schedule &&
+         live == *committed->live && schedule.setRoot == Codec::hashValidatorSet(active);
+}
+
+const detail::V1ExecutionIndex &V1Execution::State::index() const {
+  require(committed != nullptr, "STATE_INDEX");
+  return committed->index;
+}
+
+std::uint64_t V1Execution::State::pendingUpgradeHeight() const {
+  return index().pendingUpgrade;
+}
+
+void V1Execution::State::auditMembership() const {
+  index().checkMembership(*this);
 }
 
 Digest V1Execution::State::root() const {

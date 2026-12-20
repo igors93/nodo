@@ -110,7 +110,8 @@ public:
   persistTransaction(const NodeDataDirectoryConfig &directoryConfig,
                      const core::Transaction &transaction,
                      const crypto::PublicKey &publicKey,
-                     std::int64_t acceptedAt);
+                     std::int64_t acceptedAt,
+                     const TransactionAdmissionContext *admissionContext = nullptr);
 
   static PersistentMempoolLoadResult
   loadIntoMempool(const NodeDataDirectoryConfig &directoryConfig,

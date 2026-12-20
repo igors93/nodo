@@ -131,7 +131,7 @@ core::Transaction signedTransfer(std::uint64_t nonce, std::int64_t ts) {
         core::TransactionBuildRequest(
             "local-lifecycle-recipient",
             Amount::fromRawUnits(1000),
-            Amount::fromRawUnits(100),
+            Amount::fromRawUnits(10'000),
             nonce, ts
         ),
         userSigner(),

@@ -1,4 +1,5 @@
 #include "consensus/V1Execution.hpp"
+#include "V1ExecutionIndex.hpp"
 #include "consensus/V1UpgradeSchedule.hpp"
 
 #include <algorithm>
@@ -40,10 +41,15 @@ Digest treasuryLot(const Digest &proposal, unsigned char index) {
 void V1Execution::validateStoredVotes() const {
   // Votes remain in the checkpoint after settlement, when no tally will
   // consult their opening electorate again.
+  SetHandle snapshot;
+  std::uint64_t opening = 0;
   for (const auto &[key, vote] : state.votes) {
     const auto proposal = state.proposals.find(key.first);
     require(proposal != state.proposals.end(), "SUPPLY");
-    const auto snapshot = history(proposal->second.openEpoch);
+    if (!snapshot || opening != proposal->second.openEpoch) {
+      opening = proposal->second.openEpoch;
+      snapshot = history(opening);
+    }
     require(snapshot != nullptr, "SUPPLY");
     const auto *member = voter(*snapshot, key.second);
     require(member && member->weight == vote.snapshotWeight, "SUPPLY");
@@ -113,12 +119,12 @@ void V1Execution::governance(const Codec::Transaction &tx, const Digest &sender,
       return;
     }
     require(!upgradeAction, code);
-    const auto count = std::count_if(
-        upgrades.begin(), upgrades.end(),
-        [](const auto &entry) { return entry.second.status == pending; });
+    // Only one upgrade action may be queued. Until then the committed
+    // pending row is exactly the one against which this action must run.
+    const auto pendingHeight = state.pendingUpgradeHeight();
     if (action.kind == upgrade) {
       const auto &a = std::get<Codec::ProtocolUpgradeAction>(action.action);
-      require(count == 0 && !upgrades.contains(a.activationHeight), code);
+      require(!pendingHeight && !upgrades.contains(a.activationHeight), code);
       auto preview = V1UpgradeSchedule::create(params.epochLengthBlocks,
                                                 header.ruleSetHash);
       require(preview.has_value(), code);
@@ -135,7 +141,7 @@ void V1Execution::governance(const Codec::Transaction &tx, const Digest &sender,
       require(action.kind == cancel, code);
       const auto &a = std::get<Codec::UpgradeCancelAction>(action.action);
       const auto it = upgrades.find(a.activationHeight);
-      require(count == 1 && state.upgrades.contains(a.activationHeight) &&
+      require(pendingHeight == a.activationHeight && state.upgrades.contains(a.activationHeight) &&
                   it != upgrades.end() && it->second.status == pending &&
                   it->second.nextRulesHash == a.ruleSetHash &&
                   a.activationHeight > height && a.activationHeight - height > 1,
@@ -155,11 +161,8 @@ void V1Execution::governance(const Codec::Transaction &tx, const Digest &sender,
                 p.expiryEpoch < lastEpoch,
             "PROPOSAL");
     for (auto due : {close, p.expiryEpoch}) {
-      const auto reserved = std::count_if(
-          state.proposals.begin(), state.proposals.end(), [&](const auto &row) {
-            return row.second.closeEpoch == due || row.second.expiryEpoch == due;
-          });
-      require(reserved < 128, "PROPOSAL");
+      const auto *reserved = state.index().events.get(due);
+      require(!reserved || reserved->size() < 128, "PROPOSAL");
     }
     validate(p.decodedAction, id);
     const Codec::ProposalStateValue proposal{
@@ -180,37 +183,35 @@ void V1Execution::governance(const Codec::Transaction &tx, const Digest &sender,
               epoch < proposal.expiryEpoch,
           "DECISION");
   validate(proposal.decodedAction, pid);
+  reserveRecord(proposal.kind == upgrade || proposal.kind == cancel);
   queue.push_back(pid);
   state.proposals.update(pid, [](auto &entry) { entry.decision = executed; });
 }
 
 void V1Execution::settle() {
-  if (offset == 0) {
+  if (offset == 0 && state.index().events.contains(epoch)) {
     // Proposal order is the byte order of the IDs. A vote's owner and weight
     // come from the opening electorate, even after a set change.
-    const auto proposals = state.proposals;
-    for (const auto &[pid, proposal] : proposals) {
+    const auto due = state.index().events.at(epoch);
+    std::map<std::uint64_t, std::uint64_t> denominators;
+    for (const auto &[pid, unused] : due) {
+      const auto &proposal = state.proposals.at(pid);
       std::uint8_t decision;
       if (proposal.decision == open && proposal.closeEpoch == epoch) {
-        const auto snapshot = history(proposal.openEpoch);
-        require(snapshot != nullptr, "SUPPLY");
-        std::uint64_t total = 0;
-        for (const auto &member : snapshot->entries) {
-          total = add(total, member.weight);
+        auto [it, inserted] = denominators.try_emplace(proposal.openEpoch, 0);
+        if (inserted) {
+          const auto snapshot = history(proposal.openEpoch);
+          require(snapshot != nullptr, "SUPPLY");
+          for (const auto &member : snapshot->entries)
+            it->second = add(it->second, member.weight);
         }
-        std::array<Codec::Int128, 4> tally{};
-        for (auto it = state.votes.lower_bound({pid, {}});
-             it != state.votes.end() && it->first.first == pid; ++it) {
-          const auto *entry = voter(*snapshot, it->first.second);
-          const auto &vote = it->second;
-          require(entry && entry->weight == vote.snapshotWeight &&
-                      vote.choice >= 1 && vote.choice <= 3,
-                  "SUPPLY");
-          tally[vote.choice] += entry->weight;
-        }
-        const auto participation = tally[1] + tally[2] + tally[3];
-        const bool passed = 3 * participation > 2 * Codec::Int128(total) &&
-                            tally[1] > 2 * tally[2];
+        // Weight was checked at vote admission or against the restored
+        // opening set. Historical votes need no per-height traversal.
+        detail::V1ExecutionIndex::Tally tally{};
+        if (const auto *votes = state.index().tallies.get(pid)) tally = *votes;
+        const auto participation = Codec::Int128(tally[1]) + tally[2] + tally[3];
+        const bool passed = 3 * participation > 2 * Codec::Int128(it->second) &&
+                            tally[1] > 2 * Codec::Int128(tally[2]);
         auto lot = state.lots.at(proposal.depositLotId);
         require(lot.status == lockedDeposit, "SUPPLY");
         if (passed) {
@@ -239,15 +240,12 @@ void V1Execution::settle() {
     if (proposal.kind == spend) {
       const auto &pay = std::get<Codec::TreasurySpendAction>(action);
       std::uint64_t selected = 0;
-      const auto lots = state.lots;
-      for (const auto &[lotId, lot] : lots) {
-        if (lot.status == treasury) {
-          state.lots.update(lotId, [](auto &entry) { entry.status = consumed; });
-          selected = add(selected, lot.amount);
-          if (selected >= pay.amount) {
-            break;
-          }
-        }
+      // The shortest live prefix is mandatory. A preceding action's
+      // change is indexed at its checkpoint and may be consumed here.
+      for (const auto &[lotId, amount] : state.index().treasury) {
+        state.lots.update(lotId, [](auto &entry) { entry.status = consumed; });
+        selected = add(selected, amount);
+        if (selected >= pay.amount) break;
       }
       require(selected >= pay.amount, "TREASURY");
       output(treasuryLot(pid, 0), pid, pay.recipient, pay.amount, available);

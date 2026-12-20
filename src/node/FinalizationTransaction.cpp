@@ -181,6 +181,7 @@ struct FinalizedTransactions {
     auto &pool = runtime.mutableMempool();
     for (const auto &id : ids) pool.removeTransaction(id);
     for (const auto &[sender, nonce] : spent) pool.removeConflicting(sender, nonce);
+    pool.reprice(runtime.effectiveMinimumFeeRawUnits(), runtime.nextBaseFeePerUnit());
   }
 
   void cleanup(const NodeDataDirectoryConfig &dir) const {

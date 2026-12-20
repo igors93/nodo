@@ -79,6 +79,8 @@ public:
     const std::vector<std::string>& touchedDomains() const;
     const std::string& reason() const;
 
+    std::uint64_t resourceUnits() const { return m_resourceUnits; }
+    TransactionReceipt metered(std::uint64_t units) const;
     bool applied() const;
     bool isValid() const;
     // Canonical bytes: the receipts-root leaf. There is no text form.
@@ -101,6 +103,7 @@ private:
     crypto::Hash256 m_stateRootAfter;
     std::vector<std::string> m_touchedDomains;
     std::string m_reason;
+    std::uint64_t m_resourceUnits = 0;
 };
 
 } // namespace nodo::core

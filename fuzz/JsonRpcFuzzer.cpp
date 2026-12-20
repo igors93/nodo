@@ -32,7 +32,11 @@ const node::JsonRpcDispatcher &dispatcher() {
     node::JsonRpcDispatcher result;
     result.registerStandardMethods(
         [](std::uint64_t height) { return std::to_string(height); }, echo, echo,
-        echo, echo, empty, echo, empty, empty);
+        echo, echo, empty,
+        [](const std::string &urgency, const std::string &tx) {
+          return utils::jsonString(urgency + tx);
+        },
+        empty, empty);
     return result;
   }();
   return instance;

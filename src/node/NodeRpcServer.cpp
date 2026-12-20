@@ -718,7 +718,9 @@ void NodeRpcServer::registerJsonRpcMethods() {
         return handleSubmit(txEnvelope);
       },
       [this]() { return handleMempool(); },
-      [this](const std::string &urgency) { return handleEstimateFee(urgency); },
+      [this](const std::string &urgency, const std::string &txEnvelope) {
+        return handleEstimateFee(urgency, txEnvelope);
+      },
       [this]() { return handleChainInfo(); },
       [this]() { return handleValidators(); });
 

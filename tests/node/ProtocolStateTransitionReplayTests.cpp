@@ -50,7 +50,7 @@ using nodo::utils::Amount;
 
 constexpr std::int64_t kTimestamp = 1900000000;
 constexpr std::int64_t kStake = 1'000'000;
-constexpr std::int64_t kFee = 100;
+constexpr std::int64_t kFee = 10'000;
 constexpr std::int64_t kGenesisStake = 1'000'000;
 const std::string kChainId = "nodo-localnet-1";
 using nodo::test::require;

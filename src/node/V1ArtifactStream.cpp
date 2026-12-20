@@ -353,6 +353,7 @@ void FinalizedBlockStore::reload(Chain &chain, const std::filesystem::path &dire
       throw std::invalid_argument("Empty V1 history");
     }
     chain.m_state = std::move(replay.m_state);
+    chain.m_lineage = std::move(replay.m_lineage);
     chain.m_root = replay.m_root;
     chain.m_headers = std::move(replay.m_headers);
     chain.m_firstHeaderHeight = replay.m_firstHeaderHeight;
@@ -364,6 +365,7 @@ void FinalizedBlockStore::reload(Chain &chain, const std::filesystem::path &dire
   }
   chain.m_directory = std::filesystem::absolute(directory);
   chain.m_lock = std::move(lock);
+  chain.refreshPool();
 }
 
 bool V1ValidationContext::commit(const std::vector<Bytes> &batch) {
@@ -414,6 +416,7 @@ bool V1ValidationContext::commit(const std::vector<Bytes> &batch) {
       m_historyBytes += length;
       m_storageFailed = false;
     }
+    refreshPool();
     return true;
   } catch (const std::exception &error) {
     m_headers.truncate(originalCount);

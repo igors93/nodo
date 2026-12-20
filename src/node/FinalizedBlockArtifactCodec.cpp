@@ -2,6 +2,7 @@
 
 #include "consensus/BlockFinalizer.hpp"
 #include "consensus/QuorumCertificate.hpp"
+#include "core/Transaction.hpp"
 #include "crypto/Hex.hpp"
 #include "node/FinalizedArtifactSchema.hpp"
 #include "node/FinalizedMonetarySectionCodec.hpp"
@@ -1811,13 +1812,19 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
         "Finalized block file header does not match block payload.");
   }
 
+  utils::Amount signedOffers;
   for (std::size_t recordIndex = 0; recordIndex < recordCount; ++recordIndex) {
+    const auto &record = block.records()[recordIndex];
     const std::string key = "record." + std::to_string(recordIndex);
-    if (block.records()[recordIndex].encode() != document.requireBytes(key)) {
+    if (record.encode() != document.requireBytes(key)) {
       throw std::invalid_argument(
           "Finalized block record line does not match block payload.");
     }
+    if (record.type() == core::LedgerRecordType::TRANSACTION)
+      signedOffers = signedOffers + core::Transaction::decode(record.payload()).fee();
   }
+  if (totalFee != signedOffers)
+    throw std::invalid_argument("Finalized total fee differs from signed transaction offers.");
 
   if (!consensus::BlockFinalizer::certificateMatchesBlock(block,
                                                           quorumCertificate)) {
@@ -1965,33 +1972,12 @@ FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
         "Finalized block controlled issuance records are invalid.");
   }
 
-  if (!FeeEconomics::sameBalance(
-          FeeEconomics::buildFeeEconomicBalance(
-              feeEconomicBalance.blockHeight(), totalFee),
-          feeEconomicBalance)) {
+  if (!FeeEconomics::matchesBlock(block, totalFee, feeEconomicBalance, feeBurnRecord,
+                                  treasuryFeeRecord, parsedSupplyDelta) ||
+      RewardDistributionCalculator::totalReward(rewardDistributions) !=
+          feeEconomicBalance.validatorRewardAmount()) {
     throw std::invalid_argument(
-        "Finalized block fee economic balance does not match total fee.");
-  }
-
-  if (RewardDistributionCalculator::totalReward(rewardDistributions) !=
-      feeEconomicBalance.validatorRewardAmount()) {
-    throw std::invalid_argument(
-        "Finalized block validator rewards do not match fee split.");
-  }
-
-  if (!FeeEconomics::sameBurn(
-          FeeEconomics::buildFeeBurnRecord(feeEconomicBalance,
-                                           feeBurnRecord.supplyBefore()),
-          feeBurnRecord)) {
-    throw std::invalid_argument(
-        "Finalized block fee burn record does not match fee split.");
-  }
-
-  if (!FeeEconomics::sameTreasuryFee(
-          FeeEconomics::buildTreasuryFeeRecord(feeEconomicBalance),
-          treasuryFeeRecord)) {
-    throw std::invalid_argument(
-        "Finalized block treasury fee record does not match fee split.");
+        "Finalized fee records or rewards disagree with the block fee policy.");
   }
 
   if (feeBurnRecord.burnAmount() >

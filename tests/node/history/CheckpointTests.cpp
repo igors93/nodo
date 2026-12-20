@@ -258,7 +258,9 @@ void testStoreConflictsAreKept(const HistoryChainFixture &chain) {
           "re-saving the same checkpoint is idempotent");
   const FinalizedStateCheckpoint conflicting =
       withFields(checkpoint, [](FinalizedStateCheckpointFields &f) {
-        f.stateRoot = nodo::test::repeatedHash('d');
+        // A root forged independently of the QC-bound header is malformed.
+        // Exercise a structurally valid conflict over archival metadata.
+        f.archiveIndexRoot = nodo::test::repeatedHash('d');
       });
   require(conflicting.isStructurallyValid(), "conflict fixture must be valid");
   require(store.saveCheckpoint(conflicting).status ==

@@ -3,6 +3,8 @@
 
 #include "config/ProtocolVersion.hpp"
 #include "core/BlockStateTransitionValidator.hpp"
+#include "core/StateTransitionEngine.hpp"
+#include "core/BlockCapacity.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "node/CanonicalSlashingTransition.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
@@ -128,7 +130,8 @@ consensus::FinalizedBlockRecord certify(const NodeRuntime &target, const core::B
 // transfers on an otherwise identical genesis with one extra slot. Bind the
 // block to the receiving genesis and regenerate every hash-dependent field.
 // All three cases use this procedure, including the two accepted controls.
-RuntimeBlockPipelineResult certifiedFixture(const NodeRuntime &target, std::size_t count) {
+RuntimeBlockPipelineResult certifiedFixture(const NodeRuntime &target, std::size_t count,
+    std::optional<core::BlockResources> resources = {}) {
   auto source = start(limit + 1, count);
   const crypto::Bls12381SignatureProvider bls;
   const auto r = RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
@@ -136,7 +139,8 @@ RuntimeBlockPipelineResult certifiedFixture(const NodeRuntime &target, std::size
   require(r.finalized() && r.block().records().size() == count,
           "Reference production failed: " + r.reason());
   const core::Block block(1, target.blockchain().tipHash(), r.block().records(),
-                          timeOfBlock, r.block().stateRoot(), r.block().receiptsRoot());
+                          timeOfBlock, r.block().stateRoot(), r.block().receiptsRoot(),
+                          resources.value_or(r.block().resources()));
   const auto record = certify(target, block);
   const auto money = RuntimeMonetaryValidation::validateFirstBlockCandidate(
       target.config().genesisConfig(), block, r.feeEconomicBalance().burnAmount());
@@ -245,6 +249,25 @@ void checkImport(const NodeRuntime &parent, const RuntimeBlockPipelineResult &fi
         dir, runtime, genesis, artifact, bytes, now);
     checkOutcome("Artifact import", result.accepted(), allowed, result.detail());
   }
+  if (allowed) {
+    const auto expected = ProtocolStateTransition::replayNextBlock(parent, block, 0);
+    const auto actual = ProtocolStateTransition::replayToTip(genesis, runtime.blockchain(), 0);
+    require(expected.receipts.size() == block.records().size() &&
+                actual.receipts.size() == expected.receipts.size() &&
+                expected.stateRoot == actual.stateRoot && expected.receiptsRoot == actual.receiptsRoot &&
+                actual.execution.supply == runtime.supplyState().latestSupply() &&
+                actual.accounts.serialize() == runtime.cachedAccountStateAtTip(0).serialize(),
+            "Imported state or supply differs from parent execution");
+    for (std::size_t i = 0; i < expected.receipts.size(); ++i) {
+      const auto &receipt = actual.receipts.at(i);
+      const auto tx = core::Transaction::decode(block.records().at(i).payload());
+      require(receipt.encode() == expected.receipts.at(i).encode() &&
+                  receipt.resourceUnits() == core::BlockCapacity::estimate(tx) &&
+                  receipt.transactionId() == tx.id() && receipt.fee() == tx.fee() &&
+                  core::TransactionReceipt::decode(receipt.encode()).encode() == receipt.encode(),
+              "Import or sync altered metered receipts or ordered effects");
+    }
+  }
   const auto expectedHash = allowed ? block.hash() : block.previousHash();
   const auto restarted = RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer, true);
   require(restarted.loaded() && runtime.blockchain().tipHash() == expectedHash &&
@@ -301,6 +324,44 @@ void testCount(std::size_t count) {
   }
 }
 
+void testFalseResourceCommitments() {
+  const auto parent = start(limit, 1);
+  const auto control = certifiedFixture(parent, 1);
+  const auto work = control.block().resources();
+  require(work.baseFeePerUnit == 1 && !work.feeBase && work.resourceUnits > 2762,
+          "Missing mandatory or transaction units");
+  for (const auto altered : {core::BlockResources{2, work.resourceUnits, 0},
+                             core::BlockResources{1, work.resourceUnits, 1},
+                             core::BlockResources{1, work.resourceUnits - 1, 0},
+                             core::BlockResources{1, work.resourceUnits + 1, 0}}) {
+    auto runtime = parent;
+    const auto fixture = certifiedFixture(parent, 1, altered);
+    const auto &block = fixture.block();
+    const auto [context, tracker] = ProtocolStateTransition::contextForNextBlockWithState(runtime, 0);
+    const auto before = tracker->supply;
+    const auto preview = core::StateTransitionEngine::executeBlock(block, context);
+    require(!preview.accepted() && tracker->supply == before && preview.receipts().empty() &&
+                tracker->burns.empty(), "Rejected metering published a partial transition");
+    checkSignatures(runtime, block, false);
+    checkImport(parent, fixture, false, true);
+    checkImport(parent, fixture, false, false);
+    auto history = runtime.blockchain();
+    history.addBlock(block);
+    bool rejected = false;
+    try {
+      (void)ProtocolStateTransition::replayToTip(runtime.config().genesisConfig(), history, 0);
+    } catch (const std::exception &e) {
+      checkOutcome("Metered replay", false, false, e.what());
+      rejected = true;
+    }
+    const auto committed = RuntimeBlockPipeline::commitCertifiedBlock(
+        runtime, block, fixture.certificate(), fixture.finalizedRecord().finalizedAt());
+    require(rejected && !committed.finalized() && parent.blockchain().tipHash() ==
+                runtime.blockchain().tipHash() && runtime.supplyState().latestSupply() == before &&
+                runtime.mempool().size() == 1, "False certified work changed the parent");
+  }
+}
+
 void testEvidenceWithFullUserCount() {
   constexpr auto cap = core::ProtocolLimits::MAX_SLASHING_EVIDENCE_PER_BLOCK;
   std::vector<crypto::KeyPair> otherValidators;
@@ -350,7 +411,8 @@ void testEvidenceWithFullUserCount() {
     auto records = result.block().records();
     records.push_back(CanonicalSlashingTransition::buildEvidenceRecord(evidence.back(), now + 2));
     const core::Block oversized(2, first.block().hash(), records, now + 2,
-                                result.block().stateRoot(), result.block().receiptsRoot());
+                                result.block().stateRoot(), result.block().receiptsRoot(),
+                                result.block().resources());
     // Check the specific error to exclude a rejection caused by stale roots.
     const auto rejected = core::BlockStateTransitionValidator::validateCandidateBlock(
         runtime.blockchain(), oversized, ProtocolStateTransition::contextForNextBlock(runtime, 0));
@@ -377,6 +439,7 @@ void testEvidenceWithFullUserCount() {
 int main() {
   try {
     for (auto n : {limit - 1, limit, limit + 1}) testCount(n);
+    testFalseResourceCommitments();
     testEvidenceWithFullUserCount();
     std::cout << "Network transaction limits agree from proposal through replay and import.\n";
     return 0;

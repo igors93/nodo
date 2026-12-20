@@ -212,7 +212,7 @@ Transaction signedTransfer(
         nodo::core::TransactionBuildRequest(
             "runtime-state-loader-recipient",
             Amount::fromRawUnits(1000),
-            Amount::fromRawUnits(100),
+            Amount::fromRawUnits(10'000),
             nonce,
             timestamp
         ),

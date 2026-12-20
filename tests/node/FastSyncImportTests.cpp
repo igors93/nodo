@@ -85,7 +85,7 @@ void admit(NodeRuntime &runtime, std::uint64_t nonce, std::int64_t timestamp) {
   Transaction tx = TransactionBuilder::buildSignedTransfer(
       TransactionBuildRequest(
           "some-recipient", nodo::utils::Amount::fromRawUnits(1000),
-          nodo::utils::Amount::fromRawUnits(100), nonce, timestamp),
+          nodo::utils::Amount::fromRawUnits(10'000), nonce, timestamp),
       userSigner(), genesisConfig().networkParameters().chainId());
   admitTransaction(runtime, tx, timestamp);
 }
@@ -95,7 +95,7 @@ void admitStakeDeposit(NodeRuntime &runtime, std::uint64_t nonce,
   Transaction tx = TransactionBuilder::buildSignedStakeDeposit(
       TransactionBuildRequest(
           validatorAddress(), nodo::utils::Amount::fromRawUnits(5000000),
-          nodo::utils::Amount::fromRawUnits(100), nonce, timestamp),
+          nodo::utils::Amount::fromRawUnits(10'000), nonce, timestamp),
       userSigner(), genesisConfig().networkParameters().chainId());
   admitTransaction(runtime, tx, timestamp);
 }
@@ -108,7 +108,7 @@ std::string admitGovernanceProposal(NodeRuntime &runtime, std::uint64_t nonce,
           nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 250, /*effectiveHeight=*/500,
           /*votingStartDelayBlocks=*/0, /*votingPeriodBlocks=*/1000)
           .encode(),
-      nodo::utils::Amount::fromRawUnits(100), nonce, timestamp, userSigner(),
+      nodo::utils::Amount::fromRawUnits(10'000), nonce, timestamp, userSigner(),
       genesisConfig().networkParameters().chainId());
   admitTransaction(runtime, tx, timestamp);
   return tx.id().toHex();
@@ -119,7 +119,7 @@ void admitGovernanceVote(NodeRuntime &runtime, const std::string &proposalId,
   const GovernanceVotePayload votePayload(nodo::crypto::Hash256::parseHex(proposalId), validatorAddress(),
                                           GovernanceVoteChoice::YES);
   Transaction tx = TransactionBuilder::buildSignedGovernanceVote(
-      nodo::crypto::Hash256::parseHex(proposalId), votePayload, nodo::utils::Amount::fromRawUnits(100), nonce,
+      nodo::crypto::Hash256::parseHex(proposalId), votePayload, nodo::utils::Amount::fromRawUnits(10'000), nonce,
       timestamp, userSigner(), genesisConfig().networkParameters().chainId());
   admitTransaction(runtime, tx, timestamp);
 }

@@ -13,8 +13,16 @@
 
 namespace nodo::node {
 
+class NodeRuntime;
+
 class TransactionAdmissionContext {
 public:
+    // Runtime admission obtains every domain and the expected price from
+    // the same parent. The simple constructor remains useful for unit checks.
+    TransactionAdmissionContext(const core::AccountStateView& accounts,
+                                const NodeRuntime& runtime);
+    const NodeRuntime* runtime() const { return m_runtime; }
+    TransactionAdmissionContext withMempool(const mempool::Mempool& pool) const;
     TransactionAdmissionContext(
         const core::AccountStateView& accounts,
         const mempool::Mempool& mempool,
@@ -34,6 +42,7 @@ public:
     std::int64_t finalizedBlockTimestamp() const;
 
 private:
+    const NodeRuntime* m_runtime = nullptr;
     const core::AccountStateView* m_accounts;
     const mempool::Mempool* m_mempool;
     const StakingRegistry* m_staking;

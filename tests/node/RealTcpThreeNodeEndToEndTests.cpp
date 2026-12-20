@@ -580,7 +580,7 @@ core::Transaction signedTransfer(const config::GenesisConfig &genesis) {
   return core::TransactionBuilder::buildSignedTransfer(
       core::TransactionBuildRequest(
           "real-tcp-e2e-recipient", utils::Amount::fromRawUnits(1'000),
-          utils::Amount::fromRawUnits(100), 1, unixTime()),
+          utils::Amount::fromRawUnits(10'000), 1, unixTime()),
       crypto::Signer(testUserKey(), provider),
       genesis.networkParameters().chainId());
 }

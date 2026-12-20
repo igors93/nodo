@@ -81,13 +81,8 @@ private:
  *   - voluntary BURN transactions decoded from the candidate block;
  *   - canonical GenesisReward records at epoch settlement boundaries.
  *
- * If feeBurnAmount is zero, a no-op SupplyDelta is built.
- *
- * Security principle:
- * A non-zero feeBurnAmount represents a real supply reduction. The SupplyDelta
- * built here accurately reflects the block's monetary effects for the current
- * pipeline. Returning MONETARY_CONTEXT_UNAVAILABLE is always a rejection; it
- * is never treated as a no-op success.
+ * The signed offers independently determine the fee burn. Only a block with
+ * neither issuance nor burns yields a no-op delta.
  */
 class RuntimeMonetaryValidation {
 public:
@@ -97,15 +92,10 @@ public:
      * Parameters:
      *   genesisConfig   - provides genesis supply and chain identity.
      *   candidateBlock  - the block being validated (blockIndex, blockHash, epoch).
-     *   feeBurnAmount   - the portion of fees that will be burned (may be zero).
- *
- * Epochs follow ValidatorLifecycle's canonical block-to-epoch mapping. A
- * settlement block uses the settled epoch carried by its ProtectionEpoch.
-     */
-    /*
-     * Full form: uses the provided supplyBefore for cumulative tracking.
-     * This is the form called by RuntimeBlockPipeline using
-     * runtime.supplyState().latestSupply() as supplyBefore.
+     *   feeBurnAmount   - all offered fees for metered blocks.
+     *   supplyBefore    - finalized supply at the authenticated parent.
+     *
+     * Epoch settlement belongs to the completed epoch.
      */
     static RuntimeMonetaryValidationResult validateCandidate(
         const config::GenesisConfig& genesisConfig,

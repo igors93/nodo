@@ -1,4 +1,5 @@
 #include "consensus/V1Execution.hpp"
+#include "V1ExecutionIndex.hpp"
 
 #include "consensus/V1GenesisState.hpp"
 #include "economics/V1ResourceFee.hpp"
@@ -29,16 +30,6 @@ Digest lotId(const Digest &txid, std::uint8_t index) {
   auto data = V1Execution::bytes(txid);
   data.insert(data.end(), {0, 0, 0, index}); // u32(0) or u32(1)
   return V1Execution::digest("LOT", data);
-}
-
-void checkUnusedKey(const State &state, const Codec::PublicKeyBytes &key) {
-  V1Execution::require(V1GenesisState::validKey(key) &&
-                           !state.validators.contains(Codec::deriveValidatorId(key)),
-                       "VALIDATOR_KEY");
-  for (const auto &[id, entry] : state.validators) {
-    V1Execution::require(key != entry.consensusKey && key != entry.pendingKey,
-                         "VALIDATOR_KEY");
-  }
 }
 
 // Consume mature lots in ID order. A partial last lot retains its original
@@ -163,6 +154,12 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
             "VALIDATOR_STATE");
     return it->second;
   };
+  const auto checkUnusedKey = [&](const Codec::PublicKeyBytes &key) {
+    require(V1GenesisState::validKey(key) &&
+                !state.validators.contains(Codec::deriveValidatorId(key)) &&
+                !state.index().keys.contains(key),
+            "VALIDATOR_KEY");
+  };
 
   switch (tx.type) {
   case 1:
@@ -230,7 +227,7 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
   case 7: {
     const auto &p = std::get<Codec::ValidatorRegisterPayload>(payload);
     const auto &stake = owned(p.position);
-    checkUnusedKey(state, p.consensusKey);
+    checkUnusedKey(p.consensusKey);
     require(Codec::deriveValidatorId(p.consensusKey) == stake.validatorId,
             "VALIDATOR_KEY");
     require(!stake.unlockAmount && state.locked(stake) >= params.minValidatorStake,
@@ -266,8 +263,7 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
     const auto &set = state.active.entries;
     require(v.status == jailed && v.jailedUntil <= now && !stake.unlockAmount &&
                 state.locked(stake) >= params.minValidatorStake &&
-                std::none_of(set.begin(), set.end(),
-                             [&](const auto &entry) { return entry.validatorId == key; }),
+                !std::ranges::binary_search(set, key, {}, &Codec::ValidatorEntry::validatorId),
             "VALIDATOR_STATE");
     v.status = pending;
     v.activationEpoch = due;
@@ -277,7 +273,7 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
   }
   case 10: {
     const auto &p = std::get<Codec::ValidatorKeyRotatePayload>(payload);
-    checkUnusedKey(state, p.newKey);
+    checkUnusedKey(p.newKey);
     auto v = validator(p.validator);
     require(v.status == active && v.pendingKey == Digest{} && representable &&
                 due <= p.activationEpoch && p.activationEpoch < lastEpoch,
@@ -300,7 +296,7 @@ void V1Execution::transaction(const Codec::Transaction &tx) {
   if (change && tx.type != 5) {
     create(1, change, available, sender);
   }
-  transactionReceipt(tx, outputs);
+  transactionReceipt(tx, outputs, static_cast<std::uint32_t>(wire.size()));
 }
 
 } // namespace nodo::consensus

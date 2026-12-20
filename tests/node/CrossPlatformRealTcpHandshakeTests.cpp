@@ -164,7 +164,7 @@ void testConcurrentFinality(node::NodeDaemon &first, node::NodeDaemon &second,
   const crypto::Ed25519SignatureProvider provider;
   const auto tx = core::TransactionBuilder::buildSignedTransfer(
       core::TransactionBuildRequest("recipient", utils::Amount::fromRawUnits(1'000),
-                                    utils::Amount::fromRawUnits(100), 1, unixTime()),
+                                    utils::Amount::fromRawUnits(10'000), 1, unixTime()),
       crypto::Signer(user, provider), genesis.networkParameters().chainId());
   using Codec = serialization::KeyValueFileCodec;
   const auto submission = Codec::serialize(

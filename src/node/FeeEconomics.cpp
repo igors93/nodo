@@ -1,4 +1,7 @@
 #include "node/FeeEconomics.hpp"
+#include "FeeBurnValidation.hpp"
+#include "node/EpochRewardSettlementService.hpp"
+#include "node/ValidatorLifecycle.hpp"
 #include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
@@ -77,6 +80,13 @@ FeeSplitPolicy FeeSplitPolicy::protocolDefault() {
         "NODO_FEE_SPLIT_POLICY_V1",
         FeeEconomics::FEE_SPLIT_POLICY_REASON
     );
+}
+
+FeeSplitPolicy FeeSplitPolicy::fullBurn() {
+    // Keep the historical audit schema, with a distinct committed policy ID
+    // even when a block pays zero or rounding would give the same result.
+    return FeeSplitPolicy(0, 0, 10000, "NODO_METERED_FULL_BURN",
+                          FeeEconomics::FEE_SPLIT_POLICY_REASON);
 }
 
 FeeEconomicBalance::FeeEconomicBalance()
@@ -159,16 +169,10 @@ bool FeeEconomicBalance::isValid() const {
                m_reason == FeeEconomics::NOT_EVALUATED_REASON;
     }
 
-    if (m_status != "ACTIVE" ||
-        m_blockHeight == 0 ||
-        m_burnAmount > m_totalFee ||
-        m_validatorRewardAmount.tryAdd(m_treasuryAmount) != m_totalFee - m_burnAmount ||
-        m_policyId != FeeSplitPolicy::protocolDefault().digest() ||
-        m_reason != FeeEconomics::FEE_BALANCE_REASON) {
-        return false;
-    }
-
-    return true;
+    if (m_status != "ACTIVE" || !m_blockHeight) return false;
+    return FeeEconomics::sameBalance(
+        *this, FeeEconomics::buildFeeEconomicBalance(
+                   m_blockHeight, m_totalFee, m_policyId == FeeSplitPolicy::fullBurn().digest()));
 }
 
 std::string FeeEconomicBalance::encode() const {
@@ -258,7 +262,8 @@ bool FeeBurnRecord::isValid() const {
     if (m_status != "ACTIVE" ||
         m_blockHeight == 0 ||
         m_supplyBefore.trySubtract(m_burnAmount) != m_supplyAfter ||
-        m_reason != FeeEconomics::FEE_BURN_REASON ||
+        (m_reason != FeeEconomics::FEE_BURN_REASON &&
+         m_reason != FeeEconomics::FULL_BURN_REASON) ||
         m_sourceFeeBalanceDigest.isZero()) {
         return false;
     }
@@ -345,7 +350,8 @@ bool TreasuryFeeRecord::isValid() const {
     if (m_status != "ACTIVE" ||
         m_blockHeight == 0 ||
         m_treasuryAddress != ProtectionTreasury::TREASURY_ADDRESS ||
-        m_reason != FeeEconomics::TREASURY_FEE_REASON ||
+        (m_reason != FeeEconomics::TREASURY_FEE_REASON &&
+         (m_reason != FeeEconomics::NO_TREASURY_FEE_REASON || !m_treasuryAmount.isZero())) ||
         m_sourceFeeBalanceDigest.isZero()) {
         return false;
     }
@@ -370,14 +376,18 @@ crypto::Hash256 TreasuryFeeRecord::digest() const {
 
 FeeEconomicBalance FeeEconomics::buildFeeEconomicBalance(
     std::uint64_t blockHeight,
-    utils::Amount totalFee
+    utils::Amount totalFee,
+    bool metered
 ) {
     if (blockHeight == 0) {
         throw std::invalid_argument("Cannot build fee economic balance at genesis height.");
     }
 
-    const FeeSplitPolicy policy =
-        FeeSplitPolicy::protocolDefault();
+    if (metered) {
+        return FeeEconomicBalance("ACTIVE", blockHeight, totalFee, {}, {}, totalFee,
+                                  FeeSplitPolicy::fullBurn().digest(), FEE_BALANCE_REASON);
+    }
+    const FeeSplitPolicy policy = FeeSplitPolicy::protocolDefault();
 
     if (!policy.isValid()) {
         throw std::invalid_argument("Default fee split policy is invalid.");
@@ -416,7 +426,8 @@ FeeBurnRecord FeeEconomics::buildFeeBurnRecord(
         feeBalance.burnAmount(),
         supplyBefore,
         supplyBefore - feeBalance.burnAmount(),
-        FEE_BURN_REASON,
+        feeBalance.policyId() == FeeSplitPolicy::fullBurn().digest()
+            ? FULL_BURN_REASON : FEE_BURN_REASON,
         feeBalance.digest()
     );
 }
@@ -433,9 +444,38 @@ TreasuryFeeRecord FeeEconomics::buildTreasuryFeeRecord(
         feeBalance.blockHeight(),
         ProtectionTreasury::TREASURY_ADDRESS,
         feeBalance.treasuryAmount(),
-        TREASURY_FEE_REASON,
+        feeBalance.policyId() == FeeSplitPolicy::fullBurn().digest()
+            ? NO_TREASURY_FEE_REASON : TREASURY_FEE_REASON,
         feeBalance.digest()
     );
+}
+
+std::uint64_t FeeEconomics::accountingEpoch(std::uint64_t blockHeight) {
+    if (blockHeight == 0) return 0;
+    return EpochRewardSettlementService::isSettlementHeight(blockHeight)
+        ? EpochRewardSettlementService::settledEpochForHeight(blockHeight)
+        : ValidatorLifecycle::epochIndexForBlock(blockHeight);
+}
+
+bool FeeEconomics::matchesBlock(
+    const core::Block& block, utils::Amount totalFee, const FeeEconomicBalance& balance,
+    const FeeBurnRecord& burn, const TreasuryFeeRecord& treasury,
+    const economics::SupplyDelta& delta
+) {
+    if (block.isGenesisBlock() ||
+        !sameBalance(buildFeeEconomicBalance(block.index(), totalFee, block.metered()), balance) ||
+        balance.burnAmount() > delta.supplyBefore() ||
+        !sameBurn(buildFeeBurnRecord(balance, delta.supplyBefore()), burn) ||
+        !sameTreasuryFee(buildTreasuryFeeRecord(balance), treasury)) {
+        return false;
+    }
+    // The protocol charges fees before any settlement issuance is available.
+    if (block.metered() &&
+        (delta.burnedAmount() > delta.supplyBefore() ||
+         delta.epoch() != accountingEpoch(block.index()))) {
+        return false;
+    }
+    return matchesFeeBurn(delta, burn);
 }
 
 bool FeeEconomics::sameBalance(

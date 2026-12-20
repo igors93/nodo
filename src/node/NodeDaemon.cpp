@@ -167,11 +167,7 @@ void NodeDaemon::processTransactionGossip(std::int64_t now) {
         const core::AccountStateView accounts = runtime.cachedAccountStateAtTip(
             utils::Amount::fromRawUnits(runtime.effectiveMinimumFeeRawUnits()).signedRawUnits());
 
-        const TransactionAdmissionContext admissionContext(
-            accounts, runtime.mempool(), runtime.stakingRegistry(),
-            runtime.validatorRegistry(), runtime.governanceExecutor(),
-            runtime.blockchain().nextHeight(),
-            runtime.blockchain().tipTimestamp());
+        const TransactionAdmissionContext admissionContext(accounts, runtime);
 
         const TransactionAdmissionResult validation =
             TransactionAdmissionValidator::validateNetworkSubmission(
@@ -184,7 +180,7 @@ void NodeDaemon::processTransactionGossip(std::int64_t now) {
         if (validation.accepted()) {
           auto result = runtime.mutableMempool().admitTransaction(
               decoded->transaction, m_policy,
-              crypto::SecurityContext::USER_TRANSACTION, decoded->acceptedAt);
+              crypto::SecurityContext::USER_TRANSACTION, now);
 
           admitted = result.success();
 
@@ -278,11 +274,7 @@ void NodeDaemon::processLocalMempoolSubmissions(std::int64_t now) {
     const core::AccountStateView accounts = runtime.cachedAccountStateAtTip(
         utils::Amount::fromRawUnits(runtime.effectiveMinimumFeeRawUnits()).signedRawUnits());
 
-    const TransactionAdmissionContext admissionContext(
-        accounts, runtime.mempool(), runtime.stakingRegistry(),
-        runtime.validatorRegistry(), runtime.governanceExecutor(),
-        runtime.blockchain().nextHeight(),
-        runtime.blockchain().tipTimestamp());
+    const TransactionAdmissionContext admissionContext(accounts, runtime);
 
     const TransactionAdmissionResult validation =
         TransactionAdmissionValidator::validateNetworkSubmission(

@@ -47,6 +47,13 @@ public:
   bool verifySnapshot(const Codec::StateSnapshot &page) const;
   bool verifyStatus(const Codec::StatusMessage &status) const;
   bool verifyTransaction(const Codec::Transaction &tx) const;
+  // A local queue is never consulted by proposal or artifact validation.
+  bool admitTransactions(const std::vector<Codec::Transaction> &transactions, std::int64_t arrival);
+  std::size_t pendingCount() const;
+  Codec::Proposal buildPendingCandidate(std::uint64_t round,
+      const std::optional<Codec::QuorumCertificate> &parentQc,
+      const std::vector<Codec::Evidence> &evidence,
+      std::vector<Codec::Receipt> *receipts = nullptr) const;
   bool verifyEvidence(const Codec::Evidence &evidence) const;
   bool verifyProposal(const Bytes &proposal) const;
   // Unsigned block value. The round envelope and vote remain disabled.
@@ -81,6 +88,7 @@ private:
   const Digest m_hash;
   Digest m_root;
   Execution::State m_state;
+  std::shared_ptr<const Execution::HistoryLineage> m_lineage = Execution::indexGenesis(m_genesis);
   storage::VerifiedHistory m_sets;
   mutable utils::BoundedLruCache<std::uint64_t, Execution::SetHandle>
       m_setCache{kValidatorSetWindow};
@@ -100,6 +108,20 @@ private:
   bool m_storageFailed = false;
   std::uintmax_t m_historyBytes = 0;
   std::string m_error;
+
+  struct Pending {
+    Codec::Transaction tx;
+    Digest id;
+    std::int64_t arrival;
+    std::uint64_t units;
+    bool preferred(const Pending &other) const;
+  };
+  using Queue = std::vector<Pending>;
+  using Pool = std::map<Digest, Queue>;
+  Pool m_pool;
+  Codec::Header previewHeader() const;
+  void simulate(Queue &queue) const;
+  void refreshPool() noexcept;
 
   std::uint64_t epoch(std::uint64_t height) const;
   Admission selectValidator() const;

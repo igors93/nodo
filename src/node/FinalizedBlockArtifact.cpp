@@ -340,6 +340,10 @@ bool FinalizedBlockArtifact::isValid() const {
   }
 
   try {
+    if (!FeeEconomics::matchesBlock(*m_block, m_totalFee, m_feeEconomicBalance,
+                                    m_feeBurnRecord, m_treasuryFeeRecord, m_supplyDelta)) {
+      return false;
+    }
     if (m_totalFee.isZero()) {
       return m_rewardDistributions.empty() && m_lockedStakePositions.empty() &&
              m_securityScoreRecords.empty() && m_securityCheckpoints.empty() &&
@@ -363,17 +367,6 @@ bool FinalizedBlockArtifact::isValid() const {
                      m_supplyExpansionRecord.status() == "EXECUTED")
                   : (m_mintAuthorizationRecord.status() == "NONE" &&
                      m_supplyExpansionRecord.status() == "NONE")) &&
-             FeeEconomics::sameBalance(
-                 FeeEconomics::buildFeeEconomicBalance(
-                     m_feeEconomicBalance.blockHeight(), m_totalFee),
-                 m_feeEconomicBalance) &&
-             FeeEconomics::sameBurn(
-                 FeeEconomics::buildFeeBurnRecord(
-                     m_feeEconomicBalance, m_feeBurnRecord.supplyBefore()),
-                 m_feeBurnRecord) &&
-             FeeEconomics::sameTreasuryFee(
-                 FeeEconomics::buildTreasuryFeeRecord(m_feeEconomicBalance),
-                 m_treasuryFeeRecord) &&
              Governance::samePolicy(
                  Governance::buildPolicySnapshot(m_block->index()),
                  m_governancePolicySnapshot) &&
@@ -401,11 +394,7 @@ bool FinalizedBlockArtifact::isValid() const {
                  m_validatorLifecycleSummary);
     }
 
-    return FeeEconomics::sameBalance(
-               FeeEconomics::buildFeeEconomicBalance(
-                   m_feeEconomicBalance.blockHeight(), m_totalFee),
-               m_feeEconomicBalance) &&
-           RewardDistributionCalculator::totalReward(m_rewardDistributions) ==
+    return RewardDistributionCalculator::totalReward(m_rewardDistributions) ==
                m_feeEconomicBalance.validatorRewardAmount() &&
            LockedStakePositionBuilder::samePositions(
                LockedStakePositionBuilder::buildFromRewardDistributions(
@@ -481,18 +470,6 @@ bool FinalizedBlockArtifact::isValid() const {
                        ControlledIssuance::buildNoSupplyExpansion(
                            m_mintAuthorizationRecord, m_inflationEpochSnapshot),
                        m_supplyExpansionRecord))) &&
-           m_feeEconomicBalance.active() &&
-           FeeEconomics::sameBalance(
-               FeeEconomics::buildFeeEconomicBalance(
-                   m_feeEconomicBalance.blockHeight(), m_totalFee),
-               m_feeEconomicBalance) &&
-           FeeEconomics::sameBurn(
-               FeeEconomics::buildFeeBurnRecord(m_feeEconomicBalance,
-                                                m_feeBurnRecord.supplyBefore()),
-               m_feeBurnRecord) &&
-           FeeEconomics::sameTreasuryFee(
-               FeeEconomics::buildTreasuryFeeRecord(m_feeEconomicBalance),
-               m_treasuryFeeRecord) &&
            SlashingEvidence::sameEvidenceRecords(
                SlashingEvidence::buildEvidenceRecords(
                    m_validatorRiskAssessments, m_validatorNetworkPolicies,

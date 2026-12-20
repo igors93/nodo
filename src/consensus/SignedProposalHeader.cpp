@@ -8,7 +8,7 @@
 namespace nodo::consensus {
 namespace {
 
-constexpr std::size_t kMaxBlockHeaderBytes = 158;
+constexpr std::size_t headerWidth(bool historical) { return historical ? 158 : 182; }
 // Prefix, count and a single BLS12-381 signature with its domain and key.
 constexpr std::size_t kBundleBytes = 166;
 
@@ -35,6 +35,7 @@ bool SignedProposalHeader::isValid() const {
 std::string SignedProposalHeader::signingPayload() const {
   const auto address = crypto::Address(proposerAddress).payload();
   const std::string headerBytes = header.encode();
+  const auto kMaxBlockHeaderBytes = headerWidth(historicalPadding);
   if (!address || headerBytes.size() > kMaxBlockHeaderBytes) {
     throw std::invalid_argument("Invalid proposal header or proposer address.");
   }
@@ -61,7 +62,9 @@ std::string SignedProposalHeader::encode() const {
 }
 
 SignedProposalHeader SignedProposalHeader::decode(std::string_view bytes) {
-  if (bytes.size() != kEncodedBytes) {
+  const bool historical = bytes.size() == kHistoricalBytes;
+  const auto kMaxBlockHeaderBytes = headerWidth(historical);
+  if (!historical && bytes.size() != kEncodedBytes) {
     throw std::invalid_argument("Invalid signed proposal header length.");
   }
   auto reader = serialization::openObject(
@@ -72,6 +75,7 @@ SignedProposalHeader SignedProposalHeader::decode(std::string_view bytes) {
   }
   SignedProposalHeader result;
   result.header = core::BlockHeader::decode(headerBytes);
+  result.historicalPadding = historical;
   (void)reader.readRaw(kMaxBlockHeaderBytes - headerBytes.size());
   result.genesisId = reader.readHash();
   crypto::Address::Payload address{};

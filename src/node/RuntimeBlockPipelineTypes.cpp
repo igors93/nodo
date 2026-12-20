@@ -317,27 +317,6 @@ bool controlledIssuancePlanIsValid(const InflationEpochSnapshot &epoch,
     return false;
   }
 }
-bool feeEconomicsPlanIsValid(utils::Amount totalFee,
-                             const FeeEconomicBalance &feeBalance,
-                             const FeeBurnRecord &burnRecord,
-                             const TreasuryFeeRecord &treasuryRecord) {
-  try {
-    return feeBalance.active() && burnRecord.active() &&
-           treasuryRecord.active() && feeBalance.totalFee() == totalFee &&
-           FeeEconomics::sameBalance(FeeEconomics::buildFeeEconomicBalance(
-                                         feeBalance.blockHeight(), totalFee),
-                                     feeBalance) &&
-           FeeEconomics::sameBurn(FeeEconomics::buildFeeBurnRecord(
-                                      feeBalance, burnRecord.supplyBefore()),
-                                  burnRecord) &&
-           FeeEconomics::sameTreasuryFee(
-               FeeEconomics::buildTreasuryFeeRecord(feeBalance),
-               treasuryRecord);
-  } catch (const std::exception &) {
-    return false;
-  }
-}
-
 } // namespace
 
 RuntimeBlockPipelineConfig::RuntimeBlockPipelineConfig()
@@ -1144,8 +1123,8 @@ bool RuntimeBlockPipelineResult::finalized() const {
          m_supplyDelta.blockHeight() == m_block->index() &&
          m_supplyDelta.blockHash() == m_block->hash() &&
          !m_postStateRoot.isZero() &&
-         feeEconomicsPlanIsValid(m_totalFee, m_feeEconomicBalance,
-                                 m_feeBurnRecord, m_treasuryFeeRecord) &&
+         FeeEconomics::matchesBlock(*m_block, m_totalFee, m_feeEconomicBalance,
+                                    m_feeBurnRecord, m_treasuryFeeRecord, m_supplyDelta) &&
          rewardDistributionsMatchValidatorReward(
              m_feeEconomicBalance.validatorRewardAmount(),
              m_rewardDistributions) &&

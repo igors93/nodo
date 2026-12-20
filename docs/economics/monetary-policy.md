@@ -44,20 +44,28 @@ historical encodings and restart.
 
 ## Fees
 
-[FeeEconomics](../../src/node/FeeEconomics.cpp) computes the split on
-the block's total fee in raw units.
+Starting with the first block of a `nodo/0.15` history, a transaction
+must offer at least `fee_base + base_fee_per_unit * resource_units` raw
+units. The [meter](../spec/adr-0009-resource-fees.md) derives units from
+the executed transaction and its receipt. The committed parent supplies
+the congestion inputs and the governance decision effective for the child.
+The CLI can calculate the minimum for the next block. A later change in
+price may invalidate that offer.
 
-| Destination | Calculation |
-| --- | --- |
-| Validator fee pool | Floor of 50% |
-| Protocol treasury | Floor of 30% |
-| Burn | Remaining amount, including rounding |
+The entire offer, including overpayment, is burned. A successful block
+debits each sender once, credits neither the validator pool nor the
+treasury, and reduces supply by the sum of those fees. The
+[artifact check](../../src/node/FeeBurnValidation.hpp) binds the unique
+fee burn to the height, epoch, source, amount and supply delta. Voluntary
+burns are accounted for separately. A rejected preview publishes no debit,
+burn or reward. The [V1 verifier](../protocol/v1-verification.md) also
+checks the remaining live lots against issuance and cumulative burns.
 
-`ProtocolStateTransition::settleFees` credits the pool and treasury
-accounts. Block finalization in `ProtocolTransactionDomainExecutor`
-subtracts the fee burn from supply. Epoch distribution receives zero in
-its collected-fees input. A pool credit alone does not pay an individual
-validator.
+The explicit `nodo/0.13` historical reader preserves the old aggregate
+split of 50% to the validator pool, 30% to the treasury and the remainder
+to burns, including rounding. It cannot select the policy for a current
+block. The [wire boundary](../spec/adr-0016-runtime-binary-profile.md#metered-blocks-and-receipts)
+requires a separate data directory for the current profile.
 
 ## Emission principle
 
@@ -80,8 +88,7 @@ stake and live-lot reconciliation therefore remains essential.
 
 ## Open work
 
-[Protocol V1](../spec/protocol-v1.md) specifies an exact genesis issuance
-schedule and full fee burn. Its resource and fee calculator is a reference
-implementation. Activation requires historical policy selection, bounded
-work, independent supply checks, simulation and external review.
-See [roadmap 3.12, 6.1–6.10 and 7.8](../roadmap.md).
+The development emission policy still differs from the genesis issuance
+schedule in [Protocol V1](../spec/protocol-v1.md). Independent account,
+collateral and lot reconciliation, a production issuance schedule and
+governance activation remain in [roadmap items 3.16, 3.18, 6 and 7](../roadmap.md).

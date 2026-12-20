@@ -36,7 +36,7 @@ inline void admitConsensusTestTransfer(node::NodeRuntime &runtime,
       core::TransactionBuilder::buildSignedTransfer(
           core::TransactionBuildRequest(
               "consensus-phase-recipient", utils::Amount::fromRawUnits(1'000),
-              utils::Amount::fromRawUnits(100), nonce, transactionTimestamp),
+              utils::Amount::fromRawUnits(10'000), nonce, transactionTimestamp),
           crypto::Signer(userKey, provider),
           runtime.config().genesisConfig().networkParameters().chainId());
 

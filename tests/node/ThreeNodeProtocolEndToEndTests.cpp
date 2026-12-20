@@ -196,7 +196,7 @@ core::Transaction makeTransaction(const config::GenesisConfig &genesis) {
   return core::TransactionBuilder::buildSignedTransfer(
       core::TransactionBuildRequest(
           "three-node-e2e-recipient", utils::Amount::fromRawUnits(1'000),
-          utils::Amount::fromRawUnits(100), 1, kTransactionTimestamp),
+          utils::Amount::fromRawUnits(10'000), 1, kTransactionTimestamp),
       crypto::Signer(userKey(), provider),
       genesis.networkParameters().chainId());
 }

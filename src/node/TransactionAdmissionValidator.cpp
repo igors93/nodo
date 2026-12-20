@@ -3,6 +3,7 @@
 #include "utils/Amount.hpp"
 #include "core/TransactionTypePolicy.hpp"
 #include "node/TransactionAdmissionPolicy.hpp"
+#include "node/NodeRuntime.hpp"
 
 #include <limits>
 #include <sstream>
@@ -76,7 +77,7 @@ TransactionAdmissionResult validateTransactionAgainstRuntimeState(
     const core::AccountStateView& accountStateView,
     const mempool::Mempool& mempool
 ) {
-    if (!accountStateView.isValid()) {
+    if (!accountStateView.isConsistent()) {
         return TransactionAdmissionResult::rejected(
             TransactionAdmissionStatus::INVALID_TRANSACTION,
             "Current account state is invalid."
@@ -117,16 +118,8 @@ TransactionAdmissionResult validateTransactionAgainstRuntimeState(
     utils::Amount reservedByPendingSenderTransactions =
         utils::Amount::fromRawUnits(0);
 
-    const std::vector<core::Transaction> pendingTransactions =
-        mempool.transactionsForBlock(
-            mempool.size()
-        );
-
-    for (const core::Transaction& pending : pendingTransactions) {
-        if (pending.fromAddress() != transaction.fromAddress()) {
-            continue;
-        }
-
+    for (const auto* entry : mempool.pendingForSender(transaction.fromAddress())) {
+        const auto& pending = entry->transaction();
         if (pending.nonce() == transaction.nonce()) {
             if (!mempool.replaceByHigherFee()) {
                 return TransactionAdmissionResult::rejected(
@@ -193,6 +186,51 @@ TransactionAdmissionResult validateTransactionAgainstRuntimeState(
     }
 
     return TransactionAdmissionResult::acceptedResult();
+}
+
+TransactionAdmissionResult checkPrice(
+    const core::Transaction& transaction,
+    const config::NetworkParameters& network,
+    std::optional<std::uint64_t> minimum,
+    const TransactionAdmissionContext* admission
+) {
+    const auto* runtime = admission ? admission->runtime() : nullptr;
+    const auto feeBase = runtime ? runtime->effectiveMinimumFeeRawUnits()
+                                 : minimum.value_or(network.minimumFeeRawUnits());
+    // A detached check can only establish the genesis floor. Runtime
+    // submissions always use the authenticated parent and selected child row.
+    const auto price = runtime ? runtime->nextBaseFeePerUnit() : (network.metered() ? 1U : 0U);
+    if (feeBase > utils::Amount::MAX_RAW_UNITS || (network.metered() && !price)) {
+        return TransactionAdmissionResult::rejected(
+            TransactionAdmissionStatus::INVALID_NETWORK, "Invalid network resource price.");
+    }
+    if (!mempool::Mempool::coversPrice(transaction, feeBase, price)) {
+        return TransactionAdmissionResult::rejected(
+            TransactionAdmissionStatus::BELOW_MINIMUM_FEE,
+            "Transaction fee cannot cover its resource units at the next block price.");
+    }
+    return TransactionAdmissionResult::acceptedResult();
+}
+
+TransactionAdmissionResult checkQueue(
+    const core::Transaction& transaction, const core::AccountStateView& accounts,
+    const mempool::Mempool& mempool, const crypto::CryptoPolicy& policy,
+    crypto::SecurityContext context
+) {
+    const auto state = validateTransactionAgainstRuntimeState(transaction, accounts, mempool);
+    if (!state.accepted()) return state;
+    // CLI persistence must enforce the same quotas, replacement rate, and
+    // eviction eligibility as daemon and RPC submissions.
+    auto preview = mempool;
+    const auto result = preview.admitTransaction(transaction, policy, context,
+                                                transaction.timestamp());
+    if (!result.success()) {
+        return TransactionAdmissionResult::rejected(
+            result.status() == mempool::MempoolAdmissionStatus::CONFLICTING_NONCE
+                ? TransactionAdmissionStatus::CONFLICTING_NONCE
+                : TransactionAdmissionStatus::INVALID_TRANSACTION, result.reason());
+    }
+    return state;
 }
 
 } // namespace
@@ -352,23 +390,9 @@ TransactionAdmissionResult TransactionAdmissionValidator::validateLocalSubmissio
         );
     }
 
-    const std::uint64_t minimumFee = effectiveMinimumFeeRawUnits.value_or(
-        networkParameters.minimumFeeRawUnits()
-    );
-
-    if (minimumFee > utils::Amount::MAX_RAW_UNITS) {
-        return TransactionAdmissionResult::rejected(
-            TransactionAdmissionStatus::INVALID_NETWORK,
-            "Network minimum fee exceeds supported Amount range."
-        );
-    }
-
-    if (transaction.fee().rawUnits() < minimumFee) {
-        return TransactionAdmissionResult::rejected(
-            TransactionAdmissionStatus::BELOW_MINIMUM_FEE,
-            "Transaction fee is below the network minimum fee."
-        );
-    }
+    const auto priced = checkPrice(transaction, networkParameters,
+                                   effectiveMinimumFeeRawUnits, admissionContext);
+    if (!priced.accepted()) return priced;
 
     if (!transaction.verifyAuthorization(
             networkParameters.chainId(), policy, context, provider
@@ -418,11 +442,7 @@ TransactionAdmissionResult TransactionAdmissionValidator::validateRuntimeSubmiss
         return local;
     }
 
-    return validateRuntimeState(
-        transaction,
-        accountStateView,
-        mempool
-    );
+    return checkQueue(transaction, accountStateView, mempool, policy, context);
 }
 
 TransactionAdmissionResult TransactionAdmissionValidator::validateNetworkSubmission(
@@ -461,23 +481,9 @@ TransactionAdmissionResult TransactionAdmissionValidator::validateNetworkSubmiss
         );
     }
 
-    const std::uint64_t minimumFee = effectiveMinimumFeeRawUnits.value_or(
-        networkParameters.minimumFeeRawUnits()
-    );
-
-    if (minimumFee > utils::Amount::MAX_RAW_UNITS) {
-        return TransactionAdmissionResult::rejected(
-            TransactionAdmissionStatus::INVALID_NETWORK,
-            "Network minimum fee exceeds supported Amount range."
-        );
-    }
-
-    if (transaction.fee().rawUnits() < minimumFee) {
-        return TransactionAdmissionResult::rejected(
-            TransactionAdmissionStatus::BELOW_MINIMUM_FEE,
-            "Transaction fee is below the network minimum fee."
-        );
-    }
+    const auto priced = checkPrice(transaction, networkParameters,
+                                   effectiveMinimumFeeRawUnits, admissionContext);
+    if (!priced.accepted()) return priced;
 
     if (!transaction.verifyAuthorization(
             networkParameters.chainId(), policy, context, provider
@@ -496,11 +502,7 @@ TransactionAdmissionResult TransactionAdmissionValidator::validateNetworkSubmiss
         );
     }
 
-    return validateRuntimeState(
-        transaction,
-        accountStateView,
-        mempool
-    );
+    return checkQueue(transaction, accountStateView, mempool, policy, context);
 }
 
 } // namespace nodo::node

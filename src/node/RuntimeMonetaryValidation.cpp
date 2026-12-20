@@ -6,6 +6,7 @@
 #include "economics/ProtectionEpoch.hpp"
 #include "economics/SupplyDeltaBuilder.hpp"
 #include "core/Transaction.hpp"
+#include "node/FeeEconomics.hpp"
 #include "node/MonetaryFirewall.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "serialization/CanonicalWriter.hpp"
@@ -118,13 +119,16 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
         );
     }
 
-    // Use the explicitly provided supplyBefore (cumulative from supply state).
-
     const std::uint64_t blockHeight = candidateBlock.index();
     const crypto::Hash256& blockHash = candidateBlock.hash();
-    std::uint64_t deltaEpoch = blockHeight == 0
-        ? 0
-        : ValidatorLifecycle::epochIndexForBlock(blockHeight);
+    if (blockHeight != 0 && candidateBlock.metered() != genesisConfig.networkParameters().metered()) {
+        return RuntimeMonetaryValidationResult::contextUnavailable(
+            "RuntimeMonetaryValidation: block fee policy does not match genesis."
+        );
+    }
+    std::uint64_t deltaEpoch = candidateBlock.metered()
+        ? FeeEconomics::accountingEpoch(blockHeight)
+        : (blockHeight == 0 ? 0 : ValidatorLifecycle::epochIndexForBlock(blockHeight));
 
     std::vector<economics::GenesisRewardRecord> rewardRecords;
     std::optional<economics::ProtectionEpoch> protectionEpoch;
@@ -146,6 +150,9 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
                 !protectionEpoch->hasCanonicalSettlementMetadata()) {
                 throw std::invalid_argument("GenesisReward requires canonical epoch metadata");
             }
+            if (candidateBlock.metered() && protectionEpoch->epochId() != deltaEpoch) {
+                throw std::invalid_argument("reward epoch does not match settlement height");
+            }
             deltaEpoch = protectionEpoch->epochId();
         }
     } catch (const std::exception& error) {
@@ -162,14 +169,26 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
         );
     }
     try {
+        utils::Amount offered;
+        auto totalBurn = feeBurnAmount;
         for (const core::LedgerRecord& record : candidateBlock.records()) {
             if (record.type() != core::LedgerRecordType::TRANSACTION) continue;
             const core::Transaction tx = core::Transaction::decode(record.payload());
+            offered = offered + tx.fee();
             if (tx.type() != core::TransactionType::BURN) continue;
+            totalBurn = totalBurn + tx.amount();
             burnRecords.emplace_back(
                 tx.id(), blockHeight, deltaEpoch, tx.fromAddress(), tx.amount(),
                 economics::BurnType::VOLUNTARY_BURN
             );
+        }
+        // Independently reconstruct the charge from the signed offers. An
+        // imported total or the caller's fee plan cannot hide an overpayment.
+        const auto expected = blockHeight == 0 ? utils::Amount{} :
+            FeeEconomics::buildFeeEconomicBalance(
+                blockHeight, offered, candidateBlock.metered()).burnAmount();
+        if (feeBurnAmount != expected || totalBurn > supplyBefore) {
+            throw std::invalid_argument("fee burn differs from policy or exceeds available supply");
         }
     } catch (const std::exception& error) {
         return RuntimeMonetaryValidationResult::contextUnavailable(

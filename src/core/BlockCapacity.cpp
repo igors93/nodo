@@ -51,7 +51,25 @@ bool BlockCapacity::supportsEpoch(std::size_t validators) {
          mandatory + limits.maxTxUnits <= limits.maxBlockUnits;
 }
 
-std::size_t BlockCapacity::committedFramingBytes() {
+std::uint64_t BlockCapacity::nextPrice(const BlockHeader &parent) {
+  if (!parent.height) return limits.feePerUnitFloor;
+  const auto &work = parent.resources;
+  const auto price = Meter::nextBaseFee(work.baseFeePerUnit, work.resourceUnits,
+                                         limits.maxBlockUnits, limits.feePerUnitFloor);
+  if (!price || !work.resourceUnits)
+    throw std::invalid_argument("Missing or invalid metered parent.");
+  return *price;
+}
+
+bool BlockCapacity::feeCovered(const Transaction &tx, std::uint64_t units,
+                               std::uint64_t price, std::uint64_t feeBase) {
+  auto parameters = limits;
+  parameters.feeBase = feeBase;
+  const auto required = Meter::minimumFee(parameters, price, units);
+  return required && tx.fee().rawUnits() >= *required;
+}
+
+std::size_t BlockCapacity::committedFramingBytes(bool metered) {
   // Both roots have fixed widths. Probe their presence before executing a
   // draft, including when the last selected transaction fills the block.
   static const auto bytes = [] {
@@ -62,7 +80,7 @@ std::size_t BlockCapacity::committedFramingBytes() {
     writer.writeString(header.encode());
     return writer.byteString().size();
   }();
-  return bytes;
+  return bytes + (metered ? 3 * sizeof(std::uint64_t) : 0);
 }
 
 std::size_t BlockCapacity::nestedBytes(const LedgerRecord &record) {
@@ -116,17 +134,26 @@ std::optional<std::uint64_t> BlockCapacity::transactionUnits(
   return units;
 }
 
-bool BlockCapacity::charge(const Transaction &tx, const TransactionExecutionResult &result) {
+bool BlockCapacity::charge(const Transaction &tx, const TransactionExecutionResult &result,
+                           bool metered) {
   const auto &receipt = result.receipt();
   if (!result.success() || !receipt.applied() || !receipt.isValid() ||
       receipt.transactionId() != tx.id() || receipt.transactionType() != tx.type() ||
       receipt.fee() != tx.fee()) {
     return false;
   }
-  return add(tx, receipt.encode().size(), result.executedLots(), receipt.touchedDomains().size());
+  if (receipt.resourceUnits()) return false;
+  return add(tx, receipt.encode().size() + (metered ? 8 : 0),
+             result.executedLots(), receipt.touchedDomains().size());
 }
 
-bool BlockCapacity::chargeCached(const Transaction &tx) {
+std::optional<std::uint64_t> BlockCapacity::estimate(const Transaction &tx) {
+  BlockCapacity meter;
+  if (!meter.chargeCached(tx)) return std::nullopt;
+  return meter.lastUnits();
+}
+
+bool BlockCapacity::chargeCached(const Transaction &tx, bool metered) {
   // A persisted account-based tip carries the receipts root only. For an
   // applied receipt the two accounts and the protocol's domain names are
   // its only variable-width fields. Neither the digest nor the nonce value
@@ -137,7 +164,8 @@ bool BlockCapacity::chargeCached(const Transaction &tx) {
   serialization::writeAccount(writer, tx.toAddress());
   for (const auto &domain : domains) writer.writeString(domain);
   constexpr auto fixed = 2 * crypto::Hash256::SIZE + 2 + 4 * 8 + 2 * 4;
-  return add(tx, fixed + writer.byteString().size(), {tx.inputCoinLotIds().size(), 0},
+  return add(tx, fixed + writer.byteString().size() + (metered ? 8 : 0),
+             {tx.inputCoinLotIds().size(), 0},
              domains.size());
 }
 
@@ -162,8 +190,10 @@ std::optional<std::uint64_t> BlockCapacity::finish(const Block &committed,
   // its framed receipt for each. Execution records can carry the longest action.
   std::vector<std::uint64_t> system{
       Meter::kRecordUnits, Meter::kRecordUnits + Meter::kValidatorUnits * validators};
-  system.insert(system.end(), m_actions,
-                Meter::kRecordUnits + Meter::kUpgradeRecordBytes - Meter::kRecordBytes);
+  // Development executions have one regular action. Only V1 upgrade
+  // records carry a larger payload. Legacy capacity used the worst case.
+  system.insert(system.end(), m_actions, Meter::kRecordUnits +
+                (committed.metered() ? 0 : Meter::kUpgradeRecordBytes - Meter::kRecordBytes));
   std::vector<std::uint64_t> evidence;
   std::size_t users = 0;
   for (const auto &record : committed.records()) {

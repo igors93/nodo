@@ -1,6 +1,7 @@
 #include "../common/HashTestSupport.hpp"
 #include "mempool/Mempool.hpp"
 #include "core/AccountState.hpp"
+#include "core/BlockCapacity.hpp"
 #include "core/AccountStateView.hpp"
 #include "core/Transaction.hpp"
 #include "core/TransactionType.hpp"
@@ -766,7 +767,7 @@ void testSizeEvictionDryRunRejectLeavesMempoolUnchanged() {
             "erin",
             "frank",
             1000,
-            150,
+            450,
             1,
             kTimestamp + 82,
             explicitInputIds("dry_incoming", 20)
@@ -874,7 +875,7 @@ void testSizeEvictionDryRunAcceptsHigherFeeTransaction() {
             "kira",
             "liam",
             1000,
-            500,
+            800,
             1,
             kTimestamp + 92,
             explicitInputIds("evict_incoming", 20)
@@ -1129,6 +1130,87 @@ void testReplacementRequiresTenPercentBump() {
     );
 }
 
+void testMeteredOrderingQuotasAndRollback() {
+    const auto policy = CryptoPolicy::developmentPolicy();
+    constexpr auto purpose = SecurityContext::USER_TRANSACTION;
+    const auto add = [&](Mempool& pool, const Transaction& tx, std::int64_t delay = 1) {
+        return pool.admitTransaction(tx, policy, purpose, kTimestamp + delay);
+    };
+    const auto make = [](const std::string& sender, std::int64_t fee, std::uint64_t nonce) {
+        return signedTransfer(sender, sender, "recipient", 1000, fee, nonce, kTimestamp);
+    };
+    const auto cheap = make("alice", 4000, 1);
+    const auto large = signedTransferWithInputs(
+        "bruno", "bruno", "recipient", 1000, 8000, 1, kTimestamp, explicitInputIds("heavy", 20));
+    const auto units = nodo::core::BlockCapacity::estimate(cheap).value();
+    const auto heavy = nodo::core::BlockCapacity::estimate(large).value();
+    requireCondition(heavy > 2 * units && heavy <= 8000, "Incorrect relative-rate fixture.");
+    Mempool pool(MempoolConfig(2, 0, true, 3600));
+    pool.reprice(0, 1);
+    requireCondition(add(pool, large).accepted() && add(pool, cheap, 2).accepted() &&
+                     pool.transactionsForBlock(1).front().id() == cheap.id(),
+                     "Fee rate must outrank absolute fee and earlier arrival.");
+    const auto challenger = make("carol", 3500, 1);
+    requireCondition(add(pool, challenger, 3).accepted() && !pool.contains(large.id()) &&
+                     pool.contains(cheap.id()) && pool.contains(challenger.id()) &&
+                     pool.isValid(policy, purpose), "Count eviction failed to use fee rate.");
+    const auto replacement = signedTransferWithInputs(
+        "alice", "alice", "recipient", 1000, 8000, 1, kTimestamp, explicitInputIds("new", 20));
+    const auto prior = pool.serialize();
+    requireCondition(add(pool, replacement).status() == MempoolAdmissionStatus::CONFLICTING_NONCE &&
+                     pool.serialize() == prior, "A heavier replacement reduced the paid rate.");
+
+    const auto next = make("alice", 9000, 2);
+    Mempool byCount(MempoolConfig(20, 0, true, 3600, 65536, 8192, 1, units * 4));
+    requireCondition(add(byCount, cheap).accepted() && !add(byCount, next).success() &&
+                     add(byCount, challenger).accepted() && byCount.size() == 2,
+                     "Sender count quota must be isolated from other senders.");
+    Mempool byUnits(MempoolConfig(20, 0, true, 3600, 65536, 8192, 10, units * 2));
+    requireCondition(add(byUnits, cheap).accepted() && add(byUnits, next).accepted() &&
+                     byUnits.stats().unitsPerSender.at("alice") == 2 * units,
+                     "Exact pending work quota rejected.");
+    const auto old = byUnits.serialize();
+    requireCondition(!add(byUnits, make("alice", 8000, 3)).success() && byUnits.serialize() == old &&
+                     add(byUnits, make("alice", 4400, 1)).replaced() &&
+                     byUnits.stats().unitsPerSender.at("alice") == 2 * units,
+                     "Work quota leaked across a failed admission or replacement.");
+    const auto saved = byUnits;
+    requireCondition(byUnits.reprice(0, 3) == 2 && byUnits.empty() &&
+                     saved.size() == 2 && saved.isValid(policy, purpose) &&
+                     !add(byUnits, cheap).accepted() && byUnits.empty(),
+                     "Repricing must evict stale heads and dependent nonces without changing old views.");
+    requireCondition(byUnits.reprice(0, UINT64_MAX) == 0 && !add(byUnits, next).success(),
+                     "Overflowing required fee admitted.");
+
+    Mempool tails(MempoolConfig(2, 0, true, 3600));
+    requireCondition(add(tails, cheap).accepted() && add(tails, next).accepted() &&
+                     !add(tails, make("carol", 7000, 1)).success() &&
+                     !add(tails, make("alice", 50000, 3)).success() &&
+                     tails.contains(cheap.id()) && tails.contains(next.id()),
+                     "A high-rate child must not strand itself by evicting a predecessor.");
+    requireCondition(add(tails, make("carol", 12000, 1)).accepted() &&
+                     tails.contains(cheap.id()) && !tails.contains(next.id()) &&
+                     tails.isValid(policy, purpose), "Nonce-tail eviction broke sender indices.");
+
+    Mempool timed(MempoolConfig(3, 0, true, 10));
+    requireCondition(add(timed, cheap).accepted() && add(timed, next, 5).accepted() &&
+                     add(timed, challenger, 6).accepted() &&
+                     timed.pruneExpired(kTimestamp + 12) == 2 &&
+                     timed.size() == 1 && timed.contains(challenger.id()) &&
+                     timed.isValid(policy, purpose), "Expired head stranded younger nonces or their quota.");
+
+    Mempool tie;
+    const auto first = make("david", 4000, 1);
+    const auto last = make("bruno", 4000, 1);
+    requireCondition(add(tie, cheap, 1).accepted() && add(tie, first, 2).accepted() &&
+                     add(tie, last, 2).accepted(), "Rate tie fixture failed.");
+    const auto order = tie.transactionsForBlock(3);
+    requireCondition(order.front().id() == cheap.id() &&
+                     order[1].id() == std::min(first.id(), last.id()) &&
+                     order[2].id() == std::max(first.id(), last.id()),
+                     "Rate ties must use local arrival then transaction id.");
+}
+
 void testMempoolStatsReporting() {
     Mempool mempool;
 
@@ -1190,6 +1272,7 @@ int main() {
         testReplacementUpdatesMempoolSizeWithoutUnrelatedEviction();
         testTransactionsForBlockByFeeOrderedHighestFirst();
         testReplacementRequiresTenPercentBump();
+        testMeteredOrderingQuotasAndRollback();
         testMempoolStatsReporting();
 
         std::cout << "Nodo mempool tests passed.\n";

@@ -117,7 +117,7 @@ node::RuntimeBlockPipelineResult produceBlock(
     static const crypto::Bls12381SignatureProvider valProv;
 
     const auto tx = core::TransactionBuilder::buildSignedTransfer(
-        core::TransactionBuildRequest("import-recipient", Amount::fromRawUnits(1000), Amount::fromRawUnits(100), nonce, ts - 10),
+        core::TransactionBuildRequest("import-recipient", Amount::fromRawUnits(1000), Amount::fromRawUnits(10'000), nonce, ts - 10),
         crypto::Signer(uKey, userProv),
         rt.config().genesisConfig().networkParameters().chainId()
     );

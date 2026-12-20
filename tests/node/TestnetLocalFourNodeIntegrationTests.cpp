@@ -168,7 +168,7 @@ node::RuntimeBlockPipelineResult produceBlock(
         core::TransactionBuildRequest(
             "testnet-fournode-recipient",
             Amount::fromRawUnits(1000),
-            Amount::fromRawUnits(100),
+            Amount::fromRawUnits(10'000),
             nonce,
             ts - 10
         ),

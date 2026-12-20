@@ -65,6 +65,7 @@ void testStakeLockAndStatusFlow() {
         "--amount", "1000", "--timestamp", std::to_string(kTimestamp + 20)
     });
     requireCondition(lock.success() &&
+        lock.message().find("Fee raw units: ") != std::string::npos &&
         lock.message().find("Stake lock submitted.") != std::string::npos,
         "Stake lock should be signed by the default owner and persisted.");
 

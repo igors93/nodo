@@ -179,12 +179,14 @@ void testLocalAndDistributedPipelinesProduceEquivalentState() {
   require(localRuntime.cachedAccountStateAtTip(1).serialize() ==
               distributedRuntime.cachedAccountStateAtTip(1).serialize(),
           "Both pipelines must commit identical account state.");
-  require(balanceAt(localRuntime, core::State::feePoolAddress()).rawUnits() ==
-              50,
-          "The canonical transition must credit the validator fee share.");
-  require(balanceAt(localRuntime, node::ProtectionTreasury::TREASURY_ADDRESS)
-                  .rawUnits() == 30,
-          "The canonical transition must credit the treasury fee share.");
+  require(balanceAt(localRuntime, core::State::feePoolAddress()).isZero() &&
+              balanceAt(localRuntime, node::ProtectionTreasury::TREASURY_ADDRESS).isZero(),
+          "Metered transactions must never credit a fee pool or treasury.");
+  require(localResult.block().metered() && localResult.totalFee().isPositive() &&
+              localResult.supplyDelta().burnedAmount() == localResult.totalFee() &&
+              localResult.totalFee() + localRuntime.supplyState().latestSupply() ==
+                  before.supplyState().latestSupply(),
+          "The full offer must be removed exactly once from the parent supply.");
   require(totalAccountBalance(localRuntime) ==
               localRuntime.supplyState().latestSupply(),
           "Account balances and canonical supply must remain conserved.");
@@ -208,7 +210,7 @@ void testGovernanceProposalIsCommittedWithoutPrematureExecution() {
           core::GovernanceProposalPayload::parameterChange(
               nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 250, 1)
               .encode(),
-          utils::Amount::fromRawUnits(100), 1, kTimestamp + 1,
+          utils::Amount::fromRawUnits(10000), 1, kTimestamp + 1,
           crypto::Signer(userKey(), provider),
           genesisConfig().networkParameters().chainId());
   const mempool::MempoolAdmissionResult admission =

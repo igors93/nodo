@@ -7,7 +7,10 @@ A certificate attests to a vote. It cannot make an oversized block valid.
 NODO has two distinct representations. The development network uses BLS
 and the existing development ledger. The [V1 verifier](v1-verification.md)
 uses the Ed25519 wire format and the parameter schedule of the authenticated
-parent. There is no format fallback or fee migration in this change.
+parent. Both use [ADR 0009](../spec/adr-0009-resource-fees.md). They have
+distinct encodings and genesis identities. See the
+[development wire boundary](../spec/adr-0016-runtime-binary-profile.md#metered-blocks-and-receipts)
+before opening a data directory.
 
 ## Limits
 
@@ -37,6 +40,24 @@ transaction and body sizes and the minimum block work budget in the
 [resource meter](../../include/economics/V1ResourceFee.hpp). These are fixed
 protocol values. The network transaction count still applies, including
 500 on testnet-candidate. Local limits can further reduce selection.
+
+At height one the unit price is 1. The fixed component starts at 0 on
+localnet and 1,000 on testnet-candidate. Later blocks use the parent's
+price and measured work with a target of 2,500,000 and floor of 1. The
+last governance decision on `MINIMUM_FEE_RAW` effective for the incoming
+height supplies the fixed component. A decision made while executing
+that block can first affect its child. Replay uses the parent state even if
+the caller supplies a different operator minimum. An authenticated snapshot
+retains the signed parent header and the governance state. Cached recovery
+checks the previous price inputs and looks up the fixed component at the
+executed height before accepting the tip.
+
+Every non-genesis `nodo/0.15` block commits three unsigned 64-bit fields
+in order, the price, total units and fixed component. Each transaction
+receipt commits an additional 64-bit unit count. Changing any field
+changes the signed commitments. The [fee policy](../economics/monetary-policy.md#fees)
+burns the complete offer. There is no in-place conversion of a `nodo/0.14`
+history.
 
 1. Build the sorted evidence and the canonical settlement for the height.
    Reserve their exact encoded lengths and the final header before selecting
@@ -73,6 +94,18 @@ checks protect this bound. Exited entries remain available for historical
 accounting. Earlier development histories that exceed the new rules will
 fail validation. Check existing data before upgrading a development network.
 
+### Local admission and selection
+
+[Admission](../../src/node/TransactionAdmissionPolicy.cpp) simulates the
+sender's nonce prefix on disposable accounts and protocol domains. The
+meter checks the estimate against the execution result. The default sender
+limits are 256 transactions and 4,000,000 units. Selection compares fees
+per unit by exact cross multiplication. Replacement must raise both fee
+and rate. At capacity only a removable tail can be evicted, preserving
+nonce order. Finalization and reload reprice the remaining queues. Local
+limits cannot veto an otherwise valid block from a peer. See the
+[RPC interface](../development/json-rpc-public-api.md) for estimates.
+
 ## V1 verifier
 
 The [codec](../../src/serialization/V1CanonicalCodec.cpp) checks input
@@ -87,3 +120,24 @@ bounded epoch settlement and retains its **9,619 validator** ceiling.
 cover the boundaries and signed validation paths. The maximum V1 settlement
 fixture includes 32 maximum proofs and a 128-input transaction. The
 reference result is 68,407 body bytes, 166 receipts and 1,613,615 units.
+
+At each height the node reads the parent's historical maximum for the
+congestion adjustment and applies the child's floor and fixed component.
+The [pending queue](v1-verification.md#authenticated-peer-traffic) and
+signed proposals use that same calculation. Execution reserves both
+schedule records, one slash per proof and the exact regular or extended
+record for each action. It charges the larger validator set and includes
+all epoch effects in the final check. A received body must match the
+locally derived records byte for byte.
+
+[Execution indexes](../../src/consensus/V1ExecutionIndex.cpp) share
+unchanged branches across previews. Restore reconstructs them from the
+authenticated tables. They track live treasury lots, balances, stake
+backing, due requests, validator keys, votes and events. Maturity lookup
+skips entire branches whose earliest epoch is still in the future and
+visits a bounded prefix in consensus order. Treasury selection starts
+at the smallest live ID and stops as soon as the spend is covered.
+The cost depends on the number of consumed live lots, independently of
+spent tombstones. V1 requires each consumed lot to change status. It
+does not impose a new cap on treasury fragmentation. Positional Merkle
+rehashing after insertions can still depend on state size (item 3.19).

@@ -30,10 +30,10 @@ optionalRootFromText(const std::string &text) {
 Block::Block(std::uint64_t index, BlockParent parent,
              std::vector<LedgerRecord> records, std::int64_t timestamp,
              std::optional<crypto::Hash256> stateRoot,
-             std::optional<crypto::Hash256> receiptsRoot)
+             std::optional<crypto::Hash256> receiptsRoot, BlockResources resources)
     : m_index(index), m_parent(parent), m_hash(), m_recordsRoot(),
       m_records(std::move(records)), m_timestamp(timestamp),
-      m_stateRoot(stateRoot), m_receiptsRoot(receiptsRoot) {
+      m_stateRoot(stateRoot), m_receiptsRoot(receiptsRoot), m_resources(resources) {
   if (m_records.empty() || m_records.size() > MAX_RECORDS) {
     throw std::invalid_argument(
         "Block must contain at least one LedgerRecord.");
@@ -133,7 +133,7 @@ BlockHeader Block::header() const {
                      static_cast<std::uint32_t>(m_records.size()),
                      m_recordsRoot,
                      m_stateRoot,
-                     m_receiptsRoot};
+                     m_receiptsRoot, m_resources};
 }
 
 std::string Block::encode() const {
@@ -165,7 +165,7 @@ Block Block::decode(std::string_view bytes) {
               header.height == 0 ? BlockParent::genesis()
                                  : BlockParent::block(header.parentId),
               std::move(records), header.timestamp, header.stateRoot,
-              header.receiptsRoot);
+              header.receiptsRoot, header.resources);
   if (block.header() != header) {
     throw std::invalid_argument(
         "Encoded block header does not commit its records.");

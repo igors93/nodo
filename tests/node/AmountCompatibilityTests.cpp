@@ -157,7 +157,11 @@ void testFinalizedMaximum() {
   const auto replay = ProtocolStateTransition::replayToTip(genesis, runtime.blockchain(), 0);
   Amount balances;
   for (const auto &account : replay.accounts.accounts()) balances = balances + account.balance();
-  const auto burned = FeeEconomics::buildFeeEconomicBalance(1, fee).burnAmount();
+  const auto burned = result.feeBurnRecord().burnAmount();
+  require(result.block().metered() && burned == fee &&
+              result.rewardDistributions().empty() &&
+              result.treasuryFeeRecord().treasuryAmount().isZero(),
+          "The maximum debit must burn the entire signed fee");
   require(replay.accounts.accountOrDefault(user.address().value()).balance().isZero() &&
           replay.accounts.accountOrDefault("recipient").balance() == sent &&
           balances + burned == maximum && replay.execution.supply == balances &&

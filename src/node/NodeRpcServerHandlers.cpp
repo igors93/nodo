@@ -8,6 +8,7 @@
 #include "node/PrometheusExporter.hpp"
 #include "node/RpcTransactionSubmission.hpp"
 
+#include "core/BlockCapacity.hpp"
 #include "core/LedgerRecord.hpp"
 #include "core/StateRootCalculator.hpp"
 #include "core/Transaction.hpp"
@@ -95,6 +96,8 @@ std::string blockJson(const core::Block &block) {
       << "\"height\":" << block.index()
       << ",\"hash\":" << jsonString(block.hash().toHex())
       << ",\"previousHash\":" << jsonString(block.parent().toText())
+      << ",\"baseFeePerUnit\":" << block.baseFeePerUnit()
+      << ",\"resourceUnits\":" << block.resourceUnits()
       << ",\"timestamp\":" << block.timestamp()
       << ",\"recordCount\":" << block.records().size() << "}";
   return oss.str();
@@ -537,15 +540,19 @@ std::string NodeRpcServer::handleMempool() const {
         << ",\"from\":" << jsonString(tx.fromAddress())
         << ",\"to\":" << jsonString(tx.toAddress())
         << ",\"amount\":" << tx.amount().rawUnits()
-        << ",\"fee\":" << tx.fee().rawUnits() << "}";
+        << ",\"fee\":" << tx.fee().rawUnits()
+        << ",\"resourceUnits\":" << pool.entry(tx.id())->units() << "}";
   }
   oss << "]}";
   return oss.str();
 }
 
-std::string NodeRpcServer::handleEstimateFee(const std::string &urgency) const {
+std::string NodeRpcServer::handleEstimateFee(const std::string &urgency,
+                                             const std::string &txEnvelope) const {
   const auto pinned = readView();
-  const std::uint64_t minimum = pinned->finalized->effectiveMinimumFeeRawUnits();
+  const auto &parent = *pinned->finalized;
+  const auto base = parent.effectiveMinimumFeeRawUnits();
+  const auto price = parent.nextBaseFeePerUnit();
   std::uint64_t multiplier = 1;
   if (urgency == "MEDIUM" || urgency == "medium") {
     multiplier = 2;
@@ -555,16 +562,40 @@ std::string NodeRpcServer::handleEstimateFee(const std::string &urgency) const {
     return jsonError("Invalid fee urgency: " + urgency);
   }
 
-  const std::uint64_t estimated =
-      minimum > (std::numeric_limits<std::uint64_t>::max() / multiplier)
-          ? std::numeric_limits<std::uint64_t>::max()
-          : minimum * multiplier;
+  // Without a concrete transaction only an upper bound is safe. Never
+  // accept a caller-supplied work count or assume a fixed transfer shape.
+  auto params = core::BlockCapacity::limits;
+  params.feeBase = base;
+  auto units = params.maxTxUnits;
+  if (!txEnvelope.empty()) {
+    try {
+      const auto tx = parseSignedTransactionSubmission(txEnvelope);
+      const auto measured = core::BlockCapacity::estimate(tx);
+      if (!tx.hasSignatureBundle() || !measured ||
+          tx.chainId() != parent.config().genesisConfig().networkParameters().chainId()) {
+        return jsonError("Expected a signed, metered transaction for this chain.");
+      }
+      units = *measured;
+    } catch (const std::exception &error) {
+      return jsonError(std::string("Invalid transaction for fee estimation: ") + error.what());
+    }
+  }
+  const auto minimum = price ? economics::V1ResourceFee::minimumFee(params, price, units)
+                             : std::optional<std::uint64_t>{base};
+  if (!minimum || *minimum > utils::Amount::MAX_RAW_UNITS / multiplier)
+    return jsonError("Quoted fee is outside the monetary range.");
 
   std::ostringstream oss;
   oss << "{"
       << "\"urgency\":" << jsonString(urgency.empty() ? "LOW" : urgency)
-      << ",\"minimumFeeRawUnits\":" << minimum
-      << ",\"estimatedFeeRawUnits\":" << estimated << "}";
+      << ",\"height\":" << parent.blockchain().nextHeight()
+      << ",\"parentHash\":" << jsonString(parent.blockchain().tipHash().toHex())
+      << ",\"feeBaseRawUnits\":" << base
+      << ",\"baseFeePerUnit\":" << price
+      << ",\"resourceUnits\":" << units
+      << ",\"upperBound\":" << (txEnvelope.empty() ? "true" : "false")
+      << ",\"minimumFeeRawUnits\":" << *minimum
+      << ",\"estimatedFeeRawUnits\":" << *minimum * multiplier << "}";
   return oss.str();
 }
 
@@ -582,6 +613,7 @@ std::string NodeRpcServer::handleChainInfo() const {
   writeChainHeights(oss, *pinned->finalized);
   oss << ",\"stateRoot\":" << jsonString(pinned->stateRoot.toHex());
   oss << ",\"minimumFeeRawUnits\":" << pinned->finalized->effectiveMinimumFeeRawUnits()
+      << ",\"nextBaseFeePerUnit\":" << pinned->finalized->nextBaseFeePerUnit()
       << ",\"validatorCount\":" << pinned->finalized->validatorRegistry().activeCount()
       << "}";
   return oss.str();
@@ -790,11 +822,7 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
   const core::AccountStateView accountState = m_runtime.cachedAccountStateAtTip(
       static_cast<std::int64_t>(minimumFee));
 
-  const TransactionAdmissionContext admissionContext(
-      accountState, m_runtime.mempool(), m_runtime.stakingRegistry(),
-      m_runtime.validatorRegistry(), m_runtime.governanceExecutor(),
-      m_runtime.blockchain().nextHeight(),
-      m_runtime.blockchain().tipTimestamp());
+  const TransactionAdmissionContext admissionContext(accountState, m_runtime);
 
   const TransactionAdmissionResult validation =
       TransactionAdmissionValidator::validateNetworkSubmission(

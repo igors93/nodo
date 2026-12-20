@@ -36,10 +36,15 @@ because the parser writes both to the same field.
   Directory schema handling is separate.
 - `tx submit` signs a transfer with `--from KEY_ID` (default `local-user`).
   Use `--to ADDRESS`, `--amount RAW_UNITS`, `--fee RAW_UNITS` and optionally
-  `--nonce VALUE`. The development defaults are `nodo-localnet-recipient`,
-  1,000 raw units and a fee of 100. A zero or omitted nonce selects the next
-  nonce from the loaded account. For other profiles choose a funded key,
-  a valid recipient and a fee meeting the active minimum.
+  `--nonce VALUE`. The development defaults are `nodo-localnet-recipient`
+  and 1,000 raw units. A zero or omitted nonce selects the next nonce from
+  the loaded account. For other profiles choose a funded key and a valid recipient.
+- Omit `--fee` to sign a transfer, stake or governance action with the
+  minimum offer for its measured work at the next block price. The command
+  prints `Fee raw units`. An explicit offer below that minimum, including
+  zero, fails admission. The entire accepted offer burns on execution,
+  including any amount above the minimum. If the price rises before inclusion,
+  the signed offer may no longer qualify.
 - `block produce` uses `--key-id ID` (default `local-validator`), requires
   pending transactions and is restricted to `DEVELOPMENT_LOCAL`. One local
   signer must meet quorum. The [quick start](quick-start.md) covers the

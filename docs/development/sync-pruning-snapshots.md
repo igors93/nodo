@@ -9,8 +9,10 @@ reload](../architecture/storage-and-reload.md) for directory schema 5
 and [Inspect storage](../getting-started/verified-commands.md#inspect-storage)
 for executable examples.
 
-The `nodo/0.14` runtime commits typed governance outcomes. Preserve
-`nodo/0.13` data separately for historical validation. A schema 4 snapshot
+The `nodo/0.15` runtime commits typed governance outcomes and metered
+block work. The node rejects `nodo/0.14` histories even though both profiles
+use schema 5. Preserve `nodo/0.13` data separately for historical validation.
+A schema 4 snapshot
 cannot authorize schema 5 execution or replace replay under the historical rules.
 
 ## Live block sync

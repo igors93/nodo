@@ -1,10 +1,16 @@
 #include "node/TransactionAdmissionPolicy.hpp"
 
+#include "core/BlockCapacity.hpp"
+#include "core/TransactionExecutionRouter.hpp"
 #include "core/TransactionPayload.hpp"
 #include "core/TransactionTypePolicy.hpp"
 #include "crypto/AddressDerivation.hpp"
-#include <optional>
+#include "node/NodeRuntime.hpp"
+#include "node/ProtocolStateTransition.hpp"
 #include "node/ValidatorLifecycle.hpp"
+
+#include <algorithm>
+#include <optional>
 
 namespace nodo::node {
 
@@ -22,7 +28,75 @@ governanceVotingWeight(const core::ValidatorRegistryEntry &entry) {
   return entry.eligibleForConsensus() ? entry.consensusWeight() : 0;
 }
 
+// Execute only the sender's contiguous prefix on a disposable overlay.
+// In particular, an untrusted count from a peer or a pending file never
+// influences the charge. Even a successful preview publishes no changes.
+bool simulate(const core::Transaction &incoming,
+              const TransactionAdmissionContext &context, std::string &reason) {
+  const auto *runtime = context.runtime();
+  if (!runtime) return true;
+  const auto price = runtime->nextBaseFeePerUnit();
+  if (!price) return true;
+  const auto minimum = utils::Amount::fromRawUnits(runtime->effectiveMinimumFeeRawUnits());
+  const auto preview = ProtocolStateTransition::contextForNextBlock(
+      *runtime, minimum.signedRawUnits());
+  auto executor = preview.createDomainExecutor();
+  if (!executor || preview.baseFeePerUnit() != price ||
+      preview.minimumFeeRawUnits() != minimum.signedRawUnits() ||
+      context.finalizedBlockTimestamp() == INT64_MAX) {
+    reason = "Next block execution unavailable.";
+    return false;
+  }
+  auto accounts = preview.accountStateView();
+  auto timestamp = std::max(context.finalizedBlockTimestamp() + 1, incoming.timestamp());
+  const auto prefix = context.mempool().pendingForSender(incoming.fromAddress());
+  for (const auto *pending : prefix) {
+    if (pending->transaction().nonce() >= incoming.nonce()) break;
+    timestamp = std::max(timestamp, pending->transaction().timestamp());
+  }
+  core::BlockCapacity meter;
+  const auto apply = [&](const core::Transaction &tx) {
+    const core::TransactionExecutionContext step(
+        accounts, context.nextBlockHeight(), timestamp, true, false, true,
+        preview.feeRecipientAddress(), nullptr, executor.get());
+    const auto execution = core::TransactionExecutionRouter::execute(tx, step);
+    if (!execution.success()) {
+      reason = "Admission preview failed: " + execution.reason();
+      return false;
+    }
+    const auto estimate = core::BlockCapacity::estimate(tx);
+    if (!estimate || !meter.charge(tx, execution) || meter.lastUnits() != *estimate ||
+        !core::BlockCapacity::feeCovered(tx, *estimate, price, minimum.rawUnits())) {
+      reason = "Executed resource charge differs from estimate or exceeds the offered fee.";
+      return false;
+    }
+    accounts = execution.accounts();
+    return true;
+  };
+  for (const auto *pending : prefix) {
+    if (pending->transaction().nonce() >= incoming.nonce()) break;
+    if (!apply(pending->transaction())) return false;
+  }
+  return apply(incoming);
+}
+
 } // namespace
+
+TransactionAdmissionContext::TransactionAdmissionContext(
+    const core::AccountStateView &accounts, const NodeRuntime &runtime)
+    : TransactionAdmissionContext(accounts, runtime.mempool(), runtime.stakingRegistry(),
+                                  runtime.validatorRegistry(), runtime.governanceExecutor(),
+                                  runtime.blockchain().nextHeight(),
+                                  runtime.blockchain().tipTimestamp()) {
+  m_runtime = &runtime;
+}
+
+TransactionAdmissionContext TransactionAdmissionContext::withMempool(
+    const mempool::Mempool &pool) const {
+  auto copy = *this;
+  copy.m_mempool = &pool;
+  return copy;
+}
 
 TransactionAdmissionContext::TransactionAdmissionContext(
     const core::AccountStateView &accounts, const mempool::Mempool &mempool,
@@ -93,8 +167,10 @@ bool TransactionAdmissionPolicy::validateDomain(
     const core::Transaction &transaction,
     const TransactionAdmissionContext &context, std::string &reason) {
   try {
-    const std::vector<core::Transaction> pending =
-        context.mempool().transactionsForBlock(context.mempool().size());
+    const auto replacement = [&](const core::Transaction &queued) {
+      return queued.fromAddress() == transaction.fromAddress() &&
+             queued.nonce() == transaction.nonce();
+    };
     switch (transaction.type()) {
     case core::TransactionType::STAKE_DEPOSIT:
       if (context.staking().isSupersededAddress(transaction.toAddress())) {
@@ -133,11 +209,12 @@ bool TransactionAdmissionPolicy::validateDomain(
       const utils::Amount active = context.staking().activeStake(
           transaction.fromAddress(), transaction.toAddress());
       utils::Amount reserved;
-      for (const auto &queued : pending) {
+      for (const auto *entry : context.mempool().pendingForSender(transaction.fromAddress())) {
+        const auto &queued = entry->transaction();
         if (queued.type() == core::TransactionType::STAKE_UNLOCK &&
             queued.fromAddress() == transaction.fromAddress() &&
             queued.toAddress() == transaction.toAddress() &&
-            queued.nonce() != transaction.nonce()) {
+            !replacement(queued)) {
           reserved = reserved + queued.amount();
         }
       }
@@ -166,11 +243,12 @@ bool TransactionAdmissionPolicy::validateDomain(
           transaction.fromAddress(), transaction.toAddress(),
           context.nextBlockHeight(), context.finalizedBlockTimestamp());
       utils::Amount reserved;
-      for (const auto &queued : pending) {
+      for (const auto *entry : context.mempool().pendingForSender(transaction.fromAddress())) {
+        const auto &queued = entry->transaction();
         if (queued.type() == core::TransactionType::STAKE_WITHDRAW &&
             queued.fromAddress() == transaction.fromAddress() &&
             queued.toAddress() == transaction.toAddress() &&
-            queued.nonce() != transaction.nonce()) {
+            !replacement(queued)) {
           reserved = reserved + queued.amount();
         }
       }
@@ -203,10 +281,11 @@ bool TransactionAdmissionPolicy::validateDomain(
                  "is invalid.";
         return false;
       }
-      for (const auto &queued : pending) {
+      for (const auto *pending : context.mempool().pendingForType(transaction.type())) {
+        const auto &queued = pending->transaction();
         if (queued.type() == core::TransactionType::VALIDATOR_REGISTER &&
             queued.toAddress() == address &&
-            queued.nonce() != transaction.nonce()) {
+            !replacement(queued)) {
           reason = "Validator already has a pending registration transaction.";
           return false;
         }
@@ -250,10 +329,11 @@ bool TransactionAdmissionPolicy::validateDomain(
         reason = "Tombstoned validator cannot be unjailed.";
         return false;
       }
-      for (const auto &queued : pending) {
+      for (const auto *pending : context.mempool().pendingForType(transaction.type())) {
+        const auto &queued = pending->transaction();
         if (queued.type() == transaction.type() &&
             queued.toAddress() == transaction.toAddress() &&
-            queued.nonce() != transaction.nonce()) {
+            !replacement(queued)) {
           reason =
               "Validator lifecycle operation already has a pending conflict.";
           return false;
@@ -279,11 +359,12 @@ bool TransactionAdmissionPolicy::validateDomain(
         reason = "Validator key rotation ownership, state, or uniqueness is invalid.";
         return false;
       }
-      for (const auto &queued : pending) {
+      for (const auto *pending : context.mempool().pendingForType(transaction.type())) {
+        const auto &queued = pending->transaction();
         if (queued.type() == core::TransactionType::VALIDATOR_KEY_ROTATE &&
             (queued.toAddress() == transaction.toAddress() ||
              core::ValidatorKeyRotationPayload::decode(queued.data()).newValidatorAddress() == newValidatorAddress) &&
-            queued.nonce() != transaction.nonce()) {
+            !replacement(queued)) {
           reason = "Validator already has a pending key rotation conflict.";
           return false;
         }
@@ -325,10 +406,11 @@ bool TransactionAdmissionPolicy::validateDomain(
                  "height.";
         return false;
       }
-      for (const auto &queued : pending) {
+      for (const auto *pending : context.mempool().pendingForType(transaction.type())) {
+        const auto &queued = pending->transaction();
         if (queued.type() != core::TransactionType::GOVERNANCE_VOTE ||
             queued.toAddress() != transaction.toAddress() ||
-            queued.nonce() == transaction.nonce())
+            replacement(queued))
           continue;
         const auto queuedVote =
             core::GovernanceVotePayload::decode(queued.data());
@@ -349,10 +431,11 @@ bool TransactionAdmissionPolicy::validateDomain(
                  "eligible for execution at the next block height.";
         return false;
       }
-      for (const auto &queued : pending) {
+      for (const auto *pending : context.mempool().pendingForType(transaction.type())) {
+        const auto &queued = pending->transaction();
         if (queued.type() == core::TransactionType::GOVERNANCE_EXECUTE &&
             queued.toAddress() == transaction.toAddress() &&
-            queued.nonce() != transaction.nonce()) {
+            !replacement(queued)) {
           reason = "This proposal already has a pending execution transaction.";
           return false;
         }
@@ -362,6 +445,7 @@ bool TransactionAdmissionPolicy::validateDomain(
     default:
       break;
     }
+    if (!simulate(transaction, context, reason)) return false;
   } catch (const std::exception &error) {
     reason = error.what();
     return false;

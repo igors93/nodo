@@ -199,7 +199,7 @@ void testPublication(Fixture &f) {
   const crypto::Ed25519SignatureProvider provider;
   const auto tx = core::TransactionBuilder::buildSignedTransfer(
       core::TransactionBuildRequest("consensus-phase-recipient", utils::Amount::fromRawUnits(1'000),
-                                    utils::Amount::fromRawUnits(100), 2,
+                                    utils::Amount::fromRawUnits(10'000), 2,
                                     f.nextTimestamp() - 5),
       crypto::Signer(f.user, provider), f.runtime.config().genesisConfig().networkParameters().chainId());
   const auto id = tx.id().toHex();

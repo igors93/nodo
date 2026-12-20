@@ -2,6 +2,7 @@
 #include "core/TransactionReceipt.hpp"
 
 #include "core/Transaction.hpp"
+#include "core/BlockCapacity.hpp"
 #include "core/TransactionTypePolicy.hpp"
 #include "serialization/ObjectCodec.hpp"
 
@@ -184,6 +185,14 @@ bool TransactionReceipt::applied() const {
     return m_status == TransactionReceiptStatus::APPLIED;
 }
 
+TransactionReceipt TransactionReceipt::metered(std::uint64_t units) const {
+    if (!applied() || !units || units > BlockCapacity::limits.maxTxUnits)
+        throw std::invalid_argument("Invalid receipt charge.");
+    auto result = *this;
+    result.m_resourceUnits = units;
+    return result;
+}
+
 bool TransactionReceipt::isValid() const {
     if (m_transactionId.isZero() ||
         !isSafeScalar(m_fromAddress, 200) ||
@@ -234,6 +243,7 @@ std::string TransactionReceipt::encode() const {
         writer.writeString(domain);
     }
     writer.writeString(m_reason);
+    if (m_resourceUnits) writer.writeUInt64(m_resourceUnits);
     return writer.byteString();
 }
 
@@ -259,6 +269,7 @@ TransactionReceipt TransactionReceipt::decode(std::string_view bytes) {
         receipt.m_touchedDomains.push_back(reader.readString());
     }
     receipt.m_reason = reader.readString();
+    if (reader.remaining()) receipt = receipt.metered(reader.readUInt64());
     reader.requireFullyConsumed();
     if (!receipt.isValid()) {
         throw std::invalid_argument("Encoded transaction receipt is invalid.");

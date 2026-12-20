@@ -34,7 +34,8 @@ ArtifactValidationResult EconomicArtifactValidator::validate(
         const FeeEconomicBalance expectedFeeBalance =
             FeeEconomics::buildFeeEconomicBalance(
                 block.index(),
-                context.statePreview().totalFee()
+                context.statePreview().totalFee(),
+                block.metered()
             );
 
         if (!FeeEconomics::sameBalance(expectedFeeBalance, artifact.feeEconomicBalance())) {

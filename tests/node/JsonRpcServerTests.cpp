@@ -218,7 +218,7 @@ void testStandardMethodsRegisterOfficialChainCalls() {
         [](const std::string& address) { return "{\"address\":\"" + address + "\"}"; },
         [](const std::string& tx) { return "{\"submitted\":\"" + tx + "\"}"; },
         []() { return R"({"size":0})"; },
-        [](const std::string& urgency) { return "{\"urgency\":\"" + urgency + "\"}"; },
+        [](const std::string& urgency, const std::string&) { return "{\"urgency\":\"" + urgency + "\"}"; },
         []() { return R"({"chainId":"localnet"})"; },
         []() { return R"({"validators":[]})"; }
     );
@@ -429,7 +429,7 @@ void testHeightParameterValidation() {
         [](const std::string&) { return std::string("{}"); },
         [](const std::string&) { return std::string("{}"); },
         []() { return std::string("{}"); },
-        [](const std::string&) { return std::string("{}"); },
+        [](const std::string&, const std::string&) { return std::string("{}"); },
         []() { return std::string("{}"); },
         []() { return std::string("{}"); }
     );
@@ -448,7 +448,7 @@ void testHeightParameterValidation() {
         "Unsigned 64-bit heights, numeric or quoted, must be accepted."
     );
 
-    for (const std::string& bad : {"18446744073709551616", "-1", "7.5", "true",
+    for (const std::string bad : {"18446744073709551616", "-1", "7.5", "true",
                                    "\"7a\"", "null", "{\"v\":1}"}) {
         const auto response = call(bad);
         requireCondition(

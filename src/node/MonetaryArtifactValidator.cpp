@@ -6,7 +6,7 @@
 #include "node/ProtectionRewards.hpp"
 #include "node/ProtectionTreasury.hpp"
 #include "node/RuntimeMonetaryValidation.hpp"
-#include "economics/BurnRecord.hpp"
+#include "FeeBurnValidation.hpp"
 
 #include <optional>
 #include <exception>
@@ -51,10 +51,19 @@ ArtifactValidationResult MonetaryArtifactValidator::validate(
             );
         }
 
+        const auto parentSupply = context.runtime().supplyState().latestSupply();
+        if (!context.hasPostExecutionState() ||
+            supplyDelta.supplyBefore() != parentSupply ||
+            supplyDelta.supplyAfter() != context.postExecutionState().supply) {
+            return ArtifactValidationResult::rejected(
+                prefix + "Persisted supply does not match the parent and executed block."
+            );
+        }
+
         const RuntimeMonetaryValidationResult monetaryValidation =
             RuntimeMonetaryValidation::validateCandidate(
                 context.genesisConfig(), block,
-                expectedFeeBalance.burnAmount(), supplyDelta.supplyBefore()
+                expectedFeeBalance.burnAmount(), parentSupply
             );
         if (!monetaryValidation.isAccepted() ||
             monetaryValidation.supplyDelta().encode() != supplyDelta.encode()) {
@@ -241,7 +250,7 @@ ArtifactValidationResult MonetaryArtifactValidator::validate(
 
         if (!FeeEconomics::sameBurn(expectedFeeBurn, artifact.feeBurnRecord())) {
             return ArtifactValidationResult::rejected(
-                prefix + "Persisted fee burn record does not match rebuilt fee split."
+                prefix + "Persisted fee burn record does not match the block fee policy."
             );
         }
 
@@ -262,7 +271,7 @@ ArtifactValidationResult MonetaryArtifactValidator::validate(
 
         if (!FeeEconomics::sameTreasuryFee(expectedTreasuryFee, artifact.treasuryFeeRecord())) {
             return ArtifactValidationResult::rejected(
-                prefix + "Persisted treasury fee record does not match rebuilt fee split."
+                prefix + "Persisted treasury fee record does not match the block fee policy."
             );
         }
 
@@ -298,25 +307,7 @@ ArtifactValidationResult MonetaryArtifactValidator::validateSupplyDeltaConsisten
     const economics::SupplyDelta& delta,
     const FeeBurnRecord& feeBurnRecord
 ) {
-    if (!feeBurnRecord.active()) {
-        return ArtifactValidationResult::acceptedResult();
-    }
-    if (delta.burnedAmount() < feeBurnRecord.burnAmount()) {
-        return ArtifactValidationResult::rejected(
-            "MonetaryArtifactValidator: SupplyDelta.burnedAmount (" +
-            std::to_string(delta.burnedAmount().rawUnits()) +
-            ") is below FeeBurnRecord.burnAmount (" +
-            std::to_string(feeBurnRecord.burnAmount().rawUnits()) + ")."
-        );
-    }
-    bool matchingFeeBurn = feeBurnRecord.burnAmount().isZero();
-    for (const economics::BurnRecord& burn : delta.burnRecords()) {
-        if (burn.burnType() == economics::BurnType::FEE_BURN &&
-            burn.amount() == feeBurnRecord.burnAmount()) {
-            matchingFeeBurn = true;
-        }
-    }
-    if (!matchingFeeBurn) {
+    if (!matchesFeeBurn(delta, feeBurnRecord)) {
         return ArtifactValidationResult::rejected(
             "MonetaryArtifactValidator: SupplyDelta lacks the canonical fee burn record."
         );

@@ -156,15 +156,15 @@ the authenticated request.
 ## Proposal signatures and evidence
 
 The runtime [signed proposal header](../../src/consensus/SignedProposalHeader.cpp)
-uses kind 318. Its 279-byte `SIGN/PROPOSAL` preimage includes the prefix,
-the block header's length and zero-padded 158-byte slot, genesis ID,
+uses kind 318. Its 303-byte `SIGN/PROPOSAL` preimage includes the prefix,
+the block header's length and zero-padded 182-byte slot, genesis ID,
 proposer address, round, proposal time, valid-round flag and value, and
 PREVOTE QC hash. An absent valid round requires a zero value and zero hash.
-A BLS12-381 signature bundle brings the total to **445 bytes**.
+A BLS12-381 signature bundle brings the total to **469 bytes**.
 
 [Proposer equivocation evidence](../../src/consensus/SlashingEvidence.cpp)
 uses kind 269. Two signed headers in ascending block ID order fit in
-**906 bytes**, including the prefix and detection time. The evidence ID
+**954 bytes**, including the prefix and detection time. The evidence ID
 excludes that time. Neither block bodies nor nested evidence enter this proof.
 
 A [complete proposal](../../src/node/SignedBlockProposalMessage.cpp) also
@@ -178,9 +178,11 @@ proposed value. Contextual checks remain incomplete (roadmap 2.13).
 [ProtocolVersion.hpp](../../include/config/ProtocolVersion.hpp) defines the
 wire version and records prior compatibility breaks. The runtime binary
 profile began with `nodo/0.12`. Fixed-size proposal commitments changed the
-wire version to `nodo/0.13` and the directory schema to 4. The current
-`nodo/0.14` uses [directory schema 5](../../src/storage/StorageSchemaVersion.cpp)
-and the typed records above. Binary prefix version 0 stayed the same.
+wire version to `nodo/0.13` and the directory schema to 4. Typed records
+in `nodo/0.14` introduced [directory schema 5](../../src/storage/StorageSchemaVersion.cpp).
+The `nodo/0.15` profile keeps that directory schema and adds
+[metered headers and receipts](../spec/adr-0016-runtime-binary-profile.md#metered-blocks-and-receipts).
+Binary prefix version 0 stayed the same.
 
 [Historical verification](../../src/node/RuntimeStateLoader.cpp) requires
 a pinned genesis and tip for an intact schema-4 history. It replays

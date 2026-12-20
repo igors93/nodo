@@ -13,8 +13,8 @@
 
 namespace nodo::core {
 
-// Capacity accounting for the development binary format. The fee split and
-// receipt schema remain those of this network. V1 has its own typed codec.
+// The development binary format charges its own exact bytes and uses the
+// same price adjustment and coefficients as the V1 reference transition.
 class BlockCapacity {
 public:
   using Meter = economics::V1ResourceFee;
@@ -24,7 +24,12 @@ public:
 
   static std::size_t transactionLimit(std::uint64_t networkLimit);
   static bool supportsEpoch(std::size_t validators);
-  static std::size_t committedFramingBytes();
+  static std::size_t committedFramingBytes(bool metered = true);
+  static std::uint64_t nextPrice(const BlockHeader &parent);
+  static std::optional<std::uint64_t> estimate(const Transaction &tx);
+  static bool feeCovered(const Transaction &tx, std::uint64_t units,
+                         std::uint64_t price, std::uint64_t feeBase);
+  std::uint64_t lastUnits() const { return m_transactions.at(m_transactions.size() - 1); }
   static std::size_t nestedBytes(const LedgerRecord &record);
   static std::string checkBody(const Block &block, std::uint64_t networkLimit);
 
@@ -34,8 +39,9 @@ public:
 
   // Consume the result of local execution in ledger order. Nothing in the
   // received header or an artifact's advisory sections supplies these counts.
-  bool charge(const Transaction &tx, const TransactionExecutionResult &result);
-  bool chargeCached(const Transaction &tx);
+  bool charge(const Transaction &tx, const TransactionExecutionResult &result,
+              bool metered = true);
+  bool chargeCached(const Transaction &tx, bool metered = true);
   std::optional<std::uint64_t> finish(const Block &committed,
                                       std::size_t validators) const;
 

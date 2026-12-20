@@ -10,6 +10,17 @@
 
 namespace nodo::core {
 
+// The authenticated resource suffix is absent only on genesis and the
+// explicitly selected historical profile. The protocol version fixes
+// maxBlockUnits and the unit price floor for this development network.
+struct BlockResources {
+  std::uint64_t baseFeePerUnit = 0;
+  std::uint64_t resourceUnits = 0;
+  std::uint64_t feeBase = 0;
+
+  friend bool operator==(const BlockResources &, const BlockResources &) = default;
+};
+
 /*
  * The committed fields of a block. The block ID is H("BLOCK", encode()), so
  * a holder of these bytes can check a block ID without the block body.
@@ -23,6 +34,8 @@ struct BlockHeader {
   crypto::Hash256 recordsRoot;
   std::optional<crypto::Hash256> stateRoot;
   std::optional<crypto::Hash256> receiptsRoot;
+
+  BlockResources resources{};
 
   bool isValid() const;
   std::string encode() const;

@@ -2,6 +2,8 @@
 #include "serialization/ObjectCodec.hpp"
 #include "node/TransactionAdmissionPolicy.hpp"
 #include "node/TransactionAdmissionValidator.hpp"
+#include "node/NodeRuntime.hpp"
+#include "utils/Logger.hpp"
 
 #include "crypto/CryptoAlgorithm.hpp"
 #include "crypto/Ed25519SignatureProvider.hpp"
@@ -120,7 +122,10 @@ std::vector<std::filesystem::path> canonicalMempoolFiles(
     return files;
 }
 
-void validateTransactionForReload(
+// A signed pending queue is advisory. A committed peer block can consume
+// its balance or change its domain preconditions. Keep malformed files and
+// unexplained nonce gaps distinguishable from those ordinary invalidations.
+bool validateTransactionForReload(
     const core::Transaction& transaction,
     const core::AccountStateView& accountStateView,
     const mempool::Mempool& mempool,
@@ -143,21 +148,28 @@ void validateTransactionForReload(
         TransactionAdmissionValidator::validateRuntimeState(
             transaction, accountStateView, mempool
         );
-    if (!runtime.accepted()) {
+    const bool authenticatedParent = admissionContext && admissionContext->runtime();
+    if (!runtime.accepted() &&
+        !(authenticatedParent && runtime.status() == TransactionAdmissionStatus::INSUFFICIENT_BALANCE)) {
         throw std::invalid_argument("Persistent transaction runtime admission failed: " + runtime.reason());
     }
-    const core::AccountState sender = accountStateView.accountOrDefault(transaction.fromAddress());
-    const std::uint64_t expectedNonce = sender.nonce() + 1;
-    if (transaction.nonce() != expectedNonce) {
-        throw std::invalid_argument(
-            "Persistent transaction nonce is in the future and no per-account queue is available."
-        );
+    auto prior = accountStateView.accountOrDefault(transaction.fromAddress()).nonce();
+    for (const auto* queued : mempool.pendingForSender(transaction.fromAddress())) {
+        if (queued->transaction().nonce() >= transaction.nonce()) break;
+        if (prior == UINT64_MAX || queued->transaction().nonce() != prior + 1) break;
+        ++prior;
     }
+    if (prior == UINT64_MAX || transaction.nonce() != prior + 1) {
+        throw std::invalid_argument("Persistent transaction nonce is in the future without its predecessor.");
+    }
+    if (!runtime.accepted()) return false;
     if (admissionContext != nullptr &&
         !TransactionAdmissionPolicy::validateDomain(
             transaction, *admissionContext, reason)) {
+        if (authenticatedParent) return false;
         throw std::invalid_argument("Persistent transaction domain admission failed: " + reason);
     }
+    return true;
 }
 
 } // namespace
@@ -327,7 +339,8 @@ PersistentMempoolWriteResult PersistentMempoolStore::persistTransaction(
     const NodeDataDirectoryConfig& directoryConfig,
     const core::Transaction& transaction,
     const crypto::PublicKey& publicKey,
-    std::int64_t acceptedAt
+    std::int64_t acceptedAt,
+    const TransactionAdmissionContext* admissionContext
 ) {
     if (!directoryConfig.isValid()) {
         return PersistentMempoolWriteResult::rejected(
@@ -395,6 +408,18 @@ PersistentMempoolWriteResult PersistentMempoolStore::persistTransaction(
         );
 
     try {
+        std::optional<mempool::Mempool> projected;
+        std::vector<crypto::Hash256> evicted;
+        if (admissionContext) {
+            projected = admissionContext->mempool();
+            const auto admitted = projected->admitTransaction(
+                transaction, crypto::CryptoPolicy::developmentPolicy(),
+                crypto::SecurityContext::USER_TRANSACTION, acceptedAt);
+            if (!admitted.success()) {
+                return PersistentMempoolWriteResult::rejected(
+                    PersistentMempoolWriteStatus::INVALID_TRANSACTION, admitted.reason());
+            }
+        }
         std::filesystem::create_directories(
             directoryConfig.mempoolDirectoryPath()
         );
@@ -422,6 +447,11 @@ PersistentMempoolWriteResult PersistentMempoolStore::persistTransaction(
                 );
             }
 
+            if (projected && admissionContext->mempool().contains(existingTransaction->id()) &&
+                !projected->contains(existingTransaction->id())) {
+                evicted.push_back(existingTransaction->id());
+                continue;
+            }
             if (existingTransaction->fromAddress() == transaction.fromAddress() &&
                 existingTransaction->nonce() == transaction.nonce()) {
                 return PersistentMempoolWriteResult::rejected(
@@ -450,6 +480,23 @@ PersistentMempoolWriteResult PersistentMempoolStore::persistTransaction(
             contents
         );
 
+        // Only a durable replacement may displace a persisted entry. A
+        // restart also handles both files if cleanup was interrupted.
+        if (!evicted.empty()) {
+            try {
+                // Removing a sender's tail first keeps any interrupted
+                // cleanup reloadable, without a missing predecessor.
+                const auto& prior = admissionContext->mempool();
+                std::sort(evicted.begin(), evicted.end(), [&](const auto& a, const auto& b) {
+                    return prior.entry(a)->transaction().nonce() >
+                           prior.entry(b)->transaction().nonce();
+                });
+                removeTransactions(directoryConfig, evicted);
+            } catch (const std::exception& error) {
+                utils::log(utils::LogLevel::WARN, "Mempool")
+                    << "Stored transaction, deferred eviction cleanup: " << error.what();
+            }
+        }
         return PersistentMempoolWriteResult::stored(
             transaction.id(),
             path
@@ -479,6 +526,7 @@ PersistentMempoolLoadResult PersistentMempoolStore::loadIntoMempool(
         return PersistentMempoolLoadResult::loaded(0, 0);
     }
 
+    auto staged = mempool;
     std::size_t loadedCount = 0;
     std::size_t skippedCount = 0;
 
@@ -515,7 +563,7 @@ PersistentMempoolLoadResult PersistentMempoolStore::loadIntoMempool(
                 );
 
                 const auto admission =
-                    mempool.admitTransaction(
+                    staged.admitTransaction(
                         transaction,
                         policy,
                         context,
@@ -550,6 +598,7 @@ PersistentMempoolLoadResult PersistentMempoolStore::loadIntoMempool(
         );
     }
 
+    mempool = std::move(staged);
     return PersistentMempoolLoadResult::loaded(
         loadedCount,
         skippedCount
@@ -575,12 +624,19 @@ PersistentMempoolLoadResult PersistentMempoolStore::loadIntoMempool(
         );
     }
 
+    auto staged = mempool;
+    const auto* runtime = admissionContext ? admissionContext->runtime() : nullptr;
+    const auto price = runtime ? runtime->nextBaseFeePerUnit() : staged.baseFeePerUnit();
+    const auto feeBase = static_cast<std::uint64_t>(minimumFeeRawUnits);
+    staged.reprice(feeBase, price);
     if (!std::filesystem::exists(directoryConfig.mempoolDirectoryPath())) {
+        mempool = std::move(staged);
         return PersistentMempoolLoadResult::loaded(0, 0);
     }
-
-    std::size_t loadedCount = 0;
-    std::size_t skippedCount = 0;
+    const auto preview = admissionContext
+        ? std::optional{admissionContext->withMempool(staged)} : std::nullopt;
+    std::vector<DecodedGossipTransaction> pending;
+    std::vector<crypto::Hash256> displaced;
 
     try {
         const NodeDataDirectoryReadResult manifest =
@@ -612,33 +668,10 @@ PersistentMempoolLoadResult PersistentMempoolStore::loadIntoMempool(
                     manifest.manifest().chainId()
                 );
 
-                validateTransactionForReload(
-                    transaction,
-                    accountStateView,
-                    mempool,
-                    minimumFeeRawUnits,
-                    admissionContext
-                );
-
-                const auto admission =
-                    mempool.admitTransaction(
-                        transaction,
-                        policy,
-                        context,
-                        acceptedAt
-                    );
-
-                if (admission.success()) {
-                    ++loadedCount;
-                } else {
-                    return PersistentMempoolLoadResult::rejected(
-                        PersistentMempoolLoadStatus::IO_ERROR,
-                        "Invalid persistent mempool file "
-                        + path.string()
-                        + ": "
-                        + admission.reason()
-                    );
+                if (acceptedAt <= 0 || path != transactionFilePath(directoryConfig, transaction.id())) {
+                    throw std::invalid_argument("Invalid transaction arrival or file name.");
                 }
+                pending.push_back({std::move(transaction), acceptedAt});
             } catch (const std::exception& error) {
                 return PersistentMempoolLoadResult::rejected(
                     PersistentMempoolLoadStatus::IO_ERROR,
@@ -649,6 +682,50 @@ PersistentMempoolLoadResult PersistentMempoolStore::loadIntoMempool(
                 );
             }
         }
+        // Hashed filenames have no nonce order. Replay each queue from
+        // its head, including any interrupted replacement cleanup.
+        std::sort(pending.begin(), pending.end(), [](const auto& left, const auto& right) {
+            const auto& a = left.transaction;
+            const auto& b = right.transaction;
+            if (a.fromAddress() != b.fromAddress()) return a.fromAddress() < b.fromAddress();
+            if (a.nonce() != b.nonce()) return a.nonce() < b.nonce();
+            if (a.fee() != b.fee()) return a.fee() > b.fee();
+            if (left.acceptedAt != right.acceptedAt) return left.acceptedAt < right.acceptedAt;
+            return a.id() < b.id();
+        });
+        std::optional<std::pair<std::string, std::uint64_t>> previous;
+        std::optional<std::string> staleSender;
+        for (const auto& item : pending) {
+            const auto& tx = item.transaction;
+            const auto key = std::make_pair(tx.fromAddress(), tx.nonce());
+            if (previous == key || staleSender == tx.fromAddress()) continue;
+            previous = key;
+            if (runtime && (!mempool::Mempool::coversPrice(tx, feeBase, price) ||
+                            tx.nonce() <= accountStateView.accountOrDefault(tx.fromAddress()).nonce())) {
+                if (tx.nonce() > accountStateView.accountOrDefault(tx.fromAddress()).nonce()) {
+                    staleSender = tx.fromAddress();
+                }
+                continue;
+            }
+            if (!validateTransactionForReload(tx, accountStateView, staged, minimumFeeRawUnits,
+                                              preview ? &*preview : nullptr)) {
+                staleSender = tx.fromAddress();
+                continue;
+            }
+            const auto admission = staged.admitTransaction(tx, policy, context, item.acceptedAt);
+            if (!admission.success()) {
+                if (runtime && (admission.status() == mempool::MempoolAdmissionStatus::CAPACITY_REACHED ||
+                                admission.status() == mempool::MempoolAdmissionStatus::FEE_TOO_LOW)) {
+                    staleSender = tx.fromAddress();
+                    continue;
+                }
+                throw std::invalid_argument("Persistent transaction rejected: " + admission.reason());
+            }
+        }
+        // For each sender, durably remove successors before their head.
+        for (auto it = pending.rbegin(); it != pending.rend(); ++it) {
+            if (!staged.contains(it->transaction.id())) displaced.push_back(it->transaction.id());
+        }
     } catch (const std::exception& error) {
         return PersistentMempoolLoadResult::rejected(
             PersistentMempoolLoadStatus::IO_ERROR,
@@ -656,10 +733,16 @@ PersistentMempoolLoadResult PersistentMempoolStore::loadIntoMempool(
         );
     }
 
-    return PersistentMempoolLoadResult::loaded(
-        loadedCount,
-        skippedCount
-    );
+    if (runtime && !displaced.empty()) {
+        try {
+            removeTransactions(directoryConfig, displaced);
+        } catch (const std::exception& error) {
+            utils::log(utils::LogLevel::WARN, "Mempool")
+                << "Deferred repriced queue cleanup: " << error.what();
+        }
+    }
+    mempool = std::move(staged);
+    return PersistentMempoolLoadResult::loaded(pending.size() - displaced.size(), displaced.size());
 }
 
 std::size_t PersistentMempoolStore::removeTransactions(

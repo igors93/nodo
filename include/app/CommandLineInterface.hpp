@@ -39,6 +39,7 @@ public:
   std::string governanceVoteChoice;
   std::uint64_t amountRaw;
   std::uint64_t feeRaw;
+  bool feeProvided = false;
   std::uint64_t nonce;
   std::int64_t timestamp;
   std::uint64_t governanceEffectiveHeight;

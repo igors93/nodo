@@ -332,6 +332,7 @@ CommandLineInterface::parse(const std::vector<std::string> &args) {
       }
 
       options.feeRaw = utils::Amount::parseRawUnits(args[index + 1]).rawUnits();
+      options.feeProvided = true;
       index += 2;
       continue;
     }
@@ -845,7 +846,7 @@ std::string CommandLineInterface::helpText() {
          "  --from KEY_ID        Alias for --key-id in tx submit.\n"
          "  --to ADDRESS         Recipient address for tx submit.\n"
          "  --amount RAW_UNITS   Transfer amount for tx submit. Default: 1000\n"
-         "  --fee RAW_UNITS      Transfer fee for tx submit. Default: 100\n"
+         "  --fee RAW_UNITS      Entire offer is burned. Omit for the next block minimum.\n"
          "  --nonce VALUE        Transaction nonce for tx submit. Default: "
          "next account nonce\n"
          "  --timestamp SECONDS  Deterministic timestamp override for tests.\n"

@@ -1,4 +1,5 @@
 #include "app/CommandLineInterface.hpp"
+#include "CommandLineOffer.hpp"
 #include "app/VerifyV1.hpp"
 #include "app/CommandLineSecretInput.hpp"
 #include "app/ProtocolCommandPolicy.hpp"
@@ -160,8 +161,8 @@ CommandLineResult submitSignedTransactionToPersistentMempool(
     const CommandLineOptions &options, const std::string &actionLabel,
     const std::string &defaultKeyId,
     const std::function<core::Transaction(const crypto::Signer &,
-                                          const std::string &, std::uint64_t)>
-        &buildTransaction) {
+                                          const std::string &, std::uint64_t,
+                                          utils::Amount)> &buildTransaction) {
   const node::NodeDataDirectoryConfig directoryConfig(options.dataDirectory);
 
   const config::GenesisLookupResult genesisLookup =
@@ -264,7 +265,9 @@ CommandLineResult submitSignedTransactionToPersistentMempool(
 
   std::optional<core::Transaction> transaction;
   try {
-    transaction = buildTransaction(signer, networkParameters.chainId(), nonce);
+    transaction = pricedTransaction(options, load.runtime(), [&](utils::Amount fee) {
+      return buildTransaction(signer, networkParameters.chainId(), nonce, fee);
+    });
   } catch (const std::exception &error) {
     return CommandLineResult::failure(CommandLineStatus::INVALID_ARGUMENTS,
                                       "Cannot build " + actionLabel + ": " +
@@ -273,11 +276,7 @@ CommandLineResult submitSignedTransactionToPersistentMempool(
 
   const core::Transaction &signedTransaction = *transaction;
 
-  const node::TransactionAdmissionContext admissionContext(
-      accountState, load.runtime().mempool(), load.runtime().stakingRegistry(),
-      load.runtime().validatorRegistry(), load.runtime().governanceExecutor(),
-      load.runtime().blockchain().nextHeight(),
-      load.runtime().blockchain().tipTimestamp());
+  const node::TransactionAdmissionContext admissionContext(accountState, load.runtime());
 
   const node::TransactionAdmissionResult admission =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(
@@ -296,7 +295,7 @@ CommandLineResult submitSignedTransactionToPersistentMempool(
   const node::PersistentMempoolWriteResult persisted =
       node::PersistentMempoolStore::persistTransaction(
           directoryConfig, signedTransaction, key.metadata().publicKey(),
-          signedTransaction.timestamp() + 1);
+          signedTransaction.timestamp() + 1, &admissionContext);
 
   if (!persisted.success()) {
     return CommandLineResult::failure(CommandLineStatus::COMMAND_FAILED,
@@ -312,6 +311,7 @@ CommandLineResult submitSignedTransactionToPersistentMempool(
          << "To: " << signedTransaction.toAddress() << "\n"
          << "Type: " << core::transactionTypeToString(signedTransaction.type())
          << "\n"
+         << "Fee raw units: " << signedTransaction.fee().rawUnits() << "\n"
          << "Nonce: " << signedTransaction.nonce() << "\n"
          << "Transaction id: " << core::optionalRootToText(persisted.transactionId()) << "\n";
 
@@ -338,7 +338,7 @@ CommandLineOptions::CommandLineOptions()
       governanceProposalId(""), governanceProposalType("parameter-change"),
       governanceProposalTitle(), governanceProposalBody(), governanceTarget(""),
       governanceValue(""), governanceVoteChoice("YES"), amountRaw(1000),
-      feeRaw(100), nonce(0), timestamp(nowUnixSeconds()),
+      feeRaw(0), nonce(0), timestamp(nowUnixSeconds()),
       governanceEffectiveHeight(0), governanceVotingPeriodBlocks(3),
       showHelp(false), keyIdProvided(false), validatorKeyIdProvided(false),
       outputJson(false), pruningMode("archive"), pruningRetainEpochs(1),
@@ -1685,19 +1685,14 @@ CommandLineResult CommandLineInterface::executeSubmitTransaction(
           ? accountState.accountOrDefault(key.metadata().address()).nonce() + 1
           : options.nonce;
 
-  const core::Transaction transaction =
-      core::TransactionBuilder::buildSignedTransfer(
-          core::TransactionBuildRequest(
-              options.toAddress, utils::Amount::fromRawUnits(options.amountRaw),
-              utils::Amount::fromRawUnits(options.feeRaw), nonce,
-              options.timestamp + 10),
-          signer, networkParameters.chainId());
+  const auto transaction = pricedTransaction(options, load.runtime(), [&](utils::Amount fee) {
+    return core::TransactionBuilder::buildSignedTransfer(
+        {options.toAddress, utils::Amount(options.amountRaw), fee, nonce,
+         options.timestamp + 10},
+        signer, networkParameters.chainId());
+  });
 
-  const node::TransactionAdmissionContext admissionContext(
-      accountState, load.runtime().mempool(), load.runtime().stakingRegistry(),
-      load.runtime().validatorRegistry(), load.runtime().governanceExecutor(),
-      load.runtime().blockchain().nextHeight(),
-      load.runtime().blockchain().tipTimestamp());
+  const node::TransactionAdmissionContext admissionContext(accountState, load.runtime());
 
   const node::TransactionAdmissionResult admission =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(
@@ -1716,7 +1711,7 @@ CommandLineResult CommandLineInterface::executeSubmitTransaction(
   const node::PersistentMempoolWriteResult persisted =
       node::PersistentMempoolStore::persistTransaction(
           directoryConfig, transaction, key.metadata().publicKey(),
-          options.timestamp + 11);
+          options.timestamp + 11, &admissionContext);
 
   if (!persisted.success()) {
     return CommandLineResult::failure(
@@ -1730,6 +1725,7 @@ CommandLineResult CommandLineInterface::executeSubmitTransaction(
          << "Key id: " << key.keyId() << "\n"
          << "From: " << transaction.fromAddress() << "\n"
          << "To: " << transaction.toAddress() << "\n"
+         << "Fee raw units: " << transaction.fee().rawUnits() << "\n"
          << "Nonce: " << transaction.nonce() << "\n"
          << "Transaction id: " << core::optionalRootToText(persisted.transactionId()) << "\n"
          << "Mempool file: " << persisted.path().string() << "\n";
@@ -1812,12 +1808,11 @@ CommandLineResult CommandLineInterface::executeGovernancePropose(
 
   const auto result = submitSignedTransactionToPersistentMempool(
       options, "Governance proposal", defaultLocalnetUserKeyId(),
-      [encodedPayload, feeRaw = options.feeRaw,
-       timestamp = options.timestamp](const crypto::Signer &signer,
+      [encodedPayload, timestamp = options.timestamp](const crypto::Signer &signer,
                                       const std::string &chainId,
-                                      std::uint64_t nonce) {
+                                      std::uint64_t nonce, utils::Amount fee) {
         return core::TransactionBuilder::buildSignedGovernanceProposal(
-            encodedPayload, utils::Amount::fromRawUnits(feeRaw), nonce,
+            encodedPayload, fee, nonce,
             timestamp + 10, signer, chainId);
       });
   if (!result.success()) {
@@ -1875,12 +1870,11 @@ CommandLineInterface::executeGovernanceVote(const CommandLineOptions &options) {
 
   return submitSignedTransactionToPersistentMempool(
       options, "Governance vote", defaultLocalnetKeyId(),
-      [proposalId = *proposalId, vote, feeRaw = options.feeRaw,
-       timestamp = options.timestamp](const crypto::Signer &signer,
+      [proposalId = *proposalId, vote, timestamp = options.timestamp](const crypto::Signer &signer,
                                       const std::string &chainId,
-                                      std::uint64_t nonce) {
+                                      std::uint64_t nonce, utils::Amount fee) {
         return core::TransactionBuilder::buildSignedGovernanceVote(
-            proposalId, vote, utils::Amount::fromRawUnits(feeRaw), nonce,
+            proposalId, vote, fee, nonce,
             timestamp + 10, signer, chainId);
       });
 }
@@ -1907,12 +1901,11 @@ CommandLineResult CommandLineInterface::executeGovernanceExecute(
   // validator-only action like vote, so it defaults to the local user key.
   return submitSignedTransactionToPersistentMempool(
       options, "Governance execute", defaultLocalnetUserKeyId(),
-      [proposalId = *proposalId, feeRaw = options.feeRaw,
-       timestamp = options.timestamp](const crypto::Signer &signer,
+      [proposalId = *proposalId, timestamp = options.timestamp](const crypto::Signer &signer,
                                       const std::string &chainId,
-                                      std::uint64_t nonce) {
+                                      std::uint64_t nonce, utils::Amount fee) {
         return core::TransactionBuilder::buildSignedGovernanceExecute(
-            proposalId, utils::Amount::fromRawUnits(feeRaw), nonce,
+            proposalId, fee, nonce,
             timestamp + 10, signer, chainId);
       });
 }
@@ -2702,19 +2695,13 @@ CommandLineInterface::executeValidatorExit(const CommandLineOptions &options) {
           ? accountState.accountOrDefault(key.metadata().address()).nonce() + 1
           : options.nonce;
 
-  const core::Transaction tx =
-      core::TransactionBuilder::buildSignedValidatorExitRequest(
-          core::TransactionBuildRequest(
-              validatorAddr, utils::Amount(),
-              utils::Amount::fromRawUnits(options.feeRaw), nextNonce,
-              options.timestamp + 10),
-          signer, networkParameters.chainId());
+  const auto tx = pricedTransaction(options, load.runtime(), [&](utils::Amount fee) {
+    return core::TransactionBuilder::buildSignedValidatorExitRequest(
+        {validatorAddr, utils::Amount(), fee, nextNonce, options.timestamp + 10},
+        signer, networkParameters.chainId());
+  });
 
-  const node::TransactionAdmissionContext admissionContext(
-      accountState, load.runtime().mempool(), load.runtime().stakingRegistry(),
-      load.runtime().validatorRegistry(), load.runtime().governanceExecutor(),
-      load.runtime().blockchain().nextHeight(),
-      load.runtime().blockchain().tipTimestamp());
+  const node::TransactionAdmissionContext admissionContext(accountState, load.runtime());
 
   const node::TransactionAdmissionResult admission =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(
@@ -2730,7 +2717,7 @@ CommandLineInterface::executeValidatorExit(const CommandLineOptions &options) {
 
   const node::PersistentMempoolWriteResult persisted =
       node::PersistentMempoolStore::persistTransaction(
-          directoryConfig, tx, key.metadata().publicKey(), tx.timestamp() + 1);
+          directoryConfig, tx, key.metadata().publicKey(), tx.timestamp() + 1, &admissionContext);
   if (!persisted.success()) {
     return CommandLineResult::failure(
         CommandLineStatus::COMMAND_FAILED,
@@ -2740,6 +2727,7 @@ CommandLineInterface::executeValidatorExit(const CommandLineOptions &options) {
   std::ostringstream out;
   out << "Validator exit request submitted.\n"
       << "Validator: " << validatorAddr << "\n"
+      << "Fee raw units: " << tx.fee().rawUnits() << "\n"
       << "Transaction id: " << core::optionalRootToText(persisted.transactionId()) << "\n";
   return CommandLineResult::success(out.str());
 }
@@ -2831,19 +2819,13 @@ CommandLineResult CommandLineInterface::executeValidatorUnjail(
           ? accountState.accountOrDefault(key.metadata().address()).nonce() + 1
           : options.nonce;
 
-  const core::Transaction tx =
-      core::TransactionBuilder::buildSignedValidatorUnjailRequest(
-          core::TransactionBuildRequest(
-              validatorAddr, utils::Amount(),
-              utils::Amount::fromRawUnits(options.feeRaw), nextNonce,
-              options.timestamp + 10),
-          signer, networkParameters.chainId());
+  const auto tx = pricedTransaction(options, load.runtime(), [&](utils::Amount fee) {
+    return core::TransactionBuilder::buildSignedValidatorUnjailRequest(
+        {validatorAddr, utils::Amount(), fee, nextNonce, options.timestamp + 10},
+        signer, networkParameters.chainId());
+  });
 
-  const node::TransactionAdmissionContext admissionContext(
-      accountState, load.runtime().mempool(), load.runtime().stakingRegistry(),
-      load.runtime().validatorRegistry(), load.runtime().governanceExecutor(),
-      load.runtime().blockchain().nextHeight(),
-      load.runtime().blockchain().tipTimestamp());
+  const node::TransactionAdmissionContext admissionContext(accountState, load.runtime());
 
   const node::TransactionAdmissionResult admission =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(
@@ -2859,7 +2841,7 @@ CommandLineResult CommandLineInterface::executeValidatorUnjail(
 
   const node::PersistentMempoolWriteResult persisted =
       node::PersistentMempoolStore::persistTransaction(
-          directoryConfig, tx, key.metadata().publicKey(), tx.timestamp() + 1);
+          directoryConfig, tx, key.metadata().publicKey(), tx.timestamp() + 1, &admissionContext);
   if (!persisted.success()) {
     return CommandLineResult::failure(
         CommandLineStatus::COMMAND_FAILED,
@@ -2869,6 +2851,7 @@ CommandLineResult CommandLineInterface::executeValidatorUnjail(
   std::ostringstream out;
   out << "Validator unjail request submitted.\n"
       << "Validator: " << validatorAddr << "\n"
+      << "Fee raw units: " << tx.fee().rawUnits() << "\n"
       << "Transaction id: " << core::optionalRootToText(persisted.transactionId()) << "\n";
   return CommandLineResult::success(out.str());
 }

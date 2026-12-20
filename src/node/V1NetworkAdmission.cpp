@@ -295,10 +295,12 @@ bool V1NetworkAdmission::dispatch(const Codec::NetworkEnvelope &env,
     return unique(std::get<Codec::TxRequestMessage>(payload).ids, 128);
   case 7: {
     const auto &m = std::get<Codec::TxBodyMessage>(payload);
-    return bodies(m_transactions, m.requestId, m.transactions,
-                  Codec::hashTransaction, [&](const auto &tx) {
-                    return m_chain.verifyTransaction(tx);
-                  });
+    auto request = m_transactions;
+    if (!bodies(request, m.requestId, m.transactions, Codec::hashTransaction,
+                [](const auto &) { return true; }) ||
+        !m_chain.admitTransactions(m.transactions, now)) return false;
+    m_transactions.reset();
+    return true;
   }
   case 8:
     return m_chain.verifyProposal(env.payloadBytes);

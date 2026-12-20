@@ -220,7 +220,7 @@ Transaction signedTransfer(
         nodo::core::TransactionBuildRequest(
             "runtime-pipeline-recipient",
             Amount::fromRawUnits(amountRawUnits),
-            Amount::fromRawUnits(100),
+            Amount::fromRawUnits(10'000),
             nonce,
             timestamp
         ),

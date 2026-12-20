@@ -80,6 +80,18 @@ void testSubmitThenProduceFromPersistentMempool() {
         "Key creation should succeed."
     );
 
+    const auto withFee = [&](std::uint64_t fee, std::int64_t when) {
+        return CommandLineInterface::execute({
+            "tx", "submit", "--data-dir", path.string(), "--timestamp", std::to_string(when),
+            "--fee", std::to_string(fee)
+        });
+    };
+    for (const auto fee : {0, 100}) {
+        const auto rejected = withFee(fee, kTimestamp + 100);
+        requireCondition(!rejected.success() && rejected.message().find("fee") != std::string::npos,
+                         "Explicit underpriced offers must never be raised automatically.");
+    }
+
     const auto submit =
         CommandLineInterface::execute(
             {
@@ -97,6 +109,12 @@ void testSubmitThenProduceFromPersistentMempool() {
         submit.message().find("Transaction id:") != std::string::npos,
         "tx submit should persist pending transaction."
     );
+
+    const std::string label = "Fee raw units: ";
+    const auto at = submit.message().find(label);
+    requireCondition(at != std::string::npos, "The CLI must print the signed fee.");
+    const auto offer = std::stoull(submit.message().substr(at + label.size()));
+    requireCondition(offer > 100, "The transfer must pay for the measured work.");
 
     const auto produce =
         CommandLineInterface::execute(
@@ -119,6 +137,15 @@ void testSubmitThenProduceFromPersistentMempool() {
         produce.message().find("Block height: 1") != std::string::npos,
         "Produce should finalize block from persistent mempool."
     );
+
+    // An otherwise identical transfer has the same cost after a low-load block.
+    const auto tooLow = withFee(offer - 1, kTimestamp + 300);
+    requireCondition(!tooLow.success() && tooLow.message().find("fee") != std::string::npos,
+                     "One unit below the automatic fee must fail.");
+    const auto higher = withFee(offer + 1, kTimestamp + 300);
+    requireCondition(higher.success() &&
+                         higher.message().find(label + std::to_string(offer + 1) + "\n") != std::string::npos,
+                     "The CLI must sign and display the full explicit offer.");
 
     const auto status =
         CommandLineInterface::execute(

@@ -69,7 +69,8 @@ StateTransitionPreviewResult StateTransitionPreviewResult::valid(
     AccountStateView accountState,
     crypto::Hash256 stateRoot,
     std::vector<TransactionReceipt> receipts,
-    crypto::Hash256 receiptsRoot
+    crypto::Hash256 receiptsRoot,
+    BlockResources resources
 ) {
     StateTransitionPreviewResult result;
     result.m_status = StateTransitionPreviewStatus::VALID;
@@ -83,6 +84,7 @@ StateTransitionPreviewResult StateTransitionPreviewResult::valid(
     result.m_stateRoot = stateRoot;
     result.m_receipts = std::move(receipts);
     result.m_receiptsRoot = receiptsRoot;
+    result.m_resources = resources;
     return result;
 }
 
@@ -227,6 +229,19 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
     }
     BlockCapacity capacity;
     const bool meter = context.requireDomainExecutor();
+    const bool priced = context.baseFeePerUnit() != 0;
+    const bool draft = !block.stateRoot() && !block.receiptsRoot();
+    BlockResources measured;
+    if (priced) {
+        measured.baseFeePerUnit = context.baseFeePerUnit();
+        measured.feeBase = static_cast<std::uint64_t>(context.minimumFeeRawUnits());
+    }
+    if (meter && ((!draft && (block.baseFeePerUnit() != measured.baseFeePerUnit ||
+                             block.resources().feeBase != measured.feeBase)) ||
+                  (draft && block.metered()))) {
+        return StateTransitionPreviewResult::rejected(
+            StateTransitionPreviewStatus::INVALID_BLOCK, "Block capacity check failed: incorrect parent-derived price or fixed fee.", 0);
+    }
     if (meter) {
         const auto error = BlockCapacity::checkBody(block, domainExecutor->maxTransactionsPerBlock());
         if (!error.empty()) {
@@ -384,11 +399,17 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
                 );
             }
 
-            if (meter && !capacity.charge(transaction, execution)) {
+            if (meter && !capacity.charge(transaction, execution, priced)) {
                 return StateTransitionPreviewResult::rejected(
                     StateTransitionPreviewStatus::CAPACITY_EXCEEDED,
                     "Block capacity exceeded by transaction execution or receipt.",
                     processedTransactionCount);
+            }
+            if (priced && (!meter || !BlockCapacity::feeCovered(
+                    transaction, capacity.lastUnits(), measured.baseFeePerUnit, measured.feeBase))) {
+                return StateTransitionPreviewResult::rejected(
+                    StateTransitionPreviewStatus::INVALID_TRANSACTION,
+                    "Insufficient fee for executed resource units.", processedTransactionCount);
             }
             workingAccountState = execution.accounts();
             for (const auto& address : execution.touchedAccounts()) {
@@ -398,7 +419,8 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
                 touchedDomainSet.insert(domain);
             }
             if (context.enforceAccountState()) {
-                receipts.push_back(execution.receipt());
+                receipts.push_back(priced ? execution.receipt().metered(capacity.lastUnits())
+                                          : execution.receipt());
             }
 
             totalFee = *nextFee;
@@ -496,16 +518,29 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
             // A producer can supply a draft. Use the complete local commitments
             // for the exact same size and transport checks as on a signed block.
             std::optional<Block> completed;
-            if (!block.stateRoot() || !block.receiptsRoot()) {
+            if (draft) {
+                // Units have a fixed-width field. Measure with the entire
+                // suffix present, then replace the provisional value below.
+                if (priced) measured.resourceUnits = 1;
                 completed.emplace(block.index(), block.parent(), block.records(),
-                                  block.timestamp(), *combinedStateRoot, receiptsRoot);
+                                  block.timestamp(), *combinedStateRoot, receiptsRoot, measured);
             }
             const Block &candidate = completed ? *completed : block;
             const auto validators = domainExecutor->accountedValidators(candidate);
-            if (!capacity.finish(candidate, validators)) {
+            const auto units = capacity.finish(candidate, validators);
+            if (!units) {
                 return StateTransitionPreviewResult::rejected(
                     StateTransitionPreviewStatus::CAPACITY_EXCEEDED,
                     "Block capacity exceeded by execution, receipts or mandatory work.",
+                    processedTransactionCount);
+            }
+            if (priced) measured.resourceUnits = *units;
+            if (!draft && (block.resources() != measured || block.stateRoot() != combinedStateRoot ||
+                           block.receiptsRoot() != receiptsRoot)) {
+                return StateTransitionPreviewResult::rejected(
+                    StateTransitionPreviewStatus::INVALID_BLOCK,
+                    block.resources() != measured ? "Block capacity check failed: resource units mismatch." :
+                    block.stateRoot() != combinedStateRoot ? "State root mismatch." : "Receipts root mismatch.",
                     processedTransactionCount);
             }
         } catch (const std::exception &error) {
@@ -515,7 +550,7 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
                 processedTransactionCount);
         }
     }
-    return StateTransitionPreviewResult::valid(
+    auto result = StateTransitionPreviewResult::valid(
         processedTransactionCount,
         totalFee,
         std::vector<std::string>(
@@ -530,8 +565,11 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
         std::move(workingAccountState),
         *combinedStateRoot,
         std::move(receipts),
-        receiptsRoot
+        receiptsRoot,
+        measured
     );
+    if (domainExecutor) domainExecutor->publish();
+    return result;
 }
 
 } // namespace nodo::core

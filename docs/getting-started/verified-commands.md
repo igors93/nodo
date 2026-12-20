@@ -38,7 +38,10 @@ nodo diagnostics --network localnet --data-dir validator
 nodo validator list --network localnet --data-dir validator
 ```
 
-Expect height 0 and one pending transaction on the first reload. The second
+Expect height 0 and one pending transaction on the first reload. The
+transfer uses the automatic fee printed as `Fee raw units`. The command
+check verifies that the artifact records this entire amount as burned
+and that an underpriced second transfer leaves state unchanged. The second
 reload recovers one finalized block and zero pending transactions. The audit,
 repeated initialization and final status should agree on height 1 and the
 committed state root. Repeating `init` checks an existing installation. It

@@ -147,7 +147,7 @@ Chain::Execution::SetHandle V1ValidationContext::setForEpoch(std::uint64_t index
 Chain::Execution::HistoryView V1ValidationContext::validatorHistory() const {
   return Execution::HistoryView([this](std::uint64_t index) {
     return setForEpoch(index);
-  });
+  }, m_genesis, m_lineage);
 }
 
 Chain::Execution::SetHandle V1ValidationContext::validatorsAt(std::uint64_t height) const {
@@ -206,19 +206,23 @@ bool V1ValidationContext::verifyStatus(const Codec::StatusMessage &s) const {
          s.nextRuleSetHash == (entry->pendingHeight ? entry->pendingRules : h.ruleSetHash);
 }
 
+Codec::Header V1ValidationContext::previewHeader() const {
+  const auto parent = finalizedHeader(finalizedHeight());
+  Codec::Header h;
+  h.height = nextHeight();
+  h.chainId = chainId();
+  h.genesisHash = m_hash;
+  h.baseFeePerUnit = nextPrice();
+  const auto start = parent ? parent->time : m_genesis.genesisTime;
+  check(!m_storageFailed && validatorsAt(h.height) &&
+            !__builtin_add_overflow(start, m_state.parametersAt(epoch(h.height)).targetBlockSeconds, &h.time),
+        "TX_CONTEXT");
+  return h;
+}
+
 bool V1ValidationContext::verifyTransaction(const Codec::Transaction &tx) const {
   return accepts([&] {
-    const auto parent = finalizedHeader(finalizedHeight());
-    Codec::Header h;
-    h.height = nextHeight();
-    h.chainId = chainId();
-    h.genesisHash = m_hash;
-    h.baseFeePerUnit = nextPrice();
-    const auto start = parent ? parent->time : m_genesis.genesisTime;
-    check(!m_storageFailed && validatorsAt(h.height) &&
-              !__builtin_add_overflow(start, m_genesis.parameters.targetBlockSeconds, &h.time),
-          "TX_CONTEXT");
-    Execution::previewTransaction(m_state, validatorHistory(), m_genesis, h, tx);
+    Execution::previewTransaction(m_state, validatorHistory(), m_genesis, previewHeader(), tx);
   });
 }
 
@@ -285,12 +289,15 @@ bool V1ValidationContext::verifyEvidence(const Codec::Evidence &proof) const {
 }
 
 std::uint64_t V1ValidationContext::nextPrice() const {
-  auto price = m_state.parametersAt(epoch(nextHeight())).feePerUnit;
-  if (const auto parent = finalizedHeader(finalizedHeight())) {
-    price = Meter::nextBaseFee(parent->baseFeePerUnit, parent->resourceUnits,
-        m_state.parametersAt(epoch(parent->height)).maxBlockUnits, price).value();
-  }
-  return price;
+  const auto floor = m_state.parametersAt(epoch(nextHeight())).feePerUnit;
+  if (!finalizedHeight()) return floor;
+  const auto parent = finalizedHeader(finalizedHeight());
+  check(parent && parent->height == finalizedHeight() && parent->stateRoot == m_root,
+        "PARENT_STATE");
+  const auto price = Meter::nextBaseFee(parent->baseFeePerUnit, parent->resourceUnits,
+      m_state.parametersAt(epoch(parent->height)).maxBlockUnits, floor);
+  check(price.has_value(), "BASE_FEE");
+  return *price;
 }
 
 Chain::Execution::Result V1ValidationContext::execute(
@@ -346,13 +353,11 @@ V1ValidationContext::Validated V1ValidationContext::checkArtifact(const Bytes &b
 void V1ValidationContext::apply(Validated validated) {
   const auto &header = validated.header;
   Finalized entry{header, validated.certificate, 0, {}, std::move(validated.order)};
-  for (const auto &[height, upgrade] : validated.result.state.upgrades) {
-    if (upgrade.status == 1) {
-      entry.pendingHeight = height;
-      entry.pendingRules = upgrade.nextRulesHash;
-    }
-  }
   auto &next = validated.result.state;
+  entry.pendingHeight = next.pendingUpgradeHeight();
+  if (entry.pendingHeight) {
+    entry.pendingRules = next.upgrades.at(entry.pendingHeight).nextRulesHash;
+  }
   // A boundary block is certified by the old set. Retain it for parent
   // certificates and evidence when the next height starts a new epoch.
   if (epoch(header.height) != epoch(header.height + 1)) {

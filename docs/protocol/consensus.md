@@ -29,8 +29,8 @@ proposal. Conflicting block IDs for that proposer, height and round can
 produce compact evidence even if the node already has a candidate. Header
 observations are discarded as the node advances.
 
-[ADR 0016](../spec/adr-0016-runtime-binary-profile.md) defines the 445-byte
-signed header and 906-byte double-proposal proof. The signed bytes bind the
+[ADR 0016](../spec/adr-0016-runtime-binary-profile.md) defines the 469-byte
+signed header and 954-byte double-proposal proof. The signed bytes bind the
 block header, genesis ID, proposer, round, proposal timestamp, optional
 valid round and PREVOTE certificate hash. Full proposal decoding compares
 the block header and attached justification with those commitments. The

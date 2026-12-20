@@ -93,6 +93,10 @@ public:
                 std::uint64_t blockHeight, std::int64_t blockTimestamp) = 0;
 
   virtual StateDomains domains() const = 0;
+
+  // A preview keeps all domain mutations private until the caller accepts
+  // the complete block, including its commitments and resource budget.
+  virtual void publish() {}
 };
 
 class TransactionExecutionContext {

@@ -12,6 +12,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace nodo::mempool {
@@ -26,7 +27,9 @@ public:
         bool replaceByHigherFee,
         std::int64_t maxTransactionAgeSeconds,
         std::size_t maxMempoolSizeBytes = 50 * 1024 * 1024,
-        std::size_t maxTransactionSizeBytes = 131072
+        std::size_t maxTransactionSizeBytes = 131072,
+        std::size_t maxPendingPerSender = 256,
+        std::uint64_t maxUnitsPerSender = 4'000'000
     );
 
     std::size_t maxTransactions() const;
@@ -35,6 +38,8 @@ public:
     std::int64_t maxTransactionAgeSeconds() const;
     std::size_t maxMempoolSizeBytes() const;
     std::size_t maxTransactionSizeBytes() const;
+    std::size_t maxPendingPerSender() const { return m_maxPendingPerSender; }
+    std::uint64_t maxUnitsPerSender() const { return m_maxUnitsPerSender; }
 
     bool isValid() const;
 
@@ -45,6 +50,8 @@ private:
     std::int64_t m_maxTransactionAgeSeconds;
     std::size_t m_maxMempoolSizeBytes;
     std::size_t m_maxTransactionSizeBytes;
+    std::size_t m_maxPendingPerSender;
+    std::uint64_t m_maxUnitsPerSender;
 };
 
 class MempoolEntry {
@@ -57,6 +64,8 @@ public:
     const core::Transaction& transaction() const;
     std::int64_t acceptedAt() const;
     std::uint64_t priorityFeeRaw() const;
+    std::uint64_t units() const { return m_units; }
+    std::size_t encodedSize() const { return m_size; }
 
     std::string senderNonceKey() const;
 
@@ -70,6 +79,8 @@ public:
 private:
     core::Transaction m_transaction;
     std::int64_t m_acceptedAt;
+    std::uint64_t m_units;
+    std::size_t m_size;
 };
 
 enum class MempoolAdmissionStatus {
@@ -142,8 +153,8 @@ struct MempoolStats {
 
     std::size_t countBySender(const std::string& address) const;
 
-    // Per-sender counts are stored here for O(1) lookup by countBySender()
     std::map<std::string, std::size_t> countPerSender;
+    std::map<std::string, std::uint64_t> unitsPerSender;
 
     std::string serialize() const;
 };
@@ -175,6 +186,17 @@ public:
         crypto::SecurityContext context,
         std::int64_t acceptedAt
     );
+
+    // A zero price selects the historical, flat-fee profile. The live
+    // runtime supplies the next price at startup and after each commit.
+    std::size_t reprice(std::uint64_t feeBase, std::uint64_t baseFeePerUnit);
+    std::uint64_t baseFeePerUnit() const { return m_baseFeePerUnit; }
+    static bool coversPrice(const core::Transaction& transaction,
+                            std::uint64_t feeBase, std::uint64_t baseFeePerUnit);
+
+    // Borrowed entries in nonce order, valid until the next pool write.
+    std::vector<const MempoolEntry*> pendingForSender(const std::string& sender) const;
+    std::vector<const MempoolEntry*> pendingForType(core::TransactionType type) const;
 
     bool contains(
         const crypto::Hash256& transactionId
@@ -214,10 +236,10 @@ public:
     ) const;
 
     /*
-     * Select transactions sorted by fee descending, respecting per-sender
+     * Select transactions sorted by fee per unit descending, respecting per-sender
      * nonce continuity from the supplied account state.
      *
-     * Highest-fee transactions appear first. Within each sender, nonces
+     * The best eligible rate comes first. Within each sender, nonces
      * must be contiguous starting from the sender's state nonce + 1.
      */
     std::vector<core::Transaction> transactionsForBlockByFee(
@@ -245,16 +267,32 @@ public:
 private:
     MempoolConfig m_config;
     utils::PersistentMap<crypto::Hash256, MempoolEntry> m_entriesById;
-    utils::PersistentMap<std::string, crypto::Hash256> m_transactionIdBySenderNonce;
+    using SenderNonce = std::pair<std::string, std::uint64_t>;
+    utils::PersistentMap<SenderNonce, crypto::Hash256> m_bySenderNonce;
+    utils::PersistentMap<std::pair<core::TransactionType, crypto::Hash256>, bool> m_byType;
+    struct SenderUsage {
+        std::size_t count = 0;
+        std::uint64_t units = 0;
+        bool operator==(const SenderUsage&) const = default;
+    };
+    utils::PersistentMap<std::string, SenderUsage> m_usage;
+
+    // Only nonce tails can be evicted without stranding a dependent.
+    struct Priority {
+        std::uint64_t fee;
+        std::uint64_t units;
+        std::int64_t arrival;
+        crypto::Hash256 id;
+        bool operator<(const Priority& other) const;
+    };
+    utils::PersistentMap<Priority, bool> m_tails;
     std::size_t m_currentMempoolSizeBytes{0};
+    std::uint64_t m_feeBase = 0;
+    std::uint64_t m_baseFeePerUnit = 0;
 
-    static std::string senderNonceKey(
-        const core::Transaction& transaction
-    );
-
-    void removeIndexesForEntry(
-        const MempoolEntry& entry
-    );
+    static Priority priority(const MempoolEntry& entry);
+    const MempoolEntry* tail(const std::string& sender) const;
+    void insertEntry(MempoolEntry entry);
 };
 
 } // namespace nodo::mempool

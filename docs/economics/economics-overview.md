@@ -9,7 +9,7 @@ penalties. Its policy settings are provisional.
 | Area | Runtime evidence | Open work |
 | --- | --- | --- |
 | [Coin lots](coin-lots.md) | Account balances, ledger records and optional lot preview. | Mandatory per-lot ownership and stake backing. |
-| [Monetary policy](monetary-policy.md) | Block supply delta, recorded burns, fee split and development emission checks. | Genesis-bound parameters, cadence, effective slashing burns and independent conservation. |
+| [Monetary policy](monetary-policy.md) | Block supply delta, full fee burns, historical splits and development emission checks. | Genesis-bound parameters, cadence, effective slashing burns and independent conservation. |
 | [Staking and rewards](staking-rewards-and-penalties.md) | Stake positions, epoch set projection, participation records, scores and penalty ledger. | Correct conflict classification, release, censorship resistance and economic analysis. |
 | [Governance](../governance/governance-overview.md) | Proposal state, vote weights and decisions. | Frozen electorate, protocol-controlled thresholds and replay-safe changes. |
 | [Treasury](../treasury/treasury-policy.md) | A protocol account, policy checks, explicit spend transactions and execution evidence. | Emergency controls, reserved-account rules and custody. |

@@ -199,6 +199,19 @@ class Walkthrough:
         require(artifact.startswith("NODO_FINALIZED_BLOCK_ARTIFACT\n") and
                 field(artifact, "blockHash", "=") == tip and "quorumCertificate=" in artifact,
                 "Missing finalized artifact or embedded QC")
+        offered = int(field(submit, "Fee raw units"))
+        require(offered > 0 and field(artifact, "feeBurn.reason", "=") == "FULL_FEE_BURN"
+                and all(int(field(artifact, label, "=")) == offered for label in (
+                    "feeBalance.totalFeeRawUnits", "feeBalance.burnRawUnits",
+                    "supplyDelta.burnedAmountRawUnits"))
+                and all(field(artifact, label, "=") == "0" for label in (
+                    "feeBalance.validatorRewardRawUnits", "feeBalance.treasuryRawUnits",
+                    "rewardDistributionCount")), "The transfer fee must be burned in full")
+        self.run(["tx", "submit", "--data-dir", "validator", "--timestamp", "1900000040",
+                  "--fee", str(offered - 1)], "fee")
+        after = self.run(["node", "reload", "--data-dir", "validator"])
+        require("Loaded mempool transactions: 0" in after
+                and field(after, "Latest state root") == root, "Underpriced transfer changed state")
         signer = field(keys.split("Key id: local-validator")[1], "Address")
         require(signer in validators, "Default validator missing from localnet set")
         return signer
@@ -302,7 +315,7 @@ class Walkthrough:
         replace_once(old / "blocks/block_1.nodo", b"NODO_FINALIZED_BLOCK_ARTIFACT\n",
                      b"NODO_FINALIZED_BLOCK_ARTIFACT_V1\n")
         self.run(["node", "reload", "--data-dir", "obsolete"], "artifact|schema|version")
-        for wire in ("nodo/0.12", "nodo/0.13"):
+        for wire in ("nodo/0.12", "nodo/0.13", "nodo/0.14"):
             old = shutil.copytree(self.work / "validator", self.work / f"wire-{wire[-2:]}")
             replace_once(old / "manifest.nodo", self.wire.encode(), wire.encode())
             before = files(old)
@@ -322,7 +335,7 @@ class Walkthrough:
                 self.run([*command, "--data-dir", bad], pattern)
             require(files(bad) == before, f"A {label} mismatch must not rewrite the data directory")
         old = shutil.copytree(self.work / "validator", self.work / "built-in")
-        replace_once(old / "genesis.nodo", self.wire.encode(), b"nodo/0.13")
+        replace_once(old / "genesis.nodo", self.wire.encode(), b"nodo/0.14")
         self.run(["genesis", "inspect", "--genesis-file", old / "genesis.nodo"], "protocol")
         self.run(["node", "reload", "--data-dir", old])
         for kind in ("monetary", "treasury"):
@@ -391,7 +404,7 @@ class Walkthrough:
         pinned = self.work / "candidate/genesis.nodo"
         require(source.read_bytes() == pinned.read_bytes(), "Pinned genesis differs")
         self.run(arguments(self.blocks["genesis"][0], triples), "overwrite")
-        replace_once(source, self.wire.encode(), b"nodo/0.13")
+        replace_once(source, self.wire.encode(), b"nodo/0.14")
         self.run(["genesis", "inspect", "--genesis-file", source], "protocol")
         replace_once(pinned, b"NODO_GENESIS_DOCUMENT_V2", b"NODO_GENESIS_DOCUMENT_V1")
         self.run(["node", "reload", "--network", "testnet-candidate", "--data-dir", "candidate"],

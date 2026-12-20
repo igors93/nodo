@@ -2,12 +2,11 @@
 
 **Status.** Accepted v1 design decision. [V1ResourceFee](../../src/economics/V1ResourceFee.cpp)
 meters the [V1 verifier](../protocol/v1-verification.md) using the executed
-body, created lots, actual receipts and both validator counts. The development node still uses
-absolute fees and [fee splitting](../economics/monetary-policy.md#fees).
-[Canonical limits](../../include/core/ProtocolLimits.hpp) already bound
-block bytes and record counts. The configured transaction-count policy
-and the v1 resource meter still require consistent validation across all
-paths. See [roadmap 3.10 and 3.12](../roadmap.md).
+body, created lots, actual receipts and both validator counts. The
+[development profile](../protocol/block-capacity.md) uses the same
+coefficients with its own canonical bytes, domain effects and fixed
+capacity parameters. Both enforce the parent price and
+[full fee burn](../economics/monetary-policy.md#fees).
 
 ## Decision and units
 
@@ -312,10 +311,13 @@ system counts, canonical bytes and recomputed units. The arithmetic helper
 derive the exact mandatory effects, verify signatures and fees and compare
 the result with the header. The [capacity checks](../protocol/block-capacity.md)
 cover production, validation, sync, import and replay under each profile.
-Item 3.12 still tracks the V1 fee transition and replacement of absolute-fee
-mempool ordering. Phase 6 must replace fee splitting
-and reconcile burn/supply accounting. An incompatible v1 genesis and replay
-boundary are required. The development network must never claim these rules.
+The [V1 transition](../../src/consensus/V1Execution.cpp) and the
+[development transition](../../src/core/StateTransitionPreview.cpp)
+recompute receipts and charges before publishing state. Both pending
+queues apply sender quotas and order eligible heads by fee per unit.
+The development profile has a separate network identity, ledger and
+genesis. Public V1 activation and independent monetary reconciliation
+remain separate release gates.
 
 [Programmable V2](../architecture/programmable-l1.md#gas-identity-and-monetary-integrity)
 requires its own versioned gas, storage pricing and settlement rules.

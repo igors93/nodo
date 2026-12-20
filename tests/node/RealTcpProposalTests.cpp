@@ -98,10 +98,10 @@ void submitRotation(node::NodeRuntime &runtime, const crypto::KeyPair &owner,
   // designated Ed25519 owner must create their own position before rotating.
   const auto deposit = core::TransactionBuilder::buildSignedStakeDeposit(
       core::TransactionBuildRequest(oldAddress, utils::Amount::fromRawUnits(1'000'000),
-                                    utils::Amount::fromRawUnits(100), 1, time),
+                                    utils::Amount::fromRawUnits(10'000), 1, time),
       crypto::Signer(owner, provider), network.chainId());
   const auto rotation = core::TransactionBuilder::buildSignedValidatorKeyRotation(
-      core::TransactionBuildRequest(oldAddress, utils::Amount(), utils::Amount::fromRawUnits(100),
+      core::TransactionBuildRequest(oldAddress, utils::Amount(), utils::Amount::fromRawUnits(10'000),
                                     2, time),
       successor.publicKey(), core::ValidatorMetadataId{"new-key"},
       node::ValidatorSetSchedule::activationEpoch(1), core::RotationReasonId{"routine-rotation"},
@@ -241,7 +241,7 @@ void run() {
       "tcp-proposal-test");
   const auto proof = test::receiveTcpProposalEvidence(genesis, keys, owner);
   require(proof.isConflictPair() && proof.blockIndex() == 1 && proof.round() == 2 &&
-              proof.encode().size() == 906, "Only two compact headers and detection time may cross this boundary");
+              proof.encode().size() == 954, "Only two compact headers and detection time may cross this boundary");
 
   const Directory root;
   const node::NodeDataDirectoryConfig source(root.path / "source");

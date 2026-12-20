@@ -2,7 +2,8 @@
 
 **Status.** The development network introduced this profile at
 `nodo/0.12`, extended signed headers at `nodo/0.13` and separated
-governance commitments from presentation at `nodo/0.14`.
+governance commitments from presentation at `nodo/0.14`. Profile
+`nodo/0.15` adds resource metering and full fee burns.
 See [version sources](../protocol/protocol-overview.md#which-version-runs)
 for the running build.
 
@@ -102,7 +103,7 @@ ID, historical validator set, proposer schedule, signatures, offense age
 and prior application.
 
 Wire version `nodo/0.13` and storage schema version 4 introduced these
-bytes. The signed header layout continues in the following profile.
+bytes. The signed header layout is identical in `nodo/0.14`.
 
 ## Typed commitments in `nodo/0.14`
 
@@ -171,6 +172,32 @@ Nil retains its PREVOTE or PRECOMMIT step. Fixed purpose identifiers and
 BLS domain separation bytes have no dependency on diagnostic names.
 Signer key aliases locate keys. The verification key binds the watermark.
 
+## Metered blocks and receipts
+
+At `nodo/0.15`, each non-genesis block header (kind 3) appends three
+big-endian `u64` values in order. They commit the price per resource unit
+derived from the parent, total measured block units and the historical
+flat fee component. The block ID covers this suffix. The block (kind 4)
+contains the extended header in its existing length-delimited field.
+A metered transaction receipt (kind 5) appends its measured units as one
+big-endian `u64`, binding that work into the receipts root. Genesis keeps
+its original layout. A decoder can identify the old layout, but the
+execution profile selects the required layout and verifies the measurements.
+
+Kind 318 now reserves 182 bytes for the block header. This brings the
+signing preimage to 303 bytes and the complete signed proposal header
+to 469 bytes. A kind 269 proof containing two such headers occupies
+954 bytes. The live proposal decoder uses the current width. Historical
+evidence is decoded using two 445-byte headers, preserving the original
+signature preimages.
+
+The `metered_objects` section of the runtime vectors covers the extended
+header, block, receipt, current network envelope, signed proposal header
+and evidence. Both profiles have independent votes, QCs and proposals. The earlier `objects`
+section preserves the previous encodings. Neither set authorizes switching
+a development history to another profile. The `nodo/0.14` and `nodo/0.15`
+wire profiles share schema 5 and have incompatible execution rules.
+
 ## Replay and migration
 
 1. Normal startup requires schema 5/5 and the current protocol. A mismatch
@@ -225,7 +252,7 @@ header with no justification.
 [RuntimeProfileVectorTests](../../tests/serialization/RuntimeProfileVectorTests.cpp)
 independently sign and aggregate with BLST, decode the published bytes and
 verify the votes, both certificate phases and both proposals. They also
-check the 906-byte evidence against the historical set and scheduled
+check the historical 906-byte and current 954-byte proofs against the validator set and scheduled
 proposer for `nodo-localnet-1` using only the two headers and detection time.
 The block is a codec fixture and does not attest to a ledger transition.
 

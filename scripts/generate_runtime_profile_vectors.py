@@ -108,7 +108,7 @@ def require(ok: bool, detail: str) -> None:
         raise ValueError("Invalid runtime BLS vector: " + detail)
 
 
-def bls_vectors(header: bytes, alternate: bytes, body_records: bytes) -> dict[str, list[dict]]:
+def bls_vectors(header: bytes, alternate: bytes, body_records: bytes, slot: int) -> dict[str, list[dict]]:
     # These public seeds reproduce the runtime test key generator. Never use
     # these keys outside the fixtures. Bitmap indices follow address order.
     validators, scalars, entries = [], {}, []
@@ -201,7 +201,7 @@ def bls_vectors(header: bytes, alternate: bytes, body_records: bytes) -> dict[st
     prevote = bytes.fromhex(certificates[0]["bytes_hex"])
     for name, value, proof in (("reproposal", header, prevote), ("alternate", alternate, b"")):
         qc_hash = h("QC", proof) if proof else bytes(32)
-        preimage = obj(318, blob(value) + bytes(158 - len(value))
+        preimage = obj(318, blob(value) + bytes(slot - len(value))
                        + label("genesis") + bytes.fromhex(creator["payload_hex"])
                        + u64(2) + i64(TIME + 3) + u8(bool(proof))
                        + u64(1 if proof else 0) + qc_hash)
@@ -265,7 +265,7 @@ def make_vectors() -> dict[str, object]:
     header, alternate = block_header(TIME), block_header(TIME + 1)
     body_records = b"".join(blob(item) for item in records)
     block = obj(4, blob(header) + body_records)
-    bls = bls_vectors(header, alternate, body_records)
+    bls = bls_vectors(header, alternate, body_records, 158)
     first, other = bls["bls_proposals"]
     first_preimage = bytes.fromhex(first["preimage_hex"])
     signed_header = bytes.fromhex(first["header_hex"])
@@ -284,6 +284,26 @@ def make_vectors() -> dict[str, object]:
     payload = b"\0payload\xff"
     envelope = obj(14, envelope_header + blob(payload))
     envelope_body = obj(14, envelope_header + h("NET-PAYLOAD", payload))
+
+    # Retain the pre-meter bytes and signatures above for compatibility checks.
+    # These are encoding samples, independent of state execution or a real QC.
+    resources = u64(1) + u64(4567) + u64(0)
+    metered_header, metered_other = header + resources, alternate + resources
+    current_bls = bls_vectors(metered_header, metered_other, body_records, 182)
+    require(current_bls["bls_registry"] == bls["bls_registry"], "metered validator set")
+    metered_signed, other_signed = (bytes.fromhex(item["header_hex"])
+                                    for item in current_bls["bls_proposals"])
+    metered_order = sorted([(h("BLOCK", metered_header), metered_signed),
+                            (h("BLOCK", metered_other), other_signed)])
+    metered_proof = obj(269, b"".join(signed for _, signed in metered_order))
+    metered_block = obj(4, blob(metered_header) + body_records)
+    metered_receipt = obj(5, label("tx") + u8(0) + u8(0) + sender + recipient
+                          + u64(1000) + u64(5000) + u64(6) + u64(7) + label("state")
+                          + u32(1) + text("accounts") + text("") + u64(2500))
+    current = (text("localnet") + text("nodo-localnet-1") + text("nodo/0.15")
+               + u8(1) + text("node-a") + i64(TIME) + u32(60))
+    metered_envelope = obj(14, current + blob(payload))
+    metered_message = obj(14, current + h("NET-PAYLOAD", payload))
 
     def example(name: str, kind: int, encoded: bytes, domain: str,
                 digest: bytes | None = None) -> dict[str, object]:
@@ -307,7 +327,7 @@ def make_vectors() -> dict[str, object]:
     ]
     return {
         "format": "nodo-runtime-profile-vectors-1",
-        "note": "Encodings of the nodo/0.14 development runtime (ADR 0016). "
+        "note": "Development wire examples for nodo/0.15 and historical nodo/0.14 (ADR 0016). "
                 "All published seeds are exclusively for testing.",
         **bls,
         "merkle_roots": [
@@ -336,6 +356,19 @@ def make_vectors() -> dict[str, object]:
             example("block", 4, block, "BLOCK", h("BLOCK", header)),
             example("network_envelope", 14, envelope, "NET-MESSAGE",
                     h("NET-MESSAGE", envelope_body)),
+        ],
+        "metered_bls_votes": current_bls["bls_votes"],
+        "metered_bls_certificates": current_bls["bls_certificates"],
+        "metered_bls_proposals": current_bls["bls_proposals"],
+        "metered_objects": [
+            example("block_header", 3, metered_header, "BLOCK"),
+            example("block", 4, metered_block, "BLOCK", h("BLOCK", metered_header)),
+            example("receipt", 5, metered_receipt, "RECEIPT"),
+            example("network_envelope", 14, metered_envelope, "NET-MESSAGE",
+                    h("NET-MESSAGE", metered_message)),
+            example("signed_proposal_header", 318, metered_signed, "PROPOSAL-HEADER"),
+            example("double_proposal_evidence", 269, metered_proof + i64(TIME + 7), "EVIDENCE",
+                    h("EVIDENCE", metered_proof)),
         ],
         "signing_digests": [
             {"name": name, "domain": domain, "preimage_hex": preimage.hex(),
@@ -366,8 +399,8 @@ def main() -> int:
     if OUTPUT.read_text(encoding="utf-8") != rendered:
         print("runtime-profile-vectors.json is not what this script generates")
         return 1
-    print("Runtime profile vectors match. Verified 4 BLS PoPs, 6 votes, "
-          "2 signed proposals and both PREVOTE and PRECOMMIT aggregates.")
+    print("Runtime profile vectors match. Verified 4 BLS PoPs, 12 votes, "
+          "4 signed proposals and all PREVOTE and PRECOMMIT aggregates.")
     return 0
 
 

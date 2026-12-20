@@ -253,9 +253,15 @@ BlockProductionResult produceCandidateBlockImpl(
     return BlockProductionResult::rejected(BlockProductionStatus::INVALID_CONFIG,
                                            "Mandatory work requires protocol execution.");
   }
+  const bool metered = protocol && suppliedPreviewContext->baseFeePerUnit();
+  auto selectable = mempool;
+  if (metered) {
+    selectable.reprice(static_cast<std::uint64_t>(suppliedPreviewContext->minimumFeeRawUnits()),
+                       suppliedPreviewContext->baseFeePerUnit());
+  }
   auto transactions = accountStateView == nullptr
-      ? mempool.transactionsForBlock(limit)
-      : mempool.transactionsForBlock(limit, *accountStateView);
+      ? selectable.transactionsForBlock(limit)
+      : selectable.transactionsForBlock(limit, *accountStateView);
 
   if (transactions.empty() && mandatory.empty()) {
     return BlockProductionResult::rejected(
@@ -263,7 +269,9 @@ BlockProductionResult produceCandidateBlockImpl(
         "Mempool has no transactions available for block production.");
   }
 
-  if (transactions.size() < config.minTransactionsPerBlock()) {
+  const auto minimum = metered && !mandatory.empty() ? std::size_t{0}
+      : std::max(config.minTransactionsPerBlock(), std::size_t(mandatory.empty()));
+  if (transactions.size() < minimum) {
     return BlockProductionResult::rejected(
         BlockProductionStatus::NOT_ENOUGH_TRANSACTIONS,
         "Not enough transactions available for block production.");
@@ -278,7 +286,7 @@ BlockProductionResult produceCandidateBlockImpl(
 
   // Keep the full mandatory suffix. Measure each record once, using the same
   // framing as Block::encode, before spending work on signatures or execution.
-  std::size_t bytes = BlockCapacity::committedFramingBytes();
+  std::size_t bytes = BlockCapacity::committedFramingBytes(metered);
   if (mandatory.size() > Block::MAX_RECORDS) {
     return BlockProductionResult::rejected(BlockProductionStatus::BLOCK_AUDIT_FAILED,
                                            "Block capacity exceeded by mandatory records.");
@@ -294,27 +302,27 @@ BlockProductionResult produceCandidateBlockImpl(
   }
 
   std::vector<LedgerRecord> users;
-  for (const auto &transaction : transactions) {
-    if (!transaction.isStructurallyValid(policy, context)) {
-      return BlockProductionResult::rejected(
-          BlockProductionStatus::INVALID_TRANSACTION,
-          "Selected transaction failed policy validation.");
+  const auto collectUsers = [&] {
+    auto used = bytes;
+    users.clear();
+    for (const auto &transaction : transactions) {
+      // The whole pool has already passed structural validation above.
+      auto record = LedgerRecord::fromTransaction(transaction, policy, context, timestamp);
+      const auto size = BlockCapacity::nestedBytes(record);
+      if (size > Block::MAX_SERIALIZED_BYTES - used ||
+          users.size() + mandatory.size() == Block::MAX_RECORDS) break;
+      used += size;
+      users.push_back(std::move(record));
     }
-    auto record = LedgerRecord::fromTransaction(transaction, policy, context, timestamp);
-    const auto size = BlockCapacity::nestedBytes(record);
-    if (size > Block::MAX_SERIALIZED_BYTES - bytes ||
-        users.size() + mandatory.size() == Block::MAX_RECORDS) break;
-    bytes += size;
-    users.push_back(std::move(record));
-  }
+  };
+  collectUsers();
 
   const auto candidateHeight = blockchain.nextHeight();
   const auto previewContext = suppliedPreviewContext ? *suppliedPreviewContext
       : StateTransitionPreviewContext(0, *accountStateView, true, true);
   // If resource or receipt limits bind before bytes, retry shorter nonce-safe
-  // prefixes. Never drop a protocol record or search past a failed execution.
-  const auto minimum = std::max(config.minTransactionsPerBlock(),
-                                std::size_t(mandatory.empty()));
+  // prefixes. Never drop a protocol record or reuse a partial execution.
+  unsigned staleRetries = 4;
   auto low = minimum;
   auto high = users.size();
   auto count = high;
@@ -328,12 +336,25 @@ BlockProductionResult produceCandidateBlockImpl(
         : StateTransitionPreview::previewBlock(draft, previewContext);
     if (preview.accepted()) {
       best.emplace(candidateHeight, blockchain.tipHash(), std::move(records),
-                   timestamp, preview.stateRoot(), preview.receiptsRoot());
+                   timestamp, preview.stateRoot(), preview.receiptsRoot(), preview.resources());
       if (count == high) break;
       low = count + 1;
     } else if (preview.status() == StateTransitionPreviewStatus::CAPACITY_EXCEEDED &&
                count > minimum) {
       high = count - 1;
+    } else if (metered && !best && staleRetries && preview.processedTransactionCount() < count &&
+               (preview.status() == StateTransitionPreviewStatus::INVALID_TRANSACTION ||
+                preview.status() == StateTransitionPreviewStatus::INVALID_NONCE ||
+                preview.status() == StateTransitionPreviewStatus::INSUFFICIENT_BALANCE)) {
+      // Parent changes can invalidate a previously admitted head. Hide it
+      // only for this proposal. Its successors cannot fill the nonce gap.
+      --staleRetries;
+      selectable.removeTransaction(transactions[preview.processedTransactionCount()].id());
+      transactions = selectable.transactionsForBlock(limit, *accountStateView);
+      collectUsers();
+      low = minimum;
+      count = high = users.size();
+      continue;
     } else if (!mandatory.empty() && count > minimum &&
                preview.processedTransactionCount() < count) {
       // A user made stale by an earlier commit cannot strand an epoch.

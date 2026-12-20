@@ -3,11 +3,13 @@
 #include "consensus/V1Execution.hpp"
 #include "consensus/V1WeightedProposerSchedule.hpp"
 #include "crypto/Hex.hpp"
+#include "economics/V1ResourceFee.hpp"
 #include "serialization/V1EncodingPrimitives.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <set>
@@ -79,6 +81,8 @@ void checkResult(const Execution::Result &result, const Codec::BlockBody &body,
                  const Json &expected, std::uint64_t nextEpoch,
                  const Codec::Header &header) {
   require(result.units == expected.at("units"), "resource usage mismatch");
+  // Independently check the full ledger against the incremental audit.
+  result.state.audit();
   const auto after = result.state.leaves();
   require(after == leaves(expected.at("leaves")), "post-state leaves mismatch");
   require(Execution::root(after) == digest(expected.at("root")), "post-root mismatch");
@@ -119,6 +123,121 @@ void checkResult(const Execution::Result &result, const Codec::BlockBody &body,
   }
   require(Binary::merkleRoot("receipt", encoded) == digest(expected.at("receipt_root")),
           "receipt root mismatch");
+}
+
+using Clock = std::chrono::steady_clock;
+auto elapsedMicros(Clock::time_point start) {
+  return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+}
+
+void checkIssuanceIndex(const Execution::State &base, Codec::Genesis genesis,
+                        Codec::Header h, const std::vector<Digest> &signers) {
+  genesis.issuanceRanges = {{1, 2, 7}, {4, 5, 9}, {9, 9, 25}};
+  const auto length = genesis.parameters.epochLengthBlocks;
+  h.genesisHash = Codec::hashGenesis(genesis);
+  const std::array<std::uint64_t, 11> amounts{0, 7, 7, 0, 9, 9, 0, 0, 0, 25, 0};
+  std::uint64_t prior = 0;
+  for (std::uint64_t epoch = 0; epoch < amounts.size(); ++epoch) {
+    auto state = base;
+    h.height = length * (epoch + 1);
+    h.time = genesis.genesisTime + static_cast<std::int64_t>(h.height * genesis.parameters.targetBlockSeconds);
+    state.schedule.lastFinalizedHeight = state.live.lastFinalizedHeight = h.height - 1;
+    state.live.epoch = epoch;
+    state.supply.minted = prior;
+    const auto id = Execution::digest("prior-issuance");
+    if (prior) {
+      state.lots.insert_or_assign(id, {id, Execution::digest("TREASURY"), prior, 1, 4, 0});
+    }
+    state = Execution::State::restore(state.leaves());
+    h.proposer = primary(state, length, h.height);
+    const Execution::History sets{{epoch, state.active}};
+    const auto built = Execution::build(state, sets, genesis, h, {}, signers, {});
+    require(built.state.supply.minted == prior + amounts[epoch] &&
+                std::count_if(built.records.begin(), built.records.end(),
+                              [](const auto &r) { return r.tag == 6; }) ==
+                    (amounts[epoch] ? 1 : 0), "sparse issuance index crossed a range boundary");
+    if (prior) {
+      // A balanced forgery must still fail the independent issuance prefix.
+      auto inflated = state;
+      ++inflated.supply.minted;
+      inflated.lots.update(id, [](auto &lot) { ++lot.amount; });
+      inflated.audit();
+      bool rejected = false;
+      try {
+        (void)Execution::build(inflated, sets, genesis, h, {}, signers, {});
+      } catch (const std::invalid_argument &e) {
+        rejected = std::string(e.what()) == "SUPPLY";
+      }
+      require(rejected, "forged historical issuance accepted");
+    }
+    prior += amounts[epoch];
+  }
+}
+
+void checkFragmentedTreasury(Execution::State checkpoint, const Execution::History &sets,
+                             const Codec::Genesis &genesis, const Codec::Header &header,
+                             Codec::BlockBody body, const std::vector<Digest> &signers,
+                             std::uint64_t controlUnits) {
+  body.systemRecords.clear();
+  const auto reserve = Execution::digest("TREASURY");
+  const auto original = checkpoint.lots;
+  std::uint64_t cash = 0;
+  for (const auto &[id, lot] : original) {
+    if (lot.status != 4) continue;
+    cash += lot.amount;
+    checkpoint.lots.update(id, [](auto &v) { v.status = 5; });
+  }
+  require(cash == 700, "unexpected treasury fixture");
+  // Place every unrelated tombstone before the first live coin. The
+  // required shortest prefix spans 500 individual coins, never a fixed
+  // number of user inputs. The second action consumes the remaining 200.
+  const auto key = [](std::uint32_t i) {
+    Digest id{};
+    id[29] = static_cast<unsigned char>(i >> 16);
+    id[30] = static_cast<unsigned char>(i >> 8);
+    id[31] = static_cast<unsigned char>(i);
+    return id;
+  };
+  constexpr std::uint32_t dead = 4096;
+  for (std::uint32_t i = 1; i <= dead + cash; ++i) {
+    const auto id = key(i);
+    require(checkpoint.lots.emplace(id, Codec::CoinLotStateValue{
+                id, reserve, 1, 1, static_cast<std::uint8_t>(i <= dead ? 5 : 4), 0}),
+            "lot fixture collision");
+  }
+  const auto parent = Execution::State::restore(checkpoint.leaves());
+  const auto root = parent.root();
+  const auto preview = Execution::previewTransactions(
+      parent, sets, genesis, header, body.transactions);
+  const auto start = Clock::now();
+  const auto built = Execution::build(parent, sets, genesis, header, body, signers, {});
+  const auto micros = elapsedMicros(start);
+  const unsigned consumed = body.transactions.size() == 1 ? 500 : 700;
+  for (unsigned i = 1; i <= cash; ++i) {
+    require(built.state.lots.at(key(dead + i)).status == (i <= consumed ? 5 : 4),
+            "treasury selected a noncanonical prefix");
+  }
+  require(preview.size() == body.transactions.size() &&
+              std::equal(preview.begin(), preview.end(), built.receipts.begin()) &&
+              built.units == controlUnits, "fragmentation altered user fees or metering");
+  body.systemRecords = built.records;
+  const auto replay = Execution::run(parent, sets, genesis, header, body, signers, {});
+  replay.state.audit();
+  require(replay.state.root() == Execution::root(built.state.leaves()) &&
+              replay.receipts == built.receipts && replay.records == built.records &&
+              parent.root() == root, "treasury index diverged after replay");
+  body.systemRecords.pop_back();
+  bool rejected = false;
+  try {
+    (void)Execution::run(parent, sets, genesis, header, body, signers, {});
+  } catch (const std::invalid_argument &e) {
+    rejected = std::string(e.what()) == "SYSTEM_RECORDS";
+  }
+  require(rejected && parent.root() == root &&
+              parent.lots.at(key(dead + 1)).status == 4,
+          "failed system step consumed a treasury input");
+  std::cout << "V1 fragmented treasury (" << dead << " tombstones, " << consumed
+            << " live inputs) build " << micros << " us, " << built.units << " units.\n";
 }
 
 void checkOverlay(const Execution::State &parent, const Execution::State &child) {
@@ -253,6 +372,12 @@ void replay(const Json &row, const Json &context, std::set<std::uint8_t> &types)
                                         offenses);
     require(error.empty(), "accepted invalid transition");
     checkResult(result, body, expected, header.height / length, header);
+    if (row.at("name") == "epoch_zero_no_mint")
+      checkIssuanceIndex(state, genesis, header, signers);
+    if (row.at("name") == "treasury_two_inputs_change" ||
+        row.at("name") == "treasury_spend_prior_change") {
+      checkFragmentedTreasury(state, sets, genesis, header, body, signers, result.units);
+    }
     if (row.at("name") == "transfer") {
       checkOverlay(state, result.state);
       auto incomplete = body;
@@ -269,6 +394,42 @@ void replay(const Json &row, const Json &context, std::set<std::uint8_t> &types)
       const auto retry = Execution::run(state, sets, genesis, header, body, signers, offenses);
       require(retry.receipts == result.receipts && retry.state.root() == result.state.root(),
               "retry after rollback changed receipts or state");
+      const auto rejectPreview = [&](const Execution::State &input, const Codec::Header &h) {
+        try {
+          (void)Execution::previewTransactions(input, sets, genesis, h, body.transactions);
+        } catch (const std::invalid_argument &e) {
+          return std::string(e.what());
+        }
+        return std::string{};
+      };
+      auto corrupt = state;
+      ++corrupt.supply.burned;
+      require(rejectPreview(corrupt, header) == "SUPPLY", "stale monetary index reused");
+      auto highPrice = header;
+      highPrice.baseFeePerUnit = UINT64_MAX;
+      require(rejectPreview(state, highPrice) == "FEE", "overflowing fee accepted");
+      const auto &tx = body.transactions.front();
+      const auto &params = genesis.parameters;
+      using Meter = nodo::economics::V1ResourceFee;
+      const auto floorUnits = Codec::encodeTransaction(tx).size() + Meter::kEmptyReceiptBytes +
+                              Meter::kSignatureUnits + tx.inputLots.size() * Meter::kInputLotUnits +
+                              Meter::typeSurcharge(tx.type).value();
+      const auto netFee = tx.fee - params.feeBase;
+      highPrice.baseFeePerUnit = netFee / result.receipts.front().units + 1;
+      require(floorUnits * highPrice.baseFeePerUnit <= netFee &&
+                  rejectPreview(state, highPrice) == "FEE" &&
+                  state.root() == Execution::root(pre),
+              "fee covering only the zero-effect floor accepted or leaked changes");
+      auto excessive = body;
+      excessive.transactions.resize(4097, body.transactions.front());
+      bool oversized = false;
+      try {
+        (void)Execution::build(state, sets, genesis, header, excessive, signers, {});
+      } catch (const std::invalid_argument &e) {
+        oversized = std::string(e.what()) == "SIZE";
+      }
+      require(oversized && state.root() == Execution::root(pre),
+              "direct execution traversed an oversized input or changed state");
     }
     for (const auto &tx : body.transactions) {
       types.insert(tx.type);
@@ -344,7 +505,8 @@ int main() {
       const auto baseGenesis = Codec::decodeGenesis(bytes(baseCtx.at("genesis_bytes")));
 
       auto runStalledScenario = [&](std::size_t stalledExits,
-                                    std::size_t independentCount) {
+                                    std::size_t independentCount,
+                                    std::size_t deferred = 0) {
         Codec::Genesis genesis = baseGenesis;
         genesis.parameters.maxWeightChurnBps = 1; // floor(128000 / 10000) = 12 < 1000
         genesis.parameters.minValidatorStake = 1000;
@@ -389,7 +551,7 @@ int main() {
         std::sort(genesis.validators.entries.begin(), genesis.validators.entries.end(),
                   [](const auto &a, const auto &b) { return a.validatorId < b.validatorId; });
 
-        const std::uint64_t cashAmount = independentCount * 1500ULL;
+        const std::uint64_t cashAmount = (independentCount + deferred) * 1500ULL;
         const std::array<unsigned char, 1> zeroTag{0};
         const auto cashLot = Binary::hash("R03-CASH", zeroTag);
         genesis.initialLots.push_back({cashLot, cashLot, ownerId, cashAmount, 1});
@@ -405,7 +567,7 @@ int main() {
         Codec::Digest unboundVid{};
         unboundVid.fill(0xff);
         std::vector<Codec::Digest> indIds;
-        for (std::size_t j = 0; j < independentCount; ++j) {
+        for (std::size_t j = 0; j < independentCount + deferred; ++j) {
           Codec::Digest pid{};
           pid[30] = static_cast<unsigned char>((1000 + j) >> 8);
           pid[31] = static_cast<unsigned char>((1000 + j) & 0xff);
@@ -413,9 +575,26 @@ int main() {
               static_cast<unsigned char>(j >> 8),
               static_cast<unsigned char>(j & 0xff)};
           const auto lid = Binary::hash("R03-IND-LOT", indTag);
-          state.lots.insert_or_assign(lid, {lid, ownerId, 1500, 1, 2, 0});
-          state.stakes.insert_or_assign(pid, {ownerId, unboundVid, {lid}, {}, 0, 1500, 2});
-          indIds.push_back(pid);
+          const bool saturated = deferred && j == 0;
+          const auto principal = saturated ? 1245ULL : 1500ULL;
+          state.lots.insert_or_assign(lid, {lid, ownerId, principal, 1, 2, 0});
+          Codec::StakeStateValue position{
+              ownerId, unboundVid, {lid}, {}, 0, principal, 2};
+          if (saturated) {
+            // Already due, but splitting another lot would risk exceeding
+            // the history-preserving position cap.
+            for (unsigned k = 1; k <= 255; ++k) {
+              Digest prior{};
+              prior.back() = static_cast<unsigned char>(k);
+              position.unbondingLots.push_back(prior);
+              state.lots.insert_or_assign(prior, {prior, ownerId, 1, 1, 3, 1});
+            }
+          } else if (j < deferred) {
+            position.unlockEpoch = 3;
+          } else {
+            indIds.push_back(pid);
+          }
+          state.stakes.insert_or_assign(pid, std::move(position));
           totalSupply += 1500;
         }
         if (indIds.size() > 128) {
@@ -457,11 +636,21 @@ int main() {
         sets[0] = state.active;
         sets[1] = state.active;
         const Codec::BlockBody emptyBody{};
+        state = Execution::State::restore(state.leaves());
+        const auto start = Clock::now();
         const auto built = Execution::build(state, sets, genesis, header, emptyBody, signers, {});
+        const auto micros = elapsedMicros(start);
         Codec::BlockBody fullBody = emptyBody;
         fullBody.systemRecords = built.records;
         const auto res = Execution::run(state, sets, genesis, header, fullBody, signers, {});
-        require(res.records == built.records, "R03: run and build records must match");
+        require(res.records == built.records && res.receipts == built.receipts &&
+                    res.state.root() == built.state.root(), "maturity execution changed on replay");
+        res.state.audit();
+        if (independentCount > 128) {
+          std::cout << "V1 maturity (128 stalled exits, " << deferred << " deferred requests, "
+                    << independentCount << " eligible) build " << micros << " us, "
+                    << built.units << " units.\n";
+        }
         std::vector<Codec::Digest> matured;
         for (const auto &rec : res.records) {
           if (rec.tag == 2) {
@@ -476,8 +665,8 @@ int main() {
         require(matured == indIds,
                 "R03: independent eligible position must release despite stalled exits");
       }
-      {
-        const auto [matured, indIds] = runStalledScenario(128, 130);
+      for (std::size_t deferred : {0U, 4096U}) {
+        const auto [matured, indIds] = runStalledScenario(128, 130, deferred);
         require(matured.size() == 128 &&
                     std::equal(matured.begin(), matured.end() - 1, indIds.begin()) &&
                     matured.back() == indIds.back(),

@@ -900,11 +900,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
             "Governed minimum fee exceeds supported Amount range.");
     }
 
-    const TransactionAdmissionContext admissionContext(
-        tipAccountState, runtime.mempool(), runtime.stakingRegistry(),
-        runtime.validatorRegistry(), runtime.governanceExecutor(),
-        runtime.blockchain().nextHeight(),
-        runtime.blockchain().tipTimestamp());
+    const TransactionAdmissionContext admissionContext(tipAccountState, runtime);
     const PersistentMempoolLoadResult mempoolLoad =
         PersistentMempoolStore::loadIntoMempool(
             directoryConfig, runtime.mutableMempool(), cryptoContext.policy(),
@@ -1288,12 +1284,7 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
         );
     }
 
-    const TransactionAdmissionContext admissionContext(
-        tipAccountState, runtime.mempool(), runtime.stakingRegistry(),
-        runtime.validatorRegistry(), runtime.governanceExecutor(),
-        runtime.blockchain().nextHeight(),
-        runtime.blockchain().tipTimestamp()
-    );
+    const TransactionAdmissionContext admissionContext(tipAccountState, runtime);
     const PersistentMempoolLoadResult mempoolLoad =
         PersistentMempoolStore::loadIntoMempool(
             directoryConfig,

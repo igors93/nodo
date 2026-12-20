@@ -386,7 +386,7 @@ void testPersistentBlockStateSyncByteComparisonAndQcConsistency() {
   const core::Transaction tx = core::TransactionBuilder::buildSignedTransfer(
       core::TransactionBuildRequest(recipient.address().value(),
                                     utils::Amount::fromRawUnits(10000),
-                                    utils::Amount::fromRawUnits(100), 1,
+                                    utils::Amount::fromRawUnits(10'000), 1,
                                     kBaseTime + 1),
       crypto::Signer(user, edProvider), genesis.networkParameters().chainId());
   require(runtimeA.mutableMempool()
@@ -656,10 +656,10 @@ void testArchiveV2NonMalleabilityAndV1Rejection() {
 }
 
 void testProtocolVersionAndV1NormativeIsolation() {
-  require(std::string(config::kProtocolVersion) == "nodo/0.14",
-          "Protocol version must advance to nodo/0.14 for item 2.12.");
+  require(std::string(config::kProtocolVersion) == "nodo/0.15",
+          "Protocol version must advance to nodo/0.15 for item 3.12.");
 
-  // Data directory compatibility must reject nodo/0.12 manifest against nodo/0.14 genesis.
+  // Data directory compatibility must reject nodo/0.12 manifest against nodo/0.15 genesis.
   const auto genesisLookup = config::GenesisRegistry::get("localnet");
   require(genesisLookup.found(), "Localnet genesis must exist.");
   const node::NodeRuntimeManifest legacyManifest(
@@ -675,7 +675,7 @@ void testProtocolVersionAndV1NormativeIsolation() {
   const auto compat = node::RuntimeStartupService::validateDataDirectoryCompatibility(
       legacyManifest, genesisLookup.genesis());
   require(!compat.valid(),
-          "nodo/0.14 node must reject a legacy nodo/0.12 data directory manifest.");
+          "nodo/0.15 node must reject a legacy nodo/0.12 data directory manifest.");
 
   // Normative Protocol V1 binary Transaction remains raw 64-byte signature without createdAt.
   serialization::V1CanonicalCodec::Transaction v1Tx;

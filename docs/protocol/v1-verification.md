@@ -105,6 +105,17 @@ and atomic batch checks. A snapshot stream must also cover the entire
 committed range in order. Transaction bodies are checked on disposable
 state at the earliest next block time and checked again at inclusion.
 
+The [pending queue](../../src/node/V1PendingTransactions.cpp) belongs to
+one verification context. It stages all bodies in an authenticated
+response together, simulates each affected sender in nonce order and
+limits each to 64 entries and one quarter of the next block budget. At
+4,096 entries it compares the fee rates of removable nonce tails by
+exact multiplication. A rejected batch changes no queue. A successful
+durable commit revalidates against the new parent. Selection can shorten
+the user prefix while retaining all mandatory work. These limits apply
+only to local selection. The verifier does not sign V1 proposals or keep
+pending transactions across CLI invocations.
+
 An operator can replay one recorded frame from an independently authenticated
 session. The command takes both public keys, the externally pinned signing
 digest `H("SIGN/HANDSHAKE", transcript)` and the capture time in Unix seconds.

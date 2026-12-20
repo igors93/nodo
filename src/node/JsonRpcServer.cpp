@@ -301,7 +301,7 @@ void JsonRpcDispatcher::registerStandardMethods(
     std::function<std::string(const std::string&)>   getAccountState,
     std::function<std::string(const std::string&)>   sendTransaction,
     std::function<std::string()>                     getMempoolStats,
-    std::function<std::string(const std::string&)>   estimateFee,
+    std::function<std::string(const std::string&, const std::string&)> estimateFee,
     std::function<std::string()>                     getChainInfo,
     std::function<std::string()>                     getValidators
 ) {
@@ -393,7 +393,14 @@ void JsonRpcDispatcher::registerStandardMethods(
                     req.id, JsonRpcError::INVALID_PARAMS, "Missing param: urgency"
                 );
             }
-            const std::string result = fn(urgency);
+            const auto params = parseStrictJson(req.params);
+            const auto tx = params.find("tx");
+            if (tx != params.end() && (!tx->is_string() || tx->get_ref<const std::string&>().empty())) {
+                return JsonRpcResponse::makeError(
+                    req.id, JsonRpcError::INVALID_PARAMS, "Expected a nonempty transaction envelope."
+                );
+            }
+            const std::string result = fn(urgency, tx == params.end() ? "" : tx->get<std::string>());
             return JsonRpcResponse::success(req.id, result.empty() ? "null" : result);
         }
     );

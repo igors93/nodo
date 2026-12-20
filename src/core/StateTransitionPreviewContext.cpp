@@ -64,9 +64,11 @@ StateTransitionPreviewContext::StateTransitionPreviewContext(
     StateDomains deterministicStateDomains,
     DeterministicStateDomainTransition stateDomainTransition,
     TransactionDomainExecutorFactory domainExecutorFactory,
-    bool requireDomainExecutor
+    bool requireDomainExecutor,
+    std::uint64_t baseFeePerUnit
 )
-    : m_minimumFeeRawUnits(minimumFeeRawUnits),
+    : m_baseFeePerUnit(baseFeePerUnit),
+      m_minimumFeeRawUnits(minimumFeeRawUnits),
       m_accountStateView(std::move(accountStateView)),
       m_allowMissingAccounts(allowMissingAccounts),
       m_enforceAccountState(enforceAccountState),

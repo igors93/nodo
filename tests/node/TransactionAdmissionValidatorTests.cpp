@@ -168,10 +168,10 @@ supportedTransaction(core::TransactionType type, const crypto::KeyPair &keyPair,
   }
   core::Transaction tx =
       data.empty() ? core::Transaction(type, keyPair.address().value(), target,
-                                       amount, utils::Amount::fromRawUnits(100),
+                                       amount, utils::Amount::fromRawUnits(10000),
                                        1, kTimestamp + 10)
                    : core::Transaction(type, keyPair.address().value(), target,
-                                       amount, utils::Amount::fromRawUnits(100),
+                                       amount, utils::Amount::fromRawUnits(10000),
                                        1, kTimestamp + 10, data);
   tx.withChainId("nodo-localnet-admission-test");
   return crypto::Signer(keyPair, provider).signTransaction(tx);
@@ -220,7 +220,7 @@ void testAcceptsValidLocalSubmission() {
 
   const crypto::Ed25519SignatureProvider provider;
   const core::Transaction transaction =
-      buildTransaction(key.keyPair(), provider, 100);
+      buildTransaction(key.keyPair(), provider, 10000);
 
   const node::TransactionAdmissionResult result =
       node::TransactionAdmissionValidator::validateLocalSubmission(
@@ -273,7 +273,7 @@ void testRejectsTransactionSignedByDifferentKey() {
 
   const crypto::Ed25519SignatureProvider provider;
   const core::Transaction transaction =
-      buildTransaction(signerKey.keyPair(), provider, 100);
+      buildTransaction(signerKey.keyPair(), provider, 10000);
 
   const node::TransactionAdmissionResult result =
       node::TransactionAdmissionValidator::validateLocalSubmission(
@@ -300,12 +300,12 @@ void testAcceptsRuntimeSubmissionWithSufficientBalance() {
 
   const crypto::Ed25519SignatureProvider provider;
   const core::Transaction transaction =
-      buildTransaction(key.keyPair(), provider, 100);
+      buildTransaction(key.keyPair(), provider, 10000);
 
   const node::TransactionAdmissionResult result =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(
           transaction, key.metadata(), localnetWithMinimumFee(100),
-          accountStateFor(key.metadata().address(), 1100, 0),
+          accountStateFor(key.metadata().address(), 11000, 0),
           mempool::Mempool(), crypto::CryptoPolicy::developmentPolicy(),
           crypto::SecurityContext::USER_TRANSACTION, provider);
 
@@ -326,12 +326,12 @@ void testRejectsRuntimeSubmissionWithInsufficientBalance() {
 
   const crypto::Ed25519SignatureProvider provider;
   const core::Transaction transaction =
-      buildTransaction(key.keyPair(), provider, 100);
+      buildTransaction(key.keyPair(), provider, 10000);
 
   const node::TransactionAdmissionResult result =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(
           transaction, key.metadata(), localnetWithMinimumFee(100),
-          accountStateFor(key.metadata().address(), 1099, 0),
+          accountStateFor(key.metadata().address(), 10999, 0),
           mempool::Mempool(), crypto::CryptoPolicy::developmentPolicy(),
           crypto::SecurityContext::USER_TRANSACTION, provider);
 
@@ -355,9 +355,9 @@ void testAcceptsRuntimeQueuedNonceWhenReservedBalanceIsSufficient() {
 
   const crypto::Ed25519SignatureProvider provider;
   const core::Transaction pending =
-      buildTransaction(key.keyPair(), provider, 100, 1, kTimestamp + 20);
+      buildTransaction(key.keyPair(), provider, 10000, 1, kTimestamp + 20);
   const core::Transaction queued =
-      buildTransaction(key.keyPair(), provider, 100, 2, kTimestamp + 21);
+      buildTransaction(key.keyPair(), provider, 10000, 2, kTimestamp + 21);
 
   mempool::Mempool mempool;
   requireCondition(
@@ -371,7 +371,7 @@ void testAcceptsRuntimeQueuedNonceWhenReservedBalanceIsSufficient() {
   const node::TransactionAdmissionResult result =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(
           queued, key.metadata(), localnetWithMinimumFee(100),
-          accountStateFor(key.metadata().address(), 2200, 0), mempool,
+          accountStateFor(key.metadata().address(), 22000, 0), mempool,
           crypto::CryptoPolicy::developmentPolicy(),
           crypto::SecurityContext::USER_TRANSACTION, provider);
 
@@ -391,9 +391,9 @@ void testAcceptsRuntimeReplacementWhenHigherFeeIsAllowed() {
 
   const crypto::Ed25519SignatureProvider provider;
   const core::Transaction pending =
-      buildTransaction(key.keyPair(), provider, 100, 1, kTimestamp + 20);
+      buildTransaction(key.keyPair(), provider, 10000, 1, kTimestamp + 20);
   const core::Transaction replacement =
-      buildTransaction(key.keyPair(), provider, 200, 1, kTimestamp + 21);
+      buildTransaction(key.keyPair(), provider, 20000, 1, kTimestamp + 21);
 
   mempool::Mempool mempool;
   requireCondition(
@@ -407,7 +407,7 @@ void testAcceptsRuntimeReplacementWhenHigherFeeIsAllowed() {
   const node::TransactionAdmissionResult result =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(
           replacement, key.metadata(), localnetWithMinimumFee(100),
-          accountStateFor(key.metadata().address(), 1200, 0), mempool,
+          accountStateFor(key.metadata().address(), 21000, 0), mempool,
           crypto::CryptoPolicy::developmentPolicy(),
           crypto::SecurityContext::USER_TRANSACTION, provider);
 
@@ -428,9 +428,9 @@ void testRejectsRuntimeReplacementWhenPolicyDisallowsIt() {
 
   const crypto::Ed25519SignatureProvider provider;
   const core::Transaction pending =
-      buildTransaction(key.keyPair(), provider, 100, 1, kTimestamp + 20);
+      buildTransaction(key.keyPair(), provider, 10000, 1, kTimestamp + 20);
   const core::Transaction replacement =
-      buildTransaction(key.keyPair(), provider, 200, 1, kTimestamp + 21);
+      buildTransaction(key.keyPair(), provider, 20000, 1, kTimestamp + 21);
 
   mempool::Mempool mempool(mempool::MempoolConfig(5000, 0, false, 60 * 60));
   requireCondition(
@@ -444,7 +444,7 @@ void testRejectsRuntimeReplacementWhenPolicyDisallowsIt() {
   const node::TransactionAdmissionResult result =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(
           replacement, key.metadata(), localnetWithMinimumFee(100),
-          accountStateFor(key.metadata().address(), 1200, 0), mempool,
+          accountStateFor(key.metadata().address(), 21000, 0), mempool,
           crypto::CryptoPolicy::developmentPolicy(),
           crypto::SecurityContext::USER_TRANSACTION, provider);
 

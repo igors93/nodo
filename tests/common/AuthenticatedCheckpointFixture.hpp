@@ -29,7 +29,7 @@ inline core::AuthenticatedCheckpointHeader authenticatedHeader(std::uint64_t hei
   state.validatorSetHistory = core::ValidatorSetHistory::restore(
       first, height + 1, {{first, validators}}).value();
   const core::BlockHeader header{height, testHash("checkpoint-parent"), 1900000000,
-      1, testHash("checkpoint-records"), state.stateRoot, testHash("checkpoint-receipts")};
+      1, testHash("checkpoint-records"), state.stateRoot, testHash("checkpoint-receipts"), {1, 2762, 0}};
   const auto snapshot = node::FullProtocolStateSnapshot::fromReplayState(
       genesis, height, header.blockId(), header.timestamp, state);
   node::FinalizedStateCheckpointFields fields;
@@ -41,6 +41,7 @@ inline core::AuthenticatedCheckpointHeader authenticatedHeader(std::uint64_t hei
   fields.height = height;
   fields.epoch = node::ValidatorLifecycle::epochIndexForBlock(height);
   fields.blockHash = header.blockId();
+  fields.blockHeader = header;
   fields.previousBlockHash = header.parentId;
   fields.blockTimestamp = header.timestamp;
   fields.stateRoot = snapshot.state().stateRoot();

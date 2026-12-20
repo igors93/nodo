@@ -38,7 +38,8 @@ public:
   Block(std::uint64_t index, BlockParent parent,
         std::vector<LedgerRecord> records, std::int64_t timestamp,
         std::optional<crypto::Hash256> stateRoot = std::nullopt,
-        std::optional<crypto::Hash256> receiptsRoot = std::nullopt);
+        std::optional<crypto::Hash256> receiptsRoot = std::nullopt,
+        BlockResources resources = {});
 
   static Block
   createGenesisBlock(std::vector<LedgerRecord> records, std::int64_t timestamp,
@@ -56,6 +57,10 @@ public:
   // Ordered Merkle root over the canonical bytes of the records.
   const crypto::Hash256 &recordsRoot() const;
 
+  bool metered() const { return m_resources.baseFeePerUnit != 0; }
+  std::uint64_t baseFeePerUnit() const { return m_resources.baseFeePerUnit; }
+  std::uint64_t resourceUnits() const { return m_resources.resourceUnits; }
+  const BlockResources &resources() const { return m_resources; }
   bool isGenesisBlock() const;
   bool isValid(bool requireProtocolCommitments = true) const;
 
@@ -89,6 +94,7 @@ private:
   std::int64_t m_timestamp;
   std::optional<crypto::Hash256> m_stateRoot;
   std::optional<crypto::Hash256> m_receiptsRoot;
+  BlockResources m_resources;
 };
 
 // Canonical text of an optional commitment root: hex, or "" when absent.

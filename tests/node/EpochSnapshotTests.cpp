@@ -64,7 +64,7 @@ node::RuntimeBlockPipelineResult produceBlock(
         core::TransactionBuildRequest(
             "epoch-snap-recipient",
             utils::Amount::fromRawUnits(1),
-            utils::Amount::fromRawUnits(1),
+            utils::Amount::fromRawUnits(10'000),
             nonce,
             ts - 10
         ),

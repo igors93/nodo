@@ -131,6 +131,7 @@ public:
   // A replay context can only be derived from a complete current profile.
   // A peer or a genesis document cannot select historical consensus rules.
   NetworkParameters historicalReplay() const;
+  bool metered() const { return !m_historicalReplay; }
   bool isHistoricalReplay() const { return m_historicalReplay; }
 
 private:

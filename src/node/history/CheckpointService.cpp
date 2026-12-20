@@ -164,6 +164,11 @@ CheckpointArtifacts CheckpointService::build(
   fields.height = height;
   fields.epoch = ValidatorLifecycle::epochIndexForBlock(height);
   fields.blockHash = blockHash;
+  if (network.metered()) {
+    fields.blockHeader = replayState.parentHeader;
+    if (!fields.blockHeader || fields.blockHeader->blockId() != blockHash)
+      throw std::invalid_argument("Cannot checkpoint without the metered parent header.");
+  }
   fields.previousBlockHash = previousBlockHash;
   fields.blockTimestamp = blockTimestamp;
   fields.stateRoot = snapshot.state().stateRoot();

@@ -8,6 +8,8 @@
 #include "config/GenesisRegistry.hpp"
 #include "config/ProtocolVersion.hpp"
 #include "core/TransactionBuilder.hpp"
+#include "core/BlockCapacity.hpp"
+#include "serialization/KeyValueFileCodec.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/Ed25519SignatureProvider.hpp"
 #include "crypto/Signer.hpp"
@@ -164,6 +166,37 @@ void testServesRestAndJsonRpc() {
                        rpc.response.find("\"id\":1") != std::string::npos,
                    "POST /rpc must dispatch JSON-RPC: " + rpc.response);
 
+  const auto quote = [&](const nlohmann::json &params) {
+    const nlohmann::json req = {{"jsonrpc", "2.0"}, {"id", 2},
+                                {"method", "nodo_estimateFee"}, {"params", params}};
+    return nlohmann::json::parse(bodyOf(roundTrip(port, post("/rpc", req.dump())).response));
+  };
+  const auto bound = quote({{"urgency", "low"}}).at("result");
+  const auto price = node.runtime.nextBaseFeePerUnit();
+  const auto base = node.runtime.effectiveMinimumFeeRawUnits();
+  requireCondition(bound.at("upperBound") == true && bound.at("baseFeePerUnit") == price &&
+                   bound.at("parentHash") == node.runtime.blockchain().tipHash().toHex() &&
+                   bound.at("minimumFeeRawUnits") ==
+                       base + price * nodo::core::BlockCapacity::limits.maxTxUnits,
+                   "An estimate without a transaction must quote the configured ceiling.");
+  using namespace nodo;
+  const auto signer = crypto::KeyPair::createDeterministicEd25519KeyPair("rpc-fee-quote");
+  const crypto::Ed25519SignatureProvider ed;
+  const auto tx = core::TransactionBuilder::buildSignedTransfer(
+      {"recipient", utils::Amount(1), utils::Amount(1), 1, 1900000000},
+      crypto::Signer(signer, ed), node.runtime.config().genesisConfig().networkParameters().chainId());
+  using Envelope = serialization::KeyValueFileCodec;
+  const auto payload = Envelope::serialize("NODO_RPC_TRANSACTION_SUBMISSION_V2",
+                                          {{"transaction", Envelope::bytesText(tx.encode())}});
+  const auto exact = quote({{"urgency", "MEDIUM"}, {"tx", payload}}).at("result");
+  const auto units = core::BlockCapacity::estimate(tx).value();
+  requireCondition(exact.at("upperBound") == false && exact.at("resourceUnits") == units &&
+                   exact.at("minimumFeeRawUnits") == base + price * units &&
+                   exact.at("estimatedFeeRawUnits") == 2 * (base + price * units) &&
+                   node.runtime.mempool().empty(), "Transaction quote changed the pool or mispriced units.");
+  requireCondition(quote({{"urgency", "LOW"}, {"tx", nullptr}}).contains("error") &&
+                   quote({{"urgency", "LOW"}, {"tx", "invalid"}}).at("result").contains("error"),
+                   "Invalid fee inputs must not silently select the ceiling.");
   requireCondition(statusOf(roundTrip(port, get("/rpc")).response) == 405,
                    "GET /rpc must answer 405.");
   requireCondition(statusOf(roundTrip(port, get("/no-such-route")).response) ==
@@ -210,7 +243,7 @@ void testGovernanceViews() {
   const crypto::Bls12381SignatureProvider bls;
   const crypto::Signer user(owner, ed);
   const crypto::Signer signer(validator, bls);
-  const auto fee = utils::Amount::fromRawUnits(100);
+  const auto fee = utils::Amount::fromRawUnits(10'000);
   const auto admit = [&](const core::Transaction &tx) {
     const auto admitted = runtime.mutableMempool().admitTransaction(
         tx, crypto::CryptoPolicy::developmentPolicy(), crypto::SecurityContext::USER_TRANSACTION,

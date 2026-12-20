@@ -67,6 +67,9 @@ void unsetTestEnvVar(
 }
 
 void testMonetaryOptions() {
+    requireCondition(!CommandLineInterface::parse({"tx", "submit"}).feeProvided &&
+                     CommandLineInterface::parse({"tx", "submit", "--fee", "0"}).feeProvided,
+                     "An explicit fee of zero must not trigger automatic pricing.");
     for (const auto flag : {"--amount", "--fee", "--stake"}) {
         const auto options = CommandLineInterface::parse({"tx", "submit", flag, "9223372036854775807"});
         requireCondition((std::string(flag) == "--fee" ? options.feeRaw : options.amountRaw) == INT64_MAX,

@@ -50,7 +50,7 @@ Transaction signedTransfer(std::uint64_t nonce) {
   const KeyPair kp = txKeyPair();
   Transaction tx(TransactionType::TRANSFER, kp.address().value(),
                  "gossip-recipient", Amount::fromRawUnits(1000),
-                 Amount::fromRawUnits(100), nonce,
+                 Amount::fromRawUnits(10'000), nonce,
                  kTimestamp + static_cast<std::int64_t>(nonce));
 
   const Ed25519SignatureProvider provider;

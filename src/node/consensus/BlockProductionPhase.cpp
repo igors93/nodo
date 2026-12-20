@@ -160,7 +160,7 @@ BlockCandidateResult BlockProductionPhase::produce(
 
         const node::FeeEconomicBalance feeBalance =
             node::FeeEconomics::buildFeeEconomicBalance(
-                committedBlock.index(), transitionValidation.totalFee()
+                committedBlock.index(), transitionValidation.totalFee(), committedBlock.metered()
             );
         const node::RuntimeMonetaryValidationResult monetaryResult =
             node::RuntimeMonetaryValidation::validateCandidate(

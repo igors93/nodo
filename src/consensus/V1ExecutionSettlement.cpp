@@ -1,6 +1,8 @@
 #include "consensus/V1Execution.hpp"
+#include "V1ExecutionIndex.hpp"
 
 #include "consensus/V1WeightedProposerSchedule.hpp"
+#include "economics/V1ResourceFee.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -105,20 +107,17 @@ void V1Execution::slash() {
 }
 
 void V1Execution::issue() {
-  for (const auto &range : genesis.issuanceRanges) {
-    if (epoch < range.firstEpoch || epoch > range.lastEpoch) {
-      continue;
-    }
-    auto seed = bytes(header.genesisHash);
-    const auto number = u64(epoch);
-    seed.insert(seed.end(), number.begin(), number.end());
-    const auto id = digest("ISSUANCE", seed);
-    output(id, id, digest("TREASURY"), range.unitsPerEpoch, kTreasury);
-    state.supply.minted = add(state.supply.minted, range.unitsPerEpoch);
-    add(state.supply.genesis, state.supply.minted);
-    record(6, id, 8, bytes({}));
-    break; // Genesis ranges are disjoint.
-  }
+  const auto &ranges = genesis.issuanceRanges;
+  const auto it = std::ranges::lower_bound(ranges, epoch, {}, &Codec::IssuanceRange::lastEpoch);
+  if (it == ranges.end() || epoch < it->firstEpoch) return;
+  auto seed = bytes(header.genesisHash);
+  const auto number = u64(epoch);
+  seed.insert(seed.end(), number.begin(), number.end());
+  const auto id = digest("ISSUANCE", seed);
+  output(id, id, digest("TREASURY"), it->unitsPerEpoch, kTreasury);
+  state.supply.minted = add(state.supply.minted, it->unitsPerEpoch);
+  add(state.supply.genesis, state.supply.minted);
+  record(6, id, 8, bytes({}));
 }
 
 void V1Execution::release(const Digest &id, std::uint64_t amount) {
@@ -188,25 +187,19 @@ void V1Execution::select(const std::map<Digest, std::uint64_t> &counts) {
     }
   }
 
-  // Scan due non-saturated positions in ascending (validator ID, position ID)
-  // order, planning up to 128 positive releases so stalled zero-release exits
-  // cannot head-of-line block later eligible releases, then commit in
-  // ascending position ID order.
-  std::vector<std::pair<Digest, Digest>> candidates;
-  for (const auto &[id, position] : state.stakes) {
-    if (position.lockedLots.size() + position.unbondingLots.size() >= 256) {
-      continue;
-    }
-    const auto validator = registry.find(position.validatorId);
-    const bool exit = validator != registry.end() &&
-                      validator->second.positionId == id &&
-                      validator->second.status == kExiting &&
-                      validator->second.exitEpoch <= next;
-    if (exit || (position.unlockAmount && position.unlockEpoch <= next)) {
-      candidates.emplace_back(position.validatorId, id);
-    }
+  // Only a position backing a current vote can release zero. Even if
+  // every member stalls, 128 + member count due requests suffice. Exits
+  // are merged after inactivity assessment, which can cancel an exit.
+  auto candidates = state.index().maturities.firstDue(next, 128 + weights.size());
+  for (const auto &[id, weight] : weights) {
+    const auto &validator = registry.at(id);
+    if (validator.status != kExiting || validator.exitEpoch > next) continue;
+    const auto &position = state.stakes.at(validator.positionId);
+    if (position.lockedLots.size() + position.unbondingLots.size() < 256)
+      candidates.emplace_back(id, validator.positionId);
   }
   std::sort(candidates.begin(), candidates.end());
+  candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
 
   std::map<Digest, std::uint64_t> releases;
   for (const auto &[vid, id] : candidates) {
@@ -253,8 +246,8 @@ void V1Execution::select(const std::map<Digest, std::uint64_t> &counts) {
     release(id, amount);
   }
 
-  const auto beforeActivations = registry;
-  for (const auto &[id, previousValidator] : beforeActivations) {
+  for (const auto &[id, unused] : state.index().candidates) {
+    const auto previousValidator = registry.at(id);
     auto validator = previousValidator;
     const auto &position = state.stakes.at(validator.positionId);
     if ((validator.status == kPending || validator.status == kActive) &&
@@ -360,7 +353,8 @@ void V1Execution::advance() {
     live.entries.push_back({member.validatorId, member.weight,
                             boundary ? 0 : counts.at(member.validatorId)});
   }
-  const auto surcharge = 128 * std::max(count, live.entries.size());
+  const auto surcharge = economics::V1ResourceFee::kValidatorUnits *
+                         std::max(count, live.entries.size());
   const auto key = bytes({});
   record(10, digest("LIVENESS-WINDOW"), 13, key, surcharge);
   state.schedule = std::get<Codec::ProposerScheduleStateValue>(

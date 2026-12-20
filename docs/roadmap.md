@@ -71,7 +71,7 @@ different encodings, signatures and state machines. Keep V1 activation disabled.
 | Signing, recovery, evidence selection and empty heights can prevent safe progress across rounds and restarts. | 4.2–4.6, 4.9, 4.15 |
 | Balances, locked lots, penalties and the treasury lack one independent conservation check. | 3.16, 3.18, 6.1–6.3, 6.10, 7.7 |
 | Governance can change the acceptance rule used by the running node without equivalent historical replay. | 7.2, 7.3, 7.8 |
-| Keep the verified block and transfer bounds when activating V1 fees, live consensus and snapshot sync. | 3.12, 4.8, 5.3 |
+| Keep the verified block and transfer bounds when activating live V1 consensus and snapshot sync. | 4.8, 5.3 |
 | Recovery, pruning and light proofs lack a common durable, authenticated base. Whole-history work survives the incremental trees. | 3.1–3.9, 3.17, 3.19, 5.3, 5.6, 5.10 |
 | Synchronous peer I/O, gossip floods and transaction admission can still delay the validator. | 5.1, 5.5, 8.3 |
 
@@ -86,7 +86,7 @@ needed for closure. These checks retain only the following scope.
 | 0.6–0.8, 0.13, 0.14 | Logging, shared scalar utilities, dependency direction in `src/consensus`, orchestration in `src/node/consensus`, module test runners and `FourValidatorDevnetTests`. The network harness exercises TCP finality. CI breadth and sustained progress remain separate gates. |
 | 1.2–1.5 | ADRs 0001–0004, linear weights, strict quorum arithmetic, epoch projection and dual withdrawal deadlines in `ConsensusWeight`, `ValidatorSetSchedule` and `StakingRegistry`. Backing, valid vote admission, actual offense classification, inclusion and release require 3.16, 4.8–4.9, 4.13–4.14 and 6.3. |
 | 1.6–1.8 | ADRs 0005–0007, compact `BlockHeader`, `BftTime` and `EpochCadence` reference tests. Full header commitments, mandatory time checks and economic cadence remain in 4.8, 5.6 and 6.2. |
-| 1.9–1.12, 1.14 | The canonical wire and joint resource bounds, upgrade schedule, closed registry and participation have reference tests. Item 3.10 enforces capacity. V1 fee activation, dispatch, liveness accounting and upgrade rehearsal remain in 3.12, 4.8, 6.3 and 7.1. |
+| 1.9–1.12, 1.14 | The canonical wire and joint resource bounds, upgrade schedule, closed registry and participation have reference tests. Items 3.10 and 3.12 enforce capacity, fees and burns. Live V1 signing, liveness accounting and upgrade rehearsal remain in 4.8, 6.3 and 7.1. |
 | 2.2–2.5 | Typed chain hashes and parents, checked SHA-256, ordered Merkle paths and cached SMT updates are present in `Hash256`, `hash.c`, `MerkleTree`, `AccountStateView` and `ValidatorRegistry`. Whole-state cost and proof composition remain open in 3.19 and 5.10. |
 | 2.6–2.10 | Signature timestamp removal, PoP checks in the registry and BLS provider, aggregated QCs, secure buffers and versioned KDF migration have focused tests. Aggregates still carry one timestamp per signer. Network binding, authorization before counting, operator custody and durable replacement require 4.13–4.14, 8.1–8.2 and 3.7. |
 | 4.7 | `NodeRuntime::advanceConsensusRoundIfTimedOut`, `NodeDaemon`, `RuntimeBlockPipeline`, `RuntimeStateLoader` and `LocalArtifactImportService` select from the scheduled height's frozen set. This addresses set selection only. V1 priority and authenticated set transitions remain open. |
@@ -414,8 +414,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   and 1613615 units. The [native check](../scripts/check_v1_capacity.py)
   validates both full certificates, exact metering and rejection of a
   re-signed proposal carrying a corrupt parent signature. Item 3.10 covers
-  [block capacity](protocol/block-capacity.md). The fee transition remains
-  in 3.12.
+  [block capacity](protocol/block-capacity.md). Item 3.12 preserves these results
+  through native execution and replay.
 
 - [x] **1.11 · High · There is no protocol upgrade mechanism.**
   [ADR 0010](spec/adr-0010-protocol-upgrades.md) fixes a governance-approved,
@@ -437,8 +437,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   V1. The `V1FixedFunctionPolicy` reference rejects unknown types,
   noncanonical action shapes and extra bytes. Its tests cover the closed
   registry. This closes the Phase 1 **decision**. The V1 codec has typed
-  decoding. The verifier enforces closed dispatch. Item 3.12 must retain
-  it in live execution before V1 activation. Programmable V2 requires a
+  decoding. The verifier and its pending queue enforce closed dispatch.
+  Live V1 signing remains in 4.8. Programmable V2 requires a
   separate rule set under 1.11 and must pass 9A–9D before commercial use.
 
 - [x] **1.13 · High · V1 defines two proposer schedules.**
@@ -767,7 +767,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
 - [x] **2.13 · High · Complete proposal admission and compact evidence.**
   The two-header proofs under ADRs 0008 and 0016 remain fixed at 1,459 bytes
-  in V1 and 906 bytes in the runtime. They need only both signed headers and
+  in V1 and 954 bytes in the metered runtime. They need only both signed headers and
   the authenticated validator set of the offense height. The signature binds
   the supplied certificate bytes even if the certificate is inapplicable.
 
@@ -1058,7 +1058,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   with and without user transactions and the last byte of the signed response.
   The development ledger reserves space for 795 participants at 5,000,000
   units. V1 retains 9,619 and remains verification-only. All 411 enabled
-  Windows tests passed. Fee activation and mempool pricing remain in 3.12.
+  Windows tests passed. Item 3.12 adds fee and mempool pricing checks.
 
 - [x] **3.11 · Medium · Use checked, nonnegative monetary amounts.**
   [Amount](../include/utils/Amount.hpp) checks the original sign and width
@@ -1076,18 +1076,24 @@ phase gate. Each unresolved contradiction below blocks that gate.
   reconciliation of all lots and effective slashing burns remain in
   3.16, 3.18 and 6.10.
 
-- [ ] **3.12 · High · Implement resource metering** (1.10) in deterministic
-  execution, receipts, production, voting, replay and import. Recompute the
-  header price from the parent and historical parameters; replace the
-  development fee split with the v1 full burn and checked supply update.
-  Simulate units at mempool admission, apply per-sender quotas and evict by
-  fee rate. Verify worst-case mandatory epoch work fits the block budget.
-  Reserve exact action and slash records and charge both schedule updates.
-  Bound indexed access for treasury lot selection, maturity and membership
-  work. Benchmark worst-case execution independently of arithmetic units.
-  Run production, replay and import against the same bounded transition on
-  the same parent. Compare receipts, ordered changes and roots. A rejected
-  preview must publish nothing. Preserve this V1 oracle for later upgrades.
+- [x] **3.12 · High · Implement deterministic resource metering and full fee burns.**
+  [Block capacity](protocol/block-capacity.md) applies the 1.10 schedule
+  to executed receipts and reserves the mandatory records, slash steps,
+  epoch settlement and both consensus updates. The parent and historical
+  rules determine the price. The development profile `nodo/0.15` commits
+  resource fields and burns the complete offer, including overpayment.
+  Both queues simulate nonce prefixes, limit sender work and compare
+  fee rates by exact multiplication. A failed preview publishes no state.
+
+  [Regression checks and measurements](getting-started/testing.md#resource-metering-measurements)
+  cover production, voting, certified commit, import, sync and replay,
+  including fee changes and restart. All 415 enabled Windows tests passed.
+  Native V1 execution reproduced the two reference engines at 9,619
+  validators, 32 proofs, 166 receipts and 1,613,615 units. Indexed
+  maturity and membership queries skip unrelated history. The treasury
+  traverses the live prefix it must spend. Keep the V1 reference for
+  upgrades. Whole-state Merkle costs and live V1 signing remain in
+  3.19 and 4.8.
 
 - [ ] **3.13 · Medium · Pruning is undefined on a real store.**
   Item 3.8 indexes retained bodies only. Any future change to the retained
@@ -1425,7 +1431,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   sync. Depends on 3.18, 6.10 and 7.5.
 
 - [ ] **7.8 · Critical · Governance changes can diverge between live execution and replay.**
-  `src/node/GovernanceExecutor.cpp:359–384,554–568` can mark parameter changes executed. `src/node/RuntimeBlockPipeline.cpp:41–57` reads the effective minimum fee. `src/node/NodeRuntime.cpp:417–437` rebuilds with the genesis fee and `src/node/RuntimeStateLoader.cpp:279–319` supplies that fee to historical validation. `src/node/ProtocolStateTransition.cpp:281–313` applies one fee across replay. A reduction can therefore make a live-accepted transaction fail historical validation. `tests/node/GovernanceEffectiveParamsTests.cpp` checks the accessor without demonstrating this round trip.
+  Item 3.12 resolves the minimum fee from the parent and checks the
+  historical activation on reload. The other governed parameters still
+  need an explicit activation schedule and consistent consumers.
   Commit a schedule and resolve the exact policy by height in mempool, production, voting, settlement, sync, restart and audit. Refuse targets with no consumer or requiring a protocol upgrade. Test increases and decreases on both sides of activation with a fresh peer, snapshot and replay from genesis. Depends on 1.10–1.11, 3.12 and 7.2–7.3.
 
 **Exit gate:**

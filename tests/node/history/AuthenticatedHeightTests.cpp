@@ -312,6 +312,7 @@ void testEpoch(const HistoryChainFixture &source) {
   committed.height = height;
   committed.timestamp = fields.blockTimestamp;
   fields.blockHash = committed.blockId();
+  fields.blockHeader = committed;
   fields.previousCheckpointHeight = height - parameters.checkpointIntervalBlocks();
   fields.previousCheckpointId = original.checkpointId();
   fields.archiveSealedSegmentCount = parameters.sealedSegmentCount(height);

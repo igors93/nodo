@@ -10,6 +10,8 @@
 #include "core/MerkleTree.hpp"
 #include "core/Transaction.hpp"
 #include "core/TransactionPayload.hpp"
+#include "core/TransactionReceipt.hpp"
+#include "config/ProtocolVersion.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/AddressDerivation.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
@@ -162,7 +164,8 @@ consensus::QuorumCertificate checkCertificate(
   using Vote = consensus::ValidatorVoteRecord;
   using QC = consensus::QuorumCertificate;
   const bool prevote = step == Step::PREVOTE;
-  const auto &certificates = file.section("bls_certificates", 2);
+  const std::string prefix = block.metered() ? "metered_" : "";
+  const auto &certificates = file.section(prefix + "bls_certificates", 2);
   const auto &expected = certificates[prevote ? 0 : 1];
   const auto round = expected.number("round");
   require(expected.text("name") == (prevote ? "prevote" : "precommit") &&
@@ -170,7 +173,7 @@ consensus::QuorumCertificate checkCertificate(
               round == (prevote ? 1u : 2u),
           "certificate phase and round");
   std::vector<Vote> votes;
-  for (const auto &item : file.section("bls_votes", 6)) {
+  for (const auto &item : file.section(prefix + "bls_votes", 6)) {
     if (item.text("name") != expected.text("name")) {
       continue;
     }
@@ -236,11 +239,10 @@ consensus::SignedProposalHeader checkProposal(
   using Proposal = node::SignedBlockProposalMessage;
   const auto &address = item.text("address");
   const auto &pair = context.keys.at(address);
-  const auto proposal = Proposal::sign(
-      block, address, pair.publicKey(), pair.privateKeyForSigningOnly(), 2,
-      kTime + 3, context.provider, testHash("genesis"), proof);
   const auto wire = raw(item, "bytes_hex");
-  const auto header = Proposal::decodeHeader(wire);
+  const auto header = block.metered()
+      ? Proposal::decodeHeader(wire)
+      : consensus::SignedProposalHeader::decode(raw(item, "header_hex"));
   const auto digest = crypto::signingDigest(
       crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL, header.signingPayload());
   require(header.encode() == raw(item, "header_hex") &&
@@ -252,6 +254,27 @@ consensus::SignedProposalHeader checkProposal(
               header.verify(address, context.registry, context.policy,
                             context.provider),
           "isolated signed proposal header");
+  if (!block.metered()) {
+    // Only the explicit historical signature/evidence codec reads this
+    // narrower slot. A live proposal must use the current fixed width.
+    auto historical = Proposal::makeHeader(block, address, 2, kTime + 3, testHash("genesis"), proof);
+    historical.historicalPadding = true;
+    historical.signature = crypto::SignatureBundle::createSignature(
+        historical.signingPayload(), pair.publicKey(), pair.privateKeyForSigningOnly(),
+        context.provider, crypto::SigningDomain::VALIDATOR_BLOCK_PROPOSAL);
+    auto writer = serialization::beginObject(serialization::ObjectKind::PROPOSAL);
+    writer.writeRaw(historical.encode());
+    writer.writeString(proof.encode());
+    writer.writeString(block.encode());
+    require(header.historicalPadding && writer.byteString() == wire &&
+                historical.encode() == header.encode() &&
+                !decodes([&] { (void)Proposal::decode(wire); }),
+            "historical proposal fixture and live wire separation");
+    return header;
+  }
+  const auto proposal = Proposal::sign(
+      block, address, pair.publicKey(), pair.privateKeyForSigningOnly(), 2,
+      kTime + 3, context.provider, testHash("genesis"), proof);
   const auto decoded = Proposal::decode(wire);
   const bool justified = proof.hasUnlockCertificate();
   const auto qc = justified ? proof.unlockCertificate().encode() : "";
@@ -318,6 +341,33 @@ Samples buildSamples(const VectorFile &file) {
       "localnet", "nodo-localnet-1", "nodo/0.14", p2p::NetworkMessageType::PING,
       "node-a", kTime, 60, std::string("\0payload\xff", 9));
 
+  const core::Block metered(1, testHash("parent"), {workRecord, mintRecord},
+                            kTime, testHash("state"), testHash("receipts"), {1, 4567, 0});
+  const auto receipt = core::TransactionReceipt::applied(
+      testHash("tx"), core::TransactionType::TRANSFER, samples.sender, samples.recipient,
+      amount(1000), amount(5000), 6, 7, testHash("state"), {"accounts"}).metered(2500);
+  const p2p::NetworkEnvelope current(
+      "localnet", "nodo-localnet-1", config::kProtocolVersion, p2p::NetworkMessageType::PING,
+      "node-a", kTime, 60, std::string("\0payload\xff", 9));
+  const auto &meteredObjects = file.section("metered_objects", 6);
+  const auto check = [&](std::size_t at, const std::string &name, const std::string &bytes,
+                         const crypto::Hash256 &id) {
+    const auto &item = meteredObjects[at];
+    require(item.text("name") == name && raw(item, "bytes_hex") == bytes &&
+                serialization::objectKindOf(bytes) == item.number("kind") &&
+                item.text("id_hex") == id.toHex(),
+            "metered runtime vector for " + name);
+  };
+  check(0, "block_header", metered.header().encode(), metered.hash());
+  check(1, "block", metered.encode(), metered.hash());
+  check(2, "receipt", receipt.encode(), receipt.receiptHash());
+  check(3, "network_envelope", current.encode(), current.messageId());
+  require(core::Block::decode(raw(meteredObjects[1], "bytes_hex")).resources() ==
+              metered.resources() &&
+              core::TransactionReceipt::decode(raw(meteredObjects[2], "bytes_hex")).resourceUnits() ==
+                  receipt.resourceUnits(),
+          "metered block and receipt units survive round trip");
+
   BlsContext context;
   checkValidatorSet(file, context);
   const auto prevote = checkCertificate(
@@ -350,6 +400,26 @@ Samples buildSamples(const VectorFile &file) {
   require(!verified(consensus::ProposerEquivocationEvidence(
               forged, alternate, kTime + 7)),
           "a header cannot borrow the conflicting signature");
+
+  const auto meteredPrevote = checkCertificate(
+      file, context, metered, consensus::ValidatorVoteDecision::PREVOTE);
+  checkCertificate(file, context, metered, consensus::ValidatorVoteDecision::PRECOMMIT);
+  const auto &currentProposals = file.section("metered_bls_proposals", 2);
+  const auto signedMetered = checkProposal(
+      currentProposals[0], context, metered,
+      consensus::ProposalJustification::unlockQuorumCertificate(meteredPrevote));
+  const core::Block conflict(1, testHash("parent"), {workRecord, mintRecord},
+                             kTime + 1, testHash("state"), testHash("receipts"), metered.resources());
+  const auto signedConflict = checkProposal(
+      currentProposals[1], context, conflict, consensus::ProposalJustification::none());
+  const consensus::ProposerEquivocationEvidence pair(signedMetered, signedConflict, kTime + 7);
+  check(4, "signed_proposal_header", signedMetered.encode(),
+        crypto::taggedHash("PROPOSAL-HEADER", signedMetered.encode()));
+  check(5, "double_proposal_evidence", pair.encode(), pair.evidenceId());
+  require(!signedMetered.historicalPadding && signedMetered.encode().size() == 469 &&
+              pair.encode().size() == 954 &&
+              verified(consensus::ProposerEquivocationEvidence::decode(pair.encode())),
+          "metered proposal evidence and slot sizes");
 
   samples.bytes = {{"transfer", transfer.signingPayload()},
                    {"governance_vote", vote.signingPayload()},

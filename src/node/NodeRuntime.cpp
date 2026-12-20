@@ -1,4 +1,5 @@
 #include "node/NodeRuntime.hpp"
+#include "core/BlockCapacity.hpp"
 
 #include "node/CanonicalSlashingTransition.hpp"
 #include "node/consensus/ConsensusHeight.hpp"
@@ -333,6 +334,8 @@ NodeRuntime::NodeRuntime(NodeRuntimeConfig config, core::Blockchain blockchain,
       m_accountStateCache = ProtocolStateTransition::initialAccountStateView(
           m_config.genesisConfig());
       m_accountStateCacheHeight = 0;
+      if (m_config.genesisConfig().networkParameters().metered())
+        m_mempool.reprice(effectiveMinimumFeeRawUnits(), nextBaseFeePerUnit());
     }
   }
 }
@@ -665,6 +668,13 @@ const GovernanceExecutor &NodeRuntime::governanceExecutor() const {
 
 GovernanceExecutor &NodeRuntime::mutableGovernanceExecutor() {
   return m_governanceExecutor;
+}
+
+std::uint64_t NodeRuntime::nextBaseFeePerUnit() const {
+  if (!m_config.genesisConfig().networkParameters().metered()) return 0;
+  return core::BlockCapacity::nextPrice(m_blockchain.tipIsCheckpoint()
+      ? m_blockchain.checkpointHeader()->blockHeader()
+      : m_blockchain.latestBlock().header());
 }
 
 std::uint64_t NodeRuntime::effectiveMinimumFeeRawUnits() const {

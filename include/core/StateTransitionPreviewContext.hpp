@@ -64,13 +64,15 @@ public:
         StateDomains deterministicStateDomains = {},
         DeterministicStateDomainTransition stateDomainTransition = {},
         TransactionDomainExecutorFactory domainExecutorFactory = {},
-        bool requireDomainExecutor = false
+        bool requireDomainExecutor = false,
+        std::uint64_t baseFeePerUnit = 0
     );
 
     static StateTransitionPreviewContext structuralOnly(
         std::int64_t minimumFeeRawUnits
     );
 
+    std::uint64_t baseFeePerUnit() const { return m_baseFeePerUnit; }
     std::int64_t minimumFeeRawUnits() const;
     const AccountStateView& accountStateView() const;
     bool allowMissingAccounts() const;
@@ -104,6 +106,7 @@ public:
     std::string serialize() const;
 
 private:
+    std::uint64_t m_baseFeePerUnit = 0;
     std::int64_t m_minimumFeeRawUnits;
     AccountStateView m_accountStateView;
     bool m_allowMissingAccounts;

@@ -250,6 +250,7 @@ public:
   // Return the effective minimum fee raw units, accounting for any applied
   // governance overrides on top of the genesis network parameters.
   std::uint64_t effectiveMinimumFeeRawUnits() const;
+  std::uint64_t nextBaseFeePerUnit() const;
 
   bool isRunning() const;
   bool isHalted() const;

@@ -114,12 +114,21 @@ void checkPaths(const Fixture &f, Codec::Proposal p, const std::vector<Codec::Re
   require(fs::create_directory(dir), "cannot create capacity test directory");
   const auto path = dir / "history.v1";
   const auto expected = valid ? h.stateRoot : f.start().stateRoot();
+  // Both the genuine two-transfer candidate and its repriced variant
+  // start with the same executable local nonce prefix on every path.
+  const bool queued = p.body.transactions.size() == 2;
+  const auto seed = [&](Chain &chain) {
+    if (queued) require(chain.admitTransactions(p.body.transactions, 1), "Admission failed");
+  };
   const auto checkState = [&](const Chain &chain) {
+    require(chain.pendingCount() == (queued && !valid ? 2U : 0U),
+            "Rejected artifact evicted transactions or accepted block retained them");
     require(chain.finalizedHeight() == (valid ? 1U : 0U) && chain.stateRoot() == expected,
             "capacity decision changed the wrong state");
   };
   {
     auto chain = f.start();
+    seed(chain);
     Store::reload(chain, dir);
     require(Producer::produce(chain, proposed) == (valid ? Codec::encodeHeader(h) : Bytes{}) &&
                 Voter::validateForPrevote(chain, proposed) == valid, "proposal path mismatch");
@@ -130,12 +139,14 @@ void checkPaths(const Fixture &f, Codec::Proposal p, const std::vector<Codec::Re
   }
   {
     auto chain = f.start();
+    seed(chain);
     require(Import::importFinalizedBatch(chain, {bytes}) == valid && chain.error() == rejection,
             "import mismatch: " + chain.error());
     checkState(chain);
   }
   {
     auto chain = f.start();
+    seed(chain);
     peer::Wire receiver(chain);
     peer::Peer source{chain.chainId(), chain.genesisHash()};
     peer::Connection c(source);
@@ -158,6 +169,7 @@ void checkPaths(const Fixture &f, Codec::Proposal p, const std::vector<Codec::Re
   }
   {
     auto chain = f.start();
+    seed(chain);
     std::string error;
     try {
       Store::reload(chain, dir);
@@ -214,10 +226,36 @@ void testBytes(bool aggregate, int slack) {
     }
   }
 }
+void testPendingTransactions() {
+  const Fixture f(transferBytes, completeBody, 65);
+  auto chain = f.start();
+  const auto root = chain.stateRoot();
+  auto invalid = f.txs.at(1);
+  invalid.signature.front() ^= 1;
+  require(!chain.admitTransactions({f.txs.front(), invalid}, 1) &&
+              chain.pendingCount() == 0 && chain.stateRoot() == root,
+          "Failed admission published a partial response");
+  require(chain.admitTransactions({f.txs[1], f.txs[0]}, 1) && chain.pendingCount() == 2,
+          "Unordered response lost its valid nonce prefix");
+  require(!chain.admitTransactions({f.txs.begin() + 2, f.txs.end()}, 2) &&
+              chain.pendingCount() == 2, "Sender quota was not atomic");
+  std::vector<Codec::Receipt> receipts, expected;
+  const auto pending = chain.buildPendingCandidate(0, {}, {}, &receipts);
+  const auto direct = chain.buildCandidate(0, {}, {f.txs[0], f.txs[1]}, {}, &expected);
+  require(pending.header == direct.header && pending.body == direct.body &&
+              receipts == expected && chain.stateRoot() == root &&
+              chain.pendingCount() == 2, "Pool build diverged from execution");
+  checkPaths(f, pending, receipts, "");
+  auto wrong = pending;
+  ++wrong.header.baseFeePerUnit;
+  checkPaths(f, wrong, receipts, "BASE_FEE");
+}
+
 } // namespace
 
 int main() {
   try {
+    testPendingTransactions();
     for (const int slack : {1, 0, -1}) {
       testBytes(false, slack);
       testBytes(true, slack);

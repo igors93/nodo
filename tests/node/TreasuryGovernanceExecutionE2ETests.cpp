@@ -33,6 +33,7 @@
 #include "node/NodeDataDirectory.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/ProtectionTreasury.hpp"
+#include "node/ProtocolStateTransition.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
 #include "node/RuntimeStateLoader.hpp"
 #include "utils/Amount.hpp"
@@ -98,7 +99,9 @@ config::GenesisConfig genesisConfig() {
                                         userKey().address().value())},
       {config::GenesisAccountConfig(userKey().address().value(),
                                     utils::Amount::fromRawUnits(1000000000000),
-                                    0)},
+                                    0),
+       config::GenesisAccountConfig(node::ProtectionTreasury::TREASURY_ADDRESS,
+                                    utils::Amount::fromRawUnits(1'000), 0)},
       "treasury-execution-e2e-genesis");
 }
 
@@ -129,7 +132,7 @@ core::Transaction signedTransfer(const std::string &to, std::uint64_t nonce,
                                  std::int64_t timestamp) {
   return core::TransactionBuilder::buildSignedTransfer(
       core::TransactionBuildRequest(to, utils::Amount::fromRawUnits(1000),
-                                    utils::Amount::fromRawUnits(100), nonce,
+                                    utils::Amount::fromRawUnits(10'000), nonce,
                                     timestamp),
       userSigner(), genesisConfig().networkParameters().chainId());
 }
@@ -175,7 +178,7 @@ std::string runTreasuryExecutionScenario(
               spendAmount.rawUnits(), /*votingStartDelayBlocks=*/1,
               /*votingPeriodBlocks=*/3)
               .encode(),
-          utils::Amount::fromRawUnits(100), 1, kTimestamp + 1, userSigner(),
+          utils::Amount::fromRawUnits(10'000), 1, kTimestamp + 1, userSigner(),
           genesisConfig().networkParameters().chainId());
   const std::string proposalId = proposal.id().toHex();
   admit(runtime, proposal, kTimestamp + 1);
@@ -193,7 +196,7 @@ std::string runTreasuryExecutionScenario(
       core::GovernanceVoteChoice::YES);
   const core::Transaction vote =
       core::TransactionBuilder::buildSignedGovernanceVote(
-          nodo::crypto::Hash256::parseHex(proposalId), votePayload, utils::Amount::fromRawUnits(100), 2,
+          nodo::crypto::Hash256::parseHex(proposalId), votePayload, utils::Amount::fromRawUnits(10'000), 2,
           kTimestamp + 3, userSigner(),
           genesisConfig().networkParameters().chainId());
   admit(runtime, vote, kTimestamp + 3);
@@ -223,7 +226,7 @@ std::string runTreasuryExecutionScenario(
   // permissionless GOVERNANCE_EXECUTE transaction that actually moves funds.
   const core::Transaction execute =
       core::TransactionBuilder::buildSignedGovernanceExecute(
-          nodo::crypto::Hash256::parseHex(proposalId), utils::Amount::fromRawUnits(100), 5, kTimestamp + 9,
+          nodo::crypto::Hash256::parseHex(proposalId), utils::Amount::fromRawUnits(10'000), 5, kTimestamp + 9,
           userSigner(), genesisConfig().networkParameters().chainId());
   admit(runtime, execute, kTimestamp + 9);
   produceBlock(runtime, kTimestamp + 10, directoryConfig);
@@ -232,6 +235,57 @@ std::string runTreasuryExecutionScenario(
           "Governance execute transaction must move the proposal to EXECUTED.");
 
   return proposalId;
+}
+
+void testParentFeeChangesAcrossFinalizationAndRestart() {
+  const auto path = tempPath("fee-history");
+  clean(path);
+  const node::NodeDataDirectoryConfig directory(path);
+  const auto genesis = genesisConfig();
+  const auto chainId = genesis.networkParameters().chainId();
+  require(node::NodeDataDirectory::initialize(directory, genesis, localPeer(), kTimestamp + 1)
+              .initialized(), "Cannot initialize fee governance history");
+  auto runtime = startRuntime();
+  const auto finalize = [&](const core::Transaction &tx, std::uint64_t fixed) {
+    admit(runtime, tx, tx.timestamp());
+    const auto block = produceBlock(runtime, tx.timestamp() + 1, directory).block();
+    require(block.resources().feeBase == fixed && block.baseFeePerUnit() == 1,
+            "Fee was applied retroactively or one block late");
+    // Deliberately supply a different operator fee. Only the authenticated
+    // parent can set the fixed component at each height.
+    const auto replay = node::ProtocolStateTransition::replayToTip(
+        genesis, runtime.blockchain(), 1234567);
+    require(replay.stateRoot == block.stateRoot() && replay.receiptsRoot == block.receiptsRoot() &&
+                replay.receipts.size() == 1 && replay.receipts[0].fee() == tx.fee(),
+            "Full replay disagrees with the governed parent price");
+    const auto reload = node::RuntimeStateLoader::loadFromDataDirectory(
+        directory, genesis, localPeer(), true);
+    require(reload.loaded(), reload.reason());
+    require(reload.runtime().effectiveMinimumFeeRawUnits() == runtime.effectiveMinimumFeeRawUnits() &&
+                reload.runtime().blockchain().tipHash() == block.hash(),
+            "Restart lost an activation at the tip");
+  };
+  const auto change = [&](std::uint64_t first, std::uint64_t oldBase, std::uint64_t newBase) {
+    const auto time = kTimestamp + static_cast<std::int64_t>(first * 2) - 1;
+    const auto proposal = core::TransactionBuilder::buildSignedGovernanceProposal(
+        core::GovernanceProposalPayload::parameterChange(
+            core::GovernanceParameterTarget::MINIMUM_FEE_RAW, newBase, first + 2, 1, 1).encode(),
+        utils::Amount::fromRawUnits(50000), first, time, userSigner(), chainId);
+    finalize(proposal, oldBase);
+    const core::GovernanceVotePayload vote(proposal.id(), validatorKey().address().value(),
+                                           core::GovernanceVoteChoice::YES);
+    finalize(core::TransactionBuilder::buildSignedGovernanceVote(
+        proposal.id(), vote, utils::Amount::fromRawUnits(50000), first + 1, time + 2,
+        userSigner(), chainId), oldBase);
+    require(runtime.effectiveMinimumFeeRawUnits() == newBase, "Fee did not activate");
+    finalize(core::TransactionBuilder::buildSignedTransfer(
+        core::TransactionBuildRequest(kFillerRecipient, utils::Amount::fromRawUnits(1000),
+            utils::Amount::fromRawUnits(newBase + 10000), first + 2, time + 4),
+        userSigner(), chainId), newBase);
+  };
+  change(1, 0, 20000);
+  change(4, 20000, 100);
+  clean(path);
 }
 
 void testTreasurySpendApprovedExecutedAndAuditedAfterFreshReload() {
@@ -261,11 +315,9 @@ void testTreasurySpendApprovedExecutedAndAuditedAfterFreshReload() {
   require(finalAccounts.accountOrDefault(kRecipient).balance() == spendAmount,
           "Recipient must be credited with exactly the approved spend amount.");
   require(
-      (treasuryBalanceBeforeExecution +
-       finalAccounts
-           .accountOrDefault(node::ProtectionTreasury::TREASURY_ADDRESS)
-           .balance()) >= spendAmount,
-      "Treasury must have accumulated enough fee revenue to cover the spend.");
+      finalAccounts.accountOrDefault(node::ProtectionTreasury::TREASURY_ADDRESS).balance() +
+          spendAmount == treasuryBalanceBeforeExecution,
+      "The treasury must spend only its allocation and receive no transaction fees.");
 
   // A brand-new NodeRuntime reloaded purely from the persisted finalized
   // artifacts on disk is indistinguishable from a node that synced from
@@ -441,6 +493,7 @@ void testTamperedExecutionEvidenceRejectedAtReload() {
 
 int main() {
   try {
+    testParentFeeChangesAcrossFinalizationAndRestart();
     testTreasurySpendApprovedExecutedAndAuditedAfterFreshReload();
     testTamperedExecutionEvidenceRejectedAtReload();
     std::cout << "Treasury governance execution end-to-end tests passed.\n";

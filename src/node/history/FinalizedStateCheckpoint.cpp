@@ -62,6 +62,11 @@ bool FinalizedStateCheckpoint::isStructurallyValid() const {
       f.archiveIndexRoot.isZero()) {
     return false;
   }
+  if (f.blockHeader && (!f.blockHeader->isValid() ||
+      f.blockHeader->blockId() != f.blockHash || f.blockHeader->height != f.height ||
+      f.blockHeader->parentId != f.previousBlockHash || f.blockHeader->timestamp != f.blockTimestamp ||
+      f.blockHeader->stateRoot != f.stateRoot || !f.blockHeader->receiptsRoot ||
+      !f.blockHeader->resources.baseFeePerUnit)) return false;
   if (f.epoch != ValidatorLifecycle::epochIndexForBlock(f.height)) {
     return false;
   }
@@ -104,6 +109,7 @@ std::vector<unsigned char> FinalizedStateCheckpoint::encodeBody() const {
   writer.writeHash(f.archiveIndexRoot);
   writer.writeUInt64(f.previousCheckpointHeight);
   serialization::writeOptionalHash(writer, f.previousCheckpointId);
+  if (f.blockHeader) writer.writeString(f.blockHeader->encode());
   return writer.bytes();
 }
 
@@ -154,6 +160,7 @@ FinalizedStateCheckpoint::decode(const std::vector<unsigned char> &bytes) {
   f.archiveIndexRoot = reader.readHash();
   f.previousCheckpointHeight = reader.readUInt64();
   f.previousCheckpointId = serialization::readOptionalHash(reader);
+  if (reader.remaining()) f.blockHeader = core::BlockHeader::decode(reader.readString());
   reader.requireFullyConsumed();
 
   FinalizedStateCheckpoint checkpoint(

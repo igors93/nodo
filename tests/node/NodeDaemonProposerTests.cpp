@@ -43,7 +43,7 @@ void testProposalsInOneRound() {
   const crypto::Ed25519SignatureProvider users;
   const auto tx = core::TransactionBuilder::buildSignedTransfer(
       core::TransactionBuildRequest("recipient", utils::Amount::fromRawUnits(1000),
-                                    utils::Amount::fromRawUnits(100), 1, now - 1),
+                                    utils::Amount::fromRawUnits(10'000), 1, now - 1),
       crypto::Signer(user, users), network.chainId());
   const auto policy = crypto::CryptoPolicy::developmentPolicy();
   const crypto::Bls12381SignatureProvider provider;

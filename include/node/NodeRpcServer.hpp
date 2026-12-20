@@ -258,7 +258,8 @@ private:
   std::string handleStakeMutationInfo(const std::string &operation) const;
   std::string handlePeers() const;
   std::string handleMempool() const;
-  std::string handleEstimateFee(const std::string &urgency) const;
+  std::string handleEstimateFee(const std::string &urgency,
+                                const std::string &txEnvelope) const;
   std::string handleChainInfo() const;
   std::string handleJsonRpcMethods() const;
   std::string handleLightCheckpoint() const;

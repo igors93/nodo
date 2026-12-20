@@ -89,7 +89,7 @@ void testNoOpCandidateWithZeroFeePassesGate() {
     assert(result.supplyDelta().burnedAmount().isZero());
 }
 
-void testCandidateWithFeeBurnBuildsRealSupplyDelta() {
+void testCannotInventAFeeBurnInGenesis() {
     NodeRuntime runtime = startRuntime();
     const auto& genesisBlock = runtime.blockchain().blocks().front();
 
@@ -100,12 +100,8 @@ void testCandidateWithFeeBurnBuildsRealSupplyDelta() {
         runtime.supplyState().latestSupply()
     );
 
-    assert(result.isAccepted());
-    assert(result.supplyDelta().isValid());
-    assert(result.supplyDelta().burnedAmount() == Amount::fromRawUnits(20));
-    assert(result.supplyDelta().mintedAmount().isZero());
-    assert(result.supplyDelta().burnRecords().size() == 1);
-    assert(result.supplyDelta().mintRecords().empty());
+    assert(!result.isAccepted());
+    assert(result.status() == RuntimeMonetaryValidationStatus::MONETARY_CONTEXT_UNAVAILABLE);
 }
 
 void testResultSerializationIncludesStatus() {
@@ -175,7 +171,7 @@ void testFourArgFormRequiresExplicitSupplyBefore() {
 int main() {
     testAcceptedResultReportsAccepted();
     testNoOpCandidateWithZeroFeePassesGate();
-    testCandidateWithFeeBurnBuildsRealSupplyDelta();
+    testCannotInventAFeeBurnInGenesis();
     testResultSerializationIncludesStatus();
     testStatusToString();
     testValidateFirstBlockCandidateRejectsNonHeightOne();

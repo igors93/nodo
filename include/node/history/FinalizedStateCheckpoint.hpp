@@ -50,6 +50,8 @@ struct FinalizedStateCheckpointFields {
 
   std::uint64_t previousCheckpointHeight = 0;
   std::optional<crypto::Hash256> previousCheckpointId;
+  // Bind the complete metered parent to the same ID as the checkpoint QC.
+  std::optional<core::BlockHeader> blockHeader{};
 };
 
 /*

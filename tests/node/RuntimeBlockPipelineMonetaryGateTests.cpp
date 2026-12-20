@@ -103,7 +103,7 @@ void admitTransaction(NodeRuntime& runtime, std::uint64_t nonce = 1) {
         nodo::core::TransactionBuildRequest(
             "gate-test-recipient",
             Amount::fromRawUnits(1000),
-            Amount::fromRawUnits(100),
+            Amount::fromRawUnits(10000),
             nonce,
             kTimestamp + 10
         ),
@@ -130,6 +130,18 @@ void testPipelineFinalizesSucessfullyWithMonetaryGate() {
     assert(result.finalized());
     assert(result.status() == RuntimeBlockPipelineStatus::FINALIZED);
     assert(runtime.blockchain().size() == 2U);
+    // A valid block still fails monetary validation if the caller tries to
+    // substitute the old split, waive the burn or burn more than the offer.
+    const auto before = result.supplyDelta().supplyBefore();
+    for (const auto badBurn : {Amount{}, Amount(2000), Amount(9999), Amount(10001)}) {
+        const auto invalid = RuntimeMonetaryValidation::validateCandidate(
+            genesisConfig(), result.block(), badBurn, before);
+        assert(!invalid.isAccepted());
+    }
+    assert(!RuntimeMonetaryValidation::validateCandidate(
+        genesisConfig(), result.block(), Amount(10000), Amount(9999)).isAccepted());
+    assert(RuntimeMonetaryValidation::validateFirstBlockCandidate(
+        genesisConfig(), result.block(), Amount(10000)).isAccepted());
 }
 
 // 2. RuntimeMonetaryValidation rejects when fee burn exceeds supply.

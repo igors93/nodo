@@ -36,7 +36,7 @@ core::Transaction transfer(const crypto::Signer &sender, std::size_t nonce,
   std::sort(inputs.begin(), inputs.end());
   core::Transaction tx(core::TransactionType::TRANSFER, sender.address(),
                        std::string(labelBytes, 'x'), Amount::fromRawUnits(1'000),
-                       Amount::fromRawUnits(100), nonce, genesisTime + 1, std::move(inputs));
+                       Amount::fromRawUnits(30'000), nonce, genesisTime + 1, std::move(inputs));
   tx.withChainId("nodo-localnet-1");
   return sender.signTransaction(std::move(tx));
 }
@@ -81,12 +81,12 @@ void testUnits(std::uint64_t target) {
   constexpr auto security = crypto::SecurityContext::USER_TRANSACTION;
 
   // Independent byte and work calculation. With a one-byte label the
-  // transaction and receipt use 218 and 153 bytes. Each additional label
+  // transaction and receipt use 218 and 161 bytes. Each additional label
   // byte appears in both. One extra plain transfer selects odd totals.
   constexpr std::size_t full = 168;
   constexpr std::size_t inputs = 128;
   constexpr auto transferWork = 1024 + 64 + 256; // signature, one effect, transfer surcharge
-  constexpr auto base = 218 + 153 + transferWork;
+  constexpr auto base = 218 + 161 + transferWork;
   const std::size_t count = full + target % 2;
   const auto extra = (target - count * base - full * inputs * (32 + 128)) / 2;
   std::uint64_t measured = 0, lastUnits = 0;
@@ -98,7 +98,7 @@ void testUnits(std::uint64_t target) {
         tx, policy, security, genesisTime + 2);
     require(accepted.accepted(), accepted.reason());
     records.push_back(core::LedgerRecord::fromTransaction(tx, policy, security, genesisTime + 5));
-    lastUnits = tx.encode().size() + 152 + label + transferWork +
+    lastUnits = tx.encode().size() + 160 + label + transferWork +
                 128 * tx.inputCoinLotIds().size();
     measured += lastUnits;
   }
@@ -113,7 +113,7 @@ void testUnits(std::uint64_t target) {
           "Execution disagreed at " + std::to_string(target) + " units: " + execution.reason());
   require(overflow || execution.receipts().size() == count, "Incomplete transfer receipts");
   for (const auto &receipt : execution.receipts()) {
-    require(receipt.encode().size() == 152 + receipt.toAddress().size(),
+    require(receipt.encode().size() == 160 + receipt.toAddress().size(),
             "Transfer receipt framing changed");
   }
 
@@ -133,6 +133,11 @@ void testUnits(std::uint64_t target) {
   const auto selectedUnits = measured - (overflow ? lastUnits : 0);
   require(cached.finish(result.block(), 1) == selectedUnits + 2 * 1317 + 128,
           "Tip recovery disagreed with executed receipt and schedule costs");
+  require(result.block().baseFeePerUnit() == 1 &&
+              result.block().resourceUnits() == selectedUnits + 2 * 1317 + 128 &&
+              runtime.nextBaseFeePerUnit() == 2 &&
+              ProtocolStateTransition::contextForNextBlock(runtime, 0).baseFeePerUnit() == 2,
+          "Congested parent did not raise the price on every runtime path");
   if (!overflow) {
     require(execution.stateRoot() == result.postStateRoot() &&
                 execution.receiptsRoot() == result.block().receiptsRoot(),
