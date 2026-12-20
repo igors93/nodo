@@ -1,3 +1,4 @@
+#include "../common/AuthenticatedCheckpointFixture.hpp"
 #include "../common/TestFramework.hpp"
 
 #include "core/Blockchain.hpp"
@@ -98,8 +99,7 @@ core::LedgerRecord record() {
 }
 
 Block child(const Blockchain &chain, const std::string &state = "state") {
-  const auto &tip = chain.latestBlock();
-  return Block(chain.nextHeight(), tip.hash(), {record()}, tip.timestamp() + 1,
+  return Block(chain.nextHeight(), chain.tipHash(), {record()}, chain.tipTimestamp() + 1,
                crypto::sha256(state), crypto::sha256("receipts"));
 }
 
@@ -182,21 +182,22 @@ void testIsolationAndSnapshotBoundary() {
   staged.flushToBackingStore();
   require(!chain.blockByHash(extension.hash()) && !chain.blockByHeight(13),
           "An older version must hide later committed heights.");
-  const auto anchor = crypto::sha256("anchor");
-  require(throws([&] { staged.resetFromSnapshot(50, {}, anchor); }) && staged.isValid(),
-          "An invalid snapshot must preserve the current chain.");
-  staged.resetFromSnapshot(50, anchor, crypto::sha256("root"));
-  staged.addBlock(child(staged));
-  const auto oldHash = chain.blockByHeight(1)->hash();
-  require(staged.blocks().front().isSnapshotBase() &&
-              staged.blocks().at(1).index() == 51 &&
-              !staged.blockByHeight(49) && !staged.blockByHash(oldHash) &&
-              staged.blockByHash(anchor)->index() == 50 && chain.isValid(),
-          "Snapshot positions are relative to the anchor and isolated until flush.");
-  staged.flushToBackingStore();
-  require(store->rows.size() == 2 && staged.isValid() && !chain.isValid() &&
-              throws([&] { (void)chain.blockByHeight(1); }),
-          "A replaced store must never serve another history to old versions.");
+  auto suffix = Blockchain::fromCheckpoint(test::authenticatedHeader(48));
+  require(throws([&] { suffix.attachBackingStore(store); }) &&
+              !suffix.isDiskBacked() && chain.isValid() && staged.isValid(),
+          "An incompatible checkpoint must leave the existing store untouched.");
+  auto fresh = std::make_shared<Store>();
+  suffix.attachBackingStore(fresh);
+  suffix.flushToBackingStore();
+  require(fresh->rows.empty() && suffix.uncommittedBlockCount() == 0 &&
+              suffix.inMemoryBlockCount() == 0,
+          "A checkpoint is never staged or flushed as a block.");
+  suffix.addBlock(child(suffix));
+  suffix.flushToBackingStore();
+  require(fresh->rows.size() == 1 && suffix.blocks().front().index() == 49 &&
+              !suffix.blockByHash(suffix.baseHash()) && suffix.isValid() &&
+              store->rows.size() == 14 && chain.isValid() && staged.isValid(),
+          "Flushing the new suffix must preserve other histories.");
 }
 
 void testAuditReadsTheStoredPrefix() {
@@ -233,33 +234,61 @@ void testRealHeightsAcrossSnapshotRestart() {
               chain.nextHeight() == 2,
           "A retained genesis is an available block at height zero.");
 
-  constexpr auto base = (std::uint64_t{1} << 61) + 7;
-  constexpr auto time = 1'900'000'000;
-  const auto anchor = crypto::sha256("checkpoint");
-  const auto root = crypto::sha256("checkpoint-root");
-  require(throws([&] { chain.resetFromSnapshot(base, anchor, root, 0); }) &&
-              chain.tipHeight() == 1,
-          "An invalid timestamp must leave the old history intact.");
-  chain.resetFromSnapshot(base, anchor, root, time);
-  require(chain.hasSnapshotBase() && chain.baseBlock().timestamp() == time &&
-              !chain.replayBase() && !chain.snapshotPreviousHash() &&
-              !chain.firstAvailableBlockHeight() &&
-              !chain.isBlockAvailable(base) && !chain.blockByHeight(base) &&
-              !chain.blockBodyByHash(anchor) && chain.hashAtHeight(base) == anchor &&
-              chain.blockByHash(anchor)->isSnapshotBase() &&
-              throws([&] { (void)chain.genesisBlock(); }),
-          "A checkpoint identifies a parent without supplying a body or replay credentials.");
-  require(!chain.canAppendBlock(Block(base + 1, anchor, {record()}, time)),
-          "The first successor must respect the real checkpoint timestamp.");
+  constexpr auto base = (std::uint64_t{1} << 61) + 8;
+  const auto header = test::authenticatedHeader(base);
+  const auto time = header.timestamp();
+  const auto anchor = header.hash();
+  const auto root = header.stateRoot();
+  const auto receipts = crypto::sha256("receipts");
+  chain = Blockchain::fromCheckpoint(header);
+  const auto bodies = chain.blocks();
+  require(chain.hasSnapshotBase() && chain.tipIsCheckpoint() && !chain.empty() &&
+              chain.baseHeight() == base && chain.baseHash() == anchor &&
+              chain.tipHeight() == base && chain.tipTimestamp() == time &&
+              chain.tipStateRoot() == root && chain.nextHeight() == base + 1 &&
+              chain.replayBase() && chain.checkpointHeader()->previousHash() == header.previousHash() &&
+              !chain.firstAvailableBlockHeight() && !chain.isBlockAvailable(base) &&
+              !chain.blockByHeight(base) && !chain.blockBodyByHash(anchor) &&
+              !chain.blockByHash(anchor) && chain.hashAtHeight(base) == anchor &&
+              bodies.empty() && bodies.begin() == bodies.end() &&
+              chain.forEachBlock([](const Block &) { return false; }) &&
+              throws([&] { (void)bodies.front(); }) &&
+              throws([&] { (void)chain.latestBlock(); }) &&
+              throws([&] { (void)chain.genesisBlock(); }) &&
+              throws([&] { chain.addGenesisBlock(makeChain(0).genesisBlock()); }),
+          "A checkpoint provides a verified parent and no block body.");
+  auto empty = Blockchain::openFromBackingStore(store, base, 0, 0, header);
+  require(empty && empty->tipIsCheckpoint() && empty->isValid() &&
+              !Blockchain::openFromBackingStore(store, base + 1, 0, 0, header),
+          "An empty body store can only recover at the checkpoint itself.");
+  for (const auto &invalid : {
+           Block(base + 2, anchor, {record()}, time + 1, root, receipts),
+           Block(base + 1, header.previousHash(), {record()}, time + 1, root, receipts),
+           Block(base + 1, anchor, {record()}, time, root, receipts),
+           Block(base + 1, anchor, {record()}, time + 1, root),
+           Block(base + 1, anchor, {record()}, time + 1, root, crypto::Hash256::zero()),
+           Block(base + 1, anchor, {record()}, time + 1, crypto::Hash256::zero(), receipts),
+           Block(base + 1, anchor, {record()}, time + 1, std::nullopt, receipts)}) {
+    require(!chain.canAppendBlock(invalid) && throws([&] { chain.addBlock(invalid); }) &&
+                chain.tipIsCheckpoint() && chain.isValid(false),
+            "An invalid successor must not change the authenticated tip.");
+  }
   for (int i = 0; i < 7; ++i) {
     chain.addBlock(child(chain));
   }
+  require(!chain.canAppendBlock(Block(chain.nextHeight(), chain.tipHash(),
+                                     {record()}, chain.tipTimestamp() + 1)),
+          "Every retained successor must commit its state and receipts.");
   chain.attachBackingStore(store, 0, 0);
   chain.flushToBackingStore();
+  require(bodies.empty() && chain.blocks().at(0).index() == base + 1 &&
+              store->rows.size() == 7 && store->index.size() == 7 &&
+              !store->rows.contains(base) && !store->index.contains(anchor),
+          "Only real successors enter the body and hash tables.");
   const auto reads = store->reads;
-  auto prefix = Blockchain::openFromBackingStore(store, base + 4, 0, 0, base);
+  auto prefix = Blockchain::openFromBackingStore(store, base + 4, 0, 0, header);
   require(prefix && store->reads - reads <= 4 &&
-              prefix->size() == 5 && prefix->tipHeight() == base + 4 &&
+              prefix->size() == 4 && prefix->tipHeight() == base + 4 &&
               prefix->nextHeight() == base + 5 &&
               prefix->firstAvailableBlockHeight() == base + 1 &&
               prefix->blockByHeight(base + 1)->index() == base + 1 &&
@@ -268,32 +297,54 @@ void testRealHeightsAcrossSnapshotRestart() {
               !prefix->blockByHeight(base + 5) &&
               !prefix->blockByHash(store->rows.at(base + 5).hash()) && prefix->isValid(),
           "A restarted view must expose exactly its retained interval at absolute heights.");
-  auto boundary = Blockchain::openFromBackingStore(store, base, 0, 0, base);
+  auto boundary = Blockchain::openFromBackingStore(store, base, 0, 0, header);
   require(boundary && boundary->isTipValid() && boundary->isValid() &&
-              boundary->size() == 1 && !boundary->firstAvailableBlockHeight() &&
-              !Blockchain::openFromBackingStore(store, base - 1, 0, 0, base) &&
+              !boundary->empty() && boundary->size() == 0 &&
+              !boundary->firstAvailableBlockHeight() &&
+              !Blockchain::openFromBackingStore(store, base - 1, 0, 0, header) &&
               !Blockchain::openFromBackingStore(store, base + 1) &&
-              !Blockchain::openFromBackingStore(store, base + 7, 0, 0, base + 1),
+              !Blockchain::openFromBackingStore(store, base + 7, 0, 0,
+                                                 test::authenticatedHeader(base - 8)),
           "A restart must reject an implicit genesis or a misdeclared checkpoint.");
-  store->rows.at(base) = Block::createSnapshotBase(base, anchor, root, time - 1);
-  require(!prefix->isValid(), "The durable anchor timestamp must match the pinned version.");
-  store->rows.at(base) = chain.baseBlock();
+  store->index.emplace(anchor, base);
+  require(!Blockchain::openFromBackingStore(store, base + 7, 0, 0, header) &&
+              !prefix->isValid(false),
+          "The checkpoint hash cannot name a body in the hash table.");
+  store->index.erase(anchor);
   const auto first = store->rows.at(base + 1);
-  store->rows.at(base + 1) = Block(base + 1, crypto::sha256("wrong parent"), {record()},
-                                   time + 1, root, crypto::sha256("receipts"));
-  require(!Blockchain::openFromBackingStore(store, base + 7, 0, 0, base),
-          "A valid tip pair cannot conceal a broken checkpoint link.");
-  store->rows.at(base + 1) = first;
+  store->index.erase(first.hash());
+  require(!Blockchain::openFromBackingStore(store, base + 7, 0, 0, header) &&
+              !prefix->isValid(false),
+          "The first successor must have an intact hash index.");
+  for (const auto &invalid : {
+           Block(base + 1, anchor, {record()}, time + 1),
+           Block(base + 1, anchor, {record()}, time, root, receipts),
+           Block(base + 1, crypto::sha256("wrong parent"), {record()},
+                 time + 1, root, receipts)}) {
+    store->rows.erase(base + 1);
+    store->putBlock(invalid);
+    require(!Blockchain::openFromBackingStore(store, base + 7, 0, 0, header) &&
+                !prefix->isValid(false),
+            "A valid tip pair cannot conceal a broken checkpoint link.");
+    store->index.erase(invalid.hash());
+  }
+  store->rows.erase(base + 1);
+  store->putBlock(first);
   store->rows.erase(base + 2);
-  require(!prefix->isValid() && !Blockchain::openFromBackingStore(store, base + 7, 0, 0, base),
+  require(!prefix->isValid() && !Blockchain::openFromBackingStore(store, base + 7, 0, 0, header),
           "An interior gap cannot be hidden by a valid tip.");
   store->putBlock(makeChain(0).genesisBlock());
-  require(!Blockchain::openFromBackingStore(store, base + 7, 0, 0, base),
+  require(!Blockchain::openFromBackingStore(store, base + 7, 0, 0, header),
           "A pre-checkpoint row cannot compensate for a missing body.");
 
-  chain.resetFromSnapshot(std::numeric_limits<std::uint64_t>::max(), anchor, root);
-  require(!chain.firstAvailableBlockHeight() && throws([&] { chain.nextHeight(); }),
-          "A maximum-height checkpoint must never wrap to zero.");
+  const auto maximum = std::numeric_limits<std::uint64_t>::max();
+  auto last = Blockchain::fromCheckpoint(test::authenticatedHeader(maximum - 7));
+  for (int i = 0; i < 7; ++i) {
+    last.addBlock(child(last));
+  }
+  require(last.tipHeight() == maximum && throws([&] { last.nextHeight(); }) &&
+              last.blocks().toVector().size() == 7 && last.isValid(),
+          "A maximum-height tip must never wrap to zero.");
 }
 
 } // namespace

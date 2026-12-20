@@ -152,10 +152,13 @@ const FinalizedCheckpoint& ChainForkSummary::finalizedCheckpoint() const {
 }
 
 bool ChainForkSummary::isValid() const {
-    if (m_chainSize == 0 ||
+    // Genesis is retained as a body. A checkpoint contributes only its
+    // authenticated identity, so a chain at the boundary has zero bodies.
+    const std::size_t genesisBodies = m_baseHeight == 0 ? 1 : 0;
+    if (m_chainSize < genesisBodies ||
         m_latestBlockHash.isZero() ||
         m_latestBlockIndex < m_baseHeight ||
-        m_latestBlockIndex - m_baseHeight != m_chainSize - 1 ||
+        m_latestBlockIndex - m_baseHeight != m_chainSize - genesisBodies ||
         (m_baseHeight > 0 && (m_baseHash.isZero() ||
          (m_latestBlockIndex == m_baseHeight && m_latestBlockHash != m_baseHash)))) {
         return false;
@@ -316,8 +319,7 @@ ChainForkSummary ForkChoicePolicy::summarizeChain(
 ) {
     if (chain.empty() ||
         !chain.isTipValid() ||
-        (chain.hasSnapshotBase() && !chain.replayBase()) ||
-        chain.baseHeight() != finalizationRegistry.baseHeight() ||
+        !finalizationRegistry.matchesBase(chain) ||
         !finalizationRegistry.isTipValid()) {
         return ChainForkSummary();
     }
@@ -325,9 +327,9 @@ ChainForkSummary ForkChoicePolicy::summarizeChain(
     const std::uint64_t highestFinalizedHeight =
         finalizationRegistry.highestFinalizedHeight();
 
-    ChainForkSummary summary(chain.size(), chain.tipHeight(), chain.latestBlock().hash());
+    ChainForkSummary summary(chain.size(), chain.tipHeight(), chain.tipHash());
     summary.m_baseHeight = chain.baseHeight();
-    summary.m_baseHash = chain.baseBlock().hash();
+    summary.m_baseHash = chain.baseHash();
     if (highestFinalizedHeight == chain.baseHeight()) {
         return summary;
     }
@@ -340,18 +342,13 @@ ChainForkSummary ForkChoicePolicy::summarizeChain(
         return ChainForkSummary();
     }
 
-    const FinalizedCheckpoint checkpoint =
-        checkpointFromRecord(*record);
-
-    if (!checkpointMatchesChain(
-            chain,
-            checkpoint
-        )) {
+    const auto block = chain.blockByHeight(highestFinalizedHeight);
+    if (!block || !record->matchesBlock(*block)) {
         return ChainForkSummary();
     }
 
     summary.m_hasFinalizedCheckpoint = true;
-    summary.m_finalizedCheckpoint = checkpoint;
+    summary.m_finalizedCheckpoint = checkpointFromRecord(*record);
     return summary;
 }
 
@@ -365,9 +362,10 @@ bool ForkChoicePolicy::checkpointMatchesChain(
         return false;
     }
 
-    if (chain.hasSnapshotBase() && checkpoint.blockIndex() == chain.baseHeight()) {
-        return chain.replayBase() && chain.baseBlock().hash() == checkpoint.blockHash() &&
-               chain.snapshotPreviousHash() == checkpoint.previousHash();
+    if (const auto* header = chain.checkpointHeader();
+        header && checkpoint.blockIndex() == header->height()) {
+        return header->hash() == checkpoint.blockHash() &&
+               header->previousHash() == checkpoint.previousHash();
     }
 
     const std::optional<core::Block> block =
@@ -384,13 +382,12 @@ bool ForkChoicePolicy::candidateContainsLocalFinality(
     const core::Blockchain& candidateChain,
     const ChainForkSummary& localSummary
 ) {
-    if (!localSummary.isValid() || candidateChain.empty() ||
-        (candidateChain.hasSnapshotBase() && !candidateChain.replayBase())) {
+    if (!localSummary.isValid() || candidateChain.empty() || !candidateChain.isTipValid()) {
         return false;
     }
 
     if (!localSummary.hasFinalizedCheckpoint()) {
-        return (localSummary.baseHeight() == 0 && localSummary.baseHash().isZero()) ||
+        return !localSummary.baseHash().isZero() &&
                candidateChain.hashAtHeight(localSummary.baseHeight()) == localSummary.baseHash();
     }
 
@@ -459,6 +456,18 @@ ForkChoiceResult ForkChoicePolicy::chooseBestChain(
         return ForkChoiceResult::rejectCandidate(
             ForkChoiceRejectReason::INVALID_CANDIDATE_CHAIN,
             "Candidate chain summary is invalid."
+        );
+    }
+
+    const auto* localHeader = localChain.checkpointHeader();
+    const auto* candidateHeader = candidateChain.checkpointHeader();
+    if (localHeader && candidateHeader &&
+        (localHeader->genesisConfigId() != candidateHeader->genesisConfigId() ||
+         (localHeader->height() == candidateHeader->height() &&
+          localHeader->checkpointId() != candidateHeader->checkpointId()))) {
+        return ForkChoiceResult::rejectCandidate(
+            ForkChoiceRejectReason::CANDIDATE_CONFLICTS_WITH_LOCAL_FINALITY,
+            "Candidate chain conflicts with the local checkpoint anchor."
         );
     }
 

@@ -592,9 +592,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   logs, file names). Block, transaction, Merkle, state-root, consensus,
   storage, snapshot and sync types carry it. Merkle and sparse-Merkle nodes
   and pruner proofs hash the raw child digests, and binary codecs write fixed
-  32-byte hash fields. `core::BlockParent` replaces `"GENESIS"` (all-zero ID,
-  height 0 only) and `"SNAPSHOT"` (a local snapshot base that no text form
-  can express). Nil votes and absent roots are `std::nullopt`. Roots and IDs
+  32-byte hash fields. `core::BlockParent` uses the all-zero ID at genesis
+  and a nonzero parent ID above height zero. Phase 3.5 separates pinned
+  headers from blocks. Nil votes and absent roots are `std::nullopt`. Roots and IDs
   change, so the runtime is `nodo/0.8` and refuses `nodo/0.7` peers, genesis
   documents and data directories. The binary codec and schema versions are
   bumped. The separate runtime commitments and signing interfaces are covered by 2.12.
@@ -913,15 +913,36 @@ phase gate. Each unresolved contradiction below blocks that gate.
     distinguish verification, explicit installation and the scope of
     partial-history audits. See [operator instructions](development/sync-pruning-snapshots.md#installing-an-authenticated-base).
 
-  Phase 3.5 still covers a dedicated header representation. Phase 3.17
-  retains the pruning safety gate and the remaining evidence requirements.
+  Phase 3.17 retains the pruning safety gate and the remaining evidence
+  requirements.
 
-- [ ] **3.5 · High · The snapshot placeholder block skips validation.**
-  Since 2.2 the placeholder is a typed `BlockParent::SNAPSHOT_BASE` built only
-  by `Block::createSnapshotBase` and rejected by every text decoder, so a peer
-  can no longer claim it. `Block::isValid` still skips the hash and record
-  checks for it, and fork-choice and storage code special-case it.
-  *Fix:* encode a trusted base header separately from a block. Preserve the pinned installation and restart checks from 3.4 when changing the representation. Phase 5.3 supplies the authenticated network source.
+- [x] **3.5 · High · Separate authenticated checkpoint headers from block bodies.**
+  [AuthenticatedCheckpointHeader](../include/core/AuthenticatedCheckpointHeader.hpp)
+  holds the original header and its verified checkpoint evidence. The
+  [local installer](../src/node/AuthenticatedReplayBase.cpp) recomputes the
+  block ID, verifies the independent pin, certificate, validator window and
+  full state, then saves the canonical header separately. Restart checks the
+  same proof even when a newer tip cache exists. The manifest binds the exact
+  certificate because its vote timestamps determine BFT time.
+
+  [Blockchain](../src/core/Blockchain.cpp) counts and enumerates only real
+  bodies. The first successor must extend the authenticated parent and carry
+  both protocol commitments. Storage rejects the obsolete frame type.
+  [Fork choice](../src/consensus/ForkChoice.cpp) checks finality and conflicting
+  pins even when the retained range is empty.
+
+  - [Local installation and restart](../tests/node/history/AuthenticatedHeightTests.cpp)
+    cover modified headers, votes, state, receipts, missing files, catch-up
+    and an epoch transition.
+  - [Consensus and RPC](../tests/node/SnapshotHeightConsumerTests.cpp) cover
+    an alternate valid certificate, finalization and queries at the boundary.
+  - [Storage](../tests/storage/PersistentChainStoreTests.cpp) checks both
+    opening modes. [Manifest-only import](../tests/node/FastSyncImportTests.cpp)
+    rejects activation without changing the live state or sync cursor.
+
+  [Operator instructions](development/sync-pruning-snapshots.md#installing-an-authenticated-base)
+  explain how to reinstall older checkpoint directories. Authenticated
+  snapshot retrieval over the network remains open in 5.3.
 
 - [ ] **3.6 · Critical · Finalized state is published across multiple durability boundaries.**
   [FinalizedBlockStore](../src/node/FinalizedBlockStore.cpp) uses a journal
@@ -1142,7 +1163,10 @@ phase gate. Each unresolved contradiction below blocks that gate.
   The V1 verifier checks pages against a fully replayed local history. It
   cannot bootstrap a node from a checkpoint. The following finding applies
   to the development network.
-  `FastSyncSnapshotVerifier` checks only the genesis id, the chain id, and that the snapshot matches a manifest supplied by the source peer. Nothing checks a quorum certificate for the snapshot height or a validator-set chain from genesis. `PersistentBlockStateSyncApplier::importSnapshot` is called only from tests.
+  `FastSyncSnapshotVerifier` checks consistency against the supplied
+  manifest. This cannot establish finality. Phase 3.5 blocks activation
+  through `PersistentBlockStateSyncApplier::importSnapshot`. The authenticated
+  installer requires local files and an independent pin.
   *Fix:* state sync that verifies a light-client chain of QCs and validator-set
   transitions (or a weak-subjectivity checkpoint) up to the snapshot header,
   then downloads chunked state with proofs against the state root, including

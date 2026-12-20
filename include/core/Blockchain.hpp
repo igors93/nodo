@@ -1,13 +1,13 @@
 #ifndef NODO_CORE_BLOCKCHAIN_HPP
 #define NODO_CORE_BLOCKCHAIN_HPP
 
+#include "core/AuthenticatedCheckpointHeader.hpp"
 #include "core/Block.hpp"
 #include "core/BlockBackingStore.hpp"
 #include "utils/BoundedLruCache.hpp"
 #include "utils/PersistentMap.hpp"
 #include "utils/PersistentVector.hpp"
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -49,13 +49,10 @@ public:
   void addGenesisBlock(const Block &block);
   void addBlock(const Block &block);
 
-  // Jump the chain directly to a fast-sync boundary without historical blocks.
-  void resetFromSnapshot(std::uint64_t height, const crypto::Hash256 &hash,
-                         const crypto::Hash256 &stateRoot,
-                         std::int64_t timestamp = 1);
+  // A checkpoint is an authenticated parent and carries no block body.
+  static Blockchain fromCheckpoint(const AuthenticatedCheckpointHeader &header);
+  const AuthenticatedCheckpointHeader *checkpointHeader() const;
   std::shared_ptr<const node::AuthenticatedReplayBase> replayBase() const;
-  // Available only when the boundary was bound to a verified checkpoint.
-  std::optional<crypto::Hash256> snapshotPreviousHash() const;
 
   // Attach a persistent disk backing store and bounded LRU caches. Any blocks
   // already held in memory become uncommitted overlay entries until
@@ -65,14 +62,14 @@ public:
       std::size_t maxCachedBlocks = DEFAULT_BLOCK_CACHE_CAPACITY,
       std::size_t maxCachedHashes = DEFAULT_HASH_CACHE_CAPACITY);
 
-  // Read the base, its first successor for checkpoints, and the tip pair.
-  // The caller must authenticate the snapshot before binding replay.
+  // Verify the first retained body and the tip pair. A suffix without
+  // genesis must be opened with its independently authenticated header.
   static std::optional<Blockchain> openFromBackingStore(
       std::shared_ptr<BlockBackingStore> backingStore,
       std::uint64_t tipHeight,
       std::size_t maxCachedBlocks = DEFAULT_BLOCK_CACHE_CAPACITY,
       std::size_t maxCachedHashes = DEFAULT_HASH_CACHE_CAPACITY,
-      std::uint64_t baseHeight = 0);
+      std::optional<AuthenticatedCheckpointHeader> checkpoint = std::nullopt);
 
   // Durably write all uncommitted overlay blocks into the attached backing
   // store and release them from the overlay into the bounded LRU cache.
@@ -81,7 +78,12 @@ public:
   bool isDiskBacked() const;
   std::shared_ptr<BlockBackingStore> backingStore() const;
   std::uint64_t baseHeight() const;
+  const crypto::Hash256 &baseHash() const;
   bool hasSnapshotBase() const;
+  bool tipIsCheckpoint() const;
+  const crypto::Hash256 &tipHash() const;
+  std::int64_t tipTimestamp() const;
+  std::optional<crypto::Hash256> tipStateRoot() const;
   std::optional<std::uint64_t> firstAvailableBlockHeight() const;
   bool isBlockAvailable(std::uint64_t height) const;
   std::uint64_t tipHeight() const;
@@ -94,28 +96,24 @@ public:
   std::size_t inMemoryBlockCount() const;
   BlockCache::Stats blockCacheStats() const;
 
+  // A checkpoint-only chain has a tip even though it has zero bodies.
   bool empty() const;
-  // Number of entries, including the base. Use nextHeight() for production.
   std::size_t size() const;
 
-  const Block &baseBlock() const;
-  // Throws if the local history starts at a checkpoint.
+  // These accessors throw if the requested body is unavailable.
   const Block &genesisBlock() const;
   const Block &latestBlock() const;
-  // Zero-based sequence relative to baseHeight(). Captures the current
-  // version without pinning the historical contents of a disk-backed chain.
+  // Zero-based sequence of retained bodies in the captured version.
   Blocks blocks() const;
 
-  // Stream entries (including a typed checkpoint) from startHeight clamped
-  // to baseHeight. Stop early when visitor returns false.
+  // Visit available bodies beginning at startHeight or the first retained
+  // height, whichever is greater. Stop when the visitor returns false.
   bool forEachBlock(const std::function<bool(const Block &)> &visitor,
                     std::uint64_t startHeight = 0) const;
 
-  // Identity queries also resolve the checkpoint.
+  // Only the identity query resolves the checkpoint at the base height.
   std::optional<crypto::Hash256> hashAtHeight(std::uint64_t height) const;
   std::optional<Block> blockByHash(const crypto::Hash256 &hash) const;
-
-  // Body lookups exclude a checkpoint whose original block is unavailable.
   std::optional<Block> blockBodyByHash(const crypto::Hash256 &hash) const;
   std::optional<Block> blockByHeight(std::uint64_t height) const;
 
@@ -141,12 +139,6 @@ public:
   std::string serialize() const;
 
 private:
-  // The verifier checks height, hash, timestamp, state root and network
-  // before associating its authenticated state with this specific boundary.
-  friend class node::AuthenticatedReplayBase;
-  void bindReplayBase(std::shared_ptr<const node::AuthenticatedReplayBase> base,
-                      const crypto::Hash256 &previousHash);
-
   using BlockPtr = std::shared_ptr<const Block>;
   using HashCache = utils::BoundedLruCache<crypto::Hash256, std::uint64_t>;
 
@@ -155,36 +147,26 @@ private:
   utils::PersistentVector<BlockPtr> m_blocks;
   utils::PersistentMap<crypto::Hash256, std::size_t> m_blockIndicesByHash;
 
-  // Anchor, parent and tip stay available even with a zero-size cache.
-  BlockPtr m_baseBlock;
-  std::shared_ptr<const node::AuthenticatedReplayBase> m_replayBase;
-  std::optional<crypto::Hash256> m_snapshotPreviousHash;
+  std::shared_ptr<const AuthenticatedCheckpointHeader> m_checkpoint;
+  // Pin the first body, parent and tip even with a zero-size cache.
+  BlockPtr m_firstBlock;
   BlockPtr m_previousBlock;
   BlockPtr m_latestBlock;
-  std::uint64_t m_baseHeight = 0;
   std::uint64_t m_blockCount = 0;
 
   std::shared_ptr<BlockBackingStore> m_backingStore;
   std::shared_ptr<BlockCache> m_blockCache;
   std::shared_ptr<HashCache> m_hashCache;
-  // A committed snapshot reset replaces the store contents. Copies from
-  // the previous generation must fail rather than mix two histories.
-  std::shared_ptr<std::atomic_bool> m_storeCurrent;
-  bool m_snapshotResetPending = false;
-
   void appendChecked(const Block &block);
-  void requireCurrentStore() const;
   bool isPending(std::uint64_t height) const;
   BlockPtr readBlock(std::uint64_t height, bool audit) const;
 
   bool isValidGenesisBlock(const Block &block) const;
 
-  // requireProtocolCommitmentsForCurrentBlock: when false, validates the
-  // current block structurally only (no canonical-root check). Used by
-  // canAppendBlock so that StructuralOnly candidates are not rejected.
-  bool
-  isValidNextBlock(const Block &previousBlock, const Block &currentBlock,
-                   bool requireProtocolCommitmentsForCurrentBlock = true) const;
+  bool isFirstBodyValid(const Block &block) const;
+  bool isValidNextBlock(const Block &previous, const Block &current,
+                        bool requireProtocolCommitments) const;
+  const Block &firstBlock() const;
 };
 
 class Blockchain::Blocks {
@@ -214,8 +196,8 @@ public:
   };
 
   std::size_t size() const { return m_chain->size(); }
-  bool empty() const { return m_chain->empty(); }
-  const Block &front() const { return m_chain->baseBlock(); }
+  bool empty() const { return size() == 0; }
+  const Block &front() const { return m_chain->firstBlock(); }
   const Block &back() const { return m_chain->latestBlock(); }
   Block at(std::size_t index) const { return *const_iterator(m_chain, index); }
   Block operator[](std::size_t index) const { return at(index); }

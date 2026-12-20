@@ -76,7 +76,8 @@ remain. Never use `init` to repair a damaged directory.
 | `keys/key_<id>.nodo`, `keys/index.nodo` | Local key files and index created separately from initialization. |
 | `mempool/tx_<id>.nodo` | Persisted pending transactions. |
 | `blocks/block_<height>.nodo` | Finalized artifacts after the base, including the block, QC, finality record and execution data. The base has no artifact file. |
-| `bootstrap/<checkpoint-id>/history/` | Original checkpoint and full snapshot for the independently pinned height. The manifest selects this proof and records its local acceptance time. |
+| `bootstrap/<checkpoint-id>/header.nodo` | Canonical block header at the pinned height, stored separately from every block body. |
+| `bootstrap/<checkpoint-id>/history/` | Original checkpoint with its PRECOMMIT quorum certificate and full snapshot. The manifest records the local acceptance time and the hash of the exact checkpoint proof. |
 | `blocks/store/` or `bootstrap/<checkpoint-id>/store/` | Disk indices and records for blocks by height and hash, finalization, validator changes, state roots, supply deltas, and crash-safe A/B authenticated tip protocol state (`tipstate.a` / `tipstate.b`). |
 | `blocks/store/indices.clean` | Local metadata for reopening dense, synchronized indices. A missing or stale marker triggers a full index scan. |
 | `history.write.lock` | A persistent file used for an exclusive OS lock during initialization, recovery, replay or publication. The OS releases ownership when the process exits. Leave the file in place. |
@@ -160,11 +161,19 @@ artifact file SHA-256), and applies only incremental blocks if the persisted
 state lags the manifest. Corrupt or tampered persisted tip state or tip
 artifacts fail closed.
 
-For an installation pinned at height **B**, the loader first revalidates
-the checkpoint, its QC, the frozen validator window and the full snapshot.
-The base row at **B** identifies the parent of the first available block.
-Bodies, finality records and supply deltas start at **B + 1**. State roots
-include **B**. Validator sets retain their own evidence window through the
+For a checkpoint at height **B**, the loader decodes the canonical header
+and recomputes the block ID from its height, parent, timestamp, record count
+and commitments to records, state and receipts. It checks that ID against
+the pinned checkpoint and verifies the PRECOMMIT votes, the frozen validator
+window and the full snapshot. The checkpoint ID allows different signing
+subsets. The local `checkpointProofHash` binds the exact certificate because
+its vote timestamps determine the next BFT time.
+
+The [authenticated header](../../include/core/AuthenticatedCheckpointHeader.hpp)
+supplies the parent of **B + 1**. At **B** an identity lookup returns the block
+hash, while a body lookup by height or hash returns no result. A new installation
+has zero block rows. Bodies, finality records and supply deltas start at **B + 1**.
+State roots include **B**. Validator sets retain their own evidence window through the
 next voting height. A tip cache at **S** may lag the manifest at **T**.
 The loader opens each index at its original lower bound and applies only
 **S + 1** through **T**. The retained body count is **T - B**.

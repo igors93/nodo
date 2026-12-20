@@ -3,7 +3,9 @@
 #include "consensus/BftTime.hpp"
 #include "consensus/ForkChoice.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
+#include "crypto/Signer.hpp"
 #include "node/AuthenticatedReplayBase.hpp"
+#include "storage/AtomicFile.hpp"
 #include "node/FinalizedArtifactGossipAdmission.hpp"
 #include "node/FinalizedBlockRecordStore.hpp"
 #include "node/LightClientService.hpp"
@@ -11,6 +13,7 @@
 #include "node/NodeRpcServer.hpp"
 #include "node/RuntimeStateLoader.hpp"
 #include "node/SyncRecoveryPolicy.hpp"
+#include "node/consensus/ConsensusHeight.hpp"
 #include "node/history/HistoryStore.hpp"
 #include "p2p/LocalNodeSync.hpp"
 
@@ -66,16 +69,16 @@ void checkRpc(NodeRuntime &runtime, const NodeDataDirectoryConfig &directory,
   const auto status = request(port, "/status");
   require(status.at("baseHeight") == kBase && status.at("snapshotBase") == true &&
               status.at("authenticatedCheckpointHeight") == kBase &&
-              status.at("baseHash") == chain.baseBlock().hash().toHex() &&
+              status.at("baseHash") == chain.baseHash().toHex() &&
               status.at("height") == chain.tipHeight() &&
               status.at("finalizedHeight") == chain.tipHeight() &&
-              status.at("finalizedHash") == chain.latestBlock().hash().toHex(),
+              status.at("finalizedHash") == chain.tipHash().toHex(),
           "RPC must distinguish the fast-sync checkpoint from the finalized tip");
   const Json query{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "nodo_getCheckpoint"},
                    {"params", {{"height", kBase}}}};
   const auto pinned = request(port, "/rpc", query.dump()).at("result");
   require(pinned.at("checkpoint").at("height") == kBase &&
-              pinned.at("checkpoint").at("blockHash") == chain.baseBlock().hash().toHex() &&
+              pinned.at("checkpoint").at("blockHash") == chain.baseHash().toHex() &&
               pinned.at("snapshotAvailable") == true,
           "RPC must expose the pinned proof separately from available bodies");
   const auto byHash = [&](const crypto::Hash256 &hash) {
@@ -86,14 +89,14 @@ void checkRpc(NodeRuntime &runtime, const NodeDataDirectoryConfig &directory,
   require(request(port, "/block/0").contains("error") &&
               request(port, "/block/1").contains("error") &&
               request(port, "/block/8").contains("error") &&
-              byHash(chain.baseBlock().hash()).contains("error"),
+              byHash(chain.baseHash()).contains("error"),
           "RPC must never return a checkpoint placeholder or substitute a local offset");
   const auto first = status.at("firstAvailableBlockHeight");
   const auto block = request(port, "/block/9");
   if (hasSuccessor) {
     require(first == kNext && block.at("height") == kNext &&
-                block.at("hash") == chain.latestBlock().hash().toHex() &&
-                byHash(chain.latestBlock().hash()) == block,
+                block.at("hash") == chain.tipHash().toHex() &&
+                byHash(chain.tipHash()) == block,
             "RPC must locate the first available body by its real height and hash");
   } else {
     require(first.is_null() && block.contains("error"), "No bodies available at install");
@@ -157,15 +160,27 @@ void testConsumers() {
   const crypto::Bls12381SignatureProvider provider;
   const auto full = RuntimeStateLoader::loadFromDataDirectory(source.directory(), genesis, peer);
   require(full.loaded(), full.reason());
+  const auto header = source.artifact(kBase).block().header();
   AuthenticatedReplayBase::Ptr base;
   {
     auto runtime = AuthenticatedReplayBase::install(target.directory(), config, pin,
-                                                   checkpoint, snapshot, now);
-    base = runtime.blockchain().replayBase();
+                                                   checkpoint, snapshot, now, header);
+    const auto &chain = runtime.blockchain();
+    const auto &registry = runtime.finalizationRegistry();
+    base = chain.replayBase();
+    require(!chain.empty() && chain.size() == 0 && chain.tipIsCheckpoint() &&
+                chain.checkpointHeader() && chain.checkpointHeader()->blockHeader() == header &&
+                chain.checkpointHeader()->quorumCertificate().encode() ==
+                    checkpoint.quorumCertificate().encode() &&
+                registry.size() == 0 && registry.hasFinalizedHeight(kBase) &&
+                registry.isFinalizedBlock(kBase, header.blockId()) &&
+                !registry.findRecordForHeight(kBase) &&
+                !registry.canRegister(source.artifact(kBase).finalizedRecord()),
+            "The authenticated parent must not fabricate or accept a local finality record");
     checkRpc(runtime, target.directory(), false);
     const auto summary = ForkChoicePolicy::summarizeChain(runtime.blockchain(),
                                                          runtime.finalizationRegistry());
-    require(summary.isValid() && summary.baseHeight() == kBase &&
+    require(summary.isValid() && summary.chainSize() == 0 && summary.baseHeight() == kBase &&
                 summary.finalizedHeight() == kBase && !summary.hasFinalizedCheckpoint() &&
                 summary.finalizedHash() == checkpoint.fields().blockHash &&
                 p2p::LocalNodeSynchronizer::firstSafeRequestHeight(summary) == kNext,
@@ -176,9 +191,47 @@ void testConsumers() {
           &runtime.validatorSetHistory(), policy, provider);
     };
     const auto expected = time(full.runtime().blockchain().latestBlock());
-    require(expected && time(runtime.blockchain()) == expected &&
-                !time(runtime.blockchain().baseBlock()),
-            "BFT time must require authenticated parent metadata at the boundary");
+    const auto storedTime = [&](const consensus::QuorumCertificate *certificate) {
+      return consensus::BftTime::expectedChildTime(
+          chain, network.targetBlockTimeSeconds(), certificate,
+          &runtime.validatorSetHistory(), policy, provider);
+    };
+    const auto previous = source.artifact(kBase - 1);
+    const consensus::QuorumCertificate malformed;
+    require(expected && time(chain) == expected && storedTime(nullptr) == expected &&
+                !storedTime(&previous.quorumCertificate()) && !storedTime(&malformed),
+            "BFT time must use the authenticated header and its exact parent certificate");
+
+    const auto key = crypto::KeyPair::createDeterministicBls12381KeyPair(
+        "nodo-localnet-validator-seed");
+    const auto round = checkpoint.quorumCertificate().round() + 1;
+    const auto vote = crypto::Signer(key, provider).signValidatorVote(
+        kBase, header.blockId(), header.parentId, round,
+        consensus::ValidatorVoteDecision::PRECOMMIT, now);
+    const auto alternate = consensus::QuorumCertificateBuilder::buildFromVotes(
+        kBase, header.blockId(), header.parentId, round, {vote},
+        runtime.validatorSetHistory().setAt(kBase), policy, provider);
+    require(alternate.certified(), alternate.reason());
+    const FinalizedStateCheckpoint samePin(checkpoint.fields(), alternate.certificate());
+    const auto other = AuthenticatedReplayBase::verify(
+        genesis, pin, samePin, snapshot, now, header);
+    require(!storedTime(&alternate.certificate()) &&
+                !registry.matchesBase(core::Blockchain::fromCheckpoint(other->header())),
+            "A valid alternate QC must not silently replace the local finality proof");
+    const HistoryStore proof(NodeDataDirectoryConfig(
+        target.directory().checkpointDirectoryPath(pin.checkpointId)));
+    const auto path = proof.checkpointPath(kBase);
+    const auto original = storage::AtomicFile::readTextFile(path);
+    const auto changed = samePin.encode();
+    storage::AtomicFile::writeTextFile(path, std::string(changed.begin(), changed.end()));
+    for (const bool fullReplay : {false, true}) {
+      const auto reloaded = RuntimeStateLoader::loadFromDataDirectory(
+          target.directory(), genesis, peer, fullReplay);
+      require(!reloaded.loaded() &&
+                  reloaded.reason().find("differs from the installed proof") != std::string::npos,
+              "restart changed the locally accepted certificate: " + reloaded.reason());
+    }
+    storage::AtomicFile::writeTextFile(path, original);
   }
 
   produceThroughDaemon(target, peer, now + 1);
@@ -223,13 +276,29 @@ void testConsumers() {
       batch, "peer-b", localCheckpoint, partial.blockchain());
   require(successor.accepted() && successor.firstNewItemIndex() == 0,
           "The successor batch must resume at its first item: " + successor.reason());
-  core::Blockchain untrusted;
-  untrusted.resetFromSnapshot(kBase, checkpoint.fields().blockHash,
-                              checkpoint.fields().stateRoot, checkpoint.fields().blockTimestamp);
-  require(!ForkChoicePolicy::summarizeChain(untrusted, partial.finalizationRegistry()).isValid() &&
-              SyncRecoveryPolicy::evaluateResponseBatch(
-                  batch, "peer-b", localCheckpoint, untrusted).rejected(),
-          "A bare placeholder cannot establish finality for fork choice or sync");
+  const PersistentSyncCheckpoint wrongState(
+      PersistentSyncCheckpoint::SCHEMA_VERSION, kBase, checkpoint.fields().blockHash,
+      crypto::sha256("unrelated state"), PersistentSyncStatus::COMPLETE, peer.peerId(), now);
+  require(SyncRecoveryPolicy::evaluateResponseBatch(
+              batch, "peer-b", wrongState, partial.blockchain()).rejected(),
+          "Sync must reject a local checkpoint with a conflicting state root");
+
+  // Two independent pins may authenticate the same block but differ on
+  // archive commitments. Mixing their chains and finality must fail closed.
+  auto otherFields = checkpoint.fields();
+  otherFields.archiveIndexRoot = crypto::sha256("different archive");
+  const FinalizedStateCheckpoint otherPin(otherFields, checkpoint.quorumCertificate());
+  auto unrelated = AuthenticatedReplayBase::verify(
+      genesis, {kBase, otherPin.checkpointId()}, otherPin, snapshot, now, header)->start(config);
+  require(!ForkChoicePolicy::summarizeChain(
+              partial.blockchain(), unrelated.finalizationRegistry()).isValid() &&
+              ForkChoicePolicy::chooseBestChain(
+                  partial.blockchain(), partial.finalizationRegistry(),
+                  unrelated.blockchain(), unrelated.finalizationRegistry()).rejected(),
+          "A pin mismatch must reject both mixed registries and conflicting candidates");
+  unrelated.mutableFinalizationRegistry() = partial.finalizationRegistry();
+  require(!consensus::isActiveConsensusHeight(unrelated, kNext),
+          "A registry from a different pin must not authorize the next round");
   partial.mutableBlockchain().addBlock(tip);
   const auto status = ChainStatusMessage::fromRuntime(partial);
   require(status.isValid() && status.latestHeight() == kNext &&

@@ -35,7 +35,7 @@ ChainStatusMessage ChainStatusMessage::fromRuntime(const NodeRuntime& runtime) {
     const auto& network = runtime.config().genesisConfig().networkParameters();
     return ChainStatusMessage(network.networkName(), network.chainId(),
                               runtime.config().localPeer().protocolVersion(),
-                              chain.tipHeight(), chain.latestBlock().hash(),
+                              chain.tipHeight(), chain.tipHash(),
                               height, *hash);
 }
 

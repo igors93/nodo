@@ -1199,12 +1199,12 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
         "Finalized sync batch timestamp is too far in the future.",
         std::nullopt);
   }
-  if (runtime.blockchain().latestBlock().index() !=
+  if (runtime.blockchain().tipHeight() !=
           checkpoint.finalizedHeight() ||
-      runtime.blockchain().latestBlock().hash() !=
+      runtime.blockchain().tipHash() !=
           checkpoint.finalizedBlockHash() ||
-      (runtime.blockchain().latestBlock().stateRoot() &&
-       runtime.blockchain().latestBlock().stateRoot() != checkpoint.finalizedStateRoot())) {
+      (runtime.blockchain().tipStateRoot() &&
+       runtime.blockchain().tipStateRoot() != checkpoint.finalizedStateRoot())) {
     return PersistentSyncApplyResult(
         PersistentSyncApplyStatus::REJECTED,
         "Sync checkpoint does not match the local canonical tip.",
@@ -1407,157 +1407,15 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
 }
 
 PersistentSyncApplyResult PersistentBlockStateSyncApplier::importSnapshot(
-    const PersistentSyncCheckpoint &checkpoint,
-    const PersistentSnapshotSyncManifest &manifest, NodeRuntime &runtime,
-    const NodeDataDirectoryConfig &directoryConfig,
-    PersistentSyncCheckpointStore *checkpointStore, std::int64_t now) {
-  if (!checkpoint.isValid()) {
-    return PersistentSyncApplyResult(
-        PersistentSyncApplyStatus::REJECTED,
-        "Cannot import snapshot from an invalid local checkpoint.",
-        std::nullopt);
-  }
-  if (!manifest.isValid()) {
-    return PersistentSyncApplyResult(
-        PersistentSyncApplyStatus::REJECTED,
-        "Cannot import snapshot from an invalid snapshot manifest.",
-        std::nullopt);
-  }
-  if (!runtime.isValid() || !directoryConfig.isValid()) {
-    return PersistentSyncApplyResult(
-        PersistentSyncApplyStatus::REJECTED,
-        "Cannot import snapshot into an invalid runtime or data directory.",
-        std::nullopt);
-  }
-  if (manifest.snapshotHeight() <= checkpoint.finalizedHeight()) {
-    return PersistentSyncApplyResult(
-        PersistentSyncApplyStatus::REJECTED,
-        "Snapshot height is not ahead of the local checkpoint.", std::nullopt);
-  }
-  if (runtime.blockchain().latestBlock().index() !=
-          checkpoint.finalizedHeight() ||
-      runtime.blockchain().latestBlock().hash() !=
-          checkpoint.finalizedBlockHash()) {
-    return PersistentSyncApplyResult(
-        PersistentSyncApplyStatus::REJECTED,
-        "Snapshot checkpoint does not match the local canonical tip.",
-        std::nullopt);
-  }
-  // A snapshot carries economic state, not an authenticated proof of the
-  // validator set selected at an intervening epoch boundary. Reuse the
-  // locally verified set only while the next consensus height stays in the
-  // same epoch; crossing a boundary requires a verified transition path.
-  if (runtime.blockchain().replayBase()) {
-    return PersistentSyncApplyResult(
-        PersistentSyncApplyStatus::REJECTED,
-        "An unpinned snapshot cannot replace the authenticated history base.",
-        std::nullopt);
-  }
-  const std::uint64_t checkpointNextHeight = runtime.blockchain().nextHeight();
-  if (manifest.snapshotHeight() ==
-          std::numeric_limits<std::uint64_t>::max() ||
-      !runtime.validatorSetHistory().hasSet(checkpointNextHeight) ||
-      (checkpointNextHeight - 1) / NODO_VALIDATOR_EPOCH_BLOCKS !=
-          manifest.snapshotHeight() / NODO_VALIDATOR_EPOCH_BLOCKS) {
-    return PersistentSyncApplyResult(
-        PersistentSyncApplyStatus::REJECTED,
-        "Snapshot crosses an unverified validator-set boundary.",
-        std::nullopt);
-  }
-
-  const FastSyncSnapshotStore snapshotStore(
-      directoryConfig.runtimeDirectoryPath() / "fast_sync_snapshots");
-  const std::optional<FastSyncSnapshot> snapshot =
-      snapshotStore.load(manifest.snapshotHeight());
-  if (!snapshot.has_value()) {
-    return PersistentSyncApplyResult(PersistentSyncApplyStatus::REJECTED,
-                                     "Snapshot payload is not available "
-                                     "locally for the advertised manifest.",
-                                     std::nullopt);
-  }
-
-  const FastSyncSnapshotImportResult verification =
-      FastSyncSnapshotService::verifyAndCheckpoint(
-          *snapshot, runtime.config().genesisConfig(), manifest, nullptr, now);
-  if (!verification.imported()) {
-    return PersistentSyncApplyResult(PersistentSyncApplyStatus::REJECTED,
-                                     verification.reason(), std::nullopt);
-  }
-
-  std::optional<storage::HistoryWriteLock> historyLock;
-  NodeRuntime staged = runtime;
-  try {
-    historyLock.emplace(directoryConfig.rootPath());
-    FinalizedBlockStore::recoverInterruptedCommit(directoryConfig);
-    const auto current = NodeDataDirectory::loadManifest(directoryConfig);
-    if (!current.loaded() ||
-        current.manifest().latestBlockHeight() != checkpoint.finalizedHeight() ||
-        current.manifest().latestBlockHash() != checkpoint.finalizedBlockHash()) {
-      throw std::runtime_error("Snapshot checkpoint does not match the published tip.");
-    }
-    ProtocolReplayState tip;
-    tip.accounts = snapshot->accountStateView();
-    tip.execution = ProtocolExecutionStateParser::parse(snapshot->protocolDomains());
-
-    core::ValidatorSetHistory validatorSetHistory;
-    if (!validatorSetHistory.recordSet(snapshot->blockHeight() + 1,
-                                      runtime.validatorSetHistory().setAt(checkpointNextHeight))) {
-      throw std::logic_error("Unable to retain the verified validator set.");
-    }
-    ProtocolStateTransition::applyReplayDomainsToRuntime(staged, tip);
-    staged.mutableSupplyState() = RuntimeSupplyState(tip.execution.supply, snapshot->blockHeight());
-    staged.mutableValidatorSetHistory() = std::move(validatorSetHistory);
-    // Create a new logical window before attaching it. Clearing a shared store
-    // would invalidate the live runtime and other readers before publication.
-    staged.mutableFinalizationRegistry().resetFromSnapshot(snapshot->blockHeight());
-    staged.mutableStatePruner() = core::StatePruner{};
-    staged.mutableStatePruner().recordStateRoot(snapshot->blockHeight(), snapshot->stateRoot());
-    staged.mutableBlockchain() = core::Blockchain{};
-    staged.mutableBlockchain().resetFromSnapshot(
-        snapshot->blockHeight(), snapshot->blockHash(), snapshot->stateRoot());
-    staged.setCachedAccountStateAtTip(tip.accounts);
-
-    const std::string proposer = consensus::ProposerSchedule::selectProposer(
-        staged.validatorSetHistory().setAt(snapshot->blockHeight() + 1),
-        runtime.config().genesisConfig().networkParameters().chainId(),
-        snapshot->blockHeight() + 1, 1);
-    staged.mutableConsensusRoundManager().advanceToHeight(
-        snapshot->blockHeight() + 1, 1, proposer, now,
-        runtime.config()
-            .genesisConfig()
-            .networkParameters()
-            .targetBlockTimeSeconds());
-  } catch (const std::exception &error) {
-    return PersistentSyncApplyResult(PersistentSyncApplyStatus::REJECTED,
-                                     error.what(), std::nullopt);
-  }
-  const auto manifestWrite =
-      NodeDataDirectory::publishStagedRuntime(directoryConfig, staged, now);
-  if (!manifestWrite.loaded()) {
-    return PersistentSyncApplyResult(
-        PersistentSyncApplyStatus::REJECTED,
-        "Failed to write snapshot manifest: " + manifestWrite.reason(),
-        std::nullopt);
-  }
-
-  runtime = std::move(staged);
-
-  if (checkpointStore != nullptr) {
-    const PersistentSyncCheckpointWriteResult write =
-        checkpointStore->save(*verification.checkpoint());
-    if (!write.isSaved()) {
-      return PersistentSyncApplyResult(
-          PersistentSyncApplyStatus::APPLIED,
-          "Committed snapshot requires checkpoint retry: " +
-              write.reason(),
-          verification.checkpoint());
-    }
-  }
-
+    const PersistentSyncCheckpoint &, const PersistentSnapshotSyncManifest &,
+    NodeRuntime &, const NodeDataDirectoryConfig &,
+    PersistentSyncCheckpointStore *, std::int64_t) {
+  // A legacy manifest cannot prove the header, QC or historical set.
+  // Keep this entry point fail-closed for callers built against the old API.
   return PersistentSyncApplyResult(
-      PersistentSyncApplyStatus::APPLIED,
-      "Fast-sync snapshot was verified against its manifest and checkpointed.",
-      verification.checkpoint());
+      PersistentSyncApplyStatus::REJECTED,
+      "Snapshot installation requires an independently pinned local checkpoint.",
+      std::nullopt);
 }
 
 std::vector<unsigned char> PersistentBlockStateSyncCodec::encodeCheckpoint(

@@ -1,9 +1,6 @@
 #include "storage/PersistentChainStore.hpp"
 #include "FileReplacement.hpp"
 
-#include "serialization/CanonicalReader.hpp"
-#include "serialization/CanonicalWriter.hpp"
-
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -63,7 +60,6 @@ constexpr char kTipStateMagic[8] = {'N', 'T', 'I', 'P', 'S', 'T', '0', '1'};
 constexpr std::size_t kTipStateHeaderSize = 64; // magic(8)+ver(4)+res(4)+height(8)+size(4)+res2(4)+sha256(32)
 
 constexpr std::uint32_t kBlockKindCanonical = 1;
-constexpr std::uint32_t kBlockKindSnapshotBase = 2;
 
 constexpr std::size_t kBlockFrameHeaderSize = 56;  // magic(4)+kind(4)+height(8)+size(4)+reserved(4)+sha256(32)
 constexpr std::size_t kCommonFrameHeaderSize = 48; // magic(4)+height(8)+size(4)+sha256(32)
@@ -133,7 +129,9 @@ crypto::Hash256 readHashBytes(const std::uint8_t *src) {
 
 Marker indexMarker(const std::filesystem::path &directory, std::uint64_t gcd) {
   Marker bytes{};
-  writeMagicHeader(bytes.data(), "NODCLEAN");
+  // Old clean markers allowed snapshot placeholders among the block frames.
+  // Require a single full index scan before reusing existing canonical tables.
+  writeMagicHeader(bytes.data(), "NODCLN02");
   putU64LE(bytes.data() + 16, gcd);
   auto *stamp = bytes.data() + kStampStart;
   for (const auto *name : kTableFiles) {
@@ -150,29 +148,6 @@ Marker indexMarker(const std::filesystem::path &directory, std::uint64_t gcd) {
       reinterpret_cast<const char *>(bytes.data()), kMarkerBody));
   std::memcpy(bytes.data() + kMarkerBody, hash.data(), crypto::Hash256::SIZE);
   return bytes;
-}
-
-std::string encodeSnapshotBaseBlock(const core::Block &block) {
-  if (!block.stateRoot().has_value()) {
-    throw std::invalid_argument("Snapshot base block has no state root.");
-  }
-  serialization::CanonicalWriter writer;
-  writer.writeUInt64(block.index());
-  writer.writeHash(block.hash());
-  writer.writeHash(*block.stateRoot());
-  writer.writeInt64(block.timestamp());
-  return writer.byteString();
-}
-
-core::Block decodeSnapshotBaseBlock(std::string_view bytes) {
-  serialization::CanonicalReader reader{std::string(bytes)};
-  const std::uint64_t height = reader.readUInt64();
-  const crypto::Hash256 hash = reader.readHash();
-  const crypto::Hash256 stateRoot = reader.readHash();
-  // Legacy local checkpoints stored only height, hash and state root.
-  const auto timestamp = reader.remaining() == 0 ? 1 : reader.readInt64();
-  reader.requireFullyConsumed();
-  return core::Block::createSnapshotBase(height, hash, stateRoot, timestamp);
 }
 
 } // namespace
@@ -736,9 +711,37 @@ struct HeightRange {
   std::uint64_t end = kDataHeaderSize;
 };
 
-template <std::size_t Width>
-HeightRange scanHeights(auto &index, IndexInfo info, std::uint64_t dataSize,
-                        bool clean = false) {
+crypto::Hash256 readBlockFrameHeader(auto &data, std::uint64_t dataSize,
+                                     std::uint64_t offset, std::uint64_t height,
+                                     std::uint32_t payloadSize) {
+  if (!validFrame(dataSize, offset, kBlockFrameHeaderSize, payloadSize) ||
+      payloadSize > core::Block::MAX_SERIALIZED_BYTES) {
+    throw std::runtime_error("Block data offset or size out of range at height " +
+                             std::to_string(height));
+  }
+  std::array<std::uint8_t, kBlockFrameHeaderSize> header{};
+  data.seek(offset);
+  data.readExact(header.data(), header.size());
+  if (getU32LE(header.data()) != kBlockFrameMagic ||
+      getU32LE(header.data() + 4) != kBlockKindCanonical ||
+      getU64LE(header.data() + 8) != height ||
+      getU32LE(header.data() + 16) != payloadSize ||
+      getU32LE(header.data() + 20) != 0) {
+    throw std::runtime_error("Invalid or non-canonical block frame at height " +
+                             std::to_string(height));
+  }
+  return readHashBytes(header.data() + 24);
+}
+
+template <std::size_t Width, typename File>
+HeightRange scanHeights(File &index, IndexInfo info, bool clean = false,
+                        File *data = nullptr) {
+  if constexpr (Width != kStateRootIndexSlotSize) {
+    if (!data) {
+      throw std::logic_error("Missing data file for height scan.");
+    }
+  }
+  const auto dataSize = data ? data->size() : 0;
   HeightRange result;
   std::array<std::uint8_t, Width> slot{};
   if (clean && (index.size() != kBaseIndexHeaderSize + info.slots * Width ||
@@ -765,7 +768,9 @@ HeightRange scanHeights(auto &index, IndexInfo info, std::uint64_t dataSize,
       const auto bytes = getU32LE(slot.data() + 4);
       constexpr auto header = Width == kBlockIndexSlotSize
                                   ? kBlockFrameHeaderSize : kCommonFrameHeaderSize;
-      if (!validFrame(dataSize, offset, header, bytes)) {
+      if constexpr (Width == kBlockIndexSlotSize) {
+        (void)readBlockFrameHeader(*data, dataSize, offset, info.base + i, bytes);
+      } else if (!validFrame(dataSize, offset, header, bytes)) {
         throw std::runtime_error("Corrupt frame range in " + index.path.string());
       }
       // Entries may have been filled out of height order.
@@ -788,7 +793,7 @@ void trimIndex(auto &index, IndexInfo info, std::size_t width, bool durable) {
 template <std::size_t Width>
 HeightRange restoreTable(auto &index, auto &data, IndexInfo info, bool durable,
                          bool clean) {
-  const auto range = scanHeights<Width>(index, info, data.size(), clean);
+  const auto range = scanHeights<Width>(index, info, clean, &data);
   if (clean) {
     if (range.end != data.size()) {
       throw std::runtime_error("Chain store data tail needs a full scan.");
@@ -940,7 +945,7 @@ void PersistentChainStore::ensureStateRootFilesLocked() {
   const auto info = openIndex(m_stateRootsIdx, m_directory / "stateroots.hidx",
                               "NODOSIDX", kStateRootIndexSlotSize, m_durableSync);
   const auto range = scanHeights<kStateRootIndexSlotSize>(
-      m_stateRootsIdx, info, 0, m_usedCleanOpen);
+      m_stateRootsIdx, info, m_usedCleanOpen);
   trimIndex(m_stateRootsIdx, info, kStateRootIndexSlotSize, m_durableSync);
   m_stateRootsCount = range.count;
   m_stateRootsHighestHeight = range.highest;
@@ -1159,6 +1164,10 @@ PersistentChainStore::findBlockHeightByHashLocked(
         if (!present(byHeight) || readHashBytes(byHeight.data() + 16) != hash) {
           throw std::runtime_error("Block hash and height indexes disagree.");
         }
+        m_blocksData.ensureOpen();
+        (void)readBlockFrameHeader(m_blocksData, m_blocksData.size(),
+                                   getU64LE(byHeight.data() + 8), height,
+                                   getU32LE(byHeight.data() + 4));
         return height;
       }
     }
@@ -1187,26 +1196,8 @@ PersistentChainStore::loadBlockByHeightLocked(std::uint64_t height) const {
   const std::uint64_t dataOffset = getU64LE(slot.data() + 8);
   const crypto::Hash256 expectedBlockHash = readHashBytes(slot.data() + 16);
 
-  if (!validFrame(m_blocksData.size(), dataOffset, kBlockFrameHeaderSize, payloadSize)) {
-    throw std::runtime_error("Block data offset out of range at height " +
-                             std::to_string(height));
-  }
-  std::array<std::uint8_t, kBlockFrameHeaderSize> frameHdr{};
-  m_blocksData.seek(dataOffset);
-  m_blocksData.readExact(frameHdr.data(), frameHdr.size());
-  if (getU32LE(frameHdr.data()) != kBlockFrameMagic) {
-    throw std::runtime_error("Invalid block frame magic at height " +
-                             std::to_string(height));
-  }
-  const std::uint32_t kind = getU32LE(frameHdr.data() + 4);
-  const std::uint64_t frameHeight = getU64LE(frameHdr.data() + 8);
-  const std::uint32_t framePayloadSize = getU32LE(frameHdr.data() + 16);
-  const crypto::Hash256 frameSha256 = readHashBytes(frameHdr.data() + 24);
-  if (frameHeight != height || framePayloadSize != payloadSize || getU32LE(frameHdr.data() + 20)) {
-    throw std::runtime_error("Block frame metadata mismatch at height " +
-                             std::to_string(height));
-  }
-
+  const auto frameSha256 = readBlockFrameHeader(
+      m_blocksData, m_blocksData.size(), dataOffset, height, payloadSize);
   std::string payload(payloadSize, '\0');
   m_blocksData.readExact(payload.data(), payloadSize);
   if (crypto::sha256(payload) != frameSha256) {
@@ -1214,14 +1205,8 @@ PersistentChainStore::loadBlockByHeightLocked(std::uint64_t height) const {
                              std::to_string(height));
   }
 
-  core::Block block =
-      kind == kBlockKindSnapshotBase
-          ? decodeSnapshotBaseBlock(payload)
-          : (kind == kBlockKindCanonical
-                 ? core::Block::decode(payload)
-                 : throw std::runtime_error("Unknown block frame kind."));
-  if (block.index() != height || block.hash() != expectedBlockHash ||
-      (block.isSnapshotBase() && m_blocksBaseHeight != 0 && height != m_blocksBaseHeight)) {
+  core::Block block = core::Block::decode(payload);
+  if (!block.isValid() || block.index() != height || block.hash() != expectedBlockHash) {
     throw std::runtime_error("Decoded block identity mismatch at height " +
                              std::to_string(height));
   }
@@ -1230,24 +1215,17 @@ PersistentChainStore::loadBlockByHeightLocked(std::uint64_t height) const {
 
 void PersistentChainStore::putBlockLocked(const core::Block &block) {
   const std::uint64_t height = block.index();
-  // Legacy local fast-sync can preserve genesis and append a sparse boundary
-  // in the same table. A dedicated checkpoint table has exactly one base.
-  if (block.hash().isZero() || !block.isValid(false) ||
-      (block.isSnapshotBase() && m_blocksBaseHeight != 0 && height != m_blocksBaseHeight)) {
+  if (block.hash().isZero() || !block.isValid()) {
     throw std::invalid_argument("Invalid block for chain store.");
   }
-  const std::uint32_t kind =
-      block.isSnapshotBase() ? kBlockKindSnapshotBase : kBlockKindCanonical;
-  const std::string payload =
-      block.isSnapshotBase() ? encodeSnapshotBaseBlock(block) : block.encode();
-  if (payload.size() > kMaxPayloadBytes) {
+  const std::string payload = block.encode();
+  if (payload.size() > core::Block::MAX_SERIALIZED_BYTES) {
     throw std::invalid_argument("Block exceeds maximum store size.");
   }
   startHeightIndex(m_blocksHeightIdx, height, m_blocksBaseHeight, m_blocksHasBase);
   const auto slotOffset = slotOffsetFor(height - m_blocksBaseHeight, kBlockIndexSlotSize);
   if (const auto prior = loadBlockByHeightLocked(height)) {
-    if (prior->isSnapshotBase() == block.isSnapshotBase() && prior->hash() == block.hash() &&
-        (prior->isSnapshotBase() ? encodeSnapshotBaseBlock(*prior) : prior->encode()) == payload &&
+    if (prior->hash() == block.hash() && prior->encode() == payload &&
         findBlockHeightByHashLocked(block.hash()) == height) {
       return;
     }
@@ -1261,7 +1239,7 @@ void PersistentChainStore::putBlockLocked(const core::Block &block) {
   const std::uint64_t dataOffset = m_blocksData.size();
   std::array<std::uint8_t, kBlockFrameHeaderSize> frameHdr{};
   putU32LE(frameHdr.data(), kBlockFrameMagic);
-  putU32LE(frameHdr.data() + 4, kind);
+  putU32LE(frameHdr.data() + 4, kBlockKindCanonical);
   putU64LE(frameHdr.data() + 8, height);
   putU32LE(frameHdr.data() + 16, static_cast<std::uint32_t>(payload.size()));
   putU32LE(frameHdr.data() + 20, 0);
@@ -1361,7 +1339,7 @@ void PersistentChainStore::truncateBlocksAfterHeight(
     return;
   }
   const IndexInfo retained{m_blocksBaseHeight, height - m_blocksBaseHeight + 1};
-  const auto range = scanHeights<kBlockIndexSlotSize>(m_blocksHeightIdx, retained, m_blocksData.size());
+  const auto range = scanHeights<kBlockIndexSlotSize>(m_blocksHeightIdx, retained, false, &m_blocksData);
   trimIndex(m_blocksHeightIdx, retained, kBlockIndexSlotSize, m_durableSync);
   trimTail(m_blocksData, range.end, m_durableSync);
   m_blocksHighestHeight = range.highest;
@@ -1566,7 +1544,7 @@ void PersistentChainStore::truncateFinalizationRecordsAfterHeight(
     return;
   }
   const IndexInfo retained{m_finalityBaseHeight, height - m_finalityBaseHeight + 1};
-  const auto range = scanHeights<kSimpleIndexSlotSize>(m_finalityIdx, retained, m_finalityData.size());
+  const auto range = scanHeights<kSimpleIndexSlotSize>(m_finalityIdx, retained, false, &m_finalityData);
   trimIndex(m_finalityIdx, retained, kSimpleIndexSlotSize, m_durableSync);
   trimTail(m_finalityData, range.end, m_durableSync);
   m_finalityHighestHeight = range.highest;
@@ -1986,7 +1964,7 @@ void PersistentChainStore::truncateStateRootsAfterHeight(
     return;
   }
   const IndexInfo retained{m_stateRootsBaseHeight, height - m_stateRootsBaseHeight + 1};
-  const auto range = scanHeights<kStateRootIndexSlotSize>(m_stateRootsIdx, retained, 0);
+  const auto range = scanHeights<kStateRootIndexSlotSize>(m_stateRootsIdx, retained);
   trimIndex(m_stateRootsIdx, retained, kStateRootIndexSlotSize, m_durableSync);
   m_stateRootsCount = range.count;
   m_stateRootsHighestHeight = range.highest;
@@ -2176,7 +2154,7 @@ void PersistentChainStore::truncateSupplyDeltasAfterHeight(
     return;
   }
   const IndexInfo retained{m_supplyBaseHeight, height - m_supplyBaseHeight + 1};
-  const auto range = scanHeights<kSimpleIndexSlotSize>(m_supplyIdx, retained, m_supplyData.size());
+  const auto range = scanHeights<kSimpleIndexSlotSize>(m_supplyIdx, retained, false, &m_supplyData);
   trimIndex(m_supplyIdx, retained, kSimpleIndexSlotSize, m_durableSync);
   trimTail(m_supplyData, range.end, m_durableSync);
   m_supplyHighestHeight = range.highest;

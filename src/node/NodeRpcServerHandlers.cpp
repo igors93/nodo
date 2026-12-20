@@ -100,14 +100,14 @@ void writeChainHeights(std::ostream &out, const NodeRuntime &runtime) {
       << (finalizedHash ? jsonString(finalizedHash->toHex()) : "null")
       << ",\"baseHeight\":" << chain.baseHeight()
       << ",\"baseHash\":"
-      << (chain.empty() ? "null" : jsonString(chain.baseBlock().hash().toHex()))
+      << (chain.empty() ? "null" : jsonString(chain.baseHash().toHex()))
       << ",\"snapshotBase\":" << (chain.hasSnapshotBase() ? "true" : "false")
       << ",\"authenticatedCheckpointHeight\":"
       << (chain.replayBase() ? std::to_string(chain.baseHeight()) : "null")
       << ",\"firstAvailableBlockHeight\":"
       << (firstAvailable ? std::to_string(*firstAvailable) : "null")
       << ",\"latestHash\":"
-      << jsonString(chain.empty() ? std::string() : chain.latestBlock().hash().toHex());
+      << jsonString(chain.empty() ? std::string() : chain.tipHash().toHex());
 }
 
 // Expose machine-readable fields independently of the localized detail.
@@ -773,7 +773,7 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
       accountState, m_runtime.mempool(), m_runtime.stakingRegistry(),
       m_runtime.validatorRegistry(), m_runtime.governanceExecutor(),
       m_runtime.blockchain().nextHeight(),
-      m_runtime.blockchain().latestBlock().timestamp());
+      m_runtime.blockchain().tipTimestamp());
 
   const TransactionAdmissionResult validation =
       TransactionAdmissionValidator::validateNetworkSubmission(
@@ -817,10 +817,10 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
     m_eventBus->publish(NodeEventType::TX_ADMITTED,
                         m_runtime.blockchain().empty()
                             ? 0
-                            : m_runtime.blockchain().latestBlock().index(),
+                            : m_runtime.blockchain().tipHeight(),
                         m_runtime.blockchain().empty()
                             ? std::string()
-                            : m_runtime.blockchain().latestBlock().hash().toHex(),
+                            : m_runtime.blockchain().tipHash().toHex(),
                         std::string("{\"txId\":") +
                             jsonString(result.transactionId().has_value()
                                            ? result.transactionId()->toHex()

@@ -1,6 +1,7 @@
 #include "../common/HistoryChainFixture.hpp"
 #include "../common/TestFramework.hpp"
 
+#include "node/FinalizedBlockStore.hpp"
 #include "node/history/HistoryStore.hpp"
 #include "storage/StorageSchemaVersion.hpp"
 #include "../common/HashTestSupport.hpp"
@@ -108,6 +109,16 @@ int main() {
     const std::vector<std::string> install{
         "checkpoint", "install", "--source-dir", chain.path().string(),
         "--trusted-checkpoint", "8:" + id8.toHex(), "--timestamp", now};
+    const auto body = nodo::node::FinalizedBlockStore::blockFilePath(chain.directory(), 8);
+    const auto other = nodo::node::FinalizedBlockStore::blockFilePath(chain.directory(), 9);
+    const auto held = body.string() + ".held";
+    std::filesystem::rename(body, held);
+    run(verifier, install, false);
+    std::filesystem::rename(other, body);
+    run(verifier, install, false);
+    std::filesystem::rename(body, other);
+    std::filesystem::rename(held, body);
+    require(verifier.height() == 0, "missing or mismatched source header changed the target");
     require(contains(run(verifier, install), "at height 8") && verifier.height() == 8,
             "installation must publish only the independently selected base");
     require(contains(run(verifier, {"checkpoint", "status"}), "Latest checkpoint height: 8") &&

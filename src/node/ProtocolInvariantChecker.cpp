@@ -52,7 +52,7 @@ ProtocolInvariantCheckResult checkFinalityWindow(
             return audit.fail("Snapshot base lacks an authenticated replay state.");
         }
         try {
-            base->requireMatch(runtime.config().genesisConfig(), chain.baseBlock());
+            base->requireMatch(runtime.config().genesisConfig(), chain);
         } catch (const std::exception& error) {
             return audit.fail(error.what());
         }
@@ -64,7 +64,7 @@ ProtocolInvariantCheckResult checkFinalityWindow(
         return audit.fail("Supply history and blockchain have different bases.");
     }
     const auto highest = finality.highestFinalizedHeight();
-    if (finality.baseHeight() != chain.baseHeight() || highest < chain.baseHeight()) {
+    if (!finality.matchesBase(chain) || highest < chain.baseHeight()) {
         return audit.fail("Finalization registry and blockchain have different bases.");
     }
     if (highest > chain.tipHeight()) {
@@ -95,7 +95,7 @@ ProtocolInvariantCheckResult checkFinalizedRecordsConnect(
     }
 
     // A checkpoint authenticates the parent hash but has no local body or QC record.
-    auto previousHash = chain.baseBlock().hash();
+    auto previousHash = chain.baseHash();
     for (auto parent = chain.baseHeight(); parent < highestFinalizedHeight; ++parent) {
         const auto height = parent + 1;
         const std::optional<consensus::FinalizedBlockRecord> record =
@@ -202,7 +202,7 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntimeAtTip(
     }
 
     audit.checked();
-    if (chain.latestBlock().hash().isZero()) {
+    if (chain.tipHash().isZero()) {
         return audit.fail("Chain tip hash is unset.");
     }
 
@@ -359,7 +359,7 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntimeImpl(
     }
 
     audit.checked();
-    if (chain.latestBlock().hash().isZero()) {
+    if (chain.tipHash().isZero()) {
         return audit.fail("Chain tip hash is unset.");
     }
 

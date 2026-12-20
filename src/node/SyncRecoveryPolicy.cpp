@@ -212,17 +212,16 @@ SyncBatchDecision SyncRecoveryPolicy::evaluateResponseBatch(
     return SyncBatchDecision::rejected("Local snapshot is not authenticated.");
   }
 
-  const core::Block &localTip = localBlockchain.latestBlock();
-  if (localTip.index() != localCheckpoint.finalizedHeight() ||
-      localTip.hash() != localCheckpoint.finalizedBlockHash() ||
-      (localTip.stateRoot() &&
-       *localTip.stateRoot() != localCheckpoint.finalizedStateRoot())) {
+  if (localBlockchain.tipHeight() != localCheckpoint.finalizedHeight() ||
+      localBlockchain.tipHash() != localCheckpoint.finalizedBlockHash() ||
+      (localBlockchain.tipStateRoot() &&
+       *localBlockchain.tipStateRoot() != localCheckpoint.finalizedStateRoot())) {
     return SyncBatchDecision::rejected(
         "Local persistent sync checkpoint does not match the canonical tip.");
   }
 
-  if (batch.fromHeight() > localTip.index() &&
-      batch.fromHeight() - localTip.index() > 1) {
+  if (batch.fromHeight() > localBlockchain.tipHeight() &&
+      batch.fromHeight() - localBlockchain.tipHeight() > 1) {
     return SyncBatchDecision::rejected(
         "BLOCK_SYNC_RESPONSE starts after the next expected local height.");
   }
@@ -230,7 +229,7 @@ SyncBatchDecision SyncRecoveryPolicy::evaluateResponseBatch(
   std::size_t firstNewItemIndex = 0;
   for (; firstNewItemIndex < batch.items().size(); ++firstNewItemIndex) {
     const PersistentBlockSyncItem &item = batch.items()[firstNewItemIndex];
-    if (item.height() > localTip.index()) {
+    if (item.height() > localBlockchain.tipHeight()) {
       break;
     }
 
@@ -260,7 +259,7 @@ SyncBatchDecision SyncRecoveryPolicy::evaluateResponseBatch(
         "BLOCK_SYNC_RESPONSE first new block is not the next local height.");
   }
 
-  if (firstNew.previousBlockHash() != localTip.hash()) {
+  if (firstNew.previousBlockHash() != localBlockchain.tipHash()) {
     return SyncBatchDecision::rejected(
         "BLOCK_SYNC_RESPONSE first new block does not connect to the local "
         "canonical tip.");

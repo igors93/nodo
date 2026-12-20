@@ -34,11 +34,6 @@ Block::Block(std::uint64_t index, BlockParent parent,
     : m_index(index), m_parent(parent), m_hash(), m_recordsRoot(),
       m_records(std::move(records)), m_timestamp(timestamp),
       m_stateRoot(stateRoot), m_receiptsRoot(receiptsRoot) {
-  if (m_parent.isSnapshotBase()) {
-    throw std::invalid_argument(
-        "Snapshot-base blocks are created only by Block::createSnapshotBase.");
-  }
-
   if (m_records.empty() || m_records.size() > MAX_RECORDS) {
     throw std::invalid_argument(
         "Block must contain at least one LedgerRecord.");
@@ -72,27 +67,11 @@ Block::Block(std::uint64_t index, BlockParent parent,
   }
 }
 
-Block::Block(SnapshotBaseTag, std::uint64_t height, const crypto::Hash256 &hash,
-             const crypto::Hash256 &stateRoot, std::int64_t timestamp)
-    : m_index(height), m_parent(BlockParent::snapshotBase()), m_hash(hash),
-      m_recordsRoot(), m_records(), m_timestamp(timestamp), m_stateRoot(stateRoot),
-      m_receiptsRoot(std::nullopt) {}
-
 Block Block::createGenesisBlock(std::vector<LedgerRecord> records,
                                 std::int64_t timestamp,
                                 std::optional<crypto::Hash256> stateRoot) {
   return Block(0, BlockParent::genesis(), std::move(records), timestamp,
                stateRoot);
-}
-
-Block Block::createSnapshotBase(std::uint64_t height,
-                                const crypto::Hash256 &hash,
-                                const crypto::Hash256 &stateRoot,
-                                std::int64_t timestamp) {
-  if (height == 0 || hash.isZero() || stateRoot.isZero() || timestamp <= 0) {
-    throw std::invalid_argument("Invalid snapshot anchor.");
-  }
-  return Block(SnapshotBaseTag{}, height, hash, stateRoot, timestamp);
 }
 
 std::uint64_t Block::index() const { return m_index; }
@@ -123,8 +102,6 @@ bool Block::isGenesisBlock() const {
   return m_index == 0 && m_parent.isGenesis();
 }
 
-bool Block::isSnapshotBase() const { return m_parent.isSnapshotBase(); }
-
 bool Block::isCanonicalCommitmentRoot(const std::string &root) {
   return crypto::Hash256::isCanonicalHex(root);
 }
@@ -136,16 +113,13 @@ bool Block::hasCanonicalReceiptsRoot() const {
 }
 
 bool Block::isValid(bool requireProtocolCommitments) const {
-  if (m_parent.isSnapshotBase()) {
-    return m_timestamp > 0;
-  }
-
-  // Records, parent, limits and ID are checked on construction and immutable
-  // afterwards. Only the commitments depend on the caller: genesis and draft
-  // candidates have none.
-  return m_hash == header().blockId() &&
+  // Construction and canonical decoding commit every record. No other
+  // factory can supply a block ID or skip the nonempty-body invariant.
+  const auto committed = header();
+  return committed.isValid() && m_hash == committed.blockId() &&
          (!requireProtocolCommitments || m_index == 0 ||
-          (m_stateRoot.has_value() && m_receiptsRoot.has_value()));
+          (m_stateRoot && !m_stateRoot->isZero() && m_receiptsRoot &&
+           !m_receiptsRoot->isZero()));
 }
 
 bool Block::isWithinResourceLimits() const {
@@ -153,9 +127,6 @@ bool Block::isWithinResourceLimits() const {
 }
 
 BlockHeader Block::header() const {
-  if (m_parent.isSnapshotBase()) {
-    throw std::logic_error("A snapshot-base placeholder has no header.");
-  }
   return BlockHeader{m_index,
                      m_parent.committedId(),
                      m_timestamp,

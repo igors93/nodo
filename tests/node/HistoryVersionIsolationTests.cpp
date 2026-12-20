@@ -1,9 +1,12 @@
+#include "../common/AuthenticatedCheckpointFixture.hpp"
+#include "../common/HistoryChainFixture.hpp"
 #include "../common/ConsensusPhaseTestFixtures.hpp"
 #include "../common/TestFramework.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "node/FinalizedSupplyAudit.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
 #include "node/RuntimeMonetaryReportService.hpp"
+#include "node/history/HistoryStore.hpp"
 #include "storage/PersistentChainStore.hpp"
 
 #include <chrono>
@@ -331,39 +334,57 @@ void testFinality(const Store &store, node::NodeRuntime runtime,
               pinned->blockIndex() == 1 && !empty.hasFinalizedHeight(1) &&
               records.cachedRecordCount() == 1 && records.isValid(),
           "Eviction must preserve borrowed finality and the original empty version");
+
+  test::HistoryChainFixture source("finality-version-isolation");
+  source.produce(10);
+  const node::HistoryStore archive(source.directory());
+  const auto cp = archive.loadCheckpoint(8).value();
+  const auto bytes = archive.loadSnapshotBytes(
+      8, config::HistoryParameters::developmentLocal().maxSnapshotBytes()).value();
+  const auto anchor = node::AuthenticatedReplayBase::verify(
+      source.genesis(), {8, cp.checkpointId()}, cp, bytes,
+      cp.fields().blockTimestamp + 1, source.artifact(8).block().header())->header();
+  const auto ninth = source.artifact(9).finalizedRecord();
+  const auto tenth = source.artifact(10).finalizedRecord();
   auto suffix = std::make_shared<storage::PersistentChainStore>(
       store->directory() / "suffix", false);
-  consensus::BlockFinalizationRegistry local;
-  local.resetFromSnapshot(2);
+  using Registry = consensus::BlockFinalizationRegistry;
+  Registry local;
+  local.resetFromCheckpoint(anchor);
   local.attachBackingStore(suffix, 0);
-  const auto boundary = consensus::BlockFinalizationRegistry::openFromBackingStore(suffix, 2, 0, 2);
+  const auto boundary = Registry::openFromBackingStore(suffix, 8, 0, &anchor);
   require(boundary && boundary->isValid() && boundary->size() == 0 &&
-              boundary->highestFinalizedHeight() == 2 && !boundary->findRecordForHeight(2) &&
-              !local.canRegister(*records.findRecordForHeight(2)) &&
-              !local.canRegister(*records.findRecordForHeight(4)),
+              boundary->highestFinalizedHeight() == 8 && !boundary->findRecordForHeight(8) &&
+              !local.canRegister(source.artifact(8).finalizedRecord()) && !local.canRegister(tenth),
           "The finalized checkpoint has no synthetic record and cannot be skipped");
-  require(local.registerFinalizedBlock(*records.findRecordForHeight(3)).registered() &&
-              local.registerFinalizedBlock(*records.findRecordForHeight(4)).registered(),
+  const auto other = test::authenticatedHeader(8);
+  Registry alternate;
+  alternate.resetFromCheckpoint(other);
+  require(!alternate.canRegister(ninth),
+          "A proof from another authenticated parent at the same height must fail");
+  require(local.registerFinalizedBlock(ninth).registered() &&
+              local.registerFinalizedBlock(tenth).registered(),
           "Successor finalizations must use their original heights");
   local.flushToBackingStore();
-  const auto prior = consensus::BlockFinalizationRegistry::openFromBackingStore(suffix, 3, 0, 2);
-  const auto complete = consensus::BlockFinalizationRegistry::openFromBackingStore(suffix, 4, 0, 2);
+  const auto prior = Registry::openFromBackingStore(suffix, 9, 0, &anchor);
+  const auto complete = Registry::openFromBackingStore(suffix, 10, 0, &anchor);
   require(prior && complete && prior->isValid() && complete->isValid() &&
-              prior->size() == 1 && !prior->findRecordForHeight(4) &&
-              !boundary->findRecordForHeight(3) && suffix->lowestStoredFinalizationHeight() == 3 &&
-              complete->highestFinalizedHeight() == 4 && complete->size() == 2 &&
-              complete->isFinalizedBlock(3, records.findRecordForHeight(3)->blockHash()) &&
-              !consensus::BlockFinalizationRegistry::openFromBackingStore(suffix, 4),
+              prior->size() == 1 && !prior->findRecordForHeight(10) &&
+              !boundary->findRecordForHeight(9) && suffix->lowestStoredFinalizationHeight() == 9 &&
+              complete->highestFinalizedHeight() == 10 && complete->size() == 2 &&
+              complete->isFinalizedBlock(9, ninth.blockHash()) &&
+              !Registry::openFromBackingStore(suffix, 10) &&
+              !Registry::openFromBackingStore(suffix, 10, 0, &other),
           "A restored finality prefix must exclude other versions and pre-checkpoint records");
-  auto catchUp = consensus::BlockFinalizationRegistry::openFromBackingStore(suffix, 2, 0, 2);
+  auto catchUp = Registry::openFromBackingStore(suffix, 8, 0, &anchor);
   require(catchUp && catchUp->size() == 0, "A cache at B must hide already durable proofs");
-  for (const auto h : {3, 4}) {
-    require(catchUp->registerFinalizedBlock(*records.findRecordForHeight(h)).registered(),
+  for (const auto &record : {ninth, tenth}) {
+    require(catchUp->registerFinalizedBlock(record).registered(),
             "A lagging cursor must be able to replay the durable proof");
     catchUp->flushToBackingStore();
   }
   require(catchUp->isValid() && catchUp->size() == 2 &&
-              catchUp->highestFinalizedHeight() == 4 && suffix->storedFinalizationRecordCount() == 2,
+              catchUp->highestFinalizedHeight() == 10 && suffix->storedFinalizationRecordCount() == 2,
           "Finality catch-up must preserve each proof exactly once");
   store->truncateFinalizationRecordsAfterHeight(3);
   require(!records.isValid(), "The retained tip must not mask a missing persisted QC");

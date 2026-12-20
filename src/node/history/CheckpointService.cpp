@@ -71,7 +71,7 @@ CheckpointService::runtimeBlockSource(const NodeRuntime &runtime) {
   return [&runtime](std::uint64_t height) -> std::optional<archive::ArchivedBlock> {
     const std::optional<core::Block> block =
         runtime.blockchain().blockByHeight(height);
-    if (!block || block->index() != height || block->isSnapshotBase()) {
+    if (!block || block->index() != height) {
       return std::nullopt;
     }
     return archive::ArchivedBlock{block->hash(), block->encode()};
@@ -272,12 +272,12 @@ CheckpointService::onBlockFinalized(const NodeDataDirectoryConfig &directory,
     const config::HistoryParameters parameters =
         config::HistoryParameters::forNetwork(
             genesisConfig.networkParameters().networkName());
-    const core::Block &tip = runtime.blockchain().latestBlock();
     const auto base = runtime.blockchain().replayBase();
-    if (tip.isSnapshotBase()) {
+    if (runtime.blockchain().tipIsCheckpoint()) {
       return creation(CheckpointCreationStatus::SKIPPED,
                       "the pinned checkpoint has no local finalized block body");
     }
+    const auto &tip = runtime.blockchain().latestBlock();
     if (runtime.blockchain().hasSnapshotBase() && !base) {
       return creation(CheckpointCreationStatus::FAILED,
                       "the snapshot base is not authenticated");

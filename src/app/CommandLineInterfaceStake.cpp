@@ -261,7 +261,7 @@ CommandLineInterface::executeStakeLock(const CommandLineOptions &options) {
       accountState, load.runtime().mempool(), load.runtime().stakingRegistry(),
       load.runtime().validatorRegistry(), load.runtime().governanceExecutor(),
       load.runtime().blockchain().nextHeight(),
-      load.runtime().blockchain().latestBlock().timestamp());
+      load.runtime().blockchain().tipTimestamp());
 
   const node::TransactionAdmissionResult admission =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(

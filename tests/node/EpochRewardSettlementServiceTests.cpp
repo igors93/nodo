@@ -1,6 +1,5 @@
 #include "consensus/QuorumThreshold.hpp"
 #include "core/LedgerRecord.hpp"
-#include "crypto/Bls12381SignatureProvider.hpp"
 #include "economics/EpochEmissionPolicy.hpp"
 #include "economics/EpochRewardDistributor.hpp"
 #include "economics/EpochRewardLedgerBuilder.hpp"
@@ -9,7 +8,7 @@
 #include "node/EpochParticipation.hpp"
 #include "node/EpochRewardSettlementService.hpp"
 #include "node/ValidatorLifecycle.hpp"
-#include "../common/HashTestSupport.hpp"
+#include "../common/AuthenticatedCheckpointFixture.hpp"
 
 #include <iostream>
 #include <limits>
@@ -92,26 +91,20 @@ void testFinalizedParticipationAboveCheckpoint() {
     constexpr auto length = node::NODO_VALIDATOR_EPOCH_BLOCKS;
     constexpr std::uint64_t epoch = 1'000'000'001;
     constexpr auto base = (epoch - 1) * length;
-    const auto key = crypto::KeyPair::createDeterministicBls12381KeyPair("participation");
-    const auto address = key.address().value();
-    core::ValidatorRegistry validators;
-    const core::ValidatorRegistrationRecord registration(address, key, 1, "validator", kTimestamp);
-    requireCondition(validators.restoreEntry(core::ValidatorRegistryEntry(
-        registration, core::ValidatorRegistrationStatus::ACTIVE, kTimestamp,
-        1'000'000, 0, 0, address)), "Could not register epoch validator.");
+    const auto header = test::authenticatedHeader(base);
+    auto chain = core::Blockchain::fromCheckpoint(header);
+    auto history = header.replayBase()->state().validatorSetHistory;
+    const auto validators = history.setAt(base + 1);
+    const auto addresses = validators.eligibleValidatorAddresses();
+    requireCondition(addresses.size() == 1, "Expected one localnet validator.");
+    const auto& address = addresses.front();
     const auto weight = validators.totalConsensusWeight();
     const auto root = validators.validatorSetRoot();
-    // This unit exercises participation accounting over already admitted
-    // records. Reuse structural signature material without signing 43,200 votes.
-    const auto signature = key.sign(
-        "participation-test", crypto::Bls12381SignatureProvider{},
-        crypto::SigningDomain::VALIDATOR_VOTE
-    ).signatures().front().signatureHex();
-    core::Blockchain chain;
+    // Participation reads signer identities from already admitted records.
+    // Reuse structural signature material without signing 43,200 more votes.
+    const auto& signature = header.quorumCertificate().aggregateSignature();
     consensus::BlockFinalizationRegistry finality;
-    core::ValidatorSetHistory history;
-    chain.resetFromSnapshot(base, test::testHash("anchor"), root, kTimestamp);
-    finality.resetFromSnapshot(base);
+    finality.resetFromCheckpoint(header);
     const auto filler = canonicalRecords().front();
     const auto score = core::LedgerRecord::fromValidatorScoreRecord(
         economics::ValidatorScoreRecord(
@@ -120,8 +113,8 @@ void testFinalizedParticipationAboveCheckpoint() {
         kTimestamp + 1);
     auto append = [&](const core::LedgerRecord& record) {
         const auto height = chain.nextHeight();
-        const auto now = chain.latestBlock().timestamp() + 1;
-        const auto parent = chain.latestBlock().hash();
+        const auto now = chain.tipTimestamp() + 1;
+        const auto parent = chain.tipHash();
         const core::Block block(height, core::BlockParent::block(parent), {record}, now, root, root);
         const consensus::QuorumCertificate qc(
             height, block.hash(), parent, 1, consensus::QuorumThreshold::requiredWeight(weight),
@@ -141,7 +134,7 @@ void testFinalizedParticipationAboveCheckpoint() {
                      "Settlement must use the finalized height above the checkpoint.");
     const auto participation = node::EpochParticipation::build(
         epoch, base + 1, base + length, "participation-chain", chain, history,
-        finality, chain.latestBlock().timestamp() + 1);
+        finality, chain.tipTimestamp() + 1);
     requireCondition(participation.isValid() && participation.startBlock() == base + 1 &&
                      participation.endBlock() == base + length &&
                      participation.acceptedWorkWeight() == length * 2 &&
@@ -151,14 +144,16 @@ void testFinalizedParticipationAboveCheckpoint() {
                      participation.scoreRecords().front().newScore() == 100,
                      "The complete suffix must preserve the latest available validator score.");
 
-    chain.resetFromSnapshot(base + 1, test::testHash("later-anchor"), root, kTimestamp + 1);
-    finality.resetFromSnapshot(base + 1);
+    const auto later = test::authenticatedHeader(base + 8);
+    chain = core::Blockchain::fromCheckpoint(later);
+    finality.resetFromCheckpoint(later);
+    history = later.replayBase()->state().validatorSetHistory;
     append(filler);
     bool missingScore = false;
     try {
         (void)node::EpochParticipation::build(
-            epoch, base + 2, base + 2, "participation-chain", chain, history,
-            finality, kTimestamp + 3);
+            epoch, later.height() + 1, later.height() + 1, "participation-chain",
+            chain, history, finality, chain.tipTimestamp() + 1);
     } catch (const std::logic_error& error) {
         missingScore = std::string(error.what()).find("previous validator scores") != std::string::npos;
     }

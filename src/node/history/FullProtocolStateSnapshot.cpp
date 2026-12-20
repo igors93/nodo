@@ -223,9 +223,9 @@ FullProtocolStateSnapshot::fromRuntime(const NodeRuntime &runtime) {
   const ProtocolReplayState replay =
       ProtocolStateTransition::replayStateFromRuntime(
           runtime, checkedMinimumFee(genesisConfig));
-  const core::Block &tip = runtime.blockchain().latestBlock();
-  return fromReplayState(genesisConfig, tip.index(), tip.hash(),
-                         tip.timestamp(), replay);
+  const auto &chain = runtime.blockchain();
+  return fromReplayState(genesisConfig, chain.tipHeight(), chain.tipHash(),
+                         chain.tipTimestamp(), replay);
 }
 
 CheckpointVerificationResult

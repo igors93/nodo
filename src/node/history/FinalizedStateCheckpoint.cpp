@@ -339,6 +339,13 @@ CheckpointVerificationResult FinalizedStateCheckpointVerifier::verifyCertificate
         Status::VALIDATOR_SET_MISMATCH,
         "validator set does not match the checkpoint's committed set root");
   }
+  if (checkpoint.quorumCertificate().decision() !=
+          consensus::ValidatorVoteDecision::PRECOMMIT ||
+      !checkpoint.quorumCertificate().allVotesAtOrAfter(checkpoint.fields().blockTimestamp)) {
+    return CheckpointVerificationResult::rejected(
+        Status::CERTIFICATE_INVALID,
+        "checkpoint requires precommits at or after its block timestamp");
+  }
   if (!cryptoContext.isValid() ||
       !checkpoint.quorumCertificate().verify(
           validatorSetAtHeight, cryptoContext.policy(),

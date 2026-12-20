@@ -12,7 +12,9 @@
 #include "node/FastSyncSnapshot.hpp"
 #include "node/FastSyncSnapshotService.hpp"
 #include "node/FastSyncSnapshotStore.hpp"
-#include "node/FinalizedBlockStore.hpp"
+#include "node/FastSyncSnapshotVerifier.hpp"
+#include "node/ProtocolExecutionStateParser.hpp"
+#include "node/ProtocolStateTransition.hpp"
 #include "node/NodeDataDirectory.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/PersistentBlockStateSync.hpp"
@@ -21,9 +23,11 @@
 #include "node/RuntimeStateLoader.hpp"
 #include "storage/PersistentChainStore.hpp"
 
-#include <cassert>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
+#include <map>
 
 using namespace nodo::node;
 using namespace nodo::core;
@@ -96,10 +100,7 @@ void admitStakeDeposit(NodeRuntime &runtime, std::uint64_t nonce,
   admitTransaction(runtime, tx, timestamp);
 }
 
-// A large votingPeriodBlocks keeps the proposal ACTIVE (rather than decided)
-// through the snapshot below: the fast-sync fidelity check only needs
-// non-trivial governance state to exist at snapshot time, not a completed
-// decision.
+// Keep the proposal active through the snapshot so that its vote is present.
 std::string admitGovernanceProposal(NodeRuntime &runtime, std::uint64_t nonce,
                                     std::int64_t timestamp) {
   Transaction tx = TransactionBuilder::buildSignedGovernanceProposal(
@@ -139,6 +140,27 @@ void produceBlock(NodeRuntime &runtime, std::int64_t timestamp,
   require(result.finalized(), "Block must finalize: " + result.reason());
 }
 
+// Include the complete target tree so an unexpected index, artifact or
+// checkpoint write is visible even when the published tip stays unchanged.
+std::map<std::filesystem::path, std::string>
+directoryContents(const std::filesystem::path &root) {
+  std::map<std::filesystem::path, std::string> contents;
+  for (const auto &entry : std::filesystem::recursive_directory_iterator(root)) {
+    const auto key = entry.path().lexically_relative(root);
+    if (entry.is_directory()) {
+      contents.emplace(key, "directory");
+      continue;
+    }
+    require(entry.is_regular_file(), "Unexpected target directory entry");
+    std::ifstream input(entry.path(), std::ios::binary);
+    require(input.good(), "Cannot read " + entry.path().string());
+    std::string bytes(std::istreambuf_iterator<char>{input}, {});
+    require(!input.bad(), "Error reading " + entry.path().string());
+    contents.emplace(key, "file:" + bytes);
+  }
+  return contents;
+}
+
 } // namespace
 
 int main() {
@@ -166,52 +188,55 @@ int main() {
     require(targetInit.success(),
             "Target node directory init failed: " + targetInit.reason());
 
-    // 1. Setup Source Node. Block 1 carries a stake deposit and a governance
-    // proposal, block 2 carries a vote on that proposal, so the snapshot
-    // below captures non-trivial governance and staking state — the exact
-    // state that the old ProtocolExecutionStateParser silently dropped
-    // (governance) or only crudely approximated (staking) on fast-sync
-    // import.
+    // Build a genuine snapshot with a deposit, an active proposal and a vote.
     NodeRuntime sourceNode = startRuntime();
     admitStakeDeposit(sourceNode, 1, kTimestamp + 1);
     const std::string proposalId =
         admitGovernanceProposal(sourceNode, 2, kTimestamp + 1);
-    std::cout << "Producing block 1..." << std::endl;
     produceBlock(sourceNode, kTimestamp + 2, sourceConfig);
-    std::cout << "Block 1 produced." << std::endl;
     admitGovernanceVote(sourceNode, proposalId, 3, kTimestamp + 3);
-    std::cout << "Producing block 2..." << std::endl;
     produceBlock(sourceNode, kTimestamp + 4, sourceConfig);
-    std::cout << "Block 2 produced." << std::endl;
 
     require(sourceNode.governanceExecutor().proposalStatus(nodo::crypto::Hash256::parseHex(proposalId)) ==
                 GovernanceProposalStatus::ACTIVE,
             "Fixture proposal must still be open for voting at snapshot "
             "time.");
-    const GovernanceExecutor::GovernanceProposalSnapshot
-        sourceProposalSnapshot =
-            sourceNode.governanceExecutor().proposalSnapshot(nodo::crypto::Hash256::parseHex(proposalId));
-    const nodo::utils::Amount sourceValidatorStake =
-        sourceNode.stakingRegistry().activeStakeFor(validatorAddress());
-    require(sourceValidatorStake.rawUnits() > 0,
-            "Fixture stake deposit must be reflected before the snapshot is "
-            "taken.");
+    require(!sourceNode.governanceExecutor().proposalSnapshot(
+                 Hash256::parseHex(proposalId)).votes.empty() &&
+                sourceNode.stakingRegistry().activeStakeFor(validatorAddress()).rawUnits() > 0,
+            "The source must contain a vote and an active stake");
 
-    // 2. Export Snapshot from Source Node
-    FastSyncSnapshot snapshot =
+    const FastSyncSnapshot snapshot =
         FastSyncSnapshotService::buildSnapshot(sourceNode, kTimestamp + 4);
     require(snapshot.isValid(), "Snapshot must be valid");
     require(snapshot.blockHeight() == 2, "Snapshot height should be 2");
 
-    FastSyncSnapshotStore store(targetConfig.runtimeDirectoryPath() /
-                                "fast_sync_snapshots");
-    require(store.save(snapshot), "Failed to save snapshot to target store");
+    PersistentSyncCheckpointStore checkpoints(dirTarget);
+    require(!checkpoints.exists(), "Unexpected initial sync checkpoint");
+    const FastSyncSnapshotStore store(targetConfig.fastSyncSnapshotsDirectoryPath());
+    require(FastSyncSnapshotService::persistSnapshot(targetConfig, snapshot),
+            "Failed to save snapshot to target cache");
 
-    PersistentSnapshotSyncManifest manifest(
+    const PersistentSnapshotSyncManifest manifest(
         "source-peer", snapshot.blockHeight(), snapshot.blockHash(),
         snapshot.stateRoot(), snapshot.digest(), snapshot.createdAt());
 
-    // 3. Setup Empty Target Node
+    // Matching bytes and commitments establish consistency but grant no
+    // authority to advance the local chain to the advertised height.
+    const auto payload = store.load(2).value();
+    const auto verified = FastSyncSnapshotVerifier::verifyAgainstManifest(
+        payload, genesisConfig(), manifest);
+    require(verified.accepted() && payload.encode() == snapshot.encode() &&
+                payload.blockHash() == sourceNode.blockchain().tipHash() &&
+                payload.stateRoot() == sourceNode.blockchain().tipStateRoot(),
+            "Stored snapshot must match the finalized source: " + verified.reason());
+    const auto domains = ProtocolExecutionStateParser::parse(payload.protocolDomains());
+    require(domains.governance.encode() == sourceNode.governanceExecutor().encode() &&
+                domains.staking.encode() == sourceNode.stakingRegistry().encode(),
+            "Snapshot must preserve all governance, vote and staking data");
+
+    require(!checkpoints.exists(), "Caching and verifying a snapshot created a sync checkpoint");
+
     const auto loaded = RuntimeStateLoader::loadFromDataDirectory(
         targetConfig, genesisConfig(),
         PeerInfo("local_target", "127.0.0.1:29997", "nodo/test", 0, kTimestamp));
@@ -219,16 +244,17 @@ int main() {
     NodeRuntime targetNode = loaded.runtime();
     const auto history = targetNode.persistentChainStore();
     require(history && targetNode.isDiskBacked(), "Expected a persistent target.");
-    require(targetNode.blockchain().latestBlock().index() == 0,
-            "Target node must start at genesis");
+    const auto initial = ProtocolStateTransition::buildPersistedTipState(targetNode);
+    require(initial.height == 0, "Target node must start at genesis");
+    const auto localCheckpoint = PersistentSyncCheckpoint::genesis(
+        initial.blockHash, initial.stateRoot, kTimestamp);
+    require(checkpoints.save(localCheckpoint).isSaved(), "Failed to persist initial checkpoint");
+    require(FastSyncSnapshotService::persistSnapshot(targetConfig, snapshot),
+            "Failed to refresh snapshot cache");
+    const auto cached = checkpoints.read();
+    require(cached.loaded() && cached.checkpoint().serialize() == localCheckpoint.serialize(),
+            "Refreshing the local snapshot cache advanced the existing sync checkpoint");
 
-    PersistentSyncCheckpoint localCheckpoint(
-        PersistentSyncCheckpoint::SCHEMA_VERSION, 0,
-        targetNode.blockchain().latestBlock().hash(),
-        nodo::test::testHash("target-genesis-state-root"),
-        PersistentSyncStatus::SYNCING, "local", kTimestamp);
-
-    // 4. Planner Test
     ChainStatusMessage remoteStatus(
         "localnet", genesisConfig().networkParameters().chainId(), "1.0", 2,
         snapshot.blockHash(), 2, snapshot.blockHash());
@@ -239,159 +265,85 @@ int main() {
     require(plan.status() == PersistentSyncPlanStatus::REQUEST_BLOCKS,
             "Planner should request blocks when gap is small");
 
-    // A snapshot cannot invent the set selected at an unverified boundary.
+    const auto originalRound = targetNode.consensusRoundManager().currentState().serialize();
+    const auto originalSets = targetNode.validatorSetHistory().serialize();
+    const auto expectUnchanged = [&](const PersistentSnapshotSyncManifest &candidate) {
+      const auto before = directoryContents(dirTarget);
+      const auto result = PersistentBlockStateSyncApplier::importSnapshot(
+          localCheckpoint, candidate, targetNode, targetConfig, &checkpoints, kTimestamp + 5);
+      require(result.status() == PersistentSyncApplyStatus::REJECTED &&
+                  !result.checkpoint() && !result.reason().empty(),
+              "A manifest must never authorize a chain or sync checkpoint update");
+      require(directoryContents(dirTarget) == before,
+              "Rejected snapshot changed files in the target data directory");
+      const auto saved = checkpoints.read();
+      require(saved.loaded() && saved.checkpoint().serialize() == localCheckpoint.serialize(),
+              "Rejected snapshot advanced the durable sync checkpoint");
+      const auto &chain = targetNode.blockchain();
+      require(targetNode.isDiskBacked() && targetNode.persistentChainStore() == history &&
+                  chain.size() == 1 && chain.tipHeight() == 0 && !chain.checkpointHeader() &&
+                  chain.tipHash() == initial.blockHash && !chain.blockByHeight(2) &&
+                  history->storedBlockCount() == 1 &&
+                  history->loadBlockByHeight(0).value().hash() == initial.blockHash &&
+                  !history->loadBlockByHeight(2) && !history->loadStateRoot(2),
+              "Rejected snapshot must leave the genesis chain and its store intact");
+      require(ProtocolStateTransition::buildPersistedTipState(targetNode).encode() == initial.encode() &&
+                  targetNode.finalizationRegistry().size() == 0 &&
+                  targetNode.consensusRoundManager().currentState().serialize() == originalRound &&
+                  targetNode.validatorSetHistory().serialize() == originalSets,
+              "Rejected snapshot changed protocol state, finality or consensus");
+    };
+    expectUnchanged(manifest);
     const PersistentSnapshotSyncManifest boundaryManifest(
-        "source-peer", NODO_VALIDATOR_EPOCH_BLOCKS,
-        snapshot.blockHash(), snapshot.stateRoot(), snapshot.digest(),
-        snapshot.createdAt());
-    const auto boundaryResult = PersistentBlockStateSyncApplier::importSnapshot(
-        localCheckpoint, boundaryManifest, targetNode, targetConfig, nullptr,
-        kTimestamp + 5);
-    require(!boundaryResult.applied() &&
-                boundaryResult.reason().find("validator-set boundary") !=
-                    std::string::npos,
-            "Snapshot import must reject an unverified epoch transition.");
+        "source-peer", NODO_VALIDATOR_EPOCH_BLOCKS, snapshot.blockHash(),
+        snapshot.stateRoot(), snapshot.digest(), snapshot.createdAt());
+    expectUnchanged(boundaryManifest);
+    const PersistentSnapshotSyncManifest invalidManifest(
+        "source-peer", snapshot.blockHeight(), snapshot.blockHash(),
+        snapshot.stateRoot(), nodo::test::testHash("invalid_digest"), snapshot.createdAt());
+    require(FastSyncSnapshotVerifier::verifyAgainstManifest(
+                payload, genesisConfig(), invalidManifest).status() ==
+                FastSyncSnapshotVerificationStatus::DIGEST_MISMATCH,
+            "Corrupt manifest must fail the independent payload check");
+    expectUnchanged(invalidManifest);
+    expectUnchanged(PersistentSnapshotSyncManifest{});
 
+    // An unavailable publication path must also remain untouched.
     const auto targetPath = targetConfig.runtimeSnapshotPath();
     const auto saved = dirTarget / "saved-runtime";
     std::filesystem::rename(targetPath, saved);
     std::filesystem::create_directory(targetPath);
-    const auto interrupted = PersistentBlockStateSyncApplier::importSnapshot(
-        localCheckpoint, manifest, targetNode, targetConfig, nullptr,
-        kTimestamp + 5);
+    expectUnchanged(manifest);
     std::filesystem::remove(targetPath);
     std::filesystem::rename(saved, targetPath);
-    require(!interrupted.applied() && targetNode.blockchain().size() == 1 &&
-                history->storedBlockCount() == 1 && history->loadBlockByHeight(0) &&
-                !history->loadBlockByHeight(2) && !history->loadStateRoot(2),
-            "An interrupted snapshot import must preserve the old history.");
 
-    // 5. Positive Test: Import Snapshot
-    auto result = PersistentBlockStateSyncApplier::importSnapshot(
-        localCheckpoint, manifest, targetNode, targetConfig, nullptr,
-        kTimestamp + 5);
-    require(result.applied(),
-            "Valid snapshot must be imported successfully: " + result.reason());
-    require(targetNode.blockchain().latestBlock().index() == 2,
-            "Target node should jump to height 2");
-    require(targetNode.isDiskBacked() && targetNode.persistentChainStore() == history &&
-                history->loadStateRoot(2) == snapshot.stateRoot() && history->loadBlockByHeight(0) &&
-                history->loadBlockByHeight(0)->hash() ==
-                    loaded.runtime().blockchain().genesisBlock().hash() &&
-                !loaded.runtime().blockchain().blockByHeight(2),
-            "Snapshot import must isolate existing readers and retain genesis.");
-
-    // 5b. Governance and staking fidelity: the fast-synced target must
-    // reconstruct the exact same proposal/vote/stake state the source node
-    // had at snapshot time, not silently drop it (governance) or crudely
-    // approximate it (staking) as the old ProtocolExecutionStateParser did.
-    const GovernanceExecutor::GovernanceProposalSnapshot
-        targetProposalSnapshot =
-            targetNode.governanceExecutor().proposalSnapshot(nodo::crypto::Hash256::parseHex(proposalId));
-    require(targetProposalSnapshot.proposalId == sourceProposalSnapshot.proposalId &&
-                targetProposalSnapshot.status == sourceProposalSnapshot.status &&
-                targetProposalSnapshot.votingStartHeight ==
-                    sourceProposalSnapshot.votingStartHeight &&
-                targetProposalSnapshot.votingEndHeight ==
-                    sourceProposalSnapshot.votingEndHeight &&
-                targetProposalSnapshot.totalEligibleWeight ==
-                    sourceProposalSnapshot.totalEligibleWeight,
-            "Fast-synced governance proposal must match the source node's "
-            "proposal exactly.");
-    require(targetProposalSnapshot.votes.size() ==
-                sourceProposalSnapshot.votes.size() &&
-                !targetProposalSnapshot.votes.empty() &&
-                targetProposalSnapshot.votes.front().validatorAddress ==
-                    sourceProposalSnapshot.votes.front().validatorAddress &&
-                targetProposalSnapshot.votes.front().choice ==
-                    sourceProposalSnapshot.votes.front().choice &&
-                targetProposalSnapshot.votes.front().weight ==
-                    sourceProposalSnapshot.votes.front().weight &&
-                targetProposalSnapshot.votes.front().castAt ==
-                    sourceProposalSnapshot.votes.front().castAt,
-            "Fast-synced governance vote must survive with full fidelity "
-            "(the old parser dropped governance state entirely).");
-    require(targetNode.stakingRegistry().activeStakeFor(validatorAddress()) ==
-                sourceValidatorStake,
-            "Fast-synced staking state must match the source node's stake "
-            "exactly (the old parser only crudely re-derived it from "
-            "validator stake amounts).");
-
-    // 6. Produce Next Block on Source Node
+    // The target can still advance from genesis by checking every block and QC.
     admit(sourceNode, 4, kTimestamp + 6);
     produceBlock(sourceNode, kTimestamp + 7, sourceConfig);
-    const Block nextBlock = sourceNode.blockchain().latestBlock();
-    require(nextBlock.index() == 3, "Source node should be at height 3");
-
-    // 7. Sync Next Block on Target Node
-    const nodo::consensus::FinalizedBlockRecord *sourceRecord =
-        sourceNode.finalizationRegistry().recordForHeight(nextBlock.index());
-    require(sourceRecord != nullptr,
-            "Source node must have finalized the next block");
-
-    PersistentBlockSyncItem item(nextBlock.index(), nextBlock.hash(),
-                                 nextBlock.previousHash(),
-                                 nextBlock.encode(), nextBlock.stateRoot().value(),
-                                 kTimestamp + 7, sourceRecord->encode());
-    PersistentBlockSyncBatch batch("source-peer", 3, 3, {item}, kTimestamp + 7);
-
-    PersistentSyncCheckpoint updatedCheckpoint = *result.checkpoint();
-    std::cout << "isRunning: " << targetNode.isRunning() << "\n";
-    std::cout << "config.isValid: " << targetNode.config().isValid() << "\n";
-    std::cout << "blockchain.empty: " << targetNode.blockchain().empty()
-              << "\n";
-    std::cout << "blockchain.isValid: "
-              << targetNode.blockchain().isValid(false) << "\n";
-    std::cout << "validatorRegistry.isValid: "
-              << targetNode.validatorRegistry().isValid() << "\n";
-    std::cout << "validatorRegistry.activeCount: "
-              << targetNode.validatorRegistry().activeCount() << "\n";
-    std::cout << "validatorRegistry.totalConsensusWeight: "
-              << targetNode.validatorRegistry().totalConsensusWeight() << "\n";
-    std::cout << "validatorPenaltyLedger.isValid: "
-              << targetNode.validatorPenaltyLedger().isValid() << "\n";
-    std::cout << "validatorSetHistory.isValid: "
-              << targetNode.validatorSetHistory().isValid() << "\n";
-    std::cout << "hasSet: "
-              << targetNode.validatorSetHistory().hasSet(
-                     targetNode.consensusRoundManager().currentState().height())
-              << "\n";
-    std::cout << "consensusRoundManager.currentState.height: "
-              << targetNode.consensusRoundManager().currentState().height()
-              << "\n";
-    std::cout << "finalizationRegistry.isValid: "
-              << targetNode.finalizationRegistry().isValid() << "\n";
-    std::cout << "consensusRoundManager.currentState().isValid: "
-              << targetNode.consensusRoundManager().currentState().isValid()
-              << "\n";
-    std::cout << "consensusRoundManager.currentState: "
-              << targetNode.consensusRoundManager().currentState().serialize()
-              << "\n";
-    std::cout << "peerManager.isValid: " << targetNode.peerManager().isValid()
-              << "\n";
-
-    auto blockResult = PersistentBlockStateSyncApplier::importFinalizedBatch(
-        updatedCheckpoint, batch, targetNode, targetConfig, nullptr,
-        kTimestamp + 8);
-    require(blockResult.applied(), "Target node should successfully apply the "
-                                   "next block after snapshot: " +
-                                       blockResult.reason());
-    require(targetNode.blockchain().latestBlock().index() == 3,
-            "Target node should reach height 3");
-    require(history->loadSupplyDelta(3) && history->loadBlockByHeight(3) &&
-                targetNode.storageMemoryStats().uncommittedStateRoots == 0 &&
-                targetNode.storageMemoryStats().uncommittedSupplyDeltas == 0,
-            "Sync after a snapshot must flush all staged indices.");
-
-    // 8. Negative Test: Invalid Manifest Hash
-    PersistentSnapshotSyncManifest invalidManifest(
-        "source-peer", snapshot.blockHeight(), snapshot.blockHash(),
-        snapshot.stateRoot(), nodo::test::testHash("invalid_digest"), snapshot.createdAt());
-    auto negativeResult = PersistentBlockStateSyncApplier::importSnapshot(
-        localCheckpoint, invalidManifest, targetNode, targetConfig, nullptr,
-        kTimestamp + 9);
-    require(!negativeResult.applied(),
-            "Snapshot import should fail with corrupted manifest hash");
+    auto cursor = localCheckpoint;
+    for (std::uint64_t h = 1; h <= 3; ++h) {
+      const auto block = sourceNode.blockchain().blockByHeight(h).value();
+      const auto record = sourceNode.finalizationRegistry().findRecordForHeight(h).value();
+      const PersistentBlockSyncItem item(
+          h, block.hash(), block.previousHash(), block.encode(),
+          block.stateRoot().value(), kTimestamp + 7, record.encode());
+      const PersistentBlockSyncBatch batch("source-peer", h, h, {item}, kTimestamp + 7);
+      const auto result = PersistentBlockStateSyncApplier::importFinalizedBatch(
+          cursor, batch, targetNode, targetConfig, &checkpoints, kTimestamp + 8);
+      require(result.applied(), "Finalized sync failed: " + result.reason());
+      cursor = result.checkpoint().value();
+      require(cursor.finalizedHeight() == h && targetNode.blockchain().tipHash() == block.hash() &&
+                  history->loadBlockByHeight(h).value().hash() == block.hash() &&
+                  history->loadSupplyDelta(h) && !targetNode.blockchain().checkpointHeader() &&
+                  targetNode.storageMemoryStats().uncommittedStateRoots == 0 &&
+                  targetNode.storageMemoryStats().uncommittedSupplyDeltas == 0,
+              "Finalized sync must persist each real block at its original height");
+      if (h == snapshot.blockHeight()) {
+        require(FastSyncSnapshotService::buildSnapshot(targetNode, snapshot.createdAt()).encode() ==
+                    snapshot.encode(),
+                "Verified block replay must reconstruct the same complete snapshot");
+      }
+    }
 
     std::filesystem::remove_all(dirSource);
     std::filesystem::remove_all(dirTarget);

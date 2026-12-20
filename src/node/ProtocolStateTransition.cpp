@@ -250,7 +250,7 @@ ProtocolReplayState ProtocolStateTransition::replayBlock(
     const config::GenesisConfig &genesisConfig,
     const ProtocolReplayState &previousState, const core::Block &block,
     std::int64_t minimumFeeRawUnits, std::int64_t wallClockNow) {
-  if (block.isGenesisBlock() || block.isSnapshotBase()) {
+  if (block.isGenesisBlock()) {
     throw std::invalid_argument("Protocol replayBlock cannot replay a chain base as "
                                 "a finalized transition.");
   }
@@ -311,7 +311,7 @@ ProtocolStateTransition::replayToTip(const config::GenesisConfig &genesisConfig,
     if (!base) {
       throw std::invalid_argument("Replay requires a verified checkpoint and its full state.");
     }
-    base->requireMatch(genesisConfig, blockchain.baseBlock());
+    base->requireMatch(genesisConfig, blockchain);
     return replayFromState(genesisConfig, base->state(), blockchain,
                            blockchain.baseHeight(), minimumFeeRawUnits);
   }
@@ -322,7 +322,7 @@ ProtocolStateTransition::replayToTip(const config::GenesisConfig &genesisConfig,
     throw std::invalid_argument("Cannot verify replay genesis chain: " +
                                 genesis.reason());
   }
-  if (genesis.blockchain().latestBlock().hash() !=
+  if (genesis.blockchain().tipHash() !=
       blockchain.genesisBlock().hash()) {
     throw std::invalid_argument(
         "Blockchain genesis block does not match genesis config.");
@@ -348,7 +348,7 @@ ProtocolReplayState ProtocolStateTransition::replayFromState(
     throw std::invalid_argument(
         "Cannot replay incremental state from invalid blockchain.");
   }
-  const std::uint64_t tipHeight = blockchain.latestBlock().index();
+  const std::uint64_t tipHeight = blockchain.tipHeight();
   if (baseHeight < blockchain.baseHeight() || baseHeight > tipHeight) {
     throw std::invalid_argument("Incremental replay starts outside retained history.");
   }
@@ -357,8 +357,16 @@ ProtocolReplayState ProtocolStateTransition::replayFromState(
     if (!base) {
       throw std::invalid_argument("Incremental replay requires an authenticated base.");
     }
-    base->requireMatch(genesisConfig, blockchain.baseBlock());
+    base->requireMatch(genesisConfig, blockchain);
+    const auto root = core::StateRootCalculator::calculateProtocolStateRoot(
+        baseState.accounts, encodeChangedDomains(baseState.execution));
+    if (!root || root != baseState.stateRoot) {
+      throw std::invalid_argument("Incremental replay state does not reproduce its root.");
+    }
     if (baseHeight == blockchain.baseHeight()) {
+      if (root != base->state().stateRoot) {
+        throw std::invalid_argument("Incremental replay state differs from the checkpoint.");
+      }
       baseState = base->state();
     } else {
       const auto block = blockchain.blockByHeight(baseHeight);
@@ -377,7 +385,7 @@ ProtocolReplayState ProtocolStateTransition::replayFromState(
   blockchain.forEachBlock(
       [&](const core::Block &block) {
         if (!previousHash || block.index() != previousHeight + 1 ||
-            block.previousHash() != *previousHash || block.isSnapshotBase()) {
+            block.previousHash() != *previousHash) {
           throw std::runtime_error("Gap or parent mismatch in replay history.");
         }
         previousHeight = block.index();
@@ -401,7 +409,7 @@ ProtocolReplayState ProtocolStateTransition::replayFromState(
 ProtocolReplayState ProtocolStateTransition::authenticatePersistedTipState(
     const config::GenesisConfig &genesisConfig,
     const storage::PersistedTipState &persisted,
-    const core::Block &expectedBlock,
+    const core::Blockchain &blockchain,
     const core::ValidatorSetHistory *validatorSetHistory) {
   if (!genesisConfig.isValid()) {
     throw std::invalid_argument(
@@ -411,13 +419,22 @@ ProtocolReplayState ProtocolStateTransition::authenticatePersistedTipState(
     throw std::runtime_error(
         "Persisted tip state genesisConfigId does not match configured genesis.");
   }
-  if (persisted.height != expectedBlock.index()) {
-    throw std::runtime_error(
-        "Persisted tip state height does not match committed block height.");
+  const auto *checkpoint = blockchain.checkpointHeader();
+  const bool pinned = checkpoint && persisted.height == checkpoint->height();
+  if (checkpoint) {
+    checkpoint->replayBase()->requireMatch(genesisConfig, blockchain);
   }
-  if (persisted.blockHash != expectedBlock.hash()) {
+  const auto expectedBlock = blockchain.blockByHeight(persisted.height);
+  if (pinned) {
+    if (expectedBlock || !persisted.tipArtifactFileHash.isZero() ||
+        persisted.blockHash != checkpoint->hash() ||
+        persisted.stateRoot != checkpoint->stateRoot()) {
+      throw std::runtime_error("Cached checkpoint differs from the authenticated header.");
+    }
+  } else if (!expectedBlock || expectedBlock->index() != persisted.height ||
+             expectedBlock->hash() != persisted.blockHash) {
     throw std::runtime_error(
-        "Persisted tip state blockHash does not match committed block hash.");
+        "Persisted tip state does not match the committed block.");
   }
 
   core::AccountStateView accounts;
@@ -445,12 +462,17 @@ ProtocolReplayState ProtocolStateTransition::authenticatePersistedTipState(
         "Persisted tip state does not reproduce its committed stateRoot.");
   }
 
-  if (expectedBlock.stateRoot().has_value()) {
-    if (*expectedBlock.stateRoot() != persisted.stateRoot) {
+  if (pinned) {
+    // A cache can reproduce the commitment but cannot replace the pinned
+    // execution state, validator window or receipts at the checkpoint.
+    return checkpoint->replayBase()->state();
+  }
+  if (expectedBlock->stateRoot().has_value()) {
+    if (*expectedBlock->stateRoot() != persisted.stateRoot) {
       throw std::runtime_error(
           "Persisted tip stateRoot does not match committed block header stateRoot.");
     }
-  } else if (expectedBlock.isGenesisBlock()) {
+  } else if (expectedBlock->isGenesisBlock()) {
     const ProtocolReplayState genesisReplay = initialReplayState(genesisConfig);
     if (!genesisReplay.stateRoot.has_value() ||
         *genesisReplay.stateRoot != persisted.stateRoot) {
@@ -472,7 +494,7 @@ ProtocolReplayState ProtocolStateTransition::authenticatePersistedTipState(
         initialValidatorSetHistory(state.execution.validators);
   }
   state.stateRoot = *recomputedRoot;
-  restoreTipOutcome(state, expectedBlock);
+  restoreTipOutcome(state, *expectedBlock);
   return state;
 }
 
@@ -488,7 +510,7 @@ ProtocolStateTransition::tryReplayStateFromPersistedChainStore(
   if (!chainStore) {
     return std::nullopt;
   }
-  const std::uint64_t tipHeight = blockchain.latestBlock().index();
+  const std::uint64_t tipHeight = blockchain.tipHeight();
   const std::optional<storage::PersistedTipState> persisted =
       chainStore->loadLatestTipState(tipHeight);
   if (!persisted.has_value()) {
@@ -500,20 +522,11 @@ ProtocolStateTransition::tryReplayStateFromPersistedChainStore(
     if (!anchor) {
       return std::nullopt;
     }
-    anchor->requireMatch(genesisConfig, blockchain.baseBlock());
+    anchor->requireMatch(genesisConfig, blockchain);
     if (persisted->height < blockchain.baseHeight()) {
       throw std::runtime_error("Persisted tip precedes the authenticated checkpoint.");
     }
   }
-  const std::optional<core::Block> baseBlock =
-      persisted->height == blockchain.baseHeight()
-          ? std::optional<core::Block>(blockchain.baseBlock())
-          : blockchain.blockByHeight(persisted->height);
-  if (!baseBlock.has_value()) {
-    throw std::runtime_error(
-        "Persisted tip state height is missing from the local blockchain.");
-  }
-
   std::optional<core::ValidatorSetHistory> valSetHistory;
   if (persisted->height < tipHeight ||
       chainStore->storedValidatorSetChangeCount() > 0) {
@@ -529,7 +542,7 @@ ProtocolStateTransition::tryReplayStateFromPersistedChainStore(
   }
 
   ProtocolReplayState baseState = authenticatePersistedTipState(
-      genesisConfig, *persisted, *baseBlock,
+      genesisConfig, *persisted, blockchain,
       valSetHistory.has_value() ? &*valSetHistory : nullptr);
 
   if (persisted->height == tipHeight) {
@@ -564,16 +577,20 @@ storage::PersistedTipState ProtocolStateTransition::buildPersistedTipState(
         "Unable to compute protocol state root for persisted tip state.");
   }
 
-  const core::Block &tipBlock = runtime.blockchain().latestBlock();
-  if (tipBlock.stateRoot().has_value() && *tipBlock.stateRoot() != *computedRoot) {
+  const auto &chain = runtime.blockchain();
+  const auto tipRoot = chain.tipStateRoot();
+  if (chain.tipIsCheckpoint() && !tipArtifactFileHash.isZero()) {
+    throw std::logic_error("A checkpoint cannot have a local block artifact.");
+  }
+  if (tipRoot && *tipRoot != *computedRoot) {
     throw std::logic_error(
         "Runtime live tip state root does not match latest block stateRoot.");
   }
 
   storage::PersistedTipState persisted;
   persisted.genesisConfigId = genesisConfig.deterministicId();
-  persisted.height = tipBlock.index();
-  persisted.blockHash = tipBlock.hash();
+  persisted.height = chain.tipHeight();
+  persisted.blockHash = chain.tipHash();
   persisted.stateRoot = *computedRoot;
   persisted.accountRoot = tip.accounts.stateRoot();
   persisted.tipArtifactFileHash = tipArtifactFileHash;
@@ -596,17 +613,20 @@ ProtocolReplayState ProtocolStateTransition::replayNextBlock(
     tip.stateRoot = core::StateRootCalculator::calculateProtocolStateRoot(
         tip.accounts, domains);
   }
-  if (!runtime.blockchain().empty() &&
-      block.index() == runtime.blockchain().latestBlock().index() &&
-      block.hash() == runtime.blockchain().latestBlock().hash()) {
+  if (!runtime.blockchain().empty() && !runtime.blockchain().tipIsCheckpoint() &&
+      block.index() == runtime.blockchain().tipHeight() && block.isValid() &&
+      block.hash() == runtime.blockchain().tipHash()) {
     return tip;
   }
-  if (block.index() != runtime.blockchain().nextHeight() ||
-      !block.parent().references(runtime.blockchain().latestBlock().hash())) {
-    throw std::invalid_argument("Incremental replay requires the direct successor of the tip.");
+  if (!block.isValid() || !runtime.blockchain().canAppendBlock(block)) {
+    throw std::invalid_argument("Incremental replay requires a committed direct successor.");
   }
-  return replayBlock(runtime.config().genesisConfig(), tip, block,
-                     minimumFeeRawUnits, wallClockNow);
+  auto next = replayBlock(runtime.config().genesisConfig(), tip, block,
+                          minimumFeeRawUnits, wallClockNow);
+  if (next.stateRoot != block.stateRoot() || next.receiptsRoot != block.receiptsRoot()) {
+    throw std::invalid_argument("Successor commitments do not match the replayed transition.");
+  }
+  return next;
 }
 
 std::pair<core::StateTransitionPreviewContext,
@@ -624,7 +644,7 @@ ProtocolStateTransition::contextForNextBlockWithState(
   }
 
   ProtocolReplayState tip;
-  tip.stateRoot = runtime.blockchain().latestBlock().stateRoot();
+  tip.stateRoot = runtime.blockchain().tipStateRoot();
   tip.accounts = runtime.cachedAccountStateAtTip(minimumFeeRawUnits);
   tip.execution.validators = runtime.validatorRegistry();
   tip.execution.penaltyLedger = runtime.validatorPenaltyLedger();
@@ -653,9 +673,13 @@ ProtocolStateTransition::contextForNextBlock(const NodeRuntime &runtime,
 ProtocolReplayState ProtocolStateTransition::replayStateFromRuntime(
     const NodeRuntime &runtime, std::int64_t minimumFeeRawUnits) {
   ProtocolReplayState tip;
-  const auto &block = runtime.blockchain().latestBlock();
-  tip.stateRoot = block.stateRoot();
-  restoreTipOutcome(tip, block);
+  const auto &chain = runtime.blockchain();
+  tip.stateRoot = chain.tipStateRoot();
+  if (chain.tipIsCheckpoint()) {
+    tip.receiptsRoot = chain.checkpointHeader()->blockHeader().receiptsRoot;
+  } else {
+    restoreTipOutcome(tip, chain.latestBlock());
+  }
   tip.accounts = runtime.cachedAccountStateAtTip(minimumFeeRawUnits);
   tip.execution.validators = runtime.validatorRegistry();
   tip.execution.penaltyLedger = runtime.validatorPenaltyLedger();

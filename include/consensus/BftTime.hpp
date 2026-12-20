@@ -18,8 +18,8 @@ namespace nodo::consensus {
 // height. Local wall and monotonic clocks are deliberately absent.
 class BftTime {
 public:
-  // A snapshot boundary has no block header. Only a chain bound to verified
-  // replay state can attest to its timestamp and hash.
+  // At a checkpoint the chain supplies its authenticated header and QC.
+  // A caller-supplied certificate must agree with the installed evidence.
   static std::optional<std::int64_t> expectedChildTime(
       const core::Blockchain &chain, std::uint64_t targetBlockSeconds,
       const QuorumCertificate *parentCertificate,

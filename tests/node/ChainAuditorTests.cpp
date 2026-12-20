@@ -1,4 +1,4 @@
-#include "../common/HashTestSupport.hpp"
+#include "../common/AuthenticatedCheckpointFixture.hpp"
 #include "config/GenesisRegistry.hpp"
 #include "core/ChainStateRebuilder.hpp"
 #include "economics/ProtectionEconomicsRebuilder.hpp"
@@ -224,16 +224,22 @@ void testAuditScopeCannotBeInferredFromLocalBlockCount() {
     const auto genesis = loadedRuntime();
     requireCondition(!node::ChainAuditor::auditCheckpointSuffix(genesis).passed(),
                      "Genesis must not be reported as an authenticated checkpoint.");
-    auto runtime = genesis.runtime();
-    auto& chain = runtime.mutableBlockchain();
-    chain.resetFromSnapshot(43200, test::testHash("checkpoint"), test::testHash("root"));
+    const auto header = test::authenticatedHeader(43200);
+    const auto runtime = header.replayBase()->start(genesis.runtime().config());
+    const auto& chain = runtime.blockchain();
     const auto partial = node::RuntimeStateLoadResult::loaded(
+        runtime, node::NodeRuntimeManifest::fromRuntime(runtime, kTimestamp, kTimestamp),
+        0, 0);
+    requireCondition(chain.size() == 0 && chain.tipIsCheckpoint() &&
+                     !node::ChainAuditor::auditLoadedRuntimeDevMode(partial).passed() &&
+                     node::ChainAuditor::auditCheckpointSuffix(partial).passed(),
+                     "Only the suffix audit can accept a verified header without bodies.");
+    const auto mismatched = node::RuntimeStateLoadResult::loaded(
         runtime, genesis.manifest(), 0, 0);
-    requireCondition(!node::ChainAuditor::auditLoadedRuntimeDevMode(partial).passed() &&
-                     !node::ChainAuditor::auditCheckpointSuffix(partial).passed(),
-                     "An unverified placeholder cannot authorize either audit scope.");
+    requireCondition(!node::ChainAuditor::auditCheckpointSuffix(mismatched).passed(),
+                     "A genesis manifest cannot describe the checkpoint tip.");
     const auto verification = node::RuntimeStateVerifier::verifyLatestStateRootFromGenesis(
-        runtime.config().genesisConfig(), chain, test::testHash("root"));
+        runtime.config().genesisConfig(), chain, header.stateRoot());
     requireCondition(!verification.verified() &&
                      verification.reason().find("genesis") != std::string::npos,
                      "A snapshot must never satisfy explicit genesis replay.");

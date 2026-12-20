@@ -11,12 +11,6 @@ namespace nodo::core {
 
 Blockchain::Blockchain() = default;
 
-void Blockchain::requireCurrentStore() const {
-  if (m_storeCurrent && !m_storeCurrent->load()) {
-    throw std::runtime_error("Blockchain history was replaced by a snapshot.");
-  }
-}
-
 void Blockchain::appendChecked(const Block &block) {
   if (m_blockCount == std::numeric_limits<std::size_t>::max()) {
     throw std::overflow_error("Blockchain size exceeds the addressable range.");
@@ -30,9 +24,8 @@ void Blockchain::appendChecked(const Block &block) {
     throw std::invalid_argument("Duplicate block hash in chain.");
   }
   m_blocks = std::move(pending);
-  if (empty()) {
-    m_baseBlock = value;
-    m_baseHeight = block.index();
+  if (!m_firstBlock) {
+    m_firstBlock = value;
   }
   m_previousBlock = std::move(m_latestBlock);
   m_latestBlock = std::move(value);
@@ -51,7 +44,7 @@ void Blockchain::addGenesisBlock(const Block &block) {
 
 void Blockchain::addBlock(const Block &block) {
   if (empty()) {
-    throw std::logic_error("Cannot add block before genesis.");
+    throw std::logic_error("Cannot append a block without a chain base.");
   }
   if (!canAppendBlock(block)) {
     throw std::invalid_argument("Invalid block rejected by Blockchain.");
@@ -59,40 +52,22 @@ void Blockchain::addBlock(const Block &block) {
   appendChecked(block);
 }
 
-void Blockchain::resetFromSnapshot(std::uint64_t height,
-                                   const crypto::Hash256 &hash,
-                                   const crypto::Hash256 &stateRoot,
-                                   std::int64_t timestamp) {
-  requireCurrentStore();
-  Blockchain next;
-  next.appendChecked(Block::createSnapshotBase(height, hash, stateRoot, timestamp));
-  if (m_backingStore) {
-    next.attachBackingStore(m_backingStore, maxCachedBlocks(), maxCachedHashes());
-    next.m_storeCurrent = m_storeCurrent;
-    next.m_snapshotResetPending = true;
+Blockchain Blockchain::fromCheckpoint(const AuthenticatedCheckpointHeader &header) {
+  if (!header.replayBase() || !header.height() ||
+      header.height() == std::numeric_limits<std::uint64_t>::max()) {
+    throw std::invalid_argument("Invalid authenticated checkpoint.");
   }
-  *this = std::move(next);
+  Blockchain chain;
+  chain.m_checkpoint = std::make_shared<const AuthenticatedCheckpointHeader>(header);
+  return chain;
 }
 
-void Blockchain::bindReplayBase(
-    std::shared_ptr<const node::AuthenticatedReplayBase> base,
-    const crypto::Hash256 &previousHash) {
-  requireCurrentStore();
-  if (!hasSnapshotBase() || !base || m_replayBase || previousHash.isZero()) {
-    throw std::logic_error("Replay state requires an unbound snapshot base.");
-  }
-  m_replayBase = std::move(base);
-  m_snapshotPreviousHash = previousHash;
-}
-
-std::optional<crypto::Hash256> Blockchain::snapshotPreviousHash() const {
-  requireCurrentStore();
-  return m_snapshotPreviousHash;
+const AuthenticatedCheckpointHeader *Blockchain::checkpointHeader() const {
+  return m_checkpoint.get();
 }
 
 std::shared_ptr<const node::AuthenticatedReplayBase> Blockchain::replayBase() const {
-  requireCurrentStore();
-  return m_replayBase;
+  return m_checkpoint ? m_checkpoint->replayBase() : nullptr;
 }
 
 void Blockchain::attachBackingStore(
@@ -101,10 +76,17 @@ void Blockchain::attachBackingStore(
   if (!backingStore) {
     throw std::invalid_argument("Missing blockchain backing store.");
   }
-  requireCurrentStore();
   const bool switching = m_backingStore != backingStore;
   if (switching && m_blocks.size() != size()) {
     throw std::logic_error("Cannot replace the backing store of a persisted chain.");
+  }
+  if (switching && m_checkpoint) {
+    const auto cursor = backingStore->storedBlockCount() ? baseHeight() + 1 : baseHeight();
+    const auto stored = openFromBackingStore(backingStore, cursor, 0, 0, *m_checkpoint);
+    if (!stored || (m_firstBlock && stored->m_firstBlock &&
+                    m_firstBlock->hash() != stored->m_firstBlock->hash())) {
+      throw std::invalid_argument("Stored history does not extend the checkpoint.");
+    }
   }
   if (!switching && maxCachedBlocks == this->maxCachedBlocks() &&
       maxCachedHashes == this->maxCachedHashes()) {
@@ -113,10 +95,6 @@ void Blockchain::attachBackingStore(
   // Staged copies may share the old caches. Never resize them in place.
   auto blocks = std::make_shared<BlockCache>(maxCachedBlocks);
   auto hashes = std::make_shared<HashCache>(maxCachedHashes);
-  if (switching) {
-    m_storeCurrent = std::make_shared<std::atomic_bool>(true);
-    m_snapshotResetPending = false;
-  }
   m_backingStore = std::move(backingStore);
   m_blockCache = std::move(blocks);
   m_hashCache = std::move(hashes);
@@ -125,80 +103,65 @@ void Blockchain::attachBackingStore(
 std::optional<Blockchain> Blockchain::openFromBackingStore(
     std::shared_ptr<BlockBackingStore> backingStore,
     std::uint64_t tipHeight, std::size_t maxCachedBlocks,
-    std::size_t maxCachedHashes, std::uint64_t baseHeight) {
-  if (!backingStore || tipHeight < baseHeight ||
-      tipHeight - baseHeight >= std::numeric_limits<std::size_t>::max()) {
+    std::size_t maxCachedHashes,
+    std::optional<AuthenticatedCheckpointHeader> checkpoint) {
+  if (!backingStore ||
+      (checkpoint && (!checkpoint->replayBase() || !checkpoint->height() ||
+                      checkpoint->height() > tipHeight ||
+                      checkpoint->height() == std::numeric_limits<std::uint64_t>::max() ||
+                      backingStore->findBlockHeightByHash(checkpoint->hash())))) {
     return std::nullopt;
   }
-  const std::optional<std::uint64_t> highest =
-      backingStore->highestStoredBlockHeight();
-  // A persisted state can lag the published history. Keep the complete
-  // table intact and expose only the authenticated prefix to this version.
+
+  Blockchain chain = checkpoint ? fromCheckpoint(*checkpoint) : Blockchain{};
+  const std::uint64_t first = checkpoint ? chain.baseHeight() + 1 : 0;
+  // The stored suffix can extend beyond a lagging tip state. Check the
+  // table bounds independently of the number of bodies visible to replay.
   const auto count = backingStore->storedBlockCount();
   const auto lowest = backingStore->lowestStoredBlockHeight();
-  if ((lowest && *lowest != baseHeight) || !highest || *highest < tipHeight || !count ||
-      count - 1 != *highest - baseHeight) {
-    return std::nullopt;
-  }
-
-  auto base = backingStore->loadBlockByHeight(baseHeight);
-  if (!base || base->index() != baseHeight || !base->isValid() ||
-      (baseHeight == 0 ? !base->isGenesisBlock() : !base->isSnapshotBase())) {
-    return std::nullopt;
-  }
-
-  Blockchain chain;
-  chain.m_baseHeight = baseHeight;
-  chain.m_blockCount = tipHeight - baseHeight + 1;
-  chain.m_baseBlock = std::make_shared<const Block>(std::move(*base));
-  if (tipHeight == baseHeight) {
-    chain.m_latestBlock = chain.m_baseBlock;
-  } else {
-    const std::optional<Block> tip = backingStore->loadBlockByHeight(tipHeight);
-    if (!tip.has_value() || tip->index() != tipHeight) {
+  const auto highest = backingStore->highestStoredBlockHeight();
+  if (count == 0) {
+    if (lowest || highest || !checkpoint || chain.baseHeight() != tipHeight) {
       return std::nullopt;
     }
-    if (tipHeight - 1 == baseHeight) {
-      chain.m_previousBlock = chain.m_baseBlock;
-    } else {
-      auto prev = backingStore->loadBlockByHeight(tipHeight - 1);
-      if (!prev || prev->index() != tipHeight - 1 || prev->isSnapshotBase()) {
+  } else {
+    if (lowest != first || !highest || *highest < first ||
+        *highest < tipHeight || count - 1 != *highest - first) {
+      return std::nullopt;
+    }
+    const auto load = [&](std::uint64_t height) -> BlockPtr {
+      auto body = backingStore->loadBlockByHeight(height);
+      if (!body || body->index() != height ||
+          backingStore->findBlockHeightByHash(body->hash()) != height) {
+        return nullptr;
+      }
+      return std::make_shared<const Block>(std::move(*body));
+    };
+    const auto firstBody = load(first);
+    if (!firstBody || !chain.isFirstBodyValid(*firstBody)) {
+      return std::nullopt;
+    }
+    if (tipHeight >= first) {
+      if (tipHeight - first >= std::numeric_limits<std::size_t>::max()) {
         return std::nullopt;
       }
-      chain.m_previousBlock = std::make_shared<const Block>(std::move(*prev));
-      if (baseHeight) {
-        // A valid parent/tip pair alone cannot establish that the retained
-        // suffix starts on this checkpoint. Verify the other edge as well,
-        // without consulting rows beyond the visible cursor.
-        const auto first = baseHeight + 1;
-        if (tipHeight - 1 == first) {
-          if (!chain.isValidNextBlock(*chain.m_baseBlock, *chain.m_previousBlock, false)) {
-            return std::nullopt;
-          }
-        } else {
-          const auto successor = backingStore->loadBlockByHeight(first);
-          if (!successor || !chain.isValidNextBlock(*chain.m_baseBlock, *successor, false)) {
-            return std::nullopt;
-          }
-        }
+      chain.m_blockCount = tipHeight - first + 1;
+      chain.m_firstBlock = firstBody;
+      chain.m_latestBlock = tipHeight == first ? firstBody : load(tipHeight);
+      if (tipHeight > first) {
+        chain.m_previousBlock = tipHeight - 1 == first ? firstBody : load(tipHeight - 1);
+      }
+      if (!chain.isTipValid()) {
+        return std::nullopt;
       }
     }
-    chain.m_latestBlock = std::make_shared<const Block>(*tip);
   }
-
-  chain.m_storeCurrent = std::make_shared<std::atomic_bool>(true);
   chain.m_backingStore = std::move(backingStore);
   chain.m_blockCache = std::make_shared<BlockCache>(maxCachedBlocks);
   chain.m_hashCache = std::make_shared<HashCache>(maxCachedHashes);
-  if (maxCachedBlocks > 0) {
-    chain.m_blockCache->put(chain.m_latestBlock->index(), chain.m_latestBlock);
-  }
-  if (maxCachedHashes > 0) {
-    chain.m_hashCache->put(chain.m_latestBlock->hash(),
-                           chain.m_latestBlock->index());
-  }
-  if (!chain.isTipValid()) {
-    return std::nullopt;
+  if (chain.m_latestBlock) {
+    chain.m_blockCache->put(tipHeight, chain.m_latestBlock);
+    chain.m_hashCache->put(chain.tipHash(), tipHeight);
   }
   return chain;
 }
@@ -206,14 +169,6 @@ std::optional<Blockchain> Blockchain::openFromBackingStore(
 void Blockchain::flushToBackingStore() {
   if (!m_backingStore || m_blocks.empty()) {
     return;
-  }
-  requireCurrentStore();
-  if (m_snapshotResetPending) {
-    auto next = std::make_shared<std::atomic_bool>(true);
-    m_storeCurrent->store(false);
-    m_storeCurrent = std::move(next);
-    m_backingStore->clearBlocks();
-    m_snapshotResetPending = false;
   }
   // Bound temporary copies even when an existing in-memory chain is
   // attached. Keep the complete overlay for idempotent retry on failure.
@@ -248,23 +203,23 @@ std::shared_ptr<BlockBackingStore> Blockchain::backingStore() const {
   return m_backingStore;
 }
 
-std::uint64_t Blockchain::baseHeight() const { return m_baseHeight; }
-
-bool Blockchain::hasSnapshotBase() const {
-  return !empty() && baseBlock().isSnapshotBase();
+std::uint64_t Blockchain::baseHeight() const {
+  return m_checkpoint ? m_checkpoint->height() : 0;
 }
 
+const crypto::Hash256 &Blockchain::baseHash() const {
+  return m_checkpoint ? m_checkpoint->hash() : genesisBlock().hash();
+}
+
+bool Blockchain::hasSnapshotBase() const { return m_checkpoint != nullptr; }
+
+bool Blockchain::tipIsCheckpoint() const { return m_checkpoint && !m_blockCount; }
+
 std::optional<std::uint64_t> Blockchain::firstAvailableBlockHeight() const {
-  if (empty()) {
+  if (!m_firstBlock) {
     return std::nullopt;
   }
-  if (!hasSnapshotBase()) {
-    return 0;
-  }
-  if (tipHeight() == baseHeight()) {
-    return std::nullopt;
-  }
-  return baseHeight() + 1;
+  return m_firstBlock->index();
 }
 
 bool Blockchain::isBlockAvailable(std::uint64_t height) const {
@@ -272,7 +227,24 @@ bool Blockchain::isBlockAvailable(std::uint64_t height) const {
   return first && height >= *first && height <= tipHeight();
 }
 
-std::uint64_t Blockchain::tipHeight() const { return latestBlock().index(); }
+std::uint64_t Blockchain::tipHeight() const {
+  return tipIsCheckpoint() ? m_checkpoint->height() : latestBlock().index();
+}
+
+const crypto::Hash256 &Blockchain::tipHash() const {
+  return tipIsCheckpoint() ? m_checkpoint->hash() : latestBlock().hash();
+}
+
+std::int64_t Blockchain::tipTimestamp() const {
+  return tipIsCheckpoint() ? m_checkpoint->timestamp() : latestBlock().timestamp();
+}
+
+std::optional<crypto::Hash256> Blockchain::tipStateRoot() const {
+  if (tipIsCheckpoint()) {
+    return m_checkpoint->stateRoot();
+  }
+  return latestBlock().stateRoot();
+}
 
 std::uint64_t Blockchain::nextHeight() const {
   const auto tip = tipHeight();
@@ -309,7 +281,7 @@ std::size_t Blockchain::inMemoryBlockCount() const {
   const auto pinned = [&](const BlockPtr &block) {
     return block && !isPending(block->index()) && !m_blockCache->contains(block->index());
   };
-  return cachedBlockCount() + m_blocks.size() + pinned(m_baseBlock) +
+  return cachedBlockCount() + m_blocks.size() + pinned(m_firstBlock) +
          (m_blockCount > 1 && pinned(m_latestBlock)) +
          (m_blockCount > 2 && pinned(m_previousBlock));
 }
@@ -318,32 +290,30 @@ Blockchain::BlockCache::Stats Blockchain::blockCacheStats() const {
   return m_blockCache ? m_blockCache->stats() : BlockCache::Stats{};
 }
 
-bool Blockchain::empty() const { return m_blockCount == 0; }
+bool Blockchain::empty() const { return !m_checkpoint && m_blockCount == 0; }
 
 std::size_t Blockchain::size() const {
   return static_cast<std::size_t>(m_blockCount);
 }
 
-const Block &Blockchain::baseBlock() const {
-  if (empty()) {
-    throw std::logic_error("Blockchain has no base block.");
+const Block &Blockchain::firstBlock() const {
+  if (!m_firstBlock) {
+    throw std::logic_error("Blockchain has no available bodies.");
   }
-  requireCurrentStore();
-  return *m_baseBlock;
+  return *m_firstBlock;
 }
 
 const Block &Blockchain::genesisBlock() const {
-  if (!baseBlock().isGenesisBlock()) {
+  if (!m_firstBlock || !m_firstBlock->isGenesisBlock()) {
     throw std::logic_error("Genesis is unavailable in the retained history.");
   }
-  return *m_baseBlock;
+  return *m_firstBlock;
 }
 
 const Block &Blockchain::latestBlock() const {
-  if (empty()) {
-    throw std::logic_error("Blockchain has no blocks.");
+  if (!m_latestBlock) {
+    throw std::logic_error("The chain tip has no available body.");
   }
-  requireCurrentStore();
   return *m_latestBlock;
 }
 
@@ -351,7 +321,7 @@ Blockchain::Blocks Blockchain::blocks() const { return Blocks(*this); }
 
 bool Blockchain::Blocks::sharesWith(const Blocks &other) const {
   return m_chain->m_latestBlock == other.m_chain->m_latestBlock &&
-         m_chain->m_storeCurrent == other.m_chain->m_storeCurrent &&
+         m_chain->m_checkpoint == other.m_chain->m_checkpoint &&
          m_chain->m_blocks.sharesWith(other.m_chain->m_blocks);
 }
 
@@ -360,7 +330,7 @@ Blockchain::Blocks::const_iterator::operator->() const {
   if (!m_chain || m_index >= m_chain->size()) {
     throw std::out_of_range("Blockchain block index is out of range.");
   }
-  return m_chain->readBlock(m_chain->baseHeight() + m_index, false);
+  return m_chain->readBlock(m_chain->firstBlock().index() + m_index, false);
 }
 
 bool Blockchain::Blocks::const_iterator::operator==(
@@ -368,18 +338,19 @@ bool Blockchain::Blocks::const_iterator::operator==(
   return m_index == other.m_index &&
          (m_chain == other.m_chain ||
           (m_chain && other.m_chain &&
+           m_chain->m_checkpoint == other.m_chain->m_checkpoint &&
            m_chain->m_latestBlock == other.m_chain->m_latestBlock));
 }
 
 bool Blockchain::forEachBlock(const std::function<bool(const Block &)> &visitor,
                               std::uint64_t startHeight) const {
-  if (empty()) {
+  if (!m_firstBlock) {
     return true;
   }
   // A visitor can publish an append. Finish traversing the captured version.
   const Blockchain version = *this;
   const auto last = version.latestBlock().index();
-  for (auto height = std::max(startHeight, version.baseHeight()); height <= last; ++height) {
+  for (auto height = std::max(startHeight, version.firstBlock().index()); height <= last; ++height) {
     const auto block = version.readBlock(height, false);
     if (!visitor(*block)) {
       return false;
@@ -398,23 +369,22 @@ bool Blockchain::isPending(std::uint64_t height) const {
 
 std::optional<Block>
 Blockchain::blockByHash(const crypto::Hash256 &hash) const {
-  if (empty()) {
+  if (!m_firstBlock || (m_checkpoint && hash == m_checkpoint->hash())) {
     return std::nullopt;
   }
-  requireCurrentStore();
   if (const auto *index = m_blockIndicesByHash.get(hash)) {
     return *m_blocks[*index];
   }
-  if (!m_backingStore || m_snapshotResetPending) {
+  if (!m_backingStore) {
     return std::nullopt;
   }
-  for (const auto &anchor : {m_latestBlock, m_previousBlock, m_baseBlock}) {
+  for (const auto &anchor : {m_latestBlock, m_previousBlock, m_firstBlock}) {
     if (anchor && anchor->hash() == hash) {
       return *anchor;
     }
   }
   const auto visible = [&](std::uint64_t height) {
-    return height >= m_baseHeight && height <= m_latestBlock->index() && !isPending(height);
+    return isBlockAvailable(height) && !isPending(height);
   };
   if (const auto height = m_hashCache->get(hash); height && visible(*height)) {
     const auto block = readBlock(*height, false);
@@ -436,15 +406,14 @@ Blockchain::blockByHash(const crypto::Hash256 &hash) const {
 }
 
 Blockchain::BlockPtr Blockchain::readBlock(std::uint64_t height, bool audit) const {
-  requireCurrentStore();
   if (isPending(height)) {
     return m_blocks[static_cast<std::size_t>(height - m_blocks.front()->index())];
   }
-  if (!m_backingStore || m_snapshotResetPending) {
+  if (!m_backingStore) {
     throw std::runtime_error("Missing block in transaction overlay.");
   }
   if (!audit) {
-    for (const auto &anchor : {m_latestBlock, m_previousBlock, m_baseBlock}) {
+    for (const auto &anchor : {m_latestBlock, m_previousBlock, m_firstBlock}) {
       if (anchor && anchor->index() == height) {
         return anchor;
       }
@@ -455,21 +424,21 @@ Blockchain::BlockPtr Blockchain::readBlock(std::uint64_t height, bool audit) con
   }
 
   auto loaded = m_backingStore->loadBlockByHeight(height);
-  if (!loaded || loaded->index() != height || !loaded->isValid(false) ||
-      loaded->isSnapshotBase() != (height == m_baseHeight && m_baseBlock->isSnapshotBase())) {
+  if (!loaded || loaded->index() != height || !loaded->isValid(hasSnapshotBase())) {
     throw std::runtime_error("Missing or invalid block at height " + std::to_string(height));
   }
   auto block = std::make_shared<const Block>(std::move(*loaded));
+  if ((audit || m_checkpoint) &&
+      m_backingStore->findBlockHeightByHash(block->hash()) != height) {
+    throw std::runtime_error("Missing or invalid block hash index.");
+  }
   if (audit) {
-    for (const auto &anchor : {m_latestBlock, m_previousBlock, m_baseBlock}) {
+    for (const auto &anchor : {m_latestBlock, m_previousBlock, m_firstBlock}) {
       if (anchor && anchor->index() == height &&
           (block->hash() != anchor->hash() || block->stateRoot() != anchor->stateRoot() ||
            block->timestamp() != anchor->timestamp())) {
         throw std::runtime_error("Persisted block disagrees with the verified chain.");
       }
-    }
-    if (m_backingStore->findBlockHeightByHash(block->hash()) != height) {
-      throw std::runtime_error("Missing or invalid block hash index.");
     }
   } else {
     m_blockCache->put(height, block);
@@ -479,18 +448,17 @@ Blockchain::BlockPtr Blockchain::readBlock(std::uint64_t height, bool audit) con
 }
 
 std::optional<crypto::Hash256> Blockchain::hashAtHeight(std::uint64_t height) const {
-  if (empty() || height < baseHeight() || height > tipHeight()) {
+  if (m_checkpoint && height == baseHeight()) {
+    return m_checkpoint->hash();
+  }
+  if (!isBlockAvailable(height)) {
     return std::nullopt;
   }
   return readBlock(height, false)->hash();
 }
 
 std::optional<Block> Blockchain::blockBodyByHash(const crypto::Hash256 &hash) const {
-  auto entry = blockByHash(hash);
-  if (entry && entry->isSnapshotBase()) {
-    return std::nullopt;
-  }
-  return entry;
+  return blockByHash(hash);
 }
 
 std::optional<Block> Blockchain::blockByHeight(std::uint64_t height) const {
@@ -503,17 +471,22 @@ std::optional<Block> Blockchain::blockByHeight(std::uint64_t height) const {
 bool Blockchain::isValid() const { return isValid(true); }
 
 bool Blockchain::isValid(bool requireProtocolCommitments) const {
-  if (empty()) {
-    return false;
-  }
   try {
+    if (m_checkpoint && m_backingStore &&
+        m_backingStore->findBlockHeightByHash(baseHash())) {
+      return false;
+    }
+    if (!m_blockCount) {
+      return isTipValid();
+    }
     // Audit the durable prefix independently of all warm cache entries.
-    auto previous = readBlock(m_baseHeight, true);
-    if (!previous->isSnapshotBase() && !isValidGenesisBlock(*previous)) {
+    const auto first = firstBlock().index();
+    auto previous = readBlock(first, true);
+    if (!isFirstBodyValid(*previous)) {
       return false;
     }
     for (std::uint64_t i = 1; i < m_blockCount; ++i) {
-      auto current = readBlock(m_baseHeight + i, true);
+      auto current = readBlock(first + i, true);
       if (!isValidNextBlock(*previous, *current, requireProtocolCommitments)) {
         return false;
       }
@@ -526,31 +499,35 @@ bool Blockchain::isValid(bool requireProtocolCommitments) const {
 }
 
 bool Blockchain::isTipValid() const {
-  if (empty() || (m_storeCurrent && !m_storeCurrent->load())) {
+  if (!m_blockCount) {
+    return m_checkpoint && m_checkpoint->replayBase() && !m_firstBlock &&
+           !m_previousBlock && !m_latestBlock;
+  }
+  if (!m_latestBlock || !m_firstBlock) {
     return false;
   }
   if (m_blockCount == 1) {
-    const Block &first = baseBlock();
-    return first.isSnapshotBase() || isValidGenesisBlock(first);
+    return m_latestBlock == m_firstBlock && isFirstBodyValid(*m_firstBlock);
   }
-  return m_previousBlock && isValidNextBlock(*m_previousBlock, latestBlock(), false);
+  return m_previousBlock && isValidNextBlock(*m_previousBlock, *m_latestBlock, false);
 }
 
 bool Blockchain::canAppendBlock(const Block &block) const {
-  if (empty()) {
-    return isValidGenesisBlock(block);
+  if (!m_blockCount) {
+    return isFirstBodyValid(block);
   }
-
-  // Protocol commitment enforcement is the validator's responsibility.
-  // canAppendBlock checks structural linkage only for the candidate.
   return isValidNextBlock(latestBlock(), block, false);
 }
 
 std::string Blockchain::serialize() const {
   std::ostringstream oss;
 
-  oss << "Blockchain{"
-      << "blockCount=" << m_blockCount << ";blocks=[";
+  oss << "Blockchain{";
+  if (m_checkpoint) {
+    oss << "checkpointHeight=" << baseHeight()
+        << ";checkpointId=" << m_checkpoint->checkpointId().toHex() << ";";
+  }
+  oss << "blockCount=" << m_blockCount << ";blocks=[";
 
   bool first = true;
   forEachBlock([&](const Block &block) {
@@ -568,54 +545,35 @@ std::string Blockchain::serialize() const {
 }
 
 bool Blockchain::isValidGenesisBlock(const Block &block) const {
-  if (!block.isValid()) {
-    return false;
-  }
-
-  if (!block.isGenesisBlock()) {
-    return false;
-  }
-
-  if (block.index() != 0) {
-    return false;
-  }
-
-  if (!block.parent().isGenesis()) {
-    return false;
-  }
-
-  return true;
+  return block.isGenesisBlock() && block.isValid();
 }
 
-bool Blockchain::isValidNextBlock(
-    const Block &previousBlock, const Block &currentBlock,
-    bool requireProtocolCommitmentsForCurrentBlock) const {
-  if (!previousBlock.isValid(requireProtocolCommitmentsForCurrentBlock)) {
-    return false;
-  }
+namespace {
 
-  if (!currentBlock.isValid(requireProtocolCommitmentsForCurrentBlock)) {
-    return false;
-  }
+bool extends(std::uint64_t parentHeight, const crypto::Hash256 &parentHash,
+             std::int64_t parentTime, const Block &block, bool requireCommitments) {
+  return parentHeight != std::numeric_limits<std::uint64_t>::max() &&
+         block.index() == parentHeight + 1 &&
+         block.parent().references(parentHash) &&
+         block.timestamp() > parentTime && block.isValid(requireCommitments);
+}
 
-  if (currentBlock.isGenesisBlock() || currentBlock.isSnapshotBase()) {
-    return false;
-  }
+} // namespace
 
-  if (previousBlock.index() == std::numeric_limits<std::uint64_t>::max() ||
-      currentBlock.index() != previousBlock.index() + 1) {
-    return false;
+bool Blockchain::isFirstBodyValid(const Block &block) const {
+  if (!m_checkpoint) {
+    return isValidGenesisBlock(block);
   }
+  return extends(baseHeight(), baseHash(), m_checkpoint->timestamp(), block, true);
+}
 
-  if (!currentBlock.parent().references(previousBlock.hash())) {
-    return false;
-  }
-
-  if (currentBlock.timestamp() <= previousBlock.timestamp()) {
-    return false;
-  }
-
-  return true;
+bool Blockchain::isValidNextBlock(const Block &previous, const Block &current,
+                                  bool requireProtocolCommitments) const {
+  // Standalone genesis fixtures can stage draft blocks for structural
+  // validation. The retained suffix above a checkpoint is always committed.
+  const bool strict = hasSnapshotBase() || requireProtocolCommitments;
+  return previous.isValid(strict) &&
+         extends(previous.index(), previous.hash(), previous.timestamp(), current, strict);
 }
 
 } // namespace nodo::core

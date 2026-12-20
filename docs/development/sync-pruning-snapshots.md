@@ -104,17 +104,25 @@ Stop the daemon and initialize a separate target directory on the same
 network. Obtain the height and checkpoint ID independently of the source.
 Use `nodo checkpoint install --data-dir TARGET --source-dir SOURCE --trusted-checkpoint HEIGHT:CHECKPOINT_ID`.
 The target must still be at genesis and have no pending finalization journal.
-The command verifies the checkpoint and its full snapshot, saves the
-proof separately from the rolling archive and publishes the manifest last.
-It installs only the selected checkpoint. Catch up with finalized blocks
-beginning at the next height.
+The source must contain the checkpoint, its full snapshot and the original
+finalized block file at the selected height. The command extracts the header,
+recomputes its ID and verifies the pinned checkpoint, certificate and state.
+It saves the header and proof outside the rolling archive and publishes the
+manifest last. Only the selected checkpoint is installed. Catch up with
+finalized blocks beginning at the next height.
 
 On restart, the loader verifies the original proof with its recorded local
-acceptance time and requires the pinned block identity and root. A missing
-proof prevents startup even if the cached tip is intact. A checkpoint has
-a hash and timestamp but no locally available block body. Use
+acceptance time and requires the same header, certificate and state. A
+missing or changed proof prevents startup even if the cached tip is intact.
+The block at the checkpoint height has no local body. Use
 `nodo checkpoint audit-suffix --data-dir TARGET` for the retained history.
 The genesis-wide `nodo chain audit` requires the earlier blocks and reports.
+
+Preserve any older installation that stored a placeholder block or lacks
+`header.nodo` or `checkpointProofHash`. Reinstall into a fresh target from
+the original local source with an independently trusted, current pin. The
+earlier representation lacks the evidence needed for automatic conversion.
+Genesis-based directories need no conversion.
 
 A validator needs the complete participation history for any epoch it
 settles and enough earlier score records to establish each previous score.
@@ -123,9 +131,9 @@ history for recovery. Automatic body pruning remains blocked under 3.17.
 
 `SnapshotChunkServer`, `SnapshotAssembler` and the history message codecs
 support local chunk and proof processing. Live peer retrieval remains open
-under 5.3 and 5.9. The separate `importSnapshot` path checks consistency
-against a manifest. That path cannot supply an authenticated replay base
-or replace a local pin.
+under 5.3 and 5.9. A manifest can establish internal consistency only.
+`importSnapshot` rejects activation and leaves the runtime, history and
+sync cursor unchanged.
 
 ## Retention and pruning
 

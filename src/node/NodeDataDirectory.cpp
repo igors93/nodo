@@ -155,9 +155,9 @@ crypto::Hash256 latestStateRootForRuntime(
     const NodeRuntime& runtime
 ) {
     std::optional<crypto::Hash256> stateRoot =
-        runtime.blockchain().latestBlock().stateRoot();
+        runtime.blockchain().tipStateRoot();
 
-    if (!stateRoot.has_value() && runtime.blockchain().latestBlock().isGenesisBlock()) {
+    if (!stateRoot.has_value() && runtime.blockchain().tipHeight() == 0) {
         stateRoot = ProtocolStateTransition::initialReplayState(runtime.config().genesisConfig()).stateRoot;
     }
 
@@ -510,9 +510,11 @@ bool NodeRuntimeManifest::isValid() const {
            m_createdAt > 0 &&
            m_updatedAt >= m_createdAt &&
            (m_checkpointHeight == 0
-                ? m_checkpointId.isZero() && m_checkpointAcceptedAt == 0
+                ? m_checkpointId.isZero() && m_checkpointProofHash.isZero() &&
+                  m_checkpointAcceptedAt == 0
                 : m_checkpointHeight <= m_latestBlockHeight &&
-                  !m_checkpointId.isZero() && m_checkpointAcceptedAt > 0);
+                  !m_checkpointId.isZero() && !m_checkpointProofHash.isZero() &&
+                  m_checkpointAcceptedAt >= m_createdAt && m_checkpointAcceptedAt <= m_updatedAt);
 }
 
 std::string NodeRuntimeManifest::serialize() const {
@@ -552,6 +554,7 @@ std::string NodeRuntimeManifest::toFileContents() const {
     if (m_checkpointHeight != 0) {
         fields.emplace_back("checkpointHeight", std::to_string(m_checkpointHeight));
         fields.emplace_back("checkpointId", m_checkpointId.toHex());
+        fields.emplace_back("checkpointProofHash", m_checkpointProofHash.toHex());
         fields.emplace_back("checkpointAcceptedAt", std::to_string(m_checkpointAcceptedAt));
     }
     return serialization::KeyValueFileCodec::serialize(MANIFEST_VERSION, fields);
@@ -581,6 +584,7 @@ NodeRuntimeManifest NodeRuntimeManifest::fromFileContents(
             "updatedAt",
             "checkpointHeight",
             "checkpointId",
+            "checkpointProofHash",
             "checkpointAcceptedAt"
         }
     );
@@ -633,6 +637,7 @@ NodeRuntimeManifest NodeRuntimeManifest::fromFileContents(
     if (fields.contains("checkpointHeight")) {
         manifest.m_checkpointHeight = parseU64(fields, "checkpointHeight");
         manifest.m_checkpointId = document.requireHash("checkpointId");
+        manifest.m_checkpointProofHash = document.requireHash("checkpointProofHash");
         manifest.m_checkpointAcceptedAt = parseI64(fields, "checkpointAcceptedAt");
     }
     if (!manifest.isValid()) {
@@ -659,8 +664,8 @@ NodeRuntimeManifest NodeRuntimeManifest::fromRuntime(
         genesisConfig.networkParameters().networkName(),
         genesisConfig.networkParameters().protocolVersion(),
         genesisConfig.deterministicId(),
-        runtime.blockchain().latestBlock().index(),
-        runtime.blockchain().latestBlock().hash(),
+        runtime.blockchain().tipHeight(),
+        runtime.blockchain().tipHash(),
         latestStateRootForRuntime(runtime),
         runtime.validatorRegistry().activeCount(),
         runtime.peerManager().size(),
@@ -668,9 +673,10 @@ NodeRuntimeManifest NodeRuntimeManifest::fromRuntime(
         updatedAt
     );
     if (const auto base = runtime.blockchain().replayBase()) {
-        base->requireMatch(genesisConfig, runtime.blockchain().baseBlock());
+        base->requireMatch(genesisConfig, runtime.blockchain());
         result.m_checkpointHeight = base->checkpoint().height();
-        result.m_checkpointId = base->checkpoint().checkpointId();
+        result.m_checkpointId = base->checkpointId();
+        result.m_checkpointProofHash = base->proofHash();
         result.m_checkpointAcceptedAt = base->acceptedAt();
     }
     return result;
@@ -1182,10 +1188,10 @@ NodeDataDirectoryReadResult NodeDataDirectory::publishStagedRuntime(
         before.manifest().genesisConfigId() != staged.config().genesisConfig().deterministicId()) {
         return reject("Staged runtime does not match this data directory.");
     }
-    const auto& tip = staged.blockchain().latestBlock();
+    const auto& chain = staged.blockchain();
     const auto height = before.manifest().latestBlockHeight();
-    if (tip.index() < height ||
-        (tip.index() == height && tip.hash() != before.manifest().latestBlockHash())) {
+    if (chain.tipHeight() < height ||
+        (chain.tipHeight() == height && chain.tipHash() != before.manifest().latestBlockHash())) {
         return reject("Staged history conflicts with the published tip.");
     }
 
@@ -1198,11 +1204,12 @@ NodeDataDirectoryReadResult NodeDataDirectory::publishStagedRuntime(
         // Reject another logical history before flushing any shared index.
         if (previous.checkpointHeight()) {
             if (!base || previous.checkpointHeight() != staged.blockchain().baseHeight() ||
-                previous.checkpointId() != base->checkpoint().checkpointId() ||
+                previous.checkpointId() != base->checkpointId() ||
+                previous.checkpointProofHash() != base->proofHash() ||
                 previous.checkpointAcceptedAt() != base->acceptedAt()) {
                 return reject("Staged history does not extend the installed checkpoint.");
             }
-        } else if (base && (height != 0 || !tip.isSnapshotBase())) {
+        } else if (base && (height != 0 || !chain.tipIsCheckpoint())) {
             return reject("Checkpoint installation requires a genesis directory.");
         }
         const auto directory = base
@@ -1247,9 +1254,9 @@ NodeDataDirectoryReadResult NodeDataDirectory::publishStagedRuntime(
             if (!actual.loaded()) {
                 return reject(reason + " Cannot determine the published history height.");
             }
-            if (tip.index() > height && actual.manifest().latestBlockHeight() == tip.index() &&
-                actual.manifest().latestBlockHash() == tip.hash() &&
-                actual.manifest().latestStateRoot() == tip.stateRoot()) {
+            if (chain.tipHeight() > height && actual.manifest().latestBlockHeight() == chain.tipHeight() &&
+                actual.manifest().latestBlockHash() == chain.tipHash() &&
+                actual.manifest().latestStateRoot() == chain.tipStateRoot()) {
                 return actual;
             }
             store->recoverToCommittedHeight(actual.manifest().latestBlockHeight());
@@ -1289,6 +1296,7 @@ NodeDataDirectoryReadResult NodeDataDirectory::writeRuntimeSnapshot(
 
         const auto& previous = loaded.manifest();
         if (previous.checkpointId() != manifest.checkpointId() ||
+            previous.checkpointProofHash() != manifest.checkpointProofHash() ||
             previous.checkpointHeight() != manifest.checkpointHeight() ||
             previous.checkpointAcceptedAt() != manifest.checkpointAcceptedAt()) {
             if (previous.latestBlockHeight() != 0 || !runtime.blockchain().replayBase() ||
@@ -1305,11 +1313,11 @@ NodeDataDirectoryReadResult NodeDataDirectory::writeRuntimeSnapshot(
 
         // Only epoch boundaries advertise a full snapshot. Its bytes must
         // match the pipeline commitment even if persistence happens later.
-        const auto& tip = runtime.blockchain().latestBlock();
-        if (!tip.isSnapshotBase() && ValidatorSetSchedule::isBoundary(tip.index())) {
+        const auto& chain = runtime.blockchain();
+        if (!chain.tipIsCheckpoint() && ValidatorSetSchedule::isBoundary(chain.tipHeight())) {
             try {
                 const FastSyncSnapshot snapshot =
-                    FastSyncSnapshotService::buildSnapshot(runtime, tip.timestamp());
+                    FastSyncSnapshotService::buildSnapshot(runtime, chain.tipTimestamp());
                 if (!FastSyncSnapshotService::persistSnapshot(directoryConfig, snapshot)) {
                     return NodeDataDirectoryReadResult::rejected(
                         NodeDataDirectoryReadStatus::IO_ERROR,

@@ -155,7 +155,7 @@ void NodeDaemon::processTransactionGossip(std::int64_t now) {
             accounts, runtime.mempool(), runtime.stakingRegistry(),
             runtime.validatorRegistry(), runtime.governanceExecutor(),
             runtime.blockchain().nextHeight(),
-            runtime.blockchain().latestBlock().timestamp());
+            runtime.blockchain().tipTimestamp());
 
         const TransactionAdmissionResult validation =
             TransactionAdmissionValidator::validateNetworkSubmission(
@@ -195,10 +195,10 @@ void NodeDaemon::processTransactionGossip(std::int64_t now) {
             NodeEventType::TX_ADMITTED,
             m_orchestrator.runtime().blockchain().empty()
                 ? 0
-                : m_orchestrator.runtime().blockchain().latestBlock().index(),
+                : m_orchestrator.runtime().blockchain().tipHeight(),
             m_orchestrator.runtime().blockchain().empty()
                 ? std::string()
-                : m_orchestrator.runtime().blockchain().latestBlock().hash().toHex(),
+                : m_orchestrator.runtime().blockchain().tipHash().toHex(),
             std::string("{\"txId\":\"") + decoded->transaction.id().toHex() +
                 "\",\"source\":\"transaction_gossip\"}",
             now);
@@ -266,7 +266,7 @@ void NodeDaemon::processLocalMempoolSubmissions(std::int64_t now) {
         accounts, runtime.mempool(), runtime.stakingRegistry(),
         runtime.validatorRegistry(), runtime.governanceExecutor(),
         runtime.blockchain().nextHeight(),
-        runtime.blockchain().latestBlock().timestamp());
+        runtime.blockchain().tipTimestamp());
 
     const TransactionAdmissionResult validation =
         TransactionAdmissionValidator::validateNetworkSubmission(
@@ -290,10 +290,10 @@ void NodeDaemon::processLocalMempoolSubmissions(std::int64_t now) {
           NodeEventType::TX_ADMITTED,
           runtime.blockchain().empty()
               ? 0
-              : runtime.blockchain().latestBlock().index(),
+              : runtime.blockchain().tipHeight(),
           runtime.blockchain().empty()
               ? std::string()
-              : runtime.blockchain().latestBlock().hash().toHex(),
+              : runtime.blockchain().tipHash().toHex(),
           std::string("{\"txId\":\"") +
               (admission.transactionId().has_value()
                    ? admission.transactionId()->toHex()

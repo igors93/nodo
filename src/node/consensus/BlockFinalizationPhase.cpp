@@ -34,8 +34,8 @@ BlockFinalizationPhaseResult BlockFinalizationPhase::tryFinalize(
         );
     }
     if (!isActiveConsensusHeight(runtime, blockIndex) || block.index() != blockIndex ||
-        block.hash() != blockHash || block.isSnapshotBase() ||
-        previousHash != chain.latestBlock().hash() || block.previousHash() != previousHash) {
+        block.hash() != blockHash ||
+        previousHash != chain.tipHash() || block.previousHash() != previousHash) {
         return BlockFinalizationPhaseResult::failed(
             "Finalization candidate does not extend the canonical tip."
         );

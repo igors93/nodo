@@ -89,7 +89,7 @@ public:
     static ProtocolReplayState authenticatePersistedTipState(
         const config::GenesisConfig& genesisConfig,
         const storage::PersistedTipState& persisted,
-        const core::Block& expectedBlock,
+        const core::Blockchain& blockchain,
         const core::ValidatorSetHistory* validatorSetHistory = nullptr
     );
 

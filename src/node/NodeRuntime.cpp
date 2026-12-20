@@ -330,7 +330,7 @@ NodeRuntime::NodeRuntime(NodeRuntimeConfig config, core::Blockchain blockchain,
     initializeConsensusRound(m_consensusRoundManager, m_config.genesisConfig(),
                              m_blockchain, m_validatorRegistry);
     m_validatorSetHistory.recordSet(1, m_validatorRegistry);
-    if (m_blockchain.latestBlock().isGenesisBlock()) {
+    if (m_blockchain.tipHeight() == 0) {
       m_accountStateCache = ProtocolStateTransition::initialAccountStateView(
           m_config.genesisConfig());
       m_accountStateCacheHeight = 0;
@@ -431,15 +431,14 @@ const core::AccountStateView &
 NodeRuntime::cachedAccountStateAtTip(std::int64_t minimumFeeRawUnits) const {
   (void)minimumFeeRawUnits;
   const std::uint64_t tipHeight =
-      m_blockchain.empty() ? 0 : m_blockchain.latestBlock().index();
+      m_blockchain.empty() ? 0 : m_blockchain.tipHeight();
 
   if (m_accountStateCache.has_value() &&
       m_accountStateCacheHeight == tipHeight) {
     return *m_accountStateCache;
   }
 
-  if (m_blockchain.empty() ||
-      (tipHeight == 0 && m_blockchain.latestBlock().isGenesisBlock())) {
+  if (tipHeight == 0) {
     m_accountStateCache = ProtocolStateTransition::initialAccountStateView(
         m_config.genesisConfig());
     m_accountStateCacheHeight = tipHeight;
@@ -454,19 +453,8 @@ NodeRuntime::cachedAccountStateAtTip(std::int64_t minimumFeeRawUnits) const {
         "Genesis minimum fee exceeds supported Amount range.");
   }
 
-  // Hot path on cache miss: restore from persisted authenticated tip state
-  // (applying only blocks above the persisted height if needed) rather than
-  // replaying from genesis.
-  if (const auto persisted =
-          ProtocolStateTransition::tryReplayStateFromPersistedChainStore(
-              m_config.genesisConfig(), m_blockchain,
-              static_cast<std::int64_t>(genesisMinimumFee));
-      persisted.has_value()) {
-    m_accountStateCache = persisted->accounts;
-    m_accountStateCacheHeight = tipHeight;
-    return *m_accountStateCache;
-  }
-
+  // The builder checks the authenticated tip cache before replaying from
+  // the configured base. A missing slot needs only one lookup.
   m_accountStateCache = RuntimeAccountStateBuilder::accountStateViewAtTip(
       m_config.genesisConfig(), m_blockchain,
       static_cast<std::int64_t>(genesisMinimumFee));
@@ -481,7 +469,7 @@ void NodeRuntime::invalidateAccountStateCache() {
 void NodeRuntime::setCachedAccountStateAtTip(core::AccountStateView view) {
   m_accountStateCache = std::move(view);
   m_accountStateCacheHeight =
-      m_blockchain.empty() ? 0 : m_blockchain.latestBlock().index();
+      m_blockchain.empty() ? 0 : m_blockchain.tipHeight();
 }
 
 const std::shared_ptr<const EncodedProtocolState> &
@@ -530,7 +518,7 @@ NodeRuntime NodeRuntime::openAuthenticatedFromStore(
 
   const std::uint64_t tipHeight = runtime.m_blockchain.empty()
                                       ? 0
-                                      : runtime.m_blockchain.latestBlock().index();
+                                      : runtime.m_blockchain.tipHeight();
   runtime.m_accountStateCache = std::move(tipAccountState);
   runtime.m_accountStateCacheHeight = tipHeight;
 
@@ -544,7 +532,7 @@ NodeRuntime NodeRuntime::openAuthenticatedFromStore(
         nextHeight, initialRound);
     const std::int64_t roundStart =
         tipHeight == 0 ? runtime.m_config.genesisConfig().genesisTimestamp()
-                       : runtime.m_blockchain.latestBlock().timestamp() + 1;
+                       : runtime.m_blockchain.tipTimestamp() + 1;
     runtime.m_consensusRoundManager.advanceToHeight(
         nextHeight, initialRound, proposer, roundStart,
         runtime.m_config.genesisConfig()
@@ -571,9 +559,11 @@ void NodeRuntime::attachPersistentChainStore(
                                     std::uint64_t expected) {
       return first && *first != expected;
     };
-    if (m_finalizationRegistry.baseHeight() != base ||
+    const auto savedRoot = store->loadStateRoot(base);
+    if (!m_finalizationRegistry.matchesBase(m_blockchain) ||
+        (savedRoot && *savedRoot != m_blockchain.checkpointHeader()->stateRoot()) ||
         m_supplyState.baseHeight() != base ||
-        startsElsewhere(store->lowestStoredBlockHeight(), base) ||
+        startsElsewhere(store->lowestStoredBlockHeight(), base + 1) ||
         startsElsewhere(store->lowestStoredStateRootHeight(), base) ||
         startsElsewhere(store->lowestStoredFinalizationHeight(), base + 1) ||
         startsElsewhere(store->lowestStoredSupplyHeight(), base + 1) ||
@@ -597,6 +587,9 @@ void NodeRuntime::attachPersistentChainStore(
   if (!m_statePruner.isDiskBacked()) {
     // A formerly in-memory runtime may have already pruned old roots.
     // Reconstruct the cold index from its finalized blocks on first attachment.
+    if (const auto *checkpoint = m_blockchain.checkpointHeader()) {
+      roots.recordStateRoot(checkpoint->height(), checkpoint->stateRoot());
+    }
     m_blockchain.forEachBlock([&](const core::Block &block) {
       if (block.stateRoot()) {
         roots.recordStateRoot(block.index(), *block.stateRoot());
@@ -694,14 +687,17 @@ bool NodeRuntime::isHalted() const {
 }
 
 bool NodeRuntime::isValid() const {
+  const auto *checkpoint = m_blockchain.checkpointHeader();
   return isRunning() && m_config.isValid() && !m_blockchain.empty() &&
+         (!checkpoint || checkpoint->genesisConfigId() ==
+                             m_config.genesisConfig().deterministicId()) &&
          m_blockchain.isTipValid() && m_validatorRegistry.isValid() &&
          m_validatorPenaltyLedger.isConsistent() &&
          m_validatorSetHistory.isLatestChangeValid(
              NODO_VALIDATOR_EPOCH_BLOCKS) &&
          m_validatorSetHistory.hasSet(
              m_consensusRoundManager.currentState().height()) &&
-         m_finalizationRegistry.baseHeight() == m_blockchain.baseHeight() &&
+         m_finalizationRegistry.matchesBase(m_blockchain) &&
          m_finalizationRegistry.isTipValid() &&
          m_consensusRoundManager.currentState().isValid() &&
          m_peerManager.isValid();
@@ -718,6 +714,11 @@ bool NodeRuntime::isHistoryValid() const {
     }
     // A full audit must also reach the persisted roots behind the warm window.
     if (isDiskBacked() && m_statePruner.uncommittedCount() == 0) {
+      if (const auto *checkpoint = m_blockchain.checkpointHeader();
+          checkpoint && m_chainStore->loadStateRoot(checkpoint->height()) !=
+                            checkpoint->stateRoot()) {
+        return false;
+      }
       return m_blockchain.forEachBlock([&](const core::Block &block) {
         return block.stateRoot() &&
                m_chainStore->loadStateRoot(block.index()) == block.stateRoot();

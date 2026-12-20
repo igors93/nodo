@@ -8,10 +8,12 @@
 #include "node/RuntimeStateLoader.hpp"
 #include "node/ValidatorSetSchedule.hpp"
 #include "node/history/HistoryStore.hpp"
+#include "storage/AtomicFile.hpp"
 #include "storage/PersistentChainStore.hpp"
 
 #include <iostream>
 #include <stdexcept>
+#include <type_traits>
 
 using namespace nodo;
 using namespace nodo::node;
@@ -19,6 +21,9 @@ using nodo::test::HistoryChainFixture;
 using nodo::test::require;
 
 namespace {
+
+static_assert(!std::is_default_constructible_v<core::AuthenticatedCheckpointHeader>);
+static_assert(!std::is_constructible_v<core::AuthenticatedCheckpointHeader, core::BlockHeader>);
 
 const auto genesis = HistoryChainFixture::genesis();
 const auto parameters = config::HistoryParameters::developmentLocal();
@@ -48,16 +53,30 @@ void checkWindow(const RuntimeStateLoadResult &load, std::uint64_t base,
   const auto &runtime = load.runtime();
   const auto &chain = runtime.blockchain();
   require(chain.baseHeight() == base && chain.tipHeight() == tip &&
-              chain.nextHeight() == tip + 1 && chain.size() == tip - base + 1 &&
+              chain.nextHeight() == tip + 1 && chain.size() == tip - base &&
               load.loadedBlockCount() == tip - base && chain.replayBase() &&
               chain.hasSnapshotBase() && !chain.blockByHeight(base) &&
               !chain.blockByHeight(0) && !chain.blockByHeight(base - 1) &&
-              chain.hashAtHeight(base) == chain.baseBlock().hash() &&
-              !chain.blockBodyByHash(chain.baseBlock().hash()) &&
+              chain.checkpointHeader() && chain.hashAtHeight(base) == chain.baseHash() &&
+              chain.checkpointHeader()->blockHeader().blockId() == chain.baseHash() &&
+              chain.checkpointHeader()->quorumCertificate().blockHash() == chain.baseHash() &&
+              !chain.blockByHash(chain.baseHash()) &&
+              !chain.blockBodyByHash(chain.baseHash()) &&
               chain.firstAvailableBlockHeight() ==
                   (tip == base ? std::nullopt : std::optional(base + 1)),
           "body count, checkpoint or real height mismatch");
   mustReject([&] { (void)chain.genesisBlock(); }, "checkpoint exposed as genesis");
+  const auto storage = runtime.persistentChainStore();
+  require(storage && !storage->loadBlockByHeight(base) &&
+              storage->storedBlockCount() == tip - base &&
+              storage->lowestStoredBlockHeight() == chain.firstAvailableBlockHeight(),
+          "checkpoint leaked into the block index");
+  if (base == tip) {
+    require(chain.tipIsCheckpoint() && !chain.empty() && chain.blocks().empty() &&
+                chain.forEachBlock([](const core::Block &) { return false; }),
+            "standalone checkpoint must have a tip and zero iterable bodies");
+    mustReject([&] { (void)chain.latestBlock(); }, "checkpoint returned as a tip body");
+  }
   require(load.manifest().checkpointHeight() == base &&
               runtime.isDiskBacked() && runtime.isHistoryValid() &&
               runtime.validatorSetHistory().hasSet(tip + 1) &&
@@ -67,7 +86,7 @@ void checkWindow(const RuntimeStateLoadResult &load, std::uint64_t base,
               !runtime.finalizationRegistry().findRecordForHeight(base) &&
               runtime.supplyState().baseHeight() == base &&
               !runtime.supplyState().deltaAtHeight(base) &&
-              runtime.statePruner().loadHistoricalStateRoot(base) == chain.baseBlock().stateRoot(),
+              runtime.statePruner().loadHistoricalStateRoot(base) == chain.checkpointHeader()->stateRoot(),
           "consensus, finality, roots or supply used a relative height");
   const auto replay = ProtocolStateTransition::replayToTip(
       genesis, chain, genesis.networkParameters().minimumFeeRawUnits());
@@ -85,24 +104,43 @@ void testRestartAndSync(const HistoryChainFixture &source) {
   const auto cp = store.loadCheckpoint(8).value();
   const auto bytes = store.loadSnapshotBytes(8, parameters.maxSnapshotBytes()).value();
   const auto now = cp.fields().blockTimestamp + 1;
+  const auto header = source.artifact(8).block().header();
   const TrustedCheckpointAnchor pin{8, cp.checkpointId()};
   HistoryChainFixture target("authenticated-height-target");
   const auto dir = target.directory();
   const auto oldStore = dir.chainStoreDirectoryPath();
   auto corrupt = bytes;
   corrupt.back() ^= 1;
-  mustReject([&] { AuthenticatedReplayBase::install(dir, runtimeConfig, pin, cp, corrupt, now); },
+  mustReject([&] { AuthenticatedReplayBase::install(dir, runtimeConfig, pin, cp, corrupt, now, header); },
              "corrupt snapshot installed");
   mustReject([&] { AuthenticatedReplayBase::install(dir, runtimeConfig, {8, cp.fields().blockHash},
-                                                  cp, bytes, now); },
+                                                  cp, bytes, now, header); },
              "wrong pin installed");
   require(target.height() == 0, "failed installation changed the active tip");
-  core::Blockchain unverified;
-  unverified.resetFromSnapshot(8, cp.fields().blockHash, cp.fields().stateRoot, cp.fields().blockTimestamp);
-  mustReject([&] { ProtocolStateTransition::replayToTip(genesis, unverified, 0); },
-             "unauthenticated base used as replay state");
+  auto rejectHeader = [&](auto mutate) {
+    auto changed = header;
+    mutate(changed);
+    mustReject([&] {
+      AuthenticatedReplayBase::install(dir, runtimeConfig, pin, cp, bytes, now, changed);
+    }, "checkpoint accepted a changed header");
+  };
+  rejectHeader([](auto &h) { ++h.height; });
+  rejectHeader([](auto &h) { ++h.timestamp; });
+  rejectHeader([](auto &h) { ++h.recordCount; });
+  rejectHeader([](auto &h) { h.parentId = h.recordsRoot; });
+  rejectHeader([](auto &h) { h.recordsRoot = h.parentId; });
+  rejectHeader([](auto &h) { h.stateRoot = h.parentId; });
+  rejectHeader([](auto &h) { h.receiptsRoot = h.parentId; });
+  rejectHeader([](auto &h) { h.receiptsRoot.reset(); });
+  rejectHeader([](auto &h) { h.stateRoot.reset(); });
+  const FinalizedStateCheckpoint foreignQc(cp.fields(), source.artifact(9).quorumCertificate());
+  mustReject([&] {
+    AuthenticatedReplayBase::install(dir, runtimeConfig, pin, foreignQc, bytes, now, header);
+  }, "checkpoint accepted the certificate for another block");
+  require(target.height() == 0 && oldStore == dir.chainStoreDirectoryPath(),
+          "rejected header or certificate published a checkpoint");
   {
-    auto staged = AuthenticatedReplayBase::verify(genesis, pin, cp, bytes, now)->start(runtimeConfig);
+    auto staged = AuthenticatedReplayBase::verify(genesis, pin, cp, bytes, now, header)->start(runtimeConfig);
     auto foreign = std::make_shared<storage::PersistentChainStore>(target.path() / "foreign");
     foreign->putStateRoot(7, cp.fields().stateRoot);
     mustReject([&] { staged.attachPersistentChainStore(foreign, {}); },
@@ -112,11 +150,39 @@ void testRestartAndSync(const HistoryChainFixture &source) {
     const auto other = config::GenesisRegistry::get("localnet-soak").genesis();
     mustReject([&] { ProtocolStateTransition::replayToTip(other, staged.blockchain(), 0); },
                "replayed an authenticated base under a different genesis");
+    mustReject([&] {
+      ProtocolStateTransition::replayNextBlock(staged, source.artifact(8).block(), 0, now);
+    }, "replay accepted a body at the checkpoint height");
+    const auto next = source.artifact(9).block();
+    const auto rejectSuccessor = [&](const core::Block &candidate) {
+      mustReject([&] {
+        ProtocolStateTransition::replayNextBlock(
+            staged, candidate, genesis.networkParameters().minimumFeeRawUnits(), next.timestamp());
+      }, "incremental replay accepted an invalid first successor");
+    };
+    rejectSuccessor({9, header.parentId, next.records(), next.timestamp(),
+                     next.stateRoot(), next.receiptsRoot()});
+    rejectSuccessor({9, header.blockId(), next.records(), header.timestamp,
+                     next.stateRoot(), next.receiptsRoot()});
+    rejectSuccessor({9, header.blockId(), next.records(), next.timestamp()});
+    rejectSuccessor({9, header.blockId(), next.records(), next.timestamp(),
+                     header.parentId, next.receiptsRoot()});
+    rejectSuccessor({9, header.blockId(), next.records(), next.timestamp(),
+                     next.stateRoot(), header.parentId});
+    const auto valid = ProtocolStateTransition::replayNextBlock(
+        staged, next, genesis.networkParameters().minimumFeeRawUnits(), next.timestamp());
+    require(valid.stateRoot == next.stateRoot() && valid.receiptsRoot == next.receiptsRoot(),
+            "replay rejected a valid first successor");
+    auto changedState = staged.blockchain().replayBase()->state();
+    changedState.accounts = core::AccountStateView{};
+    mustReject([&] {
+      ProtocolStateTransition::replayFromState(genesis, changedState, staged.blockchain(), 8, 0);
+    }, "incremental replay trusted a copied state root over altered accounts");
     const auto skipped = source.artifact(10).block();
     mustReject([&] { ProtocolStateTransition::replayNextBlock(staged, skipped, 0, skipped.timestamp()); },
                "incremental replay skipped the first successor");
   }
-  AuthenticatedReplayBase::install(dir, runtimeConfig, pin, cp, bytes, now);
+  AuthenticatedReplayBase::install(dir, runtimeConfig, pin, cp, bytes, now, header);
   require(oldStore != dir.chainStoreDirectoryPath() &&
               !std::filesystem::exists(FinalizedBlockStore::blockFilePath(dir, 8)),
           "installation replaced genesis or synthesized a checkpoint body");
@@ -124,6 +190,18 @@ void testRestartAndSync(const HistoryChainFixture &source) {
   checkWindow(reload(target, true), 8, 8, cp.fields().stateRoot);
   auto runtime = reload(target).runtime();
   const auto savedBase = runtime.persistentChainStore()->loadTipState(8).value();
+  require(runtime.blockchain().checkpointHeader()->blockHeader() == header &&
+              runtime.blockchain().checkpointHeader()->quorumCertificate().encode() ==
+                  cp.quorumCertificate().encode(),
+          "restart lost the original header or certificate");
+  auto badCache = savedBase;
+  badCache.tipArtifactFileHash = header.blockId();
+  runtime.persistentChainStore()->clearTipState();
+  runtime.persistentChainStore()->putTipState(badCache);
+  require(!RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer).loaded(),
+          "cached state at the pin claimed a block artifact");
+  runtime.persistentChainStore()->clearTipState();
+  runtime.persistentChainStore()->putTipState(savedBase);
   const auto syncTime = HistoryChainFixture::timestampFor(10) + 1;
   PersistentSyncCheckpoint checkpoint(PersistentSyncCheckpoint::SCHEMA_VERSION,
       8, cp.fields().blockHash, cp.fields().stateRoot, PersistentSyncStatus::COMPLETE,
@@ -158,7 +236,7 @@ void testRestartAndSync(const HistoryChainFixture &source) {
   checkWindow(rebuilt, 8, 10, root);
   target.produce(1);
   checkWindow(reload(target, true), 8, 11, target.artifact(11).postStateRoot());
-  mustReject([&] { AuthenticatedReplayBase::install(dir, runtimeConfig, pin, cp, bytes, now); },
+  mustReject([&] { AuthenticatedReplayBase::install(dir, runtimeConfig, pin, cp, bytes, now, header); },
              "installation rolled back a live chain");
   const auto missing = FinalizedBlockStore::blockFilePath(dir, 9);
   const auto saved = missing.string() + ".held";
@@ -167,7 +245,37 @@ void testRestartAndSync(const HistoryChainFixture &source) {
           "full replay silently accepted a missing body");
   std::filesystem::rename(saved, missing);
   const HistoryStore proof(NodeDataDirectoryConfig(dir.checkpointDirectoryPath(pin.checkpointId)));
+  const auto headerFile = proof.directory().rootPath() / "header.nodo";
+  const auto rejectRestart = [&] {
+    for (const bool full : {false, true}) {
+      require(!RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer, full).loaded(),
+              "corrupt checkpoint proof survived restart");
+    }
+  };
+  auto tampered = header;
+  tampered.recordsRoot = header.parentId;
+  storage::AtomicFile::writeTextFile(headerFile, tampered.encode());
+  rejectRestart();
+  storage::AtomicFile::writeTextFile(headerFile, header.encode() + "x");
+  rejectRestart();
+  std::filesystem::rename(headerFile, headerFile.string() + ".held");
+  rejectRestart();
+  storage::AtomicFile::writeTextFile(headerFile, header.encode());
+  const auto certificate = proof.checkpointPath(8);
+  const auto savedProof = storage::AtomicFile::readTextFile(certificate);
+  auto alteredProof = savedProof;
+  alteredProof.back() ^= 1;
+  storage::AtomicFile::writeTextFile(certificate, alteredProof);
+  rejectRestart();
+  storage::AtomicFile::writeTextFile(certificate, savedProof);
   const auto file = proof.snapshotPath(8);
+  const auto savedState = storage::AtomicFile::readTextFile(file);
+  auto alteredState = savedState;
+  alteredState.back() ^= 1;
+  storage::AtomicFile::writeTextFile(file, alteredState);
+  rejectRestart();
+  storage::AtomicFile::writeTextFile(file, savedState);
+  checkWindow(reload(target), 8, 11, target.artifact(11).postStateRoot());
   std::filesystem::rename(file, file.string() + ".held");
   require(!RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer).loaded() &&
               !RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer, true).loaded(),
@@ -200,7 +308,10 @@ void testEpoch(const HistoryChainFixture &source) {
   fields.nextValidatorSetRoot = validators.validatorSetRoot();
   fields.epoch = ValidatorLifecycle::epochIndexForBlock(height);
   fields.blockTimestamp = HistoryChainFixture::timestampFor(height);
-  fields.blockHash = original.checkpointId();
+  auto committed = source.artifact(8).block().header();
+  committed.height = height;
+  committed.timestamp = fields.blockTimestamp;
+  fields.blockHash = committed.blockId();
   fields.previousCheckpointHeight = height - parameters.checkpointIntervalBlocks();
   fields.previousCheckpointId = original.checkpointId();
   fields.archiveSealedSegmentCount = parameters.sealedSegmentCount(height);
@@ -219,10 +330,23 @@ void testEpoch(const HistoryChainFixture &source) {
       crypto::CryptoPolicy::developmentPolicy(), provider);
   require(qc.certified(), qc.reason());
   const FinalizedStateCheckpoint checkpoint(fields, qc.certificate());
+  const auto earlyVote = crypto::Signer(key, provider).signValidatorVote(
+      height, fields.blockHash, fields.previousBlockHash, 1,
+      consensus::ValidatorVoteDecision::PRECOMMIT, fields.blockTimestamp - 1);
+  const auto early = consensus::QuorumCertificateBuilder::buildFromVotes(
+      height, fields.blockHash, fields.previousBlockHash, 1, {earlyVote}, validators,
+      crypto::CryptoPolicy::developmentPolicy(), provider);
+  require(early.certified(), early.reason());
+  const FinalizedStateCheckpoint premature(fields, early.certificate());
+  mustReject([&] {
+    AuthenticatedReplayBase::verify(
+        genesis, {height, premature.checkpointId()}, premature, snapshot.encode(),
+        fields.blockTimestamp + 1, committed);
+  }, "accepted a valid signature predating its certified block");
   HistoryChainFixture target("authenticated-height-epoch");
   AuthenticatedReplayBase::install(
       target.directory(), runtimeConfig, {height, checkpoint.checkpointId()},
-      checkpoint, snapshot.encode(), fields.blockTimestamp + 1);
+      checkpoint, snapshot.encode(), fields.blockTimestamp + 1, committed);
   checkWindow(reload(target), height, height, fields.stateRoot);
   target.produce(8);
   const auto tipRoot = target.artifact(boundary).postStateRoot();

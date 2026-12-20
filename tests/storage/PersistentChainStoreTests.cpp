@@ -1,3 +1,4 @@
+#include "../common/AuthenticatedCheckpointFixture.hpp"
 #include "consensus/BlockFinalizer.hpp"
 #include "consensus/QuorumCertificate.hpp"
 #include "consensus/ValidatorVoteBuilder.hpp"
@@ -135,12 +136,11 @@ void testBlocksHeightAndHashIndexWithResizeAndReopen() {
     const auto b10 = reopened.loadBlockByHeight(10);
     assert(b10.has_value());
     reopened.putBlock(*b10);
-    expectFailure([&] {
-      reopened.putBlock(core::Block::createSnapshotBase(10, b10->hash(), *b10->stateRoot()));
-    });
-    expectFailure([&] {
-      reopened.putBlock(core::Block::createSnapshotBase(kCount, b10->hash(), *b10->stateRoot()));
-    });
+    const core::Block draft(kCount, core::BlockParent::block(hashes.back()),
+                            b10->records(), 1800000000);
+    assert(!draft.isValid());
+    expectFailure([&] { reopened.putBlock(draft); });
+    assert(!reopened.findBlockHeightByHash(draft.hash()));
     assert(reopened.storedBlockCount() == kCount);
 
     const core::Block conflicting =
@@ -286,6 +286,49 @@ void testCorruptionDetection() {
   }
 
   std::filesystem::remove_all(dir);
+}
+
+void testRejectNoncanonicalBlockFrames() {
+  using Store = storage::PersistentChainStore;
+  const auto first = makeChainBlock(0, crypto::Hash256::zero(), 1700000000);
+  const auto middle = makeChainBlock(1, first.hash(), 1700000001);
+  const auto last = makeChainBlock(2, middle.hash(), 1700000002);
+  constexpr std::streamoff firstFrame = 16;
+  constexpr std::streamoff frameHeader = 56;
+  const std::streamoff middleFrame = firstFrame + frameHeader + first.encode().size();
+
+  // Exercise both the retired snapshot frame kind (2) and an unknown kind.
+  for (const auto kind : {2, 255}) {
+    for (const auto frame : {firstFrame, middleFrame}) {
+      const auto dir = makeTempStoreDir("bad-kind");
+      const auto data = dir / "blocks.dat";
+      {
+        Store store(dir, false);
+        store.putBlocks({first, middle, last});
+        store.sync();
+      }
+      const auto stamp = std::filesystem::last_write_time(data);
+      {
+        std::fstream file(data, std::ios::binary | std::ios::in | std::ios::out);
+        file.seekp(frame + 4);
+        file.put(static_cast<char>(kind));
+        file.close();
+        assert(file.good());
+      }
+      // Preserve clean-marker metadata to exercise the bounded read path.
+      std::filesystem::last_write_time(data, stamp);
+      if (frame == firstFrame) {
+        expectFailure([&] { Store invalid(dir, false); });
+      } else {
+        Store store(dir, false);
+        assert(store.usedCleanOpen());
+        expectFailure([&] { (void)store.loadBlockByHeight(1); });
+        expectFailure([&] { (void)store.findBlockHeightByHash(middle.hash()); });
+      }
+      expectFailure([&] { Store invalid(dir, false, Store::OpenMode::FULL_SCAN); });
+      std::filesystem::remove_all(dir);
+    }
+  }
 }
 
 void testInterruptedWriteAndInvalidIndexes() {
@@ -495,24 +538,11 @@ void testFinalityValidatorSetsStateRootsSupplyAndRecovery() {
     assert(!reopened.loadSupplyDelta(21).has_value());
   }
 
-  // Verify snapshot-base block round-trip.
   {
     storage::PersistentChainStore store(dir);
     store.clearAll();
-    const core::Block snap = core::Block::createSnapshotBase(
-        500, crypto::sha256("snap-hash"), crypto::sha256("snap-state"));
-    store.putBlock(snap);
-    store.putBlock(snap);
-    expectFailure([&] {
-      store.putBlock(core::Block::createSnapshotBase(500, snap.hash(), crypto::sha256("other")));
-    });
-    const auto loaded = store.loadBlockByHeight(500);
-    assert(loaded.has_value());
-    assert(loaded->isSnapshotBase());
-    assert(loaded->index() == 500);
-    assert(loaded->hash() == snap.hash());
-    assert(loaded->stateRoot() == snap.stateRoot());
-    assert(store.findBlockHeightByHash(snap.hash()) == 500);
+    assert(store.storedBlockCount() == 0 && !store.lowestStoredBlockHeight());
+    assert(!store.highestStoredBlockHeight() && !store.loadBlockByHeight(0));
   }
 
   std::filesystem::remove_all(dir);
@@ -520,25 +550,26 @@ void testFinalityValidatorSetsStateRootsSupplyAndRecovery() {
 
 void testCheckpointIndexReopenAndRecovery() {
   const auto dir = makeTempStoreDir("checkpoint");
-  constexpr auto base = (std::uint64_t{1} << 60) + 42;
-  constexpr auto time = 1'800'000'000;
-  const auto anchor = core::Block::createSnapshotBase(
-      base, crypto::sha256("boundary"), crypto::sha256("boundary-root"), time);
-  const auto first = makeChainBlock(base + 1, anchor.hash(), time + 1);
-  const auto second = makeChainBlock(base + 2, first.hash(), time + 2);
+  constexpr auto base = (std::uint64_t{1} << 60) + 40;
+  const auto anchor = test::authenticatedHeader(base);
+  const auto first = makeChainBlock(base + 1, anchor.hash(), anchor.timestamp() + 1);
+  const auto second = makeChainBlock(base + 2, first.hash(), anchor.timestamp() + 2);
+  {
+    auto store = std::make_shared<storage::PersistentChainStore>(dir, false);
+    auto chain = core::Blockchain::fromCheckpoint(anchor);
+    chain.attachBackingStore(store, 0, 0);
+    chain.flushToBackingStore();
+    store->putStateRoot(base, anchor.stateRoot());
+    store->sync();
+    assert(!store->storedBlockCount() && !store->lowestStoredBlockHeight());
+    assert(!store->highestStoredBlockHeight() && !store->loadBlockByHeight(base));
+    assert(!store->findBlockHeightByHash(anchor.hash()));
+  }
   {
     storage::PersistentChainStore store(dir, false);
-    store.putBlock(anchor);
-    expectFailure([&] {
-      store.putBlock(core::Block::createSnapshotBase(
-          base, anchor.hash(), *anchor.stateRoot(), time + 1));
-    });
-    expectFailure([&] {
-      store.putBlock(core::Block::createSnapshotBase(
-          base + 1, crypto::sha256("other"), *anchor.stateRoot(), time + 1));
-    });
+    assert(store.usedCleanOpen() && store.storedBlockCount() == 0);
+    assert(!store.findBlockHeightByHash(anchor.hash()));
     store.putBlocks({first, second});
-    store.putStateRoot(base, *anchor.stateRoot());
     store.putStateRoot(base + 1, *first.stateRoot());
     store.putStateRoot(base + 2, *second.stateRoot());
     store.setDurableSync(true);
@@ -550,13 +581,18 @@ void testCheckpointIndexReopenAndRecovery() {
   {
     auto store = std::make_shared<storage::PersistentChainStore>(dir);
     assert(store->usedCleanOpen());
-    assert(store->lowestStoredBlockHeight() == base);
+    assert(store->storedBlockCount() == 2 && store->lowestStoredBlockHeight() == base + 1);
+    assert(!store->loadBlockByHeight(base) && !store->findBlockHeightByHash(anchor.hash()));
     assert(store->highestStoredBlockHeight() == base + 2);
     assert(store->lowestStoredStateRootHeight() == base);
     assert(store->findBlockHeightByHash(first.hash()) == base + 1);
     assert(!store->loadBlockByHeight(1));
-    const auto chain = core::Blockchain::openFromBackingStore(store, base + 2, 0, 0, base);
-    assert(chain && chain->isValid() && chain->baseBlock().timestamp() == time);
+    assert(!core::Blockchain::openFromBackingStore(store, base + 2));
+    const auto chain = core::Blockchain::openFromBackingStore(store, base + 2, 0, 0, anchor);
+    assert(chain && chain->isValid() && chain->size() == 2 && chain->tipHeight() == base + 2);
+    assert(chain->checkpointHeader() && chain->checkpointHeader()->timestamp() == anchor.timestamp());
+    assert(chain->checkpointHeader()->checkpointId() == anchor.checkpointId());
+    assert(!chain->blockByHash(anchor.hash()) && !chain->blockBodyByHash(anchor.hash()));
     assert(chain->hashAtHeight(base) == anchor.hash() && !chain->blockByHeight(base));
     assert(chain->blockByHeight(base + 1)->hash() == first.hash());
     const auto roots = core::StatePruner::openFromBackingStore(store, base + 2, 0, 0, base);
@@ -567,14 +603,20 @@ void testCheckpointIndexReopenAndRecovery() {
   }
   {
     auto store = std::make_shared<storage::PersistentChainStore>(dir);
-    const auto chain = core::Blockchain::openFromBackingStore(store, base, 0, 0, base);
+    assert(store->usedCleanOpen() && store->storedBlockCount() == 0);
+    assert(!store->lowestStoredBlockHeight() && !store->highestStoredBlockHeight());
+    assert(!store->loadBlockByHeight(base) && !store->findBlockHeightByHash(anchor.hash()));
+    const auto chain = core::Blockchain::openFromBackingStore(store, base, 0, 0, anchor);
+    assert(chain && chain->size() == 0 && chain->tipIsCheckpoint());
+    assert(chain->tipHash() == anchor.hash() && chain->tipStateRoot() == anchor.stateRoot());
+    expectFailure([&] { (void)chain->latestBlock(); });
     assert(chain && chain->isValid() && chain->tipHeight() == base);
     assert(!chain->firstAvailableBlockHeight() && !store->findBlockHeightByHash(first.hash()));
     assert(store->storedStateRootCount() == 1 && store->loadStateRoot(base) == anchor.stateRoot());
-    assert(!core::Blockchain::openFromBackingStore(store, base + 1, 0, 0, base));
+    assert(!core::Blockchain::openFromBackingStore(store, base + 1, 0, 0, anchor));
     store->putBlock(second);
     store->putStateRoot(base + 2, *second.stateRoot());
-    assert(!core::Blockchain::openFromBackingStore(store, base + 2, 0, 0, base));
+    assert(!core::Blockchain::openFromBackingStore(store, base + 2, 0, 0, anchor));
     assert(!core::StatePruner::openFromBackingStore(store, base + 2, 0, 0, base));
   }
   std::filesystem::remove_all(dir);
@@ -676,6 +718,7 @@ int main() {
   testBlocksHeightAndHashIndexWithResizeAndReopen();
   testBoundedCleanOpenAndFallback();
   testCorruptionDetection();
+  testRejectNoncanonicalBlockFrames();
   testInterruptedWriteAndInvalidIndexes();
   testFinalityValidatorSetsStateRootsSupplyAndRecovery();
   testCheckpointIndexReopenAndRecovery();

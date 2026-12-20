@@ -224,7 +224,7 @@ BlockProductionResult produceCandidateBlockImpl(
   }
 
   if (!blockchain.empty() &&
-      timestamp <= blockchain.latestBlock().timestamp()) {
+      timestamp <= blockchain.tipTimestamp()) {
     return BlockProductionResult::rejected(
         BlockProductionStatus::BLOCK_AUDIT_FAILED,
         "Block timestamp must be strictly greater than the previous block.");
@@ -275,7 +275,7 @@ BlockProductionResult produceCandidateBlockImpl(
   // reserves 32 bytes per digest even though execution computes them later.
   while (ledgerRecords.size() >= config.minTransactionsPerBlock()) {
     try {
-      const Block sizeProbe(candidateHeight, blockchain.latestBlock().hash(),
+      const Block sizeProbe(candidateHeight, blockchain.tipHash(),
                             ledgerRecords, timestamp, crypto::Hash256::zero(),
                             crypto::Hash256::zero());
       (void)sizeProbe;
@@ -298,7 +298,7 @@ BlockProductionResult produceCandidateBlockImpl(
         "block.");
   }
 
-  BlockProductionPlan plan(candidateHeight, blockchain.latestBlock().hash(),
+  BlockProductionPlan plan(candidateHeight, blockchain.tipHash(),
                            transactions, ledgerRecords, timestamp);
 
   if (!plan.isValid()) {

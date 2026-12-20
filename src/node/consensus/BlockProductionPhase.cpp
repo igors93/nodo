@@ -190,7 +190,7 @@ BlockCandidateResult BlockProductionPhase::produce(
             try {
                 draft.emplace(
                     candidateHeight,
-                    runtime.blockchain().latestBlock().hash(),
+                    runtime.blockchain().tipHash(),
                     records,
                     config.timestamp(),
                     std::nullopt,

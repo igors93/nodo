@@ -126,7 +126,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
   // after finality covers them, before admitting proposals for this height.
   if (height > m_lastProcessedHeight) {
     if (m_lastProcessedHeight != 0 &&
-        !(chain.replayBase() && m_lastProcessedHeight <= chain.baseHeight()) &&
+        !(chain.checkpointHeader() && m_lastProcessedHeight < chain.baseHeight()) &&
         !m_runtime.finalizationRegistry().hasFinalizedHeight(m_lastProcessedHeight)) {
       result.errorMessage = "Missing finality for the previous consensus height.";
       return result;
@@ -713,7 +713,7 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
       const core::Block &block = proposal.block();
       // A bad attachment cannot undo the signed-header observation above.
       // It must prevent buffering, relaying and voting regardless of lock.
-      if (block.previousHash() != chain.latestBlock().hash() ||
+      if (block.previousHash() != chain.tipHash() ||
           !chain.canAppendBlock(block) ||
           !proposal.verifyAttachedPrevote(validators, m_policy, m_provider)) {
         continue;

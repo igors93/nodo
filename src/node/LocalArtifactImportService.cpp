@@ -228,7 +228,7 @@ FinalizedArtifactImportResult importImpl(
             );
         }
 
-        if (runtime.blockchain().latestBlock().index() >= artifact.block().index()) {
+        if (runtime.blockchain().tipHeight() >= artifact.block().index()) {
             const std::optional<core::Block> existingBlock =
                 runtime.blockchain().blockByHeight(artifact.block().index());
             const bool applied = existingBlock.has_value() &&
@@ -256,7 +256,7 @@ FinalizedArtifactImportResult importImpl(
                     core::StateRootCalculator::calculateProtocolStateRoot(
                         current.accounts, protocolExecutionDomains(current.execution)
                     );
-                if (currentRoot != stagedRuntime.blockchain().latestBlock().stateRoot()) {
+                if (currentRoot != stagedRuntime.blockchain().tipStateRoot()) {
                     throw std::logic_error(
                         "runtime protocol domains do not match the finalized tip"
                     );
@@ -276,7 +276,7 @@ FinalizedArtifactImportResult importImpl(
                     }
                     return FinalizedArtifactImportResult::accepted(published);
                 }
-                if (stagedRuntime.blockchain().latestBlock().index() ==
+                if (stagedRuntime.blockchain().tipHeight() ==
                     std::numeric_limits<std::uint64_t>::max()) {
                     throw std::overflow_error(
                         "runtime block height cannot advance without overflow"
@@ -319,7 +319,7 @@ FinalizedArtifactImportResult importImpl(
     }
 
     // Height continuity: artifact must be exactly the next block.
-    const std::uint64_t currentHeight = runtime.blockchain().latestBlock().index();
+    const std::uint64_t currentHeight = runtime.blockchain().tipHeight();
     if (currentHeight == std::numeric_limits<std::uint64_t>::max()) {
         return FinalizedArtifactImportResult::rejected(
             ArtifactImportRejectionReason::HEIGHT_CONTINUITY_MISMATCH,
@@ -337,7 +337,7 @@ FinalizedArtifactImportResult importImpl(
     }
 
     // Previous hash continuity.
-    const crypto::Hash256& currentHash = runtime.blockchain().latestBlock().hash();
+    const crypto::Hash256& currentHash = runtime.blockchain().tipHash();
     if (!artifact.block().parent().references(currentHash)) {
         return FinalizedArtifactImportResult::rejected(
             ArtifactImportRejectionReason::PREVIOUS_HASH_MISMATCH,

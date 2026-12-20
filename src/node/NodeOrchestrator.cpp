@@ -106,11 +106,11 @@ namespace {
 // state root; its committed state is the deterministic genesis replay root.
 // No placeholder value is ever substituted for a missing root.
 crypto::Hash256 committedTipStateRoot(const NodeRuntime &runtime) {
-  const core::Block &tip = runtime.blockchain().latestBlock();
-  if (tip.stateRoot().has_value()) {
-    return *tip.stateRoot();
+  const auto &chain = runtime.blockchain();
+  if (const auto root = chain.tipStateRoot()) {
+    return *root;
   }
-  if (tip.isGenesisBlock()) {
+  if (chain.tipHeight() == 0) {
     const std::optional<crypto::Hash256> genesisRoot =
         ProtocolStateTransition::initialReplayState(
             runtime.config().genesisConfig())
@@ -483,7 +483,7 @@ void NodeOrchestrator::tick(std::int64_t now) {
   const std::uint64_t localHeight =
       m_runtime->blockchain().empty()
           ? 0
-          : m_runtime->blockchain().latestBlock().index();
+          : m_runtime->blockchain().tipHeight();
 
   // Drive challenge/response authentication before other peer messages.
   if (m_localNodeIdentity.has_value()) {
@@ -858,12 +858,10 @@ void NodeOrchestrator::triggerSyncIfBehind(
           remotePeerId, NODO_PERSISTENT_SYNC_MAX_BLOCK_BATCH, now);
 
   if (plan.requestSnapshot()) {
-    // When the height gap is large, signal the peer that we need a snapshot.
-    // The peer will respond with a SNAPSHOT_SYNC_RESPONSE (future message
-    // type). For now we record the need and fall through — the peer may still
-    // serve blocks if snapshot responses are not yet supported on its side.
+    // Network checkpoint authentication belongs to roadmap 5.3. A peer
+    // response cannot replace a locally verified checkpoint.
     m_syncHealth.recordRequestFailure(
-        "Snapshot requested but not yet supported; will retry with block sync.",
+        "Authenticated snapshot retrieval is unavailable.",
         now);
     return;
   }
@@ -893,7 +891,7 @@ void NodeOrchestrator::noteFinalityAhead(std::uint64_t height,
       sourcePeerId.empty()) {
     return;
   }
-  if (height <= m_runtime->blockchain().latestBlock().index()) {
+  if (height <= m_runtime->blockchain().tipHeight()) {
     return;
   }
 
@@ -962,7 +960,7 @@ void NodeOrchestrator::driveSyncWatchdog(std::int64_t now) {
   }
 
   utils::log(utils::LogLevel::DEBUG, "NodeOrchestrator") << "NodeOrchestrator sync watchdog re-requesting blocks: "
-            << "local height " << m_runtime->blockchain().latestBlock().index()
+            << "local height " << m_runtime->blockchain().tipHeight()
             << ", target height " << m_syncWatchdogTargetHeight << ", peer "
             << peerId << std::endl;
 
@@ -1195,8 +1193,9 @@ bool NodeOrchestrator::startConsensus() {
   if (recoveryState.height() < currentState.height()) {
     const auto &chain = m_runtime->blockchain();
     const bool coveredByCheckpoint =
-        chain.replayBase() && recoveryState.height() <= chain.baseHeight();
-    if ((!coveredByCheckpoint &&
+        chain.checkpointHeader() && recoveryState.height() < chain.baseHeight();
+    if (!m_runtime->finalizationRegistry().matchesBase(chain) ||
+        (!coveredByCheckpoint &&
          !m_runtime->finalizationRegistry().hasFinalizedHeight(recoveryState.height())) ||
         !consensus::ConsensusRecoveryStore::save(recoveryPath, currentState)) {
       return false;

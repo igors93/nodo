@@ -102,10 +102,10 @@ NodeMetricsSnapshot NodeMetricsCollector::collect(const NodeRuntime &runtime,
   snapshot.runtimeStatus = nodeRuntimeStatusToString(runtime.status());
 
   if (!runtime.blockchain().empty()) {
-    const core::Block &tip = runtime.blockchain().latestBlock();
-    snapshot.height = tip.index();
-    snapshot.latestHash = tip.hash().toHex();
-    snapshot.latestStateRoot = core::optionalRootToText(tip.stateRoot());
+    const auto &chain = runtime.blockchain();
+    snapshot.height = chain.tipHeight();
+    snapshot.latestHash = chain.tipHash().toHex();
+    snapshot.latestStateRoot = core::optionalRootToText(chain.tipStateRoot());
   }
 
   snapshot.finalizedHeight = std::min<std::uint64_t>(

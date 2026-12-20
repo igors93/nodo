@@ -359,23 +359,10 @@ public:
       consensus::EvidencePool *pendingEvidencePool = nullptr,
       storage::SlashingEvidenceStore *pendingEvidenceStore = nullptr);
 
-  /*
-   * Import a state snapshot manifest as a fast-sync starting point.
-   *
-   * Validates that the manifest's snapshotDigest matches the canonical hash
-   * of the provided manifest, sets the checkpoint to the snapshot height and
-   * state root, and records the new height in the runtime blockchain via a
-   * synthetic genesis-equivalent origin. This allows the node to resume block
-   * sync from a trusted snapshot rather than replaying from height 0.
-   *
-   * Returns REJECTED if the manifest is invalid, the digest does not match,
-   * or the snapshot height is not ahead of the current checkpoint.
-   *
-   * Note: This is a skeleton implementation. Full account-state hydration
-   * from snapshot data chunks is handled by a separate import pipeline (not
-   * yet wired). The checkpoint is advanced here so that block sync resumes
-   * from snapshotHeight+1.
-   */
+  // A peer manifest cannot authenticate the checkpoint header or finality.
+  // This compatibility entry point always returns REJECTED and leaves the
+  // runtime, data directory and sync checkpoint unchanged. Local installation
+  // requires an independently pinned checkpoint via AuthenticatedReplayBase.
   static PersistentSyncApplyResult importSnapshot(
       const PersistentSyncCheckpoint &checkpoint,
       const PersistentSnapshotSyncManifest &manifest, NodeRuntime &runtime,

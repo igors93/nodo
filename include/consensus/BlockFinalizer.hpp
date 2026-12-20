@@ -3,6 +3,7 @@
 
 #include "consensus/FinalizationBackingStore.hpp"
 #include "consensus/QuorumCertificate.hpp"
+#include "core/AuthenticatedCheckpointHeader.hpp"
 #include "core/Block.hpp"
 #include "core/Blockchain.hpp"
 #include "core/ValidatorRegistry.hpp"
@@ -121,7 +122,8 @@ public:
   BlockFinalizationRegistry();
   // The snapshot authenticates the boundary itself. Local finalization
   // records start at the first successor, so size() can be zero at height B.
-  void resetFromSnapshot(std::uint64_t baseHeight);
+  void resetFromCheckpoint(const core::AuthenticatedCheckpointHeader &checkpoint);
+  bool matchesBase(const core::Blockchain &chain) const;
   std::uint64_t baseHeight() const;
 
   void attachBackingStore(
@@ -131,7 +133,7 @@ public:
       std::shared_ptr<FinalizationBackingStore> backingStore,
       std::uint64_t tipHeight,
       std::size_t maxCachedRecords = DEFAULT_CACHE_CAPACITY,
-      std::uint64_t baseHeight = 0);
+      const core::AuthenticatedCheckpointHeader *checkpoint = nullptr);
   void flushToBackingStore();
 
   bool isDiskBacked() const;
@@ -168,13 +170,13 @@ public:
   std::string serialize() const;
 
 private:
-  bool acceptsNewHeight(std::uint64_t height) const;
+  bool acceptsNewRecord(const FinalizedBlockRecord &record) const;
   void visitRecords(const std::function<void(const FinalizedBlockRecord &)> &visitor) const;
   // In standalone mode holds all records; in disk-backed mode holds only
   // uncommitted transactional overlay records until flushToBackingStore().
   utils::PersistentMap<std::uint64_t, FinalizedBlockRecord> m_recordsByHeight;
   std::uint64_t m_recordCount = 0;
-  std::uint64_t m_baseHeight = 0;
+  std::shared_ptr<const core::AuthenticatedCheckpointHeader> m_checkpoint;
   std::uint64_t m_firstHeight = 0;
   std::uint64_t m_highestHeight = 0;
   std::uint64_t m_persistedHeight = 0;

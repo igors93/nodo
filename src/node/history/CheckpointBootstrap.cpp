@@ -186,7 +186,6 @@ CheckpointBootstrapResult CheckpointBootstrapVerifier::verify(
     const core::Block &block = item.block;
     const std::string where = " at height " + std::to_string(expectedHeight);
     if (block.index() != expectedHeight || block.timestamp() <= parentTimestamp ||
-        block.isSnapshotBase() ||
         !block.parent().references(parentHash) ||
         !block.isValid(true)) {
       return rejected(Status::BLOCK_MISMATCH,

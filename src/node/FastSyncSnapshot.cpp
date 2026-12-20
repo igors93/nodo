@@ -282,8 +282,8 @@ FastSyncSnapshot FastSyncSnapshot::fromRuntime(const NodeRuntime &runtime,
       runtime,
       checkedMinimumFee(runtime.config().genesisConfig()));
   return fromReplayState(runtime.config().genesisConfig(),
-                         runtime.blockchain().latestBlock().index(),
-                         runtime.blockchain().latestBlock().hash(), replay,
+                         runtime.blockchain().tipHeight(),
+                         runtime.blockchain().tipHash(), replay,
                          createdAt);
 }
 

@@ -62,7 +62,7 @@ const QuorumCertificate& FinalizedBlockRecord::quorumCertificate() const {
 bool FinalizedBlockRecord::matchesBlock(
     const core::Block& block
 ) const {
-    return !block.isSnapshotBase() && m_blockIndex == block.index() &&
+    return m_blockIndex == block.index() &&
            m_blockHash == block.hash() &&
            m_previousHash == block.previousHash() &&
            m_quorumCertificate.allVotesAtOrAfter(block.timestamp());
@@ -80,7 +80,8 @@ bool FinalizedBlockRecord::isStructurallyValid() const {
         return false;
     }
 
-    if (!m_quorumCertificate.isStructurallyValid()) {
+    if (m_quorumCertificate.decision() != ValidatorVoteDecision::PRECOMMIT ||
+        !m_quorumCertificate.isStructurallyValid()) {
         return false;
     }
 
@@ -237,20 +238,49 @@ std::string BlockFinalizationRegistryResult::serialize() const {
     return oss.str();
 }
 
+namespace {
+
+// The first retained certificate must name the authenticated parent. Every
+// retained vote must be later than that parent's timestamp. The verifier
+// reserves one successor height and timestamp when accepting a checkpoint.
+bool followsCheckpoint(const FinalizedBlockRecord& record,
+                       const core::AuthenticatedCheckpointHeader& header) {
+    return record.blockIndex() > header.height() &&
+           (record.blockIndex() != header.height() + 1 ||
+            record.previousHash() == header.hash()) &&
+           record.quorumCertificate().allVotesAtOrAfter(header.timestamp() + 1);
+}
+
+} // namespace
+
 BlockFinalizationRegistry::BlockFinalizationRegistry()
     : m_recordsByHeight() {}
 
-void BlockFinalizationRegistry::resetFromSnapshot(std::uint64_t baseHeight) {
-    if (!baseHeight) {
-        throw std::invalid_argument("A snapshot requires a nonzero finality height.");
-    }
+void BlockFinalizationRegistry::resetFromCheckpoint(
+    const core::AuthenticatedCheckpointHeader& checkpoint) {
+    auto base = std::make_shared<const core::AuthenticatedCheckpointHeader>(checkpoint);
     *this = BlockFinalizationRegistry{};
-    m_baseHeight = baseHeight;
-    m_highestHeight = baseHeight;
+    m_highestHeight = base->height();
+    m_checkpoint = std::move(base);
 }
 
 std::uint64_t BlockFinalizationRegistry::baseHeight() const {
-    return m_baseHeight;
+    return m_checkpoint ? m_checkpoint->height() : 0;
+}
+
+bool BlockFinalizationRegistry::matchesBase(const core::Blockchain& chain) const {
+    const auto* header = chain.checkpointHeader();
+    if (!header) {
+        return !m_checkpoint;
+    }
+    if (!m_checkpoint) {
+        return false;
+    }
+    // The pin deliberately excludes the QC. Within a local runtime the exact
+    // proof also matters: its vote timestamps determine the next BFT time.
+    return header->replayBase() == m_checkpoint->replayBase() ||
+           (header->checkpointId() == m_checkpoint->checkpointId() &&
+            header->quorumCertificate().encode() == m_checkpoint->quorumCertificate().encode());
 }
 
 void BlockFinalizationRegistry::attachBackingStore(
@@ -262,6 +292,19 @@ void BlockFinalizationRegistry::attachBackingStore(
     if (m_backingStore && m_backingStore != backingStore) {
         throw std::invalid_argument("Rebuild finality history before changing stores.");
     }
+    // Replay may start at the checkpoint with an already durable suffix.
+    // Authenticate its parent even when the cursor hides every stored QC.
+    if (!m_backingStore && m_checkpoint && backingStore->storedFinalizationRecordCount()) {
+        const auto first = baseHeight() + 1;
+        const auto record = backingStore->loadFinalizationRecord(first);
+        const auto staged = m_recordsByHeight.get(first);
+        if (backingStore->lowestStoredFinalizationHeight() != first ||
+            !record || !record->isStructurallyValid() || record->blockIndex() != first ||
+            !followsCheckpoint(*record, *m_checkpoint) ||
+            (staged && staged->encode() != record->encode())) {
+            throw std::invalid_argument("Stored finality does not extend the checkpoint.");
+        }
+    }
     m_recordCache = std::make_shared<utils::BoundedLruCache<
         std::uint64_t, std::shared_ptr<const FinalizedBlockRecord>>>(maxCachedRecords);
     m_backingStore = std::move(backingStore);
@@ -270,13 +313,15 @@ void BlockFinalizationRegistry::attachBackingStore(
 std::optional<BlockFinalizationRegistry>
 BlockFinalizationRegistry::openFromBackingStore(
     std::shared_ptr<FinalizationBackingStore> backingStore,
-    std::uint64_t tipHeight, std::size_t maxCachedRecords, std::uint64_t baseHeight) {
+    std::uint64_t tipHeight, std::size_t maxCachedRecords,
+    const core::AuthenticatedCheckpointHeader* checkpoint) {
+    const auto baseHeight = checkpoint ? checkpoint->height() : 0;
     if (!backingStore || tipHeight < baseHeight) {
         return std::nullopt;
     }
     BlockFinalizationRegistry registry;
-    if (baseHeight) {
-        registry.resetFromSnapshot(baseHeight);
+    if (checkpoint) {
+        registry.resetFromCheckpoint(*checkpoint);
     }
     const auto count = backingStore->storedFinalizationRecordCount();
     const auto lowest = backingStore->lowestStoredFinalizationHeight();
@@ -284,20 +329,25 @@ BlockFinalizationRegistry::openFromBackingStore(
     if (count < tipHeight - baseHeight ||
         (lowest && (*lowest <= baseHeight || *lowest - baseHeight != 1)) ||
         (count && (highest <= baseHeight || highest - baseHeight != count)) ||
-        (!count && highest)) {
+        (!count && (lowest || highest))) {
         return std::nullopt;
     }
-    registry.attachBackingStore(backingStore, maxCachedRecords);
+    try {
+        registry.attachBackingStore(backingStore, maxCachedRecords);
+    } catch (const std::invalid_argument&) {
+        return std::nullopt;
+    }
     if (tipHeight == baseHeight) {
         return registry;
     }
     const auto tipRecord = backingStore->loadFinalizationRecord(tipHeight);
     if (!tipRecord.has_value() || !tipRecord->isStructurallyValid() ||
-        tipRecord->blockIndex() != tipHeight) {
+        tipRecord->blockIndex() != tipHeight ||
+        (checkpoint && !followsCheckpoint(*tipRecord, *checkpoint))) {
         return std::nullopt;
     }
     registry.m_firstHeight = baseHeight + 1;
-    if (registry.m_firstHeight != tipHeight &&
+    if (!checkpoint && registry.m_firstHeight != tipHeight &&
         !backingStore->hasFinalizationRecord(registry.m_firstHeight)) {
         return std::nullopt;
     }
@@ -356,11 +406,19 @@ std::size_t BlockFinalizationRegistry::inMemoryRecordCount() const {
     return cachedRecordCount() + m_recordsByHeight.size();
 }
 
-bool BlockFinalizationRegistry::acceptsNewHeight(std::uint64_t height) const {
-    // A standalone registry may collect sparse historical proofs. An
-    // authenticated suffix must extend the finalized boundary consecutively.
-    return height > m_persistedHeight &&
-           (!m_baseHeight || (height > m_highestHeight && height - m_highestHeight == 1));
+bool BlockFinalizationRegistry::acceptsNewRecord(const FinalizedBlockRecord& record) const {
+    if (record.blockIndex() <= m_persistedHeight) {
+        return false;
+    }
+    // A standalone registry may collect sparse historical proofs. Every
+    // checkpoint successor must extend the authenticated finality chain.
+    if (!m_checkpoint) {
+        return true;
+    }
+    return record.blockIndex() > m_highestHeight &&
+           record.blockIndex() - m_highestHeight == 1 &&
+           followsCheckpoint(record, *m_checkpoint) &&
+           (!m_latestRecord || record.previousHash() == m_latestRecord->blockHash());
 }
 
 bool BlockFinalizationRegistry::canRegister(
@@ -374,7 +432,7 @@ bool BlockFinalizationRegistry::canRegister(
         findRecordForHeight(record.blockIndex());
 
     if (!existing.has_value()) {
-        return acceptsNewHeight(record.blockIndex());
+        return acceptsNewRecord(record);
     }
 
     return existing->blockHash() == record.blockHash();
@@ -413,7 +471,7 @@ BlockFinalizationRegistryResult BlockFinalizationRegistry::registerFinalizedBloc
         );
     }
 
-    if (!acceptsNewHeight(record.blockIndex())) {
+    if (!acceptsNewRecord(record)) {
         return BlockFinalizationRegistryResult::rejected(
             BlockFinalizationRegistryStatus::INVALID_REGISTRY,
             "Record does not extend the retained finality history."
@@ -435,13 +493,20 @@ BlockFinalizationRegistryResult BlockFinalizationRegistry::registerFinalizedBloc
 bool BlockFinalizationRegistry::hasFinalizedHeight(
     std::uint64_t blockIndex
 ) const {
-    return findRecordForHeight(blockIndex).has_value();
+    return (m_checkpoint && blockIndex == baseHeight()) ||
+           findRecordForHeight(blockIndex).has_value();
 }
 
 bool BlockFinalizationRegistry::isFinalizedBlock(
     std::uint64_t blockIndex,
     const crypto::Hash256& blockHash
 ) const {
+    if (m_checkpoint && blockIndex == baseHeight()) {
+        return m_checkpoint->hash() == blockHash;
+    }
+    if (m_latestRecord && m_latestRecord->blockIndex() == blockIndex) {
+        return m_latestRecord->blockHash() == blockHash;
+    }
     const std::optional<FinalizedBlockRecord> existing =
         findRecordForHeight(blockIndex);
 
@@ -481,7 +546,8 @@ BlockFinalizationRegistry::findRecordForHeight(
         }
         return std::nullopt;
     }
-    if (loaded->blockIndex() != blockIndex || !loaded->isStructurallyValid()) {
+    if (loaded->blockIndex() != blockIndex || !loaded->isStructurallyValid() ||
+        (m_checkpoint && !followsCheckpoint(*loaded, *m_checkpoint))) {
         throw std::runtime_error("Invalid persisted finalization record.");
     }
     if (m_recordCache && m_recordCache->capacity()) {
@@ -511,14 +577,19 @@ void BlockFinalizationRegistry::visitRecords(
     const std::function<void(const FinalizedBlockRecord&)>& visitor
 ) const {
     std::uint64_t count = 0;
+    auto previousHash = m_checkpoint ? m_checkpoint->hash() : crypto::Hash256{};
     auto inspect = [&](std::uint64_t height, const FinalizedBlockRecord& record) {
         if (height == 0 || record.blockIndex() != height ||
             !record.isStructurallyValid() ||
             (count == 0 && height != m_firstHeight) ||
+            (m_checkpoint && (height != m_firstHeight + count ||
+                              record.previousHash() != previousHash ||
+                              !followsCheckpoint(record, *m_checkpoint))) ||
             (height == m_highestHeight &&
              (!m_latestRecord || m_latestRecord->encode() != record.encode()))) {
             throw std::runtime_error("Inconsistent finalized block history.");
         }
+        previousHash = record.blockHash();
         ++count;
         visitor(record);
     };
@@ -561,11 +632,11 @@ bool BlockFinalizationRegistry::isValid() const {
 
 bool BlockFinalizationRegistry::isTipValid() const {
     if (m_recordCount == 0) {
-        return m_highestHeight == m_baseHeight && !m_latestRecord;
+        return m_highestHeight == baseHeight() && !m_latestRecord;
     }
-    if (!m_latestRecord || m_firstHeight <= m_baseHeight ||
-        (m_baseHeight && (m_firstHeight - m_baseHeight != 1 ||
-                          m_highestHeight - m_baseHeight != m_recordCount))) {
+    if (!m_latestRecord || m_firstHeight <= baseHeight() ||
+        (baseHeight() && (m_firstHeight - baseHeight() != 1 ||
+                          m_highestHeight - baseHeight() != m_recordCount))) {
         return false;
     }
     return m_highestHeight != 0 &&
@@ -714,14 +785,14 @@ BlockFinalizationResult BlockFinalizer::finalizeBlock(
     }
 
     if (!finalizationRegistry.isTipValid() ||
-        finalizationRegistry.baseHeight() != blockchain.baseHeight()) {
+        !finalizationRegistry.matchesBase(blockchain)) {
         return BlockFinalizationResult::rejected(
             BlockFinalizationStatus::INVALID_FINALIZATION_REGISTRY,
             "Block finalization registry is invalid."
         );
     }
 
-    if (!block.isValid(false) || block.isGenesisBlock() || block.isSnapshotBase()) {
+    if (!block.isValid(false) || block.isGenesisBlock()) {
         return BlockFinalizationResult::rejected(
             BlockFinalizationStatus::INVALID_BLOCK,
             "Only valid non-genesis blocks can be finalized."
@@ -742,9 +813,9 @@ BlockFinalizationResult BlockFinalizer::finalizeBlock(
         );
     }
 
-    if (blockchain.tipHeight() > blockchain.baseHeight() &&
+    if (blockchain.tipHeight() > 0 &&
         !finalizationRegistry.isFinalizedBlock(
-            blockchain.tipHeight(), blockchain.latestBlock().hash())) {
+            blockchain.tipHeight(), blockchain.tipHash())) {
         return BlockFinalizationResult::rejected(
             BlockFinalizationStatus::INVALID_FINALIZATION_REGISTRY,
             "Missing finalization for the current parent block."

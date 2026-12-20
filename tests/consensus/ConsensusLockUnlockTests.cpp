@@ -277,6 +277,12 @@ void testPermitsUnlockTable() {
           "the proposal must commit to the attached PREVOTE QC and its valid round");
   require(!qcAtRound2.verify(registry, developmentPolicy(), provider),
           "a PREVOTE certificate must not authorize finality");
+  const consensus::FinalizedBlockRecord prevoteRecord(
+      blockA.index(), blockA.hash(), blockA.previousHash(),
+      qcAtRound2.round(), kTimestamp + 7, qcAtRound2);
+  require(!prevoteRecord.isStructurallyValid() &&
+              !runtime.finalizationRegistry().canRegister(prevoteRecord),
+          "a PREVOTE must never be stored as a finality record");
 
   auto adulterated = restored.signedHeader();
   adulterated.validRound = 1;

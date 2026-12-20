@@ -631,8 +631,11 @@ CommandLineInterface::executeHistoryCommand(const CommandLineOptions &options) {
         return failure("Source is missing the selected checkpoint or snapshot.");
       }
       const node::NodeRuntimeConfig config(context->genesis, peer, network.maxPeerCount());
+      const auto artifact = node::FinalizedBlockArtifactCodec::readBlockArtifactFile(
+          node::FinalizedBlockStore::blockFilePath(source.directory(), anchor->height));
       const auto runtime = node::AuthenticatedReplayBase::install(
-          context->directory, config, *anchor, *checkpoint, *bytes, options.timestamp);
+          context->directory, config, *anchor, *checkpoint, *bytes, options.timestamp,
+          artifact.block().header());
       return CommandLineResult::success("Installed authenticated checkpoint at height " +
           std::to_string(runtime.blockchain().baseHeight()) + "\n");
     } catch (const std::exception &error) {

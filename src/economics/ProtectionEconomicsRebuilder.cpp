@@ -45,7 +45,7 @@ ProtectionEconomicsState ProtectionEconomicsRebuilder::rebuildFromBlocks(
   ProtectionEconomicsState state;
 
   for (const auto &block : blocks) {
-    if (block.isSnapshotBase() || !block.isValid(false)) {
+    if (!block.isValid(false)) {
       throw std::invalid_argument(
           "Cannot rebuild protection economy from invalid block.");
     }

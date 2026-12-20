@@ -3,6 +3,7 @@
 
 #include "consensus/QuorumCertificate.hpp"
 #include "consensus/BlockFinalizer.hpp"
+#include "consensus/ForkChoice.hpp"
 #include "consensus/ValidatorVoteBuilder.hpp"
 #include "core/Blockchain.hpp"
 #include "core/LedgerRecord.hpp"
@@ -183,6 +184,10 @@ void testRejectsMissingOrWrongCertificateAndPastVotes() {
       finality, pastVote.policy, pastVote.provider, 215);
   require(!outcome.finalized() && chain.latestBlock().index() == 0,
           "finalization must reject a validly signed QC with a past vote");
+  chain.addBlock(pastVote.parent);
+  require(finality.registerFinalizedBlock(pastRecord).registered() &&
+              !consensus::ForkChoicePolicy::summarizeChain(chain, finality).isValid(),
+          "fork choice must check stored vote times against the certified body");
   const auto wrongSet = fixture({1, 1, 2, 1}, {211, 212, 213, 214});
   require(!consensus::BftTime::expectedChildTime(
                good.parent, 10, &good.certificate, &wrongSet.history,

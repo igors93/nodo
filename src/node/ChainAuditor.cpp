@@ -585,8 +585,8 @@ ChainAuditor::auditCheckpointSuffix(const RuntimeStateLoadResult &load) {
     }
     const auto &fields = base->checkpoint().fields();
     if (fields.height != chain.baseHeight() ||
-        fields.blockHash != chain.baseBlock().hash() ||
-        fields.stateRoot != chain.baseBlock().stateRoot() ||
+        fields.blockHash != chain.baseHash() ||
+        fields.stateRoot != chain.checkpointHeader()->stateRoot() ||
         fields.genesisConfigId != manifest.genesisConfigId() ||
         fields.chainId != manifest.chainId() ||
         fields.networkName != manifest.networkName() ||

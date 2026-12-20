@@ -140,7 +140,7 @@ BlockValidationResult BlockStateTransitionValidator::validateCandidateBlock(
   // receive a specific, actionable rejection reason instead of
   // INVALID_PREVIOUS_HASH.
   if (!candidateBlock.isGenesisBlock()) {
-    if (candidateBlock.timestamp() <= blockchain.latestBlock().timestamp()) {
+    if (candidateBlock.timestamp() <= blockchain.tipTimestamp()) {
       return BlockValidationResult::rejected(
           BlockValidationStatus::INVALID_BLOCK,
           "Candidate block timestamp must be strictly greater than parent "

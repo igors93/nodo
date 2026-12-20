@@ -21,8 +21,8 @@ class BlockBackingStore {
 public:
   virtual ~BlockBackingStore() = default;
 
-  // Raw entries use absolute heights. A nonzero first entry may be a typed
-  // checkpoint. Use Blockchain::blockByHeight for a servable body.
+  // Only real block bodies are indexed. Checkpoint proofs are kept
+  // separately, so the first stored body can be above height zero.
   virtual std::optional<Block> loadBlockByHeight(std::uint64_t height) const = 0;
   virtual std::optional<std::uint64_t>
   findBlockHeightByHash(const crypto::Hash256 &hash) const = 0;
@@ -31,9 +31,7 @@ public:
   virtual void truncateBlocksAfterHeight(std::uint64_t height) = 0;
   virtual void clearBlocks() = 0;
   virtual std::uint64_t storedBlockCount() const = 0;
-  virtual std::optional<std::uint64_t> lowestStoredBlockHeight() const {
-    return std::nullopt;
-  }
+  virtual std::optional<std::uint64_t> lowestStoredBlockHeight() const = 0;
   virtual std::optional<std::uint64_t> highestStoredBlockHeight() const = 0;
 };
 

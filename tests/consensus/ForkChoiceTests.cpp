@@ -82,7 +82,7 @@ std::string addressFor(const PublicKey& key) {
 ValidatorRegistry validatorRegistryWithThree() {
     ValidatorRegistry registry;
 
-    for (const std::string& suffix : {"a", "b", "c"}) {
+    for (const std::string suffix : {"a", "b", "c"}) {
         const KeyPair key = keyPair(suffix);
 
         requireCondition(
@@ -178,9 +178,9 @@ QuorumCertificate certificateFor(
     const ValidatorRegistry& registry
 ) {
     const std::vector<ValidatorVoteRecord> votes = {
-        voteFor("a", block, kTimestamp + 10),
-        voteFor("b", block, kTimestamp + 11),
-        voteFor("c", block, kTimestamp + 12)
+        voteFor("a", block, block.timestamp() + 1),
+        voteFor("b", block, block.timestamp() + 2),
+        voteFor("c", block, block.timestamp() + 3)
     };
 
     const Bls12381SignatureProvider provider;

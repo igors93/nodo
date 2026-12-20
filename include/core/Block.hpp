@@ -23,7 +23,7 @@ namespace nodo::core {
  * the same block hash.
  *
  * Hashes are held as 32-byte crypto::Hash256 values. The parent is a typed
- * BlockParent (genesis, parent block, or local snapshot base); optional
+ * BlockParent identifying genesis or the prior block. Optional
  * commitments are std::optional and never use placeholder strings. A block
  * has no text form: it is hashed, sent and stored as its canonical bytes.
  */
@@ -35,8 +35,6 @@ public:
   static constexpr std::size_t MAX_RECORD_PAYLOAD_BYTES =
       ProtocolLimits::MAX_RECORD_PAYLOAD_BYTES;
 
-  // Throws std::invalid_argument for a SNAPSHOT_BASE parent: only
-  // createSnapshotBase builds that placeholder.
   Block(std::uint64_t index, BlockParent parent,
         std::vector<LedgerRecord> records, std::int64_t timestamp,
         std::optional<crypto::Hash256> stateRoot = std::nullopt,
@@ -45,13 +43,6 @@ public:
   static Block
   createGenesisBlock(std::vector<LedgerRecord> records, std::int64_t timestamp,
                      std::optional<crypto::Hash256> stateRoot = std::nullopt);
-
-  // The boundary carries the verified ID, root and parent timestamp, without
-  // fabricating a block body. Older local snapshots used a timestamp of 1.
-  static Block createSnapshotBase(std::uint64_t height,
-                                  const crypto::Hash256 &hash,
-                                  const crypto::Hash256 &stateRoot,
-                                  std::int64_t timestamp = 1);
 
   std::uint64_t index() const;
   const BlockParent &parent() const;
@@ -66,7 +57,6 @@ public:
   const crypto::Hash256 &recordsRoot() const;
 
   bool isGenesisBlock() const;
-  bool isSnapshotBase() const;
   bool isValid(bool requireProtocolCommitments = true) const;
 
   /*
@@ -79,8 +69,7 @@ public:
   bool hasCanonicalStateRoot() const;
   bool hasCanonicalReceiptsRoot() const;
 
-  // The committed fields; hash() is H("BLOCK", header().encode()). Throws for
-  // a snapshot-base placeholder, which has no header.
+  // The block ID commits the canonical header and its ordered record root.
   BlockHeader header() const;
 
   // Canonical bytes: header || records. The block ID is never part of them.
@@ -91,10 +80,6 @@ public:
   static Block decode(std::string_view bytes);
 
 private:
-  struct SnapshotBaseTag {};
-  Block(SnapshotBaseTag, std::uint64_t height, const crypto::Hash256 &hash,
-        const crypto::Hash256 &stateRoot, std::int64_t timestamp);
-
   bool isWithinResourceLimits() const;
   std::uint64_t m_index;
   BlockParent m_parent;

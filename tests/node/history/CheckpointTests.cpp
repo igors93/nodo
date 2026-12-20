@@ -336,7 +336,7 @@ void testBackfillFromPinnedCheckpoint(const HistoryChainFixture &chain) {
   const auto bytes = source.loadSnapshotBytes(8, parameters().maxSnapshotBytes()).value();
   AuthenticatedReplayBase::install(
       target.directory(), config, {8, checkpoint.checkpointId()}, checkpoint, bytes,
-      checkpoint.fields().blockTimestamp + 1);
+      checkpoint.fields().blockTimestamp + 1, chain.artifact(8).block().header());
 
   const auto empty = CheckpointService::backfill(target.directory(), genesis);
   require(empty.success && empty.replayedHeight == 8 && empty.createdCheckpoints == 0,

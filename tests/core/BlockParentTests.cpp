@@ -1,4 +1,4 @@
-#include "../common/HashTestSupport.hpp"
+#include "../common/AuthenticatedCheckpointFixture.hpp"
 #include "core/Block.hpp"
 #include "core/BlockParent.hpp"
 #include "core/Blockchain.hpp"
@@ -9,6 +9,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace {
 
@@ -78,26 +79,19 @@ bool throwsInvalidArgument(const auto &operation) {
 
 void testParentKindsAreTyped() {
   const BlockParent genesis = BlockParent::genesis();
-  const BlockParent snapshot = BlockParent::snapshotBase();
   const Hash256 parentId = label("parent");
   const BlockParent block = parentId;
 
-  requireCondition(genesis.isGenesis() && !genesis.isBlock() &&
-                       !genesis.isSnapshotBase(),
+  requireCondition(genesis.isGenesis() && !genesis.isBlock(),
                    "Genesis parent kind is wrong.");
-  requireCondition(snapshot.isSnapshotBase() && !snapshot.isGenesis(),
-                   "Snapshot-base parent kind is wrong.");
   requireCondition(block.isBlock() && block.references(parentId) &&
                        !block.references(label("other")),
                    "Block parent must reference exactly its parent ID.");
-  requireCondition(!genesis.references(Hash256::zero()) &&
-                       !snapshot.references(Hash256::zero()),
+  requireCondition(!genesis.references(Hash256::zero()),
                    "Only a BLOCK parent references a block ID.");
   requireCondition(genesis.committedId().isZero() &&
                        genesis.toText() == kZeroHex,
                    "Genesis commits the all-zero parent ID (ADR 0005).");
-  requireCondition(snapshot.toText().empty(),
-                   "A snapshot base has no parseable textual form.");
   requireCondition(throwsInvalidArgument([] {
                      (void)BlockParent::block(Hash256::zero());
                    }),
@@ -138,7 +132,7 @@ void testGenesisEncodesWithoutSentinelAndRoundTrips() {
                    "A legacy text block must be rejected.");
 }
 
-void testSnapshotSentinelCannotBeForged() {
+void testInvalidParentsAndBodiesAreRejected() {
   const Block genesis = genesisBlock();
   const Block child = childOf(genesis, "child");
   const std::string bytes = child.encode();
@@ -153,38 +147,43 @@ void testSnapshotSentinelCannotBeForged() {
       "A genesis block cannot name a parent.");
 
   requireCondition(throwsInvalidArgument([&] {
-                     (void)Block(5, BlockParent::snapshotBase(),
+                     (void)Block(5, BlockParent::genesis(),
                                  {record("forged", kTimestamp)}, kTimestamp);
                    }),
-                   "Only createSnapshotBase may build a snapshot base.");
+                   "A non-genesis block must have a real parent.");
+  requireCondition(throwsInvalidArgument([&] {
+                     (void)Block(5, genesis.hash(), {}, kTimestamp,
+                                 label("state"), label("receipts"));
+                   }),
+                   "An empty body cannot substitute for a checkpoint.");
+  requireCondition(!decodes(replaceOnce(bytes, child.recordsRoot().toBytes(),
+                                        label("wrong-records").toBytes())),
+                   "The header must commit to the records it carries.");
 }
 
-void testSnapshotBaseIsLocalAndTyped() {
-  const Hash256 boundaryHash = label("boundary");
-  const Hash256 boundaryRoot = label("boundary-root");
-  Blockchain chain;
-  chain.resetFromSnapshot(41, boundaryHash, boundaryRoot);
-  const Block &base = chain.latestBlock();
-  requireCondition(base.isSnapshotBase() && base.parent().isSnapshotBase() &&
-                       base.hash() == boundaryHash &&
-                       base.stateRoot() == boundaryRoot,
-                   "resetFromSnapshot must install a typed snapshot base.");
-  requireCondition(chain.isValid(false),
-                   "A chain starting at a snapshot base must stay valid.");
-  bool encoded = true;
-  try {
-    (void)base.encode();
-  } catch (const std::exception &) {
-    encoded = false;
-  }
-  requireCondition(!encoded, "A snapshot base has no transmissible encoding.");
-  requireCondition(chain.blockByHash(boundaryHash).has_value(),
-                   "The snapshot base must be indexed by its binary ID.");
+void testCheckpointOnlyNamesAParent() {
+  using Header = nodo::core::AuthenticatedCheckpointHeader;
+  static_assert(!std::is_default_constructible_v<Header>);
+  static_assert(!std::is_constructible_v<Header, nodo::core::BlockHeader>);
+  static_assert(!std::is_constructible_v<Block, Header>);
+  const auto header = nodo::test::authenticatedHeader(8);
+  auto chain = Blockchain::fromCheckpoint(header);
+  requireCondition(chain.checkpointHeader() && chain.tipIsCheckpoint() &&
+                       chain.tipHash() == header.blockHeader().blockId() &&
+                       chain.tipStateRoot() == header.stateRoot() &&
+                       chain.replayBase() == header.replayBase() &&
+                       chain.isValid() && chain.blocks().empty() &&
+                       !chain.blockByHash(header.hash()),
+                   "A verified header identifies the parent without a body.");
 
-  const Block next(42, boundaryHash, {record("after-base", kTimestamp + 5)},
-                   kTimestamp + 5, label("s"), label("r"));
-  requireCondition(chain.canAppendBlock(next),
-                   "The next block must link to the snapshot base by ID.");
+  const auto time = header.timestamp() + 1;
+  const Block next(header.height() + 1, header.hash(), {record("after", time)},
+                   time, label("state"), label("receipts"));
+  chain.addBlock(Block::decode(next.encode()));
+  requireCondition(!chain.tipIsCheckpoint() && chain.size() == 1 &&
+                       chain.latestBlock().parent().references(header.hash()) &&
+                       chain.tipHash() == next.hash() && chain.isValid(),
+                   "The successor uses a regular parent and canonical encoding.");
 }
 
 void testOptionalRootsAreExplicit() {
@@ -239,8 +238,8 @@ int main() {
     testParentKindsAreTyped();
     testParentTextParsingIsHeightBound();
     testGenesisEncodesWithoutSentinelAndRoundTrips();
-    testSnapshotSentinelCannotBeForged();
-    testSnapshotBaseIsLocalAndTyped();
+    testInvalidParentsAndBodiesAreRejected();
+    testCheckpointOnlyNamesAParent();
     testOptionalRootsAreExplicit();
     testHeaderAloneNamesItsParent();
     std::cout << "Block parent tests passed.\n";

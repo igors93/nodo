@@ -11,28 +11,15 @@
 namespace nodo::core {
 
 /*
- * BlockParent is the typed parent reference of a block. It replaces the
- * former "GENESIS" and "SNAPSHOT" string sentinels that used to stand in for
- * a parent hash.
- *
- * - GENESIS: height 0 has no parent. Following protocol v1 (ADR 0005), the
- *   header commits the all-zero parent ID, and textual interfaces render it
- *   as 64 zero digits. A zero parent ID is accepted only at height 0, so no
- *   other block can claim to descend from "nothing".
- * - BLOCK: the parent is the block with the given (never all-zero) ID.
- * - SNAPSHOT_BASE: the local placeholder that Blockchain::resetFromSnapshot
- *   installs at a fast-sync boundary. Its parent history is not held. This
- *   kind exists only in memory: it renders as an empty field, which every
- *   text parser rejects, and only Block::createSnapshotBase can produce it
- *   (roadmap 3.5 replaces the placeholder with a QC-anchored trusted
- *   header).
+ * Genesis alone commits the all-zero parent ID at height zero. Every
+ * successor references the nonzero ID of its parent, including the first
+ * retained block above a locally authenticated checkpoint.
  */
 class BlockParent {
 public:
-  enum class Kind : std::uint8_t { GENESIS = 0, BLOCK = 1, SNAPSHOT_BASE = 2 };
+  enum class Kind : std::uint8_t { GENESIS = 0, BLOCK = 1 };
 
   static BlockParent genesis() noexcept;
-  static BlockParent snapshotBase() noexcept;
   // Throws std::invalid_argument for the all-zero ID, which is reserved for
   // the genesis parent.
   static BlockParent block(const crypto::Hash256 &parentId);
@@ -44,13 +31,12 @@ public:
   Kind kind() const noexcept;
   bool isGenesis() const noexcept;
   bool isBlock() const noexcept;
-  bool isSnapshotBase() const noexcept;
 
   // True only for a BLOCK parent with exactly this ID.
   bool references(const crypto::Hash256 &blockId) const noexcept;
 
   // The parent ID committed by the header: the parent block ID, or the
-  // all-zero ID for GENESIS and SNAPSHOT_BASE.
+  // all-zero ID for GENESIS.
   const crypto::Hash256 &committedId() const noexcept;
 
   // The parent for a block at `index` with this committed ID: the all-zero ID
@@ -59,7 +45,6 @@ public:
                                                     std::uint64_t index) noexcept;
 
   // Textual form for files, JSON-RPC and logs: 64 lowercase hex digits.
-  // SNAPSHOT_BASE has no parseable form and renders as "".
   std::string toText() const;
 
   // Parses the textual form for a block at `index`. The all-zero ID is

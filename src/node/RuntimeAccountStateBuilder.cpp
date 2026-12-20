@@ -33,7 +33,7 @@ core::AccountStateView RuntimeAccountStateBuilder::accountStateViewAtTip(
         return persisted->accounts;
     }
     if (!blockchain.empty() &&
-        blockchain.latestBlock().isGenesisBlock()) {
+        blockchain.tipHeight() == 0) {
         return initialAccountStateView(genesisConfig);
     }
     return replayAccountStateViewFromGenesis(
@@ -85,7 +85,7 @@ core::AccountStateView RuntimeAccountStateBuilder::accountStateViewFromSnapshot(
         return persisted->accounts;
     }
     if (snapshotHeight == 0 && !blockchain.empty() &&
-        blockchain.latestBlock().isGenesisBlock()) {
+        blockchain.tipHeight() == 0) {
         const core::AccountStateView genesisView =
             initialAccountStateView(genesisConfig);
         if (snapshotView.isConsistent() &&

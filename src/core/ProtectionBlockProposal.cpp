@@ -63,11 +63,11 @@ bool ProtectionBlockProposal::isValidForBlockchain(
         return false;
     }
 
-    if (m_expectedPreviousHash != blockchain.latestBlock().hash()) {
+    if (m_expectedPreviousHash != blockchain.tipHash()) {
         return false;
     }
 
-    if (m_block.previousHash() != blockchain.latestBlock().hash()) {
+    if (m_block.previousHash() != blockchain.tipHash()) {
         return false;
     }
 
@@ -138,7 +138,7 @@ ProtectionBlockProposal ProtectionBlockBuilder::buildRewardBlockProposal(
 
     const Block block(
         blockchain.nextHeight(),
-        blockchain.latestBlock().hash(),
+        blockchain.tipHash(),
         ledgerResult.records(),
         timestamp
     );
@@ -147,7 +147,7 @@ ProtectionBlockProposal ProtectionBlockBuilder::buildRewardBlockProposal(
         block,
         ledgerResult,
         block.index(),
-        blockchain.latestBlock().hash()
+        blockchain.tipHash()
     );
 
     if (!proposal.isValidForBlockchain(blockchain)) {

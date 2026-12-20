@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_AUTHENTICATED_REPLAY_BASE_HPP
 #define NODO_NODE_AUTHENTICATED_REPLAY_BASE_HPP
 
+#include "core/AuthenticatedCheckpointHeader.hpp"
 #include "node/history/CheckpointBootstrap.hpp"
 
 #include <memory>
@@ -22,7 +23,7 @@ public:
                     const TrustedCheckpointAnchor &anchor,
                     const FinalizedStateCheckpoint &checkpoint,
                     const std::vector<unsigned char> &snapshot,
-                    std::int64_t now);
+                    std::int64_t now, const core::BlockHeader &blockHeader);
 
   // Install into an initialized genesis directory under the history lock.
   // The caller supplies the out-of-band pin and the local acceptance time.
@@ -31,22 +32,31 @@ public:
                              const TrustedCheckpointAnchor &anchor,
                              const FinalizedStateCheckpoint &checkpoint,
                              const std::vector<unsigned char> &snapshot,
-                             std::int64_t now);
+                             std::int64_t now, const core::BlockHeader &blockHeader);
   static Ptr load(const NodeDataDirectoryConfig &directory,
                   const config::GenesisConfig &genesis,
                   const NodeRuntimeManifest &manifest);
   NodeRuntime start(const NodeRuntimeConfig &config) const;
-  void bind(const config::GenesisConfig &genesis, core::Blockchain &chain) const;
+  core::AuthenticatedCheckpointHeader header() const;
   void requireMatch(const config::GenesisConfig &genesis,
-                    const core::Block &base) const;
+                    const core::Blockchain &chain) const;
 
+  const crypto::Hash256 &checkpointId() const { return m_checkpointId; }
+  // The public checkpoint ID deliberately excludes the signer subset.
+  // Pin the exact local proof too, since its vote times determine BFT time.
+  const crypto::Hash256 &proofHash() const { return m_proofHash; }
+  const core::BlockHeader &blockHeader() const { return m_blockHeader; }
   const FinalizedStateCheckpoint &checkpoint() const { return m_checkpoint; }
   const ProtocolReplayState &state() const { return m_state; }
   std::int64_t acceptedAt() const { return m_acceptedAt; }
 
 private:
   AuthenticatedReplayBase(const FinalizedStateCheckpoint &checkpoint,
-                          ProtocolReplayState state, std::int64_t acceptedAt);
+                          ProtocolReplayState state, std::int64_t acceptedAt,
+                          const core::BlockHeader &blockHeader);
+  const crypto::Hash256 m_checkpointId;
+  const crypto::Hash256 m_proofHash;
+  const core::BlockHeader m_blockHeader;
   const FinalizedStateCheckpoint m_checkpoint;
   const ProtocolReplayState m_state;
   const std::int64_t m_acceptedAt;

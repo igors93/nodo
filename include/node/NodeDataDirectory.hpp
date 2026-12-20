@@ -107,6 +107,7 @@ public:
   std::int64_t updatedAt() const;
   std::uint64_t checkpointHeight() const { return m_checkpointHeight; }
   const crypto::Hash256 &checkpointId() const { return m_checkpointId; }
+  const crypto::Hash256 &checkpointProofHash() const { return m_checkpointProofHash; }
   std::int64_t checkpointAcceptedAt() const { return m_checkpointAcceptedAt; }
 
   bool isValid() const;
@@ -134,6 +135,7 @@ private:
   std::int64_t m_updatedAt;
   std::uint64_t m_checkpointHeight = 0;
   crypto::Hash256 m_checkpointId;
+  crypto::Hash256 m_checkpointProofHash;
   std::int64_t m_checkpointAcceptedAt = 0;
 };
 

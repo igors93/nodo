@@ -385,11 +385,16 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistStaged(
         "Runtime, history store or timestamp does not match the data directory.");
   }
 
+  if (runtime.blockchain().tipIsCheckpoint()) {
+    return FinalizedBlockStoreResult::rejected(
+        FinalizedBlockStoreStatus::INVALID_PIPELINE_RESULT,
+        "A checkpoint cannot publish a block artifact.");
+  }
   const auto &tip = runtime.blockchain().latestBlock();
   const auto &previous = existingManifest.manifest();
   const bool retry = tip.index() == previous.latestBlockHeight() &&
                      tip.hash() == previous.latestBlockHash();
-  if (tip.isSnapshotBase() || tip.isGenesisBlock() ||
+  if (tip.isGenesisBlock() ||
       tip.index() <= previous.checkpointHeight() ||
       runtime.finalizationRegistry().highestFinalizedHeight() != tip.index() ||
       !runtime.finalizationRegistry().isFinalizedBlock(tip.index(), tip.hash()) ||
@@ -472,7 +477,7 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistBatch(
     crypto::Hash256 expectedParent = current.manifest().latestBlockHash();
     std::vector<crypto::Hash256> finalizedTransactionIds;
     for (const auto &result : results) {
-      if (!result.finalized() || result.block().isSnapshotBase() ||
+      if (!result.finalized() ||
           parentHeight == std::numeric_limits<std::uint64_t>::max() ||
           result.block().index() != parentHeight + 1 ||
           !finalRuntime.finalizationRegistry().isFinalizedBlock(
@@ -493,7 +498,7 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistBatch(
 
     if (finalRuntime.finalizationRegistry().highestFinalizedHeight() != parentHeight ||
         finalRuntime.blockchain().tipHeight() != parentHeight ||
-        finalRuntime.blockchain().latestBlock().hash() !=
+        finalRuntime.blockchain().tipHash() !=
         results.back().block().hash()) {
       return FinalizedBlockStoreResult::rejected(
           FinalizedBlockStoreStatus::INVALID_RUNTIME,

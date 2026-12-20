@@ -60,6 +60,7 @@ public:
                    crypto::Hash256 latestBlockHash,
                    FinalizedCheckpoint finalizedCheckpoint);
 
+  // Number of retained bodies, zero at a checkpoint-only tip.
   std::size_t chainSize() const;
   std::uint64_t baseHeight() const;
   const crypto::Hash256 &baseHash() const;
