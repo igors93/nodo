@@ -116,7 +116,8 @@ MonetaryReportServiceResult RuntimeMonetaryReportService::buildAndPersistFromRun
     if (!supply.finalizedDeltaCount()) {
         return MonetaryReportServiceResult::emptyDeltas();
     }
-    economics::EpochMonetaryReportBuilder builder(policy, epoch);
+    economics::EpochMonetaryReportBuilder builder(
+        policy, epoch, supply.baseHeight() == 0 ? policy.initialSupply() : supply.initialSupply());
     try {
         supply.forEachFinalizedDelta([&](const economics::SupplyDelta& delta) {
             builder.append(delta);

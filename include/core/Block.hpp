@@ -46,11 +46,12 @@ public:
   createGenesisBlock(std::vector<LedgerRecord> records, std::int64_t timestamp,
                      std::optional<crypto::Hash256> stateRoot = std::nullopt);
 
-  // Local fast-sync base placeholder at `height` carrying the verified block
-  // ID and state root of the snapshot boundary (roadmap 3.5).
+  // The boundary carries the verified ID, root and parent timestamp, without
+  // fabricating a block body. Older local snapshots used a timestamp of 1.
   static Block createSnapshotBase(std::uint64_t height,
                                   const crypto::Hash256 &hash,
-                                  const crypto::Hash256 &stateRoot);
+                                  const crypto::Hash256 &stateRoot,
+                                  std::int64_t timestamp = 1);
 
   std::uint64_t index() const;
   const BlockParent &parent() const;
@@ -92,7 +93,7 @@ public:
 private:
   struct SnapshotBaseTag {};
   Block(SnapshotBaseTag, std::uint64_t height, const crypto::Hash256 &hash,
-        const crypto::Hash256 &stateRoot);
+        const crypto::Hash256 &stateRoot, std::int64_t timestamp);
 
   bool isWithinResourceLimits() const;
   std::uint64_t m_index;

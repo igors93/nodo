@@ -23,7 +23,8 @@ public:
   passed(std::string networkName, std::string cryptoProfile,
          std::uint64_t latestHeight, crypto::Hash256 latestHash,
          crypto::Hash256 latestStateRoot, std::size_t loadedBlockCount,
-         std::size_t loadedMempoolTransactionCount, std::size_t validatorCount);
+         std::size_t loadedMempoolTransactionCount, std::size_t validatorCount,
+         std::optional<std::uint64_t> checkpointHeight = std::nullopt);
 
   static ChainAuditResult failed(std::string reason);
 
@@ -33,6 +34,8 @@ public:
 
   const std::string &networkName() const;
   const std::string &cryptoProfile() const;
+  // Present when the audit covers only the suffix above this checkpoint.
+  std::optional<std::uint64_t> checkpointHeight() const;
   std::uint64_t latestHeight() const;
   const crypto::Hash256 &latestHash() const;
   const crypto::Hash256 &latestStateRoot() const;
@@ -53,6 +56,7 @@ private:
   std::string m_reason;
   std::string m_networkName;
   std::string m_cryptoProfile;
+  std::optional<std::uint64_t> m_checkpointHeight;
   std::uint64_t m_latestHeight;
   crypto::Hash256 m_latestHash;
   crypto::Hash256 m_latestStateRoot;

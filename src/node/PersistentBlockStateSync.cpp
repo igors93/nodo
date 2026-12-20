@@ -1202,7 +1202,9 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
   if (runtime.blockchain().latestBlock().index() !=
           checkpoint.finalizedHeight() ||
       runtime.blockchain().latestBlock().hash() !=
-          checkpoint.finalizedBlockHash()) {
+          checkpoint.finalizedBlockHash() ||
+      (runtime.blockchain().latestBlock().stateRoot() &&
+       runtime.blockchain().latestBlock().stateRoot() != checkpoint.finalizedStateRoot())) {
     return PersistentSyncApplyResult(
         PersistentSyncApplyStatus::REJECTED,
         "Sync checkpoint does not match the local canonical tip.",
@@ -1210,7 +1212,8 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
   }
 
   const std::uint64_t localFinalizedHeight = checkpoint.finalizedHeight();
-  if (batch.fromHeight() > localFinalizedHeight + 1) {
+  if (localFinalizedHeight == std::numeric_limits<std::uint64_t>::max() ||
+      batch.fromHeight() > runtime.blockchain().nextHeight()) {
     return PersistentSyncApplyResult(
         PersistentSyncApplyStatus::REJECTED,
         "Finalized sync batch starts at height " +
@@ -1233,10 +1236,8 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
     if (overlapping.height() > localFinalizedHeight) {
       break;
     }
-    const std::optional<core::Block> localBlock =
-        runtime.blockchain().blockByHeight(overlapping.height());
-    if (!localBlock.has_value() ||
-        localBlock->hash() != overlapping.blockHash()) {
+    const auto localHash = runtime.blockchain().hashAtHeight(overlapping.height());
+    if (!localHash || *localHash != overlapping.blockHash()) {
       return PersistentSyncApplyResult(
           PersistentSyncApplyStatus::REJECTED,
           "Finalized sync batch disagrees with the local chain at "
@@ -1253,6 +1254,11 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
         std::nullopt);
   }
 
+  if (runtime.finalizationRegistry().highestFinalizedHeight() != localFinalizedHeight) {
+    return PersistentSyncApplyResult(
+        PersistentSyncApplyStatus::REJECTED,
+        "Sync cannot extend an unfinalized local tip.", std::nullopt);
+  }
   const crypto::ProtocolCryptoContext cryptoContext =
       crypto::ProtocolCryptoContext::fromNetworkName(
           runtime.config().genesisConfig().networkParameters().networkName());
@@ -1441,7 +1447,13 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importSnapshot(
   // validator set selected at an intervening epoch boundary. Reuse the
   // locally verified set only while the next consensus height stays in the
   // same epoch; crossing a boundary requires a verified transition path.
-  const std::uint64_t checkpointNextHeight = checkpoint.finalizedHeight() + 1;
+  if (runtime.blockchain().replayBase()) {
+    return PersistentSyncApplyResult(
+        PersistentSyncApplyStatus::REJECTED,
+        "An unpinned snapshot cannot replace the authenticated history base.",
+        std::nullopt);
+  }
+  const std::uint64_t checkpointNextHeight = runtime.blockchain().nextHeight();
   if (manifest.snapshotHeight() ==
           std::numeric_limits<std::uint64_t>::max() ||
       !runtime.validatorSetHistory().hasSet(checkpointNextHeight) ||
@@ -1493,11 +1505,11 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importSnapshot(
       throw std::logic_error("Unable to retain the verified validator set.");
     }
     ProtocolStateTransition::applyReplayDomainsToRuntime(staged, tip);
-    staged.mutableSupplyState() = RuntimeSupplyState(tip.execution.supply);
+    staged.mutableSupplyState() = RuntimeSupplyState(tip.execution.supply, snapshot->blockHeight());
     staged.mutableValidatorSetHistory() = std::move(validatorSetHistory);
     // Create a new logical window before attaching it. Clearing a shared store
     // would invalidate the live runtime and other readers before publication.
-    staged.mutableFinalizationRegistry() = consensus::BlockFinalizationRegistry{};
+    staged.mutableFinalizationRegistry().resetFromSnapshot(snapshot->blockHeight());
     staged.mutableStatePruner() = core::StatePruner{};
     staged.mutableStatePruner().recordStateRoot(snapshot->blockHeight(), snapshot->stateRoot());
     staged.mutableBlockchain() = core::Blockchain{};

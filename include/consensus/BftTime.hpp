@@ -7,6 +7,10 @@
 #include <cstdint>
 #include <optional>
 
+namespace nodo::core {
+class Blockchain;
+}
+
 namespace nodo::consensus {
 
 // Deterministic v1 time calculation. It uses only the parent block, its
@@ -14,6 +18,15 @@ namespace nodo::consensus {
 // height. Local wall and monotonic clocks are deliberately absent.
 class BftTime {
 public:
+  // A snapshot boundary has no block header. Only a chain bound to verified
+  // replay state can attest to its timestamp and hash.
+  static std::optional<std::int64_t> expectedChildTime(
+      const core::Blockchain &chain, std::uint64_t targetBlockSeconds,
+      const QuorumCertificate *parentCertificate,
+      const core::ValidatorSetHistory *validatorSetHistory,
+      const crypto::CryptoPolicy &policy,
+      const crypto::SignatureProvider &provider);
+
   static std::optional<std::int64_t> expectedChildTime(
       const core::Block &parent, std::uint64_t targetBlockSeconds,
       const QuorumCertificate *parentCertificate,

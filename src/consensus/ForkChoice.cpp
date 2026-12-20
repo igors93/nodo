@@ -119,6 +119,22 @@ std::size_t ChainForkSummary::chainSize() const {
     return m_chainSize;
 }
 
+std::uint64_t ChainForkSummary::baseHeight() const {
+    return m_baseHeight;
+}
+
+const crypto::Hash256& ChainForkSummary::baseHash() const {
+    return m_baseHash;
+}
+
+std::uint64_t ChainForkSummary::finalizedHeight() const {
+    return m_hasFinalizedCheckpoint ? m_finalizedCheckpoint.blockIndex() : m_baseHeight;
+}
+
+const crypto::Hash256& ChainForkSummary::finalizedHash() const {
+    return m_hasFinalizedCheckpoint ? m_finalizedCheckpoint.blockHash() : m_baseHash;
+}
+
 std::uint64_t ChainForkSummary::latestBlockIndex() const {
     return m_latestBlockIndex;
 }
@@ -138,7 +154,10 @@ const FinalizedCheckpoint& ChainForkSummary::finalizedCheckpoint() const {
 bool ChainForkSummary::isValid() const {
     if (m_chainSize == 0 ||
         m_latestBlockHash.isZero() ||
-        m_latestBlockIndex + 1 != m_chainSize) {
+        m_latestBlockIndex < m_baseHeight ||
+        m_latestBlockIndex - m_baseHeight != m_chainSize - 1 ||
+        (m_baseHeight > 0 && (m_baseHash.isZero() ||
+         (m_latestBlockIndex == m_baseHeight && m_latestBlockHash != m_baseHash)))) {
         return false;
     }
 
@@ -147,7 +166,9 @@ bool ChainForkSummary::isValid() const {
     }
 
     return m_finalizedCheckpoint.isValid() &&
-           m_finalizedCheckpoint.blockIndex() <= m_latestBlockIndex;
+           finalizedHeight() > m_baseHeight &&
+           finalizedHeight() <= m_latestBlockIndex &&
+           (finalizedHeight() != m_latestBlockIndex || finalizedHash() == m_latestBlockHash);
 }
 
 std::string ChainForkSummary::serialize() const {
@@ -155,6 +176,8 @@ std::string ChainForkSummary::serialize() const {
 
     oss << "ChainForkSummary{"
         << "chainSize=" << m_chainSize
+        << ";baseHeight=" << m_baseHeight
+        << ";baseHash=" << m_baseHash.toHex()
         << ";latestBlockIndex=" << m_latestBlockIndex
         << ";latestBlockHash=" << m_latestBlockHash.toHex()
         << ";hasFinalizedCheckpoint=" << (m_hasFinalizedCheckpoint ? "true" : "false")
@@ -293,6 +316,8 @@ ChainForkSummary ForkChoicePolicy::summarizeChain(
 ) {
     if (chain.empty() ||
         !chain.isTipValid() ||
+        (chain.hasSnapshotBase() && !chain.replayBase()) ||
+        chain.baseHeight() != finalizationRegistry.baseHeight() ||
         !finalizationRegistry.isTipValid()) {
         return ChainForkSummary();
     }
@@ -300,12 +325,11 @@ ChainForkSummary ForkChoicePolicy::summarizeChain(
     const std::uint64_t highestFinalizedHeight =
         finalizationRegistry.highestFinalizedHeight();
 
-    if (highestFinalizedHeight == 0) {
-        return ChainForkSummary(
-            chain.size(),
-            chain.latestBlock().index(),
-            chain.latestBlock().hash()
-        );
+    ChainForkSummary summary(chain.size(), chain.tipHeight(), chain.latestBlock().hash());
+    summary.m_baseHeight = chain.baseHeight();
+    summary.m_baseHash = chain.baseBlock().hash();
+    if (highestFinalizedHeight == chain.baseHeight()) {
+        return summary;
     }
 
     const std::optional<FinalizedBlockRecord> record =
@@ -326,12 +350,9 @@ ChainForkSummary ForkChoicePolicy::summarizeChain(
         return ChainForkSummary();
     }
 
-    return ChainForkSummary(
-        chain.size(),
-        chain.latestBlock().index(),
-        chain.latestBlock().hash(),
-        checkpoint
-    );
+    summary.m_hasFinalizedCheckpoint = true;
+    summary.m_finalizedCheckpoint = checkpoint;
+    return summary;
 }
 
 bool ForkChoicePolicy::checkpointMatchesChain(
@@ -342,6 +363,11 @@ bool ForkChoicePolicy::checkpointMatchesChain(
         chain.empty() ||
         !chain.isTipValid()) {
         return false;
+    }
+
+    if (chain.hasSnapshotBase() && checkpoint.blockIndex() == chain.baseHeight()) {
+        return chain.replayBase() && chain.baseBlock().hash() == checkpoint.blockHash() &&
+               chain.snapshotPreviousHash() == checkpoint.previousHash();
     }
 
     const std::optional<core::Block> block =
@@ -358,12 +384,14 @@ bool ForkChoicePolicy::candidateContainsLocalFinality(
     const core::Blockchain& candidateChain,
     const ChainForkSummary& localSummary
 ) {
-    if (!localSummary.isValid()) {
+    if (!localSummary.isValid() || candidateChain.empty() ||
+        (candidateChain.hasSnapshotBase() && !candidateChain.replayBase())) {
         return false;
     }
 
     if (!localSummary.hasFinalizedCheckpoint()) {
-        return true;
+        return (localSummary.baseHeight() == 0 && localSummary.baseHash().isZero()) ||
+               candidateChain.hashAtHeight(localSummary.baseHeight()) == localSummary.baseHash();
     }
 
     return checkpointMatchesChain(
@@ -444,46 +472,34 @@ ForkChoiceResult ForkChoicePolicy::chooseBestChain(
         );
     }
 
-    if (localSummary.hasFinalizedCheckpoint() &&
-        candidateSummary.hasFinalizedCheckpoint()) {
-        const FinalizedCheckpoint& localCheckpoint =
-            localSummary.finalizedCheckpoint();
-
-        const FinalizedCheckpoint& candidateCheckpoint =
-            candidateSummary.finalizedCheckpoint();
-
-        if (candidateCheckpoint.blockIndex() < localCheckpoint.blockIndex()) {
-            return ForkChoiceResult::rejectCandidate(
-                ForkChoiceRejectReason::CANDIDATE_BEHIND_LOCAL_FINALITY,
-                "Candidate finalized checkpoint is behind local finality."
-            );
-        }
-
-        if (candidateCheckpoint.blockIndex() == localCheckpoint.blockIndex() &&
-            candidateCheckpoint.blockHash() != localCheckpoint.blockHash()) {
-            return ForkChoiceResult::rejectCandidate(
-                ForkChoiceRejectReason::CANDIDATE_FINALITY_CONFLICT,
-                "Candidate finality conflicts with local finality at same height."
-            );
-        }
+    if (candidateSummary.finalizedHeight() < localSummary.finalizedHeight()) {
+        return ForkChoiceResult::rejectCandidate(
+            ForkChoiceRejectReason::CANDIDATE_BEHIND_LOCAL_FINALITY,
+            "Candidate finalized checkpoint is behind local finality."
+        );
     }
 
-    if (candidateSummary.hasFinalizedCheckpoint() &&
-        (!localSummary.hasFinalizedCheckpoint() ||
-         candidateSummary.finalizedCheckpoint().blockIndex() >
-             localSummary.finalizedCheckpoint().blockIndex())) {
+    if (candidateSummary.finalizedHeight() == localSummary.finalizedHeight() &&
+        candidateSummary.finalizedHash() != localSummary.finalizedHash()) {
+        return ForkChoiceResult::rejectCandidate(
+            ForkChoiceRejectReason::CANDIDATE_FINALITY_CONFLICT,
+            "Candidate finality conflicts with local finality at same height."
+        );
+    }
+
+    if (candidateSummary.finalizedHeight() > localSummary.finalizedHeight()) {
         return ForkChoiceResult::adoptCandidate(
             "Candidate has higher finalized checkpoint."
         );
     }
 
-    if (candidateSummary.chainSize() > localSummary.chainSize()) {
+    if (candidateSummary.latestBlockIndex() > localSummary.latestBlockIndex()) {
         return ForkChoiceResult::adoptCandidate(
             "Candidate chain is longer and does not violate finality."
         );
     }
 
-    if (candidateSummary.chainSize() == localSummary.chainSize() &&
+    if (candidateSummary.latestBlockIndex() == localSummary.latestBlockIndex() &&
         candidateSummary.latestBlockHash() == localSummary.latestBlockHash()) {
         return ForkChoiceResult::equalChains(
             "Candidate chain is identical at the latest block."
@@ -502,6 +518,11 @@ std::string ChainForkSummary::encode() const {
   writer.writeHash(m_latestBlockHash);
   writer.writeBool(m_hasFinalizedCheckpoint);
   writer.writeString(m_finalizedCheckpoint.encode());
+  // Preserve the legacy encoding for summaries rooted at genesis.
+  if (m_baseHeight != 0) {
+    writer.writeUInt64(m_baseHeight);
+    writer.writeHash(m_baseHash);
+  }
   return writer.byteString();
 }
 

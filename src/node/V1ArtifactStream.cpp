@@ -275,12 +275,14 @@ void FinalizedBlockStore::reload(Chain &chain, const std::filesystem::path &dire
       journal.close();
       clearJournal(pending);
     }
-    if (!replay.m_headers.size()) {
+    if (!replay.finalizedHeight()) {
       throw std::invalid_argument("Empty V1 history");
     }
     chain.m_state = std::move(replay.m_state);
     chain.m_root = replay.m_root;
     chain.m_headers = std::move(replay.m_headers);
+    chain.m_firstHeaderHeight = replay.m_firstHeaderHeight;
+    chain.m_finalizedHeight = replay.m_finalizedHeight;
     chain.m_sets = std::move(replay.m_sets);
     chain.m_setCache.clear();
     chain.m_recentHeaders = std::move(replay.m_recentHeaders);
@@ -301,7 +303,9 @@ bool V1ValidationContext::commit(const std::vector<Bytes> &batch) {
   }
   auto initial = m_state;
   const auto root = m_root;
-  const auto height = m_headers.size();
+  const auto originalCount = m_headers.size();
+  const auto originalFirst = m_firstHeaderHeight;
+  const auto originalTip = m_finalizedHeight;
   const auto originalSets = m_sets.size();
   m_error.clear();
   try {
@@ -341,11 +345,13 @@ bool V1ValidationContext::commit(const std::vector<Bytes> &batch) {
     }
     return true;
   } catch (const std::exception &error) {
-    m_headers.truncate(height);
+    m_headers.truncate(originalCount);
+    m_firstHeaderHeight = originalFirst;
+    m_finalizedHeight = originalTip;
     // Older entries evicted during this batch are still readable from the
     // verified prefix. Never leave an aborted height in a reusable slot.
     for (auto &entry : m_recentHeaders) {
-      if (entry && entry->header.height > height) {
+      if (entry && entry->header.height > originalTip) {
         entry.reset();
       }
     }

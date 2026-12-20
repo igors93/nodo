@@ -131,9 +131,12 @@ SyncServeDecision SyncRecoveryPolicy::evaluateServeRequest(
     return SyncServeDecision::stale(
         "Responder has no canonical blocks available for sync.");
   }
+  if (localBlockchain.hasSnapshotBase() && !localBlockchain.replayBase()) {
+    return SyncServeDecision::rejected("Responder snapshot is not authenticated.");
+  }
 
   const std::uint64_t fromHeight = request.locator().fromHeight();
-  const std::uint64_t localTipHeight = localBlockchain.latestBlock().index();
+  const std::uint64_t localTipHeight = localBlockchain.tipHeight();
   if (fromHeight == 0) {
     return SyncServeDecision::rejected(
         "BLOCK_SYNC_REQUEST fromHeight must be greater than zero.");
@@ -144,14 +147,15 @@ SyncServeDecision SyncRecoveryPolicy::evaluateServeRequest(
         "Responder is not ahead at the requested sync height.");
   }
 
-  const std::optional<core::Block> ancestorOpt =
-      localBlockchain.blockByHeight(fromHeight - 1);
-  if (!ancestorOpt.has_value() || !localBlockchain.blockByHeight(fromHeight).has_value()) {
+  // The first block after a snapshot connects to the authenticated hash.
+  // The checkpoint itself has no block body that can be served.
+  const auto ancestorOpt = localBlockchain.hashAtHeight(fromHeight - 1);
+  if (!ancestorOpt || !localBlockchain.isBlockAvailable(fromHeight)) {
     return SyncServeDecision::stale(
         "Requested sync height is not present in the responder chain yet.");
   }
 
-  const crypto::Hash256 &expectedAncestorHash = ancestorOpt->hash();
+  const crypto::Hash256 &expectedAncestorHash = *ancestorOpt;
   const auto &knownAncestors = request.locator().knownAncestorHashes();
   if (std::find(knownAncestors.begin(), knownAncestors.end(),
                 expectedAncestorHash) == knownAncestors.end()) {
@@ -204,15 +208,21 @@ SyncBatchDecision SyncRecoveryPolicy::evaluateResponseBatch(
     return SyncBatchDecision::rejected(
         "Local blockchain is empty while applying a sync response.");
   }
+  if (localBlockchain.hasSnapshotBase() && !localBlockchain.replayBase()) {
+    return SyncBatchDecision::rejected("Local snapshot is not authenticated.");
+  }
 
   const core::Block &localTip = localBlockchain.latestBlock();
   if (localTip.index() != localCheckpoint.finalizedHeight() ||
-      localTip.hash() != localCheckpoint.finalizedBlockHash()) {
+      localTip.hash() != localCheckpoint.finalizedBlockHash() ||
+      (localTip.stateRoot() &&
+       *localTip.stateRoot() != localCheckpoint.finalizedStateRoot())) {
     return SyncBatchDecision::rejected(
         "Local persistent sync checkpoint does not match the canonical tip.");
   }
 
-  if (batch.fromHeight() > localTip.index() + 1) {
+  if (batch.fromHeight() > localTip.index() &&
+      batch.fromHeight() - localTip.index() > 1) {
     return SyncBatchDecision::rejected(
         "BLOCK_SYNC_RESPONSE starts after the next expected local height.");
   }
@@ -224,15 +234,14 @@ SyncBatchDecision SyncRecoveryPolicy::evaluateResponseBatch(
       break;
     }
 
-    const std::optional<core::Block> localBlock =
-        localBlockchain.blockByHeight(item.height());
-    if (!localBlock.has_value()) {
+    const auto localHash = localBlockchain.hashAtHeight(item.height());
+    if (!localHash) {
       return SyncBatchDecision::rejected(
           "BLOCK_SYNC_RESPONSE overlaps a height that is not present in the "
           "local canonical chain.");
     }
 
-    if (localBlock->hash() != item.blockHash()) {
+    if (*localHash != item.blockHash()) {
       return SyncBatchDecision::rejected(
           "BLOCK_SYNC_RESPONSE conflicts with the local canonical chain at "
           "already-finalized height " +
@@ -246,7 +255,7 @@ SyncBatchDecision SyncRecoveryPolicy::evaluateResponseBatch(
   }
 
   const PersistentBlockSyncItem &firstNew = batch.items()[firstNewItemIndex];
-  if (firstNew.height() != localTip.index() + 1) {
+  if (firstNew.height() != localBlockchain.nextHeight()) {
     return SyncBatchDecision::rejected(
         "BLOCK_SYNC_RESPONSE first new block is not the next local height.");
   }
@@ -263,11 +272,12 @@ SyncBatchDecision SyncRecoveryPolicy::evaluateResponseBatch(
 bool SyncRecoveryPolicy::targetReached(const core::Blockchain &localBlockchain,
                                        std::uint64_t targetHeight,
                                        const std::optional<crypto::Hash256> &targetBlockHash) {
-  if (targetHeight == 0 || localBlockchain.empty()) {
+  if (targetHeight == 0 && !targetBlockHash) {
     return true;
   }
 
-  if (localBlockchain.latestBlock().index() < targetHeight) {
+  if (localBlockchain.empty() || localBlockchain.tipHeight() < targetHeight ||
+      (localBlockchain.hasSnapshotBase() && !localBlockchain.replayBase())) {
     return false;
   }
 
@@ -276,13 +286,7 @@ bool SyncRecoveryPolicy::targetReached(const core::Blockchain &localBlockchain,
     return true;
   }
 
-  const std::optional<core::Block> targetBlock =
-      localBlockchain.blockByHeight(targetHeight);
-  if (!targetBlock.has_value()) {
-    return false;
-  }
-
-  return targetBlock->hash() == *targetBlockHash;
+  return localBlockchain.hashAtHeight(targetHeight) == targetBlockHash;
 }
 
 } // namespace nodo::node

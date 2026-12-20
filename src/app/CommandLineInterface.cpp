@@ -309,7 +309,7 @@ CommandLineResult submitSignedTransactionToPersistentMempool(
   const node::TransactionAdmissionContext admissionContext(
       accountState, load.runtime().mempool(), load.runtime().stakingRegistry(),
       load.runtime().validatorRegistry(), load.runtime().governanceExecutor(),
-      load.runtime().blockchain().size(),
+      load.runtime().blockchain().nextHeight(),
       load.runtime().blockchain().latestBlock().timestamp());
 
   const node::TransactionAdmissionResult admission =
@@ -1735,7 +1735,7 @@ CommandLineResult CommandLineInterface::executeSubmitTransaction(
   const node::TransactionAdmissionContext admissionContext(
       accountState, load.runtime().mempool(), load.runtime().stakingRegistry(),
       load.runtime().validatorRegistry(), load.runtime().governanceExecutor(),
-      load.runtime().blockchain().size(),
+      load.runtime().blockchain().nextHeight(),
       load.runtime().blockchain().latestBlock().timestamp());
 
   const node::TransactionAdmissionResult admission =
@@ -1978,7 +1978,7 @@ CommandLineResult CommandLineInterface::executeGovernanceStatus(
 
   const node::GovernanceExecutor &governance =
       load.runtime().governanceExecutor();
-  const std::uint64_t nextHeight = load.runtime().blockchain().size();
+  const std::uint64_t nextHeight = load.runtime().blockchain().nextHeight();
 
   std::ostringstream output;
   output << "Nodo governance status\n"
@@ -2821,7 +2821,7 @@ CommandLineInterface::executeValidatorExit(const CommandLineOptions &options) {
   const node::TransactionAdmissionContext admissionContext(
       accountState, load.runtime().mempool(), load.runtime().stakingRegistry(),
       load.runtime().validatorRegistry(), load.runtime().governanceExecutor(),
-      load.runtime().blockchain().size(),
+      load.runtime().blockchain().nextHeight(),
       load.runtime().blockchain().latestBlock().timestamp());
 
   const node::TransactionAdmissionResult admission =
@@ -2950,7 +2950,7 @@ CommandLineResult CommandLineInterface::executeValidatorUnjail(
   const node::TransactionAdmissionContext admissionContext(
       accountState, load.runtime().mempool(), load.runtime().stakingRegistry(),
       load.runtime().validatorRegistry(), load.runtime().governanceExecutor(),
-      load.runtime().blockchain().size(),
+      load.runtime().blockchain().nextHeight(),
       load.runtime().blockchain().latestBlock().timestamp());
 
   const node::TransactionAdmissionResult admission =

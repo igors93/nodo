@@ -34,7 +34,8 @@ public:
 
   const std::string &chainId() const { return m_genesis.chainId; }
   const Digest &genesisHash() const { return m_hash; }
-  std::uint64_t nextHeight() const { return m_headers.size() + 1; }
+  std::uint64_t finalizedHeight() const { return m_finalizedHeight; }
+  std::uint64_t nextHeight() const;
   const Digest &stateRoot() const { return m_root; }
   // A returned header remains valid across further commits and cache eviction.
   std::shared_ptr<const Codec::Header> finalizedHeader(std::uint64_t height) const;
@@ -87,6 +88,10 @@ private:
   Execution::HistoryView validatorHistory() const;
   // Scratch records are built only from already verified artifacts. Retain
   // a fixed window in memory, including during replay and speculative batches.
+  // The cache and scratch file can evict or roll back independently.
+  // Heights come from accepted headers, including after journal replay.
+  std::uint64_t m_firstHeaderHeight = 0;
+  std::uint64_t m_finalizedHeight = 0;
   storage::VerifiedHistory m_headers;
   std::array<std::shared_ptr<const Finalized>, kHeaderWindow> m_recentHeaders{};
   std::filesystem::path m_directory;

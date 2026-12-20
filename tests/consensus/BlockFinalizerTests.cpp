@@ -158,7 +158,7 @@ Block candidateBlock(
     std::int64_t timestamp
 ) {
     return Block(
-        blockchain.size(),
+        blockchain.nextHeight(),
         blockchain.latestBlock().hash(),
         {
             LedgerRecord::fromValidationWorkRecord(

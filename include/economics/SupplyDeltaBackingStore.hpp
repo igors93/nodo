@@ -24,6 +24,9 @@ public:
   virtual void truncateSupplyDeltasAfterHeight(std::uint64_t height) = 0;
   virtual void clearSupplyDeltas() = 0;
   virtual std::uint64_t storedSupplyDeltaCount() const = 0;
+  virtual std::optional<std::uint64_t> lowestStoredSupplyHeight() const {
+    return std::nullopt;
+  }
   virtual std::optional<std::uint64_t> highestStoredSupplyHeight() const {
     return std::nullopt;
   }

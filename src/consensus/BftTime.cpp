@@ -1,5 +1,6 @@
 #include "consensus/BftTime.hpp"
 #include "consensus/EpochCadence.hpp"
+#include "core/Blockchain.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -8,14 +9,17 @@
 
 namespace nodo::consensus {
 
-std::optional<std::int64_t> BftTime::expectedChildTime(
+namespace {
+
+std::optional<std::int64_t> childTime(
     const core::Block &parent, std::uint64_t targetBlockSeconds,
     const QuorumCertificate *parentCertificate,
     const core::ValidatorSetHistory *validatorSetHistory,
     const crypto::CryptoPolicy &policy,
-    const crypto::SignatureProvider &provider) {
+    const crypto::SignatureProvider &provider,
+    const std::optional<crypto::Hash256> &snapshotPreviousHash) {
   if (!parent.isValid(false) || parent.timestamp() <= 0 ||
-      parent.isSnapshotBase() ||
+      (parent.isSnapshotBase() && !snapshotPreviousHash) ||
       parent.index() == std::numeric_limits<std::uint64_t>::max() ||
       targetBlockSeconds == 0 ||
       targetBlockSeconds > EpochCadence::kMaxTargetBlockSeconds ||
@@ -35,7 +39,8 @@ std::optional<std::int64_t> BftTime::expectedChildTime(
       !validatorSetHistory->hasSet(parent.index()) ||
       parentCertificate->blockIndex() != parent.index() ||
       parentCertificate->blockHash() != parent.hash() ||
-      parentCertificate->previousHash() != parent.previousHash()) {
+      parentCertificate->previousHash() !=
+          (parent.isSnapshotBase() ? *snapshotPreviousHash : parent.previousHash())) {
     return std::nullopt;
   }
   const core::ValidatorRegistry &parentValidatorSet =
@@ -86,6 +91,31 @@ std::optional<std::int64_t> BftTime::expectedChildTime(
     }
   }
   return std::nullopt;
+}
+
+} // namespace
+
+std::optional<std::int64_t> BftTime::expectedChildTime(
+    const core::Blockchain &chain, std::uint64_t targetBlockSeconds,
+    const QuorumCertificate *parentCertificate,
+    const core::ValidatorSetHistory *validatorSetHistory,
+    const crypto::CryptoPolicy &policy,
+    const crypto::SignatureProvider &provider) {
+  if (chain.empty() || !chain.isTipValid()) {
+    return std::nullopt;
+  }
+  return childTime(chain.latestBlock(), targetBlockSeconds, parentCertificate,
+                   validatorSetHistory, policy, provider, chain.snapshotPreviousHash());
+}
+
+std::optional<std::int64_t> BftTime::expectedChildTime(
+    const core::Block &parent, std::uint64_t targetBlockSeconds,
+    const QuorumCertificate *parentCertificate,
+    const core::ValidatorSetHistory *validatorSetHistory,
+    const crypto::CryptoPolicy &policy,
+    const crypto::SignatureProvider &provider) {
+  return childTime(parent, targetBlockSeconds, parentCertificate,
+                   validatorSetHistory, policy, provider, std::nullopt);
 }
 
 } // namespace nodo::consensus

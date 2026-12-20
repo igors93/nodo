@@ -280,7 +280,7 @@ void testLineTopologyFinalizesThroughRelay() {
     std::string heights;
     for (const TestNode *node : line) {
       heights += " " + node->spec.nodeId + "=" +
-                 std::to_string(node->runtime.blockchain().size() - 1);
+                 std::to_string(node->runtime.blockchain().tipHeight());
     }
     throw std::runtime_error(
         "Validators on the line did not all finalize block 1:" + heights);

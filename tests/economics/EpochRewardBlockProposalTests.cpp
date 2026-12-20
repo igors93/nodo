@@ -229,8 +229,9 @@ void testBlockBuilderCreatesAppendableRewardBlockProposal() {
     );
 
     requireCondition(
-        proposal.block().index() == blockchain.size(),
-        "Protection block proposal index should be next chain index."
+        proposal.block().index() == blockchain.nextHeight() &&
+        proposal.chainSizeBeforeProposal() == blockchain.nextHeight(),
+        "Protection block proposal and its signed field must use the next height."
     );
 
     requireCondition(

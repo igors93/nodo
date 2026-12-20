@@ -34,8 +34,8 @@ void StatePruner::attachBackingStore(
 std::optional<StatePruner> StatePruner::openFromBackingStore(
     std::shared_ptr<StateRootBackingStore> backingStore,
     std::uint64_t tipHeight, std::size_t keepRecentStatesCount,
-    std::size_t maxHistoricalCache) {
-  if (!backingStore) {
+    std::size_t maxHistoricalCache, std::uint64_t baseHeight) {
+  if (!backingStore || tipHeight < baseHeight) {
     return std::nullopt;
   }
   StatePruner pruner(keepRecentStatesCount);
@@ -44,23 +44,30 @@ std::optional<StatePruner> StatePruner::openFromBackingStore(
       std::make_shared<utils::BoundedLruCache<std::uint64_t, crypto::Hash256>>(
           maxHistoricalCache);
   const auto count = backingStore->storedStateRootCount();
+  const auto lowest = backingStore->lowestStoredStateRootHeight();
   const auto highest = backingStore->highestStoredStateRootHeight();
-  // Canonical history starts at height 1. Rows beyond this prefix cannot
-  // compensate for a gap inside the visible range.
-  if (count < tipHeight || (highest && *highest != count) ||
-      (count && backingStore->loadStateRoot(0))) {
+  // Genesis has no post-execution root. A snapshot, however, commits the
+  // execution state at the boundary itself, even without any local blocks.
+  const std::uint64_t first = baseHeight ? baseHeight : 1;
+  if ((lowest && *lowest != first) ||
+      (highest && (*highest < first || *highest - first + 1 != count)) ||
+      (tipHeight && count < tipHeight - first + 1) ||
+      (count && !lowest && backingStore->loadStateRoot(0))) {
     return std::nullopt;
   }
   if (tipHeight == 0) {
     return pruner;
   }
-  pruner.m_firstPersistedHeight = 1;
+  pruner.m_firstPersistedHeight = first;
   pruner.m_highestPersistedHeight = tipHeight;
   pruner.m_contiguousRoots = true;
 
   // Populate only the bounded recent window matching pruneHistory(tipHeight).
   const std::uint64_t windowStart =
-      tipHeight > keepRecentStatesCount ? (tipHeight - keepRecentStatesCount) : 1;
+      tipHeight - first > keepRecentStatesCount ? tipHeight - keepRecentStatesCount : first;
+  if (first < windowStart && !backingStore->loadStateRoot(first)) {
+    return std::nullopt;
+  }
   for (std::uint64_t h = windowStart;; ++h) {
     const auto root = backingStore->loadStateRoot(h);
     if (!root.has_value()) {
@@ -71,7 +78,7 @@ std::optional<StatePruner> StatePruner::openFromBackingStore(
       break;
     }
   }
-  pruner.m_prunedCount = static_cast<std::size_t>(windowStart - 1);
+  pruner.m_prunedCount = static_cast<std::size_t>(windowStart - first);
   return pruner;
 }
 

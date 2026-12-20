@@ -1,4 +1,5 @@
 #include "node/consensus/BlockFinalizationPhase.hpp"
+#include "node/consensus/ConsensusHeight.hpp"
 
 #include "node/RuntimeBlockPipeline.hpp"
 
@@ -26,10 +27,17 @@ BlockFinalizationPhaseResult BlockFinalizationPhase::tryFinalize(
     std::int64_t                     now,
     const node::NodeDataDirectoryConfig* directoryConfig
 ) {
-    // Skip if already finalized at this height.
-    if (runtime.finalizationRegistry().hasFinalizedHeight(blockIndex)) {
+    const auto& chain = runtime.blockchain();
+    if (blockIndex <= runtime.finalizationRegistry().highestFinalizedHeight()) {
         return BlockFinalizationPhaseResult::failed(
             "Block at height " + std::to_string(blockIndex) + " already finalized."
+        );
+    }
+    if (!isActiveConsensusHeight(runtime, blockIndex) || block.index() != blockIndex ||
+        block.hash() != blockHash || block.isSnapshotBase() ||
+        previousHash != chain.latestBlock().hash() || block.previousHash() != previousHash) {
+        return BlockFinalizationPhaseResult::failed(
+            "Finalization candidate does not extend the canonical tip."
         );
     }
 

@@ -6,6 +6,7 @@
 #include "economics/EpochTreasuryReport.hpp"
 #include "economics/MonetaryPolicy.hpp"
 #include "node/AuditAssignment.hpp"
+#include "node/AuthenticatedReplayBase.hpp"
 #include "node/DataAvailabilityAuditValidator.hpp"
 #include "node/EpochMonetaryReportStore.hpp"
 #include "node/EpochRewardSettlementService.hpp"
@@ -19,10 +20,12 @@
 #include "node/MonetaryReportVerifier.hpp"
 #include "node/ProtectionRewards.hpp"
 #include "node/ProtocolInvariantChecker.hpp"
+#include "node/ProtocolStateTransition.hpp"
 #include "node/RuntimeStateLoader.hpp"
 #include "node/RuntimeStateVerifier.hpp"
 
 #include <filesystem>
+#include <limits>
 #include <set>
 #include <utility>
 
@@ -39,6 +42,10 @@ ChainAuditResult auditImpl(const RuntimeStateLoadResult &load,
   if (!load.loaded()) {
     return ChainAuditResult::failed(load.reason());
   }
+  if (load.runtime().blockchain().hasSnapshotBase()) {
+    return ChainAuditResult::failed(
+        "Full audit requires history from genesis. Only a checkpoint suffix is available.");
+  }
   if (load.loadedBlockCount() > 0 &&
       load.loadedArtifacts().size() != load.loadedBlockCount()) {
     return ChainAuditResult::failed(
@@ -54,6 +61,25 @@ ChainAuditResult auditImpl(const RuntimeStateLoadResult &load,
 
   if (!runtimeVerification.verified()) {
     return ChainAuditResult::failed(runtimeVerification.reason());
+  }
+
+  const auto &chain = runtime.blockchain();
+  if (load.loadedBlockCount() != runtime.finalizationRegistry().size()) {
+    return ChainAuditResult::failed("Full audit requires every finalized block.");
+  }
+  if (chain.tipHeight() > 0) {
+    auto parent = chain.baseHeight();
+    for (const auto &artifact : load.loadedArtifacts()) {
+      const auto &block = artifact.block();
+      if (parent >= chain.tipHeight() || block.index() != parent + 1 ||
+          chain.hashAtHeight(block.index()) != block.hash() ||
+          !artifact.finalizedRecord().matchesBlock(block)) {
+        return ChainAuditResult::failed(
+            "Finalized artifact does not match the audited chain at height " +
+            std::to_string(block.index()));
+      }
+      parent = block.index();
+    }
   }
 
   const ProtocolInvariantCheckResult invariantCheck =
@@ -540,6 +566,110 @@ ChainAuditResult ChainAuditor::auditLoadedRuntime(
 ChainAuditResult
 ChainAuditor::auditLoadedRuntimeDevMode(const RuntimeStateLoadResult &load) {
   return auditImpl(load, {}, {}, false);
+}
+
+ChainAuditResult
+ChainAuditor::auditCheckpointSuffix(const RuntimeStateLoadResult &load) {
+  if (!load.loaded()) {
+    return ChainAuditResult::failed(load.reason());
+  }
+  try {
+    const auto &runtime = load.runtime();
+    const auto &chain = runtime.blockchain();
+    const auto &manifest = load.manifest();
+    const auto &supply = runtime.supplyState();
+    const auto base = chain.replayBase();
+    if (!chain.hasSnapshotBase() || !base) {
+      return ChainAuditResult::failed(
+          "Suffix audit requires an authenticated checkpoint.");
+    }
+    const auto &fields = base->checkpoint().fields();
+    if (fields.height != chain.baseHeight() ||
+        fields.blockHash != chain.baseBlock().hash() ||
+        fields.stateRoot != chain.baseBlock().stateRoot() ||
+        fields.genesisConfigId != manifest.genesisConfigId() ||
+        fields.chainId != manifest.chainId() ||
+        fields.networkName != manifest.networkName() ||
+        fields.stateRoot != base->state().stateRoot ||
+        supply.baseHeight() != fields.height ||
+        supply.initialSupply() != base->state().execution.supply) {
+      return ChainAuditResult::failed("Runtime does not match its checkpoint.");
+    }
+    const auto invariant =
+        ProtocolInvariantChecker::checkRuntimeAgainstManifest(runtime, manifest);
+    if (!invariant.passed()) {
+      return ChainAuditResult::failed(invariant.reason());
+    }
+    if (!runtime.isHistoryValid() ||
+        supply.finalizedDeltaCount() != chain.tipHeight() - fields.height ||
+        load.loadedBlockCount() != runtime.finalizationRegistry().size()) {
+      return ChainAuditResult::failed("Incomplete or invalid checkpoint suffix.");
+    }
+    const auto &genesis = runtime.config().genesisConfig();
+    const auto context = crypto::ProtocolCryptoContext::fromNetworkName(
+        manifest.networkName());
+    const auto minimumFee = genesis.networkParameters().minimumFeeRawUnits();
+    if (!context.isValid() ||
+        minimumFee > std::numeric_limits<std::int64_t>::max()) {
+      return ChainAuditResult::failed("Invalid checkpoint replay parameters.");
+    }
+
+    // Audit each persisted delta against the independently replayed state.
+    // The frozen validator set for H is selected before executing H.
+    auto state = base->state();
+    auto parent = fields.height;
+    std::string failure;
+    const bool complete = supply.forEachFinalizedDelta([&](const auto &delta) {
+      const auto height = delta.blockHeight();
+      const auto block = chain.blockByHeight(height);
+      const auto record = runtime.finalizationRegistry().findRecordForHeight(height);
+      if (parent >= chain.tipHeight() || height != parent + 1 || !block ||
+          !record || !record->matchesBlock(*block) ||
+          delta.blockHash() != block->hash() ||
+          delta.supplyBefore() != state.execution.supply) {
+        failure = "Inconsistent finalized data at height " + std::to_string(height);
+        return false;
+      }
+      const auto validators = state.validatorSetHistory.setAt(height);
+      if (validators.validatorSetRoot() !=
+              runtime.validatorSetHistory().setAt(height).validatorSetRoot() ||
+          !record->verify(validators, context.policy(),
+                          context.validatorSignatureProvider())) {
+        failure = "Invalid finality evidence at height " + std::to_string(height);
+        return false;
+      }
+      if (!EpochRewardSettlementService::finalizedRecordsMatch(
+              runtime, *block, delta.supplyBefore(), failure)) {
+        return false;
+      }
+      state = ProtocolStateTransition::replayBlock(
+          genesis, state, *block, static_cast<std::int64_t>(minimumFee),
+          block->timestamp());
+      if (state.stateRoot != block->stateRoot() ||
+          state.receiptsRoot != block->receiptsRoot() ||
+          state.execution.supply != delta.supplyAfter()) {
+        failure = "Replay commitment mismatch at height " + std::to_string(height);
+        return false;
+      }
+      parent = height;
+      return true;
+    });
+    if (!complete) {
+      return ChainAuditResult::failed(failure);
+    }
+    if (parent != chain.tipHeight() || state.stateRoot != manifest.latestStateRoot() ||
+        state.execution.supply != supply.latestSupply()) {
+      return ChainAuditResult::failed("Replayed suffix does not reach the committed tip.");
+    }
+    return ChainAuditResult::passed(
+        manifest.networkName(), context.networkProfile(),
+        manifest.latestBlockHeight(), manifest.latestBlockHash(),
+        manifest.latestStateRoot(), load.loadedBlockCount(),
+        load.loadedMempoolTransactionCount(), manifest.validatorCount(),
+        fields.height);
+  } catch (const std::exception &error) {
+    return ChainAuditResult::failed(error.what());
+  }
 }
 
 } // namespace nodo::node

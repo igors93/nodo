@@ -1,7 +1,8 @@
 # Sync, Pruning and Snapshots
 
-The running node catches up by importing finalized **blocks** and still
-needs the entire chain to restart. [ADR 0014](../spec/adr-0014-bounded-storage-and-proof-of-archival.md)
+The running node catches up by importing finalized **blocks**. A local
+installation can restart from genesis or from an independently pinned
+checkpoint plus the finalized blocks above it. [ADR 0014](../spec/adr-0014-bounded-storage-and-proof-of-archival.md)
 describes the intended bounded-storage design. The checkpoint verifier
 and pruning planner implement parts of that design. See [Storage and
 reload](../architecture/storage-and-reload.md) for directory schema 5
@@ -60,7 +61,9 @@ with the daemon stopped.
 | `nodo checkpoint list` | Lists local checkpoint IDs and snapshot availability. With `--json` returns the checkpoint list. |
 | `nodo checkpoint show` | Prints the newest checkpoint as JSON. Use `--height H` to select another. |
 | `nodo checkpoint verify` | Checks all stored checkpoints or the one selected by `--height H`. Requires the corresponding snapshots and validates identity, state, QC, predecessor link and archive index. Verification fails if a requested snapshot was pruned. |
-| `nodo checkpoint backfill` | Replays stored blocks from genesis and writes scheduled artifacts. This can be expensive and requires intact history. |
+| `nodo checkpoint backfill` | Replays stored blocks from the active base and writes scheduled artifacts. Building the next archive index requires authenticated segment commitments for the earlier range. |
+| `nodo checkpoint install` | Verifies a local source against an independent pin and publishes the selected base into an initialized genesis directory. |
+| `nodo checkpoint audit-suffix` | Replays the retained range and audits its finality, state, receipts, supply and reward evidence. |
 
 At genesis the checkpoint list is empty. Both `show` and `verify` fail
 when no checkpoint exists. A local checkpoint check does not establish
@@ -95,11 +98,34 @@ replayed root. Check the **verified tip height** in the output. A success
 proves the supplied contiguous suffix only. The command neither installs
 the verified state nor establishes that the source supplied its latest tip.
 
+### Installing an authenticated base
+
+Stop the daemon and initialize a separate target directory on the same
+network. Obtain the height and checkpoint ID independently of the source.
+Use `nodo checkpoint install --data-dir TARGET --source-dir SOURCE --trusted-checkpoint HEIGHT:CHECKPOINT_ID`.
+The target must still be at genesis and have no pending finalization journal.
+The command verifies the checkpoint and its full snapshot, saves the
+proof separately from the rolling archive and publishes the manifest last.
+It installs only the selected checkpoint. Catch up with finalized blocks
+beginning at the next height.
+
+On restart, the loader verifies the original proof with its recorded local
+acceptance time and requires the pinned block identity and root. A missing
+proof prevents startup even if the cached tip is intact. A checkpoint has
+a hash and timestamp but no locally available block body. Use
+`nodo checkpoint audit-suffix --data-dir TARGET` for the retained history.
+The genesis-wide `nodo chain audit` requires the earlier blocks and reports.
+
+A validator needs the complete participation history for any epoch it
+settles and enough earlier score records to establish each previous score.
+If a checkpoint omits that evidence, settlement stops. Retain the source
+history for recovery. Automatic body pruning remains blocked under 3.17.
+
 `SnapshotChunkServer`, `SnapshotAssembler` and the history message codecs
-support local chunk and proof processing. Live peer retrieval and durable
-checkpoint-based startup remain open (roadmap 3.17, 5.3 and 5.9).
-The separate `importSnapshot` path checks consistency against a manifest
-but lacks a trusted finality chain and is outside live peer catch-up.
+support local chunk and proof processing. Live peer retrieval remains open
+under 5.3 and 5.9. The separate `importSnapshot` path checks consistency
+against a manifest. That path cannot supply an authenticated replay base
+or replace a local pin.
 
 ## Retention and pruning
 

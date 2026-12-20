@@ -283,7 +283,7 @@ FinalizedArtifactImportResult importImpl(
                     );
                 }
                 const std::uint64_t nextHeight =
-                    stagedRuntime.blockchain().latestBlock().index() + 1;
+                    stagedRuntime.blockchain().nextHeight();
                 if (stagedRuntime.consensusRoundManager().currentState().height() !=
                     nextHeight) {
                     const std::string proposer =
@@ -326,7 +326,7 @@ FinalizedArtifactImportResult importImpl(
             "runtime block height cannot advance without overflow"
         );
     }
-    const std::uint64_t expectedHeight = currentHeight + 1;
+    const std::uint64_t expectedHeight = runtime.blockchain().nextHeight();
 
     if (artifact.block().index() != expectedHeight) {
         return FinalizedArtifactImportResult::rejected(
@@ -397,12 +397,20 @@ FinalizedArtifactImportResult importImpl(
 
     // Full artifact validation pipeline (includes finality, state, economic,
     // monetary, slashing, governance, validator lifecycle validators).
+    if (!runtime.validatorSetHistory().hasSet(expectedHeight)) {
+        return FinalizedArtifactImportResult::rejected(
+            ArtifactImportRejectionReason::FINALITY_VALIDATION_FAILED,
+            "No frozen validator set for the next artifact height."
+        );
+    }
+    const auto quorum = requiredVotingWeight(
+        genesisConfig, runtime.validatorSetHistory().setAt(expectedHeight));
     FinalizedArtifactValidationContext validationContext(
         genesisConfig,
         runtime,
         cryptoContext,
         targetPath,
-        requiredVotingWeight(genesisConfig, runtime.validatorRegistry()),
+        quorum,
         minimumFeeRawUnits(genesisConfig)
     );
 
@@ -451,7 +459,7 @@ FinalizedArtifactImportResult importImpl(
 
         FinalizedArtifactValidationContext stagedContext(
             genesisConfig, stagedRuntime, cryptoContext, targetPath,
-            requiredVotingWeight(genesisConfig, stagedRuntime.validatorRegistry()),
+            quorum,
             minFee
         );
         const ArtifactValidationResult finalization =
@@ -474,7 +482,7 @@ FinalizedArtifactImportResult importImpl(
         if (!slashingAudit.passed()) {
             throw std::logic_error(slashingAudit.reason());
         }
-        const std::uint64_t nextHeight = artifact.block().index() + 1;
+        const std::uint64_t nextHeight = stagedRuntime.blockchain().nextHeight();
         if (!ValidatorSetSchedule::recordNext(
                 artifact.block().index(), stagedRuntime.validatorRegistry(),
                 stagedRuntime.mutableValidatorSetHistory())) {

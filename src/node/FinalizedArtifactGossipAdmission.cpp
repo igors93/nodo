@@ -108,8 +108,18 @@ FinalizedArtifactGossipAdmissionResult FinalizedArtifactGossipAdmission::admit(
   }
 
   const std::uint64_t blockIndex = record.blockIndex();
+  // A snapshot authenticates a boundary hash. Registering a proof still
+  // requires the canonical block and its validator set at the same height.
+  const auto &chain = runtime.blockchain();
+  if (blockIndex <= chain.baseHeight() ||
+      (chain.hasSnapshotBase() && !chain.replayBase()) ||
+      chain.baseHeight() != runtime.finalizationRegistry().baseHeight()) {
+    return FinalizedArtifactGossipAdmissionResult::rejected(
+        FinalizedArtifactGossipAdmissionStatus::BLOCK_UNAVAILABLE,
+        "Finalized artifact requires a block after the verified local base.");
+  }
   const std::optional<core::Block> localBlock =
-      runtime.blockchain().blockByHeight(blockIndex);
+      chain.blockByHeight(blockIndex);
   if (!localBlock.has_value()) {
     return FinalizedArtifactGossipAdmissionResult::rejected(
         FinalizedArtifactGossipAdmissionStatus::BLOCK_UNAVAILABLE,

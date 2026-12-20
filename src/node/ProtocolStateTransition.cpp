@@ -1,3 +1,4 @@
+#include "node/AuthenticatedReplayBase.hpp"
 #include "node/ProtocolStateTransition.hpp"
 
 #include "config/NetworkParameters.hpp"
@@ -249,8 +250,8 @@ ProtocolReplayState ProtocolStateTransition::replayBlock(
     const config::GenesisConfig &genesisConfig,
     const ProtocolReplayState &previousState, const core::Block &block,
     std::int64_t minimumFeeRawUnits, std::int64_t wallClockNow) {
-  if (block.isGenesisBlock()) {
-    throw std::invalid_argument("Protocol replayBlock cannot replay genesis as "
+  if (block.isGenesisBlock() || block.isSnapshotBase()) {
+    throw std::invalid_argument("Protocol replayBlock cannot replay a chain base as "
                                 "a finalized transition.");
   }
 
@@ -305,6 +306,16 @@ ProtocolStateTransition::replayToTip(const config::GenesisConfig &genesisConfig,
         "Cannot replay protocol state from invalid blockchain.");
   }
 
+  if (blockchain.hasSnapshotBase()) {
+    const auto base = blockchain.replayBase();
+    if (!base) {
+      throw std::invalid_argument("Replay requires a verified checkpoint and its full state.");
+    }
+    base->requireMatch(genesisConfig, blockchain.baseBlock());
+    return replayFromState(genesisConfig, base->state(), blockchain,
+                           blockchain.baseHeight(), minimumFeeRawUnits);
+  }
+
   const config::GenesisBuildResult genesis =
       config::GenesisBuilder::build(genesisConfig);
   if (!genesis.built()) {
@@ -317,16 +328,8 @@ ProtocolStateTransition::replayToTip(const config::GenesisConfig &genesisConfig,
         "Blockchain genesis block does not match genesis config.");
   }
 
-  ProtocolReplayState state = initialReplayState(genesisConfig);
-  blockchain.forEachBlock([&](const core::Block &block) {
-    if (block.isGenesisBlock()) {
-      return true;
-    }
-    state = replayBlock(genesisConfig, state, block, minimumFeeRawUnits,
-                        block.timestamp());
-    return true;
-  });
-  return state;
+  return replayFromState(genesisConfig, initialReplayState(genesisConfig),
+                         blockchain, 0, minimumFeeRawUnits);
 }
 
 ProtocolReplayState ProtocolStateTransition::replayFromState(
@@ -346,25 +349,52 @@ ProtocolReplayState ProtocolStateTransition::replayFromState(
         "Cannot replay incremental state from invalid blockchain.");
   }
   const std::uint64_t tipHeight = blockchain.latestBlock().index();
-  if (baseHeight > tipHeight) {
-    throw std::invalid_argument(
-        "Incremental replay base height exceeds chain tip.");
+  if (baseHeight < blockchain.baseHeight() || baseHeight > tipHeight) {
+    throw std::invalid_argument("Incremental replay starts outside retained history.");
+  }
+  if (blockchain.hasSnapshotBase()) {
+    const auto base = blockchain.replayBase();
+    if (!base) {
+      throw std::invalid_argument("Incremental replay requires an authenticated base.");
+    }
+    base->requireMatch(genesisConfig, blockchain.baseBlock());
+    if (baseHeight == blockchain.baseHeight()) {
+      baseState = base->state();
+    } else {
+      const auto block = blockchain.blockByHeight(baseHeight);
+      if (!block || !baseState.stateRoot || block->stateRoot() != baseState.stateRoot) {
+        throw std::invalid_argument("Incremental replay state differs from its block.");
+      }
+    }
   }
   if (baseHeight == tipHeight) {
     return baseState;
   }
 
   ProtocolReplayState state = std::move(baseState);
+  auto previousHeight = baseHeight;
+  auto previousHash = blockchain.hashAtHeight(baseHeight);
   blockchain.forEachBlock(
       [&](const core::Block &block) {
-        if (block.index() <= baseHeight) {
-          return true;
+        if (!previousHash || block.index() != previousHeight + 1 ||
+            block.previousHash() != *previousHash || block.isSnapshotBase()) {
+          throw std::runtime_error("Gap or parent mismatch in replay history.");
         }
+        previousHeight = block.index();
+        previousHash = block.hash();
         state = replayBlock(genesisConfig, state, block, minimumFeeRawUnits,
                             block.timestamp());
+        if ((block.stateRoot() && block.stateRoot() != state.stateRoot) ||
+            (block.receiptsRoot() && block.receiptsRoot() != state.receiptsRoot)) {
+          throw std::runtime_error("Replay commitments differ at height " +
+                                   std::to_string(block.index()));
+        }
         return true;
       },
       baseHeight + 1);
+  if (previousHeight != tipHeight) {
+    throw std::runtime_error("Replay stopped before the declared tip.");
+  }
   return state;
 }
 
@@ -465,8 +495,20 @@ ProtocolStateTransition::tryReplayStateFromPersistedChainStore(
     return std::nullopt;
   }
 
+  const auto anchor = blockchain.replayBase();
+  if (blockchain.hasSnapshotBase()) {
+    if (!anchor) {
+      return std::nullopt;
+    }
+    anchor->requireMatch(genesisConfig, blockchain.baseBlock());
+    if (persisted->height < blockchain.baseHeight()) {
+      throw std::runtime_error("Persisted tip precedes the authenticated checkpoint.");
+    }
+  }
   const std::optional<core::Block> baseBlock =
-      blockchain.blockByHeight(persisted->height);
+      persisted->height == blockchain.baseHeight()
+          ? std::optional<core::Block>(blockchain.baseBlock())
+          : blockchain.blockByHeight(persisted->height);
   if (!baseBlock.has_value()) {
     throw std::runtime_error(
         "Persisted tip state height is missing from the local blockchain.");
@@ -476,9 +518,11 @@ ProtocolStateTransition::tryReplayStateFromPersistedChainStore(
   if (persisted->height < tipHeight ||
       chainStore->storedValidatorSetChangeCount() > 0) {
     valSetHistory = core::ValidatorSetHistory::openFromBackingStore(
-        chainStore, persisted->height + 1);
+        chainStore, persisted->height + 1,
+        core::ValidatorSetHistory::DEFAULT_CACHE_CAPACITY,
+        anchor ? anchor->state().validatorSetHistory.firstRecordedHeight() : 1);
   }
-  if (persisted->height < tipHeight && !valSetHistory.has_value()) {
+  if ((anchor || persisted->height < tipHeight) && !valSetHistory.has_value()) {
     throw std::runtime_error(
         "Validator set history is unavailable for incremental replay from "
         "persisted tip state.");
@@ -556,6 +600,10 @@ ProtocolReplayState ProtocolStateTransition::replayNextBlock(
       block.index() == runtime.blockchain().latestBlock().index() &&
       block.hash() == runtime.blockchain().latestBlock().hash()) {
     return tip;
+  }
+  if (block.index() != runtime.blockchain().nextHeight() ||
+      !block.parent().references(runtime.blockchain().latestBlock().hash())) {
+    throw std::invalid_argument("Incremental replay requires the direct successor of the tip.");
   }
   return replayBlock(runtime.config().genesisConfig(), tip, block,
                      minimumFeeRawUnits, wallClockNow);

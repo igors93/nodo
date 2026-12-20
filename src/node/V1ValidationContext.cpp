@@ -49,6 +49,11 @@ V1ValidationContext::V1ValidationContext(
   (void)selectValidator();
 }
 
+std::uint64_t V1ValidationContext::nextHeight() const {
+  check(m_finalizedHeight != std::numeric_limits<std::uint64_t>::max(), "HEIGHT_OVERFLOW");
+  return m_finalizedHeight + 1;
+}
+
 std::uint64_t V1ValidationContext::epoch(std::uint64_t height) const {
   return (height - 1) / m_genesis.parameters.epochLengthBlocks;
 }
@@ -71,24 +76,29 @@ void V1ValidationContext::appendFinalized(Finalized entry) {
   for (const auto rank : entry.order) {
     writer.writeUInt16(rank);
   }
-  const auto slot = m_headers.size() % kHeaderWindow;
+  const auto height = entry.header.height;
+  const auto slot = height % kHeaderWindow;
   auto cached = std::make_shared<const Finalized>(std::move(entry));
   m_headers.append(writer.bytes());
+  if (m_firstHeaderHeight == 0) {
+    m_firstHeaderHeight = height;
+  }
+  m_finalizedHeight = height;
   m_recentHeaders[slot] = std::move(cached);
 }
 
 std::shared_ptr<const Chain::Finalized>
 V1ValidationContext::finalizedAt(std::uint64_t height) const {
-  if (height == 0 || height >= nextHeight()) {
+  if (!m_firstHeaderHeight || height < m_firstHeaderHeight || height > m_finalizedHeight) {
     return nullptr;
   }
-  const auto &cached = m_recentHeaders[(height - 1) % kHeaderWindow];
+  const auto &cached = m_recentHeaders[height % kHeaderWindow];
   if (cached && cached->header.height == height) {
     return cached;
   }
   // Old queries cannot displace the recent window used by admission. Recheck
   // the position and network in addition to scratch-file integrity.
-  serialization::CanonicalReader reader(m_headers.at(height - 1),
+  serialization::CanonicalReader reader(m_headers.at(height - m_firstHeaderHeight),
       Encoding::maxObjectBytes(Encoding::Kind::HEADER));
   auto entry = std::make_shared<Finalized>();
   entry->header = Codec::decodeHeader(reader.readBytes());
@@ -198,7 +208,7 @@ bool V1ValidationContext::verifyStatus(const Codec::StatusMessage &s) const {
 
 bool V1ValidationContext::verifyTransaction(const Codec::Transaction &tx) const {
   return accepts([&] {
-    const auto parent = finalizedHeader(nextHeight() - 1);
+    const auto parent = finalizedHeader(finalizedHeight());
     Codec::Header h;
     h.height = nextHeight();
     h.chainId = chainId();
@@ -264,10 +274,10 @@ Chain::Execution::Offense V1ValidationContext::authenticate(
 
 bool V1ValidationContext::verifyEvidence(const Codec::Evidence &proof) const {
   return accepts([&] {
-    check(validatorsAt(nextHeight()) && m_headers.size() != 0, "EVIDENCE_HISTORY");
+    check(validatorsAt(nextHeight()) && finalizedHeight() != 0, "EVIDENCE_HISTORY");
     // Earliest possible inclusion. Check again with the actual QC-derived time.
     std::int64_t earliest = 0;
-    check(!__builtin_add_overflow(finalizedAt(nextHeight() - 1)->header.time,
+    check(!__builtin_add_overflow(finalizedAt(finalizedHeight())->header.time,
                                   m_genesis.parameters.targetBlockSeconds, &earliest),
           "B_TIME");
     (void)authenticate(proof, earliest);
@@ -276,7 +286,7 @@ bool V1ValidationContext::verifyEvidence(const Codec::Evidence &proof) const {
 
 std::uint64_t V1ValidationContext::nextPrice() const {
   auto price = m_state.parametersAt(epoch(nextHeight())).feePerUnit;
-  if (const auto parent = finalizedHeader(nextHeight() - 1)) {
+  if (const auto parent = finalizedHeader(finalizedHeight())) {
     price = Meter::nextBaseFee(parent->baseFeePerUnit, parent->resourceUnits,
         m_state.parametersAt(epoch(parent->height)).maxBlockUnits, price).value();
   }

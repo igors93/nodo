@@ -819,7 +819,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
 **Goal:** a state machine and storage layer whose cost per block does not grow with chain length, and that survives a crash at any instruction.
 
-- [ ] **3.1 · Critical · Stage commits without copying the whole runtime.**
+- [x] **3.1 · Critical · Stage commits without copying the whole runtime.**
   [Certified commits](../src/node/RuntimeBlockPipeline.cpp) now stage a
   runtime whose growing collections share immutable entries. Publication
   follows validation and, when configured, successful persistence. Full
@@ -832,7 +832,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   and independent replay. Track restart replay in 3.3 and growing domain
   commitments in 3.19.
 
-- [ ] **3.2 · Critical · Bound the memory used by finalized history.**
+- [x] **3.2 · Critical · Bound the memory used by finalized history.**
   The [persistent store](../src/storage/PersistentChainStore.cpp) backs
   block, hash, finality, validator-set, state-root and supply lookups with
   bounded caches. Staged versions share immutable history and publish
@@ -843,7 +843,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   [Regression tests](../tests/node/BoundedHistoryStorageTests.cpp) exercise
   eviction, historical reads, interrupted publication, reload and sync.
   *Remaining verification* includes the Phase 3 long-history run. Track
-  durable checkpoint installation separately in 3.5 and 3.17.
+  checkpoint representation and safe retention separately in 3.5 and 3.17.
 
 - [x] **3.3 · Critical · Hot paths replay from genesis.**
   [PersistentChainStore](../src/storage/PersistentChainStore.cpp) now persists
@@ -884,27 +884,44 @@ phase gate. Each unresolved contradiction below blocks that gate.
   accounts and protocol domains still depends on their size. Growing domain
   encodings remain tracked in 3.19 and unified durability in 3.6–3.7.
 
-- [ ] **3.4 · Critical · Height is used as a vector index.**
-  After `Blockchain::resetFromSnapshot`, the vector starts with a placeholder block at height H. Audit direct indexes and uses of vector size as the next height in the following paths. Include `src/node/consensus/BlockProductionPhase.cpp:80` and `src/node/NodeOrchestrator.cpp:1376` in snapshot-base tests.
-  - `Blockchain::blockByHeight`;
-  - the finalized-block callback in `NodeOrchestrator`;
-  - `FinalizedArtifactGossipAdmission`;
-  - `NodeRpcServer` (block by height);
-  - `ForkChoice`;
-  - `ProtocolInvariantChecker`;
-  - `SyncRecoveryPolicy`;
-  - `EpochParticipation`;
-  - `EpochRewardSettlementService`.
+- [x] **3.4 · Critical · Index finalized history by absolute block height.**
+  [Blockchain](../src/core/Blockchain.cpp) and the
+  [persistent store](../src/storage/PersistentChainStore.cpp) distinguish
+  genesis, a pinned checkpoint, the available body range and the finalized
+  tip. A checkpoint at B supplies the parent hash and state for B + 1.
+  [Replay](../src/node/ProtocolStateTransition.cpp) authenticates that
+  starting state. [Reload](../src/node/RuntimeStateLoader.cpp) preserves
+  the lower bounds of the five history indices even when the cached state
+  lags the manifest. The V1 verifier tracks the last accepted header height
+  across batch rollback and journal replay.
 
-  In addition, `replayToTip` compares `blocks().front()` with the genesis block.
-  *Fix:* index blocks by height in the store.
+  - [Storage and isolation](../tests/node/HistoryVersionIsolationTests.cpp)
+    cover a nonzero base, cold lookups, bounded caches and a durable suffix
+    beyond the replay cursor.
+  - [Snapshot consumers](../tests/node/SnapshotHeightConsumerTests.cpp)
+    exercise BlockProductionPhase, the NodeOrchestrator proposal and
+    finalization callback, BFT time, fork choice, gossip, sync recovery,
+    light headers and RPC by height and hash at heights 8 and 9.
+  - [Authenticated restart](../tests/node/history/AuthenticatedHeightTests.cpp)
+    covers pin and genesis mismatch, missing proofs and bodies, catch-up,
+    invariant checks, independent suffix audits and a change in voting
+    weight at the 950,400 to 950,401 epoch boundary.
+  - [Epoch participation and settlement](../tests/node/EpochRewardSettlementServiceTests.cpp)
+    cover a complete 43,200-block window above a large base. Missing
+    participation or prior scores prevent settlement.
+  - [Local installation and audit](../tests/app/CommandLineHistoryTests.cpp)
+    distinguish verification, explicit installation and the scope of
+    partial-history audits. See [operator instructions](development/sync-pruning-snapshots.md#installing-an-authenticated-base).
+
+  Phase 3.5 still covers a dedicated header representation. Phase 3.17
+  retains the pruning safety gate and the remaining evidence requirements.
 
 - [ ] **3.5 · High · The snapshot placeholder block skips validation.**
   Since 2.2 the placeholder is a typed `BlockParent::SNAPSHOT_BASE` built only
   by `Block::createSnapshotBase` and rejected by every text decoder, so a peer
   can no longer claim it. `Block::isValid` still skips the hash and record
   checks for it, and fork-choice and storage code special-case it.
-  *Fix:* encode a trusted base header separately from a block. Prove the local checkpoint installation and restart path with a pinned fixture in Phase 3. Phase 5.3 supplies the authenticated network source.
+  *Fix:* encode a trusted base header separately from a block. Preserve the pinned installation and restart checks from 3.4 when changing the representation. Phase 5.3 supplies the authenticated network source.
 
 - [ ] **3.6 · Critical · Finalized state is published across multiple durability boundaries.**
   [FinalizedBlockStore](../src/node/FinalizedBlockStore.cpp) uses a journal
@@ -980,7 +997,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   *Fix:* encode exact bootstrap stake amounts and unique stake-lot commitments in genesis; reject missing, duplicated, underfunded or mismatched allocations; derive each initial validator's weight only from the locked lots. Apply the same one-to-one invariant to later registrations, stake changes, state replay and snapshots, with adversarial conservation tests.
 
 - [ ] **3.17 · Critical · Bounded normal-node storage is not operational.**
-  [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md) provides finalized checkpoints, full protocol snapshots, archive commitments and a crash-safe pruning planner. The normal runtime still replays every finalized block from genesis and derives validator scores from old settlement blocks. The pruning engine therefore deliberately refuses to delete block bodies. A checkpoint bootstrap verifier and CLI check exist, but no verified snapshot is installed as the node's durable reload base.
+  [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md) provides finalized checkpoints, full protocol snapshots, archive commitments and a crash-safe pruning planner. Local installation and restart from a pinned checkpoint are covered by 3.4. Validator scores still depend on earlier settlement blocks and an incomplete epoch can lack participation evidence. The pruning engine therefore continues to refuse block-body deletion.
   *Fix:* commit all replay-dependent state, including validator scores, at each checkpoint; install only a QC-verified, weak-subjectivity-anchored snapshot; persist a checkpoint base and bounded post-base block range atomically; reload and validate production, voting, RPC and reward settlement from that base; then enable body pruning only after verified distinct archive replicas and every retention floor. Test restart and crash injection after every deletion and a million-block bounded-memory run. Never remove the current safety blocker before these checks pass.
 
   Exercise the pruning planner against verified retention inputs in an

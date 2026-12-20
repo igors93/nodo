@@ -1,4 +1,5 @@
 #include "node/consensus/BlockVotingPhase.hpp"
+#include "node/consensus/ConsensusHeight.hpp"
 
 #include "consensus/ValidatorVoteBuilder.hpp"
 #include "consensus/NetworkVoteCollector.hpp"
@@ -15,6 +16,10 @@ core::ValidatorRegistry validatorSetForBlock(
     const node::NodeRuntime& runtime,
     const core::Block& block
 ) {
+    if (!isActiveConsensusHeight(runtime, block.index()) ||
+        !runtime.blockchain().canAppendBlock(block)) {
+        throw std::runtime_error("Vote candidate does not extend the finalized tip.");
+    }
     if (!runtime.validatorSetHistory().hasSet(block.index())) {
         throw std::runtime_error(
             "Validator set history is missing for vote height."
@@ -32,6 +37,9 @@ VoteCastResult BlockVotingPhase::submitAndBroadcastSignedVote(
     p2p::GossipMesh& gossip
 ) {
     try {
+        if (!isActiveConsensusHeight(runtime, vote.blockIndex())) {
+            return VoteCastResult::failed("Vote is outside the active consensus height.");
+        }
         const VoteCollectResult collected = runtime.submitConsensusVote(vote);
         if (!collected.accepted() &&
             collected.status() != VoteCollectStatus::REJECTED_REPLAY) {

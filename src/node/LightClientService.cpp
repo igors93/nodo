@@ -206,6 +206,9 @@ std::string LightClientService::accountProofJson(const NodeRuntime &runtime,
   if (!header.has_value()) {
     return jsonError("No finalized checkpoint is available for account proof.");
   }
+  if (header->height() != runtime.blockchain().tipHeight()) {
+    return jsonError("Account state at the tip is not finalized.");
+  }
 
   const core::AccountStateView &view =
       runtime.cachedAccountStateAtTip(minimumFeeForAccountView(runtime));

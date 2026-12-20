@@ -16,6 +16,7 @@
 namespace nodo::node {
 
 class NodeRuntime;
+class AuthenticatedReplayBase;
 
 enum class CheckpointCreationStatus {
   CREATED,
@@ -68,7 +69,8 @@ public:
         std::int64_t blockTimestamp, const ProtocolReplayState &replayState,
         const consensus::QuorumCertificate &quorumCertificate,
         const HistoryStore &store,
-        const archive::ArchivedBlockSource &blockSource);
+        const archive::ArchivedBlockSource &blockSource,
+        const AuthenticatedReplayBase *base = nullptr);
 
   // Segment commitments first, then the snapshot, then the checkpoint, so an
   // existing checkpoint file always implies its snapshot exists.
@@ -81,8 +83,8 @@ public:
   onBlockFinalized(const NodeDataDirectoryConfig &directory,
                    const NodeRuntime &runtime);
 
-  // Full replay from genesis over the stored finalized blocks, creating every
-  // missing scheduled checkpoint (archive and audit path).
+  // Replay from genesis or the pinned checkpoint. Extending a checkpoint
+  // requires the earlier archive commitments matching its archive index.
   static CheckpointBackfillResult
   backfill(const NodeDataDirectoryConfig &directory,
            const config::GenesisConfig &genesisConfig);

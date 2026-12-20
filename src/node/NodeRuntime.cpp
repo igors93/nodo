@@ -1,6 +1,7 @@
 #include "node/NodeRuntime.hpp"
 
 #include "node/CanonicalSlashingTransition.hpp"
+#include "node/consensus/ConsensusHeight.hpp"
 
 #include "consensus/ProposerSchedule.hpp"
 #include "core/GenesisVerifier.hpp"
@@ -29,7 +30,7 @@ void initializeConsensusRound(
     const config::GenesisConfig &genesisConfig,
     const core::Blockchain &blockchain,
     const core::ValidatorRegistry &validatorRegistry) {
-  const std::uint64_t nextHeight = blockchain.latestBlock().index() + 1;
+  const std::uint64_t nextHeight = blockchain.nextHeight();
 
   constexpr std::uint64_t initialRound = 1;
 
@@ -329,7 +330,7 @@ NodeRuntime::NodeRuntime(NodeRuntimeConfig config, core::Blockchain blockchain,
     initializeConsensusRound(m_consensusRoundManager, m_config.genesisConfig(),
                              m_blockchain, m_validatorRegistry);
     m_validatorSetHistory.recordSet(1, m_validatorRegistry);
-    if (m_blockchain.size() == 1 && m_blockchain.latestBlock().isGenesisBlock()) {
+    if (m_blockchain.latestBlock().isGenesisBlock()) {
       m_accountStateCache = ProtocolStateTransition::initialAccountStateView(
           m_config.genesisConfig());
       m_accountStateCacheHeight = 0;
@@ -534,8 +535,8 @@ NodeRuntime NodeRuntime::openAuthenticatedFromStore(
   runtime.m_accountStateCacheHeight = tipHeight;
 
   if (!runtime.m_blockchain.empty() &&
-      runtime.m_validatorSetHistory.hasSet(tipHeight + 1)) {
-    const std::uint64_t nextHeight = tipHeight + 1;
+      runtime.m_validatorSetHistory.hasSet(runtime.m_blockchain.nextHeight())) {
+    const std::uint64_t nextHeight = runtime.m_blockchain.nextHeight();
     constexpr std::uint64_t initialRound = 1;
     const std::string proposer = consensus::ProposerSchedule::selectProposer(
         runtime.m_validatorSetHistory.setAt(nextHeight),
@@ -561,6 +562,25 @@ void NodeRuntime::attachPersistentChainStore(
   }
   if (m_chainStore && m_chainStore != store) {
     throw std::invalid_argument("Cannot switch a running node to another history store.");
+  }
+  if (m_blockchain.replayBase()) {
+    // Replay can reuse rows beyond its cursor. Check the *start* of each
+    // table before any writes, since replay cannot remove a foreign prefix.
+    const auto base = m_blockchain.baseHeight();
+    const auto startsElsewhere = [](std::optional<std::uint64_t> first,
+                                    std::uint64_t expected) {
+      return first && *first != expected;
+    };
+    if (m_finalizationRegistry.baseHeight() != base ||
+        m_supplyState.baseHeight() != base ||
+        startsElsewhere(store->lowestStoredBlockHeight(), base) ||
+        startsElsewhere(store->lowestStoredStateRootHeight(), base) ||
+        startsElsewhere(store->lowestStoredFinalizationHeight(), base + 1) ||
+        startsElsewhere(store->lowestStoredSupplyHeight(), base + 1) ||
+        startsElsewhere(store->findNextValidatorSetChangeHeight(0),
+                        m_validatorSetHistory.firstRecordedHeight())) {
+      throw std::invalid_argument("Persistent history does not match the checkpoint window.");
+    }
   }
   // Prepare all views together. A failed attachment must leave the old
   // runtime and its caches usable.
@@ -681,6 +701,7 @@ bool NodeRuntime::isValid() const {
              NODO_VALIDATOR_EPOCH_BLOCKS) &&
          m_validatorSetHistory.hasSet(
              m_consensusRoundManager.currentState().height()) &&
+         m_finalizationRegistry.baseHeight() == m_blockchain.baseHeight() &&
          m_finalizationRegistry.isTipValid() &&
          m_consensusRoundManager.currentState().isValid() &&
          m_peerManager.isValid();
@@ -717,6 +738,10 @@ consensus::ChainForkSummary NodeRuntime::chainSummary() const {
 
 consensus::VoteCollectResult
 NodeRuntime::submitConsensusVote(const consensus::ValidatorVoteRecord &vote) {
+  if (!consensus::isActiveConsensusHeight(*this, vote.blockIndex())) {
+    return {consensus::VoteCollectStatus::REJECTED_INVALID,
+            "Vote must target the active height above a verified finalized tip."};
+  }
   const crypto::ProtocolCryptoContext cryptoContext =
       crypto::ProtocolCryptoContext::fromNetworkName(
           m_config.genesisConfig().networkParameters().networkName());

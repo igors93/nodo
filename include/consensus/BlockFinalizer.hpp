@@ -119,6 +119,10 @@ public:
   static constexpr std::size_t DEFAULT_CACHE_CAPACITY = 256;
 
   BlockFinalizationRegistry();
+  // The snapshot authenticates the boundary itself. Local finalization
+  // records start at the first successor, so size() can be zero at height B.
+  void resetFromSnapshot(std::uint64_t baseHeight);
+  std::uint64_t baseHeight() const;
 
   void attachBackingStore(
       std::shared_ptr<FinalizationBackingStore> backingStore,
@@ -126,7 +130,8 @@ public:
   static std::optional<BlockFinalizationRegistry> openFromBackingStore(
       std::shared_ptr<FinalizationBackingStore> backingStore,
       std::uint64_t tipHeight,
-      std::size_t maxCachedRecords = DEFAULT_CACHE_CAPACITY);
+      std::size_t maxCachedRecords = DEFAULT_CACHE_CAPACITY,
+      std::uint64_t baseHeight = 0);
   void flushToBackingStore();
 
   bool isDiskBacked() const;
@@ -163,11 +168,13 @@ public:
   std::string serialize() const;
 
 private:
+  bool acceptsNewHeight(std::uint64_t height) const;
   void visitRecords(const std::function<void(const FinalizedBlockRecord &)> &visitor) const;
   // In standalone mode holds all records; in disk-backed mode holds only
   // uncommitted transactional overlay records until flushToBackingStore().
   utils::PersistentMap<std::uint64_t, FinalizedBlockRecord> m_recordsByHeight;
   std::uint64_t m_recordCount = 0;
+  std::uint64_t m_baseHeight = 0;
   std::uint64_t m_firstHeight = 0;
   std::uint64_t m_highestHeight = 0;
   std::uint64_t m_persistedHeight = 0;

@@ -8,6 +8,8 @@
 #include "storage/AtomicFile.hpp"
 #include "utils/JsonText.hpp"
 
+#include <algorithm>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -119,7 +121,9 @@ StorageStatusReport::collect(const NodeDataDirectoryConfig &directory) {
   const std::vector<std::uint64_t> checkpoints = store.checkpointHeights();
   report.checkpointCount = checkpoints.size();
   report.checkpointConflicts = store.conflictCount();
-  report.checkpointSnapshots = store.snapshotHeights().size();
+  const auto snapshots = store.snapshotHeights();
+  report.checkpointSnapshots = snapshots.size();
+  const auto pin = manifest.loaded() ? manifest.manifest().checkpointHeight() : 0;
   if (!checkpoints.empty()) {
     try {
       if (const auto latest = store.loadCheckpoint(checkpoints.back())) {
@@ -130,17 +134,44 @@ StorageStatusReport::collect(const NodeDataDirectoryConfig &directory) {
     } catch (const std::exception &) {
       report.latestCheckpointId = "CORRUPT";
     }
-    report.checkpointAgeBlocks =
-        report.finalizedHeight >= report.latestCheckpointHeight
-            ? report.finalizedHeight - report.latestCheckpointHeight
-            : 0;
+  }
+  if (pin) {
+    const auto &id = manifest.manifest().checkpointId();
+    const auto path = directory.checkpointDirectoryPath(id);
+    const HistoryStore proof{NodeDataDirectoryConfig(path)};
+    try {
+      if (!std::binary_search(snapshots.begin(), snapshots.end(), pin) &&
+          std::filesystem::is_regular_file(proof.snapshotPath(pin))) {
+        ++report.checkpointSnapshots;
+      }
+      const auto pinned = proof.loadCheckpoint(pin);
+      if (!pinned || pinned->checkpointId() != id) {
+        throw std::runtime_error("Invalid checkpoint base.");
+      }
+      if (!std::binary_search(checkpoints.begin(), checkpoints.end(), pin)) {
+        ++report.checkpointCount;
+      }
+      if (checkpoints.empty() || checkpoints.back() <= pin) {
+        report.latestCheckpointHeight = pin;
+        report.latestCheckpointId = id.toHex();
+        report.latestCheckpointTimestamp = pinned->fields().blockTimestamp;
+      }
+    } catch (const std::exception &) {
+      if (checkpoints.empty() || checkpoints.back() <= pin) {
+        report.latestCheckpointId = "CORRUPT";
+      }
+    }
+  }
+  if (report.latestCheckpointHeight && report.finalizedHeight >= report.latestCheckpointHeight) {
+    report.checkpointAgeBlocks = report.finalizedHeight - report.latestCheckpointHeight;
   }
   try {
     const config::HistoryParameters parameters =
         config::HistoryParameters::forNetwork(report.networkName);
-    report.nextCheckpointHeight =
-        parameters.checkpointHeightAtOrBelow(report.finalizedHeight) +
-        parameters.checkpointIntervalBlocks();
+    const auto latest = parameters.checkpointHeightAtOrBelow(report.finalizedHeight);
+    if (latest <= std::numeric_limits<std::uint64_t>::max() - parameters.checkpointIntervalBlocks()) {
+      report.nextCheckpointHeight = latest + parameters.checkpointIntervalBlocks();
+    }
     report.archiveSegmentsSealed =
         parameters.sealedSegmentCount(report.finalizedHeight);
   } catch (const std::exception &) {
@@ -181,6 +212,10 @@ StorageStatusReport::collect(const NodeDataDirectoryConfig &directory) {
       usageOf("mempool", directory.mempoolDirectoryPath(), false),
       usageOf("runtime", directory.runtimeDirectoryPath(), false),
   };
+  if (pin) {
+    report.usage.push_back(usageOf("bootstrap",
+        directory.checkpointDirectoryPath(manifest.manifest().checkpointId()), true));
+  }
   for (const StorageCategoryUsage &usage : report.usage) {
     report.totalBytes += usage.bytes;
   }

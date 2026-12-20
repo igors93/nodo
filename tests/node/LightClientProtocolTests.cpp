@@ -93,7 +93,7 @@ core::Block candidateBlock(const core::Blockchain &blockchain,
                            const std::string &evidence,
                            std::int64_t timestamp) {
   return core::Block(
-      blockchain.size(), blockchain.latestBlock().hash(),
+      blockchain.nextHeight(), blockchain.latestBlock().hash(),
       {core::LedgerRecord::fromValidationWorkRecord(validationWork(evidence),
                                                      timestamp)},
       timestamp);

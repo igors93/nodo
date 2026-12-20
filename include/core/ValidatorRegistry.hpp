@@ -340,7 +340,8 @@ public:
   static std::optional<ValidatorSetHistory> openFromBackingStore(
       std::shared_ptr<ValidatorSetBackingStore> backingStore,
       std::uint64_t highestHeight,
-      std::size_t maxCachedSets = DEFAULT_CACHE_CAPACITY);
+      std::size_t maxCachedSets = DEFAULT_CACHE_CAPACITY,
+      std::uint64_t firstSetHeight = 1);
   void flushToBackingStore();
 
   bool isDiskBacked() const;

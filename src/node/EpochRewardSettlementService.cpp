@@ -161,7 +161,7 @@ EpochRewardSettlement EpochRewardSettlementService::buildForCandidate(
 ) {
     if (!isSettlementHeight(candidateHeight) || candidateTimestamp <= 0 ||
         runtime.blockchain().empty() ||
-        runtime.blockchain().latestBlock().index() + 1U != candidateHeight) {
+        runtime.blockchain().tipHeight() != candidateHeight - 1U) {
         throw std::invalid_argument("Invalid runtime boundary for epoch reward settlement.");
     }
     return buildFromFinalizedHistory(
@@ -183,6 +183,17 @@ EpochRewardSettlement EpochRewardSettlementService::buildFromFinalizedHistory(
     const std::uint64_t epoch = settledEpochForHeight(candidateHeight);
     const std::uint64_t startBlock = ValidatorLifecycle::epochStartBlock(epoch);
     const std::uint64_t endBlock = ValidatorLifecycle::epochEndBlock(epoch);
+    const auto& chain = runtime.blockchain();
+    if (chain.empty() || chain.baseHeight() >= startBlock ||
+        chain.tipHeight() < endBlock ||
+        runtime.finalizationRegistry().highestFinalizedHeight() < endBlock) {
+        throw std::logic_error("Epoch reward settlement requires complete finalized history at heights " +
+                               std::to_string(startBlock) + " through " +
+                               std::to_string(endBlock) + ".");
+    }
+    if (chain.hasSnapshotBase() && !chain.replayBase()) {
+        throw std::logic_error("Epoch reward settlement requires an authenticated checkpoint.");
+    }
     const EpochParticipationSnapshot participation = EpochParticipation::build(
         epoch, startBlock, endBlock,
         runtime.config().genesisConfig().networkParameters().chainId(),

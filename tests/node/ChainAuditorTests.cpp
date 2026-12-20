@@ -1,8 +1,11 @@
 #include "../common/HashTestSupport.hpp"
 #include "config/GenesisRegistry.hpp"
+#include "core/ChainStateRebuilder.hpp"
+#include "economics/ProtectionEconomicsRebuilder.hpp"
 #include "node/ChainAuditor.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/RuntimeStateLoader.hpp"
+#include "node/RuntimeStateVerifier.hpp"
 #include "p2p/PeerMessage.hpp"
 
 #include <iostream>
@@ -217,6 +220,34 @@ void testDevModeAuditPassesOnCleanRuntime() {
     );
 }
 
+void testAuditScopeCannotBeInferredFromLocalBlockCount() {
+    const auto genesis = loadedRuntime();
+    requireCondition(!node::ChainAuditor::auditCheckpointSuffix(genesis).passed(),
+                     "Genesis must not be reported as an authenticated checkpoint.");
+    auto runtime = genesis.runtime();
+    auto& chain = runtime.mutableBlockchain();
+    chain.resetFromSnapshot(43200, test::testHash("checkpoint"), test::testHash("root"));
+    const auto partial = node::RuntimeStateLoadResult::loaded(
+        runtime, genesis.manifest(), 0, 0);
+    requireCondition(!node::ChainAuditor::auditLoadedRuntimeDevMode(partial).passed() &&
+                     !node::ChainAuditor::auditCheckpointSuffix(partial).passed(),
+                     "An unverified placeholder cannot authorize either audit scope.");
+    const auto verification = node::RuntimeStateVerifier::verifyLatestStateRootFromGenesis(
+        runtime.config().genesisConfig(), chain, test::testHash("root"));
+    requireCondition(!verification.verified() &&
+                     verification.reason().find("genesis") != std::string::npos,
+                     "A snapshot must never satisfy explicit genesis replay.");
+    requireCondition(!core::ChainStateRebuilder::auditBlockchain(chain).success(),
+                     "A legacy ledger audit must demand the missing prefix.");
+    bool rejected = false;
+    try {
+        (void)economics::ProtectionEconomicsRebuilder::rebuildFromBlockchain(chain);
+    } catch (const std::logic_error&) {
+        rejected = true;
+    }
+    requireCondition(rejected, "An unknown historical economy cannot be rebuilt as empty.");
+}
+
 } // namespace
 
 int main() {
@@ -228,6 +259,7 @@ int main() {
         testArtifactDigestIsStableOnCleanRuntime();
         testLoaderRejectionPreservesReason();
         testDevModeAuditPassesOnCleanRuntime();
+        testAuditScopeCannotBeInferredFromLocalBlockCount();
 
         std::cout << "Nodo chain auditor tests passed.\n";
         return 0;

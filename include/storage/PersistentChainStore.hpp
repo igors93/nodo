@@ -85,6 +85,7 @@ public:
   void truncateBlocksAfterHeight(std::uint64_t height) override;
   void clearBlocks() override;
   std::uint64_t storedBlockCount() const override;
+  std::optional<std::uint64_t> lowestStoredBlockHeight() const override;
   std::optional<std::uint64_t> highestStoredBlockHeight() const override;
 
   // consensus::FinalizationBackingStore
@@ -98,6 +99,7 @@ public:
   void truncateFinalizationRecordsAfterHeight(std::uint64_t height) override;
   void clearFinalizationRecords() override;
   std::uint64_t storedFinalizationRecordCount() const override;
+  std::optional<std::uint64_t> lowestStoredFinalizationHeight() const override;
   std::uint64_t highestStoredFinalizationHeight() const override;
 
   // core::ValidatorSetBackingStore
@@ -124,6 +126,7 @@ public:
   void truncateStateRootsAfterHeight(std::uint64_t height) override;
   void clearStateRoots() override;
   std::uint64_t storedStateRootCount() const override;
+  std::optional<std::uint64_t> lowestStoredStateRootHeight() const override;
   std::optional<std::uint64_t> highestStoredStateRootHeight() const override;
 
   // economics::SupplyDeltaBackingStore
@@ -135,6 +138,7 @@ public:
   void truncateSupplyDeltasAfterHeight(std::uint64_t height) override;
   void clearSupplyDeltas() override;
   std::uint64_t storedSupplyDeltaCount() const override;
+  std::optional<std::uint64_t> lowestStoredSupplyHeight() const override;
   std::optional<std::uint64_t> highestStoredSupplyHeight() const override;
   bool forEachSupplyDelta(
       const std::function<bool(const economics::SupplyDelta &)> &visitor)

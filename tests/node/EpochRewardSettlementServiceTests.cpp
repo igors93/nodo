@@ -1,13 +1,18 @@
+#include "consensus/QuorumThreshold.hpp"
 #include "core/LedgerRecord.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
 #include "economics/EpochEmissionPolicy.hpp"
 #include "economics/EpochRewardDistributor.hpp"
 #include "economics/EpochRewardLedgerBuilder.hpp"
 #include "economics/ValidationWorkRecord.hpp"
 #include "economics/ValidatorScoreRecord.hpp"
+#include "node/EpochParticipation.hpp"
 #include "node/EpochRewardSettlementService.hpp"
+#include "node/ValidatorLifecycle.hpp"
 #include "../common/HashTestSupport.hpp"
 
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -81,12 +86,108 @@ void testIncompleteBundleIsRejected() {
     requireCondition(rejected, "Incomplete epoch reward bundles must be rejected.");
 }
 
+void testFinalizedParticipationAboveCheckpoint() {
+    // The arithmetic deliberately exceeds 32 bits. Only one epoch of bodies
+    // exists, regardless of how much history preceded the checkpoint.
+    constexpr auto length = node::NODO_VALIDATOR_EPOCH_BLOCKS;
+    constexpr std::uint64_t epoch = 1'000'000'001;
+    constexpr auto base = (epoch - 1) * length;
+    const auto key = crypto::KeyPair::createDeterministicBls12381KeyPair("participation");
+    const auto address = key.address().value();
+    core::ValidatorRegistry validators;
+    const core::ValidatorRegistrationRecord registration(address, key, 1, "validator", kTimestamp);
+    requireCondition(validators.restoreEntry(core::ValidatorRegistryEntry(
+        registration, core::ValidatorRegistrationStatus::ACTIVE, kTimestamp,
+        1'000'000, 0, 0, address)), "Could not register epoch validator.");
+    const auto weight = validators.totalConsensusWeight();
+    const auto root = validators.validatorSetRoot();
+    // This unit exercises participation accounting over already admitted
+    // records. Reuse structural signature material without signing 43,200 votes.
+    const auto signature = key.sign(
+        "participation-test", crypto::Bls12381SignatureProvider{},
+        crypto::SigningDomain::VALIDATOR_VOTE
+    ).signatures().front().signatureHex();
+    core::Blockchain chain;
+    consensus::BlockFinalizationRegistry finality;
+    core::ValidatorSetHistory history;
+    chain.resetFromSnapshot(base, test::testHash("anchor"), root, kTimestamp);
+    finality.resetFromSnapshot(base);
+    const auto filler = canonicalRecords().front();
+    const auto score = core::LedgerRecord::fromValidatorScoreRecord(
+        economics::ValidatorScoreRecord(
+            address, epoch - 1, 30, 72, economics::ValidatorScoreReason::CONSISTENT_VALIDATION,
+            test::testHash("prior-uptime"), kTimestamp + 1),
+        kTimestamp + 1);
+    auto append = [&](const core::LedgerRecord& record) {
+        const auto height = chain.nextHeight();
+        const auto now = chain.latestBlock().timestamp() + 1;
+        const auto parent = chain.latestBlock().hash();
+        const core::Block block(height, core::BlockParent::block(parent), {record}, now, root, root);
+        const consensus::QuorumCertificate qc(
+            height, block.hash(), parent, 1, consensus::QuorumThreshold::requiredWeight(weight),
+            weight, weight, root, {1}, {now}, consensus::VoteReason::precommit(), signature);
+        chain.addBlock(block);
+        requireCondition(history.recordSet(height, validators), "Missing epoch validator set.");
+        requireCondition(finality.registerFinalizedBlock(consensus::FinalizedBlockRecord(
+            height, block.hash(), parent, 1, now, qc)).success(), "Missing epoch finality.");
+    };
+    append(score);
+    for (std::uint64_t h = base + 2; h <= base + length; ++h) {
+        append(filler);
+    }
+    const auto settlementHeight = chain.nextHeight();
+    requireCondition(node::EpochRewardSettlementService::settledEpochForHeight(
+                         settlementHeight) == epoch,
+                     "Settlement must use the finalized height above the checkpoint.");
+    const auto participation = node::EpochParticipation::build(
+        epoch, base + 1, base + length, "participation-chain", chain, history,
+        finality, chain.latestBlock().timestamp() + 1);
+    requireCondition(participation.isValid() && participation.startBlock() == base + 1 &&
+                     participation.endBlock() == base + length &&
+                     participation.acceptedWorkWeight() == length * 2 &&
+                     participation.targetWorkWeight() == length * 2 &&
+                     participation.scoreRecords().size() == 1 &&
+                     participation.scoreRecords().front().previousScore() == 72 &&
+                     participation.scoreRecords().front().newScore() == 100,
+                     "The complete suffix must preserve the latest available validator score.");
+
+    chain.resetFromSnapshot(base + 1, test::testHash("later-anchor"), root, kTimestamp + 1);
+    finality.resetFromSnapshot(base + 1);
+    append(filler);
+    bool missingScore = false;
+    try {
+        (void)node::EpochParticipation::build(
+            epoch, base + 2, base + 2, "participation-chain", chain, history,
+            finality, kTimestamp + 3);
+    } catch (const std::logic_error& error) {
+        missingScore = std::string(error.what()).find("previous validator scores") != std::string::npos;
+    }
+    requireCondition(missingScore, "A pruned score must never be replaced by zero.");
+}
+
+void testEpochRangeCannotWrap() {
+    const auto last = std::numeric_limits<std::uint64_t>::max();
+    const auto finalEpoch = node::ValidatorLifecycle::epochIndexForBlock(last);
+    requireCondition(last - node::ValidatorLifecycle::epochStartBlock(finalEpoch) <
+                         node::NODO_VALIDATOR_EPOCH_BLOCKS,
+                     "Final epoch start must remain a real block height.");
+    bool overflow = false;
+    try {
+        (void)node::ValidatorLifecycle::epochEndBlock(finalEpoch);
+    } catch (const std::overflow_error&) {
+        overflow = true;
+    }
+    requireCondition(overflow, "An unrepresentable epoch end must not wrap to genesis.");
+}
+
 } // namespace
 
 int main() {
     try {
         testCanonicalBundleCreditsAccountAndSupply();
         testIncompleteBundleIsRejected();
+        testFinalizedParticipationAboveCheckpoint();
+        testEpochRangeCannotWrap();
         std::cout << "Epoch reward settlement service tests passed.\n";
         return 0;
     } catch (const std::exception& error) {

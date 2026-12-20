@@ -1,4 +1,5 @@
 #include "node/consensus/BlockProductionPhase.hpp"
+#include "node/consensus/ConsensusHeight.hpp"
 
 #include "core/BlockStateTransitionValidator.hpp"
 #include "core/MempoolBlockProducer.hpp"
@@ -46,6 +47,12 @@ BlockCandidateResult BlockProductionPhase::produce(
 
     const consensus::ConsensusRoundState activeRound =
         runtime.consensusRoundManager().currentState();
+    if (!isActiveConsensusHeight(runtime, activeRound.height())) {
+        return BlockCandidateResult::failed(
+            "Production requires the successor of the authenticated finalized tip."
+        );
+    }
+    const auto candidateHeight = runtime.blockchain().nextHeight();
 
     if (config.consensusRound() != activeRound.round()) {
         return BlockCandidateResult::failed(
@@ -77,7 +84,6 @@ BlockCandidateResult BlockProductionPhase::produce(
         );
     }
 
-    const std::uint64_t candidateHeight = runtime.blockchain().size();
     const bool epochSettlementOnly =
         node::EpochRewardSettlementService::isSettlementHeight(candidateHeight);
 
@@ -176,14 +182,6 @@ BlockCandidateResult BlockProductionPhase::produce(
                 std::string("Unable to build epoch reward settlement: ") + error.what()
             );
         }
-    }
-
-    if (candidateHeight != activeRound.height()) {
-        return BlockCandidateResult::failed(
-            "Candidate block height " + std::to_string(candidateHeight) +
-            " does not match active consensus height " +
-            std::to_string(activeRound.height()) + "."
-        );
     }
 
     try {

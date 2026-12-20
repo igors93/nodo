@@ -182,6 +182,9 @@ public:
   void loadFromRecoveryState(const ConsensusRoundState &state);
 
 private:
+  void resetRoundVotes();
+  void beginHeight(std::uint64_t height);
+
   node::NodeRuntime &m_runtime;
   p2p::GossipMesh &m_gossip;
   p2p::GossipInbox &m_validatedInbox;

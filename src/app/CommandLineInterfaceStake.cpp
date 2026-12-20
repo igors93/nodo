@@ -260,7 +260,7 @@ CommandLineInterface::executeStakeLock(const CommandLineOptions &options) {
   const node::TransactionAdmissionContext admissionContext(
       accountState, load.runtime().mempool(), load.runtime().stakingRegistry(),
       load.runtime().validatorRegistry(), load.runtime().governanceExecutor(),
-      load.runtime().blockchain().size(),
+      load.runtime().blockchain().nextHeight(),
       load.runtime().blockchain().latestBlock().timestamp());
 
   const node::TransactionAdmissionResult admission =

@@ -4,6 +4,7 @@
 #include "node/RuntimeSupplyState.hpp"
 
 #include <exception>
+#include <limits>
 #include <sstream>
 #include <utility>
 
@@ -11,42 +12,44 @@ namespace nodo::node {
 
 namespace {
 
-// Finalized artifacts start at height one. Track the supply on either side
-// of the first discontinuity while checking heights, without retaining deltas.
+// Raw sequences start at genesis. A runtime may instead carry a verified
+// checkpoint and exactly the deltas following its committed supply.
 template<class Scan>
 FinalizedSupplyAuditResult auditSequence(
     const economics::MonetaryPolicy& policy,
     Scan scan,
-    economics::EpochMonetaryReport* report = nullptr
+    economics::EpochMonetaryReport* report = nullptr,
+    const RuntimeSupplyState* runtime = nullptr
 ) {
-    economics::EpochMonetaryReportBuilder builder(policy, 0);
+    const auto baseHeight = runtime ? runtime->baseHeight() : 0;
+    economics::EpochMonetaryReportBuilder builder(
+        policy, 0, baseHeight == 0 ? policy.initialSupply() : runtime->initialSupply());
     const auto& audit = builder.supplyAudit();
     if (!audit.isValid()) {
         return FinalizedSupplyAuditResult::failed(
             "FinalizedSupplyAudit: " + audit.reason(), 0);
     }
 
-    std::uint64_t expectedHeight = 1;
+    auto parent = baseHeight;
     utils::Amount expectedSupply;
     utils::Amount actualSupply;
     FinalizedSupplyAuditResult heightFailure;
     const auto consume = [&](const economics::SupplyDelta& delta) {
-        if (delta.blockHeight() != expectedHeight) {
+        if (parent == std::numeric_limits<std::uint64_t>::max() ||
+            delta.blockHeight() != parent + 1) {
             heightFailure = FinalizedSupplyAuditResult::failed(
                 "FinalizedSupplyAudit: out-of-order or non-contiguous "
-                "SupplyDelta height: expected " + std::to_string(expectedHeight) +
+                "SupplyDelta height: after " + std::to_string(parent) +
                 " got " + std::to_string(delta.blockHeight()) + ".",
                 delta.blockHeight());
             return false;
         }
         if (audit.isValid()) {
-            if (expectedHeight > 1) {
-                expectedSupply = audit.finalSupply();
-            }
+            expectedSupply = audit.finalSupply();
             actualSupply = delta.supplyBefore();
             builder.append(delta);
         }
-        ++expectedHeight;
+        parent = delta.blockHeight();
         return true;
     };
     try {
@@ -56,7 +59,8 @@ FinalizedSupplyAuditResult auditSequence(
     } catch (const std::exception& error) {
         return FinalizedSupplyAuditResult::failed(
             std::string("FinalizedSupplyAudit: cannot read supply history: ") +
-                error.what(), expectedHeight);
+                error.what(), parent == std::numeric_limits<std::uint64_t>::max()
+                                  ? parent : parent + 1);
     }
     if (!audit.isValid()) {
         return FinalizedSupplyAuditResult::failed(
@@ -239,7 +243,7 @@ FinalizedSupplyAuditResult FinalizedSupplyAudit::auditAndRebuildReport(
     report = {};
     return auditSequence(policy, [&](const auto& consume) {
         return supply.forEachFinalizedDelta(consume);
-    }, &report);
+    }, &report, &supply);
 }
 
 } // namespace nodo::node

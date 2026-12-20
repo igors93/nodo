@@ -389,10 +389,14 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistStaged(
   const auto &previous = existingManifest.manifest();
   const bool retry = tip.index() == previous.latestBlockHeight() &&
                      tip.hash() == previous.latestBlockHash();
-  if (tip.hash() != pipelineResult.block().hash() ||
+  if (tip.isSnapshotBase() || tip.isGenesisBlock() ||
+      tip.index() <= previous.checkpointHeight() ||
+      runtime.finalizationRegistry().highestFinalizedHeight() != tip.index() ||
+      !runtime.finalizationRegistry().isFinalizedBlock(tip.index(), tip.hash()) ||
+      tip.hash() != pipelineResult.block().hash() ||
       tip.index() != pipelineResult.block().index() ||
       tip.stateRoot() != pipelineResult.postStateRoot() ||
-      (!retry && (tip.index() == 0 || tip.index() - 1 != previous.latestBlockHeight() ||
+      (!retry && (tip.index() - 1 != previous.latestBlockHeight() ||
                   !tip.parent().references(previous.latestBlockHash())))) {
     return FinalizedBlockStoreResult::rejected(
         FinalizedBlockStoreStatus::INVALID_PIPELINE_RESULT,
@@ -464,11 +468,15 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistBatch(
           FinalizedBlockStoreStatus::INVALID_RUNTIME,
           "Finalized batch belongs to another data directory.");
     }
-    std::uint64_t expectedHeight = current.manifest().latestBlockHeight() + 1;
+    auto parentHeight = current.manifest().latestBlockHeight();
     crypto::Hash256 expectedParent = current.manifest().latestBlockHash();
     std::vector<crypto::Hash256> finalizedTransactionIds;
     for (const auto &result : results) {
-      if (!result.finalized() || result.block().index() != expectedHeight ||
+      if (!result.finalized() || result.block().isSnapshotBase() ||
+          parentHeight == std::numeric_limits<std::uint64_t>::max() ||
+          result.block().index() != parentHeight + 1 ||
+          !finalRuntime.finalizationRegistry().isFinalizedBlock(
+              result.block().index(), result.block().hash()) ||
           !result.block().parent().references(expectedParent) ||
           result.block().stateRoot() != result.postStateRoot()) {
         return FinalizedBlockStoreResult::rejected(
@@ -477,13 +485,15 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistBatch(
             "commitment.");
       }
       expectedParent = result.block().hash();
-      ++expectedHeight;
+      parentHeight = result.block().index();
       finalizedTransactionIds.insert(finalizedTransactionIds.end(),
                                      result.finalizedTransactionIds().begin(),
                                      result.finalizedTransactionIds().end());
     }
 
-    if (finalRuntime.blockchain().latestBlock().hash() !=
+    if (finalRuntime.finalizationRegistry().highestFinalizedHeight() != parentHeight ||
+        finalRuntime.blockchain().tipHeight() != parentHeight ||
+        finalRuntime.blockchain().latestBlock().hash() !=
         results.back().block().hash()) {
       return FinalizedBlockStoreResult::rejected(
           FinalizedBlockStoreStatus::INVALID_RUNTIME,
@@ -599,6 +609,9 @@ void FinalizedBlockStore::recoverInterruptedCommit(
         "Cannot recover finalization without a valid manifest.");
   }
 
+  if (journal.targetHeight <= manifestResult.manifest().checkpointHeight()) {
+    throw std::runtime_error("Finalization journal targets an unavailable history prefix.");
+  }
   bool published = false;
   if (manifestResult.manifest().latestBlockHeight() == journal.targetHeight) {
     published = manifestResult.manifest().latestBlockHash() == journal.targetHash &&

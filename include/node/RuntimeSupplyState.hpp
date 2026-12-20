@@ -31,16 +31,18 @@ public:
 
   RuntimeSupplyState();
 
-  explicit RuntimeSupplyState(utils::Amount genesisSupply);
+  explicit RuntimeSupplyState(utils::Amount initialSupply,
+                              std::uint64_t baseHeight = 0);
 
   void attachBackingStore(
       std::shared_ptr<economics::SupplyDeltaBackingStore> backingStore,
       std::size_t maxCachedDeltas = DEFAULT_CACHE_CAPACITY);
   static std::optional<RuntimeSupplyState> openFromBackingStore(
       std::shared_ptr<economics::SupplyDeltaBackingStore> backingStore,
-      utils::Amount genesisSupply,
+      utils::Amount initialSupply,
       std::uint64_t tipHeight,
-      std::size_t maxCachedDeltas = DEFAULT_CACHE_CAPACITY);
+      std::size_t maxCachedDeltas = DEFAULT_CACHE_CAPACITY,
+      std::uint64_t baseHeight = 0);
   void flushToBackingStore();
 
   bool isDiskBacked() const;
@@ -50,6 +52,8 @@ public:
   std::size_t inMemoryDeltaCount() const;
 
   utils::Amount latestSupply() const;
+  utils::Amount initialSupply() const;
+  std::uint64_t baseHeight() const;
   std::uint64_t finalizedDeltaCount() const;
 
   std::optional<economics::SupplyDelta>
@@ -76,6 +80,7 @@ public:
 private:
   utils::Amount m_latestSupply;
   utils::Amount m_initialSupply;
+  std::uint64_t m_baseHeight = 0;
   std::uint64_t m_firstHeight = 0;
   std::uint64_t m_deltaCount = 0;
   // In standalone mode holds all deltas; in disk-backed mode holds only

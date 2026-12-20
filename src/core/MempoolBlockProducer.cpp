@@ -4,6 +4,7 @@
 #include "core/StateTransitionPreview.hpp"
 #include "core/StateTransitionPreviewContext.hpp"
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -209,10 +210,11 @@ BlockProductionResult produceCandidateBlockImpl(
         "Block production config is invalid.");
   }
 
-  if (blockchain.empty() || !blockchain.isTipValid()) {
+  if (blockchain.empty() || !blockchain.isTipValid() ||
+      blockchain.tipHeight() == std::numeric_limits<std::uint64_t>::max()) {
     return BlockProductionResult::rejected(
         BlockProductionStatus::INVALID_BLOCKCHAIN,
-        "Blockchain is empty or invalid.");
+        "Blockchain is empty, invalid or has no successor height.");
   }
 
   if (timestamp <= 0) {
@@ -268,11 +270,12 @@ BlockProductionResult produceCandidateBlockImpl(
         LedgerRecord::fromTransaction(transaction, policy, context, timestamp));
   }
 
+  const std::uint64_t candidateHeight = blockchain.nextHeight();
   // Both optional roots must be present in the size probe. The binary header
   // reserves 32 bytes per digest even though execution computes them later.
   while (ledgerRecords.size() >= config.minTransactionsPerBlock()) {
     try {
-      const Block sizeProbe(blockchain.size(), blockchain.latestBlock().hash(),
+      const Block sizeProbe(candidateHeight, blockchain.latestBlock().hash(),
                             ledgerRecords, timestamp, crypto::Hash256::zero(),
                             crypto::Hash256::zero());
       (void)sizeProbe;
@@ -295,7 +298,7 @@ BlockProductionResult produceCandidateBlockImpl(
         "block.");
   }
 
-  BlockProductionPlan plan(blockchain.size(), blockchain.latestBlock().hash(),
+  BlockProductionPlan plan(candidateHeight, blockchain.latestBlock().hash(),
                            transactions, ledgerRecords, timestamp);
 
   if (!plan.isValid()) {

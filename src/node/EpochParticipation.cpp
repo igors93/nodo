@@ -26,12 +26,6 @@ struct ParticipationCounter {
     serialization::CanonicalWriter proposalEvidence;
 };
 
-struct PreviousScore {
-    std::uint64_t epoch = 0;
-    std::int64_t timestamp = 0;
-    std::int32_t score = 0;
-};
-
 std::uint64_t checkedAdd(
     std::uint64_t left,
     std::uint64_t right,
@@ -66,33 +60,45 @@ void writeRoundReference(
     writer.writeHash(finalized.blockHash());
 }
 
-std::map<std::string, PreviousScore> previousScores(
+std::map<std::string, std::int32_t> previousScores(
     const core::Blockchain& blockchain,
-    std::uint64_t beforeEpoch
+    std::uint64_t beforeEpoch,
+    const std::map<std::string, ParticipationCounter>& participants
 ) {
-    std::map<std::string, PreviousScore> result;
-    // Score records are valid only in the block that settles an epoch, so the
-    // other blocks of the chain cannot hold one.
-    const std::uint64_t tipHeight =
-        blockchain.empty() ? 0 : blockchain.latestBlock().index();
-    for (std::uint64_t height = NODO_VALIDATOR_EPOCH_BLOCKS + 1;
-         height <= tipHeight; height += NODO_VALIDATOR_EPOCH_BLOCKS) {
+    std::map<std::string, std::int32_t> result;
+    // The first block of epoch N settles N-1. Scan backwards only through
+    // available settlements so historical audits never read later scores.
+    for (auto height = ValidatorLifecycle::epochStartBlock(beforeEpoch);
+         height > NODO_VALIDATOR_EPOCH_BLOCKS && height > blockchain.baseHeight();
+         height -= NODO_VALIDATOR_EPOCH_BLOCKS) {
         const std::optional<core::Block> settledBlock =
             blockchain.blockByHeight(height);
         if (!settledBlock.has_value()) {
-            continue;
+            throw std::logic_error("Missing validator score history at height " +
+                                   std::to_string(height) + ".");
         }
         for (const core::LedgerRecord& ledgerRecord : settledBlock->records()) {
             if (ledgerRecord.type() != core::LedgerRecordType::VALIDATOR_SCORE) continue;
             const economics::ValidatorScoreRecord record =
                 economics::ValidatorScoreRecord::decode(ledgerRecord.payload());
-            if (record.epoch() >= beforeEpoch) continue;
-            PreviousScore& current = result[record.validatorAddress()];
-            if (record.epoch() > current.epoch ||
-                (record.epoch() == current.epoch && record.timestamp() > current.timestamp)) {
-                current = {record.epoch(), record.timestamp(), record.newScore()};
+            if (!record.isValid() || record.epoch() != (height - 1) / NODO_VALIDATOR_EPOCH_BLOCKS) {
+                throw std::logic_error("Invalid validator score history at height " +
+                                       std::to_string(height) + ".");
+            }
+            if (participants.contains(record.validatorAddress())) {
+                result.try_emplace(record.validatorAddress(), record.newScore());
             }
         }
+        if (result.size() == participants.size()) {
+            return result;
+        }
+    }
+    // A zero initial score is justified only if no earlier settlement could
+    // have recorded this validator in the unavailable prefix.
+    if (blockchain.baseHeight() > NODO_VALIDATOR_EPOCH_BLOCKS &&
+        result.size() != participants.size()) {
+        throw std::logic_error(
+            "Cannot establish previous validator scores from the available checkpoint history.");
     }
     return result;
 }
@@ -199,24 +205,34 @@ EpochParticipationSnapshot EpochParticipation::build(
 ) {
     if (epoch == 0 || startBlock == 0 || endBlock < startBlock || chainId.empty() ||
         settlementTimestamp <= 0 || blockchain.empty() || !blockchain.isTipValid() ||
-        !validatorSetHistory.isValid() || !finalizationRegistry.isTipValid() ||
-        blockchain.latestBlock().index() < endBlock) {
+        ValidatorLifecycle::epochIndexForBlock(startBlock) != epoch ||
+        ValidatorLifecycle::epochIndexForBlock(endBlock) != epoch ||
+        !validatorSetHistory.isValid() || !finalizationRegistry.isTipValid()) {
         throw std::invalid_argument("Invalid context for epoch participation reconstruction.");
+    }
+    if (startBlock <= blockchain.baseHeight() || endBlock > blockchain.tipHeight() ||
+        finalizationRegistry.baseHeight() != blockchain.baseHeight() ||
+        endBlock > finalizationRegistry.highestFinalizedHeight()) {
+        throw std::logic_error("Epoch participation requires finalized blocks at heights " +
+                               std::to_string(startBlock) + " through " +
+                               std::to_string(endBlock) + ".");
     }
 
     std::map<std::string, ParticipationCounter> counters;
     std::uint64_t targetWorkWeight = 0;
 
-    for (std::uint64_t height = startBlock; height <= endBlock; ++height) {
+    crypto::Hash256 evidenceBlockHash;
+    for (auto parent = startBlock - 1; parent < endBlock; ++parent) {
+        const auto height = parent + 1;
         if (!validatorSetHistory.hasSet(height)) {
             throw std::logic_error("Validator set history is missing epoch height " + std::to_string(height) + ".");
         }
         const std::optional<consensus::FinalizedBlockRecord> finalized =
             finalizationRegistry.findRecordForHeight(height);
         const std::optional<core::Block> block = blockchain.blockByHeight(height);
-        if (!finalized.has_value() || finalized->blockIndex() != height ||
-            !block.has_value() || finalized->blockHash() != block->hash() ||
-            !finalized->quorumCertificate().isStructurallyValid()) {
+        if (!finalized || !block || block->index() != height ||
+            !finalized->matchesBlock(*block) ||
+            finalized->quorumCertificate().decision() != consensus::ValidatorVoteDecision::PRECOMMIT) {
             throw std::logic_error("Finalization evidence is missing or inconsistent at height " + std::to_string(height) + ".");
         }
 
@@ -260,16 +276,10 @@ EpochParticipationSnapshot EpochParticipation::build(
             counter.acceptedVotes = checkedAdd(counter.acceptedVotes, 1, "Accepted votes");
             writeRoundReference(counter.voteEvidence, *finalized);
         }
-        if (height == std::numeric_limits<std::uint64_t>::max()) break;
+        evidenceBlockHash = block->hash();
     }
 
-    const std::optional<core::Block> endBlockOpt =
-        blockchain.blockByHeight(endBlock);
-    if (!endBlockOpt.has_value()) {
-        throw std::logic_error("Epoch end block is missing from blockchain.");
-    }
-    const crypto::Hash256 evidenceBlockHash = endBlockOpt->hash();
-    const auto priorScores = previousScores(blockchain, epoch);
+    const auto priorScores = previousScores(blockchain, epoch, counters);
     std::vector<economics::ValidationWorkRecord> workRecords;
     std::vector<economics::ValidatorScoreRecord> scoreRecords;
     scoreRecords.reserve(counters.size());
@@ -294,7 +304,7 @@ EpochParticipationSnapshot EpochParticipation::build(
             );
         }
         const auto prior = priorScores.find(address);
-        const std::int32_t oldScore = prior == priorScores.end() ? 0 : prior->second.score;
+        const std::int32_t oldScore = prior == priorScores.end() ? 0 : prior->second;
         const std::int32_t newScore = static_cast<std::int32_t>(
             ProtectionRewards::epochParticipationPercent(
                 counter.acceptedVotes, counter.eligibleRounds

@@ -1,4 +1,5 @@
 #include "node/consensus/ConsensusEventLoop.hpp"
+#include "node/consensus/ConsensusHeight.hpp"
 
 #include "core/ProtocolLimits.hpp"
 
@@ -102,13 +103,14 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
   if (m_runtime.blockchain().empty())
     return result;
 
-  // BLOCK_PROPOSAL is consensus input. Keeping proposal admission on this
-  // thread prevents the daemon from mutating the canonical chain concurrently.
-  processBlockProposals(result, now);
-
   const auto &state = m_runtime.consensusRoundManager().currentState();
   const std::uint64_t height = state.height();
   const std::uint64_t round = state.round();
+  const auto &chain = m_runtime.blockchain();
+  if (!isActiveConsensusHeight(m_runtime, height) || height < m_lastProcessedHeight) {
+    result.errorMessage = "Consensus height does not follow the canonical tip.";
+    return result;
+  }
 
   if (!m_runtime.validatorSetHistory().hasSet(height)) {
     result.errorMessage =
@@ -120,27 +122,19 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
       m_runtime.validatorSetHistory().setAt(height);
   sizeVoteRateLimitForRelay(validators.size());
 
-  // After a restart, the recovery store sets m_lastProcessedHeight to the
-  // height at which we last voted. If the finalization registry shows that
-  // height already finalized, clear lock/vote flags so the next height starts
-  // clean.
-  if (height > m_lastProcessedHeight &&
-      m_runtime.finalizationRegistry().hasFinalizedHeight(
-          m_lastProcessedHeight > 0 ? m_lastProcessedHeight : height)) {
-    m_lastProcessedHeight = height;
-    m_lockedBlock.reset();
-    m_lockedRound = 0;
-    m_votedPrevote = false;
-    m_votedPrecommit = false;
-    m_persistedPrevote.reset();
-    m_persistedPrecommit.reset();
-    m_rebroadcastedPrevote = false;
-    m_rebroadcastedPrecommit = false;
-    m_producedThisRound = false;
-    m_pendingCandidate.reset();
-  } else if (m_lastProcessedHeight == 0 && height > 0) {
-    m_lastProcessedHeight = height;
+  // A sync can advance several heights between ticks. Drop old locks only
+  // after finality covers them, before admitting proposals for this height.
+  if (height > m_lastProcessedHeight) {
+    if (m_lastProcessedHeight != 0 &&
+        !(chain.replayBase() && m_lastProcessedHeight <= chain.baseHeight()) &&
+        !m_runtime.finalizationRegistry().hasFinalizedHeight(m_lastProcessedHeight)) {
+      result.errorMessage = "Missing finality for the previous consensus height.";
+      return result;
+    }
+    beginHeight(height);
   }
+
+  processBlockProposals(result, now);
 
   // -------------------------------------------------------------------------
   // PHASE 2 (PROPOSAL) - HANDLED BY NODE DAEMON
@@ -397,15 +391,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
     m_gossip.broadcast(p2p::NetworkMessageType::FINALIZED_BLOCK_ARTIFACT,
                        finResult.record().encode(), now);
 
-    const std::uint64_t nextHeight = height + 1;
-    // Reset per-height BFT state.
-    m_lastProcessedHeight = nextHeight;
-    m_lockedBlock.reset();
-    m_lockedRound = 0;
-    m_votedPrevote = false;
-    m_votedPrecommit = false;
-    m_producedThisRound = false;
-    m_pendingCandidate.reset();
+    beginHeight(m_runtime.blockchain().nextHeight());
 
     // Notify application layer (disk persistence, snapshots, etc.).
     if (m_onFinalized) {
@@ -788,12 +774,14 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
   }
 }
 
-bool ConsensusEventLoop::advanceRoundIfTimedOut(std::int64_t now,
-                                                ConsensusTickResult &result) {
-  if (!m_runtime.advanceConsensusRoundIfTimedOut(now))
-    return false;
+void ConsensusEventLoop::beginHeight(std::uint64_t height) {
+  m_lastProcessedHeight = height;
+  m_lockedBlock.reset();
+  m_lockedRound = 0;
+  resetRoundVotes();
+}
 
-  result.roundAdvanced = true;
+void ConsensusEventLoop::resetRoundVotes() {
   m_votedPrevote = false;
   m_votedPrecommit = false;
   m_persistedPrevote.reset();
@@ -802,6 +790,15 @@ bool ConsensusEventLoop::advanceRoundIfTimedOut(std::int64_t now,
   m_rebroadcastedPrecommit = false;
   m_producedThisRound = false;
   m_pendingCandidate.reset();
+}
+
+bool ConsensusEventLoop::advanceRoundIfTimedOut(std::int64_t now,
+                                                ConsensusTickResult &result) {
+  if (!m_runtime.advanceConsensusRoundIfTimedOut(now))
+    return false;
+
+  result.roundAdvanced = true;
+  resetRoundVotes();
   broadcastRoundAdvancement(now);
   return true;
 }
@@ -866,24 +863,9 @@ void ConsensusEventLoop::broadcastRoundAdvancement(std::int64_t now) {
   // ChainStatusGossipCodec envelope the handshake uses, so
   // NodeOrchestrator::tick on the receiving side can decode it and trigger
   // persistent block sync.
-  const core::Blockchain &chain = m_runtime.blockchain();
-  const std::uint64_t latestHeight =
-      chain.empty() ? 0 : chain.latestBlock().index();
-  if (chain.empty())
+  const auto status = node::ChainStatusMessage::fromRuntime(m_runtime);
+  if (!status.isValid())
     return;
-  const crypto::Hash256 latestHash = chain.latestBlock().hash();
-
-  const auto &registry = m_runtime.finalizationRegistry();
-  const std::uint64_t finalizedHeight = registry.highestFinalizedHeight();
-  const auto finalizedRecord = registry.findRecordForHeight(finalizedHeight);
-  const crypto::Hash256 finalizedHash =
-      finalizedRecord ? finalizedRecord->blockHash() : latestHash;
-
-  const auto &network = m_runtime.config().genesisConfig().networkParameters();
-  const node::ChainStatusMessage status(
-      network.networkName(), network.chainId(),
-      m_runtime.config().localPeer().protocolVersion(), latestHeight,
-      latestHash, finalizedHeight, finalizedHash);
 
   const std::string payload = node::ChainStatusGossipCodec::encode(status);
   if (payload.empty())

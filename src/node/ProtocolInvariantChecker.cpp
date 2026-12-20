@@ -1,5 +1,6 @@
 #include "node/ProtocolInvariantChecker.hpp"
 
+#include "node/AuthenticatedReplayBase.hpp"
 #include "node/RuntimeStateVerifier.hpp"
 
 #include <exception>
@@ -38,6 +39,43 @@ private:
     std::size_t m_checked;
 };
 
+ProtocolInvariantCheckResult checkFinalityWindow(
+    const NodeRuntime& runtime,
+    InvariantAudit& audit
+) {
+    const auto& chain = runtime.blockchain();
+    const auto& finality = runtime.finalizationRegistry();
+    audit.checked();
+    if (chain.hasSnapshotBase()) {
+        const auto base = chain.replayBase();
+        if (!base) {
+            return audit.fail("Snapshot base lacks an authenticated replay state.");
+        }
+        try {
+            base->requireMatch(runtime.config().genesisConfig(), chain.baseBlock());
+        } catch (const std::exception& error) {
+            return audit.fail(error.what());
+        }
+        if (runtime.supplyState().initialSupply() != base->state().execution.supply) {
+            return audit.fail("Supply history does not start at the authenticated checkpoint supply.");
+        }
+    }
+    if (runtime.supplyState().baseHeight() != chain.baseHeight()) {
+        return audit.fail("Supply history and blockchain have different bases.");
+    }
+    const auto highest = finality.highestFinalizedHeight();
+    if (finality.baseHeight() != chain.baseHeight() || highest < chain.baseHeight()) {
+        return audit.fail("Finalization registry and blockchain have different bases.");
+    }
+    if (highest > chain.tipHeight()) {
+        return audit.fail("Finalized height exceeds latest chain height.");
+    }
+    if (finality.size() != highest - chain.baseHeight()) {
+        return audit.fail("Finalization registry does not cover the finalized height range.");
+    }
+    return ProtocolInvariantCheckResult::passed(audit.count());
+}
+
 ProtocolInvariantCheckResult checkFinalizedRecordsConnect(
     const NodeRuntime& runtime,
     InvariantAudit& audit
@@ -51,12 +89,15 @@ ProtocolInvariantCheckResult checkFinalizedRecordsConnect(
     const std::uint64_t highestFinalizedHeight =
         finality.highestFinalizedHeight();
 
-    audit.checked();
-    if (highestFinalizedHeight > chain.latestBlock().index()) {
-        return audit.fail("Finalized height exceeds latest chain height.");
+    const auto window = checkFinalityWindow(runtime, audit);
+    if (!window.passed()) {
+        return window;
     }
 
-    for (std::uint64_t height = 1; height <= highestFinalizedHeight; ++height) {
+    // A checkpoint authenticates the parent hash but has no local body or QC record.
+    auto previousHash = chain.baseBlock().hash();
+    for (auto parent = chain.baseHeight(); parent < highestFinalizedHeight; ++parent) {
+        const auto height = parent + 1;
         const std::optional<consensus::FinalizedBlockRecord> record =
             finality.findRecordForHeight(height);
 
@@ -77,10 +118,10 @@ ProtocolInvariantCheckResult checkFinalizedRecordsConnect(
             return audit.fail("Finalized record does not match its local chain block.");
         }
 
-        const std::optional<core::Block> prevOpt = chain.blockByHeight(height - 1);
-        if (!prevOpt.has_value() || block.previousHash() != prevOpt->hash()) {
+        if (block.previousHash() != previousHash) {
             return audit.fail("Finalized block does not connect to its previous local block.");
         }
+        previousHash = block.hash();
     }
 
     return ProtocolInvariantCheckResult::passed(audit.count());
@@ -161,11 +202,6 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntimeAtTip(
     }
 
     audit.checked();
-    if (chain.baseHeight() == 0 && chain.latestBlock().index() + 1 != chain.size()) {
-        return audit.fail("Chain tip height does not match local chain length.");
-    }
-
-    audit.checked();
     if (chain.latestBlock().hash().isZero()) {
         return audit.fail("Chain tip hash is unset.");
     }
@@ -211,12 +247,12 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntimeAtTip(
 
     const std::uint64_t highestFinalizedHeight =
         runtime.finalizationRegistry().highestFinalizedHeight();
-    audit.checked();
-    if (highestFinalizedHeight > chain.latestBlock().index()) {
-        return audit.fail("Finalized height exceeds latest chain height.");
+    const auto window = checkFinalityWindow(runtime, audit);
+    if (!window.passed()) {
+        return window;
     }
 
-    if (highestFinalizedHeight > 0) {
+    if (highestFinalizedHeight > chain.baseHeight()) {
         const auto tipRecord =
             runtime.finalizationRegistry().findRecordForHeight(highestFinalizedHeight);
         const auto tipBlock = chain.blockByHeight(highestFinalizedHeight);
@@ -226,12 +262,9 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntimeAtTip(
             !tipRecord->matchesBlock(*tipBlock)) {
             return audit.fail("Latest finalized record does not match its local chain block.");
         }
-        if (highestFinalizedHeight > chain.baseHeight()) {
-            const auto prevBlock = chain.blockByHeight(highestFinalizedHeight - 1);
-            if (!prevBlock.has_value() ||
-                tipBlock->previousHash() != prevBlock->hash()) {
-                return audit.fail("Latest finalized block does not connect to its parent block.");
-            }
+        const auto parentHash = chain.hashAtHeight(highestFinalizedHeight - 1);
+        if (!parentHash.has_value() || tipBlock->previousHash() != *parentHash) {
+            return audit.fail("Latest finalized block does not connect to its parent block.");
         }
     }
 
@@ -323,11 +356,6 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntimeImpl(
     audit.checked();
     if (chain.empty() || !chain.isValid()) {
         return audit.fail("Runtime blockchain is empty or invalid.");
-    }
-
-    audit.checked();
-    if (chain.latestBlock().index() + 1 != chain.size()) {
-        return audit.fail("Chain tip height does not match local chain length.");
     }
 
     audit.checked();

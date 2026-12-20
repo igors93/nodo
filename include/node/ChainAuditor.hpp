@@ -37,6 +37,12 @@ public:
    */
   static ChainAuditResult
   auditLoadedRuntimeDevMode(const RuntimeStateLoadResult &load);
+
+  // Independently replay the finalized suffix above an authenticated base.
+  // Covers locally available bodies, QCs, supply and epoch rewards. Excludes
+  // earlier history, artifact sidecars and genesis-wide persisted reports.
+  static ChainAuditResult
+  auditCheckpointSuffix(const RuntimeStateLoadResult &load);
 };
 
 } // namespace nodo::node

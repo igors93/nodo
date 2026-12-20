@@ -60,16 +60,27 @@ EpochMonetaryReport EpochMonetaryReport::fromDeltas(
 
 EpochMonetaryReportBuilder::EpochMonetaryReportBuilder(
     const MonetaryPolicy& policy, std::uint64_t epoch
+) : EpochMonetaryReportBuilder(policy, epoch, policy.initialSupply()) {}
+
+EpochMonetaryReportBuilder::EpochMonetaryReportBuilder(
+    const MonetaryPolicy& policy, std::uint64_t epoch, utils::Amount startingSupply
 ) : m_audit(SupplyAudit::auditDeltaSequence(policy, {})) {
     if (!m_audit.isValid()) {
         m_report.m_rejectionReason =
             "EpochMonetaryReport: invalid policy: " + policy.rejectionReason();
         return;
     }
+    if (startingSupply.isNegative()) {
+        m_report.m_rejectionReason = "EpochMonetaryReport: negative starting supply.";
+        m_audit = SupplySequenceAuditResult::invalid(
+            SupplyAuditStatus::SUPPLY_UNDERFLOW, m_report.m_rejectionReason, 0);
+        return;
+    }
+    m_audit = SupplySequenceAuditResult::valid(startingSupply, 0);
     m_report.m_epoch = epoch;
     m_report.m_policyVersion = policy.policyVersion();
-    m_report.m_startingSupply = policy.initialSupply();
-    m_report.m_endingSupply = policy.initialSupply();
+    m_report.m_startingSupply = startingSupply;
+    m_report.m_endingSupply = startingSupply;
     m_report.m_valid = true;
     m_report.m_rejectionReason.clear();
 }

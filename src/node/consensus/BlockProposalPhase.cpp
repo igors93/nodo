@@ -1,4 +1,5 @@
 #include "node/consensus/BlockProposalPhase.hpp"
+#include "node/consensus/ConsensusHeight.hpp"
 
 #include "node/SignedBlockProposalMessage.hpp"
 #include "node/NodeRuntime.hpp"
@@ -23,7 +24,7 @@ BlockProposalResult BlockProposalPhase::propose(
         gossip.config().genesisId() != genesis.deterministicId() ||
         gossip.config().chainId() != params.chainId() ||
         gossip.config().networkId() != params.networkName() ||
-        round != state.round() || block.index() != state.height() ||
+        round != state.round() || !isActiveConsensusHeight(runtime, block.index()) ||
         !runtime.validatorSetHistory().hasSet(block.index()) ||
         !runtime.blockchain().canAppendBlock(block)) {
       return BlockProposalResult::skipped("Proposal context differs from the active chain.");

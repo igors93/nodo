@@ -70,13 +70,14 @@ remain. Never use `init` to repair a damaged directory.
 | Path relative to the data directory | When and why it exists |
 | --- | --- |
 | `storage_schema.nodo`, `genesis.nodo`, `manifest.nodo` | Created at initialization. The manifest pins network, chain ID, protocol, genesis ID, latest height, block hash, state root, counts and timestamps. |
-| `peers/local_peer.nodo`, `runtime/runtime_snapshot.nodo` | Peer metadata and a runtime summary. Replay reconstructs the chain from genesis. |
+| `peers/local_peer.nodo`, `runtime/runtime_snapshot.nodo` | Peer metadata and a runtime summary. Replay starts at the authenticated base selected by the manifest. |
 | `peers/peer_exchange_candidates.conf` | Cached candidates accepted by the peer exchange service. |
 | `runtime/consensus_round.nodo` | Initial consensus round and subsequent recovery state. |
 | `keys/key_<id>.nodo`, `keys/index.nodo` | Local key files and index created separately from initialization. |
 | `mempool/tx_<id>.nodo` | Persisted pending transactions. |
-| `blocks/block_<height>.nodo` | Finalized artifacts from height 1, including the block, QC, finality record and execution data. Genesis has no height-0 artifact. |
-| `blocks/store/` | Disk indices and records for blocks by height and hash, finalization, validator changes, state roots, supply deltas, and crash-safe A/B authenticated tip protocol state (`tipstate.a` / `tipstate.b`). |
+| `blocks/block_<height>.nodo` | Finalized artifacts after the base, including the block, QC, finality record and execution data. The base has no artifact file. |
+| `bootstrap/<checkpoint-id>/history/` | Original checkpoint and full snapshot for the independently pinned height. The manifest selects this proof and records its local acceptance time. |
+| `blocks/store/` or `bootstrap/<checkpoint-id>/store/` | Disk indices and records for blocks by height and hash, finalization, validator changes, state roots, supply deltas, and crash-safe A/B authenticated tip protocol state (`tipstate.a` / `tipstate.b`). |
 | `blocks/store/indices.clean` | Local metadata for reopening dense, synchronized indices. A missing or stale marker triggers a full index scan. |
 | `history.write.lock` | A persistent file used for an exclusive OS lock during initialization, recovery, replay or publication. The OS releases ownership when the process exits. Leave the file in place. |
 | `finalization.commit.pending` | Temporary finalization journal. |
@@ -151,16 +152,27 @@ Use `genesis inspect` to validate that copy separately.
 finalization, reads the manifest and checks the resolved genesis ID, then
 recovers pruning before validating pruning metadata. On normal startup
 (`RuntimeStateLoadMode::AUTHENTICATED_TIP`), it hydrates the five disk-backed
-history indices directly from `blocks/store/`, cryptographically authenticates
+history indices from the active store, cryptographically authenticates
 the persisted tip state (checksum, genesis binding, account sparse Merkle root,
 all seven protocol domains, recomputed protocol state root, tip block BLS
 quorum certificate, supply delta, next-height validator set projection, and tip
 artifact file SHA-256), and applies only incremental blocks if the persisted
 state lags the manifest. Corrupt or tampered persisted tip state or tip
-artifacts fail closed. Explicit full audits (`nodo chain audit`,
-`retainLoadedArtifacts = true`, `RuntimeStateLoadMode::FULL_REPLAY_AUDIT`, and
-`verifyHistorical`) preserve full replay from genesis through every finalized
-artifact. Checkpoints and snapshots cannot replace this history.
+artifacts fail closed.
+
+For an installation pinned at height **B**, the loader first revalidates
+the checkpoint, its QC, the frozen validator window and the full snapshot.
+The base row at **B** identifies the parent of the first available block.
+Bodies, finality records and supply deltas start at **B + 1**. State roots
+include **B**. Validator sets retain their own evidence window through the
+next voting height. A tip cache at **S** may lag the manifest at **T**.
+The loader opens each index at its original lower bound and applies only
+**S + 1** through **T**. The retained body count is **T - B**.
+
+Explicit replay checks every artifact above the authenticated base.
+`nodo checkpoint audit-suffix` reports the scope of a partial history.
+`nodo chain audit` and `verifyHistorical` require the original history from
+genesis. See [checkpoint installation](../development/sync-pruning-snapshots.md#installing-an-authenticated-base).
 
 Before changing any indexed file, the store invalidates the clean marker.
 It writes a new marker after synchronizing a dense set of tables. On normal
@@ -176,8 +188,8 @@ from the same cursor. Reimporting an older, identical finalized block leaves
 the tip and its artifact digest unchanged.
 
 If either tip slot is damaged, normal startup reports the error. Preserve
-the directory and run a full replay with the correct genesis and all
-canonical block files. A successful replay can repair the tip slots only
+the directory and replay from the configured base with every canonical
+block file above it. A successful replay can repair the tip slots only
 after validating the rebuilt runtime against the manifest. The separate
 historical verifier never repairs the current store.
 

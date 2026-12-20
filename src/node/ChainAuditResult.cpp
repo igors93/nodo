@@ -38,13 +38,15 @@ ChainAuditResult ChainAuditResult::passed(
     crypto::Hash256 latestStateRoot,
     std::size_t loadedBlockCount,
     std::size_t loadedMempoolTransactionCount,
-    std::size_t validatorCount
+    std::size_t validatorCount,
+    std::optional<std::uint64_t> checkpointHeight
 ) {
     ChainAuditResult result;
     result.m_status = ChainAuditStatus::PASSED;
     result.m_reason = "";
     result.m_networkName = std::move(networkName);
     result.m_cryptoProfile = std::move(cryptoProfile);
+    result.m_checkpointHeight = checkpointHeight;
     result.m_latestHeight = latestHeight;
     result.m_latestHash = latestHash;
     result.m_latestStateRoot = latestStateRoot;
@@ -87,6 +89,10 @@ const std::string& ChainAuditResult::cryptoProfile() const {
     return m_cryptoProfile;
 }
 
+std::optional<std::uint64_t> ChainAuditResult::checkpointHeight() const {
+    return m_checkpointHeight;
+}
+
 std::uint64_t ChainAuditResult::latestHeight() const {
     return m_latestHeight;
 }
@@ -126,8 +132,11 @@ std::string ChainAuditResult::serialize() const {
         << "status=" << chainAuditStatusToString(m_status)
         << ";reason=" << m_reason
         << ";networkName=" << m_networkName
-        << ";cryptoProfile=" << m_cryptoProfile
-        << ";latestHeight=" << m_latestHeight
+        << ";cryptoProfile=" << m_cryptoProfile;
+    if (m_checkpointHeight) {
+        oss << ";checkpointHeight=" << *m_checkpointHeight;
+    }
+    oss << ";latestHeight=" << m_latestHeight
         << ";latestHash=" << m_latestHash.toHex()
         << ";latestStateRoot=" << m_latestStateRoot.toHex()
         << ";loadedBlockCount=" << m_loadedBlockCount
@@ -147,8 +156,13 @@ std::string ChainAuditResult::toHumanReadableString() const {
         return output.str();
     }
 
-    output << "Nodo chain audit passed.\n"
-           << "Network: " << m_networkName << "\n"
+    if (m_checkpointHeight) {
+        output << "Nodo checkpoint suffix audit passed.\n"
+               << "Authenticated checkpoint height: " << *m_checkpointHeight << "\n";
+    } else {
+        output << "Nodo chain audit passed.\n";
+    }
+    output << "Network: " << m_networkName << "\n"
            << "Crypto profile: " << m_cryptoProfile << "\n"
            << "Latest height: " << m_latestHeight << "\n"
            << "Latest hash: " << m_latestHash.toHex() << "\n"

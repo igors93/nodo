@@ -1,6 +1,7 @@
 #include "node/RuntimeStateVerifier.hpp"
 
 #include "core/StateRootCalculator.hpp"
+#include "node/AuthenticatedReplayBase.hpp"
 #include "node/ProtocolStateTransition.hpp"
 #include "storage/PersistentChainStore.hpp"
 
@@ -110,7 +111,31 @@ RuntimeStateVerificationResult RuntimeStateVerifier::verifyLiveManifest(
         return RuntimeStateVerificationResult::failed("manifest latestBlockHash does not match rebuilt blockchain");
     }
 
-    if (tipBlock.index() > 0) {
+    const auto& chain = runtime.blockchain();
+    const auto& finality = runtime.finalizationRegistry();
+    const auto base = chain.replayBase();
+    if (chain.hasSnapshotBase() != static_cast<bool>(base) ||
+        manifest.checkpointHeight() != chain.baseHeight() ||
+        manifest.checkpointId() != (base ? base->checkpoint().checkpointId() : crypto::Hash256{}) ||
+        manifest.checkpointAcceptedAt() != (base ? base->acceptedAt() : 0)) {
+        return RuntimeStateVerificationResult::failed(
+            "manifest checkpoint does not match the authenticated chain base"
+        );
+    }
+    if (base) {
+        try {
+            base->requireMatch(runtime.config().genesisConfig(), chain.baseBlock());
+        } catch (const std::exception& error) {
+            return RuntimeStateVerificationResult::failed(error.what());
+        }
+    }
+    if (finality.baseHeight() != chain.baseHeight() ||
+        finality.highestFinalizedHeight() != chain.tipHeight()) {
+        return RuntimeStateVerificationResult::failed(
+            "manifest requires an authenticated chain through the finalized tip"
+        );
+    }
+    if (tipBlock.index() > chain.baseHeight()) {
         const auto tipFinality =
             runtime.finalizationRegistry().findRecordForHeight(tipBlock.index());
         if (!tipFinality.has_value() || !tipFinality->isStructurallyValid() ||
@@ -170,6 +195,11 @@ RuntimeStateVerificationResult RuntimeStateVerifier::verifyManifestMatchesRuntim
     const NodeRuntimeManifest& manifest,
     const NodeRuntime& runtime
 ) {
+    if (runtime.blockchain().hasSnapshotBase()) {
+        return RuntimeStateVerificationResult::failed(
+            "Full replay from genesis requires the history preceding the snapshot."
+        );
+    }
     const RuntimeStateVerificationResult tipCheck =
         verifyManifestMatchesRuntime(manifest, runtime);
     if (!tipCheck.verified()) {
@@ -274,8 +304,7 @@ std::optional<crypto::Hash256> RuntimeStateVerifier::calculateLatestStateRoot(
 
     const config::GenesisConfig& genesisConfig = runtime.config().genesisConfig();
     const core::Block& tipBlock = runtime.blockchain().latestBlock();
-    if (!tipBlock.stateRoot().has_value() && runtime.blockchain().size() == 1 &&
-        tipBlock.isGenesisBlock()) {
+    if (!tipBlock.stateRoot().has_value() && tipBlock.isGenesisBlock()) {
         return ProtocolStateTransition::initialReplayState(genesisConfig).stateRoot;
     }
 
@@ -315,18 +344,23 @@ std::optional<crypto::Hash256> RuntimeStateVerifier::calculateLatestStateRoot(
         return persisted->stateRoot;
     }
 
-    if (!blockchain.empty() && blockchain.size() == 1 &&
-        blockchain.latestBlock().isGenesisBlock()) {
+    if (!blockchain.empty() && blockchain.latestBlock().isGenesisBlock()) {
         return ProtocolStateTransition::initialReplayState(genesisConfig).stateRoot;
     }
-
-    return calculateLatestStateRootFromGenesis(genesisConfig, blockchain);
+    return ProtocolStateTransition::replayToTip(
+        genesisConfig, blockchain, minimumFeeRawUnits(genesisConfig)
+    ).stateRoot;
 }
 
 std::optional<crypto::Hash256> RuntimeStateVerifier::calculateLatestStateRootFromGenesis(
     const config::GenesisConfig& genesisConfig,
     const core::Blockchain& blockchain
 ) {
+    if (blockchain.hasSnapshotBase()) {
+        throw std::logic_error(
+            "Full replay from genesis requires the history preceding the snapshot."
+        );
+    }
     return ProtocolStateTransition::replayToTip(
         genesisConfig,
         blockchain,

@@ -104,6 +104,22 @@ int main() {
                      "ANCHOR_MISMATCH"),
             "an unanchored checkpoint is rejected");
 
+    require(verifier.height() == 0, "verification must remain read-only");
+    const std::vector<std::string> install{
+        "checkpoint", "install", "--source-dir", chain.path().string(),
+        "--trusted-checkpoint", "8:" + id8.toHex(), "--timestamp", now};
+    require(contains(run(verifier, install), "at height 8") && verifier.height() == 8,
+            "installation must publish only the independently selected base");
+    require(contains(run(verifier, {"checkpoint", "status"}), "Latest checkpoint height: 8") &&
+                contains(run(verifier, {"checkpoint", "show"}), id8.toHex()) &&
+                contains(run(verifier, {"checkpoint", "list"}), id8.toHex()) &&
+                contains(run(verifier, {"checkpoint", "verify"}), "Verified pinned checkpoint"),
+            "checkpoint tools must see the pinned base outside the rolling archive");
+    require(contains(run(verifier, {"checkpoint", "audit-suffix"}), "suffix audit passed"),
+            "the CLI must explicitly scope the verified height range");
+    run(verifier, {"chain", "audit"}, false);
+    run(verifier, install, false);
+
     // The legacy commands still work through the safe engine.
     run(chain, {"node", "pruning-status"});
     std::cout << "Command line history tests passed.\n";

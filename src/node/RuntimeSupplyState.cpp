@@ -10,8 +10,10 @@ namespace nodo::node {
 RuntimeSupplyState::RuntimeSupplyState()
     : m_latestSupply(utils::Amount::fromRawUnits(0)) {}
 
-RuntimeSupplyState::RuntimeSupplyState(utils::Amount genesisSupply)
-    : m_latestSupply(genesisSupply), m_initialSupply(genesisSupply) {}
+RuntimeSupplyState::RuntimeSupplyState(utils::Amount initialSupply,
+                                       std::uint64_t baseHeight)
+    : m_latestSupply(initialSupply), m_initialSupply(initialSupply),
+      m_baseHeight(baseHeight) {}
 
 void RuntimeSupplyState::attachBackingStore(
     std::shared_ptr<economics::SupplyDeltaBackingStore> backingStore,
@@ -30,28 +32,38 @@ void RuntimeSupplyState::attachBackingStore(
 
 std::optional<RuntimeSupplyState> RuntimeSupplyState::openFromBackingStore(
     std::shared_ptr<economics::SupplyDeltaBackingStore> backingStore,
-    utils::Amount genesisSupply, std::uint64_t tipHeight,
-    std::size_t maxCachedDeltas) {
-  if (!backingStore) {
+    utils::Amount initialSupply, std::uint64_t tipHeight,
+    std::size_t maxCachedDeltas, std::uint64_t baseHeight) {
+  if (!backingStore || tipHeight < baseHeight) {
     return std::nullopt;
   }
-  RuntimeSupplyState state(genesisSupply);
-  state.attachBackingStore(backingStore, maxCachedDeltas);
+  RuntimeSupplyState state(initialSupply, baseHeight);
   const auto count = backingStore->storedSupplyDeltaCount();
+  const auto lowest = backingStore->lowestStoredSupplyHeight();
   const auto highest = backingStore->highestStoredSupplyHeight();
-  if (count < tipHeight || (highest && *highest != count)) {
+  if (count < tipHeight - baseHeight ||
+      (lowest && (*lowest <= baseHeight || *lowest - baseHeight != 1)) ||
+      (highest && (*highest <= baseHeight || *highest - baseHeight != count))) {
     return std::nullopt;
   }
-  if (tipHeight == 0) {
+  state.attachBackingStore(backingStore, maxCachedDeltas);
+  if (tipHeight == baseHeight) {
     return state;
   }
+  state.m_firstHeight = baseHeight + 1;
+  state.m_deltaCount = tipHeight - baseHeight;
   const auto tipDelta = backingStore->loadSupplyDelta(tipHeight);
   if (!tipDelta.has_value() || !tipDelta->isValid() ||
       tipDelta->blockHeight() != tipHeight) {
     return std::nullopt;
   }
-  state.m_firstHeight = 1;
-  state.m_deltaCount = tipHeight;
+  const auto firstDelta = tipHeight == state.m_firstHeight
+      ? tipDelta : backingStore->loadSupplyDelta(state.m_firstHeight);
+  if (!firstDelta || !firstDelta->isValid() ||
+      firstDelta->blockHeight() != state.m_firstHeight ||
+      firstDelta->supplyBefore() != initialSupply) {
+    return std::nullopt;
+  }
   state.m_latestSupply = tipDelta->supplyAfter();
   if (maxCachedDeltas > 0) {
     state.m_deltaCache->put(tipHeight, *tipDelta);
@@ -106,6 +118,12 @@ std::size_t RuntimeSupplyState::inMemoryDeltaCount() const {
 utils::Amount RuntimeSupplyState::latestSupply() const {
   return m_latestSupply;
 }
+
+utils::Amount RuntimeSupplyState::initialSupply() const {
+  return m_initialSupply;
+}
+
+std::uint64_t RuntimeSupplyState::baseHeight() const { return m_baseHeight; }
 
 std::uint64_t RuntimeSupplyState::finalizedDeltaCount() const {
   return m_deltaCount;
@@ -201,7 +219,8 @@ void RuntimeSupplyState::applyFinalizedDelta(economics::SupplyDelta delta) {
         std::to_string(m_latestSupply.rawUnits()) + ").");
   }
   const auto height = delta.blockHeight();
-  if (height == 0 ||
+  if (height <= m_baseHeight ||
+      (!m_deltaCount && m_baseHeight && height - m_baseHeight != 1) ||
       (m_deltaCount && (m_deltaCount > std::numeric_limits<std::uint64_t>::max() - m_firstHeight ||
                         height != m_firstHeight + m_deltaCount))) {
     throw std::invalid_argument("RuntimeSupplyState: discontinuous finalized height.");
@@ -210,6 +229,8 @@ void RuntimeSupplyState::applyFinalizedDelta(economics::SupplyDelta delta) {
   m_finalizedDeltas.push_back(std::move(delta));
   if (!m_deltaCount) {
     m_firstHeight = height;
+    // Standalone imports may supply just a suffix without an explicit base.
+    m_baseHeight = height - 1;
   }
   m_latestSupply = after;
   ++m_deltaCount;

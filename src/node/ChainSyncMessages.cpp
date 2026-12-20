@@ -1,5 +1,6 @@
 #include "utils/SafeScalar.hpp"
 #include "node/ChainSyncMessages.hpp"
+#include "node/NodeRuntime.hpp"
 
 #include <sstream>
 #include <utility>
@@ -13,6 +14,30 @@ bool isSafeScalar(const std::string& value) {
 }
 
 } // namespace
+
+ChainStatusMessage ChainStatusMessage::fromRuntime(const NodeRuntime& runtime) {
+    const auto& chain = runtime.blockchain();
+    const auto& registry = runtime.finalizationRegistry();
+    if (chain.empty() || (chain.hasSnapshotBase() && !chain.replayBase()) ||
+        registry.baseHeight() != chain.baseHeight()) {
+        return {};
+    }
+    // A checkpoint can be the last finalized height without having a local
+    // block body or a registry entry. A later, unfinalized tip has its own hash.
+    const auto height = registry.highestFinalizedHeight();
+    const auto hash = chain.hashAtHeight(height);
+    if (!hash) {
+        return {};
+    }
+    if (height != chain.baseHeight() && !registry.isFinalizedBlock(height, *hash)) {
+        return {};
+    }
+    const auto& network = runtime.config().genesisConfig().networkParameters();
+    return ChainStatusMessage(network.networkName(), network.chainId(),
+                              runtime.config().localPeer().protocolVersion(),
+                              chain.tipHeight(), chain.latestBlock().hash(),
+                              height, *hash);
+}
 
 ChainStatusMessage::ChainStatusMessage()
     : m_networkId(""),

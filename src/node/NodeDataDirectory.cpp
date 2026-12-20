@@ -1,5 +1,6 @@
 #include "utils/SafeScalar.hpp"
 #include "node/NodeDataDirectory.hpp"
+#include "node/AuthenticatedReplayBase.hpp"
 #include "node/V1ArtifactStream.hpp"
 
 #include "config/GenesisDocumentCodec.hpp"
@@ -156,7 +157,7 @@ crypto::Hash256 latestStateRootForRuntime(
     std::optional<crypto::Hash256> stateRoot =
         runtime.blockchain().latestBlock().stateRoot();
 
-    if (!stateRoot.has_value() && runtime.blockchain().size() == 1 && runtime.blockchain().latestBlock().isGenesisBlock()) {
+    if (!stateRoot.has_value() && runtime.blockchain().latestBlock().isGenesisBlock()) {
         stateRoot = ProtocolStateTransition::initialReplayState(runtime.config().genesisConfig()).stateRoot;
     }
 
@@ -304,7 +305,21 @@ std::filesystem::path NodeDataDirectoryConfig::blocksDirectoryPath() const {
 }
 
 std::filesystem::path NodeDataDirectoryConfig::chainStoreDirectoryPath() const {
+    if (std::filesystem::exists(manifestPath())) {
+        const auto loaded = NodeDataDirectory::loadManifest(*this);
+        if (!loaded.loaded()) {
+            throw std::runtime_error("Cannot select the active history store: " + loaded.reason());
+        }
+        if (loaded.manifest().checkpointHeight() != 0) {
+            return checkpointDirectoryPath(loaded.manifest().checkpointId()) / "store";
+        }
+    }
     return blocksDirectoryPath() / "store";
+}
+
+std::filesystem::path NodeDataDirectoryConfig::checkpointDirectoryPath(
+    const crypto::Hash256& id) const {
+    return rootPath() / "bootstrap" / id.toHex();
 }
 
 std::filesystem::path NodeDataDirectoryConfig::keysDirectoryPath() const {
@@ -493,7 +508,11 @@ bool NodeRuntimeManifest::isValid() const {
            !m_latestStateRoot.isZero() &&
            m_validatorCount > 0 &&
            m_createdAt > 0 &&
-           m_updatedAt >= m_createdAt;
+           m_updatedAt >= m_createdAt &&
+           (m_checkpointHeight == 0
+                ? m_checkpointId.isZero() && m_checkpointAcceptedAt == 0
+                : m_checkpointHeight <= m_latestBlockHeight &&
+                  !m_checkpointId.isZero() && m_checkpointAcceptedAt > 0);
 }
 
 std::string NodeRuntimeManifest::serialize() const {
@@ -517,9 +536,7 @@ std::string NodeRuntimeManifest::serialize() const {
 }
 
 std::string NodeRuntimeManifest::toFileContents() const {
-    return serialization::KeyValueFileCodec::serialize(
-        MANIFEST_VERSION,
-        {
+    std::vector<std::pair<std::string, std::string>> fields{
             {"chainId", m_chainId},
             {"networkName", m_networkName},
             {"protocolVersion", m_protocolVersion},
@@ -531,8 +548,13 @@ std::string NodeRuntimeManifest::toFileContents() const {
             {"peerCount", std::to_string(m_peerCount)},
             {"createdAt", std::to_string(m_createdAt)},
             {"updatedAt", std::to_string(m_updatedAt)}
-        }
-    );
+    };
+    if (m_checkpointHeight != 0) {
+        fields.emplace_back("checkpointHeight", std::to_string(m_checkpointHeight));
+        fields.emplace_back("checkpointId", m_checkpointId.toHex());
+        fields.emplace_back("checkpointAcceptedAt", std::to_string(m_checkpointAcceptedAt));
+    }
+    return serialization::KeyValueFileCodec::serialize(MANIFEST_VERSION, fields);
 }
 
 NodeRuntimeManifest NodeRuntimeManifest::fromFileContents(
@@ -556,7 +578,10 @@ NodeRuntimeManifest NodeRuntimeManifest::fromFileContents(
             "validatorCount",
             "peerCount",
             "createdAt",
-            "updatedAt"
+            "updatedAt",
+            "checkpointHeight",
+            "checkpointId",
+            "checkpointAcceptedAt"
         }
     );
 
@@ -605,6 +630,11 @@ NodeRuntimeManifest NodeRuntimeManifest::fromFileContents(
         updatedAt
     );
 
+    if (fields.contains("checkpointHeight")) {
+        manifest.m_checkpointHeight = parseU64(fields, "checkpointHeight");
+        manifest.m_checkpointId = document.requireHash("checkpointId");
+        manifest.m_checkpointAcceptedAt = parseI64(fields, "checkpointAcceptedAt");
+    }
     if (!manifest.isValid()) {
         throw std::invalid_argument("Parsed manifest is invalid.");
     }
@@ -624,7 +654,7 @@ NodeRuntimeManifest NodeRuntimeManifest::fromRuntime(
     const config::GenesisConfig& genesisConfig =
         runtime.config().genesisConfig();
 
-    return NodeRuntimeManifest(
+    NodeRuntimeManifest result(
         genesisConfig.networkParameters().chainId(),
         genesisConfig.networkParameters().networkName(),
         genesisConfig.networkParameters().protocolVersion(),
@@ -637,6 +667,13 @@ NodeRuntimeManifest NodeRuntimeManifest::fromRuntime(
         createdAt,
         updatedAt
     );
+    if (const auto base = runtime.blockchain().replayBase()) {
+        base->requireMatch(genesisConfig, runtime.blockchain().baseBlock());
+        result.m_checkpointHeight = base->checkpoint().height();
+        result.m_checkpointId = base->checkpoint().checkpointId();
+        result.m_checkpointAcceptedAt = base->acceptedAt();
+    }
+    return result;
 }
 
 std::string nodeDataDirectoryInitStatusToString(
@@ -1156,7 +1193,21 @@ NodeDataDirectoryReadResult NodeDataDirectory::publishStagedRuntime(
     bool writing = false;
     std::string reason;
     try {
-        const auto directory = directoryConfig.chainStoreDirectoryPath();
+        const auto base = staged.blockchain().replayBase();
+        const auto& previous = before.manifest();
+        // Reject another logical history before flushing any shared index.
+        if (previous.checkpointHeight()) {
+            if (!base || previous.checkpointHeight() != staged.blockchain().baseHeight() ||
+                previous.checkpointId() != base->checkpoint().checkpointId() ||
+                previous.checkpointAcceptedAt() != base->acceptedAt()) {
+                return reject("Staged history does not extend the installed checkpoint.");
+            }
+        } else if (base && (height != 0 || !tip.isSnapshotBase())) {
+            return reject("Checkpoint installation requires a genesis directory.");
+        }
+        const auto directory = base
+            ? directoryConfig.checkpointDirectoryPath(base->checkpoint().checkpointId()) / "store"
+            : directoryConfig.chainStoreDirectoryPath();
         if (!store) {
             store = std::make_shared<storage::PersistentChainStore>(directory);
         } else if (!std::filesystem::equivalent(store->directory(), directory)) {
@@ -1236,6 +1287,17 @@ NodeDataDirectoryReadResult NodeDataDirectory::writeRuntimeSnapshot(
                 updatedAt
             );
 
+        const auto& previous = loaded.manifest();
+        if (previous.checkpointId() != manifest.checkpointId() ||
+            previous.checkpointHeight() != manifest.checkpointHeight() ||
+            previous.checkpointAcceptedAt() != manifest.checkpointAcceptedAt()) {
+            if (previous.latestBlockHeight() != 0 || !runtime.blockchain().replayBase() ||
+                manifest.latestBlockHeight() != manifest.checkpointHeight()) {
+                throw std::invalid_argument("Cannot change the published checkpoint base.");
+            }
+            // The pin must be independently recoverable before publication.
+            AuthenticatedReplayBase::load(directoryConfig, runtime.config().genesisConfig(), manifest);
+        }
         writeTextFile(
             directoryConfig.runtimeSnapshotPath(),
             runtime.serialize() + "\n"
@@ -1244,7 +1306,7 @@ NodeDataDirectoryReadResult NodeDataDirectory::writeRuntimeSnapshot(
         // Only epoch boundaries advertise a full snapshot. Its bytes must
         // match the pipeline commitment even if persistence happens later.
         const auto& tip = runtime.blockchain().latestBlock();
-        if (ValidatorSetSchedule::isBoundary(tip.index())) {
+        if (!tip.isSnapshotBase() && ValidatorSetSchedule::isBoundary(tip.index())) {
             try {
                 const FastSyncSnapshot snapshot =
                     FastSyncSnapshotService::buildSnapshot(runtime, tip.timestamp());

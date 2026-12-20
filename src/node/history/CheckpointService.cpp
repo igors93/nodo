@@ -1,6 +1,7 @@
 #include "node/history/CheckpointService.hpp"
 
 #include "crypto/ProtocolCryptoContext.hpp"
+#include "node/AuthenticatedReplayBase.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/NodeRuntime.hpp"
@@ -100,13 +101,18 @@ CheckpointArtifacts CheckpointService::build(
     const crypto::Hash256 &blockHash, const crypto::Hash256 &previousBlockHash,
     std::int64_t blockTimestamp, const ProtocolReplayState &replayState,
     const consensus::QuorumCertificate &quorumCertificate,
-    const HistoryStore &store, const archive::ArchivedBlockSource &blockSource) {
+    const HistoryStore &store, const archive::ArchivedBlockSource &blockSource,
+    const AuthenticatedReplayBase *base) {
   if (!parameters.isValid() || !parameters.isCheckpointHeight(height)) {
     throw std::invalid_argument("Height is not a scheduled checkpoint height.");
   }
   const config::NetworkParameters &network = genesisConfig.networkParameters();
   if (parameters.networkName() != network.networkName()) {
     throw std::invalid_argument("History parameters belong to another network.");
+  }
+  if (base && (height <= base->checkpoint().height() ||
+               base->checkpoint().fields().genesisConfigId != genesisConfig.deterministicId())) {
+    throw std::invalid_argument("Checkpoint does not extend the authenticated base.");
   }
 
   const FullProtocolStateSnapshot snapshot =
@@ -120,10 +126,15 @@ CheckpointArtifacts CheckpointService::build(
   CheckpointArtifacts artifacts;
   std::vector<archive::ArchiveSegmentCommitment> commitments;
   const std::uint64_t sealed = parameters.sealedSegmentCount(height);
+  const auto prefix = base ? base->checkpoint().fields().archiveSealedSegmentCount : 0;
   for (std::uint64_t index = 0; index < sealed; ++index) {
     std::optional<archive::ArchiveSegmentCommitment> stored =
         store.loadSegmentCommitment(index);
     if (!stored) {
+      if (index < prefix) {
+        throw std::runtime_error("Missing archive commitment preceding the checkpoint at segment " +
+                                 std::to_string(index));
+      }
       const archive::ArchiveSegmentIndex built =
           archive::ArchiveSegmentBuilder::build(parameters, network.chainId(),
                                                 index, blockSource);
@@ -137,6 +148,10 @@ CheckpointArtifacts CheckpointService::build(
                              " does not match the network parameters.");
     }
     commitments.push_back(*stored);
+    if (base && index + 1 == prefix &&
+        archive::ArchiveIndex::root(commitments) != base->checkpoint().fields().archiveIndexRoot) {
+      throw std::runtime_error("Archive prefix differs from the authenticated checkpoint.");
+    }
   }
 
   FinalizedStateCheckpointFields fields;
@@ -165,8 +180,14 @@ CheckpointArtifacts CheckpointService::build(
   if (height > parameters.checkpointIntervalBlocks()) {
     const std::uint64_t previousHeight =
         height - parameters.checkpointIntervalBlocks();
-    const std::optional<FinalizedStateCheckpoint> previous =
+    auto previous =
         store.loadCheckpoint(previousHeight);
+    if (base && previousHeight == base->checkpoint().height()) {
+      if (previous && previous->checkpointId() != base->checkpoint().checkpointId()) {
+        throw std::runtime_error("Stored checkpoint conflicts with the authenticated base.");
+      }
+      previous = base->checkpoint();
+    }
     if (!previous) {
       throw std::runtime_error("Previous checkpoint at height " +
                                std::to_string(previousHeight) +
@@ -252,6 +273,15 @@ CheckpointService::onBlockFinalized(const NodeDataDirectoryConfig &directory,
         config::HistoryParameters::forNetwork(
             genesisConfig.networkParameters().networkName());
     const core::Block &tip = runtime.blockchain().latestBlock();
+    const auto base = runtime.blockchain().replayBase();
+    if (tip.isSnapshotBase()) {
+      return creation(CheckpointCreationStatus::SKIPPED,
+                      "the pinned checkpoint has no local finalized block body");
+    }
+    if (runtime.blockchain().hasSnapshotBase() && !base) {
+      return creation(CheckpointCreationStatus::FAILED,
+                      "the snapshot base is not authenticated");
+    }
     if (!parameters.isCheckpointHeight(tip.index())) {
       return creation(CheckpointCreationStatus::NOT_DUE, "");
     }
@@ -260,7 +290,14 @@ CheckpointService::onBlockFinalized(const NodeDataDirectoryConfig &directory,
                       "storage schema is missing or unsupported");
     }
     const HistoryStore store(directory);
+    if (base && store.contiguousSegmentCommitmentCount() <
+                    base->checkpoint().fields().archiveSealedSegmentCount) {
+      return creation(CheckpointCreationStatus::SKIPPED,
+                      "missing archive commitments preceding the checkpoint");
+    }
     if (tip.index() > parameters.checkpointIntervalBlocks() &&
+        (!base || tip.index() - parameters.checkpointIntervalBlocks() !=
+                      base->checkpoint().height()) &&
         !store.loadCheckpoint(tip.index() -
                               parameters.checkpointIntervalBlocks())) {
       return creation(CheckpointCreationStatus::SKIPPED,
@@ -278,7 +315,8 @@ CheckpointService::onBlockFinalized(const NodeDataDirectoryConfig &directory,
     const CheckpointArtifacts artifacts =
         build(genesisConfig, parameters, tip.index(), tip.hash(),
               tip.previousHash(), tip.timestamp(), replay,
-              record->quorumCertificate(), store, runtimeBlockSource(runtime));
+              record->quorumCertificate(), store, runtimeBlockSource(runtime),
+              base.get());
     CheckpointCreationResult result = persist(store, artifacts);
     if (result.status == CheckpointCreationStatus::CREATED ||
         result.status == CheckpointCreationStatus::ALREADY_PRESENT) {
@@ -326,31 +364,62 @@ CheckpointService::backfill(const NodeDataDirectoryConfig &directory,
             genesisConfig.networkParameters().networkName());
     const HistoryStore store(directory);
     const std::int64_t minimumFee = checkedMinimumFee(genesisConfig);
-    ProtocolReplayState replay =
-        ProtocolStateTransition::initialReplayState(genesisConfig);
+    const auto &target = manifest.manifest();
+    const auto base = AuthenticatedReplayBase::load(directory, genesisConfig, target);
+    ProtocolReplayState replay = base ? base->state()
+        : ProtocolStateTransition::initialReplayState(genesisConfig);
+    const auto context = crypto::ProtocolCryptoContext::fromNetworkName(
+        genesisConfig.networkParameters().networkName());
+    result.replayedHeight = target.checkpointHeight();
+    crypto::Hash256 parentHash;
+    std::int64_t parentTimestamp;
+    if (base) {
+      parentHash = base->checkpoint().fields().blockHash;
+      parentTimestamp = base->checkpoint().fields().blockTimestamp;
+    } else {
+      const auto genesis = config::GenesisBuilder::build(genesisConfig);
+      if (!genesis.built()) {
+        result.reason = genesis.reason();
+        return result;
+      }
+      parentHash = genesis.blockchain().genesisBlock().hash();
+      parentTimestamp = genesis.blockchain().genesisBlock().timestamp();
+    }
     const archive::ArchivedBlockSource source = blockFileSource(directory);
 
-    for (std::uint64_t height = 1;
-         height <= manifest.manifest().latestBlockHeight(); ++height) {
+    while (result.replayedHeight < target.latestBlockHeight()) {
+      const auto height = result.replayedHeight + 1;
       const FinalizedBlockArtifact artifact =
           FinalizedBlockArtifactCodec::readBlockArtifactFile(
               FinalizedBlockStore::blockFilePath(directory, height));
       const core::Block &block = artifact.block();
+      const auto &record = artifact.finalizedRecord();
+      if (block.index() != height || !block.parent().references(parentHash) ||
+          block.timestamp() <= parentTimestamp || !record.matchesBlock(block) ||
+          !record.verify(replay.validatorSetHistory.setAt(height), context.policy(),
+                         context.validatorSignatureProvider())) {
+        result.reason = "invalid finalized checkpoint history at height " +
+                        std::to_string(height);
+        return result;
+      }
       replay = ProtocolStateTransition::replayBlock(
           genesisConfig, replay, block, minimumFee, block.timestamp());
-      if (block.index() != height || replay.stateRoot != block.stateRoot()) {
+      if (replay.stateRoot != block.stateRoot() ||
+          replay.receiptsRoot != block.receiptsRoot()) {
         result.reason = "replay diverged from the stored chain at height " +
                         std::to_string(height);
         return result;
       }
       result.replayedHeight = height;
+      parentHash = block.hash();
+      parentTimestamp = block.timestamp();
       if (!parameters.isCheckpointHeight(height)) {
         continue;
       }
       const CheckpointArtifacts artifacts =
           build(genesisConfig, parameters, height, block.hash(),
                 block.previousHash(), block.timestamp(), replay,
-                artifact.finalizedRecord().quorumCertificate(), store, source);
+                record.quorumCertificate(), store, source, base.get());
       const CheckpointCreationResult persisted = persist(store, artifacts);
       if (persisted.status == CheckpointCreationStatus::CREATED) {
         ++result.createdCheckpoints;
@@ -369,6 +438,10 @@ CheckpointService::backfill(const NodeDataDirectoryConfig &directory,
                         " failed verification: " + verified.reason();
         return result;
       }
+    }
+    if (parentHash != target.latestBlockHash() || replay.stateRoot != target.latestStateRoot()) {
+      result.reason = "replayed checkpoint history does not match the manifest tip";
+      return result;
     }
     result.success = true;
     return result;
@@ -424,7 +497,18 @@ CheckpointService::verifyStored(const NodeDataDirectoryConfig &directory,
     }
     const FinalizedStateCheckpointFields &fields = checkpoint->fields();
     if (fields.previousCheckpointHeight != 0) {
-      const auto previous = store.loadCheckpoint(fields.previousCheckpointHeight);
+      auto previous = store.loadCheckpoint(fields.previousCheckpointHeight);
+      const auto manifest = NodeDataDirectory::loadManifest(directory);
+      if (manifest.loaded() &&
+          fields.previousCheckpointHeight == manifest.manifest().checkpointHeight()) {
+        const auto base = AuthenticatedReplayBase::load(directory, genesisConfig,
+                                                        manifest.manifest());
+        if (previous && previous->checkpointId() != base->checkpoint().checkpointId()) {
+          return CheckpointVerificationResult::rejected(
+              Status::LINK_MISMATCH, "stored previous checkpoint differs from the local pin");
+        }
+        previous = base->checkpoint();
+      }
       if (!previous) {
         return CheckpointVerificationResult::rejected(
             Status::LINK_MISMATCH, "previous scheduled checkpoint is missing");

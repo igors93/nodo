@@ -94,7 +94,7 @@ CommandLineResult verifyV1(const std::vector<std::string> &args) {
                                        "V1 verification failed " + chain.error() + "\n");
   }
   return CommandLineResult::success("V1 verification only height=" +
-      std::to_string(chain.nextHeight() - 1) + " state_root=" +
+      std::to_string(chain.finalizedHeight()) + " state_root=" +
       Encoding::hex(chain.stateRoot()) + "\n");
 }
 } // namespace nodo::app

@@ -29,6 +29,8 @@ public:
     const Block& block() const;
     const economics::EpochRewardLedgerBuildResult& ledgerBuildResult() const;
 
+    // Legacy signed field. Its value is the proposal height even when the
+    // local history starts at an authenticated checkpoint.
     std::uint64_t chainSizeBeforeProposal() const;
     const crypto::Hash256& expectedPreviousHash() const;
 

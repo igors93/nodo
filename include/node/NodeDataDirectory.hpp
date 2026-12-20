@@ -43,6 +43,7 @@ public:
   std::filesystem::path pendingSlashingEvidenceDirectoryPath() const;
   std::filesystem::path blocksDirectoryPath() const;
   std::filesystem::path chainStoreDirectoryPath() const;
+  std::filesystem::path checkpointDirectoryPath(const crypto::Hash256 &id) const;
   std::filesystem::path keysDirectoryPath() const;
   std::filesystem::path peersDirectoryPath() const;
   std::filesystem::path mempoolDirectoryPath() const;
@@ -104,6 +105,9 @@ public:
   std::size_t peerCount() const;
   std::int64_t createdAt() const;
   std::int64_t updatedAt() const;
+  std::uint64_t checkpointHeight() const { return m_checkpointHeight; }
+  const crypto::Hash256 &checkpointId() const { return m_checkpointId; }
+  std::int64_t checkpointAcceptedAt() const { return m_checkpointAcceptedAt; }
 
   bool isValid() const;
 
@@ -128,6 +132,9 @@ private:
   std::size_t m_peerCount;
   std::int64_t m_createdAt;
   std::int64_t m_updatedAt;
+  std::uint64_t m_checkpointHeight = 0;
+  crypto::Hash256 m_checkpointId;
+  std::int64_t m_checkpointAcceptedAt = 0;
 };
 
 enum class NodeDataDirectoryInitStatus {

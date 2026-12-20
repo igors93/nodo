@@ -389,7 +389,7 @@ void testTamperedExecutionEvidenceRejectedAtReload() {
 
   const std::filesystem::path executionBlockPath =
       node::FinalizedBlockStore::blockFilePath(directoryConfig,
-                                               runtime.blockchain().size() - 1);
+                                               runtime.blockchain().tipHeight());
   const std::string original = readFile(executionBlockPath);
   require(original.find(
               "governanceLifecycle.declaredCurrentState=DECIDED_APPROVED") !=

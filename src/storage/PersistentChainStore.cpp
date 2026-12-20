@@ -160,6 +160,7 @@ std::string encodeSnapshotBaseBlock(const core::Block &block) {
   writer.writeUInt64(block.index());
   writer.writeHash(block.hash());
   writer.writeHash(*block.stateRoot());
+  writer.writeInt64(block.timestamp());
   return writer.byteString();
 }
 
@@ -168,8 +169,10 @@ core::Block decodeSnapshotBaseBlock(std::string_view bytes) {
   const std::uint64_t height = reader.readUInt64();
   const crypto::Hash256 hash = reader.readHash();
   const crypto::Hash256 stateRoot = reader.readHash();
+  // Legacy local checkpoints stored only height, hash and state root.
+  const auto timestamp = reader.remaining() == 0 ? 1 : reader.readInt64();
   reader.requireFullyConsumed();
-  return core::Block::createSnapshotBase(height, hash, stateRoot);
+  return core::Block::createSnapshotBase(height, hash, stateRoot, timestamp);
 }
 
 } // namespace
@@ -1217,7 +1220,8 @@ PersistentChainStore::loadBlockByHeightLocked(std::uint64_t height) const {
           : (kind == kBlockKindCanonical
                  ? core::Block::decode(payload)
                  : throw std::runtime_error("Unknown block frame kind."));
-  if (block.index() != height || block.hash() != expectedBlockHash) {
+  if (block.index() != height || block.hash() != expectedBlockHash ||
+      (block.isSnapshotBase() && m_blocksBaseHeight != 0 && height != m_blocksBaseHeight)) {
     throw std::runtime_error("Decoded block identity mismatch at height " +
                              std::to_string(height));
   }
@@ -1226,7 +1230,10 @@ PersistentChainStore::loadBlockByHeightLocked(std::uint64_t height) const {
 
 void PersistentChainStore::putBlockLocked(const core::Block &block) {
   const std::uint64_t height = block.index();
-  if (block.hash().isZero() || !block.isValid(false)) {
+  // Legacy local fast-sync can preserve genesis and append a sparse boundary
+  // in the same table. A dedicated checkpoint table has exactly one base.
+  if (block.hash().isZero() || !block.isValid(false) ||
+      (block.isSnapshotBase() && m_blocksBaseHeight != 0 && height != m_blocksBaseHeight)) {
     throw std::invalid_argument("Invalid block for chain store.");
   }
   const std::uint32_t kind =
@@ -1383,6 +1390,12 @@ void PersistentChainStore::clearBlocks() {
 std::uint64_t PersistentChainStore::storedBlockCount() const {
   std::lock_guard<std::mutex> lock(m_mutex);
   return m_blocksCount;
+}
+
+std::optional<std::uint64_t>
+PersistentChainStore::lowestStoredBlockHeight() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_blocksCount ? std::optional{m_blocksBaseHeight} : std::nullopt;
 }
 
 std::optional<std::uint64_t>
@@ -1580,6 +1593,12 @@ void PersistentChainStore::clearFinalizationRecords() {
 std::uint64_t PersistentChainStore::storedFinalizationRecordCount() const {
   std::lock_guard<std::mutex> lock(m_mutex);
   return m_finalityCount;
+}
+
+std::optional<std::uint64_t>
+PersistentChainStore::lowestStoredFinalizationHeight() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_finalityCount ? std::optional{m_finalityBaseHeight} : std::nullopt;
 }
 
 std::uint64_t PersistentChainStore::highestStoredFinalizationHeight() const {
@@ -1992,6 +2011,12 @@ std::uint64_t PersistentChainStore::storedStateRootCount() const {
   return m_stateRootsCount;
 }
 
+std::optional<std::uint64_t>
+PersistentChainStore::lowestStoredStateRootHeight() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_stateRootsCount ? std::optional{m_stateRootsBaseHeight} : std::nullopt;
+}
+
 std::optional<std::uint64_t> PersistentChainStore::highestStoredStateRootHeight() const {
   std::lock_guard<std::mutex> lock(m_mutex);
   if (!m_stateRootsCount) {
@@ -2178,6 +2203,12 @@ void PersistentChainStore::clearSupplyDeltas() {
 std::uint64_t PersistentChainStore::storedSupplyDeltaCount() const {
   std::lock_guard<std::mutex> lock(m_mutex);
   return m_supplyCount;
+}
+
+std::optional<std::uint64_t>
+PersistentChainStore::lowestStoredSupplyHeight() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_supplyCount ? std::optional{m_supplyBaseHeight} : std::nullopt;
 }
 
 std::optional<std::uint64_t> PersistentChainStore::highestStoredSupplyHeight() const {

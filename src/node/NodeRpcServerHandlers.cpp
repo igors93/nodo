@@ -3,6 +3,7 @@
 #include "node/GovernancePresentation.hpp"
 
 #include "node/HealthCheckService.hpp"
+#include "node/AuthenticatedReplayBase.hpp"
 #include "node/NodeMetrics.hpp"
 #include "node/PrometheusExporter.hpp"
 #include "node/RpcTransactionSubmission.hpp"
@@ -88,6 +89,27 @@ bool parseUint64Strict(const std::string &value, std::uint64_t &out) {
   }
 }
 
+void writeChainHeights(std::ostream &out, const NodeRuntime &runtime) {
+  const auto &chain = runtime.blockchain();
+  const auto finalized = runtime.finalizationRegistry().highestFinalizedHeight();
+  const auto finalizedHash = chain.hashAtHeight(finalized);
+  const auto firstAvailable = chain.firstAvailableBlockHeight();
+  out << "\"height\":" << (chain.empty() ? 0 : chain.tipHeight())
+      << ",\"finalizedHeight\":" << finalized
+      << ",\"finalizedHash\":"
+      << (finalizedHash ? jsonString(finalizedHash->toHex()) : "null")
+      << ",\"baseHeight\":" << chain.baseHeight()
+      << ",\"baseHash\":"
+      << (chain.empty() ? "null" : jsonString(chain.baseBlock().hash().toHex()))
+      << ",\"snapshotBase\":" << (chain.hasSnapshotBase() ? "true" : "false")
+      << ",\"authenticatedCheckpointHeight\":"
+      << (chain.replayBase() ? std::to_string(chain.baseHeight()) : "null")
+      << ",\"firstAvailableBlockHeight\":"
+      << (firstAvailable ? std::to_string(*firstAvailable) : "null")
+      << ",\"latestHash\":"
+      << jsonString(chain.empty() ? std::string() : chain.latestBlock().hash().toHex());
+}
+
 // Expose machine-readable fields independently of the localized detail.
 void writeGovernanceFields(std::ostream &out,
                            const GovernancePresentation::Snapshot &snapshot) {
@@ -156,29 +178,23 @@ core::Transaction parseSignedTransactionSubmission(const std::string &body) {
 // ---------------------------------------------------------------------------
 
 std::string NodeRpcServer::handleStatus() const {
-  const auto &chain = m_runtime.blockchain();
   const auto &mgr = m_runtime.consensusRoundManager();
   const auto &peers = m_runtime.peerManager();
   const auto &mempool = m_runtime.mempool();
 
-  const std::uint64_t height = chain.empty() ? 0 : chain.latestBlock().index();
   const std::uint64_t round = mgr.currentState().round();
   const bool running = m_runtime.isRunning();
-  const std::uint64_t finalizedHeight =
-      m_runtime.finalizationRegistry().highestFinalizedHeight();
   const auto *encryptedTransport =
       m_gossip != nullptr ? dynamic_cast<const p2p::EncryptedPeerTransport *>(
                                 &m_gossip->transport())
                           : nullptr;
   const std::size_t authenticatedSessionCount =
       encryptedTransport != nullptr ? encryptedTransport->sessionCount() : 0;
-  const std::string latestHash =
-      chain.empty() ? std::string() : chain.latestBlock().hash().toHex();
 
   std::ostringstream oss;
-  oss << "{"
-      << "\"height\":" << height << ",\"finalizedHeight\":" << finalizedHeight
-      << ",\"latestHash\":" << jsonString(latestHash) << ",\"round\":" << round
+  oss << "{";
+  writeChainHeights(oss, m_runtime);
+  oss << ",\"round\":" << round
       << ",\"peerCount\":" << peers.size()
       << ",\"authenticatedPeerCount\":" << authenticatedSessionCount
       << ",\"encryptedSessionCount\":" << authenticatedSessionCount
@@ -222,7 +238,7 @@ NodeRpcServer::handleBlockByHash(const std::string &blockHash) const {
   }
 
   const std::optional<core::Block> blockOpt =
-      m_runtime.blockchain().blockByHash(*requestedHash);
+      m_runtime.blockchain().blockBodyByHash(*requestedHash);
   if (blockOpt.has_value()) {
     const core::Block &block = *blockOpt;
     std::ostringstream oss;
@@ -559,20 +575,15 @@ std::string NodeRpcServer::handleEstimateFee(const std::string &urgency) const {
 std::string NodeRpcServer::handleChainInfo() const {
   const config::GenesisConfig &genesis = m_runtime.config().genesisConfig();
   const config::NetworkParameters &network = genesis.networkParameters();
-  const auto &chain = m_runtime.blockchain();
-  const std::uint64_t height = chain.empty() ? 0 : chain.latestBlock().index();
-  const std::string latestHash =
-      chain.empty() ? std::string() : chain.latestBlock().hash().toHex();
 
   std::ostringstream oss;
   oss << "{"
       << "\"networkName\":" << jsonString(network.networkName())
       << ",\"chainId\":" << jsonString(network.chainId())
       << ",\"genesisConfigId\":" << jsonString(genesis.deterministicId().toHex())
-      << ",\"height\":" << height << ",\"finalizedHeight\":"
-      << m_runtime.finalizationRegistry().highestFinalizedHeight()
-      << ",\"latestHash\":" << jsonString(latestHash)
-      << ",\"minimumFeeRawUnits\":" << m_runtime.effectiveMinimumFeeRawUnits()
+      << ",";
+  writeChainHeights(oss, m_runtime);
+  oss << ",\"minimumFeeRawUnits\":" << m_runtime.effectiveMinimumFeeRawUnits()
       << ",\"validatorCount\":" << m_runtime.validatorRegistry().activeCount()
       << "}";
   return oss.str();
@@ -595,13 +606,15 @@ std::string NodeRpcServer::handleJsonRpcMethods() const {
 
 std::string NodeRpcServer::handleGovernanceStatus() const {
   const GovernanceExecutor &governance = m_runtime.governanceExecutor();
-  const std::uint64_t nextHeight = m_runtime.blockchain().size();
+  const auto &chain = m_runtime.blockchain();
   std::ostringstream oss;
   oss << "{"
       << "\"activeProposalCount\":" << governance.activeProposalCount()
       << ",\"approvedProposalCount\":" << governance.approvedProposalCount()
       << ",\"executableProposalCount\":"
-      << governance.executableProposalCount(nextHeight)
+      << (chain.empty() || chain.tipHeight() == std::numeric_limits<std::uint64_t>::max()
+              ? 0
+              : governance.executableProposalCount(chain.nextHeight()))
       << ",\"executedProposalCount\":" << governance.executedProposalCount()
       << ",\"effectiveMinimumFeeRawUnits\":"
       << m_runtime.effectiveMinimumFeeRawUnits() << "}";
@@ -759,7 +772,7 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
   const TransactionAdmissionContext admissionContext(
       accountState, m_runtime.mempool(), m_runtime.stakingRegistry(),
       m_runtime.validatorRegistry(), m_runtime.governanceExecutor(),
-      m_runtime.blockchain().size(),
+      m_runtime.blockchain().nextHeight(),
       m_runtime.blockchain().latestBlock().timestamp());
 
   const TransactionAdmissionResult validation =
@@ -941,26 +954,37 @@ std::string NodeRpcServer::handleCheckpoint(const std::string &height) const {
     return jsonError("Data directory is not attached to this RPC server.");
   }
   const HistoryStore store(*m_dataDirectory);
+  const auto base = m_runtime.blockchain().replayBase();
   std::uint64_t target = 0;
   if (height.empty()) {
     const std::vector<std::uint64_t> heights = store.checkpointHeights();
-    if (heights.empty()) {
+    if (heights.empty() && !base) {
       return jsonError("No checkpoint has been created yet.");
     }
-    target = heights.back();
-  } else {
-    if (height.size() > 20 ||
-        height.find_first_not_of("0123456789") != std::string::npos) {
-      return jsonError("height must be a decimal block height.");
+    if (!heights.empty()) {
+      target = heights.back();
     }
-    target = std::stoull(height);
+    if (base) {
+      target = std::max(target, base->checkpoint().height());
+    }
+  } else if (!parseUint64Strict(height, target)) {
+    return jsonError("height must be a decimal block height.");
   }
   try {
-    const auto checkpoint = store.loadCheckpoint(target);
+    // The pinned proof lives outside the rolling history archive.
+    const bool pinned = base && target == base->checkpoint().height();
+    const HistoryStore selected(pinned
+        ? NodeDataDirectoryConfig(m_dataDirectory->checkpointDirectoryPath(
+              base->checkpoint().checkpointId()))
+        : *m_dataDirectory);
+    const auto checkpoint = selected.loadCheckpoint(target);
     if (!checkpoint) {
       return jsonError("No checkpoint at height " + std::to_string(target) + ".");
     }
-    const std::vector<std::uint64_t> snapshots = store.snapshotHeights();
+    if (pinned && checkpoint->checkpointId() != base->checkpoint().checkpointId()) {
+      return jsonError("Stored checkpoint differs from the authenticated base.");
+    }
+    const std::vector<std::uint64_t> snapshots = selected.snapshotHeights();
     const bool snapshot =
         std::find(snapshots.begin(), snapshots.end(), target) != snapshots.end();
     return std::string("{\"checkpoint\":") + checkpoint->serializeJson() +

@@ -5,6 +5,7 @@
 #include "utils/JsonText.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <sstream>
 #include <utility>
 
@@ -118,11 +119,13 @@ NodeMetricsSnapshot NodeMetricsCollector::collect(const NodeRuntime &runtime,
       runtime.mempool().transactionsForBlock(20).size();
 
   const GovernanceExecutor &governance = runtime.governanceExecutor();
-  const std::uint64_t nextHeight = runtime.blockchain().size();
   snapshot.governanceActiveProposalCount = governance.activeProposalCount();
   snapshot.governanceApprovedProposalCount = governance.approvedProposalCount();
   snapshot.governanceExecutableProposalCount =
-      governance.executableProposalCount(nextHeight);
+      runtime.blockchain().empty() ||
+              snapshot.height == std::numeric_limits<std::uint64_t>::max()
+          ? 0
+          : governance.executableProposalCount(runtime.blockchain().nextHeight());
   snapshot.governanceExecutedProposalCount = governance.executedProposalCount();
 
   if (eventBus != nullptr) {

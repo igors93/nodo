@@ -2,6 +2,8 @@
 #include "consensus/QuorumCertificate.hpp"
 #include "consensus/ValidatorVoteBuilder.hpp"
 #include "core/Block.hpp"
+#include "core/Blockchain.hpp"
+#include "core/StatePruner.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/AddressDerivation.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
@@ -20,6 +22,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -515,6 +518,68 @@ void testFinalityValidatorSetsStateRootsSupplyAndRecovery() {
   std::filesystem::remove_all(dir);
 }
 
+void testCheckpointIndexReopenAndRecovery() {
+  const auto dir = makeTempStoreDir("checkpoint");
+  constexpr auto base = (std::uint64_t{1} << 60) + 42;
+  constexpr auto time = 1'800'000'000;
+  const auto anchor = core::Block::createSnapshotBase(
+      base, crypto::sha256("boundary"), crypto::sha256("boundary-root"), time);
+  const auto first = makeChainBlock(base + 1, anchor.hash(), time + 1);
+  const auto second = makeChainBlock(base + 2, first.hash(), time + 2);
+  {
+    storage::PersistentChainStore store(dir, false);
+    store.putBlock(anchor);
+    expectFailure([&] {
+      store.putBlock(core::Block::createSnapshotBase(
+          base, anchor.hash(), *anchor.stateRoot(), time + 1));
+    });
+    expectFailure([&] {
+      store.putBlock(core::Block::createSnapshotBase(
+          base + 1, crypto::sha256("other"), *anchor.stateRoot(), time + 1));
+    });
+    store.putBlocks({first, second});
+    store.putStateRoot(base, *anchor.stateRoot());
+    store.putStateRoot(base + 1, *first.stateRoot());
+    store.putStateRoot(base + 2, *second.stateRoot());
+    store.setDurableSync(true);
+    store.sync();
+  }
+  // A large boundary must not allocate a genesis-sized prefix of empty slots.
+  assert(std::filesystem::file_size(dir / "blocks.hidx") < 1024);
+  assert(std::filesystem::file_size(dir / "stateroots.hidx") < 1024);
+  {
+    auto store = std::make_shared<storage::PersistentChainStore>(dir);
+    assert(store->usedCleanOpen());
+    assert(store->lowestStoredBlockHeight() == base);
+    assert(store->highestStoredBlockHeight() == base + 2);
+    assert(store->lowestStoredStateRootHeight() == base);
+    assert(store->findBlockHeightByHash(first.hash()) == base + 1);
+    assert(!store->loadBlockByHeight(1));
+    const auto chain = core::Blockchain::openFromBackingStore(store, base + 2, 0, 0, base);
+    assert(chain && chain->isValid() && chain->baseBlock().timestamp() == time);
+    assert(chain->hashAtHeight(base) == anchor.hash() && !chain->blockByHeight(base));
+    assert(chain->blockByHeight(base + 1)->hash() == first.hash());
+    const auto roots = core::StatePruner::openFromBackingStore(store, base + 2, 0, 0, base);
+    assert(roots && roots->cachedWindowSize() == 1 && roots->prunedCount() == 2);
+    assert(roots->loadHistoricalStateRoot(base) == anchor.stateRoot());
+    assert(!roots->loadHistoricalStateRoot(base - 1));
+    store->recoverToCommittedHeight(base);
+  }
+  {
+    auto store = std::make_shared<storage::PersistentChainStore>(dir);
+    const auto chain = core::Blockchain::openFromBackingStore(store, base, 0, 0, base);
+    assert(chain && chain->isValid() && chain->tipHeight() == base);
+    assert(!chain->firstAvailableBlockHeight() && !store->findBlockHeightByHash(first.hash()));
+    assert(store->storedStateRootCount() == 1 && store->loadStateRoot(base) == anchor.stateRoot());
+    assert(!core::Blockchain::openFromBackingStore(store, base + 1, 0, 0, base));
+    store->putBlock(second);
+    store->putStateRoot(base + 2, *second.stateRoot());
+    assert(!core::Blockchain::openFromBackingStore(store, base + 2, 0, 0, base));
+    assert(!core::StatePruner::openFromBackingStore(store, base + 2, 0, 0, base));
+  }
+  std::filesystem::remove_all(dir);
+}
+
 void testPersistedTipStateSlotsRecoveryAndCorruption() {
   const auto dir = makeTempStoreDir("tipstate");
   auto makeState = [](std::uint64_t height) {
@@ -613,6 +678,7 @@ int main() {
   testCorruptionDetection();
   testInterruptedWriteAndInvalidIndexes();
   testFinalityValidatorSetsStateRootsSupplyAndRecovery();
+  testCheckpointIndexReopenAndRecovery();
   testPersistedTipStateSlotsRecoveryAndCorruption();
   std::cout << "PersistentChainStoreTests passed.\n";
   return 0;

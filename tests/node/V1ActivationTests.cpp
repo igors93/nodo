@@ -312,7 +312,8 @@ void checkActivation() {
     static_assert(rollbackHeight > Chain::kHeaderWindow && rollbackHeight < activation);
     std::vector<Bytes> partial(history.begin() + 1, history.begin() + rollbackHeight);
     partial.push_back(history.front());
-    require(!imported.sync(partial) && imported.nextHeight() == 2 &&
+    require(!imported.sync(partial) && imported.finalizedHeight() == 1 &&
+                imported.nextHeight() == 2 &&
                 imported.stateRoot() == priorRoot && !imported.finalizedHeader(2) &&
                 imported.finalizedHeader(1) && *imported.finalizedHeader(1) == *first,
             "Rollback after eviction must recover exactly the committed prefix.");
@@ -351,6 +352,7 @@ void checkActivation() {
     auto replay = fixture.start();
     Store::reload(replay, directory);
     require(replay.stateRoot() == chain.stateRoot() &&
+              replay.finalizedHeight() == activation - 1 &&
               replay.finalizedHeader(activation - 1) && chain.finalizedHeader(activation - 1) &&
               *replay.finalizedHeader(activation - 1) ==
                   *chain.finalizedHeader(activation - 1),

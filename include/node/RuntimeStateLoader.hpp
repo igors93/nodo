@@ -65,6 +65,7 @@ public:
 
     const NodeRuntime& runtime() const;
     const NodeRuntimeManifest& manifest() const;
+    // Number of finalized bodies after the base, independent of cache hits.
     std::size_t loadedBlockCount() const;
     std::size_t loadedMempoolTransactionCount() const;
     const std::vector<FinalizedBlockArtifact>& loadedArtifacts() const;
@@ -101,7 +102,7 @@ public:
     // Normal loads verify the persisted state and apply only its missing
     // suffix. Legacy directories without a saved state require a full replay.
     // Full audit callers (retainLoadedArtifacts == true) run full replay from
-    // genesis and retain the verified artifacts.
+    // the authenticated base and retain only the verified suffix artifacts.
     static RuntimeStateLoadResult loadFromDataDirectory(
         const NodeDataDirectoryConfig& directoryConfig,
         const config::GenesisConfig& genesisConfig,

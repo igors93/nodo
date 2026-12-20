@@ -150,6 +150,13 @@ StateRebuildReport ChainStateRebuilder::auditBlockchain(
         return report;
     }
 
+    // This legacy state starts at genesis. A checkpoint must instead use
+    // protocol replay with its authenticated accounts and execution domains.
+    if (blockchain.hasSnapshotBase()) {
+        report.markFailure("A complete ledger rebuild requires history from genesis.");
+        return report;
+    }
+
     if (!blockchain.isValid(false)) {
         report.markFailure("Blockchain validation failed.");
         return report;
@@ -227,7 +234,7 @@ State ChainStateRebuilder::rebuildStateFromGenesisRewardRecords(
             rebuiltState.applyGenesisRewardRecord(genesisRewardRecord);
         }
 
-        if (block.index() + 1 < blockchain.size()) {
+        if (block.index() < blockchain.tipHeight()) {
             rebuiltState.advanceBlock();
         }
         return true;
@@ -303,7 +310,7 @@ State ChainStateRebuilder::rebuildStateFromLedgerRecords(
             throw std::logic_error("Unsupported LedgerRecord type during State rebuild.");
         }
 
-        if (block.index() + 1 < blockchain.size()) {
+        if (block.index() < blockchain.tipHeight()) {
             rebuiltState.advanceBlock();
         }
         return true;
@@ -325,8 +332,7 @@ StateRebuildReport ChainStateRebuilder::rebuildAndVerifyViaEngine(
         return report;
     }
 
-    if (blockchain.size() <= 1) {
-        // Genesis-only or empty chain: commitments trivially pass.
+    if (blockchain.latestBlock().isGenesisBlock()) {
         report.setCommitmentVerificationPassed(true);
         return report;
     }
@@ -339,9 +345,9 @@ StateRebuildReport ChainStateRebuilder::rebuildAndVerifyViaEngine(
     Blockchain partialChain;
     partialChain.addGenesisBlock(blockchain.genesisBlock());
 
-    for (std::uint64_t i = 1; i < blockchain.size(); ++i) {
+    while (partialChain.tipHeight() < blockchain.tipHeight()) {
         const std::optional<Block> candidateOpt =
-            blockchain.blockByHeight(blockchain.baseHeight() + i);
+            blockchain.blockByHeight(partialChain.nextHeight());
         if (!candidateOpt.has_value()) {
             report.markFailure("Missing block during engine commitment verification.");
             return report;

@@ -23,9 +23,7 @@ bool blockAlreadyKnown(
     const core::Blockchain& blockchain,
     const core::Block&      block
 ) {
-    const std::optional<core::Block> existing =
-        blockchain.blockByHeight(block.index());
-    return existing.has_value() && existing->hash() == block.hash();
+    return blockchain.hashAtHeight(block.index()) == block.hash();
 }
 
 } // namespace

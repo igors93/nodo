@@ -92,6 +92,10 @@ private:
 class EpochMonetaryReportBuilder {
 public:
     EpochMonetaryReportBuilder(const MonetaryPolicy& policy, std::uint64_t epoch);
+    // The starting supply for a post-checkpoint window comes from authenticated
+    // state, never from the first unverified delta.
+    EpochMonetaryReportBuilder(const MonetaryPolicy& policy, std::uint64_t epoch,
+                               utils::Amount startingSupply);
     void append(const SupplyDelta& delta);
     const SupplySequenceAuditResult& supplyAudit() const { return m_audit; }
     const EpochMonetaryReport& report() const { return m_report; }

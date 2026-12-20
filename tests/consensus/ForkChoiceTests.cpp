@@ -138,7 +138,7 @@ Block nextBlock(
     std::int64_t timestamp
 ) {
     return Block(
-        chain.size(),
+        chain.nextHeight(),
         chain.latestBlock().hash(),
         {
             LedgerRecord::fromValidationWorkRecord(

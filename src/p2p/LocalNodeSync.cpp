@@ -1,5 +1,6 @@
 #include "p2p/LocalNodeSync.hpp"
 
+#include <limits>
 #include <sstream>
 #include <utility>
 
@@ -190,10 +191,8 @@ LocalSyncPlan LocalNodeSynchronizer::evaluatePeerSummary(
         );
     }
 
-    if (localSummary.hasFinalizedCheckpoint()) {
-        const std::uint64_t localFinalizedHeight =
-            localSummary.finalizedCheckpoint().blockIndex();
-
+    const auto localFinalizedHeight = localSummary.finalizedHeight();
+    if (localFinalizedHeight != 0) {
         if (remoteSummary.latestBlockIndex() < localFinalizedHeight) {
             return LocalSyncPlan::rejectPeer(
                 LocalSyncRejectReason::REMOTE_BEHIND_FINALITY,
@@ -201,10 +200,10 @@ LocalSyncPlan LocalNodeSynchronizer::evaluatePeerSummary(
             );
         }
 
-        if (remoteSummary.hasFinalizedCheckpoint() &&
-            remoteSummary.finalizedCheckpoint().blockIndex() == localFinalizedHeight &&
-            remoteSummary.finalizedCheckpoint().blockHash() !=
-                localSummary.finalizedCheckpoint().blockHash()) {
+        if ((remoteSummary.finalizedHeight() == localFinalizedHeight &&
+             remoteSummary.finalizedHash() != localSummary.finalizedHash()) ||
+            (remoteSummary.latestBlockIndex() == localFinalizedHeight &&
+             remoteSummary.latestBlockHash() != localSummary.finalizedHash())) {
             return LocalSyncPlan::rejectPeer(
                 LocalSyncRejectReason::REMOTE_CONFLICTS_WITH_FINALITY,
                 "Remote finalized checkpoint conflicts with local finality."
@@ -212,14 +211,25 @@ LocalSyncPlan LocalNodeSynchronizer::evaluatePeerSummary(
         }
     }
 
+    if (remoteSummary.baseHeight() > localFinalizedHeight) {
+        return LocalSyncPlan::noAction(
+            "Remote history starts after the local finalized checkpoint."
+        );
+    }
+    if (remoteSummary.baseHeight() >= localSummary.baseHeight() &&
+        !remoteSummary.baseHash().isZero() &&
+        localChain.hashAtHeight(remoteSummary.baseHeight()) != remoteSummary.baseHash()) {
+        return LocalSyncPlan::rejectPeer(
+            LocalSyncRejectReason::REMOTE_CONFLICTS_WITH_FINALITY,
+            "Remote history base conflicts with local finality."
+        );
+    }
+
     const bool remoteHasHigherFinality =
-        remoteSummary.hasFinalizedCheckpoint() &&
-        (!localSummary.hasFinalizedCheckpoint() ||
-         remoteSummary.finalizedCheckpoint().blockIndex() >
-            localSummary.finalizedCheckpoint().blockIndex());
+        remoteSummary.finalizedHeight() > localFinalizedHeight;
 
     const bool remoteIsLonger =
-        remoteSummary.chainSize() > localSummary.chainSize();
+        remoteSummary.latestBlockIndex() > localSummary.latestBlockIndex();
 
     if (!remoteHasHigherFinality &&
         !remoteIsLonger) {
@@ -234,7 +244,7 @@ LocalSyncPlan LocalNodeSynchronizer::evaluatePeerSummary(
     const std::uint64_t toHeight =
         remoteSummary.latestBlockIndex();
 
-    if (fromHeight > toHeight) {
+    if (fromHeight == 0 || fromHeight > toHeight) {
         return LocalSyncPlan::noAction(
             "Remote summary does not contain requestable blocks."
         );
@@ -264,19 +274,12 @@ LocalSyncPlan LocalNodeSynchronizer::evaluatePeerSummary(
 std::uint64_t LocalNodeSynchronizer::firstSafeRequestHeight(
     const consensus::ChainForkSummary& localSummary
 ) {
-    if (!localSummary.isValid()) {
+    if (!localSummary.isValid() ||
+        localSummary.finalizedHeight() == std::numeric_limits<std::uint64_t>::max()) {
         return 0;
     }
 
-    if (localSummary.hasFinalizedCheckpoint()) {
-        return localSummary.finalizedCheckpoint().blockIndex() + 1;
-    }
-
-    /*
-     * Keep genesis anchored locally. If there is no finality yet, sync from the
-     * first non-genesis block.
-     */
-    return 1;
+    return localSummary.finalizedHeight() + 1;
 }
 
 } // namespace nodo::p2p

@@ -61,8 +61,13 @@ public:
                    FinalizedCheckpoint finalizedCheckpoint);
 
   std::size_t chainSize() const;
+  std::uint64_t baseHeight() const;
+  const crypto::Hash256 &baseHash() const;
   std::uint64_t latestBlockIndex() const;
   const crypto::Hash256 &latestBlockHash() const;
+  // The authenticated boundary is finalized even before the first local QC.
+  std::uint64_t finalizedHeight() const;
+  const crypto::Hash256 &finalizedHash() const;
   bool hasFinalizedCheckpoint() const;
   const FinalizedCheckpoint &finalizedCheckpoint() const;
 
@@ -73,11 +78,14 @@ public:
   std::string encode() const;
 
 private:
+  friend class ForkChoicePolicy;
   std::size_t m_chainSize;
   std::uint64_t m_latestBlockIndex;
   crypto::Hash256 m_latestBlockHash;
   bool m_hasFinalizedCheckpoint;
   FinalizedCheckpoint m_finalizedCheckpoint;
+  std::uint64_t m_baseHeight = 0;
+  crypto::Hash256 m_baseHash{};
 };
 
 enum class ForkChoiceDecision {

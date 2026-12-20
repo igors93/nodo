@@ -22,6 +22,9 @@ public:
   virtual void truncateStateRootsAfterHeight(std::uint64_t height) = 0;
   virtual void clearStateRoots() = 0;
   virtual std::uint64_t storedStateRootCount() const = 0;
+  virtual std::optional<std::uint64_t> lowestStoredStateRootHeight() const {
+    return std::nullopt;
+  }
   virtual std::optional<std::uint64_t> highestStoredStateRootHeight() const {
     return std::nullopt;
   }

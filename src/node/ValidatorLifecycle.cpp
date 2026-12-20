@@ -1,6 +1,7 @@
 #include "node/ValidatorLifecycle.hpp"
 #include "serialization/ObjectCodec.hpp"
 
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -445,6 +446,10 @@ std::uint64_t ValidatorLifecycle::epochStartBlock(
     if (epochIndex == 0) {
         throw std::invalid_argument("Validator epoch index must be positive.");
     }
+    if (epochIndex - 1 > (std::numeric_limits<std::uint64_t>::max() - 1) /
+                             NODO_VALIDATOR_EPOCH_BLOCKS) {
+        throw std::overflow_error("Validator epoch start exceeds the block height range.");
+    }
 
     return ((epochIndex - 1) * NODO_VALIDATOR_EPOCH_BLOCKS) + 1;
 }
@@ -452,7 +457,14 @@ std::uint64_t ValidatorLifecycle::epochStartBlock(
 std::uint64_t ValidatorLifecycle::epochEndBlock(
     std::uint64_t epochIndex
 ) {
-    return epochStartBlock(epochIndex) + NODO_VALIDATOR_EPOCH_BLOCKS - 1;
+    if (epochIndex == 0) {
+        throw std::invalid_argument("Validator epoch index must be positive.");
+    }
+    if (epochIndex > std::numeric_limits<std::uint64_t>::max() /
+                         NODO_VALIDATOR_EPOCH_BLOCKS) {
+        throw std::overflow_error("Validator epoch end exceeds the block height range.");
+    }
+    return epochIndex * NODO_VALIDATOR_EPOCH_BLOCKS;
 }
 
 std::vector<ValidatorLifecycleRecord> ValidatorLifecycle::buildLifecycleRecords(

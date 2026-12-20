@@ -1,5 +1,7 @@
 #include "../common/HashTestSupport.hpp"
 #include "node/RuntimeMonetaryReportService.hpp"
+#include "node/FinalizedSupplyAudit.hpp"
+#include "node/RuntimeSupplyState.hpp"
 #include "economics/BurnRecord.hpp"
 #include "economics/MonetaryPolicy.hpp"
 #include "economics/SupplyDelta.hpp"
@@ -128,12 +130,37 @@ void testServiceRejectsInvalidPolicy() {
     assert(!std::filesystem::exists(path));
 }
 
+void testReportUsesCheckpointSupplyAndRealRange() {
+    const auto policy = testPolicy();
+    constexpr std::uint64_t base = 8'640'000'000;
+    const auto start = Amount::fromRawUnits(712345);
+    nodo::node::RuntimeSupplyState supply(start, base);
+    supply.applyFinalizedDelta(makeBurnDelta(base + 1, "first", start, 23));
+    supply.applyFinalizedDelta(makeBurnDelta(base + 2, "second", supply.latestSupply(), 17));
+    nodo::economics::EpochMonetaryReport report;
+    const auto audit = nodo::node::FinalizedSupplyAudit::auditAndRebuildReport(
+        policy, supply, report);
+    assert(audit.passed() && audit.deltaCount() == 2);
+    assert(report.isValid() && report.startBlock() == base + 1 &&
+           report.endBlock() == base + 2 && report.startingSupply() == start &&
+           report.endingSupply() == Amount::fromRawUnits(712305));
+    const auto path = tempPath();
+    const auto persisted = RuntimeMonetaryReportService::buildAndPersistFromRuntime(
+        policy, supply, 0, path);
+    assert(persisted.succeeded() && persisted.report().serialize() == report.serialize());
+    std::filesystem::remove(path);
+    // Raw deltas alone cannot establish the missing prefix.
+    assert(!nodo::node::FinalizedSupplyAudit::auditDeltas(
+        policy, supply.finalizedDeltas()).passed());
+}
+
 } // namespace
 
 int main() {
     testServicePersistsReport();
     testServiceDoesNotPersistEmptyDeltas();
     testServiceReadbackMatchesWritten();
+    testReportUsesCheckpointSupplyAndRealRange();
     testServiceRejectsInvalidPolicy();
     return 0;
 }

@@ -62,7 +62,7 @@ const QuorumCertificate& FinalizedBlockRecord::quorumCertificate() const {
 bool FinalizedBlockRecord::matchesBlock(
     const core::Block& block
 ) const {
-    return m_blockIndex == block.index() &&
+    return !block.isSnapshotBase() && m_blockIndex == block.index() &&
            m_blockHash == block.hash() &&
            m_previousHash == block.previousHash() &&
            m_quorumCertificate.allVotesAtOrAfter(block.timestamp());
@@ -240,6 +240,19 @@ std::string BlockFinalizationRegistryResult::serialize() const {
 BlockFinalizationRegistry::BlockFinalizationRegistry()
     : m_recordsByHeight() {}
 
+void BlockFinalizationRegistry::resetFromSnapshot(std::uint64_t baseHeight) {
+    if (!baseHeight) {
+        throw std::invalid_argument("A snapshot requires a nonzero finality height.");
+    }
+    *this = BlockFinalizationRegistry{};
+    m_baseHeight = baseHeight;
+    m_highestHeight = baseHeight;
+}
+
+std::uint64_t BlockFinalizationRegistry::baseHeight() const {
+    return m_baseHeight;
+}
+
 void BlockFinalizationRegistry::attachBackingStore(
     std::shared_ptr<FinalizationBackingStore> backingStore,
     std::size_t maxCachedRecords) {
@@ -257,17 +270,25 @@ void BlockFinalizationRegistry::attachBackingStore(
 std::optional<BlockFinalizationRegistry>
 BlockFinalizationRegistry::openFromBackingStore(
     std::shared_ptr<FinalizationBackingStore> backingStore,
-    std::uint64_t tipHeight, std::size_t maxCachedRecords) {
-    if (!backingStore) {
+    std::uint64_t tipHeight, std::size_t maxCachedRecords, std::uint64_t baseHeight) {
+    if (!backingStore || tipHeight < baseHeight) {
         return std::nullopt;
     }
     BlockFinalizationRegistry registry;
-    registry.attachBackingStore(backingStore, maxCachedRecords);
+    if (baseHeight) {
+        registry.resetFromSnapshot(baseHeight);
+    }
+    const auto count = backingStore->storedFinalizationRecordCount();
+    const auto lowest = backingStore->lowestStoredFinalizationHeight();
     const auto highest = backingStore->highestStoredFinalizationHeight();
-    if (highest < tipHeight || backingStore->storedFinalizationRecordCount() != highest) {
+    if (count < tipHeight - baseHeight ||
+        (lowest && (*lowest <= baseHeight || *lowest - baseHeight != 1)) ||
+        (count && (highest <= baseHeight || highest - baseHeight != count)) ||
+        (!count && highest)) {
         return std::nullopt;
     }
-    if (tipHeight == 0) {
+    registry.attachBackingStore(backingStore, maxCachedRecords);
+    if (tipHeight == baseHeight) {
         return registry;
     }
     const auto tipRecord = backingStore->loadFinalizationRecord(tipHeight);
@@ -275,10 +296,14 @@ BlockFinalizationRegistry::openFromBackingStore(
         tipRecord->blockIndex() != tipHeight) {
         return std::nullopt;
     }
-    registry.m_firstHeight = 1;
+    registry.m_firstHeight = baseHeight + 1;
+    if (registry.m_firstHeight != tipHeight &&
+        !backingStore->hasFinalizationRecord(registry.m_firstHeight)) {
+        return std::nullopt;
+    }
     registry.m_highestHeight = tipHeight;
     registry.m_persistedHeight = tipHeight;
-    registry.m_recordCount = tipHeight;
+    registry.m_recordCount = tipHeight - baseHeight;
     registry.m_latestRecord =
         std::make_shared<const FinalizedBlockRecord>(*tipRecord);
     if (maxCachedRecords > 0) {
@@ -331,6 +356,13 @@ std::size_t BlockFinalizationRegistry::inMemoryRecordCount() const {
     return cachedRecordCount() + m_recordsByHeight.size();
 }
 
+bool BlockFinalizationRegistry::acceptsNewHeight(std::uint64_t height) const {
+    // A standalone registry may collect sparse historical proofs. An
+    // authenticated suffix must extend the finalized boundary consecutively.
+    return height > m_persistedHeight &&
+           (!m_baseHeight || (height > m_highestHeight && height - m_highestHeight == 1));
+}
+
 bool BlockFinalizationRegistry::canRegister(
     const FinalizedBlockRecord& record
 ) const {
@@ -342,7 +374,7 @@ bool BlockFinalizationRegistry::canRegister(
         findRecordForHeight(record.blockIndex());
 
     if (!existing.has_value()) {
-        return record.blockIndex() > m_persistedHeight;
+        return acceptsNewHeight(record.blockIndex());
     }
 
     return existing->blockHash() == record.blockHash();
@@ -381,10 +413,10 @@ BlockFinalizationRegistryResult BlockFinalizationRegistry::registerFinalizedBloc
         );
     }
 
-    if (record.blockIndex() <= m_persistedHeight) {
+    if (!acceptsNewHeight(record.blockIndex())) {
         return BlockFinalizationRegistryResult::rejected(
             BlockFinalizationRegistryStatus::INVALID_REGISTRY,
-            "Cannot register a missing height in the persisted finality prefix."
+            "Record does not extend the retained finality history."
         );
     }
     const auto latest = record.blockIndex() > m_highestHeight
@@ -513,7 +545,7 @@ void BlockFinalizationRegistry::visitRecords(
 
 bool BlockFinalizationRegistry::isValid() const {
     if (m_recordCount == 0) {
-        return m_highestHeight == 0 && m_firstHeight == 0 && m_recordsByHeight.empty();
+        return isTipValid() && m_firstHeight == 0 && m_recordsByHeight.empty();
     }
     if (m_firstHeight == 0 || m_firstHeight > m_highestHeight ||
         m_persistedHeight > m_highestHeight || !isTipValid()) {
@@ -529,9 +561,11 @@ bool BlockFinalizationRegistry::isValid() const {
 
 bool BlockFinalizationRegistry::isTipValid() const {
     if (m_recordCount == 0) {
-        return true;
+        return m_highestHeight == m_baseHeight && !m_latestRecord;
     }
-    if (!m_latestRecord) {
+    if (!m_latestRecord || m_firstHeight <= m_baseHeight ||
+        (m_baseHeight && (m_firstHeight - m_baseHeight != 1 ||
+                          m_highestHeight - m_baseHeight != m_recordCount))) {
         return false;
     }
     return m_highestHeight != 0 &&
@@ -679,14 +713,15 @@ BlockFinalizationResult BlockFinalizer::finalizeBlock(
         );
     }
 
-    if (!finalizationRegistry.isTipValid()) {
+    if (!finalizationRegistry.isTipValid() ||
+        finalizationRegistry.baseHeight() != blockchain.baseHeight()) {
         return BlockFinalizationResult::rejected(
             BlockFinalizationStatus::INVALID_FINALIZATION_REGISTRY,
             "Block finalization registry is invalid."
         );
     }
 
-    if (!block.isValid(false) || block.isGenesisBlock()) {
+    if (!block.isValid(false) || block.isGenesisBlock() || block.isSnapshotBase()) {
         return BlockFinalizationResult::rejected(
             BlockFinalizationStatus::INVALID_BLOCK,
             "Only valid non-genesis blocks can be finalized."
@@ -704,6 +739,15 @@ BlockFinalizationResult BlockFinalizer::finalizeBlock(
         return BlockFinalizationResult::rejected(
             BlockFinalizationStatus::APPEND_REJECTED,
             "Block cannot be appended to current blockchain tip."
+        );
+    }
+
+    if (blockchain.tipHeight() > blockchain.baseHeight() &&
+        !finalizationRegistry.isFinalizedBlock(
+            blockchain.tipHeight(), blockchain.latestBlock().hash())) {
+        return BlockFinalizationResult::rejected(
+            BlockFinalizationStatus::INVALID_FINALIZATION_REGISTRY,
+            "Missing finalization for the current parent block."
         );
     }
 
@@ -763,22 +807,21 @@ BlockFinalizationResult BlockFinalizer::finalizeBlock(
         );
     }
 
-    blockchain.addBlock(block);
-
+    // Stage the proof before publishing either half of a finalization.
+    auto staged = finalizationRegistry;
     const BlockFinalizationRegistryResult registration =
-        finalizationRegistry.registerFinalizedBlock(record);
-
-    if (registration.duplicate()) {
-        return BlockFinalizationResult::duplicate(
-            registration.record()
-        );
-    }
-
-    if (!registration.registered()) {
+        staged.registerFinalizedBlock(record);
+    if (!registration.success()) {
         return BlockFinalizationResult::rejected(
             BlockFinalizationStatus::REGISTRATION_FAILED,
             registration.reason()
         );
+    }
+
+    blockchain.addBlock(block);
+    finalizationRegistry = std::move(staged);
+    if (registration.duplicate()) {
+        return BlockFinalizationResult::duplicate(registration.record());
     }
 
     return BlockFinalizationResult::finalized(

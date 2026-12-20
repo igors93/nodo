@@ -65,7 +65,7 @@ block inclusion and execution.
 ## Storage and history
 
 The history command groups include `storage status|migrate`,
-`checkpoint status|list|show|verify|backfill|verify-bootstrap`,
+`checkpoint status|list|show|verify|backfill|verify-bootstrap|install|audit-suffix`,
 `pruning status|run` and `archive status|segments|enable|self-audit`.
 The separate `node prune` and `node pruning-status` commands use the older
 pruning interface. Check [storage and reload](../architecture/storage-and-reload.md)

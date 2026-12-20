@@ -29,6 +29,9 @@ public:
   virtual void truncateFinalizationRecordsAfterHeight(std::uint64_t height) = 0;
   virtual void clearFinalizationRecords() = 0;
   virtual std::uint64_t storedFinalizationRecordCount() const = 0;
+  virtual std::optional<std::uint64_t> lowestStoredFinalizationHeight() const {
+    return std::nullopt;
+  }
   virtual std::uint64_t highestStoredFinalizationHeight() const = 0;
 };
 

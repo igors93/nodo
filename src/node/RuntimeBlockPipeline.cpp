@@ -479,7 +479,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
     }
 
     constexpr std::uint64_t nextRound = 1;
-    const std::uint64_t nextHeight = block.index() + 1;
+    const std::uint64_t nextHeight = runtime.blockchain().nextHeight();
     if (!ValidatorSetSchedule::recordNext(
             block.index(), runtime.validatorRegistry(),
             runtime.mutableValidatorSetHistory())) {

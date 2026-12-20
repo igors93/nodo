@@ -1,3 +1,4 @@
+#include "node/AuthenticatedReplayBase.hpp"
 #include "node/RuntimeStateLoader.hpp"
 #include "config/GenesisDocumentCodec.hpp"
 #include "core/StateRootCalculator.hpp"
@@ -259,6 +260,10 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectoryWithMode(
     }
     const NodeRuntimeManifest manifest = pinned.manifest();
 
+    if (manifest.latestBlockHeight() == std::numeric_limits<std::uint64_t>::max()) {
+        return RuntimeStateLoadResult::rejected(RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+                                                "Manifest tip has no successor height.");
+    }
     if (manifest.protocolVersion() != genesisConfig.networkParameters().protocolVersion()) {
         return RuntimeStateLoadResult::rejected(RuntimeStateLoadStatus::MANIFEST_MISMATCH,
                                                 "Manifest protocol version mismatch.");
@@ -337,6 +342,7 @@ RuntimeStateLoader::HistoricalProjection RuntimeStateLoader::verifyHistorical(
         AtomicFile::readTextFile(directory.manifestPath()));
     const auto& params = config.networkParameters();
     if (!manifest.isValid() || manifest.genesisConfigId() != genesis ||
+        manifest.latestBlockHeight() == std::numeric_limits<std::uint64_t>::max() ||
         manifest.networkName() != params.networkName() || manifest.chainId() != params.chainId() ||
         manifest.protocolVersion() != params.protocolVersion() || tip.isZero() ||
         manifest.latestBlockHash() != tip) {
@@ -411,19 +417,22 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
         );
     }
 
+    const auto anchor = AuthenticatedReplayBase::load(directoryConfig, genesisConfig, manifest);
+    const auto anchorHeight = manifest.checkpointHeight();
+    const auto firstSetHeight = anchor
+        ? anchor->state().validatorSetHistory.firstRecordedHeight() : 1;
     std::shared_ptr<storage::PersistentChainStore> chainStore;
     try {
         chainStore = std::make_shared<storage::PersistentChainStore>(
             directoryConfig.chainStoreDirectoryPath(), false);
-        const auto storedGenesis = chainStore->loadBlockByHeight(0);
-        if (storedGenesis.has_value() &&
-            storedGenesis->hash() != genesisBuild.blockchain().genesisBlock().hash()) {
-            return RuntimeStateLoadResult::rejected(
-                RuntimeStateLoadStatus::RUNTIME_START_FAILED,
-                "Persistent history does not match the configured genesis."
-            );
+        const auto storedBase = chainStore->loadBlockByHeight(anchorHeight);
+        if (storedBase && anchor) {
+            anchor->requireMatch(genesisConfig, *storedBase);
+        } else if (storedBase && (!storedBase->isGenesisBlock() ||
+                   storedBase->hash() != genesisBuild.blockchain().genesisBlock().hash())) {
+            throw std::runtime_error("Persistent history does not match the configured genesis.");
         }
-        if (!storedGenesis.has_value()) {
+        if (!storedBase) {
             if (chainStore->storedBlockCount() != 0) {
                 return RuntimeStateLoadResult::rejected(
                     RuntimeStateLoadStatus::RUNTIME_START_FAILED,
@@ -462,22 +471,28 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
                       false, cacheConfig);
     }
 
+    // The trusted anchor is fixed for this directory. The tip cache may lag
+    // the manifest and must never move the start of any history index.
     const std::uint64_t baseHeight = persistedTip->height;
+    if (baseHeight < anchorHeight || baseHeight > targetHeight) {
+        return RuntimeStateLoadResult::rejected(RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+                                                "Cached state outside retained heights.");
+    }
     // The state cache can lag the manifest. Open a logical prefix for replay
     // and keep published rows intact even if a later artifact is unavailable.
     auto chainOpt = core::Blockchain::openFromBackingStore(
         chainStore, baseHeight, cacheConfig.maxCachedBlocks,
-        cacheConfig.maxCachedBlockHashes);
+        cacheConfig.maxCachedBlockHashes, anchorHeight);
     auto finalityOpt = consensus::BlockFinalizationRegistry::openFromBackingStore(
-        chainStore, baseHeight, cacheConfig.maxCachedFinalizationRecords);
+        chainStore, baseHeight, cacheConfig.maxCachedFinalizationRecords, anchorHeight);
     auto valSetOpt = core::ValidatorSetHistory::openFromBackingStore(
-        chainStore, baseHeight + 1, cacheConfig.maxCachedValidatorSets);
+        chainStore, baseHeight + 1, cacheConfig.maxCachedValidatorSets, firstSetHeight);
     auto prunerOpt = core::StatePruner::openFromBackingStore(
-        chainStore, baseHeight, 100, cacheConfig.maxCachedStateRoots);
-    const utils::Amount genesisSupply =
-        MonetaryFirewall::genesisSupply(genesisConfig);
+        chainStore, baseHeight, 100, cacheConfig.maxCachedStateRoots, anchorHeight);
+    const auto startingSupply = anchor ? anchor->state().execution.supply
+                                       : MonetaryFirewall::genesisSupply(genesisConfig);
     auto supplyOpt = RuntimeSupplyState::openFromBackingStore(
-        chainStore, genesisSupply, baseHeight, cacheConfig.maxCachedSupplyDeltas);
+        chainStore, startingSupply, baseHeight, cacheConfig.maxCachedSupplyDeltas, anchorHeight);
 
     if (!chainOpt.has_value() || !finalityOpt.has_value() ||
         !valSetOpt.has_value() || !prunerOpt.has_value() ||
@@ -498,7 +513,19 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
     // and deterministic next-validator-set projection.
     ProtocolReplayState baseState;
     try {
-        if (valSetOpt->setAt(1).encode() != genesisBuild.validatorRegistry().encode()) {
+        if (anchor) {
+            anchor->bind(genesisConfig, *chainOpt);
+            const auto& window = anchor->state().validatorSetHistory;
+            if (chainStore->loadStateRoot(anchorHeight) != anchor->state().stateRoot ||
+                chainStore->storedValidatorSetChangeCountThrough(anchorHeight + 1) !=
+                    window.totalChangeCount() ||
+                !window.forEachChange([&](auto height, const auto& registry) {
+                    const auto stored = chainStore->loadValidatorSetChange(height);
+                    return stored && stored->encode() == registry.encode();
+                })) {
+                throw std::runtime_error("History index differs from the pinned checkpoint.");
+            }
+        } else if (valSetOpt->setAt(1).encode() != genesisBuild.validatorRegistry().encode()) {
             return RuntimeStateLoadResult::rejected(
                 RuntimeStateLoadStatus::MANIFEST_MISMATCH,
                 "Initial validator set differs from the configured genesis.");
@@ -506,7 +533,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
         baseState = ProtocolStateTransition::authenticatePersistedTipState(
             genesisConfig, *persistedTip, chainOpt->latestBlock(), &*valSetOpt);
 
-        if (baseHeight >= 1) {
+        if (baseHeight > anchorHeight) {
             const auto tipFinality = finalityOpt->findRecordForHeight(baseHeight);
             if (!tipFinality.has_value() ||
                 !tipFinality->matchesBlock(chainOpt->latestBlock()) ||
@@ -568,7 +595,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
         baseState.execution.encoded, chainStore, cacheConfig);
 
     // The saved state must identify its own artifact, including during catch-up.
-    if (baseHeight >= 1) {
+    if (baseHeight > anchorHeight) {
         const std::filesystem::path tipBlockPath =
             FinalizedBlockStore::blockFilePath(directoryConfig, baseHeight);
         if (!std::filesystem::exists(tipBlockPath)) {
@@ -611,7 +638,9 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
             }
 
             std::optional<NodeRuntime> probeRuntime;
-            if (targetHeight == 1) {
+            if (anchor && targetHeight == anchorHeight + 1) {
+                probeRuntime = anchor->start(runtimeConfig);
+            } else if (targetHeight == 1) {
                 const auto started = NodeRuntimeFactory::startFromGenesis(runtimeConfig);
                 if (started.started()) {
                     probeRuntime = started.runtime();
@@ -628,12 +657,14 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
                         core::Blockchain probeChain;
                         probeChain.resetFromSnapshot(
                             targetHeight - 1, prevBlock->hash(),
-                            *prevBlock->stateRoot());
+                            *prevBlock->stateRoot(), prevBlock->timestamp());
+                        consensus::BlockFinalizationRegistry probeFinality;
+                        probeFinality.resetFromSnapshot(targetHeight - 1);
                         probeRuntime = NodeRuntime::openAuthenticatedFromStore(
                             runtimeConfig, std::move(probeChain),
-                            consensus::BlockFinalizationRegistry(),
+                            std::move(probeFinality),
                             runtime.validatorSetHistory(), core::StatePruner(),
-                            RuntimeSupplyState(prevState.execution.supply),
+                            RuntimeSupplyState(prevState.execution.supply, targetHeight - 1),
                             prevState.accounts, prevState.execution.validators,
                             prevState.execution.penaltyLedger,
                             prevState.execution.staking,
@@ -649,7 +680,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
             if (probeRuntime.has_value()) {
                 FinalizedArtifactValidationContext probeContext(
                     genesisConfig, *probeRuntime, cryptoContext, tipBlockPath,
-                    expectedQuorumVotingWeight(genesisConfig, probeRuntime->validatorRegistry()),
+                    expectedQuorumVotingWeight(genesisConfig, probeRuntime->validatorSetHistory().setAt(targetHeight)),
                     minimumFeeRawUnits(genesisConfig)
                 );
                 const ArtifactValidationResult validation =
@@ -707,7 +738,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
 
         FinalizedArtifactValidationContext validationContext(
             genesisConfig, runtime, cryptoContext, blockPath,
-            expectedQuorumVotingWeight(genesisConfig, runtime.validatorRegistry()),
+            expectedQuorumVotingWeight(genesisConfig, runtime.validatorSetHistory().setAt(height)),
             minFee
         );
 
@@ -804,7 +835,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
     chainStore->sync();
 
     const std::uint64_t nextConsensusHeight =
-        runtime.blockchain().latestBlock().index() + 1;
+        runtime.blockchain().nextHeight();
     if (runtime.consensusRoundManager().currentState().height() != nextConsensusHeight) {
         constexpr std::uint64_t nextRound = 1;
         const std::string proposer = consensus::ProposerSchedule::selectProposer(
@@ -864,7 +895,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
     const TransactionAdmissionContext admissionContext(
         tipAccountState, runtime.mempool(), runtime.stakingRegistry(),
         runtime.validatorRegistry(), runtime.governanceExecutor(),
-        runtime.blockchain().latestBlock().index() + 1,
+        runtime.blockchain().nextHeight(),
         runtime.blockchain().latestBlock().timestamp());
     const PersistentMempoolLoadResult mempoolLoad =
         PersistentMempoolStore::loadIntoMempool(
@@ -898,7 +929,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
             ProtocolStateTransition::buildPersistedTipState(runtime, lastArtifactFileHash));
     }
     return RuntimeStateLoadResult::loaded(
-        runtime, manifest, static_cast<std::size_t>(targetHeight),
+        runtime, manifest, static_cast<std::size_t>(targetHeight - anchorHeight),
         mempoolLoad.loadedTransactionCount(), {}, true, replayedDeltaCount);
 }
 
@@ -915,7 +946,11 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
         return RuntimeStateLoadResult::rejected(RuntimeStateLoadStatus::RUNTIME_START_FAILED, start.reason());
     }
 
-    NodeRuntime runtime = start.runtime();
+    if (projection && manifest.checkpointHeight() != 0) {
+        throw std::invalid_argument("Historical projection requires a complete genesis history.");
+    }
+    const auto anchor = AuthenticatedReplayBase::load(directoryConfig, genesisConfig, manifest);
+    NodeRuntime runtime = anchor ? anchor->start(runtimeConfig) : start.runtime();
 
     std::shared_ptr<storage::PersistentChainStore> chainStore;
     if (projection == nullptr) {
@@ -923,10 +958,13 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
             chainStore = std::make_shared<storage::PersistentChainStore>(
                 directoryConfig.chainStoreDirectoryPath(), false,
                 storage::PersistentChainStore::OpenMode::FULL_SCAN);
-            const auto storedGenesis = chainStore->loadBlockByHeight(0);
-            if ((storedGenesis && storedGenesis->hash() != runtime.blockchain().genesisBlock().hash()) ||
-                (!storedGenesis && chainStore->storedBlockCount() != 0)) {
-                throw std::runtime_error("Persistent history does not match the configured genesis.");
+            const auto storedBase = chainStore->loadBlockByHeight(runtime.blockchain().baseHeight());
+            if (storedBase && anchor) {
+                anchor->requireMatch(genesisConfig, *storedBase);
+            } else if ((storedBase && (!storedBase->isGenesisBlock() ||
+                        storedBase->hash() != runtime.blockchain().baseBlock().hash())) ||
+                       (!storedBase && chainStore->storedBlockCount() != 0)) {
+                throw std::runtime_error("Persistent history does not match the configured base.");
             }
             // The indices are independent. Other tables can have a pending
             // tail even if the first block write never completed.
@@ -967,7 +1005,7 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
     crypto::Hash256 lastArtifactFileHash;
 
     try {
-        replayState = ProtocolStateTransition::initialReplayState(genesisConfig);
+        replayState = anchor ? anchor->state() : ProtocolStateTransition::initialReplayState(genesisConfig);
         replayState.validatorSetHistory = runtime.validatorSetHistory();
     } catch (const std::exception& error) {
         return RuntimeStateLoadResult::rejected(
@@ -976,7 +1014,7 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
         );
     }
 
-    for (std::uint64_t height = 1; height <= manifest.latestBlockHeight(); ++height) {
+    for (auto height = runtime.blockchain().nextHeight(); height <= manifest.latestBlockHeight(); ++height) {
         const std::filesystem::path blockPath =
             FinalizedBlockStore::blockFilePath(directoryConfig, height);
 
@@ -1006,7 +1044,7 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
             runtime,
             cryptoContext,
             blockPath,
-            expectedQuorumVotingWeight(genesisConfig, runtime.validatorRegistry()),
+            expectedQuorumVotingWeight(genesisConfig, runtime.validatorSetHistory().setAt(height)),
             minimumFeeRawUnits(genesisConfig)
         );
 
@@ -1137,7 +1175,7 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
     }
 
     const std::uint64_t nextConsensusHeight =
-        runtime.blockchain().latestBlock().index() + 1;
+        runtime.blockchain().nextHeight();
     if (runtime.consensusRoundManager().currentState().height() != nextConsensusHeight) {
         constexpr std::uint64_t nextRound = 1;
         const std::string proposer = consensus::ProposerSchedule::selectProposer(
@@ -1231,7 +1269,7 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
     const TransactionAdmissionContext admissionContext(
         tipAccountState, runtime.mempool(), runtime.stakingRegistry(),
         runtime.validatorRegistry(), runtime.governanceExecutor(),
-        runtime.blockchain().latestBlock().index() + 1,
+        runtime.blockchain().nextHeight(),
         runtime.blockchain().latestBlock().timestamp()
     );
     const PersistentMempoolLoadResult mempoolLoad =

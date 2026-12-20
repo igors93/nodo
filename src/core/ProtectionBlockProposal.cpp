@@ -1,5 +1,6 @@
 #include "core/ProtectionBlockProposal.hpp"
 
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -56,11 +57,9 @@ bool ProtectionBlockProposal::isValidForBlockchain(
         return false;
     }
 
-    if (m_chainSizeBeforeProposal != blockchain.size()) {
-        return false;
-    }
-
-    if (m_block.index() != blockchain.size()) {
+    if (blockchain.tipHeight() == std::numeric_limits<std::uint64_t>::max() ||
+        m_chainSizeBeforeProposal != blockchain.nextHeight() ||
+        m_block.index() != m_chainSizeBeforeProposal) {
         return false;
     }
 
@@ -138,7 +137,7 @@ ProtectionBlockProposal ProtectionBlockBuilder::buildRewardBlockProposal(
         );
 
     const Block block(
-        blockchain.size(),
+        blockchain.nextHeight(),
         blockchain.latestBlock().hash(),
         ledgerResult.records(),
         timestamp
@@ -147,7 +146,7 @@ ProtectionBlockProposal ProtectionBlockBuilder::buildRewardBlockProposal(
     ProtectionBlockProposal proposal(
         block,
         ledgerResult,
-        blockchain.size(),
+        block.index(),
         blockchain.latestBlock().hash()
     );
 

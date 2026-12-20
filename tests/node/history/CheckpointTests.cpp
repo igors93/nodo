@@ -5,6 +5,8 @@
 #include "config/HistoryParameters.hpp"
 #include "crypto/KeyPair.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
+#include "node/AuthenticatedReplayBase.hpp"
+#include "node/NodeRuntime.hpp"
 #include "node/history/CheckpointService.hpp"
 #include "node/history/FinalizedStateCheckpoint.hpp"
 #include "node/history/FullProtocolStateSnapshot.hpp"
@@ -321,6 +323,45 @@ void testBackfillRecreatesIdenticalCheckpoints(const HistoryChainFixture &chain)
   }
 }
 
+void testBackfillFromPinnedCheckpoint(const HistoryChainFixture &chain) {
+  HistoryChainFixture target("checkpoint-backfill-pinned");
+  const auto genesis = HistoryChainFixture::genesis();
+  const auto &network = genesis.networkParameters();
+  const p2p::PeerInfo peer(HistoryChainFixture::peerId(), "127.0.0.1:9911",
+                           network.protocolVersion(), 0, HistoryChainFixture::kBaseTimestamp);
+  const NodeRuntimeConfig config(genesis, peer, network.maxPeerCount());
+  const auto checkpoint = load(chain, 8);
+  const HistoryStore source(chain.directory());
+  const HistoryStore local(target.directory());
+  const auto bytes = source.loadSnapshotBytes(8, parameters().maxSnapshotBytes()).value();
+  AuthenticatedReplayBase::install(
+      target.directory(), config, {8, checkpoint.checkpointId()}, checkpoint, bytes,
+      checkpoint.fields().blockTimestamp + 1);
+
+  const auto empty = CheckpointService::backfill(target.directory(), genesis);
+  require(empty.success && empty.replayedHeight == 8 && empty.createdCheckpoints == 0,
+          "the pin alone must require no historical block files: " + empty.reason);
+  target.produce(8);
+  const auto missing = CheckpointService::backfill(target.directory(), genesis);
+  require(!missing.success && missing.replayedHeight == 16 &&
+              missing.reason.find("archive commitment") != std::string::npos &&
+              !local.loadCheckpoint(16),
+          "a suffix cannot reconstruct the archive index before its base: " + missing.reason);
+
+  for (std::uint64_t index = 0; index < checkpoint.fields().archiveSealedSegmentCount; ++index) {
+    require(local.saveSegmentCommitment(source.loadSegmentCommitment(index).value()).stored(),
+            "failed to supply the pinned archive prefix");
+  }
+  const auto backfill = CheckpointService::backfill(target.directory(), genesis);
+  require(backfill.success && backfill.replayedHeight == 16 &&
+              backfill.createdCheckpoints == 1 &&
+              load(target, 16).fields().previousCheckpointId == checkpoint.checkpointId(),
+          "backfill must link the first local checkpoint to the pin: " + backfill.reason);
+  requireStatus(CheckpointService::verifyStored(target.directory(), genesis, 16),
+                CheckpointVerificationStatus::ACCEPTED,
+                "checkpoint verification must follow the locally pinned predecessor");
+}
+
 } // namespace
 
 int main() {
@@ -335,6 +376,7 @@ int main() {
     testStoredCheckpointsVerify(chain);
     testStoredCheckpointRequiresLocalCommitments(chain);
     testBackfillRecreatesIdenticalCheckpoints(chain);
+    testBackfillFromPinnedCheckpoint(chain);
     testStoreConflictsAreKept(chain);
 
     // Checkpoint creation must never disturb the replay-based reload.

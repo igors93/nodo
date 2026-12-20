@@ -34,7 +34,8 @@ public:
       std::shared_ptr<StateRootBackingStore> backingStore,
       std::uint64_t tipHeight,
       std::size_t keepRecentStatesCount = 100,
-      std::size_t maxHistoricalCache = DEFAULT_HISTORICAL_CACHE_CAPACITY);
+      std::size_t maxHistoricalCache = DEFAULT_HISTORICAL_CACHE_CAPACITY,
+      std::uint64_t baseHeight = 0);
   void flushToBackingStore();
 
   bool isDiskBacked() const;

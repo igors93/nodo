@@ -1286,8 +1286,9 @@ void ValidatorSetHistory::attachBackingStore(
 
 std::optional<ValidatorSetHistory> ValidatorSetHistory::openFromBackingStore(
     std::shared_ptr<ValidatorSetBackingStore> backingStore,
-    std::uint64_t highestHeight, std::size_t maxCachedSets) {
-  if (!backingStore || highestHeight == 0) {
+    std::uint64_t highestHeight, std::size_t maxCachedSets,
+    std::uint64_t firstSetHeight) {
+  if (!backingStore || !firstSetHeight || highestHeight < firstSetHeight) {
     return std::nullopt;
   }
   const std::uint64_t storedChanges = backingStore->storedValidatorSetChangeCount();
@@ -1295,8 +1296,8 @@ std::optional<ValidatorSetHistory> ValidatorSetHistory::openFromBackingStore(
     return std::nullopt;
   }
   const std::optional<std::uint64_t> firstChange =
-      backingStore->findFloorValidatorSetChangeHeight(1);
-  if (!firstChange.has_value() || *firstChange != 1) {
+      backingStore->findNextValidatorSetChangeHeight(0);
+  if (firstChange != firstSetHeight) {
     return std::nullopt;
   }
   // A newer activation can already be durable when an older tip state is
@@ -1304,9 +1305,9 @@ std::optional<ValidatorSetHistory> ValidatorSetHistory::openFromBackingStore(
   const auto latestChange =
       backingStore->findFloorValidatorSetChangeHeight(highestHeight);
   const auto count = backingStore->storedValidatorSetChangeCountThrough(highestHeight);
-  if (!latestChange || *latestChange == 0 || *latestChange > highestHeight ||
-      !count || count > storedChanges || count > *latestChange ||
-      (count == 1) != (*latestChange == 1)) {
+  if (!latestChange || *latestChange < firstSetHeight || *latestChange > highestHeight ||
+      !count || count > storedChanges || count > *latestChange - firstSetHeight + 1 ||
+      (count == 1) != (*latestChange == firstSetHeight)) {
     return std::nullopt;
   }
 
@@ -1327,9 +1328,11 @@ std::optional<ValidatorSetHistory> ValidatorSetHistory::openFromBackingStore(
   }
 
   ValidatorSetHistory history;
-  history.m_firstHeight = 1;
+  history.m_firstHeight = firstSetHeight;
   history.m_highestHeight = highestHeight;
-  history.m_changeOffsetGcd = offsetGcd.value_or(*latestChange - 1);
+  // The retained first set can be a mid-epoch seed. Only subsequent
+  // activations are constrained to absolute epoch boundaries.
+  history.m_changeOffsetGcd = offsetGcd.value_or(count == 1 ? 0 : *latestChange - 1);
   history.m_completeOffsetGcd = offsetGcd.has_value() || count <= 2;
   history.m_changeCount = count;
   history.m_latestChangeHeight = *latestChange;

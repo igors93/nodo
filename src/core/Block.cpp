@@ -73,9 +73,9 @@ Block::Block(std::uint64_t index, BlockParent parent,
 }
 
 Block::Block(SnapshotBaseTag, std::uint64_t height, const crypto::Hash256 &hash,
-             const crypto::Hash256 &stateRoot)
+             const crypto::Hash256 &stateRoot, std::int64_t timestamp)
     : m_index(height), m_parent(BlockParent::snapshotBase()), m_hash(hash),
-      m_recordsRoot(), m_records(), m_timestamp(1), m_stateRoot(stateRoot),
+      m_recordsRoot(), m_records(), m_timestamp(timestamp), m_stateRoot(stateRoot),
       m_receiptsRoot(std::nullopt) {}
 
 Block Block::createGenesisBlock(std::vector<LedgerRecord> records,
@@ -87,8 +87,12 @@ Block Block::createGenesisBlock(std::vector<LedgerRecord> records,
 
 Block Block::createSnapshotBase(std::uint64_t height,
                                 const crypto::Hash256 &hash,
-                                const crypto::Hash256 &stateRoot) {
-  return Block(SnapshotBaseTag{}, height, hash, stateRoot);
+                                const crypto::Hash256 &stateRoot,
+                                std::int64_t timestamp) {
+  if (height == 0 || hash.isZero() || stateRoot.isZero() || timestamp <= 0) {
+    throw std::invalid_argument("Invalid snapshot anchor.");
+  }
+  return Block(SnapshotBaseTag{}, height, hash, stateRoot, timestamp);
 }
 
 std::uint64_t Block::index() const { return m_index; }

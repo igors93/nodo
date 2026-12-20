@@ -11,6 +11,10 @@ namespace nodo::economics {
 
 ProtectionEconomicsState ProtectionEconomicsRebuilder::rebuildFromBlockchain(
     const core::Blockchain &blockchain) {
+  if (blockchain.hasSnapshotBase()) {
+    throw std::logic_error(
+        "Rebuilding the protection economy requires history from genesis.");
+  }
   if (!blockchain.isValid(false)) {
     throw std::invalid_argument(
         "Cannot rebuild protection economy from invalid blockchain.");
@@ -41,7 +45,7 @@ ProtectionEconomicsState ProtectionEconomicsRebuilder::rebuildFromBlocks(
   ProtectionEconomicsState state;
 
   for (const auto &block : blocks) {
-    if (!block.isValid(false)) {
+    if (block.isSnapshotBase() || !block.isValid(false)) {
       throw std::invalid_argument(
           "Cannot rebuild protection economy from invalid block.");
     }

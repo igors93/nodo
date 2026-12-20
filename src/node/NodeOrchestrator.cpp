@@ -1,5 +1,6 @@
 #include "utils/Logger.hpp"
 #include "node/NodeOrchestrator.hpp"
+#include "node/consensus/ConsensusHeight.hpp"
 
 #include "utils/JsonText.hpp"
 
@@ -119,6 +120,29 @@ crypto::Hash256 committedTipStateRoot(const NodeRuntime &runtime) {
     }
   }
   throw std::logic_error("Local tip has no committed state root.");
+}
+
+// A block-sync checkpoint commits to a finalized tip. A block observed ahead
+// of finality cannot become the resume point just because it is in memory.
+PersistentSyncCheckpoint syncCheckpointFor(const NodeRuntime &runtime,
+                                            const PersistentSyncCheckpointStore &store,
+                                            std::int64_t now) {
+  const auto status = ChainStatusMessage::fromRuntime(runtime);
+  if (!status.isValid() || status.latestHeight() != status.finalizedHeight()) {
+    throw std::logic_error("Block sync requires a finalized canonical tip.");
+  }
+  const auto root = committedTipStateRoot(runtime);
+  const auto stored = store.read();
+  if (stored.loaded() &&
+      stored.checkpoint().finalizedHeight() == status.finalizedHeight() &&
+      stored.checkpoint().finalizedBlockHash() == status.finalizedBlockHash() &&
+      stored.checkpoint().finalizedStateRoot() == root) {
+    return stored.checkpoint();
+  }
+  return PersistentSyncCheckpoint(
+      PersistentSyncCheckpoint::SCHEMA_VERSION, status.finalizedHeight(),
+      status.finalizedBlockHash(), root, PersistentSyncStatus::IDLE,
+      runtime.config().localPeer().peerId(), now);
 }
 
 using utils::jsonString;
@@ -564,10 +588,15 @@ void NodeOrchestrator::tick(std::int64_t now) {
           continue;
         }
 
+        const auto finalized = m_runtime->finalizationRegistry().highestFinalizedHeight();
+        if (decision.fromHeight() > finalized) {
+          continue;
+        }
+        const auto count = std::min(decision.maxItems(), finalized - decision.fromHeight() + 1);
         const PersistentBlockSyncBatch batch = buildSyncResponseBatch(
             m_runtime->blockchain(), m_config.dataDirectory(),
             m_config.localPeer().peerId(), decision.fromHeight(),
-            decision.maxItems(), now);
+            count, now);
         if (!batch.isValid()) {
           m_syncHealth.recordServeFailure(
               "BLOCK_SYNC_REQUEST produced an invalid response batch.", now);
@@ -621,30 +650,20 @@ void NodeOrchestrator::tick(std::int64_t now) {
         m_validatedInbox.drain(p2p::NetworkMessageType::BLOCK_SYNC_RESPONSE);
 
     PersistentSyncCheckpointStore cpStore(m_config.dataDirectory().rootPath());
-    const PersistentSyncCheckpointReadResult readCp = cpStore.read();
-    const core::Block &localTip = m_runtime->blockchain().latestBlock();
-    const bool checkpointMatchesRuntime =
-        readCp.loaded() &&
-        readCp.checkpoint().finalizedHeight() == localTip.index() &&
-        readCp.checkpoint().finalizedBlockHash() == localTip.hash();
-    PersistentSyncCheckpoint currentCheckpoint =
-        checkpointMatchesRuntime
-            ? readCp.checkpoint()
-            : PersistentSyncCheckpoint(PersistentSyncCheckpoint::SCHEMA_VERSION,
-                                       localTip.index(), localTip.hash(),
-                                       committedTipStateRoot(*m_runtime),
-                                       PersistentSyncStatus::IDLE,
-                                       m_config.localPeer().peerId(), now);
+    std::optional<PersistentSyncCheckpoint> currentCheckpoint;
 
     for (const auto &envelope : syncResponses) {
       try {
+        if (!currentCheckpoint) {
+          currentCheckpoint = syncCheckpointFor(*m_runtime, cpStore, now);
+        }
         const PersistentBlockSyncBatch batch =
             PersistentBlockStateSyncCodec::decodeBlockSyncBatch(
                 payloadBytes(envelope.payload()));
 
         const SyncBatchDecision decision =
             SyncRecoveryPolicy::evaluateResponseBatch(
-                batch, envelope.senderNodeId(), currentCheckpoint,
+                batch, envelope.senderNodeId(), *currentCheckpoint,
                 m_runtime->blockchain());
 
         if (decision.stale()) {
@@ -664,7 +683,7 @@ void NodeOrchestrator::tick(std::int64_t now) {
         // before the in-memory runtime is mutated. No separate save needed.
         const PersistentSyncApplyResult applyResult =
             PersistentBlockStateSyncApplier::importFinalizedBatch(
-                currentCheckpoint, batch, *m_runtime, m_config.dataDirectory(),
+                *currentCheckpoint, batch, *m_runtime, m_config.dataDirectory(),
                 &cpStore, now, &m_evidencePool, m_slashingEvidenceStore.get());
 
         if (applyResult.applied()) {
@@ -672,7 +691,7 @@ void NodeOrchestrator::tick(std::int64_t now) {
           m_syncHealth.recordSuccess(now);
           utils::log(utils::LogLevel::DEBUG, "NodeOrchestrator") << "NodeOrchestrator BLOCK_SYNC_RESPONSE imported "
                        "blocks up to height "
-                    << currentCheckpoint.finalizedHeight() << " from peer "
+                    << currentCheckpoint->finalizedHeight() << " from peer "
                     << batch.sourcePeerId() << std::endl;
         } else if (applyResult.stale()) {
           // The tip advanced past this batch between request and response
@@ -826,18 +845,11 @@ void NodeOrchestrator::triggerSyncIfBehind(
   PersistentSyncCheckpointStore store(m_config.dataDirectory().rootPath());
 
   PersistentSyncCheckpoint checkpoint;
-  const PersistentSyncCheckpointReadResult readResult = store.read();
-  const auto &chain = m_runtime->blockchain();
-  const core::Block &tip = chain.latestBlock();
-  if (readResult.loaded() &&
-      readResult.checkpoint().finalizedHeight() == tip.index() &&
-      readResult.checkpoint().finalizedBlockHash() == tip.hash()) {
-    checkpoint = readResult.checkpoint();
-  } else {
-    checkpoint = PersistentSyncCheckpoint(
-        PersistentSyncCheckpoint::SCHEMA_VERSION, tip.index(), tip.hash(),
-        committedTipStateRoot(*m_runtime), PersistentSyncStatus::IDLE,
-        m_config.localPeer().peerId(), now);
+  try {
+    checkpoint = syncCheckpointFor(*m_runtime, store, now);
+  } catch (const std::exception &error) {
+    m_syncHealth.recordRequestFailure(error.what(), now);
+    return;
   }
 
   const PersistentSyncPlan plan =
@@ -1181,15 +1193,18 @@ bool NodeOrchestrator::startConsensus() {
       m_runtime->consensusRoundManager().currentState();
 
   if (recoveryState.height() < currentState.height()) {
-    if (!m_runtime->finalizationRegistry().hasFinalizedHeight(
-            recoveryState.height()) ||
+    const auto &chain = m_runtime->blockchain();
+    const bool coveredByCheckpoint =
+        chain.replayBase() && recoveryState.height() <= chain.baseHeight();
+    if ((!coveredByCheckpoint &&
+         !m_runtime->finalizationRegistry().hasFinalizedHeight(recoveryState.height())) ||
         !consensus::ConsensusRecoveryStore::save(recoveryPath, currentState)) {
       return false;
     }
     recoveryState = currentState;
   }
 
-  if (recoveryState.height() != currentState.height() ||
+  if (!consensus::isActiveConsensusHeight(*m_runtime, recoveryState.height()) ||
       recoveryState.round() != currentState.round() ||
       recoveryState.proposerAddress() != currentState.proposerAddress() ||
       recoveryState.roundStartedAt() != currentState.roundStartedAt() ||
@@ -1229,7 +1244,9 @@ bool NodeOrchestrator::startConsensus() {
 
     const std::optional<core::Block> blockOpt =
         m_runtime->blockchain().blockByHeight(rec.blockIndex());
-    if (!blockOpt.has_value())
+    if (!blockOpt || !rec.matchesBlock(*blockOpt) ||
+        !m_runtime->finalizationRegistry().isFinalizedBlock(
+            rec.blockIndex(), rec.blockHash()))
       return;
 
     const core::Block &block = *blockOpt;
@@ -1349,7 +1366,8 @@ void NodeOrchestrator::setLocalNodeIdentity(crypto::KeyPair nodeIdentityKey) {
 std::optional<core::Block> NodeOrchestrator::produceBlock(std::uint64_t height,
                                                           std::uint64_t round,
                                                           std::int64_t now) {
-  if (!m_runtime->validatorSetHistory().hasSet(height))
+  if (!m_runtime || !consensus::isActiveConsensusHeight(*m_runtime, height) ||
+      !m_runtime->validatorSetHistory().hasSet(height))
     return std::nullopt;
   const auto &validators = m_runtime->validatorSetHistory().setAt(height);
   if (validators.totalConsensusWeight() == 0)
@@ -1393,31 +1411,8 @@ std::optional<core::Block> NodeOrchestrator::produceBlock(std::uint64_t height,
 }
 
 ChainStatusMessage NodeOrchestrator::currentChainStatus() const {
-  if (!m_runtime) {
-    return ChainStatusMessage{};
-  }
-
-  const auto &chain = m_runtime->blockchain();
-  const std::uint64_t height = chain.empty() ? 0 : chain.latestBlock().index();
-  if (chain.empty()) {
-    return ChainStatusMessage{};
-  }
-  const crypto::Hash256 &latestHash = chain.latestBlock().hash();
-
-  const auto &finReg = m_runtime->finalizationRegistry();
-  const std::uint64_t finalizedHeight = finReg.highestFinalizedHeight();
-  const auto finalizedRecord = finReg.findRecordForHeight(finalizedHeight);
-  const crypto::Hash256 finalizedHash =
-      finalizedRecord.has_value() ? finalizedRecord->blockHash() : latestHash;
-
-  const std::string chainId =
-      m_config.genesisConfig().networkParameters().chainId();
-  const std::string networkName =
-      m_config.genesisConfig().networkParameters().networkName();
-
-  return ChainStatusMessage(networkName, chainId,
-                            m_config.localPeer().protocolVersion(), height,
-                            latestHash, finalizedHeight, finalizedHash);
+  return m_runtime ? ChainStatusMessage::fromRuntime(*m_runtime)
+                   : ChainStatusMessage{};
 }
 
 std::optional<p2p::PeerMetadata>

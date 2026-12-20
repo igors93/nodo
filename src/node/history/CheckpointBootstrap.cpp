@@ -174,13 +174,19 @@ CheckpointBootstrapResult CheckpointBootstrapVerifier::verify(
   }
   const std::int64_t minimumFee = static_cast<std::int64_t>(rawMinimumFee);
 
-  std::uint64_t expectedHeight = fields.height + 1;
+  std::uint64_t parentHeight = fields.height;
+  std::int64_t parentTimestamp = fields.blockTimestamp;
   crypto::Hash256 parentHash = fields.blockHash;
   CheckpointBootstrapResult result;
   for (const BootstrapFinalizedBlock &item : laterBlocks) {
+    if (parentHeight == std::numeric_limits<std::uint64_t>::max()) {
+      return rejected(Status::BLOCK_MISMATCH, "checkpoint suffix exceeds the height range");
+    }
+    const auto expectedHeight = parentHeight + 1;
     const core::Block &block = item.block;
     const std::string where = " at height " + std::to_string(expectedHeight);
-    if (block.index() != expectedHeight ||
+    if (block.index() != expectedHeight || block.timestamp() <= parentTimestamp ||
+        block.isSnapshotBase() ||
         !block.parent().references(parentHash) ||
         !block.isValid(true)) {
       return rejected(Status::BLOCK_MISMATCH,
@@ -203,19 +209,21 @@ CheckpointBootstrapResult CheckpointBootstrapVerifier::verify(
                       std::string("block replay failed") + where + ": " +
                           error.what());
     }
-    if (replay.stateRoot != block.stateRoot()) {
+    if (replay.stateRoot != block.stateRoot() ||
+        replay.receiptsRoot != block.receiptsRoot()) {
       return rejected(Status::STATE_MISMATCH,
-                      "replayed state does not match the header state root" +
+                      "replayed state or receipts do not match header commitments" +
                           where);
     }
     parentHash = block.hash();
-    ++expectedHeight;
+    parentHeight = expectedHeight;
+    parentTimestamp = block.timestamp();
     ++result.replayedBlocks;
   }
 
   result.verified = true;
   result.status = Status::ACCEPTED;
-  result.verifiedHeight = expectedHeight - 1;
+  result.verifiedHeight = parentHeight;
   result.verifiedBlockHash = parentHash;
   result.verifiedStateRoot = replay.stateRoot;
   result.state = std::move(replay);

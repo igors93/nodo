@@ -6,6 +6,9 @@
 #include "archive/ArchiveSegment.hpp"
 #include "config/HistoryParameters.hpp"
 #include "crypto/KeyPair.hpp"
+#include "node/AuthenticatedReplayBase.hpp"
+#include "node/ChainAuditor.hpp"
+#include "node/RuntimeStateLoader.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/NodeDataDirectory.hpp"
@@ -20,6 +23,7 @@
 #include "utils/JsonText.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -144,6 +148,26 @@ CommandLineResult checkpointStatus(const CommandLineOptions &options,
   return CommandLineResult::success(out.str());
 }
 
+std::vector<std::uint64_t> checkpointHeights(const DirectoryContext &context) {
+  auto heights = node::HistoryStore(context.directory).checkpointHeights();
+  const auto pin = context.manifest.checkpointHeight();
+  if (pin) {
+    const auto at = std::lower_bound(heights.begin(), heights.end(), pin);
+    if (at == heights.end() || *at != pin) {
+      heights.insert(at, pin);
+    }
+  }
+  return heights;
+}
+
+node::HistoryStore checkpointStore(const DirectoryContext &context, std::uint64_t height) {
+  if (height && height == context.manifest.checkpointHeight()) {
+    return node::HistoryStore(node::NodeDataDirectoryConfig(
+        context.directory.checkpointDirectoryPath(context.manifest.checkpointId())));
+  }
+  return node::HistoryStore(context.directory);
+}
+
 CommandLineResult checkpointList(const CommandLineOptions &options,
                                  const DirectoryContext &context) {
   const node::HistoryStore store(context.directory);
@@ -153,18 +177,19 @@ CommandLineResult checkpointList(const CommandLineOptions &options,
     out << "{\"checkpoints\":[";
   }
   bool first = true;
-  for (const std::uint64_t height : store.checkpointHeights()) {
+  for (const auto height : checkpointHeights(context)) {
     std::string id = "CORRUPT";
     std::string stateRoot;
     try {
-      if (const auto checkpoint = store.loadCheckpoint(height)) {
+      if (const auto checkpoint = checkpointStore(context, height).loadCheckpoint(height)) {
         id = checkpoint->checkpointId().toHex();
         stateRoot = checkpoint->fields().stateRoot.toHex();
       }
     } catch (const std::exception &) {
     }
-    const bool hasSnapshot =
-        std::find(snapshots.begin(), snapshots.end(), height) != snapshots.end();
+    const bool hasSnapshot = height == context.manifest.checkpointHeight()
+        ? std::filesystem::is_regular_file(checkpointStore(context, height).snapshotPath(height))
+        : std::find(snapshots.begin(), snapshots.end(), height) != snapshots.end();
     if (options.outputJson) {
       out << (first ? "" : ",") << "{\"height\":" << height
           << ",\"checkpointId\":" << jsonString(id)
@@ -186,16 +211,15 @@ CommandLineResult checkpointList(const CommandLineOptions &options,
 
 CommandLineResult checkpointShow(const CommandLineOptions &options,
                                  const DirectoryContext &context) {
-  const node::HistoryStore store(context.directory);
   std::uint64_t height = options.height;
   if (!options.heightProvided) {
-    const std::vector<std::uint64_t> heights = store.checkpointHeights();
+    const auto heights = checkpointHeights(context);
     if (heights.empty()) {
       return failure("No checkpoints yet.");
     }
     height = heights.back();
   }
-  const auto checkpoint = store.loadCheckpoint(height);
+  const auto checkpoint = checkpointStore(context, height).loadCheckpoint(height);
   if (!checkpoint) {
     return failure("No checkpoint at height " + std::to_string(height) + ".");
   }
@@ -204,8 +228,7 @@ CommandLineResult checkpointShow(const CommandLineOptions &options,
 
 CommandLineResult checkpointVerify(const CommandLineOptions &options,
                                    const DirectoryContext &context) {
-  const node::HistoryStore store(context.directory);
-  std::vector<std::uint64_t> heights = store.checkpointHeights();
+  auto heights = checkpointHeights(context);
   if (options.heightProvided) {
     heights = {options.height};
   }
@@ -215,6 +238,15 @@ CommandLineResult checkpointVerify(const CommandLineOptions &options,
   std::ostringstream out;
   bool allAccepted = true;
   for (const std::uint64_t height : heights) {
+    if (height && height == context.manifest.checkpointHeight()) {
+      try {
+        node::AuthenticatedReplayBase::load(context.directory, context.genesis, context.manifest);
+        out << "Verified pinned checkpoint at height " << height << "\n";
+      } catch (const std::exception &error) {
+        return failure(error.what());
+      }
+      continue;
+    }
     const node::CheckpointVerificationResult result =
         node::CheckpointService::verifyStored(context.directory, context.genesis,
                                               height);
@@ -280,7 +312,9 @@ CommandLineResult checkpointVerifyBootstrap(const CommandLineOptions &options) {
                      "snapshot.");
     }
     std::vector<node::BootstrapFinalizedBlock> later;
-    for (std::uint64_t height = anchor->height + 1;; ++height) {
+    for (auto height = anchor->height;
+         height < std::numeric_limits<std::uint64_t>::max();) {
+      ++height;
       const std::filesystem::path path =
           node::FinalizedBlockStore::blockFilePath(source, height);
       std::error_code ec;
@@ -572,6 +606,38 @@ CommandLineInterface::executeHistoryCommand(const CommandLineOptions &options) {
   const std::optional<DirectoryContext> context = openDirectory(options, error);
   if (!context) {
     return failure(error);
+  }
+  if (command == "checkpoint install" || command == "checkpoint audit-suffix") {
+    const auto &network = context->genesis.networkParameters();
+    const p2p::PeerInfo peer(options.peerId, options.endpoint,
+                             network.protocolVersion(), 0, options.timestamp);
+    if (command == "checkpoint audit-suffix") {
+      const auto loaded = node::RuntimeStateLoader::loadFromDataDirectory(
+          context->directory, context->genesis, peer, true);
+      const auto audit = node::ChainAuditor::auditCheckpointSuffix(loaded);
+      return audit.passed() ? CommandLineResult::success(audit.toHumanReadableString())
+                            : failure(audit.reason());
+    }
+    const auto anchor = node::TrustedCheckpointAnchor::parse(options.trustedCheckpoint);
+    if (!anchor || options.sourceDataDirectory.empty()) {
+      return failure("Installation requires --source-dir and an independently trusted "
+                     "--trusted-checkpoint HEIGHT:CHECKPOINT_ID.");
+    }
+    try {
+      const node::HistoryStore source(node::NodeDataDirectoryConfig(options.sourceDataDirectory));
+      const auto checkpoint = source.loadCheckpoint(anchor->height);
+      const auto bytes = source.loadSnapshotBytes(anchor->height, context->parameters.maxSnapshotBytes());
+      if (!checkpoint || !bytes) {
+        return failure("Source is missing the selected checkpoint or snapshot.");
+      }
+      const node::NodeRuntimeConfig config(context->genesis, peer, network.maxPeerCount());
+      const auto runtime = node::AuthenticatedReplayBase::install(
+          context->directory, config, *anchor, *checkpoint, *bytes, options.timestamp);
+      return CommandLineResult::success("Installed authenticated checkpoint at height " +
+          std::to_string(runtime.blockchain().baseHeight()) + "\n");
+    } catch (const std::exception &error) {
+      return failure(error.what());
+    }
   }
   if (command == "checkpoint status") {
     return checkpointStatus(options, *context);

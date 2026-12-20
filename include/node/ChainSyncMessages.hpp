@@ -10,9 +10,12 @@
 
 namespace nodo::node {
 
+class NodeRuntime;
+
 class ChainStatusMessage {
 public:
   ChainStatusMessage();
+  static ChainStatusMessage fromRuntime(const NodeRuntime &runtime);
 
   ChainStatusMessage(std::string networkId, std::string chainId,
                      std::string protocolVersion, std::uint64_t latestHeight,

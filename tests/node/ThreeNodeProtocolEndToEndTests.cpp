@@ -319,11 +319,11 @@ buildSyncBatch(const TestNode &source,
           "The lagging node must request the first finalized height.");
   require(std::find(request.locator().knownAncestorHashes().begin(),
                     request.locator().knownAncestorHashes().end(),
-                    source.runtime.blockchain().blocks().front().hash()) !=
+                    source.runtime.blockchain().genesisBlock().hash()) !=
               request.locator().knownAncestorHashes().end(),
           "Sync request is not anchored to the shared genesis block.");
 
-  const core::Block &block = source.runtime.blockchain().blocks().at(1);
+  const auto block = source.runtime.blockchain().blockByHeight(1).value();
   const node::FinalizedBlockArtifact artifact =
       node::FinalizedBlockArtifactCodec::readBlockArtifactFile(
           node::FinalizedBlockStore::blockFilePath(source.directory,

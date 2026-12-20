@@ -144,6 +144,115 @@ void testSupplyAndRoots(const Store &store) {
   require(rejected, "A known contiguous prefix cannot silently lose a root");
 }
 
+void testCheckpointWindows(const std::filesystem::path &folder,
+                           const core::ValidatorRegistry &initial,
+                           const std::string &address) {
+  // The accountability window starts mid-epoch and spans the checkpoint.
+  // The next real epoch starts at height 45, regardless of where we opened.
+  constexpr std::uint64_t firstSet = 38, base = 42, tip = 46;
+  const auto path = folder / "checkpoint-store";
+  const auto amount = utils::Amount::fromRawUnits(111);
+  auto delta = [&](std::uint64_t h) {
+    return economics::SupplyDelta::noOp(h, crypto::sha256(std::to_string(h)), 1, amount);
+  };
+  auto next = initial;
+  require(next.updateStake(address, 2'000'000, kTime + 10).success(),
+          "Expected a validator change at the next epoch");
+  {
+    auto store = std::make_shared<storage::PersistentChainStore>(path, false);
+    core::ValidatorSetHistory sets;
+    sets.attachBackingStore(store, 1);
+    for (auto h = firstSet; h <= tip + 1; ++h) {
+      require(sets.recordSet(h, h < 45 ? initial : next),
+              "Failed to record the retained validator window");
+    }
+    sets.flushToBackingStore();
+    node::RuntimeSupplyState supply(amount, base);
+    supply.attachBackingStore(store, 0);
+    core::StatePruner roots(1);
+    roots.attachBackingStore(store, 0);
+    roots.recordStateRoot(base, delta(base).blockHash());
+    bool rejected = false;
+    try {
+      supply.applyFinalizedDelta(delta(base + 2));
+    } catch (const std::invalid_argument &) {
+      rejected = true;
+    }
+    require(rejected && !supply.finalizedDeltaCount(),
+            "The first post-checkpoint delta cannot skip the immediate successor");
+    for (auto h = base + 1; h <= tip; ++h) {
+      supply.applyFinalizedDelta(delta(h));
+      roots.recordStateRoot(h, delta(h).blockHash());
+    }
+    roots.flushToBackingStore();
+    supply.flushToBackingStore();
+    store->sync();
+  }
+  auto store = std::make_shared<storage::PersistentChainStore>(path, false);
+  auto prefix = core::ValidatorSetHistory::openFromBackingStore(store, base + 1, 0, firstSet);
+  const auto sets = core::ValidatorSetHistory::openFromBackingStore(store, tip + 1, 0, firstSet);
+  require(prefix && sets && prefix->isValid() && prefix->isLatestChangeValid(4) &&
+              prefix->totalChangeCount() == 1 && prefix->recordSet(base + 1, initial) &&
+              !prefix->hasSet(base + 2) && !sets->hasSet(firstSet - 1) &&
+              sets->changesOnlyAtBoundaries(4) && sets->isLatestChangeValid(4) &&
+              sets->firstRecordedHeight() == firstSet && sets->totalChangeCount() == 2 &&
+              sets->setAt(44).encode() == initial.encode() &&
+              sets->setAt(45).encode() == next.encode() &&
+              !core::ValidatorSetHistory::openFromBackingStore(store, tip + 1, 0, base + 1),
+          "A mid-epoch seed must not shift activations or reveal later validator sets");
+  const auto boundary = node::RuntimeSupplyState::openFromBackingStore(store, amount, base, 0, base);
+  const auto partial = node::RuntimeSupplyState::openFromBackingStore(store, amount, tip - 1, 0, base);
+  const auto roots = core::StatePruner::openFromBackingStore(store, tip - 1, 1, 0, base);
+  require(boundary && partial && roots && boundary->baseHeight() == base &&
+              boundary->latestSupply() == amount && boundary->initialSupply() == amount &&
+              !boundary->finalizedDeltaCount() && !boundary->deltaAtHeight(base + 1) &&
+              store->lowestStoredSupplyHeight() == base + 1 &&
+              partial->finalizedDeltaCount() == 3 && !partial->deltaAtHeight(base) &&
+              !partial->deltaAtHeight(tip) && partial->finalizedDeltas().front().blockHeight() == base + 1 &&
+              roots->prunedCount() == 2 && roots->cachedWindowSize() == 2 &&
+              roots->loadHistoricalStateRoot(base) == delta(base).blockHash() &&
+              !roots->loadHistoricalStateRoot(tip) && !roots->loadHistoricalStateRoot(base - 1),
+          "Roots include the checkpoint, while monetary deltas start after it");
+  require(!node::RuntimeSupplyState::openFromBackingStore(store, amount, tip, 0, base - 1) &&
+              !node::RuntimeSupplyState::openFromBackingStore(
+                  store, utils::Amount::fromRawUnits(112), tip, 0, base),
+          "The first delta must agree with the declared checkpoint height and supply");
+
+  // The state cursor is back at B while all index rows through T already
+  // exist. Replaying the suffix may cross a validator activation.
+  auto catchUpRoots = core::StatePruner::openFromBackingStore(store, base, 0, 0, base);
+  auto catchUpSupply = *boundary;
+  auto catchUpSets = *prefix;
+  require(catchUpRoots && !catchUpRoots->loadHistoricalStateRoot(base + 1),
+          "The restored root cursor must hide later rows");
+  for (auto h = base + 1; h <= tip; ++h) {
+    catchUpSupply.applyFinalizedDelta(delta(h));
+    catchUpRoots->recordStateRoot(h, delta(h).blockHash());
+    require(catchUpSets.recordSet(h + 1, h + 1 < 45 ? initial : next),
+            "Could not replay the validator set across an epoch");
+    catchUpSupply.flushToBackingStore();
+    catchUpRoots->flushToBackingStore();
+    catchUpSets.flushToBackingStore();
+  }
+  require(catchUpSupply.finalizedDeltas().size() == tip - base &&
+              catchUpRoots->loadHistoricalStateRoot(base) == delta(base).blockHash() &&
+              catchUpSets.serialize() == sets->serialize() &&
+              store->storedValidatorSetChangeCount() == 2 &&
+              store->storedStateRootCount() == tip - base + 1 &&
+              store->storedSupplyDeltaCount() == tip - base && !prefix->hasSet(tip) &&
+              !boundary->deltaAtHeight(tip),
+          "Replaying a lagging state cursor must preserve physical rows and prior views");
+
+  // Equal totals are insufficient if an extra pre-checkpoint row masks a hole.
+  store->clearSupplyDeltas();
+  store->putSupplyDelta(delta(base));
+  store->putSupplyDelta(delta(base + 1));
+  store->putSupplyDelta(delta(base + 3));
+  store->putSupplyDelta(delta(tip));
+  require(!node::RuntimeSupplyState::openFromBackingStore(store, amount, tip, 0, base),
+          "An unrelated row cannot stand in for a missing delta");
+}
+
 void testStreamedReport(const std::filesystem::path &folder) {
   const auto store = std::make_shared<storage::PersistentChainStore>(
       folder / "report-store", false);
@@ -222,6 +331,40 @@ void testFinality(const Store &store, node::NodeRuntime runtime,
               pinned->blockIndex() == 1 && !empty.hasFinalizedHeight(1) &&
               records.cachedRecordCount() == 1 && records.isValid(),
           "Eviction must preserve borrowed finality and the original empty version");
+  auto suffix = std::make_shared<storage::PersistentChainStore>(
+      store->directory() / "suffix", false);
+  consensus::BlockFinalizationRegistry local;
+  local.resetFromSnapshot(2);
+  local.attachBackingStore(suffix, 0);
+  const auto boundary = consensus::BlockFinalizationRegistry::openFromBackingStore(suffix, 2, 0, 2);
+  require(boundary && boundary->isValid() && boundary->size() == 0 &&
+              boundary->highestFinalizedHeight() == 2 && !boundary->findRecordForHeight(2) &&
+              !local.canRegister(*records.findRecordForHeight(2)) &&
+              !local.canRegister(*records.findRecordForHeight(4)),
+          "The finalized checkpoint has no synthetic record and cannot be skipped");
+  require(local.registerFinalizedBlock(*records.findRecordForHeight(3)).registered() &&
+              local.registerFinalizedBlock(*records.findRecordForHeight(4)).registered(),
+          "Successor finalizations must use their original heights");
+  local.flushToBackingStore();
+  const auto prior = consensus::BlockFinalizationRegistry::openFromBackingStore(suffix, 3, 0, 2);
+  const auto complete = consensus::BlockFinalizationRegistry::openFromBackingStore(suffix, 4, 0, 2);
+  require(prior && complete && prior->isValid() && complete->isValid() &&
+              prior->size() == 1 && !prior->findRecordForHeight(4) &&
+              !boundary->findRecordForHeight(3) && suffix->lowestStoredFinalizationHeight() == 3 &&
+              complete->highestFinalizedHeight() == 4 && complete->size() == 2 &&
+              complete->isFinalizedBlock(3, records.findRecordForHeight(3)->blockHash()) &&
+              !consensus::BlockFinalizationRegistry::openFromBackingStore(suffix, 4),
+          "A restored finality prefix must exclude other versions and pre-checkpoint records");
+  auto catchUp = consensus::BlockFinalizationRegistry::openFromBackingStore(suffix, 2, 0, 2);
+  require(catchUp && catchUp->size() == 0, "A cache at B must hide already durable proofs");
+  for (const auto h : {3, 4}) {
+    require(catchUp->registerFinalizedBlock(*records.findRecordForHeight(h)).registered(),
+            "A lagging cursor must be able to replay the durable proof");
+    catchUp->flushToBackingStore();
+  }
+  require(catchUp->isValid() && catchUp->size() == 2 &&
+              catchUp->highestFinalizedHeight() == 4 && suffix->storedFinalizationRecordCount() == 2,
+          "Finality catch-up must preserve each proof exactly once");
   store->truncateFinalizationRecordsAfterHeight(3);
   require(!records.isValid(), "The retained tip must not mask a missing persisted QC");
 }
@@ -244,6 +387,7 @@ int main() {
     require(started.started(), started.reason());
     testValidatorWindows(store, started.runtime().validatorRegistry(), validator.address().value());
     testSupplyAndRoots(store);
+    testCheckpointWindows(scratch.path, started.runtime().validatorRegistry(), validator.address().value());
     testStreamedReport(scratch.path);
     testFinality(store, started.runtime(), validator, user);
     std::cout << "History version isolation tests passed.\n";
