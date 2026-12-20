@@ -23,20 +23,17 @@
 #include "crypto/KeyPair.hpp"
 #include "crypto/Signer.hpp"
 #include "economics/GovernanceLifecycleVerifier.hpp"
-#include "economics/MonetaryPolicy.hpp"
 #include "node/ChainAuditResult.hpp"
 #include "node/ChainAuditor.hpp"
+#include "node/CommittedEpochReports.hpp"
 #include "node/EpochTreasuryReportStore.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/FinalizedBlockStore.hpp"
-#include "node/FinalizedTreasuryAudit.hpp"
 #include "node/GovernanceLifecycleRecordBuilder.hpp"
-#include "node/MonetaryFirewall.hpp"
 #include "node/NodeDataDirectory.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/ProtectionTreasury.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
-#include "node/RuntimeMonetaryReportService.hpp"
 #include "node/RuntimeStateLoader.hpp"
 #include "utils/Amount.hpp"
 
@@ -159,41 +156,6 @@ produceBlock(node::NodeRuntime &runtime, std::int64_t timestamp,
   return result;
 }
 
-// Refreshes the persisted epoch monetary/treasury reports from the current
-// chain tip, exactly as `nodo block produce` does after every block
-// (CommandLineInterface::executeProduceBlock). `chain audit`/`governance
-// audit` require these reports to exist and agree with the finalized chain;
-// this test drives blocks directly through RuntimeBlockPipeline rather than
-// through that CLI command, so it must refresh them itself before auditing.
-void persistMonetaryAndTreasuryReports(
-    node::NodeRuntime &runtime,
-    const node::NodeDataDirectoryConfig &directoryConfig,
-    std::uint64_t latestBlockIndex) {
-  const utils::Amount genesisSupply =
-      node::MonetaryFirewall::genesisSupply(genesisConfig());
-  const economics::MonetaryPolicy reportPolicy =
-      economics::MonetaryPolicy::localnetDefault(
-          genesisConfig().networkParameters().chainId(), genesisSupply);
-  const auto monetaryResult =
-      node::RuntimeMonetaryReportService::buildAndPersist(
-          reportPolicy, runtime.supplyState().finalizedDeltas(), 0,
-          directoryConfig.epochMonetaryReportPath());
-  require(monetaryResult.succeeded(),
-          "Failed to persist epoch monetary report: " +
-              monetaryResult.reason());
-
-  const node::FinalizedBlockArtifact persistedArtifact =
-      node::FinalizedBlockArtifactCodec::readBlockArtifactFile(
-          node::FinalizedBlockStore::blockFilePath(directoryConfig,
-                                                   latestBlockIndex));
-  const node::FinalizedTreasuryAuditResult treasuryAudit =
-      node::FinalizedTreasuryAudit::auditArtifacts(0, {persistedArtifact});
-  require(treasuryAudit.passed(),
-          "Failed to rebuild epoch treasury report: " + treasuryAudit.reason());
-  node::EpochTreasuryReportStore::write(
-      directoryConfig.epochTreasuryReportPath(), treasuryAudit.rebuiltReport());
-}
-
 // Drives a treasury-spend proposal from submission through approval,
 // automatic queueing, and explicit execution across 5 real finalized blocks,
 // persisting every one of them to directoryConfig. Returns the proposal id.
@@ -268,9 +230,6 @@ std::string runTreasuryExecutionScenario(
   require(runtime.governanceExecutor().proposalStatus(nodo::crypto::Hash256::parseHex(proposalId)) ==
               node::GovernanceProposalStatus::EXECUTED,
           "Governance execute transaction must move the proposal to EXECUTED.");
-
-  persistMonetaryAndTreasuryReports(runtime, directoryConfig,
-                                    runtime.blockchain().latestBlock().index());
 
   return proposalId;
 }
@@ -364,6 +323,29 @@ void testTreasurySpendApprovedExecutedAndAuditedAfterFreshReload() {
               .verified(),
           "Governance audit must independently verify the executed treasury "
           "lifecycle record after a fresh reload.");
+
+  // A later block without an execution must retain every prior spend.
+  const auto spent = readFile(directoryConfig.epochTreasuryReportPath());
+  require(node::EpochTreasuryReportStore::decode(spent).spendRecordCount() == 1,
+          "Finalization did not report the successful treasury execution.");
+  admit(runtime, signedTransfer(kFillerRecipient, 6, kTimestamp + 11), kTimestamp + 11);
+  produceBlock(runtime, kTimestamp + 12, directoryConfig);
+  require(readFile(directoryConfig.epochTreasuryReportPath()) == spent,
+          "A later transfer discarded the earlier treasury spend.");
+  const auto afterTransfer = node::RuntimeStateLoader::loadFromDataDirectory(
+      directoryConfig, genesisConfig(), localPeer(), true);
+  require(afterTransfer.loaded(), afterTransfer.reason());
+  require(node::ChainAuditor::auditLoadedRuntime(
+              afterTransfer, directoryConfig.epochMonetaryReportPath(),
+              directoryConfig.epochTreasuryReportPath()).passed(),
+          "Strict audit failed after a treasury execution followed by a transfer.");
+
+  // Exercise a cold rebuild from the original approved execution evidence.
+  std::filesystem::remove(directoryConfig.epochTreasuryReportPath());
+  node::CommittedEpochReports::refresh(
+      directoryConfig, afterTransfer.runtime(), afterTransfer.manifest());
+  require(readFile(directoryConfig.epochTreasuryReportPath()) == spent,
+          "Cold treasury reconstruction changed the prior spend digest.");
 
   clean(path);
 }

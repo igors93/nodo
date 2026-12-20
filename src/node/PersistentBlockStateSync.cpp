@@ -1330,6 +1330,7 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
               remoteRecord.finalizedAt(), nullptr);
       if (!result.finalized() ||
           result.finalizedRecord().encode() != remoteRecord.encode()) {
+        if (result.recoveryRequired()) runtime.halt();
         return PersistentSyncApplyResult(
             PersistentSyncApplyStatus::REJECTED,
             "Canonical runtime import rejected finalized block at height " +
@@ -1375,6 +1376,8 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
   const FinalizedBlockStoreResult persisted = FinalizedBlockStore::persistBatch(
       directoryConfig, stagedRuntime, stagedResults, now);
   if (!persisted.success()) {
+    if (persisted.publicationVisible()) runtime = std::move(stagedRuntime);
+    if (persisted.recoveryRequired()) runtime.halt();
     return PersistentSyncApplyResult(
         PersistentSyncApplyStatus::REJECTED,
         "Finalized sync batch persistence failed: " + persisted.reason(),
@@ -1383,6 +1386,7 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
   // The manifest is now durable. Keep the in-memory tip aligned even if
   // auxiliary cleanup or checkpoint persistence needs to be retried.
   runtime = std::move(stagedRuntime);
+  if (persisted.recoveryRequired()) runtime.halt();
   std::string message = "Finalized sync batch was atomically imported and published.";
   if (!persisted.reason().empty()) {
     message += " " + persisted.reason();

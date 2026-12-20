@@ -438,6 +438,8 @@ public:
   RuntimeBlockPipelineStatus status() const;
   const std::string &reason() const;
   bool finalized() const;
+  bool maintenancePending() const { return m_maintenancePending; }
+  bool recoveryRequired() const { return m_recoveryRequired; }
 
   const core::Block &block() const;
   const consensus::QuorumCertificate &certificate() const;
@@ -493,6 +495,8 @@ public:
 private:
   friend class RuntimeBlockPipeline;
 
+  bool m_maintenancePending = false;
+  bool m_recoveryRequired = false;
   RuntimeBlockPipelineStatus m_status;
   std::string m_reason;
 

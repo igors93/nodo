@@ -13,6 +13,7 @@
 #include "crypto/Signer.hpp"
 #include "economics/MintRecord.hpp"
 #include "economics/SupplyDelta.hpp"
+#include "storage/AtomicFile.hpp"
 #include "storage/PersistentChainStore.hpp"
 
 #include <array>
@@ -27,6 +28,16 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -97,6 +108,22 @@ void testBlocksHeightAndHashIndexWithResizeAndReopen() {
       parentHash = block.hash();
       batch.push_back(block);
       if (batch.size() == 128 || h + 1 == kCount) {
+        if (h == 2047) {
+          // Roll back across the 4096 -> 8192 resize while a second runtime
+          // still has the old probe mask and logical prefix.
+          store.sync();
+          storage::PersistentChainStore other(dir);
+          const auto oldHeight = h - batch.size();
+          const auto undo = storage::PersistentChainStore::captureAppendUndo(dir, oldHeight);
+          store.putBlocks(batch);
+          assert(store.blockHashIndexBucketCount() == 8192);
+          store.rollbackAppend(oldHeight, undo);
+          assert(store.blockHashIndexBucketCount() == other.blockHashIndexBucketCount());
+          assert(other.findBlockHeightByHash(hashes[oldHeight]) == oldHeight);
+          assert(!other.findBlockHeightByHash(hashes[h]));
+          assert(store.highestStoredBlockHeight() == oldHeight);
+          store.setDurableSync(false);
+        }
         store.putBlocks(batch);
         batch.clear();
       }
@@ -622,6 +649,113 @@ void testCheckpointIndexReopenAndRecovery() {
   std::filesystem::remove_all(dir);
 }
 
+void testAppendUndoRepairsTornTablesAndCanBeRetried() {
+  using Store = storage::PersistentChainStore;
+  const auto dir = makeTempStoreDir("append-undo");
+  constexpr std::uint64_t base = (std::uint64_t{1} << 57) + 8;
+  const auto checkpoint = test::authenticatedHeader(base);
+  const auto first = makeChainBlock(base + 1, checkpoint.hash(), checkpoint.timestamp() + 1);
+  const auto last = makeChainBlock(base + 2, first.hash(), first.timestamp() + 1);
+  const auto &validators = checkpoint.replayBase()->state().execution.validators;
+  const crypto::Bls12381SignatureProvider provider;
+  const auto policy = crypto::CryptoPolicy::developmentPolicy();
+  const auto key = crypto::KeyPair::createDeterministicBls12381KeyPair(
+      "nodo-localnet-validator-seed");
+  const crypto::Signer signer(key, provider);
+  auto persist = [&](Store &store, const core::Block &block) {
+    const auto h = block.index();
+    const auto vote = consensus::ValidatorVoteBuilder::buildPrecommit(
+        validators, block, 1, block.timestamp() + 1, signer);
+    const auto qc = consensus::QuorumCertificateBuilder::buildFromVotes(
+        h, block.hash(), block.previousHash(), 1, {vote}, validators, policy, provider);
+    assert(qc.certified());
+    store.putBlock(block);
+    store.putFinalizationRecord({h, block.hash(), block.previousHash(), 1,
+                                 block.timestamp() + 2, qc.certificate()});
+    store.putStateRoot(h, *block.stateRoot());
+    store.putValidatorSetChange(h + 1, validators);
+    store.putSupplyDelta(economics::SupplyDelta::noOp(
+        h, block.hash(), 0, utils::Amount::fromRawUnits(1000000)));
+  };
+
+  // Even a first store open can be interrupted while creating a file.
+  const auto empty = Store::captureAppendUndo(dir, base);
+  std::ofstream(dir / "blocks.dat", std::ios::binary) << "torn";
+  Store::restoreAppendUndo(dir, base, empty);
+  Store store(dir, false);
+  store.putStateRoot(base, checkpoint.stateRoot());
+  store.putValidatorSetChange(base + 1, validators);
+  store.sync();
+  const auto atBase = Store::captureAppendUndo(dir, base);
+  persist(store, first);
+  store.sync();
+  const auto atFirst = Store::captureAppendUndo(dir, first.index());
+  const auto proof = store.loadFinalizationRecord(first.index())->encode();
+  persist(store, last);
+  store.sync();
+  // An incomplete index slot or frame, a torn validator count and a damaged
+  // derived hash table must be recoverable before any ordinary open.
+  for (const auto *name : {"blocks.hidx", "blocks.dat", "finality.hidx",
+                           "finality.dat", "stateroots.hidx", "supply.dat",
+                           "supply.hidx", "valsets.idx", "valsets.dat"}) {
+    const auto path = dir / name;
+    std::filesystem::resize_file(path, std::filesystem::file_size(path) - 3);
+  }
+  {
+    std::fstream damaged(dir / "valsets.idx", std::ios::in | std::ios::out | std::ios::binary);
+    damaged.seekp(13);
+    damaged << "invalid";
+  }
+  std::ofstream(dir / "blocks.hashidx", std::ios::binary) << "truncated";
+  const auto brokenSize = std::filesystem::file_size(dir / "blocks.dat");
+  expectFailure([&] { Store::restoreAppendUndo(dir, base, atFirst); });
+  expectFailure([&] { Store::restoreAppendUndo(dir, first.index(), atFirst + "ff"); });
+  auto damaged = atFirst;
+  damaged[damaged.size() / 2] = damaged[damaged.size() / 2] == 'a' ? 'b' : 'a';
+  expectFailure([&] { Store::restoreAppendUndo(dir, first.index(), damaged); });
+  assert(std::filesystem::file_size(dir / "blocks.dat") == brokenSize);
+
+  // Interrupt recovery itself after shrinking one file. A retry must finish
+  // the remaining tables and refresh the already-open store's cursors.
+  storage::AtomicFile::setFaultHookForTesting([](std::string_view step, const auto &path) {
+    if (step == "store.truncate" && path.filename() == "finality.dat") {
+      throw std::runtime_error("interrupted rollback");
+    }
+  });
+  expectFailure([&] { store.rollbackAppend(first.index(), atFirst); });
+  storage::AtomicFile::setFaultHookForTesting(nullptr);
+#ifdef _WIN32
+  // A reader denying FILE_SHARE_DELETE may stall rollback. Retain the
+  // original name until a second attempt can publish the whole new table.
+  const auto hashPath = dir / "blocks.hashidx";
+  const auto reader = ::CreateFileW(hashPath.c_str(), GENERIC_READ,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                    OPEN_EXISTING, 0, nullptr);
+  assert(reader != INVALID_HANDLE_VALUE);
+  expectFailure([&] { store.rollbackAppend(first.index(), atFirst); });
+  assert(std::filesystem::exists(hashPath));
+  ::CloseHandle(reader);
+#endif
+  store.rollbackAppend(first.index(), atFirst);
+  Store::restoreAppendUndo(dir, first.index(), atFirst);
+  assert(Store::captureAppendUndo(dir, first.index()) == atFirst);
+  assert(store.storedBlockCount() == 1 && store.storedFinalizationRecordCount() == 1);
+  assert(store.loadFinalizationRecord(first.index())->encode() == proof);
+  assert(!store.loadFinalizationRecord(last.index()));
+  assert(store.findBlockHeightByHash(first.hash()) == first.index());
+  assert(!store.findBlockHeightByHash(last.hash()));
+  assert(store.storedStateRootCount() == 2 && store.storedSupplyDeltaCount() == 1);
+  assert(store.storedValidatorSetChangeCount() == 2);
+  persist(store, last);
+  store.sync();
+  store.rollbackAppend(base, atBase);
+  assert(Store::captureAppendUndo(dir, base) == atBase);
+  assert(store.storedBlockCount() == 0 && store.storedFinalizationRecordCount() == 0);
+  assert(store.loadStateRoot(base) == checkpoint.stateRoot());
+  assert(store.storedValidatorSetChangeCount() == 1 && store.storedSupplyDeltaCount() == 0);
+  std::filesystem::remove_all(dir);
+}
+
 void testPersistedTipStateSlotsRecoveryAndCorruption() {
   const auto dir = makeTempStoreDir("tipstate");
   auto makeState = [](std::uint64_t height) {
@@ -652,6 +786,7 @@ void testPersistedTipStateSlotsRecoveryAndCorruption() {
     assert(store.loadTipState(1).has_value());
     assert(store.loadLatestTipState()->height == 1);
 
+    const auto undo = storage::PersistentChainStore::captureAppendUndo(dir, 1);
     // Writing height 2 replaces the older slot (0) and preserves committed 1.
     store.putTipState(makeState(2));
     assert(!store.loadTipState(0).has_value());
@@ -659,6 +794,10 @@ void testPersistedTipStateSlotsRecoveryAndCorruption() {
     assert(store.loadTipState(2).has_value());
     assert(store.loadLatestTipState()->height == 2);
 
+    store.rollbackAppend(1, undo);
+    assert(!store.loadTipState(2));
+    assert(store.loadTipState(1)->encode() == makeState(1).encode());
+    store.putTipState(makeState(2));
     // Rollback to committed height 1 drops 2 and keeps 1 intact.
     store.recoverToCommittedHeight(1);
     assert(!store.loadTipState(2).has_value());
@@ -722,6 +861,7 @@ int main() {
   testInterruptedWriteAndInvalidIndexes();
   testFinalityValidatorSetsStateRootsSupplyAndRecovery();
   testCheckpointIndexReopenAndRecovery();
+  testAppendUndoRepairsTornTablesAndCanBeRetried();
   testPersistedTipStateSlotsRecoveryAndCorruption();
   std::cout << "PersistentChainStoreTests passed.\n";
   return 0;

@@ -22,6 +22,17 @@ public:
         std::string_view contents
     );
 
+    // Publish deletion durably. If the name was absent, return false.
+    static bool removeDurable(const std::filesystem::path& path);
+    static void syncParent(const std::filesystem::path& path);
+
+    // Thread-local test observer. A test may throw or terminate its child
+    // process at a particular boundary. There is no runtime configuration.
+    using FaultHook = void (*)(std::string_view step, const std::filesystem::path& path);
+    static void setFaultHookForTesting(FaultHook hook) noexcept;
+    static void notifyFaultHookForTesting(std::string_view step,
+                                          const std::filesystem::path& path);
+
     static std::string readTextFile(
         const std::filesystem::path& path
     );

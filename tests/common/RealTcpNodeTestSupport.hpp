@@ -848,7 +848,9 @@ void requireChainAuditPasses(const NodeSpec &spec,
       node::RuntimeStateLoader::loadFromDataDirectory(
           directoryConfig, genesis, peerInfo(spec, genesis.genesisTimestamp()), /*retainLoadedArtifacts=*/true);
   const node::ChainAuditResult audit =
-      node::ChainAuditor::auditLoadedRuntimeDevMode(load);
+      node::ChainAuditor::auditLoadedRuntime(
+          load, directoryConfig.epochMonetaryReportPath(),
+          directoryConfig.epochTreasuryReportPath());
   require(audit.passed(), spec.nodeId + " failed chain audit: " +
                               audit.toHumanReadableString());
 }

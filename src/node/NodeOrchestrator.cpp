@@ -9,6 +9,7 @@
 #include "node/CanonicalSlashingTransition.hpp"
 
 #include "consensus/ConsensusRecoveryStore.hpp"
+#include "node/consensus/DurableVote.hpp"
 #include "consensus/ProposerSchedule.hpp"
 #include "core/StateTransitionPreviewContext.hpp"
 #include "crypto/Hex.hpp"
@@ -38,6 +39,11 @@
 #include <algorithm>
 #include <filesystem>
 #include <thread>
+
+// The Windows socket headers expose ERROR as a macro.
+#ifdef ERROR
+#undef ERROR
+#endif
 
 namespace nodo::node {
 
@@ -438,6 +444,9 @@ void NodeOrchestrator::tick(std::int64_t now) {
   // m_runtime (blockchain, mempool, ...), which RPC handlers also touch
   // concurrently on their own thread.
   std::lock_guard<std::mutex> lock(m_runtimeMutex);
+  if (!m_runtime->isRunning()) {
+    return;
+  }
 
   m_tcpRuntime->gossipMesh().liftExpiredPeerPenalties(now);
 
@@ -679,13 +688,19 @@ void NodeOrchestrator::tick(std::int64_t now) {
           continue;
         }
 
-        // Checkpoint is saved atomically inside importFinalizedBatch,
-        // before the in-memory runtime is mutated. No separate save needed.
+        // A batch can be durable even if updating the sync cursor failed.
+        // Never infer permission to sign from the cursor alone.
         const PersistentSyncApplyResult applyResult =
             PersistentBlockStateSyncApplier::importFinalizedBatch(
                 *currentCheckpoint, batch, *m_runtime, m_config.dataDirectory(),
                 &cpStore, now, &m_evidencePool, m_slashingEvidenceStore.get());
 
+        if (!m_runtime->isRunning()) {
+          utils::log(utils::LogLevel::ERROR, "NodeOrchestrator")
+              << "Finalized batch requires recovery. Signing halted. "
+              << applyResult.reason() << std::endl;
+          return;
+        }
         if (applyResult.applied()) {
           currentCheckpoint = applyResult.checkpoint().value();
           m_syncHealth.recordSuccess(now);
@@ -718,6 +733,12 @@ void NodeOrchestrator::tick(std::int64_t now) {
         m_syncHealth.recordBatchFailure(
             "BLOCK_SYNC_RESPONSE unknown import error.", now);
       }
+      if (!m_runtime->isRunning()) {
+        utils::log(utils::LogLevel::ERROR, "NodeOrchestrator")
+            << "Finalization interrupted. Recover the data directory before signing."
+            << std::endl;
+        return;
+      }
     }
   }
 
@@ -730,7 +751,15 @@ void NodeOrchestrator::tick(std::int64_t now) {
   driveNetworkPeerPolicy(now);
 
   if (m_consensusLoop && m_consensusLoop->isRunning()) {
-    m_consensusLoop->tick(now);
+    const auto tick = m_consensusLoop->tick(now);
+    if (!m_runtime->isRunning()) {
+      utils::log(utils::LogLevel::ERROR, "NodeOrchestrator")
+          << "Consensus halted. Restart with verified history before signing. "
+          << tick.errorMessage << std::endl;
+    } else if (tick.hasError()) {
+      utils::log(utils::LogLevel::WARN, "NodeOrchestrator")
+          << tick.errorMessage << std::endl;
+    }
   }
 }
 
@@ -1178,6 +1207,8 @@ bool NodeOrchestrator::startConsensus() {
   m_consensusLoop->setRecoveryPath(recoveryPath);
   m_consensusLoop->setDataDirectoryConfig(&m_config.dataDirectory());
 
+  const storage::HistoryWriteLock writer(m_config.dataDirectory().rootPath());
+  consensus::requirePublishedTip(*m_runtime, m_config.dataDirectory());
   // The loader restores round coordinates only. Check the saved proposer
   // against the replayed set before restoring locks and votes to the loop.
   const auto storedRecoveryState =
@@ -1219,6 +1250,21 @@ bool NodeOrchestrator::startConsensus() {
   if (expectedProposer.empty() ||
       recoveryState.proposerAddress() != expectedProposer) {
     return false;
+  }
+  const auto &validators = m_runtime->validatorSetHistory().setAt(recoveryState.height());
+  for (const auto *slot : {&recoveryState.persistedPrevote(),
+                           &recoveryState.persistedPrecommit()}) {
+    if (!slot->has_value()) {
+      continue;
+    }
+    const auto &vote = **slot;
+    if ((m_localSigner && m_localSigner->address() != vote.validatorAddress()) ||
+        !validators.isEligibleForConsensus(vote.validatorAddress()) ||
+        !validators.verifyValidatorIdentity(vote.validatorAddress(), vote.validatorPublicKey()) ||
+        (!vote.isNil() && vote.previousHash() != m_runtime->blockchain().tipHash()) ||
+        !vote.verify(m_policy, m_provider)) {
+      throw std::runtime_error("Cannot verify the persisted consensus vote.");
+    }
   }
   m_consensusLoop->loadFromRecoveryState(recoveryState);
 

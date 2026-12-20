@@ -5,6 +5,7 @@
 #include "node/consensus/BlockProductionPhase.hpp"
 #include "node/consensus/BlockProposalPhase.hpp"
 #include "node/consensus/ConsensusEventLoop.hpp"
+#include "consensus/ConsensusRecoveryStore.hpp"
 #include "consensus/ProposerSchedule.hpp"
 #include "consensus/QuorumThreshold.hpp"
 #include "core/TransactionBuilder.hpp"
@@ -500,8 +501,8 @@ void testThreeNodeProtocolJourney() {
       consensus::BlockProductionPhase::produce(
           producer.runtime,
           node::RuntimeBlockPipelineConfig(16, 1, round, now));
-  require(candidate.produced(),
-          "Test producer failed to produce a candidate block.");
+  require(candidate.produced() && candidate.block().index() == height,
+          "Test producer failed to produce a candidate at the expected height.");
 
   const consensus::BlockProposalResult proposal =
       consensus::BlockProposalPhase::propose(
@@ -520,6 +521,9 @@ void testThreeNodeProtocolJourney() {
     manager.advanceToHeight(state.height(), state.round(),
                             state.proposerAddress(), now,
                             genesis.networkParameters().targetBlockTimeSeconds());
+    require(consensus::ConsensusRecoveryStore::save(
+                node->directory.consensusRecoveryPath(), manager.currentState()),
+            "Simulated clock reset must also update the durable consensus round.");
   }
   finalizeWithWeightedQuorum(producer, voter);
   require(lagging.runtime.blockchain().size() == 1,

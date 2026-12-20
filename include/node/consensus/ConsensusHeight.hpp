@@ -13,7 +13,7 @@ inline bool isActiveConsensusHeight(const node::NodeRuntime &runtime,
                                     std::uint64_t height) {
   const auto &chain = runtime.blockchain();
   const auto &finality = runtime.finalizationRegistry();
-  return !chain.empty() && finality.matchesBase(chain) &&
+  return runtime.isRunning() && !chain.empty() && finality.matchesBase(chain) &&
          finality.highestFinalizedHeight() == chain.tipHeight() &&
          (chain.tipHeight() == 0 || finality.isFinalizedBlock(chain.tipHeight(), chain.tipHash())) &&
          chain.tipHeight() != std::numeric_limits<std::uint64_t>::max() &&

@@ -681,20 +681,36 @@ std::size_t PersistentMempoolStore::removeTransactions(
                 transactionId
             );
 
-        std::error_code error;
-        const bool fileRemoved = std::filesystem::remove(path, error);
-        if (error) {
-            throw std::runtime_error(
-                "Failed to remove persistent mempool transaction "
-                + transactionId.toHex() + ": " + error.message()
-            );
-        }
+        const bool fileRemoved = storage::AtomicFile::removeDurable(path);
         if (fileRemoved) {
             ++removed;
         }
     }
 
     return removed;
+}
+
+void PersistentMempoolStore::removeSpentNonces(
+    const NodeDataDirectoryConfig& directoryConfig,
+    const std::map<std::string, std::uint64_t>& spent
+) {
+    const auto directory = directoryConfig.mempoolDirectoryPath();
+    if (spent.empty() || !std::filesystem::exists(directory)) return;
+    // A peer can finalize a different transaction for the same nonce.
+    // Keep later nonces and every unrelated sender, including during recovery.
+    for (const auto& path : canonicalMempoolFiles(directory)) {
+        const auto tx = decodeTransactionFile(readTextFile(path));
+        const auto found = spent.find(tx.fromAddress());
+        if (found != spent.end() && tx.nonce() <= found->second &&
+            path == transactionFilePath(directoryConfig, tx.id())) {
+            storage::AtomicFile::removeDurable(path);
+        }
+    }
+#ifndef _WIN32
+    // A previous cleanup can stop after unlink and before directory fsync.
+    // Repeat the barrier even when recovery finds no more spent entries.
+    storage::AtomicFile::syncParent(directory / ".");
+#endif
 }
 
 std::filesystem::path PersistentMempoolStore::transactionFilePath(

@@ -16,6 +16,7 @@
 #include "node/FinalizedSlashingEvidenceAudit.hpp"
 #include "node/FinalityArtifactValidator.hpp"
 #include "node/FinalizedBlockStore.hpp"
+#include "FinalizationTransaction.hpp"
 #include "node/MonetaryFirewall.hpp"
 #include "node/PersistentMempoolStore.hpp"
 #include "node/NodePruningService.hpp"
@@ -273,7 +274,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectoryWithMode(
     }
 
     try {
-        FinalizedBlockStore::recoverInterruptedCommit(directoryConfig);
+        FinalizedBlockStore::recoverUnderLock(directoryConfig);
     } catch (const std::exception& error) {
         return RuntimeStateLoadResult::rejected(
             RuntimeStateLoadStatus::MANIFEST_MISMATCH,
@@ -310,14 +311,14 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectoryWithMode(
     }
 
     try {
-        if (mode == RuntimeStateLoadMode::AUTHENTICATED_TIP &&
-            !retainLoadedArtifacts) {
-            return loadAuthenticatedTip(
-                directoryConfig, genesisConfig, localPeer, manifest, cacheConfig
-            );
+        auto result = mode == RuntimeStateLoadMode::AUTHENTICATED_TIP && !retainLoadedArtifacts
+            ? loadAuthenticatedTip(directoryConfig, genesisConfig, localPeer, manifest, cacheConfig)
+            : replay(directoryConfig, genesisConfig, localPeer, manifest, nullptr,
+                     retainLoadedArtifacts, cacheConfig);
+        if (result.loaded()) {
+            finalization::finishRecovery(directoryConfig, result.runtime(), manifest);
         }
-        return replay(directoryConfig, genesisConfig, localPeer, manifest, nullptr,
-                      retainLoadedArtifacts, cacheConfig);
+        return result;
     } catch (const std::exception& error) {
         return RuntimeStateLoadResult::rejected(
             RuntimeStateLoadStatus::RUNTIME_START_FAILED,

@@ -14,6 +14,7 @@
 #include "node/ValidatorSetSchedule.hpp"
 
 #include "node/consensus/BlockProductionPhase.hpp"
+#include "node/consensus/DurableVote.hpp"
 #include "consensus/ProposerSchedule.hpp"
 #include "consensus/ValidatorVoteBuilder.hpp"
 #include "consensus/ValidatorVoteRecord.hpp"
@@ -27,6 +28,7 @@
 #include "crypto/ProtocolCryptoContext.hpp"
 #include "node/RuntimeAccountStateBuilder.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -68,6 +70,22 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::commitCertifiedBlock(
       applyCertifiedBlock(stagedRuntime, block, certificate, finalizedAt);
 
   if (!result.finalized()) {
+    // Invalid messages must not halt a validator. An independently verified
+    // QC for the next block that this node cannot execute is a consensus fault.
+    if (runtime.isValid() && block.index() == runtime.blockchain().nextHeight() &&
+        block.previousHash() == runtime.blockchain().tipHash() &&
+        certificate.blockIndex() == block.index() && certificate.blockHash() == block.hash() &&
+        certificate.previousHash() == block.previousHash() &&
+        runtime.validatorSetHistory().hasSet(block.index())) {
+      const auto context = crypto::ProtocolCryptoContext::fromNetworkName(
+          runtime.config().genesisConfig().networkParameters().networkName());
+      if (context.isValid() && certificate.verify(runtime.validatorSetHistory().setAt(block.index()),
+              context.policy(), context.validatorSignatureProvider())) {
+        runtime.halt();
+        result.m_recoveryRequired = true;
+        result.m_reason = "CONSENSUS HALTED: certified block rejected locally. " + result.m_reason;
+      }
+    }
     return result;
   }
 
@@ -76,12 +94,21 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::commitCertifiedBlock(
         *directoryConfig, stagedRuntime, result, finalizedAt);
 
     if (!persisted.success()) {
-      return RuntimeBlockPipelineResult::rejected(
+      auto failure = RuntimeBlockPipelineResult::rejected(
           RuntimeBlockPipelineStatus::PERSISTENCE_FAILED,
           "Canonical block persistence failed: " + persisted.reason());
+      if (persisted.recoveryRequired()) {
+        if (persisted.publicationVisible()) runtime = std::move(stagedRuntime);
+        runtime.halt();
+        failure.m_recoveryRequired = true;
+      }
+      return failure;
     }
-    if (persisted.stored() && !persisted.reason().empty()) {
+    if (persisted.maintenancePending()) {
+      result.m_maintenancePending = true;
+      result.m_recoveryRequired = true;
       result.m_reason = persisted.reason();
+      stagedRuntime.halt();
     }
   }
 
@@ -653,9 +680,15 @@ RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
   std::vector<consensus::ValidatorVoteRecord> votes;
 
   try {
-    votes = buildLocalnetPrecommitVotes(
-        runtime, candidateBlock, activeRound.round(), config.timestamp() + 1,
-        localValidatorSigner);
+    if (directoryConfig) {
+      votes.push_back(consensus::signLocalFinalityVote(
+          runtime, *directoryConfig, candidateBlock, config.timestamp() + 1,
+          localValidatorSigner));
+    } else {
+      votes = buildLocalnetPrecommitVotes(
+          runtime, candidateBlock, activeRound.round(), config.timestamp() + 1,
+          localValidatorSigner);
+    }
   } catch (const std::exception &error) {
     return RuntimeBlockPipelineResult::rejected(
         RuntimeBlockPipelineStatus::VOTE_BUILD_FAILED, error.what());
@@ -671,6 +704,14 @@ RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
     const consensus::VoteCollectResult collected =
         runtime.submitConsensusVote(vote);
 
+    if (directoryConfig && collected.status() == consensus::VoteCollectStatus::REJECTED_REPLAY) {
+      // A fully rolled back publication may retry the exact durable vote.
+      const auto existing = runtime.consensusRoundManager().voteCollector().votePool()
+          .votesForBlock(vote.blockIndex(), vote.blockHash(), vote.round());
+      if (std::any_of(existing.begin(), existing.end(), [&](const auto &prior) {
+            return prior.encode() == vote.encode();
+          })) continue;
+    }
     if (!collected.accepted()) {
       return RuntimeBlockPipelineResult::rejected(
           RuntimeBlockPipelineStatus::VOTE_BUILD_FAILED,

@@ -60,6 +60,12 @@ private:
  */
 class FinalizedTreasuryAudit {
 public:
+    // Rebuild from evidence collected across validated treasury sections.
+    static FinalizedTreasuryAuditResult auditEvidence(
+        std::uint64_t epoch,
+        const std::vector<economics::TreasuryExecutionEvidence>& evidence
+    );
+
     // Audit the treasury sections of a sequence of finalized artifacts.
     // Returns the rebuilt EpochTreasuryReport derived from validated evidence
     // or (fallback) from spend records when no evidence is available.

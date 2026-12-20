@@ -224,6 +224,19 @@ public:
   static NodeDataDirectoryReadResult
   loadManifest(const NodeDataDirectoryConfig &directoryConfig);
 
+  static bool isInitialized(const NodeDataDirectoryConfig &directoryConfig);
+
+  static std::optional<PersistentSnapshotSyncManifest>
+  loadEpochSnapshotManifest(const NodeDataDirectoryConfig &directoryConfig);
+
+  // Creates the storage schema v2 history directories. Idempotent.
+  static void
+  ensureHistoryDirectoryTree(const NodeDataDirectoryConfig &directoryConfig);
+
+private:
+  friend class AuthenticatedReplayBase;
+  // This path switches to a separate checkpoint store at genesis.
+  // Ordinary finalized blocks must use the append journal.
   static NodeDataDirectoryReadResult
   writeRuntimeSnapshot(const NodeDataDirectoryConfig &directoryConfig,
                        const NodeRuntime &runtime, std::int64_t updatedAt);
@@ -235,16 +248,6 @@ public:
                        NodeRuntime &staged, std::int64_t updatedAt,
                        const crypto::Hash256 &tipArtifactFileHash = {});
 
-  static bool isInitialized(const NodeDataDirectoryConfig &directoryConfig);
-
-  static std::optional<PersistentSnapshotSyncManifest>
-  loadEpochSnapshotManifest(const NodeDataDirectoryConfig &directoryConfig);
-
-  // Creates the storage schema v2 history directories. Idempotent.
-  static void
-  ensureHistoryDirectoryTree(const NodeDataDirectoryConfig &directoryConfig);
-
-private:
   static void
   ensureDirectoryTree(const NodeDataDirectoryConfig &directoryConfig);
 

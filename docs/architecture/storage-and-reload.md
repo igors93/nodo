@@ -81,10 +81,11 @@ remain. Never use `init` to repair a damaged directory.
 | `blocks/store/` or `bootstrap/<checkpoint-id>/store/` | Disk indices and records for blocks by height and hash, finalization, validator changes, state roots, supply deltas, and crash-safe A/B authenticated tip protocol state (`tipstate.a` / `tipstate.b`). |
 | `blocks/store/indices.clean` | Local metadata for reopening dense, synchronized indices. A missing or stale marker triggers a full index scan. |
 | `history.write.lock` | A persistent file used for an exclusive OS lock during initialization, recovery, replay or publication. The OS releases ownership when the process exits. Leave the file in place. |
-| `finalization.commit.pending` | Temporary finalization journal. |
+| `finalization.commit.pending` | Checksummed V2 finalization journal. Keep this file for recovery. |
 | `runtime/fast_sync_snapshots/<height>.fastsnap`, `runtime/fast_sync_snapshots/latest` | Derived cache and latest-height pointer. Automatic publication occurs at validator epoch boundaries and uses the finalized block timestamp. |
 | `runtime/epoch_snapshot_manifest.nodo` | Written when the published tip includes an epoch snapshot digest. |
-| `runtime/epoch_monetary_report.nodo`, `runtime/epoch_treasury_report.nodo` | Reports written after CLI block production. |
+| `runtime/epoch_monetary_report.nodo`, `runtime/epoch_treasury_report.nodo` | Monetary and treasury reports derived from finalized history after each publication. |
+| `runtime/epoch_reports.cursor` | Disposable cache binding the reports to a chain, replay base, tip and governance execution count. |
 | `runtime/governance_lifecycle/`, `runtime/pruned_blocks/` | Created at initialization. Their presence alone indicates neither lifecycle persistence nor body deletion. |
 | `runtime/pending_slashing_evidence/<id>.evidence` | Evidence awaiting inclusion. |
 | `sync/checkpoint.conf` | Optional progress cursor for persistent block synchronization. |
@@ -100,29 +101,44 @@ See [Networks and data directory](../operations/networks-and-data-directory.md).
 
 ## Finalized block persistence
 
-[FinalizedBlockStore](../../src/node/FinalizedBlockStore.cpp) journals the
-target and writes the artifact. The runtime stages changes in private
-overlays, flushes the five history tables and stages the authenticated tip
-protocol state into the inactive A/B slot before synchronizing the store and
-updating the runtime summary, fast-sync cache, consensus recovery state
-and manifest. The new runtime becomes visible after publication. A failed
-publication rolls the indices and uncommitted tip-state slot back to the
-height visible in the manifest while preserving the previously committed tip
-state.
-The next recovery discards an unpublished artifact only when its height,
-hash and state root match the pending journal. A maintenance failure after
-publication leaves the committed tip in place and carries a diagnostic.
+[FinalizedBlockStore](../../src/node/FinalizedBlockStore.cpp), sync and
+local imports share the [finalization transaction](../../src/node/FinalizationTransaction.cpp).
+The manifest selects one committed tip for a single block or an entire batch.
+A writer holds the history lock through publication and maintenance. Recovery
+takes the same lock before opening the history tables.
 
-[AtomicFile](../../src/storage/AtomicFile.cpp) uses a temporary file and
-rename for individual replacements, with file and directory `fsync` on
-Unix and Apple platforms. Windows requests write-through replacement and
-retries transient sharing errors for at most 126 ms of scheduled delays.
-It does not provide the same file and directory sync sequence.
-The writes span multiple files. Recovery checks whether the manifest
-published the journal target, conditionally completes mempool cleanup and
-removes the journal. It cannot restore every interrupted write. A pruning
-error can surface after the manifest advances. Preserve the files and
-investigate before resuming a signer (roadmap 3.6–3.7 and 4.2).
+1. Validate the staged chain against the published parent and authenticated
+   base. Check each artifact against its block, exact QC, historical validator
+   set and supply delta. Recompute the tip state commitment.
+2. Durably publish the journal with both manifests, original append boundaries,
+   index metadata, artifact hashes, and the prior runtime summary and consensus
+   recovery record. The latter can contain signed votes or an outstanding intent.
+3. Write the immutable artifacts, append the history tables and indices, and
+   flush the inactive A/B state slot and the store. Replace the runtime summary
+   and next-height consensus state. Replace the manifest **last**.
+4. Remove finalized transactions and superseded sender nonces. Refresh the
+   reports, any due snapshot and checkpoint, and the configured pruning policy.
+   Retire the journal after these operations succeed.
+
+| Visible outcome | Recovery and signing |
+| --- | --- |
+| Preparation failed with the original manifest | Restore table boundaries and headers, rebuild the hash index, restore the old summary and signed slots, and discard only the new matching artifacts and uncommitted state. A clean rollback permits an exact retry. |
+| Publication or rollback remains uncertain | Halt the signer. Even if the target manifest is visible, its durability may still be unknown. Preserve the directory and reload. |
+| New manifest is durable but maintenance failed | Keep the new tip in memory and report the committed result with a warning. Suspend signing. Reload verifies the committed records, removes spent transactions before admission and retries maintenance. |
+| Corrupt journal, conflicting artifacts or unexpected manifest | Refuse startup. Preserve the journal, history and signing record together for diagnosis. |
+
+Run `nodo node reload` with the daemon stopped, then `nodo chain audit`
+before restarting a halted signer. Never delete a journal to force startup.
+A legacy V1 pending journal uses its original compatibility reader. New
+publications always use V2.
+
+[AtomicFile](../../src/storage/AtomicFile.cpp) synchronizes file contents before
+replacement. POSIX also synchronizes the parent directory. Windows uses
+`FlushFileBuffers` and write-through renames with bounded retries for sharing
+errors. A write-through rename retires a name before deletion on Windows.
+[Crash tests](../../tests/node/FinalizationCrashTests.cpp) terminate a child
+process at the observed write, flush, replacement and deletion boundaries.
+Physical power loss and device write-cache behavior require separate testing.
 
 ## What restart checks
 
@@ -134,15 +150,18 @@ investigate before resuming a signer (roadmap 3.6–3.7 and 4.2).
 | `nodo chain audit` | Loads the runtime and applies additional chain audit checks. |
 | `nodo node run` | Starts the daemon with a peer identity. Checks profile compatibility on an initialized directory, loads state, restores pending evidence and checks consensus recovery before operation. |
 
-When replay yields finalized supply deltas, the CLI's
-[chain audit](../../src/node/ChainAuditor.cpp) requires both epoch reports
-and compares them with reconstructed results. The
-[block production command](../../src/app/CommandLineInterface.cpp) writes
-the reports **after** committing the block. A report error can therefore
-leave the tip advanced. Daemon finalization and live block sync do not
-refresh these files. A node can replay successfully and fail the CLI audit
-because its reports are missing or stale. The [TCP test harness](../../tests/common/RealTcpNodeTestSupport.hpp)
-uses the development audit that skips persisted reports.
+[CommittedEpochReports](../../src/node/CommittedEpochReports.cpp) projects the
+same two files for CLI production, daemon finality, local imports and sync.
+The existing epoch-zero format covers the retained finalized range after
+genesis or the authenticated checkpoint. Monetary totals use confirmed
+supply deltas. Treasury spending uses the approved executions and their
+original evidence. The cursor is written last and can be rebuilt.
+
+With finalized deltas, [chain audit](../../src/node/ChainAuditor.cpp) rebuilds
+both reports independently and compares them with the persisted files.
+The [TCP test harness](../../tests/common/RealTcpNodeTestSupport.hpp) uses
+this check too. Ordinary reload without a pending transaction leaves
+missing or altered reports visible to the auditor.
 
 A manifest with a stale protocol is rejected by `status`, `node run`,
 `node reload` and `chain audit`. For a **local profile**, changing only

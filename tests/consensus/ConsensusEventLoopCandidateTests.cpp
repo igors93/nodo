@@ -14,11 +14,16 @@
 #include "crypto/KeyPair.hpp"
 #include "crypto/Signer.hpp"
 #include "node/NodeRuntime.hpp"
+#include "node/NodeDataDirectory.hpp"
+#include "node/RuntimeStateLoader.hpp"
+#include "node/FinalizedBlockStore.hpp"
+#include "storage/AtomicFile.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
 #include "node/SlashingEvidenceMessages.hpp"
 #include "p2p/GossipMesh.hpp"
 #include "p2p/LoopbackTransport.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -578,6 +583,169 @@ void testConsensusLoopPersistsSignedPrevoteBeforeBroadcast() {
   std::filesystem::remove(recoveryPath, cleanupError);
 }
 
+struct RecoveryDirectory {
+  std::filesystem::path root = std::filesystem::temp_directory_path() /
+      ("nodo-vote-recovery-" + std::to_string(
+          std::chrono::steady_clock::now().time_since_epoch().count()));
+  ~RecoveryDirectory() {
+    storage::AtomicFile::setFaultHookForTesting(nullptr);
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+  }
+};
+
+void testInterruptedVoteWrites() {
+  const auto validators = makeValidators(1);
+  const auto genesis = makeGenesis(validators, "interrupted-vote");
+  const crypto::Bls12381SignatureProvider provider;
+  const crypto::Signer signer(validators.front().keyPair, provider);
+  constexpr auto now = kTimestamp + 6;
+  static unsigned writes;
+  static unsigned stop;
+  static std::string_view stage;
+  const auto interrupt = [](std::string_view step, const auto &path) {
+    if (step == stage && path.filename() == "vote.state" && ++writes == stop) {
+      throw std::runtime_error("Interrupted vote write");
+    }
+  };
+
+  // Each of the two steps has an intent write and a signed-result write.
+  // Fail both before replacement and after the new file becomes visible.
+  for (const bool nil : {false, true}) {
+    for (const auto fault : {"atomic.write", "atomic.rename"}) {
+      for (unsigned slot = 1; slot <= 4; ++slot) {
+        RecoveryDirectory guard;
+        const auto path = guard.root / "vote.state";
+        auto runtime = startRuntime(genesis);
+        require(consensus::ConsensusRecoveryStore::save(
+                    path, runtime.consensusRoundManager().currentState()),
+                "Cannot initialize vote fixture");
+        TestNetwork network(genesis);
+        consensus::ConsensusEventLoop loop(runtime, network.mesh, network.validatedInbox,
+                                           developmentPolicy(), provider);
+        loop.setRecoveryPath(path);
+        configureProducer(loop, signer);
+        if (!nil) {
+          test::admitConsensusTestTransfer(runtime, userKey(), 1, kTimestamp + 1);
+          injectProposal(runtime, network.mesh, signer, kTimestamp + 2);
+          network.routeMessages();
+        }
+        writes = 0;
+        stop = slot;
+        stage = fault;
+        storage::AtomicFile::setFaultHookForTesting(interrupt);
+        const auto failed = loop.tick(now);
+        storage::AtomicFile::setFaultHookForTesting(nullptr);
+        const auto &pool = runtime.consensusRoundManager().voteCollector().votePool();
+        require(failed.hasError() && !failed.blockFinalized && runtime.isHalted() &&
+                    writes == slot && pool.totalVoteCount() == (slot < 3 ? 0U : 1U),
+                "Failed vote write exposed a signature or failed to fence the signer");
+        const auto before = storage::AtomicFile::readTextFile(path);
+        require(loop.tick(now + 20).hasError() &&
+                    storage::AtomicFile::readTextFile(path) == before &&
+                    runtime.consensusRoundManager().currentState().round() == 1,
+                "Halted loop changed a vote or round");
+
+        std::optional<consensus::ConsensusRecoveryStore::VoteIntent> intent;
+        const auto saved = consensus::ConsensusRecoveryStore::load(path, &intent);
+        const auto completed = slot - (stage == "atomic.write" ? 1 : 0);
+        require(saved && saved->votedPrevote() == (completed >= 2) &&
+                    saved->votedPrecommit() == (completed >= 4) &&
+                    saved->lockedBlockHash().has_value() == (!nil && completed >= 3) &&
+                    intent.has_value() == (completed % 2 != 0),
+                "Interrupted write published an inconsistent reservation or lock");
+
+        auto recovered = startRuntime(genesis);
+        TestNetwork peer(genesis);
+        consensus::ConsensusEventLoop resumed(recovered, peer.mesh, peer.validatedInbox,
+                                              developmentPolicy(), provider);
+        resumed.setRecoveryPath(path);
+        resumed.loadFromRecoveryState(*saved);
+        configureProducer(resumed, signer);
+        if (!nil) {
+          test::admitConsensusTestTransfer(recovered, userKey(), 1, kTimestamp + 1);
+          injectProposal(recovered, peer.mesh, signer, kTimestamp + 2);
+          peer.routeMessages();
+        }
+        const auto retried = resumed.tick(now + 1);
+        const auto current = consensus::ConsensusRecoveryStore::load(path, &intent);
+        require(!retried.hasError() && current && !intent && recovered.isRunning(),
+                "Failed to resume reserved vote: " + retried.errorMessage);
+        const auto commitTime = completed >= 3 ? now : now + 1;
+        if (nil) {
+          require(!retried.blockFinalized && current->votedPrecommit() &&
+                      current->persistedPrevote()->isNil() &&
+                      current->persistedPrecommit()->isNil() &&
+                      current->persistedPrevote()->createdAt() == (completed ? now : now + 1) &&
+                      current->persistedPrecommit()->createdAt() == commitTime &&
+                      recovered.consensusRoundManager().voteCollector().votePool().totalVoteCount() == 2,
+                  "Nil vote restart changed a digest or failed to restore both votes");
+        } else {
+          const auto record = recovered.finalizationRegistry().findRecordForHeight(1);
+          require(retried.blockFinalized && record &&
+                      record->quorumCertificate().voteTimestamps() ==
+                          std::vector<std::int64_t>{commitTime} &&
+                      current->height() == 2 && !current->votedPrevote() &&
+                      !current->votedPrecommit() && !current->lockedBlockHash(),
+                  "Restart did not finalize once with the reserved PRECOMMIT");
+        }
+      }
+    }
+  }
+}
+
+void testConsecutiveDurableHeightsAndJournalFence() {
+  const auto validators = makeValidators(1);
+  const auto genesis = makeGenesis(validators, "consecutive-durable-heights");
+  const crypto::Bls12381SignatureProvider provider;
+  const crypto::Signer signer(validators.front().keyPair, provider);
+  RecoveryDirectory guard;
+  const node::NodeDataDirectoryConfig directory(guard.root);
+  const p2p::PeerInfo peer("candidate-test-node", "127.0.0.1:29995",
+                           genesis.networkParameters().protocolVersion(), 0, kTimestamp);
+  const auto initialized = node::NodeDataDirectory::initialize(directory, genesis, peer, kTimestamp);
+  require(initialized.initialized(), initialized.reason());
+  const auto started = node::RuntimeStateLoader::loadFromDataDirectory(directory, genesis, peer);
+  require(started.loaded(), started.reason());
+  auto runtime = started.runtime();
+  TestNetwork network(genesis);
+  consensus::ConsensusEventLoop loop(runtime, network.mesh, network.validatedInbox,
+                                     developmentPolicy(), provider);
+  loop.setDataDirectoryConfig(&directory);
+  loop.setRecoveryPath(directory.consensusRecoveryPath());
+  loop.setFinalizedCallback([](const auto &) {
+    throw std::runtime_error("Test a failed notification after publication");
+  });
+  configureProducer(loop, signer);
+
+  for (std::uint64_t height = 1; height <= 2; ++height) {
+    const auto now = kTimestamp + 4 * static_cast<std::int64_t>(height);
+    test::admitConsensusTestTransfer(runtime, userKey(), height, now - 3);
+    injectProposal(runtime, network.mesh, signer, now - 2);
+    network.routeMessages();
+    const auto tick = loop.tick(now - 1);
+    require(tick.blockFinalized && tick.finalizedHeight == height && tick.hasError() &&
+                tick.errorMessage.find("notification") != std::string::npos &&
+                runtime.isRunning() && runtime.mempool().empty(),
+            "Notification failed before publication or stale vote slots stopped finality: " +
+                tick.errorMessage);
+    const auto stored = consensus::ConsensusRecoveryStore::load(directory.consensusRecoveryPath());
+    require(stored && stored->height() == height + 1 && stored->round() == 1 &&
+                !stored->votedPrevote() && !stored->votedPrecommit() &&
+                !stored->lockedBlockHash() && runtime.finalizationRegistry().size() == height,
+            "Committed height retained previous signed slots");
+  }
+
+  const auto before = storage::AtomicFile::readTextFile(directory.consensusRecoveryPath());
+  const auto journal = node::FinalizedBlockStore::commitJournalPath(directory);
+  storage::AtomicFile::writeTextFile(journal, "unresolved");
+  const auto blocked = loop.tick(kTimestamp + 15);
+  require(blocked.hasError() && runtime.isHalted() &&
+              storage::AtomicFile::readTextFile(directory.consensusRecoveryPath()) == before &&
+              runtime.consensusRoundManager().voteCollector().votePool().totalVoteCount() == 0,
+          "An unresolved finality journal permitted signing");
+}
+
 } // namespace
 
 int main() {
@@ -589,6 +757,8 @@ int main() {
     testHeaderObservationWithoutCompleteBodies();
     testMissingProposalStillAdvancesRound();
     testConsensusLoopPersistsSignedPrevoteBeforeBroadcast();
+    testInterruptedVoteWrites();
+    testConsecutiveDurableHeightsAndJournalFence();
     std::cout << "Consensus event loop candidate tests passed.\n";
     return 0;
   } catch (const std::exception &error) {

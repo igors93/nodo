@@ -7,6 +7,9 @@
 #include <thread>
 
 #include "consensus/BlockFinalizer.hpp"
+#include "consensus/ConsensusRecoveryStore.hpp"
+#include "node/consensus/DurableVote.hpp"
+#include "storage/HistoryWriteLock.hpp"
 #include "node/consensus/BlockProductionPhase.hpp"
 #include "node/consensus/BlockProposalPhase.hpp"
 #include "consensus/ProposerSchedule.hpp"
@@ -24,6 +27,11 @@
 #include "p2p/EclipseGuard.hpp"
 #include "p2p/NetworkEnvelope.hpp"
 #include "p2p/Peer.hpp"
+
+// The Windows socket headers expose ERROR as a macro.
+#ifdef ERROR
+#undef ERROR
+#endif
 
 namespace nodo::node {
 
@@ -80,7 +88,16 @@ void NodeDaemon::setLocalNodeIdentity(crypto::KeyPair nodeIdentityKey) {
 }
 
 void NodeDaemon::tick(std::int64_t now) {
+  if (!m_running.load()) {
+    return;
+  }
   m_orchestrator.tick(now);
+  {
+    std::lock_guard<std::mutex> lock(m_orchestrator.runtimeMutex());
+    if (!m_orchestrator.runtime().isRunning()) {
+      return;
+    }
+  }
   maintainPeerConnections(now);
   processTransactionGossip(now);
   processLocalMempoolSubmissions(now);
@@ -405,6 +422,32 @@ void NodeDaemon::maybeProposeBlock(std::int64_t now) {
           m_orchestrator.produceBlock(height, round, now);
 
       if (candidateOpt.has_value()) {
+        const auto &directory = m_config.orchestratorConfig.dataDirectory();
+        std::optional<storage::HistoryWriteLock> writer;
+        try {
+          writer.emplace(directory.rootPath());
+          consensus::requirePublishedTip(runtime, directory);
+          std::optional<consensus::ConsensusRecoveryStore::VoteIntent> pending;
+          const auto stored = consensus::ConsensusRecoveryStore::load(
+              directory.consensusRecoveryPath(), &pending);
+          if (!stored || stored->height() != height || stored->round() != round ||
+              stored->proposerAddress() != proposer ||
+              stored->roundStartedAt() != state.roundStartedAt()) {
+            throw std::runtime_error("Unreconciled consensus round.");
+          }
+          if (pending ||
+              (stored->votedPrevote() && !stored->persistedPrevote()->isNil() &&
+               stored->persistedPrevote()->blockHash() != candidateOpt->hash()) ||
+              (stored->lockedBlockHash() &&
+               stored->lockedBlockHash() != candidateOpt->hash())) {
+            return;
+          }
+        } catch (const std::exception &error) {
+          runtime.halt();
+          utils::log(utils::LogLevel::ERROR, "NodeDaemon")
+              << "Proposal signing halted until recovery. " << error.what() << std::endl;
+          return;
+        }
         consensus::BlockProposalResult proposal =
             consensus::BlockProposalPhase::propose(
                 runtime, *candidateOpt, m_localSigner->address(), round, now,

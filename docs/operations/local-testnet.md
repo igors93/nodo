@@ -24,7 +24,7 @@ test submits a signed transfer to one node, waits for height 1 on all four,
 compares block hashes and requires each validator to exit with code zero
 before auditing every persisted chain. A forced shutdown fails the test.
 The [test harness](../../tests/common/RealTcpNodeTestSupport.hpp) uses
-`auditLoadedRuntimeDevMode`, which skips the CLI's [persisted report checks](../architecture/storage-and-reload.md#what-restart-checks).
+`auditLoadedRuntime`, including the CLI's [persisted report checks](../architecture/storage-and-reload.md#what-restart-checks).
 It removes its temporary directories. This exercises one height of network
 consensus. Long-running public testnet validation remains a [roadmap](../roadmap.md)
 requirement.

@@ -265,16 +265,16 @@ private:
   // candidate from the expired round is discarded before the next proposer.
   bool advanceRoundIfTimedOut(std::int64_t now, ConsensusTickResult &result);
 
-  // Persist BFT recovery state containing the exact signed votes before any
-  // vote is exposed to the network. Booleans are derived from vote presence.
-  bool saveRecoveryState();
+  ConsensusRoundState recoveryState() const;
+  bool castVote(const core::Block *target, ValidatorVoteDecision decision,
+                std::int64_t now, ConsensusTickResult &result);
 
   bool persistedVoteMatchesCandidate(const ValidatorVoteRecord &vote,
-                                     const core::Block &candidate,
+                                     const core::Block *candidate,
                                      std::uint64_t round,
                                      ValidatorVoteDecision decision) const;
 
-  void rebroadcastPersistedVotesForCandidate(const core::Block &candidate,
+  void rebroadcastPersistedVotesForCandidate(const core::Block *candidate,
                                              std::uint64_t round,
                                              std::int64_t now,
                                              ConsensusTickResult &result);

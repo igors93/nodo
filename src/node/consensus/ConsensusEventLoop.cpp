@@ -1,12 +1,14 @@
 #include "node/consensus/ConsensusEventLoop.hpp"
 #include "node/consensus/ConsensusHeight.hpp"
+#include "node/consensus/DurableVote.hpp"
+#include "node/NodeDataDirectory.hpp"
+#include "storage/HistoryWriteLock.hpp"
 
 #include "core/ProtocolLimits.hpp"
 
 #include "consensus/ConsensusRecoveryStore.hpp"
 #include "consensus/ProposalJustification.hpp"
 #include "consensus/ProposerSchedule.hpp"
-#include "consensus/ValidatorVoteBuilder.hpp"
 #include "consensus/ValidatorVoteRecord.hpp"
 #include "core/BlockStateTransitionValidator.hpp"
 #include "crypto/Hex.hpp"
@@ -98,6 +100,11 @@ void ConsensusEventLoop::loadFromRecoveryState(
 bool ConsensusEventLoop::isRunning() const { return m_runtime.isRunning(); }
 
 ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
+  if (!m_runtime.isRunning()) {
+    ConsensusTickResult stopped;
+    stopped.errorMessage = "Consensus halted. Recover durable history before signing.";
+    return stopped;
+  }
   ConsensusTickResult result = drainVotesAndCollect(now);
 
   if (m_runtime.blockchain().empty())
@@ -136,59 +143,46 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
 
   processBlockProposals(result, now);
 
-  // -------------------------------------------------------------------------
-  // PHASE 2 (PROPOSAL) - HANDLED BY NODE DAEMON
-  //
-  // The node daemon is responsible for checking if this node is the proposer
-  // and initiating block production. Proposals (including our own via loopback)
-  // are processed via processBlockProposals().
-  // -------------------------------------------------------------------------
-
   const auto &params = m_runtime.config().genesisConfig().networkParameters();
-  const std::int64_t elapsedMs = (now - state.roundStartedAt()) * 1000;
+  const auto elapsed = now > state.roundStartedAt()
+                           ? static_cast<std::uint64_t>(now - state.roundStartedAt())
+                           : 0;
+  const bool prevoteTimeout = elapsed >= (params.proposalTimeoutMs() + 999ULL) / 1000;
+  const bool precommitTimeout = elapsed >=
+      (params.proposalTimeoutMs() + 999ULL + params.prevoteTimeoutMs()) / 1000;
+  const bool canVote = m_localSigner &&
+                      validators.isEligibleForConsensus(m_localSigner->address());
+  const auto *target = m_pendingCandidate && m_pendingCandidate->blockIndex() == height &&
+                               m_pendingCandidate->round() == round
+                           ? &m_pendingCandidate->block() : nullptr;
+  rebroadcastPersistedVotesForCandidate(target, round, now, result);
 
-  // A missing proposal must not bypass the timeout check; otherwise an
-  // offline proposer would permanently stall this height.
-  if (!m_pendingCandidate.has_value() ||
-      m_pendingCandidate->blockIndex() != height ||
-      m_pendingCandidate->round() != round) {
-
-    if (elapsedMs >= static_cast<std::int64_t>(params.proposalTimeoutMs()) &&
-        !m_votedPrevote && m_localSigner &&
-        validators.isEligibleForConsensus(m_localSigner->address())) {
-      const auto nilVote = m_localSigner->signValidatorVote(
-          height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::PREVOTE,
-          now);
-      m_runtime.submitConsensusVote(nilVote);
-      m_persistedPrevote = nilVote;
-      saveRecoveryState();
-      m_votedPrevote = true;
+  // Missing proposals, conflicting locks and ordinary votes all use the
+  // same reservation and persistence path before pool submission or gossip.
+  if (canVote && !m_votedPrevote) {
+    const bool safe = target &&
+        (!m_lockedBlock || target->hash() == *m_lockedBlock ||
+         (round > m_lockedRound && ProposalJustification::permitsUnlock(
+             m_pendingCandidate->justification(), m_lockedRound,
+             target->header(), round, validators, m_policy, m_provider)));
+    if ((safe || prevoteTimeout) &&
+        !castVote(safe ? target : nullptr, ValidatorVoteDecision::PREVOTE, now, result)) {
+      return result;
     }
+  }
 
-    if (m_votedPrevote && !m_votedPrecommit &&
-        elapsedMs >= static_cast<std::int64_t>(params.proposalTimeoutMs() +
-                                               params.prevoteTimeoutMs())) {
-      if (m_localSigner &&
-          validators.isEligibleForConsensus(m_localSigner->address())) {
-        const auto nilPrecommit = m_localSigner->signValidatorVote(
-            height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::PRECOMMIT,
-            now);
-        m_runtime.submitConsensusVote(nilPrecommit);
-        m_persistedPrecommit = nilPrecommit;
-        saveRecoveryState();
-        m_votedPrecommit = true;
-      }
+  if (!target) {
+    if (canVote && m_votedPrevote && !m_votedPrecommit && precommitTimeout &&
+        !castVote(nullptr, ValidatorVoteDecision::PRECOMMIT, now, result)) {
+      return result;
     }
-
     advanceRoundIfTimedOut(now, result);
     return result;
   }
 
-  const core::Block &candidate = m_pendingCandidate->block();
-  const crypto::Hash256 &blockHash = candidate.hash();
-  const crypto::Hash256 &prevHash = candidate.previousHash();
-
-  rebroadcastPersistedVotesForCandidate(candidate, round, now, result);
+  const auto &candidate = *target;
+  const auto &blockHash = candidate.hash();
+  const auto &prevHash = candidate.previousHash();
 
   // Count accumulated prevotes for the current block.
   const VotePool &pool =
@@ -200,7 +194,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
   std::set<std::string> prevoteVoters;
   for (const auto &v : currentVotes) {
     if (v.decision() == ValidatorVoteDecision::PREVOTE &&
-        prevoteVoters.insert(v.validatorAddress()).second) {
+        v.previousHash() == prevHash && prevoteVoters.insert(v.validatorAddress()).second) {
       const std::uint64_t voterWeight =
           validators.consensusWeightFor(v.validatorAddress());
       if (std::numeric_limits<std::uint64_t>::max() - prevoteWeight <
@@ -228,154 +222,17 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
               .networkParameters()
               .quorumThresholdDenominator());
 
-  // -------------------------------------------------------------------------
-  // A (PREVOTE)
-  //
-  // Cast a PREVOTE if:
-  //   - We have not already voted at this height/round.
-  //   - We are an active validator.
-  //   - The block is safe to vote for (no conflicting lock from a prior round).
-  // -------------------------------------------------------------------------
-  if (!m_votedPrevote && m_localSigner &&
-      validators.isEligibleForConsensus(m_localSigner->address())) {
-
-    bool safeToVote = false;
-    if (!m_lockedBlock.has_value() || blockHash == *m_lockedBlock) {
-      safeToVote = true;
-    } else if (round > m_lockedRound) {
-      // A locked validator may only switch its vote to a different block if
-      // the proposal proves — via a real, cryptographically verified
-      // QuorumCertificate for a round strictly after the lock — that
-      // 2/3+ voting weight already prevoted for this exact block. See
-      // ProposalJustification::permitsUnlock for the full rule and its
-      // dedicated tests in tests/consensus/ConsensusLockUnlockTests.cpp.
-      safeToVote = ProposalJustification::permitsUnlock(
-          m_pendingCandidate->justification(), m_lockedRound,
-          candidate.header(), round, validators, m_policy, m_provider);
-    }
-
-    if (safeToVote) {
-      try {
-        m_persistedPrevote = ValidatorVoteBuilder::buildPrevote(
-            validators, candidate, round, now, *m_localSigner);
-      } catch (const std::exception &e) {
-        result.errorMessage =
-            std::string("Unable to build PREVOTE: ") + e.what();
-        return result;
-      }
-
-      if (!saveRecoveryState()) {
-        m_persistedPrevote.reset();
-        result.errorMessage =
-            "Unable to persist signed PREVOTE; vote was not exposed.";
-      } else {
-        m_votedPrevote = true;
-        const VoteCastResult prevoteResult =
-            BlockVotingPhase::submitAndBroadcastSignedVote(
-                m_runtime, *m_persistedPrevote, now, m_gossip);
-        if (prevoteResult.cast()) {
-          m_rebroadcastedPrevote = true;
-          const std::uint64_t ownWeight =
-              validators.consensusWeightFor(m_localSigner->address());
-          if (std::numeric_limits<std::uint64_t>::max() - prevoteWeight <
-              ownWeight) {
-            throw std::overflow_error("Prevote weight overflow.");
-          }
-          prevoteWeight += ownWeight;
-        }
-      }
-    }
-  } else if (!m_votedPrevote && m_localSigner &&
-             elapsedMs >=
-                 static_cast<std::int64_t>(params.proposalTimeoutMs())) {
-    if (validators.isEligibleForConsensus(m_localSigner->address())) {
-      const auto nilVote = m_localSigner->signValidatorVote(
-          height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::PREVOTE,
-          now);
-      const VoteCastResult prevoteResult =
-          BlockVotingPhase::submitAndBroadcastSignedVote(m_runtime, nilVote,
-                                                         now, m_gossip);
-      if (prevoteResult.cast()) {
-        m_persistedPrevote = nilVote;
-        saveRecoveryState();
-        m_votedPrevote = true;
-      }
+  if (canVote && m_votedPrevote && !m_votedPrecommit) {
+    const bool certified = prevoteWeight >= requiredWeight &&
+        m_persistedPrevote->blockHash() == blockHash &&
+        m_persistedPrevote->previousHash() == prevHash;
+    if ((certified || precommitTimeout) &&
+        !castVote(certified ? target : nullptr, ValidatorVoteDecision::PRECOMMIT,
+                  now, result)) {
+      return result;
     }
   }
 
-  // -------------------------------------------------------------------------
-  // B (PRECOMMIT)
-  //
-  // Cast a PRECOMMIT once the PREVOTE quorum threshold is reached.
-  // This locks this validator to the block at (blockHash, round).
-  // -------------------------------------------------------------------------
-  if (m_votedPrevote && !m_votedPrecommit && m_localSigner &&
-      validators.isEligibleForConsensus(m_localSigner->address())) {
-
-    if (prevoteWeight >= requiredWeight) {
-      const std::optional<crypto::Hash256> previousLockedBlock = m_lockedBlock;
-      const std::uint64_t previousLockedRound = m_lockedRound;
-      m_lockedBlock = blockHash;
-      m_lockedRound = round;
-
-      try {
-        m_persistedPrecommit = ValidatorVoteBuilder::buildPrecommit(
-            validators, candidate, round, now, *m_localSigner);
-      } catch (const std::exception &e) {
-        m_lockedBlock = previousLockedBlock;
-        m_lockedRound = previousLockedRound;
-        result.errorMessage =
-            std::string("Unable to build PRECOMMIT: ") + e.what();
-        return result;
-      }
-
-      if (!saveRecoveryState()) {
-        m_lockedBlock = previousLockedBlock;
-        m_lockedRound = previousLockedRound;
-        m_persistedPrecommit.reset();
-        result.errorMessage =
-            "Unable to persist signed PRECOMMIT; vote was not exposed.";
-      } else {
-        m_votedPrecommit = true;
-        const VoteCastResult precommitResult =
-            BlockVotingPhase::submitAndBroadcastSignedVote(
-                m_runtime, *m_persistedPrecommit, now, m_gossip);
-        if (precommitResult.cast()) {
-          m_rebroadcastedPrecommit = true;
-        } else {
-          result.errorMessage = precommitResult.reason();
-        }
-      }
-    }
-  } else if (!m_votedPrecommit && m_localSigner &&
-             elapsedMs >=
-                 static_cast<std::int64_t>(params.proposalTimeoutMs() +
-                                           params.prevoteTimeoutMs())) {
-    if (validators.isEligibleForConsensus(m_localSigner->address())) {
-      const auto nilPrecommit = m_localSigner->signValidatorVote(
-          height, std::nullopt, std::nullopt, round, ValidatorVoteDecision::PRECOMMIT,
-          now);
-      const VoteCastResult precommitResult =
-          BlockVotingPhase::submitAndBroadcastSignedVote(
-              m_runtime, nilPrecommit, now, m_gossip);
-      if (precommitResult.cast()) {
-        m_persistedPrecommit = nilPrecommit;
-        saveRecoveryState();
-        m_votedPrecommit = true;
-      }
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // (FINALIZATION)
-  //
-  // Attempt to assemble a QuorumCertificate and finalize the block.
-  // On success:
-  //   - Broadcast the FinalizedBlockRecord to peers.
-  //   - Advance the consensus round manager to the next height.
-  //   - Reset per-height lock/vote state.
-  //   - Invoke the registered notification callback.
-  // -------------------------------------------------------------------------
   const BlockFinalizationPhaseResult finResult =
       BlockFinalizationPhase::tryFinalize(
           m_runtime, candidate, height, blockHash, prevHash, round, m_policy,
@@ -387,15 +244,31 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
     result.finalizedBlockHash = finResult.record().blockHash();
     result.finalizedHeight = finResult.record().blockIndex();
 
-    // Broadcast the finalized record to lagging peers.
-    m_gossip.broadcast(p2p::NetworkMessageType::FINALIZED_BLOCK_ARTIFACT,
-                       finResult.record().encode(), now);
-
+    // The committed recovery record belongs to the next height. Clear
+    // local slots before any fallible maintenance or notification.
     beginHeight(m_runtime.blockchain().nextHeight());
-
-    // Notify application layer (disk persistence, snapshots, etc.).
-    if (m_onFinalized) {
-      m_onFinalized(finResult.record());
+    result.errorMessage = finResult.reason();
+    if (m_recoveryPath && !m_dataDirectoryConfig &&
+        !ConsensusRecoveryStore::save(*m_recoveryPath, recoveryState())) {
+      m_runtime.halt();
+      result.errorMessage = "Block finalized. Next consensus height requires recovery.";
+      return result;
+    }
+    try {
+      m_gossip.broadcast(p2p::NetworkMessageType::FINALIZED_BLOCK_ARTIFACT,
+                         finResult.record().encode(), now);
+      if (m_onFinalized) {
+        m_onFinalized(finResult.record());
+      }
+    } catch (...) {
+      result.errorMessage += " Finalized notification failed after commit.";
+    }
+    return result;
+  }
+  if (!finResult.insufficient()) {
+    result.errorMessage = finResult.reason();
+    if (!m_runtime.isRunning()) {
+      return result;
     }
   }
 
@@ -794,41 +667,96 @@ void ConsensusEventLoop::resetRoundVotes() {
 
 bool ConsensusEventLoop::advanceRoundIfTimedOut(std::int64_t now,
                                                 ConsensusTickResult &result) {
+  const auto previous = recoveryState();
   if (!m_runtime.advanceConsensusRoundIfTimedOut(now))
     return false;
 
-  result.roundAdvanced = true;
   resetRoundVotes();
+  if (m_recoveryPath) {
+    try {
+      std::optional<storage::HistoryWriteLock> writer;
+      if (m_dataDirectoryConfig) {
+        writer.emplace(m_dataDirectoryConfig->rootPath());
+        requirePublishedTip(m_runtime, *m_dataDirectoryConfig);
+      }
+      if (m_dataDirectoryConfig ||
+          std::filesystem::exists(std::filesystem::symlink_status(*m_recoveryPath))) {
+        const auto stored = ConsensusRecoveryStore::load(*m_recoveryPath);
+        if (!stored || stored->serialize() != previous.serialize()) {
+          throw std::runtime_error("Consensus round changed on disk.");
+        }
+      }
+      if (!ConsensusRecoveryStore::save(*m_recoveryPath, recoveryState())) {
+        throw std::runtime_error("Unable to persist the new consensus round.");
+      }
+    } catch (const std::exception &error) {
+      m_runtime.halt();
+      result.errorMessage = error.what();
+      return false;
+    }
+  }
+  result.roundAdvanced = true;
   broadcastRoundAdvancement(now);
   return true;
 }
 
-bool ConsensusEventLoop::saveRecoveryState() {
-  if (!m_recoveryPath.has_value())
-    return true;
-
+ConsensusRoundState ConsensusEventLoop::recoveryState() const {
   const auto &state = m_runtime.consensusRoundManager().currentState();
-  ConsensusRoundState updatedState(
+  return ConsensusRoundState(
       state.height(), state.round(), state.proposerAddress(),
       state.roundStartedAt(), m_lockedBlock, m_lockedRound,
       m_persistedPrevote.has_value(), m_persistedPrecommit.has_value(),
       m_persistedPrevote, m_persistedPrecommit);
-  return ConsensusRecoveryStore::save(*m_recoveryPath, updatedState);
+}
+
+bool ConsensusEventLoop::castVote(const core::Block *target,
+                                  ValidatorVoteDecision decision,
+                                  std::int64_t now, ConsensusTickResult &result) {
+  try {
+    const auto signedState = signRoundVote(
+        m_runtime, m_dataDirectoryConfig, m_recoveryPath, recoveryState(), target,
+        decision, now, *m_localSigner);
+    if (!signedState) {
+      // A reservation for a different digest is still binding. Permit
+      // finality or a durable round transition, never a competing vote.
+      return true;
+    }
+    m_lockedBlock = signedState->lockedBlockHash();
+    m_lockedRound = signedState->lockedRound();
+    m_persistedPrevote = signedState->persistedPrevote();
+    m_persistedPrecommit = signedState->persistedPrecommit();
+    m_votedPrevote = signedState->votedPrevote();
+    m_votedPrecommit = signedState->votedPrecommit();
+    const bool prevote = decision == ValidatorVoteDecision::PREVOTE;
+    const auto &vote = prevote ? *m_persistedPrevote : *m_persistedPrecommit;
+    const auto sent = BlockVotingPhase::submitAndBroadcastSignedVote(
+        m_runtime, vote, now, m_gossip);
+    if (!sent.cast()) {
+      result.errorMessage = sent.reason();
+      return false;
+    }
+    (prevote ? m_rebroadcastedPrevote : m_rebroadcastedPrecommit) = true;
+    return true;
+  } catch (const std::exception &error) {
+    m_runtime.halt();
+    result.errorMessage = std::string("Consensus signing halted: ") + error.what();
+    return false;
+  }
 }
 
 bool ConsensusEventLoop::persistedVoteMatchesCandidate(
-    const ValidatorVoteRecord &vote, const core::Block &candidate,
+    const ValidatorVoteRecord &vote, const core::Block *candidate,
     std::uint64_t round, ValidatorVoteDecision decision) const {
-  return vote.blockIndex() == candidate.index() &&
-         vote.blockHash() == candidate.hash() &&
-         vote.previousHash() == candidate.previousHash() &&
+  return vote.blockIndex() == m_lastProcessedHeight &&
+         (vote.isNil() || (candidate && vote.blockHash() == candidate->hash() &&
+                           vote.previousHash() == candidate->previousHash())) &&
          vote.round() == round && vote.decision() == decision &&
          (!m_localSigner ||
           vote.validatorAddress() == m_localSigner->address());
 }
 
 void ConsensusEventLoop::rebroadcastPersistedVotesForCandidate(
-    const core::Block &candidate, std::uint64_t round, std::int64_t now,
+    const core::Block *candidate, std::uint64_t round, std::int64_t now,
     ConsensusTickResult &result) {
   if (m_persistedPrevote.has_value() && !m_rebroadcastedPrevote &&
       persistedVoteMatchesCandidate(*m_persistedPrevote, candidate, round,

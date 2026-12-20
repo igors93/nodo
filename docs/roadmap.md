@@ -125,7 +125,7 @@ that calls a reference helper alone cannot close an integration requirement.
   Local Windows validation passed the command and link checks, enabled
   CTest suite and Python diagnostics. The platform evidence is in
   0.12. Differences between replay, CLI audit and profile checks are
-  documented and tracked in 3.6 and 3.15.
+  documented in [storage and reload](architecture/storage-and-reload.md#what-restart-checks) and tracked in 3.15.
 
 - [x] **0.3 · Low · Build artifacts are committed.**
   `diagnostics/python/dist/*.whl`, `*.tar.gz` and `diagnostics/python/src/nodo_diag.egg-info/` are tracked.
@@ -230,7 +230,7 @@ that calls a reference helper alone cannot close an integration requirement.
 - [x] **0.14 · Medium · The "local testnet" is not a network.**
   `scripts/testnet_local_multi_node.sh` runs `block produce` independently on each node. The result is N isolated chains with no consensus between them.
   *Fix:* build a real multi-validator devnet (`node run` with `--peer`, for example with docker compose) and run it in CI.
-  *Implemented:* `node_FourValidatorDevnetTests` launches four processes over authenticated TCP and checks common finality and audits persisted chains using `auditLoadedRuntimeDevMode`. The harness skips the CLI epoch report checks (3.6). Linux and macOS CTest jobs include it. The fork-based harness is POSIX-only. Archive CI evidence under 0.12.
+  *Implemented:* `node_FourValidatorDevnetTests` launches four processes over authenticated TCP and checks common finality and audits persisted chains using `auditLoadedRuntime`, including the CLI epoch report checks (3.6). Linux and macOS CTest jobs include it. The fork-based harness is POSIX-only. Archive CI evidence under 0.12.
 
 **Exit gate:**
 - CI is green on Linux (GCC, Clang, ASan/UBSan, TSan), macOS and Windows, with `-Werror` and static analysis.
@@ -882,7 +882,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   and [CLI tests](../tests/app/CommandLineStakeTests.cpp) cover duplicate
   older blocks and tip-only rewards and slashing queries. Decoding the live
   accounts and protocol domains still depends on their size. Growing domain
-  encodings remain tracked in 3.19 and unified durability in 3.6–3.7.
+  encodings remain tracked in 3.19. Item 3.6 covers atomic publication.
 
 - [x] **3.4 · Critical · Index finalized history by absolute block height.**
   [Blockchain](../src/core/Blockchain.cpp) and the
@@ -944,21 +944,39 @@ phase gate. Each unresolved contradiction below blocks that gate.
   explain how to reinstall older checkpoint directories. Authenticated
   snapshot retrieval over the network remains open in 5.3.
 
-- [ ] **3.6 · Critical · Finalized state is published across multiple durability boundaries.**
-  [FinalizedBlockStore](../src/node/FinalizedBlockStore.cpp) uses a journal
-  and a shared directory lock for recovery and publication. After publication,
-  maintenance errors are reported with the committed result. Recovery can
-  trim unpublished indices and discard a matching uncommitted artifact.
-  It cannot reconstruct every partially written component.
-  CLI block production writes both epoch reports after committing. Daemon
-  finalization and sync omit these writes. With finalized deltas, missing or
-  stale reports can fail [CLI audit](../src/node/ChainAuditor.cpp) after a
-  successful replay. Make reports reproducible from committed history and
-  test the same audit after CLI, daemon, sync and interrupted publication.
-  Commit state, block, QC, indexes and manifest under one durable transaction. Distinguish failed preparation, durable publication and retryable maintenance. Reconcile memory and disk before any new vote. Kill and restart after each write, rename, journal removal and post-commit error for single and batch paths. Assert one tip, one QC and correct mempool membership. Depends on 3.1–3.4. Required by 3.7, 3.14–3.17 and 4.2.
+- [x] **3.6 · Critical · Publish finalized history in one durable transaction.**
+  [Single and batch publication](../src/node/FinalizationTransaction.cpp)
+  validates the staged state, linked blocks, exact QCs and supply deltas
+  against the parent and authenticated checkpoint. A checksummed journal
+  records the previous table boundaries, index metadata, signed consensus
+  slots and summary. The manifest selects the complete version after the
+  artifacts, indices, state and next-height cursor have been synchronized.
+  [Recovery](architecture/storage-and-reload.md#finalized-block-persistence)
+  rolls back preparation or checks the published version and retries
+  maintenance. Uncertain outcomes stop signing. The [vote writer](../src/node/consensus/DurableVote.cpp)
+  reserves the intent and stores each exact vote before exposure.
 
-- [ ] **3.7 · High · No durability on Windows.**
-  `AtomicFile::writeTextFile` only fsyncs on `__unix__`/`__APPLE__`. Windows gets no `FlushFileBuffers` and no directory sync. Replacing a file there also fails intermittently with "Permission denied", without a retry, which can abort block persistence. The cause is unconfirmed. This is resolved by 3.6 if the engine handles durability; otherwise fix it directly.
+  [Epoch reports](../src/node/CommittedEpochReports.cpp) derive from
+  confirmed supply deltas and treasury executions. [Parity tests](../tests/node/CommittedEpochReportsTests.cpp)
+  cover CLI, daemon, sync, audit, nonzero checkpoints and failed maintenance.
+  [Crash tests](../tests/node/FinalizationCrashTests.cpp) kill the writer
+  after each observed write, flush, rename and journal removal for a single
+  block and a two-block batch. Both authenticated reload and full replay
+  must agree on one tip, the exact QC per block, indices, consensus cursor
+  and pending transactions. [Storage tests](../tests/storage/PersistentChainStoreTests.cpp)
+  also interrupt recovery and exercise torn table writes and hash index resizing.
+  The Windows run covered 96 single-block and 123 batch process terminations,
+  eight live I/O faults and sixteen interrupted vote writes. All 403 enabled
+  CTest cases passed. The eight POSIX multi-process cases remain platform-specific.
+  Depends on 3.1–3.4. Required by 3.7, 3.14–3.17 and 4.2.
+
+- [ ] **3.7 · High · Validate durable file replacement on Windows.**
+  [AtomicFile](../src/storage/AtomicFile.cpp) uses `FlushFileBuffers`,
+  write-through replacement and retirement, and bounded retries for transient
+  sharing errors. [Tests](../tests/storage/AtomicFileSecurityTests.cpp) cover
+  file contention. Item 3.6 covers process termination. Verify the supported
+  filesystems and storage cache settings under power interruption, including
+  metadata persistence without a portable directory fsync on Windows.
 
 - [ ] **3.8 · High · No indexes.**
   Transaction-by-id and block-by-hash RPC lookups scan every block in `NodeRpcServer` while holding the global runtime mutex.
@@ -997,9 +1015,12 @@ phase gate. Each unresolved contradiction below blocks that gate.
 - [ ] **3.13 · Medium · Pruning is undefined on a real store.**
   *Fix:* implement archive and pruned modes with the proofs each mode must keep (open item in [sync, pruning and snapshots](development/sync-pruning-snapshots.md)).
 
-- [ ] **3.14 · Critical · A certified block can be rejected locally, with no defined outcome.**
-  `RuntimeBlockPipeline::applyCertifiedBlock` re-validates a block that already has a quorum certificate and rejects it on any local failure, for example the monetary gate. What happens next is undefined.
-  *Fix:* treat this as a consensus failure: halt with a clear operator alarm, and never diverge silently.
+- [ ] **3.14 · Critical · Retain operator alarms for locally rejected certified blocks.**
+  The [runtime](../src/node/RuntimeBlockPipeline.cpp) and
+  [sync](../src/node/PersistentBlockStateSync.cpp) halt on local execution
+  failure for a verified next-block QC. Preserve the diagnostic across
+  restart, specify operator reconciliation and exercise each rejection
+  path without allowing an invalid peer message to halt consensus.
 
 - [ ] **3.15 · High · No general recoverable protocol migration.**
   [StorageMigration](../src/node/history/StorageMigration.cpp) only confirms
@@ -1054,18 +1075,23 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Item 2.13 verifies every attached PREVOTE certificate and requires one strictly later than the lock for switching values. `NodeDaemon::maybeProposeBlock` still builds a fresh proposal. The event loop lacks durable valid-value and proof recovery.
   Persist the validated value, round and proof. Re-propose with the required justification and enforce `lockedRound < validRound < proposalRound` when switching. Test lost PRECOMMITs, delayed QCs, equal-round rejection, a new proposer and restart through eventual decision. Depends on 1.15–1.16, 2.13, 4.2 and 4.13.
 
-- [ ] **4.2 · Critical · Recovery does not cover every vote and height transition.**
-  `src/node/consensus/ConsensusEventLoop.cpp:165–187,267–310,324–375,402–412,797–812` persists ordinary votes before broadcast but nil paths submit or broadcast before checking persistence. Local finalization clears flags while retaining signed vote optionals used by the next save. `src/consensus/ConsensusRoundManager.cpp:61–70,118–141` requires matching height, round and step. Old PRECOMMIT state can invalidate a new save.
-  Reserve signing intent durably, persist the exact result, lock and valid value before exposure, and stop signing on any uncertain write. Atomically advance and clear old slots on local and imported finality. Test consecutive first-round heights without timeouts, both nil steps, disk errors and restart on every transition. Depends on 3.6–3.7 and 4.10. Required by 4.1 and 4.3.
+- [ ] **4.2 · Critical · Complete vote, lock and valid-value recovery.**
+  Item 3.6 reserves normal and nil votes, saves exact signed results and
+  locks before broadcast, halts on uncertain writes and advances the
+  consensus slots with local and imported finality. [Event loop tests](../tests/consensus/ConsensusEventLoopCandidateTests.cpp)
+  cover interrupted vote persistence and consecutive first-round heights.
+  Complete durable valid-value and proof recovery with 4.1. Test restart
+  on each transition, including remote signer failures, lost replies and
+  competing proposals. Depends on 3.6–3.7 and 4.10. Required by 4.1 and 4.3.
 
 - [ ] **4.3 · Critical · Complete signer fencing across local and remote signers.**
-  The external adapter in 2.12 checks a durable watermark. Local signing still relies on event-loop flags and concurrent instances need independent fencing.
+  The external adapter in 2.12 checks a durable watermark. Local votes now reserve a digest in the data directory (3.6). Independent copies of a signing key still need shared fencing.
   *Fix:* a monotonic guard inside the signer, also used by the remote signer (8.1).
-  Include proposals. `src/node/NodeDaemon.cpp:387–420` uses process-local state and `src/node/consensus/BlockProposalPhase.cpp:19–42` signs and broadcasts. Enforce network, key, height, round, step and exact digest inside every signer. Require idempotent retries, fencing of concurrent instances and failover tests after a lost response. Depends on 4.2. Required by 8.1.
+  Include proposals. The daemon checks the published height and lock before signing but tracks its own proposal attempts in memory. Enforce network, key, height, round, step and exact digest inside every signer. Require idempotent retries, fencing of concurrent instances and failover tests after a lost response. Depends on 4.2. Required by 8.1.
 
-- [ ] **4.4 · High · Nil votes never reach peers when no proposal arrives.**
-  The no-candidate branch calls `m_runtime.submitConsensusVote(nilVote)` without broadcasting it, so no validator ever observes a nil quorum.
-  *Fix:* broadcast nil votes, and implement the rules "2/3+ PREVOTEs for nil → PRECOMMIT nil" and "2/3+ PRECOMMITs for anything → start the precommit timeout".
+- [ ] **4.4 · High · Complete nil quorum handling.**
+  Item 3.6 persists and broadcasts nil votes even without a candidate.
+  Verify relay across peers and implement the rules "2/3+ PREVOTEs for nil → PRECOMMIT nil" and "2/3+ PRECOMMITs for anything → start the precommit timeout".
 
 - [ ] **4.5 · High · No round synchronization.**
   Proposals are accepted only for the current or next round (`processBlockProposals`), and rounds advance only on each node's own timer since `roundStartedAt`. There is no "skip to round r after f+1 messages of round r" rule, so validators whose rounds drift apart may never vote in the same round.

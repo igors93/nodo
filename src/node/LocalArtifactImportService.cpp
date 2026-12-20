@@ -10,6 +10,7 @@
 #include "node/FinalityArtifactValidator.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/FinalizedBlockStore.hpp"
+#include "FinalizationTransaction.hpp"
 #include "node/FinalizedTreasuryAudit.hpp"
 #include "node/ProtectionRewards.hpp"
 #include "node/ProtocolStateTransition.hpp"
@@ -58,11 +59,11 @@ FinalizedArtifactImportResult::FinalizedArtifactImportResult()
       m_detail("Uninitialized import result."),
       m_manifest() {}
 
-FinalizedArtifactImportResult FinalizedArtifactImportResult::accepted(NodeRuntimeManifest manifest) {
+FinalizedArtifactImportResult FinalizedArtifactImportResult::accepted(NodeRuntimeManifest manifest, std::string detail) {
     FinalizedArtifactImportResult r;
     r.m_accepted = true;
     r.m_rejectionReason = ArtifactImportRejectionReason::NONE;
-    r.m_detail.clear();
+    r.m_detail = std::move(detail);
     r.m_manifest = std::move(manifest);
     return r;
 }
@@ -149,7 +150,10 @@ FinalizedArtifactImportResult importImpl(
                 ArtifactImportRejectionReason::INVALID_CONFIG,
                 "The runtime history belongs to another data directory.");
         }
-        FinalizedBlockStore::recoverInterruptedCommit(targetDir);
+        if (std::filesystem::exists(FinalizedBlockStore::commitJournalPath(targetDir))) {
+            runtime.halt();
+            throw std::runtime_error("Reload required before importing another artifact.");
+        }
     } catch (const std::exception& error) {
         return FinalizedArtifactImportResult::rejected(
             ArtifactImportRejectionReason::PERSIST_FAILED, error.what());
@@ -262,59 +266,26 @@ FinalizedArtifactImportResult importImpl(
                     );
                 }
                 const auto& tip = stagedRuntime.blockchain().latestBlock();
-                if (artifact.block().index() < tip.index()) {
-                    // An older duplicate cannot publish a newer state. Its
-                    // file digest belongs to the old height, never to the tip.
-                    const auto& published = manifestResult.manifest();
-                    if (published.latestBlockHeight() != tip.index() ||
-                        published.latestBlockHash() != tip.hash() ||
-                        published.latestStateRoot() != currentRoot) {
-                        return FinalizedArtifactImportResult::rejected(
-                            ArtifactImportRejectionReason::CONFLICTING_ARTIFACT,
-                            "runtime tip differs from the published history"
-                        );
-                    }
-                    return FinalizedArtifactImportResult::accepted(published);
+                // An identical import never rewrites a committed QC, the
+                // active vote slots, or the digest of a newer artifact.
+                const auto& published = manifestResult.manifest();
+                const auto record = runtime.finalizationRegistry().findRecordForHeight(
+                    artifact.block().index());
+                if (published.latestBlockHeight() != tip.index() ||
+                    published.latestBlockHash() != tip.hash() ||
+                    published.latestStateRoot() != currentRoot || !record ||
+                    record->encode() != artifact.finalizedRecord().encode()) {
+                    return FinalizedArtifactImportResult::rejected(
+                        ArtifactImportRejectionReason::CONFLICTING_ARTIFACT,
+                        "runtime or certificate differs from the published history");
                 }
-                if (stagedRuntime.blockchain().tipHeight() ==
-                    std::numeric_limits<std::uint64_t>::max()) {
-                    throw std::overflow_error(
-                        "runtime block height cannot advance without overflow"
-                    );
-                }
-                const std::uint64_t nextHeight =
-                    stagedRuntime.blockchain().nextHeight();
-                if (stagedRuntime.consensusRoundManager().currentState().height() !=
-                    nextHeight) {
-                    const std::string proposer =
-                        consensus::ProposerSchedule::selectProposer(
-                            stagedRuntime.validatorSetHistory().setAt(nextHeight),
-                            genesisConfig.networkParameters().chainId(),
-                            nextHeight, 1
-                        );
-                    stagedRuntime.mutableConsensusRoundManager().advanceToHeight(
-                        nextHeight, 1, proposer, importedAt + 1,
-                        genesisConfig.networkParameters().targetBlockTimeSeconds()
-                    );
-                }
+                return FinalizedArtifactImportResult::accepted(published);
             } catch (const std::exception& error) {
                 return FinalizedArtifactImportResult::rejected(
                     ArtifactImportRejectionReason::ARTIFACT_VALIDATION_FAILED,
                     error.what()
                 );
             }
-            const NodeDataDirectoryReadResult snapshot =
-                NodeDataDirectory::publishStagedRuntime(
-                    targetDir, stagedRuntime, importedAt,
-                    crypto::sha256(existingContents)
-                );
-            if (!snapshot.loaded()) {
-                return FinalizedArtifactImportResult::rejected(
-                    ArtifactImportRejectionReason::PERSIST_FAILED, snapshot.reason()
-                );
-            }
-            runtime = std::move(stagedRuntime);
-            return FinalizedArtifactImportResult::accepted(snapshot.manifest());
         }
     }
 
@@ -510,41 +481,23 @@ FinalizedArtifactImportResult importImpl(
     }
 
     try {
-        std::filesystem::create_directories(targetDir.blocksDirectoryPath());
-        if (!std::filesystem::exists(targetPath)) {
-            storage::AtomicFile::writeTextFile(targetPath, rawContents);
+        const auto publication = finalization::publish(
+            targetDir, stagedRuntime, manifestResult.manifest(), importedAt, {rawContents});
+        if (!publication.success()) {
+            if (publication.publicationVisible()) runtime = std::move(stagedRuntime);
+            if (publication.recoveryRequired()) runtime.halt();
+            return FinalizedArtifactImportResult::rejected(
+                ArtifactImportRejectionReason::PERSIST_FAILED, publication.reason());
         }
-    } catch (const std::exception& e) {
+        runtime = std::move(stagedRuntime);
+        if (publication.recoveryRequired()) runtime.halt();
+        return FinalizedArtifactImportResult::accepted(
+            publication.manifest(), publication.reason());
+    } catch (const std::exception& error) {
+        runtime.halt();
         return FinalizedArtifactImportResult::rejected(
-            ArtifactImportRejectionReason::PERSIST_FAILED,
-            std::string("failed to write artifact file: ") + e.what()
-        );
+            ArtifactImportRejectionReason::PERSIST_FAILED, error.what());
     }
-
-    // The manifest is published last. An orphaned block file is safe to retry.
-    const NodeDataDirectoryReadResult snapshot =
-        NodeDataDirectory::publishStagedRuntime(
-            targetDir, stagedRuntime, importedAt, crypto::sha256(rawContents)
-        );
-
-    if (!snapshot.loaded()) {
-        return FinalizedArtifactImportResult::rejected(
-            ArtifactImportRejectionReason::PERSIST_FAILED,
-            snapshot.reason()
-        );
-    }
-
-    if (snapshot.manifest().latestBlockHeight() != artifact.block().index() ||
-        snapshot.manifest().latestBlockHash() != artifact.block().hash() ||
-        snapshot.manifest().latestStateRoot() != artifact.postStateRoot()) {
-        return FinalizedArtifactImportResult::rejected(
-            ArtifactImportRejectionReason::PERSIST_FAILED,
-            "published manifest does not match imported block commitments"
-        );
-    }
-
-    runtime = std::move(stagedRuntime);
-    return FinalizedArtifactImportResult::accepted(snapshot.manifest());
 }
 
 } // namespace

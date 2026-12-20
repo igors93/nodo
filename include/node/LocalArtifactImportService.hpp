@@ -37,7 +37,7 @@ class FinalizedArtifactImportResult {
 public:
     FinalizedArtifactImportResult();
 
-    static FinalizedArtifactImportResult accepted(NodeRuntimeManifest manifest);
+    static FinalizedArtifactImportResult accepted(NodeRuntimeManifest manifest, std::string detail = {});
     static FinalizedArtifactImportResult rejected(
         ArtifactImportRejectionReason reason,
         std::string detail

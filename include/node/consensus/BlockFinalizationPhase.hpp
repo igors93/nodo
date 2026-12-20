@@ -22,10 +22,12 @@ struct BlockFinalizationPhaseResult {
   const FinalizedBlockRecord &record() const { return m_record; }
   const std::string &reason() const { return m_reason; }
 
-  static BlockFinalizationPhaseResult ok(FinalizedBlockRecord record) {
+  static BlockFinalizationPhaseResult ok(FinalizedBlockRecord record,
+                                         std::string maintenance = {}) {
     BlockFinalizationPhaseResult r;
     r.m_finalized = true;
     r.m_record = std::move(record);
+    r.m_reason = std::move(maintenance);
     return r;
   }
 

@@ -20,18 +20,12 @@
 #include "crypto/PublicKey.hpp"
 #include "crypto/SignatureBundle.hpp"
 #include "crypto/Signer.hpp"
-#include "economics/EpochTreasuryReport.hpp"
 #include "economics/GovernanceLifecycleVerifier.hpp"
-#include "economics/MonetaryPolicy.hpp"
 #include "node/ChainAuditResult.hpp"
 #include "node/ChainAuditor.hpp"
-#include "node/EpochTreasuryReportStore.hpp"
-#include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/FinalizedBlockStore.hpp"
-#include "node/FinalizedTreasuryAudit.hpp"
 #include "node/GovernanceLifecycleRecordBuilder.hpp"
 #include "node/GovernancePresentation.hpp"
-#include "node/MonetaryFirewall.hpp"
 #include "node/NodeDataDirectory.hpp"
 #include "node/NodePruningService.hpp"
 #include "node/NodeRuntime.hpp"
@@ -41,7 +35,6 @@
 #include "node/ReadinessContext.hpp"
 #include "node/RuntimeAccountStateBuilder.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
-#include "node/RuntimeMonetaryReportService.hpp"
 #include "node/RuntimeStartupService.hpp"
 #include "node/RuntimeStateLoader.hpp"
 #include "node/TestnetReadinessChecker.hpp"
@@ -2244,79 +2237,6 @@ CommandLineInterface::executeProduceBlock(const CommandLineOptions &options) {
         "Failed to produce finalized block: " + pipeline.reason() + "\n");
   }
 
-  // Persist epoch monetary report after successful finalization.
-  // Failure here is a hard error: a persisted block without a verifiable
-  // monetary report is not acceptable in the normal production path.
-  {
-    utils::Amount genesisSupply;
-    try {
-      genesisSupply = node::MonetaryFirewall::genesisSupply(genesisConfig);
-    } catch (const std::exception &e) {
-      return CommandLineResult::failure(
-          CommandLineStatus::COMMAND_FAILED,
-          std::string("Block persisted but genesis supply unavailable for "
-                      "monetary report: ") +
-              e.what() + "\n");
-    }
-
-    const economics::MonetaryPolicy reportPolicy =
-        economics::MonetaryPolicy::localnetDefault(
-            genesisConfig.networkParameters().chainId(), genesisSupply);
-
-    const auto reportResult =
-        node::RuntimeMonetaryReportService::buildAndPersistFromRuntime(
-            reportPolicy, runtime.supplyState(), 0,
-            directoryConfig.epochMonetaryReportPath());
-
-    if (!reportResult.succeeded()) {
-      return CommandLineResult::failure(
-          CommandLineStatus::COMMAND_FAILED,
-          "Block persisted but monetary report persistence failed: " +
-              reportResult.reason() + "\n");
-    }
-  }
-
-  // Persist epoch treasury report derived from the just-persisted artifact.
-  // The artifact is reloaded from disk to validate the round-trip and derive
-  // the treasury report from its actual treasury section (not a placeholder).
-  {
-    node::FinalizedBlockArtifact persistedArtifact;
-    try {
-      persistedArtifact =
-          node::FinalizedBlockArtifactCodec::readBlockArtifactFile(
-              node::FinalizedBlockStore::blockFilePath(
-                  directoryConfig, pipeline.block().index()));
-    } catch (const std::exception &e) {
-      return CommandLineResult::failure(
-          CommandLineStatus::COMMAND_FAILED,
-          std::string("Block persisted but artifact reload failed for treasury "
-                      "report: ") +
-              e.what() + "\n");
-    }
-
-    const node::FinalizedTreasuryAuditResult treasuryAudit =
-        node::FinalizedTreasuryAudit::auditArtifacts(0, {persistedArtifact});
-
-    if (!treasuryAudit.passed()) {
-      return CommandLineResult::failure(
-          CommandLineStatus::COMMAND_FAILED,
-          "Block persisted but treasury audit failed: " +
-              treasuryAudit.reason() + "\n");
-    }
-
-    try {
-      node::EpochTreasuryReportStore::write(
-          directoryConfig.epochTreasuryReportPath(),
-          treasuryAudit.rebuiltReport());
-    } catch (const std::exception &e) {
-      return CommandLineResult::failure(
-          CommandLineStatus::COMMAND_FAILED,
-          std::string(
-              "Block persisted but treasury report persistence failed: ") +
-              e.what() + "\n");
-    }
-  }
-
   const node::NodeRuntimeManifest manifest =
       node::NodeDataDirectory::loadManifest(directoryConfig).manifest();
 
@@ -2327,7 +2247,6 @@ CommandLineInterface::executeProduceBlock(const CommandLineOptions &options) {
          << "Block hash: " << pipeline.block().hash().toHex() << "\n"
          << "Transactions finalized: "
          << pipeline.finalizedTransactionIds().size() << "\n"
-         << "Persistent mempool updated by finalization commit.\n"
          << "Block file: "
          << node::FinalizedBlockStore::blockFilePath(directoryConfig,
                                                      pipeline.block().index())
@@ -2336,6 +2255,11 @@ CommandLineInterface::executeProduceBlock(const CommandLineOptions &options) {
          << "Manifest latest height: " << manifest.latestBlockHeight() << "\n"
          << "Manifest latest state root: " << manifest.latestStateRoot().toHex()
          << "\n";
+  if (pipeline.maintenancePending()) {
+    output << "Finalization committed. Maintenance pending. " << pipeline.reason() << "\n";
+  } else {
+    output << "Persistent mempool updated by finalization commit.\n";
+  }
 
   return CommandLineResult::success(output.str());
 }

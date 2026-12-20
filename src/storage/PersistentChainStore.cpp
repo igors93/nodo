@@ -1,5 +1,9 @@
 #include "storage/PersistentChainStore.hpp"
 #include "FileReplacement.hpp"
+#include "crypto/Hex.hpp"
+#include "serialization/CanonicalReader.hpp"
+#include "serialization/CanonicalWriter.hpp"
+#include "storage/AtomicFile.hpp"
 
 #include <algorithm>
 #include <array>
@@ -307,6 +311,7 @@ void PersistentChainStore::BinaryFile::writeExact(const void *src,
                              path.string());
   }
   dirty = true;
+  AtomicFile::notifyFaultHookForTesting("store.write", path);
 }
 
 void PersistentChainStore::BinaryFile::truncate(std::uint64_t newSize) {
@@ -329,6 +334,7 @@ void PersistentChainStore::BinaryFile::truncate(std::uint64_t newSize) {
   }
 #endif
   dirty = true;
+  AtomicFile::notifyFaultHookForTesting("store.truncate", path);
 }
 
 void PersistentChainStore::BinaryFile::flush(bool durableSync) {
@@ -338,6 +344,9 @@ void PersistentChainStore::BinaryFile::flush(bool durableSync) {
   if (std::fflush(handle) != 0) {
     throw std::runtime_error("Unable to flush chain store file: " +
                              path.string());
+  }
+  if (dirty) {
+    AtomicFile::notifyFaultHookForTesting("store.flush", path);
   }
   if (durableSync && dirty) {
 #ifdef _WIN32
@@ -352,6 +361,7 @@ void PersistentChainStore::BinaryFile::flush(bool durableSync) {
     }
 #endif
     dirty = false;
+    AtomicFile::notifyFaultHookForTesting("store.sync", path);
   }
 }
 
@@ -402,9 +412,8 @@ void syncStoreDirectory(const std::filesystem::path &directory) {
   if (::close(fd) != 0 || result != 0) {
     throw std::runtime_error("Cannot sync the chain store directory.");
   }
-#else
-  (void)directory;
 #endif
+  AtomicFile::notifyFaultHookForTesting("store.sync-parent", directory);
 }
 } // namespace
 
@@ -447,8 +456,7 @@ void PersistentChainStore::invalidateCleanMarkerLocked() {
   }
   // Invalidate before the first change of a batch, including writes that
   // keep a file's size and may not change a coarse modification timestamp.
-  std::filesystem::remove(m_directory / kCleanMarker);
-  syncStoreDirectory(m_directory);
+  AtomicFile::removeDurable(m_directory / kCleanMarker);
   m_hasCleanMarker = false;
 }
 
@@ -496,11 +504,16 @@ void PersistentChainStore::writeCleanMarkerLocked() {
   file.flush(true);
   file.close();
   detail::replaceFile(temporary, m_directory / kCleanMarker);
+  AtomicFile::notifyFaultHookForTesting("store.rename", m_directory / kCleanMarker);
   m_hasCleanMarker = true;
 }
 
 void PersistentChainStore::openAllLocked(OpenMode mode) {
-  std::filesystem::create_directories(m_directory);
+  if (std::filesystem::create_directories(m_directory)) {
+#ifndef _WIN32
+    AtomicFile::syncParent(m_directory);
+#endif
+  }
   for (auto *file : {&m_blocksData, &m_blocksHeightIdx, &m_blocksHashIdx,
                      &m_finalityData, &m_finalityIdx, &m_valsetsData,
                      &m_valsetsIdx, &m_stateRootsIdx, &m_supplyData, &m_supplyIdx}) {
@@ -993,6 +1006,83 @@ void PersistentChainStore::clearAll() {
 // Blocks (height-indexed + on-disk open-addressed hash index)
 // ---------------------------------------------------------------------------
 
+namespace {
+
+// Rebuild under a private name. Readers keep the previous table until the
+// fully written and synchronized replacement is ready.
+void writeHashTable(auto &tmp, const std::filesystem::path &tempPath,
+                    auto &heights, std::uint64_t baseHeight,
+                    std::uint64_t blockCount, std::uint64_t buckets) {
+  tmp.openOrCreate(tempPath);
+  tmp.truncate(0);
+  std::array<std::uint8_t, kHashIndexHeaderSize> hdr{};
+  writeMagicHeader(hdr.data(), "NODHHIDX");
+  putU64LE(hdr.data() + 16, buckets);
+  putU64LE(hdr.data() + 24, 0);
+  tmp.seek(0);
+  tmp.writeExact(hdr.data(), hdr.size());
+
+  // Zero-initialize bucket table in 64 KiB chunks.
+  std::vector<std::uint8_t> zeros(64U * 1024U, 0);
+  std::uint64_t remaining = buckets * kHashIndexSlotSize;
+  while (remaining > 0) {
+    const std::size_t chunk =
+        static_cast<std::size_t>(std::min<std::uint64_t>(remaining, zeros.size()));
+    tmp.writeExact(zeros.data(), chunk);
+    remaining -= chunk;
+  }
+
+  std::uint64_t inserted = 0;
+  if (blockCount && heights.size() > kBaseIndexHeaderSize) {
+    const std::uint64_t slotCount =
+        (heights.size() - kBaseIndexHeaderSize) / kBlockIndexSlotSize;
+    std::array<std::uint8_t, kBlockIndexSlotSize> bslot{};
+    std::array<std::uint8_t, kHashIndexSlotSize> hslot{};
+    for (std::uint64_t i = 0; i < slotCount; ++i) {
+      heights.seek(kBaseIndexHeaderSize + i * kBlockIndexSlotSize);
+      heights.readExact(bslot.data(), bslot.size());
+      if (!present(bslot)) {
+        continue;
+      }
+      const std::uint64_t height = baseHeight + i;
+      const crypto::Hash256 hash = readHashBytes(bslot.data() + 16);
+      std::uint64_t idx = getU64LE(hash.data()) & (buckets - 1);
+      for (std::uint64_t probe = 0; probe < buckets; ++probe) {
+        const std::uint64_t pos =
+            kHashIndexHeaderSize + idx * kHashIndexSlotSize;
+        tmp.seek(pos);
+        tmp.readExact(hslot.data(), hslot.size());
+        if (getU32LE(hslot.data()) == 0) {
+          putU32LE(hslot.data(), kFlagPresent);
+          putU32LE(hslot.data() + 4, 0);
+          putU64LE(hslot.data() + 8, height);
+          std::memcpy(hslot.data() + 16, hash.data(), crypto::Hash256::SIZE);
+          putU32LE(hslot.data() + 4, hashSlotChecksum(hslot.data(), idx));
+          tmp.seek(pos);
+          tmp.writeExact(hslot.data(), hslot.size());
+          ++inserted;
+          break;
+        }
+        if (readHashBytes(hslot.data() + 16) == hash) {
+          throw std::runtime_error("Block hash appears at multiple heights.");
+        }
+        idx = (idx + 1) & (buckets - 1);
+      }
+    }
+  }
+
+  if (inserted != blockCount) {
+    throw std::runtime_error("Incomplete block hash index rebuild.");
+  }
+  putU64LE(hdr.data() + 24, inserted);
+  tmp.seek(0);
+  tmp.writeExact(hdr.data(), hdr.size());
+  tmp.flush(true);
+  tmp.close();
+}
+
+} // namespace
+
 void PersistentChainStore::rebuildHashIndexLocked(
     std::uint64_t targetBucketCount) {
   std::uint64_t buckets = kInitialHashBuckets;
@@ -1006,79 +1096,14 @@ void PersistentChainStore::rebuildHashIndexLocked(
   const std::filesystem::path targetPath = m_directory / "blocks.hashidx";
   const std::filesystem::path tempPath = m_directory / "blocks.hashidx.tmp";
 
-  {
-    BinaryFile tmp;
-    tmp.openOrCreate(tempPath);
-    tmp.truncate(0);
-    std::array<std::uint8_t, kHashIndexHeaderSize> hdr{};
-    writeMagicHeader(hdr.data(), "NODHHIDX");
-    putU64LE(hdr.data() + 16, buckets);
-    putU64LE(hdr.data() + 24, 0);
-    tmp.seek(0);
-    tmp.writeExact(hdr.data(), hdr.size());
-
-    // Zero-initialize bucket table in 64 KiB chunks.
-    std::vector<std::uint8_t> zeros(64U * 1024U, 0);
-    std::uint64_t remaining = buckets * kHashIndexSlotSize;
-    while (remaining > 0) {
-      const std::size_t chunk =
-          static_cast<std::size_t>(std::min<std::uint64_t>(remaining, zeros.size()));
-      tmp.writeExact(zeros.data(), chunk);
-      remaining -= chunk;
-    }
-
-    std::uint64_t inserted = 0;
-    if (m_blocksHasBase && m_blocksHeightIdx.size() > kBaseIndexHeaderSize) {
-      const std::uint64_t slotCount =
-          (m_blocksHeightIdx.size() - kBaseIndexHeaderSize) / kBlockIndexSlotSize;
-      std::array<std::uint8_t, kBlockIndexSlotSize> bslot{};
-      std::array<std::uint8_t, kHashIndexSlotSize> hslot{};
-      for (std::uint64_t i = 0; i < slotCount; ++i) {
-        m_blocksHeightIdx.seek(kBaseIndexHeaderSize + i * kBlockIndexSlotSize);
-        m_blocksHeightIdx.readExact(bslot.data(), bslot.size());
-        if (!present(bslot)) {
-          continue;
-        }
-        const std::uint64_t height = m_blocksBaseHeight + i;
-        const crypto::Hash256 hash = readHashBytes(bslot.data() + 16);
-        std::uint64_t idx = getU64LE(hash.data()) & (buckets - 1);
-        for (std::uint64_t probe = 0; probe < buckets; ++probe) {
-          const std::uint64_t pos =
-              kHashIndexHeaderSize + idx * kHashIndexSlotSize;
-          tmp.seek(pos);
-          tmp.readExact(hslot.data(), hslot.size());
-          if (getU32LE(hslot.data()) == 0) {
-            putU32LE(hslot.data(), kFlagPresent);
-            putU32LE(hslot.data() + 4, 0);
-            putU64LE(hslot.data() + 8, height);
-            std::memcpy(hslot.data() + 16, hash.data(), crypto::Hash256::SIZE);
-            putU32LE(hslot.data() + 4, hashSlotChecksum(hslot.data(), idx));
-            tmp.seek(pos);
-            tmp.writeExact(hslot.data(), hslot.size());
-            ++inserted;
-            break;
-          }
-          if (readHashBytes(hslot.data() + 16) == hash) {
-            throw std::runtime_error("Block hash appears at multiple heights.");
-          }
-          idx = (idx + 1) & (buckets - 1);
-        }
-      }
-    }
-
-    if (inserted != m_blocksCount) {
-      throw std::runtime_error("Incomplete block hash index rebuild.");
-    }
-    putU64LE(hdr.data() + 24, inserted);
-    tmp.seek(0);
-    tmp.writeExact(hdr.data(), hdr.size());
-    tmp.flush(m_durableSync);
-    tmp.close();
-  }
+  BinaryFile tmp;
+  writeHashTable(tmp, tempPath, m_blocksHeightIdx, m_blocksBaseHeight,
+                 m_blocksCount, buckets);
 
   m_blocksHashIdx.close();
   try {
     detail::replaceFile(tempPath, targetPath);
+    AtomicFile::notifyFaultHookForTesting("store.rename", targetPath);
   } catch (...) {
     m_blocksHashIdx.openOrCreate(targetPath);
     throw;
@@ -1086,7 +1111,7 @@ void PersistentChainStore::rebuildHashIndexLocked(
   m_hashBucketCount = buckets;
   m_hashEntryCount = m_blocksCount;
   m_blocksHashIdx.openOrCreate(targetPath);
-  m_blocksHashIdx.dirty = !m_durableSync;
+  m_blocksHashIdx.dirty = false;
 }
 
 void PersistentChainStore::insertHashIndexLocked(const crypto::Hash256 &hash,
@@ -1711,11 +1736,12 @@ void PersistentChainStore::putValidatorSetChangeLocked(
       replacement.writeExact(previous.data(), previous.size());
     }
     m_valsetsData.flush(m_durableSync);
-    replacement.flush(m_durableSync);
+    replacement.flush(true);
     replacement.close();
     m_valsetsIdx.close();
     detail::replaceFile(replacement.path, m_valsetsIdx.path);
-    m_valsetsIdx.dirty = !m_durableSync;
+    AtomicFile::notifyFaultHookForTesting("store.rename", m_valsetsIdx.path);
+    m_valsetsIdx.dirty = false;
     m_valsetsOffsetGcd = newGcd;
     ++m_valsetsCount;
     return;
@@ -2338,7 +2364,249 @@ TipStateSlotRead readTipStateSlot(const std::filesystem::path &path) {
   return result;
 }
 
+// The finalization transaction only appends to the history files. Height
+// indices change their base once and valsets.idx updates its row count.
+// Both mutable words, including their checksums, fit in the index header.
+// The open-addressed hash table can be rebuilt from checked height slots.
+struct AppendTable {
+  const char *name;
+  const char *magic;
+  std::size_t width;
+};
+constexpr std::array<AppendTable, 9> kAppendTables{{
+    {"blocks.dat", "NODOBLK1", 0},
+    {"blocks.hidx", "NODOHIDX", kBlockIndexSlotSize},
+    {"finality.dat", "NODOFIN1", 0},
+    {"finality.hidx", "NODOFIDX", kSimpleIndexSlotSize},
+    {"valsets.dat", "NODOVAL1", 0},
+    {"valsets.idx", "NODOVIDX", kValSetIndexSlotSize},
+    {"stateroots.hidx", "NODOSIDX", kStateRootIndexSlotSize},
+    {"supply.dat", "NODOSUP1", 0},
+    {"supply.hidx", "NODOPIDX", kSimpleIndexSlotSize}}};
+
+struct AppendFrontier {
+  std::uint64_t size = 0;
+  std::array<std::uint8_t, kBaseIndexHeaderSize> header{};
+};
+
+std::uint64_t checkedSlotCount(const AppendTable &table,
+                               const AppendFrontier &prior, std::uint64_t height) {
+  const auto headerSize = table.width ? kBaseIndexHeaderSize : kDataHeaderSize;
+  if (prior.size < headerSize || prior.size > kMaxOffset) {
+    throw std::runtime_error("Invalid history append frontier.");
+  }
+  verifyMagicHeader(prior.header.data(), table.magic, table.name);
+  if (!table.width) {
+    return 0;
+  }
+  const auto count = (prior.size - headerSize) / table.width;
+  const auto *p = prior.header.data();
+  const auto check = getU32LE(p + 12);
+  const auto base = getU64LE(p + 16);
+  if ((prior.size - headerSize) % table.width ||
+      (check && check != (static_cast<std::uint32_t>(fnv1a64(p + 16, 8)) | 1U)) ||
+      (table.width == kValSetIndexSlotSize ? base != count
+       : count ? (base > height || count - 1 > height - base)
+               : base != kNoBaseHeight)) {
+    throw std::runtime_error("History index does not match the append frontier.");
+  }
+  return count;
+}
+
+bool validHashLayout(std::uint64_t buckets, std::uint64_t rows) {
+  return buckets >= 64 && !(buckets & (buckets - 1)) &&
+         buckets <= (kMaxOffset - kHashIndexHeaderSize) / kHashIndexSlotSize &&
+         rows < buckets && buckets <= std::max(kInitialHashBuckets, rows * 8);
+}
+
+crypto::Hash256 lastSlotHash(auto &file, const AppendTable &table,
+                             std::uint64_t size, std::uint64_t height) {
+  std::array<std::uint8_t, kBlockIndexSlotSize> slot{};
+  file.seek(size - table.width);
+  file.readExact(slot.data(), table.width);
+  if (table.width == kValSetIndexSlotSize) {
+    const auto change = decodeValSetSlot(slot.data()).changeHeight;
+    if (change > height && change - height > 1) {
+      throw std::runtime_error("Validator history exceeds the published height.");
+    }
+  }
+  return crypto::sha256(std::span<const std::uint8_t>{slot.data(), table.width});
+}
+
 } // namespace
+
+std::string PersistentChainStore::captureAppendUndo(
+    const std::filesystem::path &directory, std::uint64_t height) {
+  if (directory.empty()) {
+    throw std::invalid_argument("Missing append transaction directory.");
+  }
+  serialization::CanonicalWriter writer;
+  writer.writeUInt32(1);
+  writer.writeUInt64(height);
+  for (const auto &table : kAppendTables) {
+    const auto path = directory / table.name;
+    if (!std::filesystem::exists(std::filesystem::symlink_status(path))) {
+      writer.writeUInt64(0);
+      continue;
+    }
+    BinaryFile file;
+    file.setPath(path);
+    file.ensureOpen();
+    AppendFrontier prior;
+    prior.size = file.size();
+    const auto headerSize = table.width ? kBaseIndexHeaderSize : kDataHeaderSize;
+    file.seek(0);
+    file.readExact(prior.header.data(), headerSize);
+    writer.writeUInt64(prior.size);
+    writer.writeRaw({reinterpret_cast<const char *>(prior.header.data()), headerSize});
+    if (checkedSlotCount(table, prior, height)) {
+      writer.writeHash(lastSlotHash(file, table, prior.size, height));
+    }
+  }
+  // Remember the layout as well as the row boundaries. Other readers
+  // opened before a resize still probe using the original bucket mask.
+  const auto hashPath = directory / "blocks.hashidx";
+  if (std::filesystem::exists(std::filesystem::symlink_status(hashPath))) {
+    BinaryFile hash;
+    hash.setPath(hashPath);
+    hash.ensureOpen();
+    std::array<std::uint8_t, kHashIndexHeaderSize> header{};
+    hash.readExact(header.data(), header.size());
+    verifyMagicHeader(header.data(), "NODHHIDX", "blocks.hashidx");
+    const auto buckets = getU64LE(header.data() + 16);
+    const auto rows = getU64LE(header.data() + 24);
+    if (!validHashLayout(buckets, rows) ||
+        hash.size() != kHashIndexHeaderSize + buckets * kHashIndexSlotSize) {
+      throw std::runtime_error("Invalid hash index at append frontier.");
+    }
+    writer.writeUInt64(buckets);
+    writer.writeUInt64(rows);
+  } else {
+    writer.writeUInt64(0);
+    writer.writeUInt64(0);
+  }
+  writer.writeHash(crypto::sha256(writer.bytes()));
+  return writer.hex();
+}
+
+void PersistentChainStore::restoreAppendUndo(const std::filesystem::path &directory,
+                                              std::uint64_t height,
+                                              std::string_view undo) {
+  if (directory.empty() || undo.empty() || undo.size() > 1024) {
+    throw std::invalid_argument("Invalid append transaction descriptor.");
+  }
+  const auto bytes = crypto::hexDecode(std::string(undo));
+  if (bytes.size() < crypto::Hash256::SIZE || crypto::hexEncode(bytes) != undo ||
+      crypto::sha256(std::span<const std::uint8_t>(bytes).first(
+          bytes.size() - crypto::Hash256::SIZE)) !=
+          readHashBytes(bytes.data() + bytes.size() - crypto::Hash256::SIZE)) {
+    throw std::runtime_error("Invalid append transaction checksum.");
+  }
+  serialization::CanonicalReader reader(bytes);
+  if (reader.readUInt32() != 1 || reader.readUInt64() != height) {
+    throw std::runtime_error("Append transaction does not match the published height.");
+  }
+
+  // Check every boundary before making the first change. A damaged journal
+  // or missing committed bytes must never cause a file to be extended.
+  std::array<AppendFrontier, kAppendTables.size()> frontiers{};
+  for (std::size_t i = 0; i < kAppendTables.size(); ++i) {
+    const auto &table = kAppendTables[i];
+    auto &prior = frontiers[i];
+    prior.size = reader.readUInt64();
+    if (!prior.size) {
+      continue;
+    }
+    const auto header = reader.readRaw(table.width ? kBaseIndexHeaderSize : kDataHeaderSize);
+    std::memcpy(prior.header.data(), header.data(), header.size());
+    BinaryFile file;
+    file.setPath(directory / table.name);
+    file.ensureOpen();
+    if (file.size() < prior.size) {
+      throw std::runtime_error("Missing committed bytes in " + file.path.string());
+    }
+    if (checkedSlotCount(table, prior, height) &&
+        reader.readHash() != lastSlotHash(file, table, prior.size, height)) {
+      throw std::runtime_error("Committed row differs from append journal.");
+    }
+  }
+  const auto buckets = reader.readUInt64();
+  const auto rows = reader.readUInt64();
+  const auto &blocks = frontiers[1]; // blocks.hidx
+  if (((buckets || rows) && !validHashLayout(buckets, rows)) ||
+      (rows && (blocks.size < kBaseIndexHeaderSize ||
+                rows > (blocks.size - kBaseIndexHeaderSize) / kBlockIndexSlotSize))) {
+    throw std::runtime_error("Invalid hash layout in append journal.");
+  }
+  (void)reader.readHash();
+  reader.requireFullyConsumed();
+
+  AtomicFile::removeDurable(directory / kCleanMarker);
+  for (std::size_t i = 0; i < kAppendTables.size(); ++i) {
+    const auto &table = kAppendTables[i];
+    const auto &prior = frontiers[i];
+    const auto path = directory / table.name;
+    if (!prior.size) {
+      AtomicFile::removeDurable(path);
+      continue;
+    }
+    BinaryFile file;
+    file.setPath(path);
+    file.ensureOpen();
+    if (file.size() > prior.size) {
+      file.truncate(prior.size);
+    }
+    if (table.width) {
+      // Restore the count/base even when a torn header prevents opening
+      // this table with the normal decoder. Committed rows stay untouched.
+      file.seek(12);
+      file.writeExact(prior.header.data() + 12, kBaseIndexHeaderSize - 12);
+    }
+    // A second recovery can see the size changed by the first recovery
+    // immediately before its fsync. Always repeat the barrier.
+    file.dirty = true;
+    file.flush(true);
+  }
+  if (buckets) {
+    BinaryFile heights;
+    if (rows) {
+      heights.setPath(directory / "blocks.hidx");
+      heights.ensureOpen();
+    }
+    BinaryFile tmp;
+    const auto temp = directory / "blocks.hashidx.tmp";
+    const auto target = directory / "blocks.hashidx";
+    writeHashTable(tmp, temp, heights, getU64LE(blocks.header.data() + 16), rows, buckets);
+    detail::replaceFile(temp, target);
+    AtomicFile::notifyFaultHookForTesting("store.rename", target);
+  } else {
+    AtomicFile::removeDurable(directory / "blocks.hashidx");
+  }
+  // One tip write per transaction always preserves the prior slot. Atomic
+  // replacement means only the uncommitted slot can have a later height.
+  for (const auto &path : tipStateSlotPaths(directory)) {
+    auto temporary = path;
+    temporary += ".tmp";
+    AtomicFile::removeDurable(temporary);
+    const auto slot = readTipStateSlot(path);
+    if (slot.exists && slot.state.height > height) {
+      AtomicFile::removeDurable(path);
+    }
+  }
+  PersistentChainStore restored(directory, true, OpenMode::FULL_SCAN);
+  restored.sync();
+}
+
+void PersistentChainStore::rollbackAppend(std::uint64_t height,
+                                           std::string_view undo) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  ScopedClose closer{this};
+  closeAllHandlesLocked();
+  m_durableSync = true;
+  restoreAppendUndo(m_directory, height, undo);
+  m_hasCleanMarker = false;
+  openAllLocked(OpenMode::FAST_IF_CLEAN);
+}
 
 void PersistentChainStore::putTipState(const PersistedTipState &state) {
   std::lock_guard<std::mutex> lock(m_mutex);
@@ -2421,11 +2689,12 @@ void PersistentChainStore::putTipStateLocked(const PersistedTipState &state,
   }
 
   detail::replaceFile(tempPath, targetPath);
+  AtomicFile::notifyFaultHookForTesting("store.rename", targetPath);
   // An older damaged slot also blocks strict reads. Only a verified replay
   // may discard it, and only after the replacement is durable.
   if (damaged[1 - targetIndex]) {
     syncStoreDirectory(m_directory);
-    std::filesystem::remove(slots[1 - targetIndex]);
+    AtomicFile::removeDurable(slots[1 - targetIndex]);
   }
   if (m_durableSync) {
     syncLocked();
@@ -2485,7 +2754,7 @@ void PersistentChainStore::truncateTipStatesAfterHeight(std::uint64_t height) {
       continue;
     }
     if (slot.exists && slot.state.height > height) {
-      std::filesystem::remove(path);
+      AtomicFile::removeDurable(path);
     }
   }
 }
@@ -2498,7 +2767,7 @@ void PersistentChainStore::clearTipState() {
     auto temporary = path;
     temporary += ".tmp";
     std::filesystem::remove(temporary, ec);
-    std::filesystem::remove(path, ec);
+    AtomicFile::removeDurable(path);
   }
 }
 

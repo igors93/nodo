@@ -1,4 +1,5 @@
 #include "node/FinalizedBlockStore.hpp"
+#include "FinalizationTransaction.hpp"
 
 #include "crypto/Hex.hpp"
 #include "economics/SupplyDelta.hpp"
@@ -8,10 +9,7 @@
 #include "node/FinalizedMonetarySectionCodec.hpp"
 #include "node/FinalizedTreasurySection.hpp"
 #include "node/FinalizedTreasurySectionCodec.hpp"
-#include "node/PersistentBlockStateSync.hpp"
 #include "node/PersistentMempoolStore.hpp"
-#include "node/NodePruningService.hpp"
-#include "node/history/CheckpointService.hpp"
 #include "serialization/KeyValueFileCodec.hpp"
 #include "storage/AtomicFile.hpp"
 #include "storage/HistoryWriteLock.hpp"
@@ -55,81 +53,12 @@ std::uint64_t parseJournalU64(const std::string &value,
   return static_cast<std::uint64_t>(parsed);
 }
 
-void removeJournalFile(const std::filesystem::path &path) {
-  std::error_code removeError;
-  std::filesystem::remove(path, removeError);
-  if (removeError) {
-    throw std::runtime_error("Failed to remove finalization journal: " +
-                             removeError.message());
-  }
-}
-
-std::string commitJournalContents(const RuntimeBlockPipelineResult &result) {
-  return FinalizationJournal::serialize(
-      result.block().index(), result.block().hash(), result.postStateRoot(),
-      result.finalizedTransactionIds());
-}
-
-std::string
-commitJournalContents(const std::vector<RuntimeBlockPipelineResult> &results) {
-  if (results.empty()) {
-    throw std::invalid_argument("Cannot journal an empty finalized batch.");
-  }
-  std::vector<crypto::Hash256> transactionIds;
-  for (const auto &result : results) {
-    transactionIds.insert(transactionIds.end(),
-                          result.finalizedTransactionIds().begin(),
-                          result.finalizedTransactionIds().end());
-  }
-  const auto &last = results.back();
-  return FinalizationJournal::serialize(last.block().index(), last.block().hash(),
-                                        last.postStateRoot(), transactionIds);
-}
-
 bool matchesHistoryDirectory(const NodeRuntime &runtime,
                              const NodeDataDirectoryConfig &config) {
   const auto store = runtime.persistentChainStore();
   std::error_code error;
   return !store || std::filesystem::equivalent(
                        store->directory(), config.chainStoreDirectoryPath(), error);
-}
-
-// Once the manifest has advanced, reporting rejection would leave the live
-// runtime behind disk. Keep the journal until mempool cleanup has succeeded.
-FinalizedBlockStoreResult finishPublishedCommit(
-    const NodeDataDirectoryConfig &config, const NodeRuntime &runtime,
-    const NodeRuntimeManifest &manifest, const std::filesystem::path &path,
-    const RuntimeBlockPipelineResult &tip,
-    const std::vector<crypto::Hash256> &transactions, std::int64_t updatedAt,
-    bool retry = false) {
-  std::string warning;
-  try {
-    PersistentMempoolStore::removeTransactions(config, transactions);
-    if (tip.snapshotDigest()) {
-      const PersistentSnapshotSyncManifest epochManifest(
-          runtime.config().genesisConfig().networkParameters().chainId(),
-          tip.block().index(), tip.block().hash(), tip.postStateRoot(),
-          *tip.snapshotDigest(), updatedAt);
-      if (epochManifest.isValid()) {
-        storage::AtomicFile::writeTextFile(config.epochSnapshotManifestPath(),
-                                           epochManifest.serialize());
-      }
-    }
-    removeJournalFile(FinalizedBlockStore::commitJournalPath(config));
-    CheckpointService::onBlockFinalized(config, runtime);
-    const auto pruning =
-        NodePruningService::applyConfiguredPolicy(config, manifest, updatedAt);
-    if (!pruning.success()) {
-      warning = "Finalized block published. Pruning failed: " + pruning.reason();
-    }
-  } catch (const std::exception &error) {
-    warning = std::string("Finalized block published. Maintenance failed: ") +
-              error.what();
-  }
-  if (retry && warning.empty()) {
-    return FinalizedBlockStoreResult::alreadyStored(manifest, path);
-  }
-  return FinalizedBlockStoreResult::stored(manifest, path, std::move(warning));
 }
 
 } // namespace
@@ -168,6 +97,8 @@ finalizedBlockStoreStatusToString(FinalizedBlockStoreStatus status) {
     return "NOT_INITIALIZED";
   case FinalizedBlockStoreStatus::CONFLICTING_BLOCK_FILE:
     return "CONFLICTING_BLOCK_FILE";
+  case FinalizedBlockStoreStatus::RECOVERY_REQUIRED:
+    return "RECOVERY_REQUIRED";
   case FinalizedBlockStoreStatus::IO_ERROR:
     return "IO_ERROR";
   default:
@@ -200,6 +131,13 @@ FinalizedBlockStoreResult::alreadyStored(NodeRuntimeManifest manifest,
   result.m_reason = "Finalized block artifact is already stored.";
   result.m_manifest = std::move(manifest);
   result.m_blockPath = std::move(blockPath);
+  return result;
+}
+
+FinalizedBlockStoreResult FinalizedBlockStoreResult::uncertain(
+    NodeRuntimeManifest visible, std::string reason) {
+  auto result = rejected(FinalizedBlockStoreStatus::RECOVERY_REQUIRED, std::move(reason));
+  result.m_manifest = std::move(visible);
   return result;
 }
 
@@ -272,11 +210,15 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistStaged(
   std::optional<storage::HistoryWriteLock> historyLock;
   try {
     historyLock.emplace(directoryConfig.rootPath());
-    recoverInterruptedCommit(directoryConfig);
+    if (std::filesystem::exists(std::filesystem::symlink_status(commitJournalPath(directoryConfig)))) {
+      return FinalizedBlockStoreResult::rejected(
+          FinalizedBlockStoreStatus::RECOVERY_REQUIRED,
+          "Pending finalization requires reloading the data directory.");
+    }
   } catch (const std::exception &error) {
     return FinalizedBlockStoreResult::rejected(
         FinalizedBlockStoreStatus::IO_ERROR,
-        std::string("Failed to recover interrupted finalization commit: ") +
+        std::string("Failed to acquire finalization lock: ") +
             error.what());
   }
 
@@ -398,6 +340,8 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistStaged(
       tip.index() <= previous.checkpointHeight() ||
       runtime.finalizationRegistry().highestFinalizedHeight() != tip.index() ||
       !runtime.finalizationRegistry().isFinalizedBlock(tip.index(), tip.hash()) ||
+      pipelineResult.certificate().encode() !=
+          pipelineResult.finalizedRecord().quorumCertificate().encode() ||
       tip.hash() != pipelineResult.block().hash() ||
       tip.index() != pipelineResult.block().index() ||
       tip.stateRoot() != pipelineResult.postStateRoot() ||
@@ -408,36 +352,9 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistStaged(
         "Finalized block does not match the staged runtime and manifest.");
   }
 
-  const std::filesystem::path path =
-      blockFilePath(directoryConfig, pipelineResult.block().index());
-
-  const std::string contents = finalizedBlockFileContents(pipelineResult);
-
   try {
-    std::filesystem::create_directories(directoryConfig.blocksDirectoryPath());
-
-    const bool exists = std::filesystem::exists(path);
-    if (exists && readTextFile(path) != contents) {
-      return FinalizedBlockStoreResult::rejected(
-          FinalizedBlockStoreStatus::CONFLICTING_BLOCK_FILE,
-          "A different finalized block artifact already exists at this height.");
-    }
-    storage::AtomicFile::writeTextFile(commitJournalPath(directoryConfig),
-                                       commitJournalContents(pipelineResult));
-    if (!exists) {
-      writeTextFile(path, contents);
-    }
-    const auto snapshot = NodeDataDirectory::publishStagedRuntime(
-        directoryConfig, runtime, updatedAt, crypto::sha256(contents));
-    if (!snapshot.loaded()) {
-      return FinalizedBlockStoreResult::rejected(
-          FinalizedBlockStoreStatus::IO_ERROR, snapshot.reason());
-    }
-
-    return finishPublishedCommit(directoryConfig, runtime, snapshot.manifest(),
-                                 path, pipelineResult,
-                                 pipelineResult.finalizedTransactionIds(),
-                                 updatedAt, retry && exists);
+    return finalization::publish(directoryConfig, runtime, previous, updatedAt,
+                                 {finalizedBlockFileContents(pipelineResult)});
   } catch (const std::exception &error) {
     return FinalizedBlockStoreResult::rejected(
         FinalizedBlockStoreStatus::IO_ERROR, error.what());
@@ -458,7 +375,11 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistBatch(
 
   try {
     const storage::HistoryWriteLock historyLock(directoryConfig.rootPath());
-    recoverInterruptedCommit(directoryConfig);
+    if (std::filesystem::exists(std::filesystem::symlink_status(commitJournalPath(directoryConfig)))) {
+      return FinalizedBlockStoreResult::rejected(
+          FinalizedBlockStoreStatus::RECOVERY_REQUIRED,
+          "Pending finalization requires reloading the data directory.");
+    }
     const NodeDataDirectoryReadResult current =
         NodeDataDirectory::loadManifest(directoryConfig);
     if (!current.loaded()) {
@@ -473,71 +394,20 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistBatch(
           FinalizedBlockStoreStatus::INVALID_RUNTIME,
           "Finalized batch belongs to another data directory.");
     }
-    auto parentHeight = current.manifest().latestBlockHeight();
-    crypto::Hash256 expectedParent = current.manifest().latestBlockHash();
-    std::vector<crypto::Hash256> finalizedTransactionIds;
+    std::vector<std::string> artifacts;
+    artifacts.reserve(results.size());
     for (const auto &result : results) {
-      if (!result.finalized() ||
-          parentHeight == std::numeric_limits<std::uint64_t>::max() ||
-          result.block().index() != parentHeight + 1 ||
-          !finalRuntime.finalizationRegistry().isFinalizedBlock(
-              result.block().index(), result.block().hash()) ||
-          !result.block().parent().references(expectedParent) ||
-          result.block().stateRoot() != result.postStateRoot()) {
+      if (!result.finalized() || result.block().stateRoot() != result.postStateRoot() ||
+          !result.finalizedRecord().matchesBlock(result.block()) ||
+          result.certificate().encode() != result.finalizedRecord().quorumCertificate().encode()) {
         return FinalizedBlockStoreResult::rejected(
             FinalizedBlockStoreStatus::INVALID_PIPELINE_RESULT,
-            "Finalized batch is discontinuous or has an invalid state "
-            "commitment.");
+            "Invalid block or certificate in finalized batch.");
       }
-      expectedParent = result.block().hash();
-      parentHeight = result.block().index();
-      finalizedTransactionIds.insert(finalizedTransactionIds.end(),
-                                     result.finalizedTransactionIds().begin(),
-                                     result.finalizedTransactionIds().end());
+      artifacts.push_back(finalizedBlockFileContents(result));
     }
-
-    if (finalRuntime.finalizationRegistry().highestFinalizedHeight() != parentHeight ||
-        finalRuntime.blockchain().tipHeight() != parentHeight ||
-        finalRuntime.blockchain().tipHash() !=
-        results.back().block().hash()) {
-      return FinalizedBlockStoreResult::rejected(
-          FinalizedBlockStoreStatus::INVALID_RUNTIME,
-          "Final runtime tip does not match finalized batch tip.");
-    }
-
-    storage::AtomicFile::writeTextFile(commitJournalPath(directoryConfig),
-                                       commitJournalContents(results));
-
-    crypto::Hash256 tipArtifactFileHash;
-    for (const auto &result : results) {
-      const std::filesystem::path path =
-          blockFilePath(directoryConfig, result.block().index());
-      const std::string contents = finalizedBlockFileContents(result);
-      if (std::filesystem::exists(path)) {
-        if (readTextFile(path) != contents) {
-          return FinalizedBlockStoreResult::rejected(
-              FinalizedBlockStoreStatus::CONFLICTING_BLOCK_FILE,
-              "Conflicting finalized artifact exists inside batch.");
-        }
-      } else {
-        writeTextFile(path, contents);
-      }
-      if (result.block().index() == results.back().block().index()) {
-        tipArtifactFileHash = crypto::sha256(contents);
-      }
-    }
-
-    const auto snapshot = NodeDataDirectory::publishStagedRuntime(
-        directoryConfig, finalRuntime, updatedAt, tipArtifactFileHash);
-    if (!snapshot.loaded()) {
-      return FinalizedBlockStoreResult::rejected(
-          FinalizedBlockStoreStatus::IO_ERROR, snapshot.reason());
-    }
-
-    return finishPublishedCommit(
-        directoryConfig, finalRuntime, snapshot.manifest(),
-        blockFilePath(directoryConfig, results.back().block().index()),
-        results.back(), finalizedTransactionIds, updatedAt);
+    return finalization::publish(directoryConfig, finalRuntime, current.manifest(),
+                                 updatedAt, artifacts);
   } catch (const std::exception &error) {
     return FinalizedBlockStoreResult::rejected(
         FinalizedBlockStoreStatus::IO_ERROR, error.what());
@@ -600,12 +470,26 @@ std::vector<crypto::Hash256> FinalizationJournal::transactionIds() const {
 
 void FinalizedBlockStore::recoverInterruptedCommit(
     const NodeDataDirectoryConfig &directoryConfig) {
+  const storage::HistoryWriteLock lock(directoryConfig.rootPath());
+  recoverUnderLock(directoryConfig);
+}
+
+void FinalizedBlockStore::recoverUnderLock(const NodeDataDirectoryConfig &directoryConfig) {
   const std::filesystem::path journalPath = commitJournalPath(directoryConfig);
-  if (!std::filesystem::exists(journalPath)) {
+  const auto status = std::filesystem::symlink_status(journalPath);
+  if (!std::filesystem::exists(status)) {
     return;
   }
-  const auto journal = FinalizationJournal::fromFileContents(
-      storage::AtomicFile::readTextFile(journalPath));
+  if (!std::filesystem::is_regular_file(status)) {
+    throw std::runtime_error("Invalid finalization journal path.");
+  }
+  const auto bytes = storage::AtomicFile::readTextFile(journalPath);
+  if (finalization::isAppendJournal(bytes)) {
+    finalization::recover(directoryConfig, bytes);
+    return;
+  }
+  // Read only for directories interrupted by a pre-3.6 writer.
+  const auto journal = FinalizationJournal::fromFileContents(bytes);
 
   const NodeDataDirectoryReadResult manifestResult =
       NodeDataDirectory::loadManifest(directoryConfig);
@@ -643,7 +527,7 @@ void FinalizedBlockStore::recoverInterruptedCommit(
           artifact.postStateRoot() != journal.targetStateRoot) {
         throw std::runtime_error("Unpublished artifact conflicts with finalization journal.");
       }
-      std::filesystem::remove(path);
+      storage::AtomicFile::removeDurable(path);
     }
   }
 
@@ -655,7 +539,7 @@ void FinalizedBlockStore::recoverInterruptedCommit(
         manifestResult.manifest().latestBlockHeight());
   }
 
-  removeJournalFile(journalPath);
+  storage::AtomicFile::removeDurable(journalPath);
 }
 
 std::filesystem::path FinalizedBlockStore::blockFilePath(
@@ -1562,16 +1446,6 @@ std::string FinalizedBlockStore::finalizedBlockFileContents(
 
   return serialization::KeyValueFileCodec::serialize(
       FinalizedArtifactSchema::currentSchemaId(), fields);
-}
-
-void FinalizedBlockStore::writeTextFile(const std::filesystem::path &path,
-                                        const std::string &contents) {
-  storage::AtomicFile::writeTextFile(path, contents);
-}
-
-std::string
-FinalizedBlockStore::readTextFile(const std::filesystem::path &path) {
-  return storage::AtomicFile::readTextFile(path);
 }
 
 } // namespace nodo::node

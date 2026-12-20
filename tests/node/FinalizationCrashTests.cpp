@@ -1,0 +1,423 @@
+#include "../common/ConsensusPhaseTestFixtures.hpp"
+#include "../common/TestFramework.hpp"
+
+#include "consensus/ConsensusRecoveryStore.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
+#include "node/ChainAuditor.hpp"
+#include "node/FinalizedBlockArtifactCodec.hpp"
+#include "node/FinalizedBlockStore.hpp"
+#include "node/PersistentMempoolStore.hpp"
+#include "node/RuntimeStateLoader.hpp"
+#include "storage/AtomicFile.hpp"
+#include "storage/PersistentChainStore.hpp"
+
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace {
+namespace fs = std::filesystem;
+using namespace nodo;
+using namespace nodo::node;
+using storage::AtomicFile;
+using test::require;
+using Directory = NodeDataDirectoryConfig;
+constexpr std::int64_t start = 1910000000;
+constexpr int killed = 92;
+#ifdef _WIN32
+constexpr wchar_t child[] = L"NodoCrashProbe node_FinalizationCrashTests";
+#endif
+
+struct Fixture {
+  crypto::KeyPair validator = crypto::KeyPair::createDeterministicBls12381KeyPair("crash-validator");
+  crypto::KeyPair a = test::consensusTestUserKey("crash-a");
+  crypto::KeyPair b = test::consensusTestUserKey("crash-b");
+  crypto::KeyPair c = test::consensusTestUserKey("crash-c");
+  config::GenesisConfig genesis{
+      config::NetworkParameters::developmentLocal(), start,
+      {config::BootstrapValidatorConfig(validator, 1, 1, "v1")},
+      {test::fundedConsensusTestAccount(a), test::fundedConsensusTestAccount(b),
+       test::fundedConsensusTestAccount(c)}, "crash-genesis"};
+  p2p::PeerInfo peer{"crash-peer", "127.0.0.1:29911",
+                     genesis.networkParameters().protocolVersion(), 0, start};
+
+  RuntimeStateLoadResult load(const Directory &dir, bool full = false) const {
+    auto result = RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer, full);
+    require(result.loaded(), "Restart refused: " + result.reason());
+    return result;
+  }
+
+  RuntimeBlockPipelineResult produce(NodeRuntime &runtime) const {
+    const crypto::Bls12381SignatureProvider provider;
+    const auto now = start + 10 * static_cast<std::int64_t>(runtime.blockchain().nextHeight());
+    auto result = RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
+        runtime, RuntimeBlockPipelineConfig(1, 1, 1, now), crypto::Signer(validator, provider));
+    require(result.finalized(), "Produce failed: " + result.reason());
+    require(result.finalizedTransactionIds().size() == 1, "Expected one transfer");
+    return result;
+  }
+
+  void initialize(const Directory &dir) const {
+    const auto init = NodeDataDirectory::initialize(dir, genesis, peer, start);
+    require(init.initialized(), "Fixture init failed: " + init.reason());
+    auto runtime = load(dir).runtime();
+    test::admitConsensusTestTransfer(runtime, a, 1, start + 1);
+    const auto first = produce(runtime);
+    const auto result = FinalizedBlockStore::persistStaged(dir, runtime, first, start + 12);
+    require(result.success() && !result.maintenancePending(), "Seed failed: " + result.reason());
+    test::admitConsensusTestTransfer(runtime, a, 2, start + 13);
+    test::admitConsensusTestTransfer(runtime, b, 1, start + 14);
+    test::admitConsensusTestTransfer(runtime, c, 1, start + 15);
+    for (const auto &tx : runtime.mempool().transactionsForBlock(3)) {
+      const auto stored = PersistentMempoolStore::persistTransaction(
+          dir, tx, tx.signatureBundle().signatures().front().publicKey(), start + 16);
+      require(stored.success(), "Mempool seed failed: " + stored.reason());
+    }
+  }
+};
+
+std::vector<std::string> events;
+std::size_t stop = 0;
+
+void observe(std::string_view step, const fs::path &path) {
+  events.push_back(std::string(step) + " " + path.filename().string());
+  if (stop != events.size()) return;
+  // No C++ unwinding, file closes, user-space flushes or lock release.
+#ifdef _WIN32
+  ::TerminateProcess(::GetCurrentProcess(), killed);
+#else
+  ::kill(::getpid(), SIGKILL);
+#endif
+  std::_Exit(killed);
+}
+
+void append(const Directory &dir, unsigned count, std::size_t step) {
+  const Fixture fixture;
+  auto staged = fixture.load(dir).runtime();
+  require(staged.mempool().size() == 3, "Source mempool incomplete");
+  std::vector<RuntimeBlockPipelineResult> blocks;
+  blocks.push_back(fixture.produce(staged));
+  if (count == 2) {
+    // A peer included a different transfer at the same nonce. Simulate
+    // its proposal, then publish against the actual local pending pool.
+    const auto local = staged.mempool();
+    const auto remaining = local.transactionsForBlock(2);
+    const auto &conflict = remaining.at(0);
+    for (const auto &tx : remaining) staged.mutableMempool().removeTransaction(tx.id());
+    const auto &sender = conflict.fromAddress() == fixture.a.address().value() ? fixture.a
+                       : conflict.fromAddress() == fixture.b.address().value() ? fixture.b
+                                                                             : fixture.c;
+    test::admitConsensusTestTransfer(staged, sender, conflict.nonce(), start + 21);
+    blocks.push_back(fixture.produce(staged));
+    require(blocks.back().finalizedTransactionIds().front() != conflict.id(),
+            "Peer transfer must have a different identity");
+    staged.mutableMempool() = local;
+  }
+  events.clear();
+  stop = step;
+  AtomicFile::setFaultHookForTesting(observe);
+  const auto result = count == 1
+      ? FinalizedBlockStore::persistStaged(dir, staged, blocks.front(), start + 40)
+      : FinalizedBlockStore::persistBatch(dir, staged, blocks, start + 40);
+  AtomicFile::setFaultHookForTesting(nullptr);
+  require(result.success() && !result.maintenancePending(), "Commit failed: " + result.reason());
+  require(staged.mempool().size() == 3 - count, "Incorrect staged mempool");
+}
+
+int childRun() {
+  unsigned count = 0;
+  std::size_t step = 0;
+  std::ifstream("plan") >> count >> step;
+  require((count == 1 || count == 2) && step, "Missing crash plan");
+  append(Directory(fs::current_path() / "data"), count, step);
+  return 1;
+}
+
+void interrupt(const fs::path &cwd) {
+#ifdef _WIN32
+  std::wstring exe(32768, L'\0');
+  const DWORD n = ::GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+  require(n && n < exe.size(), "Cannot find test runner");
+  exe.resize(n);
+  std::wstring command(child);
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  require(::CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE,
+                           CREATE_NO_WINDOW, nullptr, cwd.c_str(), &startup, &process),
+          "Cannot launch crash probe");
+  ::CloseHandle(process.hThread);
+  DWORD code = 0;
+  const bool done = ::WaitForSingleObject(process.hProcess, 30000) == WAIT_OBJECT_0 &&
+                    ::GetExitCodeProcess(process.hProcess, &code);
+  if (!done) ::TerminateProcess(process.hProcess, 2);
+  ::CloseHandle(process.hProcess);
+  require(done && code == killed, "Writer did not reach interruption point");
+#else
+  const auto pid = ::fork();
+  require(pid >= 0, "Cannot fork crash probe");
+  if (!pid) {
+    ::alarm(30);
+    try {
+      fs::current_path(cwd);
+      std::_Exit(childRun());
+    } catch (...) {
+      // Never unwind the parent's scratch-directory guard in the child.
+      std::_Exit(1);
+    }
+  }
+  int status = 0;
+  while (::waitpid(pid, &status, 0) < 0) require(errno == EINTR, "waitpid failed");
+  require(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL, "Writer was not killed");
+#endif
+}
+
+void check(const Directory &dir, const Directory &reference, unsigned count) {
+  const Fixture fixture;
+  const auto expected = NodeDataDirectory::loadManifest(reference).manifest();
+  const auto height = expected.latestBlockHeight();
+  for (const auto full : {false, true}) {
+    const auto restarted = fixture.load(dir, full);
+    const auto &runtime = restarted.runtime();
+    const auto &chain = runtime.blockchain();
+    const auto store = runtime.persistentChainStore();
+    const auto persisted = store->loadLatestTipState(height);
+    require(restarted.manifest().toFileContents() == expected.toFileContents() &&
+                chain.tipHash() == expected.latestBlockHash() && chain.tipHeight() == height &&
+                chain.tipStateRoot() == expected.latestStateRoot() && runtime.isHistoryValid() &&
+                runtime.finalizationRegistry().highestFinalizedHeight() == height &&
+                store->storedFinalizationRecordCount() == height &&
+                store->storedBlockCount() == height + 1 &&
+                persisted && persisted->height == height && persisted->blockHash == chain.tipHash() &&
+                !fs::exists(FinalizedBlockStore::commitJournalPath(dir)),
+            "Recovered a mixed state or a duplicate finalization");
+    for (unsigned h = 1; h <= 1 + count; ++h) {
+      const auto path = FinalizedBlockStore::blockFilePath(dir, h);
+      const auto record = store->loadFinalizationRecord(h);
+      if (h > height) {
+        require(!fs::exists(path) && !record && !store->loadBlockByHeight(h) &&
+                    !store->loadStateRoot(h) && !store->loadSupplyDelta(h) &&
+                    !store->loadTipState(h),
+                "An unpublished batch member survived recovery");
+        continue;
+      }
+      const auto original = FinalizedBlockArtifactCodec::readBlockArtifactFile(
+          FinalizedBlockStore::blockFilePath(reference, h));
+      require(record && record->encode() == original.finalizedRecord().encode() &&
+                  FinalizedBlockArtifactCodec::readBlockArtifactFile(path).finalizedRecord().encode() ==
+                      record->encode() &&
+                  store->findBlockHeightByHash(original.block().hash()) == h &&
+                  store->loadStateRoot(h) == original.postStateRoot(),
+              "Wrong QC, height index or state commitment");
+    }
+    const auto slots = consensus::ConsensusRecoveryStore::load(dir.consensusRecoveryPath());
+    require(slots && slots->height() == height + 1 &&
+                AtomicFile::readTextFile(dir.consensusRecoveryPath()) ==
+                    AtomicFile::readTextFile(reference.consensusRecoveryPath()) &&
+                AtomicFile::readTextFile(dir.runtimeSnapshotPath()) ==
+                    AtomicFile::readTextFile(reference.runtimeSnapshotPath()),
+            "Recovery lost signed votes or exposed a stale consensus height");
+    std::size_t files = 0;
+    for (const auto &entry : fs::directory_iterator(dir.mempoolDirectoryPath())) {
+      if (entry.path().extension() == ".nodo") ++files;
+    }
+    require(runtime.mempool().size() == 4 - height && files == runtime.mempool().size(),
+            "Wrong pending transaction count in memory or on disk");
+    for (const auto &tx : runtime.mempool().transactionsForBlock(3)) {
+      const auto path = PersistentMempoolStore::transactionFilePath(dir, tx.id());
+      require(fs::exists(path) &&
+                  AtomicFile::readTextFile(path) == AtomicFile::readTextFile(
+                      PersistentMempoolStore::transactionFilePath(reference, tx.id())),
+              "Recovery lost an unrelated transaction or requeued a finalized one");
+    }
+    if (full) {
+      const auto audit = ChainAuditor::auditLoadedRuntime(
+          restarted, dir.epochMonetaryReportPath(), dir.epochTreasuryReportPath());
+      require(audit.passed(), "Full audit failed: " + audit.reason());
+    }
+  }
+}
+
+struct Scratch {
+  fs::path root = fs::temp_directory_path() / ("nodo-finalize-" + std::to_string(
+      std::chrono::steady_clock::now().time_since_epoch().count()));
+  Scratch() { require(fs::create_directory(root), "Cannot create scratch space"); }
+  ~Scratch() {
+    std::error_code ignored;
+    fs::remove_all(root, ignored);
+  }
+};
+
+enum class Fault { prepare, table, cursor, rollback, manifest, barrier, report, removal };
+Fault injected;
+bool fired;
+std::string signedRound;
+const Directory *active = nullptr;
+
+void failWrite(std::string_view event, const fs::path &path) {
+  const auto &dir = *active;
+  if (event == "atomic.rename" && path == FinalizedBlockStore::commitJournalPath(dir)) {
+    signedRound = AtomicFile::readTextFile(dir.consensusRecoveryPath());
+  }
+  if (injected == Fault::rollback && fired && event == "store.truncate") {
+    throw std::runtime_error("Injected interruption during rollback");
+  }
+  if (fired && injected != Fault::barrier) return;
+  if ((injected == Fault::prepare && event == "atomic.write" &&
+       path == FinalizedBlockStore::commitJournalPath(dir)) ||
+      (injected == Fault::table && event == "store.write") ||
+      ((injected == Fault::cursor || injected == Fault::rollback) &&
+       !signedRound.empty() && event == "atomic.rename" && path == dir.consensusRecoveryPath()) ||
+      (injected == Fault::manifest && event == "atomic.rename" && path == dir.manifestPath()) ||
+      (injected == Fault::barrier && event == "atomic.sync-parent" && path == dir.manifestPath()) ||
+      (injected == Fault::report && event == "atomic.rename" && path == dir.epochMonetaryReportPath()) ||
+      (injected == Fault::removal && event == "atomic.remove" &&
+       path == FinalizedBlockStore::commitJournalPath(dir))) {
+    fired = true;
+    throw std::runtime_error("Injected finalization I/O fault");
+  }
+}
+
+void testError(Fault fault) {
+  Scratch scratch;
+  const Directory dir(scratch.root / "failed");
+  const Fixture fixture;
+  fixture.initialize(dir);
+  auto live = fixture.load(dir).runtime();
+  const crypto::Bls12381SignatureProvider provider;
+  const crypto::Signer signer(fixture.validator, provider);
+  const auto commit = [&] {
+    return RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
+        live, RuntimeBlockPipelineConfig(1, 1, 1, start + 20), signer, &dir);
+  };
+  injected = fault;
+  active = &dir;
+  signedRound.clear();
+  fired = false;
+  AtomicFile::setFaultHookForTesting(failWrite);
+  const auto result = commit();
+  AtomicFile::setFaultHookForTesting(nullptr);
+  active = nullptr;
+  require(fired, "Injected fault did not run: " + result.reason());
+  const bool published = fault == Fault::manifest || fault == Fault::barrier ||
+                         fault == Fault::report || fault == Fault::removal;
+  const bool pending = fault == Fault::report || fault == Fault::removal;
+  const bool uncertain = fault == Fault::barrier || fault == Fault::rollback;
+  const auto journal = FinalizedBlockStore::commitJournalPath(dir);
+  const auto visible = NodeDataDirectory::loadManifest(dir);
+  require(visible.loaded() && visible.manifest().latestBlockHeight() == (published ? 2u : 1u) &&
+              live.blockchain().tipHash() == visible.manifest().latestBlockHash() &&
+              live.mempool().size() == (published ? 2u : 3u) &&
+              result.finalized() == (published && !uncertain) &&
+              result.maintenancePending() == pending &&
+              result.recoveryRequired() == (pending || uncertain) &&
+              live.isHalted() == (pending || uncertain),
+          "Incorrect transaction outcome after fault " +
+              std::to_string(static_cast<int>(fault)) + ": " + result.reason());
+  if (pending || uncertain) {
+    const auto before = AtomicFile::readTextFile(dir.consensusRecoveryPath());
+    require(!commit().finalized() && before == AtomicFile::readTextFile(dir.consensusRecoveryPath()),
+            "An unreconciled runtime signed another vote");
+  }
+  if (fault == Fault::barrier || fault == Fault::rollback) {
+    const auto original = AtomicFile::readTextFile(journal);
+    auto corrupt = original;
+    corrupt.back() ^= 1;
+    AtomicFile::writeTextFile(journal, corrupt);
+    require(!RuntimeStateLoader::loadFromDataDirectory(dir, fixture.genesis, fixture.peer).loaded() &&
+                fs::exists(journal), "Corrupt journal was accepted or discarded");
+    AtomicFile::writeTextFile(journal, original);
+  }
+  const auto recovered = fixture.load(dir);
+  require(!fs::exists(journal) && recovered.runtime().isValid() &&
+              recovered.runtime().blockchain().tipHash() == live.blockchain().tipHash() &&
+              recovered.runtime().mempool().size() == live.mempool().size(),
+          "Restart disagrees with the publication boundary");
+  if (!published) {
+    const auto prior = AtomicFile::readTextFile(dir.consensusRecoveryPath());
+    const auto round = consensus::ConsensusRecoveryStore::load(dir.consensusRecoveryPath());
+    require(round && round->persistedPrecommit() && round->persistedPrevote() &&
+                (signedRound.empty() || prior == signedRound),
+            "Rollback lost the previous consensus votes");
+    if (uncertain) live = recovered.runtime();
+    const auto retry = commit();
+    require(retry.finalized() && retry.certificate().encode() == retry.finalizedRecord().quorumCertificate().encode() &&
+                retry.block().hash() == round->persistedPrecommit()->blockHash(),
+            "Exact retry did not reuse signed block: " + retry.reason());
+  }
+  const auto final = fixture.load(dir, true);
+  const auto audit = ChainAuditor::auditLoadedRuntime(
+      final, dir.epochMonetaryReportPath(), dir.epochTreasuryReportPath());
+  require(final.runtime().blockchain().tipHeight() == 2 &&
+              final.runtime().persistentChainStore()->storedFinalizationRecordCount() == 2 &&
+              final.runtime().mempool().size() == 2 && audit.passed(),
+          "Fault recovery or idempotent retry diverged: " + audit.reason());
+}
+
+void suite(unsigned count) {
+  Scratch scratch;
+  const Directory original(scratch.root / "original");
+  const Directory complete(scratch.root / "complete");
+  Fixture{}.initialize(original);
+  fs::copy(original.rootPath(), complete.rootPath(), fs::copy_options::recursive);
+  append(complete, count, 0);
+  const auto trace = events;
+  bool published = false;
+  bool removed = false;
+  const auto cwd = scratch.root / "attempt";
+  fs::create_directory(cwd);
+  const Directory data(cwd / "data");
+  for (std::size_t step = 1; step <= trace.size(); ++step) {
+    const auto &event = trace[step - 1];
+    if (event == "atomic.rename " + data.manifestPath().filename().string()) published = true;
+    if (event == "atomic.remove finalization.commit.pending") removed = true;
+    try {
+      std::ofstream(cwd / "plan") << count << " " << step << "\n";
+      fs::copy(original.rootPath(), data.rootPath(), fs::copy_options::recursive);
+      interrupt(cwd);
+      check(data, published ? complete : original, count);
+      fs::remove_all(data.rootPath());
+    } catch (const std::exception &error) {
+      throw std::runtime_error("Batch " + std::to_string(count) + ", interruption " +
+                               std::to_string(step) + " after " + event + ": " + error.what());
+    }
+  }
+  require(published && removed, "Trace missed manifest publication or journal removal");
+  std::cout << "Verified " << trace.size() << " process kills for " << count
+            << " block(s).\n";
+}
+} // namespace
+
+int main() {
+  try {
+#ifdef _WIN32
+    if (std::wstring_view(::GetCommandLineW()) == child) return childRun();
+#endif
+    for (const auto fault : {Fault::prepare, Fault::table, Fault::cursor, Fault::rollback,
+                             Fault::manifest, Fault::barrier, Fault::report, Fault::removal}) {
+      testError(fault);
+    }
+    suite(1);
+    suite(2);
+    return 0;
+  } catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}

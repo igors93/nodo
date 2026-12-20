@@ -20,6 +20,7 @@ namespace nodo::consensus {
 namespace {
 
 const std::string kRecoverySchemaId = "NODO_CONSENSUS_RECOVERY_STATE_V2";
+const std::string kIntentSchemaId = "NODO_CONSENSUS_VOTE_INTENT_V1";
 
 bool parseUint64Strict(
     const std::string& value,
@@ -250,9 +251,8 @@ bool ConsensusRecoveryStore::save(
             }
         }
 
-        // On POSIX, AtomicFile syncs the temporary file before rename and
-        // the directory afterwards. A failed directory sync can report an
-        // error even though the new round is already visible at this path.
+        // A failed durability barrier may leave the replacement visible.
+        // Callers must stop signing until the record is reconciled.
         storage::AtomicFile::writeTextFile(path, content);
         return true;
     } catch (...) {
@@ -260,11 +260,47 @@ bool ConsensusRecoveryStore::save(
     }
 }
 
-std::optional<ConsensusRoundState> ConsensusRecoveryStore::load(
-    const std::filesystem::path& path
+namespace {
+
+// A reservation replaces the round atomically. Its embedded state retains
+// the previous vote and any new lock even if signing never returns.
+std::string encodeReservation(const ConsensusRoundState& state,
+                              const ConsensusRecoveryStore::VoteIntent& intent) {
+    if (state.votedPrecommit() || intent.createdAt <= 0 || intent.digest.isZero()) {
+        throw std::invalid_argument("Invalid consensus vote reservation.");
+    }
+    const auto previous = serializeState(state);
+    return serialization::KeyValueFileCodec::serialize(
+        kIntentSchemaId,
+        {{"roundState", crypto::hexEncode(
+            reinterpret_cast<const unsigned char*>(previous.data()), previous.size())},
+         {"digest", intent.digest.toHex()},
+         {"createdAt", std::to_string(intent.createdAt)}});
+}
+
+} // namespace
+
+bool ConsensusRecoveryStore::reserve(
+    const std::filesystem::path& path, const ConsensusRoundState& state,
+    const VoteIntent& intent
 ) {
-    std::error_code existsError;
-    if (!std::filesystem::exists(path, existsError) || existsError) {
+    try {
+        storage::AtomicFile::writeTextFile(path, encodeReservation(state, intent));
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::optional<ConsensusRoundState> ConsensusRecoveryStore::load(
+    const std::filesystem::path& path, std::optional<VoteIntent>* intent
+) {
+    if (intent) {
+        intent->reset();
+    }
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, error)) ||
+        error || std::filesystem::file_size(path, error) > 1024 * 1024 || error) {
         return std::nullopt;
     }
 
@@ -279,7 +315,25 @@ std::optional<ConsensusRoundState> ConsensusRecoveryStore::load(
         return std::nullopt;
     }
 
-    return parseState(content.str());
+    const auto bytes = content.str();
+    if (!bytes.starts_with(kIntentSchemaId)) {
+        return parseState(bytes);
+    }
+    try {
+        const auto doc = serialization::KeyValueFileCodec::parse(bytes, kIntentSchemaId);
+        const auto state = parseState(doc.requireBytes("roundState"));
+        VoteIntent pending{doc.requireHash("digest"), 0};
+        if (!state || !parseInt64Strict(doc.requireField("createdAt"), pending.createdAt) ||
+            encodeReservation(*state, pending) != bytes) {
+            return std::nullopt;
+        }
+        if (intent) {
+            *intent = pending;
+        }
+        return state;
+    } catch (...) {
+        return std::nullopt;
+    }
 }
 
 bool ConsensusRecoveryStore::remove(

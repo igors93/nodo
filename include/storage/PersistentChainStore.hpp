@@ -21,6 +21,8 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::storage {
@@ -65,6 +67,17 @@ public:
 
   // Flush and close all file handles cleanly.
   void close();
+
+  // The finalization writer must hold the history lock throughout. Capture
+  // the append frontier before the first write and include it in the durable
+  // journal. Restore it only if the manifest still names the previous tip.
+  // restoreAppendUndo runs before opening any table, including torn indices.
+  // rollbackAppend also refreshes the live store's in-memory cursors.
+  static std::string captureAppendUndo(const std::filesystem::path &storeDirectory,
+                                       std::uint64_t height);
+  static void restoreAppendUndo(const std::filesystem::path &storeDirectory,
+                                std::uint64_t height, std::string_view undo);
+  void rollbackAppend(std::uint64_t height, std::string_view undo);
 
   // Recover/truncate all indices so no uncommitted entries above
   // committedBlockHeight (or committedBlockHeight + 1 for next-height

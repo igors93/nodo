@@ -121,7 +121,10 @@ BlockFinalizationPhaseResult BlockFinalizationPhase::tryFinalize(
         return BlockFinalizationPhaseResult::failed(commitResult.reason());
     }
 
-    return BlockFinalizationPhaseResult::ok(commitResult.finalizedRecord());
+    return BlockFinalizationPhaseResult::ok(
+        commitResult.finalizedRecord(),
+        commitResult.maintenancePending() ? commitResult.reason() : std::string{}
+    );
 }
 
 } // namespace nodo::consensus

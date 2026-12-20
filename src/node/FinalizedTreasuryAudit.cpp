@@ -54,8 +54,6 @@ FinalizedTreasuryAuditResult FinalizedTreasuryAudit::auditArtifacts(
 ) {
     // Collect evidence and spend records from all artifacts.
     std::vector<economics::TreasuryExecutionEvidence> allEvidence;
-    std::vector<economics::TreasurySpendRecord> allSpends;
-    bool anyEvidence = false;
 
     for (std::size_t i = 0; i < artifacts.size(); ++i) {
         const auto& section = artifacts[i].treasurySection();
@@ -70,23 +68,19 @@ FinalizedTreasuryAuditResult FinalizedTreasuryAudit::auditArtifacts(
             );
         }
 
-        if (section.hasEvidence()) {
-            anyEvidence = true;
-            for (const auto& ev : section.executionEvidence()) {
-                allEvidence.push_back(ev);
-                allSpends.push_back(ev.spendRecord());
-            }
-        } else {
-            // Only empty sections reach this branch; non-empty spend-only
-            // sections are rejected by FinalizedTreasurySectionValidator.
-            for (const auto& rec : section.spendRecords()) {
-                allSpends.push_back(rec);
-            }
-        }
+        const auto& evidence = section.executionEvidence();
+        allEvidence.insert(allEvidence.end(), evidence.begin(), evidence.end());
     }
 
-    // If any evidence was present, run replay protection across all evidence.
-    if (anyEvidence && !allEvidence.empty()) {
+    return auditEvidence(epoch, allEvidence);
+}
+
+FinalizedTreasuryAuditResult FinalizedTreasuryAudit::auditEvidence(
+    std::uint64_t epoch,
+    const std::vector<economics::TreasuryExecutionEvidence>& allEvidence
+) {
+    std::vector<economics::TreasurySpendRecord> allSpends;
+    if (!allEvidence.empty()) {
         const auto replayResult =
             FinalizedTreasuryExecutionAudit::auditEvidence(allEvidence);
 
@@ -99,6 +93,10 @@ FinalizedTreasuryAuditResult FinalizedTreasuryAudit::auditArtifacts(
         }
     }
 
+    allSpends.reserve(allEvidence.size());
+    for (const auto& evidence : allEvidence) {
+        allSpends.push_back(evidence.spendRecord());
+    }
     const economics::EpochTreasuryReport rebuiltReport =
         economics::EpochTreasuryReport::fromSpendRecords(epoch, allSpends);
 

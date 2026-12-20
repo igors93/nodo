@@ -10,6 +10,7 @@
 #include "node/NodeDataDirectory.hpp"
 
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -127,6 +128,10 @@ public:
   static std::size_t
   removeTransactions(const NodeDataDirectoryConfig &directoryConfig,
                      const std::vector<crypto::Hash256> &transactionIds);
+
+  static void removeSpentNonces(
+      const NodeDataDirectoryConfig &directoryConfig,
+      const std::map<std::string, std::uint64_t> &spent);
 
   static std::filesystem::path
   transactionFilePath(const NodeDataDirectoryConfig &directoryConfig,

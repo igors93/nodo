@@ -96,6 +96,9 @@ public:
     // state, never from the first unverified delta.
     EpochMonetaryReportBuilder(const MonetaryPolicy& policy, std::uint64_t epoch,
                                utils::Amount startingSupply);
+    // Resume the projection only after checking the cached prefix against
+    // its committed height, block hash, policy, and supply.
+    explicit EpochMonetaryReportBuilder(const EpochMonetaryReport& prefix);
     void append(const SupplyDelta& delta);
     const SupplySequenceAuditResult& supplyAudit() const { return m_audit; }
     const EpochMonetaryReport& report() const { return m_report; }

@@ -68,9 +68,11 @@ to exercise multi-validator finality.
 
 Stop with Ctrl+C and wait for the process to exit. Keep the data directory,
 keys and consensus recovery record together. With the daemon stopped, use
-`node reload` to reconstruct the persisted tip. The extra `chain audit`
-checks can fail when epoch reports are missing or stale. Only CLI block
-production updates them. See [what restart checks](../architecture/storage-and-reload.md#what-restart-checks).
+`node reload` to reconstruct the persisted tip. Use `chain audit` to
+verify the monetary and treasury reports against finalized history. Daemon,
+CLI and sync publish both reports through the same transaction maintenance
+step. If publication is uncertain or maintenance fails, preserve the journal
+and reload before signing. See [what restart checks](../architecture/storage-and-reload.md#what-restart-checks).
 Restart by
 running the original `node run` command with the same profile, data directory,
 identity and peer options. The daemon also checks recovery height, round,

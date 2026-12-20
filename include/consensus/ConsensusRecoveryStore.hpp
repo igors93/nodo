@@ -22,11 +22,22 @@ namespace nodo::consensus {
  */
 class ConsensusRecoveryStore {
 public:
+  // A crash between reservation and completion preserves the original
+  // timestamp and payload digest. The step is the next unfilled vote slot.
+  struct VoteIntent {
+    crypto::Hash256 digest;
+    std::int64_t createdAt;
+  };
+
+  static bool reserve(const std::filesystem::path &path,
+                      const ConsensusRoundState &state, const VoteIntent &intent);
+
   static bool save(const std::filesystem::path &path,
                    const ConsensusRoundState &state);
 
   static std::optional<ConsensusRoundState>
-  load(const std::filesystem::path &path);
+  load(const std::filesystem::path &path,
+       std::optional<VoteIntent> *intent = nullptr);
 
   static bool remove(const std::filesystem::path &path);
 };

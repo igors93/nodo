@@ -3,6 +3,7 @@
 #include <cassert>
 #include <chrono>
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 
 #ifdef _WIN32
@@ -80,6 +81,47 @@ void testReplacementWithAnOpenReader() {
 }
 #endif
 
+void testPublicationFailureBoundaries() {
+  using nodo::storage::AtomicFile;
+  const auto root = tempRoot();
+  const auto file = root / "test.journal";
+  static std::string_view failure;
+  const auto inject = [](std::string_view step, const std::filesystem::path &path) {
+    if (step == failure && path.filename() == "test.journal") {
+      throw std::runtime_error("injected interruption");
+    }
+  };
+  for (const auto step : {"atomic.write", "atomic.sync", "atomic.rename",
+                           "atomic.sync-parent", "atomic.remove"}) {
+    AtomicFile::writeTextFile(file, "old");
+    failure = step;
+    AtomicFile::setFaultHookForTesting(inject);
+    bool interrupted = false;
+    try {
+      if (failure == "atomic.remove") {
+        AtomicFile::removeDurable(file);
+      } else {
+        AtomicFile::writeTextFile(file, "new");
+      }
+    } catch (const std::runtime_error &) {
+      interrupted = true;
+    }
+    AtomicFile::setFaultHookForTesting(nullptr);
+    assert(interrupted);
+    if (failure == "atomic.remove") {
+      assert(!std::filesystem::exists(file));
+    } else {
+      AtomicFile::syncParent(file);
+      const bool published = failure == "atomic.rename" || failure == "atomic.sync-parent";
+      assert(AtomicFile::readTextFile(file) == (published ? "new" : "old"));
+      assert(AtomicFile::removeDurable(file));
+    }
+    assert(!AtomicFile::removeDurable(file));
+    assert(AtomicFile::listTemporaryWriteFiles(root).empty());
+  }
+  std::filesystem::remove_all(root);
+}
+
 void testNoTemporaryFilesLeftAfterSuccess() {
   const auto root = tempRoot();
   std::filesystem::create_directories(root);
@@ -142,6 +184,7 @@ int main() {
 #ifdef _WIN32
   testReplacementWithAnOpenReader();
 #endif
+  testPublicationFailureBoundaries();
   testNewFileCreated();
   testOverwriteReplacesContent();
   testNoTemporaryFilesLeftAfterSuccess();

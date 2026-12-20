@@ -5,6 +5,7 @@
 #include <climits>
 #include <limits>
 #include <sstream>
+#include <stdexcept>
 #include <utility>
 
 namespace nodo::economics {
@@ -83,6 +84,17 @@ EpochMonetaryReportBuilder::EpochMonetaryReportBuilder(
     m_report.m_endingSupply = startingSupply;
     m_report.m_valid = true;
     m_report.m_rejectionReason.clear();
+}
+
+EpochMonetaryReportBuilder::EpochMonetaryReportBuilder(
+    const EpochMonetaryReport& prefix
+) : m_audit(SupplySequenceAuditResult::valid(prefix.endingSupply(), prefix.deltaCount())),
+    m_report(prefix) {
+    if (!prefix.isValid() || !prefix.deltaCount() ||
+        prefix.endBlock() < prefix.startBlock() ||
+        prefix.endBlock() - prefix.startBlock() != prefix.deltaCount() - 1) {
+        throw std::invalid_argument("Cannot resume an invalid monetary report.");
+    }
 }
 
 void EpochMonetaryReportBuilder::append(const SupplyDelta& delta) {

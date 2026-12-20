@@ -26,9 +26,10 @@ state root and finality record. The current
 checks overlap with the local chain and verifies the new block's identity,
 parent, state root and finality record against the historical validator set.
 It runs the certified block through the runtime pipeline on a staged copy,
-compares the resulting finality record, audits slashing effects, persists
-the batch and removes finalized pending evidence. The live path saves its
-progress in `sync/checkpoint.conf` before publishing the staged runtime.
+compares the resulting finality record, audits slashing effects and commits
+the batch under the [manifest transaction](../architecture/storage-and-reload.md#finalized-block-persistence).
+After publication the live runtime adopts the new tip. Cleanup of pending
+evidence and updates to `sync/checkpoint.conf` can be retried independently.
 The cursor tracks progress locally. It grants no authority to start from a
 peer's state.
 
