@@ -10,6 +10,8 @@ import subprocess
 import sys
 from xml.etree import ElementTree
 
+from check_storage_recovery import certify_report
+
 
 ROOT = Path(__file__).resolve().parents[1]
 POSIX_ONLY = {
@@ -72,12 +74,12 @@ def check_results(junit, enabled):
     print(f"Verified {len(passed)} enabled test results in {junit}", flush=True)
 
 
-def run(*args, cwd):
+def run(*args, cwd, env=None):
     print("+", *args, flush=True)
-    subprocess.run(args, cwd=cwd, check=True)
+    subprocess.run(args, cwd=cwd, check=True, env=env)
 
 
-def full_suite(build, work, reports, label, parallel):
+def full_suite(build, work, reports, label, parallel, native_config):
     caller = work / f"caller {label}"
     caller.mkdir()
     ctest = ["ctest", "--test-dir", build]
@@ -86,9 +88,17 @@ def full_suite(build, work, reports, label, parallel):
     enabled = validate_inventory(json.loads(inventory)["tests"], work / f"cases-{label}",
                                  os.name == "nt")
     result = reports / f"ctest-{label}.xml"
+    env = os.environ.copy()
+    env.pop("NODO_POWER_PROBE_ACTION", None)
+    env.pop("NODO_RECOVERY_REPORT", None)
+    recovery = reports / f"recovery-{label}.json"
+    if native_config:
+        env["NODO_RECOVERY_REPORT"] = str(recovery)
     run(*ctest, "--no-tests=error", "--output-on-failure", "--parallel", str(parallel),
-        "--output-junit", result, cwd=caller)
+        "--output-junit", result, cwd=caller, env=env)
     check_results(result, enabled)
+    if native_config:
+        certify_report(recovery, native_config, label)
 
 
 def configure_args(mode):
@@ -155,7 +165,8 @@ def main():
                 "--build-dir", build, cwd=work)
             probe = build / ("nodo_v1_probe.exe" if os.name == "nt" else "nodo_v1_probe")
             run(sys.executable, ROOT / "scripts/verify_v1_vectors.py", "--probe", probe, cwd=work)
-        full_suite(build, work, reports, label, 1 if args.mode == "asan" else args.parallel)
+        full_suite(build, work, reports, label, 1 if args.mode == "asan" else args.parallel,
+                   args.config if args.mode == "native" else None)
         run(sys.executable, ROOT / "scripts/check_fuzz_coverage.py",
             "--build-dir", build, "--mode", args.mode,
             "--output", reports / f"decoder-replay-{label}.json", cwd=work)

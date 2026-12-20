@@ -10,11 +10,13 @@
 #include "crypto/Signer.hpp"
 #include "node/NodeDaemon.hpp"
 #include "p2p/DiscoveryService.hpp"
+#include "p2p/EncryptedPeerTransport.hpp"
 #include "serialization/KeyValueFileCodec.hpp"
 #include "utils/Amount.hpp"
 
 #include <asio.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -81,10 +83,10 @@ struct TickingDaemon {
   std::atomic<bool> stopping{false};
   std::future<void> worker;
 
-  explicit TickingDaemon(node::NodeDaemon &daemon)
-      : worker(std::async(std::launch::async, [this, &daemon] {
+  TickingDaemon(node::NodeDaemon &daemon, const std::atomic<std::int64_t> &tickTime)
+      : worker(std::async(std::launch::async, [this, &daemon, &tickTime] {
           while (!stopping.load()) {
-            daemon.tick(unixTime());
+            daemon.tick(tickTime.load());
             std::this_thread::sleep_for(20ms);
           }
         })) {}
@@ -128,8 +130,18 @@ void testConcurrentFinality(node::NodeDaemon &first, node::NodeDaemon &second,
           "Both daemons must serve RPC.");
   const auto rpcA = static_cast<std::uint16_t>(port + 2);
   const auto rpcB = static_cast<std::uint16_t>(port + 6);
-  TickingDaemon a(first);
-  TickingDaemon b(second);
+  // Discovery and RPC run on real threads. Keep the first round in its
+  // nil-vote phase until both peers have the transfer, so slow scheduling
+  // cannot consume the next proposer's voting window during bootstrap.
+  const auto &network = genesis.networkParameters();
+  const auto voteDeadline = network.proposalTimeoutMs() + network.prevoteTimeoutMs();
+  const auto roundEnd = genesis.genesisTimestamp() +
+      static_cast<std::int64_t>((voteDeadline + network.precommitTimeoutMs()) / 1000);
+  std::atomic<std::int64_t> tickTime{
+      genesis.genesisTimestamp() + static_cast<std::int64_t>((voteDeadline + 999) / 1000)};
+  require(tickTime.load() < roundEnd, "No precommit window for the TCP fixture.");
+  TickingDaemon a(first, tickTime);
+  TickingDaemon b(second, tickTime);
 
   // No static peers. The only way to establish the session is to decode
   // the UDP hint, admit it on the tick thread and authenticate over TCP.
@@ -143,22 +155,28 @@ void testConcurrentFinality(node::NodeDaemon &first, node::NodeDaemon &second,
   const auto bytes = ping.encode();
   const auto deadline = std::chrono::steady_clock::now() + 120s;
   const auto waitFor = [&](auto predicate, const char *failure) {
+    std::string statusA, statusB;
     while (std::chrono::steady_clock::now() < deadline) {
       a.check();
       b.check();
-      if (predicate()) return;
+      statusA = rpc(rpcA, "/status");
+      statusB = rpc(rpcB, "/status");
+      if (statusA.find("\"running\":false") != std::string::npos ||
+          statusB.find("\"running\":false") != std::string::npos)
+        break;
+      if (predicate(statusA, statusB)) return;
       std::this_thread::sleep_for(100ms);
     }
-    throw std::runtime_error(failure);
+    throw std::runtime_error(std::string(failure) + " A=" + statusA + " B=" + statusB);
   };
-  waitFor([&] {
+  waitFor([&](const std::string &statusA, const std::string &statusB) {
     socket.send_to(asio::buffer(bytes), {asio::ip::address_v4::loopback(),
                                          static_cast<std::uint16_t>(port + 5)});
     const auto authenticated = [](const std::string &status) {
       return status.find("\"authenticatedPeerCount\":1,") != std::string::npos &&
              status.find("\"encryptedSessionCount\":1,") != std::string::npos;
     };
-    return authenticated(rpc(rpcA, "/status")) && authenticated(rpc(rpcB, "/status"));
+    return authenticated(statusA) && authenticated(statusB);
   }, "UDP discovery did not lead to authenticated TCP on both daemons.");
 
   const crypto::Ed25519SignatureProvider provider;
@@ -172,9 +190,18 @@ void testConcurrentFinality(node::NodeDaemon &first, node::NodeDaemon &second,
   const auto txId = tx.id().toHex();
   require(rpc(rpcA, "/submit", submission).find(txId) != std::string::npos,
           "RPC did not admit the signed transaction.");
-  waitFor([&] {
-    const auto firstStatus = rpc(rpcA, "/status");
-    const auto secondStatus = rpc(rpcB, "/status");
+  waitFor([](const std::string &firstStatus, const std::string &secondStatus) {
+    return firstStatus.find("\"mempoolSize\":1,") != std::string::npos &&
+           secondStatus.find("\"mempoolSize\":1,") != std::string::npos;
+  }, "The signed transaction did not propagate to both mempools.");
+  // Cross the actual round timeout, then allow the proposer and voters to
+  // complete their normal ticks. The wall-clock deadline still bounds I/O.
+  const auto resumed = std::chrono::steady_clock::now();
+  const auto roundTime = std::max(roundEnd, unixTime());
+  tickTime.store(roundTime);
+  waitFor([&](const std::string &firstStatus, const std::string &secondStatus) {
+    const auto elapsed = std::chrono::steady_clock::now() - resumed;
+    tickTime.store(roundTime + std::chrono::duration_cast<std::chrono::seconds>(elapsed).count());
     return firstStatus.find("\"finalizedHeight\":1,") != std::string::npos &&
            secondStatus.find("\"finalizedHeight\":1,") != std::string::npos;
   }, "Concurrent validators did not both finalize height 1.");
@@ -233,7 +260,93 @@ void testPendingHandshake(node::NodeOrchestrator &first, node::NodeDaemon &secon
   throw std::runtime_error("Handshake failed after a concurrent bootstrap hint.");
 }
 
-enum class Topology { Static, PendingInbound, Discovery };
+void testSimultaneousOpen(node::NodeOrchestrator &first,
+                          node::NodeOrchestrator &second, bool pollAFirst) {
+  const auto now = unixTime();
+  auto &a = first.mutableTcpRuntime();
+  auto &b = second.mutableTcpRuntime();
+  const auto dial = [now](node::NodeOrchestrator &local,
+                          const node::TcpTestnetNodeRuntime &remote) {
+    std::lock_guard lock(local.runtimeMutex());
+    local.registerBootstrapPeer(
+        p2p::PeerMetadata(remote.config().nodeId(), remote.transport().localEndpoint(),
+                          crypto::Hash256(), now, now, 0, false), now);
+  };
+  // Neither side can poll until both outgoing sockets have sent a challenge.
+  dial(first, b);
+  dial(second, a);
+  auto &meshA = a.gossipMesh();
+  auto &meshB = b.gossipMesh();
+  require(a.transport().connectedOutboundCount() == 1 &&
+              b.transport().connectedOutboundCount() == 1 &&
+              meshA.handshakeReplayGuard().outstandingChallenge("tcp-b", now) &&
+              meshB.handshakeReplayGuard().outstandingChallenge("tcp-a", now),
+          "The simultaneous TCP opens did not cross.");
+
+  const auto waitFor = [](auto predicate, const char *failure) {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    do {
+      if (predicate()) return;
+      std::this_thread::sleep_for(5ms);
+    } while (std::chrono::steady_clock::now() < deadline);
+    throw std::runtime_error(failure);
+  };
+  const auto &secureA = dynamic_cast<const p2p::EncryptedPeerTransport &>(meshA.transport());
+  const auto &secureB = dynamic_cast<const p2p::EncryptedPeerTransport &>(meshB.transport());
+  const auto connected = [&] {
+    return a.transport().connectedOutboundCount() == 1 &&
+           a.transport().connectedInboundCount() == 0 &&
+           b.transport().connectedInboundCount() == 1 &&
+           b.transport().connectedOutboundCount() == 0 &&
+           a.transport().pendingCandidateCount() == 0 &&
+           b.transport().pendingCandidateCount() == 0 &&
+           a.hasAuthenticatedSession("tcp-b") && b.hasAuthenticatedSession("tcp-a") &&
+           secureA.sessionCount() == 1 && secureB.sessionCount() == 1;
+  };
+  // If B polls first, its HELLO can reach A's preferred outbound socket
+  // before A reads the competing challenge on its incoming socket.
+  auto &leader = pollAFirst ? first : second;
+  auto &follower = pollAFirst ? second : first;
+  waitFor([&] {
+    leader.tick(now);
+    follower.tick(now);
+    return connected();
+  }, "Simultaneous opens did not converge on the connection dialed by tcp-a.");
+
+  // Pump only the transports. Reconnection by the orchestrator could hide
+  // the loss of both sockets while the first encrypted frames are in flight.
+  std::scoped_lock lock(first.runtimeMutex(), second.runtimeMutex());
+  using Type = p2p::NetworkMessageType;
+  require(a.broadcast(Type::PING, "from-a", now).acceptedCount() == 1 &&
+              b.broadcast(Type::PING, "from-b", now).acceptedCount() == 1 &&
+              meshA.flushOutbound(now).allAccepted() && meshB.flushOutbound(now).allAccepted(),
+          "The retained TCP connection could not send encrypted messages.");
+  const auto pump = [&] {
+    meshA.receiveAvailable(now);
+    meshB.receiveAvailable(now);
+  };
+  waitFor([&] {
+    pump();
+    return meshA.inbox().countForType(Type::PING) && meshB.inbox().countForType(Type::PING);
+  }, "Encrypted traffic failed after simultaneous TCP opens.");
+  const auto fromB = meshA.drainInbox(Type::PING);
+  const auto fromA = meshB.drainInbox(Type::PING);
+  require(fromB.size() == 1 && fromB.front().payload() == "from-b" &&
+              fromA.size() == 1 && fromA.front().payload() == "from-a" && connected(),
+          "Encrypted delivery did not preserve the surviving TCP session.");
+
+  require(a.transport().disconnect("tcp-a", "tcp-b").success(),
+          "Unable to close the surviving TCP connection.");
+  waitFor([&] {
+    pump();
+    return !b.transport().connected("tcp-b", "tcp-a");
+  }, "The remote transport did not observe EOF.");
+  require(secureA.sessionCount() == 0 && secureB.sessionCount() == 0 &&
+              !a.hasAuthenticatedSession("tcp-b") && !b.hasAuthenticatedSession("tcp-a"),
+          "A closed TCP connection still counts as an authenticated session.");
+}
+
+enum class Topology { Static, PendingInbound, SimultaneousAFirst, SimultaneousBFirst, Discovery };
 
 void testAuthenticatedRealTcp(Topology topology) {
   const bool discovery = topology == Topology::Discovery;
@@ -291,14 +404,28 @@ void testAuthenticatedRealTcp(Topology topology) {
   const crypto::Bls12381SignatureProvider provider;
   const auto firstConfig = configFor("tcp-a", validatorA, port,
                                      static_cast<std::uint16_t>(port + 2), "", 0);
-  node::NodeDaemon second(
-      configFor("tcp-b", validatorB, static_cast<std::uint16_t>(port + 4),
-                static_cast<std::uint16_t>(port + 6), "tcp-a", port),
-      policy, provider);
+  const auto secondConfig = configFor("tcp-b", validatorB, static_cast<std::uint16_t>(port + 4),
+                                      static_cast<std::uint16_t>(port + 6), "tcp-a", port);
+  std::error_code cleanupError;
+  if (topology == Topology::SimultaneousAFirst || topology == Topology::SimultaneousBFirst) {
+    node::NodeOrchestrator first(firstConfig.orchestratorConfig, policy, provider);
+    node::NodeOrchestrator second(secondConfig.orchestratorConfig, policy, provider);
+    first.setLocalNodeIdentity(identityA);
+    second.setLocalNodeIdentity(identityB);
+    const auto firstStart = first.start();
+    require(firstStart.running(), firstStart.reason);
+    const auto secondStart = second.start();
+    require(secondStart.running(), secondStart.reason);
+    testSimultaneousOpen(first, second, topology == Topology::SimultaneousAFirst);
+    second.stop();
+    first.stop();
+    std::filesystem::remove_all(root, cleanupError);
+    return;
+  }
+  node::NodeDaemon second(secondConfig, policy, provider);
   second.setLocalSigner(crypto::Signer(validatorB, provider));
   second.setLocalNodeIdentity(identityB);
 
-  std::error_code cleanupError;
   if (topology == Topology::PendingInbound) {
     node::NodeOrchestrator first(firstConfig.orchestratorConfig, policy, provider);
     first.setLocalNodeIdentity(identityA);
@@ -355,6 +482,8 @@ int main() {
   try {
     testAuthenticatedRealTcp(Topology::Static);
     testAuthenticatedRealTcp(Topology::PendingInbound);
+    testAuthenticatedRealTcp(Topology::SimultaneousAFirst);
+    testAuthenticatedRealTcp(Topology::SimultaneousBFirst);
     testAuthenticatedRealTcp(Topology::Discovery);
     std::cout << "Cross-platform authenticated TCP, discovery and concurrent finality passed.\n";
     return 0;

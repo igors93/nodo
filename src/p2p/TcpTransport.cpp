@@ -894,7 +894,7 @@ TransportResult TcpTransport::send(const TransportMessage &message) {
   }
 
   SocketHandle destinationFd = socketForSend(message);
-  if (destinationFd == INVALID_FD &&
+  if (destinationFd == INVALID_FD && !message.hasConnectionId() &&
       !connected(m_localNodeId, message.toNodeId())) {
     const TransportResult connectionResult =
         connect(m_localNodeId, message.toNodeId());
@@ -996,6 +996,19 @@ TcpTransport::poll(const std::string &localNodeId) {
       }
 
       if (iterator->second.claimedNodeId.empty()) {
+        // In a simultaneous dial, both endpoints must choose the same
+        // socket before answering a challenge. Keep the lower ID's dial
+        // even if its HELLO arrived ahead of the competing challenge.
+        const auto active = m_connectionsByPeer.find(fromId);
+        if (result.message->envelope().messageType() == NetworkMessageType::PEER_CHALLENGE &&
+            active != m_connectionsByPeer.end() &&
+            active->second.direction == TcpConnectionDirection::OUTBOUND &&
+            m_localNodeId < fromId) {
+          const auto duplicate = iterator->first;
+          ++iterator;
+          closeCandidateConnection(duplicate);
+          continue;
+        }
         const auto claimed = m_candidateByPeer.find(fromId);
         if (claimed != m_candidateByPeer.end() &&
             claimed->second != iterator->first) {

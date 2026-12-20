@@ -21,6 +21,14 @@ can still supply a message that fails protocol, network, timestamp, size,
 replay, rate or payload checks. The peer's Ed25519 identity is separate
 from any BLS validator role.
 
+When both peers dial at once, the [TCP transport](../../src/p2p/TcpTransport.cpp)
+keeps the connection initiated by the lower node ID. The ordering settles
+which socket carries the handshake. Each endpoint still validates the
+other peer's response to a fresh challenge. The receiver processes a TCP
+`PEER_HELLO` before reading encrypted traffic queued behind it. Negotiated
+session keys belong to that connection ID. A closed socket drops out of
+the RPC session count and a new socket requires a fresh handshake.
+
 ## Gossip
 
 `NodeOrchestrator` drains the gossip inbox and applies inbound message

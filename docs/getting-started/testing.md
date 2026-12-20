@@ -33,8 +33,11 @@ use private fixtures and check on POSIX that group or other access blocks
 loading and migration, and that a successful migration preserves mode `0600`.
 
 The [cross-platform TCP handshake test](../../tests/node/CrossPlatformRealTcpHandshakeTests.cpp)
-runs on Windows too. So does the [proposal evidence test](../../tests/node/RealTcpProposalTests.cpp),
-which sends two 1 MiB proposals between two nodes and follows the resulting
+forces simultaneous connections in both polling orders. It verifies
+bidirectional encrypted delivery and checks that both nodes stop counting
+the session after the socket closes. It also tests discovery, transaction
+propagation and finality with two concurrent daemons. The [proposal evidence test](../../tests/node/RealTcpProposalTests.cpp)
+sends two 1 MiB proposals between two nodes and follows the resulting
 proof through a restart, a key rotation, inclusion, replay and block sync to
 a single penalty. CMake disables eight process-based TCP tests on
 Windows. Linux and macOS run these serially, including the
@@ -65,7 +68,7 @@ Run the same compiled tests on Windows, Linux and macOS. Select the
 build directory used by that platform and keep the verbose test output.
 
 ```bash
-ctest --test-dir build/cmake --no-tests=error --output-on-failure -V -R '^(storage_(AtomicFileSecurity|PersistentChainStore)|node_(FinalizationCrash|V1Activation|history_Pruning))Tests$'
+ctest --test-dir build/cmake --no-tests=error --output-on-failure -V -R '^(storage_(AtomicFileSecurity|PersistentChainStore)|node_(FinalizationCrash|StoragePowerLoss|V1Activation|history_Pruning))Tests$'
 ```
 
 [FinalizationCrashTests](../../tests/node/FinalizationCrashTests.cpp)
@@ -77,13 +80,55 @@ same manifest, block, state root, QC, indices, vote slots and pending
 transactions. On Windows the test also exercises a released and a held
 manifest reader, a read-only manifest and a journal held after publication.
 
-The [native CI jobs](../../.github/workflows/ci.yml) archive CTest logs and
-JUnit results. Compare the same revision across the three operating systems.
-Record the filesystem, cache settings and storage device for separate
-power-interruption tests on disposable installations. After each interruption,
-use the [recovery procedure](../architecture/storage-and-reload.md#finalized-block-persistence)
-and compare the recovered version against both reference versions.
-Process termination alone leaves the operating system's cache intact.
+[StoragePowerLossTests](../../tests/node/StoragePowerLossTests.cpp) reconstructs
+disk images from observed persistence barriers. Five recoverable cases include
+a torn QC append and lost metadata changes. Four more cases lose acknowledged
+bytes. Both reload paths must refuse startup and preserve the pending journal.
+
+Each [native CI job](../../.github/workflows/ci.yml) sets `NODO_RECOVERY_REPORT`
+to a fresh JSON path for CTest. After the full suite passes, the runner records
+the Git revision, build configuration and permission mask. The
+[comparison job](../../scripts/check_storage_recovery.py) requires 14 reports
+for the same revision. Linux GCC, Linux Clang and macOS each run Debug and
+Release under masks `022` and `077`. Windows runs both configurations. For
+each batch size and publication outcome the job compares height, block hash,
+state root and digests of the manifest, QCs, logical indexes, consensus state
+and mempool. Interruption counts may differ across operating systems.
+
+## External power interruption checks
+
+Process termination preserves operating system caches. The simulated images
+exercise the recovery rules. Qualifying physical storage requires a disposable
+installation and an independent controller that records the interruption.
+Record the revision, executable digest, OS, filesystem, device, controller,
+firmware and cache settings with the controller log and recovered JSON.
+
+Use the grouped test binary `build/cmake/nodo_tests_node node_FinalizationCrashTests`
+(add `.exe` on Windows). Leave `NODO_RECOVERY_REPORT` unset. Set these variables
+only for that test process.
+
+| Variable | Value |
+| --- | --- |
+| `NODO_POWER_PROBE_DIR` | New absolute path under an existing disposable lab directory, unique per trial |
+| `NODO_POWER_PROBE_COUNT` | `1` for a single block or `2` for a batch |
+| `NODO_POWER_PROBE_PHASE` | `journal`, `tables`, `rename`, `published` or `retired` |
+| `NODO_POWER_PROBE_ACTION` | `rehearse`, `arm` or `verify` |
+
+1. Rehearse every count and phase with `rehearse`. The process prints
+   `NODO_STORAGE_BARRIER` and the phase, then exits with code 86. Rerun the
+   same binary with `verify`, keeping the directory, count and phase unchanged.
+2. For an external trial use a fresh directory and `arm`. The process waits at
+   the reported barrier for up to 60 seconds. It never controls machine power.
+   A timeout (exit 87), a missing external event or a rehearsal cannot qualify
+   the device.
+3. After restart preserve the disk image and run `verify` once on the original
+   fixture. Recovery changes the directory. Compare the output with the external
+   log. The test checks both reload modes against a fresh reference.
+   `journal` and `tables` must restore the old version. `published` and
+   `retired` must restore the new one. At `rename`, Windows requires the new
+   version and POSIX allows either version until the parent sync completes.
+   A mixed version always fails. Keep failed images for
+   [investigation](../architecture/storage-and-reload.md#finalized-block-persistence).
 
 ## Indexed history checks
 

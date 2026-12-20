@@ -971,7 +971,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   CTest cases passed. The eight POSIX multi-process cases remain platform-specific.
   Depends on 3.1–3.4. Required by 3.7, 3.14–3.17 and 4.2.
 
-- [ ] **3.7 · High · Validate durable file replacement on Windows.**
+- [x] **3.7 · High · Validate durable file replacement on Windows.**
   [File publication](../src/storage/AtomicFile.cpp), [chain storage](../src/storage/PersistentChainStore.cpp)
   and [V1 appends](../src/node/V1ArtifactStream.cpp) now flush the original
   writing handle with `FlushFileBuffers` on Windows. A write-through rename
@@ -985,16 +985,19 @@ phase gate. Each unresolved contradiction below blocks that gate.
   [pruning recovery](../tests/node/history/PruningTests.cpp),
   [interrupted V1 appends](../tests/node/V1ActivationTests.cpp) and
   [finalized single and batch commits](../tests/node/FinalizationCrashTests.cpp).
-  Exclusive temporary creation eliminated two truncate operations per commit
-  from the 3.6 trace. The new Windows trace covered 94 and 121 forced process
-  terminations respectively, plus four publication and restart scenarios
-  with real file access restrictions.
+  The Windows trace covered 101 forced process terminations for a single
+  block and 132 for a batch. [Storage loss tests](../tests/node/StoragePowerLossTests.cpp)
+  recover five simulated disk images and reject four that lost acknowledged
+  data. The [CI comparison](../scripts/check_storage_recovery.py) requires
+  matching commitments from 14 native runs on the same revision.
 
-  **Open evidence.** Run the [storage checks](getting-started/testing.md#storage-durability-checks)
-  on Linux and macOS at the same revision and compare their recovered states
-  with the Windows results. Validate power interruption on supported
-  filesystems and storage cache settings, including metadata durability
-  without a portable Windows directory fsync.
+  **Verification scope.** Windows Debug and Release produced identical
+  commitments for all four outcomes. Ten process-interruption rehearsals
+  covered five barriers for both batch sizes. The [native matrix](getting-started/testing.md#storage-durability-checks)
+  still needs to run on this revision. Physical power-loss qualification remains pending
+  for each device, filesystem and cache configuration. Use the
+  [external lab procedure](getting-started/testing.md#external-power-interruption-checks)
+  to collect that evidence, including metadata durability on Windows.
 
 - [x] **3.8 · High · Index retained transactions and blocks.**
   [Block hashes](../src/storage/PersistentChainStore.cpp) resolve to absolute

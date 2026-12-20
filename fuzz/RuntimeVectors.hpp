@@ -18,7 +18,7 @@ struct RuntimeVectors {
       const auto raw = file.section("bls_registry", 1).front().bytes("bytes_hex");
       return RuntimeVectors{
           core::ValidatorRegistry::decode(std::string(raw.begin(), raw.end())),
-          file.section("bls_proposals", 2).front().text("address")};
+          file.section("metered_bls_proposals", 2).front().text("address")};
     }();
     return fixture;
   }

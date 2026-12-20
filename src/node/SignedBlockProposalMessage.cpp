@@ -104,7 +104,10 @@ std::string SignedBlockProposalMessage::encode() const {
 }
 
 consensus::SignedProposalHeader SignedBlockProposalMessage::decodeHeader(std::string_view bytes) {
-  if (bytes.size() > core::ProtocolLimits::MAX_NETWORK_PAYLOAD_BYTES ||
+  // substr truncates a short input. Require the full live slot before
+  // calling the header codec, which also accepts historical evidence.
+  if (bytes.size() < kProposalPrefixBytes + consensus::SignedProposalHeader::kEncodedBytes ||
+      bytes.size() > core::ProtocolLimits::MAX_NETWORK_PAYLOAD_BYTES ||
       !serialization::isObject(serialization::ObjectKind::PROPOSAL, bytes)) {
     throw std::invalid_argument("Invalid proposal envelope.");
   }

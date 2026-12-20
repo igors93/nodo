@@ -26,6 +26,20 @@ namespace {
 
 using namespace nodo;
 
+bool checkSignedHeader(const std::string &bytes) {
+  using Header = consensus::SignedProposalHeader;
+  constexpr auto decoder = "SignedProposalHeader::decode";
+  const auto header = fuzz::canonical(
+      decoder, bytes, [&] { return Header::decode(bytes); },
+      [](const auto &value) { return value.encode(); });
+  if (!header) return false;
+  const auto width = header->historicalPadding ? Header::kHistoricalBytes
+                                               : Header::kEncodedBytes;
+  fuzz::require(bytes.size() == width, decoder,
+                "signed bytes must retain their original header profile");
+  return true;
+}
+
 // The consensus loop observes the signed header before it can trust either
 // attachment. Its acceptance and bytes must be independent of the tail.
 void checkProposal(const std::string &text) {
@@ -41,12 +55,13 @@ void checkProposal(const std::string &text) {
   bool hasHeader = false;
   if (text.starts_with(prefix) &&
       text.size() <= core::ProtocolLimits::MAX_NETWORK_PAYLOAD_BYTES &&
-      text.size() >= prefix.size() + Header::kEncodedBytes) {
+      text.size() >= prefix.size() + Header::kHistoricalBytes) {
     const auto bytes = text.substr(prefix.size(), Header::kEncodedBytes);
-    hasHeader = fuzz::canonical("SignedProposalHeader::decode", bytes,
-                                [&] { return Header::decode(bytes); }, encode)
-                    .has_value();
-    fuzz::require(!observed || observed->encode() == bytes, decoder,
+    // A short envelope may contain an authentic archived header. Its
+    // standalone decoder must round-trip it, but live observation needs
+    // the entire current slot even when no attachments follow.
+    hasHeader = checkSignedHeader(bytes) && bytes.size() == Header::kEncodedBytes;
+    fuzz::require(!observed || (!observed->historicalPadding && observed->encode() == bytes), decoder,
                   "observation must preserve the signed bytes");
   }
   fuzz::require(observed.has_value() == hasHeader, decoder,
@@ -214,8 +229,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
     checkLedgerPayload(*input);
     break;
   case 9:
-    checkPayload<consensus::SignedProposalHeader>(
-        "SignedProposalHeader::decode", input->text());
+    checkSignedHeader(input->text());
     break;
   }
   return 0;

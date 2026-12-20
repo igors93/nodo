@@ -211,7 +211,7 @@ PeerHandshakeAutoRegistrar::processInbox(
       if (!outboundSessionSecret.has_value() ||
           !authenticatedTransport->stageOutboundSession(
               gossip.config().localNodeId(), challenge->challengerNodeId(),
-              outboundSessionSecret->view(), now)) {
+              outboundSessionSecret->view(), now, connectionId)) {
         continue;
       }
     }
@@ -233,9 +233,13 @@ PeerHandshakeAutoRegistrar::processInbox(
       continue;
     }
 
-    if (authenticatedTransport != nullptr &&
-        authenticatedThisTick.find(challenge->challengerNodeId()) !=
-            authenticatedThisTick.end() &&
+    // A HELLO and the reciprocal challenge can arrive in different
+    // reads. Only a HELLO on this very connection satisfies the challenge.
+    const bool inboundReady = connectionId && authenticatedTransport
+        ? authenticatedTransport->hasInboundSession(
+              gossip.config().localNodeId(), challenge->challengerNodeId(), connectionId)
+        : authenticatedThisTick.contains(challenge->challengerNodeId());
+    if (authenticatedTransport != nullptr && inboundReady &&
         authenticatedTransport->activateOutboundSession(
             gossip.config().localNodeId(), challenge->challengerNodeId())) {
       if (reregisteredThisTick.count(challenge->challengerNodeId()) > 0) {
@@ -245,10 +249,10 @@ PeerHandshakeAutoRegistrar::processInbox(
       }
     }
 
-    if (authenticatedThisTick.find(challenge->challengerNodeId()) ==
-            authenticatedThisTick.end() &&
-        !replayGuard.outstandingChallenge(challenge->challengerNodeId(), now)
-             .has_value()) {
+    // A simultaneous outbound dial may have an unanswered challenge
+    // on the losing socket. Authenticate the selected socket independently.
+    if (!inboundReady && (connectionId ||
+        !replayGuard.outstandingChallenge(challenge->challengerNodeId(), now))) {
       (void)initiateHandshake(gossip, challenge->challengerNodeId(), now,
                               connectionId);
     }

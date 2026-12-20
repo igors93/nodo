@@ -32,6 +32,7 @@ bool EncryptedPeerTransport::establishSession(
     m_outboundSessions[key] = std::move(outbound);
     m_inboundSessions[key] = std::move(inbound);
     m_stagedOutboundSessions.erase(key);
+    m_authenticatedConnections.erase(key);
     return true;
 }
 
@@ -39,14 +40,15 @@ bool EncryptedPeerTransport::stageOutboundSession(
     const std::string& localNodeId,
     const std::string& remoteNodeId,
     std::string_view sharedSecret,
-    std::int64_t now
+    std::int64_t now,
+    TransportConnectionId connectionId
 ) {
     std::lock_guard<std::mutex> lock(m_mutex);
     EncryptedPeerSession session(
         localNodeId, remoteNodeId, sharedSecret, now);
     if (!session.isValid()) return false;
-    m_stagedOutboundSessions[directionKey(localNodeId, remoteNodeId)] =
-        std::move(session);
+    m_stagedOutboundSessions.insert_or_assign(directionKey(localNodeId, remoteNodeId),
+        StagedSession{std::move(session), connectionId});
     return true;
 }
 
@@ -58,7 +60,8 @@ bool EncryptedPeerTransport::activateOutboundSession(
     const std::string key = directionKey(localNodeId, remoteNodeId);
     const auto found = m_stagedOutboundSessions.find(key);
     if (found == m_stagedOutboundSessions.end()) return false;
-    m_outboundSessions[key] = std::move(found->second);
+    if (!liveConnection(key, remoteNodeId, found->second.connectionId)) return false;
+    m_outboundSessions[key] = std::move(found->second.session);
     m_stagedOutboundSessions.erase(found);
     return true;
 }
@@ -81,6 +84,10 @@ bool EncryptedPeerTransport::establishInboundSession(
                 pending->second, remoteNodeId)) {
             return false;
         }
+        // The two traffic directions must belong to the same socket.
+        // A fresh connection cannot inherit its predecessor's outbound key.
+        m_outboundSessions.erase(key);
+        m_authenticatedConnections[key] = pending->second;
         m_pendingConnections.erase(pending);
     }
     m_inboundSessions[key] = std::move(session);
@@ -96,6 +103,7 @@ bool EncryptedPeerTransport::removeSession(
     std::size_t removed = 0;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        m_authenticatedConnections.erase(key);
         removed = m_outboundSessions.erase(key) +
             m_inboundSessions.erase(key) +
             m_stagedOutboundSessions.erase(key);
@@ -128,20 +136,35 @@ bool EncryptedPeerTransport::rejectPendingConnection(
            m_connectionTransport->rejectConnection(connectionId);
 }
 
+// Caller holds m_mutex. Explicitly provisioned sessions and connectionless
+// transports have no HELLO binding. A negotiated TCP session expires with
+// its exact socket, including when the transport observed EOF on its own.
+bool EncryptedPeerTransport::liveConnection(
+    const std::string& key, const std::string& peer, TransportConnectionId id
+) const {
+    const auto bound = m_authenticatedConnections.find(key);
+    if (bound == m_authenticatedConnections.end()) return id == 0;
+    return (id == 0 || id == bound->second) &&
+        m_connectionTransport->isConnectionAuthenticated(bound->second, peer);
+}
+
 bool EncryptedPeerTransport::hasOutboundSession(
     const std::string& localNodeId,
     const std::string& remoteNodeId
 ) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return outboundSession(localNodeId, remoteNodeId) != nullptr;
+    return outboundSession(localNodeId, remoteNodeId) != nullptr &&
+        liveConnection(directionKey(localNodeId, remoteNodeId), remoteNodeId);
 }
 
 bool EncryptedPeerTransport::hasInboundSession(
     const std::string& localNodeId,
-    const std::string& remoteNodeId
+    const std::string& remoteNodeId,
+    TransportConnectionId connectionId
 ) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return inboundSession(localNodeId, remoteNodeId) != nullptr;
+    return inboundSession(localNodeId, remoteNodeId) != nullptr &&
+        liveConnection(directionKey(localNodeId, remoteNodeId), remoteNodeId, connectionId);
 }
 
 bool EncryptedPeerTransport::hasSession(
@@ -151,15 +174,16 @@ bool EncryptedPeerTransport::hasSession(
     std::lock_guard<std::mutex> lock(m_mutex);
     const std::string key = directionKey(localNodeId, remoteNodeId);
     return m_outboundSessions.find(key) != m_outboundSessions.end() &&
-           m_inboundSessions.find(key) != m_inboundSessions.end();
+           m_inboundSessions.find(key) != m_inboundSessions.end() &&
+           liveConnection(key, remoteNodeId);
 }
 
 std::size_t EncryptedPeerTransport::sessionCount() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     std::size_t authenticatedSessions = 0;
-    for (const auto& [key, ignored] : m_outboundSessions) {
-        (void)ignored;
-        if (m_inboundSessions.find(key) != m_inboundSessions.end()) {
+    for (const auto& [key, session] : m_outboundSessions) {
+        if (m_inboundSessions.find(key) != m_inboundSessions.end() &&
+            liveConnection(key, session.remoteNodeId())) {
             ++authenticatedSessions;
         }
     }
@@ -183,6 +207,7 @@ void EncryptedPeerTransport::clearSessions() {
         m_outboundSessions.clear();
         m_inboundSessions.clear();
         m_stagedOutboundSessions.clear();
+        m_authenticatedConnections.clear();
         m_pendingConnections.clear();
     }
     if (m_connectionTransport != nullptr) {
@@ -227,16 +252,20 @@ TransportResult EncryptedPeerTransport::send(const TransportMessage& message) {
     }
 
     EncryptedPeerChannelFrame frame;
+    TransportConnectionId connectionId = 0;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         EncryptedPeerSession* session = outboundSession(
             message.fromNodeId(), message.toNodeId());
-        if (session == nullptr) {
+        const auto key = directionKey(message.fromNodeId(), message.toNodeId());
+        if (session == nullptr || !liveConnection(key, message.toNodeId())) {
             return TransportResult(
                 TransportStatus::REJECTED,
                 "Authenticated outbound peer session is not active."
             );
         }
+        const auto bound = m_authenticatedConnections.find(key);
+        if (bound != m_authenticatedConnections.end()) connectionId = bound->second;
         frame = session->sealEnvelope(
             message.envelope(), message.sentAt());
     }
@@ -261,7 +290,8 @@ TransportResult EncryptedPeerTransport::send(const TransportMessage& message) {
         message.fromNodeId(),
         message.toNodeId(),
         encryptedEnvelope,
-        message.sentAt()
+        message.sentAt(),
+        connectionId
     ));
 }
 
@@ -295,7 +325,11 @@ std::optional<TransportMessage> EncryptedPeerTransport::poll(
             std::lock_guard<std::mutex> lock(m_mutex);
             EncryptedPeerSession* session = inboundSession(
                 message->toNodeId(), message->fromNodeId());
-            if (session == nullptr) {
+            const auto key = directionKey(message->toNodeId(), message->fromNodeId());
+            const auto bound = m_authenticatedConnections.find(key);
+            if (session == nullptr ||
+                (bound != m_authenticatedConnections.end() &&
+                 bound->second != message->connectionId())) {
                 ++m_rejectedFrameCount;
                 rejectConnection = true;
             } else {

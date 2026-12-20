@@ -62,7 +62,10 @@ change production acceptance.
   serialized block, a 4 MiB network payload and a 5 MiB transport frame.
   `TransportFrameCodec` allows 128 extra outer bytes. Runtime proposal
   observation needs the eight-byte prefix and a 469-byte signed header.
-  Equivocation evidence occupies 954 bytes regardless of either body.
+  The [archived header regression](../../fuzz/regressions/block/proposal-historical-header-only)
+  checks that a standalone 445-byte historical header remains readable while
+  a live proposal ending at that boundary is rejected. Equivocation evidence
+  occupies 954 bytes for current headers or 906 for historical headers.
 * [History messages](../../include/node/history/HistorySyncMessages.hpp) allow
   4 MiB, with at most 256 KiB per chunk and 4 MiB minus 1,024 bytes per
   archival proof. The full-snapshot harness uses a 4 MiB decoding limit.

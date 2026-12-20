@@ -704,6 +704,11 @@ GossipDeliveryReport GossipMesh::receiveAvailable(std::int64_t now) {
     }
     m_inbox.add(message->envelope());
     ++accepted;
+    // The registrar installs the connection's inbound key after this drain.
+    // TCP can already have the first encrypted frame queued behind HELLO.
+    if (messageType == NetworkMessageType::PEER_HELLO &&
+        message->hasConnectionId() && m_config.requireAuthenticatedSessions())
+      break;
   }
 
   return GossipDeliveryReport(accepted, rejected);

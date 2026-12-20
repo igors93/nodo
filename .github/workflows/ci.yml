@@ -44,6 +44,14 @@ jobs:
           echo "CXX=g++-13" >> "$GITHUB_ENV"
       - name: Clean build, CLI walkthrough, vectors and full CTest under umask 022 and 077
         run: python3 scripts/ci_native.py --work "$RUNNER_TEMP/nodo" --config ${{ matrix.config }}
+      - &archive-recovery
+        name: Archive verified recovery outcomes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: recovery-${{ github.job }}-${{ matrix.config }}
+          path: ${{ runner.temp }}/nodo/reports/recovery-*.json
+          retention-days: 30
+          if-no-files-found: error
       - &archive-provenance
         name: Archive build inputs and verification reports
         if: always()
@@ -102,6 +110,7 @@ jobs:
           "$py" scripts/generate_v1_node_vectors.py --check --chain-dir "$RUNNER_TEMP/v1-chain"
           "$RUNNER_TEMP/nodo/build/nodo_v1_epoch_replay" "$RUNNER_TEMP/v1-chain/chain.bin"
           "$py" scripts/test_v1_node.py --node "$RUNNER_TEMP/nodo/build/bin/nodo"
+      - *archive-recovery
       - *archive-provenance
 
   windows:
@@ -153,6 +162,7 @@ jobs:
           Get-ChildItem -Path "$env:RUNNER_TEMP/nodo/build/bin" -File -Filter *.dll |
             Get-FileHash -Algorithm SHA256 |
             Export-Csv -NoTypeInformation -Path build/ci/runtime-dlls.csv
+      - *archive-recovery
       - *archive-provenance
 
   macos:
@@ -183,7 +193,24 @@ jobs:
             "$(command -v make)" "$(command -v perl)"
       - name: Clean build, CLI walkthrough, vectors and full CTest under umask 022 and 077
         run: python3 scripts/ci_native.py --work "$RUNNER_TEMP/nodo" --config ${{ matrix.config }}
+      - *archive-recovery
       - *archive-provenance
+
+  storage-recovery:
+    name: Compare recovered state across operating systems
+    needs: [linux-gcc, linux-clang, windows, macos]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: recovery-*
+          path: ${{ runner.temp }}/recovery
+          merge-multiple: false
+      - name: Verify all recovery cases and commitments for this revision
+        run: python3 scripts/check_storage_recovery.py "$RUNNER_TEMP/recovery"
 
   offline-dependencies:
     name: Offline clean build and dependency integrity
@@ -448,6 +475,7 @@ jobs:
       - linux-clang
       - windows
       - macos
+      - storage-recovery
       - offline-dependencies
       - markdown-links
       - static-analysis
@@ -471,7 +499,7 @@ jobs:
               for name, job in sorted(jobs.items()):
                   print("-", name, job["result"], file=out)
           required = {"fuzz", "sanitizers", "thread-sanitizer", "coverage", "v1-vectors",
-                      "linux-gcc", "linux-clang", "windows", "macos", "static-analysis",
+                      "linux-gcc", "linux-clang", "windows", "macos", "storage-recovery", "static-analysis",
                       "offline-dependencies", "markdown-links", "v1-models"}
           if not required.issubset(jobs) or any(job["result"] != "success" for job in jobs.values()):
               raise SystemExit("Incomplete or failed CI matrix")

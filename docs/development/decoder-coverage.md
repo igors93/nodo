@@ -53,7 +53,8 @@ Inputs are relative to `fuzz-seeds/<target>/` in the build tree. `R/` denotes [r
 | [block](../../fuzz/BlockFuzzer.cpp) | 4 | 4194306 | `+SignedBlockProposalMessage::decode`, `+SignedBlockProposalMessage::decodeHeader`, `−SignedBlockProposalMessage::verify`, `+SignedBlockProposalMessage::verify(BLS)`, `+SignedProposalHeader::decode`, `−SignedProposalHeader::verify`, `+SignedProposalHeader::verify(BLS)` | `bls-alternate`, `bls-reproposal` |
 | [block](../../fuzz/BlockFuzzer.cpp) | 4 | 4194306 | `+SignedBlockProposalMessage::decode`, `+SignedBlockProposalMessage::decodeHeader`, `−SignedBlockProposalMessage::verify`, `−SignedBlockProposalMessage::verify(BLS)`, `+SignedProposalHeader::decode`, `+SignedProposalHeader::verify`, `−SignedProposalHeader::verify(BLS)` | `proposal-qc-bad-signature`, `proposal-qc-wrong-value` |
 | [block](../../fuzz/BlockFuzzer.cpp) | 4 | 4194306 | `−SignedBlockProposalMessage::decode`, `+SignedBlockProposalMessage::decodeHeader`, `+SignedProposalHeader::decode`, `+SignedProposalHeader::verify`, `−SignedProposalHeader::verify(BLS)` | `proposal-body-truncated`, `proposal-header-only`, `proposal-qc-substitution` |
-| [block](../../fuzz/BlockFuzzer.cpp) | 4 | 4194306 | `−SignedBlockProposalMessage::decode`, `−SignedBlockProposalMessage::decodeHeader` | `proposal-header-truncated` |
+| [block](../../fuzz/BlockFuzzer.cpp) | 4 | 4194306 | `−SignedBlockProposalMessage::decode`, `−SignedBlockProposalMessage::decodeHeader`, `+SignedProposalHeader::decode` | `R/proposal-historical-header-only` |
+| [block](../../fuzz/BlockFuzzer.cpp) | 4 | 4194306 | `−SignedBlockProposalMessage::decode`, `−SignedBlockProposalMessage::decodeHeader`, `−SignedProposalHeader::decode` | `historical-bls-alternate`, `historical-bls-reproposal`, `proposal-header-truncated` |
 | [block](../../fuzz/BlockFuzzer.cpp) | 5 | 4194306 | `+ProtocolMessageCodec::decodeBlockList` | `height-1-list`, `height-8-list` |
 | [block](../../fuzz/BlockFuzzer.cpp) | 6 | 4194306 | `+ProposalJustification::decode` | `none`, `unlock-prevote` |
 | [block](../../fuzz/BlockFuzzer.cpp) | 6 | 4194306 | `−ProposalJustification::decode` | `unlock` |
@@ -65,7 +66,7 @@ Inputs are relative to `fuzz-seeds/<target>/` in the build tree. `R/` denotes [r
 | [block](../../fuzz/BlockFuzzer.cpp) | 8.4 | 4194306 | `+ValidatorPenaltyRecord::decode` | `payload-penalty` |
 | [block](../../fuzz/BlockFuzzer.cpp) | 8.5 | 4194306 | `+MintRecord::decode` | `payload-mint` |
 | [block](../../fuzz/BlockFuzzer.cpp) | 8.6 | 4194306 | `+ProtocolEvidence::decode` | `payload-evidence` |
-| [block](../../fuzz/BlockFuzzer.cpp) | 9 | 4194306 | `+SignedProposalHeader::decode` | `bls-alternate-header`, `bls-reproposal-header`, `proposal-signed-header` |
+| [block](../../fuzz/BlockFuzzer.cpp) | 9 | 4194306 | `+SignedProposalHeader::decode` | `bls-alternate-header`, `bls-reproposal-header`, `historical-bls-alternate-header`, `historical-bls-reproposal-header`, `proposal-signed-header` |
 | [encrypted_frame](../../fuzz/EncryptedFrameFuzzer.cpp) | 0 | 5242882 | `+EncryptedPeerChannelCodec::decodeFrame` | `frame` |
 | [encrypted_frame](../../fuzz/EncryptedFrameFuzzer.cpp) | 1 | 5242882 | `+EncryptedPeerChannelCodec::decodeFrameFromString` | `frame-hex` |
 | [encrypted_frame](../../fuzz/EncryptedFrameFuzzer.cpp) | 2 | 5242882 | `+EncryptedPeerChannelCodec::decodeFrame`, `+EncryptedPeerSession::openFrame` | `untouched` |
@@ -290,7 +291,7 @@ Inputs are relative to `fuzz-seeds/<target>/` in the build tree. `R/` denotes [r
 | [vote](../../fuzz/VoteFuzzer.cpp) | 2 | 4194306 | `+ValidatorVoteRecord::decode` | `bls-precommit-3`, `bls-precommit-4`, `bls-precommit-5`, `bls-prevote-0`, `bls-prevote-1`, `bls-prevote-2` |
 | [vote](../../fuzz/VoteFuzzer.cpp) | 2 | 4194306 | `+ValidatorVoteRecord::decode` | `vote` |
 | [vote](../../fuzz/VoteFuzzer.cpp) | 3 | 4194306 | `+DoubleVoteEvidence::decode` | `double-vote` |
-| [vote](../../fuzz/VoteFuzzer.cpp) | 4 | 4194306 | `+ProposerEquivocationEvidence::decode` | `bls-conflict`, `equivocation` |
+| [vote](../../fuzz/VoteFuzzer.cpp) | 4 | 4194306 | `+ProposerEquivocationEvidence::decode` | `bls-conflict`, `equivocation`, `historical-bls-conflict` |
 | [vote](../../fuzz/VoteFuzzer.cpp) | 5 | 4194306 | `+SlashingEvidenceRecord::decode` | `record` |
 | [vote](../../fuzz/VoteFuzzer.cpp) | 5 | 4194306 | `−SlashingEvidenceRecord::decode` | `R/slashing-record-not-canonical` |
 | [vote](../../fuzz/VoteFuzzer.cpp) | 6 | 4194306 | `+SlashingEvidenceAnnouncement::decode` | `announcement`, `equivocation-announcement` |

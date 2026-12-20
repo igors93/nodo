@@ -80,8 +80,8 @@ def verify_replay(report, target, limit, folders):
     return events
 
 
-def expect(report, seed, check, accepted=True):
-    rows = [r for r in report["inputs"] if not r["corpus"] and r["file"] == seed]
+def expect(report, seed, check, accepted=True, *, corpus=0):
+    rows = [r for r in report["inputs"] if r["corpus"] == corpus and r["file"] == seed]
     require(len(rows) == 1 and rows[0]["checks"].get(check, (0, 0))[int(accepted)] > 0 and
             not rows[0]["checks"][check][int(not accepted)],
             f"{report['target']}/{seed} must record {check} accepted={accepted}")
@@ -104,6 +104,10 @@ def verify_contract(reports, events):
     header = "SignedBlockProposalMessage::decodeHeader"
     body = "SignedBlockProposalMessage::decode"
     verify = "SignedBlockProposalMessage::verify"
+    archived = "proposal-historical-header-only"
+    expect(block, archived, "SignedProposalHeader::decode", corpus=1)
+    expect(block, archived, header, False, corpus=1)
+    expect(block, archived, body, False, corpus=1)
     for seed in ("header-only", "body-truncated", "qc-substitution", "qc-wrong-value",
                  "qc-bad-signature", "pre-vote", "header-truncated"):
         name = "proposal-" + seed
@@ -119,11 +123,16 @@ def verify_contract(reports, events):
     for seed in ("bls-reproposal", "bls-alternate"):
         expect(block, seed, verify + "(BLS)")
         expect(block, seed, "SignedProposalHeader::verify(BLS)")
-    for seed in ("equivocation", "bls-conflict"):
+        expect(block, "historical-" + seed, body, False)
+        expect(block, "historical-" + seed + "-header", "SignedProposalHeader::decode")
+    for seed in ("equivocation", "bls-conflict", "historical-bls-conflict"):
         expect(reports["vote"], seed, "ProposerEquivocationEvidence::decode")
     for row in reports["vote"]["inputs"]:
         if not row["corpus"] and row["route"] == [4]:
-            require(row["size"] == 907, "equivocation must contain only two signed headers")
+            # Selector, object prefix, two signed headers, observation time.
+            header_bytes = 445 if row["file"] == "historical-bls-conflict" else 469
+            require(row["size"] == 1 + 8 + 2 * header_bytes + 8,
+                    "equivocation must contain only two signed headers")
     node = reports["v1_node"]
     expect(node, "finalize", "RuntimeBlockPipeline::commitCertifiedBlock")
     expect(node, "reload", "FinalizedBlockStore::reload")

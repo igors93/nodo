@@ -26,7 +26,8 @@ public:
   bool stageOutboundSession(const std::string &localNodeId,
                             const std::string &remoteNodeId,
                             std::string_view sharedSecret,
-                            std::int64_t now) override;
+                            std::int64_t now,
+                                    TransportConnectionId connectionId = 0) override;
 
   bool activateOutboundSession(const std::string &localNodeId,
                                const std::string &remoteNodeId) override;
@@ -46,7 +47,8 @@ public:
                           const std::string &remoteNodeId) const override;
 
   bool hasInboundSession(const std::string &localNodeId,
-                         const std::string &remoteNodeId) const override;
+                         const std::string &remoteNodeId,
+                                 TransportConnectionId connectionId = 0) const override;
 
   bool hasSession(const std::string &localNodeId,
                   const std::string &remoteNodeId) const;
@@ -75,13 +77,21 @@ private:
   Transport &m_underlyingTransport;
   std::map<std::string, EncryptedPeerSession> m_outboundSessions;
   std::map<std::string, EncryptedPeerSession> m_inboundSessions;
-  std::map<std::string, EncryptedPeerSession> m_stagedOutboundSessions;
+  struct StagedSession {
+    EncryptedPeerSession session;
+    TransportConnectionId connectionId;
+  };
+  std::map<std::string, StagedSession> m_stagedOutboundSessions;
+  std::map<std::string, TransportConnectionId> m_authenticatedConnections;
   std::map<std::string, TransportConnectionId> m_pendingConnections;
   AuthenticatedConnectionTransport *m_connectionTransport;
   std::size_t m_rejectedFrameCount;
 
   static std::string directionKey(const std::string &localNodeId,
                                   const std::string &remoteNodeId);
+
+  bool liveConnection(const std::string &key, const std::string &peer,
+                      TransportConnectionId id = 0) const;
 
   static bool isHandshakeMessage(NetworkMessageType type);
 

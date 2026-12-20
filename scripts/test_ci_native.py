@@ -1,5 +1,6 @@
 """Regression checks for enforcing clean builds and complete test reports."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -9,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import check_storage_recovery as recovery
 import ci_native as ci
 import run_tsan as tsan
 
@@ -58,6 +60,73 @@ class NativeChecks(unittest.TestCase):
             cases[1]["properties"][0]["value"] = cases[0]["properties"][0]["value"]
             with self.assertRaisesRegex(ValueError, "working directory"):
                 ci.validate_inventory(cases, self.work, True)
+
+    @staticmethod
+    def recovery_report(platform, config, mask):
+        cases = []
+        for count, outcome in sorted(recovery.CASES):
+            height = 1 if outcome == "old" else count + 1
+            cases.append({"count": count, "outcome": outcome, "height": height,
+                          "cuts": 7 if platform == "windows" else 5,
+                          **{field: str(height) * 64 for field in recovery.DIGESTS}})
+        return {"schema": 1, "platform": platform, "cases": cases,
+                "revision": "d" * 40, "config": config, "mask": mask}
+
+    @patch("builtins.print")
+    def test_recovery_matrix(self, _print):
+        for job, platform in recovery.NATIVE.items():
+            for config in ("Debug", "Release"):
+                folder = self.work / f"recovery-{job}-{config}"
+                folder.mkdir()
+                for mask in (("windows",) if platform == "windows" else ("022", "077")):
+                    report = self.recovery_report(platform, config, mask)
+                    (folder / f"recovery-{mask}.json").write_text(json.dumps(report))
+        sha = "d" * 40
+        self.assertIn("14 native recovery reports", recovery.compare(self.work, sha))
+        path = self.work / "recovery-macos-Release/recovery-077.json"
+        original = path.read_text()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            recovery.compare(self.work, sha)
+        for key, value in (("revision", "0" * 40), ("platform", "linux"),
+                           ("mask", "022"), ("config", "Debug")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                path.write_text(json.dumps({**json.loads(original), key: value}))
+                recovery.compare(self.work, sha)
+        for field in recovery.DIGESTS:
+            report = json.loads(original)
+            report["cases"][0][field] = "f" * 64
+            path.write_text(json.dumps(report))
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                recovery.compare(self.work, sha)
+
+    def test_recovery_certification(self):
+        path = self.work / "recovery-windows.json"
+        raw = self.recovery_report("windows", "Debug", "windows")
+        for key in ("config", "revision", "mask"):
+            del raw[key]
+        path.write_text(json.dumps(raw))
+        with patch.object(recovery.sys, "platform", "win32"), patch.object(
+                recovery, "revision", return_value="d" * 40):
+            recovery.certify_report(path, "Debug", "windows")
+            self.assertEqual(recovery.read_report(path),
+                             self.recovery_report("windows", "Debug", "windows"))
+            with self.assertRaisesRegex(ValueError, "fresh"):
+                recovery.certify_report(path, "Release", "windows")
+        path.write_text('{"cases": [], "cases": []}')
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            recovery.read_report(path)
+
+    def test_recovery_case_validation(self):
+        for mutate in (lambda rows: rows.pop(), lambda rows: rows.__setitem__(1, rows[0]),
+                       lambda rows: rows[0].update(cuts=0), lambda rows: rows[1].update(height=3),
+                       lambda rows: rows[1].update(qcs=""), lambda rows: rows[0].pop("mempool"),
+                       lambda rows: rows[0].update(count=True), lambda rows: rows.__setitem__(0, []),
+                       lambda rows: rows[0].update(outcome=[])):
+            report = self.recovery_report("windows", "Debug", "windows")
+            mutate(report["cases"])
+            with self.assertRaises(ValueError):
+                recovery.outcomes(report, "windows")
 
     def test_full_and_tsan_reports(self):
         path = self.root / "ctest.xml"

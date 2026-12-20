@@ -1,6 +1,8 @@
 #ifndef NODO_P2P_AUTHENTICATED_SESSION_TRANSPORT_HPP
 #define NODO_P2P_AUTHENTICATED_SESSION_TRANSPORT_HPP
 
+#include "p2p/AuthenticatedConnectionTransport.hpp"
+
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -16,7 +18,8 @@ public:
   virtual bool stageOutboundSession(const std::string &localNodeId,
                                     const std::string &remoteNodeId,
                                     std::string_view sharedSecret,
-                                    std::int64_t now) = 0;
+                                    std::int64_t now,
+                                    TransportConnectionId connectionId = 0) = 0;
 
   virtual bool activateOutboundSession(const std::string &localNodeId,
                                        const std::string &remoteNodeId) = 0;
@@ -36,7 +39,8 @@ public:
                                   const std::string &remoteNodeId) const = 0;
 
   virtual bool hasInboundSession(const std::string &localNodeId,
-                                 const std::string &remoteNodeId) const = 0;
+                                 const std::string &remoteNodeId,
+                                 TransportConnectionId connectionId = 0) const = 0;
 };
 
 } // namespace nodo::p2p

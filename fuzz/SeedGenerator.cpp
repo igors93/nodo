@@ -222,22 +222,27 @@ void addRuntimeSignatures(Corpus &corpus, const std::filesystem::path &source) {
     return "bls-" + row.at("name").get<std::string>();
   };
   int signer = 0;
-  for (const auto &vote : data.at("bls_votes")) {
+  for (const auto &vote : data.at("metered_bls_votes")) {
     const auto id = name(vote) + "-" + std::to_string(signer++);
     corpus.add("vote", 2, id, hexField(vote, "bytes_hex"));
     corpus.add("transaction", 2, id, hexField(vote, "bundle_hex"));
   }
-  for (const auto &qc : data.at("bls_certificates")) {
+  for (const auto &qc : data.at("metered_bls_certificates")) {
     corpus.add("quorum_certificate", qc.at("name") == "prevote" ? 3 : 1,
                name(qc), hexField(qc, "bytes_hex"));
   }
-  for (const auto &p : data.at("bls_proposals")) {
-    corpus.add("block", 4, name(p), hexField(p, "bytes_hex"));
-    corpus.add("block", 9, name(p) + "-header", hexField(p, "header_hex"));
-  }
-  for (const auto &row : data.at("objects")) {
-    if (row.at("kind") == 269) {
-      corpus.add("vote", 4, "bls-conflict", hexField(row, "bytes_hex"));
+  // Live proposals include the three metering fields. Keep the older
+  // headers as archival positives and their full proposals as live negatives.
+  for (const bool historical : {false, true}) {
+    const std::string prefix = historical ? "historical-" : "";
+    for (const auto &p : data.at(historical ? "bls_proposals" : "metered_bls_proposals")) {
+      corpus.add("block", 4, prefix + name(p), hexField(p, "bytes_hex"));
+      corpus.add("block", 9, prefix + name(p) + "-header", hexField(p, "header_hex"));
+    }
+    for (const auto &row : data.at(historical ? "objects" : "metered_objects")) {
+      if (row.at("kind") == 269) {
+        corpus.add("vote", 4, prefix + "bls-conflict", hexField(row, "bytes_hex"));
+      }
     }
   }
   corpus.add("record", 6, "bls-registry", hexField(data.at("bls_registry").at(0), "bytes_hex"));

@@ -3,13 +3,17 @@
 
 #include "consensus/ConsensusRecoveryStore.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
+#include "crypto/Hash256.hpp"
 #include "node/ChainAuditor.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/PersistentMempoolStore.hpp"
 #include "node/RuntimeStateLoader.hpp"
+#include "serialization/CanonicalWriter.hpp"
 #include "storage/AtomicFile.hpp"
 #include "storage/PersistentChainStore.hpp"
+
+#include <nlohmann/json.hpp>
 
 #include <chrono>
 #include <cstdlib>
@@ -19,6 +23,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -38,6 +44,7 @@ using namespace nodo::node;
 using storage::AtomicFile;
 using test::require;
 using Directory = NodeDataDirectoryConfig;
+using Json = nlohmann::json;
 constexpr std::int64_t start = 1910000000;
 #ifdef _WIN32
 constexpr int killed = 92;
@@ -118,7 +125,8 @@ void observe(std::string_view step, const fs::path &path) {
   std::_Exit(2);
 }
 
-void append(const Directory &dir, unsigned count, std::size_t step) {
+void append(const Directory &dir, unsigned count, std::size_t step,
+            AtomicFile::FaultHook hook = observe) {
   const Fixture fixture;
   auto staged = fixture.load(dir).runtime();
   require(staged.mempool().size() == 3, "Source mempool incomplete");
@@ -142,7 +150,7 @@ void append(const Directory &dir, unsigned count, std::size_t step) {
   }
   events.clear();
   stop = step;
-  AtomicFile::setFaultHookForTesting(observe);
+  AtomicFile::setFaultHookForTesting(hook);
   const auto result = count == 1
       ? FinalizedBlockStore::persistStaged(dir, staged, blocks.front(), start + 40)
       : FinalizedBlockStore::persistBatch(dir, staged, blocks, start + 40);
@@ -201,19 +209,29 @@ void interrupt(const fs::path &cwd) {
 #endif
 }
 
-void checkLookupIndexes(const NodeRuntime &runtime) {
+crypto::Hash256 checkLookupIndexes(const NodeRuntime &runtime) {
   const auto store = runtime.persistentChainStore();
   const auto &chain = runtime.blockchain();
   require(store && store->verifyLookupIndexes(), "Recovered lookup indexes disagree with history");
+  // Hash the verified logical entries in chain order. Bucket layout and
+  // generation counters can depend on which index had to be rebuilt.
+  serialization::CanonicalWriter indexes;
   std::uint64_t transfers = 0;
   for (const auto &block : chain.blocks()) {
     const auto body = chain.blockBodyByHash(block.hash());
     require(body && body->index() == block.index() && body->hash() == block.hash(),
             "Recovered hash lookup returned the wrong block");
+    indexes.writeHash(body->hash());
+    indexes.writeUInt64(body->index());
+    indexes.writeUInt64(body->records().size());
     std::uint32_t index = 0;
     for (const auto &record : block.records()) {
       const core::RecordLocation expected{block.index(), index++};
       const auto txId = record.sourceTransactionId();
+      indexes.writeUInt32(expected.index);
+      indexes.writeHash(record.id());
+      indexes.writeHash(record.sourceId());
+      indexes.writeBool(txId.has_value());
       if (!txId) continue;
       ++transfers;
       // Both RPC predicates must resolve the transaction and its ledger
@@ -236,12 +254,14 @@ void checkLookupIndexes(const NodeRuntime &runtime) {
               "A pending transaction survived in the finalized index");
     }
   }
+  return crypto::sha256(indexes.bytes());
 }
 
-void check(const Directory &dir, const Directory &reference, unsigned count) {
+Json check(const Directory &dir, const Directory &reference, unsigned count) {
   const Fixture fixture;
   const auto expected = NodeDataDirectory::loadManifest(reference).manifest();
   const auto height = expected.latestBlockHeight();
+  Json authenticated;
   for (const auto full : {false, true}) {
     const auto restarted = fixture.load(dir, full);
     const auto &runtime = restarted.runtime();
@@ -257,7 +277,8 @@ void check(const Directory &dir, const Directory &reference, unsigned count) {
                 persisted && persisted->height == height && persisted->blockHash == chain.tipHash() &&
                 !fs::exists(FinalizedBlockStore::commitJournalPath(dir)),
             "Recovered a mixed state or a duplicate finalization");
-    checkLookupIndexes(runtime);
+    const auto indexes = checkLookupIndexes(runtime);
+    serialization::CanonicalWriter certificates;
     for (unsigned h = 1; h <= 1 + count; ++h) {
       const auto path = FinalizedBlockStore::blockFilePath(dir, h);
       const auto record = store->loadFinalizationRecord(h);
@@ -276,11 +297,13 @@ void check(const Directory &dir, const Directory &reference, unsigned count) {
                   store->findBlockHeightByHash(original.block().hash()) == h &&
                   store->loadStateRoot(h) == original.postStateRoot(),
               "Wrong QC, height index or state commitment");
+      certificates.writeUInt64(h);
+      certificates.writeString(record->quorumCertificate().encode());
     }
     const auto slots = consensus::ConsensusRecoveryStore::load(dir.consensusRecoveryPath());
+    const auto consensusBytes = AtomicFile::readTextFile(dir.consensusRecoveryPath());
     require(slots && slots->height() == height + 1 &&
-                AtomicFile::readTextFile(dir.consensusRecoveryPath()) ==
-                    AtomicFile::readTextFile(reference.consensusRecoveryPath()) &&
+                consensusBytes == AtomicFile::readTextFile(reference.consensusRecoveryPath()) &&
                 AtomicFile::readTextFile(dir.runtimeSnapshotPath()) ==
                     AtomicFile::readTextFile(reference.runtimeSnapshotPath()),
             "Recovery lost signed votes or exposed a stale consensus height");
@@ -290,19 +313,38 @@ void check(const Directory &dir, const Directory &reference, unsigned count) {
     }
     require(runtime.mempool().size() == 4 - height && files == runtime.mempool().size(),
             "Wrong pending transaction count in memory or on disk");
+    // Use deterministic transaction priority, independent of directory iteration.
+    serialization::CanonicalWriter pending;
     for (const auto &tx : runtime.mempool().transactionsForBlock(3)) {
       const auto path = PersistentMempoolStore::transactionFilePath(dir, tx.id());
-      require(fs::exists(path) &&
-                  AtomicFile::readTextFile(path) == AtomicFile::readTextFile(
-                      PersistentMempoolStore::transactionFilePath(reference, tx.id())),
+      const auto contents = AtomicFile::readTextFile(path);
+      require(contents == AtomicFile::readTextFile(
+                  PersistentMempoolStore::transactionFilePath(reference, tx.id())),
               "Recovery lost an unrelated transaction or requeued a finalized one");
+      pending.writeHash(tx.id());
+      pending.writeString(contents);
     }
+    // All timestamps here belong to the fixed fixture clock. Only recovered
+    // values enter this report, never the reference or scratch paths.
+    const Json state{
+        {"height", chain.tipHeight()},
+        {"blockHash", chain.tipHash().toHex()},
+        {"stateRoot", chain.tipStateRoot().value().toHex()},
+        {"manifest", crypto::sha256(restarted.manifest().toFileContents()).toHex()},
+        {"qcs", crypto::sha256(certificates.bytes()).toHex()},
+        {"indexes", indexes.toHex()},
+        {"consensus", crypto::sha256(consensusBytes).toHex()},
+        {"mempool", crypto::sha256(pending.bytes()).toHex()}};
     if (full) {
+      require(state == authenticated, "Full replay disagreed with authenticated restart");
       const auto audit = ChainAuditor::auditLoadedRuntime(
           restarted, dir.epochMonetaryReportPath(), dir.epochTreasuryReportPath());
       require(audit.passed(), "Full audit failed: " + audit.reason());
+    } else {
+      authenticated = state;
     }
   }
+  return authenticated;
 }
 
 struct Scratch {
@@ -555,7 +597,26 @@ void testWindowsPublication() {
 }
 #endif
 
-void suite(unsigned count) {
+struct Outcome {
+  Json state;
+  std::size_t cuts = 0;
+
+  void observeRecovery(const Json &recovered) {
+    if (!cuts) state = recovered;
+    require(state == recovered, "Same publication outcome produced different recovered states");
+    ++cuts;
+  }
+
+  void appendTo(Json &cases, unsigned count, const char *name) {
+    require(cuts > 0, "No process interruption exercised this publication outcome");
+    state["count"] = count;
+    state["outcome"] = name;
+    state["cuts"] = cuts;
+    cases.push_back(std::move(state));
+  }
+};
+
+void suite(unsigned count, Json &cases) {
   Scratch scratch;
   const Directory original(scratch.root / "original");
   const Directory complete(scratch.root / "complete");
@@ -563,6 +624,7 @@ void suite(unsigned count) {
   fs::copy(original.rootPath(), complete.rootPath(), fs::copy_options::recursive);
   append(complete, count, 0);
   const auto trace = events;
+  Outcome previous, committed;
   bool published = false;
   bool removed = false;
   unsigned recordWrites = 0;
@@ -590,7 +652,8 @@ void suite(unsigned count) {
       std::ofstream(cwd / "plan") << count << " " << step << " " << event << "\n";
       fs::copy(original.rootPath(), data.rootPath(), fs::copy_options::recursive);
       interrupt(cwd);
-      check(data, published ? complete : original, count);
+      const auto recovered = check(data, published ? complete : original, count);
+      (published ? committed : previous).observeRecovery(recovered);
       fs::remove_all(data.rootPath());
     } catch (const std::exception &error) {
       throw std::runtime_error("Batch " + std::to_string(count) + ", interruption " +
@@ -598,13 +661,115 @@ void suite(unsigned count) {
     }
   }
   require(published && removed, "Trace missed manifest publication or journal removal");
+  previous.appendTo(cases, count, "old");
+  committed.appendTo(cases, count, "new");
   std::cout << "Verified " << trace.size() << " process kills for " << count
             << " block(s).\n";
+}
+
+// Optional external lab. Only the test process is controlled here. A real
+// power interruption must be witnessed and recorded by a separate controller.
+namespace lab {
+std::string phase;
+bool rehearse = false;
+
+void pauseAtBarrier(std::string_view event, const fs::path &file) {
+  if (file.filename() == "manifest.nodo") {
+    if (!((phase == "rename" && event == "atomic.rename") ||
+          (phase == "published" && event == "atomic.sync-parent"))) return;
+  } else if (file.filename() == "finalization.commit.pending") {
+    if (event != "atomic.sync-parent" || phase != (fs::exists(file) ? "journal" : "retired"))
+      return;
+  } else if (phase != "tables" || file.filename() != "blocks.dat" || event != "store.sync") {
+    return;
+  }
+  std::cout << "NODO_STORAGE_BARRIER " << phase << std::endl;
+  if (rehearse) std::_Exit(86);
+  std::this_thread::sleep_for(std::chrono::seconds(60));
+  std::cerr << "No external power interruption observed." << std::endl;
+  std::_Exit(87);
+}
+
+void probe(std::string_view action) {
+  const auto *path = std::getenv("NODO_POWER_PROBE_DIR");
+  const auto *batch = std::getenv("NODO_POWER_PROBE_COUNT");
+  const auto *point = std::getenv("NODO_POWER_PROBE_PHASE");
+  require(path && batch && point && !std::getenv("NODO_RECOVERY_REPORT"),
+          "Specify a separate power probe directory, block count and phase outside CI");
+  const fs::path root(path);
+  require(root.is_absolute() && root.has_filename(), "Use an absolute, dedicated probe path");
+  const std::string_view size(batch);
+  require(size == "1" || size == "2", "Expected one or two blocks");
+  const unsigned count = size == "1" ? 1 : 2;
+  phase = point;
+  require(phase == "journal" || phase == "tables" || phase == "rename" ||
+              phase == "published" || phase == "retired", "Unknown power probe phase");
+  const auto marker = root / "nodo-power-probe.json";
+  const Directory data(root / "fixture");
+  Json plan{{"schema", 1}, {"count", count}, {"phase", phase}};
+  if (action == "arm" || action == "rehearse") {
+    require(fs::create_directory(root), "Choose a new directory for each power probe");
+    rehearse = action == "rehearse";
+    plan["mode"] = std::string(action);
+    AtomicFile::writeTextFile(marker, plan.dump());
+    Fixture{}.initialize(data);
+    append(data, count, 0, pauseAtBarrier);
+    throw std::runtime_error("Probe did not reach its requested barrier");
+  }
+  require(action == "verify" && fs::is_directory(fs::symlink_status(root)) &&
+              fs::is_directory(fs::symlink_status(data.rootPath())) &&
+              fs::is_regular_file(fs::symlink_status(marker)), "Missing power probe fixture");
+  const auto recorded = Json::parse(AtomicFile::readTextFile(marker));
+  const auto mode = recorded.at("mode").get<std::string>();
+  plan["mode"] = mode;
+  require((mode == "arm" || mode == "rehearse") && recorded == plan, "Wrong power probe plan");
+  // Inspect metadata before recovery has a chance to repair or retire it.
+  const auto manifest = NodeDataDirectory::loadManifest(data);
+  require(manifest.loaded(), "Power probe lost its manifest");
+  const bool published = manifest.manifest().latestBlockHeight() == 1 + count;
+  const bool journal = fs::exists(FinalizedBlockStore::commitJournalPath(data));
+  require(journal == (phase != "retired"), "Unexpected journal after interruption");
+  // POSIX rename can lose its new name before the directory sync.
+  bool either = false;
+#ifndef _WIN32
+  either = phase == "rename";
+#endif
+  require(either || published == (phase != "journal" && phase != "tables"),
+          "Power probe lost a durable publication or published too early");
+  const Scratch scratch;
+  const Directory reference(scratch.root / "independent");
+  Fixture{}.initialize(reference);
+  if (published) append(reference, count, 0);
+  auto result = check(data, reference, count);
+  result["plan"] = plan;
+  result["outcome"] = published ? "new" : "old";
+  std::cout << result.dump() << std::endl;
+}
+} // namespace lab
+
+void writeReport(const Json &cases) {
+  const auto *path = std::getenv("NODO_RECOVERY_REPORT");
+  if (!path) return;
+#if defined(_WIN32)
+  constexpr auto platform = "windows";
+#elif defined(__APPLE__)
+  constexpr auto platform = "macos";
+#elif defined(__linux__)
+  constexpr auto platform = "linux";
+#else
+  constexpr auto platform = "other";
+#endif
+  const Json report{{"schema", 1}, {"platform", platform}, {"cases", cases}};
+  AtomicFile::writeTextFile(path, report.dump(2) + "\n");
 }
 } // namespace
 
 int main() {
   try {
+    if (const auto *action = std::getenv("NODO_POWER_PROBE_ACTION")) {
+      lab::probe(action);
+      return 0;
+    }
 #ifdef _WIN32
     if (std::wstring_view(::GetCommandLineW()) == child) return childRun();
     testWindowsPublication();
@@ -614,8 +779,10 @@ int main() {
                              Fault::manifest, Fault::barrier, Fault::report, Fault::removal}) {
       testError(fault);
     }
-    suite(1);
-    suite(2);
+    Json cases = Json::array();
+    suite(1, cases);
+    suite(2, cases);
+    writeReport(cases);
     return 0;
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

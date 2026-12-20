@@ -85,6 +85,7 @@ with fresh directories under `umask 022` and `077`.
 | Linux GCC ASan and UBSan | Serial full suite with leak detection and fatal sanitizer errors |
 | Linux Clang TSan | All consensus and P2P cases plus daemon proposals, proposal evidence over TCP, concurrent finality, discovery, TCP runtime, relay and HTTP RPC |
 | Linux GCC coverage | All native targets, full CTest, pytest, diagnostic scenarios and focused reruns. [Reports by module](python-dependencies.md#module-coverage) include lines and branches. |
+| Native storage recovery | [Compare four recovered outcomes](../getting-started/testing.md#storage-durability-checks) across all 14 native runs at one revision. Missing reports and differing commitments fail the matrix. |
 | Linux offline dependencies | [Dependency checks](../getting-started/testing.md#dependency-checks) in a network namespace and two independent CLI builds. Windows also tests rejection. |
 | Linux static analysis | cppcheck warning and portability checks on `src` |
 | Linux Clang libFuzzer | Fourteen [fuzz targets](../getting-started/testing.md#fuzzing), instrumented replay then 60 seconds each, four concurrently, ASan, LSan and UBSan |

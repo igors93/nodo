@@ -52,6 +52,11 @@ std::uint64_t amountAt(const Map &table, const typename Map::key_type &id) {
   return amount ? *amount : 0;
 }
 
+const Digest &treasuryOwner() {
+  static const auto owner = E::digest("TREASURY");
+  return owner;
+}
+
 bool liveLot(const Codec::CoinLotStateValue &v) {
   return v.status != 5 && v.status != 6;
 }
@@ -110,7 +115,6 @@ std::vector<Key> MaturityIndex::firstDue(std::uint64_t epoch, std::size_t limit)
 }
 
 void V1ExecutionIndex::update(const E::Tables &before, const E::State &after) {
-  static const auto reserve = E::digest("TREASURY");
   const auto &initial = after.parameters.at(0);
   std::set<Digest> owners, linked, positions;
   // Subtract *all* replaced live amounts first. Otherwise a split or a
@@ -135,7 +139,7 @@ void V1ExecutionIndex::update(const E::Tables &before, const E::State &after) {
     E::require(lot.amount && lot.status >= 1 && lot.status <= 7, "LOT");
     linked.insert(id);
     if (!liveLot(lot)) return;
-    E::require((lot.status == 4 ? lot.owner == reserve : after.accounts.contains(lot.owner)) &&
+    E::require((lot.status == 4 ? lot.owner == treasuryOwner() : after.accounts.contains(lot.owner)) &&
                (lot.status == 3 ? lot.unlockTime > 0 : lot.unlockTime == 0) &&
                (lot.status != 7 || lot.amount >= initial.minProposalDeposit), "OWNER");
     live = E::add(live, lot.amount);
@@ -148,7 +152,7 @@ void V1ExecutionIndex::update(const E::Tables &before, const E::State &after) {
     }
   });
   changes(before.accounts, after.accounts, [&](const auto &id, const auto *, const auto &a) {
-    E::require(id != reserve && (a.key == Digest{} ? !a.nonce :
+    E::require(id != treasuryOwner() && (a.key == Digest{} ? !a.nonce :
                Codec::deriveAccountId(a.key) == id), "BALANCE");
     owners.insert(id);
   });
