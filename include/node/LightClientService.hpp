@@ -11,6 +11,17 @@
 
 namespace nodo::node {
 
+// Capture these immutable histories together while the runtime is locked.
+// Their persistent containers and thread-safe caches are shared by copies.
+struct FinalizedHistoryView {
+  explicit FinalizedHistoryView(const NodeRuntime &runtime);
+  bool contains(std::uint64_t height) const;
+
+  const core::Blockchain chain;
+  const consensus::BlockFinalizationRegistry finality;
+  const config::GenesisConfig genesis;
+};
+
 class LightClientService {
 public:
   static std::optional<LightClientHeader> headerAt(const NodeRuntime &runtime,
@@ -30,6 +41,8 @@ public:
   static std::string accountProofJson(const NodeRuntime &runtime,
                                       const std::string &address);
   static std::string transactionProofJson(const NodeRuntime &runtime,
+                                          const std::string &transactionId);
+  static std::string transactionProofJson(const FinalizedHistoryView &history,
                                           const std::string &transactionId);
 };
 

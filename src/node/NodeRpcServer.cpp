@@ -928,14 +928,8 @@ std::string NodeRpcServer::handleJsonRpc(const std::string &body) {
 NodeRpcServer::HttpDispatchResponse
 NodeRpcServer::dispatch(const std::string &method, const std::string &path,
                         const std::string &body) {
-  // Every handler reads or writes NodeRuntime (blockchain, mempool, ...),
-  // which is also touched by the daemon's tick/consensus/block-production
-  // thread. Hold the shared mutex for the whole request so no handler ever
-  // observes a torn read (e.g. mid-reallocation Blockchain::m_blocks) or
-  // races admitTransaction against a concurrent block commit.
-  std::lock_guard<std::mutex> lock(m_runtimeMutex);
-
-  // Normalize path: strip query string.
+  // Both transports parse requests before their shared handlers access the
+  // runtime. Indexed reads can then release the lock before any storage I/O.
   const std::string cleanPath = path.substr(0, path.find('?'));
 
   if (cleanPath == "/rpc" || cleanPath == "/jsonrpc") {

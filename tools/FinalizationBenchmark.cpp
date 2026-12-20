@@ -94,7 +94,11 @@ struct Sample {
   std::uint64_t allocated = 0, written = 0;
 };
 
-template <class Field> auto median(std::vector<Sample> rows, Field field) {
+struct LookupSample {
+  double hashUs = 0, txUs = 0, missingUs = 0;
+};
+
+template <class Row, class Field> auto median(std::vector<Row> rows, Field field) {
   const auto middle = rows.begin() + static_cast<std::ptrdiff_t>(rows.size() / 2);
   std::nth_element(rows.begin(), middle, rows.end(), [&](const auto &a, const auto &b) {
     return a.*field < b.*field;
@@ -155,7 +159,9 @@ int main(int argc, char **argv) {
       genesis.networkParameters().networkName());
   constexpr std::size_t kWindow = 15;
   std::vector<Sample> window;
-  std::printf("height commit_ms produce_ms alloc_kib written_kib rss_mib blk_mem fin_mem val_mem sup_mem lookup_us\n");
+  crypto::Hash256 firstHash, firstTx;
+  const auto absent = crypto::sha256("missing-benchmark-id");
+  std::printf("height commit_ms produce_ms alloc_kib written_kib rss_mib blk_mem fin_mem val_mem sup_mem hash_us tx_us miss_us\n");
   for (std::uint64_t height = 1; height <= limit; ++height) {
     const auto now = kTime + static_cast<std::int64_t>(height) * 10;
     test::admitConsensusTestTransfer(runtime, user, height, now);
@@ -181,25 +187,44 @@ int main(int argc, char **argv) {
     sample.allocated = g_allocated.load() - allocated;
     sample.written = bytesWritten() - written;
     check(result.finalized(), result.reason());
+    if (height == 1) {
+      firstHash = block.hash();
+      check(result.finalizedTransactionIds().size() == 1, "expected one transfer");
+      firstTx = result.finalizedTransactionIds().front();
+    }
     const bool power = (height & (height - 1)) == 0;
     window.push_back(sample);
     if (window.size() > kWindow) {
       window.erase(window.begin());
     }
     if (power && height >= 16) {
-      const auto lookupStart = Clock::now();
-      const auto oldest = runtime.blockchain().blockByHeight(1);
-      const auto byHash =
-          oldest.has_value() ? runtime.blockchain().blockByHash(oldest->hash())
-                             : std::optional<core::Block>{};
-      const double lookupUs =
-          std::chrono::duration<double, std::micro>(Clock::now() - lookupStart)
-              .count();
-      check(oldest.has_value() && byHash.has_value() && byHash->index() == 1,
-            "historical block lookup failed during benchmark");
+      // Keep opening the view and finding the target IDs outside the timer.
+      // Zero-capacity caches force a disk index probe even on repeated hits.
+      auto chain = runtime.blockchain();
+      if (durable) {
+        auto view = core::Blockchain::openFromBackingStore(chain.backingStore(), height, 0, 0);
+        check(view.has_value(), "cannot open the committed prefix for lookup");
+        chain = *view;
+      }
+      std::vector<LookupSample> queries(kWindow);
+      for (auto &query : queries) {
+        start = Clock::now();
+        const auto byHash = chain.blockByHash(firstHash);
+        query.hashUs = elapsed(start) * 1000;
+        check(byHash && byHash->index() == 1, "historical hash lookup failed");
+        start = Clock::now();
+        const auto tx = chain.recordById(firstTx);
+        query.txUs = elapsed(start) * 1000;
+        check(tx && tx->height == 1 && tx->record().sourceTransactionId() == firstTx,
+              "historical transaction lookup failed");
+        start = Clock::now();
+        const auto missing = chain.recordById(absent);
+        query.missingUs = elapsed(start) * 1000;
+        check(!missing, "absent transaction was returned");
+      }
       const double rssMib =
           static_cast<double>(residentBytes()) / (1024.0 * 1024.0);
-      std::printf("%6llu %9.3f %10.3f %9.0f %11.1f %7.1f %7zu %7zu %7zu %7zu %9.1f\n",
+      std::printf("%6llu %9.3f %10.3f %9.0f %11.1f %7.1f %7zu %7zu %7zu %7zu %8.1f %8.1f %8.1f\n",
                   static_cast<unsigned long long>(height),
                   median(window, &Sample::commitMs), median(window, &Sample::produceMs),
                   static_cast<double>(median(window, &Sample::allocated)) / 1024,
@@ -209,7 +234,9 @@ int main(int argc, char **argv) {
                   runtime.finalizationRegistry().inMemoryRecordCount(),
                   runtime.validatorSetHistory().inMemorySetCount(),
                   runtime.supplyState().inMemoryDeltaCount(),
-                  lookupUs);
+                  median(queries, &LookupSample::hashUs),
+                  median(queries, &LookupSample::txUs),
+                  median(queries, &LookupSample::missingUs));
       std::fflush(stdout);
     }
   }

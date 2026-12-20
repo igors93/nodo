@@ -995,13 +995,36 @@ phase gate. Each unresolved contradiction below blocks that gate.
   filesystems and storage cache settings, including metadata durability
   without a portable Windows directory fsync.
 
-- [ ] **3.8 · High · No indexes.**
-  Transaction-by-id and block-by-hash RPC lookups scan every block in `NodeRpcServer` while holding the global runtime mutex.
-  *Fix:* add `txId → (height, index)` and `hash → height` indexes.
+- [x] **3.8 · High · Index retained transactions and blocks.**
+  [Block hashes](../src/storage/PersistentChainStore.cpp) resolve to absolute
+  heights. [Transaction and record IDs](../src/storage/RecordIndex.cpp)
+  resolve to a height and a position within that block. The store verifies
+  both mappings during append and flushes them before manifest publication
+  under 3.6. [Recovery](architecture/storage-and-reload.md#block-and-transaction-indexes)
+  checks retained bodies and first matches, rebuilds missing or damaged tables
+  and respects the authenticated base from 3.4. A checkpoint has no body row.
+
+  [RPC and light proof queries](../tests/node/IndexedRpcTests.cpp) capture
+  the published history under the runtime mutex and release it before I/O.
+  Tests cover CLI production, local import, sync, checkpoint installation,
+  restart, staging and damaged tables. With caches disabled, hits decoded one
+  body and misses decoded none at heights 4, 8, 12 and 32. The same read
+  counts held for [storage queries](../tests/storage/PersistentChainStoreTests.cpp)
+  with 8 to 2,600 bodies, including table growth. The [Windows run](getting-started/testing.md#indexed-history-checks)
+  passed all 404 enabled tests, including 101 single-block and 132 batch
+  process terminations with lookup and mempool checks after recovery.
+
+  In the [disk benchmark](development/testing-strategy.md#certified-block-benchmark)
+  on Windows Debug at height 512, median times over 15 reads were 319.4 µs
+  for block 1 by hash, 224.2 µs for its transaction and 63.5 µs for an absent
+  ID. These are local storage measurements with application caches disabled.
+  The RPC tests measure work and lock scope independently.
 
 - [ ] **3.9 · High · RPC can starve consensus.**
-  RPC handlers, the daemon and consensus share one `std::mutex` over `NodeRuntime`.
-  *Fix:* give RPC an immutable committed snapshot view.
+  Item 3.8 limits the runtime lock for block and transaction lookups and
+  transaction proofs. Other handlers still share it with the daemon tick.
+  Extend the committed view to remaining reads and bound work under load
+  while preserving serialized state mutations.
 
 - [ ] **3.10 · Critical · Validators do not enforce block limits.**
   `NetworkParameters::maxTransactionsPerBlock` (500 on testnet-candidate) is applied only by the local producer. Validators accept up to `ProtocolLimits::MAX_BLOCK_RECORDS` (10,000 records, 1 MiB) from any proposer.
@@ -1030,6 +1053,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   preview must publish nothing. Preserve this V1 oracle for later upgrades.
 
 - [ ] **3.13 · Medium · Pruning is undefined on a real store.**
+  Item 3.8 indexes retained bodies only. Any future change to the retained
+  range must update both lookup tables with the same publication boundary.
   *Fix:* implement archive and pruned modes with the proofs each mode must keep (open item in [sync, pruning and snapshots](development/sync-pruning-snapshots.md)).
 
 - [ ] **3.14 · Critical · Retain operator alarms for locally rejected certified blocks.**

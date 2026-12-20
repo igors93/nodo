@@ -9,20 +9,44 @@
 
 namespace nodo::core {
 
+const LedgerRecord &LocatedRecord::record() const {
+  if (!block || block->index() != height) {
+    throw std::logic_error("Record location does not identify its block.");
+  }
+  return block->records().at(index);
+}
+
 Blockchain::Blockchain() = default;
 
 void Blockchain::appendChecked(const Block &block) {
   if (m_blockCount == std::numeric_limits<std::size_t>::max()) {
     throw std::overflow_error("Blockchain size exceeds the addressable range.");
   }
-  // Prepare both indexes before publishing the new tip. An allocation
-  // failure cannot leave a height without its matching hash entry.
+  // Stage the body and aliases before publishing any part of this append.
+  // Persistent maps share unchanged paths with prior chain versions.
   auto value = std::make_shared<const Block>(block);
   auto pending = m_blocks;
   pending.push_back(value);
-  if (!m_blockIndicesByHash.emplace(block.hash(), m_blocks.size())) {
+  auto records = m_recordLocations;
+  static_assert(Block::MAX_RECORDS <= std::numeric_limits<std::uint32_t>::max());
+  for (std::uint32_t index = 0; index < block.records().size(); ++index) {
+    const auto &record = block.records()[index];
+    const RecordLocation location{block.index(), index};
+    forEachRecordId(record, [&](const auto &id) {
+      const bool proof = matchesRecordId(record, id, false);
+      if (const auto *prior = records.get(id)) {
+        if (proof && !prior->proof) {
+          records.insert_or_assign(id, {prior->first, location});
+        }
+      } else {
+        records.insert_or_assign(id, {location, proof ? std::optional(location) : std::nullopt});
+      }
+    });
+  }
+  if (!m_blockHeightsByHash.emplace(block.hash(), block.index())) {
     throw std::invalid_argument("Duplicate block hash in chain.");
   }
+  m_recordLocations = std::move(records);
   m_blocks = std::move(pending);
   if (!m_firstBlock) {
     m_firstBlock = value;
@@ -194,7 +218,8 @@ void Blockchain::flushToBackingStore() {
     m_hashCache->put(block->hash(), block->index());
   }
   m_blocks.clear();
-  m_blockIndicesByHash.clear();
+  m_blockHeightsByHash.clear();
+  m_recordLocations.clear();
 }
 
 bool Blockchain::isDiskBacked() const { return m_backingStore != nullptr; }
@@ -372,8 +397,8 @@ Blockchain::blockByHash(const crypto::Hash256 &hash) const {
   if (!m_firstBlock || (m_checkpoint && hash == m_checkpoint->hash())) {
     return std::nullopt;
   }
-  if (const auto *index = m_blockIndicesByHash.get(hash)) {
-    return *m_blocks[*index];
+  if (const auto *height = m_blockHeightsByHash.get(hash)) {
+    return *readBlock(*height, false);
   }
   if (!m_backingStore) {
     return std::nullopt;
@@ -466,6 +491,31 @@ std::optional<Block> Blockchain::blockByHeight(std::uint64_t height) const {
     return std::nullopt;
   }
   return *readBlock(height, false);
+}
+
+std::optional<LocatedRecord>
+Blockchain::recordById(const crypto::Hash256 &id, bool includeSourceIds) const {
+  // The store may already contain a later committed tip or the prefix of
+  // a failed flush. Only the persisted interval of this version is visible.
+  std::optional<RecordLocation> location;
+  if (m_backingStore && m_blocks.size() < size()) {
+    const auto stored = m_backingStore->findRecordLocation(id, includeSourceIds);
+    if (stored && isBlockAvailable(stored->height) && !isPending(stored->height)) {
+      location = stored;
+    }
+  }
+  if (!location) {
+    const auto *pending = m_recordLocations.get(id);
+    if (!pending) return std::nullopt;
+    location = includeSourceIds ? std::optional(pending->first) : pending->proof;
+    if (!location) return std::nullopt;
+  }
+  const auto block = readBlock(location->height, false);
+  if (location->index >= block->records().size() ||
+      !matchesRecordId(block->records()[location->index], id, includeSourceIds)) {
+    throw std::runtime_error("Record index disagrees with the stored block.");
+  }
+  return LocatedRecord{location->height, location->index, block};
 }
 
 bool Blockchain::isValid() const { return isValid(true); }

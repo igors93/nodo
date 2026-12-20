@@ -24,6 +24,16 @@ class AuthenticatedReplayBase;
 
 namespace nodo::core {
 
+// Pin the immutable body for the lifetime of a lookup or inclusion proof,
+// even if the next request immediately evicts it from the shared cache.
+struct LocatedRecord {
+  std::uint64_t height;
+  std::uint32_t index;
+  std::shared_ptr<const Block> block;
+
+  const LedgerRecord &record() const;
+};
+
 /*
  * Blockchain owns the ordered sequence of blocks.
  *
@@ -116,6 +126,10 @@ public:
   std::optional<Block> blockByHash(const crypto::Hash256 &hash) const;
   std::optional<Block> blockBodyByHash(const crypto::Hash256 &hash) const;
   std::optional<Block> blockByHeight(std::uint64_t height) const;
+  // Return the first visible match in chain order. Pass false to restrict
+  // the search to record and transaction IDs for inclusion proofs.
+  std::optional<LocatedRecord> recordById(const crypto::Hash256 &id,
+                                          bool includeSourceIds = true) const;
 
   // Audits every block again, for loading and chain audits.
   bool isValid() const;
@@ -145,7 +159,12 @@ private:
   // The full sequence for a standalone chain, or the contiguous suffix
   // awaiting persistence. Attaching a store needs no second copy of the chain.
   utils::PersistentVector<BlockPtr> m_blocks;
-  utils::PersistentMap<crypto::Hash256, std::size_t> m_blockIndicesByHash;
+  utils::PersistentMap<crypto::Hash256, std::uint64_t> m_blockHeightsByHash;
+  struct RecordMatches {
+    RecordLocation first;
+    std::optional<RecordLocation> proof;
+  };
+  utils::PersistentMap<crypto::Hash256, RecordMatches> m_recordLocations;
 
   std::shared_ptr<const AuthenticatedCheckpointHeader> m_checkpoint;
   // Pin the first body, parent and tip even with a zero-size cache.

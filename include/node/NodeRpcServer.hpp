@@ -106,9 +106,8 @@ public:
     std::uint64_t rateLimitWindowSeconds = RATE_LIMIT_WINDOW_SECONDS;
   };
 
-  // `runtimeMutex` must be the same mutex the owning NodeOrchestrator holds
-  // while ticking, so RPC request handling and block production/consensus
-  // never touch NodeRuntime (blockchain, mempool, ...) at the same time.
+  // Use the owning NodeOrchestrator's mutex. Indexed reads hold it only to
+  // capture the published histories. Other runtime access stays serialized.
   NodeRpcServer(NodeRuntime &runtime, std::mutex &runtimeMutex,
                 NodeEventBus *eventBus = nullptr,
                 std::uint16_t port = DEFAULT_PORT,
@@ -192,7 +191,10 @@ private:
 
   std::string handleJsonRpc(const std::string &body);
 
-  // --- route handlers ---
+  FinalizedHistoryView captureHistory() const;
+
+  // Handlers serve both REST and JSON-RPC. Each handler accessing the live
+  // runtime takes m_runtimeMutex itself or uses captureHistory().
   std::string handleStatus() const;
   std::string handleBlock(const std::string &heightStr) const;
   std::string handleBlockByHash(const std::string &blockHash) const;

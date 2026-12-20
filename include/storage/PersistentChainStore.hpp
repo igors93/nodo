@@ -32,13 +32,15 @@ namespace nodo::storage {
  * storage for blockchain history:
  *
  *   - blocks.dat + blocks.hidx + blocks.hashidx (height & hash indexed blocks)
+ *   - records.hashidx                         (ID to height and record ordinal)
  *   - finality.dat + finality.hidx              (height-indexed QC records)
  *   - valsets.dat + valsets.idx                 (sorted disk binary-search set changes)
  *   - stateroots.hidx                           (height-indexed post-state roots)
  *   - supply.dat + supply.hidx                  (height-indexed SupplyDelta log)
  *
- * No per-block map or vector is retained in RAM; all lookups perform bounded
- * O(1) or O(log K) direct disk seeks with SHA-256 payload verification.
+ * Height slots use direct seeks. Hash tables take expected constant time.
+ * Validator set changes use binary search. Payload reads verify their digest.
+ * No per-block map or vector is retained in RAM.
  */
 class PersistentChainStore final
     : public core::BlockBackingStore,
@@ -82,7 +84,10 @@ public:
   // Recover/truncate all indices so no uncommitted entries above
   // committedBlockHeight (or committedBlockHeight + 1 for next-height
   // validator sets) remain visible after an interrupted commit.
-  void recoverToCommittedHeight(std::uint64_t committedBlockHeight);
+  // During reload defer publication of the clean marker until the selected
+  // prefix has been authenticated and any missing suffix replayed.
+  void recoverToCommittedHeight(std::uint64_t committedBlockHeight,
+                                bool deferSync = false);
 
   // Clear every table in the store (e.g. before installing a snapshot base or
   // reinitializing genesis).
@@ -93,6 +98,21 @@ public:
   loadBlockByHeight(std::uint64_t height) const override;
   std::optional<std::uint64_t>
   findBlockHeightByHash(const crypto::Hash256 &hash) const override;
+  std::optional<core::RecordLocation>
+  findRecordLocation(const crypto::Hash256 &id, bool includeSourceIds = true) const override;
+  struct LookupStats {
+    std::uint64_t blockReads = 0;
+    std::uint64_t hashProbes = 0;
+    std::uint64_t recordProbes = 0;
+  };
+  LookupStats lookupStats() const;
+  void setLookupHookForTesting(std::function<void()> hook);
+  // Audit against retained bodies, including first-match ordering and aliases.
+  // Caller holds the directory writer lock during a rebuild.
+  bool verifyLookupIndexes() const;
+  void rebuildLookupIndexes();
+  bool lookupIndexesRebuilt() const { return m_rebuiltOnOpen; }
+
   void putBlock(const core::Block &block) override;
   void putBlocks(const std::vector<core::Block> &blocks) override;
   void truncateBlocksAfterHeight(std::uint64_t height) override;
@@ -221,6 +241,13 @@ private:
   void invalidateCleanMarkerLocked();
   void putTipStateLocked(const PersistedTipState &state, bool afterReplay);
   void ensureBlockFilesLocked();
+  void ensureRecordIndexLocked();
+  void rebuildRecordIndexLocked();
+  void indexBlockRecordsLocked(const core::Block &block);
+  bool verifyLookupIndexesLocked() const;
+  std::uint64_t verifiedHashBucketCountLocked() const;
+  void rebuildLookupTablesLocked();
+  void prepareBlockAppendLocked();
   void ensureFinalityFilesLocked();
   void ensureValidatorSetFilesLocked();
   void ensureStateRootFilesLocked();
@@ -230,7 +257,7 @@ private:
   void insertHashIndexLocked(const crypto::Hash256 &hash, std::uint64_t height);
   void rebuildHashIndexLocked(std::uint64_t targetBucketCount);
   std::optional<std::uint64_t>
-  findBlockHeightByHashLocked(const crypto::Hash256 &hash) const;
+  findBlockHeightByHashLocked(const crypto::Hash256 &hash, std::uint64_t buckets = 0) const;
   std::optional<core::Block> loadBlockByHeightLocked(std::uint64_t height) const;
 
   void putFinalizationRecordLocked(const consensus::FinalizedBlockRecord &record);
@@ -261,12 +288,17 @@ private:
   mutable BinaryFile m_blocksData;
   mutable BinaryFile m_blocksHeightIdx;
   mutable BinaryFile m_blocksHashIdx;
+  mutable BinaryFile m_recordIdx;
+  mutable LookupStats m_lookupStats;
+  std::function<void()> m_lookupHook;
+  bool m_rebuiltOnOpen = false;
   std::uint64_t m_blocksBaseHeight = 0;
   bool m_blocksHasBase = false;
   std::uint64_t m_blocksCount = 0;
   std::uint64_t m_blocksHighestHeight = 0;
   std::uint64_t m_hashBucketCount = 0;
   std::uint64_t m_hashEntryCount = 0;
+  bool m_lookupAppendPending = false;
 
   // Finalization records
   mutable BinaryFile m_finalityData;

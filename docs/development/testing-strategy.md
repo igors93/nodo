@@ -34,8 +34,11 @@ two from height 16, the tool reports the median of the last 15 samples
 for commit time, candidate production time, bytes requested through
 scalar C++ allocation and process write counters. It also samples resident
 memory, counts retained blocks, finalizations, validator sets and supply
-deltas, and times a lookup of block 1. Peak memory and durable device
-writes require separate instrumentation. The workload exercises
+deltas. The final columns report median microseconds across 15 queries for
+the first block by hash, its transaction by ID and a missing ID. In disk
+mode the benchmark opens a view with both block and hash caches disabled
+before timing queries. The operating system can still cache file pages.
+Peak memory and durable device writes require separate instrumentation. The workload exercises
 growing history with a small fixed account set. It does not cover the
 million-account or crash-injection requirements of Phase 3.
 

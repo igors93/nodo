@@ -346,6 +346,30 @@ void testCrashRecoveryTruncatesUncommittedStoreTail() {
           "Phantom block hash must be purged from hash index.");
   require(recovered.runtime().isHistoryValid(),
           "Recovered runtime must pass full history audit.");
+  auto store = recovered.runtime().persistentChainStore();
+  require(store->verifyLookupIndexes(), "Interrupted append left invalid lookup indexes.");
+
+  // A locally valid body with its own valid hashes is not enough. Change an
+  // interior block while preserving both ends of the prefix and the tip QC.
+  std::vector<core::Block> suffix;
+  for (std::uint64_t h = 5; h <= 12; ++h) {
+    suffix.push_back(store->loadBlockByHeight(h).value());
+  }
+  const auto original = suffix.front();
+  suffix.front() = core::Block(5, core::BlockParent::block(original.previousHash()),
+      original.records(), original.timestamp(), crypto::sha256("different-state"),
+      original.receiptsRoot());
+  store->truncateBlocksAfterHeight(4);
+  store->putBlocks(suffix);
+  store->sync();
+  require(store->verifyLookupIndexes(), "The test requires structurally consistent indexes.");
+  storage::AtomicFile::removeDurable(dir.chainStoreDirectoryPath() / "records.hashidx");
+  for (int retry = 0; retry < 2; ++retry) {
+    const auto broken = node::RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer, false);
+    require(!broken.loaded() &&
+                !std::filesystem::exists(dir.chainStoreDirectoryPath() / "indices.clean"),
+            "Index repair must not authenticate a disconnected prefix, even after restart.");
+  }
 
   std::filesystem::remove_all(dirPath);
 }

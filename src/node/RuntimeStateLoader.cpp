@@ -273,6 +273,14 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectoryWithMode(
         return RuntimeStateLoadResult::rejected(RuntimeStateLoadStatus::GENESIS_MISMATCH, "Data directory genesis does not match loader genesis config.");
     }
 
+    // Recovery and full audits can replace derived indexes or invalidate
+    // the clean marker. Reject another chain before either path can write.
+    const auto& params = genesisConfig.networkParameters();
+    if (manifest.chainId() != params.chainId() || manifest.networkName() != params.networkName()) {
+        return RuntimeStateLoadResult::rejected(RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+                                                "Manifest chainId or networkName mismatch.");
+    }
+
     try {
         FinalizedBlockStore::recoverUnderLock(directoryConfig);
     } catch (const std::exception& error) {
@@ -423,6 +431,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
     const auto firstSetHeight = anchor
         ? anchor->state().validatorSetHistory.firstRecordedHeight() : 1;
     std::shared_ptr<storage::PersistentChainStore> chainStore;
+    bool checkRecoveredHistory = false;
     try {
         chainStore = std::make_shared<storage::PersistentChainStore>(
             directoryConfig.chainStoreDirectoryPath(), false);
@@ -445,7 +454,9 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
             return replay(directoryConfig, genesisConfig, localPeer, manifest, nullptr,
                           false, cacheConfig);
         }
-        chainStore->recoverToCommittedHeight(manifest.latestBlockHeight());
+        checkRecoveredHistory = !chainStore->usedCleanOpen() ||
+            chainStore->highestStoredBlockHeight() > manifest.latestBlockHeight();
+        chainStore->recoverToCommittedHeight(manifest.latestBlockHeight(), /*deferSync=*/true);
     } catch (const std::exception& error) {
         return RuntimeStateLoadResult::rejected(
             RuntimeStateLoadStatus::RUNTIME_START_FAILED,
@@ -836,9 +847,6 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
         ++replayedDeltaCount;
     }
 
-    chainStore->setDurableSync(true);
-    chainStore->sync();
-
     const std::uint64_t nextConsensusHeight =
         runtime.blockchain().nextHeight();
     if (runtime.consensusRoundManager().currentState().height() != nextConsensusHeight) {
@@ -929,6 +937,21 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
             "Authenticated runtime failed final tip validation.");
     }
 
+    // File checksums establish local integrity only. A repaired index must
+    // describe the entire chain linked to the authenticated tip and its
+    // genesis or checkpoint. Keep clean restarts independent of history size.
+    if (checkRecoveredHistory) {
+        if (!runtime.blockchain().isValid()) {
+            return RuntimeStateLoadResult::rejected(
+                RuntimeStateLoadStatus::MANIFEST_MISMATCH,
+                "Recovered history does not link the authenticated base and tip.");
+        }
+        if (!chainStore->verifyLookupIndexes()) {
+            chainStore->rebuildLookupIndexes();
+        }
+    }
+    chainStore->setDurableSync(true);
+    chainStore->sync();
     if (replayedDeltaCount > 0) {
         chainStore->putTipState(
             ProtocolStateTransition::buildPersistedTipState(runtime, lastArtifactFileHash));
@@ -974,7 +997,7 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
             }
             // The indices are independent. Other tables can have a pending
             // tail even if the first block write never completed.
-            chainStore->recoverToCommittedHeight(manifest.latestBlockHeight());
+            chainStore->recoverToCommittedHeight(manifest.latestBlockHeight(), /*deferSync=*/true);
             runtime.attachPersistentChainStore(chainStore, cacheConfig);
             runtime.flushPersistentChainStoreOverlays();
         } catch (const std::exception& error) {
@@ -1172,8 +1195,6 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
 
     if (chainStore) {
         runtime.flushPersistentChainStoreOverlays();
-        chainStore->setDurableSync(true);
-        chainStore->sync();
     }
 
     if (manifest.latestBlockHeight() > 0) {
@@ -1310,6 +1331,12 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
     if (!runtime.isHistoryValid()) {
         return RuntimeStateLoadResult::rejected(RuntimeStateLoadStatus::RUNTIME_START_FAILED, "Rebuilt runtime failed final audit.");
     }
+
+    if (!chainStore->verifyLookupIndexes()) {
+        chainStore->rebuildLookupIndexes();
+    }
+    chainStore->setDurableSync(true);
+    chainStore->sync();
 
     // Only a successfully validated canonical replay may repair a damaged
     // slot. A failed audit leaves both files available for diagnosis.

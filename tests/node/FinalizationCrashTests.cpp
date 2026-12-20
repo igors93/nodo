@@ -201,6 +201,43 @@ void interrupt(const fs::path &cwd) {
 #endif
 }
 
+void checkLookupIndexes(const NodeRuntime &runtime) {
+  const auto store = runtime.persistentChainStore();
+  const auto &chain = runtime.blockchain();
+  require(store && store->verifyLookupIndexes(), "Recovered lookup indexes disagree with history");
+  std::uint64_t transfers = 0;
+  for (const auto &block : chain.blocks()) {
+    const auto body = chain.blockBodyByHash(block.hash());
+    require(body && body->index() == block.index() && body->hash() == block.hash(),
+            "Recovered hash lookup returned the wrong block");
+    std::uint32_t index = 0;
+    for (const auto &record : block.records()) {
+      const core::RecordLocation expected{block.index(), index++};
+      const auto txId = record.sourceTransactionId();
+      if (!txId) continue;
+      ++transfers;
+      // Both RPC predicates must resolve the transaction and its ledger
+      // record to the same ordinal, including preceding system records.
+      for (const auto &id : {*txId, record.id()}) {
+        for (const bool sources : {false, true}) {
+          const auto found = chain.recordById(id, sources);
+          require(store->findRecordLocation(id, sources) == expected &&
+                      found && found->height == expected.height && found->index == expected.index &&
+                      found->block->hash() == block.hash() && found->record().encode() == record.encode(),
+                  "Recovered transaction index points to a different record");
+        }
+      }
+    }
+  }
+  require(transfers == chain.tipHeight(), "Expected one transfer per finalized block");
+  for (const auto &tx : runtime.mempool().transactionsForBlock(3)) {
+    for (const bool sources : {false, true}) {
+      require(!store->findRecordLocation(tx.id(), sources) && !chain.recordById(tx.id(), sources),
+              "A pending transaction survived in the finalized index");
+    }
+  }
+}
+
 void check(const Directory &dir, const Directory &reference, unsigned count) {
   const Fixture fixture;
   const auto expected = NodeDataDirectory::loadManifest(reference).manifest();
@@ -220,6 +257,7 @@ void check(const Directory &dir, const Directory &reference, unsigned count) {
                 persisted && persisted->height == height && persisted->blockHash == chain.tipHash() &&
                 !fs::exists(FinalizedBlockStore::commitJournalPath(dir)),
             "Recovered a mixed state or a duplicate finalization");
+    checkLookupIndexes(runtime);
     for (unsigned h = 1; h <= 1 + count; ++h) {
       const auto path = FinalizedBlockStore::blockFilePath(dir, h);
       const auto record = store->loadFinalizationRecord(h);
@@ -277,7 +315,9 @@ struct Scratch {
   }
 };
 
-enum class Fault { prepare, table, cursor, rollback, manifest, barrier, report, removal };
+enum class Fault {
+  prepare, table, hashIndex, recordIndex, cursor, rollback, manifest, barrier, report, removal
+};
 Fault injected;
 bool fired;
 std::string signedRound;
@@ -295,6 +335,8 @@ void failWrite(std::string_view event, const fs::path &path) {
   if ((injected == Fault::prepare && event == "atomic.write" &&
        path == FinalizedBlockStore::commitJournalPath(dir)) ||
       (injected == Fault::table && event == "store.write") ||
+      (injected == Fault::hashIndex && event == "store.write" && path.filename() == "blocks.hashidx") ||
+      (injected == Fault::recordIndex && event == "store.write" && path.filename() == "records.hashidx") ||
       ((injected == Fault::cursor || injected == Fault::rollback) &&
        !signedRound.empty() && event == "atomic.rename" && path == dir.consensusRecoveryPath()) ||
       (injected == Fault::manifest && event == "atomic.rename" && path == dir.manifestPath()) ||
@@ -343,6 +385,10 @@ void testError(Fault fault) {
               live.isHalted() == (pending || uncertain),
           "Incorrect transaction outcome after fault " +
               std::to_string(static_cast<int>(fault)) + ": " + result.reason());
+  if (fault == Fault::hashIndex || fault == Fault::recordIndex) {
+    // Rollback must restore the same live handles before the next signature.
+    checkLookupIndexes(live);
+  }
   if (pending || uncertain) {
     const auto before = AtomicFile::readTextFile(dir.consensusRecoveryPath());
     require(!commit().finalized() && before == AtomicFile::readTextFile(dir.consensusRecoveryPath()),
@@ -358,6 +404,7 @@ void testError(Fault fault) {
     AtomicFile::writeTextFile(journal, original);
   }
   const auto recovered = fixture.load(dir);
+  checkLookupIndexes(recovered.runtime());
   require(!fs::exists(journal) && recovered.runtime().isValid() &&
               recovered.runtime().blockchain().tipHash() == live.blockchain().tipHash() &&
               recovered.runtime().mempool().size() == live.mempool().size(),
@@ -375,6 +422,7 @@ void testError(Fault fault) {
             "Exact retry did not reuse signed block: " + retry.reason());
   }
   const auto final = fixture.load(dir, true);
+  checkLookupIndexes(final.runtime());
   const auto audit = ChainAuditor::auditLoadedRuntime(
       final, dir.epochMonetaryReportPath(), dir.epochTreasuryReportPath());
   require(final.runtime().blockchain().tipHeight() == 2 &&
@@ -492,6 +540,7 @@ void testWindowsPublication() {
     }
     if (!published) {
       auto restarted = fixture.load(dir).runtime();
+      checkLookupIndexes(restarted);
       const auto slots = consensus::ConsensusRecoveryStore::load(dir.consensusRecoveryPath());
       require(restarted.blockchain().tipHeight() == 1 && restarted.mempool().size() == 3 &&
                   restarted.persistentChainStore()->storedFinalizationRecordCount() == 1 &&
@@ -516,12 +565,26 @@ void suite(unsigned count) {
   const auto trace = events;
   bool published = false;
   bool removed = false;
+  unsigned recordWrites = 0;
+  bool recordsSynced = false;
+  bool hashesSynced = false;
   const auto cwd = scratch.root / "attempt";
   fs::create_directory(cwd);
   const Directory data(cwd / "data");
   for (std::size_t step = 1; step <= trace.size(); ++step) {
     const auto &event = trace[step - 1];
-    if (event == "atomic.rename " + data.manifestPath().filename().string()) published = true;
+    if (event == "store.write records.hashidx") {
+      ++recordWrites;
+      recordsSynced = false;
+    }
+    if (event == "store.write blocks.hashidx") hashesSynced = false;
+    if (event == "store.sync records.hashidx") recordsSynced = true;
+    if (event == "store.sync blocks.hashidx") hashesSynced = true;
+    if (event == "atomic.rename " + data.manifestPath().filename().string()) {
+      require(recordWrites >= count && recordsSynced && hashesSynced,
+              "Manifest published before both lookup indexes were written and synced");
+      published = true;
+    }
     if (event == "atomic.remove finalization.commit.pending") removed = true;
     try {
       std::ofstream(cwd / "plan") << count << " " << step << " " << event << "\n";
@@ -546,7 +609,8 @@ int main() {
     if (std::wstring_view(::GetCommandLineW()) == child) return childRun();
     testWindowsPublication();
 #endif
-    for (const auto fault : {Fault::prepare, Fault::table, Fault::cursor, Fault::rollback,
+    for (const auto fault : {Fault::prepare, Fault::table, Fault::hashIndex,
+                             Fault::recordIndex, Fault::cursor, Fault::rollback,
                              Fault::manifest, Fault::barrier, Fault::report, Fault::removal}) {
       testError(fault);
     }

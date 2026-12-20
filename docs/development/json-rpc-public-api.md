@@ -11,7 +11,10 @@ The [HTTP parser](../../include/node/HttpRequestParser.hpp) limits the
 complete request to 65,536 bytes, including at most 16,384 bytes for the
 request line and headers. Chunked requests are unsupported. The
 [server](../../src/node/NodeRpcServer.cpp) rate limits connections by IP
-before dispatch. RPC handlers and the daemon's tick share a runtime mutex.
+before dispatch. Block lookups, transaction lookups and transaction proofs
+capture a consistent history view under the runtime mutex. They release it
+before reading storage, building proofs or encoding responses. Other handlers
+still share the mutex with the daemon's tick.
 
 ## Example
 
@@ -53,6 +56,13 @@ Use `height` or `hash` for the corresponding block lookup, `id` inside
 `params` for transaction lookup and `address` for account queries. Fee
 estimation requires `urgency` set to `low`, `medium` or `high` (uppercase
 also accepted).
+
+The [history indexes](../architecture/storage-and-reload.md#block-and-transaction-indexes)
+resolve full block hashes and transaction or ledger record IDs. For a
+repeated source ID, `nodo_getTransactionById` returns the earliest retained
+match. A transaction proof requires the record ID or the ID of its originating
+transaction. Lookups cover retained finalized bodies only. A checkpoint
+header cannot supply the corresponding block or a transaction proof.
 
 ## Operations and history methods
 

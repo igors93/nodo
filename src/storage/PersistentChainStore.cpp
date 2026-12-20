@@ -1,5 +1,6 @@
 #include "storage/PersistentChainStore.hpp"
 #include "FileReplacement.hpp"
+#include "IndexEncoding.hpp"
 #include "crypto/Hex.hpp"
 #include "serialization/CanonicalReader.hpp"
 #include "serialization/CanonicalWriter.hpp"
@@ -33,10 +34,10 @@ constexpr std::uint32_t kFlagPresent = 1;
 
 // A synchronized cache of index metadata. Header and boundary records are
 // still checked on open, and record checksums are always checked on access.
-constexpr std::array<const char *, 10> kTableFiles = {
+constexpr std::array<const char *, 11> kTableFiles = {
     "blocks.dat", "blocks.hidx", "blocks.hashidx", "finality.dat",
     "finality.hidx", "valsets.dat", "valsets.idx", "stateroots.hidx",
-    "supply.dat", "supply.hidx"};
+    "supply.dat", "supply.hidx", "records.hashidx"};
 constexpr auto kCleanMarker = "indices.clean";
 constexpr std::size_t kStampStart = 24; // magic, version, reserved, GCD
 constexpr auto kMarkerBody = kStampStart + 16 * kTableFiles.size();
@@ -67,43 +68,12 @@ constexpr std::uint32_t kBlockKindCanonical = 1;
 constexpr std::size_t kBlockFrameHeaderSize = 56;  // magic(4)+kind(4)+height(8)+size(4)+reserved(4)+sha256(32)
 constexpr std::size_t kCommonFrameHeaderSize = 48; // magic(4)+height(8)+size(4)+sha256(32)
 
-void putU32LE(std::uint8_t *dst, std::uint32_t v) noexcept {
-  dst[0] = static_cast<std::uint8_t>(v & 0xFFU);
-  dst[1] = static_cast<std::uint8_t>((v >> 8) & 0xFFU);
-  dst[2] = static_cast<std::uint8_t>((v >> 16) & 0xFFU);
-  dst[3] = static_cast<std::uint8_t>((v >> 24) & 0xFFU);
-}
-
-void putU64LE(std::uint8_t *dst, std::uint64_t v) noexcept {
-  for (std::size_t i = 0; i < 8; ++i) {
-    dst[i] = static_cast<std::uint8_t>((v >> (i * 8)) & 0xFFU);
-  }
-}
-
-std::uint32_t getU32LE(const std::uint8_t *src) noexcept {
-  return static_cast<std::uint32_t>(src[0]) |
-         (static_cast<std::uint32_t>(src[1]) << 8) |
-         (static_cast<std::uint32_t>(src[2]) << 16) |
-         (static_cast<std::uint32_t>(src[3]) << 24);
-}
-
-std::uint64_t getU64LE(const std::uint8_t *src) noexcept {
-  std::uint64_t v = 0;
-  for (std::size_t i = 0; i < 8; ++i) {
-    v |= static_cast<std::uint64_t>(src[i]) << (i * 8);
-  }
-  return v;
-}
-
-std::uint64_t fnv1a64(const std::uint8_t *data, std::size_t len,
-                      std::uint64_t seed = 14695981039346656037ULL) noexcept {
-  std::uint64_t hash = seed;
-  for (std::size_t i = 0; i < len; ++i) {
-    hash ^= static_cast<std::uint64_t>(data[i]);
-    hash *= 1099511628211ULL;
-  }
-  return hash;
-}
+using detail::fnv1a64;
+using detail::getU32LE;
+using detail::getU64LE;
+using detail::putU32LE;
+using detail::putU64LE;
+using detail::readHashBytes;
 
 void writeMagicHeader(std::uint8_t *buf, const char magic[8],
                       std::uint32_t version = kFormatVersion) noexcept {
@@ -124,17 +94,10 @@ void verifyMagicHeader(const std::uint8_t *buf, const char magic[8],
   }
 }
 
-crypto::Hash256 readHashBytes(const std::uint8_t *src) {
-  crypto::Hash256::Bytes bytes{};
-  std::memcpy(bytes.data(), src, crypto::Hash256::SIZE);
-  return crypto::Hash256(bytes);
-}
-
 Marker indexMarker(const std::filesystem::path &directory, std::uint64_t gcd) {
   Marker bytes{};
-  // Old clean markers allowed snapshot placeholders among the block frames.
-  // Require a single full index scan before reusing existing canonical tables.
-  writeMagicHeader(bytes.data(), "NODCLN02");
+  // Earlier markers did not cover record locations or checksummed empty buckets.
+  writeMagicHeader(bytes.data(), "NODCLN03");
   putU64LE(bytes.data() + 16, gcd);
   auto *stamp = bytes.data() + kStampStart;
   for (const auto *name : kTableFiles) {
@@ -263,7 +226,7 @@ PersistentChainStore::ScopedClose::~ScopedClose() noexcept(false) {
 }
 
 void PersistentChainStore::closeAllHandlesLocked(bool includeDirty) const {
-  for (auto *file : {&m_blocksData, &m_blocksHeightIdx, &m_blocksHashIdx,
+  for (auto *file : {&m_blocksData, &m_blocksHeightIdx, &m_blocksHashIdx, &m_recordIdx,
                      &m_finalityData, &m_finalityIdx, &m_valsetsData,
                      &m_valsetsIdx, &m_stateRootsIdx, &m_supplyData, &m_supplyIdx}) {
     if (includeDirty || !file->dirty) {
@@ -508,6 +471,9 @@ void syncStoreDirectory(const std::filesystem::path &directory) {
 } // namespace
 
 void PersistentChainStore::syncLocked() {
+  if (m_lookupAppendPending) {
+    throw std::runtime_error("Incomplete lookup index update requires recovery.");
+  }
   // Explicit sync is a durability barrier even during a bulk load.
   const auto syncFile = [](BinaryFile &file) {
     if (file.dirty) {
@@ -518,6 +484,7 @@ void PersistentChainStore::syncLocked() {
   syncFile(m_blocksData);
   syncFile(m_blocksHeightIdx);
   syncFile(m_blocksHashIdx);
+  syncFile(m_recordIdx);
   syncFile(m_finalityData);
   syncFile(m_finalityIdx);
   syncFile(m_valsetsData);
@@ -598,14 +565,17 @@ void PersistentChainStore::writeCleanMarkerLocked() {
 }
 
 void PersistentChainStore::openAllLocked(OpenMode mode) {
+  m_lookupAppendPending = false;
   if (std::filesystem::create_directories(m_directory)) {
 #ifndef _WIN32
     AtomicFile::syncParent(m_directory);
 #endif
   }
-  for (auto *file : {&m_blocksData, &m_blocksHeightIdx, &m_blocksHashIdx,
+  for (auto *file : {&m_blocksData, &m_blocksHeightIdx, &m_blocksHashIdx, &m_recordIdx,
                      &m_finalityData, &m_finalityIdx, &m_valsetsData,
                      &m_valsetsIdx, &m_stateRootsIdx, &m_supplyData, &m_supplyIdx}) {
+    // Reopening after rollback uses tables restored and synced independently.
+    file->dirty = false;
     file->owner = this;
   }
   const auto status = std::filesystem::symlink_status(m_directory / kCleanMarker);
@@ -634,10 +604,18 @@ void PersistentChainStore::openAllLocked(OpenMode mode) {
   }
   m_usedCleanOpen = false;
   openTablesLocked();
+  if (mode == OpenMode::FULL_SCAN && !verifyLookupIndexesLocked()) {
+    rebuildLookupTablesLocked();
+    m_rebuiltOnOpen = true;
+    if (!verifyLookupIndexesLocked()) {
+      throw std::runtime_error("Lookup indexes disagree with retained block bodies.");
+    }
+  }
 }
 
 void PersistentChainStore::openTablesLocked() {
   ensureBlockFilesLocked();
+  ensureRecordIndexLocked();
   ensureFinalityFilesLocked();
   ensureValidatorSetFilesLocked();
   ensureStateRootFilesLocked();
@@ -681,8 +659,8 @@ std::uint32_t hashSlotChecksum(const std::uint8_t *slot, std::uint64_t index) {
 }
 
 bool hashSlotPresent(const std::uint8_t *slot, std::uint64_t index) {
-  if (!getU32LE(slot) && std::all_of(slot, slot + kHashIndexSlotSize,
-                                     [](auto b) { return b == 0; })) {
+  if (!getU32LE(slot) && getU32LE(slot + 4) == hashSlotChecksum(slot, index) &&
+      std::all_of(slot + 8, slot + kHashIndexSlotSize, [](auto b) { return b == 0; })) {
     return false;
   }
   if (getU32LE(slot) != kFlagPresent ||
@@ -914,7 +892,45 @@ HeightRange restoreTable(auto &index, auto &data, IndexInfo info, bool durable,
   return range;
 }
 
+std::pair<std::uint64_t, std::uint64_t>
+readHashLayout(auto &file, std::uint64_t minRows) {
+  std::array<std::uint8_t, kHashIndexHeaderSize> header{};
+  file.seek(0);
+  file.readExact(header.data(), header.size());
+  verifyMagicHeader(header.data(), "NODHHIDX", "blocks.hashidx");
+  const auto buckets = getU64LE(header.data() + 16);
+  const auto rows = getU64LE(header.data() + 24);
+  if (getU32LE(header.data() + 12) != 1 || buckets < 64 || (buckets & (buckets - 1)) ||
+      buckets > (kMaxOffset - kHashIndexHeaderSize) / kHashIndexSlotSize ||
+      rows < minRows || rows >= buckets ||
+      file.size() != kHashIndexHeaderSize + buckets * kHashIndexSlotSize) {
+    throw std::runtime_error("Invalid block hash index layout.");
+  }
+  return {buckets, rows};
+}
+
+bool scanHashSlots(auto &file, std::uint64_t buckets, std::uint64_t expected) {
+  file.seek(kHashIndexHeaderSize);
+  std::uint64_t found = 0;
+  std::array<std::uint8_t, kHashIndexSlotSize * 128> chunk{};
+  for (std::uint64_t i = 0; i < buckets;) {
+    const auto n = std::min<std::uint64_t>(128, buckets - i);
+    file.readExact(chunk.data(), n * kHashIndexSlotSize);
+    for (std::uint64_t j = 0; j < n; ++j) {
+      if (hashSlotPresent(chunk.data() + j * kHashIndexSlotSize, i + j)) ++found;
+    }
+    i += n;
+  }
+  return found == expected;
+}
+
 } // namespace
+
+std::uint64_t PersistentChainStore::verifiedHashBucketCountLocked() const {
+  const auto [buckets, rows] = readHashLayout(m_blocksHashIdx, m_blocksCount);
+  if (rows != m_blocksCount || !scanHashSlots(m_blocksHashIdx, buckets, rows)) return 0;
+  return buckets;
+}
 
 void PersistentChainStore::ensureBlockFilesLocked() {
   openData(m_blocksData, m_directory / "blocks.dat", "NODOBLK1", m_durableSync);
@@ -931,20 +947,11 @@ void PersistentChainStore::ensureBlockFilesLocked() {
   // The hash index is derived. Rebuild a torn or legacy table only from
   // checked height slots. Count checks alone miss damaged occupied buckets.
   bool usable = false;
-  const auto indexSize = m_blocksHashIdx.size();
-  if (indexSize >= kHashIndexHeaderSize) {
-    std::array<std::uint8_t, kHashIndexHeaderSize> hdr{};
-    m_blocksHashIdx.seek(0);
-    m_blocksHashIdx.readExact(hdr.data(), hdr.size());
-    m_hashBucketCount = getU64LE(hdr.data() + 16);
-    m_hashEntryCount = getU64LE(hdr.data() + 24);
-    usable = std::memcmp(hdr.data(), "NODHHIDX", 8) == 0 &&
-             getU32LE(hdr.data() + 8) == kFormatVersion &&
-             m_hashBucketCount >= 64 &&
-             (m_hashBucketCount & (m_hashBucketCount - 1)) == 0 &&
-             m_hashBucketCount <= (kMaxOffset - kHashIndexHeaderSize) / kHashIndexSlotSize &&
-             indexSize == kHashIndexHeaderSize + m_hashBucketCount * kHashIndexSlotSize &&
-             m_hashEntryCount == m_blocksCount && m_hashEntryCount < m_hashBucketCount;
+  try {
+    const auto [buckets, rows] = readHashLayout(m_blocksHashIdx, m_blocksCount);
+    m_hashBucketCount = buckets;
+    m_hashEntryCount = rows;
+    usable = rows == m_blocksCount;
     if (usable && m_usedCleanOpen) {
       std::array<std::uint8_t, kBlockIndexSlotSize> edge{};
       if (m_blocksCount != 0) {
@@ -959,25 +966,18 @@ void PersistentChainStore::ensureBlockFilesLocked() {
       }
       return;
     }
-    std::uint64_t found = 0;
-    std::array<std::uint8_t, kHashIndexSlotSize> slot{};
-    for (std::uint64_t i = 0; usable && i < m_hashBucketCount; ++i) {
-      m_blocksHashIdx.readExact(slot.data(), slot.size());
-      try {
-        if (hashSlotPresent(slot.data(), i)) {
-          ++found;
-        }
-      } catch (const std::runtime_error &) {
-        usable = false;
-      }
-    }
-    usable = usable && found == m_blocksCount;
+    usable = usable && scanHashSlots(m_blocksHashIdx, buckets, rows);
+  } catch (const std::system_error &) {
+    throw;
+  } catch (const std::runtime_error &) {
+    usable = false;
   }
   if (!usable) {
     if (m_usedCleanOpen) {
       throw std::runtime_error("Invalid block hash header during clean open.");
     }
     rebuildHashIndexLocked(m_blocksCount * 4);
+    m_rebuiltOnOpen = m_blocksCount != 0;
   }
 }
 
@@ -1071,7 +1071,7 @@ void PersistentChainStore::ensureSupplyFilesLocked() {
 }
 
 void PersistentChainStore::recoverToCommittedHeight(
-    std::uint64_t committedBlockHeight) {
+    std::uint64_t committedBlockHeight, bool deferSync) {
   truncateBlocksAfterHeight(committedBlockHeight);
   truncateFinalizationRecordsAfterHeight(committedBlockHeight);
   truncateStateRootsAfterHeight(committedBlockHeight);
@@ -1082,7 +1082,7 @@ void PersistentChainStore::recoverToCommittedHeight(
           : committedBlockHeight + 1;
   truncateValidatorSetChangesAfterHeight(maxValSetHeight);
   truncateTipStatesAfterHeight(committedBlockHeight);
-  sync();
+  if (!deferSync) sync();
 }
 
 void PersistentChainStore::clearAll() {
@@ -1108,19 +1108,21 @@ void writeHashTable(auto &tmp, const std::filesystem::path &tempPath,
   tmp.createTemporary(tempPath);
   std::array<std::uint8_t, kHashIndexHeaderSize> hdr{};
   writeMagicHeader(hdr.data(), "NODHHIDX");
+  putU32LE(hdr.data() + 12, 1); // Empty buckets carry positional checksums too.
   putU64LE(hdr.data() + 16, buckets);
   putU64LE(hdr.data() + 24, 0);
   tmp.seek(0);
   tmp.writeExact(hdr.data(), hdr.size());
 
-  // Zero-initialize bucket table in 64 KiB chunks.
-  std::vector<std::uint8_t> zeros(64U * 1024U, 0);
-  std::uint64_t remaining = buckets * kHashIndexSlotSize;
-  while (remaining > 0) {
-    const std::size_t chunk =
-        static_cast<std::size_t>(std::min<std::uint64_t>(remaining, zeros.size()));
-    tmp.writeExact(zeros.data(), chunk);
-    remaining -= chunk;
+  // An erased occupied bucket must fail validation, not turn a hit into
+  // a miss for either the original key or a later colliding key.
+  std::array<std::array<std::uint8_t, kHashIndexSlotSize>, 1024> empty{};
+  for (std::uint64_t i = 0; i < buckets; i += empty.size()) {
+    const auto count = std::min<std::uint64_t>(buckets - i, empty.size());
+    for (std::size_t j = 0; j < count; ++j) {
+      putU32LE(empty[j].data() + 4, hashSlotChecksum(empty[j].data(), i + j));
+    }
+    tmp.writeExact(empty.data(), count * kHashIndexSlotSize);
   }
 
   std::uint64_t inserted = 0;
@@ -1244,34 +1246,37 @@ void PersistentChainStore::insertHashIndexLocked(const crypto::Hash256 &hash,
 
 std::optional<std::uint64_t>
 PersistentChainStore::findBlockHeightByHashLocked(
-    const crypto::Hash256 &hash) const {
-  if (!m_blocksHasBase || m_blocksCount == 0 || m_hashBucketCount == 0) {
+    const crypto::Hash256 &hash, std::uint64_t buckets) const {
+  if (!buckets) buckets = m_hashBucketCount;
+  if (!m_blocksHasBase || m_blocksCount == 0 || buckets == 0) {
     return std::nullopt;
   }
   constexpr std::uint64_t kProbeChunk = 8;
   std::array<std::uint8_t, kHashIndexSlotSize * kProbeChunk> chunk{};
-  std::uint64_t idx = getU64LE(hash.data()) & (m_hashBucketCount - 1);
+  std::uint64_t idx = getU64LE(hash.data()) & (buckets - 1);
   std::uint64_t probed = 0;
-  while (probed < m_hashBucketCount) {
+  while (probed < buckets) {
     if (m_opening && m_usedCleanOpen && probed >= 64) {
       throw std::runtime_error("Long hash probe requires full scan.");
     }
     const std::uint64_t contiguous =
-        std::min<std::uint64_t>({kProbeChunk, m_hashBucketCount - idx,
-                                 m_hashBucketCount - probed});
+        std::min<std::uint64_t>({kProbeChunk, buckets - idx,
+                                 buckets - probed});
     m_blocksHashIdx.seek(kHashIndexHeaderSize + idx * kHashIndexSlotSize);
     m_blocksHashIdx.readExact(chunk.data(),
                               static_cast<std::size_t>(contiguous) *
                                   kHashIndexSlotSize);
     for (std::uint64_t i = 0; i < contiguous; ++i) {
       const std::uint8_t *slot = chunk.data() + i * kHashIndexSlotSize;
+      ++m_lookupStats.hashProbes;
       if (!hashSlotPresent(slot, idx + i)) {
         return std::nullopt;
       }
       if (readHashBytes(slot + 16) == hash) {
         const auto height = getU64LE(slot + 8);
-        if (height < m_blocksBaseHeight || height > m_blocksHighestHeight) {
-          throw std::runtime_error("Block hash index points outside the stored range.");
+        if (height > m_blocksHighestHeight) return std::nullopt;
+        if (height < m_blocksBaseHeight) {
+          throw std::runtime_error("Block hash index points below the stored range.");
         }
         std::array<std::uint8_t, kBlockIndexSlotSize> byHeight{};
         m_blocksHeightIdx.ensureOpen();
@@ -1288,7 +1293,7 @@ PersistentChainStore::findBlockHeightByHashLocked(
       }
     }
     probed += contiguous;
-    idx = (idx + contiguous) & (m_hashBucketCount - 1);
+    idx = (idx + contiguous) & (buckets - 1);
   }
   return std::nullopt;
 }
@@ -1312,6 +1317,7 @@ PersistentChainStore::loadBlockByHeightLocked(std::uint64_t height) const {
   const std::uint64_t dataOffset = getU64LE(slot.data() + 8);
   const crypto::Hash256 expectedBlockHash = readHashBytes(slot.data() + 16);
 
+  ++m_lookupStats.blockReads;
   const auto frameSha256 = readBlockFrameHeader(
       m_blocksData, m_blocksData.size(), dataOffset, height, payloadSize);
   std::string payload(payloadSize, '\0');
@@ -1382,8 +1388,17 @@ void PersistentChainStore::putBlockLocked(const core::Block &block) {
     m_blocksHighestHeight = height;
   }
 
+  m_lookupAppendPending = true;
   insertHashIndexLocked(block.hash(), height);
   m_blocksHashIdx.flush(false);
+  // Check only this append before the enclosing transaction can publish.
+  const auto [buckets, rows] = readHashLayout(m_blocksHashIdx, m_blocksCount);
+  if (rows != m_blocksCount || buckets != m_hashBucketCount ||
+      findBlockHeightByHashLocked(block.hash()) != height) {
+    throw std::runtime_error("Incomplete block hash index append.");
+  }
+  indexBlockRecordsLocked(block);
+  m_lookupAppendPending = false;
 }
 
 std::optional<core::Block>
@@ -1399,20 +1414,41 @@ std::optional<std::uint64_t>
 PersistentChainStore::findBlockHeightByHash(const crypto::Hash256 &hash) const {
   std::lock_guard<std::mutex> lock(m_mutex);
   ScopedClose closer{this};
+  if (m_lookupHook) m_lookupHook();
+  m_blocksHashIdx.ensureOpen(true);
+  // Consult the layout on the opened handle. A second reader may have
+  // pinned an older chain while publication grew this derived table.
+  return findBlockHeightByHashLocked(hash, readHashLayout(m_blocksHashIdx, m_blocksCount).first);
+}
+
+void PersistentChainStore::prepareBlockAppendLocked() {
+  m_blocksData.ensureOpen();
+  m_blocksHeightIdx.ensureOpen();
+  if (m_lookupAppendPending) {
+    // A direct bulk retry can find the height row already in place after
+    // an interrupted resize. Repair it before accepting an idempotent put.
+    rebuildLookupTablesLocked();
+  }
   m_blocksHashIdx.ensureOpen();
-  return findBlockHeightByHashLocked(hash);
+  // A separate audit may have rebuilt the same prefix with a new capacity.
+  // Refresh its probe mask before writing, but never append to a newer tip.
+  const auto [buckets, rows] = readHashLayout(m_blocksHashIdx, m_blocksCount);
+  if (rows != m_blocksCount) {
+    throw std::runtime_error("Block index changed since the writer opened the store.");
+  }
+  m_hashBucketCount = buckets;
+  m_hashEntryCount = rows;
 }
 
 void PersistentChainStore::putBlock(const core::Block &block) {
   std::lock_guard<std::mutex> lock(m_mutex);
   ScopedClose closer{this};
-  m_blocksData.ensureOpen();
-  m_blocksHeightIdx.ensureOpen();
-  m_blocksHashIdx.ensureOpen();
+  prepareBlockAppendLocked();
   putBlockLocked(block);
   m_blocksData.flush(m_durableSync);
   m_blocksHeightIdx.flush(m_durableSync);
   m_blocksHashIdx.flush(m_durableSync);
+  m_recordIdx.flush(m_durableSync);
 }
 
 void PersistentChainStore::putBlocks(const std::vector<core::Block> &blocks) {
@@ -1421,15 +1457,14 @@ void PersistentChainStore::putBlocks(const std::vector<core::Block> &blocks) {
   }
   std::lock_guard<std::mutex> lock(m_mutex);
   ScopedClose closer{this};
-  m_blocksData.ensureOpen();
-  m_blocksHeightIdx.ensureOpen();
-  m_blocksHashIdx.ensureOpen();
+  prepareBlockAppendLocked();
   for (const auto &block : blocks) {
     putBlockLocked(block);
   }
   m_blocksData.flush(m_durableSync);
   m_blocksHeightIdx.flush(m_durableSync);
   m_blocksHashIdx.flush(m_durableSync);
+  m_recordIdx.flush(m_durableSync);
 }
 
 void PersistentChainStore::truncateBlocksAfterHeight(
@@ -1451,7 +1486,7 @@ void PersistentChainStore::truncateBlocksAfterHeight(
     m_blocksBaseHeight = 0;
     m_blocksCount = 0;
     m_blocksHighestHeight = 0;
-    rebuildHashIndexLocked(m_blocksCount * 4);
+    rebuildLookupTablesLocked();
     return;
   }
   const IndexInfo retained{m_blocksBaseHeight, height - m_blocksBaseHeight + 1};
@@ -1461,7 +1496,7 @@ void PersistentChainStore::truncateBlocksAfterHeight(
   m_blocksHighestHeight = range.highest;
   m_blocksCount = range.count;
   m_blocksHasBase = range.count > 0;
-  rebuildHashIndexLocked(m_blocksCount * 4);
+  rebuildLookupTablesLocked();
 }
 
 void PersistentChainStore::clearBlocks() {
@@ -1478,7 +1513,7 @@ void PersistentChainStore::clearBlocks() {
   m_blocksBaseHeight = 0;
   m_blocksCount = 0;
   m_blocksHighestHeight = 0;
-  rebuildHashIndexLocked(m_blocksCount * 4);
+  rebuildLookupTablesLocked();
 }
 
 std::uint64_t PersistentChainStore::storedBlockCount() const {
@@ -2535,8 +2570,8 @@ std::string PersistentChainStore::captureAppendUndo(
       writer.writeHash(lastSlotHash(file, table, prior.size, height));
     }
   }
-  // Remember the layout as well as the row boundaries. Other readers
-  // opened before a resize still probe using the original bucket mask.
+  // Preserve the block table layout recorded in the original journal
+  // format. Record locations are derived from the restored height rows.
   const auto hashPath = directory / "blocks.hashidx";
   if (std::filesystem::exists(std::filesystem::symlink_status(hashPath))) {
     BinaryFile hash;
@@ -2665,6 +2700,8 @@ void PersistentChainStore::restoreAppendUndo(const std::filesystem::path &direct
       AtomicFile::removeDurable(path);
     }
   }
+  // FULL_SCAN reconciles both lookup tables with the restored prefix,
+  // including a torn record insert or a resize that survived the rollback.
   PersistentChainStore restored(directory, true, OpenMode::FULL_SCAN);
   restored.sync();
 }

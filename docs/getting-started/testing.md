@@ -85,6 +85,24 @@ use the [recovery procedure](../architecture/storage-and-reload.md#finalized-blo
 and compare the recovered version against both reference versions.
 Process termination alone leaves the operating system's cache intact.
 
+## Indexed history checks
+
+Run the following in a build with assertions enabled.
+
+```bash
+ctest --test-dir build/cmake --no-tests=error --output-on-failure -V -R '^(storage_PersistentChainStore|core_BlockchainBackingStore|node_(IndexedRpc|BoundedHistoryStorage|FinalizationCrash))Tests$'
+```
+
+[Storage tests](../../tests/storage/PersistentChainStoreTests.cpp) count index
+probes and block reads with empty caches at 8, 128, 1,024 and 2,600 bodies.
+They also exercise sparse heights, resizes and interrupted replacement.
+[RPC tests](../../tests/node/IndexedRpcTests.cpp) use TCP, HTTP and JSON-RPC
+through production, checkpoint installation, import, sync and restart.
+They pause a lookup to check that the runtime mutex remains available.
+The pass criteria use actual reads and probe counts so timing variations
+cannot hide a history scan. Crash tests check both lookup tables and the
+pending transaction set at each publication boundary.
+
 ## Documentation checks
 
 Run the documentation checks separately from CTest. The link check needs only the

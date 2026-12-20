@@ -78,7 +78,7 @@ remain. Never use `init` to repair a damaged directory.
 | `blocks/block_<height>.nodo` | Finalized artifacts after the base, including the block, QC, finality record and execution data. The base has no artifact file. |
 | `bootstrap/<checkpoint-id>/header.nodo` | Canonical block header at the pinned height, stored separately from every block body. |
 | `bootstrap/<checkpoint-id>/history/` | Original checkpoint with its PRECOMMIT quorum certificate and full snapshot. The manifest records the local acceptance time and the hash of the exact checkpoint proof. |
-| `blocks/store/` or `bootstrap/<checkpoint-id>/store/` | Disk indices and records for blocks by height and hash, finalization, validator changes, state roots, supply deltas, and crash-safe A/B authenticated tip protocol state (`tipstate.a` / `tipstate.b`). |
+| `blocks/store/` or `bootstrap/<checkpoint-id>/store/` | Disk indices and records for blocks by height and hash, transactions by ID, finalization, validator changes, state roots, supply deltas, and crash-safe A/B authenticated tip protocol state (`tipstate.a` / `tipstate.b`). |
 | `blocks/store/indices.clean` | Local metadata for reopening dense, synchronized indices. A missing or stale marker triggers a full index scan. |
 | `history.write.lock` | A persistent file used for an exclusive OS lock during initialization, recovery, replay or publication. The OS releases ownership when the process exits. Leave the file in place. |
 | `finalization.commit.pending` | Checksummed V2 finalization journal. Keep this file for recovery. |
@@ -122,7 +122,7 @@ takes the same lock before opening the history tables.
 
 | Visible outcome | Recovery and signing |
 | --- | --- |
-| Preparation failed with the original manifest | Restore table boundaries and headers, rebuild the hash index, restore the old summary and signed slots, and discard only the new matching artifacts and uncommitted state. A clean rollback permits an exact retry. |
+| Preparation failed with the original manifest | Restore table boundaries and headers, reconcile both lookup indices with the restored block rows, restore the old summary and signed slots, and discard only the new matching artifacts and uncommitted state. A clean rollback permits an exact retry. |
 | Publication or rollback remains uncertain | Halt the signer. Even if the target manifest is visible, its durability may still be unknown. Preserve the directory and reload. |
 | New manifest is durable but maintenance failed | Keep the new tip in memory and report the committed result with a warning. Suspend signing. Reload verifies the committed records, removes spent transactions before admission and retries maintenance. |
 | Corrupt journal, conflicting artifacts or unexpected manifest | Refuse startup. Preserve the journal, history and signing record together for diagnosis. |
@@ -270,6 +270,48 @@ readable consensus recovery state. It can replace an older round only if
 its height is already finalized. It checks the round, start time and
 scheduled proposer before restoring locks and votes. A successful offline
 load alone does not establish readiness to sign.
+
+## Block and transaction indexes
+
+Both lookup tables live beside `blocks.hidx` in the selected store. They are
+derived from retained bodies and can be regenerated within schema 5. Neither
+the genesis configuration nor the checkpoint proof is a source of synthetic
+rows.
+
+| File | Key | Result |
+| --- | --- | --- |
+| `blocks.hashidx` | Full block hash | Absolute height, checked against the height slot and block frame |
+| `records.hashidx` | Ledger record ID or source ID | Absolute height and zero-based position in that block's records |
+
+The [record index](../../src/storage/RecordIndex.cpp) preserves two first
+matches in chain order. Ordinary lookup accepts any source ID. Proof lookup
+accepts a record ID or a transaction's own ID. A system record referring to
+that transaction cannot mask it in a proof. The chain checks the position and
+identity against the selected body before returning the record.
+
+Each append updates both tables under the history writer lock. Finalization
+flushes them with the other history files before publishing the manifest.
+A reader pins its visible prefix and consults the layout of the file it opens,
+including after a resize. A miss probes buckets without decoding block bodies.
+A hit needs at most the selected body. A proof also reads the corresponding
+finalization evidence and constructs a Merkle path within that block.
+
+Both tables use open addressing and position-dependent checksums, including
+for empty buckets. Resizing writes and flushes a private replacement. Recovery
+restores the committed height range before serving queries. A missing, damaged
+or obsolete table is reconstructed from retained history. A local checksum
+cannot establish finality. On a dirty reload the node checks the links to the
+authenticated base and tip and audits the mappings before writing a clean
+marker. A failed read never triggers an RPC scan or an online repair.
+
+For an explicit audit, stop the daemon and run `nodo chain audit` on a full
+history or `nodo checkpoint audit-suffix` on a checkpoint installation.
+The store checks every bucket, verifies each retained body and reconciles
+all keys and first occurrences. Rebuilding takes time proportional to retained
+history and temporary disk space for the replacement table. A checkpoint or
+a gap in storage supplies no body, record or transaction proof for that height.
+The [lookup checks](../getting-started/testing.md#indexed-history-checks)
+exercise growth, rollback, corruption and restart.
 
 ## Mempool persistence
 

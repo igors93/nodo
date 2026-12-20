@@ -5,10 +5,12 @@
 #include "core/Block.hpp"
 #include "core/Blockchain.hpp"
 #include "core/StatePruner.hpp"
+#include "core/TransactionBuilder.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/AddressDerivation.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/CryptoPolicy.hpp"
+#include "crypto/Ed25519SignatureProvider.hpp"
 #include "crypto/KeyPair.hpp"
 #include "crypto/Signer.hpp"
 #include "economics/MintRecord.hpp"
@@ -23,10 +25,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifdef _WIN32
@@ -91,10 +95,43 @@ core::Block makeChainBlock(std::uint64_t height,
 }
 
 void testBlocksHeightAndHashIndexWithResizeAndReopen() {
+  using Store = storage::PersistentChainStore;
   const auto dir = makeTempStoreDir("blocks-resize");
   constexpr std::uint64_t kCount = 2600; // Forces hash table resize 4096 -> 8192
-  std::vector<crypto::Hash256> hashes;
+  std::vector<crypto::Hash256> hashes, ids;
   hashes.reserve(kCount);
+  ids.reserve(kCount);
+
+  // Open a new view with both caches disabled. Measure probes and decoded
+  // bodies, so OS file caching and machine speed cannot disguise a scan.
+  const auto checkColdLookups = [&](std::uint64_t count) {
+    auto reader = std::make_shared<Store>(dir, false);
+    assert(reader->usedCleanOpen() && reader->openingReadCount() < 64);
+    const auto chain = core::Blockchain::openFromBackingStore(reader, count - 1, 0, 0);
+    assert(chain);
+    const auto height = count / 2;
+    const auto before = reader->lookupStats();
+    const auto block = chain->blockByHash(hashes[height]);
+    const auto byHash = reader->lookupStats();
+    const auto found = chain->recordById(ids[height]);
+    const auto byId = reader->lookupStats();
+    assert(block && block->index() == height && found && found->height == height &&
+           found->index == 0 && found->record().id() == ids[height]);
+    assert(byHash.blockReads == before.blockReads + 1 &&
+           byId.blockReads == byHash.blockReads + 1);
+    assert(byHash.hashProbes > before.hashProbes && byHash.hashProbes - before.hashProbes <= 64);
+    assert(byId.recordProbes > byHash.recordProbes && byId.recordProbes - byHash.recordProbes <= 64);
+    const auto missing = crypto::sha256("not-in-retained-history");
+    assert(!chain->blockByHash(missing) && !chain->recordById(missing));
+    const auto after = reader->lookupStats();
+    assert(after.blockReads == byId.blockReads);
+    assert(after.hashProbes > byId.hashProbes && after.hashProbes - byId.hashProbes <= 64);
+    assert(after.recordProbes > byId.recordProbes && after.recordProbes - byId.recordProbes <= 64);
+    std::cout << count << " retained blocks used " << byHash.hashProbes - before.hashProbes
+              << " hash probes and " << byId.recordProbes - byHash.recordProbes
+              << " record probes for cold hits, " << after.hashProbes - byId.hashProbes
+              << " and " << after.recordProbes - byId.recordProbes << " for misses.\n";
+  };
 
   {
     storage::PersistentChainStore store(dir, /*durableSync=*/false);
@@ -105,9 +142,31 @@ void testBlocksHeightAndHashIndexWithResizeAndReopen() {
       const core::Block block =
           makeChainBlock(h, parentHash, 1700000000 + static_cast<std::int64_t>(h));
       hashes.push_back(block.hash());
+      ids.push_back(block.records().front().id());
       parentHash = block.hash();
+      if (h == 128) {
+        // The height and block hash have already been written when the
+        // first record-table resize fails. Retry through the bulk path.
+        static bool interrupted;
+        interrupted = false;
+        storage::AtomicFile::setFaultHookForTesting([](std::string_view step, const auto &path) {
+          if (step == "store.sync" && path.filename() == "records.hashidx.tmp") {
+            interrupted = true;
+            throw std::runtime_error("Interrupted record index growth.");
+          }
+        });
+        expectFailure([&] { store.putBlock(block); });
+        storage::AtomicFile::setFaultHookForTesting(nullptr);
+        assert(interrupted);
+        expectFailure([&] { store.sync(); });
+        assert(!std::filesystem::exists(dir / "indices.clean"));
+        store.putBlocks({block});
+        assert((store.findRecordLocation(ids[h]) == core::RecordLocation{h, 0}));
+        assert(store.verifyLookupIndexes());
+      }
       batch.push_back(block);
-      if (batch.size() == 128 || h + 1 == kCount) {
+      const auto count = h + 1;
+      if (count == 8 || count % 128 == 0 || count == kCount) {
         if (h == 2047) {
           // Roll back across the 4096 -> 8192 resize while a second runtime
           // still has the old probe mask and logical prefix.
@@ -117,15 +176,28 @@ void testBlocksHeightAndHashIndexWithResizeAndReopen() {
           const auto undo = storage::PersistentChainStore::captureAppendUndo(dir, oldHeight);
           store.putBlocks(batch);
           assert(store.blockHashIndexBucketCount() == 8192);
+          assert(other.findBlockHeightByHash(hashes[oldHeight]) == oldHeight);
+          assert(!other.findBlockHeightByHash(hashes[h]) && !other.findRecordLocation(ids[h]));
           store.rollbackAppend(oldHeight, undo);
           assert(store.blockHashIndexBucketCount() == other.blockHashIndexBucketCount());
           assert(other.findBlockHeightByHash(hashes[oldHeight]) == oldHeight);
           assert(!other.findBlockHeightByHash(hashes[h]));
+          assert((other.findRecordLocation(ids[oldHeight]) == core::RecordLocation{oldHeight, 0}));
+          assert(!store.findRecordLocation(ids[h]) && !other.findRecordLocation(ids[h]));
           assert(store.highestStoredBlockHeight() == oldHeight);
           store.setDurableSync(false);
+          // A second writer holding the same committed tip can audit and
+          // change the layout. The original writer must use the new mask.
+          other.rebuildLookupIndexes();
+          assert(other.blockHashIndexBucketCount() > store.blockHashIndexBucketCount());
+          assert(store.verifyLookupIndexes());
         }
         store.putBlocks(batch);
         batch.clear();
+        if (count == 8 || count == 128 || count == 1024 || count == kCount) {
+          store.sync();
+          checkColdLookups(count);
+        }
       }
     }
     store.setDurableSync(true);
@@ -153,6 +225,10 @@ void testBlocksHeightAndHashIndexWithResizeAndReopen() {
 
       const auto foundHeight = reopened.findBlockHeightByHash(hashes[h]);
       assert(foundHeight.has_value() && *foundHeight == h);
+      const core::RecordLocation expected{h, 0};
+      assert(reopened.findRecordLocation(ids[h], false) == expected);
+      assert(reopened.findRecordLocation(byHeight->records()[0].sourceId()) == expected);
+      assert(!reopened.findRecordLocation(byHeight->records()[0].sourceId(), false));
     }
 
     // Absent hash and out-of-range height return nullopt.
@@ -190,8 +266,77 @@ void testBlocksHeightAndHashIndexWithResizeAndReopen() {
     assert(reopened.findBlockHeightByHash(hashes[100]) == 100);
     assert(!reopened.findBlockHeightByHash(hashes[101]).has_value());
     assert(!reopened.findBlockHeightByHash(hashes[kCount - 1]).has_value());
+    assert((reopened.findRecordLocation(ids[100]) == core::RecordLocation{100, 0}));
+    assert(!reopened.findRecordLocation(ids[101]) && !reopened.findRecordLocation(ids.back()));
+    assert(reopened.verifyLookupIndexes());
   }
 
+  std::filesystem::remove_all(dir);
+}
+
+void testSparseRecordAliasesAtMaximumHeight() {
+  using Store = storage::PersistentChainStore;
+  const auto dir = makeTempStoreDir("maximum-record-height");
+  constexpr auto last = std::numeric_limits<std::uint64_t>::max();
+  constexpr std::int64_t time = 1700000000;
+  const auto key = crypto::KeyPair::createDeterministicEd25519KeyPair("store-transfer");
+  const crypto::Ed25519SignatureProvider provider;
+  const auto tx = core::TransactionBuilder::buildSignedTransfer(
+      {"recipient", utils::Amount::fromRawUnits(1000), utils::Amount::fromRawUnits(100),
+       1, time}, crypto::Signer(key, provider), "indexed-localnet");
+  const auto transfer = core::LedgerRecord::fromTransaction(
+      tx, crypto::CryptoPolicy::developmentPolicy(), crypto::SecurityContext::USER_TRANSACTION,
+      time + 1);
+  // A mint's source ID and the transaction ID deliberately coincide.
+  // Proof queries must skip this alias even when backfilling older heights.
+  const auto mint = core::LedgerRecord::fromMintRecord(
+      economics::MintRecord(tx.id(), crypto::sha256("auth"), "validator-1",
+                            utils::Amount::fromRawUnits(100),
+                            economics::MintReason::GENESIS_ALLOCATION, 1, last - 3,
+                            crypto::sha256("prior"), time), time);
+  const auto state = crypto::sha256("state");
+  const auto receipts = crypto::sha256("receipts");
+  const core::Block first(last - 2, crypto::sha256("prior"), {mint}, time, state, receipts);
+  const core::Block middle(last - 1, first.hash(), {mint, transfer, transfer},
+                           time + 1, state, receipts);
+  const core::Block tip(last, middle.hash(), {transfer, transfer}, time + 2, state, receipts);
+  const auto check = [&](Store &store, core::RecordLocation proof) {
+    const core::RecordLocation broad{last - 2, 0};
+    assert(store.findRecordLocation(tx.id()) == broad);
+    assert(store.findRecordLocation(mint.id(), false) == broad);
+    assert(store.findRecordLocation(tx.id(), false) == proof);
+    assert(store.findRecordLocation(transfer.id()) == proof);
+    assert(store.findBlockHeightByHash(tip.hash()) == last);
+    assert(store.loadBlockByHeight(last)->hash() == tip.hash());
+    assert(store.verifyLookupIndexes());
+  };
+  {
+    Store store(dir, false);
+    store.putBlocks({first, tip});
+    store.sync();
+    assert(!store.loadBlockByHeight(last - 1));
+    check(store, {last, 0});
+  }
+  {
+    Store reopened(dir, false);
+    assert(!reopened.usedCleanOpen() && reopened.storedBlockCount() == 2);
+    check(reopened, {last, 0});
+    reopened.rebuildLookupIndexes();
+    check(reopened, {last, 0});
+    reopened.putBlock(middle);
+    reopened.putBlock(middle);
+    check(reopened, {last - 1, 1});
+    reopened.sync();
+  }
+  {
+    Store audit(dir, false, Store::OpenMode::FULL_SCAN);
+    check(audit, {last - 1, 1});
+    audit.truncateBlocksAfterHeight(last - 2);
+    assert(audit.findRecordLocation(tx.id()) && !audit.findRecordLocation(tx.id(), false));
+    assert(!audit.findRecordLocation(transfer.id()) && !audit.findBlockHeightByHash(tip.hash()));
+    audit.clearBlocks();
+    assert(!audit.findRecordLocation(tx.id()) && audit.verifyLookupIndexes());
+  }
   std::filesystem::remove_all(dir);
 }
 
@@ -272,6 +417,95 @@ void testBoundedCleanOpenAndFallback() {
   std::filesystem::remove_all(dir);
 }
 
+void testLookupIndexRepairAndInterruptedPublication() {
+  using Store = storage::PersistentChainStore;
+  using storage::AtomicFile;
+  const auto dir = makeTempStoreDir("lookup-repair");
+  const auto genesis = makeChainBlock(0, {}, 1700000000);
+  const auto middle = makeChainBlock(1, genesis.hash(), 1700000001);
+  const auto tip = makeChainBlock(2, middle.hash(), 1700000002);
+  const auto &record = middle.records().front();
+  const auto check = [&](Store &store) {
+    const core::RecordLocation expected{1, 0};
+    assert(store.verifyLookupIndexes());
+    assert(store.findBlockHeightByHash(middle.hash()) == 1);
+    assert(store.findRecordLocation(record.id(), false) == expected);
+    assert(store.findRecordLocation(record.sourceId()) == expected);
+    assert(store.loadBlockByHeight(1)->encode() == middle.encode());
+  };
+  {
+    Store store(dir, false);
+    store.putBlocks({genesis, middle, tip});
+    store.sync();
+  }
+  for (const auto *name : {"blocks.hashidx", "records.hashidx"}) {
+    const auto path = dir / name;
+    const bool byHash = path.filename() == "blocks.hashidx";
+    const auto &key = byHash ? middle.hash() : record.id();
+    const auto damage = [&](Store &store) {
+      // Flip one byte of an occupied interior key, leaving file size,
+      // directory counts and tip checks intact.
+      std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
+      const std::string bytes(std::istreambuf_iterator<char>(file), {});
+      const auto offset = bytes.find(reinterpret_cast<const char *>(key.data()), 0, key.SIZE);
+      assert(offset != std::string::npos);
+      file.seekp(static_cast<std::streamoff>(offset));
+      file.put(static_cast<char>(bytes[offset] ^ 0x55));
+      file.close();
+      assert(file.good());
+      expectFailure([&] {
+        if (byHash) (void)store.findBlockHeightByHash(key);
+        else (void)store.findRecordLocation(key);
+      });
+      assert(!store.verifyLookupIndexes());
+    };
+
+    {
+      Store reader(dir, false);
+      std::filesystem::remove(path);
+      assert(!reader.verifyLookupIndexes());
+    }
+    {
+      Store recovered(dir, false);
+      assert(!recovered.usedCleanOpen() && recovered.lookupIndexesRebuilt());
+      check(recovered);
+      recovered.sync();
+      damage(recovered);
+      recovered.rebuildLookupIndexes();
+      check(recovered);
+    }
+
+    // Before the rename, a retry must discard the private file and rebuild
+    // the damaged table. After it, the published replacement must be valid.
+    for (const bool published : {false, true}) {
+      {
+        Store writer(dir, false);
+        damage(writer);
+        static std::filesystem::path target;
+        static std::string_view boundary;
+        static bool interrupted;
+        target = published ? path : dir / (std::string(name) + ".tmp");
+        boundary = published ? "store.rename" : "store.sync";
+        interrupted = false;
+        AtomicFile::setFaultHookForTesting([](std::string_view step, const auto &file) {
+          if (step == boundary && file == target) {
+            interrupted = true;
+            throw std::runtime_error("interrupted index publication");
+          }
+        });
+        expectFailure([&] { writer.rebuildLookupIndexes(); });
+        AtomicFile::setFaultHookForTesting(nullptr);
+        assert(interrupted && !std::filesystem::exists(dir / "indices.clean"));
+      }
+      Store reopened(dir, false, Store::OpenMode::FULL_SCAN);
+      assert(reopened.lookupIndexesRebuilt() == !published);
+      check(reopened);
+      reopened.sync();
+    }
+  }
+  std::filesystem::remove_all(dir);
+}
+
 void testCorruptionDetection() {
   const auto dir = makeTempStoreDir("corruption");
   {
@@ -310,7 +544,13 @@ void testCorruptionDetection() {
     const auto genesis = makeChainBlock(0, crypto::Hash256::zero(), 1700000000);
     const auto b1 = makeChainBlock(1, genesis.hash(), 1700000005);
     expectFailure([&] { reopened.putBlock(b1); });
+    assert(!reopened.verifyLookupIndexes());
+    expectFailure([&] { reopened.rebuildLookupIndexes(); });
+    assert(!std::filesystem::exists(dir / "indices.clean"));
   }
+  std::filesystem::remove(dir / "records.hashidx");
+  expectFailure([&] { storage::PersistentChainStore invalid(dir); });
+  assert(!std::filesystem::exists(dir / "records.hashidx"));
 
   std::filesystem::remove_all(dir);
 }
@@ -707,6 +947,7 @@ void testAppendUndoRepairsTornTablesAndCanBeRetried() {
     damaged << "invalid";
   }
   std::ofstream(dir / "blocks.hashidx", std::ios::binary) << "truncated";
+  std::ofstream(dir / "records.hashidx", std::ios::binary) << "truncated";
   const auto brokenSize = std::filesystem::file_size(dir / "blocks.dat");
   expectFailure([&] { Store::restoreAppendUndo(dir, base, atFirst); });
   expectFailure([&] { Store::restoreAppendUndo(dir, first.index(), atFirst + "ff"); });
@@ -744,6 +985,8 @@ void testAppendUndoRepairsTornTablesAndCanBeRetried() {
   assert(!store.loadFinalizationRecord(last.index()));
   assert(store.findBlockHeightByHash(first.hash()) == first.index());
   assert(!store.findBlockHeightByHash(last.hash()));
+  assert(store.findRecordLocation(first.records()[0].id()));
+  assert(!store.findRecordLocation(last.records()[0].id()) && store.verifyLookupIndexes());
   assert(store.storedStateRootCount() == 2 && store.storedSupplyDeltaCount() == 1);
   assert(store.storedValidatorSetChangeCount() == 2);
   persist(store, last);
@@ -751,6 +994,7 @@ void testAppendUndoRepairsTornTablesAndCanBeRetried() {
   store.rollbackAppend(base, atBase);
   assert(Store::captureAppendUndo(dir, base) == atBase);
   assert(store.storedBlockCount() == 0 && store.storedFinalizationRecordCount() == 0);
+  assert(!store.findRecordLocation(first.records()[0].id()) && store.verifyLookupIndexes());
   assert(store.loadStateRoot(base) == checkpoint.stateRoot());
   assert(store.storedValidatorSetChangeCount() == 1 && store.storedSupplyDeltaCount() == 0);
   std::filesystem::remove_all(dir);
@@ -977,7 +1221,9 @@ int main() {
   testWindowsNativeTableDurabilityAndContention();
 #endif
   testBlocksHeightAndHashIndexWithResizeAndReopen();
+  testSparseRecordAliasesAtMaximumHeight();
   testBoundedCleanOpenAndFallback();
+  testLookupIndexRepairAndInterruptedPublication();
   testCorruptionDetection();
   testRejectNoncanonicalBlockFrames();
   testInterruptedWriteAndInvalidIndexes();

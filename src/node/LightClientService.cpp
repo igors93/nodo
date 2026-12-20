@@ -54,21 +54,23 @@ std::int64_t minimumFeeForAccountView(const NodeRuntime &runtime) {
   return static_cast<std::int64_t>(raw);
 }
 
-LightClientHeader buildHeader(const NodeRuntime &runtime,
-                              const core::Block &block,
-                              const consensus::FinalizedBlockRecord &record) {
-  const config::GenesisConfig &genesis = runtime.config().genesisConfig();
-  const config::NetworkParameters &network = genesis.networkParameters();
-  const crypto::Hash256 validatorSetRoot =
-      record.quorumCertificate().validatorSetRoot().isZero()
-          ? runtime.validatorRegistry().validatorSetRoot()
-          : record.quorumCertificate().validatorSetRoot();
+std::optional<LightClientHeader>
+buildHeader(const config::GenesisConfig &genesis,
+            const consensus::BlockFinalizationRegistry &finality,
+            const core::Block &block) {
+  const auto record = finality.findRecordForHeight(block.index());
+  if (!record || !record->matchesBlock(block) || !record->isStructurallyValid()) {
+    return std::nullopt;
+  }
+  // Structural validation requires a nonzero validator root. Always bind
+  // the proof to this certificate's set, including across epoch boundaries.
+  const auto &network = genesis.networkParameters();
+  const auto &certificate = record->quorumCertificate();
   return LightClientHeader(
       network.networkName(), network.chainId(), genesis.deterministicId(),
       block.index(), block.hash(), block.previousHash(), block.stateRoot(),
       block.receiptsRoot(), block.timestamp(), block.header().encode(),
-      validatorSetRoot, record.encode(),
-      record.quorumCertificate().encode());
+      certificate.validatorSetRoot(), record->encode(), certificate.encode());
 }
 
 crypto::ProtocolCryptoContext cryptoContextFor(const NodeRuntime &runtime) {
@@ -112,19 +114,25 @@ std::string headersJson(const NodeRuntime &runtime,
 
 } // namespace
 
+FinalizedHistoryView::FinalizedHistoryView(const NodeRuntime &runtime)
+    : chain(runtime.blockchain()), finality(runtime.finalizationRegistry()),
+      genesis(runtime.config().genesisConfig()) {}
+
+bool FinalizedHistoryView::contains(std::uint64_t height) const {
+  if (!chain.isBlockAvailable(height)) return false;
+  // A shared store can advance after capture. Fence each lookup with the
+  // captured tip, excluding any staged suffix and the checkpoint itself.
+  return height <= finality.highestFinalizedHeight() &&
+         (!chain.isDiskBacked() ||
+          chain.tipHeight() - height >= chain.uncommittedBlockCount());
+}
+
 std::optional<LightClientHeader>
 LightClientService::headerAt(const NodeRuntime &runtime, std::uint64_t height) {
-  const auto blockOpt = runtime.blockchain().blockByHeight(height);
-  if (!blockOpt.has_value()) {
-    return std::nullopt;
-  }
-  const std::optional<consensus::FinalizedBlockRecord> record =
-      runtime.finalizationRegistry().findRecordForHeight(height);
-  if (!record.has_value() || !record->matchesBlock(blockOpt.value()) ||
-      !record->isStructurallyValid()) {
-    return std::nullopt;
-  }
-  return buildHeader(runtime, blockOpt.value(), *record);
+  const auto block = runtime.blockchain().blockByHeight(height);
+  if (!block) return std::nullopt;
+  return buildHeader(runtime.config().genesisConfig(),
+                     runtime.finalizationRegistry(), *block);
 }
 
 std::vector<LightClientHeader>
@@ -235,6 +243,11 @@ std::string LightClientService::accountProofJson(const NodeRuntime &runtime,
 std::string
 LightClientService::transactionProofJson(const NodeRuntime &runtime,
                                          const std::string &transactionId) {
+  return transactionProofJson(FinalizedHistoryView(runtime), transactionId);
+}
+
+std::string LightClientService::transactionProofJson(
+    const FinalizedHistoryView &history, const std::string &transactionId) {
   if (transactionId.empty()) {
     return jsonError("Missing transaction id.");
   }
@@ -243,44 +256,31 @@ LightClientService::transactionProofJson(const NodeRuntime &runtime,
   if (!requestedId.has_value()) {
     return jsonError("Transaction id must be 64 lowercase hex characters.");
   }
-  std::optional<std::string> foundJson;
-  runtime.blockchain().forEachBlock([&](const core::Block &block) {
-    for (std::size_t recordIndex = 0; recordIndex < block.records().size();
-         ++recordIndex) {
-      const auto &record = block.records()[recordIndex];
-      if (record.id() != *requestedId &&
-          record.sourceTransactionId() != *requestedId) {
-        continue;
-      }
-      const auto header = headerAt(runtime, block.index());
-      if (!header.has_value()) {
-        foundJson = jsonError("Transaction block is not finalized or lacks a QC.");
-        return false;
-      }
-      std::vector<std::string> payloads;
-      payloads.reserve(block.records().size());
-      for (const auto &candidate : block.records()) {
-        payloads.push_back(candidate.encode());
-      }
-      const core::MerkleProof proof =
-          core::MerkleTree::prove(core::MerkleKind::RECORD, payloads,
-                                  recordIndex);
-      if (!proof.isValid()) {
-        foundJson = jsonError("Failed to build transaction inclusion proof.");
-        return false;
-      }
-      const LightClientTransactionProof bundle(
-          *header, *requestedId, recordJson(record),
-          block.recordsRoot(), proof, recordIndex, record.encode());
-      foundJson = bundle.serializeJson();
-      return false;
-    }
-    return true;
-  });
-  if (foundJson.has_value()) {
-    return *foundJson;
+  // The general ledger endpoint also matches source object IDs. Inclusion
+  // proofs only accept the record ID or its originating transaction ID.
+  const auto found = history.chain.recordById(*requestedId, false);
+  if (!found || !history.contains(found->height)) {
+    return jsonError("Transaction not found: " + transactionId);
   }
-  return jsonError("Transaction not found: " + transactionId);
+  const auto &block = *found->block;
+  const auto header = buildHeader(history.genesis, history.finality, block);
+  if (!header) {
+    return jsonError("Transaction block is not finalized or lacks a QC.");
+  }
+  std::vector<std::string> payloads;
+  payloads.reserve(block.records().size());
+  for (const auto &candidate : block.records()) {
+    payloads.push_back(candidate.encode());
+  }
+  const auto proof = core::MerkleTree::prove(core::MerkleKind::RECORD, payloads,
+                                             found->index);
+  if (!proof.isValid()) {
+    return jsonError("Failed to build transaction inclusion proof.");
+  }
+  const LightClientTransactionProof bundle(
+      *header, *requestedId, recordJson(found->record()), block.recordsRoot(),
+      proof, found->index, payloads.at(found->index));
+  return bundle.serializeJson();
 }
 
 } // namespace nodo::node

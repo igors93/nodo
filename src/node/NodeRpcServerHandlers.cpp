@@ -89,6 +89,17 @@ bool parseUint64Strict(const std::string &value, std::uint64_t &out) {
   }
 }
 
+std::string blockJson(const core::Block &block) {
+  std::ostringstream oss;
+  oss << "{"
+      << "\"height\":" << block.index()
+      << ",\"hash\":" << jsonString(block.hash().toHex())
+      << ",\"previousHash\":" << jsonString(block.parent().toText())
+      << ",\"timestamp\":" << block.timestamp()
+      << ",\"recordCount\":" << block.records().size() << "}";
+  return oss.str();
+}
+
 void writeChainHeights(std::ostream &out, const NodeRuntime &runtime) {
   const auto &chain = runtime.blockchain();
   const auto finalized = runtime.finalizationRegistry().highestFinalizedHeight();
@@ -177,7 +188,13 @@ core::Transaction parseSignedTransactionSubmission(const std::string &body) {
 // Route handlers
 // ---------------------------------------------------------------------------
 
+FinalizedHistoryView NodeRpcServer::captureHistory() const {
+  std::lock_guard lock(m_runtimeMutex);
+  return FinalizedHistoryView(m_runtime);
+}
+
 std::string NodeRpcServer::handleStatus() const {
+  std::lock_guard lock(m_runtimeMutex);
   const auto &mgr = m_runtime.consensusRoundManager();
   const auto &peers = m_runtime.peerManager();
   const auto &mempool = m_runtime.mempool();
@@ -209,21 +226,13 @@ std::string NodeRpcServer::handleBlock(const std::string &heightStr) const {
     return jsonError("Invalid height: " + heightStr);
   }
 
-  const std::optional<core::Block> blockOpt =
-      m_runtime.blockchain().blockByHeight(height);
-  if (!blockOpt.has_value()) {
-    return jsonError("Block not found at height " + heightStr);
+  const auto history = captureHistory();
+  if (history.contains(height)) {
+    if (const auto block = history.chain.blockByHeight(height)) {
+      return blockJson(*block);
+    }
   }
-
-  const core::Block &block = *blockOpt;
-  std::ostringstream oss;
-  oss << "{"
-      << "\"height\":" << block.index()
-      << ",\"hash\":" << jsonString(block.hash().toHex())
-      << ",\"previousHash\":" << jsonString(block.parent().toText())
-      << ",\"timestamp\":" << block.timestamp()
-      << ",\"recordCount\":" << block.records().size() << "}";
-  return oss.str();
+  return jsonError("Block not found at height " + heightStr);
 }
 
 std::string
@@ -237,18 +246,10 @@ NodeRpcServer::handleBlockByHash(const std::string &blockHash) const {
     return jsonError("Block hash must be 64 lowercase hex characters.");
   }
 
-  const std::optional<core::Block> blockOpt =
-      m_runtime.blockchain().blockBodyByHash(*requestedHash);
-  if (blockOpt.has_value()) {
-    const core::Block &block = *blockOpt;
-    std::ostringstream oss;
-    oss << "{"
-        << "\"height\":" << block.index()
-        << ",\"hash\":" << jsonString(block.hash().toHex())
-        << ",\"previousHash\":" << jsonString(block.parent().toText())
-        << ",\"timestamp\":" << block.timestamp()
-        << ",\"recordCount\":" << block.records().size() << "}";
-    return oss.str();
+  const auto history = captureHistory();
+  const auto block = history.chain.blockBodyByHash(*requestedHash);
+  if (block && history.contains(block->index())) {
+    return blockJson(*block);
   }
   return jsonError("Block not found for hash " + blockHash);
 }
@@ -261,34 +262,24 @@ std::string NodeRpcServer::handleTx(const std::string &txId) const {
   if (!requestedId.has_value()) {
     return jsonError("Transaction not found: " + txId);
   }
-  std::optional<std::string> foundJson;
-  m_runtime.blockchain().forEachBlock([&](const core::Block &block) {
-    for (const auto &record : block.records()) {
-      const bool matchesId =
-          record.id() == *requestedId ||
-          record.sourceTransactionId() == *requestedId ||
-          record.sourceId() == *requestedId;
-      if (matchesId) {
-        std::ostringstream oss;
-        oss << "{"
-            << "\"id\":" << jsonString(record.id().toHex())
-            << ",\"sourceId\":" << jsonString(record.sourceId().toHex()) << ",\"type\":"
-            << jsonString(core::ledgerRecordTypeToString(record.type()))
-            << ",\"blockHeight\":" << block.index()
-            << ",\"timestamp\":" << record.timestamp() << "}";
-        foundJson = oss.str();
-        return false;
-      }
-    }
-    return true;
-  });
-  if (foundJson.has_value()) {
-    return *foundJson;
+  const auto history = captureHistory();
+  const auto found = history.chain.recordById(*requestedId);
+  if (!found || !history.contains(found->height)) {
+    return jsonError("Transaction not found: " + txId);
   }
-  return jsonError("Transaction not found: " + txId);
+  const auto &record = found->record();
+  std::ostringstream oss;
+  oss << "{"
+      << "\"id\":" << jsonString(record.id().toHex())
+      << ",\"sourceId\":" << jsonString(record.sourceId().toHex())
+      << ",\"type\":" << jsonString(core::ledgerRecordTypeToString(record.type()))
+      << ",\"blockHeight\":" << found->height
+      << ",\"timestamp\":" << record.timestamp() << "}";
+  return oss.str();
 }
 
 std::string NodeRpcServer::handleAccount(const std::string &address) const {
+  std::lock_guard lock(m_runtimeMutex);
   const std::uint64_t minimumFeeRaw = m_runtime.effectiveMinimumFeeRawUnits();
   if (minimumFeeRaw >
       static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
@@ -309,6 +300,7 @@ std::string NodeRpcServer::handleAccount(const std::string &address) const {
 
 std::string
 NodeRpcServer::handleAccountProof(const std::string &address) const {
+  std::lock_guard lock(m_runtimeMutex);
   const std::uint64_t minimumFeeRaw = m_runtime.effectiveMinimumFeeRawUnits();
   if (minimumFeeRaw >
       static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
@@ -347,6 +339,7 @@ NodeRpcServer::handleAccountProof(const std::string &address) const {
 }
 
 std::string NodeRpcServer::handleValidators() const {
+  std::lock_guard lock(m_runtimeMutex);
   const std::vector<std::string> addresses =
       m_runtime.validatorRegistry().activeValidatorAddresses();
 
@@ -388,6 +381,7 @@ std::string NodeRpcServer::handleValidators() const {
 
 std::string
 NodeRpcServer::handleStakeStatus(const std::string &validatorAddress) const {
+  std::lock_guard lock(m_runtimeMutex);
   const auto account =
       m_runtime.stakingRegistry().accountOrDefault(validatorAddress);
   const core::ValidatorRegistryEntry *entry =
@@ -425,6 +419,7 @@ NodeRpcServer::handleStakeStatus(const std::string &validatorAddress) const {
 
 std::string
 NodeRpcServer::handleStakePositions(const std::string &ownerAddress) const {
+  std::lock_guard lock(m_runtimeMutex);
   const std::vector<StakePositionView> positions =
       ownerAddress.empty()
           ? m_runtime.stakingRegistry().positions()
@@ -442,6 +437,7 @@ NodeRpcServer::handleStakePositions(const std::string &ownerAddress) const {
 
 std::string
 NodeRpcServer::handleStakePosition(const std::string &positionId) const {
+  std::lock_guard lock(m_runtimeMutex);
   const std::optional<crypto::Hash256> requestedId =
       crypto::Hash256::fromHex(positionId);
   for (const auto &position : m_runtime.stakingRegistry().positions()) {
@@ -454,6 +450,7 @@ NodeRpcServer::handleStakePosition(const std::string &positionId) const {
 
 std::string NodeRpcServer::handleStakePendingUnbonding(
     const std::string &validatorAddress) const {
+  std::lock_guard lock(m_runtimeMutex);
   std::ostringstream oss;
   oss << "{\"validatorAddress\":" << jsonString(validatorAddress)
       << ",\"pendingUnbonding\":[";
@@ -480,6 +477,7 @@ NodeRpcServer::handleStakeValidator(const std::string &validatorAddress) const {
 }
 
 std::string NodeRpcServer::handleStakeAudit() const {
+  std::lock_guard lock(m_runtimeMutex);
   std::ostringstream oss;
   oss << "{"
       << "\"valid\":"
@@ -511,6 +509,7 @@ NodeRpcServer::handleStakeMutationInfo(const std::string &operation) const {
 }
 
 std::string NodeRpcServer::handlePeers() const {
+  std::lock_guard lock(m_runtimeMutex);
   const auto peers = m_runtime.peerManager().peers();
 
   std::ostringstream oss;
@@ -528,6 +527,7 @@ std::string NodeRpcServer::handlePeers() const {
 }
 
 std::string NodeRpcServer::handleMempool() const {
+  std::lock_guard lock(m_runtimeMutex);
   const auto &pool = m_runtime.mempool();
   const auto pending = pool.transactionsForBlock(20);
 
@@ -549,6 +549,7 @@ std::string NodeRpcServer::handleMempool() const {
 }
 
 std::string NodeRpcServer::handleEstimateFee(const std::string &urgency) const {
+  std::lock_guard lock(m_runtimeMutex);
   const std::uint64_t minimum = m_runtime.effectiveMinimumFeeRawUnits();
   std::uint64_t multiplier = 1;
   if (urgency == "MEDIUM" || urgency == "medium") {
@@ -573,6 +574,7 @@ std::string NodeRpcServer::handleEstimateFee(const std::string &urgency) const {
 }
 
 std::string NodeRpcServer::handleChainInfo() const {
+  std::lock_guard lock(m_runtimeMutex);
   const config::GenesisConfig &genesis = m_runtime.config().genesisConfig();
   const config::NetworkParameters &network = genesis.networkParameters();
 
@@ -605,6 +607,7 @@ std::string NodeRpcServer::handleJsonRpcMethods() const {
 }
 
 std::string NodeRpcServer::handleGovernanceStatus() const {
+  std::lock_guard lock(m_runtimeMutex);
   const GovernanceExecutor &governance = m_runtime.governanceExecutor();
   const auto &chain = m_runtime.blockchain();
   std::ostringstream oss;
@@ -622,6 +625,7 @@ std::string NodeRpcServer::handleGovernanceStatus() const {
 }
 
 std::string NodeRpcServer::handleGovernanceProposals() const {
+  std::lock_guard lock(m_runtimeMutex);
   const std::vector<crypto::Hash256> ids =
       m_runtime.governanceExecutor().proposalIds();
   std::ostringstream oss;
@@ -637,6 +641,7 @@ std::string NodeRpcServer::handleGovernanceProposals() const {
 
 std::string
 NodeRpcServer::handleGovernanceProposal(const std::string &proposalId) const {
+  std::lock_guard lock(m_runtimeMutex);
   const GovernanceExecutor &governance = m_runtime.governanceExecutor();
   const std::optional<crypto::Hash256> id = crypto::Hash256::fromHex(proposalId);
   if (!id.has_value() || !governance.hasProposal(*id)) {
@@ -659,6 +664,7 @@ NodeRpcServer::handleGovernanceProposal(const std::string &proposalId) const {
 
 std::string
 NodeRpcServer::handleGovernanceVotes(const std::string &proposalId) const {
+  std::lock_guard lock(m_runtimeMutex);
   const GovernanceExecutor &governance = m_runtime.governanceExecutor();
   const std::optional<crypto::Hash256> id = crypto::Hash256::fromHex(proposalId);
   if (!id.has_value() || !governance.hasProposal(*id)) {
@@ -674,6 +680,7 @@ NodeRpcServer::handleGovernanceVotes(const std::string &proposalId) const {
 
 std::string
 NodeRpcServer::handleGovernanceTally(const std::string &proposalId) const {
+  std::lock_guard lock(m_runtimeMutex);
   const GovernanceExecutor &governance = m_runtime.governanceExecutor();
   const std::optional<crypto::Hash256> id = crypto::Hash256::fromHex(proposalId);
   if (!id.has_value() || !governance.hasProposal(*id)) {
@@ -702,6 +709,7 @@ NodeRpcServer::handleGovernanceDecision(const std::string &proposalId) const {
 
 std::string
 NodeRpcServer::handleGovernanceExecution(const std::string &proposalId) const {
+  std::lock_guard lock(m_runtimeMutex);
   const GovernanceExecutor &governance = m_runtime.governanceExecutor();
   const std::optional<crypto::Hash256> id = crypto::Hash256::fromHex(proposalId);
   if (!id.has_value() || !governance.hasProposal(*id)) {
@@ -742,6 +750,7 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
     return jsonError("Failed to deserialize signed transaction");
   }
 
+  std::lock_guard lock(m_runtimeMutex);
   const std::int64_t now =
       std::chrono::duration_cast<std::chrono::seconds>(
           std::chrono::system_clock::now().time_since_epoch())
@@ -845,12 +854,14 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
 }
 
 std::string NodeRpcServer::handleLightCheckpoint() const {
+  std::lock_guard lock(m_runtimeMutex);
   return LightClientService::checkpointJson(m_runtime);
 }
 
 std::string
 NodeRpcServer::handleLightHeaders(const std::string &fromHeight,
                                   const std::string &maxHeaders) const {
+  std::lock_guard lock(m_runtimeMutex);
   std::uint64_t from = 0;
   if (!parseUint64Strict(fromHeight, from)) {
     return jsonError("Invalid fromHeight parameter.");
@@ -864,12 +875,13 @@ NodeRpcServer::handleLightHeaders(const std::string &fromHeight,
 
 std::string
 NodeRpcServer::handleLightAccountProof(const std::string &address) const {
+  std::lock_guard lock(m_runtimeMutex);
   return LightClientService::accountProofJson(m_runtime, address);
 }
 
 std::string
 NodeRpcServer::handleLightTransactionProof(const std::string &txId) const {
-  return LightClientService::transactionProofJson(m_runtime, txId);
+  return LightClientService::transactionProofJson(captureHistory(), txId);
 }
 
 std::string NodeRpcServer::handleEvents(const std::string &afterSequence,
@@ -898,6 +910,7 @@ std::string NodeRpcServer::handleEvents(const std::string &afterSequence,
 }
 
 std::string NodeRpcServer::handleHealth() const {
+  std::lock_guard lock(m_runtimeMutex);
   const std::int64_t now =
       std::chrono::duration_cast<std::chrono::seconds>(
           std::chrono::system_clock::now().time_since_epoch())
@@ -908,6 +921,7 @@ std::string NodeRpcServer::handleHealth() const {
 }
 
 std::string NodeRpcServer::handleMetrics() const {
+  std::lock_guard lock(m_runtimeMutex);
   const std::int64_t now =
       std::chrono::duration_cast<std::chrono::seconds>(
           std::chrono::system_clock::now().time_since_epoch())
@@ -928,6 +942,7 @@ std::string NodeRpcServer::handleMetrics() const {
 }
 
 std::string NodeRpcServer::handlePrometheusMetrics() const {
+  std::lock_guard lock(m_runtimeMutex);
   const std::int64_t now =
       std::chrono::duration_cast<std::chrono::seconds>(
           std::chrono::system_clock::now().time_since_epoch())
@@ -943,6 +958,7 @@ std::string NodeRpcServer::handlePrometheusMetrics() const {
 }
 
 std::string NodeRpcServer::handleStorageStatus() const {
+  std::lock_guard lock(m_runtimeMutex);
   if (m_dataDirectory == nullptr) {
     return jsonError("Data directory is not attached to this RPC server.");
   }
@@ -950,6 +966,7 @@ std::string NodeRpcServer::handleStorageStatus() const {
 }
 
 std::string NodeRpcServer::handleCheckpoint(const std::string &height) const {
+  std::lock_guard lock(m_runtimeMutex);
   if (m_dataDirectory == nullptr) {
     return jsonError("Data directory is not attached to this RPC server.");
   }
@@ -996,6 +1013,7 @@ std::string NodeRpcServer::handleCheckpoint(const std::string &height) const {
 }
 
 std::string NodeRpcServer::handlePruningStatus() const {
+  std::lock_guard lock(m_runtimeMutex);
   if (m_dataDirectory == nullptr) {
     return jsonError("Data directory is not attached to this RPC server.");
   }
@@ -1044,6 +1062,7 @@ std::string NodeRpcServer::handlePruningStatus() const {
 }
 
 std::string NodeRpcServer::handleArchiveStatus() const {
+  std::lock_guard lock(m_runtimeMutex);
   if (m_dataDirectory == nullptr) {
     return jsonError("Data directory is not attached to this RPC server.");
   }
@@ -1072,6 +1091,7 @@ std::string NodeRpcServer::handleArchiveStatus() const {
 }
 
 std::string NodeRpcServer::handleArchiveReplication() const {
+  std::lock_guard lock(m_runtimeMutex);
   if (m_dataDirectory == nullptr) {
     return jsonError("Data directory is not attached to this RPC server.");
   }

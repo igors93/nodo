@@ -10,6 +10,31 @@
 
 namespace nodo::core {
 
+// Height is absolute even when the first retained body follows a checkpoint.
+// The index selects a record within that block, including system records.
+struct RecordLocation {
+  std::uint64_t height;
+  std::uint32_t index;
+  bool operator==(const RecordLocation &) const = default;
+};
+
+// Keep all RPC aliases identical in the persistent and pending indexes.
+// A transaction record's sourceTransactionId() is its sourceId().
+template <class Visitor>
+void forEachRecordId(const LedgerRecord &record, Visitor &&visit) {
+  visit(record.id());
+  if (record.sourceId() != record.id()) {
+    visit(record.sourceId());
+  }
+}
+
+// Transaction proofs accept only the record ID and a transaction's own ID.
+inline bool matchesRecordId(const LedgerRecord &record, const crypto::Hash256 &id,
+                            bool includeSourceIds = true) {
+  return record.id() == id ||
+         (includeSourceIds ? record.sourceId() == id : record.sourceTransactionId() == id);
+}
+
 /*
  * Abstract durable backing store for Blockchain blocks and indices.
  *
@@ -26,6 +51,9 @@ public:
   virtual std::optional<Block> loadBlockByHeight(std::uint64_t height) const = 0;
   virtual std::optional<std::uint64_t>
   findBlockHeightByHash(const crypto::Hash256 &hash) const = 0;
+  // Return the first matching record in retained chain order.
+  virtual std::optional<RecordLocation>
+  findRecordLocation(const crypto::Hash256 &id, bool includeSourceIds = true) const = 0;
   virtual void putBlock(const Block &block) = 0;
   virtual void putBlocks(const std::vector<Block> &blocks) = 0;
   virtual void truncateBlocksAfterHeight(std::uint64_t height) = 0;
