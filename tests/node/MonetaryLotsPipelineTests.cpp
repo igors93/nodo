@@ -202,7 +202,9 @@ void verifyTip(const NodeRuntime &runtime, const std::string &expected) {
             "Owner balance mismatch for " + account.address());
   if (const auto store = runtime.persistentChainStore()) {
     const auto persisted = store->loadTipState(chain.tipHeight());
-    require(persisted && persisted->protocolDomains.at("coin_lots") == expected,
+    require(persisted && persisted->protocolDomains.at("coin_lots") == lots.tree().summary("coin_lots") &&
+                persisted->trees.at("coin_lots").root() == lots.tree().root() &&
+                persisted->trees.at("@coin_live").root() == lots.liveTree().root(),
             "Tip state did not commit the canonical registry");
     auto incomplete = *persisted;
     incomplete.protocolDomains.erase("coin_lots");
@@ -311,7 +313,8 @@ void rejectRebalancedSnapshot(const NodeRuntime &runtime) {
     }
     const auto digest = crypto::taggedHash("SNAPSHOT/DOMAINS", writer.byteString());
     const auto root = core::StateRootCalculator::calculateProtocolStateRoot(
-        snapshot.accountStateView(), values);
+        snapshot.accountStateView(), values.contains("coin_lots")
+            ? protocolExecutionDomains(ProtocolDomainCodec::decodeState(values)) : values);
     return FastSyncSnapshot(snapshot.genesisConfigId(), snapshot.chainId(), snapshot.networkName(),
         snapshot.blockHeight(), snapshot.blockHash(), root.value(), snapshot.accountRoot(), digest,
         snapshot.accountStateView().accounts(), snapshot.createdAt(), values);
@@ -339,7 +342,8 @@ void rejectRebalancedSnapshot(const NodeRuntime &runtime) {
               accounts.putAccount({b.address(), b.balance() + Amount{1}, b.nonce()}) &&
               accounts.totalBalance() == snapshot.accountStateView().totalBalance(),
           "Could not prepare a balanced account substitution");
-  const auto root = core::StateRootCalculator::calculateProtocolStateRoot(accounts, snapshot.protocolDomains());
+  const auto root = core::StateRootCalculator::calculateProtocolStateRoot(
+      accounts, protocolExecutionDomains(ProtocolDomainCodec::decodeState(snapshot.protocolDomains())));
   require(root && *root != snapshot.stateRoot(), "Account substitution did not change the root");
   const FastSyncSnapshot altered(snapshot.genesisConfigId(), snapshot.chainId(), snapshot.networkName(),
       snapshot.blockHeight(), snapshot.blockHash(), *root, accounts.stateRoot(),

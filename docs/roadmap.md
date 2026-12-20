@@ -72,7 +72,7 @@ different encodings, signatures and state machines. Keep V1 activation disabled.
 | The ledger covers all monetary flows. Independent receipt-level slashing review, jail expiry and treasury destination policy remain open. | 3.18, 6.1–6.3, 6.10, 7.7 |
 | Governance can change the acceptance rule used by the running node without equivalent historical replay. | 7.2, 7.3, 7.8 |
 | Keep the verified block and transfer bounds when activating live V1 consensus and snapshot sync. | 4.8, 5.3 |
-| Recovery, pruning and light proofs lack a common durable, authenticated base. Whole-history work survives the incremental trees. | 3.1–3.9, 3.17, 3.19, 5.3, 5.6, 5.10 |
+| Recovery, pruning and light proofs lack a common durable, authenticated base. Portable archives and standalone V1 positional insertions can still require work proportional to their inputs. | 3.1–3.9, 3.17, 3.19, 5.3, 5.6, 5.10 |
 | Synchronous peer I/O, gossip floods and transaction admission can still delay the validator. | 5.1, 5.5, 8.3 |
 
 ### Scope of retained checks
@@ -87,7 +87,7 @@ needed for closure. These checks retain only the following scope.
 | 1.2–1.5 | ADRs 0001–0004, linear weights, strict quorum arithmetic, epoch projection and dual withdrawal deadlines in `ConsensusWeight`, `ValidatorSetSchedule` and `StakingRegistry`. Item 3.16 verifies collateral. Valid vote admission, actual offense classification, inclusion and release require 4.8–4.9, 4.13–4.14 and 6.3. |
 | 1.6–1.8 | ADRs 0005–0007, compact `BlockHeader`, `BftTime` and `EpochCadence` reference tests. Full header commitments, mandatory time checks and economic cadence remain in 4.8, 5.6 and 6.2. |
 | 1.9–1.12, 1.14 | The canonical wire and joint resource bounds, upgrade schedule, closed registry and participation have reference tests. Items 3.10 and 3.12 enforce capacity, fees and burns. Live V1 signing, liveness accounting and upgrade rehearsal remain in 4.8, 6.3 and 7.1. |
-| 2.2–2.5 | Typed chain hashes and parents, checked SHA-256, ordered Merkle paths and cached SMT updates are present in `Hash256`, `hash.c`, `MerkleTree`, `AccountStateView` and `ValidatorRegistry`. Whole-state cost and proof composition remain open in 3.19 and 5.10. |
+| 2.2–2.5 | Typed chain hashes and parents, checked SHA-256, ordered Merkle paths and cached SMT updates are present in `Hash256`, `hash.c`, `MerkleTree`, `AccountStateView` and `ValidatorRegistry`. Item 3.19 adds bounded development commitments. End-to-end light-client proof composition remains in 5.10. |
 | 2.6–2.10 | Signature timestamp removal, PoP checks in the registry and BLS provider, aggregated QCs, secure buffers and versioned KDF migration have focused tests. Aggregates still carry one timestamp per signer. Network binding, authorization before counting, operator custody and durable replacement require 4.13–4.14, 8.1–8.2 and 3.7. |
 | 4.7 | `NodeRuntime::advanceConsensusRoundIfTimedOut`, `NodeDaemon`, `RuntimeBlockPipeline`, `RuntimeStateLoader` and `LocalArtifactImportService` select from the scheduled height's frozen set. This addresses set selection only. V1 priority and authenticated set transitions remain open. |
 
@@ -827,8 +827,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   appends verified batches with a recovery journal.
   *Remaining verification* includes profiling large live account sets and
   long histories with the [commit benchmark](development/testing-strategy.md#certified-block-benchmark)
-  and independent replay. Track restart replay in 3.3 and growing domain
-  commitments in 3.19.
+  and independent replay. Items 3.3 and 3.19 cover restart and per-domain
+  updates respectively.
 
 - [x] **3.2 · Critical · Bound the memory used by finalized history.**
   The [persistent store](../src/storage/PersistentChainStore.cpp) backs
@@ -879,8 +879,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   during interrupted catch-up. [Local import](../tests/node/LocalArtifactImportServiceTests.cpp)
   and [CLI tests](../tests/app/CommandLineStakeTests.cpp) cover duplicate
   older blocks and tip-only rewards and slashing queries. Decoding the live
-  accounts and protocol domains still depends on their size. Growing domain
-  encodings remain tracked in 3.19. Item 3.6 covers atomic publication.
+  accounts and typed registries still depends on their size. Item 3.19
+  pages the historical monetary rows. Item 3.6 covers atomic publication.
 
 - [x] **3.4 · Critical · Index finalized history by absolute block height.**
   [Blockchain](../src/core/Blockchain.cpp) and the
@@ -1092,8 +1092,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   validators, 32 proofs, 166 receipts and 1,613,615 units. Indexed
   maturity and membership queries skip unrelated history. The treasury
   traverses the live prefix it must spend. Keep the V1 reference for
-  upgrades. Whole-state Merkle costs and live V1 signing remain in
-  3.19 and 4.8.
+  upgrades. Item 3.19 keeps V1's exact positional root. Activating
+  a new commitment on an existing chain requires 7.1. Live V1 signing
+  remains in 4.8.
 
 - [x] **3.13 · Medium · Publish persistent ARCHIVE and NORMAL retention policies.**
   [Storage modes](development/sync-pruning-snapshots.md#retention-and-pruning)
@@ -1227,7 +1228,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
     eleven resident bodies and sixteen cached hashes in both runs.
 
   **Remaining gate.** The measured memory bound applies to history access.
-  Live execution domains can still grow with historical events (3.19).
+  Item 3.19 bounds development tree updates and pages old monetary rows.
+  Live state, retained obligations and immutable disk history can still grow.
   V1 keeps every local body and reports zero authorized deletions. Preserve
   this restriction until the protocol can prove operator independence,
   assignments, sufficient finalized replicas and retrieval under failure.
@@ -1262,16 +1264,32 @@ phase gate. Each unresolved contradiction below blocks that gate.
   RPC checks. V1 verification reached height 2,881 in 238 invocations.
 
   Depends on 1.1, 2.1, 3.6 and 3.16. Items 6.3, 6.10 and 7.7 retain their
-  separate requirements. Bounded historical commitments remain in 3.19.
+  separate requirements. Item 3.19 changes the commitment to this ledger.
 
-- [ ] **3.19 · Critical · State commitment work still grows with historical events.**
-  Include restart compatibility at the size limits. The [tip state](../include/storage/PersistedTipState.hpp)
-  permits 64 MiB in total. Individual [domain decoders](../src/node/ProtocolDomainCodec.cpp)
-  for burn history and the signed monetary event ledger use the [16 MiB object limit](../include/serialization/ObjectCodec.hpp).
-  A growing domain can therefore exceed its read limit before the complete
-  state reaches its write limit. Cover these boundaries during retention work.
-  [Domain versions](../src/node/ProtocolTransactionDomainExecutor.cpp) reuse unchanged commitments. [Burn history](../src/economics/BurnHistory.cpp) shares records in canonical order, but a new burn still requires assembling and hashing the full domain. Other changed domains can also grow with historical activity. V1 §2 binds ordered leaf indices, so a sorted insertion may change a suffix of hashes.
-  Specify an authenticated update and history-retention strategy compatible with the normative root, or version the commitment change. Persist per-domain changes and bounded summaries. Benchmark end-to-end mutation, preview, commitment and proof cost with equal live state, increasing burn history and insertions at both ends of the key order. Verify roots against full replay. Depends on 1.17, 2.5, 3.1 and 3.6. Blocks 3.17 and 5.3.
+- [x] **3.19 · Critical · Incremental state commitments and restart limits.**
+  The [development profile](architecture/incremental-state-commitment.md)
+  `nodo/0.18` commits six keyed trees, the account and validator-weight
+  SMT roots and the supply object. A row change touches a single path
+  with at most 256 branches. The outer positions and summary lengths
+  remain fixed. Normative V1 vectors and ordered, rank-bound leaves are
+  unchanged. The [0.17 projection](development/commitment-migration.md)
+  keeps its source and journals both roots without reusing old finality
+  for a new commitment. Live activation on an existing chain requires 7.1.
+
+  The [store](../src/storage/TipPages.hpp) appends changed rows and
+  ancestors, flushes the pages and publishes a bounded A/B directory
+  under the 3.6 journal. [Boundary and rollback tests](../tests/storage/IncrementalTipStateTests.cpp)
+  cover the 16 MiB object and 64 MiB image limits, larger paged states,
+  corruption, restart and repeated recovery. Segmented snapshots retain
+  their own transport limits. A deferred export cannot authorize pruning.
+
+  [Measurements and independent replay](architecture/incremental-state-commitment.md#measurements)
+  cover equivalent signed operations after 16, 256 and 4,096 burns.
+  Insertions at the beginning, middle and end of one million rows used
+  at most 26 hashes and 23 proof branches in the measured sample. All
+  433 enabled Windows CTest cases passed. Eight platform-specific cases
+  were disabled. Depends on 1.17, 2.5, 3.1 and 3.6. Item 3.17 retains its
+  replica and deletion gates. Network authentication remains in 5.3.
 
 **Exit gate:**
 - A benchmark with 1M blocks and 1M accounts shows flat commit time and memory as the chain grows.
@@ -1405,7 +1423,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   `FastSyncSnapshotVerifier` checks consistency against the supplied
   manifest. This cannot establish finality. Phase 3.5 blocks activation
   through `PersistentBlockStateSyncApplier::importSnapshot`. The authenticated
-  installer requires local files and an independent pin.
+  installer requires local files and an independent pin. The keyed
+  summaries and local snapshot fragments from 3.19 do not establish
+  the authority of a remote checkpoint or its serving peer.
   *Fix:* state sync that verifies a light-client chain of QCs and validator-set
   transitions (or a weak-subjectivity checkpoint) up to the snapshot header,
   then downloads chunked state with proofs against the state root, including

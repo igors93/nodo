@@ -9,10 +9,12 @@
 #include "node/ProtocolTransactionDomainExecutor.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "serialization/ObjectCodec.hpp"
-#include "utils/PersistentVector.hpp"
+#include "core/DomainTree.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
+#include <map>
 #include <stdexcept>
 
 namespace nodo::node {
@@ -31,7 +33,7 @@ using serialization::readAccount;
 using serialization::writeAccount;
 using utils::PersistentMap;
 constexpr auto treasury = ProtectionTreasury::TREASURY_ADDRESS;
-constexpr std::size_t maxBytes = 16U * 1024 * 1024;
+constexpr std::size_t maxBytes = serialization::kMaxObjectBytes;
 
 void check(bool condition, const char *message) {
   if (!condition) throw std::invalid_argument(message);
@@ -87,7 +89,6 @@ struct Spend {
 struct Liquid {
   std::string owner;
   Amount amount;
-  Hash spentBy;
 };
 // Largest first, with a canonical ID tie-breaker. A stream of dust cannot
 // hide the owner's larger coins behind a long prefix of small inputs.
@@ -96,19 +97,41 @@ using Wallet = PersistentMap<Key, bool>;
 Key key(Amount amount, const Hash &id) {
   return {UINT64_MAX - amount.rawUnits(), id};
 }
+std::string sequenceKey(char tag, std::uint64_t n) {
+  Writer key;
+  key.writeUInt8(static_cast<std::uint8_t>(tag));
+  key.writeUInt64(n);
+  return key.byteString();
+}
+const std::string &required(const core::DomainTree &tree, const std::string &key) {
+  const auto *value = tree.get(key);
+  check(value != nullptr, "Missing authenticated monetary row.");
+  return *value;
+}
+void writeWide(Writer &writer, unsigned __int128 value) {
+  writer.writeUInt64(static_cast<std::uint64_t>(value >> 64));
+  writer.writeUInt64(static_cast<std::uint64_t>(value));
+}
+unsigned __int128 readWide(Reader &reader) {
+  const unsigned __int128 high = reader.readUInt64();
+  return (high << 64) | reader.readUInt64();
+}
 } // namespace
 
 struct MonetaryLots::Data {
   std::shared_ptr<const std::string> initial;
   Hash genesisId;
   std::string network, chain;
-  utils::PersistentVector<std::string> entries;
-  std::size_t bytes = 0;
+  // Archive rows are point-addressed even after a cold restart. The
+  // separate live tree contains only unspent coins and references to
+  // orders needed by the staking and governance state.
+  core::DomainTree history, live;
+  std::uint64_t count = 0, bytes = 0, eventHeight = 0;
+  std::uint64_t residentEvents = 0, residentBytes = 0;
   std::uint64_t height = 0;
   core::AccountStateView balances;
   PersistentMap<Hash, Liquid> liquid;
   PersistentMap<std::string, Wallet> wallets;
-  PersistentMap<Hash, bool> reserved, transactions;
   PersistentMap<Hash, Lock> stakes;
   PersistentMap<Hash, StakeOrder> orders;
   PersistentMap<std::string, std::string> registrationOwners;
@@ -124,13 +147,39 @@ struct MonetaryLots::Data {
   Event phase = Event::User;
   Hash lastDecision;
 
+  // Copies can share successful checks only while *both* the domain and
+  // the corresponding funding maps retain exactly the same immutable roots.
+  // No balances, counters, block heights or genesis checks are skipped.
+  struct CheckedStake {
+    StakingRegistry registry;
+    decltype(stakes) funding;
+    decltype(orders) signedOrders;
+    Amount total;
+  };
+  struct CheckedGovernance {
+    GovernanceExecutor governance;
+    decltype(proposals) deposits;
+    decltype(votes) ballots;
+    decltype(treasuryPayments) payments;
+    Amount spent;
+  };
+  struct Checks {
+    std::atomic<std::shared_ptr<const CheckedStake>> stake;
+    std::atomic<std::shared_ptr<const CheckedGovernance>> governance;
+  };
+  std::shared_ptr<Checks> checked = std::make_shared<Checks>();
+  void verifyStake(const StakingRegistry &stake) const;
+  void verifyGovernance(const GovernanceExecutor &governance) const;
+
   Amount supply() const {
     check(issued >= destroyed, "Burned more than issued.");
     return Amount(issued - destroyed);
   }
 
   void reserve(const Hash &id) {
-    check(!id.isZero() && reserved.emplace(id, true), "Duplicate or zero monetary lot ID.");
+    const auto key = "r" + id.toBytes();
+    check(!id.isZero() && !history.get(key), "Duplicate or zero monetary lot ID.");
+    history.set(key, {});
   }
   void setBalance(const std::string &who, Amount value, std::uint64_t nonce) {
     check(balances.putAccount({who, value, nonce}), "Invalid independently derived lot balance.");
@@ -138,7 +187,11 @@ struct MonetaryLots::Data {
   void credit(const Hash &id, const std::string &who, Amount amount) {
     check(amount.isPositive() && !who.empty(), "Invalid liquid lot.");
     reserve(id);
-    liquid.emplace(id, Liquid{who, amount, {}});
+    Writer value;
+    writeAccount(value, who);
+    value.writeAmount(amount);
+    live.set(id.toBytes(), value.byteString());
+    liquid.emplace(id, Liquid{who, amount});
     auto wallet = wallets.contains(who) ? wallets.at(who) : Wallet{};
     wallet.emplace(key(amount, id), true);
     wallets.insert_or_assign(who, std::move(wallet));
@@ -155,10 +208,12 @@ struct MonetaryLots::Data {
     Amount total;
     const auto consume = [&](Hash id) {
       const auto *lot = liquid.get(id);
-      check(lot && lot->owner == owner && lot->spentBy.isZero() &&
+      check(lot && lot->owner == owner &&
                 wallet.erase(key(lot->amount, id)), "Missing, spent or unauthorized monetary lot.");
       total = total + lot->amount;
-      liquid.update(id, [&](Liquid &value) { value.spentBy = cause; });
+      liquid.erase(id);
+      live.erase(id.toBytes());
+      history.set("r" + id.toBytes(), cause.toBytes());
     };
     if (!ids.empty()) {
       check(ids.size() <= limit, "Too many input lots.");
@@ -215,19 +270,17 @@ struct MonetaryLots::Data {
     check(tx.chainId() == chain && sender != treasury &&
               core::TransactionTypePolicyRegistry::validateShape(tx, reason) &&
               before.nonce() != UINT64_MAX && tx.nonce() == before.nonce() + 1 &&
-              transactions.emplace(id, true), "Invalid monetary transaction identity or nonce.");
+              !history.get("t" + id.toBytes()), "Invalid monetary transaction identity or nonce.");
+    history.set("t" + id.toBytes(), sequenceKey('e', count - 1));
     const auto debit = core::TransactionTypePolicyRegistry::maximumDebit(tx);
     const auto amount = tx.amount();
     auto change = take(sender, debit, id, tx.inputCoinLotIds(), tx.nonce(),
                        tx.hasExplicitInputCoinLotIds() ? 128 : core::TransactionTypePolicyRegistry::automaticInputs);
     fees = fees + tx.fee();
-    const auto order = [&](StakeAction action, std::string successor = {}) {
-      orders.emplace(id, StakeOrder{action, sender, to, std::move(successor), amount, height});
-    };
-    const auto requireOwner = [&](const std::string &validator) {
-      const auto *owner = registrationOwners.get(validator);
-      check(owner && *owner == sender, "Signed order does not own the validator registration.");
-    };
+    if (tx.type() != Type::TRANSFER && tx.type() != Type::BURN) {
+      live.set(sequenceKey('o', count - 1), {});
+      indexOrder(tx, payment);
+    }
     switch (tx.type()) {
     case Type::TRANSFER:
       check(sender != to && to != treasury, "Invalid transfer destination.");
@@ -239,13 +292,49 @@ struct MonetaryLots::Data {
     case Type::VALIDATOR_REGISTER:
     case Type::STAKE_TOP_UP:
     case Type::STAKE_DEPOSIT:
+      reserve(id);
+      locked = locked + amount;
+      break;
+    case Type::STAKE_WITHDRAW:
+      locked = locked - amount;
+      change = change + amount;
+      break;
+    case Type::GOVERNANCE_PROPOSE:
+      reserve(output(id, 0));
+      break;
+    case Type::GOVERNANCE_EXECUTE:
+      setBalance(treasury, treasuryInitial - treasurySpent,
+                 balances.accountOrDefault(treasury).nonce());
+      credit(output(id, 0), payment.recipient, payment.amount);
+      break;
+    default: break; // Fee-only orders have already been checked above.
+    }
+    if (change.isPositive()) credit(output(id, 1), sender, change);
+  }
+
+  // Rebuild only the indexes for retained orders on cold load. Never
+  // credit their value a second time or infer a signature from a balance.
+  void indexOrder(const core::Transaction &tx, const Spend &payment) {
+    const auto &sender = tx.fromAddress();
+    const auto &to = tx.toAddress();
+    const auto &id = tx.id();
+    const auto amount = tx.amount();
+    const auto order = [&](StakeAction action, std::string successor = {}) {
+      orders.emplace(id, StakeOrder{action, sender, to, std::move(successor), amount, height});
+    };
+    const auto requireOwner = [&](const std::string &validator) {
+      const auto *owner = registrationOwners.get(validator);
+      check(owner && *owner == sender, "Signed order does not own the validator registration.");
+    };
+    switch (tx.type()) {
+    case Type::VALIDATOR_REGISTER:
+    case Type::STAKE_TOP_UP:
+    case Type::STAKE_DEPOSIT:
       if (tx.type() == Type::VALIDATOR_REGISTER)
         check(registrationOwners.emplace(to, sender), "Duplicate validator funding.");
-      reserve(id);
       order(tx.type() == Type::VALIDATOR_REGISTER ? StakeAction::REGISTER :
             tx.type() == Type::STAKE_TOP_UP ? StakeAction::TOP_UP : StakeAction::DEPOSIT);
       stakes.emplace(id, Lock{sender, to, amount, height, tx.type() == Type::VALIDATOR_REGISTER});
-      locked = locked + amount;
       break;
     case Type::STAKE_UNLOCK:
       order(StakeAction::UNLOCK);
@@ -269,12 +358,9 @@ struct MonetaryLots::Data {
     }
     case Type::STAKE_WITHDRAW:
       order(StakeAction::WITHDRAW);
-      locked = locked - amount;
-      change = change + amount;
       break;
     case Type::GOVERNANCE_PROPOSE:
       check(amount.isPositive(), "A funded proposal deposit is mandatory.");
-      reserve(output(id, 0));
       proposals.emplace(id, Deposit{sender, amount, height, tx.data()});
       open.emplace(id, true);
       deposited = deposited + amount;
@@ -301,14 +387,10 @@ struct MonetaryLots::Data {
       // A partial draw consumes that portion once, without creating a
       // third user output or a spendable change coin for the treasury.
       treasurySpent = treasurySpent + payment.amount;
-      setBalance(treasury, treasuryInitial - treasurySpent,
-                 balances.accountOrDefault(treasury).nonce());
-      credit(output(id, 0), payment.recipient, payment.amount);
       break;
     }
     default: throw std::invalid_argument("Undefined monetary transaction.");
     }
-    if (change.isPositive()) credit(output(id, 1), sender, change);
   }
 
   // A list of credits alone would let a decoder accept arbitrary issuance.
@@ -339,7 +421,7 @@ struct MonetaryLots::Data {
           "Reward lots differ from epoch credits.");
   }
 
-  void decision(const Hash &id, bool refund) {
+  Deposit indexDecision(const Hash &id, bool refund) {
     check(lastDecision < id, "Unordered deposit decisions.");
     lastDecision = id;
     check(open.erase(id), "Proposal deposit already consumed or absent.");
@@ -348,6 +430,11 @@ struct MonetaryLots::Data {
     d.decided = height + 1;
     d.returned = refund;
     proposals.insert_or_assign(id, d);
+    return d;
+  }
+  void decision(const Hash &id, bool refund) {
+    live.set(sequenceKey('o', count - 1), {});
+    const auto d = indexDecision(id, refund);
     if (refund) credit(output(id, 2), d.owner, d.amount);
     else burn(Burn(output(id, 0), height, FeeEconomics::accountingEpoch(height),
                    d.owner, d.amount, Reason::GOVERNANCE_DEPOSIT_BURN));
@@ -366,9 +453,13 @@ struct MonetaryLots::Data {
     writer.writeUInt64(h);
     writer.writeString(payload);
     const auto frame = writer.byteString();
-    check(frame.size() <= maxBytes - bytes, "Monetary lot domain exceeds its read limit.");
+    check(count != UINT64_MAX && frame.size() <= UINT64_MAX - bytes,
+          "Monetary archive counter overflow.");
+    history.set(sequenceKey('e', count++), frame);
+    eventHeight = h;
     bytes += frame.size();
-    entries.push_back(frame);
+    ++residentEvents;
+    residentBytes += frame.size();
   }
   void replay(Event event, std::uint64_t h, const std::string &payload,
               const crypto::ProtocolCryptoContext &context) {
@@ -428,6 +519,26 @@ struct MonetaryLots::Data {
     return writer.byteString();
   }
 
+  // All derived indexes used after reboot are covered by this small row.
+  // Bind the last event height, not an empty block absent from the archive.
+  std::string summary() const {
+    Writer w;
+    w.writeUInt64(count);
+    w.writeUInt64(bytes);
+    w.writeUInt64(eventHeight);
+    writeWide(w, issued);
+    writeWide(w, destroyed);
+    w.writeAmount(locked);
+    w.writeAmount(deposited);
+    w.writeAmount(fees);
+    w.writeAmount(treasurySpent);
+    w.writeHash(live.root());
+    w.writeHash(burns.tree().root());
+    w.writeHash(balances.stateRoot());
+    return w.byteString();
+  }
+  void seal() { history.set("m", summary()); }
+
   explicit Data(std::string seed) : initial(std::make_shared<const std::string>(std::move(seed))) {
     Reader reader(*initial);
     genesisId = reader.readHash();
@@ -464,6 +575,8 @@ struct MonetaryLots::Data {
     issued = (balances.totalBalance() + locked).rawUnits();
     bytes = initial->size() + 16;
     check(bytes <= maxBytes && !stakes.empty(), "Missing or oversized lot genesis.");
+    history.set("s", *initial);
+    seal();
   }
 };
 
@@ -481,12 +594,146 @@ MonetaryLots MonetaryLots::genesis(const config::GenesisConfig &genesis) {
   return result;
 }
 
+crypto::Hash256 MonetaryLots::genesisId() const { return data().genesisId; }
+const std::string &MonetaryLots::chainId() const { return data().chain; }
+const core::DomainTree &MonetaryLots::tree() const { return data().history; }
+const core::DomainTree &MonetaryLots::liveTree() const { return data().live; }
+
+MonetaryLots MonetaryLots::fromTrees(const core::DomainTree &history,
+                                    const core::DomainTree &live,
+                                    const core::AccountStateView &accounts,
+                                    const economics::BurnHistory &burns) {
+  auto ledger = std::make_shared<Data>(required(history, "s"));
+  ledger->history = history;
+  ledger->live = live;
+  ledger->burns = burns;
+  ledger->balances = accounts;
+  ledger->liquid = {};
+  ledger->wallets = {};
+  const auto meta = required(history, "m");
+  Reader reader(meta);
+  ledger->count = reader.readUInt64();
+  ledger->bytes = reader.readUInt64();
+  ledger->eventHeight = reader.readUInt64();
+  ledger->issued = readWide(reader);
+  ledger->destroyed = readWide(reader);
+  ledger->locked = reader.readAmount();
+  check(ledger->count <= history.size() && ledger->bytes <= history.payloadBytes() + 16 &&
+            ledger->issued >= ledger->destroyed && ledger->eventHeight < UINT64_MAX,
+        "Invalid monetary summary.");
+
+  std::map<std::string, Amount> funds;
+  std::vector<std::uint64_t> orders;
+  live.forEach([&](const std::string &keyBytes, const std::string &value) {
+    Reader rowKey(keyBytes);
+    if (keyBytes.size() == Hash::SIZE) {
+      const auto id = rowKey.readHash();
+      Reader row(value);
+      const auto who = readAccount(row);
+      const auto amount = row.readAmount();
+      row.requireFullyConsumed();
+      check(amount.isPositive() && who != treasury && accounts.hasAccount(who) &&
+                required(history, "r" + keyBytes).empty() &&
+                ledger->liquid.emplace(id, Liquid{who, amount}), "Invalid spendable lot.");
+      auto wallet = ledger->wallets.contains(who) ? ledger->wallets.at(who) : Wallet{};
+      wallet.emplace(key(amount, id), true);
+      ledger->wallets.insert_or_assign(who, std::move(wallet));
+      funds[who] = funds[who] + amount;
+    } else {
+      check(value.empty() && rowKey.readUInt8() == 'o', "Invalid monetary index.");
+      orders.push_back(rowKey.readUInt64());
+    }
+    rowKey.requireFullyConsumed();
+  });
+  const auto context = crypto::ProtocolCryptoContext::fromNetworkName(ledger->network);
+  check(context.isValid(), "Invalid monetary network.");
+  std::sort(orders.begin(), orders.end());
+  for (auto index : orders) {
+    check(index < ledger->count, "Missing monetary order.");
+    const auto ref = sequenceKey('e', index);
+    Reader frame(required(history, ref));
+    const auto type = static_cast<Event>(frame.readUInt8());
+    const auto height = frame.readUInt64();
+    check(height && height >= ledger->height && height <= ledger->eventHeight,
+          "Noncanonical order height.");
+    if (ledger->height != height) ledger->lastDecision = {};
+    ledger->height = height;
+    Reader payload(frame.readString());
+    frame.requireFullyConsumed();
+    if (type == Event::Decision) {
+      const auto id = payload.readHash();
+      ledger->indexDecision(id, payload.readBool());
+    } else {
+      check(type == Event::User, "Expected a signed monetary order.");
+      const auto tx = core::Transaction::decode(payload.readString());
+      check(required(history, "t" + tx.id().toBytes()) == ref &&
+                tx.verifyAuthorization(ledger->chain, context.policy(),
+                    crypto::SecurityContext::USER_TRANSACTION, context.userSignatureProvider()),
+            "Invalid order authorization.");
+      Spend payment{};
+      if (tx.type() == Type::GOVERNANCE_EXECUTE)
+        payment = {readAccount(payload), payload.readAmount(), height};
+      ledger->indexOrder(tx, payment);
+    }
+    payload.requireFullyConsumed();
+  }
+  ledger->height = ledger->eventHeight;
+  check(ledger->summary() == meta, "Monetary indexes differ from the committed summary.");
+  for (const auto &account : accounts.accounts()) {
+    const auto expected = account.address() == treasury
+        ? ledger->treasuryInitial - ledger->treasurySpent : funds[account.address()];
+    check(account.balance() == expected, "Liquid account differs from its monetary rows.");
+  }
+  MonetaryLots result;
+  result.m_data = std::move(ledger);
+  return result;
+}
+
+bool MonetaryLots::needsPageRefresh() const {
+  return initialized() && (data().residentEvents >= 128 || data().residentBytes >= 1024 * 1024);
+}
+
+void MonetaryLots::useStoredPages(const core::DomainTree &history, const core::DomainTree &live,
+                                  const economics::BurnHistory &burns) {
+  const auto &current = data();
+  check(history.root() == current.history.root() && live.root() == current.live.root() &&
+            burns == current.burns, "Stored history differs from execution.");
+  auto next = std::make_shared<Data>(current);
+  next->history = history;
+  next->live = live;
+  next->burns = burns;
+  next->residentEvents = next->residentBytes = 0;
+  m_data = std::move(next);
+}
+
+void MonetaryLots::verifyArchive() const {
+  const auto &source = data();
+  Data replayed(*source.initial);
+  const auto context = crypto::ProtocolCryptoContext::fromNetworkName(replayed.network);
+  check(context.isValid(), "Unknown monetary network.");
+  for (std::uint64_t i = 0; i < source.count; ++i) {
+    Reader frame(required(source.history, sequenceKey('e', i)));
+    const auto event = static_cast<Event>(frame.readUInt8());
+    const auto height = frame.readUInt64();
+    replayed.replay(event, height, frame.readString(), context);
+    frame.requireFullyConsumed();
+  }
+  replayed.closeFees();
+  replayed.seal();
+  check(replayed.history.root() == source.history.root() &&
+            replayed.live.root() == source.live.root() && replayed.burns == source.burns,
+        "Monetary archive differs from its authenticated rows.");
+}
+
 std::string MonetaryLots::encode() const {
   const auto &ledger = data();
   Writer writer = serialization::beginObject(Kind::MONETARY_LOTS);
   writer.writeString(*ledger.initial);
-  writer.writeUInt32(static_cast<std::uint32_t>(ledger.entries.size()));
-  for (const auto &entry : ledger.entries) writer.writeRaw(entry);
+  check(ledger.bytes <= maxBytes && ledger.count <= UINT32_MAX,
+        "Monetary archive exceeds a single transport object.");
+  writer.writeUInt32(static_cast<std::uint32_t>(ledger.count));
+  for (std::uint64_t i = 0; i < ledger.count; ++i)
+    writer.writeRaw(required(ledger.history, sequenceKey('e', i)));
   return writer.byteString();
 }
 
@@ -502,6 +749,7 @@ MonetaryLots MonetaryLots::decode(std::string_view bytes) {
   }
   reader.requireFullyConsumed();
   ledger->closeFees();
+  ledger->seal();
   MonetaryLots result;
   result.m_data = std::move(ledger);
   check(result.encode() == bytes, "Noncanonical monetary ledger.");
@@ -542,6 +790,7 @@ void MonetaryLots::apply(const core::Transaction &tx, std::uint64_t height,
   }
   next->append(Event::User, height, payload.byteString());
   next->transaction(tx, payment);
+  next->seal();
   m_data = std::move(next);
 }
 
@@ -592,6 +841,7 @@ void MonetaryLots::settle(ProtocolExecutionState &state, core::AccountStateView 
     next->locked = next->locked - record.amount();
     next->burn(record);
   }
+  next->seal();
   m_data = std::move(next);
 }
 
@@ -611,9 +861,19 @@ void MonetaryLots::verify(const core::AccountStateView &accounts,
             accounts.totalBalance() + ledger.locked + ledger.deposited + pendingFees == state.supply,
         "Monetary lots and live supply do not reconcile with issuance and burns.");
 
+  check(accounts.accountOrDefault(treasury).balance() == ledger.treasuryInitial - ledger.treasurySpent,
+        "Treasury balance does not reconcile with authorized payments.");
+  ledger.verifyStake(state.staking);
+  ledger.verifyGovernance(state.governance);
+}
+
+void MonetaryLots::Data::verifyStake(const StakingRegistry &stake) const {
+  const auto prior = checked->stake.load();
+  if (prior && prior->registry.sharesWith(stake) && prior->funding.sharesWith(stakes) &&
+      prior->signedOrders.sharesWith(orders) && prior->total == locked) return;
+  const auto &ledger = *this;
   // A stake ID is also the unique funding ID. All five buckets partition
   // the original debit even after rotation, partial withdrawal or slashing.
-  const auto &stake = state.staking;
   check(ledger.stakes.size() == stake.stakeLots().size(), "Missing or extra funded stake lot.");
   Amount active, pending, unbonding;
   unsigned __int128 withdrawn = 0, slashed = 0;
@@ -632,7 +892,6 @@ void MonetaryLots::verify(const core::AccountStateView &accounts,
   }
   check(active + pending + unbonding == ledger.locked, "Inconsistent stake partition.");
   auto unmatched = ledger.orders;
-  auto ballots = ledger.votes;
   for (const auto &event : stake.lifecycleRecords()) {
     const auto action = event.action;
     if (action != StakeAction::ACTIVATE && action != StakeAction::SLASH &&
@@ -665,9 +924,19 @@ void MonetaryLots::verify(const core::AccountStateView &accounts,
           "Missing stake movement for signed order.");
   check(withdrawn == 0 && slashed == 0,
         "Unbalanced withdrawals or stake burns.");
+  checked->stake.store(std::make_shared<CheckedStake>(stake, stakes, orders, locked));
+}
+
+void MonetaryLots::Data::verifyGovernance(const GovernanceExecutor &governance) const {
+  const auto prior = checked->governance.load();
+  if (prior && prior->governance.sharesWith(governance) && prior->deposits.sharesWith(proposals) &&
+      prior->ballots.sharesWith(votes) && prior->payments.sharesWith(treasuryPayments) &&
+      prior->spent == treasurySpent) return;
+  const auto &ledger = *this;
+  auto ballots = ledger.votes;
   std::size_t payments = 0;
   Amount paidTotal;
-  const auto proposals = state.governance.allProposalRecords();
+  const auto proposals = governance.allProposalRecords();
   check(proposals.size() == ledger.proposals.size(), "Missing governance deposit.");
   for (const auto &proposal : proposals) {
     const auto *d = ledger.proposals.get(proposal.proposalId);
@@ -693,8 +962,9 @@ void MonetaryLots::verify(const core::AccountStateView &accounts,
     }
   }
   check(ballots.empty(), "Missing governance ballot.");
-  check(payments == ledger.treasuryPayments.size() && paidTotal == ledger.treasurySpent &&
-            accounts.accountOrDefault(treasury).balance() == ledger.treasuryInitial - paidTotal,
-        "Treasury balance does not reconcile with authorized payments.");
+  check(payments == ledger.treasuryPayments.size() && paidTotal == ledger.treasurySpent,
+        "Treasury authorized payment totals differ.");
+  checked->governance.store(std::make_shared<CheckedGovernance>(
+      governance, ledger.proposals, votes, treasuryPayments, treasurySpent));
 }
 } // namespace nodo::node

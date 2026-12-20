@@ -19,10 +19,12 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nodo::storage {
@@ -31,6 +33,7 @@ namespace nodo::storage {
  * PersistentChainStore provides O(1)-RAM persistent, checksummed, indexed disk
  * storage for blockchain history:
  *
+ *   - tipstate.a / tipstate.b + tipstate.pages (durable domain roots and pages)
  *   - blocks.dat + blocks.hidx + blocks.hashidx (height & hash indexed blocks)
  *   - records.hashidx                         (ID and occurrence to height and ordinal)
  *   - finality.dat + finality.hidx              (height-indexed QC records)
@@ -287,6 +290,15 @@ private:
   std::filesystem::path m_directory;
   bool m_durableSync = true;
   mutable std::mutex m_mutex;
+
+  // DomainTree page references are reusable only for this file generation.
+  // Rollback, replacement and failed writes rotate the token.
+  using PageFileId = std::pair<std::uint64_t, std::uint64_t>;
+  mutable std::shared_ptr<const PageFileId> m_pageToken;
+  mutable std::uint64_t m_pageBytes = 0;
+  mutable std::filesystem::file_time_type m_pageStamp{};
+  std::shared_ptr<const void> pageTokenLocked(const BinaryFile &file) const;
+
   bool m_hasCleanMarker = false;
   bool m_usedCleanOpen = false;
   bool m_opening = true;

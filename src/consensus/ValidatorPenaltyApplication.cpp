@@ -1,3 +1,4 @@
+#include "core/DomainTree.hpp"
 #include "utils/SafeScalar.hpp"
 #include "consensus/ValidatorPenaltyApplication.hpp"
 
@@ -723,6 +724,39 @@ bool ValidatorPenaltyLedger::isValid() const {
     return seen.size() == size() && total == m_totalSlash;
 }
 
+void ValidatorPenaltyLedger::updateTree(core::DomainTree &tree,
+                                         const ValidatorPenaltyLedger *previous) const {
+    if (!previous) tree = {};
+    const decltype(m_decisionsByPenaltyId) empty;
+    decltype(m_decisionsByPenaltyId)::difference(
+        previous ? previous->m_decisionsByPenaltyId : empty, m_decisionsByPenaltyId,
+        [&](const auto *old, const auto *now) {
+            if (now) tree.set(now->first.toBytes(), now->second.encode());
+            else tree.erase(old->first.toBytes());
+        });
+}
+
+ValidatorPenaltyLedger ValidatorPenaltyLedger::fromTree(const core::DomainTree &tree) {
+    // Match the existing decoder's penalty-ID order for the secondary
+    // per-validator lists, independent of physical tree traversal order.
+    // Cold pages can be released as soon as the visitor returns.
+    std::map<crypto::Hash256, ValidatorPenaltyDecision> rows;
+    tree.forEach([&](const std::string &key, const std::string &value) {
+        auto decision = ValidatorPenaltyDecision::decode(value);
+        const auto id = decision.penaltyId();
+        if (key != id.toBytes() || decision.encode() != value ||
+            !rows.emplace(id, std::move(decision)).second)
+            throw std::invalid_argument("Invalid penalty tree entry.");
+    });
+    ValidatorPenaltyLedger ledger;
+    for (const auto &row : rows) {
+        if (!ledger.applyDecision(row.second).applied())
+            throw std::invalid_argument("Rejected penalty tree decision.");
+    }
+    if (!ledger.isValid()) throw std::invalid_argument("Invalid penalty tree.");
+    return ledger;
+}
+
 std::string ValidatorPenaltyLedger::encode() const {
     serialization::CanonicalWriter writer = serialization::beginObject(
         serialization::ObjectKind::PENALTY_LEDGER);
@@ -732,6 +766,8 @@ std::string ValidatorPenaltyLedger::encode() const {
         (void)penaltyId;
         writer.writeString(decision.encode());
     }
+    if (writer.size() > serialization::kMaxObjectBytes)
+      throw std::length_error("ValidatorPenaltyLedger exceeds the single-object archive limit.");
     return writer.byteString();
 }
 

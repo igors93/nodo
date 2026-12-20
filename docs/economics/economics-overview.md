@@ -8,7 +8,7 @@ penalties. Its policy settings are provisional.
 
 | Area | Runtime evidence | Open work |
 | --- | --- | --- |
-| [Coin lots](coin-lots.md) | Committed funding and consumption history with per-owner, stake, deposit and treasury checks. | Bounded commitments and recovery at the domain size limits (3.19). |
+| [Coin lots](coin-lots.md) | Committed funding and consumption history with per-owner, stake, deposit and treasury checks. | Safe archival retention and authenticated snapshot retrieval (3.17, 5.3). |
 | [Monetary policy](monetary-policy.md) | Block supply delta, full fee burns, historical splits and development emission checks. | Genesis-bound issuance policy, epoch cadence and a receipt-level audit of effective slashes (6.10). |
 | [Staking and rewards](staking-rewards-and-penalties.md) | Stake positions, epoch set projection, participation records, scores and penalty ledger. | Conflict classification, retained liability, jail expiry (6.3) and economic analysis. |
 | [Governance](../governance/governance-overview.md) | Proposal state, vote weights and decisions. | Frozen electorate, protocol-controlled thresholds and replay-safe changes. |

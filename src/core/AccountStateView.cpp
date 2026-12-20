@@ -1,5 +1,6 @@
 #include "core/AccountStateView.hpp"
 #include "core/StateRootCalculator.hpp"
+#include "serialization/ObjectCodec.hpp"
 
 #include <sstream>
 #include <stdexcept>
@@ -55,7 +56,13 @@ bool AccountStateView::putAccount(
     SparseMerkleTree updated = m_stateTree;
     updated.update(StateRootCalculator::addressKey(address),
                    StateRootCalculator::accountLeafHash(account));
+    serialization::CanonicalWriter value;
+    value.writeAmount(account.balance());
+    value.writeUInt64(account.nonce());
+    auto storage = m_storage;
+    storage.set(address, value.byteString());
     m_accountsByAddress.insert_or_assign(address, std::move(account));
+    m_storage = std::move(storage);
     m_stateTree = std::move(updated);
     m_totalBalance = *total;
     return true;
@@ -68,10 +75,29 @@ bool AccountStateView::eraseAccount(const std::string& address) {
     if (!updated.erase(StateRootCalculator::addressKey(address)))
         throw std::logic_error("Account state commitment is inconsistent.");
     const auto total = m_totalBalance - found->second.balance();
+    auto storage = m_storage;
+    storage.erase(address);
     m_accountsByAddress.erase(address);
+    m_storage = std::move(storage);
     m_stateTree = std::move(updated);
     m_totalBalance = total;
     return true;
+}
+
+AccountStateView AccountStateView::fromTree(const DomainTree &tree) {
+    AccountStateView view;
+    tree.forEach([&](const std::string &address, const std::string &bytes) {
+        serialization::CanonicalReader reader(bytes);
+        const auto balance = reader.readAmount();
+        const auto nonce = reader.readUInt64();
+        reader.requireFullyConsumed();
+        if (!view.putAccount({address, balance, nonce}))
+            throw std::invalid_argument("Invalid persisted account row.");
+    });
+    if (view.m_storage.root() != tree.root())
+        throw std::invalid_argument("Noncanonical account tree.");
+    view.m_storage = tree;
+    return view;
 }
 
 std::size_t AccountStateView::accountCount() const {

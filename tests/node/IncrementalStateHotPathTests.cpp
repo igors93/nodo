@@ -654,12 +654,12 @@ void testTamperDetectionAndControlledRecovery() {
   // A) Forged valid-checksum tipstate with altered account balance must fail closed.
   {
     storage::PersistedTipState forged = *tip4;
-    require(!forged.accounts.empty(), "Expected non-empty accounts.");
-    const auto &origAcc = forged.accounts.front();
-    forged.accounts.front() = core::AccountState(
-        origAcc.address(),
-        utils::Amount::fromRawUnits(origAcc.balance().rawUnits() + 999'999),
-        origAcc.nonce());
+    auto altered = core::AccountStateView::fromTree(forged.trees.at("accounts"));
+    const auto origAcc = altered.accounts().at(0);
+    require(altered.putAccount({origAcc.address(),
+        utils::Amount::fromRawUnits(origAcc.balance().rawUnits() + 999'999), origAcc.nonce()}),
+        "Cannot prepare forged account.");
+    forged.trees.at("accounts") = altered.storageTree();
     runtime.persistentChainStore()->putTipState(forged);
     runtime.persistentChainStore()->sync();
 
@@ -923,6 +923,8 @@ void testHistoryLengthIndependencePerformance() {
   constexpr std::uint64_t kSmallHeight = 16;
   constexpr std::uint64_t kLargeHeight = 256;
   PerfPoint smallPoint, largePoint;
+  const auto pages = dir.chainStoreDirectoryPath() / "tipstate.pages";
+  std::uintmax_t lastEnd = std::filesystem::file_size(pages);
 
   for (std::uint64_t h = 1; h <= kLargeHeight; ++h) {
     const std::int64_t now = kBaseTime + static_cast<std::int64_t>(h) * 10;
@@ -931,6 +933,12 @@ void testHistoryLengthIndependencePerformance() {
     produceAndCommit(runtime, valSigner, now, &dir);
     const double commitMs =
         std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    const auto end = std::filesystem::file_size(pages);
+    require(end >= lastEnd && end - lastEnd < 128 * 1024,
+            "A single live transfer rewrote unrelated history pages.");
+    lastEnd = end;
+    require(!runtime.monetaryLots().needsPageRefresh(),
+            "Finalization retained an unbounded monetary event tail.");
     if (h == kSmallHeight) {
       smallPoint = measureAtHeight(h, commitMs);
     } else if (h == kLargeHeight) {

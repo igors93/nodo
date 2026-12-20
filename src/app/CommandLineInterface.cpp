@@ -2128,6 +2128,10 @@ CommandLineResult CommandLineInterface::executeGovernanceAudit(
     ++lifecycleRecordsVerified;
   }
 
+  core::DomainTree governanceRows;
+  if (!governance.isHistorical()) governance.updateTree(governanceRows, nullptr);
+  const auto stateBytes = governance.isHistorical() ? governance.encode().size()
+                                                    : governanceRows.payloadBytes();
   std::ostringstream output;
   output << "Nodo governance audit passed.\n"
          << "Data directory: " << directoryConfig.rootPath().string() << "\n"
@@ -2135,7 +2139,7 @@ CommandLineResult CommandLineInterface::executeGovernanceAudit(
          << "Proposal count: " << ids.size() << "\n"
          << "Treasury lifecycle records verified: " << lifecycleRecordsVerified
          << "\n"
-         << "Governance state bytes: " << governance.encode().size() << "\n";
+         << "Governance state bytes: " << stateBytes << "\n";
 
   return CommandLineResult::success(output.str());
 }

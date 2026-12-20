@@ -1,4 +1,6 @@
 #include "utils/SafeScalar.hpp"
+#include "node/SnapshotCapacity.hpp"
+#include "utils/Logger.hpp"
 #include "node/NodeDataDirectory.hpp"
 #include "node/AuthenticatedReplayBase.hpp"
 #include "node/CertifiedBlockAlarm.hpp"
@@ -1273,7 +1275,7 @@ NodeDataDirectoryReadResult NodeDataDirectory::publishStagedRuntime(
         store->sync();
         if (base && !previous.checkpointHeight()) {
             const auto restored = store->loadTipState(chain.tipHeight());
-            if (!restored || restored->encode() != persistedTip.encode())
+            if (!restored || !restored->sameCommitments(persistedTip))
                 throw std::runtime_error("Checkpoint tip failed durable readback.");
             ProtocolStateTransition::authenticatePersistedTipState(
                 staged.config().genesisConfig(), *restored, chain, &staged.validatorSetHistory());
@@ -1368,12 +1370,17 @@ NodeDataDirectoryReadResult NodeDataDirectory::writeRuntimeSnapshot(
             try {
                 const FastSyncSnapshot snapshot =
                     FastSyncSnapshotService::buildSnapshot(runtime, chain.tipTimestamp());
+                // Classify the complete size before the bool-returning store.
+                (void)snapshot.digest();
                 if (!FastSyncSnapshotService::persistSnapshot(generation, snapshot)) {
                     return NodeDataDirectoryReadResult::rejected(
                         NodeDataDirectoryReadStatus::IO_ERROR,
                         "Failed to persist fast-sync snapshot."
                     );
                 }
+            } catch (const SnapshotCapacityExceeded& error) {
+                utils::log(utils::LogLevel::WARN, "NodeDataDirectory")
+                    << "Epoch snapshot deferred. " << error.what() << std::endl;
             } catch (const std::exception& error) {
                 return NodeDataDirectoryReadResult::rejected(
                     NodeDataDirectoryReadStatus::IO_ERROR,

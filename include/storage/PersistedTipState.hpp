@@ -2,6 +2,7 @@
 #define NODO_STORAGE_PERSISTED_TIP_STATE_HPP
 
 #include "core/AccountState.hpp"
+#include "core/DomainTree.hpp"
 #include "crypto/Hash256.hpp"
 
 #include <cstddef>
@@ -38,9 +39,17 @@ struct PersistedTipState {
   crypto::Hash256 tipArtifactFileHash;
   // Canonical address-ordered account states.
   std::vector<core::AccountState> accounts;
-  // Canonical protocol domain payloads keyed by domain name.
+  // The current profile stores bounded root summaries here. Portable
+  // exports carry the actual rows separately. The live A/B slots point to
+  // immutable pages instead, so publication does not serialize every row.
   std::map<std::string, std::string> protocolDomains;
 
+  std::map<std::string, core::DomainTree> trees{};
+
+  void validateTrees() const;
+  // Compare a read-back directory before authenticating it against the
+  // checkpoint. This must work even for trees larger than a portable image.
+  bool sameCommitments(const PersistedTipState &other) const;
   std::string encode() const;
   static PersistedTipState decode(std::string_view bytes);
 };

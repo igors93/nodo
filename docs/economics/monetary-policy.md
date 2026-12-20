@@ -45,7 +45,7 @@ historical encodings and restart.
 
 ## Fees
 
-Starting with the first block of a `nodo/0.17` history, a transaction
+Starting with the first block of a `nodo/0.18` history, a transaction
 must offer at least `fee_base + base_fee_per_unit * resource_units` raw
 units. The [meter](../spec/adr-0009-resource-fees.md) derives units from
 the executed transaction and its receipt. The committed parent supplies

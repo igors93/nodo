@@ -17,7 +17,7 @@ Only Phase 10 can authorize a fresh commercial genesis under V2.
 | Version | Current value | Authority and meaning |
 | --- | --- | --- |
 | Software | `0.2.0` | [VERSION](../VERSION) supplies the CMake project version. |
-| Wire | `nodo/0.17` | [kProtocolVersion](../include/config/ProtocolVersion.hpp) identifies the development peer and genesis protocol. |
+| Wire | `nodo/0.18` | [kProtocolVersion](../include/config/ProtocolVersion.hpp) identifies the development peer and genesis protocol. |
 | Storage | `5` | [StorageSchemaVersion](../src/storage/StorageSchemaVersion.cpp) sets both the current and minimum supported directory version. |
 
 The CLI prints the wire version in `status`. The software version is available
@@ -33,7 +33,9 @@ distinct locked lot. These funds count once toward initial supply.
 The current profile commits a [monetary ledger](economics/coin-lots.md)
 for every debit, reward, stake, deposit and treasury payment. Earlier
 balances cannot reconstruct the required consumption history.
-An earlier schema 5 directory requires its matching binary. For the new
+The [domain commitments](architecture/incremental-state-commitment.md)
+use fixed summaries and path updates. An earlier schema 5 directory
+requires its matching binary. For the new
 profile, start a separate development directory with its own genesis.
 
 The [V1 verification command](protocol/v1-verification.md) requires explicit

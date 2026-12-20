@@ -2,6 +2,7 @@
 #define NODO_SERIALIZATION_CANONICAL_READER_HPP
 
 #include "crypto/Hash256.hpp"
+#include "serialization/CodecLimits.hpp"
 #include "utils/Amount.hpp"
 
 #include <cstddef>
@@ -20,12 +21,12 @@ class CanonicalReader {
 public:
     explicit CanonicalReader(
         std::vector<unsigned char> bytes,
-        std::size_t maxFieldBytes = 16 * 1024 * 1024
+        std::size_t maxFieldBytes = kMaxObjectBytes
     );
 
     explicit CanonicalReader(
         const std::string& bytes,
-        std::size_t maxFieldBytes = 16 * 1024 * 1024
+        std::size_t maxFieldBytes = kMaxObjectBytes
     );
 
     std::uint8_t readUInt8();

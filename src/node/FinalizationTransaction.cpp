@@ -1,3 +1,5 @@
+#include "node/SnapshotCapacity.hpp"
+#include "utils/Logger.hpp"
 #include "node/BlockTransportCapacity.hpp"
 #include "FinalizationTransaction.hpp"
 
@@ -195,26 +197,35 @@ struct FinalizedTransactions {
 void maintenance(const NodeDataDirectoryConfig &dir, const NodeRuntime &runtime,
                  const NodeRuntimeManifest &manifest, std::uint64_t previousHeight) {
   CommittedEpochReports::refresh(dir, runtime, manifest);
-  const auto &chain = runtime.blockchain();
-  if (ValidatorSetSchedule::isBoundary(chain.tipHeight())) {
-    const auto snapshot = FastSyncSnapshotService::buildSnapshot(runtime, chain.tipTimestamp());
-    const PersistentSnapshotSyncManifest epoch(
-        manifest.chainId(), chain.tipHeight(), chain.tipHash(), manifest.latestStateRoot(),
-        snapshot.digest(), manifest.updatedAt());
-    if (!epoch.isValid() || !FastSyncSnapshotService::persistSnapshot(dir, snapshot)) {
-      throw std::runtime_error("Unable to publish the derived epoch snapshot.");
+  try {
+    const auto &chain = runtime.blockchain();
+    if (ValidatorSetSchedule::isBoundary(chain.tipHeight())) {
+      const auto snapshot = FastSyncSnapshotService::buildSnapshot(runtime, chain.tipTimestamp());
+      const PersistentSnapshotSyncManifest epoch(
+          manifest.chainId(), chain.tipHeight(), chain.tipHash(), manifest.latestStateRoot(),
+          snapshot.digest(), manifest.updatedAt());
+      if (!epoch.isValid() || !FastSyncSnapshotService::persistSnapshot(dir, snapshot)) {
+        throw std::runtime_error("Unable to publish the derived epoch snapshot.");
+      }
+      AtomicFile::writeTextFile(dir.epochSnapshotManifestPath(), epoch.serialize());
     }
-    AtomicFile::writeTextFile(dir.epochSnapshotManifestPath(), epoch.serialize());
+    CheckpointService::persistIntermediateCheckpoints(dir, runtime, previousHeight);
+    const auto cp = CheckpointService::onBlockFinalized(dir, runtime);
+    if (cp.status == CheckpointCreationStatus::FAILED ||
+        cp.status == CheckpointCreationStatus::CONFLICT) {
+      throw std::runtime_error("Checkpoint creation failed: " + cp.reason);
+    }
+    if (cp.status != CheckpointCreationStatus::SKIPPED) {
+      const auto pruning = NodePruningService::applyAfterFinalizationUnderLock(
+          dir, manifest, runtime.config().genesisConfig(), previousHeight);
+      if (!pruning.success()) throw std::runtime_error("Pruning failed: " + pruning.reason());
+    }
+  } catch (const SnapshotCapacityExceeded &error) {
+    // The paged tip is durable and was validated before the manifest.
+    // Keep all older recovery material when no replacement can be exported.
+    utils::log(utils::LogLevel::WARN, "FinalizationTransaction")
+        << "Snapshot deferred at height " << runtime.blockchain().tipHeight() << ". " << error.what() << std::endl;
   }
-  CheckpointService::persistIntermediateCheckpoints(dir, runtime, previousHeight);
-  const auto cp = CheckpointService::onBlockFinalized(dir, runtime);
-  if (cp.status == CheckpointCreationStatus::FAILED ||
-      cp.status == CheckpointCreationStatus::CONFLICT) {
-    throw std::runtime_error("Checkpoint creation failed: " + cp.reason);
-  }
-  const auto pruning = NodePruningService::applyAfterFinalizationUnderLock(
-      dir, manifest, runtime.config().genesisConfig(), previousHeight);
-  if (!pruning.success()) throw std::runtime_error("Pruning failed: " + pruning.reason());
   AtomicFile::removeDurable(FinalizedBlockStore::commitJournalPath(dir));
 }
 
@@ -352,6 +363,24 @@ Result publish(const NodeDataDirectoryConfig &dir, NodeRuntime &runtime,
     store->putTipState(state);
     store->setDurableSync(true);
     store->sync();
+    if (runtime.monetaryLots().needsPageRefresh()) {
+      // Switch the staged runtime to lazy pages before publication, while
+      // a failed read can still roll the entire append back. Earlier RPC
+      // views keep their own immutable trees and their own file leases.
+      const auto stored = store->loadTipState(state.height);
+      if (!stored || !stored->sameCommitments(state))
+        throw std::runtime_error("Persisted history differs from the prepared state.");
+      auto tip = ProtocolStateTransition::replayStateFromRuntime(runtime, 0);
+      auto &execution = tip.execution;
+      execution.burns = economics::BurnHistory::fromTree(stored->trees.at("burns"));
+      execution.lots.useStoredPages(stored->trees.at("coin_lots"),
+                                    stored->trees.at("@coin_live"), execution.burns);
+      if (encodeChangedDomains(execution).values() != state.protocolDomains)
+        throw std::runtime_error("Page refresh changed authenticated domains.");
+      runtime.mutableMonetaryLots() = std::move(execution.lots);
+      runtime.mutableBurnRecords() = std::move(execution.burns);
+      runtime.setEncodedState(std::move(execution.encoded));
+    }
     AtomicFile::writeTextFile(dir.runtimeSnapshotPath(), summary);
     if (!consensus::ConsensusRecoveryStore::save(
             dir.consensusRecoveryPath(), runtime.consensusRoundManager().currentState())) {

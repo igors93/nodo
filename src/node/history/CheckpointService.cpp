@@ -1,3 +1,4 @@
+#include "node/SnapshotCapacity.hpp"
 #include "node/BlockTransportCapacity.hpp"
 #include "node/history/CheckpointService.hpp"
 
@@ -137,6 +138,12 @@ CheckpointArtifacts CheckpointService::build(
     throw std::invalid_argument("Checkpoint does not extend the authenticated base.");
   }
 
+  // A local snapshot budget may be tighter than the wire format. Consult
+  // summaries before traversing large archives, then check the exact frame.
+  auto execution = replayState.execution;
+  const auto budget = ScopedCheckpointExportLimit::budget(parameters.maxSnapshotBytes());
+  (void)requiresSnapshotFragments(executionTrees(execution), budget);
+
   CheckpointArtifacts artifacts;
   const auto sealed = parameters.sealedSegmentCount(height);
   auto frontier = cursor ? *cursor : base ? base->archive() : ArchiveFrontier{};
@@ -164,6 +171,9 @@ CheckpointArtifacts CheckpointService::build(
   const FullProtocolStateSnapshot snapshot =
       FullProtocolStateSnapshot::fromReplayState(
           genesisConfig, height, blockHash, blockTimestamp, replayState, epoch, frontier);
+  artifacts.snapshotBytes = snapshot.encode();
+  if (artifacts.snapshotBytes.size() > budget)
+    throw SnapshotCapacityExceeded("Checkpoint exceeds the local snapshot budget.");
   if (!snapshot.state().verifiesProtocolStateRoot(&genesisConfig)) {
     throw std::logic_error(
         "Local protocol state does not reproduce the finalized state root.");
@@ -192,7 +202,6 @@ CheckpointArtifacts CheckpointService::build(
   fields.nextValidatorSetRoot =
       snapshot.consensusWindow().setAt(height + 1).validatorSetRoot();
   fields.consensusContextDigest = snapshot.consensusContextDigest();
-  artifacts.snapshotBytes = snapshot.encode();
   fields.snapshotDigest = FullProtocolStateSnapshot::digestOfEncoding(
       artifacts.snapshotBytes, parameters.snapshotChunkBytes());
   fields.archiveSealedSegmentCount = sealed;
@@ -336,6 +345,13 @@ void CheckpointService::persistIntermediateCheckpoints(
     if (block->stateRoot() != replay.stateRoot || block->receiptsRoot() != replay.receiptsRoot)
       throw std::runtime_error("Intermediate checkpoint replay diverged.");
     if (height <= previousHeight || !params.isCheckpointHeight(height)) continue;
+    const auto preceding = height - params.checkpointIntervalBlocks();
+    if (preceding && (!base || preceding != base->checkpoint().height()) &&
+        !history.loadCheckpoint(preceding)) {
+      utils::log(utils::LogLevel::WARN, "CheckpointService")
+          << "No predecessor for intermediate checkpoint " << height << std::endl;
+      return;
+    }
     const auto artifacts = build(genesis, params, height, block->hash(), block->previousHash(),
                                  block->timestamp(), replay, record->quorumCertificate(),
                                  epoch, history, source, base.get(), &frontier);
@@ -437,6 +453,9 @@ CheckpointService::onBlockFinalized(const NodeDataDirectoryConfig &directory,
           << result.reason << std::endl;
     }
     return result;
+  } catch (const SnapshotCapacityExceeded &error) {
+    utils::log(utils::LogLevel::WARN, "CheckpointService") << error.what() << std::endl;
+    return creation(CheckpointCreationStatus::SKIPPED, error.what());
   } catch (const std::exception &error) {
     utils::log(utils::LogLevel::WARN, "CheckpointService")
         << "checkpoint creation failed: " << error.what() << std::endl;

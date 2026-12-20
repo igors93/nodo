@@ -2,7 +2,7 @@
 #define NODO_ECONOMICS_BURN_HISTORY_HPP
 
 #include "economics/BurnRecord.hpp"
-#include "utils/PersistentMap.hpp"
+#include "core/DomainTree.hpp"
 
 #include <cstddef>
 #include <initializer_list>
@@ -13,9 +13,8 @@
 
 namespace nodo::economics {
 
-// Every burn of the chain in canonical burn ID order. Copies share their
-// contents. Each record keeps its canonical bytes, so committing to one more
-// burn never encodes or sorts the earlier ones again.
+// The keyed protocol commitment is also the backing index for live lookups.
+// Only an explicit archive export requests the older, contiguous encoding.
 class BurnHistory {
 public:
   BurnHistory() = default;
@@ -25,30 +24,27 @@ public:
   // Throws std::invalid_argument if the burn ID is already recorded.
   void add(const BurnRecord &burn);
 
-  std::size_t size() const { return m_encodedById.size(); }
-  bool empty() const { return m_encodedById.empty(); }
+  std::size_t size() const { return m_count; }
+  bool empty() const { return !m_count; }
   std::vector<BurnRecord> records() const;
   std::optional<BurnRecord> find(const crypto::Hash256 &id) const;
-  // Derived on insertion and rebuilt from canonical bytes on reload. The
-  // height range keeps the same burn ID order as the committed domain.
+  // Height rows contain a count and the sorted deposit burn IDs only.
   std::vector<BurnRecord> depositBurnsAt(std::uint64_t height) const;
   bool matchesAt(std::uint64_t height, const std::vector<BurnRecord> &records) const;
   std::size_t slashCount() const { return m_slashCount; }
-  // The canonical "burns" state domain.
   std::string encode() const;
+  const core::DomainTree &tree() const { return m_tree; }
+  static BurnHistory fromTree(const core::DomainTree &tree);
 
-  bool sharesWith(const BurnHistory &other) const {
-    return m_encodedById.sharesWith(other.m_encodedById);
+  bool sharesWith(const BurnHistory &other) const { return m_tree.root() == other.m_tree.root(); }
+  friend bool operator==(const BurnHistory &a, const BurnHistory &b) {
+    return a.sharesWith(b);
   }
-  friend bool operator==(const BurnHistory &, const BurnHistory &) = default;
 
 private:
-  // Values include the canonical u32 record length. A changed domain still
-  // needs contiguous bytes for the current protocol, but only one buffer.
-  utils::PersistentMap<crypto::Hash256, std::string> m_encodedById;
-  utils::PersistentMap<std::pair<std::uint64_t, crypto::Hash256>, BurnType> m_byHeight;
-  std::size_t m_framedSize = 0;
-  std::size_t m_slashCount = 0;
+  core::DomainTree m_tree;
+  std::size_t m_count = 0, m_slashCount = 0;
+  std::uint64_t m_framedSize = 0;
 };
 
 } // namespace nodo::economics

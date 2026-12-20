@@ -139,5 +139,6 @@ visits a bounded prefix in consensus order. Treasury selection starts
 at the smallest live ID and stops as soon as the spend is covered.
 The cost depends on the number of consumed live lots, independently of
 spent tombstones. V1 requires each consumed lot to change status. It
-does not impose a new cap on treasury fragmentation. Positional Merkle
-rehashing after insertions can still depend on state size (item 3.19).
+does not impose a new cap on treasury fragmentation. The normative V1 reference still binds ordered leaf positions. Its
+insertion cost can depend on the shifted suffix. The development profile
+uses [keyed commitments](../architecture/incremental-state-commitment.md).

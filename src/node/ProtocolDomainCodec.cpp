@@ -89,7 +89,7 @@ std::string CoinLotsDomainCodec::encode(const MonetaryLots &lots) {
 }
 
 MonetaryLots CoinLotsDomainCodec::decode(std::string_view bytes) {
-  // A repeated tip read can share immutable verified events. This caches
+  // Repeated archive reads can share immutable verified events. This caches
   // only decoding. Each caller still authenticates identity, owner balances,
   // other domains, height and the committed state root independently.
   struct Decoded {
@@ -221,6 +221,9 @@ ProtocolDomainCodec::write(const ProtocolExecutionState &state, Profile profile)
           {"validator_weights",
            ValidatorWeightsDomainCodec::calculateRoot(state.validators).toBytes()}};
   if (current) domains.emplace("coin_lots", CoinLotsDomainCodec::encode(state.lots));
+  for (const auto &entry : domains)
+    if (entry.second.size() > serialization::kMaxObjectBytes)
+      throw std::length_error("Domain exceeds the single-object archive limit.");
   return domains;
 }
 

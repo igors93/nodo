@@ -19,19 +19,11 @@
 namespace nodo::node {
 
 /*
- * Canonical per-domain codecs for the protocol execution state carried by
- * ProtocolExecutionState (supply, burns, coin_lots, staking, governance, validators,
- * slashing, validator_weights).
- *
- * Every domain (except validator_weights, which is root-only) gets:
- *   - encode(value)          canonical bytes: the value the protocol state
- *                             root commits. Text documents that carry a
- *                             domain hex-encode these bytes at their own
- *                             boundary.
- *   - decode(bytes)          strict decode; throws for anything but the
- *                             canonical bytes of one valid state.
- *   - calculateRoot(value)   H("STATE-DOMAIN/<name>", encode(value)).
- *   - validateRoot(value, r) recomputes calculateRoot(value) and compares.
+ * Standalone archive codecs for historical images and small snapshots.
+ * Each object must round-trip within the shared object budget.
+ * calculateRoot hashes the archive representation for compatibility.
+ * The 0.18 state commitment uses encodeChangedDomains and keyed summaries
+ * instead. Validator weights remain the raw SMT root in both formats.
  */
 class SupplyDomainCodec {
 public:

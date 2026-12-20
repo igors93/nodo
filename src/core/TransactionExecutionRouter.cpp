@@ -1,5 +1,6 @@
 #include "core/TransactionExecutionRouter.hpp"
 
+#include "core/DomainPageError.hpp"
 #include "core/StateRootCalculator.hpp"
 #include "core/TransactionTypePolicy.hpp"
 #include "crypto/Hash256.hpp"
@@ -207,6 +208,8 @@ TransactionExecutionResult TransactionExecutionRouter::execute(
         std::vector<std::string>(touched.begin(), touched.end()),
         std::move(domains), lots);
     return result;
+  } catch (const DomainPageError &) {
+    throw;
   } catch (const std::exception &error) {
     return TransactionExecutionResult::rejected(
         TransactionExecutionStatus::STATE_ERROR, "EXECUTION_EXCEPTION",

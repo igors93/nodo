@@ -1,6 +1,7 @@
 #include "node/ProtocolTransactionDomainExecutor.hpp"
 
 #include "core/BlockCapacity.hpp"
+#include "core/DomainPageError.hpp"
 #include "core/State.hpp"
 #include "core/TransactionPayload.hpp"
 #include "crypto/AddressDerivation.hpp"
@@ -40,6 +41,7 @@ struct EncodedProtocolState {
   };
   ProtocolExecutionState state;
   core::StateDomains domains;
+  DomainTrees trees;
   std::shared_ptr<GovernanceDigest> governanceDigest;
 };
 
@@ -475,6 +477,8 @@ public:
       if (EpochRewardSettlementService::isSettlementHeight(blockHeight)) {
         settledAccounts = epochSettlement.updatedAccounts();
       }
+    } catch (const core::DomainPageError &) {
+      throw;
     } catch (const std::exception &error) {
       return core::TransactionDomainExecutionResult::rejected(
           "EPOCH_REWARD_RULE_VIOLATION", error.what());
@@ -606,6 +610,9 @@ private:
       encodeChangedDomains(m_state);
       return core::TransactionDomainExecutionResult::accepted(resultingAccounts,
                                                               domains());
+    } catch (const core::DomainPageError &) {
+      m_state = before;
+      throw;
     } catch (const std::exception &error) {
       m_state = before;
       return core::TransactionDomainExecutionResult::rejected(
@@ -674,12 +681,13 @@ private:
 
 std::map<std::string, std::string>
 protocolExecutionDomains(const ProtocolExecutionState &state) {
-  return ProtocolDomainCodec::encodeState(state);
+  auto copy = state;
+  return encodeChangedDomains(copy).values();
 }
 
 crypto::Hash256 ProtocolExecutionState::governanceDigest() const {
   if (!encoded || !governance.sharesWith(encoded->state.governance)) {
-    return governance.digest();
+    return staking.isBacked() ? governance.digest() : governance.digestLegacy();
   }
   auto &digest = *encoded->governanceDigest;
   const std::lock_guard guard(digest.mutex);
@@ -707,6 +715,7 @@ const core::StateDomains &encodeChangedDomains(ProtocolExecutionState &state) {
       version = std::make_shared<EncodedProtocolState>();
       if (previous) {
         version->domains = previous->domains;
+        version->trees = previous->trees;
       }
     }
     version->domains.set(name, encode());
@@ -715,22 +724,45 @@ const core::StateDomains &encodeChangedDomains(ProtocolExecutionState &state) {
   const ProtocolExecutionState &old = previous ? previous->state : none;
   const bool sameValidators = state.validators.sharesWith(old.validators);
   const bool sameGovernance = previous && state.governance.sharesWith(old.governance);
-  add("burns", state.burns.sharesWith(old.burns), [&] { return state.burns.encode(); });
-  if (state.staking.isBacked())
-    add("coin_lots", state.lots.sharesWith(old.lots), [&] { return state.lots.encode(); });
-  add("governance", sameGovernance,
-      [&] { return GovernanceDomainCodec::encode(state.governance); });
-  add("slashing", state.penaltyLedger.sharesWith(old.penaltyLedger),
-      [&] { return SlashingDomainCodec::encode(state.penaltyLedger); });
-  add("staking", state.staking.sharesWith(old.staking),
-      [&] { return StakingDomainCodec::encode(state.staking); });
+  if (state.staking.isBacked()) {
+    // Domain membership and outer leaf positions are fixed in this profile.
+    // Newly inserted rows change a single binary path inside their domain.
+    const auto rows = [&](const char *name, const auto &current, const auto &before) {
+      add(name, current.sharesWith(before), [&] {
+        auto &tree = version->trees[name];
+        current.updateTree(tree, previous ? &before : nullptr);
+        return tree.summary(name);
+      });
+    };
+    add("burns", state.burns.sharesWith(old.burns), [&] {
+      version->trees["burns"] = state.burns.tree();
+      return state.burns.tree().summary("burns");
+    });
+    add("coin_lots", state.lots.sharesWith(old.lots), [&] {
+      // A page refresh may replace the backing for an identical burn root.
+      version->trees["burns"] = state.burns.tree();
+      version->trees["coin_lots"] = state.lots.tree();
+      version->trees["@coin_live"] = state.lots.liveTree();
+      return state.lots.tree().summary("coin_lots");
+    });
+    rows("governance", state.governance, old.governance);
+    rows("slashing", state.penaltyLedger, old.penaltyLedger);
+    rows("staking", state.staking, old.staking);
+    rows("validators", state.validators, old.validators);
+  } else {
+    add("burns", state.burns.sharesWith(old.burns), [&] { return state.burns.encode(); });
+    add("governance", sameGovernance, [&] { return GovernanceDomainCodec::encode(state.governance); });
+    add("slashing", state.penaltyLedger.sharesWith(old.penaltyLedger),
+        [&] { return SlashingDomainCodec::encode(state.penaltyLedger); });
+    add("staking", state.staking.sharesWith(old.staking),
+        [&] { return StakingDomainCodec::encode(state.staking); });
+    add("validators", sameValidators, [&] { return ValidatorsDomainCodec::encode(state.validators); });
+  }
   add("supply", state.supply == old.supply,
       [&] { return SupplyDomainCodec::encode(state.supply); });
   add("validator_weights", sameValidators, [&] {
     return ValidatorWeightsDomainCodec::calculateRoot(state.validators).toBytes();
   });
-  add("validators", sameValidators,
-      [&] { return ValidatorsDomainCodec::encode(state.validators); });
   if (version) {
     version->governanceDigest =
         sameGovernance ? previous->governanceDigest
@@ -755,6 +787,46 @@ core::TransactionDomainExecutorFactory makeProtocolDomainExecutorFactory(
     return std::make_unique<ProtocolTransactionDomainExecutor>(state, history,
                                                                params, genesisId, tracker);
   };
+}
+
+const DomainTrees &executionTrees(ProtocolExecutionState &state) {
+  encodeChangedDomains(state);
+  return state.encoded->trees;
+}
+
+ProtocolExecutionState restoreExecutionTrees(
+    const core::AccountStateView &accounts, const DomainTrees &trees,
+    const std::map<std::string, std::string> &summaries) {
+  if (trees.size() != 8 || summaries.size() != 8 ||
+      trees.at("accounts").root() != accounts.storageTree().root())
+    throw std::invalid_argument("Unexpected persisted state tree directory.");
+  for (const auto *name : {"burns", "coin_lots", "governance", "slashing", "staking", "validators"}) {
+    if (trees.at(name).summary(name) != summaries.at(name))
+      throw std::invalid_argument("State tree differs from its authenticated summary.");
+  }
+  ProtocolExecutionState state;
+  state.validators = core::ValidatorRegistry::fromTree(trees.at("validators"));
+  state.staking = StakingRegistry::fromTree(trees.at("staking"));
+  state.penaltyLedger = consensus::ValidatorPenaltyLedger::fromTree(trees.at("slashing"));
+  state.governance = GovernanceExecutor::fromTree(trees.at("governance"));
+  state.burns = economics::BurnHistory::fromTree(trees.at("burns"));
+  state.lots = MonetaryLots::fromTrees(trees.at("coin_lots"), trees.at("@coin_live"),
+                                       accounts, state.burns);
+  state.supply = SupplyDomainCodec::decode(summaries.at("supply"));
+  if (!state.staking.isBacked() || state.governance.isHistorical() ||
+      ValidatorWeightsDomainCodec::calculateRoot(state.validators).toBytes() !=
+          summaries.at("validator_weights") ||
+      SupplyDomainCodec::encode(state.supply) != summaries.at("supply"))
+    throw std::invalid_argument("Noncanonical persisted domain state.");
+  StakeBacking::verifyGovernance(state);
+  auto version = std::make_shared<EncodedProtocolState>();
+  version->governanceDigest = std::make_shared<EncodedProtocolState::GovernanceDigest>();
+  version->state = state;
+  version->domains = core::StateDomains(summaries);
+  version->trees = trees;
+  version->trees.erase("accounts");
+  state.encoded = std::move(version);
+  return state;
 }
 
 } // namespace nodo::node

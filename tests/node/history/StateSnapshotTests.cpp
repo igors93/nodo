@@ -347,8 +347,18 @@ void testRecommittedLotDomains(const HistoryChainFixture &chain) {
       digest.writeString(name);
       digest.writeString(payload);
     }
+    auto summaries = protocolExecutionDomains(ProtocolDomainCodec::decodeState(state.protocolDomains()));
+    if (!domains.contains("coin_lots")) summaries.erase("coin_lots");
+    else {
+      try {
+        const auto ledger = MonetaryLots::decode(domains.at("coin_lots"));
+        summaries["coin_lots"] = ledger.tree().summary("coin_lots");
+      } catch (const std::exception &) {
+        summaries["coin_lots"].pop_back();
+      }
+    }
     const auto root = core::StateRootCalculator::calculateProtocolStateRoot(
-        state.accountStateView(), domains);
+        state.accountStateView(), summaries);
     require(root && *root != state.stateRoot(), label + " must change the state root");
     const FastSyncSnapshot forged(
         state.genesisConfigId(), state.chainId(), state.networkName(), state.blockHeight(),

@@ -1,6 +1,6 @@
 {
   "format": "nodo-runtime-profile-vectors-1",
-  "note": "Development wire examples for nodo/0.17 and historical nodo/0.14 (ADR 0016). All published seeds are exclusively for testing.",
+  "note": "Development wire examples for nodo/0.18 and historical nodo/0.14 (ADR 0016). All published seeds are exclusively for testing.",
   "bls_validators": [
     {
       "seed": "nodo-runtime-vector-3",
@@ -528,9 +528,9 @@
     {
       "name": "network_envelope",
       "kind": 14,
-      "bytes_hex": "4e4f444f0000000e000000086c6f63616c6e65740000000f6e6f646f2d6c6f63616c6e65742d31000000096e6f646f2f302e313701000000066e6f64652d6100000000713fb3000000003c00000009007061796c6f6164ff",
+      "bytes_hex": "4e4f444f0000000e000000086c6f63616c6e65740000000f6e6f646f2d6c6f63616c6e65742d31000000096e6f646f2f302e313801000000066e6f64652d6100000000713fb3000000003c00000009007061796c6f6164ff",
       "domain": "NET-MESSAGE",
-      "id_hex": "a84c2a0b535f8eedb97de75c68a1589c07184a80e390be7bf922cc782ab86dea"
+      "id_hex": "8e5da013a3c5acbbd297531e405a699edd627fa86947e685e8d127b5df8b94f1"
     },
     {
       "name": "signed_proposal_header",

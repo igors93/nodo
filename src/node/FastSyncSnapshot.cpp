@@ -1,10 +1,12 @@
 #include "utils/SafeScalar.hpp"
+#include "node/SnapshotCapacity.hpp"
 #include "node/FastSyncSnapshot.hpp"
 
 #include "core/StateRootCalculator.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/ProtocolDomainCodec.hpp"
 #include "node/StakeBacking.hpp"
+#include "node/ProtocolTransactionDomainExecutor.hpp"
 #include "serialization/CanonicalWriter.hpp"
 #include "serialization/ObjectCodec.hpp"
 #include "utils/Amount.hpp"
@@ -47,6 +49,130 @@ digestProtocolDomains(const std::map<std::string, std::string> &domains) {
     writer.writeString(payload);
   }
   return crypto::taggedHash("SNAPSHOT/DOMAINS", writer.byteString());
+}
+
+// Portable snapshots never expose local page offsets. The smaller format
+// retains the standalone object codecs. Larger snapshots stream the seven
+// trees in directory order and their rows in ascending route order.
+using Fields = std::map<std::string, std::string>;
+constexpr const char *treeNames[] = {
+    "@coin_live", "burns", "coin_lots", "governance", "slashing", "staking", "validators"};
+
+bool segmented(const DomainTrees &trees) {
+  return requiresSnapshotFragments(trees, FastSyncSnapshot::MAX_ENCODED_BYTES);
+}
+
+std::string fragmentName(std::size_t index) {
+  return "@018." + std::to_string(index);
+}
+
+Fields snapshotFields(ProtocolExecutionState state) {
+  const auto &trees = executionTrees(state);
+  if (!segmented(trees)) return ProtocolDomainCodec::encodeState(state);
+  auto fields = encodeChangedDomains(state).values();
+  std::size_t total = 0;
+  const auto append = [&](std::string_view bytes) {
+    if (bytes.size() > FastSyncSnapshot::MAX_ENCODED_BYTES - total)
+      throw SnapshotCapacityExceeded("Snapshot tree stream exceeds transport limit.");
+    while (!bytes.empty()) {
+      auto &chunk = fields[fragmentName(total / snapshotFragmentBytes)];
+      const auto n = std::min(snapshotFragmentBytes - chunk.size(), bytes.size());
+      chunk.append(bytes.substr(0, n));
+      bytes.remove_prefix(n);
+      total += n;
+    }
+  };
+  for (const auto *name : treeNames) {
+    const auto &tree = trees.at(name);
+    serialization::CanonicalWriter count;
+    count.writeUInt64(tree.size());
+    append(count.byteString());
+    tree.forEach([&](const auto &key, const auto &value) {
+      serialization::CanonicalWriter row;
+      row.writeString(key);
+      row.writeString(value);
+      append(row.byteString());
+    });
+  }
+  return fields;
+}
+
+// Read at most one logical row at a time, even when a field crosses
+// fragments. All fragments except the last must be exactly 64 KiB.
+class TreeStream {
+public:
+  explicit TreeStream(const Fields &fields) {
+    for (std::size_t i = 0; i < fields.size() - 8; ++i) {
+      const auto &part = fields.at(fragmentName(i));
+      if (part.empty() || part.size() > snapshotFragmentBytes || m_remaining % snapshotFragmentBytes ||
+          part.size() > FastSyncSnapshot::MAX_ENCODED_BYTES - m_remaining)
+        throw std::invalid_argument("Invalid snapshot fragment length.");
+      m_parts.push_back(part);
+      m_remaining += part.size();
+    }
+  }
+
+  DomainTrees read() {
+    DomainTrees trees;
+    for (const auto *name : treeNames) {
+      auto &tree = trees[name];
+      const auto rows = serialization::CanonicalReader(take(8)).readUInt64();
+      if (rows > m_remaining / 8) throw std::invalid_argument("Truncated snapshot tree.");
+      std::optional<crypto::Hash256> last;
+      for (std::uint64_t i = 0; i < rows; ++i) {
+        auto key = field(core::DomainTree::kMaxKeyBytes);
+        const auto route = crypto::taggedHash("DOMAIN/KEY/018", key);
+        if (last && route <= *last) throw std::invalid_argument("Unordered snapshot tree.");
+        last = route;
+        tree.set(std::move(key), field(core::DomainTree::kMaxValueBytes));
+      }
+    }
+    if (m_remaining || !segmented(trees))
+      throw std::invalid_argument("Noncanonical snapshot tree stream.");
+    return trees;
+  }
+
+private:
+  std::vector<std::string_view> m_parts;
+  std::size_t m_remaining = 0, m_index = 0;
+  std::string take(std::size_t n) {
+    if (n > m_remaining) throw std::invalid_argument("Truncated snapshot fragment.");
+    std::string out;
+    out.reserve(n);
+    while (n) {
+      auto &part = m_parts.at(m_index);
+      const auto length = std::min(n, part.size());
+      out.append(part.substr(0, length));
+      part.remove_prefix(length);
+      if (part.empty()) ++m_index;
+      m_remaining -= length;
+      n -= length;
+    }
+    return out;
+  }
+  std::string field(std::size_t limit) {
+    const auto n = serialization::CanonicalReader(take(4)).readUInt32();
+    if (n > limit) throw std::invalid_argument("Oversized snapshot row field.");
+    return take(n);
+  }
+};
+
+ProtocolExecutionState restoreSnapshot(const core::AccountStateView &accounts,
+                                       const Fields &fields) {
+  if (fields.size() <= 8) {
+    auto state = ProtocolDomainCodec::decodeState(fields);
+    if (segmented(executionTrees(state)))
+      throw std::invalid_argument("Expected segmented snapshot.");
+    return state;
+  }
+  auto trees = TreeStream(fields).read();
+  trees.emplace("accounts", accounts.storageTree());
+  Fields summaries;
+  for (const auto &[name, value] : fields)
+    if (!name.starts_with("@018.")) summaries.emplace(name, value);
+  auto state = restoreExecutionTrees(accounts, trees, summaries);
+  state.lots.verifyArchive();
+  return state;
 }
 
 std::int64_t checkedMinimumFee(const config::GenesisConfig &genesisConfig) {
@@ -155,10 +281,12 @@ FastSyncSnapshot::verifiedExecutionState(const config::GenesisConfig *genesis) c
         (genesis && genesis->deterministicId() != m_genesisConfigId))
       return std::nullopt;
     const auto accounts = accountStateView();
-    if (core::StateRootCalculator::calculateProtocolStateRoot(accounts, m_protocolDomains) !=
+    auto execution = restoreSnapshot(accounts, m_protocolDomains);
+    if (execution.lots.genesisId() != m_genesisConfigId || execution.lots.chainId() != m_chainId)
+      return std::nullopt;
+    if (core::StateRootCalculator::calculateProtocolStateRoot(accounts, encodeChangedDomains(execution)) !=
         m_stateRoot)
       return std::nullopt;
-    auto execution = ProtocolDomainCodec::decodeState(m_protocolDomains);
     StakeBacking::verify(accounts, execution, m_blockHeight, genesis);
     return execution;
   } catch (...) {
@@ -191,8 +319,12 @@ std::string FastSyncSnapshot::encode() const {
   writer.writeUInt32(static_cast<std::uint32_t>(m_protocolDomains.size()));
   for (const auto &[name, payload] : m_protocolDomains) {
     writer.writeString(name);
+    if (payload.size() > core::DomainTree::kMaxValueBytes)
+      throw std::length_error("Snapshot domain exceeds transport limit.");
     writer.writeString(payload);
   }
+  if (writer.size() > MAX_ENCODED_BYTES)
+    throw SnapshotCapacityExceeded("Snapshot exceeds transport limit.");
   return writer.byteString();
 }
 
@@ -233,7 +365,10 @@ FastSyncSnapshot FastSyncSnapshot::decode(std::string_view bytes) {
         !(protocolDomains.rbegin()->first < name)) {
       throw std::invalid_argument("Snapshot domains are not ordered.");
     }
-    std::string payload = reader.readString();
+    const auto length = reader.readUInt32();
+    if (length > core::DomainTree::kMaxValueBytes)
+      throw std::length_error("Snapshot domain exceeds transport limit.");
+    std::string payload = reader.readRaw(length);
     protocolDomains.emplace(std::move(name), std::move(payload));
   }
   reader.requireFullyConsumed();
@@ -268,8 +403,9 @@ FastSyncSnapshot FastSyncSnapshot::fromReplayState(
   }
 
   StakeBacking::verify(replayState.accounts, replayState.execution, blockHeight, &genesisConfig);
-  auto domains = protocolExecutionDomains(replayState.execution);
-  if (core::StateRootCalculator::calculateProtocolStateRoot(replayState.accounts, domains) !=
+  auto domains = snapshotFields(replayState.execution);
+  if (core::StateRootCalculator::calculateProtocolStateRoot(
+          replayState.accounts, protocolExecutionDomains(replayState.execution)) !=
       replayState.stateRoot)
     throw std::invalid_argument("Snapshot domains differ from the finalized protocol state.");
   const crypto::Hash256 protocolDigest = digestProtocolDomains(domains);

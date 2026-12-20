@@ -269,15 +269,17 @@ void testRestartAndSync(const HistoryChainFixture &source) {
               runtime.blockchain().checkpointHeader()->quorumCertificate().encode() ==
                   cp.quorumCertificate().encode(),
           "restart lost the original header or certificate");
-  require(savedBase.protocolDomains.at("coin_lots") == runtime.monetaryLots().encode(),
+  require(savedBase.protocolDomains.at("coin_lots") == runtime.monetaryLots().tree().summary("coin_lots"),
           "checkpoint restore lost canonical monetary lots");
   const auto rejectLedger = [&](auto change) {
     auto forged = savedBase;
     change(forged.protocolDomains);
-    runtime.persistentChainStore()->clearTipState();
-    runtime.persistentChainStore()->putTipState(forged);
-    require(!RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer).loaded(),
-            "restart accepted a missing, truncated or stale lot ledger");
+    mustReject([&] { runtime.persistentChainStore()->putTipState(forged); },
+               "store accepted an inconsistent lot descriptor");
+    mustReject([&] {
+      ProtocolStateTransition::authenticatePersistedTipState(
+          genesis, forged, runtime.blockchain(), &runtime.validatorSetHistory());
+    }, "restart accepted a missing, truncated or stale lot ledger");
   };
   rejectLedger([](auto &domains) { domains.erase("coin_lots"); });
   rejectLedger([](auto &domains) { domains.at("coin_lots").pop_back(); });

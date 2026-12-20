@@ -13,11 +13,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+namespace nodo::core { class DomainTree; }
 
 namespace nodo::node {
 
@@ -332,10 +335,14 @@ public:
            m_proposals.sharesWith(other.m_proposals);
   }
 
-  // Canonical bytes of every change, proposal and vote: the governance domain
-  // of the protocol state.
+  // Each proposal and each ballot has a separate row. The evidence digest
+  // and persisted state use the same immutable tree.
+  void updateTree(core::DomainTree &tree, const GovernanceExecutor *previous) const;
+  static GovernanceExecutor fromTree(const core::DomainTree &tree);
+
   std::string encode() const;
-  // H("GOVERNANCE-STATE", encode()).
+  // Only archived profiles use the original whole-domain digest.
+  crypto::Hash256 digestLegacy() const;
   crypto::Hash256 digest() const;
   // Throws for anything but the canonical bytes of one governance state.
   static GovernanceExecutor decode(std::string_view bytes);
@@ -384,6 +391,7 @@ private:
   // never contribute extra fields to a governance commitment.
   using ParameterKey = std::pair<GovernanceParameterTarget, std::uint64_t>;
   utils::PersistentMap<ParameterKey, std::uint64_t> m_effectiveParameters;
+  utils::PersistentMap<std::uint64_t, utils::Amount> m_treasurySpent;
   using TransitionKey = std::pair<std::uint64_t, crypto::Hash256>;
   utils::PersistentMap<TransitionKey, GovernanceProposalStatus> m_transitions;
   std::array<std::size_t,
@@ -406,12 +414,18 @@ private:
                         core::AccountStateView *accounts,
                         std::uint64_t treasuryTimelockBlocks);
 
+  // Published together with each new proposal version. Readers share
+  // this immutable tree and never mutate a lazy cache.
+  struct Commitment;
+  std::shared_ptr<const Commitment> m_commitment;
+  void refreshCommitment(const core::DomainTree *verified = nullptr);
   bool m_historical = false;
   static GovernanceExecutor read(std::string_view bytes, bool historical);
   static GovernanceExecutor restoreProfile(
       std::vector<GovernanceParameterChange> applied,
       std::vector<GovernanceParameterChange> pending,
-      const std::vector<ProposalRecord> &records, bool historical);
+      const std::vector<ProposalRecord> &records, bool historical,
+      const core::DomainTree *verified = nullptr);
   static bool validatePayload(const std::string &bytes, std::string &reason, bool historical);
   static bool validateValue(GovernanceParameterTarget target, std::uint64_t value);
   static bool proposalCanExecuteAt(const ProposalState &proposal,

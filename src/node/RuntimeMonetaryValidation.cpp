@@ -1,5 +1,6 @@
 #include "node/RuntimeMonetaryValidation.hpp"
 
+#include "core/DomainPageError.hpp"
 #include "economics/BurnRecord.hpp"
 #include "economics/MonetaryPolicy.hpp"
 #include "economics/GenesisRewardRecord.hpp"
@@ -223,6 +224,8 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
         if (feeBurnAmount != expected || totalBurn > supplyBefore) {
             throw std::invalid_argument("fee burn differs from policy or exceeds available supply");
         }
+    } catch (const core::DomainPageError&) {
+        throw;
     } catch (const std::exception& error) {
         return RuntimeMonetaryValidationResult::contextUnavailable(
             std::string("RuntimeMonetaryValidation: invalid burn transaction: ") + error.what()

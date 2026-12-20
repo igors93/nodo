@@ -7,7 +7,8 @@ governance commitments from presentation at `nodo/0.14`. Profile
 `nodo/0.16` introduced locked bootstrap allocations and a staking domain
 that commits the backing for each validator. Profile `nodo/0.17` adds
 the authenticated funding ledger, funded governance proposals and the
-associated receipt and resource commitments.
+associated receipt and resource commitments. Profile `nodo/0.18` changes
+the execution domain commitments and the encoding of large snapshots.
 See [version sources](../protocol/protocol-overview.md#which-version-runs)
 for the running build.
 
@@ -254,7 +255,7 @@ original allocation and identity remain fixed.
 ## Monetary lot ledger kind 325
 
 From `nodo/0.17`, `coin_lots` is a required state domain between
-`burns` and `governance` in byte order. The leaf contains the canonical
+`burns` and `governance` in byte order. In 0.17 the leaf contained the canonical
 [ledger](../../src/node/MonetaryLots.cpp) bytes. The runtime checks the
 parent commitment before execution and includes the new domain in
 transaction receipts, block roots and continuation snapshots.
@@ -288,9 +289,19 @@ This changes consensus even though storage schema 5 is unchanged. Preserve
 earlier data directories with their original software. Start a new
 development chain for this profile. An account snapshot or a relabeled
 `nodo/0.16` manifest cannot supply the signed lineage. The separate pinned
-historical reader keeps the old codecs. The current per-object read and
-write limit is 16 MiB. Bounded historical commitments remain in
-[roadmap 3.19](../roadmap.md).
+historical reader keeps the old codecs. The kind 325 archive remains
+bounded to 16 MiB for both writing and reading.
+
+## Keyed domain commitments in `nodo/0.18`
+
+The [commitment specification](../architecture/incremental-state-commitment.md)
+defines the tree hashes, row keys, summary bytes and snapshot fragments.
+The outer state tree retains the same nine positions. Six domain leaves
+commit fixed-size summaries. The governance evidence digest uses
+`H("GOVERNANCE-STATE", summary("governance"))`. Earlier profiles keep
+their original digest rules. A [versioned offline projection](../development/commitment-migration.md)
+checks the original finalized root and the new state independently.
+Activation on an existing chain requires a finalized rule change.
 
 ## Continuation snapshot kind 324
 

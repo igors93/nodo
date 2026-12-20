@@ -1,3 +1,4 @@
+#include "core/DomainTree.hpp"
 #include "utils/SafeScalar.hpp"
 #include "node/StakingRegistry.hpp"
 #include "node/ValidatorSetSchedule.hpp"
@@ -1108,6 +1109,221 @@ bool StakingRegistry::isValid() const {
   return !isBacked() || backingIsValid();
 }
 
+namespace {
+void writeStakeAccount(serialization::CanonicalWriter &writer, const std::string &address,
+                       const economics::StakeAccount &account) {
+  serialization::writeAccount(writer, address);
+  writer.writeAmount(account.bondedAmount());
+  writer.writeAmount(account.slashedAmount());
+  writer.writeBool(account.jailed());
+  writer.writeBool(account.tombstoned());
+}
+
+economics::StakeAccount readStakeAccount(serialization::CanonicalReader &reader,
+                                        const std::string &address) {
+  const utils::Amount bonded = reader.readAmount();
+  const utils::Amount slashed = reader.readAmount();
+  const bool jailed = reader.readBool();
+  const bool tombstoned = reader.readBool();
+  return economics::StakeAccount(address, bonded, slashed, jailed, tombstoned);
+}
+
+void writeStakeLot(serialization::CanonicalWriter &writer, const crypto::Hash256 &id,
+                   const StakeLot &lot) {
+  writer.writeHash(id);
+  serialization::writeAccount(writer, lot.ownerAddress);
+  serialization::writeAccount(writer, lot.originalValidatorAddress);
+  serialization::writeAccount(writer, lot.validatorAddress);
+  writer.writeBool(lot.registration);
+  writer.writeUInt64(lot.lockHeight);
+  writer.writeAmount(lot.originalAmount);
+  writer.writeAmount(lot.activeAmount);
+  writer.writeAmount(lot.pendingActivationAmount);
+  writer.writeAmount(lot.pendingUnbondingAmount);
+  writer.writeAmount(lot.withdrawnAmount);
+  writer.writeAmount(lot.slashedAmount);
+}
+
+StakeLot readStakeLot(serialization::CanonicalReader &reader) {
+  StakeLot lot;
+  lot.lotId = reader.readHash();
+  lot.ownerAddress = serialization::readAccount(reader);
+  lot.originalValidatorAddress = serialization::readAccount(reader);
+  lot.validatorAddress = serialization::readAccount(reader);
+  lot.registration = reader.readBool();
+  lot.lockHeight = reader.readUInt64();
+  lot.originalAmount = reader.readAmount();
+  lot.activeAmount = reader.readAmount();
+  lot.pendingActivationAmount = reader.readAmount();
+  lot.pendingUnbondingAmount = reader.readAmount();
+  lot.withdrawnAmount = reader.readAmount();
+  lot.slashedAmount = reader.readAmount();
+  return lot;
+}
+
+StakePositionView readStakePosition(serialization::CanonicalReader &item) {
+  StakePositionView view;
+  view.ownerAddress = serialization::readAccount(item);
+  view.validatorAddress = serialization::readAccount(item);
+  view.activeAmount = item.readAmount();
+  view.pendingActivationAmount = item.readAmount();
+  view.pendingUnbondingAmount = item.readAmount();
+  view.withdrawnAmount = item.readAmount();
+  view.slashedAmount = item.readAmount();
+  view.rewardsPending = item.readAmount();
+  view.lockHeight = item.readUInt64();
+  view.activationHeight = item.readUInt64();
+  view.unbondingStartHeight = item.readUInt64();
+  view.withdrawableHeight = item.readUInt64();
+  view.unbondingStartTime = item.readInt64();
+  view.withdrawableTime = item.readInt64();
+  view.status =
+      serialization::readEnum(item, StakePositionStatus::TOMBSTONED);
+  item.requireFullyConsumed();
+  view.positionId = StakingRegistry::stakePositionId(view.ownerAddress, view.validatorAddress);
+  return view;
+}
+
+std::string eventKey(std::uint64_t sequence) {
+  serialization::CanonicalWriter key;
+  key.writeUInt8('E');
+  key.writeUInt64(sequence);
+  return key.byteString();
+}
+} // namespace
+
+StakeLifecycleRecord StakingRegistry::readLifecycle(const std::string &bytes, bool historical,
+                                                    bool hasLots) {
+  serialization::CanonicalReader item(bytes);
+  StakeLifecycleRecord record;
+  std::string historicalToken;
+  if (historical) {
+    historicalToken = item.readString();
+  } else {
+    record.action = serialization::readEnum(item, hasLots ? StakeAction::REGISTER
+                                                          : StakeAction::VALIDATOR_KEY_ROTATE);
+  }
+  record.transactionId = serialization::readOptionalHash(item);
+  record.ownerAddress = serialization::readAccount(item);
+  record.validatorAddress = serialization::readAccount(item);
+  if (historical) {
+    record.previousValidatorAddress = item.readString();
+  } else if (record.action == StakeAction::VALIDATOR_KEY_ROTATE) {
+    record.previousValidatorAddress = serialization::readAccount(item);
+  }
+  record.amount = item.readAmount();
+  record.activeAfter = item.readAmount();
+  record.pendingActivationAfter = item.readAmount();
+  record.pendingUnbondingAfter = item.readAmount();
+  record.slashedAfter = item.readAmount();
+  record.blockHeight = item.readUInt64();
+  record.activationHeight = item.readUInt64();
+  record.withdrawableHeight = item.readUInt64();
+  if (hasLots && timedStakeEvent(record.action)) record.m_blockTimestamp = item.readInt64();
+  if (historical) {
+    record.action = readHistoricalStakeTag(historicalToken, item.readString(),
+                                           record.previousValidatorAddress);
+  }
+  item.requireFullyConsumed();
+  return record;
+}
+
+void StakingRegistry::updateTree(core::DomainTree &tree, const StakingRegistry *previous) const {
+  if (!isBacked() || (previous && !previous->isBacked()))
+    throw std::invalid_argument("The stake tree requires funded stake lots.");
+  if (!previous) tree = {};
+  const StakingRegistry empty;
+  const auto &before = previous ? *previous : empty;
+  Accounts::difference(before.m_accounts, m_accounts, [&](const auto *old, const auto *now) {
+    if (!now) return tree.erase("A" + old->first);
+    serialization::CanonicalWriter value;
+    writeStakeAccount(value, now->first, now->second);
+    tree.set("A" + now->first, value.byteString());
+  });
+
+  // A validator can have many delegators. Only visit changed positions,
+  // even when the outer validator map is updated in the same transaction.
+  const Positions absent;
+  decltype(m_positionsByValidatorAndOwner)::difference(
+      before.m_positionsByValidatorAndOwner, m_positionsByValidatorAndOwner,
+      [&](const auto *old, const auto *now) {
+        Positions::difference(old ? old->second : absent, now ? now->second : absent,
+            [&](const auto *prior, const auto *current) {
+              if (!current) return tree.erase("P" + prior->second.positionId.toBytes());
+              const auto view = viewFor(now->first, current->first, current->second);
+              tree.set("P" + view.positionId.toBytes(), view.encode());
+            });
+      });
+  decltype(m_lifecycleRecords)::difference(
+      before.m_lifecycleRecords, m_lifecycleRecords, [&](const auto *old, const auto *now) {
+        if (!now) return tree.erase(eventKey(old->first));
+        tree.set(eventKey(now->first), now->second.encode());
+      });
+  const StakeLots noLots;
+  StakeLots::difference(previous ? previous->stakeLots() : noLots, stakeLots(),
+      [&](const auto *old, const auto *now) {
+        if (!now) return tree.erase("L" + old->first.toBytes());
+        serialization::CanonicalWriter value;
+        writeStakeLot(value, now->first, now->second);
+        tree.set("L" + now->first.toBytes(), value.byteString());
+      });
+}
+
+StakingRegistry StakingRegistry::fromTree(const core::DomainTree &tree) {
+  std::map<std::string, economics::StakeAccount> accounts;
+  std::vector<StakePositionView> positions;
+  std::map<std::uint64_t, StakeLifecycleRecord> events;
+  StakeLots lots;
+  tree.forEach([&](const std::string &key, const std::string &bytes) {
+    if (key.empty()) throw std::invalid_argument("Empty staking row key.");
+    if (key.front() == 'E') {
+      serialization::CanonicalReader index(key);
+      index.readUInt8();
+      const auto sequence = index.readUInt64();
+      index.requireFullyConsumed();
+      auto event = readLifecycle(bytes, false, true);
+      if (sequence >= tree.size() || event.encode() != bytes ||
+          !events.emplace(sequence, std::move(event)).second)
+        throw std::invalid_argument("Invalid staking lifecycle row.");
+      return;
+    }
+    serialization::CanonicalReader reader(bytes);
+    serialization::CanonicalWriter value;
+    if (key.front() == 'A') {
+      const auto address = serialization::readAccount(reader);
+      const auto account = readStakeAccount(reader, address);
+      writeStakeAccount(value, address, account);
+      if (key != "A" + address || !accounts.emplace(address, account).second)
+        throw std::invalid_argument("Invalid staking account row.");
+    } else if (key.front() == 'P') {
+      auto view = readStakePosition(reader);
+      if (key != "P" + view.positionId.toBytes() || view.encode() != bytes)
+        throw std::invalid_argument("Invalid stake position row.");
+      positions.push_back(std::move(view));
+      return;
+    } else if (key.front() == 'L') {
+      const auto lot = readStakeLot(reader);
+      writeStakeLot(value, lot.lotId, lot);
+      if (key != "L" + lot.lotId.toBytes() || !lots.emplace(lot.lotId, lot))
+        throw std::invalid_argument("Invalid stake lot row.");
+    } else {
+      throw std::invalid_argument("Unknown staking row type.");
+    }
+    reader.requireFullyConsumed();
+    if (bytes != value.byteString()) throw std::invalid_argument("Noncanonical staking row.");
+  });
+
+  std::vector<StakeLifecycleRecord> records;
+  records.reserve(events.size());
+  for (auto &[sequence, record] : events) {
+    if (sequence != records.size()) throw std::invalid_argument("Missing staking event.");
+    records.push_back(std::move(record));
+  }
+  auto registry = restoreProfile(std::move(accounts), std::move(positions), std::move(records), false);
+  registry.restoreBacking(lots);
+  return registry;
+}
+
 std::string StakingRegistry::encode() const {
   serialization::CanonicalWriter writer = serialization::beginObject(
       isBacked() ? serialization::ObjectKind::BACKED_STAKING_STATE :
@@ -1115,11 +1331,7 @@ std::string StakingRegistry::encode() const {
                    : serialization::ObjectKind::TYPED_STAKING_STATE);
   writer.writeUInt32(static_cast<std::uint32_t>(m_accounts.size()));
   for (const auto &[address, account] : m_accounts) {
-    serialization::writeAccount(writer, address);
-    writer.writeAmount(account.bondedAmount());
-    writer.writeAmount(account.slashedAmount());
-    writer.writeBool(account.jailed());
-    writer.writeBool(account.tombstoned());
+    writeStakeAccount(writer, address, account);
   }
   const std::vector<StakePositionView> allPositions = positions();
   writer.writeUInt32(static_cast<std::uint32_t>(allPositions.size()));
@@ -1133,20 +1345,11 @@ std::string StakingRegistry::encode() const {
   if (isBacked()) {
     writer.writeUInt32(static_cast<std::uint32_t>(stakeLots().size()));
     for (const auto &[id, lot] : stakeLots()) {
-      writer.writeHash(id);
-      serialization::writeAccount(writer, lot.ownerAddress);
-      serialization::writeAccount(writer, lot.originalValidatorAddress);
-      serialization::writeAccount(writer, lot.validatorAddress);
-      writer.writeBool(lot.registration);
-      writer.writeUInt64(lot.lockHeight);
-      writer.writeAmount(lot.originalAmount);
-      writer.writeAmount(lot.activeAmount);
-      writer.writeAmount(lot.pendingActivationAmount);
-      writer.writeAmount(lot.pendingUnbondingAmount);
-      writer.writeAmount(lot.withdrawnAmount);
-      writer.writeAmount(lot.slashedAmount);
+      writeStakeLot(writer, id, lot);
     }
   }
+  if (writer.size() > serialization::kMaxObjectBytes)
+    throw std::length_error("StakingRegistry exceeds the single-object archive limit.");
   return writer.byteString();
 }
 
@@ -1187,13 +1390,8 @@ StakingRegistry StakingRegistry::decodeProfile(std::string_view bytes, bool hist
   std::map<std::string, economics::StakeAccount> accounts;
   for (std::uint32_t index = 0; index < accountCount; ++index) {
     const std::string address = serialization::readAccount(reader);
-    const utils::Amount bonded = reader.readAmount();
-    const utils::Amount slashed = reader.readAmount();
-    const bool jailed = reader.readBool();
-    const bool tombstoned = reader.readBool();
     if (!accounts
-             .emplace(address, economics::StakeAccount(address, bonded, slashed,
-                                                       jailed, tombstoned))
+             .emplace(address, readStakeAccount(reader, address))
              .second) {
       throw std::invalid_argument("Duplicate stake account.");
     }
@@ -1204,25 +1402,7 @@ StakingRegistry StakingRegistry::decodeProfile(std::string_view bytes, bool hist
   positions.reserve(positionCount);
   for (std::uint32_t index = 0; index < positionCount; ++index) {
     serialization::CanonicalReader item(reader.readString());
-    StakePositionView view;
-    view.ownerAddress = serialization::readAccount(item);
-    view.validatorAddress = serialization::readAccount(item);
-    view.activeAmount = item.readAmount();
-    view.pendingActivationAmount = item.readAmount();
-    view.pendingUnbondingAmount = item.readAmount();
-    view.withdrawnAmount = item.readAmount();
-    view.slashedAmount = item.readAmount();
-    view.rewardsPending = item.readAmount();
-    view.lockHeight = item.readUInt64();
-    view.activationHeight = item.readUInt64();
-    view.unbondingStartHeight = item.readUInt64();
-    view.withdrawableHeight = item.readUInt64();
-    view.unbondingStartTime = item.readInt64();
-    view.withdrawableTime = item.readInt64();
-    view.status =
-        serialization::readEnum(item, StakePositionStatus::TOMBSTONED);
-    item.requireFullyConsumed();
-    view.positionId = stakePositionId(view.ownerAddress, view.validatorAddress);
+    auto view = readStakePosition(item);
     positions.push_back(std::move(view));
   }
 
@@ -1230,56 +1410,14 @@ StakingRegistry StakingRegistry::decodeProfile(std::string_view bytes, bool hist
   std::vector<StakeLifecycleRecord> records;
   records.reserve(recordCount);
   for (std::uint32_t index = 0; index < recordCount; ++index) {
-    serialization::CanonicalReader item(reader.readString());
-    StakeLifecycleRecord record;
-    std::string historicalToken;
-    if (historical) {
-      historicalToken = item.readString();
-    } else {
-      record.action = serialization::readEnum(item, hasLots ? StakeAction::REGISTER
-                                                            : StakeAction::VALIDATOR_KEY_ROTATE);
-    }
-    record.transactionId = serialization::readOptionalHash(item);
-    record.ownerAddress = serialization::readAccount(item);
-    record.validatorAddress = serialization::readAccount(item);
-    if (historical) {
-      record.previousValidatorAddress = item.readString();
-    } else if (record.action == StakeAction::VALIDATOR_KEY_ROTATE) {
-      record.previousValidatorAddress = serialization::readAccount(item);
-    }
-    record.amount = item.readAmount();
-    record.activeAfter = item.readAmount();
-    record.pendingActivationAfter = item.readAmount();
-    record.pendingUnbondingAfter = item.readAmount();
-    record.slashedAfter = item.readAmount();
-    record.blockHeight = item.readUInt64();
-    record.activationHeight = item.readUInt64();
-    record.withdrawableHeight = item.readUInt64();
-    if (hasLots && timedStakeEvent(record.action)) record.m_blockTimestamp = item.readInt64();
-    if (historical) {
-      record.action = readHistoricalStakeTag(historicalToken, item.readString(),
-                                             record.previousValidatorAddress);
-    }
-    item.requireFullyConsumed();
+    auto record = readLifecycle(reader.readString(), historical, hasLots);
     records.push_back(std::move(record));
   }
   StakeLots lots;
   if (hasLots) {
     const auto lotCount = reader.readCount(104);
     for (std::uint32_t i = 0; i < lotCount; ++i) {
-      StakeLot lot;
-      lot.lotId = reader.readHash();
-      lot.ownerAddress = serialization::readAccount(reader);
-      lot.originalValidatorAddress = serialization::readAccount(reader);
-      lot.validatorAddress = serialization::readAccount(reader);
-      lot.registration = reader.readBool();
-      lot.lockHeight = reader.readUInt64();
-      lot.originalAmount = reader.readAmount();
-      lot.activeAmount = reader.readAmount();
-      lot.pendingActivationAmount = reader.readAmount();
-      lot.pendingUnbondingAmount = reader.readAmount();
-      lot.withdrawnAmount = reader.readAmount();
-      lot.slashedAmount = reader.readAmount();
+      auto lot = readStakeLot(reader);
       if (!lots.emplace(lot.lotId, lot)) throw std::invalid_argument("Duplicate stake lot.");
     }
   }

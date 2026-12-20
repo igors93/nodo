@@ -1,3 +1,4 @@
+#include "core/DomainTree.hpp"
 #include "utils/SafeScalar.hpp"
 #include "utils/Amount.hpp"
 #include "core/ValidatorRegistry.hpp"
@@ -1235,6 +1236,31 @@ bool ValidatorRegistry::isValid() const {
   return true;
 }
 
+void ValidatorRegistry::updateTree(DomainTree &tree, const ValidatorRegistry *previous) const {
+  if (!previous) tree = {};
+  const decltype(m_entries) empty;
+  decltype(m_entries)::difference(previous ? previous->m_entries : empty, m_entries,
+      [&](const auto *old, const auto *now) {
+        if (now) tree.set(now->first, now->second.encode());
+        else tree.erase(old->first);
+      });
+}
+
+ValidatorRegistry ValidatorRegistry::fromTree(const DomainTree &tree) {
+  ValidatorRegistry result;
+  tree.forEach([&](const std::string &address, const std::string &value) {
+    const auto entry = ValidatorRegistryEntry::decode(value);
+    if (entry.registrationRecord().validatorAddress() != address ||
+        entry.encode() != value || !result.m_entries.emplace(address, entry))
+      throw std::invalid_argument("Invalid validator tree entry.");
+    result.m_stateTree.update(StateRootCalculator::addressKey(address),
+                              StateRootCalculator::validatorLeafHash(entry));
+  });
+  // Check totals once. restoreEntry would rescan the partial set on every row.
+  if (!result.isValid()) throw std::invalid_argument("Invalid validator tree.");
+  return result;
+}
+
 std::string ValidatorRegistry::encode() const {
   serialization::CanonicalWriter writer =
       serialization::beginObject(serialization::ObjectKind::VALIDATOR_SET);
@@ -1243,6 +1269,8 @@ std::string ValidatorRegistry::encode() const {
     (void)address;
     writer.writeString(entry.encode());
   }
+  if (writer.size() > serialization::kMaxObjectBytes)
+    throw std::length_error("ValidatorRegistry exceeds the single-object archive limit.");
   return writer.byteString();
 }
 

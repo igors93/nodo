@@ -13,7 +13,7 @@ The version identifiers answer different questions.
 | Identifier | Current meaning | Authoritative source |
 | --- | --- | --- |
 | Software release | CMake reads the repository version at configuration | [VERSION](../../VERSION), [CMakeLists.txt](../../CMakeLists.txt) |
-| Wire protocol | `nodo/0.17` for the runnable network profiles | [config::kProtocolVersion](../../include/config/ProtocolVersion.hpp) |
+| Wire protocol | `nodo/0.18` for the runnable network profiles | [config::kProtocolVersion](../../include/config/ProtocolVersion.hpp) |
 | Network profile storage label | `NODO_STORAGE_V3` is checked by startup when validating network parameters | [NetworkParameters.hpp](../../include/config/NetworkParameters.hpp), [RuntimeStartupService.cpp](../../src/node/RuntimeStartupService.cpp) |
 | Data directory schema | Both the current version and minimum supported version are **5** | [StorageSchemaVersion.cpp](../../src/storage/StorageSchemaVersion.cpp) |
 | Binary object profile | Runtime version `0`. Protocol V1 uses a separate version `1` | [Canonical serialization](../serialization/canonical-serialization.md) |
@@ -33,14 +33,15 @@ supports only directory `version=5`. The reader also requires
 ID and an exact canonical round trip. Missing, malformed, unsupported and
 future schema files prevent manifest loading.
 
-The profiles from `nodo/0.14` through `nodo/0.17` use schema 5.
+The profiles from `nodo/0.14` through `nodo/0.18` use schema 5.
 Their genesis or execution rules differ. Startup checks the wire protocol
 in the manifest separately. Preserve older histories with the matching
 binary and initialize a fresh directory for the current profile.
 The current profile requires the [monetary ledger](../economics/coin-lots.md)
 in both the authenticated tip and the full snapshot. Even a `nodo/0.16`
 directory with exact locked genesis stakes lacks the liquid funding and
-consumption history required by `nodo/0.17`.
+consumption history required since `nodo/0.17`. The [offline projection](../development/commitment-migration.md)
+preserves a pinned 0.17 image and verifies the 0.18 commitments separately.
 
 **There is no in-place directory upgrade.** Versions 1 and 2 predate the
 runtime binary profile. Version 3 used the previous proposal signature and
@@ -88,7 +89,7 @@ Verification does not perform recovery. An identical installation reports
 The old headers had no V1 rule-set field. Their receipts identify the
 exact compiled codec and policy with separate genesis-bound development
 fingerprints. A schema 5 projection never changes the original directory
-schema or creates stake lots. It cannot authorize `nodo/0.17` execution.
+schema or creates stake lots. It cannot authorize `nodo/0.18` execution.
 Normal startup refuses
 directories containing migration data.
 
@@ -166,7 +167,7 @@ the active store follow that selection.
 | `G/blocks/block_<height>.nodo` | Finalized artifacts after the base, including the block, QC, finality record and execution data. The base has no artifact file. |
 | `bootstrap/<checkpoint-id>/header.nodo` | Canonical block header at the pinned height, stored separately from every block body. |
 | `bootstrap/<checkpoint-id>/history/` | Original checkpoint with its PRECOMMIT quorum certificate and kind 324 snapshot, outside rolling retention. The manifest records the local acceptance time and the hash of the exact checkpoint proof. |
-| `blocks/store/` or `bootstrap/<checkpoint-id>/store/` | Disk indices and records for blocks by height and hash, transactions by ID, finalization, validator changes, state roots, supply deltas, and crash-safe A/B authenticated tip protocol state (`tipstate.a` / `tipstate.b`). |
+| `blocks/store/` or `bootstrap/<checkpoint-id>/store/` | Disk indices and records for blocks by height and hash, transactions by ID, finalization, validator changes, state roots, supply deltas, and crash-safe A/B authenticated tip protocol state (`tipstate.a` / `tipstate.b` and append-only `tipstate.pages`). |
 | `indices.clean` in the active store | Local metadata for reopening dense, synchronized indices. A missing or stale marker triggers a full index scan. |
 | `history.write.lock` | A persistent file used for an exclusive OS lock during initialization, recovery, replay or publication. The OS releases ownership when the process exits. Leave the file in place. |
 | `migrations/` | Offline generation images, receipts, selected manifest and any pending migration journal. |
@@ -425,11 +426,12 @@ artifact file SHA-256), and applies only incremental blocks if the persisted
 state lags the manifest. Corrupt or tampered persisted tip state or tip
 artifacts fail closed.
 
-The `coin_lots` domain stores [kind 325](../../src/node/MonetaryLots.cpp).
-Decoding replays the original allocations and ordered monetary events.
-The node checks the seed against its genesis and reconciles the resulting
-owner balances, nonces, stake, deposit decisions, treasury payments and
-burns before using the state. The historical reader and its typed
+On a current tip the [monetary ledger](../../src/node/MonetaryLots.cpp)
+authenticates the live lot index, event directory, burn root and account
+root. Restart checks the seed, spendable lots, retained orders and typed
+domains. The loader reads old spent rows by key as needed. A portable
+snapshot or an explicit audit independently replays monetary events.
+The historical reader and its typed
 projection use their original seven domains. They cannot supply an
 eighth domain when a current tip is incomplete.
 
@@ -484,10 +486,11 @@ hold up to 256 and 512 entries respectively. The chain also pins the base,
 tip and previous block. Older records load on demand. Full artifact audits explicitly
 request the complete artifact list and can require memory proportional
 to chain length. Monetary reports traverse supply deltas incrementally.
-The monetary event log still grows with history. Its 16 MiB object limit
-can be reached before the aggregate 64 MiB tip limit. A transition that
-would exceed the monetary domain limit fails. [Roadmap 3.19](../roadmap.md)
-covers bounded commitment work and compatibility at these limits.
+The [paged tip](incremental-state-commitment.md) caps the slot payload at
+64 MiB and each row value at 16 MiB. The append file may exceed both.
+The finalization journal retains the earlier byte frontier. Recovery
+truncates a failed append or verifies the committed generation. Full
+history and explicit portable exports still require proportional space.
 If another process holds the history lock, retry the operation after it
 finishes. A concurrent reload must never truncate an active writer's batch.
 

@@ -95,7 +95,7 @@ void checkVectors() {
     state.governance = historical ? Governance::decodeHistorical(bytes) : Governance::decode(bytes);
     state.staking = historical ? node::StakingRegistry::historical() : node::StakingRegistry{};
     require(state.governance.encode() == bytes &&
-            state.governance.digest().toHex() == v.text("digest"), "governance digest");
+            state.governance.digestLegacy().toHex() == v.text("digest"), "governance digest");
     const auto domains = historical ? node::ProtocolDomainCodec::encodeState(state)
                                     : node::ProtocolDomainCodec::encodeHistoricalProjection(state);
     const auto root = core::StateRootCalculator::calculateProtocolStateRoot(accounts, domains);

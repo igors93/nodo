@@ -1,5 +1,6 @@
 #include "node/GovernanceExecutor.hpp"
 
+#include "core/DomainTree.hpp"
 #include "core/ProtocolLimits.hpp"
 #include "node/ProtectionTreasury.hpp"
 #include "node/ValidatorLifecycle.hpp"
@@ -243,6 +244,13 @@ bool GovernanceExecutor::proposalCanExecuteAt(const ProposalState &proposal,
 void GovernanceExecutor::storeProposal(const crypto::Hash256 &proposalId,
                                        ProposalState proposal) {
   const auto *old = m_proposals.get(proposalId);
+  if (proposal.outcome == GovernanceOutcome::TREASURY_EXECUTED &&
+      (!old || old->outcome != GovernanceOutcome::TREASURY_EXECUTED)) {
+    const auto epoch = ValidatorLifecycle::epochIndexForBlock(proposal.executedAtHeight);
+    const auto *spent = m_treasurySpent.get(epoch);
+    const auto amount = utils::Amount::fromRawUnits(proposal.payload.treasuryAmountRaw());
+    m_treasurySpent.insert_or_assign(epoch, (spent ? *spent : utils::Amount{}) + amount);
+  }
   const auto previousHeight = old ? nextTransitionHeight(*old) : std::nullopt;
   const auto nextHeight = nextTransitionHeight(proposal);
   // A vote normally changes neither the deadline nor the status.
@@ -285,23 +293,13 @@ utils::Amount GovernanceExecutor::treasuryEpochSpentSoFar(
     std::uint64_t currentHeight, const crypto::Hash256 &excludingProposalId) const {
   const std::uint64_t currentEpoch =
       ValidatorLifecycle::epochIndexForBlock(currentHeight);
-  utils::Amount total;
-  for (const auto &[id, proposal] : m_proposals) {
-    if (id == excludingProposalId) {
-      continue;
-    }
-    if (proposal.payload.type() !=
-            core::GovernanceProposalType::TREASURY_SPEND ||
-        proposal.status != GovernanceProposalStatus::EXECUTED) {
-      continue;
-    }
-    if (ValidatorLifecycle::epochIndexForBlock(proposal.executedAtHeight) !=
-        currentEpoch) {
-      continue;
-    }
-    total = total +
-            utils::Amount::fromRawUnits(proposal.payload.treasuryAmountRaw());
-  }
+  const auto *spent = m_treasurySpent.get(currentEpoch);
+  if (!spent) return {};
+  auto total = *spent;
+  const auto *excluded = m_proposals.get(excludingProposalId);
+  if (excluded && excluded->outcome == GovernanceOutcome::TREASURY_EXECUTED &&
+      ValidatorLifecycle::epochIndexForBlock(excluded->executedAtHeight) == currentEpoch)
+    total = total - utils::Amount::fromRawUnits(excluded->payload.treasuryAmountRaw());
   return total;
 }
 
@@ -488,6 +486,7 @@ bool GovernanceExecutor::submitProposal(
     const std::string &proposalPayload, std::uint64_t currentHeight,
     std::int64_t now, std::uint64_t totalEligibleWeight, std::string &reason) {
   if (proposalId.isZero() || proposerAddress.empty() || currentHeight == 0 ||
+      (!m_historical && proposerAddress.size() > core::DomainTree::kMaxKeyBytes) ||
       now <= 0 || totalEligibleWeight == 0) {
     reason = "Governance proposal identity, block context, or voting snapshot "
              "is invalid.";
@@ -529,6 +528,7 @@ bool GovernanceExecutor::submitProposal(
                      ? GovernanceProposalStatus::ACTIVE
                      : GovernanceProposalStatus::PENDING;
   storeProposal(proposalId, std::move(state));
+  refreshCommitment();
   reason.clear();
   return true;
 }
@@ -555,7 +555,11 @@ bool GovernanceExecutor::castVote(const crypto::Hash256&proposalId,
     reason = "Governance proposal is already decided.";
     return false;
   }
+  // A ballot key includes the tag and 32-byte proposal ID. Refuse an
+  // unencodable vote before changing either persistent map.
   if (validatorAddress.empty() || transactionId.isZero() || votingWeight == 0 ||
+      (!m_historical && validatorAddress.size() > core::DomainTree::kMaxKeyBytes - 33) ||
+      choice < core::GovernanceVoteChoice::YES || choice > core::GovernanceVoteChoice::ABSTAIN ||
       votingWeight > proposal.totalEligibleWeight ||
       currentHeight < proposal.createdHeight || now <= 0) {
     reason = "Governance vote context or weight is invalid.";
@@ -580,6 +584,7 @@ bool GovernanceExecutor::castVote(const crypto::Hash256&proposalId,
       validatorAddress,
       VoteState{choice, votingWeight, currentHeight, now, transactionId});
   storeProposal(proposalId, std::move(changed));
+  refreshCommitment();
   reason.clear();
   return true;
 }
@@ -691,6 +696,7 @@ std::size_t GovernanceExecutor::advanceToHeight(
       ++executed;
     }
     storeProposal(proposalId, std::move(proposal));
+    refreshCommitment();
   }
 
   return executed;
@@ -767,6 +773,7 @@ GovernanceExecutor::executeQueuedTreasuryProposal(
   proposal.treasuryBalanceBeforeExecution = treasuryAccount.balance();
   proposal.outcome = GovernanceOutcome::TREASURY_EXECUTED;
   storeProposal(proposalId, std::move(proposal));
+  refreshCommitment();
   accounts = std::move(updated);
 
   outcome.applied = true;
@@ -861,7 +868,8 @@ GovernanceExecutor GovernanceExecutor::restore(
 GovernanceExecutor GovernanceExecutor::restoreProfile(
     std::vector<GovernanceParameterChange> appliedChanges,
     std::vector<GovernanceParameterChange> pendingChanges,
-    const std::vector<ProposalRecord> &proposals, bool historical) {
+    const std::vector<ProposalRecord> &proposals, bool historical,
+    const core::DomainTree *verified) {
   GovernanceExecutor executor;
   executor.m_historical = historical;
   executor.m_appliedChanges =
@@ -990,6 +998,7 @@ GovernanceExecutor GovernanceExecutor::restoreProfile(
       throw std::invalid_argument("Missing approved parameter change.");
     }
   }
+  executor.refreshCommitment(verified);
   return executor;
 }
 
@@ -1148,7 +1157,7 @@ std::string historicalOutcome(const crypto::Hash256 &proposalId, const auto &r) 
   throw std::invalid_argument("Unknown historical outcome.");
 }
 
-void writeProposalRecord(serialization::CanonicalWriter &writer,
+void writeProposalFields(serialization::CanonicalWriter &writer,
                          const crypto::Hash256 &proposalId, const auto &record,
                          bool historical) {
   if (record.payload.isHistorical() != historical || record.outcome != outcomeFor(record)) {
@@ -1175,15 +1184,24 @@ void writeProposalRecord(serialization::CanonicalWriter &writer,
   }
   writer.writeUInt64(record.treasuryExecutableAtHeight);
   writer.writeAmount(record.treasuryBalanceBeforeExecution);
+}
+
+void writeVote(serialization::CanonicalWriter &writer, const std::string &validator,
+               const auto &vote) {
+  serialization::writeAccount(writer, validator);
+  writer.writeUInt8(static_cast<std::uint8_t>(vote.choice));
+  writer.writeUInt64(vote.weight);
+  writer.writeUInt64(vote.castHeight);
+  writer.writeInt64(vote.castAt);
+  writer.writeHash(vote.transactionId);
+}
+
+void writeProposalRecord(serialization::CanonicalWriter &writer,
+                         const crypto::Hash256 &proposalId, const auto &record,
+                         bool historical) {
+  writeProposalFields(writer, proposalId, record, historical);
   writer.writeUInt32(static_cast<std::uint32_t>(record.votes.size()));
-  for (const auto &[validator, vote] : record.votes) {
-    serialization::writeAccount(writer, validator);
-    writer.writeUInt8(static_cast<std::uint8_t>(vote.choice));
-    writer.writeUInt64(vote.weight);
-    writer.writeUInt64(vote.castHeight);
-    writer.writeInt64(vote.castAt);
-    writer.writeHash(vote.transactionId);
-  }
+  for (const auto &[validator, vote] : record.votes) writeVote(writer, validator, vote);
 }
 
 GovernanceParameterChange readParameterChange(const std::string &bytes, bool historical) {
@@ -1229,7 +1247,7 @@ GovernanceTallySnapshot readTally(const std::string &bytes) {
 }
 
 GovernanceExecutor::ProposalRecord
-readProposalRecord(serialization::CanonicalReader &reader, bool historical) {
+readProposalFields(serialization::CanonicalReader &reader, bool historical) {
   GovernanceExecutor::ProposalRecord record;
   record.proposalId = reader.readHash();
   record.proposerAddress = serialization::readAccount(reader);
@@ -1262,24 +1280,152 @@ readProposalRecord(serialization::CanonicalReader &reader, bool historical) {
       (historical && legacy != historicalOutcome(record.proposalId, record))) {
     throw std::invalid_argument("Governance outcome disagrees with action and status.");
   }
+  return record;
+}
+
+GovernanceExecutor::GovernanceVoteInfo readVote(serialization::CanonicalReader &reader) {
+  GovernanceExecutor::GovernanceVoteInfo vote;
+  vote.validatorAddress = serialization::readAccount(reader);
+  vote.choice = serialization::readEnum(reader, core::GovernanceVoteChoice::ABSTAIN);
+  vote.weight = reader.readUInt64();
+  vote.castHeight = reader.readUInt64();
+  vote.castAt = reader.readInt64();
+  vote.transactionId = reader.readHash();
+  return vote;
+}
+
+GovernanceExecutor::ProposalRecord
+readProposalRecord(serialization::CanonicalReader &reader, bool historical) {
+  auto record = readProposalFields(reader, historical);
   // A vote holds at least its tags, three integers and a transaction ID.
   const std::uint32_t voteCount = reader.readCount(62);
   record.votes.reserve(voteCount);
-  for (std::uint32_t index = 0; index < voteCount; ++index) {
-    GovernanceExecutor::GovernanceVoteInfo vote;
-    vote.validatorAddress = serialization::readAccount(reader);
-    vote.choice =
-        serialization::readEnum(reader, core::GovernanceVoteChoice::ABSTAIN);
-    vote.weight = reader.readUInt64();
-    vote.castHeight = reader.readUInt64();
-    vote.castAt = reader.readInt64();
-    vote.transactionId = reader.readHash();
-    record.votes.push_back(std::move(vote));
-  }
+  for (std::uint32_t index = 0; index < voteCount; ++index)
+    record.votes.push_back(readVote(reader));
   return record;
 }
 
 } // namespace
+
+struct GovernanceExecutor::Commitment {
+  core::DomainTree tree;
+  decltype(m_appliedChanges) applied;
+  decltype(m_pendingChanges) pending;
+  decltype(m_proposals) proposals;
+};
+
+void GovernanceExecutor::refreshCommitment(const core::DomainTree *verified) {
+  if (m_historical) return;
+  const Commitment empty;
+  const auto &before = m_commitment ? *m_commitment : empty;
+  auto next = std::make_shared<Commitment>(
+      Commitment{verified ? *verified : before.tree, m_appliedChanges, m_pendingChanges, m_proposals});
+  if (!verified) {
+    const auto changes = [&](char tag, const auto &prior, const auto &current) {
+      decltype(m_appliedChanges)::difference(prior, current, [&](const auto *old, const auto *now) {
+        serialization::CanonicalWriter key;
+        key.writeUInt8(tag);
+        key.writeUInt64(now ? now->first : old->first);
+        if (now) next->tree.set(key.byteString(), now->second.encode());
+        else next->tree.erase(key.byteString());
+      });
+    };
+    changes('A', before.applied, m_appliedChanges);
+    changes('Q', before.pending, m_pendingChanges);
+
+    // Votes are separate rows. Casting one vote never walks or re-encodes
+    // the prior ballots for that proposal.
+    const decltype(ProposalState::votes) noVotes;
+    decltype(m_proposals)::difference(before.proposals, m_proposals,
+        [&](const auto *old, const auto *now) {
+          const auto id = (now ? now->first : old->first).toBytes();
+          if (now) {
+            serialization::CanonicalWriter value;
+            writeProposalFields(value, now->first, now->second, false);
+            next->tree.set("P" + id, value.byteString());
+          } else {
+            next->tree.erase("P" + id);
+          }
+          decltype(ProposalState::votes)::difference(
+              old ? old->second.votes : noVotes, now ? now->second.votes : noVotes,
+              [&](const auto *prior, const auto *vote) {
+                if (!vote) return next->tree.erase("V" + id + prior->first);
+                serialization::CanonicalWriter value;
+                writeVote(value, vote->first, vote->second);
+                next->tree.set("V" + id + vote->first, value.byteString());
+              });
+        });
+  }
+  m_commitment = std::move(next);
+}
+
+void GovernanceExecutor::updateTree(core::DomainTree &tree, const GovernanceExecutor *) const {
+  if (m_historical) throw std::invalid_argument("Historical governance uses its legacy codec.");
+  if (m_commitment ? (!m_commitment->proposals.sharesWith(m_proposals) ||
+                      !m_commitment->pending.sharesWith(m_pendingChanges) ||
+                      !m_commitment->applied.sharesWith(m_appliedChanges))
+                   : (!m_proposals.empty() || !m_pendingChanges.empty() || !m_appliedChanges.empty()))
+    throw std::logic_error("Incomplete governance commitment.");
+  // Execution and its governance evidence share the very same immutable root.
+  tree = m_commitment ? m_commitment->tree : core::DomainTree{};
+}
+
+GovernanceExecutor GovernanceExecutor::fromTree(const core::DomainTree &tree) {
+  std::map<std::uint64_t, GovernanceParameterChange> applied, pending;
+  std::vector<ProposalRecord> proposals;
+  std::map<crypto::Hash256, std::vector<GovernanceVoteInfo>> ballots;
+  tree.forEach([&](const std::string &key, const std::string &bytes) {
+    serialization::CanonicalReader index(key);
+    const auto tag = index.readUInt8();
+    if (tag == 'A' || tag == 'Q') {
+      const auto sequence = index.readUInt64();
+      index.requireFullyConsumed();
+      auto change = readParameterChange(bytes, false);
+      auto &entries = tag == 'A' ? applied : pending;
+      if (sequence >= tree.size() || change.encode() != bytes ||
+          !entries.emplace(sequence, std::move(change)).second)
+        throw std::invalid_argument("Invalid governance parameter row.");
+      return;
+    }
+
+    const auto id = index.readHash();
+    serialization::CanonicalReader reader(bytes);
+    serialization::CanonicalWriter value;
+    if (tag == 'P') {
+      index.requireFullyConsumed();
+      auto record = readProposalFields(reader, false);
+      if (record.proposalId != id)
+        throw std::invalid_argument("Mismatched governance proposal ID.");
+      writeProposalFields(value, id, record, false);
+      proposals.push_back(std::move(record));
+    } else if (tag == 'V') {
+      auto vote = readVote(reader);
+      if (index.readRaw(index.remaining()) != vote.validatorAddress)
+        throw std::invalid_argument("Mismatched governance voter address.");
+      writeVote(value, vote.validatorAddress, vote);
+      ballots[id].push_back(std::move(vote));
+    } else {
+      throw std::invalid_argument("Unknown governance row type.");
+    }
+    reader.requireFullyConsumed();
+    if (bytes != value.byteString()) throw std::invalid_argument("Noncanonical governance row.");
+  });
+  for (auto &record : proposals) {
+    auto votes = ballots.extract(record.proposalId);
+    if (!votes.empty()) record.votes = std::move(votes.mapped());
+  }
+  if (!ballots.empty()) throw std::invalid_argument("Vote for missing governance proposal.");
+  const auto ordered = [](auto &entries) {
+    std::vector<GovernanceParameterChange> changes;
+    changes.reserve(entries.size());
+    for (auto &[index, value] : entries) {
+      if (index != changes.size()) throw std::invalid_argument("Missing governance change.");
+      changes.push_back(std::move(value));
+    }
+    return changes;
+  };
+  return restoreProfile(ordered(applied), ordered(pending), proposals, false, &tree);
+}
 
 std::string GovernanceExecutor::encode() const {
   serialization::CanonicalWriter writer = serialization::beginObject(
@@ -1296,11 +1442,20 @@ std::string GovernanceExecutor::encode() const {
   for (const auto &[proposalId, proposal] : m_proposals) {
     writeProposalRecord(writer, proposalId, proposal, m_historical);
   }
+  if (writer.size() > serialization::kMaxObjectBytes)
+    throw std::length_error("GovernanceExecutor exceeds the single-object archive limit.");
   return writer.byteString();
 }
 
-crypto::Hash256 GovernanceExecutor::digest() const {
+crypto::Hash256 GovernanceExecutor::digestLegacy() const {
   return crypto::taggedHash("GOVERNANCE-STATE", encode());
+}
+
+crypto::Hash256 GovernanceExecutor::digest() const {
+  if (m_historical) return digestLegacy();
+  core::DomainTree tree;
+  updateTree(tree, nullptr);
+  return crypto::taggedHash("GOVERNANCE-STATE", tree.summary("governance"));
 }
 
 GovernanceExecutor GovernanceExecutor::decode(std::string_view bytes) {
@@ -1326,6 +1481,7 @@ void GovernanceExecutor::activateTypedEncoding() {
     storeProposal(proposalId, std::move(proposal));
   }
   m_historical = false;
+  refreshCommitment();
 }
 
 GovernanceExecutor GovernanceExecutor::read(std::string_view bytes, bool historical) {

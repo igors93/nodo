@@ -7,6 +7,7 @@
 #include "crypto/ProtocolCryptoContext.hpp"
 #include "node/AuthenticatedReplayBase.hpp"
 #include "node/NodeRuntime.hpp"
+#include "node/SnapshotCapacity.hpp"
 #include "node/history/CheckpointService.hpp"
 #include "node/history/FinalizedStateCheckpoint.hpp"
 #include "node/history/FullProtocolStateSnapshot.hpp"
@@ -49,6 +50,55 @@ void requireStatus(const CheckpointVerificationResult &result,
           what + ": expected " + checkpointVerificationStatusToString(expected) +
               " but got " + checkpointVerificationStatusToString(result.status()) +
               " (" + result.reason() + ")");
+}
+
+void testDeferredExport() {
+  HistoryChainFixture chain("checkpoint-small-export-budget");
+  const HistoryStore store(chain.directory());
+  {
+    const ScopedCheckpointExportLimit budget(4096);
+    chain.produce(9);
+    require(chain.height() == 9 && store.checkpointHeights().empty() &&
+                store.snapshotHeights().empty() &&
+                !std::filesystem::exists(FinalizedBlockStore::commitJournalPath(chain.directory())),
+            "Oversized optional export blocked the finalized tip or published a checkpoint.");
+    chain.run({"node", "reload", "--data-dir", chain.path().string(), "--peer-id",
+               HistoryChainFixture::peerId(), "--endpoint", "127.0.0.1:9911"},
+              "reload without optional checkpoint");
+  }
+  const auto result = CheckpointService::backfill(chain.directory(), chain.genesis());
+  require(result.success && result.createdCheckpoints == 1 &&
+              CheckpointService::verifyStored(chain.directory(), chain.genesis(), 8).isAccepted(),
+          "Deferred checkpoint could not be independently rebuilt.");
+}
+
+void testSnapshotBudget(const HistoryChainFixture &chain) {
+  const HistoryStore store(chain.directory());
+  const auto cp = load(chain, 16);
+  const auto snapshot = store.loadSnapshot(16, parameters().maxSnapshotBytes()).value();
+  auto replay = snapshot.toReplayState();
+  replay.parentHeader = cp.fields().blockHeader;
+  const auto original = snapshot.encode();
+  const auto build = [&](std::size_t budget) {
+    auto limits = parameters().values();
+    limits.maxSnapshotBytes = budget;
+    limits.snapshotChunkBytes = config::HistoryParameters::kMinSnapshotChunkBytes;
+    const config::HistoryParameters params(limits);
+    require(params.isValid(), params.validationError());
+    auto frontier = snapshot.archive();
+    const auto &fields = cp.fields();
+    return CheckpointService::build(chain.genesis(), params, 16, fields.blockHash,
+        fields.previousBlockHash, fields.blockTimestamp, replay, cp.quorumCertificate(),
+        snapshot.epoch(), store, CheckpointService::blockFileSource(chain.directory()),
+        nullptr, &frontier);
+  };
+  bool refused = false;
+  try { (void)build(original.size() - 1); }
+  catch (const SnapshotCapacityExceeded &) { refused = true; }
+  require(refused && build(original.size()).snapshotBytes == original &&
+              build(original.size() + 1).snapshotBytes == original &&
+              load(chain, 16).checkpointId() == cp.checkpointId(),
+          "Export budget or checkpoint immutability failed at the byte boundary.");
 }
 
 void testParametersAreValidAndBound() {
@@ -361,10 +411,12 @@ void testBackfillFromPinnedCheckpoint(const HistoryChainFixture &chain) {
 int main() {
   try {
     testParametersAreValidAndBound();
+    testDeferredExport();
     HistoryChainFixture chain("checkpoint-tests");
     chain.produce(16);
     testCheckpointsAreCreatedOnFinalization(chain);
     testSerialization(chain);
+    testSnapshotBudget(chain);
     testValidation(chain);
     testQuorumCertificate(chain);
     testStoredCheckpointsVerify(chain);

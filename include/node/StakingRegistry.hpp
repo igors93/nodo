@@ -16,6 +16,8 @@
 #include <string_view>
 #include <vector>
 
+namespace nodo::core { class DomainTree; }
+
 namespace nodo::node {
 
 enum class StakePositionStatus {
@@ -289,7 +291,10 @@ public:
            m_lifecycleRecords.sharesWith(other.m_lifecycleRecords);
   }
 
-  // Canonical bytes of every account, position and lifecycle record.
+  // Accounts, positions, lots and lifecycle events have distinct key prefixes.
+  void updateTree(core::DomainTree &tree, const StakingRegistry *previous) const;
+  static StakingRegistry fromTree(const core::DomainTree &tree);
+
   std::string encode() const;
   // Throws for anything but the canonical bytes of one valid registry.
   static StakingRegistry decode(std::string_view bytes);
@@ -314,6 +319,8 @@ private:
   void advanceBacking(const StakeLifecycleRecord &record);
   void restoreBacking(const StakeLots &lots);
   bool backingIsValid() const;
+  static StakeLifecycleRecord readLifecycle(const std::string &bytes, bool historical,
+                                            bool hasLots);
   static StakingRegistry decodeProfile(std::string_view bytes, bool historical);
   static StakingRegistry restoreProfile(
       std::map<std::string, economics::StakeAccount> accounts,

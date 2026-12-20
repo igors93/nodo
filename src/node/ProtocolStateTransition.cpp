@@ -454,7 +454,12 @@ ProtocolReplayState ProtocolStateTransition::authenticatePersistedTipState(
         "Persisted tip state does not match the committed block.");
   }
 
+  const bool historical = genesisConfig.networkParameters().isHistoricalReplay();
+  if (historical != persisted.trees.empty() || (!historical && !persisted.accounts.empty()))
+    throw std::invalid_argument("Unexpected persisted state profile.");
+  // Reject an unbound directory before reading any subordinate pages.
   core::AccountStateView accounts;
+  if (!historical) accounts = core::AccountStateView::fromTree(persisted.trees.at("accounts"));
   for (const core::AccountState &account : persisted.accounts) {
     if (!accounts.putAccount(account)) {
       throw std::runtime_error(
@@ -466,10 +471,13 @@ ProtocolReplayState ProtocolStateTransition::authenticatePersistedTipState(
         "Persisted tip state accountRoot does not match reconstructed SMT root.");
   }
 
-  const bool historical = genesisConfig.networkParameters().isHistoricalReplay();
+  if (!historical &&
+      core::StateRootCalculator::calculateProtocolStateRoot(accounts, persisted.protocolDomains) !=
+          persisted.stateRoot)
+    throw std::runtime_error("Persisted state summaries differ from the committed root.");
   ProtocolExecutionState execution =
       historical ? ProtocolDomainCodec::decodeHistorical(persisted.protocolDomains)
-                 : ProtocolDomainCodec::decodeState(persisted.protocolDomains);
+                 : restoreExecutionTrees(accounts, persisted.trees, persisted.protocolDomains);
   StakeBacking::verify(accounts, execution, persisted.height, &genesisConfig);
   const core::StateDomains &domains = encodeChangedDomains(execution);
 
@@ -665,7 +673,12 @@ storage::PersistedTipState ProtocolStateTransition::buildPersistedTipState(
   persisted.stateRoot = *computedRoot;
   persisted.accountRoot = tip.accounts.stateRoot();
   persisted.tipArtifactFileHash = tipArtifactFileHash;
-  persisted.accounts = tip.accounts.accounts();
+  if (genesisConfig.networkParameters().isHistoricalReplay()) {
+    persisted.accounts = tip.accounts.accounts();
+  } else {
+    persisted.trees = executionTrees(tip.execution);
+    persisted.trees.emplace("accounts", tip.accounts.storageTree());
+  }
   for (const auto &[name, entry] : domains.entries()) {
     if (!entry.bytes) {
       throw std::logic_error("Missing encoded domain bytes for " + name);

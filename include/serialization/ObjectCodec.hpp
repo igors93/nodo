@@ -2,6 +2,7 @@
 #define NODO_SERIALIZATION_OBJECT_CODEC_HPP
 
 #include "crypto/Hash256.hpp"
+#include "serialization/CodecLimits.hpp"
 #include "crypto/PublicKey.hpp"
 #include "crypto/Signature.hpp"
 #include "crypto/SignatureBundle.hpp"
@@ -123,10 +124,10 @@ CanonicalWriter beginObject(ObjectKind kind);
 // Checks the prefix of exactly this kind and returns a reader at the first
 // field. The caller must call requireFullyConsumed(). Throws on any mismatch.
 CanonicalReader openObject(ObjectKind kind, std::string_view bytes,
-                           std::size_t maxBytes = 16U * 1024U * 1024U);
+                           std::size_t maxBytes = kMaxObjectBytes);
 CanonicalReader openObject(ObjectKind kind,
                            std::span<const unsigned char> bytes,
-                           std::size_t maxBytes = 16U * 1024U * 1024U);
+                           std::size_t maxBytes = kMaxObjectBytes);
 
 // True when bytes start with the prefix of this kind.
 bool isObject(ObjectKind kind, std::string_view bytes) noexcept;

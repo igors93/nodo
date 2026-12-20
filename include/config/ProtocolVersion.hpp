@@ -46,7 +46,9 @@ inline constexpr const char *kHistoricalProtocolVersion = "nodo/0.13";
 // nodo/0.17 makes the monetary lot ledger mandatory. State roots, transfer
 // receipts and funded governance deposits cannot be inferred from a 0.16
 // balance snapshot. Preserve the original chain with its matching binary.
-inline constexpr const char *kProtocolVersion = "nodo/0.17";
+// 0.18 commits keyed domain trees. V1 and pinned historical readers
+// keep their own commitments. The header version may not be relabeled.
+inline constexpr const char *kProtocolVersion = "nodo/0.18";
 
 } // namespace nodo::config
 

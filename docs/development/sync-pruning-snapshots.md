@@ -9,10 +9,10 @@ bodies. See [Storage and reload](../architecture/storage-and-reload.md) for dire
 and [Inspect storage](../getting-started/verified-commands.md#inspect-storage)
 for executable examples.
 
-The `nodo/0.17` runtime commits the [monetary ledger](../economics/coin-lots.md),
+The `nodo/0.18` runtime commits the [monetary ledger](../economics/coin-lots.md),
 locked stake, typed governance outcomes and metered block work.
-It rejects histories from `nodo/0.14` through `nodo/0.16` even though
-all four profiles use schema 5.
+It rejects histories from `nodo/0.14` through `nodo/0.17` even though
+all five profiles use schema 5.
 Preserve `nodo/0.13` data separately for historical validation.
 A schema 4 snapshot cannot authorize schema 5 execution or replace
 replay under the historical rules.
@@ -97,9 +97,11 @@ ownership, stake, deposits, burns and treasury payments. A missing ledger
 or a balance transfer between owners without matching lot history fails
 verification even when the total supply is unchanged.
 
-Pruning old snapshots leaves this history in the retained states. The
-16 MiB monetary object limit and the work to rebuild its indexes remain
-relevant to [roadmap 3.19](../roadmap.md).
+The [snapshot codec](../architecture/incremental-state-commitment.md#portable-snapshots)
+uses canonical fragments for large domains. It rejects altered, missing,
+misordered or unevenly partitioned fragments and independently replays
+signed monetary events. An oversized aggregate cannot be installed or
+used to justify pruning. Network retrieval still requires item 5.3.
 
 ## Bootstrap from a checkpoint
 

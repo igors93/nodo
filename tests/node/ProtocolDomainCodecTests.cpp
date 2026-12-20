@@ -550,7 +550,9 @@ void testIncrementalDomainVersions() {
   node::ProtocolExecutionState state;
   core::AccountStateView accounts;
   const auto check = [&] {
-    const auto full = node::ProtocolDomainCodec::encodeState(state);
+    auto rebuilt = state;
+    rebuilt.encoded.reset();
+    const auto full = node::encodeChangedDomains(rebuilt).values();
     const auto expectedDigest = crypto::taggedHash("GOVERNANCE-STATE", full.at("governance"));
     require(state.governanceDigest() == expectedDigest,
             "an overlay must not use its predecessor's governance digest");
@@ -644,7 +646,7 @@ void testProtocolDomainCodecFullStateRoundTrip() {
   require(domains.size() == 8 && domains.at("coin_lots") == state.lots.encode() &&
               node::CoinLotsDomainCodec::validateRoot(state.lots,
                   crypto::taggedHash("STATE-DOMAIN/coin_lots", domains.at("coin_lots"))),
-          "current state must commit all eight domains including the actual lot bytes");
+          "the small archive must carry all eight domains including the actual lot bytes");
 
   const node::ProtocolExecutionState decoded =
       node::ProtocolDomainCodec::decodeState(domains);

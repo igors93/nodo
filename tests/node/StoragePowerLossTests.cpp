@@ -251,6 +251,7 @@ void run() {
   // These images violate a completed barrier. If storage lost acknowledged
   // bytes, refusing startup is the only safe outcome for either reload mode.
   for (const auto &lost : {journal, live.chainStoreDirectoryPath() / "finality.dat",
+                           live.chainStoreDirectoryPath() / "tipstate.pages",
                            FinalizedBlockStore::blockFilePath(live, 3), live.consensusRecoveryPath()}) {
     const Directory target(scratch.root / ("broken-" + lost.filename().string()));
     auto image = model.cuts.at("before-cleanup");

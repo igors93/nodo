@@ -2,6 +2,7 @@
 #define NODO_CORE_ACCOUNT_STATE_VIEW_HPP
 
 #include "core/AccountState.hpp"
+#include "core/DomainTree.hpp"
 #include "core/SparseMerkleTree.hpp"
 #include "utils/PersistentMap.hpp"
 
@@ -34,6 +35,10 @@ public:
     crypto::Hash256 stateRoot() const;
     MerkleProof inclusionProof(const std::string& address) const;
 
+    // Physical rows are separate from the unchanged account SMT commitment.
+    const DomainTree &storageTree() const { return m_storage; }
+    static AccountStateView fromTree(const DomainTree &tree);
+
     std::vector<std::string> knownAddresses() const;
     std::vector<AccountState> accounts() const;
 
@@ -47,6 +52,7 @@ public:
 private:
     utils::PersistentMap<std::string, AccountState> m_accountsByAddress;
     SparseMerkleTree m_stateTree;
+    DomainTree m_storage;
     // Derived alongside the tree. Reject overflow before publishing an overlay.
     utils::Amount m_totalBalance;
 };

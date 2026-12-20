@@ -53,6 +53,12 @@ protocolExecutionDomains(const ProtocolExecutionState &state);
 // from state.encoded, then records this version there.
 const core::StateDomains &encodeChangedDomains(ProtocolExecutionState &state);
 
+using DomainTrees = std::map<std::string, core::DomainTree>;
+const DomainTrees &executionTrees(ProtocolExecutionState &state);
+ProtocolExecutionState restoreExecutionTrees(
+    const core::AccountStateView &accounts, const DomainTrees &trees,
+    const std::map<std::string, std::string> &summaries);
+
 } // namespace nodo::node
 
 #endif

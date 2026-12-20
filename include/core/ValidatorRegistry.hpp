@@ -21,6 +21,8 @@
 #include <string_view>
 #include <vector>
 
+namespace nodo::core { class DomainTree; }
+
 namespace nodo::core {
 
 enum class ValidatorRegistrationStatus {
@@ -313,8 +315,10 @@ public:
     return m_entries.sharesWith(other.m_entries);
   }
 
-  // Canonical bytes of every entry in address order, including its lifecycle
-  // status; validatorSetRoot() is their digest.
+  // One complete registration and lifecycle record per validator address.
+  void updateTree(core::DomainTree &tree, const ValidatorRegistry *previous) const;
+  static ValidatorRegistry fromTree(const core::DomainTree &tree);
+
   std::string encode() const;
   // Throws for anything but the canonical bytes of one valid registry.
   static ValidatorRegistry decode(std::string_view bytes);

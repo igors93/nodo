@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+namespace nodo::core { class DomainTree; }
+
 namespace nodo::consensus {
 
 /*
@@ -230,8 +232,10 @@ public:
     // audits use isValid() to verify every entry and recompute all totals.
     bool isConsistent() const;
     bool isValid() const;
-    // Canonical bytes of every decision, in penalty ID order: the slashing
-    // domain of the protocol state.
+    // The key is the penalty ID. Secondary indexes are derived on recovery.
+    void updateTree(core::DomainTree &tree, const ValidatorPenaltyLedger *previous) const;
+    static ValidatorPenaltyLedger fromTree(const core::DomainTree &tree);
+
     std::string encode() const;
     // Throws for anything but the canonical bytes of one valid ledger.
     static ValidatorPenaltyLedger decode(std::string_view bytes);

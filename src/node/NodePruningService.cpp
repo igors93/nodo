@@ -5,6 +5,7 @@
 #include "node/RuntimeStartupService.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "node/history/HistoryPruningEngine.hpp"
+#include "node/history/HistoryStore.hpp"
 #include "node/history/RetainedHistory.hpp"
 #include "storage/AtomicFile.hpp"
 #include "storage/HistoryWriteLock.hpp"
@@ -309,6 +310,15 @@ static NodePruningResult applyConfigured(
       return NodePruningResult::noop(
           NodePruningManifest::archive(runtimeManifest, now),
           NodePruningPlan(), "no newly confirmed checkpoint");
+    }
+    const auto latest = confirmed(runtimeManifest.latestBlockHeight());
+    const HistoryStore store(directoryConfig);
+    if (latest > runtimeManifest.checkpointHeight() &&
+        (!store.loadCheckpoint(latest) ||
+         !std::filesystem::exists(std::filesystem::symlink_status(store.snapshotPath(latest))))) {
+      return NodePruningResult::noop(
+          NodePruningManifest::archive(runtimeManifest, now), NodePruningPlan(),
+          "retaining recovery data until the newly confirmed snapshot is available");
     }
   } catch (const std::exception &error) {
     return NodePruningResult::rejected(error.what());

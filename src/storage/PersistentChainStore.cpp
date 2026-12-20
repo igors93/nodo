@@ -1,6 +1,7 @@
 #include "storage/PersistentChainStore.hpp"
 #include "FileReplacement.hpp"
 #include "IndexEncoding.hpp"
+#include "TipPages.hpp"
 #include "crypto/Hex.hpp"
 #include "serialization/CanonicalReader.hpp"
 #include "serialization/CanonicalWriter.hpp"
@@ -21,6 +22,7 @@
 
 #ifndef _WIN32
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -2448,10 +2450,7 @@ bool PersistentChainStore::forEachSupplyDelta(
 
 namespace {
 
-struct TipStateSlotRead {
-  bool exists = false;
-  PersistedTipState state;
-};
+using TipStateSlotRead = tip_pages::Slot;
 
 std::array<std::filesystem::path, 2>
 tipStateSlotPaths(const std::filesystem::path &directory) {
@@ -2490,7 +2489,8 @@ TipStateSlotRead readTipStateSlot(const std::filesystem::path &path) {
     throw std::runtime_error("Corrupt persisted tip state magic in " +
                              path.string());
   }
-  if (getU32LE(header.data() + 8) != kFormatVersion ||
+  const auto version = getU32LE(header.data() + 8);
+  if ((version != kFormatVersion && version != tip_pages::slotVersion) ||
       getU32LE(header.data() + 12) != 0 ||
       getU32LE(header.data() + 28) != 0) {
     throw std::runtime_error("Unsupported or corrupt persisted tip state header in " +
@@ -2513,20 +2513,24 @@ TipStateSlotRead readTipStateSlot(const std::filesystem::path &path) {
                              path.string());
   }
 
-  PersistedTipState decoded;
+  TipStateSlotRead result;
   try {
-    decoded = PersistedTipState::decode(payload);
+    if (version == tip_pages::slotVersion) {
+      tip_pages::readDescriptor(result, payload);
+    } else {
+      result.state = PersistedTipState::decode(payload);
+      if (!result.state.trees.empty())
+        throw std::runtime_error("Portable trees are not valid in a legacy slot.");
+    }
   } catch (const std::logic_error &error) {
     throw std::runtime_error(std::string("Invalid persisted tip state: ") + error.what());
   }
-  if (decoded.height != headerHeight) {
+  if (result.state.height != headerHeight) {
     throw std::runtime_error("Persisted tip state height mismatch in " +
                              path.string());
   }
 
-  TipStateSlotRead result;
   result.exists = true;
-  result.state = std::move(decoded);
   return result;
 }
 
@@ -2607,8 +2611,9 @@ std::string PersistentChainStore::captureAppendUndo(
     throw std::invalid_argument("Missing append transaction directory.");
   }
   serialization::CanonicalWriter writer;
-  writer.writeUInt32(1);
+  writer.writeUInt32(2);
   writer.writeUInt64(height);
+  writer.writeUInt64(tip_pages::fileSize(directory / tip_pages::filename));
   for (const auto &table : kAppendTables) {
     const auto path = directory / table.name;
     if (!std::filesystem::exists(std::filesystem::symlink_status(path))) {
@@ -2669,10 +2674,21 @@ void PersistentChainStore::restoreAppendUndo(const std::filesystem::path &direct
     throw std::runtime_error("Invalid append transaction checksum.");
   }
   serialization::CanonicalReader reader(bytes);
-  if (reader.readUInt32() != 1 || reader.readUInt64() != height) {
+  const auto version = reader.readUInt32();
+  if ((version != 1 && version != 2) || reader.readUInt64() != height) {
     throw std::runtime_error("Append transaction does not match the published height.");
   }
 
+  const auto pages = directory / tip_pages::filename;
+  const auto end = version == 2 ? reader.readUInt64() : 0;
+  const auto size = tip_pages::fileSize(pages);
+  if (end > size || (version == 1 && size))
+    throw std::runtime_error("Missing or incompatible domain page frontier.");
+  for (const auto &path : tipStateSlotPaths(directory)) {
+    const auto slot = readTipStateSlot<BinaryFile>(path);
+    if (slot.exists && slot.state.height <= height && slot.end > end)
+      throw std::runtime_error("Append journal would remove committed domain pages.");
+  }
   // Check every boundary before making the first change. A damaged journal
   // or missing committed bytes must never cause a file to be extended.
   std::array<AppendFrontier, kAppendTables.size()> frontiers{};
@@ -2759,6 +2775,18 @@ void PersistentChainStore::restoreAppendUndo(const std::filesystem::path &direct
       AtomicFile::removeDurable(path);
     }
   }
+  // Retire the unpublished descriptor before its pages. Repeating the
+  // barrier also covers a crash between truncate and sync during recovery.
+  if (!end) {
+    AtomicFile::removeDurable(pages);
+  } else {
+    BinaryFile file;
+    file.setPath(pages);
+    file.ensureOpen();
+    if (size > end) file.truncate(end);
+    file.dirty = true;
+    file.flush(true);
+  }
   // FULL_SCAN reconciles both lookup tables with the restored prefix,
   // including a torn record insert or a resize that survived the rollback.
   PersistentChainStore restored(directory, true, OpenMode::FULL_SCAN);
@@ -2771,9 +2799,39 @@ void PersistentChainStore::rollbackAppend(std::uint64_t height,
   ScopedClose closer{this};
   closeAllHandlesLocked();
   m_durableSync = true;
+  m_pageToken.reset();
   restoreAppendUndo(m_directory, height, undo);
   m_hasCleanMarker = false;
   openAllLocked(OpenMode::FAST_IF_CLEAN);
+}
+
+std::shared_ptr<const void>
+PersistentChainStore::pageTokenLocked(const BinaryFile &file) const {
+  // Size and mtime alone can be identical after restoring another file.
+  // Associate hints with the identity of the actual open generation.
+  if (!file.isOpen()) return std::make_shared<const PageFileId>();
+#ifdef _WIN32
+  BY_HANDLE_FILE_INFORMATION info{};
+  if (!::GetFileInformationByHandle(file.handle, &info))
+    failTableIo("Cannot identify domain page file", file.path);
+  const PageFileId id{info.dwVolumeSerialNumber,
+      (static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow};
+#else
+  struct stat info{};
+  if (::fstat(::fileno(file.handle), &info))
+    throw std::filesystem::filesystem_error("Cannot identify domain page file", file.path,
+                                            {errno, std::generic_category()});
+  const PageFileId id{static_cast<std::uint64_t>(info.st_dev),
+                      static_cast<std::uint64_t>(info.st_ino)};
+#endif
+  const auto size = file.size();
+  const auto stamp = std::filesystem::last_write_time(file.path);
+  if (!m_pageToken || *m_pageToken != id || size != m_pageBytes || stamp != m_pageStamp) {
+    m_pageToken = std::make_shared<const PageFileId>(id);
+    m_pageStamp = stamp;
+    m_pageBytes = size;
+  }
+  return m_pageToken;
 }
 
 void PersistentChainStore::putTipState(const PersistedTipState &state) {
@@ -2788,8 +2846,8 @@ void PersistentChainStore::repairTipStateAfterReplay(const PersistedTipState &st
 
 void PersistentChainStore::putTipStateLocked(const PersistedTipState &state,
                                               bool afterReplay) {
-  const std::string payload = state.encode();
-  const crypto::Hash256 payloadSha = crypto::sha256(payload);
+  const auto pages = m_directory / tip_pages::filename;
+  auto frontier = tip_pages::fileSize(pages);
 
   const auto slots = tipStateSlotPaths(m_directory);
   std::array<std::optional<std::uint64_t>, 2> heights;
@@ -2797,6 +2855,8 @@ void PersistentChainStore::putTipStateLocked(const PersistedTipState &state,
   for (std::size_t i = 0; i < 2; ++i) {
     try {
       const auto slot = readTipStateSlot<BinaryFile>(slots[i]);
+      if (slot.end > frontier)
+        throw std::runtime_error("Existing tip references missing domain pages.");
       if (slot.exists) {
         heights[i] = slot.state.height;
       }
@@ -2832,13 +2892,31 @@ void PersistentChainStore::putTipStateLocked(const PersistedTipState &state,
     targetIndex = (*heights[0] <= *heights[1]) ? 0 : 1;
   }
 
+  std::string payload;
+  if (state.trees.empty()) {
+    payload = state.encode();
+  } else {
+    if (afterReplay) m_pageToken.reset();
+    try {
+      payload = tip_pages::append<BinaryFile>(state, pages, frontier,
+          [this](const BinaryFile &file) { return pageTokenLocked(file); });
+      m_pageBytes = frontier;
+      if (frontier) m_pageStamp = std::filesystem::last_write_time(pages);
+    } catch (...) {
+      // A page reference may have been attached before its buffered write.
+      // It must never be reused on a retry after a failed durability barrier.
+      m_pageToken.reset();
+      throw;
+    }
+  }
+  const auto payloadSha = crypto::sha256(payload);
   const std::filesystem::path &targetPath = slots[targetIndex];
   auto tempPath = targetPath;
   tempPath += ".tmp";
 
   std::array<std::uint8_t, kTipStateHeaderSize> header{};
   std::memcpy(header.data(), kTipStateMagic, 8);
-  putU32LE(header.data() + 8, kFormatVersion);
+  putU32LE(header.data() + 8, state.trees.empty() ? kFormatVersion : tip_pages::slotVersion);
   putU32LE(header.data() + 12, 0);
   putU64LE(header.data() + 16, state.height);
   putU32LE(header.data() + 24, static_cast<std::uint32_t>(payload.size()));
@@ -2872,36 +2950,46 @@ std::optional<PersistedTipState>
 PersistentChainStore::loadTipState(std::uint64_t height) const {
   std::lock_guard<std::mutex> lock(m_mutex);
   const auto slots = tipStateSlotPaths(m_directory);
-  std::optional<PersistedTipState> matched;
+  TipStateSlotRead matched;
   for (const auto &path : slots) {
     TipStateSlotRead slot = readTipStateSlot<BinaryFile>(path);
     if (slot.exists && slot.state.height == height) {
-      matched = std::move(slot.state);
+      matched = std::move(slot);
     }
   }
-  return matched;
+  if (!matched.exists) return std::nullopt;
+  if (matched.roots.empty()) return std::move(matched.state);
+  const auto pages = m_directory / tip_pages::filename;
+  return tip_pages::materialize<BinaryFile>(std::move(matched), pages,
+      [this](const BinaryFile &file) { return pageTokenLocked(file); });
 }
 
 std::optional<PersistedTipState>
 PersistentChainStore::loadLatestTipState(std::uint64_t maxHeight) const {
   std::lock_guard<std::mutex> lock(m_mutex);
   const auto slots = tipStateSlotPaths(m_directory);
-  std::optional<PersistedTipState> best;
+  TipStateSlotRead best;
   for (const auto &path : slots) {
     TipStateSlotRead slot = readTipStateSlot<BinaryFile>(path);
     if (!slot.exists || slot.state.height > maxHeight) {
       continue;
     }
-    if (!best.has_value() || slot.state.height > best->height) {
-      best = std::move(slot.state);
+    if (!best.exists || slot.state.height > best.state.height) {
+      best = std::move(slot);
     }
   }
-  return best;
+  if (!best.exists) return std::nullopt;
+  if (best.roots.empty()) return std::move(best.state);
+  const auto pages = m_directory / tip_pages::filename;
+  return tip_pages::materialize<BinaryFile>(std::move(best), pages,
+      [this](const BinaryFile &file) { return pageTokenLocked(file); });
 }
 
 void PersistentChainStore::truncateTipStatesAfterHeight(std::uint64_t height) {
   std::lock_guard<std::mutex> lock(m_mutex);
   const auto slots = tipStateSlotPaths(m_directory);
+  bool safeToTruncate = true;
+  std::uint64_t retainedEnd = 0;
   for (const auto &path : slots) {
     auto temporary = path;
     temporary += ".tmp";
@@ -2913,11 +3001,23 @@ void PersistentChainStore::truncateTipStatesAfterHeight(std::uint64_t height) {
       throw;
     } catch (const std::runtime_error &) {
       // A corrupt slot has no trustworthy height. Keep it for explicit repair.
+      safeToTruncate = false;
       continue;
     }
     if (slot.exists && slot.state.height > height) {
       AtomicFile::removeDurable(path);
+    } else {
+      retainedEnd = std::max(retainedEnd, slot.end);
     }
+  }
+  const auto pages = m_directory / tip_pages::filename;
+  if (safeToTruncate && tip_pages::fileSize(pages) > retainedEnd) {
+    m_pageToken.reset();
+    BinaryFile file;
+    file.setPath(pages);
+    file.ensureOpen();
+    file.truncate(retainedEnd);
+    file.flush(true);
   }
 }
 
@@ -2930,6 +3030,8 @@ void PersistentChainStore::clearTipState() {
     AtomicFile::removeDurable(temporary);
     AtomicFile::removeDurable(path);
   }
+  m_pageToken.reset();
+  AtomicFile::removeDurable(m_directory / tip_pages::filename);
 }
 
 } // namespace nodo::storage

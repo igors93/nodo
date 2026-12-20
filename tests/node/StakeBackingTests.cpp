@@ -139,7 +139,7 @@ node::FastSyncSnapshot recommit(const node::FastSyncSnapshot &source,
     digest.writeString(payload);
   }
   const auto root = core::StateRootCalculator::calculateProtocolStateRoot(
-      source.accountStateView(), domains);
+      source.accountStateView(), node::protocolExecutionDomains(state));
   require(root.has_value(), "Failed to compute the test snapshot commitment.");
   return node::FastSyncSnapshot(source.genesisConfigId(), source.chainId(), source.networkName(),
       source.blockHeight(), source.blockHash(), *root, source.accountRoot(),

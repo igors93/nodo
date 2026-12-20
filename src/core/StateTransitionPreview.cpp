@@ -1,6 +1,7 @@
 #include "core/StateTransitionPreview.hpp"
 
 #include "core/BlockCapacity.hpp"
+#include "core/DomainPageError.hpp"
 #include "core/LedgerRecordDomainValidator.hpp"
 #include "core/MerkleTree.hpp"
 #include "core/StateRootCalculator.hpp"
@@ -439,6 +440,8 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
             orderedTransactionIds.push_back(transaction.id());
             orderedTransactions.push_back(transaction);
             ++processedTransactionCount;
+        } catch (const DomainPageError&) {
+            throw;
         } catch (const std::exception& error) {
             return StateTransitionPreviewResult::rejected(
                 StateTransitionPreviewStatus::INVALID_TRANSACTION,
@@ -477,6 +480,8 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
                 orderedProtocolRecords, block.timestamp()
             );
         }
+    } catch (const DomainPageError&) {
+        throw;
     } catch (const std::exception& error) {
         return StateTransitionPreviewResult::rejected(
             StateTransitionPreviewStatus::INVALID_CONTEXT,
@@ -560,6 +565,8 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
                 rejected.m_receiptsRoot = receiptsRoot;
                 return rejected;
             }
+        } catch (const DomainPageError&) {
+            throw;
         } catch (const std::exception &error) {
             return StateTransitionPreviewResult::rejected(
                 StateTransitionPreviewStatus::CAPACITY_EXCEEDED,

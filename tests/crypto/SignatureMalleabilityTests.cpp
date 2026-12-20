@@ -656,8 +656,8 @@ void testArchiveV2NonMalleabilityAndV1Rejection() {
 }
 
 void testProtocolVersionAndV1NormativeIsolation() {
-  require(std::string(config::kProtocolVersion) == "nodo/0.17",
-          "Protocol version must advance to nodo/0.17 for mandatory monetary lots.");
+  require(std::string(config::kProtocolVersion) == "nodo/0.18",
+          "Protocol version must advance to nodo/0.18 for incremental state domains.");
 
   // Even a schema-5 history with funded stake lacks the monetary domain.
   // Keep the current genesis ID so only the protocol label differs.

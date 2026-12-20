@@ -72,6 +72,13 @@ public:
   bool sharesWith(const PersistentVector &other) const {
     return m_values.sharesWith(other.m_values);
   }
+  // Visit entries that differ between immutable versions. A vector
+  // append shares the entire prefix, so no event history is scanned.
+  template <class Visit>
+  static void difference(const PersistentVector &before, const PersistentVector &after,
+                         Visit visit) {
+    Map::difference(before.m_values, after.m_values, std::move(visit));
+  }
   std::vector<Value> toVector() const { return {begin(), end()}; }
 
 private:

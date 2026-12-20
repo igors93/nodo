@@ -24,8 +24,8 @@ Block execution rechecks the ordered records. `StateTransitionEngine`,
 The latter handles stake and validator operations, governance, fee and
 epoch settlement, burn records and slashing.
 
-The [protocol domain codec](../../src/node/ProtocolDomainCodec.cpp)
-supplies `burns`, `coin_lots`, `governance`, `slashing`, `staking`, `supply`,
+The [incremental domain commitments](../architecture/incremental-state-commitment.md)
+cover `burns`, `coin_lots`, `governance`, `slashing`, `staking`, `supply`,
 `validators` and `validator_weights`. The account view is committed
 separately within the combined state root. Treasury balances are accounts.
 Governance execution and reward records also contribute to replay.

@@ -1,5 +1,6 @@
 #include "storage/AtomicFile.hpp"
 #include "FileReplacement.hpp"
+#include "PageLease.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -229,7 +230,11 @@ void AtomicFile::retireDirectory(const std::filesystem::path &path,
   if (!std::filesystem::is_directory(std::filesystem::symlink_status(path)) ||
       std::filesystem::exists(std::filesystem::symlink_status(backup)))
     throw std::invalid_argument("Invalid unpublished directory retirement.");
+#ifdef _WIN32
+  tip_pages::PageLease::retire(path, backup, [&] { detail::replaceFile(path, backup, true); });
+#else
   detail::replaceFile(path, backup, true);
+#endif
   syncRename(backup);
 }
 

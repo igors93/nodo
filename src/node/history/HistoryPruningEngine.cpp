@@ -418,8 +418,9 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
     const auto snapshot = store.loadSnapshot(inputs.verifiedCheckpointHeights.front(),
                                               parameters.maxSnapshotBytes());
     if (!snapshot) throw std::runtime_error("Verified pruning snapshot disappeared.");
-    const auto execution = ProtocolDomainCodec::decodeState(snapshot->state().protocolDomains());
-    inputs.holdGovernance(execution.governance);
+    const auto execution = snapshot->state().verifiedExecutionState(&genesisConfig);
+    if (!execution) throw std::runtime_error("Invalid governance retention snapshot.");
+    inputs.holdGovernance(execution->governance);
   }
 
   planned.result.plan = HistoryRetentionPolicy::plan(parameters, inputs);

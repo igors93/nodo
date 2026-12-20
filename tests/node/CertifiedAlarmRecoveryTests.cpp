@@ -1,6 +1,7 @@
 #include "../common/ConsensusPhaseTestFixtures.hpp"
 #include "../common/TestFramework.hpp"
 
+#include "core/DomainTree.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "node/CertifiedBlockAlarm.hpp"
 #include "node/FinalizedBlockStore.hpp"
@@ -14,6 +15,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
 
@@ -207,6 +209,52 @@ void localStorageFailure() {
           "recovery lost certified block after storage failure: " + recovered.reason);
 }
 
+void coldPageFailure() {
+  using Tree = core::DomainTree;
+  const Fixture f;
+  const auto valid = f.candidate();
+  for (const bool corrupt : {false, true}) {
+    const Scratch scratch;
+    const auto &dir = scratch.dir;
+    f.init(dir);
+    auto runtime = f.load(dir);
+    const auto &lots = runtime.monetaryLots();
+    const auto original = lots.tree().root();
+    // Keep the authoritative store intact for independent recovery. Use
+    // the same committed tree with only its cold-page reader disturbed.
+    auto store = std::make_shared<std::string>();
+    const auto root = lots.tree().persist(store, [&](std::string_view bytes) {
+      const auto offset = store->size();
+      store->append(bytes);
+      return Tree::Page{offset, static_cast<std::uint32_t>(bytes.size()), crypto::sha256(bytes)};
+    });
+    auto cold = Tree::restore(store, root, [store, root, corrupt](const Tree::Page &page) {
+      auto bytes = store->substr(page.offset, page.size);
+      if (page != root) {
+        if (!corrupt) throw std::runtime_error("injected domain read failure");
+        bytes.back() ^= 1;
+      }
+      return bytes;
+    });
+    runtime.mutableMonetaryLots().useStoredPages(cold, lots.liveTree(), runtime.burnRecords());
+    const auto result = RuntimeBlockPipeline::commitCertifiedBlock(
+        runtime, valid.block(), valid.certificate(), start + 12, &dir);
+    const auto report = Alarm::inspect(dir);
+    const auto reason = corrupt ? "Domain page checksum mismatch" : "injected domain read failure";
+    require(result.status() == RuntimeBlockPipelineStatus::PERSISTENCE_FAILED &&
+                result.recoveryRequired() && runtime.isHalted() && report.success && report.pending &&
+                report.category == "LOCAL_STORAGE" && report.stage == "STATE_TRANSITION" &&
+                report.detail.find(reason) != std::string::npos &&
+                runtime.monetaryLots().tree().root() == original && runtime.blockchain().tipHeight() == 0 &&
+                NodeDataDirectory::loadManifest(dir).manifest().latestBlockHeight() == 0,
+            "Cold domain page failure was mistaken for a protocol rejection: " + result.reason());
+    checkBlocked(f, dir);
+    const auto recovered = Alarm::reconcile(dir, f.genesis, report.alarmId);
+    require(recovered.reconciled && f.load(dir).blockchain().tipHash() == valid.block().hash(),
+            "Could not recover certified block after cold page failure: " + recovered.reason);
+  }
+}
+
 std::string stop;
 
 void executionFailures() {
@@ -389,6 +437,7 @@ int main() {
 #endif
     rejection();
     localStorageFailure();
+    coldPageFailure();
     executionFailures();
     crashRecovery();
     return 0;

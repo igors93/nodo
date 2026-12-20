@@ -200,8 +200,10 @@ encodes the monetary ledger as kind 325. Its genesis allocation bytes
 precede a counted sequence of events. Each event stores its type, block
 height and length-prefixed payload. The decoder replays signed transactions,
 reward evidence, deposit decisions and effective slashes in order and
-checks the exact encoding. The domain digest uses `STATE-DOMAIN/coin_lots`.
-The indexes of spendable and consumed lots are derived from those bytes.
+checks the exact encoding. From `nodo/0.18`, the outer state leaf
+commits the [keyed tree summary](../architecture/incremental-state-commitment.md)
+of these events and their derived indexes. Kind 325 remains a bounded
+archive format. A large portable snapshot uses a canonical row stream.
 
 [Historical verification](../../src/node/RuntimeStateLoader.cpp) requires
 a pinned genesis and tip for an intact schema-4 history. It replays

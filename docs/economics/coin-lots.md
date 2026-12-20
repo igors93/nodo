@@ -2,7 +2,7 @@
 
 ## Current runtime
 
-The `nodo/0.17` development profile commits a mandatory `coin_lots`
+The `nodo/0.18` development profile commits a mandatory `coin_lots`
 domain alongside accounts and the other [execution domains](../protocol/transactions-and-state.md#state-transition).
 [MonetaryLots](../../src/node/MonetaryLots.cpp) starts from the genesis
 allocation and records signed user transactions, epoch reward evidence,
@@ -95,8 +95,10 @@ those leaves. Execution also checks the original allocations and issuance
 against the pinned genesis. These codecs and policies are separate from
 the development event log.
 
-[Roadmap 3.19](../roadmap.md) covers the growing cost of retaining and
-committing the event history. Item 6.3 covers historical liability and jail
+[Keyed rows](../architecture/incremental-state-commitment.md) retain event
+frames, signed orders, live balances and spent IDs. A new transaction
+updates only changed paths. The 0.17 object remains available for small
+archives and the [pinned projection](../development/commitment-migration.md). Item 6.3 covers historical liability and jail
 expiry, 6.10 covers independent checks of effective slashes against every
 receipt and lot, and 7.7 covers treasury destination policy and end-to-end
 spending tests.

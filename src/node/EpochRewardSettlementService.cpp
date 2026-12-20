@@ -1,5 +1,6 @@
 #include "node/EpochRewardSettlementService.hpp"
 
+#include "core/DomainPageError.hpp"
 #include "economics/EpochEmissionPolicy.hpp"
 #include "economics/EpochRewardLedgerBuilder.hpp"
 #include "economics/ProtectionEpoch.hpp"
@@ -290,6 +291,8 @@ bool EpochRewardSettlementService::candidateRecordsMatch(
         }
         rejectionReason.clear();
         return true;
+    } catch (const core::DomainPageError&) {
+        throw;
     } catch (const std::exception& error) {
         rejectionReason = error.what();
         return false;
