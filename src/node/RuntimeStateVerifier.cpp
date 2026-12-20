@@ -3,6 +3,7 @@
 #include "core/StateRootCalculator.hpp"
 #include "node/AuthenticatedReplayBase.hpp"
 #include "node/ProtocolStateTransition.hpp"
+#include "node/StakeBacking.hpp"
 #include "storage/PersistentChainStore.hpp"
 
 #include <cstdint>
@@ -296,15 +297,16 @@ std::optional<crypto::Hash256> RuntimeStateVerifier::calculateLatestStateRoot(
 
     const config::GenesisConfig& genesisConfig = runtime.config().genesisConfig();
     const auto& chain = runtime.blockchain();
-    const auto committed = chain.tipStateRoot();
-    if (!committed && chain.tipHeight() == 0) {
-        return ProtocolStateTransition::initialReplayState(genesisConfig).stateRoot;
-    }
+    const auto committed = chain.tipHeight() == 0
+        ? ProtocolStateTransition::initialReplayState(genesisConfig).stateRoot
+        : chain.tipStateRoot();
+    if (!committed) return std::nullopt;
 
     ProtocolReplayState tip = ProtocolStateTransition::replayStateFromRuntime(
         runtime,
         minimumFeeRawUnits(genesisConfig)
     );
+    StakeBacking::verify(tip.accounts, tip.execution, chain.tipHeight(), &genesisConfig);
     const core::StateDomains& domains = encodeChangedDomains(tip.execution);
     const std::optional<crypto::Hash256> computedRoot =
         core::StateRootCalculator::calculateProtocolStateRoot(
@@ -315,7 +317,7 @@ std::optional<crypto::Hash256> RuntimeStateVerifier::calculateLatestStateRoot(
         return std::nullopt;
     }
 
-    if (committed && *committed != *computedRoot) {
+    if (*committed != *computedRoot) {
         throw std::logic_error(
             "Authenticated tip state root differs from latest block header stateRoot."
         );

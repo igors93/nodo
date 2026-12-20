@@ -9,6 +9,7 @@
 #include "node/ProtocolStateTransition.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -19,13 +20,9 @@ namespace nodo::node {
  * FastSyncSnapshot is the portable, canonical snapshot payload used by Nodo's
  * fast-sync pipeline.
  *
- * It intentionally stores a full account-state boundary plus protocol-domain
- * commitment roots.  The account state is materialized because it is required
- * for transaction admission and post-snapshot block execution; every protocol
- * domain is represented by the exact domain digest that participates in the
- * protocol state root.  A future domain-specific hydrator can add structured
- * domain payloads without changing the trust model: the verifier already binds
- * the snapshot to chain id, genesis id, finalized block hash and state root.
+ * The snapshot carries the complete canonical domain payloads, including
+ * the monetary lot registry. The domain digest binds those payloads to the
+ * snapshot. The finalized state root also commits the account projection.
  */
 class FastSyncSnapshot {
 public:
@@ -63,7 +60,10 @@ public:
   // and domain payloads, strictly decodes every domain and checks the domain
   // digest. A snapshot that pairs a genuine (blockHash, stateRoot) with
   // fabricated balances or domains fails here. Never throws.
-  bool verifiesProtocolStateRoot() const;
+  bool verifiesProtocolStateRoot(const config::GenesisConfig *genesis = nullptr) const;
+  // Reuse the verified ledger on restore instead of decoding a second copy.
+  std::optional<ProtocolExecutionState>
+  verifiedExecutionState(const config::GenesisConfig *genesis = nullptr) const;
 
   // H("SNAPSHOT", encode()).
   crypto::Hash256 digest() const;

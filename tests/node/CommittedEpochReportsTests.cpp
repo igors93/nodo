@@ -169,7 +169,7 @@ void testCheckpointSuffix() {
       genesis.networkParameters().chainId(), genesis.initialSupply());
   economics::EpochMonetaryReport money;
   const auto supply = FinalizedSupplyAudit::auditAndRebuildReport(
-      policy, loaded.runtime().supplyState(), money);
+      policy, loaded.runtime().supplyState(), loaded.runtime().burnRecords(), money);
   const auto treasury = FinalizedTreasuryAudit::auditArtifacts(
       0, {target.artifact(height + 1), target.artifact(height + 2)});
   require(supply.passed() && treasury.passed() && money.startBlock() == height + 1 &&

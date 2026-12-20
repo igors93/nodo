@@ -62,6 +62,55 @@ bool liveLot(const Codec::CoinLotStateValue &v) {
 }
 } // namespace
 
+void checkReserveLot(const E::State &state, const Digest &id, const Codec::CoinLotStateValue &lot) {
+  E::require((lot.status == 4 || lot.status == 5) && !lot.unlockTime, "TREASURY");
+  if (!lot.createdHeight) return;
+  if (id == lot.originId) {
+    // The pinned genesis and schedule authenticate the issuance ID and
+    // amount when the state is first attached to a history.
+    const auto length = state.parameters.at(0).epochLengthBlocks;
+    E::require(length && lot.createdHeight % length == 0, "SUPPLY");
+    return;
+  }
+  auto seed = E::bytes(lot.originId);
+  seed.resize(36);
+  const auto *payment = state.lots.get(E::digest("TREASURY-LOT", seed));
+  seed.back() = 1;
+  E::require(payment && payment->createdHeight == lot.createdHeight &&
+             id == E::digest("TREASURY-LOT", seed) && state.spends.contains(lot.originId),
+             "SPEND");
+}
+
+void checkDeposit(const E::State &state, const Digest &id, const Codec::ProposalStateValue &p) {
+  auto seed = E::bytes(id);
+  seed.resize(36);
+  const auto *lot = state.lots.get(p.depositLotId);
+  const auto &params = state.parameters.at(0);
+  E::require(lot && E::digest("LOT", seed) == p.depositLotId && lot->originId == id &&
+             lot->amount >= params.minProposalDeposit && state.accounts.contains(lot->owner) &&
+             !lot->unlockTime && lot->createdHeight && params.epochLengthBlocks &&
+             (lot->createdHeight - 1) / params.epochLengthBlocks + 1 == p.openEpoch,
+             "DEPOSIT");
+  // Only an approved deposit can become spendable. A subsequent spend
+  // leaves the same identifier and original amount as a tombstone.
+  if (p.decision == 1) E::require(lot->status == 7, "DEPOSIT");
+  else if (p.decision == 3) E::require(lot->status == 6, "DEPOSIT");
+  else E::require(lot->status == 1 || lot->status == 5, "DEPOSIT");
+}
+
+void checkPayment(const E::State &state, const Digest &id,
+                  const Codec::TreasuryExecutionStateValue &s) {
+  auto seed = E::bytes(id);
+  seed.resize(36);
+  const auto *lot = state.lots.get(E::digest("TREASURY-LOT", seed));
+  const auto length = state.parameters.at(0).epochLengthBlocks;
+  E::require(lot && lot->originId == id && lot->owner == s.recipient &&
+             lot->owner != treasuryOwner() && state.accounts.contains(lot->owner) &&
+             s.amount && lot->amount == s.amount && (lot->status == 1 || lot->status == 5) &&
+             !lot->unlockTime && lot->createdHeight && length &&
+             (lot->createdHeight - 1) / length == s.executionEpoch, "SPEND");
+}
+
 void StakeBurnWindow::include(const Codec::EvidenceStateValue &proof,
                               std::uint64_t epochLength) {
   E::require(proof.inclusionHeight && epochLength, "BACKING");
@@ -163,6 +212,14 @@ void V1ExecutionIndex::update(const E::Tables &before, const E::State &after) {
     E::require(liveLot(*prior) && prior->amount == lot.amount &&
                prior->owner == lot.owner && prior->originId == lot.originId &&
                prior->createdHeight == lot.createdHeight, "LOT");
+    // Whole-lot transitions leave provenance intact. Only release sets
+    // a new deadline. Splits consume the original and use fresh IDs.
+    const bool release = prior->status == 2 && lot.status == 3;
+    const bool debit = prior->status != 7 && lot.status == 5;
+    const bool slash = (prior->status == 2 || prior->status == 3) && lot.status == 6;
+    const bool decision = prior->status == 7 && (lot.status == 1 || lot.status == 6);
+    E::require(release || ((debit || slash || decision) && prior->unlockTime == lot.unlockTime),
+               "LOT");
     live = subtract(live, prior->amount);
     if (prior->status == 4) {
       E::require(treasury.erase(id), "TREASURY");
@@ -173,8 +230,17 @@ void V1ExecutionIndex::update(const E::Tables &before, const E::State &after) {
       owners.insert(owner);
     }
   });
-  changes(before.lots, after.lots, [&](const auto &id, const auto *, const auto &lot) {
+  changes(before.lots, after.lots, [&](const auto &id, const auto *prior, const auto &lot) {
     E::require(lot.amount && lot.status >= 1 && lot.status <= 7, "LOT");
+    if (!prior) {
+      // Only an initial rebuild may encounter tombstones or height zero.
+      E::require(before.lots.empty() || (lot.createdHeight && liveLot(lot)), "LOT");
+      if (lot.owner == treasuryOwner()) {
+        checkReserveLot(after, id, lot);
+        if (!lot.createdHeight) initialReserve = E::add(initialReserve, lot.amount);
+        else if (lot.originId == id) issued = E::add(issued, lot.amount);
+      }
+    }
     linked.insert(id);
     if (!liveLot(lot)) return;
     E::require((lot.status == 4 ? lot.owner == treasuryOwner() : after.accounts.contains(lot.owner)) &&
@@ -189,7 +255,11 @@ void V1ExecutionIndex::update(const E::Tables &before, const E::State &after) {
       owners.insert(lot.owner);
     }
   });
-  changes(before.accounts, after.accounts, [&](const auto &id, const auto *, const auto &a) {
+  changes(before.accounts, after.accounts, [&](const auto &id, const auto *prior, const auto &a) {
+    if (prior) {
+      E::require((prior->key == Digest{} || prior->key == a.key) &&
+                 prior->nonce <= a.nonce && a.nonce - prior->nonce <= 1, "BALANCE");
+    }
     E::require(id != treasuryOwner() && (a.key == Digest{} ? !a.nonce :
                Codec::deriveAccountId(a.key) == id), "BALANCE");
     owners.insert(id);
@@ -258,11 +328,8 @@ void V1ExecutionIndex::update(const E::Tables &before, const E::State &after) {
   }
   changes(before.proposals, after.proposals, [&](const auto &id, const auto *prior,
                                                  const auto &p) {
+    checkDeposit(after, id, p);
     if (!prior) {
-      auto seed = E::bytes(id);
-      seed.resize(36);
-      E::require(after.lots.at(p.depositLotId).originId == id &&
-                 E::digest("LOT", seed) == p.depositLotId, "DEPOSIT");
       for (const auto epoch : {p.closeEpoch, p.expiryEpoch}) {
         Ids due;
         if (const auto *current = events.get(epoch)) due = *current;
@@ -309,7 +376,11 @@ void V1ExecutionIndex::update(const E::Tables &before, const E::State &after) {
                proposal.actionBytes == key &&
                E::add(proposal.closeEpoch, initial.treasuryTimelockEpochs) <= s.executionEpoch &&
                s.executionEpoch < proposal.expiryEpoch, "SPEND");
-    spent.insert_or_assign(s.executionEpoch, E::add(amountAt(spent, s.executionEpoch), s.amount));
+    checkPayment(after, id, s);
+    disbursed = E::add(disbursed, s.amount);
+    const auto epochSpend = E::add(amountAt(spent, s.executionEpoch), s.amount);
+    E::require(epochSpend <= after.parametersAt(s.executionEpoch).maxTreasurySpendPerEpoch, "SPEND");
+    spent.insert_or_assign(s.executionEpoch, epochSpend);
   });
   changes(before.evidence, after.evidence, [&](const auto &, const auto *prior, const auto &p) {
     E::require(!prior, "DUPLICATE");
@@ -328,7 +399,8 @@ void V1ExecutionIndex::update(const E::Tables &before, const E::State &after) {
     if (upgrade.status == 1) pendingUpgrade = height;
   });
   const auto &s = after.supply;
-  E::require(s.genesis && s.slashedBurned == slashed &&
+  E::require(E::add(treasuryBalance, disbursed) == E::add(initialReserve, s.minted), "TREASURY");
+  E::require(s.genesis && s.minted == issued && s.slashedBurned == slashed &&
              E::add(E::add(live, slashed), s.burned) == E::add(s.genesis, s.minted), "SUPPLY");
 }
 

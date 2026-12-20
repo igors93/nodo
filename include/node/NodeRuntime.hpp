@@ -14,6 +14,7 @@
 #include "node/GovernanceExecutor.hpp"
 #include "node/RuntimeSupplyState.hpp"
 #include "node/StakingRegistry.hpp"
+#include "node/MonetaryLots.hpp"
 #include "economics/BurnHistory.hpp"
 #include "p2p/LocalNodeSync.hpp"
 #include "p2p/PeerMessage.hpp"
@@ -190,6 +191,8 @@ public:
   consensus::ValidatorPenaltyLedger &mutableValidatorPenaltyLedger();
   const StakingRegistry &stakingRegistry() const;
   StakingRegistry &mutableStakingRegistry();
+  const MonetaryLots &monetaryLots() const;
+  MonetaryLots &mutableMonetaryLots();
   const economics::BurnHistory &burnRecords() const;
   economics::BurnHistory &mutableBurnRecords();
 
@@ -226,6 +229,7 @@ public:
       core::ValidatorRegistry validatorRegistry,
       consensus::ValidatorPenaltyLedger penaltyLedger,
       StakingRegistry stakingRegistry,
+      MonetaryLots lots,
       GovernanceExecutor governanceExecutor,
       economics::BurnHistory burns,
       std::shared_ptr<const EncodedProtocolState> encodedState,
@@ -305,6 +309,7 @@ private:
   GovernanceExecutor m_governanceExecutor;
   consensus::ValidatorPenaltyLedger m_validatorPenaltyLedger;
   StakingRegistry m_stakingRegistry;
+  MonetaryLots m_lots;
   economics::BurnHistory m_burns;
   std::shared_ptr<const EncodedProtocolState> m_encodedState;
 

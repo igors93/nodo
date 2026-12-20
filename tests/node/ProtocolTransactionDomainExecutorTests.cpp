@@ -1,11 +1,13 @@
-#include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "config/NetworkParameters.hpp"
 #include "core/TransactionExecutionRouter.hpp"
 #include "core/TransactionPayload.hpp"
 #include "crypto/AddressDerivation.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
+#include "crypto/Ed25519SignatureProvider.hpp"
 #include "crypto/KeyPair.hpp"
+#include "crypto/Signer.hpp"
+#include "node/ProtocolStateTransition.hpp"
 #include "node/ProtocolTransactionDomainExecutor.hpp"
 #include "node/ValidatorSetSchedule.hpp"
 
@@ -20,7 +22,18 @@ namespace {
 
 using namespace nodo;
 constexpr std::int64_t kTimestamp = 1900000000;
-const std::string kOwner = "nodo-owner-account";
+const crypto::Ed25519SignatureProvider kEd;
+const crypto::Signer kSigner(
+    crypto::KeyPair::createDeterministicEd25519KeyPair("router-domain-owner"), kEd);
+const std::string kOwner = kSigner.address();
+const auto kValidator =
+    crypto::KeyPair::createDeterministicBls12381KeyPair("router-domain-validator");
+const config::GenesisConfig kGenesis{
+    config::NetworkParameters::developmentLocal(), kTimestamp,
+    {config::BootstrapValidatorConfig::funded(
+        kValidator, 1, core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS + 2000,
+        "domain-validator-meta", kOwner)},
+    {config::GenesisAccountConfig(kOwner, utils::Amount(10'000'000), 0)}, "router-domain"};
 using nodo::test::require;
 
 struct Fixture {
@@ -29,54 +42,24 @@ struct Fixture {
 };
 
 Fixture fixture() {
-  const crypto::KeyPair validator =
-      crypto::KeyPair::createDeterministicBls12381KeyPair(
-          "router-domain-validator");
-  const std::string address =
-      crypto::AddressDerivation::deriveFromPublicKey(validator.publicKey())
-          .value();
-  core::ValidatorRegistry validators;
-  const core::ValidatorRegistrationRecord record(
-      address, validator, 1, "domain-validator-meta", kTimestamp);
-  require(validators
-              .registerPendingValidator(
-                  record,
-                  core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS,
-                  kOwner)
-              .accepted(),
-          "validator fixture registration failed");
-  require(validators.activateValidator(address, 1, kTimestamp + 1).success(),
-          "validator fixture activation failed");
-
-  node::StakingRegistry staking;
-  staking.deposit(
-      kOwner, address,
-      utils::Amount::fromRawUnits(
-          core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS + 2000),
-      1, false);
-  staking.activatePending(node::ValidatorSetSchedule::activationHeight(1));
-
-  return {node::ProtocolExecutionState{node::GovernanceExecutor(),
-                                       validators,
-                                       consensus::ValidatorPenaltyLedger(),
-                                       staking,
-                                       utils::Amount::fromRawUnits(100'000'000),
-                                       {}},
-          address};
+  return {node::ProtocolStateTransition::initialExecutionState(kGenesis),
+          kValidator.address().value()};
 }
 
 core::AccountStateView accounts() {
-  core::AccountStateView view;
-  require(view.putAccount(core::AccountState(
-              kOwner, utils::Amount::fromRawUnits(10'000'000), 0)),
-          "owner account fixture failed");
-  return view;
+  return node::ProtocolStateTransition::initialAccountStateView(kGenesis);
+}
+
+core::ValidatorSetHistory selected(const Fixture &base, std::uint64_t height) {
+  core::ValidatorSetHistory history;
+  require(history.recordSet(height, base.state.validators), "Cannot freeze the selected set.");
+  return history;
 }
 
 core::Transaction tx(core::TransactionType type, const std::string &target,
                      std::int64_t amount, std::uint64_t nonce,
                      std::string data = {}) {
-  return data.empty()
+  auto transaction = data.empty()
              ? core::Transaction(
                    type, kOwner, target, utils::Amount::fromRawUnits(amount),
                    utils::Amount::fromRawUnits(10), nonce, kTimestamp + nonce)
@@ -84,6 +67,8 @@ core::Transaction tx(core::TransactionType type, const std::string &target,
                                  utils::Amount::fromRawUnits(amount),
                                  utils::Amount::fromRawUnits(10), nonce,
                                  kTimestamp + nonce, std::move(data));
+  transaction.withChainId(kGenesis.networkParameters().chainId());
+  return kSigner.signTransaction(transaction);
 }
 
 core::TransactionExecutionResult
@@ -94,15 +79,14 @@ execute(const core::Transaction &transaction,
       transaction,
       core::TransactionExecutionContext(
           current, height, kTimestamp + static_cast<std::int64_t>(height), true,
-          false, true, "", nullptr, &executor));
+          false, true, "", &executor));
 }
 
 void testCanonicalDomainHandlersAndDeterministicReplay() {
   const Fixture base = fixture();
   auto run = [&](std::shared_ptr<node::ProtocolExecutionState> tracker) {
     auto factory = node::makeProtocolDomainExecutorFactory(
-        base.state, core::ValidatorSetHistory(),
-        config::NetworkParameters::developmentLocal(), nodo::test::testHash("genesis"), tracker);
+        base.state, selected(base, 200), kGenesis.networkParameters(), kGenesis.deterministicId(), tracker);
     auto executor = factory();
     core::AccountStateView view = accounts();
 
@@ -112,7 +96,7 @@ void testCanonicalDomainHandlersAndDeterministicReplay() {
            2),
         tx(core::TransactionType::STAKE_TOP_UP, base.validatorAddress, 1000, 3),
         tx(core::TransactionType::STAKE_UNLOCK, base.validatorAddress, 500, 4),
-        tx(core::TransactionType::GOVERNANCE_PROPOSE, "nodo_governance", 0, 5,
+        tx(core::TransactionType::GOVERNANCE_PROPOSE, "nodo_governance", 1, 5,
            core::GovernanceProposalPayload::parameterChange(
                nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 250, 201, 0, 1)
                .encode())};
@@ -120,12 +104,7 @@ void testCanonicalDomainHandlersAndDeterministicReplay() {
     std::string proposalId;
     std::vector<nodo::crypto::Hash256> receiptHashes;
     for (const auto &transaction : transactions) {
-      const std::uint64_t executionHeight =
-          transaction.type() == core::TransactionType::STAKE_UNLOCK
-              ? 100
-              : (transaction.nonce() >= 5 ? 200 : 100);
-      const auto result =
-          execute(transaction, view, *executor, executionHeight);
+      const auto result = execute(transaction, view, *executor, 200);
       require(result.success(),
               "protocol handler rejected valid transaction: " +
                   result.reason());
@@ -159,6 +138,7 @@ void testCanonicalDomainHandlersAndDeterministicReplay() {
                 tracker->burns.empty() && tracker->governance.encode() == base.state.governance.encode(),
             "A block preview published its effects before acceptance");
     executor->publish();
+    tracker->lots.verify(view, *tracker, 200, &kGenesis);
     const utils::Amount expectedSupply = base.state.supply - utils::Amount(160);
     require(tracker->supply == expectedSupply,
             "voluntary and fee burns must reduce canonical supply");
@@ -173,7 +153,7 @@ void testCanonicalDomainHandlersAndDeterministicReplay() {
                 node::GovernanceParameterTarget::MINIMUM_FEE_RAW) == "250",
         "governance change must apply only after the authorized weighted vote");
     return std::make_pair(view.serialize(),
-                          tracker->governance.encode() +
+                          tracker->lots.encode() + tracker->governance.encode() +
                               tracker->staking.encode() +
                               tracker->validators.encode() +
                               std::to_string(tracker->supply.rawUnits()) +
@@ -193,18 +173,20 @@ void testCanonicalDomainHandlersAndDeterministicReplay() {
 void testWithdrawalCannotDrainStillSlashableVotingWeight() {
   Fixture base = fixture();
   constexpr std::uint64_t extraStake = 2000;
-  const std::uint64_t votingWeight =
-      core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS + extraStake;
-  require(base.state.validators
-              .updateStake(base.validatorAddress, votingWeight, kTimestamp + 1)
-              .success(),
-          "Historical voting weight fixture must be valid.");
-  const std::uint64_t unlockHeight =
-      node::ValidatorSetSchedule::activationHeight(1) + 1;
-  const std::int64_t unlockTime = kTimestamp + 100;
-  base.state.staking.requestUnlock(
-      kOwner, base.validatorAddress,
-      utils::Amount::fromRawUnits(extraStake), unlockHeight, unlockTime);
+  const std::uint64_t unlockHeight = node::ValidatorSetSchedule::activationHeight(1) + 1;
+  const std::int64_t unlockTime = kTimestamp + static_cast<std::int64_t>(unlockHeight);
+  const auto frozen = base.state.validators;
+  auto tracker = std::make_shared<node::ProtocolExecutionState>(base.state);
+  auto pending = node::makeProtocolDomainExecutorFactory(
+      base.state, selected(base, unlockHeight), kGenesis.networkParameters(),
+      kGenesis.deterministicId(), tracker)();
+  const auto unlock = tx(core::TransactionType::STAKE_UNLOCK, base.validatorAddress, extraStake, 1);
+  const auto result = execute(unlock, accounts(), *pending, unlockHeight);
+  require(result.success(), result.reason());
+  const auto settled = pending->finalizeBlock(result.accounts(), unlock.fee(), {}, unlockHeight, unlockTime);
+  require(settled.applied(), settled.reason());
+  pending->publish();
+  base.state = *tracker;
   const std::uint64_t matureHeight =
       unlockHeight + node::StakingRegistry::UNBONDING_DELAY_BLOCKS;
   const std::int64_t matureTime =
@@ -219,22 +201,22 @@ void testWithdrawalCannotDrainStillSlashableVotingWeight() {
   core::ValidatorSetHistory history;
   const std::uint64_t first =
       matureHeight - node::AccountabilityWindow::kEvidenceMaxAgeBlocks;
-  require(history.recordSet(first, base.state.validators),
+  require(history.recordSet(first, frozen),
           "Historical selected set must begin at the evidence horizon.");
   for (std::uint64_t height = first + 1; height <= matureHeight; ++height)
     require(history.recordSet(height, history.setAt(height - 1)),
             "Historical selected set must cover the evidence horizon.");
 
   auto factory = node::makeProtocolDomainExecutorFactory(
-      base.state, history, config::NetworkParameters::developmentLocal(),
-      nodo::test::testHash("genesis"), nullptr);
+      base.state, history, kGenesis.networkParameters(), kGenesis.deterministicId(), tracker);
   auto executor = factory();
-  const auto result = executor->applyStakeWithdraw(
-      tx(core::TransactionType::STAKE_WITHDRAW, base.validatorAddress,
-         extraStake, 1),
-      accounts(), matureHeight, matureTime);
-  require(!result.applied() &&
-              result.reason().find("slashable votes") != std::string::npos,
+  const auto withdraw = tx(core::TransactionType::STAKE_WITHDRAW, base.validatorAddress, extraStake, 2);
+  const auto rejected = core::TransactionExecutionRouter::execute(
+      withdraw, core::TransactionExecutionContext(settled.accounts(), matureHeight, matureTime,
+                                                 true, false, true, "", executor.get()));
+  executor->publish();
+  require(!rejected.success() && rejected.reason().find("slashable votes") != std::string::npos &&
+              tracker->lots.encode() == base.state.lots.encode(),
           "Cooldown alone must never release collateral for live vote evidence.");
 }
 
@@ -242,8 +224,7 @@ void testValidatorRegistrationExitAndUnjail() {
   Fixture base = fixture();
   auto tracker = std::make_shared<node::ProtocolExecutionState>(base.state);
   auto factory = node::makeProtocolDomainExecutorFactory(
-      base.state, core::ValidatorSetHistory(),
-      config::NetworkParameters::developmentLocal(), nodo::test::testHash("genesis"), tracker);
+      base.state, selected(base, 100), kGenesis.networkParameters(), kGenesis.deterministicId(), tracker);
   auto executor = factory();
   core::AccountStateView view = accounts();
 
@@ -288,14 +269,11 @@ void testValidatorRegistrationExitAndUnjail() {
               .jailValidator(jailed.validatorAddress, 1, kTimestamp + 2)
               .success(),
           "jailed fixture registry update failed");
-  auto stake = jailed.state.staking.accountOrDefault(jailed.validatorAddress);
-  stake.jail();
-  jailed.state.staking.setAccount(jailed.validatorAddress, stake);
+  jailed.state.staking.applyPenaltyState(jailed.validatorAddress, {}, true, false, 1);
   auto jailedTracker =
       std::make_shared<node::ProtocolExecutionState>(jailed.state);
   auto jailedFactory = node::makeProtocolDomainExecutorFactory(
-      jailed.state, core::ValidatorSetHistory(),
-      config::NetworkParameters::developmentLocal(), nodo::test::testHash("genesis"), jailedTracker);
+      jailed.state, selected(base, 100), kGenesis.networkParameters(), kGenesis.deterministicId(), jailedTracker);
   auto jailedExecutor = jailedFactory();
   const auto unjailed =
       execute(tx(core::TransactionType::VALIDATOR_UNJAIL_REQUEST,

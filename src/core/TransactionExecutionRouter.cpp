@@ -1,6 +1,5 @@
 #include "core/TransactionExecutionRouter.hpp"
 
-#include "core/CoinLotTransactionValidator.hpp"
 #include "core/StateRootCalculator.hpp"
 #include "core/TransactionTypePolicy.hpp"
 #include "crypto/Hash256.hpp"
@@ -18,10 +17,8 @@ dispatchDomain(const Transaction &tx, const AccountStateView &accounts,
                const TransactionExecutionContext &context,
                TransactionHandler handler) {
   TransactionDomainExecutor *domain = context.domainExecutor();
-  if (handler == TransactionHandler::TRANSFER) {
-    return TransactionDomainExecutionResult::accepted(
-        accounts, domain == nullptr ? StateDomains{} : domain->domains());
-  }
+  if (handler == TransactionHandler::TRANSFER && domain)
+    return domain->applyTransfer(tx, accounts, context.blockHeight());
   if (domain == nullptr) {
     return context.requireDomainExecutor()
                ? TransactionDomainExecutionResult::rejected(
@@ -170,16 +167,9 @@ TransactionExecutionResult TransactionExecutionRouter::execute(
       touched.insert(context.feeRecipientAddress());
     }
 
-    std::optional<CoinLotRegistry> candidate;
+    auto *executor = context.domainExecutor();
+    const bool funded = executor && executor->hasMonetaryLedger();
     ExecutedLots lots{transaction.inputCoinLotIds().size(), 0};
-    if (policy.handler == TransactionHandler::TRANSFER &&
-        context.coinLots() != nullptr) {
-      candidate.emplace(*context.coinLots());
-      const auto plan = CoinLotTransactionValidator::applyTransfer(
-          *candidate, transaction, context.blockHeight());
-      lots = {plan.inputLotIds().size(), plan.outputLots().size()};
-    }
-
     const auto domain =
         dispatchDomain(transaction, accounts, context, policy.handler);
     if (!domain.applied()) {
@@ -190,12 +180,12 @@ TransactionExecutionResult TransactionExecutionRouter::execute(
     accounts = domain.accounts();
     std::vector<std::string> domains = policy.touchedDomains;
     StateDomains commitmentDomains = domain.domains();
-    if (context.coinLots() != nullptr) {
-      const auto& registry = candidate ? *candidate : *context.coinLots();
-      commitmentDomains.set("coin_lots", registry.digest().toBytes());
-      if (policy.handler == TransactionHandler::TRANSFER) {
-        domains.push_back("coin_lots");
-      }
+    if (funded) {
+      if (!commitmentDomains.entries().contains("coin_lots"))
+        throw std::invalid_argument("Missing coin_lots commitment after transaction.");
+      domains.push_back("coin_lots");
+      lots = {transaction.hasExplicitInputCoinLotIds() ? transaction.inputCoinLotIds().size()
+                                                       : TransactionTypePolicyRegistry::automaticInputs, 2};
     }
     std::sort(domains.begin(), domains.end());
     domains.erase(std::unique(domains.begin(), domains.end()), domains.end());
@@ -216,7 +206,6 @@ TransactionExecutionResult TransactionExecutionRouter::execute(
         std::move(accounts), receipt,
         std::vector<std::string>(touched.begin(), touched.end()),
         std::move(domains), lots);
-    if (candidate) *context.coinLots() = std::move(*candidate);
     return result;
   } catch (const std::exception &error) {
     return TransactionExecutionResult::rejected(

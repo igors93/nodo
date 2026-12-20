@@ -143,22 +143,26 @@ bool FastSyncSnapshot::isValid() const {
   }
 }
 
-bool FastSyncSnapshot::verifiesProtocolStateRoot() const {
-  if (!isValid() || m_protocolDomains.empty()) {
-    return false;
-  }
+bool FastSyncSnapshot::verifiesProtocolStateRoot(const config::GenesisConfig *genesis) const {
+  return verifiedExecutionState(genesis).has_value();
+}
+
+std::optional<ProtocolExecutionState>
+FastSyncSnapshot::verifiedExecutionState(const config::GenesisConfig *genesis) const {
   try {
-    if (digestProtocolDomains(m_protocolDomains) != m_protocolDomainDigest) {
-      return false;
-    }
-    // Strict decode rejects malformed, non-round-tripping or inconsistent
-    // domains (for example validator_weights not matching validators).
-    const auto execution = ProtocolDomainCodec::decodeState(m_protocolDomains);
-    StakeBacking::verify(accountStateView(), execution, m_blockHeight);
-    return core::StateRootCalculator::calculateProtocolStateRoot(
-               accountStateView(), m_protocolDomains) == m_stateRoot;
+    if (!isValid() || m_protocolDomains.empty() ||
+        digestProtocolDomains(m_protocolDomains) != m_protocolDomainDigest ||
+        (genesis && genesis->deterministicId() != m_genesisConfigId))
+      return std::nullopt;
+    const auto accounts = accountStateView();
+    if (core::StateRootCalculator::calculateProtocolStateRoot(accounts, m_protocolDomains) !=
+        m_stateRoot)
+      return std::nullopt;
+    auto execution = ProtocolDomainCodec::decodeState(m_protocolDomains);
+    StakeBacking::verify(accounts, execution, m_blockHeight, genesis);
+    return execution;
   } catch (...) {
-    return false;
+    return std::nullopt;
   }
 }
 
@@ -265,6 +269,9 @@ FastSyncSnapshot FastSyncSnapshot::fromReplayState(
 
   StakeBacking::verify(replayState.accounts, replayState.execution, blockHeight, &genesisConfig);
   auto domains = protocolExecutionDomains(replayState.execution);
+  if (core::StateRootCalculator::calculateProtocolStateRoot(replayState.accounts, domains) !=
+      replayState.stateRoot)
+    throw std::invalid_argument("Snapshot domains differ from the finalized protocol state.");
   const crypto::Hash256 protocolDigest = digestProtocolDomains(domains);
 
   return FastSyncSnapshot(

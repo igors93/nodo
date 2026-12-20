@@ -137,7 +137,7 @@ ChainAuditResult auditImpl(const RuntimeStateLoadResult &load,
     // Check the persisted deltas and rebuild the report in the same pass.
     economics::EpochMonetaryReport rebuiltReport;
     const FinalizedSupplyAuditResult supplyAudit =
-        FinalizedSupplyAudit::auditAndRebuildReport(policy, supplyState,
+        FinalizedSupplyAudit::auditAndRebuildReport(policy, supplyState, runtime.burnRecords(),
                                                     rebuiltReport);
 
     if (!supplyAudit.passed()) {

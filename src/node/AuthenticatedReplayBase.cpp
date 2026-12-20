@@ -204,7 +204,7 @@ NodeRuntime AuthenticatedReplayBase::start(const NodeRuntimeConfig &config) cons
       config, std::move(chain), std::move(finality), m_state.validatorSetHistory,
       std::move(roots), RuntimeSupplyState(execution.supply, fields.height),
       m_state.accounts, execution.validators, execution.penaltyLedger,
-      execution.staking, execution.governance, execution.burns,
+      execution.staking, execution.lots, execution.governance, execution.burns,
       execution.encoded, nullptr, {});
   if (!runtime.isValid()) {
     throw std::runtime_error("Invalid runtime derived from verified checkpoint.");

@@ -25,29 +25,38 @@ The latter handles stake and validator operations, governance, fee and
 epoch settlement, burn records and slashing.
 
 The [protocol domain codec](../../src/node/ProtocolDomainCodec.cpp)
-supplies `burns`, `governance`, `slashing`, `staking`, `supply`,
+supplies `burns`, `coin_lots`, `governance`, `slashing`, `staking`, `supply`,
 `validators` and `validator_weights`. The account view is committed
 separately within the combined state root. Treasury balances are accounts.
 Governance execution and reward records also contribute to replay.
 
 ## Balance origin
 
-Canonical execution uses liquid account balances and nonces. The
-`staking` domain commits each locked lot from [genesis](../spec/adr-0016-runtime-binary-profile.md#locked-genesis-allocations)
-or a subsequent staking operation. The optional
-[transfer preview](../economics/coin-lots.md) adds a separate `coin_lots`
-commitment. Mandatory lot tracking for every liquid movement remains
-open in [roadmap 3.18](../roadmap.md).
+Every current transaction must pass the [monetary ledger](../economics/coin-lots.md)
+check. A transfer may sign a strictly ordered list of up to 128 lot IDs.
+The sender must own all named inputs and they must cover the entire debit.
+For debits without named inputs, execution takes up to eight available
+lots in descending amount order, then ascending ID order. A spent,
+unauthorized or missing input rejects the operation.
+
+The executor checks the derived owner balances and nonces after each
+transaction and includes unsettled fees until the block closes. Settlement
+reconciles burns, reward lots, proposal deposits, stake and treasury
+payments with the finalized supply. A failed operation rolls back the
+tentative state. [Protocol V1](../spec/state-transitions-v1.md) uses
+explicit inputs and a separate binary state tree.
 
 ## Receipts
 
 Successful execution produces ordered transaction receipts and a receipt
-root. Candidate validation errors return rejection results. A submitted
+root. The current development receipt includes `coin_lots` in its sorted
+list of affected domains and commits the post-transaction state root. Candidate validation errors return rejection results. A submitted
 transaction need not receive an on-chain receipt if it never executes.
 
 ## State-root rule
 
 In protocol-commitment mode a non-genesis block must match both state and
 receipt roots recomputed by execution. Reload checks the rebuilt tip against
-the manifest. Historical fee selection can still differ between live and
-replay paths after a [governance change](../governance/governance-overview.md).
+the manifest. The [historical reader](../architecture/storage-and-reload.md#storage-schema)
+preserves its original fee rules and seven domains. A missing `coin_lots`
+domain invalidates a current tip or snapshot.

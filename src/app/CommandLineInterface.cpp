@@ -281,10 +281,8 @@ CommandLineResult submitSignedTransactionToPersistentMempool(
 
   const node::TransactionAdmissionResult admission =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(
-          signedTransaction, key.metadata(), networkParameters, accountState,
-          load.runtime().mempool(), cryptoContext.policy(),
-          crypto::SecurityContext::USER_TRANSACTION, provider,
-          load.runtime().effectiveMinimumFeeRawUnits(), &admissionContext);
+          signedTransaction, key.metadata(), admissionContext, cryptoContext.policy(),
+          crypto::SecurityContext::USER_TRANSACTION, provider);
 
   if (!admission.accepted()) {
     return CommandLineResult::failure(
@@ -296,7 +294,7 @@ CommandLineResult submitSignedTransactionToPersistentMempool(
   const node::PersistentMempoolWriteResult persisted =
       node::PersistentMempoolStore::persistTransaction(
           directoryConfig, signedTransaction, key.metadata().publicKey(),
-          signedTransaction.timestamp() + 1, &admissionContext);
+          signedTransaction.timestamp() + 1, admissionContext);
 
   if (!persisted.success()) {
     return CommandLineResult::failure(CommandLineStatus::COMMAND_FAILED,
@@ -1716,10 +1714,8 @@ CommandLineResult CommandLineInterface::executeSubmitTransaction(
 
   const node::TransactionAdmissionResult admission =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(
-          transaction, key.metadata(), networkParameters, accountState,
-          load.runtime().mempool(), cryptoContext.policy(),
-          crypto::SecurityContext::USER_TRANSACTION, provider,
-          load.runtime().effectiveMinimumFeeRawUnits(), &admissionContext);
+          transaction, key.metadata(), admissionContext, cryptoContext.policy(),
+          crypto::SecurityContext::USER_TRANSACTION, provider);
 
   if (!admission.accepted()) {
     return CommandLineResult::failure(
@@ -1731,7 +1727,7 @@ CommandLineResult CommandLineInterface::executeSubmitTransaction(
   const node::PersistentMempoolWriteResult persisted =
       node::PersistentMempoolStore::persistTransaction(
           directoryConfig, transaction, key.metadata().publicKey(),
-          options.timestamp + 11, &admissionContext);
+          options.timestamp + 11, admissionContext);
 
   if (!persisted.success()) {
     return CommandLineResult::failure(
@@ -2737,10 +2733,8 @@ CommandLineInterface::executeValidatorExit(const CommandLineOptions &options) {
 
   const node::TransactionAdmissionResult admission =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(
-          tx, key.metadata(), networkParameters, accountState,
-          load.runtime().mempool(), cryptoContext.policy(),
-          crypto::SecurityContext::USER_TRANSACTION, provider,
-          load.runtime().effectiveMinimumFeeRawUnits(), &admissionContext);
+          tx, key.metadata(), admissionContext, cryptoContext.policy(),
+          crypto::SecurityContext::USER_TRANSACTION, provider);
   if (!admission.accepted()) {
     return CommandLineResult::failure(
         CommandLineStatus::COMMAND_FAILED,
@@ -2749,7 +2743,7 @@ CommandLineInterface::executeValidatorExit(const CommandLineOptions &options) {
 
   const node::PersistentMempoolWriteResult persisted =
       node::PersistentMempoolStore::persistTransaction(
-          directoryConfig, tx, key.metadata().publicKey(), tx.timestamp() + 1, &admissionContext);
+          directoryConfig, tx, key.metadata().publicKey(), tx.timestamp() + 1, admissionContext);
   if (!persisted.success()) {
     return CommandLineResult::failure(
         CommandLineStatus::COMMAND_FAILED,
@@ -2861,10 +2855,8 @@ CommandLineResult CommandLineInterface::executeValidatorUnjail(
 
   const node::TransactionAdmissionResult admission =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(
-          tx, key.metadata(), networkParameters, accountState,
-          load.runtime().mempool(), cryptoContext.policy(),
-          crypto::SecurityContext::USER_TRANSACTION, provider,
-          load.runtime().effectiveMinimumFeeRawUnits(), &admissionContext);
+          tx, key.metadata(), admissionContext, cryptoContext.policy(),
+          crypto::SecurityContext::USER_TRANSACTION, provider);
   if (!admission.accepted()) {
     return CommandLineResult::failure(
         CommandLineStatus::COMMAND_FAILED,
@@ -2873,7 +2865,7 @@ CommandLineResult CommandLineInterface::executeValidatorUnjail(
 
   const node::PersistentMempoolWriteResult persisted =
       node::PersistentMempoolStore::persistTransaction(
-          directoryConfig, tx, key.metadata().publicKey(), tx.timestamp() + 1, &admissionContext);
+          directoryConfig, tx, key.metadata().publicKey(), tx.timestamp() + 1, admissionContext);
   if (!persisted.success()) {
     return CommandLineResult::failure(
         CommandLineStatus::COMMAND_FAILED,

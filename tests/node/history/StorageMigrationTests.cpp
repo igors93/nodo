@@ -96,7 +96,11 @@ void checkImages(const Files &installed) {
   const auto old = storage::PersistedTipState::decode(installed.at("1.state"));
   const auto next = storage::PersistedTipState::decode(installed.at("2.state"));
   const auto legacy = ProtocolDomainCodec::decodeHistorical(old.protocolDomains);
-  const auto typed = ProtocolDomainCodec::decodeState(next.protocolDomains);
+  const auto typed = ProtocolDomainCodec::decodeHistoricalProjection(next.protocolDomains);
+  bool rejected = false;
+  try { (void)ProtocolDomainCodec::decodeState(next.protocolDomains); }
+  catch (const std::exception &) { rejected = true; }
+  require(rejected, "A projection without a lot ledger became live state.");
   require(old.genesisConfigId == genesis && next.genesisConfigId == genesis &&
               old.blockHash == tip && next.blockHash == tip && old.height == 1 && next.height == 1 &&
               old.stateRoot == historical && next.stateRoot == projected &&
@@ -105,7 +109,7 @@ void checkImages(const Files &installed) {
               !typed.governance.isHistorical() && legacy.staking.isHistorical() &&
               !typed.staking.isHistorical() &&
               ProtocolDomainCodec::encodeState(legacy) == old.protocolDomains &&
-              ProtocolDomainCodec::encodeState(typed) == next.protocolDomains,
+              ProtocolDomainCodec::encodeHistoricalProjection(typed) == next.protocolDomains,
           "Lost original commitments, monetary value or domain encodings");
 }
 

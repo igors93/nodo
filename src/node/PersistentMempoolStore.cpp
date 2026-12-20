@@ -130,7 +130,7 @@ bool validateTransactionForReload(
     const core::AccountStateView& accountStateView,
     const mempool::Mempool& mempool,
     std::int64_t minimumFeeRawUnits,
-    const TransactionAdmissionContext* admissionContext
+    const TransactionAdmissionContext& admissionContext
 ) {
     if (minimumFeeRawUnits < 0) {
         throw std::invalid_argument("Persistent mempool minimum fee is negative.");
@@ -145,12 +145,10 @@ bool validateTransactionForReload(
         throw std::invalid_argument("Persistent transaction policy rejected reload: " + reason);
     }
     const TransactionAdmissionResult runtime =
-        TransactionAdmissionValidator::validateRuntimeState(
+        TransactionAdmissionValidator::checkQueueBalances(
             transaction, accountStateView, mempool
         );
-    const bool authenticatedParent = admissionContext && admissionContext->runtime();
-    if (!runtime.accepted() &&
-        !(authenticatedParent && runtime.status() == TransactionAdmissionStatus::INSUFFICIENT_BALANCE)) {
+    if (!runtime.accepted() && runtime.status() != TransactionAdmissionStatus::INSUFFICIENT_BALANCE) {
         throw std::invalid_argument("Persistent transaction runtime admission failed: " + runtime.reason());
     }
     auto prior = accountStateView.accountOrDefault(transaction.fromAddress()).nonce();
@@ -163,13 +161,7 @@ bool validateTransactionForReload(
         throw std::invalid_argument("Persistent transaction nonce is in the future without its predecessor.");
     }
     if (!runtime.accepted()) return false;
-    if (admissionContext != nullptr &&
-        !TransactionAdmissionPolicy::validateDomain(
-            transaction, *admissionContext, reason)) {
-        if (authenticatedParent) return false;
-        throw std::invalid_argument("Persistent transaction domain admission failed: " + reason);
-    }
-    return true;
+    return TransactionAdmissionPolicy::validateDomain(transaction, admissionContext, reason);
 }
 
 } // namespace
@@ -340,7 +332,7 @@ PersistentMempoolWriteResult PersistentMempoolStore::persistTransaction(
     const core::Transaction& transaction,
     const crypto::PublicKey& publicKey,
     std::int64_t acceptedAt,
-    const TransactionAdmissionContext* admissionContext
+    const TransactionAdmissionContext& admissionContext
 ) {
     if (!directoryConfig.isValid()) {
         return PersistentMempoolWriteResult::rejected(
@@ -371,10 +363,14 @@ PersistentMempoolWriteResult PersistentMempoolStore::persistTransaction(
     const crypto::Ed25519SignatureProvider provider;
     const NodeDataDirectoryReadResult manifest =
         NodeDataDirectory::loadManifest(directoryConfig);
-    if (!manifest.loaded()) {
+    const auto* runtime = admissionContext.runtime();
+    if (!manifest.loaded() || !runtime ||
+        manifest.manifest().genesisConfigId() != runtime->config().genesisConfig().deterministicId() ||
+        manifest.manifest().latestBlockHash() != runtime->blockchain().tipHash() ||
+        manifest.manifest().latestBlockHeight() != runtime->blockchain().tipHeight()) {
         return PersistentMempoolWriteResult::rejected(
             PersistentMempoolWriteStatus::INVALID_CONFIG,
-            "Persistent mempool cannot load the runtime manifest."
+            "Persistent mempool requires the current finalized runtime."
         );
     }
 
@@ -408,17 +404,21 @@ PersistentMempoolWriteResult PersistentMempoolStore::persistTransaction(
         );
 
     try {
-        std::optional<mempool::Mempool> projected;
+        const auto checked = TransactionAdmissionValidator::validateNetworkSubmission(
+            transaction, admissionContext, crypto::CryptoPolicy::developmentPolicy(),
+            crypto::SecurityContext::USER_TRANSACTION, provider);
+        if (!checked.accepted()) {
+            return PersistentMempoolWriteResult::rejected(
+                PersistentMempoolWriteStatus::INVALID_TRANSACTION, checked.reason());
+        }
+        auto projected = admissionContext.mempool();
         std::vector<crypto::Hash256> evicted;
-        if (admissionContext) {
-            projected = admissionContext->mempool();
-            const auto admitted = projected->admitTransaction(
-                transaction, crypto::CryptoPolicy::developmentPolicy(),
-                crypto::SecurityContext::USER_TRANSACTION, acceptedAt);
-            if (!admitted.success()) {
-                return PersistentMempoolWriteResult::rejected(
-                    PersistentMempoolWriteStatus::INVALID_TRANSACTION, admitted.reason());
-            }
+        const auto admitted = projected.admitTransaction(
+            transaction, crypto::CryptoPolicy::developmentPolicy(),
+            crypto::SecurityContext::USER_TRANSACTION, acceptedAt);
+        if (!admitted.success()) {
+            return PersistentMempoolWriteResult::rejected(
+                PersistentMempoolWriteStatus::INVALID_TRANSACTION, admitted.reason());
         }
         std::filesystem::create_directories(
             directoryConfig.mempoolDirectoryPath()
@@ -447,8 +447,8 @@ PersistentMempoolWriteResult PersistentMempoolStore::persistTransaction(
                 );
             }
 
-            if (projected && admissionContext->mempool().contains(existingTransaction->id()) &&
-                !projected->contains(existingTransaction->id())) {
+            if (admissionContext.mempool().contains(existingTransaction->id()) &&
+                !projected.contains(existingTransaction->id())) {
                 evicted.push_back(existingTransaction->id());
                 continue;
             }
@@ -486,7 +486,7 @@ PersistentMempoolWriteResult PersistentMempoolStore::persistTransaction(
             try {
                 // Removing a sender's tail first keeps any interrupted
                 // cleanup reloadable, without a missing predecessor.
-                const auto& prior = admissionContext->mempool();
+                const auto& prior = admissionContext.mempool();
                 std::sort(evicted.begin(), evicted.end(), [&](const auto& a, const auto& b) {
                     return prior.entry(a)->transaction().nonce() >
                            prior.entry(b)->transaction().nonce();
@@ -513,135 +513,46 @@ PersistentMempoolLoadResult PersistentMempoolStore::loadIntoMempool(
     const NodeDataDirectoryConfig& directoryConfig,
     mempool::Mempool& mempool,
     const crypto::CryptoPolicy& policy,
-    crypto::SecurityContext context
-) {
-    if (!directoryConfig.isValid()) {
-        return PersistentMempoolLoadResult::rejected(
-            PersistentMempoolLoadStatus::INVALID_CONFIG,
-            "Node data directory config is invalid."
-        );
-    }
-
-    if (!std::filesystem::exists(directoryConfig.mempoolDirectoryPath())) {
-        return PersistentMempoolLoadResult::loaded(0, 0);
-    }
-
-    auto staged = mempool;
-    std::size_t loadedCount = 0;
-    std::size_t skippedCount = 0;
-
-    try {
-        const crypto::Ed25519SignatureProvider provider;
-        const NodeDataDirectoryReadResult manifest =
-            NodeDataDirectory::loadManifest(directoryConfig);
-        if (!manifest.loaded()) {
-            return PersistentMempoolLoadResult::rejected(
-                PersistentMempoolLoadStatus::INVALID_CONFIG,
-                "Persistent mempool cannot load the runtime manifest."
-            );
-        }
-
-        for (const std::filesystem::path& path :
-             canonicalMempoolFiles(directoryConfig.mempoolDirectoryPath())) {
-            const std::string contents =
-                readTextFile(path);
-
-            try {
-                core::Transaction transaction =
-                    decodeTransactionFile(contents);
-
-                const std::int64_t acceptedAt =
-                    decodeAcceptedAt(contents);
-
-                validatePersistentTransactionSignature(
-                    transaction,
-                    transaction.signatureBundle().signatures().front().publicKey(),
-                    policy,
-                    context,
-                    provider,
-                    manifest.manifest().chainId()
-                );
-
-                const auto admission =
-                    staged.admitTransaction(
-                        transaction,
-                        policy,
-                        context,
-                        acceptedAt
-                    );
-
-                if (admission.success()) {
-                    ++loadedCount;
-                } else {
-                    return PersistentMempoolLoadResult::rejected(
-                        PersistentMempoolLoadStatus::IO_ERROR,
-                        "Invalid persistent mempool file "
-                        + path.string()
-                        + ": "
-                        + admission.reason()
-                    );
-                }
-            } catch (const std::exception& error) {
-                return PersistentMempoolLoadResult::rejected(
-                    PersistentMempoolLoadStatus::IO_ERROR,
-                    "Invalid persistent mempool file "
-                    + path.string()
-                    + ": "
-                    + error.what()
-                );
-            }
-        }
-    } catch (const std::exception& error) {
-        return PersistentMempoolLoadResult::rejected(
-            PersistentMempoolLoadStatus::IO_ERROR,
-            error.what()
-        );
-    }
-
-    mempool = std::move(staged);
-    return PersistentMempoolLoadResult::loaded(
-        loadedCount,
-        skippedCount
-    );
-}
-
-PersistentMempoolLoadResult PersistentMempoolStore::loadIntoMempool(
-    const NodeDataDirectoryConfig& directoryConfig,
-    mempool::Mempool& mempool,
-    const crypto::CryptoPolicy& policy,
     crypto::SecurityContext context,
-    const core::AccountStateView& accountStateView,
-    std::int64_t minimumFeeRawUnits,
     const crypto::SignatureProvider& provider,
-    const TransactionAdmissionContext* admissionContext
+    const TransactionAdmissionContext& admissionContext
 ) {
-    if (!directoryConfig.isValid() ||
-        !accountStateView.isValid() ||
-        minimumFeeRawUnits < 0) {
+    const auto* runtime = admissionContext.runtime();
+    const auto& accountStateView = admissionContext.accounts();
+    if (!directoryConfig.isValid() || !accountStateView.isValid() ||
+        context != crypto::SecurityContext::USER_TRANSACTION ||
+        !runtime || !runtime->isValid() || runtime->isHalted() ||
+        runtime->config().genesisConfig().networkParameters().isHistoricalReplay() ||
+        admissionContext.nextBlockHeight() != runtime->blockchain().nextHeight() ||
+        admissionContext.finalizedBlockTimestamp() != runtime->blockchain().tipTimestamp() ||
+        !runtime->nextBaseFeePerUnit() ||
+        runtime->effectiveMinimumFeeRawUnits() > utils::Amount::MAX_RAW_UNITS ||
+        accountStateView.stateRoot() != runtime->cachedAccountStateAtTip(0).stateRoot()) {
         return PersistentMempoolLoadResult::rejected(
             PersistentMempoolLoadStatus::INVALID_CONFIG,
-            "Persistent mempool load config is invalid."
-        );
+            "Pending transaction recovery requires the finalized ledger and next block price.");
     }
 
     auto staged = mempool;
-    const auto* runtime = admissionContext ? admissionContext->runtime() : nullptr;
-    const auto price = runtime ? runtime->nextBaseFeePerUnit() : staged.baseFeePerUnit();
-    const auto feeBase = static_cast<std::uint64_t>(minimumFeeRawUnits);
+    const auto price = runtime->nextBaseFeePerUnit();
+    const auto feeBase = runtime->effectiveMinimumFeeRawUnits();
+    const auto minimumFeeRawUnits = static_cast<std::int64_t>(feeBase);
     staged.reprice(feeBase, price);
     if (!std::filesystem::exists(directoryConfig.mempoolDirectoryPath())) {
         mempool = std::move(staged);
         return PersistentMempoolLoadResult::loaded(0, 0);
     }
-    const auto preview = admissionContext
-        ? std::optional{admissionContext->withMempool(staged)} : std::nullopt;
+    const auto preview = admissionContext.withMempool(staged);
     std::vector<DecodedGossipTransaction> pending;
     std::vector<crypto::Hash256> displaced;
 
     try {
         const NodeDataDirectoryReadResult manifest =
             NodeDataDirectory::loadManifest(directoryConfig);
-        if (!manifest.loaded()) {
+        if (!manifest.loaded() ||
+            manifest.manifest().genesisConfigId() != runtime->config().genesisConfig().deterministicId() ||
+            manifest.manifest().latestBlockHash() != runtime->blockchain().tipHash() ||
+            manifest.manifest().latestBlockHeight() != runtime->blockchain().tipHeight()) {
             return PersistentMempoolLoadResult::rejected(
                 PersistentMempoolLoadStatus::INVALID_CONFIG,
                 "Persistent mempool cannot load the runtime manifest."
@@ -700,22 +611,22 @@ PersistentMempoolLoadResult PersistentMempoolStore::loadIntoMempool(
             const auto key = std::make_pair(tx.fromAddress(), tx.nonce());
             if (previous == key || staleSender == tx.fromAddress()) continue;
             previous = key;
-            if (runtime && (!mempool::Mempool::coversPrice(tx, feeBase, price) ||
-                            tx.nonce() <= accountStateView.accountOrDefault(tx.fromAddress()).nonce())) {
+            if (!mempool::Mempool::coversPrice(tx, feeBase, price) ||
+                            tx.nonce() <= accountStateView.accountOrDefault(tx.fromAddress()).nonce()) {
                 if (tx.nonce() > accountStateView.accountOrDefault(tx.fromAddress()).nonce()) {
                     staleSender = tx.fromAddress();
                 }
                 continue;
             }
             if (!validateTransactionForReload(tx, accountStateView, staged, minimumFeeRawUnits,
-                                              preview ? &*preview : nullptr)) {
+                                              preview)) {
                 staleSender = tx.fromAddress();
                 continue;
             }
             const auto admission = staged.admitTransaction(tx, policy, context, item.acceptedAt);
             if (!admission.success()) {
-                if (runtime && (admission.status() == mempool::MempoolAdmissionStatus::CAPACITY_REACHED ||
-                                admission.status() == mempool::MempoolAdmissionStatus::FEE_TOO_LOW)) {
+                if (admission.status() == mempool::MempoolAdmissionStatus::CAPACITY_REACHED ||
+                                admission.status() == mempool::MempoolAdmissionStatus::FEE_TOO_LOW) {
                     staleSender = tx.fromAddress();
                     continue;
                 }
@@ -733,7 +644,7 @@ PersistentMempoolLoadResult PersistentMempoolStore::loadIntoMempool(
         );
     }
 
-    if (runtime && !displaced.empty()) {
+    if (!displaced.empty()) {
         try {
             removeTransactions(directoryConfig, displaced);
         } catch (const std::exception& error) {

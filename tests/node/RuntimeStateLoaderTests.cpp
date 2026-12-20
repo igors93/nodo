@@ -1,3 +1,4 @@
+#include "../common/PendingTransactionFixture.hpp"
 #include "../common/HashTestSupport.hpp"
 #include "node/RuntimeStateLoader.hpp"
 
@@ -372,15 +373,7 @@ void testLoadsPersistentMempoolIntoRuntime() {
             kTimestamp + 50
         );
 
-    requireCondition(
-        PersistentMempoolStore::persistTransaction(
-            directoryConfig,
-            transaction,
-            localUserKeyPair().publicKey(),
-            kTimestamp + 51
-        ).stored(),
-        "Persistent mempool transaction should store."
-    );
+    nodo::test::seedPendingFile(directoryConfig, transaction, kTimestamp + 51);
 
     const auto loaded =
         RuntimeStateLoader::loadFromDataDirectory(
@@ -1110,15 +1103,7 @@ void testRejectsPersistentMempoolFutureNonce() {
             kTimestamp + 131
         );
 
-    requireCondition(
-        PersistentMempoolStore::persistTransaction(
-            directoryConfig,
-            transaction,
-            localUserKeyPair().publicKey(),
-            kTimestamp + 132
-        ).stored(),
-        "Persistent mempool transaction should store before reload nonce audit."
-    );
+    nodo::test::seedPendingFile(directoryConfig, transaction, kTimestamp + 132);
 
     const auto loaded =
         RuntimeStateLoader::loadFromDataDirectory(

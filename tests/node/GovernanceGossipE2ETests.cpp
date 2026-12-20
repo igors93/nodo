@@ -1,3 +1,4 @@
+#include "../common/PendingTransactionFixture.hpp"
 // Real multi-node TCP end-to-end test (roadmap item 4.1): governance
 // proposals and votes travel as ordinary transactions over TRANSACTION_GOSSIP
 // — no dedicated network message type — and are admitted and executed
@@ -176,14 +177,7 @@ void testGovernanceProposalAndVoteGossip() {
         /*approvalDenominator=*/2);
     const std::string proposalId = proposal.id().toHex();
 
-    const node::PersistentMempoolWriteResult persisted =
-        node::PersistentMempoolStore::persistTransaction(
-            node::NodeDataDirectoryConfig(nodeA.dataDirectory), proposal,
-            testUserKey(seedPrefix).publicKey(), unixTime());
-    require(persisted.success(),
-            "Failed to persist the governance proposal to node A's mempool "
-            "directory: " +
-                persisted.reason());
+    test::seedPendingFile(node::NodeDataDirectoryConfig(nodeA.dataDirectory), proposal, unixTime());
 
     // Step 2: the proposal must become votable on B and C purely through
     // gossip + consensus — neither ever received it directly.

@@ -503,6 +503,8 @@ class Block:
             return h("STATE-VALUE", value) if value is not None else raw(ZERO)
 
         require(previous != new, "SUPPLY")
+        if tag in (1, 2, 4, 5, 6):
+            self.check_lots()
         rec = (
             u8(tag)
             + raw(affected)
@@ -568,6 +570,36 @@ class Block:
         # ADR 0001: no future set can outgrow the canonical set and QC.
         require(capacity // self.s["parameters"]["0"][2] <= 9619, "SUPPLY")
         require(self.s["supply"][:2] == [allocated, prior_issuance], "SUPPLY")
+        # The height-zero allocation is permanent, including tombstones.
+        for key in keys:
+            account = self.s["accounts"].get(h("ACCOUNT", raw(key)).hex())
+            require(account and account[2] == key, "SUPPLY")
+        ledger = self.s["lots"]
+        for entry in lots:
+            r = Reader(entry, "SUPPLY")
+            lid, origin, owner = r.digest(), r.digest(), r.digest()
+            amount, status = r.number(), r.number(1)
+            r.end()
+            lot = ledger.get(lid)
+            require(
+                lot and lot[:4] == [origin, owner, amount, 0]
+                and status in (1, 2, 4)
+                and (lot[4] in (status, 5) or status == 2 and lot[4] in (3, 6))
+                and (status == 2 or not lot[5]),
+                "SUPPLY",
+            )
+        for entry in stakes:
+            r = Reader(entry, "SUPPLY")
+            sid, owner, vid = r.digest(), r.digest(), r.digest()
+            stake = self.s["stakes"].get(sid)
+            validator = self.s["validators"].get(vid)
+            require(stake and stake[:2] == [owner, vid] and validator
+                    and validator[6] == sid, "SUPPLY")
+            for _ in range(r.number(4)):
+                lid = r.digest()
+                require(lid in ledger and (ledger[lid][4] not in (2, 3)
+                        or lid in stake[ledger[lid][4]]), "SUPPLY")
+            r.end()
         if "0" in data["history"]:
             require(validator_set(data["history"]["0"])[8:] == members, "SUPPLY")
         if self.height != 1:
@@ -610,7 +642,7 @@ class Block:
             "SUPPLY",
         )
 
-    def check(self, genesis=False):
+    def check_lots(self, genesis=False, *, parent=False):
         s = self.s
         balances = {k: 0 for k in s["accounts"]}
         valid = "SUPPLY"
@@ -639,6 +671,121 @@ class Block:
             require(amount <= self.money(locked), valid)
             if genesis:
                 require(vid in s["validators"] and s["validators"][vid][6] == k, valid)
+        deposits = set()
+        spend_by_epoch = {}
+        last = self.height - int(parent)
+        for pid, (owner, amount, epoch) in s["spends"].items():
+            spend = s["proposals"].get(pid)
+            output = s["lots"].get(h("TREASURY-LOT", raw(pid) + u32(0)).hex())
+            spend_by_epoch[epoch] = spend_by_epoch.get(epoch, 0) + amount
+            require(
+                output and output[:3] == [pid, owner, amount]
+                and owner != TREASURY and output[4] in (1, 5) and not output[5]
+                and 0 < output[3] and (output[3] - 1) // self.length == epoch
+                and spend_by_epoch[epoch] <= at(s["parameters"], epoch)[10],
+                valid,
+            )
+            require(
+                spend
+                and spend[0] == 2
+                and spend[6] == 4
+                and spend[1] == (owner + u64(amount).hex())
+                and spend[4] + self.p[11] <= epoch < spend[5]
+                and epoch <= self.epoch,
+                valid,
+            )
+        for pid, proposal in s["proposals"].items():
+            if proposal[0] == 2 and proposal[6] == 4:
+                require(pid in s["spends"] or pid in self.actions, valid)
+            lid = proposal[2]
+            require(
+                lid == h("LOT", raw(pid) + u32(0)).hex()
+                and lid in s["lots"]
+                and s["lots"][lid][0] == pid,
+                valid,
+            )
+            deposit = s["lots"][lid]
+            decision = proposal[6]
+            require(
+                deposit[2] >= self.p[9] and not deposit[5] and deposit[3] > 0
+                and (deposit[3] - 1) // self.length + 1 == proposal[3]
+                and deposit[4] in ({1: (7,), 3: (6,)}.get(decision, (1, 5))),
+                valid,
+            )
+            if proposal[6] == 1:
+                require(
+                    lid not in deposits
+                    and s["lots"][lid][4] == 7
+                    and s["lots"][lid][2] >= self.p[9],
+                    valid,
+                )
+                deposits.add(lid)
+        live = allocation = reserve = start_reserve = issued = 0
+        for lid, (origin, owner, amount, created, status, deadline) in s["lots"].items():
+            require(0 < amount <= MAX and 1 <= status <= 7 and 0 <= created <= last, valid)
+            if not created:
+                allocation += amount
+            if owner == TREASURY:
+                require(status in (4, 5) and not deadline, valid)
+                if status == 4:
+                    reserve += amount
+                if not created:
+                    start_reserve += amount
+                elif lid == origin:
+                    epoch = (created - 1) // self.length
+                    require(
+                        not created % self.length
+                        and lid == h("ISSUANCE", raw(self.ctx["genesis"]) + u64(epoch)).hex()
+                        and any(a <= epoch <= b and amount == n for a, b, n in self.ctx["issuance"]),
+                        valid,
+                    )
+                    issued += amount
+                else:
+                    payment = h("TREASURY-LOT", raw(origin) + u32(0)).hex()
+                    require(
+                        origin in s["spends"] and s["lots"][payment][3] == created
+                        and lid == h("TREASURY-LOT", raw(origin) + u32(1)).hex(),
+                        valid,
+                    )
+            else:
+                require(owner in balances, valid)
+            require(
+                (status in (2, 3)) == (lid in referenced)
+                and (status == 7) == (lid in deposits),
+                valid,
+            )
+            if status not in (5, 6):
+                require(
+                    (owner == TREASURY) == (status == 4)
+                    and (owner == TREASURY or owner in balances),
+                    valid,
+                )
+                require(deadline > 0 if status == 3 else deadline == 0, valid)
+                live += amount
+            if status == 1:
+                balances[owner] += amount
+        for owner, (nonce, amount, key) in s["accounts"].items():
+            require(
+                balances[owner] == amount
+                and (
+                    nonce == 0 if key == ZERO else owner == h("ACCOUNT", raw(key)).hex()
+                ),
+                valid,
+            )
+        initial, minted, burns, penalties = s["supply"]
+        require(penalties == sum(v[2] for v in s["evidence"].values()), valid)
+        require(
+            0 < initial <= initial + minted <= MAX
+            and allocation == initial and issued == minted
+            and reserve + sum(spend_by_epoch.values()) == start_reserve + minted
+            and initial + minted - burns - penalties == live,
+            valid,
+        )
+
+    def check(self, genesis=False, *, parent=False):
+        self.check_lots(genesis, parent=parent)
+        s = self.s
+        valid = "SUPPLY"
         keys = set()
         for vid, val in s["validators"].items():
             stake = s["stakes"].get(val[6])
@@ -669,69 +816,6 @@ class Block:
             )
             if genesis:
                 require(weight == locked, valid)
-        deposits = set()
-        for pid, (owner, amount, epoch) in s["spends"].items():
-            spend = s["proposals"].get(pid)
-            require(
-                spend
-                and spend[0] == 2
-                and spend[6] == 4
-                and spend[1] == (owner + u64(amount).hex())
-                and spend[4] + self.p[11] <= epoch < spend[5]
-                and epoch <= self.epoch,
-                valid,
-            )
-        for pid, proposal in s["proposals"].items():
-            if proposal[0] == 2 and proposal[6] == 4:
-                require(pid in s["spends"] or pid in self.actions, valid)
-            lid = proposal[2]
-            require(
-                lid == h("LOT", raw(pid) + u32(0)).hex()
-                and lid in s["lots"]
-                and s["lots"][lid][0] == pid,
-                valid,
-            )
-            if proposal[6] == 1:
-                require(
-                    lid not in deposits
-                    and s["lots"][lid][4] == 7
-                    and s["lots"][lid][2] >= self.p[9],
-                    valid,
-                )
-                deposits.add(lid)
-        live = 0
-        for lid, (_, owner, amount, _, status, deadline) in s["lots"].items():
-            require(0 < amount <= MAX and 1 <= status <= 7, valid)
-            require(
-                (status in (2, 3)) == (lid in referenced)
-                and (status == 7) == (lid in deposits),
-                valid,
-            )
-            if status not in (5, 6):
-                require(
-                    (owner == TREASURY) == (status == 4)
-                    and (owner == TREASURY or owner in balances),
-                    valid,
-                )
-                require(deadline > 0 if status == 3 else deadline == 0, valid)
-                live += amount
-            if status == 1:
-                balances[owner] += amount
-        for owner, (nonce, amount, key) in s["accounts"].items():
-            require(
-                balances[owner] == amount
-                and (
-                    nonce == 0 if key == ZERO else owner == h("ACCOUNT", raw(key)).hex()
-                ),
-                valid,
-            )
-        initial, minted, burns, penalties = s["supply"]
-        require(penalties == sum(v[2] for v in s["evidence"].values()), valid)
-        require(
-            0 < initial <= initial + minted <= MAX
-            and initial + minted - burns - penalties == live,
-            valid,
-        )
         require(
             s["active"]
             and sum(s["priority"].values()) == 0
@@ -1381,7 +1465,7 @@ class Block:
 
     def apply(self, *, proposal=None):
         self.check_schedules()
-        self.check(self.height == 1)
+        self.check(self.height == 1, parent=True)
         self.chain()
         ranking = _ranking(self.old, self.s["priority"])
         if proposal is not None:
@@ -1431,6 +1515,7 @@ class Block:
         self.decide()
         self.execute()
         self.advance(ranking)
+        self.actions.clear()
         self.check()
         body_size = (
             20

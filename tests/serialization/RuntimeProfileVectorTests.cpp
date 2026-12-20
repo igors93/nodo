@@ -345,7 +345,7 @@ Samples buildSamples(const VectorFile &file) {
                             kTime, testHash("state"), testHash("receipts"), {1, 4567, 0});
   const auto receipt = core::TransactionReceipt::applied(
       testHash("tx"), core::TransactionType::TRANSFER, samples.sender, samples.recipient,
-      amount(1000), amount(5000), 6, 7, testHash("state"), {"accounts"}).metered(2500);
+      amount(1000), amount(5000), 6, 7, testHash("state"), {"accounts", "coin_lots"}).metered(2500);
   const p2p::NetworkEnvelope current(
       "localnet", "nodo-localnet-1", config::kProtocolVersion, p2p::NetworkMessageType::PING,
       "node-a", kTime, 60, std::string("\0payload\xff", 9));

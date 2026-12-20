@@ -216,7 +216,7 @@ Transaction TransactionBuilder::buildSignedGovernanceProposal(
   (void)GovernanceProposalPayload::decode(proposalPayload);
 
   Transaction transaction(TransactionType::GOVERNANCE_PROPOSE, signer.address(),
-                          "nodo_governance", utils::Amount(), fee, nonce,
+                          "nodo_governance", utils::Amount::fromRawUnits(1), fee, nonce,
                           timestamp, proposalPayload);
   transaction.withChainId(chainId);
   return signer.signTransaction(transaction);

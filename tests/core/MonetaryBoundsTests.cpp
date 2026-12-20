@@ -85,7 +85,7 @@ void testLotsAndAccounts() {
               !accounts.hasAccount("bob") && accounts.isValid(),
           "Aggregate account overflow changed the commitment");
   const TransactionExecutionContext context(accounts, 1, now, true, false, false,
-                                             State::feePoolAddress(), nullptr, nullptr);
+                                             State::feePoolAddress(), nullptr);
   const auto good = TransactionExecutionRouter::execute(transfer(maximum - one, one), context);
   require(good.success() && good.accounts().accountOrDefault("alice").balance().isZero() &&
               good.accounts().accountOrDefault("bob").balance() == maximum - one &&

@@ -127,10 +127,9 @@ consensus::FinalizedBlockRecord certify(const NodeRuntime &target, const core::B
   return record;
 }
 
-// The limited producer cannot create the over-limit vector. Execute the same
-// transfers on an otherwise identical genesis with one extra slot. Bind the
-// block to the receiving genesis and regenerate every hash-dependent field.
-// All three cases use this procedure, including the two accepted controls.
+// Build the reference transaction list with one extra slot. The monetary
+// ledger commits the genesis ID, so both roots must be re-executed against
+// the receiving chain. Only the fixture executor gets the larger capacity.
 RuntimeBlockPipelineResult certifiedFixture(const NodeRuntime &target, std::size_t count,
     std::optional<core::BlockResources> resources = {}) {
   auto source = start(limit + 1, count);
@@ -139,15 +138,27 @@ RuntimeBlockPipelineResult certifiedFixture(const NodeRuntime &target, std::size
       source, {limit + 1, 1, 1, timeOfBlock}, crypto::Signer(validator(), bls));
   require(r.finalized() && r.block().records().size() == count,
           "Reference production failed: " + r.reason());
+  const auto &genesis = target.config().genesisConfig();
+  const auto initial = ProtocolStateTransition::initialReplayState(genesis);
+  const auto tracker = std::make_shared<ProtocolExecutionState>(initial.execution);
+  const auto network = source.config().genesisConfig().networkParameters();
+  const auto factory = makeProtocolDomainExecutorFactory(
+      initial.execution, initial.validatorSetHistory, network, genesis.deterministicId(), tracker);
+  const core::StateTransitionPreviewContext context(
+      0, initial.accounts, false, true, "", now, network.chainId(), network.networkName(),
+      encodeChangedDomains(*tracker), {}, factory, true, r.block().resources().baseFeePerUnit);
+  const core::Block draft(1, target.blockchain().tipHash(), r.block().records(), timeOfBlock);
+  const auto preview = core::StateTransitionEngine::executeBlock(draft, context);
+  require(preview.accepted(), "Reference execution failed: " + preview.reason());
   const core::Block block(1, target.blockchain().tipHash(), r.block().records(),
-                          timeOfBlock, r.block().stateRoot(), r.block().receiptsRoot(),
-                          resources.value_or(r.block().resources()));
+                          timeOfBlock, preview.stateRoot(), preview.receiptsRoot(),
+                          resources.value_or(preview.resources()));
   const auto record = certify(target, block);
   const auto money = RuntimeMonetaryValidation::validateFirstBlockCandidate(
-      target.config().genesisConfig(), block, r.feeEconomicBalance().burnAmount());
+      genesis, block, r.feeEconomicBalance().burnAmount(), tracker->burns);
   require(money.isAccepted(), money.reason());
   return RuntimeBlockPipelineResult::finalized(
-      block, record.quorumCertificate(), record, r.finalizedTransactionIds(), r.postStateRoot(),
+      block, record.quorumCertificate(), record, r.finalizedTransactionIds(), preview.stateRoot(),
       r.totalFee(), r.rewardDistributions(), r.lockedStakePositions(), r.securityScoreRecords(),
       r.securityCheckpoints(), r.validatorRiskAssessments(), r.validatorContainmentDecisions(),
       r.validatorNetworkPolicies(), r.monetaryFirewallAudit(), r.genesisTreasurySnapshot(),

@@ -1,3 +1,4 @@
+#include "node/ProtocolDomainCodec.hpp"
 #include "node/history/FullProtocolStateSnapshot.hpp"
 
 #include "serialization/ObjectCodec.hpp"
@@ -7,7 +8,6 @@
 #include "node/history/CheckpointService.hpp"
 #include "node/FastSyncSnapshotVerifier.hpp"
 #include "node/NodeRuntime.hpp"
-#include "node/ProtocolDomainCodec.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "node/ValidatorSetSchedule.hpp"
 #include "node/StakeBacking.hpp"
@@ -204,8 +204,11 @@ crypto::Hash256 FullProtocolStateSnapshot::digestOfEncoding(
 
 ProtocolReplayState FullProtocolStateSnapshot::toReplayState() const {
   ProtocolReplayState state;
+  auto verified = m_state.verifiedExecutionState();
+  if (!verified)
+    throw std::invalid_argument("Cannot replay an inconsistent snapshot ledger.");
   state.accounts = m_state.accountStateView();
-  state.execution = ProtocolDomainCodec::decodeState(m_state.protocolDomains());
+  state.execution = std::move(*verified);
   state.validatorSetHistory = m_consensusWindow;
   state.stateRoot = m_state.stateRoot();
   return state;
@@ -285,9 +288,8 @@ FullProtocolStateSnapshotVerifier::verifyAgainstCheckpoint(
     return reject(Status::BLOCK_MISMATCH,
                   "snapshot is not for the checkpoint block");
   }
-  if (state.stateRoot() != cp.stateRoot ||
-      state.accountRoot() != cp.accountsRoot ||
-      !state.verifiesProtocolStateRoot()) {
+  const auto verified = state.verifiedExecutionState(&genesisConfig);
+  if (state.stateRoot() != cp.stateRoot || state.accountRoot() != cp.accountsRoot || !verified) {
     return reject(Status::STATE_MISMATCH,
                   "snapshot state does not reproduce the checkpoint state "
                   "root");
@@ -316,9 +318,7 @@ FullProtocolStateSnapshotVerifier::verifyAgainstCheckpoint(
     }
     // The next set is not free data: it is the deterministic projection of
     // the committed validators domain.
-    const ProtocolExecutionState execution =
-        ProtocolDomainCodec::decodeState(state.protocolDomains());
-    StakeBacking::verify(state.accountStateView(), execution, height, &genesisConfig);
+    const auto &execution = *verified;
     StakeBacking::verifyWindow(execution, window, genesisConfig);
     snapshot.epoch().verify(height, cp.blockHash, window, checkpoint.quorumCertificate());
     snapshot.epoch().verifyScoreOwners(execution.staking);

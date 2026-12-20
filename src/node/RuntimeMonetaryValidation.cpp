@@ -94,7 +94,7 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
     const core::Block& candidateBlock,
     utils::Amount feeBurnAmount,
     utils::Amount supplyBefore,
-    const economics::BurnHistory* executedBurns
+    const economics::BurnHistory& executedBurns
 ) {
     // Derive economics::MonetaryPolicy from the genesis config.
     utils::Amount genesisSupplyAmount;
@@ -175,9 +175,7 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
         for (const core::LedgerRecord& record : candidateBlock.records()) {
             if (record.type() == core::LedgerRecordType::SLASHING_EVIDENCE &&
                 !genesisConfig.networkParameters().isHistoricalReplay()) {
-                if (!executedBurns)
-                    throw std::invalid_argument("Missing executed stake debits.");
-                const auto debit = executedBurns->find(record.sourceId());
+                const auto debit = executedBurns.find(record.sourceId());
                 if (debit) {
                     if (debit->blockHeight() != blockHeight || debit->epoch() != deltaEpoch ||
                         debit->burnType() != economics::BurnType::SLASH_BURN)
@@ -197,6 +195,26 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
                 economics::BurnType::VOLUNTARY_BURN
             );
         }
+        if (!genesisConfig.networkParameters().isHistoricalReplay()) {
+            for (const auto& burn : executedBurns.depositBurnsAt(blockHeight)) {
+                if (burn.epoch() != deltaEpoch)
+                    throw std::invalid_argument("Invalid governance deposit burn epoch.");
+                totalBurn = totalBurn + burn.amount();
+                burnRecords.push_back(burn);
+            }
+        }
+        // The pinned 0.13 state codec used epoch zero in its burn domain.
+        // The artifact's SupplyDelta still carries the actual epoch. Match
+        // both original encodings without rewriting either persisted proof.
+        auto stateBurns = burnRecords;
+        if (genesisConfig.networkParameters().isHistoricalReplay()) {
+            for (auto& record : stateBurns) {
+                record = economics::BurnRecord(record.burnId(), blockHeight, 0,
+                    record.sourceAddress(), record.amount(), record.burnType());
+            }
+        }
+        if (!executedBurns.matchesAt(blockHeight, stateBurns))
+            throw std::invalid_argument("Candidate burns differ from the executed burn history.");
         // Independently reconstruct the charge from the signed offers. An
         // imported total or the caller's fee plan cannot hide an overpayment.
         const auto expected = blockHeight == 0 ? utils::Amount{} :
@@ -290,7 +308,8 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
 RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateFirstBlockCandidate(
     const config::GenesisConfig& genesisConfig,
     const core::Block& candidateBlock,
-    utils::Amount feeBurnAmount
+    utils::Amount feeBurnAmount,
+    const economics::BurnHistory& executedBurns
 ) {
     // Restricted form: only valid for block.index() == 1 (first block after genesis).
     // Rejecting any other height prevents accidental use for multi-block chains where
@@ -312,7 +331,7 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateFirstBlockCan
             e.what()
         );
     }
-    return validateCandidate(genesisConfig, candidateBlock, feeBurnAmount, genesisSupply);
+    return validateCandidate(genesisConfig, candidateBlock, feeBurnAmount, genesisSupply, executedBurns);
 }
 
 } // namespace nodo::node

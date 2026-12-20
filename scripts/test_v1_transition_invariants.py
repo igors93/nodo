@@ -694,6 +694,65 @@ class TransitionInvariants(unittest.TestCase):
         proposal[2] = substituted
         self.execute(data, "SUPPLY")
 
+    def continuation(self, case):
+        data = deepcopy(self.inputs[case])
+        step = v1_transition.Block(data)
+        self.assertEqual(step.apply(), self.execute(data))
+        data["state"] = step.s
+        block = data["block"]
+        block.update(
+            height=block["height"] + 1,
+            time=block["time"] + T,
+            signers=sorted(step.s["active"]),
+            transactions=[],
+            evidence=[],
+        )
+        self.execute(data)
+        return data
+
+    def test_checkpoint_anchors_consumed_lots_and_issuance(self):
+        data = self.continuation("transfer")
+        lot = data["state"]["lots"][CASH]
+        self.assertEqual(lot[4], 5)
+        lot[0] = h("TEST-LOT", b"other")
+        self.execute(data, "SUPPLY")
+
+        data = self.continuation("transfer")
+        account = data["state"]["accounts"][OWNER[0]]
+        account[0], account[2] = 0, ZERO
+        self.execute(data, "SUPPLY")
+
+        data = self.continuation("issuance_unlock_and_rotation")
+        lots = data["state"]["lots"]
+        minted = h("ISSUANCE", bytes.fromhex(data["genesis"]) + pack(">Q", 1))
+        synthetic = h("TEST-LOT", b"same amount")
+        lots[synthetic] = lots.pop(minted)
+        lots[synthetic][0] = synthetic
+        self.execute(data, "SUPPLY")
+
+    def test_balanced_unauthorized_disbursements(self):
+        data = self.continuation("treasury_two_inputs_change")
+        state = data["state"]
+        pid, (payee, amount, _) = next(iter(state["spends"].items()))
+        payment = h("TREASURY-LOT", bytes.fromhex(pid) + pack(">I", 0))
+        change = h("TREASURY-LOT", bytes.fromhex(pid) + pack(">I", 1))
+        deposit = state["proposals"][pid][2]
+        for lot, owner in ((payment, OWNER[2]), (change, payee)):
+            forged = deepcopy(data)
+            s = forged["state"]
+            value = s["lots"][lot]
+            value[1], value[4] = owner, 1
+            if lot == payment:
+                s["accounts"][payee][1] -= amount
+            s["accounts"][owner][1] += value[2]
+            self.execute(forged, "SUPPLY")
+
+        refund = state["lots"][deposit]
+        refund[4] = 6
+        state["accounts"][refund[1]][1] -= refund[2]
+        state["supply"][2] += refund[2]
+        self.execute(data, "SUPPLY")
+
     def test_invalid_checkpoint_and_schedule_fields(self):
         data = deepcopy(self.inputs["vote_no_replacement"])
         data["history"].clear()

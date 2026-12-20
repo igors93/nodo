@@ -9,6 +9,7 @@
 #include "economics/BurnHistory.hpp"
 #include "node/GovernanceExecutor.hpp"
 #include "node/StakingRegistry.hpp"
+#include "node/MonetaryLots.hpp"
 #include "utils/Amount.hpp"
 
 #include <map>
@@ -32,6 +33,7 @@ struct ProtocolExecutionState {
   // The last version that was encoded. Domains that still share their
   // storage with it keep their bytes and hash. See encodeChangedDomains().
   std::shared_ptr<const EncodedProtocolState> encoded;
+  MonetaryLots lots{};
 
   // Uses the already encoded version only while its governance roots match.
   crypto::Hash256 governanceDigest() const;

@@ -138,8 +138,11 @@ void testReportUsesCheckpointSupplyAndRealRange() {
     supply.applyFinalizedDelta(makeBurnDelta(base + 1, "first", start, 23));
     supply.applyFinalizedDelta(makeBurnDelta(base + 2, "second", supply.latestSupply(), 17));
     nodo::economics::EpochMonetaryReport report;
+    nodo::economics::BurnHistory burns;
+    for (const auto& delta : supply.finalizedDeltas())
+        for (const auto& burn : delta.burnRecords()) burns.add(burn);
     const auto audit = nodo::node::FinalizedSupplyAudit::auditAndRebuildReport(
-        policy, supply, report);
+        policy, supply, burns, report);
     assert(audit.passed() && audit.deltaCount() == 2);
     assert(report.isValid() && report.startBlock() == base + 1 &&
            report.endBlock() == base + 2 && report.startingSupply() == start &&

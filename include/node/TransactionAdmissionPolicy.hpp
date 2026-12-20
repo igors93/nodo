@@ -58,6 +58,12 @@ public:
         const core::Transaction& transaction,
         std::string& reason
     );
+    // Isolated domain rules have no authority to accept a transaction.
+    static bool checkDomainRules(
+        const core::Transaction& transaction,
+        const TransactionAdmissionContext& context,
+        std::string& reason
+    );
     static bool validateDomain(
         const core::Transaction& transaction,
         const TransactionAdmissionContext& context,

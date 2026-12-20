@@ -3,6 +3,8 @@
 
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/Signer.hpp"
+#include "crypto/Ed25519SignatureProvider.hpp"
+#include "core/TransactionBuilder.hpp"
 #include "core/StateRootCalculator.hpp"
 #include "node/StakeBacking.hpp"
 #include "node/AuthenticatedReplayBase.hpp"
@@ -105,7 +107,8 @@ void checkWindow(const RuntimeStateLoadResult &load, std::uint64_t base,
   const auto replay = ProtocolStateTransition::replayToTip(
       genesis, chain, genesis.networkParameters().minimumFeeRawUnits());
   require(replay.stateRoot == expectedRoot && load.manifest().latestStateRoot() == expectedRoot &&
-              replay.execution.supply == runtime.supplyState().latestSupply(),
+              replay.execution.supply == runtime.supplyState().latestSupply() &&
+              replay.execution.lots.encode() == runtime.monetaryLots().encode(),
           "checkpoint replay differs from canonical state");
   const auto audit = ChainAuditor::auditCheckpointSuffix(load);
   require(audit.passed() && audit.checkpointHeight() == base, "suffix audit: " + audit.reason());
@@ -245,6 +248,11 @@ void testRestartAndSync(const HistoryChainFixture &source) {
     mustReject([&] {
       ProtocolStateTransition::replayFromState(genesis, changedState, staged.blockchain(), 8, 0);
     }, "incremental replay trusted a copied state root over altered accounts");
+    changedState = staged.blockchain().replayBase()->state();
+    changedState.execution.lots = MonetaryLots::genesis(genesis);
+    mustReject([&] {
+      ProtocolStateTransition::replayFromState(genesis, changedState, staged.blockchain(), 8, 0);
+    }, "empty suffix accepted a checkpoint projected onto stale monetary lots");
     const auto skipped = source.artifact(10).block();
     mustReject([&] { ProtocolStateTransition::replayNextBlock(staged, skipped, 0, skipped.timestamp()); },
                "incremental replay skipped the first successor");
@@ -261,6 +269,19 @@ void testRestartAndSync(const HistoryChainFixture &source) {
               runtime.blockchain().checkpointHeader()->quorumCertificate().encode() ==
                   cp.quorumCertificate().encode(),
           "restart lost the original header or certificate");
+  require(savedBase.protocolDomains.at("coin_lots") == runtime.monetaryLots().encode(),
+          "checkpoint restore lost canonical monetary lots");
+  const auto rejectLedger = [&](auto change) {
+    auto forged = savedBase;
+    change(forged.protocolDomains);
+    runtime.persistentChainStore()->clearTipState();
+    runtime.persistentChainStore()->putTipState(forged);
+    require(!RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer).loaded(),
+            "restart accepted a missing, truncated or stale lot ledger");
+  };
+  rejectLedger([](auto &domains) { domains.erase("coin_lots"); });
+  rejectLedger([](auto &domains) { domains.at("coin_lots").pop_back(); });
+  rejectLedger([](auto &domains) { domains.at("coin_lots") = MonetaryLots::genesis(genesis).encode(); });
   auto badCache = savedBase;
   badCache.tipArtifactFileHash = header.blockId();
   runtime.persistentChainStore()->clearTipState();
@@ -372,11 +393,19 @@ void testEpoch(const HistoryChainFixture &source) {
   const auto owner = genesis.genesisAccounts().front().address();
   const auto liquid = state.accounts.accountOrDefault(owner);
   const utils::Amount extra(100);
-  require(state.accounts.putAccount({owner, liquid.balance() - extra, liquid.nonce()}),
-          "failed to fund the pending stake");
   constexpr auto depositHeight = boundary - 2 * NODO_VALIDATOR_EPOCH_BLOCKS + 1;
-  state.execution.staking.deposit(owner, address, extra, depositHeight, false,
-                                  crypto::sha256("checkpoint-delegation"));
+  const auto user = crypto::KeyPair::createDeterministicEd25519KeyPair(
+      config::GenesisRegistry::localnetUserKeySeed());
+  const crypto::Ed25519SignatureProvider ed;
+  const auto deposit = core::TransactionBuilder::buildSignedStakeDeposit(
+      core::TransactionBuildRequest(address, extra, utils::Amount{}, liquid.nonce() + 1,
+                                    HistoryChainFixture::timestampFor(depositHeight)),
+      crypto::Signer(user, ed), genesis.networkParameters().chainId());
+  require(deposit.fromAddress() == owner &&
+              state.accounts.putAccount({owner, liquid.balance() - extra, deposit.nonce()}),
+          "failed to fund the pending stake");
+  state.execution.staking.deposit(owner, address, extra, depositHeight, false, deposit.id());
+  state.execution.lots.apply(deposit, depositHeight, state.execution.governance);
   mustReject([&] { StakeBacking::verify(state.accounts, state.execution, boundary, &genesis); },
              "overdue stake activation was accepted");
   auto delayed = state.execution;

@@ -228,7 +228,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
       RuntimeMonetaryValidation::validateCandidate(
           runtime.config().genesisConfig(), block,
           preMintFeeBalance.burnAmount(), runtime.supplyState().latestSupply(),
-          &executionTracker->burns);
+          executionTracker->burns);
 
   if (!monetaryValidationResult.isAccepted()) {
     return RuntimeBlockPipelineResult::rejected(
@@ -493,6 +493,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
     runtime.mutableValidatorRegistry() = executionTracker->validators;
     runtime.mutableValidatorPenaltyLedger() = executionTracker->penaltyLedger;
     runtime.mutableStakingRegistry() = executionTracker->staking;
+    runtime.mutableMonetaryLots() = executionTracker->lots;
     runtime.mutableBurnRecords() = executionTracker->burns;
     runtime.setEncodedState(executionTracker->encoded);
 

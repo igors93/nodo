@@ -20,7 +20,7 @@ namespace nodo::node {
 
 /*
  * Canonical per-domain codecs for the protocol execution state carried by
- * ProtocolExecutionState (supply, burns, staking, governance, validators,
+ * ProtocolExecutionState (supply, burns, coin_lots, staking, governance, validators,
  * slashing, validator_weights).
  *
  * Every domain (except validator_weights, which is root-only) gets:
@@ -60,6 +60,14 @@ public:
   static crypto::Hash256 calculateRoot(const StakingRegistry &staking);
   static bool validateRoot(const StakingRegistry &staking,
                            const crypto::Hash256 &expectedRoot);
+};
+
+class CoinLotsDomainCodec {
+public:
+  static std::string encode(const MonetaryLots &lots);
+  static MonetaryLots decode(std::string_view bytes);
+  static crypto::Hash256 calculateRoot(const MonetaryLots &lots);
+  static bool validateRoot(const MonetaryLots &lots, const crypto::Hash256 &expectedRoot);
 };
 
 class GovernanceDomainCodec {
@@ -106,11 +114,8 @@ public:
                            const crypto::Hash256 &expectedRoot);
 };
 
-/*
- * Orchestrates all seven domains as one system, matching the map shape
- * ProtocolTransactionDomainExecutor and ProtocolExecutionStateParser already
- * plumb everywhere else in the codebase.
- */
+// Select the profile before parsing. In particular, a live decoder must
+// never retry a failed current ledger as a pre-lot historical state.
 class ProtocolDomainCodec {
 public:
   static std::map<std::string, std::string>
@@ -124,9 +129,19 @@ public:
   static ProtocolExecutionState
   decodeHistorical(const std::map<std::string, std::string> &domains);
 
+  // Offline schema-4 projection has typed governance but predates stake
+  // backing and liquid lot identities. These bytes cannot start a runtime.
+  static std::map<std::string, std::string>
+  encodeHistoricalProjection(const ProtocolExecutionState &state);
+  static ProtocolExecutionState
+  decodeHistoricalProjection(const std::map<std::string, std::string> &domains);
+
 private:
+  enum class Profile { Current, Historical, Projection };
+  static std::map<std::string, std::string>
+  write(const ProtocolExecutionState &state, Profile profile);
   static ProtocolExecutionState read(const std::map<std::string, std::string> &domains,
-                                     bool historical);
+                                     Profile profile);
 };
 
 } // namespace nodo::node

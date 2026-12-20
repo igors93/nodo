@@ -318,7 +318,7 @@ class State:
     def locked(self, position):
         return sum(self.lots[k].amount for k in position.locked)
 
-    def audit(self, genesis_state=False):
+    def audit_lots(self, height):
         """Check backing independently of the debits applied by each handler."""
         genesis, minted, burns, slashes = map(checked, self.supply)
         require(
@@ -327,11 +327,33 @@ class State:
         )
         expected = checked(checked(genesis + minted) - burns - slashes)
         balances = Counter()
-        live = 0
-        for lot in self.lots.values():
+        live = reserve = initial_reserve = allocated = issued = 0
+        for key, lot in self.lots.items():
             require(
-                0 < checked(lot.amount) and AVAILABLE <= lot.status <= DEPOSIT, "SUPPLY"
+                0 < checked(lot.amount) and AVAILABLE <= lot.status <= DEPOSIT
+                and 0 <= lot.created <= height, "SUPPLY"
             )
+            if not lot.created:
+                allocated += lot.amount
+            if lot.owner == RESERVE:
+                require(lot.status in (TREASURY, SPENT) and not lot.unlock, "SUPPLY")
+                if lot.status == TREASURY:
+                    reserve += lot.amount
+                if not lot.created:
+                    initial_reserve += lot.amount
+                elif lot.origin == key:
+                    require(lot.created % self.parameters[0].length == 0, "SUPPLY")
+                    issued += lot.amount
+                else:
+                    payment = self.lots.get(digest("TREASURY-LOT", lot.origin + u32(0)))
+                    require(
+                        lot.origin in self.spends and payment
+                        and payment.created == lot.created
+                        and key == digest("TREASURY-LOT", lot.origin + u32(1)),
+                        "SUPPLY",
+                    )
+            else:
+                require(lot.owner in self.accounts, "SUPPLY")
             if lot.status in (SPENT, BURNED):
                 continue
             require(
@@ -377,27 +399,40 @@ class State:
                 "SUPPLY",
             )
         deposits = []
-        completed = {
-            pid
-            for pid, p in self.proposals.items()
-            if p.kind == 2 and p.decision == EXECUTED
-        }
-        require(completed == self.spends.keys(), "SUPPLY")
-        for pid in completed:
-            payment = self.proposals[pid]
+        used = Counter()
+        for pid in self.spends:
+            payment = self.proposals.get(pid)
+            require(payment and payment.kind == 2 and payment.decision == EXECUTED, "SUPPLY")
             account, units, when = self.spends[pid]
+            paid = self.lots.get(digest("TREASURY-LOT", pid + u32(0)))
+            used[when] += units
             require(
-                payment.action == account + u64(units)
+                paid and paid.origin == pid and paid.owner == account and account != RESERVE
+                and paid.amount == units and paid.status in (AVAILABLE, SPENT)
+                and not paid.unlock and paid.created > 0
+                and (paid.created - 1) // self.parameters[0].length == when
+                and used[when] <= self.parameters_at(when).spend_cap
+                and payment.action == account + u64(units)
                 and payment.closes + self.parameters[0].timelock
                 <= when
                 < payment.expiry,
                 "SUPPLY",
             )
+        require(
+            allocated == genesis and issued == minted
+            and reserve + sum(used.values()) == initial_reserve + minted,
+            "SUPPLY",
+        )
         for proposal_id, proposal in self.proposals.items():
             escrow = self.lots.get(proposal.deposit)
             require(
                 escrow
-                and escrow.origin == proposal_id
+                and escrow.origin == proposal_id and escrow.created > 0
+                and (escrow.created - 1) // self.parameters[0].length + 1 == proposal.opens
+                and escrow.amount >= self.parameters[0].deposit and not escrow.unlock
+                and escrow.status in {OPEN: (DEPOSIT,), REJECTED: (BURNED,)}.get(
+                    proposal.decision, (AVAILABLE, SPENT)
+                )
                 and digest("LOT", proposal_id + u32(0)) == proposal.deposit,
                 "SUPPLY",
             )
@@ -415,6 +450,16 @@ class State:
             "SUPPLY",
         )
 
+    def audit(self, height, genesis_state=False):
+        self.audit_lots(height)
+        # The execution flag precedes the monetary effect in user order.
+        # At either complete boundary every executed payment must be present.
+        completed = {
+            pid
+            for pid, p in self.proposals.items()
+            if p.kind == 2 and p.decision == EXECUTED
+        }
+        require(completed == self.spends.keys(), "SUPPLY")
         keys = set()
         for vid, v in self.validators.items():
             pos = self.stakes.get(v.position)

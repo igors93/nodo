@@ -271,11 +271,13 @@ void testStreamedReport(const std::filesystem::path &folder) {
       "stream-report", utils::Amount::fromRawUnits(800'000));
   node::RuntimeSupplyState supply(policy.initialSupply());
   supply.attachBackingStore(store, 1);
+  economics::BurnHistory burns;
   for (std::uint64_t h = 1; h <= 41; ++h) {
     const auto id = crypto::sha256("burn-" + std::to_string(h));
     const auto fee = utils::Amount::fromRawUnits(2);
     const economics::BurnRecord burn(id, h, 0, "fee_pool", fee,
                                      economics::BurnType::FEE_BURN);
+    burns.add(burn);
     const auto before = supply.latestSupply();
     const auto after = utils::Amount::fromRawUnits(before.rawUnits() - 2);
     supply.applyFinalizedDelta(economics::SupplyDelta(
@@ -288,7 +290,7 @@ void testStreamedReport(const std::filesystem::path &folder) {
       policy, 0, 1, 41, supply.finalizedDeltas());
   economics::EpochMonetaryReport report;
   const auto audit =
-      node::FinalizedSupplyAudit::auditAndRebuildReport(policy, supply, report);
+      node::FinalizedSupplyAudit::auditAndRebuildReport(policy, supply, burns, report);
   const auto written =
       node::RuntimeMonetaryReportService::buildAndPersistFromRuntime(
           policy, supply, 0, folder / "report.txt");
@@ -301,7 +303,7 @@ void testStreamedReport(const std::filesystem::path &folder) {
   require(supply.deltaAtHeight(40).has_value(), "Failed to populate the LRU");
   store->truncateSupplyDeltasAfterHeight(39);
   const auto failed =
-      node::FinalizedSupplyAudit::auditAndRebuildReport(policy, supply, report);
+      node::FinalizedSupplyAudit::auditAndRebuildReport(policy, supply, burns, report);
   const auto path = folder / "partial.txt";
   const auto rejected =
       node::RuntimeMonetaryReportService::buildAndPersistFromRuntime(

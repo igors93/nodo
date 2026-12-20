@@ -13,6 +13,7 @@
 #include "crypto/Signer.hpp"
 #include "mempool/Mempool.hpp"
 #include "node/TransactionAdmissionValidator.hpp"
+#include "node/NodeRuntime.hpp"
 #include "utils/Amount.hpp"
 #include "../common/HashTestSupport.hpp"
 
@@ -95,17 +96,29 @@ core::Transaction buildTransaction(const crypto::KeyPair &keyPair,
       signer, "nodo-localnet-admission-test");
 }
 
-core::AccountStateView accountStateFor(const std::string &address,
-                                       std::int64_t balanceRawUnits,
-                                       std::uint64_t nonce) {
-  core::AccountStateView view;
+node::NodeRuntime funded(const std::string &address, std::uint64_t amount) {
+  const auto network = localnetWithMinimumFee(100);
+  const auto validator = crypto::KeyPair::createDeterministicBls12381KeyPair("admission-root");
+  const config::GenesisConfig genesis{
+      network, kTimestamp,
+      {config::BootstrapValidatorConfig::funded(validator, 1, 1'000'000, "validator")},
+      {config::GenesisAccountConfig(address, utils::Amount(amount), 0)}, "admission"};
+  const p2p::PeerInfo peer("admission-peer", "127.0.0.1:9999", config::kProtocolVersion, 0, kTimestamp);
+  const auto started = node::NodeRuntimeFactory::startFromGenesis({genesis, peer, 16});
+  requireCondition(started.started(), started.reason());
+  return started.runtime();
+}
 
-  requireCondition(
-      view.putAccount(core::AccountState(
-          address, utils::Amount::fromRawUnits(balanceRawUnits), nonce)),
-      "Account state test fixture should accept valid account.");
-
-  return view;
+node::TransactionAdmissionResult admit(const core::Transaction &tx,
+                                       const crypto::StoredKeyMetadata &key,
+                                       const crypto::SignatureProvider &provider,
+                                       std::uint64_t balance, const mempool::Mempool &pending = mempool::Mempool{}) {
+  auto runtime = funded(key.address(), balance);
+  runtime.mutableMempool() = pending;
+  const node::TransactionAdmissionContext admission(runtime.cachedAccountStateAtTip(0), runtime);
+  return node::TransactionAdmissionValidator::validateRuntimeSubmission(
+      tx, key, admission, crypto::CryptoPolicy::developmentPolicy(),
+      crypto::SecurityContext::USER_TRANSACTION, provider);
 }
 
 core::Transaction
@@ -177,18 +190,22 @@ supportedTransaction(core::TransactionType type, const crypto::KeyPair &keyPair,
   return crypto::Signer(keyPair, provider).signTransaction(tx);
 }
 
-void testLocalAndNetworkAdmissionShareCompleteTypeMatrix() {
+void testStructuralSignatureChecksCannotAuthorizeDetachedSubmission() {
   const std::filesystem::path path = tempPath();
   clean(path);
   const crypto::KeyStoreLoadResult key =
       createAndLoadKey(path, "matrix-user", "admission-matrix-seed");
   const crypto::Ed25519SignatureProvider provider;
   const auto network = localnetWithMinimumFee(100);
+  const auto runtime = funded(key.metadata().address(), 2'000'000);
+  const node::TransactionAdmissionContext detached(
+      runtime.cachedAccountStateAtTip(0), runtime.mempool(), runtime.stakingRegistry(),
+      runtime.validatorRegistry(), runtime.governanceExecutor(), 1, kTimestamp);
   for (const auto type : core::TransactionTypePolicyRegistry::allTypes()) {
     const core::Transaction tx =
         supportedTransaction(type, key.keyPair(), provider);
     const auto local =
-        node::TransactionAdmissionValidator::validateLocalSubmission(
+        node::TransactionAdmissionValidator::checkLocalSignature(
             tx, key.metadata(), network,
             crypto::CryptoPolicy::developmentPolicy(),
             crypto::SecurityContext::USER_TRANSACTION, provider);
@@ -198,14 +215,11 @@ void testLocalAndNetworkAdmissionShareCompleteTypeMatrix() {
 
     const auto networkResult =
         node::TransactionAdmissionValidator::validateNetworkSubmission(
-            tx, network,
-            accountStateFor(key.metadata().address(), 2'000'000, 0),
-            mempool::Mempool(), crypto::CryptoPolicy::developmentPolicy(),
+            tx, detached, crypto::CryptoPolicy::developmentPolicy(),
             crypto::SecurityContext::USER_TRANSACTION, provider);
-    requireCondition(networkResult.accepted(),
-                     "Network admission matrix rejected " +
-                         core::transactionTypeToString(type) + ": " +
-                         networkResult.reason());
+    requireCondition(!networkResult.accepted() &&
+                         networkResult.status() == node::TransactionAdmissionStatus::INVALID_NETWORK,
+                     "Detached domain rules authorized " + core::transactionTypeToString(type));
   }
   clean(path);
 }
@@ -223,10 +237,7 @@ void testAcceptsValidLocalSubmission() {
       buildTransaction(key.keyPair(), provider, 10000);
 
   const node::TransactionAdmissionResult result =
-      node::TransactionAdmissionValidator::validateLocalSubmission(
-          transaction, key.metadata(), localnetWithMinimumFee(100),
-          crypto::CryptoPolicy::developmentPolicy(),
-          crypto::SecurityContext::USER_TRANSACTION, provider);
+      admit(transaction, key.metadata(), provider, 11000);
 
   requireCondition(result.accepted(),
                    "Valid local transaction should pass admission validation.");
@@ -247,10 +258,7 @@ void testRejectsTransactionBelowMinimumFee() {
       buildTransaction(key.keyPair(), provider, 99);
 
   const node::TransactionAdmissionResult result =
-      node::TransactionAdmissionValidator::validateLocalSubmission(
-          transaction, key.metadata(), localnetWithMinimumFee(100),
-          crypto::CryptoPolicy::developmentPolicy(),
-          crypto::SecurityContext::USER_TRANSACTION, provider);
+      admit(transaction, key.metadata(), provider, 11000);
 
   requireCondition(!result.accepted() &&
                        result.status() ==
@@ -276,7 +284,7 @@ void testRejectsTransactionSignedByDifferentKey() {
       buildTransaction(signerKey.keyPair(), provider, 10000);
 
   const node::TransactionAdmissionResult result =
-      node::TransactionAdmissionValidator::validateLocalSubmission(
+      node::TransactionAdmissionValidator::checkLocalSignature(
           transaction, differentKey.metadata(), localnetWithMinimumFee(100),
           crypto::CryptoPolicy::developmentPolicy(),
           crypto::SecurityContext::USER_TRANSACTION, provider);
@@ -303,11 +311,7 @@ void testAcceptsRuntimeSubmissionWithSufficientBalance() {
       buildTransaction(key.keyPair(), provider, 10000);
 
   const node::TransactionAdmissionResult result =
-      node::TransactionAdmissionValidator::validateRuntimeSubmission(
-          transaction, key.metadata(), localnetWithMinimumFee(100),
-          accountStateFor(key.metadata().address(), 11000, 0),
-          mempool::Mempool(), crypto::CryptoPolicy::developmentPolicy(),
-          crypto::SecurityContext::USER_TRANSACTION, provider);
+      admit(transaction, key.metadata(), provider, 11000);
 
   requireCondition(result.accepted(),
                    "Runtime admission should accept transaction when balance "
@@ -329,11 +333,7 @@ void testRejectsRuntimeSubmissionWithInsufficientBalance() {
       buildTransaction(key.keyPair(), provider, 10000);
 
   const node::TransactionAdmissionResult result =
-      node::TransactionAdmissionValidator::validateRuntimeSubmission(
-          transaction, key.metadata(), localnetWithMinimumFee(100),
-          accountStateFor(key.metadata().address(), 10999, 0),
-          mempool::Mempool(), crypto::CryptoPolicy::developmentPolicy(),
-          crypto::SecurityContext::USER_TRANSACTION, provider);
+      admit(transaction, key.metadata(), provider, 10999);
 
   requireCondition(
       !result.accepted() &&
@@ -369,11 +369,7 @@ void testAcceptsRuntimeQueuedNonceWhenReservedBalanceIsSufficient() {
       "Pending nonce fixture should enter mempool.");
 
   const node::TransactionAdmissionResult result =
-      node::TransactionAdmissionValidator::validateRuntimeSubmission(
-          queued, key.metadata(), localnetWithMinimumFee(100),
-          accountStateFor(key.metadata().address(), 22000, 0), mempool,
-          crypto::CryptoPolicy::developmentPolicy(),
-          crypto::SecurityContext::USER_TRANSACTION, provider);
+      admit(queued, key.metadata(), provider, 22000, mempool);
 
   requireCondition(result.accepted(), "Runtime admission should accept queued "
                                       "nonce when balance covers the queue.");
@@ -405,11 +401,7 @@ void testAcceptsRuntimeReplacementWhenHigherFeeIsAllowed() {
       "Pending replacement fixture should enter mempool.");
 
   const node::TransactionAdmissionResult result =
-      node::TransactionAdmissionValidator::validateRuntimeSubmission(
-          replacement, key.metadata(), localnetWithMinimumFee(100),
-          accountStateFor(key.metadata().address(), 21000, 0), mempool,
-          crypto::CryptoPolicy::developmentPolicy(),
-          crypto::SecurityContext::USER_TRANSACTION, provider);
+      admit(replacement, key.metadata(), provider, 21000, mempool);
 
   requireCondition(result.accepted(),
                    "Runtime admission should allow higher-fee replacement when "
@@ -442,11 +434,7 @@ void testRejectsRuntimeReplacementWhenPolicyDisallowsIt() {
       "Pending no-replacement fixture should enter mempool.");
 
   const node::TransactionAdmissionResult result =
-      node::TransactionAdmissionValidator::validateRuntimeSubmission(
-          replacement, key.metadata(), localnetWithMinimumFee(100),
-          accountStateFor(key.metadata().address(), 21000, 0), mempool,
-          crypto::CryptoPolicy::developmentPolicy(),
-          crypto::SecurityContext::USER_TRANSACTION, provider);
+      admit(replacement, key.metadata(), provider, 21000, mempool);
 
   requireCondition(!result.accepted() &&
                        result.status() ==
@@ -469,7 +457,7 @@ int main() {
     testAcceptsRuntimeQueuedNonceWhenReservedBalanceIsSufficient();
     testAcceptsRuntimeReplacementWhenHigherFeeIsAllowed();
     testRejectsRuntimeReplacementWhenPolicyDisallowsIt();
-    testLocalAndNetworkAdmissionShareCompleteTypeMatrix();
+    testStructuralSignatureChecksCannotAuthorizeDetachedSubmission();
 
     std::cout << "Nodo transaction admission validator tests passed.\n";
     return 0;

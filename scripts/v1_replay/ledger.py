@@ -3,6 +3,10 @@
 from .state import (
     AVAILABLE,
     STAKED,
+    SPENT,
+    UNBONDING,
+    BURNED,
+    RESERVE,
     TREASURY,
     Account,
     Lot,
@@ -106,7 +110,7 @@ class Ledger:
                     "SUPPLY",
                 )
             previous = params
-        self.state.audit(genesis_state=self.height == 1)
+        self.state.audit(self.height - 1, genesis_state=self.height == 1)
         require(len(context["genesis_bytes"]) <= 2 * 1048576, "SIZE")
         self.check_genesis(bytes.fromhex(context["genesis_bytes"]))
         self.audit_context()
@@ -150,29 +154,67 @@ class Ledger:
         )
         validators = r.blob()
         accounts = r.take(32 * r.count(32))
+        for offset in range(0, len(accounts), 32):
+            key = accounts[offset : offset + 32]
+            account = s.accounts.get(digest("ACCOUNT", key))
+            require(account and account.key == key, "SUPPLY")
         lots = [r.blob() for _ in range(r.count(109))]
         genesis_total = 0
         for lot in lots:
             entry = Reader(lot, "SUPPLY")
-            entry.take(3 * 32)
-            genesis_total += entry.number()
-            entry.take(1)
+            key, origin, owner = entry.take(), entry.take(), entry.take()
+            units, status = entry.number(), entry.number(1)
             entry.done()
+            current = s.lots.get(key)
+            require(
+                current and current.origin == origin and current.owner == owner
+                and not current.created and current.amount == units
+                and status in (AVAILABLE, STAKED, TREASURY)
+                and (current.status in (status, SPENT)
+                     or status == STAKED and current.status in (UNBONDING, BURNED))
+                and (status == STAKED or not current.unlock),
+                "SUPPLY",
+            )
+            genesis_total += units
         require(genesis_total == s.supply[0], "SUPPLY")
         if 0 in self.history:
             require(set_bytes(self.history[0])[8:] == validators, "SUPPLY")
         positions = [r.blob() for _ in range(r.count(104))]
+        for row in positions:
+            entry = Reader(row, "SUPPLY")
+            sid, owner, vid = entry.take(), entry.take(), entry.take()
+            stake, validator = s.stakes.get(sid), s.validators.get(vid)
+            require(stake and stake.owner == owner and stake.validator == vid
+                    and validator and validator.position == sid, "SUPPLY")
+            for _ in range(entry.count(32)):
+                key = entry.take()
+                current = s.lots.get(key)
+                require(current and (current.status != STAKED or key in stake.locked)
+                        and (current.status != UNBONDING or key in stake.unbonding), "SUPPLY")
+            entry.done()
         require(r.count(28) == len(self.issuance), "NETWORK")
         previous = -1
         capacity = s.supply[0]
         issued = 0
+        # Verify every completed emission, including treasury inputs that
+        # have since been consumed. Bound this loop by the actual inventory.
+        origins = {key for key, lot in s.lots.items()
+                   if lot.owner == RESERVE and lot.created and key == lot.origin}
         for start, end, amount in self.issuance:
             require(previous < start <= end and start > 0 and amount > 0, "SUPPLY")
             require(r.blob() == u64(start) + u64(end) + u64(amount), "NETWORK")
             capacity = checked(capacity + (end - start + 1) * amount)
             if self.epoch > start:
-                issued += amount * (min(self.epoch - 1, end) - start + 1)
+                due = range(start, min(self.epoch, end + 1))
+                require(due.stop - due.start <= len(origins), "SUPPLY")
+                for epoch in due:
+                    key = digest("ISSUANCE", self.genesis + u64(epoch))
+                    require(key in origins and s.lots[key].amount == amount
+                            and s.lots[key].created == (epoch + 1) * p0.length, "SUPPLY")
+                    origins.remove(key)
+                    issued += amount
             previous = end
+        require(not origins, "SUPPLY")
         r.done()
         # Distinct live stake backs every member, so this bounds all later sets.
         require(capacity < 9620 * s.parameters[0].minimum, "SUPPLY")
@@ -265,6 +307,7 @@ class Ledger:
         return key
 
     def receipt(self, key, units, fee, effects, values):
+        self.state.audit_lots(self.height)
         self.units = checked(self.units + units, "SIZE")
         fields = key + u64(units) + u64(fee) + array(effects) + state_root(values)
         self.remaining_artifact_bytes -= 4 + len(fields)
@@ -294,7 +337,7 @@ class Ledger:
         self.receipt(digest("RECORD", record), units, 0, [affected], values)
 
     def result(self):
-        self.state.audit()
+        self.state.audit(self.height)
         next_params = self.state.parameters_at(self.epoch + self.boundary)
         next_entry = self.state.upgrades.get(checked(self.height + 1, "HEIGHT"))
         upgrading = next_entry and next_entry.status == 1

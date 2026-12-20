@@ -109,15 +109,12 @@ void submitRotation(node::NodeRuntime &runtime, const crypto::KeyPair &owner,
           successor.publicKey(), successor.privateKeyForSigningOnly()),
       crypto::Signer(owner, provider), network.chainId());
   const auto &accounts = runtime.cachedAccountStateAtTip(runtime.effectiveMinimumFeeRawUnits());
-  const node::TransactionAdmissionContext context(
-      accounts, runtime.mempool(), runtime.stakingRegistry(), runtime.validatorRegistry(),
-      runtime.governanceExecutor(), 1, genesis.genesisTimestamp());
+  const node::TransactionAdmissionContext context(accounts, runtime);
   const auto policy = crypto::CryptoPolicy::developmentPolicy();
   const auto purpose = crypto::SecurityContext::USER_TRANSACTION;
   for (const auto &tx : {deposit, rotation}) {
     const auto checked = node::TransactionAdmissionValidator::validateNetworkSubmission(
-        tx, network, accounts, runtime.mempool(), policy, purpose, provider,
-        runtime.effectiveMinimumFeeRawUnits(), &context);
+        tx, context, policy, purpose, provider);
     require(checked.accepted(), "Rotation validation failed: " + checked.reason());
     const auto admitted = runtime.mutableMempool().admitTransaction(tx, policy, purpose, time);
     require(admitted.accepted(), "Rotation admission failed: " + admitted.reason());

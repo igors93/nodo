@@ -4,8 +4,10 @@
 `nodo/0.12`, extended signed headers at `nodo/0.13` and separated
 governance commitments from presentation at `nodo/0.14`. Profile
 `nodo/0.15` added resource metering and full fee burns. Profile
-`nodo/0.16` introduces locked bootstrap allocations and a staking domain
-that commits the backing for each validator.
+`nodo/0.16` introduced locked bootstrap allocations and a staking domain
+that commits the backing for each validator. Profile `nodo/0.17` adds
+the authenticated funding ledger, funded governance proposals and the
+associated receipt and resource commitments.
 See [version sources](../protocol/protocol-overview.md#which-version-runs)
 for the running build.
 
@@ -202,7 +204,7 @@ wire profiles share schema 5 and have incompatible execution rules.
 
 ## Locked genesis allocations
 
-The `nodo/0.16` development profile uses
+Starting at `nodo/0.16` the development profile uses
 [`NODO_GENESIS_DOCUMENT_V3`](../../src/config/GenesisDocumentCodec.cpp).
 The ceremony issues liquid balances and locked allocations separately.
 Each bootstrap validator requires one distinct lot. Its owner must equal
@@ -248,6 +250,47 @@ the sum of the next five amounts in order, active, pending activation,
 pending unbonding, withdrawn and slashed. Only the first three remain
 locked. A key rotation changes the current validator reference while the
 original allocation and identity remain fixed.
+
+## Monetary lot ledger kind 325
+
+From `nodo/0.17`, `coin_lots` is a required state domain between
+`burns` and `governance` in byte order. The leaf contains the canonical
+[ledger](../../src/node/MonetaryLots.cpp) bytes. The runtime checks the
+parent commitment before execution and includes the new domain in
+transaction receipts, block roots and continuation snapshots.
+
+The object starts with `4e4f444f 0000 0145`. It contains a length-prefixed
+genesis seed, a `u32` event count, then that many frames. The seed contains
+the genesis ID, network name, chain ID and two counted lists in genesis
+order. The first records each account, amount and nonce. The second records
+each stake ID, owner, validator and amount. It must match the independently
+configured genesis. Each frame contains a `u8` tag, a `u64` block height
+and a length-prefixed payload. Heights never decrease. Within each height
+the following groups occur in order.
+
+| Tag | Payload |
+| --- | --- |
+| 1 | Length-prefixed signed transaction. A treasury execution also records the approved recipient and amount. |
+| 2 | One settlement bundle of consecutive length-prefixed work, score, protection epoch and reward records. |
+| 3 | Proposal ID and refund boolean in increasing proposal ID order. Rejection burns the deposit. |
+| 4 | Encoded burn record for the amount actually slashed, in evidence order. |
+
+The [accounting rules](../economics/coin-lots.md) derive spendable lots,
+consumed IDs and reserved balances from these frames. The signed transaction
+binds explicit inputs. A transfer without named inputs uses the same
+deterministic selection as other debits. Replaying fees closes one fee burn
+per nonzero total at each height. Settlement recomputes issuance using
+the supply before that block. Restoring a state also checks each balance,
+nonce, stake movement, proposal, treasury draw, burn and the live supply
+against the other authenticated domains.
+
+This changes consensus even though storage schema 5 is unchanged. Preserve
+earlier data directories with their original software. Start a new
+development chain for this profile. An account snapshot or a relabeled
+`nodo/0.16` manifest cannot supply the signed lineage. The separate pinned
+historical reader keeps the old codecs. The current per-object read and
+write limit is 16 MiB. Bounded historical commitments remain in
+[roadmap 3.19](../roadmap.md).
 
 ## Continuation snapshot kind 324
 

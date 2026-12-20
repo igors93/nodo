@@ -1,7 +1,6 @@
 #include "core/StateTransitionPreview.hpp"
 
 #include "core/BlockCapacity.hpp"
-#include "core/CoinLotRegistry.hpp"
 #include "core/LedgerRecordDomainValidator.hpp"
 #include "core/MerkleTree.hpp"
 #include "core/StateRootCalculator.hpp"
@@ -214,10 +213,6 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
     std::vector<TransactionReceipt> receipts;
     AccountStateView workingAccountState =
         context.accountStateView();
-    std::optional<CoinLotRegistry> workingCoinLotRegistry =
-        context.coinLotPreviewEnabled()
-            ? std::optional<CoinLotRegistry>(context.coinLotRegistry())
-            : std::nullopt;
     std::unique_ptr<TransactionDomainExecutor> domainExecutor =
         context.createDomainExecutor();
     if (context.requireDomainExecutor() && !domainExecutor) {
@@ -230,6 +225,24 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
     BlockCapacity capacity;
     const bool meter = context.requireDomainExecutor();
     const bool priced = context.baseFeePerUnit() != 0;
+    if (domainExecutor || meter || priced) {
+        const auto &expected = context.deterministicStateDomains().entries();
+        if (!meter || !domainExecutor || domainExecutor->isHistoricalReplay() == priced ||
+            domainExecutor->hasMonetaryLedger() != priced ||
+            expected.contains("coin_lots") != priced) {
+            return StateTransitionPreviewResult::rejected(
+                StateTransitionPreviewStatus::INVALID_CONTEXT, "Wrong monetary execution profile.", 0);
+        }
+        if (priced) {
+            const auto actual = domainExecutor->domains();
+            const auto found = actual.entries().find("coin_lots");
+            if (found == actual.entries().end() ||
+                found->second.leafHash != expected.at("coin_lots").leafHash) {
+                return StateTransitionPreviewResult::rejected(
+                    StateTransitionPreviewStatus::INVALID_CONTEXT, "Wrong parent lot commitment.", 0);
+            }
+        }
+    }
     const bool draft = !block.stateRoot() && !block.receiptsRoot();
     BlockResources measured;
     if (priced) {
@@ -382,7 +395,6 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
                 workingAccountState, block.index(), block.timestamp(),
                 context.enforceAccountState(), context.allowMissingAccounts(),
                 context.requireDomainExecutor(), context.feeRecipientAddress(),
-                workingCoinLotRegistry.has_value() ? &*workingCoinLotRegistry : nullptr,
                 domainExecutor.get()
             );
             const TransactionExecutionResult execution =
@@ -494,9 +506,9 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
     }
 
     StateDomains stateRootDomains = protocolTransition.domains();
-    if (workingCoinLotRegistry.has_value()) {
-        stateRootDomains.set("coin_lots",
-                             workingCoinLotRegistry->digest().toBytes());
+    if (priced && !stateRootDomains.entries().contains("coin_lots")) {
+        return StateTransitionPreviewResult::rejected(StateTransitionPreviewStatus::INVALID_CONTEXT,
+            "Missing lot commitment after settlement.", processedTransactionCount);
     }
 
     const std::optional<crypto::Hash256> combinedStateRoot =

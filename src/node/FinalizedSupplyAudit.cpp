@@ -6,6 +6,7 @@
 #include <exception>
 #include <limits>
 #include <sstream>
+#include <stdexcept>
 #include <utility>
 
 namespace nodo::node {
@@ -238,11 +239,16 @@ FinalizedSupplyAuditResult FinalizedSupplyAudit::auditDeltas(
 FinalizedSupplyAuditResult FinalizedSupplyAudit::auditAndRebuildReport(
     const economics::MonetaryPolicy& policy,
     const RuntimeSupplyState& supply,
+    const economics::BurnHistory& burns,
     economics::EpochMonetaryReport& report
 ) {
     report = {};
     return auditSequence(policy, [&](const auto& consume) {
-        return supply.forEachFinalizedDelta(consume);
+        return supply.forEachFinalizedDelta([&](const economics::SupplyDelta& delta) {
+            if (!burns.matchesAt(delta.blockHeight(), delta.burnRecords()))
+                throw std::runtime_error("SupplyDelta burns differ from the authenticated burn domain.");
+            return consume(delta);
+        });
     }, &report, &supply);
 }
 

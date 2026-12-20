@@ -258,10 +258,8 @@ CommandLineInterface::executeStakeLock(const CommandLineOptions &options) {
 
   const node::TransactionAdmissionResult admission =
       node::TransactionAdmissionValidator::validateRuntimeSubmission(
-          tx, key.metadata(), networkParameters, accountState,
-          load.runtime().mempool(), cryptoContext.policy(),
-          crypto::SecurityContext::USER_TRANSACTION, provider,
-          load.runtime().effectiveMinimumFeeRawUnits(), &admissionContext);
+          tx, key.metadata(), admissionContext, cryptoContext.policy(),
+          crypto::SecurityContext::USER_TRANSACTION, provider);
   if (!admission.accepted()) {
     return CommandLineResult::failure(
         CommandLineStatus::COMMAND_FAILED,
@@ -270,7 +268,7 @@ CommandLineInterface::executeStakeLock(const CommandLineOptions &options) {
 
   const node::PersistentMempoolWriteResult persisted =
       node::PersistentMempoolStore::persistTransaction(
-          directoryConfig, tx, key.metadata().publicKey(), tx.timestamp() + 1, &admissionContext);
+          directoryConfig, tx, key.metadata().publicKey(), tx.timestamp() + 1, admissionContext);
   if (!persisted.success()) {
     return CommandLineResult::failure(
         CommandLineStatus::COMMAND_FAILED,

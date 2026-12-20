@@ -69,7 +69,7 @@ different encodings, signatures and state machines. Keep V1 activation disabled.
 | Voting weight affects locks before full authentication, and honest votes from different steps can satisfy the penalty predicate. | 4.13, 4.14, 6.10 |
 | The runtime and voting model must preserve one locked value across scheduled signers, restarts and epoch changes. The V1 schedule and wire identity were resolved in 1.13 and 1.16. | 1.15, 4.1, 4.8 |
 | Signing, recovery, evidence selection and empty heights can prevent safe progress across rounds and restarts. | 4.2–4.6, 4.9, 4.15 |
-| The independent lot audit still needs to cover liquid transfers, issuance and treasury flows. | 3.18, 6.1–6.3, 6.10, 7.7 |
+| The ledger covers all monetary flows. Independent receipt-level slashing review, jail expiry and treasury destination policy remain open. | 3.18, 6.1–6.3, 6.10, 7.7 |
 | Governance can change the acceptance rule used by the running node without equivalent historical replay. | 7.2, 7.3, 7.8 |
 | Keep the verified block and transfer bounds when activating live V1 consensus and snapshot sync. | 4.8, 5.3 |
 | Recovery, pruning and light proofs lack a common durable, authenticated base. Whole-history work survives the incremental trees. | 3.1–3.9, 3.17, 3.19, 5.3, 5.6, 5.10 |
@@ -264,8 +264,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   and first errors. [CI checks](spec/vectors-v1.md#state-transition-vectors)
   include an uninterrupted 7,201-height replay and comparison with the C++
   codec. The verification profile in 2.1 supplies historical context.
-  Stake lots are enforced in 3.16. Integration of the complete monetary
-  ledger (3.18) and governance enforcement (7.2) remain open.
+  Items 3.16 and 3.18 enforce stake backing and monetary lineage.
+  Governance activation rules remain in 7.2.
 
 - [x] **1.2 · Critical · The validator weight model is Sybil-amplifiable.**
   `nodo/0.1` used `floor(sqrt(stake))`, so splitting stake across `k` validators
@@ -1073,8 +1073,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   and audited restart reproduce the balances and supply after the burn.
   All 414 enabled Windows tests passed. The V1 verifier completed 226
   invocations through height 2,881. Item 3.16 adds genesis collateral and
-  effective slashing burns. The independent audit across all monetary
-  flows remains in 3.18 and 6.10.
+  effective slashing burns. Item 3.18 reconciles live supply and lots.
+  Receipt-level slashing review remains in 6.10.
 
 - [x] **3.12 · High · Implement deterministic resource metering and full fee burns.**
   [Block capacity](protocol/block-capacity.md) applies the 1.10 schedule
@@ -1172,7 +1172,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   exact amount, owner, validator and deterministic lot ID before assigning
   weight. The locked issuance enters initial supply once, separately from
   liquid balances. The [development profile](spec/adr-0016-runtime-binary-profile.md#locked-genesis-allocations)
-  uses `nodo/0.16`, genesis document V3 and staking kind 323. A legacy
+  introduced genesis document V3 and staking kind 323 at `nodo/0.16`. A legacy
   weight cannot establish ownership. The pinned 0.13 replay reader
   reproduces the old bytes solely for historical verification.
 
@@ -1194,8 +1194,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   The [governance tests](../tests/node/GovernanceStakeBackingTests.cpp)
   check duplicate votes across rotations. The [checkpoint tests](../tests/node/history/AuthenticatedHeightTests.cpp)
   cover restart and reject retroactive collateral. The [slashing pipeline](../tests/consensus/CanonicalSlashingPipelineTests.cpp)
-  rejects omitted and mistimed penalty burns. The independent ledger for
-  all liquid lots remains open in 3.18.
+  rejects omitted and mistimed penalty burns. Item 3.18 links each
+  locked position to the signed debit or pinned genesis allocation.
 
   All 425 enabled Windows Debug tests passed. Eight POSIX cases were
   disabled. The V1 verifier completed 238 invocations through height
@@ -1234,14 +1234,40 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Provider settlement belongs to 6.9 and recovery drills to 9B.4.
   Network acquisition of authenticated snapshots remains in 5.3.
 
-- [ ] **3.18 · Critical · Canonical balances do not require a coin-lot ledger.**
-  `src/core/StateTransitionPreview.cpp:208–211,434–437` and `src/core/TransactionExecutionRouter.cpp:173–193` make lot checks conditional. `src/node/ProtocolStateTransition.cpp:224–232,347–360` supplies no mandatory lot registry. `src/node/ProtocolDomainCodec.cpp:172–181` omits lots. The opt-in demonstrations in `tests/core/StateTransitionPreviewTests.cpp:581–665` do not establish live conservation.
-  Require one committed ledger for transfers, fees, issuance, stake, unbonding, penalties, deposits and treasury flows. Independently reconcile owner balances, active and pending stake, treasury and live supply. Exercise absent, spent, repeated and wrong-owner inputs through proposal validation, restart, snapshots and peer import. Depends on 1.1, 2.1, 3.6 and 3.16. Blocks 6.3, 6.10 and 7.7.
+- [x] **3.18 · Critical · Require authenticated monetary lots at every transition.**
+  The [development profile](spec/adr-0016-runtime-binary-profile.md#monetary-lot-ledger-kind-325)
+  commits `coin_lots` in `nodo/0.17`. The [ledger](../src/node/MonetaryLots.cpp)
+  reconstructs ownership and consumed IDs from genesis, signed orders,
+  epoch evidence, deposit decisions and slashes. Each transaction and
+  its funding check share a rollback boundary. The final balance sheet
+  includes liquid accounts, the treasury reserve, active and pending
+  stake, unbonding and open deposits. It must match issuance less burns.
+  The [V1 reference](../src/consensus/V1ExecutionState.cpp) retains its
+  own canonical lot rows and verifies original allocations, scheduled
+  issuance, treasury movements and deposit outcomes.
+
+  [Runtime tests](../tests/node/MonetaryLotsPipelineTests.cpp) exercise
+  missing, repeated, spent, unauthorized and insufficient inputs during
+  admission, production, voting, finalization, restart, checkpoint
+  recovery and peer import. [Governance tests](../tests/node/MonetaryGovernanceLotsTests.cpp)
+  check approval, rejection and expiry through replay and snapshots.
+  [V1 tests](../tests/node/V1CapacityPipelineTests.cpp) exercise certified
+  blocks and compare all execution paths. Earlier development roots
+  cannot be upgraded by inferring lots from balances.
+
+  All 428 enabled Windows CTest cases passed, including failure recovery
+  and the 3,750,000-unit boundary. Eight POSIX multi-process tests are
+  disabled on Windows. C++ and Python agreed on 17,376 inputs. The
+  command suite passed 234 CLI calls and eight daemon sessions with
+  RPC checks. V1 verification reached height 2,881 in 238 invocations.
+
+  Depends on 1.1, 2.1, 3.6 and 3.16. Items 6.3, 6.10 and 7.7 retain their
+  separate requirements. Bounded historical commitments remain in 3.19.
 
 - [ ] **3.19 · Critical · State commitment work still grows with historical events.**
   Include restart compatibility at the size limits. The [tip state](../include/storage/PersistedTipState.hpp)
   permits 64 MiB in total. Individual [domain decoders](../src/node/ProtocolDomainCodec.cpp)
-  such as burn history use the [16 MiB object limit](../include/serialization/ObjectCodec.hpp).
+  for burn history and the signed monetary event ledger use the [16 MiB object limit](../include/serialization/ObjectCodec.hpp).
   A growing domain can therefore exceed its read limit before the complete
   state reaches its write limit. Cover these boundaries during retention work.
   [Domain versions](../src/node/ProtocolTransactionDomainExecutor.cpp) reuse unchanged commitments. [Burn history](../src/economics/BurnHistory.cpp) shares records in canonical order, but a new burn still requires assembling and hashing the full domain. Other changed domains can also grow with historical activity. V1 §2 binds ordered leaf indices, so a sorted insertion may change a suffix of hashes.

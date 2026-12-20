@@ -5,6 +5,8 @@
 #include "serialization/ObjectCodec.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -79,6 +81,40 @@ crypto::Hash256 StakingDomainCodec::calculateRoot(const StakingRegistry &value) 
 bool StakingDomainCodec::validateRoot(const StakingRegistry &value,
                          const crypto::Hash256 &expectedRoot) {
   return calculateRoot(value) == expectedRoot;
+}
+
+std::string CoinLotsDomainCodec::encode(const MonetaryLots &lots) {
+  if (!lots.initialized()) throw std::invalid_argument("Missing monetary lot ledger.");
+  return lots.encode();
+}
+
+MonetaryLots CoinLotsDomainCodec::decode(std::string_view bytes) {
+  // A repeated tip read can share immutable verified events. This caches
+  // only decoding. Each caller still authenticates identity, owner balances,
+  // other domains, height and the committed state root independently.
+  struct Decoded {
+    std::string bytes;
+    MonetaryLots lots;
+  };
+  static std::atomic<std::shared_ptr<const Decoded>> last;
+  if (const auto hit = last.load(std::memory_order_acquire); hit && hit->bytes == bytes)
+    return hit->lots;
+  auto lots = MonetaryLots::decode(bytes);
+  auto canonical = lots.encode();
+  if (!lots.initialized() || canonical != bytes)
+    throw std::invalid_argument("Noncanonical monetary lot ledger.");
+  last.store(std::make_shared<const Decoded>(Decoded{std::move(canonical), lots}),
+             std::memory_order_release);
+  return lots;
+}
+
+crypto::Hash256 CoinLotsDomainCodec::calculateRoot(const MonetaryLots &lots) {
+  return crypto::taggedHash("STATE-DOMAIN/coin_lots", encode(lots));
+}
+
+bool CoinLotsDomainCodec::validateRoot(const MonetaryLots &lots,
+                                       const crypto::Hash256 &expectedRoot) {
+  return calculateRoot(lots) == expectedRoot;
 }
 
 std::string GovernanceDomainCodec::encode(const GovernanceExecutor &value) {
@@ -159,10 +195,24 @@ bool ValidatorWeightsDomainCodec::validateRoot(
 
 std::map<std::string, std::string>
 ProtocolDomainCodec::encodeState(const ProtocolExecutionState &state) {
-  if (state.governance.isHistorical() != state.staking.isHistorical()) {
+  return write(state, state.staking.isHistorical() ? Profile::Historical : Profile::Current);
+}
+
+std::map<std::string, std::string>
+ProtocolDomainCodec::encodeHistoricalProjection(const ProtocolExecutionState &state) {
+  return write(state, Profile::Projection);
+}
+
+std::map<std::string, std::string>
+ProtocolDomainCodec::write(const ProtocolExecutionState &state, Profile profile) {
+  const bool current = profile == Profile::Current;
+  const bool historical = profile == Profile::Historical;
+  if (state.governance.isHistorical() != historical || state.staking.isHistorical() != historical ||
+      state.staking.isBacked() != current || state.lots.initialized() != current) {
     throw std::invalid_argument("Inconsistent state domain profiles.");
   }
-  return {{"burns", state.burns.encode()},
+  std::map<std::string, std::string> domains{
+          {"burns", state.burns.encode()},
           {"governance", GovernanceDomainCodec::encode(state.governance)},
           {"slashing", SlashingDomainCodec::encode(state.penaltyLedger)},
           {"staking", StakingDomainCodec::encode(state.staking)},
@@ -170,20 +220,31 @@ ProtocolDomainCodec::encodeState(const ProtocolExecutionState &state) {
           {"validators", ValidatorsDomainCodec::encode(state.validators)},
           {"validator_weights",
            ValidatorWeightsDomainCodec::calculateRoot(state.validators).toBytes()}};
+  if (current) domains.emplace("coin_lots", CoinLotsDomainCodec::encode(state.lots));
+  return domains;
 }
 
 ProtocolExecutionState ProtocolDomainCodec::decodeState(
     const std::map<std::string, std::string> &domains) {
-  return read(domains, false);
+  return read(domains, Profile::Current);
 }
 
 ProtocolExecutionState ProtocolDomainCodec::decodeHistorical(
     const std::map<std::string, std::string> &domains) {
-  return read(domains, true);
+  return read(domains, Profile::Historical);
+}
+
+ProtocolExecutionState ProtocolDomainCodec::decodeHistoricalProjection(
+    const std::map<std::string, std::string> &domains) {
+  return read(domains, Profile::Projection);
 }
 
 ProtocolExecutionState ProtocolDomainCodec::read(
-    const std::map<std::string, std::string> &domains, bool historical) {
+    const std::map<std::string, std::string> &domains, Profile profile) {
+  const bool current = profile == Profile::Current;
+  const bool historical = profile == Profile::Historical;
+  if (domains.size() != (current ? 8U : 7U))
+    throw std::invalid_argument("Unexpected set of persisted protocol domains.");
   auto requireDomain = [&domains](const char *name) -> const std::string & {
     const auto found = domains.find(name);
     if (found == domains.end()) {
@@ -208,6 +269,9 @@ ProtocolExecutionState ProtocolDomainCodec::read(
   state.penaltyLedger = SlashingDomainCodec::decode(requireDomain("slashing"));
   state.staking = historical ? StakingRegistry::decodeHistorical(requireDomain("staking"))
                              : StakingDomainCodec::decode(requireDomain("staking"));
+  if (state.staking.isBacked() != current)
+    throw std::invalid_argument("Staking codec differs from the expected monetary profile.");
+  if (current) state.lots = CoinLotsDomainCodec::decode(requireDomain("coin_lots"));
   state.supply = SupplyDomainCodec::decode(requireDomain("supply"));
   state.burns = economics::BurnHistory(BurnsDomainCodec::decode(requireDomain("burns")));
   StakeBacking::verifyGovernance(state);

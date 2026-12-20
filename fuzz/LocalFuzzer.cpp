@@ -73,12 +73,15 @@ void checkFile(unsigned selector, const std::string &text) {
                  [&] { return consensus::ConsensusRecoveryStore::load(path); });
     break;
   case 24:
-    files.replace(files.directory.mempoolDirectoryPath() / "input.nodo", text);
+    files.replace(node::PersistentMempoolStore::transactionFilePath(
+                      files.directory, files.pending.id()), text);
     fuzz::decode("PersistentMempoolStore::loadIntoMempool", [&] {
       mempool::Mempool pool;
+      const node::TransactionAdmissionContext admission(
+          files.runtime.cachedAccountStateAtTip(0), files.runtime);
       const auto result = node::PersistentMempoolStore::loadIntoMempool(
           files.directory, pool, crypto::CryptoPolicy::developmentPolicy(),
-          crypto::SecurityContext::USER_TRANSACTION);
+          crypto::SecurityContext::USER_TRANSACTION, crypto::Ed25519SignatureProvider{}, admission);
       return result.loaded() && result.loadedTransactionCount() == 1;
     });
     break;

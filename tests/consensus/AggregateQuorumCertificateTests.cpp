@@ -699,8 +699,8 @@ void testIndividualSlashingEvidencePreservedAndStorageRoundTrip() {
   std::filesystem::remove_all(tempDir, ec);
 
   // Protocol version check & V1 Ed25519 codec isolation check.
-  require(std::string(config::kProtocolVersion) == "nodo/0.16",
-          "Development protocol version must advance to nodo/0.16.");
+  require(std::string(config::kProtocolVersion) == "nodo/0.17",
+          "Development protocol version must advance to nodo/0.17.");
 
   serialization::V1CanonicalCodec::QuorumCertificate v1Qc;
   v1Qc.chainId = "nodo-v1";

@@ -1,3 +1,4 @@
+#include "node/TransactionAdmissionPolicy.hpp"
 #include "../common/TestFramework.hpp"
 #include "../common/ConsensusPhaseTestFixtures.hpp"
 #include "config/ProtocolVersion.hpp"
@@ -64,13 +65,14 @@ void testProposalsInOneRound() {
     daemon.setLocalNodeIdentity(test::consensusTestUserKey("proposer-node-identity"));
     const auto started = daemon.start();
     require(started.running(), started.reason);
+    const auto &runtime = daemon.orchestrator().runtime();
+    const node::TransactionAdmissionContext admission(runtime.cachedAccountStateAtTip(0), runtime);
     const auto saved = node::PersistentMempoolStore::persistTransaction(
-        directory, tx, user.publicKey(), now);
+        directory, tx, user.publicKey(), now, admission);
     require(saved.stored(), saved.reason());
 
     // Both validators see the same signed transfer. They are isolated so
     // neither can finalize and advance the height without the other vote.
-    const auto &runtime = daemon.orchestrator().runtime();
     const auto &validators = runtime.validatorSetHistory().setAt(1);
     const auto expected = consensus::ProposerSchedule::selectProposer(
         validators, network.chainId(), 1, 1);

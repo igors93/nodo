@@ -89,7 +89,8 @@ def expect(report, seed, check, accepted=True, *, corpus=0):
 
 def verify_contract(reports, events):
     expect(reports["snapshot"], "full", "FullProtocolStateSnapshot::decode")
-    for seed, codec in [("epoch", "EpochCheckpoint"), ("frontier", "ArchiveFrontier")]:
+    for seed, codec in [("epoch", "EpochCheckpoint"), ("frontier", "ArchiveFrontier"),
+                        ("domain-coin_lots", "CoinLotsDomainCodec")]:
         expect(reports["snapshot"], seed, codec + "::decode")
         expect(reports["snapshot"], seed + "-truncated", codec + "::decode", False)
     expect(reports["genesis"], "schema-4", "GenesisDocumentCodec::decodeHistorical")

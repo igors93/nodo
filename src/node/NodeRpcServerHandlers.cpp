@@ -871,10 +871,7 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
 
   const TransactionAdmissionResult validation =
       TransactionAdmissionValidator::validateNetworkSubmission(
-          tx, networkParameters, accountState, m_runtime.mempool(),
-          cryptoContext.policy(), crypto::SecurityContext::USER_TRANSACTION,
-          cryptoContext.userSignatureProvider(),
-          minimumFee, &admissionContext);
+        tx, admissionContext, cryptoContext.policy(), crypto::SecurityContext::USER_TRANSACTION, cryptoContext.userSignatureProvider());
 
   if (!validation.accepted()) {
     utils::log(utils::LogLevel::DEBUG, "NodeRpcServer") << "NodeRpcServer handleSubmit validation failed: "

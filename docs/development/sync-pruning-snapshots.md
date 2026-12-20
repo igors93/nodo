@@ -9,9 +9,10 @@ bodies. See [Storage and reload](../architecture/storage-and-reload.md) for dire
 and [Inspect storage](../getting-started/verified-commands.md#inspect-storage)
 for executable examples.
 
-The `nodo/0.16` runtime commits locked stake lots, typed governance
-outcomes and metered block work. The node rejects `nodo/0.14` and
-`nodo/0.15` histories even though all three profiles use schema 5.
+The `nodo/0.17` runtime commits the [monetary ledger](../economics/coin-lots.md),
+locked stake, typed governance outcomes and metered block work.
+It rejects histories from `nodo/0.14` through `nodo/0.16` even though
+all four profiles use schema 5.
 Preserve `nodo/0.13` data separately for historical validation.
 A schema 4 snapshot cannot authorize schema 5 execution or replace
 replay under the historical rules.
@@ -83,10 +84,22 @@ independent trust in a remote validator set.
 wraps a `FastSyncSnapshot` and a validator-set window for evidence and
 consensus. The runtime commits accounts plus the domains in
 [ProtocolDomainCodec](../../src/node/ProtocolDomainCodec.cpp) for burns,
-governance, slashing, staking, supply, validators and validator weights.
-This excludes the optional coin-lot preview. Verification decodes the
-domains, recomputes the state root and checks the validator window and
-next-set projection against the checkpoint.
+coin lots, governance, slashing, staking, supply, validators and validator
+weights. Verification decodes all eight domains, recomputes the state root
+and checks the validator window and next-set projection against the
+checkpoint.
+
+The `coin_lots` domain carries the genesis allocations and ordered monetary
+events through the checkpoint height. Replaying them restores spent IDs
+even when the block bodies that consumed them are absent. The verifier
+checks the funding against the pinned genesis and reconciles account
+ownership, stake, deposits, burns and treasury payments. A missing ledger
+or a balance transfer between owners without matching lot history fails
+verification even when the total supply is unchanged.
+
+Pruning old snapshots leaves this history in the retained states. The
+16 MiB monetary object limit and the work to rebuild its indexes remain
+relevant to [roadmap 3.19](../roadmap.md).
 
 ## Bootstrap from a checkpoint
 

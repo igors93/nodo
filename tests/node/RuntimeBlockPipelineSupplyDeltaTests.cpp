@@ -1,5 +1,10 @@
 #include "node/RuntimeBlockPipeline.hpp"
 #include "node/RuntimeMonetaryValidation.hpp"
+#include "node/FinalizedSupplyAudit.hpp"
+#include "node/ProtocolStateTransition.hpp"
+#include "node/ProtocolDomainCodec.hpp"
+#include "economics/EpochMonetaryReport.hpp"
+#include "core/TransactionPayload.hpp"
 #include "node/NodeRuntime.hpp"
 #include "config/NetworkParameters.hpp"
 #include "core/Transaction.hpp"
@@ -143,7 +148,7 @@ void testPipelineDeltaHasNonZeroBurnForFeeBlock() {
     // The monetary gate independently recomputes the charge from the block.
     const auto validate = [&](Amount declared, Amount parentSupply) {
         return nodo::node::RuntimeMonetaryValidation::validateCandidate(
-            runtime.config().genesisConfig(), result.block(), declared, parentSupply);
+            runtime.config().genesisConfig(), result.block(), declared, parentSupply, runtime.burnRecords());
     };
     const auto parentSupply = result.supplyDelta().supplyBefore();
     assert(!validate(Amount(9999), parentSupply).isAccepted());
@@ -238,6 +243,76 @@ void testVoluntaryBurnChangesAccountsAndCanonicalSupply() {
     assert(afterBalance.rawUnits() == beforeBalance.rawUnits() - 15000);
 }
 
+void testExpiredGovernanceDepositBurnIsIndexedAndAudited() {
+    using namespace nodo;
+    auto runtime = startRuntime();
+    const auto& genesis = runtime.config().genesisConfig();
+    const auto initial = genesis.initialSupply();
+    const auto proposal = core::TransactionBuilder::buildSignedGovernanceProposal(
+        core::GovernanceProposalPayload::parameterChange(
+            core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 500, 3, 1, 1).encode(),
+        Amount(10000), 1, kTimestamp + 10, userSigner(), genesis.networkParameters().chainId());
+    assert(runtime.mutableMempool().admitTransaction(
+        proposal, CryptoPolicy::developmentPolicy(), SecurityContext::USER_TRANSACTION,
+        kTimestamp + 11).accepted());
+    const auto first = RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
+        runtime, {100, 1, 1, kTimestamp + 20}, validatorSigner());
+    if (!first.finalized()) throw std::runtime_error(first.reason());
+    const auto before = runtime.burnRecords();
+    assert(proposal.amount() == Amount(1) && runtime.monetaryLots().deposits() == Amount(1));
+    assert(first.supplyDelta().burnedAmount() == proposal.fee() && before.depositBurnsAt(1).empty());
+
+    // The voting window closes without a vote. A second block consumes the
+    // deposit and burns its own fee. The original fee is not counted again.
+    admitTransfer(runtime, 2);
+    const auto second = RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
+        runtime, {100, 1, 1, kTimestamp + 30}, validatorSigner());
+    if (!second.finalized()) throw std::runtime_error(second.reason());
+    const auto& delta = second.supplyDelta();
+    const auto& burns = runtime.burnRecords();
+    const auto deposits = burns.depositBurnsAt(2);
+    assert(deposits.size() == 1 && deposits.front().amount() == proposal.amount() &&
+           deposits.front().sourceAddress() == proposal.fromAddress() &&
+           deposits.front().burnType() == economics::BurnType::GOVERNANCE_DEPOSIT_BURN);
+    assert(before.depositBurnsAt(2).empty() && burns.depositBurnsAt(1).empty() &&
+           burns.depositBurnsAt(3).empty() && runtime.monetaryLots().deposits().isZero());
+    assert(delta.burnRecords().size() == 2 && delta.burnedAmount() == Amount(10001) &&
+           second.feeBurnRecord().burnAmount() == Amount(10000) &&
+           second.monetaryFirewallAudit().supplyLedger().burned() == Amount(10001) &&
+           runtime.supplyState().latestSupply() == initial - Amount(20001));
+
+    const auto replay = node::ProtocolStateTransition::replayToTip(genesis, runtime.blockchain(), 0);
+    auto restored = node::ProtocolDomainCodec::decodeState(
+        node::ProtocolDomainCodec::encodeState(replay.execution)).burns;
+    assert(restored == burns && restored.matchesAt(2, delta.burnRecords()));
+    bool duplicate = false;
+    try { restored.add(deposits.front()); } catch (const std::invalid_argument&) { duplicate = true; }
+    assert(duplicate && restored == burns && restored.depositBurnsAt(2).size() == 1);
+
+    const auto policy = economics::MonetaryPolicy::localnetDefault(
+        genesis.networkParameters().chainId(), initial);
+    economics::EpochMonetaryReport report;
+    assert(node::FinalizedSupplyAudit::auditAndRebuildReport(
+        policy, runtime.supplyState(), restored, report).passed());
+    assert(report.totalBurned() == Amount(20001) && report.burnRecordCount() == 3);
+
+    // Reclassifying the forfeiture as voluntary preserves every total.
+    // The audit must still reject the substituted record at height two.
+    economics::BurnHistory relabeled;
+    for (const auto& burn : burns.records()) {
+        relabeled.add(burn.burnType() == economics::BurnType::GOVERNANCE_DEPOSIT_BURN
+            ? economics::BurnRecord(burn.burnId(), burn.blockHeight(), burn.epoch(),
+                                    burn.sourceAddress(), burn.amount(),
+                                    economics::BurnType::VOLUNTARY_BURN)
+            : burn);
+    }
+    const auto audit = node::FinalizedSupplyAudit::auditAndRebuildReport(
+        policy, runtime.supplyState(), relabeled, report);
+    assert(!audit.passed() && audit.failedBlockHeight() == 2);
+    assert(!node::RuntimeMonetaryValidation::validateCandidate(
+        genesis, second.block(), Amount(10000), delta.supplyBefore(), relabeled).isAccepted());
+}
+
 } // namespace
 
 int main() {
@@ -247,5 +322,6 @@ int main() {
     testNodeRuntimeSupplyStateIsUpdatedAfterFinalization();
     testSupplyDeltaBlockHashMatchesFinalizedBlock();
     testVoluntaryBurnChangesAccountsAndCanonicalSupply();
+    testExpiredGovernanceDepositBurnIsIndexedAndAudited();
     return 0;
 }

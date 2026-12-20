@@ -1,5 +1,6 @@
 #include "../common/TestFramework.hpp"
 #include "core/TransactionBuilder.hpp"
+#include "core/TransactionExecutionRouter.hpp"
 #include "core/TransactionPayload.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/AddressDerivation.hpp"
@@ -10,6 +11,8 @@
 #include "node/StakingRegistry.hpp"
 #include "node/TransactionAdmissionPolicy.hpp"
 #include "node/ProtocolTransactionDomainExecutor.hpp"
+#include "node/ProtocolDomainCodec.hpp"
+#include "node/ProtocolStateTransition.hpp"
 #include "node/ValidatorSetSchedule.hpp"
 #include "node/ValidatorStakeWeightUpdater.hpp"
 #include "core/AccountStateView.hpp"
@@ -224,10 +227,10 @@ void testAdmissionReservesSupersededValidatorKeys() {
         nodo::node::ValidatorSetSchedule::activationEpoch(context.nextBlockHeight()),
         nodo::core::RotationReasonId{"replacement"}, proof, signer, "chain-test");
     std::string reason;
-    require(nodo::node::TransactionAdmissionPolicy::validateDomain(
+    require(nodo::node::TransactionAdmissionPolicy::checkDomainRules(
                 registration, context, reason) == allowed,
             "Registration must accept fresh keys and reject superseded keys.");
-    require(nodo::node::TransactionAdmissionPolicy::validateDomain(
+    require(nodo::node::TransactionAdmissionPolicy::checkDomainRules(
                 rotation, context, reason) == allowed,
             "Rotation must accept fresh keys and reject superseded keys.");
   };
@@ -332,52 +335,76 @@ void testDepositToSupersededAddressRejectedAcrossRotationChainAndReload() {
           "Slashing resolved from historical address A must apply to C.");
   require(StakingRegistry::decode(reloaded.encode()).isValid(),
           "Slashed reloaded registry must survive another encode/decode.");
+}
 
-  // Admission policy and domain executor must also reject STAKE_DEPOSIT to A.
-  const KeyPair ownerKey =
-      KeyPair::createDeterministicEd25519KeyPair("r04-admission-owner");
-  const Ed25519SignatureProvider edProvider;
-  const Signer ownerSigner(ownerKey, edProvider);
-  const std::string ownerAddr =
-      AddressDerivation::deriveFromPublicKey(ownerKey.publicKey()).value();
+void testFundedExecutionRejectsSupersededKeys() {
+  using namespace nodo;
+  const Ed25519SignatureProvider provider;
+  const Signer owner(KeyPair::createDeterministicEd25519KeyPair("r04-owner"), provider);
+  const auto first = KeyPair::createDeterministicBls12381KeyPair("r04-validator-a");
+  const auto second = KeyPair::createDeterministicBls12381KeyPair("r04-validator-b");
+  const auto current = KeyPair::createDeterministicBls12381KeyPair("r04-validator-c");
+  const auto params = config::NetworkParameters::developmentLocal();
+  const config::GenesisConfig genesis{
+      params, kNow,
+      {config::BootstrapValidatorConfig::funded(first, 1, 2'000'000, "first", owner.address())},
+      {config::GenesisAccountConfig(owner.address(), Amount(10'000'000), 0)}, "rotation-test"};
+  auto state = node::ProtocolStateTransition::initialReplayState(genesis);
+  auto tracker = std::make_shared<node::ProtocolExecutionState>(state.execution);
+  auto executor = node::makeProtocolDomainExecutorFactory(
+      *tracker, state.validatorSetHistory, params, genesis.deterministicId(), tracker)();
+  const Amount fee(10'000);
+  const auto execute = [&](const Transaction &tx, std::uint64_t height) {
+    const auto result = core::TransactionExecutionRouter::execute(
+        tx, core::TransactionExecutionContext(state.accounts, height, kNow + static_cast<std::int64_t>(height), true,
+                                              false, true, "", executor.get()));
+    if (result.success()) state.accounts = result.accounts();
+    return result;
+  };
+  const auto rotate = [&](const KeyPair &from, const KeyPair &to, std::uint64_t nonce) {
+    const auto tx = TransactionBuilder::buildSignedValidatorKeyRotation(
+        TransactionBuildRequest(from.address().value(), {}, fee, nonce, kNow + 1), to.publicKey(),
+        core::ValidatorMetadataId{"rotated"}, node::ValidatorSetSchedule::activationEpoch(1),
+        core::RotationReasonId{"maintenance"}, Bls12381SignatureProvider::createProofOfPossession(
+            to.publicKey(), to.privateKeyForSigningOnly()), owner, params.chainId());
+    const auto result = execute(tx, 1);
+    require(result.success(), result.reason());
+  };
+  rotate(first, second, 1);
+  rotate(second, current, 2);
+  const auto settled = executor->finalizeBlock(state.accounts, fee + fee, {}, 1, kNow + 1);
+  require(settled.applied(), settled.reason());
+  state.accounts = settled.accounts();
+  executor->publish();
+  const auto before = node::ProtocolDomainCodec::encodeState(*tracker);
+  *tracker = node::ProtocolDomainCodec::decodeState(before);
+  tracker->lots.verify(state.accounts, *tracker, 1, &genesis);
+  require(state.validatorSetHistory.recordSet(2, state.execution.validators), "Cannot record set.");
+  executor = node::makeProtocolDomainExecutorFactory(
+      *tracker, state.validatorSetHistory, params, genesis.deterministicId(), tracker)();
 
-  nodo::core::AccountStateView accounts;
-  accounts.putAccount(
-      nodo::core::AccountState(ownerAddr, Amount::fromRawUnits(10'000'000), 0));
-  nodo::mempool::Mempool mempool;
-  nodo::core::ValidatorRegistry valRegistry;
-  nodo::node::GovernanceExecutor governance;
-  const nodo::config::NetworkParameters params =
-      nodo::config::NetworkParameters::developmentLocal();
-
-  const Transaction badDeposit = TransactionBuilder::buildSignedStakeDeposit(
-      TransactionBuildRequest("validator-a", Amount::fromRawUnits(500'000),
-                              Amount::fromRawUnits(10'000), 1, kNow),
-      ownerSigner, params.chainId());
-  const nodo::node::TransactionAdmissionContext admissionCtx(
-      accounts, mempool, reloaded, valRegistry, governance, act2 + 4, kNow);
-  std::string rejectReason;
-  require(!nodo::node::TransactionAdmissionPolicy::validateDomain(
-              badDeposit, admissionCtx, rejectReason),
-          "TransactionAdmissionPolicy must reject STAKE_DEPOSIT to superseded A.");
-
-  nodo::node::ProtocolExecutionState initialState;
-  initialState.staking = reloaded;
-  initialState.validators = valRegistry;
-  initialState.governance = governance;
-  initialState.supply = Amount::fromRawUnits(10'000'000);
-  auto tracker = std::make_shared<nodo::node::ProtocolExecutionState>(initialState);
-  const auto factory = nodo::node::makeProtocolDomainExecutorFactory(
-      initialState, nodo::core::ValidatorSetHistory(), params,
-      nodo::test::testHash("r04-genesis"), tracker);
-  auto executor = factory();
-  const std::string beforeExec = reloaded.encode();
-  const auto execRes =
-      executor->applyStakeDeposit(badDeposit, accounts, act2 + 4, kNow + 100);
-  require(!execRes.applied(),
-          "ProtocolTransactionDomainExecutor must reject STAKE_DEPOSIT to superseded A.");
-  require(tracker->staking.encode() == beforeExec,
-          "Rejected executor STAKE_DEPOSIT must leave staking state unchanged.");
+  mempool::Mempool pool;
+  const node::TransactionAdmissionContext admission(
+      state.accounts, pool, tracker->staking, tracker->validators, tracker->governance, 2, kNow + 1);
+  const auto deposit = [&](const KeyPair &target) {
+    return TransactionBuilder::buildSignedStakeDeposit(
+        TransactionBuildRequest(target.address().value(), Amount(500'000), fee, 3, kNow + 2),
+        owner, params.chainId());
+  };
+  for (const auto *old : {&first, &second}) {
+    const auto tx = deposit(*old);
+    std::string reason;
+    require(!node::TransactionAdmissionPolicy::checkDomainRules(tx, admission, reason),
+            "Admission accepted a superseded validator.");
+    const auto result = execute(tx, 2);
+    executor->publish();
+    require(!result.success() && node::ProtocolDomainCodec::encodeState(*tracker) == before,
+            "Rejected deposit to an old key must leave every domain unchanged.");
+  }
+  const auto accepted = execute(deposit(current), 2);
+  require(accepted.success(), "Valid successor deposit failed: " + accepted.reason());
+  executor->publish();
+  tracker->lots.verify(state.accounts, *tracker, 2, &genesis, fee);
 }
 
 } // namespace
@@ -390,6 +417,7 @@ int main() {
     testBuilderCreatesSignedValidatorKeyRotationTransaction();
     testAdmissionReservesSupersededValidatorKeys();
     testDepositToSupersededAddressRejectedAcrossRotationChainAndReload();
+    testFundedExecutionRejectsSupersededKeys();
     std::cout << "Nodo validator key rotation tests passed.\n";
     return 0;
   } catch (const std::exception &e) {

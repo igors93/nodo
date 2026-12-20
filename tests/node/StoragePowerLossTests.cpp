@@ -1,3 +1,4 @@
+#include "../common/PendingTransactionFixture.hpp"
 #include "../common/ConsensusPhaseTestFixtures.hpp"
 #include "../common/TestFramework.hpp"
 
@@ -159,9 +160,7 @@ struct Fixture {
     for (unsigned nonce = 2; nonce <= 4; ++nonce)
       test::admitConsensusTestTransfer(runtime, user, nonce, start + 12 + nonce);
     for (const auto &tx : runtime.mempool().transactionsForBlock(3)) {
-      const auto stored = PersistentMempoolStore::persistTransaction(
-          dir, tx, tx.signatureBundle().signatures().front().publicKey(), start + 17);
-      require(stored.success(), stored.reason());
+      test::seedPendingFile(dir, tx, start + 17);
     }
   }
 

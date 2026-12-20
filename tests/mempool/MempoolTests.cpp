@@ -45,6 +45,9 @@ using nodo::mempool::MempoolStats;
 using nodo::utils::Amount;
 
 constexpr std::int64_t kTimestamp = 1900000000;
+// Automatic selection already charges eight inputs and two output slots.
+// Use enough named inputs to reverse the absolute fee ordering below.
+constexpr std::size_t kHeavyInputCount = 35;
 
 void requireCondition(
     bool condition,
@@ -770,8 +773,17 @@ void testSizeEvictionDryRunRejectLeavesMempoolUnchanged() {
             450,
             1,
             kTimestamp + 82,
-            explicitInputIds("dry_incoming", 20)
+            explicitInputIds("dry_incoming", kHeavyInputCount)
         );
+
+    const auto incomingUnits = nodo::core::BlockCapacity::estimate(incoming).value();
+    requireCondition(
+        incoming.fee().rawUnits() * nodo::core::BlockCapacity::estimate(lowFee).value() >
+            lowFee.fee().rawUnits() * incomingUnits &&
+        incoming.fee().rawUnits() * nodo::core::BlockCapacity::estimate(midFee).value() <
+            midFee.fee().rawUnits() * incomingUnits,
+        "The incoming fee rate must clear only the first eviction."
+    );
 
     const std::size_t capacity =
         std::max(
@@ -822,7 +834,7 @@ void testSizeEvictionDryRunRejectLeavesMempoolUnchanged() {
 
     requireCondition(
         result.status() == MempoolAdmissionStatus::FEE_TOO_LOW,
-        "Incoming tx should be rejected when the second required eviction has higher fee."
+        "Incoming tx should be rejected when the second required eviction has a higher fee rate."
     );
 
     requireCondition(
@@ -878,7 +890,7 @@ void testSizeEvictionDryRunAcceptsHigherFeeTransaction() {
             800,
             1,
             kTimestamp + 92,
-            explicitInputIds("evict_incoming", 20)
+            explicitInputIds("evict_incoming", kHeavyInputCount)
         );
 
     const std::size_t capacity =
@@ -1141,10 +1153,11 @@ void testMeteredOrderingQuotasAndRollback() {
     };
     const auto cheap = make("alice", 4000, 1);
     const auto large = signedTransferWithInputs(
-        "bruno", "bruno", "recipient", 1000, 8000, 1, kTimestamp, explicitInputIds("heavy", 20));
+        "bruno", "bruno", "recipient", 1000, 8000, 1, kTimestamp, explicitInputIds("heavy", kHeavyInputCount));
     const auto units = nodo::core::BlockCapacity::estimate(cheap).value();
     const auto heavy = nodo::core::BlockCapacity::estimate(large).value();
-    requireCondition(heavy > 2 * units && heavy <= 8000, "Incorrect relative-rate fixture.");
+    requireCondition(heavy * 3500 > units * 8000 && heavy <= 8000 && units <= 3500,
+                     "Both rates must cover the floor and the 3500 challenger must outrank 8000.");
     Mempool pool(MempoolConfig(2, 0, true, 3600));
     pool.reprice(0, 1);
     requireCondition(add(pool, large).accepted() && add(pool, cheap, 2).accepted() &&
@@ -1155,7 +1168,7 @@ void testMeteredOrderingQuotasAndRollback() {
                      pool.contains(cheap.id()) && pool.contains(challenger.id()) &&
                      pool.isValid(policy, purpose), "Count eviction failed to use fee rate.");
     const auto replacement = signedTransferWithInputs(
-        "alice", "alice", "recipient", 1000, 8000, 1, kTimestamp, explicitInputIds("new", 20));
+        "alice", "alice", "recipient", 1000, 8000, 1, kTimestamp, explicitInputIds("new", kHeavyInputCount));
     const auto prior = pool.serialize();
     requireCondition(add(pool, replacement).status() == MempoolAdmissionStatus::CONFLICTING_NONCE &&
                      pool.serialize() == prior, "A heavier replacement reduced the paid rate.");

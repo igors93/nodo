@@ -96,7 +96,8 @@ void checkVectors() {
     state.staking = historical ? node::StakingRegistry::historical() : node::StakingRegistry{};
     require(state.governance.encode() == bytes &&
             state.governance.digest().toHex() == v.text("digest"), "governance digest");
-    const auto domains = node::ProtocolDomainCodec::encodeState(state);
+    const auto domains = historical ? node::ProtocolDomainCodec::encodeState(state)
+                                    : node::ProtocolDomainCodec::encodeHistoricalProjection(state);
     const auto root = core::StateRootCalculator::calculateProtocolStateRoot(accounts, domains);
     require(root && root->toHex() == v.text("state_root"), "complete state root");
     const auto header = consensus::SignedProposalHeader::decode(raw(v, "signed_header"));
@@ -116,7 +117,7 @@ void checkVectors() {
       const auto &expected = rows.at(8 + v.number("outcome"));
       require(migrated.governance.encode() == raw(expected, "governance") &&
               core::StateRootCalculator::calculateProtocolStateRoot(accounts,
-                  node::ProtocolDomainCodec::encodeState(migrated))->toHex() == expected.text("state_root"),
+                  node::ProtocolDomainCodec::encodeHistoricalProjection(migrated))->toHex() == expected.text("state_root"),
               "projection must match independent typed encoding");
       rejects([&] { migrated.governance.activateTypedEncoding(); }, "repeat migration");
     } else {

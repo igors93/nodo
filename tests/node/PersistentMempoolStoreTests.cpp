@@ -1,3 +1,5 @@
+#include "node/NodeRuntime.hpp"
+#include "node/TransactionAdmissionPolicy.hpp"
 #include "node/PersistentMempoolStore.hpp"
 
 #include "config/NetworkParameters.hpp"
@@ -90,6 +92,8 @@ BootstrapValidatorConfig validator(const std::string &suffix) {
 GenesisConfig genesisConfig() {
   return GenesisConfig(NetworkParameters::developmentLocal(), kTimestamp,
                        {validator("a"), validator("b")},
+                       {nodo::config::GenesisAccountConfig(
+                           transactionKeyPair("state").address().value(), Amount(100'000), 0)},
                        "persistent-mempool-genesis");
 }
 
@@ -102,7 +106,7 @@ Transaction signedTransfer(const std::string &suffix, std::uint64_t nonce) {
   const KeyPair keyPair = transactionKeyPair(suffix);
   Transaction transaction(TransactionType::TRANSFER, keyPair.address().value(),
                           "persistent-mempool-recipient",
-                          Amount::fromRawUnits(1000), Amount::fromRawUnits(100),
+                          Amount::fromRawUnits(1000), Amount::fromRawUnits(10000),
                           nonce, kTimestamp + static_cast<std::int64_t>(nonce));
 
   const Ed25519SignatureProvider provider;
@@ -117,15 +121,11 @@ Transaction signedTransfer(const std::string &suffix, std::uint64_t nonce) {
   return transaction;
 }
 
-AccountStateView accountStateWithSenderBalance(std::int64_t balanceRawUnits) {
-  AccountStateView view;
-
-  requireCondition(view.putAccount(AccountState(
-                       transactionKeyPair("state").address().value(),
-                       Amount::fromRawUnits(balanceRawUnits), 0)),
-                   "Account state test fixture should accept sender account.");
-
-  return view;
+nodo::node::NodeRuntime startRuntime() {
+  const auto started = nodo::node::NodeRuntimeFactory::startFromGenesis(
+      {genesisConfig(), localPeer(), 16});
+  requireCondition(started.started(), started.reason());
+  return started.runtime();
 }
 
 void initDirectory(const NodeDataDirectoryConfig &directoryConfig) {
@@ -143,12 +143,14 @@ void testPersistLoadAndRemoveTransaction() {
 
   const NodeDataDirectoryConfig directoryConfig(path);
   initDirectory(directoryConfig);
+  auto runtime = startRuntime();
+  const nodo::node::TransactionAdmissionContext admission(runtime.cachedAccountStateAtTip(0), runtime);
 
   const Transaction transaction = signedTransfer("a", 1);
 
   const auto persisted = PersistentMempoolStore::persistTransaction(
       directoryConfig, transaction, transactionKeyPair("a").publicKey(),
-      kTimestamp + 20);
+      kTimestamp + 20, admission);
 
   requireCondition(persisted.stored(), "Persistent transaction should store.");
 
@@ -156,7 +158,7 @@ void testPersistLoadAndRemoveTransaction() {
 
   const auto loaded = PersistentMempoolStore::loadIntoMempool(
       directoryConfig, mempool, CryptoPolicy::developmentPolicy(),
-      SecurityContext::USER_TRANSACTION);
+      SecurityContext::USER_TRANSACTION, Ed25519SignatureProvider{}, admission);
 
   requireCondition(loaded.loaded() && loaded.loadedTransactionCount() == 1U &&
                        mempool.size() == 1U,
@@ -171,7 +173,7 @@ void testPersistLoadAndRemoveTransaction() {
   requireCondition(
       PersistentMempoolStore::loadIntoMempool(directoryConfig, emptyMempool,
                                               CryptoPolicy::developmentPolicy(),
-                                              SecurityContext::USER_TRANSACTION)
+                                              SecurityContext::USER_TRANSACTION, Ed25519SignatureProvider{}, admission)
               .loadedTransactionCount() == 0U,
       "Removed persistent transaction should not reload.");
 
@@ -185,19 +187,26 @@ void testPersistIsIdempotent() {
 
   const NodeDataDirectoryConfig directoryConfig(path);
   initDirectory(directoryConfig);
+  auto runtime = startRuntime();
+  const nodo::node::TransactionAdmissionContext admission(runtime.cachedAccountStateAtTip(0), runtime);
 
-  const Transaction transaction = signedTransfer("b", 2);
+  const auto gap = signedTransfer("b", 2);
+  requireCondition(!PersistentMempoolStore::persistTransaction(
+                       directoryConfig, gap, transactionKeyPair("b").publicKey(), kTimestamp + 30,
+                       admission).success(),
+                   "Persistent write admitted a future nonce without the preceding spend.");
+  const Transaction transaction = signedTransfer("b", 1);
 
   requireCondition(PersistentMempoolStore::persistTransaction(
                        directoryConfig, transaction,
-                       transactionKeyPair("b").publicKey(), kTimestamp + 30)
+                       transactionKeyPair("b").publicKey(), kTimestamp + 30, admission)
                        .stored(),
                    "First persistent transaction write should store.");
 
   requireCondition(
       PersistentMempoolStore::persistTransaction(
           directoryConfig, transaction, transactionKeyPair("b").publicKey(),
-          kTimestamp + 30)
+          kTimestamp + 30, admission)
           .alreadyStored(),
       "Second identical persistent transaction write should be idempotent.");
 
@@ -211,23 +220,22 @@ void testLoadWithAccountStateAcceptsSufficientBalance() {
 
   const NodeDataDirectoryConfig directoryConfig(path);
   initDirectory(directoryConfig);
+  auto runtime = startRuntime();
+  const nodo::node::TransactionAdmissionContext admission(runtime.cachedAccountStateAtTip(0), runtime);
 
   const Transaction transaction = signedTransfer("c", 1);
 
   requireCondition(
       PersistentMempoolStore::persistTransaction(
           directoryConfig, transaction, transactionKeyPair("c").publicKey(),
-          kTimestamp + 40)
+          kTimestamp + 40, admission)
           .stored(),
       "Persistent transaction fixture should store before balance-aware load.");
 
   Mempool mempool;
-  const Ed25519SignatureProvider provider;
-
   const auto loaded = PersistentMempoolStore::loadIntoMempool(
       directoryConfig, mempool, CryptoPolicy::developmentPolicy(),
-      SecurityContext::USER_TRANSACTION, accountStateWithSenderBalance(1100),
-      100, provider);
+      SecurityContext::USER_TRANSACTION, Ed25519SignatureProvider{}, admission);
 
   requireCondition(loaded.loaded() && loaded.loadedTransactionCount() == 1U &&
                        mempool.size() == 1U,
@@ -244,31 +252,65 @@ void testLoadWithAccountStateRejectsInsufficientBalance() {
 
   const NodeDataDirectoryConfig directoryConfig(path);
   initDirectory(directoryConfig);
+  auto runtime = startRuntime();
+  const nodo::node::TransactionAdmissionContext admission(runtime.cachedAccountStateAtTip(0), runtime);
 
   const Transaction transaction = signedTransfer("d", 1);
 
   requireCondition(PersistentMempoolStore::persistTransaction(
                        directoryConfig, transaction,
-                       transactionKeyPair("d").publicKey(), kTimestamp + 50)
+                       transactionKeyPair("d").publicKey(), kTimestamp + 50, admission)
                        .stored(),
                    "Persistent transaction fixture should store before "
                    "insufficient-balance load.");
 
   Mempool mempool;
-  const Ed25519SignatureProvider provider;
-
+  AccountStateView forged;
+  requireCondition(forged.putAccount({transaction.fromAddress(), Amount(10'999), 0}),
+                   "Cannot build underfunded projection.");
+  const nodo::node::TransactionAdmissionContext mismatched(forged, runtime);
   const auto loaded = PersistentMempoolStore::loadIntoMempool(
       directoryConfig, mempool, CryptoPolicy::developmentPolicy(),
-      SecurityContext::USER_TRANSACTION, accountStateWithSenderBalance(1099),
-      100, provider);
+      SecurityContext::USER_TRANSACTION, Ed25519SignatureProvider{}, mismatched);
+  requireCondition(!loaded.loaded() && mempool.empty() &&
+                       std::filesystem::exists(PersistentMempoolStore::transactionFilePath(
+                           directoryConfig, transaction.id())),
+                   "Detached account balances authorized reload or dropped pending transactions.");
 
-  requireCondition(!loaded.loaded() &&
-                       loaded.reason().find("balance is insufficient") !=
-                           std::string::npos &&
-                       mempool.empty(),
-                   "Balance-aware persistent mempool load should reject "
-                   "insufficient balance.");
+  clean(path);
+}
 
+void testPersistenceRequiresKnownLotsAndAnAuthenticatedRuntime() {
+  const auto path = tempPath("admission-proof");
+  clean(path);
+  const NodeDataDirectoryConfig directory(path);
+  initDirectory(directory);
+  auto runtime = startRuntime();
+  const auto& accounts = runtime.cachedAccountStateAtTip(0);
+  const nodo::node::TransactionAdmissionContext admission(accounts, runtime);
+  const nodo::node::TransactionAdmissionContext detached(
+      accounts, runtime.mempool(), runtime.stakingRegistry(), runtime.validatorRegistry(),
+      runtime.governanceExecutor(), 1, kTimestamp);
+  const auto key = transactionKeyPair("state");
+  Transaction forged(TransactionType::TRANSFER, key.address().value(), "persistent-mempool-recipient",
+                     Amount(1000), Amount(10000), 1, kTimestamp + 1,
+                     std::vector<nodo::crypto::Hash256>{nodo::crypto::sha256("unknown lot")});
+  forged.withChainId("nodo-localnet-1");
+  forged.attachSignatureBundle(SignatureBundle::createSignature(
+      forged.signingPayload(), key.publicKey(), key.privateKeyForSigningOnly(),
+      Ed25519SignatureProvider{}, SigningDomain::USER_TRANSACTION));
+  const auto reject = [&](const Transaction &tx, const auto &context) {
+    const auto result = PersistentMempoolStore::persistTransaction(
+        directory, tx, key.publicKey(), kTimestamp + 2, context);
+    requireCondition(!result.success() && !std::filesystem::exists(
+                         PersistentMempoolStore::transactionFilePath(directory, tx.id())),
+                     "Unauthenticated lot selection reached the pending directory.");
+  };
+  reject(forged, admission);
+  const auto valid = signedTransfer("state", 1);
+  reject(valid, detached);
+  runtime.mutableMonetaryLots() = {};
+  reject(valid, admission);
   clean(path);
 }
 
@@ -279,6 +321,8 @@ void testMalformedPersistentMempoolFileIsRejected() {
 
   const NodeDataDirectoryConfig directoryConfig(path);
   initDirectory(directoryConfig);
+  auto runtime = startRuntime();
+  const nodo::node::TransactionAdmissionContext admission(runtime.cachedAccountStateAtTip(0), runtime);
 
   const std::filesystem::path malformedPath =
       directoryConfig.mempoolDirectoryPath() / "tx_malformed.nodo";
@@ -296,7 +340,7 @@ void testMalformedPersistentMempoolFileIsRejected() {
 
   const auto loaded = PersistentMempoolStore::loadIntoMempool(
       directoryConfig, mempool, CryptoPolicy::developmentPolicy(),
-      SecurityContext::USER_TRANSACTION);
+      SecurityContext::USER_TRANSACTION, Ed25519SignatureProvider{}, admission);
 
   requireCondition(!loaded.loaded() && !loaded.reason().empty(),
                    "Malformed persistent mempool file should reject load.");
@@ -311,18 +355,23 @@ void testCollectTransactionsPendingGossipSkipsAlreadyAdmitted() {
 
   const NodeDataDirectoryConfig directoryConfig(path);
   initDirectory(directoryConfig);
+  auto runtime = startRuntime();
+  const nodo::node::TransactionAdmissionContext admission(runtime.cachedAccountStateAtTip(0), runtime);
 
   const Transaction pendingTx = signedTransfer("e", 1);
   const Transaction admittedTx = signedTransfer("e", 2);
 
   requireCondition(PersistentMempoolStore::persistTransaction(
                        directoryConfig, pendingTx,
-                       transactionKeyPair("e").publicKey(), kTimestamp + 60)
+                       transactionKeyPair("e").publicKey(), kTimestamp + 60, admission)
                        .stored(),
                    "First fixture transaction should persist.");
+  requireCondition(runtime.mutableMempool().admitTransaction(
+                       pendingTx, CryptoPolicy::developmentPolicy(), SecurityContext::USER_TRANSACTION,
+                       kTimestamp + 60).accepted(), "Cannot seed the first nonce.");
   requireCondition(PersistentMempoolStore::persistTransaction(
                        directoryConfig, admittedTx,
-                       transactionKeyPair("e").publicKey(), kTimestamp + 61)
+                       transactionKeyPair("e").publicKey(), kTimestamp + 61, admission)
                        .stored(),
                    "Second fixture transaction should persist.");
 
@@ -377,11 +426,13 @@ void testCollectTransactionsPendingGossipSkipsMalformedFiles() {
 
   const NodeDataDirectoryConfig directoryConfig(path);
   initDirectory(directoryConfig);
+  auto runtime = startRuntime();
+  const nodo::node::TransactionAdmissionContext admission(runtime.cachedAccountStateAtTip(0), runtime);
 
   const Transaction validTx = signedTransfer("f", 1);
   requireCondition(PersistentMempoolStore::persistTransaction(
                        directoryConfig, validTx,
-                       transactionKeyPair("f").publicKey(), kTimestamp + 70)
+                       transactionKeyPair("f").publicKey(), kTimestamp + 70, admission)
                        .stored(),
                    "Valid fixture transaction should persist.");
 
@@ -416,6 +467,7 @@ int main() {
     testPersistIsIdempotent();
     testLoadWithAccountStateAcceptsSufficientBalance();
     testLoadWithAccountStateRejectsInsufficientBalance();
+    testPersistenceRequiresKnownLotsAndAnAuthenticatedRuntime();
     testMalformedPersistentMempoolFileIsRejected();
     testCollectTransactionsPendingGossipSkipsAlreadyAdmitted();
     testCollectTransactionsPendingGossipHandlesMissingDirectory();

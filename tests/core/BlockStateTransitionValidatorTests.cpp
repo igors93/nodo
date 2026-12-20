@@ -1,3 +1,4 @@
+#include "../common/FundedProtocolFixture.hpp"
 #include "../common/HashTestSupport.hpp"
 #include "core/Block.hpp"
 #include "core/BlockStateTransitionValidator.hpp"
@@ -20,8 +21,6 @@
 #include "utils/Amount.hpp"
 
 #include <iostream>
-#include <map>
-#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -31,112 +30,7 @@ namespace {
 using namespace nodo;
 
 constexpr std::int64_t kTimestamp = 1900000000;
-
-constexpr const char *kProtocolChainId = "validator-test-chain";
-constexpr const char *kProtocolNetworkName = "localnet";
-
-class TestProtocolDomainExecutor final
-    : public core::TransactionDomainExecutor {
-public:
-  core::TransactionDomainExecutionResult
-  applyBurn(const core::Transaction &, const core::AccountStateView &accounts,
-            std::uint64_t, std::int64_t) override {
-    return accepted(accounts);
-  }
-
-  core::TransactionDomainExecutionResult
-  applyStakeDeposit(const core::Transaction &,
-                    const core::AccountStateView &accounts, std::uint64_t,
-                    std::int64_t) override {
-    return accepted(accounts);
-  }
-
-  core::TransactionDomainExecutionResult
-  applyStakeUnlock(const core::Transaction &,
-                   const core::AccountStateView &accounts, std::uint64_t,
-                   std::int64_t) override {
-    return accepted(accounts);
-  }
-
-  core::TransactionDomainExecutionResult
-  applyStakeWithdraw(const core::Transaction &,
-                     const core::AccountStateView &accounts, std::uint64_t,
-                     std::int64_t) override {
-    return accepted(accounts);
-  }
-
-  core::TransactionDomainExecutionResult
-  applyStakeTopUp(const core::Transaction &,
-                  const core::AccountStateView &accounts, std::uint64_t,
-                  std::int64_t) override {
-    return accepted(accounts);
-  }
-
-  core::TransactionDomainExecutionResult
-  applyValidatorRegister(const core::Transaction &,
-                         const core::AccountStateView &accounts, std::uint64_t,
-                         std::int64_t) override {
-    return accepted(accounts);
-  }
-
-  core::TransactionDomainExecutionResult
-  applyValidatorExitRequest(const core::Transaction &,
-                            const core::AccountStateView &accounts,
-                            std::uint64_t, std::int64_t) override {
-    return accepted(accounts);
-  }
-
-  core::TransactionDomainExecutionResult
-  applyValidatorUnjailRequest(const core::Transaction &,
-                              const core::AccountStateView &accounts,
-                              std::uint64_t, std::int64_t) override {
-    return accepted(accounts);
-  }
-
-  core::TransactionDomainExecutionResult
-  applyGovernanceProposal(const core::Transaction &,
-                          const core::AccountStateView &accounts, std::uint64_t,
-                          std::int64_t) override {
-    return accepted(accounts);
-  }
-
-  core::TransactionDomainExecutionResult
-  applyGovernanceVote(const core::Transaction &,
-                      const core::AccountStateView &accounts, std::uint64_t,
-                      std::int64_t) override {
-    return accepted(accounts);
-  }
-
-  core::TransactionDomainExecutionResult
-  applyGovernanceExecute(const core::Transaction &,
-                         const core::AccountStateView &accounts, std::uint64_t,
-                         std::int64_t) override {
-    return accepted(accounts);
-  }
-
-  core::TransactionDomainExecutionResult
-  finalizeBlock(const core::AccountStateView &accounts, utils::Amount,
-                const std::vector<core::LedgerRecord> &, std::uint64_t,
-                std::int64_t) override {
-    return accepted(accounts);
-  }
-
-  std::uint64_t maxTransactionsPerBlock() const override { return 1000; }
-  std::size_t accountedValidators(const nodo::core::Block &) const override { return 1; }
-
-  nodo::core::StateDomains domains() const override {
-    return m_domains;
-  }
-
-private:
-  std::map<std::string, std::string> m_domains{{"test_domain", "stable"}};
-
-  core::TransactionDomainExecutionResult
-  accepted(const core::AccountStateView &accounts) {
-    return core::TransactionDomainExecutionResult::accepted(accounts,
-                                                            m_domains);
-  }
-};
+namespace funded = test::fundedProtocol;
 
 void requireCondition(bool condition, const std::string &message) {
   if (!condition) {
@@ -171,40 +65,6 @@ core::LedgerRecord record(const core::Transaction &tx) {
       crypto::SecurityContext::USER_TRANSACTION, kTimestamp);
 }
 
-crypto::KeyPair protocolKeyPair() {
-  return crypto::KeyPair::createDeterministicEd25519KeyPair(
-      "state-transition-authoritative-key");
-}
-
-std::string protocolSenderAddress() {
-  return crypto::AddressDerivation::deriveFromPublicKey(
-             protocolKeyPair().publicKey())
-      .value();
-}
-
-core::Transaction protocolTransaction(std::uint64_t nonce = 1,
-                                      std::int64_t feeRawUnits = 1) {
-  const crypto::KeyPair keyPair = protocolKeyPair();
-  const crypto::Ed25519SignatureProvider provider;
-
-  core::Transaction tx(
-      core::TransactionType::TRANSFER, protocolSenderAddress(),
-      "validator-protocol-recipient", utils::Amount::fromRawUnits(100),
-      utils::Amount::fromRawUnits(feeRawUnits), nonce, kTimestamp);
-  tx.withChainId(kProtocolChainId);
-  tx.attachSignatureBundle(crypto::SignatureBundle::createSignature(
-      tx.signingPayload(), keyPair.publicKey(),
-      keyPair.privateKeyForSigningOnly(), provider,
-      crypto::SigningDomain::USER_TRANSACTION));
-  return tx;
-}
-
-core::LedgerRecord protocolRecord(const core::Transaction &tx) {
-  return core::LedgerRecord::fromTransaction(
-      tx, crypto::CryptoPolicy::developmentPolicy(),
-      crypto::SecurityContext::USER_TRANSACTION, kTimestamp);
-}
-
 core::Blockchain chain() {
   const core::Transaction tx = transaction("1");
 
@@ -230,47 +90,6 @@ economicContext(std::int64_t senderBalanceRawUnits = 1000,
 
   return core::StateTransitionPreviewContext(minimumFeeRawUnits, view, false,
                                              true);
-}
-
-core::StateTransitionPreviewContext
-authoritativeContext(std::int64_t senderBalanceRawUnits = 1000,
-                     std::uint64_t senderNonce = 0,
-                     std::int64_t minimumFeeRawUnits = 1) {
-  core::AccountStateView view;
-
-  if (!view.putAccount(core::AccountState(
-          protocolSenderAddress(),
-          utils::Amount::fromRawUnits(senderBalanceRawUnits), senderNonce))) {
-    throw std::runtime_error(
-        "Failed to create authoritative validator account state.");
-  }
-
-  return core::StateTransitionPreviewContext(
-      minimumFeeRawUnits, view, false, true, "", 0, kProtocolChainId,
-      kProtocolNetworkName, {}, {},
-      []() { return std::make_unique<TestProtocolDomainExecutor>(); }, true);
-}
-
-core::Block authoritativeBlockWithRealRoots(
-    const core::Blockchain &blockchain,
-    const core::StateTransitionPreviewContext &ctx) {
-  const core::Transaction tx = protocolTransaction(1, 1);
-  const core::LedgerRecord ledgerRecord = protocolRecord(tx);
-  const core::Block draft(1, blockchain.latestBlock().hash(), {ledgerRecord},
-                          kTimestamp + 1, std::nullopt, std::nullopt);
-
-  const core::StateTransitionPreviewResult previewResult =
-      core::StateTransitionEngine::executeBlock(draft, ctx);
-
-  if (!previewResult.accepted()) {
-    throw std::runtime_error(
-        "authoritativeBlockWithRealRoots: engine failed: " +
-        previewResult.reason());
-  }
-
-  return core::Block(1, blockchain.latestBlock().hash(), {ledgerRecord},
-                     kTimestamp + 1, previewResult.stateRoot(),
-                     previewResult.receiptsRoot());
 }
 
 /*
@@ -544,16 +363,16 @@ void testAcceptsBlockWithinFutureWindow() {
 // ---------------------------------------------------------------------------
 
 void testProtocolCommitmentRejectsBlockWithWrongStateRoot() {
-  const core::Blockchain blockchain = chain();
-  const core::StateTransitionPreviewContext context = authoritativeContext();
+  const core::Blockchain blockchain = funded::base().blockchain();
+  const core::StateTransitionPreviewContext context = funded::context(blockchain);
 
   const core::Block validBlock =
-      authoritativeBlockWithRealRoots(blockchain, context);
+      funded::committed(blockchain);
   const core::Block block(
       1, blockchain.latestBlock().hash(), validBlock.records(), kTimestamp + 1,
       crypto::Hash256::parseHex(
           "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"),
-      validBlock.receiptsRoot());
+      validBlock.receiptsRoot(), validBlock.resources());
 
   const core::BlockValidationResult result =
       core::BlockStateTransitionValidator::validateCandidateBlock(
@@ -568,11 +387,11 @@ void testProtocolCommitmentRejectsBlockWithWrongStateRoot() {
 }
 
 void testProtocolCommitmentAcceptsBlockWithCorrectStateRoot() {
-  const core::Blockchain blockchain = chain();
-  const core::StateTransitionPreviewContext context = authoritativeContext();
+  const core::Blockchain blockchain = funded::base().blockchain();
+  const core::StateTransitionPreviewContext context = funded::context(blockchain);
 
   const core::Block blockWithRoot =
-      authoritativeBlockWithRealRoots(blockchain, context);
+      funded::committed(blockchain);
 
   const core::BlockValidationResult result =
       core::BlockStateTransitionValidator::validateCandidateBlock(
@@ -583,16 +402,17 @@ void testProtocolCommitmentAcceptsBlockWithCorrectStateRoot() {
 }
 
 void testProtocolCommitmentRejectsBlockWithWrongReceiptsRoot() {
-  const core::Blockchain blockchain = chain();
-  const core::StateTransitionPreviewContext context = authoritativeContext();
+  const core::Blockchain blockchain = funded::base().blockchain();
+  const core::StateTransitionPreviewContext context = funded::context(blockchain);
   const core::Block validBlock =
-      authoritativeBlockWithRealRoots(blockchain, context);
+      funded::committed(blockchain);
 
   const core::Block blockWithWrongRoot(
       1, blockchain.latestBlock().hash(), validBlock.records(), kTimestamp + 1,
       validBlock.stateRoot(),
       crypto::Hash256::parseHex(
-          "cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe"));
+          "cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe"),
+      validBlock.resources());
 
   const core::BlockValidationResult result =
       core::BlockStateTransitionValidator::validateCandidateBlock(
@@ -607,11 +427,11 @@ void testProtocolCommitmentRejectsBlockWithWrongReceiptsRoot() {
 }
 
 void testProtocolCommitmentAcceptsBlockWithCorrectReceiptsRoot() {
-  const core::Blockchain blockchain = chain();
-  const core::StateTransitionPreviewContext context = authoritativeContext();
+  const core::Blockchain blockchain = funded::base().blockchain();
+  const core::StateTransitionPreviewContext context = funded::context(blockchain);
 
   const core::Block blockWithCorrectRoot =
-      authoritativeBlockWithRealRoots(blockchain, context);
+      funded::committed(blockchain);
 
   const core::BlockValidationResult result =
       core::BlockStateTransitionValidator::validateCandidateBlock(

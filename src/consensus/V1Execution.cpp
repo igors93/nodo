@@ -28,6 +28,53 @@ struct V1Execution::HistoryLineage {
     }
   }
 
+  void verifyLots(const State &s, const Codec::Genesis &g) const {
+    // Every original coin, including a consumed one, retains its identity.
+    // An equal live total cannot authorize reassignment of an allocation.
+    for (const auto &key : g.initialAccounts) {
+      const auto *account = s.accounts.get(Codec::deriveAccountId(key));
+      require(account && account->key == key, "BACKING");
+    }
+    for (const auto &initial : g.initialLots) {
+      const auto *lot = s.lots.get(initial.lotId);
+      require(lot && !lot->createdHeight && lot->originId == initial.originId &&
+              lot->owner == initial.owner && lot->amount == initial.amount &&
+              (lot->status == initial.status || lot->status == 5 ||
+               (initial.status == 2 && (lot->status == 3 || lot->status == 6))) &&
+              (initial.status == 2 || !lot->unlockTime), "BACKING");
+    }
+    for (const auto &position : g.initialStakes) {
+      const auto *stake = s.stakes.get(position.positionId);
+      const auto *validator = s.validators.get(position.validatorId);
+      require(stake && stake->owner == position.owner && stake->validatorId == position.validatorId &&
+              validator && validator->positionId == position.positionId, "BACKING");
+      for (const auto &key : position.lotIds) {
+        const auto status = s.lots.at(key).status;
+        if (status != 2 && status != 3) continue;
+        const auto &list = status == 2 ? stake->lockedLots : stake->unbondingLots;
+        require(std::binary_search(list.begin(), list.end(), key), "BACKING");
+      }
+    }
+
+    // The full audit counts each issuance exactly once, including spent
+    // inputs. Verify these actual entries against the pinned schedule,
+    // without enumerating an untrusted range of epoch numbers.
+    const auto reserve = digest("TREASURY");
+    const auto &ranges = g.issuanceRanges;
+    const auto length = g.parameters.epochLengthBlocks;
+    for (const auto &[key, lot] : s.lots) {
+      if (lot.owner != reserve || !lot.createdHeight || key != lot.originId) continue;
+      const auto epoch = (lot.createdHeight - 1) / length;
+      auto seed = bytes(hash);
+      const auto number = u64(epoch);
+      seed.insert(seed.end(), number.begin(), number.end());
+      const auto it = std::ranges::lower_bound(ranges, epoch, {}, &Codec::IssuanceRange::lastEpoch);
+      require(lot.createdHeight % length == 0 && key == digest("ISSUANCE", seed) &&
+              it != ranges.end() && it->firstEpoch <= epoch && it->unitsPerEpoch == lot.amount,
+              "SUPPLY");
+    }
+  }
+
   static std::uint64_t product(std::uint64_t count, std::uint64_t rate) {
     std::uint64_t total = 0;
     require(!__builtin_mul_overflow(count, rate, &total), "SUPPLY");
@@ -78,8 +125,10 @@ V1Execution::V1Execution(const State &initial, const HistoryView &sets,
     const auto originState = V1GenesisState::derive(genesis);
     if (height == 1) require(state.root() == root(originState), "BACKING");
   }
-  if (!current || !pinned || state.checkedHistory != pinned)
+  if (!current || !pinned || state.checkedHistory != pinned) {
+    allocation->verifyLots(state, genesis);
     validateStoredVotes();
+  }
   state.checkedHistory = pinned;
   remaining = state.index().treasuryBalance;
   if (const auto *amount = state.index().spent.get(epoch)) spent = *amount;

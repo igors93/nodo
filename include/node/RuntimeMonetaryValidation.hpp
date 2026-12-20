@@ -80,6 +80,7 @@ private:
  *   - the latest finalized supply as supplyBefore;
  *   - fee burn amounts derived from the transaction fee total;
  *   - voluntary BURN transactions decoded from the candidate block;
+ *   - executed slash and forfeited governance deposit burns at this height;
  *   - canonical GenesisReward records at epoch settlement boundaries.
  *
  * The signed offers independently determine the fee burn. Only a block with
@@ -95,7 +96,7 @@ public:
      *   candidateBlock  - the block being validated (blockIndex, blockHash, epoch).
      *   feeBurnAmount   - all offered fees for metered blocks.
      *   supplyBefore    - finalized supply at the authenticated parent.
-     *   executedBurns   - post-execution debits, required for slashing evidence.
+     *   executedBurns   - authenticated post-execution burn history.
      *
      * Epoch settlement belongs to the completed epoch.
      */
@@ -104,19 +105,20 @@ public:
         const core::Block& candidateBlock,
         utils::Amount feeBurnAmount,
         utils::Amount supplyBefore,
-        const economics::BurnHistory* executedBurns = nullptr
+        const economics::BurnHistory& executedBurns
     );
 
     /*
      * Restricted form: uses genesis supply as supplyBefore.
      * Only valid for block.index() == 1 (the first block after genesis).
      * Rejects any other height to prevent accidental use in multi-block chains.
-     * Use the four-argument form for all other heights.
+     * Use validateCandidate for all other heights.
      */
     static RuntimeMonetaryValidationResult validateFirstBlockCandidate(
         const config::GenesisConfig& genesisConfig,
         const core::Block& candidateBlock,
-        utils::Amount feeBurnAmount
+        utils::Amount feeBurnAmount,
+        const economics::BurnHistory& executedBurns
     );
 };
 

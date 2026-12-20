@@ -64,6 +64,9 @@ public:
         m_validatorSetHistory(std::move(validatorSetHistory)),
         m_networkParameters(std::move(networkParameters)), m_genesisId(genesisId),
         m_tracker(std::move(tracker)), m_blockSupplyBefore(m_state.supply) {
+    if (m_state.staking.isBacked() != m_networkParameters.metered() ||
+        m_state.lots.initialized() != m_networkParameters.metered())
+      throw std::invalid_argument("Execution profile and funded monetary state disagree.");
     encodeChangedDomains(m_state);
   }
 
@@ -94,7 +97,7 @@ public:
   core::TransactionDomainExecutionResult
   applyBurn(const core::Transaction &tx, const core::AccountStateView &accounts,
             std::uint64_t height, std::int64_t) override {
-    return atomically(accounts, [&] {
+    return applyUser(tx, height, accounts, [&] {
       if (tx.amount() > m_state.supply)
         throw std::invalid_argument("Voluntary burn exceeds current supply.");
       m_state.supply = m_state.supply - tx.amount();
@@ -122,7 +125,7 @@ public:
   applyStakeUnlock(const core::Transaction &tx,
                    const core::AccountStateView &accounts, std::uint64_t height,
                    std::int64_t now) override {
-    return atomically(accounts, [&] {
+    return applyUser(tx, height, accounts, [&] {
       const auto *entry = m_state.validators.entryForAddress(tx.toAddress());
       if (entry != nullptr && entry->eligibleForConsensus()) {
         const auto remaining = m_state.staking.activeStakeFor(tx.toAddress()).trySubtract(tx.amount());
@@ -144,7 +147,7 @@ public:
   applyStakeWithdraw(const core::Transaction &tx,
                      const core::AccountStateView &accounts,
                      std::uint64_t height, std::int64_t now) override {
-    return atomically(accounts, [&] {
+    return applyUser(tx, height, accounts, [&] {
       // Keep enough locked stake to cover every signing weight that can still
       // be proven by admissible evidence. This also covers an old key whose
       // stake has moved to a replacement key owned by the same operator.
@@ -202,7 +205,7 @@ public:
   applyValidatorRegister(const core::Transaction &tx,
                          const core::AccountStateView &accounts,
                          std::uint64_t height, std::int64_t now) override {
-    return atomically(accounts, [&] {
+    return applyUser(tx, height, accounts, [&] {
       if (tx.amount().rawUnits() < core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS) {
         throw std::invalid_argument(
             "Validator registration stake is below protocol minimum.");
@@ -250,7 +253,7 @@ public:
   applyValidatorExitRequest(const core::Transaction &tx,
                             const core::AccountStateView &accounts,
                             std::uint64_t height, std::int64_t now) override {
-    return atomically(accounts, [&] {
+    return applyUser(tx, height, accounts, [&] {
       const auto *entry = m_state.validators.entryForAddress(tx.toAddress());
       if (entry == nullptr || entry->ownerAddress() != tx.fromAddress()) {
         throw std::invalid_argument(
@@ -270,7 +273,7 @@ public:
   applyValidatorUnjailRequest(const core::Transaction &tx,
                               const core::AccountStateView &accounts,
                               std::uint64_t height, std::int64_t now) override {
-    return atomically(accounts, [&] {
+    return applyUser(tx, height, accounts, [&] {
       const auto *entry = m_state.validators.entryForAddress(tx.toAddress());
       if (entry == nullptr || entry->ownerAddress() != tx.fromAddress() ||
           !entry->jailed()) {
@@ -290,7 +293,7 @@ public:
   applyValidatorKeyRotate(const core::Transaction &tx,
                           const core::AccountStateView &accounts,
                           std::uint64_t height, std::int64_t now) override {
-    return atomically(accounts, [&] {
+    return applyUser(tx, height, accounts, [&] {
       const core::ValidatorKeyRotationPayload payload =
           core::ValidatorKeyRotationPayload::decode(tx.data());
       if (payload.oldValidatorAddress() != tx.toAddress()) {
@@ -341,7 +344,9 @@ public:
   applyGovernanceProposal(const core::Transaction &tx,
                           const core::AccountStateView &accounts,
                           std::uint64_t height, std::int64_t now) override {
-    return atomically(accounts, [&] {
+    return applyUser(tx, height, accounts, [&] {
+      if (isHistoricalReplay() && !tx.amount().isZero())
+        throw std::invalid_argument("The historical proposal codec requires a zero amount.");
       // Rotations and exits earlier in this block must not lower the quorum
       // denominator committed when the proposal is created.
       const auto total = m_state.staking.isBacked()
@@ -360,7 +365,7 @@ public:
   applyGovernanceVote(const core::Transaction &tx,
                       const core::AccountStateView &accounts,
                       std::uint64_t height, std::int64_t now) override {
-    return atomically(accounts, [&] {
+    return applyUser(tx, height, accounts, [&] {
       const core::GovernanceVotePayload vote =
           core::GovernanceVotePayload::decode(tx.data());
       if (vote.proposalId() != proposalTarget(tx)) {
@@ -414,8 +419,8 @@ public:
                          const core::AccountStateView &accounts,
                          std::uint64_t height, std::int64_t now) override {
     core::AccountStateView mutatedAccounts = accounts;
-    return atomically(
-        accounts,
+    return applyUser(
+        tx, height, accounts,
         [&] {
           const crypto::Hash256 proposalId = proposalTarget(tx);
           const GovernanceExecutor::GovernanceProposalSnapshot snapshot =
@@ -523,10 +528,22 @@ public:
               blockHeight, blockTimestamp, m_state.staking, m_state.validators);
           ProtocolStateTransition::applyValidatorEpochTransition(
               m_state.validators, blockHeight, blockTimestamp);
-          if (m_state.staking.isBacked())
+          if (m_state.staking.isBacked()) {
+            m_state.lots.settle(m_state, settledAccounts, blockHeight, totalFee,
+                                protocolRecords, burns);
             StakeBacking::verify(settledAccounts, m_state, blockHeight);
+          }
         },
         settledAccounts);
+  }
+
+  bool isHistoricalReplay() const override { return m_networkParameters.isHistoricalReplay(); }
+  bool hasMonetaryLedger() const override { return m_networkParameters.metered(); }
+
+  core::TransactionDomainExecutionResult applyTransfer(
+      const core::Transaction &tx, const core::AccountStateView &accounts,
+      std::uint64_t height) override {
+    return applyUser(tx, height, accounts, [] {});
   }
 
   core::StateDomains domains() const override { return m_state.encoded->domains; }
@@ -545,6 +562,7 @@ private:
   crypto::Hash256 m_genesisId;
   std::shared_ptr<ProtocolExecutionState> m_tracker;
   utils::Amount m_blockSupplyBefore;
+  utils::Amount m_pendingFees;
 
   std::uint64_t burnEpoch(std::uint64_t height) const {
     // Legacy roots were computed with epoch zero in the state domain.
@@ -553,8 +571,29 @@ private:
 
   template <typename Mutation>
   core::TransactionDomainExecutionResult
-  atomically(const core::AccountStateView &accounts, Mutation mutation) {
-    return atomically(accounts, std::move(mutation), accounts);
+  applyUser(const core::Transaction &tx, std::uint64_t height,
+            const core::AccountStateView &accounts, Mutation mutation) {
+    return applyUser(tx, height, accounts, std::move(mutation), accounts);
+  }
+
+  // Keep domain changes and the funding check under one rollback boundary.
+  // The caller owns the tentative account view and discards it on rejection.
+  template <typename Mutation>
+  core::TransactionDomainExecutionResult
+  applyUser(const core::Transaction &tx, std::uint64_t height,
+            const core::AccountStateView &accounts, Mutation mutation,
+            const core::AccountStateView &resultingAccounts) {
+    auto fees = m_pendingFees;
+    auto result = atomically(accounts, [&] {
+      mutation();
+      if (hasMonetaryLedger()) {
+        fees = fees + tx.fee();
+        m_state.lots.apply(tx, height, m_state.governance);
+        m_state.lots.verify(resultingAccounts, m_state, height, nullptr, fees);
+      }
+    }, resultingAccounts);
+    if (result.applied()) m_pendingFees = fees;
+    return result;
   }
 
   template <typename Mutation>
@@ -578,7 +617,7 @@ private:
   stakeDeposit(const core::Transaction &tx,
                const core::AccountStateView &accounts, std::uint64_t height,
                bool topUp) {
-    return atomically(accounts, [&] {
+    return applyUser(tx, height, accounts, [&] {
       if (m_state.staking.isSupersededAddress(tx.toAddress())) {
         throw std::invalid_argument(
             "Cannot add stake to a superseded rotated validator address.");
@@ -655,7 +694,10 @@ const core::StateDomains &encodeChangedDomains(ProtocolExecutionState &state) {
   if (state.governance.isHistorical() != state.staking.isHistorical()) {
     throw std::invalid_argument("Inconsistent state domain profiles.");
   }
-  const auto previous = state.encoded;
+  if (state.staking.isBacked() != state.lots.initialized())
+    throw std::invalid_argument("Stake and monetary profiles differ.");
+  const auto previous = state.encoded && state.encoded->state.staking.isBacked() == state.staking.isBacked()
+                            ? state.encoded : nullptr;
   std::shared_ptr<EncodedProtocolState> version;
   const auto add = [&](const char *name, bool shared, const auto &encode) {
     if (previous && shared) {
@@ -674,6 +716,8 @@ const core::StateDomains &encodeChangedDomains(ProtocolExecutionState &state) {
   const bool sameValidators = state.validators.sharesWith(old.validators);
   const bool sameGovernance = previous && state.governance.sharesWith(old.governance);
   add("burns", state.burns.sharesWith(old.burns), [&] { return state.burns.encode(); });
+  if (state.staking.isBacked())
+    add("coin_lots", state.lots.sharesWith(old.lots), [&] { return state.lots.encode(); });
   add("governance", sameGovernance,
       [&] { return GovernanceDomainCodec::encode(state.governance); });
   add("slashing", state.penaltyLedger.sharesWith(old.penaltyLedger),

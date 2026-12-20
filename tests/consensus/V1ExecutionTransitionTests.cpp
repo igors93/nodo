@@ -140,6 +140,8 @@ void checkIssuanceIndex(const Execution::State &base, Codec::Genesis genesis,
   h.genesisHash = Codec::hashGenesis(genesis);
   const std::array<std::uint64_t, 11> amounts{0, 7, 7, 0, 9, 9, 0, 0, 0, 25, 0};
   std::uint64_t prior = 0;
+  auto history = base.lots;
+  Digest id{};
   for (std::uint64_t epoch = 0; epoch < amounts.size(); ++epoch) {
     auto state = base;
     h.height = length * (epoch + 1);
@@ -147,10 +149,7 @@ void checkIssuanceIndex(const Execution::State &base, Codec::Genesis genesis,
     state.schedule.lastFinalizedHeight = state.live.lastFinalizedHeight = h.height - 1;
     state.live.epoch = epoch;
     state.supply.minted = prior;
-    const auto id = Execution::digest("prior-issuance");
-    if (prior) {
-      state.lots.insert_or_assign(id, {id, Execution::digest("TREASURY"), prior, 1, 4, 0});
-    }
+    state.lots = history;
     state = Execution::State::restore(state.leaves());
     h.proposer = primary(state, length, h.height);
     const Execution::History sets{{epoch, state.active}};
@@ -172,13 +171,36 @@ void checkIssuanceIndex(const Execution::State &base, Codec::Genesis genesis,
         rejected = std::string(e.what()) == "SUPPLY";
       }
       require(rejected, "forged historical issuance accepted");
+      auto renamed = state;
+      const auto fake = Execution::digest("renamed-issuance");
+      auto old = renamed.lots.at(id);
+      old.originId = fake;
+      require(renamed.lots.erase(id) && renamed.lots.emplace(fake, old), "issuance fixture");
+      renamed = Execution::State::restore(renamed.leaves());
+      rejected = false;
+      try {
+        (void)Execution::previewTransactions(renamed, sets, genesis, h, {});
+      } catch (const std::invalid_argument &e) {
+        rejected = std::string(e.what()) == "SUPPLY";
+      }
+      require(rejected, "balanced issuance under an unrelated origin accepted");
     }
+    if (amounts[epoch]) {
+      auto seed = Execution::bytes(h.genesisHash);
+      const auto epochBytes = Execution::u64(epoch);
+      seed.insert(seed.end(), epochBytes.begin(), epochBytes.end());
+      id = Execution::digest("ISSUANCE", seed);
+      const auto &issued = built.state.lots.at(id);
+      require(issued.status == 4 && issued.amount == amounts[epoch] &&
+                  issued.createdHeight == h.height, "issuance lot mismatch");
+    }
+    history = built.state.lots;
     prior += amounts[epoch];
   }
 }
 
 void checkFragmentedTreasury(Execution::State checkpoint, const Execution::History &sets,
-                             const Codec::Genesis &genesis, const Codec::Header &header,
+                             Codec::Genesis genesis, Codec::Header header,
                              Codec::BlockBody body, const std::vector<Digest> &signers,
                              std::uint64_t controlUnits) {
   body.systemRecords.clear();
@@ -188,8 +210,9 @@ void checkFragmentedTreasury(Execution::State checkpoint, const Execution::Histo
   for (const auto &[id, lot] : original) {
     if (lot.status != 4) continue;
     cash += lot.amount;
-    checkpoint.lots.update(id, [](auto &v) { v.status = 5; });
+    checkpoint.lots.erase(id);
   }
+  std::erase_if(genesis.initialLots, [](const auto &lot) { return lot.status == 4; });
   require(cash == 700, "unexpected treasury fixture");
   // Place every unrelated tombstone before the first live coin. The
   // required shortest prefix spans 500 individual coins, never a fixed
@@ -204,9 +227,25 @@ void checkFragmentedTreasury(Execution::State checkpoint, const Execution::Histo
   constexpr std::uint32_t dead = 4096;
   for (std::uint32_t i = 1; i <= dead + cash; ++i) {
     const auto id = key(i);
-    require(checkpoint.lots.emplace(id, Codec::CoinLotStateValue{
-                id, reserve, 1, 1, static_cast<std::uint8_t>(i <= dead ? 5 : 4), 0}),
-            "lot fixture collision");
+    if (i <= dead) {
+      require(checkpoint.lots.emplace(id, Codec::CoinLotStateValue{
+                  id, checkpoint.accounts.begin()->first, 1, 1, 5, 0}), "tombstone fixture collision");
+    } else {
+      genesis.initialLots.push_back({id, id, reserve, 1, 4});
+      require(checkpoint.lots.emplace(id, Codec::CoinLotStateValue{
+                  id, reserve, 1, 0, 4, 0}), "treasury fixture collision");
+    }
+  }
+  // Bind the fragmented allocation to its own genesis and re-sign the
+  // execution requests using the public fixture key from v1_transition_cases.
+  std::ranges::sort(genesis.initialLots, {}, &Codec::GenesisLot::lotId);
+  header.genesisHash = Codec::hashGenesis(genesis);
+  Codec::PrivateKeyBytes seed{};
+  seed.fill(1);
+  for (auto &tx : body.transactions) {
+    tx.genesisHash = header.genesisHash;
+    tx.signature = Codec::signDomainPreimage(
+        "SIGN/TX", Codec::encodeTransactionUnsignedPreimage(tx), seed);
   }
   const auto parent = Execution::State::restore(checkpoint.leaves());
   const auto root = parent.root();
@@ -313,6 +352,54 @@ void rejectSnapshot(const Execution::State &state, const char *message) {
     return;
   }
   throw std::runtime_error(message);
+}
+
+void checkDisbursement(const Execution::State &state) {
+  const auto &[id, spend] = *state.spends.begin();
+  auto seed = Execution::bytes(id);
+  seed.resize(36);
+  const auto payment = Execution::digest("TREASURY-LOT", seed);
+  seed.back() = 1;
+  const auto change = Execution::digest("TREASURY-LOT", seed);
+  const auto &deposit = state.proposals.at(id).depositLotId;
+  const auto &refund = state.lots.at(deposit);
+  require(state.lots.at(payment).status == 1 && state.lots.at(change).status == 4 &&
+              refund.status == 1, "expected a paid proposal with reserve change and a refund");
+
+  auto forged = state;
+  forged.lots.update(payment, [](auto &lot) { lot.originId = Execution::digest("other"); });
+  rejectSnapshot(forged, "payment without its authorized origin");
+
+  // Keep both account balances and total supply consistent. Only the
+  // independent execution record authorizes the recipient and amount.
+  const auto foreign = std::ranges::find_if(state.accounts, [&](const auto &row) {
+    return row.first != spend.recipient;
+  })->first;
+  auto redirected = state;
+  redirected.lots.update(payment, [&](auto &lot) { lot.owner = foreign; });
+  redirected.accounts.update(foreign, [&](auto &a) { a.available += spend.amount; });
+  redirected.accounts.update(spend.recipient, [&](auto &a) { a.available -= spend.amount; });
+  rejectSnapshot(redirected, "treasury payment redirected to an unrelated account");
+
+  auto unlinked = state;
+  unlinked.lots.update(change, [](auto &lot) { lot.originId = Execution::digest("other"); });
+  rejectSnapshot(unlinked, "treasury change not traceable to its payment");
+
+  auto drained = state;
+  drained.lots.update(change, [&](auto &lot) {
+    lot.owner = spend.recipient;
+    lot.status = 1;
+  });
+  drained.accounts.update(spend.recipient, [&](auto &a) {
+    a.available += state.lots.at(change).amount;
+  });
+  rejectSnapshot(drained, "reserve change credited as a second disbursement");
+
+  auto confiscated = state;
+  confiscated.lots.update(deposit, [](auto &lot) { lot.status = 6; });
+  confiscated.accounts.update(refund.owner, [&](auto &a) { a.available -= refund.amount; });
+  confiscated.supply.burned += refund.amount;
+  rejectSnapshot(confiscated, "approved deposit burned despite a balanced supply");
 }
 
 void checkRegisteredStake(const Execution::State &state) {
@@ -484,6 +571,8 @@ void replay(const Json &row, const Json &context, std::set<std::uint8_t> &types)
     }
     if (row.at("name") == "epoch_zero_no_mint")
       checkIssuanceIndex(state, genesis, header, signers);
+    if (row.at("name") == "treasury_two_inputs_change")
+      checkDisbursement(result.state);
     if (row.at("name") == "treasury_two_inputs_change" ||
         row.at("name") == "treasury_spend_prior_change") {
       checkFragmentedTreasury(state, sets, genesis, header, body, signers, result.units);
@@ -527,6 +616,20 @@ void replay(const Json &row, const Json &context, std::set<std::uint8_t> &types)
         }
         return std::string{};
       };
+      auto tampered = result.state;
+      const auto &spent = body.transactions.front().inputLots.front();
+      require(tampered.lots.at(spent).status == 5, "transaction did not leave a tombstone");
+      tampered.lots.update(spent, [](auto &lot) { lot.originId = Execution::digest("relabeled"); });
+      auto next = header;
+      ++next.height;
+      const auto restored = Execution::State::restore(tampered.leaves());
+      require(rejectPreview(restored, next) == "BACKING",
+              "spent genesis inputs lost their authenticated identity after restart");
+      auto unbound = result.state;
+      unbound.accounts.update(Codec::deriveAccountId(body.transactions.front().senderKey),
+                              [](auto &a) { a.key = {}; a.nonce = 0; });
+      require(rejectPreview(Execution::State::restore(unbound.leaves()), next) == "BACKING",
+              "genesis owner silently lost its bound key at restart");
       auto corrupt = state;
       ++corrupt.supply.burned;
       require(rejectPreview(corrupt, header) == "SUPPLY", "stale monetary index reused");

@@ -579,6 +579,10 @@ void addChainObjects(Corpus &corpus) {
                prefixed(static_cast<int>(index),
                         state.protocolDomains().at(domains[index])));
   }
+  auto lots = state.protocolDomains().at("coin_lots");
+  corpus.add("snapshot", 6, "domain-coin_lots", prefixed(6, lots));
+  lots.pop_back();
+  corpus.add("snapshot", 6, "domain-coin_lots-truncated", prefixed(6, lots));
   corpus.add("snapshot", 7, "checkpoint", checkpoint->encode());
   corpus.add("snapshot", 8, "anchor",
              node::TrustedCheckpointAnchor{checkpoint->height(),

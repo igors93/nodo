@@ -189,18 +189,11 @@ TransactionAdmissionResult validateTransactionAgainstRuntimeState(
 }
 
 TransactionAdmissionResult checkPrice(
-    const core::Transaction& transaction,
-    const config::NetworkParameters& network,
-    std::optional<std::uint64_t> minimum,
-    const TransactionAdmissionContext* admission
+    const core::Transaction& transaction, const NodeRuntime& runtime
 ) {
-    const auto* runtime = admission ? admission->runtime() : nullptr;
-    const auto feeBase = runtime ? runtime->effectiveMinimumFeeRawUnits()
-                                 : minimum.value_or(network.minimumFeeRawUnits());
-    // A detached check can only establish the genesis floor. Runtime
-    // submissions always use the authenticated parent and selected child row.
-    const auto price = runtime ? runtime->nextBaseFeePerUnit() : (network.metered() ? 1U : 0U);
-    if (feeBase > utils::Amount::MAX_RAW_UNITS || (network.metered() && !price)) {
+    const auto price = runtime.nextBaseFeePerUnit();
+    const auto feeBase = runtime.effectiveMinimumFeeRawUnits();
+    if (!price || feeBase > utils::Amount::MAX_RAW_UNITS) {
         return TransactionAdmissionResult::rejected(
             TransactionAdmissionStatus::INVALID_NETWORK, "Invalid network resource price.");
     }
@@ -312,7 +305,7 @@ std::string TransactionAdmissionResult::serialize() const {
     return oss.str();
 }
 
-TransactionAdmissionResult TransactionAdmissionValidator::validateRuntimeState(
+TransactionAdmissionResult TransactionAdmissionValidator::checkQueueBalances(
     const core::Transaction& transaction,
     const core::AccountStateView& accountStateView,
     const mempool::Mempool& mempool
@@ -322,15 +315,13 @@ TransactionAdmissionResult TransactionAdmissionValidator::validateRuntimeState(
     );
 }
 
-TransactionAdmissionResult TransactionAdmissionValidator::validateLocalSubmission(
+TransactionAdmissionResult TransactionAdmissionValidator::checkLocalSignature(
     const core::Transaction& transaction,
     const crypto::StoredKeyMetadata& signingKey,
     const config::NetworkParameters& networkParameters,
     const crypto::CryptoPolicy& policy,
     crypto::SecurityContext context,
-    const crypto::SignatureProvider& provider,
-    std::optional<std::uint64_t> effectiveMinimumFeeRawUnits,
-    const TransactionAdmissionContext* admissionContext
+    const crypto::SignatureProvider& provider
 ) {
     if (!networkParameters.isValid()) {
         return TransactionAdmissionResult::rejected(
@@ -390,10 +381,6 @@ TransactionAdmissionResult TransactionAdmissionValidator::validateLocalSubmissio
         );
     }
 
-    const auto priced = checkPrice(transaction, networkParameters,
-                                   effectiveMinimumFeeRawUnits, admissionContext);
-    if (!priced.accepted()) return priced;
-
     if (!transaction.verifyAuthorization(
             networkParameters.chainId(), policy, context, provider
         )) {
@@ -403,59 +390,41 @@ TransactionAdmissionResult TransactionAdmissionValidator::validateLocalSubmissio
         );
     }
 
-    if (admissionContext != nullptr &&
-        !TransactionAdmissionPolicy::validateDomain(
-            transaction, *admissionContext, policyReason)) {
-        return TransactionAdmissionResult::rejected(
-            TransactionAdmissionStatus::DOMAIN_REJECTED, policyReason
-        );
-    }
-
     return TransactionAdmissionResult::acceptedResult();
 }
 
 TransactionAdmissionResult TransactionAdmissionValidator::validateRuntimeSubmission(
     const core::Transaction& transaction,
     const crypto::StoredKeyMetadata& signingKey,
-    const config::NetworkParameters& networkParameters,
-    const core::AccountStateView& accountStateView,
-    const mempool::Mempool& mempool,
+    const TransactionAdmissionContext& admission,
     const crypto::CryptoPolicy& policy,
     crypto::SecurityContext context,
-    const crypto::SignatureProvider& provider,
-    std::optional<std::uint64_t> effectiveMinimumFeeRawUnits,
-    const TransactionAdmissionContext* admissionContext
+    const crypto::SignatureProvider& provider
 ) {
-    const TransactionAdmissionResult local =
-        validateLocalSubmission(
-            transaction,
-            signingKey,
-            networkParameters,
-            policy,
-            context,
-            provider,
-            effectiveMinimumFeeRawUnits,
-            admissionContext
-        );
-
-    if (!local.accepted()) {
-        return local;
+    if (!admission.runtime()) {
+        return TransactionAdmissionResult::rejected(
+            TransactionAdmissionStatus::INVALID_NETWORK, "Missing finalized runtime.");
     }
-
-    return checkQueue(transaction, accountStateView, mempool, policy, context);
+    const auto local = checkLocalSignature(transaction, signingKey,
+        admission.runtime()->config().genesisConfig().networkParameters(), policy, context, provider);
+    if (!local.accepted()) return local;
+    return validateNetworkSubmission(transaction, admission, policy, context, provider);
 }
 
 TransactionAdmissionResult TransactionAdmissionValidator::validateNetworkSubmission(
     const core::Transaction& transaction,
-    const config::NetworkParameters& networkParameters,
-    const core::AccountStateView& accountStateView,
-    const mempool::Mempool& mempool,
+    const TransactionAdmissionContext& admission,
     const crypto::CryptoPolicy& policy,
     crypto::SecurityContext context,
-    const crypto::SignatureProvider& provider,
-    std::optional<std::uint64_t> effectiveMinimumFeeRawUnits,
-    const TransactionAdmissionContext* admissionContext
+    const crypto::SignatureProvider& provider
 ) {
+    const auto* runtime = admission.runtime();
+    if (!runtime || !runtime->isValid() || runtime->isHalted() ||
+        context != crypto::SecurityContext::USER_TRANSACTION) {
+        return TransactionAdmissionResult::rejected(
+            TransactionAdmissionStatus::INVALID_NETWORK, "Missing or inactive finalized runtime.");
+    }
+    const auto& networkParameters = runtime->config().genesisConfig().networkParameters();
     if (!networkParameters.isValid()) {
         return TransactionAdmissionResult::rejected(
             TransactionAdmissionStatus::INVALID_NETWORK,
@@ -481,8 +450,7 @@ TransactionAdmissionResult TransactionAdmissionValidator::validateNetworkSubmiss
         );
     }
 
-    const auto priced = checkPrice(transaction, networkParameters,
-                                   effectiveMinimumFeeRawUnits, admissionContext);
+    const auto priced = checkPrice(transaction, *runtime);
     if (!priced.accepted()) return priced;
 
     if (!transaction.verifyAuthorization(
@@ -494,15 +462,14 @@ TransactionAdmissionResult TransactionAdmissionValidator::validateNetworkSubmiss
         );
     }
 
-    if (admissionContext != nullptr &&
-        !TransactionAdmissionPolicy::validateDomain(
-            transaction, *admissionContext, policyReason)) {
+    const auto queue = checkQueue(transaction, admission.accounts(), admission.mempool(),
+                                  policy, context);
+    if (!queue.accepted()) return queue;
+    if (!TransactionAdmissionPolicy::validateDomain(transaction, admission, policyReason)) {
         return TransactionAdmissionResult::rejected(
-            TransactionAdmissionStatus::DOMAIN_REJECTED, policyReason
-        );
+            TransactionAdmissionStatus::DOMAIN_REJECTED, policyReason);
     }
-
-    return checkQueue(transaction, accountStateView, mempool, policy, context);
+    return TransactionAdmissionResult::acceptedResult();
 }
 
 } // namespace nodo::node

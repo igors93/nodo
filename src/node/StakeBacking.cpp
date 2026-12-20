@@ -141,9 +141,9 @@ void StakeBacking::verify(const core::AccountStateView &accounts,
     require(account && (account->tombstoned() || deadline > height),
             "Pending stake missed its scheduled activation.");
   }
-  // Treasury and reward balances are already part of liquid accounts.
-  require(accounts.totalBalance() + index.locked == state.supply,
-          "Liquid balances plus locked stake differ from live supply.");
+  state.lots.verify(accounts, state, height, genesis);
+  require(accounts.totalBalance() + index.locked + state.lots.deposits() == state.supply,
+          "Liquid, deposited and staked lots differ from live supply.");
   if (genesis) {
     if (!height) require(genesis->initialSupply() == state.supply, "Incorrect genesis supply.");
     require(index.allocations == genesis->bootstrapValidators().size(), "Unexpected genesis stake lots.");

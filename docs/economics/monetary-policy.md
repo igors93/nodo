@@ -27,7 +27,8 @@ reserved. A historical negative value always fails decoding.
 
 The previous eight-byte representation of every valid amount is identical
 to its new encoding. This preserves transaction and receipt commitments,
-historical staking events and account roots. No storage migration is needed.
+historical staking events and account roots for the amount conversion.
+The [lot ledger](coin-lots.md) changes the state commitment separately.
 The separate [V1 verifier](../protocol/v1-verification.md) retains its
 versioned unsigned wire rules. Its values are never narrowed through the
 development amount codec.
@@ -44,7 +45,7 @@ historical encodings and restart.
 
 ## Fees
 
-Starting with the first block of a `nodo/0.16` history, a transaction
+Starting with the first block of a `nodo/0.17` history, a transaction
 must offer at least `fee_base + base_fee_per_unit * resource_units` raw
 units. The [meter](../spec/adr-0009-resource-fees.md) derives units from
 the executed transaction and its receipt. The committed parent supplies
@@ -80,21 +81,23 @@ See [staking and rewards](staking-rewards-and-penalties.md).
 ## Supply audit
 
 Initial supply includes liquid allocations and the exact principal of
-each distinct genesis stake lot. Issuance increases live supply. Fee,
-voluntary and effective penalty burns decrease it. A slash consumes at
+each distinct genesis stake lot. Issuance increases live supply. Fees,
+voluntary burns, rejected deposits and effective slashes decrease it. A slash consumes at
 most the available principal. The burn uses the evidence ID, offense
 key, execution height and amount actually debited from the lots.
 
-At each finalized height, [stake verification](../../src/node/StakeBacking.cpp)
-checks that liquid balances (including the treasury) plus active, pending
-activation and unbonding principal equal live supply. Every lot also
-preserves its original amount as locked plus withdrawn plus slashed.
-The independent ledger for all transfers, issuance and treasury flows
-remains part of [roadmap 3.18](../roadmap.md).
+[MonetaryLots](../../src/node/MonetaryLots.cpp) reconstructs the supply
+from the original funding, reward records and burns. It accumulates issued
+and destroyed units in unsigned 128-bit counters while enforcing the
+`Amount` range on live supply. [Stake verification](../../src/node/StakeBacking.cpp)
+also checks the sum of liquid accounts, locked principal and open proposal
+deposits at each finalized height. The account sum includes the treasury.
+[The audit equation](coin-lots.md#audit-rule) describes the treatment of
+pending fees and the separate check on each original stake.
 
 ## Open work
 
 The development emission policy still differs from the genesis issuance
-schedule in [Protocol V1](../spec/protocol-v1.md). Independent account,
-collateral and lot reconciliation, a production issuance schedule and
-governance activation remain in [roadmap items 3.16, 3.18, 6 and 7](../roadmap.md).
+schedule in [Protocol V1](../spec/protocol-v1.md). Production parameters,
+historical penalty liability, receipt-level slash audits and treasury
+destination rules remain in [roadmap phases 6 and 7](../roadmap.md).

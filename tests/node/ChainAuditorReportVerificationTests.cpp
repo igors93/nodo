@@ -106,9 +106,14 @@ node::RuntimeStateLoadResult genesisLoadWithOneDelta(bool unmatchedBurn = false)
         genesisSupply, {}, amount, genesisSupply - amount, {}, burns
     );
 
+    // Pin the authentic tip first. A malformed supply must never be used
+    // to manufacture a replacement manifest for that same tip.
+    const auto original = node::NodeRuntimeManifest::fromRuntime(rt, kTimestamp, kTimestamp);
     // applyFinalizedDelta requires delta.supplyBefore() == latestSupply().
     // After startFromGenesis, latestSupply() == genesisSupply.
     rt.mutableSupplyState().applyFinalizedDelta(delta);
+
+    if (unmatchedBurn) return node::RuntimeStateLoadResult::loaded(rt, original, 0, 1);
 
     // Manifest is re-derived from the modified runtime (blockchain still shows
     // genesis height, but supply state now has 1 finalized delta).

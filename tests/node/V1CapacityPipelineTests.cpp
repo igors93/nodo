@@ -114,11 +114,11 @@ void checkPaths(const Fixture &f, Codec::Proposal p, const std::vector<Codec::Re
   require(fs::create_directory(dir), "cannot create capacity test directory");
   const auto path = dir / "history.v1";
   const auto expected = valid ? h.stateRoot : f.start().stateRoot();
-  // Both the genuine two-transfer candidate and its repriced variant
-  // start with the same executable local nonce prefix on every path.
+  // Seed the same valid nonce prefix even if the proposal replaces it
+  // with a conflicting spend. Rejection must not evict pending transfers.
   const bool queued = p.body.transactions.size() == 2;
   const auto seed = [&](Chain &chain) {
-    if (queued) require(chain.admitTransactions(p.body.transactions, 1), "Admission failed");
+    if (queued) require(chain.admitTransactions({f.txs[0], f.txs[1]}, 1), "Admission failed");
   };
   const auto checkState = [&](const Chain &chain) {
     require(chain.pendingCount() == (queued && !valid ? 2U : 0U),
@@ -226,6 +226,50 @@ void testBytes(bool aggregate, int slack) {
     }
   }
 }
+void testLotBacking() {
+  const Fixture f(transferBytes, completeBody, 2);
+  auto chain = f.start();
+  const auto root = chain.stateRoot();
+  std::vector<Codec::Receipt> receipts;
+  const auto valid = chain.buildCandidate(0, {}, f.txs, {}, &receipts);
+  const auto check = [&](Codec::Transaction tx, const Codec::PrivateKeyBytes &key) {
+    tx.signature = Codec::signDomainPreimage(
+        "SIGN/TX", Codec::encodeTransactionUnsignedPreimage(tx), key);
+    auto forged = valid;
+    auto &transactions = forged.body.transactions;
+    transactions.back() = tx;
+    require(!chain.admitTransactions(transactions, 1) && chain.pendingCount() == 0 &&
+                chain.stateRoot() == root, "invalid debit leaked a pending prefix");
+    std::string error;
+    try {
+      (void)chain.buildCandidate(0, {}, transactions, {});
+    } catch (const std::invalid_argument &e) {
+      error = e.what();
+    }
+    require(error == "LOT" && chain.stateRoot() == root,
+            "unsigned candidate accepted an invalid debit: " + error);
+    // Commit to the actual modified bytes and sign a fresh quorum. The
+    // failure must come from execution, before comparing output roots.
+    forged.header.txRoot = peer::Encoding::merkleRoot(
+        "tx", {Codec::encodeTransaction(transactions.front()), Codec::encodeTransaction(tx)});
+    forged.header.bodyRoot = Codec::hashBlockBody(forged.body);
+    checkPaths(f, forged, receipts, "LOT");
+  };
+  auto tx = f.txs.back();
+  tx.inputLots = f.txs.front().inputLots;
+  check(tx, payer); // already consumed in the same block
+  tx = f.txs.back();
+  tx.inputLots.back() = Digest{21}; // payer's own stake
+  check(tx, payer);
+  tx.inputLots.back() = Digest{99}; // nonexistent
+  check(tx, payer);
+  tx = f.txs.back();
+  tx.senderKey = Codec::deriveEd25519PublicKey(signer);
+  tx.nonce = 1;
+  check(tx, signer); // authentic signature, foreign inputs
+  checkPaths(f, valid, receipts, "");
+}
+
 void testPendingTransactions() {
   const Fixture f(transferBytes, completeBody, 65);
   auto chain = f.start();
@@ -255,6 +299,7 @@ void testPendingTransactions() {
 
 int main() {
   try {
+    testLotBacking();
     testPendingTransactions();
     for (const int slack : {1, 0, -1}) {
       testBytes(false, slack);

@@ -157,16 +157,20 @@ bool BlockCapacity::chargeCached(const Transaction &tx, bool metered) {
   // A persisted account-based tip carries the receipts root only. For an
   // applied receipt the two accounts and the protocol's domain names are
   // its only variable-width fields. Neither the digest nor the nonce value
-  // changes its length. The account executor creates no coin lots.
+  // changes its length. Automatic selection reserves its bounded input
+  // window and the two output slots even when change is zero.
   const auto &domains = TransactionTypePolicyRegistry::policyFor(tx.type()).touchedDomains;
   auto writer = serialization::beginObject(serialization::ObjectKind::RECEIPT);
   serialization::writeAccount(writer, tx.fromAddress());
   serialization::writeAccount(writer, tx.toAddress());
   for (const auto &domain : domains) writer.writeString(domain);
+  if (metered) writer.writeString("coin_lots");
   constexpr auto fixed = 2 * crypto::Hash256::SIZE + 2 + 4 * 8 + 2 * 4;
   return add(tx, fixed + writer.byteString().size() + (metered ? 8 : 0),
-             {tx.inputCoinLotIds().size(), 0},
-             domains.size());
+             {metered && !tx.hasExplicitInputCoinLotIds()
+                  ? TransactionTypePolicyRegistry::automaticInputs : tx.inputCoinLotIds().size(),
+              metered ? 2U : 0U},
+             domains.size() + (metered ? 1U : 0U));
 }
 
 bool BlockCapacity::add(const Transaction &tx, std::size_t encoded, ExecutedLots lots,

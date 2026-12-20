@@ -169,7 +169,7 @@ BlockCandidateResult BlockProductionPhase::produce(
                 runtime.config().genesisConfig(),
                 committedBlock,
                 feeBalance.burnAmount(),
-                runtime.supplyState().latestSupply(), &tracker->burns
+                runtime.supplyState().latestSupply(), tracker->burns
             );
         if (!monetaryResult.isAccepted()) {
             return BlockCandidateResult::failed(

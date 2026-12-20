@@ -8,6 +8,16 @@
 
 namespace nodo::consensus::detail {
 
+// An execution row is only a claim until it matches the immutable
+// payment lot. Keep these checks on both the independent snapshot audit
+// and the incremental receipt path, including already spent outputs.
+void checkReserveLot(const V1Execution::State &, const V1Execution::Digest &,
+                     const V1Execution::Codec::CoinLotStateValue &);
+void checkDeposit(const V1Execution::State &, const V1Execution::Digest &,
+                  const V1Execution::Codec::ProposalStateValue &);
+void checkPayment(const V1Execution::State &, const V1Execution::Digest &,
+                  const V1Execution::Codec::TreasuryExecutionStateValue &);
+
 // Ordered by the consensus tie-break (validator, position), not by deadline.
 // A subtree's minimum epoch lets a query skip all of its future requests.
 // Compressed binary branches give at most 512 decisions per result, even
@@ -60,6 +70,7 @@ struct V1ExecutionIndex {
 
 private:
   std::uint64_t live = 0, slashed = 0;
+  std::uint64_t initialReserve = 0, issued = 0, disbursed = 0;
   std::size_t executedSpends = 0;
   utils::PersistentMap<Digest, std::uint64_t> available, locked;
   utils::PersistentMap<Digest, Digest> assigned, deposits;

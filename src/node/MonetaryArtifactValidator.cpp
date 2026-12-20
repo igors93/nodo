@@ -63,12 +63,13 @@ ArtifactValidationResult MonetaryArtifactValidator::validate(
         const RuntimeMonetaryValidationResult monetaryValidation =
             RuntimeMonetaryValidation::validateCandidate(
                 context.genesisConfig(), block,
-                expectedFeeBalance.burnAmount(), parentSupply, &context.postExecutionState().burns
+                expectedFeeBalance.burnAmount(), parentSupply, context.postExecutionState().burns
             );
         if (!monetaryValidation.isAccepted() ||
             monetaryValidation.supplyDelta().encode() != supplyDelta.encode()) {
             return ArtifactValidationResult::rejected(
-                prefix + "Persisted SupplyDelta does not pass canonical runtime monetary validation."
+                prefix + "Persisted SupplyDelta does not pass canonical runtime monetary validation. " +
+                monetaryValidation.reason()
             );
         }
 

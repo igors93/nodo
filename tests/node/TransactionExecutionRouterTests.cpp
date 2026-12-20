@@ -124,7 +124,7 @@ void testEveryRegisteredTypeRoutesAndProducesTypedReceipt() {
     const core::TransactionExecutionResult result =
         core::TransactionExecutionRouter::execute(
             tx, core::TransactionExecutionContext(before, 100, 1900000100, true,
-                                                  false, true, "", nullptr,
+                                                  false, true, "",
                                                   &domain));
     require(result.success(),
             "Registered transaction type must route successfully: " +
@@ -150,7 +150,7 @@ void testDebitAndCreditRulesAreCentralized() {
   const auto transfer = core::TransactionExecutionRouter::execute(
       transactionFor(core::TransactionType::TRANSFER),
       core::TransactionExecutionContext(before, 1, 1900000000, true, false,
-                                        true, "", nullptr, &domain));
+                                        true, "", &domain));
   require(
       transfer.accounts().accountOrDefault("sender-1").balance().rawUnits() ==
           1'000'000'000 - 105,
@@ -159,7 +159,7 @@ void testDebitAndCreditRulesAreCentralized() {
   const auto withdraw = core::TransactionExecutionRouter::execute(
       transactionFor(core::TransactionType::STAKE_WITHDRAW),
       core::TransactionExecutionContext(before, 100, 1900000000, true, false,
-                                        true, "", nullptr, &domain));
+                                        true, "", &domain));
   require(
       withdraw.accounts().accountOrDefault("sender-1").balance().rawUnits() ==
           1'000'000'000 + 95,
@@ -173,7 +173,7 @@ void testDomainRejectionIsAtomic() {
   const auto result = core::TransactionExecutionRouter::execute(
       transactionFor(core::TransactionType::BURN),
       core::TransactionExecutionContext(before, 1, 1900000000, true, false,
-                                        true, "", nullptr, &domain));
+                                        true, "", &domain));
   require(!result.success(), "Rejected domain operation must fail execution.");
   require(before.accountOrDefault("sender-1").balance().rawUnits() ==
                   1'000'000'000 &&

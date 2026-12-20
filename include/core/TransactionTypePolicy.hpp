@@ -11,7 +11,7 @@ namespace nodo::core {
 
 class Transaction;
 
-enum class TransactionAmountRule { ZERO, POSITIVE };
+enum class TransactionAmountRule { ZERO, POSITIVE, PROPOSAL_DEPOSIT };
 
 enum class TransactionDebitRule { FEE_ONLY, AMOUNT_PLUS_FEE };
 
@@ -47,6 +47,9 @@ struct TransactionTypePolicy {
 
 class TransactionTypePolicyRegistry {
 public:
+  // The runtime profile permits bounded sender-authorized automatic
+  // selection. Named transfers pay for each of their actual inputs.
+  static constexpr std::size_t automaticInputs = 8;
   static const std::vector<TransactionTypePolicy> &policies();
   static std::vector<TransactionType> allTypes();
   static const TransactionTypePolicy &policyFor(TransactionType type);

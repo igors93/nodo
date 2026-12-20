@@ -294,7 +294,9 @@ void V1Execution::State::audit() const {
   std::set<Digest> assigned, deposits, members, keys;
   std::map<Digest, detail::StakeBurnWindow> burns;
   const auto height = live.lastFinalizedHeight;
-  std::uint64_t total = 0, slashed = 0;
+  std::uint64_t total = 0, slashed = 0, allocation = 0;
+  std::uint64_t reserve = 0, initialReserve = 0, issued = 0, disbursed = 0;
+  std::map<std::uint64_t, std::uint64_t> spendByEpoch;
   for (const auto &[id, proof] : evidence) {
     require(proof.inclusionHeight <= height && validators.contains(proof.offender), "BACKING");
     slashed = add(slashed, proof.slash);
@@ -315,17 +317,20 @@ void V1Execution::State::audit() const {
     }
   }
   for (const auto &[id, p] : proposals) {
-    Bytes key(36);
-    std::copy(id.begin(), id.end(), key.begin());
-    require(lots.at(p.depositLotId).originId == id &&
-                digest("LOT", key) == p.depositLotId, "DEPOSIT");
+    detail::checkDeposit(*this, id, p);
     if (p.decision == 1) {
       require(deposits.insert(p.depositLotId).second, "DEPOSIT");
     }
     require(spends.contains(id) == (p.kind == 2 && p.decision == 4), "SPEND");
   }
   for (const auto &[id, spend] : spends) {
+    require(proposals.contains(id), "SPEND");
     const auto &p = proposals.at(id);
+    detail::checkPayment(*this, id, spend);
+    auto &used = spendByEpoch[spend.executionEpoch];
+    used = add(used, spend.amount);
+    require(used <= parametersAt(spend.executionEpoch).maxTreasurySpendPerEpoch, "SPEND");
+    disbursed = add(disbursed, spend.amount);
     auto key = bytes(spend.recipient);
     const auto amount = u64(spend.amount);
     key.insert(key.end(), amount.begin(), amount.end());
@@ -337,6 +342,17 @@ void V1Execution::State::audit() const {
     require(lot.amount && lot.createdHeight <= height && lot.status >= 1 && lot.status <= 7 &&
                 assigned.contains(id) == (lot.status == 2 || lot.status == 3) &&
                 deposits.contains(id) == (lot.status == 7), "LOT");
+    // Spent and burned inputs retain the original identity and amount.
+    // Include them in the immutable allocation, never in circulating supply.
+    if (!lot.createdHeight) allocation = add(allocation, lot.amount);
+    if (lot.owner == treasury) {
+      detail::checkReserveLot(*this, id, lot);
+      if (!lot.createdHeight) initialReserve = add(initialReserve, lot.amount);
+      else if (lot.originId == id) issued = add(issued, lot.amount);
+      if (lot.status == 4) reserve = add(reserve, lot.amount);
+    } else {
+      require(accounts.contains(lot.owner), "OWNER");
+    }
     if (lot.status == 5 || lot.status == 6) {
       continue;
     }
@@ -348,9 +364,11 @@ void V1Execution::State::audit() const {
       balances[lot.owner] = add(balances[lot.owner], lot.amount);
     }
   }
-  require(supply.genesis && slashed == supply.slashedBurned &&
+  require(supply.genesis && supply.genesis == allocation && issued == supply.minted &&
+              slashed == supply.slashedBurned &&
               add(add(total, slashed), supply.burned) == add(supply.genesis, supply.minted),
           "SUPPLY");
+  require(add(reserve, disbursed) == add(initialReserve, supply.minted), "TREASURY");
   for (const auto &[owner, account] : accounts) {
     require(owner != treasury && balances[owner] == account.available &&
                 (account.key == Digest{} ? !account.nonce :

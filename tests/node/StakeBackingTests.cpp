@@ -99,8 +99,20 @@ void sameOwner(const Fixture &f) {
   const auto next = replacement.address().value();
   const core::ValidatorRegistrationRecord record(next, replacement, 3, "new-key", now + 1);
   require(rotated.validators.rotateValidatorKey(f.a, record, now + 1).success(), "Rotation failed.");
-  rotated.staking.rotateValidatorAddress(f.a, next, f.user, 1, crypto::sha256("rotation"));
-  StakeBacking::verify(replay.accounts, rotated, 1, &genesis);
+  const crypto::Ed25519SignatureProvider ed;
+  const auto rotation = core::TransactionBuilder::buildSignedValidatorKeyRotation(
+      core::TransactionBuildRequest(f.a, Amount{}, Amount{}, 1, now + 1), replacement.publicKey(),
+      core::ValidatorMetadataId{"new-key"}, 3, core::RotationReasonId{"operator-approved"},
+      crypto::Bls12381SignatureProvider::createProofOfPossession(
+          replacement.publicKey(), replacement.privateKeyForSigningOnly()),
+      crypto::Signer(f.owner, ed), genesis.networkParameters().chainId());
+  rotated.staking.rotateValidatorAddress(f.a, next, f.user, 1, rotation.id());
+  rejects([&] { StakeBacking::verify(replay.accounts, rotated, 1, &genesis); },
+          "Rotation without its signed order was accepted.");
+  auto rotatedAccounts = replay.accounts;
+  require(rotatedAccounts.putAccount({f.user, liquid, 1}), "Rotation nonce did not advance.");
+  rotated.lots.apply(rotation, 1, rotated.governance);
+  StakeBacking::verify(rotatedAccounts, rotated, 1, &genesis);
   StakeBacking::verifySelection(rotated, state.validators, 2);
   rejects([&] { StakeBacking::verifySelection(rotated, rotated.validators, 2); },
           "Replacement key voted before its activation.");

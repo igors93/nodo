@@ -43,7 +43,10 @@ inline constexpr const char *kHistoricalProtocolVersion = "nodo/0.13";
 // nodo/0.16 binds exact locked bootstrap lots to genesis and accounts for
 // them in supply and stake. Reopening an earlier directory under these rules
 // would change the genesis ID and every subsequent state commitment.
-inline constexpr const char *kProtocolVersion = "nodo/0.16";
+// nodo/0.17 makes the monetary lot ledger mandatory. State roots, transfer
+// receipts and funded governance deposits cannot be inferred from a 0.16
+// balance snapshot. Preserve the original chain with its matching binary.
+inline constexpr const char *kProtocolVersion = "nodo/0.17";
 
 } // namespace nodo::config
 

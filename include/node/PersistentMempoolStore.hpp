@@ -111,20 +111,13 @@ public:
                      const core::Transaction &transaction,
                      const crypto::PublicKey &publicKey,
                      std::int64_t acceptedAt,
-                     const TransactionAdmissionContext *admissionContext = nullptr);
-
-  static PersistentMempoolLoadResult
-  loadIntoMempool(const NodeDataDirectoryConfig &directoryConfig,
-                  mempool::Mempool &mempool, const crypto::CryptoPolicy &policy,
-                  crypto::SecurityContext context);
+                     const TransactionAdmissionContext &admissionContext);
 
   static PersistentMempoolLoadResult loadIntoMempool(
       const NodeDataDirectoryConfig &directoryConfig, mempool::Mempool &mempool,
       const crypto::CryptoPolicy &policy, crypto::SecurityContext context,
-      const core::AccountStateView &accountStateView,
-      std::int64_t minimumFeeRawUnits,
       const crypto::SignatureProvider &provider,
-      const TransactionAdmissionContext *admissionContext = nullptr);
+      const TransactionAdmissionContext &admissionContext);
 
   static std::size_t
   removeTransactions(const NodeDataDirectoryConfig &directoryConfig,

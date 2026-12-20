@@ -467,7 +467,7 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
     const auto newest = cache.loadLatest();
     if (!newest || newest->blockHeight() != inputs.legacyFastSyncSnapshotHeights.back() ||
         newest->blockHeight() > tip || newest->genesisConfigId() != genesisConfig.deterministicId() ||
-        !newest->verifiesProtocolStateRoot())
+        !newest->verifiesProtocolStateRoot(&genesisConfig))
       throw std::runtime_error("Refusing to remove snapshots without a valid fast-sync cache.");
   }
 

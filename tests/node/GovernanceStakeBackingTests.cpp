@@ -1,5 +1,6 @@
 #include "../common/TestFramework.hpp"
 #include "core/TransactionBuilder.hpp"
+#include "core/TransactionExecutionRouter.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/Ed25519SignatureProvider.hpp"
 #include "crypto/Signer.hpp"
@@ -35,7 +36,7 @@ struct Fixture {
       {config::GenesisAccountConfig(owner.address(), Amount::fromRawUnits(1'000'000), 0)},
       "governance-stake"};
   const std::string chain = genesis.networkParameters().chainId();
-  const core::AccountStateView accounts =
+  core::AccountStateView accounts =
       node::ProtocolStateTransition::initialAccountStateView(genesis);
   const node::ProtocolExecutionState initial =
       node::ProtocolStateTransition::initialExecutionState(genesis);
@@ -63,8 +64,26 @@ struct Fixture {
         *state, history, genesis.networkParameters(), genesis.deterministicId(), state)();
   }
 
+  core::TransactionExecutionResult execute(core::TransactionDomainExecutor &executor,
+                                            const core::Transaction &tx,
+                                            std::uint64_t height = 1) {
+    const auto result = core::TransactionExecutionRouter::execute(
+        tx, core::TransactionExecutionContext(accounts, height, now + 1, true, false,
+                                              true, "", &executor));
+    if (result.success()) accounts = result.accounts();
+    return result;
+  }
+
+  void finishFirstBlock(core::TransactionDomainExecutor &executor) {
+    const auto result = executor.finalizeBlock(accounts, fee + fee + fee + fee, {}, 1, now + 1);
+    require(result.applied(), result.reason());
+    accounts = result.accounts();
+    executor.publish();
+    state->lots.verify(accounts, *state, 1, &genesis);
+  }
+
   void rotate(core::TransactionDomainExecutor &executor, const KeyPair &oldKey,
-              const KeyPair &newKey, std::uint64_t nonce) const {
+              const KeyPair &newKey, std::uint64_t nonce) {
     const auto tx = TransactionBuilder::buildSignedValidatorKeyRotation(
         core::TransactionBuildRequest(oldKey.address().value(), Amount(), fee, nonce, now + 1),
         newKey.publicKey(), core::ValidatorMetadataId{"rotated"},
@@ -72,8 +91,8 @@ struct Fixture {
         crypto::Bls12381SignatureProvider::createProofOfPossession(
             newKey.publicKey(), newKey.privateKeyForSigningOnly()),
         owner, chain);
-    const auto result = executor.applyValidatorKeyRotate(tx, accounts, 1, now + 1);
-    require(result.applied(), result.reason());
+    const auto result = execute(executor, tx);
+    require(result.success(), result.reason());
   }
 };
 
@@ -82,19 +101,24 @@ void testRotationPreservesVotingIdentity() {
   const auto middle = KeyPair::createDeterministicBls12381KeyPair("vote-middle");
   const auto last = KeyPair::createDeterministicBls12381KeyPair("vote-last");
   auto executor = f.executor(1, f.initial.validators);
-  const auto submitted = executor->applyGovernanceProposal(f.proposal, f.accounts, 1, now + 1);
-  require(submitted.applied(), submitted.reason());
+  const auto submitted = f.execute(*executor, f.proposal);
+  require(submitted.success(), submitted.reason());
   executor->publish();
   const auto open = f.state->governance;
   const auto originalVote = f.vote(f.first, 2);
-  const auto cast = executor->applyGovernanceVote(originalVote, f.accounts, 1, now + 1);
-  require(cast.applied(), cast.reason());
+  const auto cast = f.execute(*executor, originalVote);
+  require(cast.success(), cast.reason());
   f.rotate(*executor, f.first, middle, 3);
   f.rotate(*executor, middle, last, 4);
-  executor->publish();
+  const auto repeat = f.vote(last, 5);
+  const auto premature = f.execute(*executor, repeat);
+  require(!premature.success() && premature.reason().find("voting set") != std::string::npos,
+          "The replacement key cannot vote before selection.");
+  f.finishFirstBlock(*executor);
   f.state->staking = node::StakingRegistry::decode(f.state->staking.encode());
   f.state->governance = node::GovernanceExecutor::decode(f.state->governance.encode());
-  node::StakeBacking::verifyGovernance(*f.state);
+  f.state->lots = node::MonetaryLots::decode(f.state->lots.encode());
+  node::StakeBacking::verify(f.accounts, *f.state, 1, &f.genesis);
 
   auto forged = *f.state;
   std::string auditReason;
@@ -115,10 +139,6 @@ void testRotationPreservesVotingIdentity() {
   catch (const std::invalid_argument &) { failed = true; }
   require(failed, "A restored governance proposal counted an unfunded vote.");
 
-  const auto repeat = f.vote(last, 5);
-  const auto premature = executor->applyGovernanceVote(repeat, f.accounts, 1, now + 1);
-  require(!premature.applied() && premature.reason().find("voting set") != std::string::npos,
-          "The replacement key cannot vote before selection.");
   const auto activation = node::ValidatorSetSchedule::activationHeight(1);
   const auto selected = node::ValidatorSetSchedule::project(
       f.initial.validators, f.state->validators,
@@ -127,9 +147,9 @@ void testRotationPreservesVotingIdentity() {
           "The replacement key should receive the original voting weight.");
   auto restored = f.executor(activation, selected);
   const auto before = f.state->governance.encode();
-  const auto duplicate = restored->applyGovernanceVote(repeat, f.accounts, activation, now + 2);
+  const auto duplicate = f.execute(*restored, repeat, activation);
   restored->publish();
-  require(!duplicate.applied() && duplicate.reason().find("already voted") != std::string::npos &&
+  require(!duplicate.success() && duplicate.reason().find("already voted") != std::string::npos &&
               before == f.state->governance.encode(),
           "A vote confirmed before two rotations cannot be repeated after reload.");
 
@@ -138,7 +158,7 @@ void testRotationPreservesVotingIdentity() {
     const node::TransactionAdmissionContext context(
         f.accounts, pool, f.state->staking, f.state->validators, votes, activation, now + 1);
     std::string reason;
-    return node::TransactionAdmissionPolicy::validateDomain(tx, context, reason);
+    return node::TransactionAdmissionPolicy::checkDomainRules(tx, context, reason);
   };
   require(allowed(repeat, open) && !allowed(repeat, f.state->governance),
           "Admission must recognize the confirmed vote under the original key.");
@@ -149,9 +169,10 @@ void testRotationPreservesVotingIdentity() {
           "An old pending vote blocks a second vote but permits same-nonce replacement.");
   const auto independent = f.vote(f.other, 5);
   require(allowed(independent, f.state->governance) &&
-              restored->applyGovernanceVote(independent, f.accounts, activation, now + 2).applied(),
+              f.execute(*restored, independent, activation).success(),
           "A distinct stake lot owned by the same account must retain its vote.");
   restored->publish();
+  f.state->lots.verify(f.accounts, *f.state, activation, &f.genesis, fee);
   node::StakeBacking::verifyGovernance(*f.state);
 }
 
@@ -164,17 +185,17 @@ void testGovernanceRespectsActiveAndSelectedStake() {
   const auto unlock = TransactionBuilder::buildSignedStakeUnlock(
       core::TransactionBuildRequest(f.first.address().value(), Amount::fromRawUnits(1'000'000),
                                     fee, 1, now + 1), f.owner, f.chain);
-  const auto unbonded = executor->applyStakeUnlock(unlock, f.accounts, 1, now + 1);
-  require(unbonded.applied(), unbonded.reason());
-  const auto submitted = executor->applyGovernanceProposal(f.proposal, f.accounts, 1, now + 1);
-  require(submitted.applied(), submitted.reason());
-  require(!executor->applyGovernanceVote(f.vote(f.first, 3), f.accounts, 2, now + 2).applied(),
+  const auto unbonded = f.execute(*executor, unlock);
+  require(unbonded.success(), unbonded.reason());
+  const auto submitted = f.execute(*executor, f.proposal);
+  require(submitted.success(), submitted.reason());
+  require(!f.execute(*executor, f.vote(f.first, 3), 2).success(),
           "Missing selection history must prevent a vote.");
-  const auto first = executor->applyGovernanceVote(f.vote(f.first, 3), f.accounts, 1, now + 1);
-  require(first.applied(), first.reason());
-  const auto other = executor->applyGovernanceVote(f.vote(f.other, 4), f.accounts, 1, now + 1);
-  require(other.applied(), other.reason());
-  executor->publish();
+  const auto first = f.execute(*executor, f.vote(f.first, 3));
+  require(first.success(), first.reason());
+  const auto other = f.execute(*executor, f.vote(f.other, 4));
+  require(other.success(), other.reason());
+  f.finishFirstBlock(*executor);
   const auto snapshot = f.state->governance.proposalSnapshot(f.proposal.id());
   require(snapshot.totalEligibleWeight == 12'000'000 && snapshot.votes.size() == 2,
           "The proposal quorum must use the frozen total even after an unlock.");

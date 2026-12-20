@@ -205,8 +205,11 @@ void addLocalSeeds(Corpus &corpus, const test::HistoryChainFixture &chain) {
   const storage::AccountStateSnapshotStore accounts(root);
   accounts.save(storage::AccountStateSnapshot(
       manifest.genesisConfigId(), 1, block.hash(), view));
+  const node::TransactionAdmissionContext admission(
+      files.runtime.cachedAccountStateAtTip(0), files.runtime);
   const auto persisted = node::PersistentMempoolStore::persistTransaction(
-      files.directory, tx, publicKey, now);
+      files.directory, files.pending,
+      files.pending.signatureBundle().signatures().front().publicKey(), now, admission);
   if (!persisted.stored()) {
     throw std::runtime_error("mempool seed: " + persisted.reason());
   }

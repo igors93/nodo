@@ -49,8 +49,7 @@ StateTransitionPreviewContext::StateTransitionPreviewContext()
       m_deterministicStateDomains(),
       m_stateDomainTransition(),
       m_domainExecutorFactory(),
-      m_requireDomainExecutor(false),
-      m_coinLotRegistry(std::nullopt) {}
+      m_requireDomainExecutor(false) {}
 
 StateTransitionPreviewContext::StateTransitionPreviewContext(
     std::int64_t minimumFeeRawUnits,
@@ -83,8 +82,7 @@ StateTransitionPreviewContext::StateTransitionPreviewContext(
       m_deterministicStateDomains(std::move(deterministicStateDomains)),
       m_stateDomainTransition(std::move(stateDomainTransition)),
       m_domainExecutorFactory(std::move(domainExecutorFactory)),
-      m_requireDomainExecutor(requireDomainExecutor),
-      m_coinLotRegistry(std::nullopt) {}
+      m_requireDomainExecutor(requireDomainExecutor) {}
 
 StateTransitionPreviewContext StateTransitionPreviewContext::structuralOnly(
     std::int64_t minimumFeeRawUnits
@@ -182,21 +180,6 @@ bool StateTransitionPreviewContext::hasStateDomainTransition() const {
     return static_cast<bool>(m_stateDomainTransition);
 }
 
-bool StateTransitionPreviewContext::coinLotPreviewEnabled() const {
-    return m_coinLotRegistry.has_value();
-}
-
-const CoinLotRegistry& StateTransitionPreviewContext::coinLotRegistry() const {
-    if (!m_coinLotRegistry.has_value()) {
-        throw std::logic_error("CoinLot preview is not enabled in this context.");
-    }
-    return m_coinLotRegistry.value();
-}
-
-void StateTransitionPreviewContext::enableCoinLotPreview(CoinLotRegistry registry) {
-    m_coinLotRegistry = std::move(registry);
-}
-
 bool StateTransitionPreviewContext::isValid() const {
     if (m_minimumFeeRawUnits < 0 ||
         !m_accountStateView.isConsistent()) {
@@ -250,6 +233,15 @@ std::string StateTransitionPreviewContext::protocolAuthorityRejectionReason() co
         return "Authoritative protocol execution has no protocol-domain executor factory.";
     }
 
+    if (!m_baseFeePerUnit) {
+        const auto executor = createDomainExecutor();
+        if (!executor || !executor->isHistoricalReplay()) {
+            return "Only historical replay supports the pre-ledger execution profile.";
+        }
+    } else if (!m_deterministicStateDomains.entries().contains("coin_lots")) {
+        return "Authoritative protocol execution requires its own lot ledger.";
+    }
+
     if (m_stateDomainTransition) {
         return "Authoritative protocol execution cannot use legacy state-domain transition fallback.";
     }
@@ -274,7 +266,6 @@ std::string StateTransitionPreviewContext::serialize() const {
         << ";protocolAuthorizationEnabled="
         << (protocolAuthorizationEnabled() ? "true" : "false")
         << ";deterministicStateDomainCount=" << m_deterministicStateDomains.size()
-        << ";coinLotPreviewEnabled=" << (m_coinLotRegistry.has_value() ? "true" : "false")
         << ";requireDomainExecutor=" << (m_requireDomainExecutor ? "true" : "false")
         << ";hasDomainExecutorFactory=" << (m_domainExecutorFactory ? "true" : "false")
         << ";hasStateDomainTransition=" << (m_stateDomainTransition ? "true" : "false")

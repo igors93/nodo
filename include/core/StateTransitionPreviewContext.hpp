@@ -2,7 +2,6 @@
 #define NODO_CORE_STATE_TRANSITION_PREVIEW_CONTEXT_HPP
 
 #include "core/AccountStateView.hpp"
-#include "core/CoinLotRegistry.hpp"
 #include "core/LedgerRecord.hpp"
 #include "core/StateDomains.hpp"
 #include "core/Transaction.hpp"
@@ -91,9 +90,6 @@ public:
         std::int64_t blockTimestamp
     ) const;
 
-    bool coinLotPreviewEnabled() const;
-    const CoinLotRegistry& coinLotRegistry() const;
-    void enableCoinLotPreview(CoinLotRegistry registry);
 
     std::unique_ptr<TransactionDomainExecutor> createDomainExecutor() const;
     bool requireDomainExecutor() const;
@@ -119,7 +115,6 @@ private:
     DeterministicStateDomainTransition m_stateDomainTransition;
     TransactionDomainExecutorFactory m_domainExecutorFactory;
     bool m_requireDomainExecutor;
-    std::optional<CoinLotRegistry> m_coinLotRegistry;
 };
 
 } // namespace nodo::core

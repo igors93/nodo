@@ -135,13 +135,13 @@ void testPipelineFinalizesSucessfullyWithMonetaryGate() {
     const auto before = result.supplyDelta().supplyBefore();
     for (const auto badBurn : {Amount{}, Amount(2000), Amount(9999), Amount(10001)}) {
         const auto invalid = RuntimeMonetaryValidation::validateCandidate(
-            genesisConfig(), result.block(), badBurn, before);
+            genesisConfig(), result.block(), badBurn, before, runtime.burnRecords());
         assert(!invalid.isAccepted());
     }
     assert(!RuntimeMonetaryValidation::validateCandidate(
-        genesisConfig(), result.block(), Amount(10000), Amount(9999)).isAccepted());
+        genesisConfig(), result.block(), Amount(10000), Amount(9999), runtime.burnRecords()).isAccepted());
     assert(RuntimeMonetaryValidation::validateFirstBlockCandidate(
-        genesisConfig(), result.block(), Amount(10000)).isAccepted());
+        genesisConfig(), result.block(), Amount(10000), runtime.burnRecords()).isAccepted());
 }
 
 // 2. RuntimeMonetaryValidation rejects when fee burn exceeds supply.
@@ -155,7 +155,7 @@ void testRuntimeMonetaryValidationContextUnavailableRejectsVotes() {
     // feeBurnAmount = 2000000000000 (double the supply) â†’ underflow â†’ context unavailable
     const Amount hugeBurn = Amount::fromRawUnits(2000000000000LL);
     const auto result = RuntimeMonetaryValidation::validateCandidate(
-        genesis, genesisBlock, hugeBurn, runtime.supplyState().latestSupply()
+        genesis, genesisBlock, hugeBurn, runtime.supplyState().latestSupply(), runtime.burnRecords()
     );
     assert(!result.isAccepted());
     assert(result.status() == RuntimeMonetaryValidationStatus::MONETARY_CONTEXT_UNAVAILABLE);

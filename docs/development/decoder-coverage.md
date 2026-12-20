@@ -241,6 +241,8 @@ Inputs are relative to `fuzz-seeds/<target>/` in the build tree. `R/` denotes [r
 | [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 6.3 | 4194306 | `−GovernanceDomainCodec::decode` | `R/governance-count-allocation` |
 | [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 6.4 | 4194306 | `+ValidatorsDomainCodec::decode` | `domain-validators` |
 | [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 6.5 | 4194306 | `+SlashingDomainCodec::decode` | `domain-slashing` |
+| [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 6.6 | 4194306 | `+CoinLotsDomainCodec::decode` | `domain-coin_lots` |
+| [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 6.6 | 4194306 | `−CoinLotsDomainCodec::decode` | `domain-coin_lots-truncated` |
 | [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 7 | 4194306 | `+FinalizedStateCheckpoint::decode` | `checkpoint` |
 | [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 8 | 4194306 | `+TrustedCheckpointAnchor::parse` | `anchor` |
 | [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 9 | 4194306 | `+EpochCheckpoint::decode` | `epoch` |

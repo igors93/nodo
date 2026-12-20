@@ -8,11 +8,11 @@ penalties. Its policy settings are provisional.
 
 | Area | Runtime evidence | Open work |
 | --- | --- | --- |
-| [Coin lots](coin-lots.md) | Liquid balances, locked stake lots and optional transfer lot preview. | Mandatory per-lot ownership across all liquid movements. |
-| [Monetary policy](monetary-policy.md) | Block supply delta, full fee burns, historical splits and development emission checks. | Genesis-bound parameters, cadence, effective slashing burns and independent conservation. |
-| [Staking and rewards](staking-rewards-and-penalties.md) | Stake positions, epoch set projection, participation records, scores and penalty ledger. | Correct conflict classification, release, censorship resistance and economic analysis. |
+| [Coin lots](coin-lots.md) | Committed funding and consumption history with per-owner, stake, deposit and treasury checks. | Bounded commitments and recovery at the domain size limits (3.19). |
+| [Monetary policy](monetary-policy.md) | Block supply delta, full fee burns, historical splits and development emission checks. | Genesis-bound issuance policy, epoch cadence and a receipt-level audit of effective slashes (6.10). |
+| [Staking and rewards](staking-rewards-and-penalties.md) | Stake positions, epoch set projection, participation records, scores and penalty ledger. | Conflict classification, retained liability, jail expiry (6.3) and economic analysis. |
 | [Governance](../governance/governance-overview.md) | Proposal state, vote weights and decisions. | Frozen electorate, protocol-controlled thresholds and replay-safe changes. |
-| [Treasury](../treasury/treasury-policy.md) | A protocol account, policy checks, explicit spend transactions and execution evidence. | Emergency controls, reserved-account rules and custody. |
+| [Treasury](../treasury/treasury-policy.md) | The reserved balance and individual payments reconcile with approved executions. | Destination restrictions (7.7), emergency controls and custody. |
 
 ## Core rules
 

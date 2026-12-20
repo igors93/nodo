@@ -1,6 +1,8 @@
 #include "../common/HashTestSupport.hpp"
 #include "../common/TestFramework.hpp"
 #include "consensus/ValidatorPenaltyApplication.hpp"
+#include "config/GenesisRegistry.hpp"
+#include "node/ProtocolStateTransition.hpp"
 #include "core/StateRootCalculator.hpp"
 #include "core/TransactionPayload.hpp"
 #include "core/ValidatorRegistry.hpp"
@@ -563,8 +565,11 @@ void testIncrementalDomainVersions() {
   state.staking = node::StakingRegistry::historical();
   check();
   const auto historical = state;
+  const auto genesis = config::GenesisRegistry::get("localnet").genesis();
+  const auto live = node::ProtocolStateTransition::initialExecutionState(genesis);
   state.governance.activateTypedEncoding();
-  state.staking.activateTypedEncoding();
+  state.staking = live.staking;
+  state.lots = live.lots;
   check();
   require(historical.governanceDigest() != state.governanceDigest(),
           "changing profiles must invalidate even an empty governance domain");
@@ -628,10 +633,18 @@ void testProtocolDomainCodecFullStateRoundTrip() {
       nodo::test::testHash("full-state-burn"), 5, 0, "addr-full",
       utils::Amount::fromRawUnits(42), economics::BurnType::FEE_BURN)};
 
-  const std::map<std::string, std::string> domains =
-      node::ProtocolDomainCodec::encodeState(state);
-  require(domains.size() == 7,
-          "encoded state must carry exactly the 7 known domains");
+  const auto projection = node::ProtocolDomainCodec::encodeHistoricalProjection(state);
+  const auto legacy = node::ProtocolDomainCodec::decodeHistoricalProjection(projection);
+  require(projection.size() == 7 && node::ProtocolDomainCodec::encodeHistoricalProjection(legacy) == projection,
+          "pre-ledger projection must preserve all original bytes");
+
+  const auto genesis = config::GenesisRegistry::get("localnet").genesis();
+  state = node::ProtocolStateTransition::initialExecutionState(genesis);
+  const auto domains = node::ProtocolDomainCodec::encodeState(state);
+  require(domains.size() == 8 && domains.at("coin_lots") == state.lots.encode() &&
+              node::CoinLotsDomainCodec::validateRoot(state.lots,
+                  crypto::taggedHash("STATE-DOMAIN/coin_lots", domains.at("coin_lots"))),
+          "current state must commit all eight domains including the actual lot bytes");
 
   const node::ProtocolExecutionState decoded =
       node::ProtocolDomainCodec::decodeState(domains);
@@ -640,6 +653,45 @@ void testProtocolDomainCodecFullStateRoundTrip() {
   require(reEncoded == domains,
           "decoding then re-encoding the full protocol state must be "
           "byte-identical");
+
+  const auto reject = [](auto action, const std::string &why) {
+    try { action(); } catch (const std::exception &) { return; }
+    throw std::runtime_error(why);
+  };
+  const auto &bytes = domains.at("coin_lots");
+  require(decoded.lots.sharesWith(node::CoinLotsDomainCodec::decode(bytes)),
+          "an identical ledger was decoded twice");
+  auto wrongCount = bytes;
+  wrongCount.back() ^= 1;
+  reject([&] { node::CoinLotsDomainCodec::decode(wrongCount); },
+         "a one-byte change reused a cached ledger");
+  const auto other = node::MonetaryLots::genesis(
+      config::GenesisRegistry::get("localnet-soak").genesis());
+  require(!node::CoinLotsDomainCodec::decode(other.encode()).sharesWith(decoded.lots) &&
+              !node::CoinLotsDomainCodec::decode(bytes).sharesWith(decoded.lots),
+          "the one-entry decoder cache leaked an older or different ledger");
+  reject([&] { node::ProtocolDomainCodec::decodeState(projection); },
+         "a historical projection cannot stand in for the current ledger");
+  reject([&] { node::ProtocolDomainCodec::decodeHistoricalProjection(domains); },
+         "a current ledger must not be dropped during historical decoding");
+  auto absent = state;
+  absent.lots = {};
+  reject([&] { node::ProtocolDomainCodec::encodeState(absent); }, "encoded a missing lot ledger");
+  auto changed = domains;
+  changed.erase("coin_lots");
+  reject([&] { node::ProtocolDomainCodec::decodeState(changed); }, "accepted a missing ledger");
+  changed["unknown"] = domains.at("coin_lots");
+  reject([&] { node::ProtocolDomainCodec::decodeState(changed); }, "accepted a renamed ledger");
+  changed = domains;
+  changed["unknown"] = "unknown";
+  reject([&] { node::ProtocolDomainCodec::decodeState(changed); }, "ignored uncommitted data");
+  changed = domains;
+  changed["coin_lots"] += "x";
+  reject([&] { node::ProtocolDomainCodec::decodeState(changed); }, "ignored trailing ledger bytes");
+  changed["coin_lots"] = truncateHex(domains.at("coin_lots"), 1);
+  reject([&] { node::ProtocolDomainCodec::decodeState(changed); }, "accepted a truncated ledger");
+  changed["coin_lots"] = crypto::sha256(domains.at("coin_lots")).toBytes();
+  reject([&] { node::ProtocolDomainCodec::decodeState(changed); }, "accepted only a ledger digest");
 
   // Tamper with validator_weights only: decodeState must reject it even
   // though every individual domain still decodes fine on its own.

@@ -56,7 +56,7 @@ TransactionExecutionContext::TransactionExecutionContext(
     AccountStateView accounts, std::uint64_t blockHeight,
     std::int64_t blockTimestamp, bool enforceAccountState,
     bool allowMissingAccounts, bool requireDomainExecutor,
-    std::string feeRecipientAddress, CoinLotRegistry *coinLots,
+    std::string feeRecipientAddress,
     TransactionDomainExecutor *domainExecutor)
     : m_accounts(std::move(accounts)), m_blockHeight(blockHeight),
       m_blockTimestamp(blockTimestamp),
@@ -64,7 +64,7 @@ TransactionExecutionContext::TransactionExecutionContext(
       m_allowMissingAccounts(allowMissingAccounts),
       m_requireDomainExecutor(requireDomainExecutor),
       m_feeRecipientAddress(std::move(feeRecipientAddress)),
-      m_coinLots(coinLots), m_domainExecutor(domainExecutor) {}
+      m_domainExecutor(domainExecutor) {}
 
 const AccountStateView &TransactionExecutionContext::accounts() const {
   return m_accounts;
@@ -86,9 +86,6 @@ bool TransactionExecutionContext::requireDomainExecutor() const {
 }
 const std::string &TransactionExecutionContext::feeRecipientAddress() const {
   return m_feeRecipientAddress;
-}
-CoinLotRegistry *TransactionExecutionContext::coinLots() const {
-  return m_coinLots;
 }
 TransactionDomainExecutor *TransactionExecutionContext::domainExecutor() const {
   return m_domainExecutor;

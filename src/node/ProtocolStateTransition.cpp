@@ -113,7 +113,8 @@ ProtocolExecutionState ProtocolStateTransition::initialExecutionState(
                                 staking,
                                 MonetaryFirewall::genesisSupply(genesisConfig),
                                 {},
-                                nullptr};
+                                nullptr,
+                                historical ? MonetaryLots{} : MonetaryLots::genesis(genesisConfig)};
 }
 
 ProtocolReplayState ProtocolStateTransition::initialReplayState(
@@ -199,6 +200,7 @@ ProtocolStateTransition::contextFromReplayState(
   const bool historical = genesisConfig.networkParameters().isHistoricalReplay();
   if (state.execution.governance.isHistorical() != historical ||
       state.execution.staking.isHistorical() != historical ||
+      state.execution.lots.initialized() == historical ||
       !state.execution.validators.isValid() ||
       !state.execution.penaltyLedger.isConsistent() ||
       !state.validatorSetHistory.isLatestChangeValid(
@@ -231,12 +233,13 @@ ProtocolStateTransition::contextFromReplayState(
   }
   ProtocolExecutionState execution = state.execution;
   const core::StateDomains domains = encodeChangedDomains(execution);
-  if (!historical && state.parentHeader &&
-      (state.parentHeader->height != height - 1 ||
-       (height > 1 && (!state.parentHeader->stateRoot ||
-          state.parentHeader->stateRoot != state.stateRoot ||
-          state.stateRoot != core::StateRootCalculator::calculateProtocolStateRoot(state.accounts, domains))))) {
-    throw std::invalid_argument("Voting stake is not anchored to the finalized parent.");
+  if (!historical) {
+    const auto root = core::StateRootCalculator::calculateProtocolStateRoot(state.accounts, domains);
+    if (!root || (state.stateRoot && root != state.stateRoot) ||
+        (state.parentHeader && state.parentHeader->height != height - 1) ||
+        (height > 1 && (!state.parentHeader || state.parentHeader->stateRoot != root))) {
+      throw std::invalid_argument("Protocol domains do not match the finalized parent.");
+    }
   }
   return core::StateTransitionPreviewContext(
       minimumFeeRawUnits, state.accounts, false, true, "", wallClockNow,
@@ -361,28 +364,27 @@ ProtocolReplayState ProtocolStateTransition::replayFromState(
   if (baseHeight < blockchain.baseHeight() || baseHeight > tipHeight) {
     throw std::invalid_argument("Incremental replay starts outside retained history.");
   }
+  // Validate even an empty suffix. A caller cannot supply the right root
+  // alongside an unrelated set of spendable IDs or altered domain bytes.
+  StakeBacking::verify(baseState.accounts, baseState.execution, baseHeight, &genesisConfig);
+  const auto root = core::StateRootCalculator::calculateProtocolStateRoot(
+      baseState.accounts, encodeChangedDomains(baseState.execution));
+  if (!root || root != baseState.stateRoot)
+    throw std::invalid_argument("Incremental replay state does not reproduce its root.");
   if (blockchain.hasSnapshotBase()) {
     const auto base = blockchain.replayBase();
     if (!base) {
       throw std::invalid_argument("Incremental replay requires an authenticated base.");
     }
     base->requireMatch(genesisConfig, blockchain);
-    const auto root = core::StateRootCalculator::calculateProtocolStateRoot(
-        baseState.accounts, encodeChangedDomains(baseState.execution));
-    if (!root || root != baseState.stateRoot) {
-      throw std::invalid_argument("Incremental replay state does not reproduce its root.");
-    }
     if (baseHeight == blockchain.baseHeight()) {
       if (root != base->state().stateRoot) {
         throw std::invalid_argument("Incremental replay state differs from the checkpoint.");
       }
       baseState = base->state();
-    } else {
-      const auto block = blockchain.blockByHeight(baseHeight);
-      if (!block || !baseState.stateRoot || block->stateRoot() != baseState.stateRoot) {
-        throw std::invalid_argument("Incremental replay state differs from its block.");
-      }
     }
+  } else if (!baseHeight && root != initialReplayState(genesisConfig).stateRoot) {
+    throw std::invalid_argument("Incremental replay state differs from genesis.");
   }
   if (baseHeight && !(blockchain.hasSnapshotBase() && baseHeight == blockchain.baseHeight())) {
     const auto base = blockchain.blockByHeight(baseHeight);
@@ -721,6 +723,7 @@ ProtocolStateTransition::contextForNextBlockWithState(
   tip.execution.validators = runtime.validatorRegistry();
   tip.execution.penaltyLedger = runtime.validatorPenaltyLedger();
   tip.execution.staking = runtime.stakingRegistry();
+  tip.execution.lots = runtime.monetaryLots();
   tip.execution.governance = runtime.governanceExecutor();
   tip.execution.supply = runtime.supplyState().latestSupply();
   tip.execution.burns = runtime.burnRecords();
@@ -757,6 +760,7 @@ ProtocolReplayState ProtocolStateTransition::replayStateFromRuntime(
   tip.execution.validators = runtime.validatorRegistry();
   tip.execution.penaltyLedger = runtime.validatorPenaltyLedger();
   tip.execution.staking = runtime.stakingRegistry();
+  tip.execution.lots = runtime.monetaryLots();
   tip.execution.governance = runtime.governanceExecutor();
   tip.execution.supply = runtime.supplyState().latestSupply();
   tip.execution.burns = runtime.burnRecords();
@@ -770,7 +774,8 @@ void ProtocolStateTransition::applyReplayDomainsToRuntime(
   const auto historical =
       runtime.config().genesisConfig().networkParameters().isHistoricalReplay();
   if (state.execution.governance.isHistorical() != historical ||
-      state.execution.staking.isHistorical() != historical) {
+      state.execution.staking.isHistorical() != historical ||
+      state.execution.lots.initialized() == historical) {
     throw std::invalid_argument("Replay domains do not match the runtime profile.");
   }
   if (!historical) {
@@ -780,11 +785,17 @@ void ProtocolStateTransition::applyReplayDomainsToRuntime(
     StakeBacking::verify(state.accounts, state.execution, height, &runtime.config().genesisConfig());
     if (runtime.supplyState().latestSupply() != state.execution.supply)
       throw std::invalid_argument("Replay supply disagrees with the finalized ledger.");
+    auto checked = state.execution;
+    const auto root = core::StateRootCalculator::calculateProtocolStateRoot(
+        state.accounts, encodeChangedDomains(checked));
+    if (!root || state.stateRoot != root || runtime.blockchain().tipStateRoot() != root)
+      throw std::invalid_argument("Replayed monetary ledger is not committed by the finalized block.");
   }
   runtime.mutableGovernanceExecutor() = state.execution.governance;
   runtime.mutableValidatorRegistry() = state.execution.validators;
   runtime.mutableValidatorPenaltyLedger() = state.execution.penaltyLedger;
   runtime.mutableStakingRegistry() = state.execution.staking;
+  runtime.mutableMonetaryLots() = state.execution.lots;
   runtime.mutableBurnRecords() = state.execution.burns;
   runtime.setEncodedState(state.execution.encoded);
   runtime.invalidateAccountStateCache();

@@ -35,14 +35,21 @@ governanceVotingWeight(const core::ValidatorRegistryEntry &entry) {
 bool simulate(const core::Transaction &incoming,
               const TransactionAdmissionContext &context, std::string &reason) {
   const auto *runtime = context.runtime();
-  if (!runtime) return true;
+  if (!runtime || runtime->isHalted() || !runtime->isValid() ||
+      context.nextBlockHeight() != runtime->blockchain().nextHeight() ||
+      context.finalizedBlockTimestamp() != runtime->blockchain().tipTimestamp() ||
+      runtime->config().genesisConfig().networkParameters().isHistoricalReplay()) {
+    reason = "Missing or stale finalized admission context.";
+    return false;
+  }
   const auto price = runtime->nextBaseFeePerUnit();
-  if (!price) return true;
   const auto minimum = utils::Amount::fromRawUnits(runtime->effectiveMinimumFeeRawUnits());
   const auto preview = ProtocolStateTransition::contextForNextBlock(
       *runtime, minimum.signedRawUnits());
   auto executor = preview.createDomainExecutor();
-  if (!executor || preview.baseFeePerUnit() != price ||
+  if (!price || !executor || !executor->hasMonetaryLedger() ||
+      context.accounts().stateRoot() != preview.accountStateView().stateRoot() ||
+      preview.baseFeePerUnit() != price ||
       preview.minimumFeeRawUnits() != minimum.signedRawUnits() ||
       context.finalizedBlockTimestamp() == INT64_MAX) {
     reason = "Next block execution unavailable.";
@@ -59,7 +66,7 @@ bool simulate(const core::Transaction &incoming,
   const auto apply = [&](const core::Transaction &tx) {
     const core::TransactionExecutionContext step(
         accounts, context.nextBlockHeight(), timestamp, true, false, true,
-        preview.feeRecipientAddress(), nullptr, executor.get());
+        preview.feeRecipientAddress(), executor.get());
     const auto execution = core::TransactionExecutionRouter::execute(tx, step);
     if (!execution.success()) {
       reason = "Admission preview failed: " + execution.reason();
@@ -164,7 +171,7 @@ bool TransactionAdmissionPolicy::validateTypeAndPayload(
   return true;
 }
 
-bool TransactionAdmissionPolicy::validateDomain(
+bool TransactionAdmissionPolicy::checkDomainRules(
     const core::Transaction &transaction,
     const TransactionAdmissionContext &context, std::string &reason) {
   try {
@@ -466,7 +473,19 @@ bool TransactionAdmissionPolicy::validateDomain(
     default:
       break;
     }
-    if (!simulate(transaction, context, reason)) return false;
+  } catch (const std::exception &error) {
+    reason = error.what();
+    return false;
+  }
+  return true;
+}
+
+bool TransactionAdmissionPolicy::validateDomain(
+    const core::Transaction &transaction,
+    const TransactionAdmissionContext &context, std::string &reason) {
+  try {
+    if (!checkDomainRules(transaction, context, reason) ||
+        !simulate(transaction, context, reason)) return false;
   } catch (const std::exception &error) {
     reason = error.what();
     return false;

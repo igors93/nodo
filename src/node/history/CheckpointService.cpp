@@ -164,7 +164,7 @@ CheckpointArtifacts CheckpointService::build(
   const FullProtocolStateSnapshot snapshot =
       FullProtocolStateSnapshot::fromReplayState(
           genesisConfig, height, blockHash, blockTimestamp, replayState, epoch, frontier);
-  if (!snapshot.state().verifiesProtocolStateRoot()) {
+  if (!snapshot.state().verifiesProtocolStateRoot(&genesisConfig)) {
     throw std::logic_error(
         "Local protocol state does not reproduce the finalized state root.");
   }

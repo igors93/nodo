@@ -1,3 +1,4 @@
+#include "../common/PendingTransactionFixture.hpp"
 #include "../common/ConsensusPhaseTestFixtures.hpp"
 #include "../common/TestFramework.hpp"
 
@@ -68,8 +69,7 @@ void testMeteredAdmission() {
   const TransactionAdmissionContext context(accounts, runtime);
   const auto preview = [&](const core::Transaction &tx) {
     return TransactionAdmissionValidator::validateNetworkSubmission(
-        tx, network, accounts, runtime.mempool(), policy, security, ed,
-        runtime.effectiveMinimumFeeRawUnits(), &context);
+        tx, context, policy, security, ed);
   };
   const auto low = transfer(1, cost - 1);
   require(preview(low).status() == TransactionAdmissionStatus::BELOW_MINIMUM_FEE &&
@@ -84,7 +84,7 @@ void testMeteredAdmission() {
           "A preview published an unfinalized change");
   const auto store = [&](const core::Transaction &tx) {
     const auto saved = PersistentMempoolStore::persistTransaction(
-        dir, tx, user.publicKey(), now + 3, &context);
+        dir, tx, user.publicKey(), now + 3, context);
     require(saved.stored(), saved.reason());
     const auto result = runtime.mutableMempool().admitTransaction(tx, policy, security, now + 3);
     require(result.success(), result.reason());
@@ -102,8 +102,10 @@ void testMeteredAdmission() {
   // File order uses transaction IDs. A recovered queue must still preview
   // nonce 1 before nonce 2 and drop a newly unaffordable pending suffix.
   const auto stale = transfer(3, cost - 1);
-  require(PersistentMempoolStore::persistTransaction(dir, stale, user.publicKey(), now + 4).stored(),
-          "Cannot prepare stale transaction on disk");
+  require(!PersistentMempoolStore::persistTransaction(dir, stale, user.publicKey(), now + 4,
+                                                     context).success(),
+          "Persistence accepted an underpriced queue entry.");
+  test::seedPendingFile(dir, stale, now + 4);
   const auto loaded = RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer);
   require(loaded.loaded(), loaded.reason());
   auto restored = loaded.runtime();
@@ -129,11 +131,8 @@ void testMeteredAdmission() {
        Amount(cost), 3, now + 7},
       crypto::Signer(user, ed), network.chainId());
   const auto dependent = transfer(4, cost);
-  require(PersistentMempoolStore::persistTransaction(
-              dir, overspent, user.publicKey(), now + 8).stored() &&
-              PersistentMempoolStore::persistTransaction(
-                  dir, dependent, user.publicKey(), now + 8).stored(),
-          "Cannot simulate a pending balance invalidated by a committed block");
+  test::seedPendingFile(dir, overspent, now + 8);
+  test::seedPendingFile(dir, dependent, now + 8);
   const auto restarted = RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer);
   require(restarted.loaded(), restarted.reason());
   require(restarted.runtime().blockchain().tipHash() == executed.block().hash() &&

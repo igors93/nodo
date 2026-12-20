@@ -189,8 +189,19 @@ in `nodo/0.14` introduced [directory schema 5](../../src/storage/StorageSchemaVe
 The `nodo/0.15` profile keeps that directory schema and adds
 [metered headers and receipts](../spec/adr-0016-runtime-binary-profile.md#metered-blocks-and-receipts).
 The `nodo/0.16` profile adds [locked genesis allocations](../spec/adr-0016-runtime-binary-profile.md#locked-genesis-allocations)
-and commits staking lots in state. It keeps directory schema 5 and binary
-prefix version 0. Earlier genesis IDs and state roots remain incompatible.
+and commits staking lots in state. The `nodo/0.17` profile adds the
+mandatory [monetary ledger](../economics/coin-lots.md) and includes
+`coin_lots` in each user receipt. Directory schema 5 and binary prefix
+version 0 remain unchanged. Earlier genesis IDs and state roots are
+incompatible.
+
+The development [domain codec](../../src/node/ProtocolDomainCodec.cpp)
+encodes the monetary ledger as kind 325. Its genesis allocation bytes
+precede a counted sequence of events. Each event stores its type, block
+height and length-prefixed payload. The decoder replays signed transactions,
+reward evidence, deposit decisions and effective slashes in order and
+checks the exact encoding. The domain digest uses `STATE-DOMAIN/coin_lots`.
+The indexes of spendable and consumed lots are derived from those bytes.
 
 [Historical verification](../../src/node/RuntimeStateLoader.cpp) requires
 a pinned genesis and tip for an intact schema-4 history. It replays

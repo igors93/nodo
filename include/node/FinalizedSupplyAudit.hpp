@@ -1,6 +1,7 @@
 #ifndef NODO_NODE_FINALIZED_SUPPLY_AUDIT_HPP
 #define NODO_NODE_FINALIZED_SUPPLY_AUDIT_HPP
 
+#include "economics/BurnHistory.hpp"
 #include "economics/MonetaryPolicy.hpp"
 #include "economics/SupplyDelta.hpp"
 #include "node/FinalizedBlockArtifact.hpp"
@@ -53,6 +54,7 @@ public:
   static FinalizedSupplyAuditResult
   auditAndRebuildReport(const economics::MonetaryPolicy &policy,
                         const RuntimeSupplyState &supply,
+                        const economics::BurnHistory &burns,
                         economics::EpochMonetaryReport &report);
 
   static FinalizedSupplyAuditResult

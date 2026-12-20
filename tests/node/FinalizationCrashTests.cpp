@@ -1,3 +1,4 @@
+#include "../common/PendingTransactionFixture.hpp"
 #include "../common/ConsensusPhaseTestFixtures.hpp"
 #include "../common/TestFramework.hpp"
 
@@ -92,9 +93,7 @@ struct Fixture {
     test::admitConsensusTestTransfer(runtime, b, 1, start + 14);
     test::admitConsensusTestTransfer(runtime, c, 1, start + 15);
     for (const auto &tx : runtime.mempool().transactionsForBlock(3)) {
-      const auto stored = PersistentMempoolStore::persistTransaction(
-          dir, tx, tx.signatureBundle().signatures().front().publicKey(), start + 16);
-      require(stored.success(), "Mempool seed failed: " + stored.reason());
+      test::seedPendingFile(dir, tx, start + 16);
     }
   }
 };

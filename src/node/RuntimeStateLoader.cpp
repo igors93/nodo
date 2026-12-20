@@ -289,7 +289,7 @@ void buildHistoricalImages(const NodeRuntime& runtime, const NodeRuntimeManifest
     auto migrated = historical.execution;
     migrated.governance.activateTypedEncoding();
     migrated.staking.activateTypedEncoding();
-    image.protocolDomains = ProtocolDomainCodec::encodeState(migrated);
+    image.protocolDomains = ProtocolDomainCodec::encodeHistoricalProjection(migrated);
     for (const auto& [name, bytes] : source.protocolDomains) {
         if (name != "staking" && name != "governance" && bytes != image.protocolDomains.at(name)) {
             throw std::logic_error("Unrelated state domain changed during projection: " + name);
@@ -304,12 +304,12 @@ void buildHistoricalImages(const NodeRuntime& runtime, const NodeRuntimeManifest
     for (const auto& account : target.accounts) {
         if (!accounts.putAccount(account)) throw std::logic_error("Invalid projected account.");
     }
-    const auto typed = ProtocolDomainCodec::decodeState(target.protocolDomains);
+    const auto typed = ProtocolDomainCodec::decodeHistoricalProjection(target.protocolDomains);
     if (target.encode() != result.typedState || target.genesisConfigId != source.genesisConfigId ||
         target.blockHash != source.blockHash || target.height != source.height ||
         target.tipArtifactFileHash != artifactHash || target.accountRoot != source.accountRoot ||
         accounts.stateRoot() != source.accountRoot || target.stateRoot != result.typedRoot ||
-        ProtocolDomainCodec::encodeState(typed) != target.protocolDomains ||
+        ProtocolDomainCodec::encodeHistoricalProjection(typed) != target.protocolDomains ||
         core::StateRootCalculator::calculateProtocolStateRoot(accounts, target.protocolDomains) != result.typedRoot) {
         throw std::logic_error("Projected state failed canonical round trip.");
     }
@@ -796,7 +796,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
     }
 
     // Cryptographically authenticate persistedTip against genesis, block header,
-    // all 7 protocol domains, BLS quorum certificate, supply delta, state root,
+    // all protocol domains including coin lots, BLS certificate, supply delta, state root,
     // and deterministic next-validator-set projection.
     ProtocolReplayState baseState;
     try {
@@ -878,7 +878,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
         runtimeConfig, std::move(*chainOpt), std::move(*finalityOpt),
         std::move(*valSetOpt), std::move(*prunerOpt), std::move(*supplyOpt),
         baseState.accounts, baseState.execution.validators,
-        baseState.execution.penaltyLedger, baseState.execution.staking,
+        baseState.execution.penaltyLedger, baseState.execution.staking, baseState.execution.lots,
         baseState.execution.governance, baseState.execution.burns,
         baseState.execution.encoded, chainStore, cacheConfig);
 
@@ -960,7 +960,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
                             RuntimeSupplyState(prevState.execution.supply, targetHeight - 1),
                             prevState.accounts, prevState.execution.validators,
                             prevState.execution.penaltyLedger,
-                            prevState.execution.staking,
+                            prevState.execution.staking, prevState.execution.lots,
                             prevState.execution.governance,
                             prevState.execution.burns,
                             prevState.execution.encoded, nullptr, cacheConfig);
@@ -1187,9 +1187,8 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
     const PersistentMempoolLoadResult mempoolLoad =
         PersistentMempoolStore::loadIntoMempool(
             directoryConfig, runtime.mutableMempool(), cryptoContext.policy(),
-            crypto::SecurityContext::USER_TRANSACTION, tipAccountState,
-            static_cast<std::int64_t>(effectiveMinimumFeeRaw),
-            cryptoContext.userSignatureProvider(), &admissionContext);
+            crypto::SecurityContext::USER_TRANSACTION,
+            cryptoContext.userSignatureProvider(), admissionContext);
     if (!mempoolLoad.loaded()) {
         return RuntimeStateLoadResult::rejected(
             RuntimeStateLoadStatus::MEMPOOL_LOAD_FAILED, mempoolLoad.reason());
@@ -1571,10 +1570,8 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
             runtime.mutableMempool(),
             cryptoContext.policy(),
             crypto::SecurityContext::USER_TRANSACTION,
-            tipAccountState,
-            static_cast<std::int64_t>(effectiveMinimumFeeRaw),
             cryptoContext.userSignatureProvider(),
-            &admissionContext
+            admissionContext
         );
 
     if (!mempoolLoad.loaded()) {

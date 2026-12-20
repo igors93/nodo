@@ -12,6 +12,7 @@
 #include "node/ProtocolDomainCodec.hpp"
 #include "node/history/FullProtocolStateSnapshot.hpp"
 #include "node/history/HistoryStore.hpp"
+#include "serialization/CanonicalWriter.hpp"
 #include "serialization/ObjectCodec.hpp"
 #include "utils/Amount.hpp"
 
@@ -331,6 +332,47 @@ void testPoisonedSnapshotsAreRejected(const HistoryChainFixture &chain) {
                   "snapshot of another height");
 }
 
+// Recompute every unauthenticated field a peer controls. A digest and a
+// matching state root alone cannot validate an incomplete or stale ledger.
+void testRecommittedLotDomains(const HistoryChainFixture &chain) {
+  const auto honest = loadSnapshot(chain, 16);
+  const auto &state = honest.state();
+  const auto genesis = HistoryChainFixture::genesis();
+  const auto reject = [&](auto change, const std::string &label) {
+    auto domains = state.protocolDomains();
+    change(domains);
+    serialization::CanonicalWriter digest;
+    digest.writeUInt32(static_cast<std::uint32_t>(domains.size()));
+    for (const auto &[name, payload] : domains) {
+      digest.writeString(name);
+      digest.writeString(payload);
+    }
+    const auto root = core::StateRootCalculator::calculateProtocolStateRoot(
+        state.accountStateView(), domains);
+    require(root && *root != state.stateRoot(), label + " must change the state root");
+    const FastSyncSnapshot forged(
+        state.genesisConfigId(), state.chainId(), state.networkName(), state.blockHeight(),
+        state.blockHash(), *root, state.accountRoot(),
+        crypto::taggedHash("SNAPSHOT/DOMAINS", digest.byteString()), state.accounts(),
+        state.createdAt(), domains);
+    require(forged.isValid() && !forged.verifiesProtocolStateRoot(&genesis),
+            label + " passed ledger authentication");
+    const PersistentSnapshotSyncManifest manifest(
+        "peer", forged.blockHeight(), forged.blockHash(), *root, forged.digest(), forged.createdAt());
+    require(FastSyncSnapshotVerifier::verifyAgainstManifest(forged, genesis, manifest).status() ==
+                FastSyncSnapshotVerificationStatus::STATE_ROOT_MISMATCH,
+            label + " passed manifest verification");
+    const FullProtocolStateSnapshot full(forged, honest.consensusWindow(),
+                                         honest.epoch(), honest.archive());
+    mustThrow([&] { (void)full.toReplayState(); }, label + " was restored for replay");
+  };
+  reject([](auto &domains) { domains.erase("coin_lots"); }, "omitted lots");
+  reject([](auto &domains) { domains.at("coin_lots").pop_back(); }, "truncated lots");
+  reject([&](auto &domains) {
+    domains.at("coin_lots") = loadSnapshot(chain, 8).state().protocolDomains().at("coin_lots");
+  }, "lots from an earlier checkpoint");
+}
+
 void testLegacyFastSyncVerificationRecomputesStateRoot(
     const HistoryChainFixture &chain) {
   // Regression: verifyAgainstManifest used to accept any accounts whose own
@@ -385,6 +427,7 @@ int main() {
     testContinuationSnapshots(chain);
     testSettledScoreCoverage();
     testPoisonedSnapshotsAreRejected(chain);
+    testRecommittedLotDomains(chain);
     testLegacyFastSyncVerificationRecomputesStateRoot(chain);
     testSnapshotsAreDeterministic(chain);
     std::cout << "State snapshot tests passed.\n";

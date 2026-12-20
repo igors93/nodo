@@ -11,7 +11,6 @@
 #include "node/TransactionAdmissionPolicy.hpp"
 
 #include <string>
-#include <optional>
 
 namespace nodo::node {
 
@@ -67,46 +66,35 @@ private:
  */
 class TransactionAdmissionValidator {
 public:
-    static TransactionAdmissionResult validateRuntimeState(
+    // Diagnostics only. Neither check authorizes persistence or enqueueing.
+    static TransactionAdmissionResult checkQueueBalances(
         const core::Transaction& transaction,
         const core::AccountStateView& accountStateView,
         const mempool::Mempool& mempool
     );
-
-    static TransactionAdmissionResult validateLocalSubmission(
+    static TransactionAdmissionResult checkLocalSignature(
         const core::Transaction& transaction,
         const crypto::StoredKeyMetadata& signingKey,
         const config::NetworkParameters& networkParameters,
         const crypto::CryptoPolicy& policy,
         crypto::SecurityContext context,
-        const crypto::SignatureProvider& provider,
-        std::optional<std::uint64_t> effectiveMinimumFeeRawUnits = std::nullopt,
-        const TransactionAdmissionContext* admissionContext = nullptr
+        const crypto::SignatureProvider& provider
     );
 
     static TransactionAdmissionResult validateRuntimeSubmission(
         const core::Transaction& transaction,
         const crypto::StoredKeyMetadata& signingKey,
-        const config::NetworkParameters& networkParameters,
-        const core::AccountStateView& accountStateView,
-        const mempool::Mempool& mempool,
+        const TransactionAdmissionContext& admission,
         const crypto::CryptoPolicy& policy,
         crypto::SecurityContext context,
-        const crypto::SignatureProvider& provider,
-        std::optional<std::uint64_t> effectiveMinimumFeeRawUnits = std::nullopt,
-        const TransactionAdmissionContext* admissionContext = nullptr
+        const crypto::SignatureProvider& provider
     );
-
     static TransactionAdmissionResult validateNetworkSubmission(
         const core::Transaction& transaction,
-        const config::NetworkParameters& networkParameters,
-        const core::AccountStateView& accountStateView,
-        const mempool::Mempool& mempool,
+        const TransactionAdmissionContext& admission,
         const crypto::CryptoPolicy& policy,
         crypto::SecurityContext context,
-        const crypto::SignatureProvider& provider,
-        std::optional<std::uint64_t> effectiveMinimumFeeRawUnits = std::nullopt,
-        const TransactionAdmissionContext* admissionContext = nullptr
+        const crypto::SignatureProvider& provider
     );
 };
 

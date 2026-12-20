@@ -55,7 +55,6 @@ NodeRuntime startRuntime() {
     return result.runtime();
 }
 
-// All production tests use the 4-arg form (explicit supplyBefore).
 void testAcceptedResultReportsAccepted() {
     NodeRuntime runtime = startRuntime();
     const auto& genesisBlock = runtime.blockchain().blocks().front();
@@ -64,7 +63,7 @@ void testAcceptedResultReportsAccepted() {
         runtime.config().genesisConfig(),
         genesisBlock,
         Amount::fromRawUnits(0),
-        runtime.supplyState().latestSupply()
+        runtime.supplyState().latestSupply(), runtime.burnRecords()
     );
 
     assert(result.isAccepted());
@@ -80,7 +79,7 @@ void testNoOpCandidateWithZeroFeePassesGate() {
         runtime.config().genesisConfig(),
         genesisBlock,
         Amount::fromRawUnits(0),
-        runtime.supplyState().latestSupply()
+        runtime.supplyState().latestSupply(), runtime.burnRecords()
     );
 
     assert(result.isAccepted());
@@ -97,7 +96,7 @@ void testCannotInventAFeeBurnInGenesis() {
         runtime.config().genesisConfig(),
         genesisBlock,
         Amount::fromRawUnits(20),
-        runtime.supplyState().latestSupply()
+        runtime.supplyState().latestSupply(), runtime.burnRecords()
     );
 
     assert(!result.isAccepted());
@@ -112,7 +111,7 @@ void testResultSerializationIncludesStatus() {
         runtime.config().genesisConfig(),
         genesisBlock,
         Amount::fromRawUnits(0),
-        runtime.supplyState().latestSupply()
+        runtime.supplyState().latestSupply(), runtime.burnRecords()
     );
 
     const std::string s = result.serialize();
@@ -141,7 +140,7 @@ void testValidateFirstBlockCandidateRejectsNonHeightOne() {
     const auto result = RuntimeMonetaryValidation::validateFirstBlockCandidate(
         runtime.config().genesisConfig(),
         genesisBlock,
-        Amount::fromRawUnits(0)
+        Amount::fromRawUnits(0), runtime.burnRecords()
     );
 
     assert(!result.isAccepted());
@@ -149,8 +148,7 @@ void testValidateFirstBlockCandidateRejectsNonHeightOne() {
     assert(!result.reason().empty());
 }
 
-// The 4-arg form requires explicit supplyBefore.
-void testFourArgFormRequiresExplicitSupplyBefore() {
+void testCandidateRequiresExplicitSupplyBefore() {
     NodeRuntime runtime = startRuntime();
     const auto& genesisBlock = runtime.blockchain().blocks().front();
     const Amount explicitSupply = runtime.supplyState().latestSupply();
@@ -159,7 +157,7 @@ void testFourArgFormRequiresExplicitSupplyBefore() {
         runtime.config().genesisConfig(),
         genesisBlock,
         Amount::fromRawUnits(0),
-        explicitSupply
+        explicitSupply, runtime.burnRecords()
     );
 
     assert(result.isAccepted());
@@ -175,6 +173,6 @@ int main() {
     testResultSerializationIncludesStatus();
     testStatusToString();
     testValidateFirstBlockCandidateRejectsNonHeightOne();
-    testFourArgFormRequiresExplicitSupplyBefore();
+    testCandidateRequiresExplicitSupplyBefore();
     return 0;
 }

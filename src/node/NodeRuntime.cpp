@@ -1,4 +1,5 @@
 #include "node/NodeRuntime.hpp"
+#include "core/StateRootCalculator.hpp"
 #include "node/StakeBacking.hpp"
 #include "core/BlockCapacity.hpp"
 
@@ -317,6 +318,9 @@ NodeRuntime::NodeRuntime(NodeRuntimeConfig config, core::Blockchain blockchain,
   if (m_config.genesisConfig().isValid() && !m_blockchain.empty() &&
       m_validatorRegistry.isValid()) {
     m_stakingRegistry = StakeBacking::initial(m_config.genesisConfig(), m_validatorRegistry);
+    if (!m_config.genesisConfig().networkParameters().isHistoricalReplay()) {
+      m_lots = MonetaryLots::genesis(m_config.genesisConfig());
+    }
     initializeConsensusRound(m_consensusRoundManager, m_config.genesisConfig(),
                              m_blockchain, m_validatorRegistry);
     m_validatorSetHistory.recordSet(1, m_validatorRegistry);
@@ -411,6 +415,10 @@ StakingRegistry &NodeRuntime::mutableStakingRegistry() {
   return m_stakingRegistry;
 }
 
+const MonetaryLots &NodeRuntime::monetaryLots() const { return m_lots; }
+
+MonetaryLots &NodeRuntime::mutableMonetaryLots() { return m_lots; }
+
 const economics::BurnHistory &NodeRuntime::burnRecords() const {
   return m_burns;
 }
@@ -485,6 +493,7 @@ NodeRuntime NodeRuntime::openAuthenticatedFromStore(
     core::ValidatorRegistry validatorRegistry,
     consensus::ValidatorPenaltyLedger penaltyLedger,
     StakingRegistry stakingRegistry,
+    MonetaryLots lots,
     GovernanceExecutor governanceExecutor,
     economics::BurnHistory burns,
     std::shared_ptr<const EncodedProtocolState> encodedState,
@@ -501,6 +510,7 @@ NodeRuntime NodeRuntime::openAuthenticatedFromStore(
   runtime.m_validatorRegistry = std::move(validatorRegistry);
   runtime.m_validatorPenaltyLedger = std::move(penaltyLedger);
   runtime.m_stakingRegistry = std::move(stakingRegistry);
+  runtime.m_lots = std::move(lots);
   runtime.m_governanceExecutor = std::move(governanceExecutor);
   runtime.m_burns = std::move(burns);
   runtime.m_encodedState = std::move(encodedState);
@@ -513,6 +523,22 @@ NodeRuntime NodeRuntime::openAuthenticatedFromStore(
                                       : runtime.m_blockchain.tipHeight();
   runtime.m_accountStateCache = std::move(tipAccountState);
   runtime.m_accountStateCacheHeight = tipHeight;
+
+  // Callers supply independently reconstructed tables. Bind the supplied
+  // accounts, lots and economic domains to the same confirmed chain tip
+  // before exposing a signing runtime or a read view.
+  if (runtime.m_blockchain.empty() || runtime.m_config.genesisConfig().networkParameters().isHistoricalReplay())
+    throw std::invalid_argument("A live persisted runtime requires a current authenticated tip.");
+  auto state = ProtocolStateTransition::replayStateFromRuntime(runtime, 0);
+  const auto &genesis = runtime.m_config.genesisConfig();
+  StakeBacking::verify(state.accounts, state.execution, tipHeight, &genesis);
+  const auto root = core::StateRootCalculator::calculateProtocolStateRoot(
+      state.accounts, encodeChangedDomains(state.execution));
+  const auto expected = tipHeight ? runtime.m_blockchain.tipStateRoot()
+                                  : ProtocolStateTransition::initialReplayState(genesis).stateRoot;
+  if (!root || root != expected)
+    throw std::invalid_argument("Persisted runtime domains disagree with the authenticated tip.");
+  runtime.m_encodedState = std::move(state.execution.encoded);
 
   if (!runtime.m_blockchain.empty() &&
       runtime.m_validatorSetHistory.hasSet(runtime.m_blockchain.nextHeight())) {
@@ -690,6 +716,7 @@ bool NodeRuntime::isValid() const {
   return isRunning() && m_config.isValid() && !m_blockchain.empty() &&
          (!checkpoint || checkpoint->genesisConfigId() ==
                              m_config.genesisConfig().deterministicId()) &&
+         (m_lots.initialized() != m_config.genesisConfig().networkParameters().isHistoricalReplay()) &&
          m_blockchain.isTipValid() && m_validatorRegistry.isValid() &&
          m_validatorPenaltyLedger.isConsistent() &&
          m_validatorSetHistory.isLatestChangeValid(

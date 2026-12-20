@@ -2,57 +2,101 @@
 
 ## Current runtime
 
-The live node updates account balances and nonces. It records ordered
-ledger entries and commits the account view with the
-[protocol domains](../protocol/transactions-and-state.md#state-transition).
-A record's inclusion in a block proves the bytes included at that position.
-It cannot by itself prove that a particular unspent lot backs a balance.
+The `nodo/0.17` development profile commits a mandatory `coin_lots`
+domain alongside accounts and the other [execution domains](../protocol/transactions-and-state.md#state-transition).
+[MonetaryLots](../../src/node/MonetaryLots.cpp) starts from the genesis
+allocation and records signed user transactions, epoch reward evidence,
+deposit decisions and effective slashes. Replaying these events reconstructs
+each owner's spendable lots, consumed IDs, balances, nonces and obligations.
+A balance by itself cannot authorize a debit.
 
 ## Locked stake at genesis
 
-In the development [genesis ceremony](../operations/networks-and-data-directory.md#testnet-candidate-genesis-ceremony)
-each validator receives one separately issued, locked lot. The amount
-declared for the validator must equal the lot amount. The lot commits its
-owner and the validator address derived from the BLS key. The validator
-set starts with one unit of weight per locked raw unit. A duplicate ID,
-mismatched field, absent lot or allocation below the minimum invalidates
-the entire genesis.
+The [genesis ceremony](../operations/networks-and-data-directory.md#testnet-candidate-genesis-ceremony)
+assigns a distinct locked lot to each validator. Its ID binds the owner,
+original validator and amount. A duplicate ID, missing allocation, owner
+mismatch or stake below the minimum invalidates genesis. Each positive
+liquid allocation gets a separate ID derived from the genesis ID and
+account. The treasury allocation is reserved for approved spending.
 
-Initial supply includes each locked lot once in addition to the liquid
-allocations. For example, an owner with a liquid allocation of 2,000,000
-units and two stakes of 1,000,000 units contributes 4,000,000 units to
-initial supply. Only 2,000,000 are available for liquid transfers.
-[Staking records](../spec/adr-0016-runtime-binary-profile.md#locked-genesis-allocations)
-track the remaining locked amount separately from withdrawals and penalties.
+For example, an owner with 2,000,000 liquid units and two stakes of
+1,000,000 units contributes 4,000,000 to initial supply. Only 2,000,000
+are available for transfers. Each stake backs its own validator.
 
 ## Coin lot lifecycle
 
-The repository also contains a separate lot registry, ownership checks
-and transfer planning. In
-[StateTransitionPreview](../../src/core/StateTransitionPreview.cpp)
-a caller can supply a working coin-lot registry. The preview can then
-check transfer inputs and include the registry digest under `coin_lots`.
-[Preview tests](../../tests/core/StateTransitionPreviewTests.cpp) explicitly
-enable this mode.
+A transfer may name up to 128 strictly increasing, nonzero lot IDs in
+its signed payload. Every named input must exist, belong to the sender
+and remain unspent. The entire list is consumed. If it falls short, the
+transfer fails even when other lots would cover the difference.
 
-[ProtocolStateTransition](../../src/node/ProtocolStateTransition.cpp)
-does not enable that mode for normal execution. The domain list in
-[ProtocolDomainCodec](../../src/node/ProtocolDomainCodec.cpp) omits a
-mandatory ledger for liquid transfer lots. Stake commitments alone cannot
-establish per-lot conservation across all account movements.
+For a debit without named inputs the runtime takes the sender's largest
+lots first, breaking ties by ascending ID. Selection stops when the debit
+is covered or the [eight-input limit](../../include/core/TransactionTypePolicy.hpp)
+is reached. Insufficient funds within this limit reject the operation.
+Replay uses the same rule. The meter reserves the declared input count
+or the full automatic window, plus two output slots. This keeps the charge
+reproducible from the signed transaction even when change is zero.
+For example, paying 70 units plus a fee of 5
+from lots of 60 and 40 consumes both inputs and creates 25 in change.
 
-## Validation goals
+| Movement | Development accounting |
+| --- | --- |
+| Transfer | Output 0 pays the recipient. Output 1 returns positive change. Consumed IDs retain the spending transaction ID. |
+| Fee or voluntary burn | The signed debit funds the fee. Settlement burns the full fee total once. A voluntary burn has its own record. |
+| Stake and withdrawal | Registration, deposit and top-up each reserve the transaction ID for one stake. Unlocking leaves principal locked. Withdrawal returns released principal with any change. |
+| Proposal | A positive deposit is reserved at output 0. Approval refunds the original owner at output 2. Rejection burns the deposit. |
+| Treasury payment | Execution draws once from the reserved allocation and creates output 0 for the approved recipient. It must match the proposal, amount and execution height. |
+| Epoch reward | The ledger derives the distribution from the parent supply and canonical epoch records. Each credit uses its deterministic reward ID. |
+| Slash | The ledger subtracts the actual principal burned and checks it against stake movements and burn history. |
 
-[Protocol V1](../spec/protocol-v1.md) requires traceable creation,
-ownership, spending, locking, release and retirement of lots. A live lot
-must count once toward supply. A locked lot cannot back two validators.
-A unified ledger must also trace liquid genesis allocations, transfer
-inputs, change, fee burns, issuance, governance deposits and treasury
-flows. See [roadmap 3.18 and 6.7](../roadmap.md).
+The development [proposal builder](../../src/core/TransactionBuilder.cpp)
+signs a deposit of one raw unit in addition to the fee. A signed proposal
+can commit a larger amount. V1 uses the minimum from its own historical
+parameters.
+
+Transaction output IDs use `H("LOT", transaction_id || u32(index))`.
+A spent or reserved ID cannot fund a new output. A rejected transition
+discards its tentative account and domain changes.
 
 ## Audit rule
 
-Reconcile live lots with account, stake and treasury balances and compare
-their total with genesis plus minting less burns. This is a production
-acceptance criterion. Current account and supply reports alone do not
-certify it.
+[Execution](../../src/node/ProtocolTransactionDomainExecutor.cpp)
+compares the derived account root and balance sum after each transaction.
+During execution, collected fees remain a separate pending amount until
+the fee burn. At a finalized height both sides must satisfy
+
+```text
+genesis supply + issued rewards - all burns
+    = ordinary liquid balances + remaining treasury
+    + active stake + pending activation + unbonding stake
+    + undecided proposal deposits
+```
+
+The treasury appears once in the account sum. Each stake's original
+principal equals locked plus withdrawn plus slashed principal. A matching
+aggregate cannot excuse an incorrect owner, nonce or proposal payment.
+[Pipeline tests](../../tests/node/MonetaryLotsPipelineTests.cpp) exercise
+these checks through voting, finalization, peer import, reload and
+[checkpoint installation](../development/sync-pruning-snapshots.md#bootstrap-from-a-checkpoint).
+
+## Profile boundaries
+
+The `nodo/0.13` historical reader preserves its original seven domains
+and fee policy. Its typed projection cannot supply missing lot history.
+Older development histories require their matching binaries. See
+[storage compatibility](../architecture/storage-and-reload.md#storage-schema).
+
+[Protocol V1](../spec/state-transitions-v1.md) uses its own authenticated
+lot leaves, explicit inputs, scheduled treasury issuance and permanent
+spent or burned rows. The [V1 audit](../../src/consensus/V1ExecutionState.cpp)
+checks balances, stake assignments, deposits and treasury payments against
+those leaves. Execution also checks the original allocations and issuance
+against the pinned genesis. These codecs and policies are separate from
+the development event log.
+
+[Roadmap 3.19](../roadmap.md) covers the growing cost of retaining and
+committing the event history. Item 6.3 covers historical liability and jail
+expiry, 6.10 covers independent checks of effective slashes against every
+receipt and lot, and 7.7 covers treasury destination policy and end-to-end
+spending tests.

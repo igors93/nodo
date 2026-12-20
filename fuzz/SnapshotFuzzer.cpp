@@ -25,7 +25,7 @@ void checkDomain(const char *decoder, const std::string &text) {
 }
 
 void checkDomains(const fuzz::Selected &outer) {
-  const auto input = fuzz::select(outer.data, outer.size, 6);
+  const auto input = fuzz::select(outer.data, outer.size, 7);
   if (!input.has_value()) {
     return;
   }
@@ -48,9 +48,12 @@ void checkDomains(const fuzz::Selected &outer) {
     checkDomain<node::ValidatorsDomainCodec>("ValidatorsDomainCodec::decode",
                                              text);
     break;
-  default:
+  case 5:
     checkDomain<node::SlashingDomainCodec>("SlashingDomainCodec::decode",
                                            text);
+    break;
+  default:
+    checkDomain<node::CoinLotsDomainCodec>("CoinLotsDomainCodec::decode", text);
     break;
   }
 }

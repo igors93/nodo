@@ -8,7 +8,7 @@
 #include "node/ProtocolStateTransition.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
 
-#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -24,22 +24,6 @@ using utils::Amount;
 constexpr std::int64_t genesisTime = 1'900'000'000;
 constexpr std::uint64_t userLimit = 3'750'000;
 static_assert(userLimit == 3 * core::BlockCapacity::limits.maxBlockUnits / 4);
-
-// The development account profile charges declared inputs and creates no
-// CoinLot outputs. Use disjoint, canonically ordered IDs in each transfer.
-core::Transaction transfer(const crypto::Signer &sender, std::size_t nonce,
-                           std::size_t inputCount, std::size_t labelBytes) {
-  std::vector<crypto::Hash256> inputs;
-  for (std::size_t i = 0; i < inputCount; ++i) {
-    inputs.push_back(crypto::sha256(std::to_string(nonce) + "/" + std::to_string(i)));
-  }
-  std::sort(inputs.begin(), inputs.end());
-  core::Transaction tx(core::TransactionType::TRANSFER, sender.address(),
-                       std::string(labelBytes, 'x'), Amount::fromRawUnits(1'000),
-                       Amount::fromRawUnits(30'000), nonce, genesisTime + 1, std::move(inputs));
-  tx.withChainId("nodo-localnet-1");
-  return sender.signTransaction(std::move(tx));
-}
 
 void testTransactionBoundaries() {
   using Capacity = core::BlockCapacity;
@@ -66,40 +50,70 @@ void testTransactionBoundaries() {
 
 void testUnits(std::uint64_t target) {
   const auto validator = crypto::KeyPair::createDeterministicBls12381KeyPair("units-validator");
-  const auto user = test::consensusTestUserKey("units-user");
+  const std::array users{test::consensusTestUserKey("units-user-a"),
+                         test::consensusTestUserKey("units-user-b"),
+                         test::consensusTestUserKey("units-user-c"),
+                         test::consensusTestUserKey("units-user-d")};
+  std::vector<config::GenesisAccountConfig> allocations;
+  for (const auto &user : users) allocations.push_back(test::fundedConsensusTestAccount(user));
+  // With 1,000 transfers the 200-byte receipt label limit would bind
+  // before the work limit. Leave headroom for 1,020 real spends.
+  const config::NetworkParameters network(config::NetworkParameterValues{
+      .chainId = "nodo-localnet-1", .networkName = "localnet",
+      .protocolVersion = config::kProtocolVersion, .epochDurationSeconds = 60,
+      .minimumValidatorCount = 1, .quorumThresholdNumerator = 2,
+      .quorumThresholdDenominator = 3, .maxTransactionsPerBlock = 1024,
+      .maxPeerCount = 128});
   const config::GenesisConfig genesis(
-      config::NetworkParameters::developmentLocal(), genesisTime,
+      network, genesisTime,
       {config::BootstrapValidatorConfig::funded(validator, 1, 1'000'000, "units")},
-      {test::fundedConsensusTestAccount(user)}, "units");
+      std::move(allocations), "units");
   const p2p::PeerInfo peer("units-peer", "127.0.0.1:19708", config::kProtocolVersion, 0, genesisTime);
   const auto started = NodeRuntimeFactory::startFromGenesis({genesis, peer, 16});
   require(started.started(), started.reason());
   auto runtime = started.runtime();
   const crypto::Ed25519SignatureProvider ed;
-  const crypto::Signer sender(user, ed);
   const auto policy = crypto::CryptoPolicy::developmentPolicy();
   constexpr auto security = crypto::SecurityContext::USER_TRANSACTION;
 
-  // Independent byte and work calculation. With a one-byte label the
-  // transaction and receipt use 218 and 161 bytes. Each additional label
-  // byte appears in both. One extra plain transfer selects odd totals.
-  constexpr std::size_t full = 168;
-  constexpr std::size_t inputs = 128;
-  constexpr auto transferWork = 1024 + 64 + 256; // signature, one effect, transfer surcharge
-  constexpr auto base = 218 + 161 + transferWork;
-  const std::size_t count = full + target % 2;
-  const auto extra = (target - count * base - full * inputs * (32 + 128)) / 2;
+  // All spends select real lots, reserving eight inputs and two outputs.
+  // Each label byte appears twice (transaction and receipt). For odd
+  // totals a burn adds the two domains "burns" and "supply" (19 bytes).
+  constexpr std::size_t perSender = 255;
+  constexpr auto count = perSender * users.size();
+  constexpr auto commonWork = 1024 + 8 * 128 + 2 * 256;
+  constexpr auto transferWork = commonWork + 2 * 64 + 256;
+  constexpr auto burnWork = commonWork + 4 * 64 + 128;
+  constexpr auto receiptBase = 160 + 4 + 9; // includes the coin_lots domain
+  constexpr auto transferBase = 218 + receiptBase + 1 + transferWork;
+  constexpr auto burnUnits = 226 + receiptBase + 9 + 19 + burnWork;
+  static_assert(transferBase == 3336 && burnUnits % 2 == 1);
+  const auto burns = target % 2;
+  const auto transfers = count - burns;
+  const auto extra = (target - transfers * transferBase - burns * burnUnits) / 2;
   std::uint64_t measured = 0, lastUnits = 0;
   std::vector<core::LedgerRecord> records;
   for (std::size_t i = 0; i < count; ++i) {
-    const auto label = 1 + extra / count + (i < extra % count);
-    const auto tx = transfer(sender, i + 1, i < full ? inputs : 0, label);
+    // Non-overlapping fee rates preserve this order across the four
+    // funded senders while keeping each below the pending nonce quota.
+    const auto owner = i / perSender;
+    const crypto::Signer sender(users[owner], ed);
+    const bool burn = i < burns;
+    const auto label = 1 + extra / transfers + (i < burns + extra % transfers);
+    require(label <= 200, "Receipt label exceeded its independent limit");
+    core::Transaction unsignedTx(burn ? core::TransactionType::BURN : core::TransactionType::TRANSFER,
+                                 sender.address(), burn ? "nodo_burn" : std::string(label, 'x'),
+                                 Amount{1'000}, Amount{60'000 - 10'000 * owner},
+                                 i % perSender + 1, genesisTime + 1);
+    unsignedTx.withChainId(genesis.networkParameters().chainId());
+    const auto tx = sender.signTransaction(std::move(unsignedTx));
     const auto accepted = runtime.mutableMempool().admitTransaction(
         tx, policy, security, genesisTime + 2);
     require(accepted.accepted(), accepted.reason());
     records.push_back(core::LedgerRecord::fromTransaction(tx, policy, security, genesisTime + 5));
-    lastUnits = tx.encode().size() + 160 + label + transferWork +
-                128 * tx.inputCoinLotIds().size();
+    lastUnits = burn ? burnUnits : transferBase + 2 * (label - 1);
+    require(core::BlockCapacity::estimate(tx) == lastUnits,
+            "Automatic lot selection estimate differs from the independent work calculation");
     measured += lastUnits;
   }
   require(measured == target, "Input sizes differ from the intended work boundary");
@@ -113,13 +127,14 @@ void testUnits(std::uint64_t target) {
           "Execution disagreed at " + std::to_string(target) + " units: " + execution.reason());
   require(overflow || execution.receipts().size() == count, "Incomplete transfer receipts");
   for (const auto &receipt : execution.receipts()) {
-    require(receipt.encode().size() == 160 + receipt.toAddress().size(),
-            "Transfer receipt framing changed");
+    const auto domains = receipt.transactionType() == core::TransactionType::BURN ? 19 : 0;
+    require(receipt.encode().size() == receiptBase + receipt.toAddress().size() + domains,
+            "Monetary receipt framing changed");
   }
 
   const crypto::Bls12381SignatureProvider bls;
   const auto result = RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
-      runtime, {count, full, 1, genesisTime + 5}, crypto::Signer(validator, bls));
+      runtime, {count, count - 1, 1, genesisTime + 5}, crypto::Signer(validator, bls));
   const auto selected = count - (overflow ? 1 : 0);
   require(result.finalized() && result.block().records().size() == selected &&
               runtime.mempool().size() == count - selected &&
@@ -145,9 +160,13 @@ void testUnits(std::uint64_t target) {
   }
   const auto replay = ProtocolStateTransition::replayToTip(genesis, runtime.blockchain(), 0);
   require(replay.stateRoot == result.postStateRoot() &&
-              replay.receiptsRoot == result.block().receiptsRoot() &&
-              replay.accounts.accountOrDefault(sender.address()).nonce() == selected,
+              replay.receiptsRoot == result.block().receiptsRoot(),
           "Replay disagreed with the committed prefix");
+  for (std::size_t i = 0; i < users.size(); ++i) {
+    const auto expected = perSender - (overflow && i + 1 == users.size());
+    require(replay.accounts.accountOrDefault(users[i].address().value()).nonce() == expected,
+            "Replay disagreed with the sender's committed prefix");
+  }
 }
 } // namespace
 

@@ -95,7 +95,7 @@ core::AccountStateView RuntimeAccountStateBuilder::accountStateViewFromSnapshot(
     }
 
     // Account-only snapshots do not carry non-account protocol domains
-    // (governance, staking, validators, supply, slashing, burns). When no
+    // (coin lots, governance, staking, validators, supply, slashing, burns). When no
     // authenticated persisted tip state exists in a backing store, rebuild
     // through the unified protocol transition path.
     return accountStateViewAtTip(

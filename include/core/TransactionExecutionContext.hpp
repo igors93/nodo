@@ -2,7 +2,6 @@
 #define NODO_CORE_TRANSACTION_EXECUTION_CONTEXT_HPP
 
 #include "core/AccountStateView.hpp"
-#include "core/CoinLotRegistry.hpp"
 #include "core/LedgerRecord.hpp"
 #include "core/StateDomains.hpp"
 #include "core/Transaction.hpp"
@@ -92,6 +91,14 @@ public:
                 const std::vector<LedgerRecord> &protocolRecords,
                 std::uint64_t blockHeight, std::int64_t blockTimestamp) = 0;
 
+  // Only a funded runtime executor can commit the canonical lot domain.
+  // Structural tools and historical replay cannot supply this authority.
+  virtual bool isHistoricalReplay() const { return false; }
+  virtual bool hasMonetaryLedger() const { return false; }
+  virtual TransactionDomainExecutionResult applyTransfer(
+      const Transaction &, const AccountStateView &accounts, std::uint64_t) {
+    return TransactionDomainExecutionResult::accepted(accounts, domains());
+  }
   virtual StateDomains domains() const = 0;
 
   // A preview keeps all domain mutations private until the caller accepts
@@ -105,7 +112,7 @@ public:
       AccountStateView accounts, std::uint64_t blockHeight,
       std::int64_t blockTimestamp, bool enforceAccountState,
       bool allowMissingAccounts, bool requireDomainExecutor,
-      std::string feeRecipientAddress, CoinLotRegistry *coinLots,
+      std::string feeRecipientAddress,
       TransactionDomainExecutor *domainExecutor);
 
   const AccountStateView &accounts() const;
@@ -115,7 +122,6 @@ public:
   bool allowMissingAccounts() const;
   bool requireDomainExecutor() const;
   const std::string &feeRecipientAddress() const;
-  CoinLotRegistry *coinLots() const;
   TransactionDomainExecutor *domainExecutor() const;
 
 private:
@@ -126,7 +132,6 @@ private:
   bool m_allowMissingAccounts;
   bool m_requireDomainExecutor;
   std::string m_feeRecipientAddress;
-  CoinLotRegistry *m_coinLots;
   TransactionDomainExecutor *m_domainExecutor;
 };
 

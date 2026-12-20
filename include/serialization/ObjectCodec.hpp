@@ -114,6 +114,7 @@ enum class ObjectKind : std::uint16_t {
   TYPED_STAKING_STATE = 322,
   BACKED_STAKING_STATE = 323,
   CONTINUATION_SNAPSHOT = 324,
+  MONETARY_LOTS = 325,
 };
 
 // A writer that already holds the object prefix.

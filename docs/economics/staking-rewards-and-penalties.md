@@ -17,7 +17,10 @@ owner's spendable balance.
 
 Registrations, deposits and top-ups debit liquid funds. Each creates a
 lot identified by its signed transaction ID. A partial unlock moves
-principal into unbonding. A withdrawal credits only the released amount.
+principal into unbonding. Withdrawal releases principal to the owner.
+The [monetary ledger](coin-lots.md) matches the funding and withdrawal
+orders to the stake lifecycle and combines any fee change with the
+released principal in a single liquid output.
 [Lot reconstruction](../../src/node/StakingRegistryLots.cpp) replays the
 ordered events and compares every field with the committed lot table,
 including spent lots. Rotation changes the current key while preserving
@@ -42,8 +45,8 @@ actions with direct execution and reject cross-profile input.
 
 ## Weight projection
 
-[StakeBacking](../../src/node/StakeBacking.cpp) reconciles liquid accounts
-and locked principal with supply, then verifies each economic weight
+[StakeBacking](../../src/node/StakeBacking.cpp) reconciles liquid accounts,
+locked principal and open proposal deposits with supply. It verifies each economic weight
 against the active principal of the corresponding validator. Pending
 activation confers no voting power. Two validators of one owner have
 separate collateral. A predecessor and successor key cannot share votes
@@ -78,7 +81,9 @@ integers `k`. The first settlement is at 43,201. It uses finalized blocks,
 historical sets and finalization records. Candidate and finalized reward
 records are compared against reconstructed participation. Settlement
 applies liquid rewards to validator accounts under the development
-[monetary policy](monetary-policy.md).
+[monetary policy](monetary-policy.md). The monetary ledger recomputes
+the distribution from the epoch records and parent supply, credits one
+lot per reward ID and checks the resulting account root.
 
 ## Validator score
 
@@ -105,5 +110,7 @@ proposal alone is insufficient for either evidence type.
 The development double-vote predicate can misclassify honest votes from
 different steps. Previously recorded decisions can also restore a jail
 after release. The runtime reconciles stake debits and burns by height
-and validator. Independent auditing of all monetary flows, evidence
-backlog and delayed detection remain open. See roadmap 4.9, 4.14, 6.3 and 6.10.
+and validator. [Roadmap 6.3](../roadmap.md) separates retained liability
+from active jail status. Item 6.10 extends independent verification of
+each effective burn to every affected lot and receipt. Evidence backlog
+and delayed detection remain open under 4.9 and 4.14.

@@ -87,7 +87,7 @@ utils::Amount liquidAndLocked(node::NodeRuntime &runtime) {
     (void)id;
     total = total + lot.lockedAmount();
   }
-  return total;
+  return total + runtime.monetaryLots().deposits();
 }
 
 struct TestGossipMesh {
@@ -239,6 +239,7 @@ void testGovernanceProposalIsCommittedWithoutPrematureExecution() {
               result.postStateRoot(),
           "Governance state must be included in the signed post-state root.");
   require(
+      proposal.amount().isPositive() && runtime.monetaryLots().deposits() == proposal.amount() &&
       liquidAndLocked(runtime) == runtime.supplyState().latestSupply(),
       "Governance transaction fees must preserve account/supply conservation.");
 

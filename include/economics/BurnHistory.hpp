@@ -8,6 +8,7 @@
 #include <initializer_list>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace nodo::economics {
@@ -28,6 +29,10 @@ public:
   bool empty() const { return m_encodedById.empty(); }
   std::vector<BurnRecord> records() const;
   std::optional<BurnRecord> find(const crypto::Hash256 &id) const;
+  // Derived on insertion and rebuilt from canonical bytes on reload. The
+  // height range keeps the same burn ID order as the committed domain.
+  std::vector<BurnRecord> depositBurnsAt(std::uint64_t height) const;
+  bool matchesAt(std::uint64_t height, const std::vector<BurnRecord> &records) const;
   std::size_t slashCount() const { return m_slashCount; }
   // The canonical "burns" state domain.
   std::string encode() const;
@@ -41,6 +46,7 @@ private:
   // Values include the canonical u32 record length. A changed domain still
   // needs contiguous bytes for the current protocol, but only one buffer.
   utils::PersistentMap<crypto::Hash256, std::string> m_encodedById;
+  utils::PersistentMap<std::pair<std::uint64_t, crypto::Hash256>, BurnType> m_byHeight;
   std::size_t m_framedSize = 0;
   std::size_t m_slashCount = 0;
 };

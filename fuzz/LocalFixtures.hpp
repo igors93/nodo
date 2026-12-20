@@ -2,6 +2,12 @@
 #define NODO_FUZZ_LOCAL_FIXTURES_HPP
 
 #include "config/ProtocolVersion.hpp"
+#include "config/GenesisRegistry.hpp"
+#include "core/TransactionBuilder.hpp"
+#include "crypto/Ed25519SignatureProvider.hpp"
+#include "crypto/Signer.hpp"
+#include "node/NodeRuntime.hpp"
+#include "node/TransactionAdmissionPolicy.hpp"
 #include "crypto/Hash256.hpp"
 #include "economics/MonetaryPolicy.hpp"
 #include "node/NodeDataDirectory.hpp"
@@ -25,14 +31,11 @@ inline economics::MonetaryPolicy reportPolicy() {
 
 // Only file contents come from the corpus. The file-only APIs operate under
 // an exclusively created test root with a valid, constant schema and manifest.
-// No user paths, real node directory, password or signer are involved.
+// No user paths or credentials are involved. Only the public localnet fixture is funded.
 class LocalFiles {
 public:
-  LocalFiles() : directory(createRoot()) {
-    const auto hash = crypto::sha256("fuzz-local");
-    const node::NodeRuntimeManifest manifest(
-        "nodo-localnet-1", "nodo-localnet", config::kProtocolVersion, hash, 0,
-        hash, hash, 1, 0, 1900000000, 1900000000);
+  LocalFiles() : directory(createRoot()), runtime(startRuntime()), pending(pendingTransfer()) {
+    const auto manifest = node::NodeRuntimeManifest::fromRuntime(runtime, 1900000000, 1900000000);
     storage::StorageSchemaVersion::writeCurrentNodeDataDirectoryVersionFile(
         directory.rootPath());
     replace(directory.manifestPath(), manifest.toFileContents());
@@ -61,8 +64,27 @@ public:
   }
 
   const node::NodeDataDirectoryConfig directory;
+  const node::NodeRuntime runtime;
+  const core::Transaction pending;
 
 private:
+  static node::NodeRuntime startRuntime() {
+    const auto genesis = config::GenesisRegistry::get("localnet").genesis();
+    const p2p::PeerInfo peer("fuzz", "127.0.0.1:9911", config::kProtocolVersion, 0, 1900000000);
+    const auto start = node::NodeRuntimeFactory::startFromGenesis({genesis, peer, 16});
+    if (!start.started()) throw std::runtime_error(start.reason());
+    return start.runtime();
+  }
+
+  static core::Transaction pendingTransfer() {
+    const auto user = crypto::KeyPair::createDeterministicEd25519KeyPair(
+        config::GenesisRegistry::localnetUserKeySeed());
+    const crypto::Ed25519SignatureProvider provider;
+    return core::TransactionBuilder::buildSignedTransfer(
+        {"fuzz-recipient", utils::Amount(1000), utils::Amount(10000), 1, 1900000001},
+        crypto::Signer(user, provider), "nodo-localnet-1");
+  }
+
   static std::filesystem::path createRoot() {
     std::random_device random;
     const auto path = std::filesystem::temp_directory_path() /

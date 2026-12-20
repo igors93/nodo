@@ -656,26 +656,28 @@ void testArchiveV2NonMalleabilityAndV1Rejection() {
 }
 
 void testProtocolVersionAndV1NormativeIsolation() {
-  require(std::string(config::kProtocolVersion) == "nodo/0.16",
-          "Protocol version must advance to nodo/0.16 for item 3.16.");
+  require(std::string(config::kProtocolVersion) == "nodo/0.17",
+          "Protocol version must advance to nodo/0.17 for mandatory monetary lots.");
 
-  // Data directory compatibility must reject nodo/0.12 manifest against nodo/0.16 genesis.
+  // Even a schema-5 history with funded stake lacks the monetary domain.
+  // Keep the current genesis ID so only the protocol label differs.
   const auto genesisLookup = config::GenesisRegistry::get("localnet");
   require(genesisLookup.found(), "Localnet genesis must exist.");
-  const node::NodeRuntimeManifest legacyManifest(
-      genesisLookup.genesis().networkParameters().chainId(),
-      genesisLookup.genesis().networkParameters().networkName(),
-      "nodo/0.12",
-      genesisLookup.genesis().deterministicId(),
-      0,
-      nodo::test::testHash("legacy-genesis-block"),
-      nodo::test::testHash("legacy-genesis-state"),
-      genesisLookup.genesis().bootstrapValidators().size(),
-      0, kBaseTime, kBaseTime);
-  const auto compat = node::RuntimeStartupService::validateDataDirectoryCompatibility(
-      legacyManifest, genesisLookup.genesis());
-  require(!compat.valid(),
-          "nodo/0.16 node must reject a legacy nodo/0.12 data directory manifest.");
+  for (const auto protocol : {"nodo/0.12", "nodo/0.16"}) {
+    const node::NodeRuntimeManifest legacyManifest(
+        genesisLookup.genesis().networkParameters().chainId(),
+        genesisLookup.genesis().networkParameters().networkName(),
+        protocol,
+        genesisLookup.genesis().deterministicId(),
+        0,
+        nodo::test::testHash("legacy-genesis-block"),
+        nodo::test::testHash("legacy-genesis-state"),
+        genesisLookup.genesis().bootstrapValidators().size(),
+        0, kBaseTime, kBaseTime);
+    const auto compat = node::RuntimeStartupService::validateDataDirectoryCompatibility(
+        legacyManifest, genesisLookup.genesis());
+    require(!compat.valid(), "A legacy manifest cannot authorize funded execution.");
+  }
 
   // Normative Protocol V1 binary Transaction remains raw 64-byte signature without createdAt.
   serialization::V1CanonicalCodec::Transaction v1Tx;
