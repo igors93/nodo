@@ -214,8 +214,9 @@ wire profiles share schema 5 and have incompatible execution rules.
    fields, commit motion bodies, derive typed events and recompute their IDs.
    Encode and round-trip the projected domains and recompute the composite
    root. Preserve the old files, proofs and signatures byte for byte.
-4. The projected root has no finality certificate. Item 3.15 must persist
-   the rule selection and both roots with crash recovery. Item 7.1 must
+4. The projected root has no finality certificate. The
+   [storage journal](../architecture/storage-and-reload.md#publication-and-recovery)
+   persists the rule selection and both roots with crash recovery. Item 7.1 must
    authorize the boundary under the old rules and check the new root before
    live activation. Keep historical evidence under its original policy.
    This development migration cannot enable V1 signing or advertisement.

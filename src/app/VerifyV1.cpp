@@ -6,6 +6,7 @@
 #include "node/V1ArtifactStream.hpp"
 #include "node/V1NetworkAdmission.hpp"
 #include "node/V1ValidationContext.hpp"
+#include "node/history/StorageMigration.hpp"
 #include "node/consensus/BlockProductionPhase.hpp"
 #include "node/consensus/BlockVotingPhase.hpp"
 
@@ -46,14 +47,35 @@ Chain::Bytes readObject(const std::filesystem::path &path, Kind kind) {
 } // namespace
 
 CommandLineResult verifyV1(const std::vector<std::string> &args) {
+  const bool migration = args.size() >= 7 &&
+      (args[6] == "migrate" || args[6] == "verify-migration");
   if (args.size() < 7 || args.size() !=
-      (args[6] == "reload" ? 7U : args[6] == "peer" ? 12U : 8U)) {
+      (args[6] == "reload" || migration ? 7U : args[6] == "peer" ? 12U : 8U)) {
     return CommandLineResult::failure(CommandLineStatus::COMMAND_FAILED,
         "Expected verify-v1 CHAIN GENESIS_HASH RULES_HASH GENESIS_FILE DATA_DIR OP [INPUT_FILE]\n");
   }
-  Chain chain(args[1], pin(args[2]), pin(args[3]), readObject(args[4], Kind::GENESIS));
-  node::FinalizedBlockStore::reload(chain, args[5]);
   const auto &op = args[6];
+  if (!migration && op != "reload" && op != "peer" && op != "produce" && op != "vote" &&
+      op != "finalize" && op != "store" && op != "import" && op != "sync" && op != "snapshot") {
+    return CommandLineResult::failure(CommandLineStatus::COMMAND_FAILED, "Unknown V1 operation\n");
+  }
+  Chain chain(args[1], pin(args[2]), pin(args[3]), readObject(args[4], Kind::GENESIS));
+  using Store = node::FinalizedBlockStore;
+  Store::reload(chain, args[5], op == "verify-migration" ? Store::V1ReloadMode::VerifyMigration
+                                                        : Store::V1ReloadMode::Recover);
+  if (migration) {
+    const auto result = op == "migrate" ? node::StorageMigration::migrate(chain)
+                                        : node::StorageMigration::verify(chain);
+    if (!result.success) {
+      return CommandLineResult::failure(CommandLineStatus::COMMAND_FAILED,
+                                        "V1 storage migration failed " + result.reason + "\n");
+    }
+    return CommandLineResult::success(
+        result.reason + " height=" + std::to_string(result.height) +
+        " rules=" + result.sourceRules.toHex() + " next_rules=" + result.targetRules.toHex() +
+        " input_root=" + result.inputRoot.toHex() + " output_root=" + result.outputRoot.toHex() +
+        " supply=" + std::to_string(result.supplyRaw) + "\n");
+  }
   bool ok = false;
   if (op == "reload") {
     ok = true;

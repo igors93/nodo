@@ -416,6 +416,8 @@ void testSnapshotOverFourMebibytes(const VectorFile &file,
 
   const auto pages = Reader::paginate(header, leaves);
   const auto &published = file.section("snapshot_pages", summary.number("pages"));
+  require(pages.size() == published.size() && pages.size() > 2U,
+          "the multi-page vector must include an interior page");
   std::size_t bytes = 0;
   Reader reader(header);
   require(!reader.complete(), "an empty reader is incomplete");
@@ -440,14 +442,21 @@ void testSnapshotOverFourMebibytes(const VectorFile &file,
   require(bytes == summary.number("state_bytes") && bytes > 4U * 1024U * 1024U,
           "the state must exceed one envelope");
 
-  // A valid proof does not make a noncanonical split acceptable.
-  auto small = pages.front();
-  small.leaves.pop_back();
   std::vector<Digest> hashes;
   for (const auto &leaf : leaves) {
     hashes.push_back(Merkle::leafHash("state", hashes.size(),
                                       Codec::encodeStateLeaf(leaf)));
   }
+  for (const auto &page : pages) {
+    const auto size = static_cast<std::uint32_t>(page.leaves.size());
+    require(page.rangeProof ==
+                Merkle::proveRange("state", hashes, page.firstIndex, size),
+            "batched snapshot proofs must equal the original range proofs");
+  }
+
+  // A valid proof does not make a noncanonical split acceptable.
+  auto small = pages.front();
+  small.leaves.pop_back();
   const auto count = static_cast<std::uint32_t>(small.leaves.size());
   small.rangeProof = Merkle::proveRange("state", hashes, 0, count);
   auto next = pages.front();

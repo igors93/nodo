@@ -3,10 +3,16 @@
 #include "node/CertifiedBlockAlarm.hpp"
 #include "node/BlockTransportCapacity.hpp"
 #include "config/GenesisDocumentCodec.hpp"
+#include "config/ProtocolVersion.hpp"
 #include "core/StateRootCalculator.hpp"
+#include "economics/GovernanceLifecycleVerifier.hpp"
+#include "node/GovernanceLifecycleCodec.hpp"
+#include "node/GovernanceLifecycleRecordBuilder.hpp"
 #include "node/ProtocolDomainCodec.hpp"
+#include "serialization/CanonicalWriter.hpp"
 #include "storage/AtomicFile.hpp"
 #include "storage/HistoryWriteLock.hpp"
+#include "storage/PersistedTipState.hpp"
 #include "storage/PersistentChainStore.hpp"
 #include "storage/StorageSchemaVersion.hpp"
 
@@ -34,9 +40,12 @@
 #include "consensus/ProposerSchedule.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
 
+#include <charconv>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <limits>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <utility>
@@ -70,6 +79,241 @@ RuntimeStateLoadStatus statusForArtifactValidation(
     }
 
     return RuntimeStateLoadStatus::BLOCK_FILE_INVALID;
+}
+
+// Schema 4 is an offline source. Never run recovery, rebuild its indexes
+// or follow links to a second history during an audit.
+std::string readHistoricalFile(const std::filesystem::path& path) {
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path)) ||
+        std::filesystem::hard_link_count(path) != 1) {
+        throw std::runtime_error("Expected a regular historical file: " + path.string());
+    }
+    const auto size = std::filesystem::file_size(path);
+    if (size == 0 || size > storage::PersistedTipState::kMaxEncodedBytes) {
+        throw std::length_error("Invalid historical file size: " + path.string());
+    }
+    std::ifstream input(path, std::ios::binary);
+    std::string bytes(static_cast<std::size_t>(size), '\0');
+    if (!input.read(bytes.data(), static_cast<std::streamsize>(size)) ||
+        input.peek() != std::char_traits<char>::eof() || input.bad()) {
+        throw std::runtime_error("Cannot read a stable historical file: " + path.string());
+    }
+    return bytes;
+}
+
+void checkHistoricalSource(const NodeDataDirectoryConfig& directory) {
+    namespace fs = std::filesystem;
+    auto root = directory.rootPath().lexically_normal();
+    if (!root.has_filename() && root.has_relative_path()) root = root.parent_path();
+    if (!directory.isValid() || !fs::is_directory(fs::symlink_status(root)) ||
+        CertifiedBlockAlarm::pending(directory)) {
+        throw std::invalid_argument("Expected an intact schema-4 development history.");
+    }
+    for (const auto& path : {directory.runtimeDirectoryPath(), directory.historyDirectoryPath(),
+                             directory.historyPruningDirectoryPath()}) {
+        const auto status = fs::symlink_status(path);
+        if (fs::exists(status) && !fs::is_directory(status)) {
+            throw std::invalid_argument("Historical source contains an invalid directory.");
+        }
+    }
+    for (const auto& path : {root / "history.v1", root / "writer.v1.lock",
+                             root / "history.v1.pending", directory.pruningJournalPath(),
+                             FinalizedBlockStore::commitJournalPath(directory)}) {
+        if (fs::exists(fs::symlink_status(path))) {
+            throw std::invalid_argument("Expected an intact schema-4 development history.");
+        }
+    }
+}
+
+void checkHistoricalBlocks(const NodeDataDirectoryConfig& directory, std::uint64_t tip) {
+    namespace fs = std::filesystem;
+    const auto blocks = directory.blocksDirectoryPath();
+    if (!fs::is_directory(fs::symlink_status(blocks))) {
+        throw std::runtime_error("Missing historical blocks directory.");
+    }
+    std::uint64_t count = 0;
+    for (const auto& entry : fs::directory_iterator(blocks)) {
+        const auto name = entry.path().filename().string();
+        const auto status = entry.symlink_status();
+        // This derived cache has no authority over the historical replay.
+        if (name == "store" && fs::is_directory(status)) continue;
+        std::uint64_t height = 0;
+        if (!fs::is_regular_file(status) || !name.starts_with("block_") ||
+            std::from_chars(name.data() + 6, name.data() + name.size(), height).ec != std::errc{} ||
+            height == 0 || height > tip ||
+            entry.path() != FinalizedBlockStore::blockFilePath(directory, height)) {
+            throw std::runtime_error("Unexpected historical block entry: " + name);
+        }
+        ++count;
+    }
+    if (count != tip) throw std::runtime_error("Incomplete historical block range.");
+}
+
+crypto::Hash256 historicalBaseHash(const std::string& schema, const std::string& genesis,
+                                   const std::string& manifest) {
+    serialization::CanonicalWriter writer;
+    writer.writeHash(crypto::sha256(schema));
+    writer.writeHash(crypto::sha256(genesis));
+    writer.writeHash(crypto::sha256(manifest));
+    return crypto::taggedHash("STORAGE/SCHEMA4/BASE", writer.bytes());
+}
+
+crypto::Hash256 appendHistoricalBlock(const crypto::Hash256& previous, std::uint64_t height,
+                                      const crypto::Hash256& artifactHash) {
+    serialization::CanonicalWriter writer;
+    writer.writeHash(previous);
+    writer.writeUInt64(height);
+    writer.writeHash(artifactHash);
+    return crypto::taggedHash("STORAGE/SCHEMA4/BLOCK", writer.bytes());
+}
+
+crypto::Hash256 appendHistoricalEvidence(const NodeDataDirectoryConfig& directory,
+                                        const GovernanceExecutor& historical,
+                                        crypto::Hash256 previous) {
+    namespace fs = std::filesystem;
+    const auto path = directory.governanceLifecycleDirectoryPath();
+    const auto status = fs::symlink_status(path);
+    if (!fs::exists(status)) return previous;
+    if (!fs::is_directory(status) || !historical.isHistorical()) {
+        throw std::runtime_error("Invalid historical governance evidence directory or policy.");
+    }
+    std::map<crypto::Hash256, crypto::Hash256> proofs;
+    for (const auto& entry : fs::directory_iterator(path)) {
+        const auto bytes = readHistoricalFile(entry.path());
+        const auto proof = GovernanceLifecycleCodec::decode(bytes);
+        const auto id = proof.lifecycleId();
+        if (entry.path() != directory.governanceLifecyclePath(id.toHex()) ||
+            !economics::GovernanceLifecycleVerifier::verify(proof).verified()) {
+            throw std::runtime_error("Invalid historical governance evidence.");
+        }
+        // Check the original decision against the old proposal and votes.
+        // Only the existing file bytes, never a rebuilt proof, enter the hash.
+        const auto snapshot = historical.proposalSnapshot(id);
+        if (!snapshot.payload.isHistorical()) {
+            throw std::runtime_error("Governance evidence has no historical proposal.");
+        }
+        auto expected = GovernanceLifecycleRecordBuilder::buildDecided(snapshot);
+        if (!expected) {
+            throw std::runtime_error("Governance evidence has no historical decision.");
+        }
+        if (proof.declaredCurrentState() == economics::GovernanceLifecycleState::EXECUTED) {
+            if (snapshot.status != GovernanceProposalStatus::EXECUTED || snapshot.executedAtHeight == 0) {
+                throw std::runtime_error("Governance evidence has no historical execution.");
+            }
+            expected = GovernanceLifecycleRecordBuilder::buildExecuted(*expected, snapshot.executedAtHeight);
+        }
+        if (GovernanceLifecycleCodec::encode(*expected) != bytes ||
+            !proofs.emplace(id, crypto::sha256(bytes)).second) {
+            throw std::runtime_error("Governance evidence differs from its historical decision.");
+        }
+    }
+    for (const auto& [id, hash] : proofs) {
+        serialization::CanonicalWriter writer;
+        writer.writeHash(previous);
+        writer.writeHash(id);
+        writer.writeHash(hash);
+        previous = crypto::taggedHash("STORAGE/SCHEMA4/GOVERNANCE", writer.bytes());
+    }
+    return previous;
+}
+
+void checkProjectedObligations(const ProtocolExecutionState& old,
+                               const ProtocolExecutionState& typed) {
+    // The schema change affects presentation and derived record identifiers.
+    // Compare amounts per owner and proposal, including pending obligations.
+    const auto original = old.staking.positions();
+    const auto projected = typed.staking.positions();
+    if (old.supply != typed.supply || old.staking.accounts() != typed.staking.accounts() ||
+        original.size() != projected.size()) {
+        throw std::logic_error("Supply or staking accounts changed during projection.");
+    }
+    for (std::size_t i = 0; i < original.size(); ++i) {
+        if (original[i].positionId != projected[i].positionId ||
+            original[i].encode() != projected[i].encode()) {
+            throw std::logic_error("Stake position changed during projection.");
+        }
+    }
+    const auto proposals = old.governance.allProposalRecords();
+    const auto converted = typed.governance.allProposalRecords();
+    if (proposals.size() != converted.size()) {
+        throw std::logic_error("Governance proposal count changed during projection.");
+    }
+    for (std::size_t i = 0; i < proposals.size(); ++i) {
+        const auto& before = proposals[i];
+        const auto& after = converted[i];
+        if (before.proposalId != after.proposalId || before.status != after.status ||
+            before.outcome != after.outcome || before.decidedAtHeight != after.decidedAtHeight ||
+            before.payload.typed().encode() != after.payload.encode() ||
+            before.payload.treasuryAmountRaw() != after.payload.treasuryAmountRaw() ||
+            before.payload.treasuryRecipient() != after.payload.treasuryRecipient() ||
+            before.treasuryExecutableAtHeight != after.treasuryExecutableAtHeight ||
+            before.executedAtHeight != after.executedAtHeight ||
+            before.treasuryBalanceBeforeExecution != after.treasuryBalanceBeforeExecution ||
+            before.finalTally.encode() != after.finalTally.encode()) {
+            throw std::logic_error("Governance decision or treasury obligation changed during projection.");
+        }
+    }
+}
+
+void buildHistoricalImages(const NodeRuntime& runtime, const NodeRuntimeManifest& manifest,
+                           const ProtocolReplayState& replay, const crypto::Hash256& artifactHash,
+                           RuntimeStateLoader::HistoricalProjection& result) {
+    const auto& genesis = runtime.config().genesisConfig();
+    const auto& ledger = runtime.supplyState();
+    if (runtime.validatorRegistry().activeCount() != manifest.validatorCount() ||
+        runtime.finalizationRegistry().highestFinalizedHeight() != manifest.latestBlockHeight() ||
+        ledger.initialSupply() != MonetaryFirewall::genesisSupply(genesis) ||
+        ledger.finalizedDeltaCount() != manifest.latestBlockHeight() ||
+        ledger.latestSupply() != replay.execution.supply) {
+        throw std::runtime_error("Historical finality, validators or monetary ledger disagree with replay.");
+    }
+    result.height = manifest.latestBlockHeight();
+    result.historicalRoot = manifest.latestStateRoot();
+    result.supplyRaw = ledger.latestSupply().rawUnits();
+    storage::PersistedTipState image{
+        manifest.genesisConfigId(), result.height, manifest.latestBlockHash(), result.historicalRoot,
+        replay.accounts.stateRoot(), artifactHash, replay.accounts.accounts(),
+        ProtocolDomainCodec::encodeState(replay.execution)};
+    result.historicalState = image.encode();
+    const auto source = storage::PersistedTipState::decode(result.historicalState);
+    const auto historical = ProtocolStateTransition::authenticatePersistedTipState(
+        genesis, source, runtime.blockchain(), &runtime.validatorSetHistory());
+    if (source.encode() != result.historicalState || source.tipArtifactFileHash != artifactHash ||
+        historical.stateRoot != result.historicalRoot || historical.execution.supply != ledger.latestSupply() ||
+        ProtocolDomainCodec::encodeState(historical.execution) != source.protocolDomains) {
+        throw std::logic_error("Historical state failed canonical round trip.");
+    }
+
+    // There is no QC for the typed image. Authenticate the source once and
+    // carry over exactly its accounts, tip identity and unaffected domains.
+    auto migrated = historical.execution;
+    migrated.governance.activateTypedEncoding();
+    migrated.staking.activateTypedEncoding();
+    image.protocolDomains = ProtocolDomainCodec::encodeState(migrated);
+    for (const auto& [name, bytes] : source.protocolDomains) {
+        if (name != "staking" && name != "governance" && bytes != image.protocolDomains.at(name)) {
+            throw std::logic_error("Unrelated state domain changed during projection: " + name);
+        }
+    }
+    image.stateRoot = core::StateRootCalculator::calculateProtocolStateRoot(
+        historical.accounts, image.protocolDomains).value();
+    result.typedRoot = image.stateRoot;
+    result.typedState = image.encode();
+    const auto target = storage::PersistedTipState::decode(result.typedState);
+    core::AccountStateView accounts;
+    for (const auto& account : target.accounts) {
+        if (!accounts.putAccount(account)) throw std::logic_error("Invalid projected account.");
+    }
+    const auto typed = ProtocolDomainCodec::decodeState(target.protocolDomains);
+    if (target.encode() != result.typedState || target.genesisConfigId != source.genesisConfigId ||
+        target.blockHash != source.blockHash || target.height != source.height ||
+        target.tipArtifactFileHash != artifactHash || target.accountRoot != source.accountRoot ||
+        accounts.stateRoot() != source.accountRoot || target.stateRoot != result.typedRoot ||
+        ProtocolDomainCodec::encodeState(typed) != target.protocolDomains ||
+        core::StateRootCalculator::calculateProtocolStateRoot(accounts, target.protocolDomains) != result.typedRoot) {
+        throw std::logic_error("Projected state failed canonical round trip.");
+    }
+    checkProjectedObligations(historical.execution, typed);
 }
 
 } // namespace
@@ -345,31 +589,51 @@ RuntimeStateLoadResult RuntimeStateLoader::loadUnderLock(
 RuntimeStateLoader::HistoricalProjection RuntimeStateLoader::verifyHistorical(
     const NodeDataDirectoryConfig& directory, const crypto::Hash256& genesis,
     const crypto::Hash256& tip) {
-    using storage::AtomicFile;
-    const auto schema = storage::StorageSchemaVersion::fromFileContents(
-        AtomicFile::readTextFile(directory.storageSchemaVersionPath()));
-    if (!directory.isValid() || schema.schemaId() != storage::StorageSchemaVersion::nodeDataDirectorySchemaId() ||
+    checkHistoricalSource(directory);
+    const auto schemaFile = readHistoricalFile(directory.storageSchemaVersionPath());
+    const auto schema = storage::StorageSchemaVersion::fromFileContents(schemaFile);
+    if (schema.schemaId() != storage::StorageSchemaVersion::nodeDataDirectorySchemaId() ||
         schema.version() != 4 || schema.minimumCompatibleVersion() != 4 ||
-        !schema.isStructurallyValid() || std::filesystem::exists(directory.rootPath() / "history.v1")) {
+        !schema.isStructurallyValid() || schema.toFileContents() != schemaFile) {
         throw std::invalid_argument("Expected an intact schema-4 development history.");
     }
-    const auto config = config::GenesisDocumentCodec::decodeHistorical(
-        AtomicFile::readTextFile(directory.genesisConfigPath()), genesis);
-    const auto manifest = NodeRuntimeManifest::fromFileContents(
-        AtomicFile::readTextFile(directory.manifestPath()));
+    const auto genesisFile = readHistoricalFile(directory.genesisConfigPath());
+    const auto manifestFile = readHistoricalFile(directory.manifestPath());
+    const auto config = config::GenesisDocumentCodec::decodeHistorical(genesisFile, genesis);
+    const auto manifest = NodeRuntimeManifest::fromFileContents(manifestFile);
     const auto& params = config.networkParameters();
-    if (!manifest.isValid() || manifest.genesisConfigId() != genesis ||
+    if (!params.isHistoricalReplay() || params.protocolVersion() != config::kHistoricalProtocolVersion ||
+        !manifest.isValid() || manifest.genesisConfigId() != genesis ||
         manifest.latestBlockHeight() == std::numeric_limits<std::uint64_t>::max() ||
         manifest.networkName() != params.networkName() || manifest.chainId() != params.chainId() ||
         manifest.protocolVersion() != params.protocolVersion() || tip.isZero() ||
         manifest.latestBlockHash() != tip) {
         throw std::invalid_argument("Historical manifest differs from the pinned chain.");
     }
+    checkHistoricalBlocks(directory, manifest.latestBlockHeight());
     const p2p::PeerInfo peer("historical-audit", "127.0.0.1:1", params.protocolVersion(),
                              0, config.genesisTimestamp());
     HistoricalProjection projection;
+    projection.chainId = params.chainId();
+    projection.historyHash = historicalBaseHash(schemaFile, genesisFile, manifestFile);
     const auto result = replay(directory, config, peer, manifest, &projection);
     if (!result.loaded()) throw std::runtime_error(result.reason());
+
+    // A source changed during replay must never be associated with an image
+    // assembled from another generation of the files.
+    checkHistoricalSource(directory);
+    checkHistoricalBlocks(directory, projection.height);
+    auto observed = historicalBaseHash(readHistoricalFile(directory.storageSchemaVersionPath()),
+                                        readHistoricalFile(directory.genesisConfigPath()),
+                                        readHistoricalFile(directory.manifestPath()));
+    for (std::uint64_t height = 1; height <= projection.height; ++height) {
+        const auto file = FinalizedBlockStore::blockFilePath(directory, height);
+        observed = appendHistoricalBlock(observed, height, crypto::sha256(readHistoricalFile(file)));
+    }
+    if (appendHistoricalEvidence(directory, result.runtime().governanceExecutor(), observed) !=
+        projection.historyHash) {
+        throw std::runtime_error("Historical source changed during verification.");
+    }
     return projection;
 }
 
@@ -1063,7 +1327,8 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
         FinalizedBlockArtifact artifact;
 
         try {
-            rawContents = storage::AtomicFile::readTextFile(blockPath);
+            rawContents = projection ? readHistoricalFile(blockPath)
+                                     : storage::AtomicFile::readTextFile(blockPath);
             artifact = FinalizedBlockArtifactCodec::decodeBlockArtifactFileContents(
                 rawContents);
         } catch (const std::exception& error) {
@@ -1186,6 +1451,10 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
         runtime.mutableStatePruner().pruneHistory(artifact.block().index());
 
         lastArtifactFileHash = crypto::sha256(rawContents);
+        if (projection) {
+            projection->historyHash = appendHistoricalBlock(projection->historyHash, height,
+                                                            lastArtifactFileHash);
+        }
         if (chainStore && (height % 32 == 0 || height == manifest.latestBlockHeight())) {
             runtime.flushPersistentChainStoreOverlays();
             // Drop the replay cursor's own changes as well as the runtime's.
@@ -1272,19 +1541,9 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
     }
 
     if (projection) {
-        // Work on a private copy after every old root and QC has passed.
-        // There is no rewrite of old headers, signatures, IDs or files.
-        auto migrated = replayState.execution;
-        migrated.governance.activateTypedEncoding();
-        migrated.staking.activateTypedEncoding();
-        const auto domains = ProtocolDomainCodec::encodeState(migrated);
-        if (ProtocolDomainCodec::encodeState(ProtocolDomainCodec::decodeState(domains)) != domains) {
-            throw std::logic_error("Noncanonical typed state projection.");
-        }
-        projection->height = manifest.latestBlockHeight();
-        projection->historicalRoot = *computedStateRoot;
-        projection->typedRoot = core::StateRootCalculator::calculateProtocolStateRoot(
-            tipAccountState, domains).value();
+        projection->historyHash = appendHistoricalEvidence(directoryConfig,
+            replayState.execution.governance, projection->historyHash);
+        buildHistoricalImages(runtime, manifest, replayState, lastArtifactFileHash, *projection);
         return RuntimeStateLoadResult::loaded(runtime, manifest, loadedBlockCount, 0);
     }
 

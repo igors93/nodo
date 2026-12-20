@@ -62,6 +62,25 @@ expression. For an individual test executable configure with
 `-DNODO_TESTS_GROUPED=OFF`. The [testing strategy](../development/testing-strategy.md)
 explains the default runners and CI subsets.
 
+## Migration recovery checks
+
+Use the build directory containing the grouped tests.
+
+```bash
+ctest --test-dir build -V -R 'node_(HistoricalProjection|history_StorageMigration|V1Activation)Tests|serialization_V1SizeLimitTests'
+```
+
+The [migration probe](../../tests/node/history/StorageMigrationTests.cpp)
+records the platform's actual file operations, starts a fresh writer for each
+event and kills it immediately after that event. It interrupts recovery too.
+Checks cover both generations, the old or new manifest, byte-identical
+images after restart, no writes on retry and refusal of missing or altered
+data even when a local receipt and manifest are rehashed together.
+The [V1 activation test](../../tests/node/V1ActivationTests.cpp) verifies a
+governance-approved schedule, an unsupported one, an interruption, independent
+read-only inspection and recovery. These are process interruption tests.
+For power-loss testing of the underlying barriers see the next section.
+
 ## Storage durability checks
 
 Run the same compiled tests on Windows, Linux and macOS. Select the
@@ -337,7 +356,9 @@ python scripts/check_documented_commands.py
   the copied files without the key directory. The current CLI verifies
   this history with pinned genesis and tip hashes, checks both the original
   and projected roots, and refuses a wrong tip or an inconsistent minimum
-  schema version. Every path must preserve every file. The checks also install
+  schema version. On a separate copy it installs the archive and typed
+  projection, verifies both, retries without writes and checks that all
+  original bytes and replay results survive. The checks also install
   historical schema markers (1, 2, 3 and 4)
   on copies of a current one-block chain. Other cases cover missing,
   malformed and future markers, obsolete key, artifact, genesis and wire

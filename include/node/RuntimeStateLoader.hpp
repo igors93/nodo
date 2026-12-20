@@ -8,6 +8,7 @@
 #include "p2p/PeerMessage.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -92,9 +93,15 @@ public:
         std::uint64_t height = 0;
         crypto::Hash256 historicalRoot;
         crypto::Hash256 typedRoot;
+        crypto::Hash256 historyHash;
+        std::uint64_t supplyRaw = 0;
+        std::string chainId;
+        // Canonical PersistedTipState images. Only historicalRoot is bound
+        // to the original certificate. typedRoot is an offline projection.
+        std::string historicalState;
+        std::string typedState;
     };
-    // Returns commitments only. No historical runtime or migrated directory
-    // is released for production, voting, P2P or transaction submission.
+    // Read-only audit. No runtime is released for production or signing.
     static HistoricalProjection verifyHistorical(
         const NodeDataDirectoryConfig& directory,
         const crypto::Hash256& genesis, const crypto::Hash256& tip);

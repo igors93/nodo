@@ -125,7 +125,7 @@ that calls a reference helper alone cannot close an integration requirement.
   Local Windows validation passed the command and link checks, enabled
   CTest suite and Python diagnostics. The platform evidence is in
   0.12. Differences between replay, CLI audit and profile checks are
-  documented in [storage and reload](architecture/storage-and-reload.md#what-restart-checks) and tracked in 3.15.
+  documented in [storage and reload](architecture/storage-and-reload.md#what-restart-checks) and [offline migration](architecture/storage-and-reload.md#offline-storage-migration).
 
 - [x] **0.3 · Low · Build artifacts are committed.**
   `diagnostics/python/dist/*.whl`, `*.tar.gz` and `diagnostics/python/src/nodo_diag.egg-info/` are tracked.
@@ -423,10 +423,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   epochs of notice, first-height-of-epoch activation, an old-rule boundary
   commitment, governed cancellation, advisory client signalling and
   fail-closed historical replay. The `V1UpgradeSchedule` reference and vectors
-  test the arithmetic and commitments. This closes the Phase 1 **decision**;
-  The development network has no v1 upgrade runtime. The reference codec encodes commitments
-  and actions; 3.15 must make migrations crash recoverable, and
-  7.1 must enforce activation and replay on every validation path before v1
+  test the arithmetic and commitments. The development network has no
+  V1 upgrade runtime. Item 3.15 covers recoverable installation. Item
+  7.1 must enforce activation and replay on every validation path before V1
   is advertised or launched.
 
 - [x] **1.12 · Medium · Define the V1 execution boundary.**
@@ -760,8 +759,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   passed 389 enabled tests and replayed 591 inputs across 14 targets.
   Eight POSIX-only cases require hosted runners.
 
-  Depends on 1.9, 2.1 and 2.2. Production migration and activation remain
-  gated by 3.15 and 7.1. The projected root cannot replace a certified
+  Depends on 1.9, 2.1 and 2.2. Item 3.15 stores both images. Production
+  activation remains gated by 7.1. The projected root cannot replace a certified
   root. Keep V1 signing and advertisement disabled. Durable signing and
   remote custody remain in 4.2–4.3 and 8.1.
 
@@ -1144,17 +1143,31 @@ phase gate. Each unresolved contradiction below blocks that gate.
   All 419 enabled Windows tests passed. Eight multi-node tests are
   disabled on that platform.
 
-- [ ] **3.15 · High · No general recoverable protocol migration.**
-  [StorageMigration](../src/node/history/StorageMigration.cpp) only confirms
-  the current schema. [Read-only historical replay](architecture/storage-and-reload.md#what-restart-checks)
-  in 2.12 checks pinned schema 4 history and calculates its projected root.
-  Ordinary startup and reload reject obsolete schemas and protocol mismatches.
-  Preserve historical governance evidence, IDs and signed artifacts under
-  their original rules. Never regenerate an old proof from the projected state.
-  *Fix:* implement atomic, crash-recoverable storage migrations keyed by
-  finalized protocol version and rule-set hash. Persist old codec/migration
-  metadata for replay; verify input/output state roots, reject partial
-  application and rehearse restart at every write boundary before 7.1.
+- [x] **3.15 · High · Recoverable storage migration at a finalized boundary.**
+  [StorageMigration](../src/node/history/StorageMigration.cpp) derives
+  both generations from authenticated replay. For schema 4 it requires
+  independent genesis and tip pins and preserves the original signatures,
+  certificates, proposal IDs, codecs and governance evidence. The typed
+  projection has a separate root. Historical profiles use genesis-bound
+  fingerprints because their headers predate V1 rule-set commitments.
+
+  The [V1 adapter](../src/node/history/V1Migration.cpp) verifies the
+  finalized version and rules, boundary QC, approved schedule and exact
+  bundle, vector and migration hashes. It restores the pages independently
+  and checks all leaves, roots, validator set and supply. Unknown transitions
+  fail closed. The [journal](../src/node/history/MigrationJournal.cpp)
+  binds each immutable image and receipt to the preceding manifest. Recovery
+  replays the source before publication. A completed retry verifies the same
+  bytes without reapplying the transition. See the
+  [operator procedure](architecture/storage-and-reload.md#offline-storage-migration).
+
+  The [interruption tests](../tests/node/history/StorageMigrationTests.cpp)
+  covered 63 forced process exits across both generations and three more
+  during recovery on Windows. The [V1 tests](../tests/node/V1ActivationTests.cpp)
+  exercised approved and unsupported transitions through height 2592.
+  All 422 enabled Windows Debug tests and six focused Release tests passed.
+  Eight POSIX cases were disabled on Windows. Live successor execution,
+  authorization of a new consensus root and signing remain gated by 7.1.
 
 - [ ] **3.16 · Critical · Bootstrap voting stake is synthesized rather than proven by locked coin lots.**
   `GenesisBuilder::build` floors each `bootstrapWeight` to `MIN_VALIDATOR_STAKE_RAW_UNITS` before registering its voting weight. The resulting registry entry is not a proof that distinct genesis coin lots of that amount were locked to that validator. Linear weights alone cannot establish a stake-based Byzantine bound without that backing.
@@ -1433,7 +1446,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   finalized height in production, sync, snapshot import and light clients;
   retain historical codecs and evidence validation; halt signing on unknown
   rules. Require a certified boundary for the projected root in 2.12
-  and the crash-recoverable installation in 3.15. Rehearse reproducible releases, deterministic migrations, rollback
+  and a verified installation from 3.15 before executing the first
+  new-rule block. Rehearse reproducible releases, deterministic migrations, rollback
   refusal and cancellation on a staged testnet before public V1 activation.
   Use the fixed-function successor rules from 6.9 on a separate chain.
   Test cancellation through `A-2`, rejection at `A-1`, exact successor

@@ -232,6 +232,55 @@ class Walkthrough:
             require("Pruning: DRY_RUN" in out and "Block body pruning: BLOCKED" in out, out)
         require(before == files(self.work / "validator"), "Storage checks changed the one-block root")
 
+    def historical_migration(self, directory, genesis, tip, historical, projected):
+        original = files(directory)
+        pins = ["--trusted-genesis", genesis, "--trusted-tip", tip]
+        location = ["--data-dir", directory]
+        for command in ("migrate", "verify-migration"):
+            base = ["storage", command, *location]
+            self.run(["storage", command, *pins], "requires .*--data-dir")
+            self.run([*base, *pins[:2]], "requires .*--trusted-tip")
+            self.run([*base, *pins[2:]], "requires .*--trusted-genesis")
+            self.run([*base, "--trusted-genesis", genesis.upper(), *pins[2:]], "canonical hash")
+            self.run([*base, *pins[:2], "--trusted-tip", tip[:-1]], "canonical hash")
+            self.run([*base, *pins, *pins[:2]], "canonical hash")
+            for extra in (location, ["--network", "localnet"], ["--archive-only", "--archive-only"]):
+                self.run([*base, *pins, *extra], "unexpected or repeated migration option")
+        migrate = ["storage", "migrate", *location]
+        verify = ["storage", "verify-migration", *location]
+        self.run([*migrate, "--trusted-genesis", "7" + genesis[1:], *pins[2:]], "pinned network")
+        self.run([*migrate, *pins[:2], "--trusted-tip", "2" + tip[1:]], "pinned chain")
+        self.run([*verify, *pins], "no installed migration")
+        require(files(directory) == original, "Rejected migration commands wrote to the source")
+
+        for version, root, flags in ((4, historical, ["--archive-only"]), (5, projected, [])):
+            args = [*pins, *flags, "--json"]
+            report = json.loads(self.run([*migrate, *args]))
+            require(report["changed"] is True and report["fromVersion"] == 4
+                    and report["toVersion"] == version and report["height"] == 1
+                    and report["inputRoot"] == historical and report["outputRoot"] == root
+                    and report["supplyRaw"] == 999999999980
+                    and (report["sourceRules"] == report["targetRules"]) == (version == 4)
+                    and "activation is disabled" in report["reason"], report)
+            installed = files(directory)
+            require(all(installed.get(path) == data for path, data in original.items()),
+                    "Offline migration changed historical source bytes")
+            require(Path("migrations/pending.nodo") not in installed, "Pending migration after success")
+            if version == 4:
+                for name in ("1.state", "1.nodo"):
+                    path = Path("migrations") / name
+                    original[path] = installed[path]
+                self.run([*verify, *pins], "installation is incomplete")
+            for command in (verify, migrate):
+                repeated = json.loads(self.run([*command, *args]))
+                require(repeated == {**report, "changed": False}, repeated)
+                require(files(directory) == installed, "Checking or repeating migration changed files")
+
+        self.run([*verify, *pins[:2], "--trusted-tip", "2" + tip[1:]], "pinned chain")
+        self.run([*migrate, *pins, "--archive-only"], "incompatible")
+        self.run(["node", "reload", *location], "migration images cannot authorize")
+        require(files(directory) == installed, "Rejected migration or reload changed installed files")
+
     def compatibility(self):
         # Use an actual pre-upgrade installation, including its original manifest.
         legacy = ROOT / "tests/fixtures/storage/schema-3"
@@ -258,11 +307,12 @@ class Walkthrough:
         before = files(old)
         genesis = "68ab3d70b3f42ff514aa3f4ccbebfed8cf4d4b6884872b50b4c079f7e1c265d1"
         tip = "1e296a0e803b29f67330e30f07b3dcbf9a22e40856574523e0406e8c1949c647"
+        historical = "3b965a06a8eba34ba913ccd924cbe1c26417836f244ad5aeda252e0b0267e546"
+        projected = "1df2255865647b9591090cd2ffea6a957c01f98d5f1f3c31677ac9684f9ebc99"
         replay = self.run(["verify-history", genesis, tip, old])
         require(replay.strip() == (
             "Read-only historical replay height=1 "
-            "state_root=3b965a06a8eba34ba913ccd924cbe1c26417836f244ad5aeda252e0b0267e546 "
-            "projected_root=1df2255865647b9591090cd2ffea6a957c01f98d5f1f3c31677ac9684f9ebc99"),
+            f"state_root={historical} projected_root={projected}"),
             "Unexpected schema 4 history projection: " + replay)
         require(files(old) == before, "Historical verification changed the original directory")
         self.run(["verify-history", genesis, "2" + tip[1:], old], "pinned chain")
@@ -279,6 +329,10 @@ class Walkthrough:
         before = files(inconsistent)
         self.run(["verify-history", genesis, tip, inconsistent], "intact schema-4")
         require(files(inconsistent) == before, "Historical verification changed a rejected directory")
+        migrated = shutil.copytree(legacy, self.work / "legacy-migration")
+        self.historical_migration(migrated, genesis, tip, historical, projected)
+        require(self.run(["verify-history", genesis, tip, migrated]) == replay,
+                "Migration changed the historical replay result")
 
         # Historical schema files from d4877f1, 0539136, b785d4b and 2a6b452.
         # Keep a populated root behind the gate to detect unintended writes.

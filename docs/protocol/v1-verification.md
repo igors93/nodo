@@ -57,6 +57,8 @@ nodo verify-v1 CHAIN GENESIS_HASH RULES_HASH GENESIS_FILE DATA_DIR OP [INPUT_FIL
 | Operation | Input and effect |
 | --- | --- |
 | `reload` | No input file. Verify the stored chain and report the finalized height and root. |
+| `migrate` | No input file. Install or resume the supported [storage migration](../architecture/storage-and-reload.md#v1-boundary) at a verified final boundary. |
+| `verify-migration` | No input file. Require complete, matching generations. A pending append or migration fails without recovery. |
 | `produce` | Kind 7. Rebuild the unsigned block from its original round, parent QC, transactions and evidence. Compare the value and verify the supplied envelope. |
 | `vote` | Kind 7. Run the PREVOTE validation path, including execution and the valid-round proof. |
 | `finalize` | A length-prefixed kind 7 followed by a length-prefixed kind 8 PRECOMMIT QC. Compute receipts locally and commit the resulting kind 12. |
@@ -150,5 +152,7 @@ The two Python engines generate all 2881 consecutive heights. The native
 test consumes the full chain, including heights omitted from the published
 sample. The CLI test also creates certified but inconsistent histories.
 The [activation test](../../tests/node/V1ActivationTests.cpp) separately
-executes governance and the old-rule boundary through height 2592. None
+executes governance and the old-rule boundary through height 2592. It checks
+recovery of authenticated state pages and rejection of a second certified
+schedule with an unsupported migration hash. None
 of these checks authorizes signing, public deployment or V2 execution.

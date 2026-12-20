@@ -46,16 +46,87 @@ Version 5 commits typed outcomes. Historical validation must reproduce the
 original rules and bytes. Rewriting a version 4 marker changes neither the
 genesis binding nor the roots certified by the old signatures.
 [StorageMigration::migrate](../../src/node/history/StorageMigration.cpp)
-checks the schema file alone. `nodo storage migrate` reports `5 -> 5` for
-the current schema and rejects older versions. It does not validate the
-manifest, convert data, reconstruct missing files or create a history tree.
+without pins reports `5 -> 5` only for an already current installation.
+It checks the schema, manifest, network, protocol and genesis identity.
+This compatibility check does not replay blocks or repair damaged data.
 
-For an intact schema 4 directory, `nodo verify-history GENESIS_HASH TIP_HASH DATA_DIR`
-requires independent pins of the historical genesis and final block. It
-replays the original history and reports the certified state root and its
-typed projection. The projected root is a calculation for inspection.
-Existing certificates still cover only the original root. This command
-leaves the directory unchanged. See [ADR 0016](../spec/adr-0016-runtime-binary-profile.md).
+## Offline storage migration
+
+Stop other writers and keep a separate copy of the original directory.
+Use a trusted source independent of the files under inspection for both
+IDs. For a complete schema 4/4 `nodo/0.13` history, run the following
+commands with those IDs in `GENESIS` and `TIP` and the copy in `OLD`.
+
+```bash
+nodo verify-history "$GENESIS" "$TIP" "$OLD"
+nodo storage migrate --trusted-genesis "$GENESIS" --trusted-tip "$TIP" --data-dir "$OLD" --json
+nodo storage verify-migration --trusted-genesis "$GENESIS" --trusted-tip "$TIP" --data-dir "$OLD" --json
+```
+
+The first command only replays history. The second installs two immutable
+generations under `migrations/`. To stop after the first, add `--archive-only`
+to both storage commands. Repeat without that option to install and verify
+the projection. A request to downgrade a complete installation fails.
+Verification does not perform recovery. An identical installation reports
+`changed=false`.
+
+* Generation 1 encodes the tip obtained by replay under the original rules.
+  The source schema, genesis, manifest, ordered signed artifacts with their
+  QCs and any stored governance decisions remain in place. The receipt
+  commits to the exact bytes. The verifier authenticates policy 1 evidence
+  against historical proposals and votes before projecting anything.
+* Generation 2 encodes the typed governance and staking domains defined in
+  [ADR 0016](../spec/adr-0016-runtime-binary-profile.md). It preserves
+  account balances, supply, staking positions, proposal IDs, treasury
+  obligations and unaffected domains. Both images must decode canonically
+  and reproduce their roots. Only the original root has a certificate.
+  No projected record can authorize a historical decision or a signature.
+
+The old headers had no V1 rule-set field. Their receipts identify the
+exact compiled codec and policy with separate genesis-bound development
+fingerprints. A schema 5 projection never changes the original directory
+schema or permits execution under `nodo/0.15`. Normal startup refuses
+directories containing migration data.
+
+### V1 boundary
+
+The [V1 verifier](../protocol/v1-verification.md) uses the same journal.
+At the finalized height immediately preceding activation, it checks the
+old-rule QC, active version and rules, governance schedule, successor fields
+and all three [ADR 0010](../spec/adr-0010-protocol-upgrades.md) commitments.
+Only the installed storage rehearsal matches. The archive contains the
+ordered canonical V1 leaves. The second image contains length-prefixed
+kind 13 pages with proofs. The adapter checks every decoded leaf, restores
+the state, audits supply and requires the same active set and root.
+Each image is bounded to 64 MiB. Unsupported commitments or larger images
+stop installation. The node cannot execute or sign the successor.
+Live activation and the first new-rule block remain gated by roadmap 7.1.
+
+### Publication and recovery
+
+The writer holds the history lock through replay and publication.
+`N.state` is immutable and `N.nodo` binds its hash, parent manifest,
+chain, genesis, height, block, historical bytes, rule selection, transition,
+codecs, supply and both roots. Only `current.nodo` selects a generation.
+The [journal](../../src/node/history/MigrationJournal.cpp) derives every
+path and expected byte from trusted replay.
+
+| Durable phase in `pending.nodo` | Recovery check |
+| --- | --- |
+| `PREPARED` | Confirm the exact transition and predecessor. Reuse an existing image only if it matches replay. |
+| `IMAGES` | Read the image back and persist the deterministic receipt. |
+| `VERIFIED` | Recheck the source, images and receipts. Atomically replace the manifest or recognize its completed replacement. |
+| `PUBLISHED` | Verify the selected generation before retiring the journal durably. |
+
+After interruption, rerun the same migration with the same pins. A V1
+reload also resumes a durable intent before returning a usable context.
+Before the first journal rename only an explicit request can begin the
+installation. Retrying a completed step never applies its transition twice.
+If verification reports damage, preserve all files including the journal,
+check the independent pins and recover an intact copy. Never edit receipts,
+clear a pending marker by hand or use an image as a substitute for history.
+The [failure tests](../../tests/node/history/StorageMigrationTests.cpp)
+terminate the writer across both generations and during recovery.
 
 Keep incompatible data intact. Initialize a **different** directory with
 a compatible genesis and obtain compatible finalized history from the
@@ -89,6 +160,7 @@ remain. Never use `init` to repair a damaged directory.
 | `blocks/store/` or `bootstrap/<checkpoint-id>/store/` | Disk indices and records for blocks by height and hash, transactions by ID, finalization, validator changes, state roots, supply deltas, and crash-safe A/B authenticated tip protocol state (`tipstate.a` / `tipstate.b`). |
 | `blocks/store/indices.clean` | Local metadata for reopening dense, synchronized indices. A missing or stale marker triggers a full index scan. |
 | `history.write.lock` | A persistent file used for an exclusive OS lock during initialization, recovery, replay or publication. The OS releases ownership when the process exits. Leave the file in place. |
+| `migrations/` | Offline generation images, receipts, selected manifest and any pending migration journal. |
 | `finalization.commit.pending` | Checksummed V2 finalization journal. Keep this file for recovery. |
 | `runtime/fast_sync_snapshots/<height>.fastsnap`, `runtime/fast_sync_snapshots/latest` | Derived cache and latest-height pointer. Automatic publication occurs at validator epoch boundaries and uses the finalized block timestamp. |
 | `runtime/epoch_snapshot_manifest.nodo` | Written when the published tip includes an epoch snapshot digest. |

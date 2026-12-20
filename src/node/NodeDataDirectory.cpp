@@ -867,6 +867,13 @@ NodeDataDirectoryInitResult NodeDataDirectory::initialize(
         );
     }
 
+    if (std::filesystem::exists(std::filesystem::symlink_status(directoryConfig.rootPath() / "migrations"))) {
+        return NodeDataDirectoryInitResult::rejected(
+            NodeDataDirectoryInitStatus::INVALID_CONFIG,
+            "Migration images cannot authorize a live development node."
+        );
+    }
+
     if (hasV1History(directoryConfig.rootPath())) {
         return NodeDataDirectoryInitResult::rejected(
             NodeDataDirectoryInitStatus::INVALID_CONFIG,
@@ -993,6 +1000,8 @@ NodeDataDirectoryInitResult NodeDataDirectory::initialize(
         const storage::HistoryWriteLock historyLock(directoryConfig.rootPath());
         CertifiedBlockAlarm::requireClear(directoryConfig);
         if (std::filesystem::exists(directoryConfig.manifestPath()) ||
+            hasV1History(directoryConfig.rootPath()) ||
+            std::filesystem::exists(std::filesystem::symlink_status(directoryConfig.rootPath() / "migrations")) ||
             detectExistingInstallationWithoutManifest(directoryConfig)) {
             return NodeDataDirectoryInitResult::rejected(
                 NodeDataDirectoryInitStatus::IO_ERROR,
@@ -1104,6 +1113,13 @@ NodeDataDirectoryReadResult NodeDataDirectory::loadManifest(
         return NodeDataDirectoryReadResult::rejected(
             NodeDataDirectoryReadStatus::INVALID_CONFIG,
             "Node data directory config is invalid."
+        );
+    }
+
+    if (std::filesystem::exists(std::filesystem::symlink_status(directoryConfig.rootPath() / "migrations"))) {
+        return NodeDataDirectoryReadResult::rejected(
+            NodeDataDirectoryReadStatus::INVALID_CONFIG,
+            "Migration images cannot authorize a live development node."
         );
     }
 

@@ -70,6 +70,7 @@ private:
   friend class RuntimeBlockPipeline;
   friend class PersistentBlockStateSyncApplier;
   friend class FinalizedBlockStore;
+  friend class StorageMigration;
   using Admission = consensus::V1ProposalAdmission;
   struct Finalized {
     Codec::Header header;
@@ -107,6 +108,7 @@ private:
   std::shared_ptr<WriterLock> m_lock;
   bool m_storageFailed = false;
   std::uintmax_t m_historyBytes = 0;
+  Digest m_verifiedStream{};
   std::string m_error;
 
   struct Pending {

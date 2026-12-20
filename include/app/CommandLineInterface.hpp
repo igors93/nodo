@@ -62,6 +62,8 @@ public:
   std::uint64_t height;                       // --height N
   bool heightProvided;
   std::filesystem::path sourceDataDirectory;  // --source-dir PATH
+  std::string migrationGenesis, migrationTip;
+  bool archiveOnly = false;
   std::string trustedCheckpoint;              // --trusted-checkpoint H:ID
   std::uint64_t retainBlocks;                 // --retain-blocks N
   std::uint32_t retainSnapshots;              // --retain-snapshots N

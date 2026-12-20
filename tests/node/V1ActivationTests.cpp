@@ -5,6 +5,8 @@
 #include "node/V1ValidationContext.hpp"
 #include "node/consensus/BlockProductionPhase.hpp"
 #include "node/consensus/BlockVotingPhase.hpp"
+#include "node/history/StorageMigration.hpp"
+#include "serialization/CanonicalWriter.hpp"
 #include "storage/AtomicFile.hpp"
 
 #include <algorithm>
@@ -30,6 +32,8 @@ using Digest = Chain::Digest;
 using Schedule = nodo::consensus::V1UpgradeSchedule;
 using Voting = nodo::consensus::BlockVotingPhase;
 using Store = nodo::node::FinalizedBlockStore;
+using Migration = nodo::node::StorageMigration;
+using Atomic = nodo::storage::AtomicFile;
 using Pipeline = nodo::node::RuntimeBlockPipeline;
 using Import = nodo::node::PersistentBlockStateSyncApplier;
 using Produce = nodo::consensus::BlockProductionPhase;
@@ -44,7 +48,27 @@ constexpr std::uint64_t fee = 10'000;
 constexpr std::uint64_t deposit = 100;
 constexpr Codec::PrivateKeyBytes payer{11};
 constexpr Codec::PrivateKeyBytes quorumSigner{21};
-constexpr Codec::ProtocolUpgradeAction upgrade{2, activation, {31}, {32}, {33}};
+
+void checkMigrationPins() {
+  const nodo::test::VectorFile vectors(nodo::test::readSpecFile("v1-node-vectors.json"));
+  const auto &blocks = vectors.section("blocks", 3);
+  nodo::serialization::CanonicalWriter manifest;
+  manifest.writeUInt32(5);
+  const auto file = [&](std::string_view path, const Bytes &contents) {
+    manifest.writeString(path);
+    manifest.writeBytes(contents);
+  };
+  file("genesis", vectors.section("genesis", 1).front().bytes("genesis_hex"));
+  file("invalid/forged-state", vectors.section("invalid", 12).front().bytes("artifact_hex"));
+  file("valid/block-1", blocks[0].bytes("artifact_hex"));
+  file("valid/block-2", blocks[1].bytes("artifact_hex"));
+  file("valid/snapshot-2", blocks[1].bytes("snapshot_hex"));
+  require(nodo::crypto::taggedHash("RULE-VECTORS", manifest.bytes()).bytes() ==
+              Migration::v1VectorsHash() &&
+              nodo::crypto::Hash256(Migration::v1SupportedRules()).toHex() ==
+                  "427b8a12de7248884500c47e41cf1228c3ac21677e4b44d0db76c054c0ad375e",
+          "The storage rehearsal changed an immutable artifact commitment.");
+}
 
 Digest validator(const Codec::PrivateKeyBytes &seed) {
   return Codec::deriveValidatorId(Codec::deriveEd25519PublicKey(seed));
@@ -55,10 +79,14 @@ Digest validator(const Codec::PrivateKeyBytes &seed) {
 struct Fixture {
   Codec::Genesis genesis;
   std::map<Digest, Codec::PrivateKeyBytes> signingKeys;
-  Digest rules = Schedule::ruleSetHash(2, upgrade.ruleBundleHash,
-                                      upgrade.vectorsHash, upgrade.migrationHash);
+  Codec::ProtocolUpgradeAction upgrade{2, activation, Migration::v1BundleHash(),
+                                       Migration::v1VectorsHash(), Migration::v1MigrationHash()};
+  Digest rules;
 
-  Fixture() {
+  explicit Fixture(bool supported) {
+    if (!supported) upgrade.migrationHash.front() ^= 1;
+    rules = Schedule::ruleSetHash(2, upgrade.ruleBundleHash,
+                                  upgrade.vectorsHash, upgrade.migrationHash);
     const nodo::test::VectorFile vectors(nodo::test::readSpecFile("v1-node-vectors.json"));
     const auto &record = vectors.section("genesis", 1).front();
     genesis.parameters = Codec::decodeParameterSet(record.bytes("parameters_hex"));
@@ -284,8 +312,54 @@ void checkInterruptedAppend(const Fixture &fixture, const std::vector<Bytes> &hi
   }
 }
 
-void checkActivation() {
-  const Fixture fixture;
+void checkInterruptedMigration(const Fixture &fixture, const std::string &original,
+                               const fs::path &directory, const Bytes &last) {
+  const auto path = directory / "history.v1";
+  require(fs::create_directory(directory), "Interruption test must use a fresh directory.");
+  Atomic::writeTextFile(path, original);
+  static bool interrupted = false;
+  {
+    auto writer = fixture.start();
+    Store::reload(writer, directory);
+    Atomic::setFaultHookForTesting([](std::string_view step, const fs::path &file) {
+      if (step == "atomic.sync-parent" && file.filename() == "pending.nodo") {
+        interrupted = true;
+        throw std::runtime_error("Interrupted after publication of the migration journal.");
+      }
+    });
+    const auto result = Migration::migrate(writer);
+    Atomic::setFaultHookForTesting(nullptr);
+    require(interrupted && !result.success && !Migration::verify(writer).success &&
+                Atomic::readTextFile(path) == original,
+            "The interrupted migration was visible or changed a signed artifact.");
+  }
+  const auto journal = directory / "migrations" / "pending.nodo";
+  const auto prepared = Atomic::readTextFile(journal);
+  {
+    auto audit = fixture.start();
+    bool rejected = false;
+    try {
+      Store::reload(audit, directory, Store::V1ReloadMode::VerifyMigration);
+    } catch (const std::exception &) {
+      rejected = true;
+    }
+    require(rejected && audit.finalizedHeight() == 0 &&
+                Atomic::readTextFile(journal) == prepared &&
+                !fs::exists(journal.parent_path() / "current.nodo"),
+            "Read-only verification exposed or completed an interrupted migration.");
+  }
+  auto replay = fixture.start();
+  Store::reload(replay, directory);
+  const auto recovered = Migration::verify(replay);
+  require(recovered.success && recovered.inputRoot.bytes() == replay.stateRoot() &&
+              recovered.outputRoot == recovered.inputRoot &&
+              Atomic::readTextFile(path) == original,
+          "Replay failed to recover the authorized migration.");
+  requireStopped(replay, fixture, last);
+}
+
+void checkActivation(bool supported) {
+  const Fixture fixture(supported);
   auto chain = fixture.start();
   const auto actions = fixture.transactions();
   std::optional<Codec::QuorumCertificate> parent;
@@ -345,7 +419,29 @@ void checkActivation() {
   const auto directory = fs::temp_directory_path() /
                          ("nodo-v1-activation-" + std::to_string(nonce));
   require(fs::create_directory(directory), "fresh activation directory");
+  const auto path = directory / "history.v1";
+  require(!Migration::migrate(chain).success,
+          "In-memory validation must not publish a storage migration.");
+  if (!supported) {
+    // This variant has a genuine vote, governance decision and old-rule QC.
+    // Only the migration commitment differs from the compiled rehearsal.
+    {
+      auto imported = fixture.start();
+      Store::reload(imported, directory);
+      require(imported.sync(history), "Failed to import the unknown migration boundary.");
+      const auto before = Atomic::readTextFile(path);
+      const auto result = Migration::migrate(imported);
+      require(!result.success && result.reason.find("UNSUPPORTED_MIGRATION_RULES") !=
+                   std::string::npos && !Migration::verify(imported).success &&
+                   Atomic::readTextFile(path) == before,
+              "An unsupported migration changed finalized history or was accepted.");
+      requireStopped(imported, fixture, history.back());
+    }
+    fs::remove_all(directory);
+    return;
+  }
   checkInterruptedAppend(fixture, history, directory);
+  std::string original;
   {
     auto imported = fixture.start();
     Store::reload(imported, directory);
@@ -367,6 +463,8 @@ void checkActivation() {
             "Rollback must discard future electorates and recover the genesis set.");
     require(Import::importFinalizedBatch(imported, {history.begin() + 1, history.end() - 1}),
             "historical import failed before upgrade");
+    require(!Migration::migrate(imported).success,
+            "A scheduled upgrade cannot migrate before the boundary QC.");
     const auto final = Codec::decodeFinalizedArtifact(history.back());
     Codec::Proposal p;
     p.header = final.header;
@@ -390,10 +488,27 @@ void checkActivation() {
             "authorized upgrade failed durable finalization");
     checkColdHistory(imported, fixture, history);
     requireStopped(imported, fixture, history.back());
+    original = Atomic::readTextFile(path);
+    require(!Migration::verify(imported).success,
+            "A valid upgrade announcement was mistaken for an installed migration.");
+    const auto result = Migration::migrate(imported);
+    require(result.success && !result.actions.empty(), "Storage migration failed: " + result.reason);
+    const auto generations = directory / "migrations";
+    require(result.actions.size() == 2 && fs::exists(generations / "1.state") &&
+                fs::exists(generations / "2.state") && !fs::exists(generations / "pending.nodo"),
+            "Both V1 storage generations must be durable.");
+    require(result.height == activation - 1 && result.fromVersion == 1 && result.toVersion == 2 &&
+                result.sourceRules.bytes() == fixture.genesis.ruleSetHash &&
+                result.targetRules.bytes() == fixture.rules &&
+                result.inputRoot.bytes() == chain.stateRoot() &&
+                result.outputRoot == result.inputRoot && result.supplyRaw == 10'000 + deposit &&
+                imported.stateRoot() == chain.stateRoot() && Atomic::readTextFile(path) == original,
+            "Page installation changed the old state, governance evidence or live supply.");
+    requireStopped(imported, fixture, history.back());
   }
   {
     auto replay = fixture.start();
-    Store::reload(replay, directory);
+    Store::reload(replay, directory, Store::V1ReloadMode::VerifyMigration);
     require(replay.stateRoot() == chain.stateRoot() &&
               replay.finalizedHeight() == activation - 1 &&
               replay.finalizedHeader(activation - 1) && chain.finalizedHeader(activation - 1) &&
@@ -402,17 +517,47 @@ void checkActivation() {
           "fresh replay lost the authorized upgrade or changed its state");
     checkColdHistory(replay, fixture, history);
     requireStopped(replay, fixture, history.back());
+    const auto installed = Migration::verify(replay);
+    const auto repeat = Migration::migrate(replay);
+    require(installed.success && installed.outputRoot.bytes() == chain.stateRoot() &&
+                repeat.success && repeat.actions.empty() && Atomic::readTextFile(path) == original,
+            "Restart did not verify the same migration exactly once.");
+    const auto pages = directory / "migrations" / "2.state";
+    auto image = Atomic::readTextFile(pages);
+    image.back() ^= 1;
+    Atomic::writeTextFile(pages, image);
+    require(!Migration::verify(replay).success && !Migration::migrate(replay).success &&
+                Atomic::readTextFile(pages) == image && Atomic::readTextFile(path) == original,
+            "V1 migration silently accepted or replaced a modified proof.");
+    image.back() ^= 1;
+    Atomic::writeTextFile(pages, image);
+    auto changed = original;
+    changed.back() ^= 1;
+    Atomic::writeTextFile(path, changed);
+    require(!Migration::verify(replay).success && !Migration::migrate(replay).success &&
+                Atomic::readTextFile(path) == changed,
+            "A same-size modification of finalized bytes went undetected.");
   }
-  fs::remove(directory / "history.v1");
-  fs::remove(directory / "writer.v1.lock");
-  fs::remove(directory);
+  checkInterruptedMigration(fixture, original, directory / "interrupted", history.back());
+  auto damaged = fixture.start();
+  bool refused = false;
+  try {
+    Store::reload(damaged, directory);
+  } catch (const std::exception &) {
+    refused = true;
+  }
+  require(refused && damaged.finalizedHeight() == 0,
+          "A migration bypassed old-rule verification after history damage.");
+  fs::remove_all(directory);
 }
 
 } // namespace
 
 int main() {
   try {
-    checkActivation();
+    checkMigrationPins();
+    checkActivation(true);
+    checkActivation(false);
     std::cout << "V1 governance activation and replay passed.\n";
     return 0;
   } catch (const std::exception &e) {

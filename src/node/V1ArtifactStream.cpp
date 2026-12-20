@@ -3,6 +3,7 @@
 #include "node/FinalizedBlockStore.hpp"
 #include "node/PersistentBlockStateSync.hpp"
 #include "node/V1ValidationContext.hpp"
+#include "node/history/StorageMigration.hpp"
 #include "storage/AtomicFile.hpp"
 #include "../storage/FileReplacement.hpp"
 
@@ -34,6 +35,14 @@ namespace {
 using Chain = V1ValidationContext;
 using Bytes = Chain::Bytes;
 using Encoding = serialization::V1EncodingPrimitives;
+
+// Chain exact verified frames in order. The outer size is canonical and
+// the preceding digest has fixed width. No projected bytes enter this log.
+Chain::Digest extendHistory(const Chain::Digest &previous, const Bytes &frame) {
+  return crypto::taggedHash("STORAGE-V1-HISTORY", {
+      std::string_view(reinterpret_cast<const char *>(previous.data()), previous.size()),
+      std::string_view(reinterpret_cast<const char *>(frame.data()), frame.size())}).bytes();
+}
 
 void appendFrame(std::string &log, const Bytes &frame) {
   for (int shift : {24, 16, 8, 0}) {
@@ -107,7 +116,7 @@ std::optional<std::uintmax_t> localSize(const std::filesystem::path &path) {
   if (!std::filesystem::exists(status)) {
     return std::nullopt;
   }
-  if (!std::filesystem::is_regular_file(status)) {
+  if (!std::filesystem::is_regular_file(status) || std::filesystem::hard_link_count(path) != 1) {
     throw std::invalid_argument("V1 history and journal must be local regular files");
   }
   return std::filesystem::file_size(path);
@@ -278,14 +287,14 @@ std::vector<Bytes> readV1Frames(std::istream &input, std::size_t maxFrames) {
 struct V1ValidationContext::WriterLock {
   int descriptor = -1;
 
-  explicit WriterLock(const std::filesystem::path &path) {
+  WriterLock(const std::filesystem::path &path, bool create) {
 #ifdef _WIN32
-    if (_wsopen_s(&descriptor, path.c_str(), _O_RDWR | _O_CREAT | _O_NOINHERIT,
+    if (_wsopen_s(&descriptor, path.c_str(), _O_RDWR | (create ? _O_CREAT : 0) | _O_NOINHERIT,
                   _SH_DENYRW, _S_IREAD | _S_IWRITE) != 0) {
       throw std::runtime_error("Cannot lock V1 data directory");
     }
 #else
-    descriptor = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    descriptor = ::open(path.c_str(), O_RDWR | (create ? O_CREAT : 0) | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (descriptor < 0 || ::flock(descriptor, LOCK_EX | LOCK_NB) != 0) {
       if (descriptor >= 0) {
         ::close(descriptor);
@@ -303,21 +312,52 @@ struct V1ValidationContext::WriterLock {
   }
 };
 
-void FinalizedBlockStore::reload(Chain &chain, const std::filesystem::path &directory) {
+StorageMigration::Digest StorageMigration::v1StreamHash(const std::filesystem::path &path) {
+  Digest digest{};
+  std::ifstream input(path, std::ios::binary);
+  readFrames(input, std::numeric_limits<std::size_t>::max(),
+             [&](const Bytes &frame) { digest = extendHistory(digest, frame); });
+  return digest;
+}
+
+void FinalizedBlockStore::reload(Chain &chain, const std::filesystem::path &directory,
+                                 V1ReloadMode mode) {
+  namespace fs = std::filesystem;
+  const bool audit = mode == V1ReloadMode::VerifyMigration;
   if (chain.nextHeight() != 1 || chain.m_lock || directory.empty()) {
     throw std::invalid_argument("V1 reload requires a fresh context");
   }
+  // Reject mixed stores before creating even a writer lock. In particular
+  // a generation directory is never a data root.
+  const auto present = [](const fs::path &path) { return fs::exists(fs::symlink_status(path)); };
+  const auto root = fs::weakly_canonical(directory);
   const NodeDataDirectoryConfig development(directory);
-  if (std::filesystem::exists(development.manifestPath()) ||
-      std::filesystem::exists(development.storageSchemaVersionPath())) {
+  if ((present(directory) && !fs::is_directory(fs::symlink_status(directory))) ||
+      present(development.manifestPath()) || present(development.storageSchemaVersionPath()) ||
+      present(development.genesisConfigPath()) || present(development.blocksDirectoryPath()) ||
+      present(directory / "history.write.lock") || present(directory / "current.nodo") ||
+      present(directory / "pending.nodo") ||
+      ((root.filename() == "blocks" || root.filename() == "migrations") &&
+       (present(root.parent_path() / "manifest.nodo") ||
+        present(root.parent_path() / "history.v1")))) {
     throw std::invalid_argument("V1 verification requires a separate data directory");
   }
-  std::filesystem::create_directories(directory);
-  auto lock = std::make_shared<Chain::WriterLock>(directory / "writer.v1.lock");
+  const auto lockPath = directory / "writer.v1.lock";
+  const auto priorLock = localSize(lockPath);
+  if (audit && (!priorLock || !present(directory / "migrations"))) {
+    throw std::invalid_argument("No installed V1 migration");
+  }
+  if (!audit) fs::create_directories(directory);
+  auto lock = std::make_shared<Chain::WriterLock>(lockPath, !audit);
   const auto path = directory / "history.v1";
   const auto pending = directory / "history.v1.pending";
   const auto historySize = localSize(path);
   const auto journalSize = localSize(pending);
+  const auto migration = std::filesystem::symlink_status(directory / "migrations");
+  if (std::filesystem::exists(migration) &&
+      (!std::filesystem::is_directory(migration) || !historySize || journalSize)) {
+    throw std::invalid_argument("Migration requires a separate committed V1 history");
+  }
   if (historySize || journalSize) {
     auto offset = historySize.value_or(0);
     std::uintmax_t length = 0;
@@ -336,6 +376,7 @@ void FinalizedBlockStore::reload(Chain &chain, const std::filesystem::path &dire
                  Chain::Codec::encodeGenesis(chain.m_genesis));
     const auto verify = [&](const Bytes &bytes) {
       replay.apply(replay.checkArtifact(bytes));
+      replay.m_verifiedStream = extendHistory(replay.m_verifiedStream, bytes);
     };
     constexpr auto unlimited = std::numeric_limits<std::size_t>::max();
     if (offset) {
@@ -352,6 +393,19 @@ void FinalizedBlockStore::reload(Chain &chain, const std::filesystem::path &dire
     if (!replay.finalizedHeight()) {
       throw std::invalid_argument("Empty V1 history");
     }
+    if (std::filesystem::exists(migration)) {
+      // Validate or finish the installation before exposing any live state.
+      replay.m_directory = std::filesystem::absolute(directory);
+      replay.m_historyBytes = offset + length;
+      replay.m_lock = lock;
+      if (audit) {
+        const auto result = StorageMigration::verify(replay);
+        if (!result.success) throw std::invalid_argument(result.reason);
+      } else {
+        StorageMigration::recoverV1(replay);
+      }
+    }
+    chain.m_verifiedStream = replay.m_verifiedStream;
     chain.m_state = std::move(replay.m_state);
     chain.m_lineage = std::move(replay.m_lineage);
     chain.m_root = replay.m_root;
@@ -391,6 +445,10 @@ bool V1ValidationContext::commit(const std::vector<Bytes> &batch) {
     if (m_lock) {
       const auto path = m_directory / "history.v1";
       const auto pending = m_directory / "history.v1.pending";
+      if (std::filesystem::exists(std::filesystem::symlink_status(m_directory / "migrations"))) {
+        throw std::runtime_error("Cannot append V1 artifacts across the migration boundary");
+      }
+      auto verifiedStream = m_verifiedStream;
       std::uint64_t length = 0;
       for (const auto &bytes : batch) {
         length += 4 + bytes.size();
@@ -401,6 +459,7 @@ bool V1ValidationContext::commit(const std::vector<Bytes> &batch) {
       putSize(journal, length);
       for (const auto &bytes : batch) {
         appendFrame(journal, bytes);
+        verifiedStream = extendHistory(verifiedStream, bytes);
       }
       // An I/O failure can leave a complete journal or a partial append.
       // Only a fresh, locked replay can decide the durable tip afterwards.
@@ -414,6 +473,7 @@ bool V1ValidationContext::commit(const std::vector<Bytes> &batch) {
       finishAppend(path, frames, m_historyBytes, length);
       clearJournal(pending);
       m_historyBytes += length;
+      m_verifiedStream = verifiedStream;
       m_storageFailed = false;
     }
     refreshPool();

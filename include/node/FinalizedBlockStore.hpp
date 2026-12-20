@@ -73,7 +73,9 @@ private:
 // must never be retried as a new block.
 class FinalizedBlockStore {
 public:
-  static void reload(V1ValidationContext &chain, const std::filesystem::path &directory);
+  enum class V1ReloadMode { Recover, VerifyMigration };
+  static void reload(V1ValidationContext &chain, const std::filesystem::path &directory,
+                     V1ReloadMode mode = V1ReloadMode::Recover);
   static bool persist(V1ValidationContext &chain, const std::vector<unsigned char> &artifact);
 
   /* Completes or rolls back cleanup for a commit interrupted by a crash. */

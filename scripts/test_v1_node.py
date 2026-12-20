@@ -79,12 +79,22 @@ def genesis_checks(node):
     node.run("reload", None, chain="other-network")
     node.run("reload", None, genesis_hash=flip_last(raw(initial["genesis_hash"])).hex())
     node.run("reload", None, rules=flip_last(raw(initial["rules"])).hex())
+    node.run("verify-migration", None, directory="uninstalled")
+    node.run("unknown", None, b"ignored", directory="uninstalled")
+    if (node.work / "uninstalled").exists():
+        raise AssertionError("audit or unsupported operation initialized a directory")
     development = node.work / "development"
     development.mkdir()
     (development / "manifest.nodo").write_bytes(b"untrusted development directory")
     node.run("reload", None, directory="development")
     if (development / "writer.v1.lock").exists():
         raise AssertionError("V1 verifier modified another profile")
+    for child in ("blocks", "migrations"):
+        directory = development / child
+        directory.mkdir()
+        node.run("reload", None, directory=directory)
+        if list(directory.iterdir()):
+            raise AssertionError("V1 verifier modified historical storage")
     result = subprocess.run([node.executable, "init", "--network", "localnet",
                              "--data-dir", node.work / "local"],
                             cwd=node.work, capture_output=True, timeout=30)
@@ -166,6 +176,14 @@ def admission_checks(node, vectors):
     original = history.read_bytes()
     if original != framed(first, second, third):
         raise AssertionError("persisted history differs from canonical frames")
+    node.run("migrate", None, reason="no authorized upgrade at this height")
+    node.run("verify-migration", None, reason="no installation")
+    migration = history.parent / "migrations"
+    if migration.exists() or history.read_bytes() != original:
+        raise AssertionError("unannounced migration modified storage")
+    migration.mkdir()
+    node.run("reload", None, reason="migration outside an authorized boundary")
+    migration.rmdir()
     alternate = next(v for v in vectors["invalid"] if v["name"] == "forged_receipt")
     for reason, corrupt in (("truncated QC", original[:-1]),
                             ("certified wrong execution", framed(first, alternate))):
@@ -183,6 +201,10 @@ def admission_checks(node, vectors):
     for n in (0, 1, len(framed(second)), len(batch) - 1, len(batch)):
         history.write_bytes(prefix + batch[:n])
         pending.write_bytes(u64(len(prefix)) + u64(len(batch)) + batch)
+        node.run("verify-migration", None, reason="unfinished V1 append")
+        if (history.read_bytes() != prefix + batch[:n]
+                or pending.read_bytes() != u64(len(prefix)) + u64(len(batch)) + batch):
+            raise AssertionError("audit finished an interrupted V1 append")
         node.run("reload", third, reason=f"recover append at byte {n}")
         if history.read_bytes() != original or pending.exists():
             raise AssertionError("V1 recovery must append missing bytes exactly once")

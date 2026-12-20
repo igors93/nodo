@@ -128,8 +128,11 @@ system records and STATUS fields. The [V1 verifier](../protocol/v1-verification.
 executes scheduling and cancellation, checks both commitments against
 the resulting schedule and stops before an unsupported successor. The
 [activation test](../../tests/node/V1ActivationTests.cpp) reaches that
-boundary from genesis through governance and replays it. Phase 3.15 must
-make migrations atomic and crash recoverable. Phase
+boundary from genesis through governance and replays it. The
+[storage adapter](../../src/node/history/V1Migration.cpp) can install
+the approved storage rehearsal after checking the old-rule boundary QC,
+active and successor commitments, roots and monetary conservation. Recovery
+uses the same checks. This grants no execution rights at activation. Phase
 7.1 must enforce proposal authorization, scheduling, cancellation, the
 boundary QC, activation, historical dispatch, fail-closed signing and
 independent replay in every path (producer, validator, sync, snapshot import

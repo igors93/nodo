@@ -219,6 +219,8 @@ CommandLineInterface::parse(const std::vector<std::string> &args) {
   const bool alarm = options.command == "alarm status" ||
                      options.command == "alarm verify" ||
                      options.command == "alarm reconcile";
+  const bool migration = options.command == "storage migrate" ||
+                         options.command == "storage verify-migration";
   bool directoryProvided = false;
   while (index < args.size()) {
     const std::string &option = args[index];
@@ -229,6 +231,26 @@ CommandLineInterface::parse(const std::vector<std::string> &args) {
       continue;
     }
 
+    if (migration && (option == "--trusted-genesis" || option == "--trusted-tip")) {
+      auto &pin = option == "--trusted-genesis" ? options.migrationGenesis : options.migrationTip;
+      if (!pin.empty() || index + 1 >= args.size() ||
+          !crypto::Hash256::isCanonicalHex(args[index + 1])) {
+        throw std::invalid_argument(option + " requires one canonical hash.");
+      }
+      pin = args[index + 1];
+      index += 2;
+      continue;
+    }
+    if (migration && option == "--archive-only" && !options.archiveOnly) {
+      options.archiveOnly = true;
+      ++index;
+      continue;
+    }
+    if (migration && option != "--json" &&
+        (option != "--data-dir" || directoryProvided || index + 1 >= args.size() ||
+         args[index + 1].empty() || isOption(args[index + 1]))) {
+      throw std::invalid_argument("Unexpected or repeated migration option: " + option);
+    }
     if (option == "--alarm-id") {
       if (options.command != "alarm reconcile" || !options.alarmId.empty() ||
           index + 1 >= args.size() || !crypto::Hash256::isCanonicalHex(args[index + 1])) {
@@ -748,6 +770,13 @@ CommandLineInterface::parse(const std::vector<std::string> &args) {
     throw std::invalid_argument("Unknown option: " + option);
   }
 
+  if (migration && !options.showHelp &&
+      (options.command == "storage verify-migration" || options.archiveOnly ||
+       !options.migrationGenesis.empty() || !options.migrationTip.empty()) &&
+      (options.migrationGenesis.empty() || options.migrationTip.empty() || !directoryProvided)) {
+    throw std::invalid_argument(
+        "Historical migration requires --trusted-genesis HASH --trusted-tip HASH --data-dir PATH.");
+  }
   if (options.command == "alarm reconcile" && !options.showHelp && options.alarmId.empty()) {
     throw std::invalid_argument("alarm reconcile requires --alarm-id HASH.");
   }
@@ -762,7 +791,7 @@ std::string CommandLineInterface::helpText() {
          "  nodo help\n"
          "  nodo verify-history GENESIS_HASH TIP_HASH DATA_DIR\n"
          "  nodo verify-v1 CHAIN GENESIS_HASH RULES_HASH GENESIS_FILE DATA_DIR "
-         "reload|produce|vote|finalize|store|import|sync|snapshot [INPUT_FILE]\n"
+         "reload|migrate|verify-migration|produce|vote|finalize|store|import|sync|snapshot [INPUT_FILE]\n"
          "  nodo verify-v1 CHAIN GENESIS_HASH RULES_HASH GENESIS_FILE DATA_DIR "
          "peer LOCAL_KEY PEER_KEY TRANSCRIPT_HASH CAPTURE_TIME INPUT_FILE\n"
          "  nodo init [--network localnet|testnet-candidate] [--data-dir PATH] "
@@ -837,6 +866,8 @@ std::string CommandLineInterface::helpText() {
          "--trusted-checkpoint HEIGHT:CHECKPOINT_ID --data-dir PATH\n"
          "  nodo checkpoint audit-suffix [--data-dir PATH]\n"
          "  nodo storage status|migrate [--data-dir PATH] [--json]\n"
+         "  nodo storage migrate|verify-migration --trusted-genesis HASH --trusted-tip HASH "
+         "--data-dir PATH [--archive-only] [--json]\n"
          "  nodo pruning status|run [--data-dir PATH] "
          "[--mode archive|normal|light] [--retain-blocks N] "
          "[--retain-snapshots N] [--dry-run]\n"

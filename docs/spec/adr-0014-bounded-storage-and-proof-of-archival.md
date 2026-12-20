@@ -515,11 +515,12 @@ Normal startup rejects schemas 1 through 4. Preserve historical roots and
 the corresponding execution and validation rules. Replacing the text of
 schema 4 governance outcomes with typed fields would invalidate certified history.
 [StorageMigration](../../src/node/history/StorageMigration.cpp)
-checks the schema and reports an already-current directory for `5 -> 5`.
-`storage migrate` performs no conversion, history backfill or manifest
-repair. It cannot establish protocol compatibility. Preserve the original
-directory and consult [storage and reload](../architecture/storage-and-reload.md)
-before changing builds.
+checks the current schema, protocol and genesis in its unpinned mode.
+With independent genesis and tip pins it can install authenticated
+schema 4 history and its typed projection in separate generations.
+The source remains intact. See
+[offline storage migration](../architecture/storage-and-reload.md#offline-storage-migration)
+for recovery and the activation boundary.
 
 ## Parameters
 

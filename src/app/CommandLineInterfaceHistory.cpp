@@ -378,18 +378,46 @@ CommandLineResult storageStatus(const CommandLineOptions &options,
 }
 
 CommandLineResult storageMigrate(const CommandLineOptions &options) {
-  const node::StorageMigrationResult result = node::StorageMigration::migrate(
-      node::NodeDataDirectoryConfig(options.dataDirectory));
+  using Migration = node::StorageMigration;
+  const node::NodeDataDirectoryConfig directory(options.dataDirectory);
+  node::StorageMigrationResult result;
+  if (options.migrationGenesis.empty()) {
+    result = Migration::migrate(directory);
+  } else {
+    const auto genesis = crypto::Hash256::parseHex(options.migrationGenesis);
+    const auto tip = crypto::Hash256::parseHex(options.migrationTip);
+    result = options.command == "storage verify-migration"
+        ? Migration::verifyHistorical(directory, genesis, tip, options.archiveOnly)
+        : Migration::migrateHistorical(directory, genesis, tip, options.archiveOnly);
+  }
   if (!result.success) {
     return failure("Storage migration failed: " + result.reason);
   }
   std::ostringstream out;
+  if (options.outputJson) {
+    out << "{\"fromVersion\":" << result.fromVersion << ",\"toVersion\":" << result.toVersion
+        << ",\"changed\":" << (result.actions.empty() ? "false" : "true")
+        << ",\"reason\":" << jsonString(result.reason);
+    if (result.height) {
+      out << ",\"height\":" << result.height << ",\"inputRoot\":" << jsonString(result.inputRoot.toHex())
+          << ",\"outputRoot\":" << jsonString(result.outputRoot.toHex())
+          << ",\"sourceRules\":" << jsonString(result.sourceRules.toHex())
+          << ",\"targetRules\":" << jsonString(result.targetRules.toHex())
+          << ",\"supplyRaw\":" << result.supplyRaw;
+    }
+    return CommandLineResult::success(out.str() + "}\n");
+  }
+  if (result.height) {
+    out << "Offline migration height=" << result.height << " supply=" << result.supplyRaw
+        << " input_root=" << result.inputRoot.toHex() << " output_root=" << result.outputRoot.toHex()
+        << "\n" << result.reason << "\n";
+  }
   out << "Storage schema: " << result.fromVersion << " -> " << result.toVersion
       << "\n";
   for (const std::string &action : result.actions) {
     out << "  " << action << "\n";
   }
-  if (result.actions.empty()) {
+  if (!result.height && result.actions.empty()) {
     out << "  " << result.reason << "\n";
   }
   return CommandLineResult::success(out.str());
@@ -625,7 +653,7 @@ CommandLineInterface::executeHistoryCommand(const CommandLineOptions &options) {
   if (command == "checkpoint verify-bootstrap") {
     return checkpointVerifyBootstrap(options);
   }
-  if (command == "storage migrate") {
+  if (command == "storage migrate" || command == "storage verify-migration") {
     return storageMigrate(options);
   }
   std::string error;

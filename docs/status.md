@@ -32,10 +32,11 @@ network pins and a dedicated directory. It runs native execution and replays
 signed artifacts locally. The daemon continues to use the development
 profile. V1 signing, advertisement and snapshot bootstrap remain disabled.
 
-Normal startup rejects schema 1–4 installations and unknown newer versions. The
-`storage migrate` command only confirms an already current version.
-For a pinned schema 4 chain, `verify-history` can replay and project its
-state without modifying the installation.
+Normal startup rejects schemas 1 through 4 and unknown newer versions.
+A pinned schema 4 history supports read-only replay and
+[offline migration](architecture/storage-and-reload.md#offline-storage-migration).
+The V1 verifier can install and verify a storage rehearsal at a certified
+upgrade boundary. Neither operation activates a successor.
 Check [storage and reload](architecture/storage-and-reload.md) before
 restarting. Localnet `status`, `node run`, `node reload` and `chain audit`
 reject a stale manifest protocol. The saved local genesis copy does not
