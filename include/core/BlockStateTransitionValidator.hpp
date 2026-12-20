@@ -47,7 +47,8 @@ public:
 
   BlockValidationStatus status() const;
   const std::string &reason() const;
-  // Absent for structural-only acceptance.
+  // A rejected commitment can carry both computed roots for diagnosis.
+  // Only accepted() authorizes application of the transition.
   const std::optional<crypto::Hash256> &stateRoot() const;
   utils::Amount totalFee() const;
   const std::optional<crypto::Hash256> &receiptsRoot() const;
@@ -57,6 +58,7 @@ public:
   std::string serialize() const;
 
 private:
+  friend class BlockStateTransitionValidator;
   BlockValidationStatus m_status;
   std::string m_reason;
   std::optional<crypto::Hash256> m_stateRoot;

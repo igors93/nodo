@@ -7,6 +7,7 @@
 #include "economics/ValidatorScoreRecord.hpp"
 #include "node/EpochParticipation.hpp"
 #include "node/EpochRewardSettlementService.hpp"
+#include "node/NodeRuntime.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "../common/AuthenticatedCheckpointFixture.hpp"
 
@@ -83,6 +84,17 @@ void testIncompleteBundleIsRejected() {
         rejected = true;
     }
     requireCondition(rejected, "Incomplete epoch reward bundles must be rejected.");
+}
+
+void testUnexpectedRecordsAreNotMissingHistory() {
+    const core::Block premature(1, test::testHash("epoch-parent"), canonicalRecords(),
+                                kTimestamp, test::testHash("state"), test::testHash("receipts"));
+    bool unavailable = true;
+    std::string detail;
+    requireCondition(!node::EpochRewardSettlementService::candidateRecordsMatch(
+                         node::NodeRuntime{}, premature, detail, &unavailable) &&
+                     !unavailable && detail.find("settlement boundary") != std::string::npos,
+                     "An early settlement must be rejected independently of local history.");
 }
 
 void testFinalizedParticipationAboveCheckpoint() {
@@ -181,6 +193,7 @@ int main() {
     try {
         testCanonicalBundleCreditsAccountAndSupply();
         testIncompleteBundleIsRejected();
+        testUnexpectedRecordsAreNotMissingHistory();
         testFinalizedParticipationAboveCheckpoint();
         testEpochRangeCannotWrap();
         std::cout << "Epoch reward settlement service tests passed.\n";

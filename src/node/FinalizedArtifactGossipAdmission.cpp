@@ -4,11 +4,16 @@
 #include "consensus/BlockFinalizer.hpp"
 #include "crypto/CryptoPolicy.hpp"
 #include "crypto/SignatureProvider.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/FinalizedBlockRecordStore.hpp"
 #include "node/NodeRuntime.hpp"
 #include "p2p/NetworkEnvelope.hpp"
+#include "storage/HistoryWriteLock.hpp"
 
 #include <exception>
+#include <filesystem>
+#include <optional>
+#include <system_error>
 #include <utility>
 
 namespace nodo::node {
@@ -150,6 +155,30 @@ FinalizedArtifactGossipAdmissionResult FinalizedArtifactGossipAdmission::admit(
     return FinalizedArtifactGossipAdmissionResult::rejected(
         FinalizedArtifactGossipAdmissionStatus::INVALID_QUORUM_CERTIFICATE,
         "Finalized artifact quorum certificate is invalid.");
+  }
+
+  // Gossip can restore a missing proof even on a duplicate. Serialize that
+  // write with reconciliation, only after the peer's record is authenticated.
+  std::optional<storage::HistoryWriteLock> writer;
+  try {
+    const NodeDataDirectoryConfig directory(store.dataDirectory());
+    if (const auto active = CertifiedBlockAlarm::directoryFor(runtime);
+        active && !std::filesystem::equivalent(active->rootPath(), directory.rootPath())) {
+      return FinalizedArtifactGossipAdmissionResult::rejected(
+          FinalizedArtifactGossipAdmissionStatus::PERSISTENCE_FAILED,
+          "Proof store does not own the runtime history.");
+    }
+    std::filesystem::create_directories(directory.rootPath());
+    writer.emplace(directory.rootPath());
+    CertifiedBlockAlarm::requireClear(directory);
+  } catch (const std::system_error &error) {
+    const auto status = error.code() == std::errc::resource_unavailable_try_again
+                            ? FinalizedArtifactGossipAdmissionStatus::HISTORY_BUSY
+                            : FinalizedArtifactGossipAdmissionStatus::PERSISTENCE_FAILED;
+    return FinalizedArtifactGossipAdmissionResult::rejected(status, error.what());
+  } catch (const std::exception &error) {
+    return FinalizedArtifactGossipAdmissionResult::rejected(
+        FinalizedArtifactGossipAdmissionStatus::PERSISTENCE_FAILED, error.what());
   }
 
   consensus::BlockFinalizationRegistry &registry =

@@ -5,6 +5,7 @@
 #include "config/NetworkParameters.hpp"
 #include "node/consensus/BlockProductionPhase.hpp"
 #include "node/consensus/ConsensusEventLoop.hpp"
+#include "node/consensus/DurableVote.hpp"
 #include "consensus/ConsensusRecoveryStore.hpp"
 #include "consensus/ProposerSchedule.hpp"
 #include "consensus/ValidatorVoteRecord.hpp"
@@ -15,6 +16,7 @@
 #include "crypto/Signer.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/NodeDataDirectory.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/RuntimeStateLoader.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "storage/AtomicFile.hpp"
@@ -594,6 +596,109 @@ struct RecoveryDirectory {
   }
 };
 
+void testCertifiedPreviewRejection(bool votesFirst, bool repeatsParentTime = false,
+                                   bool completeProof = false) {
+  using Decision = consensus::ValidatorVoteDecision;
+  const auto validators = makeValidators(4);
+  const auto genesis = makeGenesis(validators, "certified-preview-rejection");
+  const crypto::Bls12381SignatureProvider provider;
+  RecoveryDirectory guard;
+  const node::NodeDataDirectoryConfig directory(guard.root);
+  const p2p::PeerInfo peer("candidate-test-node", "127.0.0.1:29995",
+                           genesis.networkParameters().protocolVersion(), 0, kTimestamp);
+  const auto init = node::NodeDataDirectory::initialize(directory, genesis, peer, kTimestamp);
+  require(init.initialized(), init.reason());
+  const auto loaded = node::RuntimeStateLoader::loadFromDataDirectory(directory, genesis, peer);
+  require(loaded.loaded(), loaded.reason());
+  auto runtime = loaded.runtime();
+  TestNetwork network(genesis);
+  consensus::ConsensusEventLoop loop(runtime, network.mesh, network.validatedInbox,
+                                     developmentPolicy(), provider);
+  loop.setDataDirectoryConfig(&directory);
+  loop.setRecoveryPath(directory.consensusRecoveryPath());
+  const auto &key = proposerFixture(validators, runtime).keyPair;
+  const crypto::Signer proposer(key, provider);
+  const auto now = kTimestamp + 2;
+  test::admitConsensusTestTransfer(runtime, userKey(), 1, now - 1);
+  const auto candidate = consensus::BlockProductionPhase::produce(
+      runtime, node::RuntimeBlockPipelineConfig(16, 1, 1, now));
+  require(candidate.produced(), candidate.reason());
+  const auto &good = candidate.block();
+  const core::Block bad(good.index(), good.parent(), good.records(),
+                        repeatsParentTime ? kTimestamp : now,
+                        repeatsParentTime ? good.stateRoot() : test::testHash("wrong-state"),
+                        good.receiptsRoot(), good.resources());
+  const auto proposal = node::SignedBlockProposalMessage::sign(
+      bad, key.address().value(), key.publicKey(), key.privateKeyForSigningOnly(),
+      1, now, provider, genesis.deterministicId());
+  auto stale = runtime;
+  const auto before = storage::AtomicFile::readTextFile(directory.consensusRecoveryPath());
+  const auto sendProposal = [&] {
+    network.mesh.injectLocalMessage(p2p::NetworkMessageType::BLOCK_PROPOSAL, proposal.encode(), now);
+  };
+  const auto sendVote = [&](unsigned index, Decision decision, const crypto::Hash256 &parent) {
+    const auto vote = crypto::Signer(validators[index].keyPair, provider)
+                          .signValidatorVote(1, bad.hash(), parent, 1, decision, now);
+    network.mesh.injectLocalMessage(p2p::NetworkMessageType::VALIDATOR_VOTE, vote.encode(), now);
+  };
+  const auto sendProof = [&] {
+    std::vector<consensus::ValidatorVoteRecord> votes;
+    for (unsigned i = 0; i < 3; ++i)
+      votes.push_back(crypto::Signer(validators[i].keyPair, provider)
+          .signValidatorVote(1, bad.hash(), bad.previousHash(), 1, Decision::PRECOMMIT, now));
+    const auto built = consensus::QuorumCertificateBuilder::buildFromVotes(
+        1, bad.hash(), bad.previousHash(), 1, votes, runtime.validatorSetHistory().setAt(1),
+        developmentPolicy(), provider);
+    require(built.certified(), built.reason());
+    const auto proof = [&](std::int64_t time) {
+      return consensus::FinalizedBlockRecord(1, bad.hash(), bad.previousHash(), 1,
+                                             time, built.certificate());
+    };
+    require(!loop.observeFinality(proof(now + 301), now), "Untrusted future gossip accepted");
+    require(loop.observeFinality(proof(now), now), "Complete gossip proof rejected");
+  };
+  if (!votesFirst) sendProposal();
+  if (votesFirst && completeProof) sendProof();
+  for (unsigned i = 0; i < 3; ++i) sendVote(i, Decision::PREVOTE, good.previousHash());
+  for (unsigned i = 0; i < 2; ++i) sendVote(i, Decision::PRECOMMIT, good.previousHash());
+  sendVote(3, Decision::PRECOMMIT, test::testHash("wrong-parent"));
+  network.routeMessages();
+  const auto first = loop.tick(now);
+  require(!first.hasError() && runtime.isRunning() && !first.blockFinalized &&
+              first.proposalsRelayed == 0 && !node::CertifiedBlockAlarm::pending(directory),
+          "A preview failure, PREVOTEs or a wrong-parent minority halted consensus");
+  if (!completeProof) sendVote(2, Decision::PRECOMMIT, good.previousHash());
+  else if (!votesFirst) sendProof();
+  if (votesFirst) sendProposal();
+  network.routeMessages();
+  const auto last = loop.tick(now);
+  const auto alarm = node::CertifiedBlockAlarm::inspect(directory);
+  require(last.hasError() && !last.blockFinalized && runtime.isHalted() &&
+              runtime.blockchain().tipHeight() == 0 && alarm.success && alarm.pending &&
+              alarm.blockHash == bad.hash() && alarm.height == 1 &&
+              alarm.category == "EXECUTION_DIVERGENCE",
+          "A complete PRECOMMIT group on a rejected proposal escaped the alarm: " +
+              last.errorMessage + " " + alarm.reason);
+
+  // A second runtime loaded before the failure still has a matching parent.
+  // No request through an older view may ask for a fresh signature.
+  const auto blocked = consensus::BlockProposalPhase::propose(
+      stale, good, proposer.address(), 1, now, proposer, network.mesh, provider);
+  require(!blocked.proposed() && blocked.recoveryRequired(),
+          "Embedded proposal signing bypassed the durable gate");
+  bool refused = false;
+  try {
+    (void)consensus::signRoundVote(stale, &directory, directory.consensusRecoveryPath(),
+                                   stale.consensusRoundManager().currentState(), nullptr,
+                                   Decision::PREVOTE, now, proposer);
+  } catch (const std::exception &) {
+    refused = true;
+  }
+  require(refused && stale.isHalted() &&
+              storage::AtomicFile::readTextFile(directory.consensusRecoveryPath()) == before,
+          "Stale runtime signed a nil vote or modified the durable slots");
+}
+
 void testInterruptedVoteWrites() {
   const auto validators = makeValidators(1);
   const auto genesis = makeGenesis(validators, "interrupted-vote");
@@ -758,6 +863,11 @@ int main() {
     testMissingProposalStillAdvancesRound();
     testConsensusLoopPersistsSignedPrevoteBeforeBroadcast();
     testInterruptedVoteWrites();
+    testCertifiedPreviewRejection(false);
+    testCertifiedPreviewRejection(true);
+    testCertifiedPreviewRejection(false, true);
+    testCertifiedPreviewRejection(false, false, true);
+    testCertifiedPreviewRejection(true, false, true);
     testConsecutiveDurableHeightsAndJournalFence();
     std::cout << "Consensus event loop candidate tests passed.\n";
     return 0;

@@ -17,6 +17,10 @@ without passing validator key readiness.
   At genesis, chain and treasury checks have no finalized blocks to assess.
   Read the `Readiness` field and individual check results. A report can
   return exit code 0 while reporting `NOT_READY`.
+- `alarm status` inspects local certified block evidence without loading
+  validator keys. A pending alarm blocks signing and makes readiness fail.
+  Use [offline verification and reconciliation](certified-block-alarms.md)
+  before restarting a halted signer.
 
 ## Live RPC
 
@@ -37,7 +41,7 @@ uses **local tip height minus local finalized height** as its finality lag.
 
 | Status | Default conditions |
 | --- | --- |
-| `UNHEALTHY` | Invalid policy, invalid or halted runtime, or lag of at least 50 blocks |
+| `UNHEALTHY` | Pending certified block alarm, invalid policy, invalid or halted runtime, or lag of at least 50 blocks |
 | `DEGRADED` | No unhealthy condition and at least one warning about unavailable RPC, unhealthy sync, a sync failure in the last 300 seconds or lag of at least five blocks |
 | `HEALTHY` | No warning or unhealthy condition |
 
@@ -45,6 +49,13 @@ An isolated observer at genesis can report `HEALTHY` with zero authenticated
 peers. Check peer sessions and compare finalized heights and hashes across
 nodes separately. The health endpoint itself is unavailable if RPC failed
 to start.
+
+On a certified block halt, an active RPC listener can still serve the
+last authenticated state. Check `certifiedBlockAlarm` on `/status`,
+`metrics.runtime.certifiedBlockAlarm` on `/health` and `/metrics`, or
+`nodo_certified_block_alarm` in Prometheus. The alarm commands and raw
+evidence are local only. If the daemon has stopped, inspect the directory
+with the CLI.
 
 ## Logs
 

@@ -1,5 +1,8 @@
 #include "node/RuntimeBlockPipeline.hpp"
 #include "node/BlockTransportCapacity.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
+#include "storage/HistoryWriteLock.hpp"
+#include "storage/AtomicFile.hpp"
 
 #include "node/EpochRewardSettlementService.hpp"
 #include "node/FastSyncSnapshot.hpp"
@@ -47,26 +50,12 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::commitCertifiedBlock(
     const consensus::QuorumCertificate &certificate, std::int64_t finalizedAt,
     const NodeDataDirectoryConfig *directoryConfig) {
   NodeRuntime stagedRuntime = runtime;
-  RuntimeBlockPipelineResult result =
-      applyCertifiedBlock(stagedRuntime, block, certificate, finalizedAt);
-
+  const consensus::FinalizedBlockRecord record(block.index(), block.hash(), block.previousHash(),
+                                                certificate.round(), finalizedAt, certificate);
+  auto result = CertifiedBlockAlarm::evaluate(stagedRuntime, block, record, directoryConfig,
+                                               {}, "RUNTIME", false);
   if (!result.finalized()) {
-    // Invalid messages must not halt a validator. An independently verified
-    // QC for the next block that this node cannot execute is a consensus fault.
-    if (runtime.isValid() && block.index() == runtime.blockchain().nextHeight() &&
-        block.previousHash() == runtime.blockchain().tipHash() &&
-        certificate.blockIndex() == block.index() && certificate.blockHash() == block.hash() &&
-        certificate.previousHash() == block.previousHash() &&
-        runtime.validatorSetHistory().hasSet(block.index())) {
-      const auto context = crypto::ProtocolCryptoContext::fromNetworkName(
-          runtime.config().genesisConfig().networkParameters().networkName());
-      if (context.isValid() && certificate.verify(runtime.validatorSetHistory().setAt(block.index()),
-              context.policy(), context.validatorSignatureProvider())) {
-        runtime.halt();
-        result.m_recoveryRequired = true;
-        result.m_reason = "CONSENSUS HALTED: certified block rejected locally. " + result.m_reason;
-      }
-    }
+    if (result.recoveryRequired()) runtime.haltForCertifiedBlock(stagedRuntime.certifiedBlockAlarm());
     return result;
   }
 
@@ -97,9 +86,39 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::commitCertifiedBlock(
   return result;
 }
 
+RuntimeBlockPipelineResult RuntimeBlockPipeline::stageCertifiedBlock(
+    NodeRuntime &runtime, const core::Block &block,
+    const consensus::QuorumCertificate &certificate, std::int64_t finalizedAt,
+    const NodeDataDirectoryConfig &directory,
+    const std::vector<RuntimeBlockPipelineResult> &prefix) {
+  const consensus::FinalizedBlockRecord record(block.index(), block.hash(), block.previousHash(),
+                                               certificate.round(), finalizedAt, certificate);
+  auto staged = runtime;
+  auto result = CertifiedBlockAlarm::evaluate(staged, block, record, &directory,
+                                               prefix, "SYNC", false);
+  if (result.finalized()) runtime = std::move(staged);
+  else if (result.recoveryRequired()) runtime.haltForCertifiedBlock(staged.certifiedBlockAlarm());
+  return result;
+}
+
+RuntimeBlockPipelineResult RuntimeBlockPipeline::validateImportUnderLock(
+    NodeRuntime &runtime, const core::Block &block,
+    const consensus::FinalizedBlockRecord &record, const NodeDataDirectoryConfig &directory) {
+  auto staged = runtime;
+  auto result = CertifiedBlockAlarm::evaluate(staged, block, record, &directory, {}, "IMPORT", true);
+  if (result.recoveryRequired()) runtime.haltForCertifiedBlock(staged.certifiedBlockAlarm());
+  return result;
+}
+
 RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
     NodeRuntime &runtime, const core::Block &block,
-    const consensus::QuorumCertificate &certificate, std::int64_t finalizedAt) {
+    const consensus::QuorumCertificate &certificate, std::int64_t finalizedAt,
+    CertifiedAlarmReport &diagnostic) {
+  const auto enterStage = [&diagnostic](const char *name) {
+    diagnostic.stage = name;
+    storage::AtomicFile::notifyFaultHookForTesting(name, {});
+  };
+  enterStage("CAPACITY");
   if (!runtime.isValid()) {
     return RuntimeBlockPipelineResult::rejected(
         RuntimeBlockPipelineStatus::INVALID_RUNTIME,
@@ -138,11 +157,15 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
         RuntimeBlockPipelineStatus::FINALIZATION_FAILED, error.what());
   }
 
+  enterStage("EPOCH_SETTLEMENT");
   std::string epochRewardRejection;
+  bool historyUnavailable = false;
   if (!EpochRewardSettlementService::candidateRecordsMatch(
-          runtime, block, epochRewardRejection)) {
+          runtime, block, epochRewardRejection, &historyUnavailable)) {
+    if (historyUnavailable) diagnostic.category = "LOCAL_HISTORY";
     return RuntimeBlockPipelineResult::rejected(
-        RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED,
+        historyUnavailable ? RuntimeBlockPipelineStatus::PERSISTENCE_FAILED
+                           : RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED,
         "Epoch reward validation failed: " + epochRewardRejection);
   }
 
@@ -159,6 +182,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
 
   // One authoritative execution supplies capacity, both commitments, the
   // fee total and every post-state domain used by the staged commit.
+  enterStage("PARENT_CONTEXT");
   core::BlockValidationResult transitionValidation;
   std::shared_ptr<ProtocolExecutionState> executionTracker;
   GovernanceExecutor governanceBeforeBlock;
@@ -168,21 +192,35 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
             runtime, minimumFeeRawUnitsForRuntime(runtime), finalizedAt);
     executionTracker = tracker;
     governanceBeforeBlock = executionTracker->governance;
+    enterStage("STATE_TRANSITION");
     transitionValidation =
         core::BlockStateTransitionValidator::validateCandidateBlock(
             runtime.blockchain(), block, protocolContext,
             core::BlockValidationMode::ProtocolCommitment);
+  } catch (const std::system_error &) {
+    throw;
   } catch (const std::exception &error) {
+    if (!executionTracker) diagnostic.category = "LOCAL_HISTORY";
     return RuntimeBlockPipelineResult::rejected(
-        RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED, error.what());
+        executionTracker ? RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED
+                         : RuntimeBlockPipelineStatus::PERSISTENCE_FAILED, error.what());
   }
 
+  diagnostic.localStateRoot = transitionValidation.stateRoot();
+  diagnostic.localReceiptsRoot = transitionValidation.receiptsRoot();
   if (!transitionValidation.accepted()) {
+    if (transitionValidation.status() == core::BlockValidationStatus::INVALID_BLOCKCHAIN ||
+        transitionValidation.status() == core::BlockValidationStatus::STATE_PREVIEW_FAILED) {
+      diagnostic.category = "LOCAL_HISTORY";
+      return RuntimeBlockPipelineResult::rejected(
+          RuntimeBlockPipelineStatus::PERSISTENCE_FAILED, transitionValidation.reason());
+    }
     return RuntimeBlockPipelineResult::rejected(
         RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED,
         transitionValidation.reason());
   }
 
+  enterStage("MONETARY_VALIDATION");
   const FeeEconomicBalance preMintFeeBalance =
       FeeEconomics::buildFeeEconomicBalance(block.index(),
                                             transitionValidation.totalFee(), block.metered());
@@ -198,6 +236,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
             monetaryValidationResult.reason());
   }
 
+  enterStage("ECONOMIC_ACCOUNTING");
   std::vector<RewardDistribution> rewardDistributions;
   std::vector<LockedStakePosition> lockedStakePositions;
   std::vector<SecurityScoreRecord> securityScoreRecords;
@@ -360,16 +399,21 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
         TreasuryExecutionEvidenceBuilder::buildForNewlyExecuted(
             governanceBeforeBlock, executionTracker->governance,
             runtime.config().genesisConfig().networkParameters());
+  } catch (const std::system_error &) {
+    throw;
   } catch (const std::exception &error) {
     return RuntimeBlockPipelineResult::rejected(
         RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED,
         std::string("Economic accounting failed: ") + error.what());
   }
 
+  enterStage("SUPPLY_CONTINUITY");
   try {
     RuntimeSupplyState supplyStateProbe = runtime.supplyState();
     supplyStateProbe.applyFinalizedDelta(
         monetaryValidationResult.supplyDelta());
+  } catch (const std::system_error &) {
+    throw;
   } catch (const std::exception &error) {
     return RuntimeBlockPipelineResult::rejected(
         RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED,
@@ -385,6 +429,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
   const core::ValidatorRegistry &finalizingValidatorSet =
       runtime.validatorSetHistory().setAt(block.index());
 
+  enterStage("FINALIZATION");
   const consensus::BlockFinalizationResult finalization =
       consensus::BlockFinalizer::finalizeBlock(
           runtime.mutableBlockchain(), block, certificate,
@@ -406,6 +451,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
         "Certified block state transition produced no state root.");
   }
 
+  enterStage("POST_QUORUM");
   std::vector<crypto::Hash256> finalizedTransactionIds;
   for (const core::LedgerRecord &record : block.records()) {
     const std::optional<crypto::Hash256> transactionId =
@@ -449,6 +495,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
     runtime.mutableBurnRecords() = executionTracker->burns;
     runtime.setEncodedState(executionTracker->encoded);
 
+    enterStage("SLASHING_AUDIT");
     const FinalizedSlashingEvidenceAuditResult slashingAudit =
         FinalizedSlashingEvidenceAudit::auditBlockEffects(
             block, runtime.validatorPenaltyLedger(),
@@ -458,6 +505,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
                              slashingAudit.reason());
     }
 
+    enterStage("POST_STATE");
     removeFinalizedTransactionsFromMempool(runtime, finalizedTransactionIds);
     runtime.mutableMempool().reprice(runtime.effectiveMinimumFeeRawUnits(), runtime.nextBaseFeePerUnit());
     runtime.setCachedAccountStateAtTip(transitionValidation.accountState());
@@ -498,6 +546,8 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
             .genesisConfig()
             .networkParameters()
             .targetBlockTimeSeconds());
+  } catch (const std::system_error &) {
+    throw;
   } catch (const std::exception &error) {
     return RuntimeBlockPipelineResult::rejected(
         RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED,
@@ -661,6 +711,11 @@ RuntimeBlockPipeline::buildLocalnetPrecommitVotes(
         "Validator set history is missing for vote height.");
   }
 
+  std::optional<storage::HistoryWriteLock> lock;
+  if (const auto dir = CertifiedBlockAlarm::directoryFor(runtime)) {
+    lock.emplace(dir->rootPath());
+    CertifiedBlockAlarm::requireStagedParent(*dir, runtime);
+  }
   consensus::requireSignableBlock(runtime, block);
   votes.push_back(consensus::ValidatorVoteBuilder::buildPrecommit(
       runtime.validatorSetHistory().setAt(block.index()), block, consensusRound,

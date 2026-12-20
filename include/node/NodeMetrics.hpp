@@ -62,6 +62,7 @@ public:
   bool runtimeValid{false};
   bool runtimeRunning{false};
   bool runtimeHalted{false};
+  bool certifiedBlockAlarm{false};
 
   // Bounded-history storage (ADR 0014); set only when the data directory is
   // known to the collector.

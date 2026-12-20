@@ -1,5 +1,6 @@
 #include "node/AuthenticatedReplayBase.hpp"
 #include "node/RuntimeStateLoader.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/BlockTransportCapacity.hpp"
 #include "config/GenesisDocumentCodec.hpp"
 #include "core/StateRootCalculator.hpp"
@@ -245,10 +246,19 @@ RuntimeStateLoadResult RuntimeStateLoader::loadFromDataDirectoryWithMode(
     std::optional<storage::HistoryWriteLock> historyLock;
     try {
         historyLock.emplace(directoryConfig.rootPath());
+        CertifiedBlockAlarm::requireClear(directoryConfig);
     } catch (const std::exception& error) {
         return RuntimeStateLoadResult::rejected(
             RuntimeStateLoadStatus::RUNTIME_START_FAILED, error.what());
     }
+    return loadUnderLock(directoryConfig, genesisConfig, localPeer, mode,
+                         retainLoadedArtifacts, cacheConfig);
+}
+
+RuntimeStateLoadResult RuntimeStateLoader::loadUnderLock(
+    const NodeDataDirectoryConfig& directoryConfig, const config::GenesisConfig& genesisConfig,
+    const p2p::PeerInfo& localPeer, RuntimeStateLoadMode mode, bool retainLoadedArtifacts,
+    RuntimeStorageCacheConfig cacheConfig) {
     const auto pinned = NodeDataDirectory::loadManifest(directoryConfig);
     if (!pinned.loaded()) {
         return RuntimeStateLoadResult::rejected(

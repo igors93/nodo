@@ -101,6 +101,7 @@ Start here if you are new to the project:
 - [Local testnet](operations/local-testnet.md)
 - [TCP node runtime](operations/tcp-node-runtime.md)
 - [Diagnostics and observability](operations/diagnostics-and-observability.md)
+- [Certified block alarms](operations/certified-block-alarms.md)
 
 ### Development
 

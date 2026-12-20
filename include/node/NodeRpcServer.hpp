@@ -174,6 +174,7 @@ private:
     std::size_t sessions = 0;
     std::uint64_t round = 0;
     NodeRuntimeStatus status = NodeRuntimeStatus::STOPPED;
+    bool certifiedBlockAlarm = false;
 
     bool matchesStorage(const NodeDataDirectoryConfig &directory) const;
   };

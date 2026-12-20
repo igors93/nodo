@@ -73,6 +73,7 @@ public:
     std::string serialize() const;
 
 private:
+    friend class StateTransitionPreview;
     BlockResources m_resources{};
     StateTransitionPreviewStatus m_status;
     std::string m_reason;

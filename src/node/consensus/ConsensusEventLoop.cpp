@@ -2,6 +2,7 @@
 #include "node/consensus/ConsensusHeight.hpp"
 #include "node/consensus/BlockSigningValidation.hpp"
 #include "node/consensus/DurableVote.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/NodeDataDirectory.hpp"
 #include "storage/HistoryWriteLock.hpp"
 
@@ -84,7 +85,42 @@ void ConsensusEventLoop::loadFromRecoveryState(
 
 bool ConsensusEventLoop::isRunning() const { return m_runtime.isRunning(); }
 
+bool ConsensusEventLoop::observeFinality(const FinalizedBlockRecord &record, std::int64_t now) {
+  const auto &chain = m_runtime.blockchain();
+  const auto &sets = m_runtime.validatorSetHistory();
+  if (!m_runtime.isRunning() || now <= 0 || !record.isStructurallyValid() ||
+      record.blockIndex() != chain.nextHeight() || record.previousHash() != chain.tipHash() ||
+      (record.finalizedAt() > now && record.finalizedAt() - now > 300) ||
+      !sets.hasSet(record.blockIndex())) return false;
+  const auto &set = sets.setAt(record.blockIndex());
+  const auto &network = m_runtime.config().genesisConfig().networkParameters();
+  if (record.quorumCertificate().requiredVotingWeight() !=
+          QuorumCertificateBuilder::requiredVotingWeight(set.totalConsensusWeight(),
+              network.quorumThresholdNumerator(), network.quorumThresholdDenominator()) ||
+      !record.verify(set, m_policy, m_provider)) return false;
+  m_observedFinality = record;
+  return true;
+}
+
 ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
+  // An alarm can be raised by a different process while this node still
+  // holds the old tip. Suppress even rebroadcasts. The check immediately
+  // before each signature is repeated under the history writer lock.
+  if (m_runtime.isRunning() && m_dataDirectoryConfig &&
+      node::CertifiedBlockAlarm::pending(*m_dataDirectoryConfig)) {
+    std::optional<storage::HistoryWriteLock> writer;
+    try {
+      writer.emplace(m_dataDirectoryConfig->rootPath());
+      node::CertifiedBlockAlarm::requireClear(*m_dataDirectoryConfig);
+    } catch (const std::exception &error) {
+      // A concurrent successful execution also has a short-lived PREPARED
+      // record. Pause while its writer is busy, then inspect the outcome.
+      if (writer) m_runtime.halt();
+      ConsensusTickResult stopped;
+      stopped.errorMessage = error.what();
+      return stopped;
+    }
+  }
   if (!m_runtime.isRunning()) {
     ConsensusTickResult stopped;
     stopped.errorMessage = "Consensus halted. Recover durable history before signing.";
@@ -127,6 +163,26 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
   }
 
   processBlockProposals(result, now);
+
+  // A peer can send a complete QC without relaying the individual votes.
+  // Use our own finalization time, never an unsigned clock from gossip.
+  if (m_observedFinality) {
+    for (const auto *slot : {&m_pendingCandidate, &m_unvotedCandidate}) {
+      if (*slot && m_observedFinality->matchesBlock((*slot)->block())) {
+        const auto &body = (*slot)->block();
+        if (body.timestamp() <= now || (now > 0 && body.timestamp() - now <= 300)) {
+          tryCandidate(body, m_observedFinality->round(), now, result);
+          return result;
+        }
+      }
+    }
+  }
+
+  if (m_unvotedCandidate && m_unvotedCandidate->blockIndex() == height &&
+      m_unvotedCandidate->round() == round &&
+      tryCandidate(m_unvotedCandidate->block(), round, now, result)) {
+    return result;
+  }
 
   const auto &params = m_runtime.config().genesisConfig().networkParameters();
   const auto elapsed = now > state.roundStartedAt()
@@ -218,10 +274,20 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
     }
   }
 
+  if (!tryCandidate(candidate, round, now, result))
+    advanceRoundIfTimedOut(now, result);
+  return result;
+}
+
+bool ConsensusEventLoop::tryCandidate(const core::Block &candidate,
+                                      std::uint64_t round, std::int64_t now,
+                                      ConsensusTickResult &result) {
   const BlockFinalizationPhaseResult finResult =
       BlockFinalizationPhase::tryFinalize(
-          m_runtime, candidate, height, blockHash, prevHash, round, m_policy,
-          m_provider, now, m_dataDirectoryConfig);
+          m_runtime, candidate, candidate.index(), candidate.hash(),
+          candidate.previousHash(), round, m_policy, m_provider, now, m_dataDirectoryConfig,
+          m_observedFinality && m_observedFinality->matchesBlock(candidate)
+              ? &m_observedFinality->quorumCertificate() : nullptr);
 
   if (finResult.finalized()) {
     result.quorumFormed = true;
@@ -237,7 +303,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
         !ConsensusRecoveryStore::save(*m_recoveryPath, recoveryState())) {
       m_runtime.halt();
       result.errorMessage = "Block finalized. Next consensus height requires recovery.";
-      return result;
+      return true;
     }
     try {
       m_gossip.broadcast(p2p::NetworkMessageType::FINALIZED_BLOCK_ARTIFACT,
@@ -248,18 +314,12 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
     } catch (...) {
       result.errorMessage += " Finalized notification failed after commit.";
     }
-    return result;
+    return true;
   }
   if (!finResult.insufficient()) {
     result.errorMessage = finResult.reason();
-    if (!m_runtime.isRunning()) {
-      return result;
-    }
   }
-
-  advanceRoundIfTimedOut(now, result);
-
-  return result;
+  return !m_runtime.isRunning();
 }
 
 ConsensusTickResult ConsensusEventLoop::drainVotesAndCollect(std::int64_t now) {
@@ -562,9 +622,9 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
         admitAndBroadcastProposerEquivocationEvidence(evidence, now, result);
       }
 
-      // Additional proposals at an occupied coordinate are evidence input
-      // only. Do not admit their bodies or spend another QC verification.
-      if (forCurrentRound && m_pendingCandidate.has_value())
+      const auto id = header.header.blockId();
+      if (forCurrentRound && ((m_pendingCandidate && m_pendingCandidate->blockHash() == id) ||
+                              (m_unvotedCandidate && m_unvotedCandidate->blockHash() == id)))
         continue;
       auto proposal =
           node::SignedBlockProposalMessage::decode(envelope.payload());
@@ -572,12 +632,9 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
       // A bad attachment cannot undo the signed-header observation above.
       // It must prevent buffering, relaying and voting regardless of lock.
       if (block.previousHash() != chain.tipHash() ||
-          !chain.canAppendBlock(block) ||
           !proposal.verifyAttachedPrevote(validators, m_policy, m_provider)) {
         continue;
       }
-
-      requireSignableBlock(m_runtime, block);
 
       if (forNextRound) {
         constexpr std::size_t kMaxBufferedNextRoundProposals = 16;
@@ -594,6 +651,29 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
         continue;
       }
 
+      // Only an authenticated proposal extending this exact parent reaches
+      // the preview. Failed execution alone never halts the node. A QC
+      // assembled from independently checked votes must go through the
+      // canonical commit path, even when preview refused to sign.
+      bool signable = false;
+      // Even a signed block with a non-increasing timestamp must be
+      // investigated if its own PRECOMMIT certificate arrives.
+      if (!m_pendingCandidate && chain.canAppendBlock(block)) {
+        try {
+          requireSignableBlock(m_runtime, block);
+          signable = true;
+        } catch (const std::exception &) {
+          signable = false;
+        }
+      }
+      if (!signable) {
+        if (!m_unvotedCandidate ||
+            (m_observedFinality && m_observedFinality->matchesBlock(block)) ||
+            !BlockFinalizationPhase::precommitQuorum(m_runtime, block, state.round()).empty()) {
+          m_unvotedCandidate = std::move(proposal);
+        }
+        continue;
+      }
       m_pendingCandidate = std::move(proposal);
 
       // Validators without a session to the proposer can only vote on a
@@ -613,6 +693,8 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
 }
 
 void ConsensusEventLoop::beginHeight(std::uint64_t height) {
+  if (m_observedFinality && m_observedFinality->blockIndex() != height)
+    m_observedFinality.reset();
   m_lastProcessedHeight = height;
   m_lockedBlock.reset();
   m_lockedRound = 0;
@@ -628,6 +710,7 @@ void ConsensusEventLoop::resetRoundVotes() {
   m_rebroadcastedPrecommit = false;
   m_producedThisRound = false;
   m_pendingCandidate.reset();
+  m_unvotedCandidate.reset();
 }
 
 bool ConsensusEventLoop::advanceRoundIfTimedOut(std::int64_t now,

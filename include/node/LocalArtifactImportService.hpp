@@ -62,8 +62,9 @@ private:
  * produced by another local node into the target node's data directory.
  *
  * Security principle:
- * An artifact is never written to disk before passing full protocol
- * validation. If any validation fails the runtime state is not modified.
+ * Only fully validated artifacts enter finalized history. A verified QC
+ * rejected by local execution leaves the parent intact, halts signing and
+ * records the evidence separately from the rejected artifact.
  * The import validates height continuity, previous hash continuity,
  * artifact digest stability, supply delta continuity, reward evidence,
  * and the full FinalizedArtifactValidator pipeline.
@@ -72,8 +73,8 @@ class LocalArtifactImportService {
 public:
     // Import a finalized artifact from a source file on another local node.
     // Reads the file, decodes it, validates it, and if valid persists it
-    // in the target node's data directory. The runtime is updated only
-    // after the file is written successfully.
+    // in the target node's data directory. The live tip advances only
+    // when the finalization transaction publishes it.
     static FinalizedArtifactImportResult importArtifactFromFile(
         const NodeDataDirectoryConfig& targetDir,
         NodeRuntime& runtime,

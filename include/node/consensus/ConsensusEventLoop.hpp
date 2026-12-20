@@ -159,6 +159,9 @@ public:
 
   bool isRunning() const;
 
+  // A verified QC is a sync hint until a matching body is available.
+  bool observeFinality(const FinalizedBlockRecord &record, std::int64_t now);
+
   /*
    * Execute one consensus tick synchronously.
    *
@@ -215,6 +218,14 @@ private:
   // A candidate remains pending until a quorum certificate authorizes commit.
   std::optional<node::SignedBlockProposalMessage> m_pendingCandidate;
 
+  // Keep one other authenticated body until the round ends. A local
+  // preview rejection must not hide a later PRECOMMIT quorum. This slot
+  // is never considered for a vote, a lock, or proposal relay.
+  std::optional<node::SignedBlockProposalMessage> m_unvotedCandidate;
+
+  // Certificates follow the height across round changes, never the peer.
+  std::optional<FinalizedBlockRecord> m_observedFinality;
+
   // One authenticated header per observed round is enough to prove a conflict.
   std::uint64_t m_observedProposalHeight = 0;
   std::map<std::uint64_t, SignedProposalHeader> m_observedProposalHeaders;
@@ -260,6 +271,9 @@ private:
   // Validate proposals on the consensus thread and retain at most one
   // candidate for the active height and round, relaying it once adopted.
   void processBlockProposals(ConsensusTickResult &result, std::int64_t now);
+
+  bool tryCandidate(const core::Block &candidate, std::uint64_t round,
+                    std::int64_t now, ConsensusTickResult &result);
 
   // Advance a timed-out round even when no proposal was received. Any
   // candidate from the expired round is discarded before the next proposer.

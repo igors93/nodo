@@ -35,9 +35,9 @@ constexpr std::uint64_t NODO_PERSISTENT_SYNC_MAX_BLOCK_BATCH =
  * runtime to remember how far local sync progressed and to validate ordered
  * block batches before they are accepted as sync progress.
  *
- * This phase intentionally does not mutate Blockchain directly. It prepares the
- * safe and testable sync plan/apply/persist primitives that the runtime can
- * call after existing block/state validators accept real block data.
+ * The live importer stages execution and publishes through the finalization
+ * transaction. A verified next-block divergence suspends signing and persists
+ * the evidence independently of the progress cursor.
  */
 enum class PersistentSyncStatus { UNKNOWN, IDLE, SYNCING, COMPLETE, FAILED };
 
@@ -312,7 +312,11 @@ enum class PersistentSyncApplyStatus {
   // advanced between the sync request and this response). Nothing was
   // imported, but the peer agrees with the local chain — callers must not
   // count this as a sync failure.
-  STALE
+  STALE,
+  // The peer supplied a verified next-block QC but local execution disagreed.
+  CERTIFIED_DIVERGENCE,
+  // Local publication or recovery failed, independently of peer validity.
+  PERSISTENCE_FAILED
 };
 
 std::string persistentSyncApplyStatusToString(PersistentSyncApplyStatus status);

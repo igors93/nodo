@@ -3,6 +3,7 @@
 #include "core/StateRootCalculator.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
 #include "node/AuthenticatedReplayBase.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/NodeDataDirectory.hpp"
 #include "node/ProtocolStateTransition.hpp"
@@ -116,6 +117,10 @@ bool NodeRpcServer::publishCommittedView(bool refreshRetention) noexcept {
       if (prior && prior->status != m_runtime.status()) {
         auto halted = std::make_shared<ReadView>(*prior);
         halted->status = m_runtime.status();
+        // Pin only the safety signal. Alarm details may contain local paths
+        // and are available through the offline CLI, never a public route.
+        halted->certifiedBlockAlarm = m_runtime.certifiedBlockAlarm() ||
+            (m_dataDirectory && CertifiedBlockAlarm::pending(*m_dataDirectory));
         m_published.store(std::move(halted), std::memory_order_release);
       }
       return false;
@@ -208,6 +213,7 @@ NodeMetricsSnapshot NodeRpcServer::metricsFor(const ReadView &view, bool storage
   metrics.runtimeStatus = nodeRuntimeStatusToString(view.status);
   metrics.runtimeRunning = view.status == NodeRuntimeStatus::RUNNING;
   metrics.runtimeHalted = view.status == NodeRuntimeStatus::HALTED;
+  metrics.certifiedBlockAlarm = view.certifiedBlockAlarm;
   metrics.runtimeValid = metrics.runtimeValid && metrics.runtimeRunning;
   if (storage && m_dataDirectory && view.matchesStorage(*m_dataDirectory)) {
     const auto report = StorageStatusReport::collect(*m_dataDirectory);

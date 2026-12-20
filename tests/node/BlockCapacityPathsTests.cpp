@@ -7,6 +7,7 @@
 #include "core/BlockCapacity.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "node/CanonicalSlashingTransition.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/LocalArtifactImportService.hpp"
@@ -240,6 +241,8 @@ void checkImport(const NodeRuntime &parent, const RuntimeBlockPipelineResult &fi
     const auto result = PersistentBlockStateSyncApplier::importFinalizedBatch(
         cursor, {"capacity-source", 1, 1, {item}, now}, runtime, dir, nullptr, now);
     checkOutcome("Sync", result.applied(), allowed, result.reason());
+    require(allowed || result.status() == PersistentSyncApplyStatus::CERTIFIED_DIVERGENCE,
+            "A valid QC with invalid capacity was attributed to the sender: " + result.reason());
     require(result.checkpoint().has_value() == allowed, "Invalid sync cursor advance");
   } else {
     const auto bytes = FinalizedBlockStore::finalizedBlockFileContents(fixture);
@@ -270,6 +273,23 @@ void checkImport(const NodeRuntime &parent, const RuntimeBlockPipelineResult &fi
   }
   const auto expectedHash = allowed ? block.hash() : block.previousHash();
   const auto restarted = RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer, true);
+  if (!allowed) {
+    const auto manifest = NodeDataDirectory::loadManifest(dir);
+    const auto incident = CertifiedBlockAlarm::inspect(dir);
+    require(runtime.isHalted() && runtime.certifiedBlockAlarm() && !restarted.loaded() &&
+                manifest.loaded() && manifest.manifest().latestBlockHash() == expectedHash &&
+                runtime.blockchain().tipHash() == expectedHash &&
+                !runtime.finalizationRegistry().hasFinalizedHeight(1) &&
+                !fs::exists(FinalizedBlockStore::blockFilePath(dir, 1)) &&
+                !fs::exists(FinalizedBlockStore::commitJournalPath(dir)) &&
+                incident.pending && incident.success && incident.height == 1 &&
+                incident.source == (sync ? "SYNC" : "IMPORT") && incident.blockHash == block.hash() &&
+                incident.certificateHash == fixture.certificate().certificateHash() &&
+                incident.detail.find("Block capacity") != std::string::npos,
+            std::string(sync ? "Sync" : "Artifact import") +
+                " lost a certified capacity rejection or published it: " + incident.reason);
+    return;
+  }
   require(restarted.loaded() && runtime.blockchain().tipHash() == expectedHash &&
               restarted.manifest().latestBlockHash() == expectedHash &&
               restarted.runtime().blockchain().tipHash() == expectedHash &&

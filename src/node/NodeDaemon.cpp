@@ -6,18 +6,12 @@
 #include <set>
 #include <thread>
 
-#include "consensus/BlockFinalizer.hpp"
-#include "consensus/ConsensusRecoveryStore.hpp"
-#include "node/consensus/DurableVote.hpp"
-#include "storage/HistoryWriteLock.hpp"
 #include "node/consensus/BlockProductionPhase.hpp"
 #include "node/consensus/BlockProposalPhase.hpp"
 #include "consensus/ProposerSchedule.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
 #include "crypto/Signer.hpp"
 #include "node/ChainSyncMessages.hpp"
-#include "node/FinalizedArtifactGossipAdmission.hpp"
-#include "node/FinalizedBlockRecordStore.hpp"
 #include "node/NodeDaemon.hpp"
 #include "node/PersistentMempoolStore.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
@@ -96,7 +90,6 @@ void NodeDaemon::tick(std::int64_t now) {
   maintainPeerConnections(now);
   processTransactionGossip(now);
   processLocalMempoolSubmissions(now);
-  processFinalizedArtifacts(now);
   maybeProposeBlock(now);
   // Imports and gossip can advance the committed state or mempool after
   // the orchestrator tick. Publish before this daemon iteration returns.
@@ -315,57 +308,6 @@ void NodeDaemon::processLocalMempoolSubmissions(std::int64_t now) {
   }
 }
 
-void NodeDaemon::processFinalizedArtifacts(std::int64_t now) {
-  std::lock_guard<std::mutex> lock(m_orchestrator.runtimeMutex());
-
-  const auto messages = m_orchestrator.drainGossipInbox(
-      p2p::NetworkMessageType::FINALIZED_BLOCK_ARTIFACT);
-
-  FinalizedBlockRecordStore store(
-      m_config.orchestratorConfig.dataDirectory().rootPath());
-
-  for (const auto &envelope : messages) {
-    const FinalizedArtifactGossipAdmissionResult result =
-        FinalizedArtifactGossipAdmission::admit(envelope,
-                                                m_orchestrator.mutableRuntime(),
-                                                m_policy, m_provider, store);
-
-    utils::log(utils::LogLevel::DEBUG, "NodeDaemon") << "processFinalizedArtifacts received artifact. "
-              << "status: " << (int)result.status()
-              << ", reason: " << result.reason() << std::endl;
-
-    if (result.fatalConsistencyError()) {
-      std::abort();
-    }
-
-    if (result.status() ==
-        FinalizedArtifactGossipAdmissionStatus::BLOCK_UNAVAILABLE) {
-      try {
-        const consensus::FinalizedBlockRecord record =
-            consensus::FinalizedBlockRecord::decode(envelope.payload());
-        if (record.isStructurallyValid()) {
-          utils::log(utils::LogLevel::DEBUG, "NodeDaemon") << "Triggering sync for height "
-                    << record.blockIndex() << std::endl;
-          // Registers the proven-ahead height with the orchestrator's sync
-          // watchdog (which requests immediately and keeps retrying every
-          // tick until the local tip reaches it), so a single lost request
-          // or rejected batch cannot leave this node behind permanently.
-          m_orchestrator.noteFinalityAhead(record.blockIndex(),
-                                           record.blockHash(),
-                                           envelope.senderNodeId(), now);
-        } else {
-          utils::log(utils::LogLevel::DEBUG, "NodeDaemon")
-              << "BLOCK_UNAVAILABLE but record structurally invalid."
-              << std::endl;
-        }
-      } catch (const std::exception &e) {
-        utils::log(utils::LogLevel::DEBUG, "NodeDaemon") << "BLOCK_UNAVAILABLE exception: " << e.what()
-                  << std::endl;
-      }
-    }
-  }
-}
-
 void NodeDaemon::maybeProposeBlock(std::int64_t now) {
   if (!m_localSigner.has_value())
     return;
@@ -414,36 +356,18 @@ void NodeDaemon::maybeProposeBlock(std::int64_t now) {
 
       if (candidateOpt.has_value()) {
         const auto &directory = m_config.orchestratorConfig.dataDirectory();
-        std::optional<storage::HistoryWriteLock> writer;
-        try {
-          writer.emplace(directory.rootPath());
-          consensus::requirePublishedTip(runtime, directory);
-          std::optional<consensus::ConsensusRecoveryStore::VoteIntent> pending;
-          const auto stored = consensus::ConsensusRecoveryStore::load(
-              directory.consensusRecoveryPath(), &pending);
-          if (!stored || stored->height() != height || stored->round() != round ||
-              stored->proposerAddress() != proposer ||
-              stored->roundStartedAt() != state.roundStartedAt()) {
-            throw std::runtime_error("Unreconciled consensus round.");
-          }
-          if (pending ||
-              (stored->votedPrevote() && !stored->persistedPrevote()->isNil() &&
-               stored->persistedPrevote()->blockHash() != candidateOpt->hash()) ||
-              (stored->lockedBlockHash() &&
-               stored->lockedBlockHash() != candidateOpt->hash())) {
-            return;
-          }
-        } catch (const std::exception &error) {
-          runtime.halt();
-          utils::log(utils::LogLevel::ERR, "NodeDaemon")
-              << "Proposal signing halted until recovery. " << error.what() << std::endl;
-          return;
-        }
         consensus::BlockProposalResult proposal =
             consensus::BlockProposalPhase::propose(
                 runtime, *candidateOpt, m_localSigner->address(), round, now,
                 *m_localSigner, m_orchestrator.mutableTcpRuntime().gossipMesh(),
-                m_provider);
+                m_provider, consensus::ProposalJustification::none(), &directory);
+
+        if (proposal.recoveryRequired()) {
+          runtime.halt();
+          utils::log(utils::LogLevel::ERR, "NodeDaemon")
+              << "Proposal signing halted until recovery. " << proposal.reason() << std::endl;
+          return;
+        }
 
         if (proposal.proposed()) {
           m_lastProposedRound = {height, round};

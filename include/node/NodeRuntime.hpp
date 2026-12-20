@@ -31,6 +31,8 @@ class PersistentChainStore;
 
 namespace nodo::node {
 
+struct CertifiedAlarmReport;
+
 struct EncodedProtocolState;
 
 struct RuntimeStorageCacheConfig {
@@ -262,6 +264,13 @@ public:
   // Startup and chain audits use it.
   bool isHistoryValid() const;
   void halt();
+  const std::shared_ptr<const CertifiedAlarmReport> &certifiedBlockAlarm() const {
+    return m_certifiedBlockAlarm;
+  }
+  void haltForCertifiedBlock(std::shared_ptr<const CertifiedAlarmReport> alarm) {
+    halt();
+    if (!m_certifiedBlockAlarm) m_certifiedBlockAlarm = std::move(alarm);
+  }
 
   consensus::ChainForkSummary chainSummary() const;
 
@@ -283,6 +292,7 @@ public:
 private:
   NodeRuntimeConfig m_config;
   NodeRuntimeStatus m_status;
+  std::shared_ptr<const CertifiedAlarmReport> m_certifiedBlockAlarm;
   core::Blockchain m_blockchain;
   core::ValidatorRegistry m_validatorRegistry;
   core::ValidatorSetHistory m_validatorSetHistory;

@@ -129,6 +129,12 @@ public:
         std::string* reason = nullptr
     );
 private:
+    friend class CertifiedBlockAlarm;
+    // Alarm investigation alone may replay while the signing barrier is up.
+    static RuntimeStateLoadResult loadUnderLock(
+        const NodeDataDirectoryConfig& directoryConfig, const config::GenesisConfig& genesisConfig,
+        const p2p::PeerInfo& localPeer, RuntimeStateLoadMode mode, bool retainLoadedArtifacts,
+        RuntimeStorageCacheConfig cacheConfig);
     static RuntimeStateLoadResult loadAuthenticatedTip(
         const NodeDataDirectoryConfig& directory,
         const config::GenesisConfig& genesis,

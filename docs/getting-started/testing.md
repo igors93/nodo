@@ -130,6 +130,35 @@ a known excluded record from an unknown ID without reading either body.
 See the [operator guide](../development/sync-pruning-snapshots.md#change-or-inspect-the-policy)
 for the equivalent local commands.
 
+## Certified block alarm checks
+
+```sh
+ctest --test-dir build/cmake --no-tests=error --output-on-failure -R '^(app_CommandLineAlarm|consensus_ConsensusEventLoopCandidate|node_(CertifiedAlarmRecovery|CertifiedSyncAlarm|BlockCapacityPaths|FinalizationCrash|RpcConcurrency|FinalizedArtifactGossipAdmission|MeteredAdmission|history_AuthenticatedHeight))Tests$'
+```
+
+The [recovery test](../../tests/node/CertifiedAlarmRecoveryTests.cpp)
+terminates child processes during preparation, rejection, diagnostic
+replacement, journal and manifest publication, post-commit verification
+and archival. Both restart modes must refuse unresolved evidence. The
+test checks the exact QC, state, indexes, mempool and replay after an
+approved retry. It injects failures at eleven execution stages and checks
+that an invalid QC is rejected even with matching evidence checksums.
+A storage error during barrier retirement must leave the old tip intact
+and identify the failed operation.
+
+The [sync tests](../../tests/node/CertifiedSyncAlarmTests.cpp) distinguish
+bad peer metadata and signatures from certified execution failures.
+They also discard a private two-block batch and reconstruct its unpublished
+prefix from the evidence. This exercises the staging API directly. Each
+network response remains limited to one block.
+The [consensus tests](../../tests/consensus/ConsensusEventLoopCandidateTests.cpp)
+vary the arrival order of proposals, individual votes and a complete QC.
+The [CLI tests](../../tests/app/CommandLineAlarmTests.cpp) exercise
+[operator reconciliation](../operations/certified-block-alarms.md),
+including refusal of a different approval ID. These tests simulate
+process exits and reported I/O errors. Power-loss behavior also depends
+on the filesystem and storage device.
+
 ## RPC concurrency checks
 
 ```bash

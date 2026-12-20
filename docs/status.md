@@ -50,7 +50,7 @@ See [what restart checks](architecture/storage-and-reload.md#what-restart-checks
 | Localnet runtime | Implemented | Init, key creation, transaction submission, block production, reload, audit, and status inspection exist for development. |
 | TCP node runtime | Implemented foundation | `node run` exposes peer networking and JSON-RPC. Public operation still requires runbooks and safety gates. |
 | Consensus | Experimental | Weighted PREVOTE and PRECOMMIT votes, aggregated QCs and timeout rounds exist. Vote admission, re-proposal, lock recovery, nil votes and idle progress have open issues in Phase 4. |
-| Finalized storage | Implemented foundation | Finalized block artifacts, manifest updates, state-root validation, storage schema checks, and reload rejection paths exist. |
+| Finalized storage | Implemented foundation | Finalized block artifacts, manifest updates, state-root validation, storage schema checks, and reload rejection paths exist. [Certified execution alarms](operations/certified-block-alarms.md) block signing across restarts until offline reconciliation. |
 | P2P networking | Implemented foundation | Gossip, TCP transport, peer authentication, peer exchange, rate limiting, banning/quarantine, reconnect policy, and eclipse-resistance foundations exist. |
 | JSON-RPC | Implemented foundation | Public protocol API exists at `POST /rpc` and `POST /jsonrpc`. REST exposes operational data. |
 | Governance | Implemented foundation | Proposal, vote, decision, execution, vote evidence, lifecycle persistence, and audit foundations exist. Public governance process is not final. |

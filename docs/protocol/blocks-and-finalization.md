@@ -38,9 +38,9 @@ The event loop checks chain extension, the candidate transition and epoch
 reward records before selecting the candidate. In protocol-commitment mode
 `BlockStateTransitionValidator` compares both recomputed roots for
 non-genesis blocks. [Coin-lot verification](../economics/coin-lots.md)
-is optional in the preview API. Canonical block size limits and the
-producer's transaction-count setting are distinct. Enforcement of the
-latter by all validators remains open in [roadmap 3.10](../roadmap.md).
+is optional in the preview API. Producers and validators enforce the
+same [protocol capacity limits](block-capacity.md) before signing.
+A producer can select fewer transactions under its local configuration.
 
 ## Finalized artifacts
 
@@ -61,7 +61,14 @@ the artifact.
 
 ## Rejection principle
 
-A certificate does not waive state validation. The pipeline can reject a
-certified block or return a persistence error. A coordinated halt and
-recovery policy for these failures remains open in roadmap 3.14.
-See [storage and reload](../architecture/storage-and-reload.md).
+The runtime, synchronization and import paths authenticate the next
+block's PRECOMMIT QC against the finalized parent and historical validator
+set before arming the execution alarm. If local execution then rejects
+the block, signing stops. The [operator recovery procedure](../operations/certified-block-alarms.md)
+requires replay and explicit approval before the node can resume.
+An invalid certificate or a malformed peer envelope cannot trigger that
+halt. The consensus loop can pair a complete gossip certificate with a
+proposal that failed its local preview. A proof without a matching body
+prompts synchronization. Individual PREVOTEs or a minority of PRECOMMITs
+cannot turn a rejected proposal into a certified execution incident.
+Publication failures use [finalization recovery](../architecture/storage-and-reload.md#finalized-block-persistence).

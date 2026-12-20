@@ -74,6 +74,18 @@ void testRuntimeHaltedIsUnhealthy() {
   assert(report.status() == NodeHealthStatus::UNHEALTHY);
 }
 
+void testCertifiedAlarmIsUnhealthy() {
+  auto metrics = baseMetrics();
+  metrics.certifiedBlockAlarm = true;
+  const auto report = HealthCheckService::evaluate(metrics);
+  assert(report.status() == NodeHealthStatus::UNHEALTHY);
+  assert(report.serializeJson().find("\"certifiedBlockAlarm\":true") != std::string::npos);
+  assert(report.serializeJson().find("nodo alarm status") != std::string::npos);
+  const auto text = PrometheusExporter::exportMetrics(metrics, report.status());
+  assert(text.find("nodo_certified_block_alarm{chain_id=\"nodo-localnet-1\","
+                   "network=\"localnet\",peer_id=\"node-a\"} 1") != std::string::npos);
+}
+
 void testFinalityLagThresholds() {
   auto metrics = baseMetrics();
   metrics.height = 100;
@@ -115,6 +127,7 @@ int main() {
     testHealthyMetricsPass();
     testRecentSyncFailureDegrades();
     testRuntimeHaltedIsUnhealthy();
+    testCertifiedAlarmIsUnhealthy();
     testFinalityLagThresholds();
     testPrometheusExporterContainsCoreMetrics();
     testStatusStrings();

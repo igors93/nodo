@@ -5,11 +5,13 @@
 #include "consensus/ValidatorVoteBuilder.hpp"
 #include "crypto/OutofProcessSigner.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/RuntimeStateVerifier.hpp"
 #include "node/consensus/ConsensusHeight.hpp"
 #include "node/consensus/BlockSigningValidation.hpp"
 #include "storage/HistoryWriteLock.hpp"
+#include "storage/PersistentChainStore.hpp"
 
 #include <stdexcept>
 
@@ -17,6 +19,13 @@ namespace nodo::consensus {
 
 void requirePublishedTip(const node::NodeRuntime &runtime,
                          const node::NodeDataDirectoryConfig &directory) {
+  // Bind the gate to the active store. A second directory with the same
+  // tip can have different vote slots and different unresolved alarms.
+  if (const auto store = runtime.persistentChainStore();
+      store && !std::filesystem::equivalent(store->directory(), directory.chainStoreDirectoryPath())) {
+    throw std::runtime_error("Signing directory does not own this runtime's history.");
+  }
+  node::CertifiedBlockAlarm::requireClear(directory);
   if (!runtime.isRunning() ||
       std::filesystem::exists(std::filesystem::symlink_status(directory.pruningJournalPath())) ||
       std::filesystem::exists(std::filesystem::symlink_status(
@@ -128,7 +137,7 @@ std::optional<ConsensusRoundState> signRoundVote(
       if (!path || *path != directory->consensusRecoveryPath()) {
         throw std::runtime_error("Consensus recovery path does not belong to this directory.");
       }
-    } else if (runtime.isDiskBacked()) {
+    } else if (runtime.persistentChainStore()) {
       throw std::runtime_error("Persistent signing requires the active data directory.");
     }
     std::optional<ConsensusRecoveryStore::VoteIntent> pending;

@@ -17,6 +17,9 @@ core::ValidatorRegistry validatorSetForBlock(
     const node::NodeRuntime& runtime,
     const core::Block& block
 ) {
+    if (runtime.persistentChainStore()) {
+        throw std::runtime_error("Disk-backed votes require a durable vote reservation.");
+    }
     if (!isActiveConsensusHeight(runtime, block.index()) ||
         !runtime.blockchain().canAppendBlock(block)) {
         throw std::runtime_error("Vote candidate does not extend the finalized tip.");

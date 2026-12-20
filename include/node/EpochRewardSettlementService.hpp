@@ -59,9 +59,12 @@ public:
   buildForCandidate(const NodeRuntime &runtime, std::uint64_t candidateHeight,
                     std::int64_t candidateTimestamp);
 
+  // On failure, historyUnavailable distinguishes an inability to derive
+  // the local settlement from a mismatch with the proposed records.
   static bool candidateRecordsMatch(const NodeRuntime &runtime,
                                     const core::Block &candidate,
-                                    std::string &rejectionReason);
+                                    std::string &rejectionReason,
+                                    bool *historyUnavailable = nullptr);
 
   static bool finalizedRecordsMatch(const NodeRuntime &runtime,
                                     const core::Block &finalizedBlock,

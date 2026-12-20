@@ -62,7 +62,8 @@ std::string NodeMetricsSnapshot::serializeJson() const {
       << ",\"runtime\":{"
       << "\"valid\":" << (runtimeValid ? "true" : "false")
       << ",\"running\":" << (runtimeRunning ? "true" : "false")
-      << ",\"halted\":" << (runtimeHalted ? "true" : "false") << "}";
+      << ",\"halted\":" << (runtimeHalted ? "true" : "false")
+      << ",\"certifiedBlockAlarm\":" << (certifiedBlockAlarm ? "true" : "false") << "}";
   if (storageCollected) {
     oss << ",\"history\":{"
         << "\"checkpointHeight\":" << checkpointHeight
@@ -151,6 +152,7 @@ NodeMetricsSnapshot NodeMetricsCollector::collect(const NodeRuntime &runtime,
   snapshot.runtimeValid = runtime.isValid();
   snapshot.runtimeRunning = runtime.isRunning();
   snapshot.runtimeHalted = runtime.isHalted();
+  snapshot.certifiedBlockAlarm = runtime.certifiedBlockAlarm() != nullptr;
 
   return snapshot;
 }

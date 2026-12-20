@@ -1118,12 +1118,28 @@ phase gate. Each unresolved contradiction below blocks that gate.
   even when the checkpoint ID is unchanged. All 416 enabled Windows tests
   passed. Eight multi-node tests are disabled on that platform.
 
-- [ ] **3.14 · Critical · Retain operator alarms for locally rejected certified blocks.**
-  The [runtime](../src/node/RuntimeBlockPipeline.cpp) and
-  [sync](../src/node/PersistentBlockStateSync.cpp) halt on local execution
-  failure for a verified next-block QC. Preserve the diagnostic across
-  restart, specify operator reconciliation and exercise each rejection
-  path without allowing an invalid peer message to halt consensus.
+- [x] **3.14 · Critical · Retain operator alarms for locally rejected certified blocks.**
+  [Certified execution](../src/node/CertifiedBlockAlarm.cpp) authenticates
+  the exact parent, next height and historical PRECOMMIT quorum before
+  staging a transition in the runtime, synchronization or artifact import.
+  The consensus loop checks a rejected proposal against individual votes
+  and complete gossip certificates. Invalid peer input cannot arm the
+  barrier. Rejections retain the canonical block, QC, unpublished prefix,
+  commitments, failure stage and reason across restarts. Local I/O errors,
+  missing history and interrupted execution have distinct diagnostics.
+
+  [Offline reconciliation](operations/certified-block-alarms.md) requires
+  approval of the exact evidence ID, successful execution and verified
+  replay of the committed result. It uses the 3.6 transaction and archives
+  the evidence before permitting a restart. Unresolved incidents block
+  signing, publication, pruning and replacement of the replay base.
+
+  [Recovery checks](getting-started/testing.md#certified-block-alarm-checks)
+  cover eleven execution stages, ten forced process terminations, an
+  unpublished two-block batch, invalid certificates, conflicting evidence,
+  stale signers, a pinned checkpoint and recovery after publication.
+  All 419 enabled Windows tests passed. Eight multi-node tests are
+  disabled on that platform.
 
 - [ ] **3.15 · High · No general recoverable protocol migration.**
   [StorageMigration](../src/node/history/StorageMigration.cpp) only confirms

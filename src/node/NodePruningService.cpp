@@ -1,6 +1,7 @@
 #include "node/NodePruningService.hpp"
 
 #include "node/FastSyncSnapshotStore.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/RuntimeStartupService.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "node/history/HistoryPruningEngine.hpp"
@@ -334,6 +335,7 @@ NodePruningResult NodePruningService::applyConfiguredPolicy(
     std::int64_t now) {
   try {
     const storage::HistoryWriteLock lock(directory.rootPath());
+    CertifiedBlockAlarm::requireClear(directory);
     if (std::filesystem::exists(std::filesystem::symlink_status(
             FinalizedBlockStore::commitJournalPath(directory))))
       return NodePruningResult::rejected("Finalization recovery required before pruning.");

@@ -3,6 +3,7 @@
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/Signer.hpp"
 #include "node/AuthenticatedReplayBase.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/ChainAuditor.hpp"
 #include "node/EpochRewardSettlementService.hpp"
 #include "node/RuntimeStateLoader.hpp"
@@ -374,6 +375,37 @@ void testEpoch(const HistoryChainFixture &source) {
       EpochRewardSettlementService::buildForCandidate(
           fast.runtime(), boundary + 1, HistoryChainFixture::timestampFor(boundary + 1));
     }, "paid rewards for a partially retained epoch");
+
+  // This node cannot derive the participation records from its short
+  // suffix. Even an authentic QC cannot turn that gap into proof of a
+  // disagreement with the network.
+  const auto end = target.artifact(boundary).block();
+  const auto time = HistoryChainFixture::timestampFor(boundary + 1);
+  const core::Block candidate(boundary + 1, end.hash(), end.records(), time,
+                              end.stateRoot(), end.receiptsRoot(), end.resources());
+  const auto settlementVote = crypto::Signer(key, provider).signValidatorVote(
+      candidate.index(), candidate.hash(), end.hash(), 1,
+      consensus::ValidatorVoteDecision::PRECOMMIT, time + 1);
+  const auto certificate = consensus::QuorumCertificateBuilder::buildFromVotes(
+      candidate.index(), candidate.hash(), end.hash(), 1, {settlementVote},
+      sets.setAt(candidate.index()), crypto::CryptoPolicy::developmentPolicy(), provider);
+  require(certificate.certified(), certificate.reason());
+  auto runtime = fast.runtime();
+  const auto dir = target.directory();
+  const auto rejected = RuntimeBlockPipeline::commitCertifiedBlock(
+      runtime, candidate, certificate.certificate(), time + 2, &dir);
+  const auto report = CertifiedBlockAlarm::inspect(dir);
+  require(rejected.status() == RuntimeBlockPipelineStatus::PERSISTENCE_FAILED &&
+              rejected.recoveryRequired() && runtime.isHalted() && report.pending && report.success &&
+              report.stage == "EPOCH_SETTLEMENT" && report.category == "LOCAL_HISTORY" &&
+              report.checkpointProofHash == fast.manifest().checkpointProofHash() &&
+              report.baseHeight == boundary && report.height == boundary + 1 &&
+              report.certificateHash == certificate.certificate().certificateHash() &&
+              target.height() == boundary,
+          "missing epoch history misclassified: " + rejected.reason() + " " + report.reason);
+  const auto verified = CertifiedBlockAlarm::verify(dir, genesis);
+  require(verified.verified && !verified.executable && verified.pending,
+          "the checkpoint alarm could not be reproduced: " + verified.reason);
 }
 
 } // namespace

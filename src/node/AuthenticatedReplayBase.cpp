@@ -1,5 +1,6 @@
 #include "node/AuthenticatedReplayBase.hpp"
 
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/NodeDataDirectory.hpp"
 #include "node/NodeRuntime.hpp"
@@ -172,6 +173,7 @@ NodeRuntime AuthenticatedReplayBase::install(
   const auto base = verify(config.genesisConfig(), anchor, checkpoint, snapshot, now, blockHeader);
   auto runtime = base->start(config);
   const storage::HistoryWriteLock lock(directory.rootPath());
+  CertifiedBlockAlarm::requireClear(directory);
   const auto current = NodeDataDirectory::loadManifest(directory);
   if (!current.loaded() || current.manifest().latestBlockHeight() != 0 ||
       current.manifest().genesisConfigId() != checkpoint.fields().genesisConfigId ||

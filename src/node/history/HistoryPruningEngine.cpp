@@ -5,6 +5,7 @@
 #include "node/ProtocolDomainCodec.hpp"
 #include "node/FastSyncSnapshotStore.hpp"
 #include "node/FinalizedBlockStore.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/NodePruningManifest.hpp"
 #include "node/RuntimeStartupService.hpp"
@@ -919,6 +920,7 @@ PruningRunResult HistoryPruningEngine::run(const NodeDataDirectoryConfig &direct
   try {
     if (options.dryRun) return planRun(directory, genesisConfig, options, now).result;
     const storage::HistoryWriteLock lock(directory.rootPath());
+    CertifiedBlockAlarm::requireClear(directory);
     requireSettledFinalization(directory);
     return runUnderLock(directory, genesisConfig, options, now);
   } catch (const std::exception &error) {

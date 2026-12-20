@@ -98,8 +98,9 @@ public:
           bool keyPolicyPassed, const std::string &latestImportStatus,
           const std::string &latestImportRejectionReason,
           bool defenseRestrictionsActive,
-          const std::vector<std::string> &warnings,
-          EvidenceCaptureHealth evidenceHealth = EvidenceCaptureHealth());
+          std::vector<std::string> warnings,
+          EvidenceCaptureHealth evidenceHealth = EvidenceCaptureHealth(),
+          bool certifiedBlockAlarm = false);
 };
 
 } // namespace nodo::node

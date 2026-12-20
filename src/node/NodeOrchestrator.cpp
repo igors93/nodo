@@ -16,6 +16,9 @@
 #include "crypto/Hex.hpp"
 #include "crypto/Signer.hpp"
 #include "node/BlockAnnounceHandler.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
+#include "node/FinalizedArtifactGossipAdmission.hpp"
+#include "node/FinalizedBlockRecordStore.hpp"
 #include "node/ChainStatusGossipCodec.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/FinalizedBlockStore.hpp"
@@ -709,6 +712,11 @@ void NodeOrchestrator::tickLocked(std::int64_t now) {
                        "blocks up to height "
                     << currentCheckpoint->finalizedHeight() << " from peer "
                     << batch.sourcePeerId() << std::endl;
+        } else if (applyResult.status() == PersistentSyncApplyStatus::PERSISTENCE_FAILED) {
+          // Local I/O failures say nothing about the peer's history.
+          utils::log(utils::LogLevel::ERR, "NodeOrchestrator")
+              << "Local sync persistence failed. " << applyResult.reason() << std::endl;
+          return;
         } else if (applyResult.stale()) {
           // The tip advanced past this batch between request and response
           // (local consensus kept finalizing, or another peer answered
@@ -742,6 +750,9 @@ void NodeOrchestrator::tickLocked(std::int64_t now) {
       }
     }
   }
+
+  processFinalizedArtifacts(now);
+  if (!m_runtime->isRunning()) return;
 
   // Self-healing catch-up: while a peer has proven finality ahead of the
   // local tip, keep re-requesting block sync until the gap is closed.
@@ -913,6 +924,35 @@ void NodeOrchestrator::triggerSyncIfBehind(
   }
 }
 
+void NodeOrchestrator::processFinalizedArtifacts(std::int64_t now) {
+  // tick() holds the runtime mutex. Deliver a next-height QC to the event
+  // loop before any new signatures, including when its body arrived first.
+  const auto messages = m_validatedInbox.drain(p2p::NetworkMessageType::FINALIZED_BLOCK_ARTIFACT);
+  if (messages.empty()) return;
+  FinalizedBlockRecordStore store(m_config.dataDirectory().rootPath());
+  for (const auto &envelope : messages) {
+    const auto result = FinalizedArtifactGossipAdmission::admit(
+        envelope, *m_runtime, m_policy, m_provider, store);
+    if (result.fatalConsistencyError()) {
+      m_runtime->halt();
+      utils::log(utils::LogLevel::ERR, "NodeOrchestrator")
+          << "Local finality proof persistence failed. Signing stopped. "
+          << result.reason() << std::endl;
+      return;
+    }
+    if (result.status() != FinalizedArtifactGossipAdmissionStatus::BLOCK_UNAVAILABLE)
+      continue;
+    // Admission decoded and checked the envelope. Beyond the next height
+    // we cannot derive the validator set yet. Request the missing prefix.
+    const auto record = consensus::FinalizedBlockRecord::decode(envelope.payload());
+    const auto next = m_runtime->blockchain().nextHeight();
+    if (record.blockIndex() < next ||
+        (record.blockIndex() == next && m_consensusLoop &&
+         !m_consensusLoop->observeFinality(record, now))) continue;
+    noteFinalityAhead(record.blockIndex(), record.blockHash(), envelope.senderNodeId(), now);
+  }
+}
+
 void NodeOrchestrator::noteFinalityAhead(std::uint64_t height,
                                          const crypto::Hash256 &blockHash,
                                          const std::string &sourcePeerId,
@@ -1047,6 +1087,7 @@ NodeOrchestratorStartResult NodeOrchestrator::initOrLoad() {
 
     try {
       const storage::HistoryWriteLock historyLock(m_config.dataDirectory().rootPath());
+      CertifiedBlockAlarm::requireClear(m_config.dataDirectory());
       auto runtime = std::make_unique<NodeRuntime>(std::move(startResult.runtime()));
       auto chainStore = std::make_shared<storage::PersistentChainStore>(
           m_config.dataDirectory().chainStoreDirectoryPath());

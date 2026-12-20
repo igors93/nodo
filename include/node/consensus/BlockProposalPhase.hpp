@@ -13,12 +13,14 @@
 
 namespace nodo::node {
 class NodeRuntime;
+class NodeDataDirectoryConfig;
 }
 
 namespace nodo::consensus {
 
 struct BlockProposalResult {
   bool proposed() const { return m_proposed; }
+  bool recoveryRequired() const { return m_recoveryRequired; }
   const std::string &reason() const { return m_reason; }
   const std::string &serializedProposal() const { return m_serializedProposal; }
 
@@ -36,8 +38,15 @@ struct BlockProposalResult {
     return r;
   }
 
+  static BlockProposalResult blocked(std::string reason) {
+    auto result = skipped(std::move(reason));
+    result.m_recoveryRequired = true;
+    return result;
+  }
+
 private:
   bool m_proposed = false;
+  bool m_recoveryRequired = false;
   std::string m_reason;
   std::string m_serializedProposal;
 };
@@ -66,7 +75,8 @@ public:
           const crypto::Signer &signer, p2p::GossipMesh &gossip,
           const crypto::SignatureProvider &provider,
           const ProposalJustification &justification =
-              ProposalJustification::none());
+              ProposalJustification::none(),
+          const node::NodeDataDirectoryConfig *directory = nullptr);
 };
 
 } // namespace nodo::consensus

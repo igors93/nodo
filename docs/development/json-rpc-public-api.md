@@ -144,6 +144,12 @@ nodo_getArchiveStatus
 nodo_getArchiveReplication
 ```
 
+`nodo_getStatus` and `GET /status` expose `certifiedBlockAlarm` alongside
+`running`. When a certified block halt is published, `nodo_getHealth`
+reports `UNHEALTHY` and the last authenticated prefix remains queryable
+while RPC runs. The [alarm investigation and reconciliation commands](../operations/certified-block-alarms.md)
+are available only through the local CLI.
+
 See [metrics and health](metrics-health-observability.md) for live status
 and its limitations. Event queries accept optional `afterSequence`, `type`
 and `limit`. The checkpoint query selects the latest stored checkpoint

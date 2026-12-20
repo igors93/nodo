@@ -229,6 +229,7 @@ std::string NodeRpcServer::handleStatus() const {
       << ",\"authenticatedPeerCount\":" << authenticatedSessionCount
       << ",\"encryptedSessionCount\":" << authenticatedSessionCount
       << ",\"mempoolSize\":" << mempool.size()
+      << ",\"certifiedBlockAlarm\":" << (pinned->certifiedBlockAlarm ? "true" : "false")
       << ",\"running\":" << (running ? "true" : "false") << "}";
   return oss.str();
 }

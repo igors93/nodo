@@ -95,6 +95,9 @@ HealthCheckService::evaluate(const NodeMetricsSnapshot &metrics,
   if (metrics.runtimeHalted || metrics.runtimeStatus == "HALTED") {
     unhealthy("runtime is halted");
   }
+  if (metrics.certifiedBlockAlarm) {
+    unhealthy("certified block alarm pending, inspect with nodo alarm status");
+  }
   if (!metrics.rpcRunning) {
     degrade(metrics.rpcStartError.empty()
                 ? "RPC server is not running"

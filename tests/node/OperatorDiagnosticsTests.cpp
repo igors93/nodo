@@ -45,6 +45,11 @@ void testReadinessStatusReady() {
       params, "g", "g", "DEVELOPMENT_LOCAL", 1, "h", 1, 1, 0, 0, false, true,
       true, true, "ACCEPTED", "", false, {});
   assert(report.readinessStatus() == "READY");
+  const auto alarm = nodo::node::OperatorDiagnostics::collect(
+      params, "g", "g", "DEVELOPMENT_LOCAL", 1, "h", 1, 1, 0, 0, false, true,
+      true, true, "ACCEPTED", "", false, {}, {}, true);
+  assert(alarm.readinessStatus() == "NOT_READY");
+  assert(alarm.serialize().find("nodo alarm status") != std::string::npos);
 }
 
 void testReadinessStatusNotReadyWhenGenesisNotVerified() {

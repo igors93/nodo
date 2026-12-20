@@ -3,6 +3,7 @@
 
 #include "consensus/ConsensusRecoveryStore.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/CommittedEpochReports.hpp"
 #include "node/FastSyncSnapshotService.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
@@ -225,7 +226,10 @@ bool isAppendJournal(const std::string &bytes) {
 
 Result publish(const NodeDataDirectoryConfig &dir, NodeRuntime &runtime,
                const NodeRuntimeManifest &parent, std::int64_t updatedAt,
-               const std::vector<std::string> &artifacts) {
+               const std::vector<std::string> &artifacts, const AlarmResolution *resolution) {
+  if (CertifiedBlockAlarm::pending(dir) != (resolution != nullptr))
+    return Result::rejected(Status::RECOVERY_REQUIRED,
+                            "Certified alarm and publication authorization disagree.");
   const auto pending = FinalizedBlockStore::commitJournalPath(dir);
   const auto &chain = runtime.blockchain();
   if (std::filesystem::exists(std::filesystem::symlink_status(dir.pruningJournalPath())) ||

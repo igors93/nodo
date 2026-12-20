@@ -494,6 +494,7 @@ public:
 
 private:
   friend class RuntimeBlockPipeline;
+  friend class CertifiedBlockAlarm;
 
   bool m_maintenancePending = false;
   bool m_recoveryRequired = false;
@@ -575,6 +576,17 @@ public:
       const consensus::QuorumCertificate &certificate, std::int64_t finalizedAt,
       const NodeDataDirectoryConfig *directoryConfig = nullptr);
 
+  // Sync executes against a private prefix. Publication still belongs to
+  // persistBatch, but a certified rejection must survive discarding the copy.
+  static RuntimeBlockPipelineResult stageCertifiedBlock(
+      NodeRuntime &runtime, const core::Block &block,
+      const consensus::QuorumCertificate &certificate, std::int64_t finalizedAt,
+      const NodeDataDirectoryConfig &directory,
+      const std::vector<RuntimeBlockPipelineResult> &prefix);
+  static RuntimeBlockPipelineResult validateImportUnderLock(
+      NodeRuntime &runtime, const core::Block &block,
+      const consensus::FinalizedBlockRecord &record, const NodeDataDirectoryConfig &directory);
+
   /*
    * Development-only convenience path for localnet CLI/tests. It may produce
    * a block and build one local PRECOMMIT-backed QC in-process, but it rejects
@@ -597,10 +609,11 @@ private:
   static void removeFinalizedTransactionsFromMempool(
       NodeRuntime &runtime, const std::vector<crypto::Hash256> &transactionIds);
 
+  friend class CertifiedBlockAlarm;
   static RuntimeBlockPipelineResult
   applyCertifiedBlock(NodeRuntime &runtime, const core::Block &block,
                       const consensus::QuorumCertificate &certificate,
-                      std::int64_t finalizedAt);
+                      std::int64_t finalizedAt, CertifiedAlarmReport &diagnostic);
 };
 
 } // namespace nodo::node

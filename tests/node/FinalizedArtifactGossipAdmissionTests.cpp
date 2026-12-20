@@ -1,4 +1,5 @@
 #include "crypto/Hex.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/FinalizedArtifactGossipAdmission.hpp"
 #include "node/FinalizedBlockRecordStore.hpp"
 #include "node/NodeRuntime.hpp"
@@ -15,6 +16,8 @@
 #include "../common/ConsensusPhaseTestFixtures.hpp"
 #include "p2p/GossipMesh.hpp"
 #include "p2p/LoopbackTransport.hpp"
+#include "storage/AtomicFile.hpp"
+#include "storage/HistoryWriteLock.hpp"
 #include "../common/HashTestSupport.hpp"
 
 #include <cassert>
@@ -222,6 +225,27 @@ void testMalformedAndTamperedArtifactsAreRejectedThroughGossipInbox() {
 
   const p2p::NetworkEnvelope valid = deliverThroughGossip(
       sender, receiver, validRecord.encode(), kFinalizedAt + 3);
+  const node::NodeDataDirectoryConfig directory(kTestRoot);
+  std::filesystem::create_directories(directory.runtimeDirectoryPath());
+  {
+    const storage::HistoryWriteLock otherWriter(kTestRoot);
+    const auto busy = node::FinalizedArtifactGossipAdmission::admit(
+        valid, runtime, policy, provider, store);
+    assert(busy.status() == node::FinalizedArtifactGossipAdmissionStatus::HISTORY_BUSY);
+    assert(!busy.fatalConsistencyError());
+    assert(runtime.finalizationRegistry().size() == 0);
+    assert(!store.load(canonicalBlock.index()));
+  }
+  const auto marker = node::CertifiedBlockAlarm::path(directory);
+  storage::AtomicFile::writeTextFile(marker, "incomplete alarm evidence");
+  const auto blocked = node::FinalizedArtifactGossipAdmission::admit(
+      valid, runtime, policy, provider, store);
+  assert(blocked.fatalConsistencyError());
+  assert(runtime.finalizationRegistry().size() == 0);
+  assert(!store.load(canonicalBlock.index()));
+  assert(storage::AtomicFile::readTextFile(marker) == "incomplete alarm evidence");
+  std::filesystem::remove(marker);
+
   const auto validResult = node::FinalizedArtifactGossipAdmission::admit(
       valid, runtime, policy, provider, store);
   assert(validResult.acceptedRecord());

@@ -149,6 +149,8 @@ PrometheusExporter::exportMetrics(const NodeMetricsSnapshot &metrics,
       << "# TYPE nodo_rpc_running gauge\n"
       << "nodo_rpc_running{" << common << "} " << (metrics.rpcRunning ? 1 : 0)
       << "\n";
+  gauge(out, "nodo_certified_block_alarm", "Certified block alarm pending", common,
+        metrics.certifiedBlockAlarm ? 1 : 0);
   return out.str();
 }
 

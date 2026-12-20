@@ -10,10 +10,8 @@
 #include "consensus/ProposerSchedule.hpp"
 #include "core/BlockStateTransitionValidator.hpp"
 #include "core/ProtocolLimits.hpp"
-#include "crypto/ProtocolCryptoContext.hpp"
 #include "node/CanonicalSlashingTransition.hpp"
 #include "node/FinalizedBlockStore.hpp"
-#include "node/FinalizedSlashingEvidenceAudit.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
 #include "node/ValidatorSetSchedule.hpp"
@@ -24,6 +22,7 @@
 #include "storage/SlashingEvidenceStore.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <stdexcept>
@@ -898,6 +897,10 @@ persistentSyncApplyStatusToString(PersistentSyncApplyStatus status) {
     return "APPLIED";
   case PersistentSyncApplyStatus::STALE:
     return "STALE";
+  case PersistentSyncApplyStatus::CERTIFIED_DIVERGENCE:
+    return "CERTIFIED_DIVERGENCE";
+  case PersistentSyncApplyStatus::PERSISTENCE_FAILED:
+    return "PERSISTENCE_FAILED";
   case PersistentSyncApplyStatus::REJECTED:
   default:
     return "REJECTED";
@@ -1199,7 +1202,12 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
         "sync import.",
         std::nullopt);
   }
-  if (batch.createdAt() > now + 300) {
+  // Batch, item and finalization times are unsigned metadata. Check them
+  // separately so they cannot turn a valid block into a local rejection.
+  const auto tooFarAhead = [](std::int64_t timestamp, std::int64_t reference) {
+    return timestamp > reference && timestamp - reference > 300;
+  };
+  if (tooFarAhead(batch.createdAt(), now)) {
     return PersistentSyncApplyResult(
         PersistentSyncApplyStatus::REJECTED,
         "Finalized sync batch timestamp is too far in the future.",
@@ -1265,16 +1273,6 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
         PersistentSyncApplyStatus::REJECTED,
         "Sync cannot extend an unfinalized local tip.", std::nullopt);
   }
-  const crypto::ProtocolCryptoContext cryptoContext =
-      crypto::ProtocolCryptoContext::fromNetworkName(
-          runtime.config().genesisConfig().networkParameters().networkName());
-  if (!cryptoContext.isValid()) {
-    return PersistentSyncApplyResult(
-        PersistentSyncApplyStatus::REJECTED,
-        "Protocol crypto context is invalid for finalized sync import.",
-        std::nullopt);
-  }
-
   NodeRuntime stagedRuntime = runtime;
   std::vector<RuntimeBlockPipelineResult> stagedResults;
   std::vector<core::Block> stagedImportedBlocks;
@@ -1291,11 +1289,13 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
           consensus::FinalizedBlockRecord::decode(
               item.serializedFinalizedRecord());
 
-      if (item.createdAt() > now + 300 ||
-          remoteRecord.finalizedAt() > now + 300) {
+      if (tooFarAhead(item.createdAt(), now) ||
+          tooFarAhead(remoteRecord.finalizedAt(), now) ||
+          tooFarAhead(block.timestamp(), now) ||
+          tooFarAhead(block.timestamp(), remoteRecord.finalizedAt()) ||
+          remoteRecord.finalizedAt() > std::numeric_limits<std::int64_t>::max() - 300) {
         return PersistentSyncApplyResult(PersistentSyncApplyStatus::REJECTED,
-                                         "Finalized sync item timestamp is too "
-                                         "far in the future at height " +
+                                         "Invalid finalized sync timestamp at height " +
                                              std::to_string(item.height()) +
                                              ".",
                                          std::nullopt);
@@ -1312,56 +1312,42 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
             std::nullopt);
       }
 
-      if (!stagedRuntime.validatorSetHistory().hasSet(item.height())) {
-        return PersistentSyncApplyResult(
-            PersistentSyncApplyStatus::REJECTED,
-            "Historical validator set is unavailable at height " +
-                std::to_string(item.height()) + ".",
-            std::nullopt);
-      }
-      if (!remoteRecord.verify(
-              stagedRuntime.validatorSetHistory().setAt(item.height()),
-              cryptoContext.policy(),
-              cryptoContext.validatorSignatureProvider())) {
-        return PersistentSyncApplyResult(
-            PersistentSyncApplyStatus::REJECTED,
-            "Historical QC verification failed at height " +
-                std::to_string(item.height()) + ".",
-            std::nullopt);
-      }
-
+      // The pipeline authenticates the QC against the staged parent before
+      // execution. Pass the unpublished prefix for incident replay. Only
+      // persistBatch below can advance the live history and sync cursor.
       RuntimeBlockPipelineResult result =
-          RuntimeBlockPipeline::commitCertifiedBlock(
+          RuntimeBlockPipeline::stageCertifiedBlock(
               stagedRuntime, block, remoteRecord.quorumCertificate(),
-              remoteRecord.finalizedAt(), nullptr);
-      if (!result.finalized() ||
-          result.finalizedRecord().encode() != remoteRecord.encode()) {
-        if (result.recoveryRequired()) runtime.halt();
+              remoteRecord.finalizedAt(), directoryConfig, stagedResults);
+      if (!result.finalized()) {
+        if (result.recoveryRequired())
+          runtime.haltForCertifiedBlock(stagedRuntime.certifiedBlockAlarm());
+        const auto status = result.status() == RuntimeBlockPipelineStatus::PERSISTENCE_FAILED
+            ? PersistentSyncApplyStatus::PERSISTENCE_FAILED
+            : result.recoveryRequired() ? PersistentSyncApplyStatus::CERTIFIED_DIVERGENCE
+                                        : PersistentSyncApplyStatus::REJECTED;
         return PersistentSyncApplyResult(
-            PersistentSyncApplyStatus::REJECTED,
+            status,
             "Canonical runtime import rejected finalized block at height " +
                 std::to_string(item.height()) + ": " + result.reason(),
             std::nullopt);
       }
-
-      const FinalizedSlashingEvidenceAuditResult slashingAudit =
-          FinalizedSlashingEvidenceAudit::auditBlockEffects(
-              block, stagedRuntime.validatorPenaltyLedger(),
-              stagedRuntime.validatorRegistry(),
-              stagedRuntime.stakingRegistry());
-      if (!slashingAudit.passed()) {
+      if (result.finalizedRecord().encode() != remoteRecord.encode()) {
         return PersistentSyncApplyResult(
             PersistentSyncApplyStatus::REJECTED,
-            "Finalized sync slashing audit failed at height " +
-                std::to_string(item.height()) + ": " + slashingAudit.reason(),
+            "Finalized sync record differs from its canonical encoding at height " +
+                std::to_string(item.height()) + ".",
             std::nullopt);
       }
 
       stagedImportedBlocks.push_back(block);
       stagedResults.push_back(std::move(result));
     } catch (const std::exception &error) {
+      if (stagedRuntime.isHalted())
+        runtime.haltForCertifiedBlock(stagedRuntime.certifiedBlockAlarm());
       return PersistentSyncApplyResult(
-          PersistentSyncApplyStatus::REJECTED,
+          runtime.isHalted() ? PersistentSyncApplyStatus::PERSISTENCE_FAILED
+                             : PersistentSyncApplyStatus::REJECTED,
           "Finalized sync import failed at height " +
               std::to_string(item.height()) + ": " + error.what(),
           std::nullopt);
@@ -1385,7 +1371,7 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::importFinalizedBatch(
     if (persisted.publicationVisible()) runtime = std::move(stagedRuntime);
     if (persisted.recoveryRequired()) runtime.halt();
     return PersistentSyncApplyResult(
-        PersistentSyncApplyStatus::REJECTED,
+        PersistentSyncApplyStatus::PERSISTENCE_FAILED,
         "Finalized sync batch persistence failed: " + persisted.reason(),
         std::nullopt);
   }

@@ -1,12 +1,18 @@
 #include "node/consensus/BlockProposalPhase.hpp"
 #include "node/consensus/ConsensusHeight.hpp"
 #include "node/consensus/BlockSigningValidation.hpp"
+#include "node/consensus/DurableVote.hpp"
 
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/SignedBlockProposalMessage.hpp"
 #include "node/NodeRuntime.hpp"
+#include "consensus/ConsensusRecoveryStore.hpp"
 #include "consensus/ProposerSchedule.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
 #include "p2p/NetworkEnvelope.hpp"
+#include "storage/HistoryWriteLock.hpp"
+
+#include <optional>
 
 namespace nodo::consensus {
 
@@ -15,7 +21,8 @@ BlockProposalResult BlockProposalPhase::propose(
     const std::string &proposerAddress,
     std::uint64_t round, std::int64_t now, const crypto::Signer &signer,
     p2p::GossipMesh &gossip, const crypto::SignatureProvider &provider,
-    const ProposalJustification &justification) {
+    const ProposalJustification &justification,
+    const node::NodeDataDirectoryConfig *directory) {
   try {
     const auto &genesis = runtime.config().genesisConfig();
     const auto &params = genesis.networkParameters();
@@ -37,6 +44,37 @@ BlockProposalResult BlockProposalPhase::propose(
       return BlockProposalResult::skipped("Unauthorized proposer or invalid PREVOTE certificate.");
     }
     requireSignableBlock(runtime, block);
+    // Both the daemon and embedded proposal callers must hold the same
+    // writer lock from the alarm and vote-slot checks through signing.
+    std::optional<storage::HistoryWriteLock> writer;
+    std::optional<node::NodeDataDirectoryConfig> inferred;
+    if (directory || runtime.persistentChainStore()) {
+      try {
+        if (!directory) {
+          inferred = node::CertifiedBlockAlarm::directoryFor(runtime);
+          if (!inferred)
+            return BlockProposalResult::blocked("Missing persistent signing directory.");
+          directory = &*inferred;
+        }
+        writer.emplace(directory->rootPath());
+        requirePublishedTip(runtime, *directory);
+        std::optional<ConsensusRecoveryStore::VoteIntent> pending;
+        const auto stored = ConsensusRecoveryStore::load(directory->consensusRecoveryPath(), &pending);
+        if (!stored || stored->height() != block.index() || stored->round() != round ||
+            stored->proposerAddress() != proposerAddress ||
+            stored->roundStartedAt() != state.roundStartedAt()) {
+          return BlockProposalResult::blocked("Unreconciled consensus round.");
+        }
+        if (pending ||
+            (stored->votedPrevote() && !stored->persistedPrevote()->isNil() &&
+             stored->persistedPrevote()->blockHash() != block.hash()) ||
+            (stored->lockedBlockHash() && stored->lockedBlockHash() != block.hash())) {
+          return BlockProposalResult::skipped("Proposal conflicts with durable vote slots.");
+        }
+      } catch (const std::exception &error) {
+        return BlockProposalResult::blocked(error.what());
+      }
+    }
     const auto header =
         node::SignedBlockProposalMessage::makeHeader(
             block, proposerAddress, round, now, gossip.config().genesisId(),

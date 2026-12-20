@@ -4,6 +4,7 @@
 #include "consensus/ProposerSchedule.hpp"
 #include "core/StateRootCalculator.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/FinalizedArtifactValidationContext.hpp"
 #include "node/FinalizedArtifactValidator.hpp"
 #include "node/FinalizedSlashingEvidenceAudit.hpp"
@@ -14,6 +15,7 @@
 #include "node/FinalizedTreasuryAudit.hpp"
 #include "node/ProtectionRewards.hpp"
 #include "node/ProtocolStateTransition.hpp"
+#include "node/RuntimeBlockPipeline.hpp"
 #include "node/ValidatorSetSchedule.hpp"
 #include "storage/AtomicFile.hpp"
 #include "storage/HistoryWriteLock.hpp"
@@ -145,6 +147,12 @@ FinalizedArtifactImportResult importImpl(
             return FinalizedArtifactImportResult::rejected(
                 ArtifactImportRejectionReason::INVALID_CONFIG,
                 "The runtime history belongs to another data directory.");
+        }
+        try {
+            CertifiedBlockAlarm::requireClear(targetDir);
+        } catch (...) {
+            runtime.halt();
+            throw;
         }
         if (std::filesystem::exists(std::filesystem::symlink_status(targetDir.pruningJournalPath())) ||
             std::filesystem::exists(std::filesystem::symlink_status(
@@ -315,6 +323,33 @@ FinalizedArtifactImportResult importImpl(
         );
     }
 
+    // The finalization time comes from the artifact, outside the QC's
+    // signed payload. Reject a bad envelope before testing execution.
+    const auto finalizedAt = artifact.finalizedRecord().finalizedAt();
+    if (finalizedAt > std::numeric_limits<std::int64_t>::max() - 300 ||
+        (finalizedAt > importedAt && finalizedAt - importedAt > 300) ||
+        (artifact.block().timestamp() > finalizedAt &&
+         artifact.block().timestamp() - finalizedAt > 300)) {
+        return FinalizedArtifactImportResult::rejected(
+            ArtifactImportRejectionReason::INVALID_ARTIFACT,
+            "artifact finalization time is inconsistent with the block or import time"
+        );
+    }
+
+    // Validate the certified block alone on a private runtime. An import
+    // must preserve a genuine divergence even when the artifact also has
+    // bad ancillary fields. Those fields alone cannot trigger an alarm.
+    const auto execution = RuntimeBlockPipeline::validateImportUnderLock(
+        runtime, artifact.block(), artifact.finalizedRecord(), targetDir);
+    if (!execution.finalized()) {
+        return FinalizedArtifactImportResult::rejected(
+            execution.status() == RuntimeBlockPipelineStatus::PERSISTENCE_FAILED
+                ? ArtifactImportRejectionReason::PERSIST_FAILED
+                : ArtifactImportRejectionReason::ARTIFACT_VALIDATION_FAILED,
+            execution.reason()
+        );
+    }
+
     // Artifact digest stability.
     const crypto::Hash256 firstDigest = artifact.artifactDigest();
     if (artifact.artifactDigest() != firstDigest) {
@@ -393,9 +428,8 @@ FinalizedArtifactImportResult importImpl(
         );
     }
 
-    // Prepare the complete next runtime before publishing either the block file
-    // or the live runtime. Reuse the single incremental transition verified
-    // above instead of re-executing the block.
+    // Reuse the independently validated artifact preview when preparing
+    // the runtime that will be published by the finalization transaction.
     NodeRuntime stagedRuntime = runtime;
     try {
         const std::int64_t minFee = minimumFeeRawUnits(genesisConfig);

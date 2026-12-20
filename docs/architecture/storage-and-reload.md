@@ -79,6 +79,8 @@ remain. Never use `init` to repair a damaged directory.
 | `peers/local_peer.nodo`, `runtime/runtime_snapshot.nodo` | Peer metadata and a runtime summary. Replay starts at the authenticated base selected by the manifest. |
 | `peers/peer_exchange_candidates.conf` | Cached candidates accepted by the peer exchange service. |
 | `runtime/consensus_round.nodo` | Initial consensus round and subsequent recovery state. |
+| `runtime/certified_alarm.nodo`, `runtime/certified_alarm.guard` | Active [certified block evidence](#certified-execution-barrier). Preserve both files for investigation. |
+| `runtime/certified_alarm.<alarmId>.resolved` | Archived evidence after verified reconciliation. |
 | `keys/key_<id>.nodo`, `keys/index.nodo` | Local key files and index created separately from initialization. |
 | `mempool/tx_<id>.nodo` | Persisted pending transactions. |
 | `blocks/block_<height>.nodo` | Finalized artifacts after the base, including the block, QC, finality record and execution data. The base has no artifact file. |
@@ -145,10 +147,37 @@ certificate separately. A second removal cannot inflate the counter.
 An interrupted policy-only change follows the same recovery path without
 requiring a new finalized block. Signing waits for both journals to clear.
 
-Run `nodo node reload` with the daemon stopped, then `nodo chain audit`
+For ordinary transaction recovery, run `nodo node reload` with the
+daemon stopped, then `nodo chain audit`
 before restarting a halted signer. Never delete a journal to force startup.
 A legacy V1 pending journal uses its original compatibility reader. New
 publications always use V2.
+
+### Certified execution barrier
+
+A [certified block alarm](../operations/certified-block-alarms.md) takes
+precedence over ordinary startup and reload, including full audit mode.
+Before executing a certified next block on a staged runtime, the
+[verifier](../../src/node/CertifiedBlockAlarm.cpp) checks its parent and
+historical PRECOMMIT quorum and writes `runtime/certified_alarm.nodo`
+under the history writer lock. This adds one durable preparation and
+retirement per successful certified transition on disk. A process exit
+during execution leaves the authenticated input available for replay.
+
+On rejection the node replaces the preparation with the diagnostic and
+writes a second copy to `runtime/certified_alarm.guard`. Either file
+blocks signing and ordinary publication. If the copies disagree, the
+operator must recover the original evidence. On successful execution
+the verifier retires the preparation before ordinary publication begins.
+A later storage error follows the journal rules above.
+
+Only the offline alarm commands may replay through this barrier. Explicit
+approval binds reconciliation to one evidence digest. The node verifies
+the exact block and QC against replayed history after publication, checks
+that both journals are clear, archives the evidence and then retires the
+barrier. A process interrupted after the manifest change must reconcile
+the same evidence again. The retry checks the committed interval without
+appending it a second time.
 
 ### Durable file replacement
 

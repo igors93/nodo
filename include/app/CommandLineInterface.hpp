@@ -18,6 +18,8 @@ public:
   std::string command;
   std::filesystem::path dataDirectory;
   std::string networkName;
+  bool networkProvided = false;
+  std::string alarmId;
   std::string peerId;
   std::string endpoint;
   std::string listenAddress;      // --listen HOST:PORT for node run
@@ -108,6 +110,7 @@ private:
   static CommandLineResult executeInit(const CommandLineOptions &options);
 
   static CommandLineResult executeStatus(const CommandLineOptions &options);
+  static CommandLineResult executeAlarm(const CommandLineOptions &options);
 
   static CommandLineResult executeInspect(const CommandLineOptions &options);
 

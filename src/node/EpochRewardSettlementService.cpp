@@ -259,8 +259,10 @@ std::vector<core::LedgerRecord> EpochRewardSettlementService::epochRecords(
 bool EpochRewardSettlementService::candidateRecordsMatch(
     const NodeRuntime& runtime,
     const core::Block& candidate,
-    std::string& rejectionReason
+    std::string& rejectionReason,
+    bool* historyUnavailable
 ) {
+    if (historyUnavailable) *historyUnavailable = false;
     try {
         const std::vector<core::LedgerRecord> actual = epochRecords(candidate.records());
         if (!isSettlementHeight(candidate.index())) {
@@ -271,9 +273,13 @@ bool EpochRewardSettlementService::candidateRecordsMatch(
             rejectionReason.clear();
             return true;
         }
+        // Building the reference reads only the local finalized epoch.
+        // An incomplete checkpoint suffix cannot prove a record mismatch.
+        if (historyUnavailable) *historyUnavailable = true;
         const EpochRewardSettlement expected = buildForCandidate(
             runtime, candidate.index(), candidate.timestamp()
         );
+        if (historyUnavailable) *historyUnavailable = false;
         if (!sameRecords(actual, expected.canonicalRecords())) {
             rejectionReason = "Candidate epoch reward records do not match finalized participation evidence.";
             return false;

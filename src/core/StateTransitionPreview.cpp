@@ -537,11 +537,16 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
             if (priced) measured.resourceUnits = *units;
             if (!draft && (block.resources() != measured || block.stateRoot() != combinedStateRoot ||
                            block.receiptsRoot() != receiptsRoot)) {
-                return StateTransitionPreviewResult::rejected(
+                // Retain only the computed commitments for diagnosis. No
+                // accounts, receipts or domain mutations escape this rejection.
+                auto rejected = StateTransitionPreviewResult::rejected(
                     StateTransitionPreviewStatus::INVALID_BLOCK,
                     block.resources() != measured ? "Block capacity check failed: resource units mismatch." :
                     block.stateRoot() != combinedStateRoot ? "State root mismatch." : "Receipts root mismatch.",
                     processedTransactionCount);
+                rejected.m_stateRoot = *combinedStateRoot;
+                rejected.m_receiptsRoot = receiptsRoot;
+                return rejected;
             }
         } catch (const std::exception &error) {
             return StateTransitionPreviewResult::rejected(

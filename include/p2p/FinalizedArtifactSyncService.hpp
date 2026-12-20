@@ -94,8 +94,8 @@ public:
  * Security principle:
  * No artifact content received over P2P is accepted without passing the full
  * LocalArtifactImportService validation. Raw content is never written directly.
- * Rejected sync input is recorded via the rejection reason without mutating
- * state.
+ * Invalid envelopes leave the runtime untouched. A verified next-block
+ * divergence follows the same signing halt and diagnostic path as local import.
  */
 class FinalizedArtifactSyncService {
 public:
@@ -105,7 +105,7 @@ public:
   // codec, and routes the candidate to LocalArtifactImportService.
   //
   // Returns accepted() only when the artifact passes the full import pipeline.
-  // A rejected result never mutates runtime or data directory state.
+  // Check runtime status before signing again after an import failure.
   static FinalizedArtifactSyncResult processResponse(
       const FinalizedArtifactResponse &response,
       const std::string &localNetworkId, const std::string &localChainId,

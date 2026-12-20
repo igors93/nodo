@@ -37,6 +37,11 @@ observations.
   failure time and reason. A disabled tracker can report healthy.
 - `rpc` and `runtime` describe the process. A listener that failed to
   start cannot report its own startup error through these endpoints.
+- `runtime.certifiedBlockAlarm` identifies a halt with pending certified
+  execution evidence. The published view keeps the last authenticated
+  tip. A plain storage halt can report `halted=true` with this flag false.
+  Use [the incident procedure](../operations/certified-block-alarms.md)
+  to verify the original evidence offline.
 
 The daemon attaches its data directory for storage collection on both
 metrics routes. The health route skips this step. History reports
@@ -53,3 +58,5 @@ The [exporter](../../src/node/PrometheusExporter.cpp) labels metrics by
 `nodo_finalized_height` across peers and monitor scrape failures alongside
 the reported status. The archive replication gauges have the same
 limitation as their JSON counterparts.
+Alert on `nodo_certified_block_alarm` equal to 1. The gauge uses the
+common labels and omits block hashes, operator paths and diagnostic text.

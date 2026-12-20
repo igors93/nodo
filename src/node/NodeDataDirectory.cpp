@@ -1,6 +1,7 @@
 #include "utils/SafeScalar.hpp"
 #include "node/NodeDataDirectory.hpp"
 #include "node/AuthenticatedReplayBase.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/V1ArtifactStream.hpp"
 
 #include "config/GenesisDocumentCodec.hpp"
@@ -990,6 +991,7 @@ NodeDataDirectoryInitResult NodeDataDirectory::initialize(
     try {
         std::filesystem::create_directories(directoryConfig.rootPath());
         const storage::HistoryWriteLock historyLock(directoryConfig.rootPath());
+        CertifiedBlockAlarm::requireClear(directoryConfig);
         if (std::filesystem::exists(directoryConfig.manifestPath()) ||
             detectExistingInstallationWithoutManifest(directoryConfig)) {
             return NodeDataDirectoryInitResult::rejected(

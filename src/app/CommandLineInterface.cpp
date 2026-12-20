@@ -22,6 +22,7 @@
 #include "crypto/SignatureBundle.hpp"
 #include "crypto/Signer.hpp"
 #include "economics/GovernanceLifecycleVerifier.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/ChainAuditResult.hpp"
 #include "node/ChainAuditor.hpp"
 #include "node/FinalizedBlockStore.hpp"
@@ -456,6 +457,11 @@ CommandLineInterface::execute(const std::vector<std::string> &args) {
       return executeStatus(options);
     }
 
+    if (options.command == "alarm status" || options.command == "alarm verify" ||
+        options.command == "alarm reconcile") {
+      return executeAlarm(options);
+    }
+
     if (options.command == "inspect") {
       return executeInspect(options);
     }
@@ -692,6 +698,9 @@ CommandLineInterface::executeStatus(const CommandLineOptions &options) {
          << "Latest state root: " << manifest.latestStateRoot().toHex() << "\n"
          << "Validators: " << manifest.validatorCount() << "\n"
          << "Peers: " << manifest.peerCount() << "\n";
+  if (node::CertifiedBlockAlarm::pending(node::NodeDataDirectoryConfig(options.dataDirectory))) {
+    output << "Signing blocked. Inspect the certified block alarm with nodo alarm status.\n";
+  }
 
   return CommandLineResult::success(output.str());
 }
@@ -916,6 +925,10 @@ CommandLineResult CommandLineInterface::executeTestnetReadiness(
       readinessCtx.genesisRegistered, readinessCtx.networkClass);
   auto checks = node::TestnetReadinessChecker::checkWithProtocolSafetyGates(
       params, keyMetadata, readinessConfig);
+  if (node::CertifiedBlockAlarm::pending(directoryConfig)) {
+    checks.emplace_back("certified_block_alarm", false,
+                        "Signing blocked. Inspect the alarm with nodo alarm status.");
+  }
   if (!key.loaded()) {
     checks.emplace_back("validator_key_loaded", false,
                         "Validator key '" + validatorKeyId +
@@ -1054,7 +1067,7 @@ CommandLineInterface::executeDiagnostics(const CommandLineOptions &options) {
           "",    // latestImportStatus not tracked at CLI level
           "",    // latestImportRejectionReason
           false, // defenseRestrictionsActive requires runtime
-          warnings);
+          std::move(warnings), {}, node::CertifiedBlockAlarm::pending(directoryConfig));
 
   return CommandLineResult::success(report.serialize() + "\n");
 }

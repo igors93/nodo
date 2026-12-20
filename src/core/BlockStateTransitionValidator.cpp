@@ -155,7 +155,8 @@ BlockValidationResult BlockStateTransitionValidator::validateCandidateBlock(
   }
 
   if (context.wallClockNow() > 0 &&
-      candidateBlock.timestamp() > context.wallClockNow() + 300) {
+      candidateBlock.timestamp() > context.wallClockNow() &&
+      candidateBlock.timestamp() - context.wallClockNow() > 300) {
     return BlockValidationResult::rejected(
         BlockValidationStatus::INVALID_BLOCK,
         "Candidate block timestamp is too far in the future.");
@@ -170,8 +171,11 @@ BlockValidationResult BlockStateTransitionValidator::validateCandidateBlock(
   if (!preview.accepted()) {
     if (preview.status() == StateTransitionPreviewStatus::INVALID_BLOCK ||
         preview.status() == StateTransitionPreviewStatus::CAPACITY_EXCEEDED) {
-      return BlockValidationResult::rejected(
+      auto rejected = BlockValidationResult::rejected(
           BlockValidationStatus::INVALID_BLOCK, preview.reason());
+      if (!preview.stateRoot().isZero()) rejected.m_stateRoot = preview.stateRoot();
+      if (!preview.receiptsRoot().isZero()) rejected.m_receiptsRoot = preview.receiptsRoot();
+      return rejected;
     }
     if (preview.status() == StateTransitionPreviewStatus::INVALID_CONTEXT) {
       return BlockValidationResult::rejected(
@@ -214,18 +218,15 @@ BlockValidationResult BlockStateTransitionValidator::validateCandidateBlock(
 
   if (!candidateBlock.isGenesisBlock() &&
       mode == BlockValidationMode::ProtocolCommitment) {
-    if (candidateBlock.stateRoot() != preview.stateRoot()) {
-      return BlockValidationResult::rejected(
+    const bool badState = candidateBlock.stateRoot() != preview.stateRoot();
+    if (badState || preview.receiptsRoot() != candidateBlock.receiptsRoot()) {
+      auto result = BlockValidationResult::rejected(
           BlockValidationStatus::INVALID_BLOCK,
-          "State root mismatch between block header and computed state "
-          "transition.");
-    }
-
-    if (preview.receiptsRoot() != candidateBlock.receiptsRoot()) {
-      return BlockValidationResult::rejected(
-          BlockValidationStatus::INVALID_BLOCK,
-          "Receipts root mismatch between block header and computed state "
-          "transition.");
+          badState ? "State root mismatch between block header and computed state transition."
+                   : "Receipts root mismatch between block header and computed state transition.");
+      result.m_stateRoot = preview.stateRoot();
+      result.m_receiptsRoot = preview.receiptsRoot();
+      return result;
     }
   }
 

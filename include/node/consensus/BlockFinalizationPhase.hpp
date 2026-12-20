@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace nodo::node {
 class NodeDataDirectoryConfig;
@@ -69,6 +70,11 @@ public:
   static constexpr std::uint64_t QUORUM_NUMERATOR = 2;
   static constexpr std::uint64_t QUORUM_DENOMINATOR = 3;
 
+  // Group pooled votes by signed decision and reason. A complete group
+  // must still pass the certificate builder before it can authorize a block.
+  static std::vector<ValidatorVoteRecord> precommitQuorum(
+      const node::NodeRuntime &runtime, const core::Block &block, std::uint64_t round);
+
   /*
    * Attempt to form a QC and finalize the block.
    *
@@ -84,7 +90,8 @@ public:
               const crypto::Hash256 &previousHash, std::uint64_t round,
               const crypto::CryptoPolicy &policy,
               const crypto::SignatureProvider &provider, std::int64_t now,
-              const node::NodeDataDirectoryConfig *directoryConfig = nullptr);
+              const node::NodeDataDirectoryConfig *directoryConfig = nullptr,
+              const QuorumCertificate *observed = nullptr);
 };
 
 } // namespace nodo::consensus

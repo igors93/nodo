@@ -165,10 +165,12 @@ OperatorDiagnosticsReport OperatorDiagnostics::collect(
     bool genesisVerified, bool genesisCompatible, bool keyPolicyPassed,
     const std::string &latestImportStatus,
     const std::string &latestImportRejectionReason,
-    bool defenseRestrictionsActive, const std::vector<std::string> &warnings,
-    EvidenceCaptureHealth evidenceHealth) {
+    bool defenseRestrictionsActive, std::vector<std::string> warnings,
+    EvidenceCaptureHealth evidenceHealth, bool certifiedBlockAlarm) {
+  if (certifiedBlockAlarm)
+    warnings.emplace_back("Signing blocked. Inspect the certified block alarm with nodo alarm status.");
   const bool ready = keyPolicyPassed && genesisVerified && genesisCompatible &&
-                     connectedPeers > 0;
+                     connectedPeers > 0 && !certifiedBlockAlarm;
 
   return OperatorDiagnosticsReport(
       params.networkName(), params.chainId(), params.protocolVersion(),
@@ -176,7 +178,7 @@ OperatorDiagnosticsReport OperatorDiagnostics::collect(
       latestFinalizedHash, validatorCount, connectedPeers, inboundPeers,
       outboundPeers, discoveryActive, genesisVerified, genesisCompatible,
       keyPolicyPassed, ready ? "READY" : "NOT_READY", latestImportStatus,
-      latestImportRejectionReason, defenseRestrictionsActive, warnings,
+      latestImportRejectionReason, defenseRestrictionsActive, std::move(warnings),
       std::move(evidenceHealth));
 }
 

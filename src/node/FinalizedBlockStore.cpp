@@ -3,6 +3,7 @@
 
 #include "crypto/Hex.hpp"
 #include "economics/SupplyDelta.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/FinalizationJournal.hpp"
 #include "node/FinalizedArtifactSchema.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
@@ -59,6 +60,17 @@ bool matchesHistoryDirectory(const NodeRuntime &runtime,
   std::error_code error;
   return !store || std::filesystem::equivalent(
                        store->directory(), config.chainStoreDirectoryPath(), error);
+}
+
+std::optional<FinalizedBlockStoreResult>
+publicationBarrier(const NodeDataDirectoryConfig &directory) {
+  try {
+    CertifiedBlockAlarm::requireClear(directory);
+  } catch (const std::exception &error) {
+    return FinalizedBlockStoreResult::rejected(
+        FinalizedBlockStoreStatus::RECOVERY_REQUIRED, error.what());
+  }
+  return std::nullopt;
 }
 
 } // namespace
@@ -210,6 +222,7 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistStaged(
   std::optional<storage::HistoryWriteLock> historyLock;
   try {
     historyLock.emplace(directoryConfig.rootPath());
+    if (const auto blocked = publicationBarrier(directoryConfig)) return *blocked;
     if (std::filesystem::exists(std::filesystem::symlink_status(directoryConfig.pruningJournalPath())) ||
         std::filesystem::exists(std::filesystem::symlink_status(commitJournalPath(directoryConfig)))) {
       return FinalizedBlockStoreResult::rejected(
@@ -376,6 +389,7 @@ FinalizedBlockStoreResult FinalizedBlockStore::persistBatch(
 
   try {
     const storage::HistoryWriteLock historyLock(directoryConfig.rootPath());
+    if (const auto blocked = publicationBarrier(directoryConfig)) return *blocked;
     if (std::filesystem::exists(std::filesystem::symlink_status(directoryConfig.pruningJournalPath())) ||
         std::filesystem::exists(std::filesystem::symlink_status(commitJournalPath(directoryConfig)))) {
       return FinalizedBlockStoreResult::rejected(

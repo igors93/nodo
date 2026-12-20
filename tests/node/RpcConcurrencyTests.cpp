@@ -4,6 +4,7 @@
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "node/LightClientService.hpp"
 #include "node/NodeRpcServer.hpp"
+#include "node/CertifiedBlockAlarm.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
 #include "node/RuntimeStateLoader.hpp"
 #include "serialization/KeyValueFileCodec.hpp"
@@ -320,6 +321,7 @@ void testUncertainCommit() {
     require(!f.server.publishCommittedView(), "RPC accepted a halted writer's uncertain state");
     const auto status = f.request("/status");
     require(matchesTip(status, previous) && status.at("running") == false &&
+                status.at("certifiedBlockAlarm") == false &&
                 f.request("/light/account/" + f.address) == previous &&
                 f.request("/block/2").contains("error") &&
                 f.call("nodo_getStorageStatus", Json::object()).contains("error"),
@@ -331,6 +333,34 @@ void testUncertainCommit() {
               recovered.request("/account/" + f.address).at("nonce") == 2 &&
               recovered.call("nodo_getStorageStatus", Json::object()).at("finalizedHeight") == 2,
           "Recovery failed to publish the confirmed manifest and state together");
+}
+
+void testCertifiedAlarmView() {
+  HistoryChainFixture source("rpc-alarm");
+  source.produce(1);
+  Fixture f(source);
+  const auto proof = f.expectedProof();
+  auto alarm = std::make_shared<CertifiedAlarmReport>();
+  alarm->pending = true;
+  alarm->detail = "private diagnostic text";
+  alarm->blockBytes = "private evidence";
+  {
+    std::lock_guard lock(f.writer);
+    f.runtime.haltForCertifiedBlock(alarm);
+    require(!f.server.publishCommittedView(), "A halt replaced the authenticated state");
+  }
+  const auto status = f.request("/status");
+  const auto health = f.call("nodo_getHealth");
+  const auto metrics = f.call("nodo_getMetrics");
+  require(matchesTip(status, proof) && status.at("running") == false &&
+              status.at("certifiedBlockAlarm") == true &&
+              health.at("status") == "UNHEALTHY" &&
+              metrics.at("metrics").at("runtime").at("certifiedBlockAlarm") == true &&
+              f.request("/light/account/" + f.address) == proof,
+          "Alarm publication hid the prior tip or failed to alert operators");
+  for (const auto &message : {status, health, metrics})
+    require(message.dump().find("private") == std::string::npos,
+            "Public monitoring leaked local evidence");
 }
 
 void testLoad(Fixture &f) {
@@ -435,6 +465,7 @@ int main() {
     testPublication(fixture);
     testLoad(fixture);
     testUncertainCommit();
+    testCertifiedAlarmView();
     return 0;
   } catch (const std::exception &error) {
     std::cerr << "RPC concurrency test failed: " << error.what() << '\n';

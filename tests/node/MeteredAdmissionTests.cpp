@@ -144,7 +144,17 @@ void testMeteredAdmission() {
 
   // Simulate a high-rate queue made unspendable by a change of parent.
   // A one-slot proposal must still consider the next eligible sender.
-  auto peerRuntime = start.runtime();
+  // The original directory already committed a different height one.
+  // A stale copy of its signer cannot be used to construct the peer fork.
+  auto staleSigner = start.runtime();
+  staleSigner.mutableMempool() = runtime.mempool();
+  const auto refused = RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
+      staleSigner, {1, 1, 1, now + 7}, crypto::Signer(validator, bls));
+  require(refused.status() == RuntimeBlockPipelineStatus::VOTE_BUILD_FAILED,
+          "A stale disk-backed runtime signed a competing block");
+  auto peerRuntime = NodeRuntimeFactory::startFromGenesis({genesis, peer, 16}).runtime();
+  auto recipient = peerRuntime;
+  recipient.mutableMempool() = runtime.mempool();
   auto &pool = peerRuntime.mutableMempool();
   const auto other = test::consensusTestUserKey("unfunded");
   const auto invalid = core::TransactionBuilder::buildSignedTransfer(
@@ -165,10 +175,10 @@ void testMeteredAdmission() {
       peerRuntime, {1, 1, 1, now + 7}, crypto::Signer(validator, bls));
   require(peerBlock.finalized(), peerBlock.reason());
   const auto imported = RuntimeBlockPipeline::commitCertifiedBlock(
-      runtime, peerBlock.block(), peerBlock.certificate(), now + 8);
+      recipient, peerBlock.block(), peerBlock.certificate(), now + 8);
   require(imported.finalized(), imported.reason());
-  require(runtime.mempool().size() == 1 && runtime.mempool().contains(next.id()) &&
-              runtime.mempool().baseFeePerUnit() == runtime.nextBaseFeePerUnit(),
+  require(recipient.mempool().size() == 1 && recipient.mempool().contains(next.id()) &&
+              recipient.mempool().baseFeePerUnit() == recipient.nextBaseFeePerUnit(),
           "A peer's conflicting nonce survived commit or invalidated its valid successor");
 }
 } // namespace

@@ -172,7 +172,7 @@ bool isCommandGroup(const std::string &value) {
          value == "stake" || value == "rewards" || value == "slashing" ||
          value == "governance" || value == "testnet" || value == "genesis" ||
          value == "checkpoint" || value == "storage" || value == "pruning" ||
-         value == "archive";
+         value == "archive" || value == "alarm";
 }
 
 std::string normalizeGovernanceToken(std::string value) {
@@ -216,6 +216,10 @@ CommandLineInterface::parse(const std::vector<std::string> &args) {
     }
   }
 
+  const bool alarm = options.command == "alarm status" ||
+                     options.command == "alarm verify" ||
+                     options.command == "alarm reconcile";
+  bool directoryProvided = false;
   while (index < args.size()) {
     const std::string &option = args[index];
 
@@ -225,11 +229,35 @@ CommandLineInterface::parse(const std::vector<std::string> &args) {
       continue;
     }
 
+    if (option == "--alarm-id") {
+      if (options.command != "alarm reconcile" || !options.alarmId.empty() ||
+          index + 1 >= args.size() || !crypto::Hash256::isCanonicalHex(args[index + 1])) {
+        throw std::invalid_argument(
+            "alarm reconcile requires exactly one --alarm-id with 64 lowercase hex digits.");
+      }
+      options.alarmId = args[index + 1];
+      index += 2;
+      continue;
+    }
+    // Recovery never silently ignores a flag such as --dry-run or accepts
+    // a second target directory. Genesis comes from the installation.
+    if (alarm && option != "--json" &&
+        !((option == "--data-dir" && !directoryProvided) ||
+          (option == "--network" && !options.networkProvided))) {
+      throw std::invalid_argument("Unexpected or repeated alarm option: " + option);
+    }
+    if (alarm && option != "--json" &&
+        (index + 1 >= args.size() || args[index + 1].empty() ||
+         isOption(args[index + 1]))) {
+      throw std::invalid_argument(option + " requires a value.");
+    }
+
     if (option == "--data-dir") {
       if (index + 1 >= args.size()) {
         throw std::invalid_argument("--data-dir requires a value.");
       }
 
+      directoryProvided = true;
       options.dataDirectory = args[index + 1];
       index += 2;
       continue;
@@ -240,6 +268,7 @@ CommandLineInterface::parse(const std::vector<std::string> &args) {
         throw std::invalid_argument("--network requires a value.");
       }
 
+      options.networkProvided = true;
       options.networkName = args[index + 1];
       index += 2;
       continue;
@@ -719,6 +748,9 @@ CommandLineInterface::parse(const std::vector<std::string> &args) {
     throw std::invalid_argument("Unknown option: " + option);
   }
 
+  if (options.command == "alarm reconcile" && !options.showHelp && options.alarmId.empty()) {
+    throw std::invalid_argument("alarm reconcile requires --alarm-id HASH.");
+  }
   return options;
 }
 
@@ -744,6 +776,9 @@ std::string CommandLineInterface::helpText() {
          "PATH]\n"
          "  nodo inspect [--network localnet|testnet-candidate] [--data-dir "
          "PATH]\n"
+         "  nodo alarm status [--data-dir PATH] [--network NAME] [--json]\n"
+         "  nodo alarm verify [--data-dir PATH] [--network NAME] [--json]\n"
+         "  nodo alarm reconcile --alarm-id HASH [--data-dir PATH] [--network NAME] [--json]\n"
          "  nodo node run [--network localnet|localnet-soak|testnet-candidate] "
          "[--data-dir PATH] [--listen HOST:PORT] [--rpc-listen HOST:PORT] "
          "[--peer NAME@HOST:PORT]... [--validator-key ID] [--identity-key ID]\n"

@@ -31,7 +31,8 @@ enum class FinalizedArtifactGossipAdmissionStatus {
   INVALID_QUORUM_CERTIFICATE,
   CONFLICTING_FINALIZATION,
   PERSISTENCE_FAILED,
-  REGISTRATION_FAILED
+  REGISTRATION_FAILED,
+  HISTORY_BUSY
 };
 
 class FinalizedArtifactGossipAdmissionResult {

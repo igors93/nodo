@@ -259,6 +259,9 @@ public:
                          const std::string &sourcePeerId, std::int64_t now);
 
 private:
+  // Pair a gossip proof with an available proposal before the next vote.
+  void processFinalizedArtifacts(std::int64_t now);
+
   NodeOrchestratorConfig m_config;
   const crypto::CryptoPolicy &m_policy;
   const crypto::SignatureProvider &m_provider;
