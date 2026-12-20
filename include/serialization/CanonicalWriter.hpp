@@ -2,6 +2,7 @@
 #define NODO_SERIALIZATION_CANONICAL_WRITER_HPP
 
 #include "crypto/Hash256.hpp"
+#include "utils/Amount.hpp"
 
 #include <cstdint>
 #include <string>
@@ -25,6 +26,7 @@ public:
     void writeUInt32(std::uint32_t value);
     void writeUInt64(std::uint64_t value);
     void writeInt64(std::int64_t value);
+    void writeAmount(utils::Amount value);
     void writeString(std::string_view value);
     void writeBytes(const std::vector<unsigned char>& value);
     // Fixed-width field: the 32 raw digest bytes, without a length prefix.

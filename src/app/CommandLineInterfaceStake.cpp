@@ -228,7 +228,7 @@ CommandLineInterface::executeStakeLock(const CommandLineOptions &options) {
   const core::AccountStateView accountState =
       node::RuntimeAccountStateBuilder::accountStateViewAtTip(
           load.runtime(),
-          static_cast<std::int64_t>(networkParameters.minimumFeeRawUnits()));
+          utils::Amount::fromRawUnits(networkParameters.minimumFeeRawUnits()).signedRawUnits());
   if (!accountState.hasAccount(key.metadata().address())) {
     return CommandLineResult::failure(
         CommandLineStatus::COMMAND_FAILED,
@@ -583,17 +583,17 @@ CommandLineInterface::executeRewardsStatus(const CommandLineOptions &options) {
     output << "Validator: " << validatorAddr << "\n";
 
     if (tipArtifact) {
-      std::int64_t totalReward = 0;
+      utils::Amount totalReward;
 
       for (const auto &dist : tipArtifact->rewardDistributions()) {
         if (dist.validatorAddress() == validatorAddr) {
-          totalReward += dist.liquidReward().rawUnits();
+          totalReward = totalReward + dist.liquidReward();
           output << "  Block " << dist.blockHeight()
                  << " liquid reward: " << dist.liquidReward().rawUnits()
                  << "\n";
         }
       }
-      output << "Total liquid rewards at tip: " << totalReward
+      output << "Total liquid rewards at tip: " << totalReward.rawUnits()
              << " raw units\n";
     } else {
       output << "No finalized artifacts loaded.\n";

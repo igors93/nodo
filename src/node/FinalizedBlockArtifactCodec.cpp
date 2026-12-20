@@ -133,7 +133,11 @@ std::int64_t parseI64Strict(const std::string &value,
 
 utils::Amount parseAmountStrict(const std::string &value,
                                 const std::string &fieldName) {
-  return utils::Amount::fromRawUnits(parseI64Strict(value, fieldName));
+  try {
+    return utils::Amount::parseRawUnits(value);
+  } catch (const std::invalid_argument &) {
+    throw std::invalid_argument("Invalid monetary field: " + fieldName);
+  }
 }
 
 bool parseBoolStrict(const std::string &value, const std::string &fieldName) {

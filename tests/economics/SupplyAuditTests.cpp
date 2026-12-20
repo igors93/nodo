@@ -23,17 +23,34 @@ nodo::economics::ValidatorStakeState makeStake(
 
 void testBalancedSupplyPasses() {
     // genesis=1000, rewards=100, burned=50 => effective=1050
-    // bonded=400, slashed=50, treasury=100, free=500
-    // 400+50+100+500 = 1050
+    // Gross stake 400 splits into 350 remaining and 50 slashed.
+    // 350 + 50 + 100 treasury + 550 free = 1050
     const auto result = nodo::economics::SupplyAudit::audit(
         nodo::utils::Amount::fromRawUnits(1000),
         {makeStake("v-a", 400, 50)},
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(100),
         nodo::utils::Amount::fromRawUnits(50),
-        nodo::utils::Amount::fromRawUnits(500)
+        nodo::utils::Amount::fromRawUnits(550)
     );
     assert(result.isValid());
+    assert(result.totalBonded().rawUnits() == 350);
+    assert(result.totalSlashed().rawUnits() == 50);
+}
+
+void testSupplyAuditRejectsOutOfRangeTotals() {
+    using nodo::economics::SupplyAudit;
+    using nodo::utils::Amount;
+    const Amount max(Amount::MAX_RAW_UNITS);
+    const Amount unit(1);
+    assert(!SupplyAudit::audit(max, {}, {}, unit, {}, max).isValid());
+    assert(!SupplyAudit::audit({}, {}, {}, {}, unit, {}).isValid());
+    assert(!SupplyAudit::audit(max, {makeStake("a", INT64_MAX), makeStake("b", 1)},
+                               {}, {}, {}, {}).isValid());
+    assert(!SupplyAudit::audit(max, {}, max, {}, {}, unit).isValid());
+    // A penalty is already part of gross bonded principal.
+    assert(!SupplyAudit::audit(Amount(1100), {makeStake("a", 1000, 100)},
+                               {}, {}, {}, {}).isValid());
 }
 
 void testMismatchedSupplyFails() {
@@ -133,7 +150,7 @@ nodo::economics::SupplyDelta burnDelta(
         supplyBefore,
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(rawUnits),
-        nodo::utils::Amount::fromRawUnits(supplyBefore.rawUnits() - rawUnits),
+        supplyBefore - nodo::utils::Amount::fromRawUnits(rawUnits),
         {},
         {feeBurn(height, rawUnits)}
     );
@@ -238,6 +255,7 @@ void testDeltaSequenceResultSerializes() {
 
 int main() {
     testBalancedSupplyPasses();
+    testSupplyAuditRejectsOutOfRangeTotals();
     testMismatchedSupplyFails();
     testNegativeGenesisSupplyFails();
     testNegativeTreasuryFails();

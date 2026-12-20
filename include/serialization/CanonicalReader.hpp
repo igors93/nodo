@@ -2,6 +2,7 @@
 #define NODO_SERIALIZATION_CANONICAL_READER_HPP
 
 #include "crypto/Hash256.hpp"
+#include "utils/Amount.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -33,6 +34,7 @@ public:
     std::uint32_t readUInt32();
     std::uint64_t readUInt64();
     std::int64_t readInt64();
+    utils::Amount readAmount();
     std::string readString();
     std::string readRaw(std::size_t count);
     std::vector<unsigned char> readBytes();

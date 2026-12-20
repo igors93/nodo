@@ -183,9 +183,6 @@ bool EventLog::isValid() const {
     if (m_timestamp <= 0) {
         return false;
     }
-    if (m_amount.isNegative()) {
-        return false;
-    }
     return true;
 }
 
@@ -197,7 +194,7 @@ std::string EventLog::encode() const {
   writer.writeUInt8(static_cast<std::uint8_t>(m_type));
   serialization::writeAccount(writer, m_primaryAddress);
   writer.writeString(m_secondaryAddress);
-  writer.writeInt64(m_amount.rawUnits());
+  writer.writeAmount(m_amount);
   writer.writeString(m_data);
   writer.writeInt64(m_timestamp);
   return writer.byteString();
@@ -213,7 +210,7 @@ EventLog EventLog::decode(std::string_view bytes) {
   std::string primaryAddress = serialization::readAccount(reader);
   std::string secondaryAddress = reader.readString();
   const utils::Amount amount =
-      utils::Amount::fromRawUnits(reader.readInt64());
+      reader.readAmount();
   std::string data = reader.readString();
   const std::int64_t timestamp = reader.readInt64();
   reader.requireFullyConsumed();

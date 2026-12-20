@@ -46,14 +46,7 @@ namespace {
 std::int64_t minimumFeeRawUnits(
     const config::GenesisConfig& genesisConfig
 ) {
-    const std::uint64_t minimumFee =
-        genesisConfig.networkParameters().minimumFeeRawUnits();
-
-    if (minimumFee > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-        return std::numeric_limits<std::int64_t>::max();
-    }
-
-    return static_cast<std::int64_t>(minimumFee);
+    return utils::Amount::fromRawUnits(genesisConfig.networkParameters().minimumFeeRawUnits()).signedRawUnits();
 }
 
 std::uint64_t expectedQuorumVotingWeight(

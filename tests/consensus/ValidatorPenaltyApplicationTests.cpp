@@ -116,7 +116,23 @@ int main() {
     const auto third = evidence(
         'd', "validator-alpha", SlashingEvidenceType::DOUBLE_VOTE,
         SlashingEvidenceSeverity::SLASHABLE);
-    assert(ledger.applyEvidence(third, highPenalty, 1800000004).applied());
+    const auto unchanged = ledger.encode();
+    assert(ledger.applyEvidence(third, highPenalty, 1800000004).rejected());
+    assert(!ledger.containsEvidence(third.evidenceId()) && ledger.encode() == unchanged);
+    const ValidatorPenaltyPolicy exact(limit - 600000000, limit, 64, true);
+    assert(ledger.applyEvidence(third, exact, 1800000004).applied());
+    const auto different = evidence(
+        'e', "validator-other", SlashingEvidenceType::DOUBLE_VOTE,
+        SlashingEvidenceSeverity::SLASHABLE);
+    const ValidatorPenaltyPolicy unit(1, 1, 64, true);
+    assert(ledger.applyEvidence(different, unit, 1800000005).rejected());
+    assert(!ledger.containsEvidence(different.evidenceId()) && ledger.isValid());
+    auto negative = first.decision()->encode();
+    negative.replace(negative.size() - 24, 8, 8, static_cast<char>(0xff));
+    bool refused = false;
+    try { (void)ValidatorPenaltyDecision::decode(negative); }
+    catch (const std::invalid_argument &) { refused = true; }
+    assert(refused);
     const auto bytes = ledger.encode();
     const auto restored = ValidatorPenaltyLedger::decode(bytes);
     assert(restored.encode() == bytes);

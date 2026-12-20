@@ -87,6 +87,21 @@ void testBudgetIsBoundedByMonetaryPolicy() {
           "today's protocol budgets nothing for archival");
 }
 
+void testFullWidthRewardWeights() {
+  auto inputs = baseInputs();
+  inputs.epochEmissionCap = utils::Amount::fromRawUnits(utils::Amount::MAX_RAW_UNITS);
+  inputs.segments = {{0, UINT64_MAX}};
+  inputs.slots = {slot("a", 0, 4, 4)};
+  const auto settlement = ArchivalRewardSchedule::settle(parameters(), inputs);
+  // One proven replica earns 2.5 shares against a target of three.
+  // Truncating the 106-bit weights before division loses one raw unit.
+  const auto expected = utils::Amount::fromRawUnits(768'614'336'404'564'650ULL);
+  require(settlement.isValid() && rewardOf(settlement, "a") == expected &&
+              settlement.distributed == expected &&
+              settlement.unminted + expected == settlement.budget,
+          "wide archival weights changed the exact payout");
+}
+
 void testNoRewardWithoutProof() {
   ArchivalRewardInputs inputs = baseInputs();
   inputs.slots = {slot("a", 0, 4, 0), slot("b", 1, 0, 0), slot("c", 2, 4, 4, true)};
@@ -190,6 +205,7 @@ void testWorkTaxonomy() {
 int main() {
   try {
     testBudgetIsBoundedByMonetaryPolicy();
+    testFullWidthRewardWeights();
     testNoRewardWithoutProof();
     testConstantRateBelowTarget();
     testScarcityPaysMore();

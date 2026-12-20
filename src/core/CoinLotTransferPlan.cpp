@@ -108,26 +108,14 @@ bool CoinLotTransferPlan::isValid() const {
         return false;
     }
 
-    if (m_feeAmount.isNegative()) {
+    // Match the inputs by subtraction so even a forged plan with a
+    // mathematically oversized output sum fails without wrapping or throwing.
+    const auto afterTransfer = m_totalInputAmount.trySubtract(m_transferAmount);
+    if (!afterTransfer || afterTransfer->trySubtract(m_feeAmount) != m_changeAmount) {
         return false;
     }
 
-    if (m_changeAmount.isNegative()) {
-        return false;
-    }
-
-    if (!m_totalInputAmount.isPositive()) {
-        return false;
-    }
-
-    if (totalDebitAmount() + m_changeAmount != m_totalInputAmount) {
-        return false;
-    }
-
-    if (totalOutputAmount() != m_totalInputAmount) {
-        return false;
-    }
-
+    auto unallocated = m_totalInputAmount;
     std::set<crypto::Hash256> inputIds;
 
     for (const auto& inputLotId : m_inputLotIds) {
@@ -151,12 +139,15 @@ bool CoinLotTransferPlan::isValid() const {
             return false;
         }
 
-        if (!outputIds.insert(outputLot.id()).second) {
+        const auto remaining = unallocated.trySubtract(outputLot.amount());
+        if (!remaining) return false;
+        unallocated = *remaining;
+        if (inputIds.contains(outputLot.id()) || !outputIds.insert(outputLot.id()).second) {
             return false;
         }
     }
 
-    return true;
+    return unallocated.isZero();
 }
 
 std::string CoinLotTransferPlan::serialize() const {

@@ -147,6 +147,24 @@ the same proposals across production and validation, including local history
 and peer artifacts. See the [capacity rules](../protocol/block-capacity.md)
 for the two profiles and the expected maximum settlement result.
 
+## Monetary arithmetic checks
+
+```bash
+ctest --test-dir build/cmake --no-tests=error --output-on-failure -R 'Amount|Monetary|Supply|Treasury|Reward|Stake|Penalty|CoinLot|GenesisConfig|CommandLineInterface'
+```
+
+The [amount tests](../../tests/utils/AmountTests.cpp) compare 10,000
+deterministic cases with a wider sum and reconcile changes in both
+directions. The [ledger tests](../../tests/core/MonetaryBoundsTests.cpp)
+check that an invalid mint, split or transfer leaves the previous state
+intact. The [node tests](../../tests/node/MonetaryBoundaryTests.cpp)
+cover fee splits, issuance, historical and current stake, and report reload.
+The [compatibility test](../../tests/node/AmountCompatibilityTests.cpp)
+spends the maximum balance in a signed transfer including its fee. It
+checks the sum of all balances plus the burn, then compares production,
+replay and an audited restart. It also alters individual fields in old
+binary encodings, snapshots and finalized artifacts.
+
 ## Documentation checks
 
 Run the documentation checks separately from CTest. The link check needs only the

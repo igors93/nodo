@@ -121,8 +121,7 @@ utils::Amount scoreWeightedAmount(
     utils::Amount plannedReward,
     std::uint16_t workScore
 ) {
-    if (plannedReward.isNegative() ||
-        workScore > NODO_PROTECTION_WORK_SCORE_MAX) {
+    if (workScore > NODO_PROTECTION_WORK_SCORE_MAX) {
         throw std::invalid_argument("Cannot calculate protection reward from invalid inputs.");
     }
 
@@ -130,19 +129,8 @@ utils::Amount scoreWeightedAmount(
         return utils::Amount();
     }
 
-    const std::int64_t plannedRaw = plannedReward.rawUnits();
-    const std::int64_t divisor = static_cast<std::int64_t>(NODO_PROTECTION_WORK_SCORE_MAX);
-    const std::int64_t multiplier = static_cast<std::int64_t>(workScore);
-
-    const std::int64_t earnedRaw =
-        (plannedRaw / divisor) * multiplier +
-        ((plannedRaw % divisor) * multiplier) / divisor;
-
-    if (earnedRaw <= 0) {
-        return utils::Amount::fromRawUnits(1);
-    }
-
-    return utils::Amount::fromRawUnits(earnedRaw);
+    const auto earned = plannedReward.mulDiv(workScore, NODO_PROTECTION_WORK_SCORE_MAX);
+    return earned.isZero() ? utils::Amount::fromRawUnits(1) : earned;
 }
 
 ProtectionWorkRecord findWorkRecordStrict(
@@ -351,10 +339,7 @@ const crypto::Hash256& ProtectionRewardSettlement::sourceWorkDigest() const {
 bool ProtectionRewardSettlement::isValid() const {
     return !m_validatorAddress.empty() &&
            m_blockHeight > 0 &&
-           !m_plannedReward.isNegative() &&
-           !m_earnedReward.isNegative() &&
-           !m_deferredReward.isNegative() &&
-           m_earnedReward + m_deferredReward == m_plannedReward &&
+           m_earnedReward.tryAdd(m_deferredReward) == m_plannedReward &&
            m_workScore >= NODO_PROTECTION_WORK_SCORE_MIN &&
            m_workScore <= NODO_PROTECTION_WORK_SCORE_MAX &&
            m_securityScore >= SECURITY_SCORE_MIN &&
@@ -368,9 +353,9 @@ std::string ProtectionRewardSettlement::encode() const {
   serialization::CanonicalWriter writer;
   writer.writeString(m_validatorAddress);
   writer.writeUInt64(m_blockHeight);
-  writer.writeInt64(m_plannedReward.rawUnits());
-  writer.writeInt64(m_earnedReward.rawUnits());
-  writer.writeInt64(m_deferredReward.rawUnits());
+  writer.writeAmount(m_plannedReward);
+  writer.writeAmount(m_earnedReward);
+  writer.writeAmount(m_deferredReward);
   writer.writeUInt16(m_workScore);
   writer.writeUInt16(m_securityScore);
   writer.writeString(m_reason);
@@ -459,10 +444,7 @@ bool ProtectionRewardSummary::isValid() const {
 
     if (m_status != "ACTIVE" ||
         m_blockHeight == 0 ||
-        m_plannedTotal.isNegative() ||
-        m_earnedTotal.isNegative() ||
-        m_deferredTotal.isNegative() ||
-        m_earnedTotal + m_deferredTotal != m_plannedTotal ||
+        m_earnedTotal.tryAdd(m_deferredTotal) != m_plannedTotal ||
         m_reason != ProtectionRewards::PROTECTION_SUMMARY_REASON ||
         m_sourceBudgetDigest.isZero()) {
         return false;
@@ -479,9 +461,9 @@ std::string ProtectionRewardSummary::encode() const {
   serialization::CanonicalWriter writer;
   writer.writeString(m_status);
   writer.writeUInt64(m_blockHeight);
-  writer.writeInt64(m_plannedTotal.rawUnits());
-  writer.writeInt64(m_earnedTotal.rawUnits());
-  writer.writeInt64(m_deferredTotal.rawUnits());
+  writer.writeAmount(m_plannedTotal);
+  writer.writeAmount(m_earnedTotal);
+  writer.writeAmount(m_deferredTotal);
   writer.writeUInt64(m_beneficiaryCount);
   writer.writeString(m_reason);
   writer.writeHash(m_sourceBudgetDigest);

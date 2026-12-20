@@ -118,16 +118,11 @@ public:
     return atomically(accounts, [&] {
       const auto *entry = m_state.validators.entryForAddress(tx.toAddress());
       if (entry != nullptr && entry->eligibleForConsensus()) {
-        const std::int64_t active =
-            m_state.staking.activeStakeFor(tx.toAddress()).rawUnits();
-        if (active < tx.amount().rawUnits()) {
-          throw std::invalid_argument(
-              "Active aggregate stake is insufficient.");
+        const auto remaining = m_state.staking.activeStakeFor(tx.toAddress()).trySubtract(tx.amount());
+        if (!remaining) {
+          throw std::invalid_argument("Active aggregate stake is insufficient.");
         }
-        const std::int64_t remaining = active - tx.amount().rawUnits();
-        if (remaining <
-            static_cast<std::int64_t>(
-                core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS)) {
+        if (remaining->rawUnits() < core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS) {
           throw std::invalid_argument("Active validator stake cannot be "
                                       "unlocked below the protocol minimum.");
         }
@@ -156,10 +151,10 @@ public:
             !m_validatorSetHistory.hasSet(height))
           throw std::invalid_argument(
               "Historical validator set is incomplete for stake withdrawal.");
-        std::uint64_t required = 0;
+        unsigned __int128 required = 0;
         for (std::uint64_t scan = first;;) {
           const auto &selected = m_validatorSetHistory.setAt(scan);
-          std::uint64_t ownerWeight = 0;
+          unsigned __int128 ownerWeight = 0;
           for (const auto &address : selected.eligibleValidatorAddresses()) {
             const auto *historical = selected.entryForAddress(address);
             if (historical != nullptr &&
@@ -180,11 +175,9 @@ public:
           if (current == nullptr || current->ownerAddress() != operatorOwner)
             continue;
           const auto account = m_state.staking.accountOrDefault(address);
-          locked += static_cast<std::uint64_t>(
-              (account.bondedAmount() - account.slashedAmount()).rawUnits());
+          locked += (account.bondedAmount() - account.slashedAmount()).rawUnits();
         }
-        const std::uint64_t withdrawing =
-            static_cast<std::uint64_t>(tx.amount().rawUnits());
+        const auto withdrawing = tx.amount().rawUnits();
         if (withdrawing > locked || locked - withdrawing < required)
           throw std::invalid_argument(
               "Withdrawal would release stake still backing slashable votes.");
@@ -199,9 +192,7 @@ public:
                          const core::AccountStateView &accounts,
                          std::uint64_t height, std::int64_t now) override {
     return atomically(accounts, [&] {
-      if (tx.amount().rawUnits() <
-          static_cast<std::int64_t>(
-              core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS)) {
+      if (tx.amount().rawUnits() < core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS) {
         throw std::invalid_argument(
             "Validator registration stake is below protocol minimum.");
       }
@@ -235,7 +226,7 @@ public:
           ValidatorSetSchedule::activationEpoch(height),
           payload.metadataId().wire, now, payload.proofOfPossession());
       const auto registered = m_state.validators.registerPendingValidator(
-          record, static_cast<std::uint64_t>(tx.amount().rawUnits()),
+          record, tx.amount().rawUnits(),
           tx.fromAddress());
       if (!registered.accepted())
         throw std::invalid_argument(registered.reason());
@@ -447,10 +438,12 @@ public:
               FeeEconomics::buildFeeEconomicBalance(blockHeight, totalFee);
           if (fees.burnAmount() > m_state.supply)
             throw std::invalid_argument("Fee burn exceeds current supply.");
-          m_state.supply = m_state.supply - fees.burnAmount();
-          if (epochSettlement.totalMinted().isPositive()) {
-            m_state.supply = m_state.supply + epochSettlement.totalMinted();
-          }
+          // SupplyDelta validates gross issuance against the parent, even
+          // when voluntary burns or fees would hide overflow in a net sum.
+          const auto minted = epochSettlement.totalMinted();
+          if (!m_blockSupplyBefore.tryAdd(minted))
+            throw std::overflow_error("Gross issuance exceeds the monetary limit.");
+          m_state.supply = m_state.supply + minted - fees.burnAmount();
           if (fees.burnAmount().isPositive()) {
             m_state.burns.add(economics::BurnRecord(
                 economics::BurnRecord::feeBurnId(blockHeight), blockHeight, 0,
@@ -547,12 +540,8 @@ private:
     const auto *entry = m_state.validators.entryForAddress(validatorAddress);
     if (entry == nullptr)
       return;
-    const std::int64_t raw =
-        m_state.staking.activeStakeFor(validatorAddress).rawUnits();
-    if (raw < 0)
-      throw std::logic_error("Negative validator stake.");
     const auto result = m_state.validators.updateStake(
-        validatorAddress, static_cast<std::uint64_t>(raw), now);
+        validatorAddress, m_state.staking.activeStakeFor(validatorAddress).rawUnits(), now);
     if (!result.success())
       throw std::invalid_argument(result.reason());
   }
@@ -577,10 +566,8 @@ private:
   economics::TreasuryPolicy treasuryPolicy() const {
     return economics::TreasuryPolicy(
         "nodo-treasury-policy-v1",
-        utils::Amount::fromRawUnits(static_cast<std::int64_t>(
-            m_networkParameters.treasuryMaxSpendPerEpochRawUnits())),
-        utils::Amount::fromRawUnits(static_cast<std::int64_t>(
-            m_networkParameters.treasuryMaxSpendPerProposalRawUnits())),
+        utils::Amount::fromRawUnits(m_networkParameters.treasuryMaxSpendPerEpochRawUnits()),
+        utils::Amount::fromRawUnits(m_networkParameters.treasuryMaxSpendPerProposalRawUnits()),
         m_networkParameters.treasuryTimelockBlocks(), true, false);
   }
 
@@ -588,18 +575,17 @@ private:
     // applyPenaltyState replaces the live root as we walk the old version.
     const auto accounts = m_state.staking.accounts();
     for (const auto &[address, current] : accounts) {
-      const std::int64_t totalSlash =
-          m_state.penaltyLedger.totalSlashAmountForValidator(address);
-      const std::int64_t boundedSlash =
-          std::min(std::max(current.slashedAmount().rawUnits(), totalSlash),
-                   current.bondedAmount().rawUnits());
+      const auto totalSlash = utils::Amount::fromRawUnits(
+          m_state.penaltyLedger.totalSlashAmountForValidator(address));
+      const auto boundedSlash =
+          std::clamp(totalSlash, current.slashedAmount(), current.bondedAmount());
       const bool tombstoned =
           current.tombstoned() ||
           m_state.penaltyLedger.validatorIsTombstoned(address);
       const bool jailed = tombstoned || current.jailed() ||
                           m_state.penaltyLedger.validatorIsJailed(address);
       m_state.staking.applyPenaltyState(
-          address, utils::Amount::fromRawUnits(boundedSlash), jailed,
+          address, boundedSlash, jailed,
           tombstoned, blockHeight);
     }
   }

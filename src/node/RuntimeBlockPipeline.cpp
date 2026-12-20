@@ -27,7 +27,6 @@
 #include "crypto/ProtocolCryptoContext.hpp"
 
 #include <algorithm>
-#include <limits>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -38,14 +37,7 @@ namespace nodo::node {
 namespace {
 
 std::int64_t minimumFeeRawUnitsForRuntime(const NodeRuntime &runtime) {
-  const std::uint64_t minimumFee = runtime.effectiveMinimumFeeRawUnits();
-
-  if (minimumFee >
-      static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-    return std::numeric_limits<std::int64_t>::max();
-  }
-
-  return static_cast<std::int64_t>(minimumFee);
+  return utils::Amount::fromRawUnits(runtime.effectiveMinimumFeeRawUnits()).signedRawUnits();
 }
 
 } // namespace

@@ -1,6 +1,5 @@
 #include "economics/SupplyDeltaBuilder.hpp"
 
-#include <climits>
 #include <stdexcept>
 
 namespace nodo::economics {
@@ -11,46 +10,23 @@ SupplyDeltaBuilder::build(std::uint64_t blockHeight,
                           utils::Amount supplyBefore,
                           const std::vector<MintRecord> &mintRecords,
                           const std::vector<BurnRecord> &burnRecords) {
-  std::int64_t mintSum = 0;
+  utils::Amount minted;
   for (const auto &mint : mintRecords) {
-    if (mint.amount().rawUnits() > 0 &&
-        mintSum > INT64_MAX - mint.amount().rawUnits()) {
-      throw std::overflow_error(
-          "SupplyDeltaBuilder: mint records sum overflows int64.");
-    }
-    mintSum += mint.amount().rawUnits();
+    minted = minted + mint.amount();
   }
-
-  std::int64_t burnSum = 0;
+  utils::Amount burned;
   for (const auto &burn : burnRecords) {
-    if (burn.amount().rawUnits() > 0 &&
-        burnSum > INT64_MAX - burn.amount().rawUnits()) {
-      throw std::overflow_error(
-          "SupplyDeltaBuilder: burn records sum overflows int64.");
-    }
-    burnSum += burn.amount().rawUnits();
+    burned = burned + burn.amount();
   }
-
-  const std::int64_t before = supplyBefore.rawUnits();
-  std::int64_t supplyAfterRaw = before;
-
-  if (mintSum > 0 && supplyAfterRaw > INT64_MAX - mintSum) {
-    throw std::overflow_error(
-        "SupplyDeltaBuilder: supplyBefore + mintedAmount overflows int64.");
-  }
-  supplyAfterRaw += mintSum;
-
-  if (burnSum > supplyAfterRaw) {
+  // Preserve the historical per-block order. A subsequent burn cannot
+  // authorize an overflowing issuance.
+  const auto supplyAfter = (supplyBefore + minted).trySubtract(burned);
+  if (!supplyAfter) {
     throw std::underflow_error(
         "SupplyDeltaBuilder: burnedAmount exceeds available supply.");
   }
-  supplyAfterRaw -= burnSum;
-
-  return SupplyDelta(blockHeight, blockHash, epoch, supplyBefore,
-                     utils::Amount::fromRawUnits(mintSum),
-                     utils::Amount::fromRawUnits(burnSum),
-                     utils::Amount::fromRawUnits(supplyAfterRaw), mintRecords,
-                     burnRecords);
+  return SupplyDelta(blockHeight, blockHash, epoch, supplyBefore, minted,
+                     burned, *supplyAfter, mintRecords, burnRecords);
 }
 
 } // namespace nodo::economics

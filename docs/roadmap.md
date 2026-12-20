@@ -1060,9 +1060,21 @@ phase gate. Each unresolved contradiction below blocks that gate.
   units. V1 retains 9,619 and remains verification-only. All 411 enabled
   Windows tests passed. Fee activation and mempool pricing remain in 3.12.
 
-- [ ] **3.11 · Medium · Amounts are signed.**
-  `utils::Amount` is a signed 64-bit integer, so negative amounts can be represented anywhere.
-  *Fix:* unsigned checked arithmetic (or 128-bit), and reject negative values at decode.
+- [x] **3.11 · Medium · Use checked, nonnegative monetary amounts.**
+  [Amount](../include/utils/Amount.hpp) checks the original sign and width
+  before conversion, stores unsigned units and checks every debit and credit.
+  Proportional calculations use 128-bit intermediates. Only `AmountDelta`
+  represents a signed change in supply. The [historical encoding](economics/monetary-policy.md#monetary-values-and-historical-data)
+  retains the previous eight bytes and rejects the reserved high bit.
+  The [regression tests](getting-started/testing.md#monetary-arithmetic-checks)
+  cover malformed input, aggregate overflow, rejected operations with
+  unchanged state, issuance, stake, penalties, fees, rewards and treasury.
+  A signed transfer spends the maximum balance including its fee. Replay
+  and audited restart reproduce the balances and supply after the burn.
+  All 414 enabled Windows tests passed. The V1 verifier completed 226
+  invocations through height 2,881. Genesis collateral, independent
+  reconciliation of all lots and effective slashing burns remain in
+  3.16, 3.18 and 6.10.
 
 - [ ] **3.12 · High · Implement resource metering** (1.10) in deterministic
   execution, receipts, production, voting, replay and import. Recompute the
@@ -1403,9 +1415,14 @@ phase gate. Each unresolved contradiction below blocks that gate.
 - [ ] **7.6 · Medium · Audits depend on local stores.**
   *Fix:* governance and treasury audits must be reproducible from finalized blocks alone.
 
-- [ ] **7.7 · Critical · Treasury debit and credit may overwrite the same account.**
-  `src/core/TransactionPayload.cpp:341–345` validates a scalar recipient. `src/node/GovernanceExecutor.cpp:951–989` reads both balances before writing either account. For equal addresses the second write in `src/core/AccountStateView.cpp:52` replaces the debit with the old balance plus the credit. This local transition violates conservation. The review did not establish finalization of such a block.
-  Enforce canonical recipients and reserved-account rules at admission and execution. Make debit and credit one checked transfer and independently reconcile the live balance sum before voting or importing. Extend `tests/node/TreasuryGovernanceExecutionE2ETests.cpp` with equal and reserved destinations, failed transfers, full replay and peer sync. Depends on 3.18, 6.10 and 7.5.
+- [ ] **7.7 · Critical · Enforce treasury destination rules and reconcile spending.**
+  Item 3.11 rejects self-payment in the [spend validator](../src/economics/TreasurySpendValidator.cpp)
+  and stages both sides of a checked transfer in the [executor](../src/node/GovernanceExecutor.cpp).
+  Enforce canonical recipients and reserved-account rules at admission and
+  execution. Independently reconcile the live balance sum before voting or
+  importing. Extend `tests/node/TreasuryGovernanceExecutionE2ETests.cpp` with
+  equal and reserved destinations, failed transfers, full replay and peer
+  sync. Depends on 3.18, 6.10 and 7.5.
 
 - [ ] **7.8 · Critical · Governance changes can diverge between live execution and replay.**
   `src/node/GovernanceExecutor.cpp:359–384,554–568` can mark parameter changes executed. `src/node/RuntimeBlockPipeline.cpp:41–57` reads the effective minimum fee. `src/node/NodeRuntime.cpp:417–437` rebuilds with the genesis fee and `src/node/RuntimeStateLoader.cpp:279–319` supplies that fee to historical validation. `src/node/ProtocolStateTransition.cpp:281–313` applies one fee across replay. A reduction can therefore make a live-accepted transaction fail historical validation. `tests/node/GovernanceEffectiveParamsTests.cpp` checks the accessor without demonstrating this round trip.

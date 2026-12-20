@@ -323,8 +323,7 @@ NodeRuntime::NodeRuntime(NodeRuntimeConfig config, core::Blockchain blockchain,
         m_stakingRegistry.setAccount(
             address,
             economics::StakeAccount(
-                address, utils::Amount::fromRawUnits(
-                             static_cast<std::int64_t>(entry->stakeAmount()))));
+                address, utils::Amount::fromRawUnits(entry->stakeAmount())));
       }
     }
     initializeConsensusRound(m_consensusRoundManager, m_config.genesisConfig(),

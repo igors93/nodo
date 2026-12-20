@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <set>
 
 namespace nodo::core {
@@ -169,14 +170,14 @@ TransactionExecutionResult TransactionExecutionRouter::execute(
       touched.insert(context.feeRecipientAddress());
     }
 
+    std::optional<CoinLotRegistry> candidate;
     ExecutedLots lots{transaction.inputCoinLotIds().size(), 0};
     if (policy.handler == TransactionHandler::TRANSFER &&
         context.coinLots() != nullptr) {
-      CoinLotRegistry candidate = *context.coinLots();
+      candidate.emplace(*context.coinLots());
       const auto plan = CoinLotTransactionValidator::applyTransfer(
-          candidate, transaction, context.blockHeight());
+          *candidate, transaction, context.blockHeight());
       lots = {plan.inputLotIds().size(), plan.outputLots().size()};
-      *context.coinLots() = std::move(candidate);
     }
 
     const auto domain =
@@ -190,7 +191,8 @@ TransactionExecutionResult TransactionExecutionRouter::execute(
     std::vector<std::string> domains = policy.touchedDomains;
     StateDomains commitmentDomains = domain.domains();
     if (context.coinLots() != nullptr) {
-      commitmentDomains.set("coin_lots", context.coinLots()->digest().toBytes());
+      const auto& registry = candidate ? *candidate : *context.coinLots();
+      commitmentDomains.set("coin_lots", registry.digest().toBytes());
       if (policy.handler == TransactionHandler::TRANSFER) {
         domains.push_back("coin_lots");
       }
@@ -210,10 +212,12 @@ TransactionExecutionResult TransactionExecutionRouter::execute(
         transaction.id(), transaction.type(), transaction.fromAddress(),
         transaction.toAddress(), transaction.amount(), transaction.fee(),
         sender.nonce(), transaction.nonce(), *root, domains);
-    return TransactionExecutionResult::applied(
+    auto result = TransactionExecutionResult::applied(
         std::move(accounts), receipt,
         std::vector<std::string>(touched.begin(), touched.end()),
         std::move(domains), lots);
+    if (candidate) *context.coinLots() = std::move(*candidate);
+    return result;
   } catch (const std::exception &error) {
     return TransactionExecutionResult::rejected(
         TransactionExecutionStatus::STATE_ERROR, "EXECUTION_EXCEPTION",

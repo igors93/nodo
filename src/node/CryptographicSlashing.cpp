@@ -63,18 +63,10 @@ utils::Amount applyBasisPoints(
     utils::Amount amount,
     std::uint32_t basisPoints
 ) {
-    if (amount.isNegative()) {
-        throw std::invalid_argument("Cannot apply penalty to negative stake.");
+    if (basisPoints > 10000) {
+        throw std::invalid_argument("Slash fraction exceeds available stake.");
     }
-
-    if (amount.isZero() || basisPoints == 0) {
-        return utils::Amount();
-    }
-
-    return utils::Amount::fromRawUnits(
-        (amount.rawUnits() / 10000) * static_cast<std::int64_t>(basisPoints) +
-        ((amount.rawUnits() % 10000) * static_cast<std::int64_t>(basisPoints)) / 10000
-    );
+    return amount.mulDiv(basisPoints, 10000);
 }
 
 std::vector<CryptographicSlashingEvidenceRecord> buildEvidenceRecordsInternal(
@@ -252,9 +244,6 @@ const crypto::Hash256& StakePenaltyRecord::sourceEvidenceDigest() const { return
 bool StakePenaltyRecord::isValid() const {
     return !m_validatorAddress.empty() &&
            m_blockHeight > 0 &&
-           !m_lockedStakeBefore.isNegative() &&
-           !m_penaltyAmount.isNegative() &&
-           !m_lockedStakeAfter.isNegative() &&
            m_penaltyAmount <= m_lockedStakeBefore &&
            m_lockedStakeAfter == m_lockedStakeBefore - m_penaltyAmount &&
            m_evidenceCount > 0 &&
@@ -266,9 +255,9 @@ std::string StakePenaltyRecord::encode() const {
   serialization::CanonicalWriter writer;
   writer.writeString(m_validatorAddress);
   writer.writeUInt64(m_blockHeight);
-  writer.writeInt64(m_lockedStakeBefore.rawUnits());
-  writer.writeInt64(m_penaltyAmount.rawUnits());
-  writer.writeInt64(m_lockedStakeAfter.rawUnits());
+  writer.writeAmount(m_lockedStakeBefore);
+  writer.writeAmount(m_penaltyAmount);
+  writer.writeAmount(m_lockedStakeAfter);
   writer.writeUInt64(m_evidenceCount);
   writer.writeString(m_reason);
   writer.writeHash(m_sourceEvidenceDigest);
@@ -339,7 +328,6 @@ bool CryptographicSlashingSummary::isValid() const {
         m_blockHeight == 0 ||
         m_slashableEvidenceCount > m_evidenceCount ||
         m_maxSeverityScore > 1000 ||
-        m_penaltyTotal.isNegative() ||
         m_reason != CryptographicSlashing::SLASHING_SUMMARY_REASON) {
         return false;
     }
@@ -361,7 +349,7 @@ std::string CryptographicSlashingSummary::encode() const {
   writer.writeUInt64(m_evidenceCount);
   writer.writeUInt64(m_slashableEvidenceCount);
   writer.writeUInt16(m_maxSeverityScore);
-  writer.writeInt64(m_penaltyTotal.rawUnits());
+  writer.writeAmount(m_penaltyTotal);
   writer.writeString(m_reason);
   writer.writeHash(m_sourcePenaltyDigest);
   return writer.byteString();

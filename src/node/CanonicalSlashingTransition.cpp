@@ -140,16 +140,12 @@ void applyPenaltyEffects(
         );
     }
 
-    const std::int64_t totalSlashRaw = static_cast<std::int64_t>(
-        std::min<unsigned __int128>(
-            static_cast<unsigned __int128>(stakeAccount->slashedAmount().rawUnits()) +
-                static_cast<std::uint64_t>(std::max<std::int64_t>(
-                    decision.slashAmountRawUnits(), 0)),
-            static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())));
-    const std::int64_t boundedSlashRaw = std::min(
-        std::max<std::int64_t>(totalSlashRaw, 0),
-        stakeAccount->bondedAmount().rawUnits()
-    );
+    // Bound the debit by live collateral before adding it to previous slashes.
+    // No saturating conversion can turn invalid input into a full confiscation.
+    const auto previous = stakeAccount->slashedAmount();
+    const auto available = stakeAccount->bondedAmount() - previous;
+    const auto requested = utils::Amount::fromRawUnits(decision.slashAmountRawUnits());
+    const auto boundedSlash = previous + std::min(requested, available);
     const bool tombstoned =
         penaltyLedger.validatorIsTombstoned(decision.validatorAddress()) ||
         stakeAccount->tombstoned();
@@ -159,17 +155,13 @@ void applyPenaltyEffects(
 
     staking.applyPenaltyState(
         stakeAddress,
-        utils::Amount::fromRawUnits(boundedSlashRaw),
+        boundedSlash,
         jailed,
         tombstoned,
         blockHeight
     );
 
-    const std::int64_t activeStakeRaw =
-        staking.activeStakeFor(stakeAddress).rawUnits();
-    const std::uint64_t registryStake = activeStakeRaw <= 0
-        ? 0
-        : static_cast<std::uint64_t>(activeStakeRaw);
+    const auto registryStake = staking.activeStakeFor(stakeAddress).rawUnits();
     const core::ValidatorRegistryUpdateResult stakeResult =
         validators.updateStake(
             stakeAddress,
@@ -411,16 +403,18 @@ void CanonicalSlashingTransition::applyEvidenceRecords(
             historicalSet.entryForAddress(record.validatorAddress());
         if (offenderAtHeight == nullptr)
             throw std::invalid_argument("Offender is absent from historical validator set.");
-        const std::uint64_t bondedStake = offenderAtHeight->stakeAmount();
-        
+        const auto bondedStake = utils::Amount::fromRawUnits(offenderAtHeight->stakeAmount());
         const auto slashFor = [&](std::uint32_t basisPoints) {
-            return static_cast<std::int64_t>(
-                (static_cast<unsigned __int128>(basisPoints) * bondedStake +
-                 9999) / 10000);
+            if (basisPoints > 10000) {
+                throw std::invalid_argument("Slash fraction exceeds bonded stake.");
+            }
+            // Penalties round up, including for a one-unit stake.
+            const auto product = static_cast<unsigned __int128>(basisPoints) * bondedStake.rawUnits();
+            return utils::Amount::fromRawUnits((product + 9999) / 10000).rawUnits();
         };
-        const std::int64_t doubleVoteSlash =
+        const auto doubleVoteSlash =
             slashFor(networkParameters.doubleVoteSlashFractionBasisPoints());
-        const std::int64_t equivocationSlash =
+        const auto equivocationSlash =
             slashFor(networkParameters.proposerEquivocationSlashFractionBasisPoints());
 
         consensus::ValidatorPenaltyPolicy validatorPolicy(

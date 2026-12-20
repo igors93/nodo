@@ -102,10 +102,6 @@ TreasuryAccount::TreasuryAccount(std::string treasuryId,
     m_rejectionReason = "TreasuryAccount: accountAddress must not be empty.";
     return;
   }
-  if (m_balance.isNegative()) {
-    m_rejectionReason = "TreasuryAccount: balance must not be negative.";
-    return;
-  }
   m_valid = true;
 }
 
@@ -132,18 +128,15 @@ TreasuryAccount TreasuryAccount::credit(utils::Amount amount) const {
   if (!m_valid) {
     return TreasuryAccount::invalid("cannot credit invalid treasury account");
   }
-  if (amount.isNegative() || amount.isZero()) {
+  if (amount.isZero()) {
     return TreasuryAccount::invalid("credit amount must be positive");
   }
-  // Overflow guard.
-  if (amount.rawUnits() >
-      std::numeric_limits<std::int64_t>::max() - m_balance.rawUnits()) {
+  const auto balance = m_balance.tryAdd(amount);
+  if (!balance) {
     return TreasuryAccount::invalid("credit would overflow treasury balance");
   }
-  return TreasuryAccount(
-      m_treasuryId, m_accountAddress,
-      utils::Amount::fromRawUnits(m_balance.rawUnits() + amount.rawUnits()),
-      m_epoch, m_locked, m_lockReason);
+  return TreasuryAccount(m_treasuryId, m_accountAddress, *balance,
+                         m_epoch, m_locked, m_lockReason);
 }
 
 TreasuryDebitResult TreasuryAccount::tryDebit(utils::Amount amount) const {
@@ -156,18 +149,18 @@ TreasuryDebitResult TreasuryAccount::tryDebit(utils::Amount amount) const {
   if (m_locked) {
     return TreasuryDebitResult::locked();
   }
-  if (amount > m_balance) {
+  const auto balance = m_balance.trySubtract(amount);
+  if (!balance) {
     return TreasuryDebitResult::insufficientBalance(m_balance, amount);
   }
-  return TreasuryDebitResult::accepted(
-      utils::Amount::fromRawUnits(m_balance.rawUnits() - amount.rawUnits()));
+  return TreasuryDebitResult::accepted(*balance);
 }
 
 std::string TreasuryAccount::encode() const {
   serialization::CanonicalWriter writer;
   writer.writeString(m_treasuryId);
   writer.writeString(m_accountAddress);
-  writer.writeInt64(m_balance.rawUnits());
+  writer.writeAmount(m_balance);
   writer.writeUInt64(m_epoch);
   writer.writeBool(m_locked);
   writer.writeString(m_lockReason);

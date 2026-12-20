@@ -332,7 +332,7 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
             }
 
             std::string shapeReason;
-            if (transaction.nonce() == 0 || transaction.fee().isNegative() ||
+            if (transaction.nonce() == 0 ||
                 !TransactionTypePolicyRegistry::validateShape(transaction, shapeReason)) {
                 return StateTransitionPreviewResult::rejected(
                     StateTransitionPreviewStatus::INVALID_TRANSACTION,
@@ -341,7 +341,7 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
                 );
             }
 
-            if (transaction.fee().rawUnits() < context.minimumFeeRawUnits()) {
+            if (transaction.fee().signedRawUnits() < context.minimumFeeRawUnits()) {
                 return StateTransitionPreviewResult::rejected(
                     StateTransitionPreviewStatus::INVALID_TRANSACTION,
                     "Block contains a transaction below the network minimum fee.",
@@ -357,6 +357,12 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
                 );
             }
 
+            const auto nextFee = totalFee.tryAdd(transaction.fee());
+            if (!nextFee) {
+                return StateTransitionPreviewResult::rejected(
+                    StateTransitionPreviewStatus::INVALID_TRANSACTION,
+                    "Block fee sum exceeds the monetary limit.", processedTransactionCount);
+            }
             const TransactionExecutionContext executionContext(
                 workingAccountState, block.index(), block.timestamp(),
                 context.enforceAccountState(), context.allowMissingAccounts(),
@@ -395,7 +401,7 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
                 receipts.push_back(execution.receipt());
             }
 
-            totalFee = totalFee + transaction.fee();
+            totalFee = *nextFee;
             orderedTransactionIds.push_back(transaction.id());
             orderedTransactions.push_back(transaction);
             ++processedTransactionCount;

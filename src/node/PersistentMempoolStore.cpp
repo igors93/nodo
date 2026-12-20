@@ -131,7 +131,7 @@ void validateTransactionForReload(
         throw std::invalid_argument("Persistent mempool minimum fee is negative.");
     }
 
-    if (transaction.fee().rawUnits() < minimumFeeRawUnits) {
+    if (transaction.fee() < utils::Amount::fromRawUnits(minimumFeeRawUnits)) {
         throw std::invalid_argument("Persistent transaction fee is below the network minimum.");
     }
 

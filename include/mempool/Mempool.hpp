@@ -56,7 +56,7 @@ public:
 
     const core::Transaction& transaction() const;
     std::int64_t acceptedAt() const;
-    std::int64_t priorityFeeRaw() const;
+    std::uint64_t priorityFeeRaw() const;
 
     std::string senderNonceKey() const;
 
@@ -159,10 +159,11 @@ struct MempoolStats {
 class Mempool {
 public:
     // Replacement fee minimum bump: incoming fee must be >= existing * 110 / 100
-    static constexpr std::int64_t REPLACEMENT_NUMERATOR   = 110;
-    static constexpr std::int64_t REPLACEMENT_DENOMINATOR = 100;
+    static constexpr std::uint64_t REPLACEMENT_NUMERATOR   = 110;
+    static constexpr std::uint64_t REPLACEMENT_DENOMINATOR = 100;
 
-    static std::int64_t minimumReplacementFee(std::int64_t existingFeeRaw);
+    static std::uint64_t minimumReplacementFee(std::uint64_t existingFeeRaw);
+    static bool meetsReplacementFee(utils::Amount current, utils::Amount incoming);
 
     explicit Mempool(
         MempoolConfig config = MempoolConfig()

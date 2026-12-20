@@ -215,9 +215,6 @@ bool ValidatorLifecycleRecord::isValid() const {
     return !m_validatorAddress.empty() &&
            m_blockHeight > 0 &&
            (active() || jailed() || slashed()) &&
-           !m_lockedStake.isNegative() &&
-           !m_earnedReward.isNegative() &&
-           !m_slashingPenalty.isNegative() &&
            m_slashingPenalty <= m_lockedStake &&
            m_securityScore >= SECURITY_SCORE_MIN &&
            m_securityScore <= SECURITY_SCORE_MAX &&
@@ -231,9 +228,9 @@ std::string ValidatorLifecycleRecord::encode() const {
   writer.writeUInt64(m_blockHeight);
   writer.writeUInt64(m_epochIndex);
   writer.writeString(m_lifecycleStatus);
-  writer.writeInt64(m_lockedStake.rawUnits());
-  writer.writeInt64(m_earnedReward.rawUnits());
-  writer.writeInt64(m_slashingPenalty.rawUnits());
+  writer.writeAmount(m_lockedStake);
+  writer.writeAmount(m_earnedReward);
+  writer.writeAmount(m_slashingPenalty);
   writer.writeUInt16(m_securityScore);
   writer.writeString(m_reason);
   writer.writeHash(m_sourceDigest);
@@ -314,9 +311,6 @@ bool EpochAccountingRecord::isValid() const {
            m_blockHeight >= m_epochStartBlock &&
            m_blockHeight <= m_epochEndBlock &&
            m_activeValidatorCount <= m_validatorCount &&
-           !m_totalLockedStake.isNegative() &&
-           !m_totalEarnedRewards.isNegative() &&
-           !m_totalSlashingPenalties.isNegative() &&
            m_reason == ValidatorLifecycle::EPOCH_ACCOUNTING_REASON &&
            !m_sourceLifecycleDigest.isZero();
 }
@@ -330,9 +324,9 @@ std::string EpochAccountingRecord::encode() const {
   writer.writeUInt64(m_epochEndBlock);
   writer.writeUInt64(m_validatorCount);
   writer.writeUInt64(m_activeValidatorCount);
-  writer.writeInt64(m_totalLockedStake.rawUnits());
-  writer.writeInt64(m_totalEarnedRewards.rawUnits());
-  writer.writeInt64(m_totalSlashingPenalties.rawUnits());
+  writer.writeAmount(m_totalLockedStake);
+  writer.writeAmount(m_totalEarnedRewards);
+  writer.writeAmount(m_totalSlashingPenalties);
   writer.writeString(m_reason);
   writer.writeHash(m_sourceLifecycleDigest);
   return writer.byteString();
@@ -403,9 +397,6 @@ bool ValidatorLifecycleSummary::isValid() const {
 
     return m_status == "ACTIVE" &&
            m_blockHeight > 0 &&
-           !m_totalLockedStake.isNegative() &&
-           !m_totalEarnedRewards.isNegative() &&
-           !m_totalSlashingPenalties.isNegative() &&
            m_reason == ValidatorLifecycle::SUMMARY_REASON &&
            !m_sourceEpochDigest.isZero();
 }
@@ -418,9 +409,9 @@ std::string ValidatorLifecycleSummary::encode() const {
   writer.writeUInt64(m_activeValidatorCount);
   writer.writeUInt64(m_jailedValidatorCount);
   writer.writeUInt64(m_slashedValidatorCount);
-  writer.writeInt64(m_totalLockedStake.rawUnits());
-  writer.writeInt64(m_totalEarnedRewards.rawUnits());
-  writer.writeInt64(m_totalSlashingPenalties.rawUnits());
+  writer.writeAmount(m_totalLockedStake);
+  writer.writeAmount(m_totalEarnedRewards);
+  writer.writeAmount(m_totalSlashingPenalties);
   writer.writeString(m_reason);
   writer.writeHash(m_sourceEpochDigest);
   return writer.byteString();

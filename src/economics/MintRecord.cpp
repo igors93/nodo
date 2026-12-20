@@ -112,7 +112,7 @@ std::string MintRecord::encode() const {
   writer.writeHash(m_id);
   writer.writeHash(m_authorizationId);
   serialization::writeAccount(writer, m_recipientAddress);
-  writer.writeInt64(m_amount.rawUnits());
+  writer.writeAmount(m_amount);
   writer.writeUInt8(static_cast<std::uint8_t>(m_reason));
   writer.writeUInt64(m_epoch);
   writer.writeUInt64(m_sourceBlockIndex);
@@ -128,7 +128,7 @@ MintRecord MintRecord::decode(std::string_view bytes) {
   const crypto::Hash256 authorizationId = reader.readHash();
   std::string recipientAddress = serialization::readAccount(reader);
   const utils::Amount amount =
-      utils::Amount::fromRawUnits(reader.readInt64());
+      reader.readAmount();
   const MintReason reason =
       serialization::readEnum(reader, MintReason::TREASURY_REWARD);
   const std::uint64_t epoch = reader.readUInt64();

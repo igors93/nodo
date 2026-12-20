@@ -1,6 +1,5 @@
 #include "economics/EpochEmissionPolicy.hpp"
 
-#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -62,10 +61,6 @@ bool EpochEmissionPolicy::isValid() const {
         return false;
     }
 
-    if (m_zeroSupplyBootstrapCap.isNegative()) {
-        return false;
-    }
-
     return true;
 }
 
@@ -76,25 +71,15 @@ utils::Amount EpochEmissionPolicy::calculateNewEmissionCap(
         throw std::logic_error("Invalid epoch emission policy.");
     }
 
-    if (currentCirculatingSupply.isNegative()) {
-        throw std::invalid_argument("Circulating supply cannot be negative.");
-    }
-
     if (currentCirculatingSupply.isZero()) {
         return m_zeroSupplyBootstrapCap;
     }
 
-    const std::uint64_t denominator =
-        static_cast<std::uint64_t>(BASIS_POINTS_DENOMINATOR) *
-        m_epochsPerYear;
-
-    return utils::Amount::fromRawUnits(
-        multiplyDivideRawUnits(
-            currentCirculatingSupply.rawUnits(),
-            m_targetYearlyInflationBasisPoints,
-            denominator
-        )
-    );
+    // Two integer divisions preserve floor(a / (b * c)) and avoid
+    // overflowing the denominator for large epoch counts.
+    return currentCirculatingSupply
+        .mulDiv(m_targetYearlyInflationBasisPoints, BASIS_POINTS_DENOMINATOR)
+        .mulDiv(1, m_epochsPerYear);
 }
 
 std::string EpochEmissionPolicy::serialize() const {
@@ -108,32 +93,6 @@ std::string EpochEmissionPolicy::serialize() const {
         << "}";
 
     return oss.str();
-}
-
-std::int64_t EpochEmissionPolicy::multiplyDivideRawUnits(
-    std::int64_t rawUnits,
-    std::uint64_t numerator,
-    std::uint64_t denominator
-) {
-    if (rawUnits < 0) {
-        throw std::invalid_argument("Raw units cannot be negative.");
-    }
-
-    if (denominator == 0) {
-        throw std::invalid_argument("Denominator cannot be zero.");
-    }
-
-    const std::uint64_t raw =
-        static_cast<std::uint64_t>(rawUnits);
-
-    const __int128 result =
-        (static_cast<__int128>(raw) * numerator) / denominator;
-
-    if (result > static_cast<__int128>(std::numeric_limits<std::int64_t>::max())) {
-        throw std::overflow_error("Emission cap calculation overflow.");
-    }
-
-    return static_cast<std::int64_t>(result);
 }
 
 } // namespace nodo::economics

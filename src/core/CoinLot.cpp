@@ -109,7 +109,8 @@ bool CoinLot::isValid() const {
         return false;
     }
 
-    if (!m_amount.isPositive()) {
+    if (!m_amount.isPositive() ||
+        !(isAvailable() || isLockedForSecurity() || isSpent() || isSlashed())) {
         return false;
     }
 
@@ -159,8 +160,8 @@ void CoinLot::markSpent() {
 }
 
 void CoinLot::markSlashed() {
-    if (isSpent()) {
-        throw std::logic_error("Spent coin lots cannot be slashed.");
+    if (!isAvailable() && !isLockedForSecurity()) {
+        throw std::logic_error("Only live coin lots can be slashed.");
     }
 
     m_status = CoinLotStatus::SLASHED;
@@ -172,7 +173,7 @@ std::string CoinLot::encode() const {
   writer.writeHash(m_id);
   writer.writeHash(m_originMintRecordId);
   serialization::writeAccount(writer, m_ownerAddress);
-  writer.writeInt64(m_amount.rawUnits());
+  writer.writeAmount(m_amount);
   writer.writeUInt8(static_cast<std::uint8_t>(m_status));
   writer.writeUInt64(m_createdAtBlock);
   writer.writeUInt64(m_lockedUntilBlock);
@@ -187,7 +188,7 @@ CoinLot CoinLot::decode(std::string_view bytes) {
   const crypto::Hash256 originMintRecordId = reader.readHash();
   std::string ownerAddress = serialization::readAccount(reader);
   const utils::Amount amount =
-      utils::Amount::fromRawUnits(reader.readInt64());
+      reader.readAmount();
   const CoinLotStatus status =
       serialization::readEnum(reader, CoinLotStatus::SLASHED);
   const std::uint64_t createdAtBlock = reader.readUInt64();

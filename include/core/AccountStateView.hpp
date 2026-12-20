@@ -45,6 +45,8 @@ public:
 private:
     utils::PersistentMap<std::string, AccountState> m_accountsByAddress;
     SparseMerkleTree m_stateTree;
+    // Derived alongside the tree. Reject overflow before publishing an overlay.
+    utils::Amount m_totalBalance;
 };
 
 } // namespace nodo::core

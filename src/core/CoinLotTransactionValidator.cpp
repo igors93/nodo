@@ -49,12 +49,6 @@ CoinLotTransactionValidationResult CoinLotTransactionValidator::validateTransfer
         );
     }
 
-    if (transaction.fee().isNegative()) {
-        return CoinLotTransactionValidationResult::invalid(
-            "Transfer fee cannot be negative."
-        );
-    }
-
     if (transaction.nonce() == 0) {
         return CoinLotTransactionValidationResult::invalid(
             "Transfer nonce must be positive."
@@ -73,16 +67,8 @@ CoinLotTransactionValidationResult CoinLotTransactionValidator::validateTransfer
         );
     }
 
-    const utils::Amount totalDebit =
-        transaction.amount() + transaction.fee();
-
-    if (!totalDebit.isPositive()) {
-        return CoinLotTransactionValidationResult::invalid(
-            "Transfer total debit must be positive."
-        );
-    }
-
     try {
+        const auto totalDebit = transaction.amount() + transaction.fee();
         const std::vector<CoinLot> selectedInputLots =
             selectInputLots(
                 transaction,

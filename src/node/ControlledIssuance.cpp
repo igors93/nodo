@@ -1,6 +1,7 @@
 #include "node/ControlledIssuance.hpp"
 #include "serialization/ObjectCodec.hpp"
 
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -129,10 +130,7 @@ bool InflationEpochSnapshot::isValid() const {
         m_blockHeight < m_epochStartBlock ||
         m_blockHeight > m_epochEndBlock ||
         m_maxAnnualInflationBasisPoints > NODO_MAX_ANNUAL_INFLATION_BASIS_POINTS ||
-        m_baseSupply.isNegative() ||
-        m_annualMintLimit.isNegative() ||
-        m_mintedThisEpoch.isNegative() ||
-        m_remainingMintCapacity.isNegative() ||
+        m_annualMintLimit != m_baseSupply.mulDiv(m_maxAnnualInflationBasisPoints, 10000) ||
         m_mintedThisEpoch > m_annualMintLimit ||
         m_remainingMintCapacity != m_annualMintLimit - m_mintedThisEpoch ||
         m_policyId.isZero() ||
@@ -150,10 +148,10 @@ std::string InflationEpochSnapshot::encode() const {
   writer.writeUInt64(m_epochStartBlock);
   writer.writeUInt64(m_epochEndBlock);
   writer.writeUInt32(m_maxAnnualInflationBasisPoints);
-  writer.writeInt64(m_baseSupply.rawUnits());
-  writer.writeInt64(m_annualMintLimit.rawUnits());
-  writer.writeInt64(m_mintedThisEpoch.rawUnits());
-  writer.writeInt64(m_remainingMintCapacity.rawUnits());
+  writer.writeAmount(m_baseSupply);
+  writer.writeAmount(m_annualMintLimit);
+  writer.writeAmount(m_mintedThisEpoch);
+  writer.writeAmount(m_remainingMintCapacity);
   writer.writeHash(m_policyId);
   writer.writeString(m_reason);
   return writer.byteString();
@@ -208,6 +206,10 @@ MintAuthorizationRecord MintAuthorizationRecord::none(
         throw std::invalid_argument("Cannot build empty mint authorization from inactive inflation epoch.");
     }
 
+    if (epoch.blockHeight() > std::numeric_limits<std::uint64_t>::max() -
+                                  NODO_CONTROLLED_ISSUANCE_TIMELOCK_BLOCKS) {
+        throw std::overflow_error("Mint authorization activation height overflow.");
+    }
     return MintAuthorizationRecord(
         "NONE",
         epoch.blockHeight(),
@@ -303,7 +305,7 @@ std::string MintAuthorizationRecord::encode() const {
   writer.writeString(m_status);
   writer.writeUInt64(m_blockHeight);
   serialization::writeOptionalHash(writer, m_authorizationId);
-  writer.writeInt64(m_authorizedAmount.rawUnits());
+  writer.writeAmount(m_authorizedAmount);
   writer.writeUInt64(m_activationBlock);
   writer.writeUInt64(m_expirationBlock);
   writer.writeUInt32(m_requiredApprovalBasisPoints);
@@ -423,7 +425,7 @@ std::string SupplyExpansionRecord::encode() const {
   serialization::CanonicalWriter writer;
   writer.writeString(m_status);
   writer.writeUInt64(m_blockHeight);
-  writer.writeInt64(m_mintedAmount.rawUnits());
+  writer.writeAmount(m_mintedAmount);
   writer.writeString(m_recipientAddress);
   serialization::writeOptionalHash(writer, m_authorizationId);
   writer.writeHash(m_policyId);
@@ -443,10 +445,6 @@ InflationEpochSnapshot ControlledIssuance::buildInflationEpochSnapshot(
 ) {
     if (blockHeight == 0) {
         throw std::invalid_argument("Cannot build controlled issuance epoch at genesis height.");
-    }
-
-    if (mintedThisEpoch.isNegative()) {
-        throw std::invalid_argument("Cannot build controlled issuance epoch with negative minted amount.");
     }
 
     const MonetaryFirewallRule policy =
@@ -472,11 +470,15 @@ InflationEpochSnapshot ControlledIssuance::buildInflationEpochSnapshot(
             blockHeight
         );
 
+    constexpr auto lastOffset = NODO_CONTROLLED_ISSUANCE_EPOCH_BLOCKS - 1;
+    if (epochStart > std::numeric_limits<std::uint64_t>::max() - lastOffset) {
+        throw std::overflow_error("Controlled issuance epoch end overflow.");
+    }
     return InflationEpochSnapshot(
         "ACTIVE",
         blockHeight,
         epochStart,
-        epochStart + NODO_CONTROLLED_ISSUANCE_EPOCH_BLOCKS - 1,
+        epochStart + lastOffset,
         policy.maxAnnualInflationBasisPoints(),
         baseSupply,
         annualLimit,
@@ -529,7 +531,10 @@ SupplyExpansionRecord ControlledIssuance::buildEpochRewardExpansion(
     const MintAuthorizationRecord& authorization,
     const InflationEpochSnapshot& epoch
 ) {
-    if (!authorization.isValid() || authorization.status() != "ACTIVE" || !epoch.active()) {
+    if (!authorization.isValid() || authorization.status() != "ACTIVE" || !epoch.active() ||
+        authorization.blockHeight() != epoch.blockHeight() ||
+        authorization.sourceEpochDigest() != epoch.digest() ||
+        authorization.authorizedAmount() > epoch.mintedThisEpoch()) {
         throw std::invalid_argument("Cannot expand supply from invalid epoch reward authorization.");
     }
     SupplyExpansionRecord record(

@@ -25,6 +25,8 @@ void CoinLotRegistry::addLot(
     const CoinLot& lot
 ) {
     assertLotCanBeAdded(lot);
+    const auto live = lot.isAvailable() || lot.isLockedForSecurity()
+        ? m_liveSupply + lot.amount() : m_liveSupply;
 
     const auto inserted =
         m_lots.emplace(
@@ -35,6 +37,7 @@ void CoinLotRegistry::addLot(
     if (!inserted.second) {
         throw std::logic_error("CoinLot id already exists in registry.");
     }
+    m_liveSupply = live;
 }
 
 bool CoinLotRegistry::hasLot(
@@ -166,8 +169,14 @@ void CoinLotRegistry::consumeLotAndCreateOutputs(
         throw std::invalid_argument("Input CoinLot is not spendable: " + spendable.reason());
     }
 
+    // Stage all outputs before consuming the input. Two equal output IDs
+    // must not leave a spent input and just the first credit in the registry.
+    std::map<crypto::Hash256, CoinLot> outputs;
     for (const auto& outputLot : outputLots) {
         assertLotCanBeAdded(outputLot);
+        if (!outputs.emplace(outputLot.id(), outputLot).second) {
+            throw std::invalid_argument("Duplicate output CoinLot id.");
+        }
 
         if (!outputLot.isAvailable()) {
             throw std::invalid_argument("Output CoinLot must be available.");
@@ -191,10 +200,7 @@ void CoinLotRegistry::consumeLotAndCreateOutputs(
     }
 
     it->second.markSpent();
-
-    for (const auto& outputLot : outputLots) {
-        addLot(outputLot);
-    }
+    m_lots.merge(outputs); // Exact spend preserves m_liveSupply.
 }
 
 void CoinLotRegistry::markSpent(
@@ -217,7 +223,9 @@ void CoinLotRegistry::markSpent(
         throw std::out_of_range("CoinLot was not found in registry.");
     }
 
+    const auto live = m_liveSupply - it->second.amount();
     it->second.markSpent();
+    m_liveSupply = live;
 }
 
 void CoinLotRegistry::lockForSecurity(
@@ -266,7 +274,12 @@ void CoinLotRegistry::markSlashed(
         throw std::out_of_range("CoinLot was not found in registry.");
     }
 
+    if (!it->second.isAvailable() && !it->second.isLockedForSecurity()) {
+        throw std::logic_error("Only a live CoinLot can be slashed.");
+    }
+    const auto live = m_liveSupply - it->second.amount();
     it->second.markSlashed();
+    m_liveSupply = live;
 }
 
 utils::Amount CoinLotRegistry::availableBalanceForOwner(
@@ -377,6 +390,7 @@ const std::map<crypto::Hash256, CoinLot>& CoinLotRegistry::lots() const {
 }
 
 bool CoinLotRegistry::isValid() const {
+    auto remaining = m_liveSupply;
     for (const auto& entry : m_lots) {
         if (entry.first.isZero()) {
             return false;
@@ -389,9 +403,14 @@ bool CoinLotRegistry::isValid() const {
         if (!entry.second.isValid()) {
             return false;
         }
+        if (entry.second.isAvailable() || entry.second.isLockedForSecurity()) {
+            const auto next = remaining.trySubtract(entry.second.amount());
+            if (!next) return false;
+            remaining = *next;
+        }
     }
 
-    return true;
+    return remaining.isZero();
 }
 
 std::string CoinLotRegistry::encode() const {

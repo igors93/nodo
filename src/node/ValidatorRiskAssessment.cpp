@@ -88,7 +88,6 @@ bool ValidatorRiskAssessment::isValid() const {
         m_score < SECURITY_SCORE_MIN ||
         m_score > SECURITY_SCORE_MAX ||
         m_band != ValidatorSecurityCheckpointBuilder::bandForScore(m_score) ||
-        m_lockedStake.isNegative() ||
         m_riskScore > 999 ||
         m_riskLevel != ValidatorRiskAssessmentBuilder::riskLevelForScore(m_riskScore) ||
         m_recommendedAction != ValidatorRiskAssessmentBuilder::recommendedActionForRiskLevel(m_riskLevel) ||
@@ -106,7 +105,7 @@ std::string ValidatorRiskAssessment::encode() const {
   writer.writeUInt64(m_blockHeight);
   writer.writeUInt16(m_score);
   writer.writeString(m_band);
-  writer.writeInt64(m_lockedStake.rawUnits());
+  writer.writeAmount(m_lockedStake);
   writer.writeUInt16(m_riskScore);
   writer.writeString(m_riskLevel);
   writer.writeString(m_recommendedAction);

@@ -306,17 +306,16 @@ GenesisConfig GenesisDocumentCodec::read(const std::string &contents, bool histo
                                   " duplicates an earlier account address.");
     }
 
-    const std::int64_t balanceRaw = parseNonNegativeSigned(
-        accountField(index, "balanceRaw"),
-        document.requireField(accountField(index, "balanceRaw")));
+    const auto field = accountField(index, "balanceRaw");
+    const auto balance = utils::Amount::fromRawUnits(
+        parseUnsigned(field, document.requireField(field), utils::Amount::MAX_RAW_UNITS));
 
     const std::uint64_t nonce = parseUnsigned(
         accountField(index, "nonce"),
         document.requireField(accountField(index, "nonce")),
         std::numeric_limits<std::uint64_t>::max());
 
-    accounts.emplace_back(address, utils::Amount::fromRawUnits(balanceRaw),
-                          nonce);
+    accounts.emplace_back(address, balance, nonce);
   }
 
   GenesisConfig genesis(params, genesisTimestamp, std::move(validators),

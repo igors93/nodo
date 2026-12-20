@@ -273,8 +273,7 @@ std::string NodeRpcServer::handleTx(const std::string &txId) const {
 std::string NodeRpcServer::handleAccount(const std::string &address) const {
   const auto pinned = readView();
   const std::uint64_t minimumFeeRaw = pinned->finalized->effectiveMinimumFeeRawUnits();
-  if (minimumFeeRaw >
-      static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+  if (minimumFeeRaw > utils::Amount::MAX_RAW_UNITS) {
     return jsonError("Network minimum fee exceeds supported range.");
   }
   const core::AccountState account =
@@ -296,8 +295,7 @@ std::string
 NodeRpcServer::handleAccountProof(const std::string &address) const {
   const auto pinned = readView();
   const std::uint64_t minimumFeeRaw = pinned->finalized->effectiveMinimumFeeRawUnits();
-  if (minimumFeeRaw >
-      static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+  if (minimumFeeRaw > utils::Amount::MAX_RAW_UNITS) {
     return jsonError("Network minimum fee exceeds supported range.");
   }
   const core::AccountStateView &view = pinned->finalized->cachedAccountStateAtTip(
@@ -452,7 +450,7 @@ std::string NodeRpcServer::handleStakePendingUnbonding(
   oss << "{\"validatorAddress\":" << jsonString(validatorAddress)
       << ",\"pendingUnbonding\":[";
   bool first = true;
-  std::int64_t total = 0;
+  utils::Amount total;
   for (const auto &position : pinned->finalized->stakingRegistry().positions()) {
     if (position.validatorAddress != validatorAddress ||
         !position.pendingUnbondingAmount.isPositive()) {
@@ -461,10 +459,10 @@ std::string NodeRpcServer::handleStakePendingUnbonding(
     if (!first)
       oss << ",";
     oss << jsonStakePosition(position);
-    total += position.pendingUnbondingAmount.rawUnits();
+    total = total + position.pendingUnbondingAmount;
     first = false;
   }
-  oss << "],\"totalPendingUnbondingRawUnits\":" << total << "}";
+  oss << "],\"totalPendingUnbondingRawUnits\":" << total.rawUnits() << "}";
   return oss.str();
 }
 
@@ -784,13 +782,13 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
                      cryptoContext.rejectionReason());
   }
 
-  if (networkParameters.minimumFeeRawUnits() >
-      static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+  const auto minimumFee = m_runtime.effectiveMinimumFeeRawUnits();
+  if (minimumFee > utils::Amount::MAX_RAW_UNITS) {
     return jsonError("Network minimum fee exceeds supported Amount range.");
   }
 
   const core::AccountStateView accountState = m_runtime.cachedAccountStateAtTip(
-      static_cast<std::int64_t>(networkParameters.minimumFeeRawUnits()));
+      static_cast<std::int64_t>(minimumFee));
 
   const TransactionAdmissionContext admissionContext(
       accountState, m_runtime.mempool(), m_runtime.stakingRegistry(),
@@ -803,7 +801,7 @@ std::string NodeRpcServer::handleSubmit(const std::string &body) {
           tx, networkParameters, accountState, m_runtime.mempool(),
           cryptoContext.policy(), crypto::SecurityContext::USER_TRANSACTION,
           cryptoContext.userSignatureProvider(),
-          m_runtime.effectiveMinimumFeeRawUnits(), &admissionContext);
+          minimumFee, &admissionContext);
 
   if (!validation.accepted()) {
     utils::log(utils::LogLevel::DEBUG, "NodeRpcServer") << "NodeRpcServer handleSubmit validation failed: "

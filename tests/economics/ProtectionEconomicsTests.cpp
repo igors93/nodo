@@ -2,6 +2,7 @@
 #include "economics/EpochEmissionPolicy.hpp"
 #include "economics/GenesisRewardRecord.hpp"
 #include "economics/ProtectionEpoch.hpp"
+#include "economics/ProtectionEconomicsState.hpp"
 #include "economics/ValidationWorkRecord.hpp"
 #include "economics/ValidatorScoreRecord.hpp"
 #include "utils/Amount.hpp"
@@ -69,6 +70,40 @@ void testEmissionPolicyCalculatesInflationCap() {
         cap.rawUnits() == 10958904109LL,
         "Inflation emission cap calculation is wrong."
     );
+}
+
+void testEmissionExtremesAndRollback() {
+    const Amount maximum(Amount::MAX_RAW_UNITS);
+    const Amount unit(1);
+    const EpochEmissionPolicy large("large", 10000, 1, Amount{});
+    const EpochEmissionPolicy many("many", 10000, UINT64_C(1) << 60, Amount{});
+    requireCondition(large.calculateNewEmissionCap(maximum) == maximum &&
+                         many.calculateNewEmissionCap(maximum) == Amount(7),
+                     "The emission ratio must preserve the full denominator.");
+    const ProtectionEpoch excess(1, 0, 10, unit, maximum, 10000);
+    requireCondition(!excess.isValid(), "Reward pool overflow was accepted.");
+
+    nodo::economics::ProtectionEconomicsState state;
+    state.applyProtectionEpochTotals(unit, maximum);
+    state.applyAcceptedWork("a", UINT64_MAX);
+    state.applyGenesisReward(nodo::test::testHash("max"), "a", maximum, 1, kTimestamp);
+    const auto before = state.serialize();
+    const auto check = [&](auto apply) {
+        bool threw = false;
+        try {
+            apply();
+        } catch (const std::overflow_error&) {
+            threw = true;
+        }
+        requireCondition(threw && state.serialize() == before && !state.hasValidator("b") &&
+                             state.rewardCoinLots().size() == 1 &&
+                             state.totalSecurityEmission() == unit &&
+                             state.totalGenesisRewards() == maximum,
+                         "A rejected operation left partial reward state.");
+    };
+    check([&] { state.applyProtectionEpochTotals(unit, unit); });
+    check([&] { state.applyAcceptedWork("b", 1); });
+    check([&] { state.applyGenesisReward(nodo::test::testHash("extra"), "b", unit, 2, kTimestamp); });
 }
 
 void testProtectionEpochRewardPool() {
@@ -251,6 +286,7 @@ int main() {
     try {
         testEmissionPolicyUsesBootstrapWhenSupplyIsZero();
         testEmissionPolicyCalculatesInflationCap();
+        testEmissionExtremesAndRollback();
         testProtectionEpochRewardPool();
         testValidationWorkRecordRewardContribution();
         testValidatorScoreIsBoundedTrust();

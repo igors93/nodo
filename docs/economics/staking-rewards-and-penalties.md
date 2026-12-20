@@ -13,8 +13,9 @@ with a single `u8` tag in each lifecycle record. Values 1 through 9 denote
 deposit, top-up, unlock, withdrawal, validator exit unbonding, activation,
 slash, slash with tombstoning and key rotation. The record then contains
 the optional transaction ID, owner and validator accounts and, for rotation
-only, the predecessor account. Five signed 64-bit amounts record the change,
-active stake, pending activation, pending unbonding and cumulative slash.
+only, the predecessor account. Five [nonnegative amounts](monetary-policy.md#monetary-values-and-historical-data)
+record the size of the action, active stake, pending activation, pending
+unbonding and cumulative slash. The action tag determines the direction.
 Three unsigned 64-bit heights record the block, activation and withdrawal.
 
 The historical reader checks the exact legacy action and explanation

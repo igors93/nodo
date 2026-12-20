@@ -137,7 +137,7 @@ MonetaryFirewallResult MonetaryFirewall::validate(
 
     // Validate each mint record and accumulate amounts per authorization.
     const std::uint64_t deltaEpoch = context.supplyDelta().epoch();
-    std::map<crypto::Hash256, std::int64_t> mintedPerAuth;
+    std::map<crypto::Hash256, utils::Amount> mintedPerAuth;
 
     for (const auto& mint : mintRecords) {
         const crypto::Hash256& authId = mint.authorizationId();
@@ -185,30 +185,25 @@ MonetaryFirewallResult MonetaryFirewall::validate(
             );
         }
 
-        // Guard against integer overflow before accumulating. Without this check
-        // an attacker could craft N records whose individual amounts are each
-        // below maxMintAmount but whose sum wraps around int64_t, producing a
-        // negative total that incorrectly passes the limit check below.
-        const std::int64_t prevTotal = mintedPerAuth[authId];
-        const std::int64_t mintRaw   = mint.amount().rawUnits();
-        if (mintRaw > 0 &&
-            prevTotal > std::numeric_limits<std::int64_t>::max() - mintRaw) {
+        auto &total = mintedPerAuth[authId];
+        const auto next = total.tryAdd(mint.amount());
+        if (!next) {
             return MonetaryFirewallResult::rejected(
                 MonetaryFirewallStatus::MINT_AMOUNT_EXCEEDS_AUTHORIZATION,
                 "MonetaryFirewall: accumulated mint amount would overflow for "
                 "authorizationId='" + authId.toHex() + "'."
             );
         }
-        mintedPerAuth[authId] = prevTotal + mintRaw;
+        total = *next;
     }
 
     // Reject if total minted under any authorization exceeds maxMintAmount.
     for (const auto& [authId, totalMinted] : mintedPerAuth) {
         const MintAuthorization* auth = authIndex.at(authId);
-        if (totalMinted > auth->maxMintAmount().rawUnits()) {
+        if (totalMinted > auth->maxMintAmount()) {
             return MonetaryFirewallResult::rejected(
                 MonetaryFirewallStatus::MINT_AMOUNT_EXCEEDS_AUTHORIZATION,
-                "MonetaryFirewall: minted amount " + std::to_string(totalMinted) +
+                "MonetaryFirewall: minted amount " + std::to_string(totalMinted.rawUnits()) +
                 " under authorizationId='" + authId.toHex() + "' exceeds maxMintAmount " +
                 std::to_string(auth->maxMintAmount().rawUnits()) + "."
             );

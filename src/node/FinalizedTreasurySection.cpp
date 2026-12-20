@@ -1,7 +1,6 @@
 #include "node/FinalizedTreasurySection.hpp"
 #include "serialization/ObjectCodec.hpp"
 
-#include <limits>
 #include <sstream>
 #include <utility>
 
@@ -22,7 +21,7 @@ FinalizedTreasurySection::FinalizedTreasurySection(
       m_valid(false),
       m_rejectionReason("")
 {
-    std::int64_t runningTotal = 0;
+    utils::Amount runningTotal;
 
     for (std::size_t i = 0; i < m_executionEvidence.size(); ++i) {
         const auto& ev = m_executionEvidence[i];
@@ -42,19 +41,19 @@ FinalizedTreasurySection::FinalizedTreasurySection(
             return;
         }
 
-        if (rec.amount().rawUnits() >
-            std::numeric_limits<std::int64_t>::max() - runningTotal) {
+        const auto sum = runningTotal.tryAdd(rec.amount());
+        if (!sum) {
             m_rejectionReason =
                 "FinalizedTreasurySection: treasury spend total would overflow int64 "
                 "at evidence index " + std::to_string(i);
             return;
         }
 
-        runningTotal += rec.amount().rawUnits();
+        runningTotal = *sum;
         m_spendRecords.push_back(rec);
     }
 
-    m_treasurySpendTotal = utils::Amount::fromRawUnits(runningTotal);
+    m_treasurySpendTotal = runningTotal;
     m_valid = true;
 }
 
@@ -67,7 +66,7 @@ FinalizedTreasurySection::FinalizedTreasurySection(
       m_valid(false),
       m_rejectionReason("")
 {
-    std::int64_t runningTotal = 0;
+    utils::Amount runningTotal;
 
     for (std::size_t i = 0; i < m_spendRecords.size(); ++i) {
         const auto& rec = m_spendRecords[i];
@@ -77,17 +76,17 @@ FinalizedTreasurySection::FinalizedTreasurySection(
                 std::to_string(i) + " is invalid: " + rec.rejectionReason();
             return;
         }
-        if (rec.amount().rawUnits() >
-            std::numeric_limits<std::int64_t>::max() - runningTotal) {
+        const auto sum = runningTotal.tryAdd(rec.amount());
+        if (!sum) {
             m_rejectionReason =
                 "FinalizedTreasurySection: treasury spend total would overflow int64 "
                 "at record index " + std::to_string(i);
             return;
         }
-        runningTotal += rec.amount().rawUnits();
+        runningTotal = *sum;
     }
 
-    m_treasurySpendTotal = utils::Amount::fromRawUnits(runningTotal);
+    m_treasurySpendTotal = runningTotal;
     m_valid = true;
 }
 
@@ -133,7 +132,7 @@ std::string FinalizedTreasurySection::encode() const {
   for (const auto &item : m_spendRecords) {
     writer.writeString(item.encode());
   }
-  writer.writeInt64(m_treasurySpendTotal.rawUnits());
+  writer.writeAmount(m_treasurySpendTotal);
   writer.writeBool(m_hasEvidence);
   return writer.byteString();
 }

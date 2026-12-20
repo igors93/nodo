@@ -72,12 +72,6 @@ public:
 
 
 private:
-    static std::int64_t multiplyDivideRawUnits(
-        std::int64_t rawUnits,
-        std::uint64_t numerator,
-        std::uint64_t denominator
-    );
-
     std::uint64_t m_epochId;
     std::uint64_t m_startBlock;
     std::uint64_t m_endBlock;

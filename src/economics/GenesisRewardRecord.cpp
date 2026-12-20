@@ -181,7 +181,7 @@ std::string GenesisRewardRecord::encode() const {
       serialization::ObjectKind::GENESIS_REWARD);
   writer.writeUInt64(m_epoch);
   serialization::writeAccount(writer, m_validatorAddress);
-  writer.writeInt64(m_amount.rawUnits());
+  writer.writeAmount(m_amount);
   writer.writeUInt8(static_cast<std::uint8_t>(m_reason));
   writer.writeHash(m_workSummaryHash);
   writer.writeString(m_policyVersion);
@@ -196,7 +196,7 @@ GenesisRewardRecord GenesisRewardRecord::decode(std::string_view bytes) {
   const std::uint64_t epoch = reader.readUInt64();
   std::string validatorAddress = serialization::readAccount(reader);
   const utils::Amount amount =
-      utils::Amount::fromRawUnits(reader.readInt64());
+      reader.readAmount();
   const GenesisRewardReason reason =
       serialization::readEnum(reader, GenesisRewardReason::CHALLENGE_RESPONSE);
   const crypto::Hash256 workSummaryHash = reader.readHash();

@@ -65,6 +65,19 @@ TreasuryApproval validApproval(
     );
 }
 
+void testTreasuryCannotPayItself() {
+    const auto treasury = validTreasury();
+    const TreasuryProposal proposal(
+        nodo::test::testHash("prop-001"), treasury.accountAddress(), Amount(1),
+        "self transfer", 1, 0, "proposer-node");
+    assert(proposal.isValid());
+    const auto result = TreasurySpendValidator::validateSpend(
+        DefenseModeState::INACTIVE, DefenseModePolicy::defaultPolicy(),
+        treasury, validPolicy(), proposal, validApproval(), 10, Amount{});
+    assert(result.status() == TreasurySpendStatus::INVALID_PROPOSAL);
+    assert(!result.spendRecord().isValid());
+}
+
 // Valid spend is accepted.
 void testValidSpendAccepted() {
     const auto result = TreasurySpendValidator::validateSpend(
@@ -222,7 +235,7 @@ void testAcceptedSpendRecordBalanceAfterCorrect() {
     assert(result.accepted());
     assert(result.spendRecord().treasuryBalanceBefore() == treasuryBalance);
     assert(result.spendRecord().treasuryBalanceAfter() ==
-           Amount::fromRawUnits(treasuryBalance.rawUnits() - proposalAmount.rawUnits()));
+           treasuryBalance - proposalAmount);
 }
 
 // Defense mode ACTIVE blocks treasury spend via the central validator.
@@ -245,6 +258,7 @@ void testDefenseModeBlocksTreasurySpend() {
 
 int main() {
     testValidSpendAccepted();
+    testTreasuryCannotPayItself();
     testMissingApprovalRejectedWhenRequired();
     testApprovalMismatchRejected();
     testTimelockNotSatisfiedRejected();

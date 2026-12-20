@@ -46,12 +46,7 @@ std::uint64_t safeMinimumFeeRaw(const NodeRuntime &runtime) {
 }
 
 std::int64_t minimumFeeForAccountView(const NodeRuntime &runtime) {
-  const std::uint64_t raw = safeMinimumFeeRaw(runtime);
-  if (raw >
-      static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-    return std::numeric_limits<std::int64_t>::max();
-  }
-  return static_cast<std::int64_t>(raw);
+  return utils::Amount::fromRawUnits(safeMinimumFeeRaw(runtime)).signedRawUnits();
 }
 
 std::optional<LightClientHeader>

@@ -132,6 +132,8 @@ private:
     );
 
     std::map<crypto::Hash256, CoinLot> m_lots;
+    // Spent inputs and slashed coins are history, not new backing.
+    utils::Amount m_liveSupply;
 };
 
 } // namespace nodo::core

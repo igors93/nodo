@@ -135,8 +135,7 @@ TransactionAdmissionResult validateTransactionAgainstRuntimeState(
                 );
             }
 
-            if (transaction.fee().rawUnits() <
-                mempool::Mempool::minimumReplacementFee(pending.fee().rawUnits())) {
+            if (!mempool::Mempool::meetsReplacementFee(pending.fee(), transaction.fee())) {
                 return TransactionAdmissionResult::rejected(
                     TransactionAdmissionStatus::CONFLICTING_NONCE,
                     "Replacement transaction does not satisfy the mempool fee bump."
@@ -357,14 +356,14 @@ TransactionAdmissionResult TransactionAdmissionValidator::validateLocalSubmissio
         networkParameters.minimumFeeRawUnits()
     );
 
-    if (minimumFee > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+    if (minimumFee > utils::Amount::MAX_RAW_UNITS) {
         return TransactionAdmissionResult::rejected(
             TransactionAdmissionStatus::INVALID_NETWORK,
             "Network minimum fee exceeds supported Amount range."
         );
     }
 
-    if (transaction.fee().rawUnits() < static_cast<std::int64_t>(minimumFee)) {
+    if (transaction.fee().rawUnits() < minimumFee) {
         return TransactionAdmissionResult::rejected(
             TransactionAdmissionStatus::BELOW_MINIMUM_FEE,
             "Transaction fee is below the network minimum fee."
@@ -466,14 +465,14 @@ TransactionAdmissionResult TransactionAdmissionValidator::validateNetworkSubmiss
         networkParameters.minimumFeeRawUnits()
     );
 
-    if (minimumFee > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+    if (minimumFee > utils::Amount::MAX_RAW_UNITS) {
         return TransactionAdmissionResult::rejected(
             TransactionAdmissionStatus::INVALID_NETWORK,
             "Network minimum fee exceeds supported Amount range."
         );
     }
 
-    if (transaction.fee().rawUnits() < static_cast<std::int64_t>(minimumFee)) {
+    if (transaction.fee().rawUnits() < minimumFee) {
         return TransactionAdmissionResult::rejected(
             TransactionAdmissionStatus::BELOW_MINIMUM_FEE,
             "Transaction fee is below the network minimum fee."

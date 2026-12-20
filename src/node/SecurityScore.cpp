@@ -143,29 +143,9 @@ std::uint16_t SecurityScoreCalculator::lockedStakePoints(
         throw std::invalid_argument("Cannot score invalid locked stake position.");
     }
 
-    const std::int64_t rawAmount =
-        position.amount().rawUnits();
-
-    if (rawAmount <= 0) {
-        throw std::invalid_argument("Cannot score non-positive locked stake amount.");
-    }
-
-    /*
-     * Security score must be earned slowly. The first version gives one point
-     * per ten locked raw units and caps this component at 300 points.
-     */
-    const std::int64_t points =
-        rawAmount / 10;
-
-    return static_cast<std::uint16_t>(
-        std::min<std::int64_t>(
-            300,
-            std::max<std::int64_t>(
-                1,
-                points
-            )
-        )
-    );
+    // One point per ten locked raw units, bounded before narrowing.
+    const auto points = position.amount().rawUnits() / 10;
+    return static_cast<std::uint16_t>(std::clamp<std::uint64_t>(points, 1, 300));
 }
 
 SecurityScoreRecord SecurityScoreCalculator::buildFromLockedStakePosition(

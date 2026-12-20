@@ -66,6 +66,21 @@ void unsetTestEnvVar(
 #endif
 }
 
+void testMonetaryOptions() {
+    for (const auto flag : {"--amount", "--fee", "--stake"}) {
+        const auto options = CommandLineInterface::parse({"tx", "submit", flag, "9223372036854775807"});
+        requireCondition((std::string(flag) == "--fee" ? options.feeRaw : options.amountRaw) == INT64_MAX,
+                         "Command line lost a maximum amount.");
+        for (const auto value : {"-1", "-0", "+1", "01", " 1", "1.0", "9223372036854775808",
+                                 "18446744073709551616"}) {
+            bool rejected = false;
+            try { (void)CommandLineInterface::parse({"tx", "submit", flag, value}); }
+            catch (const std::invalid_argument &) { rejected = true; }
+            requireCondition(rejected, "Invalid monetary option was normalized.");
+        }
+    }
+}
+
 void testHelpCommand() {
     const auto result =
         CommandLineInterface::execute(
@@ -575,6 +590,7 @@ void testStatusBeforeInitFails() {
 int main() {
     try {
         testHelpCommand();
+        testMonetaryOptions();
         testGovernancePresentation();
         testInitStatusInspectFlow();
         testNetworkProfileSelectionAndMainnetLock();

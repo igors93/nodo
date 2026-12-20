@@ -60,14 +60,8 @@ std::string GovernanceVotingPolicy::rejectionReason() const {
     if (m_policyVersion.empty()) {
         return "GovernanceVotingPolicy rejected: policyVersion is empty.";
     }
-    if (m_quorumVotingPower.isNegative()) {
-        return "GovernanceVotingPolicy rejected: quorumVotingPower is negative.";
-    }
     if (m_approvalThresholdBasisPoints > 10000) {
         return "GovernanceVotingPolicy rejected: approvalThresholdBasisPoints exceeds 10000.";
-    }
-    if (m_minimumVotingPower.isNegative()) {
-        return "GovernanceVotingPolicy rejected: minimumVotingPower is negative.";
     }
     return "";
 }
@@ -75,9 +69,9 @@ std::string GovernanceVotingPolicy::rejectionReason() const {
 std::string GovernanceVotingPolicy::encode() const {
   serialization::CanonicalWriter writer;
   writer.writeString(m_policyVersion);
-  writer.writeInt64(m_quorumVotingPower.rawUnits());
+  writer.writeAmount(m_quorumVotingPower);
   writer.writeUInt32(m_approvalThresholdBasisPoints);
-  writer.writeInt64(m_minimumVotingPower.rawUnits());
+  writer.writeAmount(m_minimumVotingPower);
   writer.writeBool(m_allowAbstain);
   writer.writeBool(m_allowVoteReplacement);
   return writer.byteString();

@@ -40,27 +40,9 @@ TreasurySpendRecord::TreasurySpendRecord(
     m_rejectionReason = "TreasurySpendRecord: amount must be positive.";
     return;
   }
-  if (m_treasuryBalanceBefore.isNegative()) {
-    m_rejectionReason =
-        "TreasurySpendRecord: treasuryBalanceBefore must not be negative.";
-    return;
-  }
-  if (m_treasuryBalanceAfter.isNegative()) {
-    m_rejectionReason = "TreasurySpendRecord: treasuryBalanceAfter must not be "
-                        "negative (would create negative treasury).";
-    return;
-  }
-  // balanceAfter must equal balanceBefore - amount.
-  const std::int64_t expectedAfter =
-      m_treasuryBalanceBefore.rawUnits() - m_amount.rawUnits();
-  if (expectedAfter != m_treasuryBalanceAfter.rawUnits()) {
-    m_rejectionReason = "TreasurySpendRecord: balance mismatch: "
-                        "before(" +
-                        std::to_string(m_treasuryBalanceBefore.rawUnits()) +
-                        ") - amount(" + std::to_string(m_amount.rawUnits()) +
-                        ") = " + std::to_string(expectedAfter) + " != after(" +
-                        std::to_string(m_treasuryBalanceAfter.rawUnits()) +
-                        ").";
+  const auto expectedAfter = m_treasuryBalanceBefore.trySubtract(m_amount);
+  if (!expectedAfter || *expectedAfter != m_treasuryBalanceAfter) {
+    m_rejectionReason = "TreasurySpendRecord: balance mismatch after debit.";
     return;
   }
   m_valid = true;
@@ -95,12 +77,12 @@ std::string TreasurySpendRecord::encode() const {
   writer.writeHash(m_spendId);
   writer.writeHash(m_proposalId);
   writer.writeString(m_recipientAddress);
-  writer.writeInt64(m_amount.rawUnits());
+  writer.writeAmount(m_amount);
   writer.writeString(m_purpose);
   writer.writeUInt64(m_executedAtBlock);
   writer.writeUInt64(m_epoch);
-  writer.writeInt64(m_treasuryBalanceBefore.rawUnits());
-  writer.writeInt64(m_treasuryBalanceAfter.rawUnits());
+  writer.writeAmount(m_treasuryBalanceBefore);
+  writer.writeAmount(m_treasuryBalanceAfter);
   return writer.byteString();
 }
 

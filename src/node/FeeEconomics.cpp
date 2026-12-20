@@ -1,56 +1,11 @@
 #include "node/FeeEconomics.hpp"
 #include "serialization/ObjectCodec.hpp"
 
-#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
 
 namespace nodo::node {
-
-namespace {
-
-utils::Amount basisPointShare(
-    utils::Amount total,
-    std::uint32_t basisPoints
-) {
-    if (total.isNegative()) {
-        throw std::invalid_argument("Cannot split a negative fee amount.");
-    }
-
-    if (basisPoints == 0 || total.isZero()) {
-        return utils::Amount();
-    }
-
-    const std::int64_t raw =
-        total.rawUnits();
-
-    const std::int64_t whole =
-        raw / 10000;
-
-    const std::int64_t remainder =
-        raw % 10000;
-
-    if (whole > std::numeric_limits<std::int64_t>::max() / static_cast<std::int64_t>(basisPoints)) {
-        throw std::overflow_error("Fee split overflow.");
-    }
-
-    const std::int64_t wholePart =
-        whole * static_cast<std::int64_t>(basisPoints);
-
-    const std::int64_t remainderPart =
-        (remainder * static_cast<std::int64_t>(basisPoints)) / 10000;
-
-    if (wholePart > std::numeric_limits<std::int64_t>::max() - remainderPart) {
-        throw std::overflow_error("Fee split overflow.");
-    }
-
-    return utils::Amount::fromRawUnits(
-        wholePart + remainderPart
-    );
-}
-
-} // namespace
 
 FeeSplitPolicy::FeeSplitPolicy()
     : m_validatorRewardBasisPoints(0),
@@ -95,7 +50,7 @@ const std::string& FeeSplitPolicy::reason() const {
 bool FeeSplitPolicy::isValid() const {
     return !m_policyId.empty() &&
            m_reason == FeeEconomics::FEE_SPLIT_POLICY_REASON &&
-           m_validatorRewardBasisPoints +
+           static_cast<std::uint64_t>(m_validatorRewardBasisPoints) +
                m_treasuryBasisPoints +
                m_burnBasisPoints == 10000;
 }
@@ -206,11 +161,8 @@ bool FeeEconomicBalance::isValid() const {
 
     if (m_status != "ACTIVE" ||
         m_blockHeight == 0 ||
-        m_totalFee.isNegative() ||
-        m_validatorRewardAmount.isNegative() ||
-        m_treasuryAmount.isNegative() ||
-        m_burnAmount.isNegative() ||
-        m_validatorRewardAmount + m_treasuryAmount + m_burnAmount != m_totalFee ||
+        m_burnAmount > m_totalFee ||
+        m_validatorRewardAmount.tryAdd(m_treasuryAmount) != m_totalFee - m_burnAmount ||
         m_policyId != FeeSplitPolicy::protocolDefault().digest() ||
         m_reason != FeeEconomics::FEE_BALANCE_REASON) {
         return false;
@@ -223,10 +175,10 @@ std::string FeeEconomicBalance::encode() const {
   serialization::CanonicalWriter writer;
   writer.writeString(m_status);
   writer.writeUInt64(m_blockHeight);
-  writer.writeInt64(m_totalFee.rawUnits());
-  writer.writeInt64(m_validatorRewardAmount.rawUnits());
-  writer.writeInt64(m_treasuryAmount.rawUnits());
-  writer.writeInt64(m_burnAmount.rawUnits());
+  writer.writeAmount(m_totalFee);
+  writer.writeAmount(m_validatorRewardAmount);
+  writer.writeAmount(m_treasuryAmount);
+  writer.writeAmount(m_burnAmount);
   writer.writeHash(m_policyId);
   writer.writeString(m_reason);
   return writer.byteString();
@@ -305,10 +257,7 @@ bool FeeBurnRecord::isValid() const {
 
     if (m_status != "ACTIVE" ||
         m_blockHeight == 0 ||
-        m_burnAmount.isNegative() ||
-        m_supplyBefore.isNegative() ||
-        m_supplyAfter.isNegative() ||
-        m_supplyAfter != m_supplyBefore - m_burnAmount ||
+        m_supplyBefore.trySubtract(m_burnAmount) != m_supplyAfter ||
         m_reason != FeeEconomics::FEE_BURN_REASON ||
         m_sourceFeeBalanceDigest.isZero()) {
         return false;
@@ -321,9 +270,9 @@ std::string FeeBurnRecord::encode() const {
   serialization::CanonicalWriter writer;
   writer.writeString(m_status);
   writer.writeUInt64(m_blockHeight);
-  writer.writeInt64(m_burnAmount.rawUnits());
-  writer.writeInt64(m_supplyBefore.rawUnits());
-  writer.writeInt64(m_supplyAfter.rawUnits());
+  writer.writeAmount(m_burnAmount);
+  writer.writeAmount(m_supplyBefore);
+  writer.writeAmount(m_supplyAfter);
   writer.writeString(m_reason);
   writer.writeHash(m_sourceFeeBalanceDigest);
   return writer.byteString();
@@ -396,7 +345,6 @@ bool TreasuryFeeRecord::isValid() const {
     if (m_status != "ACTIVE" ||
         m_blockHeight == 0 ||
         m_treasuryAddress != ProtectionTreasury::TREASURY_ADDRESS ||
-        m_treasuryAmount.isNegative() ||
         m_reason != FeeEconomics::TREASURY_FEE_REASON ||
         m_sourceFeeBalanceDigest.isZero()) {
         return false;
@@ -410,7 +358,7 @@ std::string TreasuryFeeRecord::encode() const {
   writer.writeString(m_status);
   writer.writeUInt64(m_blockHeight);
   writer.writeString(m_treasuryAddress);
-  writer.writeInt64(m_treasuryAmount.rawUnits());
+  writer.writeAmount(m_treasuryAmount);
   writer.writeString(m_reason);
   writer.writeHash(m_sourceFeeBalanceDigest);
   return writer.byteString();
@@ -428,10 +376,6 @@ FeeEconomicBalance FeeEconomics::buildFeeEconomicBalance(
         throw std::invalid_argument("Cannot build fee economic balance at genesis height.");
     }
 
-    if (totalFee.isNegative()) {
-        throw std::invalid_argument("Cannot build fee economic balance from negative total fee.");
-    }
-
     const FeeSplitPolicy policy =
         FeeSplitPolicy::protocolDefault();
 
@@ -439,17 +383,8 @@ FeeEconomicBalance FeeEconomics::buildFeeEconomicBalance(
         throw std::invalid_argument("Default fee split policy is invalid.");
     }
 
-    const utils::Amount validatorReward =
-        basisPointShare(
-            totalFee,
-            policy.validatorRewardBasisPoints()
-        );
-
-    const utils::Amount treasuryAmount =
-        basisPointShare(
-            totalFee,
-            policy.treasuryBasisPoints()
-        );
+    const auto validatorReward = totalFee.mulDiv(policy.validatorRewardBasisPoints(), 10000);
+    const auto treasuryAmount = totalFee.mulDiv(policy.treasuryBasisPoints(), 10000);
 
     const utils::Amount burnAmount =
         totalFee - validatorReward - treasuryAmount;
@@ -471,7 +406,6 @@ FeeBurnRecord FeeEconomics::buildFeeBurnRecord(
     utils::Amount supplyBefore
 ) {
     if (!feeBalance.active() ||
-        supplyBefore.isNegative() ||
         feeBalance.burnAmount() > supplyBefore) {
         throw std::invalid_argument("Cannot build fee burn record from invalid fee balance or supply.");
     }

@@ -35,37 +35,6 @@ void writeFile(const std::filesystem::path& path, const std::string& contents) {
     storage::AtomicFile::writeTextFile(path, contents);
 }
 
-std::int64_t requireInt64(
-    const serialization::KeyValueFileDocument& doc,
-    const std::string& key
-) {
-    const std::string& raw = doc.requireField(key);
-    try {
-        if (raw.empty()) {
-            throw std::invalid_argument("empty");
-        }
-        for (std::size_t index = 0; index < raw.size(); ++index) {
-            const char c = raw[index];
-            if (c == '-' && index == 0 && raw.size() > 1) {
-                continue;
-            }
-            if (c < '0' || c > '9') {
-                throw std::invalid_argument("malformed");
-            }
-        }
-        std::size_t parsedCharacters = 0;
-        const long long parsed = std::stoll(raw, &parsedCharacters);
-        if (parsedCharacters != raw.size()) {
-            throw std::invalid_argument("malformed");
-        }
-        return static_cast<std::int64_t>(parsed);
-    } catch (const std::exception&) {
-        throw std::runtime_error(
-            "EpochMonetaryReportStore: field '" + key + "' is not a valid integer: " + raw
-        );
-    }
-}
-
 std::uint64_t requireUint64(
     const serialization::KeyValueFileDocument& doc,
     const std::string& key
@@ -94,32 +63,6 @@ std::uint64_t requireUint64(
             "EpochMonetaryReportStore: field '" + key + "' is not a valid unsigned integer: " + raw
         );
     }
-}
-
-void requireNonNegativeAmountRaw(
-    std::int64_t value,
-    const std::string& key
-) {
-    if (value < 0) {
-        throw std::runtime_error(
-            "EpochMonetaryReportStore: field '" + key + "' must not be negative"
-        );
-    }
-}
-
-std::int64_t checkedEndingSupply(
-    std::int64_t startingRaw,
-    std::int64_t mintedRaw,
-    std::int64_t burnedRaw
-) {
-    if (mintedRaw > std::numeric_limits<std::int64_t>::max() - startingRaw) {
-        throw std::runtime_error(
-            "EpochMonetaryReportStore: persisted report arithmetic overflow"
-        );
-    }
-
-    const std::int64_t mintedSupply = startingRaw + mintedRaw;
-    return mintedSupply - burnedRaw;
 }
 
 } // namespace
@@ -166,38 +109,14 @@ economics::EpochMonetaryReport EpochMonetaryReportStore::decode(
     const std::uint64_t epoch      = requireUint64(doc, "epoch");
     const std::uint64_t startBlock = requireUint64(doc, "startBlock");
     const std::uint64_t endBlock   = requireUint64(doc, "endBlock");
-    const std::int64_t  startingRaw = requireInt64(doc, "startingSupplyRawUnits");
-    const std::int64_t  endingRaw   = requireInt64(doc, "endingSupplyRawUnits");
-    const std::int64_t  mintedRaw   = requireInt64(doc, "totalMintedRawUnits");
-    const std::int64_t  burnedRaw   = requireInt64(doc, "totalBurnedRawUnits");
+    const auto starting = utils::Amount::parseRawUnits(doc.requireField("startingSupplyRawUnits"));
+    const auto ending = utils::Amount::parseRawUnits(doc.requireField("endingSupplyRawUnits"));
+    const auto minted = utils::Amount::parseRawUnits(doc.requireField("totalMintedRawUnits"));
+    const auto burned = utils::Amount::parseRawUnits(doc.requireField("totalBurnedRawUnits"));
     const std::uint64_t deltaCount  = requireUint64(doc, "deltaCount");
     const std::uint64_t mintCount   = requireUint64(doc, "mintRecordCount");
     const std::uint64_t burnCount   = requireUint64(doc, "burnRecordCount");
     const std::string   policyVer   = doc.requireField("policyVersion");
-
-    requireNonNegativeAmountRaw(startingRaw, "startingSupplyRawUnits");
-    requireNonNegativeAmountRaw(endingRaw, "endingSupplyRawUnits");
-    requireNonNegativeAmountRaw(mintedRaw, "totalMintedRawUnits");
-    requireNonNegativeAmountRaw(burnedRaw, "totalBurnedRawUnits");
-
-    // Rebuild a consistent report from the fields. The arithmetic invariant:
-    // startingSupply + totalMinted - totalBurned == endingSupply
-    // is verified here so a tampered file is detected immediately.
-    const std::int64_t computedEnding = checkedEndingSupply(
-        startingRaw,
-        mintedRaw,
-        burnedRaw
-    );
-    if (computedEnding != endingRaw) {
-        throw std::runtime_error(
-            "EpochMonetaryReportStore: persisted report fails arithmetic check: "
-            "startingSupply(" + std::to_string(startingRaw) +
-            ") + minted(" + std::to_string(mintedRaw) +
-            ") - burned(" + std::to_string(burnedRaw) +
-            ") = " + std::to_string(computedEnding) +
-            " != endingSupply(" + std::to_string(endingRaw) + ")."
-        );
-    }
 
     if (policyVer != policy.policyVersion()) {
         throw std::runtime_error(
@@ -214,11 +133,9 @@ economics::EpochMonetaryReport EpochMonetaryReportStore::decode(
         );
     }
 
-    // Reconstruct the report. We do not call fromDeltas (deltas are not
-    // persisted in this file) — instead we rebuild from the stored totals.
-    // fromStoredFields performs its own defensive validation (arithmetic,
-    // policy version, block range). The caller must verify this report against
-    // rebuilt deltas separately (ChainAuditor does this).
+    // fromStoredFields reconciles signed changes across the epoch. Burns
+    // can precede mints in separate blocks, so a synthetic gross balance
+    // would incorrectly reject a valid report near the monetary ceiling.
     economics::EpochMonetaryReport report =
         economics::EpochMonetaryReport::fromStoredFields(
             policy,
@@ -226,10 +143,10 @@ economics::EpochMonetaryReport EpochMonetaryReportStore::decode(
             epoch,
             startBlock,
             endBlock,
-            utils::Amount::fromRawUnits(startingRaw),
-            utils::Amount::fromRawUnits(endingRaw),
-            utils::Amount::fromRawUnits(mintedRaw),
-            utils::Amount::fromRawUnits(burnedRaw),
+            starting,
+            ending,
+            minted,
+            burned,
             static_cast<std::size_t>(deltaCount),
             static_cast<std::size_t>(mintCount),
             static_cast<std::size_t>(burnCount)

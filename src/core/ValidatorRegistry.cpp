@@ -1,4 +1,5 @@
 #include "utils/SafeScalar.hpp"
+#include "utils/Amount.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "core/StateRootCalculator.hpp"
@@ -292,8 +293,7 @@ bool ValidatorRegistryEntry::isValid() const {
 
   // Stake is represented by utils::Amount in the state machine. A wider value
   // cannot be backed by a valid stake account even if it fits in the registry.
-  if (m_stakeAmount >
-      static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+  if (m_stakeAmount > utils::Amount::MAX_RAW_UNITS) {
     return false;
   }
 
@@ -320,7 +320,7 @@ ValidatorRegistryEntry ValidatorRegistryEntry::decode(std::string_view bytes) {
   const ValidatorRegistrationStatus status = serialization::readEnum(
       reader, ValidatorRegistrationStatus::DEACTIVATED);
   const std::int64_t lastUpdatedAt = reader.readInt64();
-  const std::uint64_t stakeAmount = reader.readUInt64();
+  const std::uint64_t stakeAmount = reader.readAmount().rawUnits();
   const std::uint64_t jailUntilEpoch = reader.readUInt64();
   const std::uint64_t exitRequestHeight = reader.readUInt64();
   std::string ownerAddress = reader.readString();

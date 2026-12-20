@@ -77,9 +77,6 @@ std::string MonetaryPolicy::rejectionReason() const {
     if (m_baseUnitsPerUnit == 0) {
         return "MonetaryPolicy rejected: baseUnitsPerUnit must be greater than zero.";
     }
-    if (m_initialSupply.isNegative()) {
-        return "MonetaryPolicy rejected: initialSupply is negative.";
-    }
     if (m_maxAnnualInflationBasisPoints > MAX_ANNUAL_INFLATION_BASIS_POINTS) {
         return "MonetaryPolicy rejected: maxAnnualInflationBasisPoints " +
                std::to_string(m_maxAnnualInflationBasisPoints) +

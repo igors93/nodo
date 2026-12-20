@@ -82,6 +82,14 @@ std::int64_t parseI64(const std::string &value, const std::string &field) {
   }
 }
 
+utils::Amount parseAmount(const std::string &value, const std::string &field) {
+  try {
+    return utils::Amount::parseRawUnits(value);
+  } catch (const std::invalid_argument &) {
+    throw std::runtime_error("FinalizedTreasurySectionCodec: invalid amount in " + field);
+  }
+}
+
 bool parseBool(const std::string &value, const std::string &field) {
   if (value == "1")
     return true;
@@ -100,23 +108,21 @@ decodeRecord(const serialization::KeyValueFileDocument &doc, std::size_t index,
   const crypto::Hash256 spendId = doc.requireHash(p + "spendId");
   const crypto::Hash256 proposalId = doc.requireHash(p + "proposalId");
   const std::string recipient = doc.requireField(p + "recipientAddress");
-  const std::int64_t amountRaw =
-      parseI64(doc.requireField(p + "amountRawUnits"), p + "amountRawUnits");
+  const auto amount = parseAmount(doc.requireField(p + "amountRawUnits"), p + "amountRawUnits");
   const std::string purpose = doc.requireField(p + "purpose");
   const std::uint64_t execBlock =
       parseU64(doc.requireField(p + "executedAtBlock"), p + "executedAtBlock");
   const std::uint64_t epoch =
       parseU64(doc.requireField(p + "epoch"), p + "epoch");
-  const std::int64_t beforeRaw =
-      parseI64(doc.requireField(p + "balanceBeforeRawUnits"),
+  const auto before = parseAmount(doc.requireField(p + "balanceBeforeRawUnits"),
                p + "balanceBeforeRawUnits");
-  const std::int64_t afterRaw = parseI64(
+  const auto after = parseAmount(
       doc.requireField(p + "balanceAfterRawUnits"), p + "balanceAfterRawUnits");
 
   economics::TreasurySpendRecord rec(
-      spendId, proposalId, recipient, utils::Amount::fromRawUnits(amountRaw),
-      purpose, execBlock, epoch, utils::Amount::fromRawUnits(beforeRaw),
-      utils::Amount::fromRawUnits(afterRaw));
+      spendId, proposalId, recipient, amount,
+      purpose, execBlock, epoch, before,
+      after);
 
   if (!rec.isValid()) {
     throw std::runtime_error(
@@ -170,8 +176,7 @@ decodeEvidence(const serialization::KeyValueFileDocument &doc,
   const crypto::Hash256 evidenceId = doc.requireHash(p + "evidenceId");
   const std::uint64_t blockHeight = parseU64(
       doc.requireField(p + "currentBlockHeight"), p + "currentBlockHeight");
-  const std::int64_t epochSpentRaw =
-      parseI64(doc.requireField(p + "epochSpentSoFarRawUnits"),
+  const auto epochSpent = parseAmount(doc.requireField(p + "epochSpentSoFarRawUnits"),
                p + "epochSpentSoFarRawUnits");
   const std::int64_t createdAt =
       parseI64(doc.requireField(p + "createdAt"), p + "createdAt");
@@ -181,8 +186,8 @@ decodeEvidence(const serialization::KeyValueFileDocument &doc,
   economics::TreasuryProposal proposal(
       doc.requireHash(pp + "proposalId"),
       doc.requireField(pp + "recipientAddress"),
-      utils::Amount::fromRawUnits(parseI64(
-          doc.requireField(pp + "amountRawUnits"), pp + "amountRawUnits")),
+      parseAmount(
+          doc.requireField(pp + "amountRawUnits"), pp + "amountRawUnits"),
       doc.requireField(pp + "purpose"),
       parseU64(doc.requireField(pp + "createdAtBlock"), pp + "createdAtBlock"),
       parseU64(doc.requireField(pp + "requestedEpoch"), pp + "requestedEpoch"),
@@ -201,12 +206,10 @@ decodeEvidence(const serialization::KeyValueFileDocument &doc,
   const std::string polp = p + "policy.";
   economics::TreasuryPolicy policy(
       doc.requireField(polp + "policyVersion"),
-      utils::Amount::fromRawUnits(
-          parseI64(doc.requireField(polp + "maxSpendPerEpochRawUnits"),
-                   polp + "maxSpendPerEpochRawUnits")),
-      utils::Amount::fromRawUnits(
-          parseI64(doc.requireField(polp + "maxSpendPerProposalRawUnits"),
-                   polp + "maxSpendPerProposalRawUnits")),
+      parseAmount(doc.requireField(polp + "maxSpendPerEpochRawUnits"),
+                   polp + "maxSpendPerEpochRawUnits"),
+      parseAmount(doc.requireField(polp + "maxSpendPerProposalRawUnits"),
+                   polp + "maxSpendPerProposalRawUnits"),
       parseU64(doc.requireField(polp + "timelockBlocks"),
                polp + "timelockBlocks"),
       parseBool(doc.requireField(polp + "requireApproval"),
@@ -219,8 +222,8 @@ decodeEvidence(const serialization::KeyValueFileDocument &doc,
   economics::TreasuryAccount treasuryAccountBefore(
       doc.requireField(tap + "treasuryId"),
       doc.requireField(tap + "accountAddress"),
-      utils::Amount::fromRawUnits(parseI64(
-          doc.requireField(tap + "balanceRawUnits"), tap + "balanceRawUnits")),
+      parseAmount(
+          doc.requireField(tap + "balanceRawUnits"), tap + "balanceRawUnits"),
       parseU64(doc.requireField(tap + "epoch"), tap + "epoch"),
       parseBool(doc.requireField(tap + "locked"), tap + "locked"),
       doc.requireField(tap + "lockReason"));
@@ -230,18 +233,16 @@ decodeEvidence(const serialization::KeyValueFileDocument &doc,
   economics::TreasurySpendRecord spend(
       doc.requireHash(sp + "spendId"), doc.requireHash(sp + "proposalId"),
       doc.requireField(sp + "recipientAddress"),
-      utils::Amount::fromRawUnits(parseI64(
-          doc.requireField(sp + "amountRawUnits"), sp + "amountRawUnits")),
+      parseAmount(
+          doc.requireField(sp + "amountRawUnits"), sp + "amountRawUnits"),
       doc.requireField(sp + "purpose"),
       parseU64(doc.requireField(sp + "executedAtBlock"),
                sp + "executedAtBlock"),
       parseU64(doc.requireField(sp + "epoch"), sp + "epoch"),
-      utils::Amount::fromRawUnits(
-          parseI64(doc.requireField(sp + "balanceBeforeRawUnits"),
-                   sp + "balanceBeforeRawUnits")),
-      utils::Amount::fromRawUnits(
-          parseI64(doc.requireField(sp + "balanceAfterRawUnits"),
-                   sp + "balanceAfterRawUnits")));
+      parseAmount(doc.requireField(sp + "balanceBeforeRawUnits"),
+                   sp + "balanceBeforeRawUnits"),
+      parseAmount(doc.requireField(sp + "balanceAfterRawUnits"),
+                   sp + "balanceAfterRawUnits"));
 
   economics::GovernanceApprovalContext governanceContext;
   governanceContext.governanceLifecycle =
@@ -251,7 +252,7 @@ decodeEvidence(const serialization::KeyValueFileDocument &doc,
   economics::TreasuryExecutionEvidence evidence(
       evidenceId, std::move(proposal), std::move(approval), std::move(policy),
       std::move(treasuryAccountBefore), blockHeight,
-      utils::Amount::fromRawUnits(epochSpentRaw), std::move(spend), createdAt,
+      epochSpent, std::move(spend), createdAt,
       std::move(governanceContext));
 
   if (!evidence.isValid()) {

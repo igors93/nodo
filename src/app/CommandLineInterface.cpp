@@ -66,32 +66,6 @@ std::int64_t nowUnixSeconds() {
       .count();
 }
 
-std::int64_t parseSignedInt64(const std::string &option,
-                              const std::string &value) {
-  if (value.empty()) {
-    throw std::invalid_argument(option + " value must not be empty.");
-  }
-
-  std::size_t pos = 0;
-  long long result = 0;
-
-  try {
-    result = std::stoll(value, &pos);
-  } catch (const std::out_of_range &) {
-    throw std::invalid_argument(option + " value out of range: " + value);
-  } catch (...) {
-    throw std::invalid_argument(option +
-                                " value is not a valid integer: " + value);
-  }
-
-  if (pos != value.size()) {
-    throw std::invalid_argument(
-        option + " value contains non-numeric characters: " + value);
-  }
-
-  return static_cast<std::int64_t>(result);
-}
-
 std::string defaultLocalnetUserKeyId() { return "local-user"; }
 
 std::string defaultLocalnetUserKeySeed() {
@@ -274,7 +248,7 @@ CommandLineResult submitSignedTransactionToPersistentMempool(
   const core::AccountStateView accountState =
       node::RuntimeAccountStateBuilder::accountStateViewAtTip(
           load.runtime(),
-          static_cast<std::int64_t>(networkParameters.minimumFeeRawUnits()));
+          utils::Amount::fromRawUnits(networkParameters.minimumFeeRawUnits()).signedRawUnits());
 
   if (!accountState.hasAccount(key.metadata().address())) {
     return CommandLineResult::failure(
@@ -1478,13 +1452,7 @@ CommandLineInterface::executeGenesisCreate(const CommandLineOptions &options) {
   for (const std::string &entry : options.genesisAccounts) {
     const auto [address, balanceText] = splitColonPair(
         "--genesis-account", entry, "ADDRESS:BALANCE_RAW");
-    const std::int64_t balanceRaw =
-        parseSignedInt64("--genesis-account balance", balanceText);
-    if (balanceRaw < 0) {
-      throw std::invalid_argument(
-          "--genesis-account balance must be non-negative.");
-    }
-    accounts.emplace_back(address, utils::Amount::fromRawUnits(balanceRaw), 0);
+    accounts.emplace_back(address, utils::Amount::parseRawUnits(balanceText), 0);
   }
 
   const std::string memo = options.genesisMemo.empty()
@@ -1703,7 +1671,7 @@ CommandLineResult CommandLineInterface::executeSubmitTransaction(
   const core::AccountStateView accountState =
       node::RuntimeAccountStateBuilder::accountStateViewAtTip(
           load.runtime(),
-          static_cast<std::int64_t>(networkParameters.minimumFeeRawUnits()));
+          utils::Amount::fromRawUnits(networkParameters.minimumFeeRawUnits()).signedRawUnits());
 
   if (!accountState.hasAccount(key.metadata().address())) {
     return CommandLineResult::failure(
@@ -2722,7 +2690,7 @@ CommandLineInterface::executeValidatorExit(const CommandLineOptions &options) {
   const core::AccountStateView accountState =
       node::RuntimeAccountStateBuilder::accountStateViewAtTip(
           load.runtime(),
-          static_cast<std::int64_t>(networkParameters.minimumFeeRawUnits()));
+          utils::Amount::fromRawUnits(networkParameters.minimumFeeRawUnits()).signedRawUnits());
   if (!accountState.hasAccount(key.metadata().address())) {
     return CommandLineResult::failure(
         CommandLineStatus::COMMAND_FAILED,
@@ -2851,7 +2819,7 @@ CommandLineResult CommandLineInterface::executeValidatorUnjail(
   const core::AccountStateView accountState =
       node::RuntimeAccountStateBuilder::accountStateViewAtTip(
           load.runtime(),
-          static_cast<std::int64_t>(networkParameters.minimumFeeRawUnits()));
+          utils::Amount::fromRawUnits(networkParameters.minimumFeeRawUnits()).signedRawUnits());
   if (!accountState.hasAccount(key.metadata().address())) {
     return CommandLineResult::failure(
         CommandLineStatus::COMMAND_FAILED,

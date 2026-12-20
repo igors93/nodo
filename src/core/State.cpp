@@ -198,6 +198,9 @@ std::uint64_t State::nextNonceOf(const std::string& address) const {
 }
 
 void State::advanceBlock() {
+    if (m_currentBlockIndex == std::numeric_limits<std::uint64_t>::max()) {
+        throw std::overflow_error("State block index overflow.");
+    }
     ++m_currentBlockIndex;
 
     for (auto& coinLot : m_coinLots) {
@@ -231,17 +234,18 @@ void State::applyMintRecord(const economics::MintRecord& mintRecord) {
         throw std::logic_error("Generated legacy mint CoinLot is invalid.");
     }
 
-    ensureAccountExists(mintRecord.recipientAddress());
+    const auto nextSupply = m_totalSupply + mintRecord.amount();
 
     CoinLotRegistry registry =
         coinLotRegistry();
 
     registry.addLot(coinLot);
+    ensureAccountExists(mintRecord.recipientAddress());
 
     replaceCoinLotsFromRegistry(registry);
 
     m_mintRecords.push_back(mintRecord);
-    m_totalSupply = m_totalSupply + mintRecord.amount();
+    m_totalSupply = nextSupply;
 }
 
 void State::applyGenesisRewardRecord(
@@ -271,17 +275,18 @@ void State::applyGenesisRewardRecord(
         throw std::logic_error("Generated GenesisReward CoinLot origin mismatch.");
     }
 
-    ensureAccountExists(genesisRewardRecord.validatorAddress());
+    const auto nextSupply = m_totalSupply + genesisRewardRecord.amount();
 
     CoinLotRegistry registry =
         coinLotRegistry();
 
     registry.addLot(rewardLot);
+    ensureAccountExists(genesisRewardRecord.validatorAddress());
 
     replaceCoinLotsFromRegistry(registry);
 
     m_genesisRewardRecords.push_back(genesisRewardRecord);
-    m_totalSupply = m_totalSupply + genesisRewardRecord.amount();
+    m_totalSupply = nextSupply;
 }
 
 void State::applyTransferTransaction(const Transaction& transaction) {
@@ -310,10 +315,6 @@ void State::applyTransferTransactionUsingRegistry(const Transaction& transaction
         throw std::invalid_argument("Transfer amount must be positive.");
     }
 
-    if (transaction.fee().isNegative()) {
-        throw std::invalid_argument("Transfer fee cannot be negative.");
-    }
-
     if (transaction.nonce() == 0) {
         throw std::invalid_argument("Transfer nonce must be positive.");
     }
@@ -331,6 +332,10 @@ void State::applyTransferTransactionUsingRegistry(const Transaction& transaction
     if (!senderAccount->canApplyNonce(transaction.nonce())) {
         throw std::logic_error("Invalid sender nonce rejected.");
     }
+
+    // Check nonce overflow before adding a recipient or a fee account.
+    Account updatedSender = *senderAccount;
+    updatedSender.markTransactionApplied(transaction.nonce(), m_currentBlockIndex);
 
     CoinLotRegistry registry =
         coinLotRegistry();
@@ -365,10 +370,7 @@ void State::applyTransferTransactionUsingRegistry(const Transaction& transaction
         throw std::logic_error("Sender account disappeared during transfer application.");
     }
 
-    mutableSenderAccount->markTransactionApplied(
-        transaction.nonce(),
-        m_currentBlockIndex
-    );
+    *mutableSenderAccount = std::move(updatedSender);
 
     replaceCoinLotsFromRegistry(registry);
 
@@ -414,10 +416,14 @@ std::uint64_t State::totalSecurityWeight() const {
     std::uint64_t total = 0;
 
     for (const auto& coinLot : m_coinLots) {
-        total += staking::SecurityWeight::calculateForCoinLot(
+        const auto weight = staking::SecurityWeight::calculateForCoinLot(
             coinLot,
             m_currentBlockIndex
         );
+        if (weight > std::numeric_limits<std::uint64_t>::max() - total) {
+            throw std::overflow_error("Total security weight exceeds uint64.");
+        }
+        total += weight;
     }
 
     return total;
@@ -441,7 +447,9 @@ bool State::isSupplyAuditable() const {
             return false;
         }
 
-        calculatedCreatedSupply = calculatedCreatedSupply + mintRecord.amount();
+        const auto sum = calculatedCreatedSupply.tryAdd(mintRecord.amount());
+        if (!sum) return false;
+        calculatedCreatedSupply = *sum;
     }
 
     for (const auto& genesisRewardRecord : m_genesisRewardRecords) {
@@ -449,7 +457,9 @@ bool State::isSupplyAuditable() const {
             return false;
         }
 
-        calculatedCreatedSupply = calculatedCreatedSupply + genesisRewardRecord.amount();
+        const auto sum = calculatedCreatedSupply.tryAdd(genesisRewardRecord.amount());
+        if (!sum) return false;
+        calculatedCreatedSupply = *sum;
     }
 
     if (calculatedCreatedSupply != m_totalSupply) {
@@ -470,7 +480,9 @@ bool State::isSupplyAuditable() const {
         }
 
         if (coinLot.isAvailable() || coinLot.isLockedForSecurity()) {
-            activeCoinLotSupply = activeCoinLotSupply + coinLot.amount();
+            const auto sum = activeCoinLotSupply.tryAdd(coinLot.amount());
+            if (!sum) return false;
+            activeCoinLotSupply = *sum;
         }
     }
 
@@ -480,7 +492,7 @@ bool State::isSupplyAuditable() const {
 crypto::Hash256 State::contentDigest() const {
     serialization::CanonicalWriter writer;
     writer.writeUInt64(m_currentBlockIndex);
-    writer.writeInt64(m_totalSupply.rawUnits());
+    writer.writeAmount(m_totalSupply);
 
     const std::vector<Account> accounts =
         sortedCopy(m_accounts, [](const Account& left, const Account& right) {
@@ -697,9 +709,8 @@ State State::deserialize(
     State state;
     state.m_currentBlockIndex =
         parseU64Strict(doc.requireField("currentBlockIndex"), "currentBlockIndex");
-    state.m_totalSupply = utils::Amount::fromRawUnits(
-        parseI64Strict(doc.requireField("totalSupplyRawUnits"), "totalSupplyRawUnits")
-    );
+    state.m_totalSupply = utils::Amount::parseRawUnits(
+        doc.requireField("totalSupplyRawUnits"));
 
     std::set<std::string> accountAddresses;
     for (std::uint64_t i = 0; i < accountCount; ++i) {
@@ -724,7 +735,7 @@ State State::deserialize(
             parseHash(doc, p + "id"),
             parseHash(doc, p + "authorizationId"),
             doc.requireField(p + "recipientAddress"),
-            utils::Amount::fromRawUnits(parseI64Strict(doc.requireField(p + "amountRawUnits"), p + "amountRawUnits")),
+            utils::Amount::parseRawUnits(doc.requireField(p + "amountRawUnits")),
             economics::mintReasonFromString(doc.requireField(p + "reason")),
             parseU64Strict(doc.requireField(p + "epoch"), p + "epoch"),
             parseU64Strict(doc.requireField(p + "sourceBlockIndex"), p + "sourceBlockIndex"),
@@ -744,7 +755,7 @@ State State::deserialize(
         economics::GenesisRewardRecord record(
             parseU64Strict(doc.requireField(p + "epoch"), p + "epoch"),
             doc.requireField(p + "validatorAddress"),
-            utils::Amount::fromRawUnits(parseI64Strict(doc.requireField(p + "amountRawUnits"), p + "amountRawUnits")),
+            utils::Amount::parseRawUnits(doc.requireField(p + "amountRawUnits")),
             economics::genesisRewardReasonFromString(doc.requireField(p + "reason")),
             parseHash(doc, p + "workSummaryHash"),
             doc.requireField(p + "policyVersion"),
@@ -765,7 +776,7 @@ State State::deserialize(
             parseHash(doc, p + "id"),
             parseHash(doc, p + "originMintRecordId"),
             doc.requireField(p + "ownerAddress"),
-            utils::Amount::fromRawUnits(parseI64Strict(doc.requireField(p + "amountRawUnits"), p + "amountRawUnits")),
+            utils::Amount::parseRawUnits(doc.requireField(p + "amountRawUnits")),
             coinLotStatusFromString(doc.requireField(p + "status")),
             parseU64Strict(doc.requireField(p + "createdAtBlock"), p + "createdAtBlock"),
             parseU64Strict(doc.requireField(p + "lockedUntilBlock"), p + "lockedUntilBlock"),
@@ -879,11 +890,12 @@ void State::replaceCoinLotsFromRegistry(
         throw std::invalid_argument("Cannot replace State CoinLots from invalid registry.");
     }
 
-    m_coinLots.clear();
-
+    std::vector<CoinLot> lots;
+    lots.reserve(registry.size());
     for (const auto& entry : registry.lots()) {
-        m_coinLots.push_back(entry.second);
+        lots.push_back(entry.second);
     }
+    m_coinLots.swap(lots);
 }
 
 } // namespace nodo::core

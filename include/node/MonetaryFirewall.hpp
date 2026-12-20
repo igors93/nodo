@@ -52,7 +52,11 @@ public:
   utils::Amount supplyBefore() const;
   utils::Amount minted() const;
   utils::Amount burned() const;
+  // Historical treasuryDelta is a fee credit only, never a signed outflow.
   utils::Amount treasuryDelta() const;
+  utils::AmountDelta netSupplyChange() const {
+    return utils::AmountDelta::between(m_minted, m_burned);
+  }
   utils::Amount supplyAfter() const;
 
   bool isValid() const;

@@ -8,6 +8,40 @@ selects `MonetaryPolicy::localnetDefault`. Epoch settlement uses
 `testnet-candidate` does not install a separate production monetary
 schedule.
 
+## Monetary values and historical data
+
+One NODO equals 100,000,000 raw units. The development ledger stores an
+[Amount](../../include/utils/Amount.hpp) as an unsigned 64-bit value in
+the inclusive range 0 to 9,223,372,036,854,775,807. The upper bound preserves
+the range of the original nonnegative signed fields. The high bit is
+reserved. A historical negative value always fails decoding.
+
+| Operation | Rule |
+| --- | --- |
+| Construct or convert | Check the sign and original width before narrowing. Whole NODO must fit after scaling. |
+| Add or subtract | Check the available headroom or balance first. Reject overflow and overdraw. |
+| Multiply and divide | Use the full unsigned 128-bit product of 64-bit operands. Reject zero divisors and out-of-range quotients. |
+| Record a change | Use `AmountDelta::between(after, before)`. A negative change can debit a balance only through checked subtraction. |
+| Decode text | Accept decimal digits without signs, whitespace, a fractional part or redundant leading zeros. Only `0` encodes zero. |
+| Decode binary | Read eight big-endian bytes and check the monetary range before building an amount. |
+
+The previous eight-byte representation of every valid amount is identical
+to its new encoding. This preserves transaction and receipt commitments,
+historical staking events and account roots. No storage migration is needed.
+The separate [V1 verifier](../protocol/v1-verification.md) retains its
+versioned unsigned wire rules. Its values are never narrowed through the
+development amount codec.
+
+A block checks gross issuance against the parent supply before subtracting
+burns. A burn cannot mask an overflowing issuance. Across a whole epoch,
+earlier burns may free capacity for later issuance. The report therefore
+reconciles the signed change in supply with issuance less burns after
+validating each block in order.
+
+[Monetary regression tests](../getting-started/testing.md#monetary-arithmetic-checks)
+cover individual balances, transfers, lots, fee rounding, aggregate limits,
+historical encodings and restart.
+
 ## Fees
 
 [FeeEconomics](../../src/node/FeeEconomics.cpp) computes the split on

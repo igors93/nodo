@@ -101,7 +101,7 @@ void testSupplyAuditIncludesSlash() {
 
     const auto audit =
         nodo::economics::SupplyAudit::audit(
-            nodo::utils::Amount::fromRawUnits(1100),
+            nodo::utils::Amount::fromRawUnits(1000),
             {state},
             nodo::utils::Amount::fromRawUnits(0),
             nodo::utils::Amount::fromRawUnits(0),
@@ -110,6 +110,7 @@ void testSupplyAuditIncludesSlash() {
         );
 
     assert(audit.isValid());
+    assert(audit.totalBonded().rawUnits() == 900);
     assert(audit.totalSlashed() == nodo::utils::Amount::fromRawUnits(100));
 }
 

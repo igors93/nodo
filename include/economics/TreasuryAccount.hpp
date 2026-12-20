@@ -77,7 +77,7 @@ public:
     const std::string& rejectionReason() const;
 
     // Returns a new account with balance increased by amount.
-    // Rejects if amount is negative or the result would overflow int64.
+    // Rejects zero credit and balance overflow.
     TreasuryAccount credit(utils::Amount amount) const;
 
     // Returns a debit result. Does not mutate this account.

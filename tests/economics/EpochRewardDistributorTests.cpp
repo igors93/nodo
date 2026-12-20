@@ -239,6 +239,19 @@ void testDistributorRejectsInvalidInputs() {
   requireCondition(rejected, "Zero target work should be rejected.");
 }
 
+void testSingleUnitSharedByTwoValidators() {
+  const EpochEmissionPolicy policy("single", 400, 365, Amount(1));
+  const auto distributed = EpochRewardDistributor::distribute(
+      1, 10, 20, Amount{}, Amount{}, 2, policy,
+      {work("validator-b", 1, 1, "b"), work("validator-a", 1, 1, "a")},
+      {score("validator-b", 1, 50, 100), score("validator-a", 1, 50, 100)},
+      nodo::test::testHash("accepted-block-hash"), kTimestamp);
+  requireCondition(distributed.isValid() && distributed.validatorRewards().size() == 1 &&
+                       distributed.validatorRewards().front().validatorAddress() == "validator-a" &&
+                       distributed.distributedSecurityEmission() == Amount(1),
+                   "The single raw unit must be paid once in canonical order.");
+}
+
 void testDistributorCalculatesProportionalRewardsForParticipation() {
   const EpochEmissionPolicy policy =
       EpochEmissionPolicy::developmentDefaultPolicy();
@@ -282,6 +295,7 @@ int main() {
     testDistributorRejectsDuplicateAcceptedEvidence();
     testDistributorDoesNotRewardValidatorsWithoutScore();
     testDistributorRejectsInvalidInputs();
+    testSingleUnitSharedByTwoValidators();
     testDistributorCalculatesProportionalRewardsForParticipation();
 
     std::cout << "Nodo epoch reward distributor tests passed.\n";

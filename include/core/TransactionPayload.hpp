@@ -3,6 +3,7 @@
 
 #include "crypto/Hash256.hpp"
 #include "crypto/PublicKey.hpp"
+#include "utils/Amount.hpp"
 
 #include <cstdint>
 #include <string>
@@ -117,7 +118,7 @@ public:
 
   static GovernanceProposalPayload treasurySpend(
       std::string recipient,
-      std::int64_t amountRaw, std::uint64_t votingStartDelayBlocks = 1,
+      std::uint64_t amountRaw, std::uint64_t votingStartDelayBlocks = 1,
       std::uint64_t votingPeriodBlocks = 3, std::uint64_t quorumNumerator = 1,
       std::uint64_t quorumDenominator = 2, std::uint64_t approvalNumerator = 2,
       std::uint64_t approvalDenominator = 3);
@@ -139,7 +140,7 @@ public:
   std::string parameterValue() const;
   std::uint64_t parameterEffectiveHeight() const;
   const std::string &treasuryRecipient() const;
-  std::int64_t treasuryAmountRaw() const;
+  std::uint64_t treasuryAmountRaw() const;
 
   bool isValid() const;
   // Transaction data bytes. decode() throws for anything but the canonical
@@ -167,7 +168,7 @@ private:
   std::uint64_t m_value = 0;
   std::uint64_t m_parameterEffectiveHeight;
   std::string m_treasuryRecipient;
-  std::int64_t m_treasuryAmountRaw;
+  utils::Amount m_treasuryAmount;
 };
 
 enum class GovernanceVoteChoice { YES, NO, ABSTAIN };

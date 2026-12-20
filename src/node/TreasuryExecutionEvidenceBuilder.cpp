@@ -15,10 +15,8 @@ economics::TreasuryPolicy
 treasuryPolicyFrom(const config::NetworkParameters &networkParameters) {
   return economics::TreasuryPolicy(
       "nodo-treasury-policy-v1",
-      utils::Amount::fromRawUnits(static_cast<std::int64_t>(
-          networkParameters.treasuryMaxSpendPerEpochRawUnits())),
-      utils::Amount::fromRawUnits(static_cast<std::int64_t>(
-          networkParameters.treasuryMaxSpendPerProposalRawUnits())),
+      utils::Amount::fromRawUnits(networkParameters.treasuryMaxSpendPerEpochRawUnits()),
+      utils::Amount::fromRawUnits(networkParameters.treasuryMaxSpendPerProposalRawUnits()),
       networkParameters.treasuryTimelockBlocks(), true, false);
 }
 

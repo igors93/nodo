@@ -106,9 +106,6 @@ std::string GovernanceVoteRecord::rejectionReason() const {
     if (m_policyVersion.empty()) {
         return "GovernanceVoteRecord rejected: policyVersion is empty.";
     }
-    if (m_votingPower.isNegative()) {
-        return "GovernanceVoteRecord rejected: votingPower is negative.";
-    }
     return "";
 }
 
@@ -152,7 +149,7 @@ std::string GovernanceVoteRecord::encode() const {
   writer.writeHash(m_governanceProposalId);
   writer.writeString(m_voterId);
   writer.writeUInt8(static_cast<std::uint8_t>(m_voteChoice));
-  writer.writeInt64(m_votingPower.rawUnits());
+  writer.writeAmount(m_votingPower);
   writer.writeUInt64(m_castAtBlock);
   writer.writeString(m_votingPowerSource);
   writer.writeHash(m_voteProof);

@@ -1,6 +1,7 @@
 #include "economics/ProtectionEconomicsState.hpp"
 #include "economics/GenesisRewardRecord.hpp"
 
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -25,6 +26,10 @@ void ProtectionEconomicsState::applyAcceptedWork(
     throw std::invalid_argument("Accepted work weight must be positive.");
   }
 
+  // The aggregate bounds every individual non-negative validator total.
+  if (workWeight > std::numeric_limits<std::uint64_t>::max() - m_totalAcceptedWorkWeight) {
+    throw std::overflow_error("Total accepted work weight overflow.");
+  }
   m_acceptedWorkByValidator[validatorAddress] += workWeight;
   m_totalAcceptedWorkWeight += workWeight;
   ++m_workRecordCount;
@@ -46,21 +51,15 @@ void ProtectionEconomicsState::applyValidatorScore(
 
 void ProtectionEconomicsState::applyProtectionEpochTotals(
     utils::Amount securityEmission, utils::Amount rewardPool) {
-  if (securityEmission.isNegative()) {
-    throw std::invalid_argument("Security emission cannot be negative.");
-  }
-
-  if (rewardPool.isNegative()) {
-    throw std::invalid_argument("Reward pool cannot be negative.");
-  }
-
   if (rewardPool < securityEmission) {
     throw std::invalid_argument(
         "Reward pool cannot be lower than security emission.");
   }
 
-  m_totalSecurityEmission = m_totalSecurityEmission + securityEmission;
-  m_totalRewardPool = m_totalRewardPool + rewardPool;
+  const auto nextEmission = m_totalSecurityEmission + securityEmission;
+  const auto nextPool = m_totalRewardPool + rewardPool;
+  m_totalSecurityEmission = nextEmission;
+  m_totalRewardPool = nextPool;
   ++m_protectionEpochCount;
 }
 
@@ -93,8 +92,9 @@ void ProtectionEconomicsState::applyGenesisReward(
     throw std::logic_error("Genesis reward produced an invalid CoinLot.");
   }
 
+  const auto nextRewards = m_totalGenesisRewards + amount;
   m_rewardCoinLots.push_back(rewardLot);
-  m_totalGenesisRewards = m_totalGenesisRewards + amount;
+  m_totalGenesisRewards = nextRewards;
   ++m_genesisRewardCount;
 }
 
@@ -176,18 +176,6 @@ ProtectionEconomicsState::rewardCoinLots() const {
 }
 
 bool ProtectionEconomicsState::isValid() const {
-  if (m_totalSecurityEmission.isNegative()) {
-    return false;
-  }
-
-  if (m_totalRewardPool.isNegative()) {
-    return false;
-  }
-
-  if (m_totalGenesisRewards.isNegative()) {
-    return false;
-  }
-
   for (const auto &scoreEntry : m_latestScoreByValidator) {
     if (scoreEntry.first.empty()) {
       return false;

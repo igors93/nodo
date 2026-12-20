@@ -179,7 +179,7 @@ std::string FastSyncSnapshot::encode() const {
   writer.writeUInt32(static_cast<std::uint32_t>(m_accounts.size()));
   for (const core::AccountState &account : m_accounts) {
     serialization::writeAccount(writer, account.address());
-    writer.writeInt64(account.balance().rawUnits());
+    writer.writeAmount(account.balance());
     writer.writeUInt64(account.nonce());
   }
   writer.writeUInt32(static_cast<std::uint32_t>(m_protocolDomains.size()));
@@ -210,13 +210,13 @@ FastSyncSnapshot FastSyncSnapshot::decode(std::string_view bytes) {
   accounts.reserve(accountCount);
   for (std::uint32_t index = 0; index < accountCount; ++index) {
     std::string address = serialization::readAccount(reader);
-    const std::int64_t balance = reader.readInt64();
+    const auto balance = reader.readAmount();
     const std::uint64_t nonce = reader.readUInt64();
     if (index > 0 && !(accounts.back().address() < address)) {
       throw std::invalid_argument("Snapshot accounts are not ordered.");
     }
     accounts.emplace_back(std::move(address),
-                          utils::Amount::fromRawUnits(balance), nonce);
+                          balance, nonce);
   }
 
   const std::uint32_t domainCount = reader.readCount(kMinDomainBytes);

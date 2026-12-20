@@ -1143,7 +1143,7 @@ bool RuntimeBlockPipelineResult::finalized() const {
          m_finalizedRecord.isStructurallyValid() && m_supplyDelta.isValid() &&
          m_supplyDelta.blockHeight() == m_block->index() &&
          m_supplyDelta.blockHash() == m_block->hash() &&
-         !m_postStateRoot.isZero() && !m_totalFee.isNegative() &&
+         !m_postStateRoot.isZero() &&
          feeEconomicsPlanIsValid(m_totalFee, m_feeEconomicBalance,
                                  m_feeBurnRecord, m_treasuryFeeRecord) &&
          rewardDistributionsMatchValidatorReward(

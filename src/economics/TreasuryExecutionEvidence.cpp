@@ -251,7 +251,7 @@ std::string TreasuryExecutionEvidence::encode() const {
   writer.writeString(m_policy.encode());
   writer.writeString(m_treasuryAccountBefore.encode());
   writer.writeUInt64(m_currentBlockHeight);
-  writer.writeInt64(m_epochSpentSoFar.rawUnits());
+  writer.writeAmount(m_epochSpentSoFar);
   writer.writeString(m_spendRecord.encode());
   writer.writeInt64(m_createdAt);
   writer.writeBool(m_hasGovernanceContext);

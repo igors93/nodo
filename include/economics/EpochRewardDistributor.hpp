@@ -140,12 +140,6 @@ private:
         const std::string& context
     );
 
-    static std::int64_t multiplyDivideRawUnits(
-        std::int64_t rawUnits,
-        std::uint64_t numerator,
-        std::uint64_t denominator
-    );
-
     // H("WORK-SUMMARY", epoch || validator || weights || policy version).
     static crypto::Hash256 buildWorkSummaryHash(
         std::uint64_t epochId,

@@ -36,6 +36,51 @@ nodo::economics::BurnRecord makeBurn(
     );
 }
 
+void testExtremeSupplyAndWireBounds() {
+    using namespace nodo::economics;
+    using nodo::utils::Amount;
+    const auto hash = nodo::test::testHash("limit");
+    const Amount maximum(Amount::MAX_RAW_UNITS);
+    const auto maxMint = makeMint("max", INT64_MAX, 1, 5, "limit");
+    const auto maxBurn = makeBurn("max", INT64_MAX, 5, 1);
+    const auto mint = makeMint("one", 1, 1, 5, "limit");
+    const auto burn = makeBurn("one", 1, 5, 1);
+    const auto issued = SupplyDeltaBuilder::build(5, hash, 1, {}, {maxMint}, {});
+    const auto destroyed = SupplyDeltaBuilder::build(5, hash, 1, maximum, {}, {maxBurn});
+    assert(SupplyDelta::decode(issued.encode()).supplyAfter() == maximum);
+    assert(SupplyDelta::decode(destroyed.encode()).supplyAfter().isZero());
+
+    const auto overflow = [&](Amount before, const std::vector<MintRecord>& mints,
+                              const std::vector<BurnRecord>& burns) {
+        bool threw = false;
+        try {
+            (void)SupplyDeltaBuilder::build(5, hash, 1, before, mints, burns);
+        } catch (const std::overflow_error&) {
+            threw = true;
+        }
+        assert(threw);
+    };
+    overflow(maximum, {mint}, {burn});
+    overflow({}, {mint, maxMint}, {});
+    overflow(maximum, {}, {maxBurn, burn});
+    assert(!SupplyDeltaBuilder::build(5, hash, 1, {}, {mint, mint}, {}).isValid());
+    assert(!SupplyDeltaBuilder::build(5, hash, 1, maximum, {}, {burn, burn}).isValid());
+
+    // The legacy encoding starts with the block height, hash and epoch,
+    // followed by four big-endian signed fields. Reject the sign bit in each.
+    for (std::size_t i = 0; i < 4; ++i) {
+        auto bytes = issued.encode();
+        bytes.at(8 + 32 + 8 + i * 8) = static_cast<char>(0x80);
+        bool rejected = false;
+        try {
+            (void)SupplyDelta::decode(bytes);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        assert(rejected);
+    }
+}
+
 void testBuilderComputesMintedAmount() {
     const auto delta = nodo::economics::SupplyDeltaBuilder::build(
         10, nodo::test::testHash("build-hash-A"), 1,
@@ -151,6 +196,7 @@ void testBuilderDeltaIsInvalidWhenRecordsMismatchBlock() {
 } // namespace
 
 int main() {
+    testExtremeSupplyAndWireBounds();
     testBuilderComputesMintedAmount();
     testBuilderComputesBurnedAmount();
     testBuilderComputesSupplyAfter();

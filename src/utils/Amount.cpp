@@ -1,97 +1,48 @@
 #include "utils/Amount.hpp"
 
-#include <iomanip>
-#include <sstream>
-#include <stdexcept>
+#include <charconv>
 
 namespace nodo::utils {
 
-Amount::Amount() : m_rawUnits(0) {}
-
-Amount::Amount(std::int64_t rawUnits) : m_rawUnits(rawUnits) {
-  if (rawUnits < 0) {
-    throw std::invalid_argument(
-        "Amount cannot be created from negative raw units.");
-  }
+Amount Amount::parseRawUnits(std::string_view text) {
+  if (text.empty() || (text.size() > 1 && text.front() == '0'))
+    throw std::invalid_argument("Noncanonical monetary value.");
+  std::uint64_t value = 0;
+  const auto end = text.data() + text.size();
+  const auto [next, error] = std::from_chars(text.data(), end, value);
+  if (error != std::errc{} || next != end || value > MAX_RAW_UNITS)
+    throw std::invalid_argument("Invalid monetary value.");
+  return Amount(value);
 }
-
-Amount Amount::fromNodo(std::int64_t wholeNodo) {
-  if (wholeNodo < 0) {
-    throw std::invalid_argument(
-        "Amount cannot be created from negative NODO value.");
-  }
-
-  if (wholeNodo > INT64_MAX / UNITS_PER_NODO) {
-    throw std::overflow_error("Amount::fromNodo: value would overflow int64.");
-  }
-
-  return Amount(wholeNodo * UNITS_PER_NODO);
-}
-
-Amount Amount::fromRawUnits(std::int64_t rawUnits) {
-  if (rawUnits < 0) {
-    throw std::invalid_argument("Amount cannot be negative.");
-  }
-
-  return Amount(rawUnits);
-}
-
-std::int64_t Amount::rawUnits() const { return m_rawUnits; }
-
-bool Amount::isNegative() const { return m_rawUnits < 0; }
-
-bool Amount::isZero() const { return m_rawUnits == 0; }
-
-bool Amount::isPositive() const { return m_rawUnits > 0; }
 
 std::string Amount::toString() const {
-  const std::int64_t whole = m_rawUnits / UNITS_PER_NODO;
-  const std::int64_t fraction = m_rawUnits % UNITS_PER_NODO;
-
-  std::ostringstream oss;
-  oss << whole << "." << std::setw(8) << std::setfill('0') << fraction
-      << " NODO";
-
-  return oss.str();
+  const auto fraction = std::to_string(m_rawUnits % UNITS_PER_NODO);
+  return std::to_string(m_rawUnits / UNITS_PER_NODO) + "." +
+         std::string(8 - fraction.size(), '0') + fraction + " NODO";
 }
 
-Amount Amount::operator+(const Amount &other) const {
-  if (other.m_rawUnits > 0 && m_rawUnits > INT64_MAX - other.m_rawUnits) {
-    throw std::overflow_error("Amount addition overflow.");
-  }
-
+std::optional<Amount> Amount::tryAdd(Amount other) const noexcept {
+  if (other.m_rawUnits > MAX_RAW_UNITS - m_rawUnits) return std::nullopt;
   return Amount(m_rawUnits + other.m_rawUnits);
 }
 
-Amount Amount::operator-(const Amount &other) const {
-  if (other.m_rawUnits > m_rawUnits) {
-    throw std::underflow_error(
-        "Amount subtraction would create negative value.");
-  }
-
+std::optional<Amount> Amount::trySubtract(Amount other) const noexcept {
+  if (other > *this) return std::nullopt;
   return Amount(m_rawUnits - other.m_rawUnits);
 }
 
-bool Amount::operator==(const Amount &other) const {
-  return m_rawUnits == other.m_rawUnits;
+Amount Amount::operator+(Amount other) const {
+  if (const auto sum = tryAdd(other)) return *sum;
+  throw std::overflow_error("Amount addition overflow.");
 }
 
-bool Amount::operator!=(const Amount &other) const { return !(*this == other); }
-
-bool Amount::operator<(const Amount &other) const {
-  return m_rawUnits < other.m_rawUnits;
+Amount Amount::operator-(Amount other) const {
+  if (const auto difference = trySubtract(other)) return *difference;
+  throw std::underflow_error("Amount subtraction would create a negative value.");
 }
 
-bool Amount::operator>(const Amount &other) const {
-  return m_rawUnits > other.m_rawUnits;
-}
-
-bool Amount::operator<=(const Amount &other) const {
-  return m_rawUnits <= other.m_rawUnits;
-}
-
-bool Amount::operator>=(const Amount &other) const {
-  return m_rawUnits >= other.m_rawUnits;
+Amount AmountDelta::applyTo(Amount balance) const {
+  return m_change < 0 ? balance - Amount(-m_change) : balance + Amount(m_change);
 }
 
 } // namespace nodo::utils

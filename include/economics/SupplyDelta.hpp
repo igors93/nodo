@@ -28,10 +28,8 @@ namespace nodo::economics {
  * be rejected. A node that accepts a malformed delta allows untracked supply
  * creation or destruction, which is a critical monetary invariant violation.
  *
- * Overflow/underflow handling:
- * All arithmetic uses int64_t. A sum that would exceed INT64_MAX is treated
- * as a supply overflow. A supplyAfter that goes negative is an underflow.
- * Both are rejected.
+ * Balances and both record totals must fit Amount. Each block checks
+ * issuance before subtraction, including when burns would offset an overflow.
  */
 class SupplyDelta {
 public:

@@ -82,14 +82,6 @@ bool ProtectionEpoch::isValid() const {
     return false;
   }
 
-  if (m_feesCollected.isNegative()) {
-    return false;
-  }
-
-  if (m_emissionCap.isNegative()) {
-    return false;
-  }
-
   if (m_workDemandBasisPoints > BASIS_POINTS_DENOMINATOR) {
     return false;
   }
@@ -109,7 +101,8 @@ bool ProtectionEpoch::isValid() const {
     return false;
   }
 
-  return true;
+  const auto emission = m_emissionCap.mulDiv(m_workDemandBasisPoints, BASIS_POINTS_DENOMINATOR);
+  return m_feesCollected.tryAdd(emission).has_value();
 }
 
 utils::Amount ProtectionEpoch::securityEmission() const {
@@ -117,9 +110,7 @@ utils::Amount ProtectionEpoch::securityEmission() const {
     throw std::logic_error("Invalid protection epoch.");
   }
 
-  return utils::Amount::fromRawUnits(
-      multiplyDivideRawUnits(m_emissionCap.rawUnits(), m_workDemandBasisPoints,
-                             BASIS_POINTS_DENOMINATOR));
+  return m_emissionCap.mulDiv(m_workDemandBasisPoints, BASIS_POINTS_DENOMINATOR);
 }
 
 utils::Amount ProtectionEpoch::rewardPool() const {
@@ -132,8 +123,8 @@ std::string ProtectionEpoch::encode() const {
   writer.writeUInt64(m_epochId);
   writer.writeUInt64(m_startBlock);
   writer.writeUInt64(m_endBlock);
-  writer.writeInt64(m_feesCollected.rawUnits());
-  writer.writeInt64(m_emissionCap.rawUnits());
+  writer.writeAmount(m_feesCollected);
+  writer.writeAmount(m_emissionCap);
   writer.writeUInt32(m_workDemandBasisPoints);
   writer.writeUInt64(m_targetWorkWeight);
   writer.writeUInt64(m_acceptedWorkWeight);
@@ -149,9 +140,9 @@ ProtectionEpoch ProtectionEpoch::decode(std::string_view bytes) {
   const std::uint64_t startBlock = reader.readUInt64();
   const std::uint64_t endBlock = reader.readUInt64();
   const utils::Amount feesCollected =
-      utils::Amount::fromRawUnits(reader.readInt64());
+      reader.readAmount();
   const utils::Amount emissionCap =
-      utils::Amount::fromRawUnits(reader.readInt64());
+      reader.readAmount();
   const std::uint32_t workDemandBasisPoints = reader.readUInt32();
   const std::uint64_t targetWorkWeight = reader.readUInt64();
   const std::uint64_t acceptedWorkWeight = reader.readUInt64();
@@ -169,42 +160,6 @@ crypto::Hash256 ProtectionEpoch::deterministicId() const {
   serialization::CanonicalWriter writer;
   writer.writeUInt64(m_epochId);
   return crypto::taggedHash("PROTECTION-EPOCH", writer.byteString());
-}
-
-std::int64_t ProtectionEpoch::multiplyDivideRawUnits(
-    std::int64_t rawUnits, std::uint64_t numerator, std::uint64_t denominator) {
-  if (rawUnits < 0) {
-    throw std::invalid_argument("Raw units cannot be negative.");
-  }
-
-  if (denominator == 0) {
-    throw std::invalid_argument("Denominator cannot be zero.");
-  }
-
-  const std::uint64_t raw = static_cast<std::uint64_t>(rawUnits);
-
-  const std::uint64_t quotient = raw / denominator;
-
-  const std::uint64_t remainder = raw % denominator;
-
-  if (numerator != 0 &&
-      quotient >
-          static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) /
-              numerator) {
-    throw std::overflow_error(
-        "Protection epoch emission calculation overflow.");
-  }
-
-  const std::uint64_t result =
-      quotient * numerator + (remainder * numerator) / denominator;
-
-  if (result >
-      static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-    throw std::overflow_error(
-        "Protection epoch emission calculation overflow.");
-  }
-
-  return static_cast<std::int64_t>(result);
 }
 
 } // namespace nodo::economics

@@ -43,14 +43,14 @@ economics::GovernanceVotingPolicy votingPolicyFor(
   const auto &tally = snapshot.tally;
   const std::uint64_t participating = tally.participatingWeight();
   const std::uint64_t yes = tally.yesWeight();
-  const std::uint64_t directional = yes + tally.noWeight();
-
-  const std::uint64_t quorumVotingPower =
-      tally.quorumMet() ? participating : participating + 1;
+  const auto directional = static_cast<unsigned __int128>(yes) + tally.noWeight();
+  const auto participation = utils::Amount::fromRawUnits(participating);
+  const auto quorumVotingPower =
+      tally.quorumMet() ? participation : participation + utils::Amount::fromRawUnits(1);
 
   std::uint32_t approvalBasisPoints = 0;
   if (directional > 0) {
-    const std::uint64_t achievedBasisPoints = (yes * 10000) / directional;
+    const auto achievedBasisPoints = static_cast<unsigned __int128>(yes) * 10000 / directional;
     approvalBasisPoints = static_cast<std::uint32_t>(
         tally.approvalThresholdMet() ? achievedBasisPoints
                                      : achievedBasisPoints + 1);
@@ -58,7 +58,7 @@ economics::GovernanceVotingPolicy votingPolicyFor(
 
   return economics::GovernanceVotingPolicy(
       policyVersion,
-      utils::Amount::fromRawUnits(static_cast<std::int64_t>(quorumVotingPower)),
+      quorumVotingPower,
       approvalBasisPoints, utils::Amount::fromRawUnits(0), true, false);
 }
 
@@ -157,7 +157,7 @@ GovernanceLifecycleRecordBuilder::buildDecided(
             ? economics::GovernanceVoteChoice::ABSTAIN
             : economics::GovernanceVoteChoice::NO;
     const utils::Amount power =
-        utils::Amount::fromRawUnits(static_cast<std::int64_t>(vote.weight));
+        utils::Amount::fromRawUnits(vote.weight);
 
     const crypto::Hash256 proof = economics::GovernanceVoteProof::build(
         snapshot.proposalId, vote.validatorAddress, choice, power,

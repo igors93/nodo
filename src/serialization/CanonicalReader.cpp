@@ -79,6 +79,13 @@ std::uint64_t CanonicalReader::readUInt64() {
     return value;
 }
 
+utils::Amount CanonicalReader::readAmount() {
+    const auto units = readUInt64();
+    if (units > utils::Amount::MAX_RAW_UNITS)
+        throw std::invalid_argument("Negative or out-of-range canonical amount.");
+    return utils::Amount::fromRawUnits(units);
+}
+
 std::int64_t CanonicalReader::readInt64() {
     // Preserve the exact two's-complement bit pattern. Converting a u64 value
     // above INT64_MAX with static_cast is implementation-defined.

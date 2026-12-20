@@ -75,14 +75,14 @@ std::uint64_t EpochRewardSettlement::settledAtBlock() const { return m_settledAt
 
 bool EpochRewardSettlement::isValid() const {
     if (m_settledAtBlock == 0 || !m_distribution.isValid() ||
-        !m_updatedAccounts.isValid() || m_totalMinted.isNegative()) {
+        !m_updatedAccounts.isValid()) {
         return false;
     }
-    const std::size_t rewardLedgerSize =
-        m_distribution.genesisRewardRecords().size() + 1U;
+    const auto minted = m_distribution.genesisRewardRecords();
+    const std::size_t rewardLedgerSize = minted.size() + 1U;
     if (m_canonicalRecords.size() < rewardLedgerSize ||
         m_totalMinted != m_distribution.distributedSecurityEmission() ||
-        checkedTotalMinted(m_distribution.genesisRewardRecords()) != m_totalMinted ||
+        checkedTotalMinted(minted) != m_totalMinted ||
         !economics::EpochRewardLedgerBuilder::recordsMatchDistribution(
             m_distribution,
             std::vector<core::LedgerRecord>(
@@ -94,11 +94,14 @@ bool EpochRewardSettlement::isValid() const {
         )) {
         return false;
     }
-    if (m_rewardDistributions.size() != m_distribution.genesisRewardRecords().size()) {
+    if (m_rewardDistributions.size() != minted.size()) {
         return false;
     }
-    for (const auto& reward : m_rewardDistributions) {
+    for (std::size_t i = 0; i < minted.size(); ++i) {
+        const auto& reward = m_rewardDistributions[i];
         if (!reward.isValid() || reward.blockHeight() != m_settledAtBlock ||
+            reward.validatorAddress() != minted[i].validatorAddress() ||
+            reward.liquidReward() != minted[i].amount() || !reward.lockedReward().isZero() ||
             reward.reason() != RewardDistributionCalculator::EPOCH_PROTECTION_REWARD_REASON) {
             return false;
         }
@@ -138,7 +141,7 @@ core::AccountStateView EpochRewardSettlementService::applyDistributions(
 ) {
     core::AccountStateView updated = accounts;
     for (const auto& distribution : distributions) {
-        if (!distribution.isValid() || distribution.liquidReward().isNegative()) {
+        if (!distribution.isValid()) {
             throw std::invalid_argument("Invalid epoch reward distribution rejected.");
         }
         if (distribution.liquidReward().isZero()) continue;
@@ -176,8 +179,7 @@ EpochRewardSettlement EpochRewardSettlementService::buildFromFinalizedHistory(
     std::int64_t candidateTimestamp,
     utils::Amount supplyBefore
 ) {
-    if (!isSettlementHeight(candidateHeight) || candidateTimestamp <= 0 ||
-        supplyBefore.isNegative()) {
+    if (!isSettlementHeight(candidateHeight) || candidateTimestamp <= 0) {
         throw std::invalid_argument("Invalid finalized history reward context.");
     }
     const std::uint64_t epoch = settledEpochForHeight(candidateHeight);

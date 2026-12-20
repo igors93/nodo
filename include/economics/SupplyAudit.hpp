@@ -110,7 +110,7 @@ private:
  * Security principle:
  * Supply must satisfy the invariant:
  *   genesisSupply + rewardsMinted - feesBurned
- *     = bonded + free + treasury + slashed
+ *     = remaining bonded + free + treasury + slashed
  *
  * Any deviation indicates a bug in the economic accounting layer and must be
  * treated as a protocol invariant violation.

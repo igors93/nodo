@@ -29,16 +29,6 @@ TreasuryPolicy::TreasuryPolicy(std::string policyVersion,
     m_rejectionReason = "TreasuryPolicy: policyVersion must not be empty.";
     return;
   }
-  if (m_maxSpendPerEpoch.isNegative()) {
-    m_rejectionReason =
-        "TreasuryPolicy: maxSpendPerEpoch must not be negative.";
-    return;
-  }
-  if (m_maxSpendPerProposal.isNegative()) {
-    m_rejectionReason =
-        "TreasuryPolicy: maxSpendPerProposal must not be negative.";
-    return;
-  }
   m_valid = true;
 }
 
@@ -66,8 +56,8 @@ const std::string &TreasuryPolicy::rejectionReason() const {
 std::string TreasuryPolicy::encode() const {
   serialization::CanonicalWriter writer;
   writer.writeString(m_policyVersion);
-  writer.writeInt64(m_maxSpendPerEpoch.rawUnits());
-  writer.writeInt64(m_maxSpendPerProposal.rawUnits());
+  writer.writeAmount(m_maxSpendPerEpoch);
+  writer.writeAmount(m_maxSpendPerProposal);
   writer.writeUInt64(m_timelockBlocks);
   writer.writeBool(m_requireApproval);
   writer.writeBool(m_allowSpendingWhenLocked);

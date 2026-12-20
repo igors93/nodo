@@ -44,7 +44,7 @@ EpochTreasuryReport EpochTreasuryReport::fromSpendRecords(
     r.m_spendRecordCount = spendRecords.size();
     r.m_rejectionReason = "";
 
-    std::int64_t runningTotal = 0;
+    utils::Amount runningTotal;
     for (std::size_t i = 0; i < spendRecords.size(); ++i) {
         const auto& rec = spendRecords[i];
         if (!rec.isValid()) {
@@ -53,17 +53,17 @@ EpochTreasuryReport EpochTreasuryReport::fromSpendRecords(
                 std::to_string(i) + " is invalid: " + rec.rejectionReason();
             return r;
         }
-        if (rec.amount().rawUnits() >
-            std::numeric_limits<std::int64_t>::max() - runningTotal) {
+        const auto next = runningTotal.tryAdd(rec.amount());
+        if (!next) {
             r.m_rejectionReason =
-                "EpochTreasuryReport: treasury spend total would overflow int64 "
+                "EpochTreasuryReport: treasury spend total would overflow "
                 "at record index " + std::to_string(i);
             return r;
         }
-        runningTotal += rec.amount().rawUnits();
+        runningTotal = *next;
     }
 
-    r.m_treasurySpendTotal = utils::Amount::fromRawUnits(runningTotal);
+    r.m_treasurySpendTotal = runningTotal;
     r.m_spendRecords = spendRecords;
     r.m_spendRecordsDigest = computeSpendRecordsDigest(spendRecords);
     r.m_hasSpendRecords = true;

@@ -37,11 +37,13 @@ std::string PersistedTipState::encode() const {
       [](const core::AccountState &left, const core::AccountState &right) {
         return left.address() < right.address();
       });
+  utils::Amount total;
   for (std::size_t i = 0; i < orderedAccounts.size(); ++i) {
     if (!orderedAccounts[i].isValid()) {
       throw std::invalid_argument(
           "PersistedTipState contains an invalid account.");
     }
+    total = total + orderedAccounts[i].balance();
     if (i > 0 && orderedAccounts[i - 1].address() ==
                      orderedAccounts[i].address()) {
       throw std::invalid_argument(
@@ -60,7 +62,7 @@ std::string PersistedTipState::encode() const {
   writer.writeUInt32(static_cast<std::uint32_t>(orderedAccounts.size()));
   for (const core::AccountState &account : orderedAccounts) {
     serialization::writeAccount(writer, account.address());
-    writer.writeInt64(account.balance().rawUnits());
+    writer.writeAmount(account.balance());
     writer.writeUInt64(account.nonce());
   }
 
@@ -103,16 +105,20 @@ PersistedTipState PersistedTipState::decode(std::string_view bytes) {
 
   const std::uint32_t accountCount = reader.readCount(kMinAccountBytes);
   state.accounts.reserve(accountCount);
+  utils::Amount total;
   for (std::uint32_t i = 0; i < accountCount; ++i) {
     std::string address = serialization::readAccount(reader);
-    const std::int64_t balance = reader.readInt64();
+    const auto balance = reader.readAmount();
+    const auto next = total.tryAdd(balance);
+    if (!next) throw std::invalid_argument("Persisted account balances exceed the ledger limit.");
+    total = *next;
     const std::uint64_t nonce = reader.readUInt64();
     if (i > 0 && !(state.accounts.back().address() < address)) {
       throw std::invalid_argument(
           "PersistedTipState accounts are not strictly ordered.");
     }
     core::AccountState account(std::move(address),
-                               utils::Amount::fromRawUnits(balance), nonce);
+                               balance, nonce);
     if (!account.isValid()) {
       throw std::invalid_argument(
           "PersistedTipState contains an invalid account.");

@@ -37,8 +37,8 @@ public:
   std::string governanceTarget;
   std::string governanceValue;
   std::string governanceVoteChoice;
-  std::int64_t amountRaw;
-  std::int64_t feeRaw;
+  std::uint64_t amountRaw;
+  std::uint64_t feeRaw;
   std::uint64_t nonce;
   std::int64_t timestamp;
   std::uint64_t governanceEffectiveHeight;

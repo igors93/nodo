@@ -740,14 +740,21 @@ GovernanceExecutor::executeQueuedTreasuryProposal(
     return outcome;
   }
 
-  const core::AccountState recipient =
-      accounts.accountOrDefault(proposal.payload.treasuryRecipient());
-  if (!accounts.putAccount(core::AccountState(
-          ProtectionTreasury::TREASURY_ADDRESS,
-          treasuryAccount.balance() - amount, treasuryAccount.nonce())) ||
-      !accounts.putAccount(core::AccountState(
-          proposal.payload.treasuryRecipient(), recipient.balance() + amount,
-          recipient.nonce()))) {
+  const auto &destination = proposal.payload.treasuryRecipient();
+  if (destination == ProtectionTreasury::TREASURY_ADDRESS) {
+    outcome.reason = "Treasury cannot be its own spend recipient.";
+    return outcome;
+  }
+  const auto recipient = accounts.accountOrDefault(destination);
+  const auto credited = recipient.balance().tryAdd(amount);
+  const auto debited = treasuryAccount.balance().trySubtract(amount);
+  // Stage both sides on the persistent account tree. Failed arithmetic or
+  // an invalid destination must leave the live balance and proposal unchanged.
+  auto updated = accounts;
+  if (!credited || !debited ||
+      !updated.putAccount(core::AccountState(
+          ProtectionTreasury::TREASURY_ADDRESS, *debited, treasuryAccount.nonce())) ||
+      !updated.putAccount(core::AccountState(destination, *credited, recipient.nonce()))) {
     outcome.reason = "Treasury spend account write failed.";
     return outcome;
   }
@@ -758,6 +765,7 @@ GovernanceExecutor::executeQueuedTreasuryProposal(
   proposal.treasuryBalanceBeforeExecution = treasuryAccount.balance();
   proposal.outcome = GovernanceOutcome::TREASURY_EXECUTED;
   storeProposal(proposalId, std::move(proposal));
+  accounts = std::move(updated);
 
   outcome.applied = true;
   outcome.spendRecord = spendResult.spendRecord();
@@ -890,7 +898,7 @@ GovernanceExecutor GovernanceExecutor::restoreProfile(
         (record.outcome == Code::TREASURY_EXECUTED
              ? record.executedAtHeight < record.treasuryExecutableAtHeight ||
                    record.treasuryBalanceBeforeExecution.rawUnits() < payload.treasuryAmountRaw()
-             : record.treasuryBalanceBeforeExecution.rawUnits() != 0)) {
+             : !record.treasuryBalanceBeforeExecution.isZero())) {
       throw std::invalid_argument("Inconsistent governance proposal fields.");
     }
 
@@ -1157,7 +1165,7 @@ void writeProposalRecord(serialization::CanonicalWriter &writer,
     writer.writeUInt8(static_cast<std::uint8_t>(record.outcome));
   }
   writer.writeUInt64(record.treasuryExecutableAtHeight);
-  writer.writeInt64(record.treasuryBalanceBeforeExecution.rawUnits());
+  writer.writeAmount(record.treasuryBalanceBeforeExecution);
   writer.writeUInt32(static_cast<std::uint32_t>(record.votes.size()));
   for (const auto &[validator, vote] : record.votes) {
     serialization::writeAccount(writer, validator);
@@ -1240,7 +1248,7 @@ readProposalRecord(serialization::CanonicalReader &reader, bool historical) {
   }
   record.treasuryExecutableAtHeight = reader.readUInt64();
   record.treasuryBalanceBeforeExecution =
-      utils::Amount::fromRawUnits(reader.readInt64());
+      reader.readAmount();
   if (record.outcome != outcomeFor(record) ||
       (historical && legacy != historicalOutcome(record.proposalId, record))) {
     throw std::invalid_argument("Governance outcome disagrees with action and status.");

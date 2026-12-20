@@ -91,7 +91,7 @@ const core::Transaction &MempoolEntry::transaction() const {
 
 std::int64_t MempoolEntry::acceptedAt() const { return m_acceptedAt; }
 
-std::int64_t MempoolEntry::priorityFeeRaw() const {
+std::uint64_t MempoolEntry::priorityFeeRaw() const {
   return m_transaction.fee().rawUnits();
 }
 
@@ -258,19 +258,25 @@ Mempool::Mempool(MempoolConfig config)
     : m_config(config), m_entriesById(), m_transactionIdBySenderNonce(),
       m_currentMempoolSizeBytes(0) {}
 
-std::int64_t Mempool::minimumReplacementFee(std::int64_t existingFeeRaw) {
-  if (existingFeeRaw < 0)
-    return std::numeric_limits<std::int64_t>::max();
-  const __int128 numerator =
-      static_cast<__int128>(existingFeeRaw) * REPLACEMENT_NUMERATOR;
-  const __int128 roundedUp =
+std::uint64_t Mempool::minimumReplacementFee(std::uint64_t existingFeeRaw) {
+  const auto fee = utils::Amount::fromRawUnits(existingFeeRaw);
+  if (fee.isZero()) return 1;
+  // Round the 10% bump upward. A threshold above the historical ceiling
+  // cannot be paid and must never be rounded down to that ceiling.
+  const auto numerator =
+      static_cast<unsigned __int128>(fee.rawUnits()) * REPLACEMENT_NUMERATOR;
+  const auto required =
       (numerator + REPLACEMENT_DENOMINATOR - 1) / REPLACEMENT_DENOMINATOR;
-  const __int128 strictlyHigher = static_cast<__int128>(existingFeeRaw) + 1;
-  const __int128 required = std::max(roundedUp, strictlyHigher);
-  return required >
-                 static_cast<__int128>(std::numeric_limits<std::int64_t>::max())
-             ? std::numeric_limits<std::int64_t>::max()
-             : static_cast<std::int64_t>(required);
+  return utils::Amount::fromRawUnits(required).rawUnits();
+}
+
+bool Mempool::meetsReplacementFee(utils::Amount current, utils::Amount incoming) {
+  try {
+    return incoming.rawUnits() >= minimumReplacementFee(current.rawUnits());
+  } catch (const std::overflow_error &) {
+    // No representable fee can replace this entry. Keep the original.
+    return false;
+  }
 }
 
 std::size_t Mempool::currentMempoolSizeBytes() const {
@@ -304,7 +310,7 @@ MempoolAdmissionResult Mempool::admitTransaction(
         "Transaction type is not user-submittable.");
   }
 
-  if (transaction.fee().rawUnits() < m_config.minimumFeeRaw()) {
+  if (transaction.fee().signedRawUnits() < m_config.minimumFeeRaw()) {
     return MempoolAdmissionResult::rejected(
         MempoolAdmissionStatus::FEE_TOO_LOW,
         "Transaction fee is below mempool minimum.");
@@ -363,13 +369,7 @@ MempoolAdmissionResult Mempool::admitTransaction(
           "mempool.");
     }
 
-    // Enforce 10% minimum bump: incoming fee must be >= existing * 110 / 100.
-    // Use __int128 to prevent signed overflow when existingFee is large.
-    const std::int64_t existingFee = existingEntry->second.priorityFeeRaw();
-    const std::int64_t minimumReplacementFee =
-        Mempool::minimumReplacementFee(existingFee);
-
-    if (transaction.fee().rawUnits() < minimumReplacementFee) {
+    if (!meetsReplacementFee(existingEntry->second.transaction().fee(), transaction.fee())) {
       return MempoolAdmissionResult::rejected(
           MempoolAdmissionStatus::CONFLICTING_NONCE,
           "Replacement transaction must pay at least 10% more than the "
@@ -394,7 +394,7 @@ MempoolAdmissionResult Mempool::admitTransaction(
 
   while (projectedSize + incomingSize > m_config.maxMempoolSizeBytes()) {
     std::optional<crypto::Hash256> lowestFeeTxId;
-    std::int64_t lowestFee = std::numeric_limits<std::int64_t>::max();
+    std::uint64_t lowestFee = utils::Amount::MAX_RAW_UNITS;
     std::int64_t oldestAcceptedAt = std::numeric_limits<std::int64_t>::max();
     std::size_t lowestFeeTxSize = 0;
 
@@ -404,7 +404,7 @@ MempoolAdmissionResult Mempool::admitTransaction(
         continue;
       }
 
-      const std::int64_t fee = entry.priorityFeeRaw();
+      const auto fee = entry.priorityFeeRaw();
       if (fee < lowestFee ||
           (fee == lowestFee && entry.acceptedAt() < oldestAcceptedAt)) {
         lowestFee = fee;
@@ -677,12 +677,12 @@ MempoolStats Mempool::stats() const {
     return result;
   }
 
-  std::int64_t highest = std::numeric_limits<std::int64_t>::min();
-  std::int64_t lowest = std::numeric_limits<std::int64_t>::max();
-  __int128 sum = 0;
+  std::uint64_t highest = 0;
+  std::uint64_t lowest = utils::Amount::MAX_RAW_UNITS;
+  unsigned __int128 sum = 0;
 
   for (const auto &[_, entry] : m_entriesById) {
-    const std::int64_t fee = entry.priorityFeeRaw();
+    const auto fee = entry.priorityFeeRaw();
 
     if (fee > highest) {
       highest = fee;
@@ -690,15 +690,14 @@ MempoolStats Mempool::stats() const {
     if (fee < lowest) {
       lowest = fee;
     }
-    sum += static_cast<__int128>(fee);
+    sum += fee;
 
     result.countPerSender[entry.transaction().fromAddress()]++;
   }
 
   result.highestFee = utils::Amount::fromRawUnits(highest);
   result.lowestFee = utils::Amount::fromRawUnits(lowest);
-  result.averageFee = utils::Amount::fromRawUnits(static_cast<std::int64_t>(
-      sum / static_cast<__int128>(m_entriesById.size())));
+  result.averageFee = utils::Amount::fromRawUnits(sum / m_entriesById.size());
 
   return result;
 }

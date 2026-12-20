@@ -148,7 +148,7 @@ std::string preparationActionForSeverity(std::uint16_t maxSeverityScore,
 utils::Amount preparedPenalty(utils::Amount lockedStake,
                               std::uint16_t maxSeverityScore,
                               std::uint64_t slashableEvidenceCount) {
-  if (lockedStake.isNegative() || lockedStake.isZero() ||
+  if (lockedStake.isZero() ||
       slashableEvidenceCount == 0 || maxSeverityScore < 850) {
     return utils::Amount();
   }
@@ -281,7 +281,7 @@ bool SlashingPreparationRecord::isValid() const {
   if (m_validatorAddress.empty() || m_blockHeight == 0 ||
       m_evidenceCount == 0 || m_slashableEvidenceCount > m_evidenceCount ||
       m_maxSeverityScore == 0 || m_maxSeverityScore > 1000 ||
-      m_preparedPenaltyAmount.isNegative() || m_enforcementAction.empty() ||
+      m_enforcementAction.empty() ||
       m_reason != SlashingEvidence::SLASHING_PREPARATION_REASON ||
       m_sourceEvidenceDigest.isZero()) {
     return false;
@@ -301,7 +301,7 @@ std::string SlashingPreparationRecord::encode() const {
   writer.writeUInt64(m_evidenceCount);
   writer.writeUInt64(m_slashableEvidenceCount);
   writer.writeUInt16(m_maxSeverityScore);
-  writer.writeInt64(m_preparedPenaltyAmount.rawUnits());
+  writer.writeAmount(m_preparedPenaltyAmount);
   writer.writeString(m_enforcementAction);
   writer.writeString(m_reason);
   writer.writeHash(m_sourceEvidenceDigest);
@@ -370,7 +370,6 @@ bool SlashingEvidenceSummary::isValid() const {
 
   if (m_status != "ACTIVE" || m_blockHeight == 0 ||
       m_slashableEvidenceCount > m_evidenceCount || m_maxSeverityScore > 1000 ||
-      m_preparedPenaltyTotal.isNegative() ||
       m_reason != SlashingEvidence::SLASHING_SUMMARY_REASON) {
     return false;
   }
@@ -391,7 +390,7 @@ std::string SlashingEvidenceSummary::encode() const {
   writer.writeUInt64(m_evidenceCount);
   writer.writeUInt64(m_slashableEvidenceCount);
   writer.writeUInt16(m_maxSeverityScore);
-  writer.writeInt64(m_preparedPenaltyTotal.rawUnits());
+  writer.writeAmount(m_preparedPenaltyTotal);
   writer.writeString(m_reason);
   writer.writeHash(m_sourcePreparationDigest);
   return writer.byteString();

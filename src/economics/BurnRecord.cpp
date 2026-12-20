@@ -96,7 +96,7 @@ std::string BurnRecord::encode() const {
   writer.writeUInt64(m_blockHeight);
   writer.writeUInt64(m_epoch);
   serialization::writeAccount(writer, m_sourceAddress);
-  writer.writeInt64(m_amount.rawUnits());
+  writer.writeAmount(m_amount);
   writer.writeString(wireReason());
   writer.writeUInt8(static_cast<std::uint8_t>(m_burnType));
   return writer.byteString();
@@ -110,7 +110,7 @@ BurnRecord BurnRecord::decode(std::string_view bytes) {
   const std::uint64_t epoch = reader.readUInt64();
   std::string sourceAddress = serialization::readAccount(reader);
   const utils::Amount amount =
-      utils::Amount::fromRawUnits(reader.readInt64());
+      reader.readAmount();
   std::string reason = reader.readString();
   const BurnType burnType =
       serialization::readEnum(reader, BurnType::PENALTY_BURN);

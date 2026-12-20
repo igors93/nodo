@@ -18,37 +18,6 @@ utils::Amount minAmount(
     return left <= right ? left : right;
 }
 
-std::int64_t basisPointAmount(
-    std::int64_t rawUnits,
-    std::int64_t basisPoints
-) {
-    if (rawUnits <= 0 || basisPoints <= 0) {
-        return 0;
-    }
-
-    const std::int64_t whole =
-        rawUnits / 10000;
-
-    const std::int64_t remainder =
-        rawUnits % 10000;
-
-    if (whole > std::numeric_limits<std::int64_t>::max() / basisPoints) {
-        return std::numeric_limits<std::int64_t>::max();
-    }
-
-    const std::int64_t wholePart =
-        whole * basisPoints;
-
-    const std::int64_t remainderPart =
-        (remainder * basisPoints) / 10000;
-
-    if (wholePart > std::numeric_limits<std::int64_t>::max() - remainderPart) {
-        return std::numeric_limits<std::int64_t>::max();
-    }
-
-    return wholePart + remainderPart;
-}
-
 std::uint16_t scoreForValidator(
     const std::vector<SecurityScoreRecord>& securityScoreRecords,
     const std::string& validatorAddress
@@ -141,15 +110,11 @@ bool GenesisTreasurySnapshot::isValid() const {
     if (m_status != "ACTIVE" ||
         m_treasuryAddress != ProtectionTreasury::TREASURY_ADDRESS ||
         m_blockHeight == 0 ||
-        m_genesisTreasuryBalance.isNegative() ||
-        m_protectedReserve.isNegative() ||
-        m_protectionBudget.isNegative() ||
-        m_availableBalance.isNegative() ||
         m_reason != ProtectionTreasury::TREASURY_SNAPSHOT_REASON) {
         return false;
     }
 
-    return m_protectedReserve + m_protectionBudget == m_genesisTreasuryBalance &&
+    return m_protectedReserve.tryAdd(m_protectionBudget) == m_genesisTreasuryBalance &&
            m_availableBalance == m_genesisTreasuryBalance;
 }
 
@@ -158,10 +123,10 @@ std::string GenesisTreasurySnapshot::encode() const {
   writer.writeString(m_status);
   writer.writeString(m_treasuryAddress);
   writer.writeUInt64(m_blockHeight);
-  writer.writeInt64(m_genesisTreasuryBalance.rawUnits());
-  writer.writeInt64(m_protectedReserve.rawUnits());
-  writer.writeInt64(m_protectionBudget.rawUnits());
-  writer.writeInt64(m_availableBalance.rawUnits());
+  writer.writeAmount(m_genesisTreasuryBalance);
+  writer.writeAmount(m_protectedReserve);
+  writer.writeAmount(m_protectionBudget);
+  writer.writeAmount(m_availableBalance);
   writer.writeString(m_reason);
   return writer.byteString();
 }
@@ -254,9 +219,6 @@ bool ProtectionRewardBudget::isValid() const {
     if (m_status != "ACTIVE" ||
         m_blockHeight == 0 ||
         m_treasuryAddress != ProtectionTreasury::TREASURY_ADDRESS ||
-        m_availableBudget.isNegative() ||
-        m_plannedTotal.isNegative() ||
-        m_remainingBudget.isNegative() ||
         m_plannedTotal > m_availableBudget ||
         m_remainingBudget != m_availableBudget - m_plannedTotal ||
         m_reason != ProtectionTreasury::PROTECTION_BUDGET_REASON ||
@@ -276,9 +238,9 @@ std::string ProtectionRewardBudget::encode() const {
   writer.writeString(m_status);
   writer.writeUInt64(m_blockHeight);
   writer.writeString(m_treasuryAddress);
-  writer.writeInt64(m_availableBudget.rawUnits());
-  writer.writeInt64(m_plannedTotal.rawUnits());
-  writer.writeInt64(m_remainingBudget.rawUnits());
+  writer.writeAmount(m_availableBudget);
+  writer.writeAmount(m_plannedTotal);
+  writer.writeAmount(m_remainingBudget);
   writer.writeUInt64(m_beneficiaryCount);
   writer.writeString(m_reason);
   writer.writeHash(m_sourceTreasuryDigest);
@@ -339,7 +301,6 @@ const crypto::Hash256& ProtectionRewardGrant::sourceBudgetDigest() const {
 bool ProtectionRewardGrant::isValid() const {
     return !m_validatorAddress.empty() &&
            m_blockHeight > 0 &&
-           !m_plannedReward.isNegative() &&
            m_plannedReward.isPositive() &&
            m_securityScore >= SECURITY_SCORE_MIN &&
            m_securityScore <= SECURITY_SCORE_MAX &&
@@ -351,7 +312,7 @@ std::string ProtectionRewardGrant::encode() const {
   serialization::CanonicalWriter writer;
   writer.writeString(m_validatorAddress);
   writer.writeUInt64(m_blockHeight);
-  writer.writeInt64(m_plannedReward.rawUnits());
+  writer.writeAmount(m_plannedReward);
   writer.writeUInt16(m_securityScore);
   writer.writeString(m_reason);
   writer.writeHash(m_sourceBudgetDigest);
@@ -369,13 +330,7 @@ utils::Amount ProtectionTreasury::treasuryBalanceFromGenesis(
         throw std::invalid_argument("Cannot calculate genesis treasury balance from invalid genesis config.");
     }
 
-    const utils::Amount balance = genesisConfig.balanceAtGenesis(TREASURY_ADDRESS);
-
-    if (balance.isNegative()) {
-        throw std::invalid_argument("Genesis treasury balance cannot be negative.");
-    }
-
-    return balance;
+    return genesisConfig.balanceAtGenesis(TREASURY_ADDRESS);
 }
 
 GenesisTreasurySnapshot ProtectionTreasury::buildGenesisTreasurySnapshot(
@@ -398,20 +353,11 @@ GenesisTreasurySnapshot ProtectionTreasury::buildGenesisTreasurySnapshot(
         throw std::invalid_argument("Cannot build genesis treasury snapshot at genesis height.");
     }
 
-    if (treasuryDelta.isNegative()) {
-        throw std::invalid_argument("Cannot build genesis treasury snapshot with negative treasury delta.");
-    }
-
     const utils::Amount balance =
         treasuryBalanceFromGenesis(genesisConfig) + treasuryDelta;
 
-    const utils::Amount protectionBudget =
-        utils::Amount::fromRawUnits(
-            basisPointAmount(
-                balance.rawUnits(),
-                NODO_TREASURY_PROTECTION_BUDGET_BASIS_POINTS
-            )
-        );
+    const auto protectionBudget =
+        balance.mulDiv(NODO_TREASURY_PROTECTION_BUDGET_BASIS_POINTS, 10000);
 
     return GenesisTreasurySnapshot(
         "ACTIVE",
@@ -493,7 +439,10 @@ std::vector<ProtectionRewardGrant> ProtectionTreasury::buildProtectionRewardGran
             );
 
         weights.push_back(score);
-        totalWeight += static_cast<std::uint64_t>(score);
+        if (totalWeight > std::numeric_limits<std::uint64_t>::max() - score) {
+            throw std::overflow_error("Protection reward weight overflow.");
+        }
+        totalWeight += score;
     }
 
     if (totalWeight == 0) {
@@ -503,37 +452,22 @@ std::vector<ProtectionRewardGrant> ProtectionTreasury::buildProtectionRewardGran
     std::vector<ProtectionRewardGrant> grants;
     grants.reserve(rewardDistributions.size());
 
-    std::int64_t allocated = 0;
-    const std::int64_t plannedRaw =
-        budget.plannedTotal().rawUnits();
-
+    utils::Amount remaining = budget.plannedTotal();
     for (std::size_t index = 0; index < rewardDistributions.size(); ++index) {
-        std::int64_t grantRaw = 0;
-
-        if (index + 1 == rewardDistributions.size()) {
-            grantRaw = plannedRaw - allocated;
-        } else {
-            const std::int64_t weight =
-                static_cast<std::int64_t>(weights[index]);
-
-            const std::int64_t divisor =
-                static_cast<std::int64_t>(totalWeight);
-
-            grantRaw =
-                (plannedRaw / divisor) * weight +
-                ((plannedRaw % divisor) * weight) / divisor;
-        }
-
-        allocated += grantRaw;
-
-        if (grantRaw <= 0) {
+        // Preserve the historical rounding rule. The last beneficiary gets
+        // the exact residual after truncating each preceding share.
+        const auto grant = index + 1 == rewardDistributions.size()
+            ? remaining
+            : budget.plannedTotal().mulDiv(weights[index], totalWeight);
+        remaining = remaining - grant;
+        if (grant.isZero()) {
             continue;
         }
 
         grants.emplace_back(
             rewardDistributions[index].validatorAddress(),
             budget.blockHeight(),
-            utils::Amount::fromRawUnits(grantRaw),
+            grant,
             weights[index],
             PROTECTION_GRANT_REASON,
             budget.digest()

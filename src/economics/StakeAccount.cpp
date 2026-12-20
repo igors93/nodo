@@ -38,11 +38,11 @@ bool StakeAccount::tombstoned() const { return m_tombstoned; }
 
 bool StakeAccount::isEligible() const {
   return !m_jailed && !m_tombstoned &&
-         m_bondedAmount > utils::Amount::fromRawUnits(0);
+         m_bondedAmount > m_slashedAmount;
 }
 
 bool StakeAccount::canSlash(utils::Amount amount) const {
-  if (amount.isNegative() || amount.isZero()) {
+  if (amount.isZero()) {
     return false;
   }
   const utils::Amount remaining = m_bondedAmount - m_slashedAmount;
@@ -50,7 +50,7 @@ bool StakeAccount::canSlash(utils::Amount amount) const {
 }
 
 void StakeAccount::applySlash(utils::Amount amount) {
-  if (amount.isNegative() || amount.isZero()) {
+  if (amount.isZero()) {
     throw std::invalid_argument("Slash amount must be positive.");
   }
   const utils::Amount remaining = m_bondedAmount - m_slashedAmount;
@@ -80,8 +80,7 @@ void StakeAccount::unjail() {
 }
 
 bool StakeAccount::isValid() const {
-  return !m_validatorAddress.empty() && !m_bondedAmount.isNegative() &&
-         !m_slashedAmount.isNegative() && m_slashedAmount <= m_bondedAmount;
+  return !m_validatorAddress.empty() && m_slashedAmount <= m_bondedAmount;
 }
 
 std::string StakeAccount::serialize() const {

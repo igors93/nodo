@@ -72,7 +72,7 @@ requires another certificate format in a new protocol version.
 
 The current development registry uses one weight per stored stake raw unit,
 requires 0.01 NODO per eligible validator, rejects aggregate `u64` overflow,
-and rejects individual stake above the signed amount range. Registration,
+and rejects individual stake above the [development monetary limit](../economics/monetary-policy.md#monetary-values-and-historical-data). Registration,
 activation, unjailing, stake update and key rotation reject and roll back
 invalid updates. See the [version sources](../protocol/protocol-overview.md#which-version-runs)
 for current compatibility rules. Regression tests

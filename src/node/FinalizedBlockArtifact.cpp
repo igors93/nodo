@@ -328,7 +328,7 @@ FinalizedBlockArtifact::treasurySection() const {
  */
 bool FinalizedBlockArtifact::isValid() const {
   if (!m_block.has_value() || !m_block->isValid() || m_postStateRoot.isZero() ||
-      m_totalFee.isNegative() || !m_quorumCertificate.isStructurallyValid() ||
+      !m_quorumCertificate.isStructurallyValid() ||
       !m_finalizedRecord.isStructurallyValid()) {
     return false;
   }
@@ -619,7 +619,7 @@ crypto::Hash256 FinalizedBlockArtifact::artifactDigest() const {
       serialization::ObjectKind::FINALIZED_ARTIFACT_DIGEST);
   writer.writeString(m_block->encode());
   writer.writeHash(m_postStateRoot);
-  writer.writeInt64(m_totalFee.rawUnits());
+  writer.writeAmount(m_totalFee);
   writer.writeString(m_supplyDelta.encode());
   appendSection(writer, m_rewardDistributions);
   appendSection(writer, m_lockedStakePositions);

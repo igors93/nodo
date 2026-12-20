@@ -10,43 +10,17 @@ namespace nodo::economics {
 
 namespace {
 
-bool checkedAddRaw(
-    std::uint64_t& target,
-    std::int64_t raw,
-    std::string& reason
-) {
-    if (raw < 0) {
-        reason = "GovernanceTallyReport: negative voting power.";
-        return false;
-    }
-    const std::uint64_t add = static_cast<std::uint64_t>(raw);
-    if (target > std::numeric_limits<std::uint64_t>::max() - add) {
-        reason = "GovernanceTallyReport: voting power overflow.";
-        return false;
-    }
-    target += add;
-    return true;
-}
-
-bool checkedAddU64(
+bool checkedAddPower(
     std::uint64_t& target,
     std::uint64_t add,
     std::string& reason
 ) {
-    if (target > std::numeric_limits<std::uint64_t>::max() - add) {
+    if (add > utils::Amount::MAX_RAW_UNITS - target) {
         reason = "GovernanceTallyReport: voting power overflow.";
         return false;
     }
     target += add;
     return true;
-}
-
-utils::Amount amountFromU64(std::uint64_t raw) {
-    if (raw > static_cast<std::uint64_t>(
-                  std::numeric_limits<std::int64_t>::max())) {
-        throw std::overflow_error("GovernanceTallyReport: amount exceeds int64.");
-    }
-    return utils::Amount::fromRawUnits(static_cast<std::int64_t>(raw));
 }
 
 } // namespace
@@ -88,9 +62,9 @@ GovernanceTallyReport::GovernanceTallyReport(
       m_noVotingPower(utils::Amount::fromRawUnits(0)),
       m_abstainVotingPower(utils::Amount::fromRawUnits(0)),
       m_voteCount(0),
-      m_yesCount(static_cast<std::size_t>(yesCount)),
-      m_noCount(static_cast<std::size_t>(noCount)),
-      m_abstainCount(static_cast<std::size_t>(abstainCount)),
+      m_yesCount(0),
+      m_noCount(0),
+      m_abstainCount(0),
       m_quorumMet(quorumMet),
       m_approvalThresholdMet(approvalThresholdMet),
       m_approved(approved),
@@ -113,10 +87,10 @@ GovernanceTallyReport::GovernanceTallyReport(
     }
 
     try {
-        m_totalVotingPower = amountFromU64(totalVotingPower);
-        m_yesVotingPower = amountFromU64(yesVotingPower);
-        m_noVotingPower = amountFromU64(noVotingPower);
-        m_abstainVotingPower = amountFromU64(abstainVotingPower);
+        m_totalVotingPower = utils::Amount::fromRawUnits(totalVotingPower);
+        m_yesVotingPower = utils::Amount::fromRawUnits(yesVotingPower);
+        m_noVotingPower = utils::Amount::fromRawUnits(noVotingPower);
+        m_abstainVotingPower = utils::Amount::fromRawUnits(abstainVotingPower);
     } catch (const std::exception& error) {
         m_rejectionReason = error.what();
         return;
@@ -124,17 +98,17 @@ GovernanceTallyReport::GovernanceTallyReport(
 
     std::uint64_t rebuiltTotal = 0;
     std::string sumReason;
-    if (!checkedAddRaw(
+    if (!checkedAddPower(
             rebuiltTotal,
-            static_cast<std::int64_t>(yesVotingPower),
+            yesVotingPower,
             sumReason) ||
-        !checkedAddRaw(
+        !checkedAddPower(
             rebuiltTotal,
-            static_cast<std::int64_t>(noVotingPower),
+            noVotingPower,
             sumReason) ||
-        !checkedAddRaw(
+        !checkedAddPower(
             rebuiltTotal,
-            static_cast<std::int64_t>(abstainVotingPower),
+            abstainVotingPower,
             sumReason)) {
         m_rejectionReason = sumReason;
         return;
@@ -146,19 +120,15 @@ GovernanceTallyReport::GovernanceTallyReport(
         return;
     }
 
-    if (yesCount > std::numeric_limits<std::size_t>::max() ||
-        noCount > std::numeric_limits<std::size_t>::max() ||
-        abstainCount > std::numeric_limits<std::size_t>::max()) {
-        m_rejectionReason = "GovernanceTallyReport: vote count exceeds size_t.";
-        return;
-    }
-
-    m_voteCount = m_yesCount + m_noCount + m_abstainCount;
-    if (m_voteCount < m_yesCount || m_voteCount < m_noCount ||
-        m_voteCount < m_abstainCount) {
+    const auto count = static_cast<unsigned __int128>(yesCount) + noCount + abstainCount;
+    if (count > std::numeric_limits<std::size_t>::max()) {
         m_rejectionReason = "GovernanceTallyReport: vote count overflow.";
         return;
     }
+    m_yesCount = static_cast<std::size_t>(yesCount);
+    m_noCount = static_cast<std::size_t>(noCount);
+    m_abstainCount = static_cast<std::size_t>(abstainCount);
+    m_voteCount = static_cast<std::size_t>(count);
 
     if (m_approved != (m_quorumMet && m_approvalThresholdMet)) {
         m_rejectionReason =
@@ -232,7 +202,7 @@ GovernanceTallyReport GovernanceTallyReport::build(
         std::string addReason;
         switch (vote.voteChoice()) {
             case GovernanceVoteChoice::YES:
-                if (!checkedAddRaw(yesPower, vote.votingPower().rawUnits(), addReason)) {
+                if (!checkedAddPower(yesPower, vote.votingPower().rawUnits(), addReason)) {
                     GovernanceTallyReport report;
                     report.m_rejectionReason = addReason;
                     return report;
@@ -240,7 +210,7 @@ GovernanceTallyReport GovernanceTallyReport::build(
                 ++yesCount;
                 break;
             case GovernanceVoteChoice::NO:
-                if (!checkedAddRaw(noPower, vote.votingPower().rawUnits(), addReason)) {
+                if (!checkedAddPower(noPower, vote.votingPower().rawUnits(), addReason)) {
                     GovernanceTallyReport report;
                     report.m_rejectionReason = addReason;
                     return report;
@@ -248,7 +218,7 @@ GovernanceTallyReport GovernanceTallyReport::build(
                 ++noCount;
                 break;
             case GovernanceVoteChoice::ABSTAIN:
-                if (!checkedAddRaw(
+                if (!checkedAddPower(
                         abstainPower,
                         vote.votingPower().rawUnits(),
                         addReason)) {
@@ -263,22 +233,20 @@ GovernanceTallyReport GovernanceTallyReport::build(
 
     std::uint64_t totalPower = 0;
     std::string addReason;
-    if (!checkedAddU64(totalPower, yesPower, addReason) ||
-        !checkedAddU64(totalPower, noPower, addReason) ||
-        !checkedAddU64(totalPower, abstainPower, addReason)) {
+    if (!checkedAddPower(totalPower, yesPower, addReason) ||
+        !checkedAddPower(totalPower, noPower, addReason) ||
+        !checkedAddPower(totalPower, abstainPower, addReason)) {
         GovernanceTallyReport report;
         report.m_rejectionReason = addReason;
         return report;
     }
 
-    const bool quorumMet =
-        totalPower >=
-        static_cast<std::uint64_t>(votingPolicy.quorumVotingPower().rawUnits());
+    const bool quorumMet = totalPower >= votingPolicy.quorumVotingPower().rawUnits();
 
     bool approvalThresholdMet = false;
     std::uint64_t yesNoPower = 0;
-    if (!checkedAddU64(yesNoPower, yesPower, addReason) ||
-        !checkedAddU64(yesNoPower, noPower, addReason)) {
+    if (!checkedAddPower(yesNoPower, yesPower, addReason) ||
+        !checkedAddPower(yesNoPower, noPower, addReason)) {
         GovernanceTallyReport report;
         report.m_rejectionReason = addReason;
         return report;
@@ -369,10 +337,10 @@ std::string GovernanceTallyReport::encode() const {
   serialization::CanonicalWriter writer;
   writer.writeHash(m_governanceProposalId);
   writer.writeString(m_policyVersion);
-  writer.writeInt64(m_totalVotingPower.rawUnits());
-  writer.writeInt64(m_yesVotingPower.rawUnits());
-  writer.writeInt64(m_noVotingPower.rawUnits());
-  writer.writeInt64(m_abstainVotingPower.rawUnits());
+  writer.writeAmount(m_totalVotingPower);
+  writer.writeAmount(m_yesVotingPower);
+  writer.writeAmount(m_noVotingPower);
+  writer.writeAmount(m_abstainVotingPower);
   writer.writeUInt64(m_voteCount);
   writer.writeUInt64(m_yesCount);
   writer.writeUInt64(m_noCount);

@@ -69,21 +69,15 @@ bool ValidatorStakeWeightUpdater::synchronizeAtEpochBoundary(
             );
         }
 
-        const std::int64_t activeStake =
-            staking.activeStakeFor(address).rawUnits();
-        if (activeStake < 0) {
-            throw std::logic_error(
-                "Validator active stake cannot be negative."
-            );
-        }
-        if (current->stakeAmount() == static_cast<std::uint64_t>(activeStake)) {
+        const auto activeStake = staking.activeStakeFor(address).rawUnits();
+        if (current->stakeAmount() == activeStake) {
             continue;
         }
 
         const core::ValidatorRegistryUpdateResult update =
             projected.updateStake(
                 address,
-                static_cast<std::uint64_t>(activeStake),
+                activeStake,
                 blockTimestamp
             );
         if (!update.success()) {

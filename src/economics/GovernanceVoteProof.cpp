@@ -15,7 +15,7 @@ crypto::Hash256 GovernanceVoteProof::build(
     writer.writeHash(proposalId);
     writer.writeString(voterId);
     writer.writeUInt8(static_cast<std::uint8_t>(choice));
-    writer.writeInt64(votingPower.rawUnits());
+    writer.writeAmount(votingPower);
     writer.writeUInt64(castAtBlock);
     writer.writeString(policyVersion);
     return crypto::taggedHash("GOVERNANCE/VOTE-PROOF", writer.bytes());

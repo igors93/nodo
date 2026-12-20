@@ -46,11 +46,18 @@ bool AccountStateView::putAccount(
     }
 
     const std::string address = account.address();
+    const auto existing = m_accountsByAddress.find(address);
+    const auto otherBalances = existing == m_accountsByAddress.end()
+        ? m_totalBalance : m_totalBalance - existing->second.balance();
+    const auto total = otherBalances.tryAdd(account.balance());
+    if (!total) return false;
+
     SparseMerkleTree updated = m_stateTree;
     updated.update(StateRootCalculator::addressKey(address),
                    StateRootCalculator::accountLeafHash(account));
     m_accountsByAddress.insert_or_assign(address, std::move(account));
     m_stateTree = std::move(updated);
+    m_totalBalance = *total;
     return true;
 }
 
@@ -60,8 +67,10 @@ bool AccountStateView::eraseAccount(const std::string& address) {
     SparseMerkleTree updated = m_stateTree;
     if (!updated.erase(StateRootCalculator::addressKey(address)))
         throw std::logic_error("Account state commitment is inconsistent.");
+    const auto total = m_totalBalance - found->second.balance();
     m_accountsByAddress.erase(address);
     m_stateTree = std::move(updated);
+    m_totalBalance = total;
     return true;
 }
 
@@ -107,15 +116,19 @@ bool AccountStateView::isConsistent() const {
 
 bool AccountStateView::isValid() const {
     if (!isConsistent()) return false;
+    utils::Amount total;
     for (const auto& [address, account] : m_accountsByAddress) {
         if (address.empty() ||
             address != account.address() ||
             !account.isValid()) {
             return false;
         }
+        const auto next = total.tryAdd(account.balance());
+        if (!next) return false;
+        total = *next;
     }
 
-    return true;
+    return total == m_totalBalance;
 }
 
 std::string AccountStateView::serialize() const {

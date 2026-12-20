@@ -46,9 +46,8 @@ StakePositionStatus statusFor(const StakingRegistry::Position &position) {
   if (position.status == StakePositionStatus::TOMBSTONED) {
     return StakePositionStatus::TOMBSTONED;
   }
-  if ((position.activeAmount + position.pendingActivationAmount +
-       position.pendingUnbondingAmount)
-          .isZero()) {
+  if (position.activeAmount.isZero() && position.pendingActivationAmount.isZero() &&
+      position.pendingUnbondingAmount.isZero()) {
     return StakePositionStatus::WITHDRAWN;
   }
   if (position.activeAmount.isPositive() ||
@@ -143,11 +142,11 @@ std::string encodeLifecycle(const StakeLifecycleRecord &record, bool historical)
   } else if (record.action == StakeAction::VALIDATOR_KEY_ROTATE) {
     serialization::writeAccount(writer, record.previousValidatorAddress);
   }
-  writer.writeInt64(record.amount.rawUnits());
-  writer.writeInt64(record.activeAfter.rawUnits());
-  writer.writeInt64(record.pendingActivationAfter.rawUnits());
-  writer.writeInt64(record.pendingUnbondingAfter.rawUnits());
-  writer.writeInt64(record.slashedAfter.rawUnits());
+  writer.writeAmount(record.amount);
+  writer.writeAmount(record.activeAfter);
+  writer.writeAmount(record.pendingActivationAfter);
+  writer.writeAmount(record.pendingUnbondingAfter);
+  writer.writeAmount(record.slashedAfter);
   writer.writeUInt64(record.blockHeight);
   writer.writeUInt64(record.activationHeight);
   writer.writeUInt64(record.withdrawableHeight);
@@ -177,12 +176,12 @@ std::string StakePositionView::encode() const {
   serialization::CanonicalWriter writer;
   serialization::writeAccount(writer, ownerAddress);
   serialization::writeAccount(writer, validatorAddress);
-  writer.writeInt64(activeAmount.rawUnits());
-  writer.writeInt64(pendingActivationAmount.rawUnits());
-  writer.writeInt64(pendingUnbondingAmount.rawUnits());
-  writer.writeInt64(withdrawnAmount.rawUnits());
-  writer.writeInt64(slashedAmount.rawUnits());
-  writer.writeInt64(rewardsPending.rawUnits());
+  writer.writeAmount(activeAmount);
+  writer.writeAmount(pendingActivationAmount);
+  writer.writeAmount(pendingUnbondingAmount);
+  writer.writeAmount(withdrawnAmount);
+  writer.writeAmount(slashedAmount);
+  writer.writeAmount(rewardsPending);
   writer.writeUInt64(lockHeight);
   writer.writeUInt64(activationHeight);
   writer.writeUInt64(unbondingStartHeight);
@@ -203,9 +202,6 @@ bool StakeLifecycleRecord::isValid() const {
           !previousValidatorAddress.empty()) &&
          (previousValidatorAddress.empty() ||
           previousValidatorAddress != validatorAddress) &&
-         !amount.isNegative() &&
-         !activeAfter.isNegative() && !pendingActivationAfter.isNegative() &&
-         !pendingUnbondingAfter.isNegative() && !slashedAfter.isNegative() &&
          blockHeight > 0;
 }
 
@@ -250,7 +246,9 @@ StakingRegistry StakingRegistry::restoreProfile(
     position.withdrawableTime = view.withdrawableTime;
     position.status = view.status;
     auto owned = registry.positionsFor(view.validatorAddress);
-    owned.insert_or_assign(view.ownerAddress, position);
+    if (!owned.emplace(view.ownerAddress, position)) {
+      throw std::invalid_argument("Duplicate stake position in restored state.");
+    }
     registry.m_positionsByValidatorAndOwner.insert_or_assign(
         view.validatorAddress, std::move(owned));
   }
@@ -402,6 +400,11 @@ void StakingRegistry::deposit(const std::string &ownerAddress,
         "Stake top-up requires a non-unbonding live position.");
   }
 
+  // Check the validator aggregate before publishing this owner's position
+  // or scheduling activation. A top-up can fit one position but overflow the sum.
+  if (!current.bondedAmount().tryAdd(amount)) {
+    throw std::overflow_error("Aggregate validator stake exceeds the monetary limit.");
+  }
   Position next = found == positions.end() ? Position{} : found->second;
   if (next.positionId.isZero()) {
     next.positionId = stakePositionId(ownerAddress, validatorAddress);
@@ -610,13 +613,15 @@ void StakingRegistry::applyPenaltyState(const std::string &validatorAddress,
                                         utils::Amount totalSlashedAmount,
                                         bool jailed, bool tombstoned,
                                         std::uint64_t blockHeight) {
-  if (!isSafeScalar(validatorAddress) || totalSlashedAmount.isNegative() ||
-      blockHeight == 0) {
+  if (!isSafeScalar(validatorAddress) || blockHeight == 0) {
     throw std::invalid_argument("Invalid staking penalty state.");
   }
 
   const auto *current = accountFor(validatorAddress);
   const auto previousSlash = current ? current->slashedAmount() : utils::Amount{};
+  if (totalSlashedAmount > (current ? current->bondedAmount() : utils::Amount{})) {
+    throw std::invalid_argument("Canonical slashing total exceeds remaining stake positions.");
+  }
   if (totalSlashedAmount < previousSlash) {
     throw std::invalid_argument("Canonical slashing total cannot decrease.");
   }
@@ -983,7 +988,8 @@ std::size_t StakingRegistry::size() const { return m_accounts.size(); }
 bool StakingRegistry::isValid() const {
   for (const auto &[addr, account] : m_accounts) {
     if (!isSafeScalar(addr) || !account.isValid() ||
-        account.validatorAddress() != addr) {
+        account.validatorAddress() != addr ||
+        (account.bondedAmount().isPositive() && !m_positionsByValidatorAndOwner.contains(addr))) {
       return false;
     }
   }
@@ -996,12 +1002,6 @@ bool StakingRegistry::isValid() const {
       if (!isSafeScalar(owner) ||
           position.positionId != stakePositionId(owner, validator) ||
           position.lockHeight == 0 || position.activationHeight == 0 ||
-          position.activeAmount.isNegative() ||
-          position.pendingActivationAmount.isNegative() ||
-          position.pendingUnbondingAmount.isNegative() ||
-          position.withdrawnAmount.isNegative() ||
-          position.slashedAmount.isNegative() ||
-          position.rewardsPending.isNegative() ||
           position.unbondingStartTime < 0 ||
           position.withdrawableTime < 0) {
         return false;
@@ -1023,15 +1023,22 @@ bool StakingRegistry::isValid() const {
                    AccountabilityWindow::kUnbondingSeconds +
                    AccountabilityWindow::kFutureBlockSkewSeconds))
         return false;
-      availableTotal = availableTotal + positionAvailable(position);
-      slashedTotal = slashedTotal + position.slashedAmount;
+      for (const auto amount : {position.activeAmount, position.pendingActivationAmount,
+                                position.pendingUnbondingAmount}) {
+        const auto sum = availableTotal.tryAdd(amount);
+        if (!sum) return false;
+        availableTotal = *sum;
+      }
+      const auto slashSum = slashedTotal.tryAdd(position.slashedAmount);
+      if (!slashSum) return false;
+      slashedTotal = *slashSum;
     }
     const auto account = m_accounts.find(validator);
     if (account == m_accounts.end())
       return false;
     if (account->second.slashedAmount() != slashedTotal)
       return false;
-    if (account->second.bondedAmount() != availableTotal + slashedTotal)
+    if (availableTotal.tryAdd(slashedTotal) != account->second.bondedAmount())
       return false;
   }
   utils::PersistentMap<std::string, std::string> expectedRotations;
@@ -1080,8 +1087,8 @@ std::string StakingRegistry::encode() const {
   writer.writeUInt32(static_cast<std::uint32_t>(m_accounts.size()));
   for (const auto &[address, account] : m_accounts) {
     serialization::writeAccount(writer, address);
-    writer.writeInt64(account.bondedAmount().rawUnits());
-    writer.writeInt64(account.slashedAmount().rawUnits());
+    writer.writeAmount(account.bondedAmount());
+    writer.writeAmount(account.slashedAmount());
     writer.writeBool(account.jailed());
     writer.writeBool(account.tombstoned());
   }
@@ -1127,16 +1134,12 @@ StakingRegistry StakingRegistry::decodeProfile(std::string_view bytes, bool hist
   serialization::CanonicalReader reader = serialization::openObject(
       historical ? serialization::ObjectKind::STAKING_STATE
                  : serialization::ObjectKind::TYPED_STAKING_STATE, bytes);
-  const auto readAmount = [](serialization::CanonicalReader &source) {
-    return utils::Amount::fromRawUnits(source.readInt64());
-  };
-
   const std::uint32_t accountCount = reader.readCount(23);
   std::map<std::string, economics::StakeAccount> accounts;
   for (std::uint32_t index = 0; index < accountCount; ++index) {
     const std::string address = serialization::readAccount(reader);
-    const utils::Amount bonded = readAmount(reader);
-    const utils::Amount slashed = readAmount(reader);
+    const utils::Amount bonded = reader.readAmount();
+    const utils::Amount slashed = reader.readAmount();
     const bool jailed = reader.readBool();
     const bool tombstoned = reader.readBool();
     if (!accounts
@@ -1155,12 +1158,12 @@ StakingRegistry StakingRegistry::decodeProfile(std::string_view bytes, bool hist
     StakePositionView view;
     view.ownerAddress = serialization::readAccount(item);
     view.validatorAddress = serialization::readAccount(item);
-    view.activeAmount = readAmount(item);
-    view.pendingActivationAmount = readAmount(item);
-    view.pendingUnbondingAmount = readAmount(item);
-    view.withdrawnAmount = readAmount(item);
-    view.slashedAmount = readAmount(item);
-    view.rewardsPending = readAmount(item);
+    view.activeAmount = item.readAmount();
+    view.pendingActivationAmount = item.readAmount();
+    view.pendingUnbondingAmount = item.readAmount();
+    view.withdrawnAmount = item.readAmount();
+    view.slashedAmount = item.readAmount();
+    view.rewardsPending = item.readAmount();
     view.lockHeight = item.readUInt64();
     view.activationHeight = item.readUInt64();
     view.unbondingStartHeight = item.readUInt64();
@@ -1194,11 +1197,11 @@ StakingRegistry StakingRegistry::decodeProfile(std::string_view bytes, bool hist
     } else if (record.action == StakeAction::VALIDATOR_KEY_ROTATE) {
       record.previousValidatorAddress = serialization::readAccount(item);
     }
-    record.amount = readAmount(item);
-    record.activeAfter = readAmount(item);
-    record.pendingActivationAfter = readAmount(item);
-    record.pendingUnbondingAfter = readAmount(item);
-    record.slashedAfter = readAmount(item);
+    record.amount = item.readAmount();
+    record.activeAfter = item.readAmount();
+    record.pendingActivationAfter = item.readAmount();
+    record.pendingUnbondingAfter = item.readAmount();
+    record.slashedAfter = item.readAmount();
     record.blockHeight = item.readUInt64();
     record.activationHeight = item.readUInt64();
     record.withdrawableHeight = item.readUInt64();

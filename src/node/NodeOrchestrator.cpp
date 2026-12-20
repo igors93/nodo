@@ -1349,13 +1349,8 @@ bool NodeOrchestrator::startConsensus() {
     if (block.index() > 0 && block.index() % kSnapshotInterval == 0) {
       try {
         const auto &genesisConfig = m_runtime->config().genesisConfig();
-        const std::uint64_t minFeeRaw =
-            genesisConfig.networkParameters().minimumFeeRawUnits();
-        const std::int64_t minFee =
-            (minFeeRaw > static_cast<std::uint64_t>(
-                             std::numeric_limits<std::int64_t>::max()))
-                ? std::numeric_limits<std::int64_t>::max()
-                : static_cast<std::int64_t>(minFeeRaw);
+        const auto minFee = utils::Amount::fromRawUnits(
+            m_runtime->effectiveMinimumFeeRawUnits()).signedRawUnits();
 
         // The commit that led here proved this view against the state root
         // of the block.

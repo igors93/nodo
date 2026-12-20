@@ -65,20 +65,18 @@ FinalizedSlashingEvidenceAuditResult auditEvidenceRecord(
         );
     }
 
-    const std::uint64_t bonded = static_cast<std::uint64_t>(
-        stakeAccount->bondedAmount().rawUnits());
-    std::uint64_t expectedSlashedRaw = 0;
+    const auto bonded = stakeAccount->bondedAmount();
+    utils::Amount expected;
     // The ledger indexes penalties by signing key. Only the keys backed by
     // this account contribute to its bounded total, including rotated keys.
     for (const auto& address : staking.addressesForStake(stakeAddress)) {
-        const std::uint64_t slash = static_cast<std::uint64_t>(
+        const auto slash = utils::Amount::fromRawUnits(
             penaltyLedger.totalSlashAmountForValidator(address));
-        expectedSlashedRaw += std::min(slash, bonded - expectedSlashedRaw);
-        if (expectedSlashedRaw == bonded)
+        expected = expected + std::min(slash, bonded - expected);
+        if (expected == bonded)
             break;
     }
-    if (static_cast<std::uint64_t>(stakeAccount->slashedAmount().rawUnits()) !=
-        expectedSlashedRaw) {
+    if (stakeAccount->slashedAmount() != expected) {
         return FinalizedSlashingEvidenceAuditResult::failed(
             "Finalized staking registry does not mirror the bounded slash total."
         );

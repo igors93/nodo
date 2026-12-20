@@ -189,9 +189,7 @@ bool TransactionReceipt::isValid() const {
         !isSafeScalar(m_fromAddress, 200) ||
         !isSafeScalar(m_toAddress, 200) ||
         m_stateRootAfter.isZero() ||
-        !TransactionTypePolicyRegistry::hasPolicy(m_transactionType) ||
-        m_amount.isNegative() ||
-        m_fee.isNegative()) {
+        !TransactionTypePolicyRegistry::hasPolicy(m_transactionType)) {
         return false;
     }
 
@@ -203,6 +201,11 @@ bool TransactionReceipt::isValid() const {
     for (const auto& domain : m_touchedDomains) if (!isSafeScalar(domain, 64)) return false;
 
     if (applied()) {
+        const auto& policy = TransactionTypePolicyRegistry::policyFor(m_transactionType);
+        if (policy.debitRule == TransactionDebitRule::AMOUNT_PLUS_FEE &&
+            !m_amount.tryAdd(m_fee)) {
+            return false;
+        }
         return m_senderNonceBefore != std::numeric_limits<std::uint64_t>::max() &&
                m_senderNonceAfter == m_senderNonceBefore + 1 &&
                m_reason.empty();
@@ -221,8 +224,8 @@ std::string TransactionReceipt::encode() const {
     writer.writeUInt8(static_cast<std::uint8_t>(m_status));
     serialization::writeAccount(writer, m_fromAddress);
     serialization::writeAccount(writer, m_toAddress);
-    writer.writeInt64(m_amount.rawUnits());
-    writer.writeInt64(m_fee.rawUnits());
+    writer.writeAmount(m_amount);
+    writer.writeAmount(m_fee);
     writer.writeUInt64(m_senderNonceBefore);
     writer.writeUInt64(m_senderNonceAfter);
     writer.writeHash(m_stateRootAfter);
@@ -245,8 +248,8 @@ TransactionReceipt TransactionReceipt::decode(std::string_view bytes) {
         reader, TransactionReceiptStatus::REJECTED);
     receipt.m_fromAddress = serialization::readAccount(reader);
     receipt.m_toAddress = serialization::readAccount(reader);
-    receipt.m_amount = utils::Amount::fromRawUnits(reader.readInt64());
-    receipt.m_fee = utils::Amount::fromRawUnits(reader.readInt64());
+    receipt.m_amount = reader.readAmount();
+    receipt.m_fee = reader.readAmount();
     receipt.m_senderNonceBefore = reader.readUInt64();
     receipt.m_senderNonceAfter = reader.readUInt64();
     receipt.m_stateRootAfter = reader.readHash();

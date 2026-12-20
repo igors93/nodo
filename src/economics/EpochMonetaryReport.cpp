@@ -2,7 +2,6 @@
 
 #include "economics/SupplyAudit.hpp"
 
-#include <climits>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -71,12 +70,6 @@ EpochMonetaryReportBuilder::EpochMonetaryReportBuilder(
             "EpochMonetaryReport: invalid policy: " + policy.rejectionReason();
         return;
     }
-    if (startingSupply.isNegative()) {
-        m_report.m_rejectionReason = "EpochMonetaryReport: negative starting supply.";
-        m_audit = SupplySequenceAuditResult::invalid(
-            SupplyAuditStatus::SUPPLY_UNDERFLOW, m_report.m_rejectionReason, 0);
-        return;
-    }
     m_audit = SupplySequenceAuditResult::valid(startingSupply, 0);
     m_report.m_epoch = epoch;
     m_report.m_policyVersion = policy.policyVersion();
@@ -116,13 +109,13 @@ void EpochMonetaryReportBuilder::append(const SupplyDelta& delta) {
     m_report.m_endBlock = delta.blockHeight();
     m_report.m_deltaCount = m_audit.deltaCount();
     m_report.m_endingSupply = m_audit.finalSupply();
-    const auto minted = delta.mintedAmount().rawUnits();
-    const auto burned = delta.burnedAmount().rawUnits();
+    const auto minted = m_report.m_totalMinted.tryAdd(delta.mintedAmount());
+    const auto burned = m_report.m_totalBurned.tryAdd(delta.burnedAmount());
     const auto maxCount = std::numeric_limits<std::size_t>::max();
-    if (minted > INT64_MAX - m_report.m_totalMinted.rawUnits()) {
+    if (!minted) {
         m_report.m_valid = false;
         m_report.m_rejectionReason = "EpochMonetaryReport: totalMinted overflow.";
-    } else if (burned > INT64_MAX - m_report.m_totalBurned.rawUnits()) {
+    } else if (!burned) {
         m_report.m_valid = false;
         m_report.m_rejectionReason = "EpochMonetaryReport: totalBurned overflow.";
     } else if (delta.mintRecords().size() > maxCount - m_report.m_mintRecordCount ||
@@ -130,10 +123,8 @@ void EpochMonetaryReportBuilder::append(const SupplyDelta& delta) {
         m_report.m_valid = false;
         m_report.m_rejectionReason = "EpochMonetaryReport: record count overflow.";
     } else {
-        m_report.m_totalMinted =
-            utils::Amount::fromRawUnits(m_report.m_totalMinted.rawUnits() + minted);
-        m_report.m_totalBurned =
-            utils::Amount::fromRawUnits(m_report.m_totalBurned.rawUnits() + burned);
+        m_report.m_totalMinted = *minted;
+        m_report.m_totalBurned = *burned;
         m_report.m_mintRecordCount += delta.mintRecords().size();
         m_report.m_burnRecordCount += delta.burnRecords().size();
     }
@@ -177,26 +168,15 @@ EpochMonetaryReport EpochMonetaryReport::fromStoredFields(
         return report;
     }
 
-    // startingSupply + totalMinted - totalBurned must equal endingSupply.
-    if (totalMinted.rawUnits() >
-        std::numeric_limits<std::int64_t>::max() - startingSupply.rawUnits()) {
-        report.m_rejectionReason =
-            "EpochMonetaryReport::fromStoredFields: arithmetic overflow.";
-        return report;
-    }
-
-    const std::int64_t mintedSupply =
-        startingSupply.rawUnits() + totalMinted.rawUnits();
-    const std::int64_t computedEnding =
-        mintedSupply - totalBurned.rawUnits();
-    if (computedEnding != endingSupply.rawUnits()) {
+    // Burns can precede issuance within an epoch. Compare signed changes
+    // directly so valid histories never need an out-of-range gross balance.
+    const auto change = utils::AmountDelta::between(endingSupply, startingSupply);
+    const auto recorded = utils::AmountDelta::between(totalMinted, totalBurned);
+    if (change.rawUnits() != recorded.rawUnits()) {
         report.m_rejectionReason =
             "EpochMonetaryReport::fromStoredFields: arithmetic mismatch: "
-            "starting(" + std::to_string(startingSupply.rawUnits()) +
-            ") + minted(" + std::to_string(totalMinted.rawUnits()) +
-            ") - burned(" + std::to_string(totalBurned.rawUnits()) +
-            ") = " + std::to_string(computedEnding) +
-            " != ending(" + std::to_string(endingSupply.rawUnits()) + ").";
+            "balance change " + std::to_string(change.rawUnits()) +
+            " != issuance less burns " + std::to_string(recorded.rawUnits()) + ".";
         return report;
     }
 

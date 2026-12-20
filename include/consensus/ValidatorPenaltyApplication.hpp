@@ -4,6 +4,7 @@
 #include "crypto/Hash256.hpp"
 #include "consensus/SlashingEvidence.hpp"
 #include "core/ValidatorRegistry.hpp"
+#include "utils/Amount.hpp"
 #include "utils/PersistentMap.hpp"
 #include "utils/PersistentVector.hpp"
 
@@ -40,16 +41,16 @@ public:
     ValidatorPenaltyPolicy();
 
     ValidatorPenaltyPolicy(
-        std::int64_t doubleVoteSlashRawUnits,
-        std::int64_t equivocationSlashRawUnits,
+        std::uint64_t doubleVoteSlashRawUnits,
+        std::uint64_t equivocationSlashRawUnits,
         std::uint64_t defaultJailEpochs,
         bool tombstoneEquivocation
     );
 
     static ValidatorPenaltyPolicy conservativeTestnetPolicy();
 
-    std::int64_t doubleVoteSlashRawUnits() const;
-    std::int64_t equivocationSlashRawUnits() const;
+    std::uint64_t doubleVoteSlashRawUnits() const;
+    std::uint64_t equivocationSlashRawUnits() const;
     std::uint64_t defaultJailEpochs() const;
     bool tombstoneEquivocation() const;
 
@@ -59,7 +60,7 @@ public:
         const SlashingEvidenceRecord& evidence
     ) const;
 
-    std::int64_t slashAmountForEvidence(
+    std::uint64_t slashAmountForEvidence(
         const SlashingEvidenceRecord& evidence
     ) const;
 
@@ -70,8 +71,8 @@ public:
     std::string serialize() const;
 
 private:
-    std::int64_t m_doubleVoteSlashRawUnits;
-    std::int64_t m_equivocationSlashRawUnits;
+    utils::Amount m_doubleVoteSlash;
+    utils::Amount m_equivocationSlash;
     std::uint64_t m_defaultJailEpochs;
     bool m_tombstoneEquivocation;
 };
@@ -87,7 +88,7 @@ public:
         SlashingEvidenceType evidenceType,
         SlashingEvidenceSeverity evidenceSeverity,
         ValidatorPenaltyAction action,
-        std::int64_t slashAmountRawUnits,
+        std::uint64_t slashAmountRawUnits,
         std::uint64_t jailEpochs,
         std::int64_t createdAt
     );
@@ -98,7 +99,7 @@ public:
     SlashingEvidenceType evidenceType() const;
     SlashingEvidenceSeverity evidenceSeverity() const;
     ValidatorPenaltyAction action() const;
-    std::int64_t slashAmountRawUnits() const;
+    std::uint64_t slashAmountRawUnits() const;
     std::uint64_t jailEpochs() const;
     std::int64_t createdAt() const;
 
@@ -126,7 +127,7 @@ private:
     SlashingEvidenceType m_evidenceType;
     SlashingEvidenceSeverity m_evidenceSeverity;
     ValidatorPenaltyAction m_action;
-    std::int64_t m_slashAmountRawUnits;
+    utils::Amount m_slashAmount;
     std::uint64_t m_jailEpochs;
     std::int64_t m_createdAt;
 };
@@ -211,7 +212,7 @@ public:
         const std::string& validatorAddress
     ) const;
 
-    std::int64_t totalSlashAmountForValidator(
+    std::uint64_t totalSlashAmountForValidator(
         const std::string& validatorAddress
     ) const;
 
@@ -237,11 +238,11 @@ public:
 
 private:
     struct PenaltyTotals {
-        std::int64_t slash = 0;
+        utils::Amount slash;
         bool jailed = false;
         bool tombstoned = false;
 
-        void include(const ValidatorPenaltyDecision& decision);
+        bool include(const ValidatorPenaltyDecision& decision);
         bool operator==(const PenaltyTotals&) const = default;
     };
 
@@ -250,6 +251,7 @@ private:
         PenaltyTotals totals;
     };
 
+    utils::Amount m_totalSlash;
     utils::PersistentMap<crypto::Hash256, ValidatorPenaltyDecision> m_decisionsByPenaltyId;
     utils::PersistentMap<crypto::Hash256, crypto::Hash256> m_penaltyIdByEvidenceId;
     utils::PersistentMap<std::string, ValidatorPenalties> m_byValidator;

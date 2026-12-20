@@ -54,7 +54,7 @@ nodo::economics::SupplyDelta mintDelta(
         supplyBefore,
         nodo::utils::Amount::fromRawUnits(mintRaw),
         nodo::utils::Amount::fromRawUnits(0),
-        nodo::utils::Amount::fromRawUnits(supplyBefore.rawUnits() + mintRaw),
+        supplyBefore + nodo::utils::Amount::fromRawUnits(mintRaw),
         {makeMint("mint-" + hash, mintRaw, blockHeight, hash, epoch)},
         {}
     );
@@ -85,10 +85,27 @@ nodo::economics::SupplyDelta burnDelta(
         supplyBefore,
         nodo::utils::Amount::fromRawUnits(0),
         nodo::utils::Amount::fromRawUnits(burnRaw),
-        nodo::utils::Amount::fromRawUnits(supplyBefore.rawUnits() - burnRaw),
+        supplyBefore - nodo::utils::Amount::fromRawUnits(burnRaw),
         {},
         {makeBurn("burn-" + hash, burnRaw, blockHeight, epoch)}
     );
+}
+
+void testBurnAndReissueAtMaximum() {
+    using namespace nodo::economics;
+    const auto maximum = nodo::utils::Amount::fromRawUnits(INT64_MAX);
+    const auto policy = MonetaryPolicy::localnetDefault("epoch-limit", maximum);
+    const auto burn = burnDelta(1, "burn", 0, maximum, INT64_MAX);
+    const auto mint = mintDelta(2, "mint", 0, burn.supplyAfter(), INT64_MAX);
+    const auto live = EpochMonetaryReport::fromDeltas(policy, 0, 1, 2, {burn, mint});
+    assert(live.isValid() && live.endingSupply() == maximum);
+    const auto stored = EpochMonetaryReport::fromStoredFields(
+        policy, policy.policyVersion(), 0, 1, 2, maximum, maximum, maximum, maximum, 2, 1, 1);
+    assert(stored.isValid() && stored.serialize() == live.serialize());
+
+    // The balances still fit but the cumulative burn would exceed the report format.
+    const auto extra = burnDelta(3, "extra", 0, maximum, 1);
+    assert(!EpochMonetaryReport::fromDeltas(policy, 0, 1, 3, {burn, mint, extra}).isValid());
 }
 
 void testReportFromEmptySequence() {
@@ -267,6 +284,7 @@ void testReportEmptySequenceUsesGenesisSupply() {
 } // namespace
 
 int main() {
+    testBurnAndReissueAtMaximum();
     testReportFromEmptySequence();
     testReportFromNoOpDeltas();
     testReportSumsBurnedAmount();

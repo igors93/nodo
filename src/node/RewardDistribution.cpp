@@ -14,13 +14,8 @@ namespace {
 utils::Amount lockedPortion(
     utils::Amount totalReward
 ) {
-    const std::int64_t raw =
-        totalReward.rawUnits();
-
-    return utils::Amount::fromRawUnits(
-        (raw * VALIDATOR_REWARD_LOCKED_NUMERATOR)
-        / VALIDATOR_REWARD_LOCKED_DENOMINATOR
-    );
+    return totalReward.mulDiv(VALIDATOR_REWARD_LOCKED_NUMERATOR,
+                              VALIDATOR_REWARD_LOCKED_DENOMINATOR);
 }
 
 std::vector<std::string> canonicalValidatorAddresses(
@@ -96,26 +91,19 @@ bool RewardDistribution::isValid() const {
         m_blockHeight == 0 ||
         (m_reason != RewardDistributionCalculator::BLOCK_FINALIZATION_FEE_REASON &&
          m_reason != RewardDistributionCalculator::EPOCH_PROTECTION_REWARD_REASON) ||
-        !m_totalReward.isPositive() ||
-        m_liquidReward.isNegative() ||
-        m_lockedReward.isNegative()) {
+        !m_totalReward.isPositive()) {
         return false;
     }
-
-    try {
-        return (m_liquidReward + m_lockedReward) == m_totalReward;
-    } catch (const std::exception&) {
-        return false;
-    }
+    return m_liquidReward.tryAdd(m_lockedReward) == m_totalReward;
 }
 
 std::string RewardDistribution::encode() const {
   serialization::CanonicalWriter writer;
   writer.writeString(m_validatorAddress);
   writer.writeUInt64(m_blockHeight);
-  writer.writeInt64(m_totalReward.rawUnits());
-  writer.writeInt64(m_liquidReward.rawUnits());
-  writer.writeInt64(m_lockedReward.rawUnits());
+  writer.writeAmount(m_totalReward);
+  writer.writeAmount(m_liquidReward);
+  writer.writeAmount(m_lockedReward);
   writer.writeString(m_reason);
   return writer.byteString();
 }
@@ -129,10 +117,6 @@ std::vector<RewardDistribution> RewardDistributionCalculator::buildForVoters(
     const std::vector<std::string>& validatorAddresses,
     std::uint64_t blockHeight
 ) {
-    if (totalReward.isNegative()) {
-        throw std::invalid_argument("Cannot distribute a negative validator reward.");
-    }
-
     if (totalReward.isZero()) {
         return {};
     }
@@ -148,23 +132,16 @@ std::vector<RewardDistribution> RewardDistributionCalculator::buildForVoters(
         throw std::invalid_argument("Cannot distribute validator rewards without recipients.");
     }
 
-    const std::int64_t totalRaw =
-        totalReward.rawUnits();
-
-    const std::int64_t baseReward =
-        totalRaw / static_cast<std::int64_t>(recipients.size());
-
-    const std::int64_t remainder =
-        totalRaw % static_cast<std::int64_t>(recipients.size());
+    const auto baseReward = totalReward.rawUnits() / recipients.size();
+    const auto remainder = totalReward.rawUnits() % recipients.size();
 
     std::vector<RewardDistribution> distributions;
     distributions.reserve(recipients.size());
 
     for (std::size_t index = 0; index < recipients.size(); ++index) {
-        const std::int64_t totalForValidator =
-            baseReward + (static_cast<std::int64_t>(index) < remainder ? 1 : 0);
+        const auto totalForValidator = baseReward + (index < remainder ? 1U : 0U);
 
-        if (totalForValidator <= 0) {
+        if (totalForValidator == 0) {
             continue;
         }
 

@@ -30,20 +30,6 @@ bool parseUint64Strict(const std::string &value, std::uint64_t &out) {
   }
 }
 
-bool parseInt64Strict(const std::string &value, std::int64_t &out) {
-  try {
-    std::size_t consumed = 0;
-    const long long parsed = std::stoll(value, &consumed);
-    if (consumed != value.size() || std::to_string(parsed) != value) {
-      return false;
-    }
-    out = static_cast<std::int64_t>(parsed);
-    return true;
-  } catch (...) {
-    return false;
-  }
-}
-
 } // namespace
 
 AccountStateSnapshot::AccountStateSnapshot()
@@ -165,15 +151,20 @@ std::optional<AccountStateSnapshot> AccountStateSnapshotStore::load() const {
       return std::nullopt;
 
     const std::string address = line.substr(0, tab1);
-    std::int64_t balanceRaw = 0;
+    utils::Amount balance;
+    try {
+      balance = utils::Amount::parseRawUnits(
+          std::string_view(line).substr(tab1 + 1, tab2 - tab1 - 1));
+    } catch (const std::invalid_argument &) {
+      return std::nullopt;
+    }
     std::uint64_t nonce = 0;
-    if (!parseInt64Strict(line.substr(tab1 + 1, tab2 - tab1 - 1), balanceRaw) ||
-        balanceRaw < 0 || !parseUint64Strict(line.substr(tab2 + 1), nonce) ||
+    if (!parseUint64Strict(line.substr(tab2 + 1), nonce) ||
         view.hasAccount(address)) {
       return std::nullopt;
     }
     if (!view.putAccount(
-            core::AccountState(address, utils::Amount(balanceRaw), nonce))) {
+            core::AccountState(address, balance, nonce))) {
       return std::nullopt;
     }
   }

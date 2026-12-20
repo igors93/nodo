@@ -36,22 +36,34 @@ Wide checkedMultiply(Wide left, Wide right) {
   return left * right;
 }
 
-// floor(amount * part / whole) for part <= whole. Both terms are shifted
-// right by the same deterministic amount until whole fits in 64 bits, so the
-// product fits in 128 bits; the sum of results never exceeds `amount`.
-std::int64_t proportional(std::int64_t amount, Wide part, Wide whole) {
-  if (amount <= 0 || part == 0 || whole == 0) {
-    return 0;
+// Compute floor(amount * part / whole) without discarding low bits of
+// wide weights. Each bit doubles the prior quotient and remainder, then
+// contributes the provider's fraction when the amount bit is set.
+utils::Amount proportional(utils::Amount amount, Wide part, Wide whole) {
+  if (whole == 0 || part > whole) {
+    throw std::logic_error("Invalid archival reward share.");
   }
-  if (part > whole) {
-    throw std::logic_error("Archival reward share exceeds the whole.");
+  if (whole <= std::numeric_limits<std::uint64_t>::max()) {
+    return amount.mulDiv(part, whole);
   }
-  while (whole >> 64 != 0) {
-    part >>= 1;
-    whole >>= 1;
+  std::uint64_t quotient = 0;
+  Wide remainder = 0;
+  const auto add = [&](Wide term) {
+    // Compare before adding to keep the remainder below the denominator,
+    // including when the denominator occupies all 128 bits.
+    if (remainder >= whole - term) {
+      remainder -= whole - term;
+      ++quotient;
+    } else {
+      remainder += term;
+    }
+  };
+  for (int bit = 63; bit >= 0; --bit) {
+    quotient *= 2;
+    add(remainder);
+    if ((amount.rawUnits() >> bit) & 1U) add(part);
   }
-  return static_cast<std::int64_t>(
-      (static_cast<Wide>(static_cast<std::uint64_t>(amount)) * part) / whole);
+  return utils::Amount::fromRawUnits(quotient);
 }
 
 void writeWide(serialization::CanonicalWriter &writer, Wide value) {
@@ -62,8 +74,7 @@ void writeWide(serialization::CanonicalWriter &writer, Wide value) {
 } // namespace
 
 bool ArchivalRewardSettlement::isValid() const {
-  if (budget.isNegative() || distributed.isNegative() || unminted.isNegative() ||
-      distributed > budget || distributed + unminted != budget ||
+  if (distributed.tryAdd(unminted) != budget ||
       demandBasisPoints > kBasisPoints) {
     return false;
   }
@@ -73,7 +84,9 @@ bool ArchivalRewardSettlement::isValid() const {
     if (!reward.amount.isPositive() || !providers.insert(reward.providerId).second) {
       return false;
     }
-    sum = sum + reward.amount;
+    const auto next = sum.tryAdd(reward.amount);
+    if (!next) return false;
+    sum = *next;
   }
   return sum == distributed;
 }
@@ -81,15 +94,15 @@ bool ArchivalRewardSettlement::isValid() const {
 crypto::Hash256 ArchivalRewardSettlement::digest() const {
   serialization::CanonicalWriter writer;
   writer.writeUInt64(epoch);
-  writer.writeInt64(budget.rawUnits());
-  writer.writeInt64(distributed.rawUnits());
-  writer.writeInt64(unminted.rawUnits());
+  writer.writeAmount(budget);
+  writer.writeAmount(distributed);
+  writer.writeAmount(unminted);
   writer.writeUInt32(demandBasisPoints);
   writer.writeUInt32(static_cast<std::uint32_t>(rewards.size()));
   for (const ArchivalProviderReward &reward : rewards) {
     serialization::writeAccount(writer, reward.providerId);
     serialization::writeAccount(writer, reward.operatorId);
-    writer.writeInt64(reward.amount.rawUnits());
+    writer.writeAmount(reward.amount);
     writer.writeHash(reward.evidenceDigest);
   }
   return crypto::taggedHash("ARCHIVE/REWARD-SETTLEMENT", writer.bytes());
@@ -98,7 +111,7 @@ crypto::Hash256 ArchivalRewardSettlement::digest() const {
 ArchivalRewardSettlement
 ArchivalRewardSchedule::settle(const config::HistoryParameters &parameters,
                                const ArchivalRewardInputs &inputs) {
-  if (!parameters.isValid() || inputs.epochEmissionCap.isNegative()) {
+  if (!parameters.isValid()) {
     throw std::invalid_argument("Archival rewards need valid parameters.");
   }
   ArchivalRewardSettlement settlement;
@@ -200,9 +213,8 @@ ArchivalRewardSchedule::settle(const config::HistoryParameters &parameters,
                         std::min<Wide>(kBasisPoints,
                                        checkedMultiply(total, kBasisPoints) / target));
   for (auto &[providerId, provider] : providers) {
-    const std::int64_t amount =
-        proportional(settlement.budget.rawUnits(), provider.weight, denominator);
-    if (amount <= 0) {
+    const auto amount = proportional(settlement.budget, provider.weight, denominator);
+    if (amount.isZero()) {
       continue;
     }
     serialization::CanonicalWriter evidence;
@@ -214,7 +226,7 @@ ArchivalRewardSchedule::settle(const config::HistoryParameters &parameters,
     ArchivalProviderReward reward;
     reward.providerId = providerId;
     reward.operatorId = provider.operatorId;
-    reward.amount = utils::Amount::fromRawUnits(amount);
+    reward.amount = amount;
     reward.evidenceDigest =
         crypto::taggedHash("ARCHIVE/REWARD-EVIDENCE", evidence.bytes());
     settlement.distributed = settlement.distributed + reward.amount;

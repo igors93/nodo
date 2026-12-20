@@ -504,7 +504,7 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkPenaltyLedger(
     std::set<crypto::Hash256> evidenceIds;
     std::set<crypto::Hash256> penaltyIds;
 
-    std::int64_t totalSlash = 0;
+    utils::Amount totalSlash;
 
     for (const consensus::ValidatorPenaltyDecision& decision :
          ledger.allDecisions()) {
@@ -521,16 +521,12 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkPenaltyLedger(
             return audit.fail("Penalty decision appears more than once.");
         }
 
-        if (decision.slashAmountRawUnits() < 0) {
-            return audit.fail("Penalty decision contains a negative slash amount.");
-        }
-
-        if (decision.slashAmountRawUnits() >
-            std::numeric_limits<std::int64_t>::max() - totalSlash) {
+        const auto next = totalSlash.tryAdd(
+            utils::Amount::fromRawUnits(decision.slashAmountRawUnits()));
+        if (!next) {
             return audit.fail("Penalty ledger slash accounting overflowed.");
         }
-
-        totalSlash += decision.slashAmountRawUnits();
+        totalSlash = *next;
     }
 
     return ProtocolInvariantCheckResult::passed(audit.count());

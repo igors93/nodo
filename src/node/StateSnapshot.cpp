@@ -106,7 +106,7 @@ crypto::Hash256 StateSnapshot::canonicalDigest() const {
 
     for (const auto& account : m_accounts) {
         serialization::writeAccount(writer, account.address());
-        writer.writeInt64(account.balance().rawUnits());
+        writer.writeAmount(account.balance());
         writer.writeUInt64(account.nonce());
     }
 

@@ -36,7 +36,8 @@ public:
      * The returned delta may still be invalid if record consistency checks
      * fail (wrong epoch/blockHeight/blockHash). Call isValid() to verify.
      *
-     * Throws std::overflow_error if the record sum would overflow int64.
+     * Throws std::overflow_error if a record total or issuance exceeds Amount.
+     * Throws std::underflow_error if the burn exceeds the available supply.
      */
     static SupplyDelta build(
         std::uint64_t blockHeight,

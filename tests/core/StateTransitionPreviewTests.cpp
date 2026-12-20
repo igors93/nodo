@@ -151,6 +151,29 @@ core::AccountState findAccount(
     throw std::runtime_error("Expected account not found: " + address);
 }
 
+void testBlockFeeLimit() {
+    // The individual debits both fit. Only the aggregate fee can overflow.
+    const auto first = record(transaction(1, INT64_MAX - 100));
+    for (const auto fee : {99, 100, 101}) {
+        const core::Block block(
+            1, test::testHash("fee-limit-parent"),
+            {first, record(transaction(2, fee))}, kTimestamp + 10);
+        const auto result = core::StateTransitionPreview::previewBlock(block, 0);
+        if (fee <= 100) {
+            requireCondition(
+                result.accepted() &&
+                    result.totalFee().rawUnits() == utils::Amount::MAX_RAW_UNITS - 100 + fee,
+                "A representable aggregate fee was rejected or changed.");
+        } else {
+            requireCondition(
+                !result.accepted() &&
+                    result.status() == core::StateTransitionPreviewStatus::INVALID_TRANSACTION &&
+                    result.processedTransactionCount() == 1,
+                "Unrepresentable fees reached the second transaction.");
+        }
+    }
+}
+
 void testValidPreviewSummarizesTransactions() {
     const core::Transaction first =
         transaction(1, 10);
@@ -726,6 +749,7 @@ void testRejectsEmptyProtocolStateCommitment() {
 
 int main() {
     try {
+        testBlockFeeLimit();
         testValidPreviewSummarizesTransactions();
         testValidPreviewAppliesEconomicState();
         testRejectsInsufficientBalance();

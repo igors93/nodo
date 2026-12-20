@@ -73,7 +73,7 @@ bool LockedStakePosition::isValid() const {
 std::string LockedStakePosition::encode() const {
   serialization::CanonicalWriter writer;
   writer.writeString(m_ownerAddress);
-  writer.writeInt64(m_amount.rawUnits());
+  writer.writeAmount(m_amount);
   writer.writeUInt64(m_createdAtHeight);
   writer.writeUInt64(m_unlockAtHeight);
   writer.writeBool(m_slashable);

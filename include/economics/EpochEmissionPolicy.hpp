@@ -45,12 +45,6 @@ public:
     std::string serialize() const;
 
 private:
-    static std::int64_t multiplyDivideRawUnits(
-        std::int64_t rawUnits,
-        std::uint64_t numerator,
-        std::uint64_t denominator
-    );
-
     std::string m_policyVersion;
     std::uint32_t m_targetYearlyInflationBasisPoints;
     std::uint64_t m_epochsPerYear;

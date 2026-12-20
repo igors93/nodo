@@ -148,16 +148,10 @@ bool TransactionAdmissionPolicy::validateDomain(
       const auto *entry =
           context.validators().entryForAddress(transaction.toAddress());
       if (entry != nullptr && entry->eligibleForConsensus()) {
-        const std::int64_t available =
-            context.staking()
-                .activeStakeFor(transaction.toAddress())
-                .rawUnits();
-        const std::int64_t requested =
-            (reserved + transaction.amount()).rawUnits();
-        if (available < requested ||
-            available - requested <
-                static_cast<std::int64_t>(
-                    core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS)) {
+        const auto remaining = context.staking().activeStakeFor(transaction.toAddress())
+                                   .trySubtract(reserved + transaction.amount());
+        if (!remaining || remaining->rawUnits() <
+                              core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS) {
           reason = "Active validator stake cannot be unlocked below the "
                    "protocol minimum.";
           return false;
@@ -204,8 +198,7 @@ bool TransactionAdmissionPolicy::validateDomain(
           context.validators().hasValidator(address) ||
           context.staking().isSupersededAddress(address) ||
           transaction.amount().rawUnits() <
-              static_cast<std::int64_t>(
-                  core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS)) {
+              core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS) {
         reason = "Validator registration target, uniqueness, or minimum stake "
                  "is invalid.";
         return false;

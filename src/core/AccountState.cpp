@@ -32,8 +32,7 @@ std::uint64_t AccountState::nonce() const {
 }
 
 bool AccountState::isValid() const {
-    return !m_address.empty() &&
-           !m_balance.isNegative();
+    return !m_address.empty();
 }
 
 std::string AccountState::serialize() const {

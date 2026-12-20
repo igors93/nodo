@@ -66,6 +66,22 @@ void testNetworkParametersAreValidAndDeterministic() {
       .maxPeerCount = 10});
 
   requireCondition(!invalid.isValid(), "Unsafe chain id should be invalid.");
+
+  nodo::config::NetworkParameterValues values{
+      .chainId = params.chainId(), .networkName = params.networkName(),
+      .protocolVersion = params.protocolVersion(), .epochDurationSeconds = 60,
+      .minimumValidatorCount = 1, .quorumThresholdNumerator = 2,
+      .quorumThresholdDenominator = 3, .maxTransactionsPerBlock = 100,
+      .maxPeerCount = 10, .minimumFeeRawUnits = Amount::MAX_RAW_UNITS};
+  requireCondition(NetworkParameters(values).isValid(), "Maximum monetary limits must fit.");
+  for (auto *field : {&values.minimumFeeRawUnits, &values.treasuryMaxSpendPerEpochRawUnits,
+                      &values.treasuryMaxSpendPerProposalRawUnits}) {
+    *field = Amount::MAX_RAW_UNITS + 1;
+    requireCondition(!NetworkParameters(values).isValid(), "Oversized monetary limit accepted.");
+    *field = Amount::MAX_RAW_UNITS;
+  }
+  values.doubleVoteSlashFractionBasisPoints = 10'001;
+  requireCondition(!NetworkParameters(values).isValid(), "Excessive slash fraction accepted.");
 }
 
 void testGenesisConfigBuildsBlockchainAndValidatorRegistry() {
@@ -151,6 +167,7 @@ void testOverflowNeverPublishesPartialGenesisSupply() {
       {GenesisAccountConfig("a", Amount::fromRawUnits(std::numeric_limits<std::int64_t>::max()), 0),
        GenesisAccountConfig("b", Amount::fromRawUnits(1), 0)},
       "genesis-overflow");
+  requireCondition(!config.isValid(), "An overflowing allocation cannot form a genesis.");
   for (int attempt = 0; attempt < 2; ++attempt) {
     bool rejected = false;
     try {

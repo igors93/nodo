@@ -21,7 +21,7 @@ crypto::Hash256 StateRootCalculator::addressKey(const std::string &address) {
 crypto::Hash256 StateRootCalculator::accountLeafHash(const AccountState &account) {
   serialization::CanonicalWriter writer;
   serialization::writeAccount(writer, account.address());
-  writer.writeInt64(account.balance().rawUnits());
+  writer.writeAmount(account.balance());
   writer.writeUInt64(account.nonce());
   return crypto::taggedHash("SMT-LEAF/account", writer.bytes());
 }

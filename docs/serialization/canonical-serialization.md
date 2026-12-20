@@ -28,6 +28,11 @@ A length-prefixed byte string has a `u32` length and can contain zero bytes
 even when stored in a C++ `std::string`. Opening an object checks its size,
 version and kind. Its decoder must still check the fields and trailing bytes.
 
+[Monetary fields](../economics/monetary-policy.md#monetary-values-and-historical-data)
+use `writeAmount` and `readAmount`. The high bit of each eight-byte amount
+must be zero, preserving the full range and byte order of valid historical
+values. Signed timestamps and accounting changes have distinct semantics.
+
 The [runtime registry](../../include/serialization/ObjectCodec.hpp) assigns
 kinds 1–14 and extensions starting at 256. A matching kind number across
 profiles does not guarantee a matching layout. Runtime kind 4 is a block,
@@ -71,7 +76,7 @@ numerator and denominator. Exactly one variant follows.
 | Variant | Additional fields in wire order |
 | --- | --- |
 | 0, parameter change | `u8` target, `u64` new value, `u64` effective height |
-| 1, treasury spend | Account reference, `i64` raw amount |
+| 1, treasury spend | Account reference, eight-byte nonnegative raw amount |
 | 2, motion | 32-byte motion commitment |
 
 Changing the motion commitment changes what validators vote on. A

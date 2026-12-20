@@ -47,6 +47,10 @@ void CanonicalWriter::writeUInt64(
     }
 }
 
+void CanonicalWriter::writeAmount(utils::Amount value) {
+    writeUInt64(value.rawUnits());
+}
+
 void CanonicalWriter::writeInt64(
     std::int64_t value
 ) {

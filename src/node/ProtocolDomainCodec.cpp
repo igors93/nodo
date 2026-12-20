@@ -12,14 +12,14 @@ namespace nodo::node {
 std::string SupplyDomainCodec::encode(const utils::Amount &value) {
   serialization::CanonicalWriter writer =
       serialization::beginObject(serialization::ObjectKind::SUPPLY_STATE);
-  writer.writeInt64(value.rawUnits());
+  writer.writeAmount(value);
   return writer.byteString();
 }
 
 utils::Amount SupplyDomainCodec::decode(std::string_view bytes) {
   serialization::CanonicalReader reader = serialization::openObject(
       serialization::ObjectKind::SUPPLY_STATE, bytes, 64);
-  const utils::Amount supply = utils::Amount::fromRawUnits(reader.readInt64());
+  const utils::Amount supply = reader.readAmount();
   reader.requireFullyConsumed();
   return supply;
 }

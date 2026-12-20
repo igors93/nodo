@@ -165,7 +165,7 @@ void NodeDaemon::processTransactionGossip(std::int64_t now) {
 
       if (cryptoContext.isValid()) {
         const core::AccountStateView accounts = runtime.cachedAccountStateAtTip(
-            static_cast<std::int64_t>(runtime.effectiveMinimumFeeRawUnits()));
+            utils::Amount::fromRawUnits(runtime.effectiveMinimumFeeRawUnits()).signedRawUnits());
 
         const TransactionAdmissionContext admissionContext(
             accounts, runtime.mempool(), runtime.stakingRegistry(),
@@ -276,7 +276,7 @@ void NodeDaemon::processLocalMempoolSubmissions(std::int64_t now) {
 
   for (const auto &candidate : pending) {
     const core::AccountStateView accounts = runtime.cachedAccountStateAtTip(
-        static_cast<std::int64_t>(runtime.effectiveMinimumFeeRawUnits()));
+        utils::Amount::fromRawUnits(runtime.effectiveMinimumFeeRawUnits()).signedRawUnits());
 
     const TransactionAdmissionContext admissionContext(
         accounts, runtime.mempool(), runtime.stakingRegistry(),

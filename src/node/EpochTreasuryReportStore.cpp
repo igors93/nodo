@@ -57,38 +57,6 @@ std::uint64_t requireUint64(
     }
 }
 
-std::int64_t requireInt64(
-    const serialization::KeyValueFileDocument& doc,
-    const std::string& key
-) {
-    const std::string& raw = doc.requireField(key);
-    try {
-        if (raw.empty()) {
-            throw std::invalid_argument("empty");
-        }
-        for (std::size_t index = 0; index < raw.size(); ++index) {
-            const char c = raw[index];
-            if (c == '-' && index == 0 && raw.size() > 1) {
-                continue;
-            }
-            if (c < '0' || c > '9') {
-                throw std::invalid_argument("malformed");
-            }
-        }
-        std::size_t parsedCharacters = 0;
-        const long long parsed = std::stoll(raw, &parsedCharacters);
-        if (parsedCharacters != raw.size()) {
-            throw std::invalid_argument("malformed");
-        }
-        return static_cast<std::int64_t>(parsed);
-    } catch (const std::exception&) {
-        throw std::runtime_error(
-            "EpochTreasuryReportStore: field '" + key +
-            "' is not a valid integer: " + raw
-        );
-    }
-}
-
 } // namespace
 
 const std::string& EpochTreasuryReportStore::schemaId() {
@@ -125,14 +93,9 @@ economics::EpochTreasuryReport EpochTreasuryReportStore::decode(
     doc.requireOnlyFields(kAllowedFields);
 
     const std::uint64_t epoch      = requireUint64(doc, "epoch");
-    const std::int64_t  totalRaw   = requireInt64(doc,  "treasurySpendTotalRawUnits");
+    const auto total = utils::Amount::parseRawUnits(doc.requireField("treasurySpendTotalRawUnits"));
     const std::uint64_t count      = requireUint64(doc, "spendRecordCount");
 
-    if (totalRaw < 0) {
-        throw std::runtime_error(
-            "EpochTreasuryReportStore: treasurySpendTotalRawUnits must not be negative"
-        );
-    }
     if (count > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
         throw std::runtime_error(
             "EpochTreasuryReportStore: spendRecordCount exceeds size_t range"
@@ -141,7 +104,7 @@ economics::EpochTreasuryReport EpochTreasuryReportStore::decode(
 
     const auto report = economics::EpochTreasuryReport::fromStoredFields(
         epoch,
-        utils::Amount::fromRawUnits(totalRaw),
+        total,
         static_cast<std::size_t>(count),
         doc.requireHash("spendRecordsDigest")
     );

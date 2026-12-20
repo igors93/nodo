@@ -321,12 +321,7 @@ CommandLineInterface::parse(const std::vector<std::string> &args) {
         throw std::invalid_argument("--amount requires a value.");
       }
 
-      options.amountRaw = parseSignedInt64("--amount", args[index + 1]);
-
-      if (options.amountRaw < 0) {
-        throw std::invalid_argument("--amount must be non-negative.");
-      }
-
+      options.amountRaw = utils::Amount::parseRawUnits(args[index + 1]).rawUnits();
       index += 2;
       continue;
     }
@@ -336,12 +331,7 @@ CommandLineInterface::parse(const std::vector<std::string> &args) {
         throw std::invalid_argument("--fee requires a value.");
       }
 
-      options.feeRaw = parseSignedInt64("--fee", args[index + 1]);
-
-      if (options.feeRaw < 0) {
-        throw std::invalid_argument("--fee must be non-negative.");
-      }
-
+      options.feeRaw = utils::Amount::parseRawUnits(args[index + 1]).rawUnits();
       index += 2;
       continue;
     }
@@ -568,10 +558,7 @@ CommandLineInterface::parse(const std::vector<std::string> &args) {
             "--stake requires a value (amount in raw units).");
       }
 
-      options.amountRaw = parseSignedInt64("--stake", args[index + 1]);
-      if (options.amountRaw < 0) {
-        throw std::invalid_argument("--stake must be non-negative.");
-      }
+      options.amountRaw = utils::Amount::parseRawUnits(args[index + 1]).rawUnits();
       index += 2;
       continue;
     }

@@ -98,11 +98,7 @@ std::string FinalizedArtifactImportResult::serialize() const {
 namespace {
 
 std::int64_t minimumFeeRawUnits(const config::GenesisConfig& genesis) {
-    const std::uint64_t f = genesis.networkParameters().minimumFeeRawUnits();
-    if (f > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-        return std::numeric_limits<std::int64_t>::max();
-    }
-    return static_cast<std::int64_t>(f);
+    return utils::Amount::fromRawUnits(genesis.networkParameters().minimumFeeRawUnits()).signedRawUnits();
 }
 
 std::uint64_t requiredVotingWeight(

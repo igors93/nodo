@@ -24,7 +24,7 @@ crypto::Hash256 computePenaltyId(
     SlashingEvidenceType evidenceType,
     SlashingEvidenceSeverity evidenceSeverity,
     ValidatorPenaltyAction action,
-    std::int64_t slashAmountRawUnits,
+    std::uint64_t slashAmountRawUnits,
     std::uint64_t jailEpochs
 ) {
     serialization::CanonicalWriter writer;
@@ -33,7 +33,7 @@ crypto::Hash256 computePenaltyId(
     writer.writeUInt8(static_cast<std::uint8_t>(evidenceType));
     writer.writeUInt8(static_cast<std::uint8_t>(evidenceSeverity));
     writer.writeUInt8(static_cast<std::uint8_t>(action));
-    writer.writeInt64(slashAmountRawUnits);
+    writer.writeAmount(utils::Amount::fromRawUnits(slashAmountRawUnits));
     writer.writeUInt64(jailEpochs);
     return crypto::taggedHash("PENALTY-DECISION", writer.bytes());
 }
@@ -41,7 +41,7 @@ crypto::Hash256 computePenaltyId(
 crypto::Hash256 computePenaltyId(
     const SlashingEvidenceRecord& evidence,
     ValidatorPenaltyAction action,
-    std::int64_t slashAmountRawUnits,
+    std::uint64_t slashAmountRawUnits,
     std::uint64_t jailEpochs
 ) {
     return computePenaltyId(
@@ -78,18 +78,18 @@ ValidatorPenaltyAction validatorPenaltyActionFromString(const std::string& value
 }
 
 ValidatorPenaltyPolicy::ValidatorPenaltyPolicy()
-    : m_doubleVoteSlashRawUnits(0),
-      m_equivocationSlashRawUnits(0),
+    : m_doubleVoteSlash(0),
+      m_equivocationSlash(0),
       m_defaultJailEpochs(0),
       m_tombstoneEquivocation(false) {}
 
 ValidatorPenaltyPolicy::ValidatorPenaltyPolicy(
-    std::int64_t doubleVoteSlashRawUnits,
-    std::int64_t equivocationSlashRawUnits,
+    std::uint64_t doubleVoteSlashRawUnits,
+    std::uint64_t equivocationSlashRawUnits,
     std::uint64_t defaultJailEpochs,
     bool tombstoneEquivocation
-) : m_doubleVoteSlashRawUnits(doubleVoteSlashRawUnits),
-    m_equivocationSlashRawUnits(equivocationSlashRawUnits),
+) : m_doubleVoteSlash(doubleVoteSlashRawUnits),
+    m_equivocationSlash(equivocationSlashRawUnits),
     m_defaultJailEpochs(defaultJailEpochs),
     m_tombstoneEquivocation(tombstoneEquivocation) {}
 
@@ -102,12 +102,12 @@ ValidatorPenaltyPolicy ValidatorPenaltyPolicy::conservativeTestnetPolicy() {
     );
 }
 
-std::int64_t ValidatorPenaltyPolicy::doubleVoteSlashRawUnits() const {
-    return m_doubleVoteSlashRawUnits;
+std::uint64_t ValidatorPenaltyPolicy::doubleVoteSlashRawUnits() const {
+    return m_doubleVoteSlash.rawUnits();
 }
 
-std::int64_t ValidatorPenaltyPolicy::equivocationSlashRawUnits() const {
-    return m_equivocationSlashRawUnits;
+std::uint64_t ValidatorPenaltyPolicy::equivocationSlashRawUnits() const {
+    return m_equivocationSlash.rawUnits();
 }
 
 std::uint64_t ValidatorPenaltyPolicy::defaultJailEpochs() const {
@@ -119,8 +119,7 @@ bool ValidatorPenaltyPolicy::tombstoneEquivocation() const {
 }
 
 bool ValidatorPenaltyPolicy::isValid() const {
-    return m_doubleVoteSlashRawUnits >= 0 &&
-           m_equivocationSlashRawUnits >= m_doubleVoteSlashRawUnits &&
+    return m_equivocationSlash >= m_doubleVoteSlash &&
            m_defaultJailEpochs > 0;
 }
 
@@ -156,7 +155,7 @@ ValidatorPenaltyAction ValidatorPenaltyPolicy::actionForEvidence(
     return ValidatorPenaltyAction::NONE;
 }
 
-std::int64_t ValidatorPenaltyPolicy::slashAmountForEvidence(
+std::uint64_t ValidatorPenaltyPolicy::slashAmountForEvidence(
     const SlashingEvidenceRecord& evidence
 ) const {
     const ValidatorPenaltyAction action = actionForEvidence(evidence);
@@ -166,10 +165,10 @@ std::int64_t ValidatorPenaltyPolicy::slashAmountForEvidence(
     }
 
     if (evidence.type() == SlashingEvidenceType::EQUIVOCATION) {
-        return m_equivocationSlashRawUnits;
+        return m_equivocationSlash.rawUnits();
     }
 
-    return m_doubleVoteSlashRawUnits;
+    return m_doubleVoteSlash.rawUnits();
 }
 
 std::uint64_t ValidatorPenaltyPolicy::jailEpochsForEvidence(
@@ -191,8 +190,8 @@ std::uint64_t ValidatorPenaltyPolicy::jailEpochsForEvidence(
 std::string ValidatorPenaltyPolicy::serialize() const {
     std::ostringstream output;
     output << "ValidatorPenaltyPolicy{"
-           << "doubleVoteSlashRawUnits=" << m_doubleVoteSlashRawUnits
-           << ";equivocationSlashRawUnits=" << m_equivocationSlashRawUnits
+           << "doubleVoteSlashRawUnits=" << m_doubleVoteSlash.rawUnits()
+           << ";equivocationSlashRawUnits=" << m_equivocationSlash.rawUnits()
            << ";defaultJailEpochs=" << m_defaultJailEpochs
            << ";tombstoneEquivocation=" << (m_tombstoneEquivocation ? "true" : "false")
            << "}";
@@ -206,7 +205,7 @@ ValidatorPenaltyDecision::ValidatorPenaltyDecision()
       m_evidenceType(SlashingEvidenceType::UNKNOWN),
       m_evidenceSeverity(SlashingEvidenceSeverity::UNKNOWN),
       m_action(ValidatorPenaltyAction::NONE),
-      m_slashAmountRawUnits(0),
+      m_slashAmount(0),
       m_jailEpochs(0),
       m_createdAt(0) {}
 
@@ -217,7 +216,7 @@ ValidatorPenaltyDecision::ValidatorPenaltyDecision(
     SlashingEvidenceType evidenceType,
     SlashingEvidenceSeverity evidenceSeverity,
     ValidatorPenaltyAction action,
-    std::int64_t slashAmountRawUnits,
+    std::uint64_t slashAmountRawUnits,
     std::uint64_t jailEpochs,
     std::int64_t createdAt
 ) : m_penaltyId(std::move(penaltyId)),
@@ -226,7 +225,7 @@ ValidatorPenaltyDecision::ValidatorPenaltyDecision(
     m_evidenceType(evidenceType),
     m_evidenceSeverity(evidenceSeverity),
     m_action(action),
-    m_slashAmountRawUnits(slashAmountRawUnits),
+    m_slashAmount(slashAmountRawUnits),
     m_jailEpochs(jailEpochs),
     m_createdAt(createdAt) {}
 
@@ -236,7 +235,7 @@ const std::string& ValidatorPenaltyDecision::validatorAddress() const { return m
 SlashingEvidenceType ValidatorPenaltyDecision::evidenceType() const { return m_evidenceType; }
 SlashingEvidenceSeverity ValidatorPenaltyDecision::evidenceSeverity() const { return m_evidenceSeverity; }
 ValidatorPenaltyAction ValidatorPenaltyDecision::action() const { return m_action; }
-std::int64_t ValidatorPenaltyDecision::slashAmountRawUnits() const { return m_slashAmountRawUnits; }
+std::uint64_t ValidatorPenaltyDecision::slashAmountRawUnits() const { return m_slashAmount.rawUnits(); }
 std::uint64_t ValidatorPenaltyDecision::jailEpochs() const { return m_jailEpochs; }
 std::int64_t ValidatorPenaltyDecision::createdAt() const { return m_createdAt; }
 
@@ -256,13 +255,13 @@ bool ValidatorPenaltyDecision::isValid() const {
         return false;
     }
 
-    if (m_slashAmountRawUnits < 0 || m_createdAt <= 0) {
+    if (m_createdAt <= 0) {
         return false;
     }
 
     if ((m_action == ValidatorPenaltyAction::WARNING ||
          m_action == ValidatorPenaltyAction::JAIL) &&
-        m_slashAmountRawUnits != 0) {
+        m_slashAmount.isPositive()) {
         return false;
     }
 
@@ -275,11 +274,11 @@ bool ValidatorPenaltyDecision::isValid() const {
     }
 
     if (m_action == ValidatorPenaltyAction::SLASH &&
-        (m_slashAmountRawUnits <= 0 || m_jailEpochs == 0)) {
+        (m_slashAmount.isZero() || m_jailEpochs == 0)) {
         return false;
     }
 
-    if (m_action == ValidatorPenaltyAction::TOMBSTONE && m_slashAmountRawUnits <= 0) {
+    if (m_action == ValidatorPenaltyAction::TOMBSTONE && m_slashAmount.isZero()) {
         return false;
     }
 
@@ -289,7 +288,7 @@ bool ValidatorPenaltyDecision::isValid() const {
         m_evidenceType,
         m_evidenceSeverity,
         m_action,
-        m_slashAmountRawUnits,
+        m_slashAmount.rawUnits(),
         m_jailEpochs
     );
 }
@@ -316,7 +315,7 @@ std::string ValidatorPenaltyDecision::encode() const {
   writer.writeUInt8(static_cast<std::uint8_t>(m_evidenceType));
   writer.writeUInt8(static_cast<std::uint8_t>(m_evidenceSeverity));
   writer.writeUInt8(static_cast<std::uint8_t>(m_action));
-  writer.writeInt64(m_slashAmountRawUnits);
+  writer.writeAmount(m_slashAmount);
   writer.writeUInt64(m_jailEpochs);
   writer.writeInt64(m_createdAt);
   return writer.byteString();
@@ -333,7 +332,7 @@ ValidatorPenaltyDecision ValidatorPenaltyDecision::decode(std::string_view bytes
       serialization::readEnum(reader, SlashingEvidenceSeverity::SLASHABLE);
   const ValidatorPenaltyAction action =
       serialization::readEnum(reader, ValidatorPenaltyAction::TOMBSTONE);
-  const std::int64_t slashAmountRawUnits = reader.readInt64();
+  const auto slashAmountRawUnits = reader.readAmount().rawUnits();
   const std::uint64_t jailEpochs = reader.readUInt64();
   const std::int64_t createdAt = reader.readInt64();
   reader.requireFullyConsumed();
@@ -361,7 +360,7 @@ ValidatorPenaltyDecision ValidatorPenaltyDecision::create(
     }
 
     const ValidatorPenaltyAction action = policy.actionForEvidence(evidence);
-    const std::int64_t slashAmount = policy.slashAmountForEvidence(evidence);
+    const std::uint64_t slashAmount = policy.slashAmountForEvidence(evidence);
     const std::uint64_t jailEpochs = policy.jailEpochsForEvidence(evidence);
     const crypto::Hash256 penaltyId = computePenaltyId(evidence, action, slashAmount, jailEpochs);
 
@@ -438,16 +437,15 @@ std::string ValidatorPenaltyApplicationResult::serialize() const {
 
 ValidatorPenaltyLedger::ValidatorPenaltyLedger() = default;
 
-void ValidatorPenaltyLedger::PenaltyTotals::include(
+bool ValidatorPenaltyLedger::PenaltyTotals::include(
     const ValidatorPenaltyDecision& decision
 ) {
-    // Valid decisions have nonnegative amounts, so saturation is independent
-    // of the order in which canonical decoding replays the decisions.
-    constexpr auto limit = std::numeric_limits<std::int64_t>::max();
-    const auto amount = decision.slashAmountRawUnits();
-    slash = slash > limit - amount ? limit : slash + amount;
+    const auto next = slash.tryAdd(utils::Amount(decision.slashAmountRawUnits()));
+    if (!next) return false;
+    slash = *next;
     jailed |= decision.jailsValidator();
     tombstoned |= decision.tombstonesValidator();
+    return true;
 }
 
 ValidatorPenaltyApplicationResult ValidatorPenaltyLedger::applyEvidence(
@@ -574,8 +572,14 @@ ValidatorPenaltyApplicationResult ValidatorPenaltyLedger::applyDecision(
     ValidatorPenaltyLedger next = *this;
     const auto* previous = m_byValidator.get(decision.validatorAddress());
     ValidatorPenalties updated = previous ? *previous : ValidatorPenalties{};
+    const auto total = m_totalSlash.tryAdd(utils::Amount(decision.slashAmountRawUnits()));
+    if (!total || !updated.totals.include(decision)) {
+        return ValidatorPenaltyApplicationResult(
+            ValidatorPenaltyApplicationStatus::REJECTED,
+            "Cumulative penalties exceed the monetary limit.", std::nullopt);
+    }
+    next.m_totalSlash = *total;
     updated.ids.push_back(decision.penaltyId());
-    updated.totals.include(decision);
     next.m_byValidator.insert_or_assign(decision.validatorAddress(), std::move(updated));
 
     if (!next.m_decisionsByPenaltyId.emplace(decision.penaltyId(), decision) ||
@@ -650,11 +654,11 @@ std::vector<ValidatorPenaltyDecision> ValidatorPenaltyLedger::decisionsForValida
     return decisions;
 }
 
-std::int64_t ValidatorPenaltyLedger::totalSlashAmountForValidator(
+std::uint64_t ValidatorPenaltyLedger::totalSlashAmountForValidator(
     const std::string& validatorAddress
 ) const {
     const auto* found = m_byValidator.get(validatorAddress);
-    return found ? found->totals.slash : 0;
+    return found ? found->totals.slash.rawUnits() : 0;
 }
 
 bool ValidatorPenaltyLedger::validatorIsJailed(const std::string& validatorAddress) const {
@@ -693,6 +697,7 @@ bool ValidatorPenaltyLedger::isValid() const {
     }
 
     std::set<crypto::Hash256> seen;
+    utils::Amount total;
     for (const auto& [validatorAddress, penalties] : m_byValidator) {
         if (!isSafeScalar(validatorAddress) || penalties.ids.empty()) {
             return false;
@@ -705,14 +710,17 @@ bool ValidatorPenaltyLedger::isValid() const {
                 !seen.insert(penaltyId).second) {
                 return false;
             }
-            totals.include(*decision);
+            if (!totals.include(*decision)) return false;
         }
+        const auto next = total.tryAdd(totals.slash);
+        if (!next) return false;
+        total = *next;
         if (totals != penalties.totals) {
             return false;
         }
     }
 
-    return seen.size() == size();
+    return seen.size() == size() && total == m_totalSlash;
 }
 
 std::string ValidatorPenaltyLedger::encode() const {

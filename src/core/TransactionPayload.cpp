@@ -259,7 +259,7 @@ GovernanceProposalPayload::GovernanceProposalPayload(
     : m_type(type), m_votingStartDelayBlocks(delay), m_votingPeriodBlocks(period),
       m_quorumNumerator(quorumN), m_quorumDenominator(quorumD),
       m_approvalNumerator(approvalN), m_approvalDenominator(approvalD),
-      m_parameterEffectiveHeight(0), m_treasuryAmountRaw(0) {}
+      m_parameterEffectiveHeight(0) {}
 
 GovernanceProposalPayload GovernanceProposalPayload::parameterChange(
     GovernanceParameterTarget target, std::uint64_t value, std::uint64_t effectiveHeight,
@@ -277,7 +277,7 @@ GovernanceProposalPayload GovernanceProposalPayload::parameterChange(
 
 GovernanceProposalPayload GovernanceProposalPayload::treasurySpend(
     std::string recipient,
-    std::int64_t amountRaw, std::uint64_t votingStartDelayBlocks,
+    std::uint64_t amountRaw, std::uint64_t votingStartDelayBlocks,
     std::uint64_t votingPeriodBlocks, std::uint64_t quorumNumerator,
     std::uint64_t quorumDenominator, std::uint64_t approvalNumerator,
     std::uint64_t approvalDenominator) {
@@ -285,7 +285,7 @@ GovernanceProposalPayload GovernanceProposalPayload::treasurySpend(
       votingStartDelayBlocks, votingPeriodBlocks, quorumNumerator,
       quorumDenominator, approvalNumerator, approvalDenominator);
   result.m_treasuryRecipient = std::move(recipient);
-  result.m_treasuryAmountRaw = amountRaw;
+  result.m_treasuryAmount = utils::Amount::fromRawUnits(amountRaw);
   return result;
 }
 
@@ -344,8 +344,8 @@ std::uint64_t GovernanceProposalPayload::parameterEffectiveHeight() const {
 const std::string &GovernanceProposalPayload::treasuryRecipient() const {
   return m_treasuryRecipient;
 }
-std::int64_t GovernanceProposalPayload::treasuryAmountRaw() const {
-  return m_treasuryAmountRaw;
+std::uint64_t GovernanceProposalPayload::treasuryAmountRaw() const {
+  return m_treasuryAmount.rawUnits();
 }
 
 bool GovernanceProposalPayload::isValid() const {
@@ -360,7 +360,7 @@ bool GovernanceProposalPayload::isValid() const {
   case GovernanceProposalType::PARAMETER_CHANGE:
     return m_target < GovernanceParameterTarget::UNKNOWN && m_parameterEffectiveHeight > 0;
   case GovernanceProposalType::TREASURY_SPEND:
-    return safeScalar(m_treasuryRecipient, MAX_GOVERNANCE_SCALAR_BYTES) && m_treasuryAmountRaw > 0;
+    return safeScalar(m_treasuryRecipient, MAX_GOVERNANCE_SCALAR_BYTES) && m_treasuryAmount.isPositive();
   case GovernanceProposalType::TEXT:
     return !m_motionId.isZero();
   }
@@ -390,7 +390,7 @@ std::string GovernanceProposalPayload::encode() const {
     break;
   case GovernanceProposalType::TREASURY_SPEND:
     serialization::writeAccount(writer, m_treasuryRecipient);
-    writer.writeInt64(m_treasuryAmountRaw);
+    writer.writeAmount(m_treasuryAmount);
     break;
   case GovernanceProposalType::TEXT:
     writer.writeHash(m_motionId);
@@ -437,7 +437,7 @@ GovernanceProposalPayload GovernanceProposalPayload::read(std::string_view bytes
     const auto number = reader.readString();
     value.m_parameterEffectiveHeight = reader.readUInt64();
     value.m_treasuryRecipient = serialization::readAccount(reader);
-    value.m_treasuryAmountRaw = reader.readInt64();
+    value.m_treasuryAmount = reader.readAmount();
     if (value.m_type == GovernanceProposalType::PARAMETER_CHANGE) {
       value.m_target = parseParameterKey(target);
       value.m_value = parseParameterNumber(number);
@@ -445,7 +445,7 @@ GovernanceProposalPayload GovernanceProposalPayload::read(std::string_view bytes
       throw std::invalid_argument("Unexpected historical parameter fields.");
     }
     if (value.m_type != GovernanceProposalType::TREASURY_SPEND &&
-        (!value.m_treasuryRecipient.empty() || value.m_treasuryAmountRaw)) {
+        (!value.m_treasuryRecipient.empty() || value.m_treasuryAmount.isPositive())) {
       throw std::invalid_argument("Unexpected historical treasury fields.");
     }
     value.m_historicalBytes.assign(bytes);
@@ -458,7 +458,7 @@ GovernanceProposalPayload GovernanceProposalPayload::read(std::string_view bytes
       break;
     case GovernanceProposalType::TREASURY_SPEND:
       value.m_treasuryRecipient = serialization::readAccount(reader);
-      value.m_treasuryAmountRaw = reader.readInt64();
+      value.m_treasuryAmount = reader.readAmount();
       break;
     case GovernanceProposalType::TEXT:
       value.m_motionId = reader.readHash();

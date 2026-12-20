@@ -119,6 +119,12 @@ TreasurySpendValidationResult TreasurySpendValidator::validateSpend(
         "treasury proposal is invalid: " + proposal.rejectionReason());
   }
 
+  if (proposal.recipientAddress() == treasury.accountAddress()) {
+    return TreasurySpendValidationResult::rejected(
+        TreasurySpendStatus::INVALID_PROPOSAL,
+        "Treasury spend recipient cannot be the source account.");
+  }
+
   if (policy.requireApproval()) {
     if (!approval.isValid()) {
       return TreasurySpendValidationResult::rejected(
@@ -177,23 +183,20 @@ TreasurySpendValidationResult TreasurySpendValidator::validateSpend(
             std::to_string(policy.maxSpendPerProposal().rawUnits()) + ")");
   }
 
-  // Overflow guard for epoch spend total before computing it.
-  if (proposal.amount().rawUnits() >
-      std::numeric_limits<std::int64_t>::max() - epochSpentSoFar.rawUnits()) {
+  const auto totalAfter = epochSpentSoFar.tryAdd(proposal.amount());
+  if (!totalAfter) {
     return TreasurySpendValidationResult::rejected(
         TreasurySpendStatus::EPOCH_SPEND_OVERFLOW,
-        "epoch spend total would overflow int64: epochSpentSoFar=" +
+        "epoch spend total would overflow: epochSpentSoFar=" +
             std::to_string(epochSpentSoFar.rawUnits()) +
             " proposalAmount=" + std::to_string(proposal.amount().rawUnits()));
   }
 
   // Per-epoch limit: zero limit means no spending is permitted.
-  const std::int64_t totalAfter =
-      epochSpentSoFar.rawUnits() + proposal.amount().rawUnits();
-  if (utils::Amount::fromRawUnits(totalAfter) > policy.maxSpendPerEpoch()) {
+  if (*totalAfter > policy.maxSpendPerEpoch()) {
     return TreasurySpendValidationResult::rejected(
         TreasurySpendStatus::EPOCH_LIMIT_EXCEEDED,
-        "epoch spend total (" + std::to_string(totalAfter) +
+        "epoch spend total (" + std::to_string(totalAfter->rawUnits()) +
             ") would exceed maxSpendPerEpoch (" +
             std::to_string(policy.maxSpendPerEpoch().rawUnits()) + ")");
   }
@@ -207,10 +210,7 @@ TreasurySpendValidationResult TreasurySpendValidator::validateSpend(
   }
 
   const utils::Amount balanceBefore = treasury.balance();
-  // Balance underflow is impossible here: the balance check above ensures
-  // proposal.amount() <= treasury.balance(), so the subtraction is safe.
-  const utils::Amount balanceAfter = utils::Amount::fromRawUnits(
-      balanceBefore.rawUnits() - proposal.amount().rawUnits());
+  const auto balanceAfter = balanceBefore - proposal.amount();
 
   // The spend ID commits the full execution context, so the same proposal
   // cannot produce an identical spend record under different conditions.
@@ -219,7 +219,7 @@ TreasurySpendValidationResult TreasurySpendValidator::validateSpend(
   spendContext.writeUInt64(currentBlockHeight);
   spendContext.writeUInt64(proposal.requestedEpoch());
   spendContext.writeString(proposal.recipientAddress());
-  spendContext.writeInt64(proposal.amount().rawUnits());
+  spendContext.writeAmount(proposal.amount());
   const crypto::Hash256 spendId =
       crypto::taggedHash("TREASURY/SPEND-ID", spendContext.bytes());
 

@@ -246,6 +246,15 @@ bool NetworkParameters::isValid() const {
     return false;
   }
 
+  if (m_minimumFeeRawUnits > utils::Amount::MAX_RAW_UNITS ||
+      m_treasuryMaxSpendPerProposalRawUnits > utils::Amount::MAX_RAW_UNITS ||
+      m_treasuryMaxSpendPerEpochRawUnits > utils::Amount::MAX_RAW_UNITS ||
+      m_doubleVoteSlashFractionBasisPoints > 10'000 ||
+      m_proposerEquivocationSlashFractionBasisPoints > 10'000 ||
+      m_epochSlashCapBasisPoints > 10'000) {
+    return false;
+  }
+
   if (!consensus::QuorumThreshold::isCanonicalFraction(
           m_quorumThresholdNumerator, m_quorumThresholdDenominator)) {
     return false;
@@ -453,13 +462,13 @@ utils::Amount GenesisAccountConfig::balance() const { return m_balance; }
 std::uint64_t GenesisAccountConfig::nonce() const { return m_nonce; }
 
 bool GenesisAccountConfig::isValid() const {
-  return isSafeScalar(m_address) && !m_balance.isNegative();
+  return isSafeScalar(m_address);
 }
 
 std::string GenesisAccountConfig::encode() const {
   serialization::CanonicalWriter writer;
   serialization::writeAccount(writer, m_address);
-  writer.writeInt64(m_balance.rawUnits());
+  writer.writeAmount(m_balance);
   writer.writeUInt64(m_nonce);
   return writer.byteString();
 }
@@ -499,14 +508,8 @@ struct GenesisConfig::Data {
       if (!account.isValid() || !balances.emplace(account.address(), account.balance()).second) {
         return;
       }
-      // An overflowing supply is reported by initialSupply(), as before.
-      // Preserve validation and the canonical ID of the document itself.
-      if (supply && account.balance().rawUnits() >
-                        std::numeric_limits<std::int64_t>::max() - supply->rawUnits()) {
-        supply.reset();
-      } else if (supply) {
-        supply = *supply + account.balance();
-      }
+      supply = supply->tryAdd(account.balance());
+      if (!supply) return;
     }
     valid = true;
   }
@@ -566,11 +569,11 @@ utils::Amount GenesisConfig::balanceAtGenesis(std::string_view address) const {
 }
 
 utils::Amount GenesisConfig::initialSupply() const {
+  if (!data().supply) {
+    throw std::overflow_error("Genesis supply exceeds the monetary limit.");
+  }
   if (!isValid()) {
     throw std::invalid_argument("Cannot calculate supply from invalid genesis config.");
-  }
-  if (!data().supply) {
-    throw std::overflow_error("Amount addition overflow.");
   }
   return *data().supply;
 }

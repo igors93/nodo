@@ -29,7 +29,7 @@ crypto::Hash256 digestForCheckpoint(
     serialization::writeAccount(writer, validatorAddress);
     writer.writeUInt64(blockHeight);
     writer.writeUInt16(score);
-    writer.writeInt64(lockedStake.rawUnits());
+    writer.writeAmount(lockedStake);
     writer.writeUInt64(scoreRecordCount);
     return crypto::taggedHash("AUDIT/CHECKPOINT-SOURCE", writer.bytes());
 }
@@ -103,7 +103,6 @@ bool ValidatorSecurityCheckpoint::isValid() const {
         m_score < SECURITY_SCORE_MIN ||
         m_score > SECURITY_SCORE_MAX ||
         m_band != ValidatorSecurityCheckpointBuilder::bandForScore(m_score) ||
-        m_lockedStake.isNegative() ||
         m_securityScoreRecordCount == 0 ||
         m_reason != ValidatorSecurityCheckpointBuilder::SECURITY_CHECKPOINT_REASON ||
         m_sourceDigest.isZero()) {
@@ -125,7 +124,7 @@ std::string ValidatorSecurityCheckpoint::encode() const {
   writer.writeUInt64(m_blockHeight);
   writer.writeUInt16(m_score);
   writer.writeString(m_band);
-  writer.writeInt64(m_lockedStake.rawUnits());
+  writer.writeAmount(m_lockedStake);
   writer.writeUInt64(m_securityScoreRecordCount);
   writer.writeString(m_reason);
   writer.writeHash(m_sourceDigest);

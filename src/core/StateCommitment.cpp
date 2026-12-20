@@ -98,7 +98,7 @@ crypto::Hash256 StateCommitment::hashAccounts(
     writer.writeUInt32(static_cast<std::uint32_t>(sortedAccounts.size()));
     for (const auto& account : sortedAccounts) {
         serialization::writeAccount(writer, account.address());
-        writer.writeInt64(account.balance().rawUnits());
+        writer.writeAmount(account.balance());
         writer.writeUInt64(account.nonce());
     }
     return crypto::taggedHash("COMMITMENT/accounts", writer.bytes());

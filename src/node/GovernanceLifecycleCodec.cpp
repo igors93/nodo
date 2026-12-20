@@ -72,34 +72,11 @@ std::uint32_t parseU32(
     return static_cast<std::uint32_t>(parsed);
 }
 
-std::int64_t parseI64(
-    const std::string& value,
-    const std::string& field
-) {
+utils::Amount parseAmount(const std::string& value, const std::string& field) {
     try {
-        if (value.empty()) {
-            throw std::invalid_argument("empty");
-        }
-        for (std::size_t index = 0; index < value.size(); ++index) {
-            const char c = value[index];
-            if (c == '-' && index == 0 && value.size() > 1) {
-                continue;
-            }
-            if (c < '0' || c > '9') {
-                throw std::invalid_argument("malformed");
-            }
-        }
-        std::size_t parsedCharacters = 0;
-        const long long parsed = std::stoll(value, &parsedCharacters);
-        if (parsedCharacters != value.size()) {
-            throw std::invalid_argument("malformed");
-        }
-        return static_cast<std::int64_t>(parsed);
-    } catch (const std::exception&) {
-        throw std::runtime_error(
-            "GovernanceLifecycleCodec: field '" + field +
-            "' is not a valid int64: " + value
-        );
+        return utils::Amount::parseRawUnits(value);
+    } catch (const std::invalid_argument&) {
+        throw std::runtime_error("GovernanceLifecycleCodec: invalid amount in " + field);
     }
 }
 
@@ -162,10 +139,10 @@ economics::TreasuryProposal decodeTreasuryProposal(
     return economics::TreasuryProposal(
         doc.requireHash(prefix + "proposalId"),
         doc.requireField(prefix + "recipientAddress"),
-        utils::Amount::fromRawUnits(parseI64(
+        parseAmount(
             doc.requireField(prefix + "amountRawUnits"),
             prefix + "amountRawUnits"
-        )),
+        ),
         doc.requireField(prefix + "purpose"),
         parseU64(
             doc.requireField(prefix + "createdAtBlock"),
@@ -564,18 +541,18 @@ economics::GovernanceLifecycleRecord GovernanceLifecycleCodec::decodeFromDocumen
 
     const economics::GovernanceVotingPolicy votingPolicy(
         doc.requireField(prefix + "votingPolicy.policyVersion"),
-        utils::Amount::fromRawUnits(parseI64(
+        parseAmount(
             doc.requireField(prefix + "votingPolicy.quorumVotingPowerRawUnits"),
             prefix + "votingPolicy.quorumVotingPowerRawUnits"
-        )),
+        ),
         parseU32(
             doc.requireField(prefix + "votingPolicy.approvalThresholdBasisPoints"),
             prefix + "votingPolicy.approvalThresholdBasisPoints"
         ),
-        utils::Amount::fromRawUnits(parseI64(
+        parseAmount(
             doc.requireField(prefix + "votingPolicy.minimumVotingPowerRawUnits"),
             prefix + "votingPolicy.minimumVotingPowerRawUnits"
-        )),
+        ),
         parseBool(
             doc.requireField(prefix + "votingPolicy.allowAbstain"),
             prefix + "votingPolicy.allowAbstain"
@@ -678,10 +655,10 @@ economics::GovernanceLifecycleRecord GovernanceLifecycleCodec::decodeFromDocumen
             doc.requireHash(votePrefix + "governanceProposalId"),
             doc.requireField(votePrefix + "voterId"),
             choice,
-            utils::Amount::fromRawUnits(parseI64(
+            parseAmount(
                 doc.requireField(votePrefix + "votingPowerRawUnits"),
                 votePrefix + "votingPowerRawUnits"
-            )),
+            ),
             parseU64(
                 doc.requireField(votePrefix + "castAtBlock"),
                 votePrefix + "castAtBlock"

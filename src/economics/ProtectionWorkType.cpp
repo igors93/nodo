@@ -92,7 +92,7 @@ bool ProtectionBudgetSplit::isValid() const {
 
 utils::Amount ProtectionBudgetSplit::slice(utils::Amount epochEmissionCap,
                                            ProtectionWorkType pillar) const {
-  if (!isValid() || epochEmissionCap.isNegative()) {
+  if (!isValid()) {
     throw std::invalid_argument("Invalid protection budget split or cap.");
   }
   std::uint32_t basisPoints = 0;
@@ -114,10 +114,7 @@ utils::Amount ProtectionBudgetSplit::slice(utils::Amount epochEmissionCap,
     basisPoints = 0;
     break;
   }
-  const unsigned __int128 scaled =
-      static_cast<unsigned __int128>(epochEmissionCap.rawUnits()) * basisPoints /
-      kBasisPoints;
-  return utils::Amount::fromRawUnits(static_cast<std::int64_t>(scaled));
+  return epochEmissionCap.mulDiv(basisPoints, kBasisPoints);
 }
 
 } // namespace nodo::economics

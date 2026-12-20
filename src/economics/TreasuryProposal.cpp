@@ -67,7 +67,7 @@ std::string TreasuryProposal::encode() const {
   serialization::CanonicalWriter writer;
   writer.writeHash(m_proposalId);
   writer.writeString(m_recipientAddress);
-  writer.writeInt64(m_amount.rawUnits());
+  writer.writeAmount(m_amount);
   writer.writeString(m_purpose);
   writer.writeUInt64(m_createdAtBlock);
   writer.writeUInt64(m_requestedEpoch);

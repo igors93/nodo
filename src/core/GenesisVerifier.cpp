@@ -108,21 +108,14 @@ GenesisVerificationResult GenesisVerifier::verify(
                 "A genesis account has an invalid configuration."
             );
         }
-        if (account.balance().isNegative()) {
+        const auto sum = totalBalances.tryAdd(account.balance());
+        if (!sum) {
             return GenesisVerificationResult::invalid(
-                GenesisVerificationStatus::NEGATIVE_BALANCE,
-                "Genesis account '" + account.address() +
-                "' has a negative balance."
+                GenesisVerificationStatus::SUPPLY_MISMATCH,
+                "Total genesis balances exceed the monetary limit."
             );
         }
-        totalBalances = totalBalances + account.balance();
-    }
-
-    if (totalBalances.isNegative()) {
-        return GenesisVerificationResult::invalid(
-            GenesisVerificationStatus::NEGATIVE_SUPPLY,
-            "Total genesis supply is negative."
-        );
+        totalBalances = *sum;
     }
 
     return GenesisVerificationResult::valid();
@@ -132,18 +125,6 @@ GenesisVerificationResult GenesisVerifier::verifySupplyBalance(
     utils::Amount totalAccountBalances,
     utils::Amount declaredTotalSupply
 ) {
-    if (declaredTotalSupply.isNegative()) {
-        return GenesisVerificationResult::invalid(
-            GenesisVerificationStatus::NEGATIVE_SUPPLY,
-            "Declared total supply is negative."
-        );
-    }
-    if (totalAccountBalances.isNegative()) {
-        return GenesisVerificationResult::invalid(
-            GenesisVerificationStatus::NEGATIVE_SUPPLY,
-            "Total account balances sum to a negative value."
-        );
-    }
     if (totalAccountBalances != declaredTotalSupply) {
         return GenesisVerificationResult::invalid(
             GenesisVerificationStatus::SUPPLY_MISMATCH,

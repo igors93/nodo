@@ -52,18 +52,6 @@ bool shouldReplaceScore(
     return false;
 }
 
-std::uint64_t safeAddForDistributionAudit(
-    std::uint64_t left,
-    std::uint64_t right,
-    const std::string& context
-) {
-    if (left > std::numeric_limits<std::uint64_t>::max() - right) {
-        throw std::overflow_error("Unsigned addition overflow in " + context + ".");
-    }
-
-    return left + right;
-}
-
 } // namespace
 
 ValidatorRewardShare::ValidatorRewardShare()
@@ -228,11 +216,6 @@ std::vector<GenesisRewardRecord> EpochRewardDistribution::genesisRewardRecords()
     return records;
 }
 
-/**
- * Validates the reward distribution structure for the epoch.
- * Ensures that the amounts sum up correctly and that there are no negative values or 
- * structural mismatches within the validator and treasury allocations.
- */
 bool EpochRewardDistribution::isValid() const {
     if (!m_protectionEpoch.isValid()) {
         return false;
@@ -243,10 +226,6 @@ bool EpochRewardDistribution::isValid() const {
     }
 
     if (m_targetWorkWeight == 0) {
-        return false;
-    }
-
-    if (m_distributedSecurityEmission.isNegative()) {
         return false;
     }
 
@@ -279,25 +258,15 @@ bool EpochRewardDistribution::isValid() const {
             return false;
         }
 
-        recalculatedAcceptedWork =
-            safeAddForDistributionAudit(
-                recalculatedAcceptedWork,
-                reward.acceptedWorkWeight(),
-                "EpochRewardDistribution accepted work audit"
-            );
-
-        recalculatedEffectiveWeight =
-            safeAddForDistributionAudit(
-                recalculatedEffectiveWeight,
-                reward.effectiveRewardWeight(),
-                "EpochRewardDistribution effective weight audit"
-            );
-
-        recalculatedRewards = recalculatedRewards + reward.rewardAmount();
-    }
-
-    if (recalculatedAcceptedWork > m_totalAcceptedWorkWeight) {
-        return false;
+        const auto sum = recalculatedRewards.tryAdd(reward.rewardAmount());
+        if (!sum ||
+            reward.acceptedWorkWeight() > m_totalAcceptedWorkWeight - recalculatedAcceptedWork ||
+            reward.effectiveRewardWeight() > m_totalEffectiveRewardWeight - recalculatedEffectiveWeight) {
+            return false;
+        }
+        recalculatedAcceptedWork += reward.acceptedWorkWeight();
+        recalculatedEffectiveWeight += reward.effectiveRewardWeight();
+        recalculatedRewards = *sum;
     }
 
     if (recalculatedEffectiveWeight != m_totalEffectiveRewardWeight) {
@@ -352,14 +321,6 @@ EpochRewardDistribution EpochRewardDistributor::distribute(
 
     if (endBlock < startBlock) {
         throw std::invalid_argument("Epoch end block cannot be lower than start block.");
-    }
-
-    if (currentCirculatingSupply.isNegative()) {
-        throw std::invalid_argument("Current circulating supply cannot be negative.");
-    }
-
-    if (feesCollected.isNegative()) {
-        throw std::invalid_argument("Collected fees cannot be negative.");
     }
 
     if (targetWorkWeight == 0) {
@@ -554,27 +515,20 @@ EpochRewardDistribution EpochRewardDistributor::distribute(
 
     for (auto& candidate : candidates) {
         candidate.rewardAmount =
-            utils::Amount::fromRawUnits(
-                multiplyDivideRawUnits(
-                    securityEmission.rawUnits(),
-                    candidate.effectiveRewardWeight,
-                    totalEffectiveRewardWeight
-                )
-            );
+            securityEmission.mulDiv(candidate.effectiveRewardWeight, totalEffectiveRewardWeight);
 
         distributedSecurityEmission =
             distributedSecurityEmission + candidate.rewardAmount;
     }
 
-    std::int64_t remainderRaw =
-        securityEmission.rawUnits() - distributedSecurityEmission.rawUnits();
+    auto remainderRaw = (securityEmission - distributedSecurityEmission).rawUnits();
 
     /*
      * Remainder is deterministic and should be smaller than candidate count.
      * Give one raw unit to validators in address order until exhausted.
      */
     for (auto& candidate : candidates) {
-        if (remainderRaw <= 0) {
+        if (remainderRaw == 0) {
             break;
         }
 
@@ -584,7 +538,11 @@ EpochRewardDistribution EpochRewardDistributor::distribute(
         --remainderRaw;
     }
 
+    // The denominator includes all eligible work. The audited output only
+    // carries positive payouts, so its weight must match those records even
+    // when there are fewer raw units than eligible validators.
     std::vector<ValidatorRewardShare> rewards;
+    std::uint64_t paidWeight = 0;
     distributedSecurityEmission = utils::Amount::fromRawUnits(0);
 
     for (const auto& candidate : candidates) {
@@ -592,6 +550,7 @@ EpochRewardDistribution EpochRewardDistributor::distribute(
             continue;
         }
 
+        paidWeight = safeAdd(paidWeight, candidate.effectiveRewardWeight, "paid work");
         GenesisRewardRecord rewardRecord(
             epochId,
             candidate.validatorAddress,
@@ -627,8 +586,8 @@ EpochRewardDistribution EpochRewardDistributor::distribute(
             distributedSecurityEmission + candidate.rewardAmount;
     }
 
-    if (distributedSecurityEmission > securityEmission) {
-        throw std::logic_error("Reward distributor exceeded security emission cap.");
+    if (distributedSecurityEmission != securityEmission) {
+        throw std::logic_error("Distributed rewards do not match the security emission.");
     }
 
     EpochRewardDistribution distribution(
@@ -636,7 +595,7 @@ EpochRewardDistribution EpochRewardDistributor::distribute(
         policy.policyVersion(),
         targetWorkWeight,
         totalAcceptedWorkWeight,
-        totalEffectiveRewardWeight,
+        paidWeight,
         distributedSecurityEmission,
         rewards
     );
@@ -693,33 +652,6 @@ std::uint64_t EpochRewardDistributor::safeMultiply(
     }
 
     return left * right;
-}
-
-std::int64_t EpochRewardDistributor::multiplyDivideRawUnits(
-    std::int64_t rawUnits,
-    std::uint64_t numerator,
-    std::uint64_t denominator
-) {
-    if (rawUnits < 0) {
-        throw std::invalid_argument("Raw units cannot be negative.");
-    }
-
-    if (denominator == 0) {
-        throw std::invalid_argument("Denominator cannot be zero.");
-    }
-
-    if (numerator > denominator) {
-        throw std::invalid_argument("Reward numerator cannot exceed denominator.");
-    }
-
-    const unsigned __int128 result =
-        (static_cast<unsigned __int128>(rawUnits) * numerator) / denominator;
-
-    if (result > static_cast<unsigned __int128>(std::numeric_limits<std::int64_t>::max())) {
-        throw std::overflow_error("Reward amount calculation overflow.");
-    }
-
-    return static_cast<std::int64_t>(result);
 }
 
 crypto::Hash256 EpochRewardDistributor::buildWorkSummaryHash(

@@ -295,8 +295,8 @@ std::string Transaction::signingPayload() const {
   serialization::writeAccount(writer, m_toAddress);
   writer.writeUInt64(m_nonce);
   writer.writeInt64(m_timestamp);
-  writer.writeInt64(m_amount.rawUnits());
-  writer.writeInt64(m_fee.rawUnits());
+  writer.writeAmount(m_amount);
+  writer.writeAmount(m_fee);
   writer.writeUInt32(static_cast<std::uint32_t>(m_inputCoinLotIds.size()));
   for (const crypto::Hash256 &lot : m_inputCoinLotIds) {
     writer.writeHash(lot);
@@ -342,10 +342,6 @@ bool Transaction::isStructurallyValid(const crypto::CryptoPolicy &policy,
 
   std::string shapeReason;
   if (!TransactionTypePolicyRegistry::validateShape(*this, shapeReason)) {
-    return false;
-  }
-
-  if (m_fee.isNegative()) {
     return false;
   }
 
@@ -408,8 +404,12 @@ Transaction Transaction::decode(std::string_view bytes) {
   const std::string to = serialization::readAccount(reader);
   const std::uint64_t nonce = reader.readUInt64();
   const std::int64_t timestamp = reader.readInt64();
-  const utils::Amount amount = utils::Amount::fromRawUnits(reader.readInt64());
-  const utils::Amount fee = utils::Amount::fromRawUnits(reader.readInt64());
+  const utils::Amount amount = reader.readAmount();
+  const utils::Amount fee = reader.readAmount();
+  if (TransactionTypePolicyRegistry::policyFor(type).debitRule ==
+          TransactionDebitRule::AMOUNT_PLUS_FEE && !amount.tryAdd(fee)) {
+    throw std::invalid_argument("Encoded transaction debit exceeds the monetary limit.");
+  }
   const std::uint32_t lotCount = reader.readCount(crypto::Hash256::SIZE);
   std::vector<crypto::Hash256> inputLots;
   inputLots.reserve(lotCount);

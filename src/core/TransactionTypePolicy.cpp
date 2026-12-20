@@ -174,6 +174,11 @@ bool TransactionTypePolicyRegistry::validateShape(
     reason = "Transaction amount must be positive for this type.";
     return false;
   }
+  if (policy.debitRule == TransactionDebitRule::AMOUNT_PLUS_FEE &&
+      !transaction.amount().tryAdd(transaction.fee())) {
+    reason = "Transaction amount plus fee exceeds the monetary limit.";
+    return false;
+  }
   if (transaction.toAddress().empty()) {
     reason = "Transaction target is required.";
     return false;

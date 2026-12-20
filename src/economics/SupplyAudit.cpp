@@ -69,45 +69,40 @@ SupplyAuditResult SupplyAudit::audit(
     utils::Amount genesisSupply, const std::vector<ValidatorStakeState> &stakes,
     utils::Amount treasury, utils::Amount totalRewardsMinted,
     utils::Amount totalFeesBurned, utils::Amount freeCirculation) {
-  if (genesisSupply.isNegative()) {
-    return SupplyAuditResult::invalid("Genesis supply is negative.");
-  }
-  if (treasury.isNegative()) {
-    return SupplyAuditResult::invalid("Treasury amount is negative.");
-  }
-  if (totalRewardsMinted.isNegative()) {
-    return SupplyAuditResult::invalid("Rewards minted is negative.");
-  }
-  if (totalFeesBurned.isNegative()) {
-    return SupplyAuditResult::invalid("Fees burned is negative.");
-  }
-  if (freeCirculation.isNegative()) {
-    return SupplyAuditResult::invalid("Free circulation is negative.");
-  }
-
-  utils::Amount totalBonded = utils::Amount::fromRawUnits(0);
-  utils::Amount totalSlashed = utils::Amount::fromRawUnits(0);
+  utils::Amount totalBonded;
+  utils::Amount totalSlashed;
 
   for (const auto &stake : stakes) {
     if (!stake.isValid()) {
       return SupplyAuditResult::invalid("Invalid stake state for validator: " +
                                         stake.account().validatorAddress());
     }
-    totalBonded = totalBonded + stake.account().bondedAmount();
-    totalSlashed = totalSlashed + stake.account().slashedAmount();
+    // StakeAccount retains the gross bond. Count a penalty once by
+    // splitting that principal into remaining and slashed balances.
+    const auto &account = stake.account();
+    const auto remaining = account.bondedAmount() - account.slashedAmount();
+    const auto bonded = totalBonded.tryAdd(remaining);
+    const auto slashed = totalSlashed.tryAdd(account.slashedAmount());
+    if (!bonded || !slashed) {
+      return SupplyAuditResult::invalid("Stake total overflow.");
+    }
+    totalBonded = *bonded;
+    totalSlashed = *slashed;
   }
 
-  // Invariant: genesisSupply + rewardsMinted - feesBurned
-  //            = bonded + freeCirculation + treasury + slashed
-  const utils::Amount lhs =
-      (genesisSupply + totalRewardsMinted) - totalFeesBurned;
-  const utils::Amount rhs =
-      totalBonded + freeCirculation + treasury + totalSlashed;
-
-  if (lhs.isNegative()) {
-    return SupplyAuditResult::invalid(
-        "Effective supply (genesis + rewards - burned) is negative.");
+  // Audit aggregate flows that may have occurred in either order.
+  using Wide = unsigned __int128;
+  const auto issued = static_cast<Wide>(genesisSupply.rawUnits()) + totalRewardsMinted.rawUnits();
+  const auto held = static_cast<Wide>(totalBonded.rawUnits()) + freeCirculation.rawUnits() +
+                    treasury.rawUnits() + totalSlashed.rawUnits();
+  if (issued < totalFeesBurned.rawUnits() ||
+      issued - totalFeesBurned.rawUnits() > utils::Amount::MAX_RAW_UNITS ||
+      held > utils::Amount::MAX_RAW_UNITS) {
+    return SupplyAuditResult::invalid("Supply totals outside the monetary range.");
   }
+  const auto lhs = utils::Amount::fromRawUnits(
+      static_cast<std::uint64_t>(issued - totalFeesBurned.rawUnits()));
+  const auto rhs = utils::Amount::fromRawUnits(static_cast<std::uint64_t>(held));
 
   if (lhs != rhs) {
     std::ostringstream oss;
@@ -235,11 +230,6 @@ void SupplySequenceAuditResult::append(const SupplyDelta &delta) {
             std::to_string(m_finalSupply.rawUnits()) + " but got " +
             std::to_string(delta.supplyBefore().rawUnits()) + ".",
         delta.blockHeight());
-  } else if (delta.supplyAfter().isNegative()) {
-    *this = invalid(SupplyAuditStatus::SUPPLY_UNDERFLOW,
-                    "Supply underflow at block " +
-                        std::to_string(delta.blockHeight()) + ".",
-                    delta.blockHeight());
   } else {
     m_finalSupply = delta.supplyAfter();
     ++m_deltaCount;
