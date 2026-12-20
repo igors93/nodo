@@ -123,10 +123,11 @@ void testFinalizedMaximum() {
   Directory scratch;
   const auto v = crypto::KeyPair::createDeterministicBls12381KeyPair("maximum-validator");
   const auto user = test::consensusTestUserKey("maximum-sender");
+  const Amount principal(1'000'000);
   const config::GenesisConfig genesis(
       config::NetworkParameters::developmentLocal(), now,
-      {config::BootstrapValidatorConfig(v, 1, 1, "validator")},
-      {config::GenesisAccountConfig(user.address().value(), maximum, 0)}, "maximum");
+      {config::BootstrapValidatorConfig::funded(v, 1, 1'000'000, "validator")},
+      {config::GenesisAccountConfig(user.address().value(), maximum - principal, 0)}, "maximum");
   const p2p::PeerInfo peer("maximum", "127.0.0.1:19717", config::kProtocolVersion, 0, now);
   const NodeDataDirectoryConfig dir(scratch.path);
   const auto init = NodeDataDirectory::initialize(dir, genesis, peer, now + 1);
@@ -139,7 +140,7 @@ void testFinalizedMaximum() {
   const auto policy = crypto::CryptoPolicy::developmentPolicy();
   constexpr auto security = crypto::SecurityContext::USER_TRANSACTION;
   const Amount fee(123'456'789);
-  const auto sent = maximum - fee;
+  const auto sent = maximum - principal - fee;
   const auto tx = core::TransactionBuilder::buildSignedTransfer(
       {"recipient", sent, fee, 1, now + 2}, crypto::Signer(user, ed),
       genesis.networkParameters().chainId());
@@ -164,8 +165,8 @@ void testFinalizedMaximum() {
           "The maximum debit must burn the entire signed fee");
   require(replay.accounts.accountOrDefault(user.address().value()).balance().isZero() &&
           replay.accounts.accountOrDefault("recipient").balance() == sent &&
-          balances + burned == maximum && replay.execution.supply == balances &&
-          result.supplyDelta().supplyAfter() == balances &&
+          balances + principal + burned == maximum && replay.execution.supply == balances + principal &&
+          result.supplyDelta().supplyAfter() == balances + principal &&
           replay.stateRoot == result.postStateRoot(), "Maximum debit lost value during replay");
 
   const auto bytes = FinalizedBlockStore::finalizedBlockFileContents(result);
@@ -181,7 +182,7 @@ void testFinalizedMaximum() {
   }
   const auto restart = RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer, true);
   require(restart.loaded(), restart.reason());
-  require(restart.runtime().supplyState().latestSupply() == balances &&
+  require(restart.runtime().supplyState().latestSupply() == balances + principal &&
               restart.runtime().blockchain().tipHash() == result.block().hash() &&
               restart.runtime().cachedAccountStateAtTip(0).serialize() == replay.accounts.serialize(),
           "Restart disagreed with maximum transfer and replay");

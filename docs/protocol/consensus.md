@@ -75,10 +75,12 @@ The runtime projects linear stake weight across 43,200-height epochs,
 with delayed activation and a 3,333-basis-point churn budget. The economic
 registry can change while the voting set stays fixed. See [ADR 0003](../spec/adr-0003-epoch-validator-sets.md).
 
-[ADR 0001](../spec/adr-0001-validator-weight.md) requires one-to-one
-locked-lot backing in V1. The runtime does not establish this invariant,
-including at genesis. [Staking and penalties](../economics/staking-rewards-and-penalties.md)
-describes the development windows and remaining accountability gaps.
+Each development validator starts with a [locked allocation](../spec/adr-0016-runtime-binary-profile.md#locked-genesis-allocations)
+committed by genesis. The initial weight equals the exact locked amount in
+raw units. Adding keys without distinct lots cannot increase that weight.
+See [staking and penalties](../economics/staking-rewards-and-penalties.md)
+for the development windows and remaining accountability gaps and
+[ADR 0001](../spec/adr-0001-validator-weight.md) for the V1 rule.
 
 ## Consensus time
 

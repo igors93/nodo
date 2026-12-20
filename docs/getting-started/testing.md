@@ -62,6 +62,20 @@ expression. For an individual test executable configure with
 `-DNODO_TESTS_GROUPED=OFF`. The [testing strategy](../development/testing-strategy.md)
 explains the default runners and CI subsets.
 
+## Voting stake and supply
+
+Run the funded genesis, staking, snapshot, governance and penalty checks
+against a configured test build.
+
+```sh
+ctest --test-dir build --output-on-failure --no-tests=error -R '(GenesisConfig|GenesisDocumentCodec|StakingRegistryLots|StakeBacking|GovernanceStakeBacking|StakeLifecycleEndToEnd|CanonicalSlashingPipeline|AuthenticatedHeight|NodeRpcServerHttp|V1ExecutionTransition)Tests$'
+```
+
+The [backing tests](../../tests/node/StakeBackingTests.cpp) move one unit
+between two keys of the same owner while holding total stake constant.
+They also rebuild commitments after tampering. The [checkpoint tests](../../tests/node/history/AuthenticatedHeightTests.cpp)
+exercise a nonzero base, a delayed delegation and an epoch boundary.
+
 ## Migration recovery checks
 
 Use the build directory containing the grouped tests.

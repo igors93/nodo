@@ -63,7 +63,7 @@ ArtifactValidationResult MonetaryArtifactValidator::validate(
         const RuntimeMonetaryValidationResult monetaryValidation =
             RuntimeMonetaryValidation::validateCandidate(
                 context.genesisConfig(), block,
-                expectedFeeBalance.burnAmount(), parentSupply
+                expectedFeeBalance.burnAmount(), parentSupply, &context.postExecutionState().burns
             );
         if (!monetaryValidation.isAccepted() ||
             monetaryValidation.supplyDelta().encode() != supplyDelta.encode()) {

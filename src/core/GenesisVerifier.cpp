@@ -118,7 +118,26 @@ GenesisVerificationResult GenesisVerifier::verify(
         totalBalances = *sum;
     }
 
-    return GenesisVerificationResult::valid();
+    if (!genesis.isValid()) {
+        return GenesisVerificationResult::invalid(
+            GenesisVerificationStatus::SUPPLY_MISMATCH, "Invalid genesis allocations.");
+    }
+    if (!genesis.networkParameters().isHistoricalReplay()) {
+        std::set<crypto::Hash256> locked;
+        for (const auto& validator : validators) {
+            const auto& lot = validator.stakeLot();
+            const auto sum = totalBalances.tryAdd(lot.amount);
+            if (!sum || lot.id.isZero() || !locked.insert(lot.id).second ||
+                lot.ownerAddress != validator.effectiveOwnerAddress() ||
+                lot.validatorAddress != validator.validatorAddress() ||
+                lot.amount.rawUnits() != validator.stakeRaw()) {
+                return GenesisVerificationResult::invalid(
+                    GenesisVerificationStatus::SUPPLY_MISMATCH, "Invalid genesis stake backing.");
+            }
+            totalBalances = *sum;
+        }
+    }
+    return verifySupplyBalance(totalBalances, genesis.initialSupply());
 }
 
 GenesisVerificationResult GenesisVerifier::verifySupplyBalance(

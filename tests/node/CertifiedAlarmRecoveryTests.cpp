@@ -53,7 +53,7 @@ struct Fixture {
   const crypto::KeyPair user = test::consensusTestUserKey("alarm-user");
   const config::GenesisConfig genesis{
       config::NetworkParameters::developmentLocal(), start,
-      {config::BootstrapValidatorConfig(validator, 1, 1, "v1")},
+      {config::BootstrapValidatorConfig::funded(validator, 1, 1'000'000, "v1")},
       {test::fundedConsensusTestAccount(user)}, "alarm-genesis"};
   const p2p::PeerInfo peer{"alarm-peer", "127.0.0.1:29875",
                            genesis.networkParameters().protocolVersion(), 0, start};

@@ -93,7 +93,8 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
     const config::GenesisConfig& genesisConfig,
     const core::Block& candidateBlock,
     utils::Amount feeBurnAmount,
-    utils::Amount supplyBefore
+    utils::Amount supplyBefore,
+    const economics::BurnHistory* executedBurns
 ) {
     // Derive economics::MonetaryPolicy from the genesis config.
     utils::Amount genesisSupplyAmount;
@@ -172,6 +173,20 @@ RuntimeMonetaryValidationResult RuntimeMonetaryValidation::validateCandidate(
         utils::Amount offered;
         auto totalBurn = feeBurnAmount;
         for (const core::LedgerRecord& record : candidateBlock.records()) {
+            if (record.type() == core::LedgerRecordType::SLASHING_EVIDENCE &&
+                !genesisConfig.networkParameters().isHistoricalReplay()) {
+                if (!executedBurns)
+                    throw std::invalid_argument("Missing executed stake debits.");
+                const auto debit = executedBurns->find(record.sourceId());
+                if (debit) {
+                    if (debit->blockHeight() != blockHeight || debit->epoch() != deltaEpoch ||
+                        debit->burnType() != economics::BurnType::SLASH_BURN)
+                        throw std::invalid_argument("Invalid stake burn for evidence.");
+                    totalBurn = totalBurn + debit->amount();
+                    burnRecords.push_back(*debit);
+                }
+                continue;
+            }
             if (record.type() != core::LedgerRecordType::TRANSACTION) continue;
             const core::Transaction tx = core::Transaction::decode(record.payload());
             offered = offered + tx.fee();

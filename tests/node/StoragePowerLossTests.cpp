@@ -128,7 +128,7 @@ struct Fixture {
   const crypto::KeyPair user = test::consensusTestUserKey("loss-user");
   const config::GenesisConfig genesis{
       config::NetworkParameters::developmentLocal(), start,
-      {config::BootstrapValidatorConfig(validator, 1, 1, "v1")},
+      {config::BootstrapValidatorConfig::funded(validator, 1, 1'000'000, "v1")},
       {test::fundedConsensusTestAccount(user)}, "loss-genesis"};
   const p2p::PeerInfo peer{"loss-peer", "127.0.0.1:29912",
                            genesis.networkParameters().protocolVersion(), 0, start};

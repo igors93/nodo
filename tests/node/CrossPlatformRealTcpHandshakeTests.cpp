@@ -370,9 +370,9 @@ void testAuthenticatedRealTcp(Topology topology) {
 
   const config::GenesisConfig genesis(
       config::NetworkParameters::developmentLocal(), genesisTime,
-      {config::BootstrapValidatorConfig(validatorA, 1, 1,
+      {config::BootstrapValidatorConfig::funded(validatorA, 1, 1'000'000,
                                         "tcp-cross-a", identityA.address().value()),
-       config::BootstrapValidatorConfig(validatorB, 1, 1,
+       config::BootstrapValidatorConfig::funded(validatorB, 1, 1'000'000,
                                         "tcp-cross-b", identityB.address().value())},
       {config::GenesisAccountConfig(user.address().value(),
                                     utils::Amount::fromRawUnits(2'000'000'000'000LL), 0)},

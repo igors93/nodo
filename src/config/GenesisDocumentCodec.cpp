@@ -116,6 +116,9 @@ std::string GenesisDocumentCodec::encode(const GenesisConfig &genesis) {
        ++index) {
     const BootstrapValidatorConfig &validator =
         genesis.bootstrapValidators()[index];
+    if (validator.isHistorical() != params.isHistoricalReplay()) {
+      throw std::invalid_argument("Genesis validator does not match the selected profile.");
+    }
 
     fields.emplace_back(validatorField(index, "algorithm"),
                         crypto::cryptoAlgorithmToString(
@@ -126,8 +129,19 @@ std::string GenesisDocumentCodec::encode(const GenesisConfig &genesis) {
                         validator.proofOfPossession());
     fields.emplace_back(validatorField(index, "activationEpoch"),
                         std::to_string(validator.activationEpoch()));
-    fields.emplace_back(validatorField(index, "bootstrapWeight"),
-                        std::to_string(validator.bootstrapWeight()));
+    if (params.isHistoricalReplay()) {
+      fields.emplace_back(validatorField(index, "bootstrapWeight"),
+                          std::to_string(validator.historicalWeight()));
+    } else {
+      const auto &lot = validator.stakeLot();
+      fields.emplace_back(validatorField(index, "stakeRaw"),
+                          std::to_string(validator.stakeRaw()));
+      fields.emplace_back(validatorField(index, "stakeLotId"), lot.id.toHex());
+      fields.emplace_back(validatorField(index, "stakeLotOwner"), lot.ownerAddress);
+      fields.emplace_back(validatorField(index, "stakeLotValidator"), lot.validatorAddress);
+      fields.emplace_back(validatorField(index, "stakeLotAmountRaw"),
+                          std::to_string(lot.amount.rawUnits()));
+    }
     fields.emplace_back(validatorField(index, "metadataHash"),
                         validator.metadataId());
 
@@ -151,7 +165,8 @@ std::string GenesisDocumentCodec::encode(const GenesisConfig &genesis) {
                         std::to_string(account.nonce()));
   }
 
-  return serialization::KeyValueFileCodec::serialize(VERSION, fields);
+  return serialization::KeyValueFileCodec::serialize(
+      params.isHistoricalReplay() ? HISTORICAL_VERSION : VERSION, fields);
 }
 
 GenesisConfig GenesisDocumentCodec::decode(const std::string &contents) {
@@ -169,7 +184,8 @@ GenesisConfig GenesisDocumentCodec::decodeHistorical(
 
 GenesisConfig GenesisDocumentCodec::read(const std::string &contents, bool historical) {
   const serialization::KeyValueFileDocument document =
-      serialization::KeyValueFileCodec::parse(contents, VERSION);
+      serialization::KeyValueFileCodec::parse(
+          contents, historical ? HISTORICAL_VERSION : VERSION);
 
   const std::string network = document.requireField("network");
   if (!NetworkProfileRegistry::isKnown(network) ||
@@ -208,9 +224,16 @@ GenesisConfig GenesisDocumentCodec::read(const std::string &contents, bool histo
 
   for (std::uint64_t index = 0; index < validatorCount; ++index) {
     for (const char *name : {"algorithm", "publicKey", "proofOfPossession", "activationEpoch",
-                             "bootstrapWeight", "metadataHash",
-                             "ownerAddress"}) {
+                             "metadataHash", "ownerAddress"}) {
       allowedFields.insert(validatorField(index, name));
+    }
+    if (historical) {
+      allowedFields.insert(validatorField(index, "bootstrapWeight"));
+    } else {
+      for (const char *name : {"stakeRaw", "stakeLotId", "stakeLotOwner",
+                               "stakeLotValidator", "stakeLotAmountRaw"}) {
+        allowedFields.insert(validatorField(index, name));
+      }
     }
   }
 
@@ -235,6 +258,7 @@ GenesisConfig GenesisDocumentCodec::read(const std::string &contents, bool histo
   std::vector<BootstrapValidatorConfig> validators;
   validators.reserve(static_cast<std::size_t>(validatorCount));
   std::set<std::string> seenValidatorAddresses;
+  std::set<crypto::Hash256> seenStakeLots;
 
   for (std::uint64_t index = 0; index < validatorCount; ++index) {
     const std::string algorithmField = validatorField(index, "algorithm");
@@ -260,33 +284,45 @@ GenesisConfig GenesisDocumentCodec::read(const std::string &contents, bool histo
         document.requireField(validatorField(index, "activationEpoch")),
         std::numeric_limits<std::uint64_t>::max());
 
-    const std::uint64_t bootstrapWeight = parseUnsigned(
-        validatorField(index, "bootstrapWeight"),
-        document.requireField(validatorField(index, "bootstrapWeight")),
-        std::numeric_limits<std::uint32_t>::max());
+    const auto ownerField = validatorField(index, "ownerAddress");
+    const std::string owner = historical && !document.hasField(ownerField)
+        ? "" : requireAddress(document, ownerField);
 
-    const std::string ownerAddressField = validatorField(index, "ownerAddress");
-    const std::string ownerAddress =
-        document.hasField(ownerAddressField)
-            ? requireAddress(document, ownerAddressField)
-            : "";
-
+    std::uint64_t stakeRaw = 0;
+    GenesisStakeLot lot;
+    if (!historical) {
+      const auto stakeField = validatorField(index, "stakeRaw");
+      const auto amountField = validatorField(index, "stakeLotAmountRaw");
+      stakeRaw = parseUnsigned(stakeField, document.requireField(stakeField),
+                               utils::Amount::MAX_RAW_UNITS);
+      lot.id = document.requireHash(validatorField(index, "stakeLotId"));
+      lot.ownerAddress = requireAddress(document, validatorField(index, "stakeLotOwner"));
+      lot.validatorAddress = requireAddress(document, validatorField(index, "stakeLotValidator"));
+      lot.amount = utils::Amount::fromRawUnits(parseUnsigned(
+          amountField, document.requireField(amountField), utils::Amount::MAX_RAW_UNITS));
+    }
+    // Never use funded() here. Restoring a validator must consume the exact
+    // supplied lot and reject missing, reassigned or undersized backing.
     BootstrapValidatorConfig validator(
         crypto::PublicKey(crypto::CryptoAlgorithm::BLS12_381, publicKeyHex),
-        activationEpoch, static_cast<std::uint32_t>(bootstrapWeight),
-        document.requireField(validatorField(index, "metadataHash")),
-        ownerAddress,
-        document.requireField(validatorField(index, "proofOfPossession")));
-
-    if (!validator.isValid()) {
-      throw std::invalid_argument("Genesis document validator " +
-                                  std::to_string(index) + " is invalid.");
+        activationEpoch, stakeRaw, document.requireField(validatorField(index, "metadataHash")),
+        owner, document.requireField(validatorField(index, "proofOfPossession")), std::move(lot));
+    if (historical) {
+      const auto field = validatorField(index, "bootstrapWeight");
+      validator.m_historicalWeight = static_cast<std::uint32_t>(
+          parseUnsigned(field, document.requireField(field), std::numeric_limits<std::uint32_t>::max()));
     }
-
     if (!seenValidatorAddresses.insert(validator.validatorAddress()).second) {
       throw std::invalid_argument("Genesis document validator " +
                                   std::to_string(index) +
                                   " duplicates an earlier validator key.");
+    }
+    if (!historical && !seenStakeLots.insert(validator.stakeLot().id).second) {
+      throw std::invalid_argument("Genesis document duplicates an earlier stake lot.");
+    }
+    if (!validator.isValid()) {
+      throw std::invalid_argument("Genesis document validator " +
+                                  std::to_string(index) + " or its stake allocation is invalid.");
     }
 
     validators.push_back(std::move(validator));

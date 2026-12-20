@@ -39,19 +39,15 @@ void requireCondition(bool condition, const std::string &message) {
 }
 
 void testStakeLifecycleEndToEnd() {
-  // This test simulates the full lifecycle of a validator across 2 epochs,
-  // including stake locking, consensus weight redistribution, reward
-  // settlement, slashing due to equivocation, and a final chain audit. Because
-  // an epoch is 43200 blocks, we cannot do this in a real TCP test. Instead, we
-  // validate that the modules correctly integrate when driven programmatically.
-
+  // Use a funded bootstrap validator for both the historical vote and the
+  // penalty. Exercise the epoch hook directly on copies of the initial state.
   config::GenesisConfig genesis =
-      config::GenesisRegistry::get("localnet").genesis();
+      config::GenesisRegistry::get("localnet-soak").genesis();
   const std::string validatorAddress =
       genesis.bootstrapValidators().front().validatorAddress();
 
-  p2p::PeerInfo localPeer("test-peer", "127.0.0.1:9000", "nodo/0.11", 0,
-                          kTimestamp);
+  p2p::PeerInfo localPeer("test-peer", "127.0.0.1:9000",
+                          genesis.networkParameters().protocolVersion(), 0, kTimestamp);
   node::NodeRuntimeStartResult start =
       node::NodeRuntimeFactory::startFromGenesis(node::NodeRuntimeConfig(
           genesis, localPeer, genesis.networkParameters().maxPeerCount()));
@@ -61,24 +57,23 @@ void testStakeLifecycleEndToEnd() {
   requireCondition(runtime.validatorRegistry().activeCount() > 0,
                    "Genesis should have validators.");
 
-  // 2. The bootstrap validator must have positive consensus weight.
-  requireCondition(
-      runtime.validatorRegistry().consensusWeightFor(validatorAddress) > 0,
-      "Validator consensus weight should be > 0.");
+  const auto &allocation = genesis.bootstrapValidators().front().stakeLot();
+  const auto &genesisLot = runtime.stakingRegistry().stakeLots().at(allocation.id);
+  requireCondition(genesisLot.activeAmount == allocation.amount &&
+                       genesisLot.ownerAddress == allocation.ownerAddress &&
+                       runtime.validatorRegistry().consensusWeightFor(validatorAddress) ==
+                           allocation.amount.rawUnits(),
+                   "Voting weight must equal the owner's locked genesis lot.");
 
-  // 3. To simulate an epoch without producing 43200 real blocks, we invoke the
-  // epoch boundary hook directly: ValidatorStakeWeightUpdater
   core::ValidatorRegistry registryAfterEpoch1 = runtime.validatorRegistry();
   node::ValidatorStakeWeightUpdater::synchronizeAtEpochBoundary(
-      node::NODO_VALIDATOR_EPOCH_BLOCKS + 1, kTimestamp,
+      node::NODO_VALIDATOR_EPOCH_BLOCKS, kTimestamp,
       runtime.stakingRegistry(), registryAfterEpoch1);
 
   requireCondition(registryAfterEpoch1.activeCount() > 0,
                    "Epoch 1 should preserve validators.");
 
-  // 4. Simulate EpochRewardSettlementService
-  // Normally, RuntimeBlockPipeline invokes this, but since we are
-  // fast-forwarding, we can construct it using fake ValidationWorkRecords
+  // Exercise reward distribution for this validator.
   const std::uint64_t epoch = 1;
   std::vector<economics::ValidationWorkRecord> workRecords;
   workRecords.emplace_back(validatorAddress, epoch,
@@ -105,11 +100,10 @@ void testStakeLifecycleEndToEnd() {
                    "Distribution should yield rewards.");
 
   crypto::Bls12381SignatureProvider provider;
-  crypto::KeyPair validatorA = provider.generateKeyPair();
-  core::ValidatorRegistrationRecord registration(validatorA.address().value(),
-                                                 validatorA, 1,
-                                                 "test-validator", kTimestamp);
-  registryAfterEpoch1.registerValidator(registration);
+  const auto validatorA = crypto::KeyPair::createDeterministicBls12381KeyPair(
+      config::GenesisRegistry::soakValidatorKeySeed(0));
+  requireCondition(validatorA.address().value() == validatorAddress,
+                   "Expected the first funded genesis key.");
 
   const auto makeVote = [&](const std::string &blockHash) {
     return consensus::ValidatorVoteRecord::createVote(
@@ -128,10 +122,15 @@ void testStakeLifecycleEndToEnd() {
   std::vector<core::LedgerRecord> evidenceRecords = {record};
 
   node::StakingRegistry staking = runtime.stakingRegistry();
-  staking.setAccount(
-      validatorA.address().value(),
-      economics::StakeAccount(validatorA.address().value(),
-                              utils::Amount::fromRawUnits(100000000000)));
+  bool rejected = false;
+  try {
+    staking.setAccount(validatorAddress, economics::StakeAccount(validatorAddress,
+                       allocation.amount + allocation.amount));
+  } catch (const std::invalid_argument &) {
+    rejected = true;
+  }
+  requireCondition(rejected && staking.sharesWith(runtime.stakingRegistry()),
+                   "An unbacked account override must fail without changing state.");
   consensus::ValidatorPenaltyLedger penaltyLedger =
       runtime.validatorPenaltyLedger();
 
@@ -139,23 +138,26 @@ void testStakeLifecycleEndToEnd() {
   history.recordSet(1, registryAfterEpoch1);
   history.recordSet(2, registryAfterEpoch1);
 
-  node::CanonicalSlashingTransition::applyEvidenceRecords(
+  const auto burns = node::CanonicalSlashingTransition::applyEvidenceRecords(
       evidenceRecords, 3, kTimestamp, history, genesis.networkParameters(),
       genesis.deterministicId(),
       crypto::CryptoPolicy::developmentPolicy(), provider, penaltyLedger,
       registryAfterEpoch1, staking);
 
-  requireCondition(
-      registryAfterEpoch1.entryForAddress(validatorA.address().value()) !=
-              nullptr &&
-          registryAfterEpoch1.entryForAddress(validatorA.address().value())
-              ->jailed(),
-      "Validator should be jailed.");
+  const auto *entry = registryAfterEpoch1.entryForAddress(validatorAddress);
+  const auto restored = node::StakingRegistry::decode(staking.encode());
+  const auto &penalized = restored.stakeLots().at(allocation.id);
+  requireCondition(entry && entry->jailed() &&
+                       registryAfterEpoch1.consensusWeightFor(validatorAddress) == 0,
+                   "Jailed validator must have no assignable weight.");
+  requireCondition(burns.size() == 1 && burns.front().amount().isPositive() &&
+                       burns.front().amount() == penalized.slashedAmount &&
+                       penalized.lockedAmount() + penalized.slashedAmount == allocation.amount &&
+                       penalized.ownerAddress == allocation.ownerAddress,
+                   "Stake loss must reconcile exactly to the effective burn after reload.");
 
-  // 6. Chain Audit
-  // Since we fast-forwarded and didn't insert real blocks, we will just use
-  // ChainAuditor on the current runtime which is at genesis. The ChainAuditor
-  // will verify that at least the genesis structures are consistent.
+  // The simulated transition operated on copies. The live genesis and all
+  // original lot balances must still pass the independent chain audit.
   const node::RuntimeStateLoadResult load =
       node::RuntimeStateLoadResult::loaded(
           runtime,

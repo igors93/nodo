@@ -58,7 +58,7 @@ struct Fixture {
   crypto::KeyPair c = test::consensusTestUserKey("crash-c");
   config::GenesisConfig genesis{
       config::NetworkParameters::developmentLocal(), start,
-      {config::BootstrapValidatorConfig(validator, 1, 1, "v1")},
+      {config::BootstrapValidatorConfig::funded(validator, 1, 1'000'000, "v1")},
       {test::fundedConsensusTestAccount(a), test::fundedConsensusTestAccount(b),
        test::fundedConsensusTestAccount(c)}, "crash-genesis"};
   p2p::PeerInfo peer{"crash-peer", "127.0.0.1:29911",

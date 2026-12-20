@@ -2,8 +2,11 @@
 
 **Status.** Accepted for v1. The development registry introduced linear
 weight in `nodo/0.2`. [ValidatorRegistry](../../src/core/ValidatorRegistry.cpp)
-computes eligible weight. The [live staking path](../economics/staking-rewards-and-penalties.md)
-still lacks the complete v1 proof of one-to-one locked-lot backing.
+computes eligible weight. Since `nodo/0.16` the development
+[genesis](adr-0016-runtime-binary-profile.md#locked-genesis-allocations)
+commits a distinct locked allocation for each validator. The
+[live staking path](../economics/staking-rewards-and-penalties.md)
+retains lot identity through stake changes and key rotations.
 
 ## Threat and decision
 
@@ -79,6 +82,6 @@ for current compatibility rules. Regression tests
 partition stake across keys, compare quorum thresholds and historical weight
 snapshots, and test the minimum and overflow boundary.
 
-This decision does not close the separate work on epoch-only validator-set
-transitions, stake-lot backing in the v1 state machine, strict quorum
-thresholds, proposer fairness or genesis-accounting migration. Those rules are required before production.
+Production qualification still requires independent review of dynamic
+validator sets, the complete lot ledger, quorum safety and proposer fairness.
+Those rules are required before production.

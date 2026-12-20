@@ -4,6 +4,7 @@
 #include "core/StateRootCalculator.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/ProtocolDomainCodec.hpp"
+#include "node/StakeBacking.hpp"
 #include "serialization/CanonicalWriter.hpp"
 #include "serialization/ObjectCodec.hpp"
 #include "utils/Amount.hpp"
@@ -152,7 +153,8 @@ bool FastSyncSnapshot::verifiesProtocolStateRoot() const {
     }
     // Strict decode rejects malformed, non-round-tripping or inconsistent
     // domains (for example validator_weights not matching validators).
-    (void)ProtocolDomainCodec::decodeState(m_protocolDomains);
+    const auto execution = ProtocolDomainCodec::decodeState(m_protocolDomains);
+    StakeBacking::verify(accountStateView(), execution, m_blockHeight);
     return core::StateRootCalculator::calculateProtocolStateRoot(
                accountStateView(), m_protocolDomains) == m_stateRoot;
   } catch (...) {
@@ -261,6 +263,7 @@ FastSyncSnapshot FastSyncSnapshot::fromReplayState(
         "Cannot build fast-sync snapshot from invalid replay state.");
   }
 
+  StakeBacking::verify(replayState.accounts, replayState.execution, blockHeight, &genesisConfig);
   auto domains = protocolExecutionDomains(replayState.execution);
   const crypto::Hash256 protocolDigest = digestProtocolDomains(domains);
 

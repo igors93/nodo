@@ -23,10 +23,10 @@ using nodo::test::require;
 GenesisConfig minimalGenesisConfig() {
   return GenesisConfig(
       NetworkParameters::developmentLocal(), kNow,
-      {BootstrapValidatorConfig(
+      {BootstrapValidatorConfig::funded(
           nodo::crypto::KeyPair::createDeterministicBls12381KeyPair("ts-val")
               ,
-          1, 1, "ts-val-meta")},
+          1, 1'000'000, "ts-val-meta")},
       "gap3-test");
 }
 

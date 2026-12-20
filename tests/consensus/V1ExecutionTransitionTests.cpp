@@ -88,6 +88,9 @@ void checkResult(const Execution::Result &result, const Codec::BlockBody &body,
   require(Execution::root(after) == digest(expected.at("root")), "post-root mismatch");
   require(result.state.root() == Execution::root(after),
           "incremental state root differs from full reconstruction");
+  const auto restored = Execution::State::restore(after);
+  require(restored.root() == result.state.root() && restored.active == result.state.active,
+          "snapshot changed voting power or coin-lot commitments");
   require(Codec::hashValidatorSet(result.state.active) ==
               digest(expected.at("next_set_root")) &&
               Codec::hashParameterSet(result.state.parametersAt(nextEpoch)) ==
@@ -300,6 +303,79 @@ void checkOverlay(const Execution::State &parent, const Execution::State &child)
           "invalid leaf accepted or committed to the parent");
 }
 
+void rejectSnapshot(const Execution::State &state, const char *message) {
+  // Encode a new, internally consistent set of leaves. The economic checks
+  // must reject it even when there is no stale root or bad encoding.
+  const auto encoded = state.leaves();
+  try {
+    (void)Execution::State::restore(encoded);
+  } catch (const std::invalid_argument &) {
+    return;
+  }
+  throw std::runtime_error(message);
+}
+
+void checkRegisteredStake(const Execution::State &state) {
+  const auto pending = std::ranges::find_if(state.validators, [](const auto &row) {
+    return row.second.status == 1;
+  });
+  require(pending != state.validators.end(), "registration did not stage a validator");
+  const auto &validator = pending->second;
+  const auto &position = state.stakes.at(validator.positionId);
+  const auto &lot = position.lockedLots.front();
+  auto duplicate = state;
+  auto second = position;
+  second.validatorId = Execution::digest("second-validator");
+  require(duplicate.stakes.emplace(Execution::digest("second-position"), second),
+          "position fixture collision");
+  rejectSnapshot(duplicate, "one owner's lot backed two different positions");
+
+  auto insufficient = state;
+  const auto after = state.parameters.at(0).minValidatorStake - 1;
+  const auto moved = state.lots.at(lot).amount - after;
+  insufficient.lots.update(lot, [&](auto &value) { value.amount = after; });
+  const auto treasury = std::ranges::find_if(state.lots, [](const auto &row) {
+    return row.second.status == 4;
+  });
+  require(treasury != state.lots.end(), "registration fixture needs a treasury");
+  insufficient.lots.update(treasury->first, [&](auto &value) { value.amount += moved; });
+  rejectSnapshot(insufficient, "balanced transfer hid an underfunded registration");
+
+  auto foreign = state;
+  foreign.validators.update(pending->first, [&](auto &v) {
+    for (const auto &member : state.active.entries) {
+      if (v.owner != member.owner) {
+        v.owner = member.owner;
+        break;
+      }
+    }
+  });
+  rejectSnapshot(foreign, "registration with a foreign position owner");
+}
+
+void checkFrozenSlash(const Execution::State &state) {
+  const auto &id = state.evidence.begin()->first;
+  const auto &proof = state.evidence.at(id);
+  require(proof.slash > 1, "test expects a partial slash");
+  auto insufficient = state;
+  insufficient.evidence.update(id, [](auto &value) { --value.slash; });
+  --insufficient.supply.slashedBurned;
+  ++insufficient.supply.burned;
+  rejectSnapshot(insufficient, "one unit of voting power lacked a corresponding slash");
+
+  auto future = state;
+  future.evidence.update(id, [](auto &value) { ++value.inclusionHeight; });
+  rejectSnapshot(future, "future evidence justified unfunded weight");
+
+  auto stale = state;
+  const auto length = stale.parameters.at(0).epochLengthBlocks;
+  stale.schedule.lastFinalizedHeight = stale.live.lastFinalizedHeight = length;
+  stale.live.epoch = 1;
+  stale.live.observedHeights = 0;
+  for (auto &v : stale.live.entries) v.signedHeights = 0;
+  rejectSnapshot(stale, "jailed weight survived the next epoch boundary");
+}
+
 // These are isolated execution vectors. Their pre-state and signer IDs stand
 // for the authenticated parent that a node obtains through chain admission.
 void replay(const Json &row, const Json &context, std::set<std::uint8_t> &types) {
@@ -372,6 +448,40 @@ void replay(const Json &row, const Json &context, std::set<std::uint8_t> &types)
                                         offenses);
     require(error.empty(), "accepted invalid transition");
     checkResult(result, body, expected, header.height / length, header);
+    if (row.at("name") == "register_new_position") checkRegisteredStake(result.state);
+    if (row.at("name") == "double_vote_ceil_partial") {
+      checkFrozenSlash(result.state);
+      auto redirected = offenses;
+      const auto &members = state.active.entries;
+      const auto &first = members.front().validatorId;
+      redirected.front().validator = first != offenses.front().validator
+          ? first : members.back().validatorId;
+      bool rejected = false;
+      try {
+        (void)Execution::build(state, sets, genesis, header, body, signers, redirected);
+      } catch (const std::invalid_argument &e) {
+        rejected = std::string(e.what()) == "EVIDENCE";
+      }
+      require(rejected, "a valid signature pair burned another validator's stake");
+    }
+    if (row.at("name") == "issuance_unlock_and_rotation") {
+      auto forged = result.state;
+      bool changed = false;
+      for (const auto &[id, prior] : state.validators) {
+        if (forged.validators.at(id).consensusKey == prior.consensusKey) continue;
+        for (const auto &member : forged.active.entries) {
+          if (member.validatorId == id) continue;
+          forged.validators.update(member.validatorId, [&](auto &other) {
+            other.pendingKey = prior.consensusKey;
+            other.rotationEpoch = forged.live.epoch + 2;
+          });
+          changed = true;
+          break;
+        }
+      }
+      require(changed, "fixture did not rotate any key");
+      rejectSnapshot(forged, "rotated registration key reserved by another validator");
+    }
     if (row.at("name") == "epoch_zero_no_mint")
       checkIssuanceIndex(state, genesis, header, signers);
     if (row.at("name") == "treasury_two_inputs_change" ||
@@ -380,6 +490,21 @@ void replay(const Json &row, const Json &context, std::set<std::uint8_t> &types)
     }
     if (row.at("name") == "transfer") {
       checkOverlay(state, result.state);
+      auto relabeled = state;
+      const auto &position = state.stakes.begin()->first;
+      const auto &oldLot = state.stakes.at(position).lockedLots.front();
+      const auto newLot = Execution::digest("relabeled-genesis-stake");
+      require(relabeled.lots.emplace(newLot, state.lots.at(oldLot)) &&
+                  relabeled.lots.erase(oldLot), "fixture must replace one lot");
+      relabeled.stakes.update(position, [&](auto &stake) { stake.lockedLots = {newLot}; });
+      relabeled.audit();
+      bool mismatch = false;
+      try {
+        (void)Execution::previewTransactions(relabeled, sets, genesis, header, body.transactions);
+      } catch (const std::invalid_argument &e) {
+        mismatch = std::string(e.what()) == "BACKING";
+      }
+      require(mismatch, "genesis accepted equivalent funds from an unpinned source lot");
       auto incomplete = body;
       require(!incomplete.systemRecords.empty(), "missing control system records");
       incomplete.systemRecords.pop_back();

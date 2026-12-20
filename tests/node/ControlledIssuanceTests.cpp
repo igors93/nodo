@@ -45,10 +45,10 @@ GenesisConfig genesisConfig() {
     const KeyPair keyPair =
         validatorKeyPair();
 
-    const BootstrapValidatorConfig validator(
+    const auto validator = BootstrapValidatorConfig::funded(
         keyPair,
         1,
-        1,
+        1'000'000,
         "controlled-issuance-validator"
     );
 
@@ -86,10 +86,10 @@ void testBuildsInflationEpochSnapshot() {
         snapshot.epochStartBlock() == 1U &&
         snapshot.epochEndBlock() == nodo::node::NODO_CONTROLLED_ISSUANCE_EPOCH_BLOCKS &&
         snapshot.maxAnnualInflationBasisPoints() == nodo::node::NODO_MAX_ANNUAL_INFLATION_BASIS_POINTS &&
-        snapshot.baseSupply().rawUnits() == 5000000 &&
-        snapshot.annualMintLimit().rawUnits() == 200000 &&
+        snapshot.baseSupply().rawUnits() == 6000000 &&
+        snapshot.annualMintLimit().rawUnits() == 240000 &&
         snapshot.mintedThisEpoch().rawUnits() == 0 &&
-        snapshot.remainingMintCapacity().rawUnits() == 200000,
+        snapshot.remainingMintCapacity().rawUnits() == 240000,
         "Inflation epoch snapshot should expose the annual cap and remaining mint capacity."
     );
 }
@@ -154,7 +154,7 @@ void testRejectsEpochAboveAnnualCap() {
         ControlledIssuance::buildInflationEpochSnapshot(
             genesisConfig(),
             1,
-            Amount::fromRawUnits(200001)
+            Amount::fromRawUnits(240001)
         );
     } catch (const std::exception&) {
         rejected = true;

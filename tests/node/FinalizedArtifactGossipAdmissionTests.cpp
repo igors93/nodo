@@ -59,7 +59,7 @@ crypto::KeyPair validatorKey() {
 config::GenesisConfig genesisConfig() {
   return config::GenesisConfig(
       config::NetworkParameters::developmentLocal(), kGenesisTimestamp,
-      {config::BootstrapValidatorConfig(validatorKey(), 1, 1,
+      {config::BootstrapValidatorConfig::funded(validatorKey(), 1, 1'000'000,
                                         "finalized-artifact-gossip-validator")},
       {test::fundedConsensusTestAccount(test::consensusTestUserKey("artifact-user"))},
       "finalized-artifact-gossip-genesis");

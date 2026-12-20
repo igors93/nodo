@@ -129,8 +129,8 @@ void testProofAndPayloads() {
   require(!registry.rotateValidatorKey(oldAddress, unprovenRotation,
                                         kNow + 1).success(),
           "Direct registry rotation without PoP must fail.");
-  require(!config::BootstrapValidatorConfig(a.publicKey(), 1, 1,
-                                            "metadata", "", "").isValid(),
+  require(!config::BootstrapValidatorConfig::funded(a.publicKey(), 1, 1'000'000,
+                                                    "metadata", oldAddress, "").isValid(),
           "Genesis validator must reject a missing PoP.");
 }
 

@@ -1,4 +1,5 @@
 #include "node/NodeRuntime.hpp"
+#include "node/StakeBacking.hpp"
 #include "core/BlockCapacity.hpp"
 
 #include "node/CanonicalSlashingTransition.hpp"
@@ -315,18 +316,7 @@ NodeRuntime::NodeRuntime(NodeRuntimeConfig config, core::Blockchain blockchain,
   }
   if (m_config.genesisConfig().isValid() && !m_blockchain.empty() &&
       m_validatorRegistry.isValid()) {
-    for (const std::string &address :
-         m_validatorRegistry.activeValidatorAddresses()) {
-      const core::ValidatorRegistryEntry *entry =
-          m_validatorRegistry.entryForAddress(address);
-      if (entry != nullptr && entry->stakeAmount() > 0 &&
-          !m_stakingRegistry.hasAccount(address)) {
-        m_stakingRegistry.setAccount(
-            address,
-            economics::StakeAccount(
-                address, utils::Amount::fromRawUnits(entry->stakeAmount())));
-      }
-    }
+    m_stakingRegistry = StakeBacking::initial(m_config.genesisConfig(), m_validatorRegistry);
     initializeConsensusRound(m_consensusRoundManager, m_config.genesisConfig(),
                              m_blockchain, m_validatorRegistry);
     m_validatorSetHistory.recordSet(1, m_validatorRegistry);
@@ -917,9 +907,9 @@ NodeRuntimeFactory::startFromGenesis(const NodeRuntimeConfig &config) {
     const utils::Amount genesisSupply =
         MonetaryFirewall::genesisSupply(config.genesisConfig());
     runtime.mutableSupplyState() = RuntimeSupplyState(genesisSupply);
-  } catch (const std::exception &) {
-    // Genesis supply unavailable — leave supply state at zero.
-    // RuntimeMonetaryValidation will handle unavailability gracefully.
+  } catch (const std::exception &error) {
+    return NodeRuntimeStartResult::rejected(
+        NodeRuntimeStartStatus::GENESIS_BUILD_FAILED, error.what());
   }
 
   if (!runtime.isHistoryValid()) {

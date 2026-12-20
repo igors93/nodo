@@ -8,15 +8,27 @@ positions and validator stake in the node layer. The
 handles deposits, top-ups, unlocks, withdrawals, registration and
 validator lifecycle operations.
 
-Runtime kind 322 replaces the action and explanation strings of kind 290
-with a single `u8` tag in each lifecycle record. Values 1 through 9 denote
-deposit, top-up, unlock, withdrawal, validator exit unbonding, activation,
-slash, slash with tombstoning and key rotation. The record then contains
-the optional transaction ID, owner and validator accounts and, for rotation
-only, the predecessor account. Five [nonnegative amounts](monetary-policy.md#monetary-values-and-historical-data)
-record the size of the action, active stake, pending activation, pending
-unbonding and cumulative slash. The action tag determines the direction.
-Three unsigned 64-bit heights record the block, activation and withdrawal.
+The current development network uses [staking kind 323](../spec/adr-0016-runtime-binary-profile.md).
+The genesis document commits a separate locked allocation per validator.
+Each allocation names the owner, original validator, exact amount and a
+unique, independently derived lot ID. The minimum is 1,000,000 raw units.
+These allocations are part of the initial supply and never enter the
+owner's spendable balance.
+
+Registrations, deposits and top-ups debit liquid funds. Each creates a
+lot identified by its signed transaction ID. A partial unlock moves
+principal into unbonding. A withdrawal credits only the released amount.
+[Lot reconstruction](../../src/node/StakingRegistryLots.cpp) replays the
+ordered events and compares every field with the committed lot table,
+including spent lots. Rotation changes the current key while preserving
+the original validator, owner, ID, amount and deadlines.
+
+Lifecycle tags 1 through 10 denote deposit, top-up, unlock, withdrawal,
+validator exit unbonding, activation, slash, slash with tombstoning,
+key rotation and registration. Unlock, exit and withdrawal commit the
+timestamp needed to check the time hold on restore. The historical
+codecs 290 and 322 have no authenticated stake lots and cannot be used
+as the current ledger.
 
 The historical reader checks the exact legacy action and explanation
 grammar, including the old validator address for rotations. Profile
@@ -30,12 +42,21 @@ actions with direct execution and reject cross-profile input.
 
 ## Weight projection
 
-The development runtime projects linear eligible stake weight onto a
-frozen [validator set](../protocol/consensus.md#validator-weights).
-Voting and finality use the set for the corresponding height. The
-development bootstrap registry can assign weight without proving a
-matching set of unique locked lots. The one-to-one backing rule in
-[ADR 0001](../spec/adr-0001-validator-weight.md) remains open.
+[StakeBacking](../../src/node/StakeBacking.cpp) reconciles liquid accounts
+and locked principal with supply, then verifies each economic weight
+against the active principal of the corresponding validator. Pending
+activation confers no voting power. Two validators of one owner have
+separate collateral. A predecessor and successor key cannot share votes
+in the same set or cast two votes on the same governance proposal.
+
+The [consensus set](../protocol/consensus.md#validator-weights) is frozen
+at the start of each epoch. A staged exit or rotation retains the old
+key's liability. A verified slash debits the lots and supply immediately.
+It preserves the already frozen set through the current epoch. Mandatory
+removals take precedence over voluntary churn at the next boundary.
+Checkpoint verification reconstructs the collateral at each retained
+epoch from genesis and ordered lifecycle events. This prevents later
+funding from justifying an earlier vote.
 
 ## Accountability windows
 
@@ -83,6 +104,6 @@ proposal alone is insufficient for either evidence type.
 
 The development double-vote predicate can misclassify honest votes from
 different steps. Previously recorded decisions can also restore a jail
-after release. The stake deduction and the supply audit do not yet
-reconcile. These are known limits on enforcement, alongside evidence
-backlog and delayed detection. See roadmap 4.9, 4.14, 6.3 and 6.10.
+after release. The runtime reconciles stake debits and burns by height
+and validator. Independent auditing of all monetary flows, evidence
+backlog and delayed detection remain open. See roadmap 4.9, 4.14, 6.3 and 6.10.

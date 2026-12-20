@@ -77,10 +77,10 @@ BootstrapValidatorConfig validatorForSeed(
     const std::string& seed,
     const std::string& metadata
 ) {
-    return BootstrapValidatorConfig(
+    return BootstrapValidatorConfig::funded(
         validatorKeyPairForSeed(seed),
         1,
-        1,
+        1'000'000,
         metadata
     );
 }
@@ -88,10 +88,10 @@ BootstrapValidatorConfig validatorForSeed(
 BootstrapValidatorConfig validator(
     const std::string& metadata
 ) {
-    return BootstrapValidatorConfig(
+    return BootstrapValidatorConfig::funded(
         localValidatorKeyPair(),
         1,
-        1,
+        1'000'000,
         metadata
     );
 }

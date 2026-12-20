@@ -13,7 +13,7 @@ The version identifiers answer different questions.
 | Identifier | Current meaning | Authoritative source |
 | --- | --- | --- |
 | Software release | CMake reads the repository version at configuration | [VERSION](../../VERSION), [CMakeLists.txt](../../CMakeLists.txt) |
-| Wire protocol | `nodo/0.15` for the runnable network profiles | [config::kProtocolVersion](../../include/config/ProtocolVersion.hpp) |
+| Wire protocol | `nodo/0.16` for the runnable network profiles | [config::kProtocolVersion](../../include/config/ProtocolVersion.hpp) |
 | Network profile storage label | `NODO_STORAGE_V3` is checked by startup when validating network parameters | [NetworkParameters.hpp](../../include/config/NetworkParameters.hpp), [RuntimeStartupService.cpp](../../src/node/RuntimeStartupService.cpp) |
 | Data directory schema | Both the current version and minimum supported version are **5** | [StorageSchemaVersion.cpp](../../src/storage/StorageSchemaVersion.cpp) |
 | Binary object profile | Runtime version `0`. Protocol V1 uses a separate version `1` | [Canonical serialization](../serialization/canonical-serialization.md) |
@@ -33,11 +33,11 @@ supports only directory `version=5`. The reader also requires
 ID and an exact canonical round trip. Missing, malformed, unsupported and
 future schema files prevent manifest loading.
 
-The `nodo/0.14` and `nodo/0.15` profiles both use schema 5. A matching
-directory schema alone cannot authorize a change in fee rules. Startup
-checks the wire protocol in the manifest separately. Preserve old histories
-with the corresponding binary and initialize a fresh development directory
-for the metered profile.
+The `nodo/0.14`, `nodo/0.15` and `nodo/0.16` profiles use schema 5.
+Their genesis or execution rules differ. Startup checks the wire protocol
+in the manifest separately. Preserve older histories with the matching
+binary and initialize a fresh directory for the current profile.
+A previous stake weight alone cannot establish ownership of a locked lot.
 
 **There is no in-place directory upgrade.** Versions 1 and 2 predate the
 runtime binary profile. Version 3 used the previous proposal signature and
@@ -85,7 +85,8 @@ Verification does not perform recovery. An identical installation reports
 The old headers had no V1 rule-set field. Their receipts identify the
 exact compiled codec and policy with separate genesis-bound development
 fingerprints. A schema 5 projection never changes the original directory
-schema or permits execution under `nodo/0.15`. Normal startup refuses
+schema or creates stake lots. It cannot authorize `nodo/0.16` execution.
+Normal startup refuses
 directories containing migration data.
 
 ### V1 boundary
@@ -174,7 +175,9 @@ remain. Never use `init` to repair a damaged directory.
 | `history/archive/commitments/<segment>.segment`, `history/archive/self_audit.nodo` | Segment commitments and local self-audit counters. |
 | `history/pruning/manifest.nodo`, `history/pruning/journal.nodo` | History retention policy and interrupted pruning work. |
 
-The genesis file has the wrapper `NODO_GENESIS_DOCUMENT_V2`. For
+The genesis file has the wrapper `NODO_GENESIS_DOCUMENT_V3`. Each
+validator commits a separate locked allocation. Only the pinned
+`nodo/0.13` reader accepts the old `NODO_GENESIS_DOCUMENT_V2` wrapper. For
 `testnet-candidate` the node normally loads this copy on restart. Both
 local profiles resolve their built-in genesis independently of the copy.
 See [Networks and data directory](../operations/networks-and-data-directory.md).

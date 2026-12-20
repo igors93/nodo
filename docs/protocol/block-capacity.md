@@ -52,12 +52,12 @@ retains the signed parent header and the governance state. Cached recovery
 checks the previous price inputs and looks up the fixed component at the
 executed height before accepting the tip.
 
-Every non-genesis `nodo/0.15` block commits three unsigned 64-bit fields
-in order, the price, total units and fixed component. Each transaction
+Since `nodo/0.15`, each non-genesis block commits three unsigned 64-bit
+fields in order, the price, total units and fixed component. Each transaction
 receipt commits an additional 64-bit unit count. Changing any field
 changes the signed commitments. The [fee policy](../economics/monetary-policy.md#fees)
-burns the complete offer. There is no in-place conversion of a `nodo/0.14`
-history.
+burns the complete offer. The [current genesis profile](../spec/adr-0016-runtime-binary-profile.md#locked-genesis-allocations)
+requires a new directory even if the old profile already metered blocks.
 
 1. Build the sorted evidence and the canonical settlement for the height.
    Reserve their exact encoded lengths and the final header before selecting

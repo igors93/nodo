@@ -121,10 +121,10 @@ void testNegativeBalanceSnapshotIsRejectedWithoutThrowing() {
 void testPartialReplayMatchesFullReplay() {
   const config::GenesisConfig genesis(
       config::NetworkParameters::developmentLocal(), kTs,
-      {config::BootstrapValidatorConfig(
+      {config::BootstrapValidatorConfig::funded(
           crypto::KeyPair::createDeterministicBls12381KeyPair("snap-val")
               ,
-          1, 1, "snap-val-meta")},
+          1, 1'000'000, "snap-val-meta")},
       {config::GenesisAccountConfig("gap6-account",
                                     utils::Amount::fromRawUnits(5000), 0)},
       "gap6-partial-replay-test");

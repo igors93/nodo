@@ -37,12 +37,12 @@ GenesisConfig buildSoakGenesis() {
   std::vector<BootstrapValidatorConfig> validators;
   validators.reserve(params.minimumValidatorCount());
   for (std::size_t index = 0; index < params.minimumValidatorCount(); ++index) {
-    validators.emplace_back(
+    validators.push_back(BootstrapValidatorConfig::funded(
         deterministicValidatorKey(GenesisRegistry::soakValidatorKeySeed(index)),
-        1, 1, "localnet-soak-validator-" + std::to_string(index),
+        1, 1'000'000, "localnet-soak-validator-" + std::to_string(index),
         ownerAddressForSeed(
             GenesisRegistry::soakValidatorOwnerKeySeed(index)),
-        deterministicValidatorProof(GenesisRegistry::soakValidatorKeySeed(index)));
+        deterministicValidatorProof(GenesisRegistry::soakValidatorKeySeed(index))));
   }
 
   const std::string userAddress =
@@ -67,8 +67,8 @@ GenesisConfig buildLocalnetGenesis() {
 
   return GenesisConfig(
       params, 1900000000,
-      {BootstrapValidatorConfig(
-          deterministicValidatorKey("nodo-localnet-validator-seed"), 1, 1,
+      {BootstrapValidatorConfig::funded(
+          deterministicValidatorKey("nodo-localnet-validator-seed"), 1, 1'000'000,
           "localnet-genesis-validator",
           ownerAddressForSeed(GenesisRegistry::localnetValidatorOwnerKeySeed()),
           deterministicValidatorProof("nodo-localnet-validator-seed"))},

@@ -8,6 +8,7 @@
 #include "node/CertifiedBlockAlarm.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/RuntimeStateVerifier.hpp"
+#include "node/ProtocolStateTransition.hpp"
 #include "node/consensus/ConsensusHeight.hpp"
 #include "node/consensus/BlockSigningValidation.hpp"
 #include "storage/HistoryWriteLock.hpp"
@@ -129,6 +130,7 @@ std::optional<ConsensusRoundState> signRoundVote(
   // Peer input is rejected before reserving a slot. It cannot cause a
   // persistence halt by failing the capacity or commitment checks.
   if (target) requireSignableBlock(runtime, *target);
+  else (void)node::ProtocolStateTransition::contextForNextBlock(runtime, 0);
   try {
     std::optional<storage::HistoryWriteLock> writer;
     if (directory) {

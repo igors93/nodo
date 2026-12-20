@@ -92,9 +92,9 @@ NodeRuntime start(std::size_t maximum, std::size_t count,
   const auto user = test::consensusTestUserKey("capacity-user");
   std::vector<config::BootstrapValidatorConfig> validators;
   // The first key alone can certify a block even in the evidence fixture.
-  validators.emplace_back(validator(), 1, 100'000'000, "capacity");
+  validators.push_back(config::BootstrapValidatorConfig::funded(validator(), 1, 100'000'000, "capacity"));
   for (const auto &key : otherValidators) {
-    validators.emplace_back(key, 1, 1, "offender-" + std::to_string(validators.size()));
+    validators.push_back(config::BootstrapValidatorConfig::funded(key, 1, 1'000'000, "offender-" + std::to_string(validators.size())));
   }
   const config::GenesisConfig genesis(
       network, genesisTime, validators, {test::fundedConsensusTestAccount(user)}, "capacity");

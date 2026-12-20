@@ -726,7 +726,7 @@ CommandLineInterface::parse(const std::vector<std::string> &args) {
     if (option == "--genesis-validator") {
       if (index + 1 >= args.size()) {
         throw std::invalid_argument("--genesis-validator requires a value "
-                                    "(BLS_PUBLIC_KEY_HEX:POP_HEX:OWNER_ADDRESS).");
+                                    "(BLS_PUBLIC_KEY_HEX:POP_HEX:OWNER_ADDRESS:STAKE_RAW).");
       }
       options.genesisValidators.push_back(args[index + 1]);
       index += 2;
@@ -797,7 +797,7 @@ std::string CommandLineInterface::helpText() {
          "  nodo init [--network localnet|testnet-candidate] [--data-dir PATH] "
          "[--genesis-file PATH] [--peer-id ID] [--endpoint HOST:PORT]\n"
          "  nodo genesis create --network testnet-candidate --output PATH "
-         "--genesis-validator BLS_PUBLIC_KEY_HEX:POP_HEX:OWNER_ADDRESS... "
+         "--genesis-validator BLS_PUBLIC_KEY_HEX:POP_HEX:OWNER_ADDRESS:STAKE_RAW... "
          "[--genesis-account ADDRESS:BALANCE_RAW]... [--memo TEXT] "
          "[--timestamp SECONDS]\n"
          "  nodo genesis inspect --genesis-file PATH\n"
@@ -881,7 +881,7 @@ std::string CommandLineInterface::helpText() {
          "  --genesis-file PATH  Operator genesis document. Required by init "
          "on testnet-candidate, which has no built-in genesis; later "
          "commands read the copy pinned in the data directory.\n"
-         "  --genesis-validator PUBKEY:POP:OWNER Bootstrap validator for genesis "
+         "  --genesis-validator PUBKEY:POP:OWNER:STAKE_RAW Bootstrap validator for genesis "
          "create: BLS public key, proof of possession, and owner address (repeatable).\n"
          "  --genesis-account ADDRESS:BALANCE_RAW Funded account for genesis "
          "create (repeatable).\n"

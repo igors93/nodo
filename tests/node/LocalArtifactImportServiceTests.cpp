@@ -84,7 +84,7 @@ config::GenesisConfig buildGenesis(
     return config::GenesisConfig(
         config::NetworkParameters::developmentLocal(),
         kTimestamp,
-        { config::BootstrapValidatorConfig(vKey, 1, 1, "import-validator") },
+        { config::BootstrapValidatorConfig::funded(vKey, 1, 1'000'000, "import-validator") },
         { config::GenesisAccountConfig(uKey.address().value(), Amount::fromRawUnits(5000000000000LL), 0) },
         memo
     );

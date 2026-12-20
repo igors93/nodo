@@ -181,8 +181,8 @@ config::GenesisConfig makeGenesis(const NodeSpecs &specs,
   std::vector<config::BootstrapValidatorConfig> validators;
   validators.reserve(specs.size());
   for (const NodeSpec &spec : specs) {
-    validators.emplace_back(spec.validatorKey, 1, 1,
-                            "real-tcp-e2e-" + spec.nodeId);
+    validators.push_back(config::BootstrapValidatorConfig::funded(spec.validatorKey, 1, 1'000'000,
+                            "real-tcp-e2e-" + spec.nodeId));
   }
 
   return config::GenesisConfig(

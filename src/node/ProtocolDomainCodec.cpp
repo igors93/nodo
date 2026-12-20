@@ -1,4 +1,5 @@
 #include "node/ProtocolDomainCodec.hpp"
+#include "node/StakeBacking.hpp"
 
 #include "core/StateRootCalculator.hpp"
 #include "serialization/ObjectCodec.hpp"
@@ -209,6 +210,7 @@ ProtocolExecutionState ProtocolDomainCodec::read(
                              : StakingDomainCodec::decode(requireDomain("staking"));
   state.supply = SupplyDomainCodec::decode(requireDomain("supply"));
   state.burns = economics::BurnHistory(BurnsDomainCodec::decode(requireDomain("burns")));
+  StakeBacking::verifyGovernance(state);
   return state;
 }
 

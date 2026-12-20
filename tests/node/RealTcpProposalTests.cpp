@@ -232,7 +232,7 @@ void run() {
   for (int i = 0; i < 4; ++i) {
     const auto name = "proposal-validator-" + std::to_string(i);
     keys.push_back(crypto::KeyPair::createDeterministicBls12381KeyPair(name));
-    validators.emplace_back(keys.back(), 1, 1, name, owner.address().value());
+    validators.push_back(config::BootstrapValidatorConfig::funded(keys.back(), 1, 1'000'000, name, owner.address().value()));
   }
   const auto network = config::NetworkParameters::developmentLocal();
   const config::GenesisConfig genesis(

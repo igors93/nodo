@@ -83,7 +83,7 @@ KeyPair transactionKeyPair(const std::string &suffix) {
 }
 
 BootstrapValidatorConfig validator(const std::string &suffix) {
-  return BootstrapValidatorConfig(validatorKeyPair(suffix), 1, 1,
+  return BootstrapValidatorConfig::funded(validatorKeyPair(suffix), 1, 1'000'000,
                                   "persistent-mempool-validator-" + suffix);
 }
 

@@ -41,8 +41,9 @@ for a body, general evidence and a finalized artifact. Each profile's
 decoder rejects the other prefix version.
 
 [Storage](../architecture/storage-and-reload.md) also uses file-specific
-wrappers. For example, `NODO_GENESIS_DOCUMENT_V2` identifies the genesis
-document and `NODO_RUNTIME_MANIFEST_V1` identifies the manifest.
+wrappers. The current genesis document uses `NODO_GENESIS_DOCUMENT_V3`.
+The pinned historical reader accepts `NODO_GENESIS_DOCUMENT_V2` for
+`nodo/0.13`. The manifest uses `NODO_RUNTIME_MANIFEST_V1`.
 [FinalizedBlockStore](../../src/node/FinalizedBlockStore.cpp) writes
 key-value artifacts containing encoded objects. File headers, directory
 schema and wire version are independent.
@@ -86,9 +87,14 @@ commits the proposal, status, tally, heights, times, balance, votes and
 a single `u8` outcome code. The [code table](../../include/node/GovernanceExecutor.hpp)
 assigns 0–9. Decoding checks that the outcome agrees with the record.
 Parameter changes use a presence bit for the previous `u64` value and
-a required `u64` new value. [Staking state](../../src/node/StakingRegistry.cpp)
-(kind 322) commits a `u8` action and structured event fields, including
-the previous validator account on key rotation.
+a required `u64` new value.
+
+[Staking state](../../src/node/StakingRegistry.cpp) uses kind 323 for the
+live profile. Each lot binds its ID, owner, original and current validator,
+registration flag, lock height, original amount and disposition of all
+units. Kind 322 preserves the earlier structured events with a `u8`
+action and the previous validator on rotation. It remains available for
+offline projection. See the [genesis and lot layouts](../spec/adr-0016-runtime-binary-profile.md#locked-genesis-allocations).
 
 [Burn records](../../src/economics/BurnRecord.cpp) preserve an older
 length-prefixed token followed by a `u8` type. Types 0–4 determine the
@@ -182,7 +188,9 @@ wire version to `nodo/0.13` and the directory schema to 4. Typed records
 in `nodo/0.14` introduced [directory schema 5](../../src/storage/StorageSchemaVersion.cpp).
 The `nodo/0.15` profile keeps that directory schema and adds
 [metered headers and receipts](../spec/adr-0016-runtime-binary-profile.md#metered-blocks-and-receipts).
-Binary prefix version 0 stayed the same.
+The `nodo/0.16` profile adds [locked genesis allocations](../spec/adr-0016-runtime-binary-profile.md#locked-genesis-allocations)
+and commits staking lots in state. It keeps directory schema 5 and binary
+prefix version 0. Earlier genesis IDs and state roots remain incompatible.
 
 [Historical verification](../../src/node/RuntimeStateLoader.cpp) requires
 a pinned genesis and tip for an intact schema-4 history. It replays

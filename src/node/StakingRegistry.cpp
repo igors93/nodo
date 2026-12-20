@@ -122,8 +122,14 @@ StakeAction readHistoricalStakeTag(const std::string &token,
   throw std::invalid_argument("Unrecognized historical stake event.");
 }
 
+bool timedStakeEvent(StakeAction action) {
+  return action == StakeAction::UNLOCK || action == StakeAction::WITHDRAW ||
+         action == StakeAction::VALIDATOR_EXIT_UNBOND;
+}
+
 std::string encodeLifecycle(const StakeLifecycleRecord &record, bool historical) {
-  if (record.action < StakeAction::DEPOSIT || record.action > StakeAction::VALIDATOR_KEY_ROTATE ||
+  if (record.action < StakeAction::DEPOSIT || record.action > StakeAction::REGISTER ||
+      (historical && record.action == StakeAction::REGISTER) ||
       (record.action == StakeAction::VALIDATOR_KEY_ROTATE) !=
           !record.previousValidatorAddress.empty()) {
     throw std::invalid_argument("Invalid stake action or predecessor.");
@@ -150,6 +156,7 @@ std::string encodeLifecycle(const StakeLifecycleRecord &record, bool historical)
   writer.writeUInt64(record.blockHeight);
   writer.writeUInt64(record.activationHeight);
   writer.writeUInt64(record.withdrawableHeight);
+  if (record.blockTimestamp() != 0) writer.writeInt64(record.blockTimestamp());
   if (historical) {
     const auto &tag = historicalStakeTags[static_cast<unsigned>(record.action) - 1];
     writer.writeString(tag.suffix + record.previousValidatorAddress);
@@ -194,7 +201,7 @@ std::string StakePositionView::encode() const {
 
 bool StakeLifecycleRecord::isValid() const {
   return !recordId.isZero() && action >= StakeAction::DEPOSIT &&
-         action <= StakeAction::VALIDATOR_KEY_ROTATE && isSafeScalar(ownerAddress) &&
+         action <= StakeAction::REGISTER && isSafeScalar(ownerAddress) &&
          isSafeScalar(validatorAddress) &&
          (previousValidatorAddress.empty() ||
           isSafeScalar(previousValidatorAddress)) &&
@@ -213,6 +220,11 @@ StakingRegistry StakingRegistry::restore(
     std::map<std::string, economics::StakeAccount> accounts,
     std::vector<StakePositionView> positions,
     std::vector<StakeLifecycleRecord> lifecycleRecords) {
+  for (const auto &record : lifecycleRecords) {
+    if (record.action == StakeAction::REGISTER || record.blockTimestamp()) {
+      throw std::invalid_argument("A backed staking event requires its lot ledger.");
+    }
+  }
   return restoreProfile(std::move(accounts), std::move(positions),
                         std::move(lifecycleRecords), false);
 }
@@ -255,6 +267,8 @@ StakingRegistry StakingRegistry::restoreProfile(
 
   for (std::size_t i = 0; i < lifecycleRecords.size(); ++i) {
     auto &record = lifecycleRecords[i];
+    if (historical && record.action == StakeAction::REGISTER)
+      throw std::invalid_argument("Unsupported historical registration event.");
     record.deriveId(i, historical);
     if (record.action != StakeAction::VALIDATOR_KEY_ROTATE)
       continue;
@@ -304,6 +318,9 @@ StakingRegistry::accountOrDefault(const std::string &validatorAddress) const {
 
 void StakingRegistry::setAccount(const std::string &validatorAddress,
                                  economics::StakeAccount account) {
+  if (isBacked()) {
+    throw std::invalid_argument("Backed stake accounts require explicit locked lots.");
+  }
   if (!isSafeScalar(validatorAddress) || !account.isValid() ||
       account.validatorAddress() != validatorAddress) {
     throw std::invalid_argument(
@@ -372,9 +389,16 @@ void StakingRegistry::deposit(const std::string &ownerAddress,
                               const std::string &validatorAddress,
                               utils::Amount amount, std::uint64_t blockHeight,
                               bool requireExistingPosition,
-                              const std::optional<crypto::Hash256> &transactionId) {
+                              const std::optional<crypto::Hash256> &transactionId,
+                              bool registration) {
+  if (registration && (!isBacked() || requireExistingPosition ||
+                       registrationLot(validatorAddress) ||
+                       amount.rawUnits() < core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS)) {
+    throw std::invalid_argument("Invalid or duplicate validator registration stake.");
+  }
   requireValidOperationInput(ownerAddress, validatorAddress, amount,
                              blockHeight);
+  checkStakeEvent(blockHeight, transactionId);
   if (isSupersededAddress(validatorAddress)) {
     throw std::invalid_argument(
         "Cannot deposit into a superseded rotated validator address.");
@@ -410,9 +434,17 @@ void StakingRegistry::deposit(const std::string &ownerAddress,
     next.positionId = stakePositionId(ownerAddress, validatorAddress);
     next.lockHeight = blockHeight;
   }
+  if (isBacked() && next.pendingActivationAmount.isPositive()) {
+    if (next.activationHeight <= blockHeight)
+      throw std::invalid_argument("Mature stake must activate before another deposit.");
+    // Keep the earliest pending lot in the scheduler. A top-up has its
+    // own deadline and cannot restart an older lot's waiting period.
+    next.activationHeight = std::min(next.activationHeight, activationHeight);
+  } else {
+    next.activationHeight = activationHeight;
+  }
   next.pendingActivationAmount = next.pendingActivationAmount + amount;
-  next.activationHeight = activationHeight;
-  noteActivation(activationHeight);
+  noteActivation(next.activationHeight);
   next.status = statusFor(next);
   positions.insert_or_assign(ownerAddress, next);
   m_positionsByValidatorAndOwner.insert_or_assign(validatorAddress,
@@ -420,7 +452,8 @@ void StakingRegistry::deposit(const std::string &ownerAddress,
 
   rewriteAccountFromPositions(validatorAddress, current.jailed(),
                               current.tombstoned());
-  appendLifecycleRecord(requireExistingPosition ? StakeAction::TOP_UP : StakeAction::DEPOSIT,
+  appendLifecycleRecord(registration ? StakeAction::REGISTER :
+                        requireExistingPosition ? StakeAction::TOP_UP : StakeAction::DEPOSIT,
                         transactionId, ownerAddress, validatorAddress, amount,
                         blockHeight,
                         positionsFor(validatorAddress).at(ownerAddress));
@@ -434,6 +467,7 @@ void StakingRegistry::requestUnlock(const std::string &ownerAddress,
                                     const std::optional<crypto::Hash256> &transactionId) {
   requireValidOperationInput(ownerAddress, validatorAddress, amount,
                              blockHeight);
+  checkStakeEvent(blockHeight, transactionId);
   if (blockHeight >
       std::numeric_limits<std::uint64_t>::max() - UNBONDING_DELAY_BLOCKS) {
     throw std::overflow_error("Stake withdrawable height would overflow.");
@@ -471,7 +505,7 @@ void StakingRegistry::requestUnlock(const std::string &ownerAddress,
                               current.tombstoned());
   appendLifecycleRecord(StakeAction::UNLOCK, transactionId, ownerAddress, validatorAddress,
                         amount, blockHeight,
-                        positionsFor(validatorAddress).at(ownerAddress));
+                        positionsFor(validatorAddress).at(ownerAddress), {}, blockTimestamp);
 }
 
 void StakingRegistry::withdraw(const std::string &ownerAddress,
@@ -481,6 +515,7 @@ void StakingRegistry::withdraw(const std::string &ownerAddress,
                                const std::optional<crypto::Hash256> &transactionId) {
   requireValidOperationInput(ownerAddress, validatorAddress, amount,
                              blockHeight);
+  checkStakeEvent(blockHeight, transactionId);
 
   const economics::StakeAccount current = accountOrDefault(validatorAddress);
   if (current.jailed() || current.tombstoned()) {
@@ -516,7 +551,7 @@ void StakingRegistry::withdraw(const std::string &ownerAddress,
                               current.tombstoned());
   appendLifecycleRecord(StakeAction::WITHDRAW, transactionId, ownerAddress,
                         validatorAddress, amount, blockHeight,
-                        positionsFor(validatorAddress).at(ownerAddress));
+                        positionsFor(validatorAddress).at(ownerAddress), {}, blockTimestamp);
 }
 
 void StakingRegistry::requestValidatorExit(const std::string &ownerAddress,
@@ -527,6 +562,13 @@ void StakingRegistry::requestValidatorExit(const std::string &ownerAddress,
   if (!isSafeScalar(ownerAddress) || !isSafeScalar(validatorAddress) ||
       blockHeight == 0) {
     throw std::invalid_argument("Invalid validator exit staking operation.");
+  }
+  checkStakeEvent(blockHeight, transactionId);
+  if (isBacked()) {
+    const auto *lot = registrationLot(validatorAddress);
+    if (!lot || lot->ownerAddress != ownerAddress || accountOrDefault(validatorAddress).tombstoned()) {
+      throw std::invalid_argument("Stake exit requires the registration owner.");
+    }
   }
   if (blockHeight >
       std::numeric_limits<std::uint64_t>::max() - UNBONDING_DELAY_BLOCKS) {
@@ -556,57 +598,13 @@ void StakingRegistry::requestValidatorExit(const std::string &ownerAddress,
                               current.tombstoned());
   appendLifecycleRecord(StakeAction::VALIDATOR_EXIT_UNBOND, transactionId, ownerAddress,
                         validatorAddress, amount, blockHeight,
-                        positionsFor(validatorAddress).at(ownerAddress));
+                        positionsFor(validatorAddress).at(ownerAddress), {}, blockTimestamp);
 }
 
 void StakingRegistry::noteActivation(std::uint64_t height) {
   if (!m_nextActivation || height < *m_nextActivation) {
     m_nextActivation = height;
   }
-}
-
-bool StakingRegistry::activatePending(std::uint64_t boundaryHeight) {
-  if (boundaryHeight == 0 || !m_nextActivation || boundaryHeight < *m_nextActivation)
-    return false;
-
-  bool changed = false;
-  std::optional<std::uint64_t> next;
-  const auto before = m_positionsByValidatorAndOwner;
-  for (const auto &[validator, stored] : before) {
-    const economics::StakeAccount current = accountOrDefault(validator);
-    if (current.tombstoned())
-      continue;
-    auto positions = stored;
-    for (const auto &[owner, pending] : stored) {
-      if (!pending.pendingActivationAmount.isPositive()) {
-        continue;
-      }
-      if (pending.activationHeight > boundaryHeight) {
-        if (!next || pending.activationHeight < *next) {
-          next = pending.activationHeight;
-        }
-      } else {
-        Position position = pending;
-        const utils::Amount activated = position.pendingActivationAmount;
-        position.activeAmount = position.activeAmount + activated;
-        position.pendingActivationAmount = utils::Amount();
-        position.status = statusFor(position);
-        appendLifecycleRecord(
-            StakeAction::ACTIVATE, std::nullopt, owner, validator, activated,
-            boundaryHeight, position);
-        positions.insert_or_assign(owner, position);
-      }
-    }
-    if (!positions.sharesWith(stored)) {
-      m_positionsByValidatorAndOwner.insert_or_assign(validator,
-                                                      std::move(positions));
-      rewriteAccountFromPositions(validator, current.jailed(),
-                                  current.tombstoned());
-      changed = true;
-    }
-  }
-  m_nextActivation = next;
-  return changed;
 }
 
 void StakingRegistry::applyPenaltyState(const std::string &validatorAddress,
@@ -618,6 +616,10 @@ void StakingRegistry::applyPenaltyState(const std::string &validatorAddress,
   }
 
   const auto *current = accountFor(validatorAddress);
+  if (isBacked() && (!current || (current->tombstoned() && !tombstoned) ||
+                     (!m_lifecycleRecords.empty() && m_lifecycleRecords.back().blockHeight > blockHeight))) {
+    throw std::invalid_argument("A penalty must preserve an existing stake lineage.");
+  }
   const auto previousSlash = current ? current->slashedAmount() : utils::Amount{};
   if (totalSlashedAmount > (current ? current->bondedAmount() : utils::Amount{})) {
     throw std::invalid_argument("Canonical slashing total exceeds remaining stake positions.");
@@ -634,6 +636,14 @@ void StakingRegistry::applyPenaltyState(const std::string &validatorAddress,
     return;
 
   utils::Amount remainingSlash = totalSlashedAmount - previousSlash;
+  if (isBacked() && tombstoned && !current->tombstoned() && remainingSlash.isZero()) {
+    // A saturated slash may still impose a permanent tombstone. Commit a
+    // single zero-debit transition even when all collateral is exhausted.
+    const auto positions = positionsFor(validatorAddress);
+    const auto &[owner, position] = *positions.begin();
+    appendLifecycleRecord(StakeAction::SLASH_AND_TOMBSTONE, std::nullopt, owner,
+                          validatorAddress, {}, blockHeight, position);
+  }
   if (remainingSlash.isPositive()) {
     const auto stored = positionsFor(validatorAddress);
     auto positions = stored;
@@ -837,7 +847,11 @@ void StakingRegistry::unjail(const std::string &validatorAddress) {
     throw std::invalid_argument("Validator staking state cannot be unjailed.");
   }
   account.unjail();
-  setAccount(validatorAddress, std::move(account));
+  if (isBacked()) {
+    m_accounts.insert_or_assign(validatorAddress, std::move(account));
+  } else {
+    setAccount(validatorAddress, std::move(account));
+  }
 }
 
 void StakingRegistry::rotateValidatorAddress(
@@ -849,6 +863,12 @@ void StakingRegistry::rotateValidatorAddress(
       oldValidatorAddress == newValidatorAddress || blockHeight == 0) {
     throw std::invalid_argument(
         "Invalid validator key rotation staking input.");
+  }
+  checkStakeEvent(blockHeight, transactionId);
+  if (isBacked()) {
+    const auto *registration = registrationLot(oldValidatorAddress);
+    if (!registration || registration->ownerAddress != ownerAddress)
+      throw std::invalid_argument("The registration owner must authorize a key rotation.");
   }
   if (m_accounts.find(newValidatorAddress) != m_accounts.end() ||
       m_positionsByValidatorAndOwner.find(newValidatorAddress) !=
@@ -867,6 +887,9 @@ void StakingRegistry::rotateValidatorAddress(
   }
 
   const economics::StakeAccount oldAccount = accountIt->second;
+  if (isBacked() && oldAccount.tombstoned()) {
+    throw std::invalid_argument("A tombstone forbids key rotation.");
+  }
   const auto oldPositions = positionsIt->second;
   auto movedPositions = oldPositions;
   if (movedPositions.find(ownerAddress) == movedPositions.end()) {
@@ -1006,6 +1029,11 @@ bool StakingRegistry::isValid() const {
           position.withdrawableTime < 0) {
         return false;
       }
+      if (isBacked()) {
+        const auto *account = accountFor(validator);
+        if (!account || account->tombstoned() != (position.status == StakePositionStatus::TOMBSTONED) ||
+            statusFor(position) != position.status) return false;
+      }
       if (position.pendingUnbondingAmount.isPositive() &&
           (position.unbondingStartHeight == 0 ||
            position.unbondingStartTime <= 0 ||
@@ -1077,11 +1105,12 @@ bool StakingRegistry::isValid() const {
       return false;
     }
   }
-  return true;
+  return !isBacked() || backingIsValid();
 }
 
 std::string StakingRegistry::encode() const {
   serialization::CanonicalWriter writer = serialization::beginObject(
+      isBacked() ? serialization::ObjectKind::BACKED_STAKING_STATE :
       m_historical ? serialization::ObjectKind::STAKING_STATE
                    : serialization::ObjectKind::TYPED_STAKING_STATE);
   writer.writeUInt32(static_cast<std::uint32_t>(m_accounts.size()));
@@ -1100,6 +1129,23 @@ std::string StakingRegistry::encode() const {
   writer.writeUInt32(static_cast<std::uint32_t>(m_lifecycleRecords.size()));
   for (const StakeLifecycleRecord &record : m_lifecycleRecords) {
     writer.writeString(record.encode());
+  }
+  if (isBacked()) {
+    writer.writeUInt32(static_cast<std::uint32_t>(stakeLots().size()));
+    for (const auto &[id, lot] : stakeLots()) {
+      writer.writeHash(id);
+      serialization::writeAccount(writer, lot.ownerAddress);
+      serialization::writeAccount(writer, lot.originalValidatorAddress);
+      serialization::writeAccount(writer, lot.validatorAddress);
+      writer.writeBool(lot.registration);
+      writer.writeUInt64(lot.lockHeight);
+      writer.writeAmount(lot.originalAmount);
+      writer.writeAmount(lot.activeAmount);
+      writer.writeAmount(lot.pendingActivationAmount);
+      writer.writeAmount(lot.pendingUnbondingAmount);
+      writer.writeAmount(lot.withdrawnAmount);
+      writer.writeAmount(lot.slashedAmount);
+    }
   }
   return writer.byteString();
 }
@@ -1131,7 +1177,10 @@ void StakingRegistry::activateTypedEncoding() {
 }
 
 StakingRegistry StakingRegistry::decodeProfile(std::string_view bytes, bool historical) {
+  const bool hasLots = !historical &&
+      serialization::isObject(serialization::ObjectKind::BACKED_STAKING_STATE, bytes);
   serialization::CanonicalReader reader = serialization::openObject(
+      hasLots ? serialization::ObjectKind::BACKED_STAKING_STATE :
       historical ? serialization::ObjectKind::STAKING_STATE
                  : serialization::ObjectKind::TYPED_STAKING_STATE, bytes);
   const std::uint32_t accountCount = reader.readCount(23);
@@ -1150,7 +1199,7 @@ StakingRegistry StakingRegistry::decodeProfile(std::string_view bytes, bool hist
     }
   }
 
-  const std::uint32_t positionCount = reader.readCount(4);
+  const std::uint32_t positionCount = reader.readCount(111);
   std::vector<StakePositionView> positions;
   positions.reserve(positionCount);
   for (std::uint32_t index = 0; index < positionCount; ++index) {
@@ -1177,7 +1226,7 @@ StakingRegistry StakingRegistry::decodeProfile(std::string_view bytes, bool hist
     positions.push_back(std::move(view));
   }
 
-  const std::uint32_t recordCount = reader.readCount(4);
+  const std::uint32_t recordCount = reader.readCount(80);
   std::vector<StakeLifecycleRecord> records;
   records.reserve(recordCount);
   for (std::uint32_t index = 0; index < recordCount; ++index) {
@@ -1187,7 +1236,8 @@ StakingRegistry StakingRegistry::decodeProfile(std::string_view bytes, bool hist
     if (historical) {
       historicalToken = item.readString();
     } else {
-      record.action = serialization::readEnum(item, StakeAction::VALIDATOR_KEY_ROTATE);
+      record.action = serialization::readEnum(item, hasLots ? StakeAction::REGISTER
+                                                            : StakeAction::VALIDATOR_KEY_ROTATE);
     }
     record.transactionId = serialization::readOptionalHash(item);
     record.ownerAddress = serialization::readAccount(item);
@@ -1205,6 +1255,7 @@ StakingRegistry StakingRegistry::decodeProfile(std::string_view bytes, bool hist
     record.blockHeight = item.readUInt64();
     record.activationHeight = item.readUInt64();
     record.withdrawableHeight = item.readUInt64();
+    if (hasLots && timedStakeEvent(record.action)) record.m_blockTimestamp = item.readInt64();
     if (historical) {
       record.action = readHistoricalStakeTag(historicalToken, item.readString(),
                                              record.previousValidatorAddress);
@@ -1212,10 +1263,31 @@ StakingRegistry StakingRegistry::decodeProfile(std::string_view bytes, bool hist
     item.requireFullyConsumed();
     records.push_back(std::move(record));
   }
+  StakeLots lots;
+  if (hasLots) {
+    const auto lotCount = reader.readCount(104);
+    for (std::uint32_t i = 0; i < lotCount; ++i) {
+      StakeLot lot;
+      lot.lotId = reader.readHash();
+      lot.ownerAddress = serialization::readAccount(reader);
+      lot.originalValidatorAddress = serialization::readAccount(reader);
+      lot.validatorAddress = serialization::readAccount(reader);
+      lot.registration = reader.readBool();
+      lot.lockHeight = reader.readUInt64();
+      lot.originalAmount = reader.readAmount();
+      lot.activeAmount = reader.readAmount();
+      lot.pendingActivationAmount = reader.readAmount();
+      lot.pendingUnbondingAmount = reader.readAmount();
+      lot.withdrawnAmount = reader.readAmount();
+      lot.slashedAmount = reader.readAmount();
+      if (!lots.emplace(lot.lotId, lot)) throw std::invalid_argument("Duplicate stake lot.");
+    }
+  }
   reader.requireFullyConsumed();
 
   StakingRegistry registry = restoreProfile(
       std::move(accounts), std::move(positions), std::move(records), historical);
+  if (hasLots) registry.restoreBacking(lots);
   if (registry.encode() != bytes) {
     throw std::invalid_argument("Encoded staking state is not canonical.");
   }
@@ -1249,7 +1321,7 @@ void StakingRegistry::appendLifecycleRecord(
     StakeAction action, const std::optional<crypto::Hash256> &transactionId,
     const std::string &ownerAddress, const std::string &validatorAddress,
     utils::Amount amount, std::uint64_t blockHeight, const Position &position,
-    std::string previousValidatorAddress) {
+    std::string previousValidatorAddress, std::int64_t blockTimestamp) {
   StakeLifecycleRecord record;
   record.action = action;
   record.transactionId = transactionId;
@@ -1264,10 +1336,12 @@ void StakingRegistry::appendLifecycleRecord(
   record.blockHeight = blockHeight;
   record.activationHeight = position.activationHeight;
   record.withdrawableHeight = position.withdrawableHeight;
+  if (isBacked() && timedStakeEvent(action)) record.m_blockTimestamp = blockTimestamp;
   record.deriveId(m_lifecycleRecords.size(), m_historical);
   if (!record.isValid()) {
     throw std::logic_error("Generated invalid stake lifecycle record.");
   }
+  if (isBacked()) advanceBacking(record);
   m_lifecycleRecords.push_back(std::move(record));
 }
 
@@ -1294,10 +1368,16 @@ void StakingRegistry::rewriteAccountFromPositions(
     m_positionsByValidatorAndOwner.insert_or_assign(validatorAddress,
                                                     std::move(positions));
   }
-  setAccount(validatorAddress,
-             economics::StakeAccount(
-                 validatorAddress, availableTotal + slashedTotal, slashedTotal,
-                 preserveJailed || preserveTombstoned, preserveTombstoned));
+  economics::StakeAccount account(
+      validatorAddress, availableTotal + slashedTotal, slashedTotal,
+      preserveJailed || preserveTombstoned, preserveTombstoned);
+  if (isBacked()) {
+    // Only this derivation may update backed account totals. The legacy
+    // setter can create a position and is never used for a live lot.
+    m_accounts.insert_or_assign(validatorAddress, std::move(account));
+  } else {
+    setAccount(validatorAddress, std::move(account));
+  }
 }
 
 } // namespace nodo::node

@@ -45,10 +45,10 @@ KeyPair validatorKeyPair() {
 }
 
 BootstrapValidatorConfig validator() {
-    return BootstrapValidatorConfig(
+    return BootstrapValidatorConfig::funded(
         validatorKeyPair(),
         1,
-        1,
+        1'000'000,
         "protocol-invariant-checker-validator"
     );
 }

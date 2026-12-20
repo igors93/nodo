@@ -11,7 +11,7 @@
 | Proof of Protection | Native accounting for measurable security work. BFT determines finality. |
 | Proof of Archival | Evidence of history retention under [ADR 0014](../spec/adr-0014-bounded-storage-and-proof-of-archival.md). On-chain proof settlement remains open. |
 | Observer | A peer that runs without a consensus signer. Its RPC views still show the chain’s validators. |
-| Validator weight | Linear voting power from the frozen set for a height. Bootstrap stake backing is still unproven. |
+| Validator weight | Linear voting power from the frozen set for a height. Genesis weight comes from [distinct locked stake lots](../spec/adr-0016-runtime-binary-profile.md#locked-genesis-allocations). |
 | Coin lot | A unit of coin lineage checked by the [optional preview registry](../economics/coin-lots.md). Live balances use the account view. |
 | Ledger record | Canonical record describing economic movement or protocol accounting. |
 | State root | Deterministic commitment to the protocol state after execution. |

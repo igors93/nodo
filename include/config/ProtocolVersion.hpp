@@ -40,8 +40,10 @@ namespace nodo::config {
 inline constexpr const char *kHistoricalProtocolVersion = "nodo/0.13";
 // nodo/0.15 binds measured work and congestion price into each block,
 // meters receipts and burns the entire offered fee from the first height.
-// A 0.14 directory must never be reopened under these rules.
-inline constexpr const char *kProtocolVersion = "nodo/0.15";
+// nodo/0.16 binds exact locked bootstrap lots to genesis and accounts for
+// them in supply and stake. Reopening an earlier directory under these rules
+// would change the genesis ID and every subsequent state commitment.
+inline constexpr const char *kProtocolVersion = "nodo/0.16";
 
 } // namespace nodo::config
 

@@ -300,7 +300,7 @@ def make_vectors() -> dict[str, object]:
     metered_receipt = obj(5, label("tx") + u8(0) + u8(0) + sender + recipient
                           + u64(1000) + u64(5000) + u64(6) + u64(7) + label("state")
                           + u32(1) + text("accounts") + text("") + u64(2500))
-    current = (text("localnet") + text("nodo-localnet-1") + text("nodo/0.15")
+    current = (text("localnet") + text("nodo-localnet-1") + text("nodo/0.16")
                + u8(1) + text("node-a") + i64(TIME) + u32(60))
     metered_envelope = obj(14, current + blob(payload))
     metered_message = obj(14, current + h("NET-PAYLOAD", payload))
@@ -327,7 +327,7 @@ def make_vectors() -> dict[str, object]:
     ]
     return {
         "format": "nodo-runtime-profile-vectors-1",
-        "note": "Development wire examples for nodo/0.15 and historical nodo/0.14 (ADR 0016). "
+        "note": "Development wire examples for nodo/0.16 and historical nodo/0.14 (ADR 0016). "
                 "All published seeds are exclusively for testing.",
         **bls,
         "merkle_roots": [

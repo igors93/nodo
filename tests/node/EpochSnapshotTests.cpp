@@ -35,7 +35,7 @@ config::GenesisConfig buildGenesis(
     return config::GenesisConfig(
         config::NetworkParameters::developmentLocal(),
         kTs,
-        { config::BootstrapValidatorConfig(vk, 1, 1, "epoch-snap-validator") },
+        { config::BootstrapValidatorConfig::funded(vk, 1, 1'000'000, "epoch-snap-validator") },
         { config::GenesisAccountConfig(uk.address().value(), utils::Amount::fromRawUnits(5000000000000LL), 0) },
         "epoch-snapshot-test"
     );

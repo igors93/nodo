@@ -36,10 +36,10 @@ KeyPair validatorKeyPair() {
 }
 
 GenesisConfig genesisConfig() {
-    const BootstrapValidatorConfig validator(
+    const auto validator = BootstrapValidatorConfig::funded(
         validatorKeyPair(),
         1,
-        1,
+        1'000'000,
         "monetary-firewall-validator"
     );
 
@@ -65,8 +65,8 @@ GenesisConfig genesisConfig() {
 
 void testGenesisSupply() {
     requireCondition(
-        MonetaryFirewall::genesisSupply(genesisConfig()).rawUnits() == 5000000,
-        "Genesis supply should equal the sum of genesis account balances."
+        MonetaryFirewall::genesisSupply(genesisConfig()).rawUnits() == 6000000,
+        "Genesis supply should equal the sum of liquid and locked genesis allocations."
     );
 }
 
@@ -100,8 +100,8 @@ void testZeroMintAuditPasses() {
         audit.passed() &&
         audit.supplyLedger().minted().rawUnits() == 0 &&
         audit.supplyLedger().burned().rawUnits() == 0 &&
-        audit.supplyLedger().supplyBefore().rawUnits() == 5000000 &&
-        audit.supplyLedger().supplyAfter().rawUnits() == 5000000,
+        audit.supplyLedger().supplyBefore().rawUnits() == 6000000 &&
+        audit.supplyLedger().supplyAfter().rawUnits() == 6000000,
         "Zero-mint monetary firewall audit should pass without changing supply."
     );
 }

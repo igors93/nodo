@@ -2,6 +2,9 @@
 #include "../common/TestFramework.hpp"
 #include "../common/ConsensusPhaseTestFixtures.hpp"
 #include "config/NetworkParameters.hpp"
+#include "node/StakeBacking.hpp"
+#include "node/ProtocolStateTransition.hpp"
+#include "node/ValidatorSetSchedule.hpp"
 #include "node/consensus/BlockFinalizationPhase.hpp"
 #include "node/consensus/BlockProductionPhase.hpp"
 #include "node/consensus/BlockVotingPhase.hpp"
@@ -40,11 +43,11 @@ crypto::KeyPair userKey() {
 config::GenesisConfig genesisConfig() {
   return config::GenesisConfig(
       config::NetworkParameters::developmentLocal(), kTimestamp,
-      {config::BootstrapValidatorConfig(
-           validatorKey("slash-validator-a"), 1, 1,
+      {config::BootstrapValidatorConfig::funded(
+           validatorKey("slash-validator-a"), 1, 1'000'000,
            "slash-validator-a"),
-       config::BootstrapValidatorConfig(
-           validatorKey("slash-validator-b"), 1, 1,
+       config::BootstrapValidatorConfig::funded(
+           validatorKey("slash-validator-b"), 1, 1'000'000,
            "slash-validator-b")},
       {test::fundedConsensusTestAccount(userKey())}, "canonical-slashing-test");
 }
@@ -129,6 +132,8 @@ void testEvidenceIsFinalizedByTheNextBlock() {
   require(finalize(runtime, firstCandidate.block(), kTimestamp + 3).finalized(),
           "First block must finalize before its evidence is admissible.");
 
+  const auto originalStake = runtime.stakingRegistry();
+  const auto beforeSlash = runtime.supplyState().latestSupply();
   const consensus::DoubleVoteEvidence evidence = doubleVoteEvidence();
   const auto evidenceCandidate = consensus::BlockProductionPhase::produce(
       runtime, node::RuntimeBlockPipelineConfig(10, 0, 1, kTimestamp + 20),
@@ -164,6 +169,13 @@ void testEvidenceIsFinalizedByTheNextBlock() {
               offenderStake->slashedAmount().rawUnits() == 50000,
           "The offending validator stake must be slashed and jailed "
           "deterministically.");
+  const auto *lot = runtime.stakingRegistry().registrationLot(offender);
+  const auto burn = runtime.burnRecords().find(evidence.evidenceId());
+  require(lot && burn && burn->burnType() == economics::BurnType::SLASH_BURN &&
+              burn->sourceAddress() == offender && burn->amount() == lot->slashedAmount &&
+              lot->lockedAmount() + burn->amount() == lot->originalAmount &&
+              runtime.supplyState().latestSupply() + burn->amount() == beforeSlash,
+          "The evidence must consume exactly the debited lot principal once.");
   require(runtime.stakingRegistry().activeStakeFor(offender).rawUnits() <
               static_cast<std::int64_t>(
                   core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS),
@@ -171,6 +183,39 @@ void testEvidenceIsFinalizedByTheNextBlock() {
           "minimum.");
   require(runtime.validatorRegistry().activeCount() == 1,
           "The non-offending validator must keep consensus live.");
+
+  const auto replay = node::ProtocolStateTransition::replayStateFromRuntime(runtime, 0);
+  const auto current = runtime.validatorSetHistory().setAt(burn->blockHeight());
+  node::StakeBacking::verifySelection(replay.execution, current, burn->blockHeight() + 1);
+  const auto next = node::ValidatorSetSchedule::project(
+      current, replay.execution.validators, 2, &replay.execution.staking);
+  require(!next.consensusWeightFor(offender) && next.totalConsensusWeight(),
+          "Churn must never carry a confiscated vote into the next epoch.");
+  node::StakeBacking::verifySelection(replay.execution, next, node::NODO_VALIDATOR_EPOCH_BLOCKS + 1);
+  bool rejected = false;
+  try {
+    node::StakeBacking::verifySelection(replay.execution, current, node::NODO_VALIDATOR_EPOCH_BLOCKS + 1);
+  } catch (const std::invalid_argument &) { rejected = true; }
+  require(rejected, "An old burn authorized voting in a subsequent epoch.");
+  auto omitted = replay.execution;
+  omitted.staking = originalStake;
+  omitted.staking.applyPenaltyState(offender, {}, true, false, burn->blockHeight());
+  omitted.supply = beforeSlash;
+  omitted.burns = {};
+  rejected = false;
+  try {
+    node::StakeBacking::verify(replay.accounts, omitted, burn->blockHeight());
+  } catch (const std::invalid_argument &) { rejected = true; }
+  require(rejected, "A funded penalty was silently skipped by restoring the old principal.");
+  auto wrongHeight = replay.execution;
+  wrongHeight.burns = economics::BurnHistory({economics::BurnRecord(
+      burn->burnId(), burn->blockHeight() - 1, burn->epoch(), offender,
+      burn->amount(), economics::BurnType::SLASH_BURN)});
+  rejected = false;
+  try {
+    node::StakeBacking::verify(replay.accounts, wrongHeight, burn->blockHeight());
+  } catch (const std::exception &) { rejected = true; }
+  require(rejected, "A burn at a different height certified the loss.");
 
   const core::StateTransitionPreviewContext stateContext =
       node::RuntimeAccountStateBuilder::previewContextAtTip(
@@ -186,6 +231,8 @@ void testEvidenceIsFinalizedByTheNextBlock() {
   const auto duplicate = consensus::BlockProductionPhase::produce(
       runtime, node::RuntimeBlockPipelineConfig(10, 0, 1, kTimestamp + 30),
       {evidence});
+  require(runtime.supplyState().latestSupply() + burn->amount() == beforeSlash &&
+              runtime.burnRecords().slashCount() == 1, "Evidence was charged twice.");
   require(!duplicate.produced(),
           "Already-finalized evidence must not be accepted again.");
 }

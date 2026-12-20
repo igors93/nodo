@@ -34,10 +34,10 @@ crypto::KeyPair userKey() {
 config::GenesisConfig minimalGenesis() {
   return config::GenesisConfig(
       config::NetworkParameters::developmentLocal(), kTs,
-      {config::BootstrapValidatorConfig(
+      {config::BootstrapValidatorConfig::funded(
           crypto::KeyPair::createDeterministicBls12381KeyPair("vote-val")
               ,
-          1, 1, "vote-val-meta")},
+          1, 1'000'000, "vote-val-meta")},
       {test::fundedConsensusTestAccount(userKey())}, "block-voting-phase-test");
 }
 

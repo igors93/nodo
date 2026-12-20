@@ -10,12 +10,13 @@
 #include "node/FeeEconomics.hpp"
 #include "node/CanonicalSlashingTransition.hpp"
 #include "node/EpochRewardSettlementService.hpp"
-#include "node/RuntimeAccountStateBuilder.hpp"
+#include "node/ProtocolStateTransition.hpp"
 #include "node/RuntimeMonetaryValidation.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <stdexcept>
+#include <tuple>
 
 namespace nodo::consensus {
 
@@ -69,8 +70,9 @@ BlockCandidateResult BlockProductionPhase::produce(
     }
 
     core::StateTransitionPreviewContext previewContext;
+    std::shared_ptr<node::ProtocolExecutionState> tracker;
     try {
-        previewContext = node::RuntimeAccountStateBuilder::previewContextAtTip(
+        std::tie(previewContext, tracker) = node::ProtocolStateTransition::contextForNextBlockWithState(
             runtime, effectiveMinFeeRaw(runtime)
         );
     } catch (const std::exception& e) {
@@ -167,7 +169,7 @@ BlockCandidateResult BlockProductionPhase::produce(
                 runtime.config().genesisConfig(),
                 committedBlock,
                 feeBalance.burnAmount(),
-                runtime.supplyState().latestSupply()
+                runtime.supplyState().latestSupply(), &tracker->burns
             );
         if (!monetaryResult.isAccepted()) {
             return BlockCandidateResult::failed(

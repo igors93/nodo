@@ -230,6 +230,29 @@ Pass `validator` to the status, pending unbonding and validator stake
 queries. Use `positionId` for one position or an optional owner `address`
 to filter the list.
 
+### Voting power at the next height
+
+`nodo_getValidators` and `GET /validators` read a single finalized block,
+identified by `height` and `blockHash`. The existing `validators`,
+`validatorDetails`, `count`, `totalConsensusWeight` and `validatorSetRoot`
+describe the economic registry at that block. Use the nested `votingSet`
+for [consensus membership](../spec/adr-0003-epoch-validator-sets.md).
+
+| Field | Meaning |
+| --- | --- |
+| `votingSet.height` | Height of the next block, starting at 1 after genesis. |
+| `votingSet.validatorSetRoot` | Commitment to the frozen set for that height. |
+| `votingSet.totalConsensusWeight` | Total weight eligible to sign at that height. |
+| `votingSet.members` | Signing keys and their individual `address` and `consensusWeight`. |
+
+`stake_status`, `stake_validatorStake`, `GET /stake/status/{validator}` and
+`GET /stake/validator/{validator}` return the same height and block hash.
+The top-level `consensusWeight` comes from the economic registry.
+`votingSet.consensusWeight` gives the queried key's power at
+`votingSet.height` and is zero for a key outside the set. During a rotation,
+the previous key can still sign while the new key holds the stake. Count
+only the weights in the frozen set when checking quorum.
+
 ## Request validation
 
 [JsonRpcServer.cpp](../../src/node/JsonRpcServer.cpp) parses request bodies

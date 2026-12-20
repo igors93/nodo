@@ -187,7 +187,7 @@ void testConsistencyAcrossRichProtocolTransactions() {
   const auto recipientKey = test::consensusTestUserKey("item33-cons-recip");
   const config::GenesisConfig genesis(
       config::NetworkParameters::developmentLocal(), kBaseTime,
-      {config::BootstrapValidatorConfig(valKey, 1, 1, "v1")},
+      {config::BootstrapValidatorConfig::funded(valKey, 1, 1'000'000, "v1")},
       {test::fundedConsensusTestAccount(userKey)}, "item33-consistency-genesis");
   const p2p::PeerInfo peer("item33-peer", "127.0.0.1:29931",
                            genesis.networkParameters().protocolVersion(), 0,
@@ -412,7 +412,7 @@ void testUncommittedOverlayIncrementalDelta() {
   const auto userKey = test::consensusTestUserKey("item33-ov-user");
   const config::GenesisConfig genesis(
       config::NetworkParameters::developmentLocal(), kBaseTime,
-      {config::BootstrapValidatorConfig(valKey, 1, 1, "v1")},
+      {config::BootstrapValidatorConfig::funded(valKey, 1, 1'000'000, "v1")},
       {test::fundedConsensusTestAccount(userKey)}, "item33-overlay-genesis");
   const p2p::PeerInfo peer("item33-ov-peer", "127.0.0.1:29932",
                            genesis.networkParameters().protocolVersion(), 0,
@@ -480,7 +480,7 @@ void testCrashRecoveryAndIncrementalCatchUp() {
   const auto userKey = test::consensusTestUserKey("item33-rec-user");
   const config::GenesisConfig genesis(
       config::NetworkParameters::developmentLocal(), kBaseTime,
-      {config::BootstrapValidatorConfig(valKey, 1, 1, "v1")},
+      {config::BootstrapValidatorConfig::funded(valKey, 1, 1'000'000, "v1")},
       {test::fundedConsensusTestAccount(userKey)}, "item33-recovery-genesis");
   const p2p::PeerInfo peer("item33-rec-peer", "127.0.0.1:29933",
                            genesis.networkParameters().protocolVersion(), 0,
@@ -625,7 +625,7 @@ void testTamperDetectionAndControlledRecovery() {
   const auto userKey = test::consensusTestUserKey("item33-tamp-user");
   const config::GenesisConfig genesis(
       config::NetworkParameters::developmentLocal(), kBaseTime,
-      {config::BootstrapValidatorConfig(valKey, 1, 1, "v1")},
+      {config::BootstrapValidatorConfig::funded(valKey, 1, 1'000'000, "v1")},
       {test::fundedConsensusTestAccount(userKey)}, "item33-tamper-genesis");
   const p2p::PeerInfo peer("item33-tamp-peer", "127.0.0.1:29934",
                            genesis.networkParameters().protocolVersion(), 0,
@@ -805,7 +805,7 @@ void testHistoryLengthIndependencePerformance() {
   const auto userKey = test::consensusTestUserKey("item33-perf-user");
   const config::GenesisConfig genesis(
       config::NetworkParameters::developmentLocal(), kBaseTime,
-      {config::BootstrapValidatorConfig(valKey, 1, 1, "v1")},
+      {config::BootstrapValidatorConfig::funded(valKey, 1, 1'000'000, "v1")},
       {test::fundedConsensusTestAccount(userKey)}, "item33-perf-genesis");
   const p2p::PeerInfo peer("item33-perf-peer", "127.0.0.1:29935",
                            genesis.networkParameters().protocolVersion(), 0,

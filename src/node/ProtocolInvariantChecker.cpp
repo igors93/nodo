@@ -2,6 +2,8 @@
 
 #include "node/AuthenticatedReplayBase.hpp"
 #include "node/RuntimeStateVerifier.hpp"
+#include "node/StakeBacking.hpp"
+#include "node/ProtocolStateTransition.hpp"
 
 #include <exception>
 #include <limits>
@@ -38,6 +40,23 @@ public:
 private:
     std::size_t m_checked;
 };
+
+ProtocolInvariantCheckResult checkVotingStake(const NodeRuntime& runtime, InvariantAudit& audit) {
+    const auto& chain = runtime.blockchain();
+    audit.checked();
+    try {
+        const auto &genesis = runtime.config().genesisConfig();
+        if (!genesis.networkParameters().isHistoricalReplay()) {
+            const auto state = ProtocolStateTransition::replayStateFromRuntime(runtime, 0);
+            StakeBacking::verify(state.accounts, state.execution, chain.tipHeight(), &genesis);
+            StakeBacking::verifySelection(state.execution,
+                state.validatorSetHistory.setAt(chain.nextHeight()), chain.nextHeight());
+        }
+    } catch (const std::exception& error) {
+        return audit.fail(std::string("Invalid voting stake backing. ") + error.what());
+    }
+    return ProtocolInvariantCheckResult::passed(audit.count());
+}
 
 ProtocolInvariantCheckResult checkFinalityWindow(
     const NodeRuntime& runtime,
@@ -211,6 +230,9 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntimeAtTip(
         return audit.fail("Validator registry is invalid.");
     }
 
+    const auto backing = checkVotingStake(runtime, audit);
+    if (!backing.passed()) return backing;
+
     const ProtocolInvariantCheckResult penaltyLedgerCheck =
         checkPenaltyLedger(runtime.validatorPenaltyLedger());
     if (!penaltyLedgerCheck.passed()) {
@@ -367,6 +389,9 @@ ProtocolInvariantCheckResult ProtocolInvariantChecker::checkRuntimeImpl(
     if (!runtime.validatorRegistry().isValid()) {
         return audit.fail("Validator registry is invalid.");
     }
+
+    const auto backing = checkVotingStake(runtime, audit);
+    if (!backing.passed()) return backing;
 
     const ProtocolInvariantCheckResult penaltyLedgerCheck =
         checkPenaltyLedger(runtime.validatorPenaltyLedger());

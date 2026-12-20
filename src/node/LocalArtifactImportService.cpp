@@ -488,7 +488,7 @@ FinalizedArtifactImportResult importImpl(
         const std::uint64_t nextHeight = stagedRuntime.blockchain().nextHeight();
         if (!ValidatorSetSchedule::recordNext(
                 artifact.block().index(), stagedRuntime.validatorRegistry(),
-                stagedRuntime.mutableValidatorSetHistory())) {
+                stagedRuntime.mutableValidatorSetHistory(), &stagedRuntime.stakingRegistry())) {
             throw std::logic_error("Validator set history conflict after import.");
         }
         stagedRuntime.mutableStatePruner().recordStateRoot(

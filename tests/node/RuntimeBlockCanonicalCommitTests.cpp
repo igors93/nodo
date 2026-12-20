@@ -44,7 +44,7 @@ crypto::KeyPair userKey() {
 config::GenesisConfig genesisConfig() {
   return config::GenesisConfig(
       config::NetworkParameters::developmentLocal(), kTimestamp,
-      {config::BootstrapValidatorConfig(validatorKey(), 1, 1,
+      {config::BootstrapValidatorConfig::funded(validatorKey(), 1, 1'000'000,
                                         "canonical-validator")},
       {test::fundedConsensusTestAccount(userKey())}, "canonical-commit-test");
 }
@@ -74,7 +74,7 @@ utils::Amount balanceAt(node::NodeRuntime &runtime,
       .balance();
 }
 
-utils::Amount totalAccountBalance(node::NodeRuntime &runtime) {
+utils::Amount liquidAndLocked(node::NodeRuntime &runtime) {
   utils::Amount total;
   for (const core::AccountState &account :
        runtime
@@ -82,6 +82,10 @@ utils::Amount totalAccountBalance(node::NodeRuntime &runtime) {
                static_cast<std::int64_t>(runtime.effectiveMinimumFeeRawUnits()))
            .accounts()) {
     total = total + account.balance();
+  }
+  for (const auto &[id, lot] : runtime.stakingRegistry().stakeLots()) {
+    (void)id;
+    total = total + lot.lockedAmount();
   }
   return total;
 }
@@ -187,7 +191,7 @@ void testLocalAndDistributedPipelinesProduceEquivalentState() {
               localResult.totalFee() + localRuntime.supplyState().latestSupply() ==
                   before.supplyState().latestSupply(),
           "The full offer must be removed exactly once from the parent supply.");
-  require(totalAccountBalance(localRuntime) ==
+  require(liquidAndLocked(localRuntime) ==
               localRuntime.supplyState().latestSupply(),
           "Account balances and canonical supply must remain conserved.");
   require(localRuntime.blockchain().latestBlock().stateRoot() ==
@@ -235,7 +239,7 @@ void testGovernanceProposalIsCommittedWithoutPrematureExecution() {
               result.postStateRoot(),
           "Governance state must be included in the signed post-state root.");
   require(
-      totalAccountBalance(runtime) == runtime.supplyState().latestSupply(),
+      liquidAndLocked(runtime) == runtime.supplyState().latestSupply(),
       "Governance transaction fees must preserve account/supply conservation.");
 
   test::admitConsensusTestTransfer(runtime, userKey(), 2, kTimestamp + 3);

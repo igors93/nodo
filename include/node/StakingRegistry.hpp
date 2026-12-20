@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -26,6 +27,28 @@ enum class StakePositionStatus {
 };
 
 std::string stakePositionStatusToString(StakePositionStatus status);
+
+// Lot identity survives key rotation and retirement. The five buckets
+// partition originalAmount, including coins no longer locked.
+struct StakeLot {
+  crypto::Hash256 lotId;
+  std::string ownerAddress;
+  std::string originalValidatorAddress;
+  std::string validatorAddress;
+  bool registration = false;
+  std::uint64_t lockHeight = 0; // Zero only for genesis allocations.
+  utils::Amount originalAmount;
+  utils::Amount activeAmount;
+  utils::Amount pendingActivationAmount;
+  utils::Amount pendingUnbondingAmount;
+  utils::Amount withdrawnAmount;
+  utils::Amount slashedAmount;
+
+  utils::Amount lockedAmount() const {
+    return activeAmount + pendingActivationAmount + pendingUnbondingAmount;
+  }
+  bool operator==(const StakeLot &) const = default;
+};
 
 struct StakePositionView {
   crypto::Hash256 positionId;
@@ -60,7 +83,8 @@ enum class StakeAction : std::uint8_t {
   ACTIVATE = 6,
   SLASH = 7,
   SLASH_AND_TOMBSTONE = 8,
-  VALIDATOR_KEY_ROTATE = 9
+  VALIDATOR_KEY_ROTATE = 9,
+  REGISTER = 10
 };
 
 struct StakeLifecycleRecord {
@@ -81,6 +105,8 @@ struct StakeLifecycleRecord {
   std::uint64_t withdrawableHeight = 0;
 
   bool isValid() const;
+  // Only backed unlock, exit and withdrawal events carry a time.
+  std::int64_t blockTimestamp() const { return m_blockTimestamp; }
   // Canonical bytes used to derive the record ID in the owning registry.
   std::string encode() const;
 
@@ -88,6 +114,7 @@ private:
   friend class StakingRegistry;
   void deriveId(std::size_t sequence, bool historical);
   bool m_historical = false;
+  std::int64_t m_blockTimestamp = 0;
 };
 
 /*
@@ -128,6 +155,18 @@ public:
 
   StakingRegistry() = default;
 
+  // The default and historical profiles retain their original encodings for
+  // offline replay. Live backed state can only issue a lot from an explicit
+  // genesis allocation or a distinct deposit transaction.
+  using StakeLots = utils::PersistentMap<crypto::Hash256, StakeLot>;
+  static StakingRegistry backed();
+  bool isBacked() const { return static_cast<bool>(m_backing); }
+  const StakeLots &stakeLots() const;
+  const StakeLot *registrationLot(const std::string &validatorAddress) const;
+  void seedGenesis(const std::string &ownerAddress,
+                   const std::string &validatorAddress, utils::Amount amount,
+                   const crypto::Hash256 &lotId);
+
   /*
    * Rebuilds a registry directly from its flattened field data, bypassing the
    * normal deposit/unlock/withdraw lifecycle methods. Used exclusively by
@@ -158,7 +197,7 @@ public:
   economics::StakeAccount
   accountOrDefault(const std::string &validatorAddress) const;
 
-  // Insert or replace the stake account for a validator.
+  // Legacy profiles only. Backed accounts always derive from positions.
   void setAccount(const std::string &validatorAddress,
                   economics::StakeAccount account);
 
@@ -166,7 +205,8 @@ public:
                const std::string &validatorAddress, utils::Amount amount,
                std::uint64_t blockHeight, bool requireExistingPosition,
                const std::optional<crypto::Hash256> &transactionId =
-                   std::nullopt);
+                   std::nullopt,
+               bool registration = false);
 
   void requestUnlock(const std::string &ownerAddress,
                      const std::string &validatorAddress, utils::Amount amount,
@@ -242,7 +282,7 @@ public:
 
   // True only if both are the same immutable version, hence equal bytes.
   bool sharesWith(const StakingRegistry &other) const {
-    return m_historical == other.m_historical &&
+    return m_historical == other.m_historical && m_backing == other.m_backing &&
            m_accounts.sharesWith(other.m_accounts) &&
            m_positionsByValidatorAndOwner.sharesWith(
                other.m_positionsByValidatorAndOwner) &&
@@ -261,6 +301,19 @@ public:
   void activateTypedEncoding();
 
 private:
+  friend class StakeBacking;
+  struct LotLedger;
+  struct CollateralCache;
+  struct CollateralIndex;
+  std::shared_ptr<const LotLedger> m_backing;
+  std::shared_ptr<CollateralCache> m_collateral;
+  void replaceBacking(std::shared_ptr<const LotLedger> ledger);
+  const CollateralIndex &collateralIndex() const;
+  void checkStakeEvent(std::uint64_t height,
+                       const std::optional<crypto::Hash256> &transactionId) const;
+  void advanceBacking(const StakeLifecycleRecord &record);
+  void restoreBacking(const StakeLots &lots);
+  bool backingIsValid() const;
   static StakingRegistry decodeProfile(std::string_view bytes, bool historical);
   static StakingRegistry restoreProfile(
       std::map<std::string, economics::StakeAccount> accounts,
@@ -292,7 +345,8 @@ private:
                              const std::string &validatorAddress,
                              utils::Amount amount, std::uint64_t blockHeight,
                              const Position &position,
-                             std::string previousValidatorAddress = "");
+                             std::string previousValidatorAddress = "",
+                             std::int64_t blockTimestamp = 0);
 
   void rewriteAccountFromPositions(const std::string &validatorAddress,
                                    bool preserveJailed,

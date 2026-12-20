@@ -1,4 +1,5 @@
 #include "node/CanonicalSlashingTransition.hpp"
+#include "node/FeeEconomics.hpp"
 
 #include "core/LedgerRecordDomainValidator.hpp"
 #include "core/ProtocolLimits.hpp"
@@ -322,7 +323,7 @@ void CanonicalSlashingTransition::applyBlockEvidence(
     );
 }
 
-void CanonicalSlashingTransition::applyEvidenceRecords(
+std::vector<economics::BurnRecord> CanonicalSlashingTransition::applyEvidenceRecords(
     const std::vector<core::LedgerRecord>& evidenceRecords,
     std::uint64_t blockHeight,
     std::int64_t blockTimestamp,
@@ -347,6 +348,7 @@ void CanonicalSlashingTransition::applyEvidenceRecords(
         );
     }
 
+    std::vector<economics::BurnRecord> burns;
     std::set<crypto::Hash256> evidenceIds;
     for (const core::LedgerRecord& ledgerRecord : evidenceRecords) {
         if (ledgerRecord.type() != core::LedgerRecordType::SLASHING_EVIDENCE ||
@@ -436,6 +438,8 @@ void CanonicalSlashingTransition::applyEvidenceRecords(
             );
         }
 
+        const auto currentKey = staking.currentAddressFor(record.validatorAddress());
+        const auto before = staking.accountOrDefault(currentKey).slashedAmount();
         applyPenaltyEffects(
             applied.decision().value(),
             blockHeight,
@@ -444,7 +448,18 @@ void CanonicalSlashingTransition::applyEvidenceRecords(
             validators,
             staking
         );
+        // An offense can exhaust the remaining collateral. Burn just the
+        // principal taken by this proof, including after key rotation.
+        if (staking.isBacked()) {
+            const auto actual = staking.accountOrDefault(currentKey).slashedAmount() - before;
+            if (actual.isPositive()) {
+                burns.emplace_back(record.evidenceId(), blockHeight,
+                    FeeEconomics::accountingEpoch(blockHeight), record.validatorAddress(),
+                    actual, economics::BurnType::SLASH_BURN);
+            }
+        }
     }
+    return burns;
 }
 
 } // namespace nodo::node

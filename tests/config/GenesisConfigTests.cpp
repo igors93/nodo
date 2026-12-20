@@ -21,10 +21,10 @@ using nodo::config::GenesisConfig;
 using nodo::config::NetworkParameters;
 using nodo::crypto::AddressDerivation;
 using nodo::crypto::KeyPair;
-using nodo::crypto::PublicKey;
 using nodo::utils::Amount;
 
 constexpr std::int64_t kTimestamp = 1900000000;
+constexpr auto minimum = nodo::core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS;
 
 void requireCondition(bool condition, const std::string &message) {
   if (!condition) {
@@ -32,16 +32,10 @@ void requireCondition(bool condition, const std::string &message) {
   }
 }
 
-PublicKey publicKey(const std::string &suffix) {
-  return KeyPair::createDeterministicBls12381KeyPair(
-             "genesis-config-validator-key-" + suffix)
-      .publicKey();
-}
-
 BootstrapValidatorConfig validator(const std::string &suffix) {
-  return BootstrapValidatorConfig(KeyPair::createDeterministicBls12381KeyPair(
-                                      "genesis-config-validator-key-" + suffix), 1, 1,
-                                  "genesis-validator-metadata-" + suffix);
+  return BootstrapValidatorConfig::funded(
+      KeyPair::createDeterministicBls12381KeyPair("genesis-config-validator-key-" + suffix),
+      1, minimum, "genesis-validator-metadata-" + suffix);
 }
 
 GenesisConfig validGenesisConfig() {
@@ -151,13 +145,13 @@ void testGenesisAccountAllocationChangesDeterministicId() {
   requireCondition(&staged.genesisAccounts() == &withAccount.genesisAccounts() &&
                        &staged.bootstrapValidators() == &withAccount.bootstrapValidators() &&
                        staged.deterministicId() == nodo::crypto::taggedHash("GENESIS", staged.encode()) &&
-                       staged.initialSupply().rawUnits() == 1000 &&
+                       staged.initialSupply().rawUnits() == 2 * minimum + 1000 &&
                        staged.balanceAtGenesis("genesis-account-a").rawUnits() == 1000,
                    "Copies must share a complete, independently verifiable document.");
   staged = withoutAccount;
   requireCondition(staged.balanceAtGenesis("genesis-account-a").rawUnits() == 0 &&
-                       staged.initialSupply().rawUnits() == 0 &&
-                       withAccount.initialSupply().rawUnits() == 1000,
+                       staged.initialSupply().rawUnits() == 2 * minimum &&
+                       withAccount.initialSupply().rawUnits() == 2 * minimum + 1000,
                    "Replacing the document must also replace its derived balances.");
 }
 
@@ -195,9 +189,9 @@ void testGenesisRejectsDuplicateAccountAllocation() {
 void testBootstrapValidatorOwnerDefaultsToSelf() {
   const BootstrapValidatorConfig withoutOwner = validator("no-owner");
 
-  requireCondition(withoutOwner.ownerAddress().empty(),
-                   "Owner address should default to empty when not "
-                   "explicitly configured.");
+  requireCondition(withoutOwner.ownerAddress() == withoutOwner.stakeLot().ownerAddress &&
+                       !withoutOwner.ownerAddress().empty(),
+                   "The local fixture must record its owner explicitly.");
   requireCondition(withoutOwner.effectiveOwnerAddress() ==
                        withoutOwner.validatorAddress(),
                    "Effective owner should fall back to the validator's own "
@@ -210,20 +204,17 @@ void testBootstrapValidatorOwnerRegistersDistinctOwner() {
           KeyPair::createDeterministicEd25519KeyPair("genesis-config-owner-a")
               .publicKey())
           .value();
-  const BootstrapValidatorConfig withOwner(
+  const auto withOwner = BootstrapValidatorConfig::funded(
       KeyPair::createDeterministicBls12381KeyPair(
           "genesis-config-validator-key-owner-a"),
-      1, 1, "genesis-validator-owner-a", ownerAddress);
+      1, minimum, "genesis-validator-owner-a", ownerAddress);
 
   requireCondition(withOwner.effectiveOwnerAddress() == ownerAddress,
                    "Effective owner should be the explicitly configured "
                    "owner address.");
   requireCondition(withOwner.effectiveOwnerAddress() !=
                        withOwner.validatorAddress(),
-                   "An explicitly configured owner must differ from the "
-                   "validator's own BLS-derived address to be usable â€” a "
-                   "governance vote can only ever be signed as an Ed25519 "
-                   "identity.");
+                   "Governance transactions require a separate Ed25519 owner.");
 
   const GenesisConfig config(NetworkParameters::developmentLocal(), kTimestamp,
                              {withOwner, validator("b")},
@@ -239,12 +230,68 @@ void testBootstrapValidatorOwnerRegistersDistinctOwner() {
                    "configured owner, not the validator's own address.");
 }
 
+void testExactLockedGenesisIssuance() {
+  const auto key = KeyPair::createDeterministicBls12381KeyPair("exact-genesis-lock");
+  const auto other = KeyPair::createDeterministicBls12381KeyPair("second-genesis-lock");
+  const auto owner = AddressDerivation::deriveFromPublicKey(
+      KeyPair::createDeterministicEd25519KeyPair("genesis-owner").publicKey()).value();
+  const auto valid = [&](std::uint64_t value) {
+    return BootstrapValidatorConfig::funded(key, 1, value, "a", owner);
+  };
+  const auto second = BootstrapValidatorConfig::funded(other, 1, minimum + 17, "b", owner);
+  constexpr auto large = (std::uint64_t{1} << 32) + 123;
+  const auto first = valid(large);
+  const auto create = [&](const BootstrapValidatorConfig &entry) {
+    return GenesisConfig(NetworkParameters::developmentLocal(), kTimestamp,
+                         {entry, second}, {GenesisAccountConfig(owner, Amount(91), 0)}, "funded");
+  };
+  const auto genesis = create(first);
+  const auto built = GenesisBuilder::build(genesis);
+  requireCondition(genesis.isValid() && built.built() &&
+                       first.stakeLot().amount == Amount(large) &&
+                       first.stakeLot().id != second.stakeLot().id &&
+                       built.validatorRegistry().consensusWeightFor(first.validatorAddress()) == large &&
+                       built.validatorRegistry().consensusWeightFor(second.validatorAddress()) == minimum + 17 &&
+                       genesis.balanceAtGenesis(owner) == Amount(91) &&
+                       genesis.initialSupply() == Amount(large + minimum + 17 + 91),
+                   "One owner may allocate two separate lots with exact 64-bit weights.");
+  const auto enlarged = create(valid(large + 1));
+  requireCondition(enlarged.deterministicId() != genesis.deterministicId() &&
+                       enlarged.bootstrapValidators().front().stakeLot().id != first.stakeLot().id &&
+                       GenesisBuilder::build(enlarged).blockchain().tipHash() != built.blockchain().tipHash(),
+                   "The lot, genesis and first block must bind the full amount.");
+  const auto reject = [&](const BootstrapValidatorConfig &entry) {
+    const auto invalid = create(entry);
+    requireCondition(!invalid.isValid() && !GenesisBuilder::build(invalid).built(),
+                     "A mismatched allocation produced voting weight.");
+  };
+  reject(BootstrapValidatorConfig(key, 1, large, "a", owner));
+  reject(valid(0));
+  reject(valid(minimum - 1));
+  reject(BootstrapValidatorConfig::funded(key, 2, large, "a", owner));
+  reject(BootstrapValidatorConfig(key, 1, large + 1, "a", owner, first.stakeLot()));
+  reject(BootstrapValidatorConfig(key, 1, large - 1, "a", owner, first.stakeLot()));
+  reject(BootstrapValidatorConfig(key, 1, minimum + 17, "a", owner, second.stakeLot()));
+  reject(BootstrapValidatorConfig(key, 1, large, "a", second.validatorAddress(), first.stakeLot()));
+  auto stolen = first.stakeLot();
+  stolen.id = second.stakeLot().id;
+  reject(BootstrapValidatorConfig(key, 1, large, "a", owner, stolen));
+  stolen.id = {};
+  reject(BootstrapValidatorConfig(key, 1, large, "a", owner, stolen));
+  const auto max = Amount::MAX_RAW_UNITS - minimum - 17 - 91;
+  requireCondition(create(valid(max)).initialSupply() == Amount(Amount::MAX_RAW_UNITS),
+                   "A genesis at the exact supply limit should be valid.");
+  reject(valid(max + 1));
+  reject(valid(Amount::MAX_RAW_UNITS));
+}
+
 } // namespace
 
 int main() {
   try {
     testNetworkParametersAreValidAndDeterministic();
     testGenesisConfigBuildsBlockchainAndValidatorRegistry();
+    testExactLockedGenesisIssuance();
     testGenesisRejectsTooFewValidators();
     testGenesisRejectsDuplicateBootstrapValidator();
     testGenesisAccountAllocationChangesDeterministicId();

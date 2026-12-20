@@ -49,11 +49,11 @@ testnetCandidateTestGenesis(std::int64_t timestamp = 1900000000) {
   std::vector<config::BootstrapValidatorConfig> validators;
   for (std::size_t index = 0; index < params.minimumValidatorCount();
        ++index) {
-    validators.emplace_back(
+    validators.push_back(config::BootstrapValidatorConfig::funded(
         crypto::KeyPair::createDeterministicBls12381KeyPair(
             testnetCandidateTestValidatorSeed(index)),
-        1, 1, "testnet-candidate-genesis-validator-" + std::to_string(index),
-        testnetCandidateTestAddress(testnetCandidateTestOwnerSeed(index)));
+        1, 1'000'000, "testnet-candidate-genesis-validator-" + std::to_string(index),
+        testnetCandidateTestAddress(testnetCandidateTestOwnerSeed(index))));
   }
 
   return config::GenesisConfig(

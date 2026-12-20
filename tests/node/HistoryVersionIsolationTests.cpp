@@ -399,7 +399,7 @@ int main() {
     const auto user = test::consensusTestUserKey("version-user");
     const config::GenesisConfig genesis(
         config::NetworkParameters::developmentLocal(), kTime,
-        {config::BootstrapValidatorConfig(validator, 1, 1, "validator")},
+        {config::BootstrapValidatorConfig::funded(validator, 1, 1'000'000, "validator")},
         {test::fundedConsensusTestAccount(user)}, "history-versions");
     const p2p::PeerInfo peer("versions", "127.0.0.1:29955",
                              genesis.networkParameters().protocolVersion(), 0, kTime);

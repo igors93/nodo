@@ -41,7 +41,7 @@ void testMeteredAdmission() {
   const auto user = test::consensusTestUserKey("metered-sender");
   const auto network = config::NetworkParameters::developmentLocal();
   const config::GenesisConfig genesis(
-      network, now, {config::BootstrapValidatorConfig(validator, 1, 1, "validator")},
+      network, now, {config::BootstrapValidatorConfig::funded(validator, 1, 1'000'000, "validator")},
       {test::fundedConsensusTestAccount(user)}, "metered-admission");
   const p2p::PeerInfo peer("metered", "127.0.0.1:19673", config::kProtocolVersion, 0, now);
   const NodeDataDirectoryConfig dir(scratch.path);

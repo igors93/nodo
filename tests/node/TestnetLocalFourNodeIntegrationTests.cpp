@@ -94,7 +94,7 @@ config::GenesisConfig buildSharedGenesis(const std::vector<TestNode>& nodes) {
     std::vector<config::GenesisAccountConfig> accounts;
 
     for (const auto& n : nodes) {
-        validators.emplace_back(n.validatorKey, 1, 1, "testnet-validator-" + n.id);
+        validators.push_back(config::BootstrapValidatorConfig::funded(n.validatorKey, 1, 1'000'000, "testnet-validator-" + n.id));
         accounts.emplace_back(
             n.userKey.address().value(),
             Amount::fromRawUnits(2000000000000LL),
@@ -116,8 +116,8 @@ config::GenesisConfig buildSoloGenesis(const TestNode& n) {
         config::NetworkParameters::developmentLocal(),
         kTimestamp,
         {
-            config::BootstrapValidatorConfig(
-                n.validatorKey, 1, 1, "testnet-solo-validator-" + n.id
+            config::BootstrapValidatorConfig::funded(
+                n.validatorKey, 1, 1'000'000, "testnet-solo-validator-" + n.id
             )
         },
         {

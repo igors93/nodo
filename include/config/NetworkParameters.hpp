@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -165,50 +166,65 @@ private:
   std::uint64_t m_treasuryMaxSpendPerEpochRawUnits;
 };
 
-/*
- * BootstrapValidatorConfig describes a validator identity present at genesis.
- *
- * It does not mint coins. It only provides the first validator identities that
- * can protect the chain during local/bootstrap operation.
- *
- * ownerAddress is a separate Ed25519 identity authorized to sign owner-gated
- * operations on the validator's behalf (governance votes, exit/unjail
- * requests) — the same owner/validator split already used for validators
- * registered through a VALIDATOR_REGISTER transaction. Mempool transactions
- * are only ever verified under an Ed25519-only security context, so a
- * validator can never sign those operations with its own BLS consensus key.
- * When left empty, the validator has no distinct owner and cannot cast an
- * authorized owner-gated transaction — this is the pre-existing default and
- * remains valid for validator sets that never touch governance.
- */
+// One non-spendable allocation in the genesis issuance. The owner may
+// separately receive a liquid allocation in GenesisAccountConfig.
+struct GenesisStakeLot {
+  crypto::Hash256 id;
+  std::string ownerAddress;
+  std::string validatorAddress;
+  utils::Amount amount;
+
+  static crypto::Hash256 deriveId(const std::string &ownerAddress,
+                                  const std::string &validatorAddress,
+                                  utils::Amount amount);
+};
+
+// The declared validator stake and the independently serialized allocation
+// must agree. Only the explicit historical reader can admit weight-only keys.
 class BootstrapValidatorConfig {
 public:
   BootstrapValidatorConfig();
 
   BootstrapValidatorConfig(crypto::PublicKey validatorPublicKey,
                            std::uint64_t activationEpoch,
-                           std::uint32_t bootstrapWeight,
+                           std::uint64_t stakeRaw,
                            std::string metadataId,
                            std::string ownerAddress,
-                           std::string proofOfPossession);
+                           std::string proofOfPossession,
+                           GenesisStakeLot stakeLot = {});
 
   BootstrapValidatorConfig(const crypto::KeyPair &validatorKeyPair,
                            std::uint64_t activationEpoch,
-                           std::uint32_t bootstrapWeight,
+                           std::uint64_t stakeRaw,
                            std::string metadataId,
-                           std::string ownerAddress = "");
+                           std::string ownerAddress = "",
+                           GenesisStakeLot stakeLot = {});
+
+  // Explicit genesis issuance for the operator ceremony and local fixtures.
+  // GenesisConfig, the decoder and GenesisBuilder never synthesize a lot.
+  static BootstrapValidatorConfig funded(
+      crypto::PublicKey validatorPublicKey, std::uint64_t activationEpoch,
+      std::uint64_t stakeRaw, std::string metadataId,
+      std::string ownerAddress, std::string proofOfPossession);
+  static BootstrapValidatorConfig funded(
+      const crypto::KeyPair &validatorKeyPair, std::uint64_t activationEpoch,
+      std::uint64_t stakeRaw, std::string metadataId,
+      std::string ownerAddress = "");
 
   const crypto::PublicKey &validatorPublicKey() const;
   std::uint64_t activationEpoch() const;
-  std::uint32_t bootstrapWeight() const;
+  std::uint64_t stakeRaw() const { return m_stakeRaw; }
+  const GenesisStakeLot &stakeLot() const { return m_stakeLot; }
+  bool isHistorical() const { return m_historicalWeight.has_value(); }
+  std::uint32_t historicalWeight() const { return m_historicalWeight.value(); }
   const std::string &metadataId() const;
   const std::string &ownerAddress() const;
   const std::string &proofOfPossession() const;
 
   std::string validatorAddress() const;
 
-  // ownerAddress() if explicitly configured, otherwise validatorAddress().
-  // This is the address genesis registration actually grants ownership to.
+  // Only historical documents may omit the owner. A self-owned fixture
+  // has no separate Ed25519 key for owner-authorized transactions.
   std::string effectiveOwnerAddress() const;
 
   bool isValid() const;
@@ -216,9 +232,13 @@ public:
   std::string encode() const;
 
 private:
+  friend class GenesisDocumentCodec;
+
   crypto::PublicKey m_validatorPublicKey;
   std::uint64_t m_activationEpoch;
-  std::uint32_t m_bootstrapWeight;
+  std::uint64_t m_stakeRaw;
+  GenesisStakeLot m_stakeLot;
+  std::optional<std::uint32_t> m_historicalWeight;
   std::string m_metadataId;
   std::string m_ownerAddress;
   std::string m_proofOfPossession;
@@ -267,7 +287,9 @@ public:
   const std::vector<BootstrapValidatorConfig> &bootstrapValidators() const;
   const std::vector<GenesisAccountConfig> &genesisAccounts() const;
   const std::string &genesisMemo() const;
+  // Liquid balances exclude the separately committed stake allocations.
   utils::Amount balanceAtGenesis(std::string_view address) const;
+  // Includes liquid balances and each initially locked lot exactly once.
   utils::Amount initialSupply() const;
 
   bool isValid() const;

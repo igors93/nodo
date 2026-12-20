@@ -29,6 +29,8 @@ public:
     );
     bool eraseAccount(const std::string& address);
     std::size_t accountCount() const;
+    // Liquid balances only. Stake principal is counted separately.
+    utils::Amount totalBalance() const { return m_totalBalance; }
     crypto::Hash256 stateRoot() const;
     MerkleProof inclusionProof(const std::string& address) const;
 

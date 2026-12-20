@@ -58,11 +58,12 @@ height's proposer from the latest registry or priority state.
 
 ## Security boundary
 
-The transition is deterministic and bounded by signed voting weight. Enforcement of lot backing throughout queued reductions in the running
-node remains a separate production obligation. The [accountability windows](adr-0004-accountability-windows.md) also
-require evidence availability. One-to-one genesis stake backing (3.16), formal proof of
-dynamic-set safety, authenticated light-client transition proofs, and the
-full v1 evidence-driven jail exception remain prerequisites for production.
+The transition is deterministic and bounded by signed voting weight.
+The development profile [commits genesis stake lots](adr-0016-runtime-binary-profile.md#locked-genesis-allocations).
+The [accountability windows](adr-0004-accountability-windows.md) also
+require evidence availability. Formal proof of dynamic-set safety,
+authenticated light-client transition proofs and the full V1
+evidence-driven jail exception remain prerequisites for production.
 The Byzantine bound of [ADR 0002](adr-0002-fault-model-and-quorum.md) must hold
 for each selected set; an epoch boundary cannot repair an already violated
 fault assumption.

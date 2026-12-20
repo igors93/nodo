@@ -8,6 +8,7 @@
 #include "node/ProtocolDomainCodec.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "node/ValidatorSetSchedule.hpp"
+#include "node/StakeBacking.hpp"
 #include "serialization/CanonicalReader.hpp"
 #include "serialization/CanonicalWriter.hpp"
 #include "serialization/V1MerkleTree.hpp"
@@ -287,11 +288,13 @@ FullProtocolStateSnapshotVerifier::verifyAgainstCheckpoint(
     // the committed validators domain.
     const ProtocolExecutionState execution =
         ProtocolDomainCodec::decodeState(state.protocolDomains());
+    StakeBacking::verify(state.accountStateView(), execution, height, &genesisConfig);
+    StakeBacking::verifyWindow(execution, window, genesisConfig);
     const core::ValidatorRegistry expectedNext =
         ValidatorSetSchedule::isBoundary(height)
             ? ValidatorSetSchedule::project(
                   atHeight, execution.validators,
-                  height / NODO_VALIDATOR_EPOCH_BLOCKS + 1)
+                  height / NODO_VALIDATOR_EPOCH_BLOCKS + 1, &execution.staking)
             : atHeight;
     if (expectedNext.encode() != next.encode()) {
       return reject(Status::CONSENSUS_CONTEXT_MISMATCH,

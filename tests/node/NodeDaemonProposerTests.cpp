@@ -37,8 +37,8 @@ void testProposalsInOneRound() {
   const auto network = config::NetworkParameters::developmentLocal();
   const config::GenesisConfig genesis(
       network, now - 5,
-      {config::BootstrapValidatorConfig(first, 1, 1, "a", user.address().value()),
-       config::BootstrapValidatorConfig(second, 1, 1, "b", user.address().value())},
+      {config::BootstrapValidatorConfig::funded(first, 1, 1'000'000, "a", user.address().value()),
+       config::BootstrapValidatorConfig::funded(second, 1, 1'000'000, "b", user.address().value())},
       {test::fundedConsensusTestAccount(user)}, "proposer-test");
   const crypto::Ed25519SignatureProvider users;
   const auto tx = core::TransactionBuilder::buildSignedTransfer(

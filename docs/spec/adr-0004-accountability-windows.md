@@ -26,8 +26,9 @@ execution checks the candidate block timestamp again.
 
 At every withdrawal, execution examines all selected validator sets that
 could still support admissible evidence. It retains at least the maximum
-historical voting weight for the validator operator in locked stake across
-the operator's current keys. Missing historical coverage rejects the
+historical voting weight of the validator across its old and new keys.
+Other validators of the same operator have independent lots. Neither their
+funds nor pending activation can cover this liability. Missing history rejects the
 withdrawal. Thus queued exits and the churn cap cannot release collateral
 while the old key may still vote or be punished. A key rotation records the
 old-to-new staking address in canonical lifecycle state; later evidence for
@@ -61,7 +62,7 @@ fast blocks from compressing unbonding; the extra 300 seconds compensates for
 the present future-block timestamp allowance. Block timestamps are not yet
 the v1 BFT time specified in [protocol v1](protocol-v1.md), so the calendar
 rule still depends on honest wall-clock bounds. The v1 evidence age must also
-be checked against authenticated BFT time, not only height. Censorship of all
-evidence through the window, one-to-one genesis stake backing, and automated
-weak-subjectivity checkpoint enforcement remain open production risks tracked
-in roadmap items 4.9, 3.16 and Phase 5 respectively.
+be checked against authenticated BFT time, not only height. The [development genesis](adr-0016-runtime-binary-profile.md#locked-genesis-allocations)
+commits distinct stake lots. Censorship of evidence through the window and
+automated weak-subjectivity checkpoint enforcement remain open production
+risks tracked in roadmap item 4.9 and Phase 5 respectively.

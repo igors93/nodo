@@ -7,6 +7,7 @@
 #include "core/Block.hpp"
 #include "core/BlockCapacity.hpp"
 #include "core/LedgerRecord.hpp"
+#include "crypto/Address.hpp"
 #include "crypto/AddressDerivation.hpp"
 #include "economics/ValidationWorkRecord.hpp"
 #include "serialization/ObjectCodec.hpp"
@@ -41,19 +42,26 @@ bool isSafeScalar(const std::string &value) {
   return utils::isSafeIdentifier(value, std::string::npos, "_-.:/");
 }
 
-
+// Only for the pinned 0.13 replay path. The old QC signs the historical
+// weight schedule. It cannot authorize a live validator in the new profile.
+std::uint64_t historicalVotingStake(const BootstrapValidatorConfig &validator) {
+  return std::max<std::uint64_t>(validator.historicalWeight(),
+                                 core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS);
+}
 
 core::LedgerRecord
 genesisValidatorLedgerRecord(const GenesisConfig &config,
                              const BootstrapValidatorConfig &validator) {
-  // The target is the genesis ID, so the genesis block commits every account
-  // and parameter of the document, not only its validators.
+  // The target commits the whole document and the evidence hash binds the
+  // complete allocation. A work record counts one registration. Stake is a
+  // monetary amount and cannot be narrowed to the 32-bit work counter.
   economics::ValidationWorkRecord record(
       validator.validatorAddress(), 1,
       economics::ValidationWorkType::VALIDATE_BLOCK,
       economics::ValidationWorkResult::ACCEPTED, config.deterministicId(),
       crypto::taggedHash("GENESIS-VALIDATOR", validator.encode()),
-      validator.bootstrapWeight(), config.genesisTimestamp());
+      validator.isHistorical() ? validator.historicalWeight() : 1U,
+      config.genesisTimestamp());
 
   return core::LedgerRecord::fromValidationWorkRecord(
       record, config.genesisTimestamp());
@@ -362,18 +370,26 @@ NetworkParameters NetworkParameters::testnetCandidate() {
   });
 }
 
+crypto::Hash256 GenesisStakeLot::deriveId(const std::string &ownerAddress,
+                                           const std::string &validatorAddress,
+                                           utils::Amount amount) {
+  serialization::CanonicalWriter writer;
+  serialization::writeAccount(writer, ownerAddress);
+  serialization::writeAccount(writer, validatorAddress);
+  writer.writeAmount(amount);
+  return crypto::taggedHash("GENESIS-STAKE-LOT", writer.bytes());
+}
+
 BootstrapValidatorConfig::BootstrapValidatorConfig()
-    : m_validatorPublicKey(), m_activationEpoch(0), m_bootstrapWeight(0),
-      m_metadataId(""), m_ownerAddress(""), m_proofOfPossession(""),
-      m_verifiedPossession(false) {}
+    : m_activationEpoch(0), m_stakeRaw(0), m_verifiedPossession(false) {}
 
 BootstrapValidatorConfig::BootstrapValidatorConfig(
     crypto::PublicKey validatorPublicKey, std::uint64_t activationEpoch,
-    std::uint32_t bootstrapWeight, std::string metadataId,
-    std::string ownerAddress, std::string proofOfPossession)
+    std::uint64_t stakeRaw, std::string metadataId, std::string ownerAddress,
+    std::string proofOfPossession, GenesisStakeLot stakeLot)
     : m_validatorPublicKey(std::move(validatorPublicKey)),
-      m_activationEpoch(activationEpoch), m_bootstrapWeight(bootstrapWeight),
-      m_metadataId(std::move(metadataId)),
+      m_activationEpoch(activationEpoch), m_stakeRaw(stakeRaw),
+      m_stakeLot(std::move(stakeLot)), m_metadataId(std::move(metadataId)),
       m_ownerAddress(std::move(ownerAddress)),
       m_proofOfPossession(std::move(proofOfPossession)),
       m_verifiedPossession(
@@ -382,13 +398,42 @@ BootstrapValidatorConfig::BootstrapValidatorConfig(
 
 BootstrapValidatorConfig::BootstrapValidatorConfig(
     const crypto::KeyPair &validatorKeyPair, std::uint64_t activationEpoch,
-    std::uint32_t bootstrapWeight, std::string metadataId,
-    std::string ownerAddress)
+    std::uint64_t stakeRaw, std::string metadataId, std::string ownerAddress,
+    GenesisStakeLot stakeLot)
     : BootstrapValidatorConfig(
-          validatorKeyPair.publicKey(), activationEpoch, bootstrapWeight,
+          validatorKeyPair.publicKey(), activationEpoch, stakeRaw,
           std::move(metadataId), std::move(ownerAddress),
           crypto::Bls12381SignatureProvider::createProofOfPossession(
-              validatorKeyPair.publicKey(), validatorKeyPair.privateKeyForSigningOnly())) {}
+              validatorKeyPair.publicKey(), validatorKeyPair.privateKeyForSigningOnly()),
+          std::move(stakeLot)) {}
+
+BootstrapValidatorConfig BootstrapValidatorConfig::funded(
+    crypto::PublicKey validatorPublicKey, std::uint64_t activationEpoch,
+    std::uint64_t stakeRaw, std::string metadataId, std::string ownerAddress,
+    std::string proofOfPossession) {
+  const auto address =
+      crypto::AddressDerivation::deriveFromPublicKey(validatorPublicKey).value();
+  const auto amount = utils::Amount::fromRawUnits(stakeRaw);
+  GenesisStakeLot lot{GenesisStakeLot::deriveId(ownerAddress, address, amount),
+                      ownerAddress, address, amount};
+  return BootstrapValidatorConfig(
+      std::move(validatorPublicKey), activationEpoch, stakeRaw,
+      std::move(metadataId), std::move(ownerAddress),
+      std::move(proofOfPossession), std::move(lot));
+}
+
+BootstrapValidatorConfig BootstrapValidatorConfig::funded(
+    const crypto::KeyPair &validatorKeyPair, std::uint64_t activationEpoch,
+    std::uint64_t stakeRaw, std::string metadataId, std::string ownerAddress) {
+  if (ownerAddress.empty()) {
+    ownerAddress = crypto::AddressDerivation::deriveFromPublicKey(
+                       validatorKeyPair.publicKey()).value();
+  }
+  return funded(validatorKeyPair.publicKey(), activationEpoch, stakeRaw,
+                std::move(metadataId), std::move(ownerAddress),
+                crypto::Bls12381SignatureProvider::createProofOfPossession(
+                    validatorKeyPair.publicKey(), validatorKeyPair.privateKeyForSigningOnly()));
+}
 
 const crypto::PublicKey &BootstrapValidatorConfig::validatorPublicKey() const {
   return m_validatorPublicKey;
@@ -396,10 +441,6 @@ const crypto::PublicKey &BootstrapValidatorConfig::validatorPublicKey() const {
 
 std::uint64_t BootstrapValidatorConfig::activationEpoch() const {
   return m_activationEpoch;
-}
-
-std::uint32_t BootstrapValidatorConfig::bootstrapWeight() const {
-  return m_bootstrapWeight;
 }
 
 const std::string &BootstrapValidatorConfig::metadataId() const {
@@ -428,11 +469,22 @@ std::string BootstrapValidatorConfig::effectiveOwnerAddress() const {
 }
 
 bool BootstrapValidatorConfig::isValid() const {
-  return m_validatorPublicKey.isValid() && m_activationEpoch > 0 &&
-         m_bootstrapWeight > 0 && isSafeScalar(m_metadataId) &&
-         m_verifiedPossession &&
-         (m_ownerAddress.empty() || isSafeScalar(m_ownerAddress)) &&
-         !validatorAddress().empty();
+  if (!m_validatorPublicKey.isValid() || !m_verifiedPossession ||
+      !isSafeScalar(m_metadataId)) {
+    return false;
+  }
+  const auto address = validatorAddress();
+  if (isHistorical()) {
+    return m_activationEpoch > 0 && historicalWeight() > 0 && !address.empty() &&
+           (m_ownerAddress.empty() || isSafeScalar(m_ownerAddress));
+  }
+  return m_activationEpoch == 1 && !address.empty() &&
+         crypto::Address(m_ownerAddress).isValid() &&
+         m_stakeRaw >= core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS &&
+         m_stakeLot.amount.rawUnits() == m_stakeRaw &&
+         m_stakeLot.ownerAddress == m_ownerAddress &&
+         m_stakeLot.validatorAddress == address && !m_stakeLot.id.isZero() &&
+         m_stakeLot.id == GenesisStakeLot::deriveId(m_ownerAddress, address, m_stakeLot.amount);
 }
 
 std::string BootstrapValidatorConfig::encode() const {
@@ -440,10 +492,17 @@ std::string BootstrapValidatorConfig::encode() const {
       serialization::beginObject(serialization::ObjectKind::BOOTSTRAP_VALIDATOR);
   serialization::writePublicKey(writer, m_validatorPublicKey);
   writer.writeUInt64(m_activationEpoch);
-  writer.writeUInt32(m_bootstrapWeight);
+  if (isHistorical()) writer.writeUInt32(historicalWeight());
+  else writer.writeUInt64(m_stakeRaw);
   writer.writeString(m_metadataId);
   writer.writeString(m_ownerAddress);
   serialization::writeHexBytes(writer, m_proofOfPossession);
+  if (!isHistorical()) {
+    writer.writeHash(m_stakeLot.id);
+    serialization::writeAccount(writer, m_stakeLot.ownerAddress);
+    serialization::writeAccount(writer, m_stakeLot.validatorAddress);
+    writer.writeAmount(m_stakeLot.amount);
+  }
   return writer.byteString();
 }
 
@@ -499,9 +558,17 @@ struct GenesisConfig::Data {
       return;
     }
     std::set<std::string> addresses;
+    std::set<crypto::Hash256> locked;
     for (const auto &validator : validators) {
-      if (!validator.isValid() || !addresses.insert(validator.validatorAddress()).second) {
+      if (validator.isHistorical() != network.isHistoricalReplay() ||
+          !validator.isValid() || !addresses.insert(validator.validatorAddress()).second) {
         return;
+      }
+      if (!network.isHistoricalReplay()) {
+        const auto &lot = validator.stakeLot();
+        if (!locked.insert(lot.id).second) return;
+        supply = supply->tryAdd(lot.amount);
+        if (!supply) return;
       }
     }
     for (const auto &account : accounts) {
@@ -689,12 +756,12 @@ GenesisBuildResult GenesisBuilder::build(const GenesisConfig &genesisConfig) {
         validator.activationEpoch(), validator.metadataId(),
         genesisConfig.genesisTimestamp(), validator.proofOfPossession());
 
-    const std::uint64_t bootstrapStake =
-        std::max(static_cast<std::uint64_t>(validator.bootstrapWeight()),
-                 core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS);
+    const auto stake = genesisConfig.networkParameters().isHistoricalReplay()
+        ? historicalVotingStake(validator)
+        : validator.stakeLot().amount.rawUnits();
 
     const auto result = validatorRegistry.registerValidator(
-        registration, bootstrapStake, validator.effectiveOwnerAddress());
+        registration, stake, validator.effectiveOwnerAddress());
 
     if (!result.accepted()) {
       return GenesisBuildResult::rejected(

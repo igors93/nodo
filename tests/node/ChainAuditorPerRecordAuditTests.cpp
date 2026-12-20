@@ -8,7 +8,6 @@
 #include "crypto/KeyPair.hpp"
 #include "crypto/SignatureBundle.hpp"
 #include "crypto/SigningDomain.hpp"
-#include "economics/BurnRecord.hpp"
 #include "economics/SupplyDelta.hpp"
 #include "node/ChainAuditor.hpp"
 #include "node/FinalizedBlockArtifact.hpp"
@@ -107,24 +106,11 @@ node::RuntimeStateLoadResult runtimeWithOneDelta(
     const utils::Amount genesisSupply =
         node::MonetaryFirewall::genesisSupply(genesis);
 
-    const economics::BurnRecord burn(
-        nodo::test::testHash("per-record-audit-test"), 1, 0, "fee_pool",
-        utils::Amount::fromRawUnits(100),
-        economics::BurnType::FEE_BURN
-    );
-
-    // Minimal valid SupplyDelta: supplyBefore == genesisSupply so the
-    // FinalizedSupplyAudit continuity check passes.
+    // No transaction debits an account in this fixture. Exercise the
+    // finalized record checks with a supply-neutral block.
     const economics::SupplyDelta delta(
-        1,
-        nodo::test::testHash("test-block-hash-per-record"),
-        0,
-        genesisSupply,
-        utils::Amount::fromRawUnits(0),
-        utils::Amount::fromRawUnits(100),
-        utils::Amount::fromRawUnits(genesisSupply.rawUnits() - 100),
-        {},
-        {burn}
+        1, nodo::test::testHash("test-block-hash-per-record"), 0,
+        genesisSupply, {}, {}, genesisSupply, {}, {}
     );
 
     rt.mutableSupplyState().applyFinalizedDelta(delta);
@@ -211,7 +197,7 @@ void testPerRecordChecksPassOnCleanArtifacts() {
 
     requireCondition(
         result.passed(),
-        "Clean artifact with no defects must pass per-record audit checks."
+        "Clean artifact failed the record audit. " + result.reason()
     );
 }
 

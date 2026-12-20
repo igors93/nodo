@@ -57,8 +57,8 @@ KeyPair localUserKeyPair() {
 }
 
 BootstrapValidatorConfig validator() {
-    return BootstrapValidatorConfig(
-        localValidatorKeyPair(), 1, 1, "monetary-gate-test-validator"
+    return BootstrapValidatorConfig::funded(
+        localValidatorKeyPair(), 1, 1'000'000, "monetary-gate-test-validator"
     );
 }
 

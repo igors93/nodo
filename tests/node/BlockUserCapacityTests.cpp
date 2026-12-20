@@ -69,7 +69,7 @@ void testUnits(std::uint64_t target) {
   const auto user = test::consensusTestUserKey("units-user");
   const config::GenesisConfig genesis(
       config::NetworkParameters::developmentLocal(), genesisTime,
-      {config::BootstrapValidatorConfig(validator, 1, 1, "units")},
+      {config::BootstrapValidatorConfig::funded(validator, 1, 1'000'000, "units")},
       {test::fundedConsensusTestAccount(user)}, "units");
   const p2p::PeerInfo peer("units-peer", "127.0.0.1:19708", config::kProtocolVersion, 0, genesisTime);
   const auto started = NodeRuntimeFactory::startFromGenesis({genesis, peer, 16});

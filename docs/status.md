@@ -17,7 +17,7 @@ Only Phase 10 can authorize a fresh commercial genesis under V2.
 | Version | Current value | Authority and meaning |
 | --- | --- | --- |
 | Software | `0.2.0` | [VERSION](../VERSION) supplies the CMake project version. |
-| Wire | `nodo/0.15` | [kProtocolVersion](../include/config/ProtocolVersion.hpp) identifies the development peer and genesis protocol. |
+| Wire | `nodo/0.16` | [kProtocolVersion](../include/config/ProtocolVersion.hpp) identifies the development peer and genesis protocol. |
 | Storage | `5` | [StorageSchemaVersion](../src/storage/StorageSchemaVersion.cpp) sets both the current and minimum supported directory version. |
 
 The CLI prints the wire version in `status`. The software version is available
@@ -26,6 +26,12 @@ by `storage status --json`. The schema wrapper's `V1` suffix, the network
 parameter label `NODO_STORAGE_V3`, the key file format `NODO_KEY_FILE_V4` and
 the runtime binary prefix version 0 are independent identifiers. None
 selects the [V1 protocol](spec/protocol-v1.md).
+
+Current [development genesis documents](operations/networks-and-data-directory.md#testnet-candidate-genesis-ceremony)
+use `NODO_GENESIS_DOCUMENT_V3`. Each validator has an exact stake and a
+distinct locked lot. These funds count once toward initial supply.
+An earlier schema 5 directory requires its matching binary. For the new
+profile, start a separate development directory with its own genesis.
 
 The [V1 verification command](protocol/v1-verification.md) requires explicit
 network pins and a dedicated directory. It runs native execution and replays
@@ -56,7 +62,7 @@ See [what restart checks](architecture/storage-and-reload.md#what-restart-checks
 | JSON-RPC | Implemented foundation | Public protocol API exists at `POST /rpc` and `POST /jsonrpc`. REST exposes operational data. |
 | Governance | Implemented foundation | Proposal, vote, decision, execution, vote evidence, lifecycle persistence, and audit foundations exist. Public governance process is not final. |
 | Treasury | Implemented foundation | Policy checks and execution evidence exist. Real treasury use is not allowed until governance, custody, and operations mature. |
-| Staking | Implemented foundation | Stake lifecycle and epoch weight projection exist. Final validator economics are still subject to testnet hardening. |
+| Staking | Implemented foundation | The [staking domain](economics/staking-rewards-and-penalties.md) commits the lots backing validator weight from genesis onward. Final validator economics are still subject to testnet hardening. |
 | Resource fees | Development | The runtime measures transactions and mandatory work, commits block and receipt units and burns each accepted fee in full. See [block capacity](protocol/block-capacity.md). |
 | Rewards | Implemented foundation | Epoch settlement and reward evidence foundations exist. Final monetary parameters are not locked. |
 | Slashing and penalties | Experimental | Compact proposer proofs and double-vote records can lead to penalties. See 4.9, 4.14 and 6.10 for evidence selection, offense classification and supply reconciliation. |

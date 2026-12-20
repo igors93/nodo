@@ -9,6 +9,7 @@
 #include "crypto/CryptoPolicy.hpp"
 #include "crypto/SignatureProvider.hpp"
 #include "node/StakingRegistry.hpp"
+#include "economics/BurnRecord.hpp"
 
 #include <string>
 #include <vector>
@@ -42,7 +43,7 @@ public:
                      core::ValidatorRegistry &validators,
                      StakingRegistry &staking);
 
-  static void
+  static std::vector<economics::BurnRecord>
   applyEvidenceRecords(const std::vector<core::LedgerRecord> &evidenceRecords,
                        std::uint64_t blockHeight, std::int64_t blockTimestamp,
                        const core::ValidatorSetHistory &validatorSetHistory,

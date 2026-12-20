@@ -12,6 +12,7 @@
 #include "node/MonetaryFirewall.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/ProtocolDomainCodec.hpp"
+#include "node/StakeBacking.hpp"
 #include "node/ProtectionTreasury.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "node/ValidatorSetSchedule.hpp"
@@ -70,21 +71,6 @@ initialValidatorSetHistory(const core::ValidatorRegistry &validators) {
   return history;
 }
 
-void seedGenesisStakeAccounts(StakingRegistry &staking,
-                              const core::ValidatorRegistry &validators) {
-  for (const std::string &address : validators.activeValidatorAddresses()) {
-    const core::ValidatorRegistryEntry *entry =
-        validators.entryForAddress(address);
-    if (entry != nullptr && entry->stakeAmount() > 0 &&
-        !staking.hasAccount(address)) {
-      staking.setAccount(
-          address,
-          economics::StakeAccount(
-              address, utils::Amount::fromRawUnits(entry->stakeAmount())));
-    }
-  }
-}
-
 } // namespace
 
 core::AccountStateView ProtocolStateTransition::initialAccountStateView(
@@ -119,8 +105,7 @@ ProtocolExecutionState ProtocolStateTransition::initialExecutionState(
   }
 
   const bool historical = genesisConfig.networkParameters().isHistoricalReplay();
-  auto staking = historical ? StakingRegistry::historical() : StakingRegistry();
-  seedGenesisStakeAccounts(staking, genesis.validatorRegistry());
+  auto staking = StakeBacking::initial(genesisConfig, genesis.validatorRegistry());
 
   return ProtocolExecutionState{historical ? GovernanceExecutor::historical() : GovernanceExecutor(),
                                 genesis.validatorRegistry(),
@@ -138,6 +123,7 @@ ProtocolReplayState ProtocolStateTransition::initialReplayState(
   state.accounts = initialAccountStateView(genesisConfig);
   state.execution = execution;
   state.validatorSetHistory = initialValidatorSetHistory(execution.validators);
+  StakeBacking::verify(state.accounts, execution, 0, &genesisConfig);
   state.stateRoot = core::StateRootCalculator::calculateProtocolStateRoot(
       state.accounts, protocolExecutionDomains(state.execution));
   if (!state.stateRoot.has_value()) {
@@ -225,6 +211,12 @@ ProtocolStateTransition::contextFromReplayState(
         "Protocol replay context requires a result tracker.");
   }
 
+  const auto height = state.validatorSetHistory.highestRecordedHeight();
+  if (!height) throw std::invalid_argument("Missing finalized validator set.");
+  StakeBacking::verify(state.accounts, state.execution, height - 1, &genesisConfig);
+  if (!historical)
+    StakeBacking::verifySelection(state.execution, state.validatorSetHistory.setAt(height), height);
+
   const auto &params = genesisConfig.networkParameters();
   std::uint64_t price = 0;
   if (params.metered()) {
@@ -239,6 +231,13 @@ ProtocolStateTransition::contextFromReplayState(
   }
   ProtocolExecutionState execution = state.execution;
   const core::StateDomains domains = encodeChangedDomains(execution);
+  if (!historical && state.parentHeader &&
+      (state.parentHeader->height != height - 1 ||
+       (height > 1 && (!state.parentHeader->stateRoot ||
+          state.parentHeader->stateRoot != state.stateRoot ||
+          state.stateRoot != core::StateRootCalculator::calculateProtocolStateRoot(state.accounts, domains))))) {
+    throw std::invalid_argument("Voting stake is not anchored to the finalized parent.");
+  }
   return core::StateTransitionPreviewContext(
       minimumFeeRawUnits, state.accounts, false, true, "", wallClockNow,
       params.chainId(), params.networkName(),
@@ -286,7 +285,7 @@ ProtocolReplayState ProtocolStateTransition::replayBlock(
   next.validatorSetHistory = previousState.validatorSetHistory;
   if (!ValidatorSetSchedule::recordNext(block.index(),
                                         next.execution.validators,
-                                        next.validatorSetHistory)) {
+                                        next.validatorSetHistory, &next.execution.staking)) {
     throw std::logic_error(
         "Validator set history conflict after replaying block " +
         std::to_string(block.index()));
@@ -469,6 +468,7 @@ ProtocolReplayState ProtocolStateTransition::authenticatePersistedTipState(
   ProtocolExecutionState execution =
       historical ? ProtocolDomainCodec::decodeHistorical(persisted.protocolDomains)
                  : ProtocolDomainCodec::decodeState(persisted.protocolDomains);
+  StakeBacking::verify(accounts, execution, persisted.height, &genesisConfig);
   const core::StateDomains &domains = encodeChangedDomains(execution);
 
   const std::optional<crypto::Hash256> recomputedRoot =
@@ -509,6 +509,11 @@ ProtocolReplayState ProtocolStateTransition::authenticatePersistedTipState(
     state.validatorSetHistory =
         initialValidatorSetHistory(state.execution.validators);
   }
+  if (!historical) {
+    if (state.validatorSetHistory.highestRecordedHeight() != persisted.height + 1)
+      throw std::runtime_error("Persisted voting history does not end at the next height.");
+    StakeBacking::verifyWindow(state.execution, state.validatorSetHistory, genesisConfig);
+  }
   state.stateRoot = *recomputedRoot;
   if (!expectedBlock->isGenesisBlock()) {
     const auto error = core::BlockCapacity::checkBody(
@@ -519,8 +524,10 @@ ProtocolReplayState ProtocolStateTransition::authenticatePersistedTipState(
     const auto current = state.validatorSetHistory.setAt(persisted.height);
     const auto next = ValidatorSetSchedule::isBoundary(persisted.height)
         ? ValidatorSetSchedule::project(current, state.execution.validators,
-                                       persisted.height / NODO_VALIDATOR_EPOCH_BLOCKS + 1)
+                                       persisted.height / NODO_VALIDATOR_EPOCH_BLOCKS + 1, &state.execution.staking)
         : current;
+    if (state.validatorSetHistory.setAt(persisted.height + 1).encode() != next.encode())
+      throw std::runtime_error("Persisted voting power differs from the finalized projection.");
     const auto measured = capacity.finish(*expectedBlock, std::max(current.size(), next.size()));
     if (genesisConfig.networkParameters().metered()) {
       const auto parentHeight = persisted.height - 1;
@@ -625,6 +632,11 @@ storage::PersistedTipState ProtocolStateTransition::buildPersistedTipState(
 
   ProtocolReplayState tip =
       replayStateFromRuntime(runtime, static_cast<std::int64_t>(rawMinFee));
+  StakeBacking::verify(tip.accounts, tip.execution, runtime.blockchain().tipHeight(), &genesisConfig);
+  if (!genesisConfig.networkParameters().isHistoricalReplay()) {
+    const auto selected = runtime.blockchain().nextHeight();
+    StakeBacking::verifySelection(tip.execution, tip.validatorSetHistory.setAt(selected), selected);
+  }
   const core::StateDomains &domains = encodeChangedDomains(tip.execution);
   const std::optional<crypto::Hash256> computedRoot =
       core::StateRootCalculator::calculateProtocolStateRoot(tip.accounts,
@@ -760,6 +772,14 @@ void ProtocolStateTransition::applyReplayDomainsToRuntime(
   if (state.execution.governance.isHistorical() != historical ||
       state.execution.staking.isHistorical() != historical) {
     throw std::invalid_argument("Replay domains do not match the runtime profile.");
+  }
+  if (!historical) {
+    // The block and supply delta are already appended. In the preview
+    // path the runtime records the next consensus set immediately afterwards.
+    const auto height = runtime.blockchain().tipHeight();
+    StakeBacking::verify(state.accounts, state.execution, height, &runtime.config().genesisConfig());
+    if (runtime.supplyState().latestSupply() != state.execution.supply)
+      throw std::invalid_argument("Replay supply disagrees with the finalized ledger.");
   }
   runtime.mutableGovernanceExecutor() = state.execution.governance;
   runtime.mutableValidatorRegistry() = state.execution.validators;

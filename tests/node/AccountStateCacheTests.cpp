@@ -20,9 +20,9 @@ config::GenesisConfig minimalGenesis() {
     return config::GenesisConfig(
         config::NetworkParameters::developmentLocal(),
         kTs,
-        { config::BootstrapValidatorConfig(
+        { config::BootstrapValidatorConfig::funded(
             crypto::KeyPair::createDeterministicBls12381KeyPair("gap4-val"),
-            1, 1, "gap4-val-meta"
+            1, 1'000'000, "gap4-val-meta"
           ) },
         { config::GenesisAccountConfig("gap4-recipient", utils::Amount::fromRawUnits(1000000LL), 0) },
         "gap4-test"

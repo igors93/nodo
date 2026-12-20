@@ -42,9 +42,9 @@ config::GenesisConfig genesisWithFee(std::uint64_t minFeeRaw) {
     return config::GenesisConfig(
         params,
         kTs,
-        { config::BootstrapValidatorConfig(
+        { config::BootstrapValidatorConfig::funded(
             crypto::KeyPair::createDeterministicBls12381KeyPair("gap5-val"),
-            1, 1, "gap5-val-meta"
+            1, 1'000'000, "gap5-val-meta"
           ) },
         {},
         "gap5-test"

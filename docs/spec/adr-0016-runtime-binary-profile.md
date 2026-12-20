@@ -3,7 +3,9 @@
 **Status.** The development network introduced this profile at
 `nodo/0.12`, extended signed headers at `nodo/0.13` and separated
 governance commitments from presentation at `nodo/0.14`. Profile
-`nodo/0.15` adds resource metering and full fee burns.
+`nodo/0.15` added resource metering and full fee burns. Profile
+`nodo/0.16` introduces locked bootstrap allocations and a staking domain
+that commits the backing for each validator.
 See [version sources](../protocol/protocol-overview.md#which-version-runs)
 for the running build.
 
@@ -198,14 +200,68 @@ section preserves the previous encodings. Neither set authorizes switching
 a development history to another profile. The `nodo/0.14` and `nodo/0.15`
 wire profiles share schema 5 and have incompatible execution rules.
 
+## Locked genesis allocations
+
+The `nodo/0.16` development profile uses
+[`NODO_GENESIS_DOCUMENT_V3`](../../src/config/GenesisDocumentCodec.cpp).
+The ceremony issues liquid balances and locked allocations separately.
+Each bootstrap validator requires one distinct lot. Its owner must equal
+the declared owner and its validator address must derive from the
+registered BLS key. The proof of possession authenticates the key.
+The agreed genesis ID commits the allocation. A previously registered
+public key alone confers no stake.
+
+For runtime kind 289 the fields after the prefix are, in order,
+
+| Field | Encoding |
+| --- | --- |
+| Validator key | Algorithm tag `u8`, then BLS public key blob |
+| Activation epoch | `u64`, exactly 1 |
+| Declared stake | `u64` raw units in the development monetary range, at least 1,000,000 |
+| Metadata and owner | Two blobs containing the metadata identifier and owner address text |
+| Proof of possession | Blob containing the original proof bytes |
+| Stake lot ID | 32 raw bytes |
+| Lot owner and validator | Two account references, each tag 1 followed by the 20-byte address payload |
+| Lot amount | Eight-byte raw amount equal to the declared stake |
+
+Compute `H("GENESIS-STAKE-LOT", owner_ref || validator_ref || amount)`
+using the last three fields. A mismatched, zero or repeated ID invalidates
+the document. The same owner can fund distinct keys with separate lots.
+The genesis supply is the checked sum of all liquid allocations and all
+locked lots. A liquid account can spend only its own liquid balance.
+
+[GenesisBuilder](../../src/config/NetworkParameters.cpp) registers the
+exact amount of each verified lot. The validation work record counts one
+registration and commits the complete validator bytes under
+`GENESIS-VALIDATOR`. Its target commits the genesis document under
+`GENESIS`. Changing an amount changes the lot ID, genesis ID and genesis
+block hash.
+
+[Staking kind 323](../../src/node/StakingRegistry.cpp) retains the counted
+account, position and event sequences of kind 322. It adds event tag 10
+for a validator registration and an `i64` timestamp at the end of events
+3, 4 and 5. The final sequence is a `u32` lot count and the lots in
+ascending binary ID order. Each entry contains the ID, owner account,
+original validator account, current validator account, registration
+boolean, lock height (`u64`), then six amounts. The original amount equals
+the sum of the next five amounts in order, active, pending activation,
+pending unbonding, withdrawn and slashed. Only the first three remain
+locked. A key rotation changes the current validator reference while the
+original allocation and identity remain fixed.
+
 ## Replay and migration
 
 1. Normal startup requires schema 5/5 and the current protocol. A mismatch
-   stops admission. There is no retry with the older decoder.
+   stops admission. The schema 5 histories of `nodo/0.14` and `nodo/0.15`
+   have no authenticated genesis stake lots. Preserve them separately
+   with their matching binaries. There is no retry with an older decoder.
 2. For schema 4/4, [verify-history](../architecture/storage-and-reload.md)
    requires trusted genesis and tip IDs from outside the directory. It checks
    the historical network and manifest and replays finalized blocks under
-   the original rules. Historical kind 297 retains the original proposal
+   the original rules. Only this reader accepts `NODO_GENESIS_DOCUMENT_V2`
+   for `nodo/0.13`. It reproduces the old 32-bit bootstrap weights for
+   signature verification without creating stake allocations.
+   Historical kind 297 retains the original proposal
    bytes and treasury purpose. Kind 291 reproduces the old outcome bytes
    exactly, including their frozen punctuation and numeric formatting.
    Historical staking kind 290 and lifecycle policy 1 keep their old IDs.
@@ -213,7 +269,9 @@ wire profiles share schema 5 and have incompatible execution rules.
    Keep proposal IDs and references. Parse canonical numbers, drop presentation
    fields, commit motion bodies, derive typed events and recompute their IDs.
    Encode and round-trip the projected domains and recompute the composite
-   root. Preserve the old files, proofs and signatures byte for byte.
+   root. This offline projection uses staking kind 322. It cannot supply
+   the lot commitments required by kind 323. Preserve the old files,
+   proofs and signatures byte for byte.
 4. The projected root has no finality certificate. The
    [storage journal](../architecture/storage-and-reload.md#publication-and-recovery)
    persists the rule selection and both roots with crash recovery. Item 7.1 must

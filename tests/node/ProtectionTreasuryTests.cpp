@@ -45,10 +45,10 @@ KeyPair validatorKeyPair() {
 GenesisConfig genesisConfig(
     const std::string& validatorAddress
 ) {
-    const BootstrapValidatorConfig validator(
+    const auto validator = BootstrapValidatorConfig::funded(
         validatorKeyPair(),
         1,
-        1,
+        1'000'000,
         "protection-treasury-validator"
     );
 

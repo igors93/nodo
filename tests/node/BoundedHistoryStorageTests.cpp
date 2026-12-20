@@ -62,7 +62,7 @@ void testTransactionalOverlayIsolationWithDiskStore() {
   const auto userKey = test::consensusTestUserKey("tx-overlay-user");
   const config::GenesisConfig genesis(
       config::NetworkParameters::developmentLocal(), kBaseTime,
-      {config::BootstrapValidatorConfig(valKey, 1, 1, "v1")},
+      {config::BootstrapValidatorConfig::funded(valKey, 1, 1'000'000, "v1")},
       {test::fundedConsensusTestAccount(userKey)}, "tx-overlay-genesis");
   const p2p::PeerInfo peer("tx-overlay-peer", "127.0.0.1:29910",
                            genesis.networkParameters().protocolVersion(), 0,
@@ -271,7 +271,7 @@ void testCrashRecoveryTruncatesUncommittedStoreTail() {
   const auto userKey = test::consensusTestUserKey("crash-user");
   const config::GenesisConfig genesis(
       config::NetworkParameters::developmentLocal(), kBaseTime,
-      {config::BootstrapValidatorConfig(valKey, 1, 1, "v1")},
+      {config::BootstrapValidatorConfig::funded(valKey, 1, 1'000'000, "v1")},
       {test::fundedConsensusTestAccount(userKey)}, "crash-genesis");
   const p2p::PeerInfo peer("crash-peer", "127.0.0.1:29911",
                            genesis.networkParameters().protocolVersion(), 0,
@@ -383,7 +383,7 @@ void testProgressiveHistoryMemoryPerformanceIntegrityAuditAndSync() {
   const auto userKey = test::consensusTestUserKey("prog-user");
   const config::GenesisConfig genesis(
       config::NetworkParameters::developmentLocal(), kBaseTime,
-      {config::BootstrapValidatorConfig(valKey, 1, 1, "v1")},
+      {config::BootstrapValidatorConfig::funded(valKey, 1, 1'000'000, "v1")},
       {test::fundedConsensusTestAccount(userKey)}, "progressive-genesis");
   const p2p::PeerInfo peer("prog-peer", "127.0.0.1:29912",
                            genesis.networkParameters().protocolVersion(), 0,

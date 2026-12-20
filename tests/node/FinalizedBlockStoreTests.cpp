@@ -170,10 +170,10 @@ KeyPair localUserKeyPair() {
 BootstrapValidatorConfig validator(
     const std::string& metadata
 ) {
-    return BootstrapValidatorConfig(
+    return BootstrapValidatorConfig::funded(
         localValidatorKeyPair(),
         1,
-        1,
+        1'000'000,
         metadata
     );
 }
@@ -513,10 +513,10 @@ void testPersistsFinalizedBlockAndUpdatesManifest() {
     requireCondition(
         blockContents.find("supplyDelta.blockHeight=1") != std::string::npos &&
         blockContents.find("supplyDelta.blockHash=" + pipeline.block().hash().toHex()) != std::string::npos &&
-        blockContents.find("supplyDelta.supplyBeforeRawUnits=1000000000000") != std::string::npos &&
+        blockContents.find("supplyDelta.supplyBeforeRawUnits=1000001000000") != std::string::npos &&
         blockContents.find("supplyDelta.mintedAmountRawUnits=0") != std::string::npos &&
         blockContents.find("supplyDelta.burnedAmountRawUnits=10000\n") != std::string::npos &&
-        blockContents.find("supplyDelta.supplyAfterRawUnits=999999990000\n") != std::string::npos &&
+        blockContents.find("supplyDelta.supplyAfterRawUnits=1000000990000\n") != std::string::npos &&
         blockContents.find("supplyDelta.mintRecordCount=0") != std::string::npos &&
         blockContents.find("supplyDelta.burnRecordCount=1") != std::string::npos &&
         blockContents.find("supplyDelta.burn.0.amountRawUnits=10000\n") != std::string::npos &&

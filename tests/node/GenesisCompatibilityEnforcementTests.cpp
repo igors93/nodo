@@ -80,9 +80,9 @@ void testWrongGenesisRejected() {
         config::NetworkParameters::developmentLocal(),
         kTs,
         {
-            config::BootstrapValidatorConfig(
+            config::BootstrapValidatorConfig::funded(
                 crypto::KeyPair::createDeterministicBls12381KeyPair("wrong-validator-seed"),
-                1, 1, "wrong-validator"
+                1, 1'000'000, "wrong-validator"
             )
         },
         {

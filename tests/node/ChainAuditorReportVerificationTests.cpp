@@ -1,6 +1,7 @@
 #include "../common/HashTestSupport.hpp"
 #include "config/GenesisRegistry.hpp"
 #include "economics/BurnRecord.hpp"
+#include <vector>
 #include "economics/MonetaryPolicy.hpp"
 #include "economics/SupplyDelta.hpp"
 #include "node/ChainAuditor.hpp"
@@ -67,7 +68,7 @@ node::RuntimeStateLoadResult genesisLoad() {
 }
 
 // Build a RuntimeStateLoadResult with one finalized supply delta injected.
-node::RuntimeStateLoadResult genesisLoadWithOneDelta() {
+node::RuntimeStateLoadResult genesisLoadWithOneDelta(bool unmatchedBurn = false) {
     const config::GenesisConfig genesis =
         config::GenesisRegistry::get("localnet").genesis();
 
@@ -92,21 +93,17 @@ node::RuntimeStateLoadResult genesisLoadWithOneDelta() {
     const Amount genesisSupply =
         node::MonetaryFirewall::genesisSupply(genesis);
 
-    // Construct a minimal valid delta at block height 1.
-    // supplyBefore must equal genesisSupply to pass SupplyAudit.
-    const std::int64_t burnAmount = 100;
-    const BurnRecord burn(
-        nodo::test::testHash("burn-audit-test"), 1, 0, "fee_pool",
-        Amount::fromRawUnits(burnAmount),
-        BurnType::FEE_BURN
-    );
+    // A nonzero supply deduction with no account or stake debit must
+    // fail even if its individual supply delta balances arithmetically.
+    const Amount amount = Amount::fromRawUnits(unmatchedBurn ? 100 : 0);
+    std::vector<BurnRecord> burns;
+    if (unmatchedBurn) {
+        burns.emplace_back(nodo::test::testHash("burn-audit-test"), 1, 0,
+                           "fee_pool", amount, BurnType::FEE_BURN);
+    }
     const SupplyDelta delta(
         1, nodo::test::testHash("test-block-hash-for-audit"), 0,
-        genesisSupply,
-        Amount::fromRawUnits(0),
-        Amount::fromRawUnits(burnAmount),
-        Amount::fromRawUnits(genesisSupply.rawUnits() - burnAmount),
-        {}, {burn}
+        genesisSupply, {}, amount, genesisSupply - amount, {}, burns
     );
 
     // applyFinalizedDelta requires delta.supplyBefore() == latestSupply().
@@ -220,6 +217,10 @@ int main() {
     try {
         testGenesisRuntimePassesWithoutReportPath();
         testDevModePassesForGenesisRuntime();
+        const auto unmatched = node::ChainAuditor::auditLoadedRuntimeDevMode(
+            genesisLoadWithOneDelta(true));
+        if (unmatched.passed() || unmatched.reason().find("live supply") == std::string::npos)
+            throw std::logic_error("Unmatched burn must fail conservation. " + unmatched.reason());
         testNormalAuditFailsMissingReportWhenDeltasExist();
         testNormalAuditPassesWithMatchingReport();
         testNormalAuditFailsTamperedReport();

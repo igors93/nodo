@@ -171,6 +171,36 @@ void writeGovernanceFields(std::ostream &out,
   }
 }
 
+// Keep the legacy economic fields intact. A rotated or penalized key can
+// still hold a vote in the frozen set after it leaves the active registry.
+void writeVotingSet(std::ostream &out, const NodeRuntime &runtime,
+                    const std::string *validator = nullptr) {
+  const auto &chain = runtime.blockchain();
+  const auto height = chain.nextHeight();
+  const auto selected = runtime.validatorSetHistory().setAt(height);
+  out << ",\"height\":" << chain.tipHeight()
+      << ",\"blockHash\":" << jsonString(chain.tipHash().toHex())
+      << ",\"votingSet\":{\"height\":" << height;
+  if (validator) {
+    // Use the requested signing key directly. Resolving both keys to the
+    // current staking address would report the same weight twice.
+    out << ",\"consensusWeight\":" << selected.consensusWeightFor(*validator);
+  } else {
+    out << ",\"validatorSetRoot\":" << jsonString(selected.validatorSetRoot().toHex())
+        << ",\"totalConsensusWeight\":" << selected.totalConsensusWeight()
+        << ",\"members\":[";
+    bool first = true;
+    for (const auto &address : selected.eligibleValidatorAddresses()) {
+      if (!first) out << ",";
+      first = false;
+      out << "{\"address\":" << jsonString(address)
+          << ",\"consensusWeight\":" << selected.consensusWeightFor(address) << "}";
+    }
+    out << "]";
+  }
+  out << "}";
+}
+
 std::string jsonStakePosition(const StakePositionView &position) {
   std::ostringstream oss;
   oss << "{"
@@ -385,7 +415,9 @@ std::string NodeRpcServer::handleValidators() const {
         << pinned->finalized->validatorRegistry().consensusWeightFor(addresses[i])
         << "}";
   }
-  oss << "]}";
+  oss << "]";
+  writeVotingSet(oss, *pinned->finalized);
+  oss << "}";
   return oss.str();
 }
 
@@ -412,8 +444,9 @@ NodeRpcServer::handleStakeStatus(const std::string &validatorAddress) const {
       << ",\"jailed\":" << (account.jailed() ? "true" : "false")
       << ",\"tombstoned\":" << (account.tombstoned() ? "true" : "false")
       << ",\"consensusWeight\":"
-      << pinned->finalized->validatorRegistry().consensusWeightFor(validatorAddress)
-      << ",\"positions\":[";
+      << pinned->finalized->validatorRegistry().consensusWeightFor(validatorAddress);
+  writeVotingSet(oss, *pinned->finalized, &validatorAddress);
+  oss << ",\"positions\":[";
   bool first = true;
   for (const auto &position : pinned->finalized->stakingRegistry().positions()) {
     if (position.validatorAddress != validatorAddress)

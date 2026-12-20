@@ -3,6 +3,7 @@
 
 #include "core/ValidatorRegistry.hpp"
 #include "node/ValidatorLifecycle.hpp"
+#include "node/StakingRegistry.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -50,7 +51,7 @@ public:
   static core::ValidatorRegistry project(
       const core::ValidatorRegistry &previous,
       const core::ValidatorRegistry &target,
-      std::uint64_t effectiveEpoch) {
+      std::uint64_t effectiveEpoch, const StakingRegistry *staking = nullptr) {
     if (!previous.isValid() || !target.isValid() ||
         previous.totalConsensusWeight() == 0 || effectiveEpoch == 0)
       throw std::invalid_argument("Invalid validator-set projection input.");
@@ -66,6 +67,8 @@ public:
     std::set<std::string> all(oldAddresses.begin(), oldAddresses.end());
     all.insert(targetAddresses.begin(), targetAddresses.end());
 
+    const bool backed = staking && staking->isBacked();
+    std::set<std::string> mandatoryRemovals;
     // Process removals and reductions first. This prevents a key rotation
     // from temporarily assigning the same locked stake to both keys.
     for (const std::string &address : all) {
@@ -75,7 +78,24 @@ public:
       const std::uint64_t nextWeight = target.consensusWeightFor(address);
       if (oldWeight == 0 || nextWeight >= oldWeight)
         continue;
-      if (next == nullptr) {
+      if (backed) {
+        const auto live = staking->currentAddressFor(address);
+        const auto *account = staking->accountFor(live);
+        const auto *registered = target.entryForAddress(live);
+        if (!account || !registered || registered->ownerAddress() != old->ownerAddress())
+          throw std::invalid_argument("Cannot project a validator without its original stake.");
+        // An imposed penalty is mandatory. Churn may defer a voluntary
+        // change, but cannot carry a confiscated vote into another epoch.
+        if (account->jailed() || account->tombstoned()) {
+          mandatoryRemovals.insert(address);
+          continue;
+        }
+        if (live != address && registered->eligibleForConsensus() &&
+            registered->registrationRecord().activationEpoch() > effectiveEpoch) {
+          selected.emplace(address, *old);
+          continue;
+        }
+      } else if (next == nullptr) {
         bool replacementIsImmature = false;
         for (const std::string &newAddress : targetAddresses) {
           const auto *replacement = target.entryForAddress(newAddress);
@@ -135,7 +155,8 @@ public:
         for (const auto &[oldAddress, entry] : selected) {
           if (!target.hasValidator(oldAddress) &&
               entry.eligibleForConsensus() &&
-              entry.ownerAddress() == next->ownerAddress()) {
+              (backed ? staking->currentAddressFor(oldAddress) == address
+                      : entry.ownerAddress() == next->ownerAddress())) {
             oldKeyStillLive = true;
             break;
           }
@@ -170,6 +191,7 @@ public:
       throw std::logic_error("Validator-set projection would remove all voting weight.");
     unsigned __int128 changedWeight = 0;
     for (const std::string &address : all) {
+      if (mandatoryRemovals.contains(address)) continue;
       const std::uint64_t before = previous.consensusWeightFor(address);
       const std::uint64_t after = projected.consensusWeightFor(address);
       changedWeight += before > after ? before - after : after - before;
@@ -181,7 +203,8 @@ public:
 
   static bool recordNext(std::uint64_t finalizedHeight,
                          const core::ValidatorRegistry &target,
-                         core::ValidatorSetHistory &history) {
+                         core::ValidatorSetHistory &history,
+                         const StakingRegistry *staking = nullptr) {
     if (finalizedHeight == 0 ||
         finalizedHeight == std::numeric_limits<std::uint64_t>::max() ||
         !history.hasSet(finalizedHeight))
@@ -190,7 +213,7 @@ public:
     if (!isBoundary(finalizedHeight))
       return history.recordSet(finalizedHeight + 1, previous);
     const auto nextEpoch = finalizedHeight / NODO_VALIDATOR_EPOCH_BLOCKS + 1;
-    return history.recordSet(finalizedHeight + 1, project(previous, target, nextEpoch));
+    return history.recordSet(finalizedHeight + 1, project(previous, target, nextEpoch, staking));
   }
 
 private:

@@ -72,8 +72,8 @@ makeGenesis(const std::vector<ValidatorFixture> &validators,
   std::vector<config::BootstrapValidatorConfig> bootstrap;
   bootstrap.reserve(validators.size());
   for (std::size_t index = 0; index < validators.size(); ++index) {
-    bootstrap.emplace_back(validators[index].keyPair, 1, 1,
-                           "candidate-validator-" + std::to_string(index));
+    bootstrap.push_back(config::BootstrapValidatorConfig::funded(validators[index].keyPair, 1, 1'000'000,
+                           "candidate-validator-" + std::to_string(index)));
   }
 
   return config::GenesisConfig(

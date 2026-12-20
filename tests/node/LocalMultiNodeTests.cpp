@@ -70,7 +70,7 @@ LocalNode makeLocalNode(int index) {
 config::GenesisConfig buildSharedGenesis(const std::vector<LocalNode>& nodes) {
     std::vector<config::BootstrapValidatorConfig> validators;
     for (const auto& n : nodes) {
-        validators.emplace_back(n.validatorKey, 1, 1, "multinode-validator-" + n.id);
+        validators.push_back(config::BootstrapValidatorConfig::funded(n.validatorKey, 1, 1'000'000, "multinode-validator-" + n.id));
     }
 
     std::vector<config::GenesisAccountConfig> accounts;
@@ -276,8 +276,8 @@ config::GenesisConfig buildSoloGenesis(const LocalNode& n) {
         config::NetworkParameters::developmentLocal(),
         kTimestamp,
         {
-            config::BootstrapValidatorConfig(
-                n.validatorKey, 1, 1, "solo-validator-" + n.id
+            config::BootstrapValidatorConfig::funded(
+                n.validatorKey, 1, 1'000'000, "solo-validator-" + n.id
             )
         },
         {
@@ -407,7 +407,7 @@ void testNodeRejectsMismatchedDataDirectory() {
     const config::GenesisConfig genesis0 = config::GenesisConfig(
         config::NetworkParameters::developmentLocal(),
         kTimestamp,
-        { config::BootstrapValidatorConfig(node0.validatorKey, 1, 1, "v-n0") },
+        { config::BootstrapValidatorConfig::funded(node0.validatorKey, 1, 1'000'000, "v-n0") },
         { config::GenesisAccountConfig(node0.userKey.address().value(), Amount::fromRawUnits(1000000000LL), 0) },
         "multinode-genesis-node0-only"
     );
@@ -415,7 +415,7 @@ void testNodeRejectsMismatchedDataDirectory() {
     const config::GenesisConfig genesis1 = config::GenesisConfig(
         config::NetworkParameters::developmentLocal(),
         kTimestamp,
-        { config::BootstrapValidatorConfig(node1.validatorKey, 1, 1, "v-n1") },
+        { config::BootstrapValidatorConfig::funded(node1.validatorKey, 1, 1'000'000, "v-n1") },
         { config::GenesisAccountConfig(node1.userKey.address().value(), Amount::fromRawUnits(1000000000LL), 0) },
         "multinode-genesis-node1-only"
     );

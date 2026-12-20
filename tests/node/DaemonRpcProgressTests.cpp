@@ -247,7 +247,7 @@ void run() {
                          .count();
   const config::GenesisConfig genesis(
       config::NetworkParameters::developmentLocal(), now - 5,
-      {config::BootstrapValidatorConfig(validator, 1, 1, "rpc-load", identity.address().value())},
+      {config::BootstrapValidatorConfig::funded(validator, 1, 1'000'000, "rpc-load", identity.address().value())},
       {config::GenesisAccountConfig(sender.address().value(), utils::Amount::fromRawUnits(2'000'000'000'000LL), 0)},
       "rpc-daemon-test");
   const NodeDataDirectoryConfig directory(scratch.path);

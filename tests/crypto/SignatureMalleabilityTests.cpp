@@ -356,8 +356,8 @@ void testPersistentBlockStateSyncByteComparisonAndQcConsistency() {
   for (int i = 0; i < 4; ++i) {
     validators.push_back(crypto::KeyPair::createDeterministicBls12381KeyPair(
         "mall-sync-val-" + std::to_string(i)));
-    bootstrap.emplace_back(validators.back(), 1, 1,
-                           "mall-sync-val-" + std::to_string(i));
+    bootstrap.push_back(config::BootstrapValidatorConfig::funded(validators.back(), 1, 1'000'000,
+                           "mall-sync-val-" + std::to_string(i)));
   }
   const auto user = crypto::KeyPair::createDeterministicEd25519KeyPair("mall-sync-user");
   const auto recipient =
@@ -656,10 +656,10 @@ void testArchiveV2NonMalleabilityAndV1Rejection() {
 }
 
 void testProtocolVersionAndV1NormativeIsolation() {
-  require(std::string(config::kProtocolVersion) == "nodo/0.15",
-          "Protocol version must advance to nodo/0.15 for item 3.12.");
+  require(std::string(config::kProtocolVersion) == "nodo/0.16",
+          "Protocol version must advance to nodo/0.16 for item 3.16.");
 
-  // Data directory compatibility must reject nodo/0.12 manifest against nodo/0.15 genesis.
+  // Data directory compatibility must reject nodo/0.12 manifest against nodo/0.16 genesis.
   const auto genesisLookup = config::GenesisRegistry::get("localnet");
   require(genesisLookup.found(), "Localnet genesis must exist.");
   const node::NodeRuntimeManifest legacyManifest(
@@ -675,7 +675,7 @@ void testProtocolVersionAndV1NormativeIsolation() {
   const auto compat = node::RuntimeStartupService::validateDataDirectoryCompatibility(
       legacyManifest, genesisLookup.genesis());
   require(!compat.valid(),
-          "nodo/0.15 node must reject a legacy nodo/0.12 data directory manifest.");
+          "nodo/0.16 node must reject a legacy nodo/0.12 data directory manifest.");
 
   // Normative Protocol V1 binary Transaction remains raw 64-byte signature without createdAt.
   serialization::V1CanonicalCodec::Transaction v1Tx;

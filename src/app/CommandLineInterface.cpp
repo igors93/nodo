@@ -1397,10 +1397,14 @@ void describeGenesis(std::ostringstream &output,
         genesis.bootstrapValidators()[index];
     output << "  [" << index << "] validator="
            << validator.validatorAddress()
-           << " owner=" << validator.effectiveOwnerAddress() << "\n";
+           << " owner=" << validator.effectiveOwnerAddress()
+           << " stakeRaw=" << validator.stakeLot().amount.rawUnits()
+           << " stakeLotId=" << validator.stakeLot().id.toHex() << "\n";
   }
 
-  output << "Genesis accounts: " << genesis.genesisAccounts().size() << "\n";
+  output << "Initial supply (liquid plus locked), raw units: "
+         << genesis.initialSupply().rawUnits() << "\n"
+         << "Genesis accounts: " << genesis.genesisAccounts().size() << "\n";
 
   for (std::size_t index = 0; index < genesis.genesisAccounts().size();
        ++index) {
@@ -1433,7 +1437,7 @@ CommandLineInterface::executeGenesisCreate(const CommandLineOptions &options) {
     return CommandLineResult::failure(
         CommandLineStatus::INVALID_ARGUMENTS,
         "genesis create requires --genesis-validator "
-        "BLS_PUBLIC_KEY_HEX:POP_HEX:OWNER_ADDRESS for each bootstrap validator.\n");
+        "BLS_PUBLIC_KEY_HEX:POP_HEX:OWNER_ADDRESS:STAKE_RAW for each bootstrap validator.\n");
   }
 
   std::error_code existsError;
@@ -1449,16 +1453,19 @@ CommandLineInterface::executeGenesisCreate(const CommandLineOptions &options) {
   std::vector<config::BootstrapValidatorConfig> validators;
   for (std::size_t index = 0; index < options.genesisValidators.size();
        ++index) {
-    const auto [publicKeyHex, proofAndOwner] =
+    const auto [publicKeyHex, proofAndAllocation] =
         splitColonPair("--genesis-validator", options.genesisValidators[index],
-                       "BLS_PUBLIC_KEY_HEX:POP_HEX:OWNER_ADDRESS");
-    const auto [proofHex, ownerAddress] =
-        splitColonPair("--genesis-validator", proofAndOwner,
-                       "POP_HEX:OWNER_ADDRESS");
-    validators.emplace_back(
+                       "BLS_PUBLIC_KEY_HEX:POP_HEX:OWNER_ADDRESS:STAKE_RAW");
+    const auto [proofHex, allocation] =
+        splitColonPair("--genesis-validator", proofAndAllocation,
+                       "POP_HEX:OWNER_ADDRESS:STAKE_RAW");
+    const auto [ownerAddress, stake] =
+        splitColonPair("--genesis-validator", allocation, "OWNER_ADDRESS:STAKE_RAW");
+    validators.push_back(config::BootstrapValidatorConfig::funded(
         crypto::PublicKey(crypto::CryptoAlgorithm::BLS12_381, publicKeyHex), 1,
-        1, params.networkName() + "-genesis-validator-" + std::to_string(index),
-        ownerAddress, proofHex);
+        utils::Amount::parseRawUnits(stake).rawUnits(),
+        params.networkName() + "-genesis-validator-" + std::to_string(index),
+        ownerAddress, proofHex));
   }
 
   std::vector<config::GenesisAccountConfig> accounts;

@@ -849,7 +849,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
                 ValidatorSetSchedule::isBoundary(baseHeight)
                     ? ValidatorSetSchedule::project(
                           setAtBase, baseState.execution.validators,
-                          baseHeight / NODO_VALIDATOR_EPOCH_BLOCKS + 1)
+                          baseHeight / NODO_VALIDATOR_EPOCH_BLOCKS + 1, &baseState.execution.staking)
                     : setAtBase;
             if (valSetOpt->setAt(baseHeight + 1).encode() != expectedNextSet.encode()) {
                 return RuntimeStateLoadResult::rejected(
@@ -944,15 +944,19 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
                     auto probeFinality = consensus::BlockFinalizationRegistry::openFromBackingStore(
                         chainStore, targetHeight - 1, cacheConfig.maxCachedFinalizationRecords,
                         header ? &*header : nullptr);
+                    // The parent authorizes votes at targetHeight. Its state
+                    // cannot authenticate a set chosen by the disputed block.
+                    auto probeSets = core::ValidatorSetHistory::openFromBackingStore(
+                        chainStore, targetHeight, cacheConfig.maxCachedValidatorSets, firstSetHeight);
                     if (prevTip && prevTip->height == targetHeight - 1 &&
-                        probeChain && probeFinality) {
+                        probeChain && probeFinality && probeSets) {
                         const ProtocolReplayState prevState =
                             ProtocolStateTransition::authenticatePersistedTipState(
-                                genesisConfig, *prevTip, *probeChain, &runtime.validatorSetHistory());
+                                genesisConfig, *prevTip, *probeChain, &*probeSets);
                         probeRuntime = NodeRuntime::openAuthenticatedFromStore(
                             runtimeConfig, std::move(*probeChain),
                             std::move(*probeFinality),
-                            runtime.validatorSetHistory(), core::StatePruner(),
+                            std::move(*probeSets), core::StatePruner(),
                             RuntimeSupplyState(prevState.execution.supply, targetHeight - 1),
                             prevState.accounts, prevState.execution.validators,
                             prevState.execution.penaltyLedger,
@@ -1065,6 +1069,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
                 validationContext.hasPostExecutionState()) {
                 replayState.accounts = validationContext.statePreview().accountState();
                 replayState.execution = validationContext.postExecutionState();
+                replayState.parentHeader = artifact.block().header();
                 replayState.stateRoot = validationContext.statePreview().stateRoot();
                 replayState.receiptsRoot = validationContext.statePreview().receiptsRoot();
                 replayState.totalFee = validationContext.statePreview().totalFee();
@@ -1099,7 +1104,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
 
         if (!ValidatorSetSchedule::recordNext(
                 artifact.block().index(), runtime.validatorRegistry(),
-                runtime.mutableValidatorSetHistory())) {
+                runtime.mutableValidatorSetHistory(), &runtime.stakingRegistry())) {
             return RuntimeStateLoadResult::rejected(
                 RuntimeStateLoadStatus::BLOCK_FILE_INVALID,
                 "Validator set history conflict while replaying block " +
@@ -1396,6 +1401,7 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
                 validationContext.hasPostExecutionState()) {
                 replayState.accounts = validationContext.statePreview().accountState();
                 replayState.execution = validationContext.postExecutionState();
+                replayState.parentHeader = artifact.block().header();
                 replayState.stateRoot = validationContext.statePreview().stateRoot();
                 replayState.receiptsRoot = validationContext.statePreview().receiptsRoot();
                 replayState.totalFee = validationContext.statePreview().totalFee();
@@ -1436,7 +1442,7 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
 
         if (!ValidatorSetSchedule::recordNext(
                 artifact.block().index(), runtime.validatorRegistry(),
-                runtime.mutableValidatorSetHistory())) {
+                runtime.mutableValidatorSetHistory(), &runtime.stakingRegistry())) {
             return RuntimeStateLoadResult::rejected(
                 RuntimeStateLoadStatus::BLOCK_FILE_INVALID,
                 "Validator set history conflict while replaying block "
@@ -1444,6 +1450,7 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
             );
         }
 
+        replayState.validatorSetHistory = runtime.validatorSetHistory();
         runtime.mutableStatePruner().recordStateRoot(
             artifact.block().index(),
             artifact.postStateRoot()

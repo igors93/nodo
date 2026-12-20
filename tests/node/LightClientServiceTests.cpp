@@ -55,7 +55,7 @@ Signer userSigner() {
 GenesisConfig genesisConfig() {
   return GenesisConfig(
       NetworkParameters::developmentLocal(), kTimestamp,
-      {BootstrapValidatorConfig(validatorKey(), 1, 1,
+      {BootstrapValidatorConfig::funded(validatorKey(), 1, 1'000'000,
                                 "light-client-service-validator",
                                 userKey().address().value())},
       {GenesisAccountConfig(userKey().address().value(),

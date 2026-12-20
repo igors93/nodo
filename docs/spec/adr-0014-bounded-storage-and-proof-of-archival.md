@@ -510,7 +510,7 @@ validation. New publications use `NODO_PRUNING_JOURNAL_V2`. Both
 manifest formats require zero deleted block bodies.
 
 [StorageSchemaVersion](../../src/storage/StorageSchemaVersion.cpp)
-sets both current and minimum data-directory schema to 5 for `nodo/0.15`.
+sets both current and minimum data-directory schema to 5 for `nodo/0.16`.
 Normal startup rejects schemas 1 through 4. Preserve historical roots and
 the corresponding execution and validation rules. Replacing the text of
 schema 4 governance outcomes with typed fields would invalidate certified history.

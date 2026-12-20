@@ -33,6 +33,16 @@ Their deterministic development keys are reproducible. Never use them for
 custody. A newly created validator key does not by itself grant a place
 in the active set.
 
+Both profiles allocate 1,000,000 raw units (0.01 NODO) in a distinct
+locked stake lot to each validator at genesis. These amounts already
+count toward supply. The liquid balance of the development user remains
+separate.
+
+| Profile | Liquid raw units | Locked raw units | Initial supply in raw units |
+| --- | ---: | ---: | ---: |
+| `localnet` | 1,000,000,000,000 | 1,000,000 | 1,000,001,000,000 |
+| `localnet-soak` | 2,000,000,000,000 | 3,000,000 | 2,000,003,000,000 |
+
 For local block production follow the [verified commands](../getting-started/verified-commands.md).
 The localnet genesis timestamp is ahead of some host clocks. Use the example's
 explicit, increasing test timestamps. A successful startup alone does not
@@ -46,19 +56,28 @@ in a separate directory. This profile permits key creation before
 initialization and uses the operating system random generator. Keep key
 files and passwords private.
 
-Share the `Public key` and `Proof of possession` from `signer` and the
-`Address` from `owner` with the coordinator. The coordinator sets each shell
-variable `V1` through `V4` to one operator's
-`BLS_PUBLIC_KEY_HEX:POP_HEX:OWNER_ADDRESS` triple. All four validator keys
-must be distinct.
+Agree on the exact stake for each validator in raw units. Share the
+`Public key` and `Proof of possession` from `signer`, the `Address` from
+`owner` and the agreed amount. The coordinator sets each shell variable
+`V1` through `V4` to one operator's
+`BLS_PUBLIC_KEY_HEX:POP_HEX:OWNER_ADDRESS:STAKE_RAW`. All four BLS keys
+must be distinct. Use unsigned decimal integers with no leading zeros
+for amounts. The minimum is `1000000`. A missing or insufficient stake
+fails the ceremony.
 
 The coordinator runs the first command once with a new output path and
-distributes that file. Each operator runs the remaining commands against a
-local copy. Use your own operator directory in place of `candidate` for
-the last two commands. Compare the inspected genesis ID with the agreed
-ID before initialization. The example has no funded accounts. To fund accounts,
-append one `--genesis-account ADDRESS:BALANCE_RAW` per unique address to
-the creation command before distributing the document.
+distributes the file. Each operator runs the other commands against a
+local copy. Compare the inspected genesis ID, owners, stake amounts, lot
+IDs and initial supply with the agreed allocations before initialization.
+Use your own operator directory in place of `candidate` for the last two
+commands.
+
+The example creates only locked funds. At the minimum per validator,
+four validators account for 4,000,000 raw units in total. To allocate
+additional liquid funds, including funds for transaction fees, append
+one `--genesis-account ADDRESS:BALANCE_RAW` per unique address to the
+creation command. Include only spendable funds in that argument. The
+staking allocation is a separate part of genesis issuance.
 
 <!-- nodo-example: genesis -->
 ```bash
@@ -68,13 +87,19 @@ nodo init --network testnet-candidate --data-dir candidate --genesis-file candid
 nodo node reload --network testnet-candidate --data-dir candidate
 ```
 
-[GenesisDocumentCodec](../../src/config/GenesisDocumentCodec.cpp) stores
-network, chain ID, protocol version, timestamp, memo, validator keys and
-proofs, activation epochs, bootstrap weights, metadata, owner addresses
-and accounts with balances and nonces. `genesis create` sets each activation
-epoch and bootstrap weight to 1 and each account nonce to 0. Network limits,
-fees and quorum parameters come from the compiled profile. Bootstrap weights
-still lack proof of locked coin lots (roadmap 3.16).
+[GenesisDocumentCodec](../../src/config/GenesisDocumentCodec.cpp) writes
+`NODO_GENESIS_DOCUMENT_V3`. It stores network, chain ID, protocol version,
+timestamp, memo, validator keys and proofs, activation epochs, metadata,
+owner addresses, stake allocations, liquid accounts and nonces.
+`genesis create` sets activation epochs to 1 and account nonces to 0.
+Network limits, fees and quorum parameters come from the compiled profile.
+
+For each validator, `stakeRaw` must equal `stakeLotAmountRaw`.
+`stakeLotOwner` must match `ownerAddress` and `stakeLotValidator` must
+match the BLS-derived address. The [lot ID](../spec/adr-0016-runtime-binary-profile.md#locked-genesis-allocations)
+must be unique and consistent with all three fields. The reader rejects a
+missing or conflicting allocation and any total supply outside the
+[monetary range](../economics/monetary-policy.md#monetary-values-and-historical-data).
 
 `init` writes the encoded document to `candidate/genesis.nodo` and pins
 the genesis ID in the manifest. Later commands resolve the document there

@@ -7,6 +7,7 @@
 #include "crypto/AddressDerivation.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/ProtocolStateTransition.hpp"
+#include "node/StakeBacking.hpp"
 #include "node/ValidatorLifecycle.hpp"
 
 #include <algorithm>
@@ -394,11 +395,28 @@ bool TransactionAdmissionPolicy::validateDomain(
           !governanceVoterAuthorized(*entry, vote.validatorAddress(),
                                      transaction.fromAddress()) ||
           votingWeight == 0 ||
-          context.governance().hasVote(vote.proposalId(),
-                                       vote.validatorAddress())) {
+          StakeBacking::hasVoted(context.staking(), context.governance(),
+                                 vote.proposalId(), vote.validatorAddress())) {
         reason = "Governance vote proposal, validator authorization, or "
                  "uniqueness is invalid.";
         return false;
+      }
+      if (context.staking().isBacked()) {
+        const auto *lot = context.staking().registrationLot(vote.validatorAddress());
+        if (!lot || lot->ownerAddress != transaction.fromAddress()) {
+          reason = "Governance voter has no matching registration stake.";
+          return false;
+        }
+      }
+      if (context.staking().isBacked() && context.runtime()) {
+        const auto frozen = context.runtime()->validatorSetHistory().setAt(
+            context.nextBlockHeight());
+        const auto *selected = frozen.entryForAddress(vote.validatorAddress());
+        if (!selected || !selected->eligibleForConsensus() ||
+            selected->ownerAddress() != transaction.fromAddress()) {
+          reason = "Governance voter is not in the voting set at this height.";
+          return false;
+        }
       }
       if (!context.governance().proposalOpenForVoting(
               vote.proposalId(), context.nextBlockHeight())) {
@@ -414,7 +432,10 @@ bool TransactionAdmissionPolicy::validateDomain(
           continue;
         const auto queuedVote =
             core::GovernanceVotePayload::decode(queued.data());
-        if (queuedVote.validatorAddress() == vote.validatorAddress()) {
+        if (queuedVote.validatorAddress() == vote.validatorAddress() ||
+            (context.staking().isBacked() &&
+             context.staking().currentAddressFor(queuedVote.validatorAddress()) ==
+                 context.staking().currentAddressFor(vote.validatorAddress()))) {
           reason = "Validator already has a pending vote for this proposal.";
           return false;
         }

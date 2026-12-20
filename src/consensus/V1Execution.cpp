@@ -1,5 +1,6 @@
 #include "consensus/V1Execution.hpp"
 #include "V1ExecutionIndex.hpp"
+#include "consensus/V1GenesisState.hpp"
 #include "economics/V1ResourceFee.hpp"
 
 #include <algorithm>
@@ -71,6 +72,12 @@ V1Execution::V1Execution(const State &initial, const HistoryView &sets,
   require(header.genesisHash == allocation->hash, "NETWORK");
   require(state.supply.genesis == allocation->supply &&
           state.supply.minted == allocation->issuedBefore(genesis, epoch), "SUPPLY");
+  if (!pinned) {
+    // Direct callers lack a node context which validated the allocation.
+    // Equal total supply alone would allow reassignment of the original lots.
+    const auto originState = V1GenesisState::derive(genesis);
+    if (height == 1) require(state.root() == root(originState), "BACKING");
+  }
   if (!current || !pinned || state.checkedHistory != pinned)
     validateStoredVotes();
   state.checkedHistory = pinned;
@@ -264,8 +271,29 @@ V1Execution::Result V1Execution::build(
   }
   for (std::size_t i = 0; i < offenses.size(); ++i) {
     const auto &proof = body.evidence[i];
-    require(Codec::hashEvidence(proof) == offenses[i].id && proof.kind == offenses[i].kind,
-            "EVIDENCE");
+    const auto &offense = offenses[i];
+    const auto encoded = Codec::encodeEvidence(proof);
+    require(digest("EVIDENCE", encoded) == offense.id && proof.kind == offense.kind &&
+            offense.height && offense.height < header.height, "EVIDENCE");
+    // The pair is canonical and names a single signer. Never let a caller
+    // direct a valid proof to another position or choose another epoch's weight.
+    if (proof.kind == 1) {
+      const auto vote = Codec::decodeVote(proof.firstSignedObject);
+      require(vote.validatorId == offense.validator && vote.height == offense.height &&
+              vote.chainId == header.chainId && vote.genesisHash == header.genesisHash,
+              "EVIDENCE");
+    } else {
+      const auto p = Codec::decodeSignedProposalHeader(proof.firstSignedObject);
+      require(p.proposer == offense.validator && p.header.height == offense.height &&
+              p.header.chainId == header.chainId && p.header.genesisHash == header.genesisHash,
+              "EVIDENCE");
+    }
+    if (history.m_origin != &genesis || !history.m_lineage) {
+      const auto past = history((offense.height - 1) / e.params.epochLengthBlocks);
+      require(past && Codec::verifyObjectSignatures(encoded, [&](std::uint64_t h) {
+        return h == offense.height ? past.get() : nullptr;
+      }), "EVIDENCE");
+    }
   }
   require(e.reservedUnits >= proofUnits, "UNITS");
   e.reservedUnits -= proofUnits;

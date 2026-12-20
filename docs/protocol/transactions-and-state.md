@@ -32,11 +32,12 @@ Governance execution and reward records also contribute to replay.
 
 ## Balance origin
 
-Canonical execution uses account balances and nonces. The optional
-[coin-lot preview](../economics/coin-lots.md) can add a `coin_lots`
-commitment. The normal runtime context does not install a mandatory
-coin-lot registry. Full per-lot ownership and supply reconciliation remain
-open in [roadmap 3.16, 3.18 and 6.10](../roadmap.md).
+Canonical execution uses liquid account balances and nonces. The
+`staking` domain commits each locked lot from [genesis](../spec/adr-0016-runtime-binary-profile.md#locked-genesis-allocations)
+or a subsequent staking operation. The optional
+[transfer preview](../economics/coin-lots.md) adds a separate `coin_lots`
+commitment. Mandatory lot tracking for every liquid movement remains
+open in [roadmap 3.18](../roadmap.md).
 
 ## Receipts
 

@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,8 @@ public:
   std::size_t size() const { return m_encodedById.size(); }
   bool empty() const { return m_encodedById.empty(); }
   std::vector<BurnRecord> records() const;
+  std::optional<BurnRecord> find(const crypto::Hash256 &id) const;
+  std::size_t slashCount() const { return m_slashCount; }
   // The canonical "burns" state domain.
   std::string encode() const;
 
@@ -39,6 +42,7 @@ private:
   // needs contiguous bytes for the current protocol, but only one buffer.
   utils::PersistentMap<crypto::Hash256, std::string> m_encodedById;
   std::size_t m_framedSize = 0;
+  std::size_t m_slashCount = 0;
 };
 
 } // namespace nodo::economics

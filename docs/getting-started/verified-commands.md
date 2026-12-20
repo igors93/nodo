@@ -125,8 +125,8 @@ nodo keys migrate --data-dir "$OPERATOR" --key-id owner
 
 The last command reports `ALREADY_UP_TO_DATE` for a new encrypted key. It
 checks the encryption envelope, independently of the data-directory schema.
-Give the coordinator only the validator public key, proof of possession and
-owner address. Continue with [genesis creation and inspection](../operations/networks-and-data-directory.md).
+Give the coordinator only the validator public key, proof of possession,
+owner address and exact stake in raw units. Continue with [genesis creation and inspection](../operations/networks-and-data-directory.md).
 
 ## Check a copy of an incompatible directory
 

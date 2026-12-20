@@ -8,7 +8,7 @@ penalties. Its policy settings are provisional.
 
 | Area | Runtime evidence | Open work |
 | --- | --- | --- |
-| [Coin lots](coin-lots.md) | Account balances, ledger records and optional lot preview. | Mandatory per-lot ownership and stake backing. |
+| [Coin lots](coin-lots.md) | Liquid balances, locked stake lots and optional transfer lot preview. | Mandatory per-lot ownership across all liquid movements. |
 | [Monetary policy](monetary-policy.md) | Block supply delta, full fee burns, historical splits and development emission checks. | Genesis-bound parameters, cadence, effective slashing burns and independent conservation. |
 | [Staking and rewards](staking-rewards-and-penalties.md) | Stake positions, epoch set projection, participation records, scores and penalty ledger. | Correct conflict classification, release, censorship resistance and economic analysis. |
 | [Governance](../governance/governance-overview.md) | Proposal state, vote weights and decisions. | Frozen electorate, protocol-controlled thresholds and replay-safe changes. |

@@ -224,6 +224,7 @@ V1Execution::State V1Execution::State::restore(
     }
   }
   for (const auto &entry : s.live.entries) {
+    require(s.validators.contains(entry.validatorId), "BACKING");
     const auto &v = s.validators.at(entry.validatorId);
     s.active.entries.push_back({entry.validatorId, v.owner, v.consensusKey,
                                 entry.weight, 2});
@@ -279,7 +280,9 @@ V1Execution::State::parametersAt(std::uint64_t epoch) const {
 std::uint64_t V1Execution::State::locked(const Codec::StakeStateValue &position) const {
   std::uint64_t sum = 0;
   for (const auto &id : position.lockedLots) {
-    sum = add(sum, lots.at(id).amount);
+    const auto *lot = lots.get(id);
+    require(lot && lot->owner == position.owner && lot->status == 2, "STAKE_LOT");
+    sum = add(sum, lot->amount);
   }
   return sum;
 }
@@ -288,11 +291,14 @@ void V1Execution::State::audit() const {
   const auto treasury = digest("TREASURY");
   const auto &initial = parameters.at(0);
   std::map<Digest, std::uint64_t> balances;
-  std::set<Digest> assigned, deposits, members, keys, offenders;
+  std::set<Digest> assigned, deposits, members, keys;
+  std::map<Digest, detail::StakeBurnWindow> burns;
+  const auto height = live.lastFinalizedHeight;
   std::uint64_t total = 0, slashed = 0;
   for (const auto &[id, proof] : evidence) {
+    require(proof.inclusionHeight <= height && validators.contains(proof.offender), "BACKING");
     slashed = add(slashed, proof.slash);
-    offenders.insert(proof.offender);
+    burns[proof.offender].include(proof, initial.epochLengthBlocks);
   }
   for (const auto &[id, p] : stakes) {
     require(accounts.contains(p.owner) &&
@@ -301,6 +307,7 @@ void V1Execution::State::audit() const {
             "STAKE");
     for (const auto *ids : {&p.lockedLots, &p.unbondingLots}) {
       for (const auto &key : *ids) {
+        require(lots.contains(key), "STAKE_LOT");
         const auto &lot = lots.at(key);
         require(assigned.insert(key).second && lot.owner == p.owner &&
                     lot.status == (ids == &p.lockedLots ? 2 : 3), "STAKE_LOT");
@@ -327,7 +334,7 @@ void V1Execution::State::audit() const {
                 spend.executionEpoch < p.expiryEpoch, "SPEND");
   }
   for (const auto &[id, lot] : lots) {
-    require(lot.amount && lot.status >= 1 && lot.status <= 7 &&
+    require(lot.amount && lot.createdHeight <= height && lot.status >= 1 && lot.status <= 7 &&
                 assigned.contains(id) == (lot.status == 2 || lot.status == 3) &&
                 deposits.contains(id) == (lot.status == 7), "LOT");
     if (lot.status == 5 || lot.status == 6) {
@@ -352,26 +359,47 @@ void V1Execution::State::audit() const {
   const auto setRoot = Codec::hashValidatorSet(active);
   require(schedule.setRoot == setRoot && live.setRoot == setRoot &&
               schedule.lastFinalizedHeight == live.lastFinalizedHeight &&
+              schedule.totalWeight == live.totalWeight &&
               schedule.entries.size() == active.entries.size() &&
               live.entries.size() == active.entries.size(), "SET_ROOT");
+  if (!height) {
+    require(stakes.size() == active.entries.size() && validators.size() == stakes.size() &&
+                !supply.minted && !supply.burned && !supply.slashedBurned, "BACKING");
+  }
+  std::uint64_t voting = 0;
   for (std::size_t i = 0; i < active.entries.size(); ++i) {
     const auto &entry = active.entries[i];
     const auto &id = entry.validatorId;
+    require(validators.contains(id), "BACKING");
     const auto &v = validators.at(id);
     require(members.insert(id).second && schedule.entries[i].validatorId == id &&
                 live.entries[i].validatorId == id && live.entries[i].weight == entry.weight &&
-                v.status >= 2 && v.status <= 4 && v.owner == entry.owner &&
-                v.consensusKey == entry.consensusKey && entry.weight >= initial.minValidatorStake &&
-                (v.status == 4 ? offenders.contains(id) :
-                 locked(stakes.at(v.positionId)) >= entry.weight), "BACKING");
+                stakes.contains(v.positionId), "BACKING");
+    const auto &position = stakes.at(v.positionId);
+    if (!height) {
+      require(position.unbondingLots.empty() && position.lockedLots.size() <= 128 &&
+                  !position.unlockAmount && !position.eligibleEpoch &&
+                  !v.activationEpoch && !v.rotationEpoch && !v.exitEpoch && !v.jailedUntil &&
+                  Codec::deriveValidatorId(v.consensusKey) == id, "BACKING");
+    }
+    const auto burn = burns.find(id);
+    detail::StakeBurnWindow::requireBacking(
+        *this, entry, locked(position), burn == burns.end() ? nullptr : &burn->second);
+    voting = add(voting, entry.weight);
   }
+  require(voting == live.totalWeight, "BACKING");
   for (const auto &[id, v] : validators) {
+    require(stakes.contains(v.positionId), "BACKING");
     const auto &p = stakes.at(v.positionId);
+    const auto original = Codec::deriveValidatorId(v.consensusKey);
     require(p.owner == v.owner && p.validatorId == id &&
+                (v.status != 1 || locked(p) >= initial.minValidatorStake) &&
                 ((v.status != 2 && v.status != 3) || members.contains(id)) &&
+                (original == id || !validators.contains(original)) &&
                 keys.insert(v.consensusKey).second &&
                 (v.pendingKey == Digest{}) == (v.rotationEpoch == 0) &&
-                (!v.rotationEpoch || keys.insert(v.pendingKey).second), "REGISTRY");
+                (!v.rotationEpoch || (v.status == 2 && keys.insert(v.pendingKey).second &&
+                 !validators.contains(Codec::deriveValidatorId(v.pendingKey)))), "REGISTRY");
   }
 }
 

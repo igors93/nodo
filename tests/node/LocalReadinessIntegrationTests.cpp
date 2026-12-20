@@ -87,8 +87,8 @@ config::GenesisConfig buildGenesis() {
         config::NetworkParameters::developmentLocal(),
         kTimestamp,
         {
-            config::BootstrapValidatorConfig(
-                localValidatorKey(), 1, 1, "readiness-validator"
+            config::BootstrapValidatorConfig::funded(
+                localValidatorKey(), 1, 1'000'000, "readiness-validator"
             )
         },
         {

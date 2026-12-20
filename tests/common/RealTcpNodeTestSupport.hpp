@@ -225,9 +225,9 @@ config::GenesisConfig makeGenesis(const NodeSpecs &specs,
   std::vector<config::BootstrapValidatorConfig> validators;
   validators.reserve(specs.size());
   for (const NodeSpec &spec : specs) {
-    validators.emplace_back(spec.validatorKey, 1, 1,
+    validators.push_back(config::BootstrapValidatorConfig::funded(spec.validatorKey, 1, 1'000'000,
                             seedPrefix + "-" + spec.nodeId,
-                            spec.ownerKey.address().value());
+                            spec.ownerKey.address().value()));
   }
 
   return config::GenesisConfig(

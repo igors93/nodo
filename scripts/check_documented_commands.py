@@ -430,19 +430,19 @@ class Walkthrough:
                 "[FAIL] chain_audit_completed", "[FAIL] treasury_report_consistent",
             )), report)
             require(before == files(directory), f"Unexpected changes to {directory.name}")
-        triples = {}
+        allocations = {}
         for i in range(1, 5):
             owner, signer, migrate = self.group("operator", OPERATOR=f"operator {i}")
             require("ALREADY_UP_TO_DATE" in migrate and "argon2id" in migrate, migrate)
-            triples[f"V{i}"] = ":".join((field(signer, "Public key"), field(signer, "Proof of possession"),
-                                         field(owner, "Address")))
-        create, inspect, init, reload = self.group("genesis", **triples)
+            allocations[f"V{i}"] = ":".join((field(signer, "Public key"), field(signer, "Proof of possession"),
+                                         field(owner, "Address"), "1000000"))
+        create, inspect, init, reload = self.group("genesis", **allocations)
         require(field(create, "Genesis id") == field(inspect, "Genesis id") == field(init, "Genesis id")
                 and "Bootstrap validators: 4" in inspect and "Latest height: 0" in reload,
                 "Genesis creation, inspection and initialization disagree")
         # An operator initializes in the same directory as the pre-genesis keys.
         for line in self.blocks["genesis"][2:]:
-            args = arguments(line, triples)
+            args = arguments(line, allocations)
             args[args.index("--data-dir") + 1] = "operator 1"
             self.run(args)
         for command in (["diagnostics"], ["testnet", "readiness"]):
@@ -457,10 +457,10 @@ class Walkthrough:
         source = self.work / "candidate.nodo"
         pinned = self.work / "candidate/genesis.nodo"
         require(source.read_bytes() == pinned.read_bytes(), "Pinned genesis differs")
-        self.run(arguments(self.blocks["genesis"][0], triples), "overwrite")
+        self.run(arguments(self.blocks["genesis"][0], allocations), "overwrite")
         replace_once(source, self.wire.encode(), b"nodo/0.14")
         self.run(["genesis", "inspect", "--genesis-file", source], "protocol")
-        replace_once(pinned, b"NODO_GENESIS_DOCUMENT_V2", b"NODO_GENESIS_DOCUMENT_V1")
+        replace_once(pinned, b"NODO_GENESIS_DOCUMENT_V3", b"NODO_GENESIS_DOCUMENT_V1")
         self.run(["node", "reload", "--network", "testnet-candidate", "--data-dir", "candidate"],
                  "genesis")
 

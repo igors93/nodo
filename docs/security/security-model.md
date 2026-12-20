@@ -7,7 +7,7 @@ summarizes current controls and their limits.
 
 | Boundary | What the node checks | Remaining limitation |
 | --- | --- | --- |
-| User input | Transaction authorization, chain, fee, nonce and pending debit checks. | Full coin-lot backing and resource metering remain open. |
+| User input | Transaction authorization, chain, fee, nonce, metering and pending debit checks. | The [stake ledger](../economics/coin-lots.md) does not trace every liquid movement. |
 | Network | Signed peer identity, encrypted sessions, message policy, rate limits and peer penalties. | Blocking peer I/O shares a tick with consensus. RPC access needs external restrictions. |
 | Consensus | Signed proposals, registered BLS proofs of possession, historical sets and aggregate PRECOMMIT verification. | Earlier vote admission, lock changes, nil voting and durable signing have known gaps. |
 | Storage | Schema and replay checks, a journaled finalization transaction and [durable file replacement](../architecture/storage-and-reload.md#durable-file-replacement). | Physical storage requires [power-loss qualification](../getting-started/testing.md#external-power-interruption-checks) for each filesystem, device and cache configuration. |

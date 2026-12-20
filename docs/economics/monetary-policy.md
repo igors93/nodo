@@ -44,7 +44,7 @@ historical encodings and restart.
 
 ## Fees
 
-Starting with the first block of a `nodo/0.15` history, a transaction
+Starting with the first block of a `nodo/0.16` history, a transaction
 must offer at least `fee_base + base_fee_per_unit * resource_units` raw
 units. The [meter](../spec/adr-0009-resource-fees.md) derives units from
 the executed transaction and its receipt. The committed parent supplies
@@ -79,12 +79,18 @@ See [staking and rewards](staking-rewards-and-penalties.md).
 
 ## Supply audit
 
-The target conservation equation is genesis supply plus minted coins
-less voluntary, fee and effective penalty burns. Treasury movements and
-ordinary transfers should conserve total supply. The current supply
-delta includes fee and voluntary burns and issuance. The stake-slashing
-transition does not feed an equivalent debit into supply. Account,
-stake and live-lot reconciliation therefore remains essential.
+Initial supply includes liquid allocations and the exact principal of
+each distinct genesis stake lot. Issuance increases live supply. Fee,
+voluntary and effective penalty burns decrease it. A slash consumes at
+most the available principal. The burn uses the evidence ID, offense
+key, execution height and amount actually debited from the lots.
+
+At each finalized height, [stake verification](../../src/node/StakeBacking.cpp)
+checks that liquid balances (including the treasury) plus active, pending
+activation and unbonding principal equal live supply. Every lot also
+preserves its original amount as locked plus withdrawn plus slashed.
+The independent ledger for all transfers, issuance and treasury flows
+remains part of [roadmap 3.18](../roadmap.md).
 
 ## Open work
 

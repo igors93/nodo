@@ -69,7 +69,7 @@ different encodings, signatures and state machines. Keep V1 activation disabled.
 | Voting weight affects locks before full authentication, and honest votes from different steps can satisfy the penalty predicate. | 4.13, 4.14, 6.10 |
 | The runtime and voting model must preserve one locked value across scheduled signers, restarts and epoch changes. The V1 schedule and wire identity were resolved in 1.13 and 1.16. | 1.15, 4.1, 4.8 |
 | Signing, recovery, evidence selection and empty heights can prevent safe progress across rounds and restarts. | 4.2–4.6, 4.9, 4.15 |
-| Balances, locked lots, penalties and the treasury lack one independent conservation check. | 3.16, 3.18, 6.1–6.3, 6.10, 7.7 |
+| The independent lot audit still needs to cover liquid transfers, issuance and treasury flows. | 3.18, 6.1–6.3, 6.10, 7.7 |
 | Governance can change the acceptance rule used by the running node without equivalent historical replay. | 7.2, 7.3, 7.8 |
 | Keep the verified block and transfer bounds when activating live V1 consensus and snapshot sync. | 4.8, 5.3 |
 | Recovery, pruning and light proofs lack a common durable, authenticated base. Whole-history work survives the incremental trees. | 3.1–3.9, 3.17, 3.19, 5.3, 5.6, 5.10 |
@@ -84,7 +84,7 @@ needed for closure. These checks retain only the following scope.
 | --- | --- |
 | 0.1, 0.3, 0.4, 0.9–0.11 | `LICENSE`, contributor terms, tracked files and ignore rules, `VERSION` and CMake, source comments, named network configuration and compiler checks. See 0.5 for dependency verification and 8.5 for outstanding release provenance. |
 | 0.6–0.8, 0.13, 0.14 | Logging, shared scalar utilities, dependency direction in `src/consensus`, orchestration in `src/node/consensus`, module test runners and `FourValidatorDevnetTests`. The network harness exercises TCP finality. CI breadth and sustained progress remain separate gates. |
-| 1.2–1.5 | ADRs 0001–0004, linear weights, strict quorum arithmetic, epoch projection and dual withdrawal deadlines in `ConsensusWeight`, `ValidatorSetSchedule` and `StakingRegistry`. Backing, valid vote admission, actual offense classification, inclusion and release require 3.16, 4.8–4.9, 4.13–4.14 and 6.3. |
+| 1.2–1.5 | ADRs 0001–0004, linear weights, strict quorum arithmetic, epoch projection and dual withdrawal deadlines in `ConsensusWeight`, `ValidatorSetSchedule` and `StakingRegistry`. Item 3.16 verifies collateral. Valid vote admission, actual offense classification, inclusion and release require 4.8–4.9, 4.13–4.14 and 6.3. |
 | 1.6–1.8 | ADRs 0005–0007, compact `BlockHeader`, `BftTime` and `EpochCadence` reference tests. Full header commitments, mandatory time checks and economic cadence remain in 4.8, 5.6 and 6.2. |
 | 1.9–1.12, 1.14 | The canonical wire and joint resource bounds, upgrade schedule, closed registry and participation have reference tests. Items 3.10 and 3.12 enforce capacity, fees and burns. Live V1 signing, liveness accounting and upgrade rehearsal remain in 4.8, 6.3 and 7.1. |
 | 2.2–2.5 | Typed chain hashes and parents, checked SHA-256, ordered Merkle paths and cached SMT updates are present in `Hash256`, `hash.c`, `MerkleTree`, `AccountStateView` and `ValidatorRegistry`. Whole-state cost and proof composition remain open in 3.19 and 5.10. |
@@ -264,9 +264,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   and first errors. [CI checks](spec/vectors-v1.md#state-transition-vectors)
   include an uninterrupted 7,201-height replay and comparison with the C++
   codec. The verification profile in 2.1 supplies historical context.
-  Production backing and ledger integration (3.16, 3.18)
-  and governance enforcement (7.2) remain open. The development runtime
-  continues to use its existing rules.
+  Stake lots are enforced in 3.16. Integration of the complete monetary
+  ledger (3.18) and governance enforcement (7.2) remain open.
 
 - [x] **1.2 · Critical · The validator weight model is Sybil-amplifiable.**
   `nodo/0.1` used `floor(sqrt(stake))`, so splitting stake across `k` validators
@@ -277,9 +276,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   requires linear weight backed one-to-one by locked stake. The development
   runtime now uses linear weight, the existing 0.01 NODO minimum, checked
   aggregate weight and version separation. Regression tests cover split stake,
-  historical snapshots, minimum stake and overflow. The remaining stake-lot
-  backing (3.16), genesis migration, epoch timing and active-set resource
-  design remain open; this checkbox does not mark them complete.
+  historical snapshots, minimum stake and overflow. Item 3.16 binds these
+  weights to locked principal. Genesis migration, epoch timing and
+  active-set resource design remain open.
 
 - [x] **1.3 · Critical · The fault model and quorum are unspecified.**
   The development runtime used `ceil(2W/3)`, which allowed exactly two thirds
@@ -305,12 +304,12 @@ phase gate. Each unresolved contradiction below blocks that gate.
   freezes consensus sets for the genesis-defined epoch length (43200
   heights in the development schedule). The final block
   deterministically projects the next set with two-boundary activation delay
-  and at most 3333 basis points of changed voting weight; excess changes are
-  staged. Proposal and QC paths use the historical set. History stores full
+  and at most 3333 basis points of voluntary changes in voting weight.
+  Excess changes are staged. Mandatory penalty removals take precedence. Proposal and QC paths use the historical set. History stores full
   registries only when the selected set changes. Boundary, staged-churn and
-  Sybil-split tests cover the policy. The one-to-one locked-stake backing and
-  genesis stake backing (3.16), light-client transition proofs and
-  dynamic-set formal verification remain separate production gates.
+  Sybil-split tests cover the policy. Item 3.16 verifies the collateral of
+  the selected set. Light-client transition proofs and dynamic-set formal
+  verification remain separate production gates.
 
 - [x] **1.5 · Critical · Unbonding is shorter than any evidence window.**
   [ADR 0004](spec/adr-0004-accountability-windows.md) fixes the development
@@ -320,9 +319,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   key rotations preserve liability against the successor account. Canonical
   and gossip admission reject expired evidence. New nodes require an
   out-of-band checkpoint no older than 14 days under the v1 design decision.
-  BFT time (1.7), guaranteed evidence inclusion (4.9), genesis backing
-  (3.16), and automated checkpoint enforcement (Phase 5) remain production
-  gates.
+  BFT time (1.7), guaranteed evidence inclusion (4.9) and automated
+  checkpoint enforcement (Phase 5) remain production gates.
 
 - [x] **1.6 · High · The block header is not a header.**
   [ADR 0005](spec/adr-0005-compact-block-header.md) fixes the v1 header layout,
@@ -1074,9 +1072,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   A signed transfer spends the maximum balance including its fee. Replay
   and audited restart reproduce the balances and supply after the burn.
   All 414 enabled Windows tests passed. The V1 verifier completed 226
-  invocations through height 2,881. Genesis collateral, independent
-  reconciliation of all lots and effective slashing burns remain in
-  3.16, 3.18 and 6.10.
+  invocations through height 2,881. Item 3.16 adds genesis collateral and
+  effective slashing burns. The independent audit across all monetary
+  flows remains in 3.18 and 6.10.
 
 - [x] **3.12 · High · Implement deterministic resource metering and full fee burns.**
   [Block capacity](protocol/block-capacity.md) applies the 1.10 schedule
@@ -1169,9 +1167,40 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Eight POSIX cases were disabled on Windows. Live successor execution,
   authorization of a new consensus root and signing remain gated by 7.1.
 
-- [ ] **3.16 · Critical · Bootstrap voting stake is synthesized rather than proven by locked coin lots.**
-  `GenesisBuilder::build` floors each `bootstrapWeight` to `MIN_VALIDATOR_STAKE_RAW_UNITS` before registering its voting weight. The resulting registry entry is not a proof that distinct genesis coin lots of that amount were locked to that validator. Linear weights alone cannot establish a stake-based Byzantine bound without that backing.
-  *Fix:* encode exact bootstrap stake amounts and unique stake-lot commitments in genesis; reject missing, duplicated, underfunded or mismatched allocations; derive each initial validator's weight only from the locked lots. Apply the same one-to-one invariant to later registrations, stake changes, state replay and snapshots, with adversarial conservation tests.
+- [x] **3.16 · Critical · Bind voting power to unique locked stake lots.**
+  The [genesis builder](../src/config/NetworkParameters.cpp) validates the
+  exact amount, owner, validator and deterministic lot ID before assigning
+  weight. The locked issuance enters initial supply once, separately from
+  liquid balances. The [development profile](spec/adr-0016-runtime-binary-profile.md#locked-genesis-allocations)
+  uses `nodo/0.16`, genesis document V3 and staking kind 323. A legacy
+  weight cannot establish ownership. The pinned 0.13 replay reader
+  reproduces the old bytes solely for historical verification.
+
+  [Stake lots](../src/node/StakingRegistryLots.cpp) use unique funding
+  transaction IDs after genesis. Restoration replays each movement,
+  including partial debits, withdrawal holds, activations and key changes.
+  [Verification](../src/node/StakeBacking.cpp) checks conservation per lot
+  and reconciles liquid balances plus locked stake with live supply.
+  Slashing burns the principal actually consumed by each proof. A frozen
+  set uses collateral reserved at the start of its epoch. Mandatory
+  removals apply at the next boundary even when voluntary churn is full.
+  Voting and withdrawal checks follow one validator's key history.
+  Validators with the same owner cannot borrow each other's principal.
+
+  The [backing tests](../tests/node/StakeBackingTests.cpp) exercise signed
+  registrations and deposits, cross-validator substitution, authenticated
+  replay and rehashed snapshots. The [lot tests](../tests/node/StakingRegistryLotsTests.cpp)
+  cover duplicate IDs, maturity, spending, rotation and saturated penalties.
+  The [governance tests](../tests/node/GovernanceStakeBackingTests.cpp)
+  check duplicate votes across rotations. The [checkpoint tests](../tests/node/history/AuthenticatedHeightTests.cpp)
+  cover restart and reject retroactive collateral. The [slashing pipeline](../tests/consensus/CanonicalSlashingPipelineTests.cpp)
+  rejects omitted and mistimed penalty burns. The independent ledger for
+  all liquid lots remains open in 3.18.
+
+  All 425 enabled Windows Debug tests passed. Eight POSIX cases were
+  disabled. The V1 verifier completed 238 invocations through height
+  2,881. C++ and Python agreed on 17,376 inputs. The documented command
+  checks passed for 234 CLI calls and eight daemon sessions with live RPC.
 
 - [ ] **3.17 · Critical · Bounded normal-node storage is not operational.**
   [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md) provides finalized checkpoints, full protocol snapshots, archive commitments and a crash-safe pruning planner. Local installation and restart from a pinned checkpoint are covered by 3.4. Validator scores still depend on earlier settlement blocks and an incomplete epoch can lack participation evidence. The pruning engine therefore continues to refuse block-body deletion.
@@ -1242,8 +1271,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   frozen set used by voting and proposal validation. Epoch-boundary tests
   exercise old and new sets separately.
 
-- [ ] **4.8 · Critical · Complete the Phase 1 consensus decisions:** consume
-  one-to-one stake backing (3.16), prove the epoch transition and bounded
+- [ ] **4.8 · Critical · Complete the Phase 1 consensus decisions.** Use
+  the stake checks in 3.16 to prove the epoch transition and bounded
   churn rules of 1.4 against the dynamic-set fault model, implement the v1
   evidence-driven jail exception, BFT time (1.7), genesis-bound epoch and
   block cadence (1.8), the priority/fallback/rebase proposer rule (1.13),
@@ -1423,9 +1452,12 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Phase 6. V1 has no such transactions or payouts. Governed activation on a
   separate rehearsal chain requires 7.1. Repeat integration under 9B.4.
 
-- [ ] **6.10 · Critical · The supply audit omits effective slashing burns.**
-  `src/node/CanonicalSlashingTransition.cpp:141–164,405–447` caps cumulative slashing at bonded stake. `src/node/ProtocolTransactionDomainExecutor.cpp:399–431` applies the penalty to staking and validators without a corresponding supply debit. `src/node/RuntimeMonetaryValidation.cpp:157–178,214–231` counts fee and voluntary burns. Agreement with that calculation in `src/node/RuntimeBlockPipeline.cpp:438–443` cannot establish the V1 §3 live-lot invariant.
-  Record the effective amount consumed per offense, distinguish it from the requested penalty, and reconcile burns, supply delta, locked lots, receipts and independent audit at every height. Test saturated penalties, repeated evidence, partial lots, rotation, reload and peer import. Depends on 3.16, 3.18, 4.14 and 6.3. Blocks the Phase 6 supply gate.
+- [ ] **6.10 · Critical · Independently audit effective slashing burns.**
+  Item 3.16 caps each debit at the remaining principal, records the actual
+  burn by evidence ID, and reconciles its height, validator and amount
+  with the stake ledger and supply. Extend the independent monetary audit
+  to every receipt and lot at each height under the complete ledger.
+  Test saturated penalties, repeated evidence, partial lots, rotation, reload and peer import. Depends on 3.16, 3.18, 4.14 and 6.3. Blocks the Phase 6 supply gate.
 
 **Exit gate:**
 - Economics specification v1 is published with the rationale for every parameter.

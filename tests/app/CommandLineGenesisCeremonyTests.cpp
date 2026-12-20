@@ -115,7 +115,7 @@ genesisCreateArgs(const std::vector<OperatorKeys> &operators,
   for (const OperatorKeys &keys : operators) {
     args.push_back("--genesis-validator");
     args.push_back(keys.validatorPublicKey + ":" +
-                   keys.proofOfPossession + ":" + keys.ownerAddress);
+                   keys.proofOfPossession + ":" + keys.ownerAddress + ":1000000");
   }
   args.push_back("--genesis-account");
   args.push_back(operators.front().ownerAddress + ":1000000000");

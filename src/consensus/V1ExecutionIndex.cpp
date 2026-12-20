@@ -62,6 +62,44 @@ bool liveLot(const Codec::CoinLotStateValue &v) {
 }
 } // namespace
 
+void StakeBurnWindow::include(const Codec::EvidenceStateValue &proof,
+                              std::uint64_t epochLength) {
+  E::require(proof.inclusionHeight && epochLength, "BACKING");
+  const auto included = (proof.inclusionHeight - 1) / epochLength;
+  // Snapshot evidence is ordered by evidence ID, not by inclusion height.
+  if (included > epoch) {
+    epoch = included;
+    burned = 0;
+  }
+  if (included == epoch) burned = E::add(burned, proof.slash);
+}
+
+void StakeBurnWindow::requireBacking(const E::State &state, const Codec::ValidatorEntry &member,
+                                     std::uint64_t locked, const StakeBurnWindow *last) {
+  const auto &params = state.parameters.at(0);
+  const auto &v = state.validators.at(member.validatorId);
+  const auto height = state.live.lastFinalizedHeight;
+  E::require(params.epochLengthBlocks && state.live.epoch == height / params.epochLengthBlocks &&
+             member.status == 2 && member.weight >= params.minValidatorStake &&
+             v.owner == member.owner && v.consensusKey == member.consensusKey,
+             "BACKING");
+  if (!height) {
+    E::require(v.status == 2 && locked == member.weight, "BACKING");
+    return;
+  }
+  // At an epoch boundary the next set is already installed, so evidence
+  // included in the boundary block cannot back any weight in that set.
+  const bool penalized = last && last->epoch == state.live.epoch;
+  if (v.status == 4) {
+    E::require(penalized && last->burned && v.jailedUntil > 0 &&
+               (locked >= member.weight || member.weight - locked <= last->burned),
+               "BACKING");
+  } else {
+    E::require(!penalized && (v.status == 2 || v.status == 3) &&
+               locked >= member.weight, "BACKING");
+  }
+}
+
 struct MaturityIndex::Node {
   Key key;
   std::uint64_t minimum;
@@ -176,6 +214,14 @@ void V1ExecutionIndex::update(const E::Tables &before, const E::State &after) {
                (!p.unlockAmount == !p.unlockEpoch), "STAKE");
     for (const auto *ids : {&p.lockedLots, &p.unbondingLots}) {
       for (const auto &lot : *ids) {
+        // A full release changes the list, never the position. Every new
+        // deposit, top-up or split creates a fresh lot, even for one owner.
+        if (before.lots.contains(lot)) {
+          E::require(prior &&
+                     (std::binary_search(prior->lockedLots.begin(), prior->lockedLots.end(), lot) ||
+                      std::binary_search(prior->unbondingLots.begin(), prior->unbondingLots.end(), lot)),
+                     "STAKE_LOT");
+        }
         E::require(assigned.emplace(lot, id), "STAKE_LOT");
         linked.insert(lot);
       }
@@ -267,8 +313,12 @@ void V1ExecutionIndex::update(const E::Tables &before, const E::State &after) {
   });
   changes(before.evidence, after.evidence, [&](const auto &, const auto *prior, const auto &p) {
     E::require(!prior, "DUPLICATE");
+    E::require(after.validators.contains(p.offender), "BACKING");
     slashed = E::add(slashed, p.slash);
-    offenders.emplace(p.offender, true);
+    StakeBurnWindow latest;
+    if (const auto *record = burns.get(p.offender)) latest = *record;
+    latest.include(p, initial.epochLengthBlocks);
+    burns.insert_or_assign(p.offender, latest);
   });
   changes(before.upgrades, after.upgrades, [&](std::uint64_t height, const auto *prior,
                                                const auto &upgrade) {
@@ -293,18 +343,16 @@ void V1ExecutionIndex::checkMembership(const E::State &state) const {
   const auto setRoot = Codec::hashValidatorSet(state.active);
   E::require(schedule.setRoot == setRoot && liveWindow.setRoot == setRoot &&
              schedule.lastFinalizedHeight == liveWindow.lastFinalizedHeight &&
+             schedule.totalWeight == liveWindow.totalWeight &&
              schedule.entries.size() == set.size() && liveWindow.entries.size() == set.size(),
              "SET_ROOT");
-  const auto minimum = state.parameters.at(0).minValidatorStake;
   for (std::size_t i = 0; i < set.size(); ++i) {
     const auto &entry = set[i];
     const auto &id = entry.validatorId;
     const auto &v = state.validators.at(id);
     E::require(schedule.entries[i].validatorId == id && liveWindow.entries[i].validatorId == id &&
-               liveWindow.entries[i].weight == entry.weight && v.status >= 2 && v.status <= 4 &&
-               v.owner == entry.owner && v.consensusKey == entry.consensusKey &&
-               entry.weight >= minimum && (v.status == 4 ? offenders.contains(id) :
-               locked.at(v.positionId) >= entry.weight), "BACKING");
+               liveWindow.entries[i].weight == entry.weight, "BACKING");
+    StakeBurnWindow::requireBacking(state, entry, locked.at(v.positionId), burns.get(id));
   }
   // Each pending or selected validator has its own minimum stake. The
   // genesis supply bound therefore also limits this set in the presence

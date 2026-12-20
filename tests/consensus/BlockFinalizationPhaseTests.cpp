@@ -37,9 +37,9 @@ config::GenesisConfig minimalGenesis() {
     return config::GenesisConfig(
         config::NetworkParameters::developmentLocal(),
         kTs,
-        { config::BootstrapValidatorConfig(
+        { config::BootstrapValidatorConfig::funded(
             crypto::KeyPair::createDeterministicBls12381KeyPair("fin-val"),
-            1, 1, "fin-val-meta"
+            1, 1'000'000, "fin-val-meta"
           ) },
         { test::fundedConsensusTestAccount(userKey()) },
         "block-finalization-phase-test"

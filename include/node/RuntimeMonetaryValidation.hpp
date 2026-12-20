@@ -2,6 +2,7 @@
 #define NODO_NODE_RUNTIME_MONETARY_VALIDATION_HPP
 
 #include "config/NetworkParameters.hpp"
+#include "economics/BurnHistory.hpp"
 #include "core/Block.hpp"
 #include "economics/MonetaryValidationGate.hpp"
 #include "economics/SupplyDelta.hpp"
@@ -94,6 +95,7 @@ public:
      *   candidateBlock  - the block being validated (blockIndex, blockHash, epoch).
      *   feeBurnAmount   - all offered fees for metered blocks.
      *   supplyBefore    - finalized supply at the authenticated parent.
+     *   executedBurns   - post-execution debits, required for slashing evidence.
      *
      * Epoch settlement belongs to the completed epoch.
      */
@@ -101,7 +103,8 @@ public:
         const config::GenesisConfig& genesisConfig,
         const core::Block& candidateBlock,
         utils::Amount feeBurnAmount,
-        utils::Amount supplyBefore
+        utils::Amount supplyBefore,
+        const economics::BurnHistory* executedBurns = nullptr
     );
 
     /*

@@ -15,12 +15,12 @@
 #include "node/GovernanceLifecycleRecordBuilder.hpp"
 #include "node/ProtocolDomainCodec.hpp"
 #include "node/ProtocolStateTransition.hpp"
+#include "node/StakeBacking.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "node/ValidatorSetSchedule.hpp"
 #include "node/ValidatorStakeWeightUpdater.hpp"
 
 #include <algorithm>
-#include <limits>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -76,11 +76,18 @@ public:
     if (!BlockTransportCapacity::fitsCandidate(block, previous.size())) {
       throw std::invalid_argument("candidate exceeds the proposal or singleton sync budget.");
     }
-    if (!ValidatorSetSchedule::isBoundary(block.index())) return previous.size();
+    if (!ValidatorSetSchedule::isBoundary(block.index())) {
+      if (m_state.staking.isBacked())
+        StakeBacking::verifySelection(m_state, previous, block.index() + 1);
+      return previous.size();
+    }
     // Use the very same churn projection as recordNext. A pending key or an
     // absent voter cannot change the number charged to the current set.
     const auto next = ValidatorSetSchedule::project(
-        previous, m_state.validators, block.index() / NODO_VALIDATOR_EPOCH_BLOCKS + 1);
+        previous, m_state.validators, block.index() / NODO_VALIDATOR_EPOCH_BLOCKS + 1,
+        &m_state.staking);
+    if (m_state.staking.isBacked())
+      StakeBacking::verifySelection(m_state, next, block.index() + 1);
     return std::max(previous.size(), next.size());
   }
 
@@ -129,6 +136,7 @@ public:
       }
       m_state.staking.requestUnlock(tx.fromAddress(), tx.toAddress(),
                                     tx.amount(), height, now, tx.id());
+      if (m_state.staking.isBacked()) updateValidatorStake(tx.toAddress(), now);
     });
   }
 
@@ -141,7 +149,10 @@ public:
       // be proven by admissible evidence. This also covers an old key whose
       // stake has moved to a replacement key owned by the same operator.
       const auto *entry = m_state.validators.entryForAddress(tx.toAddress());
-      if (entry != nullptr) {
+      if (m_state.staking.isBacked()) {
+        StakeBacking::requireWithdrawalCoverage(m_state.staking, m_validatorSetHistory,
+                                               tx.toAddress(), tx.amount(), height);
+      } else if (entry != nullptr) {
         const std::string &operatorOwner = entry->ownerAddress();
         const std::uint64_t first =
             height > AccountabilityWindow::kEvidenceMaxAgeBlocks
@@ -220,7 +231,7 @@ public:
             "Validator target does not match payload public key.");
       }
       m_state.staking.deposit(tx.fromAddress(), validatorAddress, tx.amount(),
-                              height, false, tx.id());
+                              height, false, tx.id(), m_state.staking.isBacked());
       const core::ValidatorRegistrationRecord record(
           validatorAddress, payload.validatorPublicKey(),
           ValidatorSetSchedule::activationEpoch(height),
@@ -230,6 +241,8 @@ public:
           tx.fromAddress());
       if (!registered.accepted())
         throw std::invalid_argument(registered.reason());
+      // The registration allocation is pending until its activation epoch.
+      if (m_state.staking.isBacked()) updateValidatorStake(validatorAddress, now);
     });
   }
 
@@ -249,6 +262,7 @@ public:
         throw std::invalid_argument(result.reason());
       m_state.staking.requestValidatorExit(tx.fromAddress(), tx.toAddress(),
                                            height, now, tx.id());
+      if (m_state.staking.isBacked()) updateValidatorStake(tx.toAddress(), now);
     });
   }
 
@@ -328,10 +342,15 @@ public:
                           const core::AccountStateView &accounts,
                           std::uint64_t height, std::int64_t now) override {
     return atomically(accounts, [&] {
+      // Rotations and exits earlier in this block must not lower the quorum
+      // denominator committed when the proposal is created.
+      const auto total = m_state.staking.isBacked()
+                             ? m_validatorSetHistory.setAt(height).totalConsensusWeight()
+                             : m_state.validators.totalConsensusWeight();
       std::string reason;
       if (!m_state.governance.submitProposal(
               tx.id(), tx.fromAddress(), tx.data(), height, now,
-              totalEligibleVotingWeight(), reason)) {
+              total, reason)) {
         throw std::invalid_argument(reason);
       }
     });
@@ -359,7 +378,28 @@ public:
         throw std::invalid_argument(
             "Governance voter is not an authorized active validator.");
       }
-      const std::uint64_t weight = votingWeight(vote.validatorAddress());
+      auto weight = voter->consensusWeight();
+      if (m_state.staking.isBacked()) {
+        const auto *lot = m_state.staking.registrationLot(vote.validatorAddress());
+        if (!lot || lot->ownerAddress != tx.fromAddress()) {
+          throw std::invalid_argument(
+              "Governance voter has no matching registration stake.");
+        }
+        const auto frozen = m_validatorSetHistory.setAt(height);
+        const auto *selected = frozen.entryForAddress(vote.validatorAddress());
+        if (!selected || !selected->eligibleForConsensus() ||
+            selected->ownerAddress() != tx.fromAddress()) {
+          throw std::invalid_argument(
+              "Governance voter is not in the voting set at this height.");
+        }
+        // Neither an increase awaiting selection nor stake already unlocking
+        // may contribute to the ballot.
+        weight = std::min(weight, selected->consensusWeight());
+        if (StakeBacking::hasVoted(m_state.staking, m_state.governance,
+                                   vote.proposalId(), vote.validatorAddress())) {
+          throw std::invalid_argument("Validator has already voted on this proposal.");
+        }
+      }
       std::string reason;
       if (!m_state.governance.castVote(vote.proposalId(), vote.validatorAddress(),
                                        vote.choice(), weight, height, now,
@@ -466,17 +506,25 @@ public:
               [](const auto &record) {
                 return record.type() != core::LedgerRecordType::SLASHING_EVIDENCE;
               });
-          CanonicalSlashingTransition::applyEvidenceRecords(
+          const auto burns = CanonicalSlashingTransition::applyEvidenceRecords(
               {protocolRecords.begin(), end}, blockHeight, blockTimestamp,
               m_validatorSetHistory, m_networkParameters, m_genesisId,
               cryptoContext.policy(), cryptoContext.signatureProvider(),
               m_state.penaltyLedger, m_state.validators, m_state.staking);
-          synchronizePenaltyState(blockHeight);
+          for (const auto &burn : burns) {
+            m_state.supply = m_state.supply - burn.amount();
+            m_state.burns.add(burn);
+          }
+          // Legacy replay mirrored cumulative requested penalties. A funded
+          // ledger applies each actual debit exactly once in evidence order.
+          if (!m_state.staking.isBacked()) synchronizePenaltyState(blockHeight);
           m_state.staking.activatePending(blockHeight + 1);
           ValidatorStakeWeightUpdater::synchronizeAtEpochBoundary(
               blockHeight, blockTimestamp, m_state.staking, m_state.validators);
           ProtocolStateTransition::applyValidatorEpochTransition(
               m_state.validators, blockHeight, blockTimestamp);
+          if (m_state.staking.isBacked())
+            StakeBacking::verify(settledAccounts, m_state, blockHeight);
         },
         settledAccounts);
   }
@@ -553,23 +601,6 @@ private:
         validatorAddress, m_state.staking.activeStakeFor(validatorAddress).rawUnits(), now);
     if (!result.success())
       throw std::invalid_argument(result.reason());
-  }
-
-  std::uint64_t votingWeight(const std::string &validatorAddress) const {
-    return m_state.validators.consensusWeightFor(validatorAddress);
-  }
-
-  std::uint64_t totalEligibleVotingWeight() const {
-    std::uint64_t total = 0;
-    for (const auto &address :
-         m_state.validators.eligibleValidatorAddresses()) {
-      const std::uint64_t candidate = votingWeight(address);
-      if (std::numeric_limits<std::uint64_t>::max() - total < candidate) {
-        throw std::overflow_error("Governance voting weight overflow.");
-      }
-      total += candidate;
-    }
-    return total;
   }
 
   economics::TreasuryPolicy treasuryPolicy() const {

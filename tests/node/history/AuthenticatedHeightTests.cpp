@@ -2,6 +2,8 @@
 
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/Signer.hpp"
+#include "core/StateRootCalculator.hpp"
+#include "node/StakeBacking.hpp"
 #include "node/AuthenticatedReplayBase.hpp"
 #include "node/CertifiedBlockAlarm.hpp"
 #include "node/ChainAuditor.hpp"
@@ -303,22 +305,53 @@ void testEpoch(const HistoryChainFixture &source) {
   auto validators = state.validatorSetHistory.setAt(8);
   const auto address = validators.activeValidatorAddresses().front();
   const auto stake = validators.entryForAddress(address)->stakeAmount();
-  // Economic state already contains the lower stake. The old frozen set
-  // remains authoritative through the last certified block of this epoch.
-  require(validators.updateStake(address, stake + 100, HistoryChainFixture::timestampFor(height)).success(),
-          "failed to construct a distinct frozen consensus set");
+  auto inflated = validators;
+  require(inflated.updateStake(address, stake + 100, HistoryChainFixture::timestampFor(height)).success(),
+          "failed to construct an unfunded validator set");
+  mustReject([&] { StakeBacking::verifySelection(state.execution, inflated, height + 1); },
+             "checkpoint allowed unfunded voting weight");
+
+  // Lock an actual 100-unit delegation two epochs before it can vote.
+  // The old set stays frozen until the final block activates that lot.
+  const auto owner = genesis.genesisAccounts().front().address();
+  const auto liquid = state.accounts.accountOrDefault(owner);
+  const utils::Amount extra(100);
+  require(state.accounts.putAccount({owner, liquid.balance() - extra, liquid.nonce()}),
+          "failed to fund the pending stake");
+  constexpr auto depositHeight = boundary - 2 * NODO_VALIDATOR_EPOCH_BLOCKS + 1;
+  state.execution.staking.deposit(owner, address, extra, depositHeight, false,
+                                  crypto::sha256("checkpoint-delegation"));
+  mustReject([&] { StakeBacking::verify(state.accounts, state.execution, boundary, &genesis); },
+             "overdue stake activation was accepted");
+  auto delayed = state.execution;
+  require(delayed.staking.activatePending(boundary + 1), "expected delegation activation");
+  require(delayed.validators.updateStake(address, stake + 100,
+                                        HistoryChainFixture::timestampFor(boundary)).success(),
+          "expected an updated economic validator registry");
+  StakeBacking::verify(state.accounts, delayed, boundary, &genesis);
+  const auto forgedHistory = core::ValidatorSetHistory::restore(
+      boundary - 1, boundary + 1, {{boundary - 1, inflated}});
+  require(forgedHistory.has_value(), "expected a structurally complete voting window");
+  mustReject([&] { StakeBacking::verifyWindow(delayed, *forgedHistory, genesis); },
+             "a future activation backed a past checkpoint vote");
+  state.stateRoot = core::StateRootCalculator::calculateProtocolStateRoot(
+      state.accounts, protocolExecutionDomains(state.execution));
+  require(state.stateRoot.has_value(), "invalid funded checkpoint root");
   const auto first = FullProtocolStateSnapshot::consensusWindowStart(height);
   require(first > 1, "epoch fixture still contains genesis");
   state.validatorSetHistory = core::ValidatorSetHistory::restore(
       first, height + 1, {{first, validators}}).value();
   auto fields = original.fields();
   fields.height = height;
+  fields.accountsRoot = state.accounts.stateRoot();
+  fields.stateRoot = *state.stateRoot;
   fields.validatorSetRoot = validators.validatorSetRoot();
   fields.nextValidatorSetRoot = validators.validatorSetRoot();
   fields.epoch = ValidatorLifecycle::epochIndexForBlock(height);
   fields.blockTimestamp = HistoryChainFixture::timestampFor(height);
   auto committed = source.artifact(8).block().header();
   committed.height = height;
+  committed.stateRoot = state.stateRoot;
   committed.timestamp = fields.blockTimestamp;
   fields.blockHash = committed.blockId();
   fields.blockHeader = committed;
@@ -366,6 +399,7 @@ void testEpoch(const HistoryChainFixture &source) {
   const auto &sets = fast.runtime().validatorSetHistory();
   require(!sets.hasSet(first - 1) && sets.hasSet(first) &&
               sets.setAt(boundary).validatorSetRoot() == validators.validatorSetRoot() &&
+              sets.setAt(boundary + 1).consensusWeightFor(address) == stake + 100 &&
               sets.setAt(boundary + 1).validatorSetRoot() != validators.validatorSetRoot() &&
               sets.setAt(boundary + 1).encode() ==
                   ValidatorSetSchedule::project(sets.setAt(boundary),

@@ -227,7 +227,8 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
   const RuntimeMonetaryValidationResult monetaryValidationResult =
       RuntimeMonetaryValidation::validateCandidate(
           runtime.config().genesisConfig(), block,
-          preMintFeeBalance.burnAmount(), runtime.supplyState().latestSupply());
+          preMintFeeBalance.burnAmount(), runtime.supplyState().latestSupply(),
+          &executionTracker->burns);
 
   if (!monetaryValidationResult.isAccepted()) {
     return RuntimeBlockPipelineResult::rejected(
@@ -531,7 +532,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
     const std::uint64_t nextHeight = runtime.blockchain().nextHeight();
     if (!ValidatorSetSchedule::recordNext(
             block.index(), runtime.validatorRegistry(),
-            runtime.mutableValidatorSetHistory())) {
+            runtime.mutableValidatorSetHistory(), &runtime.stakingRegistry())) {
       throw std::logic_error(
           "Validator set history conflicts at the next consensus height.");
     }

@@ -30,6 +30,13 @@ void BurnHistory::add(const BurnRecord &burn) {
     throw std::invalid_argument("Burn is already recorded.");
   }
   m_framedSize = oldSize + record.size();
+  if (burn.burnType() == BurnType::SLASH_BURN) ++m_slashCount;
+}
+
+std::optional<BurnRecord> BurnHistory::find(const crypto::Hash256 &id) const {
+  const auto *frame = m_encodedById.get(id);
+  if (!frame) return std::nullopt;
+  return BurnRecord::decode(std::string_view(*frame).substr(sizeof(std::uint32_t)));
 }
 
 std::vector<BurnRecord> BurnHistory::records() const {

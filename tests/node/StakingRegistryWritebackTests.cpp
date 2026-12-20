@@ -70,9 +70,9 @@ GenesisConfig genesisConfig() {
         NetworkParameters::developmentLocal(),
         kTimestamp,
         {
-            BootstrapValidatorConfig(
+            BootstrapValidatorConfig::funded(
                 validatorKeyPair(),
-                1, 1,
+                1, 1'000'000,
                 "staking-writeback-validator"
             )
         },

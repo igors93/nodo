@@ -144,10 +144,10 @@ KeyPair localUserKeyPair() {
 BootstrapValidatorConfig validator(
     const std::string& metadata
 ) {
-    return BootstrapValidatorConfig(
+    return BootstrapValidatorConfig::funded(
         localValidatorKeyPair(),
         1,
-        1,
+        1'000'000,
         metadata
     );
 }

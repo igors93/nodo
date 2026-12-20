@@ -15,6 +15,7 @@
 #include "crypto/Signer.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
+#include "node/ValidatorSetSchedule.hpp"
 #include "p2p/PeerMessage.hpp"
 
 #include <asio.hpp>
@@ -211,6 +212,83 @@ void testServesRestAndJsonRpc() {
   }
 }
 
+void testFrozenVotesAfterRotation() {
+  using namespace nodo;
+  constexpr std::int64_t start = 1900000000;
+  constexpr std::uint64_t stake = 1'000'000;
+  const auto oldKey = crypto::KeyPair::createDeterministicBls12381KeyPair("rpc-old-validator");
+  const auto newKey = crypto::KeyPair::createDeterministicBls12381KeyPair("rpc-new-validator");
+  const auto owner = crypto::KeyPair::createDeterministicEd25519KeyPair("rpc-validator-owner");
+  const auto oldAddress = oldKey.address().value();
+  const auto newAddress = newKey.address().value();
+  const auto network = config::NetworkParameters::developmentLocal();
+  const config::GenesisConfig genesis(
+      network, start, {config::BootstrapValidatorConfig::funded(
+                          oldKey, 1, stake, "validator", owner.address().value())},
+      {config::GenesisAccountConfig(owner.address().value(), utils::Amount{1'000'000}, 0)},
+      "rpc-rotation");
+  const auto started = node::NodeRuntimeFactory::startFromGenesis(node::NodeRuntimeConfig(
+      genesis, p2p::PeerInfo("rpc-rotation", "127.0.0.1:29990", config::kProtocolVersion, 0, start), 16));
+  requireCondition(started.started(), started.reason());
+  auto runtime = started.runtime();
+  std::mutex runtimeMutex;
+  NodeRpcServer server(runtime, runtimeMutex, nullptr, 0);
+  server.start();
+  const auto query = [&](const std::string &request) {
+    const auto response = roundTrip(server.port(), request).response;
+    requireCondition(statusOf(response) == 200, "Voting set request failed.");
+    return nlohmann::json::parse(bodyOf(response));
+  };
+  const auto initial = query(get("/validators"));
+  requireCondition(initial.at("height") == 0 && initial.at("votingSet").at("height") == 1 &&
+                       initial.at("validatorSetRoot") == initial.at("votingSet").at("validatorSetRoot"),
+                   "Genesis must expose the voting set for height one.");
+  const crypto::Ed25519SignatureProvider ed;
+  const crypto::Bls12381SignatureProvider bls;
+  const auto rotation = core::TransactionBuilder::buildSignedValidatorKeyRotation(
+      core::TransactionBuildRequest(oldAddress, utils::Amount{}, utils::Amount{10'000}, 1, start + 1),
+      newKey.publicKey(), core::ValidatorMetadataId{"new-key"},
+      node::ValidatorSetSchedule::activationEpoch(1), core::RotationReasonId{"routine-rotation"},
+      crypto::Bls12381SignatureProvider::createProofOfPossession(
+          newKey.publicKey(), newKey.privateKeyForSigningOnly()),
+      crypto::Signer(owner, ed), network.chainId());
+  {
+    std::lock_guard lock(runtimeMutex);
+    const auto admitted = runtime.mutableMempool().admitTransaction(
+        rotation, crypto::CryptoPolicy::developmentPolicy(),
+        crypto::SecurityContext::USER_TRANSACTION, rotation.timestamp());
+    requireCondition(admitted.accepted(), admitted.reason());
+    const auto result = node::RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
+        runtime, node::RuntimeBlockPipelineConfig(1, 1, 1, start + 2), crypto::Signer(oldKey, bls));
+    requireCondition(result.finalized(), result.reason());
+    requireCondition(server.publishCommittedView(), "Failed to publish the rotated registry.");
+  }
+  const auto validators = query(get("/validators"));
+  const auto &votes = validators.at("votingSet");
+  requireCondition(validators == query(post("/rpc",
+                       R"({"jsonrpc":"2.0","method":"nodo_getValidators","id":1})")).at("result") &&
+                       validators.at("height") == 1 &&
+                       validators.at("blockHash") == runtime.blockchain().tipHash().toHex() &&
+                       validators.at("validators").at(0) == newAddress &&
+                       validators.at("validatorSetRoot") == runtime.validatorRegistry().validatorSetRoot().toHex() &&
+                       votes.at("height") == 2 &&
+                       votes.at("validatorSetRoot") == initial.at("validatorSetRoot") &&
+                       votes.at("totalConsensusWeight") == stake && votes.at("members").size() == 1 &&
+                       votes.at("members").at(0).at("address") == oldAddress &&
+                       votes.at("members").at(0).at("consensusWeight") == stake,
+                   "The successor owns the stake while the old key still holds the frozen vote.");
+  const auto oldStatus = query(get("/stake/status/" + oldAddress));
+  const auto newStatus = query(get("/stake/validator/" + newAddress));
+  requireCondition(oldStatus.at("consensusWeight") == 0 && newStatus.at("consensusWeight") == stake &&
+                       oldStatus.at("blockHash") == validators.at("blockHash") &&
+                       newStatus.at("blockHash") == validators.at("blockHash") &&
+                       oldStatus.at("votingSet").at("height") == 2 &&
+                       newStatus.at("votingSet").at("height") == 2 &&
+                       oldStatus.at("votingSet").at("consensusWeight") == stake &&
+                       newStatus.at("votingSet").at("consensusWeight") == 0,
+                   "The same stake must never appear as voting power for both keys.");
+}
+
 void testGovernanceViews() {
   using namespace nodo;
   using Payload = core::GovernanceProposalPayload;
@@ -219,7 +297,7 @@ void testGovernanceViews() {
   const auto owner = crypto::KeyPair::createDeterministicEd25519KeyPair("rpc-governance-owner");
   const auto network = config::NetworkParameters::developmentLocal();
   const config::GenesisConfig genesis(
-      network, start, {config::BootstrapValidatorConfig(validator, 1, 1, "validator", owner.address().value())},
+      network, start, {config::BootstrapValidatorConfig::funded(validator, 1, 1'000'000, "validator", owner.address().value())},
       {config::GenesisAccountConfig(owner.address().value(), utils::Amount::fromRawUnits(1000000000000), 0)},
       "rpc-governance");
   const auto started = node::NodeRuntimeFactory::startFromGenesis(node::NodeRuntimeConfig(
@@ -552,6 +630,7 @@ void testBindingAndLifecycle() {
 int main() {
   try {
     testServesRestAndJsonRpc();
+    testFrozenVotesAfterRotation();
     testGovernanceViews();
     testMalformedRequestsGetStatusCodes();
     testSlowClientIsDisconnected();

@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
   const auto user = test::consensusTestUserKey("bench-user");
   const config::GenesisConfig genesis(
       config::NetworkParameters::developmentLocal(), kTime,
-      {config::BootstrapValidatorConfig(validator, 1, 1, "bench")},
+      {config::BootstrapValidatorConfig::funded(validator, 1, 1'000'000, "bench")},
       {test::fundedConsensusTestAccount(user)}, "finalization-benchmark");
   const p2p::PeerInfo peer("bench-peer", "127.0.0.1:29990",
                            genesis.networkParameters().protocolVersion(), 0, kTime);

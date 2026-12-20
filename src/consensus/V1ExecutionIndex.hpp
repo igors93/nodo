@@ -26,6 +26,19 @@ private:
   static Ptr replace(const Ptr &, const Key &, std::uint64_t);
 };
 
+// A frozen set may temporarily retain the weight burned by evidence in
+// that same epoch. Keep the most recent inclusion epoch per offender so a
+// stale proof cannot cover an unrelated deficit after re-entry.
+struct StakeBurnWindow {
+  std::uint64_t epoch = 0, burned = 0;
+
+  void include(const V1Execution::Codec::EvidenceStateValue &proof,
+               std::uint64_t epochLength);
+  static void requireBacking(const V1Execution::State &state,
+                             const V1Execution::Codec::ValidatorEntry &member,
+                             std::uint64_t locked, const StakeBurnWindow *last);
+};
+
 // Derived from exactly the immutable table roots in State::Commitment.
 // These indexes are never deserialized or accepted as evidence from peers.
 // All their roots are persistent, including in a discarded preview.
@@ -50,7 +63,7 @@ private:
   std::size_t executedSpends = 0;
   utils::PersistentMap<Digest, std::uint64_t> available, locked;
   utils::PersistentMap<Digest, Digest> assigned, deposits;
-  Ids offenders;
+  utils::PersistentMap<Digest, StakeBurnWindow> burns;
 };
 } // namespace nodo::consensus::detail
 
