@@ -5,10 +5,11 @@ verify scheduled checkpoints, full protocol snapshots and archive segment
 commitments. It can restart from a locally pinned checkpoint, apply a
 shared query window to both history indexes and remove selected snapshots
 (3.13). The [CLI and retention guide](../development/sync-pruning-snapshots.md)
-describes these operations. The [roadmap](../roadmap.md) keeps physical
-block-body deletion blocked pending safe recovery from bounded history
-(3.17). Live peer retrieval and verified installation (5.3 and 5.9) and
-on-chain archival registration, proofs and rewards (6.9) remain open.
+describes these operations. The [roadmap](../roadmap.md) covers isolated
+recovery and replica checks in 3.17. V1 retains every local body until a
+protocol with finalized provider proofs and tested archival recovery
+can authorize removal (6.9 and 9B.4). Live peer retrieval remains open
+(5.3 and 5.9).
 
 ## Problem
 
@@ -39,7 +40,7 @@ mode cannot supply an omitted prefix.
 | --- | --- | --- |
 | Genesis, chain identity, current authenticated state and installed checkpoint proof | Preserve | Preserve |
 | Local finalized headers, QCs, state roots, checkpoint records and archive segment commitments | Preserve all | Preserve all |
-| Local bodies, records, receipts, evidence, historical validator sets and epoch reports used for replay or settlement | Preserve all | Preserve all while 3.17 blocks body deletion |
+| Local bodies, records, receipts, evidence, historical validator sets and epoch reports used for replay or settlement | Preserve all | Preserve every local body and its evidence in V1 |
 | Persistent block-hash and record-ID indexes | Index every local body | Keep the same physical entries for validation, recovery and audit |
 | Block, transaction and transaction inclusion proof queries | All local bodies | Rolling window of local bodies plus genesis when present |
 | Scheduled full checkpoint snapshots | Keep all available snapshots | Keep at least the newest configured count, the verified pruning base and the installed checkpoint |
@@ -80,7 +81,9 @@ chain ID and protocol version are length-prefixed strings. Height, epoch,
 segment count and previous height are `u64`. Block time is `i64`.
 All roots, digests, hashes and the genesis and history-parameter IDs are
 raw 32-byte values. The previous checkpoint ID uses a one-byte presence
-flag and, when present, a 32-byte hash.
+flag and, when present, a 32-byte hash. The metered profile ends the body
+with the length-prefixed canonical block header. Bootstrap needs this
+header to verify the parent resource commitments for the next block.
 
 ```text
 networkName, chainId, genesisConfigId, protocolVersion, historyParametersId,
@@ -88,15 +91,15 @@ height, epoch, blockHash, previousBlockHash, blockTimestamp,
 stateRoot, accountsRoot, validatorSetRoot, nextValidatorSetRoot,
 consensusContextDigest, snapshotDigest,
 archiveSealedSegmentCount, archiveIndexRoot,
-previousCheckpointHeight, previousCheckpointId
+previousCheckpointHeight, previousCheckpointId, [blockHeader]
 ```
 
 - `stateRoot` commits accounts and the [protocol domains](../../src/node/ProtocolDomainCodec.cpp)
   for supply, burns, staking, validators, validator weights, slashing and
   governance. `accountsRoot` alone does not prove the path to the block's
   state root. The [coin-lot preview](../economics/coin-lots.md) remains
-  optional and live checkpoints omit that domain. Rebuilding validator
-  scores still requires older settlement blocks.
+  optional and live checkpoints omit that domain. The snapshot digest
+  binds validator scores and pending participation separately.
 - `validatorSetRoot` identifies the frozen set for the height. It must
   match the QC's set root. `nextValidatorSetRoot` is the deterministic
   projection for the next height.
@@ -108,8 +111,9 @@ previousCheckpointHeight, previousCheckpointId
   with different parameters disagree on the id instead of diverging.
 
 `checkpointId = H("HISTORY/CHECKPOINT", body)` includes the body prefix
-and excludes the QC. Different valid vote subsets for the same body
-therefore give the same ID.
+and excludes the QC bytes. The snapshot digest in that body binds the
+checkpoint round and signer bitmap. Changing the signing subset requires
+a matching snapshot and changes its digest and the checkpoint ID.
 Operators exchange the ID out of band as a weak-subjectivity anchor.
 
 Checkpoint decoding checks structure, canonical bytes and consistency
@@ -129,63 +133,61 @@ and attempts to preserve the conflicting object separately under
 ## Full protocol state snapshot
 
 [FullProtocolStateSnapshot](../../src/node/history/FullProtocolStateSnapshot.cpp)
-uses runtime kind 313. It represents checkpoint state in two parts.
+uses [runtime kind 324](adr-0016-runtime-binary-profile.md#continuation-snapshot-kind-324).
+The checkpoint commits all four fields through `snapshotDigest`. Decoders
+reject legacy kind 313 even if extra fields follow the two legacy fields.
 
-- `state`: the existing `FastSyncSnapshot` (accounts and every protocol
-  domain payload) with `createdAt` equal to the block timestamp, so every
-  honest node encodes identical bytes;
-- `consensusWindow`: the frozen validator sets for heights
-  `[max(1, H+1-kEvidenceMaxAgeBlocks), H+1]`, so equivocation evidence that
-  is still admissible after `H` (ADR 0004) can be verified.
+| Field at finalized height `H` | Commitment and checks |
+| --- | --- |
+| `state` | `FastSyncSnapshot` with the local genesis and network identity, block hash and timestamp. Decode the accounts and all protocol domains, recompute `accountsRoot` and `stateRoot` and check stake backing. |
+| `consensusWindow` | Frozen sets for `[max(1, H+1-kEvidenceMaxAgeBlocks), H+1]`. Verify epoch boundaries, `consensusContextDigest`, the QC set at `H` and the deterministic next set from committed validators and stake. |
+| `epoch` | Last settled score and last eligible settled epoch per validator, plus one participation row per height of the current epoch through `H`. Check score ownership and eligibility, canonical signer bitmaps and quorum weight. The last row must match the block and its PRECOMMIT QC. |
+| `archive` | Sealed segment count and roots of complete subtrees of the ordered archive index. Verify the scheduled count and reconstruct `archiveIndexRoot`. |
 
-A snapshot is accepted against a checkpoint only if all of these hold:
-identity matches; height, block hash and block timestamp match; **the state
-root recomputed from the carried accounts and domain payloads equals the
-checkpoint state root**; every domain decodes strictly; the window covers
-exactly the evidence age, changes only at epoch boundaries, its set at `H`
-matches the QC set root, its set at `H+1` equals the deterministic
-`ValidatorSetSchedule` projection of the committed validators domain, and
-its digest matches; the chunked digest matches; the size is within
-`maxSnapshotBytes`.
+[EpochCheckpoint](../../src/node/EpochParticipation.cpp) retains the
+block hash, round and signer bitmap needed to reproduce the original
+participation evidence. A checkpoint on the last block of the epoch
+still carries all 43,200 rows. The next block must contain the settlement
+computed from those rows and prior scores. After checking settlement the
+node updates scores and starts the new epoch. Mid-epoch recovery appends
+the verified suffix to the existing rows. Scores survive an absence from
+the active set. Historical rows outside the available suffix depend on the
+trusted snapshot commitment. They contain no standalone voting signatures.
 
-Recomputing the state root is mandatory everywhere a snapshot enters the
-node, including the legacy fast-sync manifest path. Before this ADR, that
-path checked only the account root against the accounts the same peer sent,
-so a peer could pair a genuine `(blockHash, stateRoot)` with fabricated
-balances.
+[ArchiveFrontier](../../src/node/history/ArchiveFrontier.cpp) extends the
+same Merkle root as a complete ordered list without loading earlier
+commitments. The frontier supplies neither segment contents nor evidence
+of a provider replica. The V1 archive index supports up to 1,048,576
+segments. An epoch field may occupy at most 60 MiB. The complete encoding
+must also fit the network's `maxSnapshotBytes`.
 
 ## Bootstrap from a checkpoint
 
+Obtain a recent `HEIGHT:CHECKPOINT_ID` independently of the source and
+select the local genesis. A self-consistent history from a peer can carry
+signatures made with long-unbonded stake. The PRECOMMIT QC certifies the
+block hash and its state commitment. The independent pin authenticates
+the additional snapshot, validator history and archive commitments.
+
 The [bootstrap verifier](../../src/node/history/CheckpointBootstrap.cpp)
-checks a supplied anchor, checkpoint, snapshot and contiguous suffix.
-`nodo checkpoint verify-bootstrap` reads local files and can stop at a gap.
-Its verified height covers only the supplied suffix. The separate
-[local installation command](../development/sync-pruning-snapshots.md#installing-an-authenticated-base)
-publishes the selected base and its proof in a fresh genesis directory.
+checks the exact pin, network, genesis, schedule and parameter ID. Initial
+acceptance allows at most `weakSubjectivitySeconds` of age (up to 14 days)
+and 300 seconds of future clock skew. The verifier checks the size and
+chunked digest before decoding the snapshot, validates all four fields,
+then verifies the QC against the frozen set. Every successor needs a
+contiguous height and parent, its own certificate and deterministic
+execution including any settlement, state root and receipts root.
 
-```text
-trusted anchor "<height>:<checkpointId>" (out of band, ADR 0004)
-  -> served checkpoint has exactly that id
-  -> anchor is no older than weakSubjectivitySeconds (<= 14 days)
-  -> identity and parameters
-  -> snapshot digest (before decoding) -> state root, domains, window
-  -> QC verified against the committed set
-  -> every later block: parent link, header hash, its own QC against the
-     frozen set for its height, deterministic replay, header state root
-  -> verified tip state
-```
+`nodo checkpoint verify-bootstrap` streams consecutive local artifacts
+until the first gap. Its reported tip covers only that prefix.
+[`nodo checkpoint install`](../architecture/storage-and-reload.md#checkpoint-installation-and-recovery)
+publishes the base alone by default. Optional `--height TIP` requires
+every certified successor through `TIP` in one batch of at most four.
+Only the final manifest switch exposes the installed generation.
 
-Without an anchor the bootstrap is refused: a peer can fabricate a
-self-consistent history signed by keys whose stake has long unbonded
-(long-range attack), and replay from genesis does not resolve that either.
-Historical validator sets in the window are trusted through the anchor; the
-current set is additionally proven by the QC. Authenticated set-transition
-chains that remove the out-of-band step are a Phase 5 item.
-
-The chunk server and assembler use fixed-size chunks with a possibly
-shorter final chunk. Each Merkle proof is checked against `snapshotDigest`.
-The reference codecs do not require decompression. Live peer retrieval
-and verification before durable installation remain open.
+The chunk server supplies proofs and the assembler checks them against
+`snapshotDigest`. Chunks have a fixed size except for a possibly shorter
+final chunk. Live peer retrieval remains in 5.3.
 
 ## Retention and pruning
 
@@ -197,7 +199,9 @@ genesis installation or `B + 1` for a pinned checkpoint. `ARCHIVE` starts
 at `F`. In `NORMAL`, let `W` be the greater of the requested block count
 and the network minimum. The first height is `F` when `T <= W`, otherwise
 `max(F, T - W + 1)`. Both ends are inclusive. Genesis stays queryable
-when present. The window is empty immediately after installing `B`.
+when present. Installing only the checkpoint gives an empty body window.
+Installing a certified suffix at the same time makes the retained part of
+that suffix queryable as soon as its manifest is published.
 
 The [finalization transaction](../architecture/storage-and-reload.md#finalized-block-persistence)
 advances the tip for both indexes. A policy change at the same tip
@@ -221,12 +225,12 @@ The query window alone grants no deletion authority.
 | Genesis, network identity, protocol version, schema | Permanent |
 | Checkpoint records with QCs, archive segment commitments | Permanent |
 | Finalized headers and QCs | Permanent (light clients and audits) |
-| Block bodies | Preserve every local body until 3.17, then apply all floors including the configured block window and network minimum |
+| Block bodies | Keep every local body in V1. The candidate range excludes the configured window and the network minimum |
 | Replay base | Bodies above the verified checkpoint base stay |
 | Reward settlement | Every block of the epoch whose settlement is pending |
 | Governance in progress | From the creation of the oldest open proposal |
 | Treasury timelocks | From the oldest approved or queued action |
-| Archive availability | Only segments proven by `archiveMinProvenReplicasBeforePrune` distinct operators |
+| Archive availability | Require finalized proofs per segment from distinct bonded operators and verified provider recovery. A configured zero never authorizes removal |
 | Validator-set history, slashing evidence | Evidence admission window (ADR 0004), carried by the snapshot window |
 | Checkpoint snapshots | Protect the installed base, the verified pruning base and at least the larger of the configured count and `minimumRetainedCheckpointSnapshots` in `NORMAL` |
 | Legacy fast-sync snapshots | Keep the newest cache entry and protect any legacy boundary needed by the loader when planning removals |
@@ -238,13 +242,44 @@ To release scheduled snapshots the engine requires a verified pruning
 base and checks the scheduled snapshots against their checkpoints and
 the corresponding local finalized blocks above the installed base.
 
-**Physical body deletion remains blocked under 3.17.** Validator scores
-still depend on prior settlement records and a partial epoch can lack
-participation evidence. Enabling deletion requires complete authenticated
-replay state, atomic replacement of the base and suffix, safe recovery
-and settlement from bounded history, and verified independent archive
-replicas. A prospective floor or a successful local self-audit cannot
-satisfy these gates.
+For a positive finalized tip `T`, the first height protected by settlement
+is `T - ((T - 1) mod 43200)`. At 43,200 the node still protects heights
+1–43,200. The floor moves to 43,201 only when that block finalizes the
+settlement. Governance holds come from the verified pruning snapshot.
+A proposal closed later can extend retention conservatively. An opening
+after that checkpoint is already in the protected suffix.
+
+The candidate bound is exclusive. Zero means keep everything. A candidate
+of 9 covers at most blocks 1–8, subject to archival checks. Genesis is
+permanent. The effective bound in V1 is always zero. The writer rejects
+any plan that marks bodies removable or supplies a nonzero safe bound.
+Neither caller-supplied replica counts nor a local self-audit can change it.
+
+### Isolated retention rehearsal
+
+[PruningRehearsal](../../src/node/history/PruningRehearsal.cpp) reads a
+separate store. It requires an independent pin at the latest confirmed
+checkpoint, verifies the retained scheduled snapshots and replays the
+certified suffix to the published tip. It checks the store, recovery
+journals, conflicts and local finality alarm before and after processing
+the proofs. An incomplete check leaves the covered range empty.
+
+For every segment intersecting the candidate prefix, the rehearsal checks
+membership in the pinned archive index and the finalized end hash. It
+reconstructs assignments from signed registrations and finalized activation
+hashes, carrying provider capacity forward one segment at a time. The
+latest completed challenge round must have a seed finalized after the
+checkpoint. Each assigned answer must pass the signature, sample,
+inclusion path, deadline and replay checks. Only distinct operator IDs
+with valid answers count for that segment. A development profile with a
+zero minimum exercises its full replication target.
+
+The experiment observes response heights locally. V1 cannot establish
+finalized proof inclusion, escrowed bonds or operator independence from
+these observations. Its result is a measurement with no path to the
+pruning journal, policy publication, rewards or physical deletion.
+Provider settlement and recovery require the separate on-chain tests in
+6.9 and 9B.4.
 
 ### Snapshot removal and recovery
 
@@ -269,6 +304,12 @@ restored snapshot survives. Malformed or conflicting journals trigger
 quarantine and fail that reload. I/O errors keep recovery retryable.
 The journal hash detects local inconsistency. It cannot authenticate a
 writer with access to the data directory.
+
+[PruningTests](../../tests/node/history/PruningTests.cpp) kills the writer
+after publishing each journal and manifest, after removing each scheduled
+snapshot and cache file, and after removing the journal. Windows also tests
+the durable retirement of each name. Restart checks the surviving files,
+the published counts and the unchanged block inventory.
 
 ## Audit modes
 
@@ -497,7 +538,25 @@ history/archive/commitments/<segment>.segment
 history/archive/self_audit.nodo
 history/pruning/manifest.nodo
 history/pruning/journal.nodo
+bootstrap/<checkpoint-id>/header.nodo
+bootstrap/<checkpoint-id>/history/checkpoints/<height>.checkpoint
+bootstrap/<checkpoint-id>/history/snapshots/<height>.snapshot
+bootstrap/<checkpoint-id>/blocks/block_<successor-height>.nodo
+bootstrap/<checkpoint-id>/store/
+bootstrap/<checkpoint-id>/runtime/
 ```
+
+The root manifest selects the active generation. The installed proof
+stays outside rolling retention. A checkpoint installation starts new
+scheduled checkpoints from that base and its archive frontier. See
+[publication and recovery](../architecture/storage-and-reload.md#checkpoint-installation-and-recovery)
+for interruption handling and pin replacement.
+
+A directory schema match alone cannot upgrade a kind 313 snapshot. Keep
+the original evidence intact. Reconstruct kind 324 from verified history
+in a separate directory and issue fresh pins independently of the
+snapshot source. The changed digest also changes the checkpoint ID and
+all later links to it. A previous pin cannot authorize the replacement.
 
 The pruning manifest has a separate version from the data directory.
 Valid `NODO_PRUNING_MANIFEST_V2` files remain readable. The next new

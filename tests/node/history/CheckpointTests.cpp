@@ -344,21 +344,13 @@ void testBackfillFromPinnedCheckpoint(const HistoryChainFixture &chain) {
   require(empty.success && empty.replayedHeight == 8 && empty.createdCheckpoints == 0,
           "the pin alone must require no historical block files: " + empty.reason);
   target.produce(8);
-  const auto missing = CheckpointService::backfill(target.directory(), genesis);
-  require(!missing.success && missing.replayedHeight == 16 &&
-              missing.reason.find("archive commitment") != std::string::npos &&
-              !local.loadCheckpoint(16),
-          "a suffix cannot reconstruct the archive index before its base: " + missing.reason);
-
-  for (std::uint64_t index = 0; index < checkpoint.fields().archiveSealedSegmentCount; ++index) {
-    require(local.saveSegmentCommitment(source.loadSegmentCommitment(index).value()).stored(),
-            "failed to supply the pinned archive prefix");
-  }
   const auto backfill = CheckpointService::backfill(target.directory(), genesis);
   require(backfill.success && backfill.replayedHeight == 16 &&
-              backfill.createdCheckpoints == 1 &&
-              load(target, 16).fields().previousCheckpointId == checkpoint.checkpointId(),
-          "backfill must link the first local checkpoint to the pin: " + backfill.reason);
+              !local.loadSegmentCommitment(0) && !local.loadSegmentCommitment(1) &&
+              load(target, 16).fields().previousCheckpointId == checkpoint.checkpointId() &&
+              load(target, 16).fields().archiveIndexRoot == load(chain, 16).fields().archiveIndexRoot &&
+              load(target, 16).fields().snapshotDigest == load(chain, 16).fields().snapshotDigest,
+          "The pinned frontier and participation must reproduce the full archive. " + backfill.reason);
   requireStatus(CheckpointService::verifyStored(target.directory(), genesis, 16),
                 CheckpointVerificationStatus::ACCEPTED,
                 "checkpoint verification must follow the locally pinned predecessor");

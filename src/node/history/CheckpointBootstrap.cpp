@@ -5,6 +5,8 @@
 #include "crypto/Hash256.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
 #include "node/AccountabilityWindow.hpp"
+#include "node/EpochRewardSettlementService.hpp"
+#include "node/ValidatorLifecycle.hpp"
 #include "node/history/FullProtocolStateSnapshot.hpp"
 
 #include <limits>
@@ -81,6 +83,21 @@ CheckpointBootstrapResult CheckpointBootstrapVerifier::verify(
     const std::vector<unsigned char> &snapshotBytes,
     const std::vector<BootstrapFinalizedBlock> &laterBlocks,
     std::int64_t now) {
+  auto current = laterBlocks.begin();
+  return verifyStream(genesisConfig, parameters, anchor, checkpoint, snapshotBytes,
+      [&](std::uint64_t) -> std::optional<BootstrapFinalizedBlock> {
+        if (current == laterBlocks.end()) return std::nullopt;
+        return *current++;
+      }, now);
+}
+
+CheckpointBootstrapResult CheckpointBootstrapVerifier::verifyStream(
+    const config::GenesisConfig &genesisConfig,
+    const config::HistoryParameters &parameters,
+    const TrustedCheckpointAnchor &anchor,
+    const FinalizedStateCheckpoint &checkpoint,
+    const std::vector<unsigned char> &snapshotBytes,
+    const BlockSource &source, std::int64_t now) {
   using Status = CheckpointVerificationStatus;
 
   // 1. The anchor is the only trusted input.
@@ -191,11 +208,22 @@ CheckpointBootstrapResult CheckpointBootstrapVerifier::verify(
   std::int64_t parentTimestamp = fields.blockTimestamp;
   crypto::Hash256 parentHash = fields.blockHash;
   CheckpointBootstrapResult result;
-  for (const BootstrapFinalizedBlock &item : laterBlocks) {
+  result.checkpointEpoch = std::make_shared<EpochCheckpoint>(snapshot.epoch());
+  result.archive = snapshot.archive();
+  std::optional<EpochCheckpoint> epoch;
+  for (;;) {
     if (parentHeight == std::numeric_limits<std::uint64_t>::max()) {
       return rejected(Status::BLOCK_MISMATCH, "checkpoint suffix exceeds the height range");
     }
     const auto expectedHeight = parentHeight + 1;
+    std::optional<BootstrapFinalizedBlock> next;
+    try {
+      next = source(expectedHeight);
+    } catch (const std::exception &error) {
+      return rejected(Status::BLOCK_MISMATCH, std::string("suffix read failed: ") + error.what());
+    }
+    if (!next) break;
+    const auto &item = *next;
     const core::Block &block = item.block;
     const std::string where = " at height " + std::to_string(expectedHeight);
     if (block.index() != expectedHeight || block.timestamp() <= parentTimestamp ||
@@ -206,7 +234,11 @@ CheckpointBootstrapResult CheckpointBootstrapVerifier::verify(
     }
     try {
       const auto validators = replay.validatorSetHistory.setAt(block.index());
-      if (!BlockTransportCapacity::fitsFinalized(block, validators.size(), item.finalizedRecord) ||
+      const auto time = item.finalizedRecord.finalizedAt();
+      if (!item.finalizedRecord.matchesBlock(block) || time <= 0 ||
+          time == std::numeric_limits<std::int64_t>::max() ||
+          (time > now && time - now > AccountabilityWindow::kFutureBlockSkewSeconds) ||
+          !BlockTransportCapacity::fitsFinalized(block, validators.size(), item.finalizedRecord) ||
           !item.finalizedRecord.verify(
               validators,
               cryptoContext.policy(),
@@ -215,8 +247,15 @@ CheckpointBootstrapResult CheckpointBootstrapVerifier::verify(
                         "block QC does not verify against its frozen set" +
                             where);
       }
+      if (!epoch) epoch = snapshot.epoch();
+      EpochRewardSettlementService::verifySettlement(*epoch, block, replay.execution.supply,
+          fields.chainId, replay.validatorSetHistory);
+      epoch->append(fields.chainId, block, validators, item.finalizedRecord.quorumCertificate());
       replay = ProtocolStateTransition::replayBlock(
           genesisConfig, replay, block, minimumFee, block.timestamp());
+      if (expectedHeight % NODO_VALIDATOR_EPOCH_BLOCKS == 0)
+        replay.validatorSetHistory = replay.validatorSetHistory.windowFrom(
+            FullProtocolStateSnapshot::consensusWindowStart(expectedHeight));
     } catch (const std::exception &error) {
       return rejected(Status::BLOCK_MISMATCH,
                       std::string("block replay failed") + where + ": " +

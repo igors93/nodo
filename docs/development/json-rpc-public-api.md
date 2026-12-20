@@ -167,7 +167,9 @@ file presence. Snapshot installation still requires full verification.
 retention length means all available history. Physical deletion is
 reported separately through `pruning.prunedHeight` and
 `pruning.bodyDeletionBlocked`. `nodo_getPruningStatus` includes the same
-window start and the reasons for blocking body deletion. Storage and
+window start and the reasons for blocking body deletion.
+`blockBodyCandidateBelowHeight` accounts for local retention floors.
+Only `blockBodySafeBelowHeight` expresses authorized removal and stays zero in V1. Storage and
 checkpoint requests can return a retry error while a journal is pending
 or a policy change awaits publication.
 

@@ -111,13 +111,18 @@ the verified state nor establishes that the source supplied its latest tip.
 Stop the daemon and initialize a separate target directory on the same
 network. Obtain the height and checkpoint ID independently of the source.
 Use `nodo checkpoint install --data-dir TARGET --source-dir SOURCE --trusted-checkpoint HEIGHT:CHECKPOINT_ID`.
-The target must still be at genesis and have no pending finalization journal.
+The target must still be at genesis with no unresolved alarm or pending
+finalization or pruning journal.
 The source must contain the checkpoint, its full snapshot and the original
 finalized block file at the selected height. The command extracts the header,
 recomputes its ID and verifies the pinned checkpoint, certificate and state.
 It saves the header and proof outside the rolling archive and publishes the
-manifest last. Only the selected checkpoint is installed. Catch up with
-finalized blocks beginning at the next height.
+manifest last. By default the command installs only the selected checkpoint.
+To include up to four contiguous successors in the same publication, add
+`--height TIP`, where TIP is the desired final height. For an anchor at
+height 8, a tip of 12 includes blocks 9 through 12. An absent body,
+mismatched certificate or execution failure rejects the entire request.
+Catch up from the next height after the published tip.
 
 On restart, the loader verifies the original proof with its recorded local
 acceptance time and requires the same header, certificate and state. A
@@ -130,12 +135,14 @@ Preserve any older installation that stored a placeholder block or lacks
 `header.nodo` or `checkpointProofHash`. Reinstall into a fresh target from
 the original local source with an independently trusted, current pin. The
 earlier representation lacks the evidence needed for automatic conversion.
-Genesis-based directories need no conversion.
+Older kind 313 snapshots also require a new checkpoint ID. Preserve the
+old source and regenerate kind 324 checkpoints in a separate directory
+by replaying authenticated, complete history. Obtain the replacement pin
+independently. The older snapshot cannot supply missing votes or scores.
 
-A validator needs the complete participation history for any epoch it
-settles and enough earlier score records to establish each previous score.
-If a checkpoint omits that evidence, settlement stops. Retain the source
-history for recovery. Automatic body pruning remains blocked under 3.17.
+Checkpoint recovery now carries validator scores, participation and
+pending settlement data. Keep an archive for complete historical audits.
+Installing a checkpoint never removes the original source history.
 
 `SnapshotChunkServer`, `SnapshotAssembler` and the history message codecs
 support local chunk and proof processing. Live peer retrieval remains open
@@ -152,7 +159,7 @@ snapshots the node can retire. Both modes support validators and observers.
 | --- | --- | --- |
 | Blocks by height or hash, transactions and transaction proofs over RPC | Every local body | Latest configured number of blocks, subject to the network minimum, plus genesis when present |
 | Headers, QCs, checkpoint records, archive commitments and installed replay proof | Keep all | Keep all |
-| Bodies, receipts, evidence, epoch reports and physical lookup indexes | Keep all local history | Keep all local history for recovery, audit and validation pending 3.17 |
+| Bodies, receipts, evidence, epoch reports and physical lookup indexes | Keep all local history | Retain all locally installed bodies and indexes for recovery, audit and validation in V1 |
 | Scheduled checkpoint snapshots | Keep all available snapshots | Keep the newest configured count, the verified pruning base and the installed checkpoint |
 
 `FULL` is an alias for `NORMAL`. `LIGHT` selects the minimum block
@@ -224,15 +231,53 @@ commitments remain available.
 
 ### What can be deleted
 
-The [planner](../../src/node/history/HistoryRetentionPolicy.cpp) can
-run again when finalization crosses a checkpoint confirmation threshold.
-Snapshot removal requires a confirmed, locally verified pruning base.
-This base may differ from the installed checkpoint. Both stay protected.
-The plan also checks settlement, governance, treasury and archive replica
-requirements for a prospective block boundary. **Physical body deletion
-remains blocked under [3.17](../roadmap.md)**. Recovery from a pinned
-checkpoint alone cannot establish all validator scores, earlier epoch
-participation and independent archival coverage.
+The [planner](../../src/node/history/HistoryRetentionPolicy.cpp) protects
+both the installed checkpoint and the newest locally verified checkpoint
+at the required confirmation depth. It checks the scheduled snapshots
+against their proofs before retiring older snapshots. Legacy cache
+rotation also protects the latest cache and any required reload boundary.
+
+Read the three body fields of `pruning status` or `--dry-run` together.
+
+- **Candidate boundary** is exclusive. It accounts for the block window,
+  confirmed checkpoint, unsettled epoch, open proposals and pending
+  treasury actions. A value of 9 leaves at most heights 1 through 8
+  for further checks. Genesis always stays.
+- **Block bodies safe below height** is zero in V1. There is no finalized
+  record of bonded operator assignments, independent proofs and provider
+  recovery to authorize deletion.
+- **Block body pruning** stays `BLOCKED` even when a snapshot or cache
+  removal can proceed. A zero archive minimum on localnet does not
+  disable this protection.
+
+The validator epoch has 43,200 blocks on every profile. The last block
+of that interval still depends on all participation records for the
+pending settlement. The first finalized block of the next epoch advances
+the settlement floor. At tip 40 a 16-block RPC window hides body 24, but
+the settlement floor still protects it on disk.
+
+### Rehearsing archival checks
+
+Run the following against a configured test build to exercise an isolated
+copy of a finalized localnet history.
+
+```sh
+ctest --test-dir build -R '^node_history_PruningTests$' --output-on-failure
+```
+
+The [rehearsal](../../src/node/history/PruningRehearsal.cpp) verifies the
+pin at height 16, recovers through height 24 and checks the retained
+snapshots. The normal epoch protects all 24 blocks. An eight-block
+interval available only in the experiment exposes heights 1 through 8
+for verification. Two segments need three distinct operator IDs each.
+The test checks six signed answers against the committed segments and a
+post-checkpoint challenge. A missing or invalid answer, repeated operator,
+stale pin or pending recovery leaves the covered range empty.
+
+The experiment has no writer or journal and cannot supply authorization
+to the live engine. Response heights and operator identities still lack
+on-chain settlement and recovery checks (6.9 and 9B.4). Neither a
+successful rehearsal nor `archive self-audit` enables body deletion.
 
 ### Interruption and migration
 
@@ -241,6 +286,16 @@ and finalization share the history writer lock. A run durably records
 `history/pruning/journal.nodo` before removing eligible `.snapshot`
 or `.fastsnap` files. It atomically publishes `history/pruning/manifest.nodo`
 and then retires the journal. Recovery rejects block and index paths.
+
+The [interruption test](../../tests/node/history/PruningTests.cpp) stops
+the process after publication of the journal and manifest, after each
+of two checkpoint and three cache file removals, and after journal
+removal. Windows also tests interruption between the retirement rename
+and deletion for all six files. All fourteen Windows cases must recover
+the same two surviving checkpoints, the latest cache and every local body.
+The [generation test](../../tests/node/history/AuthenticatedHeightTests.cpp)
+also checks that replaying the journal leaves a same-named inactive
+genesis cache untouched.
 
 After interruption, keep both journals and run `nodo node reload` with
 the original network and directory. Recovery resolves finalization first,

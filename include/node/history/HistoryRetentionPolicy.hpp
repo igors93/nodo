@@ -41,6 +41,8 @@ enum class RetentionCategory {
 
 std::string retentionCategoryToString(RetentionCategory category);
 
+class GovernanceExecutor;
+
 struct RetentionInputs {
   NodeStorageMode mode = NodeStorageMode::ARCHIVE;
   std::uint64_t tipHeight = 0;
@@ -54,12 +56,9 @@ struct RetentionInputs {
   // the oldest approved or queued (timelocked) treasury action.
   std::optional<std::uint64_t> earliestOpenGovernanceHeight;
   std::optional<std::uint64_t> earliestTimelockedTreasuryHeight;
-  // Proven distinct replicas per sealed segment, from Proof of Archival.
-  // Empty means the archival layer has not measured replication.
-  std::vector<std::uint32_t> provenReplicasBySegment;
-  // Simulation only. A live node must also prove all settlement history
-  // and recovery invariants in item 3.17 before body removal can be enabled.
-  bool checkpointBaseReloadSupported = false;
+  // Derive both holds from the same authenticated state. Neither caller
+  // counts nor a "recovery supported" flag can supply archival evidence.
+  void holdGovernance(const GovernanceExecutor &governance);
   std::uint64_t installedCheckpointHeight = 0;
   std::uint64_t protectedLegacySnapshot = 0;
 };
@@ -76,8 +75,9 @@ struct RetentionPlan {
   NodeStorageMode mode = NodeStorageMode::ARCHIVE;
   std::uint64_t tipHeight = 0;
   std::optional<std::uint64_t> baseCheckpointHeight;
-  // Block bodies below this height are safe to remove *by every category*;
-  // whether they are removed also depends on blockBodyPruningAllowed.
+  // Local floors alone bound the candidate range. The proven range stays
+  // empty until the protocol authenticates all required inputs.
+  std::uint64_t blockBodyCandidateBelowHeight = 0;
   std::uint64_t blockBodySafeBelowHeight = 0;
   bool blockBodyPruningAllowed = false;
   std::vector<std::string> blockBodyBlockers;
@@ -97,6 +97,12 @@ class HistoryRetentionPolicy {
 public:
   static RetentionPlan plan(const config::HistoryParameters &parameters,
                             const RetentionInputs &inputs);
+
+private:
+  friend class PruningRehearsal;
+  static RetentionPlan project(const config::HistoryParameters &parameters,
+                               const RetentionInputs &inputs,
+                               std::uint64_t epochBlocks);
 };
 
 } // namespace nodo::node

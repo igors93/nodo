@@ -1,5 +1,6 @@
 #include "consensus/QuorumThreshold.hpp"
 #include "core/LedgerRecord.hpp"
+#include "crypto/Address.hpp"
 #include "economics/EpochEmissionPolicy.hpp"
 #include "economics/EpochRewardDistributor.hpp"
 #include "economics/EpochRewardLedgerBuilder.hpp"
@@ -97,11 +98,80 @@ void testUnexpectedRecordsAreNotMissingHistory() {
                      "An early settlement must be rejected independently of local history.");
 }
 
-void testFinalizedParticipationAboveCheckpoint() {
-    // The arithmetic deliberately exceeds 32 bits. Only one epoch of bodies
-    // exists, regardless of how much history preceded the checkpoint.
+template <typename Action>
+void requireRejected(Action action, const std::string& message) {
+    try {
+        action();
+    } catch (const std::exception&) {
+        return;
+    }
+    throw std::runtime_error(message);
+}
+
+void testSettlementAtPinnedEpochEnd() {
     constexpr auto length = node::NODO_VALIDATOR_EPOCH_BLOCKS;
-    constexpr std::uint64_t epoch = 1'000'000'001;
+    const auto header = test::authenticatedHeader(2 * length);
+    const auto genesis = config::GenesisRegistry::get("localnet").genesis();
+    const auto& network = genesis.networkParameters();
+    const p2p::PeerInfo peer("epoch-node", "127.0.0.1:9000", network.protocolVersion(), 0, kTimestamp);
+    const auto runtime = header.replayBase()->start(node::NodeRuntimeConfig(genesis, peer, 8));
+    const auto& epoch = header.replayBase()->epoch();
+    const auto& sets = runtime.validatorSetHistory();
+    const auto supply = runtime.supplyState().latestSupply();
+    const auto height = header.height() + 1;
+    const auto when = kTimestamp + 1;
+    const auto reward = node::EpochRewardSettlementService::buildForCandidate(runtime, height, when);
+    requireCondition(reward.isValid() && !reward.canonicalRecords().empty() &&
+                         !runtime.blockchain().blockByHeight(header.height()),
+                     "A checkpoint on the epoch end must settle without a block body.");
+    const auto candidate = [&](const auto& records) {
+        return core::Block(height, core::BlockParent::block(header.hash()), records, when,
+                           test::testHash("state"), test::testHash("receipts"));
+    };
+    const auto block = candidate(reward.canonicalRecords());
+    node::EpochRewardSettlementService::verifySettlement(epoch, block, supply, network.chainId(), sets);
+    std::string reason;
+    requireCondition(node::EpochRewardSettlementService::candidateRecordsMatch(runtime, block, reason) &&
+                         node::EpochRewardSettlementService::finalizedRecordsMatch(runtime, block, supply, reason),
+                     "Production, voting and audit disagree on a checkpoint settlement. " + reason);
+    auto shortBundle = reward.canonicalRecords();
+    shortBundle.pop_back();
+    requireRejected([&] {
+        node::EpochRewardSettlementService::verifySettlement(
+            epoch, candidate(shortBundle), supply, network.chainId(), sets);
+    }, "Checkpoint replay accepted an incomplete reward distribution.");
+    const auto bytes = epoch.encode();
+    const auto restored = node::EpochCheckpoint::decode(bytes);
+    restored.verify(header.height(), header.hash(), sets, header.quorumCertificate());
+    restored.verifyScoreOwners(runtime.stakingRegistry());
+    requireRejected([&] { restored.verifyScoreOwners(node::StakingRegistry::backed()); },
+                    "A score was restored without a funded validator.");
+    const auto work = restored.settlement(network.chainId(), sets, when);
+    requireCondition(work.targetWorkWeight() == length * 2 &&
+                         work.acceptedWorkWeight() == work.targetWorkWeight() &&
+                         work.scoreRecords().front().previousScore() == 72,
+                     "Settlement discarded checkpoint participation or scores.");
+    requireRejected([&] { (void)node::EpochCheckpoint::decode(bytes + "x"); },
+                    "Epoch checkpoint accepted trailing bytes.");
+    requireRejected([&] { (void)node::EpochCheckpoint::decode(bytes.substr(0, bytes.size() - 1)); },
+                    "Epoch checkpoint accepted truncation.");
+    auto tampered = bytes;
+    tampered.back() = 2;
+    requireRejected([&] {
+        node::EpochCheckpoint::decode(tampered).verify(
+            header.height(), header.hash(), sets, header.quorumCertificate());
+    }, "Checkpoint accepted an altered participant bitmap.");
+    tampered = bytes;
+    tampered[13 + 1 + crypto::Address::PAYLOAD_SIZE] = 101;
+    requireRejected([&] { (void)node::EpochCheckpoint::decode(tampered); },
+                    "Epoch checkpoint accepted an out-of-range score.");
+}
+
+void testFinalizedParticipationAboveCheckpoint() {
+    // Keep the synthetic base near the localnet archive segment limit.
+    // Only the current epoch of bodies exists after the checkpoint.
+    constexpr auto length = node::NODO_VALIDATOR_EPOCH_BLOCKS;
+    constexpr std::uint64_t epoch = 97;
     constexpr auto base = (epoch - 1) * length;
     const auto header = test::authenticatedHeader(base);
     auto chain = core::Blockchain::fromCheckpoint(header);
@@ -120,9 +190,11 @@ void testFinalizedParticipationAboveCheckpoint() {
     const auto filler = canonicalRecords().front();
     const auto score = core::LedgerRecord::fromValidatorScoreRecord(
         economics::ValidatorScoreRecord(
-            address, epoch - 1, 30, 72, economics::ValidatorScoreReason::CONSISTENT_VALIDATION,
+            address, epoch - 1, 72, 72, economics::ValidatorScoreReason::CONSISTENT_VALIDATION,
             test::testHash("prior-uptime"), kTimestamp + 1),
         kTimestamp + 1);
+    node::EpochCheckpoint continued;
+    serialization::CanonicalWriter transcript;
     auto append = [&](const core::LedgerRecord& record) {
         const auto height = chain.nextHeight();
         const auto now = chain.tipTimestamp() + 1;
@@ -131,6 +203,14 @@ void testFinalizedParticipationAboveCheckpoint() {
         const consensus::QuorumCertificate qc(
             height, block.hash(), parent, 1, consensus::QuorumThreshold::requiredWeight(weight),
             weight, weight, root, {1}, {now}, consensus::VoteReason::precommit(), signature);
+        // Reproduce the historical evidence preimage from finalized
+        // references independently of the new checkpoint implementation.
+        transcript.writeUInt64(height);
+        transcript.writeUInt64(qc.round());
+        transcript.writeHash(block.hash());
+        if (continued.height()) {
+            continued.append("participation-chain", block, validators, qc);
+        }
         chain.addBlock(block);
         requireCondition(history.recordSet(height, validators), "Missing epoch validator set.");
         requireCondition(finality.registerFinalizedBlock(consensus::FinalizedBlockRecord(
@@ -139,6 +219,19 @@ void testFinalizedParticipationAboveCheckpoint() {
     append(score);
     for (std::uint64_t h = base + 2; h <= base + length; ++h) {
         append(filler);
+        if (h == base + 8) {
+            const auto prefix = node::EpochCheckpoint::capture(
+                "participation-chain", chain, history, finality, h);
+            continued = node::EpochCheckpoint::decode(prefix.encode());
+            continued.verify(h, chain.tipHash(), history,
+                             finality.findRecordForHeight(h)->quorumCertificate());
+            requireRejected([&] {
+                continued.append("participation-chain", chain.latestBlock(), validators,
+                                 finality.findRecordForHeight(h)->quorumCertificate());
+            }, "Duplicate participation update was accepted.");
+            requireRejected([&] { (void)continued.settlement("participation-chain", history, kTimestamp); },
+                            "Incomplete participation was settled.");
+        }
     }
     const auto settlementHeight = chain.nextHeight();
     requireCondition(node::EpochRewardSettlementService::settledEpochForHeight(
@@ -156,20 +249,38 @@ void testFinalizedParticipationAboveCheckpoint() {
                      participation.scoreRecords().front().newScore() == 100,
                      "The complete suffix must preserve the latest available validator score.");
 
+    serialization::CanonicalWriter evidence;
+    evidence.writeUInt64(epoch);
+    serialization::writeAccount(evidence, address);
+    evidence.writeString(transcript.byteString());
+    requireCondition(participation.workRecords().size() == 2, "Lost proposal or vote work.");
+    for (const auto& record : participation.workRecords()) {
+        const auto domain = record.workType() == economics::ValidationWorkType::CONSENSUS_VOTE
+                              ? "EPOCH/VOTES" : "EPOCH/PROPOSALS";
+        requireCondition(record.evidenceHash() == crypto::taggedHash(domain, evidence.byteString()),
+                         "Settlement changed the historical participation commitment.");
+    }
+    const auto afterResume = continued.settlement("participation-chain", history, chain.tipTimestamp() + 1);
+    const auto reference = participation.ledgerRecords(chain.tipTimestamp() + 1);
+    const auto resumed = afterResume.ledgerRecords(chain.tipTimestamp() + 1);
+    requireCondition(reference.size() == resumed.size(), "Epoch continuation lost work records.");
+    for (std::size_t i = 0; i < reference.size(); ++i) {
+        requireCondition(reference[i].id() == resumed[i].id(),
+                         "Checkpoint continuation changed the original ordered evidence digest.");
+    }
+
     const auto later = test::authenticatedHeader(base + 8);
     chain = core::Blockchain::fromCheckpoint(later);
     finality.resetFromCheckpoint(later);
     history = later.replayBase()->state().validatorSetHistory;
+    continued = {};
     append(filler);
-    bool missingScore = false;
-    try {
-        (void)node::EpochParticipation::build(
-            epoch, later.height() + 1, later.height() + 1, "participation-chain",
-            chain, history, finality, chain.tipTimestamp() + 1);
-    } catch (const std::logic_error& error) {
-        missingScore = std::string(error.what()).find("previous validator scores") != std::string::npos;
-    }
-    requireCondition(missingScore, "A pruned score must never be replaced by zero.");
+    const auto partial = node::EpochParticipation::build(
+        epoch, base + 1, later.height() + 1, "participation-chain",
+        chain, history, finality, chain.tipTimestamp() + 1);
+    requireCondition(partial.acceptedWorkWeight() == 18 &&
+                         partial.scoreRecords().front().previousScore() == 72,
+                     "The pinned partial epoch must carry its eight rounds and historical score.");
 }
 
 void testEpochRangeCannotWrap() {
@@ -194,6 +305,7 @@ int main() {
         testCanonicalBundleCreditsAccountAndSupply();
         testIncompleteBundleIsRejected();
         testUnexpectedRecordsAreNotMissingHistory();
+        testSettlementAtPinnedEpochEnd();
         testFinalizedParticipationAboveCheckpoint();
         testEpochRangeCannotWrap();
         std::cout << "Epoch reward settlement service tests passed.\n";

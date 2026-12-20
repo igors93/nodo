@@ -4,11 +4,15 @@
 
 #include "config/HistoryParameters.hpp"
 #include "node/NodePruningManifest.hpp"
+#include "node/FastSyncSnapshotStore.hpp"
 #include "node/NodePruningService.hpp"
 #include "node/history/CheckpointService.hpp"
 #include "node/history/HistoryPruningEngine.hpp"
 #include "node/history/HistoryRetentionPolicy.hpp"
 #include "node/history/HistoryStore.hpp"
+#include "node/history/PruningRehearsal.hpp"
+#include "node/RuntimeStateLoader.hpp"
+#include "node/ValidatorLifecycle.hpp"
 #include "node/history/StorageMigration.hpp"
 #include "storage/AtomicFile.hpp"
 #include "storage/HistoryWriteLock.hpp"
@@ -16,6 +20,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <map>
 #include <cstdlib>
 #include <string_view>
 
@@ -109,7 +114,7 @@ void testRetentionCategories() {
           "the newest confirmed checkpoint with a snapshot is the base");
   // Window floor 99985, replay floor 99993, but the pending epoch-1..3
   // reward settlement still needs every block of epoch 3 (86401..).
-  require(normal.blockBodySafeBelowHeight == 86401,
+  require(normal.blockBodyCandidateBelowHeight == 86401,
           "reward settlement holds the whole current epoch");
   require(!normal.blockBodyPruningAllowed &&
               std::any_of(normal.blockBodyBlockers.begin(),
@@ -117,7 +122,7 @@ void testRetentionCategories() {
                           [](const std::string &b) {
                             return b.find("3.17") != std::string::npos;
                           }),
-          "body pruning stays blocked until checkpoint-base reload exists");
+          "V1 has no finalized archive evidence for body pruning");
   require(normal.checkpointSnapshotsToPrune ==
               std::vector<std::uint64_t>({99976}),
           "keep the newest two checkpoint snapshots");
@@ -133,19 +138,17 @@ void testRetentionCategories() {
     }
   }
 
-  inputs.checkpointBaseReloadSupported = true;
-  require(HistoryRetentionPolicy::plan(parameters(), inputs)
-              .blockBodyPruningAllowed,
-          "with every prerequisite in place bodies may be pruned");
+  require(normal.blockBodySafeBelowHeight == 0,
+          "A prospective floor cannot authorize block removal.");
 
   inputs.earliestOpenGovernanceHeight = 50000;
   require(HistoryRetentionPolicy::plan(parameters(), inputs)
-                  .blockBodySafeBelowHeight == 50000,
+                  .blockBodyCandidateBelowHeight == 50000,
           "an open proposal holds its blocks");
   inputs.earliestOpenGovernanceHeight.reset();
   inputs.earliestTimelockedTreasuryHeight = 40000;
   require(HistoryRetentionPolicy::plan(parameters(), inputs)
-                  .blockBodySafeBelowHeight == 40000,
+                  .blockBodyCandidateBelowHeight == 40000,
           "a queued treasury action holds its blocks");
   inputs.earliestTimelockedTreasuryHeight.reset();
 
@@ -153,17 +156,25 @@ void testRetentionCategories() {
   strict.archiveMinProvenReplicasBeforePrune = 2;
   const config::HistoryParameters strictParameters(strict);
   require(strictParameters.isValid(), strictParameters.validationError());
-  inputs.provenReplicasBySegment.assign(30000, 3);
-  inputs.provenReplicasBySegment[5] = 1;
-  require(HistoryRetentionPolicy::plan(strictParameters, inputs)
-                  .blockBodySafeBelowHeight ==
-              strictParameters.segmentFirstHeight(5),
-          "an under-replicated segment is never pruned");
-  inputs.provenReplicasBySegment.clear();
-  require(HistoryRetentionPolicy::plan(strictParameters, inputs)
-                  .blockBodySafeBelowHeight == 1,
-          "unmeasured replication blocks pruning entirely");
+  const auto unproven = HistoryRetentionPolicy::plan(strictParameters, inputs);
+  require(unproven.blockBodySafeBelowHeight == 0 && !unproven.blockBodyPruningAllowed,
+          "No operator observations are available on V1.");
+  auto boundary = inputs;
+  const auto epoch = NODO_VALIDATOR_EPOCH_BLOCKS;
+  boundary.tipHeight = 2 * epoch;
+  boundary.verifiedCheckpointHeights = {boundary.tipHeight - 8};
+  boundary.checkpointSnapshotHeights = boundary.verifiedCheckpointHeights;
+  require(HistoryRetentionPolicy::plan(parameters(), boundary).blockBodyCandidateBelowHeight == epoch + 1,
+          "The final block of an epoch does not yet settle that epoch.");
+  ++boundary.tipHeight;
+  require(HistoryRetentionPolicy::plan(parameters(), boundary).blockBodyCandidateBelowHeight ==
+              boundary.tipHeight - boundary.retentionBlocks + 1,
+          "The next finalized block completes settlement and advances the floor.");
 
+  inputs.verifiedCheckpointHeights = {99990};
+  inputs.checkpointSnapshotHeights = {99990};
+  require(!HistoryRetentionPolicy::plan(parameters(), inputs).baseCheckpointHeight,
+          "A non-scheduled height cannot be a base.");
   inputs.verifiedCheckpointHeights = {99999};
   inputs.checkpointSnapshotHeights = {99999};
   require(!HistoryRetentionPolicy::plan(parameters(), inputs)
@@ -174,6 +185,137 @@ void testRetentionCategories() {
               nodeStorageModeFromString("ARCHIVE") == NodeStorageMode::ARCHIVE &&
               !nodeStorageModeFromString("prune-everything").has_value(),
           "storage mode names");
+}
+
+void testIsolatedRehearsal(const HistoryChainFixture &chain) {
+  const DirectoryCopy copy(chain, "signed-retention");
+  const HistoryStore store(copy.directory());
+  const auto genesis = chain.genesis();
+  const auto &network = genesis.networkParameters();
+  const p2p::PeerInfo peer(chain.peerId(), "127.0.0.1:9911", network.protocolVersion(),
+                           0, chain.kBaseTimestamp);
+  const auto loaded = RuntimeStateLoader::loadFromDataDirectory(copy.directory(), genesis, peer);
+  require(loaded.loaded(), loaded.reason());
+  const auto &runtime = loaded.runtime();
+  const auto checkpoint = store.loadCheckpoint(16).value();
+  const TrustedCheckpointAnchor pin{16, checkpoint.checkpointId()};
+  const auto now = chain.timestampFor(24) + 1;
+  const auto commitments = store.loadSegmentCommitments(checkpoint.fields().archiveSealedSegmentCount);
+  require(commitments.has_value(), "Missing fixture segments.");
+  const auto blocks = blockFileCount(copy.directory());
+  const auto source = [&](std::uint64_t height) -> std::optional<archive::ArchivedBlock> {
+    const auto block = runtime.blockchain().blockByHeight(height);
+    if (!block) return std::nullopt;
+    return archive::ArchivedBlock{block->hash(), block->encode()};
+  };
+  RehearsalInputs trial;
+  trial.membership = [&](std::uint64_t index) { return archive::ArchiveIndex::prove(*commitments, index); };
+  std::map<std::string, crypto::KeyPair> keys;
+  auto registerProvider = [&](std::string keyName, std::string operatorId, std::uint64_t slots) {
+    auto key = crypto::KeyPair::createDeterministicEd25519KeyPair(keyName);
+    archive::ArchiveProviderRegistrationFields fields;
+    fields.chainId = network.chainId();
+    fields.operatorId = std::move(operatorId);
+    fields.registeredHeight = 1;
+    fields.declaredCapacityBytes = 1ULL << 32;
+    fields.bondRawUnits = parameters().archiveMinBondPerSlotRawUnits() * slots;
+    auto registration = archive::ArchiveProviderRegistration::sign(fields, key);
+    keys.emplace(registration.fields().providerId, key);
+    return registration;
+  };
+  for (int i = 0; i < 3; ++i)
+    trial.registrations.push_back(registerProvider("replica-" + std::to_string(i),
+                                                   "operator-" + std::to_string(i), 4));
+  auto respond = [&](const archive::ArchivalChallenge &challenge) {
+    const auto &fields = challenge.fields();
+    const auto segment = archive::ArchiveSegmentBuilder::build(
+        parameters(), network.chainId(), fields.segmentIndex, source);
+    return RehearsalResponse{archive::ArchivalProof::build(
+        challenge, segment, source, fields.issueHeight, keys.at(fields.providerId)), fields.issueHeight};
+  };
+  trial.response = respond;
+  const auto inspect = [&](const RehearsalInputs &input) {
+    return PruningRehearsal::evaluate(store, runtime, pin, now, input);
+  };
+  const auto standard = inspect(trial);
+  require(standard.candidateBelowHeight == 1 && !standard.coveredBelowHeight,
+          "The actual 43,200-block epoch must remain intact. " + standard.reason);
+  // Only this non-publishable experiment shortens the epoch. All blocks,
+  // checkpoint proofs, activation hashes and signed answers use real bytes.
+  trial.experimentalEpochBlocks = 8;
+  const auto measured = inspect(trial);
+  require(measured.candidateBelowHeight == 9 && measured.coveredBelowHeight == 9 &&
+              measured.verifiedSegments == 2 && measured.verifiedResponses == 6,
+          "Expected six signed responses from three operators for blocks 1..8. " + measured.reason);
+  auto blocked = [&](const RehearsalInputs &input, const std::string &why) {
+    const auto result = inspect(input);
+    require(result.coveredBelowHeight == 0 && !result.reason.empty(), why);
+  };
+  auto unsafe = trial;
+  unsafe.mode = NodeStorageMode::ARCHIVE;
+  blocked(unsafe, "Archive mode yielded bodies.");
+  unsafe = trial;
+  unsafe.retentionBlocks = 24;
+  blocked(unsafe, "A local retention floor was ignored.");
+  unsafe = trial;
+  unsafe.retainedSnapshots = 4;
+  blocked(unsafe, "Missing recovery snapshots were ignored.");
+  unsafe = trial;
+  unsafe.registrations.back() = registerProvider("other-key", "operator-0", 4);
+  blocked(unsafe, "Two keys from one operator counted as independent replicas.");
+  unsafe = trial;
+  unsafe.registrations.back() = registerProvider("low-bond", "operator-2", 1);
+  blocked(unsafe, "An exhausted provider bond was reused on the second segment.");
+  unsafe = trial;
+  unsafe.response = {};
+  blocked(unsafe, "Registrations alone proved data availability.");
+  unsafe = trial;
+  unsafe.response = [&](const auto &challenge) {
+    auto response = respond(challenge);
+    response.observedHeight = challenge.fields().deadlineHeight + 1;
+    return response;
+  };
+  blocked(unsafe, "Signed submission height replaced the observation height.");
+  unsafe = trial;
+  unsafe.membership = [&](std::uint64_t index) {
+    return archive::ArchiveIndex::prove(*commitments, index + 1);
+  };
+  blocked(unsafe, "An archive path for another segment was accepted.");
+  unsafe = trial;
+  std::optional<RehearsalResponse> repeated;
+  unsafe.response = [&](const auto &challenge) {
+    if (!repeated) repeated = respond(challenge);
+    return repeated;
+  };
+  blocked(unsafe, "An answer to another challenge was reused.");
+  require(!PruningRehearsal::evaluate(store, runtime, pin,
+              now + static_cast<std::int64_t>(parameters().weakSubjectivitySeconds()), trial)
+               .coveredBelowHeight,
+          "An expired recovery anchor authorized the trial.");
+  const auto old = store.loadCheckpoint(8).value();
+  require(!PruningRehearsal::evaluate(store, runtime, {8, old.checkpointId()}, now, trial)
+               .coveredBelowHeight &&
+              !PruningRehearsal::evaluate(store, runtime, {16, old.checkpointId()}, now, trial)
+               .coveredBelowHeight,
+          "An older checkpoint or a pin for another height became the recovery base.");
+  const auto live = HistoryPruningEngine::plan(copy.directory(), genesis, normalOptions());
+  require(live.success() && !live.plan.blockBodyPruningAllowed &&
+              !live.plan.blockBodySafeBelowHeight && blockFileCount(copy.directory()) == blocks &&
+              !std::filesystem::exists(copy.directory().pruningJournalPath()) &&
+              store.snapshotHeights() == std::vector<std::uint64_t>({8, 16, 24}),
+          "An isolated trial changed the real storage policy or files.");
+  // A publication interrupted while responses are in flight invalidates
+  // even an otherwise complete set of measurements.
+  unsafe = trial;
+  unsafe.response = [&](const auto &challenge) {
+    storage::AtomicFile::writeTextFile(copy.directory().pruningJournalPath(), "pending");
+    return respond(challenge);
+  };
+  const auto interruptedTrial = inspect(unsafe);
+  require(!interruptedTrial.coveredBelowHeight && interruptedTrial.verifiedResponses == 6 &&
+              interruptedTrial.reason.find("pending") != std::string::npos,
+          "Pruning rehearsal did not notice a pending transaction.");
+  blocked(trial, "Pruning rehearsal started during pending recovery.");
 }
 
 void testAllowList() {
@@ -558,14 +700,34 @@ void interruptPruning(const std::filesystem::path &cwd) {
 
 void testForcedInterruption(HistoryChainFixture &chain) {
   chain.produce(8); // 8 and 16 released, 24 and 32 retained
-  std::vector<std::string> stops{"atomic.rename journal.nodo", "atomic.remove 16.snapshot",
-                                 "atomic.remove 8.snapshot", "atomic.rename manifest.nodo",
-                                 "atomic.remove journal.nodo"};
+  // Exercise mixed journals, including every checkpoint and every cache
+  // unlink. Construct old cache entries from the real finalized snapshots
+  // without letting normal cache rotation remove the fixtures first.
+  const HistoryStore history(chain.directory());
+  const FastSyncSnapshotStore cache(chain.directory().fastSyncSnapshotsDirectoryPath());
+  const auto latest = history.loadSnapshot(32, parameters().maxSnapshotBytes()).value();
+  require(cache.save(latest.state()), "Could not persist the surviving cache.");
+  for (const auto height : {8U, 16U, 24U}) {
+    const auto previous = history.loadSnapshot(height, parameters().maxSnapshotBytes()).value();
+    storage::AtomicFile::writeTextFile(cache.snapshotPath(height),
+        previous.state().digest().toBytes() + previous.state().encode());
+  }
+  const auto planned = HistoryPruningEngine::plan(chain.directory(), chain.genesis(), normalOptions());
+  require(planned.success() && planned.plan.checkpointSnapshotsToPrune.size() == 2 &&
+              planned.plan.legacySnapshotsToPrune.size() == 3,
+          "Missing mixed snapshot release set. " + planned.reason);
+  std::vector<std::string> stops{"atomic.rename journal.nodo", "atomic.rename manifest.nodo"};
+  auto afterRemoval = [&](const std::string &name) {
+    stops.push_back("atomic.remove " + name);
 #ifdef _WIN32
-  stops.emplace_back("atomic.retire 16.snapshot");
-  stops.emplace_back("atomic.retire 8.snapshot");
-  stops.emplace_back("atomic.retire journal.nodo");
+    stops.push_back("atomic.retire " + name);
 #endif
+  };
+  for (const auto h : planned.plan.checkpointSnapshotsToPrune)
+    afterRemoval(std::to_string(h) + ".snapshot");
+  for (const auto h : planned.plan.legacySnapshotsToPrune)
+    afterRemoval(std::to_string(h) + ".fastsnap");
+  afterRemoval("journal.nodo");
   for (std::size_t i = 0; i < stops.size(); ++i) {
     const DirectoryCopy copy(chain, "stop-" + std::to_string(i));
     const auto dir = copy.directory();
@@ -573,7 +735,11 @@ void testForcedInterruption(HistoryChainFixture &chain) {
     interruptPruning(copy.path());
     const auto result = HistoryPruningEngine::recover(dir, chain.genesis());
     const auto manifest = HistoryPruningEngine::loadManifest(dir);
+    const FastSyncSnapshotStore recoveredCache(dir.fastSyncSnapshotsDirectoryPath());
     require(result.status != PruningRecoveryStatus::QUARANTINED && manifest &&
+                manifest->prunedLegacySnapshots == 3 && recoveredCache.loadLatest() &&
+                !recoveredCache.exists(8) && !recoveredCache.exists(16) && !recoveredCache.exists(24) &&
+                storage::AtomicFile::listTemporaryWriteFiles(dir.fastSyncSnapshotsDirectoryPath()).empty() &&
                 manifest->prunedCheckpointSnapshots == 2 && manifest->snapshotRanges.size() == 1 &&
                 HistoryPruningEngine::snapshotPruned(dir, 8) &&
                 HistoryPruningEngine::snapshotPruned(dir, 16) &&
@@ -584,6 +750,10 @@ void testForcedInterruption(HistoryChainFixture &chain) {
                 blockFileCount(dir) == blockFileCount(chain.directory()) &&
                 HistoryPruningEngine::recover(dir).status == PruningRecoveryStatus::NOTHING_TO_RECOVER,
             "Pruning recovery was not idempotent at " + stops[i]);
+    const auto restart = chain.cli({"node", "reload", "--data-dir", copy.path().string(),
+                                    "--peer-id", chain.peerId(), "--endpoint", "127.0.0.1:9911"});
+    require(restart.success() && blockFileCount(dir) == blockFileCount(chain.directory()),
+            "Restart failed after " + stops[i] + " " + restart.message());
   }
 }
 
@@ -636,6 +806,7 @@ int main() {
     require(HistoryStore(chain.directory()).checkpointHeights() ==
                 std::vector<std::uint64_t>({8, 16, 24}),
             "fixture has three checkpoints");
+    testIsolatedRehearsal(chain);
     testSafetyKeepsEveryBlock(chain);
     testCrashRecovery(chain);
 #ifdef _WIN32

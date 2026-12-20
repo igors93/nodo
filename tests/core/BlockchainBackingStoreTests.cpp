@@ -156,7 +156,7 @@ bool throws(const auto &operation) {
 }
 
 void testIndexedAliasesAndSnapshots() {
-  const auto header = test::authenticatedHeader((std::uint64_t{1} << 61) + 8);
+  const auto header = test::authenticatedHeader(96 * node::NODO_VALIDATOR_EPOCH_BLOCKS + 8);
   const auto base = header.height();
   const auto key = crypto::KeyPair::createDeterministicEd25519KeyPair("indexed-transfer");
   const crypto::Ed25519SignatureProvider provider;
@@ -390,7 +390,7 @@ void testRealHeightsAcrossSnapshotRestart() {
               chain.nextHeight() == 2,
           "A retained genesis is an available block at height zero.");
 
-  constexpr auto base = (std::uint64_t{1} << 61) + 8;
+  constexpr auto base = 96 * node::NODO_VALIDATOR_EPOCH_BLOCKS + 8;
   const auto header = test::authenticatedHeader(base);
   const auto time = header.timestamp();
   const auto anchor = header.hash();
@@ -494,13 +494,8 @@ void testRealHeightsAcrossSnapshotRestart() {
           "A pre-checkpoint row cannot compensate for a missing body.");
 
   const auto maximum = std::numeric_limits<std::uint64_t>::max();
-  auto last = Blockchain::fromCheckpoint(test::authenticatedHeader(maximum - 7));
-  for (int i = 0; i < 7; ++i) {
-    last.addBlock(child(last));
-  }
-  require(last.tipHeight() == maximum && throws([&] { last.nextHeight(); }) &&
-              last.blocks().toVector().size() == 7 && last.isValid(),
-          "A maximum-height tip must never wrap to zero.");
+  require(throws([&] { (void)test::authenticatedHeader(maximum - 7); }),
+          "A fabricated checkpoint exceeding the archive index bound must be rejected.");
 }
 
 } // namespace

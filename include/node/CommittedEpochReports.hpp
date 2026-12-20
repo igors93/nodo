@@ -15,6 +15,14 @@ public:
   static void refresh(const NodeDataDirectoryConfig &directory,
                       const NodeRuntime &runtime,
                       const NodeRuntimeManifest &manifest);
+
+private:
+  friend class NodeDataDirectory;
+  // Also used inside the unpublished bootstrap generation, after all
+  // successor records and the tip have passed durable readback.
+  static void project(const NodeDataDirectoryConfig &directory,
+                      const NodeRuntime &runtime,
+                      const NodeRuntimeManifest &manifest);
 };
 
 } // namespace nodo::node

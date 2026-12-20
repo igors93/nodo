@@ -24,6 +24,9 @@ public:
 
     // Publish deletion durably. If the name was absent, return false.
     static bool removeDurable(const std::filesystem::path& path);
+    // Isolate an unpublished directory after an interrupted bootstrap.
+    static void retireDirectory(const std::filesystem::path& path,
+                                const std::filesystem::path& backup);
     static void syncParent(const std::filesystem::path& path);
 
     // Thread-local test observer. A test may throw or terminate its child

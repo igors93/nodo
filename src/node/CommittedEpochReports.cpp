@@ -32,7 +32,7 @@ struct Prefix {
 };
 
 std::filesystem::path cursorPath(const NodeDataDirectoryConfig &directory) {
-  return directory.runtimeDirectoryPath() / "epoch_reports.cursor";
+  return directory.epochMonetaryReportPath().parent_path() / "epoch_reports.cursor";
 }
 
 std::string readReport(const std::filesystem::path &path) {
@@ -187,14 +187,21 @@ economics::EpochTreasuryReport treasuryReport(
 void CommittedEpochReports::refresh(const NodeDataDirectoryConfig &directory,
                                     const NodeRuntime &runtime,
                                     const NodeRuntimeManifest &manifest) {
+  const auto published = NodeDataDirectory::loadManifest(directory);
+  if (!published.loaded() || published.manifest().toFileContents() != manifest.toFileContents())
+    throw std::runtime_error("Epoch reports require the published finalized history.");
+  project(directory, runtime, manifest);
+}
+
+void CommittedEpochReports::project(const NodeDataDirectoryConfig &directory,
+                                    const NodeRuntime &runtime,
+                                    const NodeRuntimeManifest &manifest) {
   const auto &chain = runtime.blockchain();
   const auto &supply = runtime.supplyState();
   const auto &genesis = runtime.config().genesisConfig();
   const auto base = chain.replayBase();
   const auto genesisSupply = MonetaryFirewall::genesisSupply(genesis);
-  const auto published = NodeDataDirectory::loadManifest(directory);
-  if (!published.loaded() || published.manifest().toFileContents() != manifest.toFileContents() ||
-      genesis.deterministicId() != manifest.genesisConfigId() ||
+  if (!manifest.isValid() || genesis.deterministicId() != manifest.genesisConfigId() ||
       chain.baseHeight() != manifest.checkpointHeight() ||
       (chain.hasSnapshotBase() && !base) ||
       (base && (base->checkpointId() != manifest.checkpointId() ||

@@ -155,6 +155,13 @@ add_executable(nodo_finalization_benchmark EXCLUDE_FROM_ALL tools/FinalizationBe
 target_link_libraries(nodo_finalization_benchmark PRIVATE nodo_test_support)
 nodo_copy_mingw_runtime_dlls(nodo_finalization_benchmark)
 
+add_executable(nodo_bounded_history_benchmark EXCLUDE_FROM_ALL tools/BoundedHistoryBenchmark.cpp)
+target_link_libraries(nodo_bounded_history_benchmark PRIVATE nodo_test_support)
+if(WIN32)
+    target_link_libraries(nodo_bounded_history_benchmark PRIVATE psapi)
+endif()
+nodo_copy_mingw_runtime_dlls(nodo_bounded_history_benchmark)
+
 function(nodo_add_test test_name test_source)
     add_executable(${test_name}
         ${test_source}

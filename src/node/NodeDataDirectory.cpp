@@ -2,6 +2,7 @@
 #include "node/NodeDataDirectory.hpp"
 #include "node/AuthenticatedReplayBase.hpp"
 #include "node/CertifiedBlockAlarm.hpp"
+#include "node/CommittedEpochReports.hpp"
 #include "node/V1ArtifactStream.hpp"
 
 #include "config/GenesisDocumentCodec.hpp"
@@ -272,16 +273,31 @@ std::filesystem::path NodeDataDirectoryConfig::localPeerPath() const {
     return m_rootPath / "peers" / "local_peer.nodo";
 }
 
+namespace {
+// Readers select the immutable installation generation with the very same
+// manifest that selects the chain store. Until publication the genesis
+// round and its durable signing reservations must remain untouched.
+std::filesystem::path activeHistoryRoot(const NodeDataDirectoryConfig &directory) {
+    const auto &root = directory.rootPath();
+    if (!std::filesystem::exists(root / "bootstrap") ||
+        !std::filesystem::exists(directory.manifestPath())) return root;
+    const auto published = NodeDataDirectory::loadManifest(directory);
+    if (!published.loaded()) throw std::runtime_error("Cannot select active checkpoint history.");
+    return published.manifest().checkpointHeight()
+        ? directory.checkpointDirectoryPath(published.manifest().checkpointId()) : root;
+}
+} // namespace
+
 std::filesystem::path NodeDataDirectoryConfig::runtimeSnapshotPath() const {
-    return m_rootPath / "runtime" / "runtime_snapshot.nodo";
+    return activeHistoryRoot(*this) / "runtime" / "runtime_snapshot.nodo";
 }
 
 std::filesystem::path NodeDataDirectoryConfig::epochSnapshotManifestPath() const {
-    return m_rootPath / "runtime" / "epoch_snapshot_manifest.nodo";
+    return activeHistoryRoot(*this) / "runtime" / "epoch_snapshot_manifest.nodo";
 }
 
 std::filesystem::path NodeDataDirectoryConfig::fastSyncSnapshotsDirectoryPath() const {
-    return m_rootPath / "runtime" / "fast_sync_snapshots";
+    return activeHistoryRoot(*this) / "runtime" / "fast_sync_snapshots";
 }
 
 std::filesystem::path NodeDataDirectoryConfig::pruningManifestPath() const {
@@ -293,7 +309,7 @@ std::filesystem::path NodeDataDirectoryConfig::prunedBlocksDirectoryPath() const
 }
 
 std::filesystem::path NodeDataDirectoryConfig::consensusRecoveryPath() const {
-    return m_rootPath / "runtime" / "consensus_round.nodo";
+    return activeHistoryRoot(*this) / "runtime" / "consensus_round.nodo";
 }
 
 std::filesystem::path
@@ -302,7 +318,7 @@ NodeDataDirectoryConfig::pendingSlashingEvidenceDirectoryPath() const {
 }
 
 std::filesystem::path NodeDataDirectoryConfig::blocksDirectoryPath() const {
-    return m_rootPath / "blocks";
+    return activeHistoryRoot(*this) / "blocks";
 }
 
 std::filesystem::path NodeDataDirectoryConfig::chainStoreDirectoryPath() const {
@@ -350,11 +366,11 @@ std::filesystem::path NodeDataDirectoryConfig::governanceLifecyclePath(
 }
 
 std::filesystem::path NodeDataDirectoryConfig::epochMonetaryReportPath() const {
-    return m_rootPath / "runtime" / "epoch_monetary_report.nodo";
+    return activeHistoryRoot(*this) / "runtime" / "epoch_monetary_report.nodo";
 }
 
 std::filesystem::path NodeDataDirectoryConfig::epochTreasuryReportPath() const {
-    return m_rootPath / "runtime" / "epoch_treasury_report.nodo";
+    return activeHistoryRoot(*this) / "runtime" / "epoch_treasury_report.nodo";
 }
 
 std::filesystem::path NodeDataDirectoryConfig::runtimeSafetyStatePath() const {
@@ -1227,7 +1243,7 @@ NodeDataDirectoryReadResult NodeDataDirectory::publishStagedRuntime(
                 previous.checkpointAcceptedAt() != base->acceptedAt()) {
                 return reject("Staged history does not extend the installed checkpoint.");
             }
-        } else if (base && (height != 0 || !chain.tipIsCheckpoint())) {
+        } else if (base && height != 0) {
             return reject("Checkpoint installation requires a genesis directory.");
         }
         const auto directory = base
@@ -1255,6 +1271,14 @@ NodeDataDirectoryReadResult NodeDataDirectory::publishStagedRuntime(
         store->putTipState(persistedTip);
         store->setDurableSync(true);
         store->sync();
+        if (base && !previous.checkpointHeight()) {
+            const auto restored = store->loadTipState(chain.tipHeight());
+            if (!restored || restored->encode() != persistedTip.encode())
+                throw std::runtime_error("Checkpoint tip failed durable readback.");
+            ProtocolStateTransition::authenticatePersistedTipState(
+                staged.config().genesisConfig(), *restored, chain, &staged.validatorSetHistory());
+        }
+        storage::AtomicFile::notifyFaultHookForTesting("bootstrap.store", directory);
         const auto result = writeRuntimeSnapshot(directoryConfig, staged, updatedAt);
         if (result.loaded()) {
             return result;
@@ -1275,6 +1299,11 @@ NodeDataDirectoryReadResult NodeDataDirectory::publishStagedRuntime(
             if (chain.tipHeight() > height && actual.manifest().latestBlockHeight() == chain.tipHeight() &&
                 actual.manifest().latestBlockHash() == chain.tipHash() &&
                 actual.manifest().latestStateRoot() == chain.tipStateRoot()) {
+                const auto expected = NodeRuntimeManifest::fromRuntime(
+                    staged, before.manifest().createdAt(), updatedAt);
+                if (actual.manifest().toFileContents() != expected.toFileContents())
+                    return reject(reason + " The published checkpoint proof differs from staging.");
+                storage::AtomicFile::syncParent(directoryConfig.manifestPath());
                 return actual;
             }
             store->recoverToCommittedHeight(actual.manifest().latestBlockHeight());
@@ -1318,14 +1347,17 @@ NodeDataDirectoryReadResult NodeDataDirectory::writeRuntimeSnapshot(
             previous.checkpointHeight() != manifest.checkpointHeight() ||
             previous.checkpointAcceptedAt() != manifest.checkpointAcceptedAt()) {
             if (previous.latestBlockHeight() != 0 || !runtime.blockchain().replayBase() ||
-                manifest.latestBlockHeight() != manifest.checkpointHeight()) {
+                manifest.latestBlockHeight() < manifest.checkpointHeight()) {
                 throw std::invalid_argument("Cannot change the published checkpoint base.");
             }
             // The pin must be independently recoverable before publication.
             AuthenticatedReplayBase::load(directoryConfig, runtime.config().genesisConfig(), manifest);
         }
+        const NodeDataDirectoryConfig generation = manifest.checkpointHeight()
+            ? NodeDataDirectoryConfig(directoryConfig.checkpointDirectoryPath(manifest.checkpointId()))
+            : directoryConfig;
         writeTextFile(
-            directoryConfig.runtimeSnapshotPath(),
+            generation.runtimeSnapshotPath(),
             runtime.serialize() + "\n"
         );
 
@@ -1336,7 +1368,7 @@ NodeDataDirectoryReadResult NodeDataDirectory::writeRuntimeSnapshot(
             try {
                 const FastSyncSnapshot snapshot =
                     FastSyncSnapshotService::buildSnapshot(runtime, chain.tipTimestamp());
-                if (!FastSyncSnapshotService::persistSnapshot(directoryConfig, snapshot)) {
+                if (!FastSyncSnapshotService::persistSnapshot(generation, snapshot)) {
                     return NodeDataDirectoryReadResult::rejected(
                         NodeDataDirectoryReadStatus::IO_ERROR,
                         "Failed to persist fast-sync snapshot."
@@ -1351,7 +1383,7 @@ NodeDataDirectoryReadResult NodeDataDirectory::writeRuntimeSnapshot(
         }
 
         if (!consensus::ConsensusRecoveryStore::save(
-                directoryConfig.consensusRecoveryPath(),
+                generation.consensusRecoveryPath(),
                 runtime.consensusRoundManager().currentState())) {
             return NodeDataDirectoryReadResult::rejected(
                 NodeDataDirectoryReadStatus::IO_ERROR,
@@ -1359,10 +1391,16 @@ NodeDataDirectoryReadResult NodeDataDirectory::writeRuntimeSnapshot(
             );
         }
 
+        if (!previous.checkpointHeight() && manifest.checkpointHeight() &&
+            manifest.latestBlockHeight() > manifest.checkpointHeight()) {
+            CommittedEpochReports::project(generation, runtime, manifest);
+        }
+        storage::AtomicFile::notifyFaultHookForTesting("bootstrap.before-manifest", directoryConfig.manifestPath());
         writeTextFile(
             directoryConfig.manifestPath(),
             manifest.toFileContents()
         );
+        storage::AtomicFile::notifyFaultHookForTesting("bootstrap.after-manifest", directoryConfig.manifestPath());
 
         return NodeDataDirectoryReadResult::loaded(manifest);
     } catch (const std::exception& error) {

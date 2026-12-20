@@ -5,6 +5,7 @@
 #include "node/history/CheckpointBootstrap.hpp"
 
 #include <memory>
+#include <span>
 
 namespace nodo::node {
 
@@ -25,6 +26,16 @@ public:
                     const std::vector<unsigned char> &snapshot,
                     std::int64_t now, const core::BlockHeader &blockHeader);
 
+  // Reproduce the local confirmed tip from this pin, reading one body
+  // and finality record at a time. Does not change retention or storage.
+  static Ptr verifyRecovery(const NodeRuntime &runtime,
+                            const TrustedCheckpointAnchor &anchor,
+                            const FinalizedStateCheckpoint &checkpoint,
+                            const std::vector<unsigned char> &snapshot,
+                            std::int64_t now);
+  const EpochCheckpoint &epoch() const { return *m_epoch; }
+  const ArchiveFrontier &archive() const { return m_archive; }
+
   // Install into an initialized genesis directory under the history lock.
   // The caller supplies the out-of-band pin and the local acceptance time.
   static NodeRuntime install(const NodeDataDirectoryConfig &directory,
@@ -32,7 +43,8 @@ public:
                              const TrustedCheckpointAnchor &anchor,
                              const FinalizedStateCheckpoint &checkpoint,
                              const std::vector<unsigned char> &snapshot,
-                             std::int64_t now, const core::BlockHeader &blockHeader);
+                             std::int64_t now, const core::BlockHeader &blockHeader,
+                             std::span<const BootstrapFinalizedBlock> suffix = {});
   static Ptr load(const NodeDataDirectoryConfig &directory,
                   const config::GenesisConfig &genesis,
                   const NodeRuntimeManifest &manifest);
@@ -52,13 +64,16 @@ public:
 
 private:
   AuthenticatedReplayBase(const FinalizedStateCheckpoint &checkpoint,
-                          ProtocolReplayState state, std::int64_t acceptedAt,
+                          ProtocolReplayState state, std::shared_ptr<const EpochCheckpoint> epoch,
+                          ArchiveFrontier archive, std::int64_t acceptedAt,
                           const core::BlockHeader &blockHeader);
   const crypto::Hash256 m_checkpointId;
   const crypto::Hash256 m_proofHash;
   const core::BlockHeader m_blockHeader;
   const FinalizedStateCheckpoint m_checkpoint;
   const ProtocolReplayState m_state;
+  const std::shared_ptr<const EpochCheckpoint> m_epoch;
+  const ArchiveFrontier m_archive;
   const std::int64_t m_acceptedAt;
 };
 

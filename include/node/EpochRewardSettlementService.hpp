@@ -4,6 +4,7 @@
 #include "core/AccountStateView.hpp"
 #include "core/Block.hpp"
 #include "core/LedgerRecord.hpp"
+#include "core/ValidatorRegistry.hpp"
 #include "economics/EpochRewardDistributor.hpp"
 #include "node/RewardDistribution.hpp"
 #include "utils/Amount.hpp"
@@ -15,6 +16,7 @@
 namespace nodo::node {
 
 class NodeRuntime;
+class EpochCheckpoint;
 
 /*
  * Complete result of settling the preceding validator epoch in the first block
@@ -54,6 +56,12 @@ class EpochRewardSettlementService {
 public:
   static bool isSettlementHeight(std::uint64_t candidateHeight);
   static std::uint64_t settledEpochForHeight(std::uint64_t candidateHeight);
+
+  // Reconstruct the reward bundle before advancing a checkpoint replay.
+  static void verifySettlement(const EpochCheckpoint &epoch,
+                               const core::Block &block, utils::Amount supplyBefore,
+                               const std::string &chainId,
+                               const core::ValidatorSetHistory &history);
 
   static EpochRewardSettlement
   buildForCandidate(const NodeRuntime &runtime, std::uint64_t candidateHeight,

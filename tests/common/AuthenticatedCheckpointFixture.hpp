@@ -9,9 +9,44 @@
 #include "node/ValidatorSetSchedule.hpp"
 #include "node/history/FullProtocolStateSnapshot.hpp"
 
+#include "serialization/ObjectCodec.hpp"
 #include <stdexcept>
+#include <bit>
 
 namespace nodo::test {
+
+// Only for manually pinned single-validator fixtures. No archive provider
+// or removal authorization is constructed from these subtree commitments.
+inline node::ArchiveFrontier fixtureArchive(std::uint64_t count) {
+  serialization::CanonicalWriter writer;
+  writer.writeUInt64(count);
+  for (auto n = std::popcount(count); n > 0; --n)
+    writer.writeHash(testHash("archive-subtree-" + std::to_string(n)));
+  return node::ArchiveFrontier::decode(writer.byteString());
+}
+
+inline node::EpochCheckpoint fixtureEpoch(const core::BlockHeader &header,
+                                           const std::string &address) {
+  serialization::CanonicalWriter writer;
+  writer.writeUInt8(1);
+  writer.writeUInt64(header.height);
+  const auto prior = (header.height - 1) / node::NODO_VALIDATOR_EPOCH_BLOCKS;
+  writer.writeUInt32(prior ? 1 : 0);
+  if (prior) {
+    serialization::writeAccount(writer, address);
+    writer.writeUInt8(72);
+    writer.writeUInt64(prior);
+  }
+  const auto first = prior * node::NODO_VALIDATOR_EPOCH_BLOCKS + 1;
+  writer.writeUInt32(static_cast<std::uint32_t>(header.height - first + 1));
+  for (auto h = first; h <= header.height; ++h) {
+    writer.writeHash(h == header.height ? header.blockId() :
+                     h + 1 == header.height ? header.parentId : testHash(std::to_string(h)));
+    writer.writeUInt64(1);
+    writer.writeBytes({1});
+  }
+  return node::EpochCheckpoint::decode(writer.byteString());
+}
 
 // A signed localnet checkpoint fixture for tests that exercise a large
 // absolute height without materializing the preceding chain. It goes through
@@ -31,7 +66,9 @@ inline core::AuthenticatedCheckpointHeader authenticatedHeader(std::uint64_t hei
   const core::BlockHeader header{height, testHash("checkpoint-parent"), 1900000000,
       1, testHash("checkpoint-records"), state.stateRoot, testHash("checkpoint-receipts"), {1, 2762, 0}};
   const auto snapshot = node::FullProtocolStateSnapshot::fromReplayState(
-      genesis, height, header.blockId(), header.timestamp, state);
+      genesis, height, header.blockId(), header.timestamp, state,
+      fixtureEpoch(header, validators.eligibleValidatorAddresses().at(0)),
+      fixtureArchive(parameters.sealedSegmentCount(height)));
   node::FinalizedStateCheckpointFields fields;
   fields.networkName = network.networkName();
   fields.chainId = network.chainId();
@@ -51,7 +88,7 @@ inline core::AuthenticatedCheckpointHeader authenticatedHeader(std::uint64_t hei
   fields.consensusContextDigest = snapshot.consensusContextDigest();
   fields.snapshotDigest = snapshot.digest(parameters.snapshotChunkBytes());
   fields.archiveSealedSegmentCount = parameters.sealedSegmentCount(height);
-  fields.archiveIndexRoot = testHash("checkpoint-archive");
+  fields.archiveIndexRoot = snapshot.archive().root();
   if (height > parameters.checkpointIntervalBlocks()) {
     fields.previousCheckpointHeight = height - parameters.checkpointIntervalBlocks();
     fields.previousCheckpointId = testHash("previous-checkpoint");

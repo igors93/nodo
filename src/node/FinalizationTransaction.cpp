@@ -257,7 +257,14 @@ Result publish(const NodeDataDirectoryConfig &dir, NodeRuntime &runtime,
   const auto tipPath = FinalizedBlockStore::blockFilePath(dir, chain.tipHeight());
   Journal journal;
   journal.parent = parent;
+  // Historical catch-up can finalize a block whose timestamp predates
+  // local acceptance of the checkpoint. Keep publication time monotonic
+  // without changing the block, its certificate or its finalization time.
+  if (parent.checkpointHeight() && updatedAt > 0)
+    updatedAt = std::max(parent.updatedAt(), updatedAt);
   journal.target = NodeRuntimeManifest::fromRuntime(runtime, parent.createdAt(), updatedAt);
+  if (!journal.target.isValid())
+    return Result::rejected(Status::INVALID_RUNTIME, "Invalid finalization manifest.");
   const bool retry = chain.tipHeight() == parent.latestBlockHeight();
   if (chain.tipHeight() < artifacts.size() ||
       (!retry && chain.tipHeight() - artifacts.size() != parent.latestBlockHeight()) ||

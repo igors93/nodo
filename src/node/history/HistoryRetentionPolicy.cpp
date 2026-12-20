@@ -1,6 +1,7 @@
 #include "node/history/HistoryRetentionPolicy.hpp"
 
 #include "node/AccountabilityWindow.hpp"
+#include "node/GovernanceExecutor.hpp"
 #include "node/ValidatorLifecycle.hpp"
 
 #include <algorithm>
@@ -89,9 +90,35 @@ std::string retentionCategoryToString(RetentionCategory category) {
   return "GENESIS_AND_IDENTITY";
 }
 
+void RetentionInputs::holdGovernance(const GovernanceExecutor &governance) {
+  earliestOpenGovernanceHeight.reset();
+  earliestTimelockedTreasuryHeight.reset();
+  for (const auto &id : governance.proposalIds()) {
+    const auto proposal = governance.proposalSnapshot(id);
+    const bool pendingExecution = proposal.status == GovernanceProposalStatus::APPROVED ||
+                                  proposal.status == GovernanceProposalStatus::QUEUED_FOR_EXECUTION;
+    if (pendingExecution || proposal.status == GovernanceProposalStatus::PENDING ||
+        proposal.status == GovernanceProposalStatus::ACTIVE) {
+      const auto created = proposal.createdHeight;
+      earliestOpenGovernanceHeight = std::min(earliestOpenGovernanceHeight.value_or(created), created);
+      if (pendingExecution)
+        earliestTimelockedTreasuryHeight =
+            std::min(earliestTimelockedTreasuryHeight.value_or(created), created);
+    }
+  }
+}
+
 RetentionPlan HistoryRetentionPolicy::plan(
     const config::HistoryParameters &parameters, const RetentionInputs &in) {
-  if (!parameters.isValid()) {
+  return project(parameters, in, NODO_VALIDATOR_EPOCH_BLOCKS);
+}
+
+RetentionPlan HistoryRetentionPolicy::project(
+    const config::HistoryParameters &parameters, const RetentionInputs &in,
+    std::uint64_t epochBlocks) {
+  if (!epochBlocks || !parameters.isValid() ||
+      (in.mode != NodeStorageMode::ARCHIVE && in.mode != NodeStorageMode::NORMAL &&
+       in.mode != NodeStorageMode::LIGHT)) {
     throw std::invalid_argument("Retention planning needs valid parameters.");
   }
   if (in.tipHeight == UINT64_MAX) {
@@ -130,6 +157,7 @@ RetentionPlan HistoryRetentionPolicy::plan(
                                           in.checkpointSnapshotHeights.end());
   for (const auto h : in.verifiedCheckpointHeights) {
     if (h > plan.baseCheckpointHeight.value_or(0) && h <= in.tipHeight &&
+        h >= in.installedCheckpointHeight && parameters.isCheckpointHeight(h) &&
         in.tipHeight - h >= parameters.checkpointConfirmationBlocks() &&
         snapshots.contains(h)) {
       plan.baseCheckpointHeight = h;
@@ -142,19 +170,16 @@ RetentionPlan HistoryRetentionPolicy::plan(
       ? permanentRule(RetentionCategory::BLOCK_BODIES, "keep every installed block body")
       : windowRule(RetentionCategory::BLOCK_BODIES, safeBelow,
                    "keep the last " + std::to_string(retention) +
-                       " blocks in the RPC window and all bodies for audit until 3.17"));
+                       " blocks in the RPC window and all unproven bodies"));
 
   const std::uint64_t replayFloor =
       plan.baseCheckpointHeight ? *plan.baseCheckpointHeight + 1 : 0;
   safeBelow = std::min(safeBelow, replayFloor);
 
-  // Epoch reward settlement replays the participation of the whole current
-  // epoch from its blocks and finality records.
-  const std::uint64_t settlementFloor =
-      in.tipHeight == 0
-          ? 0
-          : ValidatorLifecycle::epochStartBlock(
-                ValidatorLifecycle::epochIndexForBlock(in.tipHeight + 1));
+  // The first block of a new epoch settles the preceding one. Even at
+  // height k * epochBlocks that settlement has not yet been finalized.
+  const std::uint64_t settlementFloor = in.tipHeight == 0 ? 0 :
+      in.tipHeight - (in.tipHeight - 1) % epochBlocks;
   safeBelow = std::min(safeBelow, settlementFloor);
   plan.rules.push_back(windowRule(
       RetentionCategory::REWARD_SETTLEMENT, settlementFloor,
@@ -175,25 +200,14 @@ RetentionPlan HistoryRetentionPolicy::plan(
       in.earliestTimelockedTreasuryHeight.value_or(safeBelow),
       "keep blocks of approved or queued treasury actions until executed"));
 
-  // Archival availability: never drop a segment the archive layer has not
-  // proven to be held by enough distinct providers.
-  const std::uint32_t minReplicas =
-      parameters.archiveMinProvenReplicasBeforePrune();
-  if (minReplicas > 0 && safeBelow > 1) {
-    const std::uint64_t needed = parameters.segmentIndexForHeight(safeBelow - 1);
-    for (std::uint64_t segment = 0; segment <= needed; ++segment) {
-      if (segment >= in.provenReplicasBySegment.size() ||
-          in.provenReplicasBySegment[segment] < minReplicas) {
-        safeBelow =
-            std::min(safeBelow, parameters.segmentFirstHeight(segment));
-        break;
-      }
-    }
-  }
+  // The V1 ledger has no finalized provider assignment, bonded operator
+  // identity or proof-inclusion records. Even development profiles with a
+  // zero configured minimum must retain bodies. An isolated rehearsal can
+  // inspect the candidate range but cannot publish a pruning manifest.
+  plan.blockBodyCandidateBelowHeight = archive ? 0 : safeBelow;
   plan.rules.push_back(windowRule(
-      RetentionCategory::ARCHIVE_SEGMENTS, safeBelow,
-      "drop block bodies only after " + std::to_string(minReplicas) +
-          " distinct archive providers prove the segment"));
+      RetentionCategory::ARCHIVE_SEGMENTS, 0,
+      "retain segments pending finalized proofs from independent operators"));
 
   // Equivocation evidence verification needs validator sets, not bodies;
   // the checkpoint snapshot window carries them.
@@ -212,7 +226,6 @@ RetentionPlan HistoryRetentionPolicy::plan(
       RetentionCategory::MEMPOOL_AND_OPERATIONAL, 0,
       "mempool and runtime files are operational state, not history"));
 
-  plan.blockBodySafeBelowHeight = archive ? 0 : safeBelow;
   if (archive) {
     plan.blockBodyBlockers.push_back("archive mode keeps every block");
   }
@@ -220,15 +233,11 @@ RetentionPlan HistoryRetentionPolicy::plan(
     plan.blockBodyBlockers.push_back(
         "no verified checkpoint is past the confirmation depth");
   }
-  if (!in.checkpointBaseReloadSupported) {
-    plan.blockBodyBlockers.push_back(
-        "body deletion requires checkpoint recovery, complete settlement "
-        "evidence and verified archival coverage (roadmap 3.17)");
-  }
-  if (plan.blockBodySafeBelowHeight <= 1) {
-    plan.blockBodyBlockers.push_back("no block is below every retention floor");
-  }
-  plan.blockBodyPruningAllowed = plan.blockBodyBlockers.empty();
+  plan.blockBodyBlockers.push_back(
+      "V1 lacks finalized operator assignments, archive proofs and provider recovery "
+      "required for body deletion (roadmap 3.17, 6.9 and 9B.4)");
+  if (plan.blockBodyCandidateBelowHeight <= 1)
+    plan.blockBodyBlockers.push_back("no block is below every local retention floor");
 
   // Checkpoint snapshots: keep the newest N and the base; archives keep all.
   if (!archive) {

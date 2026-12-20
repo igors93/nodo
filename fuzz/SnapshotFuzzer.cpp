@@ -59,7 +59,7 @@ void checkDomains(const fuzz::Selected &outer) {
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
                                       std::size_t size) {
-  const auto input = fuzz::select(data, size, 9);
+  const auto input = fuzz::select(data, size, 11);
   if (!input.has_value()) {
     return 0;
   }
@@ -132,6 +132,18 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
     (void)fuzz::canonical(
         "FinalizedStateCheckpoint::decode", bytes,
         [&] { return node::FinalizedStateCheckpoint::decode(bytes); }, encode);
+    break;
+  }
+  case 9: {
+    const auto text = input->text();
+    (void)fuzz::canonical("EpochCheckpoint::decode", text,
+        [&] { return node::EpochCheckpoint::decode(text); }, encode);
+    break;
+  }
+  case 10: {
+    const auto text = input->text();
+    (void)fuzz::canonical("ArchiveFrontier::decode", text,
+        [&] { return node::ArchiveFrontier::decode(text); }, encode);
     break;
   }
   default: {

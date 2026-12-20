@@ -46,6 +46,27 @@ bool sameRecords(
     return true;
 }
 
+struct RewardBundle {
+    economics::EpochRewardDistribution distribution;
+    std::vector<core::LedgerRecord> records;
+};
+
+// One derivation for production, voting, audit and checkpoint replay.
+RewardBundle rewardBundle(const EpochCheckpoint& checkpoint,
+                          const std::string& chainId,
+                          const core::ValidatorSetHistory& history,
+                          utils::Amount supplyBefore, std::int64_t timestamp) {
+    const auto work = checkpoint.settlement(chainId, history, timestamp);
+    auto distribution = economics::EpochRewardDistributor::distribute(
+        work.epoch(), work.startBlock(), work.endBlock(), supplyBefore, utils::Amount(),
+        work.targetWorkWeight(), economics::EpochEmissionPolicy::developmentDefaultPolicy(),
+        work.workRecords(), work.scoreRecords(), checkpoint.blockHash(), timestamp);
+    auto records = work.ledgerRecords(timestamp);
+    const auto rewards = economics::EpochRewardLedgerBuilder::buildLedgerRecords(distribution, timestamp);
+    records.insert(records.end(), rewards.records().begin(), rewards.records().end());
+    return {std::move(distribution), std::move(records)};
+}
+
 } // namespace
 
 EpochRewardSettlement::EpochRewardSettlement()
@@ -182,48 +203,12 @@ EpochRewardSettlement EpochRewardSettlementService::buildFromFinalizedHistory(
     if (!isSettlementHeight(candidateHeight) || candidateTimestamp <= 0) {
         throw std::invalid_argument("Invalid finalized history reward context.");
     }
-    const std::uint64_t epoch = settledEpochForHeight(candidateHeight);
-    const std::uint64_t startBlock = ValidatorLifecycle::epochStartBlock(epoch);
-    const std::uint64_t endBlock = ValidatorLifecycle::epochEndBlock(epoch);
-    const auto& chain = runtime.blockchain();
-    if (chain.empty() || chain.baseHeight() >= startBlock ||
-        chain.tipHeight() < endBlock ||
-        runtime.finalizationRegistry().highestFinalizedHeight() < endBlock) {
-        throw std::logic_error("Epoch reward settlement requires complete finalized history at heights " +
-                               std::to_string(startBlock) + " through " +
-                               std::to_string(endBlock) + ".");
-    }
-    if (chain.hasSnapshotBase() && !chain.replayBase()) {
-        throw std::logic_error("Epoch reward settlement requires an authenticated checkpoint.");
-    }
-    const EpochParticipationSnapshot participation = EpochParticipation::build(
-        epoch, startBlock, endBlock,
-        runtime.config().genesisConfig().networkParameters().chainId(),
-        runtime.blockchain(), runtime.validatorSetHistory(),
-        runtime.finalizationRegistry(), candidateTimestamp
-    );
-    const std::optional<core::Block> endBlockOpt =
-        runtime.blockchain().blockByHeight(endBlock);
-    if (!endBlockOpt.has_value()) {
-        throw std::logic_error("Epoch end block is missing from blockchain.");
-    }
-    const economics::EpochRewardDistribution distribution =
-        economics::EpochRewardDistributor::distribute(
-            epoch, startBlock, endBlock,
-            supplyBefore, utils::Amount(),
-            participation.targetWorkWeight(),
-            economics::EpochEmissionPolicy::developmentDefaultPolicy(),
-            participation.workRecords(), participation.scoreRecords(),
-            endBlockOpt->hash(),
-            candidateTimestamp
-        );
-
-    std::vector<core::LedgerRecord> canonical =
-        participation.ledgerRecords(candidateTimestamp);
-    const auto rewardLedger = economics::EpochRewardLedgerBuilder::buildLedgerRecords(
-        distribution, candidateTimestamp
-    );
-    canonical.insert(canonical.end(), rewardLedger.records().begin(), rewardLedger.records().end());
+    const auto& history = runtime.validatorSetHistory();
+    const auto& chainId = runtime.config().genesisConfig().networkParameters().chainId();
+    const auto checkpoint = EpochCheckpoint::capture(
+        chainId, runtime.blockchain(), history, runtime.finalizationRegistry(), candidateHeight - 1);
+    auto [distribution, canonical] = rewardBundle(
+        checkpoint, chainId, history, supplyBefore, candidateTimestamp);
     const auto rewardDistributions = RewardDistributionCalculator::buildFromEpochRewards(
         distribution.genesisRewardRecords(), candidateHeight
     );
@@ -244,6 +229,25 @@ EpochRewardSettlement EpochRewardSettlementService::buildFromFinalizedHistory(
         throw std::logic_error("Epoch reward settlement builder produced an invalid result.");
     }
     return settlement;
+}
+
+void EpochRewardSettlementService::verifySettlement(
+    const EpochCheckpoint& epoch, const core::Block& block,
+    utils::Amount supplyBefore, const std::string& chainId,
+    const core::ValidatorSetHistory& history
+) {
+    const auto actual = epochRecords(block.records());
+    if (!isSettlementHeight(block.index())) {
+        if (!actual.empty()) throw std::invalid_argument("Unexpected epoch reward records.");
+        return;
+    }
+    if (epoch.height() != block.index() - 1 || epoch.blockHash() != block.previousHash()) {
+        throw std::invalid_argument("Settlement does not extend its finalized epoch.");
+    }
+    const auto expected = rewardBundle(epoch, chainId, history, supplyBefore, block.timestamp());
+    if (!sameRecords(actual, expected.records)) {
+        throw std::invalid_argument("Epoch reward records differ from checkpoint participation.");
+    }
 }
 
 std::vector<core::LedgerRecord> EpochRewardSettlementService::epochRecords(
@@ -273,8 +277,8 @@ bool EpochRewardSettlementService::candidateRecordsMatch(
             rejectionReason.clear();
             return true;
         }
-        // Building the reference reads only the local finalized epoch.
-        // An incomplete checkpoint suffix cannot prove a record mismatch.
+        // A missing pinned prefix or a gap in the local suffix is a local
+        // availability problem, distinct from a mismatching candidate.
         if (historyUnavailable) *historyUnavailable = true;
         const EpochRewardSettlement expected = buildForCandidate(
             runtime, candidate.index(), candidate.timestamp()
@@ -308,13 +312,14 @@ bool EpochRewardSettlementService::finalizedRecordsMatch(
             rejectionReason.clear();
             return true;
         }
-        const EpochRewardSettlement expected = buildFromFinalizedHistory(
-            runtime, finalizedBlock.index(), finalizedBlock.timestamp(), supplyBefore
-        );
-        if (!sameRecords(actual, expected.canonicalRecords())) {
-            rejectionReason = "Finalized epoch rewards do not match quorum participation history.";
-            return false;
-        }
+        // At audit time the tip already includes the payout. Reconstruct
+        // the records from the historical supply and epoch, without
+        // crediting them again against a later account balance.
+        const auto& chainId = runtime.config().genesisConfig().networkParameters().chainId();
+        const auto& sets = runtime.validatorSetHistory();
+        const auto epoch = EpochCheckpoint::capture(
+            chainId, runtime.blockchain(), sets, runtime.finalizationRegistry(), finalizedBlock.index() - 1);
+        verifySettlement(epoch, finalizedBlock, supplyBefore, chainId, sets);
         rejectionReason.clear();
         return true;
     } catch (const std::exception& error) {

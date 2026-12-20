@@ -265,12 +265,20 @@ std::optional<crypto::Hash256> Blockchain::tipStateRoot() const {
   return latestBlock().stateRoot();
 }
 
+namespace {
+constexpr std::optional<std::uint64_t> successor(std::uint64_t height) {
+  if (height == std::numeric_limits<std::uint64_t>::max()) return std::nullopt;
+  return height + 1;
+}
+// A valid V1 checkpoint cannot reach the u64 boundary. Check the
+// independent height arithmetic even when no such fixture can exist.
+static_assert(successor(UINT64_MAX - 1) == UINT64_MAX && !successor(UINT64_MAX));
+} // namespace
+
 std::uint64_t Blockchain::nextHeight() const {
-  const auto tip = tipHeight();
-  if (tip == std::numeric_limits<std::uint64_t>::max()) {
-    throw std::overflow_error("No successor for the maximum block height.");
-  }
-  return tip + 1;
+  const auto next = successor(tipHeight());
+  if (!next) throw std::overflow_error("No successor for the maximum block height.");
+  return *next;
 }
 
 std::size_t Blockchain::cachedBlockCount() const {
@@ -622,8 +630,7 @@ namespace {
 
 bool extends(std::uint64_t parentHeight, const crypto::Hash256 &parentHash,
              std::int64_t parentTime, const Block &block, bool requireCommitments) {
-  return parentHeight != std::numeric_limits<std::uint64_t>::max() &&
-         block.index() == parentHeight + 1 &&
+  return successor(parentHeight) == block.index() &&
          block.parent().references(parentHash) &&
          block.timestamp() > parentTime && block.isValid(requireCommitments);
 }

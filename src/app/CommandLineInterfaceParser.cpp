@@ -863,7 +863,7 @@ std::string CommandLineInterface::helpText() {
          "  nodo checkpoint verify-bootstrap --source-dir PATH "
          "--trusted-checkpoint HEIGHT:CHECKPOINT_ID [--data-dir PATH]\n"
          "  nodo checkpoint install --source-dir PATH "
-         "--trusted-checkpoint HEIGHT:CHECKPOINT_ID --data-dir PATH\n"
+         "--trusted-checkpoint HEIGHT:CHECKPOINT_ID --data-dir PATH [--height TIP]\n"
          "  nodo checkpoint audit-suffix [--data-dir PATH]\n"
          "  nodo storage status|migrate [--data-dir PATH] [--json]\n"
          "  nodo storage migrate|verify-migration --trusted-genesis HASH --trusted-tip HASH "

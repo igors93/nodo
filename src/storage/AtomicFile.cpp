@@ -52,13 +52,14 @@ public:
       : m_path(path) {
     const bool create = mode == Mode::Create;
 #ifdef _WIN32
+    const auto native = detail::ioPath(path);
     const DWORD access = mode == Mode::Read ? GENERIC_READ : GENERIC_WRITE;
     const DWORD share = create ? 0 : FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     const DWORD flags = create ? FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT
                                : mode == Mode::Barrier ? FILE_FLAG_OPEN_REPARSE_POINT
                                                        : FILE_ATTRIBUTE_NORMAL;
     if (!detail::retryWindowsIo([&] {
-          m_handle = ::CreateFileW(path.c_str(), access, share, nullptr,
+          m_handle = ::CreateFileW(native.c_str(), access, share, nullptr,
                                    create ? CREATE_NEW : OPEN_EXISTING, flags, nullptr);
           return m_handle != INVALID_HANDLE_VALUE;
         }, path)) {
@@ -223,11 +224,22 @@ void AtomicFile::notifyFaultHookForTesting(std::string_view step,
   }
 }
 
+void AtomicFile::retireDirectory(const std::filesystem::path &path,
+                                 const std::filesystem::path &backup) {
+  if (!std::filesystem::is_directory(std::filesystem::symlink_status(path)) ||
+      std::filesystem::exists(std::filesystem::symlink_status(backup)))
+    throw std::invalid_argument("Invalid unpublished directory retirement.");
+  detail::replaceFile(path, backup, true);
+  syncRename(backup);
+}
+
 void AtomicFile::syncParent(const std::filesystem::path &path) {
 #ifdef _WIN32
   // Win32 has no portable directory fsync. After a write-through rename,
   // retrying the barrier also flushes the file currently owning the name.
-  if (std::filesystem::exists(path)) {
+  // Created directories follow the same barrier as createParent().
+  const auto status = std::filesystem::symlink_status(path);
+  if (std::filesystem::exists(status) && !std::filesystem::is_directory(status)) {
     DurableFile(path, DurableFile::Mode::Barrier).syncAndClose();
   }
 #endif
@@ -257,7 +269,8 @@ bool AtomicFile::removeDurable(const std::filesystem::path &path) {
   const auto retired = makeTemporaryPath(path);
   detail::replaceFile(path, retired, true);
   notifyFaultHookForTesting("atomic.retire", path);
-  if (!detail::retryWindowsIo([&] { return ::DeleteFileW(retired.c_str()); },
+  const auto native = detail::ioPath(retired);
+  if (!detail::retryWindowsIo([&] { return ::DeleteFileW(native.c_str()); },
                               retired, true)) {
     const std::error_code error(static_cast<int>(::GetLastError()), std::system_category());
     if (error.value() != ERROR_FILE_NOT_FOUND) {
@@ -294,7 +307,11 @@ void AtomicFile::writeTextFile(const std::filesystem::path &path,
   } catch (...) {
     if (created) {
       std::error_code ignored;
+#ifdef _WIN32
+      std::filesystem::remove(detail::ioPath(temporaryPath), ignored);
+#else
       std::filesystem::remove(temporaryPath, ignored);
+#endif
     }
     throw;
   }

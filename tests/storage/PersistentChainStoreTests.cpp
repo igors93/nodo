@@ -932,7 +932,7 @@ void testFinalityValidatorSetsStateRootsSupplyAndRecovery() {
 
 void testCheckpointIndexReopenAndRecovery() {
   const auto dir = makeTempStoreDir("checkpoint");
-  constexpr auto base = (std::uint64_t{1} << 60) + 40;
+  constexpr auto base = 96 * node::NODO_VALIDATOR_EPOCH_BLOCKS + 40;
   const auto anchor = test::authenticatedHeader(base);
   const auto first = makeChainBlock(base + 1, anchor.hash(), anchor.timestamp() + 1);
   const auto second = makeChainBlock(base + 2, first.hash(), anchor.timestamp() + 2);
@@ -1008,7 +1008,7 @@ void testAppendUndoRepairsTornTablesAndCanBeRetried() {
   using Store = storage::PersistentChainStore;
   const auto dir = makeTempStoreDir("append-undo");
   constexpr std::uint64_t base = (std::uint64_t{1} << 57) + 8;
-  const auto checkpoint = test::authenticatedHeader(base);
+  const auto checkpoint = test::authenticatedHeader(8);
   const auto first = makeChainBlock(base + 1, checkpoint.hash(), checkpoint.timestamp() + 1);
   const auto last = makeChainBlock(base + 2, first.hash(), first.timestamp() + 1);
   const auto &validators = checkpoint.replayBase()->state().execution.validators;

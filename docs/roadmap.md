@@ -1202,14 +1202,37 @@ phase gate. Each unresolved contradiction below blocks that gate.
   2,881. C++ and Python agreed on 17,376 inputs. The documented command
   checks passed for 234 CLI calls and eight daemon sessions with live RPC.
 
-- [ ] **3.17 · Critical · Bounded normal-node storage is not operational.**
-  [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md) provides finalized checkpoints, full protocol snapshots, archive commitments and a crash-safe pruning planner. Local installation and restart from a pinned checkpoint are covered by 3.4. Validator scores still depend on earlier settlement blocks and an incomplete epoch can lack participation evidence. The pruning engine therefore continues to refuse block-body deletion.
-  *Fix:* commit all replay-dependent state, including validator scores, at each checkpoint; install only a QC-verified, weak-subjectivity-anchored snapshot; persist a checkpoint base and bounded post-base block range atomically; reload and validate production, voting, RPC and reward settlement from that base; then enable body pruning only after verified distinct archive replicas and every retention floor. Test restart and crash injection after every deletion and a million-block bounded-memory run. Never remove the current safety blocker before these checks pass.
+- [ ] **3.17 · Critical · Bound normal-node history and recover from authenticated checkpoints.**
+  [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md)
+  defines the retention rules. The following local capabilities are implemented.
 
-  Exercise the pruning planner against verified retention inputs in an
-  isolated store. This cannot authorize V1 deletion without actual proofs.
-  Retain bodies whenever any proof or recovery condition is missing.
-  Test real provider settlement and recovery separately in 6.9 and 9B.4.
+  - [x] [Checkpoint continuation](../src/node/history/FullProtocolStateSnapshot.cpp)
+    binds prior validator scores, unsettled participation, the evidence
+    window and the archive frontier to an independently trusted checkpoint.
+    Verify the original header, state, stake and QC. Reject obsolete kind
+    313 snapshots and incompatible or incomplete continuations.
+  - [x] [Local installation](development/sync-pruning-snapshots.md#installing-an-authenticated-base)
+    publishes the proof, state, indexes, signing cursor and up to four
+    verified successors with one manifest. Stream longer verification
+    requests. Test [process death](../tests/node/history/CheckpointInstallCrashTests.cpp),
+    [voting, production, settlement and restart](../tests/node/history/AuthenticatedHeightTests.cpp)
+    and [HTTP queries](../tests/node/NodeRpcServerHttpTests.cpp).
+  - [x] [Exercise the planner](../tests/node/history/PruningTests.cpp) with
+    a verified recovery replay, retention floors, signed responses from
+    distinct operators and segment membership in an isolated history.
+    Rehearsal results cannot authorize deletion. Interrupt each permitted
+    snapshot or cache removal and recover the journal.
+  - [x] [Measure one million linked bodies](development/bounded-history-benchmark.md)
+    from genesis and above a pin. The Windows reader retained at most
+    eleven resident bodies and sixteen cached hashes in both runs.
+
+  **Remaining gate.** The measured memory bound applies to history access.
+  Live execution domains can still grow with historical events (3.19).
+  V1 keeps every local body and reports zero authorized deletions. Preserve
+  this restriction until the protocol can prove operator independence,
+  assignments, sufficient finalized replicas and retrieval under failure.
+  Provider settlement belongs to 6.9 and recovery drills to 9B.4.
+  Network acquisition of authenticated snapshots remains in 5.3.
 
 - [ ] **3.18 · Critical · Canonical balances do not require a coin-lot ledger.**
   `src/core/StateTransitionPreview.cpp:208–211,434–437` and `src/core/TransactionExecutionRouter.cpp:173–193` make lot checks conditional. `src/node/ProtocolStateTransition.cpp:224–232,347–360` supplies no mandatory lot registry. `src/node/ProtocolDomainCodec.cpp:172–181` omits lots. The opt-in demonstrations in `tests/core/StateTransitionPreviewTests.cpp:581–665` do not establish live conservation.

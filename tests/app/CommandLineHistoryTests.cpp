@@ -124,6 +124,22 @@ int main() {
     const std::vector<std::string> install{
         "checkpoint", "install", "--source-dir", chain.path().string(),
         "--trusted-checkpoint", "8:" + id8.toHex(), "--timestamp", now};
+    {
+      HistoryChainFixture batch("cli-install-batch");
+      auto request = install;
+      request.insert(request.end(), {"--height", "13"});
+      run(batch, request, false);
+      request.back() = "7";
+      run(batch, request, false);
+      require(batch.height() == 0, "invalid installation range changed the manifest");
+      request.back() = "12";
+      require(contains(run(batch, request), "Finalized tip height: 12") && batch.height() == 12,
+              "installation must atomically include exactly four requested successors");
+      run(batch, {"node", "reload", "--network", "localnet"});
+      run(batch, {"checkpoint", "audit-suffix"});
+      batch.produce(1);
+      require(batch.height() == 13, "production after batch installation failed");
+    }
     const auto body = nodo::node::FinalizedBlockStore::blockFilePath(chain.directory(), 8);
     const auto other = nodo::node::FinalizedBlockStore::blockFilePath(chain.directory(), 9);
     const auto held = body.string() + ".held";

@@ -6,6 +6,7 @@
 #include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/NodeRuntime.hpp"
+#include "node/EpochRewardSettlementService.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "node/history/FullProtocolStateSnapshot.hpp"
 #include "node/history/HistoryPruningEngine.hpp"
@@ -121,9 +122,9 @@ CheckpointArtifacts CheckpointService::build(
     const config::HistoryParameters &parameters, std::uint64_t height,
     const crypto::Hash256 &blockHash, const crypto::Hash256 &previousBlockHash,
     std::int64_t blockTimestamp, const ProtocolReplayState &replayState,
-    const consensus::QuorumCertificate &quorumCertificate,
+    const consensus::QuorumCertificate &quorumCertificate, const EpochCheckpoint &epoch,
     const HistoryStore &store, const archive::ArchivedBlockSource &blockSource,
-    const AuthenticatedReplayBase *base) {
+    const AuthenticatedReplayBase *base, ArchiveFrontier *cursor) {
   if (!parameters.isValid() || !parameters.isCheckpointHeight(height)) {
     throw std::invalid_argument("Height is not a scheduled checkpoint height.");
   }
@@ -136,26 +137,15 @@ CheckpointArtifacts CheckpointService::build(
     throw std::invalid_argument("Checkpoint does not extend the authenticated base.");
   }
 
-  const FullProtocolStateSnapshot snapshot =
-      FullProtocolStateSnapshot::fromReplayState(
-          genesisConfig, height, blockHash, blockTimestamp, replayState);
-  if (!snapshot.state().verifiesProtocolStateRoot()) {
-    throw std::logic_error(
-        "Local protocol state does not reproduce the finalized state root.");
-  }
-
   CheckpointArtifacts artifacts;
-  std::vector<archive::ArchiveSegmentCommitment> commitments;
-  const std::uint64_t sealed = parameters.sealedSegmentCount(height);
-  const auto prefix = base ? base->checkpoint().fields().archiveSealedSegmentCount : 0;
-  for (std::uint64_t index = 0; index < sealed; ++index) {
+  const auto sealed = parameters.sealedSegmentCount(height);
+  auto frontier = cursor ? *cursor : base ? base->archive() : ArchiveFrontier{};
+  if (frontier.count() > sealed)
+    throw std::logic_error("Archive cursor is ahead of the checkpoint.");
+  for (auto index = frontier.count(); index < sealed; ++index) {
     std::optional<archive::ArchiveSegmentCommitment> stored =
         store.loadSegmentCommitment(index);
     if (!stored) {
-      if (index < prefix) {
-        throw std::runtime_error("Missing archive commitment preceding the checkpoint at segment " +
-                                 std::to_string(index));
-      }
       const archive::ArchiveSegmentIndex built =
           archive::ArchiveSegmentBuilder::build(parameters, network.chainId(),
                                                 index, blockSource);
@@ -168,11 +158,15 @@ CheckpointArtifacts CheckpointService::build(
                              std::to_string(index) +
                              " does not match the network parameters.");
     }
-    commitments.push_back(*stored);
-    if (base && index + 1 == prefix &&
-        archive::ArchiveIndex::root(commitments) != base->checkpoint().fields().archiveIndexRoot) {
-      throw std::runtime_error("Archive prefix differs from the authenticated checkpoint.");
-    }
+    frontier.append(*stored);
+  }
+
+  const FullProtocolStateSnapshot snapshot =
+      FullProtocolStateSnapshot::fromReplayState(
+          genesisConfig, height, blockHash, blockTimestamp, replayState, epoch, frontier);
+  if (!snapshot.state().verifiesProtocolStateRoot()) {
+    throw std::logic_error(
+        "Local protocol state does not reproduce the finalized state root.");
   }
 
   FinalizedStateCheckpointFields fields;
@@ -202,7 +196,7 @@ CheckpointArtifacts CheckpointService::build(
   fields.snapshotDigest = FullProtocolStateSnapshot::digestOfEncoding(
       artifacts.snapshotBytes, parameters.snapshotChunkBytes());
   fields.archiveSealedSegmentCount = sealed;
-  fields.archiveIndexRoot = archive::ArchiveIndex::root(commitments);
+  fields.archiveIndexRoot = frontier.root();
   if (height > parameters.checkpointIntervalBlocks()) {
     const std::uint64_t previousHeight =
         height - parameters.checkpointIntervalBlocks();
@@ -237,6 +231,7 @@ CheckpointArtifacts CheckpointService::build(
                       crypto::ProtocolCryptoContext::fromNetworkName(
                           network.networkName())),
                   "certificate verification");
+  if (cursor) *cursor = frontier;
   return artifacts;
 }
 
@@ -299,13 +294,7 @@ void CheckpointService::persistIntermediateCheckpoints(
   if (last <= previousHeight || !StorageMigration::supportsHistoryLayout(directory)) return;
   const auto base = chain.replayBase();
   const HistoryStore history(directory);
-  if (base && history.contiguousSegmentCommitmentCount() <
-                  base->checkpoint().fields().archiveSealedSegmentCount) {
-    // A locally installed pin need not include the earlier archive index.
-    // Never manufacture an archive prefix from the post-checkpoint suffix.
-    return;
-  }
-
+  auto frontier = base ? base->archive() : ArchiveFrontier{};
   // The two tip slots preserve the pre-batch version. Its validator
   // history must stop at parent + 1 even if this batch rotated the set.
   const auto store = runtime.persistentChainStore();
@@ -328,21 +317,28 @@ void CheckpointService::persistIntermediateCheckpoints(
   }
   const auto source = runtimeBlockSource(runtime);
   const auto context = crypto::ProtocolCryptoContext::fromNetworkName(params.networkName());
+  auto epoch = cursor ? EpochCheckpoint::capture(genesis.networkParameters().chainId(), chain,
+      runtime.validatorSetHistory(), runtime.finalizationRegistry(), cursor) : EpochCheckpoint{};
   for (auto height = cursor + 1; height <= last; ++height) {
     const auto block = chain.blockByHeight(height);
     if (!block || block->index() != height || chain.hashAtHeight(height - 1) != block->previousHash())
       throw std::runtime_error("Missing linked block during checkpoint recovery.");
+    const auto record = runtime.finalizationRegistry().findRecordForHeight(height);
+    const auto validators = replay.validatorSetHistory.setAt(height);
+    if (!record || !record->matchesBlock(*block) ||
+        !record->verify(validators, context.policy(), context.validatorSignatureProvider()))
+      throw std::runtime_error("Missing verified finality at intermediate checkpoint.");
+    EpochRewardSettlementService::verifySettlement(epoch, *block, replay.execution.supply,
+        genesis.networkParameters().chainId(), replay.validatorSetHistory);
+    epoch.append(genesis.networkParameters().chainId(), *block, validators, record->quorumCertificate());
     replay = ProtocolStateTransition::replayBlock(
         genesis, replay, *block, checkedMinimumFee(genesis), block->timestamp());
+    if (block->stateRoot() != replay.stateRoot || block->receiptsRoot() != replay.receiptsRoot)
+      throw std::runtime_error("Intermediate checkpoint replay diverged.");
     if (height <= previousHeight || !params.isCheckpointHeight(height)) continue;
-    const auto record = runtime.finalizationRegistry().findRecordForHeight(height);
-    if (!record || !record->matchesBlock(*block) ||
-        !record->verify(replay.validatorSetHistory.setAt(height),
-                        context.policy(), context.validatorSignatureProvider()))
-      throw std::runtime_error("Missing verified finality at intermediate checkpoint.");
     const auto artifacts = build(genesis, params, height, block->hash(), block->previousHash(),
                                  block->timestamp(), replay, record->quorumCertificate(),
-                                 history, source, base.get());
+                                 epoch, history, source, base.get(), &frontier);
     // A crash can leave both journals. Recovery finishes the snapshot
     // removals first. Recheck the checkpoint against replay without
     // recreating a snapshot already retired by this very batch.
@@ -390,11 +386,6 @@ CheckpointService::onBlockFinalized(const NodeDataDirectoryConfig &directory,
                       "storage schema is missing or unsupported");
     }
     const HistoryStore store(directory);
-    if (base && store.contiguousSegmentCommitmentCount() <
-                    base->checkpoint().fields().archiveSealedSegmentCount) {
-      return creation(CheckpointCreationStatus::SKIPPED,
-                      "missing archive commitments preceding the checkpoint");
-    }
     if (tip.index() > parameters.checkpointIntervalBlocks() &&
         (!base || tip.index() - parameters.checkpointIntervalBlocks() !=
                       base->checkpoint().height()) &&
@@ -412,11 +403,23 @@ CheckpointService::onBlockFinalized(const NodeDataDirectoryConfig &directory,
     const ProtocolReplayState replay =
         ProtocolStateTransition::replayStateFromRuntime(
             runtime, checkedMinimumFee(genesisConfig));
+    const auto epoch = EpochCheckpoint::capture(genesisConfig.networkParameters().chainId(),
+        runtime.blockchain(), replay.validatorSetHistory, runtime.finalizationRegistry(), tip.index());
+    auto frontier = base ? base->archive() : ArchiveFrontier{};
+    const auto previous = tip.index() - parameters.checkpointIntervalBlocks();
+    if (previous && (!base || previous > base->checkpoint().height())) {
+      const auto prior = store.loadCheckpoint(previous);
+      const auto retained = store.loadSnapshot(previous, parameters.maxSnapshotBytes());
+      if (prior && retained && prior->fields().archiveIndexRoot == retained->archive().root() &&
+          prior->fields().archiveSealedSegmentCount == retained->archive().count() &&
+          prior->fields().snapshotDigest == retained->digest(parameters.snapshotChunkBytes()))
+        frontier = retained->archive();
+    }
     const CheckpointArtifacts artifacts =
         build(genesisConfig, parameters, tip.index(), tip.hash(),
               tip.previousHash(), tip.timestamp(), replay,
-              record->quorumCertificate(), store, runtimeBlockSource(runtime),
-              base.get());
+              record->quorumCertificate(), epoch, store, runtimeBlockSource(runtime),
+              base.get(), &frontier);
     CheckpointCreationResult result = persist(store, artifacts);
     if (result.status == CheckpointCreationStatus::CREATED ||
         result.status == CheckpointCreationStatus::ALREADY_PRESENT) {
@@ -512,6 +515,8 @@ CheckpointBackfillResult CheckpointService::replayCheckpoints(
       throw std::runtime_error("Retention policy disagrees with the replay base.");
     const archive::ArchivedBlockSource source = blockFileSource(directory);
 
+    auto epoch = base ? base->epoch() : EpochCheckpoint{};
+    auto frontier = base ? base->archive() : ArchiveFrontier{};
     while (result.replayedHeight < target.latestBlockHeight()) {
       const auto height = result.replayedHeight + 1;
       const FinalizedBlockArtifact artifact =
@@ -530,6 +535,10 @@ CheckpointBackfillResult CheckpointService::replayCheckpoints(
                         std::to_string(height);
         return result;
       }
+      EpochRewardSettlementService::verifySettlement(epoch, block, replay.execution.supply,
+          genesisConfig.networkParameters().chainId(), replay.validatorSetHistory);
+      epoch.append(genesisConfig.networkParameters().chainId(), block,
+          replay.validatorSetHistory.setAt(height), record.quorumCertificate());
       replay = ProtocolStateTransition::replayBlock(
           genesisConfig, replay, block, minimumFee, block.timestamp());
       if (replay.stateRoot != block.stateRoot() ||
@@ -550,7 +559,7 @@ CheckpointBackfillResult CheckpointService::replayCheckpoints(
       const CheckpointArtifacts artifacts =
           build(genesisConfig, parameters, height, block.hash(),
                 block.previousHash(), block.timestamp(), replay,
-                record.quorumCertificate(), store, source, base.get());
+                record.quorumCertificate(), epoch, store, source, base.get(), &frontier);
       if (action == ReplayAction::VERIFY) {
         verifyReplayedCheckpoint(store, artifacts, replay, context);
         if (!std::filesystem::exists(std::filesystem::symlink_status(store.snapshotPath(height)))) {
@@ -677,22 +686,22 @@ CheckpointService::verifyStored(const NodeDataDirectoryConfig &directory,
         return previousCertificate;
       }
     }
-    const auto commitments =
-        store.loadSegmentCommitments(fields.archiveSealedSegmentCount);
-    if (!commitments ||
-        archive::ArchiveIndex::root(*commitments) != fields.archiveIndexRoot) {
-      return CheckpointVerificationResult::rejected(
-          Status::MALFORMED,
-          "local archive segment commitments are missing or do not match the checkpoint");
+    ArchiveFrontier frontier;
+    const auto published = NodeDataDirectory::loadManifest(directory);
+    if (published.loaded() && published.manifest().checkpointHeight() &&
+        published.manifest().checkpointHeight() <= height) {
+      frontier = AuthenticatedReplayBase::load(directory, genesisConfig, published.manifest())->archive();
     }
-    for (const archive::ArchiveSegmentCommitment &segment : *commitments) {
-      if (segment.chainId() != fields.chainId ||
-          !segment.matchesParameters(parameters)) {
+    while (frontier.count() < fields.archiveSealedSegmentCount) {
+      const auto segment = store.loadSegmentCommitment(frontier.count());
+      if (!segment || segment->chainId() != fields.chainId || !segment->matchesParameters(parameters))
         return CheckpointVerificationResult::rejected(
-            Status::MALFORMED,
-            "local archive segment geometry or chain identity is invalid");
-      }
+            Status::MALFORMED, "local archive segment is missing or inconsistent");
+      frontier.append(*segment);
     }
+    if (frontier.root() != fields.archiveIndexRoot)
+      return CheckpointVerificationResult::rejected(
+          Status::MALFORMED, "local archive index does not match the checkpoint");
     return CheckpointVerificationResult::accepted();
   } catch (const std::exception &error) {
     return CheckpointVerificationResult::rejected(Status::MALFORMED,

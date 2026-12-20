@@ -17,6 +17,29 @@ struct ArchiveSlot {
   std::string providerId;
 };
 
+// Streaming rendezvous assignment. Consuming a prefix reserves exactly
+// the same bond and capacity as a complete plan, using memory proportional
+// to the provider set rather than the number of historical segments.
+class ArchiveAssignmentCursor {
+public:
+  ArchiveAssignmentCursor(const config::HistoryParameters &parameters,
+                          const ArchiveProviderRegistry &registry);
+  std::vector<ArchiveSlot> next(const ArchiveSegmentCommitment &segment);
+
+private:
+  struct Candidate {
+    std::string providerId;
+    std::string operatorId;
+    crypto::Hash256 assignmentKey;
+    std::uint64_t remainingBytes;
+    std::uint64_t remainingSlots;
+  };
+  std::string m_chainId;
+  std::uint32_t m_replicationTarget;
+  std::uint64_t m_next = 0;
+  std::vector<Candidate> m_providers;
+};
+
 /*
  * The network, not the provider, chooses which segments a provider must
  * hold (ADR 0014). For every sealed segment and replica slot the eligible

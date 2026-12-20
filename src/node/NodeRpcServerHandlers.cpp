@@ -1165,6 +1165,7 @@ std::string NodeRpcServer::handlePruningStatus() const {
       << ",\"tipHeight\":" << plan.tipHeight << ",\"baseCheckpointHeight\":"
       << (plan.baseCheckpointHeight ? std::to_string(*plan.baseCheckpointHeight)
                                     : std::string("null"))
+      << ",\"blockBodyCandidateBelowHeight\":" << plan.blockBodyCandidateBelowHeight
       << ",\"blockBodySafeBelowHeight\":" << plan.blockBodySafeBelowHeight
       << ",\"blockBodyPruningAllowed\":"
       << (plan.blockBodyPruningAllowed ? "true" : "false")

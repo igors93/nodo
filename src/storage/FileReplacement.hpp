@@ -26,6 +26,18 @@
 namespace nodo::storage::detail {
 
 #ifdef _WIN32
+// A checkpoint generation contains a 64-digit ID. Appending the atomic
+// write suffix can exceed MAX_PATH even when the final name fits.
+// Keep the original paths for sibling checks, publication locks and hooks.
+inline std::filesystem::path ioPath(const std::filesystem::path &path) {
+  if (path.native().starts_with(LR"(\\?\)") || path.native().starts_with(LR"(\\.\)"))
+    return path;
+  const auto full = std::filesystem::absolute(path).lexically_normal().make_preferred().native();
+  if (full.size() < MAX_PATH) return path;
+  if (full.starts_with(LR"(\\)")) return LR"(\\?\UNC\)" + full.substr(2);
+  return LR"(\\?\)" + full;
+}
+
 // MoveFileExW can reject an open destination even with FILE_SHARE_DELETE.
 // Give a pending rename a chance between local reads. This bounded table
 // is only a scheduling aid. Other processes and aliases still rely on the
@@ -100,6 +112,8 @@ inline void replaceFile(const std::filesystem::path &temporary,
     throw std::invalid_argument("Atomic replacement requires sibling paths");
   }
 #ifdef _WIN32
+  const auto from = ioPath(temporary);
+  const auto to = ioPath(destination);
   const DWORD flags = MOVEFILE_WRITE_THROUGH | (retire ? 0 : MOVEFILE_REPLACE_EXISTING);
   const auto &published = retire ? temporary : destination;
   auto &gate = publicationGate(published);
@@ -107,7 +121,7 @@ inline void replaceFile(const std::filesystem::path &temporary,
         DWORD error;
         {
           std::unique_lock lock(gate, std::chrono::milliseconds(2));
-          if (::MoveFileExW(temporary.c_str(), destination.c_str(), flags)) return true;
+          if (::MoveFileExW(from.c_str(), to.c_str(), flags)) return true;
           error = ::GetLastError();
         }
         ::SetLastError(error);

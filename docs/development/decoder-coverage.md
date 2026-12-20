@@ -243,6 +243,10 @@ Inputs are relative to `fuzz-seeds/<target>/` in the build tree. `R/` denotes [r
 | [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 6.5 | 4194306 | `+SlashingDomainCodec::decode` | `domain-slashing` |
 | [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 7 | 4194306 | `+FinalizedStateCheckpoint::decode` | `checkpoint` |
 | [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 8 | 4194306 | `+TrustedCheckpointAnchor::parse` | `anchor` |
+| [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 9 | 4194306 | `+EpochCheckpoint::decode` | `epoch` |
+| [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 9 | 4194306 | `−EpochCheckpoint::decode` | `epoch-truncated` |
+| [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 10 | 4194306 | `+ArchiveFrontier::decode` | `frontier` |
+| [snapshot](../../fuzz/SnapshotFuzzer.cpp) | 10 | 4194306 | `−ArchiveFrontier::decode` | `frontier-truncated` |
 | [transaction](../../fuzz/TransactionFuzzer.cpp) | 0 | 4194306 | `+V1 kind 2`, `+V1 transaction 1`, `±V1CanonicalCodec::decodeTopLevel`, `+V1CanonicalCodec::verifyObjectSignatures` | `v1-transaction`, `v1-type-1-transfer` |
 | [transaction](../../fuzz/TransactionFuzzer.cpp) | 0 | 4194306 | `+V1 kind 2`, `+V1 transaction 10`, `±V1CanonicalCodec::decodeTopLevel`, `+V1CanonicalCodec::verifyObjectSignatures` | `v1-type-10-validator_key_rotate` |
 | [transaction](../../fuzz/TransactionFuzzer.cpp) | 0 | 4194306 | `+V1 kind 2`, `+V1 transaction 11`, `±V1CanonicalCodec::decodeTopLevel`, `+V1CanonicalCodec::verifyObjectSignatures` | `v1-type-11-governance_propose_parameter_change`, `v1-type-11-governance_propose_protocol_upgrade`, `v1-type-11-governance_propose_text`, `v1-type-11-governance_propose_treasury_spend`, `v1-type-11-governance_propose_upgrade_cancel` |

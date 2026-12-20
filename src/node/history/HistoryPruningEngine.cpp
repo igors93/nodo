@@ -3,6 +3,7 @@
 #include "serialization/ObjectCodec.hpp"
 #include "crypto/Hash256.hpp"
 #include "node/ProtocolDomainCodec.hpp"
+#include "node/AuthenticatedReplayBase.hpp"
 #include "node/FastSyncSnapshotStore.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/CertifiedBlockAlarm.hpp"
@@ -142,7 +143,14 @@ void checkSnapshotPaths(const NodeDataDirectoryConfig &dir) {
   checkPath(dir.checkpointSnapshotsDirectoryPath(), true);
   checkPath(dir.checkpointsDirectoryPath(), true);
   checkPath(dir.runtimeDirectoryPath(), true);
-  checkPath(dir.fastSyncSnapshotsDirectoryPath(), true);
+  const auto cache = dir.fastSyncSnapshotsDirectoryPath();
+  const auto generation = cache.parent_path().parent_path();
+  if (generation != dir.rootPath()) {
+    checkPath(generation.parent_path(), true);
+    checkPath(generation, true);
+    checkPath(cache.parent_path(), true);
+  }
+  checkPath(cache, true);
 }
 
 std::uint64_t checkedCount(std::uint64_t previous, std::size_t count) {
@@ -293,45 +301,30 @@ PruningJournal PruningJournal::fromFileContents(const std::string &contents) {
 namespace {
 
 // Removes one allow-listed target. Missing files are already done.
-void removeTarget(const NodeDataDirectoryConfig &directory,
-                  const std::filesystem::path &relative) {
+fs::path removeTarget(const NodeDataDirectoryConfig &directory,
+                      const std::filesystem::path &relative) {
   if (!HistoryPruningEngine::isAllowedTarget(relative)) {
     throw std::runtime_error("Refusing to remove a non-allow-listed path.");
   }
-  const auto path = directory.rootPath() / relative;
+  // Journal paths are logical and allow only numbered snapshot names.
+  // Resolve the cache inside the published generation under the history
+  // lock. Never follow a generation chosen by the journal itself.
+  const auto path = relative.extension() == ".fastsnap"
+      ? directory.fastSyncSnapshotsDirectoryPath() / relative.filename()
+      : directory.checkpointSnapshotsDirectoryPath() / relative.filename();
   checkPath(path.parent_path().parent_path(), true);
   checkPath(path.parent_path(), true);
   checkPath(path, false);
   // On POSIX the process may have died after unlink but before the
   // directory barrier. An absent name still requires that barrier.
   if (!Atomic::removeDurable(path)) Atomic::syncParent(path);
+  return path;
 }
 
 void commitManifest(const NodeDataDirectoryConfig &directory,
                     const PruningManifestV2 &manifest) {
   storage::AtomicFile::writeTextFile(directory.historyPruningManifestPath(),
                                      manifest.toFileContents());
-}
-
-std::optional<std::uint64_t>
-earliestOpenProposal(const GovernanceExecutor &governance, bool treasuryOnly) {
-  std::optional<std::uint64_t> earliest;
-  for (const crypto::Hash256 &id : governance.proposalIds()) {
-    const auto proposal = governance.proposalSnapshot(id);
-    const bool open = proposal.status == GovernanceProposalStatus::PENDING ||
-                      proposal.status == GovernanceProposalStatus::ACTIVE ||
-                      proposal.status == GovernanceProposalStatus::APPROVED ||
-                      proposal.status ==
-                          GovernanceProposalStatus::QUEUED_FOR_EXECUTION;
-    const bool timelocked =
-        proposal.status == GovernanceProposalStatus::APPROVED ||
-        proposal.status == GovernanceProposalStatus::QUEUED_FOR_EXECUTION;
-    if ((treasuryOnly ? timelocked : open) && proposal.createdHeight > 0) {
-      earliest = earliest ? std::min(*earliest, proposal.createdHeight)
-                          : proposal.createdHeight;
-    }
-  }
-  return earliest;
 }
 
 PruningRunResult rejectedRun(std::string reason) {
@@ -407,7 +400,8 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
       values->erase(std::unique(values->begin(), values->end()), values->end());
     }
   }
-  const auto checkpoints = store.checkpointHeights();
+  if (store.conflictCount())
+    throw std::runtime_error("Pruning requires a conflict-free checkpoint history.");
   for (auto it = inputs.checkpointSnapshotHeights.rbegin();
        it != inputs.checkpointSnapshotHeights.rend(); ++it) {
     if (*it > tip || tip - *it < parameters.checkpointConfirmationBlocks()) continue;
@@ -417,25 +411,15 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
     }
   }
 
-  // Governance and treasury floors from the newest checkpoint snapshot.
-  // Proposals opened later are above every candidate floor, and proposals
-  // closed since then are kept conservatively.
-  if (!checkpoints.empty()) {
-    try {
-      const auto latest =
-          store.loadSnapshot(checkpoints.back(), parameters.maxSnapshotBytes());
-      if (latest) {
-        const ProtocolExecutionState execution =
-            ProtocolDomainCodec::decodeState(latest->state().protocolDomains());
-        inputs.earliestOpenGovernanceHeight =
-            earliestOpenProposal(execution.governance, false);
-        inputs.earliestTimelockedTreasuryHeight =
-            earliestOpenProposal(execution.governance, true);
-      }
-    } catch (const std::exception &) {
-      // Unknown governance state forbids body pruning below the snapshot.
-      inputs.earliestOpenGovernanceHeight = 0;
-    }
+  // Only a reverified snapshot may describe holds. Later openings cannot
+  // precede that checkpoint and a subsequently closed proposal is safe to
+  // retain conservatively. A missing snapshot must never imply no holds.
+  if (!inputs.verifiedCheckpointHeights.empty()) {
+    const auto snapshot = store.loadSnapshot(inputs.verifiedCheckpointHeights.front(),
+                                              parameters.maxSnapshotBytes());
+    if (!snapshot) throw std::runtime_error("Verified pruning snapshot disappeared.");
+    const auto execution = ProtocolDomainCodec::decodeState(snapshot->state().protocolDomains());
+    inputs.holdGovernance(execution.governance);
   }
 
   planned.result.plan = HistoryRetentionPolicy::plan(parameters, inputs);
@@ -446,17 +430,20 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
   for (const std::uint64_t height : plan.legacySnapshotsToPrune) {
     planned.targets.push_back(relativeLegacySnapshot(height));
   }
-  // The production engine never constructs a body deletion, even if a
-  // simulated policy could satisfy the future 3.17 retention floors.
-  if (plan.blockBodyPruningAllowed || planned.targets.size() > kMaxJournalTargets)
+  // The V1 snapshot journal has no record for body or index removal.
+  // A read-only archival rehearsal has no path into this transaction.
+  if (plan.blockBodyPruningAllowed || plan.blockBodySafeBelowHeight ||
+      planned.targets.size() > kMaxJournalTargets)
     throw std::runtime_error("Unsupported pruning plan.");
   std::sort(planned.targets.begin(), planned.targets.end());
+  if (!planned.targets.empty() && inputs.installedCheckpointHeight)
+    AuthenticatedReplayBase::load(directory, genesisConfig, runtime.manifest());
   if (!plan.checkpointSnapshotsToPrune.empty()) {
     if (!plan.baseCheckpointHeight)
       throw std::runtime_error("Snapshot pruning requires a confirmed checkpoint.");
     for (const auto height : inputs.checkpointSnapshotHeights) {
       if (height > tip || !parameters.isCheckpointHeight(height) ||
-          !std::binary_search(checkpoints.begin(), checkpoints.end(), height))
+          !store.loadCheckpoint(height))
         throw std::runtime_error("Snapshot lacks a scheduled finalized checkpoint.");
       const bool released = std::binary_search(plan.checkpointSnapshotsToPrune.begin(),
                                               plan.checkpointSnapshotsToPrune.end(), height);
@@ -490,11 +477,9 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
   manifest.chainId = runtime.manifest().chainId();
   manifest.genesisConfigId = runtime.manifest().genesisConfigId();
   manifest.lastFinalizedHeight = tip;
-  if (!checkpoints.empty()) {
-    manifest.lastCheckpointHeight = checkpoints.back();
-    if (const auto latest = store.loadCheckpoint(checkpoints.back())) {
-      manifest.lastCheckpointId = latest->checkpointId();
-    }
+  if (const auto latest = store.latestCheckpoint()) {
+    manifest.lastCheckpointHeight = latest->height();
+    manifest.lastCheckpointId = latest->checkpointId();
   }
   manifest.retentionBlocks =
       std::max(options.retentionBlocks, parameters.minimumPruningRetentionBlocks());
@@ -887,8 +872,8 @@ PruningRecoveryResult HistoryPruningEngine::recoverUnderLock(
 
   std::map<fs::path, std::set<std::string>> retired;
   for (const auto &target : journal.targets) {
-    removeTarget(directory, target);
-    retired[directory.rootPath() / target.parent_path()].insert(target.filename().string());
+    const auto removed = removeTarget(directory, target);
+    retired[removed.parent_path()].insert(removed.filename().string());
   }
   for (const auto &[folder, names] : retired) clearRetiredNames(folder, names);
   clearPruningTemps(directory);

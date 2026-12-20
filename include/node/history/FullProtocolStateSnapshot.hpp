@@ -6,6 +6,8 @@
 #include "config/NetworkParameters.hpp"
 #include "core/ValidatorRegistry.hpp"
 #include "node/FastSyncSnapshot.hpp"
+#include "node/EpochParticipation.hpp"
+#include "node/history/ArchiveFrontier.hpp"
 #include "node/ProtocolStateTransition.hpp"
 #include "node/history/FinalizedStateCheckpoint.hpp"
 
@@ -30,6 +32,11 @@ class NodeRuntime;
  *                    [max(1, H+1-evidenceMaxAge), H+1], so equivocation
  *                    evidence that is still admissible after H can be
  *                    verified. Its set at H must match the QC's set root.
+ *   epoch            last settled scores and current participation, including
+ *                    all inputs to any settlement due at H + 1.
+ *   archive          complete subtree hashes needed to extend the ordered
+ *                    archive index without fetching pre-checkpoint bodies.
+ * The independent checkpoint ID binds the latter two through snapshotDigest.
  *
  * The snapshot digest is the v1 Merkle root (kind "snapshot-chunk") of the
  * canonical encoding cut into the network's snapshot chunk size, so a peer's
@@ -40,11 +47,14 @@ public:
 
   FullProtocolStateSnapshot();
   FullProtocolStateSnapshot(FastSyncSnapshot state,
-                            core::ValidatorSetHistory consensusWindow);
+                            core::ValidatorSetHistory consensusWindow,
+                            EpochCheckpoint epoch, ArchiveFrontier archive);
 
   const FastSyncSnapshot &state() const;
   const core::ValidatorSetHistory &consensusWindow() const;
   std::uint64_t height() const;
+  const EpochCheckpoint &epoch() const { return m_epoch; }
+  const ArchiveFrontier &archive() const { return m_archive; }
 
   // First height whose validator set a snapshot at `height` must carry.
   static std::uint64_t consensusWindowStart(std::uint64_t height);
@@ -65,13 +75,16 @@ public:
   fromReplayState(const config::GenesisConfig &genesisConfig,
                   std::uint64_t height, const crypto::Hash256 &blockHash,
                   std::int64_t blockTimestamp,
-                  const ProtocolReplayState &replayState);
+                  const ProtocolReplayState &replayState,
+                  EpochCheckpoint epoch, ArchiveFrontier archive);
 
   static FullProtocolStateSnapshot fromRuntime(const NodeRuntime &runtime);
 
 private:
   FastSyncSnapshot m_state;
   core::ValidatorSetHistory m_consensusWindow;
+  EpochCheckpoint m_epoch;
+  ArchiveFrontier m_archive;
 };
 
 class FullProtocolStateSnapshotVerifier {

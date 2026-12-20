@@ -17,6 +17,7 @@
 #include "node/history/CheckpointService.hpp"
 #include "node/history/HistoryPruningEngine.hpp"
 #include "node/history/HistoryStore.hpp"
+#include "node/history/HistorySyncMessages.hpp"
 #include "node/history/StorageMigration.hpp"
 #include "node/history/StorageStatus.hpp"
 #include "storage/AtomicFile.hpp"
@@ -105,6 +106,7 @@ std::string describePlan(const node::PruningRunResult &run) {
       << (plan.baseCheckpointHeight ? std::to_string(*plan.baseCheckpointHeight)
                                     : std::string("NONE"))
       << "\n"
+      << "Candidate boundary (no deletion authority): " << plan.blockBodyCandidateBelowHeight << "\n"
       << "Block bodies safe below height: " << plan.blockBodySafeBelowHeight
       << "\n"
       << "Block body pruning: "
@@ -332,24 +334,18 @@ CommandLineResult checkpointVerifyBootstrap(const CommandLineOptions &options) {
       return failure("Source does not serve the anchored checkpoint and "
                      "snapshot.");
     }
-    std::vector<node::BootstrapFinalizedBlock> later;
-    for (auto height = anchor->height;
-         height < std::numeric_limits<std::uint64_t>::max();) {
-      ++height;
-      const std::filesystem::path path =
-          node::FinalizedBlockStore::blockFilePath(source, height);
-      std::error_code ec;
-      if (!std::filesystem::is_regular_file(path, ec)) {
-        break;
-      }
-      const node::FinalizedBlockArtifact artifact =
-          node::FinalizedBlockArtifactCodec::readBlockArtifactFile(path);
-      later.push_back({artifact.block(), artifact.finalizedRecord()});
-    }
-    const node::CheckpointBootstrapResult result =
-        node::CheckpointBootstrapVerifier::verify(
-            genesis.genesis(), parameters, *anchor, *checkpoint, *snapshot, later,
-            options.timestamp);
+    const auto readBlock = [&](std::uint64_t height)
+        -> std::optional<node::BootstrapFinalizedBlock> {
+      const auto path = node::FinalizedBlockStore::blockFilePath(source, height);
+      const auto status = std::filesystem::symlink_status(path);
+      if (!std::filesystem::exists(status)) return std::nullopt;
+      if (!std::filesystem::is_regular_file(status))
+        throw std::runtime_error("Unsafe source artifact at height " + std::to_string(height));
+      const auto artifact = node::FinalizedBlockArtifactCodec::readBlockArtifactFile(path);
+      return node::BootstrapFinalizedBlock{artifact.block(), artifact.finalizedRecord()};
+    };
+    const auto result = node::CheckpointBootstrapVerifier::verifyStream(
+        genesis.genesis(), parameters, *anchor, *checkpoint, *snapshot, readBlock, options.timestamp);
     if (!result.verified) {
       return failure("Bootstrap rejected (" +
                      node::checkpointVerificationStatusToString(result.status) +
@@ -687,11 +683,23 @@ CommandLineInterface::executeHistoryCommand(const CommandLineOptions &options) {
       const node::NodeRuntimeConfig config(context->genesis, peer, network.maxPeerCount());
       const auto artifact = node::FinalizedBlockArtifactCodec::readBlockArtifactFile(
           node::FinalizedBlockStore::blockFilePath(source.directory(), anchor->height));
+      const auto tip = options.heightProvided ? options.height : anchor->height;
+      if (tip < anchor->height || tip - anchor->height > node::HistorySyncLimits::kMaxRangeBlocks)
+        return failure("Installation height must be the checkpoint or one of its next four blocks.");
+      std::vector<node::BootstrapFinalizedBlock> suffix;
+      for (auto height = anchor->height; height < tip;) {
+        const auto path = node::FinalizedBlockStore::blockFilePath(source.directory(), ++height);
+        if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path)))
+          return failure("Missing or unsafe checkpoint successor at height " + std::to_string(height));
+        const auto successor = node::FinalizedBlockArtifactCodec::readBlockArtifactFile(path);
+        suffix.push_back({successor.block(), successor.finalizedRecord()});
+      }
       const auto runtime = node::AuthenticatedReplayBase::install(
           context->directory, config, *anchor, *checkpoint, *bytes, options.timestamp,
-          artifact.block().header());
+          artifact.block().header(), suffix);
       return CommandLineResult::success("Installed authenticated checkpoint at height " +
-          std::to_string(runtime.blockchain().baseHeight()) + "\n");
+          std::to_string(runtime.blockchain().baseHeight()) + "\nFinalized tip height: " +
+          std::to_string(runtime.blockchain().tipHeight()) + "\n");
     } catch (const std::exception &error) {
       return failure(error.what());
     }

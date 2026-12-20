@@ -9,10 +9,14 @@
 #include "economics/ValidatorScoreRecord.hpp"
 
 #include <cstdint>
+#include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nodo::node {
+
+class StakingRegistry;
 
 /*
  * Canonical, compact evidence for one completed validator epoch.
@@ -50,6 +54,57 @@ private:
   std::uint64_t m_targetWorkWeight;
   std::vector<economics::ValidationWorkRecord> m_workRecords;
   std::vector<economics::ValidatorScoreRecord> m_scoreRecords;
+};
+
+// The checkpoint pin authenticates this material via the snapshot digest.
+// Each block in the current epoch contributes just the fields needed to
+// reconstruct the existing ordered evidence hashes. The first block of
+// the following epoch replaces those rows after settling the old epoch.
+class EpochCheckpoint {
+public:
+  static constexpr std::size_t kMaxBytes = 60U * 1024U * 1024U;
+  EpochCheckpoint() = default;
+  std::uint64_t height() const { return m_height; }
+  const crypto::Hash256 &blockHash() const;
+  static EpochCheckpoint capture(
+      const std::string &chainId, const core::Blockchain &blockchain,
+      const core::ValidatorSetHistory &history,
+      const consensus::BlockFinalizationRegistry &finality, std::uint64_t height);
+
+  // Only after validating the block, QC and any due reward bundle.
+  void append(const std::string &chainId, const core::Block &block,
+              const core::ValidatorRegistry &validators,
+              const consensus::QuorumCertificate &qc);
+  void verify(std::uint64_t height, const crypto::Hash256 &blockHash,
+              const core::ValidatorSetHistory &history,
+              const consensus::QuorumCertificate &qc) const;
+  void verifyScoreOwners(const StakingRegistry &staking) const;
+  std::string encode() const;
+  static EpochCheckpoint decode(std::string_view bytes);
+  EpochParticipationSnapshot settlement(
+      const std::string &chainId, const core::ValidatorSetHistory &history,
+      std::int64_t settlementTimestamp) const;
+
+private:
+  friend class EpochParticipation;
+  struct Score {
+    std::uint8_t value;
+    std::uint64_t epoch;
+  };
+  struct Round {
+    crypto::Hash256 hash;
+    std::uint64_t round;
+    std::vector<std::uint8_t> bitmap;
+  };
+  std::uint64_t m_height = 0;
+  std::map<std::string, Score> m_scores;
+  std::vector<Round> m_rounds;
+  void applyScores(const core::Block &block);
+  void collect(const core::Block &block, const core::ValidatorRegistry &validators,
+               const consensus::QuorumCertificate &qc);
+  EpochParticipationSnapshot participation(
+      const std::string &chainId, const core::ValidatorSetHistory &history,
+      std::uint64_t startBlock, std::int64_t settlementTimestamp) const;
 };
 
 class EpochParticipation {

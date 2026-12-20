@@ -556,6 +556,14 @@ void addChainObjects(Corpus &corpus) {
   const node::FastSyncSnapshot &state = snapshot->state();
   corpus.add("snapshot", 0, "state", state.encode());
   corpus.add("snapshot", 1, "full", snapshot->encode());
+  auto participation = snapshot->epoch().encode();
+  auto frontier = snapshot->archive().encode();
+  corpus.add("snapshot", 9, "epoch", participation);
+  corpus.add("snapshot", 10, "frontier", frontier);
+  participation.pop_back();
+  frontier.pop_back();
+  corpus.add("snapshot", 9, "epoch-truncated", participation);
+  corpus.add("snapshot", 10, "frontier-truncated", frontier);
   const node::PersistentSnapshotSyncManifest manifest(
       "node-a", state.blockHeight(), state.blockHash(), state.stateRoot(),
       state.digest(), state.createdAt());

@@ -5,6 +5,11 @@
 
 #include "node/NodeRpcServer.hpp"
 
+#include "../common/HistoryChainFixture.hpp"
+#include "node/AuthenticatedReplayBase.hpp"
+#include "node/RuntimeStateLoader.hpp"
+#include "node/history/HistoryStore.hpp"
+
 #include "config/GenesisRegistry.hpp"
 #include "config/ProtocolVersion.hpp"
 #include "core/TransactionBuilder.hpp"
@@ -21,6 +26,7 @@
 #include <asio.hpp>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -287,6 +293,96 @@ void testFrozenVotesAfterRotation() {
                        oldStatus.at("votingSet").at("consensusWeight") == stake &&
                        newStatus.at("votingSet").at("consensusWeight") == 0,
                    "The same stake must never appear as voting power for both keys.");
+}
+
+void testCheckpointSuffixAfterRestart() {
+  using namespace nodo;
+  using test::HistoryChainFixture;
+  using Json = nlohmann::json;
+  HistoryChainFixture target("rpc-suffix-target");
+  const auto directory = target.directory();
+  const auto genesis = HistoryChainFixture::genesis();
+  const auto &network = genesis.networkParameters();
+  const p2p::PeerInfo peer(HistoryChainFixture::peerId(), "127.0.0.1:9911",
+                           network.protocolVersion(), 0, HistoryChainFixture::kBaseTimestamp);
+  const node::NodeRuntimeConfig runtimeConfig(genesis, peer, network.maxPeerCount());
+  std::vector<node::BootstrapFinalizedBlock> suffix;
+  crypto::Hash256 baseHash;
+  {
+    // Leave only the target directory available to the restarted RPC server.
+    HistoryChainFixture source("rpc-suffix-source");
+    source.produce(10);
+    const node::HistoryStore store(source.directory());
+    const auto checkpoint = store.loadCheckpoint(8).value();
+    const auto snapshot = store.loadSnapshotBytes(
+        8, config::HistoryParameters::developmentLocal().maxSnapshotBytes()).value();
+    const auto header = source.artifact(8).block().header();
+    baseHash = header.blockId();
+    for (std::uint64_t height : {9U, 10U}) {
+      const auto artifact = source.artifact(height);
+      suffix.push_back({artifact.block(), artifact.finalizedRecord()});
+    }
+    const auto installed = node::AuthenticatedReplayBase::install(
+        directory, runtimeConfig, {8, checkpoint.checkpointId()}, checkpoint, snapshot,
+        HistoryChainFixture::timestampFor(10) + 1, header, suffix);
+    requireCondition(installed.blockchain().tipHeight() == 10 && target.height() == 10,
+                     "Installing a certified range must publish its final height.");
+  }
+  const auto loaded = node::RuntimeStateLoader::loadFromDataDirectory(
+      directory, genesis, peer, false, node::RuntimeStorageCacheConfig{1, 1, 1, 1, 1, 1});
+  requireCondition(loaded.loaded(), loaded.reason());
+  auto runtime = loaded.runtime();
+  requireCondition(runtime.isDiskBacked(), "Expected a persistent suffix after restart.");
+  std::mutex runtimeMutex;
+  NodeRpcServer server(runtime, runtimeMutex, nullptr, 0);
+  server.attachDataDirectory(&directory);
+  server.start();
+  const auto query = [&](const std::string &request) {
+    const auto reply = roundTrip(server.port(), request);
+    requireCondition(statusOf(reply.response) == 200 && reply.closedByServer,
+                     "Checkpoint HTTP request failed: " + reply.response);
+    return Json::parse(bodyOf(reply.response));
+  };
+  const auto &tip = suffix.back().block;
+  const auto status = query(get("/status"));
+  requireCondition(status.at("height") == 10 && status.at("finalizedHeight") == 10 &&
+                       status.at("latestHash") == tip.hash().toHex() &&
+                       status.at("finalizedHash") == tip.hash().toHex() &&
+                       status.at("stateRoot") == tip.stateRoot().value().toHex() &&
+                       status.at("baseHeight") == 8 && status.at("baseHash") == baseHash.toHex() &&
+                       status.at("authenticatedCheckpointHeight") == 8 &&
+                       status.at("firstAvailableBlockHeight") == 9,
+                   "RPC did not retain the authenticated base and finalized suffix.");
+  const auto &first = suffix.front().block;
+  const auto block = query(get("/block/9"));
+  requireCondition(block.at("height") == 9 && block.at("hash") == first.hash().toHex() &&
+                       block == query(get("/block/hash/" + first.hash().toHex())) &&
+                       query(get("/block/10")).at("hash") == tip.hash().toHex(),
+                   "Checkpoint suffix block lookup disagrees with its hash index.");
+  const auto &records = first.records();
+  const auto transfer = std::find_if(records.begin(), records.end(),
+      [](const auto &record) { return record.sourceTransactionId().has_value(); });
+  requireCondition(transfer != records.end(), "Expected a transfer at height nine.");
+  const auto id = transfer->sourceId().toHex();
+  const Json rpc = {{"jsonrpc", "2.0"}, {"method", "nodo_getTransactionById"},
+                    {"id", 1}, {"params", {{"id", id}}}};
+  const auto tx = query(post("/rpc", rpc.dump())).at("result");
+  requireCondition(tx.at("blockHeight") == 9 && tx.at("sourceId") == id &&
+                       tx.at("id") == transfer->id().toHex() && tx == query(get("/tx/" + id)),
+                   "RPC lost the transaction index across checkpoint restart.");
+  for (const auto &path : {std::string("/block/7"), std::string("/block/8"),
+                           "/block/hash/" + baseHash.toHex()}) {
+    requireCondition(query(get(path)).at("status") == "UNAVAILABLE",
+                     "RPC exposed an unavailable body at " + path);
+  }
+  const auto &validator = genesis.bootstrapValidators().front();
+  const auto stake = query(get("/stake/status/" + validator.validatorAddress()));
+  requireCondition(stake.at("registered") == true && stake.at("height") == 10 &&
+                       stake.at("blockHash") == tip.hash().toHex() &&
+                       stake.at("activeRawUnits") == validator.stakeRaw() &&
+                       stake.at("votingSet").at("height") == 11 &&
+                       stake.at("votingSet").at("consensusWeight") == validator.stakeRaw(),
+                   "RPC stake and next voting weight disagree with the restarted chain.");
 }
 
 void testGovernanceViews() {
@@ -631,6 +727,7 @@ int main() {
   try {
     testServesRestAndJsonRpc();
     testFrozenVotesAfterRotation();
+    testCheckpointSuffixAfterRestart();
     testGovernanceViews();
     testMalformedRequestsGetStatusCodes();
     testSlowClientIsDisconnected();

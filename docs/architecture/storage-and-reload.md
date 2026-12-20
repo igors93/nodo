@@ -145,28 +145,33 @@ manifest and compares the genesis ID. A matching directory reports
 manifest the initializer takes the new-directory path, even if files
 remain. Never use `init` to repair a damaged directory.
 
+In the table, `G/` means the root for a genesis-based history and
+`bootstrap/<checkpoint-id>/` for an installed checkpoint. The root
+manifest selects exactly one generation. Only entries marked `G/` and
+the active store follow that selection.
+
 | Path relative to the data directory | When and why it exists |
 | --- | --- |
 | `storage_schema.nodo`, `genesis.nodo`, `manifest.nodo` | Created at initialization. The manifest pins network, chain ID, protocol, genesis ID, latest height, block hash, state root, counts and timestamps. |
-| `peers/local_peer.nodo`, `runtime/runtime_snapshot.nodo` | Peer metadata and a runtime summary. Replay starts at the authenticated base selected by the manifest. |
+| `peers/local_peer.nodo`, `G/runtime/runtime_snapshot.nodo` | Peer metadata and a runtime summary. Replay starts at the authenticated base selected by the manifest. |
 | `peers/peer_exchange_candidates.conf` | Cached candidates accepted by the peer exchange service. |
-| `runtime/consensus_round.nodo` | Initial consensus round and subsequent recovery state. |
+| `G/runtime/consensus_round.nodo` | Initial consensus round and subsequent recovery state. |
 | `runtime/certified_alarm.nodo`, `runtime/certified_alarm.guard` | Active [certified block evidence](#certified-execution-barrier). Preserve both files for investigation. |
 | `runtime/certified_alarm.<alarmId>.resolved` | Archived evidence after verified reconciliation. |
 | `keys/key_<id>.nodo`, `keys/index.nodo` | Local key files and index created separately from initialization. |
 | `mempool/tx_<id>.nodo` | Persisted pending transactions. |
-| `blocks/block_<height>.nodo` | Finalized artifacts after the base, including the block, QC, finality record and execution data. The base has no artifact file. |
+| `G/blocks/block_<height>.nodo` | Finalized artifacts after the base, including the block, QC, finality record and execution data. The base has no artifact file. |
 | `bootstrap/<checkpoint-id>/header.nodo` | Canonical block header at the pinned height, stored separately from every block body. |
-| `bootstrap/<checkpoint-id>/history/` | Original checkpoint with its PRECOMMIT quorum certificate and full snapshot. The manifest records the local acceptance time and the hash of the exact checkpoint proof. |
+| `bootstrap/<checkpoint-id>/history/` | Original checkpoint with its PRECOMMIT quorum certificate and kind 324 snapshot, outside rolling retention. The manifest records the local acceptance time and the hash of the exact checkpoint proof. |
 | `blocks/store/` or `bootstrap/<checkpoint-id>/store/` | Disk indices and records for blocks by height and hash, transactions by ID, finalization, validator changes, state roots, supply deltas, and crash-safe A/B authenticated tip protocol state (`tipstate.a` / `tipstate.b`). |
-| `blocks/store/indices.clean` | Local metadata for reopening dense, synchronized indices. A missing or stale marker triggers a full index scan. |
+| `indices.clean` in the active store | Local metadata for reopening dense, synchronized indices. A missing or stale marker triggers a full index scan. |
 | `history.write.lock` | A persistent file used for an exclusive OS lock during initialization, recovery, replay or publication. The OS releases ownership when the process exits. Leave the file in place. |
 | `migrations/` | Offline generation images, receipts, selected manifest and any pending migration journal. |
 | `finalization.commit.pending` | Checksummed V2 finalization journal. Keep this file for recovery. |
-| `runtime/fast_sync_snapshots/<height>.fastsnap`, `runtime/fast_sync_snapshots/latest` | Derived cache and latest-height pointer. Automatic publication occurs at validator epoch boundaries and uses the finalized block timestamp. |
-| `runtime/epoch_snapshot_manifest.nodo` | Written when the published tip includes an epoch snapshot digest. |
-| `runtime/epoch_monetary_report.nodo`, `runtime/epoch_treasury_report.nodo` | Monetary and treasury reports derived from finalized history after each publication. |
-| `runtime/epoch_reports.cursor` | Disposable cache binding the reports to a chain, replay base, tip and governance execution count. |
+| `G/runtime/fast_sync_snapshots/<height>.fastsnap`, `G/runtime/fast_sync_snapshots/latest` | Derived cache and latest-height pointer. Automatic publication occurs at validator epoch boundaries and uses the finalized block timestamp. |
+| `G/runtime/epoch_snapshot_manifest.nodo` | Written when the published tip includes an epoch snapshot digest. |
+| `G/runtime/epoch_monetary_report.nodo`, `G/runtime/epoch_treasury_report.nodo` | Monetary and treasury reports derived from finalized history after each publication. |
+| `G/runtime/epoch_reports.cursor` | Disposable cache binding the reports to a chain, replay base, tip and governance execution count. |
 | `runtime/governance_lifecycle/`, `runtime/pruned_blocks/` | Created at initialization. Their presence alone indicates neither lifecycle persistence nor body deletion. |
 | `runtime/pending_slashing_evidence/<id>.evidence` | Evidence awaiting inclusion. |
 | `sync/checkpoint.conf` | Optional progress cursor for persistent block synchronization. |
@@ -181,6 +186,86 @@ validator commits a separate locked allocation. Only the pinned
 `testnet-candidate` the node normally loads this copy on restart. Both
 local profiles resolve their built-in genesis independently of the copy.
 See [Networks and data directory](../operations/networks-and-data-directory.md).
+
+## Checkpoint installation and recovery
+
+Stop the daemon and initialize a separate target at genesis with the
+correct network and genesis ID. Obtain a recent `B:ID` from a trusted
+channel independent of the source. The local source must supply the
+checkpoint, [kind 324 snapshot](../spec/adr-0016-runtime-binary-profile.md#continuation-snapshot-kind-324)
+and the finalized artifact at `B` for header extraction. Keep the
+source intact. For example, on the same network profile run
+
+```text
+nodo checkpoint verify-bootstrap --data-dir TARGET --source-dir SOURCE --trusted-checkpoint B:ID
+nodo checkpoint install --data-dir TARGET --source-dir SOURCE --trusted-checkpoint B:ID --height TIP
+nodo node reload --data-dir TARGET
+nodo checkpoint audit-suffix --data-dir TARGET
+```
+
+Replace `B` with the decimal checkpoint height and `ID` with the 64-digit
+hexadecimal checkpoint ID. Verification streams successors until the first
+missing file. An unreadable, malformed or non-regular file fails verification.
+Check the reported height against the intended tip. Verification makes no
+claim about heights beyond a gap. Installation defaults to `B` when
+`--height TIP` is omitted. An explicit tip must be in `[B, B + 4]` and
+every requested successor must be present. Continue normal synchronization
+at `TIP + 1`.
+
+[Installation](../../src/node/AuthenticatedReplayBase.cpp) authenticates
+the header, checkpoint, snapshot and each certificate. The node executes
+the bounded suffix privately and derives its own artifact bytes. Under
+the history writer lock it requires a genesis target with no pending
+finalization or pruning journal and no certified execution alarm.
+
+1. Stage the exact proof, snapshot and header in `bootstrap/<checkpoint-id>/`.
+   Write successor artifacts under that generation and check their bytes
+   on readback. The base itself has no body or synthetic transaction rows.
+2. Flush the indexes and authenticated tip slot, reload the slot and verify
+   it against the chain. Reopen the proof from disk. Write the runtime
+   summary, any required epoch cache and the unsigned consensus round at
+   the next height. For a nonempty suffix, write and reread the monetary
+   and treasury reports and their cursor in that generation. The reports
+   cover the finalized blocks above the checkpoint. Importing a remote
+   certificate creates no local vote.
+3. [Replace the root manifest last](../../src/node/NodeDataDirectory.cpp).
+   It binds the checkpoint height, ID, exact proof hash and original
+   acceptance time to the published tip. Subsequent artifacts, indexes
+   and round state follow this same selection.
+
+After an interruption, stop writers and run `nodo node reload --data-dir TARGET`.
+Inspect the manifest through `nodo status --data-dir TARGET` before
+deciding whether to retry.
+
+| Recovered state | Action |
+| --- | --- |
+| Genesis remains published | The original round and signing reservations remain active. Retry installation with a still-current independent pin. The installer isolates incomplete tables, blocks and runtime files under `interrupted-*` inside the unpublished generation. It rejects conflicting proof bytes. |
+| The requested generation is published | Check the base and tip against the expected identities and run `nodo checkpoint audit-suffix`. Reload revalidates the proof at its recorded acceptance time even after the initial freshness window expires. |
+| Missing manifest, inconsistent proof, failed readback or unexpected tip | Keep signing stopped. Preserve the complete directory, including recovery state. Restore the exact authenticated files from an intact backup or recover in a separate target with a fresh independent pin. Never select a generation by its directory name alone. |
+
+**Replacing old pins.** Kind 313 lacks the score table, participation
+rows and archive frontier. Neither the QC nor a cached tip authenticates
+invented defaults. Preserve the historical files and their original pins.
+On a separate current installation, replay verified finalized history
+from genesis or from an independently authenticated kind 324 base.
+Use `nodo checkpoint backfill` for missing scheduled checkpoints with
+intact suffixes. Verify the rebuilt checkpoint, snapshot, predecessor
+links and exact finality evidence against the authoritative history.
+The new digest changes the checkpoint ID and all dependent links.
+Distribute the new height and ID through an independent trusted channel.
+A recipient must verify the new pin and its freshness before installation.
+Never rewrite the old manifest, advance its acceptance time, or reuse the
+old ID for different bytes. If verified history or a fresh pin is missing,
+keep the old evidence and defer activation.
+
+[Interruption tests](../../tests/node/history/CheckpointInstallCrashTests.cpp)
+terminate the installer at eleven boundaries. They cover the checkpoint,
+snapshot, header, both successor files, synchronized store, both reports,
+report cursor and the two sides of manifest replacement. Each restart
+checks the complete selected generation, its accounting and the signing
+cursor. A fresh installation does not recover
+a validator's previous signing history. Preserve existing signing records
+and reconcile them before reusing any validator key.
 
 ## Finalized block persistence
 
@@ -223,8 +308,9 @@ An interrupted policy-only change follows the same recovery path without
 requiring a new finalized block. Signing waits for both journals to clear.
 
 For ordinary transaction recovery, run `nodo node reload` with the
-daemon stopped, then `nodo chain audit`
-before restarting a halted signer. Never delete a journal to force startup.
+daemon stopped, then `nodo chain audit` for full history or
+`nodo checkpoint audit-suffix` for an installed checkpoint before
+restarting a halted signer. Never delete a journal to force startup.
 A legacy V1 pending journal uses its original compatibility reader. New
 publications always use V2.
 
@@ -338,16 +424,20 @@ artifacts fail closed.
 
 For a checkpoint at height **B**, the loader decodes the canonical header
 and recomputes the block ID from its height, parent, timestamp, record count
-and commitments to records, state and receipts. It checks that ID against
+and commitments to records, state, receipts and resource use. It checks that ID against
 the pinned checkpoint and verifies the PRECOMMIT votes, the frozen validator
-window and the full snapshot. The checkpoint ID allows different signing
-subsets. The local `checkpointProofHash` binds the exact certificate because
-its vote timestamps determine the next BFT time.
+window and the full snapshot. The snapshot binds the checkpoint signer
+bitmap and round. The local `checkpointProofHash` additionally binds the
+exact certificate because its vote timestamps determine the next BFT time.
+The verified score history and current epoch rows allow the next settlement
+even at an epoch boundary. The archived subtree roots let the node append
+new segment commitments without reading the missing prefix.
 
 The [authenticated header](../../include/core/AuthenticatedCheckpointHeader.hpp)
 supplies the parent of **B + 1**. At **B** an identity lookup returns the block
-hash, while a body lookup by height or hash returns no result. A new installation
-has zero block rows. Bodies, finality records and supply deltas start at **B + 1**.
+hash, while a body lookup by height or hash returns no result. A base-only
+installation has zero block rows. A bounded installation has exactly one
+row per successor. Bodies, finality records and supply deltas start at **B + 1**.
 State roots include **B**. Validator sets retain their own evidence window through the
 next voting height. A tip cache at **S** may lag the manifest at **T**.
 The loader opens each index at its original lower bound and applies only
@@ -419,7 +509,8 @@ The [retained history view](../../src/node/history/RetainedHistory.cpp)
 applies the same published lower boundary and finalized tip to both tables.
 It can identify a known excluded object from its indexed position without
 decoding that body. Earlier positions remain available to pinned readers,
-replay and audit while body deletion is blocked by roadmap item 3.17.
+replay and audit. V1 keeps local bodies while finalized provider proofs and
+archival recovery remain pending in 6.9 and 9B.4.
 
 For a window of `W` blocks at finalized height `H`, the first positive
 queryable height is the greater of the first local body above the base

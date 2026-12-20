@@ -7,9 +7,12 @@
 #include "consensus/BlockFinalizer.hpp"
 #include "core/Block.hpp"
 #include "node/ProtocolStateTransition.hpp"
+#include "node/history/ArchiveFrontier.hpp"
 #include "node/history/FinalizedStateCheckpoint.hpp"
 
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -39,6 +42,8 @@ struct BootstrapFinalizedBlock {
   consensus::FinalizedBlockRecord finalizedRecord;
 };
 
+class EpochCheckpoint;
+
 struct CheckpointBootstrapResult {
   bool verified = false;
   CheckpointVerificationStatus status = CheckpointVerificationStatus::MALFORMED;
@@ -48,6 +53,8 @@ struct CheckpointBootstrapResult {
   std::optional<crypto::Hash256> verifiedStateRoot;
   std::uint64_t replayedBlocks = 0;
   std::optional<ProtocolReplayState> state;
+  std::shared_ptr<const EpochCheckpoint> checkpointEpoch;
+  ArchiveFrontier archive;
 };
 
 /*
@@ -65,6 +72,15 @@ struct CheckpointBootstrapResult {
  */
 class CheckpointBootstrapVerifier {
 public:
+  // Pull one body at a time. End of input verifies only the prefix read.
+  using BlockSource = std::function<std::optional<BootstrapFinalizedBlock>(std::uint64_t)>;
+  static CheckpointBootstrapResult
+  verifyStream(const config::GenesisConfig &genesisConfig,
+               const config::HistoryParameters &parameters,
+               const TrustedCheckpointAnchor &anchor,
+               const FinalizedStateCheckpoint &checkpoint,
+               const std::vector<unsigned char> &snapshotBytes,
+               const BlockSource &source, std::int64_t now);
   static CheckpointBootstrapResult
   verify(const config::GenesisConfig &genesisConfig,
          const config::HistoryParameters &parameters,

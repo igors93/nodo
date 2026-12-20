@@ -75,9 +75,11 @@ public:
         const crypto::Hash256 &previousBlockHash,
         std::int64_t blockTimestamp, const ProtocolReplayState &replayState,
         const consensus::QuorumCertificate &quorumCertificate,
+        const EpochCheckpoint &epoch,
         const HistoryStore &store,
         const archive::ArchivedBlockSource &blockSource,
-        const AuthenticatedReplayBase *base = nullptr);
+        const AuthenticatedReplayBase *base = nullptr,
+        ArchiveFrontier *cursor = nullptr);
 
   // Publish the checkpoint only after its segments and snapshot. Later
   // retention transactions may retire the snapshot independently.
@@ -90,8 +92,7 @@ public:
   onBlockFinalized(const NodeDataDirectoryConfig &directory,
                    const NodeRuntime &runtime);
 
-  // Replay from genesis or the pinned checkpoint. Extending a checkpoint
-  // requires the earlier archive commitments matching its archive index.
+  // Replay from genesis or the pinned checkpoint and its archive frontier.
   static CheckpointBackfillResult
   backfill(const NodeDataDirectoryConfig &directory,
            const config::GenesisConfig &genesisConfig);

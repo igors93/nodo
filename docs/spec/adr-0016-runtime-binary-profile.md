@@ -249,6 +249,55 @@ pending unbonding, withdrawn and slashed. Only the first three remain
 locked. A key rotation changes the current validator reference while the
 original allocation and identity remain fixed.
 
+## Continuation snapshot kind 324
+
+[FullProtocolStateSnapshot](../../src/node/history/FullProtocolStateSnapshot.cpp)
+starts with `4e4f444f 0000 0144`. Four consecutive byte strings follow,
+each prefixed by a `u32` byte length. Their order is fixed.
+
+| Field | Bytes inside the length prefix |
+| --- | --- |
+| State | Canonical `FastSyncSnapshot` with the finalized timestamp, accounts and protocol domains |
+| Validator window | `u64` first height, `u64` last height, `u32` change count (1–4,096), then each `u64` height and length-prefixed `ValidatorsDomainCodec` registry in increasing height order |
+| Epoch | [EpochCheckpoint](../../src/node/EpochParticipation.cpp) format 1, at most 60 MiB |
+| Archive frontier | [ArchiveFrontier](../../src/node/history/ArchiveFrontier.cpp) sealed count and subtree hashes |
+
+The epoch field begins with `u8(1)` and the `u64` checkpoint height `H`.
+A `u32` score count precedes entries in strictly increasing validator
+address order. Each entry contains an address account reference, a `u8`
+score from 0 through 100 and the `u64` last settled epoch in which the
+validator was eligible. The table is empty only during the first epoch.
+
+Next comes a `u32` row count equal to `1 + ((H - 1) mod 43200)`. Each
+row in height order contains a 32-byte block ID, a positive `u64` round
+and a `u32`-length-prefixed PRECOMMIT signer bitmap. Bit `i mod 8`
+of byte `i / 8` represents eligible validator `i` in the frozen set.
+Each bitmap must have the exact canonical length and padding, fit the
+16,384-byte QC field limit and represent quorum weight. IDs must be
+nonzero and distinct. The final row matches the checkpoint QC.
+
+The archive field contains a `u64` segment count `N` followed by one
+32-byte subtree root for each set bit of `N`, largest subtree first.
+There is no second count. The decoder bounds the field at `8 + 64 * 32`
+bytes before parsing. The V1 `archive-index` limit of 1,048,576 leaves
+further restricts valid encodings to at most 648 bytes. Folding the
+roots from the right and committing the count reproduces the ordered
+archive index root.
+
+`snapshotDigest` covers the entire encoding including its prefix, using
+indexed `snapshot-chunk` leaves. [Network parameters](../../src/config/HistoryParameters.cpp)
+set the complete size and chunk limits respectively to 64 MiB and
+16 KiB on `localnet`, 256 MiB and 64 KiB on `localnet-soak`, and
+1 GiB and 256 KiB on `testnet-candidate`. Decode must consume all bytes
+and reproduce the input exactly when re-encoded.
+
+The [snapshot tests](../../tests/node/history/StateSnapshotTests.cpp)
+check non-power-of-two archive roots, score and participation failures,
+truncation and rejection of the retired two-field kind 313. Replacing
+a prefix or adding empty fields cannot recover the missing evidence.
+[Reissue the checkpoint pin](../architecture/storage-and-reload.md#checkpoint-installation-and-recovery)
+after independently verifying the regenerated snapshot.
+
 ## Replay and migration
 
 1. Normal startup requires schema 5/5 and the current protocol. A mismatch

@@ -204,14 +204,29 @@ void testConsumers() {
 
     const auto key = crypto::KeyPair::createDeterministicBls12381KeyPair(
         "nodo-localnet-validator-seed");
-    const auto round = checkpoint.quorumCertificate().round() + 1;
-    const auto vote = crypto::Signer(key, provider).signValidatorVote(
-        kBase, header.blockId(), header.parentId, round,
-        consensus::ValidatorVoteDecision::PRECOMMIT, now);
-    const auto alternate = consensus::QuorumCertificateBuilder::buildFromVotes(
-        kBase, header.blockId(), header.parentId, round, {vote},
-        runtime.validatorSetHistory().setAt(kBase), policy, provider);
-    require(alternate.certified(), alternate.reason());
+    const auto round = checkpoint.quorumCertificate().round();
+    const auto sign = [&](std::uint64_t value) {
+      const auto time = checkpoint.quorumCertificate().voteTimestamps().front() + 1;
+      const auto vote = crypto::Signer(key, provider).signValidatorVote(
+          kBase, header.blockId(), header.parentId, value,
+          consensus::ValidatorVoteDecision::PRECOMMIT, time);
+      const auto signedQc = consensus::QuorumCertificateBuilder::buildFromVotes(
+          kBase, header.blockId(), header.parentId, value, {vote},
+          runtime.validatorSetHistory().setAt(kBase), policy, provider);
+      require(signedQc.certified(), signedQc.reason());
+      return signedQc;
+    };
+    // The snapshot binds the round and bitmap. Timestamps remain bound
+    // separately by the exact local proof used to calculate BFT time.
+    const FinalizedStateCheckpoint changedRound(checkpoint.fields(), sign(round + 1).certificate());
+    bool rejected = false;
+    try {
+      AuthenticatedReplayBase::verify(genesis, pin, changedRound, snapshot, now, header);
+    } catch (const std::invalid_argument &) {
+      rejected = true;
+    }
+    require(rejected, "A replacement round contradicted the pinned participation.");
+    const auto alternate = sign(round);
     const FinalizedStateCheckpoint samePin(checkpoint.fields(), alternate.certificate());
     const auto other = AuthenticatedReplayBase::verify(
         genesis, pin, samePin, snapshot, now, header);
@@ -286,10 +301,17 @@ void testConsumers() {
   // Two independent pins may authenticate the same block but differ on
   // archive commitments. Mixing their chains and finality must fail closed.
   auto otherFields = checkpoint.fields();
-  otherFields.archiveIndexRoot = crypto::sha256("different archive");
+  const auto limits = config::HistoryParameters::developmentLocal();
+  const auto originalSnapshot = FullProtocolStateSnapshot::decode(snapshot, limits.maxSnapshotBytes());
+  auto frontier = originalSnapshot.archive().encode();
+  frontier.back() ^= 1;
+  const FullProtocolStateSnapshot otherSnapshot(originalSnapshot.state(),
+      originalSnapshot.consensusWindow(), originalSnapshot.epoch(), ArchiveFrontier::decode(frontier));
+  otherFields.archiveIndexRoot = otherSnapshot.archive().root();
+  otherFields.snapshotDigest = otherSnapshot.digest(limits.snapshotChunkBytes());
   const FinalizedStateCheckpoint otherPin(otherFields, checkpoint.quorumCertificate());
   auto unrelated = AuthenticatedReplayBase::verify(
-      genesis, {kBase, otherPin.checkpointId()}, otherPin, snapshot, now, header)->start(config);
+      genesis, {kBase, otherPin.checkpointId()}, otherPin, otherSnapshot.encode(), now, header)->start(config);
   require(!ForkChoicePolicy::summarizeChain(
               partial.blockchain(), unrelated.finalizationRegistry()).isValid() &&
               ForkChoicePolicy::chooseBestChain(

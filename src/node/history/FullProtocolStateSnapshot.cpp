@@ -3,6 +3,8 @@
 #include "serialization/ObjectCodec.hpp"
 #include "crypto/Hash256.hpp"
 #include "node/AccountabilityWindow.hpp"
+#include "node/AuthenticatedReplayBase.hpp"
+#include "node/history/CheckpointService.hpp"
 #include "node/FastSyncSnapshotVerifier.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/ProtocolDomainCodec.hpp"
@@ -92,9 +94,11 @@ FullProtocolStateSnapshot::FullProtocolStateSnapshot()
     : m_state(), m_consensusWindow() {}
 
 FullProtocolStateSnapshot::FullProtocolStateSnapshot(
-    FastSyncSnapshot state, core::ValidatorSetHistory consensusWindow)
+    FastSyncSnapshot state, core::ValidatorSetHistory consensusWindow,
+    EpochCheckpoint epoch, ArchiveFrontier archive)
     : m_state(std::move(state)),
-      m_consensusWindow(std::move(consensusWindow)) {}
+      m_consensusWindow(std::move(consensusWindow)),
+      m_epoch(std::move(epoch)), m_archive(std::move(archive)) {}
 
 const FastSyncSnapshot &FullProtocolStateSnapshot::state() const {
   return m_state;
@@ -134,9 +138,11 @@ crypto::Hash256 FullProtocolStateSnapshot::consensusContextDigest() const {
 
 std::vector<unsigned char> FullProtocolStateSnapshot::encode() const {
   serialization::CanonicalWriter writer = serialization::beginObject(
-      serialization::ObjectKind::PROTOCOL_STATE_SNAPSHOT);
+      serialization::ObjectKind::CONTINUATION_SNAPSHOT);
   writer.writeString(m_state.encode());
   writer.writeBytes(encodeWindow(m_consensusWindow));
+  writer.writeString(m_epoch.encode());
+  writer.writeString(m_archive.encode());
   return writer.bytes();
 }
 
@@ -147,14 +153,22 @@ FullProtocolStateSnapshot::decode(const std::vector<unsigned char> &bytes,
     throw std::invalid_argument("Snapshot encoding size is out of range.");
   }
   serialization::CanonicalReader reader = serialization::openObject(
-      serialization::ObjectKind::PROTOCOL_STATE_SNAPSHOT, bytes,
+      serialization::ObjectKind::CONTINUATION_SNAPSHOT, bytes,
       static_cast<std::size_t>(maxBytes));
   const std::string stateBytes = reader.readString();
   const std::vector<unsigned char> windowBytes = reader.readBytes();
+  const auto bounded = [&](std::size_t limit) {
+    const auto length = reader.readUInt32();
+    if (length > limit) throw std::invalid_argument("Oversized snapshot continuation field.");
+    return reader.readRaw(length);
+  };
+  const auto epoch = bounded(EpochCheckpoint::kMaxBytes);
+  const auto archive = bounded(ArchiveFrontier::kMaxBytes);
   reader.requireFullyConsumed();
 
   FullProtocolStateSnapshot snapshot(FastSyncSnapshot::decode(stateBytes),
-                                     decodeWindow(windowBytes, maxBytes));
+                                     decodeWindow(windowBytes, maxBytes),
+                                     EpochCheckpoint::decode(epoch), ArchiveFrontier::decode(archive));
   if (snapshot.encode() != bytes) {
     throw std::invalid_argument("Snapshot encoding is not canonical.");
   }
@@ -200,7 +214,11 @@ ProtocolReplayState FullProtocolStateSnapshot::toReplayState() const {
 FullProtocolStateSnapshot FullProtocolStateSnapshot::fromReplayState(
     const config::GenesisConfig &genesisConfig, std::uint64_t height,
     const crypto::Hash256 &blockHash, std::int64_t blockTimestamp,
-    const ProtocolReplayState &replayState) {
+    const ProtocolReplayState &replayState, EpochCheckpoint epoch, ArchiveFrontier archive) {
+  const auto parameters = config::HistoryParameters::forNetwork(genesisConfig.networkParameters().networkName());
+  if (epoch.height() != height || epoch.blockHash() != blockHash ||
+      archive.count() != parameters.sealedSegmentCount(height))
+    throw std::invalid_argument("Snapshot continuation state belongs to another height.");
   // createdAt is the block timestamp so every honest node encodes the same
   // bytes and therefore derives the same snapshot digest.
   FastSyncSnapshot state = FastSyncSnapshot::fromReplayState(
@@ -212,7 +230,8 @@ FullProtocolStateSnapshot FullProtocolStateSnapshot::fromReplayState(
   }
   return FullProtocolStateSnapshot(
       std::move(state),
-      replayState.validatorSetHistory.windowFrom(consensusWindowStart(height)));
+      replayState.validatorSetHistory.windowFrom(consensusWindowStart(height)),
+      std::move(epoch), std::move(archive));
 }
 
 FullProtocolStateSnapshot
@@ -225,8 +244,19 @@ FullProtocolStateSnapshot::fromRuntime(const NodeRuntime &runtime) {
       ProtocolStateTransition::replayStateFromRuntime(
           runtime, checkedMinimumFee(genesisConfig));
   const auto &chain = runtime.blockchain();
+  const auto parameters = config::HistoryParameters::forNetwork(genesisConfig.networkParameters().networkName());
+  const auto base = chain.replayBase();
+  auto archive = base ? base->archive() : ArchiveFrontier{};
+  const auto source = CheckpointService::runtimeBlockSource(runtime);
+  const auto &id = genesisConfig.networkParameters().chainId();
+  while (archive.count() < parameters.sealedSegmentCount(chain.tipHeight())) {
+    archive.append(archive::ArchiveSegmentBuilder::build(parameters, id, archive.count(), source).commitment());
+  }
   return fromReplayState(genesisConfig, chain.tipHeight(), chain.tipHash(),
-                         chain.tipTimestamp(), replay);
+                         chain.tipTimestamp(), replay,
+                         EpochCheckpoint::capture(id, chain, replay.validatorSetHistory,
+                                                  runtime.finalizationRegistry(), chain.tipHeight()),
+                         std::move(archive));
 }
 
 CheckpointVerificationResult
@@ -290,6 +320,11 @@ FullProtocolStateSnapshotVerifier::verifyAgainstCheckpoint(
         ProtocolDomainCodec::decodeState(state.protocolDomains());
     StakeBacking::verify(state.accountStateView(), execution, height, &genesisConfig);
     StakeBacking::verifyWindow(execution, window, genesisConfig);
+    snapshot.epoch().verify(height, cp.blockHash, window, checkpoint.quorumCertificate());
+    snapshot.epoch().verifyScoreOwners(execution.staking);
+    if (snapshot.archive().count() != cp.archiveSealedSegmentCount ||
+        snapshot.archive().root() != cp.archiveIndexRoot)
+      return reject(Status::STATE_MISMATCH, "archive frontier differs from the checkpoint");
     const core::ValidatorRegistry expectedNext =
         ValidatorSetSchedule::isBoundary(height)
             ? ValidatorSetSchedule::project(

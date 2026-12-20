@@ -178,11 +178,19 @@ std::vector<std::uint64_t> HistoryStore::checkpointHeights() const {
 }
 
 std::optional<FinalizedStateCheckpoint> HistoryStore::latestCheckpoint() const {
-  const std::vector<std::uint64_t> heights = checkpointHeights();
-  if (heights.empty()) {
-    return std::nullopt;
+  // Checkpoint records are permanent. Finding the tip must not allocate
+  // an inventory of all records every time a normal node prunes a snapshot.
+  const auto directory = m_directory.checkpointsDirectoryPath();
+  if (!std::filesystem::is_directory(directory)) return std::nullopt;
+  std::optional<std::uint64_t> latest;
+  for (const auto &entry : std::filesystem::directory_iterator(directory)) {
+    const auto height = parseNumberedFileName(entry.path(), ".checkpoint");
+    if (!height || (latest && *height <= *latest) || entry.is_symlink() ||
+        !entry.is_regular_file()) continue;
+    latest = *height;
   }
-  return loadCheckpoint(heights.back());
+  if (!latest) return std::nullopt;
+  return loadCheckpoint(*latest);
 }
 
 std::size_t HistoryStore::conflictCount() const {

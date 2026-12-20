@@ -1,4 +1,5 @@
 #include "../../common/HistoryChainFixture.hpp"
+#include "../../common/AuthenticatedCheckpointFixture.hpp"
 
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/Signer.hpp"
@@ -11,6 +12,8 @@
 #include "node/RuntimeStateLoader.hpp"
 #include "node/ValidatorSetSchedule.hpp"
 #include "node/history/HistoryStore.hpp"
+#include "node/history/HistoryPruningEngine.hpp"
+#include "node/FastSyncSnapshotStore.hpp"
 #include "node/history/RetainedHistory.hpp"
 #include "storage/AtomicFile.hpp"
 #include "storage/PersistentChainStore.hpp"
@@ -117,6 +120,59 @@ void testRestartAndSync(const HistoryChainFixture &source) {
   const auto now = cp.fields().blockTimestamp + 1;
   const auto header = source.artifact(8).block().header();
   const TrustedCheckpointAnchor pin{8, cp.checkpointId()};
+  {
+    const auto accepted = HistoryChainFixture::timestampFor(10) + 2;
+    HistoryChainFixture range("authenticated-range");
+    std::vector<BootstrapFinalizedBlock> suffix;
+    for (auto h : {9, 10}) {
+      const auto item = source.artifact(h);
+      suffix.push_back({item.block(), item.finalizedRecord()});
+    }
+    const auto install = [&] {
+      return AuthenticatedReplayBase::install(range.directory(), runtimeConfig, pin, cp,
+                                              bytes, accepted, header, suffix);
+    };
+    std::swap(suffix.front(), suffix.back());
+    mustReject(install, "out-of-order checkpoint suffix published");
+    std::swap(suffix.front(), suffix.back());
+    const auto last = suffix.back();
+    suffix.back().finalizedRecord = suffix.front().finalizedRecord;
+    mustReject(install, "published a valid first block and invalid second certificate");
+    require(range.height() == 0 && reload(range).runtime().blockchain().tipHeight() == 0,
+            "failed suffix validation exposed a partial history");
+    suffix.back() = last;
+    const auto active = install();
+    require(active.isDiskBacked() && active.blockchain().tipHeight() == 10,
+            "installed runtime did not bind to the published store");
+    checkWindow(reload(range), 8, 10, last.block.stateRoot().value());
+    checkWindow(reload(range, true), 8, 10, last.block.stateRoot().value());
+    // A logical cache name must never retire the same name in the
+    // inactive genesis generation, including during journal recovery.
+    const auto directory = range.directory();
+    const FastSyncSnapshotStore cache(directory.fastSyncSnapshotsDirectoryPath());
+    const auto saved = store.loadSnapshot(8, parameters.maxSnapshotBytes()).value();
+    require(cache.save(saved.state()), "failed to create the checkpoint cache");
+    const auto inactive = range.path() / "runtime" / "fast_sync_snapshots" / "1.fastsnap";
+    storage::AtomicFile::writeTextFile(inactive, "inactive");
+    storage::AtomicFile::writeTextFile(cache.snapshotPath(1), "obsolete");
+    PruningOptions opts;
+    opts.crashPoint = PruningCrashPoint::AFTER_PREPARE;
+    HistoryPruningEngine::run(directory, genesis, opts, accepted + 1);
+    require(std::filesystem::exists(directory.pruningJournalPath()), "cache retirement was not staged");
+    HistoryPruningEngine::recover(directory);
+    require(!std::filesystem::exists(directory.pruningJournalPath()) &&
+                !std::filesystem::exists(cache.snapshotPath(1)) && cache.load(8) &&
+                storage::AtomicFile::readTextFile(inactive) == "inactive",
+            "cache recovery changed the wrong generation");
+    checkWindow(reload(range), 8, 10, last.block.stateRoot().value());
+    const auto full = reload(source);
+    require(AuthenticatedReplayBase::verifyRecovery(full.runtime(), pin, cp, bytes, accepted)
+                ->checkpointId() == pin.checkpointId,
+            "checkpoint cannot reproduce a complete local history");
+    mustReject([&] {
+      AuthenticatedReplayBase::verifyRecovery(full.runtime(), {8, header.blockId()}, cp, bytes, accepted);
+    }, "approved recovery with an unauthenticated pin");
+  }
   HistoryChainFixture target("authenticated-height-target");
   const auto dir = target.directory();
   const auto oldStore = dir.chainStoreDirectoryPath();
@@ -359,7 +415,9 @@ void testEpoch(const HistoryChainFixture &source) {
   fields.previousCheckpointId = original.checkpointId();
   fields.archiveSealedSegmentCount = parameters.sealedSegmentCount(height);
   const auto snapshot = FullProtocolStateSnapshot::fromReplayState(
-      genesis, height, fields.blockHash, fields.blockTimestamp, state);
+      genesis, height, fields.blockHash, fields.blockTimestamp, state,
+      test::fixtureEpoch(committed, address), test::fixtureArchive(fields.archiveSealedSegmentCount));
+  fields.archiveIndexRoot = snapshot.archive().root();
   fields.consensusContextDigest = snapshot.consensusContextDigest();
   fields.snapshotDigest = snapshot.digest(parameters.snapshotChunkBytes());
   const auto key = crypto::KeyPair::createDeterministicBls12381KeyPair(
@@ -405,14 +463,43 @@ void testEpoch(const HistoryChainFixture &source) {
                   ValidatorSetSchedule::project(sets.setAt(boundary),
                       fast.runtime().validatorRegistry(), 23).encode(),
           "epoch projection used a relative block position");
-  mustReject([&] {
-      EpochRewardSettlementService::buildForCandidate(
-          fast.runtime(), boundary + 1, HistoryChainFixture::timestampFor(boundary + 1));
-    }, "paid rewards for a partially retained epoch");
-
-  // This node cannot derive the participation records from its short
-  // suffix. Even an authentic QC cannot turn that gap into proof of a
-  // disagreement with the network.
+  const auto expected = EpochRewardSettlementService::buildForCandidate(
+      fast.runtime(), boundary + 1, HistoryChainFixture::timestampFor(boundary + 1));
+  require(expected.isValid(), "The authenticated prefix must complete the epoch.");
+  // Re-pin at the last block of the epoch, with zero bodies available.
+  // Every vote used by the next settlement must now come from the snapshot.
+  {
+    const HistoryStore history(target.directory());
+    const auto next = history.loadCheckpoint(boundary);
+    const auto payload = history.loadSnapshotBytes(boundary, parameters.maxSnapshotBytes());
+    require(next && payload, "missing checkpoint at the epoch boundary");
+    HistoryChainFixture paid("authenticated-settlement");
+    const TrustedCheckpointAnchor anchor{boundary, next->checkpointId()};
+    const auto accepted = HistoryChainFixture::timestampFor(boundary) + 1;
+    AuthenticatedReplayBase::install(paid.directory(), runtimeConfig, anchor, *next,
+                                    *payload, accepted, target.artifact(boundary).block().header());
+    const auto fresh = reload(paid);
+    checkWindow(fresh, boundary, boundary, tipRoot);
+    const auto rebuilt = EpochRewardSettlementService::buildForCandidate(
+        fresh.runtime(), boundary + 1, HistoryChainFixture::timestampFor(boundary + 1));
+    require(rebuilt.serialize() == expected.serialize(), "re-pinning changed settlement evidence");
+    paid.produce(1);
+    const auto artifact = paid.artifact(boundary + 1);
+    std::string reason;
+    require(EpochRewardSettlementService::candidateRecordsMatch(
+                fast.runtime(), artifact.block(), reason), "re-pinned settlement differs. " + reason);
+    bool score = false;
+    for (const auto &record : artifact.block().records()) {
+      if (record.type() == core::LedgerRecordType::VALIDATOR_SCORE)
+        score = economics::ValidatorScoreRecord::decode(record.payload()).previousScore() == 72;
+    }
+    require(score && expected.totalMinted() > utils::Amount(0),
+            "settlement discarded prior validator score or omitted issuance");
+    checkWindow(reload(paid), boundary, boundary + 1, artifact.postStateRoot());
+    checkWindow(reload(paid, true), boundary, boundary + 1, artifact.postStateRoot());
+  }
+  // A certified candidate omitting the due settlement now contradicts
+  // authenticated participation. It is not a gap in the local history.
   const auto end = target.artifact(boundary).block();
   const auto time = HistoryChainFixture::timestampFor(boundary + 1);
   const core::Block candidate(boundary + 1, end.hash(), end.records(), time,
@@ -429,14 +516,14 @@ void testEpoch(const HistoryChainFixture &source) {
   const auto rejected = RuntimeBlockPipeline::commitCertifiedBlock(
       runtime, candidate, certificate.certificate(), time + 2, &dir);
   const auto report = CertifiedBlockAlarm::inspect(dir);
-  require(rejected.status() == RuntimeBlockPipelineStatus::PERSISTENCE_FAILED &&
+  require(rejected.status() == RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED &&
               rejected.recoveryRequired() && runtime.isHalted() && report.pending && report.success &&
-              report.stage == "EPOCH_SETTLEMENT" && report.category == "LOCAL_HISTORY" &&
+              report.stage == "EPOCH_SETTLEMENT" && report.category == "EXECUTION_DIVERGENCE" &&
               report.checkpointProofHash == fast.manifest().checkpointProofHash() &&
               report.baseHeight == boundary && report.height == boundary + 1 &&
               report.certificateHash == certificate.certificate().certificateHash() &&
               target.height() == boundary,
-          "missing epoch history misclassified: " + rejected.reason() + " " + report.reason);
+          "invalid epoch settlement misclassified: " + rejected.reason() + " " + report.reason);
   const auto verified = CertifiedBlockAlarm::verify(dir, genesis);
   require(verified.verified && !verified.executable && verified.pending,
           "the checkpoint alarm could not be reproduced: " + verified.reason);
