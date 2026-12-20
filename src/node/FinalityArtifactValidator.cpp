@@ -1,6 +1,7 @@
 #include "node/FinalityArtifactValidator.hpp"
 
 #include "consensus/BlockFinalizer.hpp"
+#include "node/BlockTransportCapacity.hpp"
 
 #include <exception>
 
@@ -51,6 +52,12 @@ ArtifactValidationResult FinalityArtifactValidator::validate(
             return ArtifactValidationResult::rejected(
                 prefix + "finalized block record quorum certificate does not match stored certificate."
             );
+        }
+
+        if (!BlockTransportCapacity::fitsFinalized(
+                block, historicalValidatorSet.size(), artifact.finalizedRecord())) {
+            return ArtifactValidationResult::rejected(
+                prefix + "Block capacity exceeded by the finalized sync artifact.");
         }
 
         const auto& parameters = context.genesisConfig().networkParameters();

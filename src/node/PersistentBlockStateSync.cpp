@@ -1,6 +1,7 @@
 #include "utils/SafeScalar.hpp"
 #include "serialization/ObjectCodec.hpp"
 #include "node/PersistentBlockStateSync.hpp"
+#include "node/BlockTransportCapacity.hpp"
 #include "node/FastSyncSnapshotService.hpp"
 #include "node/FastSyncSnapshotStore.hpp"
 #include "node/ProtocolExecutionStateParser.hpp"
@@ -1101,9 +1102,7 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::applyValidatedBatch(
     const consensus::FinalizedBlockRecord record =
         consensus::FinalizedBlockRecord::decode(
             item.serializedFinalizedRecord());
-    if (record.blockIndex() != block.index() ||
-        record.blockHash() != block.hash() ||
-        record.previousHash() != block.previousHash()) {
+    if (!record.matchesBlock(block)) {
       return PersistentSyncApplyResult(PersistentSyncApplyStatus::REJECTED,
                                        "FinalizedBlockRecord is not bound to "
                                        "the serialized block at height " +
@@ -1111,6 +1110,13 @@ PersistentSyncApplyResult PersistentBlockStateSyncApplier::applyValidatedBatch(
                                        std::nullopt);
     }
 
+    const auto validatorCount = effectiveValidatorSetHistory
+        ? effectiveValidatorSetHistory->setAt(item.height()).size() : validatorRegistry.size();
+    if (!BlockTransportCapacity::fitsFinalized(block, validatorCount, record)) {
+      return PersistentSyncApplyResult(PersistentSyncApplyStatus::REJECTED,
+                                       "Block capacity exceeded by the sync artifact.",
+                                       std::nullopt);
+    }
     const core::StateTransitionPreviewContext context =
         contextBuilder(stagedBlockchain);
 

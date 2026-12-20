@@ -1,3 +1,4 @@
+#include "node/BlockTransportCapacity.hpp"
 #include "node/history/CheckpointService.hpp"
 
 #include "crypto/ProtocolCryptoContext.hpp"
@@ -395,7 +396,9 @@ CheckpointService::backfill(const NodeDataDirectoryConfig &directory,
       const core::Block &block = artifact.block();
       const auto &record = artifact.finalizedRecord();
       if (block.index() != height || !block.parent().references(parentHash) ||
-          block.timestamp() <= parentTimestamp || !record.matchesBlock(block) ||
+          block.timestamp() <= parentTimestamp ||
+          !BlockTransportCapacity::fitsFinalized(
+              block, replay.validatorSetHistory.setAt(height).size(), record) ||
           !record.verify(replay.validatorSetHistory.setAt(height), context.policy(),
                          context.validatorSignatureProvider())) {
         result.reason = "invalid finalized checkpoint history at height " +

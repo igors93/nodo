@@ -5,7 +5,6 @@
 #include "core/MempoolBlockProducer.hpp"
 #include "core/ProtocolLimits.hpp"
 #include "core/StateTransitionPreviewContext.hpp"
-#include "core/StateTransitionEngine.hpp"
 #include "crypto/CryptoPolicy.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
 #include "node/FeeEconomics.hpp"
@@ -84,31 +83,8 @@ BlockCandidateResult BlockProductionPhase::produce(
         );
     }
 
-    const bool epochSettlementOnly =
+    const bool settlementHeight =
         node::EpochRewardSettlementService::isSettlementHeight(candidateHeight);
-
-    const core::BlockProductionResult production =
-        core::MempoolBlockProducer::produceCandidateBlock(
-            runtime.blockchain(),
-            runtime.mempool(),
-            previewContext,
-            cryptoContext.policy(),
-            crypto::SecurityContext::USER_TRANSACTION,
-            core::BlockProductionConfig(
-                config.maxTransactionsPerBlock(),
-                epochSettlementOnly ? 0U : config.minTransactionsPerBlock()
-            ),
-            config.timestamp()
-        );
-
-    const bool protocolRecordsOnly =
-        !production.produced() &&
-        production.status() == core::BlockProductionStatus::EMPTY_MEMPOOL &&
-        (epochSettlementOnly ||
-         (!slashingEvidence.empty() && config.minTransactionsPerBlock() == 0));
-    if (!production.produced() && !protocolRecordsOnly) {
-        return BlockCandidateResult::failed(production.reason());
-    }
 
     if (slashingEvidence.size() >
         core::ProtocolLimits::MAX_SLASHING_EVIDENCE_PER_BLOCK) {
@@ -116,31 +92,11 @@ BlockCandidateResult BlockProductionPhase::produce(
             "Too many slashing evidence records for one block."
         );
     }
-    std::sort(
-        slashingEvidence.doubleVotes.begin(),
-        slashingEvidence.doubleVotes.end(),
-        [](const DoubleVoteEvidence& left, const DoubleVoteEvidence& right) {
-            return left.evidenceId() < right.evidenceId();
-        }
-    );
-    std::sort(
-        slashingEvidence.proposerEquivocations.begin(),
-        slashingEvidence.proposerEquivocations.end(),
-        [](const ProposerEquivocationEvidence& left,
-           const ProposerEquivocationEvidence& right) {
-            return left.evidenceId() < right.evidenceId();
-        }
-    );
-
-    std::vector<core::LedgerRecord> records = production.produced()
-        ? production.block().records()
-        : std::vector<core::LedgerRecord>{};
-    std::size_t transactionRecordCount = records.size();
+    std::vector<core::LedgerRecord> records;
     try {
-        std::vector<core::LedgerRecord> evidenceRecords;
-        evidenceRecords.reserve(slashingEvidence.size());
+        records.reserve(slashingEvidence.size());
         for (const DoubleVoteEvidence& evidence : slashingEvidence.doubleVotes) {
-            evidenceRecords.push_back(
+            records.push_back(
                 node::CanonicalSlashingTransition::buildEvidenceRecord(
                     evidence, config.timestamp()
                 )
@@ -148,25 +104,24 @@ BlockCandidateResult BlockProductionPhase::produce(
         }
         for (const ProposerEquivocationEvidence& evidence :
              slashingEvidence.proposerEquivocations) {
-            evidenceRecords.push_back(
+            records.push_back(
                 node::CanonicalSlashingTransition::buildEvidenceRecord(
                     evidence, config.timestamp()
                 )
             );
         }
         std::sort(
-            evidenceRecords.begin(),
-            evidenceRecords.end(),
+            records.begin(),
+            records.end(),
             [](const core::LedgerRecord& left, const core::LedgerRecord& right) {
                 return left.sourceId() < right.sourceId();
             }
         );
-        records.insert(records.end(), evidenceRecords.begin(), evidenceRecords.end());
     } catch (const std::exception& error) {
         return BlockCandidateResult::failed(error.what());
     }
 
-    if (epochSettlementOnly) {
+    if (settlementHeight) {
         try {
             const node::EpochRewardSettlement settlement =
                 node::EpochRewardSettlementService::buildForCandidate(
@@ -185,57 +140,21 @@ BlockCandidateResult BlockProductionPhase::produce(
     }
 
     try {
-        std::optional<core::Block> draft;
-        while (!draft.has_value()) {
-            try {
-                draft.emplace(
-                    candidateHeight,
-                    runtime.blockchain().tipHash(),
-                    records,
-                    config.timestamp(),
-                    std::nullopt,
-                    std::nullopt
-                );
-            } catch (const std::invalid_argument& error) {
-                const bool canTrimTransaction =
-                    std::string(error.what()) ==
-                        "Block exceeds canonical protocol resource limits." &&
-                    transactionRecordCount >
-                        config.minTransactionsPerBlock();
-                if (!canTrimTransaction) throw;
-                records.erase(
-                    records.begin() +
-                    static_cast<std::ptrdiff_t>(transactionRecordCount - 1)
-                );
-                --transactionRecordCount;
-            }
+        const auto production = core::MempoolBlockProducer::produceCandidateBlock(
+            runtime.blockchain(), runtime.mempool(), previewContext,
+            cryptoContext.policy(), crypto::SecurityContext::USER_TRANSACTION,
+            core::BlockProductionConfig(config.maxTransactionsPerBlock(),
+                                        settlementHeight ? 0U : config.minTransactionsPerBlock()),
+            config.timestamp(), records);
+        if (!production.produced()) {
+            return BlockCandidateResult::failed(production.reason());
         }
-        const core::Block& draftBlock = draft.value();
-        const core::StateTransitionPreviewContext committedContext =
-            node::RuntimeAccountStateBuilder::previewContextAtTip(
-                runtime, effectiveMinFeeRaw(runtime)
-            );
-        const core::StateTransitionPreviewResult committedPreview =
-            core::StateTransitionEngine::executeBlock(
-                draftBlock, committedContext
-            );
-        if (!committedPreview.accepted()) {
-            return BlockCandidateResult::failed(committedPreview.reason());
-        }
-
-        core::Block committedBlock(
-            draftBlock.index(),
-            draftBlock.parent(),
-            draftBlock.records(),
-            draftBlock.timestamp(),
-            committedPreview.stateRoot(),
-            committedPreview.receiptsRoot()
-        );
+        const auto &committedBlock = production.block();
         const core::BlockValidationResult transitionValidation =
             core::BlockStateTransitionValidator::validateCandidateBlock(
                 runtime.blockchain(),
                 committedBlock,
-                committedContext
+                previewContext
             );
         if (!transitionValidation.accepted()) {
             return BlockCandidateResult::failed(
@@ -261,9 +180,7 @@ BlockCandidateResult BlockProductionPhase::produce(
             );
         }
 
-        return BlockCandidateResult::ok(
-            std::move(committedBlock)
-        );
+        return BlockCandidateResult::ok(committedBlock);
     } catch (const std::exception& error) {
         return BlockCandidateResult::failed(error.what());
     }

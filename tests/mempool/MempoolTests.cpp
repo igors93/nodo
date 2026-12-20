@@ -452,6 +452,11 @@ void testTransactionsForBlockAreFeeOrdered() {
         "High-fee transaction should be accepted."
     );
 
+    requireCondition(mempool.transactionsForBlock(0).empty(),
+                     "An empty preview must not select any transaction.");
+    const auto preview = mempool.transactionsForBlock(1);
+    requireCondition(preview.size() == 1 && preview.front().id() == high.id(),
+                     "A bounded preview must retain the highest-priority transaction.");
     const std::vector<Transaction> selected =
         mempool.transactionsForBlock(2);
 
@@ -464,6 +469,27 @@ void testTransactionsForBlockAreFeeOrdered() {
         selected.front().id() == high.id(),
         "Higher-fee transaction should be selected first."
     );
+}
+
+void testPriorityPreviewMatchesFullOrder() {
+    Mempool pool;
+    for (std::uint64_t i = 1; i <= 48; ++i) {
+        const auto tx = signedTransfer("preview", "igor", "ana", 1000,
+                                       100 + (i % 4), i, kTimestamp);
+        requireCondition(pool.admitTransaction(tx, CryptoPolicy::developmentPolicy(),
+                         SecurityContext::USER_TRANSACTION, kTimestamp + i % 3).accepted(),
+                         "Could not prepare the RPC preview pool.");
+    }
+    const auto all = pool.transactionsForBlock(pool.size());
+    for (const auto limit : {1U, 8U, 20U, 47U, 48U, 60U}) {
+        const auto partial = pool.transactionsForBlock(limit);
+        requireCondition(partial.size() == (limit > 48 ? 48 : limit),
+                         "Wrong length for the requested preview.");
+        for (std::size_t index = 0; index < partial.size(); ++index) {
+            requireCondition(partial[index].id() == all[index].id(),
+                             "Preview changed priority or tie-breaking order.");
+        }
+    }
 }
 
 void testTransactionsForBlockWithAccountStateRespectsNonceOrder() {
@@ -1155,6 +1181,7 @@ int main() {
         testSameSenderNonceCanBeReplacedByHigherFee();
         testCapacityLimit();
         testTransactionsForBlockAreFeeOrdered();
+        testPriorityPreviewMatchesFullOrder();
         testTransactionsForBlockWithAccountStateRespectsNonceOrder();
         testPruneExpiredTransactions();
         testMempoolSizeCapacityLimitAndEviction();

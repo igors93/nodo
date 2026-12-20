@@ -2,6 +2,7 @@
 #include "node/ProtocolStateTransition.hpp"
 
 #include "config/NetworkParameters.hpp"
+#include "core/BlockCapacity.hpp"
 #include "core/State.hpp"
 #include "core/StateRootCalculator.hpp"
 #include "core/StateTransitionEngine.hpp"
@@ -27,12 +28,17 @@ namespace {
 
 // Receipts and fees describe the last transition. Recover them from the
 // finalized block alone, including after a restart or a cache miss.
-void restoreTipOutcome(ProtocolReplayState &state, const core::Block &block) {
+void restoreTipOutcome(ProtocolReplayState &state, const core::Block &block,
+                       core::BlockCapacity *capacity = nullptr) {
   state.receiptsRoot = block.receiptsRoot();
   state.totalFee = utils::Amount::fromRawUnits(0);
+  if (block.isGenesisBlock()) return;
   for (const auto &record : block.records()) {
     if (record.sourceTransactionId()) {
       const auto transaction = core::Transaction::decode(record.payload());
+      if (capacity && !capacity->chargeCached(transaction)) {
+        throw std::runtime_error("Block capacity exceeded by a cached transaction.");
+      }
       state.totalFee = state.totalFee + transaction.fee();
     }
   }
@@ -494,7 +500,23 @@ ProtocolReplayState ProtocolStateTransition::authenticatePersistedTipState(
         initialValidatorSetHistory(state.execution.validators);
   }
   state.stateRoot = *recomputedRoot;
-  restoreTipOutcome(state, *expectedBlock);
+  if (!expectedBlock->isGenesisBlock()) {
+    const auto error = core::BlockCapacity::checkBody(
+        *expectedBlock, genesisConfig.networkParameters().maxTransactionsPerBlock());
+    if (!error.empty()) throw std::runtime_error(error);
+    core::BlockCapacity capacity;
+    restoreTipOutcome(state, *expectedBlock, &capacity);
+    const auto current = state.validatorSetHistory.setAt(persisted.height);
+    const auto next = ValidatorSetSchedule::isBoundary(persisted.height)
+        ? ValidatorSetSchedule::project(current, state.execution.validators,
+                                       persisted.height / NODO_VALIDATOR_EPOCH_BLOCKS + 1)
+        : current;
+    if (!capacity.finish(*expectedBlock, std::max(current.size(), next.size()))) {
+      throw std::runtime_error("Block capacity exceeded by the persisted tip.");
+    }
+  } else {
+    restoreTipOutcome(state, *expectedBlock);
+  }
   return state;
 }
 
@@ -534,6 +556,9 @@ ProtocolStateTransition::tryReplayStateFromPersistedChainStore(
         chainStore, persisted->height + 1,
         core::ValidatorSetHistory::DEFAULT_CACHE_CAPACITY,
         anchor ? anchor->state().validatorSetHistory.firstRecordedHeight() : 1);
+  }
+  if (persisted->height > 0 && !valSetHistory && !anchor && persisted->height == tipHeight) {
+    return std::nullopt; // Require replay if the cache lacks the historical set.
   }
   if ((anchor || persisted->height < tipHeight) && !valSetHistory.has_value()) {
     throw std::runtime_error(

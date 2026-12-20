@@ -126,6 +126,9 @@ public:
     return accepted(accounts);
   }
 
+  std::uint64_t maxTransactionsPerBlock() const override { return 1000; }
+  std::size_t accountedValidators(const nodo::core::Block &) const override { return 1; }
+
   nodo::core::StateDomains domains() const override {
     return m_domains;
   }

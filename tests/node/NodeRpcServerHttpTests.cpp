@@ -7,7 +7,12 @@
 
 #include "config/GenesisRegistry.hpp"
 #include "config/ProtocolVersion.hpp"
+#include "core/TransactionBuilder.hpp"
+#include "crypto/Bls12381SignatureProvider.hpp"
+#include "crypto/Ed25519SignatureProvider.hpp"
+#include "crypto/Signer.hpp"
 #include "node/NodeRuntime.hpp"
+#include "node/RuntimeBlockPipeline.hpp"
 #include "p2p/PeerMessage.hpp"
 
 #include <asio.hpp>
@@ -174,41 +179,85 @@ void testServesRestAndJsonRpc() {
 }
 
 void testGovernanceViews() {
-  using Payload = nodo::core::GovernanceProposalPayload;
-  Node node;
-  const auto id = nodo::crypto::sha256("rpc-proposal");
-  const auto parameterId = nodo::crypto::sha256("rpc-parameter");
-  const auto treasuryId = nodo::crypto::sha256("rpc-treasury");
-  const auto motion = Payload::motion(
-      nodo::crypto::taggedHash("GOVERNANCE-MOTION", "motion committed by ID"), 0, 1);
-  nodo::crypto::Hash256 original;
-  {
-    std::lock_guard lock(node.runtimeMutex);
-    auto &gov = node.runtime.mutableGovernanceExecutor();
-    std::string reason;
-    const auto approve = [&](const nodo::crypto::Hash256 &proposalId, const Payload &payload) {
-      requireCondition(gov.submitProposal(proposalId, "proposer", payload.encode(),
-                                          1, 1900000000, 1, reason),
-                       "RPC fixture submission failed.");
-      requireCondition(gov.castVote(proposalId, "validator", nodo::core::GovernanceVoteChoice::YES,
-                                    1, 1, 1900000001, nodo::crypto::sha256(proposalId.span()), reason),
-                       "RPC fixture vote failed.");
-    };
-    approve(id, motion);
-    approve(parameterId, Payload::parameterChange(
-        nodo::core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 220, 2, 0, 1));
-    approve(treasuryId, Payload::treasurySpend("recipient", 20, 0, 1));
-    requireCondition(gov.advanceToHeight(2, 1900000002, nullptr, 4) == 2,
-                     "Expected executed motion, applied parameter and queued treasury spend.");
-    original = gov.digest();
-  }
+  using namespace nodo;
+  using Payload = core::GovernanceProposalPayload;
+  constexpr std::int64_t start = 1900000000;
+  const auto validator = crypto::KeyPair::createDeterministicBls12381KeyPair("rpc-governance-validator");
+  const auto owner = crypto::KeyPair::createDeterministicEd25519KeyPair("rpc-governance-owner");
+  const auto network = config::NetworkParameters::developmentLocal();
+  const config::GenesisConfig genesis(
+      network, start, {config::BootstrapValidatorConfig(validator, 1, 1, "validator", owner.address().value())},
+      {config::GenesisAccountConfig(owner.address().value(), utils::Amount::fromRawUnits(1000000000000), 0)},
+      "rpc-governance");
+  const auto started = node::NodeRuntimeFactory::startFromGenesis(node::NodeRuntimeConfig(
+      genesis, p2p::PeerInfo("rpc-gov", "127.0.0.1:29990", config::kProtocolVersion, 0, start), 16));
+  requireCondition(started.started(), started.reason());
+  auto runtime = started.runtime();
+  std::mutex runtimeMutex;
+  NodeRpcServer server(runtime, runtimeMutex, nullptr, 0);
+  server.start();
   const auto query = [&](const std::string &request) {
-    const auto response = roundTrip(node.server.port(), request).response;
+    const auto response = roundTrip(server.port(), request).response;
     requireCondition(statusOf(response) == 200 &&
                          response.find("motion committed by ID") == std::string::npos,
                      "Governance view failed or exposed the motion body.");
     return nlohmann::json::parse(bodyOf(response));
   };
+
+  // The funded owner signs the proposals and votes. Only a certified block
+  // can publish the changed governance domain to the RPC workers.
+  const crypto::Ed25519SignatureProvider ed;
+  const crypto::Bls12381SignatureProvider bls;
+  const crypto::Signer user(owner, ed);
+  const crypto::Signer signer(validator, bls);
+  const auto fee = utils::Amount::fromRawUnits(100);
+  const auto admit = [&](const core::Transaction &tx) {
+    const auto admitted = runtime.mutableMempool().admitTransaction(
+        tx, crypto::CryptoPolicy::developmentPolicy(), crypto::SecurityContext::USER_TRANSACTION,
+        tx.timestamp());
+    requireCondition(admitted.accepted(), admitted.reason());
+    return tx.id();
+  };
+  const auto propose = [&](const Payload &payload, std::uint64_t nonce) {
+    return admit(core::TransactionBuilder::buildSignedGovernanceProposal(
+        payload.encode(), fee, nonce, start + 1, user, network.chainId()));
+  };
+  const auto finalize = [&](std::int64_t timestamp) {
+    const auto result = node::RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
+        runtime, node::RuntimeBlockPipelineConfig(3, 3, 1, timestamp), signer);
+    requireCondition(result.finalized(), result.reason());
+    requireCondition(server.publishCommittedView(), "Failed to publish finalized governance.");
+  };
+  const auto motion = Payload::motion(
+      crypto::taggedHash("GOVERNANCE-MOTION", "motion committed by ID"), 1, 1);
+  crypto::Hash256 id, parameterId, treasuryId;
+  {
+    std::lock_guard lock(runtimeMutex);
+    id = propose(motion, 1);
+    parameterId = propose(Payload::parameterChange(
+        core::GovernanceParameterTarget::MINIMUM_FEE_RAW, 220, 3, 1, 1), 2);
+    treasuryId = propose(Payload::treasurySpend("recipient", 20, 1, 1), 3);
+    finalize(start + 2);
+  }
+  requireCondition(query(get("/governance/proposal/" + id.toHex())).at("status") == "ACTIVE",
+                   "The first committed view must show voting open.");
+  const auto beforeVotes = query(get("/governance/status"));
+  requireCondition(beforeVotes.at("activeProposalCount") == 3 &&
+                       beforeVotes.at("effectiveMinimumFeeRawUnits") == network.minimumFeeRawUnits(),
+                   "An active proposal must not change the published fee.");
+  crypto::Hash256 original;
+  {
+    std::lock_guard lock(runtimeMutex);
+    std::uint64_t nonce = 4;
+    for (const auto &target : {id, parameterId, treasuryId}) {
+      const core::GovernanceVotePayload vote(
+          target, validator.address().value(), core::GovernanceVoteChoice::YES);
+      admit(core::TransactionBuilder::buildSignedGovernanceVote(
+          target, vote, fee, nonce++, start + 3, user, network.chainId()));
+    }
+    finalize(start + 4);
+    original = runtime.governanceExecutor().digest();
+  }
   const auto proposal = query(get("/governance/proposal/" + id.toHex()));
   const auto votes = query(get("/governance/votes/" + id.toHex()));
   const auto execution = query(get("/governance/execution/" + id.toHex()));
@@ -217,7 +266,7 @@ void testGovernanceViews() {
   requireCondition(proposal.at("motionId") == motion.motionId().toHex() &&
                        proposal.at("status") == "EXECUTED" &&
                        proposal.at("outcomeCode") == 3 &&
-                       proposal.at("executedAtHeight") == 2 &&
+                       proposal.at("executedAtHeight") == 3 &&
                        votes.at("votes").get<std::string>().find("choice=YES") != std::string::npos &&
                        execution.at("detail").get<std::string>().find(motion.motionId().toHex()) !=
                            std::string::npos &&
@@ -225,17 +274,35 @@ void testGovernanceViews() {
                    "REST and JSON-RPC must expose the same typed governance decision.");
   const auto parameter = query(get("/governance/proposal/" + parameterId.toHex()));
   const auto treasury = query(get("/governance/execution/" + treasuryId.toHex()));
+  const auto afterVotes = query(get("/governance/status"));
+  requireCondition(afterVotes.at("activeProposalCount") == 0 &&
+                       afterVotes.at("effectiveMinimumFeeRawUnits") == 220,
+                   "Executed proposals and the effective fee must advance together.");
   requireCondition(parameter.at("parameterTag") == 5 && parameter.at("parameterValue") == 220 &&
-                       parameter.at("parameterEffectiveHeight") == 2 &&
+                       parameter.at("parameterEffectiveHeight") == 3 &&
                        parameter.at("outcomeCode") == 5 && !parameter.contains("motionId") &&
                        treasury.at("treasuryRecipient") == "recipient" &&
                        treasury.at("treasuryAmountRaw") == 20 &&
-                       treasury.at("treasuryExecutableAtHeight") == 6 &&
+                       treasury.at("treasuryExecutableAtHeight") == 3 + network.treasuryTimelockBlocks() &&
                        treasury.at("outcomeCode") == 6 && !treasury.contains("parameterValue"),
                    "Governance actions must expose only their applicable structured fields.");
-  std::lock_guard lock(node.runtimeMutex);
-  requireCondition(original == node.runtime.governanceExecutor().digest(),
-                   "RPC reads changed authenticated state.");
+  const auto uncommitted = crypto::sha256("rpc-uncommitted-proposal");
+  {
+    std::lock_guard lock(runtimeMutex);
+    auto &gov = runtime.mutableGovernanceExecutor();
+    requireCondition(original == gov.digest(), "RPC reads changed authenticated state.");
+    std::string reason;
+    requireCondition(gov.submitProposal(uncommitted, "proposer", motion.encode(), 3,
+                                        start + 5, 1, reason), reason);
+    requireCondition(gov.digest() != original, "Expected a changed local governance domain.");
+    // A same-height operational refresh must keep the committed domain.
+    server.publishCommittedView();
+  }
+  requireCondition(query(get("/governance/proposal/" + uncommitted.toHex())).contains("error") &&
+                       query(get("/governance/proposals")).at("count") == 3 &&
+                       query(get("/governance/status")) == afterVotes &&
+                       query(get("/governance/proposal/" + id.toHex())) == proposal,
+                   "A same-height mutation leaked into the published governance view.");
 }
 
 void testMalformedRequestsGetStatusCodes() {

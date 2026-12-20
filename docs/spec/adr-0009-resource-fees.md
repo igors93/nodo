@@ -310,8 +310,9 @@ lot counts and the larger set size. It checks ordered receipt bindings,
 system counts, canonical bytes and recomputed units. The arithmetic helper
 `blockUnits` alone cannot certify a candidate. State execution must still
 derive the exact mandatory effects, verify signatures and fees and compare
-the result with the header. Items 3.10 and 3.12 must use those checks in
-production, validation, sync, import and replay and replace absolute-fee
+the result with the header. The [capacity checks](../protocol/block-capacity.md)
+cover production, validation, sync, import and replay under each profile.
+Item 3.12 still tracks the V1 fee transition and replacement of absolute-fee
 mempool ordering. Phase 6 must replace fee splitting
 and reconcile burn/supply accounting. An incompatible v1 genesis and replay
 boundary are required. The development network must never claim these rules.

@@ -11,7 +11,8 @@
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/CryptoPolicy.hpp"
 #include "crypto/KeyPair.hpp"
-#include "economics/ValidationWorkRecord.hpp"
+#include "node/consensus/BlockProductionPhase.hpp"
+#include "../common/ConsensusPhaseTestFixtures.hpp"
 #include "p2p/GossipMesh.hpp"
 #include "p2p/LoopbackTransport.hpp"
 #include "../common/HashTestSupport.hpp"
@@ -57,7 +58,8 @@ config::GenesisConfig genesisConfig() {
       config::NetworkParameters::developmentLocal(), kGenesisTimestamp,
       {config::BootstrapValidatorConfig(validatorKey(), 1, 1,
                                         "finalized-artifact-gossip-validator")},
-      {}, "finalized-artifact-gossip-genesis");
+      {test::fundedConsensusTestAccount(test::consensusTestUserKey("artifact-user"))},
+      "finalized-artifact-gossip-genesis");
 }
 
 p2p::PeerInfo localPeer() {
@@ -79,16 +81,12 @@ RuntimeFixture runtimeWithCanonicalBlock(const config::GenesisConfig &genesis) {
   }
 
   node::NodeRuntime runtime = started.runtime();
-  const economics::ValidationWorkRecord work(
-      validatorKey().address().value(), 1,
-      economics::ValidationWorkType::VALIDATE_BLOCK,
-      economics::ValidationWorkResult::ACCEPTED,
-      nodo::test::testHash("artifact-gossip-canonical-target"), nodo::test::testHash("artifact-gossip-canonical-evidence"),
-      1, kBlockTimestamp - 1);
-  core::Block canonicalBlock(
-      1, runtime.blockchain().latestBlock().hash(),
-      {core::LedgerRecord::fromValidationWorkRecord(work, kBlockTimestamp - 1)},
-      kBlockTimestamp);
+  test::admitConsensusTestTransfer(runtime, test::consensusTestUserKey("artifact-user"),
+                                   1, kBlockTimestamp - 2);
+  const auto produced = consensus::BlockProductionPhase::produce(
+      runtime, {1, 1, 1, kBlockTimestamp});
+  if (!produced.produced()) throw std::runtime_error(produced.reason());
+  core::Block canonicalBlock = produced.block();
   runtime.mutableBlockchain().addBlock(canonicalBlock);
   return RuntimeFixture{std::move(runtime), std::move(canonicalBlock)};
 }

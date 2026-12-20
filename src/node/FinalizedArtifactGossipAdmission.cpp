@@ -1,4 +1,5 @@
 #include "node/FinalizedArtifactGossipAdmission.hpp"
+#include "node/BlockTransportCapacity.hpp"
 
 #include "consensus/BlockFinalizer.hpp"
 #include "crypto/CryptoPolicy.hpp"
@@ -139,8 +140,9 @@ FinalizedArtifactGossipAdmissionResult FinalizedArtifactGossipAdmission::admit(
   }
   bool verified = false;
   try {
-    verified = record.verify(runtime.validatorSetHistory().setAt(blockIndex),
-                             policy, provider);
+    const auto validators = runtime.validatorSetHistory().setAt(blockIndex);
+    verified = BlockTransportCapacity::fitsFinalized(*localBlock, validators.size(), record) &&
+               record.verify(validators, policy, provider);
   } catch (...) {
     verified = false;
   }

@@ -71,9 +71,9 @@ different encodings, signatures and state machines. Keep V1 activation disabled.
 | Signing, recovery, evidence selection and empty heights can prevent safe progress across rounds and restarts. | 4.2–4.6, 4.9, 4.15 |
 | Balances, locked lots, penalties and the treasury lack one independent conservation check. | 3.16, 3.18, 6.1–6.3, 6.10, 7.7 |
 | Governance can change the acceptance rule used by the running node without equivalent historical replay. | 7.2, 7.3, 7.8 |
-| The node must enforce the V1 membership, certificate, receipt and transfer bounds resolved in 1.9, 1.10 and 1.17. | 2.1, 3.10, 3.12, 4.8, 5.3 |
+| Keep the verified block and transfer bounds when activating V1 fees, live consensus and snapshot sync. | 3.12, 4.8, 5.3 |
 | Recovery, pruning and light proofs lack a common durable, authenticated base. Whole-history work survives the incremental trees. | 3.1–3.9, 3.17, 3.19, 5.3, 5.6, 5.10 |
-| Synchronous peer I/O and runtime contention can stall the validator. | 3.9, 5.1, 5.5, 8.3 |
+| Synchronous peer I/O, gossip floods and transaction admission can still delay the validator. | 5.1, 5.5, 8.3 |
 
 ### Scope of retained checks
 
@@ -86,7 +86,7 @@ needed for closure. These checks retain only the following scope.
 | 0.6–0.8, 0.13, 0.14 | Logging, shared scalar utilities, dependency direction in `src/consensus`, orchestration in `src/node/consensus`, module test runners and `FourValidatorDevnetTests`. The network harness exercises TCP finality. CI breadth and sustained progress remain separate gates. |
 | 1.2–1.5 | ADRs 0001–0004, linear weights, strict quorum arithmetic, epoch projection and dual withdrawal deadlines in `ConsensusWeight`, `ValidatorSetSchedule` and `StakingRegistry`. Backing, valid vote admission, actual offense classification, inclusion and release require 3.16, 4.8–4.9, 4.13–4.14 and 6.3. |
 | 1.6–1.8 | ADRs 0005–0007, compact `BlockHeader`, `BftTime` and `EpochCadence` reference tests. Full header commitments, mandatory time checks and economic cadence remain in 4.8, 5.6 and 6.2. |
-| 1.9–1.12, 1.14 | The canonical wire and joint resource bounds, upgrade schedule, closed registry and participation have reference tests. Runtime metering, dispatch, liveness accounting and upgrade rehearsal remain in 3.10, 3.12, 4.8, 6.3 and 7.1. |
+| 1.9–1.12, 1.14 | The canonical wire and joint resource bounds, upgrade schedule, closed registry and participation have reference tests. Item 3.10 enforces capacity. V1 fee activation, dispatch, liveness accounting and upgrade rehearsal remain in 3.12, 4.8, 6.3 and 7.1. |
 | 2.2–2.5 | Typed chain hashes and parents, checked SHA-256, ordered Merkle paths and cached SMT updates are present in `Hash256`, `hash.c`, `MerkleTree`, `AccountStateView` and `ValidatorRegistry`. Whole-state cost and proof composition remain open in 3.19 and 5.10. |
 | 2.6–2.10 | Signature timestamp removal, PoP checks in the registry and BLS provider, aggregated QCs, secure buffers and versioned KDF migration have focused tests. Aggregates still carry one timestamp per signer. Network binding, authorization before counting, operator custody and durable replacement require 4.13–4.14, 8.1–8.2 and 3.7. |
 | 4.7 | `NodeRuntime::advanceConsensusRoundIfTimedOut`, `NodeDaemon`, `RuntimeBlockPipeline`, `RuntimeStateLoader` and `LocalArtifactImportService` select from the scheduled height's frozen set. This addresses set selection only. V1 priority and authenticated set transitions remain open. |
@@ -413,8 +413,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   transaction. The two results match at 68407 body bytes, 166 receipts
   and 1613615 units. The [native check](../scripts/check_v1_capacity.py)
   validates both full certificates, exact metering and rejection of a
-  re-signed proposal carrying a corrupt parent signature. Runtime
-  integration remains in 3.10 and 3.12.
+  re-signed proposal carrying a corrupt parent signature. Item 3.10 covers
+  [block capacity](protocol/block-capacity.md). The fee transition remains
+  in 3.12.
 
 - [x] **1.11 · High · There is no protocol upgrade mechanism.**
   [ADR 0010](spec/adr-0010-protocol-upgrades.md) fixes a governance-approved,
@@ -581,8 +582,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
   Dependencies 1.1, 1.9 and 1.16–1.17 are resolved. Keep V1 signing and
   advertisement disabled. The development daemon stays on [ADR 0016](spec/adr-0016-runtime-binary-profile.md).
-  This supplies the validation path for 3.10, 4.8, 5.3 and 7.1. Their
-  production limits, live consensus, fast sync and migration gates remain open.
+  Item 3.10 uses this path for capacity checks. Live consensus, fast sync
+  and migration remain open in 4.8, 5.3 and 7.1.
 
 - [x] **2.2 · High · Hashes are strings.**
   Hashes travel as 64-character hex `std::string`. `MerkleTree::hashNode` hashes the concatenation of two hex strings, which doubles the input. The magic strings `"GENESIS"` and `"SNAPSHOT"` stand in for hashes.
@@ -1004,8 +1005,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   checks retained bodies and first matches, rebuilds missing or damaged tables
   and respects the authenticated base from 3.4. A checkpoint has no body row.
 
-  [RPC and light proof queries](../tests/node/IndexedRpcTests.cpp) capture
-  the published history under the runtime mutex and release it before I/O.
+  [RPC and light proof queries](../tests/node/IndexedRpcTests.cpp) use the
+  committed view from 3.9 for all indexed reads.
   Tests cover CLI production, local import, sync, checkpoint installation,
   restart, staging and damaged tables. With caches disabled, hits decoded one
   body and misses decoded none at heights 4, 8, 12 and 32. The same read
@@ -1020,20 +1021,44 @@ phase gate. Each unresolved contradiction below blocks that gate.
   ID. These are local storage measurements with application caches disabled.
   The RPC tests measure work and lock scope independently.
 
-- [ ] **3.9 · High · RPC can starve consensus.**
-  Item 3.8 limits the runtime lock for block and transaction lookups and
-  transaction proofs. Other handlers still share it with the daemon tick.
-  Extend the committed view to remaining reads and bound work under load
-  while preserving serialized state mutations.
+- [x] **3.9 · High · Isolate RPC reads from consensus.**
+  The [publisher](../src/node/NodeRpcView.cpp) checks the authenticated
+  base, finalized tip, certificate and state root. Disk-backed publication
+  also requires a matching manifest and completed transaction from 3.6.
+  Each [read](../src/node/NodeRpcServerHandlers.cpp) retains one immutable
+  version with shared state trees and a fixed upper bound for the 3.8
+  indexes. Readers never acquire the runtime mutex. Transaction admission
+  stays serialized and returns a retryable error under contention.
 
-- [ ] **3.10 · Critical · Validators do not enforce block limits.**
-  `NetworkParameters::maxTransactionsPerBlock` (500 on testnet-candidate) is applied only by the local producer. Validators accept up to `ProtocolLimits::MAX_BLOCK_RECORDS` (10,000 records, 1 MiB) from any proposer.
-  *Fix:* enforce the byte, count, per-transaction, reserved user-work and
-  total resource limits from 1.10 in both block production and validation.
-  Apply the equivalent of `V1CanonicalCodec::validateBlockCapacity` to
-  locally derived receipts, new lots and historical set counts. Check
-  singleton range transport before a final certificate exists.
-  Compare `src/node/consensus/BlockProductionPhase.cpp:80–111` with `src/core/BlockStateTransitionValidator.cpp` and `src/node/RuntimeBlockPipeline.cpp`. Measure the complete serialized candidate after mandatory records are appended. Reject over-budget objects before signing, with identical outcomes on replay and import. Test limit minus one, exact limit and limit plus one for every dimension, including the finality artifact. Depends on 1.10, 1.17 and 2.1.
+  The [concurrency checks](getting-started/testing.md#rpc-concurrency-checks)
+  completed 1,370 reads with eight clients and a tip check across ten
+  certified commits. The [daemon](../tests/node/DaemonRpcProgressTests.cpp)
+  finalized four blocks under 1,536 reads from six clients and served the
+  previous version at all eight manifest boundaries. Tests also covered a
+  paused reader, rollback, uncertain durability and authenticated restart.
+  All 406 enabled tests passed on Windows and both load tests passed three
+  additional runs. RPC authorization and request costs remain in 8.3.
+
+- [x] **3.10 · Critical · Enforce deterministic block capacity before signing.**
+  The [development meter](../src/core/BlockCapacity.cpp) and
+  [V1 codec](../src/serialization/V1CanonicalCodec.cpp) enforce the
+  [capacity rules](protocol/block-capacity.md) from 1.10, 1.17 and 2.1.
+  Production reserves the complete mandatory suffix before selecting users.
+  Execution charges local receipts, lots, effects, proofs and historical
+  membership. The [signing check](../src/node/consensus/BlockSigningValidation.cpp)
+  runs before a proposal, vote or durable vote reservation. The
+  [transport check](../src/node/BlockTransportCapacity.cpp) reserves a full
+  certificate and measures the actual finalized singleton response.
+
+  [Development](../tests/node/BlockCapacityPathsTests.cpp) and
+  [V1](../tests/node/V1CapacityPipelineTests.cpp) fixtures compare production,
+  voting, finalization, replay, sync, import and restart. The
+  [boundary tests](getting-started/testing.md#block-capacity-checks) cover
+  inclusive limits, zero signing calls for oversized candidates, epoch work
+  with and without user transactions and the last byte of the signed response.
+  The development ledger reserves space for 795 participants at 5,000,000
+  units. V1 retains 9,619 and remains verification-only. All 411 enabled
+  Windows tests passed. Fee activation and mempool pricing remain in 3.12.
 
 - [ ] **3.11 · Medium · Amounts are signed.**
   `utils::Amount` is a signed 64-bit integer, so negative amounts can be represented anywhere.

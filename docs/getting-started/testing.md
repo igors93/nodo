@@ -103,6 +103,50 @@ The pass criteria use actual reads and probe counts so timing variations
 cannot hide a history scan. Crash tests check both lookup tables and the
 pending transaction set at each publication boundary.
 
+## RPC concurrency checks
+
+```bash
+ctest --test-dir build/cmake --no-tests=error --output-on-failure -V -R '^node_(RpcConcurrency|DaemonRpcProgress|IndexedRpc|NodeRpcServerHttp|SnapshotHeightConsumer)Tests$'
+```
+
+[Concurrent readers](../../tests/node/RpcConcurrencyTests.cpp) use eight
+clients against ten certified commits. The test compares account data,
+Merkle paths and light proofs with the complete versions on either side
+of publication. It pauses a reader and an index probe, interrupts a manifest
+write, forces a failed durability barrier and checks authenticated restart.
+Simultaneous submissions must leave workers available for reads.
+
+[Daemon progress](../../tests/node/DaemonRpcProgressTests.cpp) submits four
+signed transfers over HTTP. Six readers must make progress while consensus
+owns the writer mutex. At the write and replacement boundaries for each
+manifest, the previous account, mempool and tip must still agree. A restart
+must reproduce the final hash and state root. Counts and bounded waits
+establish progress in this workload. Absolute throughput depends on the host.
+
+## Block capacity checks
+
+Run these checks after the regular CMake build. The two Python checks
+use the pinned V1 vector environment and the native probe.
+
+```bash
+ctest --test-dir build/cmake --no-tests=error --output-on-failure -R 'Capacity|V1ResourceFee|PersistentSyncProtocolValidation|FinalizedArtifactGossipAdmission'
+cmake --build build/cmake --target nodo_v1_probe
+python scripts/test_v1_maximum_settlement.py
+python scripts/check_v1_capacity.py --probe build/cmake/nodo_v1_probe
+```
+
+The [development fixtures](../../tests/node/BlockCapacityPathsTests.cpp)
+count actual signing calls and compare the accepted and rejected blocks
+through finalization, replay, import and restart. The [user work test](../../tests/node/BlockUserCapacityTests.cpp)
+targets 3,749,999, 3,750,000 and 3,750,001 units. The [epoch test](../../tests/node/EpochCapacityTests.cpp)
+checks the settlement with and without user traffic. The [transport test](../../tests/node/BlockTransportCapacityTests.cpp)
+varies the signed finality record byte by byte and round-trips the wire data.
+
+[Signed V1 fixtures](../../tests/node/V1CapacityPipelineTests.cpp) exercise
+the same proposals across production and validation, including local history
+and peer artifacts. See the [capacity rules](../protocol/block-capacity.md)
+for the two profiles and the expected maximum settlement result.
+
 ## Documentation checks
 
 Run the documentation checks separately from CTest. The link check needs only the

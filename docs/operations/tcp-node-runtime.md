@@ -51,7 +51,10 @@ development key creation requires a manifest.
 The CLI calls `NodeDaemon::tick` and sleeps 50 ms between iterations.
 The orchestrator drives TCP, gossip, block sync and consensus synchronously.
 Processing time adds to that interval. Discovery and RPC use separate workers.
-RPC handlers and the daemon share the runtime mutex.
+RPC state queries use the [published view](../architecture/storage-and-reload.md#committed-rpc-views)
+without taking the daemon's writer mutex. Transaction submission is serialized
+with consensus and gossip admission. A busy admission response can be retried
+with backoff.
 
 [NodeDaemon](../../src/node/NodeDaemon.cpp) scans the local persistent
 mempool at most once per second for CLI submissions. It validates pending

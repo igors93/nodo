@@ -1298,8 +1298,17 @@ PersistentChainStore::findBlockHeightByHashLocked(
   return std::nullopt;
 }
 
-std::optional<core::Block>
-PersistentChainStore::loadBlockByHeightLocked(std::uint64_t height) const {
+// These frames own every byte needed for validation. RPC readers release
+// the shared file cursors before hashing and decoding their private copy.
+struct PersistentChainStore::BlockFrame {
+  std::string payload;
+  crypto::Hash256 frameSha256;
+  crypto::Hash256 expectedBlockHash;
+  core::Block decode(std::uint64_t height) const;
+};
+
+std::optional<PersistentChainStore::BlockFrame>
+PersistentChainStore::readBlockFrameLocked(std::uint64_t height) const {
   if (!m_blocksHasBase || height < m_blocksBaseHeight) {
     return std::nullopt;
   }
@@ -1322,6 +1331,10 @@ PersistentChainStore::loadBlockByHeightLocked(std::uint64_t height) const {
       m_blocksData, m_blocksData.size(), dataOffset, height, payloadSize);
   std::string payload(payloadSize, '\0');
   m_blocksData.readExact(payload.data(), payloadSize);
+  return BlockFrame{std::move(payload), frameSha256, expectedBlockHash};
+}
+
+core::Block PersistentChainStore::BlockFrame::decode(std::uint64_t height) const {
   if (crypto::sha256(payload) != frameSha256) {
     throw std::runtime_error("Block payload SHA-256 mismatch at height " +
                              std::to_string(height));
@@ -1333,6 +1346,13 @@ PersistentChainStore::loadBlockByHeightLocked(std::uint64_t height) const {
                              std::to_string(height));
   }
   return block;
+}
+
+std::optional<core::Block>
+PersistentChainStore::loadBlockByHeightLocked(std::uint64_t height) const {
+  const auto frame = readBlockFrameLocked(height);
+  if (!frame) return std::nullopt;
+  return frame->decode(height);
 }
 
 void PersistentChainStore::putBlockLocked(const core::Block &block) {
@@ -1403,18 +1423,34 @@ void PersistentChainStore::putBlockLocked(const core::Block &block) {
 
 std::optional<core::Block>
 PersistentChainStore::loadBlockByHeight(std::uint64_t height) const {
-  std::lock_guard<std::mutex> lock(m_mutex);
-  ScopedClose closer{this};
-  m_blocksHeightIdx.ensureOpen();
-  m_blocksData.ensureOpen();
-  return loadBlockByHeightLocked(height);
+  std::optional<BlockFrame> frame;
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    ScopedClose closer{this};
+    m_blocksHeightIdx.ensureOpen();
+    m_blocksData.ensureOpen();
+    frame = readBlockFrameLocked(height);
+  }
+  if (!frame) return std::nullopt;
+  return frame->decode(height);
+}
+
+std::unique_lock<std::mutex> PersistentChainStore::lockForLookup() const {
+  std::unique_lock lock(m_mutex);
+  if (m_lookupHook) {
+    // Tests can suspend a reader before its probe while a writer commits.
+    const auto hook = m_lookupHook;
+    lock.unlock();
+    hook();
+    lock.lock();
+  }
+  return lock;
 }
 
 std::optional<std::uint64_t>
 PersistentChainStore::findBlockHeightByHash(const crypto::Hash256 &hash) const {
-  std::lock_guard<std::mutex> lock(m_mutex);
+  auto lock = lockForLookup();
   ScopedClose closer{this};
-  if (m_lookupHook) m_lookupHook();
   m_blocksHashIdx.ensureOpen(true);
   // Consult the layout on the opened handle. A second reader may have
   // pinned an older chain while publication grew this derived table.
@@ -1545,8 +1581,14 @@ std::uint64_t PersistentChainStore::blockHashIndexBucketCount() const {
 // Finalization records
 // ---------------------------------------------------------------------------
 
-std::optional<consensus::FinalizedBlockRecord>
-PersistentChainStore::loadFinalizationRecordLocked(std::uint64_t height) const {
+struct PersistentChainStore::FinalityFrame {
+  std::string payload;
+  crypto::Hash256 expectedSha;
+  consensus::FinalizedBlockRecord decode(std::uint64_t height) const;
+};
+
+std::optional<PersistentChainStore::FinalityFrame>
+PersistentChainStore::readFinalityFrameLocked(std::uint64_t height) const {
   if (!m_finalityHasBase || height < m_finalityBaseHeight) {
     return std::nullopt;
   }
@@ -1577,6 +1619,11 @@ PersistentChainStore::loadFinalizationRecordLocked(std::uint64_t height) const {
   const crypto::Hash256 expectedSha = readHashBytes(frameHdr.data() + 16);
   std::string payload(payloadSize, '\0');
   m_finalityData.readExact(payload.data(), payloadSize);
+  return FinalityFrame{std::move(payload), expectedSha};
+}
+
+consensus::FinalizedBlockRecord
+PersistentChainStore::FinalityFrame::decode(std::uint64_t height) const {
   if (crypto::sha256(payload) != expectedSha) {
     throw std::runtime_error("Finalization payload SHA-256 mismatch at height " +
                              std::to_string(height));
@@ -1586,6 +1633,13 @@ PersistentChainStore::loadFinalizationRecordLocked(std::uint64_t height) const {
     throw std::runtime_error("Finalization payload height does not match its index.");
   }
   return result;
+}
+
+std::optional<consensus::FinalizedBlockRecord>
+PersistentChainStore::loadFinalizationRecordLocked(std::uint64_t height) const {
+  const auto frame = readFinalityFrameLocked(height);
+  if (!frame) return std::nullopt;
+  return frame->decode(height);
 }
 
 void PersistentChainStore::putFinalizationRecordLocked(
@@ -1635,11 +1689,16 @@ void PersistentChainStore::putFinalizationRecordLocked(
 
 std::optional<consensus::FinalizedBlockRecord>
 PersistentChainStore::loadFinalizationRecord(std::uint64_t height) const {
-  std::lock_guard<std::mutex> lock(m_mutex);
-  ScopedClose closer{this};
-  m_finalityIdx.ensureOpen();
-  m_finalityData.ensureOpen();
-  return loadFinalizationRecordLocked(height);
+  std::optional<FinalityFrame> frame;
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    ScopedClose closer{this};
+    m_finalityIdx.ensureOpen();
+    m_finalityData.ensureOpen();
+    frame = readFinalityFrameLocked(height);
+  }
+  if (!frame) return std::nullopt;
+  return frame->decode(height);
 }
 
 bool PersistentChainStore::hasFinalizationRecord(std::uint64_t height) const {

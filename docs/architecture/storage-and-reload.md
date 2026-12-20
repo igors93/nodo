@@ -313,6 +313,45 @@ a gap in storage supplies no body, record or transaction proof for that height.
 The [lookup checks](../getting-started/testing.md#indexed-history-checks)
 exercise growth, rollback, corruption and restart.
 
+## Committed RPC views
+
+The [RPC publisher](../../src/node/NodeRpcView.cpp) starts with the runtime
+authenticated by startup. It checks the finalized height and block identity,
+the configured genesis or checkpoint, the tip certificate for a successor
+block, and the protocol commitment over accounts and execution domains.
+For disk-backed state it also checks the active store, manifest and absence of
+pending history rows or an outstanding commit journal. A directory with
+uncertain publication must finish recovery before it can serve a newer tip.
+
+The [orchestrator](../../src/node/NodeOrchestrator.cpp) and
+[daemon](../../src/node/NodeDaemon.cpp) publish after consensus, sync and
+import processing. Embedded writers call `publishCommittedView()` while
+they hold the runtime writer mutex after a completed operation. The call
+returns false on rejection and leaves the last authenticated state available.
+When the writer halts, the operational status can report the halt while
+queries continue to identify the last safe tip.
+
+A new tip shares persistent maps, vectors, Merkle paths and disk history with
+the writer. The publisher primes the account cache before making the version
+visible. At a fixed height only the mempool, peers, round and other operational
+observations are refreshed. The writer replaces one atomic shared pointer.
+Readers retain their own reference until the response is built. No reader
+takes the runtime mutex, including while checking certificates, building
+proofs or serializing JSON. The store briefly serializes access to shared
+file cursors. Block and finality payloads are hashed and decoded after the
+reader releases those cursors.
+
+A slow reader can finish against its original version while another request
+sees the next finalized height. The [indexes](#block-and-transaction-indexes)
+can already contain a later row. The chain limits its visibility to the
+pinned prefix. Diagnostics that need live files compare the manifest and
+journal with the captured version before and after reading. A changing
+directory yields a retryable error or omitted storage metrics.
+
+The view authenticates local state. A remote client must independently verify
+the commitments and finality evidence it relies on. Operational observations
+such as peer counts and pending transactions are local to the node.
+
 ## Mempool persistence
 
 [PersistentMempoolStore](../../src/node/PersistentMempoolStore.cpp) reads

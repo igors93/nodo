@@ -304,8 +304,14 @@ V1ProposalAdmission::Result V1ProposalAdmission::check(
     return reject(Outcome::B_TIME);
   }
 
-  if (Codec::encodeBlockBody(p.body).size() >
-      m_context.parameters.maxBlockBytes) {
+  // An in-range declaration is only a preflight. V1Execution still derives
+  // receipts, new lots and both set sizes and checks the exact resource sum.
+  if (header.resourceUnits > m_context.parameters.maxBlockUnits) {
+    return reject(Outcome::B_SIZE);
+  }
+  try {
+    (void)Codec::validateBlockInputCapacity(m_context.parameters, p.body);
+  } catch (const std::invalid_argument &) {
     return reject(Outcome::B_SIZE);
   }
   try {

@@ -1,5 +1,6 @@
 #include "utils/Logger.hpp"
 #include "node/NodeOrchestrator.hpp"
+#include "node/BlockTransportCapacity.hpp"
 #include "node/consensus/ConsensusHeight.hpp"
 
 #include "utils/JsonText.hpp"
@@ -346,7 +347,7 @@ NodeOrchestrator::NodeOrchestrator(NodeOrchestratorConfig config,
   validatorPolicy.setMaxPayloadBytes(
       p2p::NetworkMessageType::BLOCK_SYNC_REQUEST, 4096);
   validatorPolicy.setMaxPayloadBytes(
-      p2p::NetworkMessageType::BLOCK_SYNC_RESPONSE, 2 * 1024 * 1024);
+      p2p::NetworkMessageType::BLOCK_SYNC_RESPONSE, BlockTransportCapacity::kMaxSyncResponseBytes);
   validatorPolicy.setMaxPayloadBytes(
       p2p::NetworkMessageType::TRANSACTION_ANNOUNCE, 4096);
   validatorPolicy.setMaxPayloadBytes(
@@ -439,11 +440,16 @@ void NodeOrchestrator::tick(std::int64_t now) {
   if (!m_tcpRuntime || !m_runtime)
     return;
 
-  // Serialize against NodeRpcServer's request thread for the whole tick:
-  // gossip/block-sync processing and consensus below all read and mutate
-  // m_runtime (blockchain, mempool, ...), which RPC handlers also touch
-  // concurrently on their own thread.
   std::lock_guard<std::mutex> lock(m_runtimeMutex);
+  tickLocked(now);
+  publishRpcView();
+}
+
+void NodeOrchestrator::publishRpcView() noexcept {
+  if (m_rpcServer) m_rpcServer->publishCommittedView();
+}
+
+void NodeOrchestrator::tickLocked(std::int64_t now) {
   if (!m_runtime->isRunning()) {
     return;
   }
@@ -1321,6 +1327,9 @@ bool NodeOrchestrator::startConsensus() {
       return;
     }
 
+    // Publish before announcing a height through the event stream so an
+    // immediate lookup can resolve the same block, certificate and accounts.
+    publishRpcView();
     m_eventBus.publish(
         NodeEventType::BLOCK_FINALIZED, block.index(), block.hash().toHex(),
         std::string("{\"height\":") + std::to_string(block.index()) +

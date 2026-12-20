@@ -253,6 +253,12 @@ private:
   void ensureStateRootFilesLocked();
   void ensureSupplyFilesLocked();
 
+  std::unique_lock<std::mutex> lockForLookup() const;
+  struct BlockFrame;
+  struct FinalityFrame;
+  std::optional<BlockFrame> readBlockFrameLocked(std::uint64_t height) const;
+  std::optional<FinalityFrame> readFinalityFrameLocked(std::uint64_t height) const;
+
   void putBlockLocked(const core::Block &block);
   void insertHashIndexLocked(const crypto::Hash256 &hash, std::uint64_t height);
   void rebuildHashIndexLocked(std::uint64_t targetBucketCount);

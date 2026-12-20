@@ -146,9 +146,52 @@ void testJointReservation() {
   std::array<std::uint64_t, 2> users{2'500'000, 922'722};
   require(Meter::blockUnits(p, 1'048'576, users, proofs, records) == 5'000'000,
           "joint unit limit including every mandatory and contingent record");
-  ++users.back();
+  --users.back();
+  require(Meter::blockUnits(p, 1'048'576, users, proofs, records) == 4'999'999,
+          "joint work one unit below the total cap");
+  users.back() += 2;
   require(!Meter::blockUnits(p, 1'048'576, users, proofs, records),
           "one unit too many despite remaining user quota");
+}
+
+void testAdjacentLimits() {
+  using Meter = V1ResourceFee;
+  const auto p = parameters();
+  for (int delta : {-1, 0, 1}) {
+    const auto adjacent = [=](std::uint32_t limit) {
+      return static_cast<std::uint32_t>(static_cast<int>(limit) + delta);
+    };
+    const bool fits = delta <= 0;
+    const auto tx = [&](std::uint32_t bytes, std::uint32_t inputs,
+                        std::uint32_t outputs, std::uint32_t effects) {
+      return Meter::transactionUnits(
+          p, {1, bytes, 92 + 32 * effects, inputs, outputs, effects}).has_value();
+    };
+    require(tx(adjacent(262144), 1, 1, 1) == fits &&
+                tx(249, adjacent(128), 1, 1) == fits &&
+                tx(249, 1, adjacent(2), 1) == fits &&
+                tx(249, 1, 1, adjacent(256)) == fits,
+            "transaction byte, lot or receipt effect boundary");
+    require(Meter::evidenceUnits(adjacent(1459)).has_value() == fits &&
+                Meter::livenessRecordUnits({105, 124, 1}, adjacent(9619)).has_value() == fits,
+            "proof byte or historical set boundary");
+    require(Meter::fitsFinalizedArtifact(1'048'576, adjacent(1'047'737)) == fits,
+            "nested receipt boundary after both certificates and singleton overhead");
+    // Independent meter inputs isolate each bound even when a real block
+    // would exhaust another budget first.
+    const std::array<std::uint64_t, 1> one{adjacent(524'288)};
+    const std::array<std::uint64_t, 8> users{
+        500'000, 500'000, 500'000, 500'000, 500'000, 500'000, 500'000, adjacent(250'000)};
+    const std::vector<std::uint64_t> entries(adjacent(4096), 1);
+    const std::vector<std::uint64_t> proofs(adjacent(32), 1);
+    require(Meter::blockUnits(p, adjacent(1'048'576), {}, {}, {}).has_value() == fits &&
+                Meter::blockUnits(p, 20, one, {}, {}).has_value() == fits &&
+                Meter::blockUnits(p, 20, users, {}, {}).has_value() == fits &&
+                Meter::blockUnits(p, 20, entries, {}, {}).has_value() == fits &&
+                Meter::blockUnits(p, 20, {}, proofs, {}).has_value() == fits &&
+                Meter::blockUnits(p, 20, {}, {}, entries).has_value() == fits,
+            "body, single user, reserved work or list count boundary");
+  }
 }
 
 void testBlockBudget() {
@@ -212,6 +255,7 @@ int main() {
     testParameterBounds();
     testMeterAndFee();
     testJointReservation();
+    testAdjacentLimits();
     testBlockBudget();
     testBaseFeeAdjustment();
     std::cout << "V1 resource and fee reference tests passed.\n";

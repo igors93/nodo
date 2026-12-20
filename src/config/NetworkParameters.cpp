@@ -5,6 +5,7 @@
 
 #include "consensus/QuorumThreshold.hpp"
 #include "core/Block.hpp"
+#include "core/BlockCapacity.hpp"
 #include "core/LedgerRecord.hpp"
 #include "crypto/AddressDerivation.hpp"
 #include "economics/ValidationWorkRecord.hpp"
@@ -484,7 +485,8 @@ struct GenesisConfig::Data {
       : network(parameters), timestamp(time), validators(bootstrap),
         accounts(allocations), memo(description) {
     if (!network.isValid() || timestamp <= 0 || !isSafeScalar(memo) ||
-        validators.size() < network.minimumValidatorCount()) {
+        validators.size() < network.minimumValidatorCount() ||
+        !core::BlockCapacity::supportsEpoch(validators.size())) {
       return;
     }
     std::set<std::string> addresses;

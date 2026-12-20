@@ -223,6 +223,9 @@ void publishTwoTransfers(const HistoryChainFixture &source) {
   // Both views share the disk indexes. A lookup through the previous
   // committed chain must never expose a later append in those indexes.
   auto prior = runtime;
+  Rpc previous(prior, dir);
+  auto staged = prior;
+  Rpc unpublished(staged, dir);
   const auto sender = test::consensusTestUserKey(config::GenesisRegistry::localnetUserKeySeed());
   const auto timestamp = source.timestampFor(9) + 20;
   test::admitConsensusTestTransfer(runtime, sender, 9, timestamp - 5);
@@ -235,14 +238,15 @@ void publishTwoTransfers(const HistoryChainFixture &source) {
   const auto &block = produced.block();
   require(block.records().size() == 2 && block.records().at(1).sourceTransactionId(),
           "The imported block must exercise a nonzero transaction offset");
-  Rpc previous(prior, dir);
   const auto id = block.records()[1].sourceId().toHex();
   require(previous.block(block.hash()).contains("error") &&
               previous.transaction(id).contains("error") && previous.proof(id).contains("error"),
           "A previous RPC view observed a later publication");
-  auto staged = prior;
-  staged.mutableBlockchain().addBlock(block);
-  Rpc unpublished(staged, dir);
+  {
+    std::lock_guard lock(unpublished.runtimeMutex);
+    staged.mutableBlockchain().addBlock(block);
+    require(!unpublished.server.publishCommittedView(), "An overlay cannot become an RPC tip");
+  }
   require(unpublished.block(block.hash()).contains("error") &&
               unpublished.request("/block/9").contains("error") &&
               unpublished.transaction(id).contains("error") && unpublished.proof(id).contains("error"),
@@ -283,6 +287,7 @@ void checkSuffix(const HistoryChainFixture &source) {
       const auto imported = LocalArtifactImportService::importArtifactFromFile(
           dir, runtime, genesis, FinalizedBlockStore::blockFilePath(source.directory(), base + 1), now);
       require(imported.accepted(), imported.detail());
+      require(rpc.server.publishCommittedView(), "Local import must publish the committed view");
     }
     verifyRoutes(rpc, first);
 
@@ -300,6 +305,7 @@ void checkSuffix(const HistoryChainFixture &source) {
       const auto applied = PersistentBlockStateSyncApplier::importFinalizedBatch(
           cursor, batch, runtime, dir, nullptr, now);
       require(applied.applied(), applied.reason());
+      require(rpc.server.publishCommittedView(), "Sync must publish its committed view");
     }
     verifyRoutes(rpc, last);
     checkUnavailable(rpc);

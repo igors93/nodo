@@ -8,6 +8,7 @@
 #include "node/FinalizedBlockStore.hpp"
 #include "node/RuntimeStateVerifier.hpp"
 #include "node/consensus/ConsensusHeight.hpp"
+#include "node/consensus/BlockSigningValidation.hpp"
 #include "storage/HistoryWriteLock.hpp"
 
 #include <stdexcept>
@@ -115,6 +116,9 @@ std::optional<ConsensusRoundState> signRoundVote(
     const std::optional<std::filesystem::path> &path,
     const ConsensusRoundState &expected, const core::Block *target,
     ValidatorVoteDecision decision, std::int64_t now, const crypto::Signer &signer) {
+  // Peer input is rejected before reserving a slot. It cannot cause a
+  // persistence halt by failing the capacity or commitment checks.
+  if (target) requireSignableBlock(runtime, *target);
   try {
     std::optional<storage::HistoryWriteLock> writer;
     if (directory) {
@@ -143,6 +147,7 @@ std::optional<ConsensusRoundState> signRoundVote(
 ValidatorVoteRecord signLocalFinalityVote(
     node::NodeRuntime &runtime, const node::NodeDataDirectoryConfig &directory,
     const core::Block &target, std::int64_t now, const crypto::Signer &signer) {
+  requireSignableBlock(runtime, target);
   try {
     const storage::HistoryWriteLock writer(directory.rootPath());
     requirePublishedTip(runtime, directory);

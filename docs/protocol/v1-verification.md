@@ -39,6 +39,10 @@ It halts there. It can replay that history again. It cannot execute that
 successor, extend the old rules past activation or authorize a change through
 a wire tag. See [ADR 0010](../spec/adr-0010-protocol-upgrades.md).
 
+The [capacity rules](block-capacity.md) describe how the verifier checks
+the active byte and work limits, re-executes receipts and reserves space
+for the parent and final certificates in a singleton range response.
+
 ## Local inputs
 
 Use a dedicated, local, writable directory for each test chain. Replace the

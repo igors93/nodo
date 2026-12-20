@@ -1,5 +1,6 @@
 #include "node/consensus/BlockVotingPhase.hpp"
 #include "node/consensus/ConsensusHeight.hpp"
+#include "node/consensus/BlockSigningValidation.hpp"
 
 #include "consensus/ValidatorVoteBuilder.hpp"
 #include "consensus/NetworkVoteCollector.hpp"
@@ -25,6 +26,7 @@ core::ValidatorRegistry validatorSetForBlock(
             "Validator set history is missing for vote height."
         );
     }
+    requireSignableBlock(runtime, block);
     return runtime.validatorSetHistory().setAt(block.index());
 }
 

@@ -126,6 +126,9 @@ public:
     return accepted(accounts);
   }
 
+  std::uint64_t maxTransactionsPerBlock() const override { return 1000; }
+  std::size_t accountedValidators(const nodo::core::Block &) const override { return 1; }
+
   nodo::core::StateDomains domains() const override {
     return m_domains;
   }
@@ -236,7 +239,8 @@ std::string registerValidator(core::ValidatorRegistry &registry,
 consensus::FinalizedBlockRecord
 buildFinalizedRecord(const core::Block &block,
                      const crypto::KeyPair &validatorKp,
-                     const core::ValidatorRegistry &registry) {
+                     const core::ValidatorRegistry &registry,
+                     std::int64_t voteTime) {
   constexpr std::uint64_t kRound = 1;
   const crypto::Bls12381SignatureProvider blsProvider;
   const crypto::CryptoPolicy policy = crypto::CryptoPolicy::developmentPolicy();
@@ -250,7 +254,7 @@ buildFinalizedRecord(const core::Block &block,
           validatorKp.privateKeyForSigningOnly(), block.index(), block.hash(),
           block.previousHash(), kRound,
           consensus::ValidatorVoteDecision::PRECOMMIT,
-          kTimestamp, blsProvider);
+          voteTime, blsProvider);
 
   const consensus::QuorumCertificateBuildResult qcResult =
       consensus::QuorumCertificateBuilder::buildFromVotes(
@@ -262,7 +266,7 @@ buildFinalizedRecord(const core::Block &block,
 
   return consensus::FinalizedBlockRecord(block.index(), block.hash(),
                                          block.previousHash(), kRound,
-                                         kTimestamp, qcResult.certificate());
+                                         block.timestamp(), qcResult.certificate());
 }
 
 // Build a PersistentSyncCheckpoint anchored at the genesis block.
@@ -419,9 +423,21 @@ void testApplyValidatedBatchAcceptsBlockWithCorrectRoots() {
   const core::Block goodBlock = buildBlockWithRealRoots(blockchain, 1);
 
   const consensus::FinalizedBlockRecord finalizedRecord =
-      buildFinalizedRecord(goodBlock, validatorKey, registry);
+      buildFinalizedRecord(goodBlock, validatorKey, registry, goodBlock.timestamp());
 
   const PersistentSyncCheckpoint checkpoint = genesisCheckpoint(blockchain);
+
+  // The QC can be signed by the right validator yet predate this block.
+  const auto early = buildFinalizedRecord(goodBlock, validatorKey, registry,
+                                          goodBlock.timestamp() - 1);
+  const PersistentBlockSyncItem premature(
+      1, goodBlock.hash(), goodBlock.previousHash(), goodBlock.encode(),
+      *goodBlock.stateRoot(), goodBlock.timestamp(), early.encode());
+  const auto rejected = PersistentBlockStateSyncApplier::applyValidatedBatch(
+      checkpoint, {"peer-a", 1, 1, {premature}, kTimestamp + 2}, blockchain,
+      registry, policy, provider, buildContext, kTimestamp + 3);
+  requireCondition(!rejected.applied() && !rejected.checkpoint() && blockchain.size() == 1,
+                   "A QC predating the block must not advance sync.");
 
   const PersistentBlockSyncItem item(
       goodBlock.index(), goodBlock.hash(), goodBlock.previousHash(),
@@ -437,7 +453,7 @@ void testApplyValidatedBatchAcceptsBlockWithCorrectRoots() {
           buildContext, kTimestamp + 3);
 
   requireCondition(result.applied(),
-                   "Batch with correct roots and valid QC must be accepted.");
+                   "Batch with correct roots and valid QC must be accepted. " + result.reason());
   requireCondition(result.checkpoint().has_value(),
                    "Accepted batch must return an advanced checkpoint.");
   requireCondition(result.checkpoint()->finalizedHeight() == 1,

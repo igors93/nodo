@@ -475,11 +475,13 @@ std::uint16_t NodeRpcServer::port() const { return m_port.load(); }
 bool NodeRpcServer::isRunning() const { return m_running.load(); }
 
 void NodeRpcServer::attachSyncHealth(const SyncHealth *syncHealth) {
+  if (m_transport) throw std::logic_error("Cannot change sync source while running.");
   m_syncHealth = syncHealth;
 }
 
 void NodeRpcServer::attachDataDirectory(
     const NodeDataDirectoryConfig *directory) {
+  if (m_transport) throw std::logic_error("Cannot change storage source while running.");
   m_dataDirectory = directory;
 }
 
@@ -510,6 +512,13 @@ void NodeRpcServer::start() {
     return;
   }
 
+  {
+    std::lock_guard lock(m_runtimeMutex);
+    m_published.store(nullptr);
+    if (!publishCommittedView()) {
+      throw std::runtime_error("Cannot start RPC without an authenticated committed state.");
+    }
+  }
   auto transport = std::make_unique<Transport>();
   const tcp::endpoint endpoint =
       resolveBindEndpoint(transport->io, m_bindAddr, m_configuredPort);
@@ -928,8 +937,7 @@ std::string NodeRpcServer::handleJsonRpc(const std::string &body) {
 NodeRpcServer::HttpDispatchResponse
 NodeRpcServer::dispatch(const std::string &method, const std::string &path,
                         const std::string &body) {
-  // Both transports parse requests before their shared handlers access the
-  // runtime. Indexed reads can then release the lock before any storage I/O.
+  // Both transports use the same immutable reads and serialized submission path.
   const std::string cleanPath = path.substr(0, path.find('?'));
 
   if (cleanPath == "/rpc" || cleanPath == "/jsonrpc") {

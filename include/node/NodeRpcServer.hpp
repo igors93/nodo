@@ -18,7 +18,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -106,8 +108,8 @@ public:
     std::uint64_t rateLimitWindowSeconds = RATE_LIMIT_WINDOW_SECONDS;
   };
 
-  // Use the owning NodeOrchestrator's mutex. Indexed reads hold it only to
-  // capture the published histories. Other runtime access stays serialized.
+  // Only writers share the owning orchestrator's mutex. Reads pin a version
+  // published by the owner, independent of any ongoing tick or submission.
   NodeRpcServer(NodeRuntime &runtime, std::mutex &runtimeMutex,
                 NodeEventBus *eventBus = nullptr,
                 std::uint16_t port = DEFAULT_PORT,
@@ -146,11 +148,36 @@ public:
   // checkpoint, pruning and archive methods and history metrics.
   void attachDataDirectory(const NodeDataDirectoryConfig *directory);
 
+  // Called under the writer mutex after a transaction completes, including
+  // imports and sync. On failure the last authenticated version stays visible.
+  bool publishCommittedView() noexcept;
+  void setReadHookForTesting(std::function<void()> hook);
+
   std::uint16_t port() const;
 
 private:
   struct Transport; // io_context, acceptor and worker threads
   class Session;    // one accepted connection: an HTTP request or a WebSocket
+
+  struct ReadView {
+    // Only a new authenticated height replaces finalized. Operational data
+    // can change between heights without copying the committed state.
+    std::shared_ptr<const NodeRuntime> finalized;
+    crypto::Hash256 stateRoot;
+    mempool::Mempool pool;
+    std::vector<p2p::PeerInfo> peers;
+    std::optional<SyncHealth> sync;
+    std::size_t sessions = 0;
+    std::uint64_t round = 0;
+    NodeRuntimeStatus status = NodeRuntimeStatus::STOPPED;
+
+    bool matchesStorage(const NodeDataDirectoryConfig &directory) const;
+  };
+  std::atomic<std::shared_ptr<const ReadView>> m_published;
+  std::function<void()> m_readHook;
+  std::mutex m_submissionGate;
+  std::shared_ptr<const ReadView> readView() const;
+  NodeMetricsSnapshot metricsFor(const ReadView &view, bool storage) const;
 
   NodeRuntime &m_runtime;
   std::mutex &m_runtimeMutex; // shared with the owning NodeOrchestrator
@@ -191,10 +218,8 @@ private:
 
   std::string handleJsonRpc(const std::string &body);
 
-  FinalizedHistoryView captureHistory() const;
-
-  // Handlers serve both REST and JSON-RPC. Each handler accessing the live
-  // runtime takes m_runtimeMutex itself or uses captureHistory().
+  // Each read handler pins one view for its entire response. Only submission
+  // accesses the mutable runtime, after acquiring the writer lock.
   std::string handleStatus() const;
   std::string handleBlock(const std::string &heightStr) const;
   std::string handleBlockByHash(const std::string &blockHash) const;

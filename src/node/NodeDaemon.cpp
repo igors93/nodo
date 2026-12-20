@@ -103,6 +103,10 @@ void NodeDaemon::tick(std::int64_t now) {
   processLocalMempoolSubmissions(now);
   processFinalizedArtifacts(now);
   maybeProposeBlock(now);
+  // Imports and gossip can advance the committed state or mempool after
+  // the orchestrator tick. Publish before this daemon iteration returns.
+  std::lock_guard<std::mutex> lock(m_orchestrator.runtimeMutex());
+  m_orchestrator.publishRpcView();
 }
 
 const NodeOrchestrator &NodeDaemon::orchestrator() const {
@@ -110,7 +114,7 @@ const NodeOrchestrator &NodeDaemon::orchestrator() const {
 }
 
 void NodeDaemon::registerStaticPeers(std::int64_t now) {
-  // RPC is already serving requests that can inspect and modify gossip state.
+  // Submissions can already broadcast to the same gossip transport.
   std::lock_guard<std::mutex> lock(m_orchestrator.runtimeMutex());
   for (const auto &peer : m_config.staticPeers) {
     if (!peer.isValid())
@@ -123,11 +127,11 @@ void NodeDaemon::registerStaticPeers(std::int64_t now) {
 
     m_orchestrator.registerBootstrapPeer(meta, now);
   }
+  m_orchestrator.publishRpcView();
 }
 
 void NodeDaemon::processTransactionGossip(std::int64_t now) {
-  // Guards every read/write of m_orchestrator's NodeRuntime below against
-  // NodeRpcServer's request thread (see NodeOrchestrator::runtimeMutex()).
+  // Serialize peer admission with local submissions into the live mempool.
   std::lock_guard<std::mutex> lock(m_orchestrator.runtimeMutex());
 
   const auto messages = m_orchestrator.drainGossipInbox(

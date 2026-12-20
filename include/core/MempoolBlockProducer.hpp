@@ -127,7 +127,8 @@ public:
       const Blockchain &blockchain, const mempool::Mempool &mempool,
       const StateTransitionPreviewContext &previewContext,
       const crypto::CryptoPolicy &policy, crypto::SecurityContext context,
-      const BlockProductionConfig &config, std::int64_t timestamp);
+      const BlockProductionConfig &config, std::int64_t timestamp,
+      const std::vector<LedgerRecord> &mandatory = {});
 };
 
 } // namespace nodo::core

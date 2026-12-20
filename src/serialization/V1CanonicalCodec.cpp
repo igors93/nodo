@@ -1898,7 +1898,9 @@ namespace {
 
 using BlockBody = V1CanonicalCodec::BlockBody;
 
-std::vector<unsigned char> blockBodyPayloadBytes(const BlockBody &body) {
+std::vector<unsigned char> blockBodyPayloadBytes(
+    const BlockBody &body, std::uint32_t maxTxBytes = Meter::kMaxTxBytes,
+    std::uint32_t maxBlockBytes = Meter::kMaxBodyBytes) {
   if (body.transactions.size() > MAX_BLOCK_TRANSACTIONS ||
       body.evidence.size() > MAX_BLOCK_EVIDENCE ||
       body.systemRecords.size() > MAX_BLOCK_SYSTEM_RECORDS) {
@@ -1906,16 +1908,20 @@ std::vector<unsigned char> blockBodyPayloadBytes(const BlockBody &body) {
   }
   Buffer buf;
   buf.writeU32(static_cast<std::uint32_t>(body.transactions.size()));
-  std::vector<Digest> txIds;
-  txIds.reserve(body.transactions.size());
+  std::set<Digest> txIds;
   for (const auto &tx : body.transactions) {
     const auto txBytes = V1CanonicalCodec::encodeTransaction(tx);
+    if (txBytes.size() > maxTxBytes) {
+      throw std::invalid_argument("v1 transaction exceeds active byte limit");
+    }
     const Digest txId = V1EncodingPrimitives::hash("TXID", txBytes);
-    if (std::find(txIds.begin(), txIds.end(), txId) != txIds.end()) {
+    if (!txIds.insert(txId).second) {
       throw std::invalid_argument("duplicate transaction ID in block body");
     }
-    txIds.push_back(txId);
     buf.writeNested(unwrapTopLevel(Kind::TRANSACTION, txBytes));
+    if (TOP_LEVEL_PREFIX_SIZE + buf.bytes().size() > maxBlockBytes) {
+      throw std::invalid_argument("v1 transactions exceed active block byte limit");
+    }
   }
 
   buf.writeU32(static_cast<std::uint32_t>(body.evidence.size()));
@@ -1949,6 +1955,9 @@ std::vector<unsigned char> blockBodyPayloadBytes(const BlockBody &body) {
     }
     buf.writeNested(V1CanonicalCodec::encodeSystemRecord(rec));
     previous = phase;
+  }
+  if (TOP_LEVEL_PREFIX_SIZE + buf.bytes().size() > maxBlockBytes) {
+    throw std::invalid_argument("v1 block exceeds active byte limit");
   }
   return buf.take();
 }
@@ -2546,15 +2555,22 @@ void checkReceiptBudget(std::size_t bodyBytes,
 
 } // namespace
 
+std::uint32_t V1CanonicalCodec::validateBlockInputCapacity(
+    const ParameterSet &parameters, const BlockBody &body) {
+  (void)encodeParameterSetPayload(parameters);
+  const auto payload = blockBodyPayloadBytes(body, parameters.maxTxBytes,
+                                              parameters.maxBlockBytes);
+  return static_cast<std::uint32_t>(TOP_LEVEL_PREFIX_SIZE + payload.size());
+}
+
 std::uint64_t V1CanonicalCodec::validateBlockCapacity(
     const ParameterSet &parameters, const BlockBody &body,
     const std::vector<Receipt> &receipts, std::uint32_t accountedValidators,
     std::span<const std::uint32_t> newLots) {
-  (void)encodeParameterSetPayload(parameters);
+  const auto bodyBytes = validateBlockInputCapacity(parameters, body);
   const auto limits = resources(parameters);
-  const auto bodyBytes = encodeBlockBody(body).size();
   const auto users = body.transactions.size();
-  if (bodyBytes > limits.maxBlockBytes || users != newLots.size() ||
+  if (users != newLots.size() ||
       receipts.size() != users + body.systemRecords.size()) {
     throw std::invalid_argument("invalid body size or execution result count");
   }
@@ -2613,9 +2629,8 @@ std::uint64_t V1CanonicalCodec::validateBlockCapacity(
       counts[9] != 1 || counts[10] != 1) {
     throw std::invalid_argument("invalid v1 system record counts");
   }
-  const auto total = Meter::blockUnits(
-      limits, static_cast<std::uint32_t>(bodyBytes), userUnits, proofUnits,
-      systemUnits);
+  const auto total = Meter::blockUnits(limits, bodyBytes, userUnits, proofUnits,
+                                        systemUnits);
   if (!total) {
     throw std::invalid_argument("v1 execution exceeds block limits");
   }

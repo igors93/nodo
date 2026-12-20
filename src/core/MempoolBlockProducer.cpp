@@ -1,9 +1,10 @@
-#include "utils/Logger.hpp"
 #include "core/MempoolBlockProducer.hpp"
 
+#include "core/BlockCapacity.hpp"
+#include "core/StateTransitionEngine.hpp"
 #include "core/StateTransitionPreview.hpp"
 #include "core/StateTransitionPreviewContext.hpp"
-#include <iostream>
+#include <algorithm>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -75,8 +76,7 @@ bool BlockProductionPlan::isValid() const {
     return false;
   }
 
-  if (m_transactions.empty() ||
-      m_transactions.size() != m_ledgerRecords.size()) {
+  if (m_ledgerRecords.empty() || m_transactions.size() > m_ledgerRecords.size()) {
     return false;
   }
 
@@ -91,6 +91,9 @@ bool BlockProductionPlan::isValid() const {
     }
   }
 
+  for (std::size_t i = m_transactions.size(); i < m_ledgerRecords.size(); ++i) {
+    if (m_ledgerRecords[i].type() == LedgerRecordType::TRANSACTION) return false;
+  }
   return true;
 }
 
@@ -203,7 +206,8 @@ BlockProductionResult produceCandidateBlockImpl(
     const AccountStateView *accountStateView,
     const StateTransitionPreviewContext *suppliedPreviewContext,
     const crypto::CryptoPolicy &policy, crypto::SecurityContext context,
-    const BlockProductionConfig &config, std::int64_t timestamp) {
+    const BlockProductionConfig &config, std::int64_t timestamp,
+    const std::vector<LedgerRecord> &mandatory = {}) {
   if (!config.isValid()) {
     return BlockProductionResult::rejected(
         BlockProductionStatus::INVALID_CONFIG,
@@ -236,16 +240,24 @@ BlockProductionResult produceCandidateBlockImpl(
         "Mempool failed integrity audit.");
   }
 
-  std::vector<Transaction> transactions =
-      accountStateView == nullptr
-          ? mempool.transactionsForBlock(config.maxTransactionsPerBlock())
-          : mempool.transactionsForBlock(config.maxTransactionsPerBlock(),
-                                         *accountStateView);
+  const bool protocol = suppliedPreviewContext && suppliedPreviewContext->requireDomainExecutor();
+  auto limit = config.maxTransactionsPerBlock();
+  if (protocol) {
+    const auto executor = suppliedPreviewContext->createDomainExecutor();
+    if (!executor || !suppliedPreviewContext->isAuthoritativeProtocolContext()) {
+      return BlockProductionResult::rejected(BlockProductionStatus::INVALID_CONFIG,
+                                             "Missing protocol execution context.");
+    }
+    limit = std::min(limit, BlockCapacity::transactionLimit(executor->maxTransactionsPerBlock()));
+  } else if (!mandatory.empty()) {
+    return BlockProductionResult::rejected(BlockProductionStatus::INVALID_CONFIG,
+                                           "Mandatory work requires protocol execution.");
+  }
+  auto transactions = accountStateView == nullptr
+      ? mempool.transactionsForBlock(limit)
+      : mempool.transactionsForBlock(limit, *accountStateView);
 
-  if (transactions.empty()) {
-    utils::log(utils::LogLevel::DEBUG, "MempoolBlockProducer")
-        << "MempoolBlockProducer transactions empty. Mempool size: "
-        << mempool.size() << std::endl;
+  if (transactions.empty() && mandatory.empty()) {
     return BlockProductionResult::rejected(
         BlockProductionStatus::EMPTY_MEMPOOL,
         "Mempool has no transactions available for block production.");
@@ -257,98 +269,98 @@ BlockProductionResult produceCandidateBlockImpl(
         "Not enough transactions available for block production.");
   }
 
-  std::vector<LedgerRecord> ledgerRecords;
+  if (!accountStateView) {
+    return BlockProductionResult::rejected(
+        BlockProductionStatus::BLOCK_AUDIT_FAILED,
+        "Cannot produce a non-genesis protocol block without AccountStateView: "
+        "stateRoot and receiptsRoot cannot be computed from real account state.");
+  }
 
+  // Keep the full mandatory suffix. Measure each record once, using the same
+  // framing as Block::encode, before spending work on signatures or execution.
+  std::size_t bytes = BlockCapacity::committedFramingBytes();
+  if (mandatory.size() > Block::MAX_RECORDS) {
+    return BlockProductionResult::rejected(BlockProductionStatus::BLOCK_AUDIT_FAILED,
+                                           "Block capacity exceeded by mandatory records.");
+  }
+  for (const auto &record : mandatory) {
+    const auto size = BlockCapacity::nestedBytes(record);
+    if (size > Block::MAX_SERIALIZED_BYTES - bytes ||
+        record.type() == LedgerRecordType::TRANSACTION) {
+      return BlockProductionResult::rejected(BlockProductionStatus::BLOCK_AUDIT_FAILED,
+                                             "Block capacity exceeded by mandatory records.");
+    }
+    bytes += size;
+  }
+
+  std::vector<LedgerRecord> users;
   for (const auto &transaction : transactions) {
     if (!transaction.isStructurallyValid(policy, context)) {
       return BlockProductionResult::rejected(
           BlockProductionStatus::INVALID_TRANSACTION,
           "Selected transaction failed policy validation.");
     }
-
-    ledgerRecords.push_back(
-        LedgerRecord::fromTransaction(transaction, policy, context, timestamp));
+    auto record = LedgerRecord::fromTransaction(transaction, policy, context, timestamp);
+    const auto size = BlockCapacity::nestedBytes(record);
+    if (size > Block::MAX_SERIALIZED_BYTES - bytes ||
+        users.size() + mandatory.size() == Block::MAX_RECORDS) break;
+    bytes += size;
+    users.push_back(std::move(record));
   }
 
-  const std::uint64_t candidateHeight = blockchain.nextHeight();
-  // Both optional roots must be present in the size probe. The binary header
-  // reserves 32 bytes per digest even though execution computes them later.
-  while (ledgerRecords.size() >= config.minTransactionsPerBlock()) {
-    try {
-      const Block sizeProbe(candidateHeight, blockchain.tipHash(),
-                            ledgerRecords, timestamp, crypto::Hash256::zero(),
-                            crypto::Hash256::zero());
-      (void)sizeProbe;
-      break;
-    } catch (const std::invalid_argument &error) {
-      if (std::string(error.what()) !=
-          "Block exceeds canonical protocol resource limits.") {
-        return BlockProductionResult::rejected(
-            BlockProductionStatus::BLOCK_AUDIT_FAILED, error.what());
-      }
-      ledgerRecords.pop_back();
-      transactions.pop_back();
+  const auto candidateHeight = blockchain.nextHeight();
+  const auto previewContext = suppliedPreviewContext ? *suppliedPreviewContext
+      : StateTransitionPreviewContext(0, *accountStateView, true, true);
+  // If resource or receipt limits bind before bytes, retry shorter nonce-safe
+  // prefixes. Never drop a protocol record or search past a failed execution.
+  const auto minimum = std::max(config.minTransactionsPerBlock(),
+                                std::size_t(mandatory.empty()));
+  auto low = minimum;
+  auto high = users.size();
+  auto count = high;
+  std::optional<Block> best;
+  while (low <= high) {
+    std::vector<LedgerRecord> records(users.begin(), users.begin() + count);
+    records.insert(records.end(), mandatory.begin(), mandatory.end());
+    const Block draft(candidateHeight, blockchain.tipHash(), records, timestamp);
+    const auto preview = protocol
+        ? StateTransitionEngine::executeBlock(draft, previewContext)
+        : StateTransitionPreview::previewBlock(draft, previewContext);
+    if (preview.accepted()) {
+      best.emplace(candidateHeight, blockchain.tipHash(), std::move(records),
+                   timestamp, preview.stateRoot(), preview.receiptsRoot());
+      if (count == high) break;
+      low = count + 1;
+    } else if (preview.status() == StateTransitionPreviewStatus::CAPACITY_EXCEEDED &&
+               count > minimum) {
+      high = count - 1;
+    } else if (!mandatory.empty() && count > minimum &&
+               preview.processedTransactionCount() < count) {
+      // A user made stale by an earlier commit cannot strand an epoch.
+      // Retry the complete mandatory suffix with the valid nonce prefix.
+      if (preview.processedTransactionCount() < low) break;
+      high = preview.processedTransactionCount();
+    } else {
+      return BlockProductionResult::rejected(BlockProductionStatus::BLOCK_AUDIT_FAILED,
+                                             "Candidate state transition failed: " + preview.reason());
     }
+    if (low <= high) count = low + (high - low) / 2;
   }
 
-  if (transactions.size() < config.minTransactionsPerBlock()) {
+  if (!best) {
     return BlockProductionResult::rejected(
         BlockProductionStatus::NOT_ENOUGH_TRANSACTIONS,
-        "Transactions selected from the mempool do not fit in one canonical "
-        "block.");
+        "Transactions selected from the mempool do not fit in one canonical block.");
   }
-
+  transactions.erase(transactions.begin() + (best->records().size() - mandatory.size()),
+                     transactions.end());
   BlockProductionPlan plan(candidateHeight, blockchain.tipHash(),
-                           transactions, ledgerRecords, timestamp);
-
-  if (!plan.isValid()) {
-    return BlockProductionResult::rejected(
-        BlockProductionStatus::BLOCK_AUDIT_FAILED,
-        "Block production plan failed audit.");
+                           std::move(transactions), best->records(), timestamp);
+  if (!plan.isValid() || !best->isValid(false) || !blockchain.canAppendBlock(*best)) {
+    return BlockProductionResult::rejected(BlockProductionStatus::BLOCK_AUDIT_FAILED,
+                                           "Produced block failed append audit.");
   }
-
-  // Preview must start from the parent's accounts so validators can reproduce
-  // both commitments when they replay the selected transactions.
-  if (accountStateView == nullptr && plan.blockIndex() > 0) {
-    return BlockProductionResult::rejected(
-        BlockProductionStatus::BLOCK_AUDIT_FAILED,
-        "Cannot produce a non-genesis protocol block without AccountStateView: "
-        "stateRoot and receiptsRoot cannot be computed from real account "
-        "state.");
-  }
-
-  Block draftBlock(plan.blockIndex(), plan.previousHash(), plan.ledgerRecords(),
-                   timestamp, std::nullopt, std::nullopt);
-
-  StateTransitionPreviewContext previewContext;
-  if (suppliedPreviewContext != nullptr) {
-    previewContext = *suppliedPreviewContext;
-  } else if (accountStateView != nullptr) {
-    previewContext =
-        StateTransitionPreviewContext(0, *accountStateView, true, true);
-  } else {
-    previewContext = StateTransitionPreviewContext::structuralOnly(0);
-  }
-
-  const StateTransitionPreviewResult preview =
-      StateTransitionPreview::previewBlock(draftBlock, previewContext);
-
-  if (!preview.accepted()) {
-    return BlockProductionResult::rejected(
-        BlockProductionStatus::BLOCK_AUDIT_FAILED,
-        "Candidate state transition failed: " + preview.reason());
-  }
-
-  Block finalBlock(plan.blockIndex(), plan.previousHash(), plan.ledgerRecords(),
-                   timestamp, preview.stateRoot(), preview.receiptsRoot());
-
-  if (!finalBlock.isValid(false) || !blockchain.canAppendBlock(finalBlock)) {
-    return BlockProductionResult::rejected(
-        BlockProductionStatus::BLOCK_AUDIT_FAILED,
-        "Produced block failed append audit.");
-  }
-
-  return BlockProductionResult::produced(finalBlock, plan);
+  return BlockProductionResult::produced(std::move(*best), std::move(plan));
 }
 
 } // namespace
@@ -374,10 +386,11 @@ BlockProductionResult MempoolBlockProducer::produceCandidateBlock(
     const Blockchain &blockchain, const mempool::Mempool &mempool,
     const StateTransitionPreviewContext &previewContext,
     const crypto::CryptoPolicy &policy, crypto::SecurityContext context,
-    const BlockProductionConfig &config, std::int64_t timestamp) {
+    const BlockProductionConfig &config, std::int64_t timestamp,
+    const std::vector<LedgerRecord> &mandatory) {
   return produceCandidateBlockImpl(
       blockchain, mempool, &previewContext.accountStateView(), &previewContext,
-      policy, context, config, timestamp);
+      policy, context, config, timestamp, mandatory);
 }
 
 } // namespace nodo::core

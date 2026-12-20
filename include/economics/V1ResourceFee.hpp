@@ -120,7 +120,7 @@ public:
   minimumFee(const Parameters &parameters, std::uint64_t baseFeePerUnit,
              std::uint64_t transactionUnits);
 
-private:
+  // The development codec uses the same numbered transaction types.
   static std::optional<std::uint64_t> typeSurcharge(std::uint8_t type);
 };
 

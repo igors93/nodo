@@ -1,5 +1,6 @@
 #include "core/StateTransitionPreview.hpp"
 
+#include "core/BlockCapacity.hpp"
 #include "core/CoinLotRegistry.hpp"
 #include "core/LedgerRecordDomainValidator.hpp"
 #include "core/MerkleTree.hpp"
@@ -25,6 +26,8 @@ std::string stateTransitionPreviewStatusToString(
             return "VALID";
         case StateTransitionPreviewStatus::INVALID_BLOCK:
             return "INVALID_BLOCK";
+        case StateTransitionPreviewStatus::CAPACITY_EXCEEDED:
+            return "CAPACITY_EXCEEDED";
         case StateTransitionPreviewStatus::INVALID_CONTEXT:
             return "INVALID_CONTEXT";
         case StateTransitionPreviewStatus::INVALID_LEDGER_RECORD:
@@ -222,9 +225,18 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
             0
         );
     }
+    BlockCapacity capacity;
+    const bool meter = context.requireDomainExecutor();
+    if (meter) {
+        const auto error = BlockCapacity::checkBody(block, domainExecutor->maxTransactionsPerBlock());
+        if (!error.empty()) {
+            return StateTransitionPreviewResult::rejected(
+                StateTransitionPreviewStatus::CAPACITY_EXCEEDED, error, 0);
+        }
+    }
     utils::Amount totalFee;
     std::size_t processedTransactionCount = 0;
-    bool evidenceSectionStarted = false;
+    bool settlementStarted = false;
     std::optional<crypto::Hash256> previousEvidenceId;
 
     for (const LedgerRecord& record : block.records()) {
@@ -246,6 +258,16 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
                     processedTransactionCount
                 );
             }
+            if (meter && (record.type() == LedgerRecordType::VALIDATION_WORK ||
+                          record.type() == LedgerRecordType::VALIDATOR_SCORE ||
+                          record.type() == LedgerRecordType::PROTECTION_EPOCH ||
+                          record.type() == LedgerRecordType::GENESIS_REWARD)) {
+                // Only the protocol executor can verify and apply the complete
+                // epoch bundle. Its position is after all users and evidence.
+                settlementStarted = true;
+                orderedProtocolRecords.push_back(record);
+                continue;
+            }
             if (record.type() != LedgerRecordType::SLASHING_EVIDENCE) {
                 return StateTransitionPreviewResult::rejected(
                     StateTransitionPreviewStatus::UNSUPPORTED_TRANSITION,
@@ -253,7 +275,7 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
                     processedTransactionCount
                 );
             }
-            if (record.timestamp() != block.timestamp() ||
+            if (settlementStarted || record.timestamp() != block.timestamp() ||
                 (previousEvidenceId.has_value() &&
                  record.sourceId() <= *previousEvidenceId)) {
                 return StateTransitionPreviewResult::rejected(
@@ -262,7 +284,6 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
                     processedTransactionCount
                 );
             }
-            evidenceSectionStarted = true;
             previousEvidenceId = record.sourceId();
             orderedProtocolRecords.push_back(record);
             touchedDomainSet.insert("slashing");
@@ -271,10 +292,10 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
             continue;
         }
 
-        if (evidenceSectionStarted) {
+        if (!orderedProtocolRecords.empty()) {
             return StateTransitionPreviewResult::rejected(
                 StateTransitionPreviewStatus::INVALID_LEDGER_RECORD,
-                "Transactions cannot appear after slashing evidence records.",
+                "Transactions cannot appear after protocol records.",
                 processedTransactionCount
             );
         }
@@ -357,6 +378,12 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
                 );
             }
 
+            if (meter && !capacity.charge(transaction, execution)) {
+                return StateTransitionPreviewResult::rejected(
+                    StateTransitionPreviewStatus::CAPACITY_EXCEEDED,
+                    "Block capacity exceeded by transaction execution or receipt.",
+                    processedTransactionCount);
+            }
             workingAccountState = execution.accounts();
             for (const auto& address : execution.touchedAccounts()) {
                 touchedAccountSet.insert(address);
@@ -457,6 +484,31 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
         );
     }
 
+    const auto receiptsRoot = MerkleTree::buildRoot(MerkleKind::RECEIPT, receiptPayloads);
+    if (meter) {
+        try {
+            // A producer can supply a draft. Use the complete local commitments
+            // for the exact same size and transport checks as on a signed block.
+            std::optional<Block> completed;
+            if (!block.stateRoot() || !block.receiptsRoot()) {
+                completed.emplace(block.index(), block.parent(), block.records(),
+                                  block.timestamp(), *combinedStateRoot, receiptsRoot);
+            }
+            const Block &candidate = completed ? *completed : block;
+            const auto validators = domainExecutor->accountedValidators(candidate);
+            if (!capacity.finish(candidate, validators)) {
+                return StateTransitionPreviewResult::rejected(
+                    StateTransitionPreviewStatus::CAPACITY_EXCEEDED,
+                    "Block capacity exceeded by execution, receipts or mandatory work.",
+                    processedTransactionCount);
+            }
+        } catch (const std::exception &error) {
+            return StateTransitionPreviewResult::rejected(
+                StateTransitionPreviewStatus::CAPACITY_EXCEEDED,
+                std::string("Block capacity verification failed: ") + error.what(),
+                processedTransactionCount);
+        }
+    }
     return StateTransitionPreviewResult::valid(
         processedTransactionCount,
         totalFee,
@@ -472,7 +524,7 @@ StateTransitionPreviewResult StateTransitionPreview::previewBlock(
         std::move(workingAccountState),
         *combinedStateRoot,
         std::move(receipts),
-        MerkleTree::buildRoot(MerkleKind::RECEIPT, receiptPayloads)
+        receiptsRoot
     );
 }
 

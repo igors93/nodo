@@ -1,5 +1,6 @@
 #include "node/AuthenticatedReplayBase.hpp"
 #include "node/RuntimeStateLoader.hpp"
+#include "node/BlockTransportCapacity.hpp"
 #include "config/GenesisDocumentCodec.hpp"
 #include "core/StateRootCalculator.hpp"
 #include "node/ProtocolDomainCodec.hpp"
@@ -551,7 +552,8 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
         if (baseHeight > anchorHeight) {
             const auto tipFinality = finalityOpt->findRecordForHeight(baseHeight);
             if (!tipFinality.has_value() ||
-                !tipFinality->matchesBlock(chainOpt->latestBlock()) ||
+                !BlockTransportCapacity::fitsFinalized(
+                    chainOpt->latestBlock(), valSetOpt->setAt(baseHeight).size(), *tipFinality) ||
                 !tipFinality->verify(
                     valSetOpt->setAt(baseHeight), cryptoContext.policy(),
                     cryptoContext.signatureProvider())) {
@@ -675,7 +677,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
                         probeChain && probeFinality) {
                         const ProtocolReplayState prevState =
                             ProtocolStateTransition::authenticatePersistedTipState(
-                                genesisConfig, *prevTip, *probeChain);
+                                genesisConfig, *prevTip, *probeChain, &runtime.validatorSetHistory());
                         probeRuntime = NodeRuntime::openAuthenticatedFromStore(
                             runtimeConfig, std::move(*probeChain),
                             std::move(*probeFinality),

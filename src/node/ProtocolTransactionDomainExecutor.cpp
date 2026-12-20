@@ -1,11 +1,13 @@
 #include "node/ProtocolTransactionDomainExecutor.hpp"
 
+#include "core/BlockCapacity.hpp"
 #include "core/State.hpp"
 #include "core/TransactionPayload.hpp"
 #include "crypto/AddressDerivation.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
 #include "economics/BurnRecord.hpp"
 #include "economics/GovernanceApprovalBridge.hpp"
+#include "node/BlockTransportCapacity.hpp"
 #include "node/CanonicalSlashingTransition.hpp"
 #include "node/AccountabilityWindow.hpp"
 #include "node/EpochRewardSettlementService.hpp"
@@ -63,6 +65,23 @@ public:
         m_networkParameters(std::move(networkParameters)), m_genesisId(genesisId),
         m_tracker(std::move(tracker)), m_blockSupplyBefore(m_state.supply) {
     refreshDomains();
+  }
+
+  std::uint64_t maxTransactionsPerBlock() const override {
+    return m_networkParameters.maxTransactionsPerBlock();
+  }
+
+  std::size_t accountedValidators(const core::Block &block) const override {
+    const auto previous = m_validatorSetHistory.setAt(block.index());
+    if (!BlockTransportCapacity::fitsCandidate(block, previous.size())) {
+      throw std::invalid_argument("candidate exceeds the proposal or singleton sync budget.");
+    }
+    if (!ValidatorSetSchedule::isBoundary(block.index())) return previous.size();
+    // Use the very same churn projection as recordNext. A pending key or an
+    // absent voter cannot change the number charged to the current set.
+    const auto next = ValidatorSetSchedule::project(
+        previous, m_state.validators, block.index() / NODO_VALIDATOR_EPOCH_BLOCKS + 1);
+    return std::max(previous.size(), next.size());
   }
 
   core::TransactionDomainExecutionResult
@@ -185,6 +204,19 @@ public:
               core::ValidatorRegistry::MIN_VALIDATOR_STAKE_RAW_UNITS)) {
         throw std::invalid_argument(
             "Validator registration stake is below protocol minimum.");
+      }
+      // Reserve future participation when accepting the registration. A
+      // later activation must not create an impossible settlement. Exited
+      // entries remain in economic history and consume no new epoch slot.
+      if (!core::BlockCapacity::supportsEpoch(m_state.validators.size() + 1)) {
+        std::size_t participants = 1;
+        for (const auto &address : m_state.validators.validatorAddresses()) {
+          const auto *entry = m_state.validators.entryForAddress(address);
+          if (entry && !entry->exited()) ++participants;
+        }
+        if (!core::BlockCapacity::supportsEpoch(participants)) {
+          throw std::invalid_argument("Block capacity cannot cover another epoch participant.");
+        }
       }
       const core::ValidatorRegistrationPayload payload =
           core::ValidatorRegistrationPayload::decode(tx.data());
@@ -432,8 +464,13 @@ public:
                   m_networkParameters.networkName());
           if (!cryptoContext.isValid())
             throw std::invalid_argument("Invalid protocol crypto context.");
+          // Settlement records follow the sorted evidence prefix.
+          const auto end = std::find_if(protocolRecords.begin(), protocolRecords.end(),
+              [](const auto &record) {
+                return record.type() != core::LedgerRecordType::SLASHING_EVIDENCE;
+              });
           CanonicalSlashingTransition::applyEvidenceRecords(
-              protocolRecords, blockHeight, blockTimestamp,
+              {protocolRecords.begin(), end}, blockHeight, blockTimestamp,
               m_validatorSetHistory, m_networkParameters, m_genesisId,
               cryptoContext.policy(), cryptoContext.signatureProvider(),
               m_state.penaltyLedger, m_state.validators, m_state.staking);

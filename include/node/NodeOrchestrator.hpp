@@ -209,12 +209,11 @@ public:
   bool rpcRunning() const;
   const std::string &rpcStartError() const;
 
-  // Shared with NodeRpcServer: guards all access to m_runtime/m_tcpRuntime so
-  // JSON-RPC/REST handling never runs concurrently with tick()/consensus/block
-  // production. Callers that touch runtime state outside of tick() (e.g.
-  // NodeDaemon's gossip/proposal processing, which runs on the same thread
-  // but after tick() has already released the lock) must acquire this too.
+  // All mutations of the live runtime and transport are serialized. RPC
+  // readers only retain an immutable version published by a writer.
   std::mutex &runtimeMutex();
+  // Caller owns runtimeMutex(), including for work after the consensus tick.
+  void publishRpcView() noexcept;
   NodeEventBus &eventBus();
   const NodeEventBus &eventBus() const;
 
@@ -301,6 +300,7 @@ private:
   std::int64_t m_syncWatchdogLastRequestAt = 0;
   NodeEventBus m_eventBus;
   std::mutex m_runtimeMutex;
+  void tickLocked(std::int64_t now);
 
   // ---- Internal startup helpers ----------------------------------------
 

@@ -3,7 +3,9 @@
 ## Endpoints
 
 The [RPC handlers](../../src/node/NodeRpcServerHandlers.cpp) collect
-a fresh snapshot per request under the daemon's shared runtime mutex.
+metrics from a single [committed view](../architecture/storage-and-reload.md#committed-rpc-views)
+per request. The worker samples the event bus separately. Storage metrics
+are omitted if the on-disk manifest changes or a journal is pending.
 The [operator guide](../operations/diagnostics-and-observability.md)
 lists the HTTP and JSON-RPC routes and health thresholds. The JSON-RPC
 methods take empty params.
@@ -27,8 +29,8 @@ observations.
 - `peerCount` counts entries in the peer manager. Check encrypted sessions
   in `/status` separately. `validatorCount` counts active validators on
   the chain, including when the local process is an observer.
-- `mempoolSize` counts entries. `blockCandidateTransactionCount` uses
-  `transactionsForBlock(20)`, so it is capped at 20.
+- `mempoolSize` counts pending entries. `blockCandidateTransactionCount` is
+  the size of the unfiltered preview, capped at 20.
 - `governance` counts active, approved, executable at the next height and
   executed proposals. `events` describes the in-memory event buffer.
 - `sync` includes status, import and failure counters, and the latest

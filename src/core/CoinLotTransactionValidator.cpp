@@ -269,12 +269,12 @@ CoinLotTransferPlan CoinLotTransactionValidator::buildTransferPlan(
     return plan;
 }
 
-void CoinLotTransactionValidator::applyTransfer(
+CoinLotTransferPlan CoinLotTransactionValidator::applyTransfer(
     CoinLotRegistry& registry,
     const Transaction& transaction,
     std::uint64_t currentBlockIndex
 ) {
-    const CoinLotTransferPlan plan =
+    CoinLotTransferPlan plan =
         buildTransferPlan(
             transaction,
             registry,
@@ -320,6 +320,7 @@ void CoinLotTransactionValidator::applyTransfer(
     for (const auto& outputLot : plan.outputLots()) {
         registry.addLot(outputLot);
     }
+    return plan;
 }
 
 std::vector<CoinLot> CoinLotTransactionValidator::selectInputLots(

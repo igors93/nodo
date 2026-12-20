@@ -1,3 +1,4 @@
+#include "node/BlockTransportCapacity.hpp"
 #include "FinalizationTransaction.hpp"
 
 #include "consensus/ConsensusRecoveryStore.hpp"
@@ -267,7 +268,8 @@ Result publish(const NodeDataDirectoryConfig &dir, NodeRuntime &runtime,
     const auto delta = runtime.supplyState().deltaAtHeight(height);
     if (!previous || !block.isValid() || block.index() != height ||
         block.previousHash() != *previous || chain.hashAtHeight(height) != block.hash() ||
-        !record || !record->matchesBlock(block) ||
+        !record || !BlockTransportCapacity::fitsFinalized(
+            block, runtime.validatorSetHistory().setAt(height).size(), *record) ||
         record->encode() != artifact.finalizedRecord().encode() ||
         record->quorumCertificate().encode() != artifact.quorumCertificate().encode() ||
         !record->verify(runtime.validatorSetHistory().setAt(height), context.policy(),

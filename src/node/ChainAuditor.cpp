@@ -1,3 +1,4 @@
+#include "node/BlockTransportCapacity.hpp"
 #include "node/ChainAuditor.hpp"
 
 #include "crypto/KeyEncryptionPolicy.hpp"
@@ -73,7 +74,9 @@ ChainAuditResult auditImpl(const RuntimeStateLoadResult &load,
       const auto &block = artifact.block();
       if (parent >= chain.tipHeight() || block.index() != parent + 1 ||
           chain.hashAtHeight(block.index()) != block.hash() ||
-          !artifact.finalizedRecord().matchesBlock(block)) {
+          !BlockTransportCapacity::fitsFinalized(
+              block, runtime.validatorSetHistory().setAt(block.index()).size(),
+              artifact.finalizedRecord())) {
         return ChainAuditResult::failed(
             "Finalized artifact does not match the audited chain at height " +
             std::to_string(block.index()));
@@ -633,6 +636,7 @@ ChainAuditor::auditCheckpointSuffix(const RuntimeStateLoadResult &load) {
       const auto validators = state.validatorSetHistory.setAt(height);
       if (validators.validatorSetRoot() !=
               runtime.validatorSetHistory().setAt(height).validatorSetRoot() ||
+          !BlockTransportCapacity::fitsFinalized(*block, validators.size(), *record) ||
           !record->verify(validators, context.policy(),
                           context.validatorSignatureProvider())) {
         failure = "Invalid finality evidence at height " + std::to_string(height);

@@ -343,14 +343,15 @@ EpochRewardSettlement EpochRewardSettlementService::settleCanonicalRecords(
         }
         if (record.type() == core::LedgerRecordType::VALIDATION_WORK && !reachedEpochSummary) {
             const auto parsed = economics::ValidationWorkRecord::decode(record.payload());
-            if (parsed.timestamp() != blockTimestamp) {
-                throw std::invalid_argument("Validation work timestamp does not match settlement block.");
+            if (!scores.empty() || parsed.timestamp() != blockTimestamp ||
+                parsed.deterministicId() != record.sourceId()) {
+                throw std::invalid_argument("Invalid validation work record in epoch settlement.");
             }
             work.push_back(parsed);
         } else if (record.type() == core::LedgerRecordType::VALIDATOR_SCORE && !reachedEpochSummary) {
             const auto parsed = economics::ValidatorScoreRecord::decode(record.payload());
-            if (parsed.timestamp() != blockTimestamp) {
-                throw std::invalid_argument("Validator score timestamp does not match settlement block.");
+            if (parsed.timestamp() != blockTimestamp || parsed.deterministicId() != record.sourceId()) {
+                throw std::invalid_argument("Invalid validator score record in epoch settlement.");
             }
             scores.push_back(parsed);
         } else if (record.type() == core::LedgerRecordType::PROTECTION_EPOCH && !foundEpoch) {

@@ -169,11 +169,13 @@ TransactionExecutionResult TransactionExecutionRouter::execute(
       touched.insert(context.feeRecipientAddress());
     }
 
+    ExecutedLots lots{transaction.inputCoinLotIds().size(), 0};
     if (policy.handler == TransactionHandler::TRANSFER &&
         context.coinLots() != nullptr) {
       CoinLotRegistry candidate = *context.coinLots();
-      CoinLotTransactionValidator::applyTransfer(candidate, transaction,
-                                                 context.blockHeight());
+      const auto plan = CoinLotTransactionValidator::applyTransfer(
+          candidate, transaction, context.blockHeight());
+      lots = {plan.inputLotIds().size(), plan.outputLots().size()};
       *context.coinLots() = std::move(candidate);
     }
 
@@ -211,7 +213,7 @@ TransactionExecutionResult TransactionExecutionRouter::execute(
     return TransactionExecutionResult::applied(
         std::move(accounts), receipt,
         std::vector<std::string>(touched.begin(), touched.end()),
-        std::move(domains));
+        std::move(domains), lots);
   } catch (const std::exception &error) {
     return TransactionExecutionResult::rejected(
         TransactionExecutionStatus::STATE_ERROR, "EXECUTION_EXCEPTION",

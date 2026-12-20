@@ -33,7 +33,7 @@ public:
         std::uint64_t currentBlockIndex
     );
 
-    static void applyTransfer(
+    static CoinLotTransferPlan applyTransfer(
         CoinLotRegistry& registry,
         const Transaction& transaction,
         std::uint64_t currentBlockIndex

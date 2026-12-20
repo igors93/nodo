@@ -17,6 +17,7 @@ namespace nodo::core {
 enum class StateTransitionPreviewStatus {
     VALID,
     INVALID_BLOCK,
+    CAPACITY_EXCEEDED,
     INVALID_CONTEXT,
     INVALID_LEDGER_RECORD,
     INVALID_TRANSACTION,

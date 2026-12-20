@@ -88,7 +88,8 @@ NodeMetricsSnapshot NodeMetricsCollector::collect(const NodeRuntime &runtime,
                                                   const NodeEventBus *eventBus,
                                                   bool rpcRunning,
                                                   std::string rpcStartError,
-                                                  std::int64_t now) {
+                                                  std::int64_t now,
+                                                  const mempool::Mempool *publishedPool) {
   NodeMetricsSnapshot snapshot;
   snapshot.collectedAt = now;
 
@@ -114,9 +115,11 @@ NodeMetricsSnapshot NodeMetricsCollector::collect(const NodeRuntime &runtime,
 
   snapshot.peerCount = runtime.peerManager().size();
   snapshot.validatorCount = runtime.validatorRegistry().activeCount();
-  snapshot.mempoolSize = runtime.mempool().size();
-  snapshot.blockCandidateTransactionCount =
-      runtime.mempool().transactionsForBlock(20).size();
+  const auto &pool = publishedPool ? *publishedPool : runtime.mempool();
+  snapshot.mempoolSize = pool.size();
+  // The unfiltered preview takes the first 20 entries. Its size needs no
+  // priority sort or copies of signed transactions.
+  snapshot.blockCandidateTransactionCount = std::min<std::size_t>(pool.size(), 20);
 
   const GovernanceExecutor &governance = runtime.governanceExecutor();
   snapshot.governanceActiveProposalCount = governance.activeProposalCount();

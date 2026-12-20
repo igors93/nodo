@@ -344,10 +344,9 @@ void PersistentChainStore::rebuildRecordIndexLocked() {
 
 std::optional<core::RecordLocation>
 PersistentChainStore::findRecordLocation(const Hash &id, bool includeSourceIds) const {
-  std::lock_guard<std::mutex> lock(m_mutex);
+  auto lock = lockForLookup();
   ScopedClose closer{this};
   if (!m_blocksCount) return std::nullopt;
-  if (m_lookupHook) m_lookupHook();
   m_recordIdx.ensureOpen(true);
   // Read the layout from this handle. Another writer may have completed
   // a resize since a reader pinned an earlier immutable chain view.

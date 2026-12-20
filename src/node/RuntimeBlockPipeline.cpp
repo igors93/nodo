@@ -1,4 +1,5 @@
 #include "node/RuntimeBlockPipeline.hpp"
+#include "node/BlockTransportCapacity.hpp"
 
 #include "node/EpochRewardSettlementService.hpp"
 #include "node/FastSyncSnapshot.hpp"
@@ -14,6 +15,7 @@
 #include "node/ValidatorSetSchedule.hpp"
 
 #include "node/consensus/BlockProductionPhase.hpp"
+#include "node/consensus/BlockSigningValidation.hpp"
 #include "node/consensus/DurableVote.hpp"
 #include "consensus/ProposerSchedule.hpp"
 #include "consensus/ValidatorVoteBuilder.hpp"
@@ -22,11 +24,7 @@
 #include "core/AccountStateView.hpp"
 #include "core/BlockStateTransitionValidator.hpp"
 #include "core/State.hpp"
-#include "core/StateTransitionEngine.hpp"
-#include "core/StateTransitionPreview.hpp"
-#include "core/StateTransitionPreviewContext.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
-#include "node/RuntimeAccountStateBuilder.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -48,15 +46,6 @@ std::int64_t minimumFeeRawUnitsForRuntime(const NodeRuntime &runtime) {
   }
 
   return static_cast<std::int64_t>(minimumFee);
-}
-
-core::StateTransitionPreviewContext
-previewContextForRuntime(const NodeRuntime &runtime,
-                         std::int64_t wallClockNow = 0) {
-  const std::int64_t minimumFee = minimumFeeRawUnitsForRuntime(runtime);
-
-  return RuntimeAccountStateBuilder::previewContextAtTip(runtime, minimumFee,
-                                                         wallClockNow);
 }
 
 } // namespace
@@ -133,6 +122,14 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
   try {
     const auto &params = runtime.config().genesisConfig().networkParameters();
     const auto &historicalSet = runtime.validatorSetHistory().setAt(block.index());
+    const consensus::FinalizedBlockRecord record(
+        block.index(), block.hash(), block.previousHash(), certificate.round(),
+        finalizedAt, certificate);
+    if (!BlockTransportCapacity::fitsFinalized(block, historicalSet.size(), record)) {
+      return RuntimeBlockPipelineResult::rejected(
+          RuntimeBlockPipelineStatus::FINALIZATION_FAILED,
+          "Block capacity or binding failed for the finalized sync artifact.");
+    }
     const std::uint64_t requiredWeight =
         consensus::QuorumCertificateBuilder::requiredVotingWeight(
             historicalSet.totalConsensusWeight(),
@@ -168,14 +165,21 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
             cryptoContext.rejectionReason());
   }
 
+  // One authoritative execution supplies capacity, both commitments, the
+  // fee total and every post-state domain used by the staged commit.
   core::BlockValidationResult transitionValidation;
+  std::shared_ptr<ProtocolExecutionState> executionTracker;
+  GovernanceExecutor governanceBeforeBlock;
   try {
+    auto [protocolContext, tracker] =
+        ProtocolStateTransition::contextForNextBlockWithState(
+            runtime, minimumFeeRawUnitsForRuntime(runtime), finalizedAt);
+    executionTracker = tracker;
+    governanceBeforeBlock = executionTracker->governance;
     transitionValidation =
         core::BlockStateTransitionValidator::validateCandidateBlock(
-            runtime.blockchain(), block,
-            RuntimeAccountStateBuilder::previewContextAtTip(
-                runtime, minimumFeeRawUnitsForRuntime(runtime)),
-            core::BlockValidationMode::StructuralOnly);
+            runtime.blockchain(), block, protocolContext,
+            core::BlockValidationMode::ProtocolCommitment);
   } catch (const std::exception &error) {
     return RuntimeBlockPipelineResult::rejected(
         RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED, error.what());
@@ -200,29 +204,6 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
         RuntimeBlockPipelineStatus::MONETARY_VALIDATION_FAILED,
         "Monetary gate rejected certified block: " +
             monetaryValidationResult.reason());
-  }
-
-  std::shared_ptr<ProtocolExecutionState> executionTracker;
-  GovernanceExecutor governanceBeforeBlock;
-  try {
-    auto [protocolContext, tracker] =
-        ProtocolStateTransition::contextForNextBlockWithState(
-            runtime, minimumFeeRawUnitsForRuntime(runtime), finalizedAt);
-    executionTracker = tracker;
-    governanceBeforeBlock = executionTracker->governance;
-    transitionValidation =
-        core::BlockStateTransitionValidator::validateCandidateBlock(
-            runtime.blockchain(), block, std::move(protocolContext),
-            core::BlockValidationMode::ProtocolCommitment);
-  } catch (const std::exception &error) {
-    return RuntimeBlockPipelineResult::rejected(
-        RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED, error.what());
-  }
-
-  if (!transitionValidation.accepted()) {
-    return RuntimeBlockPipelineResult::rejected(
-        RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED,
-        transitionValidation.reason());
   }
 
   std::vector<RewardDistribution> rewardDistributions;
@@ -593,7 +574,7 @@ RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
         production.reason());
   }
 
-  core::Block candidateBlock = production.block();
+  const auto &candidateBlock = production.block();
 
   if (candidateBlock.index() != activeRound.height()) {
     return RuntimeBlockPipelineResult::rejected(
@@ -603,80 +584,9 @@ RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
             std::to_string(activeRound.height()) + ".");
   }
 
-  core::BlockValidationResult transitionValidation;
-
-  try {
-    transitionValidation =
-        core::BlockStateTransitionValidator::validateCandidateBlock(
-            runtime.blockchain(), candidateBlock,
-            previewContextForRuntime(runtime, config.timestamp()));
-  } catch (const std::exception &error) {
-    return RuntimeBlockPipelineResult::rejected(
-        RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED, error.what());
-  }
-
-  if (!transitionValidation.accepted()) {
-    return RuntimeBlockPipelineResult::rejected(
-        RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED,
-        transitionValidation.reason());
-  }
-
-  // Pre-vote monetary gate: the candidate must pass monetary validation before
-  // any validator votes are built. MONETARY_CONTEXT_UNAVAILABLE is also a
-  // rejection; it is never treated as an implicit success.
-  // The validated SupplyDelta is preserved and propagated into the finalized
-  // result.
-  const FeeEconomicBalance preMintFeeBalance =
-      FeeEconomics::buildFeeEconomicBalance(candidateBlock.index(),
-                                            transitionValidation.totalFee());
-
-  const RuntimeMonetaryValidationResult monetaryValidationResult =
-      RuntimeMonetaryValidation::validateCandidate(
-          runtime.config().genesisConfig(), candidateBlock,
-          preMintFeeBalance.burnAmount(), runtime.supplyState().latestSupply());
-
-  if (!monetaryValidationResult.isAccepted()) {
-    return RuntimeBlockPipelineResult::rejected(
-        RuntimeBlockPipelineStatus::MONETARY_VALIDATION_FAILED,
-        "Monetary gate rejected candidate block: " +
-            monetaryValidationResult.reason());
-  }
-
-  // The block state commitment includes the post-transition monetary supply.
-  // Rebuild the candidate before voting so the QC signs the complete state,
-  // not an accounts-only or pre-supply root.
-  try {
-    const core::StateTransitionPreviewContext committedContext =
-        RuntimeAccountStateBuilder::previewContextAtTip(
-            runtime, minimumFeeRawUnitsForRuntime(runtime));
-    const core::Block draft(
-        candidateBlock.index(), candidateBlock.parent(),
-        candidateBlock.records(), candidateBlock.timestamp(), std::nullopt,
-        std::nullopt);
-    const core::StateTransitionPreviewResult committedPreview =
-        core::StateTransitionEngine::executeBlock(draft, committedContext);
-    if (!committedPreview.accepted()) {
-      return RuntimeBlockPipelineResult::rejected(
-          RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED,
-          "Unable to compute complete post-state commitment: " +
-              committedPreview.reason());
-    }
-    candidateBlock = core::Block(
-        draft.index(), draft.parent(), draft.records(), draft.timestamp(),
-        committedPreview.stateRoot(), committedPreview.receiptsRoot());
-    transitionValidation =
-        core::BlockStateTransitionValidator::validateCandidateBlock(
-            runtime.blockchain(), candidateBlock, committedContext);
-    if (!transitionValidation.accepted()) {
-      return RuntimeBlockPipelineResult::rejected(
-          RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED,
-          transitionValidation.reason());
-    }
-  } catch (const std::exception &error) {
-    return RuntimeBlockPipelineResult::rejected(
-        RuntimeBlockPipelineStatus::STATE_TRANSITION_FAILED, error.what());
-  }
-
+  // Production already executed the complete block and the monetary gate.
+  // Sign exactly those bytes. Each signer entry checks the immutable target
+  // against the current parent before requesting a signature.
   std::vector<consensus::ValidatorVoteRecord> votes;
 
   try {
@@ -758,6 +668,7 @@ RuntimeBlockPipeline::buildLocalnetPrecommitVotes(
         "Validator set history is missing for vote height.");
   }
 
+  consensus::requireSignableBlock(runtime, block);
   votes.push_back(consensus::ValidatorVoteBuilder::buildPrecommit(
       runtime.validatorSetHistory().setAt(block.index()), block, consensusRound,
       timestamp, localValidatorSigner));

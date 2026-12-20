@@ -16,6 +16,8 @@
 
 namespace nodo::core {
 
+class Block;
+
 class TransactionDomainExecutionResult {
 public:
   static TransactionDomainExecutionResult
@@ -41,6 +43,11 @@ private:
 class TransactionDomainExecutor {
 public:
   virtual ~TransactionDomainExecutor() = default;
+
+  // Capacity depends on the authenticated network and the frozen set at the
+  // block's height. Only the executor can also project the post-state set.
+  virtual std::uint64_t maxTransactionsPerBlock() const = 0;
+  virtual std::size_t accountedValidators(const Block &committed) const = 0;
 
   virtual TransactionDomainExecutionResult applyBurn(const Transaction &,
                                                      const AccountStateView &,

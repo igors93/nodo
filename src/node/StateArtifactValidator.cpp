@@ -2,6 +2,7 @@
 
 #include "core/StateTransitionEngine.hpp"
 #include "node/ProtocolStateTransition.hpp"
+#include "node/EpochRewardSettlementService.hpp"
 
 #include <exception>
 #include <utility>
@@ -16,6 +17,11 @@ ArtifactValidationResult StateArtifactValidator::validate(
         context.rejectionPrefix();
 
     try {
+        std::string reason;
+        if (!EpochRewardSettlementService::candidateRecordsMatch(
+                context.runtime(), artifact.block(), reason)) {
+            return ArtifactValidationResult::rejected(prefix + reason);
+        }
         auto [previewContext, executionTracker] =
             ProtocolStateTransition::contextForNextBlockWithState(
                 context.runtime(),

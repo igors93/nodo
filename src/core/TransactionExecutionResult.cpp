@@ -21,13 +21,15 @@ TransactionExecutionResult TransactionExecutionResult::applied(
     AccountStateView accounts,
     TransactionReceipt receipt,
     std::vector<std::string> touchedAccounts,
-    std::vector<std::string> touchedDomains
+    std::vector<std::string> touchedDomains,
+    ExecutedLots lots
 ) {
     TransactionExecutionResult result;
     result.m_status = TransactionExecutionStatus::APPLIED;
     result.m_accounts = std::move(accounts);
     result.m_receipt = std::move(receipt);
     result.m_touchedAccounts = std::move(touchedAccounts);
+    result.m_lots = lots;
     result.m_touchedDomains = std::move(touchedDomains);
     return result;
 }

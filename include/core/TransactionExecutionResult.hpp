@@ -20,13 +20,19 @@ enum class TransactionExecutionStatus {
 
 std::string transactionExecutionStatusToString(TransactionExecutionStatus status);
 
+struct ExecutedLots {
+    std::size_t inputs = 0;
+    std::size_t created = 0;
+};
+
 class TransactionExecutionResult {
 public:
     static TransactionExecutionResult applied(
         AccountStateView accounts,
         TransactionReceipt receipt,
         std::vector<std::string> touchedAccounts,
-        std::vector<std::string> touchedDomains
+        std::vector<std::string> touchedDomains,
+        ExecutedLots lots = {}
     );
     static TransactionExecutionResult rejected(
         TransactionExecutionStatus status,
@@ -34,6 +40,7 @@ public:
         std::string reason
     );
 
+    ExecutedLots executedLots() const { return m_lots; }
     bool success() const;
     TransactionExecutionStatus status() const;
     const std::string& code() const;
@@ -50,6 +57,7 @@ private:
     std::string m_reason;
     AccountStateView m_accounts;
     TransactionReceipt m_receipt;
+    ExecutedLots m_lots;
     std::vector<std::string> m_touchedAccounts;
     std::vector<std::string> m_touchedDomains;
 };

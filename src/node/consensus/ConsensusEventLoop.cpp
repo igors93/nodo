@@ -1,5 +1,6 @@
 #include "node/consensus/ConsensusEventLoop.hpp"
 #include "node/consensus/ConsensusHeight.hpp"
+#include "node/consensus/BlockSigningValidation.hpp"
 #include "node/consensus/DurableVote.hpp"
 #include "node/NodeDataDirectory.hpp"
 #include "storage/HistoryWriteLock.hpp"
@@ -10,13 +11,10 @@
 #include "consensus/ProposalJustification.hpp"
 #include "consensus/ProposerSchedule.hpp"
 #include "consensus/ValidatorVoteRecord.hpp"
-#include "core/BlockStateTransitionValidator.hpp"
 #include "crypto/Hex.hpp"
 #include "node/ChainStatusGossipCodec.hpp"
 #include "node/ChainSyncMessages.hpp"
 #include "node/DoubleVoteDetector.hpp"
-#include "node/EpochRewardSettlementService.hpp"
-#include "node/RuntimeAccountStateBuilder.hpp"
 #include "node/SignedBlockProposalMessage.hpp"
 #include "node/SlashingEvidenceMessages.hpp"
 #include "node/VerifiedSlashingEvidenceAdmission.hpp"
@@ -32,19 +30,6 @@
 #include <thread>
 
 namespace nodo::consensus {
-
-namespace {
-
-std::int64_t effectiveMinimumFee(const node::NodeRuntime &runtime) {
-  const std::uint64_t raw = runtime.effectiveMinimumFeeRawUnits();
-  if (raw >
-      static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-    return std::numeric_limits<std::int64_t>::max();
-  }
-  return static_cast<std::int64_t>(raw);
-}
-
-} // namespace
 
 ConsensusEventLoop::ConsensusEventLoop(
     node::NodeRuntime &runtime, p2p::GossipMesh &gossip,
@@ -592,27 +577,7 @@ void ConsensusEventLoop::processBlockProposals(ConsensusTickResult &result,
         continue;
       }
 
-      const core::StateTransitionPreviewContext validationContext =
-          node::RuntimeAccountStateBuilder::previewContextAtTip(
-              m_runtime, effectiveMinimumFee(m_runtime));
-
-      if (!validationContext.isAuthoritativeProtocolContext()) {
-        continue;
-      }
-
-      const core::BlockValidationResult validation =
-          core::BlockStateTransitionValidator::validateCandidateBlock(
-              chain, block, validationContext);
-
-      if (!validation.accepted()) {
-        continue;
-      }
-
-      std::string epochRewardRejection;
-      if (!node::EpochRewardSettlementService::candidateRecordsMatch(
-              m_runtime, block, epochRewardRejection)) {
-        continue;
-      }
+      requireSignableBlock(m_runtime, block);
 
       if (forNextRound) {
         constexpr std::size_t kMaxBufferedNextRoundProposals = 16;

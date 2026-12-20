@@ -1009,6 +1009,12 @@ public:
   static ParameterSet applyParameterChange(const ParameterSet &lastScheduled,
                                            const ParameterChangeAction &change);
 
+  // Return the complete canonical byte count under the active parameter row.
+  // A producer can reject oversized inputs before execution. It must still
+  // check the executed body, including all mandatory records and receipts.
+  static std::uint32_t validateBlockInputCapacity(const ParameterSet &parameters,
+                                                   const BlockBody &body);
+
   // For a locally executed candidate, before a final QC exists. Execution
   // supplies created lot counts per user and the larger active-set size.
   // Throws if the canonical bytes, receipt meter or aggregate limits disagree.

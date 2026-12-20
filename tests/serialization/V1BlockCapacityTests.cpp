@@ -246,6 +246,25 @@ void testReceiptTransportLimit() {
     rejected = true;
   }
   require(rejected, "reject an artifact that could strand singleton sync");
+
+  // Replace a burn with a 62-byte parameter proposal and remove two
+  // receipt effects. The aggregate is now one byte below the limit.
+  auto &second = body.transactions[1];
+  second.type = 11;
+  second.amount = 100;
+  second.decodedPayload = Codec::GovernanceProposePayload{
+      1, id(3), {}, {1, Codec::ParameterChangeAction{1, 2, 3}}, 9};
+  auto &receipt = receipts[1];
+  receipt.effectIds.resize(receipt.effectIds.size() - 2);
+  receipt.txOrRecordId = Codec::hashTransaction(second);
+  receipt.units = Codec::encodeTransaction(second).size() +
+                  Codec::encodeReceipt(receipt).size() + 1024 + 128 +
+                  64 * receipt.effectIds.size() + 768;
+  nested = 0;
+  for (const auto &r : receipts) nested += Codec::encodeReceipt(r).size() - 4;
+  require(Codec::encodeBlockBody(body).size() + nested == 2'096'312 &&
+              Codec::validateBlockCapacity(p, body, receipts, members, outputs) > 0,
+          "one byte of headroom for singleton sync");
 }
 
 void testCapacity() {

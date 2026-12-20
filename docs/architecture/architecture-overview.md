@@ -36,11 +36,11 @@ the distributed proposal and voting loop.
 
 ## Runtime boundaries
 
-- RPC uses Asio workers. RPC handlers and the daemon share the runtime mutex.
-  Blocking transport or long reads can delay consensus.
-- The [state transition](../protocol/transactions-and-state.md) uses the
-  account view and protocol domains. The current node retains the chain
-  in memory and rebuilds state from genesis during reload.
+- Asio workers [pin the last committed RPC view](storage-and-reload.md#committed-rpc-views).
+  Only transaction admission uses the live runtime mutex alongside the daemon.
+- The [state transition](../protocol/transactions-and-state.md) uses persistent
+  account and domain roots. The runtime caches a bounded set of historical
+  blocks and reloads from an authenticated tip or its configured replay base.
 - [Storage and reload](storage-and-reload.md) describes the manifest,
   finalized artifacts, recovery records and limits of file-level atomicity.
   A checkpoint or account snapshot alone cannot replace verified replay.

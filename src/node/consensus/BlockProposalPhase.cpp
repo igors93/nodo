@@ -1,5 +1,6 @@
 #include "node/consensus/BlockProposalPhase.hpp"
 #include "node/consensus/ConsensusHeight.hpp"
+#include "node/consensus/BlockSigningValidation.hpp"
 
 #include "node/SignedBlockProposalMessage.hpp"
 #include "node/NodeRuntime.hpp"
@@ -35,6 +36,7 @@ BlockProposalResult BlockProposalPhase::propose(
         !justification.validFor(block.header(), round, set, crypto.policy(), provider)) {
       return BlockProposalResult::skipped("Unauthorized proposer or invalid PREVOTE certificate.");
     }
+    requireSignableBlock(runtime, block);
     const auto header =
         node::SignedBlockProposalMessage::makeHeader(
             block, proposerAddress, round, now, gossip.config().genesisId(),
@@ -53,6 +55,8 @@ BlockProposalResult BlockProposalPhase::propose(
                      proposal.encode(), now);
 
     return BlockProposalResult::ok(proposal.encode());
+  } catch (const std::exception &error) {
+    return BlockProposalResult::skipped(error.what());
   } catch (...) {
     return BlockProposalResult::skipped(
         "Exception during proposal signing or broadcast.");

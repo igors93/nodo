@@ -91,7 +91,8 @@ public:
                                      const SyncHealth *syncHealth,
                                      const NodeEventBus *eventBus,
                                      bool rpcRunning, std::string rpcStartError,
-                                     std::int64_t now);
+                                     std::int64_t now,
+                                     const mempool::Mempool *publishedPool = nullptr);
 
   static void applyStorage(NodeMetricsSnapshot &snapshot,
                            const StorageStatusReport &report);

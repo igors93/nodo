@@ -16,6 +16,16 @@ namespace nodo::mempool {
 
 namespace {
 
+bool higherPriority(const MempoolEntry &left, const MempoolEntry &right) {
+  if (left.priorityFeeRaw() != right.priorityFeeRaw()) {
+    return left.priorityFeeRaw() > right.priorityFeeRaw();
+  }
+  if (left.acceptedAt() != right.acceptedAt()) {
+    return left.acceptedAt() < right.acceptedAt();
+  }
+  return left.transaction().id() < right.transaction().id();
+}
+
 std::vector<MempoolEntry> sortedEntriesByPriority(
     const utils::PersistentMap<crypto::Hash256, MempoolEntry> &entriesById) {
   std::vector<MempoolEntry> entries;
@@ -24,19 +34,7 @@ std::vector<MempoolEntry> sortedEntriesByPriority(
     entries.push_back(entry);
   }
 
-  std::sort(entries.begin(), entries.end(),
-            [](const MempoolEntry &left, const MempoolEntry &right) {
-              if (left.priorityFeeRaw() != right.priorityFeeRaw()) {
-                return left.priorityFeeRaw() > right.priorityFeeRaw();
-              }
-
-              if (left.acceptedAt() != right.acceptedAt()) {
-                return left.acceptedAt() < right.acceptedAt();
-              }
-
-              return left.transaction().id() < right.transaction().id();
-            });
-
+  std::sort(entries.begin(), entries.end(), higherPriority);
   return entries;
 }
 
@@ -530,19 +528,27 @@ std::size_t Mempool::removeConflicting(const std::string &sender,
 
 std::vector<core::Transaction>
 Mempool::transactionsForBlock(std::size_t maxCount) const {
-  const std::vector<MempoolEntry> entries =
-      sortedEntriesByPriority(m_entriesById);
-
-  std::vector<core::Transaction> transactions;
-
-  for (const auto &entry : entries) {
-    if (transactions.size() >= maxCount) {
-      break;
+  if (!maxCount) return {};
+  // The immutable map owns the entries throughout this read. A small RPC
+  // preview should copy only its result, even when the pool is full.
+  std::vector<const MempoolEntry *> selected;
+  selected.reserve(std::min(maxCount, size()));
+  const auto before = [](const auto *left, const auto *right) {
+    return higherPriority(*left, *right);
+  };
+  for (const auto &[id, entry] : m_entriesById) {
+    if (selected.size() == maxCount) {
+      if (!higherPriority(entry, *selected.front())) continue;
+      std::pop_heap(selected.begin(), selected.end(), before);
+      selected.pop_back();
     }
-
-    transactions.push_back(entry.transaction());
+    selected.push_back(&entry);
+    std::push_heap(selected.begin(), selected.end(), before);
   }
-
+  std::sort_heap(selected.begin(), selected.end(), before);
+  std::vector<core::Transaction> transactions;
+  transactions.reserve(selected.size());
+  for (const auto *entry : selected) transactions.push_back(entry->transaction());
   return transactions;
 }
 

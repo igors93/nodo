@@ -11,10 +11,18 @@ The [HTTP parser](../../include/node/HttpRequestParser.hpp) limits the
 complete request to 65,536 bytes, including at most 16,384 bytes for the
 request line and headers. Chunked requests are unsupported. The
 [server](../../src/node/NodeRpcServer.cpp) rate limits connections by IP
-before dispatch. Block lookups, transaction lookups and transaction proofs
-capture a consistent history view under the runtime mutex. They release it
-before reading storage, building proofs or encoding responses. Other handlers
-still share the mutex with the daemon's tick.
+before dispatch. Each state query pins one
+[committed view](../architecture/storage-and-reload.md#committed-rpc-views).
+The node can finalize another block while the query runs. Separate requests
+may observe different heights.
+
+Status and chain information include `height`, `latestHash`, `finalizedHeight`,
+`finalizedHash` and `stateRoot`. Account responses and the REST account proof
+include `height`, `blockHash` and `stateRoot` for the version used to build
+the response. The account proof also contains its separate `accountStateRoot`.
+Compare heights and hashes before combining results from different requests.
+Storage, pruning, archive and stored-checkpoint queries can report an error
+during publication. Retry once the directory has a stable manifest.
 
 ## Example
 
@@ -167,6 +175,14 @@ with absent or null `id` still receive a response with `id: null`.
 ## Transaction submission
 
 All write methods call [handleSubmit](../../src/node/NodeRpcServerHandlers.cpp).
+Parsing takes place before acquiring the live runtime writer mutex. Only one
+submission can wait for that mutex. Additional concurrent submissions return
+a result with an `error` field indicating that admission is busy. With one RPC
+worker a busy writer also triggers this response immediately. Retry with
+bounded backoff. A successful admission refreshes the published mempool.
+The transaction becomes part of the finalized history only after publication
+of its block.
+
 Use the correct parameter name for the signed envelope.
 
 | Method | Envelope parameter |

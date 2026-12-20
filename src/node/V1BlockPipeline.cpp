@@ -1,5 +1,6 @@
 #include "node/V1ValidationContext.hpp"
 
+#include "economics/V1ResourceFee.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/consensus/BlockProductionPhase.hpp"
 #include "node/consensus/BlockVotingPhase.hpp"
@@ -27,6 +28,9 @@ Codec::Proposal V1ValidationContext::buildCandidate(
     const std::vector<Codec::Evidence> &evidence,
     std::vector<Codec::Receipt> *receipts) const {
   auto validator = selectValidator();
+  using Meter = economics::V1ResourceFee;
+  Execution::require(transactions.size() <= Meter::kMaxTransactionsPerBlock &&
+                         evidence.size() <= Meter::kMaxEvidencePerBlock, "B_SIZE");
   Codec::Proposal p;
   auto &h = p.header;
   h = validator.candidate(round, parentQc);
@@ -36,6 +40,7 @@ Codec::Proposal V1ValidationContext::buildCandidate(
   p.parentQc = parentQc;
   p.body.transactions = transactions;
   p.body.evidence = evidence;
+  (void)Codec::validateBlockInputCapacity(m_state.parametersAt(epoch(h.height)), p.body);
   std::vector<Digest> signers;
   if (parentQc) {
     for (const auto &v : parentQc->votes) {

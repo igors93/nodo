@@ -1,3 +1,5 @@
+#include "core/BlockCapacity.hpp"
+#include "node/BlockTransportCapacity.hpp"
 #include "node/history/CheckpointBootstrap.hpp"
 
 #include "crypto/Hash256.hpp"
@@ -163,6 +165,11 @@ CheckpointBootstrapResult CheckpointBootstrapVerifier::verify(
   ProtocolReplayState replay;
   try {
     replay = snapshot.toReplayState();
+    if (fields.height == std::numeric_limits<std::uint64_t>::max() ||
+        !core::BlockCapacity::supportsEpoch(replay.validatorSetHistory.setAt(fields.height).size()) ||
+        !core::BlockCapacity::supportsEpoch(replay.validatorSetHistory.setAt(fields.height + 1).size())) {
+      return rejected(Status::STATE_MISMATCH, "checkpoint cannot support epoch settlement");
+    }
   } catch (const std::exception &error) {
     return rejected(Status::STATE_MISMATCH, error.what());
   }
@@ -192,9 +199,10 @@ CheckpointBootstrapResult CheckpointBootstrapVerifier::verify(
                       "block does not extend the verified chain" + where);
     }
     try {
-      if (!item.finalizedRecord.matchesBlock(block) ||
+      const auto validators = replay.validatorSetHistory.setAt(block.index());
+      if (!BlockTransportCapacity::fitsFinalized(block, validators.size(), item.finalizedRecord) ||
           !item.finalizedRecord.verify(
-              replay.validatorSetHistory.setAt(block.index()),
+              validators,
               cryptoContext.policy(),
               cryptoContext.validatorSignatureProvider())) {
         return rejected(Status::CERTIFICATE_INVALID,
